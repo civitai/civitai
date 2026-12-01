@@ -34,8 +34,9 @@ import {
 import {
   getNewCreatorBoardId,
   getNewCreatorUserIds,
+  IMAGE_NEW_CREATOR_BOARDS,
   MODEL_NEW_CREATOR_BOARDS,
-  refreshModelNewCreatorBoard,
+  refreshNewCreatorBoard,
 } from '~/server/services/new-creators.service';
 import { DomainColor } from '~/shared/utils/prisma/enums';
 
@@ -57,6 +58,10 @@ const ago = (days: number) => new Date(now - days * 24 * 60 * 60 * 1000).toISOSt
 const CANDIDATES_KEY = 'packed:caches:personal-hot-lead-candidates';
 const BOARD_KEY = 'packed:caches:new-creators:new_creators';
 const RED_BOARD_KEY = 'packed:caches:new-creators:new_creators-red';
+// The images boards: the keys the Go feed service reads for image.getInfinite's `newCreators`
+// (apps/feed-go/internal/feed/newcreators.go, NewCreatorsKey + NewCreatorBoardID).
+const IMAGE_BOARD_KEY = 'packed:caches:new-creators:images-new';
+const IMAGE_RED_BOARD_KEY = 'packed:caches:new-creators:images-new-red';
 
 type SetCall = [string, { data: unknown; cachedAt: number }, { EX: number }, unknown?];
 const setsFor = (key: string) =>
@@ -145,7 +150,7 @@ describe('the personal hot-lead candidate list: the job writes what the on-deman
   });
 });
 
-describe('the models new-creators boards: the job writes what getNewCreatorUserIds writes', () => {
+describe('the new-creators boards: the job writes what getNewCreatorUserIds writes', () => {
   it('names the boards getNewCreatorBoardId gives for models', () => {
     expect(MODEL_NEW_CREATOR_BOARDS).toEqual([
       getNewCreatorBoardId('models', DomainColor.green),
@@ -153,51 +158,78 @@ describe('the models new-creators boards: the job writes what getNewCreatorUserI
     ]);
   });
 
-  it.each([
-    ['new_creators', DomainColor.green, BOARD_KEY],
-    ['new_creators-red', DomainColor.red, RED_BOARD_KEY],
-  ] as const)('%s: same key, entry, TTL and lock', async (boardId, domain, key) => {
-    // The existing writer: a read that misses refills the entry.
-    expect(await getNewCreatorUserIds({ entity: 'models', domain })).toEqual([7, 3]);
-    const onDemand = setsFor(key);
-    const onDemandLocks = lock.mock.calls.slice();
-    const onDemandDels = del.mock.calls.slice();
-
-    packedSet.mockClear();
-    lock.mockClear();
-    del.mockClear();
-    expect(await refreshModelNewCreatorBoard(boardId)).toBe('wrote');
-    const job = setsFor(key);
-
-    for (const writes of [onDemand, job]) {
-      expect(writes).toHaveLength(1);
-      expect(writes[0]).toEqual([
-        key,
-        { data: [7, 3], cachedAt: expect.any(Number) },
-        { EX: 7200 },
-        { compress: false, cacheName: undefined },
-      ]);
-    }
-    expect(onDemandLocks).toEqual([[`cache-lock:${key}`, '1', 10]]);
-    expect(lock.mock.calls).toEqual([[`cache-lock:${key}`, '1', 10]]);
-    expect(onDemandDels).toEqual([[`cache-lock:${key}`]]);
-    expect(del.mock.calls).toEqual([[`cache-lock:${key}`]]);
+  it('names the boards getNewCreatorBoardId gives for images', () => {
+    expect(IMAGE_NEW_CREATOR_BOARDS).toEqual(['images-new', 'images-new-red']);
+    expect(IMAGE_NEW_CREATOR_BOARDS).toEqual([
+      getNewCreatorBoardId('images', DomainColor.green),
+      getNewCreatorBoardId('images', DomainColor.red),
+    ]);
   });
+
+  it.each([
+    ['new_creators', 'models', DomainColor.green, BOARD_KEY],
+    ['new_creators-red', 'models', DomainColor.red, RED_BOARD_KEY],
+    ['images-new', 'images', DomainColor.green, IMAGE_BOARD_KEY],
+    ['images-new-red', 'images', DomainColor.red, IMAGE_RED_BOARD_KEY],
+  ] as const)(
+    '%s: same key, entry, TTL, lock and board read',
+    async (boardId, entity, domain, key) => {
+      const marker = dbMock.dbRead.keyValue.findUnique;
+      const query = dbMock.dbRead.$queryRaw;
+      // The existing writer: a read that misses refills the entry.
+      expect(await getNewCreatorUserIds({ entity, domain })).toEqual([7, 3]);
+      const onDemand = setsFor(key);
+      const onDemandLocks = lock.mock.calls.slice();
+      const onDemandDels = del.mock.calls.slice();
+      const onDemandMarkers = marker.mock.calls.slice();
+      const onDemandQueryValues = query.mock.calls.map((c) => c.slice(1));
+
+      packedSet.mockClear();
+      lock.mockClear();
+      del.mockClear();
+      marker.mockClear();
+      query.mockClear();
+      expect(await refreshNewCreatorBoard(boardId)).toBe('wrote');
+      const job = setsFor(key);
+
+      for (const writes of [onDemand, job]) {
+        expect(writes).toHaveLength(1);
+        expect(writes[0]).toEqual([
+          key,
+          { data: [7, 3], cachedAt: expect.any(Number) },
+          { EX: 7200 },
+          { compress: false, cacheName: undefined },
+        ]);
+      }
+      expect(onDemandLocks).toEqual([[`cache-lock:${key}`, '1', 10]]);
+      expect(lock.mock.calls).toEqual([[`cache-lock:${key}`, '1', 10]]);
+      expect(onDemandDels).toEqual([[`cache-lock:${key}`]]);
+      expect(del.mock.calls).toEqual([[`cache-lock:${key}`]]);
+      // Both read THIS board: its populated marker, and the board id bound into the query.
+      for (const markers of [onDemandMarkers, marker.mock.calls])
+        expect(markers).toEqual([[{ where: { key: `leaderboard:populated:${boardId}` } }]]);
+      const jobQueryValues = query.mock.calls.map((c) => c.slice(1));
+      for (const values of [onDemandQueryValues, jobQueryValues]) {
+        expect(values).toHaveLength(1);
+        expect(values[0]).toContain(boardId);
+      }
+    }
+  );
 
   it('a held lock writes nothing (lock_held); a refused write is write_failed', async () => {
     lock.mockResolvedValue(false as never);
-    expect(await refreshModelNewCreatorBoard('new_creators')).toBe('lock_held');
+    expect(await refreshNewCreatorBoard('new_creators')).toBe('lock_held');
     expect(packedSet).not.toHaveBeenCalled();
     expect(dbMock.dbRead.$queryRaw).not.toHaveBeenCalled();
 
     lock.mockResolvedValue(true as never);
     packedSet.mockRejectedValue(new Error('cluster down'));
-    expect(await refreshModelNewCreatorBoard('new_creators')).toBe('write_failed');
+    expect(await refreshNewCreatorBoard('new_creators')).toBe('write_failed');
   });
   it('a lock command that throws is lock_failed, not lock_held, and reads and writes nothing', async () => {
     lock.mockRejectedValue(new Error('cluster down'));
-    expect(await refreshModelNewCreatorBoard('new_creators')).toBe('lock_failed');
-    expect(lock.mock.calls).toEqual([[`cache-lock:${BOARD_KEY}`, '1', 10]]);
+    expect(await refreshNewCreatorBoard('images-new')).toBe('lock_failed');
+    expect(lock.mock.calls).toEqual([[`cache-lock:${IMAGE_BOARD_KEY}`, '1', 10]]);
     expect(packedSet).not.toHaveBeenCalled();
     expect(dbMock.dbRead.$queryRaw).not.toHaveBeenCalled();
   });
@@ -231,10 +263,15 @@ describe('the job counts each key by outcome', () => {
       'personal-hot-lead-candidates|wrote': 1,
       'new-creators:new_creators|wrote': 1,
       'new-creators:new_creators-red|wrote': 1,
+      'new-creators:images-new|wrote': 1,
+      'new-creators:images-new-red|wrote': 1,
     });
 
-    // The candidate lock held, the sfw board's write refused, the red board's read failing.
-    lock.mockImplementation((async (k: string) => !k.endsWith('candidates')) as never);
+    // The candidate lock held, the sfw models board's write refused, the red models board's read
+    // failing, and the red images board's lock held.
+    lock.mockImplementation(
+      (async (k: string) => !k.endsWith('candidates') && !k.endsWith('images-new-red')) as never
+    );
     packedSet.mockImplementation((async (k: string) => {
       if (k === BOARD_KEY) throw new Error('cluster down');
       return 'OK';
@@ -250,6 +287,9 @@ describe('the job counts each key by outcome', () => {
       'new-creators:new_creators|write_failed': 1,
       'new-creators:new_creators-red|wrote': 1,
       'new-creators:new_creators-red|error': 1,
+      'new-creators:images-new|wrote': 2,
+      'new-creators:images-new-red|wrote': 1,
+      'new-creators:images-new-red|lock_held': 1,
     });
   });
 
@@ -259,6 +299,8 @@ describe('the job counts each key by outcome', () => {
       'personal-hot-lead-candidates',
       'new-creators:new_creators',
       'new-creators:new_creators-red',
+      'new-creators:images-new',
+      'new-creators:images-new-red',
     ])
       expect(before[`${key}|lock_failed`]).toBeGreaterThanOrEqual(0);
     lock.mockRejectedValue(new Error('cluster down'));
@@ -273,6 +315,8 @@ describe('the job counts each key by outcome', () => {
       'personal-hot-lead-candidates|lock_failed': 1,
       'new-creators:new_creators|lock_failed': 1,
       'new-creators:new_creators-red|lock_failed': 1,
+      'new-creators:images-new|lock_failed': 1,
+      'new-creators:images-new-red|lock_failed': 1,
     });
     expect(packedSet).not.toHaveBeenCalled();
   });
