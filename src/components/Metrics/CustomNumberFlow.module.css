@@ -1,17 +1,16 @@
 .wrapper {
-  /* The digit row pitch, snapped to whole px: a fractional pitch (non-default root font size) makes
+  /* The digit row height, snapped to whole px: a fractional row (non-default root font size) makes
      each digit round differently from plain text. Same as 1em at 12/14/16/20px. */
   --cnf-row: 1em;
-  /* Clear space between stack rows. Firefox can paint a glyph a pixel or two past its row (font
-     metrics, rounding at a fractional position); with rows touching, that showed the top of the
-     next digit as a thin line under the count. */
+  /* Clear space between stack rows, so a glyph painted a pixel or two past its row (Firefox font
+     metrics, rounding at a fractional position) stays outside its neighbour's window. */
   --cnf-gap: 4px;
   display: inline-flex;
   align-items: baseline;
   font-variant-numeric: tabular-nums;
   position: relative;
   white-space: nowrap;
-  /* Pin line-height: the digit stack rolls in --cnf-row steps inside a
+  /* Pin line-height: each stack row is one --cnf-row line inside a
      height:--cnf-row; overflow:hidden window, so any inherited line-height drift
      (e.g. CurrencyBadge sets lineHeight:1.5) bleeds adjacent stack rows into
      the clip window — garbled half-glyphs / misaligned digits. Self-protect

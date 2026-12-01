@@ -112,6 +112,9 @@ async function measure(
     digitFontSize: getComputedStyle(pair.querySelector('[data-testid="cnf-digit"]')!).fontSize,
     rowPitch: `${stackRows(pair)[0].height}px`,
     rowStep: `${stackRows(pair)[1].top - stackRows(pair)[0].top}px`,
+    gap: getComputedStyle(pair.querySelector('[data-testid="cnf-digit"]')!.parentElement!)
+      .getPropertyValue('--cnf-gap')
+      .trim(),
   };
 }
 
@@ -152,7 +155,8 @@ describe('AnimatedCount digit rows', () => {
       const m = await measure(structure, 280389, 18, 0);
       expect(Number.isInteger(parseFloat(m.digitWindow))).toBe(true);
       expect(m.rowPitch).toBe(m.digitWindow);
-      expect(m.rowStep).toBe(`${parseFloat(m.digitWindow) + 4}px`);
+      expect(parseFloat(m.gap)).toBeGreaterThan(0);
+      expect(m.rowStep).toBe(`${parseFloat(m.digitWindow) + parseFloat(m.gap)}px`);
       if (structure !== 'mantine badge') expect(m.digitWindow).toBe('16px');
     });
   }
