@@ -17,6 +17,7 @@ import { useCurrentUser } from '~/hooks/useCurrentUser';
 import type { PostsInfiniteModel } from '~/server/services/post.service';
 import { CosmeticEntity } from '~/shared/utils/prisma/enums';
 import classes from './PostsCard.module.css';
+import { isPublished } from '~/components/Storyline/storyline.utils';
 import { TwCard } from '~/components/TwCard/TwCard';
 import { TwCosmeticWrapper } from '~/components/TwCosmeticWrapper/TwCosmeticWrapper';
 import { useTrackImpression } from '~/components/TrackView/useTrackImpression';
@@ -66,7 +67,7 @@ export function PostsCard({
                               image={image}
                               currentCosmetic={cosmetic}
                             />
-                            {publishedAt && !scheduledAt && (
+                            {isPublished({ publishedAt }) && (
                               <AddToFolderMenuItem type="Post" id={id} />
                             )}
                           </>

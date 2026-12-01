@@ -265,6 +265,7 @@ export default function FolderEditModal({ folder, user }: FolderEditModalProps) 
             userId={user.id}
             username={user.username}
             kinds={['Image', 'Model', 'Article', 'Post']}
+            listName="folder"
             selected={items.map((item) => ({ entityType: item.type, entityId: item.id }))}
             limit={profileFolderLimits.editorItems}
             fullMessage={`The editor holds up to ${profileFolderLimits.editorItems} items.`}

@@ -251,7 +251,7 @@ describe('getFolderSummaries', () => {
     ]);
   });
 
-  it('counts and shows published posts at their own rating, like the posts feed', async () => {
+  it('counts and shows published posts at their own rating', async () => {
     await item(1, 'imageId');
     for (let id = 101; id <= 106; id++) await item(id, 'postId');
     await pg.exec(`

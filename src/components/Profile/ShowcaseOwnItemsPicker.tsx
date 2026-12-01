@@ -45,6 +45,7 @@ export function ShowcaseOwnItemsPicker<K extends Kind = 'Image' | 'Model'>({
   limit,
   onToggle,
   kinds = ['Image', 'Model'] as K[],
+  listName = 'showcase',
   fullMessage = `Your showcase is full (${limit}). Remove an item above to add another.`,
 }: {
   userId: number;
@@ -53,6 +54,8 @@ export function ShowcaseOwnItemsPicker<K extends Kind = 'Image' | 'Model'>({
   limit: number;
   onToggle: (item: { entityType: NoInfer<K>; entityId: number }) => void;
   kinds?: K[];
+  /** The list the tiles add to, for screen readers: "Add to {listName}: …". */
+  listName?: string;
   fullMessage?: string;
 }) {
   const [kind, setKind] = useState<Kind>(kinds[0]);
@@ -228,7 +231,7 @@ export function ShowcaseOwnItemsPicker<K extends Kind = 'Image' | 'Model'>({
                 }
                 aria-pressed={chosen}
                 aria-label={
-                  (chosen ? 'Remove from showcase: ' : 'Add to showcase: ') +
+                  `${chosen ? 'Remove from' : 'Add to'} ${listName}: ` +
                   (tile.name ?? `${tile.entityType.toLowerCase()} ${tile.entityId}`)
                 }
                 className={clsx(
