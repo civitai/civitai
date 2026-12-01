@@ -51,38 +51,38 @@ export async function readVectors(
   const out = new Map<number, number[]>();
   let next = 0;
   let failed = false;
+  // The first failure stops every worker taking another batch; the run is skipped anyway.
+  const readBatch = async (batch: number[]) => {
+    let res: Response;
+    try {
+      res = await doFetch(endpoint, {
+        method: 'POST',
+        // The api-key header would follow a redirect to another origin.
+        redirect: 'error',
+        headers,
+        body: JSON.stringify({ ids: batch, with_payload: false, with_vector: true }),
+      });
+    } catch (cause) {
+      throw new VectorReadError('vector read failed', { cause });
+    }
+    if (!res.ok) throw new VectorReadError(`vector read answered ${res.status}`);
+    const body = (await res.json().catch(() => null)) as {
+      result?: Array<{ id: number | string; vector?: unknown }>;
+    } | null;
+    if (!Array.isArray(body?.result)) throw new VectorReadError('vector read: no result array');
+    for (const p of body.result)
+      if (Array.isArray(p.vector)) out.set(Number(p.id), p.vector as number[]);
+  };
   const worker = async () => {
     while (!failed && next < batches.length) {
-      const batch = batches[next++];
-      let res: Response;
       try {
-        res = await doFetch(endpoint, {
-          method: 'POST',
-          // The api-key header would follow a redirect to another origin.
-          redirect: 'error',
-          headers,
-          body: JSON.stringify({ ids: batch, with_payload: false, with_vector: true }),
-        });
-      } catch (cause) {
-        throw new VectorReadError('vector read failed', { cause });
-      }
-      if (!res.ok) throw new VectorReadError(`vector read answered ${res.status}`);
-      const body = (await res.json().catch(() => null)) as {
-        result?: Array<{ id: number | string; vector?: unknown }>;
-      } | null;
-      if (!Array.isArray(body?.result)) throw new VectorReadError('vector read: no result array');
-      for (const p of body.result)
-        if (Array.isArray(p.vector)) out.set(Number(p.id), p.vector as number[]);
-    }
-  };
-  // The first failure stops the other workers taking new batches; the run is skipped anyway.
-  await Promise.all(
-    Array.from({ length: Math.min(concurrency, batches.length) }, () =>
-      worker().catch((e) => {
+        await readBatch(batches[next++]);
+      } catch (e) {
         failed = true;
         throw e;
-      })
-    )
-  );
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, batches.length) }, worker));
   return out;
 }

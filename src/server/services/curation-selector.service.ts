@@ -1,6 +1,7 @@
 import { VectorReadError } from '@civitai/shared/vector-read';
 import { env } from '~/env/server';
 import { Tracker } from '~/server/clickhouse/tracker';
+import { logToAxiom } from '~/server/logging/client';
 import { dbWrite } from '~/server/db/client';
 import { gateKept, parseExcludedTagIds } from '~/server/services/curation-gate';
 import { AUTO_FEATURE_SURFACE, buildInsertSql } from '~/server/services/curation-exclusion.service';
@@ -97,7 +98,10 @@ export async function runSelector<T extends { imageId: number }>(
     return await select(candidates, flag, opts);
   } catch (e) {
     if (!opts.dryRun) throw e;
-    return { status: 'skip', reason: 'error', error: (e as Error).message, candidates };
+    // Loud even in shadow: the shadow day is where a bad config or a refused read must show up.
+    const error = (e as Error).message;
+    logToAxiom({ type: 'error', name: 'curation-selector', message: error });
+    return { status: 'skip', reason: 'error', error, candidates };
   }
 }
 
