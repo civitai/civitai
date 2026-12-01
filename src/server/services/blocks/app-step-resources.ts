@@ -421,8 +421,8 @@ function collectAppStepVersionIds(input: unknown): number[] {
  * its coverage or base-model rules: training steps name base checkpoints that are not covered for
  * generation.
  *
- * An `ecosystem` field also caps the output when it names a restricted ecosystem (our key, ignoring
- * case), whether or not the step names a version, and when its value can't be read before the run.
+ * An `ecosystem` field also caps the output when it names a restricted ecosystem (our key ignoring
+ * case, or our generator's spelling of it), whether or not the step names a version, and when its value can't be read before the run.
  * @stopgap: app-step-ecosystem-cap (this paragraph)
  */
 export async function checkAppStepResources(
@@ -470,12 +470,21 @@ export async function checkAppStepResources(
 }
 
 // @stopgap: app-step-ecosystem-cap (from here to the end of `ecosystemFieldsCapOutput`)
-const capsEcosystem = (spelling: unknown) =>
-  typeof spelling === 'string' &&
-  capsGenerationOutput({
+// Orchestrator `ecosystem` spellings our generator sends that are not our key, ignoring case.
+const ECOSYSTEM_BY_ORCHESTRATOR_SPELLING: ReadonlyMap<string, string> = new Map([
+  ['ideogram4', 'Ideogram'],
+]);
+
+const capsEcosystem = (spelling: unknown) => {
+  if (typeof spelling !== 'string') return false;
+  const trimmed = spelling.trim();
+  return capsGenerationOutput({
     baseModels: [],
-    ecosystem: getEcosystemByAirSegment(spelling.trim())?.key,
+    ecosystem:
+      ECOSYSTEM_BY_ORCHESTRATOR_SPELLING.get(trimmed.toLowerCase()) ??
+      getEcosystemByAirSegment(trimmed)?.key,
   });
+};
 
 // A `format` writes the argument into a string this check never sees.
 const PLAIN_REF_KEYS: ReadonlySet<string> = new Set(['$ref', 'path', 'default']);

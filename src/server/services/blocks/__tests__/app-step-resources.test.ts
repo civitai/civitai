@@ -111,6 +111,10 @@ describe('checkAppStepResources', () => {
 
     it.each([
       ['a pass-through step', () => check(fibo)],
+      [
+        'a pass-through step spelled the way our generator sends Ideogram',
+        () => check({ ...fibo, ecosystem: 'ideogram4' }),
+      ],
       // Mixed case: the orchestrator spelling is matched to our key ignoring case.
       ['a workflow step', () => checkWorkflow(workflow('Fibo2'))],
       [

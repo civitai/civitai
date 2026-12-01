@@ -16,6 +16,7 @@ const EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.mjs', '.svelte', '.go', '.md
 const SELF = 'src/server/services/__tests__/no-untracked-stopgap.test.ts';
 
 const TAG = /@stopgap: ([a-z0-9-]+)/g;
+const TEST_OR_DOC = /\.test\.[a-z]+$|(^|\/)__tests__\/|\.md$/;
 const ENTRY = /^## ([a-z0-9-]+)\s*$/gm;
 
 function walk(dir: string, out: string[] = []): string[] {
@@ -58,8 +59,10 @@ describe('every stopgap is in the ledger, and every ledger entry is still in the
     expect(missing, `add a "## <slug>" entry to ${LEDGER}`).toEqual([]);
   });
 
+  // A tag left in a test or a doc does not keep an entry alive once the code it covered is gone.
   it('every ledger entry still tags some code', () => {
-    const stale = [...entries.keys()].filter((slug) => !tagged.has(slug));
+    const isCode = (file: string) => !TEST_OR_DOC.test(file);
+    const stale = [...entries.keys()].filter((slug) => !tagged.get(slug)?.some(isCode));
     expect(stale, `the code is gone: delete its entry from ${LEDGER}`).toEqual([]);
   });
 
