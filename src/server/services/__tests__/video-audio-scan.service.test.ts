@@ -232,7 +232,7 @@ describe('createImageIngestionRequest with the audio scan on', () => {
     type: 'video' as const,
     callbackUrl: 'https://civitai.test/api/webhooks/image-scan-result?token=t',
   };
-  // The rating-v2 shadow scan, an image's other second workflow, is covered in its own suite.
+  // Shadow scan off: it would add a second submit to the call counts asserted here.
   beforeEach(() =>
     mockIsFlipt.mockReset().mockImplementation(async (flag) => flag !== 'image-axis-shadow-scan')
   );

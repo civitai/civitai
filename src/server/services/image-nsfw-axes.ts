@@ -96,7 +96,7 @@ const KEEP_MODERATOR = Prisma.sql`WHEN "nsfwAxes" & ${Prisma.raw(
   String(MODERATOR_BIT)
 )} <> 0 THEN "nsfwAxes"`;
 
-/** A scan's axes, its sexual high-water the greater of the stored one and the new sexual level. */
+/** Packed axes; sexual high-water = max(stored, new sexual level). */
 function scanAxesValue(axes: RatingAxes): Prisma.Sql {
   const rated = packNsfwAxes({
     sexual: axes.sexual,

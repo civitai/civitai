@@ -429,8 +429,7 @@ export async function createImageIngestionRequest({
   // Not awaited: the shadow audio scan must not slow or fail the visual submit.
   if (data && type === 'video' && callbackUrl)
     void submitVideoAudioScan({ imageId, mediaUrl: edgeUrl, priority });
-  // Not awaited, for the same reason. Rateable here means an image whose URL passed the guard above:
-  // the same URL the main scan was just sent.
+  // Not awaited, for the same reason. The URL is the one the main scan was just sent.
   if (data && type === 'image' && callbackUrl)
     void submitRatingV2ShadowScan({ imageId, mediaUrl: edgeUrl }).catch((error) =>
       logToAxiom({
