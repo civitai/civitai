@@ -68,7 +68,9 @@ export type ListingMediaItem = {
  * (`isListingImageVisible`: scanned, not flagged, not restricted, not Blocked); null otherwise,
  * so the image is never published.
  */
-function publishableRating(image: ListingMediaImage | null | undefined): MediaRating | null {
+function publishableRating(
+  image: Omit<ListingMediaImage, 'type'> | null | undefined
+): MediaRating | null {
   if (!image?.url || !isListingImageVisible(image, allBrowsingLevelsFlag)) return null;
   return imageRatingOfNsfwLevel(image.nsfwLevel);
 }
@@ -88,20 +90,23 @@ export function registryListingMedia(row: {
   const out: ListingMediaItem[] = [];
   const push = (
     image: ListingMediaImage | null | undefined,
-    item: (url: string) => Omit<ListingMediaItem, 'nsfwLevel' | 'rating'>
+    item: (url: string, image: ListingMediaImage) => Omit<ListingMediaItem, 'nsfwLevel' | 'rating'>
   ) => {
     const rating = publishableRating(image);
-    if (image?.url && rating) out.push({ ...item(image.url), nsfwLevel: image.nsfwLevel, rating });
+    if (image?.url && rating)
+      out.push({ ...item(image.url, image), nsfwLevel: image.nsfwLevel, rating });
   };
   const icon = (host: 'any' | 'red') => (url: string) => ({
     slot: 'icon' as const,
     host,
     url: listingIconUrl({ url }) as string,
   });
-  const cover = (host: 'any' | 'red') => (url: string) => ({
+  // A video cover is published as its STILL frame: the read model and every registry consumer
+  // render this url as an image (no field carries a playable rendition yet).
+  const cover = (host: 'any' | 'red') => (url: string, image: ListingMediaImage) => ({
     slot: 'cover' as const,
     host,
-    url: listingCoverUrl({ url }, null) as string,
+    url: listingCoverUrl({ url, type: image.type }, null) as string,
   });
   push(row.icon, icon('any'));
   push(row.cover, cover('any'));

@@ -3405,8 +3405,8 @@ async function listingFactsForRequests(
       userId: true,
       // `id` + `nsfwLevel` beside the url: the review holds an above-SFW image behind a
       // click-to-reveal on civitai.com (moderator-only).
-      icon: { select: { id: true, url: true, nsfwLevel: true } },
-      cover: { select: { id: true, url: true, nsfwLevel: true } },
+      icon: { select: { id: true, url: true, nsfwLevel: true, type: true } },
+      cover: { select: { id: true, url: true, nsfwLevel: true, type: true } },
       metric: { select: { openCount: true } },
     },
   })) as JoinedListing[];

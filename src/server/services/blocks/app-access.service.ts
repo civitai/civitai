@@ -1120,7 +1120,7 @@ async function hydrateMyAppListings(
       appBlockId: true,
       updatedAt: true,
       icon: { select: { url: true } },
-      cover: { select: { url: true } },
+      cover: { select: { url: true, type: true } },
       iconId: true,
       coverId: true,
       description: true,
