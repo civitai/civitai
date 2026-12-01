@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { ImageSort } from '~/server/common/enums';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import {
@@ -77,7 +78,8 @@ import { getPackMembers, purchaseCosmeticPack } from '~/server/services/cosmetic
 import { delistPacksContaining } from '~/server/services/creator-shop-pack.service';
 import { appendItemHistory, shopItemDisplayMeta } from '~/server/services/creator-shop.data';
 import { lockShopItem } from '~/server/services/creator-shop-lock';
-import { isOrnamentCosmeticData, stickerUsesFromCosmeticData } from '~/shared/utils/sticker-token';
+import { isOrnamentData } from '~/shared/utils/ornament';
+import { stickerUsesFromCosmeticData } from '~/shared/utils/sticker-token';
 import {
   getCosmeticArtworkUrl,
   queueCosmeticPerceptualHash,
@@ -1193,11 +1195,14 @@ export const getShopSectionsWithItems = async ({
           },
         })),
         image: !!section.image
-          ? {
-              ...section.image,
-              meta: section.image.meta as ImageMetaProps,
-              metadata: section.image.metadata as MixedObject,
-            }
+          ? imageForViewer(
+              {
+                ...section.image,
+                meta: section.image.meta as ImageMetaProps,
+                metadata: section.image.metadata as MixedObject,
+              },
+              false
+            )
           : section.image,
       }))
   );
@@ -1514,7 +1519,7 @@ export const purchaseCosmeticShopItem = async ({
       });
       if (unlimited)
         throw throwBadRequestError(
-          isOrnamentCosmeticData(singleCosmetic.data)
+          isOrnamentData(singleCosmetic.data)
             ? 'You already own this ornament'
             : 'You already have unlimited uses of this sticker'
         );

@@ -432,10 +432,10 @@ func TestSearchProfanityOnlyOnTheSFWSite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v := s.searchProfanityVerdict(context.Background(), true, "red", req); v != profanity.Clean {
+	if v := s.searchProfanityVerdict(context.Background(), true, "red", req.QueryTexts()); v != profanity.Clean {
 		t.Fatalf("red host: %s, want clean (the check does not run)", v)
 	}
-	if v := s.searchProfanityVerdict(context.Background(), true, "green", req); v != profanity.Unproven {
+	if v := s.searchProfanityVerdict(context.Background(), true, "green", req.QueryTexts()); v != profanity.Unproven {
 		t.Fatalf("green host, no lists: %s, want unproven", v)
 	}
 	if got := testutil.ToFloat64(counts.WithLabelValues("serve", "unproven", profanity.ReasonUnconfigured)); got != 1 {

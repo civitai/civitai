@@ -415,6 +415,23 @@ describe('approving an appeal on an image whose metadata is not an object', () =
   });
 });
 
+describe('approving an appeal on an image a rule held', () => {
+  it('drops the rule keys and keeps the rest of the metadata', async () => {
+    await db.query(
+      `UPDATE "Image" SET "metadata" = '{"keep": 1, "ruleId": "rule-csam-1", "ruleReason": "csam hold"}'::jsonb WHERE "id" = $1`,
+      [IMAGE_ID]
+    );
+
+    await approve();
+
+    const { rows } = await db.query<{ metadata: unknown }>(
+      `SELECT "metadata" FROM "Image" WHERE "id" = $1`,
+      [IMAGE_ID]
+    );
+    expect(rows[0]).toEqual({ metadata: { keep: 1 } });
+  });
+});
+
 describe('rejecting an appeal on a rating-locked Blocked image', () => {
   it('leaves the level, the lock and the blocklist alone', async () => {
     await resolveImageAppeal({

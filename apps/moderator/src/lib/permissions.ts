@@ -243,6 +243,9 @@ export const PERMISSIONS = [
   { id: 'cases.act', label: 'Import, send, pause and act on takedown cases' },
   { id: 'cases.pii', label: 'Read claimant and recipient details on takedown cases' },
   { id: 'cases.unpause', label: 'Resume paused takedown notice sends' },
+  // The scan minor review list decides which scanned images go to a moderator for minor review, so
+  // editing it is apart from the `/blocklists` page grant that opens every other list.
+  { id: 'blocklists.scanMinorReview', label: 'Edit the Scan Minor Review Tag list' },
 ] as const satisfies readonly { id: string; label: string }[];
 
 export type Permission = (typeof PERMISSIONS)[number];

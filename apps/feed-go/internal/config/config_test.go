@@ -296,6 +296,10 @@ func TestLoadGetAllServeNewCreatorsPublishedRangeDefaultsOff(t *testing.T) {
 		{"FEED_GO_GETALL_SERVE_INPUT_PAGE", func(c *Config) bool { return c.GetAllServeInputPage }},
 		{"FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY", func(c *Config) bool { return c.GetAllServeInputUnknownKey }},
 		{"FEED_GO_GETALL_SERVE_INPUT_PENDING", func(c *Config) bool { return c.GetAllServeInputPending }},
+		{"FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CANDIDATES_MISS", func(c *Config) bool { return c.GetAllServePersonalLeadCandidatesMiss }},
+		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS needs the primary pool to load on:
+		// TestPersonalLeadHiddenMissNeedsThePrimaryPool.
+		{"FEED_GO_GETALL_SERVE_PERSONAL_LEAD_FAILED", func(c *Config) bool { return c.GetAllServePersonalLeadFailed }},
 		{"FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY", func(c *Config) bool { return c.GetAllServeInputPoiMinorOnly }},
 		{"FEED_GO_GETALL_SERVE_LEVEL_ABSENT", func(c *Config) bool { return c.GetAllServeLevelAbsent }},
 		{"FEED_GO_GETALL_NULL_PARITY", func(c *Config) bool { return c.GetAllNullParity }},
@@ -1734,5 +1738,127 @@ func TestLoadGalleryPostIDAndStrippedKeysPortsDefaultOff(t *testing.T) {
 		if c.GalleryServeInputPostID != want || c.GalleryServeStrippedKeys != want {
 			t.Errorf("%q -> postId %v, stripped keys %v, want %v", in, c.GalleryServeInputPostID, c.GalleryServeStrippedKeys, want)
 		}
+	}
+}
+
+// The gallery's hidden-view port is off unless set.
+func TestLoadGalleryHiddenPortDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_GALLERY_SERVE_INPUT_HIDDEN", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.GalleryServeInputHidden != want {
+			t.Errorf("FEED_GO_GALLERY_SERVE_INPUT_HIDDEN=%q -> %v, want %v", in, c.GalleryServeInputHidden, want)
+		}
+	}
+}
+
+// The gallery's creator-scope port is off unless set.
+func TestLoadGalleryUserPortDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_GALLERY_SERVE_INPUT_USER", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.GalleryServeInputUser != want {
+			t.Errorf("FEED_GO_GALLERY_SERVE_INPUT_USER=%q -> %v, want %v", in, c.GalleryServeInputUser, want)
+		}
+	}
+}
+
+// The gallery's gallery-settings-miss port is off unless set.
+func TestLoadGallerySettingsMissPortDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_GALLERY_SERVE_GALLERY_SETTINGS_MISS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.GalleryServeGallerySettingsMiss != want {
+			t.Errorf("FEED_GO_GALLERY_SERVE_GALLERY_SETTINGS_MISS=%q -> %v, want %v", in, c.GalleryServeGallerySettingsMiss, want)
+		}
+	}
+}
+
+// The gallery's filter-store keys port is off unless set.
+func TestLoadGalleryFilterKeysPortDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_GALLERY_SERVE_FILTER_KEYS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.GalleryServeFilterKeys != want {
+			t.Errorf("FEED_GO_GALLERY_SERVE_FILTER_KEYS=%q -> %v, want %v", in, c.GalleryServeFilterKeys, want)
+		}
+	}
+}
+
+// The gallery's unmapped-sort answer is off unless set.
+func TestLoadGalleryUnmappedSortsDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_GALLERY_ANSWER_UNMAPPED_SORTS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.GalleryAnswerUnmappedSorts != want {
+			t.Errorf("FEED_GO_GALLERY_ANSWER_UNMAPPED_SORTS=%q -> %v, want %v", in, c.GalleryAnswerUnmappedSorts, want)
+		}
+	}
+}
+
+// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS reads the block lists from the primary pool, the one
+// feed-go opens from DATABASE_URL (its read-only primary login) only for the primary-reading
+// write-back lookups (OpensPrimary). With that pool not opened, Load refuses the switch; with it, the
+// switch loads and the pool's URL is DATABASE_URL, not the API-key write login's.
+func TestPersonalLeadHiddenMissNeedsThePrimaryPool(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS", "true")
+	t.Setenv("FEED_GO_API_KEY_WRITE_DATABASE_URL", "x://apikey-write")
+	for name, env := range map[string]map[string]string{
+		"no write-back":                 {"FEED_GO_COMPUTE_MISSES": "true", "FEED_GO_CACHE_WRITEBACK": "", "DATABASE_URL": "x://primary"},
+		"write-back reading no primary": {"FEED_GO_COMPUTE_MISSES": "true", "FEED_GO_CACHE_WRITEBACK": "metrics", "DATABASE_URL": "x://primary"},
+		"misses not computed":           {"FEED_GO_COMPUTE_MISSES": "false", "FEED_GO_CACHE_WRITEBACK": "image-frames", "DATABASE_URL": "x://primary"},
+	} {
+		for k, v := range env {
+			t.Setenv(k, v)
+		}
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS needs the primary pool") {
+			t.Errorf("%s: %v, want the primary-pool refusal", name, err)
+		}
+	}
+	t.Setenv("FEED_GO_COMPUTE_MISSES", "true")
+	t.Setenv("FEED_GO_CACHE_WRITEBACK", "image-frames")
+	t.Setenv("DATABASE_URL", "x://primary")
+	c, err := Load()
+	if err != nil || !c.OpensPrimary() || c.PrimaryDatabaseURL != "x://primary" || !c.GetAllServePersonalLeadHiddenMiss {
+		t.Fatalf("with the primary pool: %v, opens %v, primary %q", err, c != nil && c.OpensPrimary(), c.PrimaryDatabaseURL)
+	}
+	// Control: the switch off loads without the pool.
+	t.Setenv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS", "")
+	t.Setenv("FEED_GO_CACHE_WRITEBACK", "")
+	if _, err := Load(); err != nil {
+		t.Fatalf("off: %v", err)
 	}
 }

@@ -3602,6 +3602,25 @@ export interface EventTurfFlagSticker {
   createdAt: Date;
 }
 
+export interface EventTree {
+  id: number;
+  event: string;
+  status: string;
+  recipe: string;
+  band: string | null;
+  workflowId: string | null;
+  postId: number | null;
+  imageId: number | null;
+  slot: number | null;
+  failReason: string | null;
+  createdAt: Date;
+  readyAt: Date | null;
+  stagedAt: Date | null;
+  fullAt: Date | null;
+  shippedAt: Date | null;
+  shipDoneAt: Date | null;
+}
+
 export interface CreatorMilestone {
   key: string;
   track: string;

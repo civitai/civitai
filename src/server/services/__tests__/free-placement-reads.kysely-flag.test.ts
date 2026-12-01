@@ -37,6 +37,7 @@ import {
   getFreePlacementAllowance,
   hasUsedFreePlacementOn,
 } from '~/server/services/free-placement.service';
+import { eventWaivedWhere, teamWaivedWhere } from '~/server/services/placement-count-predicates';
 import { FREE_PLACEMENTS_PER_DAY, freePlacementDayStart } from '~/shared/utils/placement';
 
 const q = vi.mocked(queries);
@@ -146,17 +147,19 @@ describe('the free-placement display counts', () => {
       remaining: Math.max(FREE_PLACEMENTS_PER_DAY - 1, 0),
     });
     expect(dbMock.dbRead.placement.count).not.toHaveBeenCalled();
-    // The day's free rows, then the team-waived share of them, both on the replica.
-    expect(q.countPlacements).toHaveBeenCalledTimes(2);
+    // The day's free rows, then the team- and event-waived shares of them, all on the replica.
+    expect(q.countPlacements).toHaveBeenCalledTimes(3);
     expect(q.countPlacements.mock.calls[0][0]).toBe(kyselyRead);
     expect(q.countPlacements.mock.calls[1][0]).toBe(kyselyRead);
+    expect(q.countPlacements.mock.calls[2][0]).toBe(kyselyRead);
     expect(kyselyRead).not.toBe(kyselyWrite);
     // The daily predicate, the one the claim's in-lock count takes.
-    expect(q.countPlacements.mock.calls[0][1]).toEqual({
-      placerId: PLACER,
-      free: true,
-      createdAt: { gte: freePlacementDayStart() },
-    });
+    const daily = { placerId: PLACER, free: true, createdAt: { gte: freePlacementDayStart() } };
+    expect(q.countPlacements.mock.calls[0][1]).toEqual(daily);
+    // Each waived share subtracts its own marker: a repeat of the team predicate would leave
+    // ornaments spending the allowance.
+    expect(q.countPlacements.mock.calls[1][1]).toEqual(teamWaivedWhere(daily));
+    expect(q.countPlacements.mock.calls[2][1]).toEqual(eventWaivedWhere(daily));
   });
 
   it.each([

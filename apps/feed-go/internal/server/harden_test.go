@@ -746,12 +746,11 @@ func TestMetricsEndpointLabelIsFeedEndpoint(t *testing.T) {
 	// feed_go_ssr_shadow_compare_viewer_total; 34: feed_go_trpc_entry_total (seeded on the three tRPC
 	// endpoints); 35: feed_go_v1_models_list_key_total (seeded on v1-models); 36:
 	// feed_go_v1_models_list_session_total (seeded on v1-models); 37: feed_go_feed_hydrate_retry_total
-	// (seeded on as-posts); 38: feed_go_v1_images_query_token_total (seeded on v1-images). Not gathered
-	// (no series seeded): feed_go_search_parity_index_reads_total and feed_go_search_parity_churn_total,
-	// site search's serve-parity churn check, now that site search is not replayed (its Node
-	// implementation is deleted).
-	if checked != 38 {
-		t.Fatalf("checked %d per-endpoint families, want 38 (a family was renamed or lost)", checked)
+	// (seeded on as-posts); 38: feed_go_v1_images_query_token_total (seeded on v1-images); 39:
+	// feed_go_personal_lead_miss_total (seeded on model-getall); 40: feed_go_v1_unknown_key_total (seeded on
+	// v1-images, v1-models and v1-models-id).
+	if checked != 40 {
+		t.Fatalf("checked %d per-endpoint families, want 40 (a family was renamed or lost)", checked)
 	}
 }
 
