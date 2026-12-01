@@ -182,7 +182,7 @@ export const NATIVE_DIALOG_RULE =
  * rule: nothing checks how an app uses maxBuzz.
  */
 export const MAX_BUZZ_RULE =
-  "- maxBuzz in a workflow body is the least a job reserves, not a maximum: a kind: 'step' job can be charged well above it. Never call it a maximum or a cap, and never rely on it to limit spend: the limit is page.buzzBudgetPerGen, which an estimate's overBudget is judged against, and the price to show is the estimate's cost.total.";
+  "- maxBuzz on a kind: 'step' body is the least the job reserves, not a maximum: the job can be charged well above it. Never call it a maximum or a cap, and never rely on it to limit spend: the limit is page.buzzBudgetPerGen, which an estimate's overBudget is judged against, and the price to show is the estimate's cost.total.";
 
 /**
  * A finished job whose output waits for its rating reads `processing` (and carries `ratingPending`)

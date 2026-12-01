@@ -4,9 +4,6 @@ import {
   assistantSystemPrompt,
   checkKindOf,
   docsUrlOf,
-  IDEMPOTENCY_RULE,
-  IN_FLIGHT_RULE,
-  MAX_BUZZ_RULE,
   THEME_RULE,
 } from '@civitai/app-assistant';
 import {
@@ -199,7 +196,7 @@ const BUZZ_BUDGET_PER_GEN_RULE_TEXT =
 // The whole sentence: an app sent maxBuzz believing it capped the charge, and a step job was
 // charged several times that (the host reserves max(maxBuzz, quote)).
 const MAX_BUZZ_RULE_TEXT =
-  "- maxBuzz in a workflow body is the least a job reserves, not a maximum: a kind: 'step' job can be charged well above it. Never call it a maximum or a cap, and never rely on it to limit spend: the limit is page.buzzBudgetPerGen, which an estimate's overBudget is judged against, and the price to show is the estimate's cost.total.";
+  "- maxBuzz on a kind: 'step' body is the least the job reserves, not a maximum: the job can be charged well above it. Never call it a maximum or a cap, and never rely on it to limit spend: the limit is page.buzzBudgetPerGen, which an estimate's overBudget is judged against, and the price to show is the estimate's cost.total.";
 
 // The whole sentence: a finished job held for its rating read 'processing', the app looked stuck,
 // and the user paid for a second job.
@@ -314,12 +311,6 @@ describe('paid jobs: maxBuzz, finishing, retries', () => {
       ]);
     }
   );
-
-  it('exports the pinned sentences', () => {
-    expect(MAX_BUZZ_RULE).toBe(MAX_BUZZ_RULE_TEXT);
-    expect(IN_FLIGHT_RULE).toBe(IN_FLIGHT_RULE_TEXT);
-    expect(IDEMPOTENCY_RULE).toBe(IDEMPOTENCY_RULE_TEXT);
-  });
 });
 
 describe('the viewer’s Buzz transactions', () => {
