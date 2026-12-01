@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/redis/go-redis/v9"
 
@@ -438,7 +439,8 @@ func (s *Server) searchMethod(r *http.Request) error {
 	if !searchAnsweredMethods[r.Method] {
 		return fallback.New("search-method-method")
 	}
-	if !searchRouted(r.URL) {
+	routed := searchRouted(r.URL) || (s.SearchAnswerMethodEscapedPath && searchRoutedEscaped(r.URL))
+	if !routed {
 		return fallback.New("search-method-path")
 	}
 	if !bodyless(r) {
@@ -476,6 +478,35 @@ func searchRouted(u *url.URL) bool {
 		}
 	}
 	return true
+}
+
+// searchRoutedEscaped reports whether Next routes an ESCAPED path (u.RawPath set, which searchRouted
+// refuses) to `/api/search/[...path]`: Next matches the raw path and decodes each catch-all segment
+// with decodeURIComponent, so it routes when every raw segment under SearchPath is non-empty and
+// decodes cleanly (valid escapes, valid UTF-8: otherwise decodeURIComponent throws and Next answers
+// 400), and no decoded segment is `.` or `..` (normalised first). Handed back besides (false): an
+// escaped slash (`%2F`, read differently across Next versions) and a decoded `token` in any case (the
+// sibling static route). The answer to such a request is the wrapper's, whatever the path says.
+// A raw backslash or raw non-ASCII byte is not one Next reads as decoded here (it redirects or its
+// HTTP parser refuses it); parity for those rests on the hand-back proxy, which forwards
+// url.URL.EscapedPath (re-escaping them, a path Next does route here) rather than the raw request URI.
+func searchRoutedEscaped(u *url.URL) bool {
+	if u.RawPath == "" {
+		return false
+	}
+	rest, ok := strings.CutPrefix(u.RawPath, SearchPath+"/")
+	if !ok || rest == "" || strings.Contains(strings.ToLower(rest), "%2f") {
+		return false
+	}
+	var decoded []string
+	for seg := range strings.SplitSeq(rest, "/") {
+		d, err := url.PathUnescape(seg)
+		if err != nil || seg == "" || !utf8.ValidString(d) || d == "" || d == "." || d == ".." {
+			return false
+		}
+		decoded = append(decoded, d)
+	}
+	return !strings.EqualFold(strings.Join(decoded, "/"), "token")
 }
 
 // writeSearchMethod writes the wrapper's answer (searchMethod) as Node does: the headers

@@ -11,6 +11,8 @@ import type {
   OwnerRemoveCrucibleEntrySchema,
   WithdrawCrucibleEntrySchema,
   UpdateCrucibleSchema,
+  SetCrucibleStartingImagesSchema,
+  GetCrucibleStartingImagesSchema,
   GetFeaturedCrucibleSchema,
   CreateCrucibleInputSchema,
   GetCrucibleByIdSchema,
@@ -33,6 +35,8 @@ import {
   getCrucibleJudgeEligibility,
 } from '~/server/services/crucible-eligibility.service';
 import { toggleCrucibleFollow } from '~/server/services/crucible-engagement.service';
+import { setCrucibleStartingImages } from '~/server/services/crucible-starting-images.service';
+import { throwAuthorizationError } from '~/server/utils/errorHandling';
 import { logToAxiom } from '~/server/logging/client';
 import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
 import { boundExcludedUserIds } from '~/server/utils/excluded-user-ids';
@@ -69,6 +73,7 @@ import {
   withEntryCounts,
   getAllBlockedCreatorIds,
   getBlockLists,
+  getCrucibleStartingImagesForViewer,
 } from '~/server/services/crucible.service';
 
 /** Bounded for a `notIn`; on overflow the viewer's own block list is dropped first. */
@@ -142,6 +147,7 @@ const crucibleForViewer = async ({
       heroImage: null,
       viewerEntries: [],
       prizeWinners: [],
+      managedStartingImages: null,
     };
   }
   if (crucible?.hiddenByScan) return null;
@@ -169,6 +175,8 @@ export const createCrucibleHandler = async ({
   input: CreateCrucibleInputSchema;
   ctx: ProtectedContext;
 }) => {
+  if (input.startingImages?.length && !ctx.features?.crucibleStartingImages)
+    throw throwAuthorizationError('Starting images are not available to you yet.');
   return createCrucible({
     ...input,
     userId: ctx.user.id,
@@ -427,6 +435,30 @@ export const updateCrucibleHandler = async ({
 }) => {
   return updateCrucible({ ...input, userId: ctx.user.id, isModerator: !!ctx.user.isModerator });
 };
+
+export const getCrucibleStartingImagesHandler = async ({
+  input,
+  ctx,
+}: {
+  input: GetCrucibleStartingImagesSchema;
+  ctx: Context;
+}) =>
+  getCrucibleStartingImagesForViewer({
+    ...input,
+    userId: ctx.user?.id,
+    isModerator: !!ctx.user?.isModerator,
+    isGreen: !!ctx.features?.isGreen,
+    blockedCreatorIds: await getAllBlockedCreatorIds(ctx.user),
+  });
+
+export const setCrucibleStartingImagesHandler = ({
+  input,
+  ctx,
+}: {
+  input: SetCrucibleStartingImagesSchema;
+  ctx: ProtectedContext;
+}) =>
+  setCrucibleStartingImages({ ...input, userId: ctx.user.id, isModerator: !!ctx.user.isModerator });
 
 export const getCreateEligibilityHandler = async ({ ctx }: { ctx: ProtectedContext }) => {
   return getCrucibleCreateEligibility(ctx.user.id);

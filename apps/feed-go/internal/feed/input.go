@@ -82,6 +82,12 @@ type Input struct {
 	// own posts scheduled for later (ImagesQuery.Scheduled), and the feed-service page refuses it
 	// without a creator scope (feedsvc.Query.Scheduled: an empty page). Never set by image.getInfinite.
 	Scheduled bool
+	// PostID is `postId` as the gallery reads it with GalleryPorts.PostID (0 = none, as Node's truthiness
+	// reads it): every getAllImages call keeps that post's images only (ImagesQuery.PostID), ordered by
+	// `i."index"` where it has no model scope (the pinned and sponsored posts always: the handler clears
+	// `modelId` there), and the feed-service page refuses it (`input:postId`, an empty page: the site's
+	// caller does not take a post in the requested sort). Never set by image.getInfinite (InfiniteInput's).
+	PostID int
 }
 
 // imagesSchema is getInfiniteImagesSchema's allow-list and defaults (why: the inputschema package doc).
@@ -143,7 +149,38 @@ type GalleryPorts struct {
 	// Scheduled is FEED_GO_GALLERY_SERVE_INPUT_SCHEDULED: compute a request with `scheduled`
 	// (Input.Scheduled). Off, a truthy one is the `input-scheduled` fallback.
 	Scheduled bool
+	// PostID is FEED_GO_GALLERY_SERVE_INPUT_POST_ID: compute a request with `postId` (Input.PostID).
+	// Off, a present one is the `input-postId` fallback.
+	PostID bool
+	// StrippedKeys is FEED_GO_GALLERY_SERVE_STRIPPED_KEYS: read the keys outside the schema that zod
+	// strips and nothing in the procedure's chain reads (galleryAbsentKeys) as absent, as
+	// image.getInfinite does. Off, each is the `input-unknown-key` fallback.
+	StrippedKeys bool
 }
+
+// galleryLegacyKeys are keys outside getInfiniteImagesSchema that clients the site does not ship send
+// to the gallery (the fallback log names them under `input-unknown-key`; nothing in src sends them):
+// zod strips them and nothing downstream reads them. TestGalleryStrippedKeysAreStrippedByZod fails
+// when the schema gains one.
+var galleryLegacyKeys = []string{"includeMeta"}
+
+// galleryAbsentKeys are the keys outside the schema ParseGallery reads as absent with
+// GalleryPorts.StrippedKeys: the tRPC client's own, the images feeds' URL query keys the site merges
+// into the gallery's input too (strippedURLKeys), the legacy ones image.getInfinite strips
+// (strippedLegacyKeys) and the gallery's own (galleryLegacyKeys). The deploy-gap risk is
+// image.getInfinite's (DESIGN.md §5.1).
+var galleryAbsentKeys = func() map[string]bool {
+	out := make(map[string]bool, len(trpcTransportKeys)+len(strippedURLKeys)+len(strippedLegacyKeys)+len(galleryLegacyKeys))
+	for k := range trpcTransportKeys {
+		out[k] = true
+	}
+	for _, list := range [][]string{strippedURLKeys, strippedLegacyKeys, galleryLegacyKeys} {
+		for _, k := range list {
+			out[k] = true
+		}
+	}
+	return out
+}()
 
 // Parse validates the decoded input map. A shape outside the supported subset is a fallback; a value
 // the schema itself rejects is also a fallback (the Node app answers it with its own BAD_REQUEST).
@@ -153,11 +190,28 @@ func Parse(m map[string]any) (*Input, error) { return ParseGallery(m, GalleryPor
 func ParseGallery(m map[string]any, ports GalleryPorts) (*Input, error) {
 	unsupported := unsupportedKeys
 	if ports.Scheduled {
-		unsupported = withoutKey(unsupportedKeys, "scheduled")
+		unsupported = withoutKey(unsupported, "scheduled")
 	}
-	in, err := parseInput(m, unsupported, trpcTransportKeys, false)
+	if ports.PostID {
+		unsupported = withoutKey(unsupported, "postId")
+	}
+	absent := trpcTransportKeys
+	if ports.StrippedKeys {
+		absent = galleryAbsentKeys
+	}
+	in, err := parseInput(m, unsupported, absent, false)
 	if err != nil {
 		return nil, err
+	}
+	if v, ok := m["postId"]; ports.PostID && ok {
+		if v == nil {
+			// z.number().optional(): a literal null is the schema's BAD_REQUEST.
+			return nil, fallback.NewfSafe("input-invalid", "postId", "postId: null")
+		}
+		// As image.getInfinite reads it: a negative, a fraction or past int4 is not answered here.
+		if in.PostID, err = intIn(v, 0, math.MaxInt32); err != nil {
+			return nil, fallback.NewfSafe("input-invalid", "postId", "postId: %v", err)
+		}
 	}
 	if !in.IncludeCosmetics {
 		return nil, fallback.New("input-include-no-cosmetics")

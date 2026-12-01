@@ -64,7 +64,11 @@ async function loadCaller(flag: 'true' | 'false') {
       countedFail: publicProcedure.query(async () => {
         throw new Error('boom');
       }),
+      // A non-feed procedure, called with a request that would otherwise carry a shape.
+      shaped: publicProcedure.query(async () => 'pong'),
     }),
+    // A feed procedure, by its real path: only the request-shape case calls it.
+    model: router({ getAll: publicProcedure.query(async () => 'pong') }),
   });
   return createCallerFactory(appRouter);
 }
@@ -115,8 +119,8 @@ describe('publicProcedure records caller-class seconds only when TRPC_CALLER_MET
     const out = (await rows()).filter((r) => (r.labels as { path: string }).path === 'probe.ping');
     expect(out.map((r) => r.labels)).toEqual(
       expect.arrayContaining([
-        { path: 'probe.ping', caller: 'session' },
-        { path: 'probe.ping', caller: 'anon_tool_ua' },
+        { path: 'probe.ping', caller: 'session', method: '-', batch: '-', credential: '-' },
+        { path: 'probe.ping', caller: 'anon_tool_ua', method: '-', batch: '-', credential: '-' },
       ])
     );
     expect(out).toHaveLength(2);
@@ -187,6 +191,68 @@ describe('publicProcedure records caller-class seconds only when TRPC_CALLER_MET
     const byCaller = await secondsFor('probe.keyed');
     expect(Object.keys(byCaller)).toEqual(['api_key']);
     expect(byCaller.api_key).toBeGreaterThanOrEqual(0.004);
+  });
+});
+
+describe('publicProcedure labels feed-procedure calls by request shape', () => {
+  it('ON: model.getAll carries method, batch and credential; other paths and internal calls carry -', async () => {
+    const createCaller = await loadCaller('true');
+    const req = (method: string, url: string, headers: Record<string, string>) => ({
+      req: { method, url, headers: { 'user-agent': 'Mozilla/5.0', ...headers } },
+    });
+    // POST, batch=1, session cookie, signed in.
+    await createCaller(
+      ctxFor(
+        { id: 1 },
+        {},
+        req('POST', '/api/trpc/model.getAll?batch=1', { cookie: '__Secure-civ-token=v' })
+      )
+    ).model.getAll();
+    // GET, unbatched, ?token= query credential, resolved to an API key.
+    await createCaller(
+      ctxFor(null, {}, { apiKeyId: 7, ...req('GET', '/api/trpc/model.getAll?token=k', {}) })
+    ).model.getAll();
+    // GET, unbatched, Authorization header, resolved to an API key.
+    await createCaller(
+      ctxFor(
+        null,
+        {},
+        { apiKeyId: 7, ...req('GET', '/api/trpc/model.getAll', { authorization: 'Bearer k' }) }
+      )
+    ).model.getAll();
+    // GET, unbatched, no credential.
+    await createCaller(ctxFor(null, {}, req('GET', '/api/trpc/model.getAll', {}))).model.getAll();
+    // A server-side helper call to the same procedure: internal, so no shape.
+    await createCaller(
+      ctxFor({ id: 1 }, {}, { cache: null, ...req('GET', '/models?batch=1', {}) })
+    ).model.getAll();
+    // A non-feed procedure with a shaped request: no shape.
+    await createCaller(
+      ctxFor(
+        { id: 1 },
+        {},
+        req('POST', '/api/trpc/probe.shaped?batch=1', { cookie: '__Secure-civ-token=v' })
+      )
+    ).probe.shaped();
+
+    const calls = Object.fromEntries(
+      (await rows(CALLS))
+        .filter((r) =>
+          ['model.getAll', 'probe.shaped'].includes((r.labels as { path: string }).path)
+        )
+        .map((r) => {
+          const l = r.labels as Record<string, string>;
+          return [`${l.path} ${l.caller} ${l.method} ${l.batch} ${l.credential}`, r.value];
+        })
+    );
+    expect(calls).toEqual({
+      'model.getAll session POST 1 session_cookie': 1,
+      'model.getAll api_key GET 0 query_token': 1,
+      'model.getAll api_key GET 0 authorization': 1,
+      'model.getAll anon_browser GET 0 none': 1,
+      'model.getAll internal - - -': 1,
+      'probe.shaped session - - -': 1,
+    });
   });
 });
 
