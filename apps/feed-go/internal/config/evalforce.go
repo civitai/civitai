@@ -1,7 +1,6 @@
 package config
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
@@ -152,6 +151,6 @@ func (c *Config) ForceEvalOffV1Models(mc *V1Models) ([]string, error) {
 
 // EvalForcedOffMessage is the one log line text for the names ForceEvalOffV1Models returns.
 func EvalForcedOffMessage(names []string) string {
-	return fmt.Sprintf("EVAL MODE: forced off, each needs the primary database or the key-miss fill that eval mode never opens: %s",
-		strings.Join(names, ", "))
+	return "EVAL MODE: forced off, each needs the primary database or the key-miss fill that eval mode never opens: " +
+		strings.Join(names, ", ")
 }
