@@ -103,23 +103,29 @@ type FrameExtraction = { frameRate: number; uniqueThreshold: number; maxFrames: 
 
 /**
  * The first extraction's input and the second, spread extraction's frameRate for a video of this
- * length; the spread runs at the fallback spacing when the length is unknown.
+ * length; the spread runs at the fallback spacing when the length is unknown, and is added at
+ * it to a short clip the uploader reported as long, in case the probe under-measured the stream.
  */
-export function videoFrameSampling(durationSeconds: number | undefined): {
+export function videoFrameSampling(
+  durationSeconds: number | undefined,
+  reportedSeconds?: number
+): {
   first: FrameExtraction;
   spreadRate?: number;
 } {
+  const fallbackRate = SPREAD_FRAME_SAMPLES / SPREAD_FALLBACK_DURATION_SECONDS;
   if (durationSeconds === undefined || !Number.isFinite(durationSeconds) || durationSeconds <= 0)
-    return {
-      first: VIDEO_FRAME_EXTRACTION,
-      spreadRate: SPREAD_FRAME_SAMPLES / SPREAD_FALLBACK_DURATION_SECONDS,
-    };
+    return { first: VIDEO_FRAME_EXTRACTION, spreadRate: fallbackRate };
   if (durationSeconds <= SPREAD_MIN_DURATION_SECONDS)
     return {
       first:
         durationSeconds <= KEEP_EVERY_FRAME_MAX_DURATION_SECONDS
           ? { ...VIDEO_FRAME_EXTRACTION, ...KEEP_EVERY_FRAME }
           : VIDEO_FRAME_EXTRACTION,
+      spreadRate:
+        reportedSeconds !== undefined && reportedSeconds > SPREAD_MIN_DURATION_SECONDS
+          ? fallbackRate
+          : undefined,
     };
   return {
     first: VIDEO_FRAME_EXTRACTION,
@@ -142,8 +148,8 @@ async function storedVideoDuration(imageId: number) {
 }
 
 /**
- * The video's duration as the orchestrator's ffprobe measures it, or undefined when the probe has
- * no answer. The uploader-reported duration is only logged beside it, never returned.
+ * The video's duration as the orchestrator's ffprobe measures it (undefined when the probe has no
+ * answer), and the uploader-reported duration, which can only add a spread, never size one.
  */
 async function probedVideoDuration(imageId: number, url: string) {
   const startedAt = Date.now();
@@ -160,7 +166,7 @@ async function probedVideoDuration(imageId: number, url: string) {
     durationMs: Date.now() - startedAt,
     payload: { probedSeconds: probedSeconds ?? null, reportedSeconds: reportedSeconds ?? null },
   });
-  return probedSeconds;
+  return { probedSeconds, reportedSeconds };
 }
 
 function imageScanSteps({
@@ -275,7 +281,9 @@ export async function createImageIngestionRequest({
   const sampling =
     type === 'video' &&
     (await isFlipt(FLIPT_FEATURE_FLAGS.VIDEO_SCAN_SPREAD_FRAMES, String(imageId)))
-      ? videoFrameSampling(await probedVideoDuration(imageId, url))
+      ? await probedVideoDuration(imageId, url).then(({ probedSeconds, reportedSeconds }) =>
+          videoFrameSampling(probedSeconds, reportedSeconds)
+        )
       : undefined;
   const spreadRate = sampling?.spreadRate;
   const frameScanRepeats = (frameStep: string) =>

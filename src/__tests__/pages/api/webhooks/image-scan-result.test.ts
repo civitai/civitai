@@ -1314,10 +1314,10 @@ describe('image-scan-result webhook - pipeline tests', () => {
             ),
           },
         });
-        const video = (imageId: number, first: number, spread: number) =>
+        const video = (imageId: number, first: number, spread: number, flagFirst = true) =>
           deliver(imageId, [
             { $type: 'videoFrameExtraction', name: 'videoFrames', output: { frames: [] } },
-            repeatOf(first, [0, first - 1]),
+            repeatOf(first, flagFirst ? [0, first - 1] : []),
             { $type: 'videoFrameExtraction', name: 'videoFramesSpread', output: { frames: [] } },
             repeatOf(spread, [0, spread - 1]),
             hashStep,
@@ -1346,6 +1346,13 @@ describe('image-scan-result webhook - pipeline tests', () => {
         expect(longWrites.map((sql: any) => sql.text)).toEqual(
           shortWrites.map((sql: any) => sql.text)
         );
+
+        // Flags only in the spread repeat still reach the label: the spread is read, not skipped.
+        mockDbWrite.$executeRaw.mockClear();
+        await video(47, 50, 99, false);
+        expect(
+          writesFor(47).filter((sql: any) => sql.text.includes('INSERT INTO "ScanLabelItem"'))
+        ).toHaveLength(1);
       } finally {
         fliptOn.clear();
       }

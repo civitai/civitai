@@ -978,13 +978,48 @@ describe('createImageIngestionRequest video frame sampling', () => {
     probedDuration(240);
     await submitVideo();
     expect(lastSampleSeconds(extractions()[1].input, 240)).toBeGreaterThanOrEqual(240 * 0.95);
+  });
 
-    mockSubmitWorkflow.mockClear();
+  // A clip probed short but reported long keeps its short-clip coverage and adds the fallback
+  // spread, so a stream the probe under-measures is still sampled to the upload maximum.
+  it('adds the fallback spread to a clip probed at 60s but reported at 240s', async () => {
     reportedDuration(240);
-    probedDuration(30);
+    probedDuration(60);
     await submitVideo();
-    expect(extractions()).toHaveLength(1);
-    expect(extractions()[0].input.uniqueThreshold).toBe(1);
+
+    const [first, spread, ...rest] = extractions();
+    expect(rest).toEqual([]);
+    expect(first.input).toEqual({
+      ...todaysFirstExtraction.input,
+      uniqueThreshold: 1,
+      maxFrames: MAX_SPREAD_FRAMES,
+    });
+    expectEverySampleKeptWithinCap(spread.input, MAX_UPLOAD_SECONDS);
+    expect(lastSampleSeconds(spread.input, MAX_UPLOAD_SECONDS)).toBeGreaterThanOrEqual(
+      MAX_UPLOAD_SECONDS * 0.95
+    );
+    expect(
+      framesEmitted(first.input, 60) + framesEmitted(spread.input, MAX_UPLOAD_SECONDS)
+    ).toBeLessThanOrEqual(200);
+  });
+
+  it.each([
+    ['probed long, reported short', 240, 60, 'long'],
+    ['both short', 60, 80, 'short'],
+  ])('keeps the usual path when %s', async (_, probed, reported, path) => {
+    reportedDuration(reported);
+    probedDuration(probed);
+    await submitVideo();
+
+    const [first, ...rest] = extractions();
+    if (path === 'long') {
+      expect(first).toEqual(todaysFirstExtraction);
+      expect(rest).toHaveLength(1);
+      expect(lastSampleSeconds(rest[0].input, probed)).toBeGreaterThanOrEqual(probed * 0.95);
+    } else {
+      expect(rest).toEqual([]);
+      expect(first.input.uniqueThreshold).toBe(1);
+    }
   });
 
   it.each([
