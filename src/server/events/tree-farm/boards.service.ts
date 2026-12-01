@@ -8,7 +8,8 @@ import { leaderboardExcludedSql } from '~/server/jobs/leaderboard-board-query';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { cosmeticCache } from '~/server/redis/caches';
 import { REDIS_KEYS, redis } from '~/server/redis/client';
-import { isCosmeticWindowOpen } from '~/server/services/cosmetic.service';
+import { cosmeticQueryPasses, isCosmeticWindowOpen } from '~/server/services/cosmetic.service';
+import { toUtcTimestamp } from '~/server/services/creator-milestone-exclusions';
 import { getEventUserMap } from '~/server/services/event.service';
 import { getFeatureFlagsAsync, getFeatureFliptKey } from '~/server/services/feature-flags.service';
 import { keptOffPlacementIds } from '~/server/services/sticker-placement.service';
@@ -54,14 +55,6 @@ export function boardKeys() {
   };
 }
 
-/** A Date as a zone-less UTC timestamp literal, to compare with `timestamp(3)` columns. */
-const timestampLiteral = (date: Date) =>
-  `'${date.toISOString().replace('T', ' ').replace('Z', '')}'::timestamp`;
-
-// Who appears on the boards: the same player check placement applies, plus leaderboardExcludedSql
-// (moderators, opted out).
-const playerSql = treeFarmPlayerSql;
-
 // Who may claim a milestone: in good standing and not muted. Not treeFarmPlayerSql: its account-age
 // branch binds a Date and a string, which cannot be stored as text, and placement already applied it
 // to the ornament that makes a claimant a participant.
@@ -73,23 +66,20 @@ const claimantRawSql = (alias = 'u') =>
   );
 
 /**
- * The milestone cosmetics' `availableQuery`: the user hung an approved ornament on a tree of this event
- * since the start, and is in good standing and not muted. Plain text with no bind parameters, because isCosmeticAvailable runs
- * it through `$queryRawUnsafe` with only `${userId}` substituted.
+ * The milestone cosmetics' availableQuery. Must be plain text with no bind parameters:
+ * isCosmeticAvailable runs it through $queryRawUnsafe, substituting only ${userId}.
  */
 export function participationAvailableQuery() {
   return `SELECT (EXISTS (
   SELECT 1 FROM "Placement" p JOIN "EventTree" t ON t."imageId" = p."targetId"
   WHERE p."placerId" = \${userId} AND p.status = 'approved' AND p.surface = 'sticker'
     AND p."targetType" = 'image' AND p.data->>'event' = '${EVENT}'
-    AND p."createdAt" >= ${timestampLiteral(START)}
+    AND p."createdAt" >= '${toUtcTimestamp(START)}'::timestamp
     AND t.event = '${EVENT}' AND t.status <> 'failed'
 ) AND EXISTS (SELECT 1 FROM "User" u WHERE u.id = \${userId} AND ${claimantRawSql(
     'u'
   )})) AS available`;
 }
-
-// ----- job -----
 
 type BoardRow = { userId: number; ornaments: number; trees: number };
 
@@ -143,7 +133,7 @@ export const boardRowsSql = (keptOff: number[]) => Prisma.sql`
     AND p.id <> ALL(${keptOff}::int[])
   JOIN "User" u ON u.id = p."placerId"
   WHERE t.event = ${EVENT} AND t."imageId" IS NOT NULL AND t.status <> 'failed'
-    AND ${playerSql()} AND NOT ${Prisma.raw(leaderboardExcludedSql())}
+    AND ${treeFarmPlayerSql()} AND NOT ${Prisma.raw(leaderboardExcludedSql())}
   GROUP BY p."placerId"
 `;
 
@@ -247,18 +237,13 @@ export async function openReachedRungs(treesShipped: number, now: Date) {
 
 const treeFarmGates = {
   machineryOn: async () => !!(await getFeatureFlagsAsync({})).treeFarm2026Line,
-  // Fully on, not just for testers: a rung, once opened, grants for good.
   launched: async () => {
     const fliptKey = getFeatureFliptKey('treeFarm2026');
     return !!fliptKey && (await isFliptPublic(fliptKey));
   },
 };
 
-/**
- * The tree-farm-boards job. Boards and goal run while the machinery flag is on (it stays off until the
- * EventTree migration is applied) from a day before the start until the claim window closes. Opening
- * rungs also needs `treeFarm2026` fully on: a no-user evaluation never matches the tester segment.
- */
+/** Opening rungs needs treeFarm2026 fully on: a no-user Flipt evaluation never matches the tester segment. */
 export async function refreshTreeFarmBoards(now = new Date(), gates = treeFarmGates) {
   const from = new Date(START.getTime() - 24 * 60 * 60 * 1000);
   if (now < from || now >= TREE_FARM_CLAIM_END) return { skipped: 'outside window' };
@@ -272,8 +257,6 @@ export async function refreshTreeFarmBoards(now = new Date(), gates = treeFarmGa
   if (ms > 30_000) logToAxiom({ type: 'warning', name: 'tree-farm-boards-slow', payload: { ms } });
   return { treesShipped, players: rows.length, opened, ms };
 }
-
-// ----- reads -----
 
 type Degraded = { onDegraded?: () => void };
 
@@ -406,9 +389,7 @@ export async function getMyTreeFarmMilestones(userId: number) {
     if (!query) return Promise.resolve(true);
     let answer = answers.get(query);
     if (!answer) {
-      answer = dbRead
-        .$queryRawUnsafe<{ available: boolean }[]>(query.replace(/\$\{userId\}/g, String(userId)))
-        .then((rows) => !!rows[0]?.available);
+      answer = cosmeticQueryPasses(query, userId);
       answers.set(query, answer);
     }
     return answer;

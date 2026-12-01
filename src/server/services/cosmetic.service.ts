@@ -195,15 +195,18 @@ export async function isCosmeticAvailable(id: number, userId?: number) {
   if (!isCosmeticWindowOpen(cosmetic)) return false;
   else if (cosmetic.availableQuery) {
     if (!userId) return false;
-
-    // If the cosmetic has a query, check if the user is eligible
-    const result = await dbRead.$queryRawUnsafe<{ available: boolean }[]>(
-      cosmetic.availableQuery.replace(/\$\{userId\}/g, `${userId}`)
-    );
-    if (!result[0].available) return false;
+    if (!(await cosmeticQueryPasses(cosmetic.availableQuery, userId))) return false;
   }
 
   return true;
+}
+
+/** Runs a cosmetic's `availableQuery` for a user. */
+export async function cosmeticQueryPasses(query: string, userId: number) {
+  const result = await dbRead.$queryRawUnsafe<{ available: boolean }[]>(
+    query.replace(/\$\{userId\}/g, `${userId}`)
+  );
+  return !!result[0]?.available;
 }
 
 export const getPaginatedCosmetics = async (input: GetPaginatedCosmeticsInput) => {

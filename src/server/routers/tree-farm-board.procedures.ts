@@ -37,9 +37,7 @@ const leaderboardInput = z.object({
   limit: z.number().int().min(1).max(100).default(10),
 });
 
-// Leaderboards, community goal, milestone claims and the starter picker, spread into the `treeFarm`
-// router. Public reads are the same for every viewer (edge-cached); per-viewer reads are separate.
-// Milestone cosmetics are claimed through the existing `user.claimCosmetic`.
+// Milestone cosmetics are claimed through the existing `user.claimCosmetic`, not a procedure here.
 export const treeFarmBoardProcedures = {
   getLeaderboard: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })

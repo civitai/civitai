@@ -90,10 +90,11 @@ describe('claimStarter', () => {
     expect(dbMock.dbWrite.$transaction).not.toHaveBeenCalled();
   });
 
+  // The control for the refusal above: the same call from a player reaches the claim's transaction.
   it('lets a player through to the claim', async () => {
-    await ctxFor(TESTER)
-      .caller.claimStarter({ cosmeticId: 1 })
-      .catch(() => undefined);
-    expect(dbMock.dbWrite.$transaction).toHaveBeenCalled();
+    dbMock.dbWrite.$transaction.mockRejectedValueOnce(new Error('reached the claim') as never);
+    await expect(ctxFor(TESTER).caller.claimStarter({ cosmeticId: 1 })).rejects.toThrow(
+      'reached the claim'
+    );
   });
 });

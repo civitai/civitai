@@ -47,6 +47,7 @@ const SCHEMA = `
   );
 `;
 
+const DAY_MS = 24 * 60 * 60 * 1000;
 const AFTER_START = new Date(START.getTime() + 60 * 60 * 1000);
 const [FIRST] = TREE_FARM_MILESTONES;
 const FIRST_RUNG_ID = 1000;
@@ -178,12 +179,21 @@ beforeEach(async () => {
 
 describe('refreshTreeFarmBoards gates', () => {
   it('does nothing outside the window, without asking the flags', async () => {
-    for (const now of [new Date(START.getTime() - 25 * 60 * 60 * 1000), TREE_FARM_CLAIM_END]) {
+    for (const now of [new Date(START.getTime() - DAY_MS - 1), TREE_FARM_CLAIM_END]) {
       const g = gates(true);
       expect(await refreshTreeFarmBoards(now, g)).toEqual({ skipped: 'outside window' });
       expect(g.machineryOn).not.toHaveBeenCalled();
     }
     expect(fake.zsets.size).toBe(0);
+  });
+
+  it('writes the boards during the day before the start', async () => {
+    const result = await refreshTreeFarmBoards(
+      new Date(START.getTime() - DAY_MS + 60 * 60 * 1000),
+      gates(false)
+    );
+    expect(result).toMatchObject({ players: 3 });
+    expect(fake.zsets.size).toBeGreaterThan(0);
   });
 
   it('writes nothing while the machinery flag is off', async () => {
