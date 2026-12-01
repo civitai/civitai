@@ -139,6 +139,11 @@ type Metrics struct {
 	// auth.LastUsedResults) with FEED_GO_BEARER_LAST_USED_WRITE. Not per endpoint: a key is resolved
 	// before any endpoint's compute. Seeded only with the switch on (SeedBearerLastUsed).
 	BearerLastUsed *prometheus.CounterVec
+	// APIKeySessionHub counts the by-id hub reads of an API key's uncached session user
+	// (feed_go_apikey_session_hub_total: result, auth.HubByIDResults) with
+	// FEED_GO_APIKEY_SESSION_HUB_FETCH. Not per endpoint: a key is resolved before any endpoint's
+	// compute. Seeded only with the switch active (SeedAPIKeySessionHub).
+	APIKeySessionHub *prometheus.CounterVec
 	// SearchRejected counts the text searches of GET /api/v1/models the search guard did not make
 	// (feed_go_search_rejected_total: why = open | busy; v1models.MeiliClient.OnReject). Each is a
 	// `v1-models-query` fallback too, which alone would not tell it from the switch being off.
@@ -224,6 +229,19 @@ func (m *Metrics) ObserveCacheWrite(cache, result string, n int) {
 // ObserveBearerLastUsed is auth.APIKeys' OnLastUsed.
 func (m *Metrics) ObserveBearerLastUsed(result string) {
 	m.BearerLastUsed.WithLabelValues(result).Inc()
+}
+
+// ObserveAPIKeySessionHub is auth.Resolver's OnHubByID.
+func (m *Metrics) ObserveAPIKeySessionHub(result string) {
+	m.APIKeySessionHub.WithLabelValues(result).Inc()
+}
+
+// SeedAPIKeySessionHub creates the by-id hub read counter's series for every result, so a process with
+// the read on that has made none reads 0 rather than an absent series.
+func (m *Metrics) SeedAPIKeySessionHub() {
+	for _, r := range auth.HubByIDResults {
+		m.APIKeySessionHub.WithLabelValues(r)
+	}
 }
 
 // SeedBearerLastUsed creates the lastUsedAt write counter's series for every result, so a process with
@@ -370,6 +388,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "feed_go_bearer_last_used_total",
 			Help: "Due API-key lastUsedAt writes (FEED_GO_BEARER_LAST_USED_WRITE), by result: written (the row updated), failed (the update failed or matched no row; the hour's claim released), nx_lost (another request, here or in the app, holds the hour's claim: no write) or busy (too many writes in flight: handed back unclaimed, bearer-last-used-busy).",
 		}, []string{"result"}),
+		APIKeySessionHub: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_apikey_session_hub_total",
+			Help: "By-id auth hub reads of an API key's session user the session cache did not hold (FEED_GO_APIKEY_SESSION_HUB_FETCH), by result: user (the hub answered a user, then held to the cached user's checks), no_user (the hub answered 404 or null: the key stands for no session, answered signed out) or unavailable (any other failure: handed back session-hub-by-id-unavailable). A no_user rise with user flat is the signature of a hub answering 404 for users who exist.",
+		}, []string{"result"}),
 		SearchRejected: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_search_rejected_total",
 			Help: "Text searches (GET /api/v1/models `query`) not made, by why: open (the search circuit is open, or its half-open trial is in flight) or busy (the per-process concurrency cap is reached). Each is handed back to the app as a v1-models-query fallback.",
@@ -404,7 +426,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		}, []string{EndpointLabel, "entry", "session"}),
 		V1ModelsListKey: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_v1_models_list_key_total",
-			Help: "Public GET /api/v1/models requests carrying an API credential (an Authorization header or a token query value) decided with FEED_GO_V1_MODELS_SERVE_CREDENTIAL on, by key class: full (a cached full-scope personal key: handed back), scoped (any other cached key with no write due: answered signed out, unless the query names an own list), miss (no principal-cache entry: handed back), other (no bearer, a provider or service token, a malformed or repeated credential, or a cached entry the app would not answer from the cache: handed back); with FEED_GO_V1_MODELS_SERVE_SIGNED_IN on, a full-scope personal key is full-viewer (its user read: answered as that viewer, or handed back under a v1-models-signed-in-* or v1-models-key-own-list reason), full-no-session (a banned or memorialized user: answered signed out) or full (its user not read here: handed back under its own reason). Counted whatever the outcome.",
+			Help: "Public GET /api/v1/models requests carrying an API credential (an Authorization header or a token query value) decided with FEED_GO_V1_MODELS_SERVE_CREDENTIAL on, by key class: full (a cached full-scope personal key: handed back), scoped (any other cached key with no write due: answered signed out, unless the query names an own list), miss (no principal-cache entry: handed back), other (no bearer, a provider or service token, a malformed or repeated credential, or a cached entry the app would not answer from the cache: handed back); with FEED_GO_V1_MODELS_SERVE_SIGNED_IN on, a full-scope personal key is full-viewer (its user read: answered as that viewer, or handed back under a v1-models-signed-in-* or v1-models-key-own-list reason), full-no-session (a banned or memorialized user, the moderation account, or with FEED_GO_APIKEY_SESSION_HUB_FETCH a user the auth hub does not know: answered signed out) or full (its user not read here: handed back under its own reason). Counted whatever the outcome.",
 		}, []string{EndpointLabel, "class"}),
 		V1ModelsListSession: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_v1_models_list_session_total",
@@ -541,7 +563,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	reg.MustRegister(m.Requests, m.Fallbacks, m.Duration, shadowResults, shadowDiffs, shadowResponse, m.ShadowDropped, m.ServeParity, m.SearchParityIndexReads, m.SearchParityChurn, m.EvalCapture, m.EvalCaptureUnresolved, m.EvalCaptureRowsDropped,
 		m.ShadowPhase, m.ShadowPhaseCPU, m.ShadowPhaseSolo, m.ShadowPhaseSoloWall,
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
-		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.CacheWrites, m.BearerLastUsed, m.Errors, serveInFlight, m.SearchRejected,
+		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.CacheWrites, m.BearerLastUsed, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
 		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.ShadowServable, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession)
 	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite} {
 		for _, entry := range []string{TRPCEntryTRPCGo, TRPCEntryNodePath} {
