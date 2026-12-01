@@ -4745,9 +4745,12 @@ export const getImage = async ({
   ownerSeesHeld = false,
   shownReviewImageLevels,
   ownerReviewedBlocks = false,
+  seesReportListed,
 }: GetImageInput & {
   userId?: number;
   isModerator?: boolean;
+  /** `imageVisibilityConditions`' `seesReportListed`. */
+  seesReportListed?: boolean;
   /** `imageVisibilityConditions`' `ownerSeesHeld`: the image page's read, not a remix or other use. */
   ownerSeesHeld?: boolean;
   /** `imageVisibilityConditions`' `shownReviewImageLevels`: the image page's read only. */
@@ -4763,6 +4766,7 @@ export const getImage = async ({
       ownerSeesHeld,
       shownReviewImageLevels,
       ownerKeepsBlockedRow: true,
+      seesReportListed,
     }),
   ];
 
@@ -6209,15 +6213,13 @@ export const getEntityCoverImage = async ({
   // signed-out viewer the owner of a model held by a system account (userId -1).
   const signedIn = typeof viewer?.id === 'number' && viewer.id > 0;
   const isModerator = !!viewer?.isModerator;
-  // TRUE keeps Prisma.join non-empty: the helper returns no conditions for moderators.
   const imageVisible = Prisma.join(
-    [
-      Prisma.sql`TRUE`,
-      ...imageVisibilityConditions({
-        userId: signedIn ? viewerId ?? undefined : undefined,
-        isModerator,
-      }),
-    ],
+    imageVisibilityConditions({
+      userId: signedIn ? viewerId ?? undefined : undefined,
+      isModerator,
+      seesReportListed,
+      ownerSeesReportListed: true,
+    }),
     ' AND '
   );
   // The IMAGES branch has this through imageVisible; the others pick a cover among many images, so
@@ -6238,8 +6240,8 @@ export const getEntityCoverImage = async ({
     exempt: Prisma.sql`(${signedIn}::boolean AND m."userId" = ${viewerId}) OR ${isModerator}::boolean`,
   });
 
-  // A report-listed image is its uploader's and `seesReportListed` viewers' alone, on every branch
-  // that can pick a bounty, entry or article cover.
+  // A report-listed image is its uploader's and `seesReportListed` viewers' alone: on the IMAGES
+  // branch through imageVisible, and on every branch that can pick a bounty, entry or article cover.
   const reportListedVisible = reportListedImageSql({
     userId: signedIn ? viewerId ?? undefined : undefined,
     seesReportListed,
