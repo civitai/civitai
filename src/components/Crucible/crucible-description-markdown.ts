@@ -1,11 +1,11 @@
-import remarkParse from 'remark-parse';
-import { unified, type Processor } from 'unified';
+import type { Processor } from 'unified';
+import { appListingDescriptionToPlainText } from '~/components/Apps/appListingDescriptionText';
 import { isSameSitePath, toOwnRootRelative } from '~/utils/current-domain-href';
 
 /**
- * A Crucible description is plain text with three Markdown additions: `**bold**`, `*italic*` and
- * `[text](url)`. Every other construct is switched off in the parser, so a description written
- * before Markdown (a "- " list, a "# " line, `<b>`, `&amp;`) still reads exactly as it did.
+ * Plain text plus `**bold**`, `*italic*`, `[text](url)` and the two-space line end. Every other
+ * construct is disabled, so older descriptions (a "- " list, a "# " line, `<b>`, `&amp;`) read as
+ * before.
  */
 // `autolink` (`<https://…>`) too: inside a named link it would nest one anchor in another, and
 // bare URLs are linked anyway.
@@ -58,18 +58,6 @@ export function crucibleDescriptionHref(
   return { href: resolved, external: !isSameSitePath(resolved) };
 }
 
-type MdNode = { type: string; value?: string; children?: MdNode[] };
-
-function collect(node: MdNode, out: string[]) {
-  if (typeof node.value === 'string') out.push(node.value);
-  node.children?.forEach((child) => collect(child, out));
-  if (node.type === 'paragraph' || node.type === 'break') out.push(' ');
-}
-
 /** One line of the description's visible text, for surfaces that show no Markdown. */
-export function crucibleDescriptionToPlainText(description: string): string {
-  const tree = unified().use(remarkParse).use(remarkCrucibleDescription).parse(description);
-  const out: string[] = [];
-  collect(tree as MdNode, out);
-  return out.join('').replace(/\s+/g, ' ').trim();
-}
+export const crucibleDescriptionToPlainText = (description: string) =>
+  appListingDescriptionToPlainText(description, [remarkCrucibleDescription]);
