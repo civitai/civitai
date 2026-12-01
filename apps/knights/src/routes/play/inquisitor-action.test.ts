@@ -106,7 +106,7 @@ const call = (
 };
 const counts = async () => ({
   ...(
-    await pg.query(
+    await pg.query<{ votes: number; sent: number; open: number }>(
       `SELECT (SELECT count(*)::int FROM "KnightsInquisitorVote") AS votes,
               (SELECT count(*)::int FROM "KnightsQueueItem" WHERE status='Inquisitor') AS sent,
               (SELECT count(*)::int FROM "KnightsInquisitorReview" WHERE status='open') AS open`
