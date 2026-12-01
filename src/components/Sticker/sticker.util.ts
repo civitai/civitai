@@ -65,7 +65,7 @@ const obtainedTime = (value?: Date) => {
   return Number.isNaN(time) ? 0 : time;
 };
 
-/** Tree Farm ornaments are hung on trees only; every other picker leaves them out. */
+/** A picker leaves Tree Farm ornaments out unless its caller passes `includeOrnaments`. */
 export const isOfferedInPicker = (sticker: { ornament?: boolean }, includeOrnaments: boolean) =>
   includeOrnaments || !sticker.ornament;
 

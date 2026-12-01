@@ -7,7 +7,7 @@ import type * as CosmeticsUtil from '~/components/Cosmetics/cosmetics.util';
 /**
  * A seeded ornament is `data: { event: 'treefarm2026', ornament: true }`. Chat, comments and the
  * image placer all read `useOwnedSticker()`, so this is the layer that keeps an ornament out of
- * them. Only tree mode asks for it.
+ * them. A caller opts in with `includeOrnaments`.
  */
 const mocks = vi.hoisted(() => ({ sticker: [] as Record<string, unknown>[] }));
 

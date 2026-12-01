@@ -14,8 +14,8 @@ export const formatCountdown = (seconds: number) =>
   `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 
 /**
- * Rungs are spaced evenly along the bar, since the ladder is steeply nonlinear (50 to 5,000); the
- * fill moves between neighbouring rungs in proportion to trees shipped.
+ * Rungs are spaced evenly because the milestone ladder is steeply nonlinear; the fill moves between
+ * neighbouring rungs in proportion to trees shipped.
  */
 export function goalProgress(
   treesShipped: number,

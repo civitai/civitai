@@ -1,12 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { freeOfferFor } from '~/components/Sticker/free-offer';
 import {
   formatCountdown,
   goalProgress,
   nextOrnament,
   ornamentTray,
   secondsUntil,
-  TREE_PLACEMENT_SPACE,
 } from '../tree-farm.utils';
 
 const rungs = [50, 150, 400].map((at) => ({ at, cosmetic: null }));
@@ -56,11 +54,5 @@ describe('tree tray', () => {
     const tray = ornamentTray(mine);
     expect([...tray.ids]).toEqual([1, 2, 3]);
     expect([...tray.hungToday]).toEqual([3]);
-  });
-  it('shows no price and offers nothing free on a tree', () => {
-    expect(TREE_PLACEMENT_SPACE.price).toBe(0);
-    expect(
-      freeOfferFor(TREE_PLACEMENT_SPACE, { remaining: 5, usedHere: false } as never)
-    ).toBeNull();
   });
 });

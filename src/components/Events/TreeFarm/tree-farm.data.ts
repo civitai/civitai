@@ -20,7 +20,7 @@ import type {
 } from './tree-farm.types';
 import { TREE_FARM_EVENT } from './tree-farm.types';
 
-/** What the viewer may do with the event, per the server's window and preview rules; `undefined` while loading. */
+/** Read/play access for the viewer; both false until the query resolves. */
 export function useTreeFarmAccess({ enabled = true } = {}) {
   const { data: access, isLoading } = trpc.event.getAccess.useQuery(
     { event: TREE_FARM_EVENT },
