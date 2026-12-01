@@ -9156,9 +9156,9 @@ export async function transferModelOwnership({
 // something new. model.getAll's Node implementation, which computed that lead, is deleted: the Go feed
 // service computes it (apps/feed-go DESIGN.md §15.2.3; page 1 behind its
 // FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1 switch) from the global candidate list below, which it only
-// reads. Node's lead compute used to refresh the list in the background as a side effect; the
-// `model-feed-cache-writers` job (jobs/model-feed-cache-writers.ts) is its writer now, so the
-// list stays fresh with no feed traffic reaching this app.
+// reads. Node's lead compute used to refresh the list in the background as a side effect; with it
+// gone, the list's writer is the `model-feed-cache-writers` job (the cache-writer job PR, which ships
+// ahead of this deletion and calls `refreshPersonalLeadCandidates` every 3 minutes).
 
 const PERSONAL_LEAD_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 const PERSONAL_LEAD_CANDIDATES_LIMIT = 5000;
@@ -9175,13 +9175,14 @@ export type PersonalLeadCandidate = {
 type CandidatesEntry = { data: PersonalLeadCandidate[]; cachedAt: number };
 
 /**
- * Rebuild the global candidate list (`packed:caches:personal-hot-lead-candidates`, `{ data, cachedAt }`):
- * every model with a version new in the last 14 days, hottest first, at most 5000. One writer at a time
- * across processes (a 60 s lock); a run that finds the lock held writes nothing. The Go feed service
- * treats an entry older than 5 minutes as stale and hands that page back, so the job runs more often.
+ * Rebuild the global candidate list (`packed:caches:personal-hot-lead-candidates`, `{ data, cachedAt }`
+ * for an hour) under its 60 s refresh lock: every model with a version new in the last 14 days,
+ * hottest first, at most 5000. A lock held elsewhere is `lock_held` and writes nothing; a write the
+ * cluster refused is `write_failed`. The Go feed service treats an entry older than 5 minutes as stale
+ * and hands that page back, so its scheduled writer runs more often.
  */
 export async function refreshPersonalLeadCandidates(): Promise<
-  { ran: false; reason: 'locked' } | { ran: true; count: number }
+  'wrote' | 'lock_held' | 'write_failed'
 > {
   const key = REDIS_KEYS.CACHES.PERSONAL_HOT_LEAD_CANDIDATES;
   const gotLock = await clusterCacheGuard
@@ -9189,7 +9190,7 @@ export async function refreshPersonalLeadCandidates(): Promise<
       redis.setNxKeepTtlWithEx(`${REDIS_KEYS.CACHE_LOCKS}:${key}`, '1', 60)
     )
     .catch(() => false);
-  if (!gotLock) return { ran: false, reason: 'locked' };
+  if (!gotLock) return 'lock_held';
   const { kyselyRead } = await loadKyselyDb();
   const data = await listRecentlyVersionedModels(kyselyRead, {
     since: new Date(Date.now() - PERSONAL_LEAD_WINDOW_MS),
@@ -9201,11 +9202,10 @@ export async function refreshPersonalLeadCandidates(): Promise<
       name: 'personal-hot-lead-candidates-capped',
       payload: { count: data.length },
     });
-  await clusterCacheGuard.writeBestEffort('personal hot lead candidates set', () =>
+  const wrote = await clusterCacheGuard.writeBestEffort('personal hot lead candidates set', () =>
     redis.packed.set(key, { data, cachedAt: Date.now() } satisfies CandidatesEntry, {
       EX: PERSONAL_LEAD_CANDIDATES_TTL_S,
     })
   );
-  // The write is best effort (a failed one is logged by the guard), so `ran` is not "written".
-  return { ran: true, count: data.length };
+  return wrote ? 'wrote' : 'write_failed';
 }

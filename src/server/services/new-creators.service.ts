@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { REDIS_KEYS } from '~/server/redis/client';
 import { dbRead } from '~/server/db/client';
-import { fetchThroughCache, setFetchThroughCache } from '~/server/utils/cache-helpers';
+import { fetchThroughCache } from '~/server/utils/cache-helpers';
 import { CacheTTL } from '~/server/common/constants';
 import { DomainColor } from '~/shared/utils/prisma/enums';
 
@@ -18,7 +18,6 @@ export type NewCreatorEntity = (typeof newCreatorEntities)[number];
 // discovery shelf that reaches position 800 is no longer showcasing anyone, and
 // the id list becomes an unwieldy `IN (...)`.
 const FEED_CREATOR_LIMIT = 200;
-const NEW_CREATORS_TTL = CacheTTL.hour;
 
 // Which board backs each (entity, domain) pair. Red gets its own board because a
 // SFW-scored board misrepresents creators whose traction is on mature content;
@@ -68,64 +67,41 @@ export async function getNewCreatorUserIds({
   maxFollowers?: number;
 }): Promise<number[]> {
   const boardId = getNewCreatorBoardId(entity, domain);
-  return await fetchThroughCache(
-    newCreatorsCacheKey(boardId, maxFollowers),
-    () => queryNewCreatorUserIds(boardId, maxFollowers),
-    { ttl: NEW_CREATORS_TTL }
-  );
-}
-
-function newCreatorsCacheKey(boardId: string, maxFollowers?: number) {
-  const capSuffix = maxFollowers !== undefined ? `:max-followers-${maxFollowers}` : '';
-  return `${REDIS_KEYS.CACHES.NEW_CREATORS}:${boardId}${capSuffix}` as const;
-}
-
-/** The board's user ids, read from the database: the entry `getNewCreatorUserIds` caches. */
-async function queryNewCreatorUserIds(boardId: string, maxFollowers?: number) {
   const capped = maxFollowers !== undefined;
-  const marker = await dbRead.keyValue.findUnique({
-    where: { key: leaderboardPopulatedKey(boardId) },
-  });
-  const populatedDate = typeof marker?.value === 'string' ? marker.value : null;
+  const capSuffix = capped ? `:max-followers-${maxFollowers}` : '';
 
-  const results = await dbRead.$queryRaw<{ userId: number }[]>`
-    SELECT lr."userId"
-    FROM "LeaderboardResult" lr
-    ${
-      capped
-        ? Prisma.sql`LEFT JOIN "UserMetric" um ON um."userId" = lr."userId" AND um.timeframe = 'AllTime'`
-        : Prisma.empty
-    }
-    WHERE lr."leaderboardId" = ${boardId}
-      AND lr.date = COALESCE(
-        ${populatedDate}::date,
-        (SELECT MAX(date) FROM "LeaderboardResult" WHERE "leaderboardId" = ${boardId})
-      )
-      ${capped ? Prisma.sql`AND COALESCE(um."followerCount", 0) < ${maxFollowers}` : Prisma.empty}
-    ORDER BY lr.position
-    LIMIT ${FEED_CREATOR_LIMIT}
-  `;
+  return await fetchThroughCache(
+    `${REDIS_KEYS.CACHES.NEW_CREATORS}:${boardId}${capSuffix}`,
+    async () => {
+      const marker = await dbRead.keyValue.findUnique({
+        where: { key: leaderboardPopulatedKey(boardId) },
+      });
+      const populatedDate = typeof marker?.value === 'string' ? marker.value : null;
 
-  return results.map((r) => r.userId);
-}
+      const results = await dbRead.$queryRaw<{ userId: number }[]>`
+        SELECT lr."userId"
+        FROM "LeaderboardResult" lr
+        ${
+          capped
+            ? Prisma.sql`LEFT JOIN "UserMetric" um ON um."userId" = lr."userId" AND um.timeframe = 'AllTime'`
+            : Prisma.empty
+        }
+        WHERE lr."leaderboardId" = ${boardId}
+          AND lr.date = COALESCE(
+            ${populatedDate}::date,
+            (SELECT MAX(date) FROM "LeaderboardResult" WHERE "leaderboardId" = ${boardId})
+          )
+          ${
+            capped
+              ? Prisma.sql`AND COALESCE(um."followerCount", 0) < ${maxFollowers}`
+              : Prisma.empty
+          }
+        ORDER BY lr.position
+        LIMIT ${FEED_CREATOR_LIMIT}
+      `;
 
-/**
- * Rewrite the models boards' feed entries (`packed:caches:new-creators:new_creators` and `…-red`, the
- * uncapped lists model.getAll's `newCreators` reads) from the database, fresh. model.getAll's Node
- * implementation, which rebuilt them on a miss, is deleted; the Go feed service reads them and hands
- * a missing or expired one back (apps/feed-go DESIGN.md §15.2.8), so the `model-feed-cache-writers`
- * job keeps them written. The images boards still have their Node reader (image.getInfinite).
- */
-export async function refreshModelNewCreatorBoards() {
-  const boards = [
-    getNewCreatorBoardId('models', DomainColor.green),
-    getNewCreatorBoardId('models', DomainColor.red),
-  ];
-  const counts: Record<string, number> = {};
-  for (const boardId of boards) {
-    const ids = await queryNewCreatorUserIds(boardId);
-    await setFetchThroughCache(newCreatorsCacheKey(boardId), ids, { ttl: NEW_CREATORS_TTL });
-    counts[boardId] = ids.length;
-  }
-  return counts;
+      return results.map((r) => r.userId);
+    },
+    { ttl: CacheTTL.hour }
+  );
 }

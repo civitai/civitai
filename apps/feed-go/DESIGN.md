@@ -3174,8 +3174,8 @@ Node's whichever are on.
   list that is missing, stale (`cachedAt` older than 5 min), unreadable or misshapen
   (`model-getall-personal-hot-lead-candidates`: Node served a stale list while it refreshed it in the
   background, and gave no lead on a missing one; this service never refreshes the list. Since Node's
-  implementation was deleted (§20.2) the app's `model-feed-cache-writers` job rewrites it every
-  3 minutes, so a fresh list no longer depends on a page being handed back); a hidden-preferences hash lacking a field
+  implementation was deleted (§20.2) the app's `model-feed-cache-writers` job (its own PR, merged and
+  soaked before the deletion) rewrites it every 3 minutes, so a fresh list no longer depends on a page being handed back); a hidden-preferences hash lacking a field
   `getAllHiddenForUser` would fill from the database, or holding one this side cannot read
   (`model-getall-personal-hot-lead-hidden`); a follows miss this side cannot compute (`user-follows-miss`);
   a failed compute (`model-getall-personal-hot-lead-failed`: Node answers its own failure with no lead,
@@ -5648,10 +5648,11 @@ calls Node; nothing posts to it any more), and its golden fixtures.
 
 The deploy lists `model-getall` in `FEED_GO_HANDBACK_OFF` (keeping `FEED_GO_FALLBACK_URL` set). The
 cache keys the deleted implementation rebuilt on a miss, and their writers now, are pinned in
-`src/server/__tests__/model-getall-node-deleted.ledger.test.ts`. Two had no other Node writer: the
-personal Hot lead's candidate list (`packed:caches:personal-hot-lead-candidates`) and the models
-new-creators boards (`packed:caches:new-creators:new_creators`, `…-red`). The app's
-`model-feed-cache-writers` job (every 3 minutes) writes both. The per-viewer lead entry
+`src/server/__tests__/model-getall-node-deleted.ledger.test.ts` (the keys whose writer the deletion
+changes). Two had no other dependable Node writer: the personal Hot lead's candidate list
+(`packed:caches:personal-hot-lead-candidates`) and the models new-creators boards
+(`packed:caches:new-creators:new_creators`, `…-red`). The app's `model-feed-cache-writers` job (every
+3 minutes; its own PR, which ships first and soaks) writes both. The per-viewer lead entry
 (`packed:caches:personal-hot-lead:<userId>:<level>`) has no Node writer any more: this service writes it
 on page 1 with `FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1` on. Every fallback of §15.2 is a 503 with
 hand-back off.

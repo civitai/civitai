@@ -45,7 +45,8 @@ const CANDIDATE_TABLES = `
 /**
  * The global candidate list's writer. model.getAll's Node implementation (which computed the
  * personal Hot lead and refreshed this list as a side effect) is deleted; the Go feed service reads
- * the list and never writes it, so the `model-feed-cache-writers` job's call of this is its writer.
+ * the list and never writes it, so its writer is the `model-feed-cache-writers` job's call of this (the
+ * cache-writer job PR, which ships first).
  * The key, the entry's shape and the TTL are the Go service's reader's contract
  * (apps/feed-go internal/modelfeed parsePersonalLeadCandidates): pinned as literals.
  */
@@ -77,7 +78,7 @@ describe('refreshPersonalLeadCandidates', () => {
   it('writes every model with a new version, hottest first, as { data, cachedAt } for an hour', async () => {
     lock.mockResolvedValue(true as never);
     const before = Date.now();
-    expect(await refreshPersonalLeadCandidates()).toEqual({ ran: true, count: 2 });
+    expect(await refreshPersonalLeadCandidates()).toBe('wrote');
     expect(lock).toHaveBeenCalledWith(
       'cache-lock:packed:caches:personal-hot-lead-candidates',
       '1',
@@ -101,7 +102,7 @@ describe('refreshPersonalLeadCandidates', () => {
 
   it('writes nothing when another process holds the refresh lock', async () => {
     lock.mockResolvedValue(false as never);
-    expect(await refreshPersonalLeadCandidates()).toEqual({ ran: false, reason: 'locked' });
+    expect(await refreshPersonalLeadCandidates()).toBe('lock_held');
     expect(packedSet).not.toHaveBeenCalled();
   });
 });
