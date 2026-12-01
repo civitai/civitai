@@ -4,7 +4,7 @@
   import HeartsRow from '$lib/HeartsRow.svelte';
   import ShieldsRow from '$lib/ShieldsRow.svelte';
   import Icon from '$lib/Icon.svelte';
-  import { belowBarCue, goldToday, heartBackLine, heartBackShort, neverBelowToday, watchStrip, withArticle } from '$lib/chrome';
+  import { belowBarCue, goldToday, neverBelowToday, watchStrip, withArticle } from '$lib/chrome';
   import { count, percent } from '$lib/format';
   import { nextRankRequirements, pendingSegment } from '$lib/gauge';
   import { bump, tween } from '$lib/motion';
@@ -105,18 +105,13 @@
     <div class="pair">
       <div>
         <h3>Streak</h3>
-        <p class="line">
-          <span class="flame"><Icon name="flame" size={18} /></span>
-          <b>{daily.streak}</b>
-        </p>
-        <p class="sub">{daily.streak === 1 ? 'day' : 'days'}</p>
+        <p class="line"><span class="flame"><Icon name="flame" size={18} /></span></p>
+        <p class="sub">{daily.streak} {daily.streak === 1 ? 'day' : 'days'}</p>
       </div>
       <div>
         <h3>Hearts</h3>
         <p class="line"><HeartsRow {hearts} maxHearts={status.maxSmites} heartBack={status.heartBack} /></p>
-        <p class="sub">
-          {hearts} of {status.maxSmites}{#if status.heartBack}{' · '}{heartBackShort(status.heartBack)}{/if}
-        </p>
+        <p class="sub">{hearts} of {status.maxSmites}</p>
       </div>
       {#if daily.maxShields > 0}
         <div>
@@ -126,7 +121,22 @@
         </div>
       {/if}
     </div>
-    {#if status.heartBack}<p class="sub">{heartBackLine(status.heartBack)}.</p>{/if}
+    {#if status.heartBack}
+      <div class="heart-back">
+        <h3>Next heart</h3>
+        <p class="line">{status.heartBack.done} of {status.heartBack.needed} right verdicts</p>
+        <div
+          class="bar heart-bar"
+          role="meter"
+          aria-label="Right verdicts toward winning back a heart"
+          aria-valuemin={0}
+          aria-valuemax={status.heartBack.needed}
+          aria-valuenow={status.heartBack.done}
+        >
+          <div style:width="{(status.heartBack.done / status.heartBack.needed) * 100}%"></div>
+        </div>
+      </div>
+    {/if}
     {#if gold}
       <div class="gold-today">
         <h3>Gold today</h3>
@@ -346,7 +356,8 @@
     margin-right: 4px;
     vertical-align: -2px;
   }
-  .gold-today {
+  .gold-today,
+  .heart-back {
     display: flex;
     flex-direction: column;
     gap: 6px;
@@ -444,6 +455,9 @@
     border-radius: 3px;
     background: var(--io-gold);
     transition: width 360ms var(--ease-in-out);
+  }
+  .heart-bar div {
+    background: var(--io-crimson-text);
   }
   .bar .ahead {
     position: absolute;

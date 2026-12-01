@@ -77,7 +77,6 @@
       badges={data.badges}
       apprenticeBarPercent={facts.apprenticeship.accuracyPercent}
       levelGold={facts.apprenticeship.levelGold}
-      knightLevel={facts.apprenticeship.knightLevel}
       acolyteShieldCap={facts.watch.shieldCaps.Acolyte}
     />
     <p class="muted fine">
