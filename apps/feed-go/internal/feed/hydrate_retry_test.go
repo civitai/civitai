@@ -113,3 +113,34 @@ func TestIndexSourceEmptyHydrateRetryCanceledDuringPause(t *testing.T) {
 		t.Fatalf("err %v calls %d outcomes %v; want canceled after one read, counted error", err, calls, outcomes)
 	}
 }
+
+// At most one retry per request: a second empty hydrate in the same request falls back as before
+// (skipped), with no pause and no second read; so does one whose deadline leaves too little.
+func TestIndexSourceEmptyHydrateRetryOncePerRequest(t *testing.T) {
+	shortHydratePause(t)
+	feed := &fakeFeed{answers: map[string]feedsvc.Answer{
+		"levels=1&versionIds=9&sort=newest&limit=8": {Status: 200, IDs: []int{2117030}, NextCursor: "1700|20"},
+	}}
+	calls := 0
+	src := &indexSource{feed: feed, base: feedsvc.Query{BrowsingLevel: 1, ModelVersionID: 9, Sort: SortNewest},
+		hydrate: func(context.Context, []int, []int) ([]Image, error) { calls++; return nil, nil }}
+	var outcomes []string
+	ctx := WithHydrateRetry(context.Background(), func(o string) { outcomes = append(outcomes, o) })
+	if _, _, err := src.Page(ctx, Cursor{}, 8); err != nil || calls != 2 {
+		t.Fatalf("first: err %v reads %d; want the empty page after two reads", err, calls)
+	}
+	if _, _, err := src.Page(ctx, Cursor{}, 8); fallback.Reason(err) != "feed-hydrate-empty" || calls != 3 {
+		t.Fatalf("second: err %v reads %d; want feed-hydrate-empty after one read", err, calls)
+	}
+	if len(outcomes) != 2 || outcomes[0] != HydrateStillEmpty || outcomes[1] != HydrateRetrySkipped {
+		t.Fatalf("outcomes %v, want [still_empty skipped]", outcomes)
+	}
+
+	outcomes, calls = nil, 0
+	dctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond) // < the pause + 500 ms
+	defer cancel()
+	dctx = WithHydrateRetry(dctx, func(o string) { outcomes = append(outcomes, o) })
+	if _, _, err := src.Page(dctx, Cursor{}, 8); fallback.Reason(err) != "feed-hydrate-empty" || calls != 1 || len(outcomes) != 1 || outcomes[0] != HydrateRetrySkipped {
+		t.Fatalf("near the deadline: err %v reads %d outcomes %v; want feed-hydrate-empty, skipped", err, calls, outcomes)
+	}
+}

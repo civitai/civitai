@@ -446,7 +446,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		}, []string{EndpointLabel, "outcome"}),
 		HydrateRetry: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_feed_hydrate_retry_total",
-			Help: "image.getImagesAsPostsInfinite feed pages whose ids the replica hydrated none of, read once more after a pause with FEED_GO_AS_POSTS_FEED_HYDRATE_RETRY on, by outcome: rescued (the second read found rows: replica lag), still_empty (it found none either: the empty page with the feed's cursor, as Node answers), error (the second read failed or the request ended).",
+			Help: "image.getImagesAsPostsInfinite feed pages whose ids the replica hydrated none of, read once more after a pause with FEED_GO_AS_POSTS_FEED_HYDRATE_RETRY on, by outcome: rescued (the second read found rows: replica lag), still_empty (it found none either: the empty page with the feed's cursor, as Node answers), error (the second read failed or the request ended), skipped (no retry: the request already spent its one, or its deadline left too little; handed back as feed-hydrate-empty).",
 		}, []string{EndpointLabel, "outcome"}),
 		MetricsFullWait: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_metrics_full_wait_total",

@@ -146,7 +146,7 @@ func (s *indexSource) serve(ctx context.Context, q feedsvc.Query) ([]Image, Curs
 		// hydrateWithReadRescue retries an empty hydrate on the other read replica, which
 		// this service does not reach; only then is it an empty page that keeps the feed's cursor.
 		// With WithHydrateRetry the same replica is read once more after a pause instead.
-		observe, retry := hydrateRetryFrom(ctx)
+		observe, retry := takeHydrateRetry(ctx)
 		if !retry {
 			return nil, Cursor{}, fallback.New("feed-hydrate-empty")
 		}

@@ -3,6 +3,7 @@ package feed
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"time"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
@@ -205,11 +206,19 @@ const (
 	// HydrateRetryError: the second hydrate failed, or the request ended during the pause: that error
 	// is the request's, as a failed first hydrate's is.
 	HydrateRetryError = "error"
+	// HydrateRetrySkipped: no retry was made, because the request already spent its one, or its
+	// deadline leaves less than the pause and a read (hydrateRetryMinLeft): the `feed-hydrate-empty`
+	// fallback, as without the switch.
+	HydrateRetrySkipped = "skipped"
 )
 
 // HydrateRetryOutcomes is every outcome of the empty-hydrate retry, in a fixed order (the series are
 // seeded).
-var HydrateRetryOutcomes = []string{HydrateRescued, HydrateStillEmpty, HydrateRetryError}
+var HydrateRetryOutcomes = []string{HydrateRescued, HydrateStillEmpty, HydrateRetryError, HydrateRetrySkipped}
+
+// hydrateRetryMinLeft is the least time the request's deadline must leave for a retry: the pause and
+// a hydrate read. With less, the pause would only run into the deadline.
+func hydrateRetryMinLeft() time.Duration { return HydrateRetryPause + 500*time.Millisecond }
 
 // HydrateRetryPause is the pause before the second hydrate: long enough for a lagging replica to
 // apply the rows the feed already lists, short beside the request budget.
@@ -227,14 +236,43 @@ type hydrateRetryKey struct{}
 // which this service does not reach; the likely cause of an empty hydrate is replica lag, which a
 // second read of the same replica after a pause covers (operator 2026-12-01, "Retry same replica
 // once"). The outcome counts measure whether it does.
+//
+// At most one retry per request: a page loop or its completions can meet several empty hydrates in a
+// lag burst, and each further pause would only spend the budget while the replica is behind. Every
+// later one, and one whose deadline leaves less than hydrateRetryMinLeft, falls back as before
+// (HydrateRetrySkipped).
 func WithHydrateRetry(ctx context.Context, observe func(outcome string)) context.Context {
 	if observe == nil {
 		observe = func(string) {}
 	}
-	return context.WithValue(ctx, hydrateRetryKey{}, observe)
+	return context.WithValue(ctx, hydrateRetryKey{}, &hydrateRetry{observe: observe})
 }
 
-func hydrateRetryFrom(ctx context.Context) (func(string), bool) {
-	observe, ok := ctx.Value(hydrateRetryKey{}).(func(string))
-	return observe, ok
+type hydrateRetry struct {
+	observe func(string)
+	used    atomic.Bool
+}
+
+// HydrateRetryFrom reports the empty-hydrate retry WithHydrateRetry set on ctx: its outcome observer,
+// and whether there is one.
+func HydrateRetryFrom(ctx context.Context) (func(string), bool) {
+	r, ok := ctx.Value(hydrateRetryKey{}).(*hydrateRetry)
+	if !ok {
+		return nil, false
+	}
+	return r.observe, true
+}
+
+// takeHydrateRetry claims ctx's one retry: the observer and true when the switch set one, it is unused
+// and the deadline leaves room; otherwise false (observed as skipped when the switch set one).
+func takeHydrateRetry(ctx context.Context) (func(string), bool) {
+	r, ok := ctx.Value(hydrateRetryKey{}).(*hydrateRetry)
+	if !ok {
+		return nil, false
+	}
+	if dl, has := ctx.Deadline(); (has && time.Until(dl) < hydrateRetryMinLeft()) || !r.used.CompareAndSwap(false, true) {
+		r.observe(HydrateRetrySkipped)
+		return nil, false
+	}
+	return r.observe, true
 }
