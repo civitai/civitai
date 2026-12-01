@@ -19,6 +19,7 @@ import {
   isCosmeticWindowOpen,
 } from '~/server/services/cosmetic.service';
 import {
+  TREE_FARM_2026_ENDS_AT as ENDS_AT,
   TREE_FARM_2026_EVENT as EVENT,
   TREE_FARM_2026_STARTS_AT as START,
 } from '~/shared/constants/treefarm2026.constants';
@@ -195,6 +196,17 @@ describe('openReachedRungs', () => {
 
     expect(await openReachedRungs(AT[2], AFTER_START)).toEqual([idOf(1), idOf(2)]);
     expect((await rungRow(idOf(0))).availableEnd).toEqual(closedAt);
+  });
+
+  // The end-of-event job removes an eventOnly cosmetic at ENDS_AT; a claim after that must be impossible.
+  it('closes an eventOnly rung at the event end and every other rung at the claim end', async () => {
+    await setTargets(TARGETS);
+    await h.pg.query(`UPDATE "Cosmetic" SET data = data || '{"eventOnly": true}' WHERE id = $1`, [
+      idOf(0),
+    ]);
+    await openReachedRungs(AT[1], AFTER_START);
+    expect((await rungRow(idOf(0))).availableEnd).toEqual(ENDS_AT);
+    expect((await rungRow(idOf(1))).availableEnd).toEqual(TREE_FARM_CLAIM_END);
   });
 
   // Rungs open in order: a rung whose target is unset, or not above the one before, stops the ladder.

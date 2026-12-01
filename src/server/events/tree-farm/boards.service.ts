@@ -17,6 +17,7 @@ import { throwBadRequestError } from '~/server/utils/errorHandling';
 import { inlineSqlValues } from '~/server/utils/sql-inline';
 import { STICKER_PLACEMENT_RATING_MASK } from '~/shared/constants/cosmetic-flags.constants';
 import {
+  TREE_FARM_2026_ENDS_AT,
   TREE_FARM_2026_EVENT,
   TREE_FARM_2026_STARTS_AT,
 } from '~/shared/constants/treefarm2026.constants';
@@ -199,6 +200,7 @@ type RungCosmetic = {
   availableStart: Date | null;
   availableEnd: Date | null;
   availableQuery: string | null;
+  data: unknown;
 };
 
 /**
@@ -237,7 +239,7 @@ async function getRungCosmetics(db: typeof dbRead | typeof dbWrite = dbRead) {
   const names = TREE_FARM_MILESTONES.map((rung) => rung.cosmeticName);
   const [rows, rawTargets] = await Promise.all([
     db.$queryRaw<RungCosmetic[]>`
-      SELECT id, name, "availableStart", "availableEnd", "availableQuery" FROM "Cosmetic"
+      SELECT id, name, "availableStart", "availableEnd", "availableQuery", data FROM "Cosmetic"
       WHERE name = ANY(${names}::text[]) AND source = 'Claim' AND data->>'event' = ${EVENT}
     `,
     getMilestoneTargets(db),
@@ -273,6 +275,12 @@ export function revealedRungs(rungs: Rung[]) {
   return next === -1 ? rungs : rungs.slice(0, next + 1);
 }
 
+// An eventOnly cosmetic is removed from everyone at the event end, so its claims must close then too.
+const claimEnd = (cosmetic: RungCosmetic) =>
+  (cosmetic.data as { eventOnly?: unknown } | null)?.eventOnly === true
+    ? TREE_FARM_2026_ENDS_AT
+    : TREE_FARM_CLAIM_END;
+
 /** Opens rungs strictly in order: one opens only after the rung before it has. */
 export async function openReachedRungs(treesShipped: number, now: Date) {
   const opened: number[] = [];
@@ -292,7 +300,7 @@ export async function openReachedRungs(treesShipped: number, now: Date) {
     if (at === null || treesShipped < at) break;
     const updated = await dbWrite.$executeRaw`
       UPDATE "Cosmetic"
-      SET "availableStart" = now(), "availableEnd" = ${TREE_FARM_CLAIM_END},
+      SET "availableStart" = now(), "availableEnd" = ${claimEnd(cosmetic)},
           "availableQuery" = ${participationAvailableQuery()}
       WHERE id = ${cosmetic.id} AND source = 'Claim' AND "availableStart" IS NULL
     `;
