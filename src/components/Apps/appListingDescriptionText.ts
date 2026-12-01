@@ -1,5 +1,5 @@
 import remarkParse from 'remark-parse';
-import { unified, type Pluggable } from 'unified';
+import { unified } from 'unified';
 
 /**
  * ONE rule for how an app-listing `description` is presented, in one place.
@@ -119,14 +119,10 @@ function collect(node: MdNode, out: string[]): void {
  *   source reflows into one line.
  * - **Total.** Every string is valid markdown, so there is no throwing input.
  */
-export function appListingDescriptionToPlainText(
-  description: string,
-  /** Extra remark plugins for the parse, e.g. a dialect that turns constructs off. */
-  plugins: Pluggable[] = []
-): string {
+export function appListingDescriptionToPlainText(description: string): string {
   if (!description) return '';
 
-  const tree = unified().use(remarkParse).use(plugins).parse(description) as unknown as MdNode;
+  const tree = unified().use(remarkParse).parse(description) as unknown as MdNode;
   const parts: string[] = [];
   collect(tree, parts);
 
