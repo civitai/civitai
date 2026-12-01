@@ -24,11 +24,9 @@ export function buildGateKeptSql(imageIds: number[], excludedTagIds: number[]) {
 }
 
 /**
- * The ids among `imageIds` whose pHash a held image has (`heldPHashTwinSql`). Applied to every
- * auto-feature candidate by `withoutUnservable`, so the selector's input is already twin-free. One
- * statement per run:
- * the held hashes are computed once per statement. The OFFSET 0 keeps "Image" a primary-key probe per
- * id; without it the planner pushes the test onto a scan of all of "Image".
+ * The ids among `imageIds` whose pHash a held image has (`heldPHashTwinSql`). The held hashes are
+ * built once per statement. The OFFSET 0 keeps "Image" a primary-key probe per id; without it the
+ * planner pushes the test onto a scan of all of "Image".
  */
 export const buildPHashTwinSql = (imageIds: number[]) => Prisma.sql`
   SELECT u.id AS "imageId" FROM unnest(${imageIds}::int[]) AS u(id)

@@ -264,9 +264,10 @@ export const buildServableSql = (imageIds: number[]) => Prisma.sql`
   WHERE g.servable`;
 
 /**
- * `rows` without images the shared image gate ("KnightsImageGate") does not mark servable; no gate
- * row is not servable. Videos and audio bypass the gate, which marks every non-image unservable, so
- * they keep only the candidate query's checks until a video gate exists.
+ * `rows` without images the shared image gate ("KnightsImageGate") does not mark servable (no gate
+ * row is not servable), then without any row, of any media type, whose pHash a held image has.
+ * Videos and audio bypass the gate, which marks every non-image unservable; until a video gate
+ * exists, the twin check is the only one they get here.
  */
 export async function withoutUnservable<T extends { imageId: number; type: string }>(
   rows: T[],
@@ -280,7 +281,6 @@ export async function withoutUnservable<T extends { imageId: number; type: strin
     for (const r of await query(buildServableSql(batch))) servable.add(r.imageId);
   const kept = rows.filter((r) => !isImage(r) || servable.has(r.imageId));
   if (!kept.length) return kept;
-  // Any media type: a copy of held bytes under another url is never featured.
   const twins = new Set(
     (await query(buildPHashTwinSql(kept.map((r) => r.imageId)))).map((r) => r.imageId)
   );
