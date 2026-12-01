@@ -1024,7 +1024,8 @@ export const getShopSectionsWithItems = async ({
   // there; official items (createdById null) are never block-filtered.
   const blockedPairIds =
     !isModerator && creatorShopEnabled && userId ? await getBlockedPairIds(userId) : [];
-  // The new-items alert (cosmetic-shop.notifications.ts) repeats the non-moderator gate in SQL.
+  // Repeated in SQL by the new-items alert (cosmetic-shop.notifications.ts) and getEventHatCatalog
+  // (event.service.ts): change all three together.
   const shopItemWhere: Prisma.CosmeticShopItemWhereInput = {
     // A `cosmetic` relation filter is an EXISTS on a nullable to-one, so
     // any condition under it drops every pack — a pack placed in a

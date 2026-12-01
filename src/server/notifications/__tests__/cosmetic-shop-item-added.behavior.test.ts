@@ -105,29 +105,24 @@ describe(TYPE, () => {
     expect(await addAndRun({ availableFrom: daysAgo(7), addedAt: daysAgo(2) })).toEqual([]);
   });
 
-  it('skips event items, which the shop does not show', async () => {
-    expect(await addAndRun({ data: { event: 'holiday2026', team: 'Blue' } })).toEqual([]);
-  });
-
-  it('skips unlisted and unpublished items', async () => {
-    expect(await addAndRun({ listed: false })).toEqual([]);
-    await db.exec(
-      `DELETE FROM "CosmeticShopSectionItem"; DELETE FROM "CosmeticShopItem"; DELETE FROM "Cosmetic";`
+  it('notifies when an item added earlier reaches its availableFrom', async () => {
+    const halfAnHourAgo = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+    expect(await addAndRun({ availableFrom: halfAnHourAgo, addedAt: daysAgo(2) })).toEqual(
+      notified
     );
-    expect(await addAndRun({ status: 'Draft' })).toEqual([]);
   });
 
-  it('skips archived, creator-made, sticker and mystery-box items', async () => {
-    for (const item of [
-      { archived: true },
-      { createdById: 7 },
-      { type: 'Sticker' },
-      { itemDefinitionId: 5 },
-    ]) {
-      await db.exec(
-        `DELETE FROM "CosmeticShopSectionItem"; DELETE FROM "CosmeticShopItem"; DELETE FROM "Cosmetic";`
-      );
-      expect(await addAndRun(item)).toEqual([]);
-    }
+  // The alert announces only what /shop shows a shopper without the creatorShop or stickers flag
+  // (civitai/civitai#11044): its link points there.
+  it.each<[string, Item]>([
+    ['event item', { data: { event: 'holiday2026', team: 'Blue' } }],
+    ['unlisted', { listed: false }],
+    ['draft', { status: 'Draft' }],
+    ['archived', { archived: true }],
+    ['creator-made', { createdById: 7 }],
+    ['sticker', { type: 'Sticker' }],
+    ['mystery box', { itemDefinitionId: 5 }],
+  ])('skips a %s item', async (_, item) => {
+    expect(await addAndRun(item)).toEqual([]);
   });
 });
