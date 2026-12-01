@@ -6202,16 +6202,12 @@ export const getEntityCoverImage = async ({
   // signed-out viewer the owner of a model held by a system account (userId -1).
   const signedIn = typeof viewer?.id === 'number' && viewer.id > 0;
   const isModerator = !!viewer?.isModerator;
-  // TRUE keeps Prisma.join non-empty: the helper returns no conditions for moderators.
   const imageVisible = Prisma.join(
-    [
-      Prisma.sql`TRUE`,
-      ...imageVisibilityConditions({
-        userId: signedIn ? viewerId ?? undefined : undefined,
-        isModerator,
-        seesReportListed,
-      }),
-    ],
+    imageVisibilityConditions({
+      userId: signedIn ? viewerId ?? undefined : undefined,
+      isModerator,
+      seesReportListed,
+    }),
     ' AND '
   );
   // The IMAGES branch has this through imageVisible; the others pick a cover among many images, so
