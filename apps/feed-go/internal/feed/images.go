@@ -253,6 +253,8 @@ type Hydrated struct {
 	// `tags: undefined`.
 	Tags           map[int][]any
 	VisibleModel3D map[int]bool
+	// Meta is each image's imageMetaCache value with 'metaSelect' (nil without it: every `meta` null).
+	Meta map[int]any
 }
 
 // Hydrate runs the hydration of getAllImagesUncaptured for include = [cosmetics, tagIds,
@@ -266,6 +268,8 @@ func Hydrate(ctx context.Context, h Hydrator, rows []RawImage, viewer Viewer, vi
 // creators' profile pictures, the cosmetics (user cosmetics and image frames) and the votable tags.
 type includes struct {
 	profilePictures, cosmetics, tags bool
+	// metaSelect: 'metaSelect' (image.getInfinite only): imageMetaCache read, Hydrated.Meta set.
+	metaSelect bool
 }
 
 // hydrateRows is Hydrate for the include list inc: without 'profilePictures' every creator's
@@ -281,6 +285,7 @@ func hydrateRows(ctx context.Context, h Hydrator, rows []RawImage, viewer Viewer
 		NoProfilePictures: !inc.profilePictures,
 		NoCosmetics:       !inc.cosmetics,
 		Tags:              inc.tags,
+		MetaSelect:        inc.metaSelect,
 	}
 	var model3dIDs []int
 	for _, r := range rows {
@@ -306,6 +311,12 @@ func hydrateRows(ctx context.Context, h Hydrator, rows []RawImage, viewer Viewer
 	}
 	if inc.tags {
 		out.Tags = p.Tags
+	}
+	if inc.metaSelect {
+		out.Meta = p.Meta
+		if out.Meta == nil {
+			out.Meta = map[int]any{}
+		}
 	}
 	if len(model3dIDs) > 0 {
 		vis, err := h.VisibleModel3DIDs(ctx, model3dIDs, viewer.ID, viewer.IsModerator)
