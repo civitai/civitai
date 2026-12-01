@@ -15,11 +15,19 @@ const buildActiveSql = (surface: string, imageIds: number[]) => Prisma.sql`
   SELECT "imageId" FROM "CurationExclusion"
   WHERE surface = ${surface} AND "undoneAt" IS NULL AND "imageId" = ANY(${imageIds}::int[])`;
 
-/** Stamps `undoneAt` on the active exclusions on `surface`: only `imageIds`, or every one. */
-export const buildUndoSql = (surface: string, imageIds: number[] | 'all') => Prisma.sql`
+/**
+ * Stamps `undoneAt` on the active exclusions on `surface`: only `imageIds`, or every one; with
+ * `policy`, only that policy's rows, so rolling one policy back leaves the others' in place.
+ */
+export const buildUndoSql = (
+  surface: string,
+  imageIds: number[] | 'all',
+  policy?: string
+) => Prisma.sql`
   UPDATE "CurationExclusion" SET "undoneAt" = now()
   WHERE surface = ${surface} AND "undoneAt" IS NULL
   ${imageIds === 'all' ? Prisma.empty : Prisma.sql`AND "imageId" = ANY(${imageIds}::int[])`}
+  ${policy === undefined ? Prisma.empty : Prisma.sql`AND policy = ${policy}`}
   RETURNING "imageId"`;
 
 /** The ids among `imageIds` whose `policy` exclusion on `surface` a moderator undid. */

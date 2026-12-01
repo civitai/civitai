@@ -128,4 +128,17 @@ describe('curation exclusion on the auto-feature candidate pool', () => {
     ]);
     expect(await query(buildUndoneSql(AUTO_FEATURE_SURFACE, 'other-policy', [10]))).toEqual([]);
   });
+
+  // Rolling back one policy is `buildUndoSql(surface, 'all', policy)`: it must not undo another
+  // policy's exclusions. Unscoped 'all' would undo 11 too.
+  it("rolls back only the named policy's rows on 'all'", async () => {
+    await db.exec(migrationSql());
+    await db.exec(`TRUNCATE "CurationExclusion"`);
+    await query(buildInsertSql(AUTO_FEATURE_SURFACE, 'mod-v3-head', [10, 12]));
+    await query(buildInsertSql(AUTO_FEATURE_SURFACE, 'other-policy', [11]));
+
+    const undone = await query(buildUndoSql(AUTO_FEATURE_SURFACE, 'all', 'mod-v3-head'));
+    expect(undone.map((r) => r.imageId).sort((a, b) => a - b)).toEqual([10, 12]);
+    expect(await pool(true)).toEqual([10, 12]);
+  });
 });
