@@ -480,3 +480,27 @@ describe('blocks.unlockOutput — an unlock whose outcome is unknown', () => {
     expect(await outcomeUnknown()).toBe(before);
   });
 });
+
+describe('blocks.unlockOutput while impersonating', () => {
+  const unlockAs = (impersonatedBy?: number) =>
+    blocksRouter.createCaller({ ...ctx(), impersonatedBy } as never).unlockOutput({
+      blockToken: 't',
+      workflowId: WF,
+      position: 1,
+      expectedTotal: UNLOCK_PRICE,
+    });
+
+  it('refuses before it reads the token, so nothing is lifted or charged', async () => {
+    await expect(unlockAs(5)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: "Buzz can't be spent while impersonating",
+    });
+    expect(h.authorize).not.toHaveBeenCalled();
+    expect(h.lift).not.toHaveBeenCalled();
+  });
+
+  it('control: the user’s own session reads the token', async () => {
+    await unlockAs(undefined);
+    expect(h.authorize).toHaveBeenCalled();
+  });
+});
