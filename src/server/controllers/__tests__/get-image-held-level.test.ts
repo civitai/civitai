@@ -144,7 +144,35 @@ describe('getImageHandler, the image page', () => {
     } as unknown as HandlerCtx;
     await getImageHandler({ input: { id: 1, userId: 99 } as never, ctx });
     expect(image).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 1, userId: UPLOADER, ownerSeesHeld: true })
+      expect.objectContaining({
+        id: 1,
+        userId: UPLOADER,
+        ownerSeesHeld: true,
+        reportListed: { userId: UPLOADER, seesReportListed: false, ownerSeesReportListed: true },
+      })
+    );
+  });
+
+  it('asks for report-listed images for a moderator holding the grant', async () => {
+    image.mockResolvedValueOnce({
+      id: 1,
+      postId: null,
+      url: 'media-key',
+      nsfwLevel: 1,
+      metadata: null,
+      user: { id: UPLOADER },
+    });
+    const ctx = {
+      user: { id: 3, isModerator: true },
+      features: { canViewNsfw: true, csamReports: true },
+      req: { headers: {} },
+      cache: null,
+    } as unknown as HandlerCtx;
+    await getImageHandler({ input: { id: 1 }, ctx });
+    expect(image).toHaveBeenCalledWith(
+      expect.objectContaining({
+        reportListed: { userId: 3, seesReportListed: true, ownerSeesReportListed: true },
+      })
     );
   });
 
@@ -166,7 +194,11 @@ describe('getImageHandler, the image page', () => {
     } as unknown as HandlerCtx;
     await getImageHandler({ input: { id: 1 }, ctx });
     expect(image).toHaveBeenCalledWith(
-      expect.objectContaining({ userId: undefined, ownerSeesHeld: false })
+      expect.objectContaining({
+        userId: undefined,
+        ownerSeesHeld: false,
+        reportListed: { userId: undefined, seesReportListed: false, ownerSeesReportListed: false },
+      })
     );
   });
 
@@ -191,7 +223,11 @@ describe('getImageHandler, the image page', () => {
     } as unknown as HandlerCtx;
     await getImageHandler({ input: { id: 1 }, ctx });
     expect(image).toHaveBeenCalledWith(
-      expect.objectContaining({ userId: undefined, ownerSeesHeld: false })
+      expect.objectContaining({
+        userId: undefined,
+        ownerSeesHeld: false,
+        reportListed: { userId: undefined, seesReportListed: false, ownerSeesReportListed: false },
+      })
     );
   });
 });

@@ -26,7 +26,9 @@ vi.mock('~/server/services/cosmetic.service', () => ({
   getEventDecorationsForEntity: vi.fn().mockResolvedValue({}),
 }));
 
+import { Prisma } from '@prisma/client';
 import { getEntityCoverImage } from '../image.service';
+import { imageVisibilityConditions } from '../image-visibility.service';
 
 const OWNER = 10;
 const viewers = {
@@ -919,5 +921,79 @@ describe("an article's cover listed on a report", () => {
 
   it('is kept for a viewer who sees report-listed images', async () => {
     expect(await articleCover(viewers.moderator, true)).toBe(3211);
+  });
+});
+
+describe('an image listed on a report, read by id', () => {
+  // 3311 is listed and owned by OWNER; 3312, on the same published post, is not.
+  beforeAll(async () => {
+    await db.exec(`
+      INSERT INTO "Image" (id, "postId") VALUES (3311, 201), (3312, 201);
+      INSERT INTO "CsamReport" ("userId", images) VALUES (${OWNER}, '[{"id": 3311}]');
+    `);
+  });
+
+  const imageCover = async (id: number, viewer: Viewer, seesReportListed?: boolean) => {
+    const covers = await getEntityCoverImage({
+      entities: [{ entityType: 'Image', entityId: id }],
+      viewer,
+      seesReportListed,
+    });
+    return covers[0]?.id ?? null;
+  };
+
+  it.each(['anonymous', 'stranger', 'moderator'] as const)(
+    'is not served as an Image cover to the %s',
+    async (who) => {
+      expect(await imageCover(3311, viewers[who])).toBeNull();
+      expect(await imageCover(3312, viewers[who])).toBe(3312);
+    }
+  );
+
+  it('is served as an Image cover to its uploader', async () => {
+    expect(await imageCover(3311, viewers.owner)).toBe(3311);
+  });
+
+  it('is served as an Image cover to a viewer who sees report-listed images', async () => {
+    expect(await imageCover(3311, viewers.moderator, true)).toBe(3311);
+  });
+
+  const visibleIds = async (args: Parameters<typeof imageVisibilityConditions>[0]) => {
+    const rows = await pgliteRaw(db).queryRaw`
+      SELECT i.id FROM "Image" i LEFT JOIN "Post" p ON p.id = i."postId"
+      WHERE i.id IN (3311, 3312) AND ${Prisma.join(
+        [Prisma.sql`TRUE`, ...imageVisibilityConditions(args)],
+        ' AND '
+      )}
+      ORDER BY i.id`;
+    return (rows as { id: number }[]).map((r) => r.id);
+  };
+
+  // A by-id read that names no viewer of report-listed images: og images, the signed-out verdict.
+  it('is closed to a read that does not pass the report-listed viewer, its uploader included', async () => {
+    expect(await visibleIds({})).toEqual([3312]);
+    expect(await visibleIds({ userId: OWNER })).toEqual([3312]);
+    expect(await visibleIds({ userId: 30, isModerator: true })).toEqual([3312]);
+  });
+
+  it('opens to its uploader and to a viewer who sees report-listed images', async () => {
+    expect(
+      await visibleIds({
+        userId: OWNER,
+        reportListed: { userId: OWNER, seesReportListed: false, ownerSeesReportListed: true },
+      })
+    ).toEqual([3311, 3312]);
+    expect(
+      await visibleIds({ userId: 30, isModerator: true, reportListed: { seesReportListed: true } })
+    ).toEqual([3311, 3312]);
+  });
+
+  it('stays closed to a stranger who passes the owner rule', async () => {
+    expect(
+      await visibleIds({
+        userId: 20,
+        reportListed: { userId: 20, seesReportListed: false, ownerSeesReportListed: true },
+      })
+    ).toEqual([3312]);
   });
 });

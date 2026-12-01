@@ -156,7 +156,7 @@ import { moderatorApp } from '~/server/services/moderator-app.service';
 import { ModeratorClientError } from '@civitai/moderation';
 import { resolveClientIpOrNull } from '~/server/utils/client-ip';
 import { visibleReviewWhere } from '~/server/services/resourceReview.visibility';
-import { seesReportListed } from '~/server/utils/report-listed-viewer';
+import { reportListedViewerOf, seesReportListed } from '~/server/utils/report-listed-viewer';
 
 export const moderateImageHandler = async ({
   input,
@@ -1226,6 +1226,7 @@ export const getImageHandler = async ({ input, ctx }: { input: GetImageInput; ct
         ownerSeesHeld: isSessionOrFullUserKey(ctx),
         shownReviewImageLevels: shownReviewImageLevelsFor(ctx),
         ownerReviewedBlocks: ownerBlockedMedia,
+        reportListed: { userId: ownerViewerId, ...reportListedViewerOf(ctx) },
       }),
       // The hat the image detail draws when it is opened on its own, with no feed to seed it.
       // Safe per viewer only while image.get caches nothing per URL.
