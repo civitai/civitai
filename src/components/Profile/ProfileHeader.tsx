@@ -21,6 +21,7 @@ import { ImageGuard2 } from '~/components/ImageGuard/ImageGuard2';
 import { ImageContextMenu } from '~/components/Image/ContextMenu/ImageContextMenu';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import classes from './ProfileHeader.module.scss';
+import sidebarSurface from './ProfileSidebarSurface.module.scss';
 import clsx from 'clsx';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { constants } from '~/server/common/constants';
@@ -168,7 +169,8 @@ export function ProfileHeader({ username }: { username: string }) {
   if (isMobile && features.profileRedesign) {
     return (
       <div className="flex flex-col gap-3">
-        <div className={classes.profileSection}>
+        {/* `data-profile-sidebar` takes the member's sidebar colour (ProfilePageCustomization). */}
+        <div data-profile-sidebar className={clsx(classes.profileSection, sidebarSurface.mobile)}>
           <ProfileSidebar username={username} />
         </div>
         {renderCoverImage()}
