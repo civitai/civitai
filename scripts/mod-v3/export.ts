@@ -1,31 +1,34 @@
 /**
- * Mod v3 offline training export: candidate image ids and labels through the Knights image gate, in keyset batches,
- * with a per-leg audit. Read-only (one REPEATABLE READ READ ONLY transaction). Never selects a url, bytes or a prompt.
+ * Mod v3 offline training export: candidate image ids and labels through the Knights image gate, with a per-leg audit.
+ * Read-only: one REPEATABLE READ READ ONLY transaction, every statement capped by `statement_timeout`. Never selects a
+ * url, bytes or a prompt.
  *
  *   DATABASE_URL=<replica> pnpm exec tsx scripts/mod-v3/export.ts --out <dir>
- *     [--candidates <file.sql>]        one SELECT with an "imageId" column; default: the rating label sets
+ *     [--candidates <file.sql>]        one SELECT with an "imageId" column, read through a cursor in pages (each FETCH
+ *                                      must fit the timeout, so the query must stream); default: the rating label sets
  *     [--locked-limit N]               default candidates only: newest moderator-locked images (default 50000)
  *     [--exclude-tag-ids-file <path>]  integer tag ids, one per line, kept off the repo; their images are dropped
- *     [--batch N]                      images per statement (default 10000)
+ *     [--batch N]                      images per gate statement (default 10000)
  *     [--statement-timeout-ms N]       per-statement cap, set in the transaction (default 30000)
- *     [--max-batches N]                stop after N batches: a pilot, marked incomplete; the real run starts over
+ *     [--max-batches N]                stop after N gate batches: a pilot, marked incomplete; the real run starts over
  *                                      in a new --out, so every row comes from one snapshot (no resume on purpose)
- *     [--print-sql]                    write <out>/batch.sql for review and exit without connecting
+ *     [--print-sql]                    write <out>/batch.sql (the gate statement) for review and exit
  *     [--control-weak-gate]            positive control: keep on sweepServable instead; writes only audit.csv, whose
  *                                      `leaked` column must then go above 0 wherever the stricter legs have instances
  *
  * Kept = an Image row AND "KnightsImageGate"."sweepServable" AND "modReviewContent" AND none of the skill-check legs
- * in RULED_SKILL_CHECK_LEGS AND no child-browsing tag AND none of the private tag ids. Each term is an existing gate
+ * in RULED_SKILL_CHECK_LEGS AND not a pHash twin of a CSAM-held image (`heldPHashTwinSql`) AND no child-browsing tag
+ * AND none of the private tag ids. Each term is an existing gate
  * column, a skill-check exclusion compiled from `SKILL_CHECK_EXCLUSIONS` (the definitions the view is compiled from),
  * or a shared constant; nothing here restates the gate.
  *
  * Audit legs, each counted per image: dropped images it matches, the lowest such id (the control), and `leaked`, kept
- * images it matches. `leaked` must be 0 on every `exclusion` leg: those built from shared fragments independent of the
- * view check the database's view against this repo's definitions on real rows. `info` legs are excluded by nothing
- * here and are reported for their n.
+ * images it matches. `leaked` must be 0 on every `exclusion` leg. On a leg that is itself a keep term that holds by
+ * construction; on the legs built from shared fragments independently of the view it checks the database's view
+ * against this repo's definitions on real rows. `info` legs are excluded by nothing here and are reported for their n.
  *
  * Outputs in <dir>: audit.csv, export.csv (candidate columns + splitKey, kept images only), meta.json, manifest.json
- * (path, sha256, rows of each output). `node scripts/mod-v3/manifest.mjs absent <dir>/manifest.json` proves deletion.
+ * (path, sha256, rows of each output, and the directory). `node scripts/mod-v3/manifest.mjs absent` proves deletion.
  */
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -34,7 +37,11 @@ import pg from 'pg';
 import { sql } from 'kysely';
 import { childBrowsingTagIds } from '@civitai/shared';
 import { csamInBlockedForSql } from '@civitai/shared/csam-blocked-for';
-import { csamReportListedImageIdsSql, sharedFileHeldImageSql } from '@civitai/shared/held-media';
+import {
+  csamReportListedImageIdsSql,
+  heldPHashTwinSql,
+  sharedFileHeldImageSql,
+} from '@civitai/shared/held-media';
 import { KNIGHTS_VOTE_NSFW_LEVEL_REASON } from '@civitai/shared/new-order';
 import { moderatorWithheldSql } from '@civitai/shared/retracted-media-tier';
 import { inlineSql, offlineDb } from '../../apps/knights/src/lib/server/offline-sql';
@@ -59,55 +66,11 @@ for (const name of RULED_SKILL_CHECK_LEGS)
     throw new Error(`No skill-check exclusion ${name}`);
 /** Legs reported for n only: the ruling does not exclude on them, so a kept image may match. */
 const INFO_LEGS = new Set(['gate:prompt-flag', 'gate:uploader-banned-or-muted', 'not_servable']);
+/** Primary-key span one paging statement reads: bounded work per statement whatever the filter's selectivity. */
+const ID_WINDOW = 200_000;
 
-/**
- * The rating label sets, one row per (image, source): `knights` (the settled, written-back verdict), `mod_confirmed`
- * (an Inquisitor review two moderators confirmed) and `mod_locked` (a level a moderator set by hand). `scanner` is the
- * site level when the Knights vote settled, before any verdict overwrote it; NULL where not recorded. `modTouched` marks
- * an image a moderator ever rated or reviewed, in any outcome: it never goes into training.
- */
-export function ratingCandidatesSql(lockedLimit: number): string {
-  if (!Number.isInteger(lockedLimit) || lockedLimit < 0) throw new Error('Bad --locked-limit');
-  const modRated = (image: string) => `EXISTS (
-          SELECT 1 FROM "ModActivity" a
-          WHERE a."entityType" = 'image' AND a."entityId" = ${image}
-            AND a."activity" = '${MODERATOR_RATING_ACTIVITY}' AND a."userId" IS NOT NULL
-        )`;
-  return `
-  SELECT * FROM (
-    SELECT DISTINCT ON (i."imageId") i."imageId", 'knights'::text AS source, i."resolvedValue" AS value,
-      i."resolvedFromLevel"::text AS scanner,
-      (EXISTS (SELECT 1 FROM "KnightsInquisitorReview" r WHERE r."imageId" = i."imageId")
-        OR EXISTS (
-          SELECT 1 FROM "KnightsQueueItem" o
-          WHERE o."imageId" = i."imageId" AND o."status" IN ('Inquisitor', 'Ruling')
-        )
-        OR ${modRated('i."imageId"')}) AS "modTouched"
-    FROM "KnightsQueueItem" i
-    WHERE i."questionKey" = '${RATING_QUESTION}' AND i."status" = 'Resolved' AND i."appliedAt" IS NOT NULL
-      AND NOT i."isHiddenCheck" AND i."resolvedValue" IS NOT NULL
-    ORDER BY i."imageId", i."resolvedAt" DESC, i."id" DESC
-  ) k
-  UNION ALL
-  SELECT * FROM (
-    SELECT DISTINCT ON (r."imageId") r."imageId", 'mod_confirmed'::text, r."confirmedValue",
-      qi."resolvedFromLevel"::text, true
-    FROM "KnightsInquisitorReview" r
-    LEFT JOIN "KnightsQueueItem" qi ON qi."id" = r."queueItemId"
-    WHERE r."status" = 'confirmed' AND r."confirmedValue" IS NOT NULL
-    ORDER BY r."imageId", r."closedAt" DESC NULLS LAST, r."id" DESC
-  ) c
-  UNION ALL
-  SELECT * FROM (
-    SELECT l."id", 'mod_locked'::text, l."nsfwLevel"::text, NULL::text, true
-    FROM "Image" l
-    WHERE l."nsfwLevelLocked"
-      AND l."metadata"->>'nsfwLevelReason' IS DISTINCT FROM '${KNIGHTS_VOTE_NSFW_LEVEL_REASON}'
-      AND ${modRated('l."id"')}
-    ORDER BY l."id" DESC
-    LIMIT ${lockedLimit}
-  ) m`;
-}
+type Row = Record<string, unknown> & { imageId: number };
+type Query = (text: string, values?: unknown[]) => Promise<pg.QueryResult>;
 
 /** The lasting skill-check exclusions exactly as "KnightsImageGate" compiles them, as SQL over `img` and `p`. */
 function skillCheckLegs(): Array<[string, string]> {
@@ -138,19 +101,22 @@ const tagExistsSql = (ids: number[]) =>
         AND t."tagId" IN (${ids.join(', ')}))`
     : 'false';
 
-export function buildBatchSql({
-  candidates,
+const modRatedSql = (image: string) => `EXISTS (
+      SELECT 1 FROM "ModActivity" a
+      WHERE a."entityType" = 'image' AND a."entityId" = ${image}
+        AND a."activity" = '${MODERATOR_RATING_ACTIVITY}' AND a."userId" IS NOT NULL
+    )`;
+
+/** The gate statement: one row per image id in $1, with its keep decision, split key and every audit leg. */
+export function buildGateSql({
   excludeTagIds,
   weakGate = false,
 }: {
-  candidates: string;
   excludeTagIds: number[];
   weakGate?: boolean;
 }) {
   for (const id of [...excludeTagIds, ...childBrowsingTagIds])
     if (!Number.isInteger(id) || id < 0) throw new Error(`Bad tag id ${id}`);
-  const body = candidates.trim().replace(/;\s*$/, '');
-  if (body.includes(';')) throw new Error('--candidates must be a single SELECT');
 
   // `img` is the candidate's Image row, `p` its post: NULL columns when gone, so each leg reads false there.
   const legs: Array<[string, string]> = [
@@ -160,6 +126,8 @@ export function buildBatchSql({
     ['csam_blocked_for', csamInBlockedForSql('img."blockedFor"')],
     ['csam_listed_image', `(img."id")::text IN (${csamReportListedImageIdsSql()})`],
     ['csam_shared_file', sharedFileHeldImageSql('img')],
+    // Any image whose pHash a CSAM-held image carries, on any url: the Moderation Lead's "CSAM out entirely".
+    ['csam_phash_twin', heldPHashTwinSql('img')],
     ['person_flags', `img."minor" OR img."poi" OR img."acceptableMinor"`],
     ...skillCheckLegs(),
     ['not_servable', `img."id" IS NOT NULL AND NOT COALESCE(g."servable", false)`],
@@ -172,68 +140,187 @@ export function buildBatchSql({
 
   // The Moderation Lead's ruling: the gate's content column, the moderator-withheld column, and the skill-check legs
   // sweepServable lacks, each compiled from the definition the view itself is compiled from.
-  const keptTerms = weakGate
+  const gateTerms = weakGate
     ? [`COALESCE(g."sweepServable", false)`]
+    : [`COALESCE(g."sweepServable", false)`, `COALESCE(g."modReviewContent", false)`];
+  const legTerms = weakGate
+    ? []
     : [
-        `COALESCE(g."sweepServable", false)`,
-        `COALESCE(g."modReviewContent", false)`,
-        ...RULED_SKILL_CHECK_LEGS.map((name) => `NOT j."_leg:gate:${name}"`),
-        `NOT j."_leg:child_browsing_tag"`,
-        `NOT j."_leg:excluded_tag"`,
+        ...RULED_SKILL_CHECK_LEGS.map((name) => `gate:${name}`),
+        'csam_phash_twin',
+        'child_browsing_tag',
+        'excluded_tag',
       ];
-  const gateTerms = keptTerms.filter((t) => t.startsWith('COALESCE'));
 
-  const sql = `WITH candidates AS (
-  SELECT * FROM (${body}
-  ) b WHERE b."imageId" = ANY($1::int[])
-),
-judged AS MATERIALIZED (
+  const text = `WITH judged AS MATERIALIZED (
   SELECT ids."imageId",
     img."id" IS NOT NULL AND ${gateTerms.join(' AND ')} AS "_gateKeeps",
     hashtext(COALESCE(img."pHash"::text, 'id:' || ids."imageId"::text)) & 2147483647 AS "_splitKey",
+    (EXISTS (SELECT 1 FROM "KnightsInquisitorReview" r WHERE r."imageId" = ids."imageId")
+      OR EXISTS (
+        SELECT 1 FROM "KnightsQueueItem" o
+        WHERE o."imageId" = ids."imageId" AND o."status" IN ('Inquisitor', 'Ruling')
+      )
+      OR ${modRatedSql('ids."imageId"')}) AS "_modTouched",
 ${legs
   .map(([name, predicate]) => `    COALESCE((${predicate}), false) AS "_leg:${name}"`)
   .join(',\n')}
-  FROM (SELECT DISTINCT "imageId" FROM candidates) ids
+  FROM (SELECT DISTINCT unnest($1::int[]) AS "imageId") ids
   LEFT JOIN "Image" img ON img."id" = ids."imageId"
   LEFT JOIN "Post" p ON p."id" = img."postId"
   LEFT JOIN "KnightsImageGate" g ON g."imageId" = ids."imageId"
 )
-SELECT c.*, j.*,
-  j."_gateKeeps"${
-    weakGate
-      ? ''
-      : keptTerms
-          .filter((t) => t.startsWith('NOT'))
-          .map((t) => ` AND ${t}`)
-          .join('')
-  } AS "_kept"
-FROM candidates c
-JOIN judged j ON j."imageId" = c."imageId"
-ORDER BY c."imageId"`;
+SELECT j.*, j."_gateKeeps"${legTerms.map((n) => ` AND NOT j."_leg:${n}"`).join('')} AS "_kept"
+FROM judged j
+ORDER BY j."imageId"`;
 
   return {
-    sql,
+    text,
     legNames: legs.map(([name]) => name),
     infoLegs: new Set(legs.map(([name]) => name).filter((name) => INFO_LEGS.has(name))),
   };
 }
 
+/** Rows of `select(lo, hi)` over consecutive primary-key windows (lo, hi] of `table`, oldest first. */
+async function byIdWindows(
+  query: Query,
+  table: string,
+  select: (lo: number, hi: number) => string
+) {
+  const { rows } = await query(`SELECT min(id) AS lo, max(id) AS hi FROM "${table}"`);
+  const [lo, hi] = [Number(rows[0].lo ?? 0), Number(rows[0].hi ?? -1)];
+  const out: Record<string, unknown>[] = [];
+  for (let start = lo - 1; start < hi; start += ID_WINDOW)
+    for (const row of (await query(select(start, start + ID_WINDOW))).rows) out.push(row);
+  return out;
+}
+
+/**
+ * The rating label sets, one row per (image, source): `knights` (the latest settled, written-back verdict),
+ * `mod_confirmed` (the latest Inquisitor review two moderators confirmed) and `mod_locked` (a level a moderator set by
+ * hand, newest `lockedLimit` images by rating activity). `scanner` is the site level when the Knights vote settled,
+ * before any verdict overwrote it; NULL where not recorded. Read in bounded statements and joined here.
+ */
+async function ratingCandidates(query: Query, lockedLimit: number, batch: number): Promise<Row[]> {
+  if (!Number.isInteger(lockedLimit) || lockedLimit < 0) throw new Error('Bad --locked-limit');
+  const latest = new Map<string, { at: string; id: number; row: Row }>();
+  const keep = (row: Row, at: string, id: number) => {
+    const key = `${row.source}:${row.imageId}`;
+    const seen = latest.get(key);
+    if (!seen || at > seen.at || (at === seen.at && id > seen.id)) latest.set(key, { at, id, row });
+  };
+
+  for (const r of await byIdWindows(
+    query,
+    'KnightsQueueItem',
+    (lo, hi) => `SELECT i."id", i."imageId", i."resolvedValue", i."resolvedFromLevel",
+        to_char(i."resolvedAt", 'YYYYMMDDHH24MISSUS') AS at
+      FROM "KnightsQueueItem" i
+      WHERE i."id" > ${lo} AND i."id" <= ${hi} AND i."questionKey" = '${RATING_QUESTION}'
+        AND i."status" = 'Resolved' AND i."appliedAt" IS NOT NULL AND NOT i."isHiddenCheck"
+        AND i."resolvedValue" IS NOT NULL AND i."resolvedAt" IS NOT NULL`
+  ))
+    keep(
+      {
+        imageId: Number(r.imageId),
+        source: 'knights',
+        value: r.resolvedValue,
+        scanner: r.resolvedFromLevel,
+      },
+      String(r.at),
+      Number(r.id)
+    );
+
+  for (const r of await byIdWindows(
+    query,
+    'KnightsInquisitorReview',
+    (lo, hi) => `SELECT r."id", r."imageId", r."confirmedValue", qi."resolvedFromLevel",
+        COALESCE(to_char(r."closedAt", 'YYYYMMDDHH24MISSUS'), '') AS at
+      FROM "KnightsInquisitorReview" r
+      LEFT JOIN "KnightsQueueItem" qi ON qi."id" = r."queueItemId"
+      WHERE r."id" > ${lo} AND r."id" <= ${hi} AND r."status" = 'confirmed' AND r."confirmedValue" IS NOT NULL`
+  ))
+    keep(
+      {
+        imageId: Number(r.imageId),
+        source: 'mod_confirmed',
+        value: r.confirmedValue,
+        scanner: r.resolvedFromLevel,
+      },
+      String(r.at),
+      Number(r.id)
+    );
+
+  return [...latest.values()]
+    .map(({ row }) => row)
+    .concat(await lockedRows(query, lockedLimit, batch));
+}
+
+/** Moderator-locked images, newest rating activity first, until `limit` pass the lock check. */
+async function lockedRows(query: Query, limit: number, batch: number): Promise<Row[]> {
+  const locked = new Map<number, Row>();
+  const checked = new Set<number>();
+  if (limit === 0) return [];
+  const { rows } = await query(`SELECT min(id) AS lo, max(id) AS hi FROM "ModActivity"`);
+  const [lo, hi] = [Number(rows[0].lo ?? 0), Number(rows[0].hi ?? -1)];
+  for (let top = hi; top >= lo && locked.size < limit; top -= ID_WINDOW) {
+    const window = await query(
+      `SELECT a."entityId" AS id, max(a."id") AS last FROM "ModActivity" a
+        WHERE a."id" > ${top - ID_WINDOW} AND a."id" <= ${top} AND a."entityType" = 'image'
+          AND a."activity" = '${MODERATOR_RATING_ACTIVITY}' AND a."userId" IS NOT NULL
+        GROUP BY a."entityId" ORDER BY last DESC`
+    );
+    const ids = window.rows.map((r) => Number(r.id)).filter((id) => !checked.has(id));
+    for (let i = 0; i < ids.length && locked.size < limit; i += batch) {
+      const slice = ids.slice(i, i + batch);
+      slice.forEach((id) => checked.add(id));
+      const pass = await query(
+        `SELECT l."id", l."nsfwLevel" FROM "Image" l
+          WHERE l."id" = ANY($1::int[]) AND l."nsfwLevelLocked"
+            AND l."metadata"->>'nsfwLevelReason' IS DISTINCT FROM '${KNIGHTS_VOTE_NSFW_LEVEL_REASON}'`,
+        [slice]
+      );
+      const passing = new Set(pass.rows.map((r) => Number(r.id)));
+      const level = new Map(pass.rows.map((r) => [Number(r.id), r.nsfwLevel]));
+      // Keep activity order (newest first) so the limit takes the newest.
+      for (const id of slice) {
+        if (locked.size >= limit) break;
+        if (passing.has(id))
+          locked.set(id, {
+            imageId: id,
+            source: 'mod_locked',
+            value: String(level.get(id)),
+            scanner: null,
+          });
+      }
+    }
+  }
+  return [...locked.values()];
+}
+
+/** A custom candidates SELECT, read through a cursor so each FETCH is its own capped statement. */
+async function customCandidates(query: Query, file: string, page: number): Promise<Row[]> {
+  const body = readFileSync(file, 'utf8').trim().replace(/;\s*$/, '');
+  if (body.includes(';')) throw new Error('--candidates must be a single SELECT');
+  await query(`DECLARE mod_v3_candidates NO SCROLL CURSOR FOR ${body}`);
+  const rows: Row[] = [];
+  for (;;) {
+    const { rows: got } = await query(`FETCH ${page} FROM mod_v3_candidates`);
+    for (const r of got) {
+      const imageId = Number(r.imageId);
+      if (!Number.isInteger(imageId) || imageId <= 0)
+        throw new Error('--candidates must return a positive "imageId"');
+      rows.push({ ...r, imageId });
+    }
+    if (got.length < page) break;
+  }
+  await query('CLOSE mod_v3_candidates');
+  return rows;
+}
+
 // ---------------------------------------------------------------------------------------------------- runner
 
 type LegTotals = { images: number; controlId: number | null; leaked: number };
-type State = {
-  cursorIndex: number;
-  batches: number;
-  snapshots: number;
-  candidates: number;
-  kept: number;
-  gateDropped: number;
-  gateControl: number | null;
-  keptControl: number | null;
-  exportRows: number;
-  legs: Record<string, LegTotals>;
-};
 
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(name);
@@ -257,9 +344,7 @@ const csvCell = (v: unknown) => {
   return /[",\n\r]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
 };
 
-function sha256(path: string) {
-  return createHash('sha256').update(readFileSync(path)).digest('hex');
-}
+const sha256 = (path: string) => createHash('sha256').update(readFileSync(path)).digest('hex');
 
 async function main() {
   const outArg = arg('--out');
@@ -267,143 +352,151 @@ async function main() {
   const out = resolve(outArg);
   const weakGate = flag('--control-weak-gate');
   const candidatesFile = arg('--candidates');
-  const candidates = candidatesFile
-    ? readFileSync(candidatesFile, 'utf8')
-    : ratingCandidatesSql(Number(arg('--locked-limit') ?? 50000));
-  const { sql, legNames, infoLegs } = buildBatchSql({
-    candidates,
+  const {
+    text: gateSql,
+    legNames,
+    infoLegs,
+  } = buildGateSql({
     excludeTagIds: readTagIds(arg('--exclude-tag-ids-file')),
     weakGate,
   });
   mkdirSync(out, { recursive: true });
   if (flag('--print-sql')) {
-    writeFileSync(join(out, 'batch.sql'), `${sql};\n`);
+    writeFileSync(join(out, 'batch.sql'), `${gateSql};\n`);
     console.log(`wrote ${join(out, 'batch.sql')} ($1 = the batch's image ids)`);
     return;
   }
 
   const batch = Number(arg('--batch') ?? 10000);
   const statementTimeoutMs = Number(arg('--statement-timeout-ms') ?? 30000);
-  if (!Number.isInteger(statementTimeoutMs) || statementTimeoutMs < 1000)
-    throw new Error('Bad --statement-timeout-ms');
   const maxBatches = Number(arg('--max-batches') ?? Infinity);
   if (!Number.isInteger(batch) || batch < 1) throw new Error('Bad --batch');
-  const statePath = join(out, 'state.json');
-  const exportPath = join(out, 'export.csv');
+  if (!Number.isInteger(statementTimeoutMs) || statementTimeoutMs < 1000)
+    throw new Error('Bad --statement-timeout-ms');
   if (flag('--resume'))
     throw new Error('--resume is not supported: start a fresh run in a new --out');
-  if (existsSync(statePath)) throw new Error(`${statePath} exists: use a new --out`);
-
-  const state: State = {
-    cursorIndex: 0,
-    batches: 0,
-    snapshots: 0,
-    candidates: 0,
-    kept: 0,
-    gateDropped: 0,
-    gateControl: null,
-    keptControl: null,
-    exportRows: 0,
-    legs: Object.fromEntries(legNames.map((n) => [n, { images: 0, controlId: null, leaked: 0 }])),
-  };
+  const exportPath = join(out, 'export.csv');
+  const auditPath = join(out, 'audit.csv');
+  if (existsSync(auditPath) || existsSync(exportPath))
+    throw new Error(`${out} already holds a run: use a new --out`);
 
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error('DATABASE_URL (a replica) is required');
   const client = new pg.Client({ connectionString: url, application_name: 'mod-v3-export' });
   await client.connect();
+  const query: Query = async (text, values) => {
+    const started = Date.now();
+    const result = await client.query(text, values);
+    if (Date.now() - started > statementTimeoutMs / 2)
+      console.error(
+        `slow statement: ${Date.now() - started} ms: ${text.slice(0, 80).replace(/\s+/g, ' ')}`
+      );
+    return result;
+  };
   try {
-    await client.query('BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-    await client.query('SET LOCAL jit = off');
-    await client.query(`SET LOCAL statement_timeout = ${statementTimeoutMs}`);
-    state.snapshots++;
+    await query('BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    await query('SET LOCAL jit = off');
+    await query(`SET LOCAL statement_timeout = ${statementTimeoutMs}`);
     const meta = (
-      await client.query(
+      await query(
         `SELECT md5(pg_get_viewdef('"KnightsImageGate"'::regclass, true)) AS "viewdefMd5",
-           current_setting('server_version') AS "serverVersion", pg_is_in_recovery() AS replica`
+           current_setting('server_version') AS "serverVersion", pg_is_in_recovery() AS replica,
+           current_setting('statement_timeout') AS "statementTimeout"`
       )
     ).rows[0];
-    console.error(`snapshot ${state.snapshots}: ${JSON.stringify(meta)}`);
+    console.error(`snapshot: ${JSON.stringify(meta)}`);
 
-    // Every candidate id, sorted, then batches of them: a statement's cost follows its batch, not the table.
-    const ids: number[] = (
-      await client.query(
-        `SELECT DISTINCT "imageId" FROM (${candidates.trim().replace(/;\s*$/, '')}) b ORDER BY 1`
-      )
-    ).rows.map((r) => Number(r.imageId));
+    const started = Date.now();
+    const candidates = candidatesFile
+      ? await customCandidates(query, candidatesFile, batch)
+      : await ratingCandidates(query, Number(arg('--locked-limit') ?? 50000), batch);
+    const byImage = new Map<number, Row[]>();
+    for (const row of candidates) {
+      const rows = byImage.get(row.imageId);
+      if (rows) rows.push(row);
+      else byImage.set(row.imageId, [row]);
+    }
+    const ids = [...byImage.keys()].sort((a, b) => a - b);
+    console.error(
+      `candidates: ${candidates.length} rows, ${ids.length} images, ${Date.now() - started} ms`
+    );
 
-    let header: string[] | null = null;
-    for (; state.cursorIndex < ids.length && state.batches < maxBatches; state.batches++) {
-      const slice = ids.slice(state.cursorIndex, state.cursorIndex + batch);
-      const started = Date.now();
-      const { rows, fields } = await client.query(sql, [slice]);
-      const candidateCols = fields
-        .map((f) => f.name)
-        .filter((n) => !n.startsWith('_') && n !== 'imageId');
-      if (!header) {
-        header = ['imageId', ...candidateCols.filter((n) => n !== 'imageId'), 'splitKey'];
-        if (!weakGate) writeFileSync(exportPath, `${header.join(',')}\n`);
-      }
-      let lastImage: number | null = null;
+    const candidateCols = [
+      ...new Set(candidates.flatMap((r) => Object.keys(r)).filter((k) => k !== 'imageId')),
+    ];
+    const header = [
+      'imageId',
+      ...candidateCols,
+      ...(candidatesFile ? [] : ['modTouched']),
+      'splitKey',
+    ];
+    if (!weakGate) writeFileSync(exportPath, `${header.join(',')}\n`);
+
+    const legs: Record<string, LegTotals> = Object.fromEntries(
+      legNames.map((n) => [n, { images: 0, controlId: null, leaked: 0 }])
+    );
+    let [judgedImages, kept, gateDropped, exportRows, batches] = [0, 0, 0, 0, 0];
+    let [keptControl, gateControl] = [null as number | null, null as number | null];
+    const minOf = (a: number | null, b: number) => (a === null || b < a ? b : a);
+
+    for (let cursor = 0; cursor < ids.length && batches < maxBatches; cursor += batch, batches++) {
+      const slice = ids.slice(cursor, cursor + batch);
+      const t = Date.now();
+      const { rows } = await query(gateSql, [slice]);
+      if (rows.length !== slice.length)
+        throw new Error(`gate returned ${rows.length} rows for ${slice.length} ids`);
       let lines = '';
-      for (const r of rows) {
-        const id = Number(r.imageId);
-        if (id !== lastImage) {
-          lastImage = id;
-          state.candidates++;
-          if (r._kept) {
-            state.kept++;
-            if (state.keptControl === null || id < state.keptControl) state.keptControl = id;
-          }
-          if (!r._gateKeeps) {
-            state.gateDropped++;
-            if (state.gateControl === null || id < state.gateControl) state.gateControl = id;
-          }
-          for (const n of legNames) {
-            if (!r[`_leg:${n}`]) continue;
-            const leg = state.legs[n];
-            if (r._kept) leg.leaked++;
-            else {
-              leg.images++;
-              if (leg.controlId === null || id < leg.controlId) leg.controlId = id;
-            }
-          }
+      for (const j of rows) {
+        const id = Number(j.imageId);
+        judgedImages++;
+        if (j._kept) [kept, keptControl] = [kept + 1, minOf(keptControl, id)];
+        if (!j._gateKeeps) [gateDropped, gateControl] = [gateDropped + 1, minOf(gateControl, id)];
+        for (const n of legNames) {
+          if (!j[`_leg:${n}`]) continue;
+          if (j._kept) legs[n].leaked++;
+          else
+            [legs[n].images, legs[n].controlId] = [
+              legs[n].images + 1,
+              minOf(legs[n].controlId, id),
+            ];
         }
-        if (r._kept && !weakGate) {
+        if (!j._kept || weakGate) continue;
+        for (const row of byImage.get(id) ?? []) {
+          const modTouched =
+            row.source === 'mod_confirmed' || row.source === 'mod_locked' || j._modTouched;
           lines += `${[
-            r.imageId,
-            ...candidateCols.filter((n) => n !== 'imageId').map((n) => r[n]),
-            r._splitKey,
+            id,
+            ...candidateCols.map((c) => row[c]),
+            ...(candidatesFile ? [] : [modTouched]),
+            j._splitKey,
           ]
             .map(csvCell)
             .join(',')}\n`;
-          state.exportRows++;
+          exportRows++;
         }
       }
       if (lines) appendFileSync(exportPath, lines);
-      state.cursorIndex += slice.length;
-      writeFileSync(statePath, JSON.stringify(state));
       console.error(
-        `batch ${state.batches + 1}: ${state.cursorIndex}/${ids.length} images, ${
-          Date.now() - started
+        `batch ${batches + 1}: ${Math.min(cursor + batch, ids.length)}/${ids.length} images, ${
+          Date.now() - t
         } ms`
       );
     }
-    await client.query('COMMIT');
+    await query('COMMIT');
 
-    const done = state.cursorIndex >= ids.length;
-    const auditPath = join(out, 'audit.csv');
+    const done = judgedImages === ids.length;
     const auditRows = [
       'leg,kind,images,control_id,leaked',
-      ...legNames.map((n) => {
-        const l = state.legs[n];
-        return `${n},${infoLegs.has(n) ? 'info' : 'exclusion'},${l.images},${l.controlId ?? ''},${
-          l.leaked
-        }`;
-      }),
-      `gate,total,${state.gateDropped},${state.gateControl ?? ''},0`,
-      `dropped,total,${state.candidates - state.kept},,0`,
-      `kept,total,${state.kept},${state.keptControl ?? ''},0`,
-      `candidates,total,${state.candidates},,0`,
+      ...legNames.map(
+        (n) =>
+          `${n},${infoLegs.has(n) ? 'info' : 'exclusion'},${legs[n].images},${
+            legs[n].controlId ?? ''
+          },${legs[n].leaked}`
+      ),
+      `gate,total,${gateDropped},${gateControl ?? ''},0`,
+      `dropped,total,${judgedImages - kept},,0`,
+      `kept,total,${kept},${keptControl ?? ''},0`,
+      `candidates,total,${judgedImages},,0`,
       `complete,total,${done ? 1 : 0},,0`,
     ];
     writeFileSync(auditPath, `${auditRows.join('\n')}\n`);
@@ -411,32 +504,29 @@ async function main() {
     writeFileSync(
       metaPath,
       JSON.stringify(
-        {
-          ...meta,
-          done,
-          weakGate,
-          batches: state.batches,
-          snapshots: state.snapshots,
-          exportRows: state.exportRows,
-        },
+        { ...meta, done, weakGate, batches, candidateImages: ids.length, exportRows },
         null,
         2
       )
     );
-    const outputs = [auditPath, metaPath, statePath, ...(weakGate ? [] : [exportPath])];
-    const manifest = [
-      ...outputs.map((path) => ({
-        path,
-        sha256: sha256(path),
-        rows: readFileSync(path, 'utf8').trimEnd().split('\n').length,
-      })),
-      { path: out, sha256: null, rows: null },
-    ];
-    writeFileSync(join(out, 'manifest.json'), JSON.stringify(manifest, null, 2));
-    const leaked = legNames.filter((n) => !infoLegs.has(n) && state.legs[n].leaked > 0);
-    console.log(
-      JSON.stringify({ done, ...meta, kept: state.kept, candidates: state.candidates, leaked })
+    const outputs = [auditPath, metaPath, ...(weakGate ? [] : [exportPath])];
+    writeFileSync(
+      join(out, 'manifest.json'),
+      JSON.stringify(
+        [
+          ...outputs.map((path) => ({
+            path,
+            sha256: sha256(path),
+            rows: readFileSync(path, 'utf8').trimEnd().split('\n').length,
+          })),
+          { path: out, sha256: null, rows: null },
+        ],
+        null,
+        2
+      )
     );
+    const leaked = legNames.filter((n) => !infoLegs.has(n) && legs[n].leaked > 0);
+    console.log(JSON.stringify({ done, ...meta, kept, candidates: judgedImages, leaked }));
     if (leaked.length && !weakGate) {
       console.error(`LEAK: kept images match ${leaked.join(', ')}. Do not use export.csv.`);
       process.exitCode = 2;

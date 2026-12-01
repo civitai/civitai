@@ -16,13 +16,17 @@ DATABASE_URL=<replica> pnpm exec tsx scripts/mod-v3/export.ts --out <dir> [--bat
   - `"KnightsImageGate"."sweepServable"` and `"modReviewContent"` are true;
   - none of the skill-check exclusions `csam-signal`, `reported-image`, `minor-signal` (scan half) or
     `minor-or-poi-model` matches it, each compiled from `SKILL_CHECK_EXCLUSIONS`;
+  - `heldPHashTwinSql` (shared held-media) does not match it;
   - it carries no child-browsing tag (`childBrowsingTagIds`);
   - it carries none of the private tag ids.
 
   Each of these is an existing gate column or a shared constant.
 
-- **Candidates:** by default, the rating label sets (`knights`, `mod_confirmed`, `mod_locked`). `--candidates` takes one
-  SELECT with an `"imageId"` column; its other columns pass through to `export.csv`.
+- **Candidates:** by default, the rating label sets (`knights`, `mod_confirmed`, `mod_locked`), each read in bounded
+  primary-key windows and joined in node; `mod_locked` takes the newest `--locked-limit` images by moderator rating
+  activity. `--candidates` takes one SELECT with an `"imageId"` column, read through a cursor one `--batch` page per
+  FETCH, so it must stream (each FETCH is its own capped statement); its other columns pass through to `export.csv`.
+- **Cap:** every statement runs under `SET LOCAL statement_timeout` (`--statement-timeout-ms`, default 30000).
 - **Batches:** all batches run in one REPEATABLE READ READ ONLY transaction, `--batch` images per statement.
   `--max-batches` is a pilot: its audit is marked incomplete and rating-head refuses it. The real run starts again
   in a new `--out`, so every row comes from one snapshot.
