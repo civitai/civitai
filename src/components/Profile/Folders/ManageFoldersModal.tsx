@@ -16,6 +16,7 @@ import { DndContext, PointerSensor, closestCenter, useSensor, useSensors } from 
 import { SortableContext, arrayMove, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { IconGripVertical, IconPlus, IconX } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
+import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { SortableItem } from '~/components/ImageUpload/SortableItem';
 import type { FolderRowSchema } from '~/server/schema/profile-folders.schema';
@@ -39,7 +40,8 @@ const newRowId = () => `r${Date.now().toString(36)}${Math.random().toString(36).
 export default function ManageFoldersModal({ userId }: ManageFoldersModalProps) {
   const dialog = useDialogContext();
   const utils = trpc.useUtils();
-  const { data, isLoading } = trpc.profileFolders.getAll.useQuery({ userId });
+  const browsingLevel = useBrowsingLevelDebounced();
+  const { data, isLoading } = trpc.profileFolders.getAll.useQuery({ userId, browsingLevel });
   const [entries, setEntries] = useState<Entry[] | null>(null);
   const [newName, setNewName] = useState('');
 

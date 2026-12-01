@@ -82,7 +82,8 @@ export async function getProfileFolders(
     userId,
     viewerId,
     isModerator,
-  }: GetProfileFoldersInput & { viewerId?: number; isModerator?: boolean },
+    browsingLevel,
+  }: GetProfileFoldersInput & { viewerId?: number; isModerator?: boolean; browsingLevel: number },
   loadSummaries = getFolderSummaries
 ) {
   const seesAll = viewerId === userId || !!isModerator;
@@ -100,7 +101,10 @@ export async function getProfileFolders(
     dbRead.userProfile.findUnique({ where: { userId }, select: { folderRows: true } }),
   ]);
 
-  const summaries = await loadSummaries(folders.map((folder) => folder.id));
+  const summaries = await loadSummaries(
+    folders.map((folder) => folder.id),
+    browsingLevel
+  );
 
   const storedRows = (profile?.folderRows ?? []) as FolderRowSchema[];
   const hiddenIds = new Set(

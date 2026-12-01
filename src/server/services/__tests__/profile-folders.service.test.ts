@@ -170,10 +170,13 @@ describe('setFolderRows', () => {
 describe('getProfileFolders', () => {
   beforeEach(() => {
     folderRows = [{ id: 'r1', name: 'Styles', folders: [{ id: 10 }, { id: 12, hidden: true }] }];
+    levelsAsked = [];
   });
   // Counts and card items come from SQL, covered in profile-folders.pglite.test.ts.
-  const summaries = async (ids: number[]) =>
-    new Map(
+  let levelsAsked: number[] = [];
+  const summaries = async (ids: number[], browsingLevel: number) => {
+    levelsAsked.push(browsingLevel);
+    return new Map(
       ids.map((id) => [
         id,
         {
@@ -182,17 +185,25 @@ describe('getProfileFolders', () => {
         },
       ])
     );
+  };
   const folderIds = (result: Awaited<ReturnType<typeof getProfileFolders>>) =>
     result.rows.flatMap((row) => row.folders.map((folder) => folder.id));
 
   it('shows a visitor public folders that are not hidden', async () => {
-    const result = await getProfileFolders({ userId: OWNER, viewerId: STRANGER }, summaries);
+    const result = await getProfileFolders(
+      { userId: OWNER, viewerId: STRANGER, browsingLevel: 1 },
+      summaries
+    );
     expect(folderIds(result)).toEqual([10]);
+    expect(levelsAsked).toEqual([1]);
     expect(result.rows[0].folders[0].preview).toEqual([{ type: 'Model', id: 1 }]);
   });
 
   it('shows the owner every folder, unplaced ones in a trailing untitled row', async () => {
-    const result = await getProfileFolders({ userId: OWNER, viewerId: OWNER }, summaries);
+    const result = await getProfileFolders(
+      { userId: OWNER, viewerId: OWNER, browsingLevel: 1 },
+      summaries
+    );
     expect(folderIds(result)).toEqual([10, 12, 11]);
     expect(result.rows.at(-1)).toMatchObject({ id: null, name: '' });
   });
