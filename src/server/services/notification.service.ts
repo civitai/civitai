@@ -5,6 +5,10 @@ import type { NotificationCategory } from '~/server/common/enums';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { notifications } from '~/server/notifications/client';
+import {
+  getMissedDigestEmailOn,
+  setMissedDigestEmail,
+} from '~/server/notifications/missed-digest-settings';
 import { MISSED_DIGEST_EMAIL_TYPE } from '~/server/notifications/missed-digest.constants';
 import { DEFAULT_PUSH_TYPES } from '~/server/notifications/push.constants';
 import {
@@ -16,10 +20,6 @@ import {
   isEmailOptOutType,
   isPushableNotificationType,
 } from '~/server/notifications/utils.notifications';
-import {
-  getMissedDigestEmailOn,
-  setMissedDigestEmail,
-} from '~/server/services/notification-email.service';
 import { throwBadRequestError } from '~/server/utils/errorHandling';
 import {
   notificationSingleRowFull,

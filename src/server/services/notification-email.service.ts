@@ -1,17 +1,14 @@
-import { Prisma } from '@prisma/client';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { signEmailLink, verifyEmailLinkSignature } from '~/server/email/link-signing';
 import { notificationEmail } from '~/server/email/templates/notification.email';
 import { logToAxiom } from '~/server/logging/client';
 import type { BareNotification } from '~/server/notifications/base.notifications';
 import { populateNotificationDetails } from '~/server/notifications/detail-fetchers';
+import { MISSED_DIGEST_EMAIL_TYPE } from '~/server/notifications/missed-digest.constants';
 import {
-  isMissedDigestOn,
-  MISSED_DIGEST_EMAIL_TYPE,
-  MISSED_DIGEST_OPT_IN_TYPE,
-  MISSED_DIGEST_STATE_COLUMNS,
-  type MissedDigestState,
-} from '~/server/notifications/missed-digest.constants';
+  getMissedDigestEmailOn,
+  setMissedDigestEmail,
+} from '~/server/notifications/missed-digest-settings';
 import {
   getNotificationMessage,
   isEmailNotificationType,
@@ -59,38 +56,6 @@ export function getEmailUnsubscribeUrl(userId: number, type: string) {
 
 export function verifyEmailUnsubscribe(userId: number, type: string, sig: string) {
   return verifyEmailLinkSignature(unsubscribeMessage(userId, type), sig);
-}
-
-/**
- * Turns the weekly digest on or off for one user, in one statement: on deletes the opt-out row and
- * writes the opt-in row, off does the reverse (see missed-digest.constants). Returns true when this
- * call wrote its row (false when it was already there, or the user does not exist).
- */
-export async function setMissedDigestEmail(userId: number, enabled: boolean) {
-  const [remove, add] = enabled
-    ? [MISSED_DIGEST_EMAIL_TYPE, MISSED_DIGEST_OPT_IN_TYPE]
-    : [MISSED_DIGEST_OPT_IN_TYPE, MISSED_DIGEST_EMAIL_TYPE];
-  const inserted = await dbWrite.$executeRaw`
-    WITH removed AS (
-      DELETE FROM "UserEmailNotificationOptOut" WHERE "userId" = ${userId} AND "type" = ${remove}
-    )
-    INSERT INTO "UserEmailNotificationOptOut" ("userId", "type")
-    SELECT ${userId}, ${add}
-    WHERE EXISTS (SELECT 1 FROM "User" WHERE id = ${userId})
-    ON CONFLICT DO NOTHING`;
-  return inserted > 0;
-}
-
-/**
- * Whether the weekly digest is on for this user, read on the primary so a toggle made a moment ago
- * already shows. False for a user that does not exist.
- */
-export async function getMissedDigestEmailOn(userId: number) {
-  const [row] = await dbWrite.$queryRaw<MissedDigestState[]>`
-    SELECT ${Prisma.raw(MISSED_DIGEST_STATE_COLUMNS)}
-    FROM "User" u
-    WHERE u.id = ${userId}`;
-  return row ? isMissedDigestOn(row) : false;
 }
 
 /** Returns true when this call turned the email off, false when it was already off. */

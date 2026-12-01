@@ -11,7 +11,7 @@
  * on for everyone already hold a `MISSED_DIGEST_EMAIL_TYPE` row, and it must keep meaning off.
  * Reads go through `isMissedDigestOn` over the columns `MISSED_DIGEST_STATE_COLUMNS` selects: the
  * job (its page read and its re-read before a send) and the settings switch's state. Writes go
- * through `setMissedDigestEmail` (notification-email.service): the settings switch and the one-click
+ * through `setMissedDigestEmail` (missed-digest-settings.ts): the settings switch and the one-click
  * unsubscribe. Turning the digest on deletes the opt-out row and writes the opt-in row; turning it
  * off does the reverse.
  */
