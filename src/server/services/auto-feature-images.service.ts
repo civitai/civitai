@@ -2,6 +2,11 @@ import { Prisma } from '@prisma/client';
 import { dbRead, dbWrite } from '~/server/db/client';
 import type { AutoFeatureSchema } from '~/server/schema/home-block.schema';
 import { homeBlockCacheBust } from '~/server/services/home-block-cache.service';
+import {
+  AUTO_FEATURE_SURFACE,
+  isAutoFeatureExclusionOn,
+  notExcludedSql,
+} from '~/server/services/curation-exclusion.service';
 import { getFeaturedCollectionsState } from '~/server/jobs/refresh-featured-collections-eligibility';
 import { CollectionItemStatus, HomeBlockType } from '~/shared/utils/prisma/enums';
 import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
@@ -201,10 +206,12 @@ export function buildCandidatesQuery({
   collectionIds,
   targetCollectionId,
   windowDays,
+  excludeApplied = false,
 }: {
   collectionIds: number[];
   targetCollectionId: number;
   windowDays: number;
+  excludeApplied?: boolean;
 }) {
   return Prisma.sql`
     WITH cand AS (
@@ -242,6 +249,11 @@ export function buildCandidatesQuery({
         WHERE existing."collectionId" = ${targetCollectionId}
           AND existing."imageId" = c."imageId"
       )
+      ${
+        excludeApplied
+          ? Prisma.sql`AND ${notExcludedSql(AUTO_FEATURE_SURFACE, Prisma.sql`c."imageId"`)}`
+          : Prisma.empty
+      }
   `;
 }
 
@@ -249,6 +261,7 @@ async function fetchCandidates(args: {
   collectionIds: number[];
   targetCollectionId: number;
   windowDays: number;
+  excludeApplied: boolean;
 }) {
   const rows = await dbRead.$queryRaw<
     { imageId: number; userId: number; collectionId: number; curatedAt: Date; reactions: bigint }[]
@@ -346,11 +359,13 @@ export async function runAutoFeatureImages({
   if (eligible === null) return { reason: 'eligibility-state-missing' as const };
   if (eligible.length === 0) return { reason: 'no-eligible-collections' as const };
 
+  const excludeApplied = await isAutoFeatureExclusionOn();
   const [candidates, counts] = await Promise.all([
     fetchCandidates({
       collectionIds: eligible,
       targetCollectionId: config.collectionId,
       windowDays: config.windowDays,
+      excludeApplied,
     }),
     fetchWindowCounts({
       targetCollectionId: config.collectionId,

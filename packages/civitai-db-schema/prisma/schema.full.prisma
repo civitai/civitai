@@ -2890,6 +2890,21 @@ model KeyValue {
   value Json
 }
 
+// Images kept out of a curation surface's candidate pool, one row per application. Append-only:
+// undo stamps `undoneAt`, never deletes, so the table is also the record of what was applied.
+// RAW SQL ONLY (`curation-exclusion.service.ts`). Migration `20271231180000_curation_exclusion`,
+// applied by hand; nothing reads it while the `curation-exclusion-auto-feature` flag is off.
+// @no-type
+model CurationExclusion {
+  id        Int       @id @default(autoincrement())
+  surface   String
+  imageId   Int
+  policy    String
+  appliedAt DateTime  @default(now()) @db.Timestamptz(6)
+  undoneAt  DateTime? @db.Timestamptz(6)
+  // Partial unique index ("surface", "imageId") WHERE "undoneAt" IS NULL lives only in the migration.
+}
+
 // "Already done" markers that must survive a Redis eviction: the moderator DM, headless post and
 // Stripe AIR idempotency keys, behind the `idempotency-keys-pg` flag. RAW SQL ONLY
 // (`idempotency-key.service.ts`). Migration `20271119120000_idempotency_key`, applied by hand;

@@ -161,6 +161,7 @@ import { pushDiscordMetadata } from '~/server/jobs/push-discord-metadata';
 import { refreshAuctionCache } from '~/server/jobs/refresh-auction-cache';
 import { refreshFeaturedCollectionsEligibility } from '~/server/jobs/refresh-featured-collections-eligibility';
 import { autoFeatureImages } from '~/server/jobs/auto-feature-images';
+import { curationExclusionAutoFeature } from '~/server/jobs/curation-exclusion-auto-feature';
 import { autoFeatureHealthCheckJob } from '~/server/jobs/auto-feature-health-check';
 import { removeOldDrafts } from '~/server/jobs/remove-old-drafts';
 import { reindexRecentScheduledImages } from '~/server/jobs/reindex-recent-scheduled-images';
@@ -271,6 +272,7 @@ export const jobs: Job[] = [
   updateCollectionItemRandomId,
   refreshFeaturedCollectionsEligibility,
   autoFeatureImages,
+  curationExclusionAutoFeature,
   autoFeatureHealthCheckJob,
   ...metricJobs,
   updateModelImageCountsJob,
