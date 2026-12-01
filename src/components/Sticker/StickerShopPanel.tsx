@@ -34,6 +34,7 @@ import type { CosmeticShopItemMeta } from '~/server/schema/cosmetic-shop.schema'
 import { CIVITAI_SHOP_ATTRIBUTION } from '~/server/schema/cosmetic-shop.schema';
 import { CosmeticType } from '~/shared/utils/prisma/enums';
 import { numberWithCommas } from '~/utils/number-helpers';
+import { shopItemCredit } from '~/shared/utils/cosmetic-shop-rotation';
 
 // Loaded with the hover, not with the shelf. The creator card drags in profile
 // cosmetics, live metrics and edge media, and the panel renders dozens of tiles
@@ -153,8 +154,8 @@ export function StickerShopPanel({
       // Who drew it, which is not always who listed it — a resold sticker is
       // sold by one creator and made by another, and the purchase line names
       // the maker.
-      creatorUsername: item.cosmetic?.creator?.username ?? item.addedBy?.username ?? null,
-      creator: item.cosmetic?.creator ?? item.addedBy ?? null,
+      creatorUsername: shopItemCredit(item)?.username ?? null,
+      creator: shopItemCredit(item),
       description: item.description,
       // Attributes the sale to the shop it was bought from, the same way the
       // storefront grid does.

@@ -10,6 +10,7 @@
     REASON_NEEDING_COMMENT,
     type BlockReason,
   } from '$lib/scan-labels';
+  import { voteKeyAction } from './vote-keys';
 
   let {
     token,
@@ -19,7 +20,7 @@
   }: {
     token: string;
     submitting: boolean;
-    /** The card's media failed to load: Skip is offered first. */
+    /** The card's media failed to load: Skip is offered first, and a skip says so. */
     mediaFailed?: boolean;
     onsubmit: SubmitFunction;
   } = $props();
@@ -30,6 +31,7 @@
   // moderator's queue, so it needs a confirming click.
   let step = $state<'comment' | 'csam' | null>(null);
   let comment = $state('');
+  let confirmingSkip = $state(false);
   let form = $state<HTMLFormElement | null>(null);
 
   const stepFor = (id: BlockReason) =>
@@ -48,26 +50,27 @@
   const cancel = () => {
     picking = false;
     step = null;
+    confirmingSkip = false;
   };
 
   const onKeydown = (e: KeyboardEvent) => {
     if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.key === 'Escape' && picking) {
-      cancel();
-      return;
-    }
     const target = e.target as HTMLElement | null;
-    if (target?.closest('input, textarea, select, [role="combobox"], [role="listbox"]')) return;
-    if (!picking) {
-      if (e.key === 'b' || e.key === 'B') picking = true;
-      else if (e.key === 'n' || e.key === 'N') submitWith('button[name="block"][value="0"]');
-      else if (e.key === 's' || e.key === 'S') submitWith('button[formaction="?/skip"]');
+    if (
+      e.key !== 'Escape' &&
+      target?.closest('input, textarea, select, [role="combobox"], [role="listbox"]')
+    )
       return;
-    }
-    const index = Number(e.key) - 1;
-    if (Number.isInteger(index) && index >= 0 && index < BLOCK_REASONS.length) {
+    const action = voteKeyAction(e.key, { picking, confirmingSkip, reasons: BLOCK_REASONS.length });
+    if (action.kind === 'cancel') cancel();
+    else if (action.kind === 'pick') picking = true;
+    else if (action.kind === 'clear') submitWith('button[name="block"][value="0"]');
+    else if (action.kind === 'confirm-skip') {
       e.preventDefault();
-      choose(BLOCK_REASONS[index].id);
+      confirmingSkip = true;
+    } else if (action.kind === 'reason') {
+      e.preventDefault();
+      choose(BLOCK_REASONS[action.index].id);
     }
   };
 </script>
@@ -76,12 +79,25 @@
 
 <form method="POST" action="?/vote" use:enhance={onsubmit} bind:this={form} class="flex flex-col gap-3">
   <input type="hidden" name="token" value={token} />
-  {#if mediaFailed}
-    <Button type="submit" formaction="?/skip" size="lg" disabled={submitting}>
+  {#if confirmingSkip}
+    <div class="flex flex-col gap-2">
+      <p class="text-sm text-dark-0">Skip this card? It won’t come back to you.</p>
+      {#if mediaFailed}<input type="hidden" name="mediaError" value="1" />{/if}
+      <div class="grid grid-cols-2 gap-3">
+        <Button type="submit" formaction="?/skip" size="lg" disabled={submitting} autofocus>
+          Skip <span class="ml-2 text-xs opacity-70">Enter</span>
+        </Button>
+        <Button type="button" variant="secondary" size="lg" onclick={cancel}>
+          Cancel <span class="ml-2 text-xs opacity-70">Esc</span>
+        </Button>
+      </div>
+    </div>
+  {:else if mediaFailed}
+    <Button type="button" size="lg" disabled={submitting} onclick={() => (confirmingSkip = true)}>
       Skip this card <span class="ml-2 text-xs opacity-70">S</span>
     </Button>
   {/if}
-  {#if !picking}
+  {#if !confirmingSkip && !picking}
     <div class="grid grid-cols-2 gap-3">
       <Button
         type="button"
@@ -103,7 +119,7 @@
         Don’t block <span class="ml-2 text-xs opacity-70">N</span>
       </Button>
     </div>
-  {:else}
+  {:else if !confirmingSkip}
     <input type="hidden" name="block" value="1" />
     <div class="flex items-center justify-between">
       <p class="text-sm text-dark-0">Why block it?</p>
@@ -168,8 +184,14 @@
       </div>
     {/if}
   {/if}
-  {#if !mediaFailed}
-    <Button type="submit" formaction="?/skip" variant="ghost" size="sm" disabled={submitting}>
+  {#if !mediaFailed && !confirmingSkip}
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      disabled={submitting}
+      onclick={() => (confirmingSkip = true)}
+    >
       Skip, no vote <span class="ml-2 text-xs opacity-70">S</span>
     </Button>
   {/if}

@@ -160,6 +160,7 @@ function ImagesCardContent({
         component={TwCard}
         style={twCardStyle}
         className="border"
+        data-images-card
         impressions={[{ entityType: 'Image', entityId: image.id }]}
       >
         <ImageGuard2 image={image}>
