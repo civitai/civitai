@@ -937,6 +937,22 @@ describe('on for whom: older accounts opt in, newer accounts opt out', () => {
     expect(await emailsOne()).toBe(false);
   });
 
+  it('an unsubscribe by an older account that was already off counts no unsubscribe', async () => {
+    await createdAt(BEFORE);
+    await unsubscribeOne();
+    expect(await rowsOf1()).toEqual([OPT_OUT]);
+    expect(digestEvents().filter((r) => r.event === 'unsubscribe')).toEqual([]);
+
+    // Control: once opted in, the same link counts one.
+    await toggleEmailSetting({ userId: 1, type: [OPT_OUT], enabled: true });
+    await unsubscribeOne();
+    expect(
+      digestEvents()
+        .filter((r) => r.event === 'unsubscribe')
+        .map((r) => r.userId)
+    ).toEqual([1]);
+  });
+
   it('an opt-out row wins over an opt-in row', async () => {
     await createdAt(BEFORE);
     await addRow(OPT_IN);
