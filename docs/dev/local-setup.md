@@ -54,7 +54,6 @@ Keep machine-specific compose changes in an untracked override, for example `doc
 docker compose -f docker-compose.base.yml -f docker-compose.local.yml up -d
 ```
 
-- **MinIO images fail to pull.** The compose file still names `minio/minio` and `minio/mc`. [#5186](https://github.com/civitai/civitai/pull/5186) proposes replacement images; an override must cover both `minio` and `createbuckets`.
 - **ClickHouse rejects the passwordless `default` user.** For the local credentials in `.env-example`, the `clickhouse` service can use `CLICKHOUSE_SKIP_USER_SETUP=1` in its environment. Alternatively, configure a user/password consistently in ClickHouse and the app.
 - **The image feed reports `Unknown field sort` from `/documents/fetch`.** The compose file pins Meilisearch v1.11, while the feed uses a newer fetch API. A local override with `getmeili/meilisearch:v1.35` supports that request. Changing the image tag does not migrate existing index files: preserve any index data you need and follow the server's version-upgrade procedure before rebuilding local search indexes.
 - **Collection or user galleries report `relation "CollectionItem" does not exist`.** `.env-example` points `DATAPACKET_DATABASE_RO_URL` at `logical-db` on port 15435, a replication stub, not the application database. When the `datapacketRead` path is enabled, point that URL at the same local database as `DATABASE_URL`.
