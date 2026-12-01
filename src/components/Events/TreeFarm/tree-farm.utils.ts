@@ -63,3 +63,7 @@ export function nextOrnament(mine: {
     (ready.find((o) => o.cosmeticId === mine.starterCosmeticId) ?? ready[0])?.cosmeticId ?? null
   );
 }
+
+/** The server sends a url only inside the domain ceiling; the viewer's own band is a mark to apply. */
+export const canShowTreeImage = (image: { viewable: boolean; withinViewerLevel?: boolean }) =>
+  image.viewable && image.withinViewerLevel === true;

@@ -2,13 +2,13 @@ import { Button, Text } from '@mantine/core';
 import clsx from 'clsx';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import { NextLink } from '~/components/NextLink/NextLink';
-import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import styles from './TreeFarm.module.scss';
 import { TreeFarmGoalBar } from './TreeFarmGoalBar';
 import { TreeFarmMeter } from './TreeFarmMeter';
 import { firstOpenTree } from './TreeFarmOrnamentsSection';
+import { TreeFarmTreeImage } from './TreeFarmTreeImage';
 import TreeFarmTreeModal from './TreeFarmTreeModal';
-import { useTreeFarmGoal, useTreeFarmLine } from './tree-farm.data';
+import { useTreeFarmAccess, useTreeFarmGoal, useTreeFarmLine } from './tree-farm.data';
 import { TREE_CAPACITY, TREE_FARM_EVENT } from './tree-farm.types';
 import { treeFill } from './tree-farm.utils';
 
@@ -16,6 +16,7 @@ import { treeFill } from './tree-farm.utils';
 export function TreeFarmHomeHeader() {
   const { data: line } = useTreeFarmLine();
   const { data: goal } = useTreeFarmGoal();
+  const { canPlay } = useTreeFarmAccess();
   const tree = firstOpenTree(line.trees);
   return (
     <div
@@ -31,7 +32,7 @@ export function TreeFarmHomeHeader() {
           <Button
             radius="xl"
             color="red"
-            disabled={!tree}
+            disabled={!tree || !canPlay}
             onClick={() =>
               tree && dialogStore.trigger({ component: TreeFarmTreeModal, props: { tree } })
             }
@@ -51,8 +52,8 @@ export function TreeFarmHomeHeader() {
       </div>
       {tree && (
         <div className={clsx(styles.tile, 'max-@sm:hidden flex flex-col gap-2 rounded-xl p-2')}>
-          <EdgeMedia
-            src={tree.image.url}
+          <TreeFarmTreeImage
+            tree={tree}
             width={300}
             alt="The tree filling now"
             className="aspect-[2/3] w-full rounded-lg object-cover"

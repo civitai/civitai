@@ -1,4 +1,3 @@
-import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { useEffect } from 'react';
 import { Button, Modal, Stack, Text } from '@mantine/core';
 import { IconSnowflake } from '@tabler/icons-react';
@@ -7,8 +6,9 @@ import { ImageStickerOverlay } from '~/components/Sticker/ImageStickerOverlay';
 import { StickerPlacementBatchProvider } from '~/components/Sticker/StickerPlacementBatchProvider';
 import { useStickerPlacementDraftStore } from '~/store/sticker-placement-draft.store';
 import { useTreeFarmImagesStore } from './tree-farm.store';
-import { useTreeFarmMine } from './tree-farm.data';
+import { useTreeFarmAccess, useTreeFarmMine } from './tree-farm.data';
 import { TreeFarmMeter } from './TreeFarmMeter';
+import { TreeFarmTreeImage } from './TreeFarmTreeImage';
 import type { TreeFarmTree } from './tree-farm.types';
 import { TREE_CAPACITY } from './tree-farm.types';
 import { DEFAULT_SPOT, nextOrnament, treeFill } from './tree-farm.utils';
@@ -24,6 +24,7 @@ export default function TreeFarmTreeModal({ tree }: { tree: TreeFarmTree }) {
   useEffect(() => mark(tree.imageId), [mark, tree.imageId]);
   const begin = useStickerPlacementDraftStore((s) => s.begin);
   const { data: mine } = useTreeFarmMine();
+  const { canPlay } = useTreeFarmAccess();
   const ornament = nextOrnament(mine);
   const full = tree.status === 'full';
 
@@ -37,11 +38,10 @@ export default function TreeFarmTreeModal({ tree }: { tree: TreeFarmTree }) {
       <Stack gap="md">
         <StickerPlacementBatchProvider imageIds={[tree.imageId]}>
           <div className="relative mx-auto w-full max-w-[420px]">
-            <EdgeMedia
-              src={tree.image.url}
+            <TreeFarmTreeImage
+              tree={tree}
+              width={420}
               alt={`Tree ${tree.slot + 1}`}
-              width={tree.image.width}
-              height={tree.image.height}
               className="block h-auto w-full rounded-md"
             />
             <ImageStickerOverlay imageId={tree.imageId} />
@@ -58,7 +58,7 @@ export default function TreeFarmTreeModal({ tree }: { tree: TreeFarmTree }) {
           radius="xl"
           color="red"
           leftSection={<IconSnowflake size={18} />}
-          disabled={full || ornament == null}
+          disabled={full || ornament == null || !canPlay}
           onClick={hang}
         >
           {full

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  canShowTreeImage,
   formatCountdown,
   goalProgress,
   nextOrnament,
@@ -54,5 +55,13 @@ describe('tree tray', () => {
     const tray = ornamentTray(mine);
     expect([...tray.ids]).toEqual([1, 2, 3]);
     expect([...tray.hungToday]).toEqual([3]);
+  });
+});
+
+describe('canShowTreeImage', () => {
+  it("draws only inside the domain ceiling and the viewer's own level", () => {
+    expect(canShowTreeImage({ viewable: true, withinViewerLevel: true })).toBe(true);
+    expect(canShowTreeImage({ viewable: true, withinViewerLevel: false })).toBe(false);
+    expect(canShowTreeImage({ viewable: false })).toBe(false);
   });
 });

@@ -38,7 +38,7 @@ export function useTreeFarmLine() {
   const browsingLevel = useBrowsingLevelDebounced();
   const query = trpc.treeFarm.getLine.useQuery({ browsingLevel }, { refetchInterval: 15_000 });
   return {
-    data: (query.data as TreeFarmLine | undefined) ?? EMPTY_LINE,
+    data: query.data ?? EMPTY_LINE,
     isLoading: query.isLoading,
   };
 }

@@ -4,11 +4,11 @@ import clsx from 'clsx';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
 import { IconTree } from '@tabler/icons-react';
-import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import styles from './TreeFarm.module.scss';
 import { TreeFarmMeter } from './TreeFarmMeter';
+import { TreeFarmTreeImage } from './TreeFarmTreeImage';
 import TreeFarmTreeModal from './TreeFarmTreeModal';
-import { useNow } from './tree-farm.data';
+import { useNow, useTreeFarmAccess } from './tree-farm.data';
 import type { TreeFarmTree } from './tree-farm.types';
 import { TREE_CAPACITY } from './tree-farm.types';
 import { formatCountdown, secondsUntil, treeFill } from './tree-farm.utils';
@@ -33,17 +33,17 @@ export function TreeFarmLineSection({ trees }: { trees: TreeFarmTree[] }) {
 }
 
 function TreeCard({ tree, now }: { tree: TreeFarmTree; now: Date | null }) {
+  const { canPlay } = useTreeFarmAccess();
   const seconds = secondsUntil(tree.shipsAt, now);
   const full = tree.status === 'full';
   return (
     <div className={clsx(styles.surface, 'flex flex-col gap-3 rounded-2xl p-3')}>
       <div className="relative overflow-hidden rounded-xl">
-        <EdgeMedia
-          src={tree.image.url}
+        <TreeFarmTreeImage
+          tree={tree}
           width={450}
           alt={`Tree ${tree.slot + 1}`}
           className="aspect-[2/3] w-full object-cover"
-          loading="lazy"
         />
         {full && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-black/60">
@@ -68,7 +68,7 @@ function TreeCard({ tree, now }: { tree: TreeFarmTree; now: Date | null }) {
         variant="white"
         color="dark"
         size="sm"
-        disabled={full}
+        disabled={full || !canPlay}
         onClick={() => dialogStore.trigger({ component: TreeFarmTreeModal, props: { tree } })}
       >
         {full ? 'Loading' : 'Hang an ornament'}

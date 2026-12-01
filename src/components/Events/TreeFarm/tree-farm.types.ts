@@ -1,3 +1,4 @@
+import type { QueueImage } from '~/server/utils/queue-image';
 import type { SkyBand } from '~/shared/utils/north-pole-time';
 import type { ComponentProps } from 'react';
 import type { UserAvatar } from '~/components/UserAvatar/UserAvatar';
@@ -9,10 +10,17 @@ export const TREE_CAPACITY = 20;
 
 export type TreeFarmTree = {
   treeId: number;
-  slot: 0 | 1 | 2;
+  slot: number;
   imageId: number;
   postId: number;
-  image: { url: string; width: number; height: number; nsfwLevel: number; type: 'image' };
+  image: QueueImage<{
+    id: number;
+    url: string;
+    width: number | null;
+    height: number | null;
+    nsfwLevel: number;
+    type: string;
+  }> | null;
   ornaments: number;
   status: 'line' | 'full';
   shipsAt: Date | null;
@@ -64,7 +72,7 @@ export type { SkyBand };
 /** The shape of the backend's skyBlendAt(): draw `from`, then `to` over it at opacity `blend`. */
 export type SkyBlend = { from: SkyBand; to: SkyBand; blend: number };
 
-/** Key art on the image CDN (direction C, "Shipping day"). */
+/** Key art on the image CDN. */
 export const TREE_FARM_ART = {
   hero: 'bcbf8217-9cd7-4961-8067-30c7ce91f6bb',
   home: 'ad87f140-179c-4771-914c-89fcfae4bc47',

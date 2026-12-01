@@ -8,7 +8,12 @@ import { LoginRedirect } from '~/components/LoginRedirect/LoginRedirect';
 import { formatDate } from '~/utils/date-helpers';
 import styles from './TreeFarm.module.scss';
 import TreeFarmTreeModal from './TreeFarmTreeModal';
-import { useClaimStarter, useTreeFarmMine, useTreeFarmStarters } from './tree-farm.data';
+import {
+  useClaimStarter,
+  useTreeFarmAccess,
+  useTreeFarmMine,
+  useTreeFarmStarters,
+} from './tree-farm.data';
 import type { TreeFarmStarter, TreeFarmTree } from './tree-farm.types';
 
 /** First tree still taking ornaments, the one the hang button opens. */
@@ -24,6 +29,7 @@ export function TreeFarmOrnamentsSection({
   signedIn: boolean;
 }) {
   const { data: mine } = useTreeFarmMine();
+  const { canPlay } = useTreeFarmAccess();
   const open = firstOpenTree(trees);
   const hang = () =>
     open && dialogStore.trigger({ component: TreeFarmTreeModal, props: { tree: open } });
@@ -59,7 +65,7 @@ export function TreeFarmOrnamentsSection({
                   color="red"
                   size="md"
                   leftSection={<IconSnowflake size={18} />}
-                  disabled={!open || (signedIn && mine.readyToday === 0)}
+                  disabled={!canPlay || !open || (signedIn && mine.readyToday === 0)}
                   onClick={signedIn ? hang : undefined}
                   className="max-@sm:w-full"
                 >
@@ -94,6 +100,7 @@ export function TreeFarmOrnamentsSection({
 function StarterPicker() {
   const { data: starters } = useTreeFarmStarters();
   const { claim, pending } = useClaimStarter();
+  const { canPlay } = useTreeFarmAccess();
   const shapes = useMemo(() => [...new Set(starters.map((s) => dataOf(s).shape))], [starters]);
   const colors = useMemo(() => [...new Set(starters.map((s) => dataOf(s).color))], [starters]);
   const [shape, setShape] = useState(shapes[0]);
@@ -135,7 +142,7 @@ function StarterPicker() {
         radius="xl"
         color="red"
         loading={pending}
-        disabled={!pick}
+        disabled={!pick || !canPlay}
         onClick={() => pick && claim(pick.id)}
         className="self-start max-@sm:w-full"
       >
