@@ -165,8 +165,9 @@ func postGallery(t *testing.T, input string, viewer *Viewer) (*Result, []string,
 			return testkit.NewRows([]string{"modelId"}, []any{map[int]int{2113601: 2113701, 2113602: 2113702}[a[0].(int)]}), nil
 		}},
 		{Match: `SELECT "userId", mode::text, poi FROM "Model"`, Rows: func(a []any) (*testkit.Rows, error) {
-			var out [][]any
-			for _, id := range a[0].([]int) {
+			ids := a[0].([]int)
+			out := make([][]any, 0, len(ids))
+			for _, id := range ids {
 				out = append(out, []any{owners[id], modes[id], false})
 			}
 			return testkit.NewRows([]string{"userId", "mode", "poi"}, out...), nil
