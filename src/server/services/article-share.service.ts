@@ -389,6 +389,7 @@ function toSharedArticle(
       ({
         ingestion: _ingestion,
         needsReview: _needsReview,
+        blockedFor: _blockedFor,
         tosViolation: _tosViolation,
         modelRestricted: _modelRestricted,
         minor: _minor,

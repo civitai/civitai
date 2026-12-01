@@ -157,6 +157,14 @@ describe('article card covers restricted by their base model', () => {
     expect(await feedCovers({ id: AUTHOR }, 31)).toEqual(ALL);
   });
 
+  it('Civitai News withholds a scanned cover that carries a block reason', async () => {
+    dbMock.dbRead.image.findMany.mockResolvedValue(
+      STATES.map((_, i) => ({ ...coverOf(i), ingestion: 'Scanned', blockedFor: 'tos' })) as never
+    );
+    const { articles } = await getCivitaiNews();
+    expect(articles.map((a) => a.coverImage?.url ?? null)).toEqual([null, null, null]);
+  });
+
   it('Civitai News withholds a mature restricted cover', async () => {
     dbMock.dbRead.image.findMany.mockResolvedValue(mature(true) as never);
     const { articles } = await getCivitaiNews();

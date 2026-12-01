@@ -459,14 +459,18 @@ describe('bounty images on a capped site', () => {
     await heldReads(scopedKeyOf({ id: 6, isModerator: true }));
     expect(mockBountyImages).toHaveBeenCalledTimes(1);
     expect(mockImagesForBounties).toHaveBeenCalledTimes(1);
-    expect(mockBountyImages.mock.calls[0][0]).toMatchObject({ isModerator: false });
-    expect(mockImagesForBounties.mock.calls[0][0]).toMatchObject({ isModerator: false });
+    expect(mockBountyImages).toHaveBeenCalledWith(expect.objectContaining({ isModerator: false }));
+    expect(mockImagesForBounties).toHaveBeenCalledWith(
+      expect.objectContaining({ isModerator: false })
+    );
   });
 
   it('the detail and the feed pick images as a moderator for a moderator on a session (control)', async () => {
     await heldReads({ ...signedInSfw, user: { id: 6, isModerator: true } });
-    expect(mockBountyImages.mock.calls[0][0]).toMatchObject({ isModerator: true });
-    expect(mockImagesForBounties.mock.calls[0][0]).toMatchObject({ isModerator: true });
+    expect(mockBountyImages).toHaveBeenCalledWith(expect.objectContaining({ isModerator: true }));
+    expect(mockImagesForBounties).toHaveBeenCalledWith(
+      expect.objectContaining({ isModerator: true })
+    );
   });
 
   // The carousel's review badge moderates from the raw state: 'review' would offer the approve menu.

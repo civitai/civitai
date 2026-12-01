@@ -1112,7 +1112,10 @@ const articleImageViewer = (
 
 /** On cards and feeds a moderator gets no exception for a restricted image; anyone else per `servableArticleImage`. */
 function isArticleImageViewable<
-  T extends Pick<ArticleImageRow, 'ingestion' | 'needsReview' | 'nsfwLevel' | 'modelRestricted'>
+  T extends Pick<
+    ArticleImageRow,
+    'ingestion' | 'needsReview' | 'nsfwLevel' | 'modelRestricted' | 'blockedFor'
+  >
 >(image: T | null | undefined, viewer: ArticleImageViewer): image is T {
   if (!image) return false;
   if (viewer === 'owner') return true;
