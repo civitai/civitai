@@ -12,7 +12,10 @@ import {
   mayBeTextRated,
 } from '~/server/services/bounty-rated-level';
 import { getImageMetricsObject } from '~/server/services/image.service';
-import { getIsSafeBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
+import {
+  getIsSafeBrowsingLevel,
+  publicBrowsingLevelsFlag,
+} from '~/shared/constants/browsingLevel.constants';
 import { ArticleIngestionStatus, ArticleStatus, Availability } from '~/shared/utils/prisma/enums';
 import { getChallengeDetail } from '~/server/services/challenge.service';
 import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
@@ -51,7 +54,7 @@ import { Flags } from '~/shared/utils/flags';
 import { isDefined } from '~/utils/type-guards';
 import { getHubCardData } from '~/server/services/user-hub.service';
 import { getRequestImageFilter } from '~/server/services/blocked-browsing-tags.service';
-import { capNestedImages } from '~/server/utils/browsing-level';
+import { isRatingWithinCap } from '~/shared/utils/rating-cap';
 import { decodeHubId } from '~/server/utils/hub-id';
 import {
   BADGE_SIZE,
@@ -616,7 +619,7 @@ async function fetchBountyData(id: number, req: NextApiRequest): Promise<EntityD
     `,
     getFeatureFlagsAsync({ req }),
   ]);
-  if (!bounty) return null;
+  if (!bounty || !features.bounties) return null;
   const showsImage = await getRequestImageFilter({ user: undefined, features, req });
 
   // A flagged bounty's images are raised to its flag level, as the bounty list does (an unrated
@@ -624,17 +627,17 @@ async function fetchBountyData(id: number, req: NextApiRequest): Promise<EntityD
   const textRated = mayBeTextRated(bounty)
     ? await getTextRatedBountyLevels([id])
     : new Map<number, number>();
-  // The bounty page's filters for a signed-out visitor (getBountyHandler), in the same order.
-  const [shown] = capNestedImages(
-    images
-      .filter(showsImage)
-      .map((image) => ({
-        ...image,
-        nsfwLevel: bountyImageNsfwLevel(bounty, textRated.get(id), image.nsfwLevel),
-      }))
-      .filter((image) => !minorMatureHidden(image)),
-    { user: undefined, features, req }
-  );
+  // The bounty page's filters for a signed-out visitor (getBountyHandler), in the same order. The
+  // card is cached publicly, so it takes the signed-out cap even for a crawler, which the page lets
+  // past it on a mature domain.
+  const [shown] = images
+    .filter(showsImage)
+    .map((image) => ({
+      ...image,
+      nsfwLevel: bountyImageNsfwLevel(bounty, textRated.get(id), image.nsfwLevel),
+    }))
+    .filter((image) => !minorMatureHidden(image))
+    .filter((image) => isRatingWithinCap(image.nsfwLevel, publicBrowsingLevelsFlag));
   const image = shown && {
     url: shown.url,
     type: shown.type,
