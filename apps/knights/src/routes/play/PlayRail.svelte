@@ -4,7 +4,7 @@
   import HeartsRow from '$lib/HeartsRow.svelte';
   import ShieldsRow from '$lib/ShieldsRow.svelte';
   import Icon from '$lib/Icon.svelte';
-  import { belowBarCue, goldToday, heartBackShort, neverBelowToday, watchStrip, withArticle } from '$lib/chrome';
+  import { belowBarCue, goldToday, heartBackLine, heartBackShort, neverBelowToday, watchStrip, withArticle } from '$lib/chrome';
   import { count, percent } from '$lib/format';
   import { nextRankRequirements, pendingSegment } from '$lib/gauge';
   import { bump, tween } from '$lib/motion';
@@ -107,14 +107,15 @@
         <h3>Streak</h3>
         <p class="line">
           <span class="flame"><Icon name="flame" size={18} /></span>
-          <b>{daily.streak} {daily.streak === 1 ? 'day' : 'days'}</b>
+          <b>{daily.streak}</b>
         </p>
+        <p class="sub">{daily.streak === 1 ? 'day' : 'days'}</p>
       </div>
       <div>
         <h3>Hearts</h3>
         <p class="line"><HeartsRow {hearts} maxHearts={status.maxSmites} heartBack={status.heartBack} /></p>
         <p class="sub">
-          {hearts} of {status.maxSmites}{#if status.heartBack}{' · '}{heartBackShort(status.heartBack)} to win a heart back{/if}
+          {hearts} of {status.maxSmites}{#if status.heartBack}{' · '}{heartBackShort(status.heartBack)}{/if}
         </p>
       </div>
       {#if daily.maxShields > 0}
@@ -125,6 +126,7 @@
         </div>
       {/if}
     </div>
+    {#if status.heartBack}<p class="sub">{heartBackLine(status.heartBack)}.</p>{/if}
     {#if gold}
       <div class="gold-today">
         <h3>Gold today</h3>
@@ -360,6 +362,8 @@
     display: flex;
     align-items: center;
     gap: 6px;
+    /* The tallest of the flame, the hearts and the shield icons, so the stat columns' sub-lines line up. */
+    min-height: 18px;
     color: var(--io-parchment);
     font: 600 15px/1.2 var(--io-font-ui);
   }

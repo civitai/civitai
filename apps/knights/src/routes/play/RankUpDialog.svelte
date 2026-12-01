@@ -112,6 +112,8 @@
     align-items: center;
     gap: 10px;
     width: 100%;
+    /* Never squeezed by the scroll container: a short phone scrolls `.rankup` instead of clipping the card. */
+    flex-shrink: 0;
     /* The shimmer ends parked at translateX(100%); unclipped it widens the dialog and adds a horizontal scrollbar. */
     overflow: hidden;
     padding: 36px 32px;

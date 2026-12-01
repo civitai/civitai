@@ -252,11 +252,9 @@
   .shield {
     display: inline-flex;
     color: var(--io-parchment-muted);
-    opacity: 0.55;
   }
   .shield.ready {
     color: var(--io-gold);
-    opacity: 1;
   }
   .shield.ready :global(svg) {
     fill: color-mix(in srgb, var(--io-gold) 35%, transparent);
