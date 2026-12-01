@@ -5,7 +5,7 @@ import { servableArticleImage } from '~/shared/utils/article-card-image';
 
 type Image = Pick<
   Selectable<DB['Image']>,
-  'id' | 'ingestion' | 'nsfwLevel' | 'needsReview' | 'modelRestricted'
+  'id' | 'ingestion' | 'nsfwLevel' | 'needsReview' | 'modelRestricted' | 'blockedFor'
 >;
 
 const image = (over: Partial<Image>): Image => ({
@@ -14,6 +14,7 @@ const image = (over: Partial<Image>): Image => ({
   nsfwLevel: 1,
   needsReview: null,
   modelRestricted: false,
+  blockedFor: null,
   ...over,
 });
 
@@ -32,6 +33,9 @@ describe('servableArticleImage', () => {
     ['unscanned', { ingestion: 'Pending' }],
     ['awaiting review', { needsReview: 'minor' }],
     ['mature and restricted by its base model', { nsfwLevel: 4, modelRestricted: true }],
+    // A scanned, rated image can still carry a block reason (hasBlockMarker's third marker).
+    ['carrying a block reason', { blockedFor: 'tos' }],
+    ['carrying an owner-exempt block reason', { blockedFor: 'AiNotVerified' }],
   ] as [string, Partial<Image>][])('withholds an image that is %s', (_, over) => {
     expect(servableArticleImage(image(over))).toBeNull();
   });

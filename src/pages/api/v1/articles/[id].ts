@@ -125,7 +125,12 @@ async function handler(
     }
 
     const bodyLevel = bodyBrowsingLevel(req, user, restricted);
-    const bodyImages = publicArticle.contentImages ?? [];
+    // Read anonymously, the article keeps only body images servable to anyone, so none carries a
+    // block (`isServableBodyImage`); the payload leaves the field out.
+    const bodyImages = (publicArticle.contentImages ?? []).map((image) => ({
+      ...image,
+      blockedFor: null,
+    }));
     const servable = servableBodyImageUrls(bodyImages, bodyLevel);
     const withheld = bodyImages.map(({ url }) => url).filter((url) => !servable.has(url));
     const content =

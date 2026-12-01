@@ -78,9 +78,10 @@ const (
 	// state (a malformed input envelope, an absent input, an input the schema refuses, a credentialed
 	// caller from an origin the app does not accept), at the status and tRPC code the app answers it
 	// with (Answer.Status, Answer.TRPCCode) and this service's own message (Answer.TRPCMessage): only
-	// the message text differs from the app's, except a malformed envelope, which the app answers 500
-	// only because applyDomainFeature reads the input before the validator, and which is answered 400
-	// here on purpose (operator decision 2026-12-01). FEED_GO_TRPC_ANSWER_MALFORMED.
+	// the message text differs from the app's, except a malformed envelope whose `json` is a primitive,
+	// which the app answers 500 and which is answered 400 here (operator decision 2026-12-01; the other
+	// measured malformed shapes are the app's 400 too, unless its 403 or 429 comes first: DESIGN.md
+	// §6.3.1). FEED_GO_TRPC_ANSWER_MALFORMED.
 	TRPCMalformed Kind = "trpc-malformed"
 	// GallerySort: image.getImagesAsPostsInfinite's 400 to `sort: 'Random'` / `'Recently Added'` on the
 	// feed path: getAllImagesIndex's answerWithoutFeed (`Sort "<sort>" is not supported`) where the
@@ -97,6 +98,26 @@ const (
 	// preflight's 200 to OPTIONS, the wrapper's 405 to anything else, both before the handler (and so
 	// before its API policy and Cache-Control). FEED_GO_SEARCH_ANSWER_METHOD.
 	SearchMethod Kind = "search-method"
+	// SearchInvalid: `/api/search/*`'s refusal of a request after its rate limit and profanity check:
+	// the 400 `invalid_search_request` to a body its zod schema refuses, the 404 `not_found` to a path
+	// the catch-all receives but does not route, the 403 `index_not_accessible` to an index it does not
+	// search, each in SiteSearchError's body with this service's message. FEED_GO_SEARCH_ANSWER_INVALID.
+	SearchInvalid Kind = "search-invalid"
+	// SearchUpstreamRejection: the search backend's 4xx (but 401 and 403), passed through by
+	// `/api/search/*` at its status with the backend's error object (postToSearch).
+	// FEED_GO_SEARCH_ANSWER_UPSTREAM_REJECTION.
+	SearchUpstreamRejection Kind = "search-upstream-rejection"
+	// SearchRateLimited: `/api/search/*`'s 429 past its rate limit (checkSiteSearchRateLimit), with
+	// Retry-After (Answer.RetryAfter). Not decided by the request alone: the window is the cache's
+	// count. FEED_GO_SEARCH_ANSWER_RATE_LIMITED.
+	SearchRateLimited Kind = "search-rate-limited"
+	// SearchBodyParser: Next's API body parser's refusal on `/api/search/*`, before the route runs
+	// (api-utils parseBody, sendError): 413 `Body exceeded 1mb limit`, 400 `Invalid JSON`, as text.
+	// FEED_GO_SEARCH_ANSWER_BODY_PARSER.
+	SearchBodyParser Kind = "search-body-parser"
+	// SearchBanned: MixedAuthEndpoint's 403 to a banned session on `/api/search/*` (getApiAuthSession,
+	// whenBanned 'refuse'). FEED_GO_SEARCH_ANSWER_BANNED.
+	SearchBanned Kind = "search-banned"
 )
 
 // The JSON bodies the REST handlers write with these answers (res.json over the literal object).
@@ -114,6 +135,23 @@ const (
 	// `code` SEARCH_REFUSED_CODE). Held to the real handler through
 	// testdata/golden/site-search-refusal/refused.json.
 	SearchRefusedBody = `{"message":"This search is not allowed.","code":"search_refused","type":"invalid_request"}`
+	// SearchRateLimitedBody is the site-search route's 429 (src/pages/api/search/[...path].ts).
+	SearchRateLimitedBody = `{"message":"Too many searches. Try again in a moment.","code":"too_many_requests","type":"invalid_request"}`
+	// SearchNotFoundBody is the site-search route's 404 to a path it does not route (`route`'s
+	// SiteSearchError(404, 'not_found', 'Not found')).
+	SearchNotFoundBody = `{"message":"Not found","code":"not_found","type":"invalid_request"}`
+	// SearchInvalidBody is the site-search route's 400 to a body its schema refuses, with this service's
+	// message (Node's is the first zod issue's).
+	SearchInvalidBody = `{"message":"Invalid search request: the body does not match the search schema","code":"invalid_search_request","type":"invalid_request"}`
+	// SearchIndexBody is the site-search route's 403 to an index it does not search, with this service's
+	// message (Node's names the index).
+	SearchIndexBody = `{"message":"Index is not searchable","code":"index_not_accessible","type":"invalid_request"}`
+	// BannedBody is getApiAuthSession's 403 to a banned session (BANNED_ACCOUNT_MESSAGE,
+	// src/server/utils/errorHandling.ts).
+	BannedBody = `{"error":"You cannot perform this action because your account has been banned"}`
+	// BodyTooLargeText and InvalidJSONText are Next's body-parser refusals (sendError: `res.end(message)`).
+	BodyTooLargeText = "Body exceeded 1mb limit"
+	InvalidJSONText  = "Invalid JSON"
 )
 
 // Answer is the response, as the Node route writes it, less the headers every answer of that route
@@ -137,6 +175,8 @@ type Answer struct {
 	// at Status. Empty for every other kind.
 	TRPCCode    string
 	TRPCMessage string
+	// RetryAfter is the Retry-After header the answer carries ("" = none): SearchRateLimited's.
+	RetryAfter string
 }
 
 // Error is a fallback (Fallback) whose Node answer is Answer.

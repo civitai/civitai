@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/pprof"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/heapdump"
 	"github.com/civitai/civitai/apps/feed-go/internal/v1models"
 )
 
@@ -82,7 +83,8 @@ func publicRoutes(s *Server) []publicRoute {
 
 // InternalMux is the internal listener's routes: metrics, liveness (/healthz), readiness (/readyz), the shadow endpoints, the Go-first
 // probe endpoint (`/internal/probe/<procedure>`), the SSR serve endpoint
-// (`/internal/serve/image.getInfinite`, ssr_serve.go), and — only when
+// (`/internal/serve/image.getInfinite`, ssr_serve.go), the heap-threshold dump's
+// `/debug/heapdump/latest[/goroutine]` when Server.HeapDump is set (FEED_GO_HEAP_DUMP), and — only when
 // withPprof (FEED_GO_PPROF) — the net/http/pprof handlers under /debug/pprof/, so a CPU profile can be
 // pulled through a port-forward (`/debug/pprof/profile?seconds=30`).
 func InternalMux(s *Server, metrics http.Handler, withPprof bool) *http.ServeMux {
@@ -92,6 +94,12 @@ func InternalMux(s *Server, metrics http.Handler, withPprof bool) *http.ServeMux
 	// shutdown can fail it without the liveness probe restarting the pod mid-drain.
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.Handle("/readyz", &s.Readiness)
+	// The heap-threshold dump (FEED_GO_HEAP_DUMP, heapdump.Start): mounted only when the switch is on,
+	// and only here, never on PublicMux.
+	if s.HeapDump != nil {
+		mux.Handle(heapdump.Path, s.HeapDump)
+		mux.Handle(heapdump.GoroutinePath, s.HeapDump)
+	}
 	if s.EvalMode {
 		// An eval pod is never sampled: neither the shadow comparisons nor the Go-first probes are
 		// routed (config.LoadEval refuses the switches that would feed them).

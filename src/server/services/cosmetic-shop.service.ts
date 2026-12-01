@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { ImageSort } from '~/server/common/enums';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import {
@@ -1194,11 +1195,14 @@ export const getShopSectionsWithItems = async ({
           },
         })),
         image: !!section.image
-          ? {
-              ...section.image,
-              meta: section.image.meta as ImageMetaProps,
-              metadata: section.image.metadata as MixedObject,
-            }
+          ? imageForViewer(
+              {
+                ...section.image,
+                meta: section.image.meta as ImageMetaProps,
+                metadata: section.image.metadata as MixedObject,
+              },
+              false
+            )
           : section.image,
       }))
   );

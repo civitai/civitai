@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { childBrowsingTagIds } from '@civitai/shared';
+import { heldPHashTwinSql } from '@civitai/shared/held-media';
 import { dbRead } from '~/server/db/client';
 
 // The view evaluates per row: join it through unnest, never `= ANY`, and keep batches small.
@@ -21,6 +22,16 @@ export function buildGateKeptSql(imageIds: number[], excludedTagIds: number[]) {
         WHERE t."imageId" = g."imageId" AND NOT t."disabled" AND t."tagId" = ANY(${tagIds}::int[])
       )`;
 }
+
+/**
+ * The ids among `imageIds` whose pHash a held image has (`heldPHashTwinSql`). The held hashes are
+ * built once per statement. The OFFSET 0 keeps "Image" a primary-key probe per id; without it the
+ * planner pushes the test onto a scan of all of "Image".
+ */
+export const buildPHashTwinSql = (imageIds: number[]) => Prisma.sql`
+  SELECT u.id AS "imageId" FROM unnest(${imageIds}::int[]) AS u(id)
+  CROSS JOIN LATERAL (SELECT i."pHash" FROM "Image" i WHERE i.id = u.id OFFSET 0) img
+  WHERE ${Prisma.raw(heldPHashTwinSql('img'))}`;
 
 type Query = (sql: Prisma.Sql) => Promise<{ imageId: number }[]>;
 

@@ -59,6 +59,8 @@ import { openCrucibleOwnerRemoveEntryModal } from '~/components/Crucible/Crucibl
 import { PrizeClaimBanner } from '~/components/Prize/PrizeClaimBanner';
 import { CrucibleLeaderboard } from '~/components/Crucible/CrucibleLeaderboard';
 import { CrucibleRulesPanel } from '~/components/Crucible/CrucibleRulesPanel';
+import { CrucibleStartingImagesEditor } from '~/components/Crucible/CrucibleStartingImagesEditor';
+import { CrucibleStartingImagesStrip } from '~/components/Crucible/CrucibleStartingImagesStrip';
 import { CrucibleDiscussion } from '~/components/Crucible/CrucibleDiscussion';
 import { CrucibleEventTagsPanel } from '~/components/Crucible/CrucibleEventTagsPanel';
 import { CrucibleTakeDownPanel } from '~/components/Crucible/CrucibleTakeDownPanel';
@@ -73,6 +75,8 @@ import { EligibleModelsList } from '~/components/EligibleModels/EligibleModelsLi
 import {
   CRUCIBLE_ENTRIES_CLOSED_MESSAGE,
   crucibleRankingsAreFinal,
+  hasCrucibleStarted,
+  type CrucibleStartingImageMode,
 } from '~/shared/constants/crucible.constants';
 import {
   CrucibleIngestionStatus,
@@ -745,7 +749,33 @@ function CrucibleDetailPage({ id }: InferGetServerSidePropsType<typeof getServer
                   },
                   { label: 'Ties', value: 'The earlier entry ranks higher' },
                 ]}
-              />
+              >
+                {crucible.startingImageMode && (
+                  <CrucibleStartingImagesStrip
+                    crucibleId={crucible.id}
+                    canEdit={
+                      canSubmitEntries &&
+                      !entriesClosed &&
+                      !isCreator &&
+                      !allEntriesUsed &&
+                      !currentUser?.muted
+                    }
+                    requiredVersionIds={allowedResources}
+                  />
+                )}
+              </CrucibleRulesPanel>
+
+              {features.crucibleStartingImages && canEdit && crucible.managedStartingImages && (
+                <CrucibleStartingImagesEditor
+                  // Remount on a saved change so the draft starts from what the server holds.
+                  key={crucible.managedStartingImages.map((image) => image.id).join(',')}
+                  crucibleId={crucible.id}
+                  images={crucible.managedStartingImages}
+                  mode={crucible.startingImageMode as CrucibleStartingImageMode | null}
+                  started={hasCrucibleStarted(crucible)}
+                  isModerator={isModerator}
+                />
+              )}
 
               {isModerator && <CrucibleEventTagsPanel crucibleId={crucible.id} />}
 
@@ -831,6 +861,7 @@ const getSubmitEntryProps = (crucible: CrucibleDetail, entryBuzzType: CrucibleBu
   maxClipSeconds: crucible.maxClipSeconds,
   requiresResources:
     Array.isArray(crucible.allowedResources) && crucible.allowedResources.length > 0,
+  hasStartingImages: !!crucible.startingImageMode,
   allowedBaseModels: crucible.allowedBaseModels,
   startAt: crucible.startAt,
   endAt: crucible.endAt,

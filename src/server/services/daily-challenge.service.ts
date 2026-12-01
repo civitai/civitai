@@ -32,7 +32,7 @@ export async function getAllDailyChallenges() {
     sort: ArticleSort.Newest,
   });
 
-  const challenges = await getArticles({ ...input, limit: 100 });
+  const challenges = await getArticles({ ...input, limit: 100, asModerator: false });
   return challenges;
 }
 
