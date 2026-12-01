@@ -277,7 +277,8 @@ export function revealedRungs(rungs: Rung[]) {
   return next === -1 ? rungs : rungs.slice(0, next + 1);
 }
 
-// The end-of-event job is to remove an eventOnly cosmetic from everyone, so its claims close then too.
+// An eventOnly cosmetic is meant to leave every holder at the event end; no job removes it yet, so
+// closing its claims then is all that is enforced today.
 const claimEnd = (cosmetic: RungCosmetic) =>
   (cosmetic.data as { eventOnly?: unknown } | null)?.eventOnly === true
     ? TREE_FARM_2026_ENDS_AT

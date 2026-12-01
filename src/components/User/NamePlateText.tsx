@@ -34,7 +34,8 @@ function useSweepOnlyInView(active: boolean) {
 
 /**
  * Mantine Text props for a nameplate. Only the styling keys pass through: a cosmetic's data can carry
- * others (`animated`, a milestone's `eventOnly`) that would otherwise land on the DOM. An animated gradient repeats its first colour at the end and is drawn twice as wide as the text,
+ * others (`animated`, a milestone's `eventOnly`) that would otherwise land on the DOM.
+ * An animated gradient repeats its first colour at the end and is drawn twice as wide as the text,
  * so sliding it by one tile loops without a seam.
  */
 export function getNamePlateTextProps(data: NamePlateData, { animate }: { animate: boolean }) {
