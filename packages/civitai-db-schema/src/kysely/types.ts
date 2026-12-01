@@ -3346,6 +3346,10 @@ export type EventTree = {
   stagedAt: Timestamp | null;
   fullAt: Timestamp | null;
   shippedAt: Timestamp | null;
+  /**
+   * Every ship side effect finished; the job repairs shipped trees without it.
+   */
+  shipDoneAt: Timestamp | null;
 };
 export type EventTurfFlagSticker = {
   id: Generated<string>;

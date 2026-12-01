@@ -6486,6 +6486,8 @@ model EventTree {
   stagedAt   DateTime?
   fullAt     DateTime?
   shippedAt  DateTime?
+  /// Every ship side effect finished; the job repairs shipped trees without it.
+  shipDoneAt DateTime?
 
   @@index([event, status])
 }

@@ -262,7 +262,7 @@ export const lookupOwnedSticker = async (ids: number[], fromWrite?: boolean) => 
   // Tree Farm ornaments hang on trees only, so the chat send and the sticker pickers never see them.
   return owned.reduce((acc, { userId, cosmeticId, cosmetic }) => {
     acc[userId] ??= { userId, cosmeticIds: [] };
-    if (isOrnamentData(cosmetic.data)) return acc;
+    if (isOrnamentData(cosmetic?.data)) return acc;
     if (!acc[userId].cosmeticIds.includes(cosmeticId)) acc[userId].cosmeticIds.push(cosmeticId);
     return acc;
   }, {} as Record<number, UserOwnedStickerLookup>);

@@ -146,10 +146,11 @@ describe('the free-placement display counts', () => {
       remaining: Math.max(FREE_PLACEMENTS_PER_DAY - 1, 0),
     });
     expect(dbMock.dbRead.placement.count).not.toHaveBeenCalled();
-    // The day's free rows, then the team-waived share of them, both on the replica.
-    expect(q.countPlacements).toHaveBeenCalledTimes(2);
+    // The day's free rows, then the team- and event-waived shares of them, all on the replica.
+    expect(q.countPlacements).toHaveBeenCalledTimes(3);
     expect(q.countPlacements.mock.calls[0][0]).toBe(kyselyRead);
     expect(q.countPlacements.mock.calls[1][0]).toBe(kyselyRead);
+    expect(q.countPlacements.mock.calls[2][0]).toBe(kyselyRead);
     expect(kyselyRead).not.toBe(kyselyWrite);
     // The daily predicate, the one the claim's in-lock count takes.
     expect(q.countPlacements.mock.calls[0][1]).toEqual({

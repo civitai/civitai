@@ -15,7 +15,7 @@ export type TreeRecipe = {
 };
 
 const TEMPLATE =
-  'One bare, undecorated Christmas tree: a {shape} with {foliage}, {snow}, {base}, {topper}. Front view, centered, the entire tree in frame from the very tip to the base, with clear empty margin above, below and on both sides. The tree has no ornaments, no baubles, no garland, no tinsel, no ribbons, no string lights. Full, layered evergreen boughs with open, evenly spread areas of green where ornaments can be hung later. Simple uncluttered background: {bg}. Style: {style}. No text, no letters, no logos, no characters, no animals, no people, no presents.';
+  'One bare, undecorated Christmas tree: a {shape} with {foliage}, {snow}, {base}, {topper}. Front view, centered, the entire tree in frame from the very tip to the base, with clear empty margin above, below and on both sides. The tree has no ornaments, no baubles, no garland, no tinsel, no ribbons, no string lights. Full, layered evergreen boughs with open, evenly spread areas of green where ornaments can be hung later. Simple uncluttered background: {bg}. Style: {style}. No text, no letters, no logos, no characters, no animals, no people, no presents. The illustration fills the whole canvas edge to edge, with no border, frame or white margin around the picture.';
 
 const STYLE =
   'Bright cartoon illustration with thick bold black outlines, flat cel shading with simple highlights, saturated cheerful colors, like a polished mobile game asset';
@@ -143,7 +143,7 @@ function fillPrompt(random: () => number, band: SkyBand) {
 
 export const ACTIVE_TREE_RECIPE: TreeRecipe = {
   key: 'h3-bands',
-  version: 1,
+  version: 2,
   width: 1696,
   height: 2560,
   buildStep(random, band) {

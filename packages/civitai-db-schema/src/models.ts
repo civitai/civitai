@@ -3618,6 +3618,7 @@ export interface EventTree {
   stagedAt: Date | null;
   fullAt: Date | null;
   shippedAt: Date | null;
+  shipDoneAt: Date | null;
 }
 
 export interface CreatorMilestone {

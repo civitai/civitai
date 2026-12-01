@@ -1,5 +1,6 @@
 import { getWorkflow, submitWorkflow } from '@civitai/orchestration-client';
 import type { ImageBlob, WorkflowStep } from '@civitai/orchestration-client';
+import { Prisma } from '@prisma/client';
 import { constants } from '~/server/common/constants';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
@@ -42,6 +43,10 @@ export const BUFFER_LOW_AT = 5;
 const BREAKER_FAILURES = 5;
 const BREAKER_PAUSE_S = 30 * 60;
 const ALERT_EVERY_S = 15 * 60;
+const STUCK_AFTER_MS = 60 * 60 * 1000;
+const TERMINAL_WORKFLOW = new Set(['succeeded', 'failed', 'expired', 'canceled']);
+/** Advisory-lock class for one tree's publish, so the job's repair and a ship cannot both add it. */
+const TREE_PUBLISH_LOCK = 0x74ee0011;
 
 const keys = {
   breaker: `${EVENT}:line:breaker`,
@@ -58,7 +63,12 @@ async function alert(type: AlertType, details: Record<string, unknown>) {
     .set(keys.alert(type) as never, '1', { NX: true, EX: ALERT_EVERY_S })
     .catch(() => 'OK');
   if (!fresh) return;
-  logToAxiom({ name: 'treefarm.alert', type: 'error', alertType: type, event: EVENT, ...details });
+  logToAxiom({
+    name: 'treefarm.alert',
+    type: 'error',
+    message: `tree farm ${type}`,
+    payload: { alertType: type, event: EVENT, ...details },
+  });
 }
 
 /** The machinery switch, read the slow-but-sure way for a job (Flipt initialised first). */
@@ -73,6 +83,7 @@ async function lineOn() {
 export async function treeImagePasses(imageId: number) {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const { post: _post, ...gate } = publishedPlacementImageWhere();
+  // primary: decides whether a tree goes on the line or ships; a just-applied moderation flag must refuse.
   const image = await dbWrite.image.findFirst({
     where: { id: imageId, nsfwLevel: 1, ...gate },
     select: { id: true },
@@ -182,7 +193,7 @@ async function collectTrees() {
             SELECT ingestion::text, "nsfwLevel" FROM "Image" WHERE id = ${tree.imageId}
           `;
           const scanned = image && image.ingestion !== 'Pending';
-          const stale = Date.now() - tree.createdAt.getTime() > 60 * 60 * 1000;
+          const stale = Date.now() - tree.createdAt.getTime() > STUCK_AFTER_MS;
           if (!image || scanned || stale)
             await failTree(
               tree.id,
@@ -201,8 +212,13 @@ async function collectTrees() {
         path: { workflowId: tree.workflowId },
       });
       const status = workflow?.status;
-      if (!workflow || status === 'processing' || status === 'preparing' || status === 'scheduled')
+      if (!workflow || !TERMINAL_WORKFLOW.has(status ?? '')) {
+        // Still queued or running (any non-terminal status, `unassigned` included). One that never
+        // finishes would hold a buffer place forever, so it is dropped after an hour.
+        if (Date.now() - tree.createdAt.getTime() > STUCK_AFTER_MS)
+          await failTree(tree.id, `workflow stuck: ${status ?? 'unreadable'}`);
         continue;
+      }
       const step = workflow.steps?.[0] as
         | (WorkflowStep & { output?: { images?: ImageBlob[] } })
         | undefined;
@@ -247,8 +263,8 @@ async function collectTrees() {
       logToAxiom({
         name: 'treefarm.collect',
         type: 'error',
-        treeId: tree.id,
         message: (error as Error).message,
+        payload: { treeId: tree.id },
       });
       await failTree(tree.id, `collect: ${(error as Error).message}`.slice(0, 500));
     }
@@ -263,6 +279,7 @@ async function collectTrees() {
 async function freshTreesCollectionId() {
   const cached = await redis.get(keys.freshTrees as never).catch(() => null);
   if (cached) return Number(cached);
+  // primary: create-if-missing; a replica miss right after the create would make a second collection.
   const existing = await dbWrite.collection.findFirst({
     where: { userId: OFFICIAL, name: FRESH_TREES_NAME },
     select: { id: true },
@@ -326,39 +343,81 @@ async function shipTree(treeId: number, { endOfEvent = false } = {}) {
     `;
     return false;
   }
-  await publishTree(shipped.id);
+  // Shipped either way: a side effect that fails is finished by repairShipped on a later run.
+  await publishTree(shipped.id).catch((error) =>
+    logToAxiom({
+      name: 'treefarm.publish',
+      type: 'error',
+      message: (error as Error).message,
+      payload: { treeId: shipped.id },
+    })
+  );
   return true;
 }
 
+/**
+ * The side effects of a ship, each idempotent, under a per-tree lock so the job's repair and a ship
+ * on read never run them at once. Order: into Fresh Trees, then published, then `afterPostPublish`,
+ * then `shipDoneAt`. Repair keys off that stamp alone, never off the collection's contents, so a
+ * moderator taking a tree out of Fresh Trees is not undone; and a failed `afterPostPublish` (search
+ * index, counts) is retried until it succeeds.
+ */
 async function publishTree(treeId: number) {
-  const [tree] = await dbWrite.$queryRaw<{ postId: number; imageId: number }[]>`
-    SELECT "postId", "imageId" FROM "EventTree" WHERE id = ${treeId} AND status = 'shipped'
-  `;
-  if (!tree) return;
-  const published = await dbWrite.$executeRaw`
-    UPDATE "Post" SET "publishedAt" = now() WHERE id = ${tree.postId} AND "publishedAt" IS NULL
-  `;
-  if (published) await afterPostPublish({ postId: tree.postId, userId: OFFICIAL });
-
+  // Resolved before the transaction: it may read Redis and create the collection on another
+  // connection, which must not happen while this one holds the lock.
   const collectionId = await freshTreesCollectionId();
-  const inCollection = await dbWrite.collectionItem.findFirst({
-    where: { collectionId, imageId: tree.imageId },
-    select: { id: true },
-  });
-  if (!inCollection)
-    await dbWrite.collectionItem.create({
-      data: { collectionId, imageId: tree.imageId, addedById: OFFICIAL, status: 'ACCEPTED' },
+  const postId = await dbWrite
+    .$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${TREE_PUBLISH_LOCK}::int, ${treeId}::int)`;
+        const [tree] = await tx.$queryRaw<{ postId: number; imageId: number }[]>`
+        SELECT "postId", "imageId" FROM "EventTree"
+        WHERE id = ${treeId} AND status = 'shipped' AND "shipDoneAt" IS NULL
+      `;
+        if (!tree) return null;
+        await tx.$executeRaw`
+        INSERT INTO "CollectionItem" ("collectionId", "imageId", "addedById", status)
+        SELECT ${collectionId}, ${tree.imageId}, ${OFFICIAL}, 'ACCEPTED'::"CollectionItemStatus"
+        WHERE NOT EXISTS (
+          SELECT 1 FROM "CollectionItem"
+          WHERE "collectionId" = ${collectionId} AND "imageId" = ${tree.imageId}
+        )
+      `;
+        await tx.$executeRaw`
+        UPDATE "Post" SET "publishedAt" = now() WHERE id = ${tree.postId} AND "publishedAt" IS NULL
+      `;
+        return tree.postId;
+      },
+      { timeout: 30_000 }
+    )
+    .catch(async (error) => {
+      // A stale cached collection id fails the insert's foreign key; drop it so the next try looks again.
+      await redis.del(keys.freshTrees as never).catch(() => null);
+      throw error;
     });
+  if (!postId) return;
+  // Safe to repeat: the search queue and the count refreshes it runs are idempotent.
+  await afterPostPublish({ postId, userId: OFFICIAL });
+  await dbWrite.$executeRaw`UPDATE "EventTree" SET "shipDoneAt" = now() WHERE id = ${treeId}`;
 }
 
-/** Shipped trees whose publish did not finish (a crash between the claim and the side effects). */
+/** Shipped trees whose ship side effects have not all finished, oldest first. */
 async function repairShipped() {
   const broken = await dbWrite.$queryRaw<{ id: number }[]>`
-    SELECT t.id FROM "EventTree" t JOIN "Post" p ON p.id = t."postId"
-    WHERE t.event = ${EVENT} AND t.status = 'shipped' AND p."publishedAt" IS NULL
-    LIMIT 10
+    SELECT id FROM "EventTree"
+    WHERE event = ${EVENT} AND status = 'shipped' AND "shipDoneAt" IS NULL
+      AND "shippedAt" < now() - interval '2 minutes'
+    ORDER BY "shippedAt" LIMIT 10
   `;
-  for (const { id } of broken) await publishTree(id);
+  for (const { id } of broken)
+    await publishTree(id).catch((error) =>
+      logToAxiom({
+        name: 'treefarm.repair',
+        type: 'error',
+        message: (error as Error).message,
+        payload: { treeId: id },
+      })
+    );
 }
 
 /** A line tree whose image no longer passes (a report, a rescan) leaves the line. */
@@ -410,7 +469,9 @@ export async function shipDueTrees({ endOfEvent = false } = {}) {
     : await dbWrite.$queryRaw<{ id: number }[]>`
         SELECT id FROM "EventTree"
         WHERE event = ${EVENT} AND status = 'full'
-          AND "fullAt" <= now() - make_interval(secs => ${TREE_LOAD_IN_MS / 1000})
+          AND "fullAt" <= now() - make_interval(secs => ${Prisma.raw(
+            String(TREE_LOAD_IN_MS / 1000)
+          )})
       `;
   let shipped = 0;
   for (const { id } of due) if (await shipTree(id, { endOfEvent })) shipped++;
@@ -510,7 +571,7 @@ export async function bustLineCache() {
  * next job tick. Never generates: only the job submits.
  */
 export async function getLine() {
-  if (isTreeLineOn())
+  if (isTreeLineOn() && Date.now() < TREE_FARM_2026_ENDS_AT.getTime())
     void shipDueTrees()
       .then(({ shipped, staged }) => (shipped || staged ? bustLineCache() : undefined))
       .catch((error) =>

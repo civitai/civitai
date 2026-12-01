@@ -1,0 +1,64 @@
+# Holiday Tree Farm
+
+A December event. Three bare, generated trees stand "on the line" on the event page. Players hang
+ornaments on them; a tree that reaches 20 ships about a minute later into the feed and the
+CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
+
+## Pieces
+
+| Piece | Where |
+|---|---|
+| Event registration (window, flag, preview) | `src/server/events/treefarm2026.event.ts`, constants in `src/shared/constants/treefarm2026.constants.ts` |
+| Hanging an ornament | `placeOrnament` in `src/server/events/tree-farm/tree-farm.service.ts`, reached from the normal sticker placement mutation |
+| The line: generate, stage, ship | `src/server/events/tree-farm/line.service.ts`, job `tree-farm-line` (every minute) |
+| Tree prompt | `src/server/events/tree-farm/recipes.ts` |
+| North Pole time (sky bands, crossfade) | `src/shared/utils/north-pole-time.ts` |
+| Who may play | `treeFarmPlayerSql` in `src/server/events/tree-farm/player.ts` |
+| Reads | `treeFarm.getLine`, `treeFarm.getMine` (`src/server/routers/tree-farm.router.ts`) |
+| Table | `EventTree` (migration `20271231120000_event_tree`) |
+
+## Rules
+
+- **Ornaments are sticker placements.** A Sticker cosmetic with `data.event = 'treefarm2026'` and
+  `data.ornament = true`. Each one is an approved, free `Placement` on the tree image, marked
+  `data.waiver = 'event'`, so the existing overlays and hover cards draw it and it never counts
+  against the free sticker allowance or the team remix waiver.
+- **Trees only.** Ornaments are refused on ordinary images, in comment stickers and in chat, and left
+  out of the sticker pickers. A tree takes ornaments only.
+- **Once a day per ornament.** Owning an ornament lets a player hang it once per UTC day; nothing is
+  consumed. Several different ornaments from one player may go on one tree.
+- **20 per tree**, decided under the tree's row lock; a full tree is frozen while it loads.
+- **Notes** on ornaments go through the same text checks as sticker notes, are limited per player
+  per hour, and can be switched off at runtime (`treeFarm2026Notes`).
+
+## The line
+
+- A tree on the line is an unpublished CivitaiOfficial draft post, so it appears in no feed until it
+  ships. Its post's sticker space is `off`, so nothing but the tree branch places on it.
+- Trees are generated ahead into a buffer by the job, each drawn fresh for the North Pole time band
+  (Boise wall clock) it will be staged in. Generation pauses after repeated failures and is capped
+  per day. A tree goes on the line only after its image passes the scan; it is re-checked on the line
+  and at ship.
+- A full tree ships about a minute after it fills: the event page's read ships what is due, and the
+  job is the backstop. Shipping adds the tree to Fresh Trees, publishes the post, and stamps
+  `shipDoneAt`; the job finishes any ship that stopped part way.
+- Staging prefers a tree for the current band and falls back to the nearest band, so a dry band never
+  leaves a slot empty.
+
+## Switches
+
+| Flag | Default | What it does |
+|---|---|---|
+| `treeFarm2026` | moderators | Who can play (with the event window and preview, via event access). |
+| `treeFarm2026Line` | off (dark) | The line job, tree generation and the tree lookup in sticker placement. Off stops all spend. |
+| `treeFarm2026Notes` | on | Ornament notes. |
+
+## Launch
+
+1. Deploy with `treeFarm2026Line` off.
+2. Apply the `EventTree` migration by hand to each writable environment (dry run, then the scoped
+   drift check in `.claude/rules/database.md`).
+3. Switch `treeFarm2026Line` on and watch the line's health on `treeFarm.getLine` (moderators).
+4. Testers fill a tree: the 21st ornament is refused, the tree ships, Fresh Trees holds it, the slot
+   refills.
+5. Add Fresh Trees to the home page blocks, set the start date, open the player flag.

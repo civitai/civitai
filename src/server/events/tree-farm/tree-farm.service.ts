@@ -16,6 +16,10 @@ import {
   TREE_FARM_2026_EVENT,
   TREE_LOAD_IN_MS,
 } from '~/shared/constants/treefarm2026.constants';
+import {
+  isStickerKeptOffImage,
+  stickerPlacementRefusal,
+} from '~/shared/constants/cosmetic-flags.constants';
 import { isOrnamentData } from '~/shared/utils/ornament';
 import type { StickerPlacementInput } from '~/shared/utils/sticker-placement';
 import {
@@ -101,9 +105,17 @@ export async function placeOrnament({ placerId, imageId, data, hasTrack }: Place
     );
 
   const [cosmetic] = await dbWrite.$queryRaw<
-    { id: number; createdById: number | null; data: unknown; owned: boolean }[]
+    {
+      id: number;
+      createdById: number | null;
+      data: unknown;
+      owned: boolean;
+      flags: number;
+      imageNsfwLevel: number;
+    }[]
   >`
-    SELECT c.id, c."createdById", c.data,
+    SELECT c.id, c."createdById", c.data, c.flags,
+      COALESCE((SELECT i."nsfwLevel" FROM "Image" i WHERE i.id = ${imageId}), 0) AS "imageNsfwLevel",
       EXISTS (SELECT 1 FROM "UserCosmetic" uc
               WHERE uc."cosmeticId" = c.id AND uc."userId" = ${placerId}) AS owned
     FROM "Cosmetic" c
@@ -112,6 +124,15 @@ export async function placeOrnament({ placerId, imageId, data, hasTrack }: Place
   if (!cosmetic || !isOrnamentData(cosmetic.data))
     throw throwBadRequestError('Only ornaments go on trees');
   if (!cosmetic.owned) throw throwAuthorizationError("You don't have that ornament");
+  // The sticker placement-rating gate, as on every other placement: an ornament rated for mature
+  // images only never goes on a (PG) tree.
+  if (
+    isStickerKeptOffImage({
+      cosmeticFlags: cosmetic.flags,
+      imageNsfwLevel: cosmetic.imageNsfwLevel,
+    })
+  )
+    throw throwBadRequestError(stickerPlacementRefusal(cosmetic.flags));
 
   const result = await dbWrite.$transaction(async (tx) => {
     await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = '${LOCK_TIMEOUT}'`);
