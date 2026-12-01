@@ -10,7 +10,6 @@ vi.mock('~/env/server', () => ({
       DELIVERY_WORKER_ENDPOINT: 'https://delivery.example.com/',
       DELIVERY_WORKER_TOKEN: 'tok',
       STORAGE_RESOLVER_ENDPOINT: 'https://resolver.example.com',
-      STORAGE_RESOLVER_AUTH: '',
       S3_UPLOAD_ENDPOINT: 'https://abcd1234.r2.cloudflarestorage.com',
       S3_UPLOAD_B2_ENDPOINT: 'https://s3.us-west-004.backblazeb2.com',
       LOGGING: [],

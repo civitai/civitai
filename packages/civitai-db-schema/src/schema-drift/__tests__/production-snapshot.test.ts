@@ -302,8 +302,13 @@ describe('production catalog snapshot (2026-10-20)', () => {
     //   `OauthConsent.offlineBuzzLimit` / `.offlineBuzzPeriod`: `20271204120000_recipe_runner_ledger`
     //   the five redesign `UserProfile` columns (`about`, `backgroundImageId`, `sfwBackgroundImageId`,
     //     `pageTheme`, `pinnedItems`): `20271125120000_profile_redesign_customization`
+    //   `CollectionItem.showcasedAt` / `UserProfile.folderRows`: `20271124120000_profile_folders`
+    //   `UserProfile.sfwPageTheme`: `20271231120000_profile_sfw_page_theme`
     //   `ScanLabelClaim.releasedAt`: `20271208120000_scan_label_claim_released`
     const inFlightColumns = new Set([
+      'CollectionItem.showcasedAt',
+      'UserProfile.folderRows',
+      'UserProfile.sfwPageTheme',
       'ScanLabelClaim.releasedAt',
       'UserProfile.about',
       'UserProfile.backgroundImageId',

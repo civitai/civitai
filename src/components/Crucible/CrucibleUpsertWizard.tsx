@@ -527,7 +527,7 @@ export function CrucibleUpsertWizard(props: Props) {
       <InputTextArea
         name="description"
         label="Description"
-        description={`Describe the theme, rules, or inspiration. Maximum ${CRUCIBLE_DESCRIPTION_MAX_LENGTH} characters. (Optional)`}
+        description={`Describe the theme, rules, or inspiration. You can use **bold**, *italic* and [links](https://example.com). Maximum ${CRUCIBLE_DESCRIPTION_MAX_LENGTH} characters, link addresses included. (Optional)`}
         placeholder="e.g., Design an original anime character set in a neon-lit cyberpunk city. Show the full outfit, and keep it an original character — no fan art of existing ones."
         maxLength={CRUCIBLE_DESCRIPTION_MAX_LENGTH}
         autosize
