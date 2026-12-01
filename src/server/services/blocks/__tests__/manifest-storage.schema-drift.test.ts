@@ -34,6 +34,8 @@ import {
   APP_STORAGE_MIGRATION_PATH_MAX_LENGTH,
   APP_STORAGE_MIGRATION_PATH_PATTERN,
   APP_STORAGE_OWNED_POINTER_PATTERN,
+  APP_STORAGE_READ_HOOK_TIMEOUT_MAX_MS,
+  APP_STORAGE_READ_HOOK_TIMEOUT_MIN_MS,
   APP_STORAGE_REGISTRY_AUDIENCES,
   APP_STORAGE_RESERVED_INDEX_NAMES,
   APP_STORAGE_SCHEMA_KEYWORDS,
@@ -120,6 +122,9 @@ const SHA = 'd'.repeat(64);
 const hook = (extra: Record<string, unknown> = {}) => ({
   hook: { file: 'hooks/cards.js', sha256: SHA, ...extra },
 });
+const readHook = (extra: Record<string, unknown> = {}) => ({
+  readHook: { file: 'hooks/read.js', sha256: SHA, ...extra },
+});
 
 /**
  * [label, storage, accepted with every phased feature ON, phased]. `phased` marks the cases
@@ -200,10 +205,26 @@ const CASES: Array<[string, unknown, boolean, boolean?]> = [
   // phased: `extensions` is on in production.
   ['extends with a read import', { ...priv({ extends: EXT }), ...imports(imp()) }, true],
   ['extends on a shared collection', { ...shared({ extends: EXT }), ...imports(imp()) }, false],
-  ['extends on a log collection', { ...priv({ kind: 'log', extends: EXT }), ...imports(imp()) }, false],
-  ['extends without collection', { ...priv({ extends: { from: 'notes-app' } }), ...imports(imp()) }, false],
-  ['extends with an unknown key', { ...priv({ extends: { ...EXT, via: 'x' } }), ...imports(imp()) }, false],
-  ['extends from with uppercase', { ...priv({ extends: { ...EXT, from: 'Notes-app' } }), ...imports(imp()) }, false],
+  [
+    'extends on a log collection',
+    { ...priv({ kind: 'log', extends: EXT }), ...imports(imp()) },
+    false,
+  ],
+  [
+    'extends without collection',
+    { ...priv({ extends: { from: 'notes-app' } }), ...imports(imp()) },
+    false,
+  ],
+  [
+    'extends with an unknown key',
+    { ...priv({ extends: { ...EXT, via: 'x' } }), ...imports(imp()) },
+    false,
+  ],
+  [
+    'extends from with uppercase',
+    { ...priv({ extends: { ...EXT, from: 'Notes-app' } }), ...imports(imp()) },
+    false,
+  ],
   ['extends not an object', { ...priv({ extends: 'notes-app' }), ...imports(imp()) }, false],
   ['imports beside collections', { ...priv(), ...imports(imp({ access: 'readwrite' })) }, true],
   [
@@ -265,6 +286,20 @@ const CASES: Array<[string, unknown, boolean, boolean?]> = [
   ['hook timeoutMs 500', priv(hook({ timeoutMs: 500 })), true],
   ['hook file of 200 chars', priv(hook({ file: `${'a'.repeat(197)}.js` })), true],
   ['hook file with dots and dashes', priv(hook({ file: 'src/a.b/c-d_e.js' })), true],
+  // accept, but phased — read hooks (`readHooks` is off in production)
+  ['readHook on a private collection', priv(readHook()), true, true],
+  ['readHook beside a write hook', priv({ ...hook(), ...readHook() }), true, true],
+  ['readHook on shared own', shared(readHook()), true, true],
+  [
+    'readHook on a viewer-keyed collection',
+    shared({ keyedBy: 'viewer', ...readHook() }),
+    true,
+    true,
+  ],
+  // Indexed where/sort is refused at READ time (400 not_supported_here), not at submit.
+  ['readHook with indexes', priv({ indexes: { status: 'string' }, ...readHook() }), true, true],
+  ['readHook .mjs, timeoutMs 1', priv(readHook({ file: 'a.mjs', timeoutMs: 1 })), true, true],
+  ['readHook timeoutMs 500', priv(readHook({ timeoutMs: 500 })), true, true],
   // reject — containers
   ['storage null', null, false],
   ['storage array', [], false],
@@ -463,6 +498,22 @@ const CASES: Array<[string, unknown, boolean, boolean?]> = [
   ['hook timeoutMs fractional', priv(hook({ timeoutMs: 1.5 })), false],
   ['hook decide (v2)', priv(hook({ decide: { allow: true } })), false],
   ['hook unknown key', priv(hook({ source: 'x' })), false],
+  // reject — read hooks
+  ['readHook not an object', priv({ readHook: 'hooks/read.js' }), false],
+  ['readHook without sha256', priv({ readHook: { file: 'r.js' } }), false],
+  ['readHook without file', priv({ readHook: { sha256: SHA } }), false],
+  ['readHook sha256 uppercase', priv(readHook({ sha256: 'D'.repeat(64) })), false],
+  ['readHook file with a leading slash', priv(readHook({ file: '/hooks/read.js' })), false],
+  ['readHook file with a ".." segment', priv(readHook({ file: 'a/../read.js' })), false],
+  ['readHook file .ts', priv(readHook({ file: 'read.ts' })), false],
+  ['readHook file of 201 chars', priv(readHook({ file: `${'a'.repeat(198)}.js` })), false],
+  ['readHook file in node_modules', priv(readHook({ file: 'node_modules/x/r.js' })), false],
+  ['readHook timeoutMs 0', priv(readHook({ timeoutMs: 0 })), false],
+  ['readHook timeoutMs 501', priv(readHook({ timeoutMs: 501 })), false],
+  ['readHook timeoutMs fractional', priv(readHook({ timeoutMs: 1.5 })), false],
+  ['readHook unknown key', priv(readHook({ decide: { allow: true } })), false],
+  // The registry export reads with no viewer, so a read hook could not run for it.
+  ['readHook with registry public', shared({ registry: 'public', ...readHook() }), false],
   // reject — ownedModelVersions
   ['ownedModelVersions not an array', shared({ ownedModelVersions: '/v' }), false],
   ['ownedModelVersions empty', shared({ ownedModelVersions: [] }), false],
@@ -573,7 +624,10 @@ const PARSER_ONLY: Array<[string, unknown]> = [
   // Extensions: the import that covers one is another field of the manifest, and the limit
   // counts across collections.
   ['extends with no covering import', priv({ extends: EXT })],
-  ['extends through a readwrite import', { ...priv({ extends: EXT }), ...imports(imp({ access: 'readwrite' })) }],
+  [
+    'extends through a readwrite import',
+    { ...priv({ extends: EXT }), ...imports(imp({ access: 'readwrite' })) },
+  ],
   [
     '5 collections extending',
     {
@@ -596,6 +650,18 @@ const PARSER_ONLY: Array<[string, unknown]> = [
       },
     },
   ],
+  [
+    'one file pinned by a write hook and a read hook with two sha256s',
+    {
+      collections: {
+        a: { visibility: 'private', ...hook() },
+        b: {
+          visibility: 'private',
+          ...readHook({ file: 'hooks/cards.js', sha256: 'e'.repeat(64) }),
+        },
+      },
+    },
+  ],
 ];
 
 /**
@@ -605,6 +671,10 @@ const PARSER_ONLY: Array<[string, unknown]> = [
 const PARSER_ONLY_MANIFESTS: Array<[string, Record<string, unknown>]> = [
   ['hook file inside outputDir', { outputDir: 'dist', storage: priv(hook({ file: 'dist/h.js' })) }],
   ['hook file with outputDir "."', { outputDir: '.', storage: priv(hook()) }],
+  [
+    'readHook file inside outputDir',
+    { outputDir: 'dist', storage: priv(readHook({ file: 'dist/r.js' })) },
+  ],
 ];
 
 describe('app-block v1 schema ⇄ storage parser drift guard', () => {
@@ -788,6 +858,38 @@ describe('app-block v1 schema ⇄ storage parser drift guard', () => {
       'integer',
       APP_STORAGE_HOOK_TIMEOUT_MIN_MS,
       APP_STORAGE_HOOK_TIMEOUT_MAX_MS,
+    ]);
+  });
+
+  it('pins the read-hook declaration to the exported constants, as its own key', () => {
+    const collections = (storageSchema.properties as Record<string, SchemaObject>).collections;
+    const collection = Object.values(
+      collections.patternProperties as Record<string, SchemaObject>
+    )[0];
+    const declared = (collection.properties as Record<string, SchemaObject>).readHook;
+    expect(declared.$ref).toBe('#/$defs/storageCollectionReadHook');
+    expect(String(declared.description)).toMatch(/^RESERVED — /);
+    const def = schema.$defs.storageCollectionReadHook;
+    expect([def.type, def.additionalProperties, def.required]).toEqual([
+      'object',
+      false,
+      ['file', 'sha256'],
+    ]);
+    const p = def.properties as Record<string, SchemaObject>;
+    expect(Object.keys(p)).toEqual(['file', 'sha256', 'timeoutMs']);
+    expect([p.file.type, p.file.pattern, p.file.maxLength]).toEqual([
+      'string',
+      APP_STORAGE_HOOK_FILE_PATTERN,
+      APP_STORAGE_HOOK_FILE_MAX_LENGTH,
+    ]);
+    expect((p.file.not as SchemaObject).pattern).toBe(
+      APP_STORAGE_HOOK_FILE_FORBIDDEN_SEGMENT_PATTERN
+    );
+    expect([p.sha256.type, p.sha256.pattern]).toEqual(['string', APP_STORAGE_HOOK_SHA256_PATTERN]);
+    expect([p.timeoutMs.type, p.timeoutMs.minimum, p.timeoutMs.maximum]).toEqual([
+      'integer',
+      APP_STORAGE_READ_HOOK_TIMEOUT_MIN_MS,
+      APP_STORAGE_READ_HOOK_TIMEOUT_MAX_MS,
     ]);
   });
 
