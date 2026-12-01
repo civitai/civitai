@@ -274,18 +274,20 @@ async function collectTrees() {
   }
 }
 
+const findFreshTrees = (db: typeof dbRead) =>
+  db.collection.findFirst({
+    where: { userId: OFFICIAL, name: FRESH_TREES_NAME },
+    select: { id: true },
+  });
+
 /**
  * The Fresh Trees collection id for readers, or null before the first tree ships. Never creates
- * it: only a ship does (freshTreesCollectionId).
+ * it and never writes the cache: the ship path trusts that key as read from the primary.
  */
 export async function getFreshTreesCollectionId() {
   const cached = await redis.get(keys.freshTrees as never).catch(() => null);
   if (cached) return Number(cached);
-  const existing = await dbRead.collection.findFirst({
-    where: { userId: OFFICIAL, name: FRESH_TREES_NAME },
-    select: { id: true },
-  });
-  return existing?.id ?? null;
+  return (await findFreshTrees(dbRead))?.id ?? null;
 }
 
 /** The CivitaiOfficial "Fresh Trees" collection, created on first use. */
@@ -293,10 +295,7 @@ async function freshTreesCollectionId() {
   const cached = await redis.get(keys.freshTrees as never).catch(() => null);
   if (cached) return Number(cached);
   // primary: create-if-missing; a replica miss right after the create would make a second collection.
-  const existing = await dbWrite.collection.findFirst({
-    where: { userId: OFFICIAL, name: FRESH_TREES_NAME },
-    select: { id: true },
-  });
+  const existing = await findFreshTrees(dbWrite);
   const id =
     existing?.id ??
     (

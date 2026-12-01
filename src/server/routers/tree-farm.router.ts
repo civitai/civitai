@@ -39,8 +39,6 @@ export const treeFarmRouter = router({
         health: ctx.user?.isModerator ? await getLineHealth() : undefined,
       };
     }),
-  // Shipped trees live in the CivitaiOfficial Fresh Trees image collection; the page reads it through
-  // the image feed by this id. Null before the first tree ships.
   getShipped: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .query(async ({ ctx }) => {
