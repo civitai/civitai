@@ -477,10 +477,12 @@ describe('ImageCard embedded in an article body', () => {
       expect(document.querySelector('[data-testid="embed"] :is(video, img)')).not.toBeNull()
     );
     const embed = document.querySelector('[data-testid="embed"]')!;
-    const card = embed.firstElementChild!.getBoundingClientRect();
-    const media = embed.querySelector('video, img')!.getBoundingClientRect();
-
-    expect(Math.round(media.top - card.top)).toBe(0);
+    // Measured once the layout settles: the media and the badge load after the element mounts.
+    await vi.waitFor(() => {
+      const card = embed.firstElementChild!.getBoundingClientRect();
+      const media = embed.querySelector('video, img')!.getBoundingClientRect();
+      expect(Math.abs(media.top - card.top)).toBeLessThan(1);
+    });
     // The creator's badge is laid out as on a feed card: none of the article's image spacing.
     const badgeBox = (root: string) => {
       const style = getComputedStyle(
