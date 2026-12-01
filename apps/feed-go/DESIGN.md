@@ -4674,6 +4674,62 @@ before any ramp.
 **Serving it.** Signed-in list requests reach this service only where the deployment routes them here;
 until then the switch changes nothing observable.
 
+### 16.15 API keys with no ApiKey row, on all three v1 routes (`FEED_GO_V1_ANSWER_UNKNOWN_KEY`, default off)
+
+With `FEED_GO_BEARER_KEY_MISS_FILL` a principal-cache miss is read from the primary exactly as
+`getSessionFromBearerToken` reads it (`sqlAPIKeyByHash`). When that read finds no row (an unknown key,
+one revoked by deleting its row, an expired one, a type outside the allow-list) the app returns `null`
+for the key (`src/server/auth/bearer-token.ts`, `if (!apiKey) return null`), writes nothing and caches
+nothing. What each route then answers, read from the Node source:
+
+| Route | Wrapper and session read | Node's answer to a null bearer session |
+|---|---|---|
+| `GET /api/v1/images` | `PublicEndpoint`; the handler's `getApiAuthSession({ whenBanned: 'anonymous', scope })`. `resolveSession` returns the bearer's result without reading a cookie. | The signed-out page (no viewer), 200. |
+| `GET /api/v1/models` | `MixedAuthEndpoint`'s `getApiAuthSession({ whenBanned: 'refuse', scope: MODEL_VIEW_SCOPE })`; `applySessionScope` passes a null session through. | The signed-out body (`user` undefined), 200. An own list (`favorites`, `hidden`, `followed`) depends on the user and stays handed back. |
+| `GET /api/v1/models/[id]` | `withBlockScope`: an opaque bearer goes to `resolveHubTokenClaims`, whose null (no session) hands the request to `PublicEndpoint`; with the app-blocks runtime flag off it goes there directly. `PublicEndpoint` reads no session. | The body any caller gets, 200. |
+
+No route answers 401: the 401s in `endpoint-helpers.ts` belong to `AuthedEndpoint` and the partner and
+admin wrappers, none of which these routes use, and `withBlockScope`'s `invalid block token` 401 is only
+for a token shaped as a block JWT (handed back here as `v1-models-block-token`) or a suspended app's
+OAuth token (which has a row). Both wrappers pick `Vary: Authorization, Cookie` and the private
+`Cache-Control` from `requestCarriesCallerCredentials`, a header read that does not ask whether the key
+resolved. So Node's answer is the one each route already gives a key it decides as signed out, and with
+the switch on (`Server.V1AnswerUnknownKey`, `answerUnknownKey`) this service answers it on that path:
+the images page with no viewer, the list marked signed out, `[id]` marked decided. Each route still
+needs its own key switch (`FEED_GO_V1_IMAGES_SERVE_BEARER`, and `FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN` for
+a `?token=`; `FEED_GO_V1_MODELS_SERVE_CREDENTIAL`; `FEED_GO_V1_BEARER_AUTH`).
+
+The decision is a mark, not a reason: `fillPrincipal` wraps its `bearer-key-unknown` fallback in a type
+`auth.UnknownKey` reads, and `imagesQueryToken` keeps the mark on its `v1-images-query-token-miss`.
+The reasons are unchanged, so with the switch off every request is handed back exactly as before.
+Nothing else is marked: a miss that was not read (`bearer-key-cache-miss`: no primary, a shadow sample, a
+full fill bulkhead), a failed read (`bearer-key-miss-failed`) and a revocation tombstone
+(`bearer-key-revoked`: the app re-reads the primary there, which this service does not; the row may
+still exist, e.g. after a scope change) all stay handed back.
+
+**The webhook token.** `readRequestBearerToken` drops a `?token=` equal to `WEBHOOK_TOKEN` (or the
+previous one), and `resolveSession` then reads the cookies. Such a value has no ApiKey row, so it is
+indistinguishable here from an unknown key, and this service does not hold the secret. With no session
+cookie the cookie read finds nobody (`getHubSession` reads only the session cookie; the preview cookie
+exists only on PR previews), so the answer is the same signed-out body, and the headers are the
+credentialed ones either way (`requestCarriesQueryToken` does not compare with the webhook token). With
+a session cookie it may find a user, so such a request is handed back (`v1-unknown-key-cookie`). On the
+list that case never gets here: `v1ModelsServeOnly` hands back every credentialed request naming a
+session cookie first. An Authorization header is never the webhook token, so a header key with no row is
+answered with a session cookie too, as Node reads no cookie once it has a bearer.
+
+**Window.** A key created between this service's primary read and the moment Node would have read it is
+answered signed out here and signed in by Node; the same window exists, the other way round, for every
+filled key. Only the list's answers are replayed by the serve-parity sampler with their credential (class
+`api-key-signed-out`); the images answers class as `api-key-anon` and the `[id]` answers carry an Authorization
+header, so both are skipped (`skipped_credential`): nothing compares them against Node.
+
+**Metrics.** `feed_go_v1_unknown_key_total{feed_endpoint, outcome}` counts every such key on the three
+routes, on or off: `signed-out` (answered, or then handed back as any signed-out key would be, e.g. an own
+list), `cookie` (handed back `v1-unknown-key-cookie`), `off` (the switch off: handed back
+`bearer-key-unknown` or `v1-images-query-token-miss`). The list's key class stays `miss` and the images
+`?token=` class stays `miss` either way.
+
 ## 17. `model.getAssociatedResourcesCardData` (tRPC, shadow only)
 
 A model page's Suggested Resources cards: `src/server/routers/model.router.ts` (`publicProcedure`,
