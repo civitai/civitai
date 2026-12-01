@@ -714,8 +714,16 @@ export const updateUserHandler = async ({
         ? { ...profilePicture, id: undefined }
         : undefined;
     const newPictureUrls = [newPicture?.url, data.image !== user.image ? data.image : null];
-    await assertClientImageUrlsUsable({ urls: newPictureUrls, userId: id });
-    await assertClientKeysIssuedToCaller({ urls: newPictureUrls, userId: id });
+    await assertClientImageUrlsUsable({
+      urls: newPictureUrls,
+      userId: id,
+      site: 'user-profile-picture',
+    });
+    await assertClientKeysIssuedToCaller({
+      urls: newPictureUrls,
+      userId: id,
+      site: 'user-profile-picture',
+    });
     if (
       await anyImageHeldOrBlocked(
         dbWrite,

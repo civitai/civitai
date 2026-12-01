@@ -351,6 +351,12 @@ const COVER_RESOLVER_CALLER_LEDGER: Record<
     calls: 2,
     decision: 'input-has-no-id',
   },
+  // A starting image may name an existing row: a creator's must be their own image, a moderator's
+  // may be anyone's (isModerator comes from the session, not the input).
+  'src/server/services/crucible.service.ts#resolveStartingImages': {
+    calls: 1,
+    decision: 'assertOwnership',
+  },
   // The storyline cover and banner upload schemas have no `id`.
   'src/server/services/storyline.service.ts#updateStoryline': {
     calls: 2,
@@ -676,6 +682,12 @@ const IMAGE_FK_WRITE_LEDGER: Record<
   },
   'src/server/services/creator-service.service.ts#upsertServiceOffering': {
     writes: ['coverImageId', 'coverImageId'],
+    decision: 'resolver',
+  },
+  // The starting-image connection rows (writeStartingImageConnections, which the detector reads
+  // as part of the function above it): ids resolveStartingImages returned.
+  'src/server/services/crucible-starting-image-rules.ts#updateCrucibleStartingImageNsfwLevels': {
+    writes: ['imageId'],
     decision: 'resolver',
   },
   'src/server/services/crucible.service.ts#createCrucible': {

@@ -31,6 +31,7 @@ import { CosmeticType } from '~/shared/utils/prisma/enums';
 import { BadgeDisplay, Username } from '../User/Username';
 import type { UserPublicSettingsSchema } from '~/server/schema/user.schema';
 import { EdgeMedia2 } from '~/components/EdgeMedia/EdgeMedia';
+import { useBrowsingSettings } from '~/providers/BrowserSettingsProvider';
 import { ElementInView, useElementInView } from '~/components/IntersectionObserver/ElementInView';
 import { Metrics } from '~/components/Metrics';
 import classes from './CreatorCard.module.css';
@@ -57,6 +58,7 @@ const CreatorCardSimpleContent = ({
 }: CreatorCardSimpleProps) => {
   const theme = useMantineTheme();
   const colorScheme = useComputedColorScheme('dark');
+  const autoplayGifs = useBrowsingSettings((x) => x.autoplayGifs);
   const { data } = trpc.user.getCreator.useQuery(
     { id: user.id },
     { enabled: user.id !== constants.system.user.id }
@@ -146,6 +148,8 @@ const CreatorCardSimpleContent = ({
             src={backgroundImage.data.url}
             type={backgroundImage.data.type ?? 'image'}
             width={450}
+            // Animated image backgrounds always play; video follows the setting (it lags weak GPUs).
+            anim={isVideo ? autoplayGifs : true}
             wrapperProps={{
               style: {
                 position: 'absolute',

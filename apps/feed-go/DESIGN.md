@@ -85,7 +85,7 @@ Supported today:
 
 | Area | Supported | Falls back |
 |---|---|---|
-| Input | model / version / Model3D / global feed; sorts Most Reactions, Most Comments, Most Collected, Newest, Oldest; period filters; `types`, `generation`, `withMeta`, `fromPlatform`, `disablePoi`, `disableMinor`, `hideChallenges`, `excludedTagIds`, `excludedUserIds`, `tools` (images holding every listed tool: the `ImageTool` clause on every Postgres read, the positive ids as the feed query's `tools`), `scheduled` behind `FEED_GO_GALLERY_SERVE_INPUT_SCHEDULED` (default off; z.coerce.boolean, JS truthiness): every getAllImages call (the pinned and sponsored posts, the Postgres page and its completions) keeps the signed-in viewer's own posts scheduled for later (`p."publishedAt" < now() OR (p."userId" = <viewer> AND p."publishedAt" > now())`, signed out no change), the feed-service page is refused without a creator scope (`flag:scheduled:no-user`: Node's empty page, no feed call), and the answer is never edge-cached (`isViewerScopedImageFeed`), `techniques` (images with an `ImageTechnique` row for any listed id, likewise; the positive ids as the feed query's `techniques`, none sent when none is positive), `tags` (the blocked browsing tags stripped first, `blocked-tags-*` when that list cannot be read, only blocked ones an empty gallery; then images carrying any of the rest on every Postgres read, never cached, the positive ids as the feed query's `tags`); cursors: on the feed-service path `feed:<a>:<b>`, `offset\|entry`, a number (an offset there); on the Postgres path a positive integer | `hidden`, user / username / collection / post / reactions / followed / baseModels / pending / jumpTo / hub inputs, `scheduled` with `FEED_GO_GALLERY_SERVE_INPUT_SCHEDULED` off (`input-scheduled`), `include` beyond the default, Random / Recently Added sorts; a `tools` or `techniques` entry that is not an int4 (`input-tools`, `input-techniques`: Node binds it against an integer type, and that cast is not reproduced); cursors Node answers with a 400 (`feed-cursor:unparsed`, `feed-offset>20000`, `input-cursor` on the Postgres path) |
+| Input | model / version / Model3D / global feed; sorts Most Reactions, Most Comments, Most Collected, Newest, Oldest; period filters; `types`, `generation`, `withMeta`, `fromPlatform`, `disablePoi`, `disableMinor`, `hideChallenges`, `excludedTagIds`, `excludedUserIds`, `tools` (images holding every listed tool: the `ImageTool` clause on every Postgres read, the positive ids as the feed query's `tools`), `postId` behind `FEED_GO_GALLERY_SERVE_INPUT_POST_ID` (default off): every getAllImages call keeps that post's images (`i."postId" = <postId>`), the pinned and sponsored posts (and a page without a model scope) ordered by `i."index", i."id"` (`postId && !modelId`: the handler clears `modelId` on those fetches), the feed-service page refused to the site caller (`input:postId`, Node's empty page, no feed call); the keys zod strips (`view`, `section`, `query`, `similarTo`, `search`, `useIndex`, `includeMeta`) read as absent behind `FEED_GO_GALLERY_SERVE_STRIPPED_KEYS` (default off; image.getInfinite's §5.1 exception); `scheduled` behind `FEED_GO_GALLERY_SERVE_INPUT_SCHEDULED` (default off; z.coerce.boolean, JS truthiness): every getAllImages call (the pinned and sponsored posts, the Postgres page and its completions) keeps the signed-in viewer's own posts scheduled for later (`p."publishedAt" < now() OR (p."userId" = <viewer> AND p."publishedAt" > now())`, signed out no change), the feed-service page is refused without a creator scope (`flag:scheduled:no-user`: Node's empty page, no feed call), and the answer is never edge-cached (`isViewerScopedImageFeed`), `techniques` (images with an `ImageTechnique` row for any listed id, likewise; the positive ids as the feed query's `techniques`, none sent when none is positive), `tags` (the blocked browsing tags stripped first, `blocked-tags-*` when that list cannot be read, only blocked ones an empty gallery; then images carrying any of the rest on every Postgres read, never cached, the positive ids as the feed query's `tags`); cursors: on the feed-service path `feed:<a>:<b>`, `offset\|entry`, a number (an offset there); on the Postgres path a positive integer | `hidden`, user / username / collection / reactions / followed / baseModels / pending / jumpTo / hub inputs, `scheduled` with `FEED_GO_GALLERY_SERVE_INPUT_SCHEDULED` off (`input-scheduled`), `postId` with `FEED_GO_GALLERY_SERVE_INPUT_POST_ID` off (`input-postId`) and on, a negative, fraction or non-int4 one (`input-invalid`) or, on the Postgres path, one without a model scope (`gallery-post-index-order`: paged on the nullable index, not ported), a key zod strips with `FEED_GO_GALLERY_SERVE_STRIPPED_KEYS` off (`input-unknown-key`), `include` beyond the default, Random / Recently Added sorts; a `tools` or `techniques` entry that is not an int4 (`input-tools`, `input-techniques`: Node binds it against an integer type, and that cast is not reproduced); cursors Node answers with a 400 (`feed-cursor:unparsed`, `feed-offset>20000`, `input-cursor` on the Postgres path) |
 | Viewer | signed out; `civ-token` cookie sessions, either slot or both (read in the main app's order, §4); a full-scope personal API key the app's principal cache holds (`FEED_GO_BEARER_AUTH`, §4.2) | every other API key and OAuth bearer token (§4.2), a session user not in the shared cache, verified crawlers |
 | Gallery gates | settings from cache, held level, taken-down models; page-1 pinned posts (narrowed to the version, pinned-first ordering); the page-1 sponsored post (see below) | a settings key Node would rebuild; a sponsored post for a viewer whose `creator-promotions` value is unknown here (`sponsored-post`); two or more live runs on one version (`sponsored-rotation`, Node picks one at random); a failed promotion lookup (`sponsored-lookup`); a payload or gallery level this service does not read as Node does (`sponsored-data`) |
 | Pages | the feed-service path (flag on) and the Postgres path (flag off); the lazy post completion on both | a failed or non-200 feed call (`feed-unavailable`, `feed-status`); a hydrate that filters out every id (`feed-hydrate-empty`) |
@@ -1016,6 +1016,59 @@ request-decided: Node's waiter re-reads the hash every 200 ms for up to 15 reads
 of a hash that lands in that time, so after this service's shorter wait Node's answer is either
 `statsUnknown` or the counts. It is not a fixed answer: the full wait (`FEED_GO_AS_POSTS_METRICS_FULL_WAIT`,
 §3.1) answers it on `image.getImagesAsPostsInfinite` by waiting out Node's own budget instead.
+
+### 6.3.1 Requests the app certainly refuses (`FEED_GO_TRPC_ANSWER_MALFORMED`, default off)
+
+On the three public tRPC routes (`image.getImagesAsPostsInfinite`, `image.getInfinite`, `model.getAll`),
+a request the app refuses whatever its state is answered here with the tRPC error envelope at the app's
+status and tRPC code and **this service's own message** (`nodeanswer.TRPCMalformed`; operator decision
+2026-12-01, "Same status, Go's message"), instead of handed back. The fallback reason is unchanged
+(each is still counted under it in the shadow), so with the switch off nothing differs. Answered:
+
+- **A malformed input envelope** (`input-envelope`, its safe detail now the branch, `trpc.EnvelopeBranch`):
+  not JSON, a top-level `null`, number or boolean, an object with no `json` key, a `json` that is not
+  an object (with no meta that could retype the root: an array-form `values` turns a primitive into a
+  Date, RegExp, URL, Set or Map, which a `z.object` accepts), or a meta annotation path naming
+  `__proto__` / `prototype` / `constructor`. The app's own
+  answer is a **500**: tRPC's `getInputs` runs `JSON.parse` and `unionDeserialize` inside
+  `getRawInput()`, which `applyDomainFeature` awaits before the input validator, so the transformer's
+  throw reaches `getTRPCErrorFromUnknown` as INTERNAL_SERVER_ERROR (a `json` that is not an object is
+  the schema's 400, or a 500 where `applyDomainFeature` writes to a primitive). **Answered 400 here on
+  purpose** (operator decision 2026-12-01: "400, Go's message"): the request is malformed and a retry
+  cannot help. A top-level string or array (either may be a devalue payload the app serves), every meta
+  or annotation shape not modelled (the app may apply it), a batch, and an input Go's query parser
+  reads otherwise than the app (`inputReadAsNode`: `queryReadAsNode`, `bodyless`, `jsonHandlerRequest`)
+  are handed back. Where the input reaches the validator (a `json` of null or an array), a scoped key's
+  403 or the bulkhead's 429 may come first in the app; this answer is 400 regardless (the same decision).
+- **A GET with no input**, once the viewer resolves (`noInputAfterViewer`): every route's input schema
+  is a top-level `z.object`, whose 400 for `undefined` comes after the middlewares (`createContext`'s
+  session, `enforceTokenScope`, which `Resolve` mirrors with its own fallbacks). The message is that
+  ZodError's (the same on every route). A viewer `Resolve` does not decide, or a verified crawler, is
+  handed back. `image.getInfinite`'s no-credential case keeps its own answer (§6.3,
+  `FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE`, the app's exact bytes).
+- **model.getAll's schema refusals** (`input-invalid`, `input-page`, `model-cursor`;
+  `modelfeed.schemaRefused`), carried until the viewer resolves as the `page` / null answers are
+  (§15.2.17, §15.2.20): a non-member `sort`, `period`, `periodMode`, `checkpointType`, `types`,
+  `availability`; a non-boolean `allowNoCredit` / `allowDerivatives` / `allowDifferentLicense`,
+  `disablePoi` / `disableMinor`, `isFeatured`, `pending`, `poiOnly` / `minorOnly`; a non-string `query`,
+  `tag`, `tagname`, `user`, `username`, `baseModels` element; a `fileFormats` that is not an array of
+  members; any `page` (`z.never()`); and parseCursor's wrong token count. Message `Invalid input: <key>`. **Not** answered (zod may
+  read what this parser refuses, or the app rewrites it first): `limit` (`Number()` preprocess),
+  `browsingLevel` (`applyDomainFeature`), the int lists, the `booleanString` keys, the published days,
+  the collection ids, `allowCommercialUse`, a cursor date or number token (this parser reads a narrower
+  set than JavaScript's `Date` / `parseInt`).
+- **The origin refusal with a credential** (`origin`, details `credential-cookie` and
+  `bearer-no-session`): a session cookie alone (no `?token=`, no Authorization), or a bearer this
+  service resolved to no session (no `?token=`), on a GET, unbatched, with an allow-list and
+  Origin/Referer read as the app reads them: the app's `isAcceptableOrigin` 401 (`isBearerAuth` is
+  false), with the app's own message. The app resolves a session cookie first and may roll it
+  (`Set-Cookie`), which this answer does not. `batch`, `headers`, `credential-token`,
+  `credential-authorization`, `method` and `no-allowlist` are handed back. Like `FEED_GO_TRPC_ANSWER_ORIGIN`,
+  only in front of a production build of the app.
+
+None of these is a served answer, so neither the shadow nor the serve-side parity sampler compares
+them (`sampleParity` runs only for `served` / `served_empty`): the envelope's 400-for-500 is a
+known divergence (§13.7 does not apply; §14.7, §15.7) that no compare flags.
 
 ## 7. Parity first: shadow mode
 
@@ -2682,6 +2735,9 @@ topk(10, sum by (reason) (rate(feed_go_fallback_total{feed_endpoint="infinite",m
 
 ### 14.7 Known divergences
 
+- with `FEED_GO_TRPC_ANSWER_MALFORMED` on, a malformed input envelope is answered 400 where the app
+  answers 500 (deliberate, §6.3.1), and the other answers there carry this service's message where the
+  app's differs; none is a served answer, so no compare sees them;
 - those of §9 that apply to a page of images (timing between the two feed calls, `stats.*` noise, the
   per-viewer event-decoration gap, response headers);
 - the username lookup runs on this service's replica only (Node's hydrate reads the primary next);
@@ -3607,6 +3663,9 @@ topk(10, sum by (reason) (rate(feed_go_fallback_total{feed_endpoint="model-getal
 
 ### 15.7 Known divergences
 
+- with `FEED_GO_TRPC_ANSWER_MALFORMED` on, a malformed input envelope is answered 400 where the app
+  answers 500 (deliberate, §6.3.1), and the other answers there carry this service's message where the
+  app's differs; none is a served answer, so no compare sees them;
 - those of §9 that apply (timing: a model's counts or a version published between the two reads;
   the per-viewer event-decoration gap; response headers);
 - cache staleness: a stale-while-revalidate entry (basic users, cosmetics, tags) is served here where
@@ -4995,6 +5054,7 @@ written in `JSON.stringify`'s form, so there the bytes are equal.
 | `FEED_GO_SEARCH_PROFANITY_UNICODE` | the SFW site's profanity check decides text past ASCII (18.3, the profanity check) instead of calling every such query unproven (`text`); what it cannot prove is unproven as `text-invalid` or `list-unicode`. Read by the shadow and the public route alike (default off). Held to the real matcher by `testdata/golden/profanity-unicode/cases.json` |
 | `FEED_GO_SEARCH_ANSWER_METHOD` | answer a public `/api/search/*` request whose method is not POST with the Node route's wrapper answer (the preflight's 200, the 405; 18.3, the Route row) instead of the `method` hand-back (default off). A request Next could answer otherwise is handed back as `search-method-method`, `search-method-body`, `search-method-path` or `search-method-conditional` |
 | `FEED_GO_SEARCH_ANSWER_REGION_BLOCKED` | answer a public `/api/search/*` request from a blocked region with the handler's 451 (the API policy's status, Content-Type and body, `res.end`: no ETag) after MixedAuthEndpoint's headers (next.config's, `Vary: Authorization`, the CORS headers, the public `Cache-Control: public, s-maxage=300, stale-while-revalidate=150`), outcome `region_blocked`, instead of the `region-blocked` hand-back (default off). Only where the wrapper passes the request to the handler unchanged: a routed POST with no caller credential, no verified-crawler header, no `etag` query, a JSON Content-Type and a non-empty body that parses; any other is still handed back, its safe detail naming why (`method`, `path`, `credential`, `crawler`, `etag`, `content-type`, `body`) |
+| `FEED_GO_SEARCH_ANSWER_METHOD_ESCAPED_PATH` | with `FEED_GO_SEARCH_ANSWER_METHOD` on, also answer a non-POST `/api/search/*` request whose path Go keeps escaped (`url.URL.RawPath`: a media file name with spaces and parentheses, `GET /api/search/My%20Video%20(1).mp4`, the production shape of `search-method-path`) with the wrapper's 405 / preflight, where Next still routes it to the handler: every raw segment non-empty and decoding cleanly with decodeURIComponent (valid escapes, valid UTF-8), no decoded `.` or `..`, no `%2F`, not the sibling `token` route (default off: the `search-method-path` hand-back) |
 | `FEED_GO_SEARCH_PARITY_FACET_COUNTS` | a serve-parity replay with the same hits in the same order whose every difference is a churnable count over the matched set is `facet_counts`, not `membership`, when every index the request read moved between a read before the served call and one after Node's answer (18.6, the churn check; default off; with `FEED_GO_SERVE_PARITY_SAMPLE_RATE` above 0) |
 
 ### 18.8 Parity evidence
