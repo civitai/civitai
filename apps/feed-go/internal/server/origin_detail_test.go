@@ -41,7 +41,7 @@ func TestErrOriginForNamesTheBranch(t *testing.T) {
 		{"a credential before the headers", allowed, http.MethodGet, path + "&token=k", map[string]string{"Referer": "https://site.example.test/tag/100%"}, "credential-token", false},
 		{"a cookie before an Authorization header", allowed, http.MethodGet, path, map[string]string{"Cookie": auth.SessionCookieBase + "=x", "Authorization": "Bearer k"}, "credential-cookie", false},
 	} {
-		r := httptest.NewRequest(c.method, c.target, nil)
+		r := httptest.NewRequestWithContext(context.Background(), c.method, c.target, nil)
 		for k, v := range c.headers {
 			r.Header.Set(k, v)
 		}
@@ -62,7 +62,7 @@ func TestBearerOriginNamesTheBranch(t *testing.T) {
 	s := &Server{Resolver: resolver}
 	computes := 0
 	fn := s.bearerOrigin(func(context.Context, *http.Request) (*computed, error) { computes++; return &computed{}, nil })
-	r := httptest.NewRequest(http.MethodGet, "/api/trpc/"+Procedure+"?input=%7B%7D", nil)
+	r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/trpc/"+Procedure+"?input=%7B%7D", nil)
 	r.Header.Set("Authorization", "Bearer github:secret") // a download token: no session
 	_, err := fn(context.Background(), r)
 	if fallback.Reason(err) != "origin" || fallback.SafeDetail(err) != "bearer-no-session" || computes != 0 {
