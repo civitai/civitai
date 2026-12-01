@@ -46,7 +46,7 @@ export const excludedImageRow = (i: Prisma.Sql) => Prisma.sql`(
   OR ${reportNamesImage(Prisma.sql`${i}.id`)}
 )`;
 
-/** Must match the exclusion in `appeal_decision_record()` (20271210120000_csam_comma_list_appeal_record); edit both together. */
+/** Must match the exclusion in `appeal_decision_record()` (20271231210300_csam_scalar_listing_appeal_record); edit both together. */
 export const excludedRecord = (r: Prisma.Sql) => Prisma.sql`(
   ${csamInBlockedFor(Prisma.sql`${r}."blockedFor"`)}
   OR ${reportNamesImage(Prisma.sql`${r}."imageId"`)}
