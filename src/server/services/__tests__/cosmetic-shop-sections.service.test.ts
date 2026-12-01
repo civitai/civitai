@@ -159,8 +159,6 @@ describe('getShopSectionsWithItems viewer gating', () => {
     expect(where.listed).toBeUndefined();
   });
 
-  // A section whose items have all expired must drop out for moderators as it
-  // does for everyone, or mods see the shop's dead seasonal sections.
   it('moderator: expired items are filtered like everyone else', async () => {
     await getShopSectionsWithItems({ isModerator: true });
 

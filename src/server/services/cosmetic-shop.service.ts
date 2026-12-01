@@ -1089,10 +1089,7 @@ export const getShopSectionsWithItems = async ({
           ]),
     ],
     archivedAt: null,
-    // Expired items hide for moderators too, so a section whose sale has
-    // ended drops out as empty instead of showing mods a dead shelf.
-    // Under AND rather than a second `OR` key, which would overwrite the
-    // pack branch above and take the block filter with it.
+    // Under AND, not a second `OR` key, which would overwrite the `OR` above (pack branch and block filter).
     AND: [{ OR: [{ availableTo: { gte: new Date() } }, { availableTo: null }] }],
     // Creator items in official sections can lose their Published
     // status after being featured (revert/reject), or be delisted by
