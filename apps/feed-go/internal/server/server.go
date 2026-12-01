@@ -246,6 +246,11 @@ type Server struct {
 	// deployment in front of a production build of the app (a non-production build accepts every
 	// origin).
 	TRPCAnswerOrigin bool
+	// TRPCAnswerMalformed is FEED_GO_TRPC_ANSWER_MALFORMED: on the public tRPC routes, an answer at the
+	// app's status and tRPC code, with this service's own message, to a request the app certainly
+	// refuses (nodeanswer.TRPCMalformed: malformedAnswer's callers). A malformed envelope is answered
+	// 400 where the app answers 500, on purpose. Off, each is its fallback, handed back as before.
+	TRPCAnswerMalformed bool
 	// InfiniteServeInputEnvelope is FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE: on the public
 	// image.getInfinite route, the app's 400 (its ZodError) to an unbatched GET with no `input` that
 	// carries no credential (errNoInputFor). Off, it is the `input-envelope` fallback, as before.
@@ -297,6 +302,11 @@ type Server struct {
 	// by hydrate.MissCompute.MetricsFullWait). Off, it is the `metrics-miss-failed` fallback, as
 	// before. Never in the shadow or the Go-first probe.
 	AsPostsMetricsFullWait bool
+	// AsPostsHydrateEmptyRetry is FEED_GO_AS_POSTS_FEED_HYDRATE_RETRY (default off): on the public
+	// gallery route, a feed page whose ids the replica hydrates none of is read once more after a pause
+	// (feed.WithHydrateRetry, counted in feed_go_feed_hydrate_retry_total), and a second empty read is
+	// Node's empty page with the feed's cursor. Off, it is the `feed-hydrate-empty` fallback.
+	AsPostsHydrateEmptyRetry bool
 	// Fallback serves what this service does not (a reverse proxy to the Node app). Required to serve
 	// public traffic; nil only in shadow-only deployments, where the public route is not exposed.
 	Fallback http.Handler
@@ -458,6 +468,11 @@ type Server struct {
 	// MixedAuthEndpoint's headers, when the wrapper passes it to the handler unchanged
 	// (searchRegionDecided); off, and for any other, it is the `region-blocked` hand-back.
 	SearchAnswerRegionBlocked bool
+	// SearchAnswerMethodEscapedPath is FEED_GO_SEARCH_ANSWER_METHOD_ESCAPED_PATH (default off): with
+	// SearchAnswerMethod, a non-POST request to an escaped path Next still routes to the handler
+	// (searchRoutedEscaped: `GET /api/search/My%20Video%20(1).mp4`) gets the wrapper's answer too,
+	// instead of the `search-method-path` hand-back.
+	SearchAnswerMethodEscapedPath bool
 	// SearchFallback serves what the public `/api/search/*` route does not (FEED_GO_SEARCH_FALLBACK_URL:
 	// the Node app answering it). The route is mounted only when it is set.
 	SearchFallback http.Handler
@@ -657,7 +672,7 @@ func (s *Server) prepareViewer(ctx context.Context, r *http.Request) (feed.Reque
 	}
 	raw, err := trpc.ParseInput(r)
 	if err != nil {
-		return feed.Request{}, nil, fallback.Wrap("input-envelope", err)
+		return feed.Request{}, nil, s.inputEnvelopeError(ctx, r, err)
 	}
 	in, err := feed.ParseGallery(raw, s.galleryPorts())
 	if err != nil {
@@ -726,8 +741,12 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 	}
 	raw, err := trpc.ParseInput(r)
 	if err != nil {
-		// A GET with no input is the app's 400 (errNoInputFor), answered with InfiniteServeInputEnvelope.
-		return feed.InfiniteRequest{}, nil, false, errNoInputFor(r, err)
+		// A GET with no input and no credential is the app's own 400 (errNoInputFor), answered with
+		// InfiniteServeInputEnvelope; any other refusal is inputEnvelopeError's (TRPCAnswerMalformed).
+		if fb := errNoInputFor(r, err); isKind(fb, nodeanswer.InfiniteNoInput) {
+			return feed.InfiniteRequest{}, nil, false, fb
+		}
+		return feed.InfiniteRequest{}, nil, false, s.inputEnvelopeError(ctx, r, err)
 	}
 	in, err := feed.ParseInfiniteWith(raw, s.Infinite.Ports)
 	if err != nil {
@@ -810,7 +829,7 @@ func (s *Server) prepareModelGetAllViewer(ctx context.Context, r *http.Request) 
 	}
 	raw, err := trpc.ParseInput(r)
 	if err != nil {
-		return modelfeed.Request{}, nil, fallback.Wrap("input-envelope", err)
+		return modelfeed.Request{}, nil, s.inputEnvelopeError(ctx, r, err)
 	}
 	in, err := modelfeed.ParseWith(raw, s.Models.Config.Ports)
 	// The schema's 400 for `page` (FEED_GO_GETALL_SERVE_INPUT_PAGE) or a null
@@ -820,7 +839,10 @@ func (s *Server) prepareModelGetAllViewer(ctx context.Context, r *http.Request) 
 	// a step that does not pass is the plain hand-back of the same reason.
 	var pageAnswer error
 	var plain error // the hand-back when a step below does not pass
-	if a, ok := nodeanswer.From(err); ok && (a.Kind == nodeanswer.GetAllInputPage || a.Kind == nodeanswer.GetAllInputNull) {
+	// So does a schema refusal TRPCAnswerMalformed answers (modelfeed.schemaRefused); off, it is
+	// returned at once, as before.
+	if a, ok := nodeanswer.From(err); ok && (a.Kind == nodeanswer.GetAllInputPage || a.Kind == nodeanswer.GetAllInputNull ||
+		(a.Kind == nodeanswer.TRPCMalformed && s.TRPCAnswerMalformed)) {
 		pageAnswer, plain, err = err, fallback.New(fallback.Reason(err)), nil
 	}
 	if err != nil {
@@ -1367,7 +1389,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return inner(hydrate.WithMetricsFullWait(ctx), r)
 		}
 	}
+	if s.AsPostsHydrateEmptyRetry {
+		inner := fn
+		fn = func(ctx context.Context, r *http.Request) (*computed, error) {
+			return inner(feed.WithHydrateRetry(ctx, s.countHydrateRetry), r)
+		}
+	}
 	s.serve(w, r, EndpointAsPosts, Procedure, nil, fn)
+}
+
+// countHydrateRetry counts one gallery empty-hydrate retry's outcome.
+func (s *Server) countHydrateRetry(outcome string) {
+	if s.Metrics != nil {
+		s.Metrics.HydrateRetry.WithLabelValues(EndpointAsPosts, outcome).Inc()
+	}
 }
 
 // errModelGetAllOff is the `model-getall-off` fallback: the public model.getAll route with
@@ -1433,8 +1468,13 @@ func (s *Server) bearerOrigin(fn func(context.Context, *http.Request) (*computed
 			return nil, err
 		}
 		if user == nil || !user.APIKey {
-			// resolveBearer answers no session or an API-key one, so `!user.APIKey` is defensive.
-			return nil, fallback.Safef("origin", "%s", "bearer-no-session")
+			// resolveBearer answers no session or an API-key one, so `!user.APIKey` is defensive. A key
+			// that resolved to no session is not isBearerAuth: the app refuses the origin (401).
+			fb := fallback.Safef("origin", "%s", "bearer-no-session")
+			if originRefusedCertain(s.AllowedOrigins, r, false) {
+				return nil, originMalformed(fb)
+			}
+			return nil, fb
 		}
 		return fn(auth.WithResolved(ctx, user, nil), r)
 	}

@@ -5376,6 +5376,7 @@ export const publishModelById = async ({
   else publishedAt = new Date();
 
   let movedPostIds: number[] = [];
+  let leftPrivateIds: number[] = [];
   const model = await dbWrite.$transaction(
     async (tx) => {
       // The caller read the meta before this: a wipe, a moderator or a scan may have written the
@@ -5452,6 +5453,14 @@ export const publishModelById = async ({
 
       if (includeVersions) {
         if (status === ModelStatus.Published) {
+          // Read before the publish below writes availability = 'Public' over it.
+          const privateVersions = await tx.$queryRaw<{ id: number }[]>`
+            SELECT id FROM "ModelVersion"
+            WHERE id IN (${Prisma.join(versionIds)}) AND "modelId" = ${id}
+              AND availability = 'Private'
+            FOR NO KEY UPDATE
+          `;
+          leftPrivateIds = privateVersions.map((v) => v.id);
           // Publish model versions with early access check. Anti-bump guard
           // for ModelVersion.publishedAt lives inside this call.
           await publishModelVersionsWithEarlyAccess({
@@ -5526,6 +5535,9 @@ export const publishModelById = async ({
     { timeout: 10000 }
   );
 
+  // First after the commit, so a later step that throws cannot drop it. The publish sweep reads posts by
+  // publishedAt and misses a post that was live before its version left Private.
+  if (leftPrivateIds.length) void queueLeftPrivateForKnights({ modelVersionIds: leftPrivateIds });
   // Flag replica-lag BEFORE any post-commit reader runs so lag-aware lookups
   // (dataForModelsCache.lookupFn, getDbWithoutLag) route to primary during the
   // replication window — otherwise a concurrent feed read can poison
@@ -6831,10 +6843,7 @@ export async function getHeldGalleryLevel(selector: ImageModelSelector) {
   if (!modelIds) return 0;
 
   const levels = await getShowcaseHeldLevels([...modelIds].map((modelId) => ({ modelId })));
-  let held: number | undefined;
-  for (const level of levels.values())
-    held = Flags.intersection(held ?? allBrowsingLevelsFlag, level);
-  return held;
+  return levels.size ? intersectLevels(levels.values()) : undefined;
 }
 
 /**
@@ -9177,19 +9186,23 @@ type CandidatesEntry = { data: PersonalLeadCandidate[]; cachedAt: number };
 /**
  * Rebuild the global candidate list (`packed:caches:personal-hot-lead-candidates`, `{ data, cachedAt }`
  * for an hour) under its 60 s refresh lock: every model with a version new in the last 14 days,
- * hottest first, at most 5000. A lock held elsewhere is `lock_held` and writes nothing; a write the
- * cluster refused is `write_failed`. The Go feed service treats an entry older than 5 minutes as stale
- * and hands that page back, so its scheduled writer runs more often.
+ * hottest first, at most 5000. Its one writer is the `model-feed-cache-writers` job: the background
+ * refresh a stale Node read used to start was deleted with model.getAll's Node implementation. A lock
+ * held elsewhere is `lock_held` and writes nothing; a lock command that failed is `lock_failed` and
+ * writes nothing; a write the cluster refused is `write_failed`. The Go feed service treats an entry
+ * older than 5 minutes as stale and hands that page back.
  */
 export async function refreshPersonalLeadCandidates(): Promise<
-  'wrote' | 'lock_held' | 'write_failed'
+  'wrote' | 'lock_held' | 'lock_failed' | 'write_failed'
 > {
   const key = REDIS_KEYS.CACHES.PERSONAL_HOT_LEAD_CANDIDATES;
   const gotLock = await clusterCacheGuard
     .call('personal hot lead candidates lock', () =>
       redis.setNxKeepTtlWithEx(`${REDIS_KEYS.CACHE_LOCKS}:${key}`, '1', 60)
     )
-    .catch(() => false);
+    .catch(() => 'failed' as const);
+  // The lock command itself failing (the cluster, its guard's deadline or breaker) is not contention.
+  if (gotLock === 'failed') return 'lock_failed';
   if (!gotLock) return 'lock_held';
   const { kyselyRead } = await loadKyselyDb();
   const data = await listRecentlyVersionedModels(kyselyRead, {

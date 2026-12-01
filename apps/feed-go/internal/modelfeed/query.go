@@ -265,7 +265,7 @@ const (
 func parseCursor(fields []sortField, cursor string) ([]any, error) {
 	toks := strings.Split(cursor, "|")
 	if len(toks) != len(fields) {
-		return nil, fallback.Safef("model-cursor", "%d tokens for %d fields", len(toks), len(fields))
+		return nil, schemaRefused(fallback.Safef("model-cursor", "%d tokens for %d fields", len(toks), len(fields)), "cursor")
 	}
 	out := make([]any, len(toks))
 	for i, tok := range toks {
@@ -279,6 +279,8 @@ func parseCursor(fields []sortField, cursor string) ([]any, error) {
 		}
 		n, ok := parseInt(tok)
 		if !ok || n < cursorMin || n > int4Max {
+			// Not marked: parseInt here reads a narrower set than JavaScript's (Unicode whitespace, long
+			// zero-padded tokens), so the app may read a token this refuses.
 			return nil, fallback.New("model-cursor")
 		}
 		out[i] = n

@@ -34,7 +34,7 @@ export function ImageCard(props: Props) {
   );
 }
 
-function ImageCardContent({ data, hideCreator, aspectRatio, mediaWidth }: Props) {
+function ImageCardContent({ data, hideCreator, aspectRatio, mediaWidth, playInPlace }: Props) {
   const { getImages, ...context } = useImagesContext();
   const features = useFeatureFlags();
   // Called unconditionally: inside the `??` below it would sit after a
@@ -46,6 +46,7 @@ function ImageCardContent({ data, hideCreator, aspectRatio, mediaWidth }: Props)
       image={data}
       aspectRatio={aspectRatio}
       mediaWidth={mediaWidth}
+      playInPlace={playInPlace}
       // The owner's own cosmetic wins; the remix frame is only a fallback.
       cosmetic={data.cosmetic?.data ?? (remix.any ? REMIX_FRAME : undefined)}
       eventDecoration={data.eventDecoration?.data}
@@ -157,4 +158,6 @@ type Props = {
   hideCreator?: boolean;
   aspectRatio?: AspectRatioImageCardProps<'imageDetail'>['aspectRatio'];
   mediaWidth?: number;
+  /** A video plays inside the card instead of opening the viewer: an article embed. */
+  playInPlace?: boolean;
 };

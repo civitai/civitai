@@ -96,6 +96,7 @@ const input = (overrides: Record<string, unknown> = {}) =>
     prizePositions: { '1': 70, '2': 30 },
     duration: 24,
     seededPrizePool: 0,
+    startingImageMode: 'flag',
     ...overrides,
   } as Parameters<typeof createCrucible>[0]);
 
@@ -1032,5 +1033,55 @@ describe('createCrucible — name and description', () => {
     await expect(createCrucible(input({ name: 'Fukushima', nsfwLevel: 1 }))).resolves.toMatchObject(
       { id: 1 }
     );
+  });
+});
+
+describe('createCrucible — starting images', () => {
+  const startingImage = { id: 99, url: 'u-99', width: 512, height: 512 };
+  beforeEach(() => {
+    dbMock.dbWrite.image.findMany.mockResolvedValue([
+      {
+        id: 99,
+        userId: 4,
+        url: 'u-99',
+        type: 'image',
+        width: 512,
+        height: 512,
+        nsfwLevel: 1,
+        ingestion: 'Scanned',
+        needsReview: null,
+        tosViolation: false,
+        minor: false,
+        poi: false,
+        acceptableMinor: false,
+        blockedFor: null,
+        modelRestricted: false,
+      },
+    ]);
+    dbMock.dbWrite.crucible.findMany.mockResolvedValue([]);
+  });
+
+  it('refuses starting images on a video crucible, before any money moves', async () => {
+    await expect(
+      createCrucible(input({ contentType: 'video', startingImages: [startingImage] }))
+    ).rejects.toThrow('image crucibles only');
+    expect(crucibleCreate).not.toHaveBeenCalled();
+  });
+
+  it('stores no check mode without starting images', async () => {
+    await createCrucible(input({ startingImageMode: 'enforce' }));
+    expect(crucibleCreate.mock.calls[0][0].data.startingImageMode).toBeNull();
+  });
+
+  it('takes no money and deletes the crucible when saving its starting images fails', async () => {
+    dbMock.dbWrite.$transaction.mockRejectedValueOnce(new Error('db down'));
+
+    await expect(
+      createCrucible(input({ startingImages: [startingImage], startingImageMode: 'enforce' }))
+    ).rejects.toThrow('db down');
+
+    expect(crucibleCreate.mock.calls[0][0].data.startingImageMode).toBe('enforce');
+    expect(crucibleDelete).toHaveBeenCalledWith({ where: { id: 1 } });
+    expect(createMultiAccountBuzzTransaction).not.toHaveBeenCalled();
   });
 });
