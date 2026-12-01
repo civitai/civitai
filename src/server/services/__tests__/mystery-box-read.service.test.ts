@@ -370,10 +370,18 @@ describe('getMysteryBoxesForEvent', () => {
       blueClaimsToday.mockResolvedValue(0);
       expect((await read())[0].listing?.dailyBlue).toEqual({ usedToday: false });
       const { where } = blueClaimsToday.mock.calls[0][0] as {
-        where: { transactionId: { startsWith: string }; createdAt: { gte: Date } };
+        where: {
+          status: { in: string[] };
+          transactionId: { startsWith: string };
+          createdAt: { gte: Date };
+        };
       };
       expect(where.transactionId.startsWith).toBe(`item-purchase-v1-blue-${VIEWER}-`);
-      expect(where.createdAt.gte.getUTCHours()).toBe(0);
+      expect([...where.status.in].sort()).toEqual(['paid', 'pending', 'refunding']);
+      const now = new Date();
+      expect(where.createdAt.gte).toEqual(
+        new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()))
+      );
     });
 
     it("says today's is used once the viewer has one", async () => {

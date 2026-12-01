@@ -209,6 +209,55 @@ describe('useMysteryBoxOpen', () => {
     expect(unopenedAfterUpdates(0)).toBe(2);
   });
 
+  it("buys in Blue from the Blue button, and marks today's Blue box used on every box", async () => {
+    spies.purchase.mockResolvedValue({
+      kind: 'box',
+      boxItemId: '501',
+      boxItemIds: ['501'],
+      boxDefinitionId: 9,
+    });
+    spies.open.mockResolvedValue(opened());
+    const blueView = (boxDefinitionId: number) =>
+      view({ boxDefinitionId, listing: { ...view().listing!, dailyBlue: { usedToday: false } } });
+
+    await act(async () => {
+      await hook.buyAndOpen(blueView(9), { blue: true });
+    });
+
+    expect(spies.purchase).toHaveBeenCalledWith({
+      shopItemId: 42,
+      expectedUnitAmount: 500,
+      expectedVersion: 3,
+      payWith: 'blue',
+    });
+    // The allowance is the buyer's for the day, so another box's Blue button goes too.
+    const after = spies.setData.mock.calls.reduce(
+      (views: MysteryBoxView[], [, update]) => update(views),
+      [blueView(9), blueView(10)]
+    );
+    expect(after.map((v: MysteryBoxView) => v.listing?.dailyBlue)).toEqual([
+      { usedToday: true },
+      { usedToday: true },
+    ]);
+  });
+
+  it('leaves the Blue button alone after a paid-Buzz buy', async () => {
+    spies.purchase.mockResolvedValue({
+      kind: 'box',
+      boxItemId: '501',
+      boxItemIds: ['501'],
+      boxDefinitionId: 9,
+    });
+    spies.open.mockResolvedValue(opened());
+    const blue = view({ listing: { ...view().listing!, dailyBlue: { usedToday: false } } });
+
+    await act(async () => {
+      await hook.buyAndOpen(blue);
+    });
+
+    expect(viewAfterUpdates(blue).listing?.dailyBlue).toEqual({ usedToday: false });
+  });
+
   it('goes straight to the reveal with reduced motion', async () => {
     spies.reducedMotion.value = true;
     await act(async () => root.render(React.createElement(Harness)));

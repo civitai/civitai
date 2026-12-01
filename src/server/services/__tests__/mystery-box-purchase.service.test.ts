@@ -1613,6 +1613,13 @@ describe('buying the daily Blue Buzz box', () => {
       expect(mocks.createMultiTx).not.toHaveBeenCalled();
     });
 
+    // Its refund's outcome is unknown: the box may still be paid for.
+    it('refuses while another Blue box bought today is being refunded', async () => {
+      seedBlueClaim(KEY_B, { status: 'refunding' });
+      await expect(buyBlue()).rejects.toThrow('Come back tomorrow');
+      expect(mocks.createMultiTx).not.toHaveBeenCalled();
+    });
+
     // Controls for the two above: the same claim, only from yesterday or refunded.
     it('sells after a Blue box bought yesterday', async () => {
       seedBlueClaim(KEY_B, { status: 'paid', createdAt: yesterday() });

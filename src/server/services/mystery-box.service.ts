@@ -60,6 +60,7 @@ import {
   throwRateLimitError,
 } from '~/server/utils/errorHandling';
 import { createKeyedTtlMemo, createTtlMemo } from '~/server/utils/ttl-memoize';
+import { startOfDay } from '~/utils/date-helpers';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import { TransactionType } from '~/shared/constants/buzz.constants';
 import {
@@ -898,8 +899,7 @@ function countDailyBlueClaims(
   db: Prisma.TransactionClient,
   { userId, exceptTransactionId }: { userId: number; exceptTransactionId?: string }
 ) {
-  const now = new Date();
-  const dayStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const dayStart = startOfDay(new Date(), { utc: true });
   const { pending, paid, refunding } = SHOP_PURCHASE_CLAIM_STATUS;
   return db.cosmeticShopPurchaseClaim.count({
     where: {
