@@ -25,7 +25,7 @@ vi.mock('~/server/services/user.service', async (importOriginal) => ({
 
 const { fileCsamReport } = await import('~/server/controllers/csam.controller');
 const { CSAM_GENERATED_IMAGE_FILING_NO_FILE_REFUSAL } = await import(
-  '~/server/services/csam-private-contact'
+  '~/server/services/csam-filing-refusals'
 );
 
 const USER = 30;

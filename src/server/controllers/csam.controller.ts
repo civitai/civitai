@@ -11,8 +11,8 @@ import { dbWrite } from '~/server/db/client';
 import type { CsamReportType } from '~/shared/utils/prisma/enums';
 import {
   CSAM_GENERATED_IMAGE_FILING_NO_FILE_REFUSAL,
-  csamImageFilingNoImageRefusal,
-} from '~/server/services/csam-private-contact';
+  CSAM_IMAGE_FILING_NO_IMAGE_REFUSAL,
+} from '~/server/services/csam-filing-refusals';
 import { logToAxiom } from '~/server/logging/client';
 import {
   FlaggedConsumerFetchError,
@@ -73,10 +73,10 @@ export const CSAM_HELD_MEDIA_COPY_FAILED_MESSAGE =
  */
 export async function refuseImageFilingWithoutImages(type: CsamReportType, imageIds: number[]) {
   if (type !== 'Image') return;
-  if (!imageIds.length) throwBadRequestError(await csamImageFilingNoImageRefusal());
+  if (!imageIds.length) throwBadRequestError(CSAM_IMAGE_FILING_NO_IMAGE_REFUSAL);
   // primary: a replica may lag an image's removal, and this gates removing the account
   const existing = await dbWrite.image.count({ where: { id: { in: imageIds } } });
-  if (!existing) throwBadRequestError(await csamImageFilingNoImageRefusal());
+  if (!existing) throwBadRequestError(CSAM_IMAGE_FILING_NO_IMAGE_REFUSAL);
 }
 
 /** Refuses a generated-image report that names no file URL: it could never be sent, while filing it removes the account. */
