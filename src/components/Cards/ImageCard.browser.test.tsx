@@ -82,6 +82,7 @@ import { IntersectionObserverProvider } from '~/components/IntersectionObserver/
 import { renderWithProviders, LOADABLE_IMAGE_DATA_URI } from '../../../test/component-setup';
 import { cleanup } from 'vitest-browser-react';
 import { MediaType } from '~/shared/utils/prisma/enums';
+import { page, userEvent } from 'vitest/browser';
 
 // The two column widths the featured/home grid lays out (HomeBlock.module.scss:
 // 336px, and 296px in the three narrower rules).
@@ -454,6 +455,7 @@ describe('ImageCard embedded in an article body', () => {
     };
     renderWithProviders(
       <IntersectionObserverProvider>
+        <div data-testid="pointer-rest" className="h-4 w-full" />
         {/* The same card at the same width, outside the article. */}
         <EmbedRow count={3}>
           <div data-testid="feed" className="w-full min-w-0">
@@ -477,10 +479,15 @@ describe('ImageCard embedded in an article body', () => {
       expect(document.querySelector('[data-testid="embed"] :is(video, img)')).not.toBeNull()
     );
     const embed = document.querySelector('[data-testid="embed"]')!;
-    const card = embed.firstElementChild!.getBoundingClientRect();
-    const media = embed.querySelector('video, img')!.getBoundingClientRect();
-
-    expect(Math.round(media.top - card.top)).toBe(0);
+    // The real pointer stays wherever earlier browser tests left it. Over this card, the hover
+    // zoom (scale 1.05) lifts the media's top 6.5px above the card's.
+    await userEvent.hover(page.getByTestId('pointer-rest'));
+    // Measured once the layout settles: the media and the badge load after the element mounts.
+    await vi.waitFor(() => {
+      const card = embed.firstElementChild!.getBoundingClientRect();
+      const media = embed.querySelector('video, img')!.getBoundingClientRect();
+      expect(Math.abs(media.top - card.top)).toBeLessThan(1);
+    });
     // The creator's badge is laid out as on a feed card: none of the article's image spacing.
     const badgeBox = (root: string) => {
       const style = getComputedStyle(
@@ -489,5 +496,107 @@ describe('ImageCard embedded in an article body', () => {
       return [style.marginTop, style.marginBottom, style.maxWidth];
     };
     expect(badgeBox('embed')).toEqual(badgeBox('feed'));
+  });
+});
+
+// The article's type scale and paragraph spacing must not reach a card's creator line or reactions.
+describe('ImageCard text embedded in an article body', () => {
+  test('sits as it does in a feed: creator line with a badge, and the reactions row', async () => {
+    const data = {
+      ...imageData(10),
+      id: 41,
+      url: canvasUrl(70, 90),
+      user: {
+        id: 2,
+        username: 'someone',
+        cosmetics: [
+          {
+            cosmetic: {
+              id: 5,
+              type: 'Badge',
+              name: 'Gold badge',
+              data: { url: canvasUrl(32, 32) },
+            },
+          },
+        ],
+      },
+    };
+    renderWithProviders(
+      <IntersectionObserverProvider>
+        <EmbedRow count={3}>
+          <div data-testid="feed" className="w-full min-w-0">
+            <ImageCard data={data} />
+          </div>
+        </EmbedRow>
+        <TypographyStylesWrapper
+          className={`${rteClasses.htmlRenderer} ${articleBodyClasses.articleBody}`}
+        >
+          <p data-testid="article-text">An article paragraph.</p>
+          <p>Another one.</p>
+          <EmbedRow count={3}>
+            <div data-testid="embed" className="w-full min-w-0">
+              <ImageCard data={data} />
+            </div>
+          </EmbedRow>
+        </TypographyStylesWrapper>
+      </IntersectionObserverProvider>
+    );
+    await vi.waitFor(() =>
+      expect(
+        document.querySelectorAll('[data-testid="embed"] [aria-label$="reaction"]').length
+      ).toBeGreaterThan(0)
+    );
+    const layout = (root: string) => {
+      const card = document.querySelector(`[data-testid="${root}"]`)!;
+      const name = [...card.querySelectorAll('p')].find((p) => p.textContent === 'someone')!;
+      const reaction = card.querySelector('[aria-label$="reaction"]')!;
+      const [emoji] = reaction.querySelectorAll('p');
+      return {
+        nameHeight: name.getBoundingClientRect().height,
+        nameFont: getComputedStyle(name).fontSize,
+        reactionHeight: reaction.getBoundingClientRect().height,
+        emojiMarginBottom: getComputedStyle(emoji).marginBottom,
+        linkDecoration: getComputedStyle(card.querySelector('a')!).textDecorationLine,
+      };
+    };
+    expect(layout('embed')).toEqual(layout('feed'));
+
+    // CONTROL: the article's own paragraphs keep the article's spacing and type scale.
+    const paragraph = getComputedStyle(document.querySelector('[data-testid="article-text"]')!);
+    const cardName = layout('feed').nameFont;
+    expect(paragraph.fontSize).not.toBe(cardName);
+    expect(parseFloat(paragraph.marginBottom)).toBeCloseTo(parseFloat(paragraph.fontSize) * 1.2, 1);
+  });
+});
+
+describe('ImageCard video in an article embed', () => {
+  const renderVideo = (playInPlace?: boolean) =>
+    renderWithProviders(
+      <IntersectionObserverProvider>
+        <div style={{ width: CARD_WIDTH }}>
+          <ImageCard
+            data={{
+              ...imageData(1),
+              type: MediaType.video,
+              url: '00000001-0000-4000-8000-000000000000',
+            }}
+            playInPlace={playInPlace}
+          />
+        </div>
+      </IntersectionObserverProvider>
+    );
+  const cardVideo = async () => {
+    await vi.waitFor(() => expect(document.querySelector('video')).toBeTruthy());
+    return document.querySelector('video')!;
+  };
+
+  test('plays where it sits, outside the viewer link', async () => {
+    renderVideo(true);
+    expect((await cardVideo()).closest('a')).toBeNull();
+  });
+
+  test('in a feed it still opens the viewer', async () => {
+    renderVideo();
+    expect((await cardVideo()).closest('a')).not.toBeNull();
   });
 });

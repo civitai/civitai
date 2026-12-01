@@ -754,3 +754,46 @@ describe('Layer 1 — install procs widened to protectedProcedure (owner-scoped,
     });
   });
 });
+
+describe('install and subscription writes while impersonating', () => {
+  // A non-moderator owner reaches the install's model lookup; a moderator is waved past it.
+  const as = (impersonatedBy?: number, isModerator = false) =>
+    blocksRouter.createCaller({ ...authedCtx(100, isModerator), impersonatedBy } as never);
+
+  it.each([
+    {
+      name: 'installOnModel',
+      call: (c: ReturnType<typeof as>) =>
+        c.installOnModel({ modelId: 7, appBlockId: 'ab_x', slotId: 'model.sidebar_top' }),
+      firstRead: () => mockDbWriteModelFindUnique,
+      isModerator: false,
+    },
+    {
+      name: 'upsertSubscription',
+      call: (c: ReturnType<typeof as>) =>
+        c.upsertSubscription({
+          appBlockId: 'ab_x',
+          scope: 'publisher_all_my_models',
+          targetModelTypes: ['LORA'],
+          targetBaseModels: null,
+          settings: {},
+        }),
+      firstRead: () => mockDbReadAppBlockFindUnique,
+      isModerator: true,
+    },
+  ])(
+    '$name refuses before it reads anything; the own session reads',
+    async ({ call, firstRead, isModerator }) => {
+      await expect(call(as(5, isModerator))).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: "App permissions can't be changed while impersonating",
+      });
+      expect(firstRead()).not.toHaveBeenCalled();
+      expect(mockInstallOnModel).not.toHaveBeenCalled();
+      expect(mockUpsertSubscription).not.toHaveBeenCalled();
+
+      await call(as(undefined, isModerator)).catch(() => undefined);
+      expect(firstRead()).toHaveBeenCalled();
+    }
+  );
+});

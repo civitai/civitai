@@ -1,4 +1,4 @@
-import { serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
+import { postModelTablesSql, serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -69,6 +69,7 @@ beforeAll(async () => {
     CREATE TYPE "CollectionContributorPermission" AS ENUM ('VIEW', 'ADD', 'ADD_REVIEW', 'MANAGE');
     CREATE TABLE "ServiceDealReviewImage" ("reviewId" int NOT NULL, "imageId" int NOT NULL);
     CREATE TABLE "Image" (
+      type text NOT NULL DEFAULT 'image',
       minor boolean DEFAULT false,
       id int PRIMARY KEY, "userId" int NOT NULL, "postId" int, "nsfwLevel" int DEFAULT 1,
       "needsReview" text, "blockedFor" text, ingestion "ImageIngestionStatus" DEFAULT 'Scanned',
@@ -98,6 +99,7 @@ beforeAll(async () => {
       status text NOT NULL
     );
     ${serverCopyTablesSql};
+    ${postModelTablesSql};
     ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text;
   `);
   const raw = pgliteRaw(db);

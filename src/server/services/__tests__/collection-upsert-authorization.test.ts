@@ -1,4 +1,6 @@
+import { S3Client } from '@aws-sdk/client-s3';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { envMock } from '~/__tests__/mocks/env.mock';
 import type * as RedisCaches from '~/server/redis/caches';
 import type * as TextScanSubmit from '~/server/services/text-scan/submit';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -34,6 +36,7 @@ vi.mock('~/server/services/job-queue.service', () => ({
 }));
 
 const { upsertCollection } = await import('~/server/services/collection.service');
+const { resetUploadBytesCheckMemo } = await import('~/server/services/upload-bytes-check');
 const { enqueueJobs } = await import('~/server/services/job-queue.service');
 const { scanEntityInBackground } = await import('~/server/services/text-scan/submit');
 
@@ -108,6 +111,7 @@ describe('upsertCollection authorization', () => {
     arrange({ actorId: MANAGER_ID });
     await upsertCollection({
       input: {
+        ownerView: true,
         id: COLLECTION_ID,
         name: 'Renamed',
         read: 'Private',
@@ -130,6 +134,7 @@ describe('upsertCollection authorization', () => {
     const create = (actor: { isModerator?: boolean }) =>
       upsertCollection({
         input: {
+          ownerView: true,
           name: 'New',
           read: 'Private',
           type: 'Image',
@@ -142,6 +147,7 @@ describe('upsertCollection authorization', () => {
     const update = (actor: { userId: number; isModerator?: boolean }) =>
       upsertCollection({
         input: {
+          ownerView: true,
           id: COLLECTION_ID,
           name: 'Mine',
           mode: 'Contest',
@@ -184,6 +190,7 @@ describe('upsertCollection authorization', () => {
     ) =>
       upsertCollection({
         input: {
+          ownerView: true,
           id: COLLECTION_ID,
           name: 'Mine',
           userId: OWNER_ID,
@@ -275,6 +282,36 @@ describe('upsertCollection authorization', () => {
       expect(mockDbWrite.collection.update).not.toHaveBeenCalled();
     });
 
+    // The checks inside the transaction get `tx`, which the upload bytes check never reads with.
+    it('reads the upload bytes of an id that names no row before the transaction, not in it', async () => {
+      arrange({ actorId: OWNER_ID });
+      withRows([]);
+      redisMock.redis.mGet.mockImplementation((async (keys: string[]) =>
+        keys.map((k) => (k.includes('upload-key-owner') ? String(OWNER_ID) : null))) as never);
+      resetUploadBytesCheckMemo();
+      envMock.set({
+        S3_IMAGE_B2_ACCESS_KEY: 'test-access',
+        S3_IMAGE_B2_SECRET_KEY: 'test-secret',
+        S3_IMAGE_B2_ENDPOINT: 'https://store.invalid',
+      });
+      const send = vi.spyOn(S3Client.prototype, 'send').mockImplementation((async () => ({
+        Body: { transformToByteArray: async () => new TextEncoder().encode('<html>') },
+        ETag: '"e"',
+      })) as never);
+      try {
+        await saveCover({ image: { id: 404, url: KEY, type: 'image' } });
+
+        expect(imageWrite()).toEqual({
+          create: expect.objectContaining({ url: KEY, userId: OWNER_ID }),
+        });
+        await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+        expect(send.mock.calls[0][0].input).toMatchObject({ Key: KEY });
+      } finally {
+        send.mockRestore();
+        envMock.reset();
+      }
+    });
+
     it("connects the caller's own image by id, without checking the url it carries", async () => {
       arrange({ actorId: OWNER_ID });
       withRows([
@@ -325,6 +362,7 @@ describe('upsertCollection authorization', () => {
     arrange({ actorId: OWNER_ID });
     await upsertCollection({
       input: {
+        ownerView: true,
         id: COLLECTION_ID,
         name: 'Mine',
         write: 'Review',
@@ -342,6 +380,7 @@ describe('upsertCollection authorization', () => {
     await expect(
       upsertCollection({
         input: {
+          ownerView: true,
           id: COLLECTION_ID,
           name: 'Mine',
           write: 'Review',
@@ -356,6 +395,7 @@ describe('upsertCollection authorization', () => {
     arrange({ actorId: OWNER_ID, currentWrite: 'Review' });
     await upsertCollection({
       input: {
+        ownerView: true,
         id: COLLECTION_ID,
         name: 'Renamed',
         write: 'Review',
@@ -376,6 +416,7 @@ describe('upsertCollection authorization', () => {
 
     await upsertCollection({
       input: {
+        ownerView: true,
         id: COLLECTION_ID,
         name: 'Mine',
         write: 'Private',
@@ -396,6 +437,7 @@ describe('upsertCollection authorization', () => {
 
     await upsertCollection({
       input: {
+        ownerView: true,
         id: COLLECTION_ID,
         name: 'Mine',
         write: 'Private',
@@ -424,6 +466,7 @@ describe('upsertCollection authorization', () => {
 
     await upsertCollection({
       input: {
+        ownerView: true,
         id: COLLECTION_ID,
         name: 'Mine',
         write: 'Private',
@@ -452,6 +495,7 @@ describe('upsertCollection authorization', () => {
 
     await upsertCollection({
       input: {
+        ownerView: true,
         id: COLLECTION_ID,
         name: 'Renamed',
         write: 'Public',
@@ -467,6 +511,7 @@ describe('upsertCollection authorization', () => {
     arrange({ actorId: OWNER_ID, currentWrite: 'Review' });
     await upsertCollection({
       input: {
+        ownerView: true,
         id: COLLECTION_ID,
         name: 'Mine',
         write: 'Private',
@@ -518,7 +563,14 @@ describe('upsertCollection authorization', () => {
     });
 
     await upsertCollection({
-      input: { id: COLLECTION_ID, name: 'Mine', read: 'Public', userId: OWNER_ID, isMember: true },
+      input: {
+        ownerView: true,
+        id: COLLECTION_ID,
+        name: 'Mine',
+        read: 'Public',
+        userId: OWNER_ID,
+        isMember: true,
+      },
     } as never);
 
     expect(committedAtScan).toBe(true);
@@ -563,6 +615,7 @@ describe('upsertCollection authorization', () => {
     await expect(
       upsertCollection({
         input: {
+          ownerView: true,
           id: COLLECTION_ID,
           name: 'Mine',
           read: 'Public',
@@ -597,7 +650,13 @@ describe('upsertCollection authorization', () => {
     });
 
     await upsertCollection({
-      input: { id: COLLECTION_ID, name: 'Renamed', userId: OWNER_ID, isMember: true },
+      input: {
+        ownerView: true,
+        id: COLLECTION_ID,
+        name: 'Renamed',
+        userId: OWNER_ID,
+        isMember: true,
+      },
     } as never);
 
     expect(scanEntityInBackground).toHaveBeenCalledWith({
@@ -627,7 +686,13 @@ describe('upsertCollection authorization', () => {
       ...row,
     });
     await upsertCollection({
-      input: { id: COLLECTION_ID, write: 'Public', userId: OWNER_ID, isMember: true },
+      input: {
+        ownerView: true,
+        id: COLLECTION_ID,
+        write: 'Public',
+        userId: OWNER_ID,
+        isMember: true,
+      },
     } as never);
 
     expect(scanEntityInBackground).not.toHaveBeenCalled();
@@ -652,6 +717,7 @@ describe('upsertCollection authorization', () => {
 
     await upsertCollection({
       input: {
+        ownerView: true,
         id: COLLECTION_ID,
         name: 'Mine',
         metadata: { forcedBrowsingLevel: 31 },
@@ -668,7 +734,13 @@ describe('upsertCollection authorization', () => {
     storedMetadata({ forcedBrowsingLevel: 1, autoTagId: 5 });
 
     await upsertCollection({
-      input: { id: COLLECTION_ID, name: 'Renamed', userId: MANAGER_ID, isMember: true },
+      input: {
+        ownerView: true,
+        id: COLLECTION_ID,
+        name: 'Renamed',
+        userId: MANAGER_ID,
+        isMember: true,
+      },
     } as never);
 
     expect(writtenMetadata()).toEqual({ forcedBrowsingLevel: 1, autoTagId: 5 });
@@ -681,6 +753,7 @@ describe('upsertCollection authorization', () => {
 
     await upsertCollection({
       input: {
+        ownerView: true,
         id: COLLECTION_ID,
         name: 'Mine',
         metadata: { forcedBrowsingLevel: 31 },
@@ -704,6 +777,7 @@ describe('upsertCollection authorization', () => {
 
     await upsertCollection({
       input: {
+        ownerView: true,
         name: 'New',
         read: 'Private',
         type: 'Image',
@@ -723,6 +797,7 @@ describe('upsertCollection authorization', () => {
 
     await upsertCollection({
       input: {
+        ownerView: true,
         id: COLLECTION_ID,
         name: 'Mine',
         metadata: { forcedBrowsingLevel: 31 },
@@ -741,6 +816,7 @@ describe('upsertCollection authorization', () => {
 
     await upsertCollection({
       input: {
+        ownerView: true,
         id: COLLECTION_ID,
         name: 'Mine',
         metadata: {},
@@ -773,7 +849,14 @@ describe('upsertCollection create-path scan', () => {
     mockDbWrite.collection.create.mockResolvedValue(created('Public') as never);
 
     await upsertCollection({
-      input: { name: 'New', read: 'Public', type: 'Image', userId: OWNER_ID, isMember: true },
+      input: {
+        ownerView: true,
+        name: 'New',
+        read: 'Public',
+        type: 'Image',
+        userId: OWNER_ID,
+        isMember: true,
+      },
     } as never);
 
     expect(scanEntityInBackground).toHaveBeenCalledWith({
@@ -787,12 +870,41 @@ describe('upsertCollection create-path scan', () => {
     mockDbWrite.collection.create.mockResolvedValue(created('Private') as never);
 
     await upsertCollection({
-      input: { name: 'New', read: 'Private', type: 'Image', userId: OWNER_ID, isMember: true },
+      input: {
+        ownerView: true,
+        name: 'New',
+        read: 'Private',
+        type: 'Image',
+        userId: OWNER_ID,
+        isMember: true,
+      },
     } as never);
 
     expect(mockDbWrite.collection.create).toHaveBeenCalled();
     expect(scanEntityInBackground).not.toHaveBeenCalled();
     expect(enqueueJobs).not.toHaveBeenCalled();
+  });
+
+  it('creates a collection with its first item, writing only item columns', async () => {
+    const MODEL_ID = 3_058_152;
+    mockDbRead.$queryRaw.mockReset().mockResolvedValue([{ id: MODEL_ID, userId: OWNER_ID }]);
+    mockDbWrite.collection.create.mockResolvedValue(created('Private') as never);
+
+    await upsertCollection({
+      input: {
+        ownerView: true,
+        name: 'New',
+        read: 'Private',
+        type: 'Model',
+        modelId: MODEL_ID,
+        userId: OWNER_ID,
+        isModerator: true,
+        isMember: true,
+      },
+    } as never);
+
+    const { data } = mockDbWrite.collection.create.mock.calls[0][0];
+    expect(data.items.create).toEqual({ modelId: MODEL_ID, addedById: OWNER_ID });
   });
 
   it('does not scan a Public → Private edit', async () => {
@@ -818,7 +930,14 @@ describe('upsertCollection create-path scan', () => {
     });
 
     await upsertCollection({
-      input: { id: COLLECTION_ID, name: 'Mine', read: 'Private', userId: OWNER_ID, isMember: true },
+      input: {
+        ownerView: true,
+        id: COLLECTION_ID,
+        name: 'Mine',
+        read: 'Private',
+        userId: OWNER_ID,
+        isMember: true,
+      },
     } as never);
 
     expect(mockDbWrite.collection.update).toHaveBeenCalled();
@@ -833,9 +952,16 @@ describe('upsertCollection cover image', () => {
   const COVER_KEY = '3f6c2b91-0d84-4a15-9e70-c2b8a4d15e33';
   const EXISTING_IMAGE = 4_321;
 
-  const save = (image: Record<string, unknown>, actorId = MANAGER_ID) =>
+  const save = (image: Record<string, unknown>, actorId = MANAGER_ID, ownerView = true) =>
     upsertCollection({
-      input: { id: COLLECTION_ID, name: 'Covered', image, userId: actorId, isMember: true },
+      input: {
+        ownerView,
+        id: COLLECTION_ID,
+        name: 'Covered',
+        image,
+        userId: actorId,
+        isMember: true,
+      },
     } as never);
 
   it('points the cover at an existing image by id', async () => {
@@ -849,6 +975,19 @@ describe('upsertCollection cover image', () => {
 
     const { image } = mockDbWrite.collection.update.mock.calls[0][0].data;
     expect(image).toEqual({ connect: { id: EXISTING_IMAGE } });
+  });
+
+  it("refuses the editor's own image as the cover on a scoped key (no owner's view)", async () => {
+    arrange({ actorId: MANAGER_ID });
+    txImageFindUnique.mockResolvedValueOnce({
+      id: EXISTING_IMAGE,
+      userId: MANAGER_ID,
+    } as never);
+
+    await expect(
+      save({ id: EXISTING_IMAGE, url: COVER_KEY, type: 'image' }, MANAGER_ID, false)
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(mockDbWrite.collection.update).not.toHaveBeenCalled();
   });
 
   it('creates a new cover from client columns only', async () => {
@@ -902,9 +1041,16 @@ describe('upsertCollection create with a cover image', () => {
         rows.find((r) => r.id === where.id) ?? null) as never
     );
   };
-  const create = (image?: Record<string, unknown>) =>
+  const create = (image?: Record<string, unknown>, ownerView = true) =>
     upsertCollection({
-      input: { name: 'New', type: 'Image', userId: OWNER_ID, isMember: true, image },
+      input: {
+        ownerView,
+        name: 'New',
+        type: 'Image',
+        userId: OWNER_ID,
+        isMember: true,
+        image,
+      },
     } as never);
   const imageWrite = () => mockDbWrite.collection.create.mock.calls[0][0].data.image;
 
@@ -940,6 +1086,7 @@ describe('upsertCollection create with a cover image', () => {
 
     await upsertCollection({
       input: {
+        ownerView: true,
         name: 'New',
         type: 'Image',
         userId: OWNER_ID,
@@ -958,6 +1105,15 @@ describe('upsertCollection create with a cover image', () => {
     await create({ id: 55, url: 'own-key', type: 'image' });
 
     expect(imageWrite()).toEqual({ connect: { id: 55 } });
+  });
+
+  it("refuses the caller's own image as the cover on a scoped key (no owner's view)", async () => {
+    withRows([{ id: 55, url: 'own-key', userId: OWNER_ID }]);
+
+    await expect(create({ id: 55, url: 'own-key', type: 'image' }, false)).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    expect(mockDbWrite.collection.create).not.toHaveBeenCalled();
   });
 
   it("refuses another user's image, before creating anything", async () => {

@@ -62,7 +62,7 @@ export const ProfileSection = ({ children, title, icon, action }: Props) => {
             {title}
           </Text>
         </Group>
-        {action}
+        {action && <div className={classes.action}>{action}</div>}
       </Group>
       {children}
     </Stack>

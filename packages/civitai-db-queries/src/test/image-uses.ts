@@ -67,6 +67,8 @@ export const imageUseTablesSql = [
   ...Object.values(DEAL_FILE_IMAGE_USES).map(
     ([table]) => `ALTER TABLE "${table}" ADD COLUMN IF NOT EXISTS "scanKey" text`
   ),
+  // A song delete reads its cover through the song's own Track row.
+  `ALTER TABLE "Track" ADD COLUMN IF NOT EXISTS "imageId" int`,
   `ALTER TABLE "ServiceDealReviewImage" ADD COLUMN IF NOT EXISTS "reviewId" int`,
   `CREATE TABLE IF NOT EXISTS "ServiceDealReviewReport" ("reportId" int NOT NULL)`,
   `ALTER TABLE "ServiceDealReviewReport" ADD COLUMN IF NOT EXISTS "serviceDealReviewId" int`,
@@ -85,4 +87,19 @@ export const serverCopyTablesSql = [
     `ALTER TABLE "${table}" ADD COLUMN IF NOT EXISTS "${column}" int`,
     `ALTER TABLE "${table}" ADD COLUMN IF NOT EXISTS "scanKey" text`,
   ]),
+].join(';\n');
+
+/**
+ * DDL for a test database that runs `imageVisibilityConditions`: the post's model, its owner-only
+ * flag, and the report listings (`reportListedImageSql`).
+ */
+export const postModelTablesSql = [
+  `ALTER TABLE "Post" ADD COLUMN IF NOT EXISTS "modelVersionId" int`,
+  `CREATE TABLE IF NOT EXISTS "ModelVersion" (id int PRIMARY KEY)`,
+  `ALTER TABLE "ModelVersion" ADD COLUMN IF NOT EXISTS "modelId" int`,
+  `CREATE TABLE IF NOT EXISTS "Model" (id int PRIMARY KEY)`,
+  `ALTER TABLE "Model" ADD COLUMN IF NOT EXISTS "userId" int`,
+  `ALTER TABLE "Model" ADD COLUMN IF NOT EXISTS poi boolean NOT NULL DEFAULT false`,
+  `CREATE TABLE IF NOT EXISTS "CsamReport" (id serial PRIMARY KEY)`,
+  `ALTER TABLE "CsamReport" ADD COLUMN IF NOT EXISTS images jsonb`,
 ].join(';\n');

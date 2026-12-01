@@ -38,7 +38,10 @@ import {
   type DevTunnelDnsGcOutcome,
   type DevTunnelTeardownReason,
 } from '~/server/prom/dev-tunnel.metrics';
-import { clampTunnelDeclaredScopes } from '~/server/services/blocks/dev-scoped-mint.service';
+import {
+  clampTunnelDeclaredScopes,
+  parseBuzzBudgetPerGen,
+} from '~/server/services/blocks/dev-scoped-mint.service';
 import type { DevTunnelRefusal } from '~/server/services/blocks/dev-tunnel-access.service';
 
 /** App Dev Tunnel — bounds on the self-declared scope list stored on a session
@@ -197,6 +200,12 @@ export type DevTunnelSessionRecord = {
   grantedScopes?: string[];
   /** The local manifest's `auth`, as the CLI read it; absent on an older CLI. */
   declaredAuth?: DevTunnelDeclaredAuth;
+  /** The local manifest's `page.buzzBudgetPerGen`, as the starter read it: a positive
+   *  integer (anything else is dropped at write). The DEFAULT per-call budget the
+   *  on-site mint gives an UNSUBMITTED app, which has no server-side manifest to read
+   *  it from; clamped to DEV_BUZZ_BUDGET_CAP at the mint. Absent on an older starter
+   *  → the flat DEV_BUZZ_BUDGET_DEFAULT. */
+  declaredBuzzBudget?: number;
   /** Last browser-activity marker (unix seconds), refreshed by the forwardAuth
    *  gate on each successful ENTRY-document hit (F3). The reaper reaps a session
    *  idle past DEV_TUNNEL_IDLE_SECONDS. ABSENT on a never-visited tunnel → the
@@ -872,6 +881,8 @@ export type StartDevTunnelParams = {
    *  the tunnel allowlist and re-gated at the mint. Omitted/absent → read-only. */
   declaredScopes?: string[];
   declaredAuth?: DevTunnelDeclaredAuth;
+  /** The local manifest's `page.buzzBudgetPerGen` (see `DevTunnelSessionRecord`). */
+  declaredBuzzBudget?: number;
   /**
    * The caller's own key for this start (App Assistant's runner sends one). A start cancelled under
    * it (`cancelDevTunnelStart`), before or while it runs, opens nothing or closes what it opened,
@@ -911,6 +922,35 @@ function sanitizeDeclaredScopes(raw: unknown): string[] {
         )
       ).slice(0, DEV_TUNNEL_SCOPE_MAX_COUNT)
     : [];
+}
+
+/**
+ * What a session record holds of what its starter declared from the local manifest: the
+ * sanitized scopes, their clamp, the auth, and the per-generation budget. The ONE
+ * derivation both session writers (`startDevTunnel`, `openDirectPreviewSession`) use, so
+ * a tunnel and a direct preview of the same manifest cannot carry different grants.
+ */
+function declaredSessionFields(params: {
+  declaredScopes?: string[];
+  declaredAuth?: DevTunnelDeclaredAuth;
+  declaredBuzzBudget?: number;
+}): Pick<
+  DevTunnelSessionRecord,
+  'declaredScopes' | 'grantedScopes' | 'declaredAuth' | 'declaredBuzzBudget'
+> {
+  // Clamped ONCE at WRITE (`clampTunnelDeclaredScopes`) so the stored `grantedScopes`
+  // is what every reader grants — an allowlist change can never retroactively widen a
+  // live session, and a reader that forgets to re-clamp still gets an already-safe set.
+  const declaredScopes = sanitizeDeclaredScopes(params.declaredScopes);
+  const declaredBuzzBudget = parseBuzzBudgetPerGen(params.declaredBuzzBudget);
+  return {
+    declaredScopes,
+    grantedScopes: clampTunnelDeclaredScopes(declaredScopes),
+    ...(params.declaredAuth === 'oauth' || params.declaredAuth === 'block-token'
+      ? { declaredAuth: params.declaredAuth }
+      : {}),
+    ...(declaredBuzzBudget !== undefined ? { declaredBuzzBudget } : {}),
+  };
 }
 
 /**
@@ -956,14 +996,6 @@ export async function startDevTunnel(params: StartDevTunnelParams): Promise<Star
   const created = nowSec();
   const hardExpiresAt = created + DEV_TUNNEL_HARD_SECONDS;
 
-  // App Dev Tunnel — sanitize the self-declared scopes (defense-in-depth over the
-  // tRPC zod bound): strings only, trimmed, deduped, capped. Then clamp ONCE at
-  // WRITE (`clampTunnelDeclaredScopes`) so the stored `grantedScopes` is what every
-  // reader grants — an allowlist change can never retroactively widen a live
-  // session, and a reader that forgets to re-clamp still gets an already-safe set.
-  const declaredScopes = sanitizeDeclaredScopes(params.declaredScopes);
-  const grantedScopes = clampTunnelDeclaredScopes(declaredScopes);
-
   const session: DevTunnelSessionRecord = {
     sessionId,
     userId: params.userId,
@@ -973,11 +1005,9 @@ export async function startDevTunnel(params: StartDevTunnelParams): Promise<Star
     createdAt: created,
     hardExpiresAt,
     spendCapBuzz: DEV_TUNNEL_SESSION_BUZZ_CAP,
-    declaredScopes,
-    grantedScopes,
-    ...(params.declaredAuth === 'oauth' || params.declaredAuth === 'block-token'
-      ? { declaredAuth: params.declaredAuth }
-      : {}),
+    // App Dev Tunnel — the self-declared scopes (sanitized: defense-in-depth over the
+    // tRPC zod bound), their clamp, the auth and the per-generation budget.
+    ...declaredSessionFields(params),
     // Seed the idle marker at mint so a never-visited tunnel still idle-reaps
     // (createdAt fallback in the reaper covers an absent field too).
     lastActivityAt: created,
@@ -1588,6 +1618,7 @@ export type OpenDirectPreviewParams = {
   previewId: string;
   declaredScopes?: string[];
   declaredAuth?: DevTunnelDeclaredAuth;
+  declaredBuzzBudget?: number;
   /**
    * Counts this open as a start against the caller's limits, or refuses it. Called ONLY on the
    * branch that writes a new session: reusing a session, or answering `fresh`, is not a start.
@@ -1657,7 +1688,6 @@ export async function openDirectPreviewSession(
   const sessionId = newBlockInstanceId();
   const created = nowSec();
   const hardExpiresAt = created + DEV_TUNNEL_HARD_SECONDS;
-  const declaredScopes = sanitizeDeclaredScopes(params.declaredScopes);
   const session: DevTunnelSessionRecord = {
     sessionId,
     userId,
@@ -1667,11 +1697,7 @@ export async function openDirectPreviewSession(
     createdAt: created,
     hardExpiresAt,
     spendCapBuzz: DEV_TUNNEL_SESSION_BUZZ_CAP,
-    declaredScopes,
-    grantedScopes: clampTunnelDeclaredScopes(declaredScopes),
-    ...(params.declaredAuth === 'oauth' || params.declaredAuth === 'block-token'
-      ? { declaredAuth: params.declaredAuth }
-      : {}),
+    ...declaredSessionFields(params),
     lastActivityAt: created,
     transport: 'direct',
     previewId,

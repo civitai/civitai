@@ -3,6 +3,7 @@
   import { invalidateAll } from '$app/navigation';
   import type { SubmitFunction } from '@sveltejs/kit';
   import AnswerPill from '$lib/AnswerPill.svelte';
+  import Icon from '$lib/Icon.svelte';
   import '$lib/answer-row.css';
   import type { ActionData, PageData } from './$types';
   import ImageStage from './ImageStage.svelte';
@@ -16,10 +17,11 @@
   let submitting = $state(false);
   // The level being sent, held pressed until the next review arrives.
   let picked = $state<string | null>(null);
-  // "Send to the Inquisitors" asks once before it fires.
-  let confirmingSend = $state(false);
+  // "Send to the Inquisitors" and "Not a skill check" each ask once before they fire.
+  let confirming = $state<'send' | 'dismiss' | null>(null);
   let promptOpen = $state(false);
   let answers = $state<HTMLFormElement>();
+  let skipForm = $state<HTMLFormElement>();
 
   const message = $derived(form && 'message' in form ? (form.message as string) : null);
   const review = $derived(data.review);
@@ -39,16 +41,22 @@
       failed = false;
       submitting = false;
       picked = null;
-      confirmingSend = false;
+      confirming = null;
       promptOpen = false;
     };
   };
 
   function onkeydown(event: KeyboardEvent) {
-    if (!review || submitting || confirmingSend) return;
+    if (!review || submitting || confirming) return;
     if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) return;
     const target = event.target as HTMLElement | null;
     if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+    // Space skips, even while a button has focus (the browser would otherwise press it), as in the player game.
+    if (event.key === ' ') {
+      event.preventDefault();
+      skipForm?.requestSubmit();
+      return;
+    }
     const value = answerForKeyPress(data.levels, event.key, false);
     if (!value) return;
     const button = answers?.querySelector<HTMLButtonElement>(`button[value="${value}"]`);
@@ -111,6 +119,12 @@
                 disabled={submitting || failed}
               />
             {/each}
+          </form>
+          <form class="inq-skip" method="POST" action="?/inquisitorSkip" use:enhance={submit} bind:this={skipForm}>
+            <input type="hidden" name="token" value={review.token} />
+            <button type="submit" class="quiet" disabled={submitting} title="Skip (Space)">
+              <Icon name="skip-forward" size={14} />Skip<span class="space">&nbsp;·&nbsp;Space</span>
+            </button>
           </form>
         </div>
 
@@ -177,7 +191,18 @@
           </ul>
 
           <div class="inq-send">
-            {#if confirmingSend}
+            {#if confirming === 'dismiss'}
+              <p class="inq-confirm" id="dismiss-confirm">
+                Keep this image out of the skill checks? It leaves this queue, and its level stays as it is.
+              </p>
+              <form method="POST" action="?/inquisitorDismiss" use:enhance={submit} class="inq-confirm-row">
+                <input type="hidden" name="token" value={review.token} />
+                <button type="submit" class="dismiss confirm" disabled={submitting} aria-describedby="dismiss-confirm">
+                  Not a skill check
+                </button>
+                <button type="button" class="quiet" onclick={() => (confirming = null)}>Cancel</button>
+              </form>
+            {:else if confirming === 'send'}
               <p class="inq-confirm" id="send-confirm">
                 Send this image to the Inquisitors as one that should be Blocked? It leaves this queue.
               </p>
@@ -186,10 +211,13 @@
                 <button type="submit" class="send" disabled={submitting} aria-describedby="send-confirm">
                   Send to the Inquisitors
                 </button>
-                <button type="button" class="quiet" onclick={() => (confirmingSend = false)}>Cancel</button>
+                <button type="button" class="quiet" onclick={() => (confirming = null)}>Cancel</button>
               </form>
             {:else}
-              <button type="button" class="send" disabled={submitting} onclick={() => (confirmingSend = true)}>
+              <button type="button" class="dismiss" disabled={submitting} onclick={() => (confirming = 'dismiss')}>
+                Not a skill check…
+              </button>
+              <button type="button" class="send" disabled={submitting} onclick={() => (confirming = 'send')}>
                 Should be Blocked…
               </button>
             {/if}
@@ -372,6 +400,38 @@
   .send:hover:not(:disabled) {
     border-color: var(--io-crimson-text);
   }
+  .dismiss {
+    height: 40px;
+    padding: 0 12px;
+    border: 1px solid var(--border, var(--io-gold-muted));
+    border-radius: 6px;
+    background: var(--io-bg);
+    color: var(--io-parchment);
+  }
+  .dismiss:hover:not(:disabled),
+  .dismiss.confirm {
+    border-color: var(--io-gold);
+  }
+  .dismiss.confirm {
+    background: var(--io-surface);
+  }
+  .inq-skip {
+    display: flex;
+    justify-content: center;
+  }
+  .inq-skip .quiet {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 0;
+    border: 0;
+    background: none;
+    color: var(--io-parchment-muted);
+    font: 400 12px/1.2 var(--io-font-ui);
+  }
+  .inq-skip .quiet:hover:not(:disabled) {
+    color: var(--io-parchment);
+  }
   .inq-confirm {
     margin: 0;
   }
@@ -400,6 +460,11 @@
     .inq-side {
       flex: none;
       overflow-y: visible;
+    }
+  }
+  @media (max-width: 40rem) {
+    .inq-skip .space {
+      display: none;
     }
   }
 </style>

@@ -2689,8 +2689,8 @@ export const REDIS_SYS_KEYS = {
     // Hash { sampleRate, until?, timeoutMs?, maxInflight? }: mirror a share of image-feed
     // searches to the candidate feed service and record the comparison. Off when missing.
     FEED_SHADOW: 'system:feed-shadow',
-    // Hash { repeatViewSeconds, sessionIdleSeconds }: the watch a judge owes a clip they already
-    // voted on this judging session, and how long idle ends that session. Missing = defaults.
+    // Hash { repeatViewSeconds }: the watch a judge owes a clip they already voted on in that
+    // crucible. Missing = defaults.
     CRUCIBLE_JUDGING: 'system:crucible-judging',
     // JSON { crucibles: { [crucibleId]: { theme, themeElements, judgeId, mode, reviewPrompt? } } }:
     // the crucibles whose entries the AI theme review checks. Missing or invalid = none.
@@ -3030,7 +3030,6 @@ export const REDIS_SYS_KEYS = {
     JUDGE_ENTRY_VOTES: 'crucible:judge-entry-votes',
     JUDGES: 'crucible:judges',
     USER_VOTES: 'crucible:user-votes',
-    JUDGING_SESSION: 'crucible:judging-session',
   },
 } as const;
 
@@ -3313,6 +3312,7 @@ const REDIS_KEYS_UNPREFIXED = {
     // cache cluster can evict a record before its TTL under memory pressure, so 30 days is a
     // maximum. A miss falls back to the upload request log, then the caller's own Image rows.
     UPLOAD_KEY_OWNER: 'system:upload-key-owner',
+    UPLOAD_BYTES_CHECKED: 'system:upload-bytes-checked',
     /** Per-user daily notification-email counters: `<prefix>:<userId>:<YYYY-MM-DD>`. */
     NOTIFICATION_EMAIL_USER_QUOTA: 'system:notification-email-user-quota',
     /** Per-type hourly notification-email counters: `<prefix>:<type>:<YYYY-MM-DDTHH>`. */
@@ -3402,6 +3402,8 @@ const REDIS_KEYS_UNPREFIXED = {
     PROVIDER_DOWNLOAD_TOKENS: 'packed:caches:provider-download-tokens',
     // `<prefix>:<userId>` — the account's standing ({ muted, banned, exists }). See account-standing.service.ts.
     ACCOUNT_STANDING: 'packed:caches:account-standing',
+    // The song ids with the most plays in the last 7 days, for /music's "Rising this week". See song-rising.service.ts.
+    RISING_SONGS: 'packed:caches:rising-songs',
     // `<prefix>:<blobId>` — an App Block media blob's scan verdict. See blobRatings.ts `readBlobState`.
     BLOCK_MEDIA_BLOB_STATE: 'packed:caches:block-media-blob-state',
     // `<prefix>:<blobId>` — set after a failed, timed-out or pending verdict read (see `BLOB_STATE_BACKOFF_SECONDS`).
@@ -3421,7 +3423,8 @@ const REDIS_KEYS_UNPREFIXED = {
     TAG_IDS_FOR_IMAGES: 'packed:caches:tag-ids-for-images',
     PAID_ACCESS: 'packed:caches:paid-access',
     PAID_ACCESS_CAP_TIER: 'packed:caches:paid-access-cap-tier',
-    FEATURE_PAGES_SERVICE_TOKEN: 'packed:caches:feature-pages-service-token',
+    // `<prefix>:<clientId>:<resource>`
+    HUB_SERVICE_TOKEN: 'packed:caches:hub-service-token',
     FEATURE_PAGES_VIEWER_HANDLE: 'packed:caches:feature-pages-viewer-handle',
     // `<prefix>:row:<surface>:<entityType>:<entityId>` (a cached space row) and
     // `<prefix>:written:<surface>:<entityType>:<entityId>` (when that row was last written) —
@@ -3547,7 +3550,6 @@ const REDIS_KEYS_UNPREFIXED = {
     // change via `invalidateSubscriptionCaches`; TTL backstops the non-webhook paths.
     // See `getValidCreatorMembershipMap` in creator-membership.service.
     CREATOR_MEMBERSHIP_VALID: 'packed:caches:creator-membership-valid',
-    PROFILE_MEMBER_TIER: 'packed:caches:profile-member-tier',
     // Per-user `id -> { hideModelBuzz, hideModelDownloads, hideModelGenerations }` — the
     // three model-metric-privacy DEFAULT flags read off `User.settings` at read time
     // (#3266). A tiny derived slice so the hot model-read paths (feed / v1 list /
@@ -3614,6 +3616,9 @@ const REDIS_KEYS_UNPREFIXED = {
     // writes the map, counts, stamps and feed indexes together. No TTL: the every-5-minute
     // reconcile (reconcileAllTurf) rebuilds all of it from Postgres.
     TURF: 'event-turf',
+    // Holiday Tree Farm boards and goal; key shape and hash-tag rationale in boardKeys
+    // (src/server/events/tree-farm/boards.service.ts).
+    TREE_FARM_BOARDS: 'event-treefarm-boards',
   },
   COSMETICS: {
     IDS: 'cosmeticIds',
@@ -3648,6 +3653,10 @@ const REDIS_KEYS_UNPREFIXED = {
     // Must equal BIRTHDAY_2026_EVENT; birthday2026.event.ts fails to compile otherwise.
     '2026': { BASE: 'birthday2026' },
   },
+  TREE_FARM: {
+    // Must equal TREE_FARM_2026_EVENT; treefarm2026.event.ts fails to compile otherwise.
+    '2026': { BASE: 'treefarm2026' },
+  },
   BEEHIIV: {
     NEWSLETTER: 'newsletter',
   },
@@ -3658,6 +3667,8 @@ const REDIS_KEYS_UNPREFIXED = {
     // one integer per eligible collection, consumed from the front, with an hour's TTL.
     FEATURED_COLLECTIONS_CYCLE: 'home-blocks:featured-collections:cycle',
     FEATURED_COLLECTIONS_CYCLE_LOCK: 'home-blocks:featured-collections:cycle-lock',
+    // Consecutive live auto-feature runs where the curation selector removed every candidate.
+    AUTO_FEATURE_SELECTOR_ZERO_RUNS: 'home-blocks:auto-feature:selector-zero-runs',
   },
   CACHE_LOCKS: 'cache-lock',
   BUZZ: {

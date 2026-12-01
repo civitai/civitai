@@ -362,6 +362,9 @@ type versionParts struct {
 	privacy    map[int]map[string]bool // getUserMetricPrivacyDefaultsMap
 	membership map[int]bool
 	showsImage func(superjson.Object) bool
+	// viewerID is the list's signed-in viewer (RawInput.ViewerID; 0 signed out): getModelsWithVersions'
+	// `isOwner` for the metric privacy.
+	viewerID int
 }
 
 // versionParts reads, for raws' versions: paid access, showcase images (held to each flagged model's
@@ -387,7 +390,7 @@ func (d *Deps) versionParts(ctx context.Context, raws []*rawItem, in RawInput, n
 		}
 	}
 	ownerIDs = hydrate.Unique(ownerIDs)
-	p := &versionParts{}
+	p := &versionParts{viewerID: in.ViewerID}
 
 	b := hydrate.NewBatch()
 	paidRead := d.Packed.QueueOrdered(b, KeyPaidAccessVersion, versionIDs, 0)
@@ -451,7 +454,13 @@ func (d *Deps) versionParts(ctx context.Context, raws []*rawItem, in RawInput, n
 	// The showcase images: getImagesForModelVersionCache, read as model.getAll reads it
 	// (hydrate.Sources.VersionImages: the appendFn's minor and selectable-level filter and each
 	// image's tag ids; with FEED_GO_COMPUTE_MISSES a miss computed and a stale entry revalidated).
-	g.Go(func(ctx context.Context) (err error) { images, err = d.Sources.VersionImages(ctx, versionIDs); return })
+	g.Go(func(ctx context.Context) (err error) {
+		if images, err = d.Sources.VersionImages(ctx, versionIDs); err == nil {
+			// getImagesForModelVersionCache(ids, undefined): the viewer here is signed out.
+			images = hydrate.WithoutHiddenSongs(images, 0, false)
+		}
+		return
+	})
 	g.Go(func(ctx context.Context) (err error) {
 		held, err = d.heldLevels(ctx, flagged, in.misses.gallery)
 		return
@@ -487,7 +496,7 @@ func (d *Deps) versionParts(ctx context.Context, raws []*rawItem, in RawInput, n
 	if err := curatedShowcaseGuard(ctx, d.Sources, showcaseRead, listed, in.misses.showcase); err != nil {
 		return nil, err
 	}
-	p.showsImage = d.showcaseFilter(ctx, in)
+	p.showsImage = viewerShowcaseFilter(d.showcaseFilter(ctx, in), in.ViewerID)
 
 	// Files, then the linked VAE versions' primary files.
 	p.files = map[int][]superjson.Object{}
@@ -540,9 +549,13 @@ func (d *Deps) versionParts(ctx context.Context, raws []*rawItem, in RawInput, n
 	}
 	p.modelStats, p.verStats, p.verMeta = stats.model, stats.version, stats.meta
 
-	// Membership: only owners that hide something on the model or by default are looked up.
+	// Membership: only owners that hide something on the model or by default are looked up, never the
+	// viewer (`if (isMod || ownerId === user?.id) continue`).
 	candidates := make([]int, 0, len(raws))
 	for _, r := range raws {
+		if p.isOwner(r.row.UserID) {
+			continue
+		}
 		if anyHidden(metaHidden(r.row.Meta)) || anyHidden(userHidden(p.privacy[r.row.UserID])) {
 			candidates = append(candidates, r.row.UserID)
 		}
@@ -848,6 +861,20 @@ func (d *Deps) showcaseFilter(ctx context.Context, in RawInput) func(superjson.O
 			}
 		}
 		return true
+	}
+}
+
+// viewerShowcaseFilter is getShowcaseImageFilter's viewer arm over the signed-out filter:
+// `(!!viewer.id && image.userId === viewer.id) || filter(image)`. viewerID 0 (signed out) is filter.
+func viewerShowcaseFilter(filter func(superjson.Object) bool, viewerID int) func(superjson.Object) bool {
+	if viewerID == 0 {
+		return filter
+	}
+	return func(img superjson.Object) bool {
+		if id, ok := intOf(getVal(img, "userId")); ok && id == viewerID {
+			return true
+		}
+		return filter(img)
 	}
 }
 

@@ -40,6 +40,7 @@ import {
   BOT_CACHE_REQ_KEY,
 } from '~/shared/constants/bot-cache.constants';
 import { FLIPT_FEATURE_FLAGS, isFliptSync } from '~/server/flipt/client';
+import { ssrRolloutEntityId } from '~/server/utils/ssr-rollout-entity';
 import { freezeRenderState, shouldFreezeRenderState } from '~/server/utils/freeze-render-state';
 import {
   isSsrPrefetchCohort,
@@ -54,14 +55,11 @@ import {
  */
 export const SSR_DEHYDRATED_STATE = Symbol.for('civitai.trpc.ssrDehydratedState');
 
-/** Anonymous requests spread over this many entities, so a percentage rollout splits them too. */
-const ANONYMOUS_ROLLOUT_BUCKETS = 64;
-
 function skipsTrpcStateReparse(session: Session | null) {
-  const entityId = session?.user
-    ? String(session.user.id)
-    : `anonymous-${Math.floor(Math.random() * ANONYMOUS_ROLLOUT_BUCKETS)}`;
-  return isFliptSync(FLIPT_FEATURE_FLAGS.SSR_SKIP_TRPCSTATE_REPARSE, entityId) === true;
+  return (
+    isFliptSync(FLIPT_FEATURE_FLAGS.SSR_SKIP_TRPCSTATE_REPARSE, ssrRolloutEntityId(session)) ===
+    true
+  );
 }
 
 /** One request's slot for the value its helpers' dehydrate handed the transformer. */

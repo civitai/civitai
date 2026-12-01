@@ -9,6 +9,7 @@ import {
 } from '~/server/services/subscriptions.service';
 import { env } from '~/env/server';
 import type { UserTier } from '~/server/schema/user.schema';
+import { isMemberSessionTier } from '~/shared/utils/buzz-membership';
 
 const schema = z.object({
   userId: z.string().transform((val) => parseInt(val, 10)),
@@ -53,7 +54,7 @@ export default WebhookEndpoint(async function handler(req: NextApiRequest, res: 
       username: targetUser.username,
       tier,
       status: targetUser.bannedAt ? 'banned' : targetUser.muted ? 'muted' : 'active',
-      isMember: tier ? tier !== 'free' : false,
+      isMember: isMemberSessionTier(tier),
       subscriptions: subscriptions.map((sub) => sub.buzzType),
     });
   } catch (error) {

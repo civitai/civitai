@@ -35,8 +35,8 @@ export type DocIndexType = AppStorageIndexType;
  * write of a document body stamps into the document row's `schema_major` column (once that manual migration is
  * applied). Absent: the write leaves the column alone (development and review namespaces, which
  * are never stamped). `null`: the major is not known, and the write clears any older stamp, since
- * the body it held no longer describes the document. The column is read only by a read path that
- * migrates a body on serve (a caller of `applyMajorChain`); any other read ignores it.
+ * the body it held no longer describes the document. The column is read only by a served read
+ * (`serve` below, the caller of `applyMajorChain`); any other read ignores it.
  */
 export type DocCollection = {
   name: string;
@@ -49,6 +49,23 @@ export type DocCollection = {
    * Absent: every declared index is ready (what the store assumed before reindex runs existed).
    */
   buildingIndexes?: ReadonlySet<string>;
+  /**
+   * SERVE TIME (`storage-serve-time.ts`). Present only for a production read of an app with
+   * `app-blocks-storage-serve-time` on. A read (`get`, `getMany`, `list`) then selects each
+   * document's `schema_major` with its body, once that hand-applied column exists, and returns
+   * {@link DocServe.body} of the two in place of the stored body, before any redaction. Without the
+   * column it serves every body as stored. Writes, the feed, moderation and maintenance ignore it.
+   */
+  serve?: DocServe;
+};
+
+/** How a served read turns a stored body into the body it returns (`DocCollection.serve`). */
+export type DocServe = {
+  /**
+   * The body to return for a stored `data` stamped with major `stamp` (null: unstamped). Must not
+   * throw and must not change `data`.
+   */
+  body: (data: Record<string, unknown>, stamp: number | null) => Record<string, unknown>;
 };
 
 /**

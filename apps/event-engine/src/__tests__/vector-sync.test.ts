@@ -384,6 +384,14 @@ describe('embed inputs', () => {
     });
   });
 
+  // Songs are Image rows; the image collection must never hold one.
+  test('a song (audio) is never embedded into the image collection', () => {
+    const opts = { imageLocation: 'https://cdn.example', embedVideo: true };
+    expect(buildEmbedInput(imageRow(1, { type: 'audio', url: 'song-key' }), opts)).toEqual({
+      skip: 'unsupported-type',
+    });
+  });
+
   test("a failed step's own account of itself is logged, without its media URL or a vector", () => {
     const detail = failedStepDetail({
       name: 'embed-7',

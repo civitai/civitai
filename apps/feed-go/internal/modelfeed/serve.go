@@ -92,6 +92,16 @@ type Config struct {
 	// (Deps.GalleryHolds, feed.HoldComputingGallery), as getShowcaseHeldLevels' rebuild decides the
 	// hold, instead of the `gallery-settings-miss` fallback.
 	ServeGallerySettingsMiss bool
+	// ServeLevelAbsent is FEED_GO_GETALL_SERVE_LEVEL_ABSENT (default off): a signed-in request with no
+	// `browsingLevel` is read at the viewer's saved level (Request.ViewerLevel, which the server fills
+	// only with this on) instead of the `model-level-absent` fallback.
+	ServeLevelAbsent bool
+	// ServePersonalLeadFailed is FEED_GO_GETALL_SERVE_PERSONAL_LEAD_FAILED (default off): answer as
+	// getPersonalLeadModelIds does a flagged viewer's lead read that fails (page 1: no lead, nothing
+	// computed or written; a later page: no exclusion) and, on page 1, a compute that fails (a database
+	// error, or a follow list whose fill failed: `'failed'`, no lead, nothing written), instead of the
+	// model-getall-personal-hot-lead-read-failed / -failed / user-follows-miss hand-backs.
+	ServePersonalLeadFailed bool
 }
 
 // Deps are model.getAll's collaborators.
@@ -113,6 +123,9 @@ type Deps struct {
 	// PersonalLeadPage1 computes and caches a flagged viewer's lead for page 1 of their Hot feed
 	// (Request.PersonalLeadFirstPage; nil: such a page falls back, ReasonPersonalHotLead).
 	PersonalLeadPage1 *PersonalLeadPage1
+	// ObservePersonalLead, when set, counts each PersonalLeadMissCases case Config.ServePersonalLeadFailed
+	// answers (feed_go_personal_lead_miss_total).
+	ObservePersonalLead func(miss string)
 	// Search answers the text search (`query`, Ports.Query): the search index the Node app's
 	// searchClient reads. nil = not configured (such a request falls back, `input-query`).
 	Search v1models.ModelSearcher
@@ -122,8 +135,11 @@ type Deps struct {
 	// Featured reads the featured list `isFeatured` filters by (Ports.IsFeatured); nil = not
 	// configured (such a request falls back, `featured-models-unconfigured`).
 	Featured FeaturedModels
-	Config   Config
-	Now      func() time.Time
+	// PendingTags reads a pending request's image tag ids (Ports.Pending, beside excluded tags); nil =
+	// not configured (such a page falls back, `pending-tags-unconfigured`).
+	PendingTags PendingTags
+	Config      Config
+	Now         func() time.Time
 }
 
 // holdGallery is the gallery the showcase hold reads: Gallery, computing an absent gallery-settings
@@ -145,6 +161,8 @@ type Viewer struct {
 	ID          int
 	Username    string
 	IsModerator bool
+	// CanSeeSongs is Node's canSeeSongs: a moderator, or the `music` flag is on for the viewer.
+	CanSeeSongs bool
 }
 
 // Request is one call.
@@ -153,6 +171,18 @@ type Request struct {
 	Viewer *Viewer
 	// Cap is the domain cap (browsing.DomainCap); 0 = uncapped.
 	Cap int
+	// ViewerLevel is getRequestBrowsingLevel for the signed-in viewer (browsing.RequestLevel: their
+	// saved level, SFW where NSFW is not viewable, PG with mature content off), the level
+	// resolveRequestBrowsingLevels fills a request with no `browsingLevel` with. 0 = not read: the
+	// server reads it only with Config.ServeLevelAbsent on and the saved preferences readable
+	// (auth.SessionUser.BrowsingPrefsUnread unset); such a request then falls back
+	// (`model-level-absent`), as before.
+	ViewerLevel int
+	// ViewerLevelUnread: with Config.ServeLevelAbsent on, the viewer's saved browsingLevel or
+	// showNsfw is of another kind (auth.SessionUser.BrowsingPrefsUnread), so ViewerLevel was not
+	// read. A request with no level then falls back under its own reason, ReasonLevelPrefsUnread,
+	// so the signed-in leftover is countable apart from the crawler's `model-level-absent`.
+	ViewerLevelUnread bool
 	// BoardColor is the request's board color (getRequestBoardDomainColor): which "new & upcoming"
 	// board `newCreators` reads.
 	BoardColor string
@@ -293,7 +323,12 @@ func personalLeadExclusion(ctx context.Context, d *Deps, req Request, level int)
 	if d.PersonalLeads == nil {
 		return nil, fallback.New(ReasonPersonalLeadReadFailed)
 	}
-	return d.PersonalLeads.LeadIDs(ctx, req.Viewer.ID, level)
+	ids, err := d.PersonalLeads.LeadIDs(ctx, req.Viewer.ID, level)
+	if err != nil && personalLeadUnavailable(ctx, d, err) {
+		// `cached === 'unavailable'`: a later page excludes nothing.
+		return nil, nil
+	}
+	return ids, err
 }
 
 // cursorWire is a page's nextCursor as Node hands it on: the row's cursorId, a CONCAT string for every
@@ -346,13 +381,28 @@ func (b *newCreatorsRead) userIDs(ctx context.Context, d *Deps) ([]int, error) {
 	return ids, nil
 }
 
+// ReasonLevelPrefsUnread is a signed-in request with no `browsingLevel` whose saved preferences are of
+// a kind getServerBrowsingLevel's JavaScript truthiness is not reproduced for (Request.ViewerLevelUnread).
+const ReasonLevelPrefsUnread = "model-level-prefs-unread"
+
 // resolveLevel is resolveRequestBrowsingLevels after applyDomainFeature: a signed-in caller with no
-// level gets their saved one (not read here: falls back); a sent level is held to the viewer
-// (stripBlockedForNonModerator), then the domain cap clamps it (an absent or disjoint level becomes
-// the cap). Uncapped and absent is a verified crawler's request.
+// level gets their saved one (Request.ViewerLevel; not read: falls back), which the domain cap then
+// clamps (it is not held to the viewer again: getServerBrowsingLevel already held it); a sent level
+// is held to the viewer (stripBlockedForNonModerator), then the domain cap clamps it (an absent or
+// disjoint level becomes the cap). Uncapped and absent signed out is a verified crawler's request,
+// which still falls back.
 func resolveLevel(in *Input, req Request) (int, error) {
 	if in.BrowsingLevel == nil {
-		if req.Viewer != nil || req.Cap == 0 {
+		if req.Viewer != nil {
+			if req.ViewerLevel == 0 {
+				if req.ViewerLevelUnread {
+					return 0, fallback.New(ReasonLevelPrefsUnread)
+				}
+				return 0, fallback.New("model-level-absent")
+			}
+			return browsing.ClampToCap(req.ViewerLevel, req.Cap), nil
+		}
+		if req.Cap == 0 {
 			return 0, fallback.New("model-level-absent")
 		}
 		return req.Cap, nil
@@ -571,6 +621,7 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		NewCreators: in.NewCreators, NewCreatorUserIDs: board,
 		SearchIDs: searchIDs, Hidden: in.Hidden && viewerID != 0,
 		Availability: in.Availability, SupportsGeneration: in.SupportsGeneration, FeaturedModelIDs: featuredIDs,
+		Pending: in.Pending, PoiOnly: in.PoiOnly, MinorOnly: in.MinorOnly,
 	}
 	if in.Period != "AllTime" && in.PeriodMode != "stats" {
 		q.PeriodCutoff = decreaseDate(now, in.Period)
@@ -947,9 +998,9 @@ func hidden(p metaPrivacy, defaults hydrate.PrivacyDefaults, ownerOrMod, member 
 // finishItems is the rest of getModelsWithImagesAndModelVersions: the showcase images (held for
 // the viewer), the covers, the per-viewer image filters, metric privacy, canGenerate and the wire.
 func finishItems(ctx context.Context, d *Deps, in *Input, level int, raw rawInput, items []*feedItem, hy *hydrate.ModelPage, viewer *Viewer, showSfwFace bool) ([]any, error) {
-	viewerID, isMod := 0, false
+	viewerID, isMod, canSeeSongs := 0, false, false
 	if viewer != nil {
-		viewerID, isMod = viewer.ID, viewer.IsModerator
+		viewerID, isMod, canSeeSongs = viewer.ID, viewer.IsModerator, viewer.CanSeeSongs
 	}
 	var versionIDs []int
 	for _, it := range items {
@@ -961,9 +1012,18 @@ func finishItems(ctx context.Context, d *Deps, in *Input, level int, raw rawInpu
 	var levels map[int]int
 	var err error
 	if len(versionIDs) > 0 {
-		if images, err = d.Sources.VersionImages(ctx, versionIDs); err != nil {
+		if in.Pending {
+			// `if (input.pending)`: the uncached getImagesForModelVersion read, its tags only beside
+			// excluded tags (`include: excludedTagIds ? ['tags'] : undefined`).
+			images, err = pendingImages(ctx, d, pendingImageQuery{VersionIDs: versionIDs, ViewerID: viewerID, IsModerator: isMod, Level: level}, raw.excluded != nil)
+		} else {
+			images, err = d.Sources.VersionImages(ctx, versionIDs)
+		}
+		if err != nil {
 			return nil, err
 		}
+		// getImagesForModelVersionCache(ids, user): the cache holds songs; this viewer's are dropped.
+		images = hydrate.WithoutHiddenSongs(images, viewerID, canSeeSongs)
 		if !isMod {
 			if levels, err = showcaseHeldLevels(ctx, d.holdGallery(), items); err != nil {
 				return nil, err
@@ -1313,6 +1373,8 @@ func ownerCovers(ctx context.Context, d *Deps, items []*feedItem, byVersion map[
 	if err != nil {
 		return nil, nil, err
 	}
+	// Covers are shown to everyone (model-cover.service.ts): no song is one.
+	others = hydrate.WithoutHiddenSongs(others, 0, false)
 	for _, h := range hits {
 		for _, img := range others[h.versionID] {
 			if n, _ := hydrate.Int(recField(img, "id")); n == h.coverID {
@@ -1610,4 +1672,10 @@ func stringPtr(p *string) any {
 		return nil
 	}
 	return *p
+}
+
+func (d *Deps) observePersonalLead(miss string) {
+	if d.ObservePersonalLead != nil {
+		d.ObservePersonalLead(miss)
+	}
 }

@@ -19,7 +19,7 @@ import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import clsx from 'clsx';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
-import { UserMenu } from '~/components/AppLayout/AppHeader/UserMenu';
+import { UserMenu } from '~/components/AppLayout/AppHeader/UserMenuSwitch';
 import { CreateMenu } from '~/components/AppLayout/AppHeader/CreateMenu';
 import { YellowBuzzMigrationNotice } from '~/components/Alerts/YellowBuzzMigrationNotice';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';

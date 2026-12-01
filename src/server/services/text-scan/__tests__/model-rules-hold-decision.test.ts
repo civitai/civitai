@@ -20,7 +20,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('~/server/services/model.service', () => ({
   unpublishModelById: mocks.unpublishModelById,
 }));
-vi.mock('~/server/services/model-version.service', () => ({
+vi.mock('~/server/services/public-model-response-cache', () => ({
   bustPublicModelResponseCache: mocks.bustPublicModelResponseCache,
 }));
 vi.mock('~/server/controllers/model.controller', () => ({
@@ -57,10 +57,10 @@ const migration = (name: string) =>
 const asRawSql = (strings: TemplateStringsArray, values: unknown[]) =>
   strings.reduce((acc, part, i) => acc + part + (i < values.length ? `$${i + 1}` : ''), '');
 
-// Only the columns the decision reads and writes.
-const MODEL_TABLE = `CREATE TABLE "Model" (
-  "id" INT PRIMARY KEY, "status" TEXT NOT NULL, "availability" TEXT NOT NULL DEFAULT 'Public',
-  "deletedAt" TIMESTAMP(3), "nsfw" BOOLEAN NOT NULL DEFAULT false, "meta" JSONB)`;
+// Only the columns the decision reads and writes, added to the "Model" the label store fixture creates.
+const MODEL_TABLE = `ALTER TABLE "Model"
+  ADD COLUMN "status" TEXT NOT NULL, ADD COLUMN "availability" TEXT NOT NULL DEFAULT 'Public',
+  ADD COLUMN "deletedAt" TIMESTAMP(3), ADD COLUMN "nsfw" BOOLEAN NOT NULL DEFAULT false, ADD COLUMN "meta" JSONB`;
 
 // Only the columns the one-pending migration reads to pick a survivor.
 const ENTITY_MODERATION_STUB = `CREATE TABLE "EntityModeration" (

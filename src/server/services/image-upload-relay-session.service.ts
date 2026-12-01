@@ -25,6 +25,8 @@ export type ImageUploadRelaySession = {
   /** Fixed per session, so a deploy that changes the piece size cannot strand one in flight. */
   pieceSize: number;
   partCount: number;
+  /** The ContentType the multipart upload was created with; absent on sessions made before it. */
+  contentType?: string;
   /** ETag per part number, for the parts uploaded so far. */
   etags: Map<number, string>;
 };
@@ -59,6 +61,7 @@ export async function createRelaySession(
         String(session.pieceSize),
         'partCount',
         String(session.partCount),
+        ...(session.contentType ? ['contentType', session.contentType] : []),
       ],
       RELAY_SESSION_TTL_SECONDS
     )
@@ -94,7 +97,16 @@ export async function getOwnedRelaySession(
     const partNumber = Number(field.slice(PART_FIELD_PREFIX.length));
     if (Number.isInteger(partNumber)) etags.set(partNumber, value);
   }
-  return { userId, key: raw.key, uploadId: raw.uploadId, size, pieceSize, partCount, etags };
+  return {
+    userId,
+    key: raw.key,
+    uploadId: raw.uploadId,
+    size,
+    pieceSize,
+    partCount,
+    ...(raw.contentType ? { contentType: raw.contentType } : {}),
+    etags,
+  };
 }
 
 /** Record a stored part's ETag; a re-sent part overwrites, as S3 does with the part itself. */

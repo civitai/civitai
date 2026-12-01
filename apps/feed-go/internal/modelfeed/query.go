@@ -90,6 +90,13 @@ type PageQuery struct {
 	// FeaturedModelIDs is `isFeatured`'s list (getFeaturedModels' model ids, in its order, duplicates
 	// kept); nil = no `isFeatured`. Serve never builds an empty one (Node's empty `IN ()` throws).
 	FeaturedModelIDs []int
+	// Pending is `pending`: with a moderator or a signed-in viewer the level clause also admits
+	// unrated models (a moderator's any, the viewer's own).
+	Pending bool
+	// PoiOnly / MinorOnly are `poiOnly` / `minorOnly`: with IsModerator the page is held to the models
+	// marked POI / minor; without it they add nothing.
+	PoiOnly   bool
+	MinorOnly bool
 }
 
 // SQL is one statement and its arguments.
@@ -258,7 +265,7 @@ const (
 func parseCursor(fields []sortField, cursor string) ([]any, error) {
 	toks := strings.Split(cursor, "|")
 	if len(toks) != len(fields) {
-		return nil, fallback.Safef("model-cursor", "%d tokens for %d fields", len(toks), len(fields))
+		return nil, schemaRefused(fallback.Safef("model-cursor", "%d tokens for %d fields", len(toks), len(fields)), "cursor")
 	}
 	out := make([]any, len(toks))
 	for i, tok := range toks {
@@ -272,6 +279,8 @@ func parseCursor(fields []sortField, cursor string) ([]any, error) {
 		}
 		n, ok := parseInt(tok)
 		if !ok || n < cursorMin || n > int4Max {
+			// Not marked: parseInt here reads a narrower set than JavaScript's (Unicode whitespace, long
+			// zero-padded tokens), so the app may read a token this refuses.
 			return nil, fallback.New("model-cursor")
 		}
 		out[i] = n
@@ -419,6 +428,16 @@ func (q *PageQuery) Build() (SQL, error) {
 			and = append(and, `(`+notExcluded+` OR m."userId" = `+b.arg(q.ViewerID)+`)`)
 		} else {
 			and = append(and, notExcluded)
+		}
+	}
+	// `if (isModerator) { if (poiOnly) …; if (minorOnly) … }`: after the excluded tags, on the
+	// denormalized columns (<p>), with no bound value.
+	if q.IsModerator {
+		if q.PoiOnly {
+			and = append(and, p+`."poi" = true`)
+		}
+		if q.MinorOnly {
+			and = append(and, p+`."minor" = true`)
 		}
 	}
 	if q.TagID != 0 {
@@ -656,8 +675,17 @@ func (q *PageQuery) Build() (SQL, error) {
         AND (`+strings.Join(ors, " OR ")+`)
     )`)
 	}
-	// `pending` is not ported: the plain level clause.
-	and = append(and, `(`+p+`."nsfwLevel" & `+b.arg(q.BrowsingLevel)+`) != 0`)
+	// `pending && (isModerator || userId)`: the level clause, or an unrated model (a moderator's any,
+	// the viewer's own); otherwise the plain level clause.
+	level := `(` + p + `."nsfwLevel" & ` + b.arg(q.BrowsingLevel) + `) != 0`
+	switch {
+	case q.Pending && q.IsModerator:
+		and = append(and, `(`+level+` OR `+p+`."nsfwLevel" = 0)`)
+	case q.Pending && q.ViewerID != 0:
+		and = append(and, `(`+level+` OR (`+p+`."nsfwLevel" = 0 AND mm."userId" = `+b.arg(q.ViewerID)+`))`)
+	default:
+		and = append(and, level)
+	}
 
 	var from string
 	switch {

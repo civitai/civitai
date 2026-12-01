@@ -19,7 +19,9 @@ import {
 import type * as z from 'zod';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { GenerationPresetHint } from '~/components/Account/ApiKeyGeneration';
-import { Form, InputText, useForm } from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { addApiKeyInputSchema, simpleBuzzLimitToBudgets } from '~/server/schema/api-key.schema';
 import {
   hasScope,

@@ -10,7 +10,9 @@ import type { DB } from '@civitai/db-schema/kysely';
 import { KNIGHTS_NSFW_LEVEL_QUESTION } from '@civitai/shared/new-order';
 import { civitaiSiteUrl } from '../site-url';
 import { countServableReviews, type ReviewOffer } from './review.service';
+import { DEFAULT_SKILL_CHECKS } from '../skill-check/config';
 import { failClosed } from '../skill-check/eligible';
+import { levelNeeds, servingPlan } from '../skill-check/quota';
 
 export type ReviewSidebar = {
   /** The players' settled level, by its label. */
@@ -83,7 +85,10 @@ export async function reviewSidebar(
 
 export type ModeratorStats = {
   votesThisWeek: number;
-  /** Open reviews this moderator could be served now, up to `WAITING_CAP`; null when that cannot be read. */
+  /**
+   * Open reviews this moderator could be served now, counting on each level no more than its share of the pool still
+   * needs, up to `WAITING_CAP`; null when that cannot be read.
+   */
   waiting: number | null;
   /** More than `WAITING_CAP` are waiting. */
   waitingMore: boolean;
@@ -97,7 +102,12 @@ const WAITING_TIMEOUT_MS = 5_000;
 
 export async function moderatorStats(
   db: Kysely<DB>,
-  { moderatorId, now }: { moderatorId: number; now: Date }
+  {
+    moderatorId,
+    now,
+    poolCap = DEFAULT_SKILL_CHECKS.poolCap,
+    skipped = [],
+  }: { moderatorId: number; now: Date; poolCap?: number; skipped?: readonly number[] }
 ): Promise<ModeratorStats> {
   const [week, waiting, closed] = await Promise.all([
     db
@@ -106,14 +116,28 @@ export async function moderatorStats(
       .where('moderatorId', '=', moderatorId)
       .where('createdAt', '>=', utc(new Date(now.getTime() - WEEK_MS)))
       .executeTakeFirstOrThrow(),
-    // Only the reviews this moderator could be served now, counted up to a cap; unreadable, unknown (fail closed).
+    // Only the reviews this moderator could be served now: on each short level, pairs to finish up to what it is short
+    // and new reviews up to the pairs it still needs to start. Counted up to a cap; unreadable, unknown (fail closed).
     failClosed(
       db,
       'review-stats',
       () =>
         readWithoutJit(db, async (q) => {
           await sql.raw(`SET LOCAL statement_timeout = ${WAITING_TIMEOUT_MS}`).execute(q);
-          return countServableReviews(q, moderatorId, now, WAITING_CAP + 1);
+          const plan = servingPlan(await levelNeeds(q, poolCap));
+          const counts = [
+            ...plan.finish.map((n) => ({ voted: true, level: n.level, cap: n.open })),
+            ...plan.start.map((n) => ({ voted: false, level: n.level, cap: n.need })),
+          ].map(({ level, cap, ...rest }) => ({
+            ...rest,
+            levels: [level],
+            cap: Math.min(cap, WAITING_CAP + 1),
+          }));
+          let n = 0;
+          for (const { cap, ...filter } of counts) {
+            n += (await countServableReviews(q, moderatorId, now, cap, { ...filter, skipped })).n;
+          }
+          return { n };
         }),
       null
     ),

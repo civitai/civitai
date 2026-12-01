@@ -125,6 +125,9 @@ vi.mock('~/server/services/model.service', async (importOriginal) => ({
   ...(await importOriginal<typeof ModelService>()),
   getHeldGalleryLevel: vi.fn(async () => undefined),
   isModelGalleryWithheld: vi.fn(async () => false),
+  getGalleryPostIds: async (selector: { postIds?: number[] | null }) => ({
+    postIds: selector.postIds,
+  }),
 }));
 
 const { postRouter } = await import('~/server/routers/post.router');

@@ -57,6 +57,8 @@ type VideoProps = Omit<
   keepPlaying?: boolean;
   /** Never autoplays, whatever the viewport says: mounted for preloading, or another control owns playback. */
   standby?: boolean;
+  /** A click on the video plays it with sound, or pauses it. A silent preview counts as not started. */
+  tapToPlay?: boolean;
 };
 
 type WebkitVideoElement = HTMLVideoElement & { webkitEnterFullscreen?: () => void };
@@ -103,6 +105,7 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
       hoverPlay = true,
       keepPlaying = false,
       standby = false,
+      tapToPlay = false,
       autoPlay,
       onLoad,
       onError,
@@ -237,6 +240,23 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
       onMutedChange?.(nextMuted);
     }, [onMutedChange, setVolume, volume]);
 
+    // Set by the first tap: from then on the viewport never starts it; only the viewer does.
+    const [tapped, setTapped] = useState(false);
+    const handleTapToPlay = useCallback(() => {
+      const video = ref.current;
+      if (!video) return;
+      setTapped(true);
+      if (!video.paused && !video.muted) {
+        video.pause();
+        return;
+      }
+      // Taken over from a hover preview too, so the pointer leaving no longer stops it.
+      viewerStartedRef.current = true;
+      if (video.muted) handleToggleMuted();
+      // Some iOS Safari versions return undefined from play() instead of a promise.
+      if (video.paused) video.play()?.catch(() => setAutoplayFailed(true));
+    }, [handleToggleMuted]);
+
     const handleVolumeChange = useCallback(
       (value: number) => {
         const video = ref.current;
@@ -292,6 +312,19 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
       [markVideoReady]
     );
 
+    // Releases a removed <video>'s media resources now rather than at GC. Passive cleanup runs
+    // after React detaches the element, so isConnected skips StrictMode's simulated unmount.
+    useEffect(() => {
+      const video = ref.current;
+      if (!video) return;
+      return () => {
+        if (video.isConnected) return;
+        video.pause();
+        video.querySelectorAll('source').forEach((source) => source.remove());
+        video.load();
+      };
+    }, [videoUrl]);
+
     // `.volume` has no attribute, and React only sets the muted *attribute* (the initial default),
     // not the live `.muted` property, so both are pushed imperatively. The element mirroring state
     // is also what lets onVolumeChange tell a native-controls change apart from these writes.
@@ -334,6 +367,12 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
     useEffect(() => {
       const videoElem = ref.current;
       if (!videoElem) return;
+      // Coming back into view must not restart a tapped video: it would start with sound.
+      // Leaving view pauses it through keepPlaying.
+      if (tapped) {
+        if (standby || !isCurrentStack) videoElem.pause();
+        return;
+      }
       if (!standby && isCurrentStack && (canPlay || autoPlay)) {
         // Coming back from the detail dialog, this element is still paused where it was left;
         // the other player kept the position moving.
@@ -352,7 +391,7 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
         // the video the moment it is maximized.
         videoElem.pause();
       }
-    }, [canPlay, isCurrentStack, standby, autoPlay, isSelfFullscreen, resumeId, videoUrl]);
+    }, [canPlay, isCurrentStack, standby, autoPlay, isSelfFullscreen, resumeId, videoUrl, tapped]);
 
     // A play the hover timer started is a preview; any other play is the viewer's.
     const hoverStartedRef = useRef(false);
@@ -451,7 +490,7 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
           onCanPlay={markVideoReady}
           onLoad={onLoad}
           controls={html5Controls}
-          onClick={handleTogglePlayPause}
+          onClick={tapToPlay ? handleTapToPlay : handleTogglePlayPause}
           onPlaying={() => {
             setIsPlaying(true);
             setAutoplayFailed(false);

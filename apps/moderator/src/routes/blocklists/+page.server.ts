@@ -3,27 +3,52 @@ import { z } from 'zod';
 import type { Actions, PageServerLoad } from './$types';
 import { parseQuery } from '$lib/server/query';
 import { BLOCKLIST_TYPES } from '$lib/blocklist';
+import { normalizeScanTagName } from '@civitai/shared/scan-tag-names';
 import { callModEndpoint } from '$lib/server/user-actions.service';
 import { whitelistWords } from '@civitai/mod-utils/profanity/lists';
+import { denied } from '$lib/permissions';
+import { logListChange } from '$lib/server/blocklist-log';
 import { allowedWordsWarning, inertEntries, inertEntriesError, parseRowId } from './form';
 import {
   BlocklistBelowFloorError,
   BlocklistNotSeededError,
+  BlocklistProtectedEntryError,
   BlocklistRowMismatchError,
   getBlocklistDTO,
+  SCAN_MINOR_REVIEW_LOCKED_TYPE,
   upsertBlocklist,
   removeBlocklistItems,
+  unknownTagNames,
 } from '$lib/server/blocklist.service';
 
 const querySchema = z.object({
   type: z.enum(BLOCKLIST_TYPES).catch(BLOCKLIST_TYPES[0]),
 });
 
-export const load: PageServerLoad = async ({ url }) => {
+export const load: PageServerLoad = async ({ url, locals }) => {
   const { type } = parseQuery(url, querySchema);
   const blocklist = await getBlocklistDTO({ type });
-  return { type, blocklist };
+  const scanList = type === 'ScanMinorReviewTag';
+  // Display only: the remove action enforces both.
+  const canEdit = !scanList || !!locals.grants['blocklists.scanMinorReview'];
+  const protectedEntries = scanList
+    ? (await getBlocklistDTO({ type: SCAN_MINOR_REVIEW_LOCKED_TYPE })).data.map(
+        normalizeScanTagName
+      )
+    : [];
+  return { type, blocklist, canEdit, protectedEntries };
 };
+
+/** The scan minor review list is edited only under its own grant; a refusal is logged. */
+function refuseScanListEdit(
+  type: string,
+  locals: App.Locals,
+  change: { activity: 'add' | 'remove'; rowId?: number; entries: string[] }
+) {
+  if (type !== 'ScanMinorReviewTag' || locals.grants['blocklists.scanMinorReview']) return null;
+  logListChange(type, { userId: locals.user.id, ...change, refused: 'permission' });
+  return fail(403, { error: denied('blocklists.scanMinorReview') });
+}
 
 const parseItems = (raw: FormDataEntryValue | null) =>
   String(raw ?? '')
@@ -90,14 +115,31 @@ export const actions: Actions = {
     const form = await request.formData();
     const type = String(form.get('type') ?? '');
     const id = parseRowId(form.get('id'));
-    const items = parseItems(form.get('blocklist'));
+    const parsed = parseItems(form.get('blocklist'));
+    // unknownTagNames compares exact stored names, so normalize before validating and saving.
+    const items = type === 'ScanMinorReviewTag' ? parsed.map(normalizeScanTagName) : parsed;
 
     if (!isType(type)) return fail(400, { error: 'Invalid blocklist type.' });
     if (id === null) return fail(400, { error: 'Invalid blocklist row.' });
     if (items.length === 0) return fail(400, { error: 'No items to add.' });
+    const forbidden = refuseScanListEdit(type, locals, {
+      activity: 'add',
+      rowId: id ?? undefined,
+      entries: items,
+    });
+    if (forbidden) return forbidden;
 
     const inert = inertEntries(type, items);
     if (inert.length > 0) return fail(400, { error: inertEntriesError(type, inert) });
+    if (type === 'ScanMinorReviewTag') {
+      const unknown = await unknownTagNames(items);
+      if (unknown.length > 0)
+        return fail(400, {
+          error: `The image tagger has never applied this tag, so it could never match: ${unknown
+            .map((n) => `"${n}"`)
+            .join(', ')}.`,
+        });
+    }
 
     // Asked once per submitted text: the page resubmits the same text with `confirmImpact` set.
     const raw = String(form.get('blocklist') ?? '');
@@ -144,6 +186,12 @@ export const actions: Actions = {
     if (!isType(type)) return fail(400, { error: 'Invalid blocklist type.' });
     if (!id) return fail(400, { error: 'Nothing to remove from.' });
     if (items.length === 0) return fail(400, { error: 'No items to remove.' });
+    const forbidden = refuseScanListEdit(type, locals, {
+      activity: 'remove',
+      rowId: id,
+      entries: items,
+    });
+    if (forbidden) return forbidden;
 
     let result;
     try {
@@ -153,6 +201,7 @@ export const actions: Actions = {
         return fail(409, {
           error: `${error.message} Below that the site ignores this list and uses the built-in one, so add replacements before removing more.`,
         });
+      if (error instanceof BlocklistProtectedEntryError) return fail(409, { error: error.message });
       throw error;
     }
     // A submitted-but-unmatched removal is a failure, not a quiet "Removed 0 items." The list is

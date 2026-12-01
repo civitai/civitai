@@ -232,6 +232,7 @@ import {
 } from '~/shared/constants/block-reaction.constants';
 import { persistBlockUploadImageSchema } from '~/server/schema/blocks/block-image-upload.schema';
 import { devTunnelStartSchema } from '~/server/schema/blocks/dev-tunnel.schema';
+import { estimateBudgetFields, exceedsBuzzBudget } from '~/server/services/blocks/estimate-budget';
 import { BlockRegistry } from '~/server/services/block-registry.service';
 import {
   emptyRevenue,
@@ -2664,6 +2665,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
       await assertCanManageBlocks(ctx, input.modelId);
       // PAGE-ONLY LAUNCH GATE: installOnModel only ever targets a MODEL slot
       // (KNOWN_SLOT_IDS is the 3 model slots; the page slot never flows here),
@@ -2878,6 +2880,9 @@ export const blocksRouter = router({
           // unsubmitted-spend flag. An old CLI omits this → read-only session.
           declaredScopes: input.declaredScopes,
           ...(input.declaredAuth ? { declaredAuth: input.declaredAuth } : {}),
+          // The local manifest's `page.buzzBudgetPerGen`: the unsubmitted app's dev-token
+          // DEFAULT budget, dropped at write unless a positive integer, clamped at the mint.
+          declaredBuzzBudget: input.declaredBuzzBudget,
         });
       } catch (err) {
         throw new TRPCError({
@@ -4044,7 +4049,7 @@ export const blocksRouter = router({
     // The scan dimension of `problems` (blocked / still-scanning media), batched over every
     // listing the page reports on, as /apps/mine reads it.
     const { loadListingAssetScansBatch } = await import(
-      '~/server/services/blocks/app-listing-assets.service'
+      '~/server/services/blocks/listing-asset-scans'
     );
     const problemListings = [
       ...new Map(
@@ -4320,6 +4325,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
       if (!ctx.features.appBlocks) {
         throw new TRPCError({
           code: 'FORBIDDEN',
@@ -4594,6 +4600,7 @@ export const blocksRouter = router({
         })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
       const userId = ctx.user!.id;
       const { isAppConfirmedStepWithinLimitEnabled } = await import(
         '~/server/services/app-blocks-flag'
@@ -4693,6 +4700,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
       const userId = ctx.user!.id;
       const { isAppDailyLimitRaiseEnabled } = await import('~/server/services/app-blocks-flag');
       if (!ctx.features.appBlocks || !(await isAppDailyLimitRaiseEnabled({ user: ctx.user }))) {
@@ -5661,6 +5669,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
       // Resolve the appBlock once for both status check and manifest-driven
       // settings validation. Need the manifest + approvedScopes here.
       const block = await dbRead.appBlock.findUnique({
@@ -7892,6 +7901,7 @@ export const blocksRouter = router({
     .meta({ blockApiKeys: true })
     .input(blockQuoteGrantConsentInputSchema)
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "Buzz can't be spent while impersonating");
       return consentQuoteGrantFor(input.kind, ctx, ctx.user.id, input);
     }),
 
@@ -7905,6 +7915,7 @@ export const blocksRouter = router({
     .meta({ blockApiKeys: true })
     .input(blockStepQuoteStandingConsentInputSchema)
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "Buzz can't be spent while impersonating");
       return consentQuoteGrantStandingFor(ctx, ctx.user.id, input);
     }),
 
@@ -7945,6 +7956,7 @@ export const blocksRouter = router({
     .meta({ blockApiKeys: true })
     .input(blockOutputUnlockConfirmInputSchema)
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "Buzz can't be spent while impersonating");
       const auth = await authorizeOutputUnlockRequest(input.blockToken, ctx.user.id);
       const { deps, unlockService } = await outputUnlockDeps({
         ctx,
@@ -7991,6 +8003,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "Buzz can't be spent while impersonating");
       return consentQuoteGrantFor('training', ctx, ctx.user.id, input);
     }),
 
@@ -14077,13 +14090,15 @@ async function submitStepWorkflow(opts: {
 // copy, because four operator decisions stated twice disagree the first time one
 // of them changes.
 //
-// 🔴 THE SPEND SHAPE IS THE INLINE-COMFY ONE, REUSED RATHER THAN REINVENTED. The
-// app declares ONE number; the server derives `stepTimeoutSeconds = maxBuzz` and
-// stamps it as the step timeout, which is the physical per-job Buzz cap. The
-// reservation is `max(maxBuzz, whatIf quote)` — the quote is what makes a cap
-// counter honest when the orchestrator prices a `$type` above the declared
-// ceiling — and the whole post-paid belt (static gate, three reservations,
-// settle-to-actual at terminal) is the one `customComfy` already runs.
+// 🔴 THE SPEND SHAPE BORROWS THE INLINE-COMFY BELT, BUT `maxBuzz` IS NOT A CAP HERE.
+// The app declares ONE number. The reservation is `max(maxBuzz, whatIf quote)` —
+// the quote is what makes a cap counter honest when the orchestrator prices a
+// `$type` above the declared amount — and only an UNQUOTED step gets
+// `stepTimeoutSeconds = maxBuzz` stamped as its timeout (see `ceiling` in
+// `submitPassThroughStepWorkflow`: that bounds wall-clock time, not a per-unit
+// price). The per-call budget gate is what refuses a job. The post-paid belt
+// (static gate, three reservations, settle-to-actual at terminal) is the one
+// `customComfy` already runs.
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
@@ -14161,14 +14176,23 @@ async function estimatePassThroughStepWorkflow(opts: {
     ? await grantConfirmedStepQuote({ claims, body, userId, quote })
     : null;
 
+  // The submit's own ceiling, compared with the submit's own budget
+  // (`submitPassThroughStepWorkflow`, `pricesAuthorFee: false`). A granted `stepQuote`
+  // is the confirmable path that may run a job above the budget, so it is not flagged.
+  const total = Math.max(body.maxBuzz, quotedBuzz ?? body.maxBuzz);
+  const budgetFields = stepQuote
+    ? {}
+    : estimateBudgetFields(total, blockPerCallBudget(claims, { pricesAuthorFee: false }));
+
   return {
     snapshot: {
       // Non-empty sentinel: the SDK's inbound validator drops empty-workflowId
       // snapshots. The block treats estimate as a cost quote and never polls it.
       workflowId: 'wf_estimate',
       status: 'pending' as const,
-      cost: { total: Math.max(body.maxBuzz, quotedBuzz ?? body.maxBuzz) },
+      cost: { total },
       ...(stepQuote ? { stepQuote } : {}),
+      ...budgetFields,
     },
   };
 }
@@ -14381,8 +14405,8 @@ async function submitPassThroughStepWorkflow(opts: {
   });
   const { quotedBuzz } = quote;
 
-  // 🔴 THE RESERVATION IS THE LARGER OF THE TWO, AND THE TIMEOUT IS STILL
-  // `maxBuzz`. The declared ceiling is the floor because the job may accrue up
+  // 🔴 THE RESERVATION IS THE LARGER OF THE TWO, AND ONLY AN UNQUOTED STEP GETS
+  // `maxBuzz` AS ITS TIMEOUT. The declared ceiling is the floor because the job may accrue up
   // to it; the quote raises the reservation when the orchestrator prices this
   // `$type` above it. Over-reserving only makes a cap stricter, and the terminal
   // settle refunds `ceiling - actual` back down.
@@ -14419,7 +14443,10 @@ async function submitPassThroughStepWorkflow(opts: {
   // viewer confirms, named by `quoteId` and charged by
   // `submitConfirmedPassThroughStepWorkflow`, never by this function.
   const perCallBudget = blockPerCallBudget(claims, { pricesAuthorFee: false });
-  if (ceiling > perCallBudget) {
+  // `exceedsBuzzBudget` is the predicate the estimate's `overBudget` uses. Its `<= 0`
+  // clause changes nothing here: `ceiling >= maxBuzz >= 1` (schema), so with no budget the
+  // `ceiling > perCallBudget` half already refuses.
+  if (exceedsBuzzBudget(ceiling, perCallBudget)) {
     return {
       snapshot: {
         workflowId: 'failed',
@@ -15000,6 +15027,12 @@ async function estimateMultiStepWorkflow(opts: {
   // One local feeds both the sum and `cost.authorFee`, so they cannot disagree.
   const shownAuthorFeeBuzz = authorFeeQuote.charge ? authorFeeQuote.feeBuzz : 0;
   const shownBuzz = quote.quotedBuzz + shownAuthorFeeBuzz;
+  // The submit's static gate: the whole workflow, fee included, against the workflow
+  // ceiling (`submitMultiStepWorkflow`, `pricesAuthorFee: true`). No confirmable path.
+  const workflowCeiling = multiStepWorkflowCeiling(
+    blockPerCallBudget(claims, { pricesAuthorFee: true }),
+    prepared.steps.length
+  );
 
   return {
     snapshot: {
@@ -15008,6 +15041,7 @@ async function estimateMultiStepWorkflow(opts: {
       workflowId: 'wf_estimate',
       status: 'pending' as const,
       cost: { total: shownBuzz, authorFee: shownAuthorFeeBuzz },
+      ...estimateBudgetFields(shownBuzz, workflowCeiling),
     },
   };
 }
@@ -15111,7 +15145,9 @@ async function submitMultiStepWorkflow(opts: {
   // (1) STATIC pre-submit gate: the whole workflow, fee included, must fit under
   // the ceiling. A zero ceiling refuses everything — without that clause an
   // unquoted workflow would reserve 0 against a ceiling of 0 and pass.
-  if (workflowCeiling <= 0 || reserveBuzz > workflowCeiling) {
+  // `exceedsBuzzBudget` (the estimate's `overBudget` predicate) is exactly
+  // `workflowCeiling <= 0 || reserveBuzz > workflowCeiling`.
+  if (exceedsBuzzBudget(reserveBuzz, workflowCeiling)) {
     return {
       snapshot: {
         workflowId: 'failed',

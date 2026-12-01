@@ -391,8 +391,16 @@ upstream behind a relay holding back every stream's `Live`). The live-wait deadl
 against a slow snapshot:
 
 - a read waits at most `LIVE_WAIT_MS`, then reads REST (`not_live`);
-- a stream that has made one read give up is **stalled**: later reads go to REST at once (`stalled`);
-- a stall does not count as use, so a stalled stream closes at the idle TTL;
+- a stream that has made one read give up is **stalled**: a later read that has a REST fallback (or
+  the shadow's `source: none`) gets it at once (`stalled`);
+- a later read with no fallback (a cut-over read, the keyed get) waits for `Live` within its own
+  live wait, as the first read did, so a stream slower to warm up than one live wait still answers;
+  at most a fixed number of reads wait on one stalled stream at once, and any past it is refused
+  at once (`stalled`);
+- a stall, waiting or not, does not count as use, so a stream that never reaches `Live` closes at
+  the idle TTL;
+- `app_data_stream_open_seconds{stage}` times each open: the exchange, the subscribe call, the
+  snapshot (to `Live`) and the total;
 - a stream that reaches `Live` later serves normally;
 - `REST_MAX_INFLIGHT` bounds the REST load this shifts onto the site.
 

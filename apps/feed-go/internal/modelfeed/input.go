@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/inputschema"
+	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 )
 
 // Sort values (ModelSort in src/server/common/enums.ts).
@@ -135,6 +137,15 @@ type Input struct {
 	// otherwise a value falls back): "" = absent. Present, the page holds the models of exactly that
 	// availability, in place of the default "not Private" filter.
 	Availability string
+	// Pending is `pending` (z.boolean(); read only with Ports.Pending, otherwise true falls back): for
+	// a moderator or a signed-in viewer the page also holds unrated models (a moderator's any, a
+	// viewer's own), and every pending page reads its images with the uncached pending read.
+	Pending bool
+	// PoiOnly / MinorOnly are `poiOnly` / `minorOnly` (z.boolean().optional(); read only with
+	// Ports.PoiMinorOnly, otherwise true falls back): for a moderator the page is held to the models
+	// marked POI / minor; for anyone else they change nothing (getModelsRaw's `if (isModerator)`).
+	PoiOnly   bool
+	MinorOnly bool
 }
 
 // Ports are the input shapes ported behind their own serve switch, each off by default: off, the
@@ -182,6 +193,19 @@ type Ports struct {
 	// Object.prototype member (feed.JSObjectPrototypeKey) still falls back. Off, any such key is the
 	// `input-unknown-key` fallback.
 	UnknownKeys bool
+	// Pending is FEED_GO_GETALL_SERVE_INPUT_PENDING: compute a request with `pending` (the unrated
+	// level clause and the uncached pending image read). Off, `pending: true` is the `input-pending`
+	// fallback.
+	Pending bool
+	// NullParity is FEED_GO_GETALL_NULL_PARITY: read a JSON null as the schema does. On a key the
+	// schema refuses null on, it is the app's ZodError 400 where that is the input's only issue
+	// (nodeanswer.GetAllInputNull), else the hand-back; `limit: null` is limit 0 (the schema's
+	// `Number(null)`). Off, a null reads as an absent key, as before.
+	NullParity bool
+	// PoiMinorOnly is FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY: compute a request with `poiOnly` or
+	// `minorOnly` (a moderator's POI / minor filter). Off, a truthy one is the `input-poiOnly` /
+	// `input-minorOnly` fallback.
+	PoiMinorOnly bool
 }
 
 // modelsSchema is model.getAll's allow-list and defaults (why: the inputschema package doc).
@@ -247,21 +271,32 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 		// Before every other key: the answer is the schema's, and it is decided on the whole input.
 		return nil, pageAnswer(m)
 	}
+	if p.NullParity {
+		// Before the unsupported keys: a null on any of them is the schema's 400 too.
+		if err := nullAnswer(m); err != nil {
+			return nil, err
+		}
+	}
 	for _, k := range unsupportedKeys {
 		if (k == "ids" && p.IDs) || (k == "followed" && p.Followed) || (k == "newCreators" && p.NewCreators) ||
 			((k == "publishedFrom" || k == "publishedTo") && p.PublishedRange) || (k == "query" && p.Query) ||
 			(k == "hidden" && p.Hidden) || (k == "supportsGeneration" && p.SupportsGeneration) ||
-			(k == "isFeatured" && p.IsFeatured) || (k == "availability" && p.Availability) {
+			(k == "isFeatured" && p.IsFeatured) || (k == "availability" && p.Availability) ||
+			(k == "pending" && p.Pending) || ((k == "poiOnly" || k == "minorOnly") && p.PoiMinorOnly) {
 			continue
 		}
 		if v, ok := m[k]; ok && !isEmpty(v) {
+			if k == "page" {
+				// `page: z.never()`: any value is the validator's 400.
+				return nil, schemaRefused(fallback.New("input-page"), "page")
+			}
 			return nil, fallback.New("input-" + k)
 		}
 	}
 	// `page: z.never().optional()` (getAllModelsInputSchema): any value present, a falsy one included,
 	// is Node's 400. A falsy one is not computed either.
 	if _, ok := m["page"]; ok {
-		return nil, fallback.New("input-page")
+		return nil, schemaRefused(fallback.New("input-page"), "page")
 	}
 	// After unsupported keys so the reason names the parity gap.
 	if err := unknownKeys(m, p.UnknownKeys); err != nil {
@@ -277,6 +312,9 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 		if in.Limit, err = intIn(v, 0, 100); err != nil {
 			return nil, fallback.NewfSafe("input-invalid", "limit", "limit: %v", err)
 		}
+	} else if ok && p.NullParity {
+		// `z.preprocess((val) => Number(val), …)`: Number(null) is 0, a limit of 0.
+		in.Limit = 0
 	}
 	// numericCursor is a cursor sent as a JSON number, read only for Recently Added (below).
 	var numericCursor any
@@ -303,7 +341,7 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 			// collection item, ported only behind p.RecentlyAdded.
 			return nil, fallback.New("model-sort-recently-added")
 		case !knownSorts[s]:
-			return nil, fallback.NewfSafe("input-invalid", "sort", "sort %v", v)
+			return nil, schemaRefused(fallback.NewfSafe("input-invalid", "sort", "sort %v", v), "sort")
 		}
 		in.Sort = s
 	}
@@ -323,14 +361,14 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 	if v, ok := m["period"]; ok && v != nil {
 		s, _ := v.(string)
 		if !knownPeriods[s] {
-			return nil, fallback.NewfSafe("input-invalid", "period", "period %v", v)
+			return nil, schemaRefused(fallback.NewfSafe("input-invalid", "period", "period %v", v), "period")
 		}
 		in.Period = s
 	}
 	if v, ok := m["periodMode"]; ok && v != nil {
 		s, _ := v.(string)
 		if s != "published" && s != "stats" {
-			return nil, fallback.NewfSafe("input-invalid", "periodMode", "periodMode %v", v)
+			return nil, schemaRefused(fallback.NewfSafe("input-invalid", "periodMode", "periodMode %v", v), "periodMode")
 		}
 		in.PeriodMode = s
 	}
@@ -363,16 +401,17 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 	if in.User, _, err = optString(m, "user"); err != nil {
 		return nil, err
 	}
+	// `types` / `baseModels`: z.union of the member (an enum / a string) and its array.
 	if in.Types, err = oneOrMany(m["types"], func(s string) bool { return modelTypes[s] }); err != nil {
-		return nil, err
+		return nil, schemaRefused(err, "types")
 	}
 	if in.BaseModels, err = oneOrMany(m["baseModels"], func(string) bool { return true }); err != nil {
-		return nil, err
+		return nil, schemaRefused(err, "baseModels")
 	}
 	if v, ok := m["checkpointType"]; ok && v != nil {
 		s, _ := v.(string)
 		if !checkpointTypes[s] {
-			return nil, fallback.NewfSafe("input-invalid", "checkpointType", "checkpointType %v", v)
+			return nil, schemaRefused(fallback.NewfSafe("input-invalid", "checkpointType", "checkpointType %v", v), "checkpointType")
 		}
 		in.CheckpointType = s
 	}
@@ -387,7 +426,7 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 		if v, ok := m[key]; ok && v != nil {
 			b, isBool := v.(bool)
 			if !isBool {
-				return nil, fallback.NewfSafe("input-invalid", fallback.Token(key), "%s %v", key, v)
+				return nil, schemaRefused(fallback.NewfSafe("input-invalid", fallback.Token(key), "%s %v", key, v), key)
 			}
 			*dst = &b
 		}
@@ -404,12 +443,12 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 	if v, ok := m["fileFormats"]; ok && v != nil {
 		list, isList := v.([]any)
 		if !isList {
-			return nil, fallback.New("input-invalid")
+			return nil, schemaRefused(fallback.New("input-invalid"), "fileFormats")
 		}
 		for _, e := range list {
 			s, _ := e.(string)
 			if !fileFormats[s] {
-				return nil, fallback.NewfSafe("input-invalid", "fileFormats", "fileFormats %v", e)
+				return nil, schemaRefused(fallback.NewfSafe("input-invalid", "fileFormats", "fileFormats %v", e), "fileFormats")
 			}
 			in.FileFormats = append(in.FileFormats, s)
 		}
@@ -418,7 +457,7 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 		if v, ok := m[key]; ok && v != nil {
 			b, isBool := v.(bool)
 			if !isBool {
-				return nil, fallback.NewfSafe("input-invalid", fallback.Token(key), "%s %v", key, v)
+				return nil, schemaRefused(fallback.NewfSafe("input-invalid", fallback.Token(key), "%s %v", key, v), key)
 			}
 			*dst = b
 		}
@@ -459,7 +498,7 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 	if v, ok := m["query"]; ok && p.Query {
 		s, isStr := v.(string)
 		if !isStr {
-			return nil, fallback.NewfSafe("input-invalid", "query", "query %T", v)
+			return nil, schemaRefused(fallback.NewfSafe("input-invalid", "query", "query %T", v), "query")
 		}
 		if strings.ContainsRune(s, utf8.RuneError) {
 			return nil, fallback.New("input-query")
@@ -485,16 +524,40 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 	if v, ok := m["isFeatured"]; ok && p.IsFeatured {
 		b, isBool := v.(bool)
 		if !isBool {
-			return nil, fallback.NewfSafe("input-invalid", "isFeatured", "isFeatured %T", v)
+			return nil, schemaRefused(fallback.NewfSafe("input-invalid", "isFeatured", "isFeatured %T", v), "isFeatured")
 		}
 		in.IsFeatured = b
+	}
+	// `pending: z.boolean().optional()`: present, only a JSON boolean (null included is the 400).
+	if v, ok := m["pending"]; ok && p.Pending {
+		b, isBool := v.(bool)
+		if !isBool {
+			return nil, schemaRefused(fallback.NewfSafe("input-invalid", "pending", "pending %T", v), "pending")
+		}
+		in.Pending = b
+	}
+	// `poiOnly` / `minorOnly: z.boolean().optional()`: present, only a JSON boolean (null included is
+	// the 400). In the schema's key order, poiOnly first.
+	if p.PoiMinorOnly {
+		for _, f := range []struct {
+			key string
+			dst *bool
+		}{{"poiOnly", &in.PoiOnly}, {"minorOnly", &in.MinorOnly}} {
+			if v, ok := m[f.key]; ok {
+				b, isBool := v.(bool)
+				if !isBool {
+					return nil, schemaRefused(fallback.NewfSafe("input-invalid", fallback.Token(f.key), "%s %T", f.key, v), f.key)
+				}
+				*f.dst = b
+			}
+		}
 	}
 	// `availability: z.enum(Availability).optional()`: present, one of the enum's values (null and ""
 	// are the 400).
 	if v, ok := m["availability"]; ok && p.Availability {
 		s, _ := v.(string)
 		if !availabilities[s] {
-			return nil, fallback.NewfSafe("input-invalid", "availability", "availability %T", v)
+			return nil, schemaRefused(fallback.NewfSafe("input-invalid", "availability", "availability %T", v), "availability")
 		}
 		in.Availability = s
 	}
@@ -702,7 +765,7 @@ func optString(m map[string]any, key string) (string, bool, error) {
 	}
 	s, isStr := v.(string)
 	if !isStr {
-		return "", false, fallback.NewfSafe("input-invalid", fallback.Token(key), "%s %v", key, v)
+		return "", false, schemaRefused(fallback.NewfSafe("input-invalid", fallback.Token(key), "%s %v", key, v), key)
 	}
 	return s, true, nil
 }
@@ -809,4 +872,18 @@ func ints(v any) ([]int, error) {
 		out = append(out, n)
 	}
 	return out, nil
+}
+
+// schemaRefused marks fb, the fallback for a value getAllModelsInputSchema itself refuses (the
+// validator's BAD_REQUEST, after every middleware: the public route answers it only once the viewer
+// resolved, as page and null answers), with a TRPCMalformed 400 whose message names key, a schema key
+// (never request text). The server answers it with FEED_GO_TRPC_ANSWER_MALFORMED; off, fb is handed back
+// as before. Only sites where this parser refuses exactly what zod refuses carry it (DESIGN.md §6.3.1):
+// not `limit` (Number() preprocess), `browsingLevel` (applyDomainFeature rewrites it first), the int
+// lists (zod takes any number), the booleanString keys, the dates or the collection ids.
+func schemaRefused(fb error, key string) error {
+	return nodeanswer.Wrap(fb, nodeanswer.Answer{
+		Kind: nodeanswer.TRPCMalformed, Status: http.StatusBadRequest, TRPCCode: "BAD_REQUEST",
+		TRPCMessage: "Invalid input: " + key,
+	})
 }

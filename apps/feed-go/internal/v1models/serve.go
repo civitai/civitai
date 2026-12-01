@@ -176,6 +176,9 @@ type ListRequest struct {
 	// The cache misses are computed per Deps.misses: serving, each behind its own switch; a sample
 	// whenever the miss computation is on (Config.ComputeMisses).
 	Serving bool
+	// Viewer is the signed-in viewer the list is answered for (FEED_GO_V1_MODELS_SERVE_SIGNED_IN, a
+	// public request only); nil signed out.
+	Viewer *ListViewer
 }
 
 // UsernameResolver is the `username` filter's user lookup on the replica.
@@ -201,13 +204,17 @@ func (d *Deps) origin(host string) (string, error) {
 	return "https://" + strings.TrimSuffix(h, ":443"), nil
 }
 
-// ServeList answers `GET /api/v1/models` for a signed-out caller. A truthy `query` is the text search
-// (DESIGN.md §16.11): answered only with a search backend (Deps.Search) and, on a public request, with
-// Config.ServeQuery; otherwise it falls back (`v1-models-query`).
+// ServeList answers `GET /api/v1/models` for a signed-out caller, or for req.Viewer (ListViewer). A
+// truthy `query` is the text search (DESIGN.md §16.11): answered only with a search backend
+// (Deps.Search) and, on a public request, with Config.ServeQuery; otherwise it falls back
+// (`v1-models-query`).
 func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListRequest) (*Answer, error) {
 	in, err := d.ParseList(req.Query, req.Serving)
 	if err != nil {
 		return nil, err
+	}
+	if ownScoped(req.Viewer, in.Username) {
+		return nil, errSignedInOwnUsername()
 	}
 	if in.Text != "" && (d.Search == nil || (req.Serving && !d.Config.ServeQuery)) {
 		return nil, fallback.New("v1-models-query")
@@ -225,6 +232,11 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 	origin, err := d.origin(req.Host)
 	if err != nil {
 		return nil, err
+	}
+	if in.Sort == SortRecentlyAdded {
+		// getModelsRaw's first statement, ahead of every lookup (ParseList read it only with
+		// AnswerSortRecentlyAdded, and only without a text query).
+		return nil, ErrSortRecentlyAdded()
 	}
 	level := browsing.PublicLevels
 	if in.Nsfw {
@@ -260,7 +272,7 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 		}
 		return listAnswer(in, nil, "", origin, path), nil
 	}
-	target := 0
+	target, userMissing := 0, false
 	if in.Username != "" {
 		if users == nil {
 			return nil, fallback.New("v1-models-username-miss")
@@ -270,8 +282,22 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 			return nil, err
 		}
 		if !ok {
-			// Node reads the primary next, then answers 404: neither is reached here.
-			return nil, fallback.New("v1-models-username-miss")
+			// Node reads the primary next (dbWrite), then answers 404: read here only with
+			// ServeUsernameMiss and the primary open.
+			if !d.Config.ServeUsernameMiss || d.Primary == nil {
+				return nil, fallback.New("v1-models-username-miss")
+			}
+			if id, ok, err = hydrate.UserIDByUsername(ctx, d.Primary, in.Username); err != nil {
+				return nil, err
+			}
+			if !ok {
+				if in.Text != "" {
+					// getModelsRaw may search again before its user lookup (its own `query` branch):
+					// not ported.
+					return nil, fallback.New("v1-models-username-miss-query")
+				}
+				userMissing = true
+			}
 		}
 		target = id
 	}
@@ -288,12 +314,19 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 			tagID = &id
 		}
 	}
+	if userMissing {
+		// getModelsRaw's throwNotFoundError, after its tag lookup.
+		return nil, ErrUserNotFound()
+	}
 	raw := RawInput{
 		Take: in.Limit, Cursor: in.Cursor, Archived: in.Archived, DisablePoi: true, TargetUserID: target, TagID: tagID,
 		Types: in.Types, BaseModels: in.BaseModels, Sort: in.Sort, Period: in.Period, PeriodMode: in.PeriodMode,
 		IDs: in.IDs, EarlyAccess: in.EarlyAccess, BrowsingLevel: level,
 		AllowCommercialUse: in.AllowCommercialUse, PaidAccess: in.PaidAccess, SupportsGeneration: in.SupportsGeneration,
 		misses: d.misses(req.Serving),
+	}
+	if req.Viewer != nil {
+		raw.ViewerID = req.Viewer.ID
 	}
 	if text == nil {
 		shaped, cursor, err := d.listPage(ctx, req, in, raw, level, origin, nil)
@@ -358,6 +391,10 @@ func (d *Deps) listPage(ctx context.Context, req ListRequest, in *ListInput, raw
 		level: level, downloadBase: origin, nsfwImagePassthrough: in.Nsfw && !req.RegionRestricted,
 		primaryFileOnly: in.PrimaryFileOnly, imageLocation: d.Config.ImageLocation, listing: listing,
 		unicodeNames: raw.misses.filename, supportsGeneration: in.SupportsGeneration,
+	}
+	if req.Viewer != nil {
+		// runModelSearch's `{ metadata: user?.filePreferences }`.
+		opts.filePreferences = req.Viewer.FilePreferences
 	}
 	shaped := make([]any, 0, len(items))
 	for _, it := range items {

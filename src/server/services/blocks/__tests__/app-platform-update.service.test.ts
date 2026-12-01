@@ -1171,12 +1171,13 @@ describe('the owner API', () => {
       });
   });
 
-  it('resolve: merged needs the merge commit; the owner’s report is recorded', async () => {
+  it('resolve: a merge commit given must be a commit id; the owner’s report is recorded', async () => {
     await existingSourceRepo({ 'package.json': PKG_OLD });
     const pushed = await pushAsMod();
-    await expect(caller(OWNER).resolve({ id: pushed.id, outcome: 'merged' })).rejects.toMatchObject(
-      { code: 'BAD_REQUEST' }
-    );
+    await expect(
+      caller(OWNER).resolve({ id: pushed.id, outcome: 'merged', mergeCommitSha: 'not-a-commit' })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect((await updateRows())[0]).toMatchObject({ status: 'pending', merge_commit_sha: null });
     await expect(
       caller(OTHER).resolve({ id: pushed.id, outcome: 'conflicted' })
     ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Update not found' });
@@ -1198,6 +1199,31 @@ describe('the owner API', () => {
     await expect(
       caller(OWNER).resolve({ id: pushed.id, outcome: 'conflicted' })
     ).rejects.toMatchObject({ code: 'CONFLICT' });
+  });
+});
+
+describe('resolve: merged outside git (no merge commit)', () => {
+  it('🔴 records `merged` with no commit, clears `conflicted`, and stays owner-only', async () => {
+    await existingSourceRepo({ 'package.json': PKG_OLD });
+    const pushed = await pushAsMod();
+    // Not the app's owner or collaborator: refused exactly as with a commit.
+    await expect(caller(OTHER).resolve({ id: pushed.id, outcome: 'merged' })).rejects.toMatchObject(
+      { code: 'NOT_FOUND', message: 'Update not found' }
+    );
+    // The CLI could not merge it at first...
+    await caller(OWNER).resolve({ id: pushed.id, outcome: 'conflicted' });
+    // ...then applied it to an app directory that is not a git checkout.
+    const out = await caller(EDITOR).resolve({ id: pushed.id, outcome: 'merged' });
+    expect(out.update).toMatchObject({ id: pushed.id, status: 'merged' });
+    expect((await updateRows())[0]).toMatchObject({
+      status: 'merged',
+      merge_commit_sha: null,
+      resolved_by_user_id: EDITOR,
+    });
+    expect(await caller(OWNER).listPending({ slug: SLUG })).toEqual({ updates: [] });
+    // Reported again the same way: a no-op.
+    await caller(OWNER).resolve({ id: pushed.id, outcome: 'merged' });
+    expect((await updateRows())[0]).toMatchObject({ merge_commit_sha: null, resolved_by_user_id: EDITOR });
   });
 });
 

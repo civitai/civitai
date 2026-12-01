@@ -3,7 +3,7 @@ import { readerArticleBody } from '~/server/utils/article-body-media';
 import { servableArticleImage } from '~/shared/utils/article-card-image';
 import { isMinorMatureImage, withoutMinorFlag } from '~/server/common/image-visibility';
 import { dbWrite } from '~/server/db/client';
-import { getArticleImageHolds } from '~/server/services/article-image-holds';
+import { getArticleImageHolds, getBodyUrlsWithRows } from '~/server/services/article-image-holds';
 import {
   SIGNED_OUT_REPORT_LISTED,
   type ReportListedViewer,
@@ -13,6 +13,7 @@ import { sysRedis } from '~/server/redis/client';
 import type { ImageMetaProps } from '~/server/schema/image.schema';
 import type { ImageMetadata } from '~/server/schema/media.schema';
 import { connectionImageExists, imageSelect } from '~/server/selectors/image.selector';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import { userWithCosmeticsSelect } from '~/server/selectors/user.selector';
 import {
   AccessTokenLimitError,
@@ -271,14 +272,15 @@ export async function getArticleByShareToken({
     viewer: { userId: viewerId, ...reportListedViewer },
     db: dbWrite,
   });
+  const bodyImages = connections.map((c) => c.image);
+  const rowUrls = await getBodyUrlsWithRows(
+    [article.content],
+    bodyImages.map((image) => image.url),
+    dbWrite
+  );
   return {
     status: 'ok',
-    article: toSharedArticle(
-      article,
-      connections.map((c) => c.image),
-      withheldByModel,
-      listedHidden
-    ),
+    article: toSharedArticle(article, bodyImages, withheldByModel, listedHidden, rowUrls),
   };
 }
 
@@ -339,11 +341,16 @@ function toSharedArticle(
   })[],
   /** Cover or banner images their model withholds. */
   withheldByModel: Set<number>,
-  listedHidden: Set<number>
+  listedHidden: Set<number>,
+  /** Body uuids with an `Image` row (`getBodyUrlsWithRows`). */
+  rowUrls: Set<string>
 ) {
   const { id, title, nsfwLevel, updatedAt } = article;
   // A link holder is a reader: media only its owner and moderators may get leaves the body.
-  const body = readerArticleBody(article.content ?? '', contentImages, listedHidden);
+  const body = readerArticleBody(article.content ?? '', contentImages, listedHidden, {
+    rowUrls,
+    ownerId: article.userId,
+  });
   const servable = body.kept;
   const content = article.content && body.content;
   const { bannedAt: _bannedAt, muted: _muted, ...user } = article.user;
@@ -357,13 +364,17 @@ function toSharedArticle(
     !isMinorMatureImage(image)
       ? image
       : undefined;
-  const toShared = (image: Row) => ({
-    ...withoutMinorFlag(image),
-    nsfwLevel: image.nsfwLevel as NsfwLevel,
-    meta: image.meta as ImageMetaProps,
-    metadata: image.metadata as ImageMetadata,
-    tags: image.tags.flatMap((x) => x.tag.id),
-  });
+  const toShared = (image: Row) =>
+    imageForViewer(
+      {
+        ...withoutMinorFlag(image),
+        nsfwLevel: image.nsfwLevel as NsfwLevel,
+        meta: image.meta as ImageMetaProps,
+        metadata: image.metadata as ImageMetadata,
+        tags: image.tags.flatMap((x) => x.tag.id),
+      },
+      false
+    );
   const coverImage = shown(article.coverImage);
   const bannerImage = shown(article.bannerImage);
   return {
@@ -378,6 +389,7 @@ function toSharedArticle(
       ({
         ingestion: _ingestion,
         needsReview: _needsReview,
+        blockedFor: _blockedFor,
         tosViolation: _tosViolation,
         modelRestricted: _modelRestricted,
         minor: _minor,

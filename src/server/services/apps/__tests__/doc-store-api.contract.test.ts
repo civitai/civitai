@@ -65,6 +65,8 @@ const h = vi.hoisted(() => ({
   unchangedWritesApps: new Set<string>(),
   /** The app ids `app-blocks-storage-index-backfill` is on for; none unless a case sets it. */
   indexBackfillApps: new Set<string>(),
+  /** The app ids `app-blocks-storage-serve-time` is on for; none unless a case sets it. */
+  serveTimeApps: new Set<string>(),
   /** The viewer-keyed switch (`app-blocks-storage-viewer-keyed-open`), by collection: absent is closed. */
   vkOpen: new Map<string, boolean>(),
   isFlipt: undefined as unknown as ReturnType<
@@ -85,6 +87,9 @@ vi.mock('~/server/flipt/client', async (importOriginal) => {
     if (flag === ENFORCE_FLAG) return h.moderationMode === 'enforce';
     if (flag === DOC_LEVELS_FLAG) return h.docLevels;
     if (flag === UNCHANGED_WRITES_FLAG) return h.unchangedWritesApps.has(entityId ?? '');
+    if (flag === 'app-blocks-storage-serve-time') {
+      return context === undefined && h.serveTimeApps.has(entityId ?? '');
+    }
     if (flag === 'app-blocks-storage-index-backfill') {
       return context === undefined && h.indexBackfillApps.has(entityId ?? '');
     }
@@ -759,6 +764,7 @@ beforeEach(() => {
   h.moderationMode = 'enforce';
   h.docLevels = false;
   h.indexBackfillApps = new Set();
+  h.serveTimeApps = new Set();
   h.ch.capture = false;
   h.ch.inserts = [];
   h.users.clear();
@@ -1138,7 +1144,7 @@ describe('namespaces per token kind', () => {
 
     beforeEach(() => {
       // Any app's history is the one above, so a write that WERE stamped would carry a major.
-      dbMock.dbRead.appBlockPublishRequest.findMany.mockImplementation(
+      dbMock.dbWrite.appBlockPublishRequest.findMany.mockImplementation(
         async ({ where }: { where: { appBlockId: string } }) => historyOf(where.appBlockId)
       );
     });
@@ -1223,6 +1229,188 @@ describe('namespaces per token kind', () => {
       ).toBe(200);
       expect(await majorOf(pubreq.id, ns, 'k1')).toEqual([97]);
     });
+  });
+});
+
+describe('serve-time reads (app-blocks-storage-serve-time): a stored body served at the current major', () => {
+  // `prefs` @v1 {name, keep} (closed) → @v2 {title, keep} by a rename, at the enforced manifest.
+  // `notes` had a schema at @v1 and lost it at the enforced manifest: @v2, no steps.
+  const R1 = {
+    type: 'object',
+    additionalProperties: false,
+    properties: { name: { type: 'string' }, keep: { type: 'number' } },
+  };
+  const R2 = {
+    type: 'object',
+    additionalProperties: false,
+    properties: { title: { type: 'string' }, keep: { type: 'number' } },
+  };
+  const collections = contract.storage.collections as Record<string, object>;
+  const V1 = {
+    ...MANIFEST,
+    storage: {
+      collections: {
+        ...collections,
+        prefs: { visibility: 'private', schema: R1 },
+        notes: { ...collections.notes, schema: { type: 'object' } },
+      },
+    },
+  };
+  const HEAD = {
+    ...MANIFEST,
+    storage: {
+      collections: {
+        ...collections,
+        prefs: {
+          visibility: 'private',
+          schema: R2,
+          migrations: [{ op: 'rename', from: '/name', to: '/title' }],
+        },
+      },
+    },
+  };
+  const V1_BODY = { name: 'Sage', keep: 31 };
+  const V2_BODY = { title: 'Sage', keep: 31 };
+
+  beforeEach(() => {
+    dbMock.dbWrite.appBlockPublishRequest.findMany.mockImplementation(
+      async ({ where }: { where: { appBlockId: string } }) => [
+        {
+          id: `pubreq_${where.appBlockId}_v1`,
+          manifest: V1,
+          reviewedAt: new Date('2026-10-01T00:00:00Z'),
+        },
+      ]
+    );
+  });
+
+  /** A document written under @v1, as a write before the rename stamped it. */
+  async function seedV1(
+    appId: string,
+    uid: number,
+    coll: string,
+    key: string,
+    data: object,
+    ns = 'prod'
+  ) {
+    const config = parseManifestStorage(V1).collections.get(coll);
+    if (!config) throw new Error(`V1 does not declare ${coll}`);
+    await liveStore.put(
+      { appId, ns, viewerUid: uid },
+      { name: coll, config, schemaMajor: 1 },
+      key,
+      data as Record<string, unknown>
+    );
+  }
+  const stored = async (appId: string, key: string) =>
+    harness.raw(
+      `SELECT d.data, d.version, d.schema_major FROM appdata.doc d WHERE d.app_id = $1 AND d.ns = 'prod' AND d.key = $2`,
+      [appId, key]
+    );
+
+  it('control: the history and the enforced manifest parse, so the derivation replays them', () => {
+    expect(parseManifestStorage(V1).errors).toEqual([]);
+    expect(parseManifestStorage(HEAD).errors).toEqual([]);
+  });
+
+  it('🔴 with the flag on, get, getMany and list serve a @v1 body at @v2; off, as stored', async () => {
+    const { A } = freshApps('approved', HEAD);
+    await seedV1(A.id, VIEWER_IDS.v1, 'prefs', 'k1', V1_BODY);
+    const t = await mint({ app: A, uid: VIEWER_IDS.v1, scopes: contract.defaultScopes });
+    const reads = async () => {
+      const get = await call({ token: t, method: 'GET', path: '/prefs/k1' });
+      const many = await call({
+        token: t,
+        method: 'POST',
+        path: '/_get/prefs',
+        body: { keys: ['k1'] },
+      });
+      const list = await call({ token: t, method: 'GET', path: '/prefs' });
+      return [get, many, list].map((r) => r.status === 200 && r.body);
+    };
+
+    const off = await reads();
+    expect(off[0]).toMatchObject({ key: 'k1', data: V1_BODY });
+    expect(off[1]).toMatchObject({ items: [{ key: 'k1', data: V1_BODY }] });
+    expect(off[2]).toMatchObject({ items: [{ key: 'k1', data: V1_BODY }] });
+
+    h.serveTimeApps = new Set([A.id]);
+    const [get, many, list] = await reads();
+    expect(get).toMatchObject({ key: 'k1', data: V2_BODY, version: 1 });
+    expect(many).toMatchObject({ items: [{ key: 'k1', data: V2_BODY }] });
+    expect(list).toMatchObject({ items: [{ key: 'k1', data: V2_BODY }] });
+    // Served, never rewritten.
+    expect(await stored(A.id, 'k1')).toEqual([{ data: V1_BODY, version: 1, schema_major: 1 }]);
+  });
+
+  it('🔴 the flag is read for the app whose documents these are (the production namespace only)', async () => {
+    const { A, B } = freshApps('approved', HEAD);
+    await seedV1(A.id, VIEWER_IDS.v1, 'prefs', 'k1', V1_BODY);
+    const t = await mint({ app: A, uid: VIEWER_IDS.v1, scopes: contract.defaultScopes });
+    h.serveTimeApps = new Set([B.id]);
+    const before = h.isFlipt.mock.calls.length;
+    const r = await call({ token: t, method: 'GET', path: '/prefs/k1' });
+    expect(r.body).toMatchObject({ data: V1_BODY });
+    const entities = h.isFlipt.mock.calls
+      .slice(before)
+      .filter(([flag]) => flag === 'app-blocks-storage-serve-time')
+      .map(([, entityId]) => entityId);
+    expect(entities).toEqual([A.id]);
+  });
+
+  it('🔴 a development namespace is never served, even with the flag on and a stamp present', async () => {
+    const { A } = freshApps('approved', HEAD);
+    const ns = `dev:${VIEWER_IDS.v2}`;
+    // A dev write is never stamped; the stamp is set here so a served read WOULD carry the body.
+    await seedV1(A.id, VIEWER_IDS.v2, 'prefs', 'k1', V1_BODY, ns);
+    h.serveTimeApps = new Set([A.id]);
+    const dev = await mintDevReal(A, VIEWER_IDS.v2, contract.defaultScopes);
+    const r = await call({ token: dev, method: 'GET', path: '/prefs/k1' });
+    expect(r.body).toMatchObject({ data: V1_BODY });
+    // Control: the same body, stamped the same, in production is served.
+    await seedV1(A.id, VIEWER_IDS.v2, 'prefs', 'k1', V1_BODY);
+    const prod = await mint({ app: A, uid: VIEWER_IDS.v2, scopes: contract.defaultScopes });
+    expect((await call({ token: prod, method: 'GET', path: '/prefs/k1' })).body).toMatchObject({
+      data: V2_BODY,
+    });
+  });
+
+  it('invariant guard: a stamp above the current major (a late hold restored the prior manifest) is served as stored, never a 500', async () => {
+    const { A } = freshApps('approved', HEAD);
+    await seedV1(A.id, VIEWER_IDS.v1, 'prefs', 'k1', V1_BODY);
+    await harness.raw(
+      `UPDATE appdata.doc d SET schema_major = 9 WHERE d.app_id = $1 AND d.ns = 'prod' AND d.key = 'k1'`,
+      [A.id]
+    );
+    h.serveTimeApps = new Set([A.id]);
+    const t = await mint({ app: A, uid: VIEWER_IDS.v1, scopes: contract.defaultScopes });
+    const get = await call({ token: t, method: 'GET', path: '/prefs/k1' });
+    expect([get.status, get.body]).toEqual([200, expect.objectContaining({ data: V1_BODY })]);
+    const list = await call({ token: t, method: 'GET', path: '/prefs' });
+    expect([list.status, list.body]).toEqual([
+      200,
+      expect.objectContaining({ items: [expect.objectContaining({ data: V1_BODY })] }),
+    ]);
+  });
+
+  it('🔴 with the flag on, an unchanged shared put of a document stamped with an older major is written, so it is re-stamped', async () => {
+    const { A } = freshApps('approved', HEAD);
+    await seedV1(A.id, VIEWER_IDS.v1, 'notes', 'n1', { t: 1 });
+    h.unchangedWritesApps = new Set([A.id]);
+    const t = await mint({ app: A, uid: VIEWER_IDS.v1, scopes: contract.defaultScopes });
+    const put = () =>
+      call({ token: t, method: 'PUT', path: '/notes/n1', body: { data: { t: 1 } } });
+
+    // Flag off: unchanged, nothing written (as before serve time).
+    expect((await put()).status).toBe(200);
+    expect(await stored(A.id, 'n1')).toEqual([{ data: { t: 1 }, version: 1, schema_major: 1 }]);
+
+    h.serveTimeApps = new Set([A.id]);
+    expect((await put()).status).toBe(200);
+    expect(await stored(A.id, 'n1')).toEqual([{ data: { t: 1 }, version: 2, schema_major: 2 }]);
+    // Now at its own stamp, the next identical put is unchanged again.
+    expect((await put()).status).toBe(200);
+    expect(await stored(A.id, 'n1')).toEqual([{ data: { t: 1 }, version: 2, schema_major: 2 }]);
   });
 });
 
@@ -2303,18 +2491,9 @@ describe('the public write answers carry no store seq or record id', () => {
   afterEach(() => {
     h.unchangedWritesApps = new Set();
   });
-  // A presented document, levels off: exactly these top-level fields.
-  const DOC_FIELDS = [
-    'author',
-    'counters',
-    'createdAt',
-    'data',
-    'key',
-    'marks',
-    'updatedAt',
-    'version',
-    'viewer',
-  ];
+  // A presented document, levels off: exactly these top-level fields (no `counters`, `marks` or
+  // `viewer`: section (a)).
+  const DOC_FIELDS = ['author', 'createdAt', 'data', 'key', 'updatedAt', 'version'];
   const expectPublicDoc = (r: Reply, status: number) => {
     expect(r.status).toBe(status);
     expect(Object.keys(r.body as object).sort()).toEqual(DOC_FIELDS);
@@ -3100,6 +3279,30 @@ describe('cross-app imports: a consumer acts as the viewer in the source app', (
     } finally {
       h.unchangedWritesApps = new Set();
     }
+  });
+
+  it('a write and a read through an import carry no counters, marks or viewer', async () => {
+    const { S, C } = importApps();
+    await grant(VIEWER_IDS.v1, C, S);
+    grantPublishInSource(VIEWER_IDS.v1, S);
+    const c = await as(C, VIEWER_IDS.v1);
+    const from = { from: S.blockId };
+    const put = await call({
+      token: c,
+      method: 'PUT',
+      path: '/board/i1',
+      query: from,
+      body: { data: { title: 'x' } },
+    });
+    const got = await call({ token: c, method: 'GET', path: '/board/i1', query: from });
+    const legacy = (b: unknown) =>
+      ['counters', 'marks', 'viewer'].filter((k) => k in (b as object));
+    expect([put.status, got.status, (got.body as { data: unknown }).data]).toEqual([
+      200,
+      200,
+      { title: 'x' },
+    ]);
+    expect([legacy(put.body), legacy(got.body)]).toEqual([[], []]);
   });
 
   it('without a grant: 403 consent_required naming the scope and the source', async () => {
@@ -4413,7 +4616,7 @@ describe('cross-app imports: a consumer acts as the viewer in the source app', (
       ...consumer.storage.collections.notes,
       schema: { type: 'object' },
     };
-    dbMock.dbRead.appBlockPublishRequest.findMany.mockImplementation(
+    dbMock.dbWrite.appBlockPublishRequest.findMany.mockImplementation(
       async ({ where }: { where: { appBlockId: string } }) =>
         where.appBlockId === S.id
           ? [
@@ -4449,6 +4652,59 @@ describe('cross-app imports: a consumer acts as the viewer in the source app', (
       `SELECT d.app_id, d.schema_major FROM appdata.doc d WHERE d.key = 'own-stamp'`
     );
     expect(own).toEqual([{ app_id: C.id, schema_major: 1 }]);
+  });
+
+  it("🔴 a read through an import is served at the SOURCE app's current major, under the SOURCE app's flag", async () => {
+    const { S, C } = importApps();
+    const closed = (properties: Record<string, unknown>) => ({
+      type: 'object',
+      additionalProperties: false,
+      properties,
+    });
+    const R1 = closed({ name: { type: 'string' }, keep: { type: 'number' } });
+    const R2 = closed({ title: { type: 'string' }, keep: { type: 'number' } });
+    const source = S.manifest as { storage: { collections: Record<string, object> } };
+    const sourceV1 = {
+      ...(S.manifest as object),
+      storage: {
+        collections: {
+          ...source.storage.collections,
+          notes: { visibility: 'private', schema: R1 },
+        },
+      },
+    };
+    source.storage.collections.notes = {
+      visibility: 'private',
+      schema: R2,
+      migrations: [{ op: 'rename', from: '/name', to: '/title' }],
+    };
+    dbMock.dbWrite.appBlockPublishRequest.findMany.mockImplementation(
+      async ({ where }: { where: { appBlockId: string } }) =>
+        where.appBlockId === S.id
+          ? [{ id: `pubreq_${S.id}_v1`, manifest: sourceV1, reviewedAt: new Date('2026-10-01') }]
+          : []
+    );
+    const config = parseManifestStorage(sourceV1).collections.get('notes');
+    if (!config) throw new Error('sourceV1 does not declare notes');
+    await liveStore.put(
+      { appId: S.id, ns: 'prod', viewerUid: VIEWER_IDS.v1 },
+      { name: 'notes', config, schemaMajor: 1 },
+      'n-served',
+      { name: 'Sage', keep: 37 }
+    );
+    await grant(VIEWER_IDS.v1, C, S);
+    const c = await as(C, VIEWER_IDS.v1);
+    const read = () =>
+      call({ token: c, method: 'GET', path: '/notes/n-served', query: { from: S.blockId } });
+
+    // The CONSUMER's flag does not serve the source's documents.
+    h.serveTimeApps = new Set([C.id]);
+    expect((await read()).body).toMatchObject({ data: { name: 'Sage', keep: 37 } });
+
+    h.serveTimeApps = new Set([S.id]);
+    const served = await read();
+    expect(served.status).toBe(200);
+    expect(served.body).toMatchObject({ key: 'n-served', data: { title: 'Sage', keep: 37 } });
   });
 });
 
@@ -4571,14 +4827,11 @@ describe('content levels (app-blocks-shared-doc-levels): read gate and read-only
     expect(got.status).toBe(200);
     expect(Object.keys(got.body as object).sort()).toEqual([
       'author',
-      'counters',
       'createdAt',
       'data',
       'key',
-      'marks',
       'updatedAt',
       'version',
-      'viewer',
     ]);
     expect(await stored(A.id, 'p1')).toEqual({ level: null, rating_status: null });
   });
@@ -5571,11 +5824,11 @@ describe('viewer-keyed documents', () => {
 // ---------------------------------------------------------------------------
 // Rollout step 5 (docs/app-storage-generic-core.md): marks, counters, their tallies, counter
 // documents and server-side publish are REMOVED. Pinned here:
-//   (a) every document reply still carries `counters: {}`, `marks: {}` and `viewer`, because
-//       `@civitai/sdk` 0.14 through 0.32 refuses a document without them (its `toDocument`, the
-//       same code in each of those releases, ported below as `sdk030ToDocument` and checked
-//       against a reply that lacks them). They stay while any approved app runs 0.32 or older.
-//       An info reply's collections, by contrast, carry no `counters` or `marks` (see (b));
+//   (a) no document reply carries `counters`, `marks` or `viewer`. `@civitai/sdk` 0.14 through
+//       0.32 refuses such a reply (its `toDocument`, the same code in each of those releases,
+//       ported below as `sdk030ToDocument`), which is why an app that declares storage cannot be
+//       submitted or approved on one (`storage-sdk-floor.ts`). An info reply's collections carry
+//       no `counters` or `marks` either (see (b));
 //   (b) approved manifests that still DECLARE marks, counters or `write: "none"` (the shapes two
 //       approved apps hold) keep parsing and serving: their plain documents work, the
 //       declarations are inert, and `write: "none"` is read-only, never `own`;
@@ -5719,7 +5972,11 @@ const NO_TALLY_ROWS = { doc_tally: 0, doc_mark: 0, mark_head: 0 };
 // (a) The SDK compatibility fields
 // ---------------------------------------------------------------------------
 
-describe('(a) every document reply carries empty counters, marks and viewer (SDK 0.14-0.32 compatibility)', () => {
+describe('(a) no document reply carries counters, marks or viewer', () => {
+  const LEGACY = ['counters', 'marks', 'viewer'];
+  /** The legacy keys a reply body carries: `[]` is the contract. */
+  const legacyKeys = (d: unknown) => LEGACY.filter((k) => k in (d as object));
+
   it('the port of the SDK parse refuses a reply without them (instrument control)', () => {
     const doc = {
       key: 'k',
@@ -5740,57 +5997,80 @@ describe('(a) every document reply carries empty counters, marks and viewer (SDK
     ).toMatchObject({ key: 'k', counters: {}, marks: {}, viewer: null });
   });
 
-  it('put, get, list and get-many answer counters {}, marks {} and viewer {marks: []} on every collection, a declaring one included; anonymous reads answer viewer null', async () => {
+  it('create, put, an unchanged put, get, list and get-many (signed in) and an anonymous get carry none of them, on a declaring collection too', async () => {
     const app = freshApps('approved', GONE_MANIFEST).A;
-    const t = await goneMint(app, VIEWER_IDS.v1);
-    const anon = await goneMint(app, null);
-    const written = [
-      await goneOk(call({ token: t, method: 'PUT', path: '/prefs/p1', body: { data: { n: 1 } } })),
-      await goneOk(call({ token: t, method: 'PUT', path: '/board/b1', body: { data: { n: 2 } } })),
-      await goneOk(call({ token: t, method: 'PUT', path: '/posts/s1', body: { data: { n: 3 } } })),
-    ];
-    const signedIn = [
-      ...written,
-      await goneOk(call({ token: t, method: 'GET', path: '/posts/s1' })),
-      await goneOk(call({ token: t, method: 'GET', path: '/prefs/p1' })),
-    ];
-    for (const r of signedIn) {
-      expect({
-        counters: goneBody(r).counters,
-        marks: goneBody(r).marks,
-        viewer: goneBody(r).viewer,
-      }).toEqual({
-        counters: {},
-        marks: {},
-        viewer: { marks: [] },
-      });
-      expect(() => sdk030ToDocument(goneBody(r), 'get')).not.toThrow();
-    }
-    const list = await goneOk(call({ token: t, method: 'GET', path: '/posts' }));
-    const many = await goneOk(
-      call({ token: t, method: 'POST', path: '/_get/posts', body: { keys: ['s1'] } })
-    );
-    for (const items of [goneBody(list).items, goneBody(many).items] as Record<
-      string,
-      unknown
-    >[][]) {
-      expect(items.map((d) => [d.key, d.counters, d.marks, d.viewer])).toEqual([
-        ['s1', {}, {}, { marks: [] }],
+    h.unchangedWritesApps = new Set([app.id]);
+    try {
+      const t = await goneMint(app, VIEWER_IDS.v1);
+      const anon = await goneMint(app, null);
+      const put = { token: t, method: 'PUT', path: '/posts/s1', body: { data: { n: 3 } } };
+      const docs: [string, unknown][] = [
+        [
+          'create',
+          goneBody(
+            await goneOk(
+              call({ token: t, method: 'POST', path: '/board', body: { data: {} } }),
+              201
+            )
+          ),
+        ],
+        [
+          'put private',
+          goneBody(
+            await goneOk(call({ token: t, method: 'PUT', path: '/prefs/p1', body: { data: {} } }))
+          ),
+        ],
+        ['put shared', goneBody(await goneOk(call(put)))],
+        ['unchanged put', goneBody(await goneOk(call(put)))],
+        ['get', goneBody(await goneOk(call({ token: t, method: 'GET', path: '/posts/s1' })))],
+        [
+          'get private',
+          goneBody(await goneOk(call({ token: t, method: 'GET', path: '/prefs/p1' }))),
+        ],
+        [
+          'anonymous get',
+          goneBody(await goneOk(call({ token: anon, method: 'GET', path: '/posts/s1' }))),
+        ],
+      ];
+      const list = await goneOk(call({ token: t, method: 'GET', path: '/posts' }));
+      const many = await goneOk(
+        call({ token: t, method: 'POST', path: '/_get/posts', body: { keys: ['s1'] } })
+      );
+      for (const d of goneBody(list).items as unknown[]) docs.push(['list item', d]);
+      for (const d of goneBody(many).items as unknown[]) docs.push(['get-many item', d]);
+      // Every shape answered a document (the list and get-many each held one).
+      expect(docs.map(([op]) => op)).toEqual([
+        'create',
+        'put private',
+        'put shared',
+        'unchanged put',
+        'get',
+        'get private',
+        'anonymous get',
+        'list item',
+        'get-many item',
       ]);
+      expect(docs.map(([op, d]) => [op, legacyKeys(d)])).toEqual(docs.map(([op]) => [op, []]));
+    } finally {
+      h.unchangedWritesApps = new Set();
     }
-    // An anonymous reader of the shared collections: viewer null, the rest the same.
-    for (const path of ['/posts/s1', '/board/b1']) {
-      const r = await goneOk(call({ token: anon, method: 'GET', path }));
-      expect({
-        counters: goneBody(r).counters,
-        marks: goneBody(r).marks,
-        viewer: goneBody(r).viewer,
-      }).toEqual({
-        counters: {},
-        marks: {},
-        viewer: null,
-      });
-      expect(() => sdk030ToDocument(goneBody(r), 'get')).not.toThrow();
+  });
+
+  it('a viewer-keyed `@me` put and get carry none of them', async () => {
+    h.vkOpen = new Map([['votes', true]]);
+    envMock.set({ APP_STORAGE_VIEWER_KEY_SECRET: VK_SECRET });
+    try {
+      const t = await vkMint(vkApp(), VIEWER_IDS.v1);
+      const put = (await vkOk(vkPutMine(t, 'votes', VK_P1, { value: 1 }))).body;
+      const got = (await vkOk(vkGetMine(t, 'votes', VK_P1))).body;
+      expect([(got as { data: unknown }).data, legacyKeys(put), legacyKeys(got)]).toEqual([
+        { value: 1 },
+        [],
+        [],
+      ]);
+    } finally {
+      h.vkOpen = new Map();
+      envMock.set({ APP_STORAGE_VIEWER_KEY_SECRET: undefined });
     }
   });
 });
@@ -5846,10 +6126,10 @@ describe('(b) an approved manifest declaring marks, counters or write "none" kee
     const put = await goneOk(
       call({ token: t, method: 'PUT', path: '/picks/pick-1', body: { data: { choice: 'b' } } })
     );
-    expect([goneBody(put).key, goneBody(put).data, goneBody(put).marks]).toEqual([
+    expect([goneBody(put).key, goneBody(put).data, 'marks' in goneBody(put)]).toEqual([
       'pick-1',
       { choice: 'b' },
-      {},
+      false,
     ]);
     await goneOk(call({ token: t, method: 'PUT', path: '/prefs/me', body: { data: { a: 1 } } }));
     const listed = await goneOk(call({ token: t, method: 'GET', path: '/picks' }));
@@ -6114,6 +6394,14 @@ describe('an index a reindex run is building (app-blocks-storage-index-backfill)
     ]);
   });
 
+  it('🔴 serve time on (backfill off): the building index is refused as with backfill on', async () => {
+    const { A, list, info } = await seeded();
+    h.serveTimeApps.add(A.id);
+    const r = await list({ sort: 'rank' });
+    expect([r.status, (r.body as { code?: string }).code]).toEqual([409, 'index_building']);
+    expect((await info()).indexStates).toEqual({ phase: 'ready', rank: 'building' });
+  });
+
   it('🔴 flag off: the same list is served as before, and info carries no index states', async () => {
     const { list, info } = await seeded();
     const r = await list({ sort: 'rank' });
@@ -6124,8 +6412,8 @@ describe('an index a reindex run is building (app-blocks-storage-index-backfill)
 
 // ---------------------------------------------------------------------------
 // EXTENSIONS in info: while the `extensions` switch is on, a collection declared with `extends`
-// names its base, so `@civitai/sdk`'s `extended()` can refuse a collection that is not one; off
-// (the compile-time default, and the rollback lever), info names none. The base's blockId and
+// names its base, so `@civitai/sdk`'s `extended()` can refuse a collection that is not one (on is
+// the compile-time default); off (the rollback lever), info names none. The base's blockId and
 // collection name are distinct from every other string in the fixture.
 // ---------------------------------------------------------------------------
 
@@ -6201,7 +6489,7 @@ describe('info: an extension collection names its base only while extensions are
     expect(Object.keys(collections.scratch).sort()).toEqual(PLAIN_KEYS);
   });
 
-  it('switch OFF (the compile-time default, through the real route): no extends key, though the manifest declares one', async () => {
+  it('switch ON (the compile-time default, through the real route): carries extends on the extension only', async () => {
     const app = freshApps('approved', EXT_MANIFEST).A;
     const t = await mint({ app, uid: VIEWER_IDS.v1, scopes: EXT_SCOPES });
     const collections = collectionsOf(await call({ token: t, method: 'GET', path: '' }));
@@ -6210,12 +6498,13 @@ describe('info: an extension collection names its base only while extensions are
       visibility: 'private',
       indexes: { stars: 'number' },
       showAuthor: false,
+      extends: { from: 'ext-base-app-41', collection: 'ledger_rows' },
     });
-    expect(Object.keys(collections.annotations).sort()).toEqual(PLAIN_KEYS);
+    expect(Object.keys(collections.annotations).sort()).toEqual(['extends', ...PLAIN_KEYS]);
     expect(Object.keys(collections.scratch).sort()).toEqual(PLAIN_KEYS);
   });
 
-  it('switch OFF passed explicitly: no extends key either', async () => {
+  it('switch OFF passed explicitly (the rollback): no extends key, though the manifest declares one', async () => {
     const app = freshApps('approved', EXT_MANIFEST).A;
     const t = await mint({ app, uid: VIEWER_IDS.v1, scopes: EXT_SCOPES });
     const collections = collectionsOf(
@@ -6227,6 +6516,13 @@ describe('info: an extension collection names its base only while extensions are
         path: '',
       })
     );
+    expect(collections.annotations).toEqual({
+      kind: 'docs',
+      visibility: 'private',
+      indexes: { stars: 'number' },
+      showAuthor: false,
+    });
     expect(Object.keys(collections.annotations).sort()).toEqual(PLAIN_KEYS);
+    expect(Object.keys(collections.scratch).sort()).toEqual(PLAIN_KEYS);
   });
 });

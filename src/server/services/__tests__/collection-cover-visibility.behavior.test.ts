@@ -104,6 +104,7 @@ const STRANGER_UPLOAD = 208; // postless upload by a stranger
 const MANAGER_UPLOAD = 209; // postless upload by a manager of the collection
 const VIEWER_REMOVED = 210; // the viewer's own removed image
 const VIEW_ONLY_UPLOAD = 211; // postless upload by a contributor without manage rights
+const SONG_COVER = 299; // stranger's song on a published public post
 const OTHER_MANAGER_UPLOAD = 212; // postless upload by a manager of a different collection
 const PENDING_SCAN = 214; // stranger's image whose scan hasn't finished
 const OWNER_REMOVED = 215; // the collection owner's own removed upload
@@ -132,6 +133,7 @@ beforeAll(async () => {
     CREATE TABLE "UserEngagement" ("userId" int, "targetUserId" int, type "UserEngagementType");
     CREATE TABLE "ServiceDealFile" (id serial PRIMARY KEY, "imageId" int, "scanKey" text);
     CREATE TABLE "Image" (
+      type text NOT NULL DEFAULT 'image',
       minor boolean DEFAULT false,
       "id"              integer PRIMARY KEY,
       "userId"          integer NOT NULL,
@@ -153,8 +155,9 @@ beforeAll(async () => {
       "modelVersionId" integer
     );
     CREATE TYPE "ModelModifier" AS ENUM ('Archived', 'TakenDown');
-    CREATE TABLE "Model" ("id" integer PRIMARY KEY, "userId" integer, "mode" "ModelModifier", minor boolean NOT NULL DEFAULT false, "sfwOnly" boolean NOT NULL DEFAULT false, "gallerySettings" jsonb);
+    CREATE TABLE "Model" ("id" integer PRIMARY KEY, "userId" integer, "mode" "ModelModifier", minor boolean NOT NULL DEFAULT false, "sfwOnly" boolean NOT NULL DEFAULT false, "gallerySettings" jsonb, poi boolean NOT NULL DEFAULT false);
     CREATE TABLE "ModelVersion" ("id" integer PRIMARY KEY, "modelId" integer NOT NULL);
+    CREATE TABLE "CsamReport" (id serial PRIMARY KEY, images jsonb);
     CREATE TYPE "CollectionContributorPermission" AS ENUM ('VIEW', 'ADD', 'ADD_REVIEW', 'MANAGE');
     CREATE TABLE "CollectionContributor" (
       "collectionId" integer NOT NULL, "userId" integer NOT NULL,
@@ -203,6 +206,7 @@ beforeAll(async () => {
       (${OTHER_MANAGER_UPLOAD}, ${OTHER_MANAGER}, NULL, 'Scanned', NULL, NULL);
     INSERT INTO "Image" ("id", "userId", "postId", "nsfwLevel") VALUES (${REMOVED_LEVEL}, ${STRANGER}, 1, 32);
     INSERT INTO "Image" ("id", "userId", "postId", "ingestion") VALUES (${PENDING_SCAN}, ${STRANGER}, 1, 'Pending');
+    INSERT INTO "Image" ("id", "userId", "postId", "type") VALUES (${SONG_COVER}, ${STRANGER}, 1, 'audio');
     INSERT INTO "Image" ("id", "userId", "postId", "nsfwLevel") VALUES (${UNRATED}, ${STRANGER}, 1, 0), (${VIEWER_UNRATED}, ${VIEWER}, 5, 0);
     INSERT INTO "Image" ("id", "userId", "postId", "nsfwLevel", "minor") VALUES
       (${MINOR_R}, ${VIEWER}, 5, 4, true),
@@ -277,6 +281,14 @@ describe('which covers a stranger is shown', () => {
   it("shows the image's owner their own unrated image, and nobody else", async () => {
     expect(await servable(VIEWER_UNRATED, { id: VIEWER })).toBe(true);
     expect(await servable(VIEWER_UNRATED, { id: STRANGER })).toBe(false);
+  });
+
+  // No viewer here holds the music flag.
+  it('shows a song as a cover only to its owner and staff', async () => {
+    expect(await servable(SONG_COVER)).toBe(false);
+    expect(await servable(SONG_COVER, { id: VIEWER })).toBe(false);
+    expect(await servable(SONG_COVER, { id: STRANGER })).toBe(true);
+    expect(await servable(SONG_COVER, { id: 99, isModerator: true })).toBe(true);
   });
 
   it('shows staff any cover', async () => {
@@ -469,11 +481,21 @@ describe('updateCollectionCoverImage', () => {
     imageId: number,
     isModerator = false,
     userId = OWNER,
-    asModerator = isModerator
+    asModerator = isModerator,
+    ownerView = true
   ) =>
     updateCollectionCoverImage({
-      input: { id: COLLECTION, imageId, userId, isModerator, asModerator },
+      input: { id: COLLECTION, imageId, userId, isModerator, asModerator, ownerView },
     });
+
+  it("sets the owner's own postless upload only with the owner's view (a session or full key)", async () => {
+    await expect(setCover(OWNER_UPLOAD, false, OWNER, false, false)).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    expect(dbMock.dbWrite.collection.update).not.toHaveBeenCalled();
+    await setCover(OWNER_UPLOAD);
+    expect(dbMock.dbWrite.collection.update).toHaveBeenCalledTimes(1);
+  });
 
   it("refuses the owner's own blocked image, which a moderator may set", async () => {
     await expect(setCover(OWNER_REMOVED)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
@@ -534,6 +556,7 @@ describe('updateCollectionCoverImage', () => {
             itemKey: 'imageId',
             ids: [REMOVED],
             userId: OWNER,
+            ownerView: true,
           }),
       ],
     ])(
@@ -549,6 +572,7 @@ describe('updateCollectionCoverImage', () => {
           itemKey: 'imageId',
           ids: [REMOVED],
           userId: OWNER,
+          ownerView: true,
           isModerator: true,
         })
       ).rejects.toMatchObject({ code: 'FORBIDDEN' });
@@ -560,6 +584,7 @@ describe('updateCollectionCoverImage', () => {
           itemKey: 'imageId',
           ids: [PUBLISHED],
           userId: OWNER,
+          ownerView: true,
         })
       ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     });
@@ -598,6 +623,7 @@ describe('upsertCollection with no cover sent', () => {
     vi.mocked(dbMock.dbWrite.collection.update).mockResolvedValue({ id: COLLECTION } as never);
     await upsertCollection({
       input: {
+        ownerView: true,
         id: COLLECTION,
         name: 'renamed',
         image: null,

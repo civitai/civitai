@@ -39,6 +39,7 @@ import {
   crucibleCoverListedWhere,
   crucibleCoverScanSelect,
   crucibleScannedSql,
+  levelsIntersecting,
 } from '~/server/services/crucible-visibility.sql';
 import type { HomeBlockMetaSchema } from '~/server/schema/home-block.schema';
 import { CrucibleSort } from '../schema/crucible.schema';
@@ -76,6 +77,8 @@ import type {
   OwnerRemoveCrucibleEntrySchema,
   WithdrawCrucibleEntrySchema,
   SetCrucibleEventTagsSchema,
+  StartingImageInput,
+  GetCrucibleStartingImagesSchema,
 } from '../schema/crucible.schema';
 import { calculateCrucibleSetupCost } from '../schema/crucible.schema';
 import type { CrucibleJudgingStatus, GetJudgingStatusesSchema } from '../schema/crucible.schema';
@@ -124,16 +127,13 @@ import {
 import {
   getAnchorVotesKey,
   getDismissedPairsKey,
+  getJudgeEntryVotesKey,
   getJudgesKey,
   getSysVoteOutcomesKey,
   getVoteOutcomesKey,
   getVotedPairsKey,
 } from '~/server/services/crucible-redis-keys';
-import {
-  getCrucibleJudgingConfig,
-  recordSessionVote,
-  resolveWatchSeconds,
-} from '~/server/services/crucible-judging-session';
+import { resolveWatchSeconds } from '~/server/services/crucible-judging-session';
 import type { RedisKeyTemplateSys, RedisKeyTemplateCache } from '~/server/redis/client';
 import { delIfValue } from '~/server/redis/atomic';
 import {
@@ -165,7 +165,18 @@ import { crucibleEloRedis } from '~/server/redis/crucible-elo.redis';
 import { Tracker } from '~/server/clickhouse/client';
 import { createLogger } from '~/utils/logging';
 import { createNotification } from '~/server/services/notification.service';
+import { isImageOwner } from '~/server/services/util.service';
 import { resolveCoverImageId } from '~/server/services/cover-image.service';
+import { getEngineRefusal } from '~/shared/utils/remix-tier';
+import {
+  getStartingImages,
+  isUsableStartingImage,
+  startingImageSelect,
+  updateCrucibleStartingImageNsfwLevels,
+  writeStartingImageConnections,
+  type StartingImage,
+} from '~/server/services/crucible-starting-image-rules';
+
 import { isNonSfwForGreen } from '~/server/games/daily-challenge/challenge-currency';
 import {
   getEffectiveBrowsingLevel,
@@ -635,6 +646,7 @@ export const createCrucible = async ({
   description,
   coverImage,
   heroImage,
+  bannerAbove,
   nsfwLevel,
   contentType,
   entryFee,
@@ -646,6 +658,8 @@ export const createCrucible = async ({
   prizePositions,
   allowedResources,
   allowedBaseModels = [],
+  startingImages,
+  startingImageMode,
   duration,
   seededPrizePool,
   minViewSeconds,
@@ -696,6 +710,15 @@ export const createCrucible = async ({
   const heroImageId = heroImage
     ? await resolveCoverImageId({ coverImage: { ...heroImage, type: MediaType.image }, userId })
     : null;
+  const startingImageIds = startingImages?.length
+    ? await resolveStartingImages({
+        images: startingImages,
+        userId,
+        isModerator,
+        crucibleNsfwLevel: nsfwLevel,
+        crucibleContentType: contentType ?? MediaType.image,
+      })
+    : [];
 
   const setupCost = calculateCrucibleSetupCost(duration, prizeCustomized, requiresResources);
   const seedAmount = seededPrizePool ?? 0;
@@ -713,6 +736,7 @@ export const createCrucible = async ({
       description: description ?? null,
       imageId,
       heroImageId,
+      bannerAbove,
       buzzType,
       nsfwLevel,
       contentType,
@@ -731,6 +755,7 @@ export const createCrucible = async ({
         ? (allowedResources as Prisma.JsonArray)
         : Prisma.JsonNull,
       allowedBaseModels,
+      startingImageMode: startingImageIds.length ? startingImageMode : null,
       duration: duration * 60, // Convert hours to minutes for storage
       startAt: null,
       endAt: null,
@@ -741,14 +766,30 @@ export const createCrucible = async ({
 
   const chargeDetails = { entityId: created.id, duration, prizeCustomized };
   const deleteUnpaid = () =>
-    dbWrite.crucible.delete({ where: { id: created.id } }).catch((deleteError) => {
-      logToAxiom({
-        type: 'error',
-        name: 'crucible-unpaid-delete-failed',
-        message: `Failed to delete unpaid crucible ${created.id}: ${String(deleteError)}`,
-        crucibleId: created.id,
+    dbWrite
+      .$transaction([
+        ...writeStartingImageConnections(dbWrite, created.id, []),
+        dbWrite.crucible.delete({ where: { id: created.id } }),
+      ])
+      .catch((deleteError) => {
+        logToAxiom({
+          type: 'error',
+          name: 'crucible-unpaid-delete-failed',
+          message: `Failed to delete unpaid crucible ${created.id}: ${String(deleteError)}`,
+          crucibleId: created.id,
+        });
       });
-    });
+  if (startingImageIds.length) {
+    try {
+      await dbWrite.$transaction(
+        writeStartingImageConnections(dbWrite, created.id, startingImageIds)
+      );
+      await updateCrucibleStartingImageNsfwLevels([created.id]);
+    } catch (error) {
+      await deleteUnpaid();
+      throw error;
+    }
+  }
   const creatorCharge = { setupCost, seedAmount, details: chargeDetails };
   let charges: Awaited<ReturnType<typeof chargeCrucibleCreator>>;
   try {
@@ -832,13 +873,74 @@ export const createCrucible = async ({
       'database write failed',
       chargeDetails
     );
-    await dbWrite.crucible.delete({ where: { id: created.id } }).catch(() => undefined);
+    await deleteUnpaid();
     throw error;
   }
 
   await scanCrucible(opened.id);
   return opened;
 };
+
+const STARTING_IMAGES_IMAGE_ONLY = 'Starting images are for image crucibles only.';
+
+async function assertOwnStartingImage(imageId: number, userId: number) {
+  if (!(await isImageOwner({ userId, imageId, allowMods: false })))
+    throw throwAuthorizationError('Starting images must be your own images.');
+}
+
+/**
+ * The image ids for `images`, uploading new ones through the cover path (which queues their scan).
+ * A moderator may pick anyone's image; a creator only their own. An image already rated must be
+ * usable now; a fresh upload is checked when its scan lands, and is left out until then.
+ */
+export async function resolveStartingImages({
+  images,
+  userId,
+  isModerator,
+  crucibleNsfwLevel,
+  crucibleContentType,
+}: {
+  images: StartingImageInput[];
+  userId: number;
+  isModerator: boolean;
+  crucibleNsfwLevel: number;
+  crucibleContentType: string;
+}) {
+  // The check judges image entries only: on any other crucible no entry would ever get a verdict.
+  if (crucibleContentType !== MediaType.image)
+    throw throwBadRequestError(STARTING_IMAGES_IMAGE_ONLY);
+  const ids: number[] = [];
+  for (const image of images) {
+    const id = await resolveCoverImageId({
+      coverImage: { ...image, type: MediaType.image },
+      userId,
+      assertOwnership: isModerator
+        ? undefined
+        : (imageId) => assertOwnStartingImage(imageId, userId),
+    });
+    if (!ids.includes(id)) ids.push(id);
+  }
+  // primary: a just-created upload, or a flag that just landed.
+  const rows = await dbWrite.image.findMany({
+    where: { id: { in: ids } },
+    select: startingImageSelect,
+  });
+  if (rows.length !== ids.length) throw throwBadRequestError('A starting image no longer exists.');
+  for (const row of rows) {
+    if (row.type !== MediaType.image)
+      throw throwBadRequestError('Starting images must be images, not videos.');
+    if (row.ingestion !== ImageIngestionStatus.Scanned) continue;
+    if (row.nsfwLevel !== 0 && (row.nsfwLevel & crucibleNsfwLevel) === 0)
+      throw throwBadRequestError(
+        "A starting image is rated outside this crucible's content levels. Pick another image or allow its level."
+      );
+    if (!isUsableStartingImage(row, crucibleNsfwLevel))
+      throw throwBadRequestError(
+        getEngineRefusal(row) ?? "One of the starting images can't be used. Pick another image."
+      );
+  }
+  return ids;
+}
 
 export const buildCrucibleModerationText = ({
   name,
@@ -887,9 +989,6 @@ export async function scanCrucible(crucibleId: number, { forceRescan = false } =
     });
   }
 }
-
-const levelsIntersecting = (level: number) =>
-  Array.from({ length: 63 }, (_, i) => i + 1).filter((mask) => (mask & level) !== 0);
 
 type CrucibleViewer = {
   viewerId?: number;
@@ -1050,6 +1149,11 @@ const crucibleListedSql = (viewerLevel: number) => Prisma.sql`
       ? Prisma.sql`AND NOT c."textNsfw"`
       : Prisma.empty
   }
+  ${
+    viewerLevel > 0
+      ? Prisma.sql`AND (c."startingImageNsfwLevel" = 0 OR (c."startingImageNsfwLevel" & ${viewerLevel}) <> 0)`
+      : Prisma.empty
+  }
 `;
 
 /** A viewer always sees their own entries, whatever the image filter hides. */
@@ -1118,7 +1222,13 @@ async function assertRequiredModelsAllowContentLevel(versionIds: number[], nsfwL
     );
 }
 
-const PRESENTATION_FIELDS = ['name', 'description', 'coverImage', 'heroImage'] as const;
+const PRESENTATION_FIELDS = [
+  'name',
+  'description',
+  'coverImage',
+  'heroImage',
+  'bannerAbove',
+] as const;
 const CRUCIBLE_FIELD_LABELS: Record<string, string> = {
   nsfwLevel: 'content levels',
   contentType: 'content type',
@@ -1220,6 +1330,7 @@ export const updateCrucible = async ({
       buzzTransactionId: true,
       seedTransactionId: true,
       ingestion: true,
+      startingImageMode: true,
       image: { select: crucibleCoverScanSelect },
     },
   });
@@ -1334,6 +1445,10 @@ export const updateCrucible = async ({
   // A content type switch re-checks every pick, since an earlier one can now make the wrong media.
   if (canEditSettings || isModeratorFixingRunning) {
     const contentTypeChanged = next.contentType !== current.contentType;
+    if (contentTypeChanged && next.contentType !== MediaType.image && crucible.startingImageMode)
+      throw throwBadRequestError(
+        `${STARTING_IMAGES_IMAGE_ONLY} Remove its starting images before changing its content type.`
+      );
     await assertRequiredModelsMakeContentType(
       contentTypeChanged ? next.allowedResources : addedResources,
       next.contentType
@@ -1379,6 +1494,7 @@ export const updateCrucible = async ({
       : changes.heroImage === null
       ? { disconnect: true }
       : undefined,
+    bannerAbove: changes.bannerAbove,
     nsfwLevel: changes.nsfwLevel,
     ...(textChanged && { ingestion: CrucibleIngestionStatus.Pending, scannedAt: null }),
   };
@@ -1553,6 +1669,8 @@ export const updateCrucible = async ({
   }
 
   if (textChanged) await scanCrucible(id);
+  // Starting images count only inside the crucible's levels.
+  if (provided.includes('nsfwLevel')) await updateCrucibleStartingImageNsfwLevels([id]);
 
   // The update is conditional on the status read above, so only this edit made the crossing.
   if (crucible.status === CrucibleStatus.Pending && updated.status === CrucibleStatus.Active) {
@@ -1764,7 +1882,23 @@ export type CrucibleDetail = CrucibleDetailRow & {
   prizeWinners: CrucibleDisplayPrize[];
   /** Owner removals left in this crucible; null for everyone but its owner and moderators. */
   ownerRemovalsLeft: number | null;
+  /** Every starting image, usable or not, for the edit form; null for all but its owner and moderators.
+   * Entrants get theirs from `getCrucibleStartingImagesForViewer`, at their browsing level. */
+  managedStartingImages: CrucibleStartingImageView[] | null;
 };
+
+export type CrucibleStartingImageView = Pick<
+  StartingImage,
+  'id' | 'url' | 'type' | 'width' | 'height' | 'nsfwLevel'
+>;
+const toStartingImageView = ({
+  id,
+  url,
+  type,
+  width,
+  height,
+  nsfwLevel,
+}: StartingImage): CrucibleStartingImageView => ({ id, url, type, width, height, nsfwLevel });
 
 type PrizeCrucible = { id: number; prizePositions: PrizePosition[]; totalPrizePool: number };
 
@@ -1812,8 +1946,8 @@ export const getCrucibleDetail = async ({
   if (!crucible || isCrucibleBlockedForViewer(crucible, { isModerator, blockedCreatorIds }))
     return null;
 
-  const [paidEntryCounts, entrantCounts, { viewerEntries, viewerEntriesSoFar }] = await Promise.all(
-    [
+  const [paidEntryCounts, entrantCounts, { viewerEntries, viewerEntriesSoFar }, allStartingImages] =
+    await Promise.all([
       getPaidEntryCounts([id]),
       getEntrantCounts([id]),
       userId
@@ -1828,8 +1962,11 @@ export const getCrucibleDetail = async ({
               viewerEntriesSoFar: entries.length,
             }))
         : { viewerEntries: [], viewerEntriesSoFar: 0 },
-    ]
-  );
+      crucible.startingImageMode && (isModerator || (!!userId && userId === crucible.userId))
+        ? getStartingImages([id]).then((byCrucible) => byCrucible.get(id) ?? [])
+        : [],
+    ]);
+  const isManager = isModerator || (!!userId && userId === crucible.userId);
   // Judged on the stored cover: a restricted one is withheld below, but the page still shows.
   const hiddenByScan = isCrucibleHiddenByScan(crucible, { viewerId: userId, isModerator });
   // For the page's notice to its managers: the cover passed its checks but is restricted, so the
@@ -1896,7 +2033,72 @@ export const getCrucibleDetail = async ({
     viewerEntriesSoFar,
     prizeWinners,
     ownerRemovalsLeft,
+    // An owner sees an image no longer usable only if it is their own upload: a moderator may have
+    // picked someone else's, since blocked or flagged.
+    managedStartingImages: isModerator
+      ? allStartingImages.map(toStartingImageView)
+      : isManager
+      ? allStartingImages
+          .filter(
+            (image) =>
+              image.userId === crucible.userId || isUsableStartingImage(image, crucible.nsfwLevel)
+          )
+          .map(toStartingImageView)
+      : null,
   };
+};
+
+/**
+ * The starting images an entrant may edit, inside the viewer's browsing level, and how many usable
+ * ones that level hides. Gated as the crucible's own page is.
+ */
+export const getCrucibleStartingImagesForViewer = async ({
+  crucibleId,
+  browsingLevel,
+  userId,
+  isModerator = false,
+  isGreen = false,
+  blockedCreatorIds,
+}: GetCrucibleStartingImagesSchema & {
+  userId?: number;
+  isModerator?: boolean;
+  isGreen?: boolean;
+  blockedCreatorIds?: number[];
+}) => {
+  const crucible = await dbRead.crucible.findUnique({
+    where: { id: crucibleId },
+    select: {
+      userId: true,
+      nsfwLevel: true,
+      textNsfw: true,
+      ingestion: true,
+      takenDownAt: true,
+      startingImageMode: true,
+      image: { select: crucibleCoverScanSelect },
+    },
+  });
+  const viewer = { viewerId: userId, isModerator, isGreen, blockedCreatorIds };
+  if (
+    !crucible ||
+    isCrucibleTakenDownForViewer(crucible, viewer) ||
+    isCrucibleHiddenByScan(crucible, viewer) ||
+    isCrucibleOffSite(crucible, viewer) ||
+    isCrucibleBlockedForViewer(crucible, viewer)
+  )
+    throw throwNotFoundError('Crucible not found');
+  if (!crucible.startingImageMode) return { images: [], hiddenCount: 0 };
+
+  const usable = ((await getStartingImages([crucibleId])).get(crucibleId) ?? []).filter((image) =>
+    isUsableStartingImage(image, crucible.nsfwLevel)
+  );
+  const viewerLevel = getEffectiveBrowsingLevel({
+    isGreen,
+    isLoggedIn: !!userId,
+    requested: browsingLevel,
+  });
+  const shown =
+    viewerLevel > 0 ? usable.filter((image) => (image.nsfwLevel & viewerLevel) !== 0) : usable;
+  return { images: shown.map(toStartingImageView), hiddenCount: usable.length - shown.length };
 };
 
 export const getCrucibleEntries = async ({
@@ -2193,7 +2395,12 @@ export const getCrucibles = async <TSelect extends Prisma.CrucibleSelect>({
   ];
   if (effectiveLevel > 0) {
     const levels = levelsIntersecting(effectiveLevel);
-    visible.push({ nsfwLevel: { in: levels }, image: { nsfwLevel: { in: levels } } });
+    visible.push({
+      nsfwLevel: { in: levels },
+      image: { nsfwLevel: { in: levels } },
+      // Rated by its starting images like a model by its showcase: one in the viewer's level is enough.
+      startingImageNsfwLevel: { in: [0, ...levels] },
+    });
     if (!Flags.intersects(effectiveLevel, nsfwBrowsingLevelsFlag))
       visible.push({ textNsfw: false });
   }
@@ -3205,10 +3412,6 @@ function getServedPairKey(crucibleId: number, userId: number): RedisKeyTemplateS
   return `${REDIS_SYS_KEYS.CRUCIBLE.SERVED_PAIR}:${crucibleId}:${userId}` as RedisKeyTemplateSys;
 }
 
-function getJudgeEntryVotesKey(crucibleId: number, userId: number): RedisKeyTemplateSys {
-  return `${REDIS_SYS_KEYS.CRUCIBLE.JUDGE_ENTRY_VOTES}:${crucibleId}:${userId}` as RedisKeyTemplateSys;
-}
-
 const JUDGE_KEY_TTL_SECONDS = 30 * 24 * 60 * 60;
 
 /**
@@ -3969,7 +4172,6 @@ export const getJudgingPair = async ({
   excludeEntryIds,
   skippedPairs = [],
   browsingLevel,
-  judgingSessionId,
   isGreen = false,
   isModerator = false,
   blockedCreatorIds,
@@ -4099,7 +4301,6 @@ export const getJudgingPair = async ({
   const [leftSeconds, rightSeconds] = await resolveWatchSeconds({
     crucibleId,
     userId,
-    sessionId: judgingSessionId,
     minViewSeconds: crucible.minViewSeconds,
     entryIds: [left.id, right.id],
   });
@@ -4132,7 +4333,6 @@ export const submitVote = async ({
   loserEntryId,
   winnerWatchedMs,
   loserWatchedMs,
-  judgingSessionId,
   userId,
   blockedCreatorIds,
 }: SubmitVoteSchema & {
@@ -4180,7 +4380,6 @@ export const submitVote = async ({
   const [winnerSeconds, loserSeconds] = await resolveWatchSeconds({
     crucibleId,
     userId,
-    sessionId: judgingSessionId,
     minViewSeconds: crucible.minViewSeconds,
     entryIds: [winnerEntryId, loserEntryId],
   });
@@ -4311,16 +4510,6 @@ export const submitVote = async ({
     ),
     addJudge(crucibleId, userId),
     incrementUserVoteCount(userId),
-    crucible.minViewSeconds &&
-      getCrucibleJudgingConfig().then(({ sessionIdleSeconds }) =>
-        recordSessionVote({
-          crucibleId,
-          userId,
-          sessionId: judgingSessionId,
-          entryIds: [winnerEntryId, loserEntryId],
-          idleSeconds: sessionIdleSeconds,
-        })
-      ),
   ]);
 
   // Note: Pair was already marked as voted atomically at the start of this function

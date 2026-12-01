@@ -7,6 +7,7 @@ import { getPostDetail } from '~/server/services/post.service';
 import { getServerBrowsingLevel, getServerImageQueryFilters } from '~/server/utils/browsing-level';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { resolveSsrPrefetchCohort } from '~/server/utils/ssr-skip-prefetch';
+import { prefetchImageInfiniteForSsr } from '~/server/trpc/feed-go-ssr-prefetch';
 import { ssrClientOnlySectionsOn } from '~/server/utils/ssr-client-only-sections';
 import { Availability } from '~/shared/utils/prisma/enums';
 import { isNotFoundError, isPageId, rethrowSsrError } from '~/server/utils/ssr-not-found';
@@ -72,13 +73,20 @@ export const getServerSideProps = createServerSideProps({
           }),
           { isModerator: session?.user?.isModerator }
         );
-        if (imageFilters)
-          await ssg?.image.getInfinite.prefetchInfinite({
-            postId,
-            pending: !!session?.user,
-            withMeta: false,
-            include: [],
-            ...imageFilters,
+        // Node's resolver, or the same query answered by feed-go behind
+        // `feed-go-ssr-prefetch-infinite` (default off: exactly `prefetchInfinite`).
+        if (imageFilters && ssg)
+          await prefetchImageInfiniteForSsr({
+            ssg,
+            req: ctx.req,
+            session,
+            input: {
+              postId,
+              pending: !!session?.user,
+              withMeta: false,
+              include: [],
+              ...imageFilters,
+            },
           });
       }
       await ssg?.post.getContestCollectionDetails.prefetch({ id: postId });

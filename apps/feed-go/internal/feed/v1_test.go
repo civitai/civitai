@@ -371,12 +371,14 @@ func (f *fakeV1Sources) VersionShowcaseReadThrough(ctx context.Context, ids []in
 type fakeV1Gallery struct {
 	settings map[int]*GallerySettings
 	withheld map[int]bool
+	viewers  []int // each Withheld call's viewer id
 }
 
 func (g *fakeV1Gallery) SettingsMany(_ context.Context, ids []int) (map[int]*GallerySettings, error) {
 	return pickIDs(g.settings, ids), nil
 }
-func (g *fakeV1Gallery) Withheld(_ context.Context, ids []int, _ int) (bool, error) {
+func (g *fakeV1Gallery) Withheld(_ context.Context, ids []int, viewerID int) (bool, error) {
+	g.viewers = append(g.viewers, viewerID)
 	for _, id := range ids {
 		if g.withheld[id] {
 			return true, nil
@@ -605,6 +607,13 @@ func TestServeV1GalleryGates(t *testing.T) {
 	// Taken down: empty for everyone on this route, a moderator included, and no feed call.
 	if got != `{"items":[],"metadata":{}}` || len(f.feed.queries) != 0 || !f.trivial[0] {
 		t.Fatalf("withheld: body %s, feed calls %d, trivial %v", got, len(f.feed.queries), f.trivial)
+	}
+	// Asked as no one, so an owner-only model is withheld from its owner too.
+	f = newV1Fixture(nil)
+	f.gallery.withheld = map[int]bool{}
+	_, _ = serveV1(t, f, "modelVersionId=9", &Viewer{ID: 5})
+	if len(f.gallery.viewers) != 1 || f.gallery.viewers[0] != 0 {
+		t.Fatalf("withheld asked for viewers %v, want [0]", f.gallery.viewers)
 	}
 	f = newV1Fixture(nil)
 	if got, _ := serveV1(t, f, "modelVersionId=404", nil); got != `{"items":[],"metadata":{}}` {

@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import { withholdTrainingOutputs } from '~/server/services/orchestrator/training/studio-withheld-outputs';
 import { acceptGenerationLicense } from '~/server/services/generation-license.service';
 import { generatorAcceptsBoostRequired } from '~/server/services/generation/coverage-source';
@@ -742,7 +743,7 @@ export const orchestratorRouter = router({
     .mutation(async ({ ctx, input }) => {
       const image = await getImage({
         id: input.imageId,
-        userId: ctx.user.id,
+        userId: ownerOrModeratorViewer(ctx)?.id,
         isModerator: ctx.user.isModerator,
       });
       if (!image) throw new TRPCError({ code: 'NOT_FOUND', message: 'Image not found' });
@@ -779,8 +780,9 @@ export const orchestratorRouter = router({
     .mutation(async ({ ctx, input }) => {
       const image = await assertImageVisibleToViewer({
         id: input.imageId,
-        userId: ctx.user.id,
+        userId: ownerOrModeratorViewer(ctx)?.id,
         isModerator: ctx.user.isModerator,
+        music: !!ctx.features?.music,
         // The mint is a write: a cache "not blocked" is confirmed on the primary.
         confirmBlockOnPrimary: true,
       });

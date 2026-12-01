@@ -119,18 +119,6 @@ const featureFlags = createFeatureFlags({
   // whose own Go-transport flag is also on for the user. Every compare is one extra request, so ramp
   // it slowly. `[]` = DARK, fails CLOSED when absent or Flipt is down.
   clientShadowCompare: { availability: [], fliptKey: 'client-shadow-compare' },
-  // The SIGNED-OUT twins of the three Go-transport flags and of `clientShadowCompare`: a signed-out
-  // browser sends that procedure to `/api/trpc-go` (and, for the last, shadow-compares it). Each
-  // ramps on its own, apart from the signed-in flags, which never read these. No `fliptKey` and `[]`
-  // on purpose: the registry evaluates a signed-out request with the single entity `anonymous`, so a
-  // percentage rollout there would switch every signed-out visitor at once. These are DARK here and
-  // set only by `applySignedOutRolloutFlags` (`~/server/services/signed-out-rollout`), which reads the
-  // Flipt key named in `SIGNED_OUT_ROLLOUT_FLAGS` per visitor bucket, for requests with no session
-  // user. Off when the key is absent, Flipt is down, or the visitor has no bucket yet.
-  feedGoTransportSignedOut: { availability: [] },
-  feedGoTransportSignedOutModelGetAll: { availability: [] },
-  feedGoTransportSignedOutInfinite: { availability: [] },
-  clientShadowCompareSignedOut: { availability: [] },
   // Show an unresolved reaction count as a "Couldn't load" badge instead of the zero it
   // collapses to. OFF renders exactly today's behaviour: the server still marks the
   // counts unknown, the client ignores it. The unknown state fires on every ClickHouse
@@ -421,12 +409,14 @@ const featureFlags = createFeatureFlags({
   mingTraining: { availability: ['mod'], fliptKey: 'ming-training' },
   yue2Training: { availability: ['mod'], fliptKey: 'yue2-training' },
   animaTraining: { availability: ['mod'], fliptKey: 'anima-training' },
+  noobaiTraining: { availability: ['mod'], fliptKey: 'noobai-training' },
   booguTraining: { availability: ['public'], fliptKey: 'boogu-training' },
   krea2Training: { availability: ['public'], fliptKey: 'krea2-training' },
   mageflowTraining: { availability: ['public'], fliptKey: 'mageflow-training' },
   ideogram4Training: { availability: ['mod'] },
   // Old trainer only — Training Studio gates ACE-Step on its own `training-studio-audio-training`.
   audioTraining: { availability: ['mod'] },
+  music: { availability: ['mod'], fliptKey: 'music' },
   trainingStudioAudioTraining: {
     availability: ['mod'],
     fliptKey: 'training-studio-audio-training',
@@ -685,6 +675,8 @@ const featureFlags = createFeatureFlags({
   profileShowcases: { availability: ['mod'], fliptKey: 'profile-showcases' },
   // The redesigned profile page.
   profileRedesign: { availability: ['mod'], fliptKey: 'profile-redesign' },
+  // Profile folders: creators file their own models, images and articles into folders.
+  profileFolders: { availability: ['mod'], fliptKey: 'profile-folders' },
   // Creators curate a model version's showcase per site and feature community images in it.
   modelVersionShowcase: { availability: ['mod'], fliptKey: 'model-version-showcase' },
   // Kill switch for serving curated version showcases (the flag above gates curating). Read with no
@@ -698,6 +690,16 @@ const featureFlags = createFeatureFlags({
   // UI on `features.birthday2026`: it knows nothing of the dates, the preview or arming. Ask
   // `event.getAccess` (usePlayableEventDecoration) instead.
   birthday2026: { availability: ['mod'], fliptKey: 'birthday-2026' },
+  // Holiday Tree Farm players. Only the Flipt key is used, by event-access.ts (preview and window),
+  // exactly like `birthday2026`: gate UI on `event.getAccess`, not on this flag.
+  treeFarm2026: { availability: ['mod'], fliptKey: 'tree-farm-2026' },
+  // Tree Farm machinery: the line job, every tree generation submit (real orchestrator spend) and the
+  // tree lookup at the top of sticker placement. Read with no user. `[]` = DARK: OFF when the key is
+  // absent or Flipt is down, so a deploy ahead of the EventTree migration never reads the table.
+  treeFarm2026Line: { availability: [], fliptKey: 'tree-farm-2026-line' },
+  // Placer notes on Tree Farm ornaments. Read with no user. `['public']`: ON when the key is absent or
+  // Flipt is down; creating it disabled turns new notes off at once, without a deploy.
+  treeFarm2026Notes: { availability: ['public'], fliptKey: 'tree-farm-2026-notes' },
   // Read through useHatTurfFeed, which also checks the event is playable.
   hatTurfFeedCard: { availability: ['mod'], fliptKey: 'hat-turf-feed-card' },
   // The Hat Turf feed sorts and Show filters; checked TOGETHER with `hatTurfFeedCard`, so testers can
@@ -1130,6 +1132,8 @@ const featureFlags = createFeatureFlags({
   //
   // Local dev: `FEATURE_FLAG_CRUCIBLE=public` in `.env`, which bypasses Flipt entirely.
   crucible: { availability: ['mod', 'granted'], fliptKey: 'crucible' },
+  // Who may set a crucible's starting images on create or edit. Moderators by default; Flipt widens it.
+  crucibleStartingImages: { availability: ['mod'], fliptKey: 'crucible-starting-images-ui' },
   // Same Flipt-down fallback and `getFeatureFlags`-only gates as `crucible` above (an outage
   // never widens the audience).
   //
@@ -1319,20 +1323,6 @@ export function buildFliptContext(user?: SessionUser): Record<string, string> {
         }
       : undefined
   );
-}
-
-/**
- * One Flipt boolean evaluated for an explicit entity id with the signed-out context (no user), for
- * `applySignedOutRolloutFlags`. `true` / `false` when the client answers; `null` when the Flipt
- * module is not loaded (always, in the browser), the key is absent, or the evaluation throws.
- */
-export function evaluateSignedOutFlipt(fliptKey: string, entityId: string): boolean | null {
-  if (!_fliptModule) return null;
-  try {
-    return _fliptModule.isFliptSync(fliptKey, entityId, buildFliptContext());
-  } catch {
-    return null;
-  }
 }
 
 const hasFeature = (

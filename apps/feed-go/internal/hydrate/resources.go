@@ -288,7 +288,13 @@ func (s *Sources) idPairs(ctx context.Context, key string, ttl time.Duration, fi
 
 // UserIDByUsername is findUserIdByUsername's first read (`User.username = $1` on the replica).
 func (s *Sources) UserIDByUsername(ctx context.Context, username string) (int, bool, error) {
-	rows, err := s.Replica.Query(ctx, `SELECT id FROM "User" WHERE username = $1 LIMIT 1`, username)
+	return UserIDByUsername(ctx, s.Replica, username)
+}
+
+// UserIDByUsername is the user-by-username read (`dbRead.user.findUnique({ where: { username } })`) on
+// db: the replica, or the primary a replica miss is read on next.
+func UserIDByUsername(ctx context.Context, db Querier, username string) (int, bool, error) {
+	rows, err := db.Query(ctx, `SELECT id FROM "User" WHERE username = $1 LIMIT 1`, username)
 	if err != nil {
 		return 0, false, err
 	}

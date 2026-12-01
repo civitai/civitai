@@ -17,7 +17,10 @@ func TestLoadFixedAnswerSwitches(t *testing.T) {
 			"FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT":   c.V1ModelsAnswerPageLimit,
 			"FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT":   c.V1ImagesAnswerPageLimit,
 			"FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED": c.V1ImagesAnswerFeedRefused,
+			"FEED_GO_V1_IMAGES_ANSWER_CURSOR":       c.V1ImagesAnswerCursor,
 			"FEED_GO_TRPC_ANSWER_ORIGIN":            c.TRPCAnswerOrigin,
+			"FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE": c.InfiniteServeInputEnvelope,
+			"FEED_GO_TRPC_ANSWER_MALFORMED":         c.TRPCAnswerMalformed,
 		}
 	}
 	c, err := Load()
@@ -25,8 +28,8 @@ func TestLoadFixedAnswerSwitches(t *testing.T) {
 		t.Fatal(err)
 	}
 	names := read(c)
-	if len(names) != 8 {
-		t.Fatalf("%d switches, want 8", len(names))
+	if len(names) != 11 {
+		t.Fatalf("%d switches, want 11", len(names))
 	}
 	for name, on := range names {
 		if on {

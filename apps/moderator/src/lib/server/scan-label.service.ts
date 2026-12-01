@@ -5,10 +5,12 @@ import { dbRead, dbWrite } from './db';
 import { listWithheldIds, restrictedImageIds } from './retracted-media';
 import { logToAxiom } from './axiom';
 import { createCache } from './cache';
+import { imageIsBlocked } from './scan-label-void';
 import {
   BLOCK_MAJORITY,
   CSAM_HOLD_REASON,
   CSAM_HOLD_VOID_REASON,
+  BLOCKED_ELSEWHERE_VOID_REASON,
   dayBounds,
   effectiveQuota,
   LEASE_MS,
@@ -17,21 +19,9 @@ import {
   type QueueSource,
   type BlockReason,
   VOTES_PER_ITEM,
+  type ScanLabelCard,
   type ScanLabelFilters,
 } from '$lib/scan-labels';
-
-export type ScanLabelCard = {
-  itemId: number;
-  imageId: number;
-  /** The claim's opaque token: what the page carries instead of either id. */
-  token: string;
-  url: string;
-  type: string;
-  name: string | null;
-  width: number | null;
-  height: number | null;
-  leaseExpiresAt: Date;
-};
 
 export type VoteResult =
   | {
@@ -42,7 +32,7 @@ export type VoteResult =
       reachedBlockMajority: boolean;
       decided: boolean;
     }
-  | { ok: false; reason: 'not-open' | 'already-voted' | 'full' | 'released' };
+  | { ok: false; reason: 'not-open' | 'already-voted' | 'full' | 'released' | 'blocked-elsewhere' };
 
 type Db = Kysely<DB> | Transaction<DB>;
 
@@ -74,19 +64,11 @@ function queueItems(db: Db, filters: ScanLabelFilters) {
 }
 
 /**
- * The one rule for an item that cannot be claimed because its image is blocked. An image the queue's
- * own majority blocked never meets it: the sweep decides its item (`decideBlockedMajorities`).
+ * An item that cannot be claimed because its image is blocked. An image the queue's own majority
+ * blocked never meets it: the sweep decides its item (`decideBlockedMajorities`).
  */
 const blockedImage = (q: ItemQuery, blocked: boolean) =>
-  q.where(({ exists, not, selectFrom }) => {
-    const rule = exists(
-      selectFrom('Image as ci')
-        .select(sql`1`.as('one'))
-        .whereRef('ci.id', '=', 'i.imageId')
-        .where('ci.ingestion', '=', 'Blocked')
-    );
-    return blocked ? rule : not(rule);
-  });
+  q.where((eb) => (blocked ? imageIsBlocked(eb) : eb.not(imageIsBlocked(eb))));
 
 /** Open items that can be claimed: the claim's candidates. */
 const openItems = (db: Db, filters: ScanLabelFilters) =>
@@ -101,6 +83,14 @@ const otherLiveLeases = (db: Db, itemId: number, userId: number, now: Date) =>
     .where('expiresAt', '>', now)
     .executeTakeFirstOrThrow()
     .then((r) => Number(r.n));
+
+const hasClaim = async (db: Db, itemId: number, userId: number) =>
+  !!(await db
+    .selectFrom('ScanLabelClaim')
+    .select('itemId')
+    .where('itemId', '=', itemId)
+    .where('userId', '=', userId)
+    .executeTakeFirst());
 
 const hasVoted = (db: Db, itemId: number, userId: number) =>
   db
@@ -171,7 +161,7 @@ type VoteRefusal = Extract<VoteResult, { ok: false }>['reason'];
  */
 async function voteRefusal(
   db: Db,
-  item: { votes: number; status: string } | undefined,
+  item: { votes: number; status: string; voidReason: string | null } | undefined,
   itemId: number,
   userId: number,
   now: Date
@@ -179,7 +169,10 @@ async function voteRefusal(
   if (!item) return 'not-open';
   // Before the other refusals, so a repeat vote from a second tab is told it already landed.
   if (await hasVoted(db, itemId, userId)) return 'already-voted';
-  if (item.status !== 'open' || item.votes >= VOTES_PER_ITEM) return 'not-open';
+  const blockedElsewhere =
+    item.status === 'void' && item.voidReason === BLOCKED_ELSEWHERE_VOID_REASON;
+  if (!blockedElsewhere && (item.status !== 'open' || item.votes >= VOTES_PER_ITEM))
+    return 'not-open';
 
   const mine = await db
     .selectFrom('ScanLabelClaim')
@@ -189,6 +182,8 @@ async function voteRefusal(
     .executeTakeFirst();
   // Skipped or dropped: another tab still showing the card can neither vote nor load it.
   if (mine?.releasedAt) return 'released';
+  // After `released`: castVote lets a CSAM hold through this one refusal, and only this one.
+  if (blockedElsewhere) return 'blocked-elsewhere';
   const holdsLiveLease = !!mine && mine.expiresAt > now;
   if (!holdsLiveLease) {
     const leases = await otherLiveLeases(db, itemId, userId, now);
@@ -271,7 +266,7 @@ async function cardMedia(
   if (itemId === null) return { itemId, refused: 'not-yours' };
   const item = await dbWrite
     .selectFrom('ScanLabelItem')
-    .select(['votes', 'status'])
+    .select(['votes', 'status', 'voidReason'])
     .where('id', '=', itemId)
     .executeTakeFirst();
   const refusal = await voteRefusal(dbWrite, item, itemId, userId, now);
@@ -511,12 +506,18 @@ export async function castVote(
   return dbWrite.transaction().execute(async (trx): Promise<VoteResult> => {
     const item = await trx
       .selectFrom('ScanLabelItem')
-      .select(['votes', 'blockVotes', 'status'])
+      .select(['votes', 'blockVotes', 'status', 'voidReason'])
       .where('id', '=', itemId)
       .forUpdate()
       .executeTakeFirst();
+    const csamHold = choice.block && choice.reason === CSAM_HOLD_REASON;
     const refusal = await voteRefusal(trx, item, itemId, userId, now);
-    if (refusal || !item) return { ok: false, reason: refusal ?? 'not-open' };
+    // A CSAM call on an item the blocked-elsewhere void closed still reaches the hold sweep: an image
+    // blocked for another reason may still need its CSAM report. Only from a moderator the item was
+    // served to: a claim row, its lease expired or not.
+    const lateHold =
+      csamHold && refusal === 'blocked-elsewhere' && (await hasClaim(trx, itemId, userId));
+    if ((refusal && !lateHold) || !item) return { ok: false, reason: refusal ?? 'not-open' };
 
     const inserted = await trx
       .insertInto('ScanLabelVote')
@@ -537,7 +538,6 @@ export async function castVote(
 
     const votes = item.votes + 1;
     const blockVotes = item.blockVotes + (block ? 1 : 0);
-    const csamHold = choice.block && choice.reason === CSAM_HOLD_REASON;
     const decided = !csamHold && votes === VOTES_PER_ITEM;
     const updated = await trx
       .updateTable('ScanLabelItem')

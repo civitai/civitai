@@ -45,6 +45,7 @@ import { loadEvents } from '~/server/events/load-events';
 import { hasEntityAccess } from '~/server/services/common.service';
 import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
 import { assertPostVisibleToViewer } from '~/server/services/post-viewer-visibility.service';
+import { credentialViews, ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import { assertCommentActionable } from '~/server/controllers/commentv3.controller';
 import { getJudgingCrucibleIdsForImage } from '~/server/services/crucible.service';
 /**
@@ -248,8 +249,9 @@ export const toggleReactionHandler = async ({
     if (input.entityType === 'image') {
       const viewer = {
         id: input.entityId,
-        userId: ctx.user.id,
+        userId: ownerOrModeratorViewer(ctx)?.id,
         isModerator: ctx.user.isModerator,
+        music: !!ctx.features?.music,
       };
       await assertImageVisibleToViewer(viewer).catch(async (error: unknown) => {
         const hidden = error instanceof TRPCError && error.code === 'NOT_FOUND';
@@ -290,14 +292,16 @@ export const toggleReactionHandler = async ({
 
     // A scheduled post is not live yet, so it takes no reactions before it publishes.
     if (input.entityType === 'post') {
-      await assertPostVisibleToViewer({ id: input.entityId, user: ctx.user }).catch(
-        async (error: unknown) => {
-          const hidden = error instanceof TRPCError && error.code === 'NOT_FOUND';
-          if (!hidden) throw error;
-          if (await holdsReaction({ ...input, userId: ctx.user.id })) return;
-          throw error;
-        }
-      );
+      await assertPostVisibleToViewer({
+        id: input.entityId,
+        user: ctx.user,
+        views: credentialViews(ctx),
+      }).catch(async (error: unknown) => {
+        const hidden = error instanceof TRPCError && error.code === 'NOT_FOUND';
+        if (!hidden) throw error;
+        if (await holdsReaction({ ...input, userId: ctx.user.id })) return;
+        throw error;
+      });
     }
 
     // I worry a bit this may increase DB load, but it's a necessary check now that we opened

@@ -328,11 +328,14 @@ func (c *MissCompute) fromRecent(cache string, ids []int, out map[int]jspack.Obj
 // recentSweepEvery is the least time between two scans of recent for expired entries.
 const recentSweepEvery = time.Second
 
-// remember keeps the answers for ids. Near recentMax the expired entries are dropped first, by a
-// scan of the whole map that runs at most once per recentSweepEvery: a map full of live entries is
-// not rescanned on every call (each scan holds recentMu and would free nothing). An answer that does
-// not fit is not kept, so while the map stays full new ids are skipped until a later sweep frees
-// room; an id already held is refreshed.
+// remember keeps the answers for ids. The expired entries are dropped by a scan of the whole map,
+// which runs when the last one is at least recentTTL old (so the map holds only about two TTLs of
+// answers, whatever recentMax allows), and also near recentMax at most once per recentSweepEvery: a
+// map full of live entries is not rescanned on every call (each scan holds recentMu and would free
+// nothing). Without the first, expired entries stayed until the map reached recentMax: in
+// production that was hours of image-tags answers, hundreds of MB of live heap, and the OOM kills.
+// An answer that does not fit is not kept, so while the map stays full new ids are skipped until a
+// later sweep frees room; an id already held is refreshed.
 func (c *MissCompute) remember(cache string, ids []int, records map[int]jspack.Obj) {
 	now := c.now()
 	until := now.Add(recentTTL)
@@ -341,7 +344,13 @@ func (c *MissCompute) remember(cache string, ids []int, records map[int]jspack.O
 	if c.recent == nil {
 		c.recent = map[recentKey]recentEntry{}
 	}
-	if len(c.recent)+len(ids) > recentMax && (c.lastSweep.IsZero() || now.Sub(c.lastSweep) >= recentSweepEvery) {
+	sinceSweep := now.Sub(c.lastSweep)
+	if c.lastSweep.IsZero() {
+		sinceSweep = recentTTL
+	}
+	stale := len(c.recent) > 0 && sinceSweep >= recentTTL
+	full := len(c.recent)+len(ids) > recentMax && sinceSweep >= recentSweepEvery
+	if stale || full {
 		c.lastSweep = now
 		c.sweeps++
 		for k, e := range c.recent {

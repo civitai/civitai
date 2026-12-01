@@ -1,5 +1,6 @@
 import { createReportForm } from '~/components/Report/create-report-form';
-import { InputText, InputTextArea } from '~/libs/form';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { InputTextArea } from '~/libs/form/inputs/InputTextArea';
 import { reportClaimDetailsSchema } from '~/server/schema/report.schema';
 
 export const ClaimForm = createReportForm({

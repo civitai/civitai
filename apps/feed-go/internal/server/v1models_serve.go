@@ -22,7 +22,8 @@ import (
 // X-Feed-Go-Served: go, or, to a conditional request the answer's ETag satisfies, Next's 304
 // (writeV1Models); every fallback is proxied to V1Fallback, the Node app that serves `/api/v1`.
 // No origin allow-list (unlike model.getAll): the list answers any origin (CORS `*`); an `[id]`
-// request with an Origin falls back (v1-models-origin).
+// request with an Origin falls back (v1-models-origin), unless FEED_GO_V1_MODELS_SERVE_ORIGIN decides
+// withBlockScope's CORS for it (v1models.BlockOrigins).
 
 // OutcomeNotFound is the feed_go_requests_total outcome of a public `GET /api/v1/models/{id}` request
 // answered here with Node's 404 (FEED_GO_V1_MODELS_ANSWER_NOT_FOUND: the model statement returned no
@@ -148,7 +149,10 @@ func writeV1Models(w http.ResponseWriter, c *computed, is304 bool) {
 // v1ModelsCompute is the compute of a model route, the shadow's and the public route's alike (serving
 // tells them apart): the request checks of v1ModelsPreflight (on `[id]` with V1BearerAuth, only its
 // method check), then, serving only, those of v1ModelsServeOnly; on `[id]` with V1BearerAuth, the
-// credential decision (v1DetailCredential, DESIGN.md §16.10); the port (computeV1Models / computeV1ModelsID); then the body as JSON.stringify
+// credential decision (v1DetailCredential, DESIGN.md §16.10), and on the public list with
+// V1ModelsServeCredential a credentialed request's (v1ListCredential, §16.12), and with
+// V1ListAnonSessions a session cookie's on a request with no API credential (v1ListSession,
+// §16.13); the port (computeV1Models / computeV1ModelsID); then the body as JSON.stringify
 // writes it (v1models.NodeBody) and the headers Node sends with it (v1models.ResponseHeaders).
 // Serving, a not-found `[id]` is answered with Node's 404 when the port knows Node's statement finds
 // no row (c.absent, FEED_GO_V1_MODELS_ANSWER_NOT_FOUND), and falls back (`v1-models-not-found`)
@@ -174,15 +178,41 @@ func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Con
 			}
 		}
 		bearer := s.V1BearerAuth && detail
-		if !bearer {
+		// V1ModelsServeCredential, the public list only: a credentialed request is decided below
+		// (v1ListCredential) instead of preflight's `bearer-token`.
+		listKey := serving && !detail && s.V1ModelsServeCredential && carriesListCredential(r)
+		// V1ListAnonSessions, the public list only: a session cookie on a request carrying no API
+		// credential is read below (v1ListSession) instead of the serve-only `v1-models-session-cookie`.
+		listSession := serving && !detail && s.V1ListAnonSessions && !carriesListCredential(r) && v1models.HasSessionCookie(r.Header)
+		if !bearer && !listKey {
 			if err := v1ModelsPreflight(r); err != nil {
 				return nil, err
 			}
 		} else if r.Method != http.MethodGet {
 			return nil, fallback.New("method")
 		}
+		blockCORS := false
 		if serving {
-			if err := v1ModelsServeOnly(r, detail); err != nil {
+			var err error
+			if blockCORS, err = s.v1ModelsServeOnly(ctx, r, detail, listSession); err != nil {
+				return nil, err
+			}
+		}
+		if listKey {
+			// After the serve-only checks (a session cookie, an `etag` query, a conditional request
+			// this service does not decide all still fall back first) and before the port, whose 400s
+			// and 429 Node writes only after MixedAuthEndpoint resolved the session.
+			var err error
+			if ctx, err = s.v1ListCredential(ctx, r); err != nil {
+				return nil, err
+			}
+		}
+		if listSession {
+			// After the serve-only checks (an `etag` query and a conditional request this service does not
+			// decide still fall back first) and before the port, whose 400s and 429 Node writes only after
+			// MixedAuthEndpoint resolved the session (and refused a banned one).
+			var err error
+			if ctx, err = s.v1ListSession(ctx, r); err != nil {
 				return nil, err
 			}
 		}
@@ -201,6 +231,15 @@ func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Con
 		}
 		if apiKey {
 			c.viewerClass = V1ViewerAPIKey
+		}
+		if listKey {
+			// Decided above as a key Node searches for signed out, or (V1ListSignedIn) a full-scope key
+			// answered for its user: either answer is replayed with the key by the serve-side parity
+			// sampler (parityReplaysCredential).
+			c.viewerClass = V1ModelsViewerAPIKeySignedOut
+			if listViewer(ctx) != nil {
+				c.viewerClass = V1ModelsViewerFullKey
+			}
 		}
 		if serving && c.notFound && !c.absent {
 			c.release()
@@ -229,6 +268,10 @@ func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Con
 		c.payload = body
 		if !v1ModelsHeadersUnknown(r, detail) {
 			c.headers = v1models.ResponseHeaders(in, body)
+			if blockCORS {
+				// setBlockCors's one header PublicEndpoint does not set again (v1models.BlockOrigins).
+				c.headers = append(c.headers, v1models.Header{Name: "Access-Control-Expose-Headers", Value: v1models.BlockCORSExposeHeaders})
+			}
 		}
 		return c, nil
 	}
@@ -259,8 +302,9 @@ func notModified(r *http.Request, c *computed) bool {
 // v1ModelsPreflight falls back, in the shadow and serving alike, on a request that is not a GET
 // (`method`) or carries any API credential: an Authorization header of any value, or any non-empty
 // `token` query value, read as loosely as the endpoint wrappers read it (auth.AnyQueryToken)
-// (`bearer-token`). Used on the list always, and on `[id]` with V1BearerAuth off; on, `[id]`'s
-// credential is decided as Node decides it (v1DetailCredential).
+// (`bearer-token`). Used on `[id]` with V1BearerAuth off, and on the list except a credentialed
+// public request with V1ModelsServeCredential on; otherwise the credential is decided as Node decides
+// it (v1DetailCredential, v1ListCredential).
 func v1ModelsPreflight(r *http.Request) error {
 	if r.Method != http.MethodGet {
 		return fallback.New("method")
@@ -279,30 +323,43 @@ func v1ModelsPreflight(r *http.Request) error {
 //     conditional request is computed and answered 304 or 200 as Next's fresh decides (notModified);
 //   - the list: a cookie under a session cookie name (`v1-models-session-cookie`): the list serves
 //     signed-out callers only, and the cookie, valid or not, also switches Node's cache headers to the
-//     credentialed arm; an `etag` query value (`v1-models-etag`): MixedAuthEndpoint checks it against
-//     the database and may add X-Expires;
+//     credentialed arm. With listSession (FEED_GO_V1_MODELS_SERVE_SESSION_ANON, a request carrying no
+//     API credential) the cookie is read instead (v1ListSession), and the headers are computed on the
+//     credentialed arm (v1models.CarriesCallerCredentials); an `etag` query value (`v1-models-etag`):
+//     MixedAuthEndpoint checks it against the database and may add X-Expires;
 //   - `[id]`: an Origin header (`v1-models-origin`): withBlockScope adds its CORS headers for an
-//     origin on the block-app allow-list, which is read from the database.
+//     origin on the block-app allow-list, which is read from the database. With
+//     FEED_GO_V1_MODELS_SERVE_ORIGIN on, that allow-list is decided here instead (s.BlockOrigins,
+//     v1models.BlockOrigins.Allowed): blockCORS reports an allowed origin, whose answer carries
+//     setBlockCors's Access-Control-Expose-Headers; an Origin not decided here falls back with that
+//     decision's own reason (`v1-models-origin-unparsed`, `-list`, `-session`).
 //
 // In the shadow these do not drop a sample: of them the sampler forwards only the session cookie and
 // the query, and such a list sample is computed and compared (v1ModelsHeadersUnknown for its headers).
-func v1ModelsServeOnly(r *http.Request, detail bool) error {
+func (s *Server) v1ModelsServeOnly(ctx context.Context, r *http.Request, detail, listSession bool) (blockCORS bool, err error) {
 	if v1models.ConditionalUnsupported(r.Header) {
-		return fallback.New("v1-models-conditional")
+		return false, fallback.New("v1-models-conditional")
 	}
 	if detail {
-		if len(r.Header.Values("Origin")) > 0 {
-			return fallback.New("v1-models-origin")
+		origins := r.Header.Values("Origin")
+		if len(origins) == 0 {
+			return false, nil
 		}
-		return nil
+		if !s.V1ModelsServeOrigin {
+			return false, fallback.New("v1-models-origin")
+		}
+		if s.BlockOrigins == nil {
+			return false, fallback.New("v1-models-origin-list")
+		}
+		return s.BlockOrigins.Allowed(ctx, origins)
 	}
-	if v1models.HasSessionCookie(r.Header) {
-		return fallback.New("v1-models-session-cookie")
+	if !listSession && v1models.HasSessionCookie(r.Header) {
+		return false, fallback.New("v1-models-session-cookie")
 	}
 	if etagChecked(r) {
-		return fallback.New("v1-models-etag")
+		return false, fallback.New("v1-models-etag")
 	}
-	return nil
+	return false, nil
 }
 
 // v1ModelsHeadersUnknown: on the list, an `etag` query lets Node add X-Expires read from its

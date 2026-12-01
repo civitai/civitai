@@ -580,25 +580,6 @@ func optionalBool(m map[string]any, key string) (bool, error) {
 	return b, nil
 }
 
-// jsTruthy is JavaScript's Boolean(value) over a decoded JSON value (z.coerce.boolean): null, false,
-// 0, -0 and "" are false; every other number, string, array and object is true ("false" and [] too).
-func jsTruthy(v any) bool {
-	switch t := v.(type) {
-	case nil:
-		return false
-	case bool:
-		return t
-	case string:
-		return t != ""
-	case json.Number:
-		f, err := t.Float64()
-		return err != nil || f != 0 // a JSON number past float64's range is still non-zero
-	case float64:
-		return t != 0
-	}
-	return true
-}
-
 // strippedUnknownKeys are the keys outside getInfiniteImagesSchema that production's image.getInfinite
 // requests carry (2026-11-29: `deleted`, `id`, `imageIds`, `includeMeta`, `nsfw`), which zod strips and
 // InfinitePorts.UnknownKey reads as absent. Only these, by the owner's decision: any other unknown key
@@ -1125,6 +1106,87 @@ func (d *InfiniteDeps) hubDeps() hubDeps {
 	return hubDeps{hubs: hubs, models: d.Sources, holds: d.holdGallery()}
 }
 
+// postGalleryWithheld is getGalleryPostIds past its first read: it drops the listed posts withheld
+// from the viewer from in.PostIDs, and reports withheld when none is left. Mutates in.
+func postGalleryWithheld(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, viewerID int) (bool, error) {
+	if in.ModelID != 0 || in.ModelVersionID != 0 || in.PostID != 0 {
+		if withheld, err := singleGalleryWithheld(ctx, d, in, viewerID); err != nil || withheld {
+			return true, err
+		}
+	}
+	if len(in.PostIDs) == 0 {
+		return false, nil
+	}
+	listed := hydrate.Unique(in.PostIDs)
+	// A listed post not found yet could be on any model: only WithheldPosts can clear it.
+	found, err := postsFound(ctx, d, listed)
+	if err != nil {
+		return true, err
+	}
+	if found {
+		modelIDs, _, err := resolveImageModelIDs(ctx, d.Sources, 0, 0, 0, listed)
+		if err != nil {
+			return true, err
+		}
+		if withheld, err := d.Gallery.Withheld(ctx, modelIDs, viewerID); err != nil || !withheld {
+			return err != nil, err
+		}
+	}
+	held, err := d.Gallery.WithheldPosts(ctx, listed, viewerID)
+	if err != nil {
+		return true, err
+	}
+	visible := make([]int, 0, len(listed))
+	for _, id := range listed {
+		if !held[id] {
+			visible = append(visible, id)
+		}
+	}
+	in.PostIDs = visible
+	return len(visible) == 0, nil
+}
+
+func postsFound(ctx context.Context, d *InfiniteDeps, postIDs []int) (bool, error) {
+	if len(postIDs) == 0 {
+		return true, nil
+	}
+	posts, err := d.Sources.PostVersions(ctx, postIDs)
+	if err != nil {
+		return false, err
+	}
+	for _, id := range postIDs {
+		if _, ok := posts[id]; !ok {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// singleGalleryWithheld is isModelGalleryWithheld for the request's single selectors (model, version,
+// post): the author of the post sees its images on another's owner-only model; the model's own
+// gallery stays its owner's.
+func singleGalleryWithheld(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, viewerID int) (bool, error) {
+	modelIDs, ok, err := resolveImageModelIDs(ctx, d.Sources, in.ModelID, in.ModelVersionID, in.PostID, nil)
+	if err != nil || !ok {
+		return true, err
+	}
+	if withheld, err := d.Gallery.Withheld(ctx, modelIDs, viewerID); err != nil || !withheld {
+		return err != nil, err
+	}
+	if viewerID <= 0 || in.PostID == 0 {
+		return true, nil
+	}
+	galleryIDs, ok, err := resolveImageModelIDs(ctx, d.Sources, in.ModelID, in.ModelVersionID, 0, nil)
+	if err != nil || !ok {
+		return true, err
+	}
+	if withheld, err := d.Gallery.Withheld(ctx, galleryIDs, viewerID); err != nil || withheld {
+		return true, err
+	}
+	held, err := d.Gallery.WithheldPosts(ctx, []int{in.PostID}, viewerID)
+	return err != nil || len(held) > 0, err
+}
+
 // holdGallery is the gallery the hold gates read (heldLevels, heldByPost): the store, computing an
 // absent gallery-settings key's hold when Ports.GallerySettingsMiss is on and GalleryHolds is set.
 func (d *InfiniteDeps) holdGallery() V1Gallery {
@@ -1217,7 +1279,7 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 	}
 	level, _ := in.ApplyDomainCap(req.Cap, viewer.IsModerator)
 
-	// The gallery gates (moderators are exempt from both): a taken-down model's images only to its
+	// The gallery gates (moderators are exempt from both): a taken-down or owner-only model's images only to its
 	// owner, a minor or SFW-only model's only at its held level.
 	if !viewer.IsModerator && (in.ModelID != 0 || in.ModelVersionID != 0 || in.PostID != 0 || len(in.PostIDs) > 0) {
 		modelIDs, ok, err := resolveImageModelIDs(ctx, d.Sources, in.ModelID, in.ModelVersionID, in.PostID, in.PostIDs)
@@ -1230,6 +1292,19 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 		withheld, err := d.Gallery.Withheld(ctx, modelIDs, viewer.ID)
 		if err != nil {
 			return nil, err
+		}
+		listFound, err := postsFound(ctx, d, hydrate.Unique(in.PostIDs))
+		if err != nil {
+			return nil, err
+		}
+		if (withheld || !listFound) && (in.PostID != 0 || len(in.PostIDs) > 0) {
+			// Narrow a copy: the request's own input must stay as sent.
+			cp := *in
+			in = &cp
+			withheld, err = postGalleryWithheld(ctx, d, in, viewer.ID)
+			if err != nil {
+				return nil, err
+			}
 		}
 		if withheld {
 			return infiniteEmpty(), nil
@@ -1255,7 +1330,8 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 	if err != nil {
 		return nil, err
 	}
-	// getAllImagesUncaptured: a level made only of unselectable bits is an empty page too.
+	// getAllImagesUncaptured (the Postgres path only): a sent level made only of unselectable bits
+	// is an empty page too; the index path asks the feed at it.
 	if allBlocked || (!useIndex && level != 0 && browsing.OnlySelectable(level) == 0) {
 		// getAllImagesIndex's / getAllImagesUncaptured's own `{ nextCursor: undefined, items: [] }`;
 		// the Postgres arm's caller stamps its source on it.
@@ -1333,6 +1409,7 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 		ExcludedUsers:  in.ExcludedUserIDs,
 		ViewerID:       viewer.ID,
 		IsModerator:    viewer.IsModerator,
+		CanSeeSongs:    viewer.CanSeeSongs,
 		PostID:         in.PostID,
 		PostIDs:        in.PostIDs,
 		TargetUserID:   userID,

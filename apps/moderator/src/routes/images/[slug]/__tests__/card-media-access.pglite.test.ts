@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { freshPglite } from '../../../../test/pglite';
 import { pgliteDialect } from '$lib/server/__tests__/abuse-detection-pglite.harness';
 import { APPEAL_MEDIA_SCHEMA as SCHEMA } from '$lib/server/__tests__/appeal-media-schema';
+import { HELD_TAB_TABLE_SQL } from '../../../../test/held-image-tables';
 
 /**
  * What the card load sends for an image withheld from a moderator without the restricted-review
@@ -59,6 +60,7 @@ vi.mock('$app/server', () => ({ getRequestEvent: vi.fn() }));
 
 const { load, actions } = await import('../+page.server');
 const { getModeratorMedia, withheldMedia } = await import('$lib/server/retracted-media');
+const { WITHHELD_REFUSED } = await import('$lib/held-media');
 
 const RESTRICTED = 201;
 const CONTROL = 202;
@@ -81,6 +83,8 @@ beforeEach(async () => {
   scanner.down = false;
   db = await freshPglite();
   await db.exec(SCHEMA);
+  // The queues leave out what Audio review's Held tab decides, which reads songs' covers and holds.
+  await db.exec(HELD_TAB_TABLE_SQL);
   await db.exec(`
     INSERT INTO "User" (id, username) VALUES (7, 'owner'), (8, 'other'), (9, 'third'), (10, 'fourth'), (11, 'fifth'), (12, 'sixth'), (14, 'seventh'), (15, 'eighth'), (16, 'ninth'), (17, 'tenth');
     INSERT INTO "Image" (id, url, type, ingestion, "needsReview", "blockedFor", width, height, "userId") VALUES
@@ -275,6 +279,65 @@ describe('card load, without the grant', () => {
     expect(result.status).toBe(403);
     const { rows } = await db.query<{ status: string }>(`SELECT DISTINCT status FROM "Appeal"`);
     expect(rows).toEqual([{ status: 'Pending' }]);
+  });
+
+  it('refuses a ruling, rather than failing the request, when the access read fails', async () => {
+    // A table the media access rule reads; without it every read of the rule errors.
+    await db.exec(`DROP TABLE "CsamReport"`);
+    const data = new FormData();
+    data.append('imageId', String(CONTROL));
+    data.append('status', 'Approved');
+    data.append('resolvedReason', 'misclassified');
+    const result = (await actions.resolveAppeal({
+      request: { formData: async () => data },
+      locals: { user: WITHOUT_GRANT },
+    } as unknown as Parameters<(typeof actions)['resolveAppeal']>[0])) as {
+      status: number;
+      data: { error: string };
+    };
+
+    expect(result.status).toBe(403);
+    expect(result.data.error).toContain(WITHHELD_REFUSED);
+    const { rows } = await db.query<{ status: string }>(
+      `SELECT status FROM "Appeal" WHERE "entityId" = $1`,
+      [CONTROL]
+    );
+    expect(rows[0].status).toBe('Pending');
+  });
+});
+
+describe('appeals page order and withheld count', () => {
+  const pageFor = async (user: { id: number; roles: string[] }) =>
+    (await load({
+      params: { slug: 'appeals' },
+      url: new URL('http://moderator.test/images/appeals'),
+      locals: { user },
+    } as unknown as Parameters<typeof load>[0])) as { items: Card[]; withheldCount: number };
+
+  it('puts the cards a moderator without the grant can rule on before the withheld ones, and counts those', async () => {
+    const { items, withheldCount } = await pageFor(WITHOUT_GRANT);
+    const flags = items.map((item) => item.restricted);
+
+    // The oldest appeal is withheld, so the queue's own order would lead with it.
+    expect(items.find((item) => item.id === RESTRICTED)).toMatchObject({ restricted: true });
+    expect(flags[0]).toBe(false);
+    expect(flags).toEqual([...flags].sort((a, b) => Number(a) - Number(b)));
+    expect(withheldCount).toBe(flags.filter(Boolean).length);
+    expect(withheldCount).toBeGreaterThan(0);
+  });
+
+  it('keeps the oldest-appeal order among the cards a moderator can rule on', async () => {
+    const { items } = await pageFor(WITHOUT_GRANT);
+    const open = items.filter((item) => !item.restricted).map((item) => item.id);
+
+    expect(open).toEqual([...open].sort((a, b) => a - b));
+  });
+
+  it('withholds nothing from a grant holder, in the queue order', async () => {
+    const { items, withheldCount } = await pageFor(WITH_GRANT);
+
+    expect(withheldCount).toBe(0);
+    expect(items[0].id).toBe(RESTRICTED);
   });
 });
 

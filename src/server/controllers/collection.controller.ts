@@ -1,3 +1,4 @@
+import { isMemberSessionTier } from '~/shared/utils/buzz-membership';
 import { credentialViews } from '~/server/services/oauth/enforce-token-scope';
 import { readCollectionForViewer } from '~/server/services/collection-viewer';
 import { omit } from 'lodash-es';
@@ -9,6 +10,9 @@ import { logToAxiom } from '~/server/logging/client';
 import { contentRestriction } from '~/server/common/content-restriction';
 import { OnboardingSteps } from '~/server/common/enums';
 import { isAccountMuted } from '~/server/services/account-standing.service';
+import type { FolderWriteAccess } from '~/server/services/profile-folder-guard';
+import { earnsCollectCredit } from '~/server/services/profile-folder-guard';
+import { saveItemCredit } from '~/server/services/collect-credit';
 import { Flags } from '~/shared/utils/flags';
 import { collectedContentReward, firstDailyPostReward } from '~/server/rewards';
 import type { GetByIdInput, UserPreferencesInput } from '~/server/schema/base.schema';
@@ -34,6 +38,7 @@ import type {
 } from '~/server/schema/collection.schema';
 import type { ImageMetaProps } from '~/server/schema/image.schema';
 import { imageSelect } from '~/server/selectors/image.selector';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import { userWithCosmeticsSelect } from '~/server/selectors/user.selector';
 import {
   addContributorToCollection,
@@ -56,6 +61,7 @@ import {
   getUserCollectionPermissionsByIds,
   getUserCollectionsWithPermissions,
   removeCollectionItem,
+  removeCollectionItems,
   removeContributorFromCollection,
   saveItemInCollections,
   setCollectionArchived,
@@ -79,6 +85,7 @@ import { addPostImage, createPost, deletePost } from '~/server/services/post.ser
 import { createPostOwnerCheck } from '~/server/services/image.service';
 import {
   throwAuthorizationError,
+  throwBadRequestError,
   throwDbError,
   throwNotFoundError,
 } from '~/server/utils/errorHandling';
@@ -154,6 +161,7 @@ export const getAllCollectionsInfiniteHandler = async ({
       imagesPerCollection: 10, // Some fallbacks
       browsingLevel,
       showsImage,
+      viewer: ctx.user && { ...ctx.user, isModerator: credentialViews(ctx).asModerator },
     });
 
     // Get Item Counts
@@ -183,11 +191,14 @@ export const getAllCollectionsInfiniteHandler = async ({
             contributors: contributorCounts[item.id] ?? 0,
           },
           image: item.image
-            ? {
-                ...omit(item.image, 'tosViolation'),
-                meta: item.image.meta as ImageMetaProps | null,
-                tags: item.image.tags.map((t) => t.tag),
-              }
+            ? imageForViewer(
+                {
+                  ...omit(item.image, 'tosViolation'),
+                  meta: item.image.meta as ImageMetaProps | null,
+                  tags: item.image.tags.map((t) => t.tag),
+                },
+                false
+              )
             : null,
           images: collectionImageItems.map((ci) => ci.image).filter(isDefined) ?? [],
           srcs: collectionImageItems.map((ci) => ci.src).filter(isDefined) ?? [],
@@ -231,7 +242,7 @@ export const getAllUserCollectionsHandler = async ({
     const clientCollections = collections.map(({ image, ...collection }) => {
       if (!image) return { ...collection, image };
       const { poi, minor, acceptableMinor, tosViolation, ...cover } = image;
-      return { ...collection, image: cover };
+      return { ...collection, image: imageForViewer(cover, false) };
     });
     if (!counts) return clientCollections;
 
@@ -301,7 +312,11 @@ export const getCollectionByIdHandler = async ({
       // Only an editor needs to know a cover is stored but hidden from them.
       collection: {
         ...collection,
-        image: coverShown ? collection.image : null,
+        // The header's review badge moderates from the raw state.
+        image:
+          coverShown && collection.image
+            ? imageForViewer(collection.image, credentialViews(ctx).asModerator)
+            : null,
         coverHidden: permissions.manage && (collection.coverHidden || !coverShown),
       },
       permissions,
@@ -314,6 +329,11 @@ export const getCollectionByIdHandler = async ({
     throw throwDbError(error);
   }
 };
+
+const folderAccessFrom = (ctx: ProtectedContext): FolderWriteAccess => ({
+  foldersEnabled: !!ctx.features.profileFolders,
+  session: { muted: ctx.user.muted, mutedAt: ctx.user.mutedAt },
+});
 
 export const saveItemHandler = async ({
   ctx,
@@ -331,32 +351,41 @@ export const saveItemHandler = async ({
         isModerator: user.isModerator,
         csamReview: !!ctx.features?.csamReports,
         canAccessUserChallenges: ctx.features.userChallenges,
+        canUseMusic: ctx.features?.music,
+        folderAccess: folderAccessFrom(ctx),
+        ownerView: credentialViews(ctx).asOwner,
       },
     });
+    const credited = await earnsCollectCredit({
+      collectionIds: [
+        ...input.collections.map((c) => c.collectionId),
+        ...(input.removeFromCollectionIds ?? []),
+      ],
+      foldersEnabled: !!ctx.features.profileFolders,
+    });
 
-    if (status === 'added' && input.type) {
-      const entityId = [input.articleId, input.modelId, input.postId, input.imageId].find(
-        isDefined
+    const credit = saveItemCredit({
+      credited,
+      status,
+      type: input.type,
+      entityId: [input.articleId, input.modelId, input.postId, input.imageId].find(isDefined),
+      imageId: input.imageId,
+    });
+    if (credit.rewardEntityId && input.type)
+      await collectedContentReward.apply(
+        { collectorId: user.id, entityType: input.type, entityId: credit.rewardEntityId },
+        { ip }
       );
 
-      if (entityId) {
-        await collectedContentReward.apply(
-          { collectorId: user.id, entityType: input.type, entityId },
-          { ip }
-        );
-      }
-    }
-
     // nb: this will count in review / rejected additions
-    if (input.type === 'Image' && !!input.imageId) {
+    if (credit.imageMetric && input.imageId)
       await updateEntityMetric({
         ctx,
         entityType: 'Image',
         entityId: input.imageId,
         metricType: 'Collection',
-        amount: status === 'added' ? 1 : -1,
+        amount: credit.imageMetric,
       });
-    }
 
     if (input.type === 'Model' && input.modelId && input.removeFromCollectionIds?.length) {
       // letting this run in the background to avoid blocking the response
@@ -414,11 +443,18 @@ export const bulkSaveItemsHandler = async ({
         isModerator,
         csamReview: !!ctx.features?.csamReports,
         canAccessUserChallenges: ctx.features.userChallenges,
+        canUseMusic: ctx.features?.music,
+        folderAccess: folderAccessFrom(ctx),
+        ownerView: credentialViews(ctx).asOwner,
       },
       permissions,
     });
 
-    for (const imgId of resp.imageIds) {
+    const credited = await earnsCollectCredit({
+      collectionIds: [input.collectionId],
+      foldersEnabled: !!ctx.features.profileFolders,
+    });
+    for (const imgId of credited ? resp.imageIds : []) {
       await updateEntityMetric({
         ctx,
         entityType: 'Image',
@@ -451,7 +487,9 @@ export const upsertCollectionHandler = async ({
         userId: user.id,
         isModerator: user.isModerator,
         asModerator: actsAsModerator(ctx),
-        isMember: !!user.tier && user.tier !== 'free',
+        isMember: isMemberSessionTier(user.tier),
+        canUseMusic: ctx.features?.music,
+        ownerView: credentialViews(ctx).asOwner,
       },
       // Read without the owner's view, the editor saw a hidden cover as none; an image: null keeps it.
       coverViewer: credentialViews(ctx).asOwner ? undefined : {},
@@ -503,6 +541,8 @@ export const updateCollectionCoverImageHandler = async ({
         userId: user.id,
         isModerator: user.isModerator,
         asModerator: actsAsModerator(ctx),
+        canUseMusic: ctx.features?.music,
+        ownerView: credentialViews(ctx).asOwner,
       },
     });
 
@@ -778,6 +818,8 @@ export const addSimpleImagePostHandler = async ({
         isModerator,
         csamReview: !!ctx.features?.csamReports,
         canAccessUserChallenges: ctx.features.userChallenges,
+        canUseMusic: ctx.features?.music,
+        ownerView: credentialViews(ctx).asOwner,
       },
       permissions,
     });
@@ -867,12 +909,17 @@ export const removeCollectionItemHandler = async ({
   ctx: ProtectedContext;
 }) => {
   const { user } = ctx;
+  const { itemId, itemIds, ...others } = input;
+  const args = {
+    ...others,
+    userId: user.id,
+    isModerator: user.isModerator,
+    folderAccess: folderAccessFrom(ctx),
+  };
   try {
-    return await removeCollectionItem({
-      ...input,
-      userId: user.id,
-      isModerator: user.isModerator,
-    });
+    if (itemId != null) return await removeCollectionItem({ ...args, itemId });
+    if (!itemIds?.length) throw throwBadRequestError('Pass itemId or itemIds');
+    return await removeCollectionItems({ ...args, itemIds });
   } catch (error) {
     throw throwDbError(error);
   }

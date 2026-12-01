@@ -117,8 +117,9 @@ Profile dropdown menu with moderation options:
 - **Visibility**: Only for moderators with feature flag
 - **Feedback**: Loading notifications during switch
 
-#### UserMenu (`src/components/AppLayout/AppHeader/UserMenu.tsx`)
-Main user menu with account switcher:
+#### UserMenu (`src/components/AppLayout/AppHeader/UserMenuSwitch.tsx`)
+Main user menu: picks the V2 menu or `LegacyUserMenu`. The account switcher (`AccountSwitcher`) and footer
+(`UserMenuFooter`) are in `UserMenu.tsx` beside the legacy menu. The account switcher:
 - **Account List**: Shows all linked accounts
 - **Active Indicator**: Green checkmark on current
 - **Add Account**: Link additional providers

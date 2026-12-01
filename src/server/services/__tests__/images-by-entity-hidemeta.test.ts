@@ -86,6 +86,7 @@ async function captureQuery() {
     id: ENTITY_ID,
     type: 'BountyEntry',
     seesReportListed: false,
+    asModerator: false,
   });
 
   // Positive control: the `!id && !ids` early return would leave every assertion

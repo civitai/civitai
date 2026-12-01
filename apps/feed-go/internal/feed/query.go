@@ -38,6 +38,8 @@ type ImagesQuery struct {
 	ExcludedUsers  []int
 	ViewerID       int
 	IsModerator    bool
+	// CanSeeSongs is Viewer.CanSeeSongs: other users' songs are served (songsHiddenSql).
+	CanSeeSongs bool
 	// SessionUserID is getAllImages' `userId` (`user?.id`) where it differs from ViewerID, the owner
 	// view (feedViewer's id): a scoped API key on /api/v1/images, whose user is not the owner of its
 	// own content there (credentialViews) but still makes a page of their own content theirs alone
@@ -87,6 +89,20 @@ type ImagesQuery struct {
 	// Pending is the input's `pending`: no published-before-now clause, and for a moderator or a
 	// signed-in viewer the pending visibility in place of the reviewed one (then never cached).
 	Pending bool
+	// Scheduled is the input's `scheduled` (z.coerce.boolean). Outside the pending view, with an owner
+	// view (ViewerID), the published clause keeps that viewer's own posts scheduled for later too:
+	// `(p."publishedAt" < now() OR (p."userId" = <viewer> AND p."publishedAt" > now()))`. Signed out it
+	// changes nothing. getAllImages skips the carve-out beside `publishedOnly`, so a caller that reads
+	// `publishedOnly` must not set it then (only the gallery sets it, which falls back on publishedOnly).
+	Scheduled bool
+	// NotPublished is the input's `notPublished`, honoured where getAllImages honours it
+	// (canRequestUnpublished: a moderator, or a creator scope, TargetUserID, that is the viewer's own;
+	// anyone else gets the ordinary publish clause): only posts never published, `(p."publishedAt" IS NULL)`, in place of the published
+	// clause, whatever `pending` says.
+	NotPublished bool
+	// PoiOnly and MinorOnly are `poiOnly` / `minorOnly`: for a moderator only, the images flagged POI /
+	// minor (`(i."poi" = TRUE)`, `(i."minor" = TRUE)`); for anyone else nothing.
+	PoiOnly, MinorOnly bool
 	// Techniques is the input's `techniques`: only images with an ImageTechnique row for any of these
 	// technique ids. Not personalized: the query keeps its cache policy.
 	Techniques []int
@@ -139,14 +155,7 @@ type ImagesQuery struct {
 	// hid (non-empty: the caller answers an empty list itself), `i."id" = ANY(<ids>)` (Node's `IN (…)`)
 	// as the first clause after the post's. Personalized: never cached.
 	HiddenImageIDs []int
-	// NotPublished is the input's `notPublished`: for a moderator, or a creator scope (TargetUserID)
-	// that is the viewer's own (canRequestUnpublished), `(p."publishedAt" IS NULL)` in place of the
-	// published-before-now clause; anyone else gets the ordinary publish clause.
-	NotPublished bool
-	// Scheduled is the input's `scheduled`: for a signed-in viewer, without PublishedOnly, the viewer's
-	// own scheduled posts beside the published ones (`p."publishedAt" < now() OR (p."userId" = <viewer>
-	// AND p."publishedAt" > now())`).
-	Scheduled     bool
+	// PublishedOnly is the input's `publishedOnly`: the scheduled carve-out is skipped beside it.
 	PublishedOnly bool
 	// JumpTo is the input's `jumpTo` (a validated `YYYY-MM` month; "" = none): with a TargetUserID and
 	// a Newest / Oldest sort (feedsvc.ResolveJumpTo), the page starts at the creator's edge image of
@@ -235,6 +244,14 @@ func (q *ImagesQuery) Build() Built {
 	if len(q.Types) > 0 {
 		and = append(and, `i.type = ANY(`+a.add(q.Types)+`::text[]::"MediaType"[])`)
 	}
+	// songsHiddenSql: a viewer who cannot see songs (Viewer.CanSeeSongs) gets none but their own.
+	if !q.IsModerator && !q.CanSeeSongs {
+		if q.ViewerID != 0 {
+			and = append(and, `(i."type" != 'audio' OR i."userId" = `+a.add(q.ViewerID)+`)`)
+		} else {
+			and = append(and, `i."type" != 'audio'`)
+		}
+	}
 	if q.WithMeta {
 		and = append(and, `NOT (i.meta IS NULL OR jsonb_typeof(i.meta) = 'null' OR i."hideMeta" = TRUE)`)
 	}
@@ -286,6 +303,15 @@ func (q *ImagesQuery) Build() Built {
 			and = append(and, `(`+notExcluded+` OR i."userId" = `+a.add(q.ViewerID)+`)`)
 		} else {
 			and = append(and, notExcluded)
+		}
+	}
+
+	if q.IsModerator {
+		if q.PoiOnly {
+			and = append(and, `(i."poi" = TRUE)`)
+		}
+		if q.MinorOnly {
+			and = append(and, `(i."minor" = TRUE)`)
 		}
 	}
 

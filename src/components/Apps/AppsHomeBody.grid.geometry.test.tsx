@@ -11,13 +11,13 @@
  * The page gutter is modelled as 16px of padding on each side, as the apps container has.
  */
 import { describe, expect, test, vi } from 'vitest';
-import { cdp } from 'vitest/browser';
 import { cleanup } from 'vitest-browser-react';
 import {
   NARROW_PHONE_VIEWPORT,
   PHONE_VIEWPORT,
   cascadeEvidence,
   renderAtViewport,
+  withReducedMotion,
 } from '../../../test/geometry-setup';
 import { makeTrpcProxy } from '../../../test/trpcProxyStub';
 import type * as TrpcMod from '~/utils/trpc';
@@ -97,9 +97,6 @@ async function tilesAt(viewport: { width: number; height: number }, count: numbe
 
 /** How many tiles share the first row. */
 const firstRow = (tiles: DOMRect[]) => tiles.filter((t) => t.top === tiles[0].top).length;
-
-type Cdp = { send: (method: string, params?: object) => Promise<unknown> };
-const client = () => cdp() as unknown as Cdp;
 
 describe('My apps grid', () => {
   test('the harness is measuring the real cascade', async () => {
@@ -191,16 +188,8 @@ describe('My apps motion', () => {
     expect(normal.animationDuration).not.toBe('0s');
     expect(normal.transitionDurations.some((d) => d !== '0s')).toBe(true);
 
-    await client().send('Emulation.setEmulatedMedia', {
-      features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
-    });
-    try {
-      expect(matchMedia('(prefers-reduced-motion: reduce)').matches).toBe(true);
-      const reduced = await motionAt();
-      expect(reduced.animationName).toBe('none');
-      expect(reduced.transitionDurations.every((d) => d === '0s')).toBe(true);
-    } finally {
-      await client().send('Emulation.setEmulatedMedia', { features: [] });
-    }
+    const reduced = await withReducedMotion(() => motionAt());
+    expect(reduced.animationName).toBe('none');
+    expect(reduced.transitionDurations.every((d) => d === '0s')).toBe(true);
   });
 });

@@ -144,7 +144,35 @@ describe('getImageHandler, the image page', () => {
     } as unknown as HandlerCtx;
     await getImageHandler({ input: { id: 1, userId: 99 } as never, ctx });
     expect(image).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 1, userId: UPLOADER, ownerSeesHeld: true })
+      expect.objectContaining({
+        id: 1,
+        userId: UPLOADER,
+        ownerSeesHeld: true,
+        seesReportListed: false,
+      })
+    );
+  });
+
+  it('asks for report-listed images for a moderator holding the grant', async () => {
+    image.mockResolvedValueOnce({
+      id: 1,
+      postId: null,
+      url: 'media-key',
+      nsfwLevel: 1,
+      metadata: null,
+      user: { id: UPLOADER },
+    });
+    const ctx = {
+      user: { id: 3, isModerator: true },
+      features: { canViewNsfw: true, csamReports: true },
+      req: { headers: {} },
+      cache: null,
+    } as unknown as HandlerCtx;
+    await getImageHandler({ input: { id: 1 }, ctx });
+    expect(image).toHaveBeenCalledWith(
+      expect.objectContaining({
+        seesReportListed: true,
+      })
     );
   });
 
@@ -165,7 +193,42 @@ describe('getImageHandler, the image page', () => {
       cache: null,
     } as unknown as HandlerCtx;
     await getImageHandler({ input: { id: 1 }, ctx });
-    expect(image).toHaveBeenCalledWith(expect.objectContaining({ ownerSeesHeld: false }));
+    expect(image).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: undefined,
+        ownerSeesHeld: false,
+        seesReportListed: false,
+      })
+    );
+  });
+
+  it('reads a scoped API key as no one, so its owner gets no private or unpublished image', async () => {
+    image.mockResolvedValueOnce({
+      id: 1,
+      postId: null,
+      url: 'media-key',
+      nsfwLevel: 1,
+      metadata: null,
+      user: { id: UPLOADER },
+    });
+    const ctx = {
+      user: { id: UPLOADER },
+      tokenScope: TokenScope.MediaRead,
+      apiKeyId: 9,
+      apiKeyType: 'User',
+      subject: { type: 'apiKey', id: 9 },
+      features: { canViewNsfw: true },
+      req: { headers: {} },
+      cache: null,
+    } as unknown as HandlerCtx;
+    await getImageHandler({ input: { id: 1 }, ctx });
+    expect(image).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: undefined,
+        ownerSeesHeld: false,
+        seesReportListed: false,
+      })
+    );
   });
 });
 
@@ -174,7 +237,7 @@ describe('getImageHandler on a blocked image', () => {
   const PREVIEW = 'blocked-blur-hash';
   const VIDEO = 'blocked-video-id';
   function read(
-    row: { ingestion: string; blockedFor: string | null; nsfwLevel?: number },
+    row: { ingestion: string; blockedFor: string | null; nsfwLevel?: number; needsReview?: string },
     user: { id: number; isModerator?: boolean } = { id: UPLOADER }
   ) {
     heldLevels.mockResolvedValue(new Map());
@@ -213,7 +276,7 @@ describe('getImageHandler on a blocked image', () => {
     ['a reason no code writes', { ingestion: 'Scanned', blockedFor: 'zzz' }],
   ])('serves its owner the block notice and no media at any depth: %s', async (_, row) => {
     const result = await read(row);
-    expect(result).toMatchObject({ id: 1, blockedFor: row.blockedFor, ingestion: row.ingestion });
+    expect(result).toMatchObject({ id: 1, blockedFor: null, ingestion: row.ingestion });
     expect(result.url).toBeNull();
     const served = strings(result);
     for (const media of [MEDIA, PREVIEW, VIDEO, 'frame']) expect(served).not.toContain(media);
@@ -239,6 +302,120 @@ describe('getImageHandler on a blocked image', () => {
       { id: 5, isModerator: true }
     );
     expect(result.url).toBe(MEDIA);
+  });
+
+  // Per moderation ruling: the owner is told whether to offer the appeal, never the reason, which
+  // the notice used to read for both. Withholding the reason alone left the owner no notice at all.
+  it('tells the owner of a moderator block it is appealable, without the reason', async () => {
+    const result = await read({ ingestion: 'Blocked', blockedFor: BlockedReason.Moderated });
+    expect(result).toMatchObject({ blockedFor: null, ownerBlock: { appealable: true } });
+  });
+
+  it('gives the owner of a CSAM block the notice with no trace of the reason', async () => {
+    const result = await read({
+      ingestion: 'Blocked',
+      blockedFor: BlockedReason.CSAM,
+      needsReview: 'csam',
+    });
+    expect(JSON.stringify(result).toLowerCase()).not.toContain('csam');
+    expect(result).toMatchObject({
+      blockedFor: null,
+      needsReview: 'review',
+      ownerBlock: { appealable: false },
+    });
+  });
+
+  it.each(['poi', 'minor'])('tells the owner of a %s hold only that it is held', async (hold) => {
+    const result = await read({ ingestion: 'Scanned', blockedFor: null, needsReview: hold });
+    expect(result.needsReview).toBe('review');
+  });
+
+  it('tells the owner their appeal is under review', async () => {
+    const result = await read({
+      ingestion: 'Blocked',
+      blockedFor: BlockedReason.Moderated,
+      needsReview: 'appeal',
+    });
+    expect(result.needsReview).toBe('appeal');
+  });
+
+  it('withholds the reason from another user and sends them no owner verdict', async () => {
+    const result = await read({ ingestion: 'Blocked', blockedFor: BlockedReason.TOS }, { id: 99 });
+    expect(result).toMatchObject({ blockedFor: null, ownerBlock: null });
+  });
+
+  it('leaves the owner a reason they can act on', async () => {
+    const result = await read({ ingestion: 'Blocked', blockedFor: BlockedReason.AiNotVerified });
+    expect(result.blockedFor).toBe(BlockedReason.AiNotVerified);
+  });
+
+  it('withholds a moderation rule from the owner, and keeps it for a moderator', async () => {
+    const rule = { ruleId: 12, ruleReason: 'rule-reason-text' };
+    const row = (): Record<string, unknown> => ({
+      id: 1,
+      postId: null,
+      url: MEDIA,
+      nsfwLevel: NsfwLevel.PG,
+      ingestion: 'Blocked',
+      blockedFor: BlockedReason.Moderated,
+      metadata: { width: 10, ...rule },
+      user: { id: UPLOADER },
+    });
+    const ctx = (user: { id: number; isModerator?: boolean }) =>
+      ({
+        user,
+        features: { canViewNsfw: true },
+        req: { headers: {} },
+        cache: null,
+      } as unknown as HandlerCtx);
+    heldLevels.mockResolvedValue(new Map());
+
+    image.mockResolvedValueOnce(row());
+    const owner = await getImageHandler({ input: { id: 1 }, ctx: ctx({ id: UPLOADER }) });
+    expect(owner.metadata).toEqual({ width: 10 });
+
+    image.mockResolvedValueOnce(row());
+    const mod = await getImageHandler({ input: { id: 1 }, ctx: ctx({ id: 5, isModerator: true }) });
+    expect(mod.metadata).toMatchObject(rule);
+  });
+
+  // `createContext` already drops the flag on a narrow key; this pins the handler's own check.
+  it('gives a moderator on a narrow key no reason', async () => {
+    heldLevels.mockResolvedValue(new Map());
+    image.mockResolvedValueOnce({
+      id: 1,
+      postId: null,
+      url: MEDIA,
+      nsfwLevel: NsfwLevel.PG,
+      ingestion: 'Blocked',
+      blockedFor: BlockedReason.CSAM,
+      needsReview: 'csam',
+      metadata: null,
+      user: { id: UPLOADER },
+    });
+    const ctx = {
+      user: { id: 5, isModerator: true },
+      apiKeyId: 9,
+      apiKeyType: 'User',
+      subject: { type: 'apiKey', id: 9 },
+      tokenScope: TokenScope.ModelsRead,
+      features: { canViewNsfw: true },
+      req: { headers: {} },
+      cache: null,
+    } as unknown as HandlerCtx;
+    const result = await getImageHandler({ input: { id: 1 }, ctx });
+    expect(result).toMatchObject({ blockedFor: null, needsReview: 'review' });
+  });
+
+  it.each([
+    ['their own image', UPLOADER],
+    ["another user's image", 5],
+  ])('gives a moderator the raw reason on %s', async (_, id) => {
+    const result = await read(
+      { ingestion: 'Blocked', blockedFor: BlockedReason.CSAM, needsReview: 'csam' },
+      { id, isModerator: true }
+    );
+    expect(result).toMatchObject({ blockedFor: BlockedReason.CSAM, needsReview: 'csam' });
   });
 });
 

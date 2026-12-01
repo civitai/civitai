@@ -85,7 +85,7 @@ func (p *PackedPersonalLeads) LeadIDs(ctx context.Context, userID, browsingLevel
 		return []int{}, nil
 	}
 	if err != nil {
-		return nil, fallback.Wrap(ReasonPersonalLeadReadFailed, err)
+		return nil, leadReadError{fallback.Wrap(ReasonPersonalLeadReadFailed, err)}
 	}
 	return parsePersonalLead(raw)
 }
@@ -133,4 +133,28 @@ func leadFirst(lead, official []int) []int {
 		}
 	}
 	return out
+}
+
+// leadReadError is a per-viewer lead read the cache answered with an error: Node's
+// clusterCacheGuard.readOr gives 'unavailable', which getPersonalLeadModelIds answers with no lead (no
+// compute, no write) on page 1 and no exclusion on a later page. Its reason is the wrapped fallback's
+// (ReasonPersonalLeadReadFailed), so with Config.ServePersonalLeadFailed off it hands back as before.
+type leadReadError struct{ error }
+
+func (e leadReadError) Unwrap() error { return e.error }
+
+// leadReadUnavailable reports whether err is a leadReadError.
+func leadReadUnavailable(err error) bool {
+	var le leadReadError
+	return errors.As(err, &le)
+}
+
+// personalLeadUnavailable is Config.ServePersonalLeadFailed's answer to a lead read error err: true
+// (counted lead-unavailable) when the switch is on, err is a leadReadError and the request is live.
+func personalLeadUnavailable(ctx context.Context, d *Deps, err error) bool {
+	if !d.Config.ServePersonalLeadFailed || ctx.Err() != nil || !leadReadUnavailable(err) {
+		return false
+	}
+	d.observePersonalLead("lead-unavailable")
+	return true
 }

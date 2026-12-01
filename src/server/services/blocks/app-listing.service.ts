@@ -1737,7 +1737,7 @@ export async function listAvailableListings(
   const idRows = await pageWithVisibilityFallback(includeSubListings).catch(
     async (err: unknown) => {
       if (!includeSubListings) throw err;
-      const { isMissingTableError } = await import('~/server/services/blocks/app-access.service');
+      const { isMissingTableError } = await import('~/server/services/blocks/missing-table-error');
       if (!isMissingTableError(err)) throw err;
       noteSubListingTableMissing(err);
       return pageWithVisibilityFallback(false);
@@ -1955,7 +1955,7 @@ export async function listStoreSubListingsByIds(
       return idsFor(Prisma.sql`al.status = 'approved'`);
     });
   const rows = await read().catch(async (err: unknown) => {
-    const { isMissingTableError } = await import('~/server/services/blocks/app-access.service');
+    const { isMissingTableError } = await import('~/server/services/blocks/missing-table-error');
     if (!isMissingTableError(err)) throw err;
     return [] as { id: string }[];
   });

@@ -17,6 +17,7 @@ import { IconBolt } from '@tabler/icons-react';
 import { useRef } from 'react';
 
 import { useGenerationConfig } from '~/components/ImageGeneration/GenerationForm/generation.utils';
+import { useResourceDataContext } from '~/components/generation_v2/inputs/ResourceDataProvider';
 import { useGeneratorLayout } from '~/hooks/useMobileGenerator';
 import { useAppContext } from '~/providers/AppProvider';
 import { isWorkflowOrVariant } from '~/shared/generation/config/workflows';
@@ -73,18 +74,17 @@ function isResourceInfo(value: unknown): value is ResourceInfo {
   );
 }
 
-function getSelectedResources(model: unknown, resources: unknown, vae: unknown): ResourceInfo[] {
-  const result: ResourceInfo[] = [];
-
-  if (isResourceInfo(model)) result.push(model);
-  if (Array.isArray(resources)) {
-    resources.forEach((r) => {
-      if (isResourceInfo(r)) result.push(r);
-    });
-  }
-  if (isResourceInfo(vae)) result.push(vae);
-
-  return result;
+/** A LoRA or VAE from model-page Create or remix stays as `toResourceData` left it, without `name`, `isPrivate` or `model.minor`/`sfwOnly`; ResourceDataProvider holds the full record. */
+function getSelectedResources(
+  values: unknown[],
+  getResourceData: (id: number) => ResourceInfo | undefined
+): ResourceInfo[] {
+  return values.flatMap((value) => {
+    if (isResourceInfo(value)) return [value];
+    const id = (value as { id?: unknown } | null | undefined)?.id;
+    const data = typeof id === 'number' ? getResourceData(id) : undefined;
+    return data ? [data] : [];
+  });
 }
 
 // =============================================================================
@@ -98,9 +98,12 @@ function getSelectedResources(model: unknown, resources: unknown, vae: unknown):
 export function ResourceAlerts({ model, resources, vae }: ResourceAlertsProps) {
   const { unstableResources: allUnstableResources } = useGenerationConfig();
   const { domain } = useAppContext();
+  const { getResourceData } = useResourceDataContext();
 
-  // Extract resource-related values (may be undefined depending on active discriminator branch)
-  const selectedResources = getSelectedResources(model, resources, vae);
+  const selectedResources = getSelectedResources(
+    [model, ...(Array.isArray(resources) ? resources : []), vae],
+    getResourceData
+  );
 
   // Filter to get unstable resources from selected
   const unstableResources = selectedResources.filter((x) =>

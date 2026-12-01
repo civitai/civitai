@@ -105,6 +105,7 @@ import type {
   TechniqueType,
   AppealStatus,
   AppealCategory,
+  TrackLyricsSource,
   AuctionType,
   ModerationRuleAction,
   ChangelogType,
@@ -2592,6 +2593,11 @@ export type CollectionItem = {
   rejectionReason: CollectionItemRejectionReason | null;
   rejectionDetail: string | null;
   tagId: number | null;
+  /**
+   * Folders only: when the owner showcased this item; null = not showcased. Ordered oldest first.
+   * Partial index "CollectionItem_showcase_idx" lives only in its migration.
+   */
+  showcasedAt: Timestamp | null;
 };
 export type CollectionItemScore = {
   userId: number;
@@ -2789,6 +2795,10 @@ export type CommentV3 = {
   pinnedAt: Timestamp | null;
   reactionCount: Generated<number>;
   legacyV1Id: number | null;
+  /**
+   * Server-built only. A song's timed comment holds `{ timestampSec }`.
+   */
+  metadata: unknown | null;
 };
 export type CommentV3Reaction = {
   id: Generated<number>;
@@ -3007,6 +3017,9 @@ export type Crucible = {
   takenDownById: number | null;
   takedownReason: string | null;
   takedownRefundsCreator: Generated<boolean>;
+  bannerAbove: Generated<boolean>;
+  startingImageMode: string | null;
+  startingImageNsfwLevel: Generated<number>;
 };
 export type CrucibleEngagement = {
   userId: number;
@@ -3024,6 +3037,10 @@ export type CrucibleEntry = {
   position: number | null;
   buzzTransactionId: string | null;
   createdAt: Generated<Timestamp>;
+  referenceVerdict: string | null;
+  referenceAttempts: Generated<number>;
+  referenceCheckedAt: Timestamp | null;
+  referenceDetail: unknown | null;
 };
 export type CrucibleReport = {
   crucibleId: number;
@@ -3317,6 +3334,39 @@ export type EventCosmeticScoreDaily = {
   modelLikes: Generated<number>;
   points: Generated<number>;
   updatedAt: Generated<Timestamp>;
+};
+export type EventTree = {
+  id: Generated<number>;
+  event: string;
+  /**
+   * generating | ready | line | full | shipped | failed
+   */
+  status: string;
+  /**
+   * The recipe that made it, as key@version.
+   */
+  recipe: string;
+  /**
+   * The North Pole time band (dawn | day | dusk | night) its sky was generated for.
+   */
+  band: string | null;
+  workflowId: string | null;
+  postId: number | null;
+  imageId: number | null;
+  /**
+   * 0..2 while the tree is on the line (line or full); null otherwise.
+   */
+  slot: number | null;
+  failReason: string | null;
+  createdAt: Generated<Timestamp>;
+  readyAt: Timestamp | null;
+  stagedAt: Timestamp | null;
+  fullAt: Timestamp | null;
+  shippedAt: Timestamp | null;
+  /**
+   * Every ship side effect finished; the job repairs shipped trees without it.
+   */
+  shipDoneAt: Timestamp | null;
 };
 export type EventTurfFlagSticker = {
   id: Generated<string>;
@@ -3983,6 +4033,19 @@ export type KnightsHarvestCursor = {
   lastActivityId: Generated<number>;
   updatedAt: Timestamp;
 };
+export type KnightsImagePull = {
+  id: Generated<number>;
+  imageId: number;
+  itemId: number;
+  reason: string;
+  reportId: number | null;
+  filing: Generated<string>;
+  attempts: Generated<number>;
+  lastAttemptAt: Timestamp | null;
+  createdAt: Generated<Timestamp>;
+  resolvedAt: Timestamp | null;
+  resolvedBy: number | null;
+};
 export type KnightsInquisitorReview = {
   id: Generated<number>;
   queueItemId: number;
@@ -4058,6 +4121,22 @@ export type KnightsQuestion = {
   threshold: Generated<number>;
   active: Generated<boolean>;
   createdAt: Generated<Timestamp>;
+};
+export type KnightsQuestionReport = {
+  id: Generated<string>;
+  playerId: number;
+  itemId: number;
+  reason: string;
+  questionKey: string;
+  imageId: number;
+  createdAt: Generated<Timestamp>;
+  resolvedAt: Timestamp | null;
+  resolvedBy: number | null;
+  counted: Generated<boolean>;
+  /**
+   * The player's optional note, trimmed; at most 500 characters (a CHECK in the migration).
+   */
+  note: string | null;
 };
 export type KnightsQueueItem = {
   id: Generated<number>;
@@ -4309,6 +4388,11 @@ export type ModActivity = {
    * Whether that batch was declared suspect at mint. NULL on every other row.
    */
   declaredSuspect: boolean | null;
+  /**
+   * What the action decided, per activity: `setNsfwLevel` stores `{ from, to }`, an Audio review Held
+   * decision `{ decision, flag, songId, coverId }`. NULL on rows written before it and on every other activity.
+   */
+  details: unknown | null;
 };
 export type Model = {
   id: Generated<number>;
@@ -6716,6 +6800,29 @@ export type Tool = {
   metadata: Generated<unknown>;
   alias: string | null;
 };
+export type Track = {
+  imageId: number;
+  /**
+   * The song's cover: its owner's own image, outside any post.
+   */
+  coverImageId: number | null;
+  /**
+   * One of `SONG_GENRES` (src/shared/constants/song-genres.ts), checked in code.
+   */
+  genre: string | null;
+};
+export type TrackLyrics = {
+  imageId: number;
+  text: string;
+  /**
+   * `[{ t, text }]`: `t` is the line's offset in milliseconds, or null until a timed source exists.
+   */
+  lines: unknown;
+  source: TrackLyricsSource;
+  language: string | null;
+  createdAt: Generated<Timestamp>;
+  updatedAt: Timestamp;
+};
 export type TrustedSpokeDomain = {
   id: Generated<number>;
   domain: string;
@@ -6917,6 +7024,10 @@ export type UserProfile = {
   profileSectionsSettings: Generated<unknown>;
   showcaseItems: Generated<unknown>;
   showcaseSections: Generated<unknown>;
+  /**
+   * Profile folder rows: [{ id, name, folders: [{ id, hidden? }] }]. Not part of the general profile read.
+   */
+  folderRows: unknown | null;
   backgroundImageId: number | null;
   sfwBackgroundImageId: number | null;
   /**
@@ -6924,6 +7035,10 @@ export type UserProfile = {
    * Light mode falls back to dark when unset. Shape: profilePageThemeSchema.
    */
   pageTheme: unknown | null;
+  /**
+   * civitai.com's own page colours; null shows `pageTheme` there too.
+   */
+  sfwPageTheme: unknown | null;
   /**
    * Up to three of the owner's own images or models, shown on the About tab. Shape: showcaseItemSchema[].
    */
@@ -7359,6 +7474,7 @@ export type DB = {
   EventAwardResult: EventAwardResult;
   EventCosmeticPlacement: EventCosmeticPlacement;
   EventCosmeticScoreDaily: EventCosmeticScoreDaily;
+  EventTree: EventTree;
   EventTurfFlagSticker: EventTurfFlagSticker;
   EventTurfSticker: EventTurfSticker;
   EventTurfStock: EventTurfStock;
@@ -7411,6 +7527,7 @@ export type DB = {
   KnightsApprenticeAnswer: KnightsApprenticeAnswer;
   KnightsGoldConversion: KnightsGoldConversion;
   KnightsHarvestCursor: KnightsHarvestCursor;
+  KnightsImagePull: KnightsImagePull;
   KnightsInquisitorReview: KnightsInquisitorReview;
   KnightsInquisitorVote: KnightsInquisitorVote;
   KnightsLegacyPlayerDay: KnightsLegacyPlayerDay;
@@ -7418,6 +7535,7 @@ export type DB = {
   KnightsPlayer: KnightsPlayer;
   KnightsPlayerDay: KnightsPlayerDay;
   KnightsQuestion: KnightsQuestion;
+  KnightsQuestionReport: KnightsQuestionReport;
   KnightsQueueItem: KnightsQueueItem;
   KnightsReferenceImage: KnightsReferenceImage;
   KnightsShopItem: KnightsShopItem;
@@ -7597,6 +7715,8 @@ export type DB = {
   TextScanPrompt: TextScanPrompt;
   TipConnection: TipConnection;
   Tool: Tool;
+  Track: Track;
+  TrackLyrics: TrackLyrics;
   TrustedSpokeDomain: TrustedSpokeDomain;
   User: User;
   UserAnnouncementMute: UserAnnouncementMute;

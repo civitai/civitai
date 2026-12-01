@@ -39,7 +39,7 @@ beforeAll(async () => {
     CREATE TYPE "JobQueueType" AS ENUM ('ImageScan');
     CREATE TYPE "EntityType" AS ENUM ('Image');
     CREATE TABLE "Image" (
-      id int PRIMARY KEY, ingestion "ImageIngestionStatus" NOT NULL, "nsfwLevel" int NOT NULL,
+      id int PRIMARY KEY, type text NOT NULL DEFAULT 'image', ingestion "ImageIngestionStatus" NOT NULL, "nsfwLevel" int NOT NULL,
       "nsfwLevelLocked" boolean NOT NULL DEFAULT false, "blockedFor" text, "scanJobs" jsonb
     );
     CREATE TABLE "TagsOnImageDetails" ("imageId" int, "nsfwLevel" int, disabled boolean);

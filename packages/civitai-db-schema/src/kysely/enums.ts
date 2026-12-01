@@ -580,11 +580,13 @@ export const CollectionType = {
   Post: 'Post',
   Image: 'Image',
   Model3D: 'Model3D',
+  Music: 'Music',
 } as const;
 export type CollectionType = (typeof CollectionType)[keyof typeof CollectionType];
 export const CollectionMode = {
   Contest: 'Contest',
   Bookmark: 'Bookmark',
+  Folder: 'Folder',
 } as const;
 export type CollectionMode = (typeof CollectionMode)[keyof typeof CollectionMode];
 export const CollectionItemStatus = {
@@ -824,6 +826,13 @@ export const AppealCategory = {
   Other: 'Other',
 } as const;
 export type AppealCategory = (typeof AppealCategory)[keyof typeof AppealCategory];
+export const TrackLyricsSource = {
+  generator: 'generator',
+  user: 'user',
+  aligned: 'aligned',
+  transcribed: 'transcribed',
+} as const;
+export type TrackLyricsSource = (typeof TrackLyricsSource)[keyof typeof TrackLyricsSource];
 export const AuctionType = {
   Model: 'Model',
   Image: 'Image',
@@ -909,6 +918,7 @@ export const EntityMetric_MetricType_Type = {
   Comment: 'Comment',
   Collection: 'Collection',
   Buzz: 'Buzz',
+  Play: 'Play',
 } as const;
 export type EntityMetric_MetricType_Type =
   (typeof EntityMetric_MetricType_Type)[keyof typeof EntityMetric_MetricType_Type];

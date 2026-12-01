@@ -1766,6 +1766,9 @@ model ModActivity {
   reviewTier String?
   /// Whether that batch was declared suspect at mint. NULL on every other row.
   declaredSuspect Boolean?
+  /// What the action decided, per activity: `setNsfwLevel` stores `{ from, to }`, an Audio review Held
+  /// decision `{ decision, flag, songId, coverId }`. NULL on rows written before it and on every other activity.
+  details    Json?
 
   @@index([entityType, entityId, createdAt])
   @@index([userId, createdAt])
@@ -2315,6 +2318,9 @@ model Image {
   storylineSparks        Storyline[]            @relation("StorylineSparkImage")
   storylineCoverUploads  StorylineCoverUpload[]
   caption                ImageCaption?
+  trackLyrics            TrackLyrics?
+  track                  Track?                 @relation("TrackSong")
+  trackCover             Track?                 @relation("TrackCover")
 
   @@index([featuredAt])
   @@index([postId], type: Hash)
@@ -2888,6 +2894,19 @@ model Partner {
 model KeyValue {
   key   String @id
   value Json
+}
+
+// Images kept out of a curation surface's candidate pool, one row per application.
+// Append-only: undo stamps `undoneAt`. RAW SQL ONLY (`curation-exclusion.service.ts`).
+// @no-type
+model CurationExclusion {
+  id        Int       @id @default(autoincrement())
+  surface   String
+  imageId   Int
+  policy    String
+  appliedAt DateTime  @default(now()) @db.Timestamptz(6)
+  undoneAt  DateTime? @db.Timestamptz(6)
+  // Partial unique index ("surface", "imageId") WHERE "undoneAt" IS NULL lives only in the migration.
 }
 
 // "Already done" markers that must survive a Redis eviction: the moderator DM, headless post and
@@ -5346,6 +5365,67 @@ model AppStorageMigrationRun {
   @@map("app_storage_migration_runs")
 }
 
+// App Blocks App Storage erase runs: one per (approved publish request, collection) whose plan
+// carries an `erase` op; due APP_STORAGE_ERASE_RETENTION_DAYS after the approve. RAW SQL ONLY (`storage-erase-run.service.ts`),
+// so the model is stripped from the generated client; the migration
+// `20271213120000_app_storage_erase_runs` is applied by hand (with its FKs, CHECK and partial index,
+// which live only there) and the service tolerates the table's absence.
+// @no-type
+model AppStorageEraseRun {
+  publishRequestId String    @map("publish_request_id")
+  collection       String
+  appBlockId       String    @map("app_block_id")
+  paths            Json
+  dueAt            DateTime  @map("due_at") @db.Timestamptz(6)
+  status           String    @default("pending")
+  cursor           Json?
+  scanned          Int       @default(0)
+  erased           Int       @default(0)
+  unchanged        Int       @default(0)
+  skipped          Int       @default(0)
+  failed           Int       @default(0)
+  failures         Json      @default("[]")
+  lastError        String?   @map("last_error")
+  attempts         Int       @default(0)
+  claimToken       String?   @map("claim_token")
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  startedAt        DateTime? @map("started_at") @db.Timestamptz(6)
+  heartbeatAt      DateTime? @map("heartbeat_at") @db.Timestamptz(6)
+  finishedAt       DateTime? @map("finished_at") @db.Timestamptz(6)
+
+  @@id([publishRequestId, collection])
+  @@index([appBlockId], map: "app_storage_erase_runs_app_block_idx")
+  @@map("app_storage_erase_runs")
+}
+
+// App Blocks App Storage stamp backfill runs: one per (app block, collection) whose unstamped
+// production documents get the schema major inferred from their last write. RAW SQL ONLY
+// (`storage-stamp-backfill.service.ts`), so the model is stripped from the generated client; the
+// migration `20271230120000_app_storage_stamp_backfill_runs` is applied by hand (with its FK, CHECK
+// and partial index, which live only there) and the service tolerates the table's absence.
+// @no-type
+model AppStorageStampBackfillRun {
+  appBlockId    String    @map("app_block_id")
+  collection    String
+  status        String    @default("pending")
+  cursor        Json?
+  scanned       Int       @default(0)
+  stamped       Int       @default(0)
+  skipped       Int       @default(0)
+  raced         Int       @default(0)
+  failures      Json      @default("[]")
+  lastError     String?   @map("last_error")
+  attempts      Int       @default(0)
+  claimToken    String?   @map("claim_token")
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  startedAt     DateTime? @map("started_at") @db.Timestamptz(6)
+  heartbeatAt   DateTime? @map("heartbeat_at") @db.Timestamptz(6)
+  finishedAt    DateTime? @map("finished_at") @db.Timestamptz(6)
+
+  @@id([appBlockId, collection])
+  @@map("app_storage_stamp_backfill_runs")
+}
+
 // App Blocks App Storage permission hooks: the verified source of each hook file, keyed by its own
 // sha256 (content-addressed, append-only). RAW SQL ONLY (`storage-hooks.ts`), so the model is
 // stripped from the generated client; the migration `20261224120000_app_storage_hook_sources` is
@@ -5919,6 +5999,8 @@ model CommentV3 {
   pinnedAt      DateTime? @db.Timestamptz(6)
   reactionCount Int       @default(0)
   legacyV1Id    Int?
+  /// Server-built only. A song's timed comment holds `{ timestampSec }`.
+  metadata      Json?
 
   reactions CommentV3Reaction[]
   reports   CommentV3Report[]
@@ -6400,6 +6482,35 @@ model EventTurfFlagSticker {
   createdAt  DateTime @default(now()) @db.Timestamptz(3)
 
   @@index([flagDayId, imageId, team, userId, createdAt])
+}
+
+/// One generated tree of an event's Tree Farm (`src/server/events/tree-farm`), from generation to
+/// shipped. Its status CHECK, the slot checks and the partial unique (event, slot) on line/full trees
+/// live in the migration.
+model EventTree {
+  id         Int       @id @default(autoincrement())
+  event      String
+  /// generating | ready | line | full | shipped | failed
+  status     String
+  /// The recipe that made it, as key@version.
+  recipe     String
+  /// The North Pole time band (dawn | day | dusk | night) its sky was generated for.
+  band       String?
+  workflowId String?
+  postId     Int?
+  imageId    Int?      @unique
+  /// 0..2 while the tree is on the line (line or full); null otherwise.
+  slot       Int?
+  failReason String?
+  createdAt  DateTime  @default(now())
+  readyAt    DateTime?
+  stagedAt   DateTime?
+  fullAt     DateTime?
+  shippedAt  DateTime?
+  /// Every ship side effect finished; the job repairs shipped trees without it.
+  shipDoneAt DateTime?
+
+  @@index([event, status])
 }
 
 /// `track` is TEXT behind a CHECK constraint, not an enum, so adding a track needs no deploy-first enum migration.
@@ -7048,11 +7159,14 @@ enum CollectionType {
   Post
   Image
   Model3D
+  /// A playlist: songs only (Image rows of type audio, saved as imageId items).
+  Music
 }
 
 enum CollectionMode {
   Contest
   Bookmark
+  Folder
 }
 
 model Collection {
@@ -7138,6 +7252,9 @@ model CollectionItem {
   tagId        Int?
   tag          Tag?                  @relation(fields: [tagId], references: [id], onDelete: SetNull)
   scores       CollectionItemScore[]
+  /// Folders only: when the owner showcased this item; null = not showcased. Ordered oldest first.
+  /// Partial index "CollectionItem_showcase_idx" lives only in its migration.
+  showcasedAt  DateTime?
 
   @@unique([collectionId, articleId, postId, imageId, modelId, model3dId])
   @@index([addedById], type: Hash)
@@ -8611,6 +8728,37 @@ model ImageAudioScan {
   @@index([flagged, createdAt])
 }
 
+enum TrackLyricsSource {
+  generator
+  user
+  aligned
+  transcribed
+}
+
+/// The lyrics of a song (an audio Image). No row means no lyrics: an instrumental.
+model TrackLyrics {
+  imageId   Int               @id
+  image     Image             @relation(fields: [imageId], references: [id], onDelete: Cascade)
+  text      String
+  /// `[{ t, text }]`: `t` is the line's offset in milliseconds, or null until a timed source exists.
+  lines     Json
+  source    TrackLyricsSource
+  language  String?
+  createdAt DateTime          @default(now())
+  updatedAt DateTime          @updatedAt
+}
+
+/// A song's (an audio Image's) cover and genre. No row means no cover and no genre.
+model Track {
+  imageId      Int     @id
+  image        Image   @relation("TrackSong", fields: [imageId], references: [id], onDelete: Cascade)
+  /// The song's cover: its owner's own image, outside any post.
+  coverImageId Int?    @unique
+  coverImage   Image?  @relation("TrackCover", fields: [coverImageId], references: [id], onDelete: SetNull)
+  /// One of `SONG_GENRES` (src/shared/constants/song-genres.ts), checked in code.
+  genre        String?
+}
+
 model ScanLabelVote {
   itemId    Int
   userId    Int
@@ -9007,6 +9155,47 @@ model KnightsUnsure {
   @@unique([playerId, yesNoReferenceId])
   @@index([itemId])
   @@index([yesNoReferenceId])
+}
+
+/// A player's report of a yes/no queue item (`itemId`): `reason` is 'image' or 'question'. Never a vote. `questionKey` and
+/// `imageId` are a snapshot. Only `counted` rows count toward pulling the item (a held or reset-pending player's does not).
+/// A moderator's keep or remove, or the import withdrawing the item, sets `resolvedAt`.
+model KnightsQuestionReport {
+  id          BigInt    @id @default(autoincrement())
+  playerId    Int
+  itemId      Int
+  reason      String
+  questionKey String
+  imageId     Int
+  createdAt   DateTime  @default(now())
+  resolvedAt  DateTime?
+  resolvedBy  Int?
+  counted     Boolean   @default(true)
+  /// The player's optional note, trimmed; at most 500 characters (a CHECK in the migration).
+  note        String?
+
+  @@unique([playerId, itemId])
+  @@index([itemId])
+}
+
+/// An image Knights players reported, out of every yes/no question and Acolyte pair while `resolvedAt` is null (one open
+/// row per image, a partial unique index in the migration), pulled by the reports on `itemId`. `reportId` is the main-app
+/// Report filed for it; `filing` is 'pending', 'filed' or 'not-needed'; `attempts` and `lastAttemptAt` pace retries.
+model KnightsImagePull {
+  id            Int       @id @default(autoincrement())
+  imageId       Int
+  itemId        Int
+  reason        String
+  reportId      Int?
+  filing        String    @default("pending")
+  attempts      Int       @default(0)
+  lastAttemptAt DateTime?
+  createdAt     DateTime  @default(now())
+  resolvedAt    DateTime?
+  resolvedBy    Int?
+
+  @@index([imageId])
+  @@index([itemId])
 }
 
 /// A UTC day on which the player voted in the original Knights game, filled once from its vote history. Counted with
@@ -10156,6 +10345,8 @@ model UserProfile {
   profileSectionsSettings Json      @default("[{\"key\":\"showcase\",\"enabled\":true},{\"key\":\"popularModels\",\"enabled\":true},{\"key\":\"popularArticles\",\"enabled\":true},{\"key\":\"modelsOverview\",\"enabled\":true},{\"key\":\"imagesOverview\",\"enabled\":true},{\"key\":\"recentReviews\",\"enabled\":true}]")
   showcaseItems           Json      @default("[]")
   showcaseSections        Json      @default("[]")
+  /// Profile folder rows: [{ id, name, folders: [{ id, hidden? }] }]. Not part of the general profile read.
+  folderRows              Json?
   // Members-only page customisation (profile redesign). The sfw* image overrides on civitai.com.
   backgroundImageId       Int?
   backgroundImage         Image?    @relation("UserProfileBackgroundImage", fields: [backgroundImageId], references: [id], onDelete: SetNull)
@@ -10164,6 +10355,8 @@ model UserProfile {
   /// Members-only card colours: { dark?: { color, opacity? }, light?: { color, opacity? } }.
   /// Light mode falls back to dark when unset. Shape: profilePageThemeSchema.
   pageTheme               Json?
+  /// civitai.com's own page colours; null shows `pageTheme` there too.
+  sfwPageTheme            Json?
   /// Up to three of the owner's own images or models, shown on the About tab. Shape: showcaseItemSchema[].
   pinnedItems             Json      @default("[]")
   about                   String?
@@ -10411,6 +10604,7 @@ enum EntityMetric_MetricType_Type {
   Comment
   Collection
   Buzz
+  Play
 }
 
 model EntityMetric {
@@ -12552,6 +12746,14 @@ model Crucible {
   takedownReason    String?
   // Decided when it is taken down, so every re-run (and a re-cancel) pays the creator the same way.
   takedownRefundsCreator Boolean @default(false)
+  // false: info card over the banner from `sm` up. true: banner above the card at every width.
+  bannerAbove       Boolean        @default(false)
+  // Starting images are ImageConnection rows (entityType 'CrucibleStartingImage'). Entries are
+  // checked against them when this is set: 'shadow' | 'flag' | 'enforce' (CHECK in the migration).
+  startingImageMode String?
+  // Bitwise OR of the starting images' nsfwLevel; 0 when there are none. Written by the
+  // starting-images service and nsfw-level rollup (follow-up PR).
+  startingImageNsfwLevel Int     @default(0)
 
   entries     CrucibleEntry[]
   reports     CrucibleReport[]
@@ -12648,6 +12850,11 @@ model CrucibleEntry {
   position          Int?
   buzzTransactionId String?
   createdAt         DateTime @default(now())
+  // Starting-image check: 'pass' | 'fail' | 'unscored' (CHECK in the migration); null until checked.
+  referenceVerdict   String?
+  referenceAttempts  Int       @default(0)
+  referenceCheckedAt DateTime?
+  referenceDetail    Json?
 
   @@index([crucibleId], type: Hash)
   @@index([userId], type: Hash)

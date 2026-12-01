@@ -1,4 +1,5 @@
 import { isGenerationEligible } from '@civitai/shared/generation-eligibility';
+import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import {
   GENERATION_CONFIG_UNAVAILABLE_MESSAGE,
   GenerationConfigUnavailableError,
@@ -45,6 +46,7 @@ import type {
 import { generationStatusSchema } from '~/server/schema/generation.schema';
 import type { ImageMetaProps } from '~/server/schema/image.schema';
 import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
+import { canSeeSongs } from '~/server/services/song-visibility-sql';
 import {
   type MediaViewer,
   viewerCanSeeImageMedia,
@@ -538,8 +540,9 @@ async function getMediaGenerationData({
 }): Promise<GenerationData> {
   const visible = await assertImageVisibleToViewer({
     id,
-    userId: user?.id,
+    userId: ownerOrModeratorViewer(mediaViewer)?.id,
     isModerator: user?.isModerator,
+    music: canSeeSongs(user),
   });
   const showMedia = await viewerCanSeeImageMedia(mediaViewer, visible);
 
@@ -574,7 +577,9 @@ async function getMediaGenerationData({
     showMedia &&
     (await viewerCanSeeSourceMedia(mediaViewer, { id, userId: visible.userId }, rawMeta));
   const storedMeta = showSourceMedia ? rawMeta : withoutMediaReferences(rawMeta);
-  const canSeeHiddenPrompt = !!user && (user.isModerator || user.id === media.userId);
+  const promptViewer = ownerOrModeratorViewer(mediaViewer);
+  const canSeeHiddenPrompt =
+    !!promptViewer && (!!promptViewer.isModerator || promptViewer.id === media.userId);
   const initialMeta =
     media.hideMeta && !canSeeHiddenPrompt ? stripHiddenPrompt(storedMeta) : storedMeta;
   const imageResources = getMetaResources(initialMeta);

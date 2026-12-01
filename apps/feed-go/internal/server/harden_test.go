@@ -692,6 +692,11 @@ func TestMetricsEndpointLabelIsFeedEndpoint(t *testing.T) {
 	m.ShadowPhaseSoloWall.WithLabelValues(EndpointAsPosts, "compute", "served").Inc()
 	m.GoFirstDBReads.WithLabelValues(EndpointAsPosts, "basic-users").Inc()
 	m.GoFirstCheckLag.WithLabelValues(EndpointAsPosts).Observe(1)
+	// The page-prefetch shadow families: created on first use, so touched here.
+	m.SSRShadowResults.WithLabelValues(EndpointInfinite, "match").Inc()
+	m.SSRShadowDiffs.WithLabelValues(EndpointInfinite, "c", "value").Inc()
+	m.SSRShadowResponse.WithLabelValues(EndpointInfinite, "uncompared").Inc()
+	m.SSRShadowViewer.WithLabelValues(EndpointInfinite, "crawler", "match").Inc()
 	mfs, err := reg.Gather()
 	if err != nil {
 		t.Fatal(err)
@@ -703,6 +708,10 @@ func TestMetricsEndpointLabelIsFeedEndpoint(t *testing.T) {
 		"feed_go_cache_miss_total": true,
 		// The search guard is one per process, used by the list route alone.
 		"feed_go_search_rejected_total": true,
+		// An API key's lastUsedAt write is made while resolving it, before any endpoint's compute.
+		"feed_go_bearer_last_used_total": true,
+		// An API key's uncached user is read from the hub while resolving it, likewise.
+		"feed_go_apikey_session_hub_total": true,
 		// A writer's batch mixes endpoints: its dropped rows are per table.
 		"feed_go_eval_capture_rows_dropped_total": true}
 	checked := 0
@@ -731,11 +740,18 @@ func TestMetricsEndpointLabelIsFeedEndpoint(t *testing.T) {
 	// feed_go_devalue_write_total, feed_go_serve_parity_total, feed_go_eval_capture_total and
 	// feed_go_eval_capture_unresolved_total included; 26: feed_go_feed_retry_total (seeded on infinite);
 	// 27: feed_go_shadow_servable_total (seeded on site-search); 28: feed_go_metrics_full_wait_total
-	// (seeded on as-posts); 29: feed_go_parity_long_refused_total (seeded on infinite and model-getall);
+	// (seeded on as-posts); 29: feed_go_parity_long_refused_total (seeded on infinite, model-getall, v1-models and v1-images);
 	// 30, 31: feed_go_search_parity_index_reads_total and feed_go_search_parity_churn_total (seeded on
-	// site-search).
-	if checked != 31 {
-		t.Fatalf("checked %d per-endpoint families, want 31 (a family was renamed or lost)", checked)
+	// site-search); 32-35: the page-prefetch shadow families feed_go_ssr_shadow_compare_total,
+	// feed_go_ssr_shadow_field_diffs_total, feed_go_ssr_shadow_response_total and
+	// feed_go_ssr_shadow_compare_viewer_total; 36: feed_go_trpc_entry_total (seeded on the three tRPC
+	// endpoints); 37: feed_go_v1_models_list_key_total (seeded on v1-models); 38:
+	// feed_go_v1_models_list_session_total (seeded on v1-models); 39: feed_go_feed_hydrate_retry_total
+	// (seeded on as-posts); 40: feed_go_v1_images_query_token_total (seeded on v1-images); 41:
+	// feed_go_personal_lead_miss_total (seeded on model-getall); 42: feed_go_v1_unknown_key_total (seeded on
+	// v1-images, v1-models and v1-models-id).
+	if checked != 42 {
+		t.Fatalf("checked %d per-endpoint families, want 42 (a family was renamed or lost)", checked)
 	}
 }
 

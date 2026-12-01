@@ -22,6 +22,7 @@ import {
   getCrucibleTransactionDescription,
   getCrucibleUrl,
   getCrucibleEntriesCost,
+  getCrucibleEditEngine,
   getCrucibleTotalPrizePool,
   getFreeEntriesLabel,
   CRUCIBLE_SFW_LEVELS,
@@ -939,5 +940,41 @@ describe('getCrucibleLiveMinVotes', () => {
 
   it('is zero with no entries', () => {
     expect(getCrucibleLiveMinVotes({ entries: [], startAt, endAt, now: at(10) })).toBe(0);
+  });
+});
+
+describe('getCrucibleEditEngine', () => {
+  const pg = { id: 1, url: 'u', type: 'image', nsfwLevel: 1 } as const;
+  const r = { ...pg, nsfwLevel: 4 } as const;
+
+  it('edits on the required model when its ecosystem can edit', () => {
+    expect(getCrucibleEditEngine([{ baseModel: 'Fibo 2.0', modelVersionId: 77 }], pg)).toEqual({
+      workflow: 'img2img:edit',
+      ecosystemKey: 'Fibo2',
+      modelVersionId: 77,
+    });
+  });
+
+  it('skips a required model that cannot edit and takes the next that can', () => {
+    expect(
+      getCrucibleEditEngine(
+        [
+          { baseModel: 'SD 1.5', modelVersionId: 1 },
+          { baseModel: 'Fibo 2.0', modelVersionId: 2 },
+        ],
+        pg
+      )?.modelVersionId
+    ).toBe(2);
+  });
+
+  it('is undefined when no required model can edit, so the default engine runs', () => {
+    expect(getCrucibleEditEngine([{ baseModel: 'SD 1.5', modelVersionId: 1 }], pg)).toBeUndefined();
+    expect(getCrucibleEditEngine([], pg)).toBeUndefined();
+  });
+
+  it('is undefined for a mature image, so it never reaches an external provider that refuses it', () => {
+    expect(
+      getCrucibleEditEngine([{ baseModel: 'Fibo 2.0', modelVersionId: 77 }], r)
+    ).toBeUndefined();
   });
 });

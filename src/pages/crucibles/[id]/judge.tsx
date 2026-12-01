@@ -39,6 +39,7 @@ import { CrucibleJudgeStreak } from '~/components/Crucible/CrucibleJudgeStreak';
 import { CrucibleJudgingDoneState } from '~/components/Crucible/CrucibleJudgingDoneState';
 import { CrucibleJudgingUI } from '~/components/Crucible/CrucibleJudgingUI';
 import { useJudgeSkipList } from '~/components/Crucible/judge-skip-list';
+import { watchMemoryKey } from '~/components/Crucible/judge-watch-memory';
 import { CrucibleJudgingBriefing } from '~/components/Crucible/CrucibleJudgingBriefing';
 import { hasSeenBriefing, markBriefingSeen } from '~/components/Crucible/judging-briefing';
 import { getPairProgress } from '~/components/Crucible/judging-progress';
@@ -56,6 +57,7 @@ import { numberWithCommas } from '~/utils/number-helpers';
 import { showErrorNotification, showInfoNotification } from '~/utils/notifications';
 import { removeTags } from '~/utils/string-helpers';
 import { LoginRedirect } from '~/components/LoginRedirect/LoginRedirect';
+import { crucibleDescriptionToPlainText } from '~/components/Crucible/crucible-description-markdown';
 
 const querySchema = z.object({
   id: z.coerce.number(),
@@ -107,8 +109,6 @@ function CrucibleJudgePage({ id }: InferGetServerSidePropsType<typeof getServerS
   } | null>(null);
 
   const { skippedPairs, skip, recordVote } = useJudgeSkipList();
-  // One judging session per visit to this page: leaving and coming back means watching in full again.
-  const [judgingSessionId] = useState(() => crypto.randomUUID());
 
   // Read after mount: localStorage doesn't exist during server rendering.
   const [briefingOpen, setBriefingOpen] = useState(false);
@@ -163,7 +163,6 @@ function CrucibleJudgePage({ id }: InferGetServerSidePropsType<typeof getServerS
       crucibleId: id,
       browsingLevel,
       skippedPairs: skippedPairs.length > 0 ? skippedPairs : undefined,
-      judgingSessionId,
     },
     {
       enabled: canRequestPairs,
@@ -221,7 +220,8 @@ function CrucibleJudgePage({ id }: InferGetServerSidePropsType<typeof getServerS
         setVoteError(null);
         refetchPair();
       } else if (error.message.includes('Watch at least')) {
-        // The session idled out while this pair was open, so its shortened watch no longer holds.
+        // The repeat watch changed while this pair was open (the config moved, or the clip was voted
+        // from another tab or device); refetch it.
         showErrorNotification({ error: new Error(error.message) });
         refetchPair();
       } else {
@@ -274,7 +274,6 @@ function CrucibleJudgePage({ id }: InferGetServerSidePropsType<typeof getServerS
           winnerEntryId: winnerId,
           loserEntryId: loserId,
           ...watched,
-          judgingSessionId,
         });
 
         setSessionVotes((prev) => prev + 1);
@@ -297,7 +296,7 @@ function CrucibleJudgePage({ id }: InferGetServerSidePropsType<typeof getServerS
         setIsVoting(false);
       }
     },
-    [pair, id, submitVoteMutation, refetchPair, refetchProgress, recordVote, judgingSessionId]
+    [pair, id, submitVoteMutation, refetchPair, refetchProgress, recordVote]
   );
 
   // Retry last vote attempt
@@ -487,7 +486,9 @@ function CrucibleJudgePage({ id }: InferGetServerSidePropsType<typeof getServerS
 
   const onlyOwnEntries = judgeableEntryCount < 2;
   const showDoneState = allPairsJudged || onlyOwnEntries;
-  const theme = crucible.description ? removeTags(crucible.description).trim() : '';
+  const theme = crucible.description
+    ? crucibleDescriptionToPlainText(removeTags(crucible.description))
+    : '';
 
   return (
     <>
@@ -636,6 +637,7 @@ function CrucibleJudgePage({ id }: InferGetServerSidePropsType<typeof getServerS
                   isLoading={isPairPending || isVoting || isDismissing}
                   disabled={isVoting || isDismissing || isPairPlaceholder || !!voteError}
                   minViewSeconds={crucible.minViewSeconds}
+                  watchMemoryKey={watchMemoryKey(currentUser.id, id)}
                   onVote={handleVote}
                   onSkip={handleSkip}
                   onDismiss={handleDismiss}

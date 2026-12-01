@@ -589,9 +589,12 @@ Each step names what ends it.
    serve time: the parser is unchanged, `marks` and `counters` are inert, and `write: "none"` is
    served read-only (the permanent branch in "Manifest fields"). Submit keeps the step 3 rule (no
    NEW declaration; a collection may keep what its previous approved version declares), so those
-   two apps can ship unrelated versions and roll back. Documents still carry `counters: {}`,
-   `marks: {}` and `viewer` until no approved app runs an SDK that reads them (SDK 0.14 through
-   0.32 refuses a document without them; 0.33 is the first that does not). An info reply's
+   two apps can ship unrelated versions and roll back. Documents carry no `counters`, `marks` or
+   `viewer`. SDK 0.14 through 0.32 refuses a document without them (0.33 is the first that does
+   not), so an app that declares `storage` and whose lockfile installs an older `@civitai/sdk` is
+   refused at submit, whatever `--allow-outdated-sdk` says, and again at approve
+   (`storage-sdk-floor.ts`). An app whose installed SDK cannot be read (no lockfile, its own
+   storage client, an SDK loaded from a CDN) is not refused. An info reply's
    collections carry no `counters` or `marks`: no SDK release reads them there. The step 4 tooling
    went in the same removal ("Final cleanup"). The final cleanup SQL is hand-applied after the code
    is deployed everywhere, as a separate change; it is not a migration file in the repo.

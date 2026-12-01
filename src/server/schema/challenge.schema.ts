@@ -177,6 +177,11 @@ export const challengeMetadataSchema = z.object({
   // still reachable via a stale full-column metadata replace that was never carrying the stamp to
   // begin with. See the note on the completing-stuck gauge in challenge.metrics.ts.
   completingClaimedAt: z.string().optional(),
+  // The completion's refused-close count and its settlement (claimChallengeSettlement). Declared so
+  // a parse-then-write-back keeps them: losing the settlement lets a later run settle the other way,
+  // and losing the count restarts the refusal cap.
+  closeRefusals: z.number().optional(),
+  settlement: z.enum(['payout', 'refund']).optional(),
   // Written by claimChallengeForCompletion on every claim; read by the backoff reset and the
   // health check. `.catch` so a malformed value drops this key instead of failing the whole parse,
   // which would make the Completed write replace the column with `{}`.
@@ -493,6 +498,13 @@ export const upsertChallengeCategorySchema = z.object({
   active: z.boolean().default(true),
 });
 
+/**
+ * The allowed-level mask the edit form loads for a stored one: only the browsable levels for an
+ * Active challenge, whose save keeps the stored mask; as stored otherwise.
+ */
+export const formAllowedNsfwLevel = (stored: number, status: ChallengeStatus) =>
+  status === ChallengeStatus.Active ? stored & allBrowsingLevelsFlag : stored;
+
 // Moderator: Create/Update challenge
 // Base schema is a ZodObject so the form can use .omit().extend()
 export const upsertChallengeBaseSchema = z.object({
@@ -504,7 +516,7 @@ export const upsertChallengeBaseSchema = z.object({
   invitation: z.string().optional(),
   coverImage: challengeCoverInputSchema,
   nsfwLevel: z.number().min(1).max(32).default(1),
-  allowedNsfwLevel: z.number().min(1).max(63).default(sfwBrowsingLevelsFlag),
+  allowedNsfwLevel: z.number().min(1).max(allBrowsingLevelsFlag).default(sfwBrowsingLevelsFlag),
   modelVersionIds: z.array(z.number()).default([]),
   judgeId: z.number().optional().nullable(),
   judgingPrompt: z.string().optional().nullable(),

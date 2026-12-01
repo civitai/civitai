@@ -3,6 +3,12 @@ import { env } from '~/env/server';
 import { logToAxiom } from '../logging/client';
 
 export enum FLIPT_FEATURE_FLAGS {
+  // The Crucible starting-image check job. Off, or Flipt unreadable: the job pauses and entries
+  // wait unchecked; an enforce crucible's entries are then not accepted until it resumes.
+  CRUCIBLE_STARTING_IMAGES_JOB = 'crucible-starting-images-job',
+  // Variant: which judges the starting-image check runs (STARTING_IMAGE_JUDGE_PRESETS). Unknown,
+  // missing or unreadable: `qwen`, the self-hosted judge alone.
+  CRUCIBLE_STARTING_IMAGES_JUDGE = 'crucible-starting-images-judge',
   // Mirrors the `knightsApp` fliptKey (KNIGHTS_APP_FLIPT_FLAG) and the Knights app's own access flag.
   // Read here with no user for the server-side cutover from the old in-app game.
   KNIGHTS_APP = 'knights-of-new-order-app',
@@ -276,6 +282,9 @@ export enum FLIPT_FEATURE_FLAGS {
   // Replaces the retired opt-in `hot-path-fetch-timeouts`, whose value no longer
   // has any effect.
   OUTBOUND_FETCH_TIMEOUTS_OFF = 'outbound-fetch-timeouts-off',
+  // Upload bytes check OFF switch; unknown flag or unreachable Flipt keeps the check on. Create the
+  // key (enabled: false) first, or every check logs an eval error.
+  UPLOAD_BYTES_CHECK_OFF = 'upload-bytes-check-off',
   // getAvailableOAuthProviders: serve an expired provider list at once and refresh it in the
   // background, and skip the hub for 30s after a failed fetch. DEFAULT-OFF: null (absent flag,
   // uninitialised client) keeps the plain behaviour, a bounded refetch that falls back to the last
@@ -327,6 +336,14 @@ export enum FLIPT_FEATURE_FLAGS {
   // is enabled separately; shares FEED_GO_SHADOW_URL, the sample rate and the in-flight cap with
   // FEED_GO_SHADOW, with its own per-second bucket. Default OFF. See `src/server/trpc/feed-go-shadow.ts`.
   FEED_GO_SHADOW_MODEL_GET_ALL = 'feed-go-shadow-model-getall',
+  // The model and post pages' getServerSideProps ask feed-go's internal SSR serve endpoint for
+  // their `image.getInfinite` prefetch and seed the dehydrated state with its answer, running Node's
+  // resolver only when feed-go hands the request back, times out or fails. DEFAULT-OFF: `isFliptSync`
+  // returns null for an unknown flag or an uninitialized client, which keeps Node's resolver.
+  // Evaluated per request (user id, or one of a fixed set of anonymous buckets) so a percentage
+  // rollout splits traffic; the only serving gate (also needs FEED_GO_SHADOW_URL on the pool).
+  // See `src/server/trpc/feed-go-ssr-prefetch.ts`.
+  FEED_GO_SSR_PREFETCH_INFINITE = 'feed-go-ssr-prefetch-infinite',
   // The store grid's and the public REST list's reads of the app store's listings read model
   // (app-index-go `GET /listings`). Variant: `shadow` (serve the database, compare off the response
   // path) | `serve` (serve the read model where it can answer, the database otherwise); any other
@@ -505,6 +522,22 @@ export enum FLIPT_FEATURE_FLAGS {
   // runs the code that reads it; never roll back past that code while a reindex run is open (older
   // code reads the reindex op as a remove). See `storage-migration-run.service.ts`.
   APP_BLOCKS_STORAGE_INDEX_BACKFILL = 'app-blocks-storage-index-backfill',
+  // App Storage ERASE (migration op `erase`). EVALUATED PER APP (entityId = the app block id, NO
+  // context). DEFAULT-OFF: absent or Flipt unreachable reads as off. 🔴 Enable only after every pod
+  // parses `erase`, and never roll back past that code once an `erase` is approved. Needs the
+  // hand-applied migration `20271213120000_app_storage_erase_runs`. Everything else (what off
+  // refuses and pauses): `storage-erase-run.service.ts`.
+  APP_BLOCKS_STORAGE_ERASE = 'app-blocks-storage-erase',
+  // App Storage SERVE-TIME MIGRATIONS (`storage-serve-time.ts`). Evaluated per app by the SOURCE
+  // app block id (NO context). 🔴 The key must exist in flag state before this code serves traffic.
+  // 🔴 One-way per app. 🔴 Never roll back past this code once the migration hold is lifted.
+  APP_BLOCKS_STORAGE_SERVE_TIME = 'app-blocks-storage-serve-time',
+  // App Storage STAMP BACKFILL. EVALUATED PER APP (entityId = the app block id, NO context), read
+  // fail-closed: absent, off or unreadable runs nothing. On, the `run-storage-stamp-backfill` job
+  // stamps the app's unstamped production documents with the major inferred from their last write
+  // (`storage-stamp-backfill.service.ts`); `app-blocks-storage-serve-time` goes on only after.
+  // Needs the hand-applied table `app_storage_stamp_backfill_runs`.
+  APP_BLOCKS_STORAGE_STAMP_BACKFILL = 'app-blocks-storage-stamp-backfill',
   // A shared document PUT that would change no stored row is free of the shared-write budget:
   // when the body's content hash and index rows equal the stored document's (the caller's own,
   // visible, at the version any `ifVersion` names), the route answers with the stored document
@@ -588,6 +621,11 @@ export enum FLIPT_FEATURE_FLAGS {
   // collections pool. Default-off, and the job's config carries its own `dryRun` on top,
   // so the homepage cannot change until both are deliberately turned on.
   AUTO_FEATURE_IMAGES = 'auto-feature-images',
+  // Keeps images with an active "CurationExclusion" row out of the auto-feature candidate pool.
+  // Kill = read false: a boolean answers with its first matching rollout, else `enabled`, so delete
+  // the rollouts AND disable. Unreadable keeps filtering. Create the key disabled with no rollouts,
+  // and apply migration `20271231184217_curation_exclusion`, before the release.
+  CURATION_EXCLUSION_AUTO_FEATURE = 'curation-exclusion-auto-feature',
   // Arms the placement Buzz reconcile sweep. Default-off, and it must STAY off
   // until the migration's backfill has been re-run against the deployed code —
   // everything approved between the ALTER and that re-run carries no
@@ -689,6 +727,12 @@ export enum FLIPT_FEATURE_FLAGS {
   // until the ImageAudioScan migration is applied and the orchestrator owners OK the worker load.
   // Evaluated with the imageId, so ramp by percentage or boolean. Never changes the visual verdict.
   VIDEO_AUDIO_SCAN = 'video-audio-scan',
+
+  // Adds a second frame extraction to each ingested video, spread across its whole length, on top
+  // of the unchanged first one. DEFAULT-OFF: an unknown flag or unreachable Flipt sends only the
+  // first. Evaluated with the imageId and no context, so ramp by percentage or boolean; a segment
+  // matches nothing, and a boolean enabled with a segment rollout is on for everyone.
+  VIDEO_SCAN_SPREAD_FRAMES = 'video-scan-spread-frames',
 
   // Records image-scan flags in the moderator label queue. DEFAULT-OFF: leave it off until the queue's
   // tables exist. Labels only; it never changes an image's visibility. Evaluated with the imageId.

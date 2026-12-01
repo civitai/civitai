@@ -460,6 +460,13 @@ describe('updateCrucible — while upcoming', () => {
     expect(update).not.toHaveBeenCalled();
   });
 
+  it('keeps a crucible with a starting-image check an image crucible', async () => {
+    findUnique.mockResolvedValue(upcoming({ startingImageMode: 'flag' }));
+
+    await expect(edit({ contentType: MediaType.video })).rejects.toThrow(/image crucibles only/);
+    expect(update).not.toHaveBeenCalled();
+  });
+
   it('refuses adding a base model that makes the other media type', async () => {
     findUnique.mockResolvedValue(upcoming());
 
@@ -1084,6 +1091,15 @@ describe('updateCrucible — content and images', () => {
   it('removes the hero image when sent null', async () => {
     await edit({ heroImage: null });
     expect(written()).toMatchObject({ heroImage: { disconnect: true } });
+  });
+
+  it("lets the owner change the banner layout while it's running, but not a setting alongside it", async () => {
+    await edit({ bannerAbove: true });
+    expect(written()).toMatchObject({ bannerAbove: true });
+
+    update.mockClear();
+    await expect(edit({ bannerAbove: false, entryFee: 200 })).rejects.toThrow(/entry fee/);
+    expect(update).not.toHaveBeenCalled();
   });
 });
 

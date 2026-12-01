@@ -106,13 +106,15 @@ var preHydrateMissReasons = map[string]string{
 	// With FEED_GO_SESSION_HUB_FETCH on, the hub fetch failed: the session entry still missed.
 	"session-hub-invalid":     CacheSessionUser,
 	"session-hub-unavailable": CacheSessionUser,
-	"gallery-settings-miss":   CacheGallerySettings, // the settings are rebuilt from the database
-	"gallery-settings-stale":  CacheGallerySettings, // a key from before the SFW hold is rebuilt
-	"blocked-tags-miss":       CacheBlockedTags,     // the blocked-tag list is rebuilt from the database
-	"blocked-tags-stale":      CacheBlockedTags,     // a value Node would replace
-	"user-follows-miss":       CacheUserFollows,     // the follow list is looked up (without the miss computation)
-	"new-creators-miss":       CacheNewCreators,     // the board is read from the database
-	"new-creators-stale":      CacheNewCreators,     // an expired board is refreshed
+	// With FEED_GO_APIKEY_SESSION_HUB_FETCH on, an API key's user the hub could not be read for.
+	"session-hub-by-id-unavailable": CacheSessionUser,
+	"gallery-settings-miss":         CacheGallerySettings, // the settings are rebuilt from the database
+	"gallery-settings-stale":        CacheGallerySettings, // a key from before the SFW hold is rebuilt
+	"blocked-tags-miss":             CacheBlockedTags,     // the blocked-tag list is rebuilt from the database
+	"blocked-tags-stale":            CacheBlockedTags,     // a value Node would replace
+	"user-follows-miss":             CacheUserFollows,     // the follow list is looked up (without the miss computation)
+	"new-creators-miss":             CacheNewCreators,     // the board is read from the database
+	"new-creators-stale":            CacheNewCreators,     // an expired board is refreshed
 	// model.getAll's hydration falls back on each of these cache misses (on a model data, model tags,
 	// frame, decoration, showcase or official-models miss only without the miss computation).
 	"official-models-miss":  CacheOfficialModels,

@@ -1,7 +1,11 @@
 import { isEqual } from 'lodash-es';
 import * as z from 'zod';
 import { NsfwLevel } from '~/server/common/enums';
-import { crucibleImageSchema, type CrucibleImageSchema } from '~/server/schema/crucible.schema';
+import {
+  crucibleImageSchema,
+  startingImageInputSchema,
+  type CrucibleImageSchema,
+} from '~/server/schema/crucible.schema';
 import {
   nsfwBrowsingLevelsFlag,
   sfwBrowsingLevelsFlag,
@@ -13,6 +17,8 @@ import {
   CRUCIBLE_DESCRIPTION_MAX_LENGTH,
   CRUCIBLE_DURATION_COSTS,
   CRUCIBLE_MAX_ENTRIES,
+  CRUCIBLE_MAX_STARTING_IMAGES,
+  CRUCIBLE_STARTING_IMAGE_MODES,
   CRUCIBLE_ENTRY_CUTOFF_PERCENT,
   CRUCIBLE_ENTRY_WARNING_PERCENT,
   CRUCIBLE_MAX_ENTRY_FEE,
@@ -93,6 +99,9 @@ export const crucibleCreateFormSchema = z.object({
   prizePositions: z.record(z.string(), z.number()),
   coverImage: crucibleImageSchema.nullish(),
   heroImage: crucibleImageSchema.nullish(),
+  bannerAbove: z.boolean(),
+  startingImages: z.array(startingImageInputSchema).max(CRUCIBLE_MAX_STARTING_IMAGES),
+  startingImageMode: z.enum(CRUCIBLE_STARTING_IMAGE_MODES),
   step: z.number().int().min(1).max(CRUCIBLE_CREATE_STEP_COUNT),
 });
 export type CrucibleCreateFormValues = z.infer<typeof crucibleCreateFormSchema>;
@@ -114,6 +123,9 @@ export const crucibleCreateDefaultValues: CrucibleCreateFormValues = {
   prizePositions: { ...CRUCIBLE_DEFAULT_PRIZE_POSITIONS },
   coverImage: null,
   heroImage: null,
+  bannerAbove: false,
+  startingImages: [],
+  startingImageMode: 'flag',
   step: 1,
 };
 
@@ -140,6 +152,9 @@ export const crucibleCreateDraftSchema = crucibleCreateFormSchema.extend({
   prizePositions: shape.prizePositions.catch({ ...CRUCIBLE_DEFAULT_PRIZE_POSITIONS }),
   coverImage: shape.coverImage.catch(null),
   heroImage: shape.heroImage.catch(null),
+  bannerAbove: shape.bannerAbove.catch(false),
+  startingImages: shape.startingImages.catch([]),
+  startingImageMode: shape.startingImageMode.catch(defaults.startingImageMode),
   step: shape.step.catch(1),
 });
 
@@ -247,6 +262,9 @@ export function toCrucibleSubmitValues(values: CrucibleCreateFormValues) {
     description: values.description?.trim() || undefined,
     coverImage: values.coverImage ?? undefined,
     heroImage: values.heroImage ?? undefined,
+    bannerAbove: values.bannerAbove,
+    startingImages: values.startingImages.length ? values.startingImages : undefined,
+    startingImageMode: values.startingImageMode,
     nsfwLevel: values.nsfwLevel,
     contentType: values.contentType,
     entryFee: values.entryFee,
@@ -289,6 +307,7 @@ export type CrucibleEditSource = {
   allowedBaseModels: string[];
   image: CrucibleImageRow;
   heroImage: CrucibleImageRow;
+  bannerAbove: boolean;
 };
 
 const toFormImage = (image: CrucibleImageRow) =>
@@ -335,6 +354,9 @@ export function crucibleToFormValues(crucible: CrucibleEditSource): CrucibleCrea
     prizePositions: toPrizePositionsRecord(crucible.prizePositions),
     coverImage: toFormImage(crucible.image),
     heroImage: toFormImage(crucible.heroImage),
+    bannerAbove: crucible.bannerAbove,
+    startingImages: [],
+    startingImageMode: 'flag',
     step: 1,
   };
 }
@@ -345,6 +367,7 @@ export type CrucibleUpdateChanges = {
   description?: string | null;
   coverImage?: CrucibleImageSchema;
   heroImage?: CrucibleImageSchema | null;
+  bannerAbove?: boolean;
   nsfwLevel?: number;
   contentType?: CrucibleContentType;
   entryFee?: number;
@@ -369,6 +392,7 @@ export const CRUCIBLE_EDITABLE_FIELDS = [
   'description',
   'coverImage',
   'heroImage',
+  'bannerAbove',
   'nsfwLevel',
   'contentType',
   'entryFee',
@@ -392,6 +416,7 @@ export const CRUCIBLE_EDITABLE_WHILE_ACTIVE = [
   'description',
   'coverImage',
   'heroImage',
+  'bannerAbove',
 ] as const satisfies readonly CrucibleEditableField[];
 
 const CRUCIBLE_EDITABLE_BY_MODERATOR_WHILE_RUNNING = [

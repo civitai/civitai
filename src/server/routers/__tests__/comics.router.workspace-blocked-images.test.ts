@@ -473,6 +473,28 @@ describe('the panel debug view, an update and a duplicate of a blocked panel', (
     });
   });
 
+  it('debug info gives no key of a locked candidate', async () => {
+    dbMock.dbWrite.comicPanel.findUnique.mockResolvedValue({
+      ...panelRow(clean()),
+      metadata: {
+        candidateImages: [
+          { requiresUnlock: true, blockedReason: 'poi', key: 'kept', nsfwLevel: 1 },
+        ],
+      },
+    } as never);
+    const { panel } = await callerFor(UPLOADER).getPanelDebugInfo({ panelId: 7 });
+    expect(JSON.stringify(panel.metadata)).not.toContain('kept');
+  });
+
+  it('debug info returns stored error text without its links', async () => {
+    dbMock.dbWrite.comicPanel.findUnique.mockResolvedValue({
+      ...panelRow(clean()),
+      errorMessage: 'Generation failed: bad input https://host.example/in.png rejected',
+    } as never);
+    const { panel } = await callerFor(UPLOADER).getPanelDebugInfo({ panelId: 7 });
+    expect(panel.errorMessage).toBe('Generation failed: bad input [link] rejected');
+  });
+
   it('an update returns no image or candidate key of a blocked panel', async () => {
     const update = async (image: object) => {
       dbMock.dbWrite.comicPanel.findUnique.mockResolvedValue(panelRow(image) as never);
@@ -500,7 +522,7 @@ describe('the panel debug view, an update and a duplicate of a blocked panel', (
 
 describe('selecting a panel image', () => {
   const select = async (backing: object[]) => {
-    dbMock.dbRead.comicPanel.findUnique.mockResolvedValue({
+    dbMock.dbWrite.comicPanel.findUnique.mockResolvedValue({
       id: 7,
       workflowId: null,
       metadata: { candidateImages: [{ key: 'candidate-key' }] },

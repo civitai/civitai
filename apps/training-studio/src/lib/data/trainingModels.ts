@@ -40,9 +40,9 @@ import { isTextEncoderLockedBase } from '@civitai/shared/training-text-encoder';
  * (`disabled: true`) are intentionally omitted; the Flux.2 Edit entry is
  * commented out upstream. AIRs for AI-Toolkit-only ecosystems that upstream
  * flags as placeholders (boogu, ideogram4, ltx25, minimaxh3, minimaxh3image) are copied as-is.
- * `flux3klein` (2026-10-15) and `mossimage` (2026-10-16) train in the Training Studio
- * only: their source entries are `disabled: true`, there so the main app can publish
- * their runs, so a re-mirror must keep them here.
+ * `flux3klein` (2026-10-15), `mossimage` (2026-10-16) and `noobai` (2026-11-30) train in
+ * the Training Studio only: their source entries are `disabled: true`, there so the main
+ * app can publish their runs, so a re-mirror must keep them here.
  */
 
 export type LabelType = 'tag' | 'caption';
@@ -80,7 +80,18 @@ export interface ModelVersionInfo {
   isNew?: boolean;
   /** Flipt gate for this version alone. Same semantics as `ModelCard.flagKey`. */
   flagKey?: string;
+  /** Which of the card's selectable engines (AI Toolkit, Kohya) this version may use, when not all of
+   *  them. Unlike `engine`, it picks no training path: it only narrows the engine toggle. A version limited
+   *  to Kohya is offered only under Kohya and only to a viewer with `KOHYA_FLAG_KEY`; a run naming it trains
+   *  on Kohya by default, and a submit on any other engine is refused. */
+  engines?: TrainingEngine[];
+  /** The checkpoint is v-prediction with zero terminal SNR: a Kohya run defaults both settings on. */
+  vPrediction?: true;
+  /** CFG for the Kohya sample previews, where the checkpoint wants other than the orchestrator's default. */
+  sampleCfgScale?: number;
 }
+
+export type TrainingEngine = 'ai-toolkit' | 'kohya';
 
 /** One base-model card (a family group). */
 export interface ModelCard {
@@ -557,6 +568,36 @@ export const MODEL_CARDS: ModelCard[] = [
     ],
   },
   {
+    type: 'noobai',
+    name: 'NoobAI',
+    code: 'NB',
+    media: 'image',
+    label: 'tag',
+    description: 'Booru-tag anime on Illustrious, with a v-prediction checkpoint.',
+    flagKey: 'noobai-training',
+    versions: [
+      {
+        key: 'noobai_eps',
+        label: 'Eps 1.1',
+        air: 'urn:air:sdxl:checkpoint:civitai:833294@1116447',
+        baseModel: 'NoobAI',
+        ecosystem: 'sdxl',
+        sampleCfgScale: 4.5,
+      },
+      {
+        key: 'noobai_vpred',
+        label: 'V-Pred 1.0',
+        note: 'Kohya only',
+        air: 'urn:air:sdxl:checkpoint:civitai:833294@1190596',
+        baseModel: 'NoobAI',
+        ecosystem: 'sdxl',
+        engines: ['kohya'],
+        vPrediction: true,
+        sampleCfgScale: 4.5,
+      },
+    ],
+  },
+  {
     type: 'pony',
     name: 'Pony',
     code: 'PN',
@@ -922,17 +963,32 @@ export const cardByType = (type: string): ModelCard | undefined =>
 const isGateOpen = (flagKey: string | undefined, enabledFlags: ReadonlySet<string>): boolean =>
   !flagKey || enabledFlags.has(flagKey);
 
+/** Whether a version trains on an engine. */
+export const versionTrainsOn = (v: ModelVersionInfo, engine: string): boolean =>
+  !v.engines || v.engines.includes(engine as TrainingEngine);
+
+/** A Kohya-only version is gated by the Kohya engine's flag. */
+const isKohyaOnly = (v: ModelVersionInfo): boolean => !versionTrainsOn(v, 'ai-toolkit');
+
+const isVersionGated = (v: ModelVersionInfo): boolean => !!v.flagKey || isKohyaOnly(v);
+
 /** The card's versions the viewer can see, in catalog order. `enabledFlags` omitted → all of them. */
 export const visibleVersions = (
   card: ModelCard,
   enabledFlags?: ReadonlySet<string>
 ): ModelVersionInfo[] =>
-  enabledFlags ? card.versions.filter((v) => isGateOpen(v.flagKey, enabledFlags)) : card.versions;
+  enabledFlags
+    ? card.versions.filter(
+        (v) =>
+          isGateOpen(v.flagKey, enabledFlags) &&
+          isGateOpen(isKohyaOnly(v) ? KOHYA_FLAG_KEY : undefined, enabledFlags)
+      )
+    : card.versions;
 
 /** The card's versions that are some viewer's first visible pick: the first, and each later one whose
  *  predecessors are all gated. Exactly the versions `visibleVersions(...)[0]` can return. */
 export const firstPickVersions = (card: ModelCard): ModelVersionInfo[] =>
-  card.versions.filter((_, i) => card.versions.slice(0, i).every((v) => !!v.flagKey));
+  card.versions.filter((_, i) => card.versions.slice(0, i).every(isVersionGated));
 
 /** A card is visible when its own `flagKey` (if any) is enabled for the viewer and at least one of its
  *  versions is. */
@@ -1196,6 +1252,18 @@ export const PARAM_DEFAULTS: Record<string, RunParamDefaults> = {
     optimizer: 'Adafactor',
   },
   illustrious: {
+    epochs: 10,
+    unetLr: 5e-4,
+    textEncoderLr: 5e-5,
+    networkDim: 32,
+    networkAlpha: 32,
+    resolution: 1024,
+    batchSize: 4,
+    noiseOffset: 0.1,
+    lrScheduler: 'cosine',
+    optimizer: 'Adafactor',
+  },
+  noobai_eps: {
     epochs: 10,
     unetLr: 5e-4,
     textEncoderLr: 5e-5,
@@ -1629,7 +1697,7 @@ const PARAM_FALLBACK: RunParamDefaults = {
 };
 
 /** SDXL-family cards (tags) allow bigger nets and higher resolution than the base ai-toolkit bounds. */
-const SDXL_FAMILY = new Set(['sdxl', 'pony', 'illustrious']);
+const SDXL_FAMILY = new Set(['sdxl', 'pony', 'illustrious', 'noobai']);
 
 /** AI-Toolkit batch-size ceiling per card family (TrainingParams.tsx `aiToolkitBatchMax`). */
 function batchMaxForCard(cardType: string): number {

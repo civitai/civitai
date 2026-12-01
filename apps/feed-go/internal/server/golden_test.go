@@ -356,6 +356,7 @@ type goldenDB struct {
 		Mode         *string         `json:"mode"`
 		Minor        bool            `json:"minor"`
 		SfwOnly      bool            `json:"sfwOnly"`
+		Poi          bool            `json:"poi"`
 		GalleryLevel json.RawMessage `json:"galleryLevel"`
 	} `json:"models"`
 	Reviews []struct {
@@ -1625,14 +1626,14 @@ func newGoldenPG(fx *goldenFixture) *testkit.DB {
 		{Match: `FROM "ModelVersionShowcaseItem" WHERE "modelVersionId" = ANY($1::int[])`, Rows: func(_ []any) (*testkit.Rows, error) {
 			return testkit.NewRows([]string{"?column?"}), nil
 		}},
-		{Match: `SELECT "userId", mode::text FROM "Model"`, Rows: func(args []any) (*testkit.Rows, error) {
+		{Match: `SELECT "userId", mode::text, poi FROM "Model"`, Rows: func(args []any) (*testkit.Rows, error) {
 			var rows [][]any
 			for _, m := range db.Models {
 				if goldenHas(goldenInts(args[0]), m.ID) {
-					rows = append(rows, []any{m.UserID, goldenPtr(m.Mode)})
+					rows = append(rows, []any{m.UserID, goldenPtr(m.Mode), m.Poi})
 				}
 			}
-			return testkit.NewRows([]string{"userId", "mode"}, rows...), nil
+			return testkit.NewRows([]string{"userId", "mode", "poi"}, rows...), nil
 		}},
 		// The gallery-hold computation of a gallery-settings miss (getGallerySettingsByModelId's
 		// rebuild): each existing model's flags and its stored level's JSON type and text.
@@ -1751,6 +1752,29 @@ func newGoldenPG(fx *goldenFixture) *testkit.DB {
 				}
 			}
 			return testkit.NewRows([]string{"imageId", "modelVersionId"}, rows...), nil
+		}},
+		// GalleryStore.WithheldPosts: each found post's author and model. The fixtures record no post
+		// authors, so every post reads as written by user 0, whom no viewer is.
+		{Match: `SELECT p.id, p."userId", m."userId", m.mode::text, m.poi`, Rows: func(args []any) (*testkit.Rows, error) {
+			var rows [][]any
+			for _, p := range db.Posts {
+				if !goldenHas(goldenInts(args[0]), p.ID) {
+					continue
+				}
+				row := []any{p.ID, 0, nil, nil, nil}
+				for _, v := range db.ModelVersions {
+					if p.ModelVersionID == nil || v.ID != *p.ModelVersionID {
+						continue
+					}
+					for _, m := range db.Models {
+						if m.ID == v.ModelID {
+							row = []any{p.ID, 0, m.UserID, goldenPtr(m.Mode), m.Poi}
+						}
+					}
+				}
+				rows = append(rows, row)
+			}
+			return testkit.NewRows([]string{"id", "authorId", "userId", "mode", "poi"}, rows...), nil
 		}},
 		{Match: `SELECT id, "modelVersionId" FROM "Post"`, Rows: func(args []any) (*testkit.Rows, error) {
 			var rows [][]any

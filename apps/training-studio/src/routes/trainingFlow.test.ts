@@ -486,7 +486,7 @@ describe('compareFileNames', () => {
 describe('Custom base version', () => {
   // The orchestrator trains on a pasted base only for these cards' ecosystems; every other card
   // would silently train (and charge) on its official base.
-  const CUSTOM_CARDS = ['anima', 'illustrious', 'pony', 'sd15', 'sdxl'];
+  const CUSTOM_CARDS = ['anima', 'illustrious', 'noobai', 'pony', 'sd15', 'sdxl'];
 
   it('is offered on exactly the cards whose ecosystem honours a custom base', () => {
     const offered = MODEL_CARDS.filter((card) =>

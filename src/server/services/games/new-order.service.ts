@@ -2,7 +2,7 @@ import dayjs from '~/shared/utils/dayjs';
 import type { Tracker } from '~/server/clickhouse/client';
 import { clickhouse } from '~/server/clickhouse/client';
 import { CacheTTL, newOrderConfig } from '~/server/common/constants';
-import { hasBlockMarker } from '~/server/common/image-visibility';
+import { hasBlockMarker, KNIGHTS_VOTE_NSFW_LEVEL_REASON } from '~/server/common/image-visibility';
 import type { NewOrderDamnedReason } from '~/server/common/enums';
 import {
   NewOrderImageRatingStatus,
@@ -655,7 +655,27 @@ async function processImageRating({
         loosensImageLevel(primaryLevel, consensus) &&
         (await withheldImageIds([imageId], { csamReview: false })).has(imageId);
 
-      if (isExcessiveDownRating || isWithheldDownRating) {
+      // A consensus the write refuses escalates too (withheld since the check above, or the row is
+      // gone), unless a moderator's lock refused it: then the moderator's level decides.
+      let escalate = isExcessiveDownRating || isWithheldDownRating;
+      let moderatorLevel: NsfwLevel | undefined;
+      if (!escalate && consensus) {
+        currentNsfwLevel = await updateImageNsfwLevel({
+          id: imageId,
+          nsfwLevel: consensus,
+          userId: playerId,
+          isModerator: true,
+          activity: 'setNsfwLevelKono',
+          status: 'Actioned',
+        });
+        if (currentNsfwLevel === undefined) {
+          moderatorLevel = await moderatorLockedLevel(imageId);
+          currentNsfwLevel = moderatorLevel;
+          escalate = moderatorLevel === undefined;
+        }
+      }
+
+      if (escalate && consensus) {
         // No decision made yet — keep all votes (including this one) Pending until mod acts
         currentNsfwLevel = undefined;
 
@@ -695,22 +715,10 @@ async function processImageRating({
             )}) escalated to Inquisitor queue`,
           });
       } else {
-        // Apply the consensus decision (same level, up-rating, or down-rating by 1 level)
-        if (consensus) {
-          currentNsfwLevel = await updateImageNsfwLevel({
-            id: imageId,
-            nsfwLevel: consensus,
-            userId: playerId,
-            isModerator: true,
-            activity: 'setNsfwLevelKono',
-            status: 'Actioned',
-          });
-        }
-
-        decidedLevel = consensus ? currentNsfwLevel ?? consensus : null;
+        decidedLevel = consensus ? currentNsfwLevel : null;
 
         // Update pending ratings
-        await updatePendingImageRatings({ imageId, rating: consensus });
+        await updatePendingImageRatings({ imageId, rating: moderatorLevel ?? consensus });
 
         // Clear image from the pool
         await removeImageFromQueue({ imageId, valueInQueue });
@@ -953,6 +961,26 @@ async function voidPendingRatings(imageIds: number[]) {
   } catch (e) {
     handleLogError(e as Error, 'new-order-void-pending-ratings');
   }
+}
+
+/** The level a moderator locked on the image, from the primary; undefined when no moderator's lock holds it. */
+async function moderatorLockedLevel(imageId: number) {
+  // primary: the lock that just refused the write can be newer than the replica.
+  const image = await dbWrite.image.findUnique({
+    where: { id: imageId },
+    select: {
+      nsfwLevel: true,
+      nsfwLevelLocked: true,
+      metadata: true,
+      ingestion: true,
+      blockedFor: true,
+    },
+  });
+  if (!image?.nsfwLevelLocked || !image.nsfwLevel || hasBlockMarker(image)) return undefined;
+  const { nsfwLevelReason } = (image.metadata as ImageMetadata | null) ?? {};
+  return nsfwLevelReason === KNIGHTS_VOTE_NSFW_LEVEL_REASON
+    ? undefined
+    : (image.nsfwLevel as NsfwLevel);
 }
 
 export async function updatePendingImageRatings({
@@ -1671,11 +1699,13 @@ export async function addImageToQueue({
         needsReview: true,
         ingestion: true,
         blockedFor: true,
+        type: true,
       },
     })
   ).filter((image) => {
-    // A blocked image is refused whatever the caller saw: no sample may carry one.
-    if (!isHeldForReview(image) && !hasBlockMarker(image)) return true;
+    // A blocked image is refused whatever the caller saw: no sample may carry one. Nor is a song,
+    // which only its own scan rates.
+    if (!isHeldForReview(image) && !hasBlockMarker(image) && image.type !== 'audio') return true;
     heldIds.push(image.id);
     return false;
   });

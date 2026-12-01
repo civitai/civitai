@@ -1,6 +1,9 @@
 import { Alert, Stack, Radio, Text } from '@mantine/core';
 import * as z from 'zod';
-import { InputText, InputRTE, InputImageUpload, InputRadioGroup } from '~/libs/form';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { InputRTE } from '~/libs/form/inputs/InputRTE';
+import { InputImageUpload } from '~/libs/form/inputs/InputImageUpload';
+import { InputRadioGroup } from '~/libs/form/inputs/InputRadioGroup';
 import { imageSchema } from '~/server/schema/image.schema';
 import { reportOwnershipDetailsSchema } from '~/server/schema/report.schema';
 import { createReportForm } from './create-report-form';

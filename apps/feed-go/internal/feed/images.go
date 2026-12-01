@@ -227,6 +227,8 @@ type Page struct {
 type Viewer struct {
 	ID          int
 	IsModerator bool // moderatorView: a moderator on a cookie session
+	// CanSeeSongs is Node's canSeeSongs: a moderator, or the `music` flag is on for the viewer.
+	CanSeeSongs bool
 }
 
 // Hydrator is the hydration surface FetchImages needs (implemented by *hydrate.Sources).
@@ -454,6 +456,16 @@ func buildImage(r RawImage, hy *Hydrated, viewer Viewer) Image {
 		thumbURL = thumb.URL // `thumbnail?.url`: a thumbnail without a url is null, not undefined
 	}
 
+	// `needsReview` and `metadata` override in place: raw for a moderator, else what a non-moderator may
+	// see of them (#11009). `blockedFor` as well: Node spreads it raw, but the list query leaves a
+	// non-moderator only rows where the two agree (ownerVisibleBlockedFor).
+	needsReview, metadata, blockedFor := strOrNil(r.NeedsReview), rawOrNil(r.Metadata), strOrNil(r.BlockedFor)
+	if !viewer.IsModerator {
+		needsReview = ownerVisibleNeedsReview(r.NeedsReview)
+		metadata = rawOrNil(stripServerOwnedMetadata(r.Metadata))
+		blockedFor = ownerVisibleBlockedFor(r.BlockedFor)
+	}
+
 	// Key order follows the JS object: the SELECT's columns (spread), with in-place overrides keeping
 	// their position, then the added keys. `...feedThumbnailFields(...)` follows `meta`: its
 	// `nsfwLevel` overrides in place and its `thumbnailUrl` is added there, before `modelVersionIds`.
@@ -474,10 +486,10 @@ func buildImage(r RawImage, hy *Hydrated, viewer Viewer) Image {
 		{Key: "createdAt", Val: r.CreatedAt},
 		{Key: "sortAt", Val: sortAt},
 		{Key: "type", Val: r.Type},
-		{Key: "metadata", Val: rawOrNil(r.Metadata)},
+		{Key: "metadata", Val: metadata},
 		{Key: "ingestion", Val: r.Ingestion},
-		{Key: "blockedFor", Val: strOrNil(r.BlockedFor)},
-		{Key: "needsReview", Val: strOrNil(r.NeedsReview)},
+		{Key: "blockedFor", Val: blockedFor},
+		{Key: "needsReview", Val: needsReview},
 		{Key: "postId", Val: int64(r.PostID)},
 		{Key: "index", Val: intOrNil(r.Index)},
 		{Key: "publishedAt", Val: publishedAt},

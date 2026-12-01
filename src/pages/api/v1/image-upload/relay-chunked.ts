@@ -19,6 +19,9 @@ import {
   recordRelaySessionPart,
 } from '~/server/services/image-upload-relay-session.service';
 import { handleEndpointError } from '~/server/utils/endpoint-helpers';
+import { logUploadContentType } from '~/server/utils/upload-content-type';
+import { isUploadMediaMimeType } from '~/shared/constants/mime-types';
+import { sniffUploadMediaMimeType } from '~/shared/utils/image-magic-bytes';
 import {
   IMAGE_UPLOAD_RELAY_PRODUCER_HEADER,
   sanitizeImageUploadRelayProducer,
@@ -130,10 +133,22 @@ async function startSession(
     return 'too_large';
   }
   const partCount = Math.ceil(size / CHUNKED_RELAY_PIECE_BYTES);
-  const contentType = firstValue(req.headers['content-type']);
+  // The ContentType is fixed here, before any bytes arrive, so it can only be checked against the
+  // list; part 1's bytes are sniffed against it below.
+  const declared = firstValue(req.headers['content-type']);
+  const contentType = isUploadMediaMimeType(declared) ? declared : 'application/octet-stream';
 
   try {
     const { key, uploadId } = await startImageMultipartToStore({ contentType });
+    if (contentType !== declared)
+      logUploadContentType({
+        route: 'relay-chunked',
+        reason: 'unlisted',
+        userId,
+        key,
+        declared,
+        stored: contentType,
+      });
     // Recorded at start, before any piece is sent, so a refusal (when on) wastes no upload.
     if (withholdUnrecordedUploadKey(res, await recordUploadKeyOwner(key, userId))) {
       await abortImageMultipartToStore({ key, uploadId }).catch(() => undefined);
@@ -148,6 +163,7 @@ async function startSession(
         size,
         pieceSize: CHUNKED_RELAY_PIECE_BYTES,
         partCount,
+        contentType,
       });
     } catch (e) {
       // Nobody can ever address this multipart upload again, so close it here.
@@ -216,6 +232,19 @@ async function storePart(
     if (body.length !== expected) {
       res.status(400).json({ error: 'Upload body was incomplete' });
       return 'truncated';
+    }
+
+    if (partNumber === 1) {
+      const sniffed = sniffUploadMediaMimeType(body);
+      if (sniffed !== (session.contentType ?? sniffed))
+        logUploadContentType({
+          route: 'relay-chunked',
+          reason: sniffed ? 'mismatch' : 'unrecognised-bytes',
+          userId,
+          key: session.key,
+          derived: sniffed ?? undefined,
+          stored: session.contentType,
+        });
     }
 
     try {
