@@ -152,6 +152,7 @@ import { getDefaultModelVersion } from '~/server/services/model-version.service'
 import { getServerBrowsingLevel, getServerImageQueryFilters } from '~/server/utils/browsing-level';
 import { PAID_ACCESS_REFUND_WINDOW_DAYS } from '~/server/utils/early-access-helpers';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { prefetchWithinSsrBound } from '~/server/trpc/ssr-prefetch-bound';
 import { resolveSsrPrefetchCohort } from '~/server/utils/ssr-skip-prefetch';
 import { isMobileUserAgent } from '~/shared/utils/mobile-user-agent';
 import {
@@ -432,10 +433,10 @@ export const getServerSideProps = createServerSideProps({
                 });
                 if (!filters) return null;
                 // The procedure forwards to the Go feed service (its Node implementation is
-                // deleted), so the prefetch is answered there, counted on
-                // civitai_app_feed_go_forward_total.
-                return ssg.image.getInfinite
-                  .prefetchInfinite({
+                // deleted); a page's prefetch gives up after 400 ms, and past 16 at once is
+                // skipped (ssr-prefetch-bound.ts): the browser then loads the carousel itself.
+                return prefetchWithinSsrBound(() =>
+                  ssg.image.getInfinite.prefetchInfinite({
                     modelVersionId: modelVersionIdParsed as number,
                     prioritizedUserIds: [model.user.id],
                     period: 'AllTime',
@@ -446,7 +447,7 @@ export const getServerSideProps = createServerSideProps({
                     withMeta: false,
                     ...filters,
                   })
-                  .catch(() => null);
+                );
               })()
             : null,
         ].filter(Boolean)

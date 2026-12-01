@@ -8,6 +8,7 @@ import { getServerBrowsingLevel, getServerImageQueryFilters } from '~/server/uti
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { resolveSsrPrefetchCohort } from '~/server/utils/ssr-skip-prefetch';
 import { ssrClientOnlySectionsOn } from '~/server/utils/ssr-client-only-sections';
+import { prefetchWithinSsrBound } from '~/server/trpc/ssr-prefetch-bound';
 import { Availability } from '~/shared/utils/prisma/enums';
 import { isNotFoundError, isPageId, rethrowSsrError } from '~/server/utils/ssr-not-found';
 
@@ -72,16 +73,19 @@ export const getServerSideProps = createServerSideProps({
           }),
           { isModerator: session?.user?.isModerator }
         );
-        // The procedure forwards to the Go feed service (its Node implementation is deleted), so the
-        // prefetch is answered there, counted on civitai_app_feed_go_forward_total.
+        // The procedure forwards to the Go feed service (its Node implementation is deleted); a page's
+        // prefetch gives up after 400 ms, and past 16 at once is skipped (ssr-prefetch-bound.ts): the
+        // browser then loads the list itself.
         if (imageFilters && ssg)
-          await ssg.image.getInfinite.prefetchInfinite({
-            postId,
-            pending: !!session?.user,
-            withMeta: false,
-            include: [],
-            ...imageFilters,
-          });
+          await prefetchWithinSsrBound(() =>
+            ssg.image.getInfinite.prefetchInfinite({
+              postId,
+              pending: !!session?.user,
+              withMeta: false,
+              include: [],
+              ...imageFilters,
+            })
+          );
       }
       await ssg?.post.getContestCollectionDetails.prefetch({ id: postId });
       await ssg?.hiddenPreferences.getHidden.prefetch();

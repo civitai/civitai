@@ -23,6 +23,7 @@ import type {
 } from '~/server/trpc/feed-go-forwarder';
 import {
   FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES,
+  callTimeoutMs,
   createFeedGoForwarder,
   forwardTimeoutMs,
   nodeSend,
@@ -678,6 +679,38 @@ describe('config and transport', () => {
     for (const [route, ms] of Object.entries(want)) {
       expect(forwardTimeoutMs(route as FeedGoForwardRoute)).toBe(ms);
     }
+  });
+
+  // A caller may give up sooner than the route's bound, never later (the page prefetch: 400 ms).
+  it('takes a shorter per-call bound, never a longer one', () => {
+    expect(callTimeoutMs('image.getInfinite')).toBe(91_000);
+    expect(callTimeoutMs('image.getInfinite', 400)).toBe(400);
+    expect(callTimeoutMs('image.getInfinite', 200_000)).toBe(91_000);
+    expect(callTimeoutMs('image.getImagesAsPostsInfinite', 9_000)).toBe(7_000);
+    for (const junk of [0, -5, Number.NaN, Number.POSITIVE_INFINITY])
+      expect(callTimeoutMs('image.getInfinite', junk)).toBe(91_000);
+  });
+
+  it("arms each tRPC call's deadline with its bound: the route's, or the caller's shorter one", async () => {
+    const armed: number[] = [];
+    const send = vi.fn<ForwardSend>(async () =>
+      goAnswer(200, JSON.stringify({ result: { data: superjson.serialize({ items: [] }) } }))
+    );
+    const fwd = createFeedGoForwarder({
+      config: { base: new URL(BASE) },
+      send,
+      timeoutSignal: (ms) => {
+        armed.push(ms);
+        return undefined;
+      },
+    });
+    const ask = (timeoutMs?: number) =>
+      fwd.callTrpc({ procedure: 'image.getInfinite', input: {}, req: browserReq, timeoutMs });
+    await ask();
+    await ask(400);
+    await ask(500_000);
+    expect(armed).toEqual([91_000, 400, 91_000]);
+    expect(send).toHaveBeenCalledTimes(3);
   });
 
   it('sends the original Host through node:http (fetch would replace it)', async () => {

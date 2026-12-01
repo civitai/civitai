@@ -53,8 +53,9 @@ import { matchWebhookToken } from '~/server/utils/webhook-token';
  *
  * **Timeouts**: the Go service's own budget for the route plus 1 s (it answers its 503 at its budget,
  * so the app never gives up on an answer still coming): 7 s for the routes on its request budget, 91 s
- * for the four that may run under its Node-timeout parity budget (90 s). The shared fetch-timeout
- * off-switch drops the bound.
+ * for the four that may run under its Node-timeout parity budget (90 s). A tRPC caller may give up
+ * sooner (`timeoutMs`, never longer: `callTimeoutMs`): a page's `image.getInfinite` prefetch does, at
+ * 400 ms (`ssr-prefetch-bound.ts`). The shared fetch-timeout off-switch drops the bound.
  *
  * Counted on `civitai_app_feed_go_forward_total` and `civitai_app_feed_go_forward_call_seconds` (route,
  * outcome, the Go service's hand-back reason); the metrics module is loaded lazily.
@@ -111,6 +112,18 @@ export function forwardTimeoutMs(route: FeedGoForwardRoute): number {
   return route in FEED_GO_FORWARD_TRPC_ROUTES
     ? FEED_GO_FORWARD_TRPC_ROUTES[route as FeedGoForwardProcedure]
     : FEED_GO_FORWARD_REST_ROUTES[route as FeedGoForwardRestRoute];
+}
+
+/**
+ * One call's bound: the route's (`forwardTimeoutMs`), or a caller's shorter one (`requested`, a
+ * positive finite number of milliseconds). Never longer than the route's: a caller can only give up
+ * sooner, so the Go service's own budget still ends any call that runs the full length.
+ */
+export function callTimeoutMs(route: FeedGoForwardRoute, requested?: number): number {
+  const budget = forwardTimeoutMs(route);
+  return requested !== undefined && Number.isFinite(requested) && requested > 0
+    ? Math.min(requested, budget)
+    : budget;
 }
 
 export type FeedGoForwarderConfig = {
@@ -313,6 +326,8 @@ export type FeedGoForwarderDeps = {
   observeCall?: (route: FeedGoForwardRoute, outcome: CallOutcome, seconds: number) => void;
   /** Tests only: the REST routes that convert `?token=` (FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES). */
   restQueryTokenRoutes?: ReadonlySet<FeedGoForwardRestRoute>;
+  /** A call's deadline signal for its bound in ms (production: `fetchTimeoutSignal`). */
+  timeoutSignal?: (ms: number) => AbortSignal | undefined;
 };
 
 type Sent =
@@ -362,12 +377,14 @@ export function createFeedGoForwarder(deps: FeedGoForwarderDeps) {
   const record = deps.record ?? (() => undefined);
   const observeCall = deps.observeCall ?? (() => undefined);
   const restQueryTokenRoutes = deps.restQueryTokenRoutes ?? FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES;
+  const timeoutSignal = deps.timeoutSignal ?? fetchTimeoutSignal;
 
   /** Send one request. Never throws. */
   async function forward(
     route: FeedGoForwardRoute,
     target: string,
-    init: { method: string; headers: Record<string, string>; body?: Buffer }
+    init: { method: string; headers: Record<string, string>; body?: Buffer },
+    timeoutMs = forwardTimeoutMs(route)
   ): Promise<Sent> {
     if (!config.base) return { ok: false, outcome: 'off' };
     const started = now();
@@ -375,7 +392,7 @@ export function createFeedGoForwarder(deps: FeedGoForwarderDeps) {
     try {
       const res = await send(new URL(target, config.base), {
         ...init,
-        signal: fetchTimeoutSignal(forwardTimeoutMs(route)),
+        signal: timeoutSignal(timeoutMs),
       });
       // Every answer a Go route writes names who wrote it; the mux's own 404 (a release without the
       // route) and anything in between do not.
@@ -405,12 +422,14 @@ export function createFeedGoForwarder(deps: FeedGoForwarderDeps) {
 
   /**
    * A tRPC procedure's answer from the Go service: the decoded result, the Go service's error as a
-   * TRPCError with the same code, or SERVICE_UNAVAILABLE (never NOT_FOUND of its own).
+   * TRPCError with the same code, or SERVICE_UNAVAILABLE (never NOT_FOUND of its own). `timeoutMs`
+   * gives up sooner than the route's bound (`callTimeoutMs`); unset, the route's bound applies.
    */
   async function callTrpc(args: {
     procedure: FeedGoForwardProcedure;
     input: unknown;
     req: ForwardedRequestLike;
+    timeoutMs?: number;
   }): Promise<unknown> {
     const { procedure, req } = args;
     let target: string;
@@ -432,7 +451,12 @@ export function createFeedGoForwarder(deps: FeedGoForwarderDeps) {
     }
     const headers = trpcForwardHeaders(req);
     if (bearer !== undefined) headers.authorization = `Bearer ${bearer}`;
-    const sent = await forward(procedure, target, { method: 'GET', headers });
+    const sent = await forward(
+      procedure,
+      target,
+      { method: 'GET', headers },
+      callTimeoutMs(procedure, args.timeoutMs)
+    );
     if (!sent.ok) throw unavailable(procedure, sent.outcome);
     const reason = headerValue(sent.res.headers[FEED_GO_HANDBACK_REASON]);
     let envelope: { result?: { data?: unknown }; error?: unknown };
