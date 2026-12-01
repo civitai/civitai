@@ -447,6 +447,22 @@ describe('an image listed in a CSAM report', () => {
     expect(await deferredRows()).toEqual([]);
   });
 
+  it.each([
+    ['a bare id', (id: number) => `[${id}]`],
+    ['a bare string id', (id: number) => `["${id}"]`],
+  ])('fires nothing for an image listed as %s', async (_form, listing) => {
+    await block(FLAGGED);
+    await block(OTHER);
+    await db.exec(
+      `INSERT INTO "CsamReport" ("userId", "images") VALUES (999, '${listing(FLAGGED)}')`
+    );
+    await dismiss(FLAGGED);
+    await dismiss(OTHER);
+
+    expect(notices().map((n) => n.url)).toEqual([`/images/${OTHER}`]);
+    expect(logged('deferred-effect-skipped')).toEqual([FLAGGED]);
+  });
+
   it.each(['CSAM', 'TOS,csam'])(
     'fires nothing for an image removed for CSAM (%s) after its block',
     async (blockedFor) => {
