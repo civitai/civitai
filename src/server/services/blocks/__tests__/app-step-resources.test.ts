@@ -145,6 +145,8 @@ describe('checkAppStepResources', () => {
       ['a formatted argument', { ...fromArguments, format: '{0}' }],
       // The orchestrator falls back to the default when its reading of the path finds nothing.
       ['an argument whose default is restricted', { ...fromArguments, default: 'fibo2' }],
+      ['a missing argument', { $ref: '$arguments', path: 'missing' }],
+      ['a value that is not a string', 42],
     ])('caps an ecosystem read from %s, whatever it resolves to', async (_, ecosystem) => {
       await expect(checkWorkflow(workflow(ecosystem, 'sdxl'))).resolves.toEqual({
         capOutput: true,
