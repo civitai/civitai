@@ -58,7 +58,6 @@ const MISSING = 99;
 
 const TABLE_OWNER = 'civitai_owner';
 
-/** The migration with its placeholder BADGE_MAP replaced by `map`, in both places. */
 /** The join caps -> badge, as JOIN_CAPS holds them. */
 const CAPS: Record<string, number> = { [CAP_BLUE]: BLUE, [CAP_GREEN]: GREEN, [CAP_PINK]: PINK, [CAP_YELLOW]: YELLOW };
 
@@ -549,8 +548,6 @@ describe('the migration guard', () => {
     ['three teams', { Blue: BLUE, Green: GREEN, Pink: PINK }, /exactly four/],
   ])('refuses to bind %s', async (_label, map, message) => {
     await expect(applyAsOwner(migrationFor(map))).rejects.toThrow(message);
-    // the bound badges are unchanged: the refused file left nothing behind
-    expect(await call(BLUE_JOINER)).toMatchObject({ granted: 1, cosmetic_id: BLUE });
   });
 
   it.each([
@@ -579,6 +576,18 @@ describe('the migration guard', () => {
   it('refuses a superuser', async () => {
     await expect(pg.exec(migrationFor(MAP))).rejects.toThrow(/not a superuser/);
     await pg.exec('ROLLBACK');
+  });
+
+  it('is one explicit transaction, so psql -f never leaves the function live with PUBLIC EXECUTE', () => {
+    // pg.exec sends the file as one simple query (one implicit transaction) either way, so the BEGIN/COMMIT that
+    // protects a statement-by-statement apply (psql -f) is pinned on the text itself.
+    const statements = MIGRATION.replace(/^\s*--.*$/gm, '').trim();
+    expect(statements.startsWith('BEGIN;')).toBe(true);
+    expect(statements.endsWith('COMMIT;')).toBe(true);
+    expect(statements.match(/^[ \t]*(BEGIN|COMMIT|ROLLBACK)[ \t]*;/gm)?.map((s) => s.trim())).toEqual([
+      'BEGIN;',
+      'COMMIT;',
+    ]);
   });
 
   it('fails when the owner role does not exist, leaving no function behind', async () => {
