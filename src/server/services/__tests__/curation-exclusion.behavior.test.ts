@@ -6,8 +6,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { buildCandidatesQuery } from '~/server/services/auto-feature-images.service';
 import {
   AUTO_FEATURE_SURFACE,
-  buildApplySql,
   buildUndoSql,
+  withoutExcluded,
 } from '~/server/services/curation-exclusion.service';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
@@ -18,18 +18,17 @@ const IMAGES = [10, 11, 12];
 
 let db: PGlite;
 
-const run = async (q: Prisma.Sql) =>
-  (await db.query<{ imageId: number }>(q.text, q.values as unknown[])).rows.map((r) => r.imageId);
+const query = async (q: Prisma.Sql) =>
+  (await db.query<{ imageId: number }>(q.text, q.values as unknown[])).rows;
 
-const candidates = (excludeApplied: boolean) =>
-  run(
-    buildCandidatesQuery({
-      collectionIds: [SOURCE],
-      targetCollectionId: TARGET,
-      windowDays: 7,
-      excludeApplied,
-    })
-  ).then((ids) => ids.sort((a, b) => a - b));
+/** The auto-feature pool as `runAutoFeatureImages` sees it for a flag value: query, then filter. */
+const pool = async (flag: boolean | null) => {
+  const fetched = await query(
+    buildCandidatesQuery({ collectionIds: [SOURCE], targetCollectionId: TARGET, windowDays: 7 })
+  );
+  const { candidates } = await withoutExcluded(fetched, flag, query);
+  return candidates.map((c) => c.imageId).sort((a, b) => a - b);
+};
 
 beforeAll(async () => {
   db = new PGlite();
@@ -50,16 +49,6 @@ beforeAll(async () => {
     INSERT INTO "CollectionItem" ("collectionId", "imageId", status, "createdAt")
       SELECT ${SOURCE}, id, 'ACCEPTED', now() - interval '1 hour' FROM unnest(ARRAY[${IMAGES}]) AS id;
   `);
-  // The hand-applied migration itself, so the partial unique index the applier's ON CONFLICT
-  // names is the one production gets.
-  const sql = readFileSync(
-    resolve(
-      __dirname,
-      '../../../../packages/civitai-db-schema/prisma/migrations/20271231180000_curation_exclusion/migration.sql'
-    ),
-    'utf8'
-  );
-  await db.exec(sql);
 });
 
 afterAll(async () => {
@@ -67,35 +56,48 @@ afterAll(async () => {
 });
 
 describe('curation exclusion on the auto-feature candidate pool', () => {
-  it('applies, filters only while the flag is on, and restores on undo', async () => {
-    expect(await candidates(true)).toEqual(IMAGES);
+  it('with the flag false (the kill), never reads the table', async () => {
+    const throwing = async () => {
+      throw new Error('relation "CurationExclusion" does not exist');
+    };
+    const fetched = IMAGES.map((imageId) => ({ imageId }));
+    expect(await withoutExcluded(fetched, false, throwing)).toEqual({
+      candidates: fetched,
+      excluded: 0,
+    });
+  });
 
-    expect(await run(buildApplySql(AUTO_FEATURE_SURFACE, 'p', [10, 11]))).toEqual([10, 11]);
-    // A second application of an active exclusion is a no-op, not a duplicate row.
-    expect(await run(buildApplySql(AUTO_FEATURE_SURFACE, 'p', [10, 11]))).toEqual([]);
+  // Each step pairs an excluded image (10, 11) with an unexcluded control (12).
+  it('filters while on or unreadable, restores on kill and on undo', async () => {
+    // The hand-applied migration itself.
+    await db.exec(
+      readFileSync(
+        resolve(
+          __dirname,
+          '../../../../packages/civitai-db-schema/prisma/migrations/20271231184217_curation_exclusion/migration.sql'
+        ),
+        'utf8'
+      )
+    );
+    expect(await pool(true)).toEqual(IMAGES);
 
-    expect(await candidates(true)).toEqual([12]);
-    // Kill: flag off means no filtering, so the pool is whole again with the rows still there.
-    expect(await candidates(false)).toEqual(IMAGES);
+    await db.exec(`INSERT INTO "CurationExclusion" (surface, "imageId", policy)
+      VALUES ('${AUTO_FEATURE_SURFACE}', 10, 'p'), ('${AUTO_FEATURE_SURFACE}', 11, 'p')`);
 
-    // Restore: undo N -> 0 puts them back while the flag is on.
-    expect((await run(buildUndoSql(AUTO_FEATURE_SURFACE))).sort()).toEqual([10, 11]);
-    expect(await candidates(true)).toEqual(IMAGES);
+    expect(await pool(true)).toEqual([12]);
+    // Unreadable flag (Flipt down): existing exclusions keep filtering.
+    expect(await pool(null)).toEqual([12]);
+    // Kill: false puts both back, with the rows still there.
+    expect(await pool(false)).toEqual(IMAGES);
 
-    // Undo keeps the record, and an undone image can be excluded again.
+    // Restore: undo puts them back with the flag on, and keeps the record.
+    expect(await query(buildUndoSql(AUTO_FEATURE_SURFACE, [10]))).toEqual([{ imageId: 10 }]);
+    expect(await pool(true)).toEqual([10, 12]);
+    expect(await query(buildUndoSql(AUTO_FEATURE_SURFACE))).toEqual([{ imageId: 11 }]);
+    expect(await pool(true)).toEqual(IMAGES);
     const { rows } = await db.query<{ n: number }>(
       `SELECT count(*)::int AS n FROM "CurationExclusion" WHERE "undoneAt" IS NOT NULL`
     );
     expect(rows[0].n).toBe(2);
-    expect(await run(buildApplySql(AUTO_FEATURE_SURFACE, 'p', [10]))).toEqual([10]);
-    expect(await candidates(true)).toEqual([11, 12]);
-  });
-
-  it('undo by id leaves other active exclusions and other surfaces alone', async () => {
-    await run(buildApplySql('other-surface', 'p', [12]));
-    await run(buildApplySql(AUTO_FEATURE_SURFACE, 'p', [11]));
-    expect(await run(buildUndoSql(AUTO_FEATURE_SURFACE, [11]))).toEqual([11]);
-    // 10 is still excluded from auto-feature; 12's row is on another surface and filters nothing here.
-    expect(await candidates(true)).toEqual([11, 12]);
   });
 });

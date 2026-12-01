@@ -2892,8 +2892,9 @@ model KeyValue {
 
 // Images kept out of a curation surface's candidate pool, one row per application. Append-only:
 // undo stamps `undoneAt`, never deletes, so the table is also the record of what was applied.
-// RAW SQL ONLY (`curation-exclusion.service.ts`). Migration `20271231180000_curation_exclusion`,
-// applied by hand; nothing reads it while the `curation-exclusion-auto-feature` flag is off.
+// RAW SQL ONLY (`curation-exclusion.service.ts`). Migration `20271231184217_curation_exclusion`,
+// applied by hand BEFORE the release carrying the code: every auto-feature run reads it unless the
+// `curation-exclusion-auto-feature` flag is explicitly false.
 // @no-type
 model CurationExclusion {
   id        Int       @id @default(autoincrement())

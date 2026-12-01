@@ -75,6 +75,8 @@ const respondWith = (windowRows: ReturnType<typeof manualRow>[]) =>
   dbMock.dbRead.$queryRaw.mockImplementation(async (query: unknown) => {
     const sql = (query as { sql?: string })?.sql ?? '';
     if (sql.includes('ImageReaction')) return candidateRows();
+    // No Flipt in tests, so the exclusion flag reads null and the run checks for exclusions: none.
+    if (sql.includes('"CurationExclusion"')) return [];
     if (!sql.includes('"CollectionItem"')) throw new Error(`unexpected query: ${sql.slice(0, 80)}`);
 
     const filters = sql.slice(sql.lastIndexOf('FROM'));
