@@ -1862,3 +1862,30 @@ func TestPersonalLeadHiddenMissNeedsThePrimaryPool(t *testing.T) {
 		t.Fatalf("off: %v", err)
 	}
 }
+
+// The empty-hydrate answers' switches: each off unless set, each its own.
+func TestLoadFeedHydrateEmptySwitches(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	read := func(c *Config) [2]bool {
+		return [2]bool{c.V1ImagesServeFeedHydrateEmpty, c.InfiniteServeFeedHydrateEmpty}
+	}
+	for env, want := range map[string][2]bool{
+		"": {false, false}, "FEED_GO_V1_IMAGES_SERVE_FEED_HYDRATE_EMPTY": {true, false},
+		"FEED_GO_INFINITE_SERVE_FEED_HYDRATE_EMPTY": {false, true},
+	} {
+		t.Setenv("FEED_GO_V1_IMAGES_SERVE_FEED_HYDRATE_EMPTY", "")
+		t.Setenv("FEED_GO_INFINITE_SERVE_FEED_HYDRATE_EMPTY", "")
+		if env != "" {
+			t.Setenv(env, "true")
+		}
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := read(c); got != want {
+			t.Errorf("%q on: %v, want %v", env, got, want)
+		}
+	}
+}

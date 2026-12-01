@@ -929,8 +929,12 @@ func ImageTagGate(blocked *BlockedTags, addons func(context.Context) []browsing.
 // caches, hydration, addons, flag mirrors) plus the lookups it reads itself.
 type InfiniteDeps struct {
 	*Deps
-	Sources InfiniteSources
-	Blocked *BlockedTags
+	// ServeFeedHydrateEmpty is FEED_GO_INFINITE_SERVE_FEED_HYDRATE_EMPTY: a feed page whose ids the
+	// replica hydrates none of is Node's answer to it (answerWithoutFeed('website')'s hydrate:empty:
+	// `{ items: [], nextCursor, source: 'feed' }`) instead of the `feed-hydrate-empty` fallback.
+	ServeFeedHydrateEmpty bool
+	Sources               InfiniteSources
+	Blocked               *BlockedTags
 	// NewCreators reads the "new & upcoming" boards (`newCreators`); nil = not configured (a request
 	// with `newCreators: true` falls back).
 	NewCreators *NewCreatorBoards
@@ -1405,7 +1409,13 @@ func infiniteFromFeed(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q
 		return nil, fallback.Wrap("feed-hydrate-error", err) // Node: hydrate:error, a 503
 	}
 	if len(images) == 0 {
-		// hydrateWithReadRescue retries an empty hydrate on a replica this service does not reach.
+		NoteEmptyHydrate(ctx, len(ans.IDs))
+		// hydrateWithReadRescue retries an empty hydrate on a replica this service does not reach,
+		// which has rescued none in production (0 of 116,145 in the 7 days to 2026-12-01); Node then
+		// answers hydrate:empty with the empty page that keeps the feed's cursor.
+		if d.ServeFeedHydrateEmpty {
+			return page([]any{}, next, true), nil
+		}
 		return nil, fallback.New("feed-hydrate-empty")
 	}
 	byID := make(map[int]superjson.Object, len(images))

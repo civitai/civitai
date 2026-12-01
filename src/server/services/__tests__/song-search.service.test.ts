@@ -5,6 +5,7 @@ import { searchSongsSchema } from '~/server/schema/song-search.schema';
 import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { NsfwLevel } from '~/server/common/enums';
 import { MetricTimeframe } from '~/shared/utils/prisma/enums';
+import type { SessionUser } from '~/types/session';
 
 /** A Meilisearch stand-in: records each search and answers the ids it was given. */
 const h = vi.hoisted(() => ({
@@ -48,7 +49,7 @@ const search = (
   searchSongs({
     input: { ...input, ...over },
     features: { music: viewer.music },
-    user: viewer.user,
+    user: viewer.user as SessionUser | undefined,
     ownerView: viewer.ownerView ?? !!viewer.user,
     servableLevels: viewer.servableLevels ?? allBrowsingLevelsFlag,
   });

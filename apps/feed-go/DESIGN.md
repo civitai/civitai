@@ -2235,6 +2235,15 @@ and is an upper bound: a `ported` request can still fall back on a cache miss or
 Node's side is the route's own timer, `images_search_request_duration_seconds{route="api/v1/images"}` (wall time), and
 the per-route CPU attribution over the same window.
 
+**An emptied feed page** (`FEED_GO_V1_IMAGES_SERVE_FEED_HYDRATE_EMPTY`, default off). A feed page whose every id the hydrate filters out
+is Node's `hydrate:empty`: it retries the read on its other replica (`hydrateWithReadRescue`), which
+rescued none in production (`feed_hydrate_datapacket_rescue_total`: 0 of 116,145 in the 7 days to
+2026-12-01), and answers answerWithoutFeed('rest'): `{ items: [], nextCursor }`, which the REST handler writes as any page (`metadata` with `nextCursor` and `nextPage`), the same object as the feed's own empty page. With the
+switch on this route answers it so instead of the `feed-hydrate-empty` fallback (counted
+`served_empty`). Every empty hydrate on the public feed routes also logs `empty_hydrate` (the request's
+schema keys, never a value, and the feed's id count; 6 per endpoint per minute), to name the filter
+that drops the rows.
+
 ### 13.7 Known divergences
 
 - the hold caches: this service reads the post→version and version→model caches and, on a miss, its
@@ -2777,6 +2786,15 @@ sum(rate(feed_go_shadow_compare_total{feed_endpoint="infinite",result="match"}[1
 
 topk(10, sum by (reason) (rate(feed_go_fallback_total{feed_endpoint="infinite",mode="shadow"}[1h])))
 ```
+
+**An emptied feed page** (`FEED_GO_INFINITE_SERVE_FEED_HYDRATE_EMPTY`, default off). A feed page whose every id the hydrate filters out
+is Node's `hydrate:empty`: it retries the read on its other replica (`hydrateWithReadRescue`), which
+rescued none in production (`feed_hydrate_datapacket_rescue_total`: 0 of 116,145 in the 7 days to
+2026-12-01), and answers getAllImagesIndex's `{ ...answerWithoutFeed(served, 'website'), source: 'feed' }`: `{ items: [], nextCursor, source: 'feed' }`, the same object as the feed's own empty page. With the
+switch on this route answers it so instead of the `feed-hydrate-empty` fallback (counted
+`served_empty`). Every empty hydrate on the public feed routes also logs `empty_hydrate` (the request's
+schema keys, never a value, and the feed's id count; 6 per endpoint per minute), to name the filter
+that drops the rows.
 
 ### 14.7 Known divergences
 
