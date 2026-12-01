@@ -17,6 +17,7 @@ import type { SkillCheckReadSite } from '../metrics';
 import { DEFAULT_SKILL_CHECKS } from '../skill-check/config';
 import { addSkillCheck } from '../skill-check/pool';
 import { levelNeeds, reviewHasVote, servingPlan } from '../skill-check/quota';
+import { recordSkip, type SkipStore } from '../skips';
 import { OverrideWriteError } from './override-error';
 
 type Executor = Kysely<DB> | Transaction<DB>;
@@ -243,8 +244,13 @@ export type ReviewOffer = {
 
 const SERVE_BATCH_PER_QUEUE = 20;
 
-/** The review half of `servableReviews`: open, not claimed by another, not voted on by this moderator. */
-const openReviewsFor = (db: QueryCreator<DB>, moderatorId: number, now: Date) =>
+/** The review half of `servableReviews`: open, not claimed by another, not voted on or skipped (`skipped`) by this moderator. */
+const openReviewsFor = (
+  db: QueryCreator<DB>,
+  moderatorId: number,
+  now: Date,
+  skipped: readonly number[] = []
+) =>
   db
     .selectFrom('KnightsInquisitorReview as r')
     .where('r.status', '=', 'open')
@@ -265,7 +271,8 @@ const openReviewsFor = (db: QueryCreator<DB>, moderatorId: number, now: Date) =>
             .where('mine.moderatorId', '=', moderatorId)
         )
       )
-    );
+    )
+    .$if(skipped.length > 0, (qb) => qb.where('r.id', 'not in', skipped));
 
 type ImageBuilder = ExpressionBuilder<DB & { img: DB['Image']; p: DB['Post'] }, 'img' | 'p'>;
 
@@ -277,8 +284,13 @@ const servableReviewImage = (eb: ImageBuilder, moderatorId: number) =>
  * Open reviews this moderator may vote on: not claimed by another, not their own image, not voted on by them, and on an
  * image that passes the safety exclusions now (so held reviews never fill a batch).
  */
-export const servableReviews = (db: Kysely<DB>, moderatorId: number, now: Date) =>
-  openReviewsFor(db, moderatorId, now)
+export const servableReviews = (
+  db: Kysely<DB>,
+  moderatorId: number,
+  now: Date,
+  skipped: readonly number[] = []
+) =>
+  openReviewsFor(db, moderatorId, now, skipped)
     .innerJoin('Image as img', 'img.id', 'r.imageId')
     .innerJoin('Post as p', 'p.id', 'img.postId')
     .where((eb) => servableReviewImage(eb, moderatorId));
@@ -293,13 +305,13 @@ export const countServableReviews = (
   moderatorId: number,
   now: Date,
   cap: number,
-  { voted, levels }: { voted: boolean; levels: string[] }
+  { voted, levels, skipped = [] }: { voted: boolean; levels: string[]; skipped?: readonly number[] }
 ) =>
   db
     .with(
       (wb) => wb('candidate').materialized(),
       (q) =>
-        openReviewsFor(q, moderatorId, now)
+        openReviewsFor(q, moderatorId, now, skipped)
           .where('r.consensusValue', 'in', levels)
           .where((eb) => (voted ? reviewHasVote(eb) : eb.not(reviewHasVote(eb))))
           .select(['r.id', 'r.imageId'])
@@ -486,7 +498,8 @@ export async function nextReview(
     moderatorId,
     now = new Date(),
     poolCap = DEFAULT_SKILL_CHECKS.poolCap,
-  }: { moderatorId: number; now?: Date; poolCap?: number }
+    skipped = [],
+  }: { moderatorId: number; now?: Date; poolCap?: number; skipped?: readonly number[] }
 ): Promise<ReviewOffer | 'unreadable' | null> {
   const unreadable = 'unreadable' as const;
   const served = await failClosed<ReviewOffer | typeof unreadable | null>(
@@ -500,7 +513,7 @@ export async function nextReview(
       ].filter((pass) => pass.levels.length > 0);
       for (const { voted, levels } of passes) {
         const batch = await readWithoutJit(db, (q) =>
-          servableReviews(q, moderatorId, now)
+          servableReviews(q, moderatorId, now, skipped)
             .$call(hasVote(voted))
             .where('r.consensusValue', 'in', levels)
             .select([
@@ -881,5 +894,61 @@ export async function sendToInquisitor(
     }
     await closeReview(trx, review.id, 'excluded', now);
     return { status: 'sent' as const };
+  });
+}
+
+/**
+ * Passes over an open review: it stays open for the other moderators, and this one is not served it again. Kept in the
+ * players' skip store, so like theirs a skip lapses with the store's cap and expiry.
+ */
+export async function skipReview(
+  db: Kysely<DB>,
+  input: { reviewId: number; moderatorId: number },
+  deps: { now: () => Date; store: SkipStore }
+): Promise<{ status: 'skipped' } | { status: 'rejected'; reason: 'not-found' | 'not-open' }> {
+  const review = await db
+    .selectFrom('KnightsInquisitorReview')
+    .select('status')
+    .where('id', '=', input.reviewId)
+    .executeTakeFirst();
+  if (!review) return { status: 'rejected', reason: 'not-found' };
+  if (review.status !== 'open') return { status: 'rejected', reason: 'not-open' };
+  // Like the players' skips: a store that is down only means the review may be served again.
+  await recordSkip(
+    deps.store,
+    input.moderatorId,
+    { kind: 'review', id: input.reviewId },
+    deps.now()
+  );
+  return { status: 'skipped' };
+}
+
+/**
+ * Rules an open review out as a skill check: closed `excluded` with no check added. The image keeps its level and the
+ * queue item is left alone, so the players' consensus stands.
+ */
+export async function dismissReview(
+  db: Kysely<DB>,
+  input: { reviewId: number; moderatorId: number },
+  deps: { now: () => Date }
+): Promise<
+  { status: 'dismissed' } | { status: 'rejected'; reason: 'not-found' | 'not-open' | 'claimed' }
+> {
+  const now = deps.now();
+  return db.transaction().execute(async (trx) => {
+    const review = await trx
+      .selectFrom('KnightsInquisitorReview')
+      .select(['id', 'status', 'claimedBy', 'claimExpiresAt'])
+      .where('id', '=', input.reviewId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!review) return { status: 'rejected' as const, reason: 'not-found' as const };
+    if (review.status !== 'open')
+      return { status: 'rejected' as const, reason: 'not-open' as const };
+    // A moderator mid-override holds it: their level may be on its way to the image.
+    if (claimHeldByOther(review, input.moderatorId, now))
+      return { status: 'rejected' as const, reason: 'claimed' as const };
+    await closeReview(trx, review.id, 'excluded', now);
+    return { status: 'dismissed' as const };
   });
 }
