@@ -74,6 +74,14 @@ const (
 	// InfiniteNoInput: the 400 image.getInfinite answers a GET with no `input` (tRPC passes `undefined`
 	// to getInfiniteImagesSchema, whose ZodError is the message). FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE.
 	InfiniteNoInput Kind = "infinite-no-input"
+	// TRPCMalformed: a public tRPC route's answer to a request the app certainly refuses whatever its
+	// state (a malformed input envelope, an absent input, an input the schema refuses, a credentialed
+	// caller from an origin the app does not accept), at the status and tRPC code the app answers it
+	// with (Answer.Status, Answer.TRPCCode) and this service's own message (Answer.TRPCMessage): only
+	// the message text differs from the app's, except a malformed envelope, which the app answers 500
+	// only because applyDomainFeature reads the input before the validator, and which is answered 400
+	// here on purpose (operator decision 2026-12-01). FEED_GO_TRPC_ANSWER_MALFORMED.
+	TRPCMalformed Kind = "trpc-malformed"
 	// SearchProfanity: the 422 `/api/search/*` answers on the SFW site to a search its profanity check
 	// refuses (src/pages/api/search/[...path].ts, after the rate limit). Not decided by the request
 	// alone: the verdict reads the moderators' lists (internal/profanity), and only a `profane`

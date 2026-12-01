@@ -1017,6 +1017,59 @@ of a hash that lands in that time, so after this service's shorter wait Node's a
 `statsUnknown` or the counts. It is not a fixed answer: the full wait (`FEED_GO_AS_POSTS_METRICS_FULL_WAIT`,
 §3.1) answers it on `image.getImagesAsPostsInfinite` by waiting out Node's own budget instead.
 
+### 6.3.1 Requests the app certainly refuses (`FEED_GO_TRPC_ANSWER_MALFORMED`, default off)
+
+On the three public tRPC routes (`image.getImagesAsPostsInfinite`, `image.getInfinite`, `model.getAll`),
+a request the app refuses whatever its state is answered here with the tRPC error envelope at the app's
+status and tRPC code and **this service's own message** (`nodeanswer.TRPCMalformed`; operator decision
+2026-12-01, "Same status, Go's message"), instead of handed back. The fallback reason is unchanged
+(each is still counted under it in the shadow), so with the switch off nothing differs. Answered:
+
+- **A malformed input envelope** (`input-envelope`, its safe detail now the branch, `trpc.EnvelopeBranch`):
+  not JSON, a top-level `null`, number or boolean, an object with no `json` key, a `json` that is not
+  an object (with no meta that could retype the root: an array-form `values` turns a primitive into a
+  Date, RegExp, URL, Set or Map, which a `z.object` accepts), or a meta annotation path naming
+  `__proto__` / `prototype` / `constructor`. The app's own
+  answer is a **500**: tRPC's `getInputs` runs `JSON.parse` and `unionDeserialize` inside
+  `getRawInput()`, which `applyDomainFeature` awaits before the input validator, so the transformer's
+  throw reaches `getTRPCErrorFromUnknown` as INTERNAL_SERVER_ERROR (a `json` that is not an object is
+  the schema's 400, or a 500 where `applyDomainFeature` writes to a primitive). **Answered 400 here on
+  purpose** (operator decision 2026-12-01: "400, Go's message"): the request is malformed and a retry
+  cannot help. A top-level string or array (either may be a devalue payload the app serves), every meta
+  or annotation shape not modelled (the app may apply it), a batch, and an input Go's query parser
+  reads otherwise than the app (`inputReadAsNode`: `queryReadAsNode`, `bodyless`, `jsonHandlerRequest`)
+  are handed back. Where the input reaches the validator (a `json` of null or an array), a scoped key's
+  403 or the bulkhead's 429 may come first in the app; this answer is 400 regardless (the same decision).
+- **A GET with no input**, once the viewer resolves (`noInputAfterViewer`): every route's input schema
+  is a top-level `z.object`, whose 400 for `undefined` comes after the middlewares (`createContext`'s
+  session, `enforceTokenScope`, which `Resolve` mirrors with its own fallbacks). The message is that
+  ZodError's (the same on every route). A viewer `Resolve` does not decide, or a verified crawler, is
+  handed back. `image.getInfinite`'s no-credential case keeps its own answer (§6.3,
+  `FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE`, the app's exact bytes).
+- **model.getAll's schema refusals** (`input-invalid`, `input-page`, `model-cursor`;
+  `modelfeed.schemaRefused`), carried until the viewer resolves as the `page` / null answers are
+  (§15.2.17, §15.2.20): a non-member `sort`, `period`, `periodMode`, `checkpointType`, `types`,
+  `availability`; a non-boolean `allowNoCredit` / `allowDerivatives` / `allowDifferentLicense`,
+  `disablePoi` / `disableMinor`, `isFeatured`, `pending`, `poiOnly` / `minorOnly`; a non-string `query`,
+  `tag`, `tagname`, `user`, `username`, `baseModels` element; a `fileFormats` that is not an array of
+  members; any `page` (`z.never()`); and parseCursor's wrong token count. Message `Invalid input: <key>`. **Not** answered (zod may
+  read what this parser refuses, or the app rewrites it first): `limit` (`Number()` preprocess),
+  `browsingLevel` (`applyDomainFeature`), the int lists, the `booleanString` keys, the published days,
+  the collection ids, `allowCommercialUse`, a cursor date or number token (this parser reads a narrower
+  set than JavaScript's `Date` / `parseInt`).
+- **The origin refusal with a credential** (`origin`, details `credential-cookie` and
+  `bearer-no-session`): a session cookie alone (no `?token=`, no Authorization), or a bearer this
+  service resolved to no session (no `?token=`), on a GET, unbatched, with an allow-list and
+  Origin/Referer read as the app reads them: the app's `isAcceptableOrigin` 401 (`isBearerAuth` is
+  false), with the app's own message. The app resolves a session cookie first and may roll it
+  (`Set-Cookie`), which this answer does not. `batch`, `headers`, `credential-token`,
+  `credential-authorization`, `method` and `no-allowlist` are handed back. Like `FEED_GO_TRPC_ANSWER_ORIGIN`,
+  only in front of a production build of the app.
+
+None of these is a served answer, so neither the shadow nor the serve-side parity sampler compares
+them (`sampleParity` runs only for `served` / `served_empty`): the envelope's 400-for-500 is a
+known divergence (§13.7 does not apply; §14.7, §15.7) that no compare flags.
+
 ## 7. Parity first: shadow mode
 
 Nothing is served from Go until the comparator says it matches. In shadow mode Node keeps serving
@@ -2682,6 +2735,9 @@ topk(10, sum by (reason) (rate(feed_go_fallback_total{feed_endpoint="infinite",m
 
 ### 14.7 Known divergences
 
+- with `FEED_GO_TRPC_ANSWER_MALFORMED` on, a malformed input envelope is answered 400 where the app
+  answers 500 (deliberate, §6.3.1), and the other answers there carry this service's message where the
+  app's differs; none is a served answer, so no compare sees them;
 - those of §9 that apply to a page of images (timing between the two feed calls, `stats.*` noise, the
   per-viewer event-decoration gap, response headers);
 - the username lookup runs on this service's replica only (Node's hydrate reads the primary next);
@@ -3524,6 +3580,32 @@ models where the app's limit is 0. On (`Ports.NullParity`):
   app's (`modelfeed.zodNullMessages`, generated with `testdata/golden/model-getall-zod/null.json` by
   `gen-getall-zod.mjs`). Anything else is the plain `input-invalid` hand-back.
 
+### 15.2.21 `poiOnly` and `minorOnly` (behind a switch, default off)
+
+`FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY` (default off; `Ports.PoiMinorOnly`). Off, a truthy one is
+`input-poiOnly` / `input-minorOnly`, as before. On, each is `z.boolean().optional()` (a non-boolean is
+`input-invalid`; a null too, unless `FEED_GO_GETALL_NULL_PARITY` answers it first with the schema's
+400, §15.2.20), and getModelsRaw reads them only for a moderator (`if (isModerator)`,
+`sessionUser?.isModerator`): after the excluded-tag clause it adds `<p>."poi" = true` and
+`<p>."minor" = true` (`<p>` the denormalized-columns alias, `mm` or `mbm`), with no bound value. For
+anyone else, signed out included, they change nothing. Neither sets `isPrivate` or touches the
+personal-lead eligibility; the pinned pages (lead, official pin) are read with the same clauses.
+
+### 15.2.22 A signed-in request with no `browsingLevel` (behind a switch, default off)
+
+`resolveRequestBrowsingLevels` fills an absent `browsingLevel` for a signed-in caller with
+`getRequestBrowsingLevel` (`getServerBrowsingLevel` over the session user and the request's
+`canViewNsfw`): SFW (3) where NSFW is not viewable; elsewhere the saved `browsingLevel`, held to the
+selectable levels unless a moderator's, when `showNsfw` is on and the level is set; else PG (1). The
+domain cap then clamps it (`clampToDomainCap`). With `FEED_GO_GETALL_SERVE_LEVEL_ABSENT` off this is
+`model-level-absent`, as before. On (`Config.ServeLevelAbsent`), the server reads it off the session
+user (`browsing.RequestLevel`, the function site search's viewer level reads too) into
+`Request.ViewerLevel`, and `resolveLevel` uses it, clamped to the cap and not held to the viewer a
+second time. Still handed back: a saved `browsingLevel` or `showNsfw` of another kind
+(`auth.SessionUser.BrowsingPrefsUnread`: its JavaScript truthiness is not reproduced), under its own
+reason `model-level-prefs-unread` (`Request.ViewerLevelUnread`), and an uncapped signed-out request (a
+verified crawler's) with no level, still `model-level-absent`.
+
 ### 15.3 Flags
 
 Only the state each flag runs in production is ported. A `FEED_GO_*` mirror below that reads off is
@@ -3581,6 +3663,9 @@ topk(10, sum by (reason) (rate(feed_go_fallback_total{feed_endpoint="model-getal
 
 ### 15.7 Known divergences
 
+- with `FEED_GO_TRPC_ANSWER_MALFORMED` on, a malformed input envelope is answered 400 where the app
+  answers 500 (deliberate, §6.3.1), and the other answers there carry this service's message where the
+  app's differs; none is a served answer, so no compare sees them;
 - those of §9 that apply (timing: a model's counts or a version published between the two reads;
   the per-viewer event-decoration gap; response headers);
 - cache staleness: a stale-while-revalidate entry (basic users, cosmetics, tags) is served here where
