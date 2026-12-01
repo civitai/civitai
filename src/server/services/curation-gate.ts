@@ -2,21 +2,41 @@ import { Prisma } from '@prisma/client';
 import { childBrowsingTagIds } from '@civitai/shared';
 import { heldPHashTwinSql } from '@civitai/shared/held-media';
 import { dbRead } from '~/server/db/client';
+import { chunkIds } from '~/utils/array-helpers';
 
-// The view evaluates per row: join it through unnest, never `= ANY`, and keep batches small.
+// The view evaluates per row: probed by id it is cheap, but `= ANY` or an EXISTS inside a larger
+// query makes the planner evaluate far more of it. Join it through unnest, in small batches.
 const GATE_BATCH = 100;
 
+type Query = (sql: Prisma.Sql) => Promise<{ imageId: number }[]>;
+
 /**
- * The ids among `imageIds` the selector may pick, read from "KnightsImageGate" (see image-gate.ts
- * for the columns). No gate row means not kept; images with an enabled child-browsing tag or a
- * private excluded tag are not kept either.
+ * The ids among `imageIds` with a "KnightsImageGate" row matching `where` (columns:
+ * apps/knights/src/lib/server/image-gate.ts).
  */
-export function buildGateKeptSql(imageIds: number[], excludedTagIds: number[]) {
+const buildGateSql = (imageIds: number[], where: Prisma.Sql) => Prisma.sql`
+  SELECT g."imageId" FROM unnest(${imageIds}::int[]) AS u(id)
+  JOIN "KnightsImageGate" g ON g."imageId" = u.id
+  WHERE ${where}`;
+
+export async function readGate(
+  imageIds: number[],
+  where: Prisma.Sql,
+  query: Query = (sql) => dbRead.$queryRaw(sql)
+) {
+  const matched = new Set<number>();
+  for (const batch of chunkIds(imageIds, GATE_BATCH))
+    for (const r of await query(buildGateSql(batch, where))) matched.add(r.imageId);
+  return matched;
+}
+
+/**
+ * What the selector may pick. No gate row means not kept; images with an enabled child-browsing tag
+ * or a private excluded tag are not kept either.
+ */
+function gateKeptWhere(excludedTagIds: number[]) {
   const tagIds = [...childBrowsingTagIds, ...excludedTagIds];
-  return Prisma.sql`
-    SELECT g."imageId" FROM unnest(${imageIds}::int[]) AS u(id)
-    JOIN "KnightsImageGate" g ON g."imageId" = u.id
-    WHERE g."skillCheckLasting" AND g."modReviewContent"
+  return Prisma.sql`g."skillCheckLasting" AND g."modReviewContent"
       AND NOT EXISTS (
         SELECT 1 FROM "TagsOnImageDetails" t
         WHERE t."imageId" = g."imageId" AND NOT t."disabled" AND t."tagId" = ANY(${tagIds}::int[])
@@ -33,21 +53,11 @@ export const buildPHashTwinSql = (imageIds: number[]) => Prisma.sql`
   CROSS JOIN LATERAL (SELECT i."pHash" FROM "Image" i WHERE i.id = u.id OFFSET 0) img
   WHERE ${Prisma.raw(heldPHashTwinSql('img'))}`;
 
-type Query = (sql: Prisma.Sql) => Promise<{ imageId: number }[]>;
-
-export async function gateKept(
+export const gateKept = (
   imageIds: number[],
   excludedTagIds: number[],
   query: Query = (sql) => dbRead.$queryRaw(sql)
-) {
-  const kept = new Set<number>();
-  for (let i = 0; i < imageIds.length; i += GATE_BATCH)
-    for (const r of await query(
-      buildGateKeptSql(imageIds.slice(i, i + GATE_BATCH), excludedTagIds)
-    ))
-      kept.add(r.imageId);
-  return kept;
-}
+) => readGate(imageIds, gateKeptWhere(excludedTagIds), query);
 
 /**
  * The ids among `imageIds` that are not images (video, audio). The gate's content rules and the
