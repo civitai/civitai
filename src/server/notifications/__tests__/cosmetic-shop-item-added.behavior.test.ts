@@ -14,10 +14,13 @@ let db: PGlite;
 beforeAll(async () => {
   db = new PGlite();
   await db.exec(`
-    CREATE TABLE "Cosmetic" (id int PRIMARY KEY, data jsonb);
+    CREATE TABLE "Cosmetic" (
+      id int PRIMARY KEY, data jsonb, type text NOT NULL DEFAULT 'ContentDecoration', "createdById" int
+    );
     CREATE TABLE "CosmeticShopItem" (
       id int PRIMARY KEY, "cosmeticId" int, "availableFrom" timestamp(3), "availableTo" timestamp(3),
-      status text NOT NULL DEFAULT 'Published', listed boolean NOT NULL DEFAULT true
+      status text NOT NULL DEFAULT 'Published', listed boolean NOT NULL DEFAULT true,
+      "archivedAt" timestamp(3), "itemDefinitionId" int
     );
     CREATE TABLE "CosmeticShopSection" (id int PRIMARY KEY, published boolean NOT NULL);
     CREATE TABLE "CosmeticShopSectionItem" (
@@ -41,6 +44,9 @@ type Item = {
   data?: object;
   status?: string;
   listed?: boolean;
+  archived?: boolean;
+  type?: string;
+  createdById?: number;
 };
 
 async function addAndRun({
@@ -49,11 +55,20 @@ async function addAndRun({
   data = {},
   status = 'Published',
   listed = true,
+  archived = false,
+  type = 'ContentDecoration',
+  createdById,
 }: Item) {
-  await db.query(`INSERT INTO "Cosmetic" VALUES ($1, $2)`, [ITEM, JSON.stringify(data)]);
+  await db.query(`INSERT INTO "Cosmetic" (id, data, type, "createdById") VALUES ($1, $2, $3, $4)`, [
+    ITEM,
+    JSON.stringify(data),
+    type,
+    createdById ?? null,
+  ]);
   await db.query(
-    `INSERT INTO "CosmeticShopItem" (id, "cosmeticId", "availableFrom", status, listed) VALUES ($1, $1, $2, $3, $4)`,
-    [ITEM, availableFrom ?? null, status, listed]
+    `INSERT INTO "CosmeticShopItem" (id, "cosmeticId", "availableFrom", status, listed, "archivedAt")
+     VALUES ($1, $1, $2, $3, $4, CASE WHEN $5 THEN now() END)`,
+    [ITEM, availableFrom ?? null, status, listed, archived]
   );
   await db.query(
     `INSERT INTO "CosmeticShopSectionItem" ("shopItemId", "shopSectionId", "createdAt") VALUES ($1, 1, COALESCE($2::timestamp, now()))`,
@@ -98,5 +113,14 @@ describe(TYPE, () => {
       `DELETE FROM "CosmeticShopSectionItem"; DELETE FROM "CosmeticShopItem"; DELETE FROM "Cosmetic";`
     );
     expect(await addAndRun({ status: 'Draft' })).toEqual([]);
+  });
+
+  it('skips archived items, creator-made items and stickers', async () => {
+    for (const item of [{ archived: true }, { createdById: 7 }, { type: 'Sticker' }]) {
+      await db.exec(
+        `DELETE FROM "CosmeticShopSectionItem"; DELETE FROM "CosmeticShopItem"; DELETE FROM "Cosmetic";`
+      );
+      expect(await addAndRun(item)).toEqual([]);
+    }
   });
 });
