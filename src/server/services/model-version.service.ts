@@ -158,7 +158,10 @@ import {
 import { createNotification } from '~/server/services/notification.service';
 import { scanEntitiesInBackground, scanModelAndRules } from '~/server/services/text-scan/submit';
 import { queueLeftPrivateForKnights } from '~/server/services/knights/sources';
-import { versionAvailabilityOnSave } from '~/server/services/model-version-availability';
+import {
+  availabilityToRestoreAfterPublish,
+  versionAvailabilityOnSave,
+} from '~/server/services/model-version-availability';
 import {
   queueComFaceRecheck,
   queueComFaceRestore,
@@ -2184,18 +2187,13 @@ export const publishModelVersionById = async ({
         }
 
         updatedVersion = updated;
-        // The early-access write makes it Public; a republish of a live Private or Unsearchable
-        // version puts back what a save would keep.
-        const held =
-          isLive &&
-          (stored?.availability === Availability.Private ||
-            stored?.availability === Availability.Unsearchable);
-        const written =
-          (held && versionAvailabilityOnSave(stored, currentVersion.model.availability)) ||
-          (held && stored?.availability) ||
-          Availability.Public;
-        if (written !== Availability.Public)
-          await tx.modelVersion.update({ where: { id }, data: { availability: written } });
+        const restore = availabilityToRestoreAfterPublish(
+          stored,
+          currentVersion.model.availability
+        );
+        if (restore)
+          await tx.modelVersion.update({ where: { id }, data: { availability: restore } });
+        const written = restore ?? Availability.Public;
         leftPrivate =
           stored?.availability === Availability.Private && written !== Availability.Private;
       }

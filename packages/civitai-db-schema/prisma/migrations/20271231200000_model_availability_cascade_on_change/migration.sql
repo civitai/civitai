@@ -3,8 +3,7 @@
 -- reset every version to the model's value, including a version set Private or Unsearchable on its
 -- own. The cascade now runs only when the model's availability actually changes.
 --
--- Function only: trigger_update_version_availability (BEFORE UPDATE OF availability ON "Model")
--- is unchanged.
+-- Function only: the trigger trigger_update_version_availability is unchanged.
 --
 -- HAND-APPLIED, any time: the app does not depend on it. Undo: re-run the previous body, the same
 -- function without the first IF.

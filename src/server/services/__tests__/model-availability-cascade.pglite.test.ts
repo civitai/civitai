@@ -4,7 +4,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 
 vi.setConfig({ hookTimeout: 60_000 });
 
-// The function as the migration defines it, on the trigger as production defines it.
+// A version a moderator hid stays hidden through a model save; only a real change of the model's
+// availability carries over to its versions. The function is the migration's; the trigger below is
+// a copy (the function writes another table, so BEFORE or AFTER behaves the same here).
 const CASCADE_SQL = readFileSync(
   `${__dirname}/../../../../packages/civitai-db-schema/prisma/migrations/20271231200000_model_availability_cascade_on_change/migration.sql`,
   'utf8'

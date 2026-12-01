@@ -248,7 +248,7 @@ import {
   publishModelVersionsWithEarlyAccess,
   purgePublicModelShowcaseEdgeCache,
 } from '~/server/services/model-version.service';
-import { versionAvailabilityOnSave } from '~/server/services/model-version-availability';
+import { availabilityToRestoreAfterPublish } from '~/server/services/model-version-availability';
 import { trackModActivity } from '~/server/services/moderator.service';
 import { getHighestTierSubscription } from '~/server/services/subscriptions.service';
 import { getCategoryTags } from '~/server/services/system-cache';
@@ -5468,10 +5468,13 @@ export const publishModelById = async ({
               AND availability IN ('Private', 'Unsearchable')
             FOR NO KEY UPDATE
           `;
-          // A live version keeps a Private or Unsearchable it already had, as a save does.
-          const kept = hiddenVersions.filter((v) => v.status === ModelStatus.Published);
-          leftPrivateIds = hiddenVersions
-            .filter((v) => v.availability === Availability.Private && !kept.includes(v))
+          const restores = hiddenVersions.map((v) => ({
+            id: v.id,
+            from: v.availability,
+            to: availabilityToRestoreAfterPublish(v, model.availability),
+          }));
+          leftPrivateIds = restores
+            .filter((v) => v.from === Availability.Private && !v.to)
             .map((v) => v.id);
           // Publish model versions with early access check. Anti-bump guard
           // for ModelVersion.publishedAt lives inside this call.
@@ -5481,15 +5484,8 @@ export const publishModelById = async ({
             publishedAt,
             tx,
           });
-          // The early-access publish wrote Public over them; put back what a save would keep.
           for (const availability of [Availability.Private, Availability.Unsearchable]) {
-            const ids = kept
-              .filter(
-                (v) =>
-                  (versionAvailabilityOnSave(v, model.availability) ?? v.availability) ===
-                  availability
-              )
-              .map((v) => v.id);
+            const ids = restores.filter((v) => v.to === availability).map((v) => v.id);
             if (ids.length)
               await tx.modelVersion.updateMany({
                 where: { id: { in: ids } },
