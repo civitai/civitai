@@ -180,9 +180,21 @@ func (s *Server) v1ImagesBearer(serving bool) bool {
 // (header or `?token=`) is answered signed out with FEED_GO_V1_ANSWER_UNKNOWN_KEY (answerUnknownKey).
 func (s *Server) v1ImagesCredential(ctx context.Context, r *http.Request, serving bool) (auth.ImagesViewer, error) {
 	opts := auth.ImagesOptions{QueryToken: serving && s.ServeV1ImagesQueryToken}
+	if serving {
+		opts.KeyScope, opts.Uncacheable = s.v1ImagesKeyOptions()
+	}
 	kv, class, err := s.Resolver.ImagesCredentialWith(ctx, r, opts)
 	if class != "" && s.Metrics != nil {
 		s.Metrics.V1ImagesQueryToken.WithLabelValues(EndpointV1Images, class).Inc()
+	}
+	if serving {
+		// FEED_GO_V1_IMAGES_SERVE_KEY_SCOPE / _OAUTH_KEY: each decision counted, answered or handed back.
+		if opts.KeyScope != "" && kv.ShortOfScope {
+			s.countV1ImagesKeyPort(V1ImagesKeyPortScope, err)
+		}
+		if opts.Uncacheable && kv.Uncacheable {
+			s.countV1ImagesKeyPort(V1ImagesKeyPortOAuth, err)
+		}
 	}
 	if err == nil && class == auth.ImagesQueryTokenSignedOut && v1models.HasSessionCookie(r.Header) {
 		return auth.ImagesViewer{}, fallback.New("v1-images-query-token-cookie")
@@ -194,6 +206,54 @@ func (s *Server) v1ImagesCredential(ctx context.Context, r *http.Request, servin
 		return auth.ImagesViewer{}, s.answerUnknownKey(EndpointV1Images, r, err)
 	}
 	return kv, err
+}
+
+// The ports of FEED_GO_V1_IMAGES_SERVE_KEY_NONE, _KEY_SCOPE and _OAUTH_KEY, the port label of
+// feed_go_v1_images_key_port_total.
+const (
+	V1ImagesKeyPortNone  = "key-none"
+	V1ImagesKeyPortScope = "key-scope"
+	V1ImagesKeyPortOAuth = "oauth-key"
+)
+
+// V1ImagesKeyPorts are the port labels, in the order the counter is seeded.
+var V1ImagesKeyPorts = []string{V1ImagesKeyPortNone, V1ImagesKeyPortScope, V1ImagesKeyPortOAuth}
+
+// The outcomes of a key port's decision: decided (the credential step answered: the request goes on
+// to the page, which may still hand back for a reason of its own) or handed-back (the credential step
+// fell back, under its own reason).
+const (
+	V1ImagesKeyPortDecided    = "decided"
+	V1ImagesKeyPortHandedBack = "handed-back"
+)
+
+// countV1ImagesKeyPort counts one decision of port: decided when err is nil, else handed-back.
+func (s *Server) countV1ImagesKeyPort(port string, err error) {
+	if s.Metrics == nil || s.Metrics.V1ImagesKeyPort == nil {
+		return
+	}
+	outcome := V1ImagesKeyPortDecided
+	if err != nil {
+		outcome = V1ImagesKeyPortHandedBack
+	}
+	s.Metrics.V1ImagesKeyPort.WithLabelValues(EndpointV1Images, port, outcome).Inc()
+}
+
+// v1ImagesKeyOptions are the public route's key switches as auth.ImagesOptions reads them: the app's
+// REST_SCOPE_ENFORCE with ServeV1ImagesKeyScope on (else "": a key short of the scope is handed back),
+// and ServeV1ImagesOAuthKey.
+func (s *Server) v1ImagesKeyOptions() (keyScope string, uncacheable bool) {
+	if s.ServeV1ImagesKeyScope {
+		keyScope = s.RestScopeEnforce
+	}
+	return keyScope, s.ServeV1ImagesOAuthKey
+}
+
+// v1ImagesKeyNone reports whether the public route reads r, an Authorization header with no token
+// part (auth.HeaderKeyNone), as resolveSession does: as a request with no API credential, whose
+// cookies decide the session (ServeV1ImagesKeyNone). Off, such a request is `v1-images-key-none`.
+func (s *Server) v1ImagesKeyNone(r *http.Request, serving bool) bool {
+	return serving && s.ServeV1ImagesKeyNone && auth.HeaderKeyNone(r)
 }
 
 // v1APICredential reports whether an images request carries an API credential, read as loosely as
