@@ -33,8 +33,8 @@ export type StartingImage = Prisma.ImageGetPayload<{ select: typeof startingImag
 
 /**
  * A starting image entrants are shown and the check compares against: rated, inside the crucible's
- * levels, not restricted by its base model, and one the remix engines accept (not blocked, held,
- * minor or a real person). Read at use, because a rescan can change any of it.
+ * levels, not restricted by its base model, and one the remix engines accept at their strictest
+ * tier (not blocked, held, minor, acceptable-minor or a real person). Read at use, because a rescan can change any of it.
  */
 export const isUsableStartingImage = (image: StartingImage, crucibleNsfwLevel: number) =>
   image.type === MediaType.image &&
