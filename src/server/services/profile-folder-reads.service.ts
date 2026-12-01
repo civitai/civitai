@@ -28,6 +28,12 @@ const itemRef = (row: ItemRow): FolderItemRef | null =>
     ? { type: CollectionType.Article as FolderItemType, id: row.articleId }
     : null;
 
+/** A folder card's order, cover first: showcased by `showcasedAt`, then the newest. */
+export const folderCardOrder = (table?: string) => {
+  const column = (name: string) => sql.ref(table ? `${table}.${name}` : name);
+  return sql`${column('showcasedAt')} ASC NULLS LAST, ${column('id')} DESC`;
+};
+
 const emptyCounts = (): FolderCounts => ({ Model: 0, Image: 0, Article: 0, total: 0 });
 
 /**
@@ -55,7 +61,7 @@ export async function getFolderSummaries(folderIds: number[], db = kyselyRead) {
         SELECT "collectionId", "modelId", "imageId", "articleId", "showcasedAt",
           row_number() OVER (
             PARTITION BY "collectionId"
-            ORDER BY "showcasedAt" ASC NULLS LAST, id DESC
+            ORDER BY ${folderCardOrder()}
           ) AS rn
         FROM "CollectionItem"
         WHERE "collectionId" IN (${sql.join(folderIds)}) AND status = 'ACCEPTED'
@@ -197,7 +203,10 @@ export async function getFoldersForItem({
   return [...folders.values()];
 }
 
-/** The owner's folder editor: every item with its collection item id, newest first. */
+/**
+ * The owner's folder editor: every item with its collection item id. The card's showcased items
+ * come first, in card order; the rest newest first.
+ */
 export async function getFolderItems({ folderId, userId }: { folderId: number; userId: number }) {
   // primary: the editor reads back its own adds and removes.
   const rows = await kyselyWrite
@@ -208,7 +217,7 @@ export async function getFolderItems({ folderId, userId }: { folderId: number; u
     .where('c.userId', '=', userId)
     .where('c.mode', '=', CollectionMode.Folder)
     .where('ci.status', '=', 'ACCEPTED')
-    .orderBy('ci.id', 'desc')
+    .orderBy(folderCardOrder('ci'))
     .limit(profileFolderLimits.editorItems)
     .execute();
   return rows.flatMap((row) => {
