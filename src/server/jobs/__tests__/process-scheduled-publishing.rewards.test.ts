@@ -749,23 +749,23 @@ describe('processScheduledPublishing :: Knights offer for versions leaving Priva
   };
   // The version lock returns each version's availability before the go-live writes 'Public';
   // `published` is what the status-checked UPDATE returns.
-  const stubTx = (locked: { id: number; availability: string }[], published: number[]) =>
+  const stubTx = (locked: { id: number; availability: string }[], published: number[]) => {
+    const queryRaw = vi.fn(async (strings: unknown) => {
+      const sql = sqlText(strings);
+      if (sql.includes('SELECT id, availability FROM "ModelVersion"')) return locked;
+      if (sql.includes('RETURNING mv.id')) return published.map((id) => ({ id }));
+      return [];
+    });
     mockDbWrite.$transaction.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) =>
-      fn({
-        $executeRaw: vi.fn(),
-        $queryRaw: vi.fn(async (strings: unknown) => {
-          const sql = sqlText(strings);
-          if (sql.includes('SELECT id, availability FROM "ModelVersion"')) return locked;
-          if (sql.includes('RETURNING mv.id')) return published.map((id) => ({ id }));
-          return [];
-        }),
-      })
+      fn({ $executeRaw: vi.fn(), $queryRaw: queryRaw })
     );
+    return queryRaw;
+  };
   const versions = (...ids: number[]) =>
     ids.map((id) => ({ id, userId: 10, extras: { modelId: id * 10 } }));
 
-  it('offers the images of a Private version the go-live published', async () => {
-    stubTx(
+  it('makes a Private version Public at go-live and offers its images', async () => {
+    const queryRaw = stubTx(
       [
         { id: 101, availability: 'Private' },
         { id: 102, availability: 'Public' },
@@ -774,6 +774,11 @@ describe('processScheduledPublishing :: Knights offer for versions leaving Priva
     );
     stubReads({ versions: versions(101, 102) });
     await runJob();
+    const goLive = queryRaw.mock.calls
+      .map(([strings]) => sqlText(strings))
+      .filter((sql) => sql.includes('RETURNING mv.id'));
+    expect(goLive).toHaveLength(1);
+    expect(goLive[0]).toMatch(/SET status = 'Published', availability = 'Public'\s/);
     expect(await offered()).toEqual([[101]]);
   });
 

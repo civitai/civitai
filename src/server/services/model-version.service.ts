@@ -1362,8 +1362,8 @@ export const upsertModelVersion = async ({
       },
       { maxWait: 10000, timeout: 30000 }
     );
-    // Never throws. The publish sweep reads posts by publishedAt, so it misses a post that was live
-    // before its version left Private.
+    // The publish sweep reads posts by publishedAt, so it misses a post that was live before its
+    // version left Private.
     if (leftPrivate) void queueLeftPrivateForKnights({ modelVersionIds: [version.id] });
     // First after commit, so a later step that throws cannot drop it.
     if (!isModerator && comTextChanged) {
@@ -2285,13 +2285,13 @@ export const publishModelVersionById = async ({
 
   if (!version) throw throwNotFoundError('Something went wrong. Please try again.');
 
+  // First after the commit, so a later step that throws cannot drop it. The publish sweep reads posts by
+  // publishedAt and misses a post that was live before its version left Private.
+  if (leftPrivate) void queueLeftPrivateForKnights({ modelVersionIds: [version.id] });
   // Flag replica-lag BEFORE any post-commit reader runs so lag-aware lookups
   // (dataForModelsCache.lookupFn, getDbWithoutLag) route to primary during the
   // replication window — otherwise a concurrent feed read can poison
   // dataForModelsCache with the pre-publish version state.
-  // Never throws, and first after the commit: a later step that throws cannot drop it. The publish
-  // sweep reads posts by publishedAt, so it misses a post that was live before its version left Private.
-  if (leftPrivate) void queueLeftPrivateForKnights({ modelVersionIds: [version.id] });
   await preventModelVersionLag(version.modelId, id);
 
   // Fetch posts and images for search-index update. Use dbWrite — these run

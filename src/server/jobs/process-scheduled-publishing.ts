@@ -442,8 +442,8 @@ export const processScheduledPublishing = createJob(
     );
     const { flippedPosts, publishedModelIds, publishedVersionIds, leftPrivate } = committed;
 
-    // Never throws. The publish sweep reads posts by publishedAt, so it misses a post that was live
-    // before its version left Private.
+    // The publish sweep reads posts by publishedAt, so it misses a post that was live before its
+    // version left Private.
     if (leftPrivate.length) void queueLeftPrivateForKnights({ modelVersionIds: leftPrivate });
 
     // Undated until now, so never scanned. First after the commit: the steps below are unguarded, and

@@ -5539,14 +5539,14 @@ export const publishModelById = async ({
     { timeout: 10000 }
   );
 
+  // First after the commit, so a later step that throws cannot drop it. The publish sweep reads posts by
+  // publishedAt and misses a post that was live before its version left Private.
+  if (leftPrivateIds.length) void queueLeftPrivateForKnights({ modelVersionIds: leftPrivateIds });
   // Flag replica-lag BEFORE any post-commit reader runs so lag-aware lookups
   // (dataForModelsCache.lookupFn, getDbWithoutLag) route to primary during the
   // replication window — otherwise a concurrent feed read can poison
   // dataForModelsCache with the pre-publish version state.
   const allVersionIds = model.modelVersions.map((x) => x.id);
-  // Never throws, and first after the commit: a later step that throws cannot drop it. The publish
-  // sweep reads posts by publishedAt, so it misses a post that was live before its version left Private.
-  if (leftPrivateIds.length) void queueLeftPrivateForKnights({ modelVersionIds: leftPrivateIds });
   await preventModelVersionLagBatch(model.id, allVersionIds);
 
   await userModelCountCache.refresh(model.userId);
