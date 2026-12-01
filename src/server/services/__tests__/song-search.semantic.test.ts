@@ -35,11 +35,15 @@ const allowed = (browsingLevel: number) => ({
   refusalOf: async () => false,
 });
 
-/** A search-service stand-in: answers `ids` in blocks and records each filter and offset. */
+/**
+ * A search-service stand-in: answers `ids` in blocks and records each filter and offset. It throws
+ * past a few calls, so a pager that never stops fails instead of spinning on empty blocks.
+ */
 function semanticSource(ids: number[]) {
   const calls: Parameters<CandidateSource>[0][] = [];
   const source: CandidateSource = async (args) => {
     calls.push(args);
+    if (calls.length > 20) throw new Error('the semantic pager did not stop');
     return { ids: ids.slice(args.offset, args.offset + args.limit) };
   };
   return { source, calls };
@@ -113,6 +117,17 @@ describe('relevance search with semantic matches', () => {
     }
   });
 
+  it('reads semantic matches no deeper than the blend, and serves nothing past it', async () => {
+    const many = Array.from({ length: 1000 }, (_, i) => 1000 + i);
+    h.visible = many;
+    const { source, calls } = semanticSource(many);
+    await search(source, { limit: 100, cursor: 450 });
+    const read = calls.reduce((n, c) => n + c.limit, 0);
+    expect(read).toBeLessThanOrEqual(500);
+    expect(calls.every((c) => c.offset + c.limit <= 500)).toBe(true);
+    expect(await search(source, { cursor: 500 })).toEqual({ ids: [] });
+  });
+
   it('asks for no semantic matches when close text matches fill the page', async () => {
     h.textHits = [11, 12, 13, 14];
     const { source, calls } = semanticSource([21]);
@@ -129,7 +144,11 @@ describe('relevance search with semantic matches', () => {
 
   it('a refused spelling correction drops the semantic matches', async () => {
     h.prelude = { ...allowed(NsfwLevel.PG), refusalOf: async () => 'blocked' };
-    const source: CandidateSource = async () => ({ ids: [21], correctedQuery: 'something else' });
+    let calls = 0;
+    const source: CandidateSource = async () => {
+      if (++calls > 20) throw new Error('the semantic pager did not stop');
+      return { ids: [21], correctedQuery: 'something else' };
+    };
     expect((await search(source)).ids).toEqual([11, 12]);
   });
 
