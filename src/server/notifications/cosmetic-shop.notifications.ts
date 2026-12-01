@@ -140,7 +140,7 @@ export const cosmeticShopNotifications = createNotificationProcessor({
         WHERE (
           (
             ssi."createdAt" > '${lastSent}'::timestamp
-            AND si."availableFrom" IS NULL
+            AND (si."availableFrom" IS NULL OR si."availableFrom" <= now())
           )
           OR
           (
