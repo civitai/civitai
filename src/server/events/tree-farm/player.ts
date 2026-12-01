@@ -6,9 +6,8 @@ import {
 } from '~/shared/constants/treefarm2026.constants';
 
 /**
- * Who may play the Tree Farm, against the user row aliased `u`. Good standing (not banned, deleted, excluded from events or participation-banned) and not muted;
+ * Who may play the Tree Farm, against the user row aliased `u`: in good standing and not muted;
  * with TREE_FARM_2026_NEW_ACCOUNTS_ALLOWED off, also older than the event or above the score tier.
- * Its only bound values are integers and code constants.
  */
 export const treeFarmPlayerSql = (u: Prisma.Sql = Prisma.raw('u')) =>
   Prisma.sql`((${

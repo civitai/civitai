@@ -211,6 +211,8 @@ export type CreateStickerPlacement = {
    * place under their name with nothing raising.
    */
   placerId: number;
+  /** From the session too. Event access lets moderators play a flagged event's preview. */
+  placerIsModerator?: boolean;
   imageId: number;
   data: Omit<StickerPlacementInput, 'cosmeticId'> & { cosmeticId: number };
   /** Movement over a video. Its pose at time zero replaces the one in `data`. */
@@ -270,6 +272,7 @@ const commentFrom = (data: { comment?: string | null }) => normalizeStickerComme
  */
 export async function createStickerPlacement({
   placerId,
+  placerIsModerator,
   imageId,
   data: requested,
   track,
@@ -278,7 +281,14 @@ export async function createStickerPlacement({
 }: CreateStickerPlacement) {
   // A tree takes ornaments by its own rule only; its post space is `off`, so the paths below would refuse it.
   const tree = await findEventTreeByImage(imageId);
-  if (tree) return placeOrnament({ placerId, imageId, data: requested, hasTrack: !!track });
+  if (tree)
+    return placeOrnament({
+      placerId,
+      placerIsModerator,
+      imageId,
+      data: requested,
+      hasTrack: !!track,
+    });
 
   // `data` stays the pose every reader draws, so a moving sticker is drawn where it starts by
   // anything that does not know about tracks, and the size check below sees the real start.

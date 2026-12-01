@@ -63,8 +63,8 @@ export async function findEventTreeByImage(imageId: number) {
   return tree ?? null;
 }
 
-async function assertCanPlayTreeFarm(userId: number) {
-  const access = await getEventAccess(treefarm2026, { id: userId });
+async function assertCanPlayTreeFarm(userId: number, isModerator?: boolean) {
+  const access = await getEventAccess(treefarm2026, { id: userId, isModerator });
   if (!canPlayEvent(access)) throw throwAuthorizationError('The Tree Farm is closed');
 
   const [row] = await dbWrite.$queryRaw<{ eligible: boolean }[]>`
@@ -76,6 +76,7 @@ async function assertCanPlayTreeFarm(userId: number) {
 export type PlaceOrnamentInput = {
   /** From the session, never the request body. */
   placerId: number;
+  placerIsModerator?: boolean;
   imageId: number;
   data: Omit<StickerPlacementInput, 'cosmeticId'> & { cosmeticId: number };
   hasTrack: boolean;
@@ -89,9 +90,15 @@ export type PlaceOrnamentInput = {
  * two tabs on two trees cannot both pass the once-a-day check) and the tree's row lock (so one past
  * capacity is refused and a full or shipped tree takes nothing). Nothing else in this transaction locks.
  */
-export async function placeOrnament({ placerId, imageId, data, hasTrack }: PlaceOrnamentInput) {
+export async function placeOrnament({
+  placerId,
+  placerIsModerator,
+  imageId,
+  data,
+  hasTrack,
+}: PlaceOrnamentInput) {
   if (hasTrack) throw throwBadRequestError('Ornaments hang still');
-  await assertCanPlayTreeFarm(placerId);
+  await assertCanPlayTreeFarm(placerId, placerIsModerator);
   await assertCanPlace({ ownerId: constants.system.officialUserId, placerId });
 
   // Refused at write: a note that fails the text checks never lands.

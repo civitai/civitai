@@ -9,6 +9,8 @@ import {
   teamWaivedWhere,
 } from '~/server/services/placement-count-predicates';
 
+// Rule: Tree Farm ornaments never spend the free sticker allowance or the team remix waiver
+// (docs/features/holiday-tree-farm.md, civitai/civitai#11055).
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
 let h: Awaited<ReturnType<typeof startPglitePrisma>>;

@@ -8,9 +8,10 @@ import {
 } from '~/server/events/tree-farm/ornament-row';
 import { TREE_CAPACITY } from '~/shared/constants/treefarm2026.constants';
 
-// The SQL that decides placeOrnament's once-a-day and 20-per-tree refusals, run on a real Postgres.
-// Rows are written with placeOrnament's own row builder. The locked transaction around them is
-// covered separately (the concurrency test that gates switching the line on).
+// Rules: once a day per ornament, 20 per tree (docs/features/holiday-tree-farm.md,
+// civitai/civitai#11055). This runs the SQL that decides placeOrnament's refusals on a real
+// Postgres, with rows from placeOrnament's own builder; the comparison and locked transaction around
+// it get their own test before the line is switched on.
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
