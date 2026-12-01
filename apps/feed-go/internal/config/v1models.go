@@ -64,6 +64,14 @@ type V1Models struct {
 	// FEED_GO_V1_MODELS_SERVE_SESSION_ANON and FEED_GO_V1_MODELS_SERVE_CREDENTIAL, the two reads it
 	// answers (Validate).
 	ServeSignedIn bool
+	// ServeOwnUsername is FEED_GO_V1_MODELS_SERVE_OWN_USERNAME (default off): on the PUBLIC
+	// `GET /api/v1/models` route, a signed-in viewer (FEED_GO_V1_MODELS_SERVE_SIGNED_IN) whose `username`
+	// filter names themselves is answered with the browsing-settings addons' excluded tags left out, as
+	// Node's applyAddonExclusions leaves them out for its own scope (DESIGN.md §16.14), instead of
+	// handed back (`v1-models-signed-in-own-username`). A non-ASCII viewer username is compared as JS
+	// lowercases it, so nothing is handed back. Needs FEED_GO_V1_MODELS_SERVE_SIGNED_IN
+	// (Validate): no other request has a viewer.
+	ServeOwnUsername bool
 	// ServeOAuthKey is FEED_GO_V1_MODELS_SERVE_OAUTH_KEY (default off): on the PUBLIC
 	// `GET /api/v1/models` route, an API key whose ApiKey row exists but which the app never caches (an
 	// OAuth client's key, an `Access` token) is read from the primary as the app reads it on every
@@ -257,6 +265,8 @@ func LoadV1Models() V1Models {
 		ServeSessionAnon: boolEnv("FEED_GO_V1_MODELS_SERVE_SESSION_ANON", false),
 		// The list's signed-in callers (a session user, a full-scope key's user), as the viewer.
 		ServeSignedIn: boolEnv("FEED_GO_V1_MODELS_SERVE_SIGNED_IN", false),
+		// A signed-in viewer's own `username` filter, answered with the addon tag exclusions off.
+		ServeOwnUsername: boolEnv("FEED_GO_V1_MODELS_SERVE_OWN_USERNAME", false),
 		// The list's keys the app never caches (an OAuth client's key, an Access token), signed out.
 		ServeOAuthKey: boolEnv("FEED_GO_V1_MODELS_SERVE_OAUTH_KEY", false),
 		// The list's own lists (hidden, followed, favorites), for the caller they belong to.
@@ -361,6 +371,9 @@ func (c V1Models) Validate(bearerAuth bool) error {
 	}
 	if c.ServeSignedIn && !c.Serve {
 		return errors.New("FEED_GO_V1_MODELS_SERVE_SIGNED_IN is on without FEED_GO_SERVE_V1_MODELS: the public model routes compute nothing, so it would answer no signed-in caller")
+	}
+	if c.ServeOwnUsername && !c.ServeSignedIn {
+		return errors.New("FEED_GO_V1_MODELS_SERVE_OWN_USERNAME is on without FEED_GO_V1_MODELS_SERVE_SIGNED_IN: GET /api/v1/models answers a viewer only with that switch, so it would answer no own username filter")
 	}
 	if c.ServeOAuthKey && !c.ServeCredential {
 		return errors.New("FEED_GO_V1_MODELS_SERVE_OAUTH_KEY is on without FEED_GO_V1_MODELS_SERVE_CREDENTIAL: GET /api/v1/models reads an API key only with that switch, so it would answer no OAuth key")

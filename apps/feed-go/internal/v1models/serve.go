@@ -31,6 +31,9 @@ type Answer struct {
 	// getModelsWithVersions then dropped, a set or unreadable lag flag, the switch off, a shadow
 	// sample) leaves it false, and the public route falls back.
 	Absent bool
+	// OwnUsername: a list answer for a viewer whose `username` filter is their own
+	// (Config.ServeOwnUsername), the addons' excluded tags left out (counted by the server).
+	OwnUsername bool
 }
 
 // NodeBuiltWindow is how recent an origin cache entry must be to count as the one Node built for the
@@ -211,13 +214,24 @@ func (d *Deps) origin(host string) (string, error) {
 // truthy `query` is the text search (DESIGN.md §16.11): answered only with a search backend
 // (Deps.Search) and, on a public request, with Config.ServeQuery; otherwise it falls back
 // (`v1-models-query`).
-func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListRequest) (*Answer, error) {
+func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListRequest) (ans *Answer, err error) {
 	in, err := d.ParseListOwn(req.Query, req.Serving, req.OwnList)
 	if err != nil {
 		return nil, err
 	}
 	if ownScoped(req.Viewer, in.Username) {
-		return nil, errSignedInOwnUsername()
+		if !d.Config.ServeOwnUsername {
+			return nil, errSignedInOwnUsername()
+		}
+		// Exact (ownUsername): a non-ASCII viewer username that cannot lower to the filter is not the
+		// viewer's own, and is answered as any other user's filter.
+		if ownUsername(req.Viewer, in.Username) {
+			defer func() {
+				if ans != nil {
+					ans.OwnUsername = true
+				}
+			}()
+		}
 	}
 	// The handler's favorites read comes before its search and everything getModelsRaw reads; the
 	// hidden and followed reads are getModelsRaw's, read here once for every page round.
@@ -374,6 +388,7 @@ func (d *Deps) listPage(ctx context.Context, req ListRequest, in *ListInput, raw
 	res, err := d.getModelsWithVersions(ctx, withVersionsInput{
 		raw:         raw,
 		hidePrivate: hidePrivateModels(in, &raw),
+		ownScoped:   d.Config.ServeOwnUsername && ownUsername(req.Viewer, in.Username),
 	})
 	if err != nil {
 		return nil, "", err

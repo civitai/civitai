@@ -444,11 +444,11 @@ describe("policy: a rating write doesn't move a blocked row's level; re-blocking
       } as never);
 
     it.each(MARKED)(
-      'is skipped without throwing when the row carries %s, and returns the level it kept',
+      'is skipped without throwing when the row carries %s, and reports the refusal',
       async (_, row) => {
         await seed(row);
 
-        await expect(consensus(NsfwLevel.PG13)).resolves.toBe(row.nsfwLevel);
+        await expect(consensus(NsfwLevel.PG13)).resolves.toBeUndefined();
         expect(await level()).toBe(row.nsfwLevel);
         expect(
           loggingMock.logToAxiom.mock.calls.filter(

@@ -365,7 +365,7 @@ const (
 // `favorites` and `hidden`, and `followed`): searchViewer keeps the key's user as the viewer for any
 // of them, and the handler's 401 for `favorites` / `hidden` depends on the user and the key's
 // CollectionsRead scope. A credentialed request naming one, whatever its value, is handed back unless
-// FEED_GO_V1_MODELS_SERVE_OWN_LIST answers it (the route's ownListDecision).
+// FEED_GO_V1_MODELS_SERVE_OWN_LIST answers it (the route's scopedOwnList).
 var ListOwnListKeys = []string{"favorites", "hidden", "followed"}
 
 // listBearer is readRequestBearerToken for the list: the Authorization header when it is set and not

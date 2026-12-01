@@ -434,7 +434,7 @@ type Server struct {
 	// V1ModelsServeOwnList is FEED_GO_V1_MODELS_SERVE_OWN_LIST (default off; needs
 	// FEED_GO_V1_MODELS_SERVE_SIGNED_IN and REST_SCOPE_ENFORCE set): on the PUBLIC `GET /api/v1/models`
 	// route, a query naming the caller's own `hidden`, `followed` or `favorites` list is answered for
-	// that caller (ownListDecision; DESIGN.md §16.16) instead of handed back
+	// that caller (signedInViewer, scopedOwnList; DESIGN.md §16.16) instead of handed back
 	// (`v1-models-signed-in-own-list`, `v1-models-key-own-list`): a session's or a full-scope key's
 	// user, and a scoped key's user, whose 401 follows RestScopeEnforce. Off, the route behaves exactly
 	// as before it existed.

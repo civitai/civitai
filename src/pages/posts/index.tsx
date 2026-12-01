@@ -7,6 +7,8 @@ import { Meta } from '~/components/Meta/Meta';
 import PostsInfinite from '~/components/Post/Infinite/PostsInfinite';
 import { usePostQueryParams } from '~/components/Post/post.utils';
 import { ActiveTagFilter } from '~/components/Tags/ActiveTagFilter';
+import { PostFeedFilters } from '~/components/Filters/FeedFilters/PostFeedFilters';
+import { SubNav2 } from '~/components/AppLayout/SubNav';
 
 function PostsPage() {
   const { query } = usePostQueryParams();
@@ -30,4 +32,8 @@ function PostsPage() {
   );
 }
 
-export default Page(PostsPage, { InnerLayout: FeedLayout, announcements: true });
+export default Page(PostsPage, {
+  InnerLayout: FeedLayout,
+  announcements: true,
+  subNav: <SubNav2 filters={<PostFeedFilters ml="auto" />} />,
+});

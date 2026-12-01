@@ -68,7 +68,7 @@ type ListPorts struct {
 	AnswerInputEnum, AnswerSort, AnswerSortRecentlyAdded, AnswerInputBool, AnswerIDs, AnswerQuery bool
 	ServeQueryCursor                                                                              bool
 	// OwnList: the request's caller was decided as one Node lets read its own lists
-	// (FEED_GO_V1_MODELS_SERVE_OWN_LIST, a public request only: the server's ownListDecision), so
+	// (FEED_GO_V1_MODELS_SERVE_OWN_LIST, a public request only: the server's signedInViewer and scopedOwnList), so
 	// `favorites`, `hidden` and `followed` are read (ListInput.Favorites and the rest) instead of the
 	// authedOnly 401 and the `v1-models-followed` fallback.
 	OwnList bool
