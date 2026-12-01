@@ -3,6 +3,9 @@ import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLe
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { canPlayEvent, canReadEvent } from '~/shared/constants/event-access.constants';
 import { skyBlendAt } from '~/shared/utils/north-pole-time';
+import { useQueryImages } from '~/components/Image/image.utils';
+import { ImageSort } from '~/server/common/enums';
+import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 import type {
   SkyBlend,
@@ -16,75 +19,6 @@ import type {
   TreeFarmMyRanks,
 } from './tree-farm.types';
 import { TREE_FARM_EVENT } from './tree-farm.types';
-
-// getLine and getMine are real. Goal, starters, claiming, boards and shipped trees are still stubs
-// against the contract until their routers land.
-const art = (n: number) =>
-  `data:image/svg+xml,${encodeURIComponent(
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 768"><rect width="512" height="768" fill="#14264f"/><polygon points="256,120 396,420 116,420" fill="#2f9e44"/><polygon points="256,260 436,600 76,600" fill="#2b8a3e"/><rect x="236" y="600" width="40" height="80" fill="#5c3b1e"/><text x="256" y="730" font-size="40" fill="#fff" text-anchor="middle">Tree ${n}</text></svg>`
-  )}`;
-const image = (n: number) => ({
-  url: art(n),
-  width: 512,
-  height: 768,
-  nsfwLevel: 1,
-  type: 'image' as const,
-});
-
-const RUNGS = [
-  ['Tree Farm Badge', 50],
-  ['Snowy Farm Background', 150],
-  ['Tinsel Frame', 400],
-  ['Tree Farm Badge (Animated)', 1000],
-  ['Snowy Farm (Animated)', 2500],
-  ['Twinkle Frame (Animated)', 5000],
-] as const;
-const goal: TreeFarmGoal = {
-  treesShipped: 180,
-  claimsCloseAt: new Date('2027-01-08T00:00:00Z'),
-  milestones: RUNGS.map(([name, at], i) => ({
-    id: `m${i + 1}`,
-    at,
-    reached: at <= 180,
-    cosmetic: { id: i + 1, name, type: 'Badge', data: {} },
-    claimUrl: `/claim/cosmetic/${i + 1}`,
-  })),
-};
-const myMilestones: TreeFarmMyMilestone[] = goal.milestones.map((m, i) => ({
-  id: m.id,
-  cosmeticId: m.cosmetic?.id ?? null,
-  claimable: m.reached && i === 0,
-  claimed: m.reached && i === 1,
-}));
-const myRanks: TreeFarmMyRanks = {
-  ornaments: { rank: 12, count: 4 },
-  trees: { rank: 9, count: 2 },
-};
-
-const board = (label: string, limit: number): TreeFarmLeaderboard => ({
-  rows: Array.from({ length: limit }, (_, i) => ({
-    rank: i + 1,
-    count: 200 - i * 2,
-    user: { id: i + 1, username: `${label}${i + 1}`, image: null } as never,
-  })),
-  updatedAt: new Date(),
-});
-
-const starters: TreeFarmStarter[] = [
-  'Round',
-  'Star',
-  'Bell',
-  'Candy cane',
-  'Snowflake',
-  'Gift',
-].flatMap((shape, s) =>
-  ['Red', 'Gold', 'Green', 'Blue', 'Silver', 'Purple'].map((color, c) => ({
-    id: 200 + s * 6 + c,
-    name: `${color} ${shape}`,
-    type: 'Sticker',
-    data: { shape, color },
-  }))
-);
 
 /** What the viewer may do with the event, per the server's window and preview rules; `undefined` while loading. */
 export function useTreeFarmAccess({ enabled = true } = {}) {
@@ -108,9 +42,24 @@ export function useTreeFarmLine() {
     isLoading: query.isLoading,
   };
 }
-export const useTreeFarmGoal = () => ({ data: goal, isLoading: false });
-export const useTreeFarmMyMilestones = () => ({ data: myMilestones, isLoading: false });
-export const useTreeFarmMyRanks = () => ({ data: myRanks, isLoading: false });
+const EMPTY_GOAL: TreeFarmGoal = { treesShipped: 0, claimsCloseAt: new Date(0), milestones: [] };
+export function useTreeFarmGoal() {
+  const query = trpc.treeFarm.getGoal.useQuery(undefined, { refetchInterval: 60_000 });
+  return { data: query.data ?? EMPTY_GOAL, isLoading: query.isLoading };
+}
+export function useTreeFarmMyMilestones() {
+  const currentUser = useCurrentUser();
+  const query = trpc.treeFarm.getMyMilestones.useQuery(undefined, { enabled: !!currentUser });
+  return { data: (query.data ?? []) as TreeFarmMyMilestone[], isLoading: query.isLoading };
+}
+const NO_RANK = { rank: null, count: 0 };
+const EMPTY_RANKS: TreeFarmMyRanks = { ornaments: NO_RANK, trees: NO_RANK };
+export function useTreeFarmMyRanks() {
+  const currentUser = useCurrentUser();
+  const query = trpc.treeFarm.getMyRanks.useQuery(undefined, { enabled: !!currentUser });
+  return { data: query.data ?? EMPTY_RANKS, isLoading: query.isLoading };
+}
+
 const EMPTY_MINE: TreeFarmMine = {
   starterCosmeticId: null,
   ornaments: [],
@@ -122,11 +71,19 @@ export function useTreeFarmMine(enabled = true) {
   const query = trpc.treeFarm.getMine.useQuery(undefined, { enabled: enabled && !!currentUser });
   return { data: query.data ?? EMPTY_MINE, isLoading: query.isLoading };
 }
-export const useTreeFarmStarters = () => ({ data: starters, isLoading: false });
-export const useTreeFarmLeaderboard = (b: TreeFarmBoard, limit = 10) => ({
-  data: board(b === 'ornaments' ? 'hanger' : 'helper', limit),
-  isLoading: false,
-});
+const NO_STARTERS: TreeFarmStarter[] = [];
+export function useTreeFarmStarters() {
+  const query = trpc.treeFarm.getStarters.useQuery();
+  return { data: query.data ?? NO_STARTERS, isLoading: query.isLoading };
+}
+const EMPTY_BOARD: TreeFarmLeaderboard = { rows: [], updatedAt: null };
+export function useTreeFarmLeaderboard(board: TreeFarmBoard, limit = 10) {
+  const query = trpc.treeFarm.getLeaderboard.useQuery({ board, limit });
+  return {
+    data: (query.data as TreeFarmLeaderboard | undefined) ?? EMPTY_BOARD,
+    isLoading: query.isLoading,
+  };
+}
 
 /** Ticks once a second so countdowns move; null until mounted, so server and client agree. */
 export function useNow(active: boolean) {
@@ -140,25 +97,39 @@ export function useNow(active: boolean) {
   return now;
 }
 
-// Shipped trees are the "Fresh Trees" collection; its id arrives with the backend.
-export const useTreeFarmShipped = () => ({
-  data: Array.from({ length: 6 }, (_, i) => ({
-    id: 100 + i,
-    url: image(i + 4).url,
-    href: `/images/${100 + i}`,
-  })),
-  isLoading: false,
-});
-
-// Becomes trpc.treeFarm.claimStarter.useMutation.
-export function useClaimStarter() {
-  const [pending, setPending] = useState(false);
-  const claim = async (_cosmeticId: number) => {
-    setPending(true);
-    await new Promise((r) => setTimeout(r, 400));
-    setPending(false);
+const SHIPPED_PREVIEW = 6;
+/** The newest finished trees: the "Fresh Trees" collection read through the ordinary image feed. */
+export function useTreeFarmShipped() {
+  const { data: shipped } = trpc.treeFarm.getShipped.useQuery();
+  const collectionId = shipped?.collectionId ?? undefined;
+  const { images, isLoading } = useQueryImages(
+    { collectionId, limit: SHIPPED_PREVIEW, sort: ImageSort.Newest },
+    { enabled: !!collectionId }
+  );
+  return {
+    data: images.slice(0, SHIPPED_PREVIEW).map((image) => ({
+      id: image.id,
+      url: image.url,
+      href: `/images/${image.id}`,
+    })),
+    isLoading,
   };
-  return { claim, pending };
+}
+
+export function useClaimStarter() {
+  const utils = trpc.useUtils();
+  const mutation = trpc.treeFarm.claimStarter.useMutation({
+    onSuccess: () => utils.treeFarm.getMine.invalidate(),
+    onError: (error) =>
+      showErrorNotification({
+        title: 'Unable to keep that ornament',
+        error: new Error(error.message),
+      }),
+  });
+  return {
+    claim: (cosmeticId: number) => mutation.mutate({ cosmeticId }),
+    pending: mutation.isPending,
+  };
 }
 
 const NEUTRAL_SKY: SkyBlend = { from: 'night', to: 'night', blend: 0 };
