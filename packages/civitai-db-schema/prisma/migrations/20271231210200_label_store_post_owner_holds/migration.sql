@@ -195,7 +195,7 @@ CROSS JOIN LATERAL (
     ) le
   ) listed
   WHERE listed.id IS NOT NULL) rl_ids)) AND ht_l."pHash" IS NOT NULL
-  ), false) and NOT EXISTS (SELECT 1 FROM "Post" ph_p
+  ), false) and NOT (EXISTS (SELECT 1 FROM "Post" ph_p
     LEFT JOIN "ModelVersion" ph_mv ON ph_mv.id = ph_p."modelVersionId"
     LEFT JOIN "Model" ph_mo ON ph_mo.id = ph_mv."modelId"
     WHERE ph_p.id = img."postId" AND (
@@ -206,11 +206,13 @@ CROSS JOIN LATERAL (
         WHERE ph_t."postId" = ph_p.id AND (ph_t."csamHeld" OR EXISTS (SELECT 1 FROM "TextScanHold" pth
     WHERE pth."entityType" = 'PostText' AND pth."entityId" = ph_t.id AND (pth.label = 'csam' AND pth.status IN ('Pending', 'Confirmed')))))
       OR EXISTS (SELECT 1 FROM "TextScanHold" ph_h
-        WHERE ((ph_h."entityType" = 'TrackLyrics' AND ph_h."entityId" = img.id)
-          OR (ph_h."entityType" = 'Post' AND ph_h."entityId" = ph_p.id)
+        WHERE ((ph_h."entityType" = 'Post' AND ph_h."entityId" = ph_p.id)
           OR (ph_h."entityType" = 'Model' AND ph_h."entityId" = ph_mo.id))
           AND (ph_h.label = 'csam' AND ph_h.status IN ('Pending', 'Confirmed')))
-    )) and NOT EXISTS (SELECT 1 FROM "User" mb_u
+    ))
+    OR EXISTS (SELECT 1 FROM "TextScanHold" h
+    WHERE h."entityType" = 'TrackLyrics' AND h."entityId" = img.id AND h.label = 'csam'
+      AND h.status::text IN ('Pending', 'Confirmed'))) and NOT EXISTS (SELECT 1 FROM "User" mb_u
     WHERE mb_u.id = img."userId" AND mb_u."bannedAt" IS NOT NULL
       AND COALESCE(mb_u.meta -> 'banDetails' ->> 'reasonCode' IN ('SexualMinor', 'SexualMinorGenerator', 'SexualMinorTraining'), true)))
 -- end generated

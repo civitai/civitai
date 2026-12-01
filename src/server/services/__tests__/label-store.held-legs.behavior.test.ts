@@ -436,6 +436,12 @@ describe('a hold on its post, model or owner', () => {
       expect(await trainable()).toEqual(IN);
     });
 
+    it('a lyrics hold on a song with no post still holds', async () => {
+      await run(`UPDATE "Image" SET "postId" = NULL WHERE "id" = ${IMAGE}`);
+      await hold('TrackLyrics', IMAGE, 'csam', 'Pending');
+      await expectHeldAtReadTime();
+    });
+
     it('a confirmed post hold whose removal stamp the owner cleared by republishing still holds', async () => {
       await run(
         `UPDATE "Post" SET "metadata" = '{"unpublishedReason": "${CSAM_HOLD_POST_UNPUBLISH_REASON}"}'`
@@ -506,8 +512,8 @@ describe('a hold on its post, model or owner', () => {
       }
     );
 
-    // Ruled fail-closed: a ban whose reason cannot be read is treated as a minor-safety ban. Do not narrow this to the
-    // listed reasons without a new ruling.
+    // Fail-closed on purpose (civitai/civitai#11184): a ban whose reason cannot be read counts as a minor-safety ban.
+    // Do not narrow this to the listed reasons without a new decision.
     it('a ban with no recorded reason leaves training too', async () => {
       await ban(null);
       await expectHeldAtReadTime();

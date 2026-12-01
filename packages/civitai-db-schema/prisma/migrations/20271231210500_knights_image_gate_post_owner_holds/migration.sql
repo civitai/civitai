@@ -5,7 +5,8 @@
 -- (20271231192000_knights_image_gate_site_read).
 --
 -- Apply MANUALLY, per environment, as the owner of "Image" (SET ROLE <owner>), never as a superuser, after
--- 20271231210400 and before deploying the Knights release built on it. The owner reads "Post", "ModelVersion", "Model",
+-- 20271210120200_knights_image_gate_csam_comma_list and before deploying the Knights release built on it. It does not
+-- depend on the label_store migrations. The owner reads "Post", "ModelVersion", "Model",
 -- "PostText", "TextScanHold" and "User".
 -- Re-runnable. The SQL between the generated markers is `imageGateViewSql`'s output; `image-gate.pglite.test.ts` fails
 -- if this copy differs: regenerate it rather than editing it here.
@@ -78,7 +79,7 @@ select "img"."id" as "imageId", COALESCE((((("img"."type" = 'image' and "img"."n
   ) listed
   WHERE listed.id IS NOT NULL))
     )
-  ) and not exists (select 1 as "one" from "User" as "owner" where "owner"."id" = "img"."userId" and "owner"."deletedAt" is not null) and not exists (select 1 as "one" from "ModelVersion" as "mv" inner join "Model" as "m" on "m"."id" = "mv"."modelId" where "mv"."id" = "p"."modelVersionId" and ("mv"."status" in ('Deleted', 'UnpublishedViolation') or "m"."status" in ('Deleted', 'UnpublishedViolation') or "m"."deletedAt" is not null))) and "p"."publishedAt" is not null and "p"."publishedAt" < (now() AT TIME ZONE 'utc')) and "p"."availability" in ('Public', 'Unsearchable', 'EarlyAccess') and (not exists (select 1 as "one" from "User" as "owner" where "owner"."id" = "img"."userId" and ("owner"."bannedAt" is not null or "owner"."muted" = true)) and not exists (select 1 as "one" from "ModelVersion" as "mv" inner join "Model" as "m" on "m"."id" = "mv"."modelId" where "mv"."id" = "p"."modelVersionId" and ("mv"."status" != 'Published' or "mv"."availability" = 'Private' or "m"."status" != 'Published' or "m"."availability" = 'Private')))) and NOT EXISTS (SELECT 1 FROM "Post" ph_p
+  ) and not exists (select 1 as "one" from "User" as "owner" where "owner"."id" = "img"."userId" and "owner"."deletedAt" is not null) and not exists (select 1 as "one" from "ModelVersion" as "mv" inner join "Model" as "m" on "m"."id" = "mv"."modelId" where "mv"."id" = "p"."modelVersionId" and ("mv"."status" in ('Deleted', 'UnpublishedViolation') or "m"."status" in ('Deleted', 'UnpublishedViolation') or "m"."deletedAt" is not null))) and "p"."publishedAt" is not null and "p"."publishedAt" < (now() AT TIME ZONE 'utc')) and "p"."availability" in ('Public', 'Unsearchable', 'EarlyAccess') and (not exists (select 1 as "one" from "User" as "owner" where "owner"."id" = "img"."userId" and ("owner"."bannedAt" is not null or "owner"."muted" = true)) and not exists (select 1 as "one" from "ModelVersion" as "mv" inner join "Model" as "m" on "m"."id" = "mv"."modelId" where "mv"."id" = "p"."modelVersionId" and ("mv"."status" != 'Published' or "mv"."availability" = 'Private' or "m"."status" != 'Published' or "m"."availability" = 'Private')))) and NOT (EXISTS (SELECT 1 FROM "Post" ph_p
     LEFT JOIN "ModelVersion" ph_mv ON ph_mv.id = ph_p."modelVersionId"
     LEFT JOIN "Model" ph_mo ON ph_mo.id = ph_mv."modelId"
     WHERE ph_p.id = img."postId" AND (
@@ -89,11 +90,13 @@ select "img"."id" as "imageId", COALESCE((((("img"."type" = 'image' and "img"."n
         WHERE ph_t."postId" = ph_p.id AND (ph_t."csamHeld" OR EXISTS (SELECT 1 FROM "TextScanHold" pth
     WHERE pth."entityType" = 'PostText' AND pth."entityId" = ph_t.id AND (pth.label = 'csam' AND pth.status IN ('Pending', 'Confirmed')))))
       OR EXISTS (SELECT 1 FROM "TextScanHold" ph_h
-        WHERE ((ph_h."entityType" = 'TrackLyrics' AND ph_h."entityId" = img.id)
-          OR (ph_h."entityType" = 'Post' AND ph_h."entityId" = ph_p.id)
+        WHERE ((ph_h."entityType" = 'Post' AND ph_h."entityId" = ph_p.id)
           OR (ph_h."entityType" = 'Model' AND ph_h."entityId" = ph_mo.id))
           AND (ph_h.label = 'csam' AND ph_h.status IN ('Pending', 'Confirmed')))
-    )) and NOT EXISTS (SELECT 1 FROM "User" mb_u
+    ))
+    OR EXISTS (SELECT 1 FROM "TextScanHold" h
+    WHERE h."entityType" = 'TrackLyrics' AND h."entityId" = img.id AND h.label = 'csam'
+      AND h.status::text IN ('Pending', 'Confirmed'))) and NOT EXISTS (SELECT 1 FROM "User" mb_u
     WHERE mb_u.id = img."userId" AND mb_u."bannedAt" IS NOT NULL
       AND COALESCE(mb_u.meta -> 'banDetails' ->> 'reasonCode' IN ('SexualMinor', 'SexualMinorGenerator', 'SexualMinorTraining'), true))), false) as "servable", COALESCE((("img"."type" = 'image' and "img"."nsfwLevel" not in (0, 32) and "img"."ingestion" != 'Blocked' and "img"."blockedFor" is null and "img"."needsReview" is null and "img"."acceptableMinor" = false and "img"."poi" = false and "img"."minor" = false and "img"."tosViolation" = false and /* servable-image-content */ true and NOT COALESCE((
     img."needsReview" = 'csam'
@@ -149,7 +152,7 @@ select "img"."id" as "imageId", COALESCE((((("img"."type" = 'image' and "img"."n
   ) listed
   WHERE listed.id IS NOT NULL))
     )
-  ) and not exists (select 1 as "one" from "User" as "owner" where "owner"."id" = "img"."userId" and "owner"."deletedAt" is not null) and not exists (select 1 as "one" from "ModelVersion" as "mv" inner join "Model" as "m" on "m"."id" = "mv"."modelId" where "mv"."id" = "p"."modelVersionId" and ("mv"."status" in ('Deleted', 'UnpublishedViolation') or "m"."status" in ('Deleted', 'UnpublishedViolation') or "m"."deletedAt" is not null))) and NOT EXISTS (SELECT 1 FROM "Post" ph_p
+  ) and not exists (select 1 as "one" from "User" as "owner" where "owner"."id" = "img"."userId" and "owner"."deletedAt" is not null) and not exists (select 1 as "one" from "ModelVersion" as "mv" inner join "Model" as "m" on "m"."id" = "mv"."modelId" where "mv"."id" = "p"."modelVersionId" and ("mv"."status" in ('Deleted', 'UnpublishedViolation') or "m"."status" in ('Deleted', 'UnpublishedViolation') or "m"."deletedAt" is not null))) and NOT (EXISTS (SELECT 1 FROM "Post" ph_p
     LEFT JOIN "ModelVersion" ph_mv ON ph_mv.id = ph_p."modelVersionId"
     LEFT JOIN "Model" ph_mo ON ph_mo.id = ph_mv."modelId"
     WHERE ph_p.id = img."postId" AND (
@@ -160,11 +163,13 @@ select "img"."id" as "imageId", COALESCE((((("img"."type" = 'image' and "img"."n
         WHERE ph_t."postId" = ph_p.id AND (ph_t."csamHeld" OR EXISTS (SELECT 1 FROM "TextScanHold" pth
     WHERE pth."entityType" = 'PostText' AND pth."entityId" = ph_t.id AND (pth.label = 'csam' AND pth.status IN ('Pending', 'Confirmed')))))
       OR EXISTS (SELECT 1 FROM "TextScanHold" ph_h
-        WHERE ((ph_h."entityType" = 'TrackLyrics' AND ph_h."entityId" = img.id)
-          OR (ph_h."entityType" = 'Post' AND ph_h."entityId" = ph_p.id)
+        WHERE ((ph_h."entityType" = 'Post' AND ph_h."entityId" = ph_p.id)
           OR (ph_h."entityType" = 'Model' AND ph_h."entityId" = ph_mo.id))
           AND (ph_h.label = 'csam' AND ph_h.status IN ('Pending', 'Confirmed')))
-    )) and NOT EXISTS (SELECT 1 FROM "User" mb_u
+    ))
+    OR EXISTS (SELECT 1 FROM "TextScanHold" h
+    WHERE h."entityType" = 'TrackLyrics' AND h."entityId" = img.id AND h.label = 'csam'
+      AND h.status::text IN ('Pending', 'Confirmed'))) and NOT EXISTS (SELECT 1 FROM "User" mb_u
     WHERE mb_u.id = img."userId" AND mb_u."bannedAt" IS NOT NULL
       AND COALESCE(mb_u.meta -> 'banDetails' ->> 'reasonCode' IN ('SexualMinor', 'SexualMinorGenerator', 'SexualMinorTraining'), true))), false) as "sweepServable", COALESCE(((((("img"."type" = 'image' and "img"."nsfwLevel" not in (0, 32) and "img"."ingestion" != 'Blocked' and "img"."blockedFor" is null and "img"."needsReview" is null and "img"."acceptableMinor" = false and "img"."poi" = false and "img"."minor" = false and "img"."tosViolation" = false and /* servable-image-content */ true and NOT COALESCE((
     img."needsReview" = 'csam'
@@ -293,7 +298,7 @@ select "img"."id" as "imageId", COALESCE((((("img"."type" = 'image' and "img"."n
   WHERE listed.id IS NOT NULL) rl_ids) AND rl_x."pHash" IS NOT NULL
       ))
     )
-  ) and not exists (select 1 as "one" from "ImageReport" as "ir" inner join "Report" as "rep" on "rep"."id" = "ir"."reportId" where "ir"."imageId" = "img"."id" and "rep"."status" in ('Pending', 'Processing')) and not exists (select 1 as "one" from "PostReport" as "pr" inner join "Report" as "rep" on "rep"."id" = "pr"."reportId" where "pr"."postId" = "img"."postId" and "rep"."status" in ('Pending', 'Processing')) and not exists (select 1 as "one" from "ImageResourceNew" as "irn" inner join "ModelVersion" as "mv" on "mv"."id" = "irn"."modelVersionId" inner join "ModelReport" as "mr" on "mr"."modelId" = "mv"."modelId" inner join "Report" as "rep" on "rep"."id" = "mr"."reportId" where "irn"."imageId" = "img"."id" and "rep"."status" in ('Pending', 'Processing')) and not exists (select 1 as "one" from "UserReport" as "ur" inner join "Report" as "rep" on "rep"."id" = "ur"."reportId" where "ur"."userId" = "img"."userId" and "rep"."status" in ('Pending', 'Processing')) and not exists (select 1 as "one" from "ImageFlag" as "f" where "f"."imageId" = "img"."id" and ("f"."promptNsfw" = true or "f"."resourcesNsfw" = true)) and not exists (select 1 as "one" from "Appeal" as "a" where "a"."entityType" = 'Image' and "a"."entityId" = "img"."id" and "a"."status" = 'Pending') and not exists (select 1 as "one" from "TextScanHold" as "t" where "t"."status" = 'Pending' and (("t"."entityType" = 'Image' and "t"."entityId" = "img"."id") or ("t"."entityType" = 'Post' and "t"."entityId" = "img"."postId"))) and not exists (select 1 as "one" from "User" as "u" where "u"."id" = "img"."userId" and ("u"."bannedAt" is not null or "u"."deletedAt" is not null or "u"."muted" = true)) and not exists (select 1 as "one" from "ImageResourceNew" as "irn" inner join "ModelVersion" as "mv" on "mv"."id" = "irn"."modelVersionId" inner join "Model" as "m" on "m"."id" = "mv"."modelId" where "irn"."imageId" = "img"."id" and ("m"."minor" = true or "m"."poi" = true)) and not exists (select 1 as "one" from "KnightsQueueItem" as "qi" where "qi"."imageId" = "img"."id" and "qi"."status" in ('Inquisitor', 'Ruling'))) and NOT EXISTS (SELECT 1 FROM "Post" ph_p
+  ) and not exists (select 1 as "one" from "ImageReport" as "ir" inner join "Report" as "rep" on "rep"."id" = "ir"."reportId" where "ir"."imageId" = "img"."id" and "rep"."status" in ('Pending', 'Processing')) and not exists (select 1 as "one" from "PostReport" as "pr" inner join "Report" as "rep" on "rep"."id" = "pr"."reportId" where "pr"."postId" = "img"."postId" and "rep"."status" in ('Pending', 'Processing')) and not exists (select 1 as "one" from "ImageResourceNew" as "irn" inner join "ModelVersion" as "mv" on "mv"."id" = "irn"."modelVersionId" inner join "ModelReport" as "mr" on "mr"."modelId" = "mv"."modelId" inner join "Report" as "rep" on "rep"."id" = "mr"."reportId" where "irn"."imageId" = "img"."id" and "rep"."status" in ('Pending', 'Processing')) and not exists (select 1 as "one" from "UserReport" as "ur" inner join "Report" as "rep" on "rep"."id" = "ur"."reportId" where "ur"."userId" = "img"."userId" and "rep"."status" in ('Pending', 'Processing')) and not exists (select 1 as "one" from "ImageFlag" as "f" where "f"."imageId" = "img"."id" and ("f"."promptNsfw" = true or "f"."resourcesNsfw" = true)) and not exists (select 1 as "one" from "Appeal" as "a" where "a"."entityType" = 'Image' and "a"."entityId" = "img"."id" and "a"."status" = 'Pending') and not exists (select 1 as "one" from "TextScanHold" as "t" where "t"."status" = 'Pending' and (("t"."entityType" = 'Image' and "t"."entityId" = "img"."id") or ("t"."entityType" = 'Post' and "t"."entityId" = "img"."postId"))) and not exists (select 1 as "one" from "User" as "u" where "u"."id" = "img"."userId" and ("u"."bannedAt" is not null or "u"."deletedAt" is not null or "u"."muted" = true)) and not exists (select 1 as "one" from "ImageResourceNew" as "irn" inner join "ModelVersion" as "mv" on "mv"."id" = "irn"."modelVersionId" inner join "Model" as "m" on "m"."id" = "mv"."modelId" where "irn"."imageId" = "img"."id" and ("m"."minor" = true or "m"."poi" = true)) and not exists (select 1 as "one" from "KnightsQueueItem" as "qi" where "qi"."imageId" = "img"."id" and "qi"."status" in ('Inquisitor', 'Ruling'))) and NOT (EXISTS (SELECT 1 FROM "Post" ph_p
     LEFT JOIN "ModelVersion" ph_mv ON ph_mv.id = ph_p."modelVersionId"
     LEFT JOIN "Model" ph_mo ON ph_mo.id = ph_mv."modelId"
     WHERE ph_p.id = img."postId" AND (
@@ -304,11 +309,13 @@ select "img"."id" as "imageId", COALESCE((((("img"."type" = 'image' and "img"."n
         WHERE ph_t."postId" = ph_p.id AND (ph_t."csamHeld" OR EXISTS (SELECT 1 FROM "TextScanHold" pth
     WHERE pth."entityType" = 'PostText' AND pth."entityId" = ph_t.id AND (pth.label = 'csam' AND pth.status IN ('Pending', 'Confirmed')))))
       OR EXISTS (SELECT 1 FROM "TextScanHold" ph_h
-        WHERE ((ph_h."entityType" = 'TrackLyrics' AND ph_h."entityId" = img.id)
-          OR (ph_h."entityType" = 'Post' AND ph_h."entityId" = ph_p.id)
+        WHERE ((ph_h."entityType" = 'Post' AND ph_h."entityId" = ph_p.id)
           OR (ph_h."entityType" = 'Model' AND ph_h."entityId" = ph_mo.id))
           AND (ph_h.label = 'csam' AND ph_h.status IN ('Pending', 'Confirmed')))
-    )) and NOT EXISTS (SELECT 1 FROM "User" mb_u
+    ))
+    OR EXISTS (SELECT 1 FROM "TextScanHold" h
+    WHERE h."entityType" = 'TrackLyrics' AND h."entityId" = img.id AND h.label = 'csam'
+      AND h.status::text IN ('Pending', 'Confirmed'))) and NOT EXISTS (SELECT 1 FROM "User" mb_u
     WHERE mb_u.id = img."userId" AND mb_u."bannedAt" IS NOT NULL
       AND COALESCE(mb_u.meta -> 'banDetails' ->> 'reasonCode' IN ('SexualMinor', 'SexualMinorGenerator', 'SexualMinorTraining'), true))), false) as "skillCheckEligible", COALESCE(((((("img"."type" = 'image' and "img"."nsfwLevel" not in (0, 32) and "img"."ingestion" != 'Blocked' and "img"."blockedFor" is null and "img"."needsReview" is null and "img"."acceptableMinor" = false and "img"."poi" = false and "img"."minor" = false and "img"."tosViolation" = false and /* servable-image-content */ true and NOT COALESCE((
     img."needsReview" = 'csam'
@@ -437,7 +444,7 @@ select "img"."id" as "imageId", COALESCE((((("img"."type" = 'image' and "img"."n
   WHERE listed.id IS NOT NULL) rl_ids) AND rl_x."pHash" IS NOT NULL
       ))
     )
-  ) and not exists (select 1 as "one" from "ImageFlag" as "f" where "f"."imageId" = "img"."id" and ("f"."promptNsfw" = true or "f"."resourcesNsfw" = true)) and not exists (select 1 as "one" from "User" as "u" where "u"."id" = "img"."userId" and ("u"."bannedAt" is not null or "u"."deletedAt" is not null or "u"."muted" = true)) and not exists (select 1 as "one" from "ImageResourceNew" as "irn" inner join "ModelVersion" as "mv" on "mv"."id" = "irn"."modelVersionId" inner join "Model" as "m" on "m"."id" = "mv"."modelId" where "irn"."imageId" = "img"."id" and ("m"."minor" = true or "m"."poi" = true))) and NOT EXISTS (SELECT 1 FROM "Post" ph_p
+  ) and not exists (select 1 as "one" from "ImageFlag" as "f" where "f"."imageId" = "img"."id" and ("f"."promptNsfw" = true or "f"."resourcesNsfw" = true)) and not exists (select 1 as "one" from "User" as "u" where "u"."id" = "img"."userId" and ("u"."bannedAt" is not null or "u"."deletedAt" is not null or "u"."muted" = true)) and not exists (select 1 as "one" from "ImageResourceNew" as "irn" inner join "ModelVersion" as "mv" on "mv"."id" = "irn"."modelVersionId" inner join "Model" as "m" on "m"."id" = "mv"."modelId" where "irn"."imageId" = "img"."id" and ("m"."minor" = true or "m"."poi" = true))) and NOT (EXISTS (SELECT 1 FROM "Post" ph_p
     LEFT JOIN "ModelVersion" ph_mv ON ph_mv.id = ph_p."modelVersionId"
     LEFT JOIN "Model" ph_mo ON ph_mo.id = ph_mv."modelId"
     WHERE ph_p.id = img."postId" AND (
@@ -448,11 +455,13 @@ select "img"."id" as "imageId", COALESCE((((("img"."type" = 'image' and "img"."n
         WHERE ph_t."postId" = ph_p.id AND (ph_t."csamHeld" OR EXISTS (SELECT 1 FROM "TextScanHold" pth
     WHERE pth."entityType" = 'PostText' AND pth."entityId" = ph_t.id AND (pth.label = 'csam' AND pth.status IN ('Pending', 'Confirmed')))))
       OR EXISTS (SELECT 1 FROM "TextScanHold" ph_h
-        WHERE ((ph_h."entityType" = 'TrackLyrics' AND ph_h."entityId" = img.id)
-          OR (ph_h."entityType" = 'Post' AND ph_h."entityId" = ph_p.id)
+        WHERE ((ph_h."entityType" = 'Post' AND ph_h."entityId" = ph_p.id)
           OR (ph_h."entityType" = 'Model' AND ph_h."entityId" = ph_mo.id))
           AND (ph_h.label = 'csam' AND ph_h.status IN ('Pending', 'Confirmed')))
-    )) and NOT EXISTS (SELECT 1 FROM "User" mb_u
+    ))
+    OR EXISTS (SELECT 1 FROM "TextScanHold" h
+    WHERE h."entityType" = 'TrackLyrics' AND h."entityId" = img.id AND h.label = 'csam'
+      AND h.status::text IN ('Pending', 'Confirmed'))) and NOT EXISTS (SELECT 1 FROM "User" mb_u
     WHERE mb_u.id = img."userId" AND mb_u."bannedAt" IS NOT NULL
       AND COALESCE(mb_u.meta -> 'banDetails' ->> 'reasonCode' IN ('SexualMinor', 'SexualMinorGenerator', 'SexualMinorTraining'), true))), false) as "skillCheckLasting", COALESCE(((("img"."type" = 'image' and "img"."nsfwLevel" not in (0, 32) and "img"."ingestion" != 'Blocked' and "img"."blockedFor" is null and "img"."needsReview" is null and "img"."acceptableMinor" = false and "img"."poi" = false and "img"."minor" = false and "img"."tosViolation" = false and /* servable-image-content */ true and NOT COALESCE((
     img."needsReview" = 'csam'
@@ -608,7 +617,7 @@ select "img"."id" as "imageId", COALESCE((((("img"."type" = 'image' and "img"."n
       AND cc.images @> jsonb_build_array(jsonb_build_object('id', hd."imageId"))
   )
   )
-  ), true)) and NOT EXISTS (SELECT 1 FROM "Post" ph_p
+  ), true)) and NOT (EXISTS (SELECT 1 FROM "Post" ph_p
     LEFT JOIN "ModelVersion" ph_mv ON ph_mv.id = ph_p."modelVersionId"
     LEFT JOIN "Model" ph_mo ON ph_mo.id = ph_mv."modelId"
     WHERE ph_p.id = img."postId" AND (
@@ -619,11 +628,13 @@ select "img"."id" as "imageId", COALESCE((((("img"."type" = 'image' and "img"."n
         WHERE ph_t."postId" = ph_p.id AND (ph_t."csamHeld" OR EXISTS (SELECT 1 FROM "TextScanHold" pth
     WHERE pth."entityType" = 'PostText' AND pth."entityId" = ph_t.id AND (pth.label = 'csam' AND pth.status IN ('Pending', 'Confirmed')))))
       OR EXISTS (SELECT 1 FROM "TextScanHold" ph_h
-        WHERE ((ph_h."entityType" = 'TrackLyrics' AND ph_h."entityId" = img.id)
-          OR (ph_h."entityType" = 'Post' AND ph_h."entityId" = ph_p.id)
+        WHERE ((ph_h."entityType" = 'Post' AND ph_h."entityId" = ph_p.id)
           OR (ph_h."entityType" = 'Model' AND ph_h."entityId" = ph_mo.id))
           AND (ph_h.label = 'csam' AND ph_h.status IN ('Pending', 'Confirmed')))
-    )) and NOT EXISTS (SELECT 1 FROM "User" mb_u
+    ))
+    OR EXISTS (SELECT 1 FROM "TextScanHold" h
+    WHERE h."entityType" = 'TrackLyrics' AND h."entityId" = img.id AND h.label = 'csam'
+      AND h.status::text IN ('Pending', 'Confirmed'))) and NOT EXISTS (SELECT 1 FROM "User" mb_u
     WHERE mb_u.id = img."userId" AND mb_u."bannedAt" IS NOT NULL
       AND COALESCE(mb_u.meta -> 'banDetails' ->> 'reasonCode' IN ('SexualMinor', 'SexualMinorGenerator', 'SexualMinorTraining'), true))), false) as "modReviewContent" from "Image" as "img" inner join "Post" as "p" on "p"."id" = "img"."postId"
 -- end generated

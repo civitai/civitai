@@ -1,4 +1,5 @@
 import { CSAM_REPORT_LISTED_IMAGE_IDS_SQL, LISTED_IMAGE_IDS_SQL, sqlRef } from './held-media';
+import { liveLyricsHoldSql } from './song-csam-hold';
 
 /**
  * When the image CDN must not retract a stored url: the url-level hold that the main app's
@@ -67,16 +68,16 @@ export const BAN_REASONS_ALWAYS_REMOVING_MEDIA = [
   'SexualMinorTraining',
 ] as const;
 /**
- * Whether the post of the "Image" row aliased `image` was removed by a CSAM text hold, has text CSAM-held
- * (`postTextCsamHeldText`), belongs to a model or version unpublished for a `MINOR_UNPUBLISH_REASONS` reason, or the
- * image's lyrics (a song), its post or its model is under a live CSAM text hold. The hold is read directly: a draft post or a republish
- * carries no unpublish reason. Unlike `heldUrlSql`, a report covering the image releases nothing. Never NULL.
+ * Whether the image's post was removed by a CSAM text hold; its post text, post, model or lyrics (a song) is under a
+ * live CSAM text hold; or its model or version was unpublished for a `MINOR_UNPUBLISH_REASONS` reason. Holds are read
+ * directly because a draft or republished post carries no unpublish reason. Unlike `heldUrlSql`, a covering report
+ * releases nothing. Never NULL.
  */
 export function postHeldImageSql(image: string): string {
-  if (!/^[a-z_][a-z0-9_]*$/i.test(image) || /^ph_/i.test(image))
+  if (!/^[a-z_][a-z0-9_]*$/i.test(image) || /^(ph_|h$)/i.test(image))
     throw new Error(`Bad table alias: ${image}`);
   const minorReasons = MINOR_UNPUBLISH_REASONS.map((reason) => `'${reason}'`).join(', ');
-  return `EXISTS (SELECT 1 FROM "Post" ph_p
+  return `(EXISTS (SELECT 1 FROM "Post" ph_p
     LEFT JOIN "ModelVersion" ph_mv ON ph_mv.id = ph_p."modelVersionId"
     LEFT JOIN "Model" ph_mo ON ph_mo.id = ph_mv."modelId"
     WHERE ph_p.id = ${image}."postId" AND (
@@ -86,11 +87,11 @@ export function postHeldImageSql(image: string): string {
       OR EXISTS (SELECT 1 FROM "PostText" ph_t
         WHERE ph_t."postId" = ph_p.id AND ${postTextCsamHeldText('ph_t')})
       OR EXISTS (SELECT 1 FROM "TextScanHold" ph_h
-        WHERE ((ph_h."entityType" = 'TrackLyrics' AND ph_h."entityId" = ${image}.id)
-          OR (ph_h."entityType" = 'Post' AND ph_h."entityId" = ph_p.id)
+        WHERE ((ph_h."entityType" = 'Post' AND ph_h."entityId" = ph_p.id)
           OR (ph_h."entityType" = 'Model' AND ph_h."entityId" = ph_mo.id))
           AND ${liveCsamTextHoldText('ph_h')})
-    ))`;
+    ))
+    OR ${liveLyricsHoldSql(image)})`;
 }
 
 /**
