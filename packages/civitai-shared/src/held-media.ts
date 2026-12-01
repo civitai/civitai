@@ -9,6 +9,10 @@ import { csamInBlockedForSql } from './csam-blocked-for';
 /** The owner `deleteUser` hands kept content to; the main app's `PLACEHOLDER_OWNER_ID`. */
 const PLACEHOLDER_OWNER_ID = -1;
 
+/** Whether `blockedFor` (a column reference) leaves the row's owner able to hold it: not an AiNotVerified block, which
+ *  the owner lifts by verifying. Read by `heldImageSql` and `heldPHashTwinSql`. */
+const ownerHoldsBlockSql = (blockedFor: string) => `${blockedFor} IS DISTINCT FROM 'AiNotVerified'`;
+
 /** An alias (`i`) or an aliased column (`m."userId"`), checked because the SQL splices it as written. */
 export function sqlRef(ref: string): string {
   if (!/^[a-z_][a-z0-9_]*(\."[a-z_][a-z0-9_]*")?$/i.test(ref))
@@ -59,7 +63,7 @@ export function heldImageSql(image: string): string {
     ${image}."needsReview" = 'csam'
     OR ${csamInBlockedForSql(`${image}."blockedFor"`)}
     OR (${owner} <> ${PLACEHOLDER_OWNER_ID}
-      AND ${image}."blockedFor" IS DISTINCT FROM 'AiNotVerified' AND ${heldUserSql(owner)})
+      AND ${ownerHoldsBlockSql(`${image}."blockedFor"`)} AND ${heldUserSql(owner)})
   )`;
 }
 
@@ -251,7 +255,7 @@ export function heldPHashTwinSql(image: string): string {
         SELECT CASE WHEN ht_n."userId" ~ '^[0-9]{1,18}$' THEN (ht_n."userId")::bigint END
         FROM (${csamReportNamedUserIdsSql(() => 'true')}) ht_n
       ))
-      AND ht_o."userId" <> ${PLACEHOLDER_OWNER_ID} AND ht_o."blockedFor" IS DISTINCT FROM 'AiNotVerified'
+      AND ht_o."userId" <> ${PLACEHOLDER_OWNER_ID} AND ${ownerHoldsBlockSql('ht_o."blockedFor"')}
       AND ht_o."pHash" IS NOT NULL
     UNION ALL
     SELECT ht_s."pHash" FROM "ScanLabelItem" ht_si JOIN "Image" ht_s ON ht_s.id = ht_si."imageId"

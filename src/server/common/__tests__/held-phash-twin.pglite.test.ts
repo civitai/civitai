@@ -95,6 +95,7 @@ describe('heldPHashTwinSql', () => {
   it.each([
     ['an {id} object', `'[{"id": 2}]'`],
     ['a bare id', `'[2]'`],
+    ['a string id', `'["2"]'`],
   ])('is true for a copy of an image a CsamReport lists as %s', async (_label, images) => {
     await held(`url = 'held'`);
     await db.pg.exec(`INSERT INTO "CsamReport" (images) VALUES (${images}::jsonb)`);

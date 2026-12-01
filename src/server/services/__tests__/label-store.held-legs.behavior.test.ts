@@ -136,6 +136,11 @@ describe('the same file held elsewhere', () => {
     await expectHeldAtReadTime();
   });
 
+  it('a moderator delete of the url not flagged for CSAM review holds nothing (the control)', async () => {
+    await run(`INSERT INTO "ImageCdnModeratorDelete" VALUES (${OTHER}, 'u-501', false)`);
+    expect(await trainable()).toEqual(IN);
+  });
+
   it('a row on the url with the pHash of a listed image', async () => {
     await otherImage(
       `(${OTHER}, 12, 'u-501', 88, NULL, NULL, 'Scanned'), (602, 12, 'u-602', 88, NULL, NULL, 'Scanned')`

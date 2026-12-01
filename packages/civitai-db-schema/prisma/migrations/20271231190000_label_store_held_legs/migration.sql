@@ -1,5 +1,6 @@
 -- label_store.training_examples also leaves out an image while the legs "KnightsImageGate" reads for CSAM and minor
--- content hold it (`labelStoreHeldSql`, apps/knights), and shows it again once they lift. Read at query time, like
+-- content hold it (`labelStoreHeldSql`, apps/knights), or it has the pHash of a held image (stricter than the gate, on
+-- purpose), and shows it again once they lift. Read at query time, like
 -- 20271231180000_label_store_image_flags: nothing is scrubbed, and consensus is unchanged.
 -- The SQL between each pair of generated markers is that function's output, and `label-store-flags.test.ts` fails if
 -- this copy differs: regenerate it rather than editing it here.
