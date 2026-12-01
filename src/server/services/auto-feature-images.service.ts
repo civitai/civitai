@@ -384,7 +384,7 @@ export async function runAutoFeatureImages({
     dryRun,
     windowDays: config.windowDays,
     capWindowDays: config.capWindowDays,
-    // Before exclusion, as before this filter existed; `excluded` of them were dropped.
+    // Before exclusion; `excluded` of them were dropped.
     candidates: fetched.length,
     excluded,
     exclusionFlag,

@@ -10,7 +10,7 @@
 -- write is raw SQL in `src/server/services/curation-exclusion.service.ts`.
 --
 -- WHAT IT HOLDS. One row per application. Append-only: an undo stamps "undoneAt" and keeps the row,
--- so the table is also the durable record of what was applied. No retention job touches it.
+-- so the table is also the durable record of what was applied; keep it out of any retention job.
 -- "imageId" has no foreign key on purpose: deleting an image must not erase the record.
 --
 -- Additive and idempotent (`IF NOT EXISTS`). A new, empty table: no backfill, no lock on any
