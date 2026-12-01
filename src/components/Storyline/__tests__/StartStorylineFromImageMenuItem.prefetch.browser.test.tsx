@@ -5,6 +5,7 @@ import { page, userEvent } from 'vitest/browser';
 import { renderWithProviders } from '../../../../test/component-setup';
 import type * as FeatureFlagsMod from '~/providers/FeatureFlagsProvider';
 import type * as TrpcMod from '~/utils/trpc';
+import { ImageContextMenu } from '~/components/Image/ContextMenu/ImageContextMenu';
 import {
   StartStorylineFromImageMenuItem,
   useStorylineItemPrefetch,
@@ -75,6 +76,7 @@ vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof FeatureFlagsMod>()),
   useFeatureFlags: () => mocks.flags,
 }));
+vi.mock('next/router', () => ({ useRouter: () => ({ pathname: '/images' }) }));
 vi.mock('~/components/Storyline/StartStorylineModal', () => ({
   openStartStorylineFromImageModal: vi.fn(),
 }));
@@ -156,4 +158,26 @@ describe('Start a story item is ready when the menu opens', () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(mocks.fetches).not.toHaveBeenCalled();
     });
+
+  describe('wired into the image card menu', () => {
+    const card = (overrides: object) =>
+      ({ ...image, userId: 1, postId: 5, ingestion: 'Scanned', ...overrides } as never);
+
+    test('hovering the real kebab of an image asks once', async () => {
+      renderWithProviders(<ImageContextMenu image={card({})} />);
+      await userEvent.hover(page.getByRole('button', { name: 'More options' }));
+      await vi.waitFor(() => expect(mocks.fetches).toHaveBeenCalledTimes(1));
+      expect(mocks.fetches.mock.calls[0][0]).toMatchObject({ imageId: 77 });
+    });
+
+    test.each([
+      ['a video', { image: card({ type: 'video' }) }],
+      ['a post-context card', { image: card({}), context: 'post' as const }],
+    ])('%s asks nothing', async (_name, props) => {
+      renderWithProviders(<ImageContextMenu {...props} />);
+      await userEvent.hover(page.getByRole('button', { name: 'More options' }));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(mocks.fetches).not.toHaveBeenCalled();
+    });
+  });
 });

@@ -30,7 +30,7 @@ export function ImageContextMenu({
   };
 
   return (
-    <ImageContextMenuWrapper image={image} {...storyPrefetch} {...actionIconProps}>
+    <ImageContextMenuWrapper image={image} {...actionIconProps} {...storyPrefetch}>
       <LazyImageMenuItems
         {...props}
         disableDelete={router.pathname.includes('/collections') || noDelete}
