@@ -163,6 +163,11 @@ const liftedMetadata = (stripped: RawBuilder<unknown>) => sql`(CASE WHEN ${OWNER
     ${GRACE_PRIOR_NEEDS_REVIEW_KEY}::text, ${reviewKeptWhenLifted}) || ${RATING_KEPT_WHEN_LIFTED}
   ELSE ${stripped} END)`;
 
+/** `metadata` without the rule that held the image; a non-object value is left as it is. */
+const WITHOUT_RULE_KEYS = sql`(CASE WHEN jsonb_typeof("metadata") = 'object'
+  THEN "metadata" - 'ruleId' - 'ruleReason'
+  ELSE "metadata" END)`;
+
 const recompute = async (imageId: number) => {
   await sql`SELECT update_nsfw_levels_new(ARRAY[${imageId}::int])`.execute(dbWrite);
   await invalidateThumbnails(imageId);
@@ -1109,7 +1114,7 @@ export async function resolveImageAppeal({
         nsfwLevel: LIFTED_NSFW_LEVEL,
         nsfwLevelLocked: LIFTED_NSFW_LEVEL_LOCKED,
         ingestion: LIFTED_INGESTION,
-        metadata: liftedMetadata(withoutGraceMarkers(sql`"metadata"`)),
+        metadata: liftedMetadata(withoutGraceMarkers(WITHOUT_RULE_KEYS)),
       })
       .where('id', '=', imageId)
       .where('needsReview', 'is distinct from', FLAG_KEPT_THROUGH_BLOCK)

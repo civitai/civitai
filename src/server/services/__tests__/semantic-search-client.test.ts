@@ -502,6 +502,25 @@ describe('withWordMatchesFirst', () => {
     expect((await page(ranked, 0, 5, 'Lucyon Style')).ids).toEqual([9, 1, 2, 3, 4]);
   });
 
+  it('fills only the rest of the window from tag matches, without repeating a name match', async () => {
+    // 9 is named and also the closest tag match, so the tag pass would return it again.
+    const named = new Set([9]);
+    const tagReads: number[] = [];
+    const source: CandidateSource = async (args) => {
+      const excluded = new Set(args.filter.excludedIds ?? []);
+      const words = args.filter.allWords;
+      if (words?.orAnyOf) tagReads.push(args.limit);
+      const order = words?.orAnyOf ? [9, 1, 2, 3, 4, 5, 6] : [1, 2, 3, 4, 5, 6, 9];
+      const pool = order.filter(
+        (id) => !excluded.has(id) && (!words || words.orAnyOf || named.has(id))
+      );
+      return { ids: pool.slice(args.offset, args.offset + args.limit) };
+    };
+    const ranked = withWordMatchesFirst(source, 'name', 'tags', { window: 3 });
+    expect((await page(ranked, 0, 5, 'Lucyon Style')).ids).toEqual([9, 1, 2, 3, 4]);
+    expect(tagReads.reduce((sum, limit) => sum + limit, 0)).toBe(2);
+  });
+
   it('offers the whole query and each word as keywords, lowercased', () => {
     expect(queryKeywords('  Anime  Style ')).toEqual(['anime style', 'anime', 'style']);
     expect(queryKeywords('Anime')).toEqual(['anime']);

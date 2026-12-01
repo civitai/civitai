@@ -162,6 +162,21 @@ type Config struct {
 	// model.getAll request with `pending` (the unrated level clause, and the uncached pending image
 	// read from the replica). Off, `pending: true` is the `input-pending` fallback.
 	GetAllServeInputPending bool
+	// GetAllServePersonalLeadCandidatesMiss is FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CANDIDATES_MISS (default
+	// off): page 1's personal Hot lead reads the candidate list as getPersonalLeadCandidates does — a stale
+	// entry served, a missing or unreadable one no lead (nothing written) — instead of the
+	// model-getall-personal-hot-lead-candidates hand-back.
+	GetAllServePersonalLeadCandidatesMiss bool
+	// GetAllServePersonalLeadHiddenMiss is FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS (default off):
+	// page 1's lead reads only the four hidden-preferences fields it uses, a missing one from its source
+	// query (the replica; the primary for the block lists), instead of the
+	// model-getall-personal-hot-lead-hidden hand-back. Nothing is written back.
+	GetAllServePersonalLeadHiddenMiss bool
+	// GetAllServePersonalLeadFailed is FEED_GO_GETALL_SERVE_PERSONAL_LEAD_FAILED (default off): a flagged
+	// viewer's lead read that fails is no lead (page 1) / no exclusion (later pages), and a page 1 lead
+	// compute that fails (a database error, a follow list whose replica fill failed) is no lead with nothing
+	// written, as getPersonalLeadModelIds answers them, instead of the hand-back.
+	GetAllServePersonalLeadFailed bool
 	// GetAllServeInputPoiMinorOnly is FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY (default off): compute a
 	// model.getAll request with `poiOnly` or `minorOnly` (a moderator's POI / minor filter; nothing for
 	// anyone else). Off, a truthy one is the `input-poiOnly` / `input-minorOnly` fallback.
@@ -726,38 +741,41 @@ func Load() (*Config, error) {
 		WriteDevalue:               trpc.WriteDevalueOn(os.Getenv(trpc.WriteDevalueEnv)),
 		ImageLocation:              os.Getenv("NEXT_PUBLIC_IMAGE_LOCATION"),
 
-		GetAllServeInputIDs:                boolEnv("FEED_GO_GETALL_SERVE_INPUT_IDS", false),
-		GetAllServeInputFollowed:           boolEnv("FEED_GO_GETALL_SERVE_INPUT_FOLLOWED", false),
-		GetAllServeHidePaid:                boolEnv("FEED_GO_GETALL_SERVE_HIDE_PAID", false),
-		GetAllServeInputNewCreators:        boolEnv("FEED_GO_GETALL_SERVE_INPUT_NEW_CREATORS", false),
-		GetAllServeInputPublishedRange:     boolEnv("FEED_GO_GETALL_SERVE_INPUT_PUBLISHED_RANGE", false),
-		GetAllServeUserCosmeticsMiss:       boolEnv("FEED_GO_GETALL_SERVE_USER_COSMETICS_MISS", false),
-		GetAllServeMembershipMiss:          boolEnv("FEED_GO_GETALL_SERVE_MEMBERSHIP_MISS", false),
-		GetAllServePersonalLeadCursor:      boolEnv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR", false),
-		GetAllServePersonalLeadPage1:       boolEnv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1", false),
-		GetAllServeInputQuery:              boolEnv("FEED_GO_GETALL_SERVE_INPUT_QUERY", false),
-		GetAllServeInputHidden:             boolEnv("FEED_GO_GETALL_SERVE_INPUT_HIDDEN", false),
-		GetAllServeInputSupportsGeneration: boolEnv("FEED_GO_GETALL_SERVE_INPUT_SUPPORTS_GENERATION", false),
-		GetAllServeInputIsFeatured:         boolEnv("FEED_GO_GETALL_SERVE_INPUT_IS_FEATURED", false),
-		GetAllServeInputAvailability:       boolEnv("FEED_GO_GETALL_SERVE_INPUT_AVAILABILITY", false),
-		GetAllServeInputPage:               boolEnv("FEED_GO_GETALL_SERVE_INPUT_PAGE", false),
-		GetAllServeInputUnknownKey:         boolEnv("FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY", false),
-		GetAllServeInputPending:            boolEnv("FEED_GO_GETALL_SERVE_INPUT_PENDING", false),
-		GetAllServeInputPoiMinorOnly:       boolEnv("FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY", false),
-		GetAllServeLevelAbsent:             boolEnv("FEED_GO_GETALL_SERVE_LEVEL_ABSENT", false),
-		GetAllNullParity:                   boolEnv("FEED_GO_GETALL_NULL_PARITY", false),
-		GetAllServeSortRecentlyAdded:       boolEnv("FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED", false),
-		GetAllServeGallerySettingsMiss:     boolEnv("FEED_GO_GETALL_SERVE_GALLERY_SETTINGS_MISS", false),
-		TierMetadataKey:                    tierMetadataKey(),
-		InfiniteServeInputPublishedOnly:    boolEnv("FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY", false),
-		GalleryServeInputScheduled:         boolEnv("FEED_GO_GALLERY_SERVE_INPUT_SCHEDULED", false),
-		GalleryServeInputPostID:            boolEnv("FEED_GO_GALLERY_SERVE_INPUT_POST_ID", false),
-		GalleryServeStrippedKeys:           boolEnv("FEED_GO_GALLERY_SERVE_STRIPPED_KEYS", false),
-		GalleryServeInputHidden:            boolEnv("FEED_GO_GALLERY_SERVE_INPUT_HIDDEN", false),
-		GalleryServeInputUser:              boolEnv("FEED_GO_GALLERY_SERVE_INPUT_USER", false),
-		GalleryServeGallerySettingsMiss:    boolEnv("FEED_GO_GALLERY_SERVE_GALLERY_SETTINGS_MISS", false),
-		GalleryServeFilterKeys:             boolEnv("FEED_GO_GALLERY_SERVE_FILTER_KEYS", false),
-		GalleryAnswerUnmappedSorts:         boolEnv("FEED_GO_GALLERY_ANSWER_UNMAPPED_SORTS", false),
+		GetAllServeInputIDs:                   boolEnv("FEED_GO_GETALL_SERVE_INPUT_IDS", false),
+		GetAllServeInputFollowed:              boolEnv("FEED_GO_GETALL_SERVE_INPUT_FOLLOWED", false),
+		GetAllServeHidePaid:                   boolEnv("FEED_GO_GETALL_SERVE_HIDE_PAID", false),
+		GetAllServeInputNewCreators:           boolEnv("FEED_GO_GETALL_SERVE_INPUT_NEW_CREATORS", false),
+		GetAllServeInputPublishedRange:        boolEnv("FEED_GO_GETALL_SERVE_INPUT_PUBLISHED_RANGE", false),
+		GetAllServeUserCosmeticsMiss:          boolEnv("FEED_GO_GETALL_SERVE_USER_COSMETICS_MISS", false),
+		GetAllServeMembershipMiss:             boolEnv("FEED_GO_GETALL_SERVE_MEMBERSHIP_MISS", false),
+		GetAllServePersonalLeadCursor:         boolEnv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR", false),
+		GetAllServePersonalLeadPage1:          boolEnv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1", false),
+		GetAllServeInputQuery:                 boolEnv("FEED_GO_GETALL_SERVE_INPUT_QUERY", false),
+		GetAllServeInputHidden:                boolEnv("FEED_GO_GETALL_SERVE_INPUT_HIDDEN", false),
+		GetAllServeInputSupportsGeneration:    boolEnv("FEED_GO_GETALL_SERVE_INPUT_SUPPORTS_GENERATION", false),
+		GetAllServeInputIsFeatured:            boolEnv("FEED_GO_GETALL_SERVE_INPUT_IS_FEATURED", false),
+		GetAllServeInputAvailability:          boolEnv("FEED_GO_GETALL_SERVE_INPUT_AVAILABILITY", false),
+		GetAllServeInputPage:                  boolEnv("FEED_GO_GETALL_SERVE_INPUT_PAGE", false),
+		GetAllServeInputUnknownKey:            boolEnv("FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY", false),
+		GetAllServeInputPending:               boolEnv("FEED_GO_GETALL_SERVE_INPUT_PENDING", false),
+		GetAllServePersonalLeadCandidatesMiss: boolEnv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CANDIDATES_MISS", false),
+		GetAllServePersonalLeadHiddenMiss:     boolEnv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS", false),
+		GetAllServePersonalLeadFailed:         boolEnv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_FAILED", false),
+		GetAllServeInputPoiMinorOnly:          boolEnv("FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY", false),
+		GetAllServeLevelAbsent:                boolEnv("FEED_GO_GETALL_SERVE_LEVEL_ABSENT", false),
+		GetAllNullParity:                      boolEnv("FEED_GO_GETALL_NULL_PARITY", false),
+		GetAllServeSortRecentlyAdded:          boolEnv("FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED", false),
+		GetAllServeGallerySettingsMiss:        boolEnv("FEED_GO_GETALL_SERVE_GALLERY_SETTINGS_MISS", false),
+		TierMetadataKey:                       tierMetadataKey(),
+		InfiniteServeInputPublishedOnly:       boolEnv("FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY", false),
+		GalleryServeInputScheduled:            boolEnv("FEED_GO_GALLERY_SERVE_INPUT_SCHEDULED", false),
+		GalleryServeInputPostID:               boolEnv("FEED_GO_GALLERY_SERVE_INPUT_POST_ID", false),
+		GalleryServeStrippedKeys:              boolEnv("FEED_GO_GALLERY_SERVE_STRIPPED_KEYS", false),
+		GalleryServeInputHidden:               boolEnv("FEED_GO_GALLERY_SERVE_INPUT_HIDDEN", false),
+		GalleryServeInputUser:                 boolEnv("FEED_GO_GALLERY_SERVE_INPUT_USER", false),
+		GalleryServeGallerySettingsMiss:       boolEnv("FEED_GO_GALLERY_SERVE_GALLERY_SETTINGS_MISS", false),
+		GalleryServeFilterKeys:                boolEnv("FEED_GO_GALLERY_SERVE_FILTER_KEYS", false),
+		GalleryAnswerUnmappedSorts:            boolEnv("FEED_GO_GALLERY_ANSWER_UNMAPPED_SORTS", false),
 
 		RedisSysSentinels:        os.Getenv("REDIS_SYS_SENTINELS"),
 		RedisSysSentinelName:     os.Getenv("REDIS_SYS_SENTINEL_NAME"),
@@ -873,6 +891,14 @@ func Load() (*Config, error) {
 	if c.CacheWriteBack.NeedsPrimary() && c.PrimaryDatabaseURL == "" {
 		return nil, errors.New("FEED_GO_CACHE_WRITEBACK needs DATABASE_URL for " + strings.Join(primaryWrites(c.CacheWriteBack), ",") +
 			" (the primary those lookups read)")
+	}
+	if c.GetAllServePersonalLeadHiddenMiss && !c.OpensPrimary() {
+		// The block lists' fill reads the primary (Node's dbWrite) through the pool feed-go opens only
+		// for the primary-reading write-back lookups: DATABASE_URL, feed-go's own read-only primary
+		// login (never the API-key write login, FEED_GO_API_KEY_WRITE_DATABASE_URL, which reads only
+		// "ApiKey"). Without that pool every block-list miss would hand back, so refuse instead.
+		return nil, errors.New("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS needs the primary pool: FEED_GO_COMPUTE_MISSES on" +
+			" and FEED_GO_CACHE_WRITEBACK naming a primary-reading cache (" + strings.Join(hydrate.PrimaryCaches, ",") + "), with DATABASE_URL")
 	}
 	if c.V1ImagesServeGallerySettingsMiss && !c.CacheWriteBack[hydrate.MissGallerySettings] {
 		return nil, errors.New("FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS needs gallery-settings in FEED_GO_CACHE_WRITEBACK" +
@@ -1084,6 +1110,12 @@ func env(k, def string) string {
 		return v
 	}
 	return def
+}
+
+// OpensPrimary reports whether feed-go opens its primary pool (DATABASE_URL): only for the
+// written-back miss lookups that read the primary, which run only with the misses computed.
+func (c *Config) OpensPrimary() bool {
+	return c.ComputeMisses && c.CacheWriteBack.NeedsPrimary()
 }
 
 // primaryWrites are the caches of w whose lookups read the primary (hydrate.PrimaryCaches), for the

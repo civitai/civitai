@@ -265,6 +265,7 @@ import {
 import { asJsonbObject, asJsonbObjectSql } from '~/server/utils/jsonb-object';
 import { postHoldsHeldTextSql } from '~/server/services/post-text-hold';
 import { folderRowsWithoutNames } from '~/server/schema/profile-folders.schema';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 
 export const getUsersByIds = async (userIds: number[]) => {
   const users = await dbRead.user.findMany({
@@ -4146,7 +4147,7 @@ export const getUserBookmarkCollections = async ({ userId }: { userId: number })
 };
 
 export const getUserPurchasedRewards = async ({ userId }: { userId: number }) => {
-  return dbRead.userPurchasedRewards.findMany({
+  const purchases = await dbRead.userPurchasedRewards.findMany({
     where: { userId },
     select: {
       code: true,
@@ -4156,6 +4157,13 @@ export const getUserPurchasedRewards = async ({ userId }: { userId: number }) =>
       },
     },
   });
+  return purchases.map(({ purchasableReward: reward, ...purchase }) => ({
+    ...purchase,
+    purchasableReward: reward && {
+      ...reward,
+      coverImage: reward.coverImage && imageForViewer(reward.coverImage, false),
+    },
+  }));
 };
 
 export async function amIBlockedByUser({

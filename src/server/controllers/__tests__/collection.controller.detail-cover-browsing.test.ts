@@ -4,6 +4,7 @@ import type * as CollectionService from '~/server/services/collection.service';
 import type { Context } from '~/server/createContext';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
+import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 const { mockGetPermissions, mockGetCollectionById } = vi.hoisted(() => ({
   mockGetPermissions: vi.fn(),
@@ -125,5 +126,61 @@ describe('collection.getById cover and browsing-settings rules', () => {
     expect(await cover(mature)).toEqual({ image: null, coverHidden: true });
     arrange({ tagId: CHILD_TAG });
     expect(await cover(mature)).toEqual({ image: null, coverHidden: false });
+  });
+});
+
+describe('collection.getById held cover', () => {
+  const held = {
+    needsReview: 'csam',
+    blockedFor: 'csam',
+    metadata: { width: 1, ruleId: 'rule-csam-1', ruleReason: 'csam hold', blockPublishedAppId: 7 },
+  };
+  const heldCover = async (ctxExtra: object, user: object) => {
+    arrange();
+    mockGetCollectionById.mockResolvedValue({
+      id: 10,
+      userId: 999,
+      mode: 'Contest',
+      read: 'Public',
+      write: 'Public',
+      coverHidden: false,
+      image: {
+        id: 100,
+        userId: IMAGE_OWNER,
+        nsfwLevel: 4,
+        tags: [{ tag: { id: OTHER_TAG } }],
+        ...held,
+      },
+    });
+    const ctx = {
+      user,
+      features: { canViewNsfw: true },
+      req: { headers: { host: 'example.test' } },
+      ...ctxExtra,
+    } as unknown as Context;
+    return (await getCollectionByIdHandler({ ctx, input: { id: 10 } })).collection?.image;
+  };
+  const scopedKey = {
+    apiKeyId: 7,
+    apiKeyType: 'User',
+    subject: { type: 'apiKey', id: 7 },
+    tokenScope: TokenScope.MediaRead,
+  };
+
+  it.each([
+    ['its uploader', {}, { ...mature, id: IMAGE_OWNER }],
+    ['a moderator on a reduced-scope key', scopedKey, { ...mature, isModerator: true }],
+  ])('serves %s only that the cover is held', async (_, ctxExtra, user) => {
+    const image = await heldCover(ctxExtra, user);
+    expect(image).toMatchObject({ id: 100, needsReview: 'review', metadata: { width: 1 } });
+    expect(JSON.stringify(image)).not.toMatch(/csam|ruleId|ruleReason|blockPublishedAppId/i);
+  });
+
+  // The header's review badge moderates from the raw state: 'review' would offer the approve menu.
+  it('serves a moderator on a session the raw review state', async () => {
+    expect(await heldCover({}, { ...mature, isModerator: true })).toMatchObject({
+      needsReview: 'csam',
+      metadata: { ruleId: 'rule-csam-1' },
+    });
   });
 });
