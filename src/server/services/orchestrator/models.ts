@@ -1,16 +1,17 @@
+import { env } from '~/env/server';
+import {
+  isSystemOrchestratorConfigured,
+  systemOrchestratorFetch,
+} from '~/server/services/orchestrator/system-token';
 import { getResource, queryResources } from '@civitai/orchestration-client';
 import { chunk } from 'lodash-es';
 import type * as z from 'zod';
-import { env } from '~/env/server';
-import {
-  getSystemOrchestratorToken,
-  isSystemOrchestratorConfigured,
-} from '~/server/services/orchestrator/system-token';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { getCurrentLSN } from '~/server/db/db-helpers';
 import { logToAxiom } from '~/server/logging/client';
 import type { getModelByAirSchema } from '~/server/schema/orchestrator/models.schema';
-import { createOrchestratorClient } from '~/server/services/orchestrator/client';
+import type { OrchestratorCredential } from '~/server/services/orchestrator/client';
+import { orchestratorClientFor } from '~/server/services/orchestrator/client';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import {
   modelVersionAirSelect,
@@ -18,26 +19,22 @@ import {
   type ModelVersionAirInput,
 } from '~/server/utils/resource-air';
 import { modelFileScanAir, type ModelFileScanAirInput } from '~/shared/utils/model-file-scan-air';
-import { outboundFetch } from '~/server/utils/fetch-timeout';
 import { Prisma } from '@prisma/client';
 import { isTargetedBy, type GateRule } from '~/shared/generation/gates';
 
 export async function getModelClient({
-  token,
   air,
-}: z.output<typeof getModelByAirSchema> & { token: string }) {
-  const client = createOrchestratorClient(token);
+  ...credential
+}: z.output<typeof getModelByAirSchema> & OrchestratorCredential) {
+  const client = orchestratorClientFor(credential);
   return await getResource({ client, path: { air } });
 }
 
 export async function queryResourcesClient({
-  token,
   query,
-}: {
-  token: string;
-  query: { view: 'queue'; cursor?: string; take?: number };
-}) {
-  const client = createOrchestratorClient(token);
+  ...credential
+}: OrchestratorCredential & { query: { view: 'queue'; cursor?: string; take?: number } }) {
+  const client = orchestratorClientFor(credential);
   return await queryResources({ client, query });
 }
 
@@ -48,14 +45,9 @@ async function invalidateOrchestratorResource(air: string, etag: string, userId?
   const query = new URLSearchParams({ etag });
   if (userId != null) query.set('userId', String(userId));
 
-  const response = await outboundFetch(
-    `${env.ORCHESTRATOR_ENDPOINT}/v2/resources/${air}?${query}`,
-    {
-      timeoutMs: 30_000,
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${await getSystemOrchestratorToken()}` },
-    }
-  );
+  const response = await systemOrchestratorFetch(`/v2/resources/${air}?${query}`, {
+    method: 'DELETE',
+  });
   // 401/403 here means the system token lacks the role the endpoint requires. That must be loud:
   // this function spent ~2.5 months commented out, and a silently-swallowed authz failure is
   // indistinguishable from the no-op it replaced — stale prices in the generator, no signal.

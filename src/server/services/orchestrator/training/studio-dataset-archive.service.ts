@@ -1,3 +1,5 @@
+import { createOrchestratorClient } from '~/server/services/orchestrator/client';
+import { getSystemOrchestratorToken } from '~/server/services/orchestrator/system-token';
 import { Upload } from '@aws-sdk/lib-storage';
 import {
   parseBlobVerdictHeaders,
@@ -10,13 +12,11 @@ import { TRPCError } from '@trpc/server';
 import archiver from 'archiver';
 import { PassThrough, pipeline } from 'stream';
 import { env } from '~/env/server';
-import { getSystemOrchestratorToken } from '~/server/services/orchestrator/system-token';
 import { UploadType } from '~/server/common/enums';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-token';
 import { deleteFilesForModelVersionCache } from '~/server/services/model-file.service';
-import { createOrchestratorClient } from '~/server/services/orchestrator/client';
 import { getWorkflow } from '~/server/services/orchestrator/workflows';
 import {
   createBoundedArchive,
@@ -177,6 +177,9 @@ const blockedPlaceholder = (url: string, baseUrl: string) => {
   }
 };
 
+/** The orchestrator refused the credential: the run fails and retries rather than skipping the item. */
+class BlobCredentialRefusedError extends Error {}
+
 async function fetchBlob({
   baseUrl,
   token,
@@ -206,6 +209,7 @@ async function fetchBlob({
         signal: AbortSignal.timeout(BLOB_FETCH_TIMEOUT_MS),
       }
     );
+    if (response.status === 401) throw new BlobCredentialRefusedError('blob read refused: 401');
     if (!response.ok) return null;
     return {
       bytes: Buffer.from(await response.arrayBuffer()),
@@ -217,7 +221,8 @@ async function fetchBlob({
         blockedReasonOf(parseBlobVerdictHeaders(response.headers, response.status)) ??
         (blockedPlaceholder(response.url, baseUrl) ? 'blocked' : null),
     };
-  } catch {
+  } catch (error) {
+    if (error instanceof BlobCredentialRefusedError) throw error;
     return null;
   }
 }
@@ -227,13 +232,14 @@ async function fetchBlob({
 async function uploadDatasetZip({
   items,
   baseUrl,
-  token,
+  getToken,
   workflowId,
   key,
 }: {
   items: DatasetItem[];
   baseUrl: string;
-  token: string;
+  /** Read per blob: the service token can expire partway through a long run. */
+  getToken: () => Promise<string>;
   workflowId: string;
   key: string;
 }) {
@@ -280,7 +286,7 @@ async function uploadDatasetZip({
   const rated: RatedEntry[] = [];
   try {
     for (const [index, item] of items.entries()) {
-      const blob = await fetchBlob({ baseUrl, token, air: item.air, workflowId });
+      const blob = await fetchBlob({ baseUrl, token: await getToken(), air: item.air, workflowId });
       if (!blob) continue;
       // A blocked blob is left out, with its caption: what came back is the placeholder. It counts
       // as unrated, so the zip is never fully rated.
@@ -308,7 +314,8 @@ async function uploadDatasetZip({
     await upload.abort().catch(() => undefined);
     body.destroy();
     await uploaded;
-    throw uploadError ?? e;
+    // The abort above sets uploadError, which would hide the refused credential behind it.
+    throw e instanceof BlobCredentialRefusedError ? e : uploadError ?? e;
   }
 
   if (!(await uploaded)) throw uploadError;
@@ -407,7 +414,8 @@ export async function archiveStudioDataset(fileId: number): Promise<StudioDatase
       `${file.modelVersionId}_training_data.zip`
     );
     const { items, total } = dataset;
-    const stored = await uploadDatasetZip({ items, baseUrl, token, workflowId, key });
+    const getToken = ownerClosed ? getSystemOrchestratorToken : async () => token;
+    const stored = await uploadDatasetZip({ items, baseUrl, getToken, workflowId, key });
     const sizeKB = bytesToKB(stored.bytes);
     const archived: StudioDatasetArchive = {
       status: 'archived',

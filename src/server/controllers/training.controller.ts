@@ -1,7 +1,9 @@
+import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
+import { systemOrchestratorFetch } from '~/server/services/orchestrator/system-token';
+import { outboundFetch } from '~/server/utils/fetch-timeout';
+import { env } from '~/env/server';
 import type { WorkflowStatus } from '@civitai/orchestration-client';
 import { TRPCError } from '@trpc/server';
-import { env } from '~/env/server';
-import { getSystemOrchestratorToken } from '~/server/services/orchestrator/system-token';
 import type { Context } from '~/server/createContext';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
@@ -22,7 +24,6 @@ import {
   throwNotFoundError,
   throwRateLimitError,
 } from '~/server/utils/errorHandling';
-import { outboundFetch } from '~/server/utils/fetch-timeout';
 
 const logWebhook = (data: MixedObject) => {
   logToAxiom(
@@ -165,7 +166,7 @@ const getWorkflowFromVersion = async (modelVersionId: number) => {
   }
 
   const workflow = await getWorkflow({
-    token: await getSystemOrchestratorToken(),
+    client: internalOrchestratorClient,
     path: { workflowId },
   });
 
@@ -205,18 +206,12 @@ const moderateTrainingData = async ({
   if (!env.ORCHESTRATOR_ENDPOINT) throw throwInternalServerError('No orchestrator endpoint');
 
   try {
-    const response = await outboundFetch(
-      `${env.ORCHESTRATOR_ENDPOINT}/v1/manager/workflows/${encodeURIComponent(
-        workflowId
-      )}/moderation-gate`,
+    const response = await systemOrchestratorFetch(
+      `/v1/manager/workflows/${encodeURIComponent(workflowId)}/moderation-gate`,
       {
-        timeoutMs: 30_000,
         method: 'POST',
         body: JSON.stringify({ approved: approve }),
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${await getSystemOrchestratorToken()}`,
-        },
+        headers: { 'Content-Type': 'application/json' },
       }
     );
 

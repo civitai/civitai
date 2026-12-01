@@ -1,4 +1,4 @@
-import { getSystemOrchestratorToken } from '~/server/services/orchestrator/system-token';
+import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
 import { dbRead } from '~/server/db/client';
 import { REDIS_KEYS } from '~/server/redis/client';
 import type { ResourceLoadAvailability } from '~/server/schema/resource-load.schema';
@@ -79,7 +79,7 @@ async function fetchResourceResidency(modelVersionIds: number[]) {
       return;
     }
     const response = await getModelClient({
-      token: await getSystemOrchestratorToken(),
+      client: internalOrchestratorClient,
       air: modelVersionToAir(version),
     });
     entries[version.id] = {

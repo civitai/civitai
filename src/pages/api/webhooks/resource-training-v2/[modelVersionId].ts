@@ -1,7 +1,7 @@
+import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
 import { WorkflowStatus } from '@civitai/orchestration-client';
 import * as z from 'zod';
 import { env } from '~/env/server';
-import { getSystemOrchestratorToken } from '~/server/services/orchestrator/system-token';
 import { SignalMessages } from '~/server/common/enums';
 import { dbWrite } from '~/server/db/client';
 import { trainingCompleteEmail, trainingFailEmail } from '~/server/email/templates';
@@ -68,7 +68,7 @@ export default WebhookEndpoint(async (req, res) => {
     case 'succeeded':
       try {
         const workflow = await getWorkflow({
-          token: await getSystemOrchestratorToken(),
+          client: internalOrchestratorClient,
           path: { workflowId },
         });
 

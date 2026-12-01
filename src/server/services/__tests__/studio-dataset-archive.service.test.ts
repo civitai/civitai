@@ -320,6 +320,20 @@ describe('archiveStudioDataset for an owner who can no longer be minted a token'
     expect(swaps()[0].data.visibility).toBe('Private');
   });
 
+  it('retries the run instead of storing a partial zip when a blob read is refused', async () => {
+    dbMock.dbWrite.modelFile.findUnique.mockResolvedValue(placeholder({}, banned));
+    getWorkflow.mockResolvedValue(workflowWith([{ air: 'AAA.png' }, { air: 'BBB.png' }]));
+    fetchMock
+      .mockResolvedValueOnce(blobResponse('png-bytes', 'image/png'))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }));
+
+    await expect(archiveStudioDataset(7)).resolves.toMatchObject({ outcome: 'retry' });
+    expect(uploads.stored).toHaveLength(0);
+    expect(dbMock.dbWrite.modelFile.update.mock.calls[0][0].data.metadata).not.toHaveProperty(
+      'datasetArchive'
+    );
+  });
+
   it('still reads an owner in good standing with their own token', async () => {
     dbMock.dbWrite.modelFile.findUnique.mockResolvedValue(placeholder());
 

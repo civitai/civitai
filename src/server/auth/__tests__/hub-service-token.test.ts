@@ -70,4 +70,13 @@ describe('hubServiceToken', () => {
     expect((await hubServiceToken('https://a.test', client).call(send)).status).toBe(401);
     expect(send).toHaveBeenCalledTimes(2);
   });
+
+  it('mints a fresh token after invalidate', async () => {
+    hub.mockResolvedValueOnce(issued('rejected')).mockResolvedValueOnce(issued('fresh'));
+    const source = hubServiceToken('https://a.test', client);
+
+    expect(await source.token()).toBe('rejected');
+    await source.invalidate();
+    expect(await source.token()).toBe('fresh');
+  });
 });

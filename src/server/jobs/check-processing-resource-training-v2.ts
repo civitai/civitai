@@ -1,8 +1,6 @@
+import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
+import { isSystemOrchestratorConfigured } from '~/server/services/orchestrator/system-token';
 import { TrainingStatus } from '~/shared/utils/prisma/enums';
-import {
-  getSystemOrchestratorToken,
-  isSystemOrchestratorConfigured,
-} from '~/server/services/orchestrator/system-token';
 import { updateTrainingWorkflowRecords } from '~/server/services/training.service';
 import { dbRead } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
@@ -50,7 +48,7 @@ export const checkProcessingResourceTrainingV2 = createJob(
 
         try {
           const workflow = await getWorkflow({
-            token: await getSystemOrchestratorToken(),
+            client: internalOrchestratorClient,
             path: { workflowId },
           });
 
