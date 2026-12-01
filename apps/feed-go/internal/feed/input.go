@@ -525,9 +525,9 @@ func parseInput(m map[string]any, unsupported []string, absent map[string]bool, 
 	}
 	if v, ok := m["include"]; ok && v != nil {
 		// The default is ['cosmetics']; 'meta' is what withMeta adds. Anything else falls back here:
-		// 'metaSelect' hydrates more and is not ported, nor is 'tags' for the gallery (image.getInfinite
-		// answers it: includeTags); image.getInfinite removes the 'count'/'report' it never reads
-		// before this runs (withoutUnreadIncludes).
+		// 'metaSelect' (image.getInfinite reads it apart with InfinitePorts.MetaSelect, before this
+		// runs), and 'tags' for the gallery (image.getInfinite answers it: includeTags); image.getInfinite
+		// removes the 'count'/'report' it never reads before this runs (withoutUnreadIncludes).
 		list, ok := v.([]any)
 		if !ok {
 			return nil, fallback.New("input-invalid")

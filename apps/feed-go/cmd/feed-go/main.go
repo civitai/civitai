@@ -778,13 +778,15 @@ func run(log *slog.Logger) error {
 			ShowcaseMiss:        cfg.InfiniteServeShowcaseMiss,
 			// FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR: a VIEW contributor's collection page.
 			CollectionContributor: cfg.InfiniteServeCollectionContributor,
-			NotPublished:          cfg.InfiniteServeInputNotPublished,
-			Scheduled:             cfg.InfiniteServeInputScheduled,
-			JumpTo:                cfg.InfiniteServeInputJumpTo,
-			IncludeBaseModel:      cfg.InfiniteServeInputIncludeBaseModel,
-			Hidden:                cfg.InfiniteServeInputHidden,
-			ImageID:               cfg.InfiniteServeInputImageID,
-			UnknownKey:            cfg.InfiniteServeInputUnknownKey,
+			// FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT: each image's cached meta for 'metaSelect'.
+			MetaSelect:       cfg.InfiniteServeIncludeMetaSelect,
+			NotPublished:     cfg.InfiniteServeInputNotPublished,
+			Scheduled:        cfg.InfiniteServeInputScheduled,
+			JumpTo:           cfg.InfiniteServeInputJumpTo,
+			IncludeBaseModel: cfg.InfiniteServeInputIncludeBaseModel,
+			Hidden:           cfg.InfiniteServeInputHidden,
+			ImageID:          cfg.InfiniteServeInputImageID,
+			UnknownKey:       cfg.InfiniteServeInputUnknownKey,
 		},
 		// A collection's Random seed: the system redis key, read-only.
 		RandomSeed: &feed.RandomSeed{Sys: sys},
@@ -1283,6 +1285,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE", cfg.InfiniteAnswerFeedUnavailable,
 		"FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME", cfg.InfiniteAnswerFeedUnavailableNoTime,
 		"FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR", cfg.InfiniteServeCollectionContributor,
+		"FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT", cfg.InfiniteServeIncludeMetaSelect,
 		"FEED_GO_INFINITE_SERVE_INPUT_HUB_ID", cfg.InfiniteServeInputHubID, "user_hubs_flag_read", userHubs != nil)
 	log.Info("fixed answers", "FEED_GO_V1_MODELS_ANSWER_METHOD", cfg.V1ModelsAnswerMethod,
 		"FEED_GO_V1_MODELS_ID_SERVE_METHODS", cfg.V1ModelsIDServeMethods,

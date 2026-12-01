@@ -153,6 +153,9 @@ type goldenFixture struct {
 		// ServeCollectionContributor is FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR (infinite/
 		// fixtures; absent: off, a VIEW contributor's private collection page falls back).
 		ServeCollectionContributor bool `json:"serveCollectionContributor"`
+		// ServeIncludeMetaSelect is FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT (infinite/
+		// include-meta-select-*): an `include` holding 'metaSelect' served with each image's meta object.
+		ServeIncludeMetaSelect bool `json:"serveIncludeMetaSelect"`
 		// ServeNotPublished, ServeScheduled, ServeJumpTo, ServeIncludeBaseModel, ServeHidden, ServeImageID
 		// and ServeUnknownKey are FEED_GO_INFINITE_SERVE_INPUT_NOT_PUBLISHED / _SCHEDULED / _JUMP_TO /
 		// _INCLUDE_BASE_MODEL / _HIDDEN / _IMAGE_ID / _UNKNOWN_KEY (infinite/ fixtures; absent: off, the
@@ -2105,6 +2108,7 @@ func goldenSetupMode(t testing.TB, fx *goldenFixture, writeBack bool) *goldenEnv
 			HubID: fx.Config.ServeHubID, JudgeScore: fx.Config.ServeJudgeScore, HatTurfIgnored: fx.Config.ServeHatTurfIgnored,
 			HatTurf:      fx.Config.ServeHatTurf,
 			ShowcaseMiss: fx.Config.ServeShowcaseMiss, CollectionContributor: fx.Config.ServeCollectionContributor,
+			MetaSelect:   fx.Config.ServeIncludeMetaSelect,
 			NotPublished: fx.Config.ServeNotPublished, Scheduled: fx.Config.ServeScheduled, JumpTo: fx.Config.ServeJumpTo,
 			IncludeBaseModel: fx.Config.ServeIncludeBaseModel, Hidden: fx.Config.ServeHidden, ImageID: fx.Config.ServeImageID,
 			UnknownKey: fx.Config.ServeUnknownKey},

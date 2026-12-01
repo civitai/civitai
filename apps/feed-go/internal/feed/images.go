@@ -253,6 +253,8 @@ type Hydrated struct {
 	// `tags: undefined`.
 	Tags           map[int][]any
 	VisibleModel3D map[int]bool
+	// Meta is each image's imageMetaCache value with 'metaSelect' (nil without it: every `meta` null).
+	Meta map[int]any
 	// Resources is imageResourcesCache.fetch over the page (`includeBaseModel`, image.getInfinite
 	// only); nil when not asked for, and then no image carries resources (`imageResources` undefined).
 	Resources map[int][]hydrate.ImageResource
@@ -274,6 +276,8 @@ func Hydrate(ctx context.Context, h Hydrator, rows []RawImage, viewer Viewer, vi
 // creators' profile pictures, the cosmetics (user cosmetics and image frames) and the votable tags.
 type includes struct {
 	profilePictures, cosmetics, tags bool
+	// metaSelect: 'metaSelect' (image.getInfinite only): imageMetaCache read, Hydrated.Meta set.
+	metaSelect bool
 	// baseModel is the input's `includeBaseModel` (image.getInfinite only).
 	baseModel bool
 }
@@ -291,6 +295,7 @@ func hydrateRows(ctx context.Context, h Hydrator, rows []RawImage, viewer Viewer
 		NoProfilePictures: !inc.profilePictures,
 		NoCosmetics:       !inc.cosmetics,
 		Tags:              inc.tags,
+		MetaSelect:        inc.metaSelect,
 	}
 	var model3dIDs []int
 	for _, r := range rows {
@@ -316,6 +321,12 @@ func hydrateRows(ctx context.Context, h Hydrator, rows []RawImage, viewer Viewer
 	}
 	if inc.tags {
 		out.Tags = p.Tags
+	}
+	if inc.metaSelect {
+		out.Meta = p.Meta
+		if out.Meta == nil {
+			out.Meta = map[int]any{}
+		}
 	}
 	if inc.baseModel {
 		// `includeBaseModel ? imageResourcesCache.fetch(imageIds) : undefined`, beside the page's other

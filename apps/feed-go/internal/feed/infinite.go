@@ -35,6 +35,8 @@ import (
 // creator, post and tag scopes.
 type InfiniteInput struct {
 	Input
+	// MetaSelect is `include` holding 'metaSelect' (InfinitePorts.MetaSelect): each image's meta read.
+	MetaSelect bool
 	// UserID is the creator scope (`userId`); 0 = none.
 	UserID int
 	// Username is the creator scope by name (`username`, usernameSchema); resolved to an id when
@@ -164,6 +166,10 @@ type InfinitePorts struct {
 	// read is granted only by the viewer's contributor row holding VIEW is answered with the page any
 	// reader gets (collectionReadable). Off, it is the `collection-contributor` fallback.
 	CollectionContributor bool
+	// MetaSelect is FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT: an `include` holding 'metaSelect' is
+	// answered with each image's `meta` as getAllImagesUncaptured sets it (imageMetaCache.fetch's
+	// value, `imageMetas[id] ?? null`). Off, it is the `input-include` fallback.
+	MetaSelect bool
 	// NotPublished is FEED_GO_INFINITE_SERVE_INPUT_NOT_PUBLISHED: compute a request with a truthy
 	// `notPublished`. Off, it is the `input-notPublished` fallback.
 	NotPublished bool
@@ -327,6 +333,10 @@ func ParseInfiniteWith(m map[string]any, ports InfinitePorts) (*InfiniteInput, e
 		}
 	}
 	parsed := withoutUnreadIncludes(m)
+	metaSelect := false
+	if ports.MetaSelect {
+		parsed, metaSelect = withoutInclude(parsed, "metaSelect")
+	}
 	if collectionSort != "" {
 		parsed = without(parsed, "sort")
 	}
@@ -361,7 +371,7 @@ func ParseInfiniteWith(m map[string]any, ports InfinitePorts) (*InfiniteInput, e
 	if err != nil {
 		return nil, err
 	}
-	in := &InfiniteInput{Input: *base, Hat: hat}
+	in := &InfiniteInput{Input: *base, Hat: hat, MetaSelect: metaSelect}
 	if collectionSort != "" {
 		in.Sort = collectionSort
 	}
@@ -755,10 +765,35 @@ func withoutUnreadIncludes(m map[string]any) map[string]any {
 	return out
 }
 
-// hydration is what the include list hydrates: 'profilePictures', 'cosmetics' and 'tags'.
+// withoutInclude is m with every `include` entry equal to name removed (a copy), and whether it held
+// one; m itself when it holds none. A non-list `include` is left for parseInput to judge.
+func withoutInclude(m map[string]any, name string) (map[string]any, bool) {
+	list, ok := m["include"].([]any)
+	if !ok {
+		return m, false
+	}
+	kept := make([]any, 0, len(list))
+	for _, e := range list {
+		if e != name {
+			kept = append(kept, e)
+		}
+	}
+	if len(kept) == len(list) {
+		return m, false
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	out["include"] = kept
+	return out, true
+}
+
+// hydration is what the include list hydrates: 'profilePictures', 'cosmetics', 'tags' and
+// 'metaSelect'.
 func (in *InfiniteInput) hydration() includes {
 	return includes{profilePictures: in.IncludeProfilePictures, cosmetics: in.IncludeCosmetics, tags: in.IncludeTags,
-		baseModel: in.IncludeBaseModel}
+		metaSelect: in.MetaSelect, baseModel: in.IncludeBaseModel}
 }
 
 // prioritized is getAllImages' prioritizeUser: a non-empty prioritizedUserIds.
@@ -1853,9 +1888,9 @@ func fetchInfiniteRows(ctx context.Context, d *InfiniteDeps, q ImagesQuery, view
 
 // BuildInfiniteImages is getAllImagesUncaptured's per-image transform under stripImageForInfiniteWire
 // only (image.getInfinite does not apply the gallery's stripImageForAsPostsWire): the gallery wire
-// plus `availability`, `meta` (null: 'metaSelect' is not ported), `baseModel` (undefined without
-// `includeBaseModel`; with it, its resources' and `modelVersionIds` / `modelVersionIdsManual` too) and
-// `judgeScore` (null outside a collection; in one,
+// plus `availability`, `meta` (the imageMetaCache value with 'metaSelect', else null), `baseModel`
+// (undefined without `includeBaseModel`; with it, its resources' and `modelVersionIds` /
+// `modelVersionIdsManual` too) and `judgeScore` (null outside a collection; in one,
 // parseJudgeScore(note), whose unmodelled scores fetchInfiniteRows has already handed back). A
 // collection page's row also carries `collectionItemStatus` and `collectionItemAddedById` (the
 // SELECT's columns, after `restricted`). The publish filter is BuildImages'.
@@ -1904,7 +1939,12 @@ func BuildInfiniteImages(rows []RawImage, hy *Hydrated, viewer Viewer, now time.
 			case "minor":
 				wire = append(wire, superjson.Field{Key: "availability", Val: availability})
 			case "thumbnailUrl":
-				wire = append(wire, superjson.Field{Key: "meta", Val: nil})
+				// `imageMeta?.[i.id] ?? null`: the fetched value with 'metaSelect' (Hydrated.Meta), else null.
+				var meta any
+				if hy != nil && hy.Meta != nil {
+					meta = hy.Meta[img.ID]
+				}
+				wire = append(wire, superjson.Field{Key: "meta", Val: meta})
 			case "user":
 				wire = append(wire, superjson.Field{Key: "baseModel", Val: baseModel})
 			case "modelVersionIds", "modelVersionIdsManual":
