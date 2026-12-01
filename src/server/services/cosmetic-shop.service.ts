@@ -1343,6 +1343,8 @@ export const purchaseCosmeticShopItem = async ({
       creatorMysteryPacksEnabled,
       countryCode,
     });
+  // All-Blue is the daily mystery box's alone; everything else takes Blue first, if at all.
+  if (payWith === 'blue') throw throwBadRequestError('This item does not accept Blue Buzz');
 
   const isPack = shopItem.cosmeticId == null || !shopItem.cosmetic;
   // Random, not a timestamp, without a key. This id is both the purchase row's

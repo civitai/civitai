@@ -73,7 +73,7 @@ const view = (overrides: Partial<MysteryBoxView> = {}): MysteryBoxView => ({
   version: 3,
   team: 'Pink',
   art: null,
-  listing: { shopItemId: 42, title: 'Box', unitAmount: 500, availableTo: null },
+  listing: { shopItemId: 42, title: 'Box', unitAmount: 500, availableTo: null, dailyBlue: null },
   packListing: {
     shopItemId: 43,
     title: 'Box 3-pack',
