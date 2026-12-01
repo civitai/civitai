@@ -1,6 +1,11 @@
 import { sql, type Expression, type ExpressionBuilder, type SqlBool } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
+import { heldPHashTwinSql, ownerHeldImageSql } from '@civitai/shared/held-media';
+import { GRACE_PRIOR_NEEDS_REVIEW_KEY } from '@civitai/shared/account-deletion-grace';
+import { PERSON_REVIEW_FLAGS } from '@civitai/shared/image-review-types';
 import {
+  imageNotCsamHeld,
+  imageNotPersonFlagged,
   modReviewContent as modReviewContentFromTables,
   noOpenImagePull,
   noOpenImageReport,
@@ -9,7 +14,12 @@ import {
   servableImageContent as servableImageContentFromTables,
 } from '@civitai/db/knights';
 import { inlineSql, offlineDb } from './offline-sql';
-import { gateExclusions } from './skill-check/exclusions';
+import {
+  gateExclusions,
+  minorSignalLevel,
+  minorSignalScan,
+  skillCheckExclusion,
+} from './skill-check/exclusions';
 
 type Joined = DB & { img: DB['Image']; p: DB['Post'] };
 type Builder = ExpressionBuilder<Joined, 'img' | 'p'>;
@@ -58,6 +68,60 @@ export function imageGateViewSql(): string {
       .compile()
   );
 }
+
+/** `legs` ANDed, as SQL over `img` alone, its parameters written in. */
+function imagePredicateSql(legs: (eb: Builder) => Expression<SqlBool>[]): string {
+  const text = inlineSql(
+    offlineDb()
+      .selectFrom('Image as img')
+      .innerJoin('Post as p', 'p.id', 'img.postId')
+      .select((eb) => eb.and(legs(eb)).as('passes'))
+      .compile()
+  );
+  const match = /^select (.*) as "passes" from /s.exec(text);
+  if (!match) throw new Error(`Unexpected compiled SQL: ${text}`);
+  // The view has no Post join.
+  if (/"p"\.|\bp\./.test(match[1])) throw new Error(`Reads the post: ${match[1]}`);
+  return match[1];
+}
+
+/**
+ * `imageNotPersonFlagged`, and no minor or real-person review (`PERSON_REVIEW_FLAGS`), as SQL over `img`. The label
+ * store's `training_examples` view reads this, written into its migration between the generated markers;
+ * `label-store-flags.test.ts` fails if that copy differs.
+ */
+export function labelStoreImageFlagsSql(): string {
+  // A grace block (the owner deleted their account) moves needsReview into metadata; the review still stands.
+  const priorReview = sql<string | null>`img.metadata ->> ${sql.lit(GRACE_PRIOR_NEEDS_REVIEW_KEY)}`;
+  return imagePredicateSql((eb) => [
+    ...imageNotPersonFlagged(eb),
+    eb.or([
+      eb('img.needsReview', 'is', null),
+      eb('img.needsReview', 'not in', PERSON_REVIEW_FLAGS),
+    ]),
+    eb.or([eb(priorReview, 'is', null), eb(priorReview, 'not in', PERSON_REVIEW_FLAGS)]),
+  ]);
+}
+
+/**
+ * What `training_examples` reads: the gate's CSAM and minor legs, plus three it does not read (the owner leg for any
+ * block, `minorSignalLevel`, a pHash twin of a held image). True when none holds the image. Written into the label
+ * store's migration like `labelStoreImageFlagsSql`.
+ */
+export function labelStoreHeldSql(): string {
+  return imagePredicateSql((eb) => [
+    ...imageNotCsamHeld(),
+    // The gate's owner leg skips an AiNotVerified block, which the gate refuses on its own; this view does not.
+    sql<SqlBool>`NOT ${sql.raw(ownerHeldImageSql('img'))}`,
+    ...LABEL_STORE_EXCLUSIONS.map((name) => skillCheckExclusion(name)(eb)),
+    minorSignalScan(eb),
+    minorSignalLevel(eb),
+    sql<SqlBool>`NOT ${sql.raw(heldPHashTwinSql('img'))}`,
+  ]);
+}
+
+/** The skill-check exclusions `labelStoreHeldSql` carries. */
+export const LABEL_STORE_EXCLUSIONS = ['csam-signal', 'reported-image', 'minor-or-poi-model'];
 
 /**
  * `column` of "KnightsImageGate" for `img`. Carries the JIT marker: the view still runs the CSAM subplans.

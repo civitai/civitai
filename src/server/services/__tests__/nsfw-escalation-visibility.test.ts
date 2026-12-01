@@ -112,6 +112,7 @@ describe('crucible escalated by a text scan', () => {
       ingestion: data.ingestion,
       textNsfw: data.textNsfw,
       nsfwLevel: data.nsfwLevel as number,
+      startingImageNsfwLevel: 0,
       image: {
         ingestion: 'Scanned',
         nsfwLevel: coverLevel,

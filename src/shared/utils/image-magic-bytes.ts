@@ -61,7 +61,7 @@ function ascii4(b: Uint8Array, offset: number): string {
 }
 
 /** The ftyp major brand, and the compatible brands within the declared box size. */
-function ftypBrands(b: Uint8Array): { major: string; compatible: string[] } | null {
+export function ftypBrands(b: Uint8Array): { major: string; compatible: string[] } | null {
   if (b.length < 12 || !matchesAt(b, FTYP, 4)) return null;
   const boxSize = ((b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3]) >>> 0;
   const end = Math.min(boxSize, b.length, 16 + 4 * FTYP_MAX_COMPATIBLE_BRANDS);

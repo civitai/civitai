@@ -657,6 +657,14 @@ func run(log *slog.Logger) error {
 		Gallery:  &feed.GalleryStore{Cache: cache, Prefix: cfg.CacheKeyPrefix, DB: pool},
 		Addons:   addons,
 		Blocked:  blocked,
+		// A gallery request with a postId resolves the post's model for its gates (FEED_GO_GALLERY_SERVE_INPUT_POST_ID).
+		Models: sources,
+		// The gallery's creator scope resolves a `username` on the replica (FEED_GO_GALLERY_SERVE_INPUT_USER).
+		Usernames: sources,
+		// The gallery's `newCreators` reads the boards' cached entries, read-only (FEED_GO_GALLERY_SERVE_FILTER_KEYS).
+		NewCreators: &feed.NewCreatorBoards{Cache: cache, Prefix: cfg.CacheKeyPrefix},
+		// A gallery-settings miss rebuilt as Node does (FEED_GO_GALLERY_SERVE_GALLERY_SETTINGS_MISS).
+		GalleryHolds: sources,
 		Config: feed.Config{
 			CreatorPromotions:       feed.ParsePromotionAudience(cfg.CreatorPromotion),
 			LazyPostImages:          cfg.LazyPostImages,
@@ -664,7 +672,13 @@ func run(log *slog.Logger) error {
 			PrioritizedVersionCache: cfg.PrioritizedVersionCache,
 			VisibleDecorationEvents: cfg.DecorationEvents,
 			CompletionConcurrency:   cfg.CompletionConcurrency,
-			Gallery:                 feed.GalleryPorts{Scheduled: cfg.GalleryServeInputScheduled},
+			Gallery: feed.GalleryPorts{
+				Scheduled: cfg.GalleryServeInputScheduled, PostID: cfg.GalleryServeInputPostID,
+				StrippedKeys: cfg.GalleryServeStrippedKeys, Hidden: cfg.GalleryServeInputHidden,
+				Creator: cfg.GalleryServeInputUser, SettingsMiss: cfg.GalleryServeGallerySettingsMiss,
+				FilterKeys:    cfg.GalleryServeFilterKeys,
+				UnmappedSorts: cfg.GalleryAnswerUnmappedSorts,
+			},
 		},
 	}
 	// The hourly API-key lastUsedAt write (FEED_GO_BEARER_LAST_USED_WRITE), through its own pool.
@@ -1004,6 +1018,8 @@ func run(log *slog.Logger) error {
 		ServeCrawlers: cfg.ServeCrawlers,
 		// FEED_GO_AS_POSTS_METRICS_FULL_WAIT: an exhausted metrics lock wait continued to Node's budget.
 		AsPostsMetricsFullWait: cfg.AsPostsMetricsFullWait && sources.Compute != nil && sources.Compute.MetricsFullWait != nil,
+		// FEED_GO_AS_POSTS_FEED_HYDRATE_RETRY: an empty gallery feed hydrate read once more after a pause.
+		AsPostsHydrateEmptyRetry: cfg.AsPostsFeedHydrateRetry,
 
 		// The fixed answers (each default off): a request-decided Node answer written here.
 		V1ModelsAnswerMethod:       cfg.V1ModelsAnswerMethod,
@@ -1040,10 +1056,12 @@ func run(log *slog.Logger) error {
 		V1ImagesBearerAuth:   mc.ImagesBearerAuth,
 		ServeV1ImagesBearer:  mc.ImagesServeBearer,
 		ServeV1ImagesSession: mc.ImagesServeSession,
-		Associated:           associated,
-		Search:               searchDeps,
-		SearchProfanity:      searchProfanity,
-		ServeSearch:          sc.Serve,
+		// FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN: the images route's `?token=` API keys.
+		ServeV1ImagesQueryToken: mc.ImagesServeQueryToken,
+		Associated:              associated,
+		Search:                  searchDeps,
+		SearchProfanity:         searchProfanity,
+		ServeSearch:             sc.Serve,
 		// FEED_GO_SEARCH_SERVE_PROFANITY: the SFW site's profanity refusal (422) written here.
 		SearchServeProfanity: sc.ServeProfanity,
 		// FEED_GO_SEARCH_ANSWER_METHOD: the route's 405 and CORS preflight written here.
@@ -1151,7 +1169,14 @@ func run(log *slog.Logger) error {
 
 	public := server.PublicMux(srv)
 	log.Info("public image.getImagesAsPostsInfinite ports",
-		"FEED_GO_GALLERY_SERVE_INPUT_SCHEDULED", cfg.GalleryServeInputScheduled)
+		"FEED_GO_GALLERY_SERVE_INPUT_SCHEDULED", cfg.GalleryServeInputScheduled,
+		"FEED_GO_GALLERY_SERVE_INPUT_POST_ID", cfg.GalleryServeInputPostID,
+		"FEED_GO_GALLERY_SERVE_STRIPPED_KEYS", cfg.GalleryServeStrippedKeys,
+		"FEED_GO_GALLERY_SERVE_INPUT_HIDDEN", cfg.GalleryServeInputHidden,
+		"FEED_GO_GALLERY_SERVE_INPUT_USER", cfg.GalleryServeInputUser,
+		"FEED_GO_GALLERY_SERVE_GALLERY_SETTINGS_MISS", cfg.GalleryServeGallerySettingsMiss,
+		"FEED_GO_GALLERY_SERVE_FILTER_KEYS", cfg.GalleryServeFilterKeys,
+		"FEED_GO_GALLERY_ANSWER_UNMAPPED_SORTS", cfg.GalleryAnswerUnmappedSorts)
 	log.Info("public model.getAll", "FEED_GO_SERVE_MODEL_GETALL", cfg.ServeModelGetAll,
 		"FEED_GO_GETALL_SERVE_INPUT_IDS", cfg.GetAllServeInputIDs, "FEED_GO_GETALL_SERVE_INPUT_FOLLOWED", cfg.GetAllServeInputFollowed,
 		"FEED_GO_GETALL_SERVE_HIDE_PAID", cfg.GetAllServeHidePaid,
@@ -1207,7 +1232,8 @@ func run(log *slog.Logger) error {
 		"mounted", srv.V1ImagesFallback != nil,
 		"FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS", cfg.V1ImagesServeGallerySettingsMiss,
 		"FEED_GO_V1_IMAGES_BEARER_AUTH", mc.ImagesBearerAuth, "FEED_GO_V1_IMAGES_SERVE_BEARER", mc.ImagesServeBearer,
-		"FEED_GO_V1_IMAGES_SERVE_SESSION", mc.ImagesServeSession)
+		"FEED_GO_V1_IMAGES_SERVE_SESSION", mc.ImagesServeSession,
+		"FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN", mc.ImagesServeQueryToken)
 	log.Info("GET /api/v1/images legacy-path shapes", "FEED_GO_V1_IMAGES_SERVE_IMAGE_ID", cfg.V1ImagesServeImageID,
 		"FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY", cfg.V1ImagesServeModelOnly,
 		"FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS", cfg.V1ImagesIgnoreUnknownKeys)

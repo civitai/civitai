@@ -728,6 +728,8 @@ export const placementNotifications = createNotificationProcessor({
               p.status = 'approved'
               AND p."resolvedAt" IS NOT NULL
               AND p."resolvedAt" > '${lastSent}'
+              -- A Tree Farm ornament is approved the moment it is hung; nobody answered it.
+              AND (p.data ->> 'waiver') IS DISTINCT FROM 'event'
             )
             OR (
               -- The MODE the remover acted in, not their role. An OWNER removal

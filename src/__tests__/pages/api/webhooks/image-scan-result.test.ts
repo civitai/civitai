@@ -829,6 +829,117 @@ describe('image-scan-result webhook - pipeline tests', () => {
     expect(errorFlips).toHaveLength(0);
   });
 
+  describe('a video with more than one frame extraction', () => {
+    const tagFrame = (output?: unknown) => ({ $type: 'wdTagging', output });
+    const rateFrame = (output?: unknown) => ({ $type: 'mediaRating', output });
+    const repeatOf = (...frames: unknown[]) => ({ $type: 'repeat', output: { steps: frames } });
+    const tags = { tags: { 'some-tag': 0.9 }, rating: { general: 0.9 } };
+    const pass = { nsfwLevel: 'pg', isBlocked: false };
+    const blocked = { nsfwLevel: 'xxx', isBlocked: true, blockedReason: 'CSAM' };
+    const ingestionSignalsFor = (imageId: number) =>
+      vi
+        .mocked(signalClient.send)
+        .mock.calls.map(([message]: any) => message.data)
+        .filter((data: any) => data.imageId === imageId)
+        .map((data: any) => data.ingestion);
+    const errorFlips = () =>
+      mockDbWrite.$queryRaw.mock.calls.filter((call: any) => {
+        const strings = Array.isArray(call[0]) ? call[0] : call[0]?.strings ?? [];
+        return strings.join('').includes("'{retryCount}'");
+      });
+
+    it.each([
+      ['the second extraction', [pass, pass], [blocked]],
+      ['the first extraction', [blocked, pass], [pass]],
+    ])('blocks the video when a frame of %s is blocked', async (_, first, second) => {
+      await processImageScanWorkflow({
+        workflowId: 'workflow-video-two-extractions',
+        status: 'succeeded',
+        imageId: 60,
+        steps: [
+          repeatOf(tagFrame(tags), tagFrame(tags)),
+          repeatOf(...first.map(rateFrame)),
+          repeatOf(...second.map(() => tagFrame(tags))),
+          repeatOf(...second.map(rateFrame)),
+        ] as any,
+      });
+
+      expect(ingestionSignalsFor(60)).toEqual([ImageIngestionStatus.Blocked]);
+    });
+
+    it.each([
+      ['tagging', [tagFrame(tags), tagFrame()], [rateFrame(pass), rateFrame(pass)]],
+      ['rating', [tagFrame(tags), tagFrame(tags)], [rateFrame(pass), rateFrame()]],
+    ])(
+      'records an Error when a %s frame of the second extraction has no output',
+      async (_, secondTags, secondRatings) => {
+        await processImageScanWorkflow({
+          workflowId: 'workflow-video-second-extraction-incomplete',
+          status: 'succeeded',
+          imageId: 61,
+          steps: [
+            repeatOf(tagFrame(tags)),
+            repeatOf(rateFrame(pass)),
+            repeatOf(...secondTags),
+            repeatOf(...secondRatings),
+          ] as any,
+        });
+
+        expect(errorFlips()).toHaveLength(1);
+        expect(ingestionSignalsFor(61)).not.toContain(ImageIngestionStatus.Scanned);
+      }
+    );
+
+    it('records an Error when an extraction has no frame repeat of its own in the result', async () => {
+      await processImageScanWorkflow({
+        workflowId: 'workflow-video-extraction-without-repeats',
+        status: 'succeeded',
+        imageId: 63,
+        steps: [
+          { $type: 'videoFrameExtraction', name: 'videoFrames', output: {} },
+          { $type: 'repeat' },
+          { $type: 'repeat' },
+          { $type: 'videoFrameExtraction', name: 'videoFramesSpread', output: {} },
+          repeatOf(tagFrame(tags)),
+          repeatOf(rateFrame(pass)),
+        ] as any,
+      });
+
+      expect(errorFlips()).toHaveLength(1);
+      expect(ingestionSignalsFor(63)).not.toContain(ImageIngestionStatus.Scanned);
+    });
+
+    it.each(['wdTagging', 'mediaRating'])(
+      'records an Error when the second extraction returns no %s frames',
+      async (emptyType) => {
+        const submittedEmpty = (frameType: string) => ({
+          $type: 'repeat',
+          input: { template: { $type: frameType } },
+          output: {
+            steps:
+              frameType === emptyType
+                ? []
+                : [frameType === 'wdTagging' ? tagFrame(tags) : rateFrame(pass)],
+          },
+        });
+        await processImageScanWorkflow({
+          workflowId: 'workflow-video-second-extraction-empty',
+          status: 'succeeded',
+          imageId: 62,
+          steps: [
+            repeatOf(tagFrame(tags)),
+            repeatOf(rateFrame(pass)),
+            submittedEmpty('wdTagging'),
+            submittedEmpty('mediaRating'),
+          ] as any,
+        });
+
+        expect(errorFlips()).toHaveLength(1);
+        expect(ingestionSignalsFor(62)).not.toContain(ImageIngestionStatus.Scanned);
+      }
+    );
+  });
+
   // The imageScanning pipeline through the real shared stages; only the database, ClickHouse
   // and signals are faked. Scan outputs follow the shape the orchestrator returned on 2026-09-17.
   describe('imageScanning workflows through the shared pipeline', () => {
@@ -1089,6 +1200,69 @@ describe('image-scan-result webhook - pipeline tests', () => {
         ingestion: ImageIngestionStatus.Scanned,
         nsfwLevel: 8,
       });
+    });
+
+    const frameRepeat = (...frameSteps: unknown[]) => ({
+      $type: 'repeat',
+      status: 'succeeded',
+      input: { template: { $type: 'imageScanning' } },
+      output: { steps: frameSteps },
+    });
+
+    it.each([
+      ['the second extraction', 'pg', 'x'],
+      ['the first extraction', 'x', 'pg'],
+    ])('rates a video by its riskiest frame in %s', async (_, firstLevel, secondLevel) => {
+      await deliver(46, [
+        { $type: 'videoFrameExtraction', name: 'videoFrames', status: 'succeeded', output: {} },
+        frameRepeat(scanStep(scanOutput({ nsfwLevel: firstLevel }))),
+        {
+          $type: 'videoFrameExtraction',
+          name: 'videoFramesSpread',
+          status: 'succeeded',
+          output: {},
+        },
+        frameRepeat(scanStep(scanOutput({ nsfwLevel: secondLevel }))),
+      ]);
+
+      expect(verdictFor(46)).toMatchObject({
+        ingestion: ImageIngestionStatus.Scanned,
+        nsfwLevel: 8,
+      });
+    });
+
+    it('marks a video Error when an extraction has no frame repeat of its own in the result', async () => {
+      await deliver(49, [
+        { $type: 'videoFrameExtraction', name: 'videoFrames', status: 'succeeded', output: {} },
+        { $type: 'repeat', status: 'succeeded' },
+        {
+          $type: 'videoFrameExtraction',
+          name: 'videoFramesSpread',
+          status: 'succeeded',
+          output: {},
+        },
+        frameRepeat(scanStep(scanOutput({ nsfwLevel: 'pg' }))),
+      ]);
+
+      expect(errorFlipsFor(49)).toHaveLength(1);
+      expect(verdictFor(49)).toBeUndefined();
+    });
+
+    it('marks a video Error when the second extraction returns no frames', async () => {
+      await deliver(48, [frameRepeat(scanStep(scanOutput({ nsfwLevel: 'pg' }))), frameRepeat()]);
+
+      expect(errorFlipsFor(48)).toHaveLength(1);
+      expect(verdictFor(48)).toBeUndefined();
+    });
+
+    it('marks a video Error when a frame of the second extraction has no output', async () => {
+      await deliver(47, [
+        frameRepeat(scanStep(scanOutput({ nsfwLevel: 'pg' }))),
+        frameRepeat(scanStep(scanOutput({ nsfwLevel: 'pg' })), scanStep(undefined)),
+      ]);
+
+      expect(errorFlipsFor(47)).toHaveLength(1);
+      expect(verdictFor(47)).toBeUndefined();
     });
 
     it.each([

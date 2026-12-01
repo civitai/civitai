@@ -168,6 +168,30 @@ func (s *Server) v1ImagesBearer(serving bool) bool {
 	return s.V1ImagesBearerAuth
 }
 
+// v1ImagesCredential is auth.Resolver.ImagesCredentialWith on this path. Serving with
+// ServeV1ImagesQueryToken (FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN), a `?token=` with no Authorization
+// header is read (auth.ImagesOptions.QueryToken) and its class counted
+// (feed_go_v1_images_query_token_total), served or handed back alike. One answer is handed back here:
+// a token that stands for no session (a `:` token, the orchestrator service token: class signed-out)
+// on a request naming a session cookie (`v1-images-query-token-cookie`). Were that value a webhook
+// token, Node would read the cookies instead of answering signed out; a hit cannot be one (it is an API
+// key), so a key's request with a cookie is decided as the header key's is. The shadow (serving false)
+// is unchanged: the Node sampler never samples a `?token=` request.
+func (s *Server) v1ImagesCredential(ctx context.Context, r *http.Request, serving bool) (auth.ImagesViewer, error) {
+	opts := auth.ImagesOptions{QueryToken: serving && s.ServeV1ImagesQueryToken}
+	kv, class, err := s.Resolver.ImagesCredentialWith(ctx, r, opts)
+	if class == "" {
+		return kv, err
+	}
+	if s.Metrics != nil {
+		s.Metrics.V1ImagesQueryToken.WithLabelValues(EndpointV1Images, class).Inc()
+	}
+	if err == nil && class == auth.ImagesQueryTokenSignedOut && v1models.HasSessionCookie(r.Header) {
+		return auth.ImagesViewer{}, fallback.New("v1-images-query-token-cookie")
+	}
+	return kv, err
+}
+
 // v1APICredential reports whether an images request carries an API credential, read as loosely as
 // v1ModelsPreflight reads one: any Authorization line (an empty one included) or any non-empty `token`
 // query value (auth.AnyQueryToken). PublicEndpoint's own test (requestCarriesCallerCredentials) is no

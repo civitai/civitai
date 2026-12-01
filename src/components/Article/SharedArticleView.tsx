@@ -89,6 +89,7 @@ export function SharedArticleView({ article }: { article: SharedArticle }) {
                 content={article.contentJson}
                 fallbackHtml={article.content}
                 imageGuard={{ images: article.contentImages, nsfwLevel: article.nsfwLevel }}
+                loopVideos
               />
             </article>
           )}

@@ -64,6 +64,17 @@ export function heldImageSql(image: string): string {
 }
 
 /**
+ * Whether a CsamReport names the owner of the "Image" row aliased `image` (`heldUserSql`), whatever block the row
+ * carries; never the placeholder owner. `heldImageSql` skips an AiNotVerified block because its readers refuse any
+ * blocked image anyway; a reader that does not, such as training data, reads this instead. Never NULL.
+ */
+export function ownerHeldImageSql(image: string): string {
+  if (!/^[a-z_][a-z0-9_]*$/i.test(image)) throw new Error(`Bad table alias: ${image}`);
+  const owner = `${image}."userId"`;
+  return `(${owner} <> ${PLACEHOLDER_OWNER_ID} AND ${heldUserSql(owner)})`;
+}
+
+/**
  * Whether another image on the same stored url as the "Image" row aliased `image` is held by its
  * own state: a live row in the CSAM queue, blocked as CSAM (`heldItemImageSql`) or listed on any
  * CsamReport, or a moderator-deleted one that was in CSAM review or is listed. The same file must
@@ -95,33 +106,43 @@ export function heldImageKnownSql(image: string): string {
 }
 
 /**
+ * Whether the "ScanLabelItem" row aliased `item` carries a CSAM scan flag, a moderator CSAM vote or a CSAM hold. With
+ * `scanFlag: false` a scan flag alone does not count; with `hold: false` a hold alone does not.
+ */
+function csamLabelItemSql(
+  item: string,
+  { scanFlag = true, hold = true }: { scanFlag?: boolean; hold?: boolean } = {}
+): string {
+  const flagged = scanFlag
+    ? `
+        OR EXISTS (
+          SELECT 1 FROM "ScanLabelFlag" sf WHERE sf."itemId" = ${item}.id AND sf.snapshot ->> 'csam' = 'true'
+        )`
+    : '';
+  return `${hold ? `${item}."voidReason" = 'csam-hold'` : 'false'}${flagged}
+        OR EXISTS (
+          SELECT 1 FROM "ScanLabelVote" sv WHERE sv."itemId" = ${item}.id AND sv.reason = 'csam-realistic'
+        )`;
+}
+
+/**
  * Whether the "Image" row aliased `image` is marked as CSAM by a hash block, a scan flag, a
  * moderator vote or a CSAM hold on its label item. Not `heldImageSql`'s legs. With
  * `scanFlag: false` a scan flag alone does not count; with `hold: false` a hold alone does not.
  */
 export function csamSignalImageSql(
   image: string,
-  { scanFlag = true, hold = true }: { scanFlag?: boolean; hold?: boolean } = {}
+  options: { scanFlag?: boolean; hold?: boolean } = {}
 ): string {
   if (!/^[a-z_][a-z0-9_]*$/i.test(image)) throw new Error(`Bad table alias: ${image}`);
-  const id = `${image}.id`;
-  const flagged = scanFlag
-    ? `
-        OR EXISTS (
-          SELECT 1 FROM "ScanLabelFlag" sf WHERE sf."itemId" = si.id AND sf.snapshot ->> 'csam' = 'true'
-        )`
-    : '';
   return `(
     EXISTS (
       SELECT 1 FROM "BlockedImage" sb WHERE sb.hash = ${image}."pHash" AND sb.reason = 'CSAM'
     )
     OR EXISTS (
       SELECT 1 FROM "ScanLabelItem" si
-      WHERE si."imageId" = ${id} AND (
-        ${hold ? `si."voidReason" = 'csam-hold'` : 'false'}${flagged}
-        OR EXISTS (
-          SELECT 1 FROM "ScanLabelVote" sv WHERE sv."itemId" = si.id AND sv.reason = 'csam-realistic'
-        )
+      WHERE si."imageId" = ${image}.id AND (
+        ${csamLabelItemSql('si', options)}
       )
     )
   )`;
@@ -214,10 +235,10 @@ export const LISTED_IMAGE_IDS_SQL = `SELECT CASE WHEN rl_ids.id ~ '^[0-9]{1,18}$
   FROM (${CSAM_REPORT_LISTED_IMAGE_IDS_SQL}) rl_ids`;
 
 /**
- * Whether the "Image" row aliased `image` has the pHash of a held image: one held by its own row (in the
- * CSAM queue, or a CSAM block in its comma list), one whose owner a CsamReport names (`heldImageSql`'s owner
- * legs, with its exemptions), a CSAM hash in "BlockedImage", or an image listed on any CsamReport. It matches by pHash at any url; `sharedFileHeldImageSql` matches by url. The held pHashes are one uncorrelated subquery, which Postgres hashes once per statement,
- * so a row costs one hash probe. Never NULL.
+ * Whether the "Image" row aliased `image` has the pHash of a held image: held by its own row (as `heldImageSql`
+ * reads it) or by its owner (`ownerHeldImageSql`, whatever its block), by a CSAM hash block, by a CsamReport listing, or by a CSAM signal on its label item. It
+ * matches by pHash at any url; `sharedFileHeldImageSql` matches by url. The held pHashes are one uncorrelated subquery,
+ * hashed once per statement. Never NULL.
  */
 export function heldPHashTwinSql(image: string): string {
   if (!/^[a-z_][a-z0-9_]*$/i.test(image) || /^ht_/i.test(image))
@@ -239,8 +260,13 @@ export function heldPHashTwinSql(image: string): string {
         SELECT CASE WHEN ht_n."userId" ~ '^[0-9]{1,18}$' THEN (ht_n."userId")::bigint END
         FROM (${csamReportNamedUserIdsSql(() => 'true')}) ht_n
       ))
-      AND ht_o."userId" <> ${PLACEHOLDER_OWNER_ID} AND ht_o."blockedFor" IS DISTINCT FROM 'AiNotVerified'
+      AND ht_o."userId" <> ${PLACEHOLDER_OWNER_ID}
       AND ht_o."pHash" IS NOT NULL
+    UNION ALL
+    SELECT ht_s."pHash" FROM "ScanLabelItem" ht_si JOIN "Image" ht_s ON ht_s.id = ht_si."imageId"
+    WHERE ht_s."pHash" IS NOT NULL AND (
+        ${csamLabelItemSql('ht_si')}
+      )
     UNION ALL
     SELECT ht_l."pHash" FROM "Image" ht_l
     WHERE ht_l.id = ANY(ARRAY(${LISTED_IMAGE_IDS_SQL})) AND ht_l."pHash" IS NOT NULL

@@ -1,4 +1,6 @@
+import { S3Client } from '@aws-sdk/client-s3';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { envMock } from '~/__tests__/mocks/env.mock';
 import type * as RedisCaches from '~/server/redis/caches';
 import type * as TextScanSubmit from '~/server/services/text-scan/submit';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -34,6 +36,7 @@ vi.mock('~/server/services/job-queue.service', () => ({
 }));
 
 const { upsertCollection } = await import('~/server/services/collection.service');
+const { resetUploadBytesCheckMemo } = await import('~/server/services/upload-bytes-check');
 const { enqueueJobs } = await import('~/server/services/job-queue.service');
 const { scanEntityInBackground } = await import('~/server/services/text-scan/submit');
 
@@ -277,6 +280,36 @@ describe('upsertCollection authorization', () => {
       ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
       expect(redisMock.redis.mGet).toHaveBeenCalledTimes(1);
       expect(mockDbWrite.collection.update).not.toHaveBeenCalled();
+    });
+
+    // The checks inside the transaction get `tx`, which the upload bytes check never reads with.
+    it('reads the upload bytes of an id that names no row before the transaction, not in it', async () => {
+      arrange({ actorId: OWNER_ID });
+      withRows([]);
+      redisMock.redis.mGet.mockImplementation((async (keys: string[]) =>
+        keys.map((k) => (k.includes('upload-key-owner') ? String(OWNER_ID) : null))) as never);
+      resetUploadBytesCheckMemo();
+      envMock.set({
+        S3_IMAGE_B2_ACCESS_KEY: 'test-access',
+        S3_IMAGE_B2_SECRET_KEY: 'test-secret',
+        S3_IMAGE_B2_ENDPOINT: 'https://store.invalid',
+      });
+      const send = vi.spyOn(S3Client.prototype, 'send').mockImplementation((async () => ({
+        Body: { transformToByteArray: async () => new TextEncoder().encode('<html>') },
+        ETag: '"e"',
+      })) as never);
+      try {
+        await saveCover({ image: { id: 404, url: KEY, type: 'image' } });
+
+        expect(imageWrite()).toEqual({
+          create: expect.objectContaining({ url: KEY, userId: OWNER_ID }),
+        });
+        await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+        expect(send.mock.calls[0][0].input).toMatchObject({ Key: KEY });
+      } finally {
+        send.mockRestore();
+        envMock.reset();
+      }
     });
 
     it("connects the caller's own image by id, without checking the url it carries", async () => {

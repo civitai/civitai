@@ -2665,6 +2665,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
       await assertCanManageBlocks(ctx, input.modelId);
       // PAGE-ONLY LAUNCH GATE: installOnModel only ever targets a MODEL slot
       // (KNOWN_SLOT_IDS is the 3 model slots; the page slot never flows here),
@@ -4324,6 +4325,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
       if (!ctx.features.appBlocks) {
         throw new TRPCError({
           code: 'FORBIDDEN',
@@ -4598,6 +4600,7 @@ export const blocksRouter = router({
         })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
       const userId = ctx.user!.id;
       const { isAppConfirmedStepWithinLimitEnabled } = await import(
         '~/server/services/app-blocks-flag'
@@ -4697,6 +4700,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
       const userId = ctx.user!.id;
       const { isAppDailyLimitRaiseEnabled } = await import('~/server/services/app-blocks-flag');
       if (!ctx.features.appBlocks || !(await isAppDailyLimitRaiseEnabled({ user: ctx.user }))) {
@@ -5665,6 +5669,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
       // Resolve the appBlock once for both status check and manifest-driven
       // settings validation. Need the manifest + approvedScopes here.
       const block = await dbRead.appBlock.findUnique({
@@ -7896,6 +7901,7 @@ export const blocksRouter = router({
     .meta({ blockApiKeys: true })
     .input(blockQuoteGrantConsentInputSchema)
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "Buzz can't be spent while impersonating");
       return consentQuoteGrantFor(input.kind, ctx, ctx.user.id, input);
     }),
 
@@ -7909,6 +7915,7 @@ export const blocksRouter = router({
     .meta({ blockApiKeys: true })
     .input(blockStepQuoteStandingConsentInputSchema)
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "Buzz can't be spent while impersonating");
       return consentQuoteGrantStandingFor(ctx, ctx.user.id, input);
     }),
 
@@ -7949,6 +7956,7 @@ export const blocksRouter = router({
     .meta({ blockApiKeys: true })
     .input(blockOutputUnlockConfirmInputSchema)
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "Buzz can't be spent while impersonating");
       const auth = await authorizeOutputUnlockRequest(input.blockToken, ctx.user.id);
       const { deps, unlockService } = await outputUnlockDeps({
         ctx,
@@ -7995,6 +8003,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "Buzz can't be spent while impersonating");
       return consentQuoteGrantFor('training', ctx, ctx.user.id, input);
     }),
 

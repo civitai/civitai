@@ -460,6 +460,13 @@ describe('updateCrucible — while upcoming', () => {
     expect(update).not.toHaveBeenCalled();
   });
 
+  it('keeps a crucible with a starting-image check an image crucible', async () => {
+    findUnique.mockResolvedValue(upcoming({ startingImageMode: 'flag' }));
+
+    await expect(edit({ contentType: MediaType.video })).rejects.toThrow(/image crucibles only/);
+    expect(update).not.toHaveBeenCalled();
+  });
+
   it('refuses adding a base model that makes the other media type', async () => {
     findUnique.mockResolvedValue(upcoming());
 
