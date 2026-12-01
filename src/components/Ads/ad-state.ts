@@ -14,7 +14,6 @@ export type AdStateInput = {
   gated: boolean;
   /** One commit after mount, so a client-only `Gated` has had its chance to set `gated`. */
   mounted: boolean;
-  isDev: boolean;
 };
 
 /** Every rule that decides which ad scripts load and whether placements render. */
@@ -25,7 +24,7 @@ export function resolveAdState(input: AdStateInput) {
     (input.allowAds || !input.isMember) &&
     !input.adFreeRoute;
   // Where CIPA consent is required, ads wait for it.
-  const adsEnabled = !input.isDev && eligible && input.consent.allowed;
+  const adsEnabled = eligible && input.consent.allowed;
   const gatedPage = input.gated && !input.useDirectAds;
   const sparteo = !input.useDirectAds;
 
@@ -38,7 +37,7 @@ export function resolveAdState(input: AdStateInput) {
     /**
      * Google's consent tag doesn't wait for CIPA consent, since Sparteo needs it wherever it may run,
      * but it does wait for the region (neither required nor allowed while the region is pending). It
-     * still loads on gated pages, and in dev so its prompt can be tried (`?fc=alwaysshow&fctype=gdpr`).
+     * still loads on gated pages.
      */
     consentTag: sparteo && eligible && (input.consent.required || input.consent.allowed),
     sparteoTag: sparteo && input.mounted && adsEnabled && !gatedPage,

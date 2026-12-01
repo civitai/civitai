@@ -1,5 +1,5 @@
 import clsx from 'clsx';
-import type { ReactNode } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import { useCallback, useEffect, useState } from 'react';
 import { useAdsContext } from '~/components/Ads/AdsProvider';
 import { SupportUs } from '~/components/Ads/SupportUs';
@@ -20,6 +20,7 @@ export type AdFrameProps = {
   maxWidth?: number;
   preserveLayout?: boolean;
   className?: string;
+  style?: CSSProperties;
 };
 
 /**
@@ -33,6 +34,7 @@ export function AdFrame({
   maxWidth,
   preserveLayout = true,
   className,
+  style,
   children,
 }: AdFrameProps & { children?: (adSizes: AdSize[] | null | undefined) => ReactNode }) {
   const { adsBlocked } = useAdsContext();
@@ -66,6 +68,7 @@ export function AdFrame({
         maxHeight={maxHeight}
         maxWidth={maxWidth}
         className={frameClassName}
+        style={style}
         preserveLayout={preserveLayout}
       >
         {content}
@@ -77,7 +80,9 @@ export function AdFrame({
     <div
       className={frameClassName}
       style={
-        preserveLayout ? { minHeight: getMaxHeight(sizes, { maxHeight, maxWidth }) } : undefined
+        preserveLayout
+          ? { ...style, minHeight: getMaxHeight(sizes, { maxHeight, maxWidth }) }
+          : style
       }
     >
       {content}
@@ -138,6 +143,7 @@ function useAdSizes({
 
 function AdunitLutStyles({
   className,
+  style,
   children,
   lutSizes,
   maxHeight,
@@ -148,6 +154,7 @@ function AdunitLutStyles({
   maxHeight?: number;
   maxWidth?: number;
   className?: string;
+  style?: CSSProperties;
   children: ReactNode;
   preserveLayout: boolean;
 }) {
@@ -169,12 +176,13 @@ function AdunitLutStyles({
       style={
         preserveLayout && sizes
           ? {
+              ...style,
               minHeight: getMaxHeight(sizes, {
                 maxHeight,
                 maxWidth,
               }),
             }
-          : undefined
+          : style
       }
     >
       {children}

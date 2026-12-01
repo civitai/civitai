@@ -12,7 +12,6 @@ const com: AdStateInput = {
   useDirectAds: false,
   gated: false,
   mounted: true,
-  isDev: false,
 };
 const red: AdStateInput = { ...com, useDirectAds: true };
 
@@ -24,7 +23,12 @@ describe('resolveAdState', () => {
     [
       '.com visitor',
       com,
-      { showAds: true, consentTag: true, sparteoTag: true, directAdsProbe: false },
+      {
+        showAds: true,
+        consentTag: true,
+        sparteoTag: true,
+        directAdsProbe: false,
+      },
     ],
     [
       'before the first commit',
@@ -76,7 +80,6 @@ describe('resolveAdState', () => {
       { ...com, outwardTrafficAllowed: false },
       { showAds: false, consentTag: false, sparteoTag: false },
     ],
-    ['dev', { ...com, isDev: true }, { showAds: false, consentTag: true, sparteoTag: false }],
     [
       '.red visitor',
       red,

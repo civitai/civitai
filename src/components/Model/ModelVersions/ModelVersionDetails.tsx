@@ -49,7 +49,7 @@ import type { TRPCDefaultErrorShape } from '@trpc/server';
 import clsx from 'clsx';
 import { useRouter } from 'next/router';
 import { forwardRef, useMemo, useRef, useState } from 'react';
-import { AdSide } from '~/components/Ads/AdPlacements';
+import { AdSide, AdSideTallComOnly } from '~/components/Ads/AdPlacements';
 import { AlertWithIcon } from '~/components/AlertWithIcon/AlertWithIcon';
 import { DsTooltip } from '~/components/AppLayout/ShellDs/ContentDs';
 import { ShellButton } from '~/components/AppLayout/ShellDs/ShellDs';
@@ -1115,6 +1115,7 @@ function ModelVersionDetailsContent({
               {downloadSection}
             </Stack>
           )}
+          {!model.poi && <AdSideTallComOnly />}
           {/* Outside the branch ternary on purpose: `publish-pending` is the branch a
               moderator reviewing an unpublished or draft model lands in. */}
           {user?.isModerator && (

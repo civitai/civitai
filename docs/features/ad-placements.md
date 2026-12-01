@@ -12,8 +12,8 @@
 
 Ads render when **all** of these hold (`resolveAdState` in `ad-state.ts`):
 
-- Not in dev mode (`NODE_ENV=development`), and not served from a local origin unless
-  `NEXT_PUBLIC_LOCAL_ADS_ENABLED=true` opts it in. In dev mode that opt-in loads only Google's consent tag
+- Not served from a local origin unless `NEXT_PUBLIC_LOCAL_ADS_ENABLED=true` opts it in. Dev mode
+  (`NODE_ENV=development`) gets the same ads as production once opted in
 - The browser is not Brave (it cosmetic-filters ad elements even when the tag loads)
 - Third-party consent is given where it is required (CIPA, California only). Google's consent tag
   doesn't wait for it: it loads once the region is known, so Sparteo always has a CMP, while the
@@ -50,7 +50,10 @@ renders the direct unit (`AdUnitFactory.tsx`).
 | `AdFeed`     | `civ-p-feed`      | `incontent_1` |
 
 Every .com placement also carries `civ-p`. The class names are configured on Sparteo's side, so a
-rename stops ads filling there. An unfilled placement keeps its reserved height.
+rename stops ads filling there. An unfilled placement keeps its reserved height. The .com box is
+tinted (gray-1 / dark-6) so a smaller ad in a larger slot doesn't leave a bare gap; pass
+`background` to match the surrounding section instead. `AdSideTallComOnly` renders the `side-tall`
+box on .com and nothing on .red.
 
 ### Sizes
 
@@ -85,11 +88,12 @@ content area beside the generation sidebar); the reserved height uses the width 
 
 ### Model Page (`/models/[id]`)
 
-| Placement       | Component    | Notes                                     |
-| --------------- | ------------ | ----------------------------------------- |
-| Top banner      | `AdBanner`   | In the suggested resources section        |
-| Rail            | `AdSideTall` | When the rail shows                       |
-| Version sidebar | `AdSide`     | In version details, hidden for POI models |
+| Placement       | Component           | Notes                                                        |
+| --------------- | ------------------- | ------------------------------------------------------------ |
+| Top banner      | `AdBanner`          | In the suggested resources section                           |
+| Rail            | `AdSideTall`        | When the rail shows                                          |
+| Version sidebar | `AdSideTallComOnly` | Under the download section, .com only, hidden for POI models |
+| Version sidebar | `AdSide`            | In version details, hidden for POI models                    |
 
 ### Post Detail
 

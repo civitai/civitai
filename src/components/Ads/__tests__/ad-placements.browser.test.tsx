@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { AdhesiveAd } from '~/components/Ads/AdhesiveAd';
-import { AdFeed, AdPostBanner } from '~/components/Ads/AdPlacements';
+import { AdFeed, AdPostBanner, AdSideTallComOnly } from '~/components/Ads/AdPlacements';
 import { AdsContext } from '~/components/Ads/AdsProvider';
 import { ContainerProvider } from '~/components/ContainerProvider/ContainerProvider';
 import { cleanup } from 'vitest-browser-react';
@@ -43,6 +43,18 @@ describe('ad placements by domain', () => {
     );
     expect(container.querySelector('.civ-p')).toBeNull();
     expect(container.querySelector('[data-adhesive-ad]')).toBeNull();
+  });
+
+  // Component tests load no Tailwind utilities, so this checks the override reaches the box.
+  it('passes a background override to the .com box', async () => {
+    const { container } = await renderOn('com', <AdFeed background="rgb(1, 2, 3)" />);
+    const box = container.querySelector<HTMLElement>('.civ-p-feed')!;
+    expect(box.style.getPropertyValue('--civ-p-bg')).toBe('rgb(1, 2, 3)');
+  });
+
+  it('renders the .com-only placement nowhere on .red', async () => {
+    const { container } = await renderOn('red', <AdSideTallComOnly />);
+    expect(container.querySelector('.civ-p, .box-content')).toBeNull();
   });
 
   it('keeps the footer on .red', async () => {

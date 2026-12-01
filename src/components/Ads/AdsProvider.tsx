@@ -190,7 +190,6 @@ function useAdState(gated: boolean) {
       useDirectAds,
       gated: gated || gateBlocked,
       mounted,
-      isDev,
     }),
     adsBlocked,
     useDirectAds,

@@ -158,6 +158,7 @@ vi.mock('~/components/AssociatedModels/AssociatedModels', async (importOriginal)
 vi.mock('~/components/Ads/AdPlacements', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   AdSideTall: stub('ad'),
+  AdSideTallComOnly: stub('ad'),
   AdSide: stub('ad'),
   AdBanner: stub('ad'),
 }));

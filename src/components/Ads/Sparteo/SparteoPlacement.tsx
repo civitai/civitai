@@ -1,4 +1,5 @@
 import clsx from 'clsx';
+import type { CSSProperties } from 'react';
 import type { AdFrameProps } from '~/components/Ads/ad-frame';
 import { AdFrame } from '~/components/Ads/ad-frame';
 import { BANNER_SIZES, FEED_SIZES, SIDE_SIZES, SIDE_TALL_SIZES } from '~/components/Ads/AdUnit';
@@ -14,16 +15,34 @@ export const SPARTEO_PLACEMENTS = {
 
 export type SparteoPlacementName = keyof typeof SPARTEO_PLACEMENTS;
 
-/** An empty box that reserves the placement's height; Sparteo finds it by class and inserts the ad. */
+export type SparteoPlacementProps = Omit<AdFrameProps, 'sizes' | 'lutSizes' | 'style'> & {
+  /** Replaces the default tint, e.g. to match the section the placement sits in. */
+  background?: string;
+};
+
+/**
+ * An empty, tinted box that reserves the placement's height; Sparteo finds it by class and inserts
+ * the ad. The tint keeps a smaller ad in a larger slot from leaving a bare gap.
+ */
 export function SparteoPlacement({
   placement,
   className,
+  background,
   ...props
-}: Omit<AdFrameProps, 'sizes' | 'lutSizes'> & { placement: SparteoPlacementName }) {
+}: SparteoPlacementProps & { placement: SparteoPlacementName }) {
   const { className: placementClassName, ...sizes } = SPARTEO_PLACEMENTS[placement];
   return (
     <AdUnitRenderable>
-      <AdFrame {...sizes} {...props} className={clsx('civ-p', placementClassName, className)} />
+      <AdFrame
+        {...sizes}
+        {...props}
+        className={clsx(
+          'civ-p rounded-md bg-[var(--civ-p-bg,theme(colors.gray.1))] dark:bg-[var(--civ-p-bg,theme(colors.dark.6))]',
+          placementClassName,
+          className
+        )}
+        style={background ? ({ '--civ-p-bg': background } as CSSProperties) : undefined}
+      />
     </AdUnitRenderable>
   );
 }
