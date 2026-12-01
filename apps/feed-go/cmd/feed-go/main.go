@@ -1070,7 +1070,13 @@ func run(log *slog.Logger) error {
 		SearchAnswerRegionBlocked: sc.AnswerRegionBlocked,
 		// FEED_GO_SEARCH_ANSWER_METHOD_ESCAPED_PATH: the wrapper's 405 / preflight on an escaped path too.
 		SearchAnswerMethodEscapedPath: sc.AnswerMethodEscapedPath,
-		RequestBudget:                 cfg.RequestBudget,
+		// FEED_GO_SEARCH_ANSWER_INVALID: the route's 400 / 404 / 403 to a request it refuses, written here.
+		SearchAnswerInvalid: sc.AnswerInvalid,
+		// FEED_GO_SEARCH_ANSWER_UPSTREAM_REJECTION: the backend's 4xx passed through as Node passes it.
+		SearchAnswerUpstreamRejection: sc.AnswerUpstreamRejection,
+		// FEED_GO_SEARCH_ANSWER_RATE_LIMITED: the route's 429 with Retry-After, written here.
+		SearchAnswerRateLimited: sc.AnswerRateLimited,
+		RequestBudget:           cfg.RequestBudget,
 		// The pool's resolved ceiling (FEED_GO_DB_MAX_CONNS, the URL's pool_max_conns, or the default).
 		MaxInFlight: server.ResolveMaxInFlight(log, cfg.MaxInFlight, int(poolCfg.MaxConns)),
 		Events:      &server.EventLog{Log: log, FallbackPerMinute: cfg.FallbackLogPerMinute, ErrorPerMinute: cfg.ErrorLogPerMinute},
@@ -1247,7 +1253,10 @@ func run(log *slog.Logger) error {
 		"search_backend_configured", searchDeps.Upstream != nil, "FEED_GO_SEARCH_SERVE_PROFANITY", sc.ServeProfanity,
 		"FEED_GO_SEARCH_PROFANITY_UNICODE", sc.ProfanityUnicode, "FEED_GO_SEARCH_ANSWER_METHOD", sc.AnswerMethod,
 		"FEED_GO_SEARCH_ANSWER_REGION_BLOCKED", sc.AnswerRegionBlocked,
-		"FEED_GO_SEARCH_ANSWER_METHOD_ESCAPED_PATH", sc.AnswerMethodEscapedPath)
+		"FEED_GO_SEARCH_ANSWER_METHOD_ESCAPED_PATH", sc.AnswerMethodEscapedPath,
+		"FEED_GO_SEARCH_ANSWER_INVALID", sc.AnswerInvalid,
+		"FEED_GO_SEARCH_ANSWER_UPSTREAM_REJECTION", sc.AnswerUpstreamRejection,
+		"FEED_GO_SEARCH_ANSWER_RATE_LIMITED", sc.AnswerRateLimited)
 	log.Info("public tRPC answers' write format", "TRPC_WRITE_DEVALUE", cfg.WriteDevalue)
 	log.Info("blocked-region requests answered here (451) instead of handed back", "FEED_GO_ANSWER_REGION_BLOCKED", cfg.AnswerRegionBlocked)
 	// pprof only on the internal listener, and only with FEED_GO_PPROF set (default off).

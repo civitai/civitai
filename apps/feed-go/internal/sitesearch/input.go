@@ -1,6 +1,7 @@
 package sitesearch
 
 import (
+	"errors"
 	"math"
 	"slices"
 	"sort"
@@ -62,8 +63,28 @@ type FilterPart struct {
 	IsGroup bool
 }
 
+// invalid is the `search-input-invalid` fallback for a value the schema certainly refuses (Refused): a
+// kind, a bound, an option or a required key zod checks as it is checked here. Node answers it 400.
 func invalid(field, format string, args ...any) error {
+	return refusal{fallback.NewfSafe("search-input-invalid", field, format, args...)}
+}
+
+// unproven is the same fallback for a value this reader cannot prove zod refuses (a value it could not
+// scan as Next's JSON.parse reads it): never answered as a refusal.
+func unproven(field, format string, args ...any) error {
 	return fallback.NewfSafe("search-input-invalid", field, format, args...)
+}
+
+// refusal marks a fallback whose value the schema certainly refuses.
+type refusal struct{ error }
+
+func (e refusal) Unwrap() error { return e.error }
+
+// Refused reports whether err is a body the route's zod schema certainly refuses (invalid): Node's
+// `parse` throws its 400 `invalid_search_request` for it, whatever the rest of the body holds.
+func Refused(err error) bool {
+	var r refusal
+	return errors.As(err, &r)
 }
 
 // value kinds the schemas read.
@@ -73,7 +94,7 @@ func readString(raw []byte, key string, max int) (string, error) {
 	}
 	s, err := decodeString(raw)
 	if err != nil {
-		return "", invalid(key, "%s: string", key)
+		return "", unproven(key, "%s: string", key)
 	}
 	if utf16Len(s) > max {
 		return "", invalid(key, "%s: longer than %d", key, max)
@@ -87,7 +108,7 @@ func readStringList(raw []byte, key string, maxItems, maxLen int) ([]string, err
 	}
 	elems, err := parseArray(raw)
 	if err != nil {
-		return nil, invalid(key, "%s: list", key)
+		return nil, unproven(key, "%s: list", key)
 	}
 	if len(elems) > maxItems {
 		return nil, invalid(key, "%s: more than %d", key, maxItems)
@@ -134,7 +155,7 @@ func readFilter(raw []byte) (*Filter, error) {
 	}
 	elems, err := parseArray(raw)
 	if err != nil {
-		return nil, invalid("filter", "filter: list")
+		return nil, unproven("filter", "filter: list")
 	}
 	if len(elems) > maxItems {
 		return nil, invalid("filter", "filter: more than %d parts", maxItems)
@@ -410,7 +431,7 @@ func ParseBody(route Route, index string, body []byte) (*Request, error) {
 		}
 		elems, err := parseArray(queriesRaw)
 		if err != nil {
-			return nil, invalid("queries", "queries: list")
+			return nil, unproven("queries", "queries: list")
 		}
 		if len(elems) < 1 || len(elems) > 20 {
 			return nil, invalid("queries", "queries: %d", len(elems))
@@ -490,4 +511,79 @@ func (r *Request) QueryTexts() []string {
 	}
 	add(r.Params)
 	return out
+}
+
+// RawQueryTexts is siteSearchQueries (profanity-list.service.ts) over the body as Next's JSON.parse
+// reads it, for a request the schema refuses or a path the route does not answer (no parsed Request):
+// `body.queries` when it is a list, each element's `q` when that element is an object whose `q` is a
+// string; else the body's own `q` when it is a string. ok is false where JSON.parse's value is not
+// reproduced here (a duplicate key, a lone surrogate escape in a text it reads).
+func RawQueryTexts(body []byte) (texts []string, ok bool) {
+	raw := trim(body)
+	read := func(v []byte) ([]string, bool) {
+		if !isObject(v) {
+			// A list is an object without `q`; any other value has none.
+			return nil, true
+		}
+		o, err := parseObject(v)
+		if err != nil {
+			return nil, false
+		}
+		q, has := o.get("q")
+		if !has {
+			return nil, true
+		}
+		q = trim(q)
+		if !isString(q) {
+			return nil, true
+		}
+		if loneSurrogateEscape(q) {
+			return nil, false
+		}
+		s, err := decodeString(q)
+		if err != nil {
+			return nil, false
+		}
+		return []string{s}, true
+	}
+	if isObject(raw) {
+		o, err := parseObject(raw)
+		if err != nil {
+			return nil, false
+		}
+		if qs, has := o.get("queries"); has && isArray(trim(qs)) {
+			elems, err := parseArray(trim(qs))
+			if err != nil {
+				return nil, false
+			}
+			var out []string
+			for _, e := range elems {
+				t, ok := read(trim(e))
+				if !ok {
+					return nil, false
+				}
+				out = append(out, t...)
+			}
+			return out, true
+		}
+	}
+	return read(raw)
+}
+
+// loneSurrogateEscape reports whether a raw string literal holds a `\uD800`-`\uDFFF` escape, paired or
+// not, in any case (JSON.parse keeps a lone one; the decoder here replaces it): read conservatively.
+func loneSurrogateEscape(raw []byte) bool {
+	for i := 0; i+5 < len(raw); i++ {
+		if raw[i] != '\\' {
+			continue
+		}
+		if raw[i+1] == '\\' {
+			i++
+			continue
+		}
+		if raw[i+1] == 'u' && (raw[i+2] == 'd' || raw[i+2] == 'D') && strings.ContainsRune("89abcdefABCDEF", rune(raw[i+3])) {
+			return true
+		}
+	}
+	return false
 }

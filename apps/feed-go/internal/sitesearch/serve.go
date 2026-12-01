@@ -9,8 +9,12 @@
 package sitesearch
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"slices"
+	"strconv"
 
 	"go.opentelemetry.io/otel/attribute"
 
@@ -135,6 +139,63 @@ func (r *Request) Call(v Viewer) UpstreamCall {
 
 var errUpstreamShape = fallback.New("search-upstream-shape")
 
+// Rejection is a backend 4xx Node passes to the client as it came (postToSearch: any 4xx but 401 and
+// 403, "so the client can tell a bad filter from an outage"), at its status with its body JSON.parse'd
+// and written again by res.json.
+type Rejection struct {
+	Status int
+	// Body is the backend's JSON object as JSON.stringify writes it again: each key as a JS string
+	// literal, each value compacted (a value's spelling is kept, as the 200's reshaping keeps it).
+	Body []byte
+}
+
+type rejectionError struct {
+	error
+	rejection Rejection
+}
+
+func (e *rejectionError) Unwrap() error { return e.error }
+
+// RejectionOf returns the backend rejection err carries (a `search-upstream-status` fallback Node
+// passes through), if any.
+func RejectionOf(err error) (Rejection, bool) {
+	var e *rejectionError
+	if errors.As(err, &e) {
+		return e.rejection, true
+	}
+	return Rejection{}, false
+}
+
+// rejectionOf is a backend answer Node passes through as a Rejection: a 4xx but 401 and 403 whose body
+// is one JSON object in valid UTF-8 without a duplicate key (JSON.parse's last-wins is not reproduced).
+// Any other body (Node's res.json of what its parse gave, `undefined` included) is not answered here.
+func rejectionOf(status int, body []byte) (Rejection, bool) {
+	if status < 400 || status > 499 || status == 401 || status == 403 || !validBody(body) {
+		return Rejection{}, false
+	}
+	raw := trim(body)
+	if !isObject(raw) {
+		return Rejection{}, false
+	}
+	o, err := parseObject(raw)
+	if err != nil {
+		return Rejection{}, false
+	}
+	for i, m := range o.members {
+		// JSON.parse orders an array-index key first, and its nested values are read with last-wins:
+		// a flat object with name keys (Meilisearch's `{message, code, type, link}`) only.
+		if isArrayIndex(m.key) || isObject(m.val) || isArray(m.val) {
+			return Rejection{}, false
+		}
+		var buf bytes.Buffer
+		if err := json.Compact(&buf, m.val); err != nil {
+			return Rejection{}, false
+		}
+		o.members[i].val = buf.Bytes()
+	}
+	return Rejection{Status: status, Body: o.bytes()}, true
+}
+
 // Passthrough reports whether the Node app, with `site-search-passthrough` on, sends this request's
 // 200 as the backend's bytes, unparsed (site-search.service.ts): siteMultiSearch when no query's index
 // needs shaping for the viewer, siteIndexSearch when its index does not, siteFacetSearch always.
@@ -187,7 +248,11 @@ func Compute(ctx context.Context, up Upstream, req *Request, v Viewer, nodePasst
 		return nil, fallback.Wrap("search-upstream-unavailable", err)
 	}
 	if res.Status != 200 {
-		return nil, fallback.Safef("search-upstream-status", "%d", res.Status)
+		fb := fallback.Safef("search-upstream-status", "%d", res.Status)
+		if rj, ok := rejectionOf(res.Status, res.Body); ok {
+			return nil, &rejectionError{error: fb, rejection: rj}
+		}
+		return nil, fb
 	}
 	_, phase := tracing.StartPhase(ctx, tracing.PhaseSearchValidate)
 	phase.SetInt(tracing.AttrResponseBytes, len(res.Body))
@@ -323,4 +388,19 @@ func shapeMulti(body []byte, queries []*Params, v Viewer) ([]byte, error) {
 	}
 	o.set("results", appendArray(make([]byte, 0, len(resultsRaw)), results))
 	return o.appendTo(make([]byte, 0, len(body))), nil
+}
+
+// isArrayIndex reports whether a key is a canonical array index (`0`, `17`; not `017`), which a
+// JavaScript object orders ahead of its other keys.
+func isArrayIndex(k string) bool {
+	if k == "" || len(k) > 10 || (len(k) > 1 && k[0] == '0') {
+		return false
+	}
+	for i := 0; i < len(k); i++ {
+		if k[i] < '0' || k[i] > '9' {
+			return false
+		}
+	}
+	n, err := strconv.ParseUint(k, 10, 64)
+	return err == nil && n < 1<<32-1
 }
