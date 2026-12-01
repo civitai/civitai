@@ -18,7 +18,7 @@ export const heartBackShort = (heartBack: { done: number; needed: number } | nul
 export const isCalmNotice = (consequence: string) =>
   consequence === 'close' || consequence === 'shielded';
 
-/** A toast of calm notices only is information, not an alarm; any warning or smite in it keeps the alarm. */
+/** A toast of calm notices only is information, not an alarm. */
 export const noticeTone = (notices: { consequence: string }[]): 'calm' | 'alarm' =>
   notices.length > 0 && notices.every((n) => isCalmNotice(n.consequence)) ? 'calm' : 'alarm';
 

@@ -697,20 +697,37 @@ describe('a held shield', () => {
     expect(await shields(1)).toBe(1);
   });
 
-  it("never blocks a moderator's smite: it lands and the shield stays unspent", async () => {
-    await seedPlayer(pg, 1);
-    await holdShields(1, 1);
-    // What the main app's `smitePlayer` writes: a moderator's id as the giver, straight into the shared table.
-    await pg.query(
+  // What the main app's `smitePlayer` writes: a moderator's id as the giver, straight into the shared table.
+  const moderatorSmite = () =>
+    pg.query(
       `INSERT INTO "NewOrderSmite" ("targetPlayerId", "givenById", reason, size, remaining) VALUES (1, 99, 'Moderator smite', 10, 10)`
     );
-    await answer(1, await reference(10, '4'), '4');
+
+  it("spends a shield only on the game's smite: a moderator's smite stays active beside it", async () => {
+    await seedPlayer(pg, 1, 'Templar');
+    await holdShields(1, 2);
+    await moderatorSmite();
+    await answer(1, await reference(10, '16'), '2');
 
     await settle(minutes(31));
 
-    expect(await activeSmiteCount(db, 1)).toBe(1);
-    expect(await smites(1)).toMatchObject([{ givenById: 99 }]);
     expect(await shields(1)).toBe(1);
+    expect(await smites(1)).toMatchObject([{ givenById: 99 }]);
+    expect((await vote(1))[0].consequence).toBe('shielded');
+  });
+
+  it("lands both the moderator's smite and the game's when no shield is held", async () => {
+    await seedPlayer(pg, 1);
+    await holdShields(1, 0);
+    await moderatorSmite();
+    await answer(1, await reference(10, '16'), '2');
+
+    await settle(minutes(31));
+
+    expect((await smites(1)).map((smite) => smite.givenById).sort()).toEqual([
+      SMITES.systemGiverId,
+      99,
+    ]);
   });
 });
 
