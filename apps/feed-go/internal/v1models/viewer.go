@@ -23,8 +23,11 @@ import (
 //   - runModelSearch picks each version's primary file with the viewer's file preferences
 //     (FilePreferences).
 //
-// enforceBlockedBrowsingTagsForModels' own-scope (a `username` filter naming the viewer) is not ported:
-// ServeList hands it back (`v1-models-signed-in-own-username`).
+// enforceBlockedBrowsingTagsForModels' own-scope (a `username` filter naming the viewer) is ported only
+// with Config.ServeOwnUsername (FEED_GO_V1_MODELS_SERVE_OWN_USERNAME): the addons' excluded tags are
+// then left out of the input (withVersionsInput.ownScoped), as applyAddonExclusions leaves them out.
+// Off, ServeList hands it back (`v1-models-signed-in-own-username`); on, a viewer whose username is not
+// ASCII is still handed back (`v1-models-signed-in-own-username-unicode`).
 type ListViewer struct {
 	// ID is the user id (never 0).
 	ID int
@@ -77,6 +80,22 @@ func FilePreferences(raw any, present bool) (map[string]string, bool) {
 // the viewer: enforceBlockedBrowsingTagsForModels then skips the addon tag exclusions
 // (isViewerUsername), which is not ported.
 func errSignedInOwnUsername() error { return fallback.New("v1-models-signed-in-own-username") }
+
+// errSignedInOwnUsernameUnicode is the hand-back, with Config.ServeOwnUsername on, of a signed-in list
+// request with a `username` filter whose viewer's username is not ASCII: JS's toLowerCase of it may
+// read as the filter (the Kelvin sign lowercases to `k`) where this service cannot tell exactly, so
+// whether Node skips the addon tag exclusions is not decided here.
+func errSignedInOwnUsernameUnicode() error {
+	return fallback.New("v1-models-signed-in-own-username-unicode")
+}
+
+// ownUsername is isViewerUsername(viewer, username) exactly, for a viewer whose username is ASCII
+// (ownScoped hands back every other viewer first): the filter is the viewer's own username,
+// lowercased. Then applyAddonExclusions (src/server/services/blocked-browsing-tags.service.ts) leaves
+// the addons' excluded tags out of the input (isOwnScoped).
+func ownUsername(v *ListViewer, username string) bool {
+	return v != nil && username != "" && feed.IsASCII(v.Username) && v.Username != "" && strings.ToLower(v.Username) == username
+}
 
 // ownScoped is isViewerUsername(viewer, username) for the list's `username` filter (postgresSlugify'd:
 // ASCII, lowercase), or a viewer whose username is not ASCII (JS's toLowerCase of it is not always

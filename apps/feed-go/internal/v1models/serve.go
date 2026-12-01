@@ -31,6 +31,9 @@ type Answer struct {
 	// getModelsWithVersions then dropped, a set or unreadable lag flag, the switch off, a shadow
 	// sample) leaves it false, and the public route falls back.
 	Absent bool
+	// OwnUsername: a list answer for a viewer whose `username` filter is their own
+	// (Config.ServeOwnUsername), the addons' excluded tags left out (counted by the server).
+	OwnUsername bool
 }
 
 // NodeBuiltWindow is how recent an origin cache entry must be to count as the one Node built for the
@@ -181,6 +184,9 @@ type ListRequest struct {
 	Viewer *ListViewer
 }
 
+// stubOwnUsername is the red-first commit's stub: the switch is ignored, today's hand-back.
+const stubOwnUsername = true
+
 // UsernameResolver is the `username` filter's user lookup on the replica.
 type UsernameResolver interface {
 	UserIDByUsername(ctx context.Context, username string) (int, bool, error)
@@ -208,13 +214,24 @@ func (d *Deps) origin(host string) (string, error) {
 // truthy `query` is the text search (DESIGN.md §16.11): answered only with a search backend
 // (Deps.Search) and, on a public request, with Config.ServeQuery; otherwise it falls back
 // (`v1-models-query`).
-func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListRequest) (*Answer, error) {
+func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListRequest) (ans *Answer, err error) {
 	in, err := d.ParseList(req.Query, req.Serving)
 	if err != nil {
 		return nil, err
 	}
 	if ownScoped(req.Viewer, in.Username) {
-		return nil, errSignedInOwnUsername()
+		defer func() {
+			if ans != nil {
+				ans.OwnUsername = true
+			}
+		}()
+		switch {
+		case !d.Config.ServeOwnUsername || stubOwnUsername:
+			return nil, errSignedInOwnUsername()
+		case !ownUsername(req.Viewer, in.Username):
+			// ownScoped's conservative reading: a viewer whose username is not ASCII.
+			return nil, errSignedInOwnUsernameUnicode()
+		}
 	}
 	if in.Text != "" && (d.Search == nil || (req.Serving && !d.Config.ServeQuery)) {
 		return nil, fallback.New("v1-models-query")
@@ -365,6 +382,7 @@ func (d *Deps) listPage(ctx context.Context, req ListRequest, in *ListInput, raw
 		raw: raw,
 		// hidePrivateModels is `!ids && !username`: the search's ids are an array, even empty.
 		hidePrivate: raw.IDs == nil && in.Username == "",
+		ownScoped:   d.Config.ServeOwnUsername && ownUsername(req.Viewer, in.Username),
 	})
 	if err != nil {
 		return nil, "", err

@@ -202,7 +202,10 @@ body, and a user (`v1-models-session`) or a banned user (`v1-models-session-bann
 `FEED_GO_V1_MODELS_SERVE_SESSION_ANON` or `FEED_GO_V1_MODELS_SERVE_CREDENTIAL`), a session user and a
 full-scope personal key's user are answered here as the viewer; a moderator, an own list, a `username`
 filter that may name the viewer and file preferences not read here are handed back under their own
-`v1-models-signed-in-*` reasons (DESIGN.md §16.14). On `GET /api/v1/images`,
+`v1-models-signed-in-*` reasons (DESIGN.md §16.14). `FEED_GO_V1_MODELS_SERVE_OWN_USERNAME` (default off;
+needs `FEED_GO_V1_MODELS_SERVE_SIGNED_IN`) answers a viewer whose `username` filter is their own, with
+the addons' tag exclusions left out as Node leaves them out, instead of handing it back
+(`v1-models-signed-in-own-username`; a non-ASCII viewer username stays handed back). On `GET /api/v1/images`,
 `FEED_GO_V1_IMAGES_SERVE_BEARER` answers an Authorization key, and `FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN`
 (default off; needs `FEED_GO_V1_IMAGES_SERVE_BEARER` and `FEED_GO_BEARER_AUTH`) a `?token=` sent with
 no Authorization header: a principal-cache hit is decided as the same key in the header, a provider
