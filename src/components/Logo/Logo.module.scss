@@ -44,7 +44,7 @@
   }
 }
 
-:global([data-mantine-color-scheme="dark"]) {
+:global([data-mantine-color-scheme='dark']) {
   .c,
   .ivit {
     fill: var(--mantine-color-dark-0);
@@ -95,24 +95,19 @@
   }
 }
 
+// Moved with transform rather than top/right, which would repaint the header every frame.
 @keyframes peekOutDeer {
   0% {
-    top: 0;
-    right: 0;
     opacity: 0;
-    transform: scale(0.5);
+    transform: translate(0, 0) scale(0.5);
   }
   60% {
-    top: -10px;
-    right: -12px;
     opacity: 1;
-    transform: scale(1);
+    transform: translate(12px, -10px) scale(1);
   }
   100% {
-    top: 0;
-    right: 0;
     opacity: 0;
-    transform: scale(0.5);
+    transform: translate(0, 0) scale(0.5);
   }
 }
 
@@ -157,8 +152,10 @@
     opacity: 0;
 
     @container (max-width: theme('screens.sm')) {
+      top: 0;
+      right: 0;
       transform: rotate(-20deg);
-      animation: peekOutDeer 5s ease infinite alternate;
+      animation: peekOutDeer 5s ease 4 alternate;
       z-index: 1;
     }
 
@@ -173,7 +170,12 @@
   .glow {
     z-index: 1;
     opacity: 0;
-    animation: twinkle 1s ease infinite;
+    // Stops with the deer: the prance ends at 7s, the phone peeks at 20s.
+    animation: twinkle 1s ease 7;
+
+    @container (max-width: theme('screens.sm')) {
+      animation-iteration-count: 20;
+    }
   }
 }
 
@@ -206,30 +208,20 @@
   }
 }
 
+// Moved with transform rather than top/right, which would repaint the header every frame.
 @keyframes peekOut {
   0% {
-    top: 5px;
-    right: 10px;
     opacity: 0;
-    transform: scale(0.5) rotate(0deg);
+    transform: translate(0, 0) scale(0.5) rotate(0deg);
   }
-  30% {
-    top: -12px;
-    right: -12px;
-    opacity: 1;
-    transform: scale(1) rotate(40deg);
-  }
+  30%,
   60% {
-    top: -12px;
-    right: -12px;
     opacity: 1;
-    transform: scale(1) rotate(40deg);
+    transform: translate(22px, -17px) scale(1) rotate(40deg);
   }
   100% {
-    top: 5px;
-    right: 10px;
     opacity: 0;
-    transform: scale(0.5) rotate(0deg);
+    transform: translate(0, 0) scale(0.5) rotate(0deg);
   }
 }
 
@@ -240,9 +232,11 @@
     opacity: 0;
 
     @container (max-width: theme('screens.sm')) {
+      top: 5px;
+      right: 10px;
       transform: rotate(20deg);
       z-index: 1;
-      animation: peekOut 5s ease infinite alternate;
+      animation: peekOut 5s ease 4 alternate;
     }
   }
   .ai,
@@ -266,5 +260,13 @@
   .ai,
   .accent {
     fill: url('#prideGradient');
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .christmas .deer,
+  .christmas .glow,
+  .halloween .flyOver {
+    animation: none;
   }
 }
