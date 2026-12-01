@@ -1007,11 +1007,7 @@ output capped at PG-13 with mature content refused, as `kind: 'textToImage'` is 
 generation; `checkAppStepResources` returns that cap as `capOutput`.
 
 <!-- @stopgap: app-step-ecosystem-cap (this paragraph and the heading's "and the `ecosystem` field") -->
-A step's `ecosystem` field caps it the same way when it names an ecosystem that restricts mature
-generation (the orchestrator's spelling, matched to our ecosystem key ignoring case), whether or not
-the step names a version. An `ecosystem` whose value is not known before the run (another step's
-output, a repeat's item, a formatted reference) caps it too; a plain `$arguments` reference is read
-from the arguments.
+A step's `ecosystem` field can cap it the same way, whether or not the step names a version.
 
 ### Generation input images (`kind: 'textToImage'`, `kind: 'step'` and `kind: 'workflow'`)
 

@@ -128,6 +128,10 @@ describe('checkAppStepResources', () => {
         'a workflow step reading it from the arguments',
         () => checkWorkflow(workflow(fromArguments, 'sdxl')),
       ],
+      [
+        'a workflow step whose unused arguments name a restricted ecosystem',
+        () => checkWorkflow({ ...workflow('sdxl'), arguments: { ecosystem: 'fibo2' } }),
+      ],
     ])('leaves %s on an unrestricted ecosystem uncapped', async (_, run) => {
       await expect(run()).resolves.toEqual({ capOutput: false });
     });
@@ -135,6 +139,8 @@ describe('checkAppStepResources', () => {
     it.each([
       ["another step's output", { $ref: 'other', path: 'output.eco' }],
       ['a formatted argument', { ...fromArguments, format: '{0}' }],
+      // The orchestrator falls back to the default when its reading of the path finds nothing.
+      ['an argument whose default is restricted', { ...fromArguments, default: 'fibo2' }],
     ])('caps an ecosystem read from %s, whatever it resolves to', async (_, ecosystem) => {
       await expect(checkWorkflow(workflow(ecosystem, 'sdxl'))).resolves.toEqual({
         capOutput: true,

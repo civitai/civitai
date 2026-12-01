@@ -11,9 +11,8 @@ replaces the stopgap, not an internal ticket, and never list what the stopgap le
 
 ## app-step-ecosystem-cap
 
-App Blocks steps an app writes itself (pass-through, workflow and customComfy) are capped at PG-13
-by their `ecosystem` field when it names an ecosystem that restricts mature generation, matched to
-our ecosystem key by spelling.
+App Blocks steps an app writes itself (pass-through, workflow and customComfy) are capped by their
+`ecosystem` field.
 
 **Remove when:** the orchestrator's published API spec names our ecosystem for each step input
 schema.
