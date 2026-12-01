@@ -148,7 +148,6 @@ describe('createModelFileScanRequest', () => {
           ORCHESTRATOR_ACCESS_TOKEN: undefined,
           NEXTAUTH_URL: 'https://civitai.test',
           WEBHOOK_TOKEN: 'wh-token',
-          LOGGING: [],
         },
       }));
       const { createModelFileScanRequest: fn } = await import(
@@ -184,7 +183,6 @@ describe('createModelFileScanRequest', () => {
           ORCHESTRATOR_ACCESS_TOKEN: undefined,
           NEXTAUTH_URL: 'https://civitai.test',
           WEBHOOK_TOKEN: 'wh-token',
-          LOGGING: [],
         },
       }));
       const { createModelFileScanRequest: fn } = await import(
@@ -212,7 +210,6 @@ describe('createModelFileScanRequest', () => {
           ORCHESTRATOR_ACCESS_TOKEN: 'present',
           NEXTAUTH_URL: 'https://civitai.test',
           WEBHOOK_TOKEN: 'wh-token',
-          LOGGING: [],
         },
       }));
       const { createModelFileScanRequest: fn } = await import(
@@ -887,10 +884,10 @@ describe('createImageIngestionRequest video frame sampling', () => {
       maxFrames: 50,
     },
   };
-  // The hard per-extraction frame cap the moderation ruling set.
+  // Hard per-extraction frame cap (see PR #11124).
   const MAX_SPREAD_FRAMES = 100;
-  // The spacing of a spread over a video with no usable length.
-  const MAX_UPLOAD_SECONDS = 245;
+  // Mirrors SCAN_FLOOR_SECONDS: the length the floor spread covers.
+  const SCAN_FLOOR_SECONDS = 245;
   // ffmpeg samples at k / frameRate and may emit one frame past duration * frameRate.
   const framesEmitted = ({ frameRate }: FrameInput, duration: number) =>
     Math.floor(duration * frameRate) + 1;
@@ -906,9 +903,9 @@ describe('createImageIngestionRequest video frame sampling', () => {
     const [first, spread] = extractions();
     expect(first).toEqual(todaysFirstExtraction);
     expect(spread.name).toBe('videoFramesSpread');
-    expectEverySampleKeptWithinCap(spread.input, MAX_UPLOAD_SECONDS);
-    expect(lastSampleSeconds(spread.input, MAX_UPLOAD_SECONDS)).toBeGreaterThanOrEqual(
-      MAX_UPLOAD_SECONDS * 0.95
+    expectEverySampleKeptWithinCap(spread.input, SCAN_FLOOR_SECONDS);
+    expect(lastSampleSeconds(spread.input, SCAN_FLOOR_SECONDS)).toBeGreaterThanOrEqual(
+      SCAN_FLOOR_SECONDS * 0.95
     );
     expect(repeatsOver('videoFramesSpread')).toHaveLength(2);
   };
@@ -1036,9 +1033,9 @@ describe('createImageIngestionRequest video frame sampling', () => {
       const [first, floor, coverage, ...rest] = extractions();
       expect(rest).toEqual([]);
       expect(first).toEqual(todaysFirstExtraction);
-      expectEverySampleKeptWithinCap(floor.input, MAX_UPLOAD_SECONDS);
-      expect(lastSampleSeconds(floor.input, MAX_UPLOAD_SECONDS)).toBeGreaterThanOrEqual(
-        MAX_UPLOAD_SECONDS * 0.95
+      expectEverySampleKeptWithinCap(floor.input, SCAN_FLOOR_SECONDS);
+      expect(lastSampleSeconds(floor.input, SCAN_FLOOR_SECONDS)).toBeGreaterThanOrEqual(
+        SCAN_FLOOR_SECONDS * 0.95
       );
       expect(lastSampleSeconds(coverage.input, reported)).toBeGreaterThanOrEqual(reported * 0.9);
       expectEverySampleKeptWithinCap(coverage.input, reported);

@@ -83,7 +83,7 @@ describe('probeVideoDimensions', () => {
     expect(await result).toBeNull();
   });
 
-  // A scan submit probes every flagged video; an answered probe must not leave its deadline timer.
+  // Probes run per scan submit, so a leaked deadline timer accumulates.
   it('leaves no deadline timer once the probe answers', async () => {
     vi.useFakeTimers();
     try {
