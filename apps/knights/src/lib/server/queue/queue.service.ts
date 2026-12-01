@@ -1,6 +1,6 @@
 import { sql, type ExpressionBuilder, type Kysely, type SqlBool, type Transaction } from 'kysely';
 import { utc } from '@civitai/db/kysely';
-import { gradeKnightsVotes, readWithoutJit } from '@civitai/db/knights';
+import { closeItems, gradeKnightsVotes, readWithoutJit, setVotesAside } from '@civitai/db/knights';
 import type { DB } from '@civitai/db-schema/kysely';
 import { NsfwLevel } from '@civitai/shared';
 import {
@@ -8,6 +8,7 @@ import {
   KNIGHTS_STAGE_MAX_HOURS,
   KNIGHTS_STAGE_TTL_HOURS,
   KNIGHTS_VOTE_NSFW_LEVEL_REASON,
+  NO_CONSENSUS_RERATE_REASON,
   type KnightsEscalationReason,
 } from '@civitai/shared/new-order';
 import { PROGRESSION } from '../progression/config';
@@ -31,7 +32,6 @@ import {
   stagesWorkedBy,
 } from './ranks';
 import { SMITES } from '../smites/config';
-import { NO_CONSENSUS_RERATE_REASON } from './reasons';
 import {
   BUCKET_LEVELS,
   FEED,
@@ -1486,26 +1486,6 @@ export async function closeUnservableItems(
   for (let i = 0; i < result.imageUnservable; i++) metrics.escalation(IMAGE_UNSERVABLE_REASON);
   moved?.(closedOpen);
   return result;
-}
-
-/** Closes items with no outcome: no label and nothing written back. Pending votes become `inconclusive`; settling them is the caller's. */
-async function closeItems(trx: Transaction<DB>, itemIds: number[], now: Date, reason?: string) {
-  await trx
-    .updateTable('KnightsQueueItem')
-    .set({ status: 'Closed', updatedAt: utc(now), ...(reason ? { reason } : {}) })
-    .where('id', 'in', itemIds)
-    .execute();
-  await setVotesAside(trx, itemIds);
-}
-
-/** Pending votes on the items become `inconclusive`: they never grade or pay beyond their XP at cast. */
-async function setVotesAside(trx: Transaction<DB>, itemIds: number[]) {
-  await trx
-    .updateTable('KnightsVote')
-    .set({ verdict: 'inconclusive' })
-    .where('itemId', 'in', itemIds)
-    .where('verdict', '=', 'pending')
-    .execute();
 }
 
 export async function closeWithoutOutcome(db: Kysely<DB>, itemId: number, now: Date) {
