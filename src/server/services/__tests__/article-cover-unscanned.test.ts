@@ -83,6 +83,7 @@ const feedCovers = async (
     periodMode: 'published',
     browsingLevel,
     sessionUser,
+    asModerator: !!sessionUser?.isModerator,
   } as Parameters<typeof getArticles>[0]);
   return items.map((a) => a.coverImage?.url ?? null);
 };
@@ -186,6 +187,7 @@ describe('article card covers blocked by a moderation action', () => {
       periodMode: 'published',
       browsingLevel: 1,
       sessionUser: viewer,
+      asModerator: !!viewer.isModerator,
     } as Parameters<typeof getArticles>[0]);
     return items.map((a) => (a.coverImage ? [a.coverImage.url, a.coverImage.hash] : null));
   };
@@ -228,6 +230,7 @@ describe('article card covers held for review', () => {
       periodMode: 'published',
       browsingLevel: 1,
       sessionUser: viewer,
+      asModerator: false,
     } as Parameters<typeof getArticles>[0]);
 
     expect(items[0].coverImage).toMatchObject({ needsReview: 'review', metadata: { width: 1 } });
@@ -249,6 +252,7 @@ describe('article card covers held for review', () => {
       periodMode: 'published',
       browsingLevel: 1,
       sessionUser: { id: 6, isModerator: true },
+      asModerator: true,
     } as Parameters<typeof getArticles>[0]);
 
     expect(items[0].coverImage).toMatchObject({ blockedFor: 'moderated', needsReview: 'csam' });

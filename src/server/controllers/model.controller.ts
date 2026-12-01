@@ -2004,7 +2004,7 @@ export const findResourcesToAssociateHandler = async ({
         input: { ...modelInput, take: modelInput.limit },
         select: associatedResourceSelect,
       }),
-      getArticles({ ...articleInput }),
+      getArticles({ ...articleInput, asModerator: false }),
     ]);
 
     return { models, articles };

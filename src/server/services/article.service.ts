@@ -334,12 +334,13 @@ export const getArticles = async ({
   forceHidePrivate,
   eventDecorationViewer,
   reportListedViewer = { seesReportListed: false },
-  asModerator = !!sessionUser?.isModerator,
+  asModerator,
 }: GetInfiniteArticlesSchema & {
   reportListedViewer?: Omit<ReportListedViewer, 'userId'>;
   sessionUser?: { id: number; isModerator?: boolean; username?: string };
-  /** `actsAsModerator(ctx)`: a moderator on a scoped key gets no blocked cover. */
-  asModerator?: boolean;
+  /** `actsAsModerator(ctx)`: a moderator on a scoped key gets no blocked cover. Required, so no
+   * caller inherits a moderator view from `sessionUser` alone. */
+  asModerator: boolean;
   include?: Array<'cosmetics'>;
   // Who sees event decorations before launch (see getEventDecorationsForEntity). Set only by
   // routes whose response is never cached for another viewer.
