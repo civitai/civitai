@@ -11,12 +11,12 @@ import type { RosterModalHat } from '~/components/Events/ScoredEvent/roster/Rost
 import RosterHatsModal from '~/components/Events/ScoredEvent/roster/RosterHatsModal';
 import type { RosterSort } from '~/components/Events/ScoredEvent/roster/roster-cards.utils';
 import {
+  avatarHat,
   daysOnTeam,
   GOLD_TIER,
   hatTier,
   isNewMember,
   podiumHero,
-  showcaseHat,
   slotPlan,
 } from '~/components/Events/ScoredEvent/roster/roster-cards.utils';
 import { EVENT_CARD_SURFACE } from '~/components/Events/ScoredEvent/scored-event.utils';
@@ -366,8 +366,7 @@ export const RosterShelfCard = memo(function RosterShelfCard({
 }) {
   const { ref, inView } = useLiveWhileVisible(item.topicId, ctx.onVisible);
   const hats = cardHats(item);
-  // During the showcase the avatar wears the member's showcase hat; otherwise the one they placed.
-  const avatarHat = isShowcaseLive(ctx.now) ? showcaseHat(hats) : hats.find((h) => h.worn);
+  const hat = avatarHat(hats, isShowcaseLive(ctx.now));
   const isNew = isNewMember(item.joinedAt, ctx.now, ctx.startDate);
 
   return (
@@ -389,7 +388,7 @@ export const RosterShelfCard = memo(function RosterShelfCard({
       <RankChip rank={rank} className="absolute right-3 top-3" />
       <div className="-mt-7 flex flex-col gap-3 px-3 pb-3">
         <div className="flex items-end gap-3">
-          <WearingAvatar item={item} size={56} hatUrl={avatarHat?.url} />
+          <WearingAvatar item={item} size={56} hatUrl={hat?.url} />
           <Username item={item} ctx={ctx} extra={isNew && <NewBadge />} />
         </div>
         {/* The score sits at the same height on every card; the shelf below varies. */}
@@ -440,7 +439,7 @@ export const RosterPodiumCard = memo(function RosterPodiumCard({
   className?: string;
 }) {
   const { ref, inView } = useLiveWhileVisible(item.topicId, ctx.onVisible);
-  const { hero, label, rest } = podiumHero(cardHats(item), isShowcaseLive(ctx.now));
+  const { hero, label, rest } = podiumHero(cardHats(item));
   const isNew = isNewMember(item.joinedAt, ctx.now, ctx.startDate);
 
   return (
