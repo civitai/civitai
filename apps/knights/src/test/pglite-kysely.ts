@@ -61,7 +61,7 @@ export const IMAGE_GATE_REVOKES_MIGRATION = migrationPath(
 
 /** The migration carrying the current "KnightsImageGate" SQL. */
 export const IMAGE_GATE_MIGRATION = migrationPath(
-  '20271231210500_knights_image_gate_post_owner_holds'
+  '20271231210600_knights_image_gate_open_realistic_flag'
 );
 
 /** Points the main site's knights-new-order leaderboard row at this app's votes. */
@@ -166,6 +166,8 @@ CREATE TABLE "ScanLabelItem" (
   "id" serial PRIMARY KEY,
   -- No foreign key to "Image": suites that TRUNCATE "Image" without CASCADE must not trip over it.
   "imageId" integer NOT NULL,
+  "lane" text NOT NULL DEFAULT 'flagged',
+  "status" text NOT NULL DEFAULT 'open',
   "copyState" text,
   "copyKey" text,
   "copiedAt" timestamptz(3),

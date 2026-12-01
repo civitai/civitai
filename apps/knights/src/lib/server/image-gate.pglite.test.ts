@@ -25,6 +25,7 @@ import {
   imageGateColumns,
   imageGateViewSql,
   type ImageGateColumn,
+  OPEN_REALISTIC_FLAG_SQL,
 } from './image-gate';
 
 let pg: PGlite;
@@ -728,4 +729,90 @@ describe('"KnightsImageGate" on an image whose post, model or owner is held', ()
       expect(await fromView([1, 2])).toEqual(await fromView([1, 2], WITHOUT));
     }
   );
+});
+
+describe('"KnightsImageGate" on an image with an open realistic scan label flag', () => {
+  const KNIGHTS_OUT = {
+    servable: false,
+    sweepServable: true,
+    skillCheckEligible: false,
+    skillCheckLasting: false,
+    modReviewContent: true,
+  };
+  const ALL_IN = {
+    servable: true,
+    sweepServable: true,
+    skillCheckEligible: true,
+    skillCheckLasting: true,
+    modReviewContent: true,
+  };
+  const scanFlag =
+    (snapshot: object, item: { status?: string; lane?: string } = {}) =>
+    async (id: number) => {
+      const {
+        rows: [{ id: itemId }],
+      } = await pg.query<{ id: number }>(
+        `INSERT INTO "ScanLabelItem" ("imageId","status","lane") VALUES ($1,$2,$3) RETURNING id`,
+        [id, item.status ?? 'open', item.lane ?? 'flagged']
+      );
+      await pg.query(
+        `INSERT INTO "ScanLabelFlag" ("itemId","source","flaggerVersion","workflowId","flaggedAt","snapshot")
+         VALUES ($1,'t','1',$2,now(),$3)`,
+        [itemId, `wf-${id}-${itemId}`, snapshot]
+      );
+    };
+  const real = { animeRecognition: { label: 'real', confidence: 0.9 } };
+  const anime = { animeRecognition: { label: 'anime', confidence: 0.9 } };
+
+  /** The view without the leg: what every case but the first must still answer. */
+  const WITHOUT = 'KnightsImageGateWithoutRealisticFlag';
+  beforeAll(async () => {
+    const parts = imageGateViewSql().split(OPEN_REALISTIC_FLAG_SQL);
+    expect(parts.length).toBe(4); // servable, skillCheckEligible, skillCheckLasting
+    await pg.exec(`CREATE VIEW "${WITHOUT}" AS ${parts.join('false')};
+      GRANT SELECT ON "${WITHOUT}" TO ${KNIGHTS_APP_ROLE};`);
+  });
+  afterAll(() => pg.exec(`DROP VIEW "${WITHOUT}"`));
+  // EXCLUSION_TABLES leaves out the queue, and an earlier open-inquisitor-item case leaves a row there.
+  beforeEach(() => pg.exec(`TRUNCATE "KnightsQueueItem" CASCADE`));
+
+  it('an open flagged-lane item whose scan reads it as real: out of the Knights columns only', async () => {
+    await seedPair(scanFlag(real));
+    const answers = await fromView([1, 2]);
+    expect(answers.get(1)).toEqual(ALL_IN);
+    expect(answers.get(2)).toEqual(KNIGHTS_OUT);
+    expect(answers).toEqual(await fromTables([1, 2]));
+    // Without the leg it is served everywhere: the case tests the leg.
+    expect((await fromView([2], WITHOUT)).get(2)).toEqual(ALL_IN);
+  });
+
+  // The main app's auto-feature selector keeps g."skillCheckLasting" AND g."modReviewContent"
+  // (src/server/services/curation-gate.ts): it stops featuring an image while its flag is open, by decision.
+  it('the auto-feature selector columns drop an open real-flagged image and keep an anime one', async () => {
+    await seedImage(pg, 1);
+    await seedImage(pg, 2);
+    await scanFlag(real)(1);
+    await scanFlag(anime)(2);
+    const kept = await sql<{ imageId: number }>`
+      SELECT "imageId" FROM "KnightsImageGate"
+      WHERE "imageId" IN (1, 2) AND "skillCheckLasting" AND "modReviewContent"
+    `.execute(db);
+    expect(kept.rows.map((r) => r.imageId)).toEqual([2]);
+  });
+
+  it.each<[string, (id: number) => Promise<unknown>]>([
+    ['its scan reads it as anime', scanFlag(anime)],
+    ['its real-flagged item is decided', scanFlag(real, { status: 'decided' })],
+    ['its real-flagged item is void', scanFlag(real, { status: 'void' })],
+    ['its real-flagged item is in the control lane', scanFlag(real, { lane: 'control' })],
+    [
+      'its only flag is a prompt scan with no image recognition',
+      scanFlag({ xguard: { flagged: true } }),
+    ],
+  ])('%s: served on every column (the control)', async (_label, apply) => {
+    await seedPair(apply);
+    const answers = await fromView([1, 2]);
+    expect(answers.get(2)).toEqual(ALL_IN);
+    expect(answers).toEqual(await fromView([1, 2], WITHOUT));
+  });
 });

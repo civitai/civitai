@@ -55,18 +55,38 @@ const narrowed =
     eb.and([column(eb), ...notHeldByPostOrOwner()]);
 
 /**
+ * An open item in the scan label flagged lane whose scan flag reads the image as photographic. Knights columns only:
+ * `sweepServable` and `modReviewContent` leave it out, so the sweeps do not close a question for it.
+ */
+export const OPEN_REALISTIC_FLAG_SQL = `EXISTS (
+    SELECT 1 FROM "ScanLabelItem" rf_si
+    WHERE rf_si."imageId" = img.id AND rf_si.status = 'open' AND rf_si.lane = 'flagged'
+      AND EXISTS (
+        SELECT 1 FROM "ScanLabelFlag" rf_sf
+        WHERE rf_sf."itemId" = rf_si.id AND rf_sf.snapshot -> 'animeRecognition' ->> 'label' = 'real'
+      ))`;
+const servedToKnights =
+  (column: (eb: Builder) => Expression<SqlBool>) =>
+  (eb: Builder): Expression<SqlBool> =>
+    eb.and([column(eb), sql<SqlBool>`NOT ${sql.raw(OPEN_REALISTIC_FLAG_SQL)}`]);
+
+/**
  * What each column answers, read from the tables themselves. "KnightsImageGate" is this, compiled
  * (`imageGateViewSql`). The moderator app keeps reading the tables directly; the main app reads the
  * view only for the auto-feature selector (see Two readers above).
  */
 export const imageGateColumns: Record<ImageGateColumn, (eb: Builder) => Expression<SqlBool>> = {
-  servable: narrowed(servableImageFromTables),
+  servable: narrowed(servedToKnights(servableImageFromTables)),
   sweepServable: narrowed(servableImageContentFromTables),
-  skillCheckEligible: narrowed((eb) =>
-    eb.and([servableImageFromTables(eb), ...gateExclusions(false).map((clause) => clause(eb))])
+  skillCheckEligible: narrowed(
+    servedToKnights((eb) =>
+      eb.and([servableImageFromTables(eb), ...gateExclusions(false).map((clause) => clause(eb))])
+    )
   ),
-  skillCheckLasting: narrowed((eb) =>
-    eb.and([servableImageFromTables(eb), ...gateExclusions(true).map((clause) => clause(eb))])
+  skillCheckLasting: narrowed(
+    servedToKnights((eb) =>
+      eb.and([servableImageFromTables(eb), ...gateExclusions(true).map((clause) => clause(eb))])
+    )
   ),
   modReviewContent: narrowed(modReviewContentFromTables),
 };
