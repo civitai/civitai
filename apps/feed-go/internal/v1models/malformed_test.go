@@ -225,7 +225,8 @@ func TestMalformedLeaves(t *testing.T) {
 		reason string
 		kind   nodeanswer.Kind
 	}{
-		"browsingLevel=1&favorites=true":    {"v1-models-authed-only", nodeanswer.V1ModelsAuthedOnly},
+		// The handler's 401 comes first: never this 400 (the parse stops at browsingLevel, handed back).
+		"browsingLevel=1&favorites=true":    {"v1-models-browsingLevel", ""},
 		"favorites=true&browsingLevel=1":    {"v1-models-authed-only", nodeanswer.V1ModelsAuthedOnly},
 		"browsingLevel=1&constructor=x":     {"v1-models-browsingLevel", ""},
 		"__proto__=x&limit=200":             {"v1-models-limit", ""},

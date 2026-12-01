@@ -297,13 +297,17 @@ func boolDecided(s string) bool {
 
 // malformedAnswer marks fb, the fallback a list query would be handed back with, with the schema's 400
 // when Config.AnswerMalformed may answer it: no answer already stands (an authedOnly 401, issues.go's
-// 400), and the schema refuses the query with issues every one of which is decided here.
-func malformedAnswer(params []feed.QueryParam, fb error) error {
-	if true {
-		return fb // STUB: today's hand-back (red-first commit)
-	}
+// 400), the handler's authedOnly 401 does not come first (a key it refuses a caller on, wherever it is
+// in the query: the parse may have stopped at an earlier key), and the schema refuses the query with
+// issues every one of which is decided here.
+func malformedAnswer(params []feed.QueryParam, ports ListPorts, fb error) error {
 	if _, answered := nodeanswer.From(fb); answered {
 		return fb
+	}
+	for _, p := range params {
+		if authedOnly[p.Key] && !ports.OwnList {
+			return fb
+		}
 	}
 	issues, decided := schemaIssues(params)
 	if !decided || len(issues) == 0 {
@@ -330,9 +334,6 @@ func malformedAnswer(params []feed.QueryParam, fb error) error {
 // NaN, or outside CURSOR_MIN (0) .. INT4_MAX, throws with the token quoted in the message, which is
 // written only for a printable-ASCII token.
 func cursorRefusedMessage(fields []sortField, cursor string) string {
-	if true {
-		return "" // STUB: today's hand-back (red-first commit)
-	}
 	n := strconv.Itoa(len(fields))
 	if len(fields) != 1 && isoStrictCursor.MatchString(cursor) {
 		return "Invalid cursor: expected " + n + " value(s) for this sort, received 1"

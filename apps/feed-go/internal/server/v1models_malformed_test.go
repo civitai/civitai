@@ -51,8 +51,8 @@ func TestV1ModelsMalformedAnswers(t *testing.T) {
 		{"browsingLevel, only the cursor switch", "browsingLevel=1", cursor, nil, 0, nil, "", "v1-models-browsingLevel"},
 		{"cursor, only the malformed switch", "sort=Newest&cursor=abc%7C5", malformed, cursorErr, 0, nil, "", "v1-models-cursor"},
 		{"every switch off", "browsingLevel=1", v1models.Config{}, nil, 0, nil, "", "v1-models-browsingLevel"},
-		// The handler's authedOnly 401 comes before its schema: not this answer.
-		{"favorites first", "browsingLevel=1&favorites=true", malformed, nil, 0, nil, "", "v1-models-authed-only"},
+		// The handler's authedOnly 401 comes before its schema: never this answer.
+		{"favorites after", "browsingLevel=1&favorites=true", malformed, nil, 0, nil, "", "v1-models-browsingLevel"},
 	} {
 		reg := prometheus.NewRegistry()
 		s, up := inputAnswerServer(t, reg, c.cfg, c.ret)

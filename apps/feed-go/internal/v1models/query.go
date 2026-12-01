@@ -272,7 +272,7 @@ func ParseListWith(raw string, ports ListPorts) (*ListInput, error) {
 	in, err := parseListParams(params, ports)
 	if err != nil && ports.AnswerMalformed {
 		// The schema's 400, when the query is one it certainly refuses (malformed.go).
-		err = malformedAnswer(params, err)
+		err = malformedAnswer(params, ports, err)
 	}
 	return in, err
 }
