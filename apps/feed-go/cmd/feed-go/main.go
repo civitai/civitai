@@ -659,6 +659,12 @@ func run(log *slog.Logger) error {
 		Blocked:  blocked,
 		// A gallery request with a postId resolves the post's model for its gates (FEED_GO_GALLERY_SERVE_INPUT_POST_ID).
 		Models: sources,
+		// The gallery's creator scope resolves a `username` on the replica (FEED_GO_GALLERY_SERVE_INPUT_USER).
+		Usernames: sources,
+		// The gallery's `newCreators` reads the boards' cached entries, read-only (FEED_GO_GALLERY_SERVE_FILTER_KEYS).
+		NewCreators: &feed.NewCreatorBoards{Cache: cache, Prefix: cfg.CacheKeyPrefix},
+		// A gallery-settings miss rebuilt as Node does (FEED_GO_GALLERY_SERVE_GALLERY_SETTINGS_MISS).
+		GalleryHolds: sources,
 		Config: feed.Config{
 			CreatorPromotions:       feed.ParsePromotionAudience(cfg.CreatorPromotion),
 			LazyPostImages:          cfg.LazyPostImages,
@@ -668,7 +674,9 @@ func run(log *slog.Logger) error {
 			CompletionConcurrency:   cfg.CompletionConcurrency,
 			Gallery: feed.GalleryPorts{
 				Scheduled: cfg.GalleryServeInputScheduled, PostID: cfg.GalleryServeInputPostID,
-				StrippedKeys: cfg.GalleryServeStrippedKeys,
+				StrippedKeys: cfg.GalleryServeStrippedKeys, Hidden: cfg.GalleryServeInputHidden,
+				Creator: cfg.GalleryServeInputUser, SettingsMiss: cfg.GalleryServeGallerySettingsMiss,
+				FilterKeys: cfg.GalleryServeFilterKeys,
 			},
 		},
 	}
@@ -1162,7 +1170,11 @@ func run(log *slog.Logger) error {
 	log.Info("public image.getImagesAsPostsInfinite ports",
 		"FEED_GO_GALLERY_SERVE_INPUT_SCHEDULED", cfg.GalleryServeInputScheduled,
 		"FEED_GO_GALLERY_SERVE_INPUT_POST_ID", cfg.GalleryServeInputPostID,
-		"FEED_GO_GALLERY_SERVE_STRIPPED_KEYS", cfg.GalleryServeStrippedKeys)
+		"FEED_GO_GALLERY_SERVE_STRIPPED_KEYS", cfg.GalleryServeStrippedKeys,
+		"FEED_GO_GALLERY_SERVE_INPUT_HIDDEN", cfg.GalleryServeInputHidden,
+		"FEED_GO_GALLERY_SERVE_INPUT_USER", cfg.GalleryServeInputUser,
+		"FEED_GO_GALLERY_SERVE_GALLERY_SETTINGS_MISS", cfg.GalleryServeGallerySettingsMiss,
+		"FEED_GO_GALLERY_SERVE_FILTER_KEYS", cfg.GalleryServeFilterKeys)
 	log.Info("public model.getAll", "FEED_GO_SERVE_MODEL_GETALL", cfg.ServeModelGetAll,
 		"FEED_GO_GETALL_SERVE_INPUT_IDS", cfg.GetAllServeInputIDs, "FEED_GO_GETALL_SERVE_INPUT_FOLLOWED", cfg.GetAllServeInputFollowed,
 		"FEED_GO_GETALL_SERVE_HIDE_PAID", cfg.GetAllServeHidePaid,

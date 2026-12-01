@@ -499,6 +499,25 @@ type Config struct {
 	// strips from the gallery's input (feed.GalleryPorts.StrippedKeys) as absent. Off, each is the
 	// `input-unknown-key` fallback, as before the port.
 	GalleryServeStrippedKeys bool
+	// GalleryServeInputHidden is FEED_GO_GALLERY_SERVE_INPUT_HIDDEN (default off): compute an
+	// `image.getImagesAsPostsInfinite` request with `hidden: true` (feed.GalleryPorts), the model owner's
+	// view of the images it hides. Off, such a request is the `input-hidden` fallback, as before the port.
+	GalleryServeInputHidden bool
+	// GalleryServeInputUser is FEED_GO_GALLERY_SERVE_INPUT_USER (default off): compute an
+	// `image.getImagesAsPostsInfinite` request with `userId` or `username`, the creator scope
+	// (feed.GalleryPorts.Creator). Off, either is its `input-<key>` fallback, as before the port.
+	GalleryServeInputUser bool
+	// GalleryServeGallerySettingsMiss is FEED_GO_GALLERY_SERVE_GALLERY_SETTINGS_MISS (default off): an
+	// `image.getImagesAsPostsInfinite` model gallery whose gallery-settings key is absent is rebuilt as
+	// Node rebuilds it (feed.GalleryPorts.SettingsMiss; needs FEED_GO_COMPUTE_MISSES, and `gallery-settings`
+	// in FEED_GO_CACHE_WRITEBACK, without which the miss still falls back). Off, it is the
+	// `gallery-settings-miss` fallback, as before the port.
+	GalleryServeGallerySettingsMiss bool
+	// GalleryServeFilterKeys is FEED_GO_GALLERY_SERVE_FILTER_KEYS (default off): compute an
+	// `image.getImagesAsPostsInfinite` request carrying the gallery filter store's `followed`,
+	// `notPublished`, `pending`, `poiOnly`, `minorOnly`, `baseModels` or `newCreators` (feed.GalleryPorts.FilterKeys). Off, each is
+	// its `input-<key>` fallback, as before the port.
+	GalleryServeFilterKeys bool
 	// JWKSRefresh is FEED_GO_JWKS_REFRESH_MS: how often the signing keys are
 	// refetched, so a key the auth hub removed stops verifying without a restart.
 	JWKSRefresh time.Duration
@@ -728,6 +747,10 @@ func Load() (*Config, error) {
 		GalleryServeInputScheduled:         boolEnv("FEED_GO_GALLERY_SERVE_INPUT_SCHEDULED", false),
 		GalleryServeInputPostID:            boolEnv("FEED_GO_GALLERY_SERVE_INPUT_POST_ID", false),
 		GalleryServeStrippedKeys:           boolEnv("FEED_GO_GALLERY_SERVE_STRIPPED_KEYS", false),
+		GalleryServeInputHidden:            boolEnv("FEED_GO_GALLERY_SERVE_INPUT_HIDDEN", false),
+		GalleryServeInputUser:              boolEnv("FEED_GO_GALLERY_SERVE_INPUT_USER", false),
+		GalleryServeGallerySettingsMiss:    boolEnv("FEED_GO_GALLERY_SERVE_GALLERY_SETTINGS_MISS", false),
+		GalleryServeFilterKeys:             boolEnv("FEED_GO_GALLERY_SERVE_FILTER_KEYS", false),
 
 		RedisSysSentinels:        os.Getenv("REDIS_SYS_SENTINELS"),
 		RedisSysSentinelName:     os.Getenv("REDIS_SYS_SENTINEL_NAME"),

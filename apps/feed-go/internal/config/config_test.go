@@ -1736,3 +1736,71 @@ func TestLoadGalleryPostIDAndStrippedKeysPortsDefaultOff(t *testing.T) {
 		}
 	}
 }
+
+// The gallery's hidden-view port is off unless set.
+func TestLoadGalleryHiddenPortDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_GALLERY_SERVE_INPUT_HIDDEN", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.GalleryServeInputHidden != want {
+			t.Errorf("FEED_GO_GALLERY_SERVE_INPUT_HIDDEN=%q -> %v, want %v", in, c.GalleryServeInputHidden, want)
+		}
+	}
+}
+
+// The gallery's creator-scope port is off unless set.
+func TestLoadGalleryUserPortDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_GALLERY_SERVE_INPUT_USER", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.GalleryServeInputUser != want {
+			t.Errorf("FEED_GO_GALLERY_SERVE_INPUT_USER=%q -> %v, want %v", in, c.GalleryServeInputUser, want)
+		}
+	}
+}
+
+// The gallery's gallery-settings-miss port is off unless set.
+func TestLoadGallerySettingsMissPortDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_GALLERY_SERVE_GALLERY_SETTINGS_MISS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.GalleryServeGallerySettingsMiss != want {
+			t.Errorf("FEED_GO_GALLERY_SERVE_GALLERY_SETTINGS_MISS=%q -> %v, want %v", in, c.GalleryServeGallerySettingsMiss, want)
+		}
+	}
+}
+
+// The gallery's filter-store keys port is off unless set.
+func TestLoadGalleryFilterKeysPortDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_GALLERY_SERVE_FILTER_KEYS", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.GalleryServeFilterKeys != want {
+			t.Errorf("FEED_GO_GALLERY_SERVE_FILTER_KEYS=%q -> %v, want %v", in, c.GalleryServeFilterKeys, want)
+		}
+	}
+}
