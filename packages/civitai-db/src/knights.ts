@@ -78,10 +78,9 @@ type Joined = DB & { img: DB['Image']; p: DB['Post'] };
 export const SERVABLE_IMAGE_CONTENT_MARKER = '/* servable-image-content */';
 
 /**
- * No minor or real-person flag on the image row. Each flag can be lifted. Shared with the label store,
- * which keeps a flagged image out of training only while the flag stands: its
- * `label_store.training_examples` is compiled from this (`labelStoreImageFlagsSql`, apps/knights),
- * and a test there fails if that migration's copy differs.
+ * No minor or real-person flag on the image row. Also read by `label_store.training_examples`, through the SQL
+ * `labelStoreImageFlagsSql` (apps/knights) generates from this, written into migration
+ * 20271231180000_label_store_image_flags; `label-store-flags.test.ts` fails if that copy differs.
  */
 export const imageNotPersonFlagged = (eb: ExpressionBuilder<Joined, 'img' | 'p'>) => [
   eb('img.acceptableMinor', '=', false),

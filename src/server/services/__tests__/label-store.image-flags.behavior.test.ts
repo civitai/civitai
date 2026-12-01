@@ -6,8 +6,8 @@ vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
 /**
  * An image flagged as a minor or a real person stays in the store but leaves training while the flag
- * stands, and comes back when it lifts: the flag can be lifted, so nothing is scrubbed. Runs the
- * committed migrations.
+ * stands, and comes back when it lifts: the flag can be lifted, so nothing is scrubbed. The rule is
+ * migration 20271231180000_label_store_image_flags (civitai/civitai#11084). Runs the committed migrations.
  */
 
 const db = { pg: null as unknown as PGlite };
