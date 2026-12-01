@@ -76,6 +76,11 @@ import { getUserByUsername, getUsers } from './user.service';
 import { getBaseUrl } from '~/server/utils/url-helpers';
 import { parseBuzzTransactionDetails } from '~/utils/buzz';
 import { toCsv, toCsvRows } from '~/utils/csv';
+import {
+  WORKFLOW_ID_DETAILS_KEY,
+  WORKFLOW_REFUND_TYPE,
+  createWorkflowRefundMerger,
+} from '~/utils/buzz-transaction-display';
 import { isDefined } from '~/utils/type-guards';
 import { numberWithCommas } from '~/utils/number-helpers';
 import { grantCosmetics } from '~/server/services/cosmetic.service';
@@ -599,10 +604,30 @@ const EXPORT_COLUMNS = [
   'externalTransactionId',
 ];
 
+// The export's row, signed for the account and shaped for `createWorkflowRefundMerger`, so a
+// workflow's charge and refund leave as one net row exactly as the transaction list shows them.
+function toExportRow(row: ClickhouseBuzzTransaction, accountId: number) {
+  const isDebit = row.fromAccountId === accountId;
+  return {
+    date: new Date(`${row.date.replace(' ', 'T')}Z`),
+    type: fromClickhouseTransactionType(row.type),
+    amount: isDebit ? -row.amount : row.amount,
+    fromAccountId: row.fromAccountId,
+    toAccountId: row.toAccountId,
+    fromAccountType: row.fromAccountType,
+    toAccountType: row.toAccountType,
+    details: parseDetails(row.details),
+    description: row.description,
+    externalTransactionId: row.externalTransactionId,
+  };
+}
+
+type ExportRow = ReturnType<typeof toExportRow>;
+
 // Resolved usernames carry across slices — a heavy account has orders of
 // magnitude fewer counterparties than rows.
 async function formatExportBatch(
-  rows: ClickhouseBuzzTransaction[],
+  rows: ExportRow[],
   accountId: number,
   usernames: Map<number, string>
 ) {
@@ -622,15 +647,15 @@ async function formatExportBatch(
   return toCsvRows(
     rows.map((row) => {
       const isDebit = row.fromAccountId === accountId;
-      const details = parseDetails(row.details);
-      const type = fromClickhouseTransactionType(row.type);
-      const { url } = parseBuzzTransactionDetails(details, type);
+      const { type } = row;
+      const { url } = parseBuzzTransactionDetails(row.details, type);
       const entityUrl = !url ? '' : url.startsWith('http') ? url : `${baseUrl}${url}`;
 
       return [
-        new Date(`${row.date.replace(' ', 'T')}Z`).toISOString(),
+        row.date.toISOString(),
         TransactionType[type],
-        isDebit ? -row.amount : row.amount,
+        // Signed in `toExportRow`; a folded workflow row carries its net here.
+        row.amount,
         isDebit ? row.fromAccountType : row.toAccountType,
         counterpartyName(row.fromAccountId, usernames.get(row.fromAccountId)),
         counterpartyName(row.toAccountId, usernames.get(row.toAccountId)),
@@ -665,15 +690,23 @@ export async function* streamUserBuzzTransactionsCsv({
   const header = `${toCsv(EXPORT_COLUMNS, [])}\r\n`;
   const usernames = new Map<number, string>();
   let started = false;
+  // A workflow's refund lands just after its charge, so the two can fall in different slices; the
+  // merger holds the slice's oldest rows back until the next slice has been seen.
+  const merger = createWorkflowRefundMerger<ExportRow>();
 
   for await (const rows of walkTransactionSlices({ ...input, accountId })) {
-    const body = await formatExportBatch(rows, accountId, usernames);
+    const ready = merger.push(rows.map((row) => toExportRow(row, accountId)));
+    const body = ready.length ? await formatExportBatch(ready, accountId, usernames) : undefined;
     if (!started) {
       started = true;
       yield header;
     }
-    yield `${body}\r\n`;
+    if (body) yield `${body}\r\n`;
   }
+
+  const rest = merger.flush();
+  // Only a slice can fill the merger, so the header is already out when anything is left.
+  if (rest.length) yield `${await formatExportBatch(rest, accountId, usernames)}\r\n`;
 
   // A range with no transactions still gets a well-formed, header-only file.
   if (!started) yield header;
@@ -1671,12 +1704,23 @@ const CHART_EXCLUDED_TYPES = [
   TransactionType.Extract,
 ];
 
-const REPORT_BUCKET_SQL: Record<TransactionsReportWindow, string> = {
-  hour: 'toStartOfHour(date)',
-  day: 'toDate(date)',
-  week: 'toMonday(date)',
-  month: 'toStartOfMonth(date)',
+const REPORT_BUCKET_SQL: Record<TransactionsReportWindow, (column: string) => string> = {
+  hour: (column) => `toStartOfHour(${column})`,
+  day: (column) => `toDate(${column})`,
+  week: (column) => `toMonday(${column})`,
+  month: (column) => `toStartOfMonth(${column})`,
 };
+
+// The ClickHouse form of how `buzz-transaction-display.ts` recognises a workflow refund, built from
+// its constants: a Refund credit whose `details.workflowId` is a non-empty STRING, as
+// `detailsWorkflowId` requires. The JSONType test is load-bearing: JSONExtractString alone answers
+// '123' for `{"workflowId":123}` and 'true' for a boolean, which the row pairing rejects. A missing
+// key and unparseable details both read as JSONType 'Null'. The branch this is used in already pins
+// the account and currency.
+const REPORT_WORKFLOW_ID_SQL = `if(JSONType(details, '${WORKFLOW_ID_DETAILS_KEY}') = 'String', JSONExtractString(details, '${WORKFLOW_ID_DETAILS_KEY}'), '')`;
+const REPORT_WORKFLOW_REFUND_SQL = `(${clickhouseTransactionTypePredicate(
+  WORKFLOW_REFUND_TYPE
+)} AND amount > 0 AND ${REPORT_WORKFLOW_ID_SQL} != '')`;
 
 // Buckets are UTC on both sides: the `date` column is written UTC and `toClickhouseDate` compares in
 // UTC, so a local-calendar bucket sequence would key off by the host's offset and every bucket would
@@ -1695,6 +1739,16 @@ function reportBucketStart(value: Dayjs, window: TransactionsReportWindow) {
   }
 }
 
+// A workflow's Refund is netted against its charge rather than counted as a gain: it lowers spent by
+// its amount and never reaches gained. Every other refund is gained as before. The refund is booked in
+// the bucket of the earliest debit naming the same workflow (a window over the one read of the legs,
+// rather than a second scan grouped by workflow), so a refund landing after a bucket
+// boundary (an hour window, a run straddling midnight, a training refunded days later) does not leave
+// a gross bar on one side and a negative one on the other. A refund with no such debit in the window
+// has nothing in it to net against and is booked on its own date, lowering that bucket's spent.
+//
+// `spent` is cast to a signed toInt64 so a refund can subtract from it whatever the amount column's
+// own type (it stores a positive magnitude).
 function buildTransactionsReportQuery({
   userId,
   accountType,
@@ -1711,19 +1765,37 @@ function buildTransactionsReportQuery({
   const bucket = REPORT_BUCKET_SQL[window];
   const excluded = clickhouseTransactionTypeExclusionPredicate(CHART_EXCLUDED_TYPES);
   const range = `date >= '${toClickhouseDate(start)}' AND date < '${toClickhouseDate(end)}'`;
+  const credits = `toAccountId = ${userId} AND toAccountType = '${accountType}' AND ${range}
+        AND ${excluded}`;
 
   return `
-    SELECT bucket, sum(gained) AS gained, sum(spent) AS spent
-    FROM (
-      SELECT ${bucket} AS bucket, amount AS gained, 0 AS spent
+    WITH legs AS (
+      SELECT date, amount AS gained, toInt64(0) AS spent, '' AS workflowId, 0 AS refund
       FROM buzzTransactions
-      WHERE toAccountId = ${userId} AND toAccountType = '${accountType}' AND ${range}
-        AND ${excluded}
+      WHERE ${credits}
+        AND NOT ${REPORT_WORKFLOW_REFUND_SQL}
       UNION ALL
-      SELECT ${bucket} AS bucket, 0 AS gained, amount AS spent
+      SELECT date, 0 AS gained, toInt64(amount) AS spent, ${REPORT_WORKFLOW_ID_SQL} AS workflowId,
+        0 AS refund
       FROM buzzTransactions
       WHERE fromAccountId = ${userId} AND fromAccountType = '${accountType}' AND ${range}
         AND ${excluded}
+      UNION ALL
+      SELECT date, 0 AS gained, -toInt64(amount) AS spent, ${REPORT_WORKFLOW_ID_SQL} AS workflowId,
+        1 AS refund
+      FROM buzzTransactions
+      WHERE ${credits}
+        AND ${REPORT_WORKFLOW_REFUND_SQL}
+    )
+    SELECT bucket, sum(gained) AS gained, sum(spent) AS spent
+    FROM (
+      SELECT ${bucket('booked')} AS bucket, gained, spent
+      FROM (
+        SELECT gained, spent,
+          if(refund = 1 AND countIf(refund = 0) OVER (PARTITION BY workflowId) > 0,
+            minIf(date, refund = 0) OVER (PARTITION BY workflowId), date) AS booked
+        FROM legs
+      )
     )
     GROUP BY bucket
   `;

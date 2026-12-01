@@ -4,8 +4,9 @@ import {
   formatSignedAmount,
   getTransactionBadgeLabel,
   getTransactionDescription,
+  createWorkflowRefundMerger,
   mergeWorkflowRefunds,
-  mergeWorkflowRefundsByPage,
+  mergeWorkflowRefundsAcrossPages,
 } from '~/utils/buzz-transaction-display';
 
 // Every amount, account id, workflow id and timestamp below is pairwise distinct (and distinct from
@@ -110,19 +111,31 @@ describe('mergeWorkflowRefunds', () => {
     ]);
   });
 
-  it('leaves a pair split across pages unmerged, without merging across the page boundary', () => {
-    const merged = mergeWorkflowRefundsByPage([
+  it('folds a pair whose charge and refund are on different pages', () => {
+    // Newest first: the refund closes page one, its charge opens page two.
+    const merged = mergeWorkflowRefundsAcrossPages([
       [refundAlpha, chargeBravo, refundBravo],
       [chargeAlpha],
     ]);
 
     expect(merged.map((row) => [row.description, row.amount])).toEqual([
+      ['charge wf-bravo', -12],
+      ['charge wf-alpha', -8],
+    ]);
+    expect(merged[1].workflowRefund).toEqual({
+      grossAmount: -37,
+      refundAmount: 29,
+      refundDate: new Date('2026-10-30T10:00:47Z'),
+    });
+  });
+
+  it('shows a refund on its own until the page holding its charge has loaded', () => {
+    const merged = mergeWorkflowRefundsAcrossPages([[refundAlpha, chargeBravo, refundBravo]]);
+    expect(merged.map((row) => [row.description, row.amount])).toEqual([
       ['refund wf-alpha', 29],
       ['charge wf-bravo', -12],
-      ['charge wf-alpha', -37],
     ]);
     expect(merged[0]).toBe(refundAlpha);
-    expect(merged[2]).toBe(chargeAlpha);
   });
 
   it('never pairs across accounts', () => {
@@ -230,5 +243,83 @@ describe('transaction description', () => {
   it('leaves an unmerged row with no description blank, as today', () => {
     const row = { type: TransactionType.Generation, description: null };
     expect(getTransactionDescription(row, 'User')).toBeUndefined();
+  });
+});
+
+// The CSV export walks newest-first batches it cannot hold at once. Amounts pairwise distinct: charge
+// 37 / refund 29 for the split pair, an unrelated refund of 13 and an unrelated charge of 11.
+describe('createWorkflowRefundMerger', () => {
+  const HOUR = 60 * 60 * 1000;
+  const unrelatedRefund = { ...refund('wf-none', 13, '2026-10-30T12:00:00Z'), details: null };
+  const unrelatedCharge = { ...charge('wf-none', 11, '2026-10-30T08:00:00Z'), details: null };
+  type Row = {
+    type: TransactionType;
+    date: Date;
+    amount: number;
+    fromAccountId: number;
+    toAccountId: number;
+    fromAccountType: string;
+    toAccountType: string;
+    description: string;
+    details: Record<string, unknown> | null;
+    externalTransactionId: string | null;
+  };
+  const run = (batches: Row[][], carryMs = HOUR) => {
+    const merger = createWorkflowRefundMerger<Row>(carryMs);
+    const out = batches.flatMap((batch) => merger.push(batch));
+    return [...out, ...merger.flush()];
+  };
+
+  it('folds a pair whose refund ends one batch and whose charge starts the next', () => {
+    const out = run([
+      [unrelatedRefund, refundAlpha],
+      [chargeAlpha, unrelatedCharge],
+    ]);
+
+    expect(out.map((row) => [row.description, row.amount])).toEqual([
+      ['refund wf-none', 13],
+      ['charge wf-alpha', -8],
+      ['charge wf-none', -11],
+    ]);
+  });
+
+  it('emits every row of a batch it does not need to hold, before the next batch arrives', () => {
+    const merger = createWorkflowRefundMerger<Row>(HOUR);
+    // 12:00 is two hours above the batch's oldest row (10:00:47), so it is final.
+    expect(merger.push([unrelatedRefund, refundAlpha]).map((row) => row.amount)).toEqual([13]);
+    expect(merger.push([chargeAlpha, unrelatedCharge]).map((row) => row.amount)).toEqual([-8]);
+    expect(merger.flush().map((row) => row.amount)).toEqual([-11]);
+  });
+
+  it('never cuts a pair found inside one batch, holding its refund back with its charge', () => {
+    // A 10s carry holds back only the charge (10:00:03, the oldest row). Its refund, 44s newer, is
+    // in the same batch: cutting between them would drop the refund from this batch (it is absorbed)
+    // and leave the charge to be emitted later at its gross -37.
+    const out = run([[unrelatedRefund, refundAlpha, chargeAlpha], [unrelatedCharge]], 10_000);
+
+    expect(out.map((row) => [row.description, row.amount])).toEqual([
+      ['refund wf-none', 13],
+      ['charge wf-alpha', -8],
+      ['charge wf-none', -11],
+    ]);
+  });
+
+  it('leaves a pair split across batches when its legs are further apart than the carry', () => {
+    // The batch's oldest row is 10:00:30, so a 10s carry holds back only that row: the refund at
+    // 10:00:47 is final before its charge (10:00:03) is seen.
+    const between = { ...unrelatedRefund, date: new Date('2026-10-30T10:00:30Z') };
+    const out = run([[refundAlpha, between], [chargeAlpha]], 10_000);
+
+    expect(out.map((row) => [row.description, row.amount])).toEqual([
+      ['refund wf-alpha', 29],
+      ['refund wf-none', 13],
+      ['charge wf-alpha', -37],
+    ]);
+  });
+
+  it('returns nothing for an empty batch and an empty flush', () => {
+    const merger = createWorkflowRefundMerger<Row>();
+    expect(merger.push([])).toEqual([]);
+    expect(merger.flush()).toEqual([]);
   });
 });
