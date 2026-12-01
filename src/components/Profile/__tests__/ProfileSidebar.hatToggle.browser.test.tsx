@@ -1,8 +1,13 @@
 import * as React from 'react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
-import type * as TrpcModule from '~/utils/trpc';
+import { AccountProvider } from '~/components/CivitaiWrapped/AccountProvider';
+import { ContainerProvider } from '~/components/ContainerProvider/ContainerProvider';
+import { ProfileSidebar } from '~/components/Profile/ProfileSidebar';
+import { BrowserSettingsProvider, useBrowsingSettings } from '~/providers/BrowserSettingsProvider';
+import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
+import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import { renderWithProviders } from '../../../../test/component-setup';
+import { ScriptedTrpcNetwork } from '../../../../test/scriptedTrpcNetwork';
 
 /**
  * A worn showcase hat pads the sidebar's top so the hat fits. Turning event cosmetics off (or moving
@@ -30,23 +35,7 @@ const user = {
   },
 };
 
-vi.mock('~/utils/trpc', async (importOriginal) => ({
-  ...(await importOriginal<typeof TrpcModule>()),
-  trpc: (await import('../../../../test/trpcProxyStub')).makeTrpcProxy({
-    'userProfile.get': { useQuery: () => ({ isInitialLoading: false, data: user }) },
-  }),
-}));
-vi.mock('~/providers/FeatureFlagsProvider', async (orig) => ({
-  ...(await orig<typeof FeatureFlagsModule>()),
-  useFeatureFlags: () => ({ profileRedesign: true }),
-}));
-
-const { BrowserSettingsProvider, useBrowsingSettings } = await import(
-  '~/providers/BrowserSettingsProvider'
-);
-const { ProfileSidebar } = await import('~/components/Profile/ProfileSidebar');
-const { AccountProvider } = await import('~/components/CivitaiWrapped/AccountProvider');
-const { ContainerProvider } = await import('~/components/ContainerProvider/ContainerProvider');
+const answer = (path: string) => (path === 'userProfile.get' ? user : undefined);
 
 let setShown: ((shown: boolean) => void) | undefined;
 function Setter() {
@@ -62,14 +51,18 @@ describe('ProfileSidebar showcase-hat room', () => {
     // The harness loads no Mantine stylesheet; unset, `var()` would zero every padding alike.
     document.documentElement.style.setProperty('--mantine-spacing-md', '16px');
     const view = await renderWithProviders(
-      <AccountProvider>
-        <BrowserSettingsProvider>
-          <Setter />
-          <ContainerProvider containerName="main" style={{ width: 1000 }}>
-            <ProfileSidebar username="maker" />
-          </ContainerProvider>
-        </BrowserSettingsProvider>
-      </AccountProvider>
+      <ScriptedTrpcNetwork answer={answer}>
+        <FeatureFlagsProvider flags={{ profileRedesign: true } as FeatureAccess}>
+          <AccountProvider>
+            <BrowserSettingsProvider>
+              <Setter />
+              <ContainerProvider containerName="main" style={{ width: 1000 }}>
+                <ProfileSidebar username="maker" />
+              </ContainerProvider>
+            </BrowserSettingsProvider>
+          </AccountProvider>
+        </FeatureFlagsProvider>
+      </ScriptedTrpcNetwork>
     );
     const sidebar = () =>
       view.container.querySelector<HTMLElement>('[data-profile-redesign]') as HTMLElement;
