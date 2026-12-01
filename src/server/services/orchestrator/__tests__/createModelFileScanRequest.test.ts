@@ -10,6 +10,7 @@ const {
   mockResolveDownloadUrl,
   mockIsProd,
   mockIsFlipt,
+  mockInvokeVideoMetadata,
 } = vi.hoisted(() => ({
   mockDbWrite: {
     modelFile: { update: vi.fn() },
@@ -24,12 +25,14 @@ const {
   mockResolveDownloadUrl: vi.fn().mockResolvedValue({ url: 'https://cdn.example/file' }),
   mockIsProd: { value: true },
   mockIsFlipt: vi.fn(),
+  mockInvokeVideoMetadata: vi.fn(),
 }));
 
 vi.mock('~/server/db/client', () => ({ dbWrite: mockDbWrite }));
 
 vi.mock('@civitai/orchestration-client', () => ({
   submitWorkflow: mockSubmitWorkflow,
+  invokeVideoMetadataStepTemplate: mockInvokeVideoMetadata,
   // surface enums consumed at module-load time
   WorkflowStatus: {},
   TimeSpan: { fromDays: vi.fn(), fromHours: vi.fn() },
@@ -142,6 +145,7 @@ describe('createModelFileScanRequest', () => {
           ORCHESTRATOR_ACCESS_TOKEN: undefined,
           NEXTAUTH_URL: 'https://civitai.test',
           WEBHOOK_TOKEN: 'wh-token',
+          LOGGING: [],
         },
       }));
       const { createModelFileScanRequest: fn } = await import(
@@ -176,6 +180,7 @@ describe('createModelFileScanRequest', () => {
           ORCHESTRATOR_ACCESS_TOKEN: undefined,
           NEXTAUTH_URL: 'https://civitai.test',
           WEBHOOK_TOKEN: 'wh-token',
+          LOGGING: [],
         },
       }));
       const { createModelFileScanRequest: fn } = await import(
@@ -202,6 +207,7 @@ describe('createModelFileScanRequest', () => {
           ORCHESTRATOR_ACCESS_TOKEN: 'present',
           NEXTAUTH_URL: 'https://civitai.test',
           WEBHOOK_TOKEN: 'wh-token',
+          LOGGING: [],
         },
       }));
       const { createModelFileScanRequest: fn } = await import(
@@ -826,7 +832,12 @@ describe('createImageIngestionRequest', () => {
 });
 
 describe('createImageIngestionRequest video frame sampling', () => {
-  type FrameInput = { videoUrl: unknown; frameRate: number; maxFrames: number };
+  type FrameInput = {
+    videoUrl: unknown;
+    frameRate: number;
+    uniqueThreshold: number;
+    maxFrames: number;
+  };
   type Step = {
     $type: string;
     name?: string;
@@ -839,8 +850,23 @@ describe('createImageIngestionRequest video frame sampling', () => {
     submittedSteps().filter((step) => step.$type === 'repeat' && step.input.for?.$ref === stepName);
   const submitVideo = () =>
     createImageIngestionRequest({ imageId: 7, url: 'video-key', type: 'video' });
-  const storedDuration = (duration: unknown) =>
+  const reportedDuration = (duration: unknown) =>
     mockDbWrite.image.findUnique.mockResolvedValue({ metadata: { duration } });
+  // The orchestrator's videoMetadata step returns the duration as a .NET TimeSpan string.
+  const timeSpan = (seconds: number) => {
+    const h = Math.floor(seconds / 3600);
+    const m = Math.floor((seconds % 3600) / 60);
+    const s = seconds % 60;
+    return [h, m, s].map((n) => String(n).padStart(2, '0')).join(':');
+  };
+  const probedDuration = (duration: unknown) =>
+    mockInvokeVideoMetadata.mockResolvedValue({
+      data: {
+        width: 640,
+        height: 360,
+        duration: typeof duration === 'number' ? timeSpan(duration) : duration,
+      },
+    });
   const todaysFirstExtraction = {
     $type: 'videoFrameExtraction',
     name: 'videoFrames',
@@ -853,13 +879,16 @@ describe('createImageIngestionRequest video frame sampling', () => {
       maxFrames: 50,
     },
   };
-  // The extractor walks more samples than it keeps (it trims to maxFrames afterwards); the
-  // spread rate is sized for that walk, so this is where its last sample lands.
-  const lastSampleSeconds = ({ frameRate, maxFrames }: FrameInput) =>
-    (maxFrames * 2 - 1) / frameRate;
+  const SAMPLES = 100;
+  const lastSampleSeconds = ({ frameRate }: FrameInput) => (SAMPLES - 1) / frameRate;
+  const durationLog = () =>
+    mockLogToAxiom.mock.calls
+      .map(([entry]) => entry)
+      .filter((entry) => entry?.name === 'video-scan-probed-duration');
 
   beforeEach(() => {
-    mockDbWrite.image.findUnique.mockReset();
+    mockDbWrite.image.findUnique.mockReset().mockResolvedValue(null);
+    mockInvokeVideoMetadata.mockReset();
     mockIsFlipt
       .mockReset()
       .mockImplementation(async (flag: string) => flag === 'video-scan-spread-frames');
@@ -869,9 +898,9 @@ describe('createImageIngestionRequest video frame sampling', () => {
     });
   });
 
-  it('submits exactly the single extraction when the flag is off', async () => {
+  it('submits exactly the single extraction, with no probe, when the flag is off', async () => {
     mockIsFlipt.mockReset().mockResolvedValue(false);
-    storedDuration(240);
+    probedDuration(240);
     await submitVideo();
 
     expect(submittedSteps()).toEqual([
@@ -891,33 +920,48 @@ describe('createImageIngestionRequest video frame sampling', () => {
         },
       },
     ]);
+    expect(mockInvokeVideoMetadata).not.toHaveBeenCalled();
     expect(mockDbWrite.image.findUnique).not.toHaveBeenCalled();
   });
 
   it.each([101, 240, 480, 3000])(
-    'spreads a second extraction to at least 90 percent of a %ss video',
+    'spreads a second extraction over every sample of a %ss video',
     async (duration) => {
-      storedDuration(duration);
+      probedDuration(duration);
       await submitVideo();
 
       const [first, spread] = extractions();
       expect(first).toEqual(todaysFirstExtraction);
       expect(spread.name).toBe('videoFramesSpread');
-      expect(typeof spread.input.frameRate).toBe('number');
       expect(spread.input.frameRate).toBeGreaterThan(0);
       expect(spread.input.frameRate).toBeLessThan(1);
       expect(lastSampleSeconds(spread.input)).toBeGreaterThanOrEqual(duration * 0.9);
       expect(lastSampleSeconds(spread.input)).toBeLessThanOrEqual(duration);
+      // No sample is dropped: none is MORE than 100% similar, and the cap clears the count.
+      expect(spread.input.uniqueThreshold).toBe(1);
+      expect(spread.input.maxFrames).toBeGreaterThan(SAMPLES);
       expect(repeatsOver('videoFramesSpread')).toHaveLength(2);
-      expect(mockDbWrite.image.findUnique).toHaveBeenCalledWith({
-        where: { id: 7 },
-        select: { metadata: true },
-      });
+      expect(mockInvokeVideoMetadata).toHaveBeenCalledWith(
+        expect.objectContaining({ body: { video: expect.stringContaining('video-key') } })
+      );
     }
   );
 
+  it('spreads by the probed duration, not the uploader-reported one', async () => {
+    reportedDuration(30);
+    probedDuration(240);
+    await submitVideo();
+    expect(lastSampleSeconds(extractions()[1].input)).toBeGreaterThanOrEqual(240 * 0.9);
+
+    mockSubmitWorkflow.mockClear();
+    reportedDuration(240);
+    probedDuration(30);
+    await submitVideo();
+    expect(extractions()).toEqual([todaysFirstExtraction]);
+  });
+
   it.each([30, 100])('keeps a %ss video on the single extraction at 1fps', async (duration) => {
-    storedDuration(duration);
+    probedDuration(duration);
     await submitVideo();
 
     expect(extractions()).toEqual([todaysFirstExtraction]);
@@ -925,47 +969,81 @@ describe('createImageIngestionRequest video frame sampling', () => {
 
   it.each([
     ['missing', undefined],
-    ['zero', 0],
-    ['negative', -5],
-    ['NaN', NaN],
-    ['infinite', Infinity],
-    ['a string', '240'],
-  ])('falls back to the single 1fps extraction when the duration is %s', async (_, duration) => {
-    storedDuration(duration);
-    await submitVideo();
+    ['zero', '00:00:00'],
+    ['not a TimeSpan', '240'],
+  ])(
+    'falls back to the single 1fps extraction when the probed duration is %s',
+    async (_, duration) => {
+      reportedDuration(240);
+      probedDuration(duration);
+      await submitVideo();
 
-    expect(extractions()).toEqual([todaysFirstExtraction]);
-  });
+      expect(extractions()).toEqual([todaysFirstExtraction]);
+    }
+  );
 
-  it('falls back to the single 1fps extraction when the image or its read is missing', async () => {
-    mockDbWrite.image.findUnique.mockResolvedValueOnce(null);
+  it('falls back to the single 1fps extraction when the probe fails', async () => {
+    reportedDuration(240);
+    mockInvokeVideoMetadata.mockResolvedValueOnce({ data: undefined, error: { detail: 'bad' } });
     await submitVideo();
     expect(extractions()).toEqual([todaysFirstExtraction]);
 
     mockSubmitWorkflow.mockClear();
-    mockDbWrite.image.findUnique.mockRejectedValueOnce(new Error('connection reset'));
+    mockInvokeVideoMetadata.mockRejectedValueOnce(new Error('connection reset'));
     await submitVideo();
     expect(extractions()).toEqual([todaysFirstExtraction]);
   });
 
-  it('keeps the first extraction unchanged when a short clip claims a far longer duration', async () => {
-    storedDuration(10 * 60 * 60);
+  it('falls back to the single 1fps extraction when the probe passes its deadline', async () => {
+    reportedDuration(240);
+    mockInvokeVideoMetadata.mockReturnValueOnce(new Promise(() => {}));
+    const submitted = submitVideo();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await submitted;
+
+    expect(extractions()).toEqual([todaysFirstExtraction]);
+  });
+
+  it('keeps the first extraction unchanged and bounds the rate for a very long probe', async () => {
+    probedDuration(10 * 60 * 60);
     await submitVideo();
 
     const [first, spread] = extractions();
     expect(first).toEqual(todaysFirstExtraction);
     expect(repeatsOver('videoFrames')).toHaveLength(2);
-    const inflatedRate = spread.input.frameRate;
+    const longRate = spread.input.frameRate;
 
     mockSubmitWorkflow.mockClear();
-    storedDuration(60 * 60);
+    probedDuration(60 * 60);
     await submitVideo();
-    expect(inflatedRate).toBe(extractions()[1].input.frameRate);
+    expect(longRate).toBe(extractions()[1].input.frameRate);
   });
 
-  it('never reads a duration for an image', async () => {
+  it('logs the probed and reported durations against the image id alone', async () => {
+    reportedDuration(30);
+    probedDuration(240);
+    await submitVideo();
+
+    expect(durationLog()).toEqual([
+      {
+        type: 'info',
+        name: 'video-scan-probed-duration',
+        imageId: 7,
+        probeMs: expect.any(Number),
+        probedSeconds: 240,
+        reportedSeconds: 30,
+      },
+    ]);
+  });
+
+  it('never probes or reads a duration for an image, flag on or off', async () => {
     await createImageIngestionRequest({ imageId: 7, url: 'image-key' });
+    mockIsFlipt.mockReset().mockResolvedValue(true);
+    await createImageIngestionRequest({ imageId: 7, url: 'image-key' });
+
+    expect(mockInvokeVideoMetadata).not.toHaveBeenCalled();
     expect(mockDbWrite.image.findUnique).not.toHaveBeenCalled();
+    expect(durationLog()).toEqual([]);
     expect(extractions()).toEqual([]);
   });
 });

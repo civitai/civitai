@@ -25,6 +25,7 @@ import { submitVideoAudioScan } from '~/server/services/video-audio-scan.service
 import { hashContent } from '~/server/services/entity-moderation.service';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { videoDurationSeconds } from '~/server/services/blocks/block-collection-item-fields';
+import { probeVideoDimensions } from '~/server/services/video-dimensions';
 import type { MediaType, ModelType } from '~/shared/utils/prisma/enums';
 import { EntityModerationStatus, ModelHashType, ScanResultCode } from '~/shared/utils/prisma/enums';
 import { modelFileScanAir } from '~/shared/utils/model-file-scan-air';
@@ -80,8 +81,14 @@ export function imageIngestionLogName(useImageScanning: boolean) {
 type MediaUrlRef = { $ref: string; path: string };
 
 const VIDEO_FRAME_EXTRACTION = { frameRate: 1, uniqueThreshold: 0.9, maxFrames: 50 } as const;
-const SPREAD_FRAME_SAMPLES = VIDEO_FRAME_EXTRACTION.maxFrames * 2;
-// Bounds the spread for an implausible stored duration.
+const SPREAD_FRAME_SAMPLES = 100;
+// Keeps every spread sample: the extractor drops a frame only when it is MORE than
+// uniqueThreshold similar to a kept one, and ffmpeg can emit one frame past the sample count.
+const SPREAD_FRAME_EXTRACTION = {
+  uniqueThreshold: 1,
+  maxFrames: SPREAD_FRAME_SAMPLES + 1,
+} as const;
+// Bounds the spread for an implausible duration.
 const SPREAD_MAX_DURATION_SECONDS = 60 * 60;
 
 /**
@@ -106,6 +113,28 @@ async function storedVideoDuration(imageId: number) {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The video's duration as the orchestrator's ffprobe measures it, or undefined when the probe has
+ * no answer. The uploader-reported duration is only logged beside it, never returned.
+ */
+async function probedVideoDuration(imageId: number, url: string) {
+  const startedAt = Date.now();
+  const [probed, reportedSeconds] = await Promise.all([
+    probeVideoDimensions(url),
+    storedVideoDuration(imageId),
+  ]);
+  const probedSeconds = probed?.duration;
+  void logToAxiom({
+    type: 'info',
+    name: 'video-scan-probed-duration',
+    imageId,
+    probeMs: Date.now() - startedAt,
+    probedSeconds: probedSeconds ?? null,
+    reportedSeconds: reportedSeconds ?? null,
+  });
+  return probedSeconds;
 }
 
 function imageScanSteps({
@@ -220,7 +249,7 @@ export async function createImageIngestionRequest({
   const spreadRate =
     type === 'video' &&
     (await isFlipt(FLIPT_FEATURE_FLAGS.VIDEO_SCAN_SPREAD_FRAMES, String(imageId)))
-      ? spreadFrameRate(await storedVideoDuration(imageId))
+      ? spreadFrameRate(await probedVideoDuration(imageId, url))
       : undefined;
   const frameScanRepeats = (frameStep: string) =>
     imageScanSteps({
@@ -262,7 +291,12 @@ export async function createImageIngestionRequest({
                   name: 'videoFramesSpread',
                   metadata,
                   priority,
-                  input: { videoUrl: mediaUrl, ...VIDEO_FRAME_EXTRACTION, frameRate: spreadRate },
+                  input: {
+                    videoUrl: mediaUrl,
+                    ...VIDEO_FRAME_EXTRACTION,
+                    ...SPREAD_FRAME_EXTRACTION,
+                    frameRate: spreadRate,
+                  },
                 },
                 ...frameScanRepeats('videoFramesSpread'),
               ]),
