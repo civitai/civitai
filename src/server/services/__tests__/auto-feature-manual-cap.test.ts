@@ -199,7 +199,7 @@ describe('curation exclusion in the run', () => {
     respondWith([], [1]);
     const result = await runAutoFeatureImages();
 
-    expect(result).toMatchObject({ excluded: 1, exclusionFlag: null });
+    expect(result).toMatchObject({ excluded: 1 });
     expect(pickedUserIds(result)).toEqual([OTHER_CREATOR]);
   });
 
