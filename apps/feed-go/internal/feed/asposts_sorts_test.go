@@ -149,7 +149,7 @@ func TestSponsoredWouldFetch(t *testing.T) {
 		reason string
 	}{
 		{"live pick, on for the viewer", args(PromotionsModsTesters, mod, nil), true, ""},
-		{"off for the viewer", args(PromotionsModsTesters, &Viewer{ID: 4}, nil), false, ""},
+		{"off for the viewer (signed out)", args(PromotionsModsTesters, nil, nil), false, ""},
 		{"flag off", args(PromotionsOff, mod, nil), false, ""},
 		{"already pinned", args(PromotionsModsTesters, mod, []int{40}), false, ""},
 		{"audience unknown", args(PromotionsUnknown, mod, nil), false, "sponsored-post"},
@@ -181,6 +181,7 @@ func TestServeGalleryUnmappedSortRandomAnsweredFirstFallsBack(t *testing.T) {
 	} {
 		d := galleryVersion(`{"sfwHeld":false,"pinnedPosts":{"2119601":[2119801]}}`)()
 		d.Now = func() time.Time { return time.Unix(0, 0) }
+		d.Feed = &fakeFeed{answers: map[string]feedsvc.Answer{}}
 		in, err := ParseGallery(parseObj(t, `{"modelId":2119701,"modelVersionId":2119601,"limit":10,"sort":"Random"`+c.input), ports)
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
