@@ -114,7 +114,7 @@ export function AdsProvider({
   const noAdPage = useAdProviderStore((state) => state.noAdPage);
   const currentUser = useCurrentUser();
   const features = useFeatureFlags();
-  const { allowed: consentAllowed } = useThirdPartyConsent();
+  const { allowed: consentAllowed, required: consentRequired } = useThirdPartyConsent();
 
   // derived value from browsingMode and nsfwOverride
   const isMember = currentUser?.isMember ?? false;
@@ -124,17 +124,19 @@ export function AdsProvider({
   const useDirectAds = features.isRed;
   // Some browsers (e.g. Brave) cosmetic-filter our ad elements even though the tag loads, so
   // `onError` never fires and `adsBlocked` alone can't be trusted. Disable ads for those browsers.
-  // Also gated on CIPA consent: where consent is required, the tag can't fire until accepted.
-  const adsAllowed =
+  const adsAllowedBeforeConsent =
     outwardTrafficAllowed(env.NEXT_PUBLIC_CIVITAI_LINK, env.NEXT_PUBLIC_LOCAL_ADS_ENABLED) &&
     !browserBlocked &&
-    consentAllowed &&
     (allowAds || !isMember) &&
     !isAdFreeRoute(router.pathname, router.asPath);
+  // Where CIPA consent is required, the ad tag waits for it.
+  const adsAllowed = adsAllowedBeforeConsent && consentAllowed;
   const adsEnabled = !isDev && adsAllowed;
-  // Dev loads Google's consent tag on its own, so its prompt can be tried locally
-  // (`?fc=alwaysshow&fctype=gdpr`).
-  const consentTagEnabled = adsAllowed && !useDirectAds;
+  // Google's consent tag doesn't wait for CIPA consent, since Sparteo needs it wherever it may run, but
+  // it does wait for the region (neither required nor allowed while the region is pending). Dev loads
+  // it too, so its prompt can be tried locally (`?fc=alwaysshow&fctype=gdpr`).
+  const consentTagEnabled =
+    adsAllowedBeforeConsent && (consentRequired || consentAllowed) && !useDirectAds;
 
   // Ad scripts loaded on an earlier page keep running after a client-side route change. A request page
   // holds contact details or a case link, so reaching one that way reloads it without them.

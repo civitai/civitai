@@ -809,6 +809,20 @@ describe('ads on a shell boot', () => {
     expect(adsEnabledCommits[adsEnabledCommits.length - 1]).toBe(true);
     expect(adScripts).toEqual(expect.arrayContaining(['google-cmp', 'sparteo-tag']));
   });
+
+  it('a consent-required region before acceptance: the consent tag, never the ad tag', async () => {
+    document.cookie = 'civitai-consent=rejected; Path=/';
+    const resolve = deferredShell();
+    await render(shellPageProps(), { withAds: true });
+
+    resolve(json(payload({ adsGated: false, region: CALIFORNIA })));
+    await settle();
+
+    expect(last().consent).toMatchObject({ required: true, allowed: false });
+    expect(adsEnabledCommits).not.toContain(true);
+    expect(adScripts).toContain('google-cmp');
+    expect(adScripts).not.toContain('sparteo-tag');
+  });
 });
 
 // ── Fallback ────────────────────────────────────────────────────────────────────────────────────

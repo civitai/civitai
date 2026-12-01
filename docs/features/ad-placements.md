@@ -15,7 +15,9 @@ Ads render when **all** of these hold (`AdsProvider.tsx`):
 - Not in dev mode (`NODE_ENV=development`), and not served from a local origin unless
   `NEXT_PUBLIC_LOCAL_ADS_ENABLED=true` opts it in. In dev mode that opt-in loads only Google's consent tag
 - The browser is not Brave (it cosmetic-filters ad elements even when the tag loads)
-- Third-party consent is given where it is required (CIPA)
+- Third-party consent is given where it is required (CIPA, California only). Google's consent tag
+  doesn't wait for it: it loads once the region is known, so Sparteo always has a CMP, while the
+  Sparteo tag, Google Analytics and embeds wait for acceptance
 - The user is not a member, or has turned ads on
 - The route is not ad-free (`ad-free-routes.ts`): `/moderator`, three blocked collections, `/gift/*`,
   `/requests` pages and any path ending in `/edit`
