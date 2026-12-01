@@ -4,8 +4,7 @@
  */
 import '@mantine/core/styles.css';
 import { afterAll, describe, expect, test, vi } from 'vitest';
-import { cdp } from 'vitest/browser';
-import { renderWithProviders, nextLayout } from '../../../test/geometry-setup';
+import { renderWithProviders, nextLayout, withReducedMotion } from '../../../test/geometry-setup';
 import { getHoliday, Logo, LogoVariant } from '~/components/Logo/Logo';
 
 // The Twitch badge beside the logo asks tRPC whether the stream is live.
@@ -21,7 +20,7 @@ afterAll(() => {
 });
 
 const holidays = ['christmas', 'halloween'] as const;
-// 390 falls under the logo's phone container query, where the decorations peek out on a loop.
+// 390 falls under the logo's phone container query, where the decorations peek out.
 const widths = [1440, 390] as const;
 const cases = holidays.flatMap((holiday) => widths.map((width) => [holiday, width] as const));
 
@@ -48,6 +47,18 @@ describe('Logo holiday animations', () => {
     ).not.toContainEqual(expect.stringMatching(/Infinity$/));
   });
 
+  test.each(widths)(
+    'the Christmas deer glow twinkles for as long as the deer shows at %ipx',
+    async (width) => {
+      const animations = animationsOf(await renderLogo('christmas', width));
+      const endOf = (name: RegExp) =>
+        animations.find((a) => name.test(a.animationName))?.effect?.getComputedTiming().endTime;
+
+      expect(endOf(/prance|peekOutDeer/)).toBeGreaterThan(0);
+      expect(endOf(/twinkle/)).toBe(endOf(/prance|peekOutDeer/));
+    }
+  );
+
   test.each(holidays)(
     'the %s logo peeks out on phones without moving top or right',
     async (holiday) => {
@@ -65,16 +76,9 @@ describe('Logo holiday animations', () => {
   test.each(cases)(
     'the %s logo at %ipx does not animate with reduced motion',
     async (holiday, width) => {
-      await cdp().send('Emulation.setEmulatedMedia', {
-        features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
+      await withReducedMotion(async () => {
+        expect(animationsOf(await renderLogo(holiday, width))).toEqual([]);
       });
-      try {
-        const root = await renderLogo(holiday, width);
-        expect(matchMedia('(prefers-reduced-motion: reduce)').matches).toBe(true);
-        expect(animationsOf(root)).toEqual([]);
-      } finally {
-        await cdp().send('Emulation.setEmulatedMedia', { features: [] });
-      }
     }
   );
 
