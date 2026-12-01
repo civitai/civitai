@@ -2204,7 +2204,12 @@ export const publishModelVersionById = async ({
             // re-release it at once, taking a scheduled model with it.
             status: isLive ? ModelStatus.Published : status,
             meta,
-            availability: currentVersion.model.availability,
+            // A version scheduled for later keeps its availability until the go-live job, which
+            // offers it to the Knights if it was Private; publishModelById schedules the same way.
+            availability:
+              status === ModelStatus.Scheduled && !isLive
+                ? undefined
+                : currentVersion.model.availability,
           },
           select: {
             id: true,

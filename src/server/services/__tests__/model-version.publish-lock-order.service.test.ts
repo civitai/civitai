@@ -247,14 +247,19 @@ describe('publishModelVersionById offers a version that leaves Private to the Kn
     expect(await offered()).toEqual([]);
   });
 
-  // Its images stay hidden until it goes live, so an offer now would find nothing to sample.
-  it('offers nothing for a version scheduled for later', async () => {
+  // Its images stay hidden until it goes live, and it stays Private until then, so the go-live job
+  // is the one that offers it.
+  it('leaves a version scheduled for later Private, and offers nothing yet', async () => {
     stub({ status: 'Draft', availability: 'Private' });
     await publishModelVersionById({
       id: VERSION_ID,
       publishedAt: new Date(Date.now() + 86_400_000),
       enforceTakedown: true,
     });
+    const [[write]] = dbMock.dbWrite.modelVersion.update.mock.calls as [
+      [{ data: { availability?: string } }]
+    ];
+    expect(write.data.availability).toBeUndefined();
     expect(await offered()).toEqual([]);
   });
 });
