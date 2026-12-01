@@ -137,7 +137,9 @@ export type HourResult = { hour: number; versions: number; images: number } | { 
 
 /** Counts the hour at the watermark and advances it. Writes nothing unless the watermark still says that hour. */
 export async function countNextHour(now = Date.now()): Promise<HourResult> {
-  const watermark = await dbRead.$queryRaw<{ value: Watermark }[]>`
+  // From the primary: a replica that has not replayed the previous hour's advance reads as
+  // "watermark moved" and ends the run after one hour.
+  const watermark = await dbWrite.$queryRaw<{ value: Watermark }[]>`
     SELECT value FROM "KeyValue" WHERE key = ${WATERMARK_KEY}
   `.then((r) => r[0]?.value);
   if (!watermark) return { skipped: 'no watermark (backfill not finalized)' };
@@ -192,7 +194,8 @@ export async function recountVersions(versionIds: number[]) {
   if (tooBig.length) throw new Error(`Too many image rows to recount: ${tooBig.join(', ')}`);
 
   for (let attempt = 0; attempt < 3; attempt++) {
-    const watermark = await dbRead.$queryRaw<{ value: Watermark }[]>`
+    // From the primary, as in countNextHour: a replica behind an advance fails all three attempts.
+    const watermark = await dbWrite.$queryRaw<{ value: Watermark }[]>`
       SELECT value FROM "KeyValue" WHERE key = ${WATERMARK_KEY}
     `.then((r) => r[0]?.value);
     if (!watermark) throw new Error('No watermark: the backfill has not been finalized');
