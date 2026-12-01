@@ -3,7 +3,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { readFileSync } from 'fs';
 import path from 'path';
 import { Prisma } from '@prisma/client';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 
@@ -622,5 +622,39 @@ describe('the image page behind a block', () => {
       [SELLER, OTHER],
     ];
     expect(await page(MOD)).toBe(IMAGE);
+  });
+});
+
+describe('the image page on a report-listed image', () => {
+  beforeEach(async () => {
+    const caches = await import('~/server/redis/caches');
+    for (const cache of [
+      caches.userCosmeticCache,
+      caches.cosmeticCache,
+      caches.profilePictureCache,
+      caches.cosmeticEntityCaches.Image,
+    ])
+      vi.spyOn(cache, 'fetch').mockResolvedValue({});
+    await db.exec(`INSERT INTO "CsamReport" (images) VALUES ('[{"id": ${IMAGE}}]')`);
+  });
+  afterEach(() => db.exec(`TRUNCATE "CsamReport"`));
+
+  const page = async (viewer: Viewer & { seesReportListed?: boolean }) => {
+    const { getImage } = await import('~/server/services/image.service');
+    return getImage({ id: IMAGE, ...viewer, shownReviewImageLevels: allBrowsingLevelsFlag }).then(
+      (image) => image.id,
+      (e: { code?: string }) => e.code
+    );
+  };
+
+  it('is not found for a signed-out viewer, a stranger or a moderator without the grant', async () => {
+    expect(await page(ANON)).toBe('NOT_FOUND');
+    expect(await page(STRANGER)).toBe('NOT_FOUND');
+    expect(await page(MOD)).toBe('NOT_FOUND');
+  });
+
+  it('is served to its uploader and to a moderator with the grant', async () => {
+    expect(await page({ userId: BUYER })).toBe(IMAGE);
+    expect(await page({ ...MOD, seesReportListed: true })).toBe(IMAGE);
   });
 });

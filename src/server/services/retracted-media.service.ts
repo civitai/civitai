@@ -63,13 +63,11 @@ export async function getOwnRetractedMedia(
   { shownReviewImageLevels }: { shownReviewImageLevels?: number } = {},
   db = dbWrite
 ): Promise<OwnRetractedMedia | null> {
-  const ownerView = { userId, seesReportListed: false, ownerSeesReportListed: true };
   const visible = imageVisibilityConditions({
     userId,
     ownerSeesHeld: true,
     shownReviewImageLevels,
     ownerKeepsBlockedRow: true,
-    reportListed: ownerView,
   });
   const [row] = await db.$transaction(async (tx) => {
     await tx.$executeRawUnsafe(`SET LOCAL statement_timeout = ${RETRACTED_MEDIA_READ_TIMEOUT_MS}`);

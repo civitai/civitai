@@ -1,10 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { imageBlockedForConditions } from '~/server/common/image-visibility';
-import {
-  reportListedImageSql,
-  SIGNED_OUT_REPORT_LISTED,
-  type ReportListedViewer,
-} from '~/server/services/report-listed-visibility';
+import { reportListedImageSql } from '~/server/services/report-listed-visibility';
 
 export { imageBlockedForConditions };
 import { NsfwLevel } from '~/server/common/enums';
@@ -129,7 +125,7 @@ export { reportListedImageSql };
  * (`postModelVisibleSql`). A postless image needs the
  * viewer to own it, or to be the cover of a readable article, or an image of a viewable bounty. A
  * service review image opens only where the caller opts in (`shownReviewImageLevels`). A
- * report-listed image follows `reportListed`, moderators included.
+ * report-listed image is its uploader's and `seesReportListed` viewers' alone, moderators included.
  */
 export function imageVisibilityConditions({
   userId,
@@ -138,12 +134,12 @@ export function imageVisibilityConditions({
   shownReviewImageLevels,
   judgingCrucibleIds,
   ownerKeepsBlockedRow = false,
-  reportListed = SIGNED_OUT_REPORT_LISTED,
+  seesReportListed = false,
 }: {
   userId?: number;
   isModerator?: boolean;
-  /** Who sees report-listed images (`reportListedViewerOf(ctx)`); none, the uploader included, when left out. */
-  reportListed?: ReportListedViewer;
+  /** `seesReportListed(ctx)`. */
+  seesReportListed?: boolean;
   /**
    * The owner keeps a blocked image's row, for a read whose handler serves it without its media
    * (`viewerCanSeeImageMedia`) or returns no media at all. Never for a read that returns a url.
@@ -168,7 +164,12 @@ export function imageVisibilityConditions({
    */
   judgingCrucibleIds?: number[];
 }) {
-  const reportListedVisible = reportListedImageSql(reportListed);
+  // `userId` is already the owner's view (`ownerOrModeratorViewer`), as for the other owner terms.
+  const reportListedVisible = reportListedImageSql({
+    userId,
+    seesReportListed,
+    ownerSeesReportListed: true,
+  });
   if (isModerator) return [reportListedVisible];
   return [
     reportListedVisible,

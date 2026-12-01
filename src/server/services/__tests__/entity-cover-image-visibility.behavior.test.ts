@@ -969,31 +969,16 @@ describe('an image listed on a report, read by id', () => {
     return (rows as { id: number }[]).map((r) => r.id);
   };
 
-  // A by-id read that names no viewer of report-listed images: og images, the signed-out verdict.
-  it('is closed to a read that does not pass the report-listed viewer, its uploader included', async () => {
+  it('is closed to a signed-out viewer, a stranger and a moderator without the grant', async () => {
     expect(await visibleIds({})).toEqual([3312]);
-    expect(await visibleIds({ userId: OWNER })).toEqual([3312]);
+    expect(await visibleIds({ userId: 20 })).toEqual([3312]);
     expect(await visibleIds({ userId: 30, isModerator: true })).toEqual([3312]);
   });
 
   it('opens to its uploader and to a viewer who sees report-listed images', async () => {
-    expect(
-      await visibleIds({
-        userId: OWNER,
-        reportListed: { userId: OWNER, seesReportListed: false, ownerSeesReportListed: true },
-      })
-    ).toEqual([3311, 3312]);
-    expect(
-      await visibleIds({ userId: 30, isModerator: true, reportListed: { seesReportListed: true } })
-    ).toEqual([3311, 3312]);
-  });
-
-  it('stays closed to a stranger who passes the owner rule', async () => {
-    expect(
-      await visibleIds({
-        userId: 20,
-        reportListed: { userId: 20, seesReportListed: false, ownerSeesReportListed: true },
-      })
-    ).toEqual([3312]);
+    expect(await visibleIds({ userId: OWNER })).toEqual([3311, 3312]);
+    expect(await visibleIds({ userId: 30, isModerator: true, seesReportListed: true })).toEqual([
+      3311, 3312,
+    ]);
   });
 });

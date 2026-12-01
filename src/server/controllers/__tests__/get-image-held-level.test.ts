@@ -148,7 +148,7 @@ describe('getImageHandler, the image page', () => {
         id: 1,
         userId: UPLOADER,
         ownerSeesHeld: true,
-        reportListed: { userId: UPLOADER, seesReportListed: false, ownerSeesReportListed: true },
+        seesReportListed: false,
       })
     );
   });
@@ -171,7 +171,7 @@ describe('getImageHandler, the image page', () => {
     await getImageHandler({ input: { id: 1 }, ctx });
     expect(image).toHaveBeenCalledWith(
       expect.objectContaining({
-        reportListed: { userId: 3, seesReportListed: true, ownerSeesReportListed: true },
+        seesReportListed: true,
       })
     );
   });
@@ -197,7 +197,7 @@ describe('getImageHandler, the image page', () => {
       expect.objectContaining({
         userId: undefined,
         ownerSeesHeld: false,
-        reportListed: { userId: undefined, seesReportListed: false, ownerSeesReportListed: false },
+        seesReportListed: false,
       })
     );
   });
@@ -226,7 +226,7 @@ describe('getImageHandler, the image page', () => {
       expect.objectContaining({
         userId: undefined,
         ownerSeesHeld: false,
-        reportListed: { userId: undefined, seesReportListed: false, ownerSeesReportListed: false },
+        seesReportListed: false,
       })
     );
   });

@@ -128,7 +128,6 @@ import {
   imageVisibilityConditions,
   isReviewImageBlockedForViewer,
 } from '~/server/services/image-visibility.service';
-import type { ReportListedViewer } from '~/server/services/report-listed-visibility';
 import {
   type MediaViewer,
   viewerCanSeeImageMedia,
@@ -4746,12 +4745,12 @@ export const getImage = async ({
   ownerSeesHeld = false,
   shownReviewImageLevels,
   ownerReviewedBlocks = false,
-  reportListed,
+  seesReportListed,
 }: GetImageInput & {
   userId?: number;
   isModerator?: boolean;
-  /** `imageVisibilityConditions`' `reportListed`. */
-  reportListed?: ReportListedViewer;
+  /** `imageVisibilityConditions`' `seesReportListed`. */
+  seesReportListed?: boolean;
   /** `imageVisibilityConditions`' `ownerSeesHeld`: the image page's read, not a remix or other use. */
   ownerSeesHeld?: boolean;
   /** `imageVisibilityConditions`' `shownReviewImageLevels`: the image page's read only. */
@@ -4767,7 +4766,7 @@ export const getImage = async ({
       ownerSeesHeld,
       shownReviewImageLevels,
       ownerKeepsBlockedRow: true,
-      reportListed,
+      seesReportListed,
     }),
   ];
 
@@ -6203,12 +6202,6 @@ export const getEntityCoverImage = async ({
   // signed-out viewer the owner of a model held by a system account (userId -1).
   const signedIn = typeof viewer?.id === 'number' && viewer.id > 0;
   const isModerator = !!viewer?.isModerator;
-  // A report-listed image is its uploader's and `seesReportListed` viewers' alone, on every branch.
-  const reportListedViewer = {
-    userId: signedIn ? viewerId ?? undefined : undefined,
-    seesReportListed,
-    ownerSeesReportListed: true,
-  };
   // TRUE keeps Prisma.join non-empty: the helper returns no conditions for moderators.
   const imageVisible = Prisma.join(
     [
@@ -6216,7 +6209,7 @@ export const getEntityCoverImage = async ({
       ...imageVisibilityConditions({
         userId: signedIn ? viewerId ?? undefined : undefined,
         isModerator,
-        reportListed: reportListedViewer,
+        seesReportListed,
       }),
     ],
     ' AND '
@@ -6239,7 +6232,13 @@ export const getEntityCoverImage = async ({
     exempt: Prisma.sql`(${signedIn}::boolean AND m."userId" = ${viewerId}) OR ${isModerator}::boolean`,
   });
 
-  const reportListedVisible = reportListedImageSql(reportListedViewer);
+  // A report-listed image is its uploader's and `seesReportListed` viewers' alone: on the IMAGES
+  // branch through imageVisible, and on every branch that can pick a bounty, entry or article cover.
+  const reportListedVisible = reportListedImageSql({
+    userId: signedIn ? viewerId ?? undefined : undefined,
+    seesReportListed,
+    ownerSeesReportListed: true,
+  });
   // A blocked cover is moderators' alone, plus its owner's where `ownerMediaAllowedSql` allows the
   // media; a ToS-violating one is its owner's and moderators'.
   const coverNotBlocked = Prisma.join(
