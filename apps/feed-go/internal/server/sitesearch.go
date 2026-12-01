@@ -6,10 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"mime"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -543,18 +543,77 @@ func writeSearchMethod(w http.ResponseWriter, r *http.Request, a nodeanswer.Answ
 // UTF-8): any other type is a string body zod refuses, another charset is decoded by iconv, and neither
 // is reproduced (`search-content-type`).
 func searchJSONBody(r *http.Request) error {
-	values := r.Header.Values("Content-Type")
-	if len(values) != 1 {
-		return fallback.New("search-content-type")
-	}
-	mt, params, err := mime.ParseMediaType(values[0])
-	if err != nil || (mt != "application/json" && mt != "application/ld+json") {
-		return fallback.New("search-content-type")
-	}
-	if cs, ok := params["charset"]; ok && !strings.EqualFold(cs, "utf-8") {
+	mt, params, ok := nextContentType(r.Header)
+	if !ok || (mt != "application/json" && mt != "application/ld+json") || !utf8Charset(params) {
 		return fallback.New("search-content-type")
 	}
 	return nil
+}
+
+// utf8Charset reports whether a Content-Type's charset is absent or utf-8 (raw-body's default, which
+// this service reads as it is read).
+func utf8Charset(params map[string]string) bool {
+	cs, ok := params["charset"]
+	return !ok || strings.EqualFold(cs, "utf-8")
+}
+
+// The `content-type` package's grammar (next/dist/compiled/content-type, which Next's parseBody reads
+// the header with): a token, and each parameter `; name=value` with a token or a quoted string.
+const ctToken = "[!#$%&'*+.^_`|~0-9A-Za-z-]+"
+
+var (
+	ctTypeRe  = regexp.MustCompile(`^` + ctToken + `/` + ctToken + `$`)
+	ctParamRe = regexp.MustCompile(`^; *(` + ctToken + `) *= *("(?:[\x0b\x20\x21\x23-\x5b\x5d-\x7e]|\\[\x0b\x20-\x7e])*"|` + ctToken + `) *`)
+	ctQuoted  = regexp.MustCompile(`\\([\x0b\x20-\x7e])`)
+)
+
+// nextContentType is the media type and parameters Next's parseBody reads from r's Content-Type:
+// `parse(req.headers['content-type'] || 'text/plain')`, and `text/plain` when that throws (a type that
+// is not `token/token`, a trailing `;`, a parameter out of the grammar). ok is false where the reading
+// is not reproduced: several Content-Type lines (Node keeps the first, a proxy may not) or a byte
+// outside ASCII (latin-1 in Node).
+func nextContentType(h http.Header) (mt string, params map[string]string, ok bool) {
+	values := h.Values("Content-Type")
+	switch {
+	case len(values) > 1:
+		return "", nil, false
+	case len(values) == 0 || values[0] == "":
+		return "text/plain", nil, true
+	}
+	v := values[0]
+	for i := 0; i < len(v); i++ {
+		if v[i] >= 0x80 {
+			return "", nil, false
+		}
+	}
+	idx := strings.IndexByte(v, ';')
+	typ := v
+	if idx >= 0 {
+		typ = v[:idx]
+	}
+	typ = strings.Trim(typ, " \t\n\v\f\r")
+	if !ctTypeRe.MatchString(typ) {
+		return "text/plain", nil, true
+	}
+	params = map[string]string{}
+	if idx >= 0 {
+		for idx < len(v) {
+			m := ctParamRe.FindStringSubmatch(v[idx:])
+			if m == nil {
+				break
+			}
+			idx += len(m[0])
+			val := m[2]
+			if val[0] == '"' {
+				val = ctQuoted.ReplaceAllString(val[1:len(val)-1], "$1")
+			}
+			params[strings.ToLower(m[1])] = val
+		}
+		if idx != len(v) {
+			return "text/plain", nil, true
+		}
+	}
+	return strings.ToLower(typ), params, true
 }
 
 // searchCompute is the route's compute, the shadow's and the public route's alike (serving tells them
@@ -1123,24 +1182,14 @@ func (s *Server) searchComputeAnswer(serving bool, err error) error {
 }
 
 // searchTextBody reports whether Next's body parser reads r's body as a UTF-8 string (parseBody: any
-// Content-Type but JSON and form, `text/plain` when absent; raw-body decodes UTF-8 with replacement,
-// so any bytes under the limit). Another charset, a header Go's media-type parser refuses (Next's own
-// parser may read it otherwise) and repeated headers are not reproduced.
+// Content-Type but JSON and form, `text/plain` when absent or unparseable, nextContentType; raw-body
+// decodes UTF-8 with replacement, so any bytes under the limit). Another charset is not reproduced.
 func searchTextBody(r *http.Request) bool {
-	values := r.Header.Values("Content-Type")
-	switch len(values) {
-	case 0:
-		return true
-	case 1:
-	default:
+	mt, params, ok := nextContentType(r.Header)
+	if !ok || mt == "application/json" || mt == "application/ld+json" || mt == "application/x-www-form-urlencoded" {
 		return false
 	}
-	mt, params, err := mime.ParseMediaType(values[0])
-	if err != nil || mt == "application/json" || mt == "application/ld+json" || mt == "application/x-www-form-urlencoded" {
-		return false
-	}
-	cs, ok := params["charset"]
-	return !ok || strings.EqualFold(cs, "utf-8")
+	return utf8Charset(params)
 }
 
 // searchBodyParserAnswer marks a body Next's API body parser refuses before the route runs
@@ -1168,23 +1217,11 @@ func (s *Server) searchBodyParserAnswer(serving bool, r *http.Request, body []by
 	return err
 }
 
-// searchParserCharset reports whether raw-body decodes r's body as UTF-8: no Content-Type (Next reads
-// `text/plain`), or one whose charset is absent or utf-8. Another charset (iconv's), a header Go's
-// media-type parser refuses and repeated headers are not reproduced.
+// searchParserCharset reports whether raw-body decodes r's body as UTF-8: a Content-Type Next reads
+// (nextContentType) whose charset is absent or utf-8. Another charset (iconv's) is not reproduced.
 func searchParserCharset(r *http.Request) bool {
-	values := r.Header.Values("Content-Type")
-	if len(values) == 0 {
-		return true
-	}
-	if len(values) > 1 {
-		return false
-	}
-	_, params, err := mime.ParseMediaType(values[0])
-	if err != nil {
-		return false
-	}
-	cs, ok := params["charset"]
-	return !ok || strings.EqualFold(cs, "utf-8")
+	_, params, ok := nextContentType(r.Header)
+	return ok && utf8Charset(params)
 }
 
 // searchMaxParserNesting bounds the brackets a body may hold for searchInvalidJSON: Go's JSON checker

@@ -216,3 +216,57 @@ func TestServeSearchAnswersBanned(t *testing.T) {
 		t.Errorf("conditional: proxied %d search-banned %v, want handed back", node.calls, fallbackCount(t, reg, "search-banned"))
 	}
 }
+
+// nextContentType reads the header as Next's parseBody does with the content-type package: a header
+// the package refuses is `text/plain`.
+func TestNextContentType(t *testing.T) {
+	for _, c := range []struct {
+		header []string
+		mt, cs string
+		hasCS  bool
+		ok     bool
+	}{
+		{nil, "text/plain", "", false, true},
+		{[]string{""}, "text/plain", "", false, true},
+		{[]string{"application/json"}, "application/json", "", false, true},
+		{[]string{"application/json; charset=utf-8"}, "application/json", "utf-8", true, true},
+		{[]string{"application/json;charset=UTF-8"}, "application/json", "UTF-8", true, true},
+		{[]string{"Application/JSON ; Charset = \"utf-8\""}, "application/json", "utf-8", true, true},
+		{[]string{`text/plain; a="x\"y"; charset=latin1`}, "text/plain", "latin1", true, true},
+		{[]string{"application/json;"}, "text/plain", "", false, true},
+		{[]string{"application/json; charset=utf-8;"}, "text/plain", "", false, true},
+		{[]string{"application/json;; charset=utf-8"}, "text/plain", "", false, true},
+		{[]string{"application/json; charset"}, "text/plain", "", false, true},
+		{[]string{"json"}, "text/plain", "", false, true},
+		{[]string{"application/json", "text/plain"}, "", "", false, false},
+		{[]string{"application/json; a=\xe9"}, "", "", false, false},
+	} {
+		h := http.Header{}
+		for _, v := range c.header {
+			h.Add("Content-Type", v)
+		}
+		mt, params, ok := nextContentType(h)
+		cs, hasCS := params["charset"]
+		if mt != c.mt || ok != c.ok || cs != c.cs || hasCS != c.hasCS {
+			t.Errorf("%q: %q %v (charset %q %v), want %q %v (charset %q %v)", c.header, mt, ok, cs, hasCS, c.mt, c.ok, c.cs, c.hasCS)
+		}
+	}
+}
+
+// A Content-Type the content-type package refuses (a trailing `;`) is `text/plain` to Next: the body is
+// a string, never JSON.parse'd. On an unrouted path that is route()'s 404, not the parser's 400; on a
+// routed path the search-content-type hand-back.
+func TestServeSearchTrailingSemicolonContentType(t *testing.T) {
+	s, _, rate, node, _ := parserServer(t, true, false, false)
+	s.SearchAnswerInvalid = true
+	r := searchRequest("/api/search/indexes/tools_v2/other", `{"q":`, map[string]string{"Content-Type": "application/json;"})
+	w := searchServe(s, r)
+	if w.Code != http.StatusNotFound || node.calls != 0 || rate.count("site-search:rate-limit:ip:192.0.2.7") != 1 {
+		t.Errorf("unrouted: code %d proxied %d window %d, want route()'s 404 after the limit", w.Code, node.calls, rate.count("site-search:rate-limit:ip:192.0.2.7"))
+	}
+	s, _, _, node, reg := parserServer(t, true, false, false)
+	searchServe(s, searchRequest(searchToolsPath, searchToolsBody, map[string]string{"Content-Type": "application/json; charset=utf-8;"}))
+	if node.calls != 1 || fallbackCount(t, reg, "search-content-type") != 1 {
+		t.Errorf("routed: proxied %d search-content-type %v, want handed back", node.calls, fallbackCount(t, reg, "search-content-type"))
+	}
+}
