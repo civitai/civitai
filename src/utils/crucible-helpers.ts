@@ -1,6 +1,8 @@
 import type { CrucibleJudgingStatus } from '~/server/schema/crucible.schema';
 import { CrucibleIngestionStatus, CrucibleStatus, MediaType } from '~/shared/utils/prisma/enums';
-import { getBaseModelConfig } from '~/shared/constants/basemodel.constants';
+import { getBaseModelConfig, getEcosystem } from '~/shared/constants/basemodel.constants';
+import { getWorkflowsForEcosystem } from '~/shared/generation/config/workflows';
+import type { RemixEngine } from '~/shared/constants/remix.constants';
 import {
   CRUCIBLE_ENTRY_WARNING_PERCENT,
   crucibleRankingsAreFinal,
@@ -75,6 +77,24 @@ export function baseModelMakesMediaType(baseModel: string, mediaType: MediaType)
   const { name, type } = getBaseModelConfig(baseModel);
   if (name === 'Other') return true;
   return Array.isArray(type) ? type.includes(mediaType) : type === mediaType;
+}
+
+/**
+ * The engine to edit a starting image with: the first required model that can run an edit, so the
+ * edit is made on the model the entry must use. Undefined when none can, and the caller keeps the
+ * default edit engine.
+ */
+export function getCrucibleEditEngine(
+  models: { baseModel: string; modelVersionId: number }[]
+): RemixEngine | undefined {
+  for (const { baseModel, modelVersionId } of models) {
+    const ecosystem = getEcosystem(baseModel);
+    if (!ecosystem) continue;
+    const edits = getWorkflowsForEcosystem(ecosystem.id, modelVersionId).some(
+      (workflow) => workflow.graphKey === 'img2img:edit'
+    );
+    if (edits) return { workflow: 'img2img:edit', ecosystemKey: ecosystem.key, modelVersionId };
+  }
 }
 
 /** Music crucibles are video crucibles: entrants post a video of their track. */
