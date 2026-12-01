@@ -96,11 +96,11 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 	case nodeanswer.SearchBodyParser:
 		return s.SearchAnswerBodyParser
 	case nodeanswer.InfiniteFeedRefused:
-		return s.Infinite != nil && s.Infinite.Ports.AnswerFeedRefused
+		return s.InfiniteAnswerFeedRefused
 	case nodeanswer.InfiniteUserNotFound:
-		return s.Infinite != nil && s.Infinite.Ports.UsernameMiss
+		return s.InfiniteServeUsernameMiss
 	case nodeanswer.InfiniteInputSort:
-		return s.Infinite != nil && s.Infinite.Ports.AnswerInputSort
+		return s.InfiniteAnswerInputSort
 	case nodeanswer.SearchBanned:
 		return s.SearchAnswerBanned
 	}

@@ -774,12 +774,6 @@ func run(log *slog.Logger) error {
 			ShowcaseMiss:        cfg.InfiniteServeShowcaseMiss,
 			// FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR: a VIEW contributor's collection page.
 			CollectionContributor: cfg.InfiniteServeCollectionContributor,
-			// FEED_GO_INFINITE_ANSWER_FEED_REFUSED: answerWithoutFeed's BAD_REQUEST written here.
-			AnswerFeedRefused: cfg.InfiniteAnswerFeedRefused,
-			// FEED_GO_INFINITE_SERVE_USERNAME_MISS: a replica username miss read on the primary.
-			UsernameMiss: cfg.InfiniteServeUsernameMiss,
-			// FEED_GO_INFINITE_ANSWER_INPUT_SORT: the schema's 400 to a sort outside ImageSort.
-			AnswerInputSort: cfg.InfiniteAnswerInputSort,
 		},
 		// A collection's Random seed: the system redis key, read-only.
 		RandomSeed: &feed.RandomSeed{Sys: sys},
@@ -787,7 +781,7 @@ func run(log *slog.Logger) error {
 		// Compute, so it falls back).
 		GalleryHolds: sources,
 	}
-	if primary != nil {
+	if cfg.InfiniteServeUsernameMiss && primary != nil {
 		// A replica `username` miss (FEED_GO_INFINITE_SERVE_USERNAME_MISS), read as findUserIdByUsername
 		// reads its dbWrite fallback.
 		infinite.Primary = primary
@@ -1118,6 +1112,11 @@ func run(log *slog.Logger) error {
 		SearchAnswerRegionBlocked: sc.AnswerRegionBlocked,
 		// FEED_GO_SEARCH_ANSWER_METHOD_ESCAPED_PATH: the wrapper's 405 / preflight on an escaped path too.
 		SearchAnswerMethodEscapedPath: sc.AnswerMethodEscapedPath,
+		// FEED_GO_INFINITE_ANSWER_FEED_REFUSED / _SERVE_USERNAME_MISS / _ANSWER_INPUT_SORT: image.getInfinite's
+		// own 400 / 404 / schema 400, written here.
+		InfiniteAnswerFeedRefused: cfg.InfiniteAnswerFeedRefused,
+		InfiniteServeUsernameMiss: cfg.InfiniteServeUsernameMiss,
+		InfiniteAnswerInputSort:   cfg.InfiniteAnswerInputSort,
 		// FEED_GO_SEARCH_SERVE_CREDENTIAL: an API key's site search decided here, as the wrapper decides it.
 		SearchServeCredential: sc.ServeCredential,
 		// FEED_GO_SEARCH_ANSWER_INVALID: the route's 400 / 404 / 403 to a request it refuses, written here.

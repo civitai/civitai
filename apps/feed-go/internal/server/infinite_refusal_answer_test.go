@@ -27,17 +27,18 @@ func TestInfiniteRefusalAnswersWritten(t *testing.T) {
 	for _, c := range []struct {
 		name          string
 		err           error
-		on, otherOnly feed.InfinitePorts
+		on, otherOnly func(*Server)
 		status        int
 		body          string
 	}{
-		{"feed refused", refused, feed.InfinitePorts{AnswerFeedRefused: true}, feed.InfinitePorts{UsernameMiss: true, AnswerInputSort: true},
+		{"feed refused", refused, func(s *Server) { s.InfiniteAnswerFeedRefused = true }, func(s *Server) { s.InfiniteServeUsernameMiss, s.InfiniteAnswerInputSort = true, true },
 			400, trpcErrorBody(deep, -32600, "BAD_REQUEST", 400, ProcedureInfinite)},
-		{"user not found", notFound, feed.InfinitePorts{UsernameMiss: true}, feed.InfinitePorts{AnswerFeedRefused: true, AnswerInputSort: true},
+		{"user not found", notFound, func(s *Server) { s.InfiniteServeUsernameMiss = true }, func(s *Server) { s.InfiniteAnswerFeedRefused, s.InfiniteAnswerInputSort = true, true },
 			404, trpcErrorBody("User not found", -32004, "NOT_FOUND", 404, ProcedureInfinite)},
 	} {
-		write := func(ports feed.InfinitePorts, endpoint string) (*httptest.ResponseRecorder, bool) {
-			s := &Server{Metrics: NewMetrics(prometheus.NewRegistry()), Infinite: &feed.InfiniteDeps{Ports: ports}}
+		write := func(set func(*Server), endpoint string) (*httptest.ResponseRecorder, bool) {
+			s := &Server{Metrics: NewMetrics(prometheus.NewRegistry()), Infinite: &feed.InfiniteDeps{}}
+			set(s)
 			w := httptest.NewRecorder()
 			ok := s.answerTRPCFixed(context.Background(), trace.SpanFromContext(context.Background()), time.Now(), w, endpoint, ProcedureInfinite, false, c.err)
 			return w, ok

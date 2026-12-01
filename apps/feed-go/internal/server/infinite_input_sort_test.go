@@ -38,7 +38,7 @@ func TestInfiniteInputSortAnswered(t *testing.T) {
 		reg := prometheus.NewRegistry()
 		up := &proxyRecorder{}
 		s := malformedServer(reg, false, up)
-		s.Infinite.Ports.AnswerInputSort = c.on
+		s.InfiniteAnswerInputSort = c.on
 		s.Resolver = &auth.Resolver{}
 		r := methodRequest(http.MethodGet, target(c.sort), nil, headers)
 		r = r.WithContext(auth.WithResolved(r.Context(), c.user, c.resolve))

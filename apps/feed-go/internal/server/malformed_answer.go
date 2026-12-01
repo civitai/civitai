@@ -121,7 +121,7 @@ func isKind(err error, k nodeanswer.Kind) bool {
 const InputSortMessage = "Invalid input: sort is not an image sort"
 
 // inputSortAfterViewer is image.getInfinite's answer to a `sort` its input schema refuses (fb, the
-// `input-sort` fallback feed.SortOutsideSchema marks), with InfinitePorts.AnswerInputSort: the schema's
+// `input-sort` fallback feed.SortOutsideSchema marks), with InfiniteAnswerInputSort: the schema's
 // 400 BAD_REQUEST once everything ahead of the validator runs as the app runs it (createContext's
 // session and enforceTokenScope's key check, which Resolve mirrors with its own fallbacks), for an
 // input the app reads as ParseInput read it (inputReadAsNode) and no verified crawler, as

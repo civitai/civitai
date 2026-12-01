@@ -378,16 +378,16 @@ type Config struct {
 	InfiniteServeCollectionContributor bool
 	// InfiniteAnswerFeedRefused is FEED_GO_INFINITE_ANSWER_FEED_REFUSED (default off): image.getInfinite's
 	// BAD_REQUEST to a feed query the mapper rejects (a sort the feed lacks, a page past the deep offset,
-	// an unparsed cursor), answerWithoutFeed's own message (feed.InfinitePorts.AnswerFeedRefused). Off,
+	// an unparsed cursor), answerWithoutFeed's own message (server.Server.InfiniteAnswerFeedRefused). Off,
 	// the `feed-<reason>` fallback.
 	InfiniteAnswerFeedRefused bool
 	// InfiniteServeUsernameMiss is FEED_GO_INFINITE_SERVE_USERNAME_MISS (default off): a `username` the
 	// replica misses is read on the primary (findUserIdByUsername); none there is the feed path's 404
-	// (feed.InfinitePorts.UsernameMiss). Off, or without the primary open, the `username-miss` fallback.
+	// (feed.InfiniteDeps.Primary, server.Server.InfiniteServeUsernameMiss). Off, or without the primary open, the `username-miss` fallback.
 	InfiniteServeUsernameMiss bool
 	// InfiniteAnswerInputSort is FEED_GO_INFINITE_ANSWER_INPUT_SORT (default off): a `sort` outside
 	// ImageSort gets the input schema's 400 BAD_REQUEST, this service's message, once the viewer resolves
-	// (feed.InfinitePorts.AnswerInputSort). Off, the `input-sort` fallback.
+	// (server.Server.InfiniteAnswerInputSort). Off, the `input-sort` fallback.
 	InfiniteAnswerInputSort bool
 	// V1ImagesIgnoreUnknownKeys is FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS (default off): on `GET
 	// /api/v1/images`, a query key outside imagesEndpointSchema is ignored, as zod strips it, and kept

@@ -19,8 +19,9 @@ func wantInfiniteAnswer(t *testing.T, name string, err error, reason string, kin
 	}
 }
 
-// FEED_GO_INFINITE_ANSWER_FEED_REFUSED: a feed query the mapper rejects is answerWithoutFeed's
-// BAD_REQUEST with Node's own message, on the same fallback reason; off, the plain fallback.
+// A feed query the mapper rejects is answerWithoutFeed's BAD_REQUEST with Node's own message, marked
+// on its fallback reason (the server writes it only with FEED_GO_INFINITE_ANSWER_FEED_REFUSED), with no
+// feed call; a rejection not answered here keeps its plain fallback.
 func TestServeInfiniteFeedRefused(t *testing.T) {
 	for _, c := range []struct {
 		name, reason, msg string
@@ -31,24 +32,15 @@ func TestServeInfiniteFeedRefused(t *testing.T) {
 		{"past the deep offset, an offset cursor", "feed-offset>20000", "This feed cannot be paged this far; narrow the filters", map[string]any{"cursor": "20001|1700000000000"}},
 	} {
 		f := newInfFixture(t)
-		f.deps.Ports.AnswerFeedRefused = true
 		_, _, _, err := serveInf(t, f, c.m, InfiniteRequest{Cap: 1})
 		wantInfiniteAnswer(t, c.name, err, c.reason, nodeanswer.InfiniteFeedRefused, http.StatusBadRequest, "BAD_REQUEST", c.msg)
 		if len(f.feed.queries) != 0 {
 			t.Errorf("%s: feed called %v, want no call", c.name, f.feed.queries)
 		}
-
-		f = newInfFixture(t)
-		_, _, _, err = serveInf(t, f, c.m, InfiniteRequest{Cap: 1})
-		if _, marked := nodeanswer.From(err); fallback.Reason(err) != c.reason || marked {
-			t.Errorf("%s off: %v (marked %v), want the plain %s fallback", c.name, err, marked, c.reason)
-		}
 	}
-	// A rejection not answered here (the mapper's `sort:`, unreachable on this route, or any other)
-	// keeps its plain fallback.
-	d := &InfiniteDeps{Ports: InfinitePorts{AnswerFeedRefused: true}}
+	// `sort:` (unreachable on this route) and any other rejection keep their plain fallback.
 	for _, reason := range []string{"sort:Hat Turf", "other:thing"} {
-		if err := d.feedRefused(reason); fallback.Reason(err) != "feed-"+reason {
+		if err := feedRefused(reason); fallback.Reason(err) != "feed-"+reason {
 			t.Errorf("%s: %v", reason, err)
 		} else if _, marked := nodeanswer.From(err); marked {
 			t.Errorf("%s was answered: %v", reason, err)
@@ -67,14 +59,12 @@ func primaryUsers(users map[string]int, reads *int) *testkit.DB {
 	}}}}
 }
 
-// FEED_GO_INFINITE_SERVE_USERNAME_MISS: a username the replica misses is read on the primary
-// (findUserIdByUsername's dbWrite fallback): there, it is the creator scope; nowhere, the feed path's
-// 404 NOT_FOUND `User not found`, and the Postgres path's hand-back. Off, or without a primary, the
-// username-miss fallback with no primary read.
+// With the primary wired (FEED_GO_INFINITE_SERVE_USERNAME_MISS), a username the replica misses is read
+// there (findUserIdByUsername's dbWrite fallback): found, the creator scope; nowhere, the feed path's
+// 404 NOT_FOUND `User not found`, and the Postgres path's hand-back. Without it, username-miss.
 func TestServeInfiniteUsernameMiss(t *testing.T) {
 	reads := 0
 	f := newInfFixture(t)
-	f.deps.Ports.UsernameMiss = true
 	f.deps.Primary = primaryUsers(map[string]int{"zed": 2118977}, &reads)
 	_, _, _, err := serveInf(t, f, map[string]any{"username": "zed"}, InfiniteRequest{Cap: 1})
 	if reads != 1 || len(f.feed.queries) != 1 || !strings.Contains(f.feed.queries[0], "2118977") {
@@ -83,7 +73,6 @@ func TestServeInfiniteUsernameMiss(t *testing.T) {
 
 	reads = 0
 	f = newInfFixture(t)
-	f.deps.Ports.UsernameMiss = true
 	f.deps.Primary = primaryUsers(nil, &reads)
 	_, _, _, err = serveInf(t, f, map[string]any{"username": "zed"}, InfiniteRequest{Cap: 1})
 	wantInfiniteAnswer(t, "nowhere, the feed path", err, "username-miss", nodeanswer.InfiniteUserNotFound, http.StatusNotFound, "NOT_FOUND", "User not found")
@@ -93,24 +82,17 @@ func TestServeInfiniteUsernameMiss(t *testing.T) {
 
 	reads = 0
 	f = newInfFixture(t)
-	f.deps.Ports.UsernameMiss = true
 	f.deps.Primary = primaryUsers(nil, &reads)
 	_, _, _, err = serveInf(t, f, map[string]any{"username": "zed", "ids": []any{num("11")}}, InfiniteRequest{Cap: 1})
 	if _, marked := nodeanswer.From(err); fallback.Reason(err) != "username-miss" || marked || reads != 1 {
 		t.Errorf("nowhere, the Postgres path: %v (marked %v, reads %d), want the plain username-miss", err, marked, reads)
 	}
 
-	for name, setup := range map[string]func(*infFixture){
-		"off":        func(f *infFixture) { f.deps.Primary = primaryUsers(nil, &reads) },
-		"no primary": func(f *infFixture) { f.deps.Ports.UsernameMiss = true },
-	} {
-		reads = 0
-		f = newInfFixture(t)
-		setup(f)
-		_, _, _, err = serveInf(t, f, map[string]any{"username": "zed"}, InfiniteRequest{Cap: 1})
-		if _, marked := nodeanswer.From(err); fallback.Reason(err) != "username-miss" || marked || reads != 0 {
-			t.Errorf("%s: %v (marked %v, reads %d), want the plain username-miss and no primary read", name, err, marked, reads)
-		}
+	// No primary wired (the switch off): the plain username-miss.
+	f = newInfFixture(t)
+	_, _, _, err = serveInf(t, f, map[string]any{"username": "zed"}, InfiniteRequest{Cap: 1})
+	if _, marked := nodeanswer.From(err); fallback.Reason(err) != "username-miss" || marked {
+		t.Errorf("no primary: %v (marked %v), want the plain username-miss", err, marked)
 	}
 }
 

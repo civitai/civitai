@@ -146,19 +146,6 @@ type InfinitePorts struct {
 	// read is granted only by the viewer's contributor row holding VIEW is answered with the page any
 	// reader gets (collectionReadable). Off, it is the `collection-contributor` fallback.
 	CollectionContributor bool
-	// AnswerFeedRefused is FEED_GO_INFINITE_ANSWER_FEED_REFUSED: a feed query the mapper rejects is
-	// answered with answerWithoutFeed's BAD_REQUEST, its own message (feedRefused). Off, it is the
-	// `feed-<reason>` fallback.
-	AnswerFeedRefused bool
-	// UsernameMiss is FEED_GO_INFINITE_SERVE_USERNAME_MISS: a `username` the replica has no user for is
-	// read on the primary (InfiniteDeps.Primary) as findUserIdByUsername reads it; a user there is the
-	// creator scope, none on the feed path getAllImagesIndex's 404 (`User not found`). Off, without a
-	// primary, and on the Postgres path when the primary has none either, it is `username-miss`.
-	UsernameMiss bool
-	// AnswerInputSort is FEED_GO_INFINITE_ANSWER_INPUT_SORT: a `sort` outside ImageSort
-	// (SortOutsideSchema) is answered with the schema's 400 BAD_REQUEST, this service's message, once
-	// the viewer resolves (server). Off, it is the `input-sort` fallback.
-	AnswerInputSort bool
 }
 
 // maxInputIDs is the `ids` schema's `.max(200)`: a longer list is Node's BAD_REQUEST.
@@ -962,7 +949,9 @@ type InfiniteDeps struct {
 	// Hubs reads the hub tables (Ports.HubID); nil = Gallery's replica.
 	Hubs HubReader
 	// Primary is the primary database (Node's dbWrite), read only by a `username` the replica misses
-	// (Ports.UsernameMiss); nil = that miss falls back.
+	// (FEED_GO_INFINITE_SERVE_USERNAME_MISS sets it): a user there is the creator scope, none on the feed
+	// path getAllImagesIndex's 404 (userNotFound, written by the server behind the same switch); nil =
+	// that miss falls back (`username-miss`).
 	Primary hydrate.Querier
 }
 
@@ -1220,7 +1209,7 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 		if !found {
 			// findUserIdByUsername reads the primary next (dbWrite); with no user there the index path
 			// answers 404, the Postgres path later, after its own steps (handed back).
-			if !d.Ports.UsernameMiss || d.Primary == nil {
+			if d.Primary == nil {
 				return nil, fallback.New("username-miss")
 			}
 			if id, found, err = hydrate.UserIDByUsername(ctx, d.Primary, in.Username); err != nil {
@@ -1396,8 +1385,8 @@ func infiniteFromFeed(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q
 	query, refusal := feedsvc.Map(fq)
 	if refusal != nil {
 		if refusal.Rejected {
-			// answerWithoutFeed: a BAD_REQUEST (with Ports.AnswerFeedRefused, written here).
-			return nil, d.feedRefused(refusal.Reason)
+			// answerWithoutFeed: a BAD_REQUEST (written with FEED_GO_INFINITE_ANSWER_FEED_REFUSED).
+			return nil, feedRefused(refusal.Reason)
 		}
 		return page([]any{}, "", true), nil // a shape the feed cannot express: an empty page
 	}
@@ -1740,12 +1729,10 @@ const (
 
 // feedRefused is a rejected feed query's `feed-<reason>` fallback, marked with answerWithoutFeed's
 // BAD_REQUEST (throwBadRequestError, rethrown by getInfiniteImagesHandler as the TRPCError it is) when
-// Ports.AnswerFeedRefused is on and the reason is one Node names; any other is the plain fallback.
-func (d *InfiniteDeps) feedRefused(reason string) error {
+// the reason is one Node names; any other is the plain fallback. The server writes the answer only
+// with FEED_GO_INFINITE_ANSWER_FEED_REFUSED (nodeanswer.InfiniteFeedRefused); off, it is handed back.
+func feedRefused(reason string) error {
 	fb := fallback.New("feed-" + reason)
-	if !d.Ports.AnswerFeedRefused {
-		return fb
-	}
 	// (`sort:` is not reached on this route: the parse admits only the sorts the mapper knows, and
 	// Random / Recently Added only beside a collection, on the Postgres path.)
 	msg := ""

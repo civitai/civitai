@@ -500,6 +500,17 @@ type Server struct {
 	// (searchRoutedEscaped: `GET /api/search/My%20Video%20(1).mp4`) gets the wrapper's answer too,
 	// instead of the `search-method-path` hand-back.
 	SearchAnswerMethodEscapedPath bool
+	// InfiniteAnswerFeedRefused is FEED_GO_INFINITE_ANSWER_FEED_REFUSED (default off): image.getInfinite's
+	// BAD_REQUEST to a feed query the mapper rejects (nodeanswer.InfiniteFeedRefused), written here; off,
+	// the `feed-<reason>` hand-back.
+	InfiniteAnswerFeedRefused bool
+	// InfiniteServeUsernameMiss is FEED_GO_INFINITE_SERVE_USERNAME_MISS (default off): with the primary
+	// read wired (feed.InfiniteDeps.Primary), image.getInfinite's 404 to a username neither database has
+	// (nodeanswer.InfiniteUserNotFound), written here; off, the `username-miss` hand-back.
+	InfiniteServeUsernameMiss bool
+	// InfiniteAnswerInputSort is FEED_GO_INFINITE_ANSWER_INPUT_SORT (default off): image.getInfinite's
+	// schema 400 to a sort outside ImageSort (inputSortAfterViewer); off, the `input-sort` hand-back.
+	InfiniteAnswerInputSort bool
 	// SearchServeCredential is FEED_GO_SEARCH_SERVE_CREDENTIAL (default off): a public `/api/search/*`
 	// request carrying an API key in its Authorization header is decided as MixedAuthEndpoint decides
 	// it (searchCredential: the key's session, through Resolver) instead of the `bearer-token`
@@ -807,7 +818,7 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 	}
 	in, err := feed.ParseInfiniteWith(raw, s.Infinite.Ports)
 	if err != nil {
-		if s.Infinite.Ports.AnswerInputSort && feed.SortOutsideSchema(err) {
+		if s.InfiniteAnswerInputSort && feed.SortOutsideSchema(err) {
 			return feed.InfiniteRequest{}, nil, false, s.inputSortAfterViewer(ctx, r, err)
 		}
 		return feed.InfiniteRequest{}, nil, false, err
