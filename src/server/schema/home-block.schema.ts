@@ -85,6 +85,8 @@ export const homeBlockMetaSchema = z
       // The event whose Flag Race flags this Collection holds: the row keeps the flags' rank order
       // and draws their flag badges.
       flagRace: z.string().optional(),
+      // Puts the Holiday Tree Farm header (goal, hang button, live tree) above the row.
+      treeFarm: z.boolean().optional(),
     }),
     leaderboards: z.array(
       z.object({

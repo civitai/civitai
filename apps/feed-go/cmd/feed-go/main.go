@@ -32,6 +32,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
 	"github.com/civitai/civitai/apps/feed-go/internal/flipt"
+	"github.com/civitai/civitai/apps/feed-go/internal/heapdump"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
 	"github.com/civitai/civitai/apps/feed-go/internal/profanity"
@@ -1082,13 +1083,21 @@ func run(log *slog.Logger) error {
 		SearchAnswerRegionBlocked: sc.AnswerRegionBlocked,
 		// FEED_GO_SEARCH_ANSWER_METHOD_ESCAPED_PATH: the wrapper's 405 / preflight on an escaped path too.
 		SearchAnswerMethodEscapedPath: sc.AnswerMethodEscapedPath,
+		// FEED_GO_SEARCH_SERVE_CREDENTIAL: an API key's site search decided here, as the wrapper decides it.
+		SearchServeCredential: sc.ServeCredential,
 		// FEED_GO_SEARCH_ANSWER_INVALID: the route's 400 / 404 / 403 to a request it refuses, written here.
 		SearchAnswerInvalid: sc.AnswerInvalid,
 		// FEED_GO_SEARCH_ANSWER_UPSTREAM_REJECTION: the backend's 4xx passed through as Node passes it.
 		SearchAnswerUpstreamRejection: sc.AnswerUpstreamRejection,
 		// FEED_GO_SEARCH_ANSWER_RATE_LIMITED: the route's 429 with Retry-After, written here.
 		SearchAnswerRateLimited: sc.AnswerRateLimited,
-		RequestBudget:           cfg.RequestBudget,
+		// FEED_GO_SEARCH_ANSWER_BODY_PARSER: Next's body-parser 413 / 400 written here.
+		SearchAnswerBodyParser: sc.AnswerBodyParser,
+		// FEED_GO_SEARCH_STRIP_UNKNOWN_KEYS: a body key outside the schema dropped as zod strips it.
+		SearchStripUnknownKeys: sc.StripUnknownKeys,
+		// FEED_GO_SEARCH_ANSWER_BANNED: the wrapper's 403 to a banned session written here.
+		SearchAnswerBanned: sc.AnswerBanned,
+		RequestBudget:      cfg.RequestBudget,
 		// The pool's resolved ceiling (FEED_GO_DB_MAX_CONNS, the URL's pool_max_conns, or the default).
 		MaxInFlight: server.ResolveMaxInFlight(log, cfg.MaxInFlight, int(poolCfg.MaxConns)),
 		Events:      &server.EventLog{Log: log, FallbackPerMinute: cfg.FallbackLogPerMinute, ErrorPerMinute: cfg.ErrorLogPerMinute},
@@ -1272,11 +1281,21 @@ func run(log *slog.Logger) error {
 		"FEED_GO_SEARCH_ANSWER_METHOD_ESCAPED_PATH", sc.AnswerMethodEscapedPath,
 		"FEED_GO_SEARCH_ANSWER_INVALID", sc.AnswerInvalid,
 		"FEED_GO_SEARCH_ANSWER_UPSTREAM_REJECTION", sc.AnswerUpstreamRejection,
-		"FEED_GO_SEARCH_ANSWER_RATE_LIMITED", sc.AnswerRateLimited)
+		"FEED_GO_SEARCH_ANSWER_RATE_LIMITED", sc.AnswerRateLimited,
+		"FEED_GO_SEARCH_ANSWER_BODY_PARSER", sc.AnswerBodyParser,
+		"FEED_GO_SEARCH_STRIP_UNKNOWN_KEYS", sc.StripUnknownKeys,
+		"FEED_GO_SEARCH_ANSWER_BANNED", sc.AnswerBanned,
+		"FEED_GO_SEARCH_SERVE_CREDENTIAL", sc.ServeCredential)
 	log.Info("public tRPC answers' write format", "TRPC_WRITE_DEVALUE", cfg.WriteDevalue)
 	log.Info("blocked-region requests answered here (451) instead of handed back", "FEED_GO_ANSWER_REGION_BLOCKED", cfg.AnswerRegionBlocked)
 	// pprof only on the internal listener, and only with FEED_GO_PPROF set (default off).
 	// OpenMetrics on request only with tracing on: the exemplars ride in that format alone.
+	// The heap-threshold dump (FEED_GO_HEAP_DUMP, default off): off, no goroutine, no series, no route.
+	if d := heapdump.Start(ctx, cfg.HeapDump, cfg.HeapDumpThresholdBytes(), reg, log); d != nil {
+		srv.HeapDump = d.Handler()
+		log.Info("heap-threshold dump enabled on the internal listener", "addr", cfg.InternalAddr,
+			"path", heapdump.Path, "FEED_GO_HEAP_DUMP_THRESHOLD_MIB", cfg.HeapDumpThresholdMiB)
+	}
 	internal := server.InternalMux(srv, server.MetricsHandler(reg, tp != nil), cfg.Pprof)
 	if cfg.Pprof {
 		log.Info("pprof enabled on the internal listener", "addr", cfg.InternalAddr, "path", "/debug/pprof/")

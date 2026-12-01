@@ -1030,12 +1030,15 @@ status and tRPC code and **this service's own message** (`nodeanswer.TRPCMalform
   an object (with no meta that could retype the root: an array-form `values` turns a primitive into a
   Date, RegExp, URL, Set or Map, which a `z.object` accepts), or a meta annotation path naming
   `__proto__` / `prototype` / `constructor`. The app's own
-  answer is a **500**: tRPC's `getInputs` runs `JSON.parse` and `unionDeserialize` inside
-  `getRawInput()`, which `applyDomainFeature` awaits before the input validator, so the transformer's
-  throw reaches `getTRPCErrorFromUnknown` as INTERNAL_SERVER_ERROR (a `json` that is not an object is
-  the schema's 400, or a 500 where `applyDomainFeature` writes to a primitive). **Answered 400 here on
-  purpose** (operator decision 2026-12-01: "400, Go's message"): the request is malformed and a retry
-  cannot help. A top-level string or array (either may be a devalue payload the app serves), every meta
+  answer, **measured** 2026-12-01 on the production app (`user.getCreator`, a procedure this service
+  does not serve, unbatched GET, accepted origin): **400 `BAD_REQUEST`** for not JSON, `null`, a number,
+  a boolean, an object with no `json` key, `{"json":null}` and a `__proto__` path; **500** only for a
+  `json` that is a primitive (measured for a number and a string: `applyDomainFeature` writes to it). Answered 400
+  here (operator decision 2026-12-01: "400, Go's message"), so on the measured shapes only the message
+  differs from the app, except for a primitive `json` (and where the app's 403 or 429 comes first, below),
+  where the status does too. (This section once said the app answers
+  all of these 500, from a reading of tRPC's `getInputs`; the measurement refutes it, and what turns the
+  transformer's throw into BAD_REQUEST on the app's path is not identified here.) A top-level string or array (either may be a devalue payload the app serves), every meta
   or annotation shape not modelled (the app may apply it), a batch, and an input Go's query parser
   reads otherwise than the app (`inputReadAsNode`: `queryReadAsNode`, `bodyless`, `jsonHandlerRequest`)
   are handed back. Where the input reaches the validator (a `json` of null or an array), a scoped key's
@@ -1067,8 +1070,9 @@ status and tRPC code and **this service's own message** (`nodeanswer.TRPCMalform
   only in front of a production build of the app.
 
 None of these is a served answer, so neither the shadow nor the serve-side parity sampler compares
-them (`sampleParity` runs only for `served` / `served_empty`): the envelope's 400-for-500 is a
-known divergence (§13.7 does not apply; §14.7, §15.7) that no compare flags.
+them (`sampleParity` runs only for `served` / `served_empty`): the envelope's message, and its status
+for a primitive `json` (400 for the app's 500), are known divergences (§13.7 does not apply; §14.7,
+§15.7) that no compare flags.
 
 ## 7. Parity first: shadow mode
 
@@ -1757,6 +1761,16 @@ a port-forward to the pod's internal port:
 ```bash
 go tool pprof -http=: 'http://localhost:9090/debug/pprof/profile?seconds=60'
 ```
+
+**Heap-threshold dump.** `FEED_GO_HEAP_DUMP` (default off) and `FEED_GO_HEAP_DUMP_THRESHOLD_MIB`
+(default 250) arm an in-process watcher (`internal/heapdump`): when the live heap after a GC is above
+the threshold it keeps one heap profile (and a goroutine profile) in memory, captured after the next
+GC cycle so the profile is the triggering cycle's heap (the runtime publishes it one cycle late), at
+most once an hour,
+served on the internal listener only at `/debug/heapdump/latest` and logged once per dump (base64
+when it fits a 192 KiB cap). It exists for transient spikes a hand-pulled profile misses; the read
+procedure is the README's "Heap-threshold dump". Off, nothing is started, registered or mounted.
+Turning it on is an env change and a restart, like `FEED_GO_PPROF`, and it is independent of it.
 
 A profile is the authority on where compute's CPU goes (including the GC share), and checks the
 phase series: `compute` frames (`server.(*Server).compute` and below) against `shadow.Compare` and the
@@ -2766,9 +2780,9 @@ topk(10, sum by (reason) (rate(feed_go_fallback_total{feed_endpoint="infinite",m
 
 ### 14.7 Known divergences
 
-- with `FEED_GO_TRPC_ANSWER_MALFORMED` on, a malformed input envelope is answered 400 where the app
-  answers 500 (deliberate, §6.3.1), and the other answers there carry this service's message where the
-  app's differs; none is a served answer, so no compare sees them;
+- with `FEED_GO_TRPC_ANSWER_MALFORMED` on, its answers carry this service's message where the app's
+  differs, and a malformed envelope whose `json` is a primitive is answered 400 where the app answers
+  500 (§6.3.1); none is a served answer, so no compare sees them;
 - those of §9 that apply to a page of images (timing between the two feed calls, `stats.*` noise, the
   per-viewer event-decoration gap, response headers);
 - the username lookup runs on this service's replica only (Node's hydrate reads the primary next);
@@ -3730,9 +3744,9 @@ topk(10, sum by (reason) (rate(feed_go_fallback_total{feed_endpoint="model-getal
 
 ### 15.7 Known divergences
 
-- with `FEED_GO_TRPC_ANSWER_MALFORMED` on, a malformed input envelope is answered 400 where the app
-  answers 500 (deliberate, §6.3.1), and the other answers there carry this service's message where the
-  app's differs; none is a served answer, so no compare sees them;
+- with `FEED_GO_TRPC_ANSWER_MALFORMED` on, its answers carry this service's message where the app's
+  differs, and a malformed envelope whose `json` is a primitive is answered 400 where the app answers
+  500 (§6.3.1); none is a served answer, so no compare sees them;
 - those of §9 that apply (timing: a model's counts or a version published between the two reads;
   the per-viewer event-decoration gap; response headers);
 - cache staleness: a stale-while-revalidate entry (basic users, cosmetics, tags) is served here where
@@ -4880,7 +4894,7 @@ the CPU goes in Node, and it is the reason for the port.
 |---|---|---|
 | Route | the three paths, `POST`; with `FEED_GO_SEARCH_ANSWER_METHOD` on, any other method gets MixedAuthEndpoint's own answer, written before anything else is read (a blocked region included: the handler applies the API policy after the wrapper): OPTIONS the CORS preflight's 200 (no body, `Access-Control-Max-Age: 7200`), any other method the 405 `{"error":"Method not allowed"}` with Next's ETag (a conditional request that ETag satisfies gets Next's 304), each with next.config's header, the wrapper's Vary and CORS headers (`Access-Control-Allow-Methods: POST`) and no Cache-Control (the route is outside the proxy matcher); outcome `fixed_answer` | another path, `/api/search/token` included (`search-path`), an escaped segment (`search-path`), another method (`method`; with `FEED_GO_SEARCH_ANSWER_METHOD` on, only a request Next could answer otherwise: a method other than GET, HEAD, PUT, DELETE, PATCH or OPTIONS, which Node's HTTP parser may refuse before the app (`search-method-method`), a declared body or a charset other than UTF-8, which Next's body parser reads before the wrapper (`search-method-body`), a path Next does not route to the handler: an empty or trailing-slash path, an empty, `.` or `..` segment, an escaped segment, `token` in any case (`search-method-path`), a conditional 405 `v1models.Fresh` does not decide as Next does (`search-method-conditional`)) |
 | Body | the three zod schemas, key by key (generated into `inputschema/schemas.json`, held by `TestInputKeyLedger`), the windows clamped to 1000 | a value zod refuses or one not proven accepted (`search-input-invalid`), a key the schema lacks (`input-unknown-key`, after the refusals; except on `facet-search` the search schema's keys the facet schema lacks, which the site's search client sends and zod strips: dropped unread as Node drops them, `facetStrippedKeys`), a duplicate key (`search-input-duplicate`), not JSON or not UTF-8 (`search-input`), not `application/json` UTF-8 (`search-content-type`), past 1 MiB (`search-body-size`) |
-| Viewer | signed out; session cookies (§4) with the session user's saved `browsingLevel` / `showNsfw`; moderators | any API credential, header or `?token=` (`bearer-token`); a banned session, Node's 403 (`search-banned`); preferences of a kind not read as JavaScript reads them (`search-session-shape`) |
+| Viewer | signed out; session cookies (§4) with the session user's saved `browsingLevel` / `showNsfw`; moderators; with `FEED_GO_SEARCH_SERVE_CREDENTIAL` on (public route only), an `Authorization` API key as MixedAuthEndpoint resolves it (§4.2 rows 1-18): a full-scope personal key as its user (a cookie session's views: `rest-viewer.ts`), a key that is no session (a banned or memorialized user's, a provider or orchestrator token, a client-credentials or runner key) signed out, a header with no token by its cookies | any API credential, header or `?token=` (`bearer-token`); with the switch on, a `?token=` (`bearer-query-token`), several `Authorization` lines (`bearer-multiple-headers`), a key short of a cookie session's views (`bearer-scoped-key`: with no `scope`, its answer depends on `REST_SCOPE_ENFORCE`, not read here), and every key §4.2 does not decide under its own reason; a banned session, Node's 403 (`search-banned`); preferences of a kind not read as JavaScript reads them (`search-session-shape`) |
 | Host | the colours, the domain cap, region restriction; on the SFW site the profanity check (`internal/profanity`, below), ASCII text only, and with `FEED_GO_SEARCH_PROFANITY_UNICODE` on any text it proves; with `FEED_GO_SEARCH_SERVE_PROFANITY` on, a query the check refuses is answered with Node's 422 refusal (`nodeanswer.SearchRefusedBody`, the route's headers and Next's ETag; a conditional request that ETag satisfies gets Next's 304, `v1models.Fresh`; outcome `fixed_answer`), after the rate limit counted it as Node does | public route only, SFW site: any query the check cannot prove clean, and with the switch off (the default) or on a conditional request `v1models.Fresh` does not decide as Next does (`ConditionalUnsupported`) a query it refuses (`search-profanity`; the conservative rules below). A refused query past the rate limit is `search-rate-limited`, as Node answers the 429 first. A shadow sample is checked and counted, never handed back nor answered: Node samples only after its own check passed |
 | Indexes | the seven searchable ones | a retired or unknown index (`search-index`) |
 | Answer | a 200 reshaped exactly as `shapeHits` does, per index | a non-200 (`search-upstream-status`; Node answers it), no answer (`search-upstream-unavailable`), invalid JSON, invalid UTF-8, a hit that is not an object on an index that reshapes, a duplicate key, a rating or id that is not a plain number (`search-upstream-shape`: each a case where JavaScript's coercion is not reproduced) |
@@ -5176,11 +5190,15 @@ written in `JSON.stringify`'s form, so there the bytes are equal.
 | `FEED_GO_SEARCH_SERVE_PROFANITY` | on the SFW site, answer a search the profanity check refuses with Node's 422 refusal instead of the `search-profanity` hand-back (18.3, the Host row; default off). Unproven verdicts are handed back either way. Held to the real handler by `testdata/golden/site-search-refusal/refused.json` |
 | `FEED_GO_SEARCH_PROFANITY_UNICODE` | the SFW site's profanity check decides text past ASCII (18.3, the profanity check) instead of calling every such query unproven (`text`); what it cannot prove is unproven as `text-invalid` or `list-unicode`. Read by the shadow and the public route alike (default off). Held to the real matcher by `testdata/golden/profanity-unicode/cases.json` |
 | `FEED_GO_SEARCH_ANSWER_METHOD` | answer a public `/api/search/*` request whose method is not POST with the Node route's wrapper answer (the preflight's 200, the 405; 18.3, the Route row) instead of the `method` hand-back (default off). A request Next could answer otherwise is handed back as `search-method-method`, `search-method-body`, `search-method-path` or `search-method-conditional` |
-| `FEED_GO_SEARCH_ANSWER_REGION_BLOCKED` | answer a public `/api/search/*` request from a blocked region with the handler's 451 (the API policy's status, Content-Type and body, `res.end`: no ETag) after MixedAuthEndpoint's headers (next.config's, `Vary: Authorization`, the CORS headers, the public `Cache-Control: public, s-maxage=300, stale-while-revalidate=150`), outcome `region_blocked`, instead of the `region-blocked` hand-back (default off). Only where the wrapper passes the request to the handler unchanged: a routed POST with no caller credential, no verified-crawler header, no `etag` query, a JSON Content-Type and a non-empty body that parses; any other is still handed back, its safe detail naming why (`method`, `path`, `credential`, `crawler`, `etag`, `content-type`, `body`) |
+| `FEED_GO_SEARCH_ANSWER_REGION_BLOCKED` | answer a public `/api/search/*` request from a blocked region with the handler's 451 (the API policy's status, Content-Type and body, `res.end`: no ETag) after MixedAuthEndpoint's headers (next.config's, `Vary: Authorization`, the CORS headers, the public `Cache-Control: public, s-maxage=300, stale-while-revalidate=150`), outcome `region_blocked`, instead of the `region-blocked` hand-back (default off). Only where the wrapper passes the request to the handler unchanged: a routed POST with no caller credential, no verified-crawler header, no `etag` query, a JSON Content-Type and a non-empty body that parses; any other is still handed back, its safe detail naming why (`method`, `path`, `credential`, `crawler`, `etag`, `content-type`, `body`). With `FEED_GO_SEARCH_SERVE_CREDENTIAL` on too, a request whose one `Authorization` line carries a bearer (no `?token=`) and that passes every other check is answered too, once the key's session resolves here to a user who is not banned, to nobody, or to a key short of a cookie session's views (`getApiAuthSession` never refuses a bearer session), with the wrapper's credentialed headers (`Vary: Authorization, Cookie`, `Cache-Control: max-age=0, private, no-cache`) |
+| `FEED_GO_SEARCH_SERVE_CREDENTIAL` | decide a public `/api/search/*` request's `Authorization` API key as MixedAuthEndpoint does (18.3, the Viewer row; `internal/server/sitesearch_credential.go`) instead of the `bearer-token` hand-back (default off). Inert without `FEED_GO_BEARER_AUTH` (every key stays `bearer-token`). A credentialed answer is not replayed by the serve-side parity sampler (`skipped_credential`) |
 | `FEED_GO_SEARCH_ANSWER_METHOD_ESCAPED_PATH` | with `FEED_GO_SEARCH_ANSWER_METHOD` on, also answer a non-POST `/api/search/*` request whose path Go keeps escaped (`url.URL.RawPath`: a media file name with spaces and parentheses, `GET /api/search/My%20Video%20(1).mp4`, the production shape of `search-method-path`) with the wrapper's 405 / preflight, where Next still routes it to the handler: every raw segment non-empty and decoding cleanly with decodeURIComponent (valid escapes, valid UTF-8), no decoded `.` or `..`, no `%2F`, not the sibling `token` route (default off: the `search-method-path` hand-back) |
 | `FEED_GO_SEARCH_ANSWER_INVALID` | answer a public `/api/search/*` POST that the handler's `route()` refuses, at Node's status and `SiteSearchError` code with this service's message, after the rate limit counted it and civitai.com's profanity check passed it (the 422 wins, over `siteSearchQueries` of the body as JSON.parse reads it; a body whose texts are not read as JSON.parse reads them is handed back): a body the zod schema certainly refuses (`sitesearch.Refused`: a kind, a bound, an option or a required key; 400 `invalid_search_request`), a path the catch-all receives as it came but does not route (`searchRouted`; 404 `not_found`, Node's own message; with a JSON body Next's parser accepts, or a body it reads as a UTF-8 string, `searchTextBody`, which route() never reads), an index the route does not search (403 `index_not_accessible`). An empty JSON body is read as `{}`, as Next's parser reads it (so the index route searches with no parameters). The charge is kept, as Node counts the request (default off: the `search-input-invalid`, `search-path` and `search-index` hand-backs) |
 | `FEED_GO_SEARCH_ANSWER_UPSTREAM_REJECTION` | pass the search backend's 4xx (but 401 and 403) through at its status, as `postToSearch` does, when its body is a flat JSON object with name keys (each value compacted, as the 200's reshaping keeps a value's spelling); any other body, and every other non-200, stays `search-upstream-status` (default off) |
 | `FEED_GO_SEARCH_ANSWER_RATE_LIMITED` | answer a public `/api/search/*` request past its window with Node's 429 (`too_many_requests`) and `Retry-After` as `checkFixedWindowWith` computes it (the key's TTL in whole seconds when positive, else 60); the request stays counted. A TTL that cannot be read, where Node fails open, stays `search-rate-limited` (default off: the `search-rate-limited` hand-back, refunded) |
+| `FEED_GO_SEARCH_ANSWER_BODY_PARSER` | answer a public `/api/search/*` POST whose body Next's API body parser refuses before the route runs (`parseBody`, `sendError`): past the 1 MB limit its 413 `Body exceeded 1mb limit`, a non-empty JSON body JSON.parse refuses its 400 `Invalid JSON` (text, no Content-Type, next.config's headers only, no ETag; Next's reason phrase is not written). Only on a path Next routes to the handler as it came (`searchRouted`) and a charset raw-body decodes as UTF-8; a body with a byte-order mark, invalid UTF-8 or more than 1000 brackets stays handed back (default off: the `search-body-size` and `search-input` hand-backs) |
+| `FEED_GO_SEARCH_STRIP_UNKNOWN_KEYS` | drop a site-search body key outside the route's schema unread, as zod strips it, at every level (`sitesearch.ParseBodyWith`); a schema key this reader does not read, and a `queries` list on the index or facet route (siteSearchQueries reads it for civitai.com's profanity check), stay `input-unknown-key` (default off) |
+| `FEED_GO_SEARCH_ANSWER_BANNED` | answer a banned session's `/api/search/*` request with MixedAuthEndpoint's 403 (`getApiAuthSession`, whenBanned 'refuse': `{"error": BANNED_ACCOUNT_MESSAGE}`), with the wrapper's credentialed headers and PRIVATE_CACHE_CONTROL and Next's ETag, before the handler (nothing charged); a conditional request Next's fresh may read otherwise stays handed back (default off: the `search-banned` hand-back) |
 | `FEED_GO_SEARCH_PARITY_FACET_COUNTS` | a serve-parity replay with the same hits in the same order whose every difference is a churnable count over the matched set is `facet_counts`, not `membership`, when every index the request read moved between a read before the served call and one after Node's answer (18.6, the churn check; default off; with `FEED_GO_SERVE_PARITY_SAMPLE_RATE` above 0) |
 
 ### 18.8 Parity evidence

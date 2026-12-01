@@ -192,6 +192,9 @@ type Server struct {
 	// Version is this binary's release (main.version), sent as VersionHeader on every public answer
 	// (PublicMux). Empty, the header is not sent.
 	Version string
+	// HeapDump serves the heap-threshold dump (heapdump.Dumper.Handler) on the internal listener only;
+	// nil (FEED_GO_HEAP_DUMP off) mounts nothing.
+	HeapDump http.Handler
 	// Readiness answers the internal /readyz (the zero value is ready); Drain fails it at shutdown.
 	Readiness Readiness
 	Resolver  *auth.Resolver
@@ -249,7 +252,8 @@ type Server struct {
 	// TRPCAnswerMalformed is FEED_GO_TRPC_ANSWER_MALFORMED: on the public tRPC routes, an answer at the
 	// app's status and tRPC code, with this service's own message, to a request the app certainly
 	// refuses (nodeanswer.TRPCMalformed: malformedAnswer's callers). A malformed envelope is answered
-	// 400 where the app answers 500, on purpose. Off, each is its fallback, handed back as before.
+	// 400, as the app answers it, except a primitive `json` (the app's 500, measured). Off, each is its fallback,
+	// handed back as before.
 	TRPCAnswerMalformed bool
 	// InfiniteServeInputEnvelope is FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE: on the public
 	// image.getInfinite route, the app's 400 (its ZodError) to an unbatched GET with no `input` that
@@ -493,6 +497,12 @@ type Server struct {
 	// (searchRoutedEscaped: `GET /api/search/My%20Video%20(1).mp4`) gets the wrapper's answer too,
 	// instead of the `search-method-path` hand-back.
 	SearchAnswerMethodEscapedPath bool
+	// SearchServeCredential is FEED_GO_SEARCH_SERVE_CREDENTIAL (default off): a public `/api/search/*`
+	// request carrying an API key in its Authorization header is decided as MixedAuthEndpoint decides
+	// it (searchCredential: the key's session, through Resolver) instead of the `bearer-token`
+	// hand-back; with SearchAnswerRegionBlocked a blocked region's request with such a key gets the
+	// handler's 451 (searchRegionCredential). A `?token=` with no Authorization line is still handed back.
+	SearchServeCredential bool
 	// SearchAnswerInvalid is FEED_GO_SEARCH_ANSWER_INVALID (default off): the route's 400 to a body its
 	// schema certainly refuses, its 404 to a path its catch-all does not answer and its 403 to an index
 	// it does not search, written here (nodeanswer.SearchInvalid) after the rate limit and the
@@ -506,6 +516,16 @@ type Server struct {
 	// its rate limit, with Retry-After, written here (nodeanswer.SearchRateLimited); off, the
 	// `search-rate-limited` hand-back.
 	SearchAnswerRateLimited bool
+	// SearchAnswerBodyParser is FEED_GO_SEARCH_ANSWER_BODY_PARSER (default off): Next's body-parser
+	// refusals (413 past the limit, 400 `Invalid JSON`) written here (nodeanswer.SearchBodyParser) for a
+	// request Next routes to the handler; off, the `search-body-size` and `search-input` hand-backs.
+	SearchAnswerBodyParser bool
+	// SearchStripUnknownKeys is FEED_GO_SEARCH_STRIP_UNKNOWN_KEYS (default off): a body key outside the
+	// schema is dropped as zod strips it (sitesearch.ParseBodyWith); off, `input-unknown-key`.
+	SearchStripUnknownKeys bool
+	// SearchAnswerBanned is FEED_GO_SEARCH_ANSWER_BANNED (default off): a banned session's request gets
+	// MixedAuthEndpoint's 403 here (nodeanswer.SearchBanned); off, the `search-banned` hand-back.
+	SearchAnswerBanned bool
 	// SearchFallback serves what the public `/api/search/*` route does not (FEED_GO_SEARCH_FALLBACK_URL:
 	// the Node app answering it). The route is mounted only when it is set.
 	SearchFallback http.Handler
