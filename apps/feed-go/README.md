@@ -236,8 +236,9 @@ ignores them (no session user, or a scoped feed) only behind `FEED_GO_INFINITE_S
 (default off: the `infinite-hat-turf` fallback; DESIGN.md §14.2.5), and with it a signed-in viewer's
 main feed carrying them while no turf event can be running only behind
 `FEED_GO_INFINITE_SERVE_HAT_TURF` (default off: the `infinite-hat-turf` fallback; DESIGN.md §14.2.6). Its
-`notPublished`, `scheduled`, `jumpTo`, `includeBaseModel`, `hidden` and `imageId` inputs, and a key
-outside its schema, are computed only behind `FEED_GO_INFINITE_SERVE_INPUT_NOT_PUBLISHED`,
+`notPublished`, `scheduled`, `jumpTo`, `includeBaseModel`, `hidden` and `imageId` inputs, and the five
+keys outside its schema production sends (`deleted`, `id`, `imageIds`, `includeMeta`, `nsfw`; any other
+still falls back), are computed only behind `FEED_GO_INFINITE_SERVE_INPUT_NOT_PUBLISHED`,
 `_SCHEDULED`, `_JUMP_TO`, `_INCLUDE_BASE_MODEL`, `_HIDDEN`, `_IMAGE_ID` and `_UNKNOWN_KEY` (each default
 off: the `input-<key>` / `input-unknown-key` fallback; DESIGN.md §14.2.7). On the model page's carousel
 (`prioritizedUserIds` with a `modelVersionId`) a version-showcase miss that is a bust's debounce marker

@@ -157,6 +157,16 @@ func TestUnknownKeyPortAllowlistOnly(t *testing.T) {
 	}
 }
 
+// strippedUnknownKeys are outside getInfiniteImagesSchema: one the schema gains must be parsed, not
+// stripped.
+func TestStrippedUnknownKeysAreStrippedByZod(t *testing.T) {
+	for _, k := range strippedUnknownKeys {
+		if imagesSchema.Has(k) {
+			t.Errorf("%s is a getInfiniteImagesSchema key now: parse it (or classify it) instead of stripping it", k)
+		}
+	}
+}
+
 // requiresImageDbPath, isViewerScopedImageFeed and isScopedImageFeed read the new inputs.
 func TestInputPortsRouting(t *testing.T) {
 	for _, c := range []struct {

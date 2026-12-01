@@ -2592,11 +2592,11 @@ changes nothing while `FEED_GO_SERVE_INFINITE` is off, except what the shadow co
   always the Postgres path, `i.id = <imageId>` after the post clauses, never cached, a scoped feed (Hat
   Turf keys are ignored there), and the answered image held by its own post's model
   (withoutHeldFromViewer), as for `ids`.
-- **Unknown keys (`FEED_GO_INFINITE_SERVE_INPUT_UNKNOWN_KEY`).** zod strips a key outside the schema, so
-  every one reads as absent. This trades the deploy-gap guard of §5.1 for parity: a key the app has
-  added to the schema but this build's `schemas.json` lacks is then ignored instead of handed back,
-  which the shadow would show as a diff. Production's keys on 2026-11-29: `deleted`, `id`, `imageIds`,
-  `includeMeta`, `nsfw`, none of them a schema key.
+- **Unknown keys (`FEED_GO_INFINITE_SERVE_INPUT_UNKNOWN_KEY`).** zod strips a key outside the schema.
+  Only the keys production sends (2026-11-29: `deleted`, `id`, `imageIds`, `includeMeta`, `nsfw`, none of
+  them a schema key; `feed.strippedUnknownKeys`, matched case-sensitively) read as absent; any other
+  unknown key stays the `input-unknown-key` hand-back, the owner's choice, so §5.1's deploy-gap guard
+  holds: a key the app adds to the schema before this build knows it is handed back, never ignored.
 
 ### 14.3 Flags
 

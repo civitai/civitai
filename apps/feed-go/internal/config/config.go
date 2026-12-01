@@ -210,7 +210,8 @@ type Config struct {
 	// `input-imageId` fallback, as before the port.
 	InfiniteServeInputImageID bool
 	// InfiniteServeInputUnknownKey is FEED_GO_INFINITE_SERVE_INPUT_UNKNOWN_KEY (default off): compute an
-	// `image.getInfinite` request with a key outside getInfiniteImagesSchema, read as absent as zod strips it (feed.InfinitePorts.UnknownKey). Off, such a request is the
+	// `image.getInfinite` request with one of the keys outside getInfiniteImagesSchema production sends
+	// (deleted, id, imageIds, includeMeta, nsfw), read as absent as zod strips it (any other unknown key still falls back) (feed.InfinitePorts.UnknownKey). Off, such a request is the
 	// `input-unknown-key` fallback, as before the port.
 	InfiniteServeInputUnknownKey bool
 	// InfiniteServeSortRandom is FEED_GO_INFINITE_SERVE_SORT_RANDOM (default off): compute an

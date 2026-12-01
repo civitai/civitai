@@ -182,8 +182,9 @@ type InfinitePorts struct {
 	// ImageID is FEED_GO_INFINITE_SERVE_INPUT_IMAGE_ID: compute a request with `imageId`. Off, it is
 	// the `input-imageId` fallback.
 	ImageID bool
-	// UnknownKey is FEED_GO_INFINITE_SERVE_INPUT_UNKNOWN_KEY: a key outside getInfiniteImagesSchema is
-	// read as absent, as zod strips it. Off, it is the `input-unknown-key` fallback.
+	// UnknownKey is FEED_GO_INFINITE_SERVE_INPUT_UNKNOWN_KEY: the keys outside getInfiniteImagesSchema
+	// production sends (strippedUnknownKeys) are read as absent, as zod strips them. Off, and for any
+	// other key outside the schema, it is the `input-unknown-key` fallback.
 	UnknownKey bool
 }
 
@@ -352,8 +353,9 @@ func ParseInfiniteWith(m map[string]any, ports InfinitePorts) (*InfiniteInput, e
 	}
 	absent := infiniteAbsentKeys
 	if ports.UnknownKey {
-		// zod strips every key outside the schema (z.object's default), so each reads as absent.
-		absent = withUnknownKeys(absent, parsed)
+		// zod strips every key outside the schema (z.object's default); only the ones production sends
+		// are read as absent here (strippedUnknownKeys).
+		absent = withStrippedUnknownKeys(absent)
 	}
 	base, err := parseInput(parsed, unsupported, absent, true)
 	if err != nil {
@@ -597,16 +599,23 @@ func jsTruthy(v any) bool {
 	return true
 }
 
-// withUnknownKeys is absent plus every key of m outside getInfiniteImagesSchema (a copy).
-func withUnknownKeys(absent map[string]bool, m map[string]any) map[string]bool {
-	out := make(map[string]bool, len(absent)+len(m))
+// strippedUnknownKeys are the keys outside getInfiniteImagesSchema that production's image.getInfinite
+// requests carry (2026-11-29: `deleted`, `id`, `imageIds`, `includeMeta`, `nsfw`), which zod strips and
+// InfinitePorts.UnknownKey reads as absent. Only these, by the owner's decision: any other unknown key
+// stays the `input-unknown-key` hand-back, so a key the app adds to the schema before this service
+// knows it is never answered as though it were absent (DESIGN.md §5.1's deploy-gap guard). Matched
+// case-sensitively, as zod matches keys. TestStrippedUnknownKeysAreStrippedByZod fails when the schema
+// gains one.
+var strippedUnknownKeys = []string{"deleted", "id", "imageIds", "includeMeta", "nsfw"}
+
+// withStrippedUnknownKeys is absent plus strippedUnknownKeys (a copy).
+func withStrippedUnknownKeys(absent map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(absent)+len(strippedUnknownKeys))
 	for k := range absent {
 		out[k] = true
 	}
-	for k := range m {
-		if !imagesSchema.Has(k) {
-			out[k] = true
-		}
+	for _, k := range strippedUnknownKeys {
+		out[k] = true
 	}
 	return out
 }
