@@ -69,4 +69,4 @@ CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
 5. Testers fill a tree: the 21st ornament is refused, the tree ships, Fresh Trees holds it, the slot
    refills.
 6. Add Fresh Trees to the home page blocks and open the player flag. The start date is
-   `TREE_FARM_2026_STARTS_AT`: 2026-12-09T16:00Z, 9 AM North Pole time.
+   `TREE_FARM_2026_STARTS_AT`.
