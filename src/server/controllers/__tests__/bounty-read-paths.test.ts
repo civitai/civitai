@@ -1280,6 +1280,8 @@ describe("bounty entry images and the owner's view, against the real image query
       CREATE TABLE "ImageConnection" ("imageId" int, "entityId" int, "entityType" text);
       CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, images jsonb);
       INSERT INTO "Image" (id, "needsReview", index) VALUES (${CLEAN}, NULL, 0), (${HELD}, 'csam', 1);
+      UPDATE "Image" SET metadata = '{"ruleId": 12, "ruleReason": "CSAM hash match", "blockPublishedAppId": "apb_x", "size": 10}'
+        WHERE id = ${HELD};
       INSERT INTO "Image" (id, ingestion, index) VALUES (${UNSCANNED}, 'Pending', 2);
       INSERT INTO "Image" (id, "needsReview", index) VALUES (${IN_REVIEW}, 'poi', 3);
       INSERT INTO "ImageConnection" VALUES (${CLEAN}, 3, 'BountyEntry'), (${HELD}, 3, 'BountyEntry'),
@@ -1305,22 +1307,33 @@ describe("bounty entry images and the owner's view, against the real image query
     vi.restoreAllMocks();
   });
 
-  const entryIdsFor = async (ctx: never) =>
-    ((await getBountyEntryHandler({ input: { id: 3 }, ctx })).images as { id: number }[])
-      .map((i) => i.id)
-      .sort();
-  const entriesIdsFor = async (ctx: never) =>
-    (
-      ((await getBountyEntriesHandler({ input: { id: 9 } as never, ctx })).items[0]?.images ??
-        []) as { id: number }[]
-    )
-      .map((i) => i.id)
-      .sort();
+  type ReadImage = { id: number; needsReview: string | null; metadata: Record<string, unknown> };
+  const entryImages = async (ctx: never) =>
+    (await getBountyEntryHandler({ input: { id: 3 }, ctx })).images as unknown as ReadImage[];
+  const entriesImages = async (ctx: never) =>
+    ((await getBountyEntriesHandler({ input: { id: 9 } as never, ctx })).items[0]?.images ??
+      []) as unknown as ReadImage[];
+  const moderatorSession = { user: { id: 7, isModerator: true }, ...uncapped } as never;
 
   describe.each([
-    ['getBountyEntry', entryIdsFor],
-    ['getBountyEntries', entriesIdsFor],
-  ] as const)('%s', (_name, imageIds) => {
+    ['getBountyEntry', entryImages],
+    ['getBountyEntries', entriesImages],
+  ] as const)('%s', (_name, images) => {
+    const imageIds = async (ctx: never) => (await images(ctx)).map((i) => i.id).sort();
+    const held = async (ctx: never) => (await images(ctx)).find((i) => i.id === HELD);
+
+    // Ruling: an owner learns only that their image is held, never which hold or which rule.
+    it('tells the uploader only that an image is held, with no rule or reason', async () => {
+      const image = await held(session);
+      expect(image?.needsReview).toBe('review');
+      expect(image?.metadata).toEqual({ size: 10 });
+      expect(JSON.stringify(await images(session))).not.toMatch(/csam/i);
+    });
+    it('gives a moderator the hold and the rule that matched', async () => {
+      const image = await held(moderatorSession);
+      expect(image?.needsReview).toBe('csam');
+      expect(image?.metadata).toMatchObject({ ruleId: 12, ruleReason: 'CSAM hash match' });
+    });
     it('shows the held, unscanned and in-review images to their uploader on a session', async () => {
       expect(await imageIds(session)).toEqual([CLEAN, HELD, UNSCANNED, IN_REVIEW]);
     });

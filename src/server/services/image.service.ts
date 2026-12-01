@@ -5620,6 +5620,7 @@ export const getImagesByEntity = async ({
   isModerator,
   ownerSeesHeld = false,
   seesReportListed,
+  asModerator,
 }: {
   id?: number;
   ids?: number[];
@@ -5631,6 +5632,8 @@ export const getImagesByEntity = async ({
   /** The request carries the owner's view (`credentialViews`): `userId`'s held and listed images show. */
   ownerSeesHeld?: boolean;
   seesReportListed: boolean;
+  /** `actsAsModerator(ctx)`: only that viewer gets the raw review state and moderation metadata. */
+  asModerator: boolean;
 }) => {
   if (!id && (!ids || ids.length === 0)) {
     return [];
@@ -5706,7 +5709,14 @@ export const getImagesByEntity = async ({
     tagsVar = await getImageTagsForImages(imageIds);
   }
 
-  return attachTagsToImages(images, tagsVar);
+  const viewed = asModerator
+    ? images
+    : images.map((i) => ({
+        ...i,
+        needsReview: ownerVisibleNeedsReview(i.needsReview),
+        metadata: stripBlockProvenanceMetadata(i.metadata),
+      }));
+  return attachTagsToImages(viewed, tagsVar);
 };
 
 /** Refuses unless `postId` belongs to `userId`. */

@@ -2,6 +2,7 @@ import { isSessionOrFullUserKey, ownerOrModeratorViewer } from '~/server/auth/fu
 import { TRPCError } from '@trpc/server';
 import type { Context, ProtectedContext } from '../createContext';
 import { reportListedViewerOf, seesReportListed } from '~/server/utils/report-listed-viewer';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import type { GetByIdInput } from '../schema/base.schema';
 import {
   addBenefactorUnitAmount,
@@ -362,6 +363,7 @@ export const getBountyEntriesHandler = async ({
         userId: ownerViewer?.id,
         ownerSeesHeld: isSessionOrFullUserKey(ctx),
         seesReportListed: seesReportListed(ctx),
+        asModerator: actsAsModerator(ctx),
       }),
       getRequestImageFilter(ctx),
     ]);
