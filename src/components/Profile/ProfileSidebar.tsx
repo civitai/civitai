@@ -317,9 +317,10 @@ export function ProfileSidebar({ username, className }: { username: string; clas
       ? avatarHatOverhang(user.showcaseHat, sizeOpts.avatar)
       : 0;
   // Redesign: a hat gets just enough room for itself and its drop shadow, never less than the
-  // no-hat padding.
+  // no-hat padding. Never undefined: dropping the inline padding-top beside a `var()` padding
+  // shorthand leaves padding-top at 0, clipping the avatar once the hat goes.
   const hatPaddingTop = !hatRoom
-    ? undefined
+    ? 'md'
     : redesign
     ? `max(var(--mantine-spacing-md), ${hatRoom + 4}px)`
     : `calc(var(--mantine-spacing-md) + ${hatRoom}px)`;
