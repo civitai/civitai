@@ -1260,6 +1260,14 @@ func (s *Server) computeInSlot(r *http.Request, endpoint, where string, budget t
 	if !s.acquireServe() {
 		return nil, errBulkhead
 	}
+	if emptyHydrateEndpoints[endpoint] {
+		// The empty-hydrate log line (withEmptyHydrateNote), on every serving compute: the public
+		// routes' and the SSR serve's.
+		inner := fn
+		fn = func(ctx context.Context, r *http.Request) (*computed, error) {
+			return inner(s.withEmptyHydrateNote(ctx, endpoint, r), r)
+		}
+	}
 	g := s.Metrics.ServeInFlight[endpoint]
 	g.Inc()
 	defer func() {

@@ -69,7 +69,7 @@ func FuzzMetaEntry(f *testing.F) {
 		f.Add(b, id)
 	}
 	f.Fuzz(func(t *testing.T, raw []byte, id int) {
-		meta, ok, err := metaEntry(raw, id)
+		meta, ok, err := metaEntry(raw, id, false)
 		var plain []byte
 		if ok && err == nil {
 			if plain, err = superjson.Plain(superjson.Object{{Key: "meta", Val: meta}}); err != nil {
@@ -88,7 +88,7 @@ func FuzzMetaEntry(f *testing.F) {
 		if werr := w.Close(); werr != nil {
 			t.Fatal(werr)
 		}
-		meta2, ok2, err2 := metaEntry(buf.Bytes(), id)
+		meta2, ok2, err2 := metaEntry(buf.Bytes(), id, false)
 		if ok2 != ok || (err2 == nil) != (err == nil) {
 			t.Fatalf("metaEntry(%x): plain ok %v err %v, compressed ok %v err %v", raw, ok, err, ok2, err2)
 		}
