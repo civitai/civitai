@@ -69,7 +69,7 @@ import clsx from 'clsx';
 import { ReactionSettingsProvider } from '~/components/Reaction/ReactionSettingsProvider';
 import { contestCollectionReactionsHidden } from '~/components/Collections/collection.utils';
 import { useHiddenPreferencesData } from '~/hooks/hidden-preferences';
-import { AdUnitSide_1, AdUnitSide_2 } from '~/components/Ads/AdUnit';
+import { AdSide, AdSideTall } from '~/components/Ads/AdPlacements';
 import { useScrollAreaRef } from '~/components/ScrollArea/ScrollAreaContext';
 import type { CollectionMetadataSchema } from '~/server/schema/collection.schema';
 import { useContainerSmallerThan } from '~/components/ContainerProvider/useContainerSmallerThan';
@@ -586,8 +586,8 @@ export function PostDetailContent({ postId, deferredSsr }: Props) {
               </div>
 
               <div className="flex w-full flex-col gap-3 py-3 @max-lg:hidden">
-                {sidebarEnabled && scrollHeight >= 600 && <AdUnitSide_1 />}
-                {sidebarEnabled && scrollHeight > 900 && <AdUnitSide_2 />}
+                {sidebarEnabled && scrollHeight >= 600 && <AdSideTall />}
+                {sidebarEnabled && scrollHeight > 900 && <AdSide />}
               </div>
             </div>
           </div>

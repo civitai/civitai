@@ -45,10 +45,8 @@ vi.mock('~/providers/BrowserSettingsProvider', async (importOriginal) => ({
 vi.mock('~/components/Ads/AdsProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof AdsProviderModule>()),
   useAdsContext: () => ({
-    ready: false,
     adsEnabled: false,
     useDirectAds: false,
-    isMember: false,
   }),
 }));
 vi.mock('~/components/Signals/SignalsProvider', async (importOriginal) => ({

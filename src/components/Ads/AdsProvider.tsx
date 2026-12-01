@@ -28,13 +28,11 @@ const GOOGLE_CMP_PRESENT_SNIPPET = `(function(){function s(){if(!window.frames['
 let sparteoTagLoaded = false;
 const GATED_RELOAD_KEY = 'civitai:gated-reload';
 
-const AdsContext = createContext<{
-  ready: boolean;
+export const AdsContext = createContext<{
   adsBlocked?: boolean;
   adsEnabled: boolean;
   useDirectAds: boolean;
   username?: string;
-  isMember: boolean;
 } | null>(null);
 
 export function useAdsContext() {
@@ -44,21 +42,21 @@ export function useAdsContext() {
 }
 
 const useAdProviderStore = create<{
-  ready: boolean;
   adsBlocked?: boolean;
   browserBlocked: boolean;
   gateBlocked: boolean;
+  noAdPage: boolean;
   pageNsfwLevel?: number;
 }>(() => ({
-  ready: false,
   // Tri-state: undefined = detection pending, false = confirmed serving (loader onLoad / direct-ad
   // probe success), true = confirmed blocked (onError / probe failure). We can't know ads are
   // blocked without attempting to load them, so while pending we render the empty reserved ad slot
   // and hold the SupportUs fallback until a block is actually confirmed. Defaulting to true showed
-  // the fallback during the pending window — a flash for the ~95% of users who aren't blocked.
+  // the fallback during the pending window — a flash for every user who isn't blocked.
   adsBlocked: undefined,
   browserBlocked: false,
   gateBlocked: false,
+  noAdPage: false,
 }));
 
 /** Covers client-side navigation; SSR uses the `gated` prop, which lands before first paint. */
@@ -68,6 +66,18 @@ export function useAdGate(blocked: boolean) {
     useAdProviderStore.setState({ gateBlocked: true });
     return () => useAdProviderStore.setState({ gateBlocked: false });
   }, [blocked]);
+}
+
+/**
+ * Rendered by a page whose content must carry no ads (POI, minor, a collection that hides ads): our
+ * placements already hide there, and this asks Sparteo's tag, which places its own formats, for none.
+ */
+export function NoAdsOnPage() {
+  useIsomorphicLayoutEffect(() => {
+    useAdProviderStore.setState({ noAdPage: true });
+    return () => useAdProviderStore.setState({ noAdPage: false });
+  }, []);
+  return null;
 }
 
 /**
@@ -98,10 +108,10 @@ export function AdsProvider({
   gated?: boolean;
 }) {
   const router = useRouter();
-  const ready = useAdProviderStore((state) => state.ready);
   const adsBlocked = useAdProviderStore((state) => state.adsBlocked);
   const browserBlocked = useAdProviderStore((state) => state.browserBlocked);
   const gateBlocked = useAdProviderStore((state) => state.gateBlocked);
+  const noAdPage = useAdProviderStore((state) => state.noAdPage);
   const currentUser = useCurrentUser();
   const features = useFeatureFlags();
   const { allowed: consentAllowed } = useThirdPartyConsent();
@@ -143,7 +153,7 @@ export function AdsProvider({
 
   function handleTagLoaded() {
     sparteoTagLoaded = true;
-    useAdProviderStore.setState({ adsBlocked: false, ready: true });
+    useAdProviderStore.setState({ adsBlocked: false });
   }
 
   // .red never loads the Sparteo tag, so its onLoad/onError can't report blocking.
@@ -177,11 +187,16 @@ export function AdsProvider({
   const path = router.asPath.split('?')[0];
 
   // A loaded tag keeps running across client-side navigation, so a gated page reached that way
-  // reloads without it. Once per path: a page gated only after its data loads would otherwise loop.
+  // reloads without it. Once per visit to a path: a page gated only after its data loads would
+  // otherwise loop. Leaving for another page ends the visit, so coming back reloads again.
   useEffect(() => {
-    if (!gatedPage || !sparteoTagLoaded) return;
     try {
-      if (sessionStorage.getItem(GATED_RELOAD_KEY) === path) return;
+      const reloadedPath = sessionStorage.getItem(GATED_RELOAD_KEY);
+      if (!gatedPage) {
+        if (reloadedPath && reloadedPath !== path) sessionStorage.removeItem(GATED_RELOAD_KEY);
+        return;
+      }
+      if (!sparteoTagLoaded || reloadedPath === path) return;
       sessionStorage.setItem(GATED_RELOAD_KEY, path);
     } catch {
       return;
@@ -193,19 +208,17 @@ export function AdsProvider({
   useEffect(() => {
     if (!sparteoTagEnabled) return;
     window._hbdbrk = window._hbdbrk || [];
-    window._hbdbrk.push(['_vars', { page_type: pageType }]);
-  }, [sparteoTagEnabled, pageType, path]);
+    window._hbdbrk.push(['_vars', { page_type: pageType, no_ad: noAdPage }]);
+  }, [sparteoTagEnabled, pageType, path, noAdPage]);
 
   return (
     <AdsContext.Provider
       value={{
-        ready,
         adsBlocked,
         // Gated here, not on the local `adsEnabled`: the consent tag must still mount on gated pages.
         adsEnabled: adsEnabled && !gatedPage,
         useDirectAds,
         username: currentUser?.username,
-        isMember,
       }}
     >
       {children}

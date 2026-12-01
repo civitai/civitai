@@ -1,17 +1,13 @@
-import { SupportUs } from '~/components/Ads/SupportUs';
-import { Text } from '@mantine/core';
-import React, { forwardRef, useCallback, useEffect, useRef, useState } from 'react';
-import { useAdPageNsfwLevel, useAdsContext } from '~/components/Ads/AdsProvider';
-import clsx from 'clsx';
-import { useScrollAreaRef } from '~/components/ScrollArea/ScrollAreaContext';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useAdPageNsfwLevel } from '~/components/Ads/AdsProvider';
+import type { AdFrameProps, AdSize, AdSizeLUT } from '~/components/Ads/ad-frame';
+import { AdFrame } from '~/components/Ads/ad-frame';
 import { AdUnitRenderable } from '~/components/Ads/AdUnitRenderable';
 import { useViewerBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
-import { useInView } from '~/components/IntersectionObserver/IntersectionObserverProvider';
-import { NextLink } from '~/components/NextLink/NextLink';
+import { useScrollAreaRef } from '~/components/ScrollArea/ScrollAreaContext';
 import { useAdUnitImpressionTracked } from '~/components/Ads/useAdUnitImpressionTracked';
 import {
   useContainerContext,
-  useContainerProviderStore,
   useContainerWidth,
 } from '~/components/ContainerProvider/ContainerProvider';
 import { useInView as useInViewStandalone } from 'react-intersection-observer';
@@ -20,195 +16,38 @@ import { isDev } from '~/env/other';
 import { usePausableInterval } from '~/utils/timer.utils';
 import { getMatchingPathname } from '~/shared/constants/pathname.constants';
 
-type AdSize = [width: number, height: number];
-type ContainerSize = [minWidth?: number, maxWidth?: number];
-type AdSizeLUT = [containerSize: ContainerSize, adSizes: AdSize[]];
-
-function AdUnitContent({
-  adUnit,
-  id: initialId,
-  minHeight,
-}: {
-  adUnit: string;
-  id?: string;
-  minHeight?: number;
-}) {
-  const [id] = useState(() => initialId ?? crypto.randomUUID());
-
-  // Sparteo fills a `data-actirise-slot` div named after a slot configured on its platform, and
-  // skips one with no height, so the height is reserved on the div itself.
-  return (
-    <div
-      className="flex w-full items-center justify-center"
-      id={id}
-      data-actirise-slot={adUnit}
-      style={{ minHeight }}
-    ></div>
-  );
-}
-
-function AdWrapper({
-  adUnit,
-  sizes,
-  lutSizes,
-  withFeedback,
-  className,
-  id,
-  maxHeight,
-  maxWidth,
-  preserveLayout,
-}: {
-  adUnit: string;
-  withFeedback?: boolean;
-  className?: string;
-  id?: string;
-  sizes?: AdSize[] | null;
-  lutSizes?: AdSizeLUT[];
-  maxHeight?: number;
-  maxWidth?: number;
-  preserveLayout?: boolean;
-}) {
-  const { adsBlocked, ready, isMember, useDirectAds } = useAdsContext();
-
-  const adSizes = useAdSizes({ sizes, lutSizes, maxHeight, maxWidth });
-  // The blocked branch below early-returns <SupportUs/> without the observed wrapper, so when the
-  // flag flips the wrapper re-mounts under a fresh ref. Re-key on it so useInView re-observes the new
-  // wrapper instead of staying bound to the stale (unobserved) ref.
-  const [ref, inView] = useInView({ key: String(adsBlocked) });
-  // Once seen, a slot div stays: Sparteo doesn't notice a removed slot within a page (it watches only
-  // added nodes), and a remount starts a new auction.
-  const [seen, setSeen] = useState(false);
-  useEffect(() => {
-    if (inView) setSeen(true);
-  }, [inView]);
-
-  if (adSizes && !adSizes.length) return null;
-
-  // Blocked: render the support-us element outside the ad container, so cosmetic filters that strip
-  // ad slots miss it.
-  if (adsBlocked) {
-    if (!adSizes?.length) return null;
-    return (
-      <SupportUs
-        maxWidth={Math.max(...adSizes.map(([w]) => w))}
-        maxHeight={Math.max(...adSizes.map(([, h]) => h))}
-      />
-    );
-  }
-
-  const content = (
-    <>
-      {useDirectAds ? (
-        adSizes !== undefined && (
-          <CivitaiAdUnit
-            adUnit={adUnit}
-            id={id}
-            maxHeight={getDirectAdMaxHeight(adSizes, maxHeight)}
-          />
-        )
-      ) : seen && ready && adSizes !== undefined ? (
-        <AdUnitContent
-          adUnit={adUnit}
-          id={id}
-          minHeight={adSizes?.length ? getMaxHeight(adSizes, { maxHeight, maxWidth }) : undefined}
-        />
-      ) : null}
-      {withFeedback && !isMember && (
-        <div className="flex w-full justify-end">
-          <Text
-            component={NextLink}
-            td="underline"
-            href="/pricing"
-            c="dimmed"
-            size="xs"
-            align="center"
-          >
-            Remove ads
-          </Text>
-        </div>
-      )}
-    </>
-  );
-
-  const className2 = clsx(
-    'relative box-content flex flex-col items-center justify-center gap-2',
-    className
-  );
-
-  if (lutSizes) {
-    return (
-      <AdunitLutStyles
-        ref={ref}
-        lutSizes={lutSizes}
-        maxHeight={maxHeight}
-        maxWidth={maxWidth}
-        className={className2}
-        preserveLayout={preserveLayout}
-      >
-        {content}
-      </AdunitLutStyles>
-    );
-  } else if (sizes) {
-    return (
-      <AdunitSizesStyles
-        ref={ref}
-        sizes={sizes}
-        maxHeight={maxHeight}
-        maxWidth={maxWidth}
-        className={className2}
-        preserveLayout={preserveLayout}
-      >
-        {content}
-      </AdunitSizesStyles>
-    );
-  } else return null;
-}
-
+/** A direct (.red) ad unit: Civitai's own ad server fills it. */
 export function adUnitFactory(factoryArgs: {
   adUnit: string;
   sizes?: AdSize[] | null;
   lutSizes?: AdSizeLUT[];
   id?: string;
 }) {
-  function AdUnit({
-    withFeedback,
-    className,
-    maxHeight,
-    maxWidth,
-    preserveLayout,
-  }: {
-    withFeedback?: boolean;
-    className?: string;
-    maxHeight?: number;
-    maxWidth?: number;
-    preserveLayout?: boolean;
-  }) {
+  const { adUnit, id, ...sizeArgs } = factoryArgs;
+
+  function AdUnit(props: Omit<AdFrameProps, 'sizes' | 'lutSizes'>) {
     return (
       <AdUnitRenderable>
-        <AdWrapper
-          {...factoryArgs}
-          withFeedback={withFeedback}
-          className={className}
-          maxHeight={maxHeight}
-          maxWidth={maxWidth}
-          preserveLayout={preserveLayout}
-        />
+        <AdFrame {...sizeArgs} {...props}>
+          {(adSizes) =>
+            adSizes !== undefined && (
+              <CivitaiAdUnit
+                adUnit={adUnit}
+                id={id}
+                maxHeight={getDirectAdMaxHeight(adSizes, props.maxHeight)}
+              />
+            )
+          }
+        </AdFrame>
       </AdUnitRenderable>
     );
   }
 
   AdUnit.useImpressionTracked = function () {
-    return useAdUnitImpressionTracked(factoryArgs.adUnit);
+    return useAdUnitImpressionTracked(adUnit);
   };
 
   return AdUnit;
-}
-
-function getMaxHeight(sizes: AdSize[], args?: { maxHeight?: number; maxWidth?: number }) {
-  const { maxHeight, maxWidth } = args ?? {};
-  const filteredSizes = maxWidth ? sizes.filter(([w]) => w <= maxWidth) : sizes;
-  const height = Math.max(...filteredSizes.map(([_, height]) => Math.max(height)));
-  return maxHeight ? Math.min(maxHeight, height) : height;
 }
 
 // [1, 1] and [8, 1] are fluid markers, not creative sizes the direct ad server can match.
@@ -216,128 +55,6 @@ function getDirectAdMaxHeight(sizes: AdSize[] | null, maxHeight?: number) {
   const heights = (sizes ?? []).map(([, h]) => h).filter((h) => h > 1);
   return heights.length ? Math.max(...heights) : maxHeight;
 }
-
-function useAdSizes({
-  sizes,
-  lutSizes,
-  maxHeight,
-  maxWidth,
-}: {
-  sizes?: AdSize[] | null;
-  lutSizes?: AdSizeLUT[];
-  maxHeight?: number;
-  maxWidth?: number;
-}) {
-  const ref = useScrollAreaRef();
-  const [adSizes, setAdSizes] = useState<AdSize[] | null | undefined>(undefined);
-
-  useEffect(() => {
-    function handleSetAdSizes(sizes: AdSize[] | null) {
-      if (!sizes || (!maxHeight && !maxWidth)) setAdSizes(sizes);
-      else
-        setAdSizes(
-          sizes.filter(([w, h]) => {
-            if (maxHeight && h > maxHeight) return false;
-            if (maxWidth && w > maxWidth) return false;
-            return true;
-          })
-        );
-    }
-
-    if (sizes || sizes === null) handleSetAdSizes(sizes);
-    else if (lutSizes) {
-      const width = ref?.current?.clientWidth ?? window.innerWidth;
-      const adSizes = lutSizes
-        ?.filter(([[minWidth, maxWidth]]) => {
-          if (minWidth && width < minWidth) return false;
-          if (maxWidth && width > maxWidth) return false;
-          return true;
-        })
-        .flatMap(([_, sizes]) => sizes);
-      handleSetAdSizes(adSizes);
-    }
-  }, []);
-
-  return adSizes;
-}
-
-const AdunitLutStyles = forwardRef<
-  HTMLDivElement,
-  {
-    lutSizes: AdSizeLUT[];
-    maxHeight?: number;
-    maxWidth?: number;
-    className?: string;
-    children: React.ReactNode;
-    preserveLayout?: boolean;
-  }
->(({ className, children, lutSizes, maxHeight, maxWidth, preserveLayout = true }, ref) => {
-  const { nodeRef, containerName } = useContainerContext();
-  const sizes = useContainerProviderStore(
-    useCallback((state) => {
-      const inlineSize = state[containerName]?.inlineSize ?? nodeRef.current?.offsetWidth ?? 0;
-      return lutSizes.find(([[minWidth, maxWidth]]) => {
-        if (minWidth && inlineSize < minWidth) return false;
-        if (maxWidth && inlineSize > maxWidth) return false;
-        return true;
-      })?.[1];
-    }, [])
-  );
-
-  return (
-    <div
-      ref={ref}
-      className={className}
-      style={
-        preserveLayout && sizes
-          ? {
-              minHeight: getMaxHeight(sizes, {
-                maxHeight,
-                maxWidth,
-              }),
-            }
-          : undefined
-      }
-    >
-      {children}
-    </div>
-  );
-});
-
-AdunitLutStyles.displayName = 'AdunitLutStyles';
-
-const AdunitSizesStyles = forwardRef<
-  HTMLDivElement,
-  {
-    sizes: AdSize[];
-    maxHeight?: number;
-    maxWidth?: number;
-    className?: string;
-    children: React.ReactNode;
-    preserveLayout?: boolean;
-  }
->(({ className, children, sizes, maxHeight, maxWidth, preserveLayout = true }, ref) => {
-  return (
-    <div
-      ref={ref}
-      className={className}
-      style={
-        preserveLayout
-          ? {
-              minHeight: getMaxHeight(sizes, {
-                maxHeight,
-                maxWidth,
-              }),
-            }
-          : undefined
-      }
-    >
-      {children}
-    </div>
-  );
-});
-
-AdunitSizesStyles.displayName = 'AdunitSizesStyles';
 
 const civitaiAdvertisingUrl = isDev ? 'http://localhost:5173' : 'https://advertising.civitai.com';
 function CivitaiAdUnit(props: { adUnit: string; id?: string; maxHeight?: number }) {
@@ -491,7 +208,6 @@ const adunitToCivitaiMap: Record<string, string> = {
   incontent_1: 'feed',
   side_1: 'side_sky',
   side_2: 'side',
-  side_3: 'side',
   top: 'banner',
   adhesive: 'footer',
 };

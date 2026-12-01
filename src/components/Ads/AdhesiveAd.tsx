@@ -5,8 +5,6 @@ import { AdUnitRenderable } from '~/components/Ads/AdUnitRenderable';
 import { useAdsContext } from '~/components/Ads/AdsProvider';
 import { useIsMobileDevice } from '~/hooks/useIsMobile';
 
-// Grace period before the bar becomes closeable. On .red a direct ad's impression can make it
-// closeable sooner (desktop); Sparteo ads on .com report no impression, so there it always waits this long.
 const LOAD_FALLBACK_DELAY = 10 * 1000;
 
 function AdhesiveAdContent({
@@ -98,9 +96,11 @@ export function AdhesiveAd({
   closeable?: boolean;
   preserveLayout?: boolean;
 }) {
+  const { useDirectAds } = useAdsContext();
   const [closed, setClosed] = useState(false);
 
-  if (closed) return null;
+  // .red only: on .com Sparteo places its own sticky footer.
+  if (closed || !useDirectAds) return null;
 
   return (
     <AdhesiveAdContent

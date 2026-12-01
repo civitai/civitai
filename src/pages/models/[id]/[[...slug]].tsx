@@ -191,7 +191,7 @@ import { ModelDiscussion } from '~/components/Model/Discussion/ModelDiscussion';
 import { ModelVersionWrittenReviews } from '~/components/Model/ModelVersions/ModelVersionWrittenReviews';
 import { ModelGallery } from '~/components/Model/Gallery/ModelGallery';
 import { getBaseModelSeoName } from '~/shared/constants/basemodel.constants';
-import { AdUnitSide_1, AdUnitTop } from '~/components/Ads/AdUnit';
+import { AdBanner, AdSideTall } from '~/components/Ads/AdPlacements';
 import { Meta } from '~/components/Meta/Meta';
 import { ModeratorLookupMenuItem } from '~/components/Moderation/ModeratorLookupMenuItem';
 import { TrainingAuditMenuItem } from '~/components/Moderation/TrainingAuditMenuItem';
@@ -1686,7 +1686,7 @@ export default function ModelDetailsV2({
               <ReorderVersionsModal modelId={model.id} opened={opened} onClose={toggle} />
             ) : null}
           </Container>
-          {showRail && <div className={classes.rail}>{canShowRail && <AdUnitSide_1 />}</div>}
+          {showRail && <div className={classes.rail}>{canShowRail && <AdSideTall />}</div>}
         </div>
         {canLoadBelowTheFold && (
           <>
@@ -1758,5 +1758,5 @@ export default function ModelDetailsV2({
 }
 
 function AdUnitTopSection() {
-  return <AdUnitTop className="bg-gray-1 py-3 dark:bg-dark-6" preserveLayout />;
+  return <AdBanner className="bg-gray-1 py-3 dark:bg-dark-6" preserveLayout />;
 }

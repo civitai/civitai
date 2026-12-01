@@ -24,10 +24,8 @@ import { describe, expect, it } from 'vitest';
  * comment. `dispatchEvent` is SYNCHRONOUS, so a CustomEvent dispatched from an ad-SDK callback
  * runs every listener with the SDK's frame outermost, in a file that never mentions an ad SDK.
  *
- * 🔴 THE FILE SET IS DERIVED, NOT LISTED. An earlier version hardcoded three files, which made its
- * own "fails when the set grows" promise false for a NEW file — and it was already missing one
- * (`src/pages/testing/ads.tsx`). The docstring was wider than the implementation, which is the
- * failure mode this guard exists to prevent. It now walks `src/` for the entry patterns.
+ * 🔴 THE FILE SET IS DERIVED, NOT LISTED: the guard walks `src/` for the entry patterns, so a new
+ * file with an ad-SDK callback fails it rather than slipping past a hand-kept list.
  *
  * WHAT TO DO WHEN THIS FAILS.
  *   - ADDED an ad-SDK callback, a synchronous dispatch out of one, or a listener of a dispatched
@@ -115,13 +113,6 @@ const AD_SDK_ENTRY_POINTS: ReadonlyArray<{ file: string; marker: string; safeBec
       'Listener DEFERS through setTimeout (asserted below); the event is dispatched off a promise ' +
       'callback.',
   },
-  {
-    file: 'src/pages/testing/ads.tsx',
-    marker: "window.__tcfapi('addEventListener', 2, (data: any, success: boolean) => {",
-    safeBecause:
-      'CMP consent callback on the ads testing page — calls setTcData (React state) only. ' +
-      'Ledgered rather than exempted: the page is a normal route, so its stack shape is real.',
-  },
 ];
 
 /** First-party `fetch` call sites in the ledgered files, each with what roots its stack. */
@@ -145,7 +136,7 @@ describe('no unledgered ad-SDK callback — rule 6b mis-tag precondition', () =>
   // empty match set — a walk that found no files, or patterns that match nothing, would read green.
   it('the walk, the entry patterns and the fetch pattern all actually match', () => {
     expect(ALL_SOURCES.length).toBeGreaterThan(1000);
-    expect(AD_SEAM_FILES.length).toBeGreaterThanOrEqual(3);
+    expect(AD_SEAM_FILES.length).toBeGreaterThanOrEqual(2);
     const entries = AD_SEAM_FILES.reduce((n, f) => n + countIn(read(f), ENTRY_PATTERNS), 0);
     expect(entries).toBeGreaterThanOrEqual(AD_SDK_ENTRY_POINTS.length);
     const fetches = FETCH_SITES.reduce((n, s) => n + countIn(read(s.file), [FETCH_RE]), 0);

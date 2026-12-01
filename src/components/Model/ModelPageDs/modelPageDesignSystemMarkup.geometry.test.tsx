@@ -91,10 +91,8 @@ vi.mock('~/components/Tours/ToursProvider', async (importOriginal) => ({
 vi.mock('~/components/Ads/AdsProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof AdsProviderModule>()),
   useAdsContext: () => ({
-    ready: false,
     adsEnabled: false,
     useDirectAds: false,
-    isMember: false,
   }),
 }));
 vi.mock('~/components/Signals/SignalsProvider', async (importOriginal) => ({
@@ -157,11 +155,11 @@ vi.mock('~/components/AssociatedModels/AssociatedModels', async (importOriginal)
   ...(await importOriginal<Record<string, unknown>>()),
   AssociatedModels: stub('associated'),
 }));
-vi.mock('~/components/Ads/AdUnit', async (importOriginal) => ({
+vi.mock('~/components/Ads/AdPlacements', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  AdUnitSide_1: stub('ad'),
-  AdUnitSide_2: stub('ad'),
-  AdUnitTop: stub('ad'),
+  AdSideTall: stub('ad'),
+  AdSide: stub('ad'),
+  AdBanner: stub('ad'),
 }));
 vi.mock('~/components/AppBlocks/BlockSlot', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),

@@ -4,64 +4,65 @@
 
 | Provider            | Purpose                                                                                                                                                                                                                                                                                                                                                                                            | Script                                                        |
 | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| Sparteo             | Primary programmatic ads (.com). The consent prompt is Google's CMP (Privacy & messaging), loaded in `AdsProvider.tsx`. The tag loads alongside it, as Sparteo asks: where its config says GDPR applies, the tag holds bidding until the CMP answers (up to 10s, or 10 min while the message is on screen), then proceeds with whatever consent it has, passing the consent string to its Prebid build. The tag never loads on a gated page, and a gated page reached by client-side navigation after it loaded reloads without it; per-page hides (POI, minor, `hideAds`, NSFW model) only remove our own slot divs. Page `_vars` (`page_type`) are read after the tag's first second only in its SPA (dynamic) mode, enabled on Sparteo's side | `www.flashb.id/universal/<site id>.js` (in `AdsProvider.tsx`) |
+| Sparteo             | Primary programmatic ads (.com). The consent prompt is Google's CMP (Privacy & messaging), loaded in `AdsProvider.tsx`. The tag loads alongside it, as Sparteo asks: where its config says GDPR applies, the tag holds bidding until the CMP answers (up to 10s, or 10 min while the message is on screen), then proceeds with whatever consent it has, passing the consent string to its Prebid build. The tag never loads on a gated page, and a gated page reached by client-side navigation after it loaded reloads without it; per-page hides (POI, minor, `hideAds`) only remove our own placements. Page `_vars` (`page_type`) are read after the tag's first second only in its SPA (dynamic) mode, enabled on Sparteo's side | `www.flashb.id/universal/<site id>.js` (in `AdsProvider.tsx`) |
 | Civitai Ads         | Direct ads on .red (`CivitaiAdUnit`)                                                                                                                                                                                                                                                                                                                                                               | `advertising.civitai.com/api/v1/serve`                        |
 | Kontext (Megabrain) | AI-powered contextual ads                                                                                                                                                                                                                                                                                                                                                                          | `server.megabrain.co/sdk/js`                                  |
 
 ## Global Ad Enable/Disable Logic
 
-Ads are enabled when **all** of the following are true:
+Ads render when **all** of these hold (`AdsProvider.tsx`):
 
-- Not in dev mode (`isDev === false`)
-- `features.isGreen` is OFF
-- `features.isBlue` is ON
-- User allows ads OR is not a member
-- Current URL is not in the blocked list
-- Current page path does not end with `/edit`
+- Not in dev mode (`NODE_ENV=development`), and not served from a local origin unless
+  `NEXT_PUBLIC_LOCAL_ADS_ENABLED=true` opts it in. In dev mode that opt-in loads only Google's consent tag
+- The browser is not Brave (it cosmetic-filters ad elements even when the tag loads)
+- Third-party consent is given where it is required (CIPA)
+- The user is not a member, or has turned ads on
+- The route is not ad-free (`ad-free-routes.ts`): `/moderator`, three blocked collections, `/gift/*`,
+  `/requests` pages and any path ending in `/edit`
+- On .com, the page is not ad-gated: NSFW content, or a page that sets `suppressAds`
 
-### Blocked URLs
-
-- `/collections/6503138`
-- `/collections/7514194`
-- `/collections/7514211`
-- `/moderator`
-- Any page ending in `/edit`
-
-### NSFW Handling
-
-When the browsing level is not "safe", third-party ads are replaced with Civitai's own ad system, which respects content browsing levels.
+Feeds also need a safe browsing level.
 
 ### Per-Page Conditions
 
 | Page                  | Additional Conditions                                                  |
 | --------------------- | ---------------------------------------------------------------------- |
-| Image Detail          | Hidden if `image.poi`, `image.minor`, or `collection.metadata.hideAds` |
-| Model Version Details | Hidden if `model.nsfw` or `model.poi`                                  |
-| Masonry Grid          | Only if `adsEnabled && safeBrowsingLevel && withAds` prop              |
+| Image Detail          | If `image.poi`, `image.minor`, or collection `hideAds`: our sidebar (and on .red the bottom adhesive) is hidden, and on .com the page pushes `no_ad: true` so Sparteo places none of its own formats |
+| Model Version Details | Sidebar hidden if `model.poi`                                          |
+| Masonry Grid          | Only if `adsEnabled && safeBrowsingLevel && withAds` prop, and on .red only on mobile |
 
 ---
 
-## Ad Units
+## Placements
 
-### Units
+Call sites render one component per placement (`AdPlacements.tsx`). On .com each renders
+`SparteoPlacement`: an empty box that reserves the placement's height and carries a fixed class.
+Sparteo finds the box by class and inserts the ad itself; we render nothing inside it. On .red each
+renders the direct unit (`AdUnitFactory.tsx`).
 
-Each slot renders a `<div data-actirise-slot="<unit>">`. Sparteo fills it when a slot of that name is
-configured on its platform, so these names are the slot names there:
+| Component    | .com class        | .red unit     |
+| ------------ | ----------------- | ------------- |
+| `AdBanner`   | `civ-p-banner`    | `top`         |
+| `AdSideTall` | `civ-p-side-tall` | `side_1`      |
+| `AdSide`     | `civ-p-side`      | `side_2`      |
+| `AdFeed`     | `civ-p-feed`      | `incontent_1` |
 
-```
-incontent_1, side_1, side_2, side_3, top, adhesive
-```
+Every .com placement also carries `civ-p`. The class names are configured on Sparteo's side, so a
+rename stops ads filling there. An unfilled placement keeps its reserved height.
 
-### Unit Sizes
+### Sizes
 
-| Unit            | Mobile (0–759px)                                   | Tablet (760–1023px) | Desktop (1024px+)                                     |
-| --------------- | -------------------------------------------------- | ------------------- | ----------------------------------------------------- |
-| **Top**         | 320x100, 320x50, 300x250, 300x100, 300x50, 336x280 | 468x60, 728x90      | 728x90, 970x90, 970x250, 980x90                       |
-| **Incontent_1** | 320x100, 320x50, 300x250, 300x100, 300x50          | —                   | —                                                     |
-| **Side_1**      | —                                                  | —                   | 120x600, 160x600, 300x600, 300x250, 336x280 (1200px+) |
-| **Side_2**      | —                                                  | —                   | 200x200, 250x250, 300x250, 336x280 (1200px+)          |
-| **Side_3**      | —                                                  | —                   | 200x200, 250x250, 300x250, 336x280                    |
-| **Adhesive**    | 1x1, 320x50, 300x50                                | 8x1, 728x90         | 8x1, 728x90, 970x90, 980x90, 970x250                  |
+Whether a placement renders is decided once, on mount, from the width of the page's scroll area (the
+content area beside the generation sidebar); the reserved height uses the width of the enclosing
+`ContainerProvider`.
+
+| Placement      | Mobile (0–759px)                                   | Tablet (760–1023px) | Desktop (1024px+)                    |
+| -------------- | -------------------------------------------------- | ------------------- | ------------------------------------ |
+| **Banner**     | 320x100, 320x50, 300x250, 300x100, 300x50, 336x280 | 468x60, 728x90      | 728x90, 970x90, 970x250, 980x90      |
+| **Feed**       | 320x100, 320x50, 300x250, 300x100, 300x50          | same                | same                                 |
+| **Side tall**  | —                                                  | —                   | 300x600, 300x250, 336x280 (1200px+)  |
+| **Side**       | —                                                  | —                   | 200x200, 250x250, 300x250, 336x280 (1200px+) |
+| **Adhesive** (.red only) | 1x1, 320x50, 300x50                      | 8x1, 728x90         | 8x1, 728x90, 970x90, 980x90, 970x250 |
 
 ---
 
@@ -69,49 +70,48 @@ incontent_1, side_1, side_2, side_3, top, adhesive
 
 ### All Pages — AppLayout
 
-| Placement     | Component    | Notes                                          |
-| ------------- | ------------ | ---------------------------------------------- |
-| Sticky footer | `AdhesiveAd` | Bottom of viewport; closeable at once when ads are blocked, otherwise after 10s, or sooner on desktop when a direct (.red) ad registers an impression |
+| Placement     | Component    | Notes |
+| ------------- | ------------ | ----- |
+| Sticky footer | `AdhesiveAd` | .red only; on .com Sparteo places its own footer and no space is reserved. Closeable at once when ads are blocked, otherwise after 10s, or sooner on desktop when a direct ad registers an impression |
 
 ### Home Page (`/home`)
 
-| Placement           | Component           | Notes                                                 |
-| ------------------- | ------------------- | ----------------------------------------------------- |
-| Between home blocks | `AdUnitTop`         | Shown at alternating positions in the home block list |
-| In-feed             | `AdUnitIncontent_1` | Via `showAds` on `ImagesInfinite`                     |
+| Placement           | Component  | Notes                                                 |
+| ------------------- | ---------- | ----------------------------------------------------- |
+| Between home blocks | `AdBanner` | Shown at alternating positions in the home block list |
+| In-feed             | `AdFeed`   | The images or models feed below the home blocks (`showAds`) |
 
 ### Model Page (`/models/[id]`)
 
-| Placement  | Component      | Notes                                 |
-| ---------- | -------------- | ------------------------------------- |
-| Top banner | `AdUnitTop`    | In the suggested resources section    |
-| Sidebar    | `AdUnitSide_2` | Only when `!model.nsfw && !model.poi` |
+| Placement       | Component    | Notes                                         |
+| --------------- | ------------ | --------------------------------------------- |
+| Top banner      | `AdBanner`   | In the suggested resources section            |
+| Rail            | `AdSideTall` | When the rail shows                           |
+| Version sidebar | `AdSide`     | In version details, hidden for POI models     |
 
 ### Post Detail
 
-| Placement     | Component         | Notes                   |
-| ------------- | ----------------- | ----------------------- |
-| Left sidebar  | `AdUnitSide_1`    | Respects browsing level |
-| Right sidebar | `AdUnitSide_2`    | Respects browsing level |
-
-### Post Images
-
-| Placement      | Component   | Notes                                  |
-| -------------- | ----------- | -------------------------------------- |
-| Between images | `AdUnitTop` | After every 3rd image, max-width 760px |
+| Placement      | Component    | Notes                                  |
+| -------------- | ------------ | -------------------------------------- |
+| Left sidebar   | `AdSideTall` | When the page's scroll area is at least 600px tall |
+| Right sidebar  | `AdSide`     | When the page's scroll area is over 900px tall     |
+| Between images | `AdPostBanner` | .red only (on .com Sparteo uses only sticky formats on post pages). After every 3rd image, max-width 760px, no reserved height |
 
 ### Image Detail (`/images/[id]`)
 
-| Placement       | Component      | Notes                                         |
-| --------------- | -------------- | --------------------------------------------- |
-| Right sidebar   | `AdUnitSide_2` | Hidden if POI, minor, or collection `hideAds` |
-| Bottom adhesive | `AdhesiveAd`   | Not closeable, preserves layout               |
+| Placement       | Component    | Notes                                         |
+| --------------- | ------------ | --------------------------------------------- |
+| Right sidebar   | `AdSide`     | Hidden if POI, minor, or collection `hideAds` |
+| Bottom adhesive | `AdhesiveAd` | .red only; not closeable, preserves layout    |
 
-### Masonry Grid (Feed pages)
+### Feeds (masonry grids)
 
-| Placement | Component           | Notes                                            |
-| --------- | ------------------- | ------------------------------------------------ |
-| In-feed   | `AdUnitIncontent_1` | Density varies by column count (every 5–9 items) |
+| Placement | Component | Notes                                            |
+| --------- | --------- | ------------------------------------------------ |
+| In-feed   | `AdFeed`  | Density varies by column count (every 5–9 items) |
+
+Feeds with ads: `/home`, `/images`, `/models`, `/posts`, `/videos`, `/tag/[tagname]`, `/tools/[slug]`,
+`/search/images`, `/search/models`, and the model and 3D model galleries.
 
 ### Image Generation Queue
 
@@ -130,7 +130,6 @@ On .red, the Civitai ad system serves every unit, mapped as:
 | `incontent_1` | `feed`            |
 | `side_1`      | `side_sky`        |
 | `side_2`      | `side`            |
-| `side_3`      | `side`            |
 | `top`         | `banner`          |
 | `adhesive`    | `footer`          |
 
@@ -147,7 +146,10 @@ On .red, the Civitai ad system serves every unit, mapped as:
 | ------------------------------------------ | -------------------------------------------------------------- |
 | `src/components/Ads/AdsProvider.tsx`       | Global config, Google's consent tag, Sparteo tag and page variables |
 | `src/components/Ads/AdUnit.tsx`            | Ad unit definitions & sizes                                    |
-| `src/components/Ads/AdUnitFactory.tsx`     | Render logic & Civitai fallback                                |
-| `src/components/Ads/AdhesiveAd.tsx`        | Sticky footer ad                                               |
+| `src/components/Ads/AdPlacements.tsx`      | Placement components (.com Sparteo / .red direct)              |
+| `src/components/Ads/Sparteo/SparteoPlacement.tsx` | .com placement boxes and their classes                 |
+| `src/components/Ads/ad-frame.tsx`          | Reserved height, blocked fallback, Remove ads link             |
+| `src/components/Ads/AdUnitFactory.tsx`     | Direct (.red) units                                            |
+| `src/components/Ads/AdhesiveAd.tsx`        | Sticky footer ad (.red only)                                   |
 | `src/components/Ads/Kontext/KontextAd.tsx` | AI contextual ads                                              |
 | `src/components/Ads/ads.utils.ts`          | Feed ad density logic                                          |

@@ -43,9 +43,11 @@ gate cannot reach it:
 Since a prebid auction only runs for a defined slot, removing the adhesive slot removes both
 the GAM request and all 1145 SSP calls.
 
-**Withholding the loader is not what gates a page.** Our slot divs request ads, and the gate
-removes them. The Sparteo tag can also inject slots of its own from XPath rules set on its
-platform; confirm with Sparteo that civitai.com has none. The tag never loads on a gated page, and a gated page reached by client-side navigation after the tag loaded reloads without it, once per path (see "Loader on gated pages" below).
+**Withholding the loader is not what gates a page.** Our placements are empty boxes Sparteo
+fills, and the gate removes them. The Sparteo tag also places formats of its own (its sticky
+footer, slide-up and corner units), which only keeping the tag off the page stops. The tag never
+loads on a gated page, and a gated page reached by client-side navigation after the tag loaded
+reloads without it, once per visit (see "Loader on gated pages" below).
 
 ## The rule: content rating, not gate state
 
@@ -101,13 +103,13 @@ two mechanisms are complements, not redundancy.
 adsEnabled: adsEnabled && !((gated || gateBlocked) && !useDirectAds),
 ```
 
-Ad units all read `adsEnabled` from context, so this reaches every one of them — including the
-adhesive footer that started this, which renders outside the page tree. Meanwhile Google's
+Placements all read `adsEnabled` from context, so this reaches every one of them. (The adhesive
+footer that started this is now .red-only; on .com Sparteo places its own.) Meanwhile Google's
 consent tag and the adblock probe keep using the ungated local; the Sparteo tag does not:
 
 - Google's consent tag still mounts on gated pages. The
   Sparteo tag does not load on a gated page, and waits one render so a client-only `<Gated>` lands
-  first; if it loaded earlier in the session, the gated page reloads without it (once per path).
+  first; if it loaded earlier in the session, the gated page reloads without it (once per visit).
 - the `.red` adblock probe still runs. It hits our own ad server for detection rather than
   requesting an ad; skipping it would leave `adsBlocked` unresolved for the rest of the
   session, breaking the closeable-bar logic and the `SupportUs` fallback.
@@ -118,10 +120,10 @@ client-side, `!features.canViewNsfw` server-side.
 
 ### Client-side slot teardown
 
-Units are `<div data-actirise-slot="<name>">` filled by Sparteo; unmounting a unit removes the
-div, and our code does not destroy Sparteo's GPT slot. Verify that the adhesive unit actually
-unmounts (rather than just hiding) when `adsEnabled` flips mid-session, and that Sparteo
-serves nothing after a transition into a gated page.
+On .com, placements are empty `civ-p-*` boxes that Sparteo finds by class and fills; unmounting
+one removes the box, and our code does not destroy Sparteo's GPT slot. Sparteo also places its
+own sticky footer. A gated page reached by client-side navigation reloads without the tag;
+verify that Sparteo serves nothing after that transition.
 
 ### Known gap
 
@@ -142,7 +144,8 @@ a preview or production deploy.
 Pass criteria, logged out:
 
 - gated (R+) URL: `gampad/ads` count **0**, prebid/SSP calls **0**, defined GPT slots `[]`
-- control URL: unchanged — 1 request, `side_1` + `side_2` + `adhesive` still defined
+- control URL: ads served — at least one gampad/ads request and at least one defined GPT slot (the
+  slot names are Sparteo's, not ours)
 - **a PG13 URL, logged out: ads still serve.** This is the case most likely to regress
   silently, since over-blocking looks like "working" on the gated check alone.
 
@@ -263,7 +266,7 @@ a greenfield build — resist writing a parallel scanner.
 
 With Snigel, the loader booted on gated pages and registered a pageview with no ad request,
 diluting the provider's pageview-to-request ratio. The Sparteo tag never loads on a gated page
-(Google's consent tag, a separate script, still does), and a gated page reached by client-side navigation after the tag loaded reloads without it, once per path.
+(Google's consent tag, a separate script, still does), and a gated page reached by client-side navigation after the tag loaded reloads without it, once per visit.
 
 ## Out of scope (tracked separately)
 
