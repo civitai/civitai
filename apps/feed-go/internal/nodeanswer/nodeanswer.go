@@ -78,9 +78,9 @@ const (
 	// state (a malformed input envelope, an absent input, an input the schema refuses, a credentialed
 	// caller from an origin the app does not accept), at the status and tRPC code the app answers it
 	// with (Answer.Status, Answer.TRPCCode) and this service's own message (Answer.TRPCMessage): only
-	// the message text differs from the app's, except a malformed envelope, which the app answers 500
-	// only because applyDomainFeature reads the input before the validator, and which is answered 400
-	// here on purpose (operator decision 2026-12-01). FEED_GO_TRPC_ANSWER_MALFORMED.
+	// the message text differs from the app's, except a malformed envelope whose `json` is a primitive,
+	// which the app answers 500 and which is answered 400 here (operator decision 2026-12-01; every other
+	// malformed envelope is the app's 400 too, measured). FEED_GO_TRPC_ANSWER_MALFORMED.
 	TRPCMalformed Kind = "trpc-malformed"
 	// GallerySort: image.getImagesAsPostsInfinite's 400 to `sort: 'Random'` / `'Recently Added'` on the
 	// feed path: getAllImagesIndex's answerWithoutFeed (`Sort "<sort>" is not supported`) where the

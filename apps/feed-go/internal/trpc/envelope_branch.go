@@ -12,11 +12,11 @@ import (
 // AppRefuses is read off the app's own input path, a GET's `input` (resolveResponse's getInputs):
 // JSON.parse, then unionDeserialize (src/shared/utils/trpc-union-transformer.ts), then the z.object
 // input schema every procedure this service serves has. A JSON.parse failure, superjson.deserialize
-// of null, or devalue.parse of anything but a non-empty array throws inside getRawInput, which the
-// app's applyDomainFeature middleware awaits before the input validator, so the app answers 500
-// (getTRPCErrorFromUnknown). A `json` member that is not an object reaches the schema as it is, which
-// refuses it (400), or applyDomainFeature's write to a primitive throws first (500) — unless a meta
-// could retype the root (rootUnannotated). Either way the app never serves it.
+// of null, or devalue.parse of anything but a non-empty array throws, which the app answers 400
+// BAD_REQUEST (measured on the production app, DESIGN.md §6.3.1; an earlier reading of getInputs said
+// 500, which the measurement refutes). A `json` member that is not an object reaches the schema as it
+// is, which refuses it (400), or applyDomainFeature's write to a primitive throws first (500) — unless a
+// meta could retype the root (rootUnannotated). Either way the app never serves it.
 type EnvelopeError struct {
 	// Branch is a fixed string naming the refusal, safe to log: `not-json`, `null`, `scalar`,
 	// `string`, `array`, `no-json-key`, `json-not-object`, `meta`, `annotation`, `annotation-path`,

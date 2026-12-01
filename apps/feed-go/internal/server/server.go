@@ -249,7 +249,8 @@ type Server struct {
 	// TRPCAnswerMalformed is FEED_GO_TRPC_ANSWER_MALFORMED: on the public tRPC routes, an answer at the
 	// app's status and tRPC code, with this service's own message, to a request the app certainly
 	// refuses (nodeanswer.TRPCMalformed: malformedAnswer's callers). A malformed envelope is answered
-	// 400 where the app answers 500, on purpose. Off, each is its fallback, handed back as before.
+	// 400, as the app answers it, except a primitive `json` (the app's 500). Off, each is its fallback,
+	// handed back as before.
 	TRPCAnswerMalformed bool
 	// InfiniteServeInputEnvelope is FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE: on the public
 	// image.getInfinite route, the app's 400 (its ZodError) to an unbatched GET with no `input` that

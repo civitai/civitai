@@ -18,8 +18,8 @@ import (
 )
 
 // FEED_GO_TRPC_ANSWER_MALFORMED (Server.TRPCAnswerMalformed). Each answer is the tRPC error envelope
-// at the app's status and code with this service's message (only an envelope's status differs: 400
-// where the app answers 500, by decision), written with the headers every fixed tRPC answer carries,
+// at the app's status and code with this service's message (only an envelope whose `json` is a
+// primitive differs in status: 400 where the app answers 500, by decision), written with the headers every fixed tRPC answer carries,
 // counted fixed_answer, and never proxied. Off, or for a request the app does not certainly refuse,
 // each is its fallback, proxied as before.
 
