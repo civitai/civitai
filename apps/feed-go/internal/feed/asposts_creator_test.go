@@ -102,3 +102,37 @@ func TestServeGalleryCreatorPostgresPage(t *testing.T) {
 		t.Fatalf("page query %v args %v: want the creator clause for 2115901", db.sql, db.args)
 	}
 }
+
+// applyAddonExclusions' own-scope carve-out: on the viewer's own creator scope (their userId, or
+// without one their username, case-insensitively) the addons' tags are not excluded on the feed query;
+// on another creator's they are.
+func TestServeGalleryCreatorOwnScopeAddons(t *testing.T) {
+	serve := func(input, viewerUsername string) string {
+		t.Helper()
+		feed := &fakeFeed{answers: map[string]feedsvc.Answer{}}
+		d := &Deps{Feed: feed, Usernames: fakeUsernames{"alice": 2115901, "bob": 2115902}, Config: Config{ImageIndexFeed: true}, Now: func() time.Time { return time.Unix(0, 0) }}
+		in, err := ParseGallery(parseObj(t, input), creatorOn)
+		if err != nil {
+			t.Fatalf("%s: %v", input, err)
+		}
+		_, _ = Serve(context.Background(), d, Request{Input: in, Viewer: &Viewer{ID: 2115901}, ViewerUsername: viewerUsername})
+		if len(feed.queries) != 1 {
+			t.Fatalf("%s: queries %v, want one", input, feed.queries)
+		}
+		return feed.queries[0]
+	}
+	for _, c := range []struct {
+		name, input, username string
+		excluded              bool
+	}{
+		{"own userId", `{"model3dId":5,"limit":10,"browsingLevel":1,"userId":2115901}`, "alice", false},
+		{"own username, another case", `{"model3dId":5,"limit":10,"browsingLevel":1,"username":"ALICE"}`, "alice", false},
+		{"another creator's userId", `{"model3dId":5,"limit":10,"browsingLevel":1,"userId":2115902}`, "alice", true},
+		{"own username beside another userId", `{"model3dId":5,"limit":10,"browsingLevel":1,"userId":2115902,"username":"alice"}`, "alice", true},
+		{"no creator scope", `{"model3dId":5,"limit":10,"browsingLevel":1}`, "alice", true},
+	} {
+		if got := strings.Contains(serve(c.input, c.username), "excludedTags="); got != c.excluded {
+			t.Errorf("%s: addon tags excluded %v, want %v", c.name, got, c.excluded)
+		}
+	}
+}

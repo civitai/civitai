@@ -510,7 +510,7 @@ type Config struct {
 	// GalleryServeGallerySettingsMiss is FEED_GO_GALLERY_SERVE_GALLERY_SETTINGS_MISS (default off): an
 	// `image.getImagesAsPostsInfinite` model gallery whose gallery-settings key is absent is rebuilt as
 	// Node rebuilds it (feed.GalleryPorts.SettingsMiss; needs FEED_GO_COMPUTE_MISSES, and `gallery-settings`
-	// in FEED_GO_CACHE_WRITEBACK for a first page or the hidden view). Off, it is the
+	// in FEED_GO_CACHE_WRITEBACK, without which the miss still falls back). Off, it is the
 	// `gallery-settings-miss` fallback, as before the port.
 	GalleryServeGallerySettingsMiss bool
 	// GalleryServeFilterKeys is FEED_GO_GALLERY_SERVE_FILTER_KEYS (default off): compute an

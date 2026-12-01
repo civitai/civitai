@@ -179,11 +179,12 @@ type GalleryPorts struct {
 	Creator bool
 	// SettingsMiss is FEED_GO_GALLERY_SERVE_GALLERY_SETTINGS_MISS: a model gallery-settings key absent
 	// from the cache is rebuilt as Node rebuilds it (Deps.GalleryHolds; with `gallery-settings` written
-	// back the whole entry, otherwise its hold only). Off, it is the `gallery-settings-miss` fallback.
+	// back the whole entry, then read; without the write-back it still falls back). Off, it is the
+	// `gallery-settings-miss` fallback.
 	SettingsMiss bool
 	// FilterKeys is FEED_GO_GALLERY_SERVE_FILTER_KEYS: compute a request carrying the gallery filter
-	// store's `followed`, `notPublished`, `pending`, `poiOnly` or `minorOnly` (Input.Filters). Off, each
-	// is its `input-<key>` fallback.
+	// store's `followed`, `notPublished`, `pending`, `poiOnly`, `minorOnly`, `baseModels` or
+	// `newCreators` (Input.Filters). Off, each is its `input-<key>` fallback.
 	FilterKeys bool
 }
 

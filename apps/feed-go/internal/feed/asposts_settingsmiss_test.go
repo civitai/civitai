@@ -100,29 +100,30 @@ func TestGallerySettingsMissWrittenBack(t *testing.T) {
 	}
 }
 
-// Without write-back only the hold is known: it answers a later page (no pinned posts there), held to
-// the model's level; the first page of a version (its pinned posts) and the hidden view still fall back.
-func TestGallerySettingsMissHoldOnly(t *testing.T) {
-	held := &rebuildHolds{holds: map[int]hydrate.GalleryHold{2116701: {Held: true, Level: 1}}}
-	feed, _, err := missGallery(t, missPage2, GalleryPorts{SettingsMiss: true}, held, &Viewer{ID: 2116902})
-	if fallback.Reason(err) != "feed-status" || len(feed.queries) != 1 || !strings.HasPrefix(feed.queries[0], "levels=1&") {
-		t.Fatalf("later page: err %v, feed %v; want one call held to level 1", err, feed.queries)
-	}
+// Without write-back only the hold is known, which cannot name a version's pinned posts (skipped on
+// every page) or hidden images: the miss still falls back, after one rebuild, on any page.
+func TestGallerySettingsMissWithoutWriteBackFallsBack(t *testing.T) {
 	for _, c := range []struct {
 		name, input string
 		ports       GalleryPorts
 	}{
 		{"the first page", missPage1, GalleryPorts{SettingsMiss: true}},
+		{"a later page", missPage2, GalleryPorts{SettingsMiss: true}},
 		{"the hidden view", `{"modelId":2116701,"modelVersionId":2116601,"limit":10,"cursor":"feed:1700:20","hidden":true}`, GalleryPorts{SettingsMiss: true, Hidden: true}},
 	} {
-		holds := &rebuildHolds{holds: map[int]hydrate.GalleryHold{2116701: {Held: false}}}
+		holds := &rebuildHolds{holds: map[int]hydrate.GalleryHold{2116701: {Held: true, Level: 1}}}
 		if feed, _, err := missGallery(t, c.input, c.ports, holds, &Viewer{ID: 2116901}); fallback.Reason(err) != "gallery-settings-miss" || len(feed.queries) != 0 || holds.calls != 1 {
 			t.Errorf("%s: err %v, feed %v, rebuilds %d; want gallery-settings-miss after one rebuild", c.name, err, feed.queries, holds.calls)
 		}
 	}
-	// A model the rebuild finds no row for has no settings (Node's null): nothing held.
-	none := &rebuildHolds{holds: map[int]hydrate.GalleryHold{}}
-	if feed, _, err := missGallery(t, missPage2, GalleryPorts{SettingsMiss: true}, none, &Viewer{ID: 2116902}); fallback.Reason(err) != "feed-status" || len(feed.queries) != 1 || strings.HasPrefix(feed.queries[0], "levels=1&") {
-		t.Fatalf("no row: err %v, feed %v; want one call, not held", err, feed.queries)
+}
+
+// A model the rebuild finds no row for is written back as Node's "none" marker: no settings, nothing
+// held, nothing pinned.
+func TestGallerySettingsMissNoRow(t *testing.T) {
+	holds := &rebuildHolds{holds: map[int]hydrate.GalleryHold{}, written: map[int]string{2116701: `{"none":true,"hiddenTags":[],"hiddenUsers":[],"hiddenImages":{},"pinnedPosts":{}}`}}
+	feed, pinned, err := missGallery(t, missPage1, GalleryPorts{SettingsMiss: true}, holds, &Viewer{ID: 2116902})
+	if fallback.Reason(err) != "feed-status" || len(feed.queries) != 1 || strings.HasPrefix(feed.queries[0], "levels=1&") || len(pinned) != 0 {
+		t.Fatalf("no row: err %v, feed %v, pinned %v; want one call, not held, no pinned fetch", err, feed.queries, pinned)
 	}
 }
