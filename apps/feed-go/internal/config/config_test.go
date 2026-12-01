@@ -270,6 +270,8 @@ func TestLoadGetAllServeNewCreatorsPublishedRangeDefaultsOff(t *testing.T) {
 		{"FEED_GO_GETALL_SERVE_INPUT_PAGE", func(c *Config) bool { return c.GetAllServeInputPage }},
 		{"FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY", func(c *Config) bool { return c.GetAllServeInputUnknownKey }},
 		{"FEED_GO_GETALL_SERVE_INPUT_PENDING", func(c *Config) bool { return c.GetAllServeInputPending }},
+		{"FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY", func(c *Config) bool { return c.GetAllServeInputPoiMinorOnly }},
+		{"FEED_GO_GETALL_SERVE_LEVEL_ABSENT", func(c *Config) bool { return c.GetAllServeLevelAbsent }},
 		{"FEED_GO_GETALL_NULL_PARITY", func(c *Config) bool { return c.GetAllNullParity }},
 	}
 	for _, sw := range switches {
