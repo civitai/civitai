@@ -894,7 +894,7 @@ describe('createImageIngestionRequest video frame sampling', () => {
     expect(mockDbWrite.image.findUnique).not.toHaveBeenCalled();
   });
 
-  it.each([240, 480, 3000])(
+  it.each([101, 240, 480, 3000])(
     'spreads a second extraction to at least 90 percent of a %ss video',
     async (duration) => {
       storedDuration(duration);
@@ -916,8 +916,8 @@ describe('createImageIngestionRequest video frame sampling', () => {
     }
   );
 
-  it('keeps a short video on the single extraction at 1fps', async () => {
-    storedDuration(30);
+  it.each([30, 100])('keeps a %ss video on the single extraction at 1fps', async (duration) => {
+    storedDuration(duration);
     await submitVideo();
 
     expect(extractions()).toEqual([todaysFirstExtraction]);
