@@ -1434,6 +1434,7 @@ describe('who the bounty reads serve a report-listed image', () => {
     subject: { type: 'apiKey', id: 7 },
     tokenScope: TokenScope.MediaRead,
   };
+  const fullKey = { ...scoped, tokenScope: TokenScope.Full };
   const moderator = { id: 7, isModerator: true };
   let pg: PGlite;
 
@@ -1466,7 +1467,7 @@ describe('who the bounty reads serve a report-listed image', () => {
     (dbMock.dbRead.$queryRaw as unknown as ReturnType<typeof vi.fn>).mockImplementation(
       pgliteRaw(pg).queryRaw
     );
-    // Loads the rows the SQL above chose, and only those.
+    // Returns a row per id the visibility query selected.
     dbMock.dbRead.imageConnection.findMany.mockImplementation((async (args: {
       where: { imageId: { in: number[] } };
     }) =>
@@ -1538,8 +1539,14 @@ describe('who the bounty reads serve a report-listed image', () => {
       { user: moderator, csamReports: true, ...scoped },
       [CLEAN],
     ],
+    [
+      'a moderator with the grant on a full-access key',
+      { user: moderator, csamReports: true, ...fullKey },
+      [CLEAN, LISTED],
+    ],
     ['a non-moderator with the grant', { user: { id: 6 }, csamReports: true }, [CLEAN]],
     ['the uploader on a session', { user: { id: UPLOADER } }, [CLEAN, LISTED]],
+    ['the uploader on a full-access key', { user: { id: UPLOADER }, ...fullKey }, [CLEAN, LISTED]],
     ['the uploader on a MediaRead-scoped key', { user: { id: UPLOADER }, ...scoped }, [CLEAN]],
     ['a signed-out visitor', {}, [CLEAN]],
   ];
