@@ -778,12 +778,26 @@ func run(log *slog.Logger) error {
 			ShowcaseMiss:        cfg.InfiniteServeShowcaseMiss,
 			// FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR: a VIEW contributor's collection page.
 			CollectionContributor: cfg.InfiniteServeCollectionContributor,
+			// FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT: each image's cached meta for 'metaSelect'.
+			MetaSelect:       cfg.InfiniteServeIncludeMetaSelect,
+			NotPublished:     cfg.InfiniteServeInputNotPublished,
+			Scheduled:        cfg.InfiniteServeInputScheduled,
+			JumpTo:           cfg.InfiniteServeInputJumpTo,
+			IncludeBaseModel: cfg.InfiniteServeInputIncludeBaseModel,
+			Hidden:           cfg.InfiniteServeInputHidden,
+			ImageID:          cfg.InfiniteServeInputImageID,
+			UnknownKey:       cfg.InfiniteServeInputUnknownKey,
 		},
 		// A collection's Random seed: the system redis key, read-only.
 		RandomSeed: &feed.RandomSeed{Sys: sys},
 		// A gallery-settings miss's hold, from the replica (lag-aware; FEED_GO_COMPUTE_MISSES off: nil
 		// Compute, so it falls back).
 		GalleryHolds: sources,
+	}
+	if cfg.InfiniteServeUsernameMiss && primary != nil {
+		// A replica `username` miss (FEED_GO_INFINITE_SERVE_USERNAME_MISS), read as findUserIdByUsername
+		// reads its dbWrite fallback.
+		infinite.Primary = primary
 	}
 	// The model.getAll shadow shares the replica, the cache readers, the gallery settings and the
 	// addons; its own flags are mirrored by FEED_GO_* variables (DESIGN.md §15.3).
@@ -882,7 +896,13 @@ func run(log *slog.Logger) error {
 	if err := mc.ValidateOrigin(); err != nil {
 		return err
 	}
+	if err := cfg.ValidateInfiniteUsernameMiss(opensPrimary(cfg)); err != nil {
+		return err
+	}
 	if err := mc.ValidateUsernameMiss(opensPrimary(cfg)); err != nil {
+		return err
+	}
+	if err := mc.ValidateOAuthKey(keyMissFillOn(cfg)); err != nil {
 		return err
 	}
 	// The block-app origin allow-list `[id]` reads with FEED_GO_V1_MODELS_SERVE_ORIGIN (the replica, as
@@ -1026,7 +1046,8 @@ func run(log *slog.Logger) error {
 		// FLIPT_DEPLOYMENT_ID, the targeting property Node's buildFliptContext adds.
 		FliptDeploymentID: cfg.FliptDeploymentID,
 		ServeInfinite:     cfg.ServeInfinite,
-		// FEED_GO_HANDBACK_OFF: routes whose unanswered requests are this service's 503, never proxied.
+		// FEED_GO_HANDBACK_OFF: routes whose unanswered requests are this service's 503, not proxied
+		// (except the Node app's kept routes under their prefix: nodeKeptPath).
 		HandBackOff:   cfg.HandBackOff,
 		WriteDevalue:  cfg.WriteDevalue,
 		Hosts:         cfg.Hosts,
@@ -1088,6 +1109,8 @@ func run(log *slog.Logger) error {
 		V1ListAnonSessions: mc.ServeSessionAnon,
 		// FEED_GO_V1_MODELS_SERVE_SIGNED_IN: the list's signed-in callers, as the viewer.
 		V1ListSignedIn: mc.ServeSignedIn,
+		// FEED_GO_V1_MODELS_SERVE_OAUTH_KEY: the list's keys the app never caches, read from the primary.
+		V1ModelsServeOAuthKey: mc.ServeOAuthKey,
 		// The images route's API keys: the shadow's and the public route's switches, apart.
 		V1ImagesBearerAuth:   mc.ImagesBearerAuth,
 		ServeV1ImagesBearer:  mc.ImagesServeBearer,
@@ -1108,6 +1131,11 @@ func run(log *slog.Logger) error {
 		SearchAnswerRegionBlocked: sc.AnswerRegionBlocked,
 		// FEED_GO_SEARCH_ANSWER_METHOD_ESCAPED_PATH: the wrapper's 405 / preflight on an escaped path too.
 		SearchAnswerMethodEscapedPath: sc.AnswerMethodEscapedPath,
+		// FEED_GO_INFINITE_ANSWER_FEED_REFUSED / _SERVE_USERNAME_MISS / _ANSWER_INPUT_SORT: image.getInfinite's
+		// own 400 / 404 / schema 400, written here.
+		InfiniteAnswerFeedRefused: cfg.InfiniteAnswerFeedRefused,
+		InfiniteServeUsernameMiss: cfg.InfiniteServeUsernameMiss,
+		InfiniteAnswerInputSort:   cfg.InfiniteAnswerInputSort,
 		// FEED_GO_SEARCH_SERVE_CREDENTIAL: an API key's site search decided here, as the wrapper decides it.
 		SearchServeCredential: sc.ServeCredential,
 		// FEED_GO_SEARCH_ANSWER_INVALID: the route's 400 / 404 / 403 to a request it refuses, written here.
@@ -1259,6 +1287,13 @@ func run(log *slog.Logger) error {
 		"FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY", cfg.InfiniteServeInputPublishedOnly,
 		"FEED_GO_INFINITE_SERVE_FEED_HYDRATE_EMPTY", cfg.InfiniteServeFeedHydrateEmpty,
 		"FEED_GO_INFINITE_SERVE_INPUT_POST_IDS", cfg.InfiniteServeInputPostIDs,
+		"FEED_GO_INFINITE_SERVE_INPUT_NOT_PUBLISHED", cfg.InfiniteServeInputNotPublished,
+		"FEED_GO_INFINITE_SERVE_INPUT_SCHEDULED", cfg.InfiniteServeInputScheduled,
+		"FEED_GO_INFINITE_SERVE_INPUT_JUMP_TO", cfg.InfiniteServeInputJumpTo,
+		"FEED_GO_INFINITE_SERVE_INPUT_INCLUDE_BASE_MODEL", cfg.InfiniteServeInputIncludeBaseModel,
+		"FEED_GO_INFINITE_SERVE_INPUT_HIDDEN", cfg.InfiniteServeInputHidden,
+		"FEED_GO_INFINITE_SERVE_INPUT_IMAGE_ID", cfg.InfiniteServeInputImageID,
+		"FEED_GO_INFINITE_SERVE_INPUT_UNKNOWN_KEY", cfg.InfiniteServeInputUnknownKey,
 		"FEED_GO_INFINITE_SERVE_SORT_RANDOM", cfg.InfiniteServeSortRandom,
 		"FEED_GO_INFINITE_SERVE_GALLERY_SETTINGS_MISS", cfg.InfiniteServeGallerySettingsMiss,
 		"FEED_GO_INFINITE_SERVE_JUDGE_SCORE", cfg.InfiniteServeJudgeScore,
@@ -1268,6 +1303,10 @@ func run(log *slog.Logger) error {
 		"FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE", cfg.InfiniteAnswerFeedUnavailable,
 		"FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME", cfg.InfiniteAnswerFeedUnavailableNoTime,
 		"FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR", cfg.InfiniteServeCollectionContributor,
+		"FEED_GO_INFINITE_ANSWER_FEED_REFUSED", cfg.InfiniteAnswerFeedRefused,
+		"FEED_GO_INFINITE_SERVE_USERNAME_MISS", cfg.InfiniteServeUsernameMiss,
+		"FEED_GO_INFINITE_ANSWER_INPUT_SORT", cfg.InfiniteAnswerInputSort,
+		"FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT", cfg.InfiniteServeIncludeMetaSelect,
 		"FEED_GO_INFINITE_SERVE_INPUT_HUB_ID", cfg.InfiniteServeInputHubID, "user_hubs_flag_read", userHubs != nil)
 	log.Info("fixed answers", "FEED_GO_V1_MODELS_ANSWER_METHOD", cfg.V1ModelsAnswerMethod,
 		"FEED_GO_V1_MODELS_ID_SERVE_METHODS", cfg.V1ModelsIDServeMethods,
@@ -1285,7 +1324,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_V1_BEARER_AUTH", mc.BearerAuth, "FEED_GO_V1_MODELS_ANSWER_NOT_FOUND", mc.AnswerNotFound,
 		"FEED_GO_V1_MODELS_SERVE_ORIGIN", mc.ServeOrigin, "FEED_GO_V1_MODELS_SERVE_CREDENTIAL", mc.ServeCredential,
 		"FEED_GO_V1_MODELS_SERVE_SESSION_ANON", mc.ServeSessionAnon,
-		"FEED_GO_V1_MODELS_SERVE_SIGNED_IN", mc.ServeSignedIn)
+		"FEED_GO_V1_MODELS_SERVE_SIGNED_IN", mc.ServeSignedIn, "FEED_GO_V1_MODELS_SERVE_OAUTH_KEY", mc.ServeOAuthKey)
 	log.Info("public /api/v1/images", "FEED_GO_SERVE_V1_IMAGES", mc.ServeImages,
 		"mounted", srv.V1ImagesFallback != nil,
 		"FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS", cfg.V1ImagesServeGallerySettingsMiss,

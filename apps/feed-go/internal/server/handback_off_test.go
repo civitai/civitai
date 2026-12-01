@@ -277,13 +277,13 @@ func TestCheckHandBackOff(t *testing.T) {
 		{"model-associated has no public route", []string{"model-associated"}, all,
 			"FEED_GO_HANDBACK_OFF names model-associated, not among the public routes as-posts,model-getall,infinite,v1-models,v1-models-id,v1-images,site-search"},
 		{"tRPC without FEED_GO_FALLBACK_URL", []string{"model-getall"}, without("FEED_GO_FALLBACK_URL"),
-			"FEED_GO_HANDBACK_OFF: keep each listed route's fallback URL set (it decides the route is mounted; it is never dialled once listed): model-getall needs FEED_GO_FALLBACK_URL"},
+			"FEED_GO_HANDBACK_OFF: keep each listed route's fallback URL set (it decides the route is mounted, and the Node app's kept routes under it are still proxied there): model-getall needs FEED_GO_FALLBACK_URL"},
 		{"v1-images without its URL", []string{"v1-images"}, without("FEED_GO_V1_IMAGES_FALLBACK_URL"),
-			"FEED_GO_HANDBACK_OFF: keep each listed route's fallback URL set (it decides the route is mounted; it is never dialled once listed): v1-images needs FEED_GO_V1_IMAGES_FALLBACK_URL"},
+			"FEED_GO_HANDBACK_OFF: keep each listed route's fallback URL set (it decides the route is mounted, and the Node app's kept routes under it are still proxied there): v1-images needs FEED_GO_V1_IMAGES_FALLBACK_URL"},
 		{"v1-models and [id] without theirs", []string{"v1-models-id", "v1-models", "infinite"}, without("FEED_GO_V1_FALLBACK_URL"),
-			"FEED_GO_HANDBACK_OFF: keep each listed route's fallback URL set (it decides the route is mounted; it is never dialled once listed): v1-models needs FEED_GO_V1_FALLBACK_URL; v1-models-id needs FEED_GO_V1_FALLBACK_URL"},
+			"FEED_GO_HANDBACK_OFF: keep each listed route's fallback URL set (it decides the route is mounted, and the Node app's kept routes under it are still proxied there): v1-models needs FEED_GO_V1_FALLBACK_URL; v1-models-id needs FEED_GO_V1_FALLBACK_URL"},
 		{"site-search without its URL", []string{"site-search"}, without("FEED_GO_SEARCH_FALLBACK_URL"),
-			"FEED_GO_HANDBACK_OFF: keep each listed route's fallback URL set (it decides the route is mounted; it is never dialled once listed): site-search needs FEED_GO_SEARCH_FALLBACK_URL"},
+			"FEED_GO_HANDBACK_OFF: keep each listed route's fallback URL set (it decides the route is mounted, and the Node app's kept routes under it are still proxied there): site-search needs FEED_GO_SEARCH_FALLBACK_URL"},
 		{"another route's URL missing", []string{"v1-images"}, without("FEED_GO_SEARCH_FALLBACK_URL"), ""},
 	}
 	for _, c := range cases {

@@ -95,6 +95,12 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 		return s.SearchAnswerRateLimited
 	case nodeanswer.SearchBodyParser:
 		return s.SearchAnswerBodyParser
+	case nodeanswer.InfiniteFeedRefused:
+		return s.InfiniteAnswerFeedRefused
+	case nodeanswer.InfiniteUserNotFound:
+		return s.InfiniteServeUsernameMiss
+	case nodeanswer.InfiniteInputSort:
+		return s.InfiniteAnswerInputSort
 	case nodeanswer.SearchBanned:
 		return s.SearchAnswerBanned
 	}
@@ -459,6 +465,11 @@ func (s *Server) answerTRPCFixed(ctx context.Context, span trace.Span, start tim
 		e = infiniteNoInputError
 	case a.Kind == nodeanswer.TRPCMalformed:
 		// The app's status and code, this service's message (malformedAnswer).
+		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
+	case endpoint == EndpointInfinite && (a.Kind == nodeanswer.InfiniteFeedRefused ||
+		a.Kind == nodeanswer.InfiniteUserNotFound || a.Kind == nodeanswer.InfiniteInputSort):
+		// The app's own BAD_REQUEST / NOT_FOUND (answerWithoutFeed's, getAllImagesIndex's), and the
+		// input schema's BAD_REQUEST with this service's message.
 		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
 	case a.Kind == nodeanswer.GallerySort && endpoint == EndpointAsPosts:
 		// The app's own BAD_REQUEST, message included (answerWithoutFeed's throwBadRequestError).

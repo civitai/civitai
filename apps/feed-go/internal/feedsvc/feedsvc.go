@@ -128,8 +128,8 @@ type Query struct {
 	IDs []int
 	// Scheduled is `scheduled: true` (the mapper's `visibility: 'scheduled'`, after the model scope):
 	// refused without a creator scope (`flag:scheduled:no-user`, an empty page), else sent as
-	// `visibility=scheduled` after `model3dIds`. Only the gallery sets it (image.getInfinite falls
-	// back on `scheduled`, and on `notPublished`, which the mapper reads first).
+	// `visibility=scheduled` after `model3dIds`. The gallery sets it, and image.getInfinite with its
+	// port on (otherwise it falls back on `scheduled`, and on `notPublished`, which the mapper reads first).
 	Scheduled bool
 	// NotPublished is `notPublished: true` (the mapper's `visibility: 'unpublished'`, read before
 	// `scheduled`): refused without a creator scope (`flag:unpublished:no-user`, an empty page), else
@@ -148,7 +148,46 @@ type Query struct {
 	// resolveHubForFeed); nil = no `hubId`. The caller answers a hub that resolved to nothing
 	// (`hubSources: null`) itself, before Map (serveFromFeed's empty page).
 	Hub *Hub
+	// JumpTo is the input's `jumpTo` (a `YYYY-MM` month the schema validated; "" = none): with a
+	// creator and a chronological sort, the feed's keyset cursor placed at the month's edge
+	// (resolveJumpTo), unless the request already carries a feed cursor.
+	JumpTo string
 }
+
+// maxFeedID is MAX_FEED_ID (feed-shadow.service.ts): the id half of a jump's `before` keyset.
+const maxFeedID = 2_147_483_647
+
+// Jump is resolveJumpTo's answer (src/shared/utils/jump-to-month.ts): the month as `[StartMs, EndMs)`
+// in UTC, and whether the feed scrolls back from its end (Newest) or forward from its start (Oldest).
+type Jump struct {
+	Before         bool
+	StartMs, EndMs int64
+}
+
+// ResolveJumpTo is resolveJumpTo: where a creator-scoped chronological feed starts, or nil when the
+// jump does not apply (no month, no creator, or a sort other than Newest / Oldest). month must be one
+// the schema accepted (`^\d{4}-(0[1-9]|1[0-2])$`); anything else is nil too. The bounds are
+// jumpToMonthBounds' Date.UTC, which reads a year from 0 to 99 as 1900 + year.
+func ResolveJumpTo(month, sort string, userID int) *Jump {
+	if month == "" || userID == 0 || (sort != "Newest" && sort != "Oldest") || !ValidJumpTo(month) {
+		return nil
+	}
+	year, _ := strconv.Atoi(month[:4])
+	mon, _ := strconv.Atoi(month[5:])
+	if year >= 0 && year <= 99 {
+		year += 1900 // Date.UTC's two-digit-year rule
+	}
+	start := time.Date(year, time.Month(mon), 1, 0, 0, 0, 0, time.UTC).UnixMilli()
+	end := time.Date(year, time.Month(mon+1), 1, 0, 0, 0, 0, time.UTC).UnixMilli()
+	return &Jump{Before: sort != "Oldest", StartMs: start, EndMs: end}
+}
+
+// jumpToRE is JUMP_TO_MONTH_RE.
+var jumpToRE = regexp.MustCompile(`^(\d{4})-(0[1-9]|1[0-2])$`)
+
+// ValidJumpTo reports whether s is a month jumpToMonthSchema accepts. JS's `\d` is ASCII only, as
+// Go's is.
+func ValidJumpTo(s string) bool { return jumpToRE.MatchString(s) }
 
 // Hub is ResolvedHubSources (src/server/services/user-hub.service.ts) as mapHubSources reads it:
 // the any-of sources and the keep-out lists. Collection sources are not here: with
@@ -480,8 +519,8 @@ func Map(q Query) (string, *Refusal) {
 	} else if q.ModelID != 0 {
 		return skip("modelId")
 	}
-	// `visibility`: `scheduled: true` is the creator's own scheduled posts, so without a creator
-	// (`!userId`: 0, as Node's truthiness reads it) it is refused, an empty page.
+	// `visibility`, after the model scope and before the cursor: an unpublished or scheduled view needs
+	// a creator (`!userId`: 0, as Node's truthiness reads it); without one it is refused, an empty page.
 	visibility := ""
 	switch {
 	case q.NotPublished:
@@ -513,6 +552,18 @@ func Map(q Query) (string, *Refusal) {
 	}
 	if offset > MaxOffset {
 		return reject(fmt.Sprintf("offset>%d", MaxOffset))
+	}
+	// A jump is the feed's own keyset cursor placed at the month edge, unless a feed cursor already
+	// pages; an offset cursor beside it is refused (`jumpTo:offset`, an empty page).
+	if jump := ResolveJumpTo(q.JumpTo, q.Sort, q.UserID); jump != nil && keyset == "" {
+		if offset != 0 {
+			return skip("jumpTo:offset")
+		}
+		if jump.Before {
+			keyset = strconv.FormatInt(jump.EndMs-1, 10) + "|" + strconv.Itoa(maxFeedID)
+		} else {
+			keyset = strconv.FormatInt(jump.StartMs, 10) + "|0"
+		}
 	}
 
 	p := &params{}

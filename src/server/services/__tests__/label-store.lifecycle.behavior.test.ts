@@ -6,6 +6,7 @@ import {
   bootLabelStore,
   CSAM_COMMA_LIST_MIGRATION,
   LABEL_STORE_MIGRATION,
+  SCALAR_LISTING_MIGRATION,
 } from './label-store.fixture';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
@@ -128,6 +129,7 @@ describe('person hashes', () => {
     const before = await rows(`SELECT label_store.person_hash('owner', 5) AS h`);
     await db.pg.exec(readFileSync(LABEL_STORE_MIGRATION, 'utf8'));
     await db.pg.exec(readFileSync(CSAM_COMMA_LIST_MIGRATION, 'utf8'));
+    await db.pg.exec(readFileSync(SCALAR_LISTING_MIGRATION, 'utf8'));
 
     expect(await rows(`SELECT label_store.person_hash('owner', 5) AS h`)).toEqual(before);
     expect(await rows(`SELECT count(*)::int AS n FROM label_store.secret`)).toEqual([{ n: 1 }]);
@@ -387,6 +389,14 @@ describe('exclusion', () => {
       [
         'named by a report as a string id',
         `INSERT INTO "CsamReport" ("images") VALUES ('[{"id": "501"}]')`,
+      ],
+      [
+        'listed on a report as a bare id',
+        `INSERT INTO "CsamReport" ("images") VALUES ('[7, 501]')`,
+      ],
+      [
+        'listed on a report as a bare string id',
+        `INSERT INTO "CsamReport" ("images") VALUES ('["501"]')`,
       ],
       [
         'sharing its file with a flagged image',
