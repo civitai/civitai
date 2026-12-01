@@ -31,4 +31,4 @@ export async function csamImageFilingNoImageRefusal(): Promise<string> {
 
 /** A generated-image report with no file URL can't produce a CyberTip, but filing it still removes the account. */
 export const CSAM_GENERATED_IMAGE_FILING_NO_FILE_REFUSAL =
-  "Nothing was filed. A generated-image report needs at least one generated file's orchestrator URL. Add the orchestrator URLs of the files you are reporting. If there is nothing to report, don't file here: use the normal ban path.";
+  'Nothing was filed: no generated file URL was given. If you saw apparent CSAM, flag the account to the CSAM reporter so a report can still be made from the account details. Otherwise add the orchestrator URLs, or use the normal ban path.';

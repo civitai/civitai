@@ -142,9 +142,9 @@ describe('a generated-image report with no file URL', () => {
     expect(createCsamReport).toHaveBeenCalledTimes(1);
   });
 
-  it('tells the moderator to add the URLs or use the ban path, and never to file', () => {
-    expect(CSAM_GENERATED_IMAGE_FILING_NO_FILE_REFUSAL).toMatch(/^Nothing was filed\./);
-    expect(CSAM_GENERATED_IMAGE_FILING_NO_FILE_REFUSAL).toContain('orchestrator URLs');
-    expect(CSAM_GENERATED_IMAGE_FILING_NO_FILE_REFUSAL).toContain('normal ban path');
+  it('is the wording Legal cleared, word for word', () => {
+    expect(CSAM_GENERATED_IMAGE_FILING_NO_FILE_REFUSAL).toBe(
+      'Nothing was filed: no generated file URL was given. If you saw apparent CSAM, flag the account to the CSAM reporter so a report can still be made from the account details. Otherwise add the orchestrator URLs, or use the normal ban path.'
+    );
   });
 });
