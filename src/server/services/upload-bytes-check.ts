@@ -35,11 +35,10 @@ export const UPLOAD_BYTES_PREFIX = 64 * 1024;
 /** One deadline shared by every read of one call. */
 export const UPLOAD_BYTES_DEADLINE_MS = 1_500;
 const CONCURRENCY = 4;
-/** Bounds the reads one call makes. */
 const MAX_READS = 16;
 /**
- * A passed key usually gets its Image row within minutes, and the row skip covers it from then, so
- * its marker is kept short to bound Redis memory. The others are kept a day.
+ * A passed key is skipped by the Image-row check once its row exists, so its marker is short to
+ * bound Redis memory; the others last a day.
  */
 const markerTtlSeconds = (outcome: UploadBytesOutcome) =>
   outcome === 'passed' ? 60 * 60 : 24 * 60 * 60;
@@ -63,14 +62,13 @@ const durationHistogram = registerHistogram({
 const markerKey = (key: string) =>
   `${REDIS_KEYS.SYSTEM.UPLOAD_BYTES_CHECKED}:${key}` as RedisKeyTemplateCache;
 
-/**
- * Keys this process checked recently, so the two checks one save runs read the store once. A claim
- * taken before the read, not a cached result, so createTtlMemo / createKeyedTtlMemo do not fit, and
- * the Redis marker is only written once a read finishes.
- */
+/** Keys this process claimed recently; see claimRecent. */
 const recent = new Map<string, number>();
 
-/** Claimed before the read, so a key whose read failed is also skipped here until the memo expires. */
+/**
+ * Claimed before the read, so the two checks one save runs read the store once, and a key whose read
+ * failed is also skipped until the memo expires.
+ */
 function claimRecent(key: string, now: number) {
   const at = recent.get(key);
   if (at !== undefined && now - at < MEMO_TTL_MS) return false;

@@ -200,7 +200,6 @@ describe('upload bytes check', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
-  // A passed key gets an Image row soon, so its marker is short to bound Redis memory.
   it('keeps a marker an hour for a passed key and a day for one that did not pass', async () => {
     const keys = [stored(media.png), stored(Buffer.from('<html>')), stored(ftyp('qt  ', []))];
 
