@@ -760,6 +760,7 @@ type Bundle = {
   storageReadHookCallsTotal: Counter<string>;
   storageReadHookDocsTotal: Counter<string>;
   storageReadHookCallDurationSeconds: Histogram<string>;
+  storageReadHookRunnerConfigured: Gauge<string>;
   postSubjectRefusalsTotal: Counter<string>;
   rateLimitRefusalsTotal: Counter<string>;
   docStoreUnchangedWritesTotal: Counter<string>;
@@ -1411,6 +1412,17 @@ export function ensureRegisterAppBlockRuntimeMetrics(reg: Registry = client.regi
     ['outcome'],
     [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5]
   );
+  // 1 when this process has a read runner configured (`STORAGE_HOOK_READ_RUNNER_URL` and a
+  // `STORAGE_HOOK_READ_RUNNER_SECRET` of at least 32 characters), 0 otherwise. Labelless, evaluated
+  // on every scrape by /api/metrics (apps/doc-store-read-hook.ts `refreshReadHookRunnerConfigured`).
+  // The precondition for switching `readHooks` on: while it reads 0, every read of a read-hooked
+  // collection answers 503 (fail closed), so that switch must wait for 1 on every site pod.
+  const storageReadHookRunnerConfigured = getOrCreateGauge(
+    reg,
+    'civitai_app_block_storage_read_hook_runner_configured',
+    'Whether this process has an App Storage read-hook runner configured: 1 = URL and secret set; 0 = not configured (every read of a collection with a readHook is refused 503 hook_unavailable). Evaluated on every scrape',
+    []
+  );
 
   // ── PER-APP RATE-LIMIT REFUSALS, EVERY APP BLOCKS LIMITER ────────────────────
   // The one series that answers "which limit is THIS app hitting" without its author telling us.
@@ -1714,6 +1726,7 @@ export function ensureRegisterAppBlockRuntimeMetrics(reg: Registry = client.regi
     storageReadHookCallsTotal,
     storageReadHookDocsTotal,
     storageReadHookCallDurationSeconds,
+    storageReadHookRunnerConfigured,
     postSubjectRefusalsTotal,
     rateLimitRefusalsTotal,
     docStoreUnchangedWritesTotal,
@@ -2360,6 +2373,20 @@ export function recordAppStorageRequest(labels: {
     }
   } catch {
     /* instrument-only — never let a metrics error change a storage reply */
+  }
+}
+
+/** Set the per-process read-hook-runner-configured gauge. Total. */
+export function setStorageReadHookRunnerConfigured(
+  configured: boolean,
+  reg: Registry = client.register
+): void {
+  try {
+    ensureRegisterAppBlockRuntimeMetrics(reg).storageReadHookRunnerConfigured.set(
+      configured ? 1 : 0
+    );
+  } catch {
+    /* instrument-only */
   }
 }
 

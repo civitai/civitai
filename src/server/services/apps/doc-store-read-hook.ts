@@ -15,6 +15,13 @@
 // STORED body), moderator views, the report API, the rater, maintenance, migrations, backfills,
 // purges, `exportMyAppRecords`, `shared-item-key`, and the app-data shadow (skipped for a
 // read-hooked collection: it would compare the transformed page against untransformed streams).
+// Nor on the readers that serve documents WITHOUT the site: the registry adapter's private,
+// import, level and per-viewer streams, the registry export, and app-data-go behind them. Those
+// are refused by the `read_hooked` ends (#11259): a stream of a read-hooked collection ends
+// `read_hooked` and carries none of its documents, the export resolves no such collection, and
+// the block-token mint stops pointing the SDK at app-data-go for an app with any `readHook`.
+// `__tests__/doc-store-read-hook.ledger.test.ts` pins every call site of a document-store read,
+// each with which of these it is.
 //
 // WHAT IT GUARANTEES:
 //   - FAIL CLOSED. A runner that is unconfigured, unreachable, slower than the client timeout,
@@ -36,10 +43,33 @@
 //     platform's: only `data` comes from the hook.
 //   - On a `?from=` import the access is the SOURCE app's, so the hook is the source's, told the
 //     importing app as `from`.
+//
+// WHAT IT DOES NOT HIDE (accepted by the design):
+//   - EXISTENCE WHILE THE RUNNER IS DOWN. A hidden get answers exactly like a get of an absent key
+//     (404) only while the hook can be evaluated. While it cannot (any fail-closed case above), a
+//     get of a PRESENT key answers 503 `hook_unavailable` while a get of an ABSENT key still
+//     answers 404 with no call (nothing to shape), so a caller can tell the two apart for as long
+//     as the outage lasts. The same holds for a `getMany` (503 when any key of the batch is
+//     present) and a list page (503 vs an empty page).
+//   - EXISTENCE BY TIMING. A get of a present key costs a runner round trip that a get of an
+//     absent key does not make, hidden or served, so latency also separates present from absent.
+//   - EXISTENCE THROUGH OTHER PATHS. A write (a `create` of a hidden key fails its "no document"
+//     precondition, a `put` or `delete` finds it), a report and `shared-item-key` (`findSharedByKey`) all act on the STORED
+//     document, so they still reveal that a key the hook hides exists. A read hook shapes what a
+//     read serves; it is not an access-control boundary.
+//
+// TURN-ON PRECONDITION: the `readHooks` storage switch must not be switched on before the read
+// runner is configured (`STORAGE_HOOK_READ_RUNNER_URL` + `STORAGE_HOOK_READ_RUNNER_SECRET`) on
+// every site pod: until then every read of a read-hooked collection answers 503. Each process
+// publishes `civitai_app_block_storage_read_hook_runner_configured` (1/0, evaluated on every
+// scrape by /api/metrics, `refreshReadHookRunnerConfigured` below); the switch waits for 1
+// everywhere.
+import type { Registry } from 'prom-client';
 import { logToAxiom } from '~/server/logging/client';
 import {
   recordStorageReadHookCall,
   recordStorageReadHookDocs,
+  setStorageReadHookRunnerConfigured,
   type StorageReadHookCallOutcome,
 } from '~/server/metrics/app-block-runtime.metrics';
 import { privateMediaRedactor } from '~/server/services/apps/shared-private-media-urls';
@@ -137,6 +167,21 @@ export function readHookRunnerConfig(): HookRunnerConfig | null {
   const secret = normalizeHookRunnerSecret(env.STORAGE_HOOK_READ_RUNNER_SECRET);
   if (!url || secret.length < 32) return null;
   return { url: url.replace(/\/+$/, ''), secret };
+}
+
+/**
+ * Sets `civitai_app_block_storage_read_hook_runner_configured` from `readHookRunnerConfig` (the
+ * one predicate the read path uses): 1 when it answers a config, 0 when null. Called by
+ * /api/metrics on every scrape. Never throws.
+ */
+export function refreshReadHookRunnerConfigured(reg?: Registry): void {
+  let configured = false;
+  try {
+    configured = readHookRunnerConfig() !== null;
+  } catch {
+    configured = false;
+  }
+  setStorageReadHookRunnerConfigured(configured, reg);
 }
 
 // ---------------------------------------------------------------------------
