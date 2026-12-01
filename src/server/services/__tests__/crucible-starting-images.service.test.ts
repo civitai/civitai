@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks';
 
@@ -43,32 +44,33 @@ const set = (input: { images: ReturnType<typeof picked>; mode?: string }, userId
     isModerator: userId === MOD,
   } as Parameters<typeof setCrucibleStartingImages>[0]);
 
+// Pins who may set starting images, and when, as set in civitai/civitai#11056.
 describe('setCrucibleStartingImages', () => {
   it("refuses anyone else's crucible", async () => {
-    dbMock.dbRead.crucible.findUnique.mockResolvedValue(crucible('pending'));
+    dbMock.dbWrite.crucible.findUnique.mockResolvedValue(crucible('pending'));
     await expect(set({ images: [] }, 77)).rejects.toThrow('your own crucible');
   });
 
   it('refuses the creator once it has started', async () => {
-    dbMock.dbRead.crucible.findUnique.mockResolvedValue(crucible('running'));
+    dbMock.dbWrite.crucible.findUnique.mockResolvedValue(crucible('running'));
     await expect(set({ images: [] })).rejects.toThrow('once it has started');
     expect(dbMock.dbWrite.$transaction).not.toHaveBeenCalled();
   });
 
   it('refuses everyone once it has ended', async () => {
-    dbMock.dbRead.crucible.findUnique.mockResolvedValue(crucible('ended', 'flag'));
+    dbMock.dbWrite.crucible.findUnique.mockResolvedValue(crucible('ended', 'flag'));
     await expect(set({ images: [] }, MOD)).rejects.toThrow('has ended');
   });
 
   it('never lets a running crucible start removing entries', async () => {
-    dbMock.dbRead.crucible.findUnique.mockResolvedValue(crucible('running', 'flag'));
+    dbMock.dbWrite.crucible.findUnique.mockResolvedValue(crucible('running', 'flag'));
     await expect(set({ images: picked(1), mode: 'enforce' }, MOD)).rejects.toThrow(
       'not start removing'
     );
   });
 
   it("keeps a running enforce crucible's images, so entries judged stay judged", async () => {
-    dbMock.dbRead.crucible.findUnique.mockResolvedValue(crucible('running', 'enforce'));
+    dbMock.dbWrite.crucible.findUnique.mockResolvedValue(crucible('running', 'enforce'));
     dbMock.dbWrite.imageConnection.findMany.mockResolvedValue([
       { entityId: 7, image: { id: 1 } },
       { entityId: 7, image: { id: 2 } },
@@ -79,7 +81,7 @@ describe('setCrucibleStartingImages', () => {
   });
 
   it('turns the check off when the images are cleared', async () => {
-    dbMock.dbRead.crucible.findUnique.mockResolvedValue(crucible('pending', 'enforce'));
+    dbMock.dbWrite.crucible.findUnique.mockResolvedValue(crucible('pending', 'enforce'));
     await expect(set({ images: [], mode: 'enforce' })).resolves.toEqual({
       imageIds: [],
       mode: null,
@@ -135,7 +137,7 @@ describe('setCrucibleStartingImages, choosing the images', () => {
 
   beforeEach(() => {
     dbMock.dbWrite.$queryRaw.mockResolvedValue([]);
-    dbMock.dbRead.crucible.findUnique.mockResolvedValue(crucible('pending'));
+    dbMock.dbWrite.crucible.findUnique.mockResolvedValue(crucible('pending'));
   });
 
   it("saves the creator's own images, once each, and an upload still being scanned", async () => {
@@ -166,7 +168,7 @@ describe('setCrucibleStartingImages, choosing the images', () => {
   });
 
   it('lets a moderator resave a running enforce crucible with the same images', async () => {
-    dbMock.dbRead.crucible.findUnique.mockResolvedValue(crucible('running', 'enforce'));
+    dbMock.dbWrite.crucible.findUnique.mockResolvedValue(crucible('running', 'enforce'));
     dbMock.dbWrite.imageConnection.findMany.mockResolvedValue([
       { entityId: 7, image: { id: 1 } },
       { entityId: 7, image: { id: 2 } },
@@ -181,6 +183,84 @@ describe('setCrucibleStartingImages, choosing the images', () => {
   });
 });
 
+describe('setCrucibleStartingImages, racing the start', () => {
+  /** The crucible as it is by the time the write lands; the update applies its where to it. */
+  const landsOn = (current: ReturnType<typeof crucible>) =>
+    dbMock.dbWrite.crucible.update.mockImplementation((async ({
+      where,
+    }: {
+      where: {
+        startingImageMode?: string | null;
+        status?: string;
+        OR?: { startAt: null | { gt: Date } }[];
+      };
+    }) => {
+      const matches =
+        (!('startingImageMode' in where) ||
+          where.startingImageMode === current.startingImageMode) &&
+        (!where.status || where.status === current.status) &&
+        (!where.OR ||
+          where.OR.some(({ startAt }) =>
+            startAt === null ? current.startAt === null : current.startAt > startAt.gt
+          ));
+      if (!matches)
+        throw new Prisma.PrismaClientKnownRequestError('No record found', {
+          code: 'P2025',
+          clientVersion: 'test',
+        });
+      return { id: 7 };
+    }) as never);
+  const own = { 1: { userId: OWNER } };
+
+  beforeEach(() => {
+    dbMock.dbWrite.$queryRaw.mockResolvedValue([]);
+    dbMock.dbRead.image.findUnique.mockImplementation((async ({
+      where,
+    }: {
+      where: { id: number };
+    }) => (own[where.id as 1] ? { userId: OWNER } : null)) as never);
+    dbMock.dbWrite.image.findUnique.mockResolvedValue({ nsfwLevel: 1, modelRestricted: false });
+    dbMock.dbWrite.image.findMany.mockResolvedValue([
+      {
+        id: 1,
+        userId: OWNER,
+        url: 'u-1',
+        type: 'image',
+        width: 1,
+        height: 1,
+        nsfwLevel: 1,
+        ingestion: 'Scanned',
+        needsReview: null,
+        tosViolation: false,
+        minor: false,
+        poi: false,
+        acceptableMinor: false,
+        blockedFor: null,
+        modelRestricted: false,
+      },
+    ]);
+    // The real batch transaction runs its queries; one that throws rolls the rest back.
+    dbMock.dbWrite.$transaction.mockImplementation((async (queries: Promise<unknown>[]) =>
+      Promise.all(queries)) as never);
+  });
+
+  it("refuses a creator's save that lands after the crucible started", async () => {
+    dbMock.dbWrite.crucible.findUnique.mockResolvedValue(crucible('pending'));
+    landsOn({ ...crucible('running'), status: 'Pending' });
+    await expect(set({ images: picked(1) })).rejects.toThrow('changed while saving');
+
+    landsOn(crucible('pending'));
+    await expect(set({ images: picked(1) })).resolves.toMatchObject({ imageIds: [1] });
+  });
+
+  it("refuses a moderator's save when the check was switched to enforce meanwhile", async () => {
+    dbMock.dbWrite.crucible.findUnique.mockResolvedValue(crucible('running', 'flag'));
+    landsOn(crucible('running', 'enforce'));
+    await expect(set({ images: picked(1) }, MOD)).rejects.toThrow('changed while saving');
+  });
+});
+
+// Pins which starting images a viewer is sent, as set in civitai/civitai#11056.
 describe('getCrucibleStartingImagesForViewer', () => {
   const image = (id: number, nsfwLevel: number, extra: Record<string, unknown> = {}) => ({
     id,

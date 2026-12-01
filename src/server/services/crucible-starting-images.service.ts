@@ -1,4 +1,5 @@
-import { dbRead, dbWrite } from '~/server/db/client';
+import { Prisma } from '@prisma/client';
+import { dbWrite } from '~/server/db/client';
 import type { SetCrucibleStartingImagesSchema } from '~/server/schema/crucible.schema';
 import {
   getStartingImages,
@@ -16,6 +17,7 @@ import {
   hasCrucibleStarted,
   type CrucibleStartingImageMode,
 } from '~/shared/constants/crucible.constants';
+import { CrucibleStatus } from '~/shared/utils/prisma/enums';
 
 /**
  * Sets or clears a crucible's starting images and its check mode. The creator, before it starts; a
@@ -29,7 +31,8 @@ export async function setCrucibleStartingImages({
   userId,
   isModerator,
 }: SetCrucibleStartingImagesSchema & { userId: number; isModerator: boolean }) {
-  const crucible = await dbRead.crucible.findUnique({
+  // primary: a check guarding the write below, which repeats it so a save racing the start fails.
+  const crucible = await dbWrite.crucible.findUnique({
     where: { id },
     select: {
       userId: true,
@@ -73,14 +76,34 @@ export async function setCrucibleStartingImages({
         crucibleNsfwLevel: crucible.nsfwLevel,
       })
     : [];
-  await dbWrite.$transaction([
-    ...writeStartingImageConnections(dbWrite, id, imageIds),
-    dbWrite.crucible.update({
-      where: { id },
-      data: { startingImageMode: nextMode },
-      select: { id: true },
-    }),
-  ]);
+  const now = new Date();
+  const notStarted = {
+    status: CrucibleStatus.Pending,
+    OR: [{ startAt: null }, { startAt: { gt: now } }],
+  } satisfies Prisma.CrucibleWhereInput;
+  try {
+    // The update goes first: when the crucible has moved since the checks above it matches nothing
+    // and throws, rolling back the connection writes with it.
+    await dbWrite.$transaction([
+      dbWrite.crucible.update({
+        where: {
+          id,
+          startingImageMode: crucible.startingImageMode,
+          ...(!running &&
+          (!isModerator || nextMode === 'enforce' || crucible.startingImageMode === 'enforce')
+            ? notStarted
+            : {}),
+        },
+        data: { startingImageMode: nextMode },
+        select: { id: true },
+      }),
+      ...writeStartingImageConnections(dbWrite, id, imageIds),
+    ]);
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025')
+      throw throwBadRequestError('This crucible changed while saving. Reload and try again.');
+    throw error;
+  }
   await updateCrucibleStartingImageNsfwLevels([id]);
   return { imageIds, mode: nextMode };
 }
