@@ -330,6 +330,7 @@ describe('sweepExcludedRecords', () => {
   it.each([
     ['an element without an id', [{ noid: 1 }]],
     ['a bare id of another image', [1010]],
+    ['an object with a non-numeric id', [{ id: '101abc' }]],
     ['an object, not an array', { id: 101 }],
     ['a json null', null],
     ['a fractional id', [{ id: 101.5 }]],
