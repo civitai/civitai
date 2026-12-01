@@ -27,6 +27,8 @@ describe('countdown', () => {
   it('counts down to shipsAt and never goes negative', () => {
     expect(secondsUntil(new Date('2026-12-01T00:00:58Z'), now)).toBe(58);
     expect(secondsUntil(new Date('2026-11-30T23:59:00Z'), now)).toBe(0);
+    // Rounds up, so a fraction left never shows 0:00.
+    expect(secondsUntil(new Date('2026-12-01T00:00:58.400Z'), now)).toBe(59);
   });
   it('is null with no ship time or before mount', () => {
     expect(secondsUntil(null, now)).toBeNull();
@@ -62,6 +64,7 @@ describe('canShowTreeImage', () => {
   it("draws only inside the domain ceiling and the viewer's own level", () => {
     expect(canShowTreeImage({ viewable: true, withinViewerLevel: true })).toBe(true);
     expect(canShowTreeImage({ viewable: true, withinViewerLevel: false })).toBe(false);
-    expect(canShowTreeImage({ viewable: false })).toBe(false);
+    // A url outside the domain ceiling is never drawn, whatever the viewer's own level says.
+    expect(canShowTreeImage({ viewable: false, withinViewerLevel: true })).toBe(false);
   });
 });
