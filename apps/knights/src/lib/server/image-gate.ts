@@ -55,12 +55,12 @@ const narrowed =
     eb.and([column(eb), ...notHeldByPostOrOwner()]);
 
 /**
- * An open item in the scan label flagged lane whose scan flag reads the image as photographic. Knights columns only:
+ * An open scan label item, in any lane, with a scan flag that reads the image as photographic. Knights columns only:
  * `sweepServable` and `modReviewContent` leave it out, so the sweeps do not close a question for it.
  */
 export const OPEN_REALISTIC_FLAG_SQL = `EXISTS (
     SELECT 1 FROM "ScanLabelItem" rf_si
-    WHERE rf_si."imageId" = img.id AND rf_si.status = 'open' AND rf_si.lane = 'flagged'
+    WHERE rf_si."imageId" = img.id AND rf_si.status = 'open'
       AND EXISTS (
         SELECT 1 FROM "ScanLabelFlag" rf_sf
         WHERE rf_sf."itemId" = rf_si.id AND lower(rf_sf.snapshot -> 'animeRecognition' ->> 'label') = 'real'

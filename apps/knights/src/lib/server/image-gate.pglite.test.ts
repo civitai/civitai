@@ -776,15 +776,21 @@ describe('"KnightsImageGate" on an image with an open realistic scan label flag'
   // EXCLUSION_TABLES leaves out the queue, and an earlier open-inquisitor-item case leaves a row there.
   beforeEach(() => pg.exec(`TRUNCATE "KnightsQueueItem" CASCADE`));
 
-  it('an open flagged-lane item whose scan reads it as real: out of the Knights columns only', async () => {
-    await seedPair(scanFlag(real));
-    const answers = await fromView([1, 2]);
-    expect(answers.get(1)).toEqual(ALL_IN);
-    expect(answers.get(2)).toEqual(KNIGHTS_OUT);
-    expect(answers).toEqual(await fromTables([1, 2]));
-    // Without the leg it is served everywhere: the case tests the leg.
-    expect((await fromView([2], WITHOUT)).get(2)).toEqual(ALL_IN);
-  });
+  it.each<[string, (id: number) => Promise<unknown>]>([
+    ['in the flagged lane', scanFlag(real)],
+    // A real flag that lands on an open control-lane item is still unreviewed: fail closed, by ruling.
+    ['in the control lane', scanFlag(real, { lane: 'control' })],
+  ])(
+    'an open item %s whose scan reads it as real: out of the Knights columns only',
+    async (_l, apply) => {
+      await seedPair(apply);
+      const answers = await fromView([1, 2]);
+      expect(answers.get(1)).toEqual(ALL_IN);
+      expect(answers.get(2)).toEqual(KNIGHTS_OUT);
+      expect(answers).toEqual(await fromTables([1, 2]));
+      expect((await fromView([2], WITHOUT)).get(2)).toEqual(ALL_IN);
+    }
+  );
 
   // The orchestrator types the label as a bare string; an upstream recase must not open the gate.
   it('matches the real label in any case', async () => {
@@ -810,7 +816,7 @@ describe('"KnightsImageGate" on an image with an open realistic scan label flag'
     ['its scan reads it as anime', scanFlag(anime)],
     ['its real-flagged item is decided', scanFlag(real, { status: 'decided' })],
     ['its real-flagged item is void', scanFlag(real, { status: 'void' })],
-    ['its real-flagged item is in the control lane', scanFlag(real, { lane: 'control' })],
+    ['its open control-lane item reads it as anime', scanFlag(anime, { lane: 'control' })],
     [
       'its only flag is a prompt scan with no image recognition',
       scanFlag({ xguard: { flagged: true } }),

@@ -1,5 +1,5 @@
 -- "KnightsImageGate", regenerated so `servable`, `skillCheckEligible` and `skillCheckLasting` also leave out an image
--- while it has an open item in the scan label flagged lane whose scan flag reads it as photographic
+-- while it has an open scan label item, in any lane, with a scan flag that reads it as photographic
 -- (`OPEN_REALISTIC_FLAG_SQL`, apps/knights/src/lib/server/image-gate.ts). `sweepServable` and `modReviewContent` are
 -- unchanged. Only ANDed in: no column admits an image it did not admit before. Same columns in the same order, so
 -- CREATE OR REPLACE keeps the grants on the view, including the main app's read role
@@ -81,7 +81,7 @@ select "img"."id" as "imageId", COALESCE(((((("img"."type" = 'image' and "img"."
     )
   ) and not exists (select 1 as "one" from "User" as "owner" where "owner"."id" = "img"."userId" and "owner"."deletedAt" is not null) and not exists (select 1 as "one" from "ModelVersion" as "mv" inner join "Model" as "m" on "m"."id" = "mv"."modelId" where "mv"."id" = "p"."modelVersionId" and ("mv"."status" in ('Deleted', 'UnpublishedViolation') or "m"."status" in ('Deleted', 'UnpublishedViolation') or "m"."deletedAt" is not null))) and "p"."publishedAt" is not null and "p"."publishedAt" < (now() AT TIME ZONE 'utc')) and "p"."availability" in ('Public', 'Unsearchable', 'EarlyAccess') and (not exists (select 1 as "one" from "User" as "owner" where "owner"."id" = "img"."userId" and ("owner"."bannedAt" is not null or "owner"."muted" = true)) and not exists (select 1 as "one" from "ModelVersion" as "mv" inner join "Model" as "m" on "m"."id" = "mv"."modelId" where "mv"."id" = "p"."modelVersionId" and ("mv"."status" != 'Published' or "mv"."availability" = 'Private' or "m"."status" != 'Published' or "m"."availability" = 'Private')))) and NOT EXISTS (
     SELECT 1 FROM "ScanLabelItem" rf_si
-    WHERE rf_si."imageId" = img.id AND rf_si.status = 'open' AND rf_si.lane = 'flagged'
+    WHERE rf_si."imageId" = img.id AND rf_si.status = 'open'
       AND EXISTS (
         SELECT 1 FROM "ScanLabelFlag" rf_sf
         WHERE rf_sf."itemId" = rf_si.id AND lower(rf_sf.snapshot -> 'animeRecognition' ->> 'label') = 'real'
@@ -306,7 +306,7 @@ select "img"."id" as "imageId", COALESCE(((((("img"."type" = 'image' and "img"."
     )
   ) and not exists (select 1 as "one" from "ImageReport" as "ir" inner join "Report" as "rep" on "rep"."id" = "ir"."reportId" where "ir"."imageId" = "img"."id" and "rep"."status" in ('Pending', 'Processing')) and not exists (select 1 as "one" from "PostReport" as "pr" inner join "Report" as "rep" on "rep"."id" = "pr"."reportId" where "pr"."postId" = "img"."postId" and "rep"."status" in ('Pending', 'Processing')) and not exists (select 1 as "one" from "ImageResourceNew" as "irn" inner join "ModelVersion" as "mv" on "mv"."id" = "irn"."modelVersionId" inner join "ModelReport" as "mr" on "mr"."modelId" = "mv"."modelId" inner join "Report" as "rep" on "rep"."id" = "mr"."reportId" where "irn"."imageId" = "img"."id" and "rep"."status" in ('Pending', 'Processing')) and not exists (select 1 as "one" from "UserReport" as "ur" inner join "Report" as "rep" on "rep"."id" = "ur"."reportId" where "ur"."userId" = "img"."userId" and "rep"."status" in ('Pending', 'Processing')) and not exists (select 1 as "one" from "ImageFlag" as "f" where "f"."imageId" = "img"."id" and ("f"."promptNsfw" = true or "f"."resourcesNsfw" = true)) and not exists (select 1 as "one" from "Appeal" as "a" where "a"."entityType" = 'Image' and "a"."entityId" = "img"."id" and "a"."status" = 'Pending') and not exists (select 1 as "one" from "TextScanHold" as "t" where "t"."status" = 'Pending' and (("t"."entityType" = 'Image' and "t"."entityId" = "img"."id") or ("t"."entityType" = 'Post' and "t"."entityId" = "img"."postId"))) and not exists (select 1 as "one" from "User" as "u" where "u"."id" = "img"."userId" and ("u"."bannedAt" is not null or "u"."deletedAt" is not null or "u"."muted" = true)) and not exists (select 1 as "one" from "ImageResourceNew" as "irn" inner join "ModelVersion" as "mv" on "mv"."id" = "irn"."modelVersionId" inner join "Model" as "m" on "m"."id" = "mv"."modelId" where "irn"."imageId" = "img"."id" and ("m"."minor" = true or "m"."poi" = true)) and not exists (select 1 as "one" from "KnightsQueueItem" as "qi" where "qi"."imageId" = "img"."id" and "qi"."status" in ('Inquisitor', 'Ruling'))) and NOT EXISTS (
     SELECT 1 FROM "ScanLabelItem" rf_si
-    WHERE rf_si."imageId" = img.id AND rf_si.status = 'open' AND rf_si.lane = 'flagged'
+    WHERE rf_si."imageId" = img.id AND rf_si.status = 'open'
       AND EXISTS (
         SELECT 1 FROM "ScanLabelFlag" rf_sf
         WHERE rf_sf."itemId" = rf_si.id AND lower(rf_sf.snapshot -> 'animeRecognition' ->> 'label') = 'real'
@@ -458,7 +458,7 @@ select "img"."id" as "imageId", COALESCE(((((("img"."type" = 'image' and "img"."
     )
   ) and not exists (select 1 as "one" from "ImageFlag" as "f" where "f"."imageId" = "img"."id" and ("f"."promptNsfw" = true or "f"."resourcesNsfw" = true)) and not exists (select 1 as "one" from "User" as "u" where "u"."id" = "img"."userId" and ("u"."bannedAt" is not null or "u"."deletedAt" is not null or "u"."muted" = true)) and not exists (select 1 as "one" from "ImageResourceNew" as "irn" inner join "ModelVersion" as "mv" on "mv"."id" = "irn"."modelVersionId" inner join "Model" as "m" on "m"."id" = "mv"."modelId" where "irn"."imageId" = "img"."id" and ("m"."minor" = true or "m"."poi" = true))) and NOT EXISTS (
     SELECT 1 FROM "ScanLabelItem" rf_si
-    WHERE rf_si."imageId" = img.id AND rf_si.status = 'open' AND rf_si.lane = 'flagged'
+    WHERE rf_si."imageId" = img.id AND rf_si.status = 'open'
       AND EXISTS (
         SELECT 1 FROM "ScanLabelFlag" rf_sf
         WHERE rf_sf."itemId" = rf_si.id AND lower(rf_sf.snapshot -> 'animeRecognition' ->> 'label') = 'real'
