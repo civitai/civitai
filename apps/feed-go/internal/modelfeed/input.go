@@ -139,6 +139,11 @@ type Input struct {
 	// a moderator or a signed-in viewer the page also holds unrated models (a moderator's any, a
 	// viewer's own), and every pending page reads its images with the uncached pending read.
 	Pending bool
+	// PoiOnly / MinorOnly are `poiOnly` / `minorOnly` (z.boolean().optional(); read only with
+	// Ports.PoiMinorOnly, otherwise true falls back): for a moderator the page is held to the models
+	// marked POI / minor; for anyone else they change nothing (getModelsRaw's `if (isModerator)`).
+	PoiOnly   bool
+	MinorOnly bool
 }
 
 // Ports are the input shapes ported behind their own serve switch, each off by default: off, the
@@ -195,6 +200,10 @@ type Ports struct {
 	// (nodeanswer.GetAllInputNull), else the hand-back; `limit: null` is limit 0 (the schema's
 	// `Number(null)`). Off, a null reads as an absent key, as before.
 	NullParity bool
+	// PoiMinorOnly is FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY: compute a request with `poiOnly` or
+	// `minorOnly` (a moderator's POI / minor filter). Off, a truthy one is the `input-poiOnly` /
+	// `input-minorOnly` fallback.
+	PoiMinorOnly bool
 }
 
 // modelsSchema is model.getAll's allow-list and defaults (why: the inputschema package doc).
@@ -271,7 +280,7 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 			((k == "publishedFrom" || k == "publishedTo") && p.PublishedRange) || (k == "query" && p.Query) ||
 			(k == "hidden" && p.Hidden) || (k == "supportsGeneration" && p.SupportsGeneration) ||
 			(k == "isFeatured" && p.IsFeatured) || (k == "availability" && p.Availability) ||
-			(k == "pending" && p.Pending) {
+			(k == "pending" && p.Pending) || ((k == "poiOnly" || k == "minorOnly") && p.PoiMinorOnly) {
 			continue
 		}
 		if v, ok := m[k]; ok && !isEmpty(v) {
@@ -519,6 +528,22 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 			return nil, fallback.NewfSafe("input-invalid", "pending", "pending %T", v)
 		}
 		in.Pending = b
+	}
+	// `poiOnly` / `minorOnly: z.boolean().optional()`: present, only a JSON boolean (null included is
+	// the 400). In the schema's key order, poiOnly first.
+	if p.PoiMinorOnly {
+		for _, f := range []struct {
+			key string
+			dst *bool
+		}{{"poiOnly", &in.PoiOnly}, {"minorOnly", &in.MinorOnly}} {
+			if v, ok := m[f.key]; ok {
+				b, isBool := v.(bool)
+				if !isBool {
+					return nil, fallback.NewfSafe("input-invalid", fallback.Token(f.key), "%s %T", f.key, v)
+				}
+				*f.dst = b
+			}
+		}
 	}
 	// `availability: z.enum(Availability).optional()`: present, one of the enum's values (null and ""
 	// are the 400).

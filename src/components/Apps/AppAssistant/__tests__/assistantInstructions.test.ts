@@ -166,6 +166,7 @@ describe('buildAssistantSystemPrompt', () => {
         '- If create_app fails, do not call it again in the same reply: tell the user what its message says to do.',
         "- Price a generation with estimatedCost(estimate) from @civitai/sdk where the installed version exports it; otherwise an estimate is priced when its status is not 'failed' and cost.total is a number (0 is a price), and that number is the price. A priced estimate comes back 'pending', not 'succeeded': never require 'succeeded'. The price is a bare number of Buzz: write the word Buzz once beside it (`${price} Buzz`), never also inside a helper that formats it, or the app shows \"104 Buzz Buzz\".",
         OVER_BUDGET_RULE_TEXT,
+        BUZZ_BUDGET_PER_GEN_RULE_TEXT,
         NATIVE_DIALOG_RULE_TEXT,
         "- Civitai data (models, images, creators, their stats) comes from the public API through app.site from @civitai/sdk, for example app.site.get('models', { query: { query, types: 'LORA', sort: 'Most Downloaded', limit: 24 } }); its routes are listed at https://developer.civitai.com/site/reference.md. Never invent data in place of real data the user asked for. If they need data neither gives, tell them before you build and let them choose: an app using what is available, or clearly labelled sample data (then set_checklist with data: 'sample', and a visible \"Sample data\" label at the top of the app). The preview check has no internet, so a real-data app shows its loading or error state there: that is expected, not a reason to use sample data.",
         BUZZ_TRANSACTIONS_RULE_TEXT,
@@ -183,6 +184,11 @@ describe('buildAssistantSystemPrompt', () => {
 // The whole sentence: an app offered Spend for a job its submit was certain to refuse for budget.
 const OVER_BUDGET_RULE_TEXT =
   '- When an estimate has overBudget: true, Spend would be refused: its cost.total is over the Buzz limit the job is judged against (its budget field). Show that inline beside the price, and do not offer to spend on it.';
+
+// The whole sentence: an app built to submit paid jobs declared no page.buzzBudgetPerGen, so it
+// ran at the 1000 default and its own Create was refused for budget.
+const BUZZ_BUDGET_PER_GEN_RULE_TEXT =
+  '- When the app runs paid generation jobs, set page.buzzBudgetPerGen in block.manifest.json well above the largest single job it runs (several times that job’s estimate cost.total, never the estimate itself), at most 5000: without it every job is limited to 1000 Buzz, and a job over the budget is refused. Check it again whenever you change what the app generates.';
 
 // The whole sentence: an app asked for Buzz approval with window.confirm, which a block frame skips.
 const NATIVE_DIALOG_RULE_TEXT =
@@ -261,6 +267,7 @@ describe('pricing an estimate', () => {
       expect(lines.filter((line) => line.includes('estimate'))).toEqual([
         ESTIMATE_RULE,
         OVER_BUDGET_RULE_TEXT,
+        BUZZ_BUDGET_PER_GEN_RULE_TEXT,
       ]);
     }
   );

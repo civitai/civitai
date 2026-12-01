@@ -162,6 +162,14 @@ type Config struct {
 	// model.getAll request with `pending` (the unrated level clause, and the uncached pending image
 	// read from the replica). Off, `pending: true` is the `input-pending` fallback.
 	GetAllServeInputPending bool
+	// GetAllServeInputPoiMinorOnly is FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY (default off): compute a
+	// model.getAll request with `poiOnly` or `minorOnly` (a moderator's POI / minor filter; nothing for
+	// anyone else). Off, a truthy one is the `input-poiOnly` / `input-minorOnly` fallback.
+	GetAllServeInputPoiMinorOnly bool
+	// GetAllServeLevelAbsent is FEED_GO_GETALL_SERVE_LEVEL_ABSENT (default off): compute a signed-in
+	// model.getAll request with no `browsingLevel` at the viewer's saved level (getRequestBrowsingLevel),
+	// as resolveRequestBrowsingLevels fills it. Off, it is the `model-level-absent` fallback.
+	GetAllServeLevelAbsent bool
 	// GetAllNullParity is FEED_GO_GETALL_NULL_PARITY (default off): read a model.getAll input's JSON
 	// nulls as the app's schema does (a refused one is the app's ZodError 400 where it is the only
 	// issue, else the hand-back; `limit: null` is limit 0). Off, a null reads as an absent key.
@@ -689,6 +697,8 @@ func Load() (*Config, error) {
 		GetAllServeInputPage:               boolEnv("FEED_GO_GETALL_SERVE_INPUT_PAGE", false),
 		GetAllServeInputUnknownKey:         boolEnv("FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY", false),
 		GetAllServeInputPending:            boolEnv("FEED_GO_GETALL_SERVE_INPUT_PENDING", false),
+		GetAllServeInputPoiMinorOnly:       boolEnv("FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY", false),
+		GetAllServeLevelAbsent:             boolEnv("FEED_GO_GETALL_SERVE_LEVEL_ABSENT", false),
 		GetAllNullParity:                   boolEnv("FEED_GO_GETALL_NULL_PARITY", false),
 		GetAllServeSortRecentlyAdded:       boolEnv("FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED", false),
 		GetAllServeGallerySettingsMiss:     boolEnv("FEED_GO_GETALL_SERVE_GALLERY_SETTINGS_MISS", false),

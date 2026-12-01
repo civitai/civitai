@@ -47,7 +47,7 @@ import { NotificationToggle } from '~/components/Notifications/NotificationToggl
 import { CosmeticSample } from '~/components/Shop/CosmeticSample';
 import { stickerPurchaseTerms } from '~/components/Sticker/sticker.util';
 import { canPurchaseShopCosmetic } from '~/components/CosmeticShop/shop-item-purchasable';
-import { stickerSurfaceLabels } from '~/shared/utils/sticker-token';
+import { isOrnamentCosmeticData, stickerSurfaceLabels } from '~/shared/utils/sticker-token';
 
 const { charged, free } = stickerSurfaceLabels();
 const stickerSurfaceCopy = [...charged, ...free].join(' and ');
@@ -337,7 +337,9 @@ export const CosmeticShopItemPreviewModal = ({ shopItem, viaShopUserId }: Props)
                     </Stack>
                   ) : cosmetic.type === CosmeticType.Sticker ? (
                     <Text size="sm" align="center" c="dimmed">
-                      You already own this sticker — it&apos;s in your sticker picker.
+                      {isOrnamentCosmeticData(cosmetic.data)
+                        ? 'You own this ornament: hang it on a tree once a day.'
+                        : 'You already own this sticker — it’s in your sticker picker.'}
                     </Text>
                   ) : (
                     <Stack gap={4}>

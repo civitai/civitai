@@ -56,7 +56,7 @@ export const updateEntityAvailabilityHandler = async ({
   input: AvailabilityInput;
 }) => {
   try {
-    // Read before the write, which overwrites the old availability; from the primary so a lagging replica cannot hide Private.
+    // Before the write, which overwrites the old availability.
     const leavesPrivate =
       availability !== Availability.Private &&
       (await priorAvailability(entityType, entityId)) === Availability.Private;
