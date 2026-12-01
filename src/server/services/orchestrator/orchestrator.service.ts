@@ -97,6 +97,7 @@ export function spreadFrameRate(durationSeconds: number | undefined): number | u
 /** The stored (uploader-reported) duration of a video, or undefined when it can't be read. */
 async function storedVideoDuration(imageId: number) {
   try {
+    // primary: the scan is submitted right after upload, before the replica may have the row.
     const image = await dbWrite.image.findUnique({
       where: { id: imageId },
       select: { metadata: true },

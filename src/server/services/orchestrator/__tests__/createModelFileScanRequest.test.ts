@@ -895,7 +895,7 @@ describe('createImageIngestionRequest video frame sampling', () => {
   });
 
   it.each([240, 480, 3000])(
-    'spreads a second extraction to at least 90%% of a %ss video',
+    'spreads a second extraction to at least 90 percent of a %ss video',
     async (duration) => {
       storedDuration(duration);
       await submitVideo();
