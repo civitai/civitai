@@ -12,7 +12,7 @@ import { assertCrucibleVisible } from '~/server/services/crucible.service';
 import { getFeatureFlags } from '~/server/services/feature-flags.service';
 import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
 import { getModelVisibleToViewer } from '~/server/services/model-visibility.service';
-import { credentialViews } from '~/server/auth/full-user-credential';
+import { credentialViews, ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import {
   getPostDetailVisibility,
   postDetailReader,
@@ -307,7 +307,7 @@ export const commentSurfaces: Record<CommentEntityType, CommentSurface> = {
     assertVisible: async (imageId, ctx, view) =>
       void (await assertImageVisibleToViewer({
         id: imageId,
-        userId: ctx.user?.id,
+        userId: ownerOrModeratorViewer(ctx)?.id,
         isModerator: ctx.user?.isModerator,
         ownerSeesHeld: view?.ownerSeesHeld ?? false,
       })),

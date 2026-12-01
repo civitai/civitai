@@ -2,6 +2,11 @@ import { Prisma } from '@prisma/client';
 import { dbRead, dbWrite } from '~/server/db/client';
 import type { AutoFeatureSchema } from '~/server/schema/home-block.schema';
 import { homeBlockCacheBust } from '~/server/services/home-block-cache.service';
+import {
+  readAutoFeatureExclusionFlag,
+  withoutExcluded,
+} from '~/server/services/curation-exclusion.service';
+import { runSelector } from '~/server/services/curation-selector.service';
 import { getFeaturedCollectionsState } from '~/server/jobs/refresh-featured-collections-eligibility';
 import { CollectionItemStatus, HomeBlockType } from '~/shared/utils/prisma/enums';
 import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
@@ -14,6 +19,8 @@ import {
   isAutoFeaturedRow,
 } from '~/server/common/auto-feature';
 import { intervalDays } from '~/server/utils/sql-interval';
+import { chunkIds } from '~/utils/array-helpers';
+import { hasBlockMarkerSql } from '~/server/common/image-visibility';
 
 export type AutoFeatureCandidate = {
   imageId: number;
@@ -220,7 +227,7 @@ export function buildCandidatesQuery({
     )
     -- Only reactions since curation: the score's age clock starts at curatedAt, so counting older
     -- reactions would let a re-curated image carry its whole history into a fresh decay window.
-    SELECT c."imageId", i."userId", c."collectionId", c."curatedAt",
+    SELECT c."imageId", i."userId", c."collectionId", c."curatedAt", i.type::text AS type,
            (SELECT count(*) FROM "ImageReaction" r
             WHERE r."imageId" = c."imageId" AND r."createdAt" >= c."curatedAt") AS reactions
     FROM cand c
@@ -232,6 +239,7 @@ export function buildCandidatesQuery({
       AND NOT i.poi
       AND NOT i.minor
       AND i."needsReview" IS NULL
+      AND NOT ${hasBlockMarkerSql('i')}
       AND u."deletedAt" IS NULL
       AND u."bannedAt" IS NULL
       AND u.id > 0
@@ -245,16 +253,53 @@ export function buildCandidatesQuery({
   `;
 }
 
+// The view evaluates per row: cheap probed by id, but as an EXISTS inside the candidate query the
+// planner evaluates far more of it. Hence a lookup after, in small batches.
+const SERVABLE_BATCH = 100;
+
+export const buildServableSql = (imageIds: number[]) => Prisma.sql`
+  SELECT u.id AS "imageId" FROM unnest(${imageIds}::int[]) AS u(id)
+  JOIN "KnightsImageGate" g ON g."imageId" = u.id
+  WHERE g.servable`;
+
+/**
+ * `rows` without images the shared image gate ("KnightsImageGate") does not mark servable; no gate
+ * row is not servable. Videos and audio bypass the gate, which marks every non-image unservable, so
+ * they keep only the candidate query's checks until a video gate exists.
+ */
+export async function withoutUnservable<T extends { imageId: number; type: string }>(
+  rows: T[],
+  query: (sql: Prisma.Sql) => Promise<{ imageId: number }[]> = (sql) => dbRead.$queryRaw(sql)
+) {
+  // Anything not known to be video or audio is treated as an image, so it must pass the gate.
+  const isImage = (r: T) => r.type !== 'video' && r.type !== 'audio';
+  const images = rows.filter(isImage).map((r) => r.imageId);
+  const servable = new Set<number>();
+  for (const batch of chunkIds(images, SERVABLE_BATCH))
+    for (const r of await query(buildServableSql(batch))) servable.add(r.imageId);
+  return rows.filter((r) => !isImage(r) || servable.has(r.imageId));
+}
+
 async function fetchCandidates(args: {
   collectionIds: number[];
   targetCollectionId: number;
   windowDays: number;
 }) {
   const rows = await dbRead.$queryRaw<
-    { imageId: number; userId: number; collectionId: number; curatedAt: Date; reactions: bigint }[]
+    {
+      imageId: number;
+      userId: number;
+      collectionId: number;
+      curatedAt: Date;
+      type: string;
+      reactions: bigint;
+    }[]
   >(buildCandidatesQuery(args));
 
-  return rows.map((r) => ({ ...r, reactions: Number(r.reactions) }));
+  return (await withoutUnservable(rows)).map(({ type: _type, ...r }) => ({
+    ...r,
+    reactions: Number(r.reactions),
+  }));
 }
 
 /**
@@ -346,7 +391,7 @@ export async function runAutoFeatureImages({
   if (eligible === null) return { reason: 'eligibility-state-missing' as const };
   if (eligible.length === 0) return { reason: 'no-eligible-collections' as const };
 
-  const [candidates, counts] = await Promise.all([
+  const [fetched, counts] = await Promise.all([
     fetchCandidates({
       collectionIds: eligible,
       targetCollectionId: config.collectionId,
@@ -358,6 +403,20 @@ export async function runAutoFeatureImages({
       autoFeatureUserId,
     }),
   ]);
+
+  const exclusionFlag = await readAutoFeatureExclusionFlag();
+  const { candidates: unexcluded, excluded } = await withoutExcluded(fetched, exclusionFlag);
+
+  const dryRun = dryRunOverride ?? config.dryRun;
+  const selection = await runSelector(unexcluded, exclusionFlag, {
+    dryRun: dryRun || config.selectorDryRun,
+    collectionId: config.collectionId,
+    userId: autoFeatureUserId,
+  });
+  // A live selector that could not judge this run's candidates must not let them through unjudged.
+  if (selection.status === 'skip' && !(dryRun || config.selectorDryRun))
+    return { reason: `selector-${selection.reason}` as const };
+  const { candidates, ...selector } = selection;
 
   // Derived from the clock rather than stored, so a missed run doesn't park the rotation on one
   // collection: any two consecutive runs land on different offsets.
@@ -372,12 +431,21 @@ export async function runAutoFeatureImages({
     rotationOffset,
   });
 
-  const dryRun = dryRunOverride ?? config.dryRun;
   const summary = {
     dryRun,
     windowDays: config.windowDays,
     capWindowDays: config.capWindowDays,
-    candidates: candidates.length,
+    // Before exclusion; `excluded` of them were dropped.
+    candidates: fetched.length,
+    excluded,
+    exclusionFlag,
+    selector: {
+      ...selector,
+      dryRun: dryRun || config.selectorDryRun,
+      // Candidates into and out of the selector: the pager's signal (`trackSelectorZeroRuns`).
+      before: unexcluded.length,
+      after: candidates.length,
+    },
     // What the caps were applied to, and what they refused. A short run is legitimate — the caps
     // doing their job — but it is otherwise indistinguishable from the job not running at all,
     // which is the shape of a 79-hour outage nobody noticed in August.

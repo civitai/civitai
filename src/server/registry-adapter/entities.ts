@@ -11,6 +11,11 @@ import {
   deriveCollectionMajors,
   exportedCollections,
   manifestHistory,
+  manifestHistoryAsOf,
+} from '~/server/registry-adapter/collection-schema';
+import type {
+  EnforcedManifest,
+  MajorDerivation,
 } from '~/server/registry-adapter/collection-schema';
 import type { ListingStoreFields } from '~/server/registry-adapter/catalog-source';
 import type { ApprovedRelease } from '~/server/registry-adapter/release';
@@ -79,6 +84,11 @@ export type CatalogApp = {
     status: string;
     contentRating: string;
     manifest: unknown;
+    /**
+     * `app_blocks.updated_at`: the enforced manifest's revision, which cuts the approved history
+     * (`manifestHistoryAsOf`). Absent or null: no cut.
+     */
+    updatedAt?: Date | null;
   } | null;
   /** Approved publish requests of the block, in review order. */
   approved: Array<{ id: string } & Omit<ApprovedRelease, 'slug'>>;
@@ -94,6 +104,16 @@ export type DocStreamApp = {
   block: CatalogApp['block'];
   approved: CatalogApp['approved'];
 };
+
+/**
+ * A block's enforced manifest and its revision, as `manifestHistoryAsOf` takes them: every
+ * derivation of an app's majors here is the approved history AS OF the block it was read with.
+ */
+export function enforcedManifestOfBlock(
+  block: Pick<NonNullable<CatalogApp['block']>, 'manifest' | 'updatedAt'>
+): EnforcedManifest {
+  return { manifest: block.manifest, revision: block.updatedAt?.toISOString() ?? null };
+}
 
 /**
  * The content rating an app entity publishes: the listing's if known ({@link isKnownRating},
@@ -430,7 +450,7 @@ export function buildEntities(
     const publishable = block !== null && block.status === 'approved';
 
     const derivation = publishable
-      ? deriveCollectionMajors(manifestHistory(app.approved, block.manifest))
+      ? deriveCollectionMajors(manifestHistoryAsOf(app.approved, enforcedManifestOfBlock(block)))
       : null;
 
     const exported = publishable
@@ -438,12 +458,25 @@ export function buildEntities(
       : new Set<string>();
     const releases = new Map<string, Entity>();
     if (publishable && derivation) {
+      // A release reviewed AFTER the block's revision is outside the history as of it. That is not
+      // only a read race: a backfilled release (`backfillPublishRequest`) is approved with
+      // `reviewedAt = now()` and never writes the block row, so it stays outside until something
+      // else does. It is still a release, published as it was before the cut: its collections come
+      // from the uncut history, derived only when such a release exists. The schemas and streams
+      // keep the cut derivation.
+      let uncut: MajorDerivation | null = null;
+      const collectionMajorsOf = (id: string): ReadonlyMap<string, number> =>
+        derivation.stepMajors.get(id) ??
+        (uncut ??= deriveCollectionMajors(
+          manifestHistory(app.approved, block.manifest)
+        )).stepMajors.get(id) ??
+        new Map<string, number>();
       for (const r of app.approved) {
         const skipRelease = (reason: string) =>
           onSkip(`release ${r.id} of ${slug} skipped: ${reason}`);
         const urn = urnOrSkip({ kind: 'release', slug, version: r.version }, skipRelease);
         if (urn === null) continue;
-        const collectionUrns = [...(derivation.stepMajors.get(r.id) ?? new Map<string, number>())]
+        const collectionUrns = [...collectionMajorsOf(r.id)]
           .filter(([collection]) => exported.has(collection))
           .map(([collection, major]) => [
             collection,

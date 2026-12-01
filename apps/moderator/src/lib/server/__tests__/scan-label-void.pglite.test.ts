@@ -18,7 +18,12 @@ import {
 
 // Every call here is handed the PGlite client; the default clients must never be reached.
 vi.mock('../db', () => ({ dbRead: null, dbWrite: null }));
-import { readVoidCounts, voidBlockedElsewhere } from '../scan-label-void';
+import {
+  readVoidCounts,
+  runBlockedElsewhereVoid,
+  voidBlockedElsewhere,
+  VoidAborted,
+} from '../scan-label-void';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const migration = (name: string) =>
@@ -255,8 +260,59 @@ describe('voidBlockedElsewhere', () => {
     expect(await metrics()).toEqual(before);
   });
 
+  // Small batches put range edges between the seeded items, so an item counted twice or skipped shows.
+  it('counts and voids the same items in batches of any size', async () => {
+    const whole = await readVoidCounts(db, 1_000);
+    for (const size of [1, 2, 5]) expect(await readVoidCounts(db, size)).toEqual(whole);
+
+    expect(await voidBlockedElsewhere(db, 2)).toEqual([
+      ids.blocked,
+      ids.alreadyBlocked,
+      ids.imageMissing,
+      ids.lapsed,
+      ids.released,
+    ]);
+    expect(await readVoidCounts(db, 5)).toMatchObject({ inScope: 0, voided: 5 });
+  });
+
   it('is a no-op the second time', async () => {
     await voidBlockedElsewhere(db);
     expect(await voidBlockedElsewhere(db)).toEqual([]);
+  });
+  it('a dry run reports the void, passes every check and writes nothing', async () => {
+    const run = await runBlockedElsewhereVoid(db, { apply: false, size: 2 });
+    expect(run.voided).toBe(5);
+    expect(Object.values(run.checks).every(Boolean)).toBe(true);
+    expect(await statusOf(ids.blocked)).toMatchObject({ status: 'open' });
+  });
+
+  // PGlite has one session, so this write lands inside the run's transaction, after its first count:
+  // the void then takes an id that was not in scope at the start, and the run must stop.
+  it('stops, writing nothing, when the void takes an id that was not in scope at the start', async () => {
+    const late = ids.unblocked;
+    const run = runBlockedElsewhereVoid(db, {
+      apply: true,
+      expected: 5,
+      beforeVoid: async () => {
+        await pg.query(
+          `UPDATE "Image" SET "ingestion" = 'Blocked'
+           WHERE id = (SELECT "imageId" FROM "ScanLabelItem" WHERE id = $1)`,
+          [late]
+        );
+      },
+    });
+    const err = await run.catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(VoidAborted);
+    const { report } = err as VoidAborted;
+    expect(report?.voidedIds).toContain(late);
+    expect(report?.checks.voidedSubsetOfStart).toBe(false);
+    expect(await statusOf(ids.blocked)).toMatchObject({ status: 'open' });
+  });
+
+  it('refuses an apply whose --expect is not the in-scope count', async () => {
+    await expect(runBlockedElsewhereVoid(db, { apply: true, expected: 4 })).rejects.toThrow(
+      'in scope is 5, --expect was 4: nothing written'
+    );
+    expect(await statusOf(ids.blocked)).toMatchObject({ status: 'open' });
   });
 });

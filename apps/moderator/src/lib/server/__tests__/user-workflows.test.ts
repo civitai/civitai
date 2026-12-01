@@ -14,7 +14,9 @@ process.env.ORCHESTRATOR_ACCESS_TOKEN = 'test-token';
 const logToAxiom = vi.fn(async (_data: Record<string, unknown>) => undefined);
 vi.mock('../axiom', () => ({ logToAxiom }));
 
-const { getUserGeneratedWorkflows } = await import('../user-workflows.service');
+const { getUserGeneratedWorkflows, MAX_RESOURCES_PER_WORKFLOW } = await import(
+  '../user-workflows.service'
+);
 
 const fetchMock = vi.fn();
 
@@ -186,6 +188,68 @@ describe('getUserGeneratedWorkflows', () => {
       { id: 'z.png', reason: 'siteRestricted' },
     ]);
     expect(JSON.stringify(page)).not.toContain('https://blobs/');
+  });
+
+  it('carries no url or signed field on a withheld output', async () => {
+    respond({
+      items: [
+        {
+          id: '5-20260818171734278',
+          steps: [
+            {
+              $type: 'imageGen',
+              output: {
+                images: [
+                  {
+                    id: 'w.png',
+                    url: 'https://blobs/w.png?sig=1',
+                    urlExpiresAt: '2026-11-30T00:00:00Z',
+                    previewUrl: 'https://blobs/w-preview.png?sig=2',
+                    previewUrlExpiresAt: '2026-11-30T00:00:00Z',
+                    available: false,
+                    blockedReason: 'tos',
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+      next: null,
+    });
+
+    const [w] = (await getUserGeneratedWorkflows(7)).items;
+
+    expect(Object.keys(w.withheld[0]).sort()).toEqual(['id', 'reason']);
+  });
+
+  it('links each workflow to the orchestrator dashboard only where one is configured', async () => {
+    const body = { items: [{ id: '5-20260818171734279', steps: [] }], next: null };
+    respond(body);
+    process.env.ORCHESTRATOR_DASHBOARD_URL = 'https://dashboard.example/';
+    try {
+      expect((await getUserGeneratedWorkflows(7)).items[0].dashboardUrl).toBe(
+        'https://dashboard.example/job-search?workflow=5-20260818171734279'
+      );
+    } finally {
+      delete process.env.ORCHESTRATOR_DASHBOARD_URL;
+    }
+    respond(body);
+    expect((await getUserGeneratedWorkflows(7)).items[0].dashboardUrl).toBeNull();
+  });
+
+  it('keeps at most MAX_RESOURCES_PER_WORKFLOW resources per workflow', async () => {
+    const resources = Array.from({ length: MAX_RESOURCES_PER_WORKFLOW + 10 }, (_, i) => ({
+      id: i + 1,
+    }));
+    respond({
+      items: [{ id: '5-20260818171734280', metadata: { resources }, steps: [] }],
+      next: null,
+    });
+
+    const [w] = (await getUserGeneratedWorkflows(7)).items;
+
+    expect(w.resources).toHaveLength(MAX_RESOURCES_PER_WORKFLOW);
   });
 
   it('lists the resources from workflow, params and step metadata, once each', async () => {

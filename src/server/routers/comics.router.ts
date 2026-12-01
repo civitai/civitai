@@ -58,10 +58,13 @@ import {
   stripNsfwPanelImages,
 } from '~/server/services/comics/public-comics.service';
 import {
+  hasBlockMarker,
   hasBlockMarkerSql,
   imageNotRestrictedWhere,
   imageRestrictionSelect,
   isImageServable,
+  isImageShownToViewer,
+  isLevelShownOnDomain,
   ownerMediaAllowedWhere,
   type RestrictableImage,
 } from '~/server/common/image-visibility';
@@ -71,10 +74,14 @@ import {
   getOrchestratorToken,
 } from '~/server/orchestrator/get-orchestrator-token';
 import {
+  MAX_SELECTED_IMAGE_IDS,
   panelSourceImageUrl,
+  selectableCandidateKey,
+  selectedImageIdsOf,
   viewerPanelMetadata,
   type ViewerCandidate,
 } from '~/server/services/comics/panel-metadata';
+import { planCandidateSlots, type CandidateEntry } from '~/server/services/comics/panel-candidates';
 import { pollIterationWorkflow } from '~/server/services/orchestrator/poll-iteration';
 import { assertCanGenerate, getUserQueueStatus } from '~/server/services/orchestrator/queue-limits';
 import { getWorkflow, updateWorkflow } from '~/server/services/orchestrator/workflows';
@@ -123,12 +130,11 @@ import {
 import { signalClient } from '~/utils/signal-client';
 import { comicsSearchIndex } from '~/server/search-index';
 import {
-  hasSafeBrowsingLevel,
   nsfwBrowsingLevelsFlag,
   orchestratorNsfwLevelMap,
 } from '~/shared/constants/browsingLevel.constants';
 import { Flags } from '~/shared/utils/flags';
-import { EARLY_ACCESS_CONFIG } from '~/server/common/constants';
+import { EARLY_ACCESS_CONFIG, PG_INT4_MAX } from '~/server/common/constants';
 import { hasEntityAccess } from '~/server/services/common.service';
 import {
   createMultiAccountBuzzTransaction,
@@ -255,6 +261,27 @@ async function submitComicGeneration({
  * ("pg", "pg13", "r"…); without this, downstream `isMature`/flag checks
  * silently coerce the string to NaN and treat mature candidates as safe.
  */
+/**
+ * A blocked output's url, only when the orchestrator served a preview in its place (`canUpgrade`).
+ * Under any other block the url is the output itself, which is never returned.
+ */
+function withheldPreviewUrl(output: { blockedReason?: string | null; url?: unknown } | undefined) {
+  return output?.blockedReason === 'canUpgrade' && typeof output.url === 'string' && output.url
+    ? output.url
+    : null;
+}
+
+/** Orchestrator error text can quote an input's URL. */
+const withoutUrls = (text: string) => text.replace(/https?:\/\/\S+/g, '[link]');
+/** A panel's stored error text, which rows written before the scrub may still hold with a URL. */
+const storedErrorText = (text: string | null) => text && withoutUrls(text);
+
+/** `panel` with its stored error text, if it carries one, through `storedErrorText`. */
+const withStoredErrorText = <T extends object>(panel: T): T =>
+  'errorMessage' in panel && typeof panel.errorMessage === 'string'
+    ? { ...panel, errorMessage: storedErrorText(panel.errorMessage) }
+    : panel;
+
 function normalizeCandidateNsfwLevel(value: unknown): number | undefined {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
   if (typeof value === 'string') {
@@ -291,7 +318,7 @@ export function getOrchestratorErrorMessage(error: unknown): string {
   if (lower.includes('insufficient') || lower.includes('buzz')) {
     return 'Insufficient Buzz balance to generate this panel.';
   }
-  return `Generation failed: ${msg}`;
+  return `Generation failed: ${withoutUrls(msg)}`;
 }
 
 /** Send a ComicPanelUpdate signal so the workspace page can update without polling. */
@@ -432,11 +459,16 @@ const comicModelEnum = z.enum([
   'Grok',
 ]);
 
+const selectedImageIdsSchema = z
+  .array(z.number().int().positive().max(PG_INT4_MAX))
+  .max(MAX_SELECTED_IMAGE_IDS)
+  .optional();
+
 const createPanelSchema = z.object({
   projectId: z.number().int(),
   chapterPosition: z.number().int().min(0),
   referenceIds: z.array(z.number().int()).optional(),
-  selectedImageIds: z.array(z.number().int()).optional(),
+  selectedImageIds: selectedImageIdsSchema,
   prompt: z.string().min(1).max(2000),
   useContext: z.boolean().default(true),
   referencePanelId: z.number().int().optional(),
@@ -525,7 +557,7 @@ const enhancePanelSchema = z.object({
   projectId: z.number().int(),
   chapterPosition: z.number().int().min(0),
   referenceIds: z.array(z.number().int()).optional(),
-  selectedImageIds: z.array(z.number().int()).optional(),
+  selectedImageIds: selectedImageIdsSchema,
   sourceImageUrl: uploadKeySchema,
   sourceImageWidth: z.number().int().positive(),
   sourceImageHeight: z.number().int().positive(),
@@ -543,7 +575,7 @@ const iterateGenerateSchema = z.object({
   projectId: z.number().int(),
   chapterPosition: z.number().int().min(0),
   referenceIds: z.array(z.number().int()).optional(),
-  selectedImageIds: z.array(z.number().int()).optional(),
+  selectedImageIds: selectedImageIdsSchema,
   // For txt2img (no source image)
   prompt: z.string().min(1).max(2000),
   aspectRatio: z.string().default('3:4'),
@@ -713,7 +745,7 @@ async function assertReferencePanelImageUnblocked(
   if (panel?.imageUrl) await assertStoredImageUrlsUnblocked([panel.imageUrl]);
 }
 
-type ViewerCtx = Parameters<typeof actsAsModerator>[0];
+type ViewerCtx = Parameters<typeof actsAsModerator>[0] & { features: { isGreen?: boolean } };
 type PanelImageRow = Parameters<typeof blockLeavesMedia>[0];
 type PanelMediaRow = { imageUrl: string | null; metadata: unknown };
 /** How a read builds panel metadata: by default for the panel's owner, with every source image the
@@ -722,6 +754,9 @@ type PanelDisplay<P> = {
   isOwner?: boolean;
   keepSourceImage?: (value: string) => boolean;
   withheld?: (panel: P) => boolean;
+  /** False for a copy that is stored: the domain's level rule is skipped, and selected ids are
+   *  copied unchecked. Every read applies both again through this function. */
+  viewerRules?: boolean;
 };
 
 const candidateKeyOf = (entry: unknown) =>
@@ -745,14 +780,26 @@ function storedImageKeys(metadata: unknown) {
 async function panelsForViewer<P extends PanelMediaRow & { image?: PanelImageRow | null }>(
   panels: P[],
   ctx: ViewerCtx,
-  { isOwner = true, keepSourceImage = () => true, withheld = () => false }: PanelDisplay<P> = {}
+  {
+    isOwner = true,
+    keepSourceImage = () => true,
+    withheld = () => false,
+    viewerRules = true,
+  }: PanelDisplay<P> = {}
 ): Promise<(Omit<P, 'metadata'> & { metadata: Record<string, unknown> | null })[]> {
   const moderator = actsAsModerator(ctx);
+  const isGreen = !!ctx.features.isGreen;
   const mediaRefused = (panel: P) =>
     !!panel.image && !blockLeavesMedia(panel.image, ctx.user?.id, moderator);
   const keys = panels.filter((p) => !mediaRefused(p)).flatMap((p) => storedImageKeys(p.metadata));
-  const refused = await refusedImageKeys([...new Set(keys)], ctx);
-  return panels.map((panel) => {
+  const selectedIds = [...new Set(panels.flatMap((p) => selectedImageIdsOf(p.metadata)))];
+  const [refused, shownSelectedIds] = await Promise.all([
+    refusedImageKeys([...new Set(keys)], ctx, viewerRules && isGreen),
+    viewerRules ? shownImageIds(selectedIds, ctx, isGreen) : new Set(selectedIds),
+  ]);
+  const keepSelectedImageId = (id: number) => shownSelectedIds.has(id);
+  return panels.map((stored) => {
+    const panel = withStoredErrorText(stored);
     if (mediaRefused(panel))
       return {
         ...panel,
@@ -761,6 +808,7 @@ async function panelsForViewer<P extends PanelMediaRow & { image?: PanelImageRow
           isOwner,
           keepSourceImage: () => false,
           withheld: true,
+          keepSelectedImageId,
         }),
       };
     return {
@@ -770,6 +818,8 @@ async function panelsForViewer<P extends PanelMediaRow & { image?: PanelImageRow
         keepSourceImage: (value) => !refused.has(value) && keepSourceImage(value),
         withheld: withheld(panel),
         keepCandidateKey: (key) => !refused.has(key),
+        keepCandidateLevel: (level) => !viewerRules || isLevelShownOnDomain(level, isGreen),
+        keepSelectedImageId,
       }),
     };
   });
@@ -780,15 +830,26 @@ async function panelsForViewer<P extends PanelMediaRow & { image?: PanelImageRow
 async function panelForViewer<P extends PanelMediaRow>(
   panel: P,
   image: PanelImageRow | null,
-  ctx: ViewerCtx
+  ctx: ViewerCtx,
+  display: Pick<PanelDisplay<P>, 'viewerRules'> = {}
 ) {
-  const [{ image: _image, ...shown }] = await panelsForViewer([{ ...panel, image }], ctx);
+  const [{ image: _image, ...shown }] = await panelsForViewer([{ ...panel, image }], ctx, display);
   return shown;
 }
 
+type LockedSlot = {
+  requiresUnlock: true;
+  blockedReason: string;
+  blurredPreviewUrl: null;
+  nsfwLevel: number | null;
+};
+
 /** A poll's media as `panelForViewer` gives it: its image only when the block leaves it the viewer,
- *  and only the candidate keys it leaves them. A refused candidate is dropped, not sent keyless. */
-async function polledMediaForViewer<C extends { key?: string; requiresUnlock?: true }>(
+ *  and only the candidate keys it leaves them. A refused candidate is dropped, not sent keyless; one
+ *  whose level the domain does not show is sent as a locked slot. */
+async function polledMediaForViewer<
+  C extends { key?: string; requiresUnlock?: true; nsfwLevel?: number | null }
+>(
   polled: {
     imageUrl: string | null;
     candidates?: C[];
@@ -797,24 +858,50 @@ async function polledMediaForViewer<C extends { key?: string; requiresUnlock?: t
   image: PanelImageRow | null,
   ctx: ViewerCtx
 ) {
-  const keyed = [
-    ...(polled.candidates ?? []).filter((c) => c.key),
-    ...(polled.candidateImages ?? []).map((key) => ({ key })),
-  ];
+  const levels = new Map(
+    (polled.candidates ?? []).flatMap((c) => {
+      const key = selectableCandidateKey(c);
+      return key ? [[key, c.nsfwLevel ?? null] as const] : [];
+    })
+  );
+  const keys = [...new Set([...levels.keys(), ...(polled.candidateImages ?? [])])];
   const shown = await panelForViewer(
-    { imageUrl: polled.imageUrl, metadata: { candidateImages: keyed } },
+    {
+      imageUrl: polled.imageUrl,
+      metadata: {
+        candidateImages: keys.map((key) => ({ key, nsfwLevel: levels.get(key) ?? null })),
+      },
+    },
     image,
     ctx
   );
-  const kept = new Set(
-    ((shown.metadata?.candidateImages ?? []) as ViewerCandidate[]).flatMap((c) =>
-      c.key ? [c.key] : []
-    )
-  );
+  // One shown entry per key, in order.
+  const verdicts = (shown.metadata?.candidateImages ?? []) as ViewerCandidate[];
+  const kept = new Set(keys.filter((_, i) => verdicts[i]?.key));
+  const locked = new Set(keys.filter((_, i) => verdicts[i]?.requiresUnlock));
   return {
     imageUrl: shown.imageUrl,
     ...(polled.candidates && {
-      candidates: polled.candidates.filter((c) => c.requiresUnlock || (c.key && kept.has(c.key))),
+      candidates: polled.candidates.flatMap<C | LockedSlot>((c) => {
+        const key = selectableCandidateKey(c);
+        if (!key) {
+          if (!c.requiresUnlock) return [];
+          const { key: _held, ...marker } = c;
+          return [marker as C];
+        }
+        return kept.has(key)
+          ? [c]
+          : locked.has(key)
+          ? [
+              {
+                requiresUnlock: true as const,
+                blockedReason: 'siteRestricted',
+                blurredPreviewUrl: null,
+                nsfwLevel: c.nsfwLevel ?? null,
+              },
+            ]
+          : [];
+      }),
     }),
     ...(polled.candidateImages && {
       candidateImages: polled.candidateImages.filter((key) => kept.has(key)),
@@ -822,19 +909,26 @@ async function polledMediaForViewer<C extends { key?: string; requiresUnlock?: t
   };
 }
 
-/** The stored keys in `values` whose Image rows the viewer may not be served: each row must pass
- *  `isImageServable` and `blockLeavesMedia`. A key with no Image row is not refused. */
-async function refusedImageKeys(values: string[], ctx: ViewerCtx) {
+/** The one decision whether a comics response may show the viewer an image: `isImageShownToViewer`
+ *  for the domain, and the media a block leaves them. */
+function isRowShownToViewer(
+  row: PanelImageRow & RestrictableImage,
+  ctx: ViewerCtx,
+  isGreen: boolean
+) {
+  return (
+    isImageShownToViewer(row, ctx.user?.id, isGreen) &&
+    blockLeavesMedia(row, ctx.user?.id, actsAsModerator(ctx))
+  );
+}
+
+/** The stored keys in `values` whose Image rows `isRowShownToViewer` refuses. A key with no Image
+ *  row is not refused. */
+async function refusedImageKeys(values: string[], ctx: ViewerCtx, isGreen: boolean) {
   if (!values.length) return new Set<string>();
   const rows = await primarySourceRows(values);
-  const moderator = actsAsModerator(ctx);
   return new Set(
-    rows
-      .filter(
-        (row) =>
-          !isImageServable(row, ctx.user?.id) || !blockLeavesMedia(row, ctx.user?.id, moderator)
-      )
-      .map((row) => row.url)
+    rows.filter((row) => !isRowShownToViewer(row, ctx, isGreen)).map((row) => row.url)
   );
 }
 
@@ -855,32 +949,33 @@ const referenceImageSelect = {
 } as const;
 
 /** The reference images of every comics response go through here (the same guard as
- *  `panelsForViewer`): only the images the viewer may be served and a block leaves them, and on a
- *  `safeOnly` read only those with a safe level, without the fields that decide the block. */
+ *  `panelsForViewer`): only the images `isImageShownToViewer` shows the viewer and a block leaves
+ *  them, without the fields that decide the block. */
 function referenceForViewer<
   E extends { image: PanelImageRow & RestrictableImage & { id: number; url: string } },
   R extends { images: E[] }
->(
-  reference: R & { images: E[] },
-  ctx: ViewerCtx,
-  { safeOnly = false }: { safeOnly?: boolean } = {}
-) {
-  const moderator = actsAsModerator(ctx);
+>(reference: R & { images: E[] }, ctx: ViewerCtx, { isGreen = false }: { isGreen?: boolean } = {}) {
   const { images, ...rest } = reference;
   return {
     ...rest,
     images: images
-      .filter(
-        ({ image }) =>
-          isImageServable(image, ctx.user?.id) &&
-          blockLeavesMedia(image, ctx.user?.id, moderator) &&
-          (!safeOnly || !image.nsfwLevel || hasSafeBrowsingLevel(image.nsfwLevel))
-      )
+      .filter(({ image }) => isRowShownToViewer(image, ctx, isGreen))
       .map(({ image, ...entry }: E) => {
         const { ingestion: _ingestion, blockedFor: _blockedFor, ...shown } = image;
         return { ...entry, image: shown };
       }),
   };
+}
+
+/** The ids in `ids` whose Image rows `isRowShownToViewer` shows. */
+async function shownImageIds(ids: number[], ctx: ViewerCtx, isGreen: boolean) {
+  if (!ids.length) return new Set<number>();
+  // primary: a block or re-rating must show up on the next read, not after replica lag.
+  const rows = await dbWrite.image.findMany({
+    where: { id: { in: ids } },
+    select: { id: true, ...imageRestrictionSelect, ...coverBlockSelect },
+  });
+  return new Set(rows.filter((row) => isRowShownToViewer(row, ctx, isGreen)).map((row) => row.id));
 }
 
 async function primarySourceRows(urls: string[]) {
@@ -893,23 +988,36 @@ async function primarySourceRows(urls: string[]) {
 
 // Shared helper: resolve a reference's images for generation
 async function getReferenceImages(referenceId: number) {
-  const reference = await dbRead.comicReference.findUnique({
+  // primary: a block or a finished scan must show up on the next read, not after replica lag.
+  const reference = await dbWrite.comicReference.findUnique({
     where: { id: referenceId },
     select: {
       name: true,
       images: {
         orderBy: { position: 'asc' },
         include: {
-          image: { select: { id: true, url: true, width: true, height: true, blockedFor: true } },
+          image: {
+            select: {
+              id: true,
+              url: true,
+              width: true,
+              height: true,
+              blockedFor: true,
+              nsfwLevel: true,
+              ingestion: true,
+            },
+          },
         },
       },
     },
   });
 
   if (!reference) return { referenceName: '', refImages: [], skipped: false };
-  // A blocked image is never sent to a generation.
+  // Only a scanned image with no block marker is sent to a generation; one still scanning waits.
   const refImages = reference.images
-    .filter((ri) => !ri.image.blockedFor)
+    .filter(
+      ({ image }) => image.ingestion === ImageIngestionStatus.Scanned && !hasBlockMarker(image)
+    )
     .map((ri) => ({
       imageId: ri.image.id,
       url: getEdgeUrl(ri.image.url, { original: true }),
@@ -1266,27 +1374,10 @@ export const comicsRouter = router({
         // On green, strip NSFW cover/hero/thumbnail images so the card is still
         // visible and navigable but doesn't display mature imagery. This route is
         // protected so the viewer is always logged in — allow PG + PG13.
-        const moderator = actsAsModerator(ctx);
-        const { coverImage: servableCover } = withServableCover(
-          p,
-          'coverImage',
-          ctx.user.id,
-          moderator
-        );
-        const { heroImage: servableHero } = withServableCover(
-          p,
-          'heroImage',
-          ctx.user.id,
-          moderator
-        );
-        const coverImage =
-          ctx.features.isGreen && servableCover && !hasSafeBrowsingLevel(servableCover.nsfwLevel)
-            ? null
-            : servableCover;
-        const heroImage =
-          ctx.features.isGreen && servableHero && !hasSafeBrowsingLevel(servableHero.nsfwLevel)
-            ? null
-            : servableHero;
+        const shown = <I extends PanelImageRow & RestrictableImage>(image: I | null) =>
+          image && isRowShownToViewer(image, ctx, !!ctx.features.isGreen) ? image : null;
+        const coverImage = shown(p.coverImage);
+        const heroImage = shown(p.heroImage);
         const safeThumbnailUrl =
           ctx.features.isGreen && Flags.intersects(p.nsfwLevel, nsfwBrowsingLevelsFlag)
             ? null
@@ -1444,7 +1535,7 @@ export const comicsRouter = router({
         ),
         chapters,
         references: references.map((ref) =>
-          referenceForViewer(ref, ctx, { safeOnly: ctx.features.isGreen })
+          referenceForViewer(ref, ctx, { isGreen: !!ctx.features.isGreen })
         ),
         hiddenReason: projectHiddenReason,
         metrics: {
@@ -1535,17 +1626,23 @@ export const comicsRouter = router({
         const rows = sourceRows.filter((row) => row.url === value);
         return (
           rows.length > 0 &&
-          rows.every(
-            (row) =>
-              isImageServable(row, ctx.user.id) &&
-              blockLeavesMedia(row, ctx.user.id, actsAsModerator(ctx)) &&
-              (!ctx.features.isGreen || hasSafeBrowsingLevel(row.nsfwLevel))
-          )
+          rows.every((row) => isRowShownToViewer(row, ctx, !!ctx.features.isGreen))
         );
       };
       return {
         ...chapter,
-        panels: await panelsForViewer(chapter.panels, ctx, { isOwner, keepSourceImage, withheld }),
+        panels: (
+          await panelsForViewer(chapter.panels, ctx, { isOwner, keepSourceImage, withheld })
+        ).map((panel) => {
+          const shown = {
+            ...panel,
+            errorMessage: storedErrorText(panel.errorMessage),
+          };
+          // The uploader keeps the id and meta of their own image, to fix what holds it back.
+          const hidden = !panel.imageUrl && panel.image?.userId !== ctx.user.id;
+          if (!hidden) return shown;
+          return { ...shown, imageId: null, image: panel.image && { ...panel.image, meta: null } };
+        }),
       };
     }),
 
@@ -1644,7 +1741,7 @@ export const comicsRouter = router({
           // Reference IDs from @mentioned characters - fetched server-side
           referenceIds: z.array(z.number().int().positive()).optional(),
           // Optional filter for specific images when user manually selected
-          selectedImageIds: z.array(z.number().int().positive()).optional(),
+          selectedImageIds: selectedImageIdsSchema,
           // Source image for img2img workflow (enhance panel)
           sourceImage: z
             .object({
@@ -2231,7 +2328,8 @@ export const comicsRouter = router({
           await panelForViewer(
             { imageUrl: panel.imageUrl, metadata: withoutUnlockClaim(panel.metadata) },
             panel.image,
-            ctx
+            ctx,
+            { viewerRules: false }
           )
         ).metadata ?? {};
 
@@ -3048,7 +3146,7 @@ export const comicsRouter = router({
           };
         } catch (error: any) {
           workflowInfo = {
-            error: error instanceof Error ? error.message : String(error),
+            error: withoutUrls(error instanceof Error ? error.message : String(error)),
           };
         }
       }
@@ -3068,7 +3166,7 @@ export const comicsRouter = router({
             ctx
           )),
           workflowId: panel.workflowId,
-          errorMessage: panel.errorMessage,
+          errorMessage: storedErrorText(panel.errorMessage),
           createdAt: panel.createdAt,
           updatedAt: panel.updatedAt,
         },
@@ -3153,7 +3251,7 @@ export const comicsRouter = router({
             id: panel.id,
             status: panel.status,
             imageUrl: storedImageUrl,
-            errorMessage: panel.errorMessage,
+            errorMessage: storedErrorText(panel.errorMessage),
           };
         }
 
@@ -3195,7 +3293,7 @@ export const comicsRouter = router({
               id: panel.id,
               status: panel.status,
               imageUrl: storedImageUrl,
-              errorMessage: panel.errorMessage,
+              errorMessage: storedErrorText(panel.errorMessage),
             };
           }
           // SFW-domain mature output: the orchestrator returns a blurred
@@ -3226,14 +3324,7 @@ export const comicsRouter = router({
             void imgWidth; // dimensions captured at selection time, not here
             void imgHeight;
 
-            // Preserve any S3 keys we already downloaded for this index in a
-            // prior poll — important so unlocking only re-downloads the
-            // newly-clean candidates rather than re-uploading the whole batch.
-            const previousByIndex = persistedCandidates;
-            const newCandidates: Array<
-              | { key: string; nsfwLevel?: number }
-              | { requiresUnlock: true; blockedReason: string; nsfwLevel?: number }
-            > = [];
+            const newCandidates: CandidateEntry[] = [];
             // Per-index transient blurred preview URLs returned to the owner
             // through the poll response only.
             const blurredPreviews: Array<string | null> = [];
@@ -3243,57 +3334,39 @@ export const comicsRouter = router({
               backend: multiBackend,
             } = await getImageUploadBackend();
 
+            const slotPlans = planCandidateSlots(
+              rawOutputs,
+              persistedCandidates,
+              rawOutputs.map((o) => normalizeCandidateNsfwLevel((o as any)?.nsfwLevel))
+            );
             for (let i = 0; i < rawOutputs.length; i++) {
               const candidateImg = rawOutputs[i];
-              // Capture the orchestrator-derived nsfwLevel per slot so the
-              // picker can blur mature candidates by default. Without this,
-              // mature outputs that aren't `blockedReason`'d (e.g. on red with
-              // allowMatureContent) flow to the picker uncensored.
-              const nsfwLevel = normalizeCandidateNsfwLevel((candidateImg as any)?.nsfwLevel);
-
-              // Locked candidate: marker only. The orchestrator MAY provide a
-              // blurred preview URL (we forward it transiently in the response)
-              // or omit the URL entirely (`available: false`) — either way we
-              // never persist it.
-              if (candidateImg?.blockedReason) {
-                newCandidates.push({
-                  requiresUnlock: true,
-                  blockedReason: candidateImg.blockedReason as string,
-                  ...(nsfwLevel != null ? { nsfwLevel } : {}),
-                });
+              const plan = slotPlans[i];
+              // Nothing new for the slot: keep what it held, or leave it out. The preview list
+              // follows the candidates one for one.
+              const keepPrevious = () => {
+                if (!('previous' in plan) || !plan.previous) return;
+                newCandidates.push(plan.previous);
+                blurredPreviews.push(null);
+              };
+              if (plan.kind === 'missing') {
+                keepPrevious();
+                continue;
+              }
+              // A blocked output is stored as a marker; its preview url is forwarded in the response
+              // only for canUpgrade, never persisted.
+              if (plan.kind === 'locked' || plan.kind === 'reuse') {
+                newCandidates.push(plan.entry);
                 blurredPreviews.push(
-                  typeof candidateImg.url === 'string' && candidateImg.url
-                    ? (candidateImg.url as string)
-                    : null
+                  plan.kind === 'locked' ? withheldPreviewUrl(candidateImg) : null
                 );
-                continue;
-              }
-
-              if (!candidateImg?.url) {
-                blurredPreviews.push(null);
-                continue;
-              }
-
-              // Clean candidate: reuse existing S3 key if we already downloaded
-              // this slot in a prior poll.
-              const prev = previousByIndex[i] as any;
-              if (prev && typeof prev.key === 'string') {
-                newCandidates.push({
-                  key: prev.key,
-                  ...(typeof prev.nsfwLevel === 'number'
-                    ? { nsfwLevel: prev.nsfwLevel }
-                    : nsfwLevel != null
-                    ? { nsfwLevel }
-                    : {}),
-                });
-                blurredPreviews.push(null);
                 continue;
               }
 
               try {
                 const resp = await fetch(candidateImg.url, { signal: fetchTimeoutSignal(120_000) });
                 if (!resp.ok) {
-                  blurredPreviews.push(null);
+                  keepPrevious();
                   continue;
                 }
                 const buf = Buffer.from(await resp.arrayBuffer());
@@ -3310,12 +3383,13 @@ export const comicsRouter = router({
                 await recordMintedUploadKey(s3Key, ctx.user!.id, ctx.track);
                 newCandidates.push({
                   key: s3Key,
-                  ...(nsfwLevel != null ? { nsfwLevel } : {}),
+                  ...(plan.nsfwLevel != null ? { nsfwLevel: plan.nsfwLevel } : {}),
+                  ...(plan.outputId ? { outputId: plan.outputId } : {}),
                 });
                 blurredPreviews.push(null);
               } catch (e) {
                 console.error(`Failed to upload candidate image for panel ${panel.id}:`, e);
-                blurredPreviews.push(null);
+                keepPrevious();
               }
             }
 
@@ -3344,7 +3418,7 @@ export const comicsRouter = router({
             // actually changes. Subsequent polls just refresh the transient
             // preview URLs for any still-locked entries.
             const metadataChanged =
-              JSON.stringify(previousByIndex) !== JSON.stringify(newCandidates);
+              JSON.stringify(persistedCandidates) !== JSON.stringify(newCandidates);
             if (metadataChanged || panel.status !== ComicPanelStatus.AwaitingSelection) {
               await writePolledPanel(panel.id, {
                 status: ComicPanelStatus.AwaitingSelection,
@@ -3364,21 +3438,20 @@ export const comicsRouter = router({
               // Per-candidate detail. Each entry corresponds to one orchestrator
               // output slot, in stable order. Locked entries carry the
               // ephemeral blurred URL for the owner's editor session only.
-              candidates: newCandidates.map((c, i) =>
-                'requiresUnlock' in c
-                  ? {
+              candidates: newCandidates.map((c, i) => {
+                const key = selectableCandidateKey(c);
+                return key
+                  ? { key, nsfwLevel: c.nsfwLevel ?? null }
+                  : {
                       requiresUnlock: true as const,
-                      blockedReason: c.blockedReason,
+                      blockedReason: ('blockedReason' in c && c.blockedReason) || 'canUpgrade',
                       blurredPreviewUrl: blurredPreviews[i] ?? null,
                       nsfwLevel: c.nsfwLevel ?? null,
-                    }
-                  : { key: c.key, nsfwLevel: c.nsfwLevel ?? null }
-              ),
+                    };
+              }),
               // Backward-compat for any caller still reading the flat string
               // array — only includes clean (downloaded) candidates.
-              candidateImages: newCandidates
-                .filter((c): c is { key: string; nsfwLevel?: number } => 'key' in c)
-                .map((c) => c.key),
+              candidateImages: newCandidates.flatMap((c) => selectableCandidateKey(c) ?? []),
               workflowId: panel.workflowId,
             };
           }
@@ -3411,7 +3484,7 @@ export const comicsRouter = router({
               imageUrl: null,
               errorMessage,
               blockedReason,
-              blurredPreviewUrl: (blockedOutput?.url as string | undefined) ?? null,
+              blurredPreviewUrl: withheldPreviewUrl(blockedOutput),
               workflowId: panel.workflowId,
             };
           }
@@ -3563,7 +3636,7 @@ export const comicsRouter = router({
               id: updated.id,
               status: updated.status,
               imageUrl: updated.imageUrl,
-              errorMessage: updated.errorMessage,
+              errorMessage: storedErrorText(updated.errorMessage),
             };
           }
         } catch (error) {
@@ -3586,7 +3659,7 @@ export const comicsRouter = router({
               id: updated.id,
               status: updated.status,
               imageUrl: updated.imageUrl,
-              errorMessage: updated.errorMessage,
+              errorMessage: storedErrorText(updated.errorMessage),
             };
           }
           // Any other read failure is transient — don't fail the poll, just return current state.
@@ -3598,7 +3671,7 @@ export const comicsRouter = router({
           id: panel.id,
           status: panel.status,
           imageUrl: storedImageUrl,
-          errorMessage: panel.errorMessage,
+          errorMessage: storedErrorText(panel.errorMessage),
         };
       })();
       // Every key the poll emits, stored or just downloaded, goes out only as the block allows.
@@ -3645,6 +3718,14 @@ export const comicsRouter = router({
       // Only a multi-image generation stores candidates; a selection leaves them stored and the
       // panel Ready, so the status cannot tell the two apart.
       const isSinglePanelBlocked = candidates.length === 0;
+      const lockedCandidates = candidates.filter((c) => c?.requiresUnlock);
+      if (
+        lockedCandidates.length > 0 &&
+        lockedCandidates.every((c) => (c as { unmatched?: boolean }).unmatched)
+      ) {
+        // No output these slots stand for is known, so paying would release nothing.
+        throw throwBadRequestError('These images cannot be unlocked. Please regenerate.');
+      }
 
       // Lift the mature restriction at the orchestrator. It charges yellow Buzz even when the
       // workflow's cap leaves nothing to release, so the cap check runs before the write.
@@ -3811,66 +3892,44 @@ export const comicsRouter = router({
           };
         }
 
-        // Multi-image: replace each `requiresUnlock` slot with a freshly downloaded S3 key, in
-        // stable orchestrator order. Already-clean slots keep their existing key (no re-upload).
-        const previousByIndex = candidates;
-        const newCandidates: Array<
-          | { key: string; nsfwLevel?: number }
-          | { requiresUnlock: true; blockedReason: string; nsfwLevel?: number }
-        > = [];
+        // Multi-image: replace each `requiresUnlock` slot with a freshly downloaded S3 key.
+        // Already-clean slots keep their existing key (no re-upload).
+        const newCandidates: CandidateEntry[] = [];
         const {
           s3: s3Multi,
           bucket: multiBucket,
           backend: multiBackend,
         } = await getImageUploadBackend();
 
+        const slotPlans = planCandidateSlots(
+          outputs,
+          candidates,
+          outputs.map((o) => normalizeCandidateNsfwLevel((o as any)?.nsfwLevel))
+        );
         for (let i = 0; i < outputs.length; i++) {
           const out = outputs[i];
-          const prev = previousByIndex[i] as any;
-          const slotNsfwLevel = normalizeCandidateNsfwLevel((out as any)?.nsfwLevel);
-
-          if (prev && typeof prev.key === 'string') {
-            newCandidates.push({
-              key: prev.key,
-              ...(typeof prev.nsfwLevel === 'number'
-                ? { nsfwLevel: prev.nsfwLevel }
-                : slotNsfwLevel != null
-                ? { nsfwLevel: slotNsfwLevel }
-                : {}),
-            });
+          const plan = slotPlans[i];
+          if (plan.kind === 'locked' || plan.kind === 'reuse') {
+            newCandidates.push(plan.entry);
             continue;
           }
-
-          if (!out?.url) {
-            // Orchestrator still has nothing for this slot — keep it locked
-            // so a subsequent poll can pick it up if/when it materializes.
-            newCandidates.push({
-              requiresUnlock: true,
-              blockedReason: out?.blockedReason ?? 'canUpgrade',
-              ...(slotNsfwLevel != null ? { nsfwLevel: slotNsfwLevel } : {}),
-            });
-            continue;
-          }
-
-          if (out.blockedReason) {
-            // Still blocked even after the unlock (POI, minor, etc.). Keep
-            // the marker so the picker doesn't render it as selectable.
-            newCandidates.push({
-              requiresUnlock: true,
-              blockedReason: out.blockedReason,
-              ...(slotNsfwLevel != null ? { nsfwLevel: slotNsfwLevel } : {}),
-            });
+          // Still nothing for this slot, or its download fails: keep it locked so a later poll can
+          // pick it up.
+          const stillLocked: CandidateEntry = plan.previous ?? {
+            requiresUnlock: true,
+            blockedReason: out?.blockedReason ?? 'canUpgrade',
+            ...(plan.nsfwLevel != null ? { nsfwLevel: plan.nsfwLevel } : {}),
+            ...(plan.outputId ? { outputId: plan.outputId } : {}),
+          };
+          if (plan.kind === 'missing') {
+            newCandidates.push(stillLocked);
             continue;
           }
 
           try {
             const resp = await fetch(out.url, { signal: fetchTimeoutSignal(120_000) });
             if (!resp.ok) {
-              newCandidates.push({
-                requiresUnlock: true,
-                blockedReason: 'canUpgrade',
-                ...(slotNsfwLevel != null ? { nsfwLevel: slotNsfwLevel } : {}),
-              });
+              newCandidates.push(stillLocked);
               continue;
             }
             const buf = Buffer.from(await resp.arrayBuffer());
@@ -3887,18 +3946,15 @@ export const comicsRouter = router({
             await recordMintedUploadKey(s3Key, ctx.user!.id, ctx.track);
             newCandidates.push({
               key: s3Key,
-              ...(slotNsfwLevel != null ? { nsfwLevel: slotNsfwLevel } : {}),
+              ...(plan.nsfwLevel != null ? { nsfwLevel: plan.nsfwLevel } : {}),
+              ...(plan.outputId ? { outputId: plan.outputId } : {}),
             });
           } catch (e) {
             console.error(
               `Failed to download unlocked candidate for panel ${panel.id} slot ${i}:`,
               e
             );
-            newCandidates.push({
-              requiresUnlock: true,
-              blockedReason: 'canUpgrade',
-              ...(slotNsfwLevel != null ? { nsfwLevel: slotNsfwLevel } : {}),
-            });
+            newCandidates.push(stillLocked);
           }
         }
 
@@ -3961,7 +4017,8 @@ export const comicsRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const panel = await dbRead.comicPanel.findUnique({
+      // primary: a slot a poll locked seconds ago must not read as unlocked through replica lag.
+      const panel = await dbWrite.comicPanel.findUnique({
         where: { id: input.panelId },
         include: { chapter: { include: { project: { select: { userId: true } } } } },
       });
@@ -3971,13 +4028,14 @@ export const comicsRouter = router({
       }
 
       const meta = panel.metadata as any;
-      const candidates: Array<{ key?: string; requiresUnlock?: boolean }> =
+      const candidates: Array<{ key?: string; requiresUnlock?: boolean; nsfwLevel?: number }> =
         meta?.candidateImages ?? [];
-      // Only clean (downloaded) candidates carry a `key`. Locked candidates
-      // are markers without a URL — they must be unlocked first via
-      // `unlockPanelGeneration`, which re-runs the poll and downloads the
-      // now-clean URL into a real key.
-      if (!candidates.some((c) => typeof c.key === 'string' && c.key === input.selectedImageKey)) {
+      // A locked candidate must be unlocked first via `unlockPanelGeneration`, even when it still
+      // holds a key; on green, a candidate the domain does not show at its level is not offered.
+      const offered = (c: (typeof candidates)[number]) =>
+        selectableCandidateKey(c) === input.selectedImageKey &&
+        isLevelShownOnDomain(c?.nsfwLevel, !!ctx.features.isGreen);
+      if (!candidates.some(offered)) {
         throw throwBadRequestError(
           'Selected image is not among the available (unlocked) candidates'
         );
@@ -4022,28 +4080,69 @@ export const comicsRouter = router({
         }
       }
 
-      // Create Image record for the selected candidate
-      const image = await createImage({
-        url: input.selectedImageKey,
-        type: 'image',
-        userId: ctx.user!.id,
-        width: imgWidth,
-        height: imgHeight,
-        meta: { prompt: panel.prompt, civitaiResources } as any,
-      });
-      await createImageResources({ imageId: image.id }).catch((e) =>
-        console.error(`Failed to materialize resources for selected panel image ${image.id}:`, e)
-      );
+      // Keep candidates in metadata so user can change selection later. The selection holds only
+      // while the slot is still unlocked: a poll may have locked it since the read above. It is
+      // taken before the Image is made, so a refused slot leaves no Image behind.
+      const selected = await dbWrite.$executeRaw`
+        UPDATE "ComicPanel"
+        SET status = ${ComicPanelStatus.Ready}::"ComicPanelStatus",
+          "imageUrl" = ${input.selectedImageKey},
+          "imageId" = NULL,
+          "updatedAt" = now()
+        WHERE id = ${input.panelId} AND EXISTS (
+          SELECT 1 FROM jsonb_array_elements(
+            CASE WHEN jsonb_typeof(metadata->'candidateImages') = 'array'
+              THEN metadata->'candidateImages' ELSE '[]'::jsonb END
+          ) c
+          WHERE (jsonb_typeof(c) = 'string' AND c #>> '{}' = ${input.selectedImageKey})
+            OR (jsonb_typeof(c) = 'object' AND c->>'key' = ${input.selectedImageKey}
+              AND COALESCE(c->>'requiresUnlock', 'false') <> 'true')
+        )
+      `;
+      if (!selected)
+        throw throwBadRequestError(
+          'Selected image is not among the available (unlocked) candidates'
+        );
 
-      // Keep candidates in metadata so user can change selection later
-      const updated = await dbWrite.comicPanel.update({
-        where: { id: input.panelId },
-        data: {
-          status: ComicPanelStatus.Ready,
-          imageUrl: input.selectedImageKey,
-          imageId: image.id,
-        },
-      });
+      let updated;
+      try {
+        // Create Image record for the selected candidate
+        const image = await createImage({
+          url: input.selectedImageKey,
+          type: 'image',
+          userId: ctx.user!.id,
+          width: imgWidth,
+          height: imgHeight,
+          meta: { prompt: panel.prompt, civitaiResources } as any,
+        });
+        await createImageResources({ imageId: image.id }).catch((e) =>
+          console.error(`Failed to materialize resources for selected panel image ${image.id}:`, e)
+        );
+        // Only onto this request's own claim: a later selection of the same panel owns it now.
+        const attached = await dbWrite.$executeRaw`
+          UPDATE "ComicPanel" SET "imageId" = ${image.id}, "updatedAt" = now()
+          WHERE id = ${input.panelId} AND "imageUrl" = ${input.selectedImageKey} AND "imageId" IS NULL
+        `;
+        if (!attached)
+          throw throwBadRequestError('This panel was changed meanwhile. Please select again.');
+        // primary: the row this request just wrote.
+        updated = await dbWrite.comicPanel.findUniqueOrThrow({ where: { id: input.panelId } });
+      } catch (error) {
+        // Put back the selection the panel had, only while the claim is still this request's, so it
+        // never points at a key with no Image.
+        await dbWrite.$executeRaw`
+          UPDATE "ComicPanel"
+          SET status = ${panel.status}::"ComicPanelStatus", "imageUrl" = ${panel.imageUrl},
+            "imageId" = ${panel.imageId}, "updatedAt" = now()
+          WHERE id = ${input.panelId} AND "imageUrl" = ${input.selectedImageKey} AND "imageId" IS NULL
+        `.catch((restoreError) =>
+          console.error(
+            `Failed to restore panel ${input.panelId} after a failed selection:`,
+            restoreError
+          )
+        );
+        throw error;
+      }
 
       sendComicPanelSignal(ctx.user!.id, {
         panelId: updated.id,

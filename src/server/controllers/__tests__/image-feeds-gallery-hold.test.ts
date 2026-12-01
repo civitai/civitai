@@ -32,6 +32,9 @@ vi.mock('~/server/services/model.service', () => ({
   getHeldGalleryLevel: heldLevel,
   getHeldLevelsByPost: heldByPost,
   isModelGalleryWithheld: async () => false,
+  getGalleryPostIds: async (selector: { postIds?: number[] | null }) => ({
+    postIds: selector.postIds,
+  }),
 }));
 
 const { getInfiniteImagesHandler } = await import('~/server/controllers/image.controller');

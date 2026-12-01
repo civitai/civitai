@@ -11,11 +11,14 @@ package auth
 // getAllImages (`userId`).
 //
 // Unlike the tRPC routes (resolveBearer), a scoped key is answered here, with ImagesViewer.Full false.
-// Every case whose answer this service cannot reproduce from the principal cache falls back.
+// Every case whose answer this service cannot reproduce from the principal cache falls back. A
+// `?token=` with no Authorization header is read only with FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN
+// (ImagesOptions.QueryToken, imagesQueryToken); off, it is `bearer-query-token`.
 
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
@@ -40,9 +43,50 @@ type ImagesViewer struct {
 	Full bool
 }
 
+// The classes of a `?token=` read by ImagesCredentialWith with ImagesOptions.QueryToken, the class
+// label of feed_go_v1_images_query_token_total: bounded, and never the key.
+const (
+	// ImagesQueryTokenFull: a principal-cache hit for a full-scope personal key, decided as the same key
+	// in the Authorization header is (answered as its user, or handed back under that path's reason).
+	ImagesQueryTokenFull = "full"
+	// ImagesQueryTokenScoped: a principal-cache hit for any other key, decided as the header key is.
+	ImagesQueryTokenScoped = "scoped"
+	// ImagesQueryTokenMiss: no principal-cache entry for the value and no ApiKey row behind it (or the
+	// cache or primary read failed, or the fill bulkhead is full): it may be the webhook token, so it is
+	// handed back `v1-images-query-token-miss`.
+	ImagesQueryTokenMiss = "miss"
+	// ImagesQueryTokenSignedOut: a token holding `:` or the orchestrator service token, which
+	// getSessionFromBearerToken answers with no session and no lookup: answered signed out.
+	ImagesQueryTokenSignedOut = "signed-out"
+	// ImagesQueryTokenOther: everything else: several `token` values, a value the two query readings
+	// disagree on, a value outside plain printable ASCII, no NEXTAUTH_SECRET, and a cached entry the app
+	// would not answer from the cache (revoked, expiring, uncacheable, a lastUsedAt write due).
+	ImagesQueryTokenOther = "other"
+)
+
+// ImagesQueryTokenClasses are the classes ImagesCredentialWith reports, in the order the counter is
+// seeded.
+var ImagesQueryTokenClasses = []string{ImagesQueryTokenFull, ImagesQueryTokenScoped, ImagesQueryTokenMiss, ImagesQueryTokenSignedOut, ImagesQueryTokenOther}
+
+// ImagesOptions are the images route's credential switches.
+type ImagesOptions struct {
+	// QueryToken is FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN: a `?token=` with no Authorization header is
+	// read (imagesQueryToken) instead of falling back `bearer-query-token`.
+	QueryToken bool
+}
+
 // ImagesCredential decides the API credential of a `GET /api/v1/images` request (one that carries an
 // Authorization header or a `token` query value) as getApiAuthSession does. A non-nil error is always
-// a fallback.
+// a fallback. It is ImagesCredentialWith with every switch off: a `?token=` is `bearer-query-token`.
+func (r *Resolver) ImagesCredential(ctx context.Context, req *http.Request) (ImagesViewer, error) {
+	kv, _, err := r.ImagesCredentialWith(ctx, req, ImagesOptions{})
+	return kv, err
+}
+
+// ImagesCredentialWith is ImagesCredential under opts. class is "" unless opts.QueryToken read the
+// request's `?token=` (imagesQueryToken), then one of ImagesQueryTokenClasses.
+//
+// A non-nil error is always a fallback.
 //
 // On a shadow sample the key is never sent: the Node sampler sends its description
 // (src/server/trpc/feed-go-shadow-credential.ts apiCredentialDescriptor, carried on the context by
@@ -59,51 +103,163 @@ type ImagesViewer struct {
 // Authorization lines fall back (`bearer-multiple-headers`), a `?token=` too (`bearer-query-token`: the
 // app compares it with the webhook token, a secret this service does not hold), and a header with no
 // token part is `v1-images-key-none`. A token holding `:` or the orchestrator service token is signed
-// out, as getSessionFromBearerToken answers both without a lookup.
-func (r *Resolver) ImagesCredential(ctx context.Context, req *http.Request) (ImagesViewer, error) {
+// out, as getSessionFromBearerToken answers both without a lookup. With opts.QueryToken a `?token=`
+// with no Authorization header is read instead (imagesQueryToken).
+func (r *Resolver) ImagesCredentialWith(ctx context.Context, req *http.Request, opts ImagesOptions) (kv ImagesViewer, class string, err error) {
 	if r == nil || r.APIKeys == nil {
-		return ImagesViewer{}, fallback.New("bearer-token")
+		return ImagesViewer{}, "", fallback.New("bearer-token")
 	}
 	if desc, ok := sampleCredentialOf(req); ok {
 		switch desc {
 		case SampleCredentialProvider, SampleCredentialService:
-			return ImagesViewer{}, nil
+			return ImagesViewer{}, "", nil
 		case SampleCredentialNone:
-			return ImagesViewer{}, fallback.New("v1-images-key-none")
+			return ImagesViewer{}, "", fallback.New("v1-images-key-none")
 		}
 		hash, ok := sampleKeyHash(desc)
 		if !ok {
-			return ImagesViewer{}, fallback.New("bearer-sample-credential")
+			return ImagesViewer{}, "", fallback.New("bearer-sample-credential")
 		}
-		return r.imagesKey(ctx, hash)
+		kv, _, err = r.imagesKey(withSampleRead(ctx), hash)
+		return kv, "", err
 	}
 	if credentialsRedacted(ctx) {
 		// A sample with no description (a sampler that predates it): the key was not sent.
-		return ImagesViewer{}, fallback.New("bearer-token")
+		return ImagesViewer{}, "", fallback.New("bearer-token")
+	}
+	if opts.QueryToken && NoAuthorization(req) && AnyQueryToken(req.URL.RawQuery) {
+		return r.imagesQueryToken(ctx, req)
 	}
 	key, present, err := bearerToken(req)
 	if err != nil {
-		return ImagesViewer{}, err
+		return ImagesViewer{}, "", err
 	}
 	if !present {
-		return ImagesViewer{}, fallback.New("v1-images-key-none")
+		return ImagesViewer{}, "", fallback.New("v1-images-key-none")
 	}
 	k := r.APIKeys
 	if strings.TrimSpace(k.Secret) == "" {
-		return ImagesViewer{}, fallback.New("bearer-unconfigured")
+		return ImagesViewer{}, "", fallback.New("bearer-unconfigured")
 	}
 	if !plainToken(key) {
-		return ImagesViewer{}, fallback.New("bearer-malformed")
+		return ImagesViewer{}, "", fallback.New("bearer-malformed")
 	}
 	if strings.Contains(key, ":") || k.isOrchestratorServiceToken(key) {
-		return ImagesViewer{}, nil
+		return ImagesViewer{}, "", nil
 	}
-	return r.imagesKey(ctx, SecretHash(key, k.Secret))
+	kv, _, err = r.imagesKey(ctx, SecretHash(key, k.Secret))
+	return kv, "", err
+}
+
+// NoAuthorization reports whether readRequestBearerToken skips the header branch: no Authorization
+// line, or one empty line (`req.headers.authorization` is falsy). Several lines are not this case:
+// bearerToken hands them back (`bearer-multiple-headers`).
+func NoAuthorization(req *http.Request) bool {
+	values := req.Header.Values("Authorization")
+	return len(values) == 0 || (len(values) == 1 && values[0] == "")
+}
+
+// imagesQueryToken decides a `?token=` on a request with no Authorization header
+// (FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN). readRequestBearerToken takes the first `token` value
+// (`new URL(req.url).searchParams.get('token')`) as the bearer unless it is a webhook token
+// (matchWebhookToken: WEBHOOK_TOKEN or WEBHOOK_TOKEN_PREVIOUS), which then is no bearer at all and
+// resolveSession reads the cookies. This service holds neither webhook token, and needs neither for a
+// principal-cache hit: the cache holds entries only for ApiKey rows, so a hit proves the value is an
+// API key Node hands to getSessionFromBearerToken, and from there it is decided exactly as the same key
+// in the Authorization header (imagesKey: the same principal read, lastUsedAt write and user read; the
+// cookies are not read either way). So:
+//
+//   - a hit: the header key's answer, classed by the key (ImagesQueryTokenFull / ImagesQueryTokenScoped);
+//   - a miss is read from the primary and filled exactly as the header key's miss is
+//     (FEED_GO_BEARER_KEY_MISS_FILL), then decided as a hit. A webhook token has no ApiKey row, so its
+//     fill finds none and writes nothing; that, a failed read and a full fill bulkhead are handed back
+//     `v1-images-query-token-miss` (ImagesQueryTokenMiss), and Node, which never looks a webhook token
+//     up, answers it. The no-row case keeps UnknownKey's mark, so the route can answer it signed out
+//     (FEED_GO_V1_ANSWER_UNKNOWN_KEY) when no session cookie could make a webhook token's answer differ;
+//   - a token holding `:` or the orchestrator service token: signed out with no lookup, as the header
+//     (ImagesQueryTokenSignedOut). Were it a webhook token, Node would read the cookies instead; the
+//     route hands back such an answer when the request names a session cookie
+//     (`v1-images-query-token-cookie`, server side), and with none the cookie read finds nobody: the
+//     same signed-out body;
+//   - several `token` pairs, an empty one included (`v1-images-query-token-multiple`): Node takes the
+//     first, but which one is first is left to every proxy in between;
+//   - a value URLSearchParams and Go's parser read differently, e.g. an invalid percent-escape that
+//     URLSearchParams keeps as written and Go drops (`v1-images-query-token-escape`);
+//   - a value holding a byte outside printable ASCII or a space, `+` included
+//     (`v1-images-query-token-malformed`): it could hash differently here;
+//   - no NEXTAUTH_SECRET: `bearer-unconfigured`. Each of the last four is ImagesQueryTokenOther, as is a
+//     cached entry readPrincipal refuses (`bearer-key-revoked`, `bearer-last-used`, ...).
+func (r *Resolver) imagesQueryToken(ctx context.Context, req *http.Request) (ImagesViewer, string, error) {
+	raw := req.URL.RawQuery
+	// A raw `#` in the query: Node's `new URL(req.url)` ends the query there (the rest is the fragment),
+	// while Go keeps it in RawQuery, so the two read different `token` values. Not decided here.
+	if strings.Contains(raw, "#") {
+		return ImagesViewer{}, ImagesQueryTokenOther, fallback.New("v1-images-query-token-escape")
+	}
+	var node []string // the `token` values as URLSearchParams reads the pairs
+	for _, pair := range strings.Split(raw, "&") {
+		if pair == "" {
+			continue
+		}
+		k, v, _ := strings.Cut(pair, "=")
+		if lenientUnescape(k) == "token" {
+			if hasInvalidEscape(k) || hasInvalidEscape(v) {
+				return ImagesViewer{}, ImagesQueryTokenOther, fallback.New("v1-images-query-token-escape")
+			}
+			node = append(node, lenientUnescape(v))
+		}
+	}
+	q, _ := url.ParseQuery(raw)
+	goValues := q["token"]
+	if len(node) > 1 || len(goValues) > 1 {
+		return ImagesViewer{}, ImagesQueryTokenOther, fallback.New("v1-images-query-token-multiple")
+	}
+	if len(node) != 1 || len(goValues) != 1 || node[0] != goValues[0] {
+		return ImagesViewer{}, ImagesQueryTokenOther, fallback.New("v1-images-query-token-escape")
+	}
+	key := node[0]
+	k := r.APIKeys
+	if strings.TrimSpace(k.Secret) == "" {
+		return ImagesViewer{}, ImagesQueryTokenOther, fallback.New("bearer-unconfigured")
+	}
+	if key == "" || !plainToken(key) {
+		return ImagesViewer{}, ImagesQueryTokenOther, fallback.New("v1-images-query-token-malformed")
+	}
+	if strings.Contains(key, ":") || k.isOrchestratorServiceToken(key) {
+		return ImagesViewer{}, ImagesQueryTokenSignedOut, nil
+	}
+	kv, class, err := r.imagesKey(ctx, SecretHash(key, k.Secret))
+	if class == "" {
+		switch fallback.Reason(err) {
+		case "bearer-key-cache-miss", "bearer-key-unknown", "bearer-key-miss-failed":
+			miss := fallback.New("v1-images-query-token-miss")
+			if UnknownKey(err) {
+				// The same hand-back, marked: with FEED_GO_V1_ANSWER_UNKNOWN_KEY the route answers a value
+				// with no ApiKey row signed out unless the request names a session cookie.
+				miss = unknownKeyError{miss}
+			}
+			return ImagesViewer{}, ImagesQueryTokenMiss, miss
+		}
+		return kv, ImagesQueryTokenOther, err
+	}
+	return kv, class, err
+}
+
+// hasInvalidEscape reports whether s holds a `%` not followed by two hex digits, which URLSearchParams
+// keeps as written and Go's query parser refuses.
+func hasInvalidEscape(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' && (i+2 >= len(s) || !isHex(s[i+1]) || !isHex(s[i+2])) {
+			return true
+		}
+	}
+	return false
 }
 
 // imagesKey resolves the key whose generateSecretHash is hash: getSessionFromBearerToken on a
 // principal-cache hit with no write due (readPrincipal: a miss, a revocation, an OAuth client's key,
-// an expired or expiring key and a due lastUsedAt write all fall back), getBearerTokenUser (keyUser),
+// an expired or expiring key and a due lastUsedAt write all fall back, the write unless
+// FEED_GO_BEARER_LAST_USED_WRITE makes it here), getBearerTokenUser (keyUser),
 // then applySessionScope and credentialViews:
 //
 //   - a client-credentials or runner token: signed out (getSessionFromBearerToken refuses it);
@@ -113,27 +269,34 @@ func (r *Resolver) ImagesCredential(ctx context.Context, req *http.Request) (Ima
 //     under REST_SCOPE_ENFORCE=enforce only, a setting this service does not read);
 //   - any other key: `v1-images-key-scope` (short of the route's scope the app answers signed out
 //     under REST_SCOPE_ENFORCE=enforce and as the user otherwise: not read here either).
-func (r *Resolver) imagesKey(ctx context.Context, hash string) (ImagesViewer, error) {
+//
+// class is the key's class once readPrincipal answered (ImagesQueryTokenFull for a full-scope personal
+// key, ImagesQueryTokenScoped for any other), whatever follows; "" when readPrincipal refused it.
+func (r *Resolver) imagesKey(ctx context.Context, hash string) (kv ImagesViewer, class string, err error) {
 	k := r.APIKeys
 	apiKey, err := k.readPrincipal(ctx, hash, k.now())
 	if err != nil {
-		return ImagesViewer{}, err
+		return ImagesViewer{}, "", err
+	}
+	class = ImagesQueryTokenScoped
+	if apiKey.fullUserKey() {
+		class = ImagesQueryTokenFull
 	}
 	if apiKey.scope&(ScopeClientCredentialsOnly|ScopeRunnerOnly) != 0 {
-		return ImagesViewer{}, nil
+		return ImagesViewer{}, class, nil
 	}
 	u, err := r.keyUser(ctx, apiKey)
 	if err != nil || u == nil {
-		return ImagesViewer{}, err
+		return ImagesViewer{}, class, err
 	}
 	if apiKey.fullUserKey() {
-		return ImagesViewer{User: u, Full: true}, nil
+		return ImagesViewer{User: u, Full: true}, class, nil
 	}
 	if apiKey.scope&(ScopeMediaRead|ScopeAIServicesRead) == 0 {
-		return ImagesViewer{}, fallback.New("v1-images-key-scope")
+		return ImagesViewer{}, class, fallback.New("v1-images-key-scope")
 	}
 	if u.IsModerator {
-		return ImagesViewer{}, fallback.New("v1-images-key-scoped-moderator")
+		return ImagesViewer{}, class, fallback.New("v1-images-key-scoped-moderator")
 	}
-	return ImagesViewer{User: u}, nil
+	return ImagesViewer{User: u}, class, nil
 }

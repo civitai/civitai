@@ -386,6 +386,27 @@ describe('getArticleByShareToken: cover and viewer', () => {
     expect(result.status === 'ok' && result.article.coverImage).toBeUndefined();
   });
 
+  it('returns the cover and the banner without the rule keys in their metadata', async () => {
+    const ruled = {
+      width: 1,
+      ruleId: 'rule-csam-1',
+      ruleReason: 'csam hold',
+      blockPublishedAppId: 7,
+    };
+    articles({
+      coverImage: cover({ metadata: ruled }),
+      bannerImage: cover({ id: 6, metadata: ruled }),
+    });
+    const result = await read();
+    expect(result.status).toBe('ok');
+    if (result.status !== 'ok') return;
+    expect(result.article.coverImage).toMatchObject({ id: 5, metadata: { width: 1 } });
+    expect(result.article.bannerImage).toMatchObject({ id: 6, metadata: { width: 1 } });
+    expect(JSON.stringify([result.article.coverImage, result.article.bannerImage])).not.toMatch(
+      /csam|ruleId|ruleReason|blockPublishedAppId/i
+    );
+  });
+
   it('returns the cover and the banner each in its own field', async () => {
     articles({ coverImage: cover({}), bannerImage: cover({ id: 6 }) });
     const result = await read();
@@ -577,6 +598,46 @@ describe('getArticleByShareToken: body images', () => {
     expect(sent).not.toContain('"minor"');
     expect(sent).not.toContain('"modelRestricted"');
     expect(sent).not.toContain('csam');
+  });
+
+  it("🔴 leaves out an image row the article isn't linked to, and keeps a url with no row", async () => {
+    const OTHERS_ROW = '88888888-aaaa-4bbb-8ccc-888888888888';
+    const ROWLESS = '99999999-aaaa-4bbb-8ccc-999999999999';
+    const OTHERS_LINKED = '77777777-aaaa-4bbb-8ccc-777777777777';
+    const content = [OTHERS_ROW, ROWLESS, OTHERS_LINKED]
+      .map((id) => `<img src="https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/${id}/x.jpeg">`)
+      .join('');
+    articles({ content });
+    shareCheck({ textHash: sharedArticleTextHash({ title: `Article ${ARTICLE}`, content }) });
+    // Another user's row, linked to the article.
+    dbMock.dbWrite.imageConnection.findMany.mockResolvedValue([
+      {
+        image: {
+          id: 70,
+          url: OTHERS_LINKED,
+          nsfwLevel: 1,
+          userId: AUTHOR + 1,
+          hash: 'h',
+          width: 8,
+          height: 10,
+          ingestion: 'Scanned',
+          needsReview: null,
+          tosViolation: false,
+          modelRestricted: false,
+          minor: false,
+        },
+      },
+    ] as never);
+    dbMock.dbWrite.image.findMany.mockImplementation((async ({ where }: any) =>
+      [OTHERS_ROW, OTHERS_LINKED]
+        .filter((url) => where.url.in.includes(url))
+        .map((url) => ({ url }))) as never);
+
+    const sent = JSON.stringify(await read(STRANGER));
+
+    expect(sent).not.toContain(OTHERS_ROW);
+    expect(sent).not.toContain(OTHERS_LINKED);
+    expect(sent).toContain(ROWLESS);
   });
 });
 

@@ -116,7 +116,10 @@ vi.mock('~/env/server', () => ({
 vi.mock('~/server/flipt/client', () => ({
   // The permission-hook cohort gate reads its flag key from this table. (The real module cannot be
   // spread here: it loads `~/env/server`, whose mock above reads a constant not yet initialised.)
-  FLIPT_FEATURE_FLAGS: { APP_BLOCKS_STORAGE_HOOKS: 'app-blocks-storage-hooks' },
+  FLIPT_FEATURE_FLAGS: {
+    APP_BLOCKS_STORAGE_HOOKS: 'app-blocks-storage-hooks',
+    APP_BLOCKS_STORAGE_EXTENSIONS: 'app-blocks-storage-extensions',
+  },
   isFlipt: vi.fn(async (flag: string) =>
     flag === 'app-blocks-pipeline-enabled'
       ? mockFlag.enabled
@@ -141,7 +144,8 @@ vi.mock('~/server/db/client', () => ({
   dbWrite: {
     $executeRaw: ledger.executeRaw,
     $queryRaw: ledger.queryRaw,
-    appBlock: { update: mockAppBlockUpdate },
+    // `findFirst`: the storage baseline read (no approved storage here).
+    appBlock: { update: mockAppBlockUpdate, findFirst: async () => null },
     appBlockPublishRequest: {
       findFirst: mockPubReqFindFirst,
       create: mockPubReqCreate,
@@ -757,6 +761,42 @@ describe('git-push webhook — no-trust-on-push gate', () => {
       storageHookErrors: [{ collection: 'cards', file: 'hooks/cards.js', reason: 'not_in_cohort' }],
     });
     expect(mockPubReqCreate).not.toHaveBeenCalled();
+  });
+
+  // The same seam for EXTENSIONS, under the production switch (on): a pushed `extends` is gated on
+  // the pusher, and the refusal reaches the commit status and the response, not a 500.
+  it('🔴 a pushed extends is cohort-gated on the PUSHER: refused 400 + storageExtendsErrors, parks nothing', async () => {
+    state.manifest = {
+      ...validManifest(NEW_SHA),
+      storage: {
+        collections: {
+          notes: { visibility: 'private', extends: { from: 'notes-app', collection: 'records' } },
+        },
+        imports: [{ from: 'notes-app', collections: ['records'], access: 'read' }],
+      },
+    };
+    const body = {
+      ...pushBody({ after: NEW_SHA }),
+      pusher: { login: 'dev-42', username: 'dev-42' },
+    };
+    const res = makeRes();
+    await invoke(signedReq(body), res);
+    const cohortCalls = mockedIsFlipt.mock.calls.filter(
+      ([flag]) => flag === 'app-blocks-storage-extensions'
+    );
+    expect(cohortCalls.map(([, entityId]) => entityId)).toEqual(['42']);
+    expect(res._status).toBe(400);
+    expect(res._body).toEqual({
+      error: 'Storage extends refused',
+      storageExtendsErrors: [{ collection: 'notes', reason: 'extends_not_in_cohort' }],
+    });
+    expect(mockSetCommitStatus).toHaveBeenCalledWith(
+      expect.objectContaining({ state: 'failure', context: 'civitai/manifest-validation' })
+    );
+    expect(mockPubReqUpdateMany).not.toHaveBeenCalled();
+    expect(mockPubReqCreate).not.toHaveBeenCalled();
+    expect(mockTriggerBuild).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   it('ignores non-main branch pushes (200 skipped)', async () => {

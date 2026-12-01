@@ -351,6 +351,12 @@ const COVER_RESOLVER_CALLER_LEDGER: Record<
     calls: 2,
     decision: 'input-has-no-id',
   },
+  // A starting image may name an existing row: a creator's must be their own image, a moderator's
+  // may be anyone's (isModerator comes from the session, not the input).
+  'src/server/services/crucible.service.ts#resolveStartingImages': {
+    calls: 1,
+    decision: 'assertOwnership',
+  },
   // The storyline cover and banner upload schemas have no `id`.
   'src/server/services/storyline.service.ts#updateStoryline': {
     calls: 2,
@@ -556,10 +562,6 @@ const IMAGE_FK_WRITE_LEDGER: Record<
     writes: ['imageId: image.id'],
     decision: 'server-derived',
   },
-  'src/server/routers/comics.router.ts#selectPanelImage': {
-    writes: ['imageId: image.id'],
-    decision: 'server-derived',
-  },
   'src/server/routers/comics.router.ts#unlockPanelGeneration': {
     writes: ['imageId: image.id'],
     decision: 'server-derived',
@@ -640,7 +642,7 @@ const IMAGE_FK_WRITE_LEDGER: Record<
     ],
     decision: 'server-derived',
   },
-  'src/server/services/blocks/offsite-listing.service.ts#beginListingRevision': {
+  'src/server/services/blocks/listing-revision.service.ts#beginListingRevision': {
     writes: [
       'iconId: parent.iconId',
       'coverId: parent.coverId',
@@ -680,6 +682,12 @@ const IMAGE_FK_WRITE_LEDGER: Record<
   },
   'src/server/services/creator-service.service.ts#upsertServiceOffering': {
     writes: ['coverImageId', 'coverImageId'],
+    decision: 'resolver',
+  },
+  // The starting-image connection rows (writeStartingImageConnections, which the detector reads
+  // as part of the function above it): ids resolveStartingImages returned.
+  'src/server/services/crucible-starting-image-rules.ts#updateCrucibleStartingImageNsfwLevels': {
+    writes: ['imageId'],
     decision: 'resolver',
   },
   'src/server/services/crucible.service.ts#createCrucible': {
@@ -816,6 +824,17 @@ const RAW_IMAGE_USE_WRITE_LEDGER: Record<
   // The day's flag images, which the event job picked; no client names them.
   'src/server/events/turf/flag-day.ts#swapFlagDay': {
     writes: ['CollectionItem.imageId', 'CollectionItem.imageId'],
+    decision: 'server-derived',
+  },
+  // The shipped tree's own image, read from its EventTree row; no client names it.
+  'src/server/events/tree-farm/line.service.ts#publishTree': {
+    writes: ['CollectionItem.imageId'],
+    decision: 'server-derived',
+  },
+  // The slot claim clears it, the attach sets the Image this request just made, and the restore
+  // puts back the panel's own stored id; no client names any of them.
+  'src/server/routers/comics.router.ts#selectPanelImage': {
+    writes: ['ComicPanel.imageId', 'ComicPanel.imageId', 'ComicPanel.imageId'],
     decision: 'server-derived',
   },
   'src/server/services/creator-service-deal-file.service.ts#deleteScanCopies': {

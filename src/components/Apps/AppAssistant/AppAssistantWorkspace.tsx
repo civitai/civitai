@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
-import { createPortal, flushSync } from 'react-dom';
+import { createPortal } from 'react-dom';
 import {
   Alert,
   Button,
@@ -17,6 +17,7 @@ import {
 import { Popover } from '~/components/MantineOverlays';
 import { IconLayoutList, IconSelector } from '@tabler/icons-react';
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMediaQuery } from '@mantine/hooks';
 import clsx from 'clsx';
 import Link from 'next/link';
 import type {
@@ -77,6 +78,9 @@ import {
   createAssistantGate,
 } from '~/components/Apps/AppAssistant/assistantGate';
 import { useFillScrollParent } from '~/components/Apps/AppAssistant/useFillScrollParent';
+import { useChatDock } from '~/components/Apps/AppAssistant/useChatDock';
+import { useLatestReply } from '~/components/Apps/AppAssistant/useLatestReply';
+import { DockedChatBar } from '~/components/Apps/AppAssistant/DockedChatBar';
 import { useAppsHeaderSlot } from '~/components/Apps/appsHeaderSlot';
 import { buildAssistantInstructions } from '~/components/Apps/AppAssistant/assistantInstructions';
 import { APP_ASSISTANT_SUBAGENTS } from '~/components/Apps/AppAssistant/assistantSubagents';
@@ -140,6 +144,7 @@ import { showErrorNotification, showSuccessNotification } from '~/utils/notifica
 import { FORK_SETUP_MESSAGE } from '~/shared/constants/app-fork.constants';
 import { numberWithCommas } from '~/utils/number-helpers';
 import { trpc, trpcVanilla } from '~/utils/trpc';
+import { breakpoints } from '~/utils/tailwind';
 import classes from './AppAssistant.module.scss';
 
 const NO_MCP_SERVERS: ChatMcpServer[] = [];
@@ -204,6 +209,8 @@ export const RESUME_ASK_TIMEOUT_MS = 3 * 60_000;
 export const APP_START_POLL_MS = 3_000;
 /** How often the lists are read while an app the user put to sleep is being archived. */
 const GOING_TO_SLEEP_POLL_MS = 5_000;
+/** How long after the page starts a new chat its own focus of the message box is undone (docked). */
+const NEW_CHAT_FOCUS_MS = 1_000;
 /** How long the page keeps asking before it says the start is taking long and offers Check again. */
 export const APP_START_TIMEOUT_MS = 5 * 60_000;
 
@@ -354,7 +361,6 @@ export function AppAssistantWorkspace({
   const active = apps.find((s) => s.name === activeName) ?? null;
   const [session, setSession] = useState<PreviewSession | null>(null);
   const [tab, setTab] = useState<'chat' | 'preview'>('chat');
-  const shownTab = session ? tab : 'chat';
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const switcherTitleId = useId();
   const chatRef = useRef<CivitaiChat | null>(null);
@@ -398,6 +404,29 @@ export function AppAssistantWorkspace({
   // FORKABLE APPS — `?fork=<slug>`: the fork's app is created with its files (or, if it exists,
   // opened), and a fresh one gets a new chat once the chat has started. See `AppAssistantFork`.
   const [chatReady, setChatReady] = useState(false);
+  // The latest reply (running, its first line, each one that lands), for the chat docked on the
+  // Preview tab (`DockedChatBar`).
+  const replies = useLatestReply();
+  // The chat is docked on the Preview tab (set below, where the layout is known).
+  const dockedRef = useRef(false);
+  const dockPaneRef = useRef<HTMLDivElement | null>(null);
+  /**
+   * A new chat the PAGE starts (not the user): the chat then puts the cursor in its message box. Docked
+   * on the Preview tab that box is on screen, and on a phone the focus opens the keyboard over the
+   * preview the user is looking at, so that one focus is undone (the hidden box of the Chat tab never
+   * took it).
+   */
+  const newChatQuietly = useCallback(() => {
+    const chat = chatRef.current;
+    if (!chat) return;
+    const pane = dockPaneRef.current;
+    const quiet = dockedRef.current && pane && !pane.contains(document.activeElement);
+    chat.newChat();
+    if (!quiet) return;
+    const blur = (event: FocusEvent) => (event.target as HTMLElement | null)?.blur?.();
+    pane.addEventListener('focusin', blur, { once: true });
+    setTimeout(() => pane.removeEventListener('focusin', blur), NEW_CHAT_FOCUS_MS);
+  }, []);
   const newChatFor = useRef<string | null>(null);
   const fork = useAppFork({
     sandboxes,
@@ -410,8 +439,8 @@ export function AppAssistantWorkspace({
   useEffect(() => {
     if (!chatReady || !newChatFor.current || newChatFor.current !== activeName) return;
     newChatFor.current = null;
-    chatRef.current?.newChat();
-  }, [chatReady, activeName]);
+    newChatQuietly();
+  }, [chatReady, activeName, newChatQuietly]);
   const dismissForkSetup = fork.dismissSetup;
 
   // On a visit the chat has already opened the chat used last before the app is picked, so the app's
@@ -420,22 +449,28 @@ export function AppAssistantWorkspace({
   userIdRef.current = userId;
   const chatOnReady = useRef<string | null>(null);
   const chatCheckFor = useRef<string | null>(null);
-  const followChat = useCallback((app: string, leavingApp: boolean) => {
-    chatOnReady.current = null;
-    chatCheckFor.current = null;
-    const chat = chatRef.current;
-    if (!chat) return;
-    const own = appChatOf(userIdRef.current, app);
-    if (own) chat.conversationId = own;
-    else if (leavingApp || appOfChat(userIdRef.current, chat.chatId) !== null) chat.newChat();
-  }, []);
-  const checkOpenedChat = useCallback((id: string | null) => {
-    const app = chatCheckFor.current;
-    if (!app || !id) return;
-    chatCheckFor.current = null;
-    const owner = appOfChat(userIdRef.current, id);
-    if (owner !== null && owner !== app) chatRef.current?.newChat();
-  }, []);
+  const followChat = useCallback(
+    (app: string, leavingApp: boolean) => {
+      chatOnReady.current = null;
+      chatCheckFor.current = null;
+      const chat = chatRef.current;
+      if (!chat) return;
+      const own = appChatOf(userIdRef.current, app);
+      if (own) chat.conversationId = own;
+      else if (leavingApp || appOfChat(userIdRef.current, chat.chatId) !== null) newChatQuietly();
+    },
+    [newChatQuietly]
+  );
+  const checkOpenedChat = useCallback(
+    (id: string | null) => {
+      const app = chatCheckFor.current;
+      if (!app || !id) return;
+      chatCheckFor.current = null;
+      const owner = appOfChat(userIdRef.current, id);
+      if (owner !== null && owner !== app) newChatQuietly();
+    },
+    [newChatQuietly]
+  );
   useEffect(() => {
     const own = chatOnReady.current;
     if (!chatReady || !own || !chatRef.current) return;
@@ -513,6 +548,13 @@ export function AppAssistantWorkspace({
   // The app (its key) whose restart is in flight: one at a time per app, so another app's is not held up.
   const restarting = useRef<string | null>(null);
   const probedApp = useRef<string | null>(null);
+  // The open app was seen paused on this page (its name): when it runs again it is looked at afresh,
+  // and a preview found then leaves the user on the tab they are on (they pressed Start in the chat).
+  const resumedApp = useRef<string | null>(null);
+  // The app (its key) the user last pressed Start for (`startByHand`): once it runs with no live
+  // preview, its preview is started too. Not for any other start (a message, export, submit), whose
+  // reply or task may start its own dev server.
+  const startedByHand = useRef<string | null>(null);
   // A preview the server runner started has no id here: it is hidden, and civitai lets it idle out.
   const stopPreview = useCallback(() => {
     const current = live.current.session;
@@ -521,8 +563,11 @@ export function AppAssistantWorkspace({
     setSession(null);
     if (current.sessionId) stopRef.current({ sessionId: current.sessionId }).catch(() => undefined);
   }, []);
-  /** Shows a preview that (re)started: the first one of an app moves a phone to the Preview tab. */
-  const showPreview = useCallback((next: PreviewSession | null) => {
+  /**
+   * Shows a preview that (re)started: the first one of an app moves a phone to the Preview tab,
+   * unless `stay` (one found after the user started the app from the chat: they stay on the chat).
+   */
+  const showPreview = useCallback((next: PreviewSession | null, { stay = false } = {}) => {
     live.current.session = next;
     setSession(next);
     if (next) {
@@ -530,7 +575,7 @@ export function AppAssistantWorkspace({
       setPreviewable(true);
     }
     // A reconnect (the tunnel dropped) leaves the user on the tab they chose.
-    if (next && !previewShown.current) {
+    if (next && !previewShown.current && !stay) {
       previewShown.current = true;
       setTab('preview');
     }
@@ -1024,22 +1069,73 @@ export function AppAssistantWorkspace({
     if (activeName && sandboxes.list.isSuccess && !active) setActiveName(null);
   }, [activeName, active, sandboxes.list.isSuccess]);
   // The Restart preview offer and its progress belong to the open app; a paused app has no preview.
+  // Another app opens on the Chat tab: the last app's Preview tab is not carried onto its pane.
   useEffect(() => {
     setNoLivePreview(false);
     setPreviewable(false);
     setRestart(IDLE_RESTART);
+    setTab('chat');
   }, [activeName]);
   useEffect(() => {
     if (active?.state === 'suspended' || revoked) setNoLivePreview(false);
-  }, [active?.state, revoked]);
-  // On the server runner, once per app opened (on a visit, or from the switcher) and seen running: a
-  // live preview of it is shown at once; none (or no answer) offers Restart preview. civitai lists a
-  // tunnel until its idle window ends even when its sandbox side is gone, so a listed one can still
-  // fail to load: the pane then offers Restart preview too (`AppAssistantPreview`).
+    // Paused, its preview is gone: once it runs again (Start, or any other start) it is looked for
+    // again, rather than the page keeping what it found before the pause.
+    if (active?.state === 'suspended') {
+      // Its preview is gone and the user is on the chat, where Start is: they stay there once it runs.
+      setTab('chat');
+      resumedApp.current = active.name;
+      if (probedApp.current === active.name) probedApp.current = null;
+    }
+  }, [active?.state, active?.name, revoked]);
+  /**
+   * The runner opens the open app's preview again, with no reply: the pane's Restart preview, and
+   * the start of a built app's preview once it runs after a pause (`stay`: the user started it from
+   * the chat, and stays there).
+   */
+  const restartPreview = useCallback(
+    async ({ stay = false } = {}) => {
+      const app = live.current.active;
+      // One restart at a time: a second click (or a click during the start after a pause) joins
+      // nothing and sends nothing.
+      if (!app || restarting.current === app.app) return;
+      restarting.current = app.app;
+      setRestart({ pending: true, error: null });
+      try {
+        // A paused app is started first, by the page's own start; the runner waits for it to run.
+        if (app.state === 'suspended') await openRef.current(app.app);
+        const shown = await restartRunnerPreview(app.app, { credentials: runnerCredentials });
+        if (live.current.active?.app !== app.app) return;
+        setRestart(IDLE_RESTART);
+        // The start after Start does not replace a preview a reply showed meanwhile.
+        if (stay && live.current.session) return;
+        showPreview({ ...shown, sessionId: null, view: ++runnerViews.current }, { stay });
+      } catch (error) {
+        if (live.current.active?.app === app.app)
+          setRestart({
+            pending: false,
+            error: error instanceof Error && error.message ? error.message : RESTART_PREVIEW_FAILED,
+          });
+      } finally {
+        if (restarting.current === app.app) restarting.current = null;
+      }
+    },
+    [runnerCredentials, showPreview]
+  );
+  // On the server runner, once per app opened (on a visit, or from the switcher) and seen running, and
+  // again each time it runs after a pause: a live preview of it is shown at once; none (or no answer)
+  // offers Restart preview, except after the user pressed Start for it, where the preview is started
+  // at once for any app that offer is for (built, or not known not to be). A visit, or a start by a
+  // message, export or submit, does not start one: that would start dev servers unasked.
+  // civitai lists a tunnel until its idle window ends even when its sandbox side is gone, so a listed
+  // one can still fail to load: the pane then offers Restart preview too (`AppAssistantPreview`).
   const runningApp = remoteRunner && canPreview && active?.state === 'running' ? active : null;
   useEffect(() => {
     if (!runningApp || probedApp.current === runningApp.name) return;
     probedApp.current = runningApp.name;
+    const stay = resumedApp.current === runningApp.name;
+    resumedApp.current = null;
+    const pressedStart = stay && startedByHand.current === runningApp.app;
+    if (startedByHand.current === runningApp.app) startedByHand.current = null;
     if (live.current.session) return;
     const { name, app } = runningApp;
     const blockId = isAppBlockId(app) ? app : null;
@@ -1053,46 +1149,28 @@ export function AppAssistantWorkspace({
       // Unless the user moved on, or a reply showed one meanwhile.
       if (live.current.active?.name !== name || live.current.session) return;
       if (frame && blockId)
-        return showPreview({
-          blockId,
-          // A direct preview's session host is a bearer credential: framed, never kept here (the
-          // assistant's instructions read this session).
-          host: 'host' in frame && frame.transport !== 'direct' ? frame.host ?? '' : '',
-          sessionId: null,
-          view: ++runnerViews.current,
-        });
+        return showPreview(
+          {
+            blockId,
+            // A direct preview's session host is a bearer credential: framed, never kept here (the
+            // assistant's instructions read this session).
+            host: 'host' in frame && frame.transport !== 'direct' ? frame.host ?? '' : '',
+            sessionId: null,
+            view: ++runnerViews.current,
+          },
+          { stay }
+        );
       // None live: Restart preview only for an app built far enough to have had one. No clear
       // answer (`null`) offers it, as before this check.
       const built = await (appBuiltRef.current?.(app) ?? Promise.resolve(null)).catch(() => null);
       if (live.current.active?.name !== name || live.current.session) return;
       if (built !== false) setPreviewable(true);
       setNoLivePreview(true);
+      // Started by the user's Start after a pause: its preview starts too, with the pane showing
+      // that, and a failure leaves the Restart preview offer with why.
+      if (pressedStart && built !== false) void restartPreview({ stay });
     })();
-  }, [runningApp, showPreview]);
-  /** The pane's Restart preview: the runner opens the open app's preview again, with no reply. */
-  const restartPreview = useCallback(async () => {
-    const app = live.current.active;
-    // One restart at a time: a second click joins nothing and sends nothing.
-    if (!app || restarting.current === app.app) return;
-    restarting.current = app.app;
-    setRestart({ pending: true, error: null });
-    try {
-      // A paused app is started first, by the page's own start; the runner waits for it to run.
-      if (app.state === 'suspended') await openRef.current(app.app);
-      const shown = await restartRunnerPreview(app.app, { credentials: runnerCredentials });
-      if (live.current.active?.app !== app.app) return;
-      setRestart(IDLE_RESTART);
-      showPreview({ ...shown, sessionId: null, view: ++runnerViews.current });
-    } catch (error) {
-      if (live.current.active?.app === app.app)
-        setRestart({
-          pending: false,
-          error: error instanceof Error && error.message ? error.message : RESTART_PREVIEW_FAILED,
-        });
-    } finally {
-      if (restarting.current === app.app) restarting.current = null;
-    }
-  }, [runnerCredentials, showPreview]);
+  }, [runningApp, showPreview, restartPreview]);
   const previewRestart = useMemo(
     () =>
       remoteRunner && canPreview && previewable
@@ -1100,10 +1178,11 @@ export function AppAssistantWorkspace({
         : undefined,
     [remoteRunner, canPreview, previewable, restartPreview, restart]
   );
-  // Beside the chat on a wide screen; a phone's Chat/Preview switch still waits for a preview. With
-  // no live preview it shows only to offer Restart preview, for an app that had one: an app never
-  // built has no pane, and the chat takes the full width.
+  // Beside the chat on a wide screen, behind the Chat/Preview switch on a phone. With no live preview
+  // it shows only to offer Restart preview, for an app that had one: an app never built has no pane,
+  // and the chat takes the full width.
   const paneShown = !!session || (!!previewRestart && noLivePreview);
+  const shownTab = paneShown ? tab : 'chat';
   // A visit opens the app worked on last, once, without starting it: starting pauses the running one.
   // Not on a visit for a fork: the fork opens its own app, and this effect, running in the same
   // commit with the pre-fork `activeName`, would otherwise open the recent app over it.
@@ -1320,7 +1399,12 @@ export function AppAssistantWorkspace({
     }
   }, []);
   const startByHand = useCallback(
-    (target: Sandbox) => void startApp(target).catch(() => undefined),
+    (target: Sandbox) => {
+      if (target.state === 'suspended') startedByHand.current = target.app;
+      void startApp(target).catch(() => {
+        if (startedByHand.current === target.app) startedByHand.current = null;
+      });
+    },
     [startApp]
   );
   // Picking a paused app starts it, which pauses the one that runs.
@@ -1587,6 +1671,33 @@ export function AppAssistantWorkspace({
   };
 
   const fillRef = useFillScrollParent<HTMLDivElement>();
+  /**
+   * On the narrow layout the Preview tab keeps the chat at its bottom: the SAME chat pane (one
+   * `<civitai-chat>`, never a second one or a copy), docked over the preview's foot (`.dock`).
+   * Collapsed, it shows its bar and message box (dictation, send, the paused-app notice); open, about
+   * half the screen of it, over the preview. Wide, the chat is beside the preview anyway.
+   */
+  const wide = useMediaQuery(`(min-width: ${breakpoints.md})`, false, {
+    getInitialValueInEffect: false,
+  });
+  const docked = paneShown && shownTab === 'preview' && !wide;
+  dockedRef.current = docked;
+  const [dockOpen, setDockOpen] = useState(false);
+  const [unread, setUnread] = useState(false);
+  const dock = useChatDock(docked, dockPaneRef);
+  const seenLanded = useRef(replies.landed);
+  useEffect(() => {
+    if (replies.landed === seenLanded.current) return;
+    seenLanded.current = replies.landed;
+    // A reply landed that the user could not see: only its bar showed.
+    if (docked && !dockOpen) setUnread(true);
+  }, [replies.landed, docked, dockOpen]);
+  useEffect(() => {
+    // Seen once the chat is open, here or on the Chat tab (or beside the preview, wide).
+    if (!docked || dockOpen) setUnread(false);
+    // Back on Preview, the chat starts collapsed again.
+    if (!docked) setDockOpen(false);
+  }, [docked, dockOpen]);
   // Inside `AppsPageLayout` with `workspace`, the switcher sits on the page title's row.
   const headerSlot = useAppsHeaderSlot();
   const inHeader = (node: ReactNode) => (headerSlot ? createPortal(node, headerSlot) : node);
@@ -1772,11 +1883,12 @@ export function AppAssistantWorkspace({
     </Popover>
   ) : null;
   /**
-   * Chat | Preview, on the narrow layout once there is a preview. In the page's title row it is a
-   * small control (the header is one row on a phone: title, this, the app switcher); in place, a
-   * full-width one. Its labels stay 44px targets either way.
+   * Chat | Preview, on the narrow layout whenever there is a preview pane: a live preview, or the
+   * pane offering Restart preview (on a phone it is reachable only through this). In the page's
+   * title row it is a small control (the header is one row on a phone: title, this, the app
+   * switcher); in place, a full-width one. Its labels stay 44px targets either way.
    */
-  const tabs = session ? (
+  const tabs = paneShown ? (
     <SegmentedControl
       className={clsx('shrink-0 md:hidden', headerSlot && 'p-0.5')}
       fullWidth={!headerSlot}
@@ -1819,15 +1931,18 @@ export function AppAssistantWorkspace({
       )}
       {!headerSlot && tabs}
 
-      <div className="flex min-h-0 flex-1 gap-3">
+      <div className="relative flex min-h-0 flex-1 gap-3">
         <Paper
           withBorder
           radius="md"
+          ref={dock.paneRef}
           data-testid="app-assistant-chat-pane"
+          data-docked={docked ? (dockOpen ? 'expanded' : 'collapsed') : undefined}
           className={clsx(
             'min-h-0 flex-col overflow-hidden',
             paneShown ? 'md:flex md:w-5/12 md:shrink-0' : 'w-full',
-            shownTab === 'chat' ? 'flex w-full' : 'hidden'
+            shownTab === 'chat' || docked ? 'flex w-full' : 'hidden',
+            docked && classes.dock
           )}
         >
           <AppAssistantChat
@@ -1842,23 +1957,38 @@ export function AppAssistantWorkspace({
             onBeforeSend={onSend}
             onReplyResume={onReplyResume}
             onChatChange={onChatOpened}
+            onReplyChange={replies.onReplyChange}
             subagents={subagents ? APP_ASSISTANT_SUBAGENTS : undefined}
             remoteRunner={runner}
             composerTop={
-              showNotice && active ? (
-                <PausedAppNotice
-                  app={active.app}
-                  starting={starting || active.state === 'starting'}
-                  canStart={
-                    active.state === 'suspended' && (!starting || startingApp === active.app)
-                  }
-                  pending={startingApp === active.app}
-                  pauses={runningOtherApp(apps, active)?.app ?? null}
-                  error={noticeError}
-                  slow={slow}
-                  onCheckAgain={checkAgain}
-                  onStart={() => startByHand(active)}
-                />
+              docked || (showNotice && active) ? (
+                <>
+                  {docked && (
+                    <DockedChatBar
+                      ref={dock.barRef}
+                      expanded={dockOpen}
+                      replying={replies.replying}
+                      latest={replies.line}
+                      unread={unread}
+                      onToggle={() => setDockOpen((open) => !open)}
+                    />
+                  )}
+                  {showNotice && active ? (
+                    <PausedAppNotice
+                      app={active.app}
+                      starting={starting || active.state === 'starting'}
+                      canStart={
+                        active.state === 'suspended' && (!starting || startingApp === active.app)
+                      }
+                      pending={startingApp === active.app}
+                      pauses={runningOtherApp(apps, active)?.app ?? null}
+                      error={noticeError}
+                      slow={slow}
+                      onCheckAgain={checkAgain}
+                      onStart={() => startByHand(active)}
+                    />
+                  ) : null}
+                </>
               ) : null
             }
             threadEnd={
@@ -1892,7 +2022,8 @@ export function AppAssistantWorkspace({
             data-testid="app-assistant-preview-pane"
             className={clsx(
               'min-h-0 flex-1 flex-col overflow-hidden md:flex',
-              shownTab === 'preview' ? 'flex' : 'hidden'
+              shownTab === 'preview' ? 'flex' : 'hidden',
+              docked && classes.dockedPreview
             )}
           >
             <AppAssistantPreview
@@ -1908,9 +2039,8 @@ export function AppAssistantWorkspace({
                   <AppActivityBadge
                     blockId={session.blockId}
                     onTellAssistant={(text) => {
-                      // On a phone the message box is on the Chat tab: show it FIRST, committed
-                      // now, because `compose` focuses the box and a hidden one takes no focus.
-                      flushSync(() => setTab('chat'));
+                      // The message box is on screen with the preview: docked under it on a phone,
+                      // beside it when wide. So the user stays on the preview.
                       void chatRef.current?.compose(text);
                     }}
                   />

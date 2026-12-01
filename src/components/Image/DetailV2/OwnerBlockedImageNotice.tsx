@@ -12,6 +12,8 @@ export const IMAGE_REMOVED_TEXT = "This image isn't visible to other users.";
 type NoticeImage = {
   id: number;
   blockedFor?: string | null;
+  /** image.get's verdict for the owner, whose reason it withholds; absent elsewhere. */
+  ownerBlock?: { appealable: boolean } | null;
   needsReview?: string | null;
   createdAt?: Date | string | null;
 };
@@ -21,7 +23,10 @@ type NoticeImage = {
  * accept one; every other block, whatever its cause, gets the same notice.
  */
 export function OwnerBlockedImageNotice({ image }: { image: NoticeImage }) {
-  const appealable = isAppealableImage(image);
+  // `needsReview` is read again because filing an appeal sets it in the cache.
+  const appealable = image.ownerBlock
+    ? image.ownerBlock.appealable && !image.needsReview
+    : isAppealableImage(image);
   const { data, isError } = trpc.image.getAppealState.useQuery(
     { id: image.id },
     { enabled: appealable }
@@ -43,7 +48,7 @@ export function OwnerBlockedImageNotice({ image }: { image: NoticeImage }) {
       </AlertWithIcon>
     );
 
-  if (!image.blockedFor) return null;
+  if (!image.blockedFor && !image.ownerBlock) return null;
   // An error can't rule out that the appeal would be refused, so it reads as a refusal.
   if (!appealable || data || isError)
     return (

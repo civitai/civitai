@@ -161,6 +161,7 @@ export { hubLoginUrl, hubLogoutUrl, type ProviderId, type HubLoginUrlOptions } f
 export { appRole, appRoles, hasAppRole, APP_ROLE_SEPARATOR } from './roles'; // app-namespaced role helpers (read SessionUser.roles by prefix)
 export type { SessionUser, SessionClaims } from './types';
 export * from './app-token';
+export * from './service-token';
 export {
   allowsModeratorWriteKeys,
   isSystemAccountMeta,

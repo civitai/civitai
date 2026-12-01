@@ -35,6 +35,7 @@ export type EdgeMediaProps = EdgeUrlProps &
         hoverPlay?: boolean;
         keepPlaying?: boolean;
         standby?: boolean;
+        tapToPlay?: boolean;
         seamlessLoop?: { size: number; download?: React.ReactNode };
       };
     imageProps?: React.HTMLAttributes<HTMLImageElement>;

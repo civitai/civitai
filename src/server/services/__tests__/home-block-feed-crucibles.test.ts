@@ -22,6 +22,7 @@ type Row = {
   createdAt: Date;
   nsfwLevel: number;
   textNsfw: boolean;
+  startingImageNsfwLevel: number;
   ingestion: CrucibleIngestionStatus;
   userId: number;
   image: {
@@ -42,6 +43,7 @@ const row = (id: number, overrides: Partial<Row> = {}): Row => ({
   createdAt: new Date(2026, 9, id),
   nsfwLevel: NsfwLevel.PG,
   textNsfw: false,
+  startingImageNsfwLevel: 0,
   ingestion: CrucibleIngestionStatus.Scanned,
   userId: 1,
   takenDownAt: null,
@@ -209,6 +211,16 @@ describe('Feed home block, crucibles entity', () => {
     ]);
 
     expect(await listedIds({ eventTag: 'halloween', browsingLevel: 'sfw' })).toEqual([1]);
+  });
+
+  it('hides a crucible none of whose usable starting images fit the viewer, and keeps one with none', async () => {
+    serve([
+      row(1),
+      row(2, { startingImageNsfwLevel: NsfwLevel.R }),
+      row(3, { startingImageNsfwLevel: NsfwLevel.PG | NsfwLevel.R }),
+    ]);
+
+    expect(await listedIds({ eventTag: 'halloween' })).toEqual([3, 1]);
   });
 
   // On the green site the crucible list also hides crucibles open to adult entries, whatever their

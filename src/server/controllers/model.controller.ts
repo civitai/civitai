@@ -127,6 +127,7 @@ import {
 } from '~/server/selectors/model.selector';
 import { userWithCosmeticsSelect } from '~/server/selectors/user.selector';
 import { getArticles } from '~/server/services/article.service';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import { getCollectionItemCount } from '~/server/services/collection.service';
 import { hasEntityAccess } from '~/server/services/common.service';
 import { getDownloadFilename, getFilesByEntity } from '~/server/services/file.service';
@@ -1364,7 +1365,13 @@ export const getDownloadCommandHandler = async ({
     if ((isModelDeleted(modelVersion) || isModelTakenDown(modelVersion)) && !ctx.user?.isModerator)
       throw throwNotFoundError();
     // As the download route: a POI model's files go only to its owner and moderators.
-    if (!canViewPoiModel(modelVersion.model.poi, modelVersion.model.userId, ctx.user))
+    if (
+      !canViewPoiModel(
+        modelVersion.model.poi,
+        modelVersion.model.userId,
+        ownerOrModeratorViewer(ctx)
+      )
+    )
       throw throwNotFoundError();
 
     const isOwner = ctx.user?.id === modelVersion.model.userId;
@@ -1558,6 +1565,7 @@ export const getMyDraftModelsHandler = async ({
     const results = await getDraftModelsByUserId({
       ...input,
       userId,
+      ownerView: isSessionOrFullUserKey(ctx),
       // NOTE: `_count: { select: { modelVersions: true } }` is intentionally NOT
       // selected here. Prisma compiles that per-row aggregate into a LEFT JOIN
       // against a subquery that GROUPs the ENTIRE ModelVersion table (Postgres
@@ -1996,7 +2004,7 @@ export const findResourcesToAssociateHandler = async ({
         input: { ...modelInput, take: modelInput.limit },
         select: associatedResourceSelect,
       }),
-      getArticles({ ...articleInput }),
+      getArticles({ ...articleInput, asModerator: false }),
     ]);
 
     return { models, articles };
@@ -2159,6 +2167,7 @@ export const getAssociatedResourcesCardDataHandler = async ({
       modelResources?.length > 0
         ? await getModelsRaw({
             user,
+            ownerView: isSessionOrFullUserKey(ctx),
             input: modelInput,
           })
         : { items: [] };
@@ -2662,7 +2671,10 @@ export async function getModelCollectionShowcaseHandler({
       !!found.image &&
       isCoverWithinBrowsingLevel(found.image, relatedPostsBrowsingLevel(ctx, undefined)) &&
       (await isCoverShownByBrowsingRules(found.image, ctx));
-    const collection = { ...found, image: coverShown ? found.image : null };
+    const collection = {
+      ...found,
+      image: coverShown && found.image ? imageForViewer(found.image, false) : null,
+    };
     if (!canReadCollectionItems(permissions)) return { ...collection, itemCount: null };
     const [itemCount] = await getCollectionItemCount({
       collectionIds: [collection.id],

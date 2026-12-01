@@ -12,8 +12,8 @@ import {
 } from '~/server/common/constants';
 import { logToAxiom } from '~/server/logging/client';
 import { fetchTimeoutsDisabled } from '~/server/utils/fetch-timeout';
-import type { SiteSearchBackend, SiteSearchOutcome } from '~/server/prom/site-search.metrics';
-import { siteSearchBackendCalls } from '~/server/prom/site-search.metrics';
+import type { SiteSearchBackend } from '~/server/prom/site-search.metrics';
+import { searchBackendOutcome, siteSearchBackendCalls } from '~/server/prom/site-search.metrics';
 import type {
   SiteFacetSearchInput,
   SiteMultiSearchInput,
@@ -478,13 +478,6 @@ function parseJsonBytes(bytes: Buffer): unknown {
  */
 const INTERNAL_HEADERS_TIMEOUT_MS = 1_000;
 
-function outcomeOf(status: number): SiteSearchOutcome {
-  if (status >= 200 && status < 300) return 'ok';
-  if (status === 401 || status === 403) return 'refused';
-  if (status >= 400 && status < 500) return 'rejected';
-  return 'failed';
-}
-
 /** One call to one backend, counted in siteSearchBackendCalls. Throws when no response came. */
 async function fetchSearchBackend(
   url: string,
@@ -514,7 +507,7 @@ async function fetchSearchBackend(
         headersDeadline.signal,
       ]),
     });
-    siteSearchBackendCalls.inc({ backend, outcome: outcomeOf(res.status) });
+    siteSearchBackendCalls.inc({ backend, outcome: searchBackendOutcome(res.status) });
     return res;
   } catch (error) {
     const timedOut = (error as Error)?.name === 'TimeoutError';

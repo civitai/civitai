@@ -24,7 +24,7 @@ type turfEventWindow struct {
 	start, end time.Time
 }
 
-// turfEvents mirrors the events in `events` (src/server/events/index.ts) that carry a `turf` config,
+// turfEvents mirrors the events in `events` (src/server/events/registered-events.ts) that carry a `turf` config,
 // with their dates: birthday2026 (birthday2026.event.ts `turf:`, its startDate/endDate copied from
 // BIRTHDAY_2026_STARTS_AT / _ENDS_AT in src/shared/constants/birthday2026.constants.ts).
 // TestTurfEventsMirrorNode reads those files and fails when this list and theirs disagree.

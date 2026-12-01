@@ -2,7 +2,14 @@ import { PGlite } from '@electric-sql/pglite';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { imageReviewedSql, isImageReviewed } from '~/server/common/image-visibility';
+import { NsfwLevel } from '~/server/common/enums';
+import { OWNER_HIDDEN_REVIEWS } from '~/server/common/owner-hidden-reviews';
+import {
+  getImageIdsThatMayLeaveSite,
+  hasBlockMarker,
+  imageReviewedSql,
+  isImageReviewed,
+} from '~/server/common/image-visibility';
 import type { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
 
 type Row = {
@@ -35,7 +42,9 @@ beforeAll(async () => {
       ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
     CREATE TABLE "Image" (
       id int PRIMARY KEY, ingestion "ImageIngestionStatus" NOT NULL,
-      "nsfwLevelLocked" boolean NOT NULL, metadata jsonb, "scanJobs" jsonb
+      "nsfwLevelLocked" boolean NOT NULL, metadata jsonb, "scanJobs" jsonb,
+      "nsfwLevel" int NOT NULL DEFAULT 1, "blockedFor" text, "needsReview" text,
+      "tosViolation" boolean NOT NULL DEFAULT false
     );
   `);
 });
@@ -146,5 +155,86 @@ describe("feed-go's ImageReviewedSQL", () => {
     ['no scanJobs', null, 'Error', true],
   ] as const)('decides %s like the TS encodings', async (_label, scanJobs, ingestion, expected) => {
     expect(await reviewed({ ingestion, ...locked, scanJobs })).toBe(expected);
+  });
+});
+
+type LeaveRow = {
+  ingestion: ImageIngestionStatus;
+  nsfwLevel: number;
+  blockedFor: string | null;
+  needsReview: string | null;
+  tosViolation: boolean;
+  nsfwLevelLocked: boolean;
+};
+
+describe('getImageIdsThatMayLeaveSite', () => {
+  const clean: LeaveRow = {
+    ingestion: 'Scanned',
+    nsfwLevel: 1,
+    blockedFor: null,
+    needsReview: null,
+    tosViolation: false,
+    nsfwLevelLocked: false,
+  };
+  const client = {
+    $queryRaw: (sql: { text: string; values: unknown[] }) =>
+      db.query(sql.text, sql.values).then((r) => r.rows),
+  } as unknown as Parameters<typeof getImageIdsThatMayLeaveSite>[0];
+
+  const insertRows = async (rows: LeaveRow[]) => {
+    for (const [index, row] of rows.entries())
+      await db.query(
+        `INSERT INTO "Image" (id, ingestion, "nsfwLevelLocked", "nsfwLevel", "blockedFor",
+           "needsReview", "tosViolation") VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [
+          index + 1,
+          row.ingestion,
+          row.nsfwLevelLocked,
+          row.nsfwLevel,
+          row.blockedFor,
+          row.needsReview,
+          row.tosViolation,
+        ]
+      );
+    return rows.map((_, index) => index + 1);
+  };
+  const mayLeave = async (change: Partial<LeaveRow>) => {
+    await insertRows([{ ...clean, ...change }]);
+    return (await getImageIdsThatMayLeaveSite(client, [1])).has(1);
+  };
+
+  it('lets a scanned, rated image with no flag leave', async () => {
+    expect(await mayLeave({})).toBe(true);
+  });
+
+  it.each<[string, Partial<LeaveRow>]>([
+    ['a Blocked ingestion', { ingestion: 'Blocked' }],
+    ['the Blocked level', { nsfwLevel: NsfwLevel.Blocked }],
+    ['a block reason', { blockedFor: 'reason' }],
+    ['a review flag hidden from the uploader', { needsReview: OWNER_HIDDEN_REVIEWS[0] }],
+    ['any other review flag', { needsReview: 'tag' }],
+    ['an unfinished scan', { ingestion: 'Pending' }],
+    ['an errored scan, even with a locked rating', { ingestion: 'Error', nsfwLevelLocked: true }],
+    ['an unrated level', { nsfwLevel: 0 }],
+    ['a ToS violation', { tosViolation: true }],
+  ])('keeps back an image with %s', async (_, change) => {
+    expect(await mayLeave(change)).toBe(false);
+  });
+
+  it('never lets an image with a block marker leave (parity with hasBlockMarker)', async () => {
+    const rows: LeaveRow[] = [];
+    for (const ingestion of ['Scanned', 'Blocked', 'Rescan', 'Error'] as const)
+      for (const nsfwLevel of [1, 0, NsfwLevel.Blocked])
+        for (const blockedFor of [null, 'reason'])
+          rows.push({ ...clean, ingestion, nsfwLevel, blockedFor });
+    const ids = await insertRows(rows);
+
+    const allowed = await getImageIdsThatMayLeaveSite(client, ids);
+
+    const expected = rows.flatMap((row, index) =>
+      !hasBlockMarker(row) && row.ingestion === 'Scanned' && row.nsfwLevel !== 0 ? [index + 1] : []
+    );
+    expect([...allowed].sort((a, b) => a - b)).toEqual(expected);
+    expect(expected.length).toBeGreaterThan(0);
   });
 });

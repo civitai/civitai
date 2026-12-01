@@ -19,6 +19,14 @@ export const SITE_SEARCH_OUTCOMES = [
 ] as const;
 export type SiteSearchOutcome = (typeof SITE_SEARCH_OUTCOMES)[number];
 
+/** The outcome of a call that got a response with `status`. */
+export function searchBackendOutcome(status: number): SiteSearchOutcome {
+  if (status >= 200 && status < 300) return 'ok';
+  if (status === 401 || status === 403) return 'refused';
+  if (status >= 400 && status < 500) return 'rejected';
+  return 'failed';
+}
+
 /**
  * One count per call the /api/search proxy makes to the search backend. `internal` is
  * SEARCH_INTERNAL_HOST and `public` is NEXT_PUBLIC_SEARCH_HOST. When both are set, an `internal`

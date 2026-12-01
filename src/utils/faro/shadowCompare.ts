@@ -55,10 +55,10 @@ export type ShadowLegResponse = {
 };
 
 /**
- * The edge cache's verdict header. A signed-out answer is edge-cacheable on both legs' paths, each
- * its own cache entry, so either leg can be an older stored copy of a feed that has moved since: a
- * signed-out compare is evidence about the Go service only when neither leg was served from the
- * cache. Both legs' verdicts are beaconed (`control_cache`, `candidate_cache`) for that filter.
+ * The edge cache's verdict header. Each leg's path is its own cache entry, so a leg the edge served
+ * from its cache can be an older stored copy of a feed that has moved since: a compare is evidence
+ * about the Go service only when neither leg was served from the cache. Both legs' verdicts are
+ * beaconed (`control_cache`, `candidate_cache`) for that filter.
  */
 export const EDGE_CACHE_STATUS_HEADER = 'cf-cache-status';
 
@@ -182,11 +182,6 @@ export type ShadowCompareFetchOptions = {
   now?: () => number;
   /** Faro's `pushMeasurement`. Default: the global Faro's, a no-op until Faro is initialised. */
   pushMeasurement?: PushMeasurement;
-  /**
-   * `signed_out` for a signed-out browser's compare, beaconed as `viewer`; absent (a signed-in
-   * compare, as every compare was before the signed-out cohort existed) beacons none.
-   */
-  viewer?: 'signed_out';
 };
 
 type ShadowFetch = (input: RequestInfo | URL | string, init?: RequestInit) => Promise<Response>;
@@ -370,7 +365,6 @@ async function settle(
   if (candidate.ok && candidate.response.servedBy !== undefined) {
     context.candidate_served_by = candidate.response.servedBy;
   }
-  if (options.viewer) context.viewer = options.viewer;
   if (control.ok && control.response.cacheStatus)
     context.control_cache = control.response.cacheStatus;
   if (candidate.ok && candidate.response.cacheStatus) {

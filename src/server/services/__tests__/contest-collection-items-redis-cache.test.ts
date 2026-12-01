@@ -536,7 +536,12 @@ describe('contest collection items: every image writer busts after its write', (
     }) as never);
 
     await bulkSaveItems({
-      input: { userId: COLLECTION_OWNER_ID, collectionId: COLLECTION_ID, imageIds: [id, otherId] },
+      input: {
+        userId: COLLECTION_OWNER_ID,
+        collectionId: COLLECTION_ID,
+        imageIds: [id, otherId],
+        ownerView: true,
+      },
       permissions: { isOwner: true, write: true, manage: true } as never,
     });
 

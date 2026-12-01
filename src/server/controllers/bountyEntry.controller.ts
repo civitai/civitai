@@ -1,4 +1,8 @@
-import { isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
+import {
+  credentialViews,
+  isSessionOrFullUserKey,
+  ownerOrModeratorViewer,
+} from '~/server/auth/full-user-credential';
 import { TRPCError } from '@trpc/server';
 import type { Context, ProtectedContext } from '../createContext';
 import type { GetByIdInput } from '../schema/base.schema';
@@ -11,6 +15,7 @@ import {
 import { userWithCosmeticsSelect } from '../selectors/user.selector';
 import { getImagesByEntity } from '~/server/services/image.service';
 import { seesReportListed } from '~/server/utils/report-listed-viewer';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { capNestedImages } from '~/server/utils/browsing-level';
 import { getRequestImageFilter } from '~/server/services/blocked-browsing-tags.service';
 import {
@@ -45,7 +50,7 @@ export const getBountyEntryHandler = async ({
   ctx: Context;
 }) => {
   try {
-    await assertBountyVisible({ entryId: input.id }, ctx.user);
+    await assertBountyVisible({ entryId: input.id }, ownerOrModeratorViewer(ctx));
     const entry = await getEntryById({
       input,
       select: {
@@ -81,10 +86,11 @@ export const getBountyEntryHandler = async ({
         id: entry.id,
         type: 'BountyEntry',
         include: ['tags'],
-        isModerator: ctx.user?.isModerator,
-        userId: ctx.user?.id,
+        isModerator: actsAsModerator(ctx),
+        userId: ownerOrModeratorViewer(ctx)?.id,
         ownerSeesHeld: isSessionOrFullUserKey(ctx),
         seesReportListed: seesReportListed(ctx),
+        asModerator: actsAsModerator(ctx),
         imagesPerId: canEdit ? constants.bounties.maxEntryImagesForEdit : 10,
       }),
       getRequestImageFilter(ctx),
@@ -93,6 +99,7 @@ export const getBountyEntryHandler = async ({
       id: entry.id,
       userId: ctx.user?.id,
       isModerator: ctx.user?.isModerator,
+      ownerView: credentialViews(ctx).asOwner,
     });
 
     const awardedTotal = await getBountyEntryEarnedBuzz({ ids: [entry.id] });
@@ -265,11 +272,12 @@ export const getBountyEntryFilteredFilesHandler = async ({
   ctx: Context;
 }) => {
   try {
-    await assertBountyVisible({ entryId: input.id }, ctx.user);
+    await assertBountyVisible({ entryId: input.id }, ownerOrModeratorViewer(ctx));
     const files = await getBountyEntryFilteredFiles({
       ...input,
       userId: ctx.user?.id,
       isModerator: ctx.user?.isModerator,
+      ownerView: credentialViews(ctx).asOwner,
     });
 
     return files;

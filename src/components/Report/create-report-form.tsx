@@ -2,7 +2,8 @@ import { Stack } from '@mantine/core';
 import type { Dispatch, SetStateAction } from 'react';
 import type { UseFormReturn } from 'react-hook-form';
 import type * as z from 'zod';
-import { Form, useForm } from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { useForm } from '~/libs/form/hooks/useForm';
 
 type ReportFormContext<TSchema extends z.ZodObject> = {
   schema: TSchema;

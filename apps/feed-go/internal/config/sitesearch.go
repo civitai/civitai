@@ -37,6 +37,51 @@ type SiteSearch struct {
 	// read moved between the served call and Node's answer (server.ServeParity.SearchFacetCounts,
 	// server.SearchDeps.IndexStamps).
 	ParityFacetCounts bool
+	// MetadataAPIKey is FEED_GO_SEARCH_METADATA_API_KEY: the key the churn check above reads each
+	// index's metadata with (`GET /indexes/<uid>`; the backend's indexes.get action), on the same Host.
+	// Unset or blank, the check reads with APIKey, the key the search calls use. Nothing else reads it.
+	MetadataAPIKey string
+	// ServeProfanity is FEED_GO_SEARCH_SERVE_PROFANITY (default off): on the SFW site, a search the
+	// profanity check refuses (verdict profane) is answered here with the Node app's 422 refusal,
+	// after the rate limit counted it as Node does, instead of handed back (`search-profanity`). An
+	// unproven verdict is handed back either way.
+	ServeProfanity bool
+	// ProfanityUnicode is FEED_GO_SEARCH_PROFANITY_UNICODE (default off): the SFW site's profanity
+	// check decides text past ASCII too (profanity.Checker.Unicode: obscenity's confusables, UTF-16
+	// indexing, JavaScript's trim and toLowerCase), instead of calling every such query unproven
+	// (`text`). What it cannot prove stays unproven under its own reason. Read by the shadow and the
+	// public route alike.
+	ProfanityUnicode bool
+	// AnswerMethod is FEED_GO_SEARCH_ANSWER_METHOD (default off): a public request whose method is not
+	// POST is answered here as the Node route's wrapper answers it (MixedAuthEndpoint: the CORS
+	// preflight's 200 to OPTIONS, the 405 to any other method) instead of handed back (`method`). A
+	// request Next could answer otherwise (a body its parser reads first, a path that is not this
+	// route's, a conditional request not decided as Next decides it) is handed back under its own
+	// reason.
+	AnswerMethod bool
+	// AnswerRegionBlocked is FEED_GO_SEARCH_ANSWER_REGION_BLOCKED (default off): a public request from a
+	// blocked region that the route's wrapper passes to the handler unchanged (server.searchRegionDecided)
+	// gets the handler's 451 here, with the wrapper's headers; off, it is the `region-blocked` hand-back.
+	AnswerRegionBlocked bool
+	// AnswerMethodEscapedPath is FEED_GO_SEARCH_ANSWER_METHOD_ESCAPED_PATH (default off): with
+	// AnswerMethod, a non-POST request to an escaped path Next still routes to the route is answered
+	// as the wrapper answers it; off, it is the `search-method-path` hand-back.
+	AnswerMethodEscapedPath bool
+	// AnswerInvalid is FEED_GO_SEARCH_ANSWER_INVALID (default off): a public POST whose body the route's
+	// schema certainly refuses (400 invalid_search_request), to a path the route's catch-all receives
+	// but does not answer (404 not_found), or naming an index the route does not search (403
+	// index_not_accessible) gets Node's status and code here, with this service's message, after the
+	// rate limit and the profanity refusal as Node orders them; off, it is the `search-input-invalid`,
+	// `search-path` or `search-index` hand-back.
+	AnswerInvalid bool
+	// AnswerUpstreamRejection is FEED_GO_SEARCH_ANSWER_UPSTREAM_REJECTION (default off): a search the
+	// backend rejects with a 4xx (but 401 and 403) gets that status and the backend's error object, as
+	// Node passes it through; off, it is the `search-upstream-status` hand-back.
+	AnswerUpstreamRejection bool
+	// AnswerRateLimited is FEED_GO_SEARCH_ANSWER_RATE_LIMITED (default off): a public request past the
+	// route's rate limit gets Node's 429 with its Retry-After here, the request counted as Node counts
+	// it; off, it is the `search-rate-limited` hand-back (refunded, for Node to count and answer).
+	AnswerRateLimited bool
 }
 
 // LoadSiteSearch reads the SiteSearch settings from the environment.
@@ -56,7 +101,16 @@ func LoadSiteSearch() SiteSearch {
 		HTTP1:           boolEnv("FEED_GO_SEARCH_HTTP1", false),
 		LeanPassthrough: boolEnv("FEED_GO_SEARCH_LEAN_PASSTHROUGH", false),
 
-		ParityFacetCounts: boolEnv("FEED_GO_SEARCH_PARITY_FACET_COUNTS", false),
+		ParityFacetCounts:       boolEnv("FEED_GO_SEARCH_PARITY_FACET_COUNTS", false),
+		ServeProfanity:          boolEnv("FEED_GO_SEARCH_SERVE_PROFANITY", false),
+		ProfanityUnicode:        boolEnv("FEED_GO_SEARCH_PROFANITY_UNICODE", false),
+		AnswerMethod:            boolEnv("FEED_GO_SEARCH_ANSWER_METHOD", false),
+		AnswerRegionBlocked:     boolEnv("FEED_GO_SEARCH_ANSWER_REGION_BLOCKED", false),
+		AnswerMethodEscapedPath: boolEnv("FEED_GO_SEARCH_ANSWER_METHOD_ESCAPED_PATH", false),
+		AnswerInvalid:           boolEnv("FEED_GO_SEARCH_ANSWER_INVALID", false),
+		AnswerUpstreamRejection: boolEnv("FEED_GO_SEARCH_ANSWER_UPSTREAM_REJECTION", false),
+		AnswerRateLimited:       boolEnv("FEED_GO_SEARCH_ANSWER_RATE_LIMITED", false),
+		MetadataAPIKey:          strings.TrimSpace(os.Getenv("FEED_GO_SEARCH_METADATA_API_KEY")),
 	}
 }
 

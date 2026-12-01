@@ -6,9 +6,11 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	dto "github.com/prometheus/client_model/go"
 
 	"github.com/civitai/civitai/apps/app-data-go/internal/exchange"
 )
@@ -51,6 +53,30 @@ func TestSharedRefusalReasonsAreBounded(t *testing.T) {
 	}
 	if _, err := reg.Gather(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// THE STREAM-OPEN STAGES ARE BOUNDED: each stage's series exists at zero from the start, an observed
+// stage lands in its own series, and a stage outside the set is dropped, never a new series.
+func TestStreamOpenStagesAreBounded(t *testing.T) {
+	m, _ := newMetrics(t)
+	if n := testutil.CollectAndCount(m.StreamOpen, "app_data_stream_open_seconds"); n != 4 {
+		t.Fatalf("%d series at start, want the 4 stages", n)
+	}
+	m.ObserveStreamOpen("snapshot", 9*time.Second)
+	m.ObserveStreamOpen("total", 12*time.Second)
+	m.ObserveStreamOpen("todo-app", time.Second)
+	if n := testutil.CollectAndCount(m.StreamOpen, "app_data_stream_open_seconds"); n != 4 {
+		t.Fatalf("🔴 %d series after an unregistered stage, want 4", n)
+	}
+	for stage, sum := range map[string]float64{"exchange": 0, "subscribe": 0, "snapshot": 9, "total": 12} {
+		h := &dto.Metric{}
+		if err := m.StreamOpen.WithLabelValues(stage).(prometheus.Metric).Write(h); err != nil {
+			t.Fatal(err)
+		}
+		if got := h.GetHistogram().GetSampleSum(); got != sum {
+			t.Errorf("%s: sum %v, want %v", stage, got, sum)
+		}
 	}
 }
 

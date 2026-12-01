@@ -533,7 +533,7 @@
                 },
                 "migrations": {
                   "type": "array",
-                  "description": "Optional. Declarative ops applied to this collection's documents ALREADY STORED in production when this version is approved, for a schema change that would otherwise leave them unwritable. Submit compares this collection's `schema` with the previous approved version's (statically; stored documents are never read) and refuses every BREAKING change no op here covers: \"default\" covers a newly required property at its `path` (`value` must match the new schema there) — the only op that can; \"rename\" covers a declared property removed under `additionalProperties: false`, at `from`; \"remove\" covers any breaking change at or under a field the new schema does not require; \"acknowledge\" covers exactly the one breaking change whose pointer is its `path` (\"\" for the document root, \"*\" for an `items` or `additionalProperties` schema, matched literally, never as a prefix) with its `keyword` and changes nothing — documents that violate it are refused on their next write until reshaped. A first schema on a collection that had none is compared with accept-anything, so each of its constraints is its own breaking change. The paths of default, rename and remove are JSON Pointers to one field of a document's data (\"/meta/title\"). Every op is idempotent, and default, rename and remove ops must touch disjoint fields, so a re-run changes nothing. Only the ops that cover a breaking change of THIS version run, once, in bounded batches; an op that covers nothing is reported at submit and never runs, so a list left in a later version is inert. Not allowed on a `write` \"none\" collection. 1 to 32 ops.",
+                  "description": "Optional. Declarative ops applied to this collection's documents ALREADY STORED in production when this version is approved, for a schema change that would otherwise leave them unwritable. Submit compares this collection's `schema` with the previous approved version's (statically; stored documents are never read) and refuses every BREAKING change no op here covers: \"default\" covers a newly required property at its `path` (`value` must match the new schema there) — the only op that can; \"rename\" covers a declared property removed under `additionalProperties: false`, at `from`; \"remove\" covers any breaking change at or under a field the new schema does not require; \"erase\" covers what \"remove\" covers, and 30 days after approval also deletes the field from the production documents stored before it (see the op); \"acknowledge\" covers exactly the one breaking change whose pointer is its `path` (\"\" for the document root, \"*\" for an `items` or `additionalProperties` schema, matched literally, never as a prefix) with its `keyword` and changes nothing — documents that violate it are refused on their next write until reshaped. A first schema on a collection that had none is compared with accept-anything, so each of its constraints is its own breaking change. The paths of default, rename, remove and erase are JSON Pointers to one field of a document's data (\"/meta/title\"). Every op is idempotent, and default, rename, remove and erase ops must touch disjoint fields, so a re-run changes nothing. Only the ops that cover a breaking change of THIS version run, once, in bounded batches; an op that covers nothing is reported at submit and never runs, so a list left in a later version is inert. Not allowed on a `write` \"none\" collection. 1 to 32 ops.",
                   "minItems": 1,
                   "maxItems": 32,
                   "items": { "$ref": "#/$defs/storageMigrationOp" }
@@ -747,6 +747,18 @@
           "required": ["op", "path"],
           "properties": {
             "op": { "const": "remove" },
+            "path": { "$ref": "#/$defs/storageMigrationPath" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "path"],
+          "properties": {
+            "op": {
+              "const": "erase",
+              "description": "A \"remove\" whose stored values are also deleted: it covers what \"remove\" covers and runs as \"remove\" does, and 30 days after this version is approved the platform deletes the field from the app's production documents still stored as they were written before that approval. A document it cannot place exactly (written later with no recorded schema version, one whose field an earlier version's migration moved, or one recorded at this version or later that still holds the field) is left as it was and reported to the platform; development and review data are not touched, and backups keep what they held. Use it for a field whose values must not be kept. Refused at submit unless the platform has enabled erase for the app."
+            },
             "path": { "$ref": "#/$defs/storageMigrationPath" }
           }
         },

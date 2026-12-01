@@ -5,6 +5,7 @@ import {
   stickerPricePerUseFromCosmeticData,
   stickerUsesFromCosmeticData,
 } from '~/shared/utils/sticker-token';
+import { isOrnamentData } from '~/shared/utils/ornament';
 import { STICKER_OFFER_LIMIT } from '~/server/schema/cosmetic.schema';
 import { chunkIds } from '~/utils/array-helpers';
 import { numberWithCommas } from '~/utils/number-helpers';
@@ -19,6 +20,8 @@ import type { DraftPurchase } from '~/store/sticker-placement-draft.store';
  * there is no honest number to show.
  */
 export function stickerPurchaseTerms(data: unknown) {
+  // An ornament has no `uses` either, but it is not "unlimited": it hangs once a day.
+  if (isOrnamentData(data)) return { usesLabel: '1 hang a day', extraUseLabel: null };
   const uses = stickerUsesFromCosmeticData(data);
   const pricePerUse = stickerPricePerUseFromCosmeticData(data);
 

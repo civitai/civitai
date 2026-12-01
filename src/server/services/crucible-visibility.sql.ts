@@ -47,3 +47,7 @@ export const crucibleCoverScanSelect = {
   needsReview: true,
   tosViolation: true,
 } satisfies Prisma.ImageSelect;
+
+/** Every level value (1-63) sharing a bit with `level`: a bitmask test as a Prisma `in` filter. */
+export const levelsIntersecting = (level: number) =>
+  Array.from({ length: 63 }, (_, i) => i + 1).filter((mask) => (mask & level) !== 0);

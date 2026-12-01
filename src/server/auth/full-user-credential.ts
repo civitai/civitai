@@ -53,8 +53,27 @@ export function credentialViews(
 export function ownerOrModeratorViewer<T extends { isModerator?: boolean | null }>(
   ctx: BearerCredential & { apiKeyId?: number | null; user?: T | null }
 ): T | undefined {
-  if (!ctx.user) return undefined;
-  return ctx.user.isModerator || isSessionOrFullUserKey(ctx) ? ctx.user : undefined;
+  return ownerViewOrModerator(ctx.user, isSessionOrFullUserKey(ctx));
+}
+
+/**
+ * `ownerOrModeratorViewer` for a caller holding the user and an owner-view flag (a credential
+ * gate's `ownerView`, or `credentialViews(ctx).asOwner`) rather than the request.
+ */
+export function ownerViewOrModerator<T extends { isModerator?: boolean | null }>(
+  user: T | null | undefined,
+  ownerView: boolean
+): T | undefined {
+  return user && (ownerView || user.isModerator) ? user : undefined;
+}
+
+/**
+ * The owner id an ownership check reads, for a caller holding the user and the request's
+ * `credentialViews(ctx).asOwner` rather than the request itself: without the owner's view the
+ * user is no owner. Callers with the request use `ownerOrModeratorViewer(ctx)?.id`.
+ */
+export function ownerViewerId(userId: number | undefined, ownerView: boolean) {
+  return ownerView ? userId : undefined;
 }
 
 /**

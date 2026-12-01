@@ -1,3 +1,4 @@
+import { ownerViewerId } from '~/server/auth/full-user-credential';
 import type { Prisma } from '@prisma/client';
 import { env } from '~/env/server';
 import type { ComponentFileType, ModelFileType } from '~/server/common/constants';
@@ -18,6 +19,7 @@ import { resolveModelFileName } from '~/utils/model-file-naming';
 import { removeEmpty } from '~/utils/object-helpers';
 import { isDefined } from '~/utils/type-guards';
 import { canViewPoiModel } from '~/server/utils/poi-model-visibility';
+import { ownerViewOrModerator } from '~/server/auth/full-user-credential';
 import { throwBadRequestError } from '~/server/utils/errorHandling';
 import { dbRead } from '../db/client';
 import { loadKyselyDb } from '~/server/db/kyselyDb.lazy';
@@ -143,10 +145,13 @@ export const getFileWithPermission = async ({
   fileId,
   userId,
   isModerator,
+  ownerView,
 }: {
   fileId: number;
   userId?: number;
   isModerator?: boolean;
+  /** The request carries the owner's view (a session or a full-scope key). */
+  ownerView: boolean;
 }) => {
   const file = await dbRead.file.findUnique({
     where: { id: fileId },
@@ -161,6 +166,7 @@ export const getFileWithPermission = async ({
         id: file.entityId,
         userId,
         isModerator,
+        ownerView,
       });
       if (!bountyEntryFiles.some((x) => x.id === fileId && !!x.url)) {
         return null;
@@ -174,7 +180,9 @@ export const getFileWithPermission = async ({
         select: { availability: true, userId: true },
       });
       if (!article) return isModerator ? file : null;
-      return canViewArticle(article, { id: userId, isModerator }) ? file : null;
+      return canViewArticle(article, { id: ownerViewerId(userId, ownerView), isModerator })
+        ? file
+        : null;
     }
     default:
       return file;
@@ -208,6 +216,7 @@ export const getFileForModelVersion = async ({
   fp,
   quantType,
   user,
+  poiOwnerView = true,
   noAuth,
   fileId,
   direct,
@@ -226,6 +235,8 @@ export const getFileForModelVersion = async ({
     tier?: string;
     filePreferences?: UserFilePreferences;
   };
+  /** Whether `user` reads a POI-flagged model as its owner; false for a scoped API key. */
+  poiOwnerView?: boolean;
   noAuth?: boolean;
   fileId?: number;
   /**
@@ -252,7 +263,8 @@ export const getFileForModelVersion = async ({
   if (!modelVersion) return { status: 'not-found' };
 
   // disablePoi - Disables downloads for POI resources.
-  if (!canViewPoiModel(modelVersion.model.poi, modelVersion.model.userId, user)) {
+  const poiViewer = ownerViewOrModerator(user, poiOwnerView);
+  if (!canViewPoiModel(modelVersion.model.poi, modelVersion.model.userId, poiViewer)) {
     return { status: 'not-found' };
   }
 
@@ -362,6 +374,7 @@ export const getFileForModelVersion = async ({
             modelVersionId: linked.resourceId,
             type: 'Model',
             user,
+            poiOwnerView,
             noAuth,
             attribution,
             redCapable,

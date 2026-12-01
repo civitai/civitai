@@ -40,7 +40,16 @@
       <Badge variant="secondary">{workflow.ecosystem}</Badge>
     {/if}
     <span class="ml-auto flex items-center gap-1">
-      <code data-workflow-id class="select-all font-mono text-dark-0">{workflow.id}</code>
+      {#if workflow.dashboardUrl}
+        <a
+          href={workflow.dashboardUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="font-mono text-blue-400 underline"><code data-workflow-id>{workflow.id}</code></a
+        >
+      {:else}
+        <code data-workflow-id class="select-all font-mono text-dark-0">{workflow.id}</code>
+      {/if}
       <button
         type="button"
         class="text-blue-400 underline"

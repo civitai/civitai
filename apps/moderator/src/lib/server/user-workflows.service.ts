@@ -69,6 +69,8 @@ export type GeneratedMedia = {
 
 export type GeneratedWorkflow = {
   id: string;
+  /** The workflow in the orchestrator dashboard; null where this deploy names no dashboard. */
+  dashboardUrl: string | null;
   createdAt: string | null;
   status: string | null;
   prompt: string | null;
@@ -226,6 +228,9 @@ function readResources(metadata: unknown): WorkflowResource[] {
   return out;
 }
 
+// A workflow lists a handful; this bounds what one malformed row can make the page name and render.
+export const MAX_RESOURCES_PER_WORKFLOW = 50;
+
 /** One entry per resource across the workflow and its steps, the first mention winning. */
 function dedupeResources(resources: WorkflowResource[]): WorkflowResource[] {
   const seen = new Set<string>();
@@ -235,6 +240,11 @@ function dedupeResources(resources: WorkflowResource[]): WorkflowResource[] {
     seen.add(key);
     return true;
   });
+}
+
+function dashboardUrl(workflowId: string): string | null {
+  const base = env.ORCHESTRATOR_DASHBOARD_URL?.replace(/\/+$/, '');
+  return base ? `${base}/job-search?workflow=${encodeURIComponent(workflowId)}` : null;
 }
 
 function readWorkflow(raw: unknown): GeneratedWorkflow | null {
@@ -270,6 +280,7 @@ function readWorkflow(raw: unknown): GeneratedWorkflow | null {
 
   return {
     id,
+    dashboardUrl: dashboardUrl(id),
     createdAt: str(w.createdAt),
     status: str(w.status),
     prompt: str(params.prompt),
@@ -285,7 +296,7 @@ function readWorkflow(raw: unknown): GeneratedWorkflow | null {
       !params.ecosystem,
     media,
     withheld,
-    resources: dedupeResources(resources),
+    resources: dedupeResources(resources).slice(0, MAX_RESOURCES_PER_WORKFLOW),
   };
 }
 

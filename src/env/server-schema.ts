@@ -399,6 +399,16 @@ export const serverSchema = z
     // Optional cookie domain override for cross-subdomain session sharing (e.g., PR previews)
     // When set, session cookies will use this domain (e.g., ".civitaic.com") instead of the hostname
     NEXTAUTH_COOKIE_DOMAIN: z.string().optional(),
+    // Qdrant, read-only, for the auto-feature selector's vector reads (`curation-vectors.ts`).
+    // Unset: the selector skips its run when the exclusion flag is on.
+    QDRANT_URL: z.url().optional(),
+    QDRANT_API_KEY: z.string().optional(),
+    // The selector's rating head (head.json) and pre-empt policy ({ classes, minProb }), JSON. Private
+    // deployment config. Unset: the selector skips its run when the exclusion flag is on.
+    CURATION_HEAD_JSON: z.string().optional(),
+    CURATION_PREEMPT_POLICY: z.string().optional(),
+    // Private excluded tag ids for the selector's gate, comma-separated. Unset: the selector skips.
+    CURATION_EXCLUDED_TAG_IDS: z.string().optional(),
     CLICKHOUSE_HOST: isProd ? z.string() : z.string().optional(),
     CLICKHOUSE_USERNAME: isProd ? z.string() : z.string().optional(),
     CLICKHOUSE_PASSWORD: isProd ? z.string() : z.string().optional(),
@@ -599,7 +609,6 @@ export const serverSchema = z
     DELIVERY_WORKER_ENDPOINT: z.string().optional(),
     DELIVERY_WORKER_TOKEN: z.string().optional(),
     STORAGE_RESOLVER_ENDPOINT: z.string().optional(), // URL for storage-resolver microservice
-    STORAGE_RESOLVER_AUTH: z.string().optional(), // Basic auth credentials (username:password)
     // User-agent substrings whose model downloads resolve to an origin-direct URL
     // instead of the CDN-fronted one. Empty (the default) disables the behaviour
     // entirely, so this ships inert and is turned on by config.
@@ -645,6 +654,9 @@ export const serverSchema = z
     AXIOM_ORG_ID: z.string().optional(),
     AXIOM_DATASTREAM: z.string().optional(),
     SEARCH_HOST: z.url().optional(),
+    // Server-only address of SEARCH_HOST's backend for the server's Meilisearch client, which falls
+    // back to SEARCH_HOST when it does not answer. Same backend, same key. Unset = SEARCH_HOST only.
+    SEARCH_CLIENT_INTERNAL_HOST: z.url().optional(),
     SEARCH_API_KEY: z.string().optional(),
     // Search-only Meilisearch key (value + uid). With `siteSearchProxy` on, /api/search queries with
     // it (unset = SEARCH_API_KEY); off, it signs per-viewer browser search tokens (unset = browsers

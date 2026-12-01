@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { credentialViews } from '~/server/auth/full-user-credential';
 import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-token';
 import {
   listRemixApps,
@@ -103,6 +104,7 @@ function callerOf(ctx: Context & { user: SessionUser }): Omit<RemixAppCaller, 't
     features: ctx.features,
     isGreenDomain: ctx.domain === 'green',
     isApiCaller: ctx.apiKeyId != null,
+    ownerView: credentialViews(ctx).asOwner,
     track: ctx.track,
   };
 }

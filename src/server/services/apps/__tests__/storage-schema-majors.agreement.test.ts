@@ -12,8 +12,12 @@ import {
 import type { DocStreamApp } from '~/server/registry-adapter/entities';
 import { buildEntities } from '~/server/registry-adapter/entities';
 import { JSON_SCHEMA_DIALECT } from '~/server/registry-adapter/collection-schema';
-import { createSchemaMajorResolver } from '~/server/services/apps/doc-store-schema-major';
+import { createCollectionMajorsResolver } from '~/server/services/apps/doc-store-schema-major';
 import { APP_STORAGE_ENABLED_FEATURES } from '~/shared/constants/block-storage.constants';
+
+/** The stamp half of the production resolver (`collectionMajors.schemaMajor`). */
+const stampResolver = (deps: Parameters<typeof createCollectionMajorsResolver>[0]) =>
+  createCollectionMajorsResolver(deps).schemaMajor;
 
 /**
  * 🔴 THE SEAM between the two consumers of collection majors. The document store stamps each
@@ -202,7 +206,7 @@ async function storeMajor(
   approved: CatalogApprovedRequest[],
   head: unknown
 ): Promise<number | null> {
-  const resolve = createSchemaMajorResolver({
+  const resolve = stampResolver({
     readApproved: async (appBlockId) => {
       expect(appBlockId).toBe(APP);
       return approved.map(({ id, manifest, reviewedAt }) => ({ id, manifest, reviewedAt }));

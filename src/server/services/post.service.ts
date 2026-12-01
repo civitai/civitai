@@ -1,3 +1,4 @@
+import { ownerViewerId } from '~/server/auth/full-user-credential';
 import { ilikeContains } from '~/server/utils/ilike';
 import { deletePostRows, type DeleteActor } from '@civitai/db-queries/content-deletion';
 import { postsWithDeleteQueued } from '@civitai/db-queries/pending-deletes';
@@ -36,7 +37,7 @@ import {
   readPostDetailViaKysely,
   readPostDetailViaPrisma,
 } from '~/server/services/hot-reads-6.reads';
-import { canViewPoiModel, poiModelVisibleSql } from '~/server/utils/poi-model-visibility';
+import { canViewPoiModel, postModelVisibleSql } from '~/server/utils/poi-model-visibility';
 import { postDetailReader } from '~/server/services/post-detail-visibility';
 import {
   getDbWithoutLag,
@@ -70,6 +71,7 @@ import type { PostImageEditProps, PostImageEditSelect } from '~/server/selectors
 import { editPostImageSelect, postSelect } from '~/server/selectors/post.selector';
 import { ownerMediaAllowed } from '~/server/common/image-block-marker';
 import { ownerBlockedNotice } from '~/server/utils/image-media-visibility';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import { simpleTagSelect } from '~/server/selectors/tag.selector';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import { newTagNames } from '~/server/services/new-tag-names';
@@ -97,6 +99,10 @@ import {
 import { getCosmeticsForEntity } from '~/server/services/cosmetic.service';
 import { canViewCollectionPost } from '~/server/services/post-collection-visibility';
 import { scanEntityInBackground } from '~/server/services/text-scan/submit';
+import {
+  markPostTextVerdictStale,
+  postScannedTextChanged,
+} from '~/server/services/text-scan/post-text-verdict';
 import {
   canViewModelVersion,
   MODEL_VERSION_NOT_FOUND,
@@ -409,11 +415,7 @@ export const getPostsInfinite = async ({
   // Moderators and an author on their own profile skip this. The clause names no viewer, so the
   // statement stays shareable in the query cache.
   if (!modelVersionId && !isModerator && !isOwnerRequest) {
-    AND.push(Prisma.sql`NOT EXISTS (
-      SELECT 1 FROM "ModelVersion" pmv
-      JOIN "Model" pm ON pm.id = pmv."modelId"
-      WHERE pmv.id = p."modelVersionId" AND NOT ${poiModelVisibleSql('pm')}
-    )`);
+    AND.push(postModelVisibleSql('p'));
   }
 
   const canSeeUnpublished = canSeePostDrafts({ isOwnerRequest, isModerator, targetUser });
@@ -981,9 +983,10 @@ async function combinePostEditImageData(
 
   return _images
     .map((image) => {
+      const viewed = imageForViewer(image, asModerator);
       const row = {
-        ...image,
-        metadata: image.metadata as PreprocessFileReturnType['metadata'],
+        ...viewed,
+        metadata: viewed.metadata as PreprocessFileReturnType['metadata'],
         tags: tags.filter((x) => x.imageId === image.id),
         tools: image.tools.map(({ notes, tool }) => ({ ...tool, notes })),
         techniques: image.techniques.map(({ notes, technique }) => ({ ...technique, notes })),
@@ -1274,6 +1277,10 @@ export const updatePost = async ({
     const downed = target
       ? await readDownedVersion(tx, target.modelVersionId, target.ownsModel ? 'share' : false)
       : false;
+    const textBefore =
+      restData.title !== undefined || restData.detail !== undefined
+        ? await tx.post.findUnique({ where: { id }, select: { title: true, detail: true } })
+        : null;
     const updated = await tx.post.update({
       where: { id, userId: !user.isModerator ? user.id : undefined },
       data: {
@@ -1283,6 +1290,8 @@ export const updatePost = async ({
         detail: restData.detail === undefined ? undefined : restData.detail || null,
       },
     });
+    if (textBefore && postScannedTextChanged(textBefore, updated))
+      await markPostTextVerdictStale(tx, id);
     if (publishedAt !== undefined) {
       // Anti-bump guard: publishedAt is immutable once a post has gone
       // public. Allowed transitions: NULL (Draft/Unpublished) -> set, or
@@ -2715,7 +2724,7 @@ export const getPostContestCollectionDetails = async ({
     ? [
         ...(await getImageIdsVisibleToViewer({
           ids: images.map((i) => i.id),
-          userId: ownerView ? userId : undefined,
+          userId: ownerViewerId(userId, ownerView),
           isModerator,
         })),
       ]
@@ -2738,12 +2747,17 @@ export const getPostContestCollectionDetails = async ({
     },
   });
 
+  // Stripped here, not in `getCollectionById`, whose other callers gate on the raw fields.
+  const shown = {
+    ...collection,
+    image: collection.image && imageForViewer(collection.image, false),
+  };
   return {
-    collection,
+    collection: shown,
     items: items.map((item) => {
       return {
         ...item,
-        collection,
+        collection: shown,
       };
     }),
     permissions,

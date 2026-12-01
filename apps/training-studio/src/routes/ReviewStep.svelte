@@ -104,7 +104,7 @@
     matureCount: scannedMature,
     matureRatings = [],
     readiness = { kind: 'off' },
-    readinessUnusableCount,
+    readinessRemoveCount,
     onCheckReadinessAgain,
     onRemoveFiles,
     onStart,
@@ -137,8 +137,8 @@
     matureRatings?: RatingCount[];
     /** Whether every dataset file is ready to train; `off` leaves Start to the other checks. */
     readiness?: ReadinessView;
-    /** How many images or pairs Remove takes out when files can't be used. */
-    readinessUnusableCount?: number;
+    /** How many images or pairs Remove takes out when files can't be used or stay stuck processing. */
+    readinessRemoveCount?: number;
     onCheckReadinessAgain: () => void;
     onRemoveFiles: (blobIds: string[]) => void;
     onStart: (
@@ -583,7 +583,7 @@
   );
   const readinessNote = $derived(
     readinessMessage(readiness, {
-      unusableCount: readinessUnusableCount,
+      removeCount: readinessRemoveCount,
       noun: trainsPairs ? 'pair' : 'file',
     })
   );
@@ -1219,10 +1219,18 @@
         {#if readiness.kind === 'unusable'}
           {@const blobIds = readiness.blobIds}
           <Button variant="outline" size="sm" onclick={() => onRemoveFiles(blobIds)}>
-            Remove {(readinessUnusableCount ?? blobIds.length) === 1 ? 'it' : 'them'}
+            Remove {(readinessRemoveCount ?? blobIds.length) === 1 ? 'it' : 'them'}
           </Button>
         {:else if readiness.kind === 'slow'}
-          <Button variant="outline" size="sm" onclick={onCheckReadinessAgain}>Check again</Button>
+          {@const blobIds = readiness.blobIds}
+          <div class="flex gap-2">
+            <Button variant="outline" size="sm" onclick={onCheckReadinessAgain}>Check again</Button>
+            {#if blobIds.length > 0}
+              <Button variant="outline" size="sm" onclick={() => onRemoveFiles(blobIds)}>
+                Remove {(readinessRemoveCount ?? blobIds.length) === 1 ? 'it' : 'them'}
+              </Button>
+            {/if}
+          </div>
         {/if}
       </div>
     {:else if filesProcessing}

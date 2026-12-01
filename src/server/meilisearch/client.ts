@@ -6,6 +6,8 @@ import { env } from '~/env/server';
 import { createLogger } from '~/utils/logging';
 import { sleep } from '~/server/utils/errorHandling';
 import type { JobContext } from '~/server/jobs/job';
+import { searchClientConfig } from '~/server/meilisearch/search-http-client';
+import { fetchTimeoutsDisabled } from '~/server/utils/fetch-timeout';
 import {
   registerCounterWithLabels,
   registerHistogram,
@@ -16,10 +18,14 @@ const log = createLogger('search', 'green');
 
 const shouldConnectToSearch = !env.IS_BUILD && !!env.SEARCH_HOST && !!env.SEARCH_API_KEY;
 export const searchClient = shouldConnectToSearch
-  ? new MeiliSearch({
-      host: env.SEARCH_HOST as string,
-      apiKey: env.SEARCH_API_KEY,
-    })
+  ? new MeiliSearch(
+      searchClientConfig({
+        host: env.SEARCH_HOST as string,
+        internalHost: env.SEARCH_CLIENT_INTERNAL_HOST,
+        apiKey: env.SEARCH_API_KEY,
+        timeoutsDisabled: fetchTimeoutsDisabled,
+      })
+    )
   : null;
 
 export function buildSearchActor({

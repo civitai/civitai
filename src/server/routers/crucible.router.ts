@@ -5,6 +5,8 @@ import {
   takeDownCrucibleHandler,
   withdrawCrucibleEntryHandler,
   updateCrucibleHandler,
+  setCrucibleStartingImagesHandler,
+  getCrucibleStartingImagesHandler,
   checkEntryEligibilityHandler,
   getCreateEligibilityHandler,
   getJudgeEligibilityHandler,
@@ -40,6 +42,8 @@ import {
   takeDownCrucibleSchema,
   withdrawCrucibleEntrySchema,
   updateCrucibleSchema,
+  setCrucibleStartingImagesSchema,
+  getCrucibleStartingImagesSchema,
   createCrucibleInputSchema,
   getCrucibleByIdSchema,
   getCrucibleRequiredModelsSchema,
@@ -85,6 +89,11 @@ export const crucibleRouter = router({
     .use(isFlagProtected('crucible'))
     .input(getCrucibleEntriesSchema)
     .query(getCrucibleEntriesHandler),
+
+  getStartingImages: publicProcedure
+    .use(isFlagProtected('crucible'))
+    .input(getCrucibleStartingImagesSchema)
+    .query(getCrucibleStartingImagesHandler),
 
   getRequiredModels: publicProcedure
     .use(isFlagProtected('crucible'))
@@ -184,6 +193,12 @@ export const crucibleRouter = router({
     .use(isFlagProtected('crucible'))
     .input(updateCrucibleSchema)
     .mutation(updateCrucibleHandler),
+
+  setStartingImages: guardedProcedure
+    .use(isFlagProtected('crucible'))
+    .use(isFlagProtected('crucibleStartingImages'))
+    .input(setCrucibleStartingImagesSchema)
+    .mutation(setCrucibleStartingImagesHandler),
 
   getUserStats: guardedProcedure
     .use(isFlagProtected('crucible'))

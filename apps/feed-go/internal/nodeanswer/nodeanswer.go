@@ -32,12 +32,35 @@ const (
 	V1ModelsAuthedOnly Kind = "v1-models-authed-only"
 	// V1ModelsPageLimit: the 429 of `/api/v1/models`' paging guard. FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT.
 	V1ModelsPageLimit Kind = "v1-models-page-limit"
+	// V1ModelsInputInvalid: the 400 `/api/v1/models` answers a query its schema rejects (`{ error:
+	// ZodError }`, right after the authedOnly 401). Marked only for the issue kinds whose own switch is
+	// on (v1models.Config: FEED_GO_V1_MODELS_ANSWER_INPUT_ENUM, _ANSWER_SORT, _ANSWER_INPUT_BOOL,
+	// _ANSWER_IDS, _ANSWER_QUERY).
+	V1ModelsInputInvalid Kind = "v1-models-input-invalid"
+	// V1ModelsQueryPage: the 400 `/api/v1/models` answers a text query with `page` (`Cannot use page
+	// param with query search`). FEED_GO_V1_MODELS_ANSWER_QUERY.
+	V1ModelsQueryPage Kind = "v1-models-query-page"
+	// V1ModelsRecentlyAdded: the 400 getModelsRaw throws for `sort=Recently Added` without a collection,
+	// as handleEndpointError writes it. FEED_GO_V1_MODELS_ANSWER_SORT_RECENTLY_ADDED.
+	V1ModelsRecentlyAdded Kind = "v1-models-recently-added"
+	// V1ModelsUserNotFound: the 404 getModelsRaw throws for a `username` neither the replica nor the
+	// primary has a user for, as handleEndpointError writes it. Not decided by the request alone (both
+	// databases are read). FEED_GO_V1_MODELS_SERVE_USERNAME_MISS.
+	V1ModelsUserNotFound Kind = "v1-models-user-not-found"
 	// V1ImagesPageLimit: the 429 of `/api/v1/images`' paging guard. FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT.
 	V1ImagesPageLimit Kind = "v1-images-page-limit"
 	// V1ImagesFeedRefused: the 400 `/api/v1/images` answers a query the feed service refuses (a feed
 	// cursor it cannot continue, a sort it does not serve, an offset past its bound, a cursor it cannot
 	// read). FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED.
 	V1ImagesFeedRefused Kind = "v1-images-feed-refused"
+	// V1ImagesInputInvalid: the 400 `/api/v1/images` answers a query its schema rejects (`{ error:
+	// ZodError }`, before anything else is read). Marked only for the issue kinds whose own switch is
+	// on (feed.V1Ports: FEED_GO_V1_IMAGES_ANSWER_REPEATED_KEY, _ANSWER_INPUT_BOOL, _ANSWER_SORT,
+	// _ANSWER_BASE_MODELS).
+	V1ImagesInputInvalid Kind = "v1-images-input-invalid"
+	// V1ImagesCursor: the 400 `/api/v1/images` answers a cursor that is neither the feed's own nor an
+	// offset in range (runImageSearch's assertFeedOffsetCursor). FEED_GO_V1_IMAGES_ANSWER_CURSOR.
+	V1ImagesCursor Kind = "v1-images-cursor"
 	// TRPCOrigin: the 401 a public tRPC procedure answers a request from an origin the app does not
 	// accept (isAcceptableOrigin). FEED_GO_TRPC_ANSWER_ORIGIN.
 	TRPCOrigin Kind = "trpc-origin"
@@ -45,9 +68,49 @@ const (
 	// schema's `page: z.never()`), whose message is the ZodError's (Answer.TRPCMessage).
 	// FEED_GO_GETALL_SERVE_INPUT_PAGE.
 	GetAllInputPage Kind = "getall-input-page"
+	// GetAllInputNull: the tRPC BAD_REQUEST model.getAll answers an input whose only schema issue is a
+	// JSON null on a key that refuses it (Answer.TRPCMessage, the ZodError's). FEED_GO_GETALL_NULL_PARITY.
+	GetAllInputNull Kind = "getall-input-null"
 	// InfiniteNoInput: the 400 image.getInfinite answers a GET with no `input` (tRPC passes `undefined`
 	// to getInfiniteImagesSchema, whose ZodError is the message). FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE.
 	InfiniteNoInput Kind = "infinite-no-input"
+	// TRPCMalformed: a public tRPC route's answer to a request the app certainly refuses whatever its
+	// state (a malformed input envelope, an absent input, an input the schema refuses, a credentialed
+	// caller from an origin the app does not accept), at the status and tRPC code the app answers it
+	// with (Answer.Status, Answer.TRPCCode) and this service's own message (Answer.TRPCMessage): only
+	// the message text differs from the app's, except a malformed envelope whose `json` is a primitive,
+	// which the app answers 500 and which is answered 400 here (operator decision 2026-12-01; the other
+	// measured malformed shapes are the app's 400 too, unless its 403 or 429 comes first: DESIGN.md
+	// §6.3.1). FEED_GO_TRPC_ANSWER_MALFORMED.
+	TRPCMalformed Kind = "trpc-malformed"
+	// GallerySort: image.getImagesAsPostsInfinite's 400 to `sort: 'Random'` / `'Recently Added'` on the
+	// feed path: getAllImagesIndex's answerWithoutFeed (`Sort "<sort>" is not supported`) where the
+	// mapper reaches the sort (no earlier refusal), or on a version's first page getAllImages' own
+	// refusal (`<sort> sort requires a collectionId`) in the pinned or sponsored fetch that runs first.
+	// FEED_GO_GALLERY_ANSWER_UNMAPPED_SORTS.
+	GallerySort Kind = "gallery-sort"
+	// SearchProfanity: the 422 `/api/search/*` answers on the SFW site to a search its profanity check
+	// refuses (src/pages/api/search/[...path].ts, after the rate limit). Not decided by the request
+	// alone: the verdict reads the moderators' lists (internal/profanity), and only a `profane`
+	// verdict carries it. FEED_GO_SEARCH_SERVE_PROFANITY.
+	SearchProfanity Kind = "search-profanity"
+	// SearchMethod: `/api/search/*` (MixedAuthEndpoint, ['POST']) to a method other than POST: the CORS
+	// preflight's 200 to OPTIONS, the wrapper's 405 to anything else, both before the handler (and so
+	// before its API policy and Cache-Control). FEED_GO_SEARCH_ANSWER_METHOD.
+	SearchMethod Kind = "search-method"
+	// SearchInvalid: `/api/search/*`'s refusal of a request after its rate limit and profanity check:
+	// the 400 `invalid_search_request` to a body its zod schema refuses, the 404 `not_found` to a path
+	// the catch-all receives but does not route, the 403 `index_not_accessible` to an index it does not
+	// search, each in SiteSearchError's body with this service's message. FEED_GO_SEARCH_ANSWER_INVALID.
+	SearchInvalid Kind = "search-invalid"
+	// SearchUpstreamRejection: the search backend's 4xx (but 401 and 403), passed through by
+	// `/api/search/*` at its status with the backend's error object (postToSearch).
+	// FEED_GO_SEARCH_ANSWER_UPSTREAM_REJECTION.
+	SearchUpstreamRejection Kind = "search-upstream-rejection"
+	// SearchRateLimited: `/api/search/*`'s 429 past its rate limit (checkSiteSearchRateLimit), with
+	// Retry-After (Answer.RetryAfter). Not decided by the request alone: the window is the cache's
+	// count. FEED_GO_SEARCH_ANSWER_RATE_LIMITED.
+	SearchRateLimited Kind = "search-rate-limited"
 )
 
 // The JSON bodies the REST handlers write with these answers (res.json over the literal object).
@@ -55,10 +118,27 @@ const (
 	// PageLimitBody is both REST paging guards' 429 (src/pages/api/v1/models/index.ts and
 	// src/pages/api/v1/images/index.ts: "Enforce new paging limit").
 	PageLimitBody = `{"error":"You've requested too many pages, please use cursors instead"}`
+	// QueryPageBody is `/api/v1/models`' 400 to a text query with `page`.
+	QueryPageBody = `{"error":"Cannot use page param with query search. Use cursor-based pagination."}`
 	// UnauthorizedBody is `/api/v1/models`' authedOnlyOptions 401.
 	UnauthorizedBody = `{"error":"Unauthorized"}`
 	// MethodNotAllowedBody is MixedAuthEndpoint's 405 (src/server/utils/endpoint-helpers.ts).
 	MethodNotAllowedBody = `{"error":"Method not allowed"}`
+	// SearchRefusedBody is the site-search profanity refusal's 422 (src/pages/api/search/[...path].ts,
+	// `code` SEARCH_REFUSED_CODE). Held to the real handler through
+	// testdata/golden/site-search-refusal/refused.json.
+	SearchRefusedBody = `{"message":"This search is not allowed.","code":"search_refused","type":"invalid_request"}`
+	// SearchRateLimitedBody is the site-search route's 429 (src/pages/api/search/[...path].ts).
+	SearchRateLimitedBody = `{"message":"Too many searches. Try again in a moment.","code":"too_many_requests","type":"invalid_request"}`
+	// SearchNotFoundBody is the site-search route's 404 to a path it does not route (`route`'s
+	// SiteSearchError(404, 'not_found', 'Not found')).
+	SearchNotFoundBody = `{"message":"Not found","code":"not_found","type":"invalid_request"}`
+	// SearchInvalidBody is the site-search route's 400 to a body its schema refuses, with this service's
+	// message (Node's is the first zod issue's).
+	SearchInvalidBody = `{"message":"Invalid search request: the body does not match the search schema","code":"invalid_search_request","type":"invalid_request"}`
+	// SearchIndexBody is the site-search route's 403 to an index it does not search, with this service's
+	// message (Node's names the index).
+	SearchIndexBody = `{"message":"Index is not searchable","code":"index_not_accessible","type":"invalid_request"}`
 )
 
 // Answer is the response, as the Node route writes it, less the headers every answer of that route
@@ -82,6 +162,8 @@ type Answer struct {
 	// at Status. Empty for every other kind.
 	TRPCCode    string
 	TRPCMessage string
+	// RetryAfter is the Retry-After header the answer carries ("" = none): SearchRateLimited's.
+	RetryAfter string
 }
 
 // Error is a fallback (Fallback) whose Node answer is Answer.

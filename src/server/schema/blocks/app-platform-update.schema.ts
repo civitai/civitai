@@ -24,7 +24,10 @@ const updateId = z.string().regex(/^apu_[0-9A-HJKMNP-TV-Z]{26}$/, 'not a platfor
 export const resolvePlatformUpdateSchema = z.object({
   id: updateId,
   outcome: z.enum(['merged', 'conflicted']),
-  /** Required when `outcome` is `merged`: the merge commit on the owner's `main`. */
+  /**
+   * With `merged`: the commit on the owner's branch that holds the update. Omitted when the owner's
+   * CLI applied it outside a git checkout (recorded with no commit).
+   */
   mergeCommitSha: z.string().min(1).max(64).optional(),
 });
 

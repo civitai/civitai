@@ -6,6 +6,7 @@ export const cosmeticTypeOptions = [
   { value: CosmeticType.Badge, label: 'Badge' },
   { value: CosmeticType.ProfileDecoration, label: 'Avatar Frame' },
   { value: CosmeticType.ProfileBackground, label: 'Profile Background' },
+  { value: CosmeticType.SidebarBackground, label: 'Sidebar Background' },
   { value: CosmeticType.Sticker, label: 'Sticker' },
 ];
 

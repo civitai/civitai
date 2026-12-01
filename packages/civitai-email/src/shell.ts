@@ -164,6 +164,11 @@ export const EMAIL_DECORATION_CLASSES = ['em-badge', 'em-social'] as const;
  * block), so without it every row of a summary runs together on one plain-text line.
  */
 export const EMAIL_ROW_CLASS = 'em-row';
+/**
+ * Class on a cell whose inline border is a divider (`border-top: 1px solid emailTheme.border`): the
+ * dark-mode rules give it the dark border colour, as they do the footer's own divider.
+ */
+export const EMAIL_DIVIDER_CLASS = 'em-divider';
 
 // Font family attributes are double-quoted, so the stack's own quotes become single quotes.
 const font = emailFontStack.replace(/"/g, "'");
@@ -189,6 +194,7 @@ const darkModeCss = (accent: EmailAccent) => `
     .em-eyebrow { color: ${emailAccents[accent].darkText} !important; }
     .em-badge, .em-panel { background-color: ${t.dark.panel} !important; border-color: ${t.dark.border} !important; }
     .em-callout { background-color: ${t.dark.panel} !important; }
+    .${EMAIL_DIVIDER_CLASS} { border-color: ${t.dark.border} !important; }
     .em-page-footer, .em-page-footer a { color: ${t.dark.footer} !important; }
   }
 `;

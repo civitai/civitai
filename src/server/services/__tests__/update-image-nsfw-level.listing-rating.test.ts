@@ -353,7 +353,8 @@ describe("policy: a rating write doesn't move a blocked row's level; re-blocking
           "mimeType" text, ingestion "ImageIngestionStatus" NOT NULL, "needsReview" text,
           "blockedFor" text, minor boolean NOT NULL DEFAULT false, "nsfwLevel" int NOT NULL,
           "userId" int NOT NULL DEFAULT 7, "acceptableMinor" boolean NOT NULL DEFAULT false,
-          "pHash" bigint, "postId" int, metadata jsonb, "nsfwLevelLocked" boolean NOT NULL DEFAULT false
+          "pHash" bigint, "postId" int, metadata jsonb, "nsfwLevelLocked" boolean NOT NULL DEFAULT false,
+          "updatedAt" timestamp
         );
         ${WITHHELD_TABLES_SQL}
         CREATE TABLE "ModActivity" ("userId" int, "entityType" text, activity text, "entityId" int);

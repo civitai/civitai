@@ -182,6 +182,14 @@
     list-style-position: outside;
   }
 
+  & [data-type='markdown-table'] {
+    overflow-x: auto;
+
+    p {
+      word-break: normal;
+    }
+  }
+
   & :where(table) {
     width: 100%;
     border-collapse: collapse;

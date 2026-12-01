@@ -28,7 +28,18 @@ const OWNER = 10;
 const OTHER = 12;
 const FILED_ON_OWNER = 13;
 
-function callerFor(user: { id: number } | undefined, features: Record<string, boolean> = {}) {
+const MEDIA_READ_KEY = {
+  tokenScope: TokenScope.MediaRead,
+  apiKeyId: 5,
+  apiKeyType: 'User',
+  subject: { type: 'apiKey', id: 5 },
+};
+
+function callerFor(
+  user: { id: number } | undefined,
+  features: Record<string, boolean> = {},
+  credential: Record<string, unknown> = {}
+) {
   return imageRouter.createCaller({
     user: user && {
       ...user,
@@ -45,6 +56,7 @@ function callerFor(user: { id: number } | undefined, features: Record<string, bo
     cache: { edgeTTL: 0 },
     features,
     track: { action: vi.fn(() => Promise.resolve(true)) },
+    ...credential,
   } as never);
 }
 
@@ -95,6 +107,13 @@ describe('image.getAppealState', () => {
     await expect(callerFor({ id: userId }).getAppealState({ id })).resolves.toStrictEqual({
       canAppeal: false,
     });
+  });
+
+  // civitai/civitai#11015
+  it('reads as no on the owner’s scoped key', async () => {
+    await expect(
+      callerFor({ id: OWNER }, {}, MEDIA_READ_KEY).getAppealState({ id: 1 })
+    ).resolves.toStrictEqual({ canAppeal: false });
   });
 
   it('fails rather than answering when the check throws', async () => {

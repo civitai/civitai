@@ -22,18 +22,16 @@ import { CurrencyBadge } from '~/components/Currency/CurrencyBadge';
 import { CurrencyIcon } from '~/components/Currency/CurrencyIcon';
 import { ModelVersionMultiSelect } from '~/components/Challenge/ModelVersionMultiSelect';
 import { ContentRatingSelect } from '~/components/Challenge/ContentRatingSelect';
-import {
-  Form,
-  InputDateTimePicker,
-  InputNumber,
-  InputRTE,
-  InputSegmentedControl,
-  InputSelect,
-  InputSimpleImageUpload,
-  InputText,
-  InputTextArea,
-  useForm,
-} from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputDateTimePicker } from '~/libs/form/inputs/InputDateTimePicker';
+import { InputNumber } from '~/libs/form/inputs/InputNumber';
+import { InputRTE } from '~/libs/form/inputs/InputRTE';
+import { InputSegmentedControl } from '~/libs/form/inputs/InputSegmentedControl';
+import { InputSelect } from '~/libs/form/inputs/InputSelect';
+import { InputSimpleImageUpload } from '~/libs/form/inputs/InputSimpleImageUpload';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { InputTextArea } from '~/libs/form/inputs/InputTextArea';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { MatureRestrictedBadge } from '~/components/Image/MatureRestrictedBadge/MatureRestrictedBadge';
 import { withController } from '~/libs/form/hoc/withController';
 import { toDisplayUTC, fromDisplayUTC } from '~/utils/date-helpers';
@@ -50,6 +48,7 @@ import {
 import {
   challengeJudgingCategoryInputSchema,
   challengeJudgingCategoriesInputSchema,
+  formAllowedNsfwLevel,
   upsertChallengeBaseSchema,
   type ChallengeJudgingCategoryInput,
   type Prize,
@@ -309,7 +308,10 @@ export function ChallengeUpsertForm({ challenge, variant = 'moderator' }: Props)
       coverImage: challenge?.coverImage ?? undefined,
       modelVersionIds: challenge?.modelVersionIds ?? [],
       nsfwLevel: challenge?.nsfwLevel ?? 1,
-      allowedNsfwLevel: challenge?.allowedNsfwLevel ?? sfwBrowsingLevelsFlag,
+      allowedNsfwLevel:
+        challenge?.allowedNsfwLevel != null
+          ? formAllowedNsfwLevel(challenge.allowedNsfwLevel, challenge.status)
+          : sfwBrowsingLevelsFlag,
       buzzType: challenge?.buzzType ?? (domainBuzzType === 'green' ? 'green' : 'yellow'),
       judgeId: challenge?.judgeId ? String(challenge.judgeId) : isUser ? '' : '1',
       eventId: challenge?.eventId ? String(challenge.eventId) : null,

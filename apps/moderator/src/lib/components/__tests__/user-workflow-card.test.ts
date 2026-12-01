@@ -74,6 +74,7 @@ const WORKFLOW_ID = '5-20260818171734275';
 
 const workflow = (over: Partial<GeneratedWorkflow>): GeneratedWorkflow => ({
   id: WORKFLOW_ID,
+  dashboardUrl: null,
   createdAt: null,
   status: 'Succeeded',
   prompt: null,
@@ -102,6 +103,15 @@ const tiles = (root: HTMLElement) =>
 describe('a generation card in the per-account history', () => {
   it('shows the workflow id', () => {
     expect(show(workflow({})).querySelector('[data-workflow-id]')?.textContent).toBe(WORKFLOW_ID);
+  });
+
+  it('links the workflow id to the dashboard when one is configured, in a new tab', () => {
+    const url = `https://dashboard.example/job-search?workflow=${WORKFLOW_ID}`;
+    const link = show(workflow({ dashboardUrl: url })).querySelector('a:has([data-workflow-id])');
+    expect(link?.getAttribute('href')).toBe(url);
+    expect(link?.getAttribute('target')).toBe('_blank');
+    expect(link?.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(show(workflow({})).querySelector('a:has([data-workflow-id])')).toBeNull();
   });
 
   it("labels a withheld output with the orchestrator's reason", () => {

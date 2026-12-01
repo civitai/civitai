@@ -9,6 +9,7 @@ import {
   registerInstrumentationMetric,
 } from '@civitai/telemetry/client';
 import { apiRouteLabel } from '~/server/utils/page-routes';
+import { presentedCredential } from '~/server/utils/presented-credential';
 
 // Hooked on `http.Server`'s `emit('request')`, not an endpoint wrapper: the pages-API routes use
 // many different wrappers, bare handlers included, so a wrapper hook misses some. That covers both
@@ -18,6 +19,11 @@ import { apiRouteLabel } from '~/server/utils/page-routes';
 // route is read then because it is resolved after the request arrives: Next's route match, or the
 // page the standalone server matched (`STANDALONE_API_ROUTE_PAGE_KEY`). The label is checked
 // against the build's pages manifest (`apiRouteLabel`), so a URL never becomes a label.
+//
+// `credential` is the credential the request PRESENTED (`presentedCredential`: authorization,
+// query_token, session_cookie or none), read from its headers and URL, never validated. It is the
+// split the edge routes make, so it tells which edge route a request that reached Node could have
+// taken.
 //
 // Dark unless API_ROUTE_METRICS=true.
 
@@ -36,7 +42,7 @@ export const STATUS_CLASS_ABORTED = 'aborted';
 const METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']);
 const STATUS_CLASSES = ['1xx', '2xx', '3xx', '4xx', '5xx'] as const;
 
-type Labels = 'route' | 'method' | 'status_class';
+type Labels = 'route' | 'method' | 'status_class' | 'credential';
 
 // Registered on the shared registry: the hook is installed from instrumentation.node.ts (the
 // instrumentation graph), and `/api/metrics` (the request graph) merges this registry into its scrape.
@@ -49,9 +55,11 @@ function apiRouteCounter(): Counter<Labels> {
         help:
           'Requests to pages-API routes, counted once when the response closes, by route pattern ' +
           '(the pages-manifest key, e.g. /api/v1/models/[id]; anything else is other), method and ' +
-          'status class (aborted when the response closed without finishing). tRPC requests land ' +
-          'under /api/trpc/[trpc] as HTTP requests (one per batch). Opt-in via API_ROUTE_METRICS=true',
-        labelNames: ['route', 'method', 'status_class'] as const,
+          'status class (aborted when the response closed without finishing) and the credential the ' +
+          'request presented (authorization, query_token, session_cookie or none; not validated). ' +
+          'tRPC requests land under /api/trpc/[trpc] as HTTP requests (one per batch). Opt-in via ' +
+          'API_ROUTE_METRICS=true',
+        labelNames: ['route', 'method', 'status_class', 'credential'] as const,
         registers: [instrumentationRegistry],
       })
   );
@@ -92,12 +100,15 @@ export function observeApiRequest(
   const url = req?.url;
   if (typeof url !== 'string' || !url.startsWith('/api/')) return;
   if (!res || typeof res.once !== 'function') return;
+  // Read at receipt: the URL and headers are the client's, before any handler rewrites `req.url`.
+  const credential = presentedCredential(req?.headers, url);
   res.once('close', () => {
     try {
       apiRouteCounter().inc({
         route: apiRouteLabel(apiRoutePattern(req as IncomingMessage)),
         method: methodLabel(req?.method),
         status_class: statusClassLabel(res.statusCode, res.writableFinished),
+        credential,
       });
     } catch {
       // Losing one increment is fine; failing the response is not.

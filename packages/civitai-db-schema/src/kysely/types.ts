@@ -2592,6 +2592,11 @@ export type CollectionItem = {
   rejectionReason: CollectionItemRejectionReason | null;
   rejectionDetail: string | null;
   tagId: number | null;
+  /**
+   * Folders only: when the owner showcased this item; null = not showcased. Ordered oldest first.
+   * Partial index "CollectionItem_showcase_idx" lives only in its migration.
+   */
+  showcasedAt: Timestamp | null;
 };
 export type CollectionItemScore = {
   userId: number;
@@ -3007,6 +3012,9 @@ export type Crucible = {
   takenDownById: number | null;
   takedownReason: string | null;
   takedownRefundsCreator: Generated<boolean>;
+  bannerAbove: Generated<boolean>;
+  startingImageMode: string | null;
+  startingImageNsfwLevel: Generated<number>;
 };
 export type CrucibleEngagement = {
   userId: number;
@@ -3024,6 +3032,10 @@ export type CrucibleEntry = {
   position: number | null;
   buzzTransactionId: string | null;
   createdAt: Generated<Timestamp>;
+  referenceVerdict: string | null;
+  referenceAttempts: Generated<number>;
+  referenceCheckedAt: Timestamp | null;
+  referenceDetail: unknown | null;
 };
 export type CrucibleReport = {
   crucibleId: number;
@@ -3317,6 +3329,39 @@ export type EventCosmeticScoreDaily = {
   modelLikes: Generated<number>;
   points: Generated<number>;
   updatedAt: Generated<Timestamp>;
+};
+export type EventTree = {
+  id: Generated<number>;
+  event: string;
+  /**
+   * generating | ready | line | full | shipped | failed
+   */
+  status: string;
+  /**
+   * The recipe that made it, as key@version.
+   */
+  recipe: string;
+  /**
+   * The North Pole time band (dawn | day | dusk | night) its sky was generated for.
+   */
+  band: string | null;
+  workflowId: string | null;
+  postId: number | null;
+  imageId: number | null;
+  /**
+   * 0..2 while the tree is on the line (line or full); null otherwise.
+   */
+  slot: number | null;
+  failReason: string | null;
+  createdAt: Generated<Timestamp>;
+  readyAt: Timestamp | null;
+  stagedAt: Timestamp | null;
+  fullAt: Timestamp | null;
+  shippedAt: Timestamp | null;
+  /**
+   * Every ship side effect finished; the job repairs shipped trees without it.
+   */
+  shipDoneAt: Timestamp | null;
 };
 export type EventTurfFlagSticker = {
   id: Generated<string>;
@@ -3983,6 +4028,19 @@ export type KnightsHarvestCursor = {
   lastActivityId: Generated<number>;
   updatedAt: Timestamp;
 };
+export type KnightsImagePull = {
+  id: Generated<number>;
+  imageId: number;
+  itemId: number;
+  reason: string;
+  reportId: number | null;
+  filing: Generated<string>;
+  attempts: Generated<number>;
+  lastAttemptAt: Timestamp | null;
+  createdAt: Generated<Timestamp>;
+  resolvedAt: Timestamp | null;
+  resolvedBy: number | null;
+};
 export type KnightsInquisitorReview = {
   id: Generated<number>;
   queueItemId: number;
@@ -4058,6 +4116,22 @@ export type KnightsQuestion = {
   threshold: Generated<number>;
   active: Generated<boolean>;
   createdAt: Generated<Timestamp>;
+};
+export type KnightsQuestionReport = {
+  id: Generated<string>;
+  playerId: number;
+  itemId: number;
+  reason: string;
+  questionKey: string;
+  imageId: number;
+  createdAt: Generated<Timestamp>;
+  resolvedAt: Timestamp | null;
+  resolvedBy: number | null;
+  counted: Generated<boolean>;
+  /**
+   * The player's optional note, trimmed; at most 500 characters (a CHECK in the migration).
+   */
+  note: string | null;
 };
 export type KnightsQueueItem = {
   id: Generated<number>;
@@ -6917,6 +6991,10 @@ export type UserProfile = {
   profileSectionsSettings: Generated<unknown>;
   showcaseItems: Generated<unknown>;
   showcaseSections: Generated<unknown>;
+  /**
+   * Profile folder rows: [{ id, name, folders: [{ id, hidden? }] }]. Not part of the general profile read.
+   */
+  folderRows: unknown | null;
   backgroundImageId: number | null;
   sfwBackgroundImageId: number | null;
   /**
@@ -6924,6 +7002,10 @@ export type UserProfile = {
    * Light mode falls back to dark when unset. Shape: profilePageThemeSchema.
    */
   pageTheme: unknown | null;
+  /**
+   * civitai.com's own page colours; null shows `pageTheme` there too.
+   */
+  sfwPageTheme: unknown | null;
   /**
    * Up to three of the owner's own images or models, shown on the About tab. Shape: showcaseItemSchema[].
    */
@@ -7359,6 +7441,7 @@ export type DB = {
   EventAwardResult: EventAwardResult;
   EventCosmeticPlacement: EventCosmeticPlacement;
   EventCosmeticScoreDaily: EventCosmeticScoreDaily;
+  EventTree: EventTree;
   EventTurfFlagSticker: EventTurfFlagSticker;
   EventTurfSticker: EventTurfSticker;
   EventTurfStock: EventTurfStock;
@@ -7411,6 +7494,7 @@ export type DB = {
   KnightsApprenticeAnswer: KnightsApprenticeAnswer;
   KnightsGoldConversion: KnightsGoldConversion;
   KnightsHarvestCursor: KnightsHarvestCursor;
+  KnightsImagePull: KnightsImagePull;
   KnightsInquisitorReview: KnightsInquisitorReview;
   KnightsInquisitorVote: KnightsInquisitorVote;
   KnightsLegacyPlayerDay: KnightsLegacyPlayerDay;
@@ -7418,6 +7502,7 @@ export type DB = {
   KnightsPlayer: KnightsPlayer;
   KnightsPlayerDay: KnightsPlayerDay;
   KnightsQuestion: KnightsQuestion;
+  KnightsQuestionReport: KnightsQuestionReport;
   KnightsQueueItem: KnightsQueueItem;
   KnightsReferenceImage: KnightsReferenceImage;
   KnightsShopItem: KnightsShopItem;

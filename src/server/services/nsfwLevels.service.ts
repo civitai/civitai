@@ -22,6 +22,7 @@ import {
   scanFloorSql,
   serviceOfferingTextFloorSql,
 } from '~/server/services/text-scan/scan-floor';
+import { updateCrucibleStartingImageNsfwLevels } from '~/server/services/crucible-starting-image-rules';
 import { Limiter, limitConcurrency } from '~/server/utils/concurrency-helpers';
 import {
   nsfwBrowsingLevelsFlag,
@@ -96,6 +97,9 @@ async function getImageConnectedEntities(imageIds: number[]) {
       .map((x) => x.entityId),
     bountyEntryIds: connections
       .filter((x) => x.entityType === ImageConnectionType.BountyEntry)
+      .map((x) => x.entityId),
+    crucibleIds: connections
+      .filter((x) => x.entityType === ImageConnectionType.CrucibleStartingImage)
       .map((x) => x.entityId),
     comicProjectIds,
     collectionIds: collectionItems.map((x) => x.collectionId),
@@ -186,6 +190,7 @@ export async function getNsfwLevelRelatedEntities(source: {
   let comicProjectIds: number[] = [];
   let model3dIds: number[] = [];
   let serviceOfferingIds: number[] = [];
+  let crucibleIds: number[] = [];
 
   function mergeRelated(
     data: Partial<{
@@ -199,6 +204,7 @@ export async function getNsfwLevelRelatedEntities(source: {
       comicProjectIds: number[];
       model3dIds: number[];
       serviceOfferingIds: number[];
+      crucibleIds: number[];
     }>
   ) {
     if (data.postIds) postIds = uniq(postIds.concat(data.postIds));
@@ -212,6 +218,7 @@ export async function getNsfwLevelRelatedEntities(source: {
     if (data.model3dIds) model3dIds = uniq(model3dIds.concat(data.model3dIds));
     if (data.serviceOfferingIds)
       serviceOfferingIds = uniq(serviceOfferingIds.concat(data.serviceOfferingIds));
+    if (data.crucibleIds) crucibleIds = uniq(crucibleIds.concat(data.crucibleIds));
   }
 
   if (source.imageIds?.length) {
@@ -259,6 +266,7 @@ export async function getNsfwLevelRelatedEntities(source: {
     comicProjectIds: uniq([...(source.comicProjectIds ?? []), ...comicProjectIds]),
     model3dIds,
     serviceOfferingIds,
+    crucibleIds,
   };
 }
 
@@ -288,6 +296,7 @@ export async function updateNsfwLevels({
   comicProjectIds = [],
   model3dIds = [],
   serviceOfferingIds = [],
+  crucibleIds = [],
 }: {
   postIds: number[];
   articleIds: number[];
@@ -299,6 +308,7 @@ export async function updateNsfwLevels({
   comicProjectIds?: number[];
   model3dIds?: number[];
   serviceOfferingIds?: number[];
+  crucibleIds?: number[];
 }) {
   const updatePosts = batcher(postIds, async (ids) =>
     notifyPostFloorRaises(await updatePostNsfwLevels(ids))
@@ -315,6 +325,7 @@ export async function updateNsfwLevels({
   // Articles / Bounties (none of those depend on Model3D either).
   const updateModel3Ds = batcher(model3dIds, updateModel3DNsfwLevels);
   const updateServiceOfferings = batcher(serviceOfferingIds, updateServiceOfferingNsfwLevels);
+  const updateCrucibles = batcher(crucibleIds, updateCrucibleStartingImageNsfwLevels);
   // Collections are processed by separate optimized job
   // const updateCollections = batcher(collectionIds, updateCollectionsNsfwLevels);
 
@@ -327,6 +338,7 @@ export async function updateNsfwLevels({
       updateComicChapters,
       updateModel3Ds,
       updateServiceOfferings,
+      updateCrucibles,
     ],
     [updateModelVersions, updateComicProjects],
     [updateModels],
@@ -356,7 +368,10 @@ export async function updatePostNsfwLevels(postIds: number[]): Promise<PostNsfwL
         AND EXISTS (SELECT 1 FROM "Image" i WHERE i."postId" = p.id)
     )
     UPDATE "Post" p
-    SET "nsfwLevel" = next."nsfwLevel"
+    SET "nsfwLevel" = next."nsfwLevel",
+      -- A post published before it was rated is first readable now: stamp it so the post @mention
+      -- read (postMentionsSql) sees it.
+      "updatedAt" = CASE WHEN p."nsfwLevel" = 0 THEN now() ELSE p."updatedAt" END
     FROM next
     WHERE next.id = p.id AND next."nsfwLevel" != p."nsfwLevel"
     RETURNING p.id, next."before", p."nsfwLevel" "after";

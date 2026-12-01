@@ -1,5 +1,5 @@
 import { queueImageDeletes } from '@civitai/db-queries/content-deletion';
-import { ownerMediaAllowed } from '~/server/common/image-block-marker';
+import { ownerMediaAllowed, ownerVisibleBlockedFor } from '~/server/common/image-block-marker';
 import { sanitizeHtml } from '~/utils/html-sanitize-helpers';
 import { kyselyOver } from '~/server/db/prisma-kysely';
 import {
@@ -74,6 +74,7 @@ import type {
   EventDecorationCosmetic,
 } from '~/server/selectors/cosmetic.selector';
 import { connectionImageExists, imageSelect } from '~/server/selectors/image.selector';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import { userWithCosmeticsSelect } from '~/server/selectors/user.selector';
 import {
   articleOwnImageIds,
@@ -122,7 +123,7 @@ import {
 } from '~/server/services/collection-media-index';
 import { getCategoryTags, getSystemTags } from '~/server/services/system-cache';
 import { isImageOwner } from '~/server/services/util.service';
-import { getArticleImageHolds } from '~/server/services/article-image-holds';
+import { getArticleImageHolds, getBodyUrlsWithRows } from '~/server/services/article-image-holds';
 import { imageAllowedByItsModelSql } from '~/server/services/collection-cover-visibility';
 import {
   handleLogError,
@@ -333,12 +334,13 @@ export const getArticles = async ({
   forceHidePrivate,
   eventDecorationViewer,
   reportListedViewer = { seesReportListed: false },
-  asModerator = !!sessionUser?.isModerator,
+  asModerator,
 }: GetInfiniteArticlesSchema & {
   reportListedViewer?: Omit<ReportListedViewer, 'userId'>;
   sessionUser?: { id: number; isModerator?: boolean; username?: string };
-  /** `actsAsModerator(ctx)`: a moderator on a scoped key gets no blocked cover. */
-  asModerator?: boolean;
+  /** `actsAsModerator(ctx)`: a moderator on a scoped key gets no blocked cover. Required, so no
+   * caller inherits a moderator view from `sessionUser` alone. */
+  asModerator: boolean;
   include?: Array<'cosmetics'>;
   // Who sees event decorations before launch (see getEventDecorationsForEntity). Set only by
   // routes whose response is never cached for another viewer.
@@ -758,15 +760,20 @@ export const getArticles = async ({
             profilePicture,
             cosmetics: userCosmetics,
           },
+          // A moderator keeps the block reason: the feed hides a card by its cover's `blockedFor`. Anyone
+          // else keeps only a reason the owner can act on (`ownerVisibleBlockedFor`).
           coverImage: coverImage
-            ? {
-                ...coverImage,
-                // Lift the cover image nsfwLevel to the article's aggregate so card-level NSFW filtering (ImageGuard blur, browsingLevel mask) reflects content images or userNsfwLevel that may have raised the rating above the cover's own level.
-                nsfwLevel: Math.max(article.nsfwLevel ?? 0, coverImage.nsfwLevel ?? 0),
-                meta: coverImage.meta as ImageMetaProps,
-                metadata: coverImage.metadata as ImageMetadata,
-                tags: coverImage?.tags.flatMap((x) => x.tag.id),
-              }
+            ? imageForViewer(
+                {
+                  ...coverImage,
+                  // Lift the cover image nsfwLevel to the article's aggregate so card-level NSFW filtering (ImageGuard blur, browsingLevel mask) reflects content images or userNsfwLevel that may have raised the rating above the cover's own level.
+                  nsfwLevel: Math.max(article.nsfwLevel ?? 0, coverImage.nsfwLevel ?? 0),
+                  meta: coverImage.meta as ImageMetaProps,
+                  metadata: coverImage.metadata as ImageMetadata,
+                  tags: coverImage?.tags.flatMap((x) => x.tag.id),
+                },
+                asModerator === true
+              )
             : undefined,
           cosmetic: cosmetics[article.id] ?? null,
           eventDecoration: eventDecorations[article.id] ?? null,
@@ -851,7 +858,7 @@ export const getCivitaiNews = async () => {
       summary:
         article.summary ?? truncate(removeTags(removeSpoilers(article.content)), { length: 200 }),
       coverImage: coverImage
-        ? { ...coverImage, tags: coverImage?.tags.flatMap((x) => x.tag.id) }
+        ? imageForViewer({ ...coverImage, tags: coverImage?.tags.flatMap((x) => x.tag.id) }, false)
         : undefined,
       type: article.collection === 'Newsroom' ? 'news' : 'updates',
     };
@@ -990,12 +997,17 @@ export const getArticleById = async ({
     const coverHidden = hiddenByModel(article.coverImage) || ownerRefused(article.coverImage);
     const bannerHidden = hiddenByModel(article.bannerImage) || ownerRefused(article.bannerImage);
     const coverWithheld = coverHidden || minorMatureHidden(article.coverImage, userId, isModerator);
-    const coverImage = viewableArticleImage(coverWithheld ? null : article.coverImage, viewer);
+    const coverImage = viewableArticleImage(
+      coverWithheld ? null : article.coverImage,
+      viewer,
+      !!isModerator
+    );
     const bannerImage = viewableArticleImage(
       bannerHidden || minorMatureHidden(article.bannerImage, userId, isModerator)
         ? null
         : article.bannerImage,
-      viewer
+      viewer,
+      !!isModerator
     );
     // For the owner's edit form only: anyone else learns nothing about an image they cannot see.
     const isOwner = userId !== undefined && userId === article.userId;
@@ -1009,7 +1021,9 @@ export const getArticleById = async ({
       (image) =>
         !listedHidden.has(image.id) &&
         (isModerator ||
-          (userId === article.userId ? !withheldFromAuthor(image) : isServableBodyImage(image)))
+          (userId === article.userId
+            ? !withheldFromAuthor(image)
+            : isServableBodyImage(image) && image.userId === article.userId))
     );
     // On the edit form a listed body image, and one withheld from its author, is placeholdered, not
     // dropped, so a save keeps it; it stays withheld so the strip below catches any other spelling
@@ -1028,6 +1042,14 @@ export const getArticleById = async ({
       withoutMinorFlag(image)
     );
     const nonOwner = !isModerator && userId !== article.userId;
+    const rowUrls =
+      nonOwner && article.content
+        ? await getBodyUrlsWithRows(
+            [article.content],
+            bodyImages.map((image) => image.url),
+            dbRead
+          )
+        : undefined;
     const body =
       placeholdered.length && article.content
         ? withheldMediaPlaceholders(article.content, new Set(placeholdered))
@@ -1035,7 +1057,10 @@ export const getArticleById = async ({
     const content = !body
       ? body
       : nonOwner
-      ? readerArticleBody(body, bodyImages, listedHidden).content
+      ? readerArticleBody(body, bodyImages, listedHidden, {
+          rowUrls,
+          ownerId: article.userId,
+        }).content
       : isModerator && !withheld.length
       ? body
       : removeBodyMedia(body, { withheld });
@@ -1088,7 +1113,10 @@ const articleImageViewer = (
 
 /** On cards and feeds a moderator gets no exception for a restricted image; anyone else per `servableArticleImage`. */
 function isArticleImageViewable<
-  T extends Pick<ArticleImageRow, 'ingestion' | 'needsReview' | 'nsfwLevel' | 'modelRestricted'>
+  T extends Pick<
+    ArticleImageRow,
+    'ingestion' | 'needsReview' | 'nsfwLevel' | 'modelRestricted' | 'blockedFor'
+  >
 >(image: T | null | undefined, viewer: ArticleImageViewer): image is T {
   if (!image) return false;
   if (viewer === 'owner') return true;
@@ -1098,17 +1126,22 @@ function isArticleImageViewable<
 
 function viewableArticleImage(
   image: (ArticleImageRow & { minor?: boolean | null }) | null | undefined,
-  viewer: ArticleImageViewer
+  viewer: ArticleImageViewer,
+  /** The article page's review badges (cover and banner) moderate from the raw state. */
+  asModerator: boolean
 ) {
   if (!isArticleImageViewable(image, viewer)) return undefined;
   const { minor, ...row } = image;
-  return {
-    ...row,
-    nsfwLevel: image.nsfwLevel as NsfwLevel,
-    meta: image.meta as ImageMetaProps,
-    metadata: image.metadata as ImageMetadata,
-    tags: image.tags.flatMap((x) => x.tag.id),
-  };
+  return imageForViewer(
+    {
+      ...row,
+      nsfwLevel: image.nsfwLevel as NsfwLevel,
+      meta: image.meta as ImageMetaProps,
+      metadata: image.metadata as ImageMetadata,
+      tags: image.tags.flatMap((x) => x.tag.id),
+    },
+    asModerator
+  );
 }
 
 const ARTICLE_VIOLATION_STATUS_LOCKED_MESSAGE =
@@ -2427,22 +2460,35 @@ export async function assertArticleContentUrlsUsable({
     // primary: guards the save, and a copy recorded moments ago must already refuse.
     const rows = await dbWrite.image.findMany({
       where: { url: { in: added } },
-      select: { id: true },
+      select: { id: true, url: true, userId: true },
     });
     await assertNotDealFileImages(
       rows.map((row) => row.id),
       'used here'
     );
+    const ownUrls = new Set(rows.filter((row) => row.userId === ownerId).map((row) => row.url));
+    if (rows.some((row) => !ownUrls.has(row.url)))
+      throw imageUrlUnavailableError(ARTICLE_CONTENT_IMAGE_UNAVAILABLE_MESSAGE);
   }
   try {
     // Linking may hold any of these rather than link it, so the hold must be readable first.
     if (missing.length) await assertContentLinkHoldWritable();
     for (const urls of urlChunks(missing.filter((url) => !stored.has(url)))) {
-      await assertClientImageUrlsUsable({ urls, userId: ownerId });
-      await assertClientKeysIssuedToCaller({ urls, userId: ownerId, alsoIssuedTo: userId });
+      await assertClientImageUrlsUsable({ urls, userId: ownerId, site: 'article-content' });
+      await assertClientKeysIssuedToCaller({
+        urls,
+        userId: ownerId,
+        alsoIssuedTo: userId,
+        site: 'article-content',
+      });
     }
     for (const urls of urlChunks(missing.filter((url) => stored.has(url)))) {
-      await assertClientImageUrlsUsable({ urls, userId: ownerId, shopArtwork: false });
+      await assertClientImageUrlsUsable({
+        urls,
+        userId: ownerId,
+        shopArtwork: false,
+        site: 'article-content',
+      });
       const { issuedToOthers } = await keyIssuers({ urls, userId: ownerId, alsoIssuedTo: userId });
       if (issuedToOthers.length) throw imageUrlUnavailableError();
     }
@@ -2480,7 +2526,12 @@ export async function checkSavedArticleContentUrls({
     lookupFailed: false,
   };
   for (const urls of urlChunks(await contentUrlsWithoutRows(content))) {
-    await assertClientImageUrlsUsable({ urls, userId: ownerId, shopArtwork: false });
+    await assertClientImageUrlsUsable({
+      urls,
+      userId: ownerId,
+      shopArtwork: false,
+      site: 'article-rescan',
+    });
     const issuers = await keyIssuers({ urls, userId: ownerId });
     result.issuedToOthers.push(...issuers.issuedToOthers);
     result.unrecorded.push(...issuers.unrecorded);
@@ -2658,10 +2709,16 @@ export async function linkArticleContentImages({
 
     if (!cleanupOnly) {
       // Batch query: Get all existing images in one query
-      const existingImages = await tx.image.findMany({
+      const rowsByUrl = await tx.image.findMany({
         where: { url: { in: imageUrls } },
-        select: { id: true, url: true, ingestion: true },
+        select: { id: true, url: true, ingestion: true, userId: true },
       });
+      // Only the owner's rows link; a url whose rows are all someone else's gets neither a link
+      // nor a new row.
+      const existingImages = rowsByUrl
+        .filter((img) => img.userId === ownerId)
+        .map(({ userId: _userId, ...img }) => img);
+      const urlsWithRows = new Set(rowsByUrl.map((img) => img.url));
 
       const existingUrlMap = new Map(existingImages.map((img) => [img.url, img]));
       // Still content, so never an orphan, but no connection: it serves its deal or review only.
@@ -2687,9 +2744,7 @@ export async function linkArticleContentImages({
       // Batch create: Missing images (upsert with unique constraint handles races)
       const missingMedia = contentImages.filter(
         (media) =>
-          !existingUrlMap.has(media.url) &&
-          !held.has(media.url) &&
-          !isUnfinishedUploadUrl(media.url)
+          !urlsWithRows.has(media.url) && !held.has(media.url) && !isUnfinishedUploadUrl(media.url)
       );
       const newlyCreatedImages: { id: number; url: string }[] = [];
 
@@ -2697,7 +2752,8 @@ export async function linkArticleContentImages({
         const newImages = await tx.image.createManyAndReturn({
           data: missingMedia.map((media) => ({
             url: media.url,
-            userId,
+            // The author's, whoever saved: only the author's rows link to the article.
+            userId: ownerId,
             type: media.type,
             name: media.alt,
             ingestion: ImageIngestionStatus.Pending,
@@ -2746,7 +2802,7 @@ export async function linkArticleContentImages({
       // In cleanupOnly mode, we still need to know which images are in the current content
       // so we can detect orphans. Query by URL to get their IDs.
       const existingImages = await tx.image.findMany({
-        where: { url: { in: imageUrls } },
+        where: { url: { in: imageUrls }, userId: ownerId },
         select: { id: true },
       });
       contentImageIds = existingImages.map((img) => img.id);
@@ -3008,7 +3064,7 @@ export async function getArticleScanStatus({
         id: i.id,
         url: mediaUrl(i),
         ingestion: i.ingestion,
-        blockedFor: i.blockedFor,
+        blockedFor: viewerIsModerator ? i.blockedFor : ownerVisibleBlockedFor(i.blockedFor),
         nsfwLevelLocked: i.nsfwLevelLocked,
       })),
       error: errorImages.map((i) => {

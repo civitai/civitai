@@ -688,6 +688,21 @@ describe('the seamless loop player in EdgeVideo', () => {
     await vi.waitFor(() => expect(play).toHaveBeenCalled());
   });
 
+  test('today’s element, chosen after an earlier fallback, lets go of its file when removed', async () => {
+    sessionStorage.setItem('seamless-loop-fallback', 'true');
+    const view = await renderWithProviders(player());
+    const video = await vi.waitFor(() => {
+      const found = document.querySelector('video');
+      if (!found) throw new Error('no video yet');
+      return found;
+    });
+    expect(video.querySelectorAll('source').length).toBeGreaterThan(0);
+
+    await view.unmount();
+
+    expect(video.querySelectorAll('source')).toHaveLength(0);
+  });
+
   test('a video without the opt-in, as on post pages, gets today’s element', async () => {
     renderWithProviders(<EdgeVideo src={URL_} controls autoPlay imageId={1} />);
     await vi.waitFor(() => expect(document.querySelector('video')).not.toBeNull());

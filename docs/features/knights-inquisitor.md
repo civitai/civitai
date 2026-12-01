@@ -29,8 +29,12 @@ backlog to clear.
 ## Two votes
 
 A moderator is served the open reviews they have not voted on and that are not of their own image and not held by another
-moderator mid-override: reviews another moderator already voted on first (oldest first), then the newest unvoted ones, each
-read as one bounded batch. They answer with a rating level (Blocked is not a vote; see below). The first vote
+moderator mid-override, balanced across the five level buckets. Each bucket's share of the pool is an even split of the
+pool cap (500 → 100 each), because players draw a check from each bucket with equal odds. Reviews another moderator
+already voted on come first (oldest first), on a level still short of its share; then the newest unvoted ones on the
+level furthest below its share (counting pairs already one vote in), ties in level order. A level at its share is not
+served, so the queue ends once every level is full; "Waiting for you" counts on each level only what its share still
+needs. Each is read as one bounded batch (`skill-check/quota.ts`). They answer with a rating level (Blocked is not a vote; see below). The first vote
 is recorded. The second closes the review:
 
 - the same level: `confirmed`, and the image enters the skill-check pool at that level when the pool can take it (see below);

@@ -14,8 +14,7 @@ import {
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import { ServiceDealStatus } from '~/shared/utils/prisma/enums';
 
-// Same model as the daily-challenge and text-scan defaults today, but each is chosen for its own job
-// and moves on its own; a shared constant would retune all three at once.
+// Chosen for this job alone: a constant shared with other callers would retune them all at once.
 export const SERVICE_PROMPT_MODEL = 'civitai/qwen3.8';
 
 const EXPANDABLE_STATUSES: ServiceDealStatus[] = [
@@ -32,8 +31,7 @@ export const SERVICE_PROMPT_REFUSED = 'The text did not pass the prompt check.';
  *
  * The seller's instructions are the seller's own words, so they get the same recording audit as an
  * enhancement instruction. The buyer's text is classified without recording a block against the
- * seller: a buyer must not be able to mute a seller by requesting something refused. The returned
- * prompt is audited again, as usual, when the seller generates from it.
+ * seller: a buyer must not be able to mute a seller by requesting something refused.
  */
 export async function expandServiceDealPrompt(
   {
@@ -68,8 +66,8 @@ export async function expandServiceDealPrompt(
   if (!deal.heldAt || !EXPANDABLE_STATUSES.includes(deal.status))
     throw throwBadRequestError('Only a paid deal that is requested or accepted can be expanded.');
 
-  // The call enhancePrompt makes for its instruction. Its own message can name the matched terms,
-  // so a block is reported generically; an unavailable check stays a retry-able 503.
+  // The audit's own message can name the matched terms, so a block is reported generically; an
+  // unavailable check stays a retry-able 503.
   try {
     await audit({ prompt: instructions, userId: sellerId, isGreen, isModerator });
   } catch (e) {

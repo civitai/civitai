@@ -15,6 +15,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/apipolicy"
+	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/config"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
@@ -32,7 +33,7 @@ import (
 
 // OutcomeFixedAnswer is the feed_go_requests_total outcome of a public request answered here with a
 // fixed Node answer: neither `served` (nothing was computed) nor `fallback` (nothing went to the app).
-// Serve mode, every public route but site search.
+// Serve mode, every public route (site search's is the profanity refusal, writeSearchRefusal).
 const OutcomeFixedAnswer = "fixed_answer"
 
 // attrFixedAnswer is the span attribute naming which fixed answer was written (nodeanswer.Kind).
@@ -51,26 +52,63 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 		return s.V1ModelsAnswerAuthOnly
 	case nodeanswer.V1ModelsPageLimit:
 		return s.V1ModelsAnswerPageLimit
+	case nodeanswer.V1ModelsInputInvalid:
+		// Marked only for the issue kinds whose switch is on (v1models.Config.AnswersInput).
+		return s.V1Models != nil && s.V1Models.Deps != nil && s.V1Models.Deps.Config.AnswersInput()
+	case nodeanswer.V1ModelsQueryPage:
+		return s.V1Models != nil && s.V1Models.Deps != nil && s.V1Models.Deps.Config.AnswerQuery
+	case nodeanswer.V1ModelsRecentlyAdded:
+		return s.V1Models != nil && s.V1Models.Deps != nil && s.V1Models.Deps.Config.AnswerSortRecentlyAdded
+	case nodeanswer.V1ModelsUserNotFound:
+		return s.V1Models != nil && s.V1Models.Deps != nil && s.V1Models.Deps.Config.ServeUsernameMiss
 	case nodeanswer.V1ImagesPageLimit:
 		return s.V1ImagesAnswerPageLimit
 	case nodeanswer.V1ImagesFeedRefused:
 		return s.V1ImagesAnswerFeedRefused
+	case nodeanswer.V1ImagesInputInvalid:
+		// Marked only for the issue kinds whose switch is on (feed.V1Ports.AnswersInput).
+		return s.V1 != nil && s.V1.Ports.AnswersInput()
+	case nodeanswer.V1ImagesCursor:
+		return s.V1ImagesAnswerCursor
 	case nodeanswer.TRPCOrigin:
 		return s.TRPCAnswerOrigin
 	case nodeanswer.GetAllInputPage:
 		// Marked only with the port on (modelfeed.Ports.Page, FEED_GO_GETALL_SERVE_INPUT_PAGE).
 		return s.Models != nil && s.Models.Config.Ports.Page
+	case nodeanswer.GetAllInputNull:
+		// Marked only with the port on (modelfeed.Ports.NullParity, FEED_GO_GETALL_NULL_PARITY).
+		return s.Models != nil && s.Models.Config.Ports.NullParity
 	case nodeanswer.InfiniteNoInput:
 		return s.InfiniteServeInputEnvelope
+	case nodeanswer.TRPCMalformed:
+		return s.TRPCAnswerMalformed
+	case nodeanswer.GallerySort:
+		// Marked only with the port on (feed.GalleryPorts.UnmappedSorts).
+		return s.galleryPorts().UnmappedSorts
+	case nodeanswer.SearchMethod:
+		return s.SearchAnswerMethod
+	case nodeanswer.SearchInvalid:
+		return s.SearchAnswerInvalid
+	case nodeanswer.SearchUpstreamRejection:
+		return s.SearchAnswerUpstreamRejection
+	case nodeanswer.SearchRateLimited:
+		return s.SearchAnswerRateLimited
 	}
 	return false
 }
 
 // v1FixedKinds are the kinds each REST route can answer; any other kind on that route is handed back.
 var v1FixedKinds = map[string][]nodeanswer.Kind{
-	EndpointV1Models:   {nodeanswer.V1ModelsMethod, nodeanswer.V1ModelsAuthedOnly, nodeanswer.V1ModelsPageLimit},
+	EndpointV1Models: {
+		nodeanswer.V1ModelsMethod, nodeanswer.V1ModelsAuthedOnly, nodeanswer.V1ModelsPageLimit,
+		nodeanswer.V1ModelsInputInvalid, nodeanswer.V1ModelsQueryPage, nodeanswer.V1ModelsRecentlyAdded,
+		nodeanswer.V1ModelsUserNotFound,
+	},
 	EndpointV1ModelsID: {nodeanswer.V1ModelsIDMethod},
-	EndpointV1Images:   {nodeanswer.V1ImagesMethod, nodeanswer.V1ImagesPageLimit, nodeanswer.V1ImagesFeedRefused},
+	EndpointV1Images: {
+		nodeanswer.V1ImagesMethod, nodeanswer.V1ImagesPageLimit, nodeanswer.V1ImagesFeedRefused,
+		nodeanswer.V1ImagesInputInvalid, nodeanswer.V1ImagesCursor,
+	},
 }
 
 // answerV1Fixed writes the fixed answer err carries on a REST route (writeV1Fixed) when its switch is
@@ -263,13 +301,47 @@ var trpcOriginError = trpc.Error{
 // session first, which may write a cookie; a bearer may resolve to an API key, which the app accepts
 // from any origin), and an Origin and Referer this service reads the host of as the app does
 // (originHeadersDecided). With an empty allow-list nothing is marked: every origin would be refused.
+//
+// The fallback's safe detail names the branch (originUndecided), so the hand-backs left can be split
+// by shape: `no-credential` is the decided one (the 401, a fallback only with TRPCAnswerOrigin off).
 func (s *Server) errOriginFor(r *http.Request) error {
-	err := fallback.New("origin")
-	if len(s.AllowedOrigins) == 0 || r.Method != http.MethodGet || batched(r.URL) ||
-		v1models.CarriesCallerCredentials(r.Header, r.URL.RawQuery) || !originHeadersDecided(r.Header) {
-		return err
+	if why := originUndecided(s.AllowedOrigins, r); why != "" {
+		fb := fallback.Safef("origin", "%s", why)
+		// A session cookie alone: the app resolves it, then refuses the origin (TRPCAnswerMalformed).
+		if why == "credential-cookie" && originRefusedCertain(s.AllowedOrigins, r, true) {
+			return originMalformed(fb)
+		}
+		return fb
 	}
+	err := fallback.Safef("origin", "%s", "no-credential")
 	return nodeanswer.Wrap(err, nodeanswer.Answer{Kind: nodeanswer.TRPCOrigin, Status: http.StatusUnauthorized})
+}
+
+// originUndecided names the first reason errOriginFor cannot write the app's 401 for r, or "" when it
+// can: an empty allow-list (`no-allowlist`), a method other than GET (`method`), a batch (`batch`), a
+// caller credential (`credential-cookie`, `credential-token` or `credential-authorization`: the app
+// resolves it first), or an Origin or Referer this service does not read as the app does (`headers`).
+// Each value is a fixed string, safe to log.
+func originUndecided(allowed map[string]bool, r *http.Request) string {
+	switch {
+	case len(allowed) == 0:
+		return "no-allowlist"
+	case r.Method != http.MethodGet:
+		return "method"
+	case batched(r.URL):
+		return "batch"
+	case v1models.CarriesCallerCredentials(r.Header, r.URL.RawQuery):
+		switch {
+		case v1models.HasSessionCookie(r.Header):
+			return "credential-cookie"
+		case auth.AnyQueryToken(r.URL.RawQuery):
+			return "credential-token"
+		}
+		return "credential-authorization"
+	case !originHeadersDecided(r.Header):
+		return "headers"
+	}
+	return ""
 }
 
 // originHeadersDecided reports whether AcceptableOrigin's reading of the Origin and Referer headers is
@@ -322,7 +394,7 @@ var infiniteNoInputError = trpc.Error{
 // Every middleware ahead of the input parser (publicProcedure, heavyProcedure's bulkhead) reads no
 // input but applyDomainFeature, which reads an absent one as `{}`.
 func errNoInputFor(r *http.Request, err error) error {
-	fb := fallback.Wrap("input-envelope", err)
+	fb := envelopeFallback(r, err)
 	if !errors.Is(err, trpc.ErrNoInput) || r.Method != http.MethodGet || batched(r.URL) ||
 		v1models.CarriesCallerCredentials(r.Header, r.URL.RawQuery) || !queryReadAsNode(r.URL.RawQuery) ||
 		!bodyless(r) || !jsonHandlerRequest(r.Header) {
@@ -376,11 +448,17 @@ func (s *Server) answerTRPCFixed(ctx context.Context, span trace.Span, start tim
 	switch {
 	case a.Kind == nodeanswer.TRPCOrigin:
 		e = trpcOriginError
-	case a.Kind == nodeanswer.GetAllInputPage:
+	case a.Kind == nodeanswer.GetAllInputPage || a.Kind == nodeanswer.GetAllInputNull:
 		// The schema's BAD_REQUEST (a 4xx: errorFormatter leaves it as getErrorShape builds it).
 		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
 	case a.Kind == nodeanswer.InfiniteNoInput && endpoint == EndpointInfinite:
 		e = infiniteNoInputError
+	case a.Kind == nodeanswer.TRPCMalformed:
+		// The app's status and code, this service's message (malformedAnswer).
+		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
+	case a.Kind == nodeanswer.GallerySort && endpoint == EndpointAsPosts:
+		// The app's own BAD_REQUEST, message included (answerWithoutFeed's throwBadRequestError).
+		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
 	default:
 		return false
 	}
