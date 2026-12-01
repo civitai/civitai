@@ -192,12 +192,20 @@ describe('updateImageNsfwLevel', () => {
       expect(await level(WITHHELD)).toBe(8);
       await settle(consensus(CLEAN, 1));
       expect(await level(CLEAN)).toBe(1);
+      // The reason is written with the lock, in the same statement.
+      expect(
+        (
+          await holder.db.query<{ reason: string | null }>(
+            `SELECT metadata->>'nsfwLevelReason' AS reason FROM "Image" WHERE id = ${CLEAN}`
+          )
+        ).rows[0].reason
+      ).toBe(KNIGHTS_VOTE_NSFW_LEVEL_REASON);
       await settle(consensus(WITHHELD, 16));
       expect(await level(WITHHELD)).toBe(16);
     } finally {
       dbMock.dbWrite.$executeRaw.mockReset();
       await holder.db.exec(
-        `UPDATE "Image" SET "nsfwLevel" = 4 WHERE id IN (${WITHHELD}, ${CLEAN})`
+        `UPDATE "Image" SET "nsfwLevel" = 4, metadata = NULL WHERE id IN (${WITHHELD}, ${CLEAN})`
       );
     }
   });
@@ -232,6 +240,45 @@ describe('updateImageNsfwLevel', () => {
       );
       await settle(consensus());
       expect(await level()).toBe(16);
+    } finally {
+      dbMock.dbWrite.$executeRaw.mockReset();
+      await holder.db.exec(
+        `UPDATE "Image" SET "nsfwLevel" = 4, "nsfwLevelLocked" = FALSE, metadata = NULL WHERE id = ${CLEAN}`
+      );
+    }
+  });
+
+  it('a Knights consensus records its level as the grace rating only on a grace-marked row', async () => {
+    const raw = pgliteRaw(holder.db);
+    dbMock.dbWrite.$executeRaw.mockImplementation(raw.executeRaw as never);
+    const graceKeys = async () =>
+      (
+        await holder.db.query<{ level: number | null; locked: boolean | null }>(
+          `SELECT (metadata->>'accountDeletionPriorNsfwLevel')::int AS level,
+                  (metadata->>'accountDeletionPriorNsfwLevelLocked')::boolean AS locked
+           FROM "Image" WHERE id = ${CLEAN}`
+        )
+      ).rows[0];
+    const consensus = () => {
+      current(CLEAN);
+      return settle(
+        updateImageNsfwLevel({
+          id: CLEAN,
+          nsfwLevel: 16,
+          userId: 1,
+          isModerator: true,
+          activity: 'setNsfwLevelKono',
+        })
+      );
+    };
+    try {
+      await consensus();
+      expect(await graceKeys()).toEqual({ level: null, locked: null });
+      await holder.db.exec(
+        `UPDATE "Image" SET "nsfwLevelLocked" = FALSE, metadata = '{"accountDeletionPriorIngestion": "Scanned"}' WHERE id = ${CLEAN}`
+      );
+      await consensus();
+      expect(await graceKeys()).toEqual({ level: 16, locked: true });
     } finally {
       dbMock.dbWrite.$executeRaw.mockReset();
       await holder.db.exec(

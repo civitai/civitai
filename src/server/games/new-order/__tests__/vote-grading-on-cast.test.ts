@@ -110,6 +110,7 @@ import { addImageRating } from '~/server/services/games/new-order.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { NsfwLevel, NewOrderImageRatingStatus } from '~/server/common/enums';
+import { KNIGHTS_VOTE_NSFW_LEVEL_REASON } from '@civitai/shared/new-order';
 import { NewOrderRankType } from '~/shared/utils/prisma/enums';
 
 const CLEAN = 1;
@@ -219,6 +220,12 @@ const votesGraded = () =>
     /FROM knights_new_order_image_rating\s+WHERE imageId = /.test((sql as string[]).join(''))
   );
 
+// The image and level updatePendingImageRatings grades the pending votes against.
+const gradedAgainst = () =>
+  mockCh.$exec.mock.calls
+    .find(([sql]) => (sql as string[]).join('').includes('knights_rating_updates_buffer'))
+    ?.slice(1);
+
 const NO_CONSENSUS = { level: NsfwLevel.X, score: 100 };
 const CONSENSUS_X = { level: NsfwLevel.X, score: 10_000 };
 
@@ -271,6 +278,54 @@ describe('grading a Knight vote when it is cast', () => {
     expect(inquisitorPool.getCount).toHaveBeenCalledWith(CLEAN);
     expect(votesGraded()).toBe(false);
     expect(voidedIds()).toEqual([]);
+  });
+
+  // civitai/civitai#11107: a moderator's lock is a ruling, so the round closes against it.
+  it.each([
+    ['equal to the consensus, Correct', NsfwLevel.X, NewOrderImageRatingStatus.Correct],
+    ['different from the consensus, Failed', NsfwLevel.R, NewOrderImageRatingStatus.Failed],
+  ])(
+    "a consensus a moderator's lock refused is graded against the locked level (%s) and closes",
+    async (_, lockedLevel, status) => {
+      mockUpdateLevel.mockResolvedValue(undefined);
+      dbMock.dbWrite.image.findUnique.mockResolvedValue({
+        nsfwLevel: lockedLevel,
+        nsfwLevelLocked: true,
+        metadata: { nsfwLevelReason: 'moderator' },
+        ingestion: 'Scanned',
+        blockedFor: null,
+      } as never);
+      try {
+        expect(await castVote({ voteNumber: 5, rating: NsfwLevel.X, tally: CONSENSUS_X })).toBe(
+          status
+        );
+        expect(inquisitorPool.getCount).not.toHaveBeenCalled();
+        expect(knightPool.reset).toHaveBeenCalledWith({ id: CLEAN });
+        expect(gradedAgainst()).toEqual([CLEAN, lockedLevel]);
+      } finally {
+        dbMock.dbWrite.image.findUnique.mockReset();
+      }
+    }
+  );
+
+  it('a consensus refused on a lock an earlier Knights vote set still goes to a moderator', async () => {
+    mockUpdateLevel.mockResolvedValue(undefined);
+    dbMock.dbWrite.image.findUnique.mockResolvedValue({
+      nsfwLevel: NsfwLevel.XXX,
+      nsfwLevelLocked: true,
+      metadata: { nsfwLevelReason: KNIGHTS_VOTE_NSFW_LEVEL_REASON },
+      ingestion: 'Scanned',
+      blockedFor: null,
+    } as never);
+    try {
+      expect(await castVote({ voteNumber: 5, rating: NsfwLevel.X, tally: CONSENSUS_X })).toBe(
+        NewOrderImageRatingStatus.Pending
+      );
+      expect(inquisitorPool.getCount).toHaveBeenCalledWith(CLEAN);
+      expect(gradedAgainst()).toBeUndefined();
+    } finally {
+      dbMock.dbWrite.image.findUnique.mockReset();
+    }
   });
 
   it('control: a consensus the write applies grades the votes and sends nothing to a moderator', async () => {
