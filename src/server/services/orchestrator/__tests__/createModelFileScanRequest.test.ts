@@ -1018,6 +1018,7 @@ describe('createImageIngestionRequest video frame sampling', () => {
       expect(rest).toHaveLength(1);
       expect(lastSampleSeconds(rest[0].input, probed)).toBeGreaterThanOrEqual(probed * 0.95);
       expect(lastSampleSeconds(rest[0].input, probed)).toBeLessThanOrEqual(probed);
+      expect(framesEmitted(rest[0].input, probed)).toBeGreaterThanOrEqual(MAX_SPREAD_FRAMES - 1);
     } else {
       expect(rest).toEqual([]);
       expect(first.input.uniqueThreshold).toBe(1);
