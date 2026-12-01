@@ -73,7 +73,7 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 	case nodeanswer.V1ImagesCursor:
 		return s.V1ImagesAnswerCursor
 	case nodeanswer.V1ImagesUserNotFound:
-		return false // stub: not wired yet
+		return s.V1ImagesServeUsernameMiss
 	case nodeanswer.TRPCOrigin:
 		return s.TRPCAnswerOrigin
 	case nodeanswer.GetAllInputPage:

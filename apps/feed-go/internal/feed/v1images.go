@@ -616,7 +616,7 @@ func (d *V1Deps) userIDByUsername(ctx context.Context, username string) (id int,
 	if err != nil || found {
 		return id, found, err
 	}
-	if primary := d.Primary; primary == nil || primary != nil { // stub: the primary read is not wired yet
+	if d.Primary == nil {
 		return 0, false, fallback.New("v1-username-miss")
 	}
 	if id, found, err = hydrate.UserIDByUsername(ctx, d.Primary, username); err != nil {
