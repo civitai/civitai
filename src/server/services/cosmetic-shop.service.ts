@@ -77,7 +77,7 @@ import { getPackMembers, purchaseCosmeticPack } from '~/server/services/cosmetic
 import { delistPacksContaining } from '~/server/services/creator-shop-pack.service';
 import { appendItemHistory, shopItemDisplayMeta } from '~/server/services/creator-shop.data';
 import { lockShopItem } from '~/server/services/creator-shop-lock';
-import { stickerUsesFromCosmeticData } from '~/shared/utils/sticker-token';
+import { isOrnamentCosmeticData, stickerUsesFromCosmeticData } from '~/shared/utils/sticker-token';
 import {
   getCosmeticArtworkUrl,
   queueCosmeticPerceptualHash,
@@ -1091,19 +1091,12 @@ export const getShopSectionsWithItems = async ({
           ]),
     ],
     archivedAt: null,
+    // Under AND, not a second `OR` key, which would overwrite the `OR` above (pack branch and block filter).
+    AND: [{ OR: [{ availableTo: { gte: new Date() } }, { availableTo: null }] }],
     // Creator items in official sections can lose their Published
     // status after being featured (revert/reject), or be delisted by
     // their creator while staying Published — hide both.
-    ...(isModerator
-      ? {}
-      : {
-          status: CosmeticShopItemStatus.Published,
-          listed: true,
-          // Under AND rather than a second `OR` key, which would
-          // overwrite the pack branch above and take the block filter
-          // with it.
-          AND: [{ OR: [{ availableTo: { gte: new Date() } }, { availableTo: null }] }],
-        }),
+    ...(isModerator ? {} : { status: CosmeticShopItemStatus.Published, listed: true }),
   };
   // Sections that also take every shop item carrying their event tag. Read separately because a
   // tag-only section has no placed items, and the query below otherwise drops it as empty.
@@ -1519,7 +1512,12 @@ export const purchaseCosmeticShopItem = async ({
         where: { userId, cosmeticId: singleCosmeticId, remaining: null },
         select: { claimKey: true },
       });
-      if (unlimited) throw throwBadRequestError('You already have unlimited uses of this sticker');
+      if (unlimited)
+        throw throwBadRequestError(
+          isOrnamentCosmeticData(singleCosmetic.data)
+            ? 'You already own this ornament'
+            : 'You already have unlimited uses of this sticker'
+        );
     }
   });
 

@@ -10,16 +10,14 @@ const require = createRequire(import.meta.url);
  * (`extractSourceMetadataFromUrl` → `readCivitaiMetadata(string)`) reads the
  * response body of URL inputs, so a cookie-bearing GET to an attacker-chosen
  * app-origin URL would be a same-origin, body-readable request in the
- * victim's session. The package fetches with the browser default
- * (`credentials: 'same-origin'`); the vendored patch in
- * `patches/@civitai__generation-metadata.patch` makes every dist build
- * variant fetch with `credentials: 'omit'`.
+ * victim's session. Every dist build variant must fetch with
+ * `credentials: 'omit'`, not the browser default (`'same-origin'`).
  *
- * Both module systems are pinned because the package ships the fetch inlined
- * into five dist files: the ESM shared chunk (`dist/chunk-UC72DUQW.js`) and
- * four CJS bundles. The ESM entry covers the chunk; `createRequire` resolves
- * the package's `require` export condition (`dist/civitai/index.cjs`) so the
- * CJS copy is executed by real Node against the installed files.
+ * Both module systems are pinned because the package inlines the fetch into an
+ * ESM shared chunk and several CJS bundles. The ESM entry covers the chunk;
+ * `createRequire` resolves the `require` export condition
+ * (`dist/civitai/index.cjs`), so the CJS copy is executed by real Node against
+ * the installed files.
  * ClickUp 868maend5.
  */
 const fetchMock = vi.fn();

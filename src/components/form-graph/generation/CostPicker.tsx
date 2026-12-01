@@ -92,6 +92,7 @@ export function CostPicker({
     );
 
   const balance = accounts.find((account) => account.type === selectedType)?.balance ?? 0;
+  const capped = !unavailable && !!workflowCost.variable;
 
   return (
     <PopoverOrSheet
@@ -110,6 +111,11 @@ export function CostPicker({
           aria-label="Cost and Buzz type"
           onClick={toggle}
         >
+          {capped && (
+            <Text span size="xs" c="dimmed">
+              Up to
+            </Text>
+          )}
           <CurrencyIcon currency={Currency.BUZZ} type={selectedType} size={16} />
           <Text span size="sm" fw={700} className="tabular-nums">
             {unavailable ? '–' : numberWithCommas(cost)}
@@ -119,12 +125,20 @@ export function CostPicker({
       }
     >
       <div className="flex flex-col gap-4">
-        <div className="flex items-baseline justify-between">
-          <Text fw={600}>Total</Text>
-          <Text fw={700} size="xl" className="flex items-center gap-1 tabular-nums">
-            <CurrencyIcon currency={Currency.BUZZ} type={selectedType} size={18} />
-            {unavailable ? '–' : numberWithCommas(cost)}
-          </Text>
+        <div className="flex flex-col gap-1">
+          <div className="flex items-baseline justify-between">
+            <Text fw={600}>{capped ? 'Up to' : 'Total'}</Text>
+            <Text fw={700} size="xl" className="flex items-center gap-1 tabular-nums">
+              <CurrencyIcon currency={Currency.BUZZ} type={selectedType} size={18} />
+              {unavailable ? '–' : numberWithCommas(cost)}
+            </Text>
+          </div>
+          {capped && (
+            <Text size="xs" c="dimmed">
+              This is the most this run can cost. It is held up front, and whatever the run
+              doesn&apos;t use is refunded when it finishes.
+            </Text>
+          )}
         </div>
 
         {(showCreatorTip || showCivitaiTip) && (
