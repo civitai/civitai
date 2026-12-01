@@ -31,6 +31,7 @@ import { LoginRedirect } from '~/components/LoginRedirect/LoginRedirect';
 import { ToggleSearchableMenuItem } from '~/components/MenuItems/ToggleSearchableMenuItem';
 import { AddToShowcaseMenuItem } from '~/components/Profile/AddToShowcaseMenuItem';
 import { SetAsBackgroundMenuItem } from '~/components/Profile/SetAsBackground';
+import { AddToFolderMenuItem } from '~/components/Profile/Folders/AddToFolderMenuItem';
 import { PinToProfileMenuItem } from '~/components/Profile/PinToProfileMenuItem';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { ReportEntity } from '~/shared/utils/report-helpers';
@@ -119,6 +120,7 @@ export function ImageMenuItems(props: ImageContextMenuProps & { disableDelete?: 
           {isImage && (
             <>
               <PinToProfileMenuItem entityType="Image" entityId={imageId} />
+              <AddToFolderMenuItem type="Image" id={imageId} />
               <SetAsBackgroundMenuItem imageId={imageId} />
               <AddArtFrameMenuItem
                 entityType={CosmeticEntity.Image}

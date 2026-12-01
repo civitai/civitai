@@ -89,6 +89,7 @@ beforeAll(async () => {
     CREATE TABLE "BountyEntry" (id int PRIMARY KEY, "bountyId" int NOT NULL, "userId" int);
     CREATE TABLE "ImageConnection" ("imageId" int, "entityId" int, "entityType" text);
     ${serverCopyTablesSql};
+    CREATE TABLE "CsamReport" (id serial PRIMARY KEY, images jsonb);
     ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text;
   `);
   const raw = pgliteRaw(db);

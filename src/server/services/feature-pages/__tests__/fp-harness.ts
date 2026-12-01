@@ -445,7 +445,9 @@ export async function platformReply(url: URL, init: RequestInit): Promise<Respon
 }
 
 export const fetchFake = vi.fn(async (input: string, init: RequestInit = {}) => {
-  if (input === `${HUB}/api/auth/oauth/token`) return json(200, { access_token: 'token' });
+  // The hub's service-token answer always carries `expires_in`, and mintServiceToken refuses one without it.
+  if (input === `${HUB}/api/auth/oauth/token`)
+    return json(200, { access_token: 'token', expires_in: 900 });
   if (input.startsWith(SIGNER)) {
     if (
       platform.failNext[0] === 'timeout' &&

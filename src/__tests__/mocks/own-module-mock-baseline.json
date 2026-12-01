@@ -1396,6 +1396,7 @@
   "src/server/events/points/__tests__/views.batch.test.ts": 4,
   "src/server/events/points/__tests__/watch.service.test.ts": 5,
   "src/server/events/scoring/__tests__/cosmetic-placement.standings.behavior.test.ts": 3,
+  "src/server/events/tree-farm/__tests__/tree-farm.concurrency.pg.test.ts": 3,
   "src/server/events/turf/__tests__/flag-hats.pglite.test.ts": 3,
   "src/server/events/turf/__tests__/flag-open-crucible.pglite.test.ts": 2,
   "src/server/events/turf/__tests__/turf-catch-up.pglite.test.ts": 3,

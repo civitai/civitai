@@ -1,6 +1,6 @@
 import { recordGallerySourceRating } from '~/components/form-graph/generation/useFlux3MatureSource';
 import { isImageShownBlocked } from '~/shared/utils/image-blocked';
-import type { RemixKind } from '~/shared/constants/remix.constants';
+import type { RemixEngine, RemixKind } from '~/shared/constants/remix.constants';
 import { songAllowsRemix } from '~/shared/form-graph/generation/audio/song-metadata';
 import {
   getEngineRefusal,
@@ -102,8 +102,17 @@ async function resolveDimensions(image: RemixSourceImage, sourceUrl: string) {
  * slower engine fetch resolves last and overwrites whatever the user opened in
  * the meantime — including the form they are already typing in.
  */
-export async function startRemix({ kind, image }: { kind: RemixKind; image: RemixSourceImage }) {
-  const engine = getRemixEngine(kind, image);
+export async function startRemix({
+  kind,
+  image,
+  engine: engineOverride,
+}: {
+  kind: RemixKind;
+  image: RemixSourceImage;
+  /** Replaces the engine picked from the source's rating, e.g. a model the viewer must use. */
+  engine?: RemixEngine;
+}) {
+  const engine = engineOverride ?? getRemixEngine(kind, image);
   generationGraphPanel.open(undefined, { preserveEntryAction: true });
 
   const sourceUrl = getRemixSourceUrl(image);

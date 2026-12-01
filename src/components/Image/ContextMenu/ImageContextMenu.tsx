@@ -1,11 +1,9 @@
 import type { ActionIconProps } from '@mantine/core';
 import { useRouter } from 'next/router';
 import React from 'react';
-import {
-  ImageMenuItems,
-  type ImageContextMenuProps,
-} from '~/components/Image/ContextMenu/ImageMenuItems';
+import type { ImageContextMenuProps } from '~/components/Image/ContextMenu/ImageMenuItems';
 import { ImageContextMenuWrapper } from '~/components/Image/ContextMenu/ContextMenu';
+import { LazyImageMenuItems } from '~/components/Image/ContextMenu/LazyImageMenuItems';
 
 export function ImageContextMenu({
   context,
@@ -28,7 +26,7 @@ export function ImageContextMenu({
 
   return (
     <ImageContextMenuWrapper image={image} {...actionIconProps}>
-      <ImageMenuItems
+      <LazyImageMenuItems
         {...props}
         disableDelete={router.pathname.includes('/collections') || noDelete}
       />

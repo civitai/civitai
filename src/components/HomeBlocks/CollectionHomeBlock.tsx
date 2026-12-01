@@ -28,6 +28,8 @@ import { HomeBlockWrapper } from '~/components/HomeBlocks/HomeBlockWrapper';
 import { ITEMS_PER_ROW } from '~/components/HomeBlocks/homeBlockItems';
 import { FlagRacePanel } from '~/components/HatTurf/FlagRace/FlagRacePanel';
 import flagClasses from '~/components/HatTurf/FlagRace/FlagRacePanel.module.scss';
+import { TreeFarmHomeHeader } from '~/components/Events/TreeFarm/TreeFarmHomeHeader';
+import { useTreeFarmAccess } from '~/components/Events/TreeFarm/tree-farm.data';
 import partyClasses from '~/components/HomeBlocks/ScoredEventHomeBlock.module.scss';
 import { FlagEnterButton } from '~/components/HatTurf/FlagRace/FlagEnterButton';
 import { HiddenFlagCard } from '~/components/HatTurf/FlagRace/HiddenFlagCard';
@@ -82,6 +84,8 @@ const CollectionHomeBlockContent = ({ homeBlockId, metadata, blockIndex }: Props
   const { collection } = homeBlock ?? {};
 
   const features = useFeatureFlags();
+  const treeFarmAccess = useTreeFarmAccess({ enabled: !!metadata.collection?.treeFarm });
+  const treeFarm = treeFarmAccess.canRead && !!metadata.collection?.treeFarm;
   const flagEvent = features.flagRace ? metadata.collection?.flagRace : undefined;
   // A Flag Race row is one row that scrolls, holding every one of today's flags.
   const rows = flagEvent ? 1 : metadata.collection?.rows ?? 2;
@@ -325,6 +329,7 @@ const CollectionHomeBlockContent = ({ homeBlockId, metadata, blockIndex }: Props
           } as React.CSSProperties
         }
       >
+        {treeFarm && <TreeFarmHomeHeader />}
         <Box mb="md" className={clsx({ [classes.meta]: useGrid })}>
           {MetaDataTop}
         </Box>

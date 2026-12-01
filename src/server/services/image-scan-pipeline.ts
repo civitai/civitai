@@ -1,5 +1,4 @@
 import { poiWords } from '@civitai/mod-utils/prompt-audit/lists';
-import { isMinorRestrictedLevel } from '@civitai/shared/minor-content-gate';
 import { blockedForNamesCsam } from '@civitai/shared/csam-blocked-for';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { ownerIngestionSignalData } from '~/server/common/image-block-marker';
@@ -19,7 +18,7 @@ import {
   SearchIndexUpdateQueueAction,
   SignalMessages,
 } from '~/server/common/enums';
-import { stripBenignPhrases } from '~/server/services/blocklist.service';
+import { getBlocklistData, stripBenignPhrases } from '~/server/services/blocklist.service';
 import { rateSong, songOfCover } from '~/server/services/audio-scan/song-rating';
 import {
   auditPostImageMeta,
@@ -30,13 +29,18 @@ import {
   includesPoi,
 } from '~/utils/metadata/audit';
 import { decideAgeRegexHit } from '~/server/services/age-prompt-shadow.service';
-import { getComputedTags, getConditionalTagsForReview } from '~/server/utils/tag-rules';
+import {
+  getComputedTags,
+  getConditionalTagsForReview,
+  isMinorRestrictedScanLevel,
+  isMinorTagName,
+  scanTagsNeedMinorReview,
+} from '~/server/utils/tag-rules';
 import { getTagRules } from '~/server/services/system-cache';
 import { Prisma } from '@prisma/client';
 import { insertTagsOnImageNew } from '~/server/services/tagsOnImageNew.service';
 import { isDefined } from '~/utils/type-guards';
 import { normalizeText } from '~/utils/normalize-text';
-import { styleTags, tagsNeedingReview } from '~/libs/tags';
 import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { createImageTagsForReview } from '~/server/services/image-review.service';
 import { holdSongsOfCovers } from '~/server/services/csam-image-review';
@@ -1144,6 +1148,19 @@ function fixedAudit({
   };
 }
 
+async function readScanMinorReviewTags(): Promise<string[] | null> {
+  try {
+    return await getBlocklistData(BlocklistType.ScanMinorReviewTag);
+  } catch (e) {
+    logToAxiom({
+      type: 'error',
+      name: 'scan-minor-review-tags-unreadable',
+      message: (e as Error).message,
+    });
+    return null;
+  }
+}
+
 async function auditScanResults(args: {
   imageId: number;
   userId: number;
@@ -1172,25 +1189,24 @@ async function auditScanResults(args: {
   const tags = await withPromptKeywordTags(imageTags, args.prompt);
   const nsfwLevel = Math.max(...[...tags.map((x) => x.nsfwLevel), 0], args.floorLevel ?? 0);
   const nsfw = nsfwLevel > sfwBrowsingLevelsFlag;
-  const minorTags = tags.filter((tag) => tagsNeedingReview.includes(tag.name.toLowerCase()));
+  const minorTags = tags.filter((tag) => isMinorTagName(tag.name));
   const poiTags = tags.filter((tag) => poiWords.includes(tag.name.toLowerCase()));
   const reviewTags = [
     ...tags.filter((tag) => tag.nsfwLevel === NsfwLevel.Blocked),
     ...getConditionalTagsForReview(tags, nsfwLevel),
   ];
-  const adultTags = tags.filter((tag) => tag.name === 'adult');
-  const cartoonTags = tags.filter((tag) => styleTags.includes(tag.name));
-
-  // An unrated scan keeps its earlier minor review routing for now: the minor content rule's
-  // unrated arm does not reach this queue yet.
-  const minorRestrictedScan = nsfwLevel !== 0 && isMinorRestrictedLevel(nsfwLevel);
+  const minorRestrictedScan = isMinorRestrictedScanLevel(nsfwLevel);
 
   const tagReview = reviewTags.length > 0;
   let poiReview = poiTags.length > 0;
-  let minorReview =
-    minorTags.length > 0 &&
-    adultTags.length === 0 &&
-    (cartoonTags.length === 0 || minorRestrictedScan);
+  const imageTagIds = new Set(imageTags.map((tag) => tag.id));
+  let minorReview = scanTagsNeedMinorReview({
+    imageTags,
+    promptTags: tags.filter((tag) => !imageTagIds.has(tag.id)),
+    checkedLevel: nsfwLevel,
+    signalTags:
+      minorTags.length > 0 && !minorRestrictedScan ? await readScanMinorReviewTags() : null,
+  });
   let newUserReview = false;
 
   const inappropriate = includesInappropriate(

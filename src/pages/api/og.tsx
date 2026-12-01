@@ -127,6 +127,7 @@ const ogArticleImageSelect = {
   id: true,
   ingestion: true,
   needsReview: true,
+  blockedFor: true,
   modelRestricted: true,
   acceptableMinor: true,
   minor: true,

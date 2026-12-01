@@ -55,6 +55,10 @@ const LEDGER: Record<string, { locks: number; decision: Decision }> = {
     locks: 3,
     decision: { kind: 'reads', why: 'image selects' },
   },
+  'src/server/services/games/new-order.service.ts': {
+    locks: 1,
+    decision: { kind: 'reads', why: 'moderatorLockedLevel selects it' },
+  },
   'src/server/services/report.service.ts': {
     locks: 1,
     decision: { kind: 'reads', why: 'an image select' },

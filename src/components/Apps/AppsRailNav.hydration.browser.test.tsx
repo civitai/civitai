@@ -23,7 +23,7 @@ import type * as TrpcMod from '~/utils/trpc';
  * container query — so the same mismatch now re-ladders every card on the page rather than
  * shifting one bar. The deferral is load-bearing for more than it was.
  *
- * The conditional sub-nav tabs (Installed / Invites / Revenue / Review) are driven by the
+ * The conditional sub-nav tabs (Installed / Invites / Dashboard / Review) are driven by the
  * client-only `blocks.getNavSummary` query. tRPC runs with `ssr:false`, so the SERVER
  * always renders the deferred-off set (`EMPTY_SUMMARY`), while the query's data is
  * present in the CLIENT's FIRST render. For a user with
@@ -165,7 +165,7 @@ async function renderRail() {
 // hidden until after mount. `Invites` is included and is the strongest of the four: it
 // reads BOTH the summary and `context.isAuthor`, so a mutant that lifted it out of the
 // deferral would leak an author-only tab into the SSR set.
-const CONDITIONAL = ['Activity', 'Invites', 'Revenue', 'Review'] as const;
+const CONDITIONAL = ['Activity', 'Invites', 'Dashboard', 'Review'] as const;
 
 beforeEach(() => {
   mocks.isClient = false;
@@ -207,7 +207,7 @@ describe('the rail — hydration-safe conditional tabs', () => {
       'My apps',
       'Activity',
       'Invites',
-      'Revenue',
+      'Dashboard',
       'Marketplace',
       'Build',
       'Review',
@@ -357,7 +357,7 @@ describe('the rail — SSR tab set === first client render', () => {
     expect(renderedSections()).toEqual([
       'My apps',
       'Activity',
-      'Revenue',
+      'Dashboard',
       'Marketplace',
       'Build',
       'Review',
@@ -452,7 +452,7 @@ describe('the rail — the Build tab keys off canAccessAppsBuild', () => {
     await renderRail();
     await expect.element(link('Build')).toBeInTheDocument();
     // No "My apps" either: it is signed-in only (`/apps` redirects a signed-out viewer).
-    expect(renderedSections()).toEqual(['Activity', 'Revenue', 'Marketplace', 'Build', 'Review']);
+    expect(renderedSections()).toEqual(['Activity', 'Dashboard', 'Marketplace', 'Build', 'Review']);
     expect(link('Invites').elements()).toHaveLength(0);
   });
 

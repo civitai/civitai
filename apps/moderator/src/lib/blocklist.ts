@@ -15,6 +15,7 @@ export const BLOCKLIST_TYPES = [
   'SemanticSearchPoiRefuse',
   'SemanticSearchMinorSafe',
   'ProfanityWord',
+  'ScanMinorReviewTag',
 ] as const;
 
 /** The semantic search query rule types, read by the main app's query audit. */
@@ -36,6 +37,10 @@ const PHRASE_GAP_RULE =
   ' happens the flag you see may name the phrase itself.';
 
 export const BLOCKLIST_DESCRIPTIONS: Partial<Record<BlocklistType, string>> = {
+  ScanMinorReviewTag:
+    'Image tag names the scan reads when routing images rated below R to the minor review queue.' +
+    " Change only on the Moderation Lead's instruction. An empty list keeps the earlier routing." +
+    ' Changes apply within a few minutes.',
   EmailDomain:
     'Disposable-email domains blocked at signup. 🔴 A weekly job re-syncs this list from the' +
     ' upstream disposable-email-domains project, and it re-adds anything it still carries. So' +

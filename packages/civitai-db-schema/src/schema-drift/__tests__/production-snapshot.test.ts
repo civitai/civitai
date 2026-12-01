@@ -303,9 +303,14 @@ describe('production catalog snapshot (2026-10-20)', () => {
     //   `OauthConsent.offlineBuzzLimit` / `.offlineBuzzPeriod`: `20271204120000_recipe_runner_ledger`
     //   the five redesign `UserProfile` columns (`about`, `backgroundImageId`, `sfwBackgroundImageId`,
     //     `pageTheme`, `pinnedItems`): `20271125120000_profile_redesign_customization`
+    //   `CollectionItem.showcasedAt` / `UserProfile.folderRows`: `20271124120000_profile_folders`
+    //   `UserProfile.sfwPageTheme`: `20271231120000_profile_sfw_page_theme`
     //   `ScanLabelClaim.releasedAt`: `20271208120000_scan_label_claim_released`
     const inFlightColumns = new Set([
       'ModActivity.details',
+      'CollectionItem.showcasedAt',
+      'UserProfile.folderRows',
+      'UserProfile.sfwPageTheme',
       'ScanLabelClaim.releasedAt',
       'UserProfile.about',
       'UserProfile.backgroundImageId',
@@ -419,6 +424,13 @@ describe('production catalog snapshot (2026-10-20)', () => {
       'ModelVersion.licensingFeePaidByInvoice',
       // Restricted licensing roots, migration 20271121150000_licensing_root_restricted (manual apply).
       'LicensingRoot.restricted',
+      // Crucible starting images, migration 20271231170000_crucible_starting_images (manual apply).
+      'Crucible.startingImageMode',
+      'Crucible.startingImageNsfwLevel',
+      'CrucibleEntry.referenceVerdict',
+      'CrucibleEntry.referenceAttempts',
+      'CrucibleEntry.referenceCheckedAt',
+      'CrucibleEntry.referenceDetail',
     ]);
     expect(currentFound('missing-column').filter((c) => !inFlightColumns.has(c))).toEqual([]);
     // Control that the kind still fires against a catalog that is behind the schema.

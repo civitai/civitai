@@ -138,7 +138,7 @@ export type CollectionReadConfiguration = "Private" | "Public" | "Unlisted";
 
 export type CollectionType = "Model" | "Article" | "Post" | "Image" | "Model3D" | "Music";
 
-export type CollectionMode = "Contest" | "Bookmark";
+export type CollectionMode = "Contest" | "Bookmark" | "Folder";
 
 export type CollectionItemStatus = "ACCEPTED" | "REVIEW" | "REJECTED";
 
@@ -3609,6 +3609,25 @@ export interface EventTurfFlagSticker {
   createdAt: Date;
 }
 
+export interface EventTree {
+  id: number;
+  event: string;
+  status: string;
+  recipe: string;
+  band: string | null;
+  workflowId: string | null;
+  postId: number | null;
+  imageId: number | null;
+  slot: number | null;
+  failReason: string | null;
+  createdAt: Date;
+  readyAt: Date | null;
+  stagedAt: Date | null;
+  fullAt: Date | null;
+  shippedAt: Date | null;
+  shipDoneAt: Date | null;
+}
+
 export interface CreatorMilestone {
   key: string;
   track: string;
@@ -4087,6 +4106,7 @@ export interface CollectionItem {
   tagId: number | null;
   tag?: Tag | null;
   scores?: CollectionItemScore[];
+  showcasedAt: Date | null;
 }
 
 export interface CollectionItemScore {
@@ -6317,11 +6337,13 @@ export interface UserProfile {
   profileSectionsSettings: JsonValue;
   showcaseItems: JsonValue;
   showcaseSections: JsonValue;
+  folderRows: JsonValue | null;
   backgroundImageId: number | null;
   backgroundImage?: Image | null;
   sfwBackgroundImageId: number | null;
   sfwBackgroundImage?: Image | null;
   pageTheme: JsonValue | null;
+  sfwPageTheme: JsonValue | null;
   pinnedItems: JsonValue;
   about: string | null;
 }
@@ -7645,6 +7667,8 @@ export interface Crucible {
   takedownReason: string | null;
   takedownRefundsCreator: boolean;
   bannerAbove: boolean;
+  startingImageMode: string | null;
+  startingImageNsfwLevel: number;
   entries?: CrucibleEntry[];
   reports?: CrucibleReport[];
   engagements?: CrucibleEngagement[];
@@ -7709,6 +7733,10 @@ export interface CrucibleEntry {
   position: number | null;
   buzzTransactionId: string | null;
   createdAt: Date;
+  referenceVerdict: string | null;
+  referenceAttempts: number;
+  referenceCheckedAt: Date | null;
+  referenceDetail: JsonValue | null;
 }
 
 export interface Prize {

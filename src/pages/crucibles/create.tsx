@@ -1,5 +1,6 @@
 import { Container } from '@mantine/core';
 import { useRouter } from 'next/router';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 
 import { submissionIntent, withPaymentIntentKey } from '~/components/Buzz/payment-intent-keys';
 import { ChallengeCreateRequirements } from '~/components/Challenge/ChallengeCreateRequirements';
@@ -39,6 +40,7 @@ export const getServerSideProps = createServerSideProps({
 
 export default function CrucibleCreate() {
   const router = useRouter();
+  const features = useFeatureFlags();
   const currentUser = useCurrentUser();
   const form = useCrucibleWizardForm(crucibleCreateDefaultValues);
 
@@ -73,6 +75,8 @@ export default function CrucibleCreate() {
 
   const handleSubmit = (values: CrucibleCreateFormValues) => {
     const { coverImage, ...input } = toCrucibleSubmitValues(values);
+    // Hidden without the flag, so a restored draft's images can't be cleared by hand; drop them.
+    if (!features.crucibleStartingImages) delete input.startingImages;
     if (!coverImage) {
       showErrorNotification({
         title: 'Missing Cover Image',

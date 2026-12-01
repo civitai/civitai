@@ -6,6 +6,7 @@ import {
   notHeldForReviewSql,
 } from '~/server/common/image-visibility';
 import type { ProfileImage } from '~/server/selectors/image.selector';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 
 /** When a profile picture may be served to anyone but its owner; any other picture is served as none. */
 export const servableProfilePictureSql = Prisma.sql`
@@ -38,11 +39,12 @@ const profilePictureColumnsSql = Prisma.sql`i.id, i.name, i.url, i."nsfwLevel", 
 /** The profile pictures among `imageIds` that may be served; the rest are left out. */
 export async function getServableProfilePictures(db: RawQueryClient, imageIds: number[]) {
   if (!imageIds.length) return [];
-  return db.$queryRaw<ProfileImage[]>`
+  const pictures = await db.$queryRaw<ProfileImage[]>`
     SELECT ${profilePictureColumnsSql}
     FROM "Image" i
     WHERE i.id IN (${Prisma.join(imageIds)}) AND ${servableProfilePictureSql}
   `;
+  return pictures.map((picture) => imageForViewer(picture, false));
 }
 
 /**
@@ -58,5 +60,5 @@ export async function getProfilePictureOfUser(db: RawQueryClient, userId: number
     JOIN "Image" i ON i.id = u."profilePictureId"
     WHERE u.id = ${userId} AND ${notHeldForReviewSql()}
   `;
-  return picture ?? null;
+  return picture ? imageForViewer(picture, false) : null;
 }

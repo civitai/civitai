@@ -122,6 +122,7 @@ async function handler(
       // `forceHidePrivate` this yields published + scanned + non-private for
       // everyone, making the response safe to `public`-cache at the edge.
       sessionUser: undefined,
+      asModerator: false,
       include: [],
       // Public scriptable surface: NEVER expand to `availability = Private`
       // articles, even when `?username=` is set (which normally lifts the

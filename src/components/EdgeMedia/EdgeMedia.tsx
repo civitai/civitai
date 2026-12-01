@@ -36,6 +36,7 @@ export type EdgeMediaProps = EdgeUrlProps &
         hoverPlay?: boolean;
         keepPlaying?: boolean;
         standby?: boolean;
+        tapToPlay?: boolean;
       };
     audioProps?: React.AudioHTMLAttributes<HTMLAudioElement>;
     imageProps?: React.HTMLAttributes<HTMLImageElement>;

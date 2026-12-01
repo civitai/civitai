@@ -458,7 +458,8 @@ func (k *cachedAPIKey) fullUserKey() bool {
 // (`bearer-system-account`): the app reads its access from the primary database.
 func (r *Resolver) keyUser(ctx context.Context, apiKey *cachedAPIKey) (*SessionUser, error) {
 	u, err := r.user(ctx, apiKey.userID)
-	if err != nil {
+	if err != nil || u == nil {
+		// nil: the hub has no session user for the id (Resolver.HubByID), getSessionUserById's null.
 		return nil, err
 	}
 	// getBearerTokenUser: a banned or memorialized user, or the moderation account, has no bearer session.
@@ -745,9 +746,10 @@ func (r *apiKeyRow) entry() ([]byte, error) {
 // DefaultKeyFillTimeout. With MaxFills fills already running, a new one reads nothing and falls back
 // (`bearer-key-cache-miss`, uncounted: nothing was read).
 //
-//   - no row (an unknown key, an expired one, a type outside the allow-list): `bearer-key-unknown`. The
-//     app answers no session; this service hands it back (each route's answer to a null bearer
-//     session is not modelled here), and caches nothing, as the app caches nothing;
+//   - no row (an unknown key, an expired one, a type outside the allow-list): `bearer-key-unknown`,
+//     marked so UnknownKey reads it. The app answers no session and caches nothing; nothing is cached
+//     here either. Each route decides what that answer is: the public v1 routes answer it signed out
+//     with FEED_GO_V1_ANSWER_UNKNOWN_KEY (server.answerUnknownKey), every other caller hands it back;
 //   - a row the app does not cache (an OAuth client's key, an `Access` token):
 //     `bearer-key-uncacheable`, nothing written;
 //   - a failed read: `bearer-key-miss-failed`, nothing written.
@@ -777,7 +779,7 @@ func (k *APIKeys) fillPrincipal(ctx context.Context, hash string, now, started t
 		}
 		k.observe(k.Observe, "computed")
 		if row == nil {
-			return nil, fallback.New("bearer-key-unknown")
+			return nil, unknownKeyError{fallback.New("bearer-key-unknown")}
 		}
 		if !row.cacheable() {
 			return nil, fallback.New("bearer-key-uncacheable")
@@ -793,6 +795,25 @@ func (k *APIKeys) fillPrincipal(ctx context.Context, hash string, now, started t
 		return nil, err
 	}
 	return v.([]byte), nil
+}
+
+// unknownKeyError marks fillPrincipal's no-row answer: the primary read ran, as getSessionFromBearerToken
+// runs it, and found no ApiKey row, so the app's getSessionFromBearerToken returns null for the key. The
+// fallback it wraps is unchanged (fallback.Reason, SafeDetail and Error() read through it), so a caller
+// that does not ask UnknownKey sees exactly the fallback it saw before the mark existed.
+type unknownKeyError struct{ error }
+
+func (e unknownKeyError) Unwrap() error { return e.error }
+
+// UnknownKey reports whether err is (or wraps) the no-row answer of a principal-cache miss filled from
+// the primary (FEED_GO_BEARER_KEY_MISS_FILL): a key the app resolves to no session. Never true for a
+// miss that was not read (`bearer-key-cache-miss`: no primary, a sample, a full fill bulkhead), a read
+// that failed (`bearer-key-miss-failed`), a revocation tombstone (`bearer-key-revoked`: the app re-reads
+// the primary, which this service does not) or any other refusal. A caller that re-wraps the error with
+// fallback.Wrap drops the mark, and the request is then handed back as before.
+func UnknownKey(err error) bool {
+	var u unknownKeyError
+	return errors.As(err, &u)
 }
 
 // readKeyRow runs sqlAPIKeyByHash on the primary: nil, nil when no row matches. now is the app's

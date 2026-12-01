@@ -268,6 +268,8 @@ func credentialDecided(ctx context.Context) bool {
 // the fallback. The returned context marks the decision for the port; apiKey reports whether the
 // request carried an API credential (an Authorization header of any value, or a `?token=`), for the
 // viewer class. The list never comes here: its credential is v1ListCredential's (public route only).
+// A bearer with no ApiKey row is answered as any caller with FEED_GO_V1_ANSWER_UNKNOWN_KEY
+// (answerUnknownKey): resolveHubTokenClaims' null hands it to PublicEndpoint.
 func (s *Server) v1DetailCredential(ctx context.Context, r *http.Request) (context.Context, bool, error) {
 	apiKey := len(r.Header.Values("Authorization")) > 0 || auth.AnyQueryToken(r.URL.RawQuery)
 	if s.Resolver == nil {
@@ -276,7 +278,7 @@ func (s *Server) v1DetailCredential(ctx context.Context, r *http.Request) (conte
 		}
 		return ctx, apiKey, fallback.New("v1-models-unconfigured")
 	}
-	if err := s.Resolver.DetailCredential(ctx, r); err != nil {
+	if err := s.answerUnknownKey(EndpointV1ModelsID, r, s.Resolver.DetailCredential(ctx, r)); err != nil {
 		return ctx, apiKey, err
 	}
 	return context.WithValue(ctx, credentialDecidedKey{}, true), apiKey, nil
@@ -445,6 +447,9 @@ func carriesListCredential(r *http.Request) bool {
 // for that user as the viewer when signedInViewer allows it (the returned context carries it,
 // listViewer; an own list is `v1-models-key-own-list` here too), and one that stands for no session
 // (a banned or memorialized user) with the signed-out body, as Node answers it.
+//
+// With FEED_GO_V1_ANSWER_UNKNOWN_KEY a key with no ApiKey row (still counted class miss) is decided as
+// signed out too (answerUnknownKey): getApiAuthSession returns null for it.
 func (s *Server) v1ListCredential(ctx context.Context, r *http.Request) (context.Context, error) {
 	var (
 		class string
@@ -457,7 +462,9 @@ func (s *Server) v1ListCredential(ctx context.Context, r *http.Request) (context
 		class, err = s.Resolver.ListCredential(ctx, r)
 	}
 	s.Metrics.V1ModelsListKey.WithLabelValues(EndpointV1Models, class).Inc()
-	if err != nil {
+	// A key with no ApiKey row (class miss): signed out with FEED_GO_V1_ANSWER_UNKNOWN_KEY, then decided
+	// below as any signed-out key (an own list still handed back).
+	if err = s.answerUnknownKey(EndpointV1Models, r, err); err != nil {
 		return ctx, err
 	}
 	if user != nil {

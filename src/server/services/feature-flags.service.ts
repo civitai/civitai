@@ -675,6 +675,8 @@ const featureFlags = createFeatureFlags({
   profileShowcases: { availability: ['mod'], fliptKey: 'profile-showcases' },
   // The redesigned profile page.
   profileRedesign: { availability: ['mod'], fliptKey: 'profile-redesign' },
+  // Profile folders: creators file their own models, images and articles into folders.
+  profileFolders: { availability: ['mod'], fliptKey: 'profile-folders' },
   // Creators curate a model version's showcase per site and feature community images in it.
   modelVersionShowcase: { availability: ['mod'], fliptKey: 'model-version-showcase' },
   // Kill switch for serving curated version showcases (the flag above gates curating). Read with no
@@ -688,6 +690,16 @@ const featureFlags = createFeatureFlags({
   // UI on `features.birthday2026`: it knows nothing of the dates, the preview or arming. Ask
   // `event.getAccess` (usePlayableEventDecoration) instead.
   birthday2026: { availability: ['mod'], fliptKey: 'birthday-2026' },
+  // Holiday Tree Farm players. Only the Flipt key is used, by event-access.ts (preview and window),
+  // exactly like `birthday2026`: gate UI on `event.getAccess`, not on this flag.
+  treeFarm2026: { availability: ['mod'], fliptKey: 'tree-farm-2026' },
+  // Tree Farm machinery: the line job, every tree generation submit (real orchestrator spend) and the
+  // tree lookup at the top of sticker placement. Read with no user. `[]` = DARK: OFF when the key is
+  // absent or Flipt is down, so a deploy ahead of the EventTree migration never reads the table.
+  treeFarm2026Line: { availability: [], fliptKey: 'tree-farm-2026-line' },
+  // Placer notes on Tree Farm ornaments. Read with no user. `['public']`: ON when the key is absent or
+  // Flipt is down; creating it disabled turns new notes off at once, without a deploy.
+  treeFarm2026Notes: { availability: ['public'], fliptKey: 'tree-farm-2026-notes' },
   // Read through useHatTurfFeed, which also checks the event is playable.
   hatTurfFeedCard: { availability: ['mod'], fliptKey: 'hat-turf-feed-card' },
   // The Hat Turf feed sorts and Show filters; checked TOGETHER with `hatTurfFeedCard`, so testers can
@@ -1120,6 +1132,8 @@ const featureFlags = createFeatureFlags({
   //
   // Local dev: `FEATURE_FLAG_CRUCIBLE=public` in `.env`, which bypasses Flipt entirely.
   crucible: { availability: ['mod', 'granted'], fliptKey: 'crucible' },
+  // Who may set a crucible's starting images on create or edit. Moderators by default; Flipt widens it.
+  crucibleStartingImages: { availability: ['mod'], fliptKey: 'crucible-starting-images-ui' },
   // Same Flipt-down fallback and `getFeatureFlags`-only gates as `crucible` above (an outage
   // never widens the audience).
   //
