@@ -82,7 +82,6 @@ describe('a store-backed image feed dropdown under a ?period= link', () => {
 
     await expect.element(page.getByTestId('store-withMeta')).toHaveTextContent('true');
     expect(page.getByTestId('store-period').element().textContent).toBe('Week');
-    // Nothing moved into the store, so the URL keeps ?period=Month.
     expect(Router.replace).not.toHaveBeenCalled();
   });
 

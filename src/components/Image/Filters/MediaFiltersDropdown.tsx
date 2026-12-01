@@ -188,7 +188,6 @@ export function MediaFiltersDropdown({
     [query, filters, urlOverrides, showTags, routeParams.tags]
   );
 
-  // `keepInUrl`: URL params to leave where they are, out of the store.
   const setStoreFilters = useCallback(
     (next: Partial<typeof committedFilters>, keepInUrl: string[] = []) => {
       const { tags, ...staged } = next as Partial<typeof filters> & { tags?: number[] };
