@@ -199,6 +199,21 @@ func sampleRead(ctx context.Context) bool {
 	return v
 }
 
+type noKeyFillKey struct{}
+
+// withNoKeyFill marks a read whose value may not be an API key at all (the images route's `?token=`,
+// which may be a webhook token Node never looks up): a principal-cache miss is not read from the
+// primary nor filled, whatever FEED_GO_BEARER_KEY_MISS_FILL says. A hit is decided as any other
+// (readPrincipal), its lastUsedAt write included: unlike withSampleRead, nothing else changes.
+func withNoKeyFill(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noKeyFillKey{}, true)
+}
+
+func noKeyFill(ctx context.Context) bool {
+	v, _ := ctx.Value(noKeyFillKey{}).(bool)
+	return v
+}
+
 type redactedKey struct{}
 
 // WithRedactedCredentials marks a request context whose API credential was replaced by a placeholder
@@ -490,7 +505,7 @@ func (r *Resolver) keyUser(ctx context.Context, apiKey *cachedAPIKey) (*SessionU
 
 // readPrincipal is readCachedApiKey plus the checks getSessionFromBearerToken makes on a cache hit
 // before the user is read. A miss is read from the primary and cached as the app does it when
-// k.Primary is set (fillPrincipal), outside a sample; anything else the app would answer from the
+// k.Primary is set (fillPrincipal), outside a sample and a withNoKeyFill read; anything else the app would answer from the
 // primary database is a fallback.
 func (k *APIKeys) readPrincipal(ctx context.Context, hash string, now time.Time) (*cachedAPIKey, error) {
 	if k.Cache == nil || k.Cache.Redis == nil {
@@ -508,7 +523,7 @@ func (k *APIKeys) readPrincipal(ctx context.Context, hash string, now time.Time)
 	b, err := k.Cache.Redis.Get(rctx, k.principalKey(hash)).Bytes()
 	if errors.Is(err, redis.Nil) {
 		// Not cached: an unknown key, or one the app has not read in the last 30 s.
-		if k.Primary == nil || sampleRead(ctx) {
+		if k.Primary == nil || sampleRead(ctx) || noKeyFill(ctx) {
 			return nil, fallback.New("bearer-key-cache-miss")
 		}
 		if b, err = k.fillPrincipal(ctx, hash, now, started); err != nil {

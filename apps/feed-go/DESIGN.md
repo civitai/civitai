@@ -2290,12 +2290,43 @@ this service does not read, falls back:
 | Case | Reason |
 |---|---|
 | a miss, a revocation, an OAuth client's key, an expired or expiring key, a `lastUsedAt` write due | `bearer-key-cache-miss`, `bearer-key-revoked`, `bearer-key-uncacheable`, `bearer-key-expiry`, `bearer-last-used` |
-| a `?token=` (the webhook-token comparison needs a secret) | `bearer-query-token` |
+| a `?token=` with `FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN` off (the webhook-token comparison needs a secret; on: below) | `bearer-query-token` |
 | several Authorization lines; a key with a byte outside printable ASCII | `bearer-multiple-headers`, `bearer-malformed` |
 | a header with no token part (the app resolves the cookies) | `v1-images-key-none` |
 | a scoped key short of MediaRead and AIServicesRead (answered signed out or as the user by `REST_SCOPE_ENFORCE`) | `v1-images-key-scope` |
 | a scoped key of a moderator (`REST_SCOPE_ENFORCE=enforce` withholds the flag) | `v1-images-key-scoped-moderator` |
 | a system account's write key | `bearer-system-account` |
+
+**`?token=` keys** (`FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN`, default off; needs
+`FEED_GO_V1_IMAGES_SERVE_BEARER` and `FEED_GO_BEARER_AUTH`, refused at startup without either; public
+route only, as the Node sampler never samples a `?token=` request). With no Authorization header (or
+one empty line), `readRequestBearerToken` takes the first `token` value (`URLSearchParams.get`) as the
+bearer unless it equals `WEBHOOK_TOKEN` or `WEBHOOK_TOKEN_PREVIOUS` (`matchWebhookToken`), in which
+case there is no bearer and `resolveSession` reads the cookies. This service holds neither secret and
+needs neither for a principal-cache hit: the cache holds entries only for ApiKey rows, so a hit proves
+the value is an API key Node hands to `getSessionFromBearerToken`, and it is decided on the header
+key's path (`imagesKey`: the same principal read, `lastUsedAt` write and user read; the cookies are not
+read either way, so a hit with a session cookie is answered as the key's, with
+`FEED_GO_V1_IMAGES_SERVE_SESSION` on). The same entry point does it
+(`auth.Resolver.ImagesCredentialWith`, `ImagesOptions.QueryToken`):
+
+| `?token=` case | Answer / reason | Class |
+|---|---|---|
+| a principal-cache hit | the header key's answer and reasons | `full` / `scoped` (by the key) |
+| a miss or a failed cache read (may be the webhook token); never read from the primary nor filled, whatever `FEED_GO_BEARER_KEY_MISS_FILL` says | `v1-images-query-token-miss` | `miss` |
+| a token holding `:` or the orchestrator service token | signed out, no lookup | `signed-out` |
+| the same with a session cookie (a webhook token there would have Node read the cookie) | `v1-images-query-token-cookie` | `signed-out` |
+| several `token` pairs, an empty one included (which is first is left to every proxy) | `v1-images-query-token-multiple` | `other` |
+| a value URLSearchParams and Go's parser read differently (an invalid escape, a `;`) | `v1-images-query-token-escape` | `other` |
+| a byte outside printable ASCII, or a space (`+` included) | `v1-images-query-token-malformed` | `other` |
+| a cached entry the app would not answer from the cache; no `NEXTAUTH_SECRET` | the header path's reasons; `bearer-unconfigured` | `other` |
+
+`feed_go_v1_images_query_token_total{feed_endpoint="v1-images",class}` counts every `?token=` read,
+served or handed back, seeded at 0 for each class. On the public route the query parse runs before the
+credential, so an invalid escape anywhere in the query is `v1-query-encoding` first. Serve-parity
+replays an answered hit (`api-key`, `api-key-scoped`) with the request's own URL, `?token=` included,
+so Node reads the same value; a body or header that differs is a mismatch like any replay's. A
+signed-out answer (`api-key-anon`) stays `skipped_credential`, as for a header token.
 
 A session cookie beside a key is still handed back on the public route (`v1-images-session-cookie`)
 unless `FEED_GO_V1_IMAGES_SERVE_SESSION` is on too (§13.8.2): the key is read first and the cookie
