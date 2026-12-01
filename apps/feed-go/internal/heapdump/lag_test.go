@@ -29,12 +29,14 @@ func inUseNow() uint64 {
 	return uint64(t)
 }
 
-// The profile a dump keeps must hold the memory whose live heap triggered it. The heap profile is
-// published one GC cycle behind /gc/heap/live:bytes (the runtime flushes a cycle's profile at the
-// NEXT mark termination; only runtime.GC flushes at once), so a capture taken on the sample that
-// first reads the spike shows the heap from before it. Real runtime, no injection: retain 64 MiB,
-// let ordinary garbage trigger the GCs (a forced one would publish at once and hide the lag), and
-// read what the published profile held at the moment of the capture.
+// The profile a dump keeps must hold the live heap that triggered it. The heap profile is published
+// one GC cycle behind /gc/heap/live:bytes (the runtime flushes a cycle's profile at the NEXT mark
+// termination; only runtime.GC flushes at once), so a capture taken on the sample that first reads
+// the spike shows the previous cycle's heap: about half of the trigger's while the heap is growing.
+// Real runtime, no injection: retain 64 MiB, let ordinary garbage trigger the GCs (a forced one
+// would publish at once and hide the lag), and read what the published profile held at the moment
+// of the capture. The trigger can be a GC that ran partway through the retention (its live heap is
+// then below the full spike), so the bar is the trigger's own live heap above the baseline.
 func TestDumpHoldsTheSpikeThatTriggeredIt(t *testing.T) {
 	prev := runtime.MemProfileRate
 	runtime.MemProfileRate = 4096
@@ -42,7 +44,8 @@ func TestDumpHoldsTheSpikeThatTriggeredIt(t *testing.T) {
 
 	runtime.GC() // a published baseline
 	const spike = 64 << 20
-	threshold := ReadLiveHeap() + spike/2
+	baseline := ReadLiveHeap()
+	threshold := baseline + spike/2
 	for range spike >> 20 {
 		lagKeep = append(lagKeep, make([]byte, 1<<20))
 	}
@@ -63,8 +66,10 @@ func TestDumpHoldsTheSpikeThatTriggeredIt(t *testing.T) {
 	if !took {
 		t.Fatal("no dump after the live heap crossed the threshold")
 	}
-	if atCapture < spike {
-		t.Fatalf("the dumped profile held %d MiB in use, want at least the %d MiB spike that triggered it (live %d MiB)",
-			atCapture>>20, spike>>20, d.Latest().LiveBytes>>20)
+	// 9/10: the raw in-use sum misses unsampled small objects; the lagged profile is far below it.
+	live := d.Latest().LiveBytes
+	if want := (live - baseline) / 10 * 9; atCapture < want {
+		t.Fatalf("the dumped profile held %d MiB in use, want at least %d MiB: the triggering live heap %d MiB over the %d MiB baseline",
+			atCapture>>20, want>>20, live>>20, baseline>>20)
 	}
 }
