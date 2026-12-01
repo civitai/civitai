@@ -2,9 +2,11 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/apipolicy"
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
@@ -56,7 +58,7 @@ func (s *Server) serveV1ImagesLabelled(w http.ResponseWriter, r *http.Request) {
 	)
 	if !s.ServeV1Images {
 		err = errV1ImagesOff
-	} else if err = s.apiRequestPolicy(r); err == nil {
+	} else if r, err = s.v1ImagesRequestPolicy(r); err == nil {
 		c, err = s.computeServe(r, endpoint, s.v1ImagesCompute(true))
 	}
 	if err == nil {
@@ -88,7 +90,57 @@ func (s *Server) serveV1ImagesLabelled(w http.ResponseWriter, r *http.Request) {
 	if !s.serveFallback(ctx, span, start, endpoint, err) {
 		return
 	}
+	// An input port's reason with its switch on: handed back all the same (a shape the port leaves).
+	if port, on := feed.V1InputPortOf(fallback.Reason(err), s.v1Ports()); on {
+		s.countV1ImagesPort(port, V1ImagesPortHandedBack)
+	}
 	s.handBack(s.V1ImagesFallback, w, r, endpoint, err)
+}
+
+// The ports counted by feed_go_v1_images_input_port_total besides feed.V1InputPorts: the other methods
+// (FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS) and the crawlers (FEED_GO_V1_IMAGES_SERVE_CRAWLERS).
+const (
+	V1ImagesPortOtherMethods = "other-methods"
+	V1ImagesPortCrawlers     = "crawlers"
+)
+
+// The outcomes: answered (the input ports: the app's answer written here; other-methods and crawlers:
+// decided here and computed, which may still hand back for a reason of its own) or handed-back.
+const (
+	V1ImagesPortAnswered   = "answered"
+	V1ImagesPortHandedBack = "handed-back"
+)
+
+// V1ImagesPorts are every port label, in the order the counter is seeded.
+func V1ImagesPorts() []string {
+	return append(append([]string(nil), feed.V1InputPorts...), V1ImagesPortOtherMethods, V1ImagesPortCrawlers)
+}
+
+// countV1ImagesPort counts one outcome of port.
+func (s *Server) countV1ImagesPort(port, outcome string) {
+	if s.Metrics == nil || s.Metrics.V1ImagesInputPort == nil {
+		return
+	}
+	s.Metrics.V1ImagesInputPort.WithLabelValues(EndpointV1Images, port, outcome).Inc()
+}
+
+// v1ImagesRequestPolicy is apiRequestPolicy for the public images route. With V1ImagesServeCrawlers the
+// verified-crawler header is decided here as resolveVerifiedBotHeader decides it on an `/api/v1` path
+// (crawlerRequestPolicy, the tRPC routes' decision) in place of the `crawler-user-agent` hand-back, and
+// a crawler user agent's decision is counted (answered, or handed back `crawler-unreadable`).
+func (s *Server) v1ImagesRequestPolicy(r *http.Request) (*http.Request, error) {
+	if !s.V1ImagesServeCrawlers {
+		return r, s.apiRequestPolicy(r)
+	}
+	out, err := s.crawlerRequestPolicy(r)
+	if !errors.Is(err, errRegionBlocked) && apipolicy.IsCrawlerUserAgent(r.Header.Get("User-Agent")) {
+		outcome := V1ImagesPortAnswered
+		if err != nil {
+			outcome = V1ImagesPortHandedBack
+		}
+		s.countV1ImagesPort(V1ImagesPortCrawlers, outcome)
+	}
+	return out, err
 }
 
 // v1ImagesCompute is the compute of the images route, the shadow's and the public route's alike

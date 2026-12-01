@@ -197,6 +197,9 @@ type Answer struct {
 	TRPCMessage string
 	// RetryAfter is the Retry-After header the answer carries ("" = none): SearchRateLimited's.
 	RetryAfter string
+	// Ports names the switches whose port this answer took, for their answered count (fixed strings,
+	// safe as metric labels; nil = none counted): `/api/v1/images`' input ports (feed.V1InputPorts).
+	Ports []string
 }
 
 // Error is a fallback (Fallback) whose Node answer is Answer.
