@@ -279,8 +279,9 @@ func parseCursor(fields []sortField, cursor string) ([]any, error) {
 		}
 		n, ok := parseInt(tok)
 		if !ok || n < cursorMin || n > int4Max {
-			// parseCursor's throwBadRequestError (an unparseable or out-of-range number token).
-			return nil, schemaRefused(fallback.New("model-cursor"), "cursor")
+			// Not marked: parseInt here reads a narrower set than JavaScript's (Unicode whitespace, long
+			// zero-padded tokens), so the app may read a token this refuses.
+			return nil, fallback.New("model-cursor")
 		}
 		out[i] = n
 	}

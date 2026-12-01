@@ -15,8 +15,8 @@ import (
 // of null, or devalue.parse of anything but a non-empty array throws inside getRawInput, which the
 // app's applyDomainFeature middleware awaits before the input validator, so the app answers 500
 // (getTRPCErrorFromUnknown). A `json` member that is not an object reaches the schema as it is, which
-// refuses it (400), or applyDomainFeature's write to a primitive throws first (500). Either way the
-// app never serves it.
+// refuses it (400), or applyDomainFeature's write to a primitive throws first (500) — unless a meta
+// could retype the root (rootUnannotated). Either way the app never serves it.
 type EnvelopeError struct {
 	// Branch is a fixed string naming the refusal, safe to log: `not-json`, `null`, `scalar`,
 	// `string`, `array`, `no-json-key`, `json-not-object`, `meta`, `annotation`, `annotation-path`,
@@ -75,4 +75,28 @@ func EnvelopeBranch(err error) (branch string, appRefuses bool) {
 		return e.Branch, e.AppRefuses
 	}
 	return "other", false
+}
+
+// rootUnannotated reports whether meta (an envelope's raw `meta`) certainly carries no annotation that
+// can retype the root value: absent or null, or an object with no `referentialEqualities` and a
+// `values` that is absent, null or an object (path annotations, which cannot change a primitive root
+// into an object). An array-form `values` is superjson's root annotation; any other shape is not
+// modelled. Read only to decide whether a `json` that is not an object is certainly refused.
+func rootUnannotated(meta json.RawMessage) bool {
+	if len(meta) == 0 || string(meta) == "null" {
+		return true
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(meta, &m) != nil {
+		return false
+	}
+	if re, ok := m["referentialEqualities"]; ok && string(re) != "null" {
+		return false
+	}
+	v, ok := m["values"]
+	if !ok || string(v) == "null" {
+		return true
+	}
+	var obj map[string]json.RawMessage
+	return json.Unmarshal(v, &obj) == nil
 }

@@ -391,7 +391,9 @@ type Config struct {
 	// request the app certainly refuses (a malformed input envelope, an absent input, a model.getAll
 	// input its schema refuses, a credentialed caller from an origin the app does not accept) with the
 	// app's status and tRPC code and this service's own message, instead of handing it back. A
-	// malformed envelope is answered 400 where the app answers 500 (deliberate).
+	// malformed envelope is answered 400 where the app answers 500 (deliberate). Like
+	// FEED_GO_TRPC_ANSWER_ORIGIN, only in front of a production build of the app (its origin 401s; any
+	// other build accepts every origin).
 	TRPCAnswerMalformed bool
 	// InfiniteServeInputEnvelope is FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE (default off): the public
 	// image.getInfinite route's 400 (the app's ZodError) to an unbatched GET with no `input` and no

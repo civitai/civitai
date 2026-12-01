@@ -47,8 +47,10 @@ func inputReadAsNode(r *http.Request) bool {
 // naming the refusal's branch (trpc.EnvelopeBranch), marked with a 400 and MalformedEnvelopeMessage
 // when the app certainly refuses that input too and reads it as ParseInput did (inputReadAsNode). The
 // app's own answer is a 500 (the transformer throws inside getRawInput, which applyDomainFeature awaits
-// before the validator) or the schema's 400; a credential changes neither (both come before
-// enforceTokenScope), so none is required. The 400 is a deliberate difference from the app's 500.
+// before the validator) or the schema's 400. Where the input reaches the validator (a `json` of null or
+// an array), the app's enforceTokenScope (403 for a scoped key) or heavyProcedure's bulkhead (429) may
+// answer first; this answer is 400 regardless, like the deliberate 400 for the app's 500 (operator
+// decision 2026-12-01: a malformed envelope is answered 400).
 func envelopeFallback(r *http.Request, err error) error {
 	branch, refused := trpc.EnvelopeBranch(err)
 	fb := fallback.NewfSafe("input-envelope", branch, "%v", err)

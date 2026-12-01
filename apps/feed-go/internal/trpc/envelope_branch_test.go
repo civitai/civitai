@@ -31,6 +31,13 @@ func TestEnvelopeBranch(t *testing.T) {
 		{`{"json":5}`, "json-not-object", true},
 		{`{"json":"s"}`, "json-not-object", true},
 		{`{"json":[1]}`, "json-not-object", true},
+		{`{"json":5,"meta":{"values":{"a":["Date"]}}}`, "json-not-object", true},
+		{`{"json":null,"meta":null}`, "json-not-object", true},
+		// A root annotation can retype a primitive into a Date/Set/Map, which a z.object accepts.
+		{`{"json":5,"meta":{"values":["Date"]}}`, "json-not-object", false},
+		{`{"json":[],"meta":{"values":["set"]}}`, "json-not-object", false},
+		{`{"json":5,"meta":"x"}`, "json-not-object", false},
+		{`{"json":5,"meta":{"referentialEqualities":{"":["a"]}}}`, "json-not-object", false},
 		{`{"json":{},"meta":"x"}`, "meta", false},
 		{`{"json":{},"meta":{"values":[1]}}`, "meta", false},
 		{`{"json":{},"meta":{"referentialEqualities":{"a":["b"]}}}`, "meta", false},

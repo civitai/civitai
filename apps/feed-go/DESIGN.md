@@ -1027,7 +1027,9 @@ status and tRPC code and **this service's own message** (`nodeanswer.TRPCMalform
 
 - **A malformed input envelope** (`input-envelope`, its safe detail now the branch, `trpc.EnvelopeBranch`):
   not JSON, a top-level `null`, number or boolean, an object with no `json` key, a `json` that is not
-  an object, or a meta annotation path naming `__proto__` / `prototype` / `constructor`. The app's own
+  an object (with no meta that could retype the root: an array-form `values` turns a primitive into a
+  Date, RegExp, URL, Set or Map, which a `z.object` accepts), or a meta annotation path naming
+  `__proto__` / `prototype` / `constructor`. The app's own
   answer is a **500**: tRPC's `getInputs` runs `JSON.parse` and `unionDeserialize` inside
   `getRawInput()`, which `applyDomainFeature` awaits before the input validator, so the transformer's
   throw reaches `getTRPCErrorFromUnknown` as INTERNAL_SERVER_ERROR (a `json` that is not an object is
@@ -1036,7 +1038,8 @@ status and tRPC code and **this service's own message** (`nodeanswer.TRPCMalform
   cannot help. A top-level string or array (either may be a devalue payload the app serves), every meta
   or annotation shape not modelled (the app may apply it), a batch, and an input Go's query parser
   reads otherwise than the app (`inputReadAsNode`: `queryReadAsNode`, `bodyless`, `jsonHandlerRequest`)
-  are handed back. A credential changes nothing: the app's refusal comes before `enforceTokenScope`.
+  are handed back. Where the input reaches the validator (a `json` of null or an array), a scoped key's
+  403 or the bulkhead's 429 may come first in the app; this answer is 400 regardless (the same decision).
 - **A GET with no input**, once the viewer resolves (`noInputAfterViewer`): every route's input schema
   is a top-level `z.object`, whose 400 for `undefined` comes after the middlewares (`createContext`'s
   session, `enforceTokenScope`, which `Resolve` mirrors with its own fallbacks). The message is that
@@ -1049,18 +1052,19 @@ status and tRPC code and **this service's own message** (`nodeanswer.TRPCMalform
   `availability`; a non-boolean `allowNoCredit` / `allowDerivatives` / `allowDifferentLicense`,
   `disablePoi` / `disableMinor`, `isFeatured`, `pending`, `poiOnly` / `minorOnly`; a non-string `query`,
   `tag`, `tagname`, `user`, `username`, `baseModels` element; a `fileFormats` that is not an array of
-  members; any `page` (`z.never()`); and parseCursor's string-form refusals (a wrong arity, an
-  unparseable or out-of-range number token). Message `Invalid input: <key>`. **Not** answered (zod may
+  members; any `page` (`z.never()`); and parseCursor's wrong token count. Message `Invalid input: <key>`. **Not** answered (zod may
   read what this parser refuses, or the app rewrites it first): `limit` (`Number()` preprocess),
   `browsingLevel` (`applyDomainFeature`), the int lists, the `booleanString` keys, the published days,
-  the collection ids, `allowCommercialUse`, a cursor date token.
+  the collection ids, `allowCommercialUse`, a cursor date or number token (this parser reads a narrower
+  set than JavaScript's `Date` / `parseInt`).
 - **The origin refusal with a credential** (`origin`, details `credential-cookie` and
   `bearer-no-session`): a session cookie alone (no `?token=`, no Authorization), or a bearer this
   service resolved to no session (no `?token=`), on a GET, unbatched, with an allow-list and
   Origin/Referer read as the app reads them: the app's `isAcceptableOrigin` 401 (`isBearerAuth` is
   false), with the app's own message. The app resolves a session cookie first and may roll it
   (`Set-Cookie`), which this answer does not. `batch`, `headers`, `credential-token`,
-  `credential-authorization`, `method` and `no-allowlist` are handed back.
+  `credential-authorization`, `method` and `no-allowlist` are handed back. Like `FEED_GO_TRPC_ANSWER_ORIGIN`,
+  only in front of a production build of the app.
 
 None of these is a served answer, so neither the shadow nor the serve-side parity sampler compares
 them (`sampleParity` runs only for `served` / `served_empty`): the envelope's 400-for-500 is a

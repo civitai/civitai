@@ -112,6 +112,7 @@ func TestMalformedEnvelopeAnswered(t *testing.T) {
 			{"a string (maybe devalue)", base + q(`"[{\"limit\":1},1]"`), site, true, false},
 			{"an array (maybe devalue)", base + q(`[{"limit":1},1]`), site, true, false},
 			{"a meta that is not an object", base + q(`{"json":{},"meta":"x"}`), site, true, false},
+			{"json a number with a root annotation (maybe a Date)", base + q(`{"json":5,"meta":{"values":["Date"]}}`), site, true, false},
 			{"a Date annotation", base + q(`{"json":{"a":1},"meta":{"values":{"a":["Date"]}}}`), site, true, false},
 			{"a raw semicolon", base + "?input=x;y", site, true, false},
 			{"a form-data GET", base + q("x"), map[string]string{"Origin": "https://site.example", "Content-Type": "multipart/form-data; boundary=x"}, true, false},

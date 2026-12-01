@@ -84,7 +84,9 @@ func DecodeEnvelope(raw []byte) (map[string]any, error) {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
 	if err := dec.Decode(&out); err != nil || out == nil {
-		return nil, envErr("json-not-object", true, fmt.Errorf("input json is not an object: %w", errNotObject(err)))
+		// Refused only when no meta can retype the root: an array-form `values` (a root annotation)
+		// turns a primitive into a Date, RegExp, URL, Set or Map, which a z.object accepts.
+		return nil, envErr("json-not-object", rootUnannotated(env["meta"]), fmt.Errorf("input json is not an object: %w", errNotObject(err)))
 	}
 	values, err := metaValues(env["meta"])
 	if err != nil {
@@ -122,12 +124,7 @@ func DecodeEnvelope(raw []byte) (map[string]any, error) {
 		if strings.Contains(path, `\`) {
 			return nil, envErr("annotation-path", false, fmt.Errorf("superjson annotation path %q has an escape", path))
 		}
-		// setDeep's validatePath throws on these segments, so the app answers 400.
-		for _, seg := range strings.Split(path, ".") {
-			if seg == "__proto__" || seg == "prototype" || seg == "constructor" {
-				return nil, envErr("annotation-proto", true, fmt.Errorf("superjson annotation path %q names %q", path, seg))
-			}
-		}
+		// A path naming __proto__ / prototype / constructor was refused before this loop.
 		name, _ := typ[0].(string)
 		// Only top-level keys are meaningful for this procedure's flat input.
 		switch name {
