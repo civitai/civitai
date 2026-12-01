@@ -95,15 +95,13 @@ const SPREAD_FALLBACK_DURATION_SECONDS = constants.mediaUpload.maxVideoDurationS
 const SPREAD_MAX_DURATION_SECONDS = 60 * 60;
 
 /**
- * frameRate for a second extraction spread evenly across a video of this length, at the fallback
- * spacing when the length is unknown, or undefined when the first extraction already walks to the
- * end at its own rate.
+ * frameRate for a second extraction spread evenly across a video of this length, one frame a
+ * second at most, or at the fallback spacing when the length is unknown.
  */
-export function spreadFrameRate(durationSeconds: number | undefined): number | undefined {
+export function spreadFrameRate(durationSeconds: number | undefined): number {
   if (durationSeconds === undefined || !Number.isFinite(durationSeconds) || durationSeconds <= 0)
     return SPREAD_FRAME_SAMPLES / SPREAD_FALLBACK_DURATION_SECONDS;
-  if (durationSeconds * VIDEO_FRAME_EXTRACTION.frameRate <= SPREAD_MAX_FRAMES) return undefined;
-  return SPREAD_FRAME_SAMPLES / Math.min(durationSeconds, SPREAD_MAX_DURATION_SECONDS);
+  return Math.min(1, SPREAD_FRAME_SAMPLES / Math.min(durationSeconds, SPREAD_MAX_DURATION_SECONDS));
 }
 
 /** The stored (uploader-reported) duration of a video, or undefined when it can't be read. */
