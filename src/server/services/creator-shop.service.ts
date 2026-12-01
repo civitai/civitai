@@ -616,7 +616,7 @@ export const submitCreatorShopItem = async ({
   const { checks, imageMeta, imageHash, allPassed } = await validateArtwork(imageUrl, cosmeticType);
   if (!allPassed)
     throw throwBadRequestError('Artwork does not meet the requirements for this cosmetic type');
-  await assertClientImageUrlsUsable({ urls: [imageUrl], userId, shopRow: {} });
+  await assertClientImageUrlsUsable({ urls: [imageUrl], userId, shopRow: {}, site: 'shop-item' });
   await assertShopArtworkKeysIssued({ urls: [imageUrl], userId });
 
   // Reject duplicate artwork before charging the fee.
@@ -900,6 +900,7 @@ export const updateCreatorShopItem = async ({
     if (!allPassed)
       throw throwBadRequestError('Artwork does not meet the requirements for this cosmetic type');
     await assertClientImageUrlsUsable({
+      site: 'shop-item',
       urls: [imageUrl],
       userId: existing.cosmetic.createdById ?? userId,
       shopRow: { cosmeticId: existing.cosmeticId },

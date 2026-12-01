@@ -276,6 +276,9 @@ export enum FLIPT_FEATURE_FLAGS {
   // Replaces the retired opt-in `hot-path-fetch-timeouts`, whose value no longer
   // has any effect.
   OUTBOUND_FETCH_TIMEOUTS_OFF = 'outbound-fetch-timeouts-off',
+  // Upload bytes check OFF switch; unknown flag or unreachable Flipt keeps the check on. Create the
+  // key (enabled: false) first, or every check logs an eval error.
+  UPLOAD_BYTES_CHECK_OFF = 'upload-bytes-check-off',
   // getAvailableOAuthProviders: serve an expired provider list at once and refresh it in the
   // background, and skip the hub for 30s after a failed fetch. DEFAULT-OFF: null (absent flag,
   // uninitialised client) keeps the plain behaviour, a bounded refetch that falls back to the last
@@ -713,6 +716,12 @@ export enum FLIPT_FEATURE_FLAGS {
   // until the ImageAudioScan migration is applied and the orchestrator owners OK the worker load.
   // Evaluated with the imageId, so ramp by percentage or boolean. Never changes the visual verdict.
   VIDEO_AUDIO_SCAN = 'video-audio-scan',
+
+  // Adds a second frame extraction to each ingested video, spread across its whole length, on top
+  // of the unchanged first one. DEFAULT-OFF: an unknown flag or unreachable Flipt sends only the
+  // first. Evaluated with the imageId and no context, so ramp by percentage or boolean; a segment
+  // matches nothing, and a boolean enabled with a segment rollout is on for everyone.
+  VIDEO_SCAN_SPREAD_FRAMES = 'video-scan-spread-frames',
 
   // Records image-scan flags in the moderator label queue. DEFAULT-OFF: leave it off until the queue's
   // tables exist. Labels only; it never changes an image's visibility. Evaluated with the imageId.

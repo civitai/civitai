@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { CSAM_IMAGE_FILING_NO_IMAGE_REFUSAL } from '~/server/services/csam-filing-refusals';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as CsamContextTextService from '~/server/services/csam-context-text';
 import type * as CsamService from '~/server/services/csam.service';
@@ -93,6 +94,7 @@ beforeEach(() => {
   createSupplementalCsamReport.mockClear();
   snapshotCsamContextText.mockReset();
   dbMock.dbWrite.image.findMany.mockResolvedValue([] as never);
+  dbMock.dbWrite.image.count.mockResolvedValue(1 as never);
   dbMock.dbWrite.imageReport.findMany.mockImplementation((async ({
     where,
   }: {
@@ -107,6 +109,68 @@ beforeEach(() => {
 
 const file = (userId: number, imageIds: number[]) =>
   fileCsamReport({ userId, imageIds, type: 'Image', reportedById: MOD } as never);
+
+describe('an image report with no image that still exists', () => {
+  it.each([
+    ['no image ids', [] as number[], 0],
+    ['ids whose images are gone', [IMAGE], 0],
+  ])(
+    'is refused with %s, before anything is filed or the account removed',
+    async (_label, ids, rows) => {
+      dbMock.dbWrite.image.count.mockResolvedValue(rows as never);
+
+      await expect(file(OWNER, ids)).rejects.toThrow(CSAM_IMAGE_FILING_NO_IMAGE_REFUSAL);
+      if (ids.length)
+        expect(dbMock.dbWrite.image.count).toHaveBeenCalledWith({ where: { id: { in: ids } } });
+      else expect(dbMock.dbWrite.image.count).not.toHaveBeenCalled();
+      expect(dbMock.dbRead.image.count).not.toHaveBeenCalled();
+      expect(createCsamReport).not.toHaveBeenCalled();
+      expect(createSupplementalCsamReport).not.toHaveBeenCalled();
+      expect(softDeleteUser).not.toHaveBeenCalled();
+    }
+  );
+
+  it('is refused as a supplemental too, when every id lost its row', async () => {
+    dbMock.dbWrite.image.count.mockResolvedValue(0 as never);
+
+    await expect(
+      fileCsamReport({
+        userId: OWNER,
+        imageIds: [IMAGE, OTHER_IMAGE],
+        type: 'Image',
+        reportedById: MOD,
+        supplementalOf: 77,
+      } as never)
+    ).rejects.toThrow(CSAM_IMAGE_FILING_NO_IMAGE_REFUSAL);
+    expect(createSupplementalCsamReport).not.toHaveBeenCalled();
+    expect(softDeleteUser).not.toHaveBeenCalled();
+  });
+
+  it('is the wording Legal cleared, word for word', () => {
+    expect(CSAM_IMAGE_FILING_NO_IMAGE_REFUSAL).toBe(
+      'Nothing was filed: none of these images exist anymore. If you saw apparent CSAM in them, flag the account to the CSAM reporter so a report can still be made from the account details. Otherwise use the normal ban path.'
+    );
+  });
+
+  it('files when only some of the named images are gone', async () => {
+    dbMock.dbWrite.image.count.mockResolvedValue(1 as never);
+
+    await expect(file(OWNER, [IMAGE, OTHER_IMAGE])).resolves.toBeDefined();
+    expect(createCsamReport).toHaveBeenCalled();
+  });
+
+  it('leaves a report of another type with no images alone', async () => {
+    await expect(
+      fileCsamReport({
+        userId: OWNER,
+        imageIds: [],
+        type: 'TrainingData',
+        reportedById: MOD,
+      } as never)
+    ).resolves.toBeDefined();
+    expect(createCsamReport).toHaveBeenCalled();
+  });
+});
 
 describe('fileCsamReport', () => {
   it('closes the filed images’ Pending image appeals silently, before the flag comes off', async () => {

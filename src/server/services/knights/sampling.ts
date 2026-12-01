@@ -193,7 +193,8 @@ export function scopeFilter(scope: KnightsSampleScope) {
 
 /**
  * A scope as the ids its statements filter on. A model version's are its posts' ids, read once through the version's
- * index: filtering `Image` on `p.modelVersionId`, or paging `Post` by id, lets the planner walk a primary key.
+ * index, because filtering `Image` on `p.modelVersionId` instead, or paging `Post` by id, lets the planner walk a
+ * primary key.
  */
 async function byIds(
   db: Kysely<DB>,
@@ -208,7 +209,6 @@ async function byIds(
   return { postIds: posts.map((p) => p.id).sort((a, b) => a - b) };
 }
 
-/** `ids` in batches for one statement each: posts (a post holds a bounded number of images), or images by id. */
 const batches = ({ column, ids }: ReturnType<typeof scopeFilter>) =>
   chunkIds(ids, column === 'img.postId' ? SAMPLE_POST_PAGE : SAMPLE_IMAGE_PAGE);
 
@@ -248,7 +248,7 @@ export async function sampleImagesForKnights(
           knightsSampleDraw(imageId) < (nsfw ? config.nsfwRate : config.sfwRate)
       );
     if (drawn.length > 0) {
-      // `KnightsQueueItem_imageId_idx`: the overlap re-reads mostly images already asked about.
+      // `KnightsQueueItem_imageId_idx`: a sweep's overlap re-reads mostly images already asked about.
       const asked = new Set(
         (
           await db
