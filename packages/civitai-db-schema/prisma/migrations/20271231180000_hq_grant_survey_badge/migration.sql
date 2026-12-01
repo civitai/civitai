@@ -21,8 +21,8 @@
 -- The function runs as regwrite_owner, never as the DDL-capable applying role. The caller, hq_regwrites, needs only
 -- USAGE ON SCHEMA regwrites and the EXECUTE below.
 --
--- Two constants bind what the function may do, each written twice (the guard and the function; a test fails when the
--- copies differ):
+-- Two constants bind what the function may do: JOIN_CAPS (written twice, in the guard and the function; a test fails
+-- when the copies differ) and BADGE_MAP (guard only):
 -- * JOIN_CAPS, join-cap Cosmetic id -> badge Cosmetic id. The function reads only these four caps, held under claimKey
 --   'claimed': the 'basic' ContentDecoration the app grants at join (getTeamCosmetic, src/server/events/base.event.ts),
 --   the team of record the app's SQL readers use (roster-sync.ts, scoring/award-results.ts, crucible-team-award.ts).

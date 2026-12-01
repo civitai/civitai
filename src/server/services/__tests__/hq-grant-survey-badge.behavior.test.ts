@@ -26,7 +26,6 @@ const GREEN = 9002;
 const PINK = 9003;
 const YELLOW = 9004;
 const MAP = { Blue: BLUE, Green: GREEN, Pink: PINK, Yellow: YELLOW };
-// Badges the guard must refuse, and other cosmetics
 const OTHER_BADGE = 9010;
 const SHOP_BADGE = 9011;
 const BOX_BADGE = 9012;
@@ -399,7 +398,6 @@ describe('hq_grant_survey_badge_v1: what the caller cannot do', () => {
     } finally {
       await pg.exec('ROLLBACK');
     }
-    // one call per transaction works as before
     expect(await call(MIXED_ITEMS)).toMatchObject({ granted: 1, cosmetic_id: YELLOW });
   });
 
@@ -525,7 +523,9 @@ describe('hq_grant_survey_badge_v1: how it is defined', () => {
       )
     ).rows[0].src;
     const lockAt = body.indexOf('pg_advisory_xact_lock');
-    expect(lockAt).toBeGreaterThan(body.indexOf('IF NOT p_dry THEN'));
+    const liveAt = body.indexOf('IF NOT p_dry THEN');
+    expect(liveAt).toBeGreaterThanOrEqual(0);
+    expect(lockAt).toBeGreaterThan(liveAt);
     expect(body.indexOf('public."User" u')).toBeGreaterThan(lockAt);
     expect(body.indexOf('public."UserCosmetic" uc')).toBeGreaterThan(lockAt);
   });
@@ -612,14 +612,19 @@ describe('the migration guard', () => {
     await expect(applyAsOwner(MIGRATION)).rejects.toThrow(/Cosmetic 4751 is not an unsold Badge/);
   });
 
-  it('refuses when PUBLIC may use the regwrites schema', async () => {
-    await pg.exec('GRANT USAGE ON SCHEMA regwrites TO PUBLIC');
-    try {
-      await expect(applyAsOwner(migrationFor(MAP))).rejects.toThrow(/PUBLIC holds USAGE or CREATE/);
-    } finally {
-      await pg.exec('REVOKE USAGE ON SCHEMA regwrites FROM PUBLIC');
+  it.each(['USAGE', 'CREATE'])(
+    'refuses when PUBLIC holds %s on the regwrites schema',
+    async (priv) => {
+      await pg.exec(`GRANT ${priv} ON SCHEMA regwrites TO PUBLIC`);
+      try {
+        await expect(applyAsOwner(migrationFor(MAP))).rejects.toThrow(
+          /PUBLIC holds USAGE or CREATE/
+        );
+      } finally {
+        await pg.exec(`REVOKE ${priv} ON SCHEMA regwrites FROM PUBLIC`);
+      }
     }
-  });
+  );
 
   it.each(['regwrite_owner', TABLE_OWNER])(
     'refuses when hq_regwrites is a member of %s',
