@@ -305,11 +305,13 @@ describe('production catalog snapshot (2026-10-20)', () => {
     //   `CollectionItem.showcasedAt` / `UserProfile.folderRows`: `20271124120000_profile_folders`
     //   `UserProfile.sfwPageTheme`: `20271231120000_profile_sfw_page_theme`
     //   `ScanLabelClaim.releasedAt`: `20271208120000_scan_label_claim_released`
+    //   `ModelFile.tensorDtypeBytes`: `20261201162727_model_file_tensor_dtype_bytes`
     const inFlightColumns = new Set([
       'CollectionItem.showcasedAt',
       'UserProfile.folderRows',
       'UserProfile.sfwPageTheme',
       'ScanLabelClaim.releasedAt',
+      'ModelFile.tensorDtypeBytes',
       'UserProfile.about',
       'UserProfile.backgroundImageId',
       'UserProfile.sfwBackgroundImageId',
