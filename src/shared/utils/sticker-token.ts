@@ -246,10 +246,6 @@ export const stickerSurfaceLabels = () => {
   };
 };
 
-/** A Tree Farm ornament: owned once, hung on a tree once a day, never spent per use. */
-export const isOrnamentCosmeticData = (data: unknown) =>
-  (data as { ornament?: unknown } | null | undefined)?.ornament === true;
-
 /** `data.uses` when it is a usable positive integer, else null (= unlimited). */
 export const stickerUsesFromCosmeticData = (data: unknown) => {
   const uses = (data as { uses?: unknown } | null | undefined)?.uses;
