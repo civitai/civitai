@@ -103,7 +103,9 @@ import {
   setListingCover,
   setListingIcon,
 } from '../app-listing-assets.service';
+import { persistBlockUploadImage } from '../block-image-upload.service';
 import { persistListingAssetImage } from '../offsite-listing.service';
+import { ANIMATED, STILLS } from './animated-image.fixtures';
 import {
   readRecordedEtag,
   withStoredObjectReading,
@@ -645,5 +647,107 @@ describe('listing media — the pre-existing attach rules are unchanged', () => 
 
     await expect(attachAsIcon()).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(mockS3Send).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Animated listing images (the persist's ACCEPTED rows, and the block-upload seam). The
+// refusals, the OG import and the attach gate's own measurement are pinned in
+// listing-asset-animated-refusal.test.ts, which needs no createImage.
+// ---------------------------------------------------------------------------
+
+/** Pinned literally, not imported: the wording is the contract under test. */
+const ANIMATED_REFUSAL =
+  "animated images can't be used as listing media — upload a still PNG, JPEG or WebP";
+
+/** The `Image.metadata` createImage would write for its last call: metadata + the server-owned reading. */
+function writtenMetadata() {
+  const arg = mockCreateImage.mock.calls[0][0] as {
+    metadata: Record<string, unknown>;
+    storedObjectReading?: StoredObjectReading | null;
+  };
+  return withStoredObjectReading(arg.metadata, arg.storedObjectReading) as Record<string, unknown>;
+}
+
+describe('persistListingAssetImage accepts a still and records the reading', () => {
+  for (const [name, make] of Object.entries(STILLS)) {
+    it(`accepts a still ${name}, recording storedAnimated: false`, async () => {
+      putObject(KEY, await make());
+      mockCreateImage.mockClear();
+      await expect(
+        persistListingAssetImage({
+          input: { url: KEY, name: 'cover.png', width: 1, height: 1, mimeType: 'image/png' },
+          userId: OWNER,
+        } as never)
+      ).resolves.toEqual({ imageId: 777 });
+      expect(mockCreateImage).toHaveBeenCalledTimes(1);
+      expect(writtenMetadata().storedAnimated).toBe(false);
+    });
+  }
+});
+
+/**
+ * SEAM: a block upload keeps animated bytes (a block may show motion), and a row from
+ * there is attachable as listing media. The block persist RECORDS the reading, the
+ * listing attach READS it — so the pair is run end to end: the real block persist
+ * writes the metadata, that exact blob goes on the row the real `setListingCover` loads.
+ */
+describe('a block-uploaded animated image cannot be attached as a listing cover', () => {
+  const LISTING = {
+    id: 'apl_1',
+    kind: 'onsite',
+    slug: 's',
+    name: 'n',
+    category: null,
+    contentRating: null,
+    userId: OWNER,
+    iconId: null,
+    coverId: null,
+  };
+
+  async function blockPersistThenAttachAsCover(bytes: Buffer) {
+    mockCreateImage.mockClear();
+    putObject(KEY, bytes);
+    await persistBlockUploadImage({ input: { url: KEY } as never, userId: OWNER });
+    const metadata = writtenMetadata();
+    mockRead.appListing.findUnique.mockResolvedValue(LISTING);
+    mockRead.image.findUnique.mockResolvedValue({
+      id: 500,
+      userId: OWNER,
+      url: KEY,
+      type: 'image',
+      width: 1280,
+      height: 720,
+      mimeType: 'image/webp',
+      metadata,
+      ingestion: 'Scanned',
+      nsfwLevel: 1,
+    });
+    return {
+      metadata,
+      attach: () =>
+        setListingCover({ listingId: 'apl_1', imageId: 500 }, {
+          id: OWNER,
+          isModerator: false,
+        } as never),
+    };
+  }
+
+  for (const [name, make] of Object.entries(ANIMATED)) {
+    it(`${name}: the block upload is kept, the cover attach is refused`, async () => {
+      const { metadata, attach } = await blockPersistThenAttachAsCover(await make());
+      expect(metadata.storedAnimated).toBe(true);
+      await expect(attach()).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: ANIMATED_REFUSAL,
+      });
+      expect(mockWrite.appListing.update).not.toHaveBeenCalled();
+    });
+  }
+
+  it('control: a still block upload attaches as the cover', async () => {
+    const { metadata, attach } = await blockPersistThenAttachAsCover(await STILLS.webp());
+    expect(metadata.storedAnimated).toBe(false);
+    await expect(attach()).resolves.toMatchObject({ status: 'attached', coverId: 500 });
   });
 });

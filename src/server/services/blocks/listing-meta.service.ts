@@ -145,12 +145,14 @@ export async function fetchListingMeta(
 export async function ingestListingAssetFromUrl(opts: {
   input: IngestListingAssetFromUrlInput;
   userId: number;
+  /** The SSRF-safe fetch. A parameter so a test can hand in bytes; callers pass nothing. */
+  fetchImage?: typeof safeFetch;
 }): Promise<{ imageId: number }> {
-  const { input, userId } = opts;
+  const { input, userId, fetchImage = safeFetch } = opts;
 
   let fetched;
   try {
-    fetched = await safeFetch(input.url, {
+    fetched = await fetchImage(input.url, {
       timeoutMs: META_IMAGE_TIMEOUT_MS,
       maxBytes: META_IMAGE_MAX_BYTES,
       allowedContentTypes: ['image/'],
