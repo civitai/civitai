@@ -282,7 +282,7 @@ func ParseGallery(m map[string]any, ports GalleryPorts) (*Input, error) {
 		absent = galleryAbsentKeys
 	}
 	unmapped := ""
-	if v, _ := m["sort"].(string); ports.UnmappedSorts && unmappedSorts[v] && false {
+	if v, _ := m["sort"].(string); ports.UnmappedSorts && unmappedSorts[v] {
 		// Parsed as the default sort; the request is refused once the mapper reaches the sort.
 		unmapped = v
 		m = without(m, "sort")
