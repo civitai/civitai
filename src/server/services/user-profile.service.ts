@@ -574,6 +574,7 @@ export const updateUserProfile = async ({
   backgroundImage,
   sfwBackgroundImage,
   pageTheme,
+  sfwPageTheme,
   // leaderboardShowcase,
   // profilePicture,
   creatorCardStatsPreferences,
@@ -627,6 +628,7 @@ export const updateUserProfile = async ({
     backgroundImage,
     sfwBackgroundImage,
     pageTheme,
+    sfwPageTheme,
     about: profile.about,
   });
 
@@ -676,8 +678,9 @@ export const updateUserProfile = async ({
   const newCoverUrls = [coverImage, sfwCoverImage, backgroundImage, sfwBackgroundImage].map(
     (image) => (image && !image.id ? image.url : null)
   );
-  await assertClientImageUrlsUsable({ urls: newCoverUrls, userId });
+  await assertClientImageUrlsUsable({ urls: newCoverUrls, userId, site: 'profile-cover' });
   await assertClientKeysIssuedToCaller({
+    site: 'profile-cover',
     urls: newCoverUrls,
     userId,
     alsoIssuedTo: sessionUserId,
@@ -862,6 +865,7 @@ export const updateUserProfile = async ({
           ...profile,
           // A Json column is cleared with DbNull; a plain null is not a JSON value to Prisma.
           pageTheme: pageTheme === null ? Prisma.DbNull : pageTheme,
+          sfwPageTheme: sfwPageTheme === null ? Prisma.DbNull : sfwPageTheme,
           messageAddedAt:
             profile.message === undefined || profile.message === current?.profile?.defaultMessage
               ? undefined

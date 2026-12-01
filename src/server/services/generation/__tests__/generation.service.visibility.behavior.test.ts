@@ -109,7 +109,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await db.exec(
-    `TRUNCATE "Image", "Post", "CollectionContributor", "Article", "Bounty", "BountyEntry", "ImageConnection";`
+    `TRUNCATE "Image", "Post", "CollectionContributor", "Article", "Bounty", "BountyEntry", "ImageConnection", "CsamReport";`
   );
   dbMock.dbRead.image.findUnique.mockResolvedValue({
     id: 1,
@@ -163,6 +163,13 @@ describe('generation.getGenerationData for an image', () => {
     await seed(PRIVATE);
     const data = await fetchAs(OWNER, false);
     expect(data.params.prompt).toBe('a prompt');
+  });
+
+  it('is not found for the owner once their image is listed on a report', async () => {
+    await seed(PUBLISHED);
+    expect((await fetchAs(OWNER, true)).params.prompt).toBe('a prompt');
+    await db.exec(`INSERT INTO "CsamReport" (images) VALUES ('[1]')`);
+    await expect(fetchAs(OWNER, true)).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 
   it('withholds source and own media from a signed-out viewer of an R image', async () => {

@@ -162,6 +162,14 @@ type Config struct {
 	// model.getAll request with `pending` (the unrated level clause, and the uncached pending image
 	// read from the replica). Off, `pending: true` is the `input-pending` fallback.
 	GetAllServeInputPending bool
+	// GetAllServeInputPoiMinorOnly is FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY (default off): compute a
+	// model.getAll request with `poiOnly` or `minorOnly` (a moderator's POI / minor filter; nothing for
+	// anyone else). Off, a truthy one is the `input-poiOnly` / `input-minorOnly` fallback.
+	GetAllServeInputPoiMinorOnly bool
+	// GetAllServeLevelAbsent is FEED_GO_GETALL_SERVE_LEVEL_ABSENT (default off): compute a signed-in
+	// model.getAll request with no `browsingLevel` at the viewer's saved level (getRequestBrowsingLevel),
+	// as resolveRequestBrowsingLevels fills it. Off, it is the `model-level-absent` fallback.
+	GetAllServeLevelAbsent bool
 	// GetAllNullParity is FEED_GO_GETALL_NULL_PARITY (default off): read a model.getAll input's JSON
 	// nulls as the app's schema does (a refused one is the app's ZodError 400 where it is the only
 	// issue, else the hand-back; `limit: null` is limit 0). Off, a null reads as an absent key.
@@ -379,6 +387,14 @@ type Config struct {
 	// TRPCAnswerOrigin is FEED_GO_TRPC_ANSWER_ORIGIN: the public tRPC routes' 401 to a request with no
 	// credential from an origin the allow-list does not hold. Only in front of a production build.
 	TRPCAnswerOrigin bool
+	// TRPCAnswerMalformed is FEED_GO_TRPC_ANSWER_MALFORMED (default off): the public tRPC routes answer a
+	// request the app certainly refuses (a malformed input envelope, an absent input, a model.getAll
+	// input its schema refuses, a credentialed caller from an origin the app does not accept) with the
+	// app's status and tRPC code and this service's own message, instead of handing it back. A
+	// malformed envelope is answered 400 where the app answers 500 (deliberate). Like
+	// FEED_GO_TRPC_ANSWER_ORIGIN, only in front of a production build of the app (its origin 401s; any
+	// other build accepts every origin).
+	TRPCAnswerMalformed bool
 	// InfiniteServeInputEnvelope is FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE (default off): the public
 	// image.getInfinite route's 400 (the app's ZodError) to an unbatched GET with no `input` and no
 	// credential. Off, it is the `input-envelope` fallback, as before.
@@ -417,6 +433,15 @@ type Config struct {
 	// AuthHubInternalURL is AUTH_HUB_INTERNAL_URL (same var as the Node app): where that fetch goes when
 	// set; unset, it goes to the token's issuer (AUTH_JWT_ISSUER).
 	AuthHubInternalURL string
+	// APIKeySessionHubFetch is FEED_GO_APIKEY_SESSION_HUB_FETCH (default off): on a session-cache miss
+	// (or a cleared entry) for an API key's user, read the user from the auth hub by user id as the Node
+	// app does (getSessionUserById; auth.Resolver.HubByID) instead of falling back (`session-cache-miss`).
+	// The fetch goes to AUTH_HUB_INTERNAL_URL, else AUTH_JWT_ISSUER, with AuthInternalToken. Never wired
+	// in eval mode, or without the secret or a hub base (the miss then falls back as with it off).
+	APIKeySessionHubFetch bool
+	// AuthInternalToken is AUTH_INTERNAL_TOKEN (same var as the Node app, which presents it on the same
+	// call), read only with APIKeySessionHubFetch. Never logged: only whether it is set.
+	AuthInternalToken string
 	// BearerLastUsedWrite is FEED_GO_BEARER_LAST_USED_WRITE (default off): make the hourly API-key
 	// `lastUsedAt` write the app makes (auth.APIKeys.LastUsed: its Redis claim, then the row update, fire
 	// and forget) and answer, instead of falling back (`bearer-last-used`). Needs FEED_GO_BEARER_AUTH
@@ -462,6 +487,18 @@ type Config struct {
 	// CompletionConcurrency is FEED_GO_COMPLETION_CONCURRENCY: the lazy-post-images completion
 	// fetches one request runs at once. The default is sized for shadow load; serving may want more.
 	CompletionConcurrency int
+	// GalleryServeInputScheduled is FEED_GO_GALLERY_SERVE_INPUT_SCHEDULED (default off): compute an
+	// `image.getImagesAsPostsInfinite` request with `scheduled` (feed.GalleryPorts). Off, such a
+	// request is the `input-scheduled` fallback, as before the port.
+	GalleryServeInputScheduled bool
+	// GalleryServeInputPostID is FEED_GO_GALLERY_SERVE_INPUT_POST_ID (default off): compute an
+	// `image.getImagesAsPostsInfinite` request with `postId` (feed.GalleryPorts). Off, such a request is
+	// the `input-postId` fallback, as before the port.
+	GalleryServeInputPostID bool
+	// GalleryServeStrippedKeys is FEED_GO_GALLERY_SERVE_STRIPPED_KEYS (default off): read the keys zod
+	// strips from the gallery's input (feed.GalleryPorts.StrippedKeys) as absent. Off, each is the
+	// `input-unknown-key` fallback, as before the port.
+	GalleryServeStrippedKeys bool
 	// JWKSRefresh is FEED_GO_JWKS_REFRESH_MS: how often the signing keys are
 	// refetched, so a key the auth hub removed stops verifying without a restart.
 	JWKSRefresh time.Duration
@@ -655,6 +692,7 @@ func Load() (*Config, error) {
 		V1ImagesAnswerFeedRefused:  boolEnv("FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED", false),
 		V1ImagesAnswerCursor:       boolEnv("FEED_GO_V1_IMAGES_ANSWER_CURSOR", false),
 		TRPCAnswerOrigin:           boolEnv("FEED_GO_TRPC_ANSWER_ORIGIN", false),
+		TRPCAnswerMalformed:        boolEnv("FEED_GO_TRPC_ANSWER_MALFORMED", false),
 		InfiniteServeInputEnvelope: boolEnv("FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE", false),
 		WriteDevalue:               trpc.WriteDevalueOn(os.Getenv(trpc.WriteDevalueEnv)),
 		ImageLocation:              os.Getenv("NEXT_PUBLIC_IMAGE_LOCATION"),
@@ -676,11 +714,16 @@ func Load() (*Config, error) {
 		GetAllServeInputPage:               boolEnv("FEED_GO_GETALL_SERVE_INPUT_PAGE", false),
 		GetAllServeInputUnknownKey:         boolEnv("FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY", false),
 		GetAllServeInputPending:            boolEnv("FEED_GO_GETALL_SERVE_INPUT_PENDING", false),
+		GetAllServeInputPoiMinorOnly:       boolEnv("FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY", false),
+		GetAllServeLevelAbsent:             boolEnv("FEED_GO_GETALL_SERVE_LEVEL_ABSENT", false),
 		GetAllNullParity:                   boolEnv("FEED_GO_GETALL_NULL_PARITY", false),
 		GetAllServeSortRecentlyAdded:       boolEnv("FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED", false),
 		GetAllServeGallerySettingsMiss:     boolEnv("FEED_GO_GETALL_SERVE_GALLERY_SETTINGS_MISS", false),
 		TierMetadataKey:                    tierMetadataKey(),
 		InfiniteServeInputPublishedOnly:    boolEnv("FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY", false),
+		GalleryServeInputScheduled:         boolEnv("FEED_GO_GALLERY_SERVE_INPUT_SCHEDULED", false),
+		GalleryServeInputPostID:            boolEnv("FEED_GO_GALLERY_SERVE_INPUT_POST_ID", false),
+		GalleryServeStrippedKeys:           boolEnv("FEED_GO_GALLERY_SERVE_STRIPPED_KEYS", false),
 
 		RedisSysSentinels:        os.Getenv("REDIS_SYS_SENTINELS"),
 		RedisSysSentinelName:     os.Getenv("REDIS_SYS_SENTINEL_NAME"),
@@ -694,6 +737,9 @@ func Load() (*Config, error) {
 	c.RevocationMarkerCache = envSwitchOn(os.Getenv("SESSION_REVOCATION_CACHE"))
 	c.SessionHubFetch = boolEnv("FEED_GO_SESSION_HUB_FETCH", false)
 	c.AuthHubInternalURL = os.Getenv("AUTH_HUB_INTERNAL_URL")
+	if c.APIKeySessionHubFetch = boolEnv("FEED_GO_APIKEY_SESSION_HUB_FETCH", false); c.APIKeySessionHubFetch {
+		c.AuthInternalToken = os.Getenv("AUTH_INTERNAL_TOKEN")
+	}
 	if c.BearerLastUsedWrite = boolEnv("FEED_GO_BEARER_LAST_USED_WRITE", false); c.BearerLastUsedWrite {
 		c.APIKeyWriteDatabaseURL = os.Getenv("FEED_GO_API_KEY_WRITE_DATABASE_URL")
 	}

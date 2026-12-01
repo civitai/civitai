@@ -33,7 +33,18 @@ func TestCopyDiffsDetectsDrift(t *testing.T) {
 		return r
 	}
 	here, driftedRoot, missingRoot := os.DirFS("."), open(drifted), open(missing)
-	for _, name := range []string{"hub.go", "hub_test.go"} {
+	// Every compared file is copied, so the only differences are the ones made below.
+	entries, dirErr := os.ReadDir(".")
+	if dirErr != nil {
+		t.Fatal(dirErr)
+	}
+	var names []string
+	for _, e := range entries {
+		if !e.IsDir() && e.Name() != "parity_test.go" {
+			names = append(names, e.Name())
+		}
+	}
+	for _, name := range names {
 		b, err := fs.ReadFile(here, name)
 		if err != nil {
 			t.Fatal(err)

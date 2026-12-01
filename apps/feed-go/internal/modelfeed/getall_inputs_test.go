@@ -49,8 +49,12 @@ func TestGetAllInputsSwitchesOffFallBackAsBefore(t *testing.T) {
 			if _, err := parseWith(t, raw, p); fallback.Reason(err) != want {
 				t.Errorf("off %+v, %s: %v (%q), want %s", p, raw, err, fallback.Reason(err), want)
 			}
-			if _, ok := nodeanswer.From(mustErr(t, raw, p)); ok {
+			if exactAnswer(mustErr(t, raw, p)) {
 				t.Errorf("off, %s: carries an answer", raw)
+			}
+			// Any `page` is the schema's 400 too (z.never()): FEED_GO_TRPC_ANSWER_MALFORMED's, Go's message.
+			if got := refusedKey(mustErr(t, raw, p)) == "Invalid input: page"; got != (want == "input-page") {
+				t.Errorf("off, %s: carries the malformed-answer 400 = %v", raw, got)
 			}
 		}
 	}
@@ -230,7 +234,8 @@ func TestPortPageAnswersTheAppsZodError(t *testing.T) {
 			}
 			answered++
 		case c.Status == 400:
-			if ok || fallback.Reason(perr) != "input-page" {
+			// Several issues: not the app's exact bytes, still its 400 (TRPCMalformed, Go's message).
+			if exactAnswer(perr) || refusedKey(perr) != "Invalid input: page" || fallback.Reason(perr) != "input-page" {
 				t.Errorf("%s (several issues): %v (answer %v), want the plain input-page", c.Name, perr, ok)
 			}
 			handedBack++
@@ -262,7 +267,7 @@ func TestPortPageHandsBackWhenNotTheOnlyIssue(t *testing.T) {
 		`{"json":{"page":2,"browsingLevel":"x"}}`,
 	} {
 		_, err := parseWith(t, raw, newInputPorts)
-		if _, ok := nodeanswer.From(err); ok || fallback.Reason(err) != "input-page" {
+		if ok := exactAnswer(err); ok || refusedKey(err) != "Invalid input: page" || fallback.Reason(err) != "input-page" {
 			t.Errorf("%s: %v (answer %v), want the plain input-page", raw, err, ok)
 		}
 	}

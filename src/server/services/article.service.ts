@@ -2454,11 +2454,21 @@ export async function assertArticleContentUrlsUsable({
     // Linking may hold any of these rather than link it, so the hold must be readable first.
     if (missing.length) await assertContentLinkHoldWritable();
     for (const urls of urlChunks(missing.filter((url) => !stored.has(url)))) {
-      await assertClientImageUrlsUsable({ urls, userId: ownerId });
-      await assertClientKeysIssuedToCaller({ urls, userId: ownerId, alsoIssuedTo: userId });
+      await assertClientImageUrlsUsable({ urls, userId: ownerId, site: 'article-content' });
+      await assertClientKeysIssuedToCaller({
+        urls,
+        userId: ownerId,
+        alsoIssuedTo: userId,
+        site: 'article-content',
+      });
     }
     for (const urls of urlChunks(missing.filter((url) => stored.has(url)))) {
-      await assertClientImageUrlsUsable({ urls, userId: ownerId, shopArtwork: false });
+      await assertClientImageUrlsUsable({
+        urls,
+        userId: ownerId,
+        shopArtwork: false,
+        site: 'article-content',
+      });
       const { issuedToOthers } = await keyIssuers({ urls, userId: ownerId, alsoIssuedTo: userId });
       if (issuedToOthers.length) throw imageUrlUnavailableError();
     }
@@ -2496,7 +2506,12 @@ export async function checkSavedArticleContentUrls({
     lookupFailed: false,
   };
   for (const urls of urlChunks(await contentUrlsWithoutRows(content))) {
-    await assertClientImageUrlsUsable({ urls, userId: ownerId, shopArtwork: false });
+    await assertClientImageUrlsUsable({
+      urls,
+      userId: ownerId,
+      shopArtwork: false,
+      site: 'article-rescan',
+    });
     const issuers = await keyIssuers({ urls, userId: ownerId });
     result.issuedToOthers.push(...issuers.issuedToOthers);
     result.unrecorded.push(...issuers.unrecorded);

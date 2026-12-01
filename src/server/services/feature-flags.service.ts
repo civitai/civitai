@@ -674,6 +674,8 @@ const featureFlags = createFeatureFlags({
   profileShowcases: { availability: ['mod'], fliptKey: 'profile-showcases' },
   // The redesigned profile page.
   profileRedesign: { availability: ['mod'], fliptKey: 'profile-redesign' },
+  // Profile folders: creators file their own models, images and articles into folders.
+  profileFolders: { availability: ['mod'], fliptKey: 'profile-folders' },
   // Creators curate a model version's showcase per site and feature community images in it.
   modelVersionShowcase: { availability: ['mod'], fliptKey: 'model-version-showcase' },
   // Kill switch for serving curated version showcases (the flag above gates curating). Read with no
@@ -1119,6 +1121,8 @@ const featureFlags = createFeatureFlags({
   //
   // Local dev: `FEATURE_FLAG_CRUCIBLE=public` in `.env`, which bypasses Flipt entirely.
   crucible: { availability: ['mod', 'granted'], fliptKey: 'crucible' },
+  // Who may set a crucible's starting images on create or edit. Moderators by default; Flipt widens it.
+  crucibleStartingImages: { availability: ['mod'], fliptKey: 'crucible-starting-images-ui' },
   // Same Flipt-down fallback and `getFeatureFlags`-only gates as `crucible` above (an outage
   // never widens the audience).
   //

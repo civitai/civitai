@@ -59,6 +59,14 @@ type SiteSearch struct {
 	// route's, a conditional request not decided as Next decides it) is handed back under its own
 	// reason.
 	AnswerMethod bool
+	// AnswerRegionBlocked is FEED_GO_SEARCH_ANSWER_REGION_BLOCKED (default off): a public request from a
+	// blocked region that the route's wrapper passes to the handler unchanged (server.searchRegionDecided)
+	// gets the handler's 451 here, with the wrapper's headers; off, it is the `region-blocked` hand-back.
+	AnswerRegionBlocked bool
+	// AnswerMethodEscapedPath is FEED_GO_SEARCH_ANSWER_METHOD_ESCAPED_PATH (default off): with
+	// AnswerMethod, a non-POST request to an escaped path Next still routes to the route is answered
+	// as the wrapper answers it; off, it is the `search-method-path` hand-back.
+	AnswerMethodEscapedPath bool
 }
 
 // LoadSiteSearch reads the SiteSearch settings from the environment.
@@ -78,11 +86,13 @@ func LoadSiteSearch() SiteSearch {
 		HTTP1:           boolEnv("FEED_GO_SEARCH_HTTP1", false),
 		LeanPassthrough: boolEnv("FEED_GO_SEARCH_LEAN_PASSTHROUGH", false),
 
-		ParityFacetCounts: boolEnv("FEED_GO_SEARCH_PARITY_FACET_COUNTS", false),
-		ServeProfanity:    boolEnv("FEED_GO_SEARCH_SERVE_PROFANITY", false),
-		ProfanityUnicode:  boolEnv("FEED_GO_SEARCH_PROFANITY_UNICODE", false),
-		AnswerMethod:      boolEnv("FEED_GO_SEARCH_ANSWER_METHOD", false),
-		MetadataAPIKey:    strings.TrimSpace(os.Getenv("FEED_GO_SEARCH_METADATA_API_KEY")),
+		ParityFacetCounts:       boolEnv("FEED_GO_SEARCH_PARITY_FACET_COUNTS", false),
+		ServeProfanity:          boolEnv("FEED_GO_SEARCH_SERVE_PROFANITY", false),
+		ProfanityUnicode:        boolEnv("FEED_GO_SEARCH_PROFANITY_UNICODE", false),
+		AnswerMethod:            boolEnv("FEED_GO_SEARCH_ANSWER_METHOD", false),
+		AnswerRegionBlocked:     boolEnv("FEED_GO_SEARCH_ANSWER_REGION_BLOCKED", false),
+		AnswerMethodEscapedPath: boolEnv("FEED_GO_SEARCH_ANSWER_METHOD_ESCAPED_PATH", false),
+		MetadataAPIKey:          strings.TrimSpace(os.Getenv("FEED_GO_SEARCH_METADATA_API_KEY")),
 	}
 }
 

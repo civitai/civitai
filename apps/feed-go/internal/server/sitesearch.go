@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"mime"
@@ -13,12 +14,15 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/redis/go-redis/v9"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/apipolicy"
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/browsing"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
+	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 	"github.com/civitai/civitai/apps/feed-go/internal/profanity"
 	"github.com/civitai/civitai/apps/feed-go/internal/shadow"
@@ -181,15 +185,95 @@ func (s *Server) observeSearchServable(endpoint string, r *http.Request, err err
 }
 
 // searchPreCompute is the public route's check between buffering the body and the compute: a blocked
-// region is always handed back, whatever AnswerRegionBlocked says (the handler applies the policy
-// after MixedAuthEndpoint, so Node's 451 here carries the wrapper's Vary, CORS and Cache-Control
-// headers, and a method other than POST is its 405 first). The servable probe runs it too.
+// region is handed back whatever AnswerRegionBlocked says (the handler applies the policy after
+// MixedAuthEndpoint, so Node's 451 here carries the wrapper's Vary, CORS and Cache-Control headers,
+// and a method other than POST is its 405 first). SearchAnswerRegionBlocked answers it with those
+// headers where searchRegionDecided holds (writeSearchRegionBlocked); the hand-back's safe detail names
+// why one was not. The servable probe runs it too.
 func (s *Server) searchPreCompute(r *http.Request) error {
 	if regionMatches(s.RegionBlockRules, r) {
+		if why := searchRegionUndecided(r); why != "" {
+			return fallback.Safef("region-blocked", "%s", why)
+		}
 		return errRegionBlocked
 	}
 	return nil
 }
+
+// searchRegionUndecided names the first reason the handler's 451 cannot be written here for a blocked
+// region's request, or "" when MixedAuthEndpoint passes it to the handler unchanged and so the 451 is
+// the whole answer (searchRegionDecided): before the handler, Next routes the path and parses the body
+// (a malformed JSON body is its 400, an empty one `{}`), the wrapper answers a method other than POST
+// (its 405), picks the Cache-Control on the credential and a verified crawler, resolves a credential's
+// session (a banned one is refused; a cookie may be rolled), and reads an `etag` query (it may answer
+// first). Each value is a fixed string, safe to log.
+func searchRegionUndecided(r *http.Request) string {
+	switch {
+	case r.Method != http.MethodPost:
+		return "method"
+	case !searchRouted(r.URL):
+		return "path"
+	case v1models.CarriesCallerCredentials(r.Header, r.URL.RawQuery):
+		return "credential"
+	case len(r.Header.Values(verifiedBotHeader)) > 0:
+		return "crawler"
+	case etagQueryPossible(r.URL.RawQuery):
+		return "etag"
+	case searchJSONBody(r) != nil:
+		return "content-type"
+	}
+	body, ok := r.Context().Value(searchBodyKey{}).([]byte)
+	if !ok || len(body) == 0 || !json.Valid(body) {
+		return "body"
+	}
+	return ""
+}
+
+// etagQueryPossible reports whether the wrapper may read an `etag` query: any `etag` key Node's
+// lenient parser (feed.ParseSearch) reads, or a query it does not read as Node does (a malformed escape
+// url.ParseQuery would drop, `?etag=%zz`, is a non-empty value there, which checkNotUpToDate reads).
+func etagQueryPossible(raw string) bool {
+	params, err := feed.ParseSearch(raw)
+	if err != nil {
+		return true
+	}
+	for _, p := range params {
+		if p.Key == "etag" {
+			return true
+		}
+	}
+	return false
+}
+
+// searchRegionDecided reports whether err is a blocked region's hand-back whose answer is the
+// handler's 451 alone (searchRegionUndecided found nothing in the way).
+func searchRegionDecided(err error) bool {
+	return errors.Is(err, errRegionBlocked)
+}
+
+// writeSearchRegionBlocked writes Node's answer to a blocked region on this route, for a request
+// searchRegionUndecided passed: the wrapper's headers (searchWrapperHeaders, uncredentialed: next.config's,
+// `Vary: Authorization`, the CORS headers), the wrapper's public Cache-Control (addPublicCacheHeaders,
+// its default max-age: the request carries no credential and no verified crawler), then the API
+// policy's status, Content-Type and body (applyApiRequestPolicy's `res.end`: no ETag). Plus
+// X-Feed-Go-Served: go; X-Handled-By (the app's pod name) is not written, as on every answer.
+func writeSearchRegionBlocked(w http.ResponseWriter) {
+	ans := apipolicy.RegionBlockResponse()
+	h := w.Header()
+	for _, x := range searchWrapperHeaders(false) {
+		h.Set(x.Name, x.Value)
+	}
+	h.Set("Cache-Control", searchPublicCacheControl)
+	h.Set("Content-Type", ans.ContentType)
+	h.Set("Content-Length", strconv.Itoa(len(ans.Body)))
+	h.Set(ServedByHeader, ServedByGo)
+	w.WriteHeader(ans.Status)
+	_, _ = w.Write([]byte(ans.Body)) //nolint:gosec // G705: the policy's constant body, not reflected input
+}
+
+// searchPublicCacheControl is MixedAuthEndpoint's addPublicCacheHeaders at its default max-age
+// (PUBLIC_CACHE_MAX_AGE, 300: `public, s-maxage=300, stale-while-revalidate=150`).
+const searchPublicCacheControl = "public, s-maxage=300, stale-while-revalidate=150"
 
 // searchServeVerdict is the servable probe's reason after searchPreCompute passed: a serve-only
 // hand-back noted in the compute wins (serving stops at the first check it fails); one noted inside the compute was passed before any failure there (noted only once reached);
@@ -355,7 +439,8 @@ func (s *Server) searchMethod(r *http.Request) error {
 	if !searchAnsweredMethods[r.Method] {
 		return fallback.New("search-method-method")
 	}
-	if !searchRouted(r.URL) {
+	routed := searchRouted(r.URL) || (s.SearchAnswerMethodEscapedPath && searchRoutedEscaped(r.URL))
+	if !routed {
 		return fallback.New("search-method-path")
 	}
 	if !bodyless(r) {
@@ -393,6 +478,35 @@ func searchRouted(u *url.URL) bool {
 		}
 	}
 	return true
+}
+
+// searchRoutedEscaped reports whether Next routes an ESCAPED path (u.RawPath set, which searchRouted
+// refuses) to `/api/search/[...path]`: Next matches the raw path and decodes each catch-all segment
+// with decodeURIComponent, so it routes when every raw segment under SearchPath is non-empty and
+// decodes cleanly (valid escapes, valid UTF-8: otherwise decodeURIComponent throws and Next answers
+// 400), and no decoded segment is `.` or `..` (normalised first). Handed back besides (false): an
+// escaped slash (`%2F`, read differently across Next versions) and a decoded `token` in any case (the
+// sibling static route). The answer to such a request is the wrapper's, whatever the path says.
+// A raw backslash or raw non-ASCII byte is not one Next reads as decoded here (it redirects or its
+// HTTP parser refuses it); parity for those rests on the hand-back proxy, which forwards
+// url.URL.EscapedPath (re-escaping them, a path Next does route here) rather than the raw request URI.
+func searchRoutedEscaped(u *url.URL) bool {
+	if u.RawPath == "" {
+		return false
+	}
+	rest, ok := strings.CutPrefix(u.RawPath, SearchPath+"/")
+	if !ok || rest == "" || strings.Contains(strings.ToLower(rest), "%2f") {
+		return false
+	}
+	var decoded []string
+	for seg := range strings.SplitSeq(rest, "/") {
+		d, err := url.PathUnescape(seg)
+		if err != nil || seg == "" || !utf8.ValidString(d) || d == "" || d == "." || d == ".." {
+			return false
+		}
+		decoded = append(decoded, d)
+	}
+	return !strings.EqualFold(strings.Join(decoded, "/"), "token")
 }
 
 // writeSearchMethod writes the wrapper's answer (searchMethod) as Node does: the headers
@@ -782,6 +896,15 @@ func (s *Server) serveSearchLabelled(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
+		// A blocked region the wrapper passes to the handler unchanged (FEED_GO_SEARCH_ANSWER_REGION_BLOCKED):
+		// the handler's 451 with the wrapper's headers. Nothing was charged (the compute never ran).
+		if s.SearchAnswerRegionBlocked && searchRegionDecided(err) {
+			writeSearchRegionBlocked(w)
+			setOutcome(span, OutcomeRegionBlocked)
+			s.Metrics.Requests.WithLabelValues(EndpointSearch, "serve", OutcomeRegionBlocked).Inc()
+			tracing.Observe(ctx, s.Metrics.Duration.WithLabelValues(EndpointSearch, "serve", OutcomeRegionBlocked), time.Since(start).Seconds())
+			return
+		}
 		// The profanity refusal (FEED_GO_SEARCH_SERVE_PROFANITY): Node's 422, written here; its charge is
 		// kept, as Node counts the request.
 		if a, ok := nodeanswer.From(err); ok && a.Kind == nodeanswer.SearchProfanity && s.SearchServeProfanity {

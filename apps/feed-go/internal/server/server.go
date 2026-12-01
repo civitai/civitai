@@ -246,6 +246,11 @@ type Server struct {
 	// deployment in front of a production build of the app (a non-production build accepts every
 	// origin).
 	TRPCAnswerOrigin bool
+	// TRPCAnswerMalformed is FEED_GO_TRPC_ANSWER_MALFORMED: on the public tRPC routes, an answer at the
+	// app's status and tRPC code, with this service's own message, to a request the app certainly
+	// refuses (nodeanswer.TRPCMalformed: malformedAnswer's callers). A malformed envelope is answered
+	// 400 where the app answers 500, on purpose. Off, each is its fallback, handed back as before.
+	TRPCAnswerMalformed bool
 	// InfiniteServeInputEnvelope is FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE: on the public
 	// image.getInfinite route, the app's 400 (its ZodError) to an unbatched GET with no `input` that
 	// carries no credential (errNoInputFor). Off, it is the `input-envelope` fallback, as before.
@@ -453,6 +458,16 @@ type Server struct {
 	// the preflight's 200, the 405) when the request is one Next answers it to; off, it is the `method`
 	// hand-back.
 	SearchAnswerMethod bool
+	// SearchAnswerRegionBlocked is FEED_GO_SEARCH_ANSWER_REGION_BLOCKED (default off): a public
+	// `/api/search/*` request from a blocked region gets the handler's 451 here, with
+	// MixedAuthEndpoint's headers, when the wrapper passes it to the handler unchanged
+	// (searchRegionDecided); off, and for any other, it is the `region-blocked` hand-back.
+	SearchAnswerRegionBlocked bool
+	// SearchAnswerMethodEscapedPath is FEED_GO_SEARCH_ANSWER_METHOD_ESCAPED_PATH (default off): with
+	// SearchAnswerMethod, a non-POST request to an escaped path Next still routes to the handler
+	// (searchRoutedEscaped: `GET /api/search/My%20Video%20(1).mp4`) gets the wrapper's answer too,
+	// instead of the `search-method-path` hand-back.
+	SearchAnswerMethodEscapedPath bool
 	// SearchFallback serves what the public `/api/search/*` route does not (FEED_GO_SEARCH_FALLBACK_URL:
 	// the Node app answering it). The route is mounted only when it is set.
 	SearchFallback http.Handler
@@ -610,15 +625,28 @@ func (s *Server) compute(ctx context.Context, r *http.Request) (*computed, error
 		return nil, err
 	}
 	out := &computed{value: res.Value(), viewerClass: feedViewerClass(user, crawler)}
-	if user == nil && !crawler {
-		// createContext: cacheable only without a session user (a banned user still has one) and
-		// without a verified crawler.
+	if galleryCacheable(user, crawler, req.Input) {
 		out.ttl = &trpc.SignedOutTTL
 	}
 	if err := out.encode(ctx); err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+// galleryPorts are the gallery's switched input ports (feed.Config.Gallery); none without Deps.
+func (s *Server) galleryPorts() feed.GalleryPorts {
+	if s.Deps == nil {
+		return feed.GalleryPorts{}
+	}
+	return s.Deps.Config.Gallery
+}
+
+// galleryCacheable is createContext's policy for the gallery's answer: the public TTL only without a
+// session user (a banned user still has one) and without a verified crawler, unless
+// noEdgeCacheWhen(isViewerScopedImageFeed) lowers it for a viewer-scoped input.
+func galleryCacheable(user *auth.SessionUser, crawler bool, in *feed.Input) bool {
+	return user == nil && !crawler && !in.ViewerScopedGallery()
 }
 
 // prepare is compute up to the handler call: the request's input, viewer and domain cap as
@@ -639,9 +667,9 @@ func (s *Server) prepareViewer(ctx context.Context, r *http.Request) (feed.Reque
 	}
 	raw, err := trpc.ParseInput(r)
 	if err != nil {
-		return feed.Request{}, nil, fallback.Wrap("input-envelope", err)
+		return feed.Request{}, nil, s.inputEnvelopeError(ctx, r, err)
 	}
-	in, err := feed.Parse(raw)
+	in, err := feed.ParseGallery(raw, s.galleryPorts())
 	if err != nil {
 		return feed.Request{}, nil, err
 	}
@@ -708,8 +736,12 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 	}
 	raw, err := trpc.ParseInput(r)
 	if err != nil {
-		// A GET with no input is the app's 400 (errNoInputFor), answered with InfiniteServeInputEnvelope.
-		return feed.InfiniteRequest{}, nil, false, errNoInputFor(r, err)
+		// A GET with no input and no credential is the app's own 400 (errNoInputFor), answered with
+		// InfiniteServeInputEnvelope; any other refusal is inputEnvelopeError's (TRPCAnswerMalformed).
+		if fb := errNoInputFor(r, err); isKind(fb, nodeanswer.InfiniteNoInput) {
+			return feed.InfiniteRequest{}, nil, false, fb
+		}
+		return feed.InfiniteRequest{}, nil, false, s.inputEnvelopeError(ctx, r, err)
 	}
 	in, err := feed.ParseInfiniteWith(raw, s.Infinite.Ports)
 	if err != nil {
@@ -792,7 +824,7 @@ func (s *Server) prepareModelGetAllViewer(ctx context.Context, r *http.Request) 
 	}
 	raw, err := trpc.ParseInput(r)
 	if err != nil {
-		return modelfeed.Request{}, nil, fallback.Wrap("input-envelope", err)
+		return modelfeed.Request{}, nil, s.inputEnvelopeError(ctx, r, err)
 	}
 	in, err := modelfeed.ParseWith(raw, s.Models.Config.Ports)
 	// The schema's 400 for `page` (FEED_GO_GETALL_SERVE_INPUT_PAGE) or a null
@@ -802,7 +834,10 @@ func (s *Server) prepareModelGetAllViewer(ctx context.Context, r *http.Request) 
 	// a step that does not pass is the plain hand-back of the same reason.
 	var pageAnswer error
 	var plain error // the hand-back when a step below does not pass
-	if a, ok := nodeanswer.From(err); ok && (a.Kind == nodeanswer.GetAllInputPage || a.Kind == nodeanswer.GetAllInputNull) {
+	// So does a schema refusal TRPCAnswerMalformed answers (modelfeed.schemaRefused); off, it is
+	// returned at once, as before.
+	if a, ok := nodeanswer.From(err); ok && (a.Kind == nodeanswer.GetAllInputPage || a.Kind == nodeanswer.GetAllInputNull ||
+		(a.Kind == nodeanswer.TRPCMalformed && s.TRPCAnswerMalformed)) {
 		pageAnswer, plain, err = err, fallback.New(fallback.Reason(err)), nil
 	}
 	if err != nil {
@@ -837,6 +872,17 @@ func (s *Server) prepareModelGetAllViewer(ctx context.Context, r *http.Request) 
 	}
 	if authorized {
 		req.Viewer = &modelfeed.Viewer{ID: user.ID, Username: user.Username, IsModerator: isModerator}
+		// resolveRequestBrowsingLevels: no `browsingLevel` is the viewer's getRequestBrowsingLevel, read
+		// off the session user (FEED_GO_GETALL_SERVE_LEVEL_ABSENT). A saved preference of another kind
+		// is not read (its JavaScript truthiness is not reproduced): left 0 and marked, it falls back
+		// as model-level-prefs-unread.
+		if in.BrowsingLevel == nil && s.Models.Config.ServeLevelAbsent {
+			if user.BrowsingPrefsUnread {
+				req.ViewerLevelUnread = true
+			} else {
+				req.ViewerLevel = browsing.RequestLevel(true, isModerator, user.BrowsingLevel, user.ShowNsfw, canViewNsfw)
+			}
+		}
 	}
 	return req, user, nil
 }
@@ -1404,7 +1450,13 @@ func (s *Server) bearerOrigin(fn func(context.Context, *http.Request) (*computed
 			return nil, err
 		}
 		if user == nil || !user.APIKey {
-			return nil, fallback.New("origin")
+			// resolveBearer answers no session or an API-key one, so `!user.APIKey` is defensive. A key
+			// that resolved to no session is not isBearerAuth: the app refuses the origin (401).
+			fb := fallback.Safef("origin", "%s", "bearer-no-session")
+			if originRefusedCertain(s.AllowedOrigins, r, false) {
+				return nil, originMalformed(fb)
+			}
+			return nil, fb
 		}
 		return fn(auth.WithResolved(ctx, user, nil), r)
 	}
