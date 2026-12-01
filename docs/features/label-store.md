@@ -132,7 +132,9 @@ a long transaction on the primary delays the feed until it ends.
 
 `training_examples` reads each image subject's `Image` row when queried. It leaves out a subject whose
 row is gone, carries a minor or real-person flag (the gate's `imageNotPersonFlagged`), or is held for
-minor or real-person review (`needsReview` of `minor` or `poi`), and brings it back when that is lifted. A flag change writes no `changes_feed` row, so read
+minor or real-person review (`needsReview` of `minor` or `poi`), or is held by the gate's CSAM and minor
+legs (`labelStoreHeldSql`), and brings it back when that is lifted. Both rules are generated from the gate's own
+definitions (`apps/knights` `image-gate.ts`) into the migration. A flag or hold change writes no `changes_feed` row, so read
 trainable examples from `training_examples` itself rather than from a copy kept off the feed.
 
 The reader role is created outside this repo; the migration's grant block is re-run once it exists.

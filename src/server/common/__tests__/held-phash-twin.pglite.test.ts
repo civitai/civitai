@@ -1,0 +1,150 @@
+import { PGlite } from '@electric-sql/pglite';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { heldPHashTwinSql } from '@civitai/shared/held-media';
+
+/** `heldPHashTwinSql` run against the columns it reads: a copy of held bytes under another url. */
+
+const db = { pg: null as unknown as PGlite };
+
+beforeAll(async () => {
+  db.pg = await PGlite.create();
+  await db.pg.exec(`
+    CREATE TABLE "Image" (
+      id integer PRIMARY KEY, url text NOT NULL, "pHash" bigint, "userId" integer NOT NULL DEFAULT 5,
+      "needsReview" text, "blockedFor" text, ingestion text NOT NULL DEFAULT 'Scanned'
+    );
+    CREATE TABLE "BlockedImage" (hash bigint PRIMARY KEY, reason text NOT NULL);
+    CREATE TABLE "CsamReport" (
+      id serial PRIMARY KEY, "userId" integer, images jsonb NOT NULL DEFAULT '[]', details jsonb
+    );
+    CREATE TABLE "ScanLabelItem" (id integer PRIMARY KEY, "imageId" integer NOT NULL, "voidReason" text);
+    CREATE TABLE "ScanLabelFlag" ("itemId" integer NOT NULL, snapshot jsonb);
+    CREATE TABLE "ScanLabelVote" ("itemId" integer NOT NULL, reason text);
+  `);
+});
+
+afterAll(async () => {
+  await db.pg.close();
+});
+
+beforeEach(async () => {
+  await db.pg.exec(
+    `TRUNCATE "Image", "BlockedImage", "CsamReport", "ScanLabelItem", "ScanLabelFlag", "ScanLabelVote";`
+  );
+  // The candidate: clean on its own row, at its own url, sharing pHash 77.
+  await db.pg.exec(`INSERT INTO "Image" (id, url, "pHash") VALUES (1, 'copy', 77)`);
+});
+
+const isTwin = async (id = 1) =>
+  (
+    await db.pg.query<{ twin: boolean }>(
+      `SELECT ${heldPHashTwinSql('img')} AS twin FROM "Image" img WHERE img.id = $1`,
+      [id]
+    )
+  ).rows[0].twin;
+
+const held = (set: string) =>
+  db.pg.exec(
+    `INSERT INTO "Image" (id, url, "pHash") VALUES (2, 'held', 77); UPDATE "Image" SET ${set} WHERE id = 2;`
+  );
+
+describe('heldPHashTwinSql', () => {
+  it('is false for an image whose pHash no held image has (the control)', async () => {
+    await held(`"needsReview" = 'csam', "pHash" = 88`);
+    expect(await isTwin()).toBe(false);
+  });
+
+  it.each([
+    ['in the CSAM queue', `"needsReview" = 'csam'`],
+    ['blocked as CSAM', `"blockedFor" = 'CSAM'`],
+    ['blocked with CSAM in a comma list', `"blockedFor" = 'TOS, csam', ingestion = 'Blocked'`],
+  ])('is true for a copy of an image %s, under another url', async (_label, set) => {
+    await held(set);
+    expect(await isTwin()).toBe(true);
+  });
+
+  it.each([
+    ['a CSAM hold', `INSERT INTO "ScanLabelItem" VALUES (9, 2, 'csam-hold')`],
+    [
+      'a CSAM scan flag',
+      `INSERT INTO "ScanLabelItem" VALUES (9, 2, NULL); INSERT INTO "ScanLabelFlag" VALUES (9, '{"csam": "true"}')`,
+    ],
+    [
+      'a moderator CSAM vote',
+      `INSERT INTO "ScanLabelItem" VALUES (9, 2, NULL); INSERT INTO "ScanLabelVote" VALUES (9, 'csam-realistic')`,
+    ],
+  ])('is true for a copy of an image with %s on its label item', async (_label, signal) => {
+    await held(`"needsReview" = NULL`);
+    await db.pg.exec(signal);
+    expect(await isTwin()).toBe(true);
+  });
+
+  it('is false for a copy of an image whose label item has another vote (the control)', async () => {
+    await held(`"needsReview" = NULL`);
+    await db.pg.exec(
+      `INSERT INTO "ScanLabelItem" VALUES (9, 2, 'other'); INSERT INTO "ScanLabelVote" VALUES (9, 'school-nsfw')`
+    );
+    expect(await isTwin()).toBe(false);
+  });
+
+  it('is true for a pHash "BlockedImage" holds as CSAM', async () => {
+    await db.pg.exec(`INSERT INTO "BlockedImage" VALUES (77, 'CSAM')`);
+    expect(await isTwin()).toBe(true);
+  });
+
+  it.each([
+    ['an {id} object', `'[{"id": 2}]'`],
+    ['a bare id', `'[2]'`],
+  ])('is true for a copy of an image a CsamReport lists as %s', async (_label, images) => {
+    await held(`url = 'held'`);
+    await db.pg.exec(`INSERT INTO "CsamReport" (images) VALUES (${images}::jsonb)`);
+    expect(await isTwin()).toBe(true);
+  });
+
+  it.each([
+    ['its subject', `"userId"`],
+    ['its secondary user', `details`],
+  ])(
+    'is true for a copy of an image whose owner a CsamReport names as %s',
+    async (_label, column) => {
+      await held(`"userId" = 9`);
+      await db.pg.exec(
+        column === 'details'
+          ? `INSERT INTO "CsamReport" (details) VALUES ('{"secondaryUserId": 9}')`
+          : `INSERT INTO "CsamReport" ("userId") VALUES (9)`
+      );
+      expect(await isTwin()).toBe(true);
+    }
+  );
+
+  it.each([
+    ['the placeholder owner', `"userId" = -1`, -1],
+    ['an AiNotVerified block', `"userId" = 9, "blockedFor" = 'AiNotVerified'`, 9],
+  ])(
+    'is false for a copy of an image of a named owner when it is %s',
+    async (_label, set, owner) => {
+      await held(set);
+      await db.pg.exec(`INSERT INTO "CsamReport" ("userId") VALUES (${owner})`);
+      expect(await isTwin()).toBe(false);
+    }
+  );
+
+  it.each([
+    ['a non-CSAM block', `"blockedFor" = 'TOS', ingestion = 'Blocked'`],
+    ['another review', `"needsReview" = 'minor'`],
+  ])('is false for a copy of an image with %s', async (_label, set) => {
+    await held(set);
+    expect(await isTwin()).toBe(false);
+  });
+
+  it('is false, not NULL, for an image with no pHash', async () => {
+    await held(`"needsReview" = 'csam'`);
+    await db.pg.exec(`UPDATE "Image" SET "pHash" = NULL WHERE id = 1`);
+    expect(await isTwin()).toBe(false);
+  });
+
+  it('refuses an alias it cannot splice, or one it uses itself', () => {
+    expect(() => heldPHashTwinSql('img; drop')).toThrow();
+    expect(() => heldPHashTwinSql('ht_q')).toThrow();
+  });
+});
