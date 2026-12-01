@@ -655,8 +655,8 @@ async function processImageRating({
         loosensImageLevel(primaryLevel, consensus) &&
         (await withheldImageIds([imageId], { csamReview: false })).has(imageId);
 
-      // A consensus the write refuses escalates too (withheld since the check above, or the row is
-      // gone), unless a moderator's lock refused it: then the moderator's level decides.
+      // A consensus the write refuses escalates too (withheld since the check above, blocked, or the
+      // row is gone), unless a moderator's lock refused it: then the moderator's level decides.
       let escalate = isExcessiveDownRating || isWithheldDownRating;
       let moderatorLevel: NsfwLevel | undefined;
       if (!escalate && consensus) {
