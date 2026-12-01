@@ -5380,6 +5380,7 @@ export const publishModelById = async ({
   else publishedAt = new Date();
 
   let movedPostIds: number[] = [];
+  let leftPrivateIds: number[] = [];
   const model = await dbWrite.$transaction(
     async (tx) => {
       // The caller read the meta before this: a wipe, a moderator or a scan may have written the
@@ -5456,6 +5457,14 @@ export const publishModelById = async ({
 
       if (includeVersions) {
         if (status === ModelStatus.Published) {
+          // Read before the publish below writes availability = 'Public' over it.
+          const privateVersions = await tx.$queryRaw<{ id: number }[]>`
+            SELECT id FROM "ModelVersion"
+            WHERE id IN (${Prisma.join(versionIds)}) AND "modelId" = ${id}
+              AND availability = 'Private'
+            FOR NO KEY UPDATE
+          `;
+          leftPrivateIds = privateVersions.map((v) => v.id);
           // Publish model versions with early access check. Anti-bump guard
           // for ModelVersion.publishedAt lives inside this call.
           await publishModelVersionsWithEarlyAccess({
@@ -5536,6 +5545,9 @@ export const publishModelById = async ({
   // dataForModelsCache with the pre-publish version state.
   const allVersionIds = model.modelVersions.map((x) => x.id);
   await preventModelVersionLagBatch(model.id, allVersionIds);
+  // Never throws. The publish sweep reads posts by publishedAt, so it misses a post that was live
+  // before its version left Private.
+  if (leftPrivateIds.length) void queueLeftPrivateForKnights({ modelVersionIds: leftPrivateIds });
 
   await userModelCountCache.refresh(model.userId);
 

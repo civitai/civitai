@@ -157,6 +157,7 @@ import {
 } from '~/server/services/image.service';
 import { createNotification } from '~/server/services/notification.service';
 import { scanEntitiesInBackground, scanModelAndRules } from '~/server/services/text-scan/submit';
+import { queueLeftPrivateForKnights } from '~/server/services/knights/sources';
 import {
   queueComFaceRecheck,
   queueComFaceRestore,
@@ -2151,6 +2152,7 @@ export const publishModelVersionById = async ({
   });
 
   let movedPostIds: number[] = [];
+  let leftPrivate = false;
   const version = await dbWrite.$transaction(
     async (tx) => {
       // Re-checked here, under a lock, because the caller's check ran before this transaction and
@@ -2160,8 +2162,8 @@ export const publishModelVersionById = async ({
       if (enforceTakedown && downed)
         throw throwAuthorizationError('You are not authorized to publish this model version');
       // Under the lock: a replica read can still show a version the owner just published as Draft.
-      const [stored] = await tx.$queryRaw<{ status: ModelStatus }[]>`
-        SELECT status FROM "ModelVersion" WHERE id = ${id}
+      const [stored] = await tx.$queryRaw<{ status: ModelStatus; availability: Availability }[]>`
+        SELECT status, availability FROM "ModelVersion" WHERE id = ${id}
       `;
       const isLive = stored?.status === ModelStatus.Published;
 
@@ -2180,6 +2182,7 @@ export const publishModelVersionById = async ({
         }
 
         updatedVersion = updated;
+        leftPrivate = stored?.availability === Availability.Private;
       }
 
       if (!updatedVersion) {
@@ -2199,6 +2202,11 @@ export const publishModelVersionById = async ({
             model: { select: { userId: true, id: true, type: true, nsfw: true } },
           },
         });
+        // A scheduled version's images stay hidden until it goes live; only a live one is offered.
+        leftPrivate =
+          stored?.availability === Availability.Private &&
+          currentVersion.model.availability !== Availability.Private &&
+          (isLive || status === ModelStatus.Published);
 
         // Anti-bump guard: publishedAt is immutable once a version has gone
         // public. Allowed transitions: NULL (Draft) -> set, or future
@@ -2260,6 +2268,9 @@ export const publishModelVersionById = async ({
   // replication window — otherwise a concurrent feed read can poison
   // dataForModelsCache with the pre-publish version state.
   await preventModelVersionLag(version.modelId, id);
+  // Never throws. The publish sweep reads posts by publishedAt, so it misses a post that was live
+  // before its version left Private.
+  if (leftPrivate) void queueLeftPrivateForKnights({ modelVersionIds: [version.id] });
 
   // Fetch posts and images for search-index update. Use dbWrite — these run
   // immediately after publish commit and the replica may not yet have the
