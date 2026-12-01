@@ -35,6 +35,7 @@ const MIGRATIONS = [
   '20271130120000_knights_queue_item_verdict_labelled',
   '20271130120100_knights_queue_item_verdict_unlabelled_idx',
   '20271208120000_knights_question_report',
+  '20271211120000_knights_inquisitor_skip',
 ].map((name) =>
   fileURLToPath(
     new URL(

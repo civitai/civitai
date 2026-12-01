@@ -243,7 +243,7 @@ export type ReviewOffer = {
 
 const SERVE_BATCH_PER_QUEUE = 20;
 
-/** The review half of `servableReviews`: open, not claimed by another, not voted on by this moderator. */
+/** The review half of `servableReviews`: open, not claimed by another, not voted on or skipped by this moderator. */
 const openReviewsFor = (db: QueryCreator<DB>, moderatorId: number, now: Date) =>
   db
     .selectFrom('KnightsInquisitorReview as r')
@@ -263,6 +263,17 @@ const openReviewsFor = (db: QueryCreator<DB>, moderatorId: number, now: Date) =>
             .select(sql<number>`1`.as('one'))
             .whereRef('mine.reviewId', '=', 'r.id')
             .where('mine.moderatorId', '=', moderatorId)
+        )
+      )
+    )
+    .where((eb) =>
+      eb.not(
+        eb.exists(
+          eb
+            .selectFrom('KnightsInquisitorSkip as skipped')
+            .select(sql<number>`1`.as('one'))
+            .whereRef('skipped.reviewId', '=', 'r.id')
+            .where('skipped.moderatorId', '=', moderatorId)
         )
       )
     );
@@ -881,5 +892,60 @@ export async function sendToInquisitor(
     }
     await closeReview(trx, review.id, 'excluded', now);
     return { status: 'sent' as const };
+  });
+}
+
+/** Passes over an open review: it stays open for the other moderators, and this one is not served it again. */
+export async function skipReview(
+  db: Kysely<DB>,
+  input: { reviewId: number; moderatorId: number },
+  deps: { now: () => Date }
+): Promise<{ status: 'skipped' } | { status: 'rejected'; reason: 'not-found' | 'not-open' }> {
+  const review = await db
+    .selectFrom('KnightsInquisitorReview')
+    .select('status')
+    .where('id', '=', input.reviewId)
+    .executeTakeFirst();
+  if (!review) return { status: 'rejected', reason: 'not-found' };
+  if (review.status !== 'open') return { status: 'rejected', reason: 'not-open' };
+  await db
+    .insertInto('KnightsInquisitorSkip')
+    .values({
+      reviewId: input.reviewId,
+      moderatorId: input.moderatorId,
+      createdAt: utc(deps.now()),
+    })
+    .onConflict((oc) => oc.columns(['reviewId', 'moderatorId']).doNothing())
+    .execute();
+  return { status: 'skipped' };
+}
+
+/**
+ * Rules an open review out as a skill check: closed `excluded` with no check added. The image keeps its level and the
+ * queue item is left alone, so the players' consensus stands.
+ */
+export async function dismissReview(
+  db: Kysely<DB>,
+  input: { reviewId: number; moderatorId: number },
+  deps: { now: () => Date }
+): Promise<
+  { status: 'dismissed' } | { status: 'rejected'; reason: 'not-found' | 'not-open' | 'claimed' }
+> {
+  const now = deps.now();
+  return db.transaction().execute(async (trx) => {
+    const review = await trx
+      .selectFrom('KnightsInquisitorReview')
+      .select(['id', 'status', 'claimedBy', 'claimExpiresAt'])
+      .where('id', '=', input.reviewId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!review) return { status: 'rejected' as const, reason: 'not-found' as const };
+    if (review.status !== 'open')
+      return { status: 'rejected' as const, reason: 'not-open' as const };
+    // A moderator mid-override holds it: their level may be on its way to the image.
+    if (claimHeldByOther(review, input.moderatorId, now))
+      return { status: 'rejected' as const, reason: 'claimed' as const };
+    await closeReview(trx, review.id, 'excluded', now);
+    return { status: 'dismissed' as const };
   });
 }

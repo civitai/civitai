@@ -9219,6 +9219,15 @@ model KnightsInquisitorVote {
   @@index([moderatorId, createdAt])
 }
 
+/// A moderator passing over an open inquisitor review; it stays open for the other moderators and is not served to this one again.
+model KnightsInquisitorSkip {
+  reviewId    Int
+  moderatorId Int
+  createdAt   DateTime @default(now())
+
+  @@id([reviewId, moderatorId])
+}
+
 /// An image with a known yes/no answer to one yes/no question (kind `bool`), curated by moderators for grading Acolytes. Never touches Knight+ consensus. The imageId foreign key (cascade) lives in the migration only, like the other Knights tables.
 model KnightsYesNoReference {
   id          Int             @id @default(autoincrement())

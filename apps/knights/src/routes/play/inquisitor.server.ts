@@ -7,8 +7,10 @@ import { setImageLevelAsModerator } from '$lib/server/inquisitor/main-app';
 import { OverrideWriteError } from '$lib/server/inquisitor/override-error';
 import {
   castReviewVote,
+  dismissReview,
   nextReview,
   sendToInquisitor,
+  skipReview,
   type ReviewVoteRejection,
 } from '$lib/server/inquisitor/review.service';
 import { queueDeps } from '$lib/server/queue/runtime';
@@ -145,5 +147,45 @@ export const inquisitorActions = {
       });
     }
     return { reviewed: 'sent' as const };
+  },
+
+  inquisitorSkip: async ({ request, locals }: RequestEvent) => {
+    await assertModerator(locals);
+    const reviewId = reviewIdFrom(await request.formData(), locals.user.id);
+    if (reviewId === null) {
+      return fail(400, { message: 'This page is out of date. Reload it to keep reviewing.' });
+    }
+    const result = await skipReview(
+      db,
+      { reviewId, moderatorId: locals.user.id },
+      { now: queueDeps.now }
+    );
+    if (result.status === 'rejected') {
+      return fail(409, { message: REJECTION_TEXT[result.reason], next: true });
+    }
+    return { reviewed: 'skipped' as const };
+  },
+
+  inquisitorDismiss: async ({ request, locals }: RequestEvent) => {
+    await assertModerator(locals);
+    const reviewId = reviewIdFrom(await request.formData(), locals.user.id);
+    if (reviewId === null) {
+      return fail(400, { message: 'This page is out of date. Reload it to keep reviewing.' });
+    }
+    const result = await dismissReview(
+      db,
+      { reviewId, moderatorId: locals.user.id },
+      { now: queueDeps.now }
+    );
+    if (result.status === 'rejected') {
+      return fail(409, {
+        message: REJECTION_TEXT[result.reason],
+        next: MOVE_ON.has(result.reason),
+      });
+    }
+    return {
+      reviewed: 'dismissed' as const,
+      message: 'Kept out of the skill checks. Here is the next one.',
+    };
   },
 };

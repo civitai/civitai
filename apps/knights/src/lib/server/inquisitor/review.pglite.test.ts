@@ -19,9 +19,11 @@ import {
 import {
   castReviewVote,
   closeIneligibleReviews,
+  dismissReview,
   nextReview,
   openReview,
   sendToInquisitor,
+  skipReview,
   sweepMissingReviews,
 } from './review.service';
 import { addSkillCheck } from '../skill-check/pool';
@@ -59,7 +61,7 @@ afterAll(() => pg.close());
 beforeEach(async () => {
   applyConsensus.mockClear();
   await pg.exec(
-    `TRUNCATE "ModActivity","KnightsInquisitorVote","KnightsInquisitorReview","KnightsReferenceImage","KnightsVote","KnightsQueueItem","NewOrderPlayer","Image","Post","ImageReport","Report","TextScanHold","TagsOnImageDetails" RESTART IDENTITY CASCADE`
+    `TRUNCATE "ModActivity","KnightsInquisitorSkip","KnightsInquisitorVote","KnightsInquisitorReview","KnightsReferenceImage","KnightsVote","KnightsQueueItem","NewOrderPlayer","Image","Post","ImageReport","Report","TextScanHold","TagsOnImageDetails" RESTART IDENTITY CASCADE`
   );
 });
 
@@ -834,5 +836,98 @@ describe('sending a review to the Inquisitors', () => {
       status: 'rejected',
       reason: 'not-open',
     });
+  });
+});
+
+describe('skipping a review', () => {
+  const skip = (reviewId: number, moderatorId: number) =>
+    skipReview(db, { reviewId, moderatorId }, { now: () => NOW });
+
+  it('serves the moderator the next review and never this one again, while it stays open for the others', async () => {
+    // Unvoted reviews are served newest first.
+    const older = await reviewed(1);
+    const newer = await reviewed(2);
+
+    expect(await skip(newer, MOD_A)).toEqual({ status: 'skipped' });
+
+    expect(reviewIdOf(await nextReview(db, { moderatorId: MOD_A }))).toBe(older);
+    expect(reviewIdOf(await nextReview(db, { moderatorId: MOD_B }))).toBe(newer);
+    expect((await reviewRow(newer)).status).toBe('open');
+    expect(await votesOn(newer)).toEqual([]);
+    expect(await moderatorStats(db, { moderatorId: MOD_A, now: NOW, poolCap: 500 })).toMatchObject({
+      waiting: 1,
+    });
+  });
+
+  it('takes a second skip of the same review without error', async () => {
+    const id = await reviewed(1);
+    await skip(id, MOD_A);
+    expect(await skip(id, MOD_A)).toEqual({ status: 'skipped' });
+    expect(await nextReview(db, { moderatorId: MOD_A })).toBeNull();
+  });
+
+  it('lets two moderators confirm a review a third one skipped', async () => {
+    const id = await reviewed(1);
+    await skip(id, MOD_C);
+    await vote(id, MOD_A, '4');
+    expect(await vote(id, MOD_B, '4')).toEqual({ status: 'confirmed' });
+    expect(await pool()).toEqual([
+      { imageId: 1, pool: 'skillCheck', source: 'inquisitor', answer: '4' },
+    ]);
+  });
+
+  it('refuses a review that is gone or no longer open, and records nothing', async () => {
+    const id = await reviewed(1);
+    await vote(id, MOD_A, '4');
+    await vote(id, MOD_B, '8');
+    expect(await skip(id, MOD_C)).toEqual({ status: 'rejected', reason: 'not-open' });
+    expect(await skip(999, MOD_C)).toEqual({ status: 'rejected', reason: 'not-found' });
+    expect((await pg.query(`SELECT count(*)::int n FROM "KnightsInquisitorSkip"`)).rows[0]).toEqual(
+      { n: 0 }
+    );
+  });
+});
+
+describe('ruling a review out as a skill check', () => {
+  const dismiss = (reviewId: number, moderatorId: number) =>
+    dismissReview(db, { reviewId, moderatorId }, { now: () => NOW });
+
+  it('closes the review as excluded, with no check added and the image and its queue item untouched', async () => {
+    const itemId = await settled(1);
+    await applyPendingResolutions(db, deps());
+    const reviewId = (await reviewOf(itemId))!.id;
+    await vote(reviewId, MOD_B, '4');
+    const snapshot = async () => [
+      (await pg.query(`SELECT * FROM "KnightsQueueItem"`)).rows,
+      (await pg.query(`SELECT * FROM "Image"`)).rows,
+    ];
+    const before = await snapshot();
+
+    expect(await dismiss(reviewId, MOD_A)).toEqual({ status: 'dismissed' });
+
+    expect(await reviewRow(reviewId)).toMatchObject({ status: 'excluded', confirmedValue: null });
+    expect((await reviewRow(reviewId)).closedAt).toEqual(NOW);
+    expect(await pool()).toEqual([]);
+    expect(await snapshot()).toEqual(before);
+    expect(await nextReview(db, { moderatorId: MOD_C })).toBeNull();
+  });
+
+  it('refuses while another moderator holds the review to write their level', async () => {
+    const id = await reviewed(1);
+    await pg.query(
+      `UPDATE "KnightsInquisitorReview" SET "claimedBy"=$1,"claimExpiresAt"=$2 WHERE id=$3`,
+      [MOD_B, new Date(NOW.getTime() + 60_000), id]
+    );
+    expect(await dismiss(id, MOD_A)).toEqual({ status: 'rejected', reason: 'claimed' });
+    expect((await reviewRow(id)).status).toBe('open');
+  });
+
+  it('refuses a review that is gone or no longer open', async () => {
+    const id = await reviewed(1);
+    await vote(id, MOD_A, '4');
+    await vote(id, MOD_B, '8');
+    expect(await dismiss(id, MOD_C)).toEqual({ status: 'rejected', reason: 'not-open' });
+    expect((await reviewRow(id)).status).toBe('split');
+    expect(await dismiss(999, MOD_C)).toEqual({ status: 'rejected', reason: 'not-found' });
   });
 });
