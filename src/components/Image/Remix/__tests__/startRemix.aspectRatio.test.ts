@@ -115,3 +115,19 @@ describe('startRemix on a video', () => {
     expect(setData.mock.calls[0][0].params.images[0].url).toContain('original=true');
   });
 });
+
+describe('startRemix with an engine override', () => {
+  it('opens the generator on the given engine instead of the rating-picked one', async () => {
+    await startRemix({
+      kind: 'edit',
+      image: image({ nsfwLevel: 1 }),
+      engine: { workflow: 'img2img:edit', ecosystemKey: 'Fibo2', modelVersionId: 77 },
+    });
+
+    expect(fetchGenerationData).toHaveBeenCalledWith({ type: 'modelVersion', id: 77 });
+    expect(setData.mock.calls[0][0].params).toMatchObject({
+      workflow: 'img2img:edit',
+      ecosystem: 'Fibo2',
+    });
+  });
+});

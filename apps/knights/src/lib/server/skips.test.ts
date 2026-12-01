@@ -7,9 +7,15 @@ describe('skippedFor', () => {
     await recordSkip(store, 7, { kind: 'queue', id: 3 }, new Date(1));
     await recordSkip(store, 7, { kind: 'hidden', id: 9 }, new Date(2));
     await recordSkip(store, 7, { kind: 'yesno', id: 5 }, new Date(3));
-    await recordSkip(store, 8, { kind: 'queue', id: 4 }, new Date(4));
+    await recordSkip(store, 7, { kind: 'review', id: 2 }, new Date(4));
+    await recordSkip(store, 8, { kind: 'queue', id: 4 }, new Date(5));
 
-    expect(await skippedFor(store, 7)).toEqual({ queue: [3], hidden: [9], yesno: [5] });
+    expect(await skippedFor(store, 7)).toEqual({
+      queue: [3],
+      hidden: [9],
+      yesno: [5],
+      review: [2],
+    });
   });
 
   it('serves as if nothing was skipped when the store is down', async () => {
@@ -23,7 +29,7 @@ describe('skippedFor', () => {
       },
     };
 
-    expect(await skippedFor(down, 7)).toEqual({ queue: [], hidden: [], yesno: [] });
+    expect(await skippedFor(down, 7)).toEqual({ queue: [], hidden: [], yesno: [], review: [] });
     await expect(recordSkip(down, 7, { kind: 'queue', id: 1 }, new Date())).resolves.toBe(false);
     expect(log).toHaveBeenCalled();
   });
@@ -39,7 +45,12 @@ describe('a store that never answers', () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     log.mockClear();
 
-    expect(await skippedFor(silent, 7, 10)).toEqual({ queue: [], hidden: [], yesno: [] });
+    expect(await skippedFor(silent, 7, 10)).toEqual({
+      queue: [],
+      hidden: [],
+      yesno: [],
+      review: [],
+    });
     expect(await recordSkip(silent, 7, { kind: 'queue', id: 1 }, new Date(), 10)).toBe(false);
     expect(log).toHaveBeenCalledTimes(2);
   });
@@ -47,7 +58,7 @@ describe('a store that never answers', () => {
 
 describe('redisSkipStore', () => {
   it('writes and reads one sorted set per player', async () => {
-    const eval_ = vi.fn(async (_script: string, _options: unknown) => ['q:3', 'h:9']);
+    const eval_ = vi.fn(async (_script: string, _options: unknown) => ['q:3', 'h:9', 'r:2']);
     const store = redisSkipStore(() => ({ eval: eval_ }));
 
     await store.add(7, { kind: 'queue', id: 3 }, new Date(5));
@@ -60,6 +71,7 @@ describe('redisSkipStore', () => {
     expect(listed).toEqual([
       { kind: 'queue', id: 3 },
       { kind: 'hidden', id: 9 },
+      { kind: 'review', id: 2 },
     ]);
   });
 });

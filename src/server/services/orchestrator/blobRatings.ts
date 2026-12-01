@@ -1,8 +1,10 @@
+import {
+  internalOrchestratorClient,
+  createOrchestratorClient,
+} from '~/server/services/orchestrator/client';
 import { headBlob, NsfwLevel } from '@civitai/orchestration-client';
-import { env } from '~/env/server';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { redis, REDIS_KEYS, type RedisKeyTemplateCache } from '~/server/redis/client';
-import { createOrchestratorClient } from '~/server/services/orchestrator/client';
 import { fetchThroughCache } from '~/server/utils/cache-helpers';
 import { parseBlobVerdictHeaders } from '~/shared/orchestrator/blob-verdict-headers';
 
@@ -101,7 +103,7 @@ async function headBlobState(blobId: string): Promise<BlobState> {
   let response: Response | undefined;
   try {
     ({ response } = await headBlob({
-      client: createOrchestratorClient(env.ORCHESTRATOR_ACCESS_TOKEN),
+      client: internalOrchestratorClient,
       path: { blobId },
       signal: AbortSignal.timeout(BLOB_STATE_HEAD_TIMEOUT_MS),
     }));

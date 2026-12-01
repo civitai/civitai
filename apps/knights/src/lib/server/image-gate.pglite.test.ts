@@ -12,6 +12,7 @@ import {
   TABLE_OWNER,
 } from '../../test/pglite-kysely';
 import { KNIGHTS_APP_ROLE } from '../../test/knights-app-grants';
+import { minorSafetyBannedOwnerSql, postHeldImageSql } from '@civitai/shared/held-url';
 import { seedImage } from '../../test/seed';
 import {
   EXCLUSION_TABLES,
@@ -604,4 +605,127 @@ describe('imageGate, the way Knights reads the gate', () => {
     await seedImage(pg, 1);
     expect((await topLevelScans('servable', unfenced)).length).toBeGreaterThan(2);
   });
+});
+
+describe('"KnightsImageGate" on an image whose post, model or owner is held', () => {
+  const ALL_OUT = {
+    servable: false,
+    sweepServable: false,
+    skillCheckEligible: false,
+    skillCheckLasting: false,
+    modReviewContent: false,
+  };
+  const ALL_IN = {
+    servable: true,
+    sweepServable: true,
+    skillCheckEligible: true,
+    skillCheckLasting: true,
+    modReviewContent: true,
+  };
+  const onModel = async (id: number, table: 'Model' | 'ModelVersion', reason: string) => {
+    await pg.query(`INSERT INTO "Model" ("id") VALUES (900)`);
+    await pg.query(`INSERT INTO "ModelVersion" ("id","modelId") VALUES (901, 900)`);
+    await pg.query(`UPDATE "Post" SET "modelVersionId"=901 WHERE id=$1`, [id]);
+    await pg.query(`UPDATE "${table}" SET meta=$1`, [{ unpublishedReason: reason }]);
+  };
+  const hold = async (entityType: string, entityId: number, status: string, label = 'csam') =>
+    pg.query(
+      `INSERT INTO "TextScanHold" ("entityType","entityId","status","label") VALUES ($1,$2,$3,$4)`,
+      [entityType, entityId, status, label]
+    );
+  const ownerBanned = async (id: number, reasonCode: string | null) => {
+    await pg.query(`INSERT INTO "User" ("id","bannedAt","meta") VALUES (45, now(), $1)`, [
+      reasonCode ? { banDetails: { reasonCode } } : null,
+    ]);
+    await pg.query(`UPDATE "Image" SET "userId"=45 WHERE id=$1`, [id]);
+  };
+
+  const heldCases: [string, (id: number) => Promise<unknown>][] = [
+    [
+      'its post removed by a CSAM text hold',
+      (id) =>
+        pg.query(
+          `UPDATE "Post" SET metadata='{"unpublishedReason":"csam-text-hold"}' WHERE id=$1`,
+          [id]
+        ),
+    ],
+    ['its model unpublished as mature-underage', (id) => onModel(id, 'Model', 'mature-underage')],
+    [
+      'its version unpublished as photo-real-underage',
+      (id) => onModel(id, 'ModelVersion', 'photo-real-underage'),
+    ],
+    [
+      'its post text flagged CSAM-held',
+      (id) =>
+        pg.query(`INSERT INTO "PostText" ("id","postId","csamHeld") VALUES (70,$1,true)`, [id]),
+    ],
+    [
+      'a pending CSAM hold on its post text',
+      async (id) => {
+        await pg.query(`INSERT INTO "PostText" ("id","postId") VALUES (70,$1)`, [id]);
+        await hold('PostText', 70, 'Pending');
+      },
+    ],
+    ['a confirmed CSAM hold on its lyrics (a song)', (id) => hold('TrackLyrics', id, 'Confirmed')],
+    ['a confirmed CSAM hold on its post', (id) => hold('Post', id, 'Confirmed')],
+    [
+      'a pending CSAM hold on its model',
+      async (id) => {
+        await onModel(id, 'Model', 'other');
+        await hold('Model', 900, 'Pending');
+      },
+    ],
+    ['its owner banned for minor safety', (id) => ownerBanned(id, 'SexualMinor')],
+    // Fail-closed on purpose (civitai/civitai#11184): a ban with no readable reason counts as a minor-safety ban.
+    ['its owner banned for no recorded reason', (id) => ownerBanned(id, null)],
+  ];
+
+  const controlCases: [string, (id: number) => Promise<unknown>][] = [
+    [
+      'its post unpublished for another reason',
+      (id) =>
+        pg.query(`UPDATE "Post" SET metadata='{"unpublishedReason":"other"}' WHERE id=$1`, [id]),
+    ],
+    ['its model unpublished for another reason', (id) => onModel(id, 'Model', 'other')],
+    ['a dismissed CSAM hold on its post', (id) => hold('Post', id, 'Dismissed')],
+    [
+      'a confirmed hold on its post for another label',
+      (id) => hold('Post', id, 'Confirmed', 'modelRules'),
+    ],
+    ['its owner banned for another reason', (id) => ownerBanned(id, 'Spam')],
+  ];
+
+  /** The view as it was before the post and owner legs: what the controls must still answer. */
+  const WITHOUT = 'KnightsImageGateWithoutPostOwner';
+  beforeAll(async () => {
+    let without = imageGateViewSql();
+    for (const leg of [postHeldImageSql('img'), minorSafetyBannedOwnerSql('img')]) {
+      expect(without.split(leg).length).toBe(IMAGE_GATE_COLUMNS.length + 1);
+      without = without.split(leg).join('false');
+    }
+    await pg.exec(`CREATE VIEW "${WITHOUT}" AS ${without};
+      GRANT SELECT ON "${WITHOUT}" TO ${KNIGHTS_APP_ROLE};`);
+  });
+  afterAll(() => pg.exec(`DROP VIEW "${WITHOUT}"`));
+  beforeEach(async () => {
+    await pg.exec(`TRUNCATE "PostText" RESTART IDENTITY`);
+  });
+
+  it.each(heldCases)('%s: out of every column', async (_label, apply) => {
+    await seedPair(apply);
+    const answers = await fromView([1, 2]);
+    expect(answers.get(1)).toEqual(ALL_IN);
+    expect(answers.get(2)).toEqual(ALL_OUT);
+    expect(answers).toEqual(await fromTables([1, 2]));
+    // Without the new legs some column would still serve it: the case tests them.
+    expect((await fromView([2], WITHOUT)).get(2)).not.toEqual(ALL_OUT);
+  });
+
+  it.each(controlCases)(
+    '%s: answers as without the new legs (the control)',
+    async (_label, apply) => {
+      await seedPair(apply);
+      expect(await fromView([1, 2])).toEqual(await fromView([1, 2], WITHOUT));
+    }
+  );
 });

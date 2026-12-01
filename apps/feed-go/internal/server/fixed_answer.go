@@ -50,6 +50,8 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 		return s.V1ImagesServeMethods
 	case nodeanswer.V1ModelsAuthedOnly:
 		return s.V1ModelsAnswerAuthOnly
+	case nodeanswer.V1ModelsOwnListUnauthorized:
+		return s.V1ModelsServeOwnList
 	case nodeanswer.V1ModelsPageLimit:
 		return s.V1ModelsAnswerPageLimit
 	case nodeanswer.V1ModelsInputInvalid:
@@ -82,8 +84,27 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 		return s.InfiniteServeInputEnvelope
 	case nodeanswer.TRPCMalformed:
 		return s.TRPCAnswerMalformed
+	case nodeanswer.GallerySort:
+		// Marked only with the port on (feed.GalleryPorts.UnmappedSorts).
+		return s.galleryPorts().UnmappedSorts
 	case nodeanswer.SearchMethod:
 		return s.SearchAnswerMethod
+	case nodeanswer.SearchInvalid:
+		return s.SearchAnswerInvalid
+	case nodeanswer.SearchUpstreamRejection:
+		return s.SearchAnswerUpstreamRejection
+	case nodeanswer.SearchRateLimited:
+		return s.SearchAnswerRateLimited
+	case nodeanswer.SearchBodyParser:
+		return s.SearchAnswerBodyParser
+	case nodeanswer.InfiniteFeedRefused:
+		return s.InfiniteAnswerFeedRefused
+	case nodeanswer.InfiniteUserNotFound:
+		return s.InfiniteServeUsernameMiss
+	case nodeanswer.InfiniteInputSort:
+		return s.InfiniteAnswerInputSort
+	case nodeanswer.SearchBanned:
+		return s.SearchAnswerBanned
 	}
 	return false
 }
@@ -91,7 +112,7 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 // v1FixedKinds are the kinds each REST route can answer; any other kind on that route is handed back.
 var v1FixedKinds = map[string][]nodeanswer.Kind{
 	EndpointV1Models: {
-		nodeanswer.V1ModelsMethod, nodeanswer.V1ModelsAuthedOnly, nodeanswer.V1ModelsPageLimit,
+		nodeanswer.V1ModelsMethod, nodeanswer.V1ModelsAuthedOnly, nodeanswer.V1ModelsOwnListUnauthorized, nodeanswer.V1ModelsPageLimit,
 		nodeanswer.V1ModelsInputInvalid, nodeanswer.V1ModelsQueryPage, nodeanswer.V1ModelsRecentlyAdded,
 		nodeanswer.V1ModelsUserNotFound,
 	},
@@ -446,6 +467,14 @@ func (s *Server) answerTRPCFixed(ctx context.Context, span trace.Span, start tim
 		e = infiniteNoInputError
 	case a.Kind == nodeanswer.TRPCMalformed:
 		// The app's status and code, this service's message (malformedAnswer).
+		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
+	case endpoint == EndpointInfinite && (a.Kind == nodeanswer.InfiniteFeedRefused ||
+		a.Kind == nodeanswer.InfiniteUserNotFound || a.Kind == nodeanswer.InfiniteInputSort):
+		// The app's own BAD_REQUEST / NOT_FOUND (answerWithoutFeed's, getAllImagesIndex's), and the
+		// input schema's BAD_REQUEST with this service's message.
+		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
+	case a.Kind == nodeanswer.GallerySort && endpoint == EndpointAsPosts:
+		// The app's own BAD_REQUEST, message included (answerWithoutFeed's throwBadRequestError).
 		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
 	default:
 		return false

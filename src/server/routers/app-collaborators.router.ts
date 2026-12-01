@@ -1,5 +1,6 @@
 import { TRPCError } from '@trpc/server';
 
+import { assertNotImpersonating } from '~/server/auth/refuse-while-impersonating';
 import {
   getAppEarningsSchema,
   getPendingAppTransferSchema,
@@ -15,7 +16,7 @@ import {
 } from '~/server/schema/blocks/app-collaborator.schema';
 import { enforceAppBlocksAuthorFlag } from '~/server/trpc/app-blocks-author.middleware';
 import { rateLimit } from '~/server/middleware.trpc';
-import { appDeveloperProcedure, protectedProcedure, router } from '~/server/trpc';
+import { appDeveloperProcedure, middleware, protectedProcedure, router } from '~/server/trpc';
 import type { SessionUser } from '~/types/session';
 import { usageLimits } from '~/shared/constants/usage-limits';
 
@@ -101,6 +102,16 @@ function assertNotBanned(user: SessionUser | undefined): void {
   }
 }
 
+const COLLABORATORS_REFUSED = "App collaborators can't be changed while impersonating";
+const TRANSFER_REFUSED = "App ownership can't be transferred while impersonating";
+
+/** Ahead of the rate limit, so a refused impersonated call is not counted against the user. */
+const rejectImpersonation = (message: string) =>
+  middleware(({ ctx, next }) => {
+    assertNotImpersonating(ctx, message);
+    return next();
+  });
+
 export const appCollaboratorsRouter = router({
   // -------------------------------------------------------------------------
   // OWNER: seat management.
@@ -111,6 +122,7 @@ export const appCollaboratorsRouter = router({
    * (notification only). Rate-limited so an owner cannot spray invitations.
    */
   invite: appDeveloperProcedure
+    .use(rejectImpersonation(COLLABORATORS_REFUSED))
     .use(rateLimit(usageLimits('apps.collaborator-invites')))
     .input(inviteAppCollaboratorSchema)
     .mutation(async ({ ctx, input }) => {
@@ -188,6 +200,7 @@ export const appCollaboratorsRouter = router({
     .use(enforceAppBlocksAuthorFlag)
     .input(respondToAppInviteSchema)
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, COLLABORATORS_REFUSED);
       if (input.accept) assertNotBanned(ctx.user as SessionUser);
       const { respondToInvite } = await import('~/server/services/blocks/app-collaborator.service');
       return run(() =>
@@ -358,6 +371,7 @@ export const appCollaboratorsRouter = router({
    * pending offer confers ZERO capability on the recipient.
    */
   initiateTransfer: appDeveloperProcedure
+    .use(rejectImpersonation(TRANSFER_REFUSED))
     .use(rateLimit(usageLimits('apps.ownership-transfers')))
     .input(initiateAppTransferSchema)
     .mutation(async ({ ctx, input }) => {
@@ -382,6 +396,7 @@ export const appCollaboratorsRouter = router({
     .use(enforceAppBlocksAuthorFlag)
     .input(transferIdSchema)
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, TRANSFER_REFUSED);
       assertNotBanned(ctx.user as SessionUser);
       const { acceptTransfer } = await import(
         '~/server/services/blocks/app-ownership-transfer.service'

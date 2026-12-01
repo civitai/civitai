@@ -9,7 +9,7 @@ import { preserveBlob } from '~/server/services/generator-evidence/preserve-blob
 const config = {
   base: 'https://orchestrator.example.invalid',
   origin: 'https://orchestrator.example.invalid',
-  token: 'test-token',
+  token: async () => 'test-token',
 };
 const BLOB = 'ABCDEF0123456789.png';
 const bytes = Buffer.from('original bytes of the file');

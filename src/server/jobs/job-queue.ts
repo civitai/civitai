@@ -146,6 +146,7 @@ const updateNsfwLevelJob = createJob('update-nsfw-levels', '*/1 * * * *', async 
       comicProjectIds,
       model3dIds,
       serviceOfferingIds: relatedEntities.serviceOfferingIds,
+      crucibleIds: relatedEntities.crucibleIds,
     });
 
     const processed = new Set<EntityType>([

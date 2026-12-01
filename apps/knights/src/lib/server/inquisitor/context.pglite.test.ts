@@ -113,12 +113,14 @@ describe('moderatorStats', () => {
       votesThisWeek: 2,
       waiting: 1,
       waitingMore: false,
+      waitingByLevel: { '1': 0, '2': 0, '4': 1, '8': 0, '16': 0 },
       agreementRate: 0.5,
     });
     expect(await moderatorStats(db, { moderatorId: 999, now: NOW })).toEqual({
       votesThisWeek: 0,
       waiting: 2,
       waitingMore: false,
+      waitingByLevel: { '1': 0, '2': 0, '4': 2, '8': 0, '16': 0 },
       agreementRate: null,
     });
   });

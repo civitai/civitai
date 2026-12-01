@@ -1,5 +1,6 @@
 import { sql, type Kysely, type RawBuilder } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
+import { csamReportListedImageIdsSql } from '@civitai/shared/held-media';
 
 const SET_ASIDE_TABLE = 'CsamQueueSetAside';
 
@@ -77,19 +78,15 @@ export function outOfCsamQueuePending(image: string, setAside: SetAsideState) {
   return sql<boolean>`(${listedInSentImageReport(image)} or ${setAsideCounts(image, setAside)})`;
 }
 
-/** Listed as `{ id }` in any CSAM report on the image's owner, sent or not, whatever its send
- *  recorded: a moderator already chose to report it. */
+/** Listed in any CSAM report on the image's owner, sent or not, whatever its send recorded: a
+ *  moderator already chose to report it. */
 function listedInAnyCsamReport(image: string) {
-  const col = (name: string) => sql.ref(`${image}.${name}`);
-  return sql<boolean>`exists (
-    select 1
-    from "CsamReport" r
-    cross join lateral jsonb_array_elements(
-      case when jsonb_typeof(r.images) = 'array' then r.images else '[]'::jsonb end
-    ) e
-    where r."userId" = ${col('userId')}
-      and e ->> 'id' = ${col('id')}::text
-  )`;
+  // lr, le and listed are the shared listing's own aliases: one of them would bind inside it.
+  if (!/^[a-z_][a-z0-9_]*$/i.test(image) || /^(lr|le|listed)$/i.test(image))
+    throw new Error(`Bad table alias: ${image}`);
+  return sql<boolean>`(${sql.ref(`${image}.id`)})::text in (${sql.raw(
+    csamReportListedImageIdsSql((report) => `${report}."userId" = "${image}"."userId"`)
+  )})`;
 }
 
 /**

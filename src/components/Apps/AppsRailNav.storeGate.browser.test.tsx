@@ -208,7 +208,7 @@ describe('the rail — store-visibility gate matches resolveAppsPageAccess', () 
       'My apps',
       'Activity',
       'Invites',
-      'Revenue',
+      'Dashboard',
       'Marketplace',
       'Build',
       'Review',
@@ -367,7 +367,7 @@ describe('the rail — a store-only viewer gets the two store entries, and no Bu
  *   • Build       — `canBuild` is false without store access;
  *   • Marketplace — `canSeeStore` is false, and `/apps` would 404 them anyway (that tab
  *                   was the KNOWN exposure this change closed);
- *   • Installed / Invites / Revenue / Review — driven by `getNavSummary`, whose `enabled`
+ *   • Installed / Invites / Dashboard / Review — driven by `getNavSummary`, whose `enabled`
  *                   requires `appBlocks`, itself one of the store disjuncts.
  * Every row is unreachable for them, so the `< 2` collapse would return `null` a moment
  * later regardless — the gate just gets there first. The old bar was two tabs into two
@@ -474,7 +474,7 @@ describe('the rail — the getNavSummary query gate stays on appBlocks', () => {
     await expect.element(link('Marketplace')).toBeInTheDocument();
     expect(mocks.navSummaryEnabled.length).toBeGreaterThan(0); // the hook did run
     expect(mocks.navSummaryEnabled.every((e) => e === false)).toBe(true);
-    for (const name of ['Activity', 'Invites', 'Revenue', 'Review']) {
+    for (const name of ['Activity', 'Invites', 'Dashboard', 'Review']) {
       expect(link(name).elements()).toHaveLength(0);
     }
   });

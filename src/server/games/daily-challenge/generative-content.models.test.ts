@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { llm, router } = vi.hoisted(() => ({
-  llm: { getJsonCompletion: vi.fn() },
+  llm: { getJsonCompletion: vi.fn(), getJsonCompletionWithUsage: vi.fn() },
   router: { getJsonCompletion: vi.fn(), getJsonCompletionWithUsage: vi.fn() },
 }));
 vi.mock('~/server/services/ai/civitai-llm', () => ({ civitaiLLM: llm }));
@@ -27,7 +27,7 @@ describe('generateWinners model', () => {
   beforeEach(() => vi.clearAllMocks());
 
   it('picks winners on civitai/qwen3.8 by default', async () => {
-    llm.getJsonCompletion.mockResolvedValue(picks);
+    llm.getJsonCompletionWithUsage.mockResolvedValue({ content: picks, usage: {} });
 
     const result = await generateWinners(input);
 
@@ -36,7 +36,7 @@ describe('generateWinners model', () => {
   });
 
   it('falls back to GPT-6 Luna on OpenRouter when the default model fails', async () => {
-    llm.getJsonCompletion.mockRejectedValue(new Error('Civitai LLM error 504'));
+    llm.getJsonCompletionWithUsage.mockRejectedValue(new Error('Civitai LLM error 504'));
     router.getJsonCompletionWithUsage.mockResolvedValue({ content: picks, usage: {} });
 
     const result = await generateWinners(input);
@@ -51,7 +51,7 @@ describe('generateWinners model', () => {
     await expect(generateWinners({ ...input, model: 'xiaomi/mimo-v2.5' })).rejects.toThrow(
       'Provider returned error'
     );
-    expect(llm.getJsonCompletion).not.toHaveBeenCalled();
+    expect(llm.getJsonCompletionWithUsage).not.toHaveBeenCalled();
   });
 });
 

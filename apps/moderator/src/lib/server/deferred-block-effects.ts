@@ -1,6 +1,7 @@
 import { sql } from '@civitai/db/kysely';
 import { isFeedbackCaptureOwner } from '@civitai/shared/feedback-capture';
 import { blockedForNamesCsam } from '@civitai/shared/csam-blocked-for';
+import { CSAM_REPORT_LISTED_IMAGE_IDS_SQL } from '@civitai/shared/held-media';
 import type { Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { OPEN_REPORT_STATUSES } from '@civitai/db-queries/image-removal-confirmation';
@@ -94,12 +95,9 @@ async function ownersWithNoticeWithheld(ownerIds: number[]): Promise<Set<number>
 async function imagesInCsamReport(imageIds: number[]): Promise<Set<number>> {
   try {
     const { rows } = await sql<{ id: number }>`
-      SELECT DISTINCT (e ->> 'id')::int AS id
-      FROM "CsamReport" c
-      CROSS JOIN LATERAL jsonb_array_elements(
-        CASE WHEN jsonb_typeof(c.images) = 'array' THEN c.images ELSE '[]'::jsonb END
-      ) e
-      WHERE e ->> 'id' = ANY(${imageIds.map(String)}::text[])
+      SELECT DISTINCT (listed.id)::int AS id
+      FROM (${sql.raw(CSAM_REPORT_LISTED_IMAGE_IDS_SQL)}) listed
+      WHERE listed.id = ANY(${imageIds.map(String)}::text[])
     `.execute(dbWrite);
     return new Set(rows.map((r) => r.id));
   } catch (e) {

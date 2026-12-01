@@ -43,6 +43,7 @@
     IconVersions,
     IconExternalLink,
   } from '@tabler/icons-svelte';
+  import TrainingQueueStatus from '$lib/components/TrainingQueueStatus.svelte';
   import TrainingTrace from '$lib/components/TrainingTrace.svelte';
   import LossGraph from '$lib/components/LossGraphElements.svelte';
   import RunLog from '$lib/components/RunLogElements.svelte';
@@ -854,7 +855,7 @@
   </header>
   </civitai-card>
 
-  {#if d.state === 'training'}
+  {#if d.state === 'training' && !d.queue}
     <civitai-card padding="md" with-border>
       <div class="mb-2 flex items-center justify-between text-sm">
         <span class="flex items-center gap-2 font-semibold text-dark-0">
@@ -869,11 +870,18 @@
     </civitai-card>
   {/if}
 
-  {#if d.state === 'training' && d.liveTraceUrl}
+  {#if d.state === 'training' && d.queue}
+    <TrainingQueueStatus queue={d.queue} />
+  {:else if d.state === 'training' && d.liveTraceUrl}
     <!-- Key on the run, not the epoch: the panel persists across epoch switches (holding its last view) but
          resets cleanly when navigating to a different training. -->
     {#key d.workflowId}
-      <TrainingTrace traceUrl={d.liveTraceUrl} plannedEpochs={d.plannedEpochs ?? null} {currentEpoch} />
+      <TrainingTrace
+        traceUrl={d.liveTraceUrl}
+        plannedEpochs={d.plannedEpochs ?? null}
+        {currentEpoch}
+        startedAt={d.startedAt ?? null}
+      />
     {/key}
   {/if}
 
@@ -920,7 +928,7 @@
       {#if d.state === 'training'}
         <div class="flex items-center justify-center gap-2 text-sm font-medium text-primary">
           <span class="h-2.5 w-2.5 animate-pulse rounded-full bg-primary"></span>
-          Training in progress
+          {d.queue ? 'Waiting to start' : 'Training in progress'}
         </div>
         <p class="mx-auto mt-2 max-w-md text-sm text-dark-2">
           {#if d.plannedEpochs}0 of {d.plannedEpochs} checkpoints so far — {/if}sample images and

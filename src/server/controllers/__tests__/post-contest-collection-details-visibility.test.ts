@@ -132,6 +132,36 @@ describe('post.getContestCollectionDetails visibility', () => {
     expect(itemImageIds(await detailsFor(MOD))).toEqual([SHOWN, HIDDEN]);
   });
 
+  it('serves the collection cover with only that it is held, to a moderator too', async () => {
+    postIs({});
+    m.getCollectionById.mockResolvedValue({
+      id: COLLECTION_ID,
+      mode: CollectionMode.Contest,
+      type: CollectionType.Image,
+      image: {
+        id: 70,
+        needsReview: 'csam',
+        blockedFor: 'csam',
+        metadata: {
+          width: 1,
+          ruleId: 'rule-csam-1',
+          ruleReason: 'csam hold',
+          blockPublishedAppId: 7,
+        },
+      },
+    });
+    for (const viewer of [STRANGER, MOD]) {
+      const result = await detailsFor(viewer);
+      expect(result.collection?.image).toMatchObject({
+        id: 70,
+        needsReview: 'review',
+        blockedFor: null,
+        metadata: { width: 1 },
+      });
+      expect(JSON.stringify(result)).not.toMatch(/csam|ruleId|ruleReason|blockPublishedAppId/i);
+    }
+  });
+
   it('computes permissions for the signed-in viewer, not as signed out', async () => {
     postIs({});
     expect((await detailsFor(STRANGER)).permissions).toMatchObject({ userId: STRANGER!.id });

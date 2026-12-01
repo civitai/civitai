@@ -519,3 +519,31 @@ func TestPresenceProbeDefaultClock(t *testing.T) {
 		t.Fatalf("misses %v from a nil answer", p.Misses())
 	}
 }
+
+// With 'metaSelect' (MetaSelect) the probe reads each image's image-meta key as Page does, and counts
+// a key the fixture does not hold as a miss; without it no image-meta key is read.
+func TestPresenceMetaSelect(t *testing.T) {
+	req := pageRequest()
+	req.MetaSelect = true
+	s, r, _ := basePageFixture(t).load()
+	keys := recordKeys(r)
+	got, err := s.Presence(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int{CacheBasicUsers: 1, CacheProfilePictures: 1, CacheThumbnails: 1, CacheCosmetics: 3, MissImageMeta: 4}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("misses %v, want %v", got, want)
+	}
+	if read := strings.Join(keys(), " "); !strings.Contains(read, pageNS+KeyImageMeta+":11") || !strings.Contains(read, pageNS+KeyImageMeta+":14") {
+		t.Fatalf("image-meta keys not read: %v", read)
+	}
+	s, r, _ = basePageFixture(t).load()
+	keys = recordKeys(r)
+	if _, err := s.Presence(context.Background(), pageRequest()); err != nil {
+		t.Fatal(err)
+	}
+	if read := strings.Join(keys(), " "); strings.Contains(read, KeyImageMeta) {
+		t.Fatalf("without metaSelect an image-meta key was read: %v", read)
+	}
+}

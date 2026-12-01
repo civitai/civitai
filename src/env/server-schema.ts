@@ -399,6 +399,17 @@ export const serverSchema = z
     // Optional cookie domain override for cross-subdomain session sharing (e.g., PR previews)
     // When set, session cookies will use this domain (e.g., ".civitaic.com") instead of the hostname
     NEXTAUTH_COOKIE_DOMAIN: z.string().optional(),
+    // Qdrant, read-only, for the auto-feature selector's vector reads (`curation-vectors.ts`).
+    // Unset: the selector skips its run when the exclusion flag is on.
+    QDRANT_URL: z.url().optional(),
+    QDRANT_API_KEY: z.string().optional(),
+    // The selector's rating head (head.json) and pre-empt policy ({ classes, minProb }), JSON. Private
+    // deployment config. Unset: the selector skips its run when the exclusion flag is on.
+    CURATION_HEAD_JSON: z.string().optional(),
+    CURATION_PREEMPT_POLICY: z.string().optional(),
+    // Private excluded tag ids for the selector's gate, comma-separated. Unset: the selector skips
+    // unless the exclusion flag is off.
+    CURATION_EXCLUDED_TAG_IDS: z.string().optional(),
     CLICKHOUSE_HOST: isProd ? z.string() : z.string().optional(),
     CLICKHOUSE_USERNAME: isProd ? z.string() : z.string().optional(),
     CLICKHOUSE_PASSWORD: isProd ? z.string() : z.string().optional(),
@@ -632,6 +643,9 @@ export const serverSchema = z
     ORCHESTRATOR_ENDPOINT: isProd ? z.url() : z.url().optional(),
     ORCHESTRATOR_MODE: z.string().default('dev'),
     ORCHESTRATOR_ACCESS_TOKEN: z.string().default(''),
+    // The site's auth-hub service client for orchestrator calls; when set, replaces ORCHESTRATOR_ACCESS_TOKEN.
+    ORCHESTRATOR_CLIENT_ID: z.string().optional(),
+    ORCHESTRATOR_CLIENT_SECRET: z.string().optional(),
     // The orchestrator's own credential for the mini model-version endpoint's epoch arm. Unset: inert.
     ORCHESTRATOR_SERVICE_TOKEN: z.string().optional(),
     // Local-dev opt-in for /api/training-studio/host to hand the shared ORCHESTRATOR_ACCESS_TOKEN
@@ -882,9 +896,6 @@ export const serverSchema = z
     CSAM_BUCKET_NAME: z.string().default(''),
     CSAM_UPLOAD_REGION: z.string().default(''),
     CSAM_UPLOAD_ENDPOINT: z.string().default(''),
-    // Who a moderator tells privately about what a CSAM report can't carry. SERVER ONLY: it is rendered
-    // into mod-only responses and must never ship in the client bundle. Empty falls back to a role and alerts mods.
-    CSAM_PRIVATE_CONTACT: z.string().default(''),
     // Personal-data export archives: a private bucket of their own (short lifecycle), never a
     // prefix of another. All optional: the export job logs an error and builds nothing without them.
     PERSONAL_DATA_EXPORT_ENDPOINT: z.string().default(''),

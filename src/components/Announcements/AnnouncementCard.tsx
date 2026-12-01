@@ -143,7 +143,11 @@ export function AnnouncementCard({
             <ImageGuard2 image={cover}>
               {(safe) =>
                 !safe ? (
-                  <MediaHash {...cover} style={{ width: '100%', height: '100%' }} />
+                  <>
+                    {/* Under the hash, so a cover without one still reads as blurred. */}
+                    <div className="absolute inset-0 bg-dark-6" />
+                    <MediaHash {...cover} style={{ width: '100%', height: '100%' }} />
+                  </>
                 ) : (
                   <EdgeMedia
                     src={cover.url}

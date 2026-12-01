@@ -44,7 +44,7 @@ const MIGRATIONS = [
   )
 );
 
-const migrationPath = (name: string) =>
+export const migrationPath = (name: string) =>
   fileURLToPath(
     new URL(
       `../../../../packages/civitai-db-schema/prisma/migrations/${name}/migration.sql`,
@@ -61,7 +61,7 @@ export const IMAGE_GATE_REVOKES_MIGRATION = migrationPath(
 
 /** The migration carrying the current "KnightsImageGate" SQL. */
 export const IMAGE_GATE_MIGRATION = migrationPath(
-  '20271210120200_knights_image_gate_csam_comma_list'
+  '20271231210500_knights_image_gate_post_owner_holds'
 );
 
 /** Points the main site's knights-new-order leaderboard row at this app's votes. */
@@ -151,13 +151,15 @@ CREATE TABLE "Model" (
   "poi" BOOLEAN NOT NULL DEFAULT false,
   "status" TEXT NOT NULL DEFAULT 'Published',
   "availability" TEXT NOT NULL DEFAULT 'Public',
-  "deletedAt" TIMESTAMP(3)
+  "deletedAt" TIMESTAMP(3),
+  "meta" JSONB
 );
 CREATE TABLE "ModelVersion" (
   "id" INTEGER PRIMARY KEY,
   "modelId" INTEGER NOT NULL,
   "status" TEXT NOT NULL DEFAULT 'Published',
-  "availability" TEXT NOT NULL DEFAULT 'Public'
+  "availability" TEXT NOT NULL DEFAULT 'Public',
+  "meta" JSONB
 );
 CREATE TABLE "ImageResourceNew" ("imageId" INTEGER NOT NULL, "modelVersionId" INTEGER NOT NULL, PRIMARY KEY ("imageId", "modelVersionId"));
 CREATE TABLE "ScanLabelItem" (
@@ -224,13 +226,21 @@ CREATE TABLE "TextScanHold" (
   "id" SERIAL PRIMARY KEY,
   "entityType" TEXT NOT NULL,
   "entityId" INTEGER NOT NULL,
-  "status" TEXT NOT NULL DEFAULT 'Pending'
+  "status" TEXT NOT NULL DEFAULT 'Pending',
+  -- Not 'csam' by default: a CSAM hold also takes the image out of every gate column.
+  "label" TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE "Post" (
   "id" INTEGER PRIMARY KEY,
   "publishedAt" TIMESTAMP(3),
   "availability" TEXT NOT NULL DEFAULT 'Public',
-  "modelVersionId" INTEGER
+  "modelVersionId" INTEGER,
+  "metadata" JSONB NOT NULL DEFAULT '{}'
+);
+CREATE TABLE "PostText" (
+  "id" INTEGER PRIMARY KEY,
+  "postId" INTEGER NOT NULL,
+  "csamHeld" BOOLEAN NOT NULL DEFAULT false
 );
 CREATE TABLE "NewOrderPlayer" (
   "userId" INTEGER PRIMARY KEY,
@@ -264,7 +274,8 @@ CREATE TABLE "User" (
   "profilePictureId" INTEGER,
   "bannedAt" TIMESTAMP(3),
   "deletedAt" TIMESTAMP(3),
-  "muted" BOOLEAN NOT NULL DEFAULT false
+  "muted" BOOLEAN NOT NULL DEFAULT false,
+  "meta" JSONB
 );
 CREATE TYPE "UserEngagementType" AS ENUM ('Follow', 'Hide', 'Block');
 CREATE TABLE "UserEngagement" (

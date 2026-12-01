@@ -5,6 +5,11 @@ import type { NotificationCategory } from '~/server/common/enums';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { notifications } from '~/server/notifications/client';
+import {
+  getMissedDigestEmailOn,
+  setMissedDigestEmail,
+} from '~/server/notifications/missed-digest-settings';
+import { MISSED_DIGEST_EMAIL_TYPE } from '~/server/notifications/missed-digest.constants';
 import { DEFAULT_PUSH_TYPES } from '~/server/notifications/push.constants';
 import {
   imageReactionMilestoneKey,
@@ -253,16 +258,22 @@ export const togglePushSetting = async ({
 };
 
 /**
- * The email-capable types (and the weekly digest) this user gets email for: all of them except the
- * ones opted out of.
+ * The email-capable types (and the weekly digest) this user gets email for: every email type not
+ * opted out of, and the digest when `isMissedDigestOn` says so for this user (the rule the digest
+ * job sends by).
  */
 export const getUserEmailSettings = async ({ userId }: { userId: number }) => {
-  const optOuts = await dbWrite.userEmailNotificationOptOut.findMany({
-    where: { userId },
-    select: { type: true },
-  });
+  const [optOuts, digestOn] = await Promise.all([
+    dbWrite.userEmailNotificationOptOut.findMany({
+      where: { userId },
+      select: { type: true },
+    }),
+    getMissedDigestEmailOn(userId),
+  ]);
   const off = new Set(optOuts.map((x) => x.type));
-  return emailOptOutTypeList.filter((type) => !off.has(type));
+  return emailOptOutTypeList.filter((type) =>
+    type === MISSED_DIGEST_EMAIL_TYPE ? digestOn : !off.has(type)
+  );
 };
 
 export const toggleEmailSetting = async ({
@@ -270,14 +281,21 @@ export const toggleEmailSetting = async ({
   enabled,
   userId,
 }: ToggleEmailSettingInput & { userId: number }) => {
-  if (enabled) {
-    await dbWrite.userEmailNotificationOptOut.deleteMany({ where: { userId, type: { in: type } } });
-  } else {
+  if (!enabled) {
     const invalid = type.filter((t) => !isEmailOptOutType(t));
     if (invalid.length > 0)
       throw throwBadRequestError(`Not an email-capable notification type: ${invalid.join(', ')}`);
+  }
+  // The weekly digest is not a plain opt-out: on also writes its opt-in row (see
+  // missed-digest.constants), so it takes its own write.
+  if (type.includes(MISSED_DIGEST_EMAIL_TYPE)) await setMissedDigestEmail(userId, enabled);
+  const rest = type.filter((t) => t !== MISSED_DIGEST_EMAIL_TYPE);
+  if (rest.length === 0) return;
+  if (enabled) {
+    await dbWrite.userEmailNotificationOptOut.deleteMany({ where: { userId, type: { in: rest } } });
+  } else {
     await dbWrite.userEmailNotificationOptOut.createMany({
-      data: type.map((t) => ({ userId, type: t })),
+      data: rest.map((t) => ({ userId, type: t })),
       skipDuplicates: true,
     });
   }

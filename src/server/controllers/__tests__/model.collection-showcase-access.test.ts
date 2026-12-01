@@ -178,6 +178,31 @@ describe("the showcase collection's cover", () => {
     await expect(show()).resolves.toMatchObject({ image: { id: 70 } });
   });
 
+  it('is shown with only that it is held, and without the rule keys', async () => {
+    getCollectionById.mockResolvedValue({
+      id: SHOWCASE,
+      image: {
+        ...cover(NsfwLevel.PG),
+        needsReview: 'csam',
+        blockedFor: 'csam',
+        metadata: {
+          width: 1,
+          ruleId: 'rule-csam-1',
+          ruleReason: 'csam hold',
+          blockPublishedAppId: 7,
+        },
+      },
+    });
+    const shown = (await show()) as { image: unknown };
+    expect(shown.image).toMatchObject({
+      id: 70,
+      needsReview: 'review',
+      blockedFor: null,
+      metadata: { width: 1 },
+    });
+    expect(JSON.stringify(shown.image)).not.toMatch(/csam|ruleId|ruleReason|blockPublishedAppId/i);
+  });
+
   it('is shown to a viewer whose level includes it (control)', async () => {
     viewerLevel.mockReturnValue(allBrowsingLevelsFlag);
     getCollectionById.mockResolvedValue({ id: SHOWCASE, image: cover(NsfwLevel.R) });

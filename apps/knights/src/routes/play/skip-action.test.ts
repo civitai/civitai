@@ -98,6 +98,7 @@ describe('skip action', () => {
         queue: [],
         hidden: [],
         yesno: [],
+        review: [],
       });
       expect(castVote).not.toHaveBeenCalled();
       expect(answerHiddenCheck).not.toHaveBeenCalled();
@@ -129,7 +130,9 @@ describe('skip action', () => {
   });
 
   it('records no Not sure when the player only dismissed a question other players settled, and still moves them on', async () => {
-    expect(await skip(sealItem('secret', 7, { kind: 'yesno', id: 12 }), 7, { settled: '1' })).toEqual({
+    expect(
+      await skip(sealItem('secret', 7, { kind: 'yesno', id: 12 }), 7, { settled: '1' })
+    ).toEqual({
       success: true,
     });
     expect(recordUnsure).not.toHaveBeenCalled();
@@ -157,6 +160,7 @@ describe('skip action', () => {
       queue: [],
       hidden: [],
       yesno: [],
+      review: [],
     });
   });
 
@@ -268,6 +272,7 @@ describe('skip action for a muted player', () => {
       queue: [],
       hidden: [],
       yesno: [],
+      review: [],
     });
   });
 });

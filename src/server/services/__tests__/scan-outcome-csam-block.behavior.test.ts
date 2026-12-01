@@ -1,7 +1,7 @@
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync } from 'node:fs';
 import { Prisma } from '@prisma/client';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as Audit from '~/utils/metadata/audit';
 import type * as Blocklist from '~/server/services/blocklist.service';
 import type * as ImageService from '~/server/services/image.service';
@@ -64,6 +64,7 @@ import {
   liftedNeedsReviewSql,
   liftedNsfwLevelSql,
   scanKeepsRowSql,
+  liftedMetadataSql,
   unblockedMetadataSql,
 } from '~/server/common/image-visibility';
 import { blockImageFromRating } from '../image-scan-result.service';
@@ -2205,6 +2206,37 @@ describe('a restore puts back the rating the grace block replaced', () => {
       { id: 119, needsReview: null },
       // Control: a row without a CSAM block gets its pending appeal's review back.
       { id: 120, needsReview: 'appeal' },
+    ]);
+  });
+});
+
+describe('an approved appeal on the real statement', () => {
+  const LIFTED_OWNER = 9901;
+  afterEach(async () => {
+    await holder.db.exec(`DELETE FROM "Image" WHERE "userId" = ${LIFTED_OWNER};
+      DELETE FROM "User" WHERE id = ${LIFTED_OWNER};`);
+  });
+
+  it('drops the hold rule keys and keeps the rest; a row with no object metadata is left as is', async () => {
+    await holder.db.exec(`
+      INSERT INTO "User" (id) VALUES (${LIFTED_OWNER});
+      INSERT INTO "Image" (id, "userId", ingestion, "needsReview", metadata) VALUES
+        (9901, ${LIFTED_OWNER}, 'Scanned', 'modRule',
+          '{"width": 1, "ruleId": "rule-csam-1", "ruleReason": "csam hold"}'),
+        (9902, ${LIFTED_OWNER}, 'Scanned', 'modRule', NULL),
+        (9903, ${LIFTED_OWNER}, 'Scanned', 'modRule', '"scalar"');
+    `);
+    const lift = Prisma.sql`UPDATE "Image" SET metadata = ${liftedMetadataSql}
+      WHERE "userId" = ${LIFTED_OWNER}`;
+    await holder.db.query(lift.text, lift.values as unknown[]);
+
+    const { rows } = await holder.db.query<{ id: number; metadata: unknown }>(
+      `SELECT id, metadata FROM "Image" WHERE "userId" = ${LIFTED_OWNER} ORDER BY id`
+    );
+    expect(rows).toEqual([
+      { id: 9901, metadata: { width: 1 } },
+      { id: 9902, metadata: null },
+      { id: 9903, metadata: 'scalar' },
     ]);
   });
 });

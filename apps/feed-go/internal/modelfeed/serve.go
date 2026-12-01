@@ -96,6 +96,12 @@ type Config struct {
 	// `browsingLevel` is read at the viewer's saved level (Request.ViewerLevel, which the server fills
 	// only with this on) instead of the `model-level-absent` fallback.
 	ServeLevelAbsent bool
+	// ServePersonalLeadFailed is FEED_GO_GETALL_SERVE_PERSONAL_LEAD_FAILED (default off): answer as
+	// getPersonalLeadModelIds does a flagged viewer's lead read that fails (page 1: no lead, nothing
+	// computed or written; a later page: no exclusion) and, on page 1, a compute that fails (a database
+	// error, or a follow list whose fill failed: `'failed'`, no lead, nothing written), instead of the
+	// model-getall-personal-hot-lead-read-failed / -failed / user-follows-miss hand-backs.
+	ServePersonalLeadFailed bool
 }
 
 // Deps are model.getAll's collaborators.
@@ -117,6 +123,9 @@ type Deps struct {
 	// PersonalLeadPage1 computes and caches a flagged viewer's lead for page 1 of their Hot feed
 	// (Request.PersonalLeadFirstPage; nil: such a page falls back, ReasonPersonalHotLead).
 	PersonalLeadPage1 *PersonalLeadPage1
+	// ObservePersonalLead, when set, counts each PersonalLeadMissCases case Config.ServePersonalLeadFailed
+	// answers (feed_go_personal_lead_miss_total).
+	ObservePersonalLead func(miss string)
 	// Search answers the text search (`query`, Ports.Query): the search index the Node app's
 	// searchClient reads. nil = not configured (such a request falls back, `input-query`).
 	Search v1models.ModelSearcher
@@ -152,6 +161,8 @@ type Viewer struct {
 	ID          int
 	Username    string
 	IsModerator bool
+	// CanSeeSongs is Node's canSeeSongs: a moderator, or the `music` flag is on for the viewer.
+	CanSeeSongs bool
 }
 
 // Request is one call.
@@ -312,7 +323,12 @@ func personalLeadExclusion(ctx context.Context, d *Deps, req Request, level int)
 	if d.PersonalLeads == nil {
 		return nil, fallback.New(ReasonPersonalLeadReadFailed)
 	}
-	return d.PersonalLeads.LeadIDs(ctx, req.Viewer.ID, level)
+	ids, err := d.PersonalLeads.LeadIDs(ctx, req.Viewer.ID, level)
+	if err != nil && personalLeadUnavailable(ctx, d, err) {
+		// `cached === 'unavailable'`: a later page excludes nothing.
+		return nil, nil
+	}
+	return ids, err
 }
 
 // cursorWire is a page's nextCursor as Node hands it on: the row's cursorId, a CONCAT string for every
@@ -982,9 +998,9 @@ func hidden(p metaPrivacy, defaults hydrate.PrivacyDefaults, ownerOrMod, member 
 // finishItems is the rest of getModelsWithImagesAndModelVersions: the showcase images (held for
 // the viewer), the covers, the per-viewer image filters, metric privacy, canGenerate and the wire.
 func finishItems(ctx context.Context, d *Deps, in *Input, level int, raw rawInput, items []*feedItem, hy *hydrate.ModelPage, viewer *Viewer, showSfwFace bool) ([]any, error) {
-	viewerID, isMod := 0, false
+	viewerID, isMod, canSeeSongs := 0, false, false
 	if viewer != nil {
-		viewerID, isMod = viewer.ID, viewer.IsModerator
+		viewerID, isMod, canSeeSongs = viewer.ID, viewer.IsModerator, viewer.CanSeeSongs
 	}
 	var versionIDs []int
 	for _, it := range items {
@@ -1006,6 +1022,8 @@ func finishItems(ctx context.Context, d *Deps, in *Input, level int, raw rawInpu
 		if err != nil {
 			return nil, err
 		}
+		// getImagesForModelVersionCache(ids, user): the cache holds songs; this viewer's are dropped.
+		images = hydrate.WithoutHiddenSongs(images, viewerID, canSeeSongs)
 		if !isMod {
 			if levels, err = showcaseHeldLevels(ctx, d.holdGallery(), items); err != nil {
 				return nil, err
@@ -1355,6 +1373,8 @@ func ownerCovers(ctx context.Context, d *Deps, items []*feedItem, byVersion map[
 	if err != nil {
 		return nil, nil, err
 	}
+	// Covers are shown to everyone (model-cover.service.ts): no song is one.
+	others = hydrate.WithoutHiddenSongs(others, 0, false)
 	for _, h := range hits {
 		for _, img := range others[h.versionID] {
 			if n, _ := hydrate.Int(recField(img, "id")); n == h.coverID {
@@ -1652,4 +1672,10 @@ func stringPtr(p *string) any {
 		return nil
 	}
 	return *p
+}
+
+func (d *Deps) observePersonalLead(miss string) {
+	if d.ObservePersonalLead != nil {
+		d.ObservePersonalLead(miss)
+	}
 }

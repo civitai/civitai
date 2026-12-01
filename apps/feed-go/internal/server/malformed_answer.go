@@ -22,8 +22,8 @@ import (
 // gives `undefined` (infiniteNoInputError); the rest are this service's.
 const (
 	// MalformedEnvelopeMessage is the 400's message for an input the app's transformer or schema
-	// cannot read at all (the app answers it 500: applyDomainFeature reads the input before the
-	// validator, so the transformer's throw is not a BAD_REQUEST there).
+	// cannot read at all (the app answers it BAD_REQUEST with its own message, or 500 for a primitive
+	// `json`: DESIGN.md §6.3.1, measured).
 	MalformedEnvelopeMessage = "Invalid input: the request input is not a readable tRPC input"
 )
 
@@ -46,11 +46,10 @@ func inputReadAsNode(r *http.Request) bool {
 // envelopeFallback is the `input-envelope` fallback of a ParseInput refusal err, its safe detail
 // naming the refusal's branch (trpc.EnvelopeBranch), marked with a 400 and MalformedEnvelopeMessage
 // when the app certainly refuses that input too and reads it as ParseInput did (inputReadAsNode). The
-// app's own answer is a 500 (the transformer throws inside getRawInput, which applyDomainFeature awaits
-// before the validator) or the schema's 400. Where the input reaches the validator (a `json` of null or
-// an array), the app's enforceTokenScope (403 for a scoped key) or heavyProcedure's bulkhead (429) may
-// answer first; this answer is 400 regardless, like the deliberate 400 for the app's 500 (operator
-// decision 2026-12-01: a malformed envelope is answered 400).
+// app's own answer, measured (DESIGN.md §6.3.1), is a 400 BAD_REQUEST, but a 500 for a `json` that is a
+// primitive. Where the input reaches the validator (a `json` of null or an array), the app's
+// enforceTokenScope (403 for a scoped key) or heavyProcedure's bulkhead (429) may answer first; this
+// answer is 400 regardless (operator decision 2026-12-01: a malformed envelope is answered 400).
 func envelopeFallback(r *http.Request, err error) error {
 	branch, refused := trpc.EnvelopeBranch(err)
 	fb := fallback.NewfSafe("input-envelope", branch, "%v", err)
@@ -115,4 +114,26 @@ func originMalformed(fb error) error {
 func isKind(err error, k nodeanswer.Kind) bool {
 	a, ok := nodeanswer.From(err)
 	return ok && a.Kind == k
+}
+
+// InputSortMessage is this service's message for image.getInfinite's 400 to a `sort` outside
+// ImageSort (the app's is the ZodError's).
+const InputSortMessage = "Invalid input: sort is not an image sort"
+
+// inputSortAfterViewer is image.getInfinite's answer to a `sort` its input schema refuses (fb, the
+// `input-sort` fallback feed.SortOutsideSchema marks), with InfiniteAnswerInputSort: the schema's
+// 400 BAD_REQUEST once everything ahead of the validator runs as the app runs it (createContext's
+// session and enforceTokenScope's key check, which Resolve mirrors with its own fallbacks), for an
+// input the app reads as ParseInput read it (inputReadAsNode) and no verified crawler, as
+// noInputAfterViewer. Like the malformed envelope, the app's bulkhead 429 is not weighed (operator
+// decision 2026-12-01). Otherwise fb stands.
+func (s *Server) inputSortAfterViewer(ctx context.Context, r *http.Request, fb error) error {
+	if s.Resolver == nil || !inputReadAsNode(r) || s.verifiedBotFallback(r) != nil {
+		return fb
+	}
+	if _, err := s.Resolver.Resolve(ctx, r); err != nil {
+		return fb
+	}
+	return nodeanswer.Wrap(fb, nodeanswer.Answer{Kind: nodeanswer.InfiniteInputSort, Status: http.StatusBadRequest,
+		TRPCCode: "BAD_REQUEST", TRPCMessage: InputSortMessage})
 }
