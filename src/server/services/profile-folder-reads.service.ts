@@ -1,13 +1,17 @@
 import { sql } from 'kysely';
+import { CacheTTL } from '~/server/common/constants';
 import { kyselyRead, kyselyWrite } from '~/server/db/kyselyDb';
+import { REDIS_KEYS } from '~/server/redis/client';
 import { profileFolderLimits } from '~/server/schema/profile-folders.schema';
 import type { FolderItemType } from '~/server/services/profile-folder-guard';
 import { isCollectionReadShared } from '~/server/services/collection-item-access';
+import { createCachedObject } from '~/server/utils/cache-helpers';
 import { throwNotFoundError } from '~/server/utils/errorHandling';
 import { CollectionMode, CollectionType } from '~/shared/utils/prisma/enums';
 
 export type FolderItemRef = { type: FolderItemType; id: number };
 export type FolderCounts = { Model: number; Image: number; Article: number; total: number };
+export type FolderSummary = { counts: FolderCounts; preview: FolderItemRef[] };
 
 type ItemRow = {
   modelId: number | null;
@@ -24,6 +28,12 @@ const itemRef = (row: ItemRow): FolderItemRef | null =>
     ? { type: CollectionType.Article as FolderItemType, id: row.articleId }
     : null;
 
+/** A folder card's order, cover first: showcased by `showcasedAt`, then the newest. */
+export const folderCardOrder = (table?: string) => {
+  const column = (name: string) => sql.ref(table ? `${table}.${name}` : name);
+  return sql`${column('showcasedAt')} ASC NULLS LAST, ${column('id')} DESC`;
+};
+
 const emptyCounts = (): FolderCounts => ({ Model: 0, Image: 0, Article: 0, total: 0 });
 
 /**
@@ -31,7 +41,7 @@ const emptyCounts = (): FolderCounts => ({ Model: 0, Image: 0, Article: 0, total
  * showcased items (oldest first); a folder with none shows its newest items instead.
  */
 export async function getFolderSummaries(folderIds: number[], db = kyselyRead) {
-  const summaries = new Map<number, { counts: FolderCounts; preview: FolderItemRef[] }>();
+  const summaries = new Map<number, FolderSummary>();
   if (!folderIds.length) return summaries;
   for (const id of folderIds) summaries.set(id, { counts: emptyCounts(), preview: [] });
 
@@ -51,7 +61,7 @@ export async function getFolderSummaries(folderIds: number[], db = kyselyRead) {
         SELECT "collectionId", "modelId", "imageId", "articleId", "showcasedAt",
           row_number() OVER (
             PARTITION BY "collectionId"
-            ORDER BY "showcasedAt" ASC NULLS LAST, id DESC
+            ORDER BY ${folderCardOrder()}
           ) AS rn
         FROM "CollectionItem"
         WHERE "collectionId" IN (${sql.join(folderIds)}) AND status = 'ACCEPTED'
@@ -85,6 +95,42 @@ export async function getFolderSummaries(folderIds: number[], db = kyselyRead) {
   return summaries;
 }
 
+function createFolderSummaryCache() {
+  return createCachedObject<FolderSummary & { id: number }>({
+    key: REDIS_KEYS.CACHES.PROFILE_FOLDER_SUMMARIES,
+    idKey: 'id',
+    lookupFn: async (ids) => {
+      const summaries = await getFolderSummaries(ids);
+      return Object.fromEntries([...summaries].map(([id, summary]) => [id, { id, ...summary }]));
+    },
+    ttl: CacheTTL.sm,
+    staleWhileRevalidate: false,
+  });
+}
+let folderSummaryCache: ReturnType<typeof createFolderSummaryCache> | undefined;
+
+/** The owner and moderators see every folder of a profile, and read its summaries live. */
+export const seesAllFolders = ({
+  userId,
+  viewerId,
+  isModerator,
+}: {
+  userId: number;
+  viewerId?: number;
+  isModerator?: boolean;
+}) => viewerId === userId || !!isModerator;
+
+/**
+ * `getFolderSummaries` for the viewer: the owner and moderators read it live, so their own adds,
+ * removes and showcase picks show at once; visitors read it through a cache that nothing busts,
+ * so their cards and counts trail the folder by up to `CacheTTL.sm`.
+ */
+export async function getViewerFolderSummaries(folderIds: number[], seesAll: boolean) {
+  if (seesAll || !folderIds.length) return getFolderSummaries(folderIds);
+  const cached = await (folderSummaryCache ??= createFolderSummaryCache()).fetch(folderIds);
+  return new Map(Object.values(cached).map(({ id, counts, preview }) => [id, { counts, preview }]));
+}
+
 /**
  * One folder as this viewer may see it: the owner and moderators see every folder, visitors a
  * Public or Unlisted one (an Unlisted folder opens by link though no list shows it). Anything
@@ -101,7 +147,7 @@ export async function getProfileFolder({
   viewerId?: number;
   isModerator?: boolean;
 }) {
-  const seesAll = viewerId === userId || !!isModerator;
+  const seesAll = seesAllFolders({ userId, viewerId, isModerator });
   // primary: only for the owner, whose edit is read back at once.
   const folder = await (viewerId === userId ? kyselyWrite : kyselyRead)
     .selectFrom('Collection')
@@ -113,7 +159,7 @@ export async function getProfileFolder({
   const visible = !!folder && (seesAll || isCollectionReadShared(folder.read));
   if (!folder || !visible) throw throwNotFoundError('Folder not found');
 
-  const summary = (await getFolderSummaries([folder.id])).get(folder.id);
+  const summary = (await getViewerFolderSummaries([folder.id], seesAll)).get(folder.id);
   return { ...folder, counts: summary?.counts ?? emptyCounts(), isOwner: viewerId === userId };
 }
 
@@ -157,7 +203,10 @@ export async function getFoldersForItem({
   return [...folders.values()];
 }
 
-/** The owner's folder editor: every item with its collection item id, newest first. */
+/**
+ * The owner's folder editor: every item with its collection item id. The card's showcased items
+ * come first, in card order; the rest newest first.
+ */
 export async function getFolderItems({ folderId, userId }: { folderId: number; userId: number }) {
   // primary: the editor reads back its own adds and removes.
   const rows = await kyselyWrite
@@ -168,7 +217,7 @@ export async function getFolderItems({ folderId, userId }: { folderId: number; u
     .where('c.userId', '=', userId)
     .where('c.mode', '=', CollectionMode.Folder)
     .where('ci.status', '=', 'ACCEPTED')
-    .orderBy('ci.id', 'desc')
+    .orderBy(folderCardOrder('ci'))
     .limit(profileFolderLimits.editorItems)
     .execute();
   return rows.flatMap((row) => {

@@ -30,6 +30,10 @@ type PageRequest struct {
 	// for the images and, for a signed-in viewer, their votes on those tags. Without it neither is read
 	// and Tags is empty (Node: `tags: undefined` on every image).
 	Tags bool
+	// MetaSelect: the include list holds 'metaSelect': imageMetaCache is read for the images and each
+	// image's whole fetched value is Page.Meta (getAllImagesUncaptured's `meta: imageMeta?.[id] ?? null`).
+	// Without it the cache is not read and Meta is nil.
+	MetaSelect bool
 }
 
 // Page is a page's hydration, each map as the lookup of the same name answers it.
@@ -44,6 +48,7 @@ type Page struct {
 	Decorations   map[int]superjson.Object // EventDecorations
 	Reactions     map[int][]any            // Reactions
 	Tags          map[int][]any            // ImageTags (only with PageRequest.Tags)
+	Meta          map[int]any              // imageMetaCache.fetch values (only with PageRequest.MetaSelect)
 }
 
 // Page answers what the per-lookup reads (BasicUsers, UserCosmetics, ProfilePictures, ImageFrames,
@@ -97,6 +102,11 @@ func (s *Sources) Page(ctx context.Context, req PageRequest) (*Page, error) {
 		imageTags = s.Packed.Queue(stage1, KeyImageTags, images, 0)
 	}
 	metrics := s.queueMetrics(stage1, images)
+	var meta *metaRead
+	if req.MetaSelect {
+		meta = s.queueMeta(stage1, images)
+		meta.whole = true
+	}
 	stage1.Exec(gctx)
 
 	g.Go(safe.Go(func() (err error) { out.Basic, err = s.basicUsersFrom(gctx, users, basic.Entries()); return }))
@@ -145,6 +155,9 @@ func (s *Sources) Page(ctx context.Context, req PageRequest) (*Page, error) {
 		out.Tags, err = s.imageTagsOf(gctx, images, imageTags, req.ViewerID)
 		return
 	}))
+	if meta != nil {
+		g.Go(safe.Go(func() (err error) { out.Meta, err = s.imageMetasFrom(gctx, meta); return }))
+	}
 	g.Go(safe.Go(func() error {
 		if req.NoCosmetics {
 			out.UserCosmetics, out.Frames = map[int][]any{}, map[int]superjson.Object{}

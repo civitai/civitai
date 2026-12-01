@@ -7,6 +7,8 @@ import { ArticlesInfinite } from '~/components/Article/Infinite/ArticlesInfinite
 import { MasonryContainer } from '~/components/MasonryColumns/MasonryContainer';
 import { Meta } from '~/components/Meta/Meta';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { ArticleFeedFilters } from '~/components/Filters/FeedFilters/ArticleFeedFilters';
+import { SubNav2 } from '~/components/AppLayout/SubNav';
 
 export const getServerSideProps = createServerSideProps({
   useSession: true,
@@ -43,4 +45,8 @@ function ArticlesPage() {
   );
 }
 
-export default Page(ArticlesPage, { InnerLayout: FeedLayout, announcements: true });
+export default Page(ArticlesPage, {
+  InnerLayout: FeedLayout,
+  announcements: true,
+  subNav: <SubNav2 filters={<ArticleFeedFilters ml="auto" />} />,
+});

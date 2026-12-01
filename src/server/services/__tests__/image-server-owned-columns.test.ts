@@ -710,6 +710,7 @@ describe('resolveCoverImageId', () => {
       createImage: createImageDep,
       logExistenceUnknown: vi.fn(),
       assertUsableAsCover: vi.fn().mockResolvedValue(undefined),
+      computeBlurhash: vi.fn().mockResolvedValue(null),
     };
     const { id: _id, ...cover } = withServerColumns();
 

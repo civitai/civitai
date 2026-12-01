@@ -422,6 +422,26 @@ type Server struct {
 	// are still handed back, each under its own `v1-models-signed-in-*` reason. The shadow is
 	// unaffected. Off, the route behaves exactly as before it existed.
 	V1ListSignedIn bool
+	// V1ModelsServeOAuthKey is FEED_GO_V1_MODELS_SERVE_OAUTH_KEY (default off; needs
+	// FEED_GO_V1_MODELS_SERVE_CREDENTIAL and FEED_GO_BEARER_KEY_MISS_FILL): on the PUBLIC
+	// `GET /api/v1/models` route, an API key whose ApiKey row exists but which the app never caches (an
+	// OAuth client's key, an `Access` token) is read from the primary as getSessionFromBearerToken reads
+	// it and answered with the signed-out body (auth.ListOptions.Uncacheable; DESIGN.md §16.12),
+	// instead of handed back `bearer-key-uncacheable`. An own list, a due lastUsedAt write without
+	// FEED_GO_BEARER_LAST_USED_WRITE and an expiring key are still handed back. Off, the route behaves
+	// exactly as before it existed.
+	V1ModelsServeOAuthKey bool
+	// V1ModelsServeOwnList is FEED_GO_V1_MODELS_SERVE_OWN_LIST (default off; needs
+	// FEED_GO_V1_MODELS_SERVE_SIGNED_IN and REST_SCOPE_ENFORCE set): on the PUBLIC `GET /api/v1/models`
+	// route, a query naming the caller's own `hidden`, `followed` or `favorites` list is answered for
+	// that caller (signedInViewer, scopedOwnList; DESIGN.md §16.16) instead of handed back
+	// (`v1-models-signed-in-own-list`, `v1-models-key-own-list`): a session's or a full-scope key's
+	// user, and a scoped key's user, whose 401 follows RestScopeEnforce. Off, the route behaves exactly
+	// as before it existed.
+	V1ModelsServeOwnList bool
+	// RestScopeEnforce is the app's REST_SCOPE_ENFORCE (`off`, `report` or `enforce`), read only by
+	// V1ModelsServeOwnList's scoped-key decision.
+	RestScopeEnforce string
 	// V1ImagesBearerAuth is FEED_GO_V1_IMAGES_BEARER_AUTH (default off; needs FEED_GO_BEARER_AUTH): a
 	// `/api/v1/images` SHADOW sample carrying an API credential (its description, never the key) is
 	// computed for the viewer the key stands for (auth.Resolver.ImagesCredential; DESIGN.md §13.8.1)
@@ -500,6 +520,17 @@ type Server struct {
 	// (searchRoutedEscaped: `GET /api/search/My%20Video%20(1).mp4`) gets the wrapper's answer too,
 	// instead of the `search-method-path` hand-back.
 	SearchAnswerMethodEscapedPath bool
+	// InfiniteAnswerFeedRefused is FEED_GO_INFINITE_ANSWER_FEED_REFUSED (default off): image.getInfinite's
+	// BAD_REQUEST to a feed query the mapper rejects (nodeanswer.InfiniteFeedRefused), written here; off,
+	// the `feed-<reason>` hand-back.
+	InfiniteAnswerFeedRefused bool
+	// InfiniteServeUsernameMiss is FEED_GO_INFINITE_SERVE_USERNAME_MISS (default off): with the primary
+	// read wired (feed.InfiniteDeps.Primary), image.getInfinite's 404 to a username neither database has
+	// (nodeanswer.InfiniteUserNotFound), written here; off, the `username-miss` hand-back.
+	InfiniteServeUsernameMiss bool
+	// InfiniteAnswerInputSort is FEED_GO_INFINITE_ANSWER_INPUT_SORT (default off): image.getInfinite's
+	// schema 400 to a sort outside ImageSort (inputSortAfterViewer); off, the `input-sort` hand-back.
+	InfiniteAnswerInputSort bool
 	// SearchServeCredential is FEED_GO_SEARCH_SERVE_CREDENTIAL (default off): a public `/api/search/*`
 	// request carrying an API key in its Authorization header is decided as MixedAuthEndpoint decides
 	// it (searchCredential: the key's session, through Resolver) instead of the `bearer-token`
@@ -807,6 +838,9 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 	}
 	in, err := feed.ParseInfiniteWith(raw, s.Infinite.Ports)
 	if err != nil {
+		if s.InfiniteAnswerInputSort && feed.SortOutsideSchema(err) {
+			return feed.InfiniteRequest{}, nil, false, s.inputSortAfterViewer(ctx, r, err)
+		}
 		return feed.InfiniteRequest{}, nil, false, err
 	}
 	crawler := verifiedCrawler(r)
@@ -1245,6 +1279,14 @@ func (s *Server) computeServe(r *http.Request, endpoint string, fn func(context.
 func (s *Server) computeInSlot(r *http.Request, endpoint, where string, budget time.Duration, fn func(context.Context, *http.Request) (*computed, error)) (*computed, error) {
 	if !s.acquireServe() {
 		return nil, errBulkhead
+	}
+	if emptyHydrateEndpoints[endpoint] {
+		// The empty-hydrate log line (withEmptyHydrateNote), on every serving compute: the public
+		// routes' and the SSR serve's.
+		inner := fn
+		fn = func(ctx context.Context, r *http.Request) (*computed, error) {
+			return inner(s.withEmptyHydrateNote(ctx, endpoint, r), r)
+		}
 	}
 	g := s.Metrics.ServeInFlight[endpoint]
 	g.Inc()

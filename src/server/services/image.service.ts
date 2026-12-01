@@ -7174,9 +7174,11 @@ export async function updateImageNsfwLevel({
     };
     if (kono) {
       const written = await writeKnightsConsensusLevel({ id, nsfwLevel, reblock });
-      // A blocked image is skipped rather than thrown on; undefined for any other refusal, or a
-      // row that is gone.
-      if (!written) return !reblock && hasBlockMarker(image) ? skippedBlocked() : undefined;
+      // Undefined for every refusal, a blocked image included: the caller then grades nothing.
+      if (!written) {
+        if (!reblock && hasBlockMarker(image)) skippedBlocked();
+        return undefined;
+      }
     } else {
       try {
         await dbWrite.image.update({

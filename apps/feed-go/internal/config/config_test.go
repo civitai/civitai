@@ -641,9 +641,15 @@ func TestLoadHandBackSwitchesDefaultOff(t *testing.T) {
 		"FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME",
 		"FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR",
 		"FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS",
+		"FEED_GO_INFINITE_ANSWER_FEED_REFUSED",
+		"FEED_GO_INFINITE_SERVE_USERNAME_MISS",
+		"FEED_GO_INFINITE_ANSWER_INPUT_SORT",
+		"FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT",
 	}
 	read := func(c *Config) []bool {
-		return []bool{c.InfiniteAnswerFeedUnavailableNoTime, c.InfiniteServeCollectionContributor, c.V1ImagesIgnoreUnknownKeys}
+		return []bool{c.InfiniteAnswerFeedUnavailableNoTime, c.InfiniteServeCollectionContributor, c.V1ImagesIgnoreUnknownKeys,
+			c.InfiniteAnswerFeedRefused, c.InfiniteServeUsernameMiss, c.InfiniteAnswerInputSort,
+			c.InfiniteServeIncludeMetaSelect}
 	}
 	for _, n := range names {
 		t.Setenv(n, "")
@@ -785,6 +791,57 @@ func TestLoadInfinitePublishedOnlyPortDefaultOff(t *testing.T) {
 	t.Setenv("FEED_GO_SERVE_INFINITE", "")
 	if c, err := Load(); err != nil || !c.InfiniteServeInputPublishedOnly || c.ServeInfinite {
 		t.Fatalf("the port's switch alone: port=%v ServeInfinite=%v err=%v, want true, false", c.InfiniteServeInputPublishedOnly, c.ServeInfinite, err)
+	}
+}
+
+// Each image.getInfinite input port below is off unless set, and is its own: FEED_GO_SERVE_INFINITE
+// does not turn it on, it does not turn on FEED_GO_SERVE_INFINITE, and it turns on no other port.
+func TestLoadInfiniteInputPortsDefaultOff(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	ports := map[string]func(*Config) bool{
+		"FEED_GO_INFINITE_SERVE_INPUT_NOT_PUBLISHED":      func(c *Config) bool { return c.InfiniteServeInputNotPublished },
+		"FEED_GO_INFINITE_SERVE_INPUT_SCHEDULED":          func(c *Config) bool { return c.InfiniteServeInputScheduled },
+		"FEED_GO_INFINITE_SERVE_INPUT_JUMP_TO":            func(c *Config) bool { return c.InfiniteServeInputJumpTo },
+		"FEED_GO_INFINITE_SERVE_INPUT_INCLUDE_BASE_MODEL": func(c *Config) bool { return c.InfiniteServeInputIncludeBaseModel },
+		"FEED_GO_INFINITE_SERVE_INPUT_HIDDEN":             func(c *Config) bool { return c.InfiniteServeInputHidden },
+		"FEED_GO_INFINITE_SERVE_INPUT_IMAGE_ID":           func(c *Config) bool { return c.InfiniteServeInputImageID },
+		"FEED_GO_INFINITE_SERVE_INPUT_UNKNOWN_KEY":        func(c *Config) bool { return c.InfiniteServeInputUnknownKey },
+	}
+	if len(ports) != 7 {
+		t.Fatalf("%d ports, want 7", len(ports))
+	}
+	for name, get := range ports {
+		for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+			t.Setenv(name, in)
+			c, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if get(c) != want {
+				t.Errorf("%s=%q -> %v, want %v", name, in, get(c), want)
+			}
+			if c.ServeInfinite {
+				t.Errorf("%s=%q turned on FEED_GO_SERVE_INFINITE", name, in)
+			}
+			for other, otherGet := range ports {
+				if other != name && otherGet(c) {
+					t.Errorf("%s=%q turned on %s", name, in, other)
+				}
+			}
+		}
+		t.Setenv(name, "")
+	}
+	t.Setenv("FEED_GO_SERVE_INFINITE", "true")
+	c, err := Load()
+	if err != nil || !c.ServeInfinite {
+		t.Fatalf("FEED_GO_SERVE_INFINITE=true: ServeInfinite=%v err=%v", c.ServeInfinite, err)
+	}
+	for name, get := range ports {
+		if get(c) {
+			t.Errorf("FEED_GO_SERVE_INFINITE=true alone turned on %s", name)
+		}
 	}
 }
 
@@ -1860,5 +1917,43 @@ func TestPersonalLeadHiddenMissNeedsThePrimaryPool(t *testing.T) {
 	t.Setenv("FEED_GO_CACHE_WRITEBACK", "")
 	if _, err := Load(); err != nil {
 		t.Fatalf("off: %v", err)
+	}
+}
+
+// FEED_GO_INFINITE_SERVE_USERNAME_MISS needs the primary open; off, nothing is refused.
+func TestValidateInfiniteUsernameMiss(t *testing.T) {
+	on := &Config{InfiniteServeUsernameMiss: true}
+	if on.ValidateInfiniteUsernameMiss(false) == nil || on.ValidateInfiniteUsernameMiss(true) != nil {
+		t.Fatal("on: want refused without the primary, accepted with it")
+	}
+	if (&Config{}).ValidateInfiniteUsernameMiss(false) != nil {
+		t.Fatal("off: want accepted")
+	}
+}
+
+// The empty-hydrate answers' switches: each off unless set, each its own.
+func TestLoadFeedHydrateEmptySwitches(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	read := func(c *Config) [2]bool {
+		return [2]bool{c.V1ImagesServeFeedHydrateEmpty, c.InfiniteServeFeedHydrateEmpty}
+	}
+	for env, want := range map[string][2]bool{
+		"": {false, false}, "FEED_GO_V1_IMAGES_SERVE_FEED_HYDRATE_EMPTY": {true, false},
+		"FEED_GO_INFINITE_SERVE_FEED_HYDRATE_EMPTY": {false, true},
+	} {
+		t.Setenv("FEED_GO_V1_IMAGES_SERVE_FEED_HYDRATE_EMPTY", "")
+		t.Setenv("FEED_GO_INFINITE_SERVE_FEED_HYDRATE_EMPTY", "")
+		if env != "" {
+			t.Setenv(env, "true")
+		}
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := read(c); got != want {
+			t.Errorf("%q on: %v, want %v", env, got, want)
+		}
 	}
 }
