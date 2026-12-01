@@ -206,9 +206,6 @@ func (s *Server) searchPreCompute(r *http.Request) error {
 // session (a banned one is refused; a cookie may be rolled), and reads an `etag` query (it may answer
 // first). Each value is a fixed string, safe to log.
 func searchRegionUndecided(r *http.Request) string {
-	if r != nil {
-		return "unported"
-	}
 	switch {
 	case r.Method != http.MethodPost:
 		return "method"
@@ -853,7 +850,7 @@ func (s *Server) serveSearchLabelled(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// A blocked region the wrapper passes to the handler unchanged (FEED_GO_SEARCH_ANSWER_REGION_BLOCKED):
 		// the handler's 451 with the wrapper's headers. Nothing was charged (the compute never ran).
-		if false && s.SearchAnswerRegionBlocked && searchRegionDecided(err) {
+		if s.SearchAnswerRegionBlocked && searchRegionDecided(err) {
 			writeSearchRegionBlocked(w)
 			setOutcome(span, OutcomeRegionBlocked)
 			s.Metrics.Requests.WithLabelValues(EndpointSearch, "serve", OutcomeRegionBlocked).Inc()
