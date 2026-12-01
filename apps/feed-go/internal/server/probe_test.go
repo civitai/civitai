@@ -384,6 +384,7 @@ func TestClassifyProbe(t *testing.T) {
 		{"a cleared session", fallback.New("session-cache-cleared"), nil, ProbeWouldMiss, []string{CacheSessionUser}},
 		{"a session miss the hub answered as invalid", fallback.New("session-hub-invalid"), nil, ProbeWouldMiss, []string{CacheSessionUser}},
 		{"a session miss the hub could not answer", fallback.New("session-hub-unavailable"), nil, ProbeWouldMiss, []string{CacheSessionUser}},
+		{"an API key's user the hub could not be read for", fallback.New("session-hub-by-id-unavailable"), nil, ProbeWouldMiss, []string{CacheSessionUser}},
 		{"gallery settings to rebuild", fallback.New("gallery-settings-stale"), nil, ProbeWouldMiss, []string{CacheGallerySettings}},
 		{"gallery settings absent", fallback.New("gallery-settings-miss"), nil, ProbeWouldMiss, []string{CacheGallerySettings}},
 		{"another fallback after a page miss", fallback.New("sponsored-post"), map[string]int{hydrate.CacheMetrics: 1}, ProbeUnsupported,

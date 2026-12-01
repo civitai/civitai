@@ -209,6 +209,11 @@ type Server struct {
 	// request from a blocked region here (writeRegionBlocked, outcome `region_blocked`) instead of
 	// proxying it as the `region-blocked` fallback. Off, the request is handed back as before.
 	AnswerRegionBlocked bool
+	// HandBackOff is FEED_GO_HANDBACK_OFF (default empty): the public routes, by endpoint label
+	// (ServedEndpoints), whose Node implementation is gone, so a request this service does not answer
+	// there is never handed back: it is answered with an explicit 503 here (handback_off.go). Empty,
+	// every route hands back as before.
+	HandBackOff map[string]bool
 	// The fixed answers (fixed_answer.go, DESIGN.md §6.3), each FEED_GO_* switch default off: a
 	// request the Node app answers with a response the request alone decides is written here (outcome
 	// `fixed_answer`) instead of handed back. Off, it is the same fallback as before.
@@ -384,6 +389,22 @@ type Server struct {
 	// out, instead of handing every one back `bearer-token`. The shadow is unaffected. Off, the route
 	// behaves exactly as before it existed.
 	V1ModelsServeCredential bool
+	// V1ListAnonSessions is FEED_GO_V1_MODELS_SERVE_SESSION_ANON (default off; needs
+	// FEED_GO_SERVE_V1_MODELS): the PUBLIC `GET /api/v1/models` route reads a session cookie on a request
+	// carrying no API credential as MixedAuthEndpoint does (Resolver.Resolve; v1ListSession; DESIGN.md
+	// §16.13) and answers one that resolves to nobody with the signed-out body and the credentialed
+	// headers, instead of handing every one back (`v1-models-session-cookie`). A resolved user is still
+	// handed back. The shadow is unaffected. Off, the route behaves exactly as before it existed.
+	V1ListAnonSessions bool
+	// V1ListSignedIn is FEED_GO_V1_MODELS_SERVE_SIGNED_IN (default off; needs FEED_GO_SERVE_V1_MODELS
+	// and FEED_GO_V1_MODELS_SERVE_SESSION_ANON or FEED_GO_V1_MODELS_SERVE_CREDENTIAL): on the PUBLIC
+	// `GET /api/v1/models` route, a session cookie V1ListAnonSessions resolves to a non-banned user, and
+	// a full-scope personal key V1ModelsServeCredential reads, are answered for that user as the viewer
+	// (v1models.ListViewer; DESIGN.md §16.14) instead of handed back (`v1-models-session`,
+	// `v1-models-key-full`). A moderator, a query naming an own list and file preferences not read here
+	// are still handed back, each under its own `v1-models-signed-in-*` reason. The shadow is
+	// unaffected. Off, the route behaves exactly as before it existed.
+	V1ListSignedIn bool
 	// V1ImagesBearerAuth is FEED_GO_V1_IMAGES_BEARER_AUTH (default off; needs FEED_GO_BEARER_AUTH): a
 	// `/api/v1/images` SHADOW sample carrying an API credential (its description, never the key) is
 	// computed for the viewer the key stands for (auth.Resolver.ImagesCredential; DESIGN.md §13.8.1)
@@ -432,6 +453,11 @@ type Server struct {
 	// the preflight's 200, the 405) when the request is one Next answers it to; off, it is the `method`
 	// hand-back.
 	SearchAnswerMethod bool
+	// SearchAnswerRegionBlocked is FEED_GO_SEARCH_ANSWER_REGION_BLOCKED (default off): a public
+	// `/api/search/*` request from a blocked region gets the handler's 451 here, with
+	// MixedAuthEndpoint's headers, when the wrapper passes it to the handler unchanged
+	// (searchRegionDecided); off, and for any other, it is the `region-blocked` hand-back.
+	SearchAnswerRegionBlocked bool
 	// SearchFallback serves what the public `/api/search/*` route does not (FEED_GO_SEARCH_FALLBACK_URL:
 	// the Node app answering it). The route is mounted only when it is set.
 	SearchFallback http.Handler
@@ -589,15 +615,28 @@ func (s *Server) compute(ctx context.Context, r *http.Request) (*computed, error
 		return nil, err
 	}
 	out := &computed{value: res.Value(), viewerClass: feedViewerClass(user, crawler)}
-	if user == nil && !crawler {
-		// createContext: cacheable only without a session user (a banned user still has one) and
-		// without a verified crawler.
+	if galleryCacheable(user, crawler, req.Input) {
 		out.ttl = &trpc.SignedOutTTL
 	}
 	if err := out.encode(ctx); err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+// galleryPorts are the gallery's switched input ports (feed.Config.Gallery); none without Deps.
+func (s *Server) galleryPorts() feed.GalleryPorts {
+	if s.Deps == nil {
+		return feed.GalleryPorts{}
+	}
+	return s.Deps.Config.Gallery
+}
+
+// galleryCacheable is createContext's policy for the gallery's answer: the public TTL only without a
+// session user (a banned user still has one) and without a verified crawler, unless
+// noEdgeCacheWhen(isViewerScopedImageFeed) lowers it for a viewer-scoped input.
+func galleryCacheable(user *auth.SessionUser, crawler bool, in *feed.Input) bool {
+	return user == nil && !crawler && !in.ViewerScopedGallery()
 }
 
 // prepare is compute up to the handler call: the request's input, viewer and domain cap as
@@ -620,7 +659,7 @@ func (s *Server) prepareViewer(ctx context.Context, r *http.Request) (feed.Reque
 	if err != nil {
 		return feed.Request{}, nil, fallback.Wrap("input-envelope", err)
 	}
-	in, err := feed.Parse(raw)
+	in, err := feed.ParseGallery(raw, s.galleryPorts())
 	if err != nil {
 		return feed.Request{}, nil, err
 	}
@@ -1383,7 +1422,8 @@ func (s *Server) bearerOrigin(fn func(context.Context, *http.Request) (*computed
 			return nil, err
 		}
 		if user == nil || !user.APIKey {
-			return nil, fallback.New("origin")
+			// resolveBearer answers no session or an API-key one, so `!user.APIKey` is defensive.
+			return nil, fallback.Safef("origin", "%s", "bearer-no-session")
 		}
 		return fn(auth.WithResolved(ctx, user, nil), r)
 	}
@@ -1509,20 +1549,27 @@ const (
 
 // handBack hands a public request this service did not answer (err: the fallback, or the compute
 // error) to upstream, the route's Node app. Every public route's hand-back goes through it, so eval
-// mode's stub covers them all: with EvalMode the stub is written and upstream is never called (it may
-// be nil). Otherwise ServedByHeader says the Node app answered (set before the proxy copies the app's
-// headers in, so it is on the proxy's own 502 too) and the request is proxied.
+// mode's stub and the hand-back-off answer cover them all: with EvalMode the stub is written and
+// upstream is never called (it may be nil); with the route's hand-back off, or the request carrying
+// NoHandbackHeader (handBackOff), the explicit 503 is written instead and upstream is never called
+// either (writeHandBackOff). Otherwise ServedByHeader says the Node app answered (set before the proxy
+// copies the app's headers in, so it is on the proxy's own 502 too) and the request is proxied.
 func (s *Server) handBack(upstream http.Handler, w http.ResponseWriter, r *http.Request, endpoint string, err error) {
-	w.Header().Set(ServedByHeader, ServedByNode)
+	reason := fallback.Reason(err)
+	if reason == "" {
+		reason = HandbackReasonError
+	}
 	if s.EvalMode {
-		reason := fallback.Reason(err)
-		if reason == "" {
-			reason = HandbackReasonError
-		}
+		w.Header().Set(ServedByHeader, ServedByNode)
 		w.Header().Set(HandbackReasonHeader, reason)
 		w.WriteHeader(HandbackStatus)
 		return
 	}
+	if s.handBackOff(r, endpoint) {
+		writeHandBackOff(w, r, endpoint, reason)
+		return
+	}
+	w.Header().Set(ServedByHeader, ServedByNode)
 	s.proxyVia(upstream, w, r, endpoint)
 }
 

@@ -58,10 +58,10 @@ that its target is still imported somewhere; if not, delete it too.
 
 A barrel is the same shape. The `~/libs/form` barrel built every form input, the rich-text and
 cosmetic inputs among them, so `SendTipModal`, which needs three plain inputs, reached the editor
-and the cosmetic picker, and they reached the modal back. The plain inputs moved to
-`~/libs/form/basic-inputs.ts`, which the barrel re-exports, and the modal imports that and the
-`Form`/`useForm` modules directly. The 24-module client cycle split into three small ones, and 11
-of its modules left cycles entirely.
+and the cosmetic picker, and they reached the modal back. The barrel is gone: each input is its own
+module under `~/libs/form/inputs/`, and callers import the inputs they use, plus `Form` and
+`useForm` from their own modules. Do not add a barrel back: one that builds every input puts all of
+them in each caller's import graph again.
 
 ### A shared piece lives in a big service
 

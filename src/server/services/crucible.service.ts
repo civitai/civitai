@@ -632,6 +632,7 @@ export const createCrucible = async ({
   description,
   coverImage,
   heroImage,
+  bannerAbove,
   nsfwLevel,
   contentType,
   entryFee,
@@ -710,6 +711,7 @@ export const createCrucible = async ({
       description: description ?? null,
       imageId,
       heroImageId,
+      bannerAbove,
       buzzType,
       nsfwLevel,
       contentType,
@@ -1115,7 +1117,13 @@ async function assertRequiredModelsAllowContentLevel(versionIds: number[], nsfwL
     );
 }
 
-const PRESENTATION_FIELDS = ['name', 'description', 'coverImage', 'heroImage'] as const;
+const PRESENTATION_FIELDS = [
+  'name',
+  'description',
+  'coverImage',
+  'heroImage',
+  'bannerAbove',
+] as const;
 const CRUCIBLE_FIELD_LABELS: Record<string, string> = {
   nsfwLevel: 'content levels',
   contentType: 'content type',
@@ -1376,6 +1384,7 @@ export const updateCrucible = async ({
       : changes.heroImage === null
       ? { disconnect: true }
       : undefined,
+    bannerAbove: changes.bannerAbove,
     nsfwLevel: changes.nsfwLevel,
     ...(textChanged && { ingestion: CrucibleIngestionStatus.Pending, scannedAt: null }),
   };

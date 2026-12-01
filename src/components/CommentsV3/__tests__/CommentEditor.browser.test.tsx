@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { useController } from 'react-hook-form';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
-import type * as FormModule from '~/libs/form';
+import type * as InputRTEModule from '~/libs/form/inputs/InputRTE';
 import { renderWithProviders } from '../../../../test/component-setup';
 
 /**
@@ -13,8 +13,8 @@ import { renderWithProviders } from '../../../../test/component-setup';
 
 const create = vi.hoisted(() => vi.fn(async () => undefined));
 
-vi.mock('~/libs/form', async (importOriginal) => ({
-  ...(await importOriginal<typeof FormModule>()),
+vi.mock('~/libs/form/inputs/InputRTE', async (importOriginal) => ({
+  ...(await importOriginal<typeof InputRTEModule>()),
   InputRTE: ({ name, placeholder }: { name: string; placeholder?: string }) => {
     const { field, fieldState } = useController({ name });
     // Like RichTextEditor: a cleared value wipes the editor, which reports its empty HTML back, and

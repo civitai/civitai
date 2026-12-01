@@ -6,7 +6,7 @@ import { EdgeVideo } from '~/components/EdgeMedia/EdgeVideo';
 import { DialogProvider } from '~/components/Dialog/DialogProvider';
 import { dialogStore, useDialogStore } from '~/components/Dialog/dialogStore';
 import { ScrollAreaContext } from '~/components/ScrollArea/ScrollAreaContext';
-import { useRef } from 'react';
+import { StrictMode, useRef } from 'react';
 
 const SRC = '00000001-0000-4000-8000-000000000000';
 
@@ -339,5 +339,44 @@ describe('EdgeVideo — autoplay', () => {
 
     await vi.waitFor(() => expect(play).toHaveBeenCalled());
     expect(document.querySelector('video')).toBeTruthy();
+  });
+});
+
+describe('EdgeVideo — scrolled out of a feed', () => {
+  test('a removed player lets go of its source', async () => {
+    const view = await renderWithProviders(<EdgeVideo src={SRC} options={{ anim: true }} />);
+    await vi.waitFor(() => expect(document.querySelector('video')).toBeTruthy());
+    const video = document.querySelector('video')!;
+    expect(video.querySelectorAll('source').length).toBeGreaterThan(0);
+
+    await view.unmount();
+
+    expect(video.querySelectorAll('source')).toHaveLength(0);
+  });
+
+  test('a new source releases the replaced player', async () => {
+    const view = await renderWithProviders(<EdgeVideo src={SRC} options={{ anim: true }} />);
+    await vi.waitFor(() => expect(document.querySelector('video')).toBeTruthy());
+    const first = document.querySelector('video')!;
+
+    await view.rerender(
+      <EdgeVideo src="00000002-0000-4000-8000-000000000000" options={{ anim: true }} />
+    );
+    await vi.waitFor(() => expect(document.querySelector('video')).not.toBe(first));
+
+    expect(first.querySelectorAll('source')).toHaveLength(0);
+    expect(document.querySelector('video')!.querySelectorAll('source').length).toBeGreaterThan(0);
+  });
+
+  test('a player that stays mounted keeps its source', async () => {
+    // StrictMode runs effect cleanups on a mounted player too.
+    await renderWithProviders(
+      <StrictMode>
+        <EdgeVideo src={SRC} options={{ anim: true }} />
+      </StrictMode>
+    );
+    await vi.waitFor(() => expect(document.querySelector('video')).toBeTruthy());
+
+    expect(document.querySelector('video')!.querySelectorAll('source').length).toBeGreaterThan(0);
   });
 });

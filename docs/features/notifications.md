@@ -195,7 +195,9 @@ email-only checkbox (`systemEmailNotificationTypes`); its on-site notice is alwa
 One email a week listing the notifications a user has not seen (`UserNotification.viewed` false)
 in the last seven days, or since their last digest if that is later: the newest ten, "and N more",
 and a link to `/user/notifications`. Types that send their own email (`defaultEmail`) are left out,
-so the digest never repeats one. Users with nothing unseen get nothing.
+so the digest never repeats one. It covers account activity only: announcements, promotions and
+reminders (`DIGEST_EXCLUDED_TYPES`) are neither listed nor counted. Users with nothing unseen get
+nothing.
 
 - **On by default, with an opt-out.** It is the email opt-out type `missed-notification-digest`
   (`missed-digest.constants.ts`): a `UserEmailNotificationOptOut` row turns it off. The settings

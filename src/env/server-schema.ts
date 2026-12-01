@@ -599,7 +599,6 @@ export const serverSchema = z
     DELIVERY_WORKER_ENDPOINT: z.string().optional(),
     DELIVERY_WORKER_TOKEN: z.string().optional(),
     STORAGE_RESOLVER_ENDPOINT: z.string().optional(), // URL for storage-resolver microservice
-    STORAGE_RESOLVER_AUTH: z.string().optional(), // Basic auth credentials (username:password)
     // User-agent substrings whose model downloads resolve to an origin-direct URL
     // instead of the CDN-fronted one. Empty (the default) disables the behaviour
     // entirely, so this ships inert and is turned on by config.

@@ -1,7 +1,7 @@
 import { Alert, Badge, Group, Stack, Text } from '@mantine/core';
 import { useFormContext } from 'react-hook-form';
 import type { InheritedMetricState } from '~/components/Resource/Forms/metric-privacy-hints';
-import { InputSelect } from '~/libs/form';
+import { InputSelect } from '~/libs/form/inputs/InputSelect';
 import {
   modelMetricPrivacyKeys,
   type MetricVisibilityChoice,

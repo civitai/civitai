@@ -753,6 +753,7 @@ export const getHomeBlockData = async ({
           baseModels,
         },
         user,
+        ownerView: asOwner,
         coverage,
         domain: input.domain,
         ...slimModelImages,
@@ -877,6 +878,7 @@ export const getHomeBlockData = async ({
           ? (
               await getModelsWithImagesAndModelVersions({
                 user,
+                ownerView: asOwner,
                 coverage,
                 input: {
                   ids: featured.map((f) => f.modelId),

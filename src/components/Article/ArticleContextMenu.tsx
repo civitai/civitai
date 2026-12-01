@@ -39,6 +39,7 @@ import { openDialog } from '~/components/Dialog/openDialog';
 import { moderatorArticleLookupPath } from '~/shared/constants/moderator-app';
 import { ModeratorLookupMenuItem } from '~/components/Moderation/ModeratorLookupMenuItem';
 import { AddToShowcaseMenuItem } from '~/components/Profile/AddToShowcaseMenuItem';
+import { AddToFolderMenuItem } from '~/components/Profile/Folders/AddToFolderMenuItem';
 
 export function ArticleContextMenu({ article, ...props }: Props) {
   const queryUtils = trpc.useUtils();
@@ -177,6 +178,9 @@ export function ArticleContextMenu({ article, ...props }: Props) {
           <>
             {isOwner && article.status === ArticleStatus.Published && (
               <AddToShowcaseMenuItem entityType="Article" entityId={article.id} />
+            )}
+            {isOwner && article.status === ArticleStatus.Published && (
+              <AddToFolderMenuItem type="Article" id={article.id} />
             )}
             {isOwner && article.coverImage && !atDetailsPage && (
               <AddArtFrameMenuItem
