@@ -51,6 +51,7 @@ import { Flags } from '~/shared/utils/flags';
 import { isDefined } from '~/utils/type-guards';
 import { getHubCardData } from '~/server/services/user-hub.service';
 import { getRequestImageFilter } from '~/server/services/blocked-browsing-tags.service';
+import { capNestedImages } from '~/server/utils/browsing-level';
 import { decodeHubId } from '~/server/utils/hub-id';
 import {
   BADGE_SIZE,
@@ -59,7 +60,11 @@ import {
 import { parseMilestoneShareId } from '~/shared/constants/creator-journey.constants';
 import { decorationFrameBox } from '~/components/UserAvatar/decoration-frame.util';
 import { servableArticleImage } from '~/shared/utils/article-card-image';
-import { imageNotFlaggedWhere, isImageNotFlagged } from '~/server/common/image-visibility';
+import {
+  imageNotFlaggedWhere,
+  isImageNotFlagged,
+  minorMatureHidden,
+} from '~/server/common/image-visibility';
 
 // --- Schema & Types ---
 
@@ -574,7 +579,7 @@ async function fetchImageData(id: number): Promise<EntityData | null> {
 }
 
 async function fetchBountyData(id: number, req: NextApiRequest): Promise<EntityData | null> {
-  const [bounty, metric, images, showsImage] = await Promise.all([
+  const [bounty, metric, images, features] = await Promise.all([
     dbRead.bounty.findFirst({
       where: { id, availability: { not: 'Private' } },
       select: {
@@ -609,24 +614,33 @@ async function fetchBountyData(id: number, req: NextApiRequest): Promise<EntityD
         AND ${Prisma.join(entityImageVisibilityConditions({ seesReportListed: false }), ' AND ')}
       ORDER BY ic."imageId"
     `,
-    getFeatureFlagsAsync({ req }).then((features) =>
-      getRequestImageFilter({ user: undefined, features, req })
-    ),
+    getFeatureFlagsAsync({ req }),
   ]);
   if (!bounty) return null;
-  const shown = images.find(showsImage);
+  const showsImage = await getRequestImageFilter({ user: undefined, features, req });
 
   // A flagged bounty's images are raised to its flag level, as the bounty list does (an unrated
   // flag counts as XXX).
   const textRated = mayBeTextRated(bounty)
     ? await getTextRatedBountyLevels([id])
     : new Map<number, number>();
+  // The bounty page's filters for a signed-out visitor (getBountyHandler), in the same order.
+  const [shown] = capNestedImages(
+    images
+      .filter(showsImage)
+      .map((image) => ({
+        ...image,
+        nsfwLevel: bountyImageNsfwLevel(bounty, textRated.get(id), image.nsfwLevel),
+      }))
+      .filter((image) => !minorMatureHidden(image)),
+    { user: undefined, features, req }
+  );
   const image = shown && {
     url: shown.url,
     type: shown.type,
     width: shown.width,
     height: shown.height,
-    nsfwLevel: bountyImageNsfwLevel(bounty, textRated.get(id), shown.nsfwLevel),
+    nsfwLevel: shown.nsfwLevel,
   };
 
   const stats: StatItem[] = metric

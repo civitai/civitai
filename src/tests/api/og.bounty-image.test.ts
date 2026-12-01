@@ -28,6 +28,7 @@ const REPORT_LISTED = 6;
 const POI_FIRST = 7;
 const PEOPLE_TAG_FIRST = 8;
 const TWO_CLEAN = 9;
+const PG13_FIRST = 10;
 const PEOPLE_TAG = peopleBrowsingTagIds[0];
 const rows = [
   { id: 11, bountyId: BLOCKED_FOR, url: 'img-blocked', blockedFor: 'tos' },
@@ -45,6 +46,9 @@ const rows = [
   // Inserted out of id order, so an unordered read returns the higher id first.
   { id: 42, bountyId: TWO_CLEAN, url: 'img-higher-id' },
   { id: 41, bountyId: TWO_CLEAN, url: 'img-lower-id' },
+  // A signed-out visitor is served PG only.
+  { id: 51, bountyId: PG13_FIRST, url: 'img-pg-thirteen', nsfwLevel: 2 },
+  { id: 52, bountyId: PG13_FIRST, url: 'img-after-pg-thirteen' },
 ].map((r) => ({
   userId: 5,
   type: 'image',
@@ -177,6 +181,7 @@ describe('/api/og?type=bounty image', () => {
   it.each([
     ['a POI image', POI_FIRST, 'img-after-poi'],
     ['a people-tagged image', PEOPLE_TAG_FIRST, 'img-after-people'],
+    ['a PG13 image', PG13_FIRST, 'img-after-pg-thirteen'],
   ])('passes over %s the signed-out page hides', async (_, bountyId, shown) => {
     expect(await cardImage(bountyId)).toEqual([shown]);
   });
@@ -186,9 +191,10 @@ describe('/api/og?type=bounty image', () => {
   });
 
   it.each([
+    ['a moderator rated PG13', 2],
     ['a moderator rated R', 4],
     ['a moderator rated X', 8],
-  ])('shows no image for a bounty flagged mature that %s', async (_, moderatorNsfwLevel) => {
+  ])('shows no image for a bounty flagged above PG that %s', async (_, moderatorNsfwLevel) => {
     dbMock.dbRead.bounty.findFirst.mockResolvedValue({
       name: 'B',
       description: '',
