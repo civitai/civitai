@@ -193,7 +193,6 @@ describe("upsertModelVersion — a save and the version's availability", () => {
       monetization: null,
     });
     await edit({ status: stored.status });
-    // `undefined` leaves the stored value.
     return mockTx.modelVersion.update.mock.calls[0][0].data.availability;
   };
 
