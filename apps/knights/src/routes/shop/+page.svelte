@@ -151,7 +151,7 @@
       <p class="eyebrow">The Armory</p>
       <h1 class="page-title">Shop</h1>
       <p class="lede">
-        Spend the gold your judgments earn on Buzz, membership and cosmetics that only Knights can wear.
+        Spend the gold your judgments earn on Buzz, shields, membership and cosmetics that only Knights can wear.
       </p>
     </div>
     <div class="purse" role="group" aria-label="Your gold">

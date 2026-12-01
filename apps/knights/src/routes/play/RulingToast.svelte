@@ -2,7 +2,7 @@
   import { enhance } from '$app/forms';
   import type { SubmitFunction } from '@sveltejs/kit';
   import { RULING_AUTO_HIDE_MS, autoHide } from '$lib/auto-hide';
-  import { noticeTone } from '$lib/chrome';
+  import { isCalmNotice, noticeTone } from '$lib/chrome';
   import '$lib/overlay.css';
   import type { PageData } from './$types';
 
@@ -39,7 +39,7 @@
 >
   <div class="toast-body">
     {#each notices as notice (notice.key)}
-      <div class="check-notice" class:close={notice.consequence === 'close'}>
+      <div class="check-notice" class:close={isCalmNotice(notice.consequence)}>
         {#if notice.imageSrc}
           <img class="check-thumb" src={notice.imageSrc} alt="What you judged" loading="lazy" />
         {/if}

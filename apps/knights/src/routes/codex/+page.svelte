@@ -221,7 +221,7 @@
       </div>
       <ul class="facts">
         <li><Icon name="flame" size={18} /><span><b>Streak bonus</b>Grows with every day, up to {facts.watch.streakCap}</span></li>
-        <li><Icon name="shield-check" size={18} /><span><b>Weekly shield</b>Covers one missed day</span></li>
+        <li><Icon name="shield-check" size={18} /><span><b>Shields</b>Cover a missed day or block a smite</span></li>
         <li><Icon name="coins" size={18} /><span><b>Daily gold cap</b>Grows with your level; XP still counts past it</span></li>
       </ul>
     </div>
@@ -265,7 +265,7 @@
         <h3>The shop</h3>
         <ul>
           <li>
-            The shop sells Buzz packs, memberships and cosmetics. Some items need a minimum rank.
+            The shop sells Buzz packs, shields, memberships and cosmetics. Some items need a minimum rank.
           </li>
           <li>
             Stock changes every day at UTC midnight. Deals are cheaper and can sell out. You can hold one
