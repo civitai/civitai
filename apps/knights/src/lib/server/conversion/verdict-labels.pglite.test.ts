@@ -7,8 +7,8 @@ import { bootLabelStore, createQueueDb } from '../../../test/pglite-kysely';
 import { seedImage } from '../../../test/seed';
 import { ensureVotePartitions } from '../queue/queue.service';
 import { runLabelPass } from './label-pass';
-import { runVerdictBatch, undoVerdictBatchSql } from './verdict-batch';
-import { verdictLabelConfig } from './verdict-labels';
+import { runVerdictBatch, undoVerdictBatchSql, type StampedItem } from './verdict-batch';
+import { VERDICT_RULE, verdictLabelConfig } from './verdict-labels';
 
 const NOW = new Date('2026-12-20T12:00:00Z');
 const ON = { enabled: true } as const;
@@ -117,7 +117,8 @@ beforeEach(async () => {
     `TRUNCATE "KnightsVote", "KnightsQueueItem", "CsamReport" RESTART IDENTITY CASCADE;
      TRUNCATE label_store.subject, label_store.erased_subject, label_store.record_failure CASCADE;
      DELETE FROM label_store.rule WHERE "question" = 'image.rating';
-     INSERT INTO label_store.rule VALUES ('image.rating', 1, 1, false);
+     INSERT INTO label_store.rule ("question","questionVersion","minHuman","requireUnanimous")
+       VALUES ('image.rating', 1, ${VERDICT_RULE.minHuman}, ${VERDICT_RULE.requireUnanimous});
      UPDATE "Image" SET "needsReview" = NULL, "blockedFor" = NULL, "postId" = "id";
      UPDATE "Post" SET "publishedAt" = '2020-01-01'`
   );
@@ -206,9 +207,19 @@ describe('verdict labels', () => {
       expect.objectContaining({ name: 'knights-verdict-rule-not-ready' })
     );
 
-    await pg.exec(`INSERT INTO label_store.rule VALUES ('image.rating', 1, 2, false)`);
-    expect(await pass()).toMatchObject({ verdictLabelsWritten: 0 });
-    expect(await rule()).toEqual([{ minHuman: 2 }]);
+    for (const [minHuman, unanimous] of [
+      [2, false],
+      [1, true],
+    ] as const) {
+      await pg.exec(`DELETE FROM label_store.rule WHERE "question" = 'image.rating';
+        INSERT INTO label_store.rule VALUES ('image.rating', 1, ${minHuman}, ${unanimous})`);
+      log.mockReset();
+      expect(await pass()).toMatchObject({ verdictLabelsWritten: 0, done: false });
+      expect(await rule()).toEqual([{ minHuman }]);
+      expect(log).toHaveBeenCalledWith(
+        expect.objectContaining({ name: 'knights-verdict-rule-not-ready' })
+      );
+    }
     expect(await verdictLabels()).toEqual([]);
   });
 
@@ -245,8 +256,13 @@ describe('verdict labels', () => {
     expect(await pass(capped)).toMatchObject({
       verdictLabelsWritten: 0,
       verdictLabelsExcluded: 500,
+      done: false,
     });
-    expect(await pass(capped)).toMatchObject({ verdictLabelsWritten: 1, verdictLabelsExcluded: 1 });
+    expect(await pass(capped)).toMatchObject({
+      verdictLabelsWritten: 1,
+      verdictLabelsExcluded: 1,
+      done: true,
+    });
     expect((await verdictLabels()).map((l) => l.sourceRef)).toEqual([`KnightsVerdict:${agreed}:2`]);
   });
 
@@ -454,13 +470,16 @@ describe('runVerdictBatch', () => {
       mode: 'apply',
       ...expected,
     });
-    expect(onStamped).toHaveBeenCalledWith([first, second]);
+    expect(onStamped).toHaveBeenCalledWith([
+      { itemId: first, outcome: 'excluded' },
+      { itemId: second, outcome: 'written' },
+    ]);
     expect((await verdictLabels()).map((l) => l.sourceRef)).toEqual([`KnightsVerdict:${second}:2`]);
     expect(await stamped()).toBe(2);
 
-    expect(
-      await runVerdictBatch(db, { mode: 'rerun-check', limit: 2, itemIds: [first, second] })
-    ).toEqual({
+    // Written back after the apply but settled before its items: the re-run takes only the apply's items.
+    await item(104, '4', { resolvedAt: '2026-12-09 10:00:00' });
+    expect(await runVerdictBatch(db, { mode: 'rerun-check', itemIds: [first, second] })).toEqual({
       mode: 'rerun-check',
       scanned: 2,
       counts: counts({ labelled: 1, excluded: 1 }),
@@ -495,24 +514,58 @@ describe('runVerdictBatch', () => {
     });
   });
 
-  it('refuses a re-run check on ids no apply stamped, or a re-run that would write', async () => {
+  it('refuses a re-run check on ids no apply stamped, or one that cannot re-run them all', async () => {
     const first = await item(101, '8', { resolvedAt: '2026-12-10 10:00:00' });
     const second = await item(102, '2', { resolvedAt: '2026-12-10 11:00:00' });
     await runVerdictBatch(db, { mode: 'apply', limit: 1 });
 
     await expect(
-      runVerdictBatch(db, { mode: 'rerun-check', limit: 2, itemIds: [first, second] })
+      runVerdictBatch(db, { mode: 'rerun-check', itemIds: [first, second] })
     ).rejects.toThrow('not every id is stamped');
+    await expect(runVerdictBatch(db, { mode: 'rerun-check', itemIds: [] })).rejects.toThrow(
+      'rerun-check needs the ids'
+    );
     await expect(
-      runVerdictBatch(db, { mode: 'rerun-check', limit: 2, itemIds: [] })
-    ).rejects.toThrow('rerun-check needs the ids');
+      runVerdictBatch(db, {
+        mode: 'rerun-check',
+        itemIds: Array.from({ length: 501 }, (_, i) => i + 1),
+      })
+    ).rejects.toThrow('limit must be');
 
-    // The label is gone but the mark stayed: a re-run would write it again.
-    await pg.exec(`TRUNCATE label_store.subject CASCADE`);
-    await expect(
-      runVerdictBatch(db, { mode: 'rerun-check', limit: 1, itemIds: [first] })
-    ).rejects.toThrow('a re-run wrote a label');
+    // A refusal in the last few minutes keeps an item out of the batch, so it was not re-run.
+    await pg.exec(`SELECT label_store.note_failure('KnightsVerdict:${first}:8', 'test')`);
+    await expect(runVerdictBatch(db, { mode: 'rerun-check', itemIds: [first] })).rejects.toThrow(
+      'did not take every id again'
+    );
     expect(await stamped()).toBe(1);
+  });
+
+  it('fails a re-run check that would write, and keeps nothing it wrote', async () => {
+    const first = await item(101, '8');
+    await runVerdictBatch(db, { mode: 'apply', limit: 1 });
+    // The label is gone but the mark stayed: a re-run writes it again.
+    await pg.exec(`TRUNCATE label_store.subject CASCADE`);
+
+    await expect(runVerdictBatch(db, { mode: 'rerun-check', itemIds: [first] })).rejects.toThrow(
+      'a re-run wrote a label'
+    );
+    expect(await verdictLabels()).toEqual([]);
+    expect(await stamped()).toBe(1);
+  });
+
+  it('counts every outcome, and leaves a refused item out of the batch file', async () => {
+    const gone = await item(999, '8', { resolvedAt: '2026-12-10 10:00:00' });
+    await item(101, '8', { resolvedAt: '2026-12-10 11:00:00' });
+    await pg.exec(
+      `INSERT INTO label_store.erased_subject ("subjectType","subjectId") VALUES ('image','101')`
+    );
+    const onStamped = vi.fn();
+
+    expect(await runVerdictBatch(db, { mode: 'apply', limit: 5, onStamped })).toMatchObject({
+      counts: counts({ noImage: 1, failed: 1 }),
+      control: null,
+    });
+    expect(onStamped).toHaveBeenCalledWith([{ itemId: gone, outcome: 'noImage' }]);
   });
 
   it('refuses a limit outside 1 to the cap, before touching anything', async () => {
@@ -540,10 +593,19 @@ describe('runVerdictBatch', () => {
 
 describe('undoVerdictBatchSql', () => {
   const trainable = async (imageId: number) => (await consensus(imageId))?.trainable ?? null;
+  const labelChanges = async () =>
+    Number(
+      (
+        await pg.query<{ n: number }>(
+          `SELECT count(*)::int AS n FROM label_store.change WHERE "kind" = 'label'`
+        )
+      ).rows[0].n
+    );
 
-  it('takes back the batch: labels gone, consensus no longer trainable, marks reset', async () => {
-    const knightOnly = await item(101, '8');
-    const shared = await item(102, '2');
+  it('takes back the labels the batch wrote: consensus no longer trainable, marks reset', async () => {
+    const knightOnly = await item(101, '8', { resolvedAt: '2026-12-10 10:00:00' });
+    const shared = await item(102, '2', { resolvedAt: '2026-12-10 11:00:00' });
+    const earlier = await item(103, '4', { resolvedAt: '2026-12-10 12:00:00' });
     await pg.query(
       `SELECT label_store.record_label(p_subject_type => 'image', p_subject_id => '102',
          p_content_hash => label_store.text_hash(i."url"), p_family => 'moderation', p_question => 'image.rating',
@@ -551,25 +613,48 @@ describe('undoVerdictBatchSql', () => {
          p_labelled_at => now(), p_labeller_ref => 'test-moderator')
        FROM "Image" i WHERE i."id" = 102`
     );
-    const ids: number[] = [];
-    await runVerdictBatch(db, { mode: 'apply', limit: 5, onStamped: (s) => ids.push(...s) });
-    expect(await verdictLabels()).toHaveLength(3);
+    // 103's label predates the batch: an earlier pass wrote it, and its mark was lost.
+    await runVerdictBatch(db, { mode: 'apply', limit: 3 });
+    await pg.exec(`UPDATE "KnightsQueueItem" SET "verdictLabelledValue" = NULL;
+      DELETE FROM label_store.label
+      WHERE "sourceRef" LIKE 'KnightsVerdict:%' AND "sourceRef" <> 'KnightsVerdict:${earlier}:4';
+      SELECT label_store.refresh_consensus(c."subjectId", c."question", c."questionVersion")
+      FROM label_store.consensus c;
+      DELETE FROM label_store.consensus c
+      WHERE NOT EXISTS (SELECT 1 FROM label_store.label l WHERE l."subjectId" = c."subjectId");`);
+    const stampedItems: StampedItem[] = [];
+    await runVerdictBatch(db, {
+      mode: 'apply',
+      limit: 5,
+      onStamped: (s) => stampedItems.push(...s),
+    });
+    expect(stampedItems).toEqual([
+      { itemId: knightOnly, outcome: 'written' },
+      { itemId: shared, outcome: 'written' },
+      { itemId: earlier, outcome: 'labelled' },
+    ]);
+    expect(await verdictLabels()).toHaveLength(4);
     expect(await trainable(101)).toBe(true);
-    expect(ids).toEqual([knightOnly, shared]);
+    const changesBefore = await labelChanges();
 
-    const report = await pg.exec(undoVerdictBatchSql(ids));
+    const report = await pg.exec(undoVerdictBatchSql(stampedItems));
 
     expect(report.at(-2)?.rows).toEqual([{ marksReset: 2, labelsDeleted: 2, consensusDeleted: 1 }]);
-    expect(await verdictLabels()).toEqual([
-      expect.objectContaining({ sourceRef: 'test:moderator:102', labellerKind: 'moderator' }),
-    ]);
+    expect((await verdictLabels()).map((l) => l.sourceRef).sort()).toEqual(
+      [`KnightsVerdict:${earlier}:4`, 'test:moderator:102'].sort()
+    );
+    expect(await labelChanges()).toBe(changesBefore + 2);
     expect(await trainable(101)).toBe(null);
     // The moderator's label is all that is left on 102, and its consensus is computed from it alone.
     expect(await consensus(102)).toEqual({ outcome: '4', trainable: true, humanLabels: 1 });
+    expect(await trainable(103)).toBe(true);
     expect(
-      (await pg.query(`SELECT 1 FROM "KnightsQueueItem" WHERE "verdictLabelledValue" IS NOT NULL`))
-        .rows
-    ).toHaveLength(0);
+      (
+        await pg.query(
+          `SELECT "id" FROM "KnightsQueueItem" WHERE "verdictLabelledValue" IS NOT NULL`
+        )
+      ).rows
+    ).toEqual([{ id: earlier }]);
 
     // Undone means pending again: the next batch writes the same labels.
     expect(await runVerdictBatch(db, { mode: 'apply', limit: 5 })).toMatchObject({
@@ -577,9 +662,14 @@ describe('undoVerdictBatchSql', () => {
     });
   });
 
-  it('refuses ids that are not positive whole numbers', () => {
+  it('refuses a batch with no written item, or ids that are not positive whole numbers', () => {
     for (const ids of [[], [0], [-1], [1.5], [Number.NaN]])
-      expect(() => undoVerdictBatchSql(ids)).toThrow('positive whole item ids');
+      expect(() =>
+        undoVerdictBatchSql(ids.map((itemId) => ({ itemId, outcome: 'written' as const })))
+      ).toThrow('positive whole ids of written items');
+    expect(() => undoVerdictBatchSql([{ itemId: 1, outcome: 'labelled' }])).toThrow(
+      'positive whole ids of written items'
+    );
   });
 });
 

@@ -38,7 +38,7 @@ export function verdictLabelConfig(env: Record<string, string | undefined>): Ver
 
 /**
  * The rule the verdict labels are recorded under. The writer only checks it: creating or changing a label-store rule moves the
- * consensus of every label already on that question, so it is a step of its own, never a side effect of a pass.
+ * consensus of every label already on that question, so it is created by hand (docs/features/label-store.md), never by a pass.
  */
 export const VERDICT_RULE = { minHuman: 1, requireUnanimous: false } as const;
 
@@ -98,12 +98,17 @@ const refOf = (alias: 'i' | 'b') =>
  * "KnightsImageGate" calls servable at write time is labelled: the gate is the role's only view of CSAM and hold state, so
  * anything it keeps out (for any reason) gets no label, and a gate read that raises writes nothing. A verdict re-rated
  * because its last stage reached no consensus is excluded too: the panel never agreed on it. Excluded verdicts are marked
- * like the rest, so the pass walks past them instead of taking them again every tick. An item is marked
+ * too, or they would head the next tick's batch. An item is marked
  * with the value it was settled on once that value is recorded, refused for good, excluded, or its image is gone.
  */
 export async function writeVerdictBatch(
   db: Kysely<DB>,
-  { after, limit, log }: { after: VerdictCursor | null; limit: number; log?: LabelLog }
+  {
+    after,
+    limit,
+    log,
+    only,
+  }: { after: VerdictCursor | null; limit: number; log?: LabelLog; only?: number[] }
 ): Promise<VerdictBatch> {
   const afterClause = after
     ? sql`AND (i."resolvedAt", i."id") > (${utc(after.resolvedAt)}, ${after.itemId})`
@@ -115,6 +120,7 @@ export async function writeVerdictBatch(
       JOIN "KnightsQuestion" q ON q."key" = i."questionKey" AND q."kind" = 'choice'
       WHERE ${pending}
         ${afterClause}
+        ${only ? sql`AND i."id" IN (${sql.join(only)})` : sql``}
         AND ${notRecentlyFailed(refOf('i'))}
       ORDER BY i."resolvedAt", i."id"
       LIMIT ${limit}

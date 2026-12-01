@@ -1,25 +1,32 @@
+/**
+ * One Knights verdict label batch, run by hand. No localhost guard: it runs against whatever `DATABASE_URL` points at.
+ * - `pnpm run verdict-label-batch --limit 500`: dry run, rolled back.
+ * - `... --limit 500 --apply --ids-out <file>`: write it; the file (created, never overwritten) lists each item it stamped
+ *   and its outcome.
+ * - `... --rerun-check <file>`: re-run exactly those items, rolled back; fails if any gets a label again.
+ * - `... --print-undo <file>`: print the SQL that takes back the labels the apply wrote. Connects to nothing.
+ */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createKyselyClients } from '@civitai/db/kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import {
   runVerdictBatch,
   undoVerdictBatchSql,
+  type StampedItem,
   type VerdictBatchMode,
 } from '../src/lib/server/conversion/verdict-batch';
 
-/**
- * One Knights verdict label batch, run by hand. No localhost guard: it runs against whatever `DATABASE_URL` points at.
- * - `pnpm run verdict-label-batch --limit 500`: dry run, rolled back.
- * - `... --limit 500 --apply --ids-out <file>`: write it; the file (created, never overwritten) gets the ids it stamped.
- * - `... --limit 500 --rerun-check <file>`: re-run those items, rolled back; fails if any gets a label again.
- * - `... --print-undo <file>`: print the SQL that takes those labels back. Connects to nothing.
- */
-function readIds(file: string): number[] {
-  const lines = readFileSync(file, 'utf8')
+const LINE = /^([1-9]\d{0,9})\t(written|excluded|noImage|labelled|gaveUp)$/;
+
+function readBatchFile(file: string): StampedItem[] {
+  return readFileSync(file, 'utf8')
     .split('\n')
-    .filter((l) => l !== '');
-  if (!lines.every((l) => /^[1-9]\d{0,9}$/.test(l))) throw new Error(`${file}: not item ids`);
-  return lines.map(Number);
+    .filter((l) => l !== '')
+    .map((l) => {
+      const m = LINE.exec(l);
+      if (!m) throw new Error(`${file}: not a batch file line: ${l.slice(0, 40)}`);
+      return { itemId: Number(m[1]), outcome: m[2] as StampedItem['outcome'] };
+    });
 }
 
 function parseArgs(argv: string[]) {
@@ -37,10 +44,11 @@ function parseArgs(argv: string[]) {
   const idsOut = value('--ids-out');
   if (apply && !idsOut)
     throw new Error('--apply needs --ids-out, for the re-run check and the undo');
+  const limit = value('--limit');
   return {
     mode,
-    limit: Number(value('--limit')),
-    itemIds: rerunFile ? readIds(rerunFile) : undefined,
+    limit: limit === undefined ? undefined : Number(limit),
+    itemIds: rerunFile ? readBatchFile(rerunFile).map((i) => i.itemId) : undefined,
     idsOut,
     undoFile: value('--print-undo'),
   };
@@ -49,7 +57,7 @@ function parseArgs(argv: string[]) {
 async function main() {
   const { mode, limit, itemIds, idsOut, undoFile } = parseArgs(process.argv.slice(2));
   if (undoFile) {
-    console.log(undoVerdictBatchSql(readIds(undoFile)));
+    console.log(undoVerdictBatchSql(readBatchFile(undoFile)));
     return;
   }
   const connectionString = process.env.DATABASE_URL;
@@ -65,9 +73,11 @@ async function main() {
       mode,
       limit,
       itemIds,
-      // Written before the commit, and never over an existing file.
-      onStamped: (ids) =>
-        writeFileSync(idsOut as string, ids.map((id) => `${id}\n`).join(''), { flag: 'wx' }),
+      // Before the commit, so an apply whose file cannot be written is not kept.
+      onStamped: (items) =>
+        writeFileSync(idsOut as string, items.map((i) => `${i.itemId}\t${i.outcome}\n`).join(''), {
+          flag: 'wx',
+        }),
     });
     console.log(JSON.stringify(run));
   } finally {

@@ -9,8 +9,8 @@ import {
 } from './verdict-labels';
 
 /**
- * `rerun-check` clears the stamps of the items an apply stamped and runs the batch again, rolled back: the store already holds
- * their labels, so it must write none of them.
+ * `rerun-check` clears the stamps of the items an apply stamped and runs the batch on exactly those again, rolled back: the
+ * store already holds their labels, so it must write none of them.
  */
 export type VerdictBatchMode = 'dry-run' | 'apply' | 'rerun-check';
 
@@ -18,9 +18,12 @@ export type VerdictBatchRun = {
   mode: VerdictBatchMode;
   scanned: number;
   counts: Record<VerdictOutcome, number>;
-  /** `sourceRef` of the first label this batch wrote, to look up in the store; null if it wrote none. */
+  /** `sourceRef` of the first label this batch wrote; look it up in the store after an `apply`. */
   control: string | null;
 };
+
+/** One line of the batch file an apply leaves: an item it stamped, and what it did with it. */
+export type StampedItem = { itemId: number; outcome: Exclude<VerdictOutcome, 'failed'> };
 
 class Rollback extends Error {}
 
@@ -34,8 +37,8 @@ const OUTCOMES: VerdictOutcome[] = [
 ];
 
 /**
- * One hand-run batch outside the tick. `onStamped` gets the ids the batch stamped (every outcome but `failed`) before the
- * transaction commits, so an apply whose ids cannot be kept is not kept either.
+ * One hand-run batch outside the tick. `onStamped` is called by `apply` only, before the commit; a throw rolls the batch back.
+ * `rerun-check` takes the items of `itemIds` and nothing else, so `limit` is their count.
  */
 export async function runVerdictBatch(
   db: Kysely<DB>,
@@ -46,15 +49,16 @@ export async function runVerdictBatch(
     onStamped,
   }: {
     mode: VerdictBatchMode;
-    limit: number;
+    limit?: number;
     itemIds?: number[];
-    onStamped?: (ids: number[]) => void;
+    onStamped?: (items: StampedItem[]) => void;
   }
 ): Promise<VerdictBatchRun> {
-  if (!Number.isInteger(limit) || limit < 1 || limit > VERDICT_LABEL_CAP)
+  const take = mode === 'rerun-check' ? itemIds.length : limit;
+  if (mode === 'rerun-check' && take === 0)
+    throw new Error('rerun-check needs the ids an apply stamped');
+  if (take === undefined || !Number.isInteger(take) || take < 1 || take > VERDICT_LABEL_CAP)
     throw new Error(`limit must be a whole number from 1 to ${VERDICT_LABEL_CAP}`);
-  if (mode === 'rerun-check' && (itemIds.length === 0 || itemIds.length > limit))
-    throw new Error('rerun-check needs the ids an apply stamped, no more than the limit');
 
   let run: VerdictBatchRun | undefined;
   try {
@@ -69,7 +73,11 @@ export async function runVerdictBatch(
             'rerun-check: not every id is stamped, so these are not what an apply stamped'
           );
       }
-      const batch = await writeVerdictBatch(trx, { after: null, limit });
+      const batch = await writeVerdictBatch(trx, {
+        after: null,
+        limit: take,
+        only: mode === 'rerun-check' ? itemIds : undefined,
+      });
       const counts = Object.fromEntries(OUTCOMES.map((o) => [o, 0])) as Record<
         VerdictOutcome,
         number
@@ -84,12 +92,16 @@ export async function runVerdictBatch(
       if (mode === 'rerun-check') {
         const again = new Map(batch.taken.map((t) => [t.itemId, t.outcome]));
         if (itemIds.some((id) => !again.has(id)))
-          throw new Error('rerun-check: the batch did not take every id again; raise the limit');
+          throw new Error('rerun-check: the batch did not take every id again (a recent refusal?)');
         if (itemIds.some((id) => again.get(id) === 'written'))
           throw new Error('rerun-check: a re-run wrote a label for an item the apply had done');
       }
       if (mode !== 'apply') throw new Rollback();
-      onStamped?.(batch.taken.filter((t) => t.outcome !== 'failed').map((t) => t.itemId));
+      onStamped?.(
+        batch.taken.flatMap((t) =>
+          t.outcome === 'failed' ? [] : [{ itemId: t.itemId, outcome: t.outcome }]
+        )
+      );
     });
   } catch (error) {
     if (!(error instanceof Rollback)) throw error;
@@ -99,28 +111,36 @@ export async function runVerdictBatch(
 }
 
 /**
- * SQL that takes back the verdict labels of the items an apply stamped, run by hand as a role that may delete from the label
- * store. `refresh_consensus` leaves a subject's consensus as it was when no label is left, so such a row is deleted here.
+ * SQL that takes back the labels an apply wrote (`written` items only: a `labelled` item's label predates the batch).
+ * It needs DELETE on label_store.label and consensus, INSERT on label_store.change, EXECUTE on refresh_consensus, UPDATE on
+ * "KnightsQueueItem" and TEMP; one role must hold them all, as it is one transaction. `refresh_consensus` leaves a
+ * subject's consensus as it was when no label is left, so such a row is deleted here. Every deleted label gets a `label`
+ * change whose label is gone.
  */
-export function undoVerdictBatchSql(itemIds: number[]): string {
+export function undoVerdictBatchSql(items: StampedItem[]): string {
+  const itemIds = items.filter((i) => i.outcome === 'written').map((i) => i.itemId);
   if (!itemIds.length || !itemIds.every((id) => Number.isSafeInteger(id) && id > 0))
-    throw new Error('undo needs positive whole item ids');
-  return `BEGIN;
+    throw new Error('undo needs the positive whole ids of written items');
+  return `-- Turn KNIGHTS_VERDICT_LABELS off first: the marks are reset, so a live tick would write these labels again.
+BEGIN;
 CREATE TEMP TABLE undo_item ON COMMIT DROP AS
   SELECT "id", "verdictLabelledValue" AS "value" FROM "KnightsQueueItem"
   WHERE "id" IN (${itemIds.join(',')}) AND "verdictLabelledValue" IS NOT NULL;
-CREATE TEMP TABLE undo_label ("subjectId" BIGINT, "question" TEXT, "questionVersion" INTEGER) ON COMMIT DROP;
+CREATE TEMP TABLE undo_label ("id" BIGINT, "subjectId" BIGINT, "question" TEXT, "questionVersion" INTEGER) ON COMMIT DROP;
 WITH gone AS (
   DELETE FROM label_store.label l USING undo_item i
   WHERE l."sourceRef" = 'KnightsVerdict:' || i."id" || ':' || i."value" AND l."labellerRef" = '${VERDICT_LABELLER_REF}'
-  RETURNING l."subjectId", l."question", l."questionVersion"
+  RETURNING l."id", l."subjectId", l."question", l."questionVersion"
 )
 INSERT INTO undo_label SELECT * FROM gone;
+INSERT INTO label_store.change ("kind", "subjectId", "question", "questionVersion", "refId")
+SELECT 'label', "subjectId", "question", "questionVersion", "id" FROM undo_label;
 SELECT label_store.refresh_consensus(t."subjectId", t."question", t."questionVersion")
-FROM (SELECT DISTINCT * FROM undo_label) t;
+FROM (SELECT DISTINCT "subjectId", "question", "questionVersion" FROM undo_label) t;
 CREATE TEMP TABLE undo_consensus ("n" BIGINT) ON COMMIT DROP;
 WITH emptied AS (
-  DELETE FROM label_store.consensus c USING (SELECT DISTINCT * FROM undo_label) t
+  DELETE FROM label_store.consensus c
+  USING (SELECT DISTINCT "subjectId", "question", "questionVersion" FROM undo_label) t
   WHERE c."subjectId" = t."subjectId" AND c."question" = t."question" AND c."questionVersion" = t."questionVersion"
     AND NOT EXISTS (
       SELECT 1 FROM label_store.label l
