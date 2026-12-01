@@ -279,7 +279,8 @@ describe('publishModelById offers versions that leave Private to the Knights', (
       .filter(([{ data }]) => data.availability)
       .map(([{ where, data }]) => [where.id?.in, data.availability]);
 
-  // A moderator may have hidden a live version; publishing the model again keeps that.
+  // A moderator may have hidden a live version; publishing the model again keeps that, the rule
+  // versionAvailabilityOnSave applies to a save. A version not yet live takes the publish's Public.
   it('keeps a live Private version Private, and offers nothing', async () => {
     hiddenRead([{ id: OWN_VERSION_ID, status: 'Published', availability: 'Private' }]);
     await publishModelById({ id: MODEL_ID, versionIds: [OWN_VERSION_ID] });
@@ -291,6 +292,13 @@ describe('publishModelById offers versions that leave Private to the Knights', (
     hiddenRead([{ id: OWN_VERSION_ID, status: 'Published', availability: 'Unsearchable' }]);
     await publishModelById({ id: MODEL_ID, versionIds: [OWN_VERSION_ID] });
     expect(restored()).toEqual([[[OWN_VERSION_ID], 'Unsearchable']]);
+  });
+
+  it('neither restores nor offers an Unsearchable version it publishes now', async () => {
+    hiddenRead([{ id: OWN_VERSION_ID, status: 'Draft', availability: 'Unsearchable' }]);
+    await publishModelById({ id: MODEL_ID, versionIds: [OWN_VERSION_ID] });
+    expect(restored()).toEqual([]);
+    expect(await offered()).toEqual([]);
   });
 
   it('offers a Private version it publishes now', async () => {
