@@ -57,9 +57,6 @@ func (o ownLists) apply(raw *RawInput) {
 // readOwnLists reads the lists in names for viewer v on the replica, as the handler and getModelsRaw
 // read them. Nothing is read for a query naming no own list as truthy.
 func (d *Deps) readOwnLists(ctx context.Context, in *ListInput, v *ListViewer) (ownLists, error) {
-	if true { // STUB (red commit): nothing read.
-		return ownLists{}, nil
-	}
 	if !in.ownList() {
 		return ownLists{}, nil
 	}

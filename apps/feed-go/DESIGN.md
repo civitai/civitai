@@ -4746,7 +4746,7 @@ entry), through `auth.Resolver.ListCredentialViewer`, which reads the principal 
 | # | Node (file:line) | What the viewer changes | Here |
 |---|---|---|---|
 | 1 | `src/pages/api/v1/models/index.ts:84-85` | the browsing level is `nsfw`'s and the region's, **not** the user's saved level or `showNsfw` | the same level as signed out (nothing to port) |
-| 2 | `index.ts:57`, `:73-76`, `:104-108`, `:251-262` (`searchViewer`) | `favorites`/`hidden`/`followed`: the handler's `CollectionsRead` 401, the favourites collection, the user's own lists | handed back: `v1-models-signed-in-own-list` (session), `v1-models-key-own-list` (key) |
+| 2 | `index.ts:57`, `:73-76`, `:104-108`, `:251-262` (`searchViewer`) | `favorites`/`hidden`/`followed`: the handler's `CollectionsRead` 401, the favourites collection, the user's own lists | handed back: `v1-models-signed-in-own-list` (session), `v1-models-key-own-list` (key); answered with `FEED_GO_V1_MODELS_SERVE_OWN_LIST` (§16.16) |
 | 3 | `index.ts:257-260`, `src/server/services/model.service.ts:1035`, `:1154-1161`, `:1275`, `src/server/services/blocked-browsing-tags.service.ts` (`resolveBrowsingSettingsAddons` moderator bypass) | a moderator searches with statuses, Private models, unrated models and no addon exclusions | handed back: `v1-models-signed-in-moderator` |
 | 4 | `model.service.ts:859-860` | `(poi = false OR mm."userId" = <viewer>)`: the viewer's own POI models | `v1models.RawQuery` binds the viewer |
 | 5 | `model.service.ts:862-867` | `(minor = false OR mm."userId" = <viewer>)` where the addons set `disableMinor` | the same clause |
@@ -4840,6 +4840,75 @@ routes, on or off: `signed-out` (answered, or then handed back as any signed-out
 list), `cookie` (handed back `v1-unknown-key-cookie`), `off` (the switch off: handed back
 `bearer-key-unknown` or `v1-images-query-token-miss`). The list's key class stays `miss` and the images
 `?token=` class stays `miss` either way.
+
+### 16.16 Own lists on the list: `hidden`, `followed`, `favorites` (`FEED_GO_V1_MODELS_SERVE_OWN_LIST`, default off)
+
+Off, a query naming one of the caller's own lists is handed back whatever its value
+(`v1-models-signed-in-own-list` for a session, `v1-models-key-own-list` for a key), and a signed-out
+caller naming `favorites` or `hidden` is the authed-only 401's fallback (§16.8), as before the switch
+existed. On (it needs `FEED_GO_V1_MODELS_SERVE_SIGNED_IN` and `REST_SCOPE_ENFORCE` set: startup refuses
+it otherwise), the PUBLIC list decides the caller as the Node handler does and reads the lists for it.
+The shadow is unchanged (a sample is never signed in).
+
+**Node, read from the source.**
+
+| # | Node (file:line) | Behaviour |
+|---|---|---|
+| 1 | `src/pages/api/v1/models/index.ts:57`, `:71-77` | `favorites` or `hidden` NAMED (`Object.keys(req.query)`, any value, `false` included) with no session user, or with a credential `requestHoldsScope(req, { scope: CollectionsRead })` refuses: `401 {"error":"Unauthorized"}`, before the schema's 400 and the paging 429. `followed` is not checked. |
+| 2 | `src/server/auth/session-scope.ts` `requestHoldsScope` | true for a request with no token scope (a browser session); true unless `REST_SCOPE_ENFORCE=enforce`; under enforce, the key's scope must hold CollectionsRead (1 << 17). |
+| 3 | `MixedAuthEndpoint(..., { scope: MODEL_VIEW_SCOPE })` → `applySessionScope` | under enforce a key holding neither ModelsRead (1 << 2) nor AIServicesRead (1 << 14) has no session (so row 1's 401 for favorites / hidden); a client-credentials or runner token, a banned or memorialized user's key and the moderation account have none in any mode (`getSessionFromBearerToken`, `getBearerTokenUser`). |
+| 4 | `index.ts:104-109` → `src/server/services/user.service.ts` `getUserBookmarkCollections` | a truthy `favorites` reads the user's `mode = Bookmark` collections on the replica and CREATES the Article and the Model one when either is missing (`dbWrite.collection.create`); the Model one's id is `collectionId`. Before the `query && page` 400 and the search. |
+| 5 | `index.ts:186-189`, `:251-262` `searchViewer` | a session or full-scope key searches as its user; any other key as its user with moderator rights withheld (`withModeratorRightsFor`) only when `hidden`, `followed` or `favorites` reads true and `availability` is not Private, else signed out. |
+| 6 | `src/server/services/model.service.ts:849` | `hidePrivateModels = !ids && !username && !user && !followed && !collectionId`: a followed or favorites list lists non-Public versions. |
+| 7 | `model.service.ts:956-963` | `hidden && sessionUser?.id`: `EXISTS (SELECT 1 FROM "ModelEngagement" e WHERE e."modelId" = mm."modelId" AND e."userId" = <viewer> AND e."type" = 'Hide'::"ModelEngagementType")`, after the `types` clause. |
+| 8 | `model.service.ts:965-985` | `followed && sessionUser?.id`: the user's `UserEngagement` rows of type Follow; `mm."userId" IN (<targets>)`, or `1 = 0` for none. |
+| 9 | `model.service.ts:657-659`, `:1194-1230`; `src/server/services/collection.service.ts` `getUserCollectionPermissionsById`, `getAvailableCollectionItemsFilterForUser` | a `collectionId` skips the Recently Added 400; the owner reads; `EXISTS (SELECT 1 FROM "CollectionItem" ci WHERE ci."modelId" = mm."modelId" AND ci."collectionId" = <id> AND (ci."status" = 'ACCEPTED' OR (ci."status" = 'REVIEW' AND ci."addedById" = <viewer>)))` after the `supportsGeneration` clause; Recently Added joins the item and orders by `ci."id"` instead. |
+
+**Here.** Each caller, as the route decides it (`signedInViewer`, `scopedOwnList` in
+`internal/server/v1models.go`):
+
+- a session or a full-scope personal key (`FEED_GO_V1_MODELS_SERVE_SIGNED_IN` decides them; a
+  moderator is still handed back first): no token scope / every bit, so row 1 never refuses it and
+  `REST_SCOPE_ENFORCE` changes nothing; answered as the viewer, own lists read
+  (`v1models.ListRequest.OwnList`);
+- a scoped key: its user and scope are read with the principal (`auth.ListOptions.ScopedUser`, the
+  principal still read once). Rows 3 and 1 decide the 401 with `REST_SCOPE_ENFORCE` exactly as the app
+  reads it (`off`, `report`, `enforce`; anything else `off`): `v1-models-own-list-key-no-session` or
+  `v1-models-own-list-key-scope`, written as Node's 401 (fixed answer kind
+  `v1-models-own-list-unauthorized`, on with this switch). Otherwise row 5: the user (never a moderator
+  here) when an own list reads true, else the signed-out body with the own-list keys read false.
+  `followed` with no session (Node's signed-out search with `hidePrivateModels` off) is handed back
+  (`v1-models-own-list-signed-out`).
+
+The port (`internal/v1models/ownlist.go`, `raw.go`) reads rows 4, 7, 8 and 9 on the replica, as Node's
+`dbRead`, and binds the clauses at Node's place in the AND list with Node's text.
+
+**Still handed back**, each under its own reason: a favorites request whose Article or Model bookmark
+collection is missing (`v1-models-own-list-favorites-missing`: Node writes first; counted
+`favorites-missing`, to measure before deciding whether to accept the case or give this service a write
+path); several Model bookmark collections (`-favorites-multiple`: `collections.find` picks from an
+unordered read); the collection gone between the two reads (`-favorites-gone`) or not the viewer's
+(`-favorites-permission`); Recently Added favorites (`-favorites-recently-added`: the join and its
+ordering are not ported); a favorites text query with `page` (`-favorites-query-page`: row 4 runs before
+that 400); a value the schema rejects (`v1-models-own-list-input`); and, unchanged, `availability` (an
+unported key), a moderator's session or full key, an OAuth client's key or Access token, a banned user's
+full key and an unknown key (`v1-models-key-own-list`).
+
+**REST_SCOPE_ENFORCE.** Read from the app's own variable name (no feed-go name). It is not in this
+service's pod environment today: the release owner adds it, with the same value the Node pools run,
+before the switch is turned on. Startup refuses the switch without it, so an unset value can never read
+as `off` here while the app enforces.
+
+**Measurement.** `feed_go_v1_models_own_list_total{feed_endpoint, caller, outcome}`: caller `session`,
+`full-key`, `scoped-key`; outcome `answered`, `unauthorized`, `fixed` (another answer the request alone
+decides: a 400, a 429), `favorites-missing`, `handed-back`. Seeded at 0. The new reasons are not seeded:
+they cannot fire with the switch off.
+
+**Parity.** A session's own list is replayed by the serve-side parity sampler with the request's cookie, a
+full key's with its key (`full-key-user`), and a scoped key's own list answered for its user with its key
+(viewer class `scoped-key-own-list`, `parityReplaysCredential`); a scoped key answered signed out keeps
+`api-key-signed-out`. A favorites replay to Node can itself create a missing bookmark collection; it is
+only replayed when this service answered, which it does only when both collections already exist.
 
 ## 17. `model.getAssociatedResourcesCardData` (tRPC, shadow only)
 

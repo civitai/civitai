@@ -77,6 +77,8 @@ type ListPorts struct {
 // lifts reports whether the unported key key is read under p.
 func (p ListPorts) lifts(key string) bool {
 	switch key {
+	case "favorites", "hidden", "followed":
+		return p.OwnList
 	case "allowCommercialUse":
 		return p.AllowCommercialUse
 	case "paidAccess":
@@ -274,7 +276,7 @@ func ParseListWith(raw string, ports ListPorts) (*ListInput, error) {
 	in := &ListInput{Limit: 100, Sort: SortHighestRated, Period: "AllTime", PeriodMode: "published", Query: params}
 	for _, p := range params {
 		switch {
-		case authedOnly[p.Key]:
+		case authedOnly[p.Key] && !ports.OwnList:
 			// authedOnlyOptions: a signed-out caller naming either is a 401, the handler's first check
 			// (before the schema, so whatever else the query holds), with the wrapper's headers.
 			return nil, nodeanswer.Wrap(fallback.New("v1-models-authed-only"), nodeanswer.Answer{
@@ -599,6 +601,10 @@ func parseTextSearch(in *ListInput, ports ListPorts) error {
 		return fallback.New("v1-models-query-encoding")
 	}
 	if in.Page > 0 {
+		if in.Favorites {
+			// The handler reads (and may create) the bookmark collections before this 400.
+			return fallback.New("v1-models-own-list-favorites-query-page")
+		}
 		fb := fallback.New("v1-models-query")
 		if !ports.AnswerQuery {
 			return fb

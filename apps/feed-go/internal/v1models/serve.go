@@ -221,7 +221,10 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 	}
 	// The handler's favorites read comes before its search and everything getModelsRaw reads; the
 	// hidden and followed reads are getModelsRaw's, read here once for every page round.
-	own := ownLists{} // STUB (red commit): no own-list read.
+	own, err := d.readOwnLists(ctx, in, req.Viewer)
+	if err != nil {
+		return nil, err
+	}
 	if in.Text != "" && (d.Search == nil || (req.Serving && !d.Config.ServeQuery)) {
 		return nil, fallback.New("v1-models-query")
 	}
@@ -417,7 +420,7 @@ func (d *Deps) listPage(ctx context.Context, req ListRequest, in *ListInput, raw
 // (model.service.ts:849): the search's ids are an array, even empty; `user` is an unported key; followed
 // is the parsed value, collectionId the favorites list's collection.
 func hidePrivateModels(in *ListInput, raw *RawInput) bool {
-	return raw.IDs == nil && in.Username == "" // STUB (red commit)
+	return raw.IDs == nil && in.Username == "" && !in.Followed && raw.CollectionID == 0
 }
 
 // textSearchRounds is the most searches one text-search page makes: the handler's TEXT_SEARCH_ROUNDS.

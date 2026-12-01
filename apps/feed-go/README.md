@@ -207,7 +207,12 @@ filter that may name the viewer and file preferences not read here are handed ba
 off; needs `FEED_GO_V1_MODELS_SERVE_CREDENTIAL` and `FEED_GO_BEARER_KEY_MISS_FILL`) answers a list key
 the app never caches (an OAuth client's key, an `Access` token) with the signed-out body, its row read
 from the primary as the app reads it, instead of handing it back `bearer-key-uncacheable` (DESIGN.md
-§16.12, "OAuth keys"; class `uncacheable`). On `GET /api/v1/images`,
+§16.12, "OAuth keys"; class `uncacheable`). `FEED_GO_V1_MODELS_SERVE_OWN_LIST` (default off; needs
+`FEED_GO_V1_MODELS_SERVE_SIGNED_IN` and the app's `REST_SCOPE_ENFORCE` set) answers the caller's own
+`hidden`, `followed` and `favorites` lists for a session, a full-scope key and a scoped key, the scoped
+key's 401 following `REST_SCOPE_ENFORCE` as the app's does; a favorites request whose bookmark
+collection the app would create first is handed back `v1-models-own-list-favorites-missing`
+(DESIGN.md §16.16; `feed_go_v1_models_own_list_total`). On `GET /api/v1/images`,
 `FEED_GO_V1_IMAGES_SERVE_BEARER` answers an Authorization key, and `FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN`
 (default off; needs `FEED_GO_V1_IMAGES_SERVE_BEARER` and `FEED_GO_BEARER_AUTH`) a `?token=` sent with
 no Authorization header: a principal-cache hit is decided as the same key in the header, a provider

@@ -387,8 +387,10 @@ func (s *Server) signedInViewer(ctx context.Context, r *http.Request, u *auth.Se
 		return nil, false, err
 	}
 	if own {
-		// STUB (red commit): today's hand-back.
-		return nil, false, fallback.New(ownListReason)
+		if !s.V1ModelsServeOwnList {
+			return nil, false, fallback.New(ownListReason)
+		}
+		noteOwnList(ctx, caller)
 	}
 	v, err := listViewerFor(u)
 	return v, own, err
@@ -499,6 +501,9 @@ func (s *Server) v1ListCredential(ctx context.Context, r *http.Request) (context
 	own, err := namesOwnList(r)
 	if err != nil {
 		return ctx, err
+	}
+	if own && key.ScopedRead {
+		return s.scopedOwnList(ctx, r, key)
 	}
 	if own {
 		return ctx, fallback.New("v1-models-key-own-list")
