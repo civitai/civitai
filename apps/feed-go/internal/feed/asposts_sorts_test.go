@@ -69,12 +69,16 @@ func TestServeGalleryUnmappedSortAnswered(t *testing.T) {
 	}
 }
 
-// The Postgres path, and a version's first page (whose pinned and sponsored getAllImages calls the app
-// runs before the page), are not answered here.
-func TestServeGalleryUnmappedSortNotAnswered(t *testing.T) {
+// The Postgres path (getAllImages orders neither sort without a collection) is not answered here.
+func TestServeGalleryUnmappedSortPostgresNotAnswered(t *testing.T) {
 	if _, _, err := serveSorted(t, `{"model3dId":5,"limit":10,"sort":"Random"}`, &Deps{Config: Config{}}); fallback.Reason(err) != "gallery-sort-query" {
 		t.Errorf("Postgres path: %v, want gallery-sort-query", err)
 	}
+}
+
+// galleryVersion is model 2119701 (version 2119601) with the given gallery settings entry, on the feed
+// path with sponsored posts off, and the blocked tags 5161 and 5351.
+func galleryVersion(settings string) func() *Deps {
 	db := &testkit.DB{Routes: []testkit.Route{
 		{Match: `SELECT "modelId" FROM "ModelVersion" WHERE id = $1`, Rows: func([]any) (*testkit.Rows, error) {
 			return testkit.NewRows([]string{"modelId"}, []any{2119701}), nil
@@ -84,15 +88,105 @@ func TestServeGalleryUnmappedSortNotAnswered(t *testing.T) {
 		}},
 	}}
 	cache := testkit.NewRedis()
-	cache.SetString(hydrate.GallerySettingsKey("", 2119701), []byte(`{"sfwHeld":false,"pinnedPosts":{}}`))
-	gallery := func() *Deps {
-		return &Deps{DB: db, Gallery: &GalleryStore{Cache: cache, DB: db}, Config: Config{ImageIndexFeed: true}}
+	cache.SetString(hydrate.GallerySettingsKey("", 2119701), []byte(settings))
+	cache.SetString(BlockedTagsKey, []byte(`[{"id":5161,"name":"a"},{"id":5351,"name":"b"}]`))
+	return func() *Deps {
+		return &Deps{DB: db, Gallery: &GalleryStore{Cache: cache, DB: db}, Blocked: &BlockedTags{Cache: cache},
+			Config: Config{ImageIndexFeed: true, CreatorPromotions: PromotionsOff}}
 	}
-	if _, queries, err := serveSorted(t, `{"modelId":2119701,"modelVersionId":2119601,"limit":10,"sort":"Random"}`, gallery()); fallback.Reason(err) != "gallery-sort-query" || len(queries) != 0 {
-		t.Errorf("a version's first page: err %v queries %v, want gallery-sort-query and no feed call", err, queries)
+}
+
+func wantSortAnswer(t *testing.T, name string, err error, queries []string, msg string) {
+	t.Helper()
+	a, ok := nodeanswer.From(err)
+	if !ok || a.Kind != nodeanswer.GallerySort || a.Status != http.StatusBadRequest || a.TRPCCode != "BAD_REQUEST" || a.TRPCMessage != msg || len(queries) != 0 {
+		t.Errorf("%s: err %v answer %+v queries %v; want the 400 %q and no feed call", name, err, a, queries, msg)
 	}
-	_, _, err := serveSorted(t, `{"modelId":2119701,"modelVersionId":2119601,"limit":10,"sort":"Random","cursor":"feed:1700:20"}`, gallery())
-	if a, ok := nodeanswer.From(err); !ok || a.Kind != nodeanswer.GallerySort {
-		t.Errorf("a later page of a version: err %v, want the 400", err)
+}
+
+// A version's first page: the pinned posts' getAllImages call refuses the sort first, with its own
+// message (Recently Added ahead of the blocked-tag check, Random past it). Without pinned or sponsored
+// posts the page's mapper answers; a later page never fetches them.
+func TestServeGalleryUnmappedSortVersionFirstPage(t *testing.T) {
+	const version = `{"modelId":2119701,"modelVersionId":2119601,"limit":10`
+	pinned := galleryVersion(`{"sfwHeld":false,"pinnedPosts":{"2119601":[2119801]}}`)
+	none := galleryVersion(`{"sfwHeld":false,"pinnedPosts":{}}`)
+	for _, s := range []string{"Random", "Recently Added"} {
+		_, queries, err := serveSorted(t, version+`,"sort":"`+s+`"}`, pinned())
+		wantSortAnswer(t, s+" pinned", err, queries, s+" sort requires a collectionId")
+		_, queries, err = serveSorted(t, version+`,"sort":"`+s+`"}`, none())
+		wantSortAnswer(t, s+" nothing pinned", err, queries, `Sort "`+s+`" is not supported`)
+		_, queries, err = serveSorted(t, version+`,"sort":"`+s+`","cursor":"feed:1700:20"}`, pinned())
+		wantSortAnswer(t, s+" later page", err, queries, `Sort "`+s+`" is not supported`)
+	}
+	// Every requested tag blocked: Recently Added's pinned call refuses before its blocked-tag check;
+	// Random's returns its empty page, and so does the page.
+	_, queries, err := serveSorted(t, version+`,"sort":"Recently Added","tags":[5161,5351]}`, pinned())
+	wantSortAnswer(t, "Recently Added all blocked", err, queries, "Recently Added sort requires a collectionId")
+	res, queries, err := serveSorted(t, version+`,"sort":"Random","tags":[5161,5351]}`, pinned())
+	if err != nil || res == nil || len(res.Items) != 0 || len(queries) != 0 {
+		t.Errorf("Random all blocked: result %+v err %v queries %v; want the empty page", res, err, queries)
+	}
+	res, queries, err = serveSorted(t, version+`,"sort":"Recently Added","tags":[5161,5351]}`, none())
+	if err != nil || res == nil || len(res.Items) != 0 || len(queries) != 0 {
+		t.Errorf("Recently Added all blocked, nothing pinned: result %+v err %v queries %v; want the empty page", res, err, queries)
+	}
+}
+
+// sponsoredWouldFetch is loadFirstPage's decision to run the sponsored getAllImages call: a live pick
+// the viewer's level holds, for a viewer the flag gives sponsored posts, not already pinned.
+func TestSponsoredWouldFetch(t *testing.T) {
+	preCap := 1 | 4 | 8
+	args := func(a PromotionAudience, v *Viewer, pinned []int) firstPageArgs {
+		return firstPageArgs{promotions: liveRun(), audience: a, viewer: v, modelID: 7, modelVersionID: 9,
+			pinnedIDs: pinned, browsingLevel: 1, preCap: &preCap, now: firstPageNow}
+	}
+	mod := &Viewer{ID: 3, IsModerator: true}
+	for _, c := range []struct {
+		name   string
+		a      firstPageArgs
+		want   bool
+		reason string
+	}{
+		{"live pick, on for the viewer", args(PromotionsModsTesters, mod, nil), true, ""},
+		{"off for the viewer", args(PromotionsModsTesters, &Viewer{ID: 4}, nil), false, ""},
+		{"flag off", args(PromotionsOff, mod, nil), false, ""},
+		{"already pinned", args(PromotionsModsTesters, mod, []int{40}), false, ""},
+		{"audience unknown", args(PromotionsUnknown, mod, nil), false, "sponsored-post"},
+	} {
+		got, err := sponsoredWouldFetch(context.Background(), c.a)
+		if got != c.want || fallback.Reason(err) != c.reason {
+			t.Errorf("%s: %v %v, want %v reason %q", c.name, got, err, c.want, c.reason)
+		}
+	}
+	noVersion := args(PromotionsModsTesters, mod, nil)
+	noVersion.modelVersionID = 0
+	if got, err := sponsoredWouldFetch(context.Background(), noVersion); got || err != nil {
+		t.Errorf("no version: %v %v, want no fetch", got, err)
+	}
+}
+
+// Random on a version's first page where getAllImages answers before its refusal: a username scope
+// (resolved first, a miss its 404) and a moderator's level of unselectable bits only (its empty page).
+// Both are the app's; gallery-sort-query here comes ahead of the username lookup's own hand-back.
+func TestServeGalleryUnmappedSortRandomAnsweredFirstFallsBack(t *testing.T) {
+	ports := GalleryPorts{UnmappedSorts: true, Creator: true}
+	mod := &Viewer{ID: 3, IsModerator: true}
+	for _, c := range []struct {
+		name, input string
+		viewer      *Viewer
+	}{
+		{"username", `,"username":"someone"}`, nil},
+		{"unselectable level", `,"browsingLevel":32}`, mod},
+	} {
+		d := galleryVersion(`{"sfwHeld":false,"pinnedPosts":{"2119601":[2119801]}}`)()
+		d.Now = func() time.Time { return time.Unix(0, 0) }
+		in, err := ParseGallery(parseObj(t, `{"modelId":2119701,"modelVersionId":2119601,"limit":10,"sort":"Random"`+c.input), ports)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if _, err := Serve(context.Background(), d, Request{Input: in, Viewer: c.viewer}); fallback.Reason(err) != "gallery-sort-query" {
+			t.Errorf("%s: %v, want gallery-sort-query", c.name, err)
+		}
 	}
 }
