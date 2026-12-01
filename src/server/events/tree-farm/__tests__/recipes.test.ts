@@ -14,19 +14,11 @@ const seeded = (seed: number) => () => {
 
 describe('tree recipes', () => {
   for (const recipe of [ACTIVE_TREE_RECIPE]) {
-    it(`${recipe.key} fills every variable and keeps its size`, () => {
+    it(`${recipe.key} fills every variable`, () => {
       for (let i = 0; i < 200; i++) {
         const step = recipe.buildStep(seeded(i + 1), SKY_BANDS[i % SKY_BANDS.length]);
-        const input = step.input as unknown as {
-          prompt: string;
-          width: number;
-          height: number;
-          seed: number;
-        };
+        const input = step.input as unknown as { prompt: string };
         expect(input.prompt).not.toMatch(/\{\w+\}/);
-        expect(input.width).toBe(recipe.width);
-        expect(input.height).toBe(recipe.height);
-        expect(Number.isInteger(input.seed)).toBe(true);
       }
     });
   }

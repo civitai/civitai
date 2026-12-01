@@ -86,8 +86,8 @@ export type PlaceOrnamentInput = {
  *
  * Nothing is consumed: owning an ornament is the right to hang it once per UTC day. Every rule is
  * decided inside one transaction under, in this order, the placer's advisory lock (so their own
- * two tabs on two trees cannot both pass the once-a-day check) and the tree's row lock (so the 21st
- * is refused and a full or shipped tree takes nothing). Nothing else in this transaction locks.
+ * two tabs on two trees cannot both pass the once-a-day check) and the tree's row lock (so one past
+ * capacity is refused and a full or shipped tree takes nothing). Nothing else in this transaction locks.
  */
 export async function placeOrnament({ placerId, imageId, data, hasTrack }: PlaceOrnamentInput) {
   if (hasTrack) throw throwBadRequestError('Ornaments hang still');

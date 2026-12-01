@@ -3,8 +3,7 @@
 
 export const TREE_FARM_2026_EVENT = 'treefarm2026';
 
-// UTC. ENDS_AT is exclusive. The start is a placeholder until launch is set; play before it needs the
-// `treeFarm2026` flag (PREVIEW_FROM).
+// UTC. ENDS_AT is exclusive. Play before STARTS_AT needs the `treeFarm2026` flag (PREVIEW_FROM).
 export const TREE_FARM_2026_STARTS_AT = new Date('2026-12-15T00:00:00.000Z');
 export const TREE_FARM_2026_ENDS_AT = new Date('2027-01-01T00:00:00.000Z');
 export const TREE_FARM_2026_PREVIEW_FROM = new Date('2026-11-30T00:00:00.000Z');

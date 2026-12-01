@@ -9,8 +9,7 @@ export type SkyBand = (typeof SKY_BANDS)[number];
 
 /**
  * Local start of each band in minutes after midnight, in cycle order; a band runs until the next
- * starts. The one source for the tree recipe and the page. Dawn opens about 45 min before December
- * sunrise; night falls about 45 min after sunset.
+ * starts. The one source for the tree recipe and the page.
  */
 const BAND_STARTS: { band: SkyBand; minute: number }[] = [
   { band: 'dawn', minute: 7 * 60 + 15 },
