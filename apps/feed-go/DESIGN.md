@@ -3802,7 +3802,8 @@ path never reaches the route: the public mux routes only `/api/trpc/model.getAll
 **Counted** on `feed_go_trpc_batch_total{feed_endpoint="model-getall",outcome,reason}`: outcome
 `answered`, `region_blocked` or `handed_back` (by the fallback reason; `none` otherwise), with the switch
 off too (then every request is `handed_back` under the reason it always had). The hand-backs are on
-`feed_go_fallback_total` as well, and the four request-decided reasons are seeded there.
+`feed_go_fallback_total` as well, as lazy series: they are not in `RequestFallbackReasons`, the
+request-determined set an external consumer mirrors (adding them is a change to both).
 
 **Compared**: an answered batch's serve-parity replay (§7.2) sends the Node app the batch as it came
 (method, query, body, headers) and compares the one element of Node's array with the payload served,

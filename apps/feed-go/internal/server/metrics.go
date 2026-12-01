@@ -686,8 +686,6 @@ func RequestFallbackReasons() map[string][]string {
 		"verified-bot", "input-envelope", "input-invalid", "input-unknown-key", "input-ids",
 		"model-cursor", "model-sort-recently-added", "model-collection-id", "model-ids", "input-hidePaid",
 		"input-published-range",
-		// A request naming `batch` that is not the single-call shape (FEED_GO_TRPC_SERVE_SINGLE_BATCH on).
-		ReasonTRPCBatchShape, ReasonTRPCBatchBody, ReasonTRPCBatchStream, ReasonTRPCBatchMethod,
 	}, prefixed("input-", modelfeed.UnsupportedInputKeys()))
 	v1Models := sortedUnion(policy, v1, []string{
 		"v1-models-session-cookie", "v1-models-etag", "v1-models-query-encoding", "v1-models-authed-only",

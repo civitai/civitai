@@ -52,8 +52,9 @@ const (
 	ReasonTRPCBatchCacheable = "trpc-batch-cacheable"
 )
 
-// TRPCBatchReasons are the reasons above, seeded on feed_go_fallback_total (RequestFallbackReasons,
-// except the cacheable guard, which the request does not decide) and on feed_go_trpc_batch_total.
+// TRPCBatchReasons are the reasons above, seeded on feed_go_trpc_batch_total. They are not in
+// RequestFallbackReasons (feed_go_fallback_total's request-determined set, which an external consumer
+// mirrors as requestDeterminedRe in metrics_seed_test.go): there they are lazy series.
 var TRPCBatchReasons = []string{ReasonTRPCBatchShape, ReasonTRPCBatchBody, ReasonTRPCBatchStream, ReasonTRPCBatchMethod, ReasonTRPCBatchCacheable}
 
 // maxTRPCBatchBody bounds the POST body read here: the site-search body bound (Next's default API
@@ -263,13 +264,12 @@ func bufferBody(r *http.Request, max int) (*http.Request, []byte, bool, error) {
 	if err != nil {
 		return r, nil, false, fallback.New("canceled")
 	}
-	orig := r.Body
-	r = r.WithContext(r.Context())
-	r.Body = struct {
+	r2 := *r // a shallow copy, as WithContext makes, with the same context
+	r2.Body = struct {
 		io.Reader
 		io.Closer
-	}{io.MultiReader(bytes.NewReader(buf), orig), orig}
-	return r, buf, len(buf) > max, nil
+	}{io.MultiReader(bytes.NewReader(buf), r.Body), r.Body}
+	return &r2, buf, len(buf) > max, nil
 }
 
 // serveModelGetAllBatch is ServeModelGetAllHTTP for a request naming `batch`: with the switch on (and

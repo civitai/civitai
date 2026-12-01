@@ -197,7 +197,7 @@ func TestComputeFallbackReasonsAreSeeded(t *testing.T) {
 	// The sum, in order: each serve route x (bulkhead, error, deadline, canceled, panic); each
 	// shadow endpoint x (deadline, canceled, panic); each probe endpoint x the same three; and the
 	// request-determined serve series (TestRequestFallbackReasonsAreSeeded).
-	const want = 7*5 + 8*3 + 4*3 + 232
+	const want = 7*5 + 8*3 + 4*3 + 228
 	if n := testutil.CollectAndCount(m.Fallbacks); n != want {
 		t.Fatalf("feed_go_fallback_total has %d series at construction, want %d", n, want)
 	}
@@ -281,7 +281,6 @@ var wantRequestFallbackReasons = map[string][]string{
 		"input-status", "input-needsReview", "input-pending", "input-supportsGeneration",
 		"input-isFeatured", "input-availability", "input-publishedFrom", "input-publishedTo",
 		"input-poiOnly", "input-minorOnly", "input-page",
-		"trpc-batch-shape", "trpc-batch-body", "trpc-batch-stream", "trpc-batch-method",
 	},
 	EndpointV1Models: {
 		"method", "region-blocked", "crawler-user-agent", "bearer-token",
@@ -339,8 +338,8 @@ func TestRequestFallbackReasonsAreSeeded(t *testing.T) {
 		}
 		total += len(want)
 	}
-	if total != 232 {
-		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 232", total)
+	if total != 228 {
+		t.Errorf("the literal holds %d (endpoint, reason) pairs, want 228", total)
 	}
 
 	reg := prometheus.NewRegistry()

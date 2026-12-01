@@ -85,15 +85,15 @@ func batchPOST(rawQuery, ctype, body string) *http.Request {
 	return r
 }
 
-// batchServer is the public model.getAll route with the batch switch as given, a Node app that records
+// batchServer is the public model.getAll route with the batch switch on, a Node app that records
 // what it is handed, and a model compute that records the request it computed and answers
 // modelsEnvelope with no cache TTL.
-func batchServer(reg *prometheus.Registry, on bool) (s *Server, node *batchNode, seen *[]*http.Request) {
+func batchServer(reg *prometheus.Registry) (s *Server, node *batchNode, seen *[]*http.Request) {
 	node = &batchNode{}
 	seen = new([]*http.Request)
 	s = &Server{
 		Metrics: NewMetrics(reg), Log: quietLog(), AllowedOrigins: allowed, Fallback: node,
-		ServeModelGetAll: true, TRPCServeSingleBatch: on,
+		ServeModelGetAll: true, TRPCServeSingleBatch: true,
 	}
 	s.computeModelsFn = func(_ context.Context, r *http.Request) (*computed, error) {
 		*seen = append(*seen, r)
@@ -140,7 +140,7 @@ func TestSingleBatchAnswered(t *testing.T) {
 		}, ""},
 	} {
 		reg := prometheus.NewRegistry()
-		s, node, seen := batchServer(reg, true)
+		s, node, seen := batchServer(reg)
 		w := httptest.NewRecorder()
 		s.ServeModelGetAllHTTP(w, c.req())
 		checkAnswer(t, c.name, w, http.StatusOK, wantHeaders, batchAnswer)
@@ -233,7 +233,7 @@ func TestSingleBatchOtherShapesHandedBack(t *testing.T) {
 		}, ReasonTRPCBatchMethod},
 	} {
 		reg := prometheus.NewRegistry()
-		s, node, seen := batchServer(reg, true)
+		s, node, seen := batchServer(reg)
 		r := c.req()
 		wantMethod, wantTarget := r.Method, r.URL.RequestURI()
 		var wantBody string
@@ -268,7 +268,7 @@ func TestSingleBatchOtherShapesHandedBack(t *testing.T) {
 // the route, whatever the switch says (the mux's 404), and nothing is computed or proxied.
 func TestSingleBatchCommaPathNotRouted(t *testing.T) {
 	reg := prometheus.NewRegistry()
-	s, node, seen := batchServer(reg, true)
+	s, node, seen := batchServer(reg)
 	w := httptest.NewRecorder()
 	r := batchGET("batch=1&input=" + url.QueryEscape(`{"0":`+batchInner+`,"1":`+batchInner+`}`))
 	r.URL.Path = batchPath + ",model.getAll"
@@ -326,7 +326,7 @@ func TestSingleBatchOffUnchanged(t *testing.T) {
 	}
 	// With the switch on, the same requests are answered (positive control for the two above).
 	for _, r := range []*http.Request{batchGET("batch=1&input=" + url.QueryEscape(batchInputs)), batchPOST("batch=1", "application/json", batchInputs)} {
-		s, node, _ := batchServer(prometheus.NewRegistry(), true)
+		s, node, _ := batchServer(prometheus.NewRegistry())
 		w := httptest.NewRecorder()
 		s.ServeModelGetAllHTTP(w, r)
 		if w.Code != http.StatusOK || w.Body.String() != batchAnswer || node.calls != 0 {
@@ -335,7 +335,7 @@ func TestSingleBatchOffUnchanged(t *testing.T) {
 	}
 	// The route off wins over the batch switch: model-getall-off, never computed.
 	reg := prometheus.NewRegistry()
-	s, node, seen := batchServer(reg, true)
+	s, node, seen := batchServer(reg)
 	s.ServeModelGetAll = false
 	s.ServeModelGetAllHTTP(httptest.NewRecorder(), batchGET("batch=1&input="+url.QueryEscape(batchInputs)))
 	if node.calls != 1 || len(*seen) != 0 || batchCount(t, reg, BatchOutcomeHandedBack, "model-getall-off") != 1 {
@@ -348,7 +348,7 @@ func TestSingleBatchOffUnchanged(t *testing.T) {
 // with the unbatched route's fixed answers.
 func TestSingleBatchComputeFallbackHandsBackTheBatch(t *testing.T) {
 	reg := prometheus.NewRegistry()
-	s, node, _ := batchServer(reg, true)
+	s, node, _ := batchServer(reg)
 	s.computeModelsFn = func(context.Context, *http.Request) (*computed, error) {
 		return nil, errModelCursorForTest
 	}
@@ -363,7 +363,7 @@ func TestSingleBatchComputeFallbackHandsBackTheBatch(t *testing.T) {
 	// An origin the app refuses: the batch is handed back, not the unbatched route's 401 (on with
 	// TRPCAnswerOrigin for an unbatched GET).
 	reg = prometheus.NewRegistry()
-	s, node, seen := batchServer(reg, true)
+	s, node, seen := batchServer(reg)
 	s.TRPCAnswerOrigin = true
 	r := batchGET("batch=1&input=" + url.QueryEscape(batchInputs))
 	r.Header.Del("Origin")
@@ -381,7 +381,7 @@ func TestSingleBatchComputeFallbackHandsBackTheBatch(t *testing.T) {
 // the batch's answer: trpc-batch-cacheable, handed back.
 func TestSingleBatchCacheableAnswerHandedBack(t *testing.T) {
 	reg := prometheus.NewRegistry()
-	s, node, _ := batchServer(reg, true)
+	s, node, _ := batchServer(reg)
 	s.computeModelsFn = func(context.Context, *http.Request) (*computed, error) {
 		return &computed{payload: []byte(modelsEnvelope), ttl: &trpc.SignedOutTTL}, nil
 	}
@@ -460,7 +460,7 @@ func TestSingleBatchServeParityReplaysTheBatch(t *testing.T) {
 		{"two elements", `[{"result":{"data":` + modelsEnvelope + `}},{"result":{"data":` + modelsEnvelope + `}}]`, ParityBadBody},
 	} {
 		reg := prometheus.NewRegistry()
-		s, _, _ := batchServer(reg, true)
+		s, _, _ := batchServer(reg)
 		node := &batchNode{status: http.StatusOK, answer: c.answer,
 			respHdr: map[string]string{"Content-Type": "application/json", "Cache-Control": privateCC, "Vary": "trpc-accept, accept"}}
 		s.Parity = &ServeParity{Rate: 1, Upstream: node, Queue: make(chan struct{}, 4), Timeout: 2 * time.Second, Random: func() float64 { return 0 }}
