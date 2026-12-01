@@ -8,7 +8,7 @@ vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
 /**
  * An image the gate holds for CSAM or minor content leaves training at read time, before any sweep or new label, and
- * comes back when the hold lifts. Migration 20271231190000_label_store_held_legs, whose legs `labelStoreHeldSql`
+ * comes back when the hold lifts. The view is the fixture's HELD_LEGS_MIGRATION, whose legs `labelStoreHeldSql`
  * (apps/knights) generates. The labelled image has no pHash unless a case gives it one, so the pHash twin leg stays
  * out of every case but its own. Why each leg is here: docs/features/label-store.md (Reading).
  */
@@ -296,10 +296,13 @@ describe('the pHash of a held image at another url', () => {
     await expectHeldAtReadTime();
   });
 
-  it('blocked as CSAM in a comma list, its ingestion blocked', async () => {
-    await otherImage(`(${OTHER}, 12, 'u-601', ${HASH}, NULL, 'tos,CSAM', 'Blocked')`);
-    await expectHeldAtReadTime();
-  });
+  it.each(['Blocked', 'Scanned', 'Error'])(
+    'blocked as CSAM in a comma list, its ingestion %s',
+    async (ingestion) => {
+      await otherImage(`(${OTHER}, 12, 'u-601', ${HASH}, NULL, 'tos,CSAM', '${ingestion}')`);
+      await expectHeldAtReadTime();
+    }
+  );
 
   it('owned by the secondary user on a CSAM report', async () => {
     await otherImage(`(${OTHER}, 12, 'u-601', ${HASH}, NULL, NULL, 'Scanned')`);
