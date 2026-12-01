@@ -9,3 +9,14 @@
     flex-direction: column-reverse;
   }
 }
+
+/* Inside a redesign panel: no fill or inset of its own, so the panel's (or a member's card) colour
+   shows and the review text lines up with the section's. */
+.panelReview {
+  background: transparent;
+
+  & + & {
+    border-top: 1px solid color-mix(in srgb, var(--mantine-color-text) 15%, transparent);
+    padding-top: var(--mantine-spacing-md);
+  }
+}
