@@ -755,6 +755,26 @@ function sameVersionText(a: VersionText, b: VersionText) {
   );
 }
 
+/**
+ * A save gives a version its model's availability, but never raises a live or scheduled one above a
+ * stored Private or Unsearchable: a moderator may have set it. A Private model still lowers it.
+ * `undefined` leaves the stored value.
+ */
+function versionAvailabilityOnSave(
+  locked: { status: ModelStatus; availability: Availability } | undefined,
+  modelAvailability: Availability
+): Availability | undefined {
+  if (
+    !locked ||
+    (locked.status !== ModelStatus.Published && locked.status !== ModelStatus.Scheduled)
+  )
+    return modelAvailability;
+  if (locked.availability === Availability.Private) return undefined;
+  if (locked.availability === Availability.Unsearchable)
+    return modelAvailability === Availability.Private ? Availability.Private : undefined;
+  return modelAvailability;
+}
+
 export const upsertModelVersion = async ({
   id,
   monetization,
@@ -1224,7 +1244,6 @@ export const upsertModelVersion = async ({
           }
         : undefined;
 
-    let leftPrivate = false;
     const version = await dbWrite.$transaction(
       async (tx) => {
         // The name and trained words were scanned as a diff against `storedText`. Lock the row and
@@ -1259,13 +1278,7 @@ export const upsertModelVersion = async ({
           data: {
             ...data,
             meta: (mergedMeta as Prisma.ModelVersionUpdateInput['meta']) ?? undefined,
-            // A version keeps its model's availability, except a Private one scheduled for later: it
-            // stays Private until the go-live job, which offers it to the Knights.
-            availability:
-              locked?.status === ModelStatus.Scheduled &&
-              locked.availability === Availability.Private
-                ? undefined
-                : existingVersion.model.availability,
+            availability: versionAvailabilityOnSave(locked, existingVersion.model.availability),
             settings: settings !== null ? settings : Prisma.JsonNull,
             monetization:
               existingVersion.monetization?.id && !monetization
@@ -1352,19 +1365,10 @@ export const upsertModelVersion = async ({
             tx,
           });
 
-        // The write above gives the version its model's availability, so a save can take it out of
-        // Private.
-        leftPrivate =
-          locked?.availability === Availability.Private &&
-          updated.availability !== Availability.Private &&
-          updated.status === ModelStatus.Published;
         return updated;
       },
       { maxWait: 10000, timeout: 30000 }
     );
-    // The publish sweep reads posts by publishedAt, so it misses a post that was live before its
-    // version left Private.
-    if (leftPrivate) void queueLeftPrivateForKnights({ modelVersionIds: [version.id] });
     // First after commit, so a later step that throws cannot drop it.
     if (!isModerator && comTextChanged) {
       await queueComFaceRecheck(version.modelId);
