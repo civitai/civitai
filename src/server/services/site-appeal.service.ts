@@ -1,4 +1,6 @@
 import type { Prisma } from '@prisma/client';
+import { assertNotImpersonating } from '~/server/auth/refuse-while-impersonating';
+import { APPEAL_REFUSED_WHILE_IMPERSONATING } from '~/shared/utils/appeal';
 import dayjs from '~/shared/utils/dayjs';
 import { dbRead, dbWrite } from '~/server/db/client';
 import type { SiteAppealContext, SubmitSiteAppealInput } from '~/server/schema/site-appeal.schema';
@@ -151,10 +153,14 @@ async function assertEligible(input: SubmitSiteAppealInput, userId: number) {
 export async function submitSiteAppeal({
   user,
   input,
+  impersonatedBy,
 }: {
   user: AppealUser;
   input: SubmitSiteAppealInput;
+  /** The request's `ctx.impersonatedBy`: an appeal is the user's own act, never a moderator's as them. */
+  impersonatedBy?: number | null;
 }) {
+  assertNotImpersonating({ impersonatedBy }, APPEAL_REFUSED_WHILE_IMPERSONATING);
   const { entityId, context } = await assertEligible(input, user.id);
   const entityType = ENTITY_TYPE[input.category];
 

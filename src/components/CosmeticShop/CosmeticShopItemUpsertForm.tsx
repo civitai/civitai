@@ -42,15 +42,13 @@ import { CosmeticSample } from '~/components/Shop/CosmeticSample';
 import { useCFImageUpload } from '~/hooks/useCFImageUpload';
 import { constants } from '~/server/common/constants';
 
-import {
-  Form,
-  InputDatePicker,
-  InputNumber,
-  InputRTE,
-  InputSwitch,
-  InputText,
-  useForm,
-} from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputDatePicker } from '~/libs/form/inputs/InputDatePicker';
+import { InputNumber } from '~/libs/form/inputs/InputNumber';
+import { InputRTE } from '~/libs/form/inputs/InputRTE';
+import { InputSwitch } from '~/libs/form/inputs/InputSwitch';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { useForm } from '~/libs/form/hooks/useForm';
 import type { CosmeticShopItemMeta } from '~/server/schema/cosmetic-shop.schema';
 import { upsertCosmeticShopItemInput } from '~/server/schema/cosmetic-shop.schema';
 import type { GetPaginatedCosmeticsInput } from '~/server/schema/cosmetic.schema';

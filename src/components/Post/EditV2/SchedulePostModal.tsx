@@ -5,7 +5,8 @@ import { IconCalendar, IconClock } from '@tabler/icons-react';
 import { useRef, useState } from 'react';
 import { useController } from 'react-hook-form';
 import * as z from 'zod';
-import { Form, useForm } from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { useForm } from '~/libs/form/hooks/useForm';
 import {
   POST_MAXIMUM_SCHEDULE_MONTHS,
   POST_MINIMUM_SCHEDULE_MINUTES,

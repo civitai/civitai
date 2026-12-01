@@ -18,16 +18,14 @@ import * as z from 'zod';
 
 import { NotFound } from '~/components/AppLayout/NotFound';
 import { Page } from '~/components/AppLayout/Page';
-import {
-  Form,
-  InputCheckboxGroup,
-  InputDateTimePicker,
-  InputNumber,
-  InputRadioGroup,
-  InputText,
-  InputTextArea,
-  useForm,
-} from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputCheckboxGroup } from '~/libs/form/inputs/InputCheckboxGroup';
+import { InputDateTimePicker } from '~/libs/form/inputs/InputDateTimePicker';
+import { InputNumber } from '~/libs/form/inputs/InputNumber';
+import { InputRadioGroup } from '~/libs/form/inputs/InputRadioGroup';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { InputTextArea } from '~/libs/form/inputs/InputTextArea';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { csamContentsDictionary } from '~/server/schema/csam.schema';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';

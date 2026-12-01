@@ -26,15 +26,13 @@ import {
 import { IconArrowLeft, IconCalendar, IconPlus, IconSearch, IconX } from '@tabler/icons-react';
 import { createElement, forwardRef, useEffect, useState } from 'react';
 import type * as z from 'zod';
-import {
-  Form,
-  InputCheckbox,
-  InputSelect,
-  InputText,
-  InputTextArea,
-  useForm,
-  InputDatePicker,
-} from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputCheckbox } from '~/libs/form/inputs/InputCheckbox';
+import { InputSelect } from '~/libs/form/inputs/InputSelect';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { InputTextArea } from '~/libs/form/inputs/InputTextArea';
+import { useForm } from '~/libs/form/hooks/useForm';
+import { InputDatePicker } from '~/libs/form/inputs/InputDatePicker';
 import type { AddCollectionItemInput } from '~/server/schema/collection.schema';
 import { upsertCollectionInput } from '~/server/schema/collection.schema';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
@@ -712,7 +710,8 @@ function NewCollectionForm({
                 data={[
                   ...Object.values(CollectionMode)
                     .map((value) =>
-                      [CollectionMode.Bookmark].some((v) => v === value)
+                      // Folders are created from the profile, never here.
+                      [CollectionMode.Bookmark, CollectionMode.Folder].some((v) => v === value)
                         ? undefined
                         : {
                             value,

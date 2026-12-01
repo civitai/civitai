@@ -21,6 +21,7 @@ import {
   isMilestoneShareable,
 } from '~/server/services/creator-milestone-share.service';
 import { isFlagProtected, protectedProcedure, publicProcedure, router } from '~/server/trpc';
+import { ownerViewOnly } from '~/server/middleware.trpc';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 export const creatorJourneyRouter = router({
@@ -71,6 +72,7 @@ export const creatorJourneyRouter = router({
   getMyRemovedImages: protectedProcedure
     .meta({ requiredScope: TokenScope.UserRead })
     .use(isFlagProtected('creatorJourney'))
+    .use(ownerViewOnly)
     .query(({ ctx }) => getMyRemovedImages(ctx.user.id)),
   getMyShareStates: protectedProcedure
     .meta({ requiredScope: TokenScope.UserRead })

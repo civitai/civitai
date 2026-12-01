@@ -101,6 +101,7 @@ export const RecentSection = ({ user }: ProfileSectionProps) => {
                     component={NextLink}
                     href={`/user/${user.username}/articles?sort=${ArticleSort.Newest}`}
                     variant="subtle"
+                    className={classes.linkButton}
                     size="compact-sm"
                     rightSection={<IconArrowRight size={14} />}
                   >

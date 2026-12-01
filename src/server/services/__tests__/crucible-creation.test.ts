@@ -171,6 +171,11 @@ describe('createCrucible — cover image', () => {
     expect(data).toMatchObject({ imageId: 99, nsfwLevel: 31 });
   });
 
+  it("stores the host's banner layout", async () => {
+    await createCrucible(input({ bannerAbove: true }));
+    expect(storedData()).toMatchObject({ bannerAbove: true });
+  });
+
   it('resolves the cover before any Buzz moves', async () => {
     resolveCoverImageId.mockRejectedValue(new Error('This cover image is no longer available.'));
 

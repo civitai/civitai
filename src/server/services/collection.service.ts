@@ -9,6 +9,11 @@ import { hasScanWorkflowSql } from '~/server/common/judge-rating';
 import { queueNeverScannedRescan } from '~/server/services/judge-collection-rescan.service';
 import { reviewQueueVisibleTargetSql } from '~/server/services/collection-review.sql';
 import { canReadCollectionItems } from '~/server/services/collection-item-access';
+import type { FolderWriteAccess } from '~/server/services/profile-folder-guard';
+import { assertFolderWriteAllowed } from '~/server/services/profile-folder-guard';
+import type { CreateFolderInput } from '~/server/schema/profile-folders.schema';
+import { profileFolderLimits } from '~/server/schema/profile-folders.schema';
+import { withDistributedLock } from '~/server/utils/distributed-lock';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import { newTagNames } from '~/server/services/new-tag-names';
 import { getAutoFeatureUserId, isAutoFeaturedRow } from '~/server/common/auto-feature';
@@ -120,6 +125,7 @@ import { amIBlockedByUser } from '~/server/services/user.service';
 import {
   throwAuthorizationError,
   throwBadRequestError,
+  throwConflictError,
   throwInsufficientFundsError,
   throwNotFoundError,
 } from '~/server/utils/errorHandling';
@@ -139,6 +145,7 @@ import {
   ArticleStatus,
   ChallengeSource,
   CollectionContributorPermission,
+  Availability,
   CollectionInviteStatus,
   CollectionItemStatus,
   CollectionMode,
@@ -269,6 +276,8 @@ export const getAllCollections = async <TSelect extends Prisma.CollectionSelect>
       userId,
       mode: modes && modes.length > 0 && user?.isModerator ? { in: modes } : undefined,
       name: trimmedQuery ? { contains: trimmedQuery, mode: 'insensitive' } : undefined,
+      // Profile folders are listed on the profile only. `{ not }` alone would also drop NULL modes.
+      OR: [{ mode: null }, { mode: { not: CollectionMode.Folder } }],
     },
     select,
     orderBy,
@@ -592,6 +601,8 @@ export const getUserCollectionsWithPermissions = async <
   const excludeArchivedFilter = excludeArchived
     ? Prisma.sql`AND c."archivedAt" IS NULL`
     : Prisma.empty;
+  // Profile folders live on the profile, never in My Collections or the save picker.
+  const excludeFolders = Prisma.sql`AND c."mode" IS DISTINCT FROM ${CollectionMode.Folder}::"CollectionMode"`;
 
   if (input.type) {
     AND.push(Prisma.sql`(c."type" = ${input.type}::"CollectionType" OR c."type" IS NULL)`);
@@ -613,6 +624,7 @@ export const getUserCollectionsWithPermissions = async <
       WHERE "userId" = ${userId}
         ${AND.length > 0 ? Prisma.sql`AND ${Prisma.join(AND, ',')}` : Prisma.sql``}
         ${excludeArchivedFilter}
+          ${excludeFolders}
 
     )`,
   ];
@@ -628,6 +640,7 @@ export const getUserCollectionsWithPermissions = async <
       WHERE "write" = ${CollectionWriteConfiguration.Public}::"CollectionWriteConfiguration"
           ${AND.length > 0 ? Prisma.sql`AND ${Prisma.join(AND, ',')}` : Prisma.sql``}
           ${excludeArchivedFilter}
+          ${excludeFolders}
     `);
   }
 
@@ -646,6 +659,7 @@ export const getUserCollectionsWithPermissions = async <
         ${AND.length > 0 ? Prisma.sql`AND ${Prisma.join(AND, ',')}` : Prisma.sql``}
         ${excludeContests}
         ${excludeArchivedFilter}
+          ${excludeFolders}
 
     `);
   }
@@ -665,6 +679,7 @@ export const getUserCollectionsWithPermissions = async <
           ${AND.length > 0 ? Prisma.sql`AND ${Prisma.join(AND, ',')}` : Prisma.sql``}
           ${excludeContests}
           ${excludeArchivedFilter}
+          ${excludeFolders}
     )`);
   }
 
@@ -695,6 +710,7 @@ export const getUserCollectionsWithPermissions = async <
           )
           ${AND.length > 0 ? Prisma.sql`AND ${Prisma.join(AND, ',')}` : Prisma.sql``}
           ${excludeArchivedFilter}
+          ${excludeFolders}
         LIMIT 100
     )`);
   }
@@ -1095,6 +1111,7 @@ export const saveItemInCollections = async ({
     csamReview = false,
     removeFromCollectionIds,
     canAccessUserChallenges,
+    folderAccess,
     ownerView,
     ...input
   },
@@ -1104,6 +1121,7 @@ export const saveItemInCollections = async ({
     isModerator?: boolean;
     csamReview?: boolean;
     canAccessUserChallenges?: boolean;
+    folderAccess?: FolderWriteAccess;
     /** `credentialViews(ctx).asOwner`, for the added image's visibility check. */
     ownerView: boolean;
   };
@@ -1133,6 +1151,20 @@ export const saveItemInCollections = async ({
       throw throwBadRequestError('Collection type mismatch');
     }
   }
+
+  const itemType = inputToCollectionType[itemKey];
+  await assertFolderWriteAllowed({
+    collectionIds: upsertCollectionItems.map((c) => c.collectionId),
+    collections,
+    userId,
+    access: folderAccess,
+    items: { type: itemType, ids: [input[itemKey] as number] },
+  });
+  await assertFolderWriteAllowed({
+    collectionIds: removeFromCollectionIds,
+    userId,
+    access: folderAccess,
+  });
 
   // validateContestCollectionEntry has no model3dIds leg, so an entry would skip every contest gate.
   if (itemKey === 'model3dId' && collections.some((c) => c.mode === CollectionMode.Contest)) {
@@ -1587,6 +1619,8 @@ export const upsertCollection = async ({
     userId: number;
     isModerator?: boolean;
     isMember?: boolean;
+    /** Only `createFolder` sets this; the client input can never make a folder. */
+    asFolder?: boolean;
     /** A moderator on a session or a full-access key (`actsAsModerator`). */
     asModerator?: boolean;
     /** `credentialViews(ctx).asOwner`, for an initial image item's visibility check. */
@@ -1612,6 +1646,7 @@ export const upsertCollection = async ({
     mode: requestedMode,
     metadata,
     tags,
+    asFolder,
     ownerView,
     ...collectionItem
   } = input;
@@ -1693,8 +1728,13 @@ export const upsertCollection = async ({
       ).has(currentCollection.id);
 
     const canConfigure = permission.isOwner || !!isModerator;
+    // A folder stays a private-write folder, and nothing else becomes one by editing.
+    const isFolder = currentCollection.mode === CollectionMode.Folder;
+    if (!isFolder && mode === CollectionMode.Folder)
+      throw throwBadRequestError('Folders are created from your profile');
     const nextRead = canConfigure ? read : undefined;
-    const nextWrite = canConfigure ? write : undefined;
+    const nextWrite = canConfigure && !isFolder ? write : undefined;
+    const nextMode = canConfigure && !isFolder ? mode : undefined;
 
     const opensSubmissions =
       !!nextWrite &&
@@ -1788,7 +1828,7 @@ export const upsertCollection = async ({
           nsfw,
           read: nextRead,
           write: nextWrite,
-          mode,
+          mode: nextMode,
           metadata: pinnedMetadata(
             currentCollection.metadata as CollectionMetadataSchema | null
           ) as Prisma.JsonObject,
@@ -2006,7 +2046,16 @@ export const upsertCollection = async ({
     return updated;
   }
 
-  if (write && write !== CollectionWriteConfiguration.Private && !isMember && !isModerator) {
+  if (mode === CollectionMode.Folder && !asFolder)
+    throw throwBadRequestError('Folders are created from your profile');
+  const createWrite = asFolder ? CollectionWriteConfiguration.Private : write;
+
+  if (
+    createWrite &&
+    createWrite !== CollectionWriteConfiguration.Private &&
+    !isMember &&
+    !isModerator
+  ) {
     throw throwAuthorizationError('A membership is required to open a collection to submissions.');
   }
 
@@ -2078,11 +2127,17 @@ export const upsertCollection = async ({
       description,
       nsfw,
       read,
-      write,
+      write: createWrite,
       // The relation form, not `userId`: Prisma takes the nested `image` write only on a checked create.
       user: { connect: { id: userId } },
-      type,
-      mode,
+      ...(asFolder
+        ? {
+            type: null,
+            mode: CollectionMode.Folder,
+            // Keeps folders out of every collection search index without a clause in each.
+            availability: Availability.Unsearchable,
+          }
+        : { type, mode }),
       metadata: pinnedMetadata(undefined) as Prisma.JsonObject,
       image: !image
         ? undefined
@@ -3950,6 +4005,7 @@ export const bulkSaveItems = async ({
     isModerator,
     csamReview = false,
     canAccessUserChallenges,
+    folderAccess,
     ownerView,
   },
   permissions,
@@ -3959,6 +4015,7 @@ export const bulkSaveItems = async ({
     isModerator?: boolean;
     csamReview?: boolean;
     canAccessUserChallenges?: boolean;
+    folderAccess?: FolderWriteAccess;
     /** `credentialViews(ctx).asOwner`, for the added images' visibility check. */
     ownerView: boolean;
   };
@@ -3970,6 +4027,22 @@ export const bulkSaveItems = async ({
   });
 
   if (!collection) throw throwNotFoundError('No collection with id ' + collectionId);
+  // Post is listed though folders take no posts, so bulk-adding one to a folder is refused here.
+  for (const [type, ids] of [
+    [CollectionType.Model, modelIds],
+    [CollectionType.Image, imageIds],
+    [CollectionType.Article, articleIds],
+    [CollectionType.Post, postIds],
+  ] as const) {
+    if (ids.length)
+      await assertFolderWriteAllowed({
+        collectionIds: [collectionId],
+        collections: [collection],
+        userId,
+        access: folderAccess,
+        items: { type, ids },
+      });
+  }
   if (
     isModerator &&
     submissionStatus(permissions) === CollectionItemStatus.ACCEPTED &&
@@ -4383,17 +4456,59 @@ export const getContestsFromEntity = async ({
   return contestEntries;
 };
 
+/**
+ * Who may take an item out of a collection: the item's owner, whoever added every one of its rows
+ * (removal takes them all, so a submitter must not drop someone else's duplicate row with their
+ * own), a manager or a moderator. Deliberately NOT `permissions.write` / `writeReview`: both are
+ * granted to every authenticated user on a Public/Review-write collection regardless of ownership,
+ * so honoring them let anyone delete anyone else's item; a write grant authorizes adding. The
+ * added-by rule is what the save modal's own Remove action offers ("you added this").
+ */
+function canRemoveCollectionItem({
+  ownsItem,
+  rows,
+  userId,
+  permissions,
+  isModerator,
+}: {
+  ownsItem: boolean;
+  rows: { addedById: number | null }[];
+  userId: number;
+  permissions: { manage?: boolean };
+  isModerator?: boolean;
+}) {
+  const addedByCaller = rows.length > 0 && rows.every((row) => row.addedById === userId);
+  return ownsItem || addedByCaller || !!permissions.manage || !!isModerator;
+}
+
 export const removeCollectionItem = async ({
   userId,
   collectionId,
   itemId,
   type,
   isModerator,
-}: RemoveCollectionItemInput & { userId: number; isModerator?: boolean }) => {
-  const permissions = await getUserCollectionPermissionsById({
-    id: collectionId,
+  folderAccess,
+  permissions: loadedPermissions,
+}: Omit<RemoveCollectionItemInput, 'itemIds'> & {
+  itemId: number;
+  userId: number;
+  isModerator?: boolean;
+  folderAccess?: FolderWriteAccess;
+  /** This user's permissions on this collection, when the caller already loaded them. */
+  permissions?: CollectionContributorPermissionFlags;
+}) => {
+  const permissions =
+    loadedPermissions ??
+    (await getUserCollectionPermissionsById({
+      id: collectionId,
+      userId,
+      isModerator,
+    }));
+  await assertFolderWriteAllowed({
+    collectionIds: [collectionId],
+    collections: [{ id: collectionId, mode: permissions.collectionMode, userId }],
     userId,
-    isModerator,
+    access: folderAccess,
   });
 
   // A typed collection's own type wins. A type-NULL collection holds items of every type (see
@@ -4404,19 +4519,7 @@ export const removeCollectionItem = async ({
   }
 
   let isOwner = false;
-  const tableKey =
-    collectionType === CollectionType.Model
-      ? 'Model'
-      : collectionType === CollectionType.Article
-      ? 'Article'
-      : collectionType === CollectionType.Image
-      ? 'Image'
-      : collectionType === CollectionType.Post
-      ? 'Post'
-      : collectionType === CollectionType.Model3D
-      ? 'Model3D'
-      : null;
-
+  const tableKey = collectionItemTable(collectionType);
   if (!tableKey) throw throwNotFoundError('Unable to determine collection type');
 
   const [item] = await dbRead.$queryRaw<{ userId: number }[]>`
@@ -4441,16 +4544,15 @@ export const removeCollectionItem = async ({
     WHERE "collectionId" = ${collectionId} AND ${idColumn} = ${itemId}
   `;
 
-  // Every row, not some: removal below takes them all, so a submitter must not be able to drop
-  // someone else's duplicate row alongside their own.
-  const addedByCaller = existing.length > 0 && existing.every((row) => row.addedById === userId);
-
-  // Deliberately does NOT accept `permissions.write` / `permissions.writeReview`: both are granted
-  // to every authenticated user on a Public/Review-write collection regardless of ownership, so
-  // honoring them here let anyone delete anyone else's item. A write grant authorizes adding.
-  // `addedByCaller` is what the save modal's own Remove action offers ("you added this"), and
-  // leaving it out here meant that button rendered for a Contributor and then 401'd.
-  if (!isOwner && !addedByCaller && !permissions.manage && !isModerator) {
+  if (
+    !canRemoveCollectionItem({
+      ownsItem: isOwner,
+      rows: existing,
+      userId,
+      permissions,
+      isModerator,
+    })
+  ) {
     throw throwAuthorizationError(
       'You do not have permission to remove items from this collection.'
     );
@@ -4860,4 +4962,148 @@ export async function setCollectionItemsTag({
   );
 
   return { count, collectionItemIds };
+}
+
+/**
+ * A profile folder: a collection the owner files their own work into. Created only here, through
+ * `upsertCollection`'s create path, so the text scan, count cache and replication guard run once.
+ */
+export async function createFolder({
+  userId,
+  isModerator,
+  name,
+  description,
+  read,
+  ownerView,
+}: CreateFolderInput & { userId: number; isModerator?: boolean; ownerView: boolean }) {
+  // Count-then-create under one lock per owner, so concurrent creates cannot pass the cap together.
+  const created = await withDistributedLock(
+    { key: `profile-folder-create:${userId}`, ttl: 30, retryDelay: 200, maxRetries: 25 },
+    async () => {
+      // primary: a folder created moments ago counts.
+      const count = await dbWrite.collection.count({
+        where: { userId, mode: CollectionMode.Folder },
+      });
+      if (count >= profileFolderLimits.folders)
+        throw throwBadRequestError(`You can have up to ${profileFolderLimits.folders} folders`);
+      return upsertCollection({
+        input: {
+          userId,
+          isModerator,
+          name,
+          description,
+          read,
+          type: CollectionType.Model,
+          asFolder: true,
+          ownerView,
+        },
+      });
+    }
+  );
+  if (created === null)
+    throw throwConflictError('Another folder is still being created. Try again in a moment.');
+  return created;
+}
+
+/** The table a collection item of `type` points at, or null for a type items cannot have. */
+function collectionItemTable(type: CollectionType) {
+  const tables: Partial<
+    Record<CollectionType, 'Model' | 'Article' | 'Image' | 'Post' | 'Model3D'>
+  > = {
+    [CollectionType.Model]: 'Model',
+    [CollectionType.Article]: 'Article',
+    [CollectionType.Image]: 'Image',
+    [CollectionType.Post]: 'Post',
+    [CollectionType.Model3D]: 'Model3D',
+  };
+  return tables[type] ?? null;
+}
+
+/**
+ * Removes several items of one collection (a folder's "move"), with the same checks per item as
+ * `removeCollectionItem`, read in one query each instead of per item. Every item is checked
+ * before anything is written, so one refused item removes none.
+ */
+export async function removeCollectionItems({
+  itemIds,
+  userId,
+  collectionId,
+  type,
+  isModerator,
+  folderAccess,
+}: Omit<Parameters<typeof removeCollectionItem>[0], 'itemId' | 'permissions'> & {
+  itemIds: number[];
+}) {
+  const permissions = await getUserCollectionPermissionsById({
+    id: collectionId,
+    userId,
+    isModerator,
+  });
+  await assertFolderWriteAllowed({
+    collectionIds: [collectionId],
+    collections: [{ id: collectionId, mode: permissions.collectionMode, userId }],
+    userId,
+    access: folderAccess,
+  });
+
+  const collectionType = permissions.collectionType ?? type;
+  if (!collectionType) {
+    throw throwBadRequestError('Item type is required to remove an item from this collection');
+  }
+  const tableKey = collectionItemTable(collectionType);
+  if (!tableKey) throw throwNotFoundError('Unable to determine collection type');
+
+  const ids = [...new Set(itemIds)];
+  const items = await dbRead.$queryRaw<{ id: number; userId: number }[]>`
+    SELECT id, "userId" FROM "${Prisma.raw(tableKey)}" WHERE id IN (${Prisma.join(ids)})
+  `;
+  const ownerOf = new Map(items.map((item) => [item.id, item.userId]));
+  if (ids.some((id) => !ownerOf.has(id))) throw throwNotFoundError('Item not found');
+
+  const idColumn = Prisma.raw(`"${tableKey.toLowerCase()}Id"`);
+  // primary: decides what this removal deletes.
+  const rows = await dbWrite.$queryRaw<
+    { id: number; itemId: number; addedById: number | null; note: string | null }[]
+  >`
+    SELECT id, ${idColumn} AS "itemId", "addedById", note
+    FROM "CollectionItem"
+    WHERE "collectionId" = ${collectionId} AND ${idColumn} IN (${Prisma.join(ids)})
+  `;
+
+  for (const id of ids) {
+    const removable = canRemoveCollectionItem({
+      ownsItem: ownerOf.get(id) === userId,
+      rows: rows.filter((row) => row.itemId === id),
+      userId,
+      permissions,
+      isModerator,
+    });
+    if (!removable)
+      throw throwAuthorizationError(
+        'You do not have permission to remove items from this collection.'
+      );
+  }
+
+  if (rows.length) {
+    // As in `removeCollectionItem`: an automatically featured row is rejected, not deleted.
+    const autoFeatureUserId = await getAutoFeatureUserId();
+    const isAuto = (row: (typeof rows)[number]) => isAutoFeaturedRow(row, autoFeatureUserId);
+    const tombstoneIds = rows.filter(isAuto).map((row) => row.id);
+    const deletableIds = rows.filter((row) => !isAuto(row)).map((row) => row.id);
+    if (tombstoneIds.length)
+      await dbWrite.collectionItem.updateMany({
+        where: { id: { in: tombstoneIds } },
+        data: {
+          status: CollectionItemStatus.REJECTED,
+          reviewedById: userId,
+          reviewedAt: new Date(),
+        },
+      });
+    if (deletableIds.length)
+      await dbWrite.collectionItem.deleteMany({ where: { id: { in: deletableIds } } });
+    if (tableKey === 'Image')
+      await bustContestCollectionItemsCache([...new Set(rows.map((row) => row.itemId))]);
+  }
+
+  return { collectionId, itemId: ids[ids.length - 1], type: collectionType };
 }

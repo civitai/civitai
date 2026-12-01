@@ -80,7 +80,8 @@ const isOwnerOrModerator = middleware(async ({ ctx, next, input = {} }) => {
 
   const { id } = input as { id: number };
   const userId = ctx.user.id;
-  const isModerator = ctx?.user?.isModerator;
+  // A moderator on a narrow key gets the owner check, like any other caller.
+  const isModerator = actsAsModerator(ctx);
 
   if (!isModerator && !!id) {
     const ownerId = (await dbRead.article.findUnique({ where: { id }, select: { userId: true } }))
