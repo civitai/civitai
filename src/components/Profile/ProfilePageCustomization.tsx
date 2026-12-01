@@ -6,6 +6,7 @@ import {
   profileCardBackground,
   profileCardInk,
   profilePageCardBackground,
+  profileSidebarBackground,
   themePanel,
 } from '~/components/Profile/profile-card-color';
 import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsProvider';
@@ -82,9 +83,9 @@ export function ProfilePageCustomization({ userId }: { userId: number }) {
     cardInk && `:root{${inkVars(cardInk)}}[data-profile-card]{${mantineInk}}`,
     sidebarColor &&
       sidebarInk &&
-      `[data-profile-sidebar]{background:linear-gradient(180deg,rgba(0,0,0,0),rgba(0,0,0,.45)),${sidebarColor}!important;${inkVars(
-        sidebarInk
-      )}${mantineInk}}`,
+      `[data-profile-sidebar]{background:${profileSidebarBackground(
+        sidebarColor
+      )}!important;${inkVars(sidebarInk)}${mantineInk}}`,
     // Light-variant buttons (Tip) are a tint of their own colour, which washes out on a light surface.
     cardInk === 'dark' &&
       '[data-profile-card] .mantine-Button-root[data-variant="light"]{background-color:rgba(26,27,30,.85)}',

@@ -20,7 +20,7 @@ import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { CreatorShopFeaturePickerModal } from '~/components/CreatorShop/CreatorShopFeaturePickerModal';
 import { CREATOR_SHOP_BORDER } from '~/components/CreatorShop/creator-shop.constants';
 import { isSectionAvailable, withMissingSections } from '~/components/CreatorShop/section-meta';
-import { SortableItem } from '~/components/ImageUpload/SortableItem';
+import { SortableItem, SortableItemHandle } from '~/components/ImageUpload/SortableItem';
 import {
   useMutateCreatorShop,
   useQueryCreatorShopSettings,
@@ -62,7 +62,7 @@ function seedSections(settings?: SeedableSettings | null): SectionState[] {
 }
 
 // forwardRef + prop spread so SortableItem's cloneElement can attach the drag
-// ref/listeners onto the Paper (a plain function component would drop them).
+// ref and transform onto the Paper (a plain function component would drop them).
 const SectionRow = forwardRef<
   HTMLDivElement,
   { section: SectionState; onToggle: () => void } & ComponentPropsWithoutRef<'div'>
@@ -72,19 +72,16 @@ const SectionRow = forwardRef<
     <Paper ref={ref} withBorder radius="md" p="sm" {...dragProps}>
       <Group justify="space-between" wrap="nowrap">
         <Group gap="sm" wrap="nowrap" style={{ minWidth: 0 }}>
-          <IconArrowsMoveVertical
-            size={18}
-            className="shrink-0 cursor-grab text-gray-6 dark:text-dark-2"
-          />
+          <SortableItemHandle label={`Reorder ${label} section`} className="-m-1 p-1">
+            <IconArrowsMoveVertical size={18} className="text-gray-6 dark:text-dark-2" />
+          </SortableItemHandle>
           <Text size="sm" fw={500} c={section.visible ? undefined : 'dimmed'} lineClamp={1}>
             {label}
           </Text>
         </Group>
-        {/* Stop the drag sensor from swallowing the switch toggle. */}
         <Switch
           checked={section.visible}
           onChange={onToggle}
-          onPointerDown={(e) => e.stopPropagation()}
           aria-label={`Show ${label} section`}
         />
       </Group>
@@ -228,7 +225,7 @@ export function CreatorShopSettingsModal({ targetUserId }: { targetUserId?: numb
               >
                 <Stack gap={8}>
                   {listed.map((section) => (
-                    <SortableItem key={section.key} id={section.key}>
+                    <SortableItem key={section.key} id={section.key} withHandle>
                       <SectionRow section={section} onToggle={() => toggleVisible(section.key)} />
                     </SortableItem>
                   ))}
