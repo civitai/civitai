@@ -74,7 +74,8 @@ const autoRow = (userId: number) => ({
  */
 const respondWith = (
   windowRows: ReturnType<typeof manualRow>[],
-  excludedImageIds: number[] = []
+  excludedImageIds: number[] = [],
+  unservableImageIds: number[] = []
 ) => {
   // The exclusion lookup reads the primary. No Flipt in tests, so the flag reads null, which
   // keeps filtering.
@@ -87,10 +88,10 @@ const respondWith = (
   return dbMock.dbRead.$queryRaw.mockImplementation(async (query: unknown) => {
     const sql = (query as { sql?: string })?.sql ?? '';
     if (sql.includes('ImageReaction')) return candidateRows();
-    // Every fixture image passes the shared gate (auto-feature-servable.behavior.test.ts covers one
-    // that does not).
     if (sql.includes('"KnightsImageGate"'))
-      return candidateRows().map(({ imageId }) => ({ imageId }));
+      return candidateRows()
+        .filter(({ imageId }) => !unservableImageIds.includes(imageId))
+        .map(({ imageId }) => ({ imageId }));
     if (!sql.includes('"CollectionItem"')) throw new Error(`unexpected query: ${sql.slice(0, 80)}`);
 
     const filters = sql.slice(sql.lastIndexOf('FROM'));
@@ -197,6 +198,14 @@ describe('run diagnostics', () => {
       scored: 2,
       blocked: { creatorRun: 0, creatorWindow: 0, collectionWindow: 1 },
     });
+  });
+});
+
+describe('the shared image gate in the run', () => {
+  // The control is 'picks it when it has none' below: same fixtures, every image servable.
+  it('never features an image the gate does not mark servable', async () => {
+    respondWith([], [], [1]);
+    expect(pickedUserIds(await runAutoFeatureImages())).toEqual([OTHER_CREATOR]);
   });
 });
 

@@ -18,6 +18,7 @@ import {
   isAutoFeaturedRow,
 } from '~/server/common/auto-feature';
 import { intervalDays } from '~/server/utils/sql-interval';
+import { chunkIds } from '~/utils/array-helpers';
 
 export type AutoFeatureCandidate = {
   imageId: number;
@@ -270,9 +271,8 @@ export async function withoutUnservable<T extends { imageId: number; type: strin
   const isImage = (r: T) => r.type !== 'video' && r.type !== 'audio';
   const images = rows.filter(isImage).map((r) => r.imageId);
   const servable = new Set<number>();
-  for (let i = 0; i < images.length; i += SERVABLE_BATCH)
-    for (const r of await query(buildServableSql(images.slice(i, i + SERVABLE_BATCH))))
-      servable.add(r.imageId);
+  for (const batch of chunkIds(images, SERVABLE_BATCH))
+    for (const r of await query(buildServableSql(batch))) servable.add(r.imageId);
   return rows.filter((r) => !isImage(r) || servable.has(r.imageId));
 }
 
