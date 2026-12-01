@@ -1091,7 +1091,13 @@ func run(log *slog.Logger) error {
 		SearchAnswerUpstreamRejection: sc.AnswerUpstreamRejection,
 		// FEED_GO_SEARCH_ANSWER_RATE_LIMITED: the route's 429 with Retry-After, written here.
 		SearchAnswerRateLimited: sc.AnswerRateLimited,
-		RequestBudget:           cfg.RequestBudget,
+		// FEED_GO_SEARCH_ANSWER_BODY_PARSER: Next's body-parser 413 / 400 written here.
+		SearchAnswerBodyParser: sc.AnswerBodyParser,
+		// FEED_GO_SEARCH_STRIP_UNKNOWN_KEYS: a body key outside the schema dropped as zod strips it.
+		SearchStripUnknownKeys: sc.StripUnknownKeys,
+		// FEED_GO_SEARCH_ANSWER_BANNED: the wrapper's 403 to a banned session written here.
+		SearchAnswerBanned: sc.AnswerBanned,
+		RequestBudget:      cfg.RequestBudget,
 		// The pool's resolved ceiling (FEED_GO_DB_MAX_CONNS, the URL's pool_max_conns, or the default).
 		MaxInFlight: server.ResolveMaxInFlight(log, cfg.MaxInFlight, int(poolCfg.MaxConns)),
 		Events:      &server.EventLog{Log: log, FallbackPerMinute: cfg.FallbackLogPerMinute, ErrorPerMinute: cfg.ErrorLogPerMinute},
@@ -1276,6 +1282,9 @@ func run(log *slog.Logger) error {
 		"FEED_GO_SEARCH_ANSWER_INVALID", sc.AnswerInvalid,
 		"FEED_GO_SEARCH_ANSWER_UPSTREAM_REJECTION", sc.AnswerUpstreamRejection,
 		"FEED_GO_SEARCH_ANSWER_RATE_LIMITED", sc.AnswerRateLimited,
+		"FEED_GO_SEARCH_ANSWER_BODY_PARSER", sc.AnswerBodyParser,
+		"FEED_GO_SEARCH_STRIP_UNKNOWN_KEYS", sc.StripUnknownKeys,
+		"FEED_GO_SEARCH_ANSWER_BANNED", sc.AnswerBanned,
 		"FEED_GO_SEARCH_SERVE_CREDENTIAL", sc.ServeCredential)
 	log.Info("public tRPC answers' write format", "TRPC_WRITE_DEVALUE", cfg.WriteDevalue)
 	log.Info("blocked-region requests answered here (451) instead of handed back", "FEED_GO_ANSWER_REGION_BLOCKED", cfg.AnswerRegionBlocked)

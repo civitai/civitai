@@ -89,6 +89,18 @@ type SiteSearch struct {
 	// route's rate limit gets Node's 429 with its Retry-After here, the request counted as Node counts
 	// it; off, it is the `search-rate-limited` hand-back (refunded, for Node to count and answer).
 	AnswerRateLimited bool
+	// AnswerBodyParser is FEED_GO_SEARCH_ANSWER_BODY_PARSER (default off): a public POST whose body
+	// Next's API body parser refuses before the route runs gets that answer here: its 413 past the 1 MB
+	// limit, its 400 to a JSON body JSON.parse cannot read (`Body exceeded 1mb limit`, `Invalid JSON`,
+	// as text with next.config's headers alone); off, the `search-body-size` and `search-input`
+	// hand-backs.
+	AnswerBodyParser bool
+	// StripUnknownKeys is FEED_GO_SEARCH_STRIP_UNKNOWN_KEYS (default off): a body key outside the route's
+	// schema is dropped unread, as zod strips it, instead of the `input-unknown-key` hand-back.
+	StripUnknownKeys bool
+	// AnswerBanned is FEED_GO_SEARCH_ANSWER_BANNED (default off): a banned session's request gets the
+	// wrapper's 403 here (getApiAuthSession's refusal), instead of the `search-banned` hand-back.
+	AnswerBanned bool
 }
 
 // LoadSiteSearch reads the SiteSearch settings from the environment.
@@ -118,6 +130,9 @@ func LoadSiteSearch() SiteSearch {
 		AnswerInvalid:           boolEnv("FEED_GO_SEARCH_ANSWER_INVALID", false),
 		AnswerUpstreamRejection: boolEnv("FEED_GO_SEARCH_ANSWER_UPSTREAM_REJECTION", false),
 		AnswerRateLimited:       boolEnv("FEED_GO_SEARCH_ANSWER_RATE_LIMITED", false),
+		AnswerBodyParser:        boolEnv("FEED_GO_SEARCH_ANSWER_BODY_PARSER", false),
+		StripUnknownKeys:        boolEnv("FEED_GO_SEARCH_STRIP_UNKNOWN_KEYS", false),
+		AnswerBanned:            boolEnv("FEED_GO_SEARCH_ANSWER_BANNED", false),
 		MetadataAPIKey:          strings.TrimSpace(os.Getenv("FEED_GO_SEARCH_METADATA_API_KEY")),
 	}
 }
