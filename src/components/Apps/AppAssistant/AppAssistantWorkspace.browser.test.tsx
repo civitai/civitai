@@ -5028,7 +5028,7 @@ describe('AppAssistantWorkspace on a phone: the chat docked on the Preview tab',
     // geometry tier presses it where it shows.
     const tell = page.getByRole('button', { name: 'Tell the assistant' });
     await expect.element(tell).toBeInTheDocument();
-    tell.element().click();
+    (tell.element() as HTMLElement).click();
     await vi.waitFor(() => expect(m.compose).toHaveBeenCalledTimes(1));
     expect(m.compose.mock.calls[0]![0]).toContain(act.activity.summary);
     await expect.element(page.getByRole('radio', { name: 'Preview' })).toBeChecked();
