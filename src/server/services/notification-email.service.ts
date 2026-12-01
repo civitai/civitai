@@ -96,11 +96,12 @@ export async function getMissedDigestEmailOn(userId: number) {
 /** Returns true when this call turned the email off, false when it was already off. */
 export async function optOutOfNotificationEmail(userId: number, type: string) {
   if (type === MISSED_DIGEST_EMAIL_TYPE) {
-    // Off is not "no row" for an older account, so whether this call changed anything is read
-    // first: an older account that never opted in was already off.
+    // Off is not "no row" for an older account, so whether it was on is read first: an older
+    // account that never opted in was already off. The write's own insert count is the atomic half:
+    // of two concurrent calls that both read "on", only the one whose insert landed returns true.
     const wasOn = await getMissedDigestEmailOn(userId);
-    await setMissedDigestEmail(userId, false);
-    return wasOn;
+    const inserted = await setMissedDigestEmail(userId, false);
+    return wasOn && inserted;
   }
   const inserted = await dbWrite.$executeRaw`
     INSERT INTO "UserEmailNotificationOptOut" ("userId", "type")

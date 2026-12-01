@@ -969,6 +969,20 @@ describe('on for whom: older accounts opt in, newer accounts opt out', () => {
     expect(await getUserEmailSettings({ userId: 1 })).toContain(DEAL);
   });
 
+  it('two unsubscribes at once from an account that was on count one unsubscribe', async () => {
+    // Started together, both read "on" before either writes (PGlite runs the queued statements in
+    // order), which is the race; a second unsubscribe after the first is the sequential stand-in.
+    await createdAt(AFTER);
+    await Promise.all([unsubscribeOne(), unsubscribeOne()]);
+    await unsubscribeOne();
+    expect(await rowsOf1()).toEqual([OPT_OUT]);
+    expect(
+      digestEvents()
+        .filter((r) => r.event === 'unsubscribe')
+        .map((r) => r.userId)
+    ).toEqual([1]);
+  });
+
   it('an opt-out row wins over an opt-in row', async () => {
     await createdAt(BEFORE);
     await addRow(OPT_IN);
