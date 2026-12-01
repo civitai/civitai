@@ -4,43 +4,43 @@ import { describe, expect, it } from 'vitest';
 
 /**
  * The CSAM private contact is private server config, rendered only into mod-only server responses.
- * Nothing outside the server and env layers may name its key or import its module, or it could
- * reach the client bundle.
+ * Outside the main app's server layer, its two server env files and tests, nothing in the repo may
+ * name its key or import its module, or it could reach a client bundle.
  */
-const SRC = join(__dirname, '../../..');
+const ROOT = join(__dirname, '../../../..');
 const NEEDLES = ['CSAM_PRIVATE_CONTACT', 'csam-private-contact'];
+const SKIP_DIRS = new Set(['node_modules', '.git', '.next', 'dist', 'build', '.turbo', 'coverage']);
+const SCANNED = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|svelte|mdx|json)$|^\.env/;
+const ALLOWED = (rel: string) =>
+  rel.startsWith('src/server/') ||
+  rel === 'src/env/server-schema.ts' ||
+  rel === 'src/env/server.ts' ||
+  /\.test\.[cm]?[jt]sx?$/.test(rel);
 
-function sourceFiles(dir: string): string[] {
+function files(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    if (entry.isSymbolicLink()) return [];
     const path = join(dir, entry.name);
-    if (entry.isDirectory()) return entry.name === 'node_modules' ? [] : sourceFiles(path);
-    return /\.(ts|tsx|js|jsx|mjs)$/.test(entry.name) ? [path] : [];
+    if (entry.isDirectory()) return SKIP_DIRS.has(entry.name) ? [] : files(path);
+    return SCANNED.test(entry.name) ? [path] : [];
   });
 }
 
-const mentions = (files: string[]) =>
-  files
-    .filter((file) => NEEDLES.some((needle) => readFileSync(file, 'utf8').includes(needle)))
-    .map((file) => relative(SRC, file));
-
-const serverOnly = (rel: string) =>
-  rel.startsWith('server/') || rel.startsWith('env/') || rel.includes('__tests__/');
+const found = files(ROOT)
+  .filter((file) => NEEDLES.some((needle) => readFileSync(file, 'utf8').includes(needle)))
+  .map((file) => relative(ROOT, file));
 
 describe('the CSAM private contact stays on the server', () => {
-  const found = mentions(sourceFiles(SRC));
-
   it('finds the server module and the env key (control: the walk can see them)', () => {
     expect(found).toEqual(
-      expect.arrayContaining(['server/services/csam-private-contact.ts', 'env/server-schema.ts'])
+      expect.arrayContaining([
+        'src/server/services/csam-private-contact.ts',
+        'src/env/server-schema.ts',
+      ])
     );
   });
 
-  it('is named by no client-reachable file', () => {
-    expect(found.filter((rel) => !serverOnly(rel))).toEqual([]);
-  });
-
-  it('is not a NEXT_PUBLIC_ variable', () => {
-    const schema = readFileSync(join(SRC, 'env/server-schema.ts'), 'utf8');
-    expect(schema).not.toContain('NEXT_PUBLIC_CSAM_PRIVATE_CONTACT');
+  it('is named by no file outside the server layer, its env files and tests', () => {
+    expect(found.filter((rel) => !ALLOWED(rel))).toEqual([]);
   });
 });

@@ -126,6 +126,9 @@ describe('an image report with no image that still exists', () => {
       dbMock.dbWrite.image.count.mockResolvedValue(rows as never);
 
       await expect(file(OWNER, ids)).rejects.toThrow(refusalTo(CONTACT));
+      if (ids.length)
+        expect(dbMock.dbWrite.image.count).toHaveBeenCalledWith({ where: { id: { in: ids } } });
+      expect(dbMock.dbRead.image.count).not.toHaveBeenCalled();
       expect(createCsamReport).not.toHaveBeenCalled();
       expect(createSupplementalCsamReport).not.toHaveBeenCalled();
       expect(softDeleteUser).not.toHaveBeenCalled();
@@ -162,8 +165,7 @@ describe('an image report with no image that still exists', () => {
       DISCORD_WEBHOOK_MOD_ALERTS: 'https://alerts.test/hook',
     });
     try {
-      await expect(file(OWNER, [])).rejects.toThrow(refusalTo(CSAM_PRIVATE_CONTACT_FALLBACK));
-      expect(CSAM_PRIVATE_CONTACT_FALLBACK).toBe('the CSAM reporting lead');
+      await expect(file(OWNER, [])).rejects.toThrow(refusalTo('the CSAM reporting lead'));
       expect(fetch).toHaveBeenCalledTimes(1);
       const [url, init] = fetch.mock.calls[0] as [string, RequestInit];
       expect(url).toBe('https://alerts.test/hook');
@@ -172,6 +174,37 @@ describe('an image report with no image that still exists', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it.each([
+    ['rejects', () => Promise.reject(new Error('network down'))],
+    [
+      'throws',
+      () => {
+        throw new Error('bad webhook');
+      },
+    ],
+  ])('still refuses with the role when the alert fetch %s', async (_label, impl) => {
+    vi.stubGlobal('fetch', vi.fn(impl));
+    envMock.set({
+      CSAM_PRIVATE_CONTACT: '',
+      DISCORD_WEBHOOK_MOD_ALERTS: 'https://alerts.test/hook',
+    });
+    try {
+      await expect(file(OWNER, [])).rejects.toThrow(refusalTo(CSAM_PRIVATE_CONTACT_FALLBACK));
+      expect(logToAxiom).toHaveBeenCalledWith(
+        expect.objectContaining({ payload: { outcome: 'rejected' } })
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('files when only some of the named images are gone', async () => {
+    dbMock.dbWrite.image.count.mockResolvedValue(1 as never);
+
+    await expect(file(OWNER, [IMAGE, OTHER_IMAGE])).resolves.toBeDefined();
+    expect(createCsamReport).toHaveBeenCalled();
   });
 
   it('sends no alert when the contact is configured', async () => {
