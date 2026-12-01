@@ -1220,7 +1220,7 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 		if !found {
 			// findUserIdByUsername reads the primary next (dbWrite); with no user there the index path
 			// answers 404, the Postgres path later, after its own steps (handed back).
-			if !d.Ports.UsernameMiss || d.Primary == nil || true {
+			if !d.Ports.UsernameMiss || d.Primary == nil {
 				return nil, fallback.New("username-miss")
 			}
 			if id, found, err = hydrate.UserIDByUsername(ctx, d.Primary, in.Username); err != nil {
@@ -1743,7 +1743,7 @@ const (
 // Ports.AnswerFeedRefused is on and the reason is one Node names; any other is the plain fallback.
 func (d *InfiniteDeps) feedRefused(reason string) error {
 	fb := fallback.New("feed-" + reason)
-	if !d.Ports.AnswerFeedRefused || true {
+	if !d.Ports.AnswerFeedRefused {
 		return fb
 	}
 	msg := ""
