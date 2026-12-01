@@ -10,7 +10,10 @@ const GATE_BATCH = 100;
 
 type Query = (sql: Prisma.Sql) => Promise<{ imageId: number }[]>;
 
-/** The ids among `imageIds` with a "KnightsImageGate" row matching `where` (columns: image-gate.ts). */
+/**
+ * The ids among `imageIds` with a "KnightsImageGate" row matching `where` (columns:
+ * apps/knights/src/lib/server/image-gate.ts).
+ */
 const buildGateSql = (imageIds: number[], where: Prisma.Sql) => Prisma.sql`
   SELECT g."imageId" FROM unnest(${imageIds}::int[]) AS u(id)
   JOIN "KnightsImageGate" g ON g."imageId" = u.id
