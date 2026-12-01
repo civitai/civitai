@@ -875,6 +875,11 @@ func run(log *slog.Logger) error {
 	}
 	// The REST /api/v1/models shadows read the replica and the caches (read-only) the same way.
 	mc := config.LoadV1Models()
+	// Eval mode opens no primary and wires no key-miss fill: turn off the V1Models switches that need
+	// either (Load did Config's) before the validators below would refuse them.
+	if forced := cfg.ForceEvalOffV1Models(&mc); len(forced) > 0 {
+		log.Warn(config.EvalForcedOffMessage(forced))
+	}
 	if err := mc.Validate(cfg.BearerAuth); err != nil {
 		return err
 	}
