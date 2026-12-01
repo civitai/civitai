@@ -10,6 +10,18 @@ const CASCADE_SQL = readFileSync(
   'utf8'
 );
 
+// Schema-built environments take the function from the programmability copy.
+const PROGRAMMABILITY_SQL = readFileSync(
+  `${__dirname}/../../../../packages/civitai-db-schema/prisma/programmability/model_availability_trigger.sql`,
+  'utf8'
+);
+const functionBody = (sql: string) => {
+  const start = sql.indexOf('CREATE OR REPLACE FUNCTION update_version_availability()');
+  const end = sql.indexOf('LANGUAGE plpgsql;', start);
+  if (start < 0 || end < 0) throw new Error('update_version_availability() not found');
+  return sql.slice(start, end).replace(/\s+/g, ' ');
+};
+
 let pg: PGlite;
 
 beforeAll(async () => {
@@ -51,6 +63,10 @@ beforeEach(async () => {
 });
 
 describe("a model's availability write and its versions", () => {
+  it('runs the same function in the migration and the programmability copy', () => {
+    expect(functionBody(PROGRAMMABILITY_SQL)).toBe(functionBody(CASCADE_SQL));
+  });
+
   it("leaves its versions alone when a save resubmits the model's availability", async () => {
     await seed('Public', ['Public', 'Private', 'Unsearchable', 'EarlyAccess']);
     await pg.exec(`UPDATE "Model" SET availability = 'Public', name = 'renamed' WHERE id = 1`);

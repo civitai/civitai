@@ -273,6 +273,23 @@ describe('publishModelVersionById offers a version that leaves Private to the Kn
     expect(await offered()).toEqual([]);
   });
 
+  it('keeps a live Unsearchable version republished with early access Unsearchable', async () => {
+    stub({ status: 'Published', availability: 'Unsearchable' });
+    dbMock.dbWrite.paidAccess.findFirst.mockResolvedValue({ entityId: VERSION_ID });
+    dbMock.dbWrite.modelVersion.findMany.mockResolvedValue([
+      {
+        id: VERSION_ID,
+        name: 'v1',
+        baseModel: 'Illustrious',
+        publishedAt: new Date(0),
+        model: { id: MODEL_ID, userId: OWNER_ID, name: 'model', nsfw: false, meta: {} },
+      },
+    ]);
+    dbMock.dbWrite.paidAccess.findUnique.mockResolvedValue(null);
+    await publishModelVersionById({ id: VERSION_ID, enforceTakedown: true });
+    expect(writtenAvailability().at(-1)).toBe('Unsearchable');
+  });
+
   it('offers nothing for a version that was already Public', async () => {
     stub({ status: 'Draft', availability: 'Public' });
     await publishModelVersionById({ id: VERSION_ID, enforceTakedown: true });
