@@ -142,8 +142,8 @@ func sampledRequest(r *http.Request) bool {
 }
 
 // trainingDataVouch picks what vouches for the Training Data rules: a sample's header, or on a
-// public request (where that header would be the client's and is never read) the rule sets the
-// Node builds now answering published (DESIGN.md §16.8).
+// public request (where that header would be the client's and is never read) the rule set the
+// Node app published (DESIGN.md §16.8).
 func (s *Server) trainingDataVouch(r *http.Request) (string, *v1models.TrainingDataRules) {
 	if sampledRequest(r) {
 		return r.Header.Get(v1models.TrainingDataSQLHeader), nil

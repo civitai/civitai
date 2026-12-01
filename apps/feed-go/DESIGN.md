@@ -4049,7 +4049,7 @@ with a Training Data candidate is answered only when it equals this build's
 (`v1models.TrainingDataSQLHash`: the embedded copy's hash and `TrainingDataRulesVersion`), and falls
 back (`v1-models-training-data-drift`) when it differs or is absent, before anything is read. A body
 with no Training Data file needs no id. A public request carries no such id (§16.8): there the id is
-the one the Node builds now answering published (`v1models.TrainingDataRules`). `feed-go-training-data-listing.parity.test.ts` records, per
+the one the Node app published (`v1models.TrainingDataRules`, written by the jobs pool's build). `feed-go-training-data-listing.parity.test.ts` records, per
 version, the SHA-256 of exactly: `training-data-visibility.ts`, the body of `trainingDataListing`
 between its `feed-go-rules` markers (the owner/moderator return, the candidate filter, the read, its
 fail-closed return and the predicate), and the values of `sfwBrowsingLevelsFlag` and
@@ -4224,22 +4224,28 @@ deployment config. Every answer carries `X-Feed-Go-Served` (`go` or `node`), as 
    listing runs exactly as in the shadow (§16.2, the same compute), with one difference by design: the
    statement-hash header that vouches for this build's rules (`x-feed-go-training-data-sql`) is read
    only off a Node sample, never off a public request (there it would be the client's). On a public
-   request the vouch is what the Node app publishes instead: every Node process answering either
-   model route writes its rule set id (`trainingDataListingRulesId`) as a field of the cache-cluster
+   request the vouch is what the Node app publishes instead: the `training-data-rules-live-writer` job
+   (`src/server/jobs/training-data-rules-live-writer.ts`, every minute, on the pool that runs the app's
+   jobs) writes its build's rule set id (`trainingDataListingRulesId`) as a field of the cache-cluster
    hash `feed-go:training-data-rules-live` (`REDIS_KEYS.FEED_GO.TRAINING_DATA_RULES_LIVE`,
-   `src/server/services/feed-go-training-data-rules.ts`), at most once a minute per process (5 s
-   after a failed write), each field expiring 5 minutes after its last write (HPEXPIRE), so the live fields are the builds still
-   answering. A served body with a Training Data candidate is listed only while those fields are
+   `src/server/services/feed-go-training-data-rules.ts`), each field expiring 5 minutes after its last
+   write (HPEXPIRE). It is the key's only writer: the model route handlers write nothing, so the live
+   fields are the builds whose job has run in the last 5 minutes, not the builds answering the routes.
+   A served body with a Training Data candidate is listed only while those fields are
    exactly `v1models.TrainingDataSQLHash` (`v1models.TrainingDataRules`: one HGETALL, bounded at
    2 s, per served request whose body has a Training Data candidate, read once its versions are known
-   and nothing kept in memory; a body without one reads nothing); none (no Node build has said, or
-   the Node change is not deployed), another build's (a Node deploy that changed the rules, while it
-   rolls out and for 5 minutes after the last old process stops), or a failed or timed-out read
-   falls back (`v1-models-training-data-drift`). The one window left is the publisher's: Go can only
-   see a Node process once its field has landed. A process with new rules writes its id when it
-   first answers a model route and retries 5 s after a failed write, so until one new process has
-   published, an old build's still-live field (up to 5 minutes after its last write) lets Go list
-   by the old rules, which is what an old Node process still answering in the same rollout does. No deployment setting: the hash is read on the
+   and nothing kept in memory; a body without one reads nothing); none (the job has not written for
+   5 minutes, or is not deployed), two builds' (the jobs pool rolling out, and for 5 minutes after its
+   last old process stops), another build's (a release that changed the rules, while the jobs pool or
+   feed-go is behind), or a failed or timed-out read falls back (`v1-models-training-data-drift`),
+   and Node answers by its own rules. The window left is the gap between the jobs pool and the pools
+   answering the routes, which roll separately: while the jobs pool runs a build with this build's
+   rules and the answering pools still run the old ones, Go lists by rules no answering Node process
+   lists by yet, the rules the release they are rolling to lists by (as a Node process of the new
+   build already answering in that rollout would). It lasts as long as the answering pools stay
+   behind, so a web rollout that is halted or rolled back while the jobs pool keeps the new build
+   holds it open until one of them moves. The other order (answering pools ahead of the jobs pool)
+   only falls back. No deployment setting: the hash is read on the
    cache cluster feed-go already reads, under its `CACHE_KEY_NAMESPACE` prefix.
 5. The body as `JSON.stringify` writes it (`v1models.NodeBody`: the plain writer's `\u2028` /
    `\u2029` escapes written raw); a body holding an escaped U+FFFD (an invalid UTF-8 byte) has no

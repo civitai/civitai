@@ -4,8 +4,8 @@
 // directly, like `profanity-blocklist-cache-writer.metrics.ts`.
 //
 // Why it exists: a write the cache cluster refused ends the job "successfully". The job's own success
-// metric cannot tell it from a write that landed; this can. There is no lock outcome: the write it
-// mirrors (`publishTrainingDataRulesLive`) takes no lock.
+// metric cannot tell it from a write that landed; this can. There is no lock outcome: the write
+// (`refreshTrainingDataRulesLive`) takes no lock.
 import { registerCounterWithLabels } from '@civitai/telemetry/client';
 
 export const TRAINING_DATA_RULES_LIVE_WRITE_OUTCOMES = ['wrote', 'write_failed', 'error'] as const;
