@@ -20,8 +20,12 @@ describe('goalProgress', () => {
   it('says coming soon, not every unlock reached, when the next target is not set', () => {
     expect(goalProgress(60, [rung(50, true), rung(null, false)])).toMatchObject({
       next: { at: null },
+      fraction: 0,
       remaining: null,
     });
+  });
+  it('draws an empty bar for the empty goal shown while loading', () => {
+    expect(goalProgress(0, [])).toMatchObject({ fraction: 0 });
   });
   it('has no next rung only when every rung is open', () => {
     expect(goalProgress(500, [rung(50, true), rung(150, true)])).toMatchObject({

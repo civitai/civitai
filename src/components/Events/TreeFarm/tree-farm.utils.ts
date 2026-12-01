@@ -15,14 +15,17 @@ export const formatCountdown = (seconds: number) =>
 
 /**
  * The goal response holds the opened rungs and the next one, in order. The fill runs from the last
- * opened rung's target to the next rung's; a next rung with no target yet reads as a full bar.
+ * opened rung's target to the next rung's.
  */
 export function goalProgress(
   treesShipped: number,
   milestones: Pick<TreeFarmMilestone, 'at' | 'reached' | 'cosmetic'>[]
 ) {
   const next = milestones.find((m) => !m.reached) ?? null;
-  if (next?.at == null) return { next, fraction: 1, remaining: null };
+  // No rungs at all is the empty goal shown while loading, not a finished ladder.
+  if (!next) return { next, fraction: milestones.length ? 1 : 0, remaining: 0 };
+  // An empty bar, not a full one: full means every rung is open.
+  if (next.at === null) return { next, fraction: 0, remaining: null };
   const prevAt = milestones.findLast((m) => m.reached && m.at !== null)?.at ?? 0;
   const fraction = Math.min(1, Math.max(0, (treesShipped - prevAt) / (next.at - prevAt)));
   return { next, fraction, remaining: Math.max(0, next.at - treesShipped) };
