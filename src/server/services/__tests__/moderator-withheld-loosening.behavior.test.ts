@@ -254,8 +254,8 @@ describe('updateImageNsfwLevel', () => {
     const graceKeys = async () =>
       (
         await holder.db.query<{ level: number | null; locked: boolean | null }>(
-          `SELECT (metadata->>'accountDeletionPriorNsfwLevel')::int AS level,
-                  (metadata->>'accountDeletionPriorNsfwLevelLocked')::boolean AS locked
+          `SELECT metadata->'accountDeletionPriorNsfwLevel' AS level,
+                  metadata->'accountDeletionPriorNsfwLevelLocked' AS locked
            FROM "Image" WHERE id = ${CLEAN}`
         )
       ).rows[0];

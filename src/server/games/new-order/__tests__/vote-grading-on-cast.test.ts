@@ -214,13 +214,11 @@ const voidedIds = () =>
       return v.imageId;
     });
 
-// updatePendingImageRatings reads the image's votes to grade them.
 const votesGraded = () =>
   mockCh.$query.mock.calls.some(([sql]) =>
     /FROM knights_new_order_image_rating\s+WHERE imageId = /.test((sql as string[]).join(''))
   );
 
-// The image and level updatePendingImageRatings grades the pending votes against.
 const gradedAgainst = () =>
   mockCh.$exec.mock.calls
     .find(([sql]) => (sql as string[]).join('').includes('knights_rating_updates_buffer'))
@@ -228,6 +226,7 @@ const gradedAgainst = () =>
 
 const NO_CONSENSUS = { level: NsfwLevel.X, score: 100 };
 const CONSENSUS_X = { level: NsfwLevel.X, score: 10_000 };
+const CONSENSUS_XXX = { level: NsfwLevel.XXX, score: 10_000 };
 
 describe('grading a Knight vote when it is cast', () => {
   it('vote 5 with no decision stays Pending', async () => {
@@ -309,8 +308,8 @@ describe('grading a Knight vote when it is cast', () => {
   );
 
   // The same cases as apps/knights moderatorRuledImageSql / moderatorRuling: only a moderator's lock
-  // on a level above 0, with no block marker, is a ruling; change them together. (A Blocked level
-  // never gets here: it escalates as an excessive down-rating before the write.)
+  // on a level above 0, with no block marker, is a ruling; change them together. A Blocked level
+  // reaches the lookup only under a consensus one step below it (XXX).
   const moderatorLock = {
     nsfwLevel: NsfwLevel.R,
     nsfwLevelLocked: true,
@@ -319,23 +318,25 @@ describe('grading a Knight vote when it is cast', () => {
     blockedFor: null,
   };
   it.each([
-    ['a moderator lock with no reason', { metadata: null }, NsfwLevel.R],
-    ['an unlocked image', { nsfwLevelLocked: false }, undefined],
+    ['a moderator lock with no reason', { metadata: null }, NsfwLevel.R, CONSENSUS_X],
+    ['an unlocked image', { nsfwLevelLocked: false }, undefined, CONSENSUS_X],
     [
       'a lock an earlier Knights vote set',
       { metadata: { nsfwLevelReason: KNIGHTS_VOTE_NSFW_LEVEL_REASON } },
       undefined,
+      CONSENSUS_X,
     ],
-    ['a locked level of 0', { nsfwLevel: 0 }, undefined],
-    ['Blocked ingestion', { ingestion: 'Blocked' }, undefined],
-    ['a block reason', { blockedFor: 'Moderated' }, undefined],
+    ['a locked level of 0', { nsfwLevel: 0 }, undefined, CONSENSUS_X],
+    ['a locked Blocked level', { nsfwLevel: NsfwLevel.Blocked }, undefined, CONSENSUS_XXX],
+    ['Blocked ingestion', { ingestion: 'Blocked' }, undefined, CONSENSUS_X],
+    ['a block reason', { blockedFor: 'Moderated' }, undefined, CONSENSUS_X],
   ])(
     'a refused consensus on %s: closes at the lock or goes to a moderator',
-    async (_, row, ruled) => {
+    async (_, row, ruled, tally) => {
       mockUpdateLevel.mockResolvedValue(undefined);
       dbMock.dbWrite.image.findUnique.mockResolvedValue({ ...moderatorLock, ...row } as never);
       try {
-        await castVote({ voteNumber: 5, rating: NsfwLevel.X, tally: CONSENSUS_X });
+        await castVote({ voteNumber: 5, rating: NsfwLevel.X, tally });
         expect(gradedAgainst()).toEqual(ruled === undefined ? undefined : [CLEAN, ruled]);
         if (ruled === undefined) expect(inquisitorPool.getCount).toHaveBeenCalledWith(CLEAN);
         else expect(inquisitorPool.getCount).not.toHaveBeenCalled();
