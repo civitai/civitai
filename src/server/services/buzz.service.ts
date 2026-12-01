@@ -1704,11 +1704,11 @@ const CHART_EXCLUDED_TYPES = [
   TransactionType.Extract,
 ];
 
-const REPORT_BUCKET_SQL: Record<TransactionsReportWindow, (column: string) => string> = {
-  hour: (column) => `toStartOfHour(${column})`,
-  day: (column) => `toDate(${column})`,
-  week: (column) => `toMonday(${column})`,
-  month: (column) => `toStartOfMonth(${column})`,
+const REPORT_BUCKET_SQL: Record<TransactionsReportWindow, string> = {
+  hour: 'toStartOfHour(date)',
+  day: 'toDate(date)',
+  week: 'toMonday(date)',
+  month: 'toStartOfMonth(date)',
 };
 
 // The ClickHouse form of how `buzz-transaction-display.ts` recognises a workflow refund, built from
@@ -1717,10 +1717,12 @@ const REPORT_BUCKET_SQL: Record<TransactionsReportWindow, (column: string) => st
 // '123' for `{"workflowId":123}` and 'true' for a boolean, which the row pairing rejects. A missing
 // key and unparseable details both read as JSONType 'Null'. The branch this is used in already pins
 // the account and currency.
-const REPORT_WORKFLOW_ID_SQL = `if(JSONType(details, '${WORKFLOW_ID_DETAILS_KEY}') = 'String', JSONExtractString(details, '${WORKFLOW_ID_DETAILS_KEY}'), '')`;
+//
+// Cheap conditions first, so ClickHouse's short-circuit evaluation of AND can skip parsing `details` on
+// every credit that is not a positive refund. Debits never reach it.
 const REPORT_WORKFLOW_REFUND_SQL = `(${clickhouseTransactionTypePredicate(
   WORKFLOW_REFUND_TYPE
-)} AND amount > 0 AND ${REPORT_WORKFLOW_ID_SQL} != '')`;
+)} AND amount > 0 AND JSONType(details, '${WORKFLOW_ID_DETAILS_KEY}') = 'String' AND JSONExtractString(details, '${WORKFLOW_ID_DETAILS_KEY}') != '')`;
 
 // Buckets are UTC on both sides: the `date` column is written UTC and `toClickhouseDate` compares in
 // UTC, so a local-calendar bucket sequence would key off by the host's offset and every bucket would
@@ -1739,16 +1741,20 @@ function reportBucketStart(value: Dayjs, window: TransactionsReportWindow) {
   }
 }
 
-// A workflow's Refund is netted against its charge rather than counted as a gain: it lowers spent by
-// its amount and never reaches gained. Every other refund is gained as before. The refund is booked in
-// the bucket of the earliest debit naming the same workflow (a window over the one read of the legs,
-// rather than a second scan grouped by workflow), so a refund landing after a bucket
-// boundary (an hour window, a run straddling midnight, a training refunded days later) does not leave
-// a gross bar on one side and a negative one on the other. A refund with no such debit in the window
-// has nothing in it to net against and is booked on its own date, lowering that bucket's spent.
+// A workflow's Refund is netted against spending rather than counted as a gain. Every leg is booked on
+// its own date, and per bucket:
 //
-// `spent` is cast to a signed toInt64 so a refund can subtract from it whatever the amount column's
-// own type (it stores a positive magnitude).
+//   spent  = max(0, debits - workflowRefunds)
+//   gained = otherCredits + max(0, workflowRefunds - debits)
+//
+// So a pair inside one bucket nets, and neither bar ever goes negative: a refund that lands in a later
+// bucket than its charge (or comes back in another currency, or has its charge before the window)
+// shows as gained in its own bar, and the charge's bar keeps the full spend. Re-dating each refund
+// onto its charge's bucket took ~45x the peak memory of this query on a synthetic one-user year, and
+// was dropped for that.
+//
+// Credits are read once: the workflow-refund test splits them into the two sums. Sums are cast to
+// Int64 before subtracting, whatever the amount column's own type (it stores a positive magnitude).
 function buildTransactionsReportQuery({
   userId,
   accountType,
@@ -1765,39 +1771,28 @@ function buildTransactionsReportQuery({
   const bucket = REPORT_BUCKET_SQL[window];
   const excluded = clickhouseTransactionTypeExclusionPredicate(CHART_EXCLUDED_TYPES);
   const range = `date >= '${toClickhouseDate(start)}' AND date < '${toClickhouseDate(end)}'`;
-  const credits = `toAccountId = ${userId} AND toAccountType = '${accountType}' AND ${range}
-        AND ${excluded}`;
 
   return `
-    WITH legs AS (
-      SELECT date, amount AS gained, toInt64(0) AS spent, '' AS workflowId, 0 AS refund
-      FROM buzzTransactions
-      WHERE ${credits}
-        AND NOT ${REPORT_WORKFLOW_REFUND_SQL}
-      UNION ALL
-      SELECT date, 0 AS gained, toInt64(amount) AS spent, ${REPORT_WORKFLOW_ID_SQL} AS workflowId,
-        0 AS refund
-      FROM buzzTransactions
-      WHERE fromAccountId = ${userId} AND fromAccountType = '${accountType}' AND ${range}
-        AND ${excluded}
-      UNION ALL
-      SELECT date, 0 AS gained, -toInt64(amount) AS spent, ${REPORT_WORKFLOW_ID_SQL} AS workflowId,
-        1 AS refund
-      FROM buzzTransactions
-      WHERE ${credits}
-        AND ${REPORT_WORKFLOW_REFUND_SQL}
-    )
-    SELECT bucket, sum(gained) AS gained, sum(spent) AS spent
+    SELECT bucket,
+      toInt64(other) + greatest(toInt64(refunds) - toInt64(debits), 0) AS gained,
+      greatest(toInt64(debits) - toInt64(refunds), 0) AS spent
     FROM (
-      SELECT ${bucket('booked')} AS bucket, gained, spent
+      SELECT bucket, sum(other) AS other, sum(refunds) AS refunds, sum(debits) AS debits
       FROM (
-        SELECT gained, spent,
-          if(refund = 1 AND countIf(refund = 0) OVER (PARTITION BY workflowId) > 0,
-            minIf(date, refund = 0) OVER (PARTITION BY workflowId), date) AS booked
-        FROM legs
+        SELECT ${bucket} AS bucket, ${REPORT_WORKFLOW_REFUND_SQL} AS workflowRefund,
+          if(workflowRefund, 0, amount) AS other, if(workflowRefund, amount, 0) AS refunds,
+          0 AS debits
+        FROM buzzTransactions
+        WHERE toAccountId = ${userId} AND toAccountType = '${accountType}' AND ${range}
+          AND ${excluded}
+        UNION ALL
+        SELECT ${bucket} AS bucket, 0 AS workflowRefund, 0 AS other, 0 AS refunds, amount AS debits
+        FROM buzzTransactions
+        WHERE fromAccountId = ${userId} AND fromAccountType = '${accountType}' AND ${range}
+          AND ${excluded}
       )
+      GROUP BY bucket
     )
-    GROUP BY bucket
   `;
 }
 

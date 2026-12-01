@@ -135,9 +135,9 @@ function pairWorkflowRefunds<T extends PairableRow>(rows: T[]) {
   const refunds = new Map<string, T[]>();
   for (const row of rows) {
     const asCharge = chargeKey(row);
-    if (asCharge) charges.set(asCharge, [...(charges.get(asCharge) ?? []), row]);
+    if (asCharge) charges.get(asCharge)?.push(row) ?? charges.set(asCharge, [row]);
     const asRefund = refundKey(row);
-    if (asRefund) refunds.set(asRefund, [...(refunds.get(asRefund) ?? []), row]);
+    if (asRefund) refunds.get(asRefund)?.push(row) ?? refunds.set(asRefund, [row]);
   }
 
   const refundFor = new Map<T, T>();
@@ -193,17 +193,26 @@ export function mergeWorkflowRefundsAcrossPages<T extends PairableRow>(pages: T[
 // boundary. A generation workflow is refunded when it finishes, which is minutes, not a day.
 export const WORKFLOW_REFUND_CARRY_MS = 24 * 60 * 60 * 1000;
 
+// The most rows the export merger holds back between batches. Past it the oldest held rows are
+// emitted as they are, unfolded where their partner is still held, rather than held further: a run of
+// overlapping workflows (each charged before the previous one is refunded) leaves no cut that splits
+// no pair, and without a bound would be held, unemitted, to the end of the export.
+export const WORKFLOW_REFUND_MAX_HELD_ROWS = 50_000;
+
 /**
  * The streaming form, for an export walked in newest-first batches too large to hold at once. Each
  * `push` returns the rows that are final; the rows within `carryMs` of the batch's oldest row are held
  * back, since their charge or refund may be in the next batch, and are emitted ahead of it (they are
- * newer than all of it, so order is kept). A pair already found is never cut in two: the hold-back
- * grows upward to take in both legs of any pair it holds one leg of. `flush` returns what is left.
+ * newer than all of it, so order is kept). A pair already found is not cut in two: the hold-back
+ * grows upward to take in both legs of any pair it holds one leg of, up to `maxHeld` rows. `flush`
+ * returns what is left.
  *
- * A pair further apart than `carryMs` that straddles a batch boundary stays two rows.
+ * Every input row leaves exactly once, folded or not, in input order. A pair further apart than
+ * `carryMs` that straddles a batch boundary, or one cut by the `maxHeld` bound, stays two rows.
  */
 export function createWorkflowRefundMerger<T extends PairableRow>(
-  carryMs = WORKFLOW_REFUND_CARRY_MS
+  carryMs = WORKFLOW_REFUND_CARRY_MS,
+  maxHeld = WORKFLOW_REFUND_MAX_HELD_ROWS
 ) {
   let held: T[] = [];
   return {
@@ -212,29 +221,42 @@ export function createWorkflowRefundMerger<T extends PairableRow>(
       if (!rows.length) return [];
       const refundFor = pairWorkflowRefunds(rows);
       const index = new Map(rows.map((row, i) => [row, i]));
-      const horizon = rows[rows.length - 1].date.getTime() + carryMs;
+      const partner = new Int32Array(rows.length).map((_, i) => i);
+      for (const [charge, refund] of refundFor) {
+        const a = index.get(charge)!;
+        const b = index.get(refund)!;
+        partner[a] = b;
+        partner[b] = a;
+      }
 
-      let cut = rows.length;
-      while (cut > 0 && rows[cut - 1].date.getTime() < horizon) cut--;
-      // Never cut a pair: when either leg is held, hold both (and everything between, to keep the
-      // order). The cut only moves up, so a pair brought in by one move is caught on the next pass.
-      const pairs = [...refundFor].map(([charge, refund]) => [
-        index.get(charge)!,
-        index.get(refund)!,
-      ]);
-      for (let moved = true; moved; ) {
-        moved = false;
-        for (const [a, b] of pairs) {
-          const top = Math.min(a, b);
-          if (Math.max(a, b) >= cut && top < cut) {
-            cut = top;
-            moved = true;
+      const horizon = rows[rows.length - 1].date.getTime() + carryMs;
+      let timeCut = rows.length;
+      while (timeCut > 0 && rows[timeCut - 1].date.getTime() < horizon) timeCut--;
+
+      // One backward sweep, O(n): `reach` is the lowest index held by any row from i to the end, or
+      // by its partner. Cutting at i splits no pair exactly when reach === i, and the cut taken is the
+      // highest such i not above the time cut (the hold-back only ever grows past it).
+      let cut = timeCut;
+      if (timeCut < rows.length) {
+        let reach = rows.length;
+        for (let i = rows.length - 1; i >= 0; i--) {
+          reach = Math.min(reach, i, partner[i]);
+          if (i <= timeCut && reach === i) {
+            cut = i;
+            break;
           }
         }
       }
+      // The bound: never hold more than `maxHeld`; a pair straddling the forced cut leaves unfolded.
+      cut = Math.max(cut, rows.length - maxHeld);
 
       held = rows.slice(cut);
-      return applyWorkflowRefunds(rows.slice(0, cut), refundFor);
+      const complete = new Map(
+        [...refundFor].filter(
+          ([charge, refund]) => index.get(charge)! < cut && index.get(refund)! < cut
+        )
+      );
+      return applyWorkflowRefunds(rows.slice(0, cut), complete);
     },
     flush() {
       const rows = held;

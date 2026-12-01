@@ -275,7 +275,7 @@ describe('getTransactionsReport', () => {
       accountType: 'yellow',
     });
 
-    expect(sqlOf()).toContain('toMonday(booked)');
+    expect(sqlOf()).toContain('toMonday(date)');
     // Six: the widest the old calendar `subtract(1, 'month')` reached. That varied 5 or 6 with the
     // weekday and the month's length, so this pins a number rather than inheriting one that moves.
     // Nothing else covers the week window's length, and it changed once already unnoticed.
@@ -290,38 +290,46 @@ describe('getTransactionsReport', () => {
   });
 });
 
-// ── A workflow's refund is netted against its charge ─────────────────────────
+// ── A workflow's refund is netted against spending ───────────────────────────
 // Every model step of an App Assistant run is its own workflow: a Generation charge naming
 // details.workflowId, then a Refund of the unused part naming the same workflow. Counting the refund as
-// "gained" and the charge as "spent" inflated both series by the refund.
+// "gained" and the charge as "spent" inflated both series by the refund. Per bucket now:
+//   spent = max(0, debits - workflowRefunds), gained = otherCredits + max(0, workflowRefunds - debits)
 
 // The exact predicate the netting turns on, mirrored from `refundKey` in buzz-transaction-display.ts.
-const WORKFLOW_ID =
-  "if(JSONType(details, 'workflowId') = 'String', JSONExtractString(details, 'workflowId'), '')";
-const WORKFLOW_REFUND = `(type IN ('refund','7','unknown_7') AND amount > 0 AND ${WORKFLOW_ID} != '')`;
+const WORKFLOW_REFUND =
+  "(type IN ('refund','7','unknown_7') AND amount > 0 AND JSONType(details, 'workflowId') = 'String' AND JSONExtractString(details, 'workflowId') != '')";
 
 describe('getTransactionsReport workflow refund netting (SQL)', () => {
-  it('keeps workflow refunds out of the gained series', async () => {
+  it('splits credits into workflow refunds and other credits in one read', async () => {
     await getTransactionsReport({ userId: USER, window: 'day', accountType: 'yellow' });
 
-    expect(branches(sqlOf()).gained).toContain(`AND NOT ${WORKFLOW_REFUND}`);
+    const { gained } = branches(sqlOf());
+    expect(gained).toContain(`${WORKFLOW_REFUND} AS workflowRefund`);
+    expect(gained).toContain(
+      'if(workflowRefund, 0, amount) AS other, if(workflowRefund, amount, 0) AS refunds'
+    );
+    // One credit read and one debit read, as before the netting.
+    expect(sqlOf().match(/FROM buzzTransactions/g)).toHaveLength(2);
   });
 
-  it('books workflow refunds as negative spend, in the bucket of the workflow debit', async () => {
+  it('parses details only on credits, never on debits', async () => {
+    await getTransactionsReport({ userId: USER, window: 'day', accountType: 'yellow' });
+
+    const { spent } = branches(sqlOf());
+    expect(spent).toContain('amount AS debits');
+    expect(spent).not.toContain('details');
+  });
+
+  // The clamp is what keeps a bar from going negative when a refund outweighs its bucket's debits.
+  it('clamps spent at zero and carries the excess refund into gained', async () => {
     await getTransactionsReport({ userId: USER, window: 'day', accountType: 'yellow' });
 
     const sql = sqlOf();
     expect(sql).toContain(
-      `SELECT date, 0 AS gained, -toInt64(amount) AS spent, ${WORKFLOW_ID} AS workflowId,`
+      'toInt64(other) + greatest(toInt64(refunds) - toInt64(debits), 0) AS gained'
     );
-    expect(sql).toContain(`AND ${WORKFLOW_REFUND}`);
-    // Booked on the workflow's earliest debit; only a workflow with no debit in the window falls
-    // back to the refund's own date. Every other row keeps its own date.
-    expect(sql).toContain(
-      'if(refund = 1 AND countIf(refund = 0) OVER (PARTITION BY workflowId) > 0,\n' +
-        '            minIf(date, refund = 0) OVER (PARTITION BY workflowId), date) AS booked'
-    );
-    expect(sql).toContain('SELECT toDate(booked) AS bucket, gained, spent');
+    expect(sql).toContain('greatest(toInt64(debits) - toInt64(refunds), 0) AS spent');
   });
 });
 
@@ -362,25 +370,30 @@ const credit = (
   details,
 });
 
-// Amounts are pairwise distinct so a mutant netting the wrong row moves a total these pin.
+// Amounts are pairwise distinct (37 29 13 11 53 41 61 17 59 23 7 31 43), and so are the totals they
+// produce, so a mutant netting the wrong row moves a total these pin.
 const LEDGER: LedgerRow[] = [
-  // Aug 26: one workflow charged 37 and refunded 29, an unrelated refund of 13 (no workflow) and an
-  // unrelated charge of 11 (no workflow).
+  // Aug 26, a pair inside one bucket: charged 37 and refunded 29, plus an unrelated refund of 13 (no
+  // workflow) and an unrelated charge of 11.
   debit('2026-08-26 10:00:03', 'generation', 37, wf('wf-alpha')),
   credit('2026-08-26 10:00:47', 'refund', 29, wf('wf-alpha')),
   credit('2026-08-26 11:00:00', 'refund', 13, '{}'),
   debit('2026-08-26 12:00:00', 'generation', 11),
-  // Aug 27/28: charged 53 just before midnight, refunded 41 just after. The refund belongs to Aug 27.
+  // Aug 27/28, a pair split across buckets: charged 53 before midnight, refunded 41 after it.
   debit('2026-08-27 23:59:50', 'generation', 53, wf('wf-bravo')),
   credit('2026-08-28 00:00:20', 'refund', 41, wf('wf-bravo')),
-  // Aug 29: a refund of 17 whose charge is before the window: nothing to net against in it.
-  credit('2026-08-29 09:00:00', 'refund', 17, wf('wf-omega')),
+  // Aug 29: a workflow refund of 17 smaller than the bucket's other debits (61).
+  debit('2026-08-29 08:00:00', 'generation', 61),
+  credit('2026-08-29 09:00:00', 'refund', 17, wf('wf-delta')),
   // Aug 30: a numeric or boolean workflowId is not a workflow id to the row pairing, so these stay
-  // gains of 23 and 7. (JSONExtractString alone reads them as '123' and 'true'.)
+  // gains of 23 and 7. (JSONExtractString alone reads them as '123' and 'true'.) The debit of 59 is
+  // what makes the difference visible: netted, they would read gained 0 / spent 29.
+  debit('2026-08-30 07:00:00', 'generation', 59),
   credit('2026-08-30 08:00:00', 'refund', 23, wf(123)),
   credit('2026-08-30 09:00:00', 'refund', 7, wf(true)),
-  // Not this chart: the same workflow refunded to blue, and to another user.
+  // wf-alpha's charge was yellow, its refund of 31 here comes back blue: the blue chart's business.
   credit('2026-08-26 10:00:48', 'refund', 31, wf('wf-alpha'), USER, 'blue'),
+  // Another user's: no chart of this user's.
   credit('2026-08-26 10:00:49', 'refund', 43, wf('wf-alpha'), USER + 1, 'yellow'),
 ];
 
@@ -409,40 +422,59 @@ function runInClickhouse(sql: string, amountType: string) {
     .map((line) => JSON.parse(line));
 }
 
+async function chartByDay(accountType: 'yellow' | 'blue', amountType: string) {
+  $query.mockImplementation(async (sql: string) => runInClickhouse(sql, amountType));
+  const report = await getTransactionsReport({ userId: USER, window: 'day', accountType });
+  return Object.fromEntries(
+    report.map((bucket) => [
+      bucket.date.slice(0, 10),
+      [bucket.accounts[0].gained, bucket.accounts[0].spent],
+    ])
+  );
+}
+
 describe.skipIf(!CLICKHOUSE_BIN)(
   'getTransactionsReport workflow refund netting (ClickHouse)',
   () => {
-    // Both signednesses the amount column could have: a negated unsigned amount would wrap.
+    // Both signednesses the amount column could have: an unsigned subtraction would wrap.
     it.each(['UInt64', 'Int64'])(
-      'nets each workflow refund against its charge (%s amount)',
+      'nets workflow refunds per bucket (%s amount)',
       async (amountType) => {
-        $query.mockImplementation(async (sql: string) => runInClickhouse(sql, amountType));
-
-        const report = await getTransactionsReport({
-          userId: USER,
-          window: 'day',
-          accountType: 'yellow',
-        });
-
-        const byDay = Object.fromEntries(
-          report.map((bucket) => [
-            bucket.date.slice(0, 10),
-            [bucket.accounts[0].gained, bucket.accounts[0].spent],
-          ])
-        );
-        expect(byDay).toEqual({
+        expect(await chartByDay('yellow', amountType)).toEqual({
           '2026-08-24': [0, 0],
           '2026-08-25': [0, 0],
-          // gained: the unrelated refund only. spent: 37 - 29 + 11.
+          // A pair inside one bucket. gained: the unrelated refund only. spent: 37 + 11 - 29.
           '2026-08-26': [13, 19],
-          // 53 - 41, booked on the charge's day.
-          '2026-08-27': [0, 12],
-          '2026-08-28': [0, 0],
-          '2026-08-29': [0, -17],
-          '2026-08-30': [30, 0],
+          // A pair split across buckets: the charge's bar keeps the full spend ...
+          '2026-08-27': [0, 53],
+          // ... and the refund's bar, with no other spend, shows it as gained, never as negative spend.
+          '2026-08-28': [41, 0],
+          // A refund smaller than the bucket's other debits: 61 - 17.
+          '2026-08-29': [0, 44],
+          '2026-08-30': [30, 59],
           '2026-08-31': [0, 0],
         });
       }
     );
+
+    it.each(['UInt64', 'Int64'])(
+      'shows a refund that came back in another currency as gained there (%s amount)',
+      async (amountType) => {
+        // Charged yellow 37, refunded blue 31: the blue bar has nothing to net against.
+        const blue = await chartByDay('blue', amountType);
+        expect(blue['2026-08-26']).toEqual([31, 0]);
+        expect(Object.values(blue).filter(([gained, spent]) => gained || spent)).toHaveLength(1);
+      }
+    );
+
+    it.each(['yellow', 'blue'] as const)('never draws a negative bar (%s)', async (accountType) => {
+      const days = Object.values(await chartByDay(accountType, 'UInt64'));
+      // A positive control: the ledger must put something on this chart for the check to mean anything.
+      expect(days.some(([gained, spent]) => gained > 0 || spent > 0)).toBe(true);
+      for (const [gained, spent] of days) {
+        expect(spent).toBeGreaterThanOrEqual(0);
+        expect(gained).toBeGreaterThanOrEqual(0);
+      }
+    });
   }
 );

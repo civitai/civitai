@@ -8,12 +8,16 @@ type BuzzChartOptions = ChartOptions<'line' | 'bar'>;
 export const truncateLabel = (text: string, max: number) =>
   text.length > max ? text.slice(0, max - 1) + '…' : text;
 
-/** Format a numeric tick value as abbreviated (1K, 2.5M, etc.). Returns '' for 0. */
+/** Format a numeric tick value as abbreviated (1K, -2.5M, etc.). Returns '' for 0. */
 export const abbreviateValue = (value: number | string): string => {
   const num = Number(value);
   if (num === 0) return '';
-  if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(num % 1_000_000 === 0 ? 0 : 1)}M`;
-  if (num >= 1_000) return `${(num / 1_000).toFixed(num % 1_000 === 0 ? 0 : 1)}K`;
+  // On the magnitude, so a negative tick abbreviates too instead of printing -1500000.
+  const abs = Math.abs(num);
+  const sign = num < 0 ? '-' : '';
+  if (abs >= 1_000_000)
+    return `${sign}${(abs / 1_000_000).toFixed(abs % 1_000_000 === 0 ? 0 : 1)}M`;
+  if (abs >= 1_000) return `${sign}${(abs / 1_000).toFixed(abs % 1_000 === 0 ? 0 : 1)}K`;
   return num.toString();
 };
 
