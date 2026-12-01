@@ -64,6 +64,13 @@ type V1Models struct {
 	// FEED_GO_V1_MODELS_SERVE_SESSION_ANON and FEED_GO_V1_MODELS_SERVE_CREDENTIAL, the two reads it
 	// answers (Validate).
 	ServeSignedIn bool
+	// ServeOAuthKey is FEED_GO_V1_MODELS_SERVE_OAUTH_KEY (default off): on the PUBLIC
+	// `GET /api/v1/models` route, an API key whose ApiKey row exists but which the app never caches (an
+	// OAuth client's key, an `Access` token) is read from the primary as the app reads it on every
+	// request and answered with the signed-out body (DESIGN.md §16.12), instead of handed back
+	// (`bearer-key-uncacheable`). Needs FEED_GO_V1_MODELS_SERVE_CREDENTIAL (Validate) and the
+	// principal-cache miss fill, FEED_GO_BEARER_KEY_MISS_FILL (ValidateOAuthKey): the row is that read.
+	ServeOAuthKey bool
 	// ImagesBearerAuth is FEED_GO_V1_IMAGES_BEARER_AUTH (default off): a `GET /api/v1/images` SHADOW
 	// sample carrying an API credential (the Node sampler's description of it, never the key:
 	// FEED_GO_SHADOW_V1_IMAGES_CREDENTIALS there) is computed for the viewer the key stands for
@@ -235,7 +242,9 @@ func LoadV1Models() V1Models {
 		// The list's session cookies that resolve to nobody, on the public route.
 		ServeSessionAnon: boolEnv("FEED_GO_V1_MODELS_SERVE_SESSION_ANON", false),
 		// The list's signed-in callers (a session user, a full-scope key's user), as the viewer.
-		ServeSignedIn:     boolEnv("FEED_GO_V1_MODELS_SERVE_SIGNED_IN", false),
+		ServeSignedIn: boolEnv("FEED_GO_V1_MODELS_SERVE_SIGNED_IN", false),
+		// The list's keys the app never caches (an OAuth client's key, an Access token), signed out.
+		ServeOAuthKey:     boolEnv("FEED_GO_V1_MODELS_SERVE_OAUTH_KEY", false),
 		ImagesBearerAuth:  boolEnv("FEED_GO_V1_IMAGES_BEARER_AUTH", false),
 		ImagesServeBearer: boolEnv("FEED_GO_V1_IMAGES_SERVE_BEARER", false),
 		// The images route's session cookies.
@@ -334,6 +343,9 @@ func (c V1Models) Validate(bearerAuth bool) error {
 	if c.ServeSignedIn && !c.Serve {
 		return errors.New("FEED_GO_V1_MODELS_SERVE_SIGNED_IN is on without FEED_GO_SERVE_V1_MODELS: the public model routes compute nothing, so it would answer no signed-in caller")
 	}
+	if c.ServeOAuthKey && !c.ServeCredential {
+		return errors.New("FEED_GO_V1_MODELS_SERVE_OAUTH_KEY is on without FEED_GO_V1_MODELS_SERVE_CREDENTIAL: GET /api/v1/models reads an API key only with that switch, so it would answer no OAuth key")
+	}
 	if c.ServeSignedIn && !c.ServeSessionAnon && !c.ServeCredential {
 		return errors.New("FEED_GO_V1_MODELS_SERVE_SIGNED_IN is on without FEED_GO_V1_MODELS_SERVE_SESSION_ANON or FEED_GO_V1_MODELS_SERVE_CREDENTIAL: GET /api/v1/models reads a session cookie only with the first and an API key only with the second, so it would answer no signed-in caller")
 	}
@@ -410,6 +422,17 @@ func (c V1Models) ValidateMisses(computeMisses bool) error {
 		if sw.on {
 			return errors.New(sw.name + " is on without FEED_GO_COMPUTE_MISSES: that miss on the v1 model routes is computed by the miss computation that switch turns on")
 		}
+	}
+	return nil
+}
+
+// ValidateOAuthKey refuses FEED_GO_V1_MODELS_SERVE_OAUTH_KEY unless the principal-cache miss fill is
+// wired (missFill: FEED_GO_BEARER_KEY_MISS_FILL on, outside eval mode and a frozen clock): an OAuth key
+// is never cached, so without that primary read every one would still be handed back as a miss, and
+// the setting would claim what it cannot do.
+func (c V1Models) ValidateOAuthKey(missFill bool) error {
+	if c.ServeOAuthKey && !missFill {
+		return errors.New("FEED_GO_V1_MODELS_SERVE_OAUTH_KEY is on without FEED_GO_BEARER_KEY_MISS_FILL: an OAuth key is never in the principal cache, so its ApiKey row is read from the primary by the miss fill that switch turns on (never in eval mode)")
 	}
 	return nil
 }

@@ -902,6 +902,9 @@ func run(log *slog.Logger) error {
 	if err := mc.ValidateUsernameMiss(opensPrimary(cfg)); err != nil {
 		return err
 	}
+	if err := mc.ValidateOAuthKey(keyMissFillOn(cfg)); err != nil {
+		return err
+	}
 	// The block-app origin allow-list `[id]` reads with FEED_GO_V1_MODELS_SERVE_ORIGIN (the replica, as
 	// the app reads it); built only with the switch on.
 	var blockOrigins *v1models.BlockOrigins
@@ -1106,6 +1109,8 @@ func run(log *slog.Logger) error {
 		V1ListAnonSessions: mc.ServeSessionAnon,
 		// FEED_GO_V1_MODELS_SERVE_SIGNED_IN: the list's signed-in callers, as the viewer.
 		V1ListSignedIn: mc.ServeSignedIn,
+		// FEED_GO_V1_MODELS_SERVE_OAUTH_KEY: the list's keys the app never caches, read from the primary.
+		V1ModelsServeOAuthKey: mc.ServeOAuthKey,
 		// The images route's API keys: the shadow's and the public route's switches, apart.
 		V1ImagesBearerAuth:   mc.ImagesBearerAuth,
 		ServeV1ImagesBearer:  mc.ImagesServeBearer,
@@ -1319,7 +1324,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_V1_BEARER_AUTH", mc.BearerAuth, "FEED_GO_V1_MODELS_ANSWER_NOT_FOUND", mc.AnswerNotFound,
 		"FEED_GO_V1_MODELS_SERVE_ORIGIN", mc.ServeOrigin, "FEED_GO_V1_MODELS_SERVE_CREDENTIAL", mc.ServeCredential,
 		"FEED_GO_V1_MODELS_SERVE_SESSION_ANON", mc.ServeSessionAnon,
-		"FEED_GO_V1_MODELS_SERVE_SIGNED_IN", mc.ServeSignedIn)
+		"FEED_GO_V1_MODELS_SERVE_SIGNED_IN", mc.ServeSignedIn, "FEED_GO_V1_MODELS_SERVE_OAUTH_KEY", mc.ServeOAuthKey)
 	log.Info("public /api/v1/images", "FEED_GO_SERVE_V1_IMAGES", mc.ServeImages,
 		"mounted", srv.V1ImagesFallback != nil,
 		"FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS", cfg.V1ImagesServeGallerySettingsMiss,
