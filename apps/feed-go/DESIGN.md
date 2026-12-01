@@ -1762,6 +1762,16 @@ a port-forward to the pod's internal port:
 go tool pprof -http=: 'http://localhost:9090/debug/pprof/profile?seconds=60'
 ```
 
+**Heap-threshold dump.** `FEED_GO_HEAP_DUMP` (default off) and `FEED_GO_HEAP_DUMP_THRESHOLD_MIB`
+(default 250) arm an in-process watcher (`internal/heapdump`): when the live heap after a GC is above
+the threshold it keeps one heap profile (and a goroutine profile) in memory, captured after the next
+GC cycle so the profile is the triggering cycle's heap (the runtime publishes it one cycle late), at
+most once an hour,
+served on the internal listener only at `/debug/heapdump/latest` and logged once per dump (base64
+when it fits a 192 KiB cap). It exists for transient spikes a hand-pulled profile misses; the read
+procedure is the README's "Heap-threshold dump". Off, nothing is started, registered or mounted.
+Turning it on is an env change and a restart, like `FEED_GO_PPROF`, and it is independent of it.
+
 A profile is the authority on where compute's CPU goes (including the GC share), and checks the
 phase series: `compute` frames (`server.(*Server).compute` and below) against `shadow.Compare` and the
 `ShadowHandler` body decode.
