@@ -291,7 +291,7 @@ func ParseInfiniteWith(m map[string]any, ports InfinitePorts) (*InfiniteInput, e
 	}
 	parsed := withoutUnreadIncludes(m)
 	metaSelect := false
-	if ports.MetaSelect && false {
+	if ports.MetaSelect {
 		parsed, metaSelect = withoutInclude(parsed, "metaSelect")
 	}
 	if collectionSort != "" {
