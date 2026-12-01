@@ -106,10 +106,7 @@ export function FolderCard({
         'flex w-[320px] shrink-0 snap-start flex-col overflow-visible rounded-lg border border-gray-3 dark:border-dark-4',
         folder.hidden && 'opacity-60'
       )}
-      style={{
-        background: 'var(--profile-card-bg, var(--mantine-color-body))',
-        backdropFilter: 'var(--profile-card-blur, none)',
-      }}
+      style={{ background: 'var(--profile-card-bg, var(--mantine-color-body))' }}
     >
       <div className="flex items-start gap-2 p-4 pb-3">
         <div className="min-w-0 flex-1">
