@@ -50,6 +50,7 @@ import {
 import { Flags } from '~/shared/utils/flags';
 import { isDefined } from '~/utils/type-guards';
 import { getHubCardData } from '~/server/services/user-hub.service';
+import { getRequestImageFilter } from '~/server/services/blocked-browsing-tags.service';
 import { decodeHubId } from '~/server/utils/hub-id';
 import {
   BADGE_SIZE,
@@ -84,6 +85,13 @@ type OgImage = {
   type: MediaType;
   width: number | null;
   height: number | null;
+};
+
+type BountyOgImage = OgImage & {
+  userId: number;
+  poi: boolean;
+  minor: boolean;
+  tags: number[];
 };
 
 type EntityData = {
@@ -565,8 +573,8 @@ async function fetchImageData(id: number): Promise<EntityData | null> {
   };
 }
 
-async function fetchBountyData(id: number): Promise<EntityData | null> {
-  const [bounty, metric, images] = await Promise.all([
+async function fetchBountyData(id: number, req: NextApiRequest): Promise<EntityData | null> {
+  const [bounty, metric, images, showsImage] = await Promise.all([
     dbRead.bounty.findFirst({
       where: { id, availability: { not: 'Private' } },
       select: {
@@ -589,26 +597,36 @@ async function fetchBountyData(id: number): Promise<EntityData | null> {
         },
       })
       .catch(() => null),
-    // An image a signed-out visitor is served on the bounty page.
-    dbRead.$queryRaw<OgImage[]>`
-      SELECT i.url, i."nsfwLevel", i.type, i.width, i.height
+    // The images a signed-out visitor is served on the bounty page, in the page's order.
+    dbRead.$queryRaw<BountyOgImage[]>`
+      SELECT i.url, i."nsfwLevel", i.type, i.width, i.height, i."userId", i.poi, i.minor,
+        ARRAY(
+          SELECT t."tagId" FROM "TagsOnImageDetails" t WHERE t."imageId" = i.id AND NOT t.disabled
+        ) AS tags
       FROM "ImageConnection" ic
       JOIN "Image" i ON i.id = ic."imageId"
       WHERE ic."entityType" = 'Bounty' AND ic."entityId" = ${id}
         AND ${Prisma.join(entityImageVisibilityConditions({ seesReportListed: false }), ' AND ')}
-      LIMIT 1
+      ORDER BY ic."imageId"
     `,
+    getFeatureFlagsAsync({ req }).then((features) =>
+      getRequestImageFilter({ user: undefined, features, req })
+    ),
   ]);
   if (!bounty) return null;
+  const shown = images.find(showsImage);
 
   // A flagged bounty's images are raised to its flag level, as the bounty list does (an unrated
   // flag counts as XXX).
   const textRated = mayBeTextRated(bounty)
     ? await getTextRatedBountyLevels([id])
     : new Map<number, number>();
-  const image = images[0] && {
-    ...images[0],
-    nsfwLevel: bountyImageNsfwLevel(bounty, textRated.get(id), images[0].nsfwLevel),
+  const image = shown && {
+    url: shown.url,
+    type: shown.type,
+    width: shown.width,
+    height: shown.height,
+    nsfwLevel: bountyImageNsfwLevel(bounty, textRated.get(id), shown.nsfwLevel),
   };
 
   const stats: StatItem[] = metric

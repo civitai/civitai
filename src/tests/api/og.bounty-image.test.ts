@@ -3,6 +3,7 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
+import { peopleBrowsingTagIds } from '@civitai/shared';
 
 /**
  * A bounty's share card shows only an image a signed-out visitor is served on the bounty page.
@@ -24,6 +25,10 @@ const CLEAN = 3;
 const TOS_VIOLATION = 4;
 const BLOCKED_THEN_CLEAN = 5;
 const REPORT_LISTED = 6;
+const POI_FIRST = 7;
+const PEOPLE_TAG_FIRST = 8;
+const TWO_CLEAN = 9;
+const PEOPLE_TAG = peopleBrowsingTagIds[0];
 const rows = [
   { id: 11, bountyId: BLOCKED_FOR, url: 'img-blocked', blockedFor: 'tos' },
   { id: 12, bountyId: UNRATED, url: 'img-unrated', nsfwLevel: 0 },
@@ -32,6 +37,14 @@ const rows = [
   { id: 15, bountyId: BLOCKED_THEN_CLEAN, url: 'img-first-blocked', blockedFor: 'tos' },
   { id: 16, bountyId: BLOCKED_THEN_CLEAN, url: 'img-second-clean' },
   { id: 17, bountyId: REPORT_LISTED, url: 'img-listed' },
+  // The signed-out page's browsing rules hide a POI image and a people-tagged one.
+  { id: 21, bountyId: POI_FIRST, url: 'img-poi', poi: true },
+  { id: 22, bountyId: POI_FIRST, url: 'img-after-poi' },
+  { id: 31, bountyId: PEOPLE_TAG_FIRST, url: 'img-people', tags: [PEOPLE_TAG] },
+  { id: 32, bountyId: PEOPLE_TAG_FIRST, url: 'img-after-people' },
+  // Inserted out of id order, so an unordered read returns the higher id first.
+  { id: 42, bountyId: TWO_CLEAN, url: 'img-higher-id' },
+  { id: 41, bountyId: TWO_CLEAN, url: 'img-lower-id' },
 ].map((r) => ({
   userId: 5,
   type: 'image',
@@ -43,6 +56,8 @@ const rows = [
   blockedFor: null as string | null,
   tosViolation: false,
   minor: false,
+  poi: false,
+  tags: [] as number[],
   modelRestricted: false,
   ...r,
 }));
@@ -55,15 +70,16 @@ beforeAll(async () => {
       id int PRIMARY KEY, "userId" int, url text, type text, width int, height int,
       "nsfwLevel" int, ingestion "ImageIngestionStatus", "needsReview" text, "blockedFor" text,
       "tosViolation" boolean, minor boolean, "modelRestricted" boolean NOT NULL,
-      "acceptableMinor" boolean NOT NULL DEFAULT false
+      "acceptableMinor" boolean NOT NULL DEFAULT false, poi boolean NOT NULL DEFAULT false
     );
+    CREATE TABLE "TagsOnImageDetails" ("imageId" int, "tagId" int, disabled boolean NOT NULL);
     CREATE TABLE "ImageConnection" ("imageId" int, "entityId" int, "entityType" text);
     CREATE TABLE "CsamReport" (id serial PRIMARY KEY, images jsonb NOT NULL DEFAULT '[]');
     INSERT INTO "CsamReport" (images) VALUES ('[{"id": 17}]');
   `);
   for (const r of rows) {
     await db.query(
-      'INSERT INTO "Image" VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)',
+      'INSERT INTO "Image" VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, false, $14)',
       [
         r.id,
         r.userId,
@@ -78,8 +94,11 @@ beforeAll(async () => {
         r.tosViolation,
         r.minor,
         r.modelRestricted,
+        r.poi,
       ]
     );
+    for (const tagId of r.tags)
+      await db.query('INSERT INTO "TagsOnImageDetails" VALUES ($1, $2, false)', [r.id, tagId]);
     await db.query('INSERT INTO "ImageConnection" VALUES ($1, $2, $3)', [
       r.id,
       r.bountyId,
@@ -153,6 +172,17 @@ describe('/api/og?type=bounty image', () => {
 
   it('passes over a blocked image to a servable one on the same bounty', async () => {
     expect(await cardImage(BLOCKED_THEN_CLEAN)).toEqual(['img-second-clean']);
+  });
+
+  it.each([
+    ['a POI image', POI_FIRST, 'img-after-poi'],
+    ['a people-tagged image', PEOPLE_TAG_FIRST, 'img-after-people'],
+  ])('passes over %s the signed-out page hides', async (_, bountyId, shown) => {
+    expect(await cardImage(bountyId)).toEqual([shown]);
+  });
+
+  it("picks the first of two servable images in the page's order", async () => {
+    expect(await cardImage(TWO_CLEAN)).toEqual(['img-lower-id']);
   });
 
   it.each([
