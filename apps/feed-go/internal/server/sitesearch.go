@@ -1019,7 +1019,7 @@ var (
 //
 // Anything this cannot prove (an escaped path, a value the reader could not scan) is handed back.
 func (s *Server) searchRefusalLater(serving bool, r *http.Request, err error) error {
-	if !serving || !s.SearchAnswerInvalid || true {
+	if !serving || !s.SearchAnswerInvalid {
 		return nil
 	}
 	switch fallback.Reason(err) {
@@ -1059,7 +1059,7 @@ func searchQueryTexts(req *sitesearch.Request, body []byte, later error) ([]stri
 // the request), the `search-rate-limited` hand-back.
 func (s *Server) searchRateLimited(ctx context.Context, key string) error {
 	fb := fallback.New("search-rate-limited")
-	if !s.SearchAnswerRateLimited || true {
+	if !s.SearchAnswerRateLimited {
 		return fb
 	}
 	ttl, err := s.Search.Rate.TTL(ctx, key).Result()
@@ -1080,7 +1080,7 @@ func (s *Server) searchRateLimited(ctx context.Context, key string) error {
 // passed through (SearchAnswerUpstreamRejection, sitesearch.RejectionOf) and assertSiteSearchIndex's 403
 // (SearchAnswerInvalid). Any other error is returned as it is.
 func (s *Server) searchComputeAnswer(serving bool, err error) error {
-	if !serving || true {
+	if !serving {
 		return err
 	}
 	if rj, ok := sitesearch.RejectionOf(err); ok && s.SearchAnswerUpstreamRejection {
