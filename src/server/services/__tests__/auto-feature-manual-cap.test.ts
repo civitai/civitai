@@ -77,7 +77,8 @@ const respondWith = (
   windowRows: ReturnType<typeof manualRow>[],
   excludedImageIds: number[] = [],
   // What "KnightsImageGate" keeps, for a run whose selector reads it.
-  gateKeptImageIds?: number[]
+  gateKeptImageIds?: number[],
+  unservableImageIds: number[] = []
 ) => {
   // The exclusion lookup reads the primary. No Flipt in tests, so the flag reads null, which
   // keeps filtering.
@@ -91,8 +92,14 @@ const respondWith = (
     const sql = (query as { sql?: string })?.sql ?? '';
     if (sql.includes('ImageReaction')) return candidateRows();
     if (gateKeptImageIds && sql.includes(`type::text <> 'image'`)) return [];
-    if (gateKeptImageIds && sql.includes('"KnightsImageGate"'))
-      return gateKeptImageIds.map((imageId) => ({ imageId }));
+    // The view answers two reads: the always-on servable filter, and the selector's gate.
+    if (sql.includes('"KnightsImageGate"')) {
+      if (sql.includes('g.servable'))
+        return candidateRows()
+          .filter(({ imageId }) => !unservableImageIds.includes(imageId))
+          .map(({ imageId }) => ({ imageId }));
+      if (gateKeptImageIds) return gateKeptImageIds.map((imageId) => ({ imageId }));
+    }
     // The selector's held-pHash twin read: no fixture image is a twin.
     if (gateKeptImageIds && sql.includes('"BlockedImage"')) return [];
     if (!sql.includes('"CollectionItem"')) throw new Error(`unexpected query: ${sql.slice(0, 80)}`);
@@ -173,6 +180,7 @@ describe('run diagnostics', () => {
           candidate(2, CAPPED_CREATOR, 400),
           candidate(3, CAPPED_CREATOR, 300),
         ];
+      if (sql.includes('"KnightsImageGate"')) return [1, 2, 3].map((imageId) => ({ imageId }));
       return [];
     });
 
@@ -200,6 +208,14 @@ describe('run diagnostics', () => {
       scored: 2,
       blocked: { creatorRun: 0, creatorWindow: 0, collectionWindow: 1 },
     });
+  });
+});
+
+describe('the shared image gate in the run', () => {
+  // The control is 'picks it when it has none' below: same fixtures, every image servable.
+  it('never features an image the gate does not mark servable', async () => {
+    respondWith([], [], undefined, [1]);
+    expect(pickedUserIds(await runAutoFeatureImages())).toEqual([OTHER_CREATOR]);
   });
 });
 

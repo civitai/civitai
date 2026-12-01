@@ -35,7 +35,6 @@ export const buildPHashTwinSql = (imageIds: number[]) => Prisma.sql`
 
 type Query = (sql: Prisma.Sql) => Promise<{ imageId: number }[]>;
 
-/** `buildGateKeptSql` in batches, then without any copy of a held image's bytes (`buildPHashTwinSql`). */
 export async function gateKept(
   imageIds: number[],
   excludedTagIds: number[],

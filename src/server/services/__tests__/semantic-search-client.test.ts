@@ -471,18 +471,35 @@ describe('withWordMatchesFirst', () => {
   it('sends a keyword field beside the words when asked, so either one matches', async () => {
     const { source, calls } = index([], [1, 2, 3]);
     await page(withWordMatchesFirst(source, 'name', 'tags'), 0, 3);
-    expect(calls[0].filter.allWords).toEqual({
+    const either = calls.find((call) => call.filter.allWords?.orAnyOf);
+    expect(either?.filter.allWords).toEqual({
       key: 'name',
       text: 'civetai',
       orAnyOf: { key: 'tags', values: ['civetai'] },
     });
-    const filter = buildQdrantFilter('models', { gate, allWords: calls[0].filter.allWords });
+    const filter = buildQdrantFilter('models', { gate, allWords: either?.filter.allWords });
     expect(filter.must).toContainEqual({
       should: [
         { key: 'name', match: { text: 'civetai' } },
         { key: 'tags', match: { any: ['civetai'] } },
       ],
     });
+  });
+
+  it('keeps a name match whose common word tags more points than the window holds', async () => {
+    // "lucyon style": 9 is named for both words but least similar; 1-6 are only tagged "style".
+    const semantic = [1, 2, 3, 4, 5, 6, 9];
+    const named = new Set([9]);
+    const source: CandidateSource = async (args) => {
+      const excluded = new Set(args.filter.excludedIds ?? []);
+      const words = args.filter.allWords;
+      const pool = semantic.filter(
+        (id) => !excluded.has(id) && (!words || named.has(id) || (!!words.orAnyOf && id < 9))
+      );
+      return { ids: pool.slice(args.offset, args.offset + args.limit) };
+    };
+    const ranked = withWordMatchesFirst(source, 'name', 'tags', { window: 3 });
+    expect((await page(ranked, 0, 5, 'Lucyon Style')).ids).toEqual([9, 1, 2, 3, 4]);
   });
 
   it('offers the whole query and each word as keywords, lowercased', () => {
