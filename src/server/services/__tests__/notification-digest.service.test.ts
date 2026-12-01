@@ -68,7 +68,9 @@ vi.mock('~/server/utils/endpoint-helpers', async (importOriginal) => ({
 
 const { DIGEST_CURSOR_KEY, DIGEST_EXCLUDED_TYPES, DIGEST_ITEM_LIMIT, runMissedNotificationDigest } =
   await import('~/server/services/notification-digest.service');
-const { getEmailUnsubscribeUrl } = await import('~/server/services/notification-email.service');
+const { getEmailUnsubscribeUrl, optOutOfNotificationEmail } = await import(
+  '~/server/services/notification-email.service'
+);
 const { MISSED_DIGEST_EMAIL_TYPE } = await import('~/server/notifications/missed-digest.constants');
 const { DIGEST_EVENTS_TABLE, getDigestClickUrl, verifyDigestClick } = await import(
   '~/server/notifications/digest-tracking'
@@ -969,18 +971,44 @@ describe('on for whom: older accounts opt in, newer accounts opt out', () => {
     expect(await getUserEmailSettings({ userId: 1 })).toContain(DEAL);
   });
 
-  it('two unsubscribes at once from an account that was on count one unsubscribe', async () => {
-    // Started together, both read "on" before either writes (PGlite runs the queued statements in
-    // order), which is the race; a second unsubscribe after the first is the sequential stand-in.
+  it('two unsubscribes racing from an account that was on: both read on, only one reports turning it off', async () => {
+    // A gate on the digest-state read holds each call until BOTH have read, so both see "on" before
+    // either writes: the race is forced, not left to statement order.
     await createdAt(AFTER);
-    await Promise.all([unsubscribeOne(), unsubscribeOne()]);
-    await unsubscribeOne();
+    const raw = pgliteRaw(h.pg);
+    const readOn: boolean[] = [];
+    let release!: () => void;
+    const bothRead = new Promise<void>((resolve) => (release = resolve));
+    dbMock.dbWrite.$queryRaw.mockImplementation((async (
+      ...args: Parameters<typeof raw.queryRaw>
+    ) => {
+      const rows = (await raw.queryRaw(...args)) as Array<Record<string, unknown>>;
+      if (rows.length === 1 && 'optedIn' in rows[0]!) {
+        readOn.push(rows[0]!.optedOut === false);
+        if (readOn.length === 2) release();
+        await bothRead;
+      }
+      return rows;
+    }) as never);
+    let turnedOff: boolean[];
+    try {
+      // The service call the endpoint gates its unsubscribe event on. Its return value is asserted,
+      // not the endpoint's events: run on its own, this file recorded ONE event row even when both
+      // racers returned true (cause not established), so an event count cannot see the bug.
+      turnedOff = await Promise.all([
+        optOutOfNotificationEmail(1, OPT_OUT),
+        optOutOfNotificationEmail(1, OPT_OUT),
+      ]);
+    } finally {
+      dbMock.dbWrite.$queryRaw.mockImplementation(raw.queryRaw as never);
+    }
+    expect(readOn).toEqual([true, true]);
+    expect([...turnedOff].sort()).toEqual([false, true]);
     expect(await rowsOf1()).toEqual([OPT_OUT]);
-    expect(
-      digestEvents()
-        .filter((r) => r.event === 'unsubscribe')
-        .map((r) => r.userId)
-    ).toEqual([1]);
+
+    // Sequential stand-in: a later unsubscribe link from the now-off account counts nothing.
+    await unsubscribeOne();
+    expect(digestEvents().filter((r) => r.event === 'unsubscribe')).toEqual([]);
   });
 
   it('an opt-out row wins over an opt-in row', async () => {
