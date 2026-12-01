@@ -132,7 +132,8 @@ func TestPersonalLeadHiddenMissFilled(t *testing.T) {
 			cache.SetHash(key, h)
 		}
 		cache.Err = err
-		seen := &[]string{}
+		var observed []string
+		seen := &observed
 		return &PersonalLeadStore{Redis: cache, Prefix: "ns:", DB: replica, Primary: primary, ServeHiddenMiss: true,
 			Observe: func(m string) { *seen = append(*seen, m) }}, seen
 	}
