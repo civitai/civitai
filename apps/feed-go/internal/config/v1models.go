@@ -78,6 +78,21 @@ type V1Models struct {
 	// §13.8.2) instead of handing it back (`v1-images-session-cookie`); a moderator's session is still
 	// handed back. Needs FEED_GO_SERVE_V1_IMAGES (Validate).
 	ImagesServeSession bool
+	// ImagesServeQueryToken is FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN (default off): the PUBLIC
+	// `/api/v1/images` route reads a `?token=` sent with no Authorization header (DESIGN.md §13.8.1)
+	// instead of handing it back (`bearer-query-token`): a principal-cache hit is decided as the same key
+	// in the header (a miss filled from the primary first, as the header key's miss is), a token that
+	// stands for no session is answered signed out, and every other value (one with no ApiKey row, which
+	// may be the webhook token, included) is handed back under its own `v1-images-query-token-*` reason. Needs FEED_GO_V1_IMAGES_SERVE_BEARER, the header path it reuses
+	// (and through it FEED_GO_BEARER_AUTH and FEED_GO_SERVE_V1_IMAGES) (Validate).
+	ImagesServeQueryToken bool
+	// AnswerUnknownKey is FEED_GO_V1_ANSWER_UNKNOWN_KEY (default off): on the PUBLIC `/api/v1/images`,
+	// `/api/v1/models` and `/api/v1/models/[id]` routes, an API key the primary has no ApiKey row for
+	// (FEED_GO_BEARER_KEY_MISS_FILL's read found none) is answered signed out with the credentialed
+	// headers, as Node answers it (getSessionFromBearerToken returns null; no route answers 401), instead
+	// of handed back `bearer-key-unknown` (DESIGN.md §16.15). A `?token=` sent with a session cookie is
+	// still handed back: it may be the webhook token. Needs FEED_GO_BEARER_AUTH (Validate).
+	AnswerUnknownKey bool
 	// ParityImages is FEED_GO_SERVE_PARITY_V1_IMAGES (default off): the serve-side parity sampler
 	// (FEED_GO_SERVE_PARITY_SAMPLE_RATE) also replays answers the public `/api/v1/images` route served,
 	// to ImagesFallbackURL, its API-key answers included (DESIGN.md §7.2). Off, that route is never
@@ -225,19 +240,23 @@ func LoadV1Models() V1Models {
 		ImagesServeBearer: boolEnv("FEED_GO_V1_IMAGES_SERVE_BEARER", false),
 		// The images route's session cookies.
 		ImagesServeSession: boolEnv("FEED_GO_V1_IMAGES_SERVE_SESSION", false),
-		ParityImages:       boolEnv("FEED_GO_SERVE_PARITY_V1_IMAGES", false),
-		ServeQuery:         boolEnv("FEED_GO_V1_MODELS_SERVE_QUERY", false),
-		SearchHost:         strings.TrimSpace(os.Getenv("SEARCH_HOST")),
-		SearchAPIKey:       os.Getenv("SEARCH_API_KEY"),
-		SearchTimeout:      2500 * time.Millisecond,
-		ServeDataMiss:      boolEnv("FEED_GO_V1_MODELS_SERVE_DATA_MISS", false),
-		ServeTagsMiss:      boolEnv("FEED_GO_V1_MODELS_SERVE_TAGS_MISS", false),
-		ServeTagNameStale:  boolEnv("FEED_GO_V1_MODELS_SERVE_TAG_NAME_STALE", false),
-		ServeShowcaseMiss:  boolEnv("FEED_GO_V1_MODELS_SERVE_SHOWCASE_MISS", false),
-		ServeFilesMiss:     boolEnv("FEED_GO_V1_MODELS_SERVE_FILES_MISS", false),
-		ServeFilename:      boolEnv("FEED_GO_V1_MODELS_SERVE_FILENAME", false),
-		AnswerNotFound:     boolEnv("FEED_GO_V1_MODELS_ANSWER_NOT_FOUND", false),
-		ServeOrigin:        boolEnv("FEED_GO_V1_MODELS_SERVE_ORIGIN", false),
+		// The images route's `?token=` API keys (no Authorization header).
+		ImagesServeQueryToken: boolEnv("FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN", false),
+		// API keys with no ApiKey row, answered signed out on the three public v1 routes.
+		AnswerUnknownKey:  boolEnv("FEED_GO_V1_ANSWER_UNKNOWN_KEY", false),
+		ParityImages:      boolEnv("FEED_GO_SERVE_PARITY_V1_IMAGES", false),
+		ServeQuery:        boolEnv("FEED_GO_V1_MODELS_SERVE_QUERY", false),
+		SearchHost:        strings.TrimSpace(os.Getenv("SEARCH_HOST")),
+		SearchAPIKey:      os.Getenv("SEARCH_API_KEY"),
+		SearchTimeout:     2500 * time.Millisecond,
+		ServeDataMiss:     boolEnv("FEED_GO_V1_MODELS_SERVE_DATA_MISS", false),
+		ServeTagsMiss:     boolEnv("FEED_GO_V1_MODELS_SERVE_TAGS_MISS", false),
+		ServeTagNameStale: boolEnv("FEED_GO_V1_MODELS_SERVE_TAG_NAME_STALE", false),
+		ServeShowcaseMiss: boolEnv("FEED_GO_V1_MODELS_SERVE_SHOWCASE_MISS", false),
+		ServeFilesMiss:    boolEnv("FEED_GO_V1_MODELS_SERVE_FILES_MISS", false),
+		ServeFilename:     boolEnv("FEED_GO_V1_MODELS_SERVE_FILENAME", false),
+		AnswerNotFound:    boolEnv("FEED_GO_V1_MODELS_ANSWER_NOT_FOUND", false),
+		ServeOrigin:       boolEnv("FEED_GO_V1_MODELS_SERVE_ORIGIN", false),
 		// The list filters and the two misses served behind their own switches.
 		ServeAllowCommercialUse:  boolEnv("FEED_GO_V1_MODELS_SERVE_ALLOW_COMMERCIAL_USE", false),
 		ServePaidAccess:          boolEnv("FEED_GO_V1_MODELS_SERVE_PAID_ACCESS", false),
@@ -282,7 +301,10 @@ func LoadV1Models() V1Models {
 // resolver every key would fall back anyway, so the setting would claim what it cannot do. The same
 // holds for FEED_GO_V1_IMAGES_BEARER_AUTH and FEED_GO_V1_IMAGES_SERVE_BEARER, and the latter is also
 // refused without FEED_GO_SERVE_V1_IMAGES (the public route computes nothing then), as is
-// FEED_GO_V1_IMAGES_SERVE_SESSION. FEED_GO_V1_MODELS_SERVE_CREDENTIAL is refused without
+// FEED_GO_V1_IMAGES_SERVE_SESSION; FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN is refused without
+// FEED_GO_BEARER_AUTH or without FEED_GO_V1_IMAGES_SERVE_BEARER (the key path it reuses), and
+// FEED_GO_V1_ANSWER_UNKNOWN_KEY without FEED_GO_BEARER_AUTH.
+// FEED_GO_V1_MODELS_SERVE_CREDENTIAL is refused without
 // FEED_GO_BEARER_AUTH or without FEED_GO_SERVE_V1_MODELS, FEED_GO_V1_MODELS_SERVE_SESSION_ANON without
 // FEED_GO_SERVE_V1_MODELS, and FEED_GO_V1_MODELS_SERVE_SIGNED_IN without FEED_GO_SERVE_V1_MODELS or with
 // neither FEED_GO_V1_MODELS_SERVE_SESSION_ANON nor FEED_GO_V1_MODELS_SERVE_CREDENTIAL (the two reads
@@ -326,6 +348,15 @@ func (c V1Models) Validate(bearerAuth bool) error {
 	}
 	if c.ImagesServeBearer && !c.ServeImages {
 		return errors.New("FEED_GO_V1_IMAGES_SERVE_BEARER is on without FEED_GO_SERVE_V1_IMAGES: the public images route computes nothing, so it would answer no API key")
+	}
+	if c.AnswerUnknownKey && !bearerAuth {
+		return errors.New("FEED_GO_V1_ANSWER_UNKNOWN_KEY is on without FEED_GO_BEARER_AUTH: the public v1 routes read API keys with the key resolver that switch turns on")
+	}
+	if c.ImagesServeQueryToken && !bearerAuth {
+		return errors.New("FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN is on without FEED_GO_BEARER_AUTH: GET /api/v1/images reads a ?token= API key with the key resolver that switch turns on")
+	}
+	if c.ImagesServeQueryToken && !c.ImagesServeBearer {
+		return errors.New("FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN is on without FEED_GO_V1_IMAGES_SERVE_BEARER: a ?token= API key is decided on the public images route's key path, which that switch turns on")
 	}
 	if c.ImagesServeSession && !c.ServeImages {
 		return errors.New("FEED_GO_V1_IMAGES_SERVE_SESSION is on without FEED_GO_SERVE_V1_IMAGES: the public images route computes nothing, so it would answer no session")

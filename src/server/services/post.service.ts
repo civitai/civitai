@@ -71,8 +71,7 @@ import type { PostImageEditProps, PostImageEditSelect } from '~/server/selectors
 import { editPostImageSelect, postSelect } from '~/server/selectors/post.selector';
 import { ownerMediaAllowed } from '~/server/common/image-block-marker';
 import { ownerBlockedNotice } from '~/server/utils/image-media-visibility';
-import { ownerVisibleNeedsReview } from '~/shared/utils/image-blocked';
-import { stripBlockProvenanceMetadata } from '~/shared/utils/block-provenance-metadata';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import { simpleTagSelect } from '~/server/selectors/tag.selector';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import { newTagNames } from '~/server/services/new-tag-names';
@@ -984,14 +983,10 @@ async function combinePostEditImageData(
 
   return _images
     .map((image) => {
+      const viewed = imageForViewer(image, asModerator);
       const row = {
-        ...image,
-        needsReview: asModerator ? image.needsReview : ownerVisibleNeedsReview(image.needsReview),
-        metadata: (asModerator
-          ? image.metadata
-          : stripBlockProvenanceMetadata(
-              image.metadata as Record<string, unknown> | null
-            )) as PreprocessFileReturnType['metadata'],
+        ...viewed,
+        metadata: viewed.metadata as PreprocessFileReturnType['metadata'],
         tags: tags.filter((x) => x.imageId === image.id),
         tools: image.tools.map(({ notes, tool }) => ({ ...tool, notes })),
         techniques: image.techniques.map(({ notes, technique }) => ({ ...technique, notes })),
@@ -2752,12 +2747,17 @@ export const getPostContestCollectionDetails = async ({
     },
   });
 
+  // Stripped here, not in `getCollectionById`, whose other callers gate on the raw fields.
+  const shown = {
+    ...collection,
+    image: collection.image && imageForViewer(collection.image, false),
+  };
   return {
-    collection,
+    collection: shown,
     items: items.map((item) => {
       return {
         ...item,
-        collection,
+        collection: shown,
       };
     }),
     permissions,

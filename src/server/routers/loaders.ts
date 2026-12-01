@@ -126,6 +126,7 @@ export const routers = {
   cosmetic: () => import('~/server/routers/cosmetic.router').then((m) => m.cosmeticRouter),
   event: () => import('~/server/routers/event.router').then((m) => m.eventRouter),
   hatTurf: () => import('~/server/routers/hat-turf.router').then((m) => m.hatTurfRouter),
+  treeFarm: () => import('~/server/routers/tree-farm.router').then((m) => m.treeFarmRouter),
   csam: () => import('~/server/routers/csam.router').then((m) => m.csamRouter),
   userPaymentConfiguration: () =>
     import('./user-payment-configuration.router').then((m) => m.userPaymentConfigurationRouter),

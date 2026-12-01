@@ -2,9 +2,8 @@ import { getBrowsingSettingAddons } from '~/server/services/system-cache';
 import { assertMayLoosenImagesAs } from '~/server/services/moderator-withheld.service';
 import { isFeedbackCaptureOwner } from '@civitai/shared/feedback-capture';
 import { TRPCError } from '@trpc/server';
-import { ownerMediaAllowed, ownerVisibleBlockedFor } from '~/server/common/image-block-marker';
-import { ownerVisibleNeedsReview } from '~/shared/utils/image-blocked';
-import { stripBlockProvenanceMetadata } from '~/shared/utils/block-provenance-metadata';
+import { ownerMediaAllowed } from '~/server/common/image-block-marker';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import { isAppealableImage } from '~/shared/utils/appeal';
 import {
   ImageSort,
@@ -1226,6 +1225,7 @@ export const getImageHandler = async ({ input, ctx }: { input: GetImageInput; ct
         ownerSeesHeld: isSessionOrFullUserKey(ctx),
         shownReviewImageLevels: shownReviewImageLevelsFor(ctx),
         ownerReviewedBlocks: ownerBlockedMedia,
+        seesReportListed: seesReportListed(ctx),
       }),
       // The hat the image detail draws when it is opened on its own, with no feed to seed it.
       // Safe per viewer only while image.get caches nothing per URL.
@@ -1293,16 +1293,7 @@ export const getImageHandler = async ({ input, ctx }: { input: GetImageInput; ct
       ownerViewerId === result.user.id && result.blockedFor
         ? { appealable: isAppealableImage(result) }
         : null;
-    const viewed = actsAsModerator(ctx)
-      ? { ...result, ownerBlock }
-      : {
-          ...result,
-          blockedFor: ownerVisibleBlockedFor(result.blockedFor),
-          needsReview: ownerVisibleNeedsReview(result.needsReview),
-          // Fail closed: a moderation rule's reason is withheld with the block reason.
-          metadata: stripBlockProvenanceMetadata(result.metadata),
-          ownerBlock,
-        };
+    const viewed = { ...imageForViewer(result, actsAsModerator(ctx)), ownerBlock };
     // The CDN does not serve a blocked image; the owner loads it from the owner retracted-media route.
     if (reviewedBlocks && servable && result.blockedFor != null && !ownerMediaAllowed(result))
       return { ...withoutMedia(viewed), ownerRetractedMedia: true as const };

@@ -2,6 +2,8 @@ import { isSessionOrFullUserKey, ownerOrModeratorViewer } from '~/server/auth/fu
 import { TRPCError } from '@trpc/server';
 import type { Context, ProtectedContext } from '../createContext';
 import { reportListedViewerOf, seesReportListed } from '~/server/utils/report-listed-viewer';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import type { GetByIdInput } from '../schema/base.schema';
 import {
   addBenefactorUnitAmount,
@@ -144,7 +146,7 @@ export const getInfiniteBountiesHandler = async ({
       getImagesForBounties({
         bountyIds: bountIds,
         userId: ownerViewer?.id,
-        isModerator: user?.isModerator,
+        isModerator: actsAsModerator(ctx),
         ...reportListedViewerOf(ctx),
       }),
       getTextRatedBountyLevels(items.filter(mayBeTextRated).map((bounty) => bounty.id)),
@@ -174,7 +176,8 @@ export const getInfiniteBountiesHandler = async ({
                 ),
               }))
               .filter(keepsMinorRule(ownerViewer))
-              .map(withoutOthersModerationFields(ownerViewer)),
+              .map(withoutOthersModerationFields(ownerViewer))
+              .map((image) => imageForViewer(image, actsAsModerator(ctx))),
             ctx
           );
           // if there are no images, we don't want to show the bounty
@@ -250,7 +253,7 @@ export const getBountyHandler = async ({ input, ctx }: { input: GetByIdInput; ct
       getBountyImages({
         id: bounty.id,
         userId: ownerViewer?.id,
-        isModerator: user?.isModerator,
+        isModerator: actsAsModerator(ctx),
         ...reportListedViewerOf(ctx),
       }),
       mayBeTextRated(bounty) ? getTextRatedBountyLevels([bounty.id]) : new Map<number, number>(),
@@ -285,11 +288,17 @@ export const getBountyHandler = async ({ input, ctx }: { input: GetByIdInput; ct
           .filter(keepsMinorRule(ownerViewer))
           .map(withoutOthersModerationFields(ownerViewer)),
         ctx
-      ).map((image) => ({
-        ...image,
-        meta: (image?.meta ?? {}) as ImageMetaProps,
-        metadata: image?.metadata as MixedObject,
-      })),
+      ).map((image) =>
+        // The carousel's review badge moderates from the raw state.
+        imageForViewer(
+          {
+            ...image,
+            meta: (image?.meta ?? {}) as ImageMetaProps,
+            metadata: image?.metadata as MixedObject,
+          },
+          actsAsModerator(ctx)
+        )
+      ),
       tags: bounty.tags.map(({ tag }) => tag),
       files,
     };
@@ -358,10 +367,11 @@ export const getBountyEntriesHandler = async ({
         type: 'BountyEntry',
         imagesPerId: 4,
         include: ['tags'],
-        isModerator: ctx.user?.isModerator,
+        isModerator: actsAsModerator(ctx),
         userId: ownerViewer?.id,
         ownerSeesHeld: isSessionOrFullUserKey(ctx),
         seesReportListed: seesReportListed(ctx),
+        asModerator: actsAsModerator(ctx),
       }),
       getRequestImageFilter(ctx),
     ]);

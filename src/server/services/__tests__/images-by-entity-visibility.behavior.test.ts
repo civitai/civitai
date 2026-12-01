@@ -88,6 +88,7 @@ async function imageOf(entryId: number, viewer: (typeof viewers)[keyof typeof vi
     id: entryId,
     type: 'BountyEntry',
     seesReportListed: false,
+    asModerator: false,
     ...viewer,
   });
   return images.map((image) => image.id);

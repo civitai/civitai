@@ -5,6 +5,7 @@ import { getUserCreatorRow, getUserStatRow } from '@civitai/db-queries/hot-reads
 import { constants } from '~/server/common/constants';
 import { simpleCosmeticSelect } from '~/server/selectors/cosmetic.selector';
 import { profileImageSelect } from '~/server/selectors/image.selector';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import {
   fallbackUserImage,
   servableProfilePicture,
@@ -109,19 +110,22 @@ export function profilePictureOf(
 ) {
   return withoutHeldPicture(
     row.profilePictureId !== null
-      ? {
-          id: row.profilePictureId,
-          name: row.profilePictureName,
-          url: row.profilePictureUrl,
-          nsfwLevel: row.profilePictureNsfwLevel,
-          hash: row.profilePictureHash,
-          userId: row.profilePictureUserId,
-          ingestion: row.profilePictureIngestion,
-          type: row.profilePictureType,
-          width: row.profilePictureWidth,
-          height: row.profilePictureHeight,
-          metadata: row.profilePictureMetadata,
-        }
+      ? imageForViewer(
+          {
+            id: row.profilePictureId,
+            name: row.profilePictureName,
+            url: row.profilePictureUrl,
+            nsfwLevel: row.profilePictureNsfwLevel,
+            hash: row.profilePictureHash,
+            userId: row.profilePictureUserId,
+            ingestion: row.profilePictureIngestion,
+            type: row.profilePictureType,
+            width: row.profilePictureWidth,
+            height: row.profilePictureHeight,
+            metadata: row.profilePictureMetadata,
+          },
+          false
+        )
       : null,
     row.profilePictureNeedsReview
   );

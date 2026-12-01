@@ -15,6 +15,7 @@ import {
 import { userWithCosmeticsSelect } from '../selectors/user.selector';
 import { getImagesByEntity } from '~/server/services/image.service';
 import { seesReportListed } from '~/server/utils/report-listed-viewer';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { capNestedImages } from '~/server/utils/browsing-level';
 import { getRequestImageFilter } from '~/server/services/blocked-browsing-tags.service';
 import {
@@ -85,10 +86,11 @@ export const getBountyEntryHandler = async ({
         id: entry.id,
         type: 'BountyEntry',
         include: ['tags'],
-        isModerator: ctx.user?.isModerator,
+        isModerator: actsAsModerator(ctx),
         userId: ownerOrModeratorViewer(ctx)?.id,
         ownerSeesHeld: isSessionOrFullUserKey(ctx),
         seesReportListed: seesReportListed(ctx),
+        asModerator: actsAsModerator(ctx),
         imagesPerId: canEdit ? constants.bounties.maxEntryImagesForEdit : 10,
       }),
       getRequestImageFilter(ctx),

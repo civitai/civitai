@@ -3,12 +3,15 @@ package feed
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"strings"
 	"time"
 
 	"golang.org/x/sync/errgroup"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
+	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 	"github.com/civitai/civitai/apps/feed-go/internal/safe"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 )
@@ -109,11 +112,22 @@ func (s *indexSource) Posts(ctx context.Context, postIDs []int, limit int) ([]Im
 // serve answers one getAllImagesIndex call, or falls back where Node answers with an error (or with
 // something this service cannot reproduce).
 func (s *indexSource) serve(ctx context.Context, q feedsvc.Query) ([]Image, Cursor, error) {
+	if q.NewCreators && len(q.NewCreatorUserIDs) == 0 {
+		// serveFromFeed, before it maps the input: an unpopulated new-creators board is an empty feed,
+		// whatever else the request says (its cursor included).
+		return nil, Cursor{}, nil
+	}
 	query, refusal := feedsvc.Map(q)
 	if refusal != nil {
 		if refusal.Rejected {
 			// answerWithoutFeed: a BAD_REQUEST (malformed cursor, too-deep offset, unknown sort).
-			return nil, Cursor{}, fallback.New("feed-" + refusal.Reason)
+			fb := fallback.New("feed-" + refusal.Reason)
+			if sort, ok := strings.CutPrefix(refusal.Reason, "sort:"); ok && unmappedSorts[sort] {
+				// throwBadRequestError(`Sort "${...}" is not supported`), rethrown by the handler.
+				return nil, Cursor{}, nodeanswer.Wrap(fb, nodeanswer.Answer{Kind: nodeanswer.GallerySort,
+					Status: http.StatusBadRequest, TRPCCode: "BAD_REQUEST", TRPCMessage: `Sort "` + sort + `" is not supported`})
+			}
+			return nil, Cursor{}, fb
 		}
 		// answerWithoutFeed's 'empty' branch: a shape the feed cannot express is an empty page.
 		return nil, Cursor{}, nil
@@ -145,7 +159,26 @@ func (s *indexSource) serve(ctx context.Context, q feedsvc.Query) ([]Image, Curs
 	if len(rows) == 0 {
 		// hydrateWithReadRescue retries an empty hydrate on the other read replica, which
 		// this service does not reach; only then is it an empty page that keeps the feed's cursor.
-		return nil, Cursor{}, fallback.New("feed-hydrate-empty")
+		// With WithHydrateRetry the same replica is read once more after a pause instead.
+		observe, retry := takeHydrateRetry(ctx)
+		if !retry {
+			return nil, Cursor{}, fallback.New("feed-hydrate-empty")
+		}
+		select {
+		case <-ctx.Done():
+			observe(HydrateRetryError)
+			return nil, Cursor{}, ctx.Err()
+		case <-time.After(HydrateRetryPause):
+		}
+		if rows, err = s.hydrate(ctx, ans.IDs, q.PostIDs); err != nil {
+			observe(HydrateRetryError)
+			return nil, Cursor{}, err
+		}
+		if len(rows) == 0 {
+			observe(HydrateStillEmpty)
+			return nil, next, nil
+		}
+		observe(HydrateRescued)
 	}
 	byID := make(map[int]Image, len(rows))
 	for _, r := range rows {

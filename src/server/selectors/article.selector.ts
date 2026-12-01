@@ -71,6 +71,7 @@ export const articleContentImageSelect = {
   width: true,
   height: true,
   needsReview: true,
+  blockedFor: true,
   tosViolation: true,
   modelRestricted: true,
 } satisfies Prisma.ImageSelect;

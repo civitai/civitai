@@ -35,6 +35,7 @@ export type EdgeMediaProps = EdgeUrlProps &
         hoverPlay?: boolean;
         keepPlaying?: boolean;
         standby?: boolean;
+        tapToPlay?: boolean;
       };
     imageProps?: React.HTMLAttributes<HTMLImageElement>;
     /** Database image ID — forwarded to EdgeImage for drag-and-drop metadata lookup */

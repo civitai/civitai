@@ -114,6 +114,17 @@ beforeEach(async () => {
   }
 });
 
+/** A replica that never replays a watermark advance: its KeyValue read always says `hour`. */
+const staleReplicaWatermark = (hour: number) => {
+  const read = dbMock.dbRead.$queryRaw as unknown as ReturnType<typeof vi.fn>;
+  const real = read.getMockImplementation() as (...a: unknown[]) => Promise<unknown>;
+  read.mockImplementation((...args: unknown[]) =>
+    String((args[0] as { strings?: string[] }).strings ?? args[0]).includes('"KeyValue"')
+      ? Promise.resolve([{ value: { hour } }])
+      : real(...args)
+  );
+};
+
 const setWatermark = (value: object) =>
   q(`INSERT INTO "KeyValue" VALUES ('${WATERMARK_KEY}', '${JSON.stringify(value)}')
      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`);
@@ -242,18 +253,30 @@ describe('countNextHour', () => {
 
 describe('countNextHour under concurrency', () => {
   it('writes nothing when another run advanced the watermark after this one read it', async () => {
-    await setWatermark({ hour: W + HOUR_MS }); // the primary: hour W is already counted
+    await setWatermark({ hour: W + HOUR_MS }); // hour W is already counted
     await image(W + 5 * 60_000);
-    const read = dbMock.dbRead.$queryRaw as unknown as ReturnType<typeof vi.fn>;
+    const read = dbMock.dbWrite.$queryRaw as unknown as ReturnType<typeof vi.fn>;
     const real = read.getMockImplementation() as (...a: unknown[]) => Promise<unknown>;
-    // A replica that has not yet seen the other run's advance.
-    read.mockImplementation((...args: unknown[]) =>
+    // This run read hour W just before the other run committed its advance.
+    read.mockImplementationOnce((...args: unknown[]) =>
       String((args[0] as { strings?: string[] }).strings ?? args[0]).includes('"KeyValue"')
         ? Promise.resolve([{ value: { hour: W } }])
         : real(...args)
     );
     expect(await countNextHour(W + 26 * HOUR_MS)).toEqual({ skipped: 'watermark moved' });
     expect(await imageCount()).toBe(null);
+  });
+
+  // Keep the watermark read on dbWrite: a replica that has not replayed the previous hour's advance
+  // stops the run on "watermark moved" after one hour.
+  it('counts several hours in a row while the replica lags its own advances', async () => {
+    await setWatermark({ hour: W });
+    await image(W + 5 * 60_000);
+    await image(W + HOUR_MS + 5 * 60_000);
+    staleReplicaWatermark(W);
+    expect(await countNextHour(W + 26 * HOUR_MS)).toMatchObject({ hour: W, images: 1 });
+    expect(await countNextHour(W + 26 * HOUR_MS)).toMatchObject({ hour: W + HOUR_MS, images: 1 });
+    expect(await imageCount()).toBe(2);
   });
 
   it('skips the run while the replica is more than 10 minutes behind', async () => {
@@ -305,6 +328,15 @@ describe('recountVersions', () => {
     await image(W + 5 * 60_000); // the job's, not yet counted
     expect(await recountVersions([V])).toEqual([{ modelVersionId: V, count: 2 }]);
     expect(await imageCount()).toBe(2);
+  });
+
+  // Keep the watermark read on dbWrite: a replica behind an advance fails every attempt.
+  it('recounts while the replica lags a watermark advance', async () => {
+    await setWatermark({ hour: W + HOUR_MS });
+    staleReplicaWatermark(W);
+    await image(W - HOUR_MS);
+    await image(W + 5 * 60_000); // counted by the advance the replica has not replayed
+    expect(await recountVersions([V])).toEqual([{ modelVersionId: V, count: 2 }]);
   });
 
   it('sets a stale count with nothing countable to 0', async () => {

@@ -1,0 +1,23 @@
+import type { REDIS_KEYS } from '~/server/redis/client';
+import {
+  TREE_FARM_2026_ENDS_AT,
+  TREE_FARM_2026_EVENT,
+  TREE_FARM_2026_PREVIEW_FROM,
+  TREE_FARM_2026_STARTS_AT,
+} from '~/shared/constants/treefarm2026.constants';
+import { createEvent } from './base.event';
+
+const name: (typeof REDIS_KEYS)['TREE_FARM']['2026']['BASE'] = TREE_FARM_2026_EVENT;
+
+// No teams, no scoring and no bank: registered for the window, the flag and preview (event-access.ts)
+// that the ornament shop and the Tree Farm itself gate on. The game lives in events/tree-farm.
+export const treefarm2026 = createEvent(name, {
+  title: 'Holiday Tree Farm',
+  startDate: new Date(TREE_FARM_2026_STARTS_AT.getTime()),
+  endDate: new Date(TREE_FARM_2026_ENDS_AT.getTime()),
+  featureFlag: 'treeFarm2026',
+  previewFrom: new Date(TREE_FARM_2026_PREVIEW_FROM.getTime()),
+  teams: [],
+  cosmeticName: 'Ornament',
+  badgePrefix: 'Tree Farm 2026',
+});
