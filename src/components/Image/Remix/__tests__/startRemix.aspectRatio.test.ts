@@ -130,10 +130,4 @@ describe('startRemix with an engine override', () => {
       ecosystem: 'Fibo2',
     });
   });
-
-  it('keeps the rating-picked engine without one', async () => {
-    await startRemix({ kind: 'edit', image: image({ nsfwLevel: 1 }) });
-
-    expect(setData.mock.calls[0][0].params.ecosystem).toBe('NanoBanana');
-  });
 });

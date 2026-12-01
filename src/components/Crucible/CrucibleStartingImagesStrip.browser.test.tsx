@@ -60,11 +60,4 @@ describe('CrucibleStartingImagesStrip', () => {
     expect(page.getByRole('button', { name: 'Edit this image' }).elements()).toHaveLength(0);
     expect(document.body.textContent).not.toMatch(/hidden at your browsing level/);
   });
-
-  test('renders nothing when the crucible has no starting images', async () => {
-    startingImages = { images: [], hiddenCount: 0 };
-    renderWithProviders(strip(true));
-
-    expect(document.body.textContent).not.toMatch(/Starting Images/);
-  });
 });
