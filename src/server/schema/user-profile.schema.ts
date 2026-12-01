@@ -245,6 +245,7 @@ export const userProfileUpdateSchema = z.object({
   backgroundImage: imageReferenceInputSchema.nullish(),
   sfwBackgroundImage: imageReferenceInputSchema.nullish(),
   pageTheme: profilePageThemeSchema.nullish(),
+  sfwPageTheme: profilePageThemeSchema.nullish(),
   // Text only: media here would never be scanned or rated, and shows on every domain.
   about: getSanitizedStringSchema({ allowedTags: profileAboutAllowedTags })
     .refine((html) => html.length <= profileAboutMaxLength, 'Your About text is too long')
