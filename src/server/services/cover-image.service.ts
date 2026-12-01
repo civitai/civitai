@@ -243,8 +243,13 @@ export const productionCoverImageDeps: CoverImageDeps = {
   findReusableImageId,
   objectExists: objectExistsInUploads,
   assertUrlUsable: async ({ url, userId, uploaderId }) => {
-    await assertClientImageUrlsUsable({ urls: [url], userId });
-    await assertClientKeysIssuedToCaller({ urls: [url], userId, alsoIssuedTo: uploaderId });
+    await assertClientImageUrlsUsable({ urls: [url], userId, site: 'cover-image' });
+    await assertClientKeysIssuedToCaller({
+      urls: [url],
+      userId,
+      alsoIssuedTo: uploaderId,
+      site: 'cover-image',
+    });
   },
   logExistenceUnknown,
   assertUsableAsCover,
