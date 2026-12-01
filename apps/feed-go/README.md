@@ -215,7 +215,10 @@ from the primary as the app reads it, instead of handing it back `bearer-key-unc
 `hidden`, `followed` and `favorites` lists for a session, a full-scope key and a scoped key, the scoped
 key's 401 following `REST_SCOPE_ENFORCE` as the app's does; a favorites request whose bookmark
 collection the app would create first is handed back `v1-models-own-list-favorites-missing`
-(DESIGN.md §16.16; `feed_go_v1_models_own_list_total`). On `GET /api/v1/images`,
+(DESIGN.md §16.16; `feed_go_v1_models_own_list_total`). `FEED_GO_V1_MODELS_ANSWER_MALFORMED` and
+`FEED_GO_V1_MODELS_ANSWER_CURSOR` (default off) answer a list query the schema certainly refuses, and a
+cursor parseCursor certainly refuses, at the app's 400 with feed-go's own message instead of handing
+them back (DESIGN.md §16.3). On `GET /api/v1/images`,
 `FEED_GO_V1_IMAGES_SERVE_BEARER` answers an Authorization key, and `FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN`
 (default off; needs `FEED_GO_V1_IMAGES_SERVE_BEARER` and `FEED_GO_BEARER_AUTH`) a `?token=` sent with
 no Authorization header: a principal-cache hit is decided as the same key in the header, a provider

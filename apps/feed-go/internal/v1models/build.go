@@ -178,6 +178,18 @@ type Config struct {
 	// (`v1-models-signed-in-own-username`). A non-ASCII viewer username is compared as JS lowercases it
 	// (ownUsername).
 	ServeOwnUsername bool
+	// AnswerMalformed is FEED_GO_V1_MODELS_ANSWER_MALFORMED: a list query modelsEndpointSchema certainly
+	// refuses whatever the rest of it holds (malformed.go: browsingLevel and every other key no query
+	// string passes, a repeated scalar key, a limit, page or rating Number() reads as outside the
+	// schema, an enum value outside its enum, a lone fileFormats or collectionItemStatus) is answered
+	// with the handler's 400 and this service's own message instead of handed back under the reason it
+	// had (`v1-models-browsingLevel`, `v1-models-input-duplicate`, `v1-models-limit`, ...).
+	AnswerMalformed bool
+	// AnswerCursor is FEED_GO_V1_MODELS_ANSWER_CURSOR: a database-path cursor parseCursor certainly
+	// refuses (cursorRefused) is answered with its 400 under noStore and this service's own message
+	// instead of handed back (`v1-models-cursor`). A cursor whose date token decides it is handed back
+	// as before.
+	AnswerCursor bool
 }
 
 // listPorts are the list filters Config turns on for a public request (Deps.ParseList; a shadow sample
@@ -195,7 +207,7 @@ func (c Config) answerPorts() ListPorts {
 		PrototypeKeys:   c.PrototypeKeysFallBack,
 		AnswerInputEnum: c.AnswerInputEnum, AnswerSort: c.AnswerSort, AnswerSortRecentlyAdded: c.AnswerSortRecentlyAdded,
 		AnswerInputBool: c.AnswerInputBool, AnswerIDs: c.AnswerIDs, AnswerQuery: c.AnswerQuery,
-		ServeQueryCursor: c.ServeQueryCursor,
+		ServeQueryCursor: c.ServeQueryCursor, AnswerMalformed: c.AnswerMalformed,
 	}
 }
 

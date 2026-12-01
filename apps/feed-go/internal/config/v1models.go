@@ -247,6 +247,11 @@ type V1Models struct {
 	// (`v1-models-username-miss`). It reads the primary the miss computation opens, so it needs
 	// FEED_GO_COMPUTE_MISSES and a FEED_GO_CACHE_WRITEBACK that opens the primary (ValidateUsernameMiss).
 	ServeUsernameMiss bool
+	// AnswerMalformed is FEED_GO_V1_MODELS_ANSWER_MALFORMED (default off): a list query the schema
+	// certainly refuses is answered with the app's 400 and this service's message instead of handed
+	// back. AnswerCursor is FEED_GO_V1_MODELS_ANSWER_CURSOR (default off): a cursor parseCursor certainly
+	// refuses, likewise (`v1-models-cursor`). They read nothing.
+	AnswerMalformed, AnswerCursor bool
 }
 
 // LoadV1Models reads the V1Models settings from the environment.
@@ -307,6 +312,9 @@ func LoadV1Models() V1Models {
 		AnswerQuery:             boolEnv("FEED_GO_V1_MODELS_ANSWER_QUERY", false),
 		ServeQueryCursor:        boolEnv("FEED_GO_V1_MODELS_SERVE_QUERY_CURSOR", false),
 		ServeUsernameMiss:       boolEnv("FEED_GO_V1_MODELS_SERVE_USERNAME_MISS", false),
+		// The list's answers to a query or cursor the app certainly refuses, with this service's message.
+		AnswerMalformed: boolEnv("FEED_GO_V1_MODELS_ANSWER_MALFORMED", false),
+		AnswerCursor:    boolEnv("FEED_GO_V1_MODELS_ANSWER_CURSOR", false),
 
 		PrototypeKeysFallBack: boolEnv("FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK", false),
 	}

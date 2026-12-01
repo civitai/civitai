@@ -1,0 +1,563 @@
+{
+  "description": "GET /api/v1/models queries judged by the app's modelsEndpointSchema over Next's req.query, and database-path cursors judged by getCursorClauses: 400 or accepted.",
+  "queries": [
+    {
+      "query": "browsingLevel=31",
+      "status": 400
+    },
+    {
+      "query": "browsingLevel=",
+      "status": 400
+    },
+    {
+      "query": "browsingLevel=1&browsingLevel=2",
+      "status": 400
+    },
+    {
+      "query": "collectionId=18945921",
+      "status": 400
+    },
+    {
+      "query": "collectionTagId=3",
+      "status": 400
+    },
+    {
+      "query": "allowNoCredit=true",
+      "status": 400
+    },
+    {
+      "query": "allowDerivatives=false",
+      "status": 400
+    },
+    {
+      "query": "allowDifferentLicense=1",
+      "status": 400
+    },
+    {
+      "query": "pending=true",
+      "status": 400
+    },
+    {
+      "query": "disablePoi=false",
+      "status": 400
+    },
+    {
+      "query": "disableMinor=true",
+      "status": 400
+    },
+    {
+      "query": "isFeatured=true",
+      "status": 400
+    },
+    {
+      "query": "poiOnly=true",
+      "status": 400
+    },
+    {
+      "query": "minorOnly=true",
+      "status": 400
+    },
+    {
+      "query": "excludedModelIds=1",
+      "status": 400
+    },
+    {
+      "query": "excludedUserIds=1&excludedUserIds=2",
+      "status": 400
+    },
+    {
+      "query": "excludedTagIds=5",
+      "status": 400
+    },
+    {
+      "query": "excludedImageIds=",
+      "status": 400
+    },
+    {
+      "query": "limit=1&limit=2",
+      "status": 400
+    },
+    {
+      "query": "page=1&page=2",
+      "status": 400
+    },
+    {
+      "query": "rating=1&rating=2",
+      "status": 400
+    },
+    {
+      "query": "cursor=1&cursor=2",
+      "status": 400
+    },
+    {
+      "query": "tag=assets&tag=tool",
+      "status": 400
+    },
+    {
+      "query": "tagname=a&tagname=b",
+      "status": 400
+    },
+    {
+      "query": "user=a&user=b",
+      "status": 400
+    },
+    {
+      "query": "username=a&username=b",
+      "status": 400
+    },
+    {
+      "query": "sort=Newest&sort=Newest",
+      "status": 400
+    },
+    {
+      "query": "period=Year&period=Month",
+      "status": 400
+    },
+    {
+      "query": "periodMode=stats&periodMode=stats",
+      "status": 400
+    },
+    {
+      "query": "checkpointType=Trained&checkpointType=Merge",
+      "status": 400
+    },
+    {
+      "query": "availability=Public&availability=Public",
+      "status": 400
+    },
+    {
+      "query": "nsfw=true&nsfw=false",
+      "status": 400
+    },
+    {
+      "query": "hidePaid=true&hidePaid=true",
+      "status": 400
+    },
+    {
+      "query": "onSale=1&onSale=0",
+      "status": 400
+    },
+    {
+      "query": "favorites=true&favorites=true",
+      "status": 400
+    },
+    {
+      "query": "limit=200",
+      "status": 400
+    },
+    {
+      "query": "limit=101",
+      "status": 400
+    },
+    {
+      "query": "limit=99999999999",
+      "status": 400
+    },
+    {
+      "query": "limit=None",
+      "status": 400
+    },
+    {
+      "query": "limit=1%22",
+      "status": 400
+    },
+    {
+      "query": "limit=100%26types%3DLORA",
+      "status": 400
+    },
+    {
+      "query": "limit=-5",
+      "status": 400
+    },
+    {
+      "query": "page=0",
+      "status": 400
+    },
+    {
+      "query": "page=00",
+      "status": 400
+    },
+    {
+      "query": "page=",
+      "status": 400
+    },
+    {
+      "query": "page=-1",
+      "status": 400
+    },
+    {
+      "query": "page=abc",
+      "status": 400
+    },
+    {
+      "query": "rating=Mature",
+      "status": 400
+    },
+    {
+      "query": "rating=all",
+      "status": 400
+    },
+    {
+      "query": "checkpointType=BOGUS",
+      "status": 400
+    },
+    {
+      "query": "checkpointType=",
+      "status": 400
+    },
+    {
+      "query": "availability=Bogus",
+      "status": 400
+    },
+    {
+      "query": "availability=",
+      "status": 400
+    },
+    {
+      "query": "types=LoRA&types=Checkpoint",
+      "status": 400
+    },
+    {
+      "query": "types=Checkpoint&types=LoRA",
+      "status": 400
+    },
+    {
+      "query": "status=Published&status=Foo",
+      "status": 400
+    },
+    {
+      "query": "sort=Downloads",
+      "status": 400
+    },
+    {
+      "query": "period=week",
+      "status": 400
+    },
+    {
+      "query": "fileFormats=SafeTensor",
+      "status": 400
+    },
+    {
+      "query": "fileFormats=Pt&fileFormats=Pt",
+      "status": 400
+    },
+    {
+      "query": "collectionItemStatus=ACCEPTED",
+      "status": 400
+    },
+    {
+      "query": "collectionItemStatus=ACCEPTED&collectionItemStatus=FOO",
+      "status": 400
+    },
+    {
+      "query": "modelVersionIds=abc",
+      "status": 400
+    },
+    {
+      "query": "modelVersionIds=1,x",
+      "status": 400
+    },
+    {
+      "query": "ids=1,b",
+      "status": 400
+    },
+    {
+      "query": "hidePaid=maybe",
+      "status": 400
+    },
+    {
+      "query": "onSale=yes2",
+      "status": 400
+    },
+    {
+      "query": "needsReview=x",
+      "status": 400
+    },
+    {
+      "query": "fromPlatform=nope",
+      "status": 400
+    },
+    {
+      "query": "newCreators=2",
+      "status": 400
+    },
+    {
+      "query": "browsingLevel=1&types=LoRA",
+      "status": 400
+    },
+    {
+      "query": "browsingLevel=31&limit=50&nsfw=true&sort=Newest",
+      "status": 400
+    },
+    {
+      "query": "browsingLevel=1&query=cat&page=2",
+      "status": 400
+    },
+    {
+      "query": "browsingLevel=1&page=20&limit=100",
+      "status": 400
+    },
+    {
+      "query": "limit=",
+      "status": "accepted"
+    },
+    {
+      "query": "limit=0",
+      "status": "accepted"
+    },
+    {
+      "query": "limit=100",
+      "status": "accepted"
+    },
+    {
+      "query": "limit=1.5",
+      "status": "accepted"
+    },
+    {
+      "query": "limit=-0",
+      "status": "accepted"
+    },
+    {
+      "query": "limit=1e2",
+      "status": "accepted"
+    },
+    {
+      "query": "page=1.5",
+      "status": "accepted"
+    },
+    {
+      "query": "rating=",
+      "status": "accepted"
+    },
+    {
+      "query": "rating=5",
+      "status": "accepted"
+    },
+    {
+      "query": "rating=-3",
+      "status": "accepted"
+    },
+    {
+      "query": "rating=1.5",
+      "status": "accepted"
+    },
+    {
+      "query": "checkpointType=Trained",
+      "status": "accepted"
+    },
+    {
+      "query": "availability=Public",
+      "status": "accepted"
+    },
+    {
+      "query": "availability=EarlyAccess",
+      "status": "accepted"
+    },
+    {
+      "query": "fileFormats=GGUF&fileFormats=GGUF",
+      "status": "accepted"
+    },
+    {
+      "query": "fileFormats=SafeTensor&fileFormats=Core%20ML",
+      "status": "accepted"
+    },
+    {
+      "query": "collectionItemStatus=ACCEPTED&collectionItemStatus=REVIEW",
+      "status": "accepted"
+    },
+    {
+      "query": "modelVersionIds=1,2",
+      "status": "accepted"
+    },
+    {
+      "query": "modelVersionIds=1,,2",
+      "status": "accepted"
+    },
+    {
+      "query": "modelVersionIds=1&modelVersionIds=2",
+      "status": "accepted"
+    },
+    {
+      "query": "hidePaid=TRUE",
+      "status": "accepted"
+    },
+    {
+      "query": "hidePaid=Enabled",
+      "status": "accepted"
+    },
+    {
+      "query": "onSale=0",
+      "status": "accepted"
+    },
+    {
+      "query": "user=konflikti",
+      "status": "accepted"
+    },
+    {
+      "query": "tag=character",
+      "status": "accepted"
+    },
+    {
+      "query": "username=x&tagname=y",
+      "status": "accepted"
+    },
+    {
+      "query": "baseModels=SDXL%201.0&baseModels=Pony",
+      "status": "accepted"
+    },
+    {
+      "query": "allowCommercialUse=",
+      "status": "accepted"
+    },
+    {
+      "query": "cursor=abc",
+      "status": "accepted"
+    },
+    {
+      "query": "query=cat&cursor=x",
+      "status": "accepted"
+    }
+  ],
+  "cursors": [
+    {
+      "sort": "Highest Rated",
+      "cursor": "21",
+      "status": 400
+    },
+    {
+      "sort": "Highest Rated",
+      "cursor": "5|6",
+      "status": 400
+    },
+    {
+      "sort": "Newest",
+      "cursor": "x",
+      "status": 400
+    },
+    {
+      "sort": "Newest",
+      "cursor": "1682|144|2837704",
+      "status": 400
+    },
+    {
+      "sort": "Highest Rated",
+      "cursor": "2026-11-30 20:54:41.633|3069935",
+      "status": 400
+    },
+    {
+      "sort": "Highest Rated",
+      "cursor": "158%7C1979%7C154425",
+      "status": 400
+    },
+    {
+      "sort": "Newest",
+      "cursor": "2026-01-01T00:00:00.000Z",
+      "status": 400
+    },
+    {
+      "sort": "Highest Rated",
+      "cursor": "2026-13-45T00:00:00.000Z",
+      "status": 400
+    },
+    {
+      "sort": "Newest",
+      "cursor": "abc|5",
+      "status": 400
+    },
+    {
+      "sort": "Newest",
+      "cursor": "|1482036",
+      "status": 400
+    },
+    {
+      "sort": "Highest Rated",
+      "cursor": "1|x|3",
+      "status": 400
+    },
+    {
+      "sort": "Newest",
+      "cursor": "5|99999999999",
+      "status": 400
+    },
+    {
+      "sort": "Newest",
+      "cursor": "5|-7",
+      "status": 400
+    },
+    {
+      "sort": "Highest Rated",
+      "cursor": "1|2|2147483648",
+      "status": 400
+    },
+    {
+      "sort": "Newest",
+      "cursor": "2026-09-01 00:00:00.000|9999999999",
+      "status": 400
+    },
+    {
+      "sort": "Newest",
+      "cursor": "0-|abc",
+      "status": 400
+    },
+    {
+      "sort": "Highest Rated",
+      "cursor": "%2B|2|3",
+      "status": 400
+    },
+    {
+      "sort": "Newest",
+      "cursor": "2025-09-24 16:17:30.496|1985809",
+      "status": "accepted"
+    },
+    {
+      "sort": "Highest Rated",
+      "cursor": "196|2970|2989135",
+      "status": "accepted"
+    },
+    {
+      "sort": "Highest Rated",
+      "cursor": " 5|6|7",
+      "status": "accepted"
+    },
+    {
+      "sort": "Highest Rated",
+      "cursor": "+5|6|7",
+      "status": "accepted"
+    },
+    {
+      "sort": "Highest Rated",
+      "cursor": "5abc|6|7",
+      "status": "accepted"
+    },
+    {
+      "sort": "Newest",
+      "cursor": "-0|5",
+      "status": "accepted"
+    },
+    {
+      "sort": "Highest Rated",
+      "cursor": "1|2|2147483647",
+      "status": "accepted"
+    },
+    {
+      "sort": "Oldest",
+      "cursor": "2026-01-01 00:00:00|7",
+      "status": "accepted"
+    },
+    {
+      "sort": "Hot",
+      "cursor": "12|7",
+      "status": "accepted"
+    },
+    {
+      "sort": "Highest Rated",
+      "cursor": " 5|6|7",
+      "status": "accepted"
+    },
+    {
+      "sort": "Newest",
+      "cursor": "0-|5",
+      "status": "accepted"
+    }
+  ]
+}

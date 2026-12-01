@@ -52,6 +52,16 @@ const (
 	// primary has a user for, as handleEndpointError writes it. Not decided by the request alone (both
 	// databases are read). FEED_GO_V1_MODELS_SERVE_USERNAME_MISS.
 	V1ModelsUserNotFound Kind = "v1-models-user-not-found"
+	// V1ModelsMalformed: the 400 `/api/v1/models` answers a query its schema certainly refuses whatever
+	// the rest of it holds (a key no query-string value passes, a repeated scalar, a number or enum value
+	// outside the schema), with this service's own message (`{"error":"Invalid query parameter: <key>"}`).
+	// FEED_GO_V1_MODELS_ANSWER_MALFORMED.
+	V1ModelsMalformed Kind = "v1-models-malformed"
+	// V1ModelsCursorRefused: the 400 getModelsRaw's parseCursor throws for a cursor it certainly refuses
+	// (a token count other than the sort's, a numeric token that is NaN or out of range, a Date cursor),
+	// under handleEndpointError's noStore, with this service's own message.
+	// FEED_GO_V1_MODELS_ANSWER_CURSOR.
+	V1ModelsCursorRefused Kind = "v1-models-cursor-refused"
 	// V1ImagesPageLimit: the 429 of `/api/v1/images`' paging guard. FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT.
 	V1ImagesPageLimit Kind = "v1-images-page-limit"
 	// V1ImagesFeedRefused: the 400 `/api/v1/images` answers a query the feed service refuses (a feed

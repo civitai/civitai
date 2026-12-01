@@ -67,6 +67,9 @@ type ListPorts struct {
 	// issues.go): off, the input falls back with the reason it had before.
 	AnswerInputEnum, AnswerSort, AnswerSortRecentlyAdded, AnswerInputBool, AnswerIDs, AnswerQuery bool
 	ServeQueryCursor                                                                              bool
+	// AnswerMalformed is Config.AnswerMalformed: a query the schema certainly refuses that would
+	// otherwise be handed back is marked with this service's 400 (malformed.go).
+	AnswerMalformed bool
 	// OwnList: the request's caller was decided as one Node lets read its own lists
 	// (FEED_GO_V1_MODELS_SERVE_OWN_LIST, a public request only: the server's signedInViewer and scopedOwnList), so
 	// `favorites`, `hidden` and `followed` are read (ListInput.Favorites and the rest) instead of the
@@ -266,6 +269,16 @@ func ParseListWith(raw string, ports ListPorts) (*ListInput, error) {
 	if err != nil {
 		return nil, fallback.New("v1-models-query-encoding")
 	}
+	in, err := parseListParams(params, ports)
+	if err != nil && ports.AnswerMalformed {
+		// The schema's 400, when the query is one it certainly refuses (malformed.go).
+		err = malformedAnswer(params, err)
+	}
+	return in, err
+}
+
+// parseListParams is ParseListWith over the query's parsed pairs.
+func parseListParams(params []feed.QueryParam, ports ListPorts) (*ListInput, error) {
 	if ports.PrototypeKeys {
 		// First, so no answer built here (the 401, the 429) wins over the app's own reading of it.
 		if err := prototypeKey(params); err != nil {
