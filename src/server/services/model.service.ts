@@ -5458,13 +5458,19 @@ export const publishModelById = async ({
       if (includeVersions) {
         if (status === ModelStatus.Published) {
           // Read before the publish below writes availability = 'Public' over it.
-          const privateVersions = await tx.$queryRaw<{ id: number }[]>`
-            SELECT id FROM "ModelVersion"
+          const hiddenVersions = await tx.$queryRaw<
+            { id: number; status: ModelStatus; availability: Availability }[]
+          >`
+            SELECT id, status, availability FROM "ModelVersion"
             WHERE id IN (${Prisma.join(versionIds)}) AND "modelId" = ${id}
-              AND availability = 'Private'
+              AND availability IN ('Private', 'Unsearchable')
             FOR NO KEY UPDATE
           `;
-          leftPrivateIds = privateVersions.map((v) => v.id);
+          // A live version keeps a Private or Unsearchable it already had, as a save does.
+          const kept = hiddenVersions.filter((v) => v.status === ModelStatus.Published);
+          leftPrivateIds = hiddenVersions
+            .filter((v) => v.availability === Availability.Private && !kept.includes(v))
+            .map((v) => v.id);
           // Publish model versions with early access check. Anti-bump guard
           // for ModelVersion.publishedAt lives inside this call.
           await publishModelVersionsWithEarlyAccess({
@@ -5473,6 +5479,14 @@ export const publishModelById = async ({
             publishedAt,
             tx,
           });
+          for (const availability of [Availability.Private, Availability.Unsearchable]) {
+            const ids = kept.filter((v) => v.availability === availability).map((v) => v.id);
+            if (ids.length)
+              await tx.modelVersion.updateMany({
+                where: { id: { in: ids } },
+                data: { availability },
+              });
+          }
         } else if (status === ModelStatus.Scheduled) {
           // Schedule model versions. A version already live stays live: put back to Scheduled with
           // its past date, the job would re-release it at once and take the model with it.

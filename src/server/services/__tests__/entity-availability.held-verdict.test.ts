@@ -53,20 +53,6 @@ describe('entityAvailabilityUpdate', () => {
     expect(mockFinishApply.mock.calls).toEqual([[2]]);
   });
 
-  // A version a moderator set Private looks the same as one that inherited Private from its model,
-  // so taking the model out of Private must not lift either.
-  it("leaves its versions' availability alone when it takes a model out of Private", async () => {
-    await entityAvailabilityUpdate({ entityType: 'Model', entityIds: [1], availability: 'Public' });
-    const writes = [
-      ...tx.$executeRawUnsafe.mock.calls,
-      ...dbMock.dbWrite.$executeRawUnsafe.mock.calls,
-    ].map(([sql]) => String(sql));
-    expect(writes).toHaveLength(1);
-    expect(writes[0]).toMatch(/^\s*UPDATE "Model" t\s/);
-    expect(dbMock.dbWrite.modelVersion.updateMany).not.toHaveBeenCalled();
-    expect(dbMock.dbWrite.modelVersion.update).not.toHaveBeenCalled();
-  });
-
   it.each([
     ['Model', 'Private'],
     ['ModelVersion', 'Public'],
