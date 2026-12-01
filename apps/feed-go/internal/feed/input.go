@@ -101,6 +101,8 @@ type Input struct {
 	// images (ImagesQuery.TargetUserID) and the feed query is sent their `userIds`.
 	UserID   int
 	Username string
+	// Filters are the gallery filter store's keys (GalleryPorts.FilterKeys).
+	Filters GalleryFilters
 }
 
 // imagesSchema is getInfiniteImagesSchema's allow-list and defaults (why: the inputschema package doc).
@@ -179,7 +181,31 @@ type GalleryPorts struct {
 	// from the cache is rebuilt as Node rebuilds it (Deps.GalleryHolds; with `gallery-settings` written
 	// back the whole entry, otherwise its hold only). Off, it is the `gallery-settings-miss` fallback.
 	SettingsMiss bool
+	// FilterKeys is FEED_GO_GALLERY_SERVE_FILTER_KEYS: compute a request carrying the gallery filter
+	// store's `followed`, `notPublished`, `pending`, `poiOnly` or `minorOnly` (Input.Filters). Off, each
+	// is its `input-<key>` fallback.
+	FilterKeys bool
 }
+
+// GalleryFilters are the gallery filter store's keys the gallery reads with GalleryPorts.FilterKeys.
+type GalleryFilters struct {
+	// Followed is `followed` (z.boolean()). The handler overrides it with false on every fetch, so it
+	// changes only the cache policy (isViewerScopedImageFeed).
+	Followed bool
+	// NotPublished is `notPublished` (z.coerce.boolean()): drafts only, where getAllImages honours it
+	// (a moderator, or the creator scope being the viewer's own; ImagesQuery.NotPublished); the feed
+	// page refuses it without a creator scope (`flag:unpublished:no-user`, an empty page).
+	NotPublished bool
+	// Pending is `pending` (z.boolean()): no published clause and the pending view on every
+	// getAllImages call (ImagesQuery.Pending); the feed page refuses it (`flag:pending`, an empty page).
+	Pending bool
+	// PoiOnly and MinorOnly are `poiOnly` / `minorOnly` (z.boolean()): a moderator's POI / minor filter
+	// on every getAllImages call (the feed mapper ignores both, so its hydrate applies them).
+	PoiOnly, MinorOnly bool
+}
+
+// galleryFilterKeys are the keys GalleryPorts.FilterKeys lifts from the unsupported list.
+var galleryFilterKeys = []string{"followed", "notPublished", "pending", "poiOnly", "minorOnly"}
 
 // galleryLegacyKeys are keys outside getInfiniteImagesSchema that clients the site does not ship send
 // to the gallery (the fallback log names them under `input-unknown-key`; nothing in src sends them):
@@ -224,6 +250,11 @@ func ParseGallery(m map[string]any, ports GalleryPorts) (*Input, error) {
 	if ports.Creator {
 		unsupported = withoutKey(withoutKey(unsupported, "userId"), "username")
 	}
+	if ports.FilterKeys && false {
+		for _, k := range galleryFilterKeys {
+			unsupported = withoutKey(unsupported, k)
+		}
+	}
 	absent := trpcTransportKeys
 	if ports.StrippedKeys {
 		absent = galleryAbsentKeys
@@ -250,6 +281,11 @@ func ParseGallery(m map[string]any, ports GalleryPorts) (*Input, error) {
 			return nil, err
 		}
 	}
+	if ports.FilterKeys {
+		if err := parseGalleryFilters(m, &in.Filters); err != nil {
+			return nil, err
+		}
+	}
 	if v, ok := m["hidden"]; ports.Hidden && ok {
 		// z.boolean().optional(): a boolean, or absent; anything else (null included) is the BAD_REQUEST.
 		b, isBool := v.(bool)
@@ -263,6 +299,25 @@ func ParseGallery(m map[string]any, ports GalleryPorts) (*Input, error) {
 		in.Scheduled = jsTruthy(m["scheduled"])
 	}
 	return in, nil
+}
+
+// parseGalleryFilters reads GalleryFilters as getInfiniteImagesSchema does: `notPublished` coerced
+// (JS truthiness), the others z.boolean().optional() (a boolean or absent; anything else, a null
+// included, the schema's BAD_REQUEST).
+func parseGalleryFilters(m map[string]any, f *GalleryFilters) error {
+	f.NotPublished = jsTruthy(m["notPublished"])
+	for key, dst := range map[string]*bool{"followed": &f.Followed, "pending": &f.Pending, "poiOnly": &f.PoiOnly, "minorOnly": &f.MinorOnly} {
+		v, ok := m[key]
+		if !ok {
+			continue
+		}
+		b, isBool := v.(bool)
+		if !isBool {
+			return fallback.NewfSafe("input-invalid", key, "%s: %T", key, v)
+		}
+		*dst = b
+	}
+	return nil
 }
 
 // parseCreator reads the creator scope as image.getInfinite reads it: `userId` a positive int4 integer
@@ -294,7 +349,10 @@ func parseCreator(m map[string]any, in *Input) error {
 // the gallery answers: noEdgeCacheWhen lowers a signed-out answer's public TTL when it holds. A truthy
 // value of any other member falls back at parse (`input-<key>`), except one isEmpty reads as absent
 // where Node's coercion reads it as true (`notPublished: []`, a pre-existing gap not closed here).
-func (in *Input) ViewerScopedGallery() bool { return in.Scheduled || in.Hidden }
+func (in *Input) ViewerScopedGallery() bool {
+	f := in.Filters
+	return in.Scheduled || in.Hidden || f.Followed || f.NotPublished || f.Pending || f.PoiOnly || f.MinorOnly
+}
 
 // jsTruthy is JavaScript's Boolean(v) for a decoded JSON value: false for null, false, "", 0 and NaN;
 // true for every other value, an empty array or object included.

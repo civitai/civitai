@@ -513,6 +513,11 @@ type Config struct {
 	// in FEED_GO_CACHE_WRITEBACK for a first page or the hidden view). Off, it is the
 	// `gallery-settings-miss` fallback, as before the port.
 	GalleryServeGallerySettingsMiss bool
+	// GalleryServeFilterKeys is FEED_GO_GALLERY_SERVE_FILTER_KEYS (default off): compute an
+	// `image.getImagesAsPostsInfinite` request carrying the gallery filter store's `followed`,
+	// `notPublished`, `pending`, `poiOnly` or `minorOnly` (feed.GalleryPorts.FilterKeys). Off, each is
+	// its `input-<key>` fallback, as before the port.
+	GalleryServeFilterKeys bool
 	// JWKSRefresh is FEED_GO_JWKS_REFRESH_MS: how often the signing keys are
 	// refetched, so a key the auth hub removed stops verifying without a restart.
 	JWKSRefresh time.Duration
@@ -741,6 +746,7 @@ func Load() (*Config, error) {
 		GalleryServeInputHidden:            boolEnv("FEED_GO_GALLERY_SERVE_INPUT_HIDDEN", false),
 		GalleryServeInputUser:              boolEnv("FEED_GO_GALLERY_SERVE_INPUT_USER", false),
 		GalleryServeGallerySettingsMiss:    boolEnv("FEED_GO_GALLERY_SERVE_GALLERY_SETTINGS_MISS", false),
+		GalleryServeFilterKeys:             boolEnv("FEED_GO_GALLERY_SERVE_FILTER_KEYS", false),
 
 		RedisSysSentinels:        os.Getenv("REDIS_SYS_SENTINELS"),
 		RedisSysSentinelName:     os.Getenv("REDIS_SYS_SENTINEL_NAME"),

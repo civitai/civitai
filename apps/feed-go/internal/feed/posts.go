@@ -461,6 +461,12 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 		IndexOrder: in.PostID != 0 && in.ModelID == 0,
 		// And the creator scope (`i."userId" = <creator>`, a page of the viewer's own never cached).
 		TargetUserID: creatorID,
+		// And the filter store's keys: `pending`, `notPublished` where getAllImages honours it
+		// (canRequestUnpublished), a moderator's `poiOnly` / `minorOnly`.
+		Pending:      in.Filters.Pending,
+		NotPublished: in.Filters.NotPublished && (viewer.IsModerator || (viewer.ID != 0 && creatorID == viewer.ID)),
+		PoiOnly:      in.Filters.PoiOnly,
+		MinorOnly:    in.Filters.MinorOnly,
 	}
 
 	overscan := int(math.Ceil(float64(in.Limit) * 2)) // so posts can be merged
@@ -507,6 +513,9 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 				PostID: in.PostID,
 				IDs:    hiddenIDs,
 				UserID: creatorID,
+				// The mapper refuses `pending` (flag:pending) and reads `notPublished` as sent.
+				Pending:      in.Filters.Pending,
+				NotPublished: in.Filters.NotPublished,
 			},
 			hydrate: func(ctx context.Context, ids, postIDs []int) ([]Image, error) {
 				h := hq

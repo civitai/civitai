@@ -1,0 +1,132 @@
+package feed
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
+	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
+)
+
+var filtersOn = GalleryPorts{FilterKeys: true, Creator: true}
+
+// Off (the default), each filter-store key falls back as before the port. An invariant guard.
+func TestGalleryFilterKeysPortOffFallsBackAsBefore(t *testing.T) {
+	for _, k := range []string{"followed", "notPublished", "pending", "poiOnly", "minorOnly"} {
+		if _, err := ParseGallery(parseObj(t, `{"`+k+`":true}`), GalleryPorts{}); fallback.Reason(err) != "input-"+k {
+			t.Errorf("%s off: %v, want input-%s", k, err, k)
+		}
+	}
+}
+
+// On: `notPublished` coerced (JS truthiness), the others strict booleans; each truthy one makes the
+// answer viewer-scoped.
+func TestParseGalleryFilterKeys(t *testing.T) {
+	in, err := ParseGallery(parseObj(t, `{"followed":true,"notPublished":"no","pending":true,"poiOnly":true,"minorOnly":false}`), filtersOn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (GalleryFilters{Followed: true, NotPublished: true, Pending: true, PoiOnly: true}); in.Filters != want {
+		t.Fatalf("filters %+v, want %+v", in.Filters, want)
+	}
+	for _, k := range []string{"followed", "pending", "poiOnly", "minorOnly"} {
+		one, err := ParseGallery(parseObj(t, `{"`+k+`":true}`), filtersOn)
+		if err != nil || !one.ViewerScopedGallery() {
+			t.Errorf("%s true: viewer-scoped %v, err %v; want true", k, one != nil && one.ViewerScopedGallery(), err)
+		}
+		for _, bad := range []string{"null", `"true"`, "1"} {
+			if _, err := ParseGallery(parseObj(t, `{"`+k+`":`+bad+`}`), filtersOn); fallback.Reason(err) != "input-invalid" {
+				t.Errorf("%s %s: %v, want input-invalid", k, bad, err)
+			}
+		}
+	}
+	if in, err := ParseGallery(parseObj(t, `{"notPublished":0}`), filtersOn); err != nil || in.Filters.NotPublished || in.ViewerScopedGallery() {
+		t.Fatalf("notPublished 0: %+v, %v; want false, not viewer-scoped", in, err)
+	}
+}
+
+// getAllImages: an honoured `notPublished` replaces the published clause (drafts only), whatever
+// `pending` says; `poiOnly` / `minorOnly` only for a moderator.
+func TestBuildGalleryFilterClauses(t *testing.T) {
+	base := ImagesQuery{Limit: 10, Sort: SortNewest, BrowsingLevel: 1, Model3DID: 5}
+	draft := base
+	draft.NotPublished, draft.Pending = true, true
+	if sql := draft.Build().SQL; !strings.Contains(sql, `(p."publishedAt" IS NULL)`) || strings.Contains(sql, `(p."publishedAt" < now())`) {
+		t.Fatalf("notPublished: want the draft clause only:\n%s", sql)
+	}
+	mod := base
+	mod.PoiOnly, mod.MinorOnly, mod.IsModerator = true, true, true
+	if sql := mod.Build().SQL; !strings.Contains(sql, `(i."poi" = TRUE)`) || !strings.Contains(sql, `(i."minor" = TRUE)`) {
+		t.Fatalf("moderator poi/minor: want both clauses:\n%s", sql)
+	}
+	user := mod
+	user.IsModerator = false
+	if sql := user.Build().SQL; strings.Contains(sql, `(i."poi" = TRUE)`) || strings.Contains(sql, `(i."minor" = TRUE)`) {
+		t.Fatalf("non-moderator poi/minor: want neither clause:\n%s", sql)
+	}
+}
+
+// The mapper's `visibility`: `notPublished` first, refused without a creator.
+func TestMapNotPublished(t *testing.T) {
+	if _, r := feedsvc.Map(feedsvc.Query{BrowsingLevel: 1, ModelVersionID: 9, NotPublished: true, Scheduled: true, Sort: "Newest"}); r == nil || r.Reason != "flag:unpublished:no-user" || r.Rejected {
+		t.Fatalf("no creator: refusal %+v, want flag:unpublished:no-user", r)
+	}
+	got, r := feedsvc.Map(feedsvc.Query{BrowsingLevel: 1, UserID: 2118901, Model3DID: 5, NotPublished: true, Scheduled: true, Sort: "Newest", Limit: 2})
+	if want := "levels=1&userIds=2118901&model3dIds=5&visibility=unpublished&sort=newest&limit=2"; r != nil || got != want {
+		t.Fatalf("creator: got %q refusal %+v, want %q", got, r, want)
+	}
+}
+
+// The feed path: `pending` and an unscoped `notPublished` are the mapper's empty page (no feed call);
+// `followed` changes nothing in the query (the handler sends false).
+func TestServeGalleryFilterKeysFeedPage(t *testing.T) {
+	serve := func(input string) ([]string, error) {
+		t.Helper()
+		feed := &fakeFeed{answers: map[string]feedsvc.Answer{}}
+		d := &Deps{Feed: feed, Config: Config{ImageIndexFeed: true}, Now: func() time.Time { return time.Unix(0, 0) }}
+		in, err := ParseGallery(parseObj(t, input), filtersOn)
+		if err != nil {
+			t.Fatalf("%s: %v", input, err)
+		}
+		_, err = Serve(context.Background(), d, Request{Input: in, Viewer: &Viewer{ID: 2118901}})
+		return feed.queries, err
+	}
+	for _, input := range []string{`{"model3dId":5,"limit":10,"pending":true}`, `{"model3dId":5,"limit":10,"notPublished":true}`} {
+		if queries, err := serve(input); err != nil || len(queries) != 0 {
+			t.Errorf("%s: err %v, queries %v; want an empty page and no feed call", input, err, queries)
+		}
+	}
+	plain, _ := serve(`{"model3dId":5,"limit":10}`)
+	followed, err := serve(`{"model3dId":5,"limit":10,"followed":true}`)
+	if fallback.Reason(err) != "feed-status" || len(plain) != 1 || len(followed) != 1 || plain[0] != followed[0] {
+		t.Fatalf("followed: queries %v vs plain %v, err %v; want the same single call", followed, plain, err)
+	}
+}
+
+// On the Postgres path `notPublished` is honoured for a moderator or the viewer's own creator scope
+// only (canRequestUnpublished); anyone else gets the published clause.
+func TestServeGalleryNotPublishedAuthorization(t *testing.T) {
+	for _, c := range []struct {
+		name, input string
+		viewer      *Viewer
+		draft       bool
+	}{
+		{"a moderator", `{"model3dId":5,"limit":10,"notPublished":true}`, &Viewer{ID: 1, IsModerator: true}, true},
+		{"the viewer's own creator scope", `{"model3dId":5,"limit":10,"notPublished":true,"userId":2118901}`, &Viewer{ID: 2118901}, true},
+		{"another creator's scope", `{"model3dId":5,"limit":10,"notPublished":true,"userId":2118902}`, &Viewer{ID: 2118901}, false},
+		{"no creator scope", `{"model3dId":5,"limit":10,"notPublished":true}`, &Viewer{ID: 2118901}, false},
+	} {
+		in, err := ParseGallery(parseObj(t, c.input), filtersOn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		db := &recordingDB{}
+		d := &Deps{DB: db, Now: func() time.Time { return time.Unix(0, 0) }}
+		_, _ = Serve(context.Background(), d, Request{Input: in, Viewer: c.viewer})
+		if len(db.sql) != 1 || strings.Contains(db.sql[0], `(p."publishedAt" IS NULL)`) != c.draft {
+			t.Errorf("%s: page SQL %d, draft clause %v, want %v", c.name, len(db.sql), len(db.sql) == 1 && strings.Contains(db.sql[0], `(p."publishedAt" IS NULL)`), c.draft)
+		}
+	}
+}
