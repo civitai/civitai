@@ -68,6 +68,7 @@ import { resolveModelFace, showsSfwFace } from '~/shared/utils/model-sfw-face';
 import { UserFlag } from '~/shared/constants/user-flags.constants';
 import { isCreatorTipEligible } from '~/shared/utils/creator-tip';
 import { isEvictable } from '~/shared/constants/model-version-flags.constants';
+import { ownerViewOrModerator } from '~/server/auth/full-user-credential';
 import { canViewPoiModel } from '~/server/utils/poi-model-visibility';
 import { canViewModelVersionStatus } from '~/server/common/model-version-visibility';
 import { hashRouteServesEveryone } from '~/server/services/download-by-hash.servable';
@@ -180,7 +181,7 @@ async function handler(
   // The orchestrator's service token carries no user and keeps its own path.
   const orchestrator = matchesOrchestratorServiceToken(req);
   const credential = orchestrator
-    ? { outcome: 'session' as const, effectiveUser: sessionUser }
+    ? { outcome: 'session' as const, effectiveUser: sessionUser, ownerView: true }
     : downloadCredentialGate(req, sessionUser, MINI_SCOPES);
   // Read lazily, so the flag and its log stay off paths whose answer does not depend on it.
   let scopeRefused: Promise<boolean> | undefined;
@@ -310,7 +311,8 @@ async function handler(
     WHERE ${Prisma.join(where, ' AND ')}
   `;
   // Same answer as an unknown id, so the response does not reveal that the version exists.
-  if (!modelVersion || !canViewPoiModel(modelVersion.poi, modelVersion.modelUserId, user))
+  const poiViewer = ownerViewOrModerator(user, credential.ownerView);
+  if (!modelVersion || !canViewPoiModel(modelVersion.poi, modelVersion.modelUserId, poiViewer))
     return modelNotFound(res);
   // A deleted, unpublished or not yet released model is shown only to its owner and moderators, as
   // on the model page. The orchestrator's service token has no user: it reads this to decide what

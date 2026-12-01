@@ -11,10 +11,10 @@ import {
   type LabelLog,
 } from './labels';
 import {
-  ensureVerdictRule,
   writeVerdictBatch,
   type VerdictCursor,
   type VerdictLabelConfig,
+  verdictRuleReady,
 } from './verdict-labels';
 
 export type PassLog = LabelLog;
@@ -142,7 +142,15 @@ async function verdictPass(
   // The cap counts the verdicts a pass takes, labelled or not.
   let left = verdict.cap ?? Number.POSITIVE_INFINITY;
   try {
-    await ensureVerdictRule(db);
+    if (!(await verdictRuleReady(db))) {
+      await logSafely(log, {
+        type: 'error',
+        name: 'knights-verdict-rule-not-ready',
+        message:
+          'The image.rating rule is missing or not the one verdict labels expect; no verdict labels written',
+      });
+      return false;
+    }
     let cursor: VerdictCursor | null = null;
     while (left > 0 && !outOfTime()) {
       const limit = Math.min(batchSize, left);

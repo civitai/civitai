@@ -64,8 +64,16 @@ const VIEWERS = {
   other: { id: 8, isModerator: false },
   owner: { id: OWNER, isModerator: false },
   moderator: { id: 1, isModerator: true },
+  ownerScopedKey: { id: OWNER, isModerator: false },
 } as const;
 type ViewerKey = keyof typeof VIEWERS;
+
+const SCOPED_KEY = {
+  tokenScope: TokenScope.ModelsRead,
+  apiKeyId: 5,
+  apiKeyType: 'User',
+  subject: { type: 'apiKey', id: 5 },
+};
 
 function caller(viewer: ViewerKey) {
   const user = VIEWERS[viewer];
@@ -74,6 +82,7 @@ function caller(viewer: ViewerKey) {
     acceptableOrigin: true,
     tokenScope: TokenScope.Full,
     apiKeyId: null,
+    ...(viewer === 'ownerScopedKey' && SCOPED_KEY),
     req: { headers: {} },
     res: { setHeader: () => undefined, removeHeader: () => undefined },
     cache: { edgeTTL: user ? 0 : 60 },
@@ -115,6 +124,7 @@ describe.each(Object.keys(LOOKUPS) as LookupKey[])('model.%s', (lookup) => {
     ['other', 'not-found'],
     ['owner', 'served'],
     ['moderator', 'served'],
+    ['ownerScopedKey', 'not-found'], // civitai/civitai#11015
   ])('flagged model: %s gets %s', async (viewer, expected) => {
     expect(await outcome(lookup, viewer, true)).toBe(expected);
   });
@@ -122,6 +132,7 @@ describe.each(Object.keys(LOOKUPS) as LookupKey[])('model.%s', (lookup) => {
   it('control: an unflagged model is served to anyone', async () => {
     expect(await outcome(lookup, 'anon', false)).toBe('served');
     expect(await outcome(lookup, 'other', false)).toBe('served');
+    expect(await outcome(lookup, 'ownerScopedKey', false)).toBe('served');
   });
 });
 
@@ -137,8 +148,15 @@ describe('model.getWithCategoriesSimple', () => {
     ['anon', [{ poi: false }]],
     ['other', [{ poi: false }, { userId: 8 }]],
     ['owner', [{ poi: false }, { userId: OWNER }]],
+    ['ownerScopedKey', [{ poi: false }]],
   ])('lists flagged models to %s only when they own them', async (viewer, or) => {
     expect((await whereFor(viewer)).OR).toEqual(or);
+  });
+
+  it("keeps the owner's drafts for the owner's scoped key", async () => {
+    expect((await whereFor('ownerScopedKey')).status).toEqual({
+      in: ['Published', 'Draft', 'Training'],
+    });
   });
 
   it('moderators get the unfiltered list', async () => {

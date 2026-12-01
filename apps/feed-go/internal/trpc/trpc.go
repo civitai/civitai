@@ -73,21 +73,41 @@ func ParseInput(r *http.Request) (map[string]any, error) {
 func DecodeEnvelope(raw []byte) (map[string]any, error) {
 	var env map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &env); err != nil || env == nil {
-		return nil, fmt.Errorf("input is not a superjson envelope: %w", errNotObject(err))
+		return nil, topLevelBranch(raw, fmt.Errorf("input is not a superjson envelope: %w", errNotObject(err)))
 	}
 	body, ok := env["json"]
 	if !ok {
-		return nil, errors.New("input is not a superjson envelope: no \"json\" key")
+		// devalue.parse of an object's JSON throws 'Invalid input'.
+		return nil, envErr("no-json-key", true, errors.New("input is not a superjson envelope: no \"json\" key"))
 	}
 	var out map[string]any
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
 	if err := dec.Decode(&out); err != nil || out == nil {
-		return nil, fmt.Errorf("input json is not an object: %w", errNotObject(err))
+		// Refused only when no meta can retype the root: an array-form `values` (a root annotation)
+		// turns a primitive into a Date, RegExp, URL, Set or Map, which a z.object accepts.
+		return nil, envErr("json-not-object", rootUnannotated(env["meta"]), fmt.Errorf("input json is not an object: %w", errNotObject(err)))
 	}
 	values, err := metaValues(env["meta"])
 	if err != nil {
-		return nil, err
+		return nil, envErr("meta", false, err)
+	}
+	// A `[name]` leaf at a path setDeep's validatePath refuses is refused by the app whatever the other
+	// annotations hold, so it is decided before the loop below, whose map order would otherwise let
+	// another annotation's refusal name the branch first.
+	for path, ann := range values {
+		var typ []any
+		// A path with a backslash is left to the loop: parsePath reads `\.` as a literal dot, so its
+		// segments are not the ones a split on "." gives.
+		if string(ann) == "null" || strings.Contains(path, `\`) || json.Unmarshal(ann, &typ) != nil ||
+			len(typ) == 0 || len(typ) > 2 || (len(typ) == 2 && typ[1] != nil) {
+			continue
+		}
+		for _, seg := range strings.Split(path, ".") {
+			if seg == "__proto__" || seg == "prototype" || seg == "constructor" {
+				return nil, envErr("annotation-proto", true, fmt.Errorf("superjson annotation path %q names %q", path, seg))
+			}
+		}
 	}
 	for path, ann := range values {
 		if string(ann) == "null" {
@@ -99,24 +119,19 @@ func DecodeEnvelope(raw []byte) (map[string]any, error) {
 		// ways not modelled here.
 		var typ []any
 		if json.Unmarshal(ann, &typ) != nil || len(typ) == 0 || len(typ) > 2 || (len(typ) == 2 && typ[1] != nil) {
-			return nil, fmt.Errorf("unsupported superjson annotation %s at %q", ann, path)
+			return nil, envErr("annotation", false, fmt.Errorf("unsupported superjson annotation %s at %q", ann, path))
 		}
 		if strings.Contains(path, `\`) {
-			return nil, fmt.Errorf("superjson annotation path %q has an escape", path)
+			return nil, envErr("annotation-path", false, fmt.Errorf("superjson annotation path %q has an escape", path))
 		}
-		// setDeep's validatePath throws on these segments, so the app answers 400.
-		for _, seg := range strings.Split(path, ".") {
-			if seg == "__proto__" || seg == "prototype" || seg == "constructor" {
-				return nil, fmt.Errorf("superjson annotation path %q names %q", path, seg)
-			}
-		}
+		// A path naming __proto__ / prototype / constructor was refused before this loop.
 		name, _ := typ[0].(string)
 		// Only top-level keys are meaningful for this procedure's flat input.
 		switch name {
 		case "undefined":
 			delete(out, path)
 		default:
-			return nil, fmt.Errorf("unsupported superjson annotation %q at %q", name, path)
+			return nil, envErr("annotation-type", false, fmt.Errorf("unsupported superjson annotation %q at %q", name, path))
 		}
 	}
 	return out, nil

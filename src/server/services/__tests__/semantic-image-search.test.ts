@@ -561,6 +561,27 @@ describe('the video query', () => {
   });
 });
 
+// Songs are Image rows. A viewer who may see songs (here a moderator) must still get none from
+// image search, whatever types the client asks for.
+describe('the image query never serves a song', () => {
+  it.each([
+    ['no types asked for', undefined],
+    ['audio asked for', ['image', 'audio']],
+  ])('%s', async (_name, types) => {
+    const { source } = rankedSource([101, 102, 103]);
+    await searchSemanticImages({
+      ...SESSION_VIEWS,
+      input: input({ query: 'a red fox', imageId: undefined, types } as never),
+      user: { ...VIEWER, isModerator: true } as SessionUser,
+      candidateSource: source,
+    }).catch(() => undefined);
+    expect(h.queryWithTimeout, 'the search no longer reaches the image query').toHaveBeenCalled();
+    const stmt = h.queryWithTimeout.mock.calls[0][2] as { text: string; values: unknown[] };
+    expect(stmt.text.replace(/\s+/g, ' ')).toMatch(/i\.type = ANY\(ARRAY\[/);
+    expect(stmt.values.flat()).not.toContain('audio');
+  });
+});
+
 describe.each([
   ['a text query', { query: 'a red fox', imageId: undefined }],
   ['the "more like this" anchor check', {}],

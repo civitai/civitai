@@ -1,6 +1,9 @@
 import { useEffect } from 'react';
 import * as z from 'zod';
-import { Form, InputRTE, InputTextArea, useForm } from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputRTE } from '~/libs/form/inputs/InputRTE';
+import { InputTextArea } from '~/libs/form/inputs/InputTextArea';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { trpc } from '~/utils/trpc';
 import { showErrorNotification } from '~/utils/notifications';
 import { useDebouncer } from '~/utils/debouncer';

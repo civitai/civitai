@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
+import { modelNotTakenDownWhere } from '~/server/utils/model-withheld';
 import { TRAINING_DATA_MAX_RATED_ENTRIES } from '~/server/services/training-data-rating';
 import type { WorkflowStepTemplate } from '@civitai/orchestration-client';
 import { submitWorkflow } from '@civitai/orchestration-client';
 import { isProd } from '~/env/other';
 import { env } from '~/env/server';
+import { isSystemOrchestratorConfigured } from '~/server/services/orchestrator/system-token';
 import type { Prisma } from '@prisma/client';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
@@ -13,7 +15,7 @@ import { blobAir, uploadConsumerBlob } from '~/server/services/orchestrator/cons
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import { takeClusterWindowCount } from '~/server/utils/cluster-window-count';
 import { isDefiniteNotFound, resolveDownloadUrl } from '~/utils/delivery-worker';
-import { ModelModifier, ModelStatus, ScanResultCode } from '~/shared/utils/prisma/enums';
+import { ModelStatus, ScanResultCode } from '~/shared/utils/prisma/enums';
 
 /**
  * The virus scan for a Training Data zip. The zip is copied to the orchestrator as a consumer blob
@@ -82,7 +84,7 @@ export async function submitTrainingDataScan(
   { fileId, modelVersionId, url }: TrainingDataScanTarget,
   op?: string
 ) {
-  if (!isProd && !env.ORCHESTRATOR_ACCESS_TOKEN) return false;
+  if (!isProd && !isSystemOrchestratorConfigured()) return false;
 
   const stamped = await dbWrite.modelFile.update({
     where: { id: fileId },
@@ -249,8 +251,7 @@ const pendingTrainingDataWhere: Prisma.ModelFileWhereInput = {
       deletedAt: null,
       tosViolation: false,
       status: { notIn: [ModelStatus.Deleted, ModelStatus.UnpublishedViolation] },
-      // `mode` is nullable, and `not` alone would skip every model without one.
-      OR: [{ mode: null }, { mode: { not: ModelModifier.TakenDown } }],
+      ...modelNotTakenDownWhere,
     },
   },
 };

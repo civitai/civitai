@@ -135,9 +135,18 @@ func (r *Resolver) DetailCredential(ctx context.Context, req *http.Request) erro
 // The key classes of a credentialed list request (ListCredential), the class label of
 // feed_go_v1_models_list_key_total: bounded, and never the key.
 const (
-	// ListKeyFull: a principal-cache hit for a full-scope personal key (handed back: Node searches as
-	// its user).
+	// ListKeyFull: a principal-cache hit for a full-scope personal key, handed back: Node searches as
+	// its user. ListCredential always; ListCredentialViewer when the key's user could not be read here
+	// (its own reason: `session-cache-miss`, `bearer-system-account`, ...).
 	ListKeyFull = "full"
+	// ListKeyFullViewer (ListCredentialViewer only): a full-scope personal key whose user was read, a
+	// viewer the route decides on (FEED_GO_V1_MODELS_SERVE_SIGNED_IN: served as that viewer, or handed
+	// back under a narrower `v1-models-signed-in-*` reason).
+	ListKeyFullViewer = "full-viewer"
+	// ListKeyFullNoSession (ListCredentialViewer only): a full-scope personal key that stands for no
+	// session (getBearerTokenUser: a banned or memorialized user, the moderation account): answered
+	// signed out, as a scoped key is.
+	ListKeyFullNoSession = "full-no-session"
 	// ListKeyScoped: a principal-cache hit for any other key (answered signed out, unless the query
 	// names one of the caller's own lists).
 	ListKeyScoped = "scoped"
@@ -148,10 +157,28 @@ const (
 	// repeated credential, and a cached entry Node would not answer from the cache (revoked, expiring,
 	// uncacheable, a lastUsedAt write due, a shape not read here).
 	ListKeyOther = "other"
+	// ListKeyUncacheable (ListOptions.Uncacheable only): a key whose ApiKey row exists but which the app
+	// never caches (an OAuth client's key, an `Access` token), read from the primary as the app reads it
+	// on every request, with no write due: answered signed out, unless the query names an own list.
+	// With the option off the same key is ListKeyOther (`bearer-key-uncacheable`).
+	ListKeyUncacheable = "uncacheable"
 )
 
 // ListKeyClasses are the classes ListCredential reports, in the order the counter is seeded.
-var ListKeyClasses = []string{ListKeyFull, ListKeyScoped, ListKeyMiss, ListKeyOther}
+var ListKeyClasses = []string{ListKeyFull, ListKeyScoped, ListKeyMiss, ListKeyOther, ListKeyFullViewer, ListKeyFullNoSession, ListKeyUncacheable}
+
+// ListOptions are the public list's credential switches (ListCredentialWith).
+type ListOptions struct {
+	// SignedIn is FEED_GO_V1_MODELS_SERVE_SIGNED_IN: ListCredentialViewer's reading of a full-scope
+	// personal key.
+	SignedIn bool
+	// Uncacheable is FEED_GO_V1_MODELS_SERVE_OAUTH_KEY: a principal-cache miss whose primary row the app
+	// never caches (an OAuth client's key, an `Access` token) is decided from that row
+	// (readPrincipalWith), class ListKeyUncacheable, instead of `bearer-key-uncacheable`. It needs
+	// FEED_GO_BEARER_KEY_MISS_FILL (APIKeys.Primary): without the primary read every such key is still
+	// the miss.
+	Uncacheable bool
+}
 
 // ListCredential decides the API credential of a public `GET /api/v1/models` request (one carrying
 // an Authorization header or a `?token=` value) as MixedAuthEndpoint reads it, and reports its key
@@ -166,7 +193,8 @@ var ListKeyClasses = []string{ListKeyFull, ListKeyScoped, ListKeyMiss, ListKeyOt
 // user, id -1, on its own keys: withholdsModerator) or the query names the caller's own `hidden`,
 // `followed` or `favorites` list (the route hands those back after this read: ListOwnListKeys). So:
 //
-//   - a full-scope personal key: `v1-models-key-full` (its search runs as the user; not ported);
+//   - a full-scope personal key: `v1-models-key-full` (its search runs as the user; served only by
+//     ListCredentialViewer's caller, FEED_GO_V1_MODELS_SERVE_SIGNED_IN);
 //   - any other key the principal cache holds with no write due (readPrincipal): nil. That is a scoped
 //     or System key, a client-credentials or runner key (getSessionFromBearerToken refuses it: no
 //     session), a banned or memorialized user's key (getBearerTokenUser: no session; a bearer session
@@ -188,39 +216,90 @@ var ListKeyClasses = []string{ListKeyFull, ListKeyScoped, ListKeyMiss, ListKeyOt
 // FEED_GO_BEARER_KEY_MISS_FILL (readPrincipal; a filled key is then classed as a hit) and a due
 // lastUsedAt with FEED_GO_BEARER_LAST_USED_WRITE (as getSessionFromBearerToken writes it).
 func (r *Resolver) ListCredential(ctx context.Context, req *http.Request) (class string, err error) {
+	class, _, err = r.ListCredentialWith(ctx, req, ListOptions{})
+	return class, err
+}
+
+// ListCredentialViewer is ListCredential for FEED_GO_V1_MODELS_SERVE_SIGNED_IN: a full-scope personal
+// key is not handed back `v1-models-key-full` but read as getBearerTokenUser reads its user (keyUser,
+// the session cookie path's session entry): (ListKeyFullViewer, the user, nil) for a user, whom the
+// route then decides on; (ListKeyFullNoSession, nil, nil) for a key that stands for no session (a
+// banned or memorialized user, the moderation account: Node's body is the signed-out one); (ListKeyFull,
+// nil, err) when the user is not read here (`session-cache-miss`, `bearer-system-account`, ...). The
+// principal is read exactly once, as ListCredential reads it: the lastUsedAt write behaviour is
+// ListCredential's. Every other key is decided as ListCredential decides it, with a nil user.
+func (r *Resolver) ListCredentialViewer(ctx context.Context, req *http.Request) (class string, viewer *SessionUser, err error) {
+	return r.ListCredentialWith(ctx, req, ListOptions{SignedIn: true})
+}
+
+// ListCredentialWith is ListCredential (opts.SignedIn false) and ListCredentialViewer (opts.SignedIn
+// true), with opts.Uncacheable deciding a key the app never caches from its primary row.
+//
+// Such a key (getSessionFromBearerToken, src/server/auth/bearer-token.ts: the principal cache never
+// holds it, so the app reads the ApiKey row from the primary on every request and caches nothing; the
+// OauthConsent row it reads after is the spend limit alone) is never isFullScopeUserKey (an OAuth
+// client's key has an `oauth` subject; an `Access` token is no `User` key), so searchViewer gives the
+// search no viewer: withModeratorRightsFor withholds a moderator's rights from it (withholdsModerator
+// keeps them only for the system user's `apiKey` subject, and readPrincipal refuses that user). Node's
+// body is the signed-out one, whatever its user, as for a scoped key: class ListKeyUncacheable, nil.
+func (r *Resolver) ListCredentialWith(ctx context.Context, req *http.Request, opts ListOptions) (class string, viewer *SessionUser, err error) {
+	class, apiKey, err := r.listPrincipal(ctx, req, opts.Uncacheable)
+	if err != nil || class != ListKeyFull {
+		return class, nil, err
+	}
+	if !opts.SignedIn {
+		return ListKeyFull, nil, fallback.New("v1-models-key-full")
+	}
+	u, err := r.keyUser(ctx, apiKey)
+	switch {
+	case err != nil:
+		return ListKeyFull, nil, err
+	case u == nil:
+		return ListKeyFullNoSession, nil, nil
+	}
+	return ListKeyFullViewer, u, nil
+}
+
+// listPrincipal is ListCredential up to the principal read: the class with a nil error for a key
+// decided as signed out (ListKeyScoped, or ListKeyUncacheable with uncacheable) or a full-scope
+// personal key (ListKeyFull, with its entry); otherwise the class and the fallback.
+func (r *Resolver) listPrincipal(ctx context.Context, req *http.Request, uncacheable bool) (class string, apiKey *cachedAPIKey, err error) {
 	if r == nil || r.APIKeys == nil || credentialsRedacted(ctx) {
-		return ListKeyOther, fallback.New("bearer-token")
+		return ListKeyOther, nil, fallback.New("bearer-token")
 	}
 	key, err := listBearer(req)
 	if err != nil {
-		return ListKeyOther, err
+		return ListKeyOther, nil, err
 	}
 	k := r.APIKeys
 	if strings.TrimSpace(k.Secret) == "" {
-		return ListKeyOther, fallback.New("bearer-unconfigured")
+		return ListKeyOther, nil, fallback.New("bearer-unconfigured")
 	}
 	if !plainToken(key) {
-		return ListKeyOther, fallback.New("bearer-malformed")
+		return ListKeyOther, nil, fallback.New("bearer-malformed")
 	}
 	// getSessionFromBearerToken answers these two without a lookup: no session.
 	if strings.Contains(key, ":") {
-		return ListKeyOther, fallback.New("v1-models-key-provider")
+		return ListKeyOther, nil, fallback.New("v1-models-key-provider")
 	}
 	if k.isOrchestratorServiceToken(key) {
-		return ListKeyOther, fallback.New("v1-models-key-service")
+		return ListKeyOther, nil, fallback.New("v1-models-key-service")
 	}
-	apiKey, err := k.readPrincipal(ctx, SecretHash(key, k.Secret), k.now())
+	apiKey, err = k.readPrincipalWith(ctx, SecretHash(key, k.Secret), k.now(), uncacheable)
 	if err != nil {
 		switch fallback.Reason(err) {
 		case "bearer-key-cache-miss", "bearer-key-unknown", "bearer-key-miss-failed":
-			return ListKeyMiss, err
+			return ListKeyMiss, nil, err
 		}
-		return ListKeyOther, err
+		return ListKeyOther, nil, err
+	}
+	if apiKey.uncacheable {
+		return ListKeyUncacheable, nil, nil
 	}
 	if apiKey.fullUserKey() {
-		return ListKeyFull, fallback.New("v1-models-key-full")
+		return ListKeyFull, apiKey, nil
 	}
-	return ListKeyScoped, nil
+	return ListKeyScoped, nil, nil
 }
 
 // ListOwnListKeys are the list query keys that read the caller's own lists (authedOnlyOptions'

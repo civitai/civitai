@@ -303,7 +303,12 @@ export async function submitMysteryPack({
   if (imageUrl && !rightsAffirmed)
     throw throwBadRequestError('You must confirm you have the rights to sell this artwork');
   if (imageUrl) {
-    await assertClientImageUrlsUsable({ urls: [imageUrl], userId, shopRow: {} });
+    await assertClientImageUrlsUsable({
+      urls: [imageUrl],
+      userId,
+      shopRow: {},
+      site: 'mystery-pack',
+    });
     await assertShopArtworkKeysIssued({ urls: [imageUrl], userId });
   }
   await assertCreatorMayBuild({ userId, countryCode });

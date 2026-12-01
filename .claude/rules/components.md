@@ -51,7 +51,7 @@ Why: `src/providers/ThemeProvider.tsx` sets `Popover` `withinPortal: false` app-
 
 ## Data, state and forms
 
-- **State:** Zustand for global state, React Query for server state, React Hook Form (with Zod schemas) for forms. Form entry point: `~/libs/form` (`useForm` + `Form` + `Input*`); generation forms use form-graph.
+- **State:** Zustand for global state, React Query for server state, React Hook Form (with Zod schemas) for forms. Forms: `useForm` (`~/libs/form/hooks/useForm`), `Form` (`~/libs/form/components/Form`) and one module per input (`~/libs/form/inputs/InputText`, …; there is no barrel); generation forms use form-graph.
 - **API calls:** `import { trpc } from '~/utils/trpc'`, then `trpc.user.getProfile.useQuery()`.
 - **Current user:** `import { useCurrentUser } from '~/hooks/useCurrentUser'`.
 - **File uploads:** use the S3 upload hooks and providers.

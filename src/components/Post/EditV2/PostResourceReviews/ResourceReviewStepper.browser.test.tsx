@@ -5,7 +5,7 @@ import { useFormContext } from 'react-hook-form';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type * as BrowsingLevelModule from '~/components/BrowsingLevel/BrowsingLevelProvider';
-import type * as FormModule from '~/libs/form';
+import type * as InputRTEModule from '~/libs/form/inputs/InputRTE';
 import type * as TrpcModule from '~/utils/trpc';
 import { makeTrpcProxy } from '../../../../../test/trpcProxyStub';
 import { renderWithProviders } from '../../../../../test/component-setup';
@@ -41,8 +41,8 @@ vi.mock('~/components/Post/EditV2/PostEditProvider', () => ({
     throw new Error('dialogs render outside PostEditProvider');
   },
 }));
-vi.mock('~/libs/form', async (importOriginal) => ({
-  ...(await importOriginal<typeof FormModule>()),
+vi.mock('~/libs/form/inputs/InputRTE', async (importOriginal) => ({
+  ...(await importOriginal<typeof InputRTEModule>()),
   InputRTE: ({ name }: { name: string }) => {
     const { register } = useFormContext();
     return <textarea aria-label="Comment" {...register(name)} />;

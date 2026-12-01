@@ -28,9 +28,6 @@ patchedDependencies:
   '@civitai/cybertipline-tools@0.1.0':
     hash: b5c92914227f8e97ba962a6763022ab306cdab165a2c34a834b4d182e51a8846
     path: patches/@civitai__cybertipline-tools@0.1.0.patch
-  '@civitai/generation-metadata@0.4.0':
-    hash: 784a3c8758faaa98273e1937cc9d161e11c103bca62047e084681366ebd772b8
-    path: patches/@civitai__generation-metadata@0.4.0.patch
   '@civitai/next-axiom@0.17.0':
     hash: 1cafa5d3be23d421780ce432e5d3f370d48d39c3cb9c2a71df53c03be2037b02
     path: patches/@civitai__next-axiom@0.17.0.patch
@@ -97,8 +94,8 @@ importers:
         specifier: ^0.13.0
         version: 0.13.0(@civitai/sdk@0.33.0)
       '@civitai/components-chat':
-        specifier: ^0.36.2
-        version: 0.36.2(@civitai/sdk@0.33.0)(lit@3.3.3)(zod@4.6.7)
+        specifier: ^0.37.0
+        version: 0.37.0(@civitai/sdk@0.33.0)(lit@3.3.3)(zod@4.6.7)
       '@civitai/cybertipline-tools':
         specifier: ^0.1.0
         version: 0.1.0(patch_hash=b5c92914227f8e97ba962a6763022ab306cdab165a2c34a834b4d182e51a8846)
@@ -112,8 +109,8 @@ importers:
         specifier: workspace:*
         version: link:packages/civitai-flipt
       '@civitai/generation-metadata':
-        specifier: ^0.4.0
-        version: 0.4.0(patch_hash=784a3c8758faaa98273e1937cc9d161e11c103bca62047e084681366ebd772b8)
+        specifier: ^0.5.0
+        version: 0.5.0
       '@civitai/mod-utils':
         specifier: workspace:*
         version: link:packages/civitai-mod-utils
@@ -2532,8 +2529,8 @@ packages:
       '@civitai/sdk': '>=0.8.0 <1.0.0'
       lit: ^3.3.0
 
-  '@civitai/components-chat@0.36.2':
-    resolution: {integrity: sha512-VbkttG0L24a3K2DU72QypoimCrBN3xgUNzNbDBJbDi6GJG0UFQ4LIFBI7oti7zDpQ0yVCnQ47d+wBYye63T+Rg==}
+  '@civitai/components-chat@0.37.0':
+    resolution: {integrity: sha512-moSi0prLG+rNI58Oc9CrT4K1RuyhpybYAaSmUfPz54WUtvkqmxKXAAcFKUUH/rRYgLqHWYp7EtCfQfz+0p6cmA==}
     engines: {node: '>=20'}
     peerDependencies:
       '@civitai/sdk': '>=0.8.0 <1.0.0'
@@ -2570,8 +2567,8 @@ packages:
     resolution: {integrity: sha512-j+aIZy+d3mvPhE93lrx9d3k08PABFeH025DIYuR1T5LWqJ9xnAHTuFXdhLCeIDZESdOg95fNJcVqhOvAcCpddw==}
     engines: {node: '>=22.18.0', npm: '>=10', pnpm: '>=10'}
 
-  '@civitai/generation-metadata@0.4.0':
-    resolution: {integrity: sha512-IeIzZS00l68rpra3yM9ta6LCBQugTTLa9W2ZvExfb+tXJn5sgmU+qjZW/BT7LNJHzFUR24QfSPVN2hIL56VCnQ==}
+  '@civitai/generation-metadata@0.5.0':
+    resolution: {integrity: sha512-Fqa4DTJlGILWfQnP9th26QYAraG9nZITMzcSo//6bs2UvGIAZIDUUh0V8bUhJhTRWN2r78QdKFt9CCw5t7U3dA==}
     engines: {node: '>=20'}
 
   '@civitai/next-axiom@0.17.0':
@@ -13591,7 +13588,7 @@ snapshots:
       - supports-color
       - zod
 
-  '@civitai/components-chat@0.36.2(@civitai/sdk@0.33.0)(lit@3.3.3)(zod@4.6.7)':
+  '@civitai/components-chat@0.37.0(@civitai/sdk@0.33.0)(lit@3.3.3)(zod@4.6.7)':
     dependencies:
       '@ai-sdk/openai-compatible': 2.0.77(zod@4.6.7)
       '@civitai/components': 0.13.1(@civitai/sdk@0.33.0)
@@ -13632,7 +13629,7 @@ snapshots:
     dependencies:
       fast-xml-parser: 5.10.1
 
-  '@civitai/generation-metadata@0.4.0(patch_hash=784a3c8758faaa98273e1937cc9d161e11c103bca62047e084681366ebd772b8)':
+  '@civitai/generation-metadata@0.5.0':
     dependencies:
       exifreader: 4.52.0
       zod: 4.6.7

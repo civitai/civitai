@@ -26,7 +26,10 @@ import { useCsamImageSelectStore } from '~/components/Csam/useCsamImageSelect.st
 import { CsamContextTextSelect, noContextSources } from '~/components/Csam/CsamContextTextSelect';
 import { settleShown } from '~/components/Csam/csam-shown';
 import { ScrollArea } from '~/components/ScrollArea/ScrollArea';
-import { Form, InputCheckboxGroup, InputRadioGroup, useForm } from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputCheckboxGroup } from '~/libs/form/inputs/InputCheckboxGroup';
+import { InputRadioGroup } from '~/libs/form/inputs/InputRadioGroup';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { withController } from '~/libs/form/hoc/withController';
 import type { CsamReportFormInput } from '~/server/schema/csam.schema';
 import {

@@ -136,7 +136,7 @@ import '@civitai/components/styles.css';
 
 import React from 'react';
 import { afterEach, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { cdp, page } from 'vitest/browser';
 import { render, cleanup } from 'vitest-browser-react';
 import { MantineProvider } from '@mantine/core';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -227,6 +227,28 @@ function Providers({ children }: { children: React.ReactNode }) {
       <MantineProvider>{children}</MantineProvider>
     </QueryClientProvider>
   );
+}
+
+type Cdp = { send: (method: string, params?: object) => Promise<unknown> };
+const client = () => cdp() as unknown as Cdp;
+
+/**
+ * Runs `fn` with the browser emulating `prefers-reduced-motion: reduce`, and clears the emulation
+ * afterwards even when `fn` throws. Throws if the media query does not match, so a reduced-motion
+ * assertion cannot pass on a browser that ignored the emulation.
+ */
+export async function withReducedMotion<T>(fn: () => Promise<T>): Promise<T> {
+  await client().send('Emulation.setEmulatedMedia', {
+    features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
+  });
+  try {
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      throw new Error('geometry harness: the reduced-motion emulation did not take effect');
+    }
+    return await fn();
+  } finally {
+    await client().send('Emulation.setEmulatedMedia', { features: [] });
+  }
 }
 
 /** Two frames, so style application and layout have both settled. */

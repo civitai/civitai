@@ -3,6 +3,7 @@ import { Button } from '@mantine/core';
 import React, { useEffect, useRef, useState } from 'react';
 import { RemixFlyoutLayoutProvider } from '~/components/RemixGallery/remix-flyout-layout';
 import classes from './ShowcaseGrid.module.scss';
+import sectionClasses from '~/components/Profile/ProfileSection.module.css';
 import clsx from 'clsx';
 
 type Props = {
@@ -111,6 +112,7 @@ export function useShowcaseViewAll({ rows, itemCount }: { rows: number; itemCoun
       <div className="flex justify-center">
         <Button
           variant="subtle"
+          className={sectionClasses.linkButton}
           size="compact-sm"
           aria-expanded={expanded}
           onClick={() => setExpanded((open) => !open)}

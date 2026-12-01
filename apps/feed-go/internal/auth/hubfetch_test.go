@@ -139,8 +139,9 @@ func TestResolveCacheHitDoesNotAskTheHub(t *testing.T) {
 	}
 }
 
-// An API key's uncached user is not fetched with the token call: Node reads it by user id with the
-// service secret (getSessionUserById, session-client.ts:219-254), which is not ported.
+// An API key's uncached user is not fetched with the token call, whatever FEED_GO_SESSION_HUB_FETCH
+// says: Node reads it by user id with the service secret (getSessionUserById,
+// session-client.ts:217-253), which is Resolver.HubByID's own switch (apikeyhub_test.go), off here.
 func TestResolveAPIKeyMissDoesNotAskTheHub(t *testing.T) {
 	f := newBearerFixture(t)
 	h := attachHub(t, f, true, 200, `{"id":55,"username":"key-viewer-t"}`)

@@ -94,6 +94,20 @@ describe('new-article webhook payload', () => {
     expect(payload[0].cover).toEqual(expect.stringContaining('cover-key'));
   });
 
+  it('sends a servable cover without the rule keys in its metadata', async () => {
+    const ruled = {
+      width: 1,
+      ruleId: 'rule-csam-1',
+      ruleReason: 'csam hold',
+      blockPublishedAppId: 7,
+    };
+    const { payload } = await send([article(image(10, { metadata: ruled }))]);
+    expect(payload[0].coverImage).toMatchObject({ id: 10, metadata: { width: 1 } });
+    expect(JSON.stringify(payload[0].coverImage)).not.toMatch(
+      /csam|ruleId|ruleReason|blockPublishedAppId/i
+    );
+  });
+
   it.each([
     ['its model withholds', image(10), [10]],
     ['is blocked', image(10, { ingestion: 'Blocked' }), []],

@@ -480,6 +480,40 @@ describe('the shop lists event-gated items per viewer', () => {
     ]);
   });
 
+  it.each([
+    ['an anonymous viewer', {}],
+    ['a moderator', { userId: BUYER_ID, isModerator: true }],
+  ])('serves %s a held section image with only that it is held', async (_, args) => {
+    const held = {
+      id: 1,
+      url: 'section.png',
+      nsfwLevel: 1,
+      userId: 999,
+      ingestion: 'Scanned',
+      needsReview: 'csam',
+      blockedFor: 'csam',
+      meta: null,
+      metadata: {
+        width: 1,
+        ruleId: 'rule-csam-1',
+        ruleReason: 'csam hold',
+        blockPublishedAppId: 7,
+      },
+    };
+    mocks.sectionFindMany.mockResolvedValue([
+      { ...section(10, [listedItem(ORDINARY, { url: 'frame.png' })]), image: held },
+    ]);
+
+    const [shown] = await getShopSectionsWithItems(args);
+
+    expect(shown.image).toMatchObject({
+      needsReview: 'review',
+      blockedFor: null,
+      metadata: { width: 1 },
+    });
+    expect(JSON.stringify(shown.image)).not.toMatch(/csam|ruleId|ruleReason|blockPublishedAppId/i);
+  });
+
   // Justin, 2026-10-09: hats are bought only on the event page. The shop (and the homepage blocks
   // that read it) lists no event item to anyone, moderators included, while the event runs or
   // after. The items stay in a published section: the event page's shelf reads them from there.

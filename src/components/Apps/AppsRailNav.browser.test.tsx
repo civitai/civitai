@@ -323,10 +323,10 @@ describe('the rail renders the conditional section set', () => {
     expect(renderedSections()).toEqual(['My apps', 'Activity', 'Marketplace']);
   });
 
-  test('Revenue shows ONLY when hasApprovedApps', async () => {
+  test('Dashboard shows ONLY when hasApprovedApps', async () => {
     await renderNav({ ...NONE, hasApprovedApps: true }, AUTHOR, '/apps');
-    await expect.element(link('Revenue')).toBeInTheDocument();
-    expect(renderedSections()).toEqual(['My apps', 'Revenue', 'Marketplace', 'Build']);
+    await expect.element(link('Dashboard')).toBeInTheDocument();
+    expect(renderedSections()).toEqual(['My apps', 'Dashboard', 'Marketplace', 'Build']);
   });
 
   test('Review shows ONLY when isReviewer', async () => {
@@ -350,7 +350,7 @@ describe('the rail renders the conditional section set', () => {
       'My apps',
       'Activity',
       'Invites',
-      'Revenue',
+      'Dashboard',
       'Marketplace',
       'Build',
       'Review',
@@ -372,7 +372,13 @@ describe('the rail renders the conditional section set', () => {
   test('the three summary-driven entries are independent of isAuthor/canBuild', async () => {
     await renderNav(ALL, NOT_AUTHOR, '/apps');
     await expect.element(link('Review')).toBeInTheDocument();
-    expect(renderedSections()).toEqual(['My apps', 'Activity', 'Revenue', 'Marketplace', 'Review']);
+    expect(renderedSections()).toEqual([
+      'My apps',
+      'Activity',
+      'Dashboard',
+      'Marketplace',
+      'Review',
+    ]);
   });
 });
 
@@ -455,7 +461,7 @@ describe('the App Assistant has no row of its own — it lives on Build', () => 
       'My apps',
       'Activity',
       'Invites',
-      'Revenue',
+      'Dashboard',
       'Marketplace',
       'Build',
       'Review',
@@ -605,7 +611,7 @@ describe('the collapse, and what clears it', () => {
     expect(renderedSections()).toEqual([
       'My apps',
       'Activity',
-      'Revenue',
+      'Dashboard',
       'Marketplace',
       'Build',
       'Review',
@@ -718,7 +724,7 @@ describe('the active entry reflects the current route', () => {
       'Marketplace',
       'Activity',
       'Invites',
-      'Revenue',
+      'Dashboard',
       'Review',
     ]) {
       expect(current(name), `${name} is current`).toBeNull();
@@ -733,7 +739,7 @@ describe('the active entry reflects the current route', () => {
     await expect.element(link('Activity')).toBeInTheDocument();
     expect(renderedSections()).not.toContain('Build');
     expect(current('Activity')).toBe('page');
-    for (const name of ['My apps', 'Marketplace', 'Revenue', 'Review']) {
+    for (const name of ['My apps', 'Marketplace', 'Dashboard', 'Review']) {
       expect(current(name)).toBeNull();
     }
   });
@@ -762,7 +768,7 @@ describe('every visible entry navigates to its route', () => {
       // The collaborator inbox: `appCollaborators.listMyPendingInvites`. Owner-INDEPENDENT
       // — an invitee who owns nothing reaches every other entry's page empty.
       ['Invites', '/apps/invites'],
-      ['Revenue', '/apps/revenue'],
+      ['Dashboard', '/apps/revenue'],
       ['Review', '/apps/review'],
     ];
     for (const [name, href] of cases) {
@@ -970,7 +976,7 @@ describe('the narrow-viewport section switcher', () => {
       'My apps',
       'Activity',
       'Invites',
-      'Revenue',
+      'Dashboard',
       'Marketplace',
       'Build',
       'Review',
@@ -1006,7 +1012,7 @@ describe('the narrow-viewport section switcher', () => {
         ['My apps', '/apps'],
         ['Activity', '/apps/activity'],
         ['Invites', '/apps/invites'],
-        ['Revenue', '/apps/revenue'],
+        ['Dashboard', '/apps/revenue'],
         ['Marketplace', '/apps/store'],
         ['Build', '/apps/build'],
         ['Review', '/apps/review'],
@@ -1019,7 +1025,7 @@ describe('the narrow-viewport section switcher', () => {
         ['My apps', '/apps'],
         ['Activity', '/apps/activity'],
         ['Invites', '/apps/invites'],
-        ['Revenue', '/apps/revenue'],
+        ['Dashboard', '/apps/revenue'],
         ['Marketplace', '/apps/store'],
         ['Build', '/apps/build'],
       ],

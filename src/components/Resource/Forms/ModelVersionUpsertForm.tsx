@@ -50,17 +50,15 @@ import {
   getMetricVisibilityChoices,
   type HiddenModelMetrics,
 } from '~/server/utils/model-metric-privacy';
-import {
-  Form,
-  InputCheckbox,
-  InputCreatableMultiSelect,
-  InputNumber,
-  InputRTE,
-  InputSelect,
-  InputSwitch,
-  InputText,
-  useForm,
-} from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputCheckbox } from '~/libs/form/inputs/InputCheckbox';
+import { InputCreatableMultiSelect } from '~/libs/form/inputs/InputCreatableMultiSelect';
+import { InputNumber } from '~/libs/form/inputs/InputNumber';
+import { InputRTE } from '~/libs/form/inputs/InputRTE';
+import { InputSelect } from '~/libs/form/inputs/InputSelect';
+import { InputSwitch } from '~/libs/form/inputs/InputSwitch';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { Flags } from '~/shared/utils/flags';
 import { ModelVersionFlag } from '~/shared/constants/model-version-flags.constants';

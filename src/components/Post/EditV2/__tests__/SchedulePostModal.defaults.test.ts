@@ -4,10 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { mockUseForm } = vi.hoisted(() => ({ mockUseForm: vi.fn(() => ({})) }));
 
-vi.mock('~/libs/form', async (importOriginal) => ({
-  ...(await importOriginal<typeof LibsForm>()),
+vi.mock('~/libs/form/hooks/useForm', async (importOriginal) => ({
+  ...(await importOriginal<typeof UseForm>()),
   useForm: mockUseForm,
-  Form: () => null,
 }));
 vi.mock('~/components/Dialog/DialogProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof DialogProvider>()),
@@ -18,7 +17,7 @@ vi.mock('@mantine/core', async (importOriginal) => ({
   Modal: () => null,
 }));
 
-import type * as LibsForm from '~/libs/form';
+import type * as UseForm from '~/libs/form/hooks/useForm';
 import type * as DialogProvider from '~/components/Dialog/DialogProvider';
 import type * as MantineCore from '@mantine/core';
 import type { ZodType } from 'zod';

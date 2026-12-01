@@ -1,4 +1,4 @@
-import { env } from '~/env/server';
+import { systemOrchestratorFetch } from '~/server/services/orchestrator/system-token';
 
 /** The AIR a scan step takes for a consumer blob. */
 export const blobAir = (blobId: string) => `urn:air:other:other:orchestrator:blob@${blobId}`;
@@ -16,20 +16,13 @@ export async function uploadConsumerBlob({
   size: number;
   timeoutMs: number;
 }) {
-  const response = await fetch(
-    `${env.ORCHESTRATOR_ENDPOINT?.replace(/\/$/, '')}/v2/consumer/blobs`,
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${env.ORCHESTRATOR_ACCESS_TOKEN}`,
-        'Content-Type': 'application/octet-stream',
-        'Content-Length': String(size),
-      },
-      body,
-      duplex: 'half',
-      signal: AbortSignal.timeout(timeoutMs),
-    } as RequestInit
-  );
+  const response = await systemOrchestratorFetch('/v2/consumer/blobs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(size) },
+    body,
+    duplex: 'half',
+    timeoutMs,
+  } as Parameters<typeof systemOrchestratorFetch>[1]);
   if (!response.ok) throw new Error(`Blob upload failed: ${response.status}`);
   const { id } = (await response.json()) as { id?: string };
   if (!id) throw new Error('Blob upload returned no id');

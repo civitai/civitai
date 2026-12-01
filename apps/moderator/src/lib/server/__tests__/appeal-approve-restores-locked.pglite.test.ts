@@ -3,6 +3,7 @@ import { freshPglite } from '../../../test/pglite';
 import {
   DEFERRED_BLOCK_EFFECT_TABLE_SQL,
   SET_ASIDE_TABLE_SQL,
+  TEXT_SCAN_HOLD_TABLE_SQL,
 } from '../../../test/held-image-tables';
 import type { DB } from '@civitai/db-schema/kysely';
 import { Kysely } from 'kysely';
@@ -82,6 +83,7 @@ const SCHEMA = `
 CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
 CREATE TABLE "Image" (
   "id" INTEGER PRIMARY KEY,
+  "type" TEXT NOT NULL DEFAULT 'image',
   "userId" INTEGER,
   "needsReview" TEXT,
   "blockedFor" TEXT,
@@ -94,6 +96,7 @@ CREATE TABLE "Image" (
   "scanJobs" JSONB
 );
 ${SET_ASIDE_TABLE_SQL}
+${TEXT_SCAN_HOLD_TABLE_SQL}
 ${DEFERRED_BLOCK_EFFECT_TABLE_SQL}
 CREATE TABLE "ImageTagForReview" ("imageId" INTEGER, "tagId" INTEGER);
 CREATE TABLE "TagsOnImageDetails" ("imageId" INTEGER, "tagId" INTEGER, "disabled" BOOLEAN);
@@ -415,6 +418,23 @@ describe('approving an appeal on an image whose metadata is not an object', () =
   });
 });
 
+describe('approving an appeal on an image a rule held', () => {
+  it('drops the rule keys and keeps the rest of the metadata', async () => {
+    await db.query(
+      `UPDATE "Image" SET "metadata" = '{"keep": 1, "ruleId": "rule-csam-1", "ruleReason": "csam hold"}'::jsonb WHERE "id" = $1`,
+      [IMAGE_ID]
+    );
+
+    await approve();
+
+    const { rows } = await db.query<{ metadata: unknown }>(
+      `SELECT "metadata" FROM "Image" WHERE "id" = $1`,
+      [IMAGE_ID]
+    );
+    expect(rows[0]).toEqual({ metadata: { keep: 1 } });
+  });
+});
+
 describe('rejecting an appeal on a rating-locked Blocked image', () => {
   it('leaves the level, the lock and the blocklist alone', async () => {
     await resolveImageAppeal({
@@ -582,8 +602,10 @@ describe('a write that races the image becoming withheld', () => {
   beforeEach(async () => {
     race.nth = 0;
     race.seen = 0;
+    // The withheld fixture brings its own, wider "TextScanHold" than the base schema's.
     await db.exec(
-      `${CSAM_LINK_TABLES_SQL}
+      `DROP TABLE "TextScanHold";
+       ${CSAM_LINK_TABLES_SQL}
        ${WITHHELD_TABLES_SQL.replace(/^CREATE TABLE "(User|TagsOnImageDetails)".*$/gm, '')}
        ALTER TABLE "User" ADD COLUMN "meta" JSONB, ADD COLUMN "bannedAt" TIMESTAMP(3);
        ALTER TABLE "Image" ADD COLUMN "url" TEXT, ADD COLUMN "createdAt" TIMESTAMP(3) DEFAULT now(),

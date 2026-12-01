@@ -203,7 +203,7 @@ func listKeyCount(t *testing.T, reg *prometheus.Registry, class string) float64 
 func TestV1ModelsListKeyIsSeeded(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	NewMetrics(reg)
-	for _, c := range []string{"full", "scoped", "miss", "other"} {
+	for _, c := range []string{"full", "scoped", "miss", "other", "full-viewer", "full-no-session", "uncacheable"} {
 		v, found := metricValue(t, reg, "feed_go_v1_models_list_key_total", map[string]string{"feed_endpoint": EndpointV1Models, "class": c})
 		if !found || v != 0 {
 			t.Errorf("class %s = %v (found %v), want an exported 0", c, v, found)

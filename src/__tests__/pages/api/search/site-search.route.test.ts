@@ -427,9 +427,7 @@ describe('SEARCH_INTERNAL_HOST fallback to the public host', () => {
   });
 
   it('a connection error on the internal host is retried once on the public host', async () => {
-    fetchMock
-      .mockRejectedValueOnce(new TypeError('fetch failed'))
-      .mockResolvedValueOnce(ok());
+    fetchMock.mockRejectedValueOnce(new TypeError('fetch failed')).mockResolvedValueOnce(ok());
     const { status } = await post(['multi-search'], multi);
     expect(status).toBe(200);
     expect(fetchMock.mock.calls.map((c) => c[0])).toEqual([
@@ -481,18 +479,16 @@ describe('SEARCH_INTERNAL_HOST fallback to the public host', () => {
   });
 
   it('the public retry keeps the full bound: a 1.5 s answer from it is served', async () => {
-    fetchMock
-      .mockRejectedValueOnce(new TypeError('fetch failed'))
-      .mockImplementationOnce(
-        (_url: string, init: RequestInit) =>
-          new Promise((resolve, reject) => {
-            const t = setTimeout(() => resolve(ok()), 1_500);
-            init.signal?.addEventListener('abort', () => {
-              clearTimeout(t);
-              reject(init.signal?.reason);
-            });
-          })
-      );
+    fetchMock.mockRejectedValueOnce(new TypeError('fetch failed')).mockImplementationOnce(
+      (_url: string, init: RequestInit) =>
+        new Promise((resolve, reject) => {
+          const t = setTimeout(() => resolve(ok()), 1_500);
+          init.signal?.addEventListener('abort', () => {
+            clearTimeout(t);
+            reject(init.signal?.reason);
+          });
+        })
+    );
     const { status } = await post(['multi-search'], multi);
     expect(status).toBe(200);
     expect(await calls()).toEqual({ 'internal/error': 1, 'public/ok': 1 });
@@ -542,6 +538,51 @@ describe('request policy', () => {
     });
     expect(res.status).toBe(451);
     expect(String(res.ended)).toContain('not available in your region');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  // feed-go writes this answer itself (FEED_GO_SEARCH_ANSWER_REGION_BLOCKED, writeSearchRegionBlocked
+  // in apps/feed-go/internal/server/sitesearch.go, whose test pins the same literals): every header
+  // the wrapper and the policy set on a request with no credential, the status and the body.
+  it("a blocked region's 451 carries the wrapper's headers and the policy's body", async () => {
+    mockRegionBlocked.mockReturnValue(true);
+    const headers: Record<string, unknown> = {};
+    const res = {
+      statusCode: 200,
+      status: vi.fn().mockReturnThis(),
+      json: vi.fn().mockReturnThis(),
+      send: vi.fn().mockReturnThis(),
+      end: vi.fn().mockReturnThis(),
+      setHeader: vi.fn((name: string, value: unknown) => {
+        headers[name.toLowerCase()] = value;
+        return res;
+      }),
+      getHeader: vi.fn((name: string) => headers[name.toLowerCase()]),
+    } as unknown as NextApiResponse;
+    const end = res.end as unknown as ReturnType<typeof vi.fn>;
+    const req = {
+      method: 'POST',
+      headers: { host: 'example.test', 'content-type': 'application/json' },
+      url: '/api/search/indexes/tools_v2/search',
+      cookies: {},
+      query: { path: ['indexes', 'tools_v2', 'search'] },
+      body: { q: 't' },
+      socket: { remoteAddress: '10.0.0.1' },
+    } as unknown as NextApiRequest;
+    const handler = (await import('~/pages/api/search/[...path]')).default;
+    await handler(req, res);
+    expect(res.statusCode).toBe(451);
+    expect(String(end.mock.calls.at(-1)?.[0])).toBe(
+      '{"error":"Access to this service is not available in your region due to legal restrictions.","code":"REGION_BLOCKED"}'
+    );
+    expect(headers).toEqual({
+      vary: 'Authorization',
+      'access-control-allow-origin': '*',
+      'access-control-allow-headers': 'Authorization, Content-Type, *',
+      'access-control-allow-methods': 'POST',
+      'cache-control': 'public, s-maxage=300, stale-while-revalidate=150',
+      'content-type': 'application/json',
+    });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });

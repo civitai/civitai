@@ -3,7 +3,7 @@ import { page, userEvent } from 'vitest/browser';
 import { renderWithProviders } from '../../../../test/component-setup';
 import type * as TrpcMod from '~/utils/trpc';
 import type * as PostEditProviderMod from '~/components/Post/EditV2/PostEditProvider';
-import type * as FormLib from '~/libs/form';
+import type * as InputRTEModule from '~/libs/form/inputs/InputRTE';
 
 /**
  * The editable post title is the top heading, so the way back to the model is a separate link
@@ -31,8 +31,8 @@ vi.mock('~/components/Post/EditV2/PostEditProvider', async (orig) => ({
   usePendingSave: () => undefined,
 }));
 
-vi.mock('~/libs/form', async (orig) => ({
-  ...(await orig<typeof FormLib>()),
+vi.mock('~/libs/form/inputs/InputRTE', async (orig) => ({
+  ...(await orig<typeof InputRTEModule>()),
   InputRTE: () => null,
 }));
 vi.mock('~/components/ReadOnlyAlert/ReadOnlyAlert', () => ({ ReadOnlyAlert: () => null }));

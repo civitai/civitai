@@ -107,7 +107,8 @@ const (
 	// UnresolvedSessionCacheMiss, UnresolvedSessionCacheCleared, UnresolvedSessionIDMismatch: the
 	// session cache could not answer for the session's user (auth's fallbacks of those names). A miss
 	// the auth hub then failed to answer (FEED_GO_SESSION_HUB_FETCH: `session-hub-invalid`,
-	// `session-hub-unavailable`) counts as UnresolvedSessionCacheMiss.
+	// `session-hub-unavailable`; an API key's user, FEED_GO_APIKEY_SESSION_HUB_FETCH:
+	// `session-hub-by-id-unavailable`) counts as UnresolvedSessionCacheMiss.
 	UnresolvedSessionCacheMiss    = "session-cache-miss"
 	UnresolvedSessionCacheCleared = "session-cache-cleared"
 	UnresolvedSessionIDMismatch   = "session-id-mismatch"
@@ -128,7 +129,7 @@ func UnresolvedReason(err error) string {
 		return UnresolvedBearerToken
 	case reason == UnresolvedSessionCacheMiss, reason == UnresolvedSessionCacheCleared, reason == UnresolvedSessionIDMismatch:
 		return reason
-	case reason == "session-hub-invalid", reason == "session-hub-unavailable":
+	case reason == "session-hub-invalid", reason == "session-hub-unavailable", reason == "session-hub-by-id-unavailable":
 		return UnresolvedSessionCacheMiss
 	}
 	return UnresolvedOther

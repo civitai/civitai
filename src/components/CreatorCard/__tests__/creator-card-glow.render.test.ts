@@ -7,6 +7,7 @@ import type * as Trpc from '~/utils/trpc';
 import type * as UserAvatarModule from '~/components/UserAvatar/UserAvatarBase';
 import type * as UsernameModule from '~/components/User/Username';
 import type { UserWithCosmetics } from '~/server/selectors/user.selector';
+import { Context, createContentSettingsStore } from '~/providers/BrowserSettingsProvider';
 
 vi.mock('~/utils/trpc', async (importOriginal) => {
   const { makeTrpcProxy } = await import('../../../../test/trpcProxyStub');
@@ -30,6 +31,18 @@ const { CreatorCardSimple } = await import('~/components/CreatorCard/CreatorCard
 const { default: classes } = await import('~/components/CreatorCard/CreatorCard.module.css');
 const { cardGlowOf } = await import('~/components/CreatorCard/card-glow');
 
+const settingsStore = createContentSettingsStore({
+  showNsfw: false,
+  blurNsfw: true,
+  browsingLevel: 1,
+  disableHidden: false,
+  allowAds: false,
+  autoplayGifs: true,
+  showEventCosmetics: true,
+  eventPointPops: 'all',
+  domain: 'green',
+} as never);
+
 const MYTHIC_GLOW = { glow: { color: '#22b8cf', intensity: 0.7, animated: true } };
 
 const wearing = (...cosmetics: { type: string; data: unknown }[]) =>
@@ -48,12 +61,16 @@ function cardRoot(
       MantineProvider,
       null,
       createElement(
-        IntersectionObserverProvider,
-        null,
-        createElement(CreatorCardSimple, {
-          user: { id: 7, username: 'ellie', cosmetics },
-          ...props,
-        })
+        Context.Provider,
+        { value: settingsStore },
+        createElement(
+          IntersectionObserverProvider,
+          null,
+          createElement(CreatorCardSimple, {
+            user: { id: 7, username: 'ellie', cosmetics },
+            ...props,
+          })
+        )
       )
     )
   );

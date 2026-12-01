@@ -5,8 +5,11 @@ import {
 import { MISSED_DIGEST_EMAIL_TYPE } from '~/server/notifications/missed-digest.constants';
 
 /**
- * State and setter for the weekly missed-notification digest email. On unless the user opted out;
- * the switch and the email's one-click unsubscribe write the same opt-out row.
+ * State and setter for the weekly missed-notification digest email. The state is the server's
+ * `isMissedDigestOn` for this user (the rule the digest job sends by: older accounts are off until
+ * they opt in, newer ones on until they opt out). The setter calls `notification.updateEmailSettings`,
+ * whose digest write is `setMissedDigestEmail`, the same function the email's one-click unsubscribe
+ * uses to turn it off.
  */
 export function useDigestEmailSetting() {
   const { emailTypes, isLoading } = useEmailNotificationSettings();

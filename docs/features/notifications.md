@@ -195,14 +195,21 @@ email-only checkbox (`systemEmailNotificationTypes`); its on-site notice is alwa
 One email a week listing the notifications a user has not seen (`UserNotification.viewed` false)
 in the last seven days, or since their last digest if that is later: the newest ten, "and N more",
 and a link to `/user/notifications`. Types that send their own email (`defaultEmail`) are left out,
-so the digest never repeats one. Users with nothing unseen get nothing.
+so the digest never repeats one. It covers account activity only: announcements, promotions and
+reminders (`DIGEST_EXCLUDED_TYPES`) are neither listed nor counted. Users with nothing unseen get
+nothing.
 
-- **On by default, with an opt-out.** It is the email opt-out type `missed-notification-digest`
-  (`missed-digest.constants.ts`): a `UserEmailNotificationOptOut` row turns it off. The settings
-  switch ("Weekly email of notifications you missed") and the email's one-click unsubscribe both
-  write that row.
-- **Skipped:** no verified email, opted out, every notification turned off (the same rule the
-  Knights app applies), or sent a digest in the last six days.
+- **Opt-in for older accounts, opt-out for newer ones.** `isMissedDigestOn`
+  (`missed-digest.constants.ts`) decides it for the job, the settings switch ("Weekly email of
+  notifications you missed") and the one-click unsubscribe. An account created before
+  `MISSED_DIGEST_DEFAULT_ON_FROM` (2026-12-01 01:00 UTC) gets it only with a
+  `UserEmailNotificationOptOut` row of type `missed-notification-digest-opt-in`; a newer account gets
+  it unless it has a row of type `missed-notification-digest`. That opt-out row means off for every
+  account and wins over an opt-in row. Turning it on deletes the opt-out row and writes the opt-in
+  row; turning it off (switch or unsubscribe) does the reverse.
+- **Skipped:** no verified email, digest off (`skipped.opted-out`, which counts older accounts that
+  never opted in as well as opt-outs), every notification turned off (the same rule the Knights app
+  applies), or sent a digest in the last six days.
 - **Job:** `missed-notification-digest`, hourly. One pass walks every user in id order, resuming
   where the last run stopped (`KeyValue` `missed-notification-digest:cursor`); a new pass starts a
   week after the previous one did. Sends are paced at the shared bulk-email interval and capped per

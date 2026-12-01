@@ -1362,14 +1362,14 @@ export function PageBlockHost({
         attempts: autoRetryBudget.attempts,
         reminted: autoRetryBudget.reminted,
         canRemint,
-        autoRetryOnTimeout: readyWait.autoRetryOnTimeout,
+        timeoutAutoRetries: readyWait.timeoutAutoRetries,
       }),
     [
       status,
       autoRetryBudget.attempts,
       autoRetryBudget.reminted,
       canRemint,
-      readyWait.autoRetryOnTimeout,
+      readyWait.timeoutAutoRetries,
     ]
   );
   /** True once the host has stopped auto-recovering: this terminal state is final. */

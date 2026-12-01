@@ -158,7 +158,8 @@ func (s *Server) regionRestricted(r *http.Request) bool {
 }
 
 // computeV1Models answers a REST `/api/v1/models` request (the MixedAuthEndpoint handler) for a
-// signed-out caller; a session or an API credential falls back, whatever V1BearerAuth says.
+// signed-out caller, or for the viewer the public route decided (listViewer, V1ListSignedIn); any
+// other session or API credential falls back, whatever V1BearerAuth says.
 func (s *Server) computeV1Models(ctx context.Context, r *http.Request) (*computed, error) {
 	if s.V1Models == nil || s.V1Models.Deps == nil {
 		return nil, fallback.New("v1-models-unconfigured")
@@ -170,10 +171,13 @@ func (s *Server) computeV1Models(ctx context.Context, r *http.Request) (*compute
 	if _, err := s.V1Models.Deps.ParseList(r.URL.RawQuery, !sampledRequest(r)); err != nil {
 		return nil, err
 	}
-	// With V1ModelsServeCredential the public route already decided the API credential as one Node
+	// With V1ListSignedIn the public route already decided the viewer (v1ListSession for a session
+	// cookie, v1ListCredential for a full-scope key): the search runs as that user. With
+	// V1ModelsServeCredential the public route already decided the API credential as one Node
 	// searches for signed out (v1ListCredential): its session comes from the key alone, the cookies are
 	// not read. Otherwise an API credential falls back (DESIGN.md §4.2).
-	if !listSignedOut(ctx) {
+	viewer := listViewer(ctx)
+	if viewer == nil && !listSignedOut(ctx) {
 		if auth.HasAPICredential(r) {
 			return nil, fallback.New("bearer-token")
 		}
@@ -183,7 +187,7 @@ func (s *Server) computeV1Models(ctx context.Context, r *http.Request) (*compute
 		}
 		if user != nil {
 			// The viewer reaches the query (own-content carve-outs), the file preference and the metric
-			// privacy: not ported.
+			// privacy: answered only as a viewer v1ListSession decided (V1ListSignedIn).
 			return nil, fallback.New("v1-models-session")
 		}
 	}
@@ -194,7 +198,7 @@ func (s *Server) computeV1Models(ctx context.Context, r *http.Request) (*compute
 	sqlHash, rules := s.trainingDataVouch(r)
 	ans, err := v1models.ServeList(ctx, s.V1Models.Deps, s.V1Models.Users, v1models.ListRequest{
 		Query: r.URL.RawQuery, Path: r.URL.Path, Host: host, RegionRestricted: s.regionRestricted(r),
-		TrainingDataSQL: sqlHash, Rules: rules, Serving: !sampledRequest(r),
+		TrainingDataSQL: sqlHash, Rules: rules, Serving: !sampledRequest(r), Viewer: viewer,
 	})
 	if err != nil {
 		return nil, err
@@ -244,6 +248,12 @@ const V1ViewerAPIKey = "api-key"
 // sampler replays with its credential (parityReplaysCredential).
 const V1ModelsViewerAPIKeySignedOut = "api-key-signed-out" //nolint:gosec // G101: a metric label value, not a credential
 
+// V1ModelsViewerFullKey is the viewer class of a public list answer to a full-scope personal key
+// answered for the key's user (V1ListSignedIn, v1ListCredential): replayed with its credential by the
+// serve-side parity sampler too (parityReplaysCredential), so Node's search as that user is what the
+// answer is held to.
+const V1ModelsViewerFullKey = "full-key-user"
+
 type credentialDecidedKey struct{}
 
 // credentialDecided reports whether v1DetailCredential already decided the `[id]` request's
@@ -258,6 +268,8 @@ func credentialDecided(ctx context.Context) bool {
 // the fallback. The returned context marks the decision for the port; apiKey reports whether the
 // request carried an API credential (an Authorization header of any value, or a `?token=`), for the
 // viewer class. The list never comes here: its credential is v1ListCredential's (public route only).
+// A bearer with no ApiKey row is answered as any caller with FEED_GO_V1_ANSWER_UNKNOWN_KEY
+// (answerUnknownKey): resolveHubTokenClaims' null hands it to PublicEndpoint.
 func (s *Server) v1DetailCredential(ctx context.Context, r *http.Request) (context.Context, bool, error) {
 	apiKey := len(r.Header.Values("Authorization")) > 0 || auth.AnyQueryToken(r.URL.RawQuery)
 	if s.Resolver == nil {
@@ -266,7 +278,7 @@ func (s *Server) v1DetailCredential(ctx context.Context, r *http.Request) (conte
 		}
 		return ctx, apiKey, fallback.New("v1-models-unconfigured")
 	}
-	if err := s.Resolver.DetailCredential(ctx, r); err != nil {
+	if err := s.answerUnknownKey(EndpointV1ModelsID, r, s.Resolver.DetailCredential(ctx, r)); err != nil {
 		return ctx, apiKey, err
 	}
 	return context.WithValue(ctx, credentialDecidedKey{}, true), apiKey, nil
@@ -277,27 +289,33 @@ func (s *Server) v1DetailCredential(ctx context.Context, r *http.Request) (conte
 const (
 	// V1ModelsListSessionUnresolved: nobody (Resolve's nil): answered signed out.
 	V1ModelsListSessionUnresolved = "unresolved"
-	// V1ModelsListSessionResolved: a user who is not banned: handed back (`v1-models-session`).
+	// V1ModelsListSessionResolved: a user who is not banned, with V1ListSignedIn off: handed back
+	// (`v1-models-session`).
 	V1ModelsListSessionResolved = "resolved"
 	// V1ModelsListSessionBanned: a banned user: handed back (`v1-models-session-banned`).
 	V1ModelsListSessionBanned = "banned"
 	// V1ModelsListSessionError: the resolve fell back (its own reason): handed back.
 	V1ModelsListSessionError = "error"
+	// V1ModelsListSessionSignedIn: a user who is not banned, with V1ListSignedIn on: answered as that
+	// viewer, or handed back under a `v1-models-signed-in-*` reason (signedInViewer).
+	V1ModelsListSessionSignedIn = "signed-in"
 )
 
 // V1ModelsListSessionClasses are v1ListSession's classes, in the order the counter is seeded.
-var V1ModelsListSessionClasses = []string{V1ModelsListSessionUnresolved, V1ModelsListSessionResolved, V1ModelsListSessionBanned, V1ModelsListSessionError}
+var V1ModelsListSessionClasses = []string{V1ModelsListSessionUnresolved, V1ModelsListSessionResolved, V1ModelsListSessionBanned, V1ModelsListSessionError, V1ModelsListSessionSignedIn}
 
 // v1ListSession decides a public list request's session cookie (V1ListAnonSessions; DESIGN.md
 // §16.13) as MixedAuthEndpoint does, and counts what it resolved to
 // (feed_go_v1_models_list_session_total). Called only for a request that names a session cookie and
 // carries no API credential (carriesListCredential), so Resolve reads the cookie as
 // getServerAuthSession reads it (resolveSession: no bearer, so the hub cookie). nil, with the returned
-// context holding the signed-out resolution (auth.WithResolved: the port's own Resolve reads it, not the
-// cookie again), means Node answers the request with the signed-out body: getApiAuthSession returns
-// null and the handler searches with no viewer. A user falls back `v1-models-session` (the viewer
-// reaches the search: not ported), a banned user `v1-models-session-banned` (getApiAuthSession's
-// whenBanned 'refuse': Node answers 403), and a failed resolve under its own reason.
+// context holding the resolution (auth.WithResolved: the port's own Resolve reads it, not the cookie
+// again), means the request is answered here: signed out when the cookie resolved to nobody
+// (getApiAuthSession returns null and the handler searches with no viewer), or, with V1ListSignedIn,
+// for the resolved user as the viewer (signedInViewer, DESIGN.md §16.14; the context carries it,
+// listViewer). Otherwise a user falls back `v1-models-session` (V1ListSignedIn off) or under
+// signedInViewer's reason, a banned user `v1-models-session-banned` (getApiAuthSession's whenBanned
+// 'refuse': Node answers 403), and a failed resolve under its own reason.
 func (s *Server) v1ListSession(ctx context.Context, r *http.Request) (context.Context, error) {
 	var (
 		user *auth.SessionUser
@@ -309,12 +327,16 @@ func (s *Server) v1ListSession(ctx context.Context, r *http.Request) (context.Co
 		user, err = s.Resolver.Resolve(ctx, r)
 	}
 	class := V1ModelsListSessionUnresolved
+	var viewer *v1models.ListViewer
 	switch {
 	case err != nil:
 		class = V1ModelsListSessionError
 	case user != nil && user.Banned:
 		class = V1ModelsListSessionBanned
 		err = fallback.New("v1-models-session-banned")
+	case user != nil && s.V1ListSignedIn:
+		class = V1ModelsListSessionSignedIn
+		viewer, err = signedInViewer(r, user, "v1-models-signed-in-own-list")
 	case user != nil:
 		class = V1ModelsListSessionResolved
 		err = fallback.New("v1-models-session")
@@ -323,7 +345,77 @@ func (s *Server) v1ListSession(ctx context.Context, r *http.Request) (context.Co
 	if err != nil {
 		return ctx, err
 	}
+	if viewer != nil {
+		return withListViewer(auth.WithResolved(ctx, user, nil), viewer), nil
+	}
 	return auth.WithResolved(ctx, nil, nil), nil
+}
+
+// signedInViewer decides whether a resolved, non-banned list caller (a session's user, or a full-scope
+// personal key's) is answered here as the viewer (V1ListSignedIn; DESIGN.md §16.14), and builds that
+// viewer. Everything this service does not answer exactly as Node does is handed back, each under its
+// own narrower reason:
+//
+//   - a moderator (`v1-models-signed-in-moderator`): searchViewer keeps moderator rights for a session
+//     or a full-scope key, and a moderator's search reads statuses, Private models, unrated models and
+//     the addons' bypass, none of which is ported;
+//   - a query naming one of the caller's own lists, `hidden`, `followed` or `favorites`, whatever its
+//     value (ownListReason: `v1-models-signed-in-own-list` for a session, `v1-models-key-own-list` for
+//     a key, as v1ListCredential names it): the handler's CollectionsRead check and the lists' reads
+//     are not ported;
+//   - file preferences not read exactly (`v1-models-signed-in-file-preferences`,
+//     v1models.FilePreferences): runModelSearch picks each primary file with them.
+//
+// A `username` filter that may name the viewer is ServeList's own hand-back
+// (`v1-models-signed-in-own-username`), once the query is parsed.
+func signedInViewer(r *http.Request, u *auth.SessionUser, ownListReason string) (*v1models.ListViewer, error) {
+	if u.IsModerator {
+		return nil, fallback.New("v1-models-signed-in-moderator")
+	}
+	own, err := namesOwnList(r)
+	if err != nil {
+		return nil, err
+	}
+	if own {
+		return nil, fallback.New(ownListReason)
+	}
+	prefs, ok := v1models.FilePreferences(u.FilePreferences())
+	if !ok {
+		return nil, fallback.New("v1-models-signed-in-file-preferences")
+	}
+	return &v1models.ListViewer{ID: u.ID, Username: u.Username, FilePreferences: prefs}, nil
+}
+
+// namesOwnList reports whether the list query names one of the caller's own lists (auth.ListOwnListKeys:
+// `favorites`, `hidden`, `followed`), whatever its value: searchViewer keeps the caller as the viewer
+// for any of them, and the handler's 401 depends on the caller. A query that does not parse is
+// `v1-models-query-encoding`.
+func namesOwnList(r *http.Request) (bool, error) {
+	params, err := feed.ParseSearch(r.URL.RawQuery)
+	if err != nil {
+		return false, fallback.New("v1-models-query-encoding")
+	}
+	for _, p := range params {
+		if slices.Contains(auth.ListOwnListKeys, p.Key) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+type listViewerKey struct{}
+
+// withListViewer records the viewer v1ListSession or v1ListCredential decided the list request is
+// answered for (V1ListSignedIn).
+func withListViewer(ctx context.Context, v *v1models.ListViewer) context.Context {
+	return context.WithValue(ctx, listViewerKey{}, v)
+}
+
+// listViewer is the viewer withListViewer recorded; nil when none was (a signed-out answer, or the
+// shadow, where neither decision runs).
+func listViewer(ctx context.Context) *v1models.ListViewer {
+	v, _ := ctx.Value(listViewerKey{}).(*v1models.ListViewer)
+	return v
 }
 
 type listSignedOutKey struct{}
@@ -349,20 +441,44 @@ func carriesListCredential(r *http.Request) bool {
 // Node answers it with the signed-out body; otherwise the fallback. A key that Node would search as
 // signed out still falls back when the query names one of the caller's own lists
 // (auth.ListOwnListKeys: `v1-models-key-own-list`), whose viewer is the key's user.
+//
+// With V1ListSignedIn the key is read with auth.Resolver.ListCredentialViewer (the principal read
+// once, its lastUsedAt behaviour unchanged): a full-scope personal key whose user is read is answered
+// for that user as the viewer when signedInViewer allows it (the returned context carries it,
+// listViewer; an own list is `v1-models-key-own-list` here too), and one that stands for no session
+// (a banned or memorialized user) with the signed-out body, as Node answers it.
+//
+// With FEED_GO_V1_ANSWER_UNKNOWN_KEY a key with no ApiKey row (still counted class miss) is decided as
+// signed out too (answerUnknownKey): getApiAuthSession returns null for it.
 func (s *Server) v1ListCredential(ctx context.Context, r *http.Request) (context.Context, error) {
-	class, err := s.Resolver.ListCredential(ctx, r)
+	var (
+		class string
+		user  *auth.SessionUser
+		err   error
+	)
+	// With V1ModelsServeOAuthKey a key the app never caches (an OAuth client's key, an `Access` token)
+	// is read from the primary as the app reads it, and decided as signed out (class uncacheable)
+	// instead of `bearer-key-uncacheable`; an own list is still handed back below.
+	class, user, err = s.Resolver.ListCredentialWith(ctx, r, auth.ListOptions{SignedIn: s.V1ListSignedIn, Uncacheable: s.V1ModelsServeOAuthKey})
 	s.Metrics.V1ModelsListKey.WithLabelValues(EndpointV1Models, class).Inc()
+	// A key with no ApiKey row (class miss): signed out with FEED_GO_V1_ANSWER_UNKNOWN_KEY, then decided
+	// below as any signed-out key (an own list still handed back).
+	if err = s.answerUnknownKey(EndpointV1Models, r, err); err != nil {
+		return ctx, err
+	}
+	if user != nil {
+		viewer, err := signedInViewer(r, user, "v1-models-key-own-list")
+		if err != nil {
+			return ctx, err
+		}
+		return withListViewer(ctx, viewer), nil
+	}
+	own, err := namesOwnList(r)
 	if err != nil {
 		return ctx, err
 	}
-	params, err := feed.ParseSearch(r.URL.RawQuery)
-	if err != nil {
-		return ctx, fallback.New("v1-models-query-encoding")
-	}
-	for _, p := range params {
-		if slices.Contains(auth.ListOwnListKeys, p.Key) {
-			return ctx, fallback.New("v1-models-key-own-list")
-		}
+	if own {
+		return ctx, fallback.New("v1-models-key-own-list")
 	}
 	return context.WithValue(ctx, listSignedOutKey{}, true), nil
 }

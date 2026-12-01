@@ -85,6 +85,7 @@ import { CrucibleStatus, HomeBlockType, MetricTimeframe } from '~/shared/utils/p
 import { normalizeCrucibleEventTag } from '~/shared/constants/crucible.constants';
 import type { DomainColor } from '~/shared/utils/prisma/enums';
 import { isDefined } from '~/utils/type-guards';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 
 /**
  * The list endpoint hands `metadata` straight to the block components (`src/pages/home/index.tsx`),
@@ -654,8 +655,10 @@ export const getHomeBlockData = async ({
         ...homeBlock,
         type: HomeBlockType.Collection,
         metadata,
+        // One shared cache entry for every viewer: the cover goes in stripped.
         collection: {
           ...collection,
+          image: collection.image && imageForViewer(collection.image, false),
           items: result.items,
         },
       };
@@ -753,6 +756,7 @@ export const getHomeBlockData = async ({
           baseModels,
         },
         user,
+        ownerView: asOwner,
         coverage,
         domain: input.domain,
         ...slimModelImages,
@@ -852,7 +856,13 @@ export const getHomeBlockData = async ({
           // Drop picks with zero items post-SFW filter — don't render an empty grid block
           // (e.g. a curator whose collection is all R/X would show a ghost section otherwise).
           if (!input.withCoreData && result.items.length === 0) return null;
-          return { collection: col, items: result.items, rows, limit, maxPerUser };
+          return {
+            collection: { ...col, image: col.image && imageForViewer(col.image, false) },
+            items: result.items,
+            rows,
+            limit,
+            maxPerUser,
+          };
         })
       );
 
@@ -877,6 +887,7 @@ export const getHomeBlockData = async ({
           ? (
               await getModelsWithImagesAndModelVersions({
                 user,
+                ownerView: asOwner,
                 coverage,
                 input: {
                   ids: featured.map((f) => f.modelId),
