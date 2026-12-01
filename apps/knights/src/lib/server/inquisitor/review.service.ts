@@ -16,7 +16,7 @@ import { failClosed, skillCheckEligible, skillCheckLasting } from '../skill-chec
 import type { SkillCheckReadSite } from '../metrics';
 import { DEFAULT_SKILL_CHECKS } from '../skill-check/config';
 import { addSkillCheck } from '../skill-check/pool';
-import { levelNeeds, reviewHasVote, servingPlan } from '../skill-check/quota';
+import { atLevel, levelNeeds, reviewHasVote, servingPlan } from '../skill-check/quota';
 import { recordSkip, type SkipStore } from '../skips';
 import { OverrideWriteError } from './override-error';
 
@@ -499,14 +499,22 @@ export async function nextReview(
     now = new Date(),
     poolCap = DEFAULT_SKILL_CHECKS.poolCap,
     skipped = [],
-  }: { moderatorId: number; now?: Date; poolCap?: number; skipped?: readonly number[] }
+    level,
+  }: {
+    moderatorId: number;
+    now?: Date;
+    poolCap?: number;
+    skipped?: readonly number[];
+    /** Serve only reviews at this level (a `consensusValue`), under the same shares. */
+    level?: string | null;
+  }
 ): Promise<ReviewOffer | 'unreadable' | null> {
   const unreadable = 'unreadable' as const;
   const served = await failClosed<ReviewOffer | typeof unreadable | null>(
     db,
     'review-serve',
     async () => {
-      const plan = servingPlan(await levelNeeds(db, poolCap));
+      const plan = servingPlan(atLevel(await levelNeeds(db, poolCap), level));
       const passes = [
         { voted: true, levels: plan.finish.map((n) => n.level) },
         ...plan.start.map((n) => ({ voted: false, levels: [n.level] })),

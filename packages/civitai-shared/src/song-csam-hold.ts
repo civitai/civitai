@@ -37,6 +37,11 @@ export function confirmedLyricsHoldSql(image: string): string {
   return lyricsHoldSql(imageAlias(image), ['Confirmed']);
 }
 
+/** Whether the "Image" row aliased `image` is a song whose lyrics are under a live (Pending or Confirmed) csam hold. */
+export function liveLyricsHoldSql(image: string): string {
+  return lyricsHoldSql(imageAlias(image), ['Pending', 'Confirmed']);
+}
+
 /** Image ids as an int[] literal; throws on anything but positive int4 values, since it is spliced. */
 function idArray(ids: number[]): string {
   for (const id of ids)
