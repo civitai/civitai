@@ -102,6 +102,10 @@ const listed = async (canAccessUserChallenges: boolean) => {
   return items.map((c) => c.id).sort();
 };
 
+/**
+ * The winners list (getCompletedChallengesWithWinners) shows only challenges the feed would: the
+ * scan gates and the user-challenge flag hold here too, against real SQL.
+ */
 describe('getCompletedChallengesWithWinners visibility', () => {
   it('lists only scanned challenges with a scanned, non-POI cover', async () => {
     expect(await listed(true)).toEqual([VISIBLE, USER_SCANNED]);
