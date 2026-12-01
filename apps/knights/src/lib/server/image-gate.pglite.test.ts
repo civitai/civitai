@@ -177,16 +177,6 @@ describe('"KnightsImageGate"', () => {
     expect(answers.get(2)).toMatchObject({ servable: true, sweepServable: true });
   });
 
-  it('keeps an image with the pHash of an image a CsamReport lists from players, and open to the sweeps', async () => {
-    await seedImage(pg, 1);
-    await seedImage(pg, 2);
-    await pg.query(`UPDATE "Image" SET "pHash" = 4242 WHERE id IN (1, 2)`);
-    await pg.query(
-      `INSERT INTO "CsamReport" ("images") VALUES (jsonb_build_array(jsonb_build_object('id',2)))`
-    );
-    expect((await fromView([1])).get(1)).toMatchObject({ servable: false, sweepServable: true });
-  });
-
   it('never puts an image out of a column for one reason alone, and every column but sweepServable and modReviewContent implies servable', async () => {
     const reasonsOut = new Map<ImageGateColumn, Set<string>>(
       IMAGE_GATE_COLUMNS.map((c) => [c, new Set()])

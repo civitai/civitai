@@ -3057,6 +3057,12 @@ describe('countOpenServableKnightItems', () => {
     await pg.query(`UPDATE "Image" SET "poi"=true WHERE id=23`);
     await pg.query(`UPDATE "Image" SET "needsReview"='minor' WHERE id=24`);
     await pg.query(`UPDATE "KnightsQueueItem" SET "minRank"='Templar' WHERE "imageId"=25`);
+    await image(27);
+    await item(27);
+    await pg.query(`INSERT INTO "ScanLabelItem" (id, "imageId") VALUES (27, 27)`);
+    await pg.query(
+      `INSERT INTO "ScanLabelFlag" ("itemId","source","flaggerVersion","workflowId","flaggedAt","snapshot") VALUES (27,'t','1','wf-csam',now(),'{"csam":"true"}')`
+    );
 
     expect(await countOpenServableKnightItems(mainAppDb, 100)).toBe(2);
     expect(await countOpenServableKnightItems(mainAppDb, 1)).toBe(1);

@@ -1,8 +1,7 @@
 -- "KnightsImageGate", regenerated so "servable" also leaves out an image with a CSAM signal (`csamSignalImageSql`,
--- packages/civitai-shared/src/held-media.ts) or on a url a CsamReport lists (`reportListedUrlSql`,
--- packages/civitai-shared/src/held-url.ts), through the skill-check exclusions `csam-signal` and `reported-image`.
--- "sweepServable" is unchanged, so a sweep does not close an item that waits on that decision. Same columns in the same
--- order, so CREATE OR REPLACE keeps the grants on the view.
+-- packages/civitai-shared/src/held-media.ts), through the skill-check exclusion `csam-signal`. "sweepServable" is
+-- unchanged, so a sweep does not close an item that waits on that decision. Same columns in the same order, so
+-- CREATE OR REPLACE keeps the grants on the view.
 --
 -- Apply MANUALLY, per environment, as the owner of "Image" (SET ROLE <owner>), never as a superuser, after
 -- 20271210120200_knights_image_gate_csam_comma_list. Re-runnable. The SQL between the generated markers is
@@ -93,45 +92,7 @@ select "img"."id" as "imageId", COALESCE((((("img"."type" = 'image' and "img"."n
         )
       )
     )
-  ), false) and NOT (
-    EXISTS (SELECT 1 FROM "Image" rl_i WHERE rl_i.url = img."url" AND rl_i.id = ANY(ARRAY(SELECT CASE WHEN rl_ids.id ~ '^[0-9]{1,18}$' THEN (rl_ids.id)::bigint END
-  FROM (SELECT listed.id FROM (
-    SELECT CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END AS id
-    FROM "CsamReport" lr
-    CROSS JOIN LATERAL jsonb_array_elements(
-      CASE WHEN jsonb_typeof(lr.images) = 'array' THEN lr.images ELSE '[]'::jsonb END
-    ) le
-  ) listed
-  WHERE listed.id IS NOT NULL) rl_ids)))
-    OR EXISTS (
-      SELECT 1 FROM "ImageCdnModeratorDelete" rl_d
-      WHERE rl_d.url = img."url" AND rl_d."imageId" = ANY(ARRAY(SELECT CASE WHEN rl_ids.id ~ '^[0-9]{1,18}$' THEN (rl_ids.id)::bigint END
-  FROM (SELECT listed.id FROM (
-    SELECT CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END AS id
-    FROM "CsamReport" lr
-    CROSS JOIN LATERAL jsonb_array_elements(
-      CASE WHEN jsonb_typeof(lr.images) = 'array' THEN lr.images ELSE '[]'::jsonb END
-    ) le
-  ) listed
-  WHERE listed.id IS NOT NULL) rl_ids))
-    )
-    OR EXISTS (
-      SELECT 1 FROM "Image" rl_p
-      -- ARRAY(...) is uncorrelated, so it is computed once per statement, not per outer row.
-      WHERE rl_p.url = img."url" AND rl_p."pHash" = ANY(ARRAY(
-        SELECT rl_x."pHash" FROM "Image" rl_x
-        WHERE rl_x.id IN (SELECT CASE WHEN rl_ids.id ~ '^[0-9]{1,18}$' THEN (rl_ids.id)::bigint END
-  FROM (SELECT listed.id FROM (
-    SELECT CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END AS id
-    FROM "CsamReport" lr
-    CROSS JOIN LATERAL jsonb_array_elements(
-      CASE WHEN jsonb_typeof(lr.images) = 'array' THEN lr.images ELSE '[]'::jsonb END
-    ) le
-  ) listed
-  WHERE listed.id IS NOT NULL) rl_ids) AND rl_x."pHash" IS NOT NULL
-      ))
-    )
-  )), false) as "servable", COALESCE(("img"."type" = 'image' and "img"."nsfwLevel" not in (0, 32) and "img"."ingestion" != 'Blocked' and "img"."blockedFor" is null and "img"."needsReview" is null and "img"."acceptableMinor" = false and "img"."poi" = false and "img"."minor" = false and "img"."tosViolation" = false and /* servable-image-content */ true and NOT COALESCE((
+  ), false)), false) as "servable", COALESCE(("img"."type" = 'image' and "img"."nsfwLevel" not in (0, 32) and "img"."ingestion" != 'Blocked' and "img"."blockedFor" is null and "img"."needsReview" is null and "img"."acceptableMinor" = false and "img"."poi" = false and "img"."minor" = false and "img"."tosViolation" = false and /* servable-image-content */ true and NOT COALESCE((
     img."needsReview" = 'csam'
     OR EXISTS (
       SELECT 1 FROM unnest(string_to_array(img."blockedFor", ',')) AS mw_reason(value)

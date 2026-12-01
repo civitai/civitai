@@ -3,6 +3,7 @@ import type { DB } from '@civitai/db-schema/kysely';
 import * as shared from '@civitai/shared';
 import {
   CSAM_REPORT_LISTED_IMAGE_IDS_SQL,
+  csamSignalImageSql,
   heldImageKnownSql,
   sharedFileHeldImageSql,
 } from '@civitai/shared/held-media';
@@ -313,8 +314,8 @@ export const servableImage = (eb: ExpressionBuilder<Joined, 'img' | 'p'>) =>
 
 /**
  * Open Knight-stage rating items that players can be served, counted up to `limit` (the intake cap reads `maxOpen + 1`).
- * Items whose image fails `servableImage` cannot be judged, so they must not fill the cap and pause intake while players
- * run out of work.
+ * Items whose image fails `servableImage`, or carries a CSAM signal (which keeps it from players in "KnightsImageGate"),
+ * cannot be judged, so they must not fill the cap and pause intake while players run out of work.
  */
 export async function countOpenServableKnightItems(db: Kysely<DB>, limit: number): Promise<number> {
   const row = await readWithoutJit(db, (trx) =>
@@ -329,6 +330,7 @@ export async function countOpenServableKnightItems(db: Kysely<DB>, limit: number
           .where('i.minRank', '=', 'Knight')
           .where('i.questionKey', '=', KNIGHTS_NSFW_LEVEL_QUESTION)
           .where(servableImage)
+          .where(sql<SqlBool>`NOT COALESCE(${sql.raw(csamSignalImageSql('img'))}, false)`)
           .limit(limit)
           .as('open')
       )

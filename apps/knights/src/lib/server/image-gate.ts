@@ -34,14 +34,9 @@ export type ImageGateColumn = (typeof IMAGE_GATE_COLUMNS)[number];
  * (`imageGateViewSql`); the main app and the moderator app keep reading the tables directly.
  */
 export const imageGateColumns: Record<ImageGateColumn, (eb: Builder) => Expression<SqlBool>> = {
-  // A CSAM signal or a CSAM-report listing keeps an image from players until Scan Labels or a
-  // moderator decides it. Not in `sweepServable`: a sweep reading it would close the undecided items.
-  servable: (eb) =>
-    eb.and([
-      servableImageFromTables(eb),
-      skillCheckExclusion('csam-signal')(eb),
-      skillCheckExclusion('reported-image')(eb),
-    ]),
+  // A CSAM signal keeps an image from players until Scan Labels or a moderator decides it. Not in
+  // `sweepServable`: a sweep reading it would close the undecided items.
+  servable: (eb) => eb.and([servableImageFromTables(eb), skillCheckExclusion('csam-signal')(eb)]),
   sweepServable: servableImageContentFromTables,
   skillCheckEligible: (eb) =>
     eb.and([servableImageFromTables(eb), ...gateExclusions(false).map((clause) => clause(eb))]),
