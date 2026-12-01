@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { Actions, PageServerLoad } from './$types';
 import { parseQuery } from '$lib/server/query';
 import { BLOCKLIST_TYPES } from '$lib/blocklist';
+import { normalizeScanTagName } from '@civitai/shared/scan-tag-names';
 import { callModEndpoint } from '$lib/server/user-actions.service';
 import { whitelistWords } from '@civitai/mod-utils/profanity/lists';
 import { allowedWordsWarning, inertEntries, inertEntriesError, parseRowId } from './form';
@@ -92,11 +93,8 @@ export const actions: Actions = {
     const type = String(form.get('type') ?? '');
     const id = parseRowId(form.get('id'));
     const parsed = parseItems(form.get('blocklist'));
-    // Spelled as the scan stores tag names, or an entry could never match one.
-    const items =
-      type === 'ScanMinorReviewTag'
-        ? parsed.map((item) => item.toLowerCase().replace(/_/g, ' '))
-        : parsed;
+    // unknownTagNames compares exact stored names, so normalize before validating and saving.
+    const items = type === 'ScanMinorReviewTag' ? parsed.map(normalizeScanTagName) : parsed;
 
     if (!isType(type)) return fail(400, { error: 'Invalid blocklist type.' });
     if (id === null) return fail(400, { error: 'Invalid blocklist row.' });

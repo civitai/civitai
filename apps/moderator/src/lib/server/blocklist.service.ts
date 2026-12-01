@@ -3,6 +3,7 @@ import type { DB } from '@civitai/db-schema/kysely';
 import { REDIS_KEYS, type RedisKeyTemplateCache } from '@civitai/redis';
 import { bustKeyBestEffort } from './cache';
 import { dbRead, dbWrite } from './db';
+import { IMAGE_TAGGER_SOURCES } from '@civitai/shared/scan-tag-names';
 import { recordModActivity } from './mod-activity';
 import { logToAxiom } from './axiom';
 import { getRedis } from './redis';
@@ -150,7 +151,7 @@ export async function unknownTagNames(names: string[]): Promise<string[]> {
           .select('toi.tagId')
           .whereRef('toi.tagId', '=', 't.id')
           .where('toi.automated', '=', true)
-          .where('toi.source', 'in', ['WD14', 'Rekognition'])
+          .where('toi.source', 'in', [...IMAGE_TAGGER_SOURCES])
       )
     )
     .execute();

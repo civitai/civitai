@@ -2,6 +2,7 @@ import type { NsfwLevel } from '~/server/common/enums';
 import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { TagSource } from '~/shared/utils/prisma/enums';
 import { isMinorRestrictedLevel } from '@civitai/shared/minor-content-gate';
+import { IMAGE_TAGGER_SOURCES, normalizeScanTagName } from '@civitai/shared/scan-tag-names';
 import { styleTags, tagsNeedingReview } from '~/libs/tags';
 
 const tagCombos: ComputedTagCombo[] = [
@@ -339,7 +340,7 @@ export function getConditionalTagsForReview<T extends { name: string; confidence
 }
 
 type ScanTag = { name: string; source: TagSource };
-const imageTaggerSources: TagSource[] = [TagSource.WD14, TagSource.Rekognition];
+const imageTaggerSources: readonly TagSource[] = IMAGE_TAGGER_SOURCES;
 
 /**
  * Whether a scan's tags send the image to minor review. Rated R and above, a minor tag does.
@@ -373,7 +374,6 @@ export function scanTagsNeedMinorReview({
     !promptTags.some(isMinorTag);
   if (!signalsRead) return !tags.some((tag) => styleTags.includes(tag.name));
 
-  // Stored tagger tag names use spaces where the tagger's own names use underscores.
-  const signals = new Set(signalTags.map((name) => name.toLowerCase().replace(/_/g, ' ')));
-  return imageTags.some((tag) => signals.has(tag.name.toLowerCase()));
+  const signals = new Set(signalTags.map(normalizeScanTagName));
+  return imageTags.some((tag) => signals.has(normalizeScanTagName(tag.name)));
 }
