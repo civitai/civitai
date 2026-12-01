@@ -13,7 +13,12 @@ import {
   servableImageContent as servableImageContentFromTables,
 } from '@civitai/db/knights';
 import { inlineSql, offlineDb } from './offline-sql';
-import { gateExclusions, minorSignalScan, skillCheckExclusion } from './skill-check/exclusions';
+import {
+  gateExclusions,
+  minorSignalLevel,
+  minorSignalScan,
+  skillCheckExclusion,
+} from './skill-check/exclusions';
 
 type Joined = DB & { img: DB['Image']; p: DB['Post'] };
 type Builder = ExpressionBuilder<Joined, 'img' | 'p'>;
@@ -95,16 +100,18 @@ export function labelStoreImageFlagsSql(): string {
 }
 
 /**
- * The CSAM and minor legs the gate reads, as SQL over `img`, true when none holds the image: `imageNotCsamHeld`, the
- * 'csam-signal', 'reported-image' and 'minor-or-poi-model' exclusions, `minorSignalScan`, and no pHash twin of a held
- * image (`heldPHashTwinSql`). Every leg reads its report and hash sets once per statement or by an index probe per row.
- * Written into the label store's migration like `labelStoreImageFlagsSql`.
+ * The CSAM and minor legs the gate reads (`imageNotCsamHeld`, the 'csam-signal', 'reported-image' and
+ * 'minor-or-poi-model' exclusions, `minorSignalScan`), plus two the gate does not read: `minorSignalLevel`, which every
+ * skill-check caller ANDs in, and a pHash twin of a held image (`heldPHashTwinSql`). As SQL over `img`, true when none
+ * holds the image. A training-data exclusion only. Written into the label store's migration like
+ * `labelStoreImageFlagsSql`.
  */
 export function labelStoreHeldSql(): string {
   return imagePredicateSql((eb) => [
     ...imageNotCsamHeld(),
     ...LABEL_STORE_EXCLUSIONS.map((name) => skillCheckExclusion(name)(eb)),
     minorSignalScan(eb),
+    minorSignalLevel(eb),
     sql<SqlBool>`NOT ${sql.raw(heldPHashTwinSql('img'))}`,
   ]);
 }

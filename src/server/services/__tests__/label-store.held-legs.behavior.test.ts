@@ -1,5 +1,6 @@
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { childBrowsingTagIds, NsfwLevel } from '@civitai/shared';
 import { bootLabelStore } from './label-store.fixture';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
@@ -8,7 +9,7 @@ vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
  * An image the gate holds for CSAM or minor content leaves training at read time, before any sweep or new label, and
  * comes back when the hold lifts. Migration 20271231190000_label_store_held_legs, whose legs `labelStoreHeldSql`
  * (apps/knights) generates. The labelled image has no pHash unless a case gives it one, so the pHash twin leg stays
- * out of every case but its own.
+ * out of every case but its own. Why each leg is here: docs/features/label-store.md (Reading).
  */
 
 const db = { pg: null as unknown as PGlite };
@@ -33,7 +34,7 @@ beforeEach(async () => {
   await db.pg.exec(`
     TRUNCATE label_store.subject, label_store.change, label_store.record_failure RESTART IDENTITY CASCADE;
     TRUNCATE "Image", "CsamReport", "BlockedImage", "ImageCdnModeratorDelete", "ImageResourceNew",
-      "ModelVersion", "Model" RESTART IDENTITY CASCADE;
+      "ModelVersion", "Model", "TagsOnImageDetails" RESTART IDENTITY CASCADE;
   `);
   await db.pg.query(`INSERT INTO "Image" ("id", "userId", "url") VALUES ($1, $2, 'u-501')`, [
     IMAGE,
@@ -181,6 +182,31 @@ describe('a minor signal', () => {
   ])('%s: leaves training', async (_name, signal) => {
     await run(signal);
     await expectHeldAtReadTime();
+  });
+
+  it.each([
+    ['unrated', 0],
+    ['R', NsfwLevel.R],
+    ['X', NsfwLevel.X],
+  ])(
+    'a child tag on a %s image: leaves training, and returns when the tag goes',
+    async (_n, level) => {
+      await run(`UPDATE "Image" SET "nsfwLevel" = ${level} WHERE "id" = ${IMAGE};
+      INSERT INTO "TagsOnImageDetails" VALUES (${IMAGE}, ${childBrowsingTagIds[0]}, false);`);
+      await expectHeldAtReadTime();
+
+      await run(`DELETE FROM "TagsOnImageDetails"`);
+      expect(await trainable()).toEqual(IN);
+    }
+  );
+
+  it.each([
+    ['on a PG image', NsfwLevel.PG, false],
+    ['disabled, on an R image', NsfwLevel.R, true],
+  ])('a child tag %s holds nothing (the control)', async (_n, level, disabled) => {
+    await run(`UPDATE "Image" SET "nsfwLevel" = ${level} WHERE "id" = ${IMAGE};
+      INSERT INTO "TagsOnImageDetails" VALUES (${IMAGE}, ${childBrowsingTagIds[0]}, ${disabled});`);
+    expect(await trainable()).toEqual(IN);
   });
 
   it.each(['minor', 'poi'])(

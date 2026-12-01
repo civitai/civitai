@@ -36,6 +36,7 @@ const SOURCE_TABLES = `
     "needsReview" text,
     "blockedFor" text,
     "ingestion" text NOT NULL DEFAULT 'Scanned',
+    "nsfwLevel" integer NOT NULL DEFAULT 1,
     "minor" boolean NOT NULL DEFAULT false,
     "acceptableMinor" boolean NOT NULL DEFAULT false,
     "poi" boolean NOT NULL DEFAULT false
@@ -45,6 +46,12 @@ const SOURCE_TABLES = `
     "userId" integer,
     "images" jsonb NOT NULL DEFAULT '[]',
     "details" jsonb NOT NULL DEFAULT '{}'
+  );
+  CREATE TABLE "TagsOnImageDetails" (
+    "imageId" integer NOT NULL,
+    "tagId" integer NOT NULL,
+    "disabled" boolean NOT NULL DEFAULT false,
+    PRIMARY KEY ("imageId", "tagId")
   );
   CREATE TABLE "BlockedImage" ("hash" bigint PRIMARY KEY, "reason" text NOT NULL);
   CREATE TABLE "ImageCdnModeratorDelete" (

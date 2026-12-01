@@ -2,7 +2,10 @@ import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { heldImageSql, heldPHashTwinSql } from '@civitai/shared/held-media';
 
-/** `heldPHashTwinSql` run against the columns it reads: a copy of held bytes under another url. */
+/**
+ * `heldPHashTwinSql` run against the columns it reads: a copy of held bytes under another url. Read by
+ * `label_store.training_examples` (docs/features/label-store.md, Reading).
+ */
 
 const db = { pg: null as unknown as PGlite };
 
