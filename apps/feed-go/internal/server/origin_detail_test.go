@@ -37,6 +37,9 @@ func TestErrOriginForNamesTheBranch(t *testing.T) {
 		{"a cookie beside a query token", allowed, http.MethodGet, path + "&token=k", map[string]string{"Cookie": auth.SessionCookieBase + "=x"}, "credential-cookie", false},
 		{"a Referer Go reads otherwise", allowed, http.MethodGet, path, map[string]string{"Referer": "https://site.example.test/tag/100%"}, "headers", false},
 		{"a batch before a credential", allowed, http.MethodGet, path + "&batch=1&token=k", nil, "batch", false},
+		{"no allow-list before the method", nil, http.MethodPost, path, nil, "no-allowlist", false},
+		{"a credential before the headers", allowed, http.MethodGet, path + "&token=k", map[string]string{"Referer": "https://site.example.test/tag/100%"}, "credential-token", false},
+		{"a cookie before an Authorization header", allowed, http.MethodGet, path, map[string]string{"Cookie": auth.SessionCookieBase + "=x", "Authorization": "Bearer k"}, "credential-cookie", false},
 	} {
 		r := httptest.NewRequest(c.method, c.target, nil)
 		for k, v := range c.headers {
