@@ -16,13 +16,13 @@ export const SPARTEO_PLACEMENTS = {
 export type SparteoPlacementName = keyof typeof SPARTEO_PLACEMENTS;
 
 export type SparteoPlacementProps = Omit<AdFrameProps, 'sizes' | 'lutSizes' | 'style'> & {
-  /** Replaces the default tint, e.g. to match the section the placement sits in. */
+  /** Overrides the default tint. */
   background?: string;
 };
 
 /**
- * An empty, tinted box that reserves the placement's height; Sparteo finds it by class and inserts
- * the ad. The tint keeps a smaller ad in a larger slot from leaving a bare gap.
+ * An empty box that reserves the placement's height; Sparteo finds it by class and inserts the ad.
+ * The tint fills the gap when a smaller ad lands in a larger slot.
  */
 export function SparteoPlacement({
   placement,

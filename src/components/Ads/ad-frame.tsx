@@ -1,12 +1,9 @@
 import clsx from 'clsx';
 import type { CSSProperties, ReactNode } from 'react';
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { useAdsContext } from '~/components/Ads/AdsProvider';
 import { SupportUs } from '~/components/Ads/SupportUs';
-import {
-  useContainerContext,
-  useContainerProviderStore,
-} from '~/components/ContainerProvider/ContainerProvider';
+import { useContainerContext } from '~/components/ContainerProvider/ContainerProvider';
 import { useScrollAreaRef } from '~/components/ScrollArea/ScrollAreaContext';
 
 export type AdSize = [width: number, height: number];
@@ -141,6 +138,10 @@ function useAdSizes({
   return adSizes;
 }
 
+/**
+ * Reserves the height for the container width with container queries rather than a measured width,
+ * so the server-rendered box already has it and nothing shifts when the page hydrates.
+ */
 function AdunitLutStyles({
   className,
   style,
@@ -158,34 +159,31 @@ function AdunitLutStyles({
   children: ReactNode;
   preserveLayout: boolean;
 }) {
-  const { nodeRef, containerName } = useContainerContext();
-  const sizes = useContainerProviderStore(
-    useCallback((state) => {
-      const inlineSize = state[containerName]?.inlineSize ?? nodeRef.current?.offsetWidth ?? 0;
-      return lutSizes.find(([[minWidth, maxWidth]]) => {
-        if (minWidth && inlineSize < minWidth) return false;
-        if (maxWidth && inlineSize > maxWidth) return false;
-        return true;
-      })?.[1];
-    }, [])
-  );
+  const { containerName } = useContainerContext();
+  const id = `ad-${useId().replace(/[^a-zA-Z0-9]/g, '')}`;
+  // Reversed: in CSS the last matching rule wins, and the first entry should.
+  const rules = preserveLayout
+    ? [...lutSizes]
+        .reverse()
+        .map(([[minWidth, maxWidth_], sizes]) => {
+          const conditions = [
+            minWidth ? `(min-width: ${minWidth}px)` : null,
+            maxWidth_ ? `(max-width: ${maxWidth_}px)` : null,
+          ].filter(Boolean);
+          const rule = `.${id} { min-height: ${getMaxHeight(sizes, { maxHeight, maxWidth })}px; }`;
+          return conditions.length
+            ? `@container ${containerName} ${conditions.join(' and ')} { ${rule} }`
+            : rule;
+        })
+        .join('\n')
+    : '';
 
   return (
-    <div
-      className={className}
-      style={
-        preserveLayout && sizes
-          ? {
-              ...style,
-              minHeight: getMaxHeight(sizes, {
-                maxHeight,
-                maxWidth,
-              }),
-            }
-          : style
-      }
-    >
-      {children}
-    </div>
+    <>
+      {rules && <style>{rules}</style>}
+      <div className={clsx(id, className)} style={style}>
+        {children}
+      </div>
+    </>
   );
 }

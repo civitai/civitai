@@ -22,20 +22,14 @@ function adPlacement(placement: SparteoPlacementName, DirectUnit: ComponentType<
   return AdPlacement;
 }
 
-function sparteoOnlyPlacement(placement: SparteoPlacementName) {
-  function AdPlacement(props: SparteoPlacementProps) {
-    const { useDirectAds } = useAdsContext();
-    return useDirectAds ? null : <SparteoPlacement placement={placement} {...props} />;
-  }
-  return AdPlacement;
-}
-
 export const AdBanner = adPlacement('banner', AdUnitTop);
 export const AdSideTall = adPlacement('side-tall', AdUnitSide_1);
 export const AdSide = adPlacement('side', AdUnitSide_2);
 export const AdFeed = adPlacement('feed', AdUnitIncontent_1);
-// .com only: under the model version's download section, which .red leaves without an ad.
-export const AdSideTallComOnly = sparteoOnlyPlacement('side-tall');
+export function AdSideTallComOnly(props: SparteoPlacementProps) {
+  const { useDirectAds } = useAdsContext();
+  return useDirectAds ? null : <SparteoPlacement placement="side-tall" {...props} />;
+}
 
 // Sparteo monetises post pages with its own sticky formats only, so this banner is .red-only for now.
 export function AdPostBanner(props: DirectUnitProps) {

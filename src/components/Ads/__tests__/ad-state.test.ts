@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AdStateInput } from '~/components/Ads/ad-state';
-import { resolveAdState } from '~/components/Ads/ad-state';
+import { getAdViewStatus, resolveAdState } from '~/components/Ads/ad-state';
 
 const com: AdStateInput = {
   outwardTrafficAllowed: true,
@@ -8,15 +8,15 @@ const com: AdStateInput = {
   isMember: false,
   allowAds: false,
   adFreeRoute: false,
-  consent: { required: false, allowed: true },
+  consent: { required: false, allowed: true, rejected: false },
   useDirectAds: false,
   gated: false,
   mounted: true,
 };
 const red: AdStateInput = { ...com, useDirectAds: true };
 
-const ca = (allowed: boolean) => ({ required: true, allowed });
-const regionPending = { required: false, allowed: false };
+const ca = (allowed: boolean, rejected = false) => ({ required: true, allowed, rejected });
+const regionPending = { required: false, allowed: false, rejected: false };
 
 describe('resolveAdState', () => {
   it.each([
@@ -25,6 +25,7 @@ describe('resolveAdState', () => {
       com,
       {
         showAds: true,
+        adTagAllowed: true,
         consentTag: true,
         sparteoTag: true,
         directAdsProbe: false,
@@ -38,7 +39,12 @@ describe('resolveAdState', () => {
     [
       'California before consent',
       { ...com, consent: ca(false) },
-      { showAds: false, consentTag: true, sparteoTag: false },
+      { showAds: true, adTagAllowed: false, consentTag: true, sparteoTag: false },
+    ],
+    [
+      'California after rejecting consent',
+      { ...com, consent: ca(false, true) },
+      { showAds: true, adTagAllowed: false, consentTag: false, sparteoTag: false },
     ],
     [
       'California after consent',
@@ -48,12 +54,12 @@ describe('resolveAdState', () => {
     [
       'region pending',
       { ...com, consent: regionPending },
-      { showAds: false, consentTag: false, sparteoTag: false },
+      { showAds: false, adTagAllowed: false, consentTag: false, sparteoTag: false },
     ],
     [
       'gated page',
       { ...com, gated: true },
-      { showAds: false, consentTag: true, sparteoTag: false, gatedPage: true },
+      { showAds: false, adTagAllowed: false, consentTag: true, sparteoTag: false, gatedPage: true },
     ],
     [
       'member who turned ads off',
@@ -73,12 +79,12 @@ describe('resolveAdState', () => {
     [
       'blocking browser',
       { ...com, browserBlocked: true },
-      { showAds: false, consentTag: false, sparteoTag: false },
+      { showAds: true, adTagAllowed: false, consentTag: false, sparteoTag: false },
     ],
     [
       'local origin',
       { ...com, outwardTrafficAllowed: false },
-      { showAds: false, consentTag: false, sparteoTag: false },
+      { showAds: true, adTagAllowed: false, consentTag: false, sparteoTag: false },
     ],
     [
       '.red visitor',
@@ -95,7 +101,39 @@ describe('resolveAdState', () => {
       { ...red, isMember: true },
       { showAds: false, directAdsProbe: false },
     ],
+    [
+      '.red in a blocking browser',
+      { ...red, browserBlocked: true },
+      { showAds: false, directAdsProbe: false },
+    ],
+    [
+      '.red on a local origin',
+      { ...red, outwardTrafficAllowed: false },
+      { showAds: false, directAdsProbe: false },
+    ],
+    [
+      '.red before consent',
+      { ...red, consent: ca(false) },
+      { showAds: false, directAdsProbe: false },
+    ],
   ])('%s', (_name, input, expected) => {
     expect(resolveAdState(input)).toMatchObject(expected);
+  });
+});
+
+describe('getAdViewStatus', () => {
+  const served = { useDirectAds: false, adsEnabled: true, adsBlocked: false, adTagAllowed: true };
+  it.each([
+    ['tag loads', served, 'Served'],
+    ['tag blocked', { ...served, adsBlocked: true }, 'Blocked'],
+    ['placement but no tag (before consent)', { ...served, adTagAllowed: false }, 'Off'],
+    [
+      'no placement, even in a blocking browser',
+      { ...served, adsEnabled: false, adsBlocked: true },
+      'Off',
+    ],
+    ['.red', { ...served, useDirectAds: true }, 'Off'],
+  ])('%s', (_name, ads, expected) => {
+    expect(getAdViewStatus(ads)).toBe(expected);
   });
 });

@@ -2,26 +2,38 @@
 
 ## Ad Providers
 
-| Provider            | Purpose                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Script                                                        |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------- |
-| Sparteo             | Primary programmatic ads (.com). The consent prompt is Google's CMP (Privacy & messaging), loaded in `AdsProvider.tsx`. The tag loads alongside it, as Sparteo asks: where its config says GDPR applies, the tag holds bidding until the CMP answers (up to 10s, or 10 min while the message is on screen), then proceeds with whatever consent it has, passing the consent string to its Prebid build. The tag never loads on a gated page, and a gated page reached by client-side navigation after it loaded reloads without it; per-page hides (POI, minor, `hideAds`) remove our own placements and push `no_ad: true` to the tag. Page `_vars` (`page_type`) are read after the tag's first second only in its SPA (dynamic) mode, enabled on Sparteo's side | `www.flashb.id/universal/<site id>.js` (in `AdsProvider.tsx`) |
-| Civitai Ads         | Direct ads on .red (`CivitaiAdUnit`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `advertising.civitai.com/api/v1/serve`                        |
-| Kontext (Megabrain) | AI-powered contextual ads                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `server.megabrain.co/sdk/js`                                  |
+| Provider            | Purpose                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Script                                                        |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| Sparteo             | Primary programmatic ads (.com). The consent prompt is Google's CMP (Privacy & messaging), loaded in `AdsProvider.tsx`. The tag loads alongside it, as Sparteo asks: where its config says GDPR applies, the tag holds bidding until the CMP answers (up to 10s, or 10 min while the message is on screen), then proceeds with whatever consent it has, passing the consent string to its Prebid build. The tag never loads on a gated page, and a gated page reached by client-side navigation after it loaded reloads without it; on image detail, per-page hides (`image.poi`, `image.minor`, collection `hideAds`) remove our own placements and push `no_ad: true` to the tag; a POI model page hides only our placements. Page `_vars` (`page_type`) are read after the tag's first second only in its SPA (dynamic) mode, enabled on Sparteo's side | `www.flashb.id/universal/<site id>.js` (in `AdsProvider.tsx`) |
+| Civitai Ads         | Direct ads on .red (`CivitaiAdUnit`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | `advertising.civitai.com/api/v1/serve`                        |
+| Kontext (Megabrain) | AI-powered contextual ads                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `server.megabrain.co/sdk/js`                                  |
 
 ## Global Ad Enable/Disable Logic
 
-Ads render when **all** of these hold (`resolveAdState` in `ad-state.ts`):
+The rules live in `resolveAdState` (`ad-state.ts`).
+
+On .com, placements render wherever all of these hold, so their space is reserved from the first
+paint of a server-rendered page (on a shell boot, once the region arrives):
+
+- The user is not a member, or has turned ads on
+- The route is not ad-free (`ad-free-routes.ts`): `/moderator`, three blocked collections, `/gift/*`,
+  `/requests` pages and any path ending in `/edit`
+- The page is not ad-gated: NSFW content, or a page that sets `suppressAds`
+- The region is known (a shell boot learns it with the page's gate)
+
+The Sparteo tag also needs the rules below. Where it can't load, the box stays: blocked (an ad
+blocker, or Brave) it shows the support-us message, and before consent it stays empty.
 
 - Not served from a local origin unless `NEXT_PUBLIC_LOCAL_ADS_ENABLED=true` opts it in. Dev mode
   (`NODE_ENV=development`) gets the same ads as production once opted in
 - The browser is not Brave (it cosmetic-filters ad elements even when the tag loads)
 - Third-party consent is given where it is required (CIPA, California only). Google's consent tag
-  doesn't wait for it: it loads once the region is known, so Sparteo always has a CMP, while the
-  Sparteo tag, Google Analytics and embeds wait for acceptance
-- The user is not a member, or has turned ads on
-- The route is not ad-free (`ad-free-routes.ts`): `/moderator`, three blocked collections, `/gift/*`,
-  `/requests` pages and any path ending in `/edit`
-- On .com, the page is not ad-gated: NSFW content, or a page that sets `suppressAds`
+  doesn't wait for it: it loads once the region is known, so Sparteo always has a CMP, and stops once
+  a visitor rejects. The Sparteo tag, Google Analytics and embeds wait for acceptance. Either tag
+  counts as running ad code, so a `/requests` page reached by client-side navigation reloads
+
+On .red, the direct units request an ad as soon as they render, so placements render only where
+every rule above holds (the ad gate aside, which is .com only).
 
 Feeds also need a safe browsing level.
 
@@ -88,12 +100,12 @@ content area beside the generation sidebar); the reserved height uses the width 
 
 ### Model Page (`/models/[id]`)
 
-| Placement       | Component           | Notes                                                        |
-| --------------- | ------------------- | ------------------------------------------------------------ |
-| Top banner      | `AdBanner`          | In the suggested resources section                           |
-| Rail            | `AdSideTall`        | When the rail shows                                          |
-| Version sidebar | `AdSideTallComOnly` | Under the download section, .com only, hidden for POI models |
-| Version sidebar | `AdSide`            | In version details, hidden for POI models                    |
+| Placement       | Component           | Notes                                                                                                                   |
+| --------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Top banner      | `AdBanner`          | In the suggested resources section                                                                                      |
+| Rail            | `AdSideTall`        | When the rail shows                                                                                                     |
+| Version sidebar | `AdSideTallComOnly` | Under the download section (the review or publish controls on an unpublished version), .com only, hidden for POI models |
+| Version sidebar | `AdSide`            | In version details, hidden for POI models                                                                               |
 
 ### Post Detail
 

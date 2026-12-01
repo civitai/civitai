@@ -33,6 +33,8 @@ const GATED_RELOAD_KEY = 'civitai:gated-reload';
 export const AdsContext = createContext<{
   adsBlocked?: boolean;
   adsEnabled: boolean;
+  /** The ad tag may load: analytics reports an ad view only then. */
+  adTagAllowed: boolean;
   useDirectAds: boolean;
   username?: string;
 } | null>(null);
@@ -112,7 +114,7 @@ export function AdsProvider({
   const ads = useAdState(gated);
 
   useBrowserBlockDetection();
-  useRequestsRouteReload(ads.adsEnabled);
+  useRequestsRouteReload(ads.adsEnabled || ads.consentTag);
   useDirectAdsProbe(ads.directAdsProbe);
   useGatedPageReload(ads.gatedPage, ads.path);
   useSparteoPageVars(ads.sparteoTag, ads.pageType, ads.path, ads.noAdPage);
@@ -122,6 +124,7 @@ export function AdsProvider({
       value={{
         adsBlocked: ads.adsBlocked,
         adsEnabled: ads.showAds,
+        adTagAllowed: ads.adTagAllowed,
         useDirectAds: ads.useDirectAds,
         username: ads.username,
       }}
@@ -142,8 +145,8 @@ export function AdsProvider({
           <PrivacyUiDetector />
         </>
       )}
-      {/* Not gated on consent here: where GDPR applies, the tag holds bidding until the CMP answers
-          (or times out) and passes the consent string on. */}
+      {/* Waits only for CIPA consent. Under GDPR the tag holds bidding itself until the CMP answers
+          and passes the consent string on. */}
       {ads.sparteoTag && (
         <Script
           id="sparteo-tag"
@@ -160,7 +163,6 @@ export function AdsProvider({
   );
 }
 
-/** Gathers what the ad rules read and resolves them, plus the page facts the provider passes on. */
 function useAdState(gated: boolean) {
   const router = useRouter();
   const adsBlocked = useAdProviderStore((state) => state.adsBlocked);
@@ -186,12 +188,17 @@ function useAdState(gated: boolean) {
       isMember: currentUser?.isMember ?? false,
       allowAds,
       adFreeRoute: isAdFreeRoute(router.pathname, router.asPath),
-      consent: { required: consent.required, allowed: consent.allowed },
+      consent: {
+        required: consent.required,
+        allowed: consent.allowed,
+        rejected: consent.consent === 'rejected',
+      },
       useDirectAds,
       gated: gated || gateBlocked,
       mounted,
     }),
-    adsBlocked,
+    // Hidden elements count as blocked, so .com shows support-us.
+    adsBlocked: browserBlocked || adsBlocked,
     useDirectAds,
     username: currentUser?.username,
     noAdPage,
@@ -206,7 +213,8 @@ function PrivacyUiDetector() {
 }
 
 /** Some browsers (e.g. Brave) cosmetic-filter our ad elements even though the tag loads, so `onError`
- *  never fires and `adsBlocked` alone can't be trusted. Ads are disabled for those browsers. */
+ *  never fires and `adsBlocked` alone can't be trusted. They get no tag once detection settles, and
+ *  .com shows support-us. */
 function useBrowserBlockDetection() {
   useEffect(() => {
     // Shared with the web-push failure message — see `isBraveBrowser`.
@@ -218,12 +226,12 @@ function useBrowserBlockDetection() {
 
 /** Ad scripts loaded on an earlier page keep running after a client-side route change. A request page
  *  holds contact details or a case link, so reaching one that way reloads it without them. */
-function useRequestsRouteReload(adsEnabled: boolean) {
+function useRequestsRouteReload(scriptsLoaded: boolean) {
   const router = useRouter();
   const adsLoadedBefore = useRef(false);
   useEffect(() => {
-    if (adsEnabled) adsLoadedBefore.current = true;
-  }, [adsEnabled]);
+    if (scriptsLoaded) adsLoadedBefore.current = true;
+  }, [scriptsLoaded]);
   useEffect(() => {
     if (adsLoadedBefore.current && isRequestsRoute(router.pathname, router.asPath))
       window.location.reload();
