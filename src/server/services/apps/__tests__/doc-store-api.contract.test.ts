@@ -815,7 +815,7 @@ describe('the contract file', () => {
       hook_unavailable:
         'needs a hook source and a runner, which the request table cannot express yet; doc-store-api.hooks.test.ts',
       not_supported_here:
-        'raised only on the signed internal route, never the public one; doc-store-api.unchanged-writes.test.ts',
+        'the signed internal route (doc-store-api.unchanged-writes.test.ts), and an index query on a collection with a readHook (doc-store-api.read-hooks.test.ts), which the request table cannot express',
       stale_major:
         'raised only on the signed internal route, never the public one; doc-store-api.unchanged-writes.test.ts',
       removed:

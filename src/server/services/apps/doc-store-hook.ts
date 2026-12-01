@@ -233,7 +233,7 @@ function readResult(result: unknown): HookVerdict {
  */
 export async function postToHookRunner(
   config: HookRunnerConfig | null,
-  path: '/v1/check' | '/v1/remix/replay',
+  path: '/v1/check' | '/v1/remix/replay' | '/v1/read',
   payload: Record<string, unknown>,
   clientTimeoutMs: number,
   opts: {
