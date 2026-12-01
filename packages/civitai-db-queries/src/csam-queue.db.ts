@@ -81,7 +81,9 @@ export function outOfCsamQueuePending(image: string, setAside: SetAsideState) {
 /** Listed in any CSAM report on the image's owner, sent or not, whatever its send recorded: a
  *  moderator already chose to report it. */
 function listedInAnyCsamReport(image: string) {
-  if (!/^[a-z_][a-z0-9_]*$/i.test(image)) throw new Error(`Bad table alias: ${image}`);
+  // lr, le and listed are the shared listing's own aliases: one of them would bind inside it.
+  if (!/^[a-z_][a-z0-9_]*$/i.test(image) || /^(lr|le|listed)$/i.test(image))
+    throw new Error(`Bad table alias: ${image}`);
   return sql<boolean>`(${sql.ref(`${image}.id`)})::text in (${sql.raw(
     csamReportListedImageIdsSql((report) => `${report}."userId" = "${image}"."userId"`)
   )})`;
