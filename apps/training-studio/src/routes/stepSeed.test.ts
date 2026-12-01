@@ -79,6 +79,27 @@ describe('reseedRunParams', () => {
   });
 });
 
+describe('reseedRunParams, untouched or fresh', () => {
+  const prev = { trigger: '', loraType: 'character', seed: seed(14) };
+
+  it('returns the fresh seed when there is nothing stored', () => {
+    const r = kohyaNoobai();
+    const next = { trigger: 'x', loraType: 'character', seed: seed(28) };
+    expect(reseedRunParams(r, undefined, prev, next)).toEqual(
+      defaultRunParams(r, 'x', 'character', seed(28))
+    );
+  });
+
+  it('params wholly at the previous seed follow every field of the new one (trigger included)', () => {
+    const r = kohyaNoobai();
+    const existing = defaultRunParams(r, '', 'character', seed(14));
+    const next = { trigger: 'x', loraType: 'character', seed: seed(28) };
+    expect(reseedRunParams(r, existing, prev, next)).toEqual(
+      defaultRunParams(r, 'x', 'character', seed(28))
+    );
+  });
+});
+
 describe('exposureLevel', () => {
   it('is green at the 2x seed, amber from 3x, red from 6x, low under 0.6x', () => {
     expect(exposureLevel(70, 35)).toBe('ok');
