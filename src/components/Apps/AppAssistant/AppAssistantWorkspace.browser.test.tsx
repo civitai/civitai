@@ -5036,6 +5036,22 @@ describe('AppAssistantWorkspace on a phone: the chat docked on the Preview tab',
     expect(m.send).not.toHaveBeenCalled();
   });
 
+  test('🔴 a new chat the page starts while docked does not keep the cursor in the docked box', async () => {
+    await visitWithPreview();
+    // As the real chat: a new chat puts the cursor in its message box once it has drawn (after
+    // the switcher hands focus back to its button, 10ms after closing).
+    m.newChat.mockImplementation(() => {
+      setTimeout(
+        () => document.querySelector<HTMLElement>('[data-testid="chat-send"]')?.focus(),
+        50
+      );
+    });
+    await openFromSwitcher('app-bbbb');
+    await vi.waitFor(() => expect(m.newChat).toHaveBeenCalled());
+    await settle(200);
+    expect(chatPane().element().contains(document.activeElement)).toBe(false);
+  });
+
   test('CONTROL: the Chat tab shows the full chat, with no bar, as before', async () => {
     await visitWithPreview();
     await page.getByRole('radio', { name: 'Chat' }).click();

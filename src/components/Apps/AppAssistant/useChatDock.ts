@@ -1,3 +1,4 @@
+import type { MutableRefObject } from 'react';
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 
 /** What makes the chat's message box grow or shrink: typing, dictation, files, a notice above it. */
@@ -15,8 +16,7 @@ const SETTLE_MS = 300;
  * out right above its message box: measuring it needs nothing from inside the chat. The box moves it
  * as it grows; the chat's events that do that bubble out of it, so the pane re-measures on them.
  */
-export function useChatDock(docked: boolean) {
-  const paneRef = useRef<HTMLDivElement | null>(null);
+export function useChatDock(docked: boolean, paneRef: MutableRefObject<HTMLDivElement | null>) {
   const barRef = useRef<HTMLDivElement | null>(null);
 
   const measure = useCallback(() => {
@@ -41,7 +41,7 @@ export function useChatDock(docked: boolean) {
       void getComputedStyle(pane).clipPath;
       pane.dataset.dockMeasured = '';
     }
-  }, [docked]);
+  }, [docked, paneRef]);
 
   useLayoutEffect(measure);
 
@@ -73,7 +73,7 @@ export function useChatDock(docked: boolean) {
       cancelAnimationFrame(frame);
       timers.forEach(clearTimeout);
     };
-  }, [docked, measure]);
+  }, [docked, measure, paneRef]);
 
   return { paneRef, barRef, measure };
 }

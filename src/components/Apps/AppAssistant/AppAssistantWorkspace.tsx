@@ -144,6 +144,7 @@ import { showErrorNotification, showSuccessNotification } from '~/utils/notifica
 import { FORK_SETUP_MESSAGE } from '~/shared/constants/app-fork.constants';
 import { numberWithCommas } from '~/utils/number-helpers';
 import { trpc, trpcVanilla } from '~/utils/trpc';
+import { breakpoints } from '~/utils/tailwind';
 import classes from './AppAssistant.module.scss';
 
 const NO_MCP_SERVERS: ChatMcpServer[] = [];
@@ -208,6 +209,8 @@ export const RESUME_ASK_TIMEOUT_MS = 3 * 60_000;
 export const APP_START_POLL_MS = 3_000;
 /** How often the lists are read while an app the user put to sleep is being archived. */
 const GOING_TO_SLEEP_POLL_MS = 5_000;
+/** How long after the page starts a new chat its own focus of the message box is undone (docked). */
+const NEW_CHAT_FOCUS_MS = 1_000;
 /** How long the page keeps asking before it says the start is taking long and offers Check again. */
 export const APP_START_TIMEOUT_MS = 5 * 60_000;
 
@@ -404,6 +407,26 @@ export function AppAssistantWorkspace({
   // Whether a reply runs and when one lands, for the chat docked on the Preview tab (`DockedChatBar`).
   const replies = useReplyActivity(chatRef, chatReady);
   const { expectReply, forget: forgetReply } = replies;
+  // The chat is docked on the Preview tab (set below, where the layout is known).
+  const dockedRef = useRef(false);
+  const dockPaneRef = useRef<HTMLDivElement | null>(null);
+  /**
+   * A new chat the PAGE starts (not the user): the chat then puts the cursor in its message box. Docked
+   * on the Preview tab that box is on screen, and on a phone the focus opens the keyboard over the
+   * preview the user is looking at, so that one focus is undone (the hidden box of the Chat tab never
+   * took it).
+   */
+  const newChatQuietly = useCallback(() => {
+    const chat = chatRef.current;
+    if (!chat) return;
+    const pane = dockPaneRef.current;
+    const quiet = dockedRef.current && pane && !pane.contains(document.activeElement);
+    chat.newChat();
+    if (!quiet) return;
+    const blur = (event: FocusEvent) => (event.target as HTMLElement | null)?.blur?.();
+    pane.addEventListener('focusin', blur, { once: true });
+    setTimeout(() => pane.removeEventListener('focusin', blur), NEW_CHAT_FOCUS_MS);
+  }, []);
   const newChatFor = useRef<string | null>(null);
   const fork = useAppFork({
     sandboxes,
@@ -416,8 +439,8 @@ export function AppAssistantWorkspace({
   useEffect(() => {
     if (!chatReady || !newChatFor.current || newChatFor.current !== activeName) return;
     newChatFor.current = null;
-    chatRef.current?.newChat();
-  }, [chatReady, activeName]);
+    newChatQuietly();
+  }, [chatReady, activeName, newChatQuietly]);
   const dismissForkSetup = fork.dismissSetup;
 
   // On a visit the chat has already opened the chat used last before the app is picked, so the app's
@@ -426,22 +449,28 @@ export function AppAssistantWorkspace({
   userIdRef.current = userId;
   const chatOnReady = useRef<string | null>(null);
   const chatCheckFor = useRef<string | null>(null);
-  const followChat = useCallback((app: string, leavingApp: boolean) => {
-    chatOnReady.current = null;
-    chatCheckFor.current = null;
-    const chat = chatRef.current;
-    if (!chat) return;
-    const own = appChatOf(userIdRef.current, app);
-    if (own) chat.conversationId = own;
-    else if (leavingApp || appOfChat(userIdRef.current, chat.chatId) !== null) chat.newChat();
-  }, []);
-  const checkOpenedChat = useCallback((id: string | null) => {
-    const app = chatCheckFor.current;
-    if (!app || !id) return;
-    chatCheckFor.current = null;
-    const owner = appOfChat(userIdRef.current, id);
-    if (owner !== null && owner !== app) chatRef.current?.newChat();
-  }, []);
+  const followChat = useCallback(
+    (app: string, leavingApp: boolean) => {
+      chatOnReady.current = null;
+      chatCheckFor.current = null;
+      const chat = chatRef.current;
+      if (!chat) return;
+      const own = appChatOf(userIdRef.current, app);
+      if (own) chat.conversationId = own;
+      else if (leavingApp || appOfChat(userIdRef.current, chat.chatId) !== null) newChatQuietly();
+    },
+    [newChatQuietly]
+  );
+  const checkOpenedChat = useCallback(
+    (id: string | null) => {
+      const app = chatCheckFor.current;
+      if (!app || !id) return;
+      chatCheckFor.current = null;
+      const owner = appOfChat(userIdRef.current, id);
+      if (owner !== null && owner !== app) newChatQuietly();
+    },
+    [newChatQuietly]
+  );
   useEffect(() => {
     const own = chatOnReady.current;
     if (!chatReady || !own || !chatRef.current) return;
@@ -1667,11 +1696,14 @@ export function AppAssistantWorkspace({
    * Collapsed, it shows its bar and message box (dictation, send, the paused-app notice); open, about
    * half the screen of it, over the preview. Wide, the chat is beside the preview anyway.
    */
-  const wide = useMediaQuery('(min-width: 1024px)', false, { getInitialValueInEffect: false });
+  const wide = useMediaQuery(`(min-width: ${breakpoints.md})`, false, {
+    getInitialValueInEffect: false,
+  });
   const docked = paneShown && shownTab === 'preview' && !wide;
+  dockedRef.current = docked;
   const [dockOpen, setDockOpen] = useState(false);
   const [unread, setUnread] = useState(false);
-  const dock = useChatDock(docked);
+  const dock = useChatDock(docked, dockPaneRef);
   const seenLanded = useRef(replies.landed);
   useEffect(() => {
     if (replies.landed === seenLanded.current) return;
