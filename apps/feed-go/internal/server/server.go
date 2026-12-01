@@ -619,6 +619,14 @@ func (s *Server) compute(ctx context.Context, r *http.Request) (*computed, error
 	return out, nil
 }
 
+// galleryPorts are the gallery's switched input ports (feed.Config.Gallery); none without Deps.
+func (s *Server) galleryPorts() feed.GalleryPorts {
+	if s.Deps == nil {
+		return feed.GalleryPorts{}
+	}
+	return s.Deps.Config.Gallery
+}
+
 // galleryCacheable is createContext's policy for the gallery's answer: the public TTL only without a
 // session user (a banned user still has one) and without a verified crawler, unless
 // noEdgeCacheWhen(isViewerScopedImageFeed) lowers it for a viewer-scoped input.
@@ -646,7 +654,7 @@ func (s *Server) prepareViewer(ctx context.Context, r *http.Request) (feed.Reque
 	if err != nil {
 		return feed.Request{}, nil, fallback.Wrap("input-envelope", err)
 	}
-	in, err := feed.ParseGallery(raw, s.Deps.Config.Gallery)
+	in, err := feed.ParseGallery(raw, s.galleryPorts())
 	if err != nil {
 		return feed.Request{}, nil, err
 	}
