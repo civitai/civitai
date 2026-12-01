@@ -1422,7 +1422,7 @@ describe("bounty entry images and the owner's view, against the real image query
 
 // The held-media viewer rule (src/pages/api/mod/held-media): a moderator holding the csamReports
 // grant on a session or a full-access key, plus an uploader's own listed image on the same
-// credentials. Run through the bounty page and feed with the image query on an in-process Postgres.
+// credentials.
 describe('who the bounty reads serve a report-listed image', () => {
   const OWNER = 5;
   const UPLOADER = 30;
