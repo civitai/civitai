@@ -1,0 +1,58 @@
+import {
+  countModelFeedCacheWrite,
+  type ModelFeedCacheWriteKey,
+  type ModelFeedCacheWriteOutcome,
+} from '~/server/prom/model-feed-cache-writers.metrics';
+import { refreshPersonalLeadCandidates } from '~/server/services/model.service';
+import {
+  MODEL_NEW_CREATOR_BOARDS,
+  refreshModelNewCreatorBoard,
+} from '~/server/services/new-creators.service';
+import { createJob } from './job';
+
+/**
+ * Keeps two cache entries fresh that the Go feed service reads for model.getAll and never writes,
+ * which today only Node's own reads refresh:
+ *
+ * - `packed:caches:personal-hot-lead-candidates`: the personal Hot lead's global candidate list
+ *   (read with `FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1` / `_CURSOR` on). The Go service hands back a
+ *   page whose list is older than 5 minutes, so this runs every 3.
+ * - `packed:caches:new-creators:new_creators` and `…-red`: the models new-creators boards (read with
+ *   `FEED_GO_GETALL_SERVE_INPUT_NEW_CREATORS` on), rebuilt fresh each run.
+ *
+ * It runs BESIDE Node's on-demand writers and writes exactly what they write: the same functions'
+ * write paths (the same key, entry shape, TTL and refresh lock), so it changes no value a reader
+ * sees, only how stale an entry can get. Each key's outcome is counted
+ * (`model_feed_cache_writes_total{key,outcome}`), because a best-effort write that the cache refused
+ * and a run that found the lock held both end the run without an error. A key whose read throws is
+ * counted `error` and fails the run after the other keys are written.
+ */
+export const modelFeedCacheWritersJob = createJob(
+  'model-feed-cache-writers',
+  '*/3 * * * *',
+  async () => {
+    const outcomes: Partial<Record<ModelFeedCacheWriteKey, ModelFeedCacheWriteOutcome>> = {};
+    const errors: unknown[] = [];
+
+    try {
+      outcomes['personal-hot-lead-candidates'] = await refreshPersonalLeadCandidates();
+    } catch (err) {
+      outcomes['personal-hot-lead-candidates'] = 'error';
+      errors.push(err);
+    }
+
+    for (const boardId of MODEL_NEW_CREATOR_BOARDS) {
+      try {
+        outcomes[`new-creators:${boardId}`] = await refreshModelNewCreatorBoard(boardId);
+      } catch (err) {
+        outcomes[`new-creators:${boardId}`] = 'error';
+        errors.push(err);
+      }
+    }
+
+    for (const [key, outcome] of Object.entries(outcomes))
+      countModelFeedCacheWrite(key as ModelFeedCacheWriteKey, outcome);
+    if (errors.length) throw errors[0];
+    return outcomes;
+  }
+);
