@@ -8,7 +8,11 @@ import {
   TREE_FARM_CLAIM_END,
   TREE_FARM_MILESTONES,
 } from '~/server/events/tree-farm/boards.service';
-import { isCosmeticAvailable, isCosmeticWindowOpen } from '~/server/services/cosmetic.service';
+import {
+  cosmeticQueryPasses,
+  isCosmeticAvailable,
+  isCosmeticWindowOpen,
+} from '~/server/services/cosmetic.service';
 import {
   TREE_FARM_2026_EVENT as EVENT,
   TREE_FARM_2026_STARTS_AT as START,
@@ -205,5 +209,12 @@ describe('isCosmeticAvailable on an opened rung', () => {
     expect(await isCosmeticAvailable(idOf(0), BYSTANDER)).toBe(false);
     const [page] = await getMyTreeFarmMilestones(PARTICIPANT);
     expect(page.claimable).toBe(true);
+  });
+
+  // Every cosmetic's availableQuery goes through here: no row means not available, never a throw.
+  it('refuses when the stored query returns no row', async () => {
+    await expect(
+      cosmeticQueryPasses('SELECT true AS available WHERE ${userId} < 0', PARTICIPANT)
+    ).resolves.toBe(false);
   });
 });

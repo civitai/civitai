@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
+import { NsfwLevel } from '~/server/common/enums';
 import {
   getMyTreeFarmRanks,
   getTreeFarmLeaderboard,
@@ -9,6 +10,7 @@ import {
   TREE_FARM_CLAIM_END,
   TREE_FARM_MILESTONES,
 } from '~/server/events/tree-farm/boards.service';
+import { CosmeticFlag } from '~/shared/constants/cosmetic-flags.constants';
 import {
   TREE_FARM_2026_EVENT as EVENT,
   TREE_FARM_2026_STARTS_AT as START,
@@ -245,17 +247,51 @@ describe('refreshTreeFarmBoards gates', () => {
 describe('board reads', () => {
   it('gives equal counts the same rank and skips past them', async () => {
     await refreshTreeFarmBoards(AFTER_START, gates(false));
-    const board = await getTreeFarmLeaderboard({ board: 'ornaments' });
-    expect(board.rows.map((row) => [row.rank, row.count])).toEqual([
-      [1, 3],
-      [1, 3],
-      [3, 1],
-    ]);
     expect(await getMyTreeFarmRanks(3)).toEqual({
       ornaments: { rank: 3, count: 1 },
       trees: { rank: 1, count: 1 },
     });
     expect((await getMyTreeFarmRanks(1)).ornaments).toEqual({ rank: 1, count: 3 });
+  });
+
+  // A moderator's sticker rating that keeps an ornament off its tree keeps it off the board too.
+  it('leaves a kept-off ornament off the board', async () => {
+    const [RATED, UNRATED] = [77, 78];
+    await h.pg.query(
+      `UPDATE "Placement" SET data = data || jsonb_build_object('cosmeticId', $1::int) WHERE "placerId" = 3`,
+      [RATED]
+    );
+    await h.pg.query(
+      `UPDATE "Placement" SET data = data || jsonb_build_object('cosmeticId', $1::int) WHERE "placerId" = 1`,
+      [UNRATED]
+    );
+    const cosmetic = (id: number, flags: number) => ({
+      id,
+      name: `c${id}`,
+      type: 'ProfileDecoration',
+      data: {},
+      source: 'Event',
+      flags,
+    });
+    dbMock.dbRead.cosmetic.findMany.mockResolvedValue([
+      cosmetic(RATED, CosmeticFlag.SfwPlacementsOnly),
+      cosmetic(UNRATED, 0),
+    ] as never);
+    dbMock.dbRead.image.findMany.mockResolvedValue([
+      { id: TREE_IMAGE, nsfwLevel: NsfwLevel.R },
+    ] as never);
+
+    await refreshTreeFarmBoards(AFTER_START, gates(false));
+    expect(await boardCounts()).toEqual({
+      ornaments: [
+        [1, 3],
+        [1, 3],
+      ],
+      trees: [
+        [1, 1],
+        [1, 1],
+      ],
+    });
   });
 
   it('empties the live board when nobody counts any more', async () => {

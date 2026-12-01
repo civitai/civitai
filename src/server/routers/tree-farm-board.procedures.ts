@@ -72,7 +72,7 @@ export const treeFarmBoardProcedures = {
       await assertReadable(ctx);
       return getTreeFarmStarters();
     }),
-  // guardedProcedure for the same reason as placement.createSticker.
+  // guardedProcedure, not protectedProcedure: muted, banned and unverified accounts must not claim.
   claimStarter: guardedProcedure
     .input(z.object({ cosmeticId: z.number().int().positive() }))
     .mutation(async ({ ctx, input }) => {

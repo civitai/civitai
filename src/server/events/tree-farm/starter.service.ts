@@ -14,7 +14,7 @@ import { TREE_FARM_2026_EVENT } from '~/shared/constants/treefarm2026.constants'
 
 const EVENT = TREE_FARM_2026_EVENT;
 
-/** The UserCosmetic claimKey of a user's one starter ornament; the event's getMine reads it. */
+/** The UserCosmetic claimKey of a user's one starter ornament. */
 export const TREE_FARM_STARTER_CLAIM_KEY = `${EVENT}:starter`;
 
 async function getStarterIds(db: typeof dbRead | Prisma.TransactionClient = dbRead) {
