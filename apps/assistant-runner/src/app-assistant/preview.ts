@@ -11,7 +11,7 @@ import type { ChatTool } from '@civitai/components-chat/core';
 
 import type { Logger } from '../core/interfaces';
 import { DevTunnelError, type DevTunnels, type PreviewOpenAnswer } from './dev-tunnel';
-import { npmInstallRunningProbe, runNpmInstall } from './npm-install';
+import { CALL_SLACK_MS, npmInstallRunningProbe, runNpmInstall } from './npm-install';
 
 /**
  * How often a live run stamps its app's tunnel's idle clock. civitai reaps a tunnel 30 minutes
@@ -47,6 +47,52 @@ const LISTEN_PROBE =
   `const d=(v)=>{s.destroy();r(v)};s.setTimeout(1000,()=>d(false));` +
   `s.once("connect",()=>d(true));s.once("error",()=>d(false))});` +
   `Promise.all([p("127.0.0.1"),p("::1")]).then((a)=>process.exit(a.includes(true)?0:3))'`;
+
+/**
+ * The warm-up's whole bound (`devServerWarmUp`), and how much of it may go to waiting for the port.
+ * A dev server listens before its first dependency pre-bundle and compile: the first page served
+ * through the preview then took longer than the preview frame waits for it, so a new app showed
+ * "didn't respond in time" until something reloaded it. The warm-up asks the dev server for that
+ * first page from inside the sandbox, so the compile is done (and cached by the dev server) before
+ * the frame asks. It never fails a start: past its bound the preview opens as it did before.
+ */
+export const DEV_SERVER_WARM_UP_MS = 45_000;
+export const DEV_SERVER_WARM_UP_LISTEN_MS = DEV_SERVER_WAIT_MS;
+/** The sandbox's bound on the warm-up command: the script's own, plus a little to exit. */
+const WARM_UP_COMMAND_MS = DEV_SERVER_WARM_UP_MS + 2_000;
+
+/**
+ * A `sandbox__run_command` command that waits up to `listenMs` for something to listen on `port`
+ * (IPv4, then IPv6, as `LISTEN_PROBE`), then GETs `/` and the page's first same-origin module
+ * script (the app's entry, not the dev server's own `/@…` client), one after the other, and exits
+ * 0 printing the status codes. Exits 4 when nothing listened in `listenMs` or the whole took
+ * `budgetMs`. Nothing it reads leaves the sandbox but those codes. `port` and the bounds are
+ * parameters for tests only (`preview.test.ts` runs it against a real server).
+ */
+export function devServerWarmUp(
+  port: number = DEV_SERVER_PORT,
+  budgetMs: number = DEV_SERVER_WARM_UP_MS,
+  listenMs: number = DEV_SERVER_WARM_UP_LISTEN_MS
+): string {
+  const script =
+    'const http=require("http");const [port,budget,listen]=process.argv.slice(1).map(Number);' +
+    'const t0=Date.now();' +
+    'setTimeout(()=>{console.log("out of time");process.exit(4)},budget);' +
+    'const get=(h,p)=>new Promise((r)=>{const q=http.get({host:h,port,path:p},(s)=>{let b="";' +
+    's.setEncoding("utf8");s.on("data",(c)=>{if(b.length<262144)b+=c});' +
+    's.on("end",()=>r({code:s.statusCode,body:b}));s.on("error",()=>r(null))});' +
+    'q.on("error",()=>r(null))});' +
+    'const entryOf=(html)=>{for(const m of html.matchAll(/<script[^>]*src="([^"]+)"[^>]*>/g)){' +
+    'const s=m[1];if(m[0].includes("type=\\"module\\"")&&s.startsWith("/")&&!s.startsWith("//")' +
+    '&&!s.startsWith("/@"))return s}return null};' +
+    '(async()=>{for(;;){for(const h of ["127.0.0.1","::1"]){const page=await get(h,"/");' +
+    'if(!page)continue;const out=["/ "+page.code];const entry=entryOf(page.body);' +
+    'if(entry){const e=await get(h,entry);out.push("entry "+(e?e.code:"failed"))}' +
+    'console.log(out.join(", "));process.exit(0)}' +
+    'if(Date.now()-t0>=listen){console.log("not listening");process.exit(4)}' +
+    'await new Promise((r)=>setTimeout(r,250))}})()';
+  return `node -e '${script}' ${port} ${budgetMs} ${listenMs}`;
+}
 
 export interface RunnerPreviewDeps {
   /** The reply's sandbox: the app open now, and the runner's own calls to its tools. */
@@ -264,8 +310,9 @@ export class RunnerPreview {
    * once per app in this run, with no decision of the assistant's (it was seen building, checking
    * and reporting ready without ever opening it). The block id, scopes and auth come from the
    * project's `block.manifest.json` (the directory the start command `cd`s into, else the app's
-   * own key), as the assistant would pass them. `null` when there is nothing to say: this run
-   * already tried for this app, or a preview of it is already open. A refusal is reported, never
+   * own key), as the assistant would pass them. Before it opens, the new dev server is asked for
+   * its first page (`#warmUp`, bounded, never failing the open). `null` when there is nothing to
+   * say: this run already tried for this app, or a preview of it is already open. A refusal is reported, never
    * thrown: the dev server did start.
    */
   openAfterDevServer(input: unknown, signal?: AbortSignal): Promise<AutoPreview | null> {
@@ -276,6 +323,8 @@ export class RunnerPreview {
       this.#autoTried.add(app.name);
       if (this.#open?.app === app.name) return null;
       try {
+        // The dev server was only just started: its first page is compiled before the frame asks.
+        await this.#warmUp(signal);
         const manifest = await this.#manifest(projectDirOf(input) ?? app.app, signal);
         return { shown: await this.#start(manifest, signal) };
       } catch (error) {
@@ -321,8 +370,13 @@ export class RunnerPreview {
    * in a reply): two in one directory break its tree. Throws `DevServerStartError`, saying what
    * failed, when it does not run (`installing`: another install runs, or the sandbox would not say
    * whether one does; `install-failed`: ours did not exit 0, or did not answer).
+   *
+   * With `warmUp` (the page's Restart preview, which opens the preview right after), the dev server
+   * that listens is then asked for its first page (`#warmUp`), bounded and never failing the start.
+   * The SDK upgrade's restart does not ask for it: its own budget (`SDK_UPGRADE_TIMEOUT_MS`) counts
+   * a restart as about `DEV_SERVER_WAIT_MS`.
    */
-  startDevServer(signal?: AbortSignal): Promise<void> {
+  startDevServer(signal?: AbortSignal, options: { warmUp?: boolean } = {}): Promise<void> {
     return this.#serial(async () => {
       const app = this.#deps.sandbox.active;
       if (this.#closed || !app || app.state !== 'running') throw new DevServerNotRunningError();
@@ -346,7 +400,42 @@ export class RunnerPreview {
         if (answer && answer.running === false) throw new DevServerStartError('exited', answer);
       }
       await this.#listening(signal);
+      if (options.warmUp) await this.#warmUp(signal);
     });
+  }
+
+  /**
+   * Asks the dev server for the app's first page from inside the sandbox (`devServerWarmUp`), so
+   * its first compile is done before the preview frame loads. Bounded by `DEV_SERVER_WARM_UP_MS`
+   * in the sandbox and by the call's own timeout past that; whatever it answers (nothing listening,
+   * out of time, a tool error, no answer) is logged and the start goes on: it never fails one.
+   */
+  async #warmUp(signal?: AbortSignal): Promise<void> {
+    let answer: { text: string; isError: boolean };
+    try {
+      answer = await this.#deps.sandbox.call(
+        'run_command',
+        { command: devServerWarmUp(), timeout_ms: WARM_UP_COMMAND_MS },
+        signal,
+        { timeoutMs: WARM_UP_COMMAND_MS + CALL_SLACK_MS }
+      );
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      this.#deps.log.warn(
+        { runId: this.#deps.runId, err: (error as Error)?.name },
+        'dev server warm-up did not answer; opening the preview anyway'
+      );
+      return;
+    }
+    const exitCode = answer.isError ? null : exitCodeOf(answer.text);
+    const said = answer.isError ? '' : outputOf(answer.text).trim().slice(0, 80);
+    if (exitCode === 0)
+      this.#deps.log.info({ runId: this.#deps.runId, said }, 'dev server warmed up');
+    else
+      this.#deps.log.warn(
+        { runId: this.#deps.runId, exitCode, said, toolError: answer.isError },
+        'dev server warm-up did not finish; opening the preview anyway'
+      );
   }
 
   async #devServerStatus(signal?: AbortSignal): Promise<DevServerStatus | null> {

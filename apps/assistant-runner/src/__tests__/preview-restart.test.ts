@@ -19,6 +19,7 @@ import {
   type PreviewRestarts,
   type RestartOutcome,
 } from '../app-assistant/preview-restart';
+import { devServerWarmUp } from '../app-assistant/preview';
 import { AppSandbox } from '../app-assistant/sandbox';
 import { MintRefusedError } from '../minter';
 import type { RunService } from '../core/service';
@@ -329,12 +330,15 @@ describe('PreviewRestarter', () => {
         installRunning?: () => string;
         /** What its `npm install` answers; by default it exits 0 and installs. */
         install?: (args: Record<string, unknown>) => string;
+        /** What the warm-up (`devServerWarmUp`) answers; by default the page and entry answered. */
+        warmUp?: (args: Record<string, unknown>) => string;
       } = {}
     ) {
       const state = {
         running: false,
         command: null as string | null,
         probes: 0,
+        warmUps: 0,
         lastExit: null as unknown,
         deps: options.deps ?? 'installed',
       };
@@ -376,6 +380,10 @@ describe('PreviewRestarter', () => {
           if (options.install) return options.install(args);
           state.deps = 'installed';
           return runResult(0, 'added 42 packages');
+        }
+        if (command === devServerWarmUp()) {
+          state.warmUps++;
+          return options.warmUp?.(args) ?? runResult(0, '/ 200, entry 200');
         }
         state.probes++;
         return state.probes > (options.quietProbes ?? 0) ? runResult(0) : runResult(3);
@@ -619,6 +627,48 @@ describe('PreviewRestarter', () => {
       expect(await restarter().restart('u-1', APP, 'g')).toMatchObject({ ok: true });
       expect(state.probes).toBe(3);
       expect(tunnels.started).toHaveLength(1);
+    });
+
+    it('asks the dev server it started for its first page once it listens, before opening the tunnel', async () => {
+      fake.add(APP);
+      const state = resumed({ quietProbes: 2 });
+      expect(await restarter().restart('u-1', APP, 'g')).toMatchObject({ ok: true });
+      const order = steps();
+      const warmUp = order.indexOf(`run_command: ${devServerWarmUp()}`);
+      // After the third (the first answering) port probe, and before the tunnel was asked for.
+      expect(state.probes).toBe(3);
+      expect(state.warmUps).toBe(1);
+      const lastProbe = order.map((step) => step.includes('net.connect(')).lastIndexOf(true);
+      expect(lastProbe).toBeGreaterThan(-1);
+      expect(warmUp).toBeGreaterThan(lastProbe);
+      expect(warmUp).toBeLessThan(order.indexOf('tunnel_key'));
+    });
+
+    it.each([
+      ['exits non-zero (nothing answered in its bound)', () => runResult(4, 'out of time')],
+      [
+        'does not answer',
+        () => {
+          throw new Error('the warm-up did not answer');
+        },
+      ],
+    ])('opens the preview all the same when the warm-up %s', async (_, warmUp) => {
+      fake.add(APP);
+      const state = resumed({ warmUp });
+      expect(await restarter().restart('u-1', APP, 'g')).toEqual({
+        ok: true,
+        blockId: MANIFEST_BLOCK,
+        host: HOST,
+      });
+      expect(state.warmUps).toBe(1);
+      expect(tunnels.started).toHaveLength(1);
+    });
+
+    it('asks for no warm-up when the dev server never listens', async () => {
+      fake.add(APP);
+      const state = resumed({ quietProbes: Infinity });
+      await restarter({ devServerWaitMs: 40 }).restart('u-1', APP, 'g');
+      expect(state.warmUps).toBe(0);
     });
 
     it('gives up when the dev server never listens, and asks civitai for nothing', async () => {
