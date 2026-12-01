@@ -3,9 +3,10 @@ import type { DB } from '@civitai/db-schema/kysely';
 import { REDIS_KEYS, type RedisKeyTemplateCache } from '@civitai/redis';
 import { bustKeyBestEffort } from './cache';
 import { dbRead, dbWrite } from './db';
-import { IMAGE_TAGGER_SOURCES } from '@civitai/shared/scan-tag-names';
+import { IMAGE_TAGGER_SOURCES, normalizeScanTagName } from '@civitai/shared/scan-tag-names';
 import { recordModActivity } from './mod-activity';
 import { logToAxiom } from './axiom';
+import { logListChange } from './blocklist-log';
 import { getRedis } from './redis';
 import {
   managedProfanityEntries,
@@ -174,10 +175,38 @@ export class BlocklistBelowFloorError extends Error {
   }
 }
 
-// The list replaces a shipped one site-wide, so each edit is logged with its entries.
-function logListChange(type: string, change: Record<string, unknown>) {
-  if (type !== 'ProfanityWord') return;
-  void logToAxiom({ name: 'profanity-word-list-change', type: 'info', payload: change });
+/**
+ * Entries of `ScanMinorReviewTag` that no removal may take out. Seeded by hand like the list itself,
+ * and deliberately not a tab: nothing in this app writes it.
+ */
+export const SCAN_MINOR_REVIEW_LOCKED_TYPE = 'ScanMinorReviewTagLocked';
+
+/**
+ * A removal that names a protected entry. `entries` is null when the protected row has not been
+ * seeded, in which case every removal from the list is refused.
+ */
+export class BlocklistProtectedEntryError extends Error {
+  constructor(readonly entries: string[] | null) {
+    super(
+      entries
+        ? `These entries are protected and cannot be removed: ${entries.join(', ')}.`
+        : 'Removals from this list are refused until its protected entries are set up.'
+    );
+    this.name = 'BlocklistProtectedEntryError';
+  }
+}
+
+/** The submitted entries the protected row names; null when that row does not exist. */
+async function protectedEntries(trx: Transaction<DB>, items: string[]): Promise<string[] | null> {
+  const locked = await trx
+    .selectFrom('Blocklist')
+    .select('data')
+    .where('type', '=', SCAN_MINOR_REVIEW_LOCKED_TYPE)
+    .orderBy('id', 'asc')
+    .executeTakeFirst();
+  if (!locked) return null;
+  const names = new Set(locked.data.map(normalizeScanTagName));
+  return items.filter((item) => names.has(normalizeScanTagName(item)));
 }
 
 /** What a write did, and whether readers will see it before the cache TTL expires. */
@@ -299,6 +328,20 @@ export async function removeBlocklistItems({
     // zero into its own 409, and has no try/catch, so copying upsert's `throw` guard across turns
     // that message into a 500.
     if (!row) return undefined;
+
+    if (type === 'ScanMinorReviewTag') {
+      const blocked = await protectedEntries(trx, items);
+      if (blocked === null || blocked.length > 0) {
+        logListChange(type, {
+          userId,
+          rowId: row.id,
+          activity: 'remove',
+          entries: items,
+          refused: 'protected',
+        });
+        throw new BlocklistProtectedEntryError(blocked);
+      }
+    }
 
     const filtered = row.data.filter((item) => !lower.includes(item));
     const count = row.data.length - filtered.length;
