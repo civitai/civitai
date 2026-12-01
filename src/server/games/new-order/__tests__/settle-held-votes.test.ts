@@ -4,8 +4,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // still Pending on it, so they are voided (Inconclusive) the way the daily slot purge does. The void
 // is a NULL rating in `knights_rating_updates_buffer`; these tests read that insert.
 //
-// Real service; dbRead, redis, clickhouse, the pool counters and the Axiom logger are faked. The
-// dbRead fake honours `where.id` and `select`.
+// Real service; the db, redis, clickhouse, the pool counters and the Axiom logger are faked. The
+// image fakes honour `where.id` and `select`; the escalation's queue check reads the primary.
 
 const { counter, knightPool, inquisitorPool, ratingsCounter, mockCh, mockClearRatings } =
   vi.hoisted(() => {
@@ -132,9 +132,10 @@ const loggedEvents = () => loggingMock.logToAxiom.mock.calls.map(([entry]) => en
 
 beforeEach(() => {
   vi.clearAllMocks();
-  dbMock.dbRead.image.findMany.mockImplementation(async (args: any) =>
-    (args.where.id.in as number[]).filter((id) => rows[id]).map((id) => row(id, args.select))
-  );
+  for (const db of [dbMock.dbRead, dbMock.dbWrite])
+    db.image.findMany.mockImplementation(async (args: any) =>
+      (args.where.id.in as number[]).filter((id) => rows[id]).map((id) => row(id, args.select))
+    );
   dbMock.dbRead.image.findUnique.mockImplementation(async (args: any) =>
     rows[args.where.id] ? row(args.where.id, args.select) : null
   );
