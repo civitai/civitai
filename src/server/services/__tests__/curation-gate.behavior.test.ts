@@ -17,6 +17,8 @@ const PRIVATE_TAGGED = 6;
 const DISABLED_TAG = 7; // a disabled child tag does not count: kept
 const PRIVATE_TAG = 900001; // synthetic
 const LATER_BATCH = 1000; // kept; read in a later batch than the rest
+const PHASH_TWIN = 8; // passes the gate, but shares its pHash with a CSAM-held image: not kept
+const HELD = 9; // the held original (no gate row)
 
 let db: PGlite;
 const query = async (q: Prisma.Sql) =>
@@ -30,13 +32,27 @@ beforeAll(async () => {
       "imageId" int PRIMARY KEY, "skillCheckLasting" boolean NOT NULL, "modReviewContent" boolean NOT NULL
     );
     CREATE TYPE "MediaType" AS ENUM ('image', 'video', 'audio');
-    CREATE TABLE "Image" (id int PRIMARY KEY, type "MediaType" NOT NULL);
-    INSERT INTO "Image" VALUES (${CONTROL}, 'image'), (101, 'video'), (102, 'audio');
+    CREATE TABLE "Image" (
+      id int PRIMARY KEY, type "MediaType" NOT NULL DEFAULT 'image', "pHash" bigint,
+      "userId" int NOT NULL DEFAULT 5, "needsReview" text, "blockedFor" text,
+      ingestion text NOT NULL DEFAULT 'Scanned'
+    );
+    INSERT INTO "Image" (id, type, "pHash") VALUES (${CONTROL}, 'image', 11), (101, 'video', NULL),
+      (102, 'audio', NULL), (${NOT_LASTING}, 'image', 12), (${NOT_MOD_REVIEW}, 'image', 13),
+      (${CHILD_TAGGED}, 'image', 15), (${PRIVATE_TAGGED}, 'image', 16), (${DISABLED_TAG}, 'image', 17),
+      (${LATER_BATCH}, 'image', 18), (${PHASH_TWIN}, 'image', 77);
+    INSERT INTO "Image" (id, "pHash", "needsReview") VALUES (${HELD}, 77, 'csam');
+    -- The other tables heldPHashTwinSql reads; empty here.
+    CREATE TABLE "BlockedImage" (hash bigint PRIMARY KEY, reason text NOT NULL);
+    CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, images jsonb NOT NULL DEFAULT '[]', details jsonb);
+    CREATE TABLE "ScanLabelItem" (id int PRIMARY KEY, "imageId" int NOT NULL, "voidReason" text);
+    CREATE TABLE "ScanLabelFlag" ("itemId" int NOT NULL, snapshot jsonb);
+    CREATE TABLE "ScanLabelVote" ("itemId" int NOT NULL, reason text);
     CREATE TABLE "TagsOnImageDetails" ("imageId" int NOT NULL, "tagId" int NOT NULL, disabled boolean NOT NULL);
     INSERT INTO "KnightsImageGate" VALUES
       (${CONTROL}, true, true), (${NOT_LASTING}, false, true), (${NOT_MOD_REVIEW}, true, false),
       (${CHILD_TAGGED}, true, true), (${PRIVATE_TAGGED}, true, true), (${DISABLED_TAG}, true, true),
-      (${LATER_BATCH}, true, true);
+      (${LATER_BATCH}, true, true), (${PHASH_TWIN}, true, true);
     INSERT INTO "TagsOnImageDetails" VALUES
       (${CHILD_TAGGED}, ${child}, false), (${PRIVATE_TAGGED}, ${PRIVATE_TAG}, false),
       (${DISABLED_TAG}, ${child}, true);
@@ -72,6 +88,13 @@ describe('gateKept', () => {
     const ids = [CONTROL, ...Array.from({ length: 250 }, (_, i) => 500 + i), LATER_BATCH];
     const kept = await gateKept(ids, [], query);
     expect([...kept].sort((a, b) => a - b)).toEqual([CONTROL, LATER_BATCH]);
+  });
+
+  // The live card's precondition (Mod v3): the gate view doesn't see a copy of held bytes under another
+  // url, so the selector checks the pHash itself.
+  it('does not keep a copy of a held image by pHash; the control is kept', async () => {
+    const kept = await gateKept([CONTROL, PHASH_TWIN], [], query);
+    expect([...kept]).toEqual([CONTROL]);
   });
 });
 

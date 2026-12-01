@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { childBrowsingTagIds } from '@civitai/shared';
+import { heldPHashTwinSql } from '@civitai/shared/held-media';
 import { dbRead } from '~/server/db/client';
 
 // The view evaluates per row: join it through unnest, never `= ANY`, and keep batches small.
@@ -8,14 +9,16 @@ const GATE_BATCH = 100;
 /**
  * The ids among `imageIds` the selector may pick, read from "KnightsImageGate" (see image-gate.ts
  * for the columns). No gate row means not kept; images with an enabled child-browsing tag or a
- * private excluded tag are not kept either.
+ * private excluded tag are not kept either, nor is a copy of a held image's bytes (same pHash).
  */
 export function buildGateKeptSql(imageIds: number[], excludedTagIds: number[]) {
   const tagIds = [...childBrowsingTagIds, ...excludedTagIds];
   return Prisma.sql`
     SELECT g."imageId" FROM unnest(${imageIds}::int[]) AS u(id)
     JOIN "KnightsImageGate" g ON g."imageId" = u.id
+    JOIN "Image" img ON img.id = u.id
     WHERE g."skillCheckLasting" AND g."modReviewContent"
+      AND NOT ${Prisma.raw(heldPHashTwinSql('img'))}
       AND NOT EXISTS (
         SELECT 1 FROM "TagsOnImageDetails" t
         WHERE t."imageId" = g."imageId" AND NOT t."disabled" AND t."tagId" = ANY(${tagIds}::int[])
