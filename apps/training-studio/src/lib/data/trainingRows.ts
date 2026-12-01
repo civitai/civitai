@@ -96,6 +96,12 @@ export const RUN_STATE_BADGE: Record<RunState, { label: string; cls: string; dot
   failed: { label: 'Failed', cls: 'text-red-400 bg-red-500/15', dot: 'bg-red-400' },
 };
 
+/** A `training` run whose step no worker has picked up yet. Static dot: nothing is progressing. */
+const QUEUED_BADGE = { label: 'Queued', cls: 'text-dark-1 bg-dark-4', dot: 'bg-primary' };
+
+export const runStateBadge = (state: RunState, queued = false) =>
+  queued ? QUEUED_BADGE : RUN_STATE_BADGE[state];
+
 /** Runs that ended without training: no weights, nothing to cancel. */
 const ENDED_UNTRAINED: ReadonlySet<RunState> = new Set(['failed', 'rejected', 'unreviewed']);
 
@@ -114,6 +120,8 @@ export interface TrainingRow {
    * shows an indeterminate bar rather than a misleading percentage. */
   progressPct: number;
   progress: string;
+  /** A `training` run still waiting in the orchestrator's queue for a worker. */
+  queued?: boolean;
   /** Real sample URLs from a finished run's last epoch (the list shows these instead of the gradient
    * placeholders). Empty until a run produces samples. */
   sampleUrls: string[];
@@ -186,6 +194,9 @@ const STATE_BY_STATUS: Record<WorkflowStatus, RunState> = {
   canceled: 'failed',
   expired: 'failed',
 };
+
+/** Statuses before any worker has the job; `preparing` means one has it and is fetching the base model. */
+const QUEUED_STATUSES: ReadonlySet<WorkflowStatus> = new Set(['unassigned', 'scheduled']);
 
 /** Missing fields are valid when reading older or foreign workflows. */
 type TrainingStepInput = Partial<
@@ -361,6 +372,9 @@ function resolveWorkflow(w: FetchedWorkflow) {
     input,
     output,
     progress,
+    queued:
+      state === 'training' &&
+      QUEUED_STATUSES.has((step as { status?: WorkflowStatus } | undefined)?.status ?? w.status),
     startedAt: (step as { startedAt?: string | null } | undefined)?.startedAt ?? undefined,
     completedAt: (step as { completedAt?: string | null } | undefined)?.completedAt ?? undefined,
     // The studio stamps the chosen media, so it wins over the card; the 'image' default is only for a
@@ -425,6 +439,7 @@ export function workflowToRow(w: FetchedWorkflow): TrainingRow | null {
     name,
     media,
     progress: progressRate,
+    queued,
   } = resolveWorkflow(w);
   if (!state) return null;
 
@@ -459,12 +474,14 @@ export function workflowToRow(w: FetchedWorkflow): TrainingRow | null {
     progressPct: overallProgressPct(completedEpochs, input.epochs ?? undefined, progressRate),
     // COMPLETED checkpoints, starting at 0/N — the main site's counter shape ("Progress: 0/10"),
     // and what the detail header shows; "epoch N+1" read as one already done.
-    progress:
-      state === 'training'
-        ? input.epochs
-          ? `checkpoint ${completedEpochs} / ${input.epochs}`
-          : w.status
-        : '',
+    progress: queued
+      ? 'waiting for a trainer'
+      : state === 'training'
+      ? input.epochs
+        ? `checkpoint ${completedEpochs} / ${input.epochs}`
+        : w.status
+      : '',
+    queued,
     sampleUrls,
     media,
     isVideo: media === 'video',
@@ -566,6 +583,8 @@ export interface TrainingDetail {
   base: string;
   code: string;
   state: RunState;
+  /** A `training` run still waiting in the orchestrator's queue for a worker. */
+  queued: boolean;
   createdAt: string;
   /** While held for review: when the hold began, the clock for offering a support ticket. */
   heldSince?: string;
@@ -620,8 +639,20 @@ export const editPairCount = (dataset: DatasetItem[]): number =>
 /** Map one workflow (fetched by id) to the detail screen's shape. Null if we can't place it. */
 export function workflowToDetail(w: FetchedWorkflow): TrainingDetail | null {
   if (!w.id || w.tags?.includes(AUTO_LABEL_TAG)) return null;
-  const { meta, input, state, output, media, base, code, name, progress, startedAt, completedAt } =
-    resolveWorkflow(w);
+  const {
+    meta,
+    input,
+    state,
+    queued,
+    output,
+    media,
+    base,
+    code,
+    name,
+    progress,
+    startedAt,
+    completedAt,
+  } = resolveWorkflow(w);
   if (!state) return null;
 
   const prompts =
@@ -734,6 +765,7 @@ export function workflowToDetail(w: FetchedWorkflow): TrainingDetail | null {
     base,
     code,
     state,
+    queued,
     createdAt: w.createdAt,
     ...(state === 'review' && {
       heldSince: trainingHeldSince(startedAt, w.createdAt) ?? undefined,
@@ -917,6 +949,21 @@ export const SAMPLE_ROWS: TrainingRow[] = [
     hasModel: false,
   },
   {
+    name: 'watercolor_portraits',
+    base: 'Flux · Dev',
+    baseFamily: 'Flux',
+    code: 'FL',
+    state: 'training',
+    sub: `${mediaCount(20, 'image')} · style`,
+    progressPct: 0,
+    progress: 'waiting for a trainer',
+    queued: true,
+    sampleUrls: [],
+    media: 'image',
+    isVideo: false,
+    hasModel: false,
+  },
+  {
     name: 'chibi_pack',
     base: 'SDXL · Pony',
     baseFamily: 'SDXL',
@@ -953,6 +1000,7 @@ export const SAMPLE_DETAIL: TrainingDetail = {
   base: 'SDXL · Standard',
   code: 'XL',
   state: 'ready',
+  queued: false,
   createdAt: '2026-08-21T16:48:19.000Z',
   startedAt: '2026-08-21T16:50:02.000Z',
   completedAt: '2026-08-21T17:34:40.000Z',

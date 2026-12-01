@@ -549,3 +549,37 @@ it('reads checkpoint count, ecosystem and effective settings from Kohya runs', (
   expect(detail!.dataset).toEqual([{ air: 'image-1', caption: 'ohwx, portrait' }]);
   expect(detail!.settings.negativePrompt).toBe('blurry');
 });
+
+describe('a run waiting in the queue', () => {
+  const run = (status: string, stepStatus?: string) =>
+    workflow({
+      status,
+      steps: [
+        {
+          $type: 'training',
+          ...(stepStatus && { status: stepStatus }),
+          input: { engine: 'ai-toolkit', ecosystem: 'sdxl', epochs: 10 },
+          output: { epochs: [] },
+        },
+      ],
+    });
+
+  it('is flagged queued on the list until a worker picks it up', () => {
+    expect(workflowToRow(run('unassigned'))).toMatchObject({ state: 'training', queued: true });
+    expect(workflowToRow(run('scheduled'))?.queued).toBe(true);
+    expect(workflowToRow(run('processing', 'scheduled'))?.queued).toBe(true);
+    expect(workflowToRow(run('processing', 'processing'))?.queued).toBe(false);
+    expect(workflowToRow(run('preparing'))?.queued).toBe(false);
+  });
+
+  it('reads as waiting rather than at checkpoint 0, on the list and the detail', () => {
+    expect(workflowToRow(run('scheduled'))?.progress).toBe('waiting for a trainer');
+    expect(workflowToRow(run('processing', 'processing'))?.progress).toBe('checkpoint 0 / 10');
+    expect(workflowToDetail({ ...run('unassigned'), id: 'wf' })?.queued).toBe(true);
+    expect(workflowToDetail({ ...run('processing', 'processing'), id: 'wf' })?.queued).toBe(false);
+  });
+
+  it('is not flagged once the run is no longer training', () => {
+    expect(workflowToRow(run('succeeded', 'unassigned'))?.queued).toBe(false);
+  });
+});
