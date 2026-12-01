@@ -5724,10 +5724,15 @@ primary database and never wires the principal-cache miss fill, so a switch whos
 (`FEED_GO_BEARER_KEY_MISS_FILL`, the `*_USERNAME_MISS` and `*_OAUTH_KEY` switches,
 `FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS`, `FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS`) is
 turned off at startup, with one `EVAL MODE: forced off` log line naming each, so a serving config can be
-copied as it is (`internal/config/evalforce.go`). A switch is forced off exactly when its own validator
-refuses it with the primary closed and the fill unwired; outside eval mode the validators refuse as
-before. `TestEveryValidatorIsEvalClassified` fails until each `Validate*` method is either an `evalNeeds`
-entry or listed in `evalIndependent`, so a new switch with the same need cannot be missed.
+copied as it is (`internal/config/evalforce.go`). A switch is forced off only when its own validator
+refuses it with the primary closed and the fill unwired and accepts it with both available; a switch
+still refused with both available (say `FEED_GO_BEARER_KEY_MISS_FILL` without `FEED_GO_BEARER_AUTH`)
+refuses startup in eval mode too. Outside eval mode the validators refuse as before.
+`TestEveryValidatorIsEvalClassified` is bookkeeping, not full coverage: it fails when an exported
+`Validate*` method in `internal/config` is neither an `evalNeeds` entry nor listed in
+`evalIndependent`, and sees nothing else (another package, an unexported check, a refusal not named
+`Validate*`). The coverage is `TestEvalModeForcesPrimaryAndFillSwitchesOff`, which turns every known
+switch on in eval mode and runs the startup validators; a new switch of this kind needs a line there.
 
 **The clock.** `FEED_GO_EVAL_NOW` (RFC3339) freezes `clock.Now` at startup; it is refused without eval
 mode (a frozen clock on a serving pod would serve stale answers) and when it does not parse. Frozen,

@@ -960,7 +960,9 @@ func Load() (*Config, error) {
 	c.Eval = eval
 	// Eval mode opens no primary and wires no key-miss fill: a switch that needs either is forced off
 	// here, before the validators below would refuse it (evalforce.go).
-	c.EvalForcedOff = c.forceEvalOff(nil)
+	if c.EvalForcedOff, err = c.forceEvalOff(nil); err != nil {
+		return nil, err
+	}
 	rules, err := ParseRegionRules(os.Getenv("REGION_RESTRICTION_CONFIG"))
 	if err != nil {
 		return nil, err

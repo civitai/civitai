@@ -46,7 +46,10 @@ func TestEvalModeForcesPrimaryAndFillSwitchesOff(t *testing.T) {
 		t.Fatalf("Load in eval mode with every gated switch on: %v, want it to load", err)
 	}
 	mc := LoadV1Models()
-	forced := cfg.ForceEvalOffV1Models(&mc)
+	forced, err := cfg.ForceEvalOffV1Models(&mc)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, k := range evalGatedSwitches {
 		if !slices.Contains(forced, k) {
 			t.Errorf("%s was not reported forced off: %v", k, forced)
@@ -76,7 +79,7 @@ func TestEvalModeForcesPrimaryAndFillSwitchesOff(t *testing.T) {
 		}
 	}
 	// A second call finds nothing more to turn off: only Load's names come back.
-	if again := cfg.ForceEvalOffV1Models(&mc); !slices.Equal(again, cfg.EvalForcedOff) {
+	if again, err := cfg.ForceEvalOffV1Models(&mc); err != nil || !slices.Equal(again, cfg.EvalForcedOff) {
 		t.Errorf("second call reported %v, want only Load's %v", again, cfg.EvalForcedOff)
 	}
 }
@@ -107,8 +110,8 @@ func TestEvalModeForcesNothingWhenNothingIsOn(t *testing.T) {
 		t.Fatal(err)
 	}
 	mc := LoadV1Models()
-	if forced := cfg.ForceEvalOffV1Models(&mc); len(forced) != 0 {
-		t.Fatalf("forced = %v, want none", forced)
+	if forced, err := cfg.ForceEvalOffV1Models(&mc); err != nil || len(forced) != 0 {
+		t.Fatalf("forced = %v, %v, want none", forced, err)
 	}
 }
 
@@ -136,8 +139,8 @@ func TestNonEvalModeStillRefusesEachSwitch(t *testing.T) {
 	}
 	cfg.InfiniteServeUsernameMiss, cfg.V1ImagesServeUsernameMiss = true, true
 	mc := V1Models{ServeUsernameMiss: true, ServeOAuthKey: true, ImagesServeOAuthKey: true}
-	if forced := cfg.ForceEvalOffV1Models(&mc); len(forced) != 0 {
-		t.Fatalf("outside eval mode forced %v", forced)
+	if forced, err := cfg.ForceEvalOffV1Models(&mc); err != nil || len(forced) != 0 {
+		t.Fatalf("outside eval mode forced %v, %v", forced, err)
 	}
 	for name, err := range map[string]error{
 		"FEED_GO_INFINITE_SERVE_USERNAME_MISS":  cfg.ValidateInfiniteUsernameMiss(false),
@@ -152,23 +155,10 @@ func TestNonEvalModeStillRefusesEachSwitch(t *testing.T) {
 	}
 }
 
-// evalNeeds names exactly the gated switches.
-func TestEvalNeedsMatchesTheGatedSwitches(t *testing.T) {
-	var got []string
-	for _, n := range evalNeeds {
-		got = append(got, n.Env)
-	}
-	slices.Sort(got)
-	want := slices.Clone(evalGatedSwitches)
-	slices.Sort(want)
-	if !slices.Equal(got, want) {
-		t.Fatalf("evalNeeds = %v, want %v", got, want)
-	}
-}
-
-// The coverage guard: every Validate* method declared in this package is an evalNeeds entry or named in
-// evalIndependent, and nothing is both. A new validator that refuses for want of the primary or the
-// fill, added without an entry, fails here, so eval mode cannot quietly go back to refusing startup.
+// A bookkeeping guard, not full coverage: every EXPORTED Validate* method declared in this package is an
+// evalNeeds entry or named in evalIndependent, and nothing is both. It sees nothing outside that: not
+// another package's check, an unexported one, or a refusal not named Validate*. The real coverage is
+// TestEvalModeForcesPrimaryAndFillSwitchesOff, which turns every known switch on in eval mode.
 func TestEveryValidatorIsEvalClassified(t *testing.T) {
 	entries, err := os.ReadDir(".")
 	if err != nil {
@@ -213,5 +203,41 @@ func TestEveryValidatorIsEvalClassified(t *testing.T) {
 		if !slices.Contains(declared, name) {
 			t.Errorf("evalNeeds names %s, which no method declares", name)
 		}
+	}
+}
+
+// A switch refused for its own reason, not for eval mode's, still refuses startup in eval mode, with
+// the validator's own message, and is not logged as forced off.
+func TestEvalModeStillRefusesAnUnrelatedMisconfiguration(t *testing.T) {
+	evalForceBaseEnv(t)
+	t.Setenv("FEED_GO_BEARER_AUTH", "false")
+	t.Setenv("FEED_GO_EVAL_MODE", "true")
+	t.Setenv("FEED_GO_BEARER_KEY_MISS_FILL", "true")
+	_, err := Load()
+	if err == nil || err.Error() != "FEED_GO_BEARER_KEY_MISS_FILL is on without FEED_GO_BEARER_AUTH" {
+		t.Fatalf("Load = %v, want the refusal %q", err, "FEED_GO_BEARER_KEY_MISS_FILL is on without FEED_GO_BEARER_AUTH")
+	}
+}
+
+// The V1Models switches: one refused for want of the fill alone is forced off; with its own
+// prerequisite also missing, Validate (which runs first in run()) refuses it before eval mode can hide it.
+func TestEvalModeV1ModelsSwitchesRefuseTheirOwnPrerequisites(t *testing.T) {
+	evalForceBaseEnv(t)
+	t.Setenv("FEED_GO_EVAL_MODE", "true")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mc := V1Models{Serve: true, FallbackURL: "http://node.invalid", ServeOAuthKey: true}
+	if err := mc.Validate(true); err == nil || !strings.Contains(err.Error(), "FEED_GO_V1_MODELS_SERVE_CREDENTIAL") {
+		t.Fatalf("Validate = %v, want the missing-credential refusal (it must run before the force)", err)
+	}
+	mc.ServeCredential = true
+	if err := mc.Validate(true); err != nil {
+		t.Fatal(err)
+	}
+	forced, err := cfg.ForceEvalOffV1Models(&mc)
+	if err != nil || !slices.Equal(forced, []string{"FEED_GO_V1_MODELS_SERVE_OAUTH_KEY"}) || mc.ServeOAuthKey {
+		t.Fatalf("forced = %v, %v, ServeOAuthKey=%v; want only the oauth-key switch, off", forced, err, mc.ServeOAuthKey)
 	}
 }
