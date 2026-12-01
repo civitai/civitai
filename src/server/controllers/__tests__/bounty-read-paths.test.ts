@@ -1538,6 +1538,7 @@ describe('who the bounty reads serve a report-listed image', () => {
       { user: moderator, csamReports: true, ...scoped },
       [CLEAN],
     ],
+    ['a non-moderator with the grant', { user: { id: 6 }, csamReports: true }, [CLEAN]],
     ['the uploader on a session', { user: { id: UPLOADER } }, [CLEAN, LISTED]],
     ['the uploader on a MediaRead-scoped key', { user: { id: UPLOADER }, ...scoped }, [CLEAN]],
     ['a signed-out visitor', {}, [CLEAN]],
