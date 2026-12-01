@@ -1,8 +1,9 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
-const { upsertBlocklist, getBlocklistDTO } = vi.hoisted(() => ({
+const { upsertBlocklist, getBlocklistDTO, unknownTagNames } = vi.hoisted(() => ({
   upsertBlocklist: vi.fn(),
   getBlocklistDTO: vi.fn(),
+  unknownTagNames: vi.fn(),
 }));
 const { BlocklistNotSeededError } = vi.hoisted(() => ({
   BlocklistNotSeededError: class extends Error {},
@@ -13,6 +14,7 @@ vi.mock('../../../lib/server/blocklist.service', () => ({
   getBlocklistDTO,
   upsertBlocklist,
   removeBlocklistItems: vi.fn(),
+  unknownTagNames,
 }));
 
 vi.mock('../../../lib/server/user-actions.service', () => ({ callModEndpoint: vi.fn() }));
@@ -111,6 +113,33 @@ describe('blocklists add action', () => {
       data: { error: expect.stringContaining('"日本語"') },
     });
     expect(upsertBlocklist).not.toHaveBeenCalled();
+  });
+
+  describe('a Scan Minor Review Tag entry', () => {
+    const KNOWN = 'zorb tag';
+    beforeEach(() => {
+      unknownTagNames.mockReset();
+      unknownTagNames.mockImplementation(async (names: string[]) =>
+        names.filter((name) => name !== KNOWN)
+      );
+    });
+
+    it('is refused when no image tag has that name, and nothing is saved', async () => {
+      const result = await add('ScanMinorReviewTag', `${KNOWN}, zorb typo`);
+      expect(result).toMatchObject({
+        status: 400,
+        data: { error: expect.stringContaining('"zorb typo"') },
+      });
+      expect(upsertBlocklist).not.toHaveBeenCalled();
+    });
+
+    it('is saved in the stored tag spelling', async () => {
+      await add('ScanMinorReviewTag', 'Zorb_Tag');
+      expect(unknownTagNames).toHaveBeenCalledWith([KNOWN]);
+      expect(upsertBlocklist).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'ScanMinorReviewTag', blocklist: [KNOWN] })
+      );
+    });
   });
 
   it('saves a punctuated POI search rule', async () => {

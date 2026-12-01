@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { Actions, PageServerLoad } from './$types';
 import { parseQuery } from '$lib/server/query';
 import { BLOCKLIST_TYPES } from '$lib/blocklist';
+import { normalizeScanTagName } from '@civitai/shared/scan-tag-names';
 import { callModEndpoint } from '$lib/server/user-actions.service';
 import { whitelistWords } from '@civitai/mod-utils/profanity/lists';
 import { allowedWordsWarning, inertEntries, inertEntriesError, parseRowId } from './form';
@@ -13,6 +14,7 @@ import {
   getBlocklistDTO,
   upsertBlocklist,
   removeBlocklistItems,
+  unknownTagNames,
 } from '$lib/server/blocklist.service';
 
 const querySchema = z.object({
@@ -90,7 +92,9 @@ export const actions: Actions = {
     const form = await request.formData();
     const type = String(form.get('type') ?? '');
     const id = parseRowId(form.get('id'));
-    const items = parseItems(form.get('blocklist'));
+    const parsed = parseItems(form.get('blocklist'));
+    // unknownTagNames compares exact stored names, so normalize before validating and saving.
+    const items = type === 'ScanMinorReviewTag' ? parsed.map(normalizeScanTagName) : parsed;
 
     if (!isType(type)) return fail(400, { error: 'Invalid blocklist type.' });
     if (id === null) return fail(400, { error: 'Invalid blocklist row.' });
@@ -98,6 +102,15 @@ export const actions: Actions = {
 
     const inert = inertEntries(type, items);
     if (inert.length > 0) return fail(400, { error: inertEntriesError(type, inert) });
+    if (type === 'ScanMinorReviewTag') {
+      const unknown = await unknownTagNames(items);
+      if (unknown.length > 0)
+        return fail(400, {
+          error: `The image tagger has never applied this tag, so it could never match: ${unknown
+            .map((n) => `"${n}"`)
+            .join(', ')}.`,
+        });
+    }
 
     // Asked once per submitted text: the page resubmits the same text with `confirmImpact` set.
     const raw = String(form.get('blocklist') ?? '');
