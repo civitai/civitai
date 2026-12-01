@@ -138,7 +138,7 @@ export const boardRowsSql = (keptOff: number[]) => Prisma.sql`
 `;
 
 async function readCounts() {
-  // Replica lag is tolerable for a rebuilt board; the timeout bounds a run that would pile up.
+  // Replica lag is fine for a rebuilt board.
   return dbRead.$transaction(
     async (tx) => {
       await tx.$executeRawUnsafe(`SET LOCAL statement_timeout = '30s'`);
@@ -383,14 +383,13 @@ export async function getMyTreeFarmMilestones(userId: number) {
       })
     : [];
   const ownedIds = new Set(owned.map((row) => row.cosmeticId));
-  // Every opened rung normally carries the same text, so this is one query.
-  const answers = new Map<string, Promise<boolean>>();
+  const queryAnswers = new Map<string, Promise<boolean>>();
   const passes = (query: string | null) => {
     if (!query) return Promise.resolve(true);
-    let answer = answers.get(query);
+    let answer = queryAnswers.get(query);
     if (!answer) {
       answer = cosmeticQueryPasses(query, userId);
-      answers.set(query, answer);
+      queryAnswers.set(query, answer);
     }
     return answer;
   };

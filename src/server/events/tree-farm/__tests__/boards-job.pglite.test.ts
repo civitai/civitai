@@ -177,6 +177,28 @@ beforeEach(async () => {
   ]);
 });
 
+/** Both boards as read by the leaderboard procedure: [rank, count] per row. */
+const boardCounts = async () => ({
+  ornaments: (await getTreeFarmLeaderboard({ board: 'ornaments' })).rows.map((r) => [
+    r.rank,
+    r.count,
+  ]),
+  trees: (await getTreeFarmLeaderboard({ board: 'trees' })).rows.map((r) => [r.rank, r.count]),
+});
+// Everyone's ornaments hang on the one shipped tree.
+const WRITTEN = {
+  ornaments: [
+    [1, 3],
+    [1, 3],
+    [3, 1],
+  ],
+  trees: [
+    [1, 1],
+    [1, 1],
+    [1, 1],
+  ],
+};
+
 describe('refreshTreeFarmBoards gates', () => {
   it('does nothing outside the window, without asking the flags', async () => {
     for (const now of [new Date(START.getTime() - DAY_MS - 1), TREE_FARM_CLAIM_END]) {
@@ -193,7 +215,7 @@ describe('refreshTreeFarmBoards gates', () => {
       gates(false)
     );
     expect(result).toMatchObject({ players: 3 });
-    expect(fake.zsets.size).toBeGreaterThan(0);
+    expect(await boardCounts()).toEqual(WRITTEN);
   });
 
   it('writes nothing while the machinery flag is off', async () => {
@@ -208,7 +230,7 @@ describe('refreshTreeFarmBoards gates', () => {
     const result = await refreshTreeFarmBoards(AFTER_START, gates(false));
     expect(result).toMatchObject({ treesShipped: FIRST.at, players: 3, opened: [] });
     expect(await firstRungStart()).toBeNull();
-    expect(fake.zsets.size).toBeGreaterThan(0);
+    expect(await boardCounts()).toEqual(WRITTEN);
   });
 
   it('opens a reached rung once the flag is public, and only once', async () => {
