@@ -56,9 +56,9 @@ const stillRunningSql = Prisma.sql`c.status = ${CrucibleStatus.Active}::"Crucibl
 
 /**
  * An entry an enforce starting-image check has passed, or could not check after its last try. One
- * it failed is removed before the verdict is written, so it never gets here.
+ * it failed is removed before the verdict is written, so it never gets here. The complement of the
+ * verdict test in `pendingStartingImageCheckWhere`: keep the two in step.
  */
-// The complement of the verdict test in `pendingStartingImageCheckWhere`: keep the two in step.
 const startingImagePassedSql = Prisma.sql`(c."startingImageMode" IS DISTINCT FROM 'enforce'
   OR ce."referenceVerdict" = 'pass'
   OR (ce."referenceVerdict" = 'unscored' AND ce."referenceAttempts" >= ${MAX_UNSCORED_ATTEMPTS}))`;

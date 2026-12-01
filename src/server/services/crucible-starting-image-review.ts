@@ -22,7 +22,7 @@ import {
   pendingStartingImageCheckWhere,
   type StartingImage,
 } from '~/server/services/crucible-starting-image-rules';
-import { themeActions } from '~/server/services/crucible-theme-review';
+import { crucibleEntryReviewReport, themeActions } from '~/server/services/crucible-theme-review';
 import { MAX_UNSCORED_ATTEMPTS } from '~/server/services/crucible-theme-review-config';
 import { removeCrucibleEntryForThemeReview } from '~/server/services/crucible.service';
 import { createReport } from '~/server/services/report.service';
@@ -32,7 +32,7 @@ import type { CrucibleStartingImageMode } from '~/shared/constants/crucible.cons
 import { CrucibleStatus, ImageIngestionStatus, ReportReason } from '~/shared/utils/prisma/enums';
 import { ReportEntity } from '~/shared/utils/report-helpers';
 
-// One multi-image call per entry; the theme review's ~30s worst case keeps 40 inside the 5-minute slot.
+// Bounds a run to the job's 5-minute slot: one multi-image call per entry, CHECK_CONCURRENCY at a time.
 const MAX_CHECKS_PER_RUN = 40;
 const CHECK_CONCURRENCY = 4;
 const CHECK_IMAGE_WIDTH = 512;
@@ -258,19 +258,18 @@ const reportEntry = (
   verdict: StartingImageVerdict['verdict'],
   reason: string
 ) =>
-  report({
-    type: ReportEntity.Image,
-    id: entry.image!.id,
-    userId: constants.system.user.id,
-    isModerator: true,
-    reason: ReportReason.AdminAttention,
-    details: {
-      reason: `Crucible starting-image check: ${
+  report(
+    crucibleEntryReviewReport({
+      imageId: entry.image!.id,
+      entryId: entry.id,
+      crucible,
+      heading: `Crucible starting-image check: ${
         verdict === 'fail' ? "doesn't edit a starting image" : 'could not check'
       }`,
-      comment: `Entry ${entry.id} in crucible ${crucible.id} ("${crucible.name}"). It stays in and counts; remove it from /crucibles/${crucible.id} if it does not edit one of the starting images, which also takes back what it earned. Check: ${reason}`,
-    },
-  });
+      removeIf: 'it does not edit one of the starting images',
+      detail: `Check: ${reason}`,
+    })
+  );
 
 const reportNoUsableStartingImages = (report: typeof createReport, crucible: CheckedCrucible) =>
   report({

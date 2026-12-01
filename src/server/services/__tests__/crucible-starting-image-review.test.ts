@@ -134,6 +134,7 @@ describe('startingImageVerdict', () => {
   });
 });
 
+// Pins the external-judge routing rule set in civitai/civitai#11056.
 describe('pickStartingImageJudges', () => {
   const { luna, qwen, 'luna+qwen': lunaDecides } = STARTING_IMAGE_JUDGE_PRESETS;
   it('lets an external judge see a call whose images are all PG or PG-13', () => {
