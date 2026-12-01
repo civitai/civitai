@@ -136,6 +136,22 @@ describe('removing from the scan minor review list', () => {
     expect(await listData()).toEqual(LIST);
   });
 
+  it('refuses every removal when the protected row is empty', async () => {
+    await seed([]);
+    await expect(remove(['zorb loose'])).rejects.toMatchObject({ entries: null });
+    expect(await listData()).toEqual(LIST);
+  });
+
+  it('protects entries on every protected row, ignoring stray spaces', async () => {
+    await seed(['zorb other']);
+    await pg.query(
+      `INSERT INTO "Blocklist" ("type", "data") VALUES ('ScanMinorReviewTagLocked', $1)`,
+      [[' zorb kept ']]
+    );
+    await expect(remove(['zorb kept'])).rejects.toMatchObject({ entries: ['zorb kept'] });
+    expect(await listData()).toEqual(LIST);
+  });
+
   it('leaves other lists alone', async () => {
     await seed(null);
     await pg.query(`INSERT INTO "Blocklist" ("type", "data") VALUES ('EmailDomain', $1)`, [

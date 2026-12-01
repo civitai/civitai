@@ -11,6 +11,7 @@
   import ListFilterBar from '$lib/components/ListFilterBar.svelte';
   import { num } from '$lib/format';
   import { denied } from '$lib/permissions';
+  import { normalizeScanTagName } from '@civitai/shared/scan-tag-names';
   import {
     BLOCKLIST_TYPES,
     BLOCKLIST_DESCRIPTIONS,
@@ -403,7 +404,7 @@
                    the X reads as a dead control. That cost several review rounds. -->
               <span class="{badgeVariants({ variant: 'secondary' })} gap-1 py-1 pl-3 pr-1">
                 {item}
-                {#if data.canEdit && !data.protectedEntries.includes(item)}
+                {#if data.canEdit && !data.protectedEntries.includes(normalizeScanTagName(item))}
                 <Button
                   type="button"
                   variant="ghost"

@@ -196,16 +196,21 @@ export class BlocklistProtectedEntryError extends Error {
   }
 }
 
-/** The submitted entries the protected row names; null when that row does not exist. */
+/**
+ * The submitted entries the protected rows name; null when there are none, so a missing or empty
+ * protected set refuses every removal. Every row of the type counts, in case it has more than one.
+ */
 async function protectedEntries(trx: Transaction<DB>, items: string[]): Promise<string[] | null> {
-  const locked = await trx
+  const rows = await trx
     .selectFrom('Blocklist')
     .select('data')
     .where('type', '=', SCAN_MINOR_REVIEW_LOCKED_TYPE)
-    .orderBy('id', 'asc')
-    .executeTakeFirst();
-  if (!locked) return null;
-  const names = new Set(locked.data.map(normalizeScanTagName));
+    .execute();
+  const names = new Set(
+    rows.flatMap((row) => row.data.map((name) => normalizeScanTagName(name.trim())))
+  );
+  names.delete('');
+  if (names.size === 0) return null;
   return items.filter((item) => names.has(normalizeScanTagName(item)));
 }
 

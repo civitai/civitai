@@ -22,6 +22,7 @@ vi.mock('../../../lib/server/blocklist.service', () => ({
   BlocklistNotSeededError,
   BlocklistProtectedEntryError,
   BlocklistBelowFloorError: class extends Error {},
+  SCAN_MINOR_REVIEW_LOCKED_TYPE: 'ScanMinorReviewTagLocked',
   getBlocklistDTO,
   upsertBlocklist,
   removeBlocklistItems,
@@ -31,9 +32,10 @@ vi.mock('../../../lib/server/axiom', () => ({ logToAxiom }));
 
 vi.mock('../../../lib/server/user-actions.service', () => ({ callModEndpoint: vi.fn() }));
 // The load's query parser reaches the database client, which throws at import without an env.
-vi.mock('../../../lib/server/query', () => ({ parseQuery: vi.fn() }));
+const { parseQuery } = vi.hoisted(() => ({ parseQuery: vi.fn() }));
+vi.mock('../../../lib/server/query', () => ({ parseQuery }));
 
-const { actions } = await import('../+page.server');
+const { actions, load } = await import('../+page.server');
 
 const SCAN_GRANT: PermissionSet = { 'blocklists.scanMinorReview': true };
 
@@ -247,5 +249,38 @@ describe('blocklists add action', () => {
         data: { error: expect.stringContaining('zorb tag') },
       });
     });
+  });
+});
+
+describe('blocklists page load', () => {
+  const view = (type: string, grants: PermissionSet) => {
+    parseQuery.mockReturnValue({ type });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return load({ url: new URL('http://localhost/blocklists'), locals: { grants } } as any);
+  };
+
+  beforeEach(() => {
+    getBlocklistDTO.mockReset();
+    getBlocklistDTO.mockImplementation(async ({ type }: { type: string }) =>
+      type === 'ScanMinorReviewTagLocked'
+        ? { id: 9, type, data: ['Zorb_Kept'] }
+        : { id: 7, type, data: ['zorb kept', 'zorb loose'] }
+    );
+  });
+
+  it('shows the scan minor review list read-only without the grant', async () => {
+    expect(await view('ScanMinorReviewTag', {})).toMatchObject({ canEdit: false });
+    expect(await view('ScanMinorReviewTag', SCAN_GRANT)).toMatchObject({ canEdit: true });
+  });
+
+  it('names its protected entries in the stored spelling', async () => {
+    expect(await view('ScanMinorReviewTag', SCAN_GRANT)).toMatchObject({
+      protectedEntries: ['zorb kept'],
+    });
+  });
+
+  it('leaves other lists editable with nothing protected', async () => {
+    expect(await view('EmailDomain', {})).toMatchObject({ canEdit: true, protectedEntries: [] });
+    expect(getBlocklistDTO).not.toHaveBeenCalledWith({ type: 'ScanMinorReviewTagLocked' });
   });
 });
