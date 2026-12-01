@@ -18,7 +18,7 @@ import {
 } from './steps';
 import { mediaSlotsFromBlobs, slotFromMedia } from './steps';
 import type { OrchestratorBlobLike, StepOutputSlot, TrainedEpoch } from './steps';
-import { isNeverRatedVideoStep } from '~/shared/orchestrator/workflow-data';
+import { isNeverRatedVideoStep, isUnratedOutput } from '~/shared/orchestrator/workflow-data';
 import { maxNsfwLevel } from '~/shared/constants/orchestrator.constants';
 import { classifyBlockOutput, isUnrestrictedOutput } from './block-output-restriction';
 import type { BlockOutputWorkflowFacts } from './block-output-restriction';
@@ -404,11 +404,16 @@ export function isBlockNeverRatedVideoStep(
   return NEVER_RATED_VIDEO_ENGINES.some((n) => e === n || e.startsWith(`${n}-`));
 }
 
+type MeshLevel = NonNullable<Parameters<typeof maxNsfwLevel>[0][number]>;
+
 type MeshRating =
   /** Every source has rated: the most severe of them. */
-  | { kind: 'rated'; rating: NonNullable<Parameters<typeof maxNsfwLevel>[0][number]> }
-  /** A source exists that has not rated yet: hold. */
-  | { kind: 'pending' }
+  | { kind: 'rated'; rating: MeshLevel }
+  /**
+   * A source exists that has not rated yet. `landed`: the verdict of the sources that HAVE
+   * rated, by the same rule as `rated`; absent when none has.
+   */
+  | { kind: 'pending'; landed?: MeshLevel }
   /** No source exists and none can come (the step is finished): no rating will arrive. */
   | { kind: 'never' };
 
@@ -427,48 +432,55 @@ const FINISHED_STEP_STATUSES: ReadonlySet<string> = new Set([
  * whatever has rated so far would hand a mesh `pg` from a `pg` thumbnail while a preview
  * render that will come back `x` is still running. So: a declared thumbnail without a
  * rating, a preview step that has not finished, or a finished preview with any unrated
- * image makes the mesh PENDING. Only when every source has rated is the max taken. A
- * preview step that finished with no image contributes nothing.
+ * image makes the mesh PENDING. Only when every source has rated is it `rated`. What HAS
+ * landed is still reported (`landed`), for the one mesh the site does not hold
+ * ({@link propagateMeshRating}). A preview step that finished with no image contributes
+ * nothing.
  */
 function meshRatingOf(
   step: { status?: string; output?: unknown },
   workflow: Pick<Workflow, 'steps'>
 ): MeshRating {
   const ratings: Array<Parameters<typeof maxNsfwLevel>[0][number]> = [];
-  let sources = 0;
+  let pending = false;
+  const read = (level: unknown) => {
+    if (typeof level !== 'string' || level === '') pending = true;
+    else ratings.push(level as Parameters<typeof maxNsfwLevel>[0][number]);
+  };
   const thumbnail = (step.output as { thumbnail?: unknown } | undefined)?.thumbnail;
   if (thumbnail && typeof thumbnail === 'object') {
-    sources += 1;
-    const level = (thumbnail as { nsfwLevel?: unknown }).nsfwLevel;
-    if (typeof level !== 'string' || level === '') return { kind: 'pending' };
-    ratings.push(level as Parameters<typeof maxNsfwLevel>[0][number]);
+    read((thumbnail as { nsfwLevel?: unknown }).nsfwLevel);
   }
   for (const preview of workflow.steps ?? []) {
     if (preview?.$type !== 'model3DPreview') continue;
-    if (!FINISHED_STEP_STATUSES.has(preview.status)) return { kind: 'pending' };
+    if (!FINISHED_STEP_STATUSES.has(preview.status)) {
+      pending = true;
+      continue;
+    }
     const images =
       (preview as { output?: { images?: Array<{ nsfwLevel?: unknown } | null> } }).output?.images ??
       [];
-    for (const image of images) {
-      sources += 1;
-      const level = image?.nsfwLevel;
-      if (typeof level !== 'string' || level === '') return { kind: 'pending' };
-      ratings.push(level as Parameters<typeof maxNsfwLevel>[0][number]);
-    }
+    for (const image of images) read(image?.nsfwLevel);
   }
-  const rating = maxNsfwLevel(ratings);
-  if (rating) return { kind: 'rated', rating };
-  // Every source rated (any unrated one returned above) but none to a level: all
-  // `'na'` — the verdict with no level — or a value `maxNsfwLevel` does not know, which
-  // is passed on so the classifier fails closed on it.
-  if (sources > 0) {
-    const odd = ratings.find((r) => !isNaVerdict(r));
-    return {
-      kind: 'rated',
-      rating: (odd ?? 'na') as NonNullable<Parameters<typeof maxNsfwLevel>[0][number]>,
-    };
-  }
+  const verdict = meshVerdict(ratings);
+  if (pending) return verdict ? { kind: 'pending', landed: verdict } : { kind: 'pending' };
+  if (verdict) return { kind: 'rated', rating: verdict };
   return FINISHED_STEP_STATUSES.has(step.status ?? '') ? { kind: 'never' } : { kind: 'pending' };
+}
+
+/**
+ * The most severe of these ratings; with none to a level, all `'na'` — the verdict with no
+ * level — or a value `maxNsfwLevel` does not know, which is passed on so the classifier
+ * fails closed on it. `undefined` for no rating at all.
+ */
+function meshVerdict(
+  ratings: Array<Parameters<typeof maxNsfwLevel>[0][number]>
+): MeshLevel | undefined {
+  if (ratings.length === 0) return undefined;
+  const rating = maxNsfwLevel(ratings);
+  if (rating) return rating;
+  const odd = ratings.find((r) => !isNaVerdict(r));
+  return (odd ?? 'na') as MeshLevel;
 }
 
 /**
@@ -481,14 +493,51 @@ function isNaVerdict(value: unknown): boolean {
   return typeof value === 'string' && value.trim().toLowerCase() === 'na';
 }
 
+/** A mesh carrying `rating` as its own, the most severe real rating winning. */
+function meshWithRating(s: StepOutputSlot, rating: MeshLevel): StepOutputSlot {
+  return {
+    ...s,
+    nsfwLevel:
+      maxNsfwLevel([s.nsfwLevel as Parameters<typeof maxNsfwLevel>[0][number], rating]) ??
+      // A source value `maxNsfwLevel` does not know beats a mesh's own `'na'`, so
+      // it reaches the classifier and fails closed there.
+      (s.nsfwLevel && !isNaVerdict(s.nsfwLevel) ? s.nsfwLevel : rating),
+  };
+}
+
+/**
+ * Whether this mesh waits for its rating sources, by the SITE'S OWN predicate
+ * (`isUnratedOutput` in `workflow-data.ts`): a GLB does not, any other format does.
+ */
+function meshAwaitsRating(s: StepOutputSlot): boolean {
+  return isUnratedOutput(
+    {
+      type: 'model3d',
+      format: s.format ?? undefined,
+      available: true,
+      nsfwLevel: undefined,
+      blockedReason: undefined,
+    },
+    false
+  );
+}
+
 /**
  * 🔴 THE ORCHESTRATOR NEVER RATES A 3D MESH (`nsfwLevel: null` on every `model3d` blob —
  * `model`, `fbxModel`, rigged and animated variants alike). The on-site formatter
  * (`formatStepOutputs`) copies the most severe of the step's auto-`thumbnail` rating and
- * the workflow's `model3DPreview` render rating onto it; this is that rule for App
- * Blocks, made strict ({@link meshRatingOf}): every source must have rated, else the mesh
- * stays unrated and is held; with no source at all on a finished step it is marked
- * `neverRated`. Non-mesh slots are untouched.
+ * the workflow's `model3DPreview` render rating onto it; this is that rule for App Blocks.
+ *
+ * Whether a mesh WAITS for a source that has not rated is the site's rule, not a second
+ * one: `isUnratedOutput` ({@link meshAwaitsRating}).
+ *   - A GLB does not wait. It carries the most severe rating that HAS landed, exactly the
+ *     site's `maxNsfwLevel` over its sources, so a thumbnail already rated above the
+ *     viewer's ceiling still restricts it; with none landed it is delivered unrated
+ *     (`classifyBlockOutput` rule 1a), as the site shows it.
+ *   - Any other mesh (an FBX) is strict ({@link meshRatingOf}): every source must have
+ *     rated, else it stays unrated and is held; with no source at all on a finished step
+ *     it is marked `neverRated`.
+ * Non-mesh slots — the thumbnail itself included — are untouched.
  */
 export function propagateMeshRating(
   slots: readonly StepOutputSlot[],
@@ -499,19 +548,13 @@ export function propagateMeshRating(
   const mesh = meshRatingOf(step, workflow);
   return slots.map((s) => {
     if (s.type !== 'model3d') return s;
-    if (mesh.kind === 'rated') {
-      // The most severe real rating wins; with none (all `'na'`), the verdict carries.
-      return {
-        ...s,
-        nsfwLevel:
-          maxNsfwLevel([s.nsfwLevel as Parameters<typeof maxNsfwLevel>[0][number], mesh.rating]) ??
-          // A source value `maxNsfwLevel` does not know beats a mesh's own `'na'`, so
-          // it reaches the classifier and fails closed there.
-          (s.nsfwLevel && !isNaVerdict(s.nsfwLevel) ? s.nsfwLevel : mesh.rating),
-      };
+    if (mesh.kind === 'rated') return meshWithRating(s, mesh.rating);
+    if (mesh.kind === 'pending') {
+      // A GLB carries what has landed (none: unrated, delivered by rule 1a). Any other
+      // mesh is held, whatever it carries itself.
+      if (meshAwaitsRating(s)) return { ...s, nsfwLevel: null };
+      return mesh.landed ? meshWithRating(s, mesh.landed) : { ...s, nsfwLevel: null };
     }
-    // A source that has not rated yet: hold the mesh, whatever it carries itself.
-    if (mesh.kind === 'pending') return { ...s, nsfwLevel: null };
     // No source at all: a rating on the mesh itself is all there is; without one, none
     // will ever come.
     return s.nsfwLevel ? s : { ...s, nsfwLevel: null, neverRated: true as const };

@@ -112,12 +112,33 @@ export function mediaSlotsFromBlobs(
       width: typeof blob.width === 'number' ? blob.width : null,
       height: typeof blob.height === 'number' ? blob.height : null,
       nsfwLevel: typeof blob.nsfwLevel === 'string' ? blob.nsfwLevel : null,
-      type: typeof typed.type === 'string' ? typed.type : null,
+      type: orchestratorBlobType(blob),
       format: typeof typed.format === 'string' ? typed.format : null,
       blockedReason: blocked ? (blob.blockedReason as string) : null,
     });
   }
   return slots;
+}
+
+/**
+ * A blob's media type — the one place it is read: its own `type`, else `'model3d'` when it
+ * carries a `format`, else null.
+ *
+ * 🔴 THE ORCHESTRATOR OMITS `type` ON A BLOB DECLARED AS ITS SUBTYPE. Measured on a live
+ * `polyGen` output: `model` and `fbxModel` carry `format`, `id`, `available`, `url`,
+ * `urlExpiresAt` and `jobId`, and no `type`, so reading `type` alone typed every paid mesh as
+ * nothing: held as an unrated image, never labelled in `model3dOutputs`. The on-site
+ * formatter never reads it either; it stamps `model3d` by the `polyGen` output key
+ * (`orchestration-new.service`). Here it is read off the schema instead: of the
+ * `@civitai/orchestration-client` blob types (every type with `available`) only
+ * `Model3dBlob` declares `format`, so a blob carrying one is a mesh. A `type` that is
+ * present always wins.
+ */
+export function orchestratorBlobType(blob: unknown): string | null {
+  if (blob === null || typeof blob !== 'object') return null;
+  const { type, format } = blob as { type?: unknown; format?: unknown };
+  if (typeof type === 'string') return type;
+  return typeof format === 'string' && format.length > 0 ? MODEL3D_BLOB_TYPE : null;
 }
 
 /** A surfaceable entry as an output position (no blob type known — a registry entry's). */
@@ -313,9 +334,9 @@ export function splitPassThroughStepOutput(output: unknown): {
  * rigged and animated variants arrive as an undifferentiated list. This keeps the two
  * facts the flattening drops, ADDITIVELY — `media` and its order are untouched:
  *   - `format` — the orchestrator `Model3dBlob.format` (`'glb'`, `'fbx'`, …), read off
- *     the blob itself. The blob is recognised by its own discriminator,
- *     `type: 'model3d'` (`@civitai/orchestration-client` `Model3dBlob`), never by sniffing a url or
- *     guessing from a key name.
+ *     the blob itself. The blob is recognised by {@link orchestratorBlobType} (its
+ *     `type: 'model3d'`, or the `format` only `Model3dBlob` declares), never by sniffing a
+ *     url or guessing from a key name.
  *   - `variant` — the output key path the blob sat at, dot-joined (`'model'`,
  *     `'riggedFbxModel'`, `'basicAnimations.walkingModel'`; an array index is a
  *     segment). `''` when the whole output is the blob.
@@ -343,7 +364,7 @@ function liftBlob(value: OrchestratorBlobLike, sink: PassThroughOutputSink, path
   const blob = value as OrchestratorBlobLike & { type?: unknown; format?: unknown };
   if (
     lifted.length === 1 &&
-    blob.type === MODEL3D_BLOB_TYPE &&
+    orchestratorBlobType(blob) === MODEL3D_BLOB_TYPE &&
     typeof blob.format === 'string' &&
     blob.format.length > 0
   ) {

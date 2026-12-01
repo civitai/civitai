@@ -33,7 +33,7 @@ import type {
  * the app only as a position in `outputs`.
  *
  * THE DECISION, in the order below, except that an unrated output (`null` / `''`) is
- * checked against 1c first, then 1b, then 1. Several rules take their shape from the
+ * checked against 1c first, then 1a, then 1b, then 1. Several rules take their shape from the
  * on-site generator's blob rules in `shared/orchestrator/workflow-data.ts`
  * (`holdUnrated` / `PENDING_RATING`, `NSFW_CAPPED`, `canUpgrade`,
  * `NEVER_RATED_VIDEO_ECOSYSTEMS`), but this is NOT a copy of them. It is judged against
@@ -52,6 +52,10 @@ import type {
  *      orchestrator marks a workflow succeeded seconds before it rates the last output,
  *      so a url handed out now would be a restricted output's url a moment later.
  *      When nothing could restrict it, `{ url }`.
+ *   1a. NOT AN OUTPUT THAT AWAITS A RATING, by the site's own `isUnratedOutput`
+ *      (`workflow-data.ts`, called here, not copied): audio, and a GLB mesh (the site
+ *      never holds a GLB for its thumbnail's rating). `{ url }`, unrated, never held and
+ *      never never-rated. A non-GLB mesh (FBX) still awaits its rating.
  *   1b. NEVER TO BE RATED (`opts.neverRated`: an `imageResourceTraining` sample, a
  *      mesh on a finished step with no rating source): where a rating could restrict
  *      it, `{ restricted: true, reason: 'unrated' }` — terminal, no url, no
@@ -78,8 +82,9 @@ import type {
  * A 3D mesh is never rated itself; the producers copy the most severe rating of its
  * thumbnail and the workflow's `model3DPreview` images onto it BEFORE this runs
  * (`propagateMeshRating` in `services/blocks/workflow.service`). While any of those
- * sources is unrated the mesh is unrated (rule 1); with no source at all on a finished
- * step it is never-rated (rule 1b).
+ * sources is unrated a GLB carries the most severe rating that HAS landed (none: rule 1a,
+ * delivered unrated, as on the site) and any other mesh is unrated (rule 1); with no
+ * source at all on a finished step a non-GLB mesh is never-rated (rule 1b).
  *
  * ⚠️ HOW FAR 'pool' vs 'ceiling' CAN BE TOLD APART. The workflow carries only the
  * resulting flag, not who wrote it, so step 5 infers it from the CURRENT token. Two
@@ -95,6 +100,8 @@ export function classifyBlockOutput(
     nsfwLevel: string | null;
     /** The orchestrator blob `type` (`image`, `video`, `audio`, `model3d`), when known. */
     type?: string | null;
+    /** A mesh's file format (`glb`, `fbx`, …), when known: the site's GLB rule reads it. */
+    format?: string | null;
     blockedReason?: string | null;
   },
   workflow: BlockOutputWorkflowFacts,
@@ -115,27 +122,30 @@ export function classifyBlockOutput(
   if (raw === '') {
     // 1c. A never-rated video engine's unrated output: delivered, as on the site.
     if (opts.unratedDelivered) return { url: media.url };
-    // 1b. No rating will ever come: FAIL CLOSED where one could restrict it — terminal,
-    // never held, never a url.
-    if (opts.neverRated) {
-      return ratingCouldRestrict(workflow, ceiling) ? restricted('unrated') : { url: media.url };
-    }
-    const holdable = isUnratedOutput(
+    // 1a. The SITE'S OWN predicate, `isUnratedOutput` (`workflow-data.ts`): an output it
+    // never treats as awaiting a rating — audio, a GLB mesh — is delivered unrated, neither
+    // held nor never-rated. The format goes with it, so a GLB takes the site's GLB rule.
+    const awaitsRating = isUnratedOutput(
       {
-        // A mesh arrives here only while a rating source is still pending
-        // (`propagateMeshRating`), so it is held whatever its format.
         type: (KNOWN_TYPES.has(media.type ?? '') ? media.type : 'image') as
           | 'image'
           | 'video'
           | 'audio'
           | 'model3d',
+        format: media.format ?? undefined,
         available: true,
         nsfwLevel: undefined,
         blockedReason: undefined,
       },
       false
     );
-    return holdable && ratingCouldRestrict(workflow, ceiling) ? PENDING : { url: media.url };
+    if (!awaitsRating) return { url: media.url };
+    // 1b. No rating will ever come: FAIL CLOSED where one could restrict it — terminal,
+    // never held, never a url.
+    if (opts.neverRated) {
+      return ratingCouldRestrict(workflow, ceiling) ? restricted('unrated') : { url: media.url };
+    }
+    return ratingCouldRestrict(workflow, ceiling) ? PENDING : { url: media.url };
   }
   const rating = RATING_BY_SPELLING.get(raw);
   if (rating === undefined) return restricted('ceiling');
