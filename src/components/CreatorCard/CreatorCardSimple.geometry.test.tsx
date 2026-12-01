@@ -194,8 +194,57 @@ describe('CreatorCardSimple with an animated image profile background', () => {
     expect(await renderImageBackgroundCard()).not.toContain('anim=false');
   });
 
-  test('with Autoplay GIFs off, the background is requested still', async () => {
+  test('with Autoplay GIFs off, the background is still requested animated', async () => {
     browsingSettings.autoplayGifs = false;
-    expect(await renderImageBackgroundCard()).toContain('anim=false');
+    expect(await renderImageBackgroundCard()).not.toContain('anim=false');
+  });
+});
+
+// Avatar cosmetics bought in the shop (frame, animated badge) play whatever the Autoplay GIFs
+// setting says; only a caller's explicit autoplayAnimations={false} stills them.
+describe('UserAvatarSimple animated cosmetics', () => {
+  const FRAME = '11111111-1111-4111-8111-111111111111';
+  const BADGE = '22222222-2222-4222-8222-222222222222';
+
+  async function renderAvatar(autoplayGifs: boolean, autoplayAnimations?: boolean) {
+    browsingSettings.autoplayGifs = autoplayGifs;
+    const { UserAvatarSimple } = await import('~/components/UserAvatar/UserAvatarSimple');
+    const cosmetics = [
+      { cosmetic: { type: 'ProfileDecoration', name: 'frame', data: { url: FRAME } } },
+      { cosmetic: { type: 'Badge', name: 'badge', data: { url: BADGE, animated: true } } },
+    ];
+    await renderAtViewport(
+      <UserAvatarSimple
+        id={7}
+        username="tester"
+        cosmetics={cosmetics as never}
+        profilePicture={{ id: 1, url: 'x', nsfwLevel: 1, ingestion: 'Scanned' } as never}
+        autoplayAnimations={autoplayAnimations}
+        withHoverCard={false}
+      />,
+      { width: 390, height: 844 }
+    );
+    const src = (id: string) =>
+      document.querySelector(`img[src*="${id}"]`)?.getAttribute('src') ?? '';
+    await vi.waitFor(() => expect(src(FRAME) && src(BADGE)).toBeTruthy());
+    return { frame: src(FRAME), badge: src(BADGE) };
+  }
+
+  test('animate with Autoplay GIFs off', async () => {
+    const { frame, badge } = await renderAvatar(false);
+    expect(frame).not.toContain('anim=false');
+    expect(badge).not.toContain('anim=false');
+  });
+
+  test('animate with Autoplay GIFs on', async () => {
+    const { frame, badge } = await renderAvatar(true);
+    expect(frame).not.toContain('anim=false');
+    expect(badge).not.toContain('anim=false');
+  });
+
+  test('stay still when the caller passes autoplayAnimations={false}', async () => {
+    const { frame, badge } = await renderAvatar(true, false);
+    expect(frame).toContain('anim=false');
+    expect(badge).toContain('anim=false');
   });
 });

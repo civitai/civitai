@@ -148,7 +148,8 @@ const CreatorCardSimpleContent = ({
             src={backgroundImage.data.url}
             type={backgroundImage.data.type ?? 'image'}
             width={450}
-            anim={autoplayGifs}
+            // Animated image backgrounds always play; video follows the setting (it lags weak GPUs).
+            anim={isVideo ? autoplayGifs : true}
             wrapperProps={{
               style: {
                 position: 'absolute',
