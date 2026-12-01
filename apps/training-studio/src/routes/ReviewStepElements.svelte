@@ -340,8 +340,7 @@
     return imageCount > 0 ? Math.round((p.steps * batch) / imageCount) : 0;
   }
 
-  // Only the "seen ~N×" guidance follows this — step defaults are fixed per base model, and the
-  // run's type stays what Select chose (it's what the metadata records).
+  // Only the "seen ~N×" guidance follows this; the run's type stays what Select chose (it's what the metadata records).
   function setPreset(id: string) {
     presetType = id;
   }

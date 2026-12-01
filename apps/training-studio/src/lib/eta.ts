@@ -13,7 +13,7 @@ const KOHYA_SDXL_OVERHEAD_MIN = 13;
 const KOHYA_SDXL_MIN_PER_STEP = 0.034;
 const KOHYA_SDXL_BAND = [0.75, 1.35] as const;
 
-/** Engines/models with no measured runs: a flat 18 min per 2,000 steps, so the band is wide. */
+/** Engines/models with no measured runs: a flat rate, so the band is wide. */
 const FLAT_MIN_PER_STEP = 18 / 2000;
 const FLAT_BAND = [0.5, 2.5] as const;
 

@@ -26,6 +26,14 @@ describe('seeded steps', () => {
     expect(defaultStepsForRun(r)).toBe(2000);
   });
 
+  it('AI Toolkit runs seed at batch 1 and cap at the model default', () => {
+    const card = cardByType('sdxl');
+    if (!card) throw new Error('no sdxl card');
+    const r = newRun(card);
+    expect(defaultStepsForRun(r, 'character', seed(14))).toBe(980);
+    expect(defaultStepsForRun(r, 'character', seed(100))).toBe(2000);
+  });
+
   it('reads the target from the type, not a hard-coded 35', () => {
     const r = kohyaNoobai();
     // style/concept targets are 50 for images: 2 * 50 * 14 / 4
