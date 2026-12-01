@@ -32,6 +32,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
 	"github.com/civitai/civitai/apps/feed-go/internal/flipt"
+	"github.com/civitai/civitai/apps/feed-go/internal/heapdump"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
 	"github.com/civitai/civitai/apps/feed-go/internal/profanity"
@@ -384,6 +385,21 @@ func userHubsReader(cfg *config.Config) (server.UserFlagReader, error) {
 	return flipt.NewUserFlag(fc, server.UserHubsFlag), nil
 }
 
+// musicReader reads server.MusicFlag per viewer from FLIPT_URL for the image reads' song rule (nil
+// without it: only moderators see other users' songs, as Node answers when Flipt cannot). Answers are
+// cached per viewer (fliptuser.UserFlag); a read is bounded as the personal hot lead's is.
+func musicReader(cfg *config.Config) (server.UserFlagReader, error) {
+	if cfg.FliptURL == "" {
+		return nil, nil
+	}
+	fc, err := flipt.New(flipt.Config{URL: cfg.FliptURL, ClientToken: cfg.FliptClientToken, Environment: cfg.FliptEnvironment,
+		Timeout: personalHotLeadTimeout})
+	if err != nil {
+		return nil, err
+	}
+	return flipt.NewUserFlag(fc, server.MusicFlag), nil
+}
+
 // lastUsedMaxConns bounds the pool the lastUsedAt writes use (auth.MaxLastUsedInFlight bounds the
 // writes themselves; a write waits for a connection inside its own timeout).
 const lastUsedMaxConns = 2
@@ -438,11 +454,29 @@ func apiKeys(cfg *config.Config, packed *hydrate.PackedReader, primary hydrate.Q
 	return k
 }
 
+// apiKeyHubByID is the by-id hub read of an API key's uncached session user
+// (FEED_GO_APIKEY_SESSION_HUB_FETCH), or nil: the switch off, eval mode or a frozen clock, no
+// AUTH_INTERNAL_TOKEN, or no hub base. Its base is hubFetchBase's (packages/civitai-auth/src/hub.ts):
+// AUTH_HUB_INTERNAL_URL, else AUTH_JWT_ISSUER.
+func apiKeyHubByID(cfg *config.Config) *authhub.ByID {
+	if !cfg.APIKeySessionHubFetch || cfg.Eval.Mode || !cfg.Eval.Now.IsZero() {
+		return nil
+	}
+	base := cfg.AuthHubInternalURL
+	if base == "" {
+		base = cfg.AuthIssuer
+	}
+	if strings.TrimSpace(cfg.AuthInternalToken) == "" || strings.TrimRight(base, "/") == "" {
+		return nil
+	}
+	return &authhub.ByID{Base: base, Token: cfg.AuthInternalToken}
+}
+
 // opensPrimary is whether run() opens the primary pool (DATABASE_URL): only with the miss computation
 // on and a written-back cache whose lookup reads the primary (hydrate.PrimaryCaches). A replica-only
 // allowlist (e.g. metrics,tag-ids) never opens it.
 func opensPrimary(cfg *config.Config) bool {
-	return cfg.ComputeMisses && cfg.CacheWriteBack.NeedsPrimary()
+	return cfg.OpensPrimary()
 }
 
 // primaryMaxConns bounds the primary pool, used only by the written-back miss lookups that read it
@@ -618,6 +652,13 @@ func run(log *slog.Logger) error {
 		resolver.Hub = &authhub.Client{Issuer: cfg.AuthIssuer, JWKSURI: cfg.AuthJWKSURI, InternalURL: cfg.AuthHubInternalURL}
 	}
 	log.Info("session hub fetch", "FEED_GO_SESSION_HUB_FETCH", cfg.SessionHubFetch, "AUTH_HUB_INTERNAL_URL_set", cfg.AuthHubInternalURL != "")
+	// An API key's uncached user read from the hub by id (getSessionUserById); the secret is never logged.
+	if resolver.HubByID = apiKeyHubByID(cfg); resolver.HubByID != nil {
+		resolver.OnHubByID = metrics.ObserveAPIKeySessionHub
+		metrics.SeedAPIKeySessionHub()
+	}
+	log.Info("api key session hub fetch", "FEED_GO_APIKEY_SESSION_HUB_FETCH", cfg.APIKeySessionHubFetch,
+		"active", resolver.HubByID != nil, "AUTH_INTERNAL_TOKEN_set", strings.TrimSpace(cfg.AuthInternalToken) != "")
 	// API keys resolved from the app's principal cache (DESIGN.md §4.2); off, every one falls back.
 	resolver.APIKeys = apiKeys(cfg, packed, primary, metrics)
 	// The secrets themselves are never logged: only whether each is set.
@@ -632,6 +673,14 @@ func run(log *slog.Logger) error {
 		Gallery:  &feed.GalleryStore{Cache: cache, Prefix: cfg.CacheKeyPrefix, DB: pool},
 		Addons:   addons,
 		Blocked:  blocked,
+		// A gallery request with a postId resolves the post's model for its gates (FEED_GO_GALLERY_SERVE_INPUT_POST_ID).
+		Models: sources,
+		// The gallery's creator scope resolves a `username` on the replica (FEED_GO_GALLERY_SERVE_INPUT_USER).
+		Usernames: sources,
+		// The gallery's `newCreators` reads the boards' cached entries, read-only (FEED_GO_GALLERY_SERVE_FILTER_KEYS).
+		NewCreators: &feed.NewCreatorBoards{Cache: cache, Prefix: cfg.CacheKeyPrefix},
+		// A gallery-settings miss rebuilt as Node does (FEED_GO_GALLERY_SERVE_GALLERY_SETTINGS_MISS).
+		GalleryHolds: sources,
 		Config: feed.Config{
 			CreatorPromotions:       feed.ParsePromotionAudience(cfg.CreatorPromotion),
 			LazyPostImages:          cfg.LazyPostImages,
@@ -639,6 +688,13 @@ func run(log *slog.Logger) error {
 			PrioritizedVersionCache: cfg.PrioritizedVersionCache,
 			VisibleDecorationEvents: cfg.DecorationEvents,
 			CompletionConcurrency:   cfg.CompletionConcurrency,
+			Gallery: feed.GalleryPorts{
+				Scheduled: cfg.GalleryServeInputScheduled, PostID: cfg.GalleryServeInputPostID,
+				StrippedKeys: cfg.GalleryServeStrippedKeys, Hidden: cfg.GalleryServeInputHidden,
+				Creator: cfg.GalleryServeInputUser, SettingsMiss: cfg.GalleryServeGallerySettingsMiss,
+				FilterKeys:    cfg.GalleryServeFilterKeys,
+				UnmappedSorts: cfg.GalleryAnswerUnmappedSorts,
+			},
 		},
 	}
 	// The hourly API-key lastUsedAt write (FEED_GO_BEARER_LAST_USED_WRITE), through its own pool.
@@ -682,6 +738,8 @@ func run(log *slog.Logger) error {
 		Addons:        deps.Addons.Addons,
 		Blocked:       blocked,
 		ImageLocation: cfg.ImageLocation,
+		// FEED_GO_V1_IMAGES_SERVE_FEED_HYDRATE_EMPTY: an empty hydrate is the app's empty page.
+		ServeFeedHydrateEmpty: cfg.V1ImagesServeFeedHydrateEmpty,
 		// The Node app this service shadows is the production build (isProd): nextPage on https://<host>.
 		NodeProduction: true,
 		// The shapes behind their own switches: computed in the shadow and served alike.
@@ -701,9 +759,11 @@ func run(log *slog.Logger) error {
 	// The image.getInfinite shadow shares all of the gallery's dependencies, plus the post→version /
 	// version→model caches and the username lookup the REST port reads, and the blocked tag list.
 	infinite := &feed.InfiniteDeps{
-		Deps:    deps,
-		Sources: sources,
-		Blocked: blocked,
+		Deps: deps,
+		// FEED_GO_INFINITE_SERVE_FEED_HYDRATE_EMPTY: an empty hydrate is the app's empty page.
+		ServeFeedHydrateEmpty: cfg.InfiniteServeFeedHydrateEmpty,
+		Sources:               sources,
+		Blocked:               blocked,
 		// `newCreators`: the "new & upcoming" boards' cached entries, read-only.
 		NewCreators: &feed.NewCreatorBoards{Cache: cache, Prefix: cfg.CacheKeyPrefix},
 		Ports: feed.InfinitePorts{
@@ -718,12 +778,26 @@ func run(log *slog.Logger) error {
 			ShowcaseMiss:        cfg.InfiniteServeShowcaseMiss,
 			// FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR: a VIEW contributor's collection page.
 			CollectionContributor: cfg.InfiniteServeCollectionContributor,
+			// FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT: each image's cached meta for 'metaSelect'.
+			MetaSelect:       cfg.InfiniteServeIncludeMetaSelect,
+			NotPublished:     cfg.InfiniteServeInputNotPublished,
+			Scheduled:        cfg.InfiniteServeInputScheduled,
+			JumpTo:           cfg.InfiniteServeInputJumpTo,
+			IncludeBaseModel: cfg.InfiniteServeInputIncludeBaseModel,
+			Hidden:           cfg.InfiniteServeInputHidden,
+			ImageID:          cfg.InfiniteServeInputImageID,
+			UnknownKey:       cfg.InfiniteServeInputUnknownKey,
 		},
 		// A collection's Random seed: the system redis key, read-only.
 		RandomSeed: &feed.RandomSeed{Sys: sys},
 		// A gallery-settings miss's hold, from the replica (lag-aware; FEED_GO_COMPUTE_MISSES off: nil
 		// Compute, so it falls back).
 		GalleryHolds: sources,
+	}
+	if cfg.InfiniteServeUsernameMiss && primary != nil {
+		// A replica `username` miss (FEED_GO_INFINITE_SERVE_USERNAME_MISS), read as findUserIdByUsername
+		// reads its dbWrite fallback.
+		infinite.Primary = primary
 	}
 	// The model.getAll shadow shares the replica, the cache readers, the gallery settings and the
 	// addons; its own flags are mirrored by FEED_GO_* variables (DESIGN.md §15.3).
@@ -745,10 +819,12 @@ func run(log *slog.Logger) error {
 				SupportsGeneration: cfg.GetAllServeInputSupportsGeneration, IsFeatured: cfg.GetAllServeInputIsFeatured,
 				Availability: cfg.GetAllServeInputAvailability, Page: cfg.GetAllServeInputPage,
 				UnknownKeys: cfg.GetAllServeInputUnknownKey, Pending: cfg.GetAllServeInputPending,
-				NullParity: cfg.GetAllNullParity},
+				NullParity: cfg.GetAllNullParity, PoiMinorOnly: cfg.GetAllServeInputPoiMinorOnly},
 			ServeUserCosmeticsMiss:   cfg.GetAllServeUserCosmeticsMiss,
 			ServeMembershipMiss:      cfg.GetAllServeMembershipMiss,
 			ServeGallerySettingsMiss: cfg.GetAllServeGallerySettingsMiss,
+			ServeLevelAbsent:         cfg.GetAllServeLevelAbsent,
+			ServePersonalLeadFailed:  cfg.GetAllServePersonalLeadFailed,
 		},
 		// A gallery-settings miss's hold, as image.getInfinite's switch computes it (lag-aware;
 		// FEED_GO_COMPUTE_MISSES off: nil Compute, so it falls back).
@@ -763,13 +839,22 @@ func run(log *slog.Logger) error {
 		// A flagged viewer's cached personal Hot lead, read-only, for their later pages
 		// (FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR).
 		PersonalLeads: &modelfeed.PackedPersonalLeads{Redis: cache, Prefix: cfg.CacheKeyPrefix},
+		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_FAILED's cases, counted with the store's.
+		ObservePersonalLead: metrics.ObservePersonalLeadMiss,
 		// A flagged viewer's page 1 lead (FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1): the same cache entry,
 		// written as Node writes it; the candidate list and hidden preferences from the cache, the stake
 		// from the replica, the follows as the image feed reads them. Read only when the switch marks a page.
 		PersonalLeadPage1: &modelfeed.PersonalLeadPage1{
 			Cache: &modelfeed.PackedPersonalLeads{Redis: cache, Prefix: cfg.CacheKeyPrefix},
 			Sources: &modelfeed.PersonalLeadStore{Redis: cache, Prefix: cfg.CacheKeyPrefix, DB: pool,
-				FollowsOf: sources.UserFollows},
+				FollowsOf: sources.UserFollows,
+				// The candidate list and hidden-preferences misses answered as Node answers them
+				// (FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CANDIDATES_MISS / _HIDDEN_MISS); the block lists' fill
+				// reads the primary (nil when it is not opened: such a miss still hands back).
+				ServeCandidatesMiss: cfg.GetAllServePersonalLeadCandidatesMiss,
+				ServeHiddenMiss:     cfg.GetAllServePersonalLeadHiddenMiss,
+				Primary:             primary,
+				Observe:             metrics.ObservePersonalLeadMiss},
 		},
 	}
 	// The model.getAssociatedResourcesCardData shadow shares model.getAll's deps, plus the viewer's
@@ -811,7 +896,16 @@ func run(log *slog.Logger) error {
 	if err := mc.ValidateOrigin(); err != nil {
 		return err
 	}
+	if err := cfg.ValidateInfiniteUsernameMiss(opensPrimary(cfg)); err != nil {
+		return err
+	}
 	if err := mc.ValidateUsernameMiss(opensPrimary(cfg)); err != nil {
+		return err
+	}
+	if err := mc.ValidateOAuthKey(keyMissFillOn(cfg)); err != nil {
+		return err
+	}
+	if err := mc.ValidateOwnList(); err != nil {
 		return err
 	}
 	// The block-app origin allow-list `[id]` reads with FEED_GO_V1_MODELS_SERVE_ORIGIN (the replica, as
@@ -865,9 +959,11 @@ func run(log *slog.Logger) error {
 				AnswerQuery:             mc.AnswerQuery,
 				ServeQueryCursor:        mc.ServeQueryCursor,
 				ServeUsernameMiss:       mc.ServeUsernameMiss,
-				ResponseCacheTTL:        mc.ResponseCacheTTL,
-				Production:              true,
-				RedHosts:                v1models.RedHosts(cfg.HostPrimaries["red"], cfg.Hosts["red"]),
+				// FEED_GO_V1_MODELS_SERVE_OWN_USERNAME: a viewer's own username filter.
+				ServeOwnUsername: mc.ServeOwnUsername,
+				ResponseCacheTTL: mc.ResponseCacheTTL,
+				Production:       true,
+				RedHosts:         v1models.RedHosts(cfg.HostPrimaries["red"], cfg.Hosts["red"]),
 
 				PrototypeKeysFallBack: mc.PrototypeKeysFallBack,
 			},
@@ -921,6 +1017,11 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		log.Error("flag not read; every hubId request falls back", "flag", server.UserHubsFlag, "err", err)
 	}
+	// nil (no FLIPT_URL, or a bad one): only moderators see other users' songs.
+	music, err := musicReader(cfg)
+	if err != nil {
+		log.Error("flag not read; only moderators see other users' songs", "flag", server.MusicFlag, "err", err)
+	}
 	fallbackSet := map[string]bool{
 		"FEED_GO_FALLBACK_URL":           cfg.FallbackURL != "",
 		"FEED_GO_V1_FALLBACK_URL":        mc.FallbackURL != "",
@@ -946,10 +1047,12 @@ func run(log *slog.Logger) error {
 		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1: a flagged viewer's Hot page 1, led by their lead.
 		ServePersonalLeadPage1: cfg.GetAllServePersonalLeadPage1,
 		UserHubs:               userHubs,
+		Music:                  music,
 		// FLIPT_DEPLOYMENT_ID, the targeting property Node's buildFliptContext adds.
 		FliptDeploymentID: cfg.FliptDeploymentID,
 		ServeInfinite:     cfg.ServeInfinite,
-		// FEED_GO_HANDBACK_OFF: routes whose unanswered requests are this service's 503, never proxied.
+		// FEED_GO_HANDBACK_OFF: routes whose unanswered requests are this service's 503, not proxied
+		// (except the Node app's kept routes under their prefix: nodeKeptPath).
 		HandBackOff:   cfg.HandBackOff,
 		WriteDevalue:  cfg.WriteDevalue,
 		Hosts:         cfg.Hosts,
@@ -977,6 +1080,8 @@ func run(log *slog.Logger) error {
 		ServeCrawlers: cfg.ServeCrawlers,
 		// FEED_GO_AS_POSTS_METRICS_FULL_WAIT: an exhausted metrics lock wait continued to Node's budget.
 		AsPostsMetricsFullWait: cfg.AsPostsMetricsFullWait && sources.Compute != nil && sources.Compute.MetricsFullWait != nil,
+		// FEED_GO_AS_POSTS_FEED_HYDRATE_RETRY: an empty gallery feed hydrate read once more after a pause.
+		AsPostsHydrateEmptyRetry: cfg.AsPostsFeedHydrateRetry,
 
 		// The fixed answers (each default off): a request-decided Node answer written here.
 		V1ModelsAnswerMethod:       cfg.V1ModelsAnswerMethod,
@@ -988,6 +1093,7 @@ func run(log *slog.Logger) error {
 		V1ImagesAnswerFeedRefused:  cfg.V1ImagesAnswerFeedRefused,
 		V1ImagesAnswerCursor:       cfg.V1ImagesAnswerCursor,
 		TRPCAnswerOrigin:           cfg.TRPCAnswerOrigin,
+		TRPCAnswerMalformed:        cfg.TRPCAnswerMalformed,
 		InfiniteServeInputEnvelope: cfg.InfiniteServeInputEnvelope,
 
 		// The Go-first probes get as many slots as the comparisons, in their own queue.
@@ -1008,18 +1114,50 @@ func run(log *slog.Logger) error {
 		V1ListAnonSessions: mc.ServeSessionAnon,
 		// FEED_GO_V1_MODELS_SERVE_SIGNED_IN: the list's signed-in callers, as the viewer.
 		V1ListSignedIn: mc.ServeSignedIn,
+		// FEED_GO_V1_MODELS_SERVE_OAUTH_KEY: the list's keys the app never caches, read from the primary.
+		V1ModelsServeOAuthKey: mc.ServeOAuthKey,
+		// FEED_GO_V1_MODELS_SERVE_OWN_LIST: the list's own lists, with the app's REST_SCOPE_ENFORCE.
+		V1ModelsServeOwnList: mc.ServeOwnList,
+		RestScopeEnforce:     mc.RestScopeEnforce,
 		// The images route's API keys: the shadow's and the public route's switches, apart.
 		V1ImagesBearerAuth:   mc.ImagesBearerAuth,
 		ServeV1ImagesBearer:  mc.ImagesServeBearer,
 		ServeV1ImagesSession: mc.ImagesServeSession,
-		Associated:           associated,
-		Search:               searchDeps,
-		SearchProfanity:      searchProfanity,
-		ServeSearch:          sc.Serve,
+		// FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN: the images route's `?token=` API keys.
+		ServeV1ImagesQueryToken: mc.ImagesServeQueryToken,
+		// FEED_GO_V1_ANSWER_UNKNOWN_KEY: an API key with no ApiKey row, signed out on the three v1 routes.
+		V1AnswerUnknownKey: mc.AnswerUnknownKey,
+		Associated:         associated,
+		Search:             searchDeps,
+		SearchProfanity:    searchProfanity,
+		ServeSearch:        sc.Serve,
 		// FEED_GO_SEARCH_SERVE_PROFANITY: the SFW site's profanity refusal (422) written here.
 		SearchServeProfanity: sc.ServeProfanity,
 		// FEED_GO_SEARCH_ANSWER_METHOD: the route's 405 and CORS preflight written here.
 		SearchAnswerMethod: sc.AnswerMethod,
+		// FEED_GO_SEARCH_ANSWER_REGION_BLOCKED: the handler's 451, with the wrapper's headers, written here.
+		SearchAnswerRegionBlocked: sc.AnswerRegionBlocked,
+		// FEED_GO_SEARCH_ANSWER_METHOD_ESCAPED_PATH: the wrapper's 405 / preflight on an escaped path too.
+		SearchAnswerMethodEscapedPath: sc.AnswerMethodEscapedPath,
+		// FEED_GO_INFINITE_ANSWER_FEED_REFUSED / _SERVE_USERNAME_MISS / _ANSWER_INPUT_SORT: image.getInfinite's
+		// own 400 / 404 / schema 400, written here.
+		InfiniteAnswerFeedRefused: cfg.InfiniteAnswerFeedRefused,
+		InfiniteServeUsernameMiss: cfg.InfiniteServeUsernameMiss,
+		InfiniteAnswerInputSort:   cfg.InfiniteAnswerInputSort,
+		// FEED_GO_SEARCH_SERVE_CREDENTIAL: an API key's site search decided here, as the wrapper decides it.
+		SearchServeCredential: sc.ServeCredential,
+		// FEED_GO_SEARCH_ANSWER_INVALID: the route's 400 / 404 / 403 to a request it refuses, written here.
+		SearchAnswerInvalid: sc.AnswerInvalid,
+		// FEED_GO_SEARCH_ANSWER_UPSTREAM_REJECTION: the backend's 4xx passed through as Node passes it.
+		SearchAnswerUpstreamRejection: sc.AnswerUpstreamRejection,
+		// FEED_GO_SEARCH_ANSWER_RATE_LIMITED: the route's 429 with Retry-After, written here.
+		SearchAnswerRateLimited: sc.AnswerRateLimited,
+		// FEED_GO_SEARCH_ANSWER_BODY_PARSER: Next's body-parser 413 / 400 written here.
+		SearchAnswerBodyParser: sc.AnswerBodyParser,
+		// FEED_GO_SEARCH_STRIP_UNKNOWN_KEYS: a body key outside the schema dropped as zod strips it.
+		SearchStripUnknownKeys: sc.StripUnknownKeys,
+		// FEED_GO_SEARCH_ANSWER_BANNED: the wrapper's 403 to a banned session written here.
+		SearchAnswerBanned: sc.AnswerBanned,
 		RequestBudget:      cfg.RequestBudget,
 		// The pool's resolved ceiling (FEED_GO_DB_MAX_CONNS, the URL's pool_max_conns, or the default).
 		MaxInFlight: server.ResolveMaxInFlight(log, cfg.MaxInFlight, int(poolCfg.MaxConns)),
@@ -1118,6 +1256,15 @@ func run(log *slog.Logger) error {
 		"on", srv.Parity != nil && srv.Parity.V1ImagesUpstream != nil)
 
 	public := server.PublicMux(srv)
+	log.Info("public image.getImagesAsPostsInfinite ports",
+		"FEED_GO_GALLERY_SERVE_INPUT_SCHEDULED", cfg.GalleryServeInputScheduled,
+		"FEED_GO_GALLERY_SERVE_INPUT_POST_ID", cfg.GalleryServeInputPostID,
+		"FEED_GO_GALLERY_SERVE_STRIPPED_KEYS", cfg.GalleryServeStrippedKeys,
+		"FEED_GO_GALLERY_SERVE_INPUT_HIDDEN", cfg.GalleryServeInputHidden,
+		"FEED_GO_GALLERY_SERVE_INPUT_USER", cfg.GalleryServeInputUser,
+		"FEED_GO_GALLERY_SERVE_GALLERY_SETTINGS_MISS", cfg.GalleryServeGallerySettingsMiss,
+		"FEED_GO_GALLERY_SERVE_FILTER_KEYS", cfg.GalleryServeFilterKeys,
+		"FEED_GO_GALLERY_ANSWER_UNMAPPED_SORTS", cfg.GalleryAnswerUnmappedSorts)
 	log.Info("public model.getAll", "FEED_GO_SERVE_MODEL_GETALL", cfg.ServeModelGetAll,
 		"FEED_GO_GETALL_SERVE_INPUT_IDS", cfg.GetAllServeInputIDs, "FEED_GO_GETALL_SERVE_INPUT_FOLLOWED", cfg.GetAllServeInputFollowed,
 		"FEED_GO_GETALL_SERVE_HIDE_PAID", cfg.GetAllServeHidePaid,
@@ -1137,10 +1284,24 @@ func run(log *slog.Logger) error {
 		"FEED_GO_GETALL_SERVE_INPUT_PAGE", cfg.GetAllServeInputPage,
 		"FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY", cfg.GetAllServeInputUnknownKey,
 		"FEED_GO_GETALL_SERVE_INPUT_PENDING", cfg.GetAllServeInputPending,
+		"FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CANDIDATES_MISS", cfg.GetAllServePersonalLeadCandidatesMiss,
+		"FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS", cfg.GetAllServePersonalLeadHiddenMiss,
+		"FEED_GO_GETALL_SERVE_PERSONAL_LEAD_FAILED", cfg.GetAllServePersonalLeadFailed,
+		"personal lead primary configured", primary != nil,
+		"FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY", cfg.GetAllServeInputPoiMinorOnly,
+		"FEED_GO_GETALL_SERVE_LEVEL_ABSENT", cfg.GetAllServeLevelAbsent,
 		"FEED_GO_GETALL_NULL_PARITY", cfg.GetAllNullParity)
 	log.Info("public image.getInfinite", "FEED_GO_SERVE_INFINITE", cfg.ServeInfinite,
 		"FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY", cfg.InfiniteServeInputPublishedOnly,
+		"FEED_GO_INFINITE_SERVE_FEED_HYDRATE_EMPTY", cfg.InfiniteServeFeedHydrateEmpty,
 		"FEED_GO_INFINITE_SERVE_INPUT_POST_IDS", cfg.InfiniteServeInputPostIDs,
+		"FEED_GO_INFINITE_SERVE_INPUT_NOT_PUBLISHED", cfg.InfiniteServeInputNotPublished,
+		"FEED_GO_INFINITE_SERVE_INPUT_SCHEDULED", cfg.InfiniteServeInputScheduled,
+		"FEED_GO_INFINITE_SERVE_INPUT_JUMP_TO", cfg.InfiniteServeInputJumpTo,
+		"FEED_GO_INFINITE_SERVE_INPUT_INCLUDE_BASE_MODEL", cfg.InfiniteServeInputIncludeBaseModel,
+		"FEED_GO_INFINITE_SERVE_INPUT_HIDDEN", cfg.InfiniteServeInputHidden,
+		"FEED_GO_INFINITE_SERVE_INPUT_IMAGE_ID", cfg.InfiniteServeInputImageID,
+		"FEED_GO_INFINITE_SERVE_INPUT_UNKNOWN_KEY", cfg.InfiniteServeInputUnknownKey,
 		"FEED_GO_INFINITE_SERVE_SORT_RANDOM", cfg.InfiniteServeSortRandom,
 		"FEED_GO_INFINITE_SERVE_GALLERY_SETTINGS_MISS", cfg.InfiniteServeGallerySettingsMiss,
 		"FEED_GO_INFINITE_SERVE_JUDGE_SCORE", cfg.InfiniteServeJudgeScore,
@@ -1150,6 +1311,10 @@ func run(log *slog.Logger) error {
 		"FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE", cfg.InfiniteAnswerFeedUnavailable,
 		"FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME", cfg.InfiniteAnswerFeedUnavailableNoTime,
 		"FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR", cfg.InfiniteServeCollectionContributor,
+		"FEED_GO_INFINITE_ANSWER_FEED_REFUSED", cfg.InfiniteAnswerFeedRefused,
+		"FEED_GO_INFINITE_SERVE_USERNAME_MISS", cfg.InfiniteServeUsernameMiss,
+		"FEED_GO_INFINITE_ANSWER_INPUT_SORT", cfg.InfiniteAnswerInputSort,
+		"FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT", cfg.InfiniteServeIncludeMetaSelect,
 		"FEED_GO_INFINITE_SERVE_INPUT_HUB_ID", cfg.InfiniteServeInputHubID, "user_hubs_flag_read", userHubs != nil)
 	log.Info("fixed answers", "FEED_GO_V1_MODELS_ANSWER_METHOD", cfg.V1ModelsAnswerMethod,
 		"FEED_GO_V1_MODELS_ID_SERVE_METHODS", cfg.V1ModelsIDServeMethods,
@@ -1159,18 +1324,22 @@ func run(log *slog.Logger) error {
 		"FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT", cfg.V1ImagesAnswerPageLimit,
 		"FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED", cfg.V1ImagesAnswerFeedRefused,
 		"FEED_GO_V1_IMAGES_ANSWER_CURSOR", cfg.V1ImagesAnswerCursor,
+		"FEED_GO_V1_IMAGES_SERVE_FEED_HYDRATE_EMPTY", cfg.V1ImagesServeFeedHydrateEmpty,
 		"FEED_GO_TRPC_ANSWER_ORIGIN", cfg.TRPCAnswerOrigin,
+		"FEED_GO_TRPC_ANSWER_MALFORMED", cfg.TRPCAnswerMalformed,
 		"FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE", cfg.InfiniteServeInputEnvelope)
 	log.Info("public /api/v1/models", "FEED_GO_SERVE_V1_MODELS", mc.Serve, "mounted", srv.V1Fallback != nil,
 		"FEED_GO_V1_BEARER_AUTH", mc.BearerAuth, "FEED_GO_V1_MODELS_ANSWER_NOT_FOUND", mc.AnswerNotFound,
 		"FEED_GO_V1_MODELS_SERVE_ORIGIN", mc.ServeOrigin, "FEED_GO_V1_MODELS_SERVE_CREDENTIAL", mc.ServeCredential,
 		"FEED_GO_V1_MODELS_SERVE_SESSION_ANON", mc.ServeSessionAnon,
-		"FEED_GO_V1_MODELS_SERVE_SIGNED_IN", mc.ServeSignedIn)
+		"FEED_GO_V1_MODELS_SERVE_SIGNED_IN", mc.ServeSignedIn, "FEED_GO_V1_MODELS_SERVE_OWN_USERNAME", mc.ServeOwnUsername, "FEED_GO_V1_MODELS_SERVE_OAUTH_KEY", mc.ServeOAuthKey,
+		"FEED_GO_V1_MODELS_SERVE_OWN_LIST", mc.ServeOwnList, "REST_SCOPE_ENFORCE", mc.RestScopeEnforce)
 	log.Info("public /api/v1/images", "FEED_GO_SERVE_V1_IMAGES", mc.ServeImages,
 		"mounted", srv.V1ImagesFallback != nil,
 		"FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS", cfg.V1ImagesServeGallerySettingsMiss,
 		"FEED_GO_V1_IMAGES_BEARER_AUTH", mc.ImagesBearerAuth, "FEED_GO_V1_IMAGES_SERVE_BEARER", mc.ImagesServeBearer,
-		"FEED_GO_V1_IMAGES_SERVE_SESSION", mc.ImagesServeSession)
+		"FEED_GO_V1_IMAGES_SERVE_SESSION", mc.ImagesServeSession,
+		"FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN", mc.ImagesServeQueryToken, "FEED_GO_V1_ANSWER_UNKNOWN_KEY", mc.AnswerUnknownKey)
 	log.Info("GET /api/v1/images legacy-path shapes", "FEED_GO_V1_IMAGES_SERVE_IMAGE_ID", cfg.V1ImagesServeImageID,
 		"FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY", cfg.V1ImagesServeModelOnly,
 		"FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS", cfg.V1ImagesIgnoreUnknownKeys)
@@ -1182,11 +1351,26 @@ func run(log *slog.Logger) error {
 		"FEED_GO_V1_IMAGES_ANSWER_BASE_MODELS", cfg.V1ImagesAnswerBaseModels)
 	log.Info("public /api/search", "FEED_GO_SERVE_SEARCH", sc.Serve, "mounted", srv.SearchFallback != nil,
 		"search_backend_configured", searchDeps.Upstream != nil, "FEED_GO_SEARCH_SERVE_PROFANITY", sc.ServeProfanity,
-		"FEED_GO_SEARCH_PROFANITY_UNICODE", sc.ProfanityUnicode, "FEED_GO_SEARCH_ANSWER_METHOD", sc.AnswerMethod)
+		"FEED_GO_SEARCH_PROFANITY_UNICODE", sc.ProfanityUnicode, "FEED_GO_SEARCH_ANSWER_METHOD", sc.AnswerMethod,
+		"FEED_GO_SEARCH_ANSWER_REGION_BLOCKED", sc.AnswerRegionBlocked,
+		"FEED_GO_SEARCH_ANSWER_METHOD_ESCAPED_PATH", sc.AnswerMethodEscapedPath,
+		"FEED_GO_SEARCH_ANSWER_INVALID", sc.AnswerInvalid,
+		"FEED_GO_SEARCH_ANSWER_UPSTREAM_REJECTION", sc.AnswerUpstreamRejection,
+		"FEED_GO_SEARCH_ANSWER_RATE_LIMITED", sc.AnswerRateLimited,
+		"FEED_GO_SEARCH_ANSWER_BODY_PARSER", sc.AnswerBodyParser,
+		"FEED_GO_SEARCH_STRIP_UNKNOWN_KEYS", sc.StripUnknownKeys,
+		"FEED_GO_SEARCH_ANSWER_BANNED", sc.AnswerBanned,
+		"FEED_GO_SEARCH_SERVE_CREDENTIAL", sc.ServeCredential)
 	log.Info("public tRPC answers' write format", "TRPC_WRITE_DEVALUE", cfg.WriteDevalue)
 	log.Info("blocked-region requests answered here (451) instead of handed back", "FEED_GO_ANSWER_REGION_BLOCKED", cfg.AnswerRegionBlocked)
 	// pprof only on the internal listener, and only with FEED_GO_PPROF set (default off).
 	// OpenMetrics on request only with tracing on: the exemplars ride in that format alone.
+	// The heap-threshold dump (FEED_GO_HEAP_DUMP, default off): off, no goroutine, no series, no route.
+	if d := heapdump.Start(ctx, cfg.HeapDump, cfg.HeapDumpThresholdBytes(), reg, log); d != nil {
+		srv.HeapDump = d.Handler()
+		log.Info("heap-threshold dump enabled on the internal listener", "addr", cfg.InternalAddr,
+			"path", heapdump.Path, "FEED_GO_HEAP_DUMP_THRESHOLD_MIB", cfg.HeapDumpThresholdMiB)
+	}
 	internal := server.InternalMux(srv, server.MetricsHandler(reg, tp != nil), cfg.Pprof)
 	if cfg.Pprof {
 		log.Info("pprof enabled on the internal listener", "addr", cfg.InternalAddr, "path", "/debug/pprof/")

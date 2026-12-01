@@ -97,6 +97,55 @@ describe('upload precision: filename fallback under the header', () => {
     expect(headerFp).toBe('mxfp8');
     expect(resolveUploadPrecision({ fileName: file.name, headerFp, precisions })).toBe('mxfp8');
   });
+
+  describe('an I8 header', () => {
+    // Invented shape, not a production header: int4 weights packed two to a byte in I8 storage,
+    // plus BF16 housekeeping. The I8 bulk wins the byte vote, so the header answers int8.
+    const I8_HEADER: Array<[string, number, number]> = [
+      ['I8', 300, 6_000_000_000],
+      ['BF16', 200, 400_000_000],
+    ];
+
+    it('yields to an int4 the name claims', async () => {
+      const file = safetensorsFile('BigLoveKreaLens2_txt2img_int4.safetensors', I8_HEADER);
+      const headerFp = await inferSafetensorsPrecision(file);
+
+      expect(headerFp).toBe('int8');
+      expect(resolveUploadPrecision({ fileName: file.name, headerFp, precisions })).toBe('int4');
+    });
+
+    it('stays int8 when the name claims int8 or nothing', async () => {
+      for (const name of ['flux_dev_int8.safetensors', 'flux_dev.safetensors']) {
+        const file = safetensorsFile(name, I8_HEADER);
+        const headerFp = await inferSafetensorsPrecision(file);
+
+        expect(resolveUploadPrecision({ fileName: file.name, headerFp, precisions })).toBe('int8');
+      }
+    });
+
+    it('yields to a precision a mod added at runtime', async () => {
+      const file = safetensorsFile('flux_dev_fp4.safetensors', I8_HEADER);
+      const headerFp = await inferSafetensorsPrecision(file);
+
+      expect(
+        resolveUploadPrecision({
+          fileName: file.name,
+          headerFp,
+          precisions: [...precisions, 'fp4'],
+        })
+      ).toBe('fp4');
+    });
+
+    // The accepted cost: any name claim beats an I8 header, even one that contradicts an int8 body.
+    it('yields even to a name that claims an fp8 scheme', async () => {
+      const file = safetensorsFile('flux_dev_fp8_scaled.safetensors', I8_HEADER);
+      const headerFp = await inferSafetensorsPrecision(file);
+
+      expect(resolveUploadPrecision({ fileName: file.name, headerFp, precisions })).toBe(
+        'fp8_scaled'
+      );
+    });
+  });
 });
 
 describe('inferPrecisionFromFileName', () => {

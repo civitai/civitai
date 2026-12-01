@@ -197,3 +197,21 @@ describe('apiKey.add during an impersonation', () => {
     await expect(createCaller(ctx()).add({ name: 'k' })).resolves.toBe('added');
   });
 });
+
+// A spend limit is the user's own money control: a moderator impersonating them changes none.
+describe('apiKey.setBuzzLimit while impersonating', () => {
+  it('refuses before the handler runs', async () => {
+    await expect(
+      createCaller(ctx({ impersonatedBy: 5 })).setBuzzLimit({ id: 9, buzzLimit: null })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: "Spend limits can't be changed while impersonating",
+    });
+    expect(setBuzzLimitHandler).not.toHaveBeenCalled();
+  });
+
+  it('still reaches the handler on the user’s own session', async () => {
+    await createCaller(ctx()).setBuzzLimit({ id: 9, buzzLimit: null });
+    expect(setBuzzLimitHandler).toHaveBeenCalledTimes(1);
+  });
+});

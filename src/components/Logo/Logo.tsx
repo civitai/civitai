@@ -7,7 +7,6 @@ import { NextLink } from '~/components/NextLink/NextLink';
 import clsx from 'clsx';
 import styles from './Logo.module.scss';
 
-
 const gradients = {
   blue: {
     inner: ['#081692', '#1E043C'],
@@ -39,35 +38,38 @@ const gradients = {
   },
 };
 
+export type Holiday = 'halloween' | 'christmas' | 'pride';
+
+export function getHoliday(date: Date): Holiday | null {
+  const month = date.getMonth();
+  const day = date.getDate();
+  const thanksgivingDay = getThanksgivingDate(date.getFullYear()).getDate();
+
+  // Halloween
+  if (month === 9) return 'halloween';
+
+  // Christmas
+  if ((month === 10 && day >= thanksgivingDay) || (month === 11 && day <= 25)) return 'christmas';
+
+  // New Year (no styles)
+  if (month === 11 && day >= 26) return null;
+
+  // Pride
+  if (month === 5) return 'pride';
+
+  return null;
+}
+
 const today = new Date();
-const year = today.getFullYear();
-const month = today.getMonth();
-const day = today.getDate();
-const thanksgivingDay = getThanksgivingDate(year).getDate();
 
 export function Logo() {
   const [showHoliday] = useLocalStorage({ key: 'showDecorations', defaultValue: true });
-  const holiday = useMemo(() => {
-    if (!showHoliday) return null;
+  const holiday = useMemo(() => (showHoliday ? getHoliday(today) : null), [showHoliday]);
 
-    // Halloween
-    if (month === 9) return 'halloween';
+  return <LogoVariant holiday={holiday} />;
+}
 
-    // Christmas
-    if ((month === 10 && day >= thanksgivingDay) || (month === 11 && day <= 25)) return 'christmas';
-
-    // New Year (no styles)
-    if (month === 11 && day >= 26) return null;
-
-    // St. Patrick's Day
-    // if (month === 2 && day >= 14 && day <= 17) return 'stpatty';
-
-    // Pride
-    if (month === 5) return 'pride';
-
-    return null;
-  }, [showHoliday]);
-
+export function LogoVariant({ holiday }: { holiday: Holiday | null }) {
   const holidayClass = holiday ? styles[holiday] : null;
   const innerGradient = holiday ? gradients[holiday].inner : gradients.blue.inner;
   const outerGradient = holiday ? gradients[holiday].outer : gradients.blue.outer;

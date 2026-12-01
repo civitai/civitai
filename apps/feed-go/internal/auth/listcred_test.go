@@ -130,7 +130,7 @@ func TestListCredential(t *testing.T) {
 // The classes and the own-list keys are literal contracts: the counter's label values, and the
 // query keys searchViewer reads the key's user for (`hidden`, `followed`, `favorites`).
 func TestListCredentialContracts(t *testing.T) {
-	if want := []string{"full", "scoped", "miss", "other", "full-viewer", "full-no-session"}; !slices.Equal(ListKeyClasses, want) {
+	if want := []string{"full", "scoped", "miss", "other", "full-viewer", "full-no-session", "uncacheable"}; !slices.Equal(ListKeyClasses, want) {
 		t.Fatalf("ListKeyClasses = %v, want %v", ListKeyClasses, want)
 	}
 	if want := []string{"favorites", "hidden", "followed"}; !slices.Equal(ListOwnListKeys, want) {

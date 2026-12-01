@@ -402,10 +402,16 @@ export const constants = {
   profile: {
     coverImageAspectRatio: 1 / 4,
     mobileCoverImageAspectRatio: 1 / 4,
+    // A phone-width 4:1 strip is under 100px tall; the redesign crops the cover's sides instead.
+    redesignMobileCoverImageAspectRatio: 1 / 2,
     coverImageHeight: 400,
     coverImageWidth: 1600,
     // The desktop profile sidebar (ProfileLayout2's w-[320px]).
     sidebarWidth: 320,
+    // Its background art's height, and the avatar's size and top offset (without a showcase hat).
+    sidebarArtHeight: 240,
+    sidebarAvatarSize: 144,
+    sidebarAvatarTop: 16,
     showcaseItemsLimit: 32,
     bioMaxLength: 400,
     messageMaxLength: 1200,
@@ -630,6 +636,9 @@ export type ComponentFileType = (typeof componentFileTypes)[number];
 export const POST_IMAGE_LIMIT = 20;
 export const POST_TAG_LIMIT = 5;
 export const POST_TITLE_MAX_LENGTH = 255;
+export const SONG_KEY_MAX_LENGTH = 16;
+/** Generated lyrics past this are cut at the last whole line, since the poster cannot edit them. */
+export const SONG_LYRICS_MAX_LENGTH = 10_000;
 // The scheduling window lives in @civitai/shared so the planner element and Creator Studio read the
 // same numbers; re-exported here for the many existing importers.
 export {
@@ -1314,6 +1323,8 @@ export const BOUNTIES_SEARCH_INDEX = 'bounties_v3';
 export const TOOLS_SEARCH_INDEX = 'tools_v2';
 export const COMICS_SEARCH_INDEX = 'comics_v1';
 export const MODELS_3D_SEARCH_INDEX = 'models_3d_v1';
+// Queried only by image.searchSongs, never directly by the browser or `/api/search`.
+export const SONGS_SEARCH_INDEX = 'songs_v1';
 
 // Metrics:
 export const METRICS_IMAGES_SEARCH_INDEX = 'metrics_images_v1';

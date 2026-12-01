@@ -64,7 +64,7 @@ const eventGate = middleware(async ({ ctx, input, next }) => {
 
 // A response that fell back from the live totals is not cached at the edge. edgeCacheIt re-reads
 // `skip` after the resolver runs (see home-block.controller for the same in-resolver opt-out).
-const skipEdgeCache = (ctx: { cache?: { skip?: boolean } | null }) => {
+export const skipEdgeCache = (ctx: { cache?: { skip?: boolean } | null }) => {
   if (ctx.cache) ctx.cache.skip = true;
 };
 

@@ -82,6 +82,10 @@ describe('the block reason', () => {
   it('gives a moderator on a session the stored reason', async () => {
     expect(await reasonOf('moderated', MODERATOR)).toBe('moderated');
   });
+
+  it('gives a moderator on a reduced-scope key only what an owner sees', async () => {
+    expect(await reasonOf('moderated', MODERATOR, reducedKey)).toBeUndefined();
+  });
 });
 
 describe('the filtered-request log line', () => {

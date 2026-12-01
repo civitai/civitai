@@ -57,6 +57,8 @@ import { showErrorNotification, showSuccessNotification } from '~/utils/notifica
 import { setCookie } from '~/utils/cookies-helpers';
 import { trpc } from '~/utils/trpc';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
+import { HubFeedFilters } from '~/components/Filters/FeedFilters/HubFeedFilters';
+import { SubNav2 } from '~/components/AppLayout/SubNav';
 
 export const getServerSideProps = createServerSideProps({
   useSession: true,
@@ -510,5 +512,19 @@ export default Page(
       </>
     );
   },
-  { InnerLayout: HubsLayout, pageNav: <HubPageNav /> }
+  {
+    InnerLayout: HubsLayout,
+    pageNav: <HubPageNav />,
+    // Desktop only: below `sm` these are full width (`FeedFilters.module.scss`) and would sit under
+    // the site tabs as a band belonging to nothing, so the hub row carries them there instead.
+    subNav: (
+      <SubNav2
+        filters={
+          <div className="ml-auto @max-sm:hidden">
+            <HubFeedFilters />
+          </div>
+        }
+      />
+    ),
+  }
 );

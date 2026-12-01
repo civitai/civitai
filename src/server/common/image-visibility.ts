@@ -706,10 +706,14 @@ export function liftedUnderGraceSql(stripped: Prisma.Sql) {
   ELSE ${stripped} END)`;
 }
 
-/** `metadata` for an approved appeal. */
-export const liftedMetadataSql = liftedUnderGraceSql(withoutGraceMarkersSql());
+/** `metadata` for an approved appeal: the grace markers and the rule keys off. */
+export const liftedMetadataSql = liftedUnderGraceSql(
+  Prisma.sql`(CASE WHEN jsonb_typeof("metadata") = 'object'
+    THEN "metadata" - 'ruleId' - 'ruleReason'${minusPriorKeysSql}
+    ELSE "metadata" END)`
+);
 
-/** `metadata` for an unblock: also drops the rule keys; while the owner is deleted, `liftedUnderGraceSql` records the lift for the account restore. */
+/** `metadata` for an unblock: the grace markers and rule keys off. */
 export const unblockedMetadataSql = liftedUnderGraceSql(
   Prisma.sql`"metadata" - 'ruleId' - 'ruleReason'${minusPriorKeysSql}`
 );

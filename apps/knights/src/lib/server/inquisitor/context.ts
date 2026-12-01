@@ -13,6 +13,7 @@ import { countServableReviews, type ReviewOffer } from './review.service';
 import { DEFAULT_SKILL_CHECKS } from '../skill-check/config';
 import { failClosed } from '../skill-check/eligible';
 import { levelNeeds, servingPlan } from '../skill-check/quota';
+import { BUCKET_LEVELS } from '../queue/feed';
 
 export type ReviewSidebar = {
   /** The players' settled level, by its label. */
@@ -92,6 +93,8 @@ export type ModeratorStats = {
   waiting: number | null;
   /** More than `WAITING_CAP` are waiting. */
   waitingMore: boolean;
+  /** `waiting` per level (keyed by level flag, every level present), each up to `WAITING_CAP`; null when `waiting` is. */
+  waitingByLevel: Record<string, number> | null;
   /** Of the closed reviews they voted on, the share the other moderator gave the same level; null with none. */
   agreementRate: number | null;
 };
@@ -106,7 +109,8 @@ export async function moderatorStats(
     moderatorId,
     now,
     poolCap = DEFAULT_SKILL_CHECKS.poolCap,
-  }: { moderatorId: number; now: Date; poolCap?: number }
+    skipped = [],
+  }: { moderatorId: number; now: Date; poolCap?: number; skipped?: readonly number[] }
 ): Promise<ModeratorStats> {
   const [week, waiting, closed] = await Promise.all([
     db
@@ -132,11 +136,16 @@ export async function moderatorStats(
             levels: [level],
             cap: Math.min(cap, WAITING_CAP + 1),
           }));
-          let n = 0;
+          const byLevel: Record<string, number> = Object.fromEntries(
+            BUCKET_LEVELS.map((level) => [String(level), 0])
+          );
           for (const { cap, ...filter } of counts) {
-            n += (await countServableReviews(q, moderatorId, now, cap, filter)).n;
+            const found = (
+              await countServableReviews(q, moderatorId, now, cap, { ...filter, skipped })
+            ).n;
+            byLevel[filter.levels[0]] += found;
           }
-          return { n };
+          return { n: Object.values(byLevel).reduce((sum, found) => sum + found, 0), byLevel };
         }),
       null
     ),
@@ -155,6 +164,11 @@ export async function moderatorStats(
     votesThisWeek: Number(week.n),
     waiting: waiting ? Math.min(Number(waiting.n), WAITING_CAP) : null,
     waitingMore: waiting ? Number(waiting.n) > WAITING_CAP : false,
+    waitingByLevel: waiting
+      ? Object.fromEntries(
+          Object.entries(waiting.byLevel).map(([level, n]) => [level, Math.min(n, WAITING_CAP)])
+        )
+      : null,
     agreementRate: Number(closed.n) > 0 ? Number(closed.agreed) / Number(closed.n) : null,
   };
 }

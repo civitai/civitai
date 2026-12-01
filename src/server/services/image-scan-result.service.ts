@@ -14,6 +14,7 @@ import { handleLogError } from '~/server/utils/errorHandling';
 import { refreshProfilePicturesForImagesLazy } from '~/server/services/refresh-profile-pictures-lazy';
 import { bustPostCachesLazy } from '~/server/services/bust-post-caches-lazy';
 import { evictHomeBlocksForImages } from '~/server/services/home-block-cache.service';
+import { framesOfType } from '~/server/services/scan-frame-repeats';
 import { csamBlockedSql, withoutGraceMarkersSql } from '~/server/common/image-visibility';
 import {
   readJobFailureReason,
@@ -383,12 +384,7 @@ function hasEveryFrameOutput(frames: Array<{ output?: unknown }>) {
 }
 
 function aggregateWdTaggingRepeater(steps: ScanResultStep[]) {
-  const step = steps.find(
-    (x) => x.$type === 'repeat' && x.output?.steps?.[0]?.$type === 'wdTagging'
-  ) as RepeatStep | undefined;
-  if (!step) return;
-
-  const wdTaggingSteps = step.output.steps as WdTaggingStep[];
+  const wdTaggingSteps = framesOfType(steps, 'wdTagging') as WdTaggingStep[];
   if (!hasEveryFrameOutput(wdTaggingSteps)) return;
 
   return wdTaggingSteps.reduce<WdTaggingStep['output']>(
@@ -410,12 +406,7 @@ function aggregateWdTaggingRepeater(steps: ScanResultStep[]) {
 }
 
 function aggregateMediaRatingRepeater(steps: ScanResultStep[]) {
-  const step = steps.find(
-    (x) => x.$type === 'repeat' && x.output?.steps?.[0]?.$type === 'mediaRating'
-  ) as RepeatStep | undefined;
-  if (!step) return;
-
-  const mediaRatingSteps = step.output.steps as MediaRatingStep[];
+  const mediaRatingSteps = framesOfType(steps, 'mediaRating') as MediaRatingStep[];
   if (!hasEveryFrameOutput(mediaRatingSteps)) return;
 
   return mediaRatingSteps.reduce<MediaRatingStep['output']>(

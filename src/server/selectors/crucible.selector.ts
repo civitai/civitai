@@ -61,6 +61,7 @@ export const crucibleDetailSelect = Prisma.validator<Prisma.CrucibleSelect>()({
   prizePositions: true,
   allowedResources: true,
   allowedBaseModels: true,
+  startingImageMode: true,
   duration: true,
   status: true,
   startAt: true,

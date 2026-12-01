@@ -6,6 +6,8 @@ import { useImageQueryParams } from '~/components/Image/image.utils';
 import ImagesInfinite from '~/components/Image/Infinite/ImagesInfinite';
 import { MasonryContainer } from '~/components/MasonryColumns/MasonryContainer';
 import { Meta } from '~/components/Meta/Meta';
+import { ImageFeedFilters } from '~/components/Filters/FeedFilters/ImageFeedFilters';
+import { SubNav2 } from '~/components/AppLayout/SubNav';
 
 export default Page(
   function () {
@@ -31,5 +33,9 @@ export default Page(
       </>
     );
   },
-  { InnerLayout: FeedLayout, announcements: true }
+  {
+    InnerLayout: FeedLayout,
+    announcements: true,
+    subNav: <SubNav2 filters={<ImageFeedFilters ml="auto" hideMediaTypes />} />,
+  }
 );

@@ -46,7 +46,8 @@ func unknownKeys(m map[string]any, strip bool) error {
 // the public route writes it only once the viewer resolved (the app's middlewares run before the
 // input parser) and the shadow counts it as `input-page`, as before.
 func pageAnswer(m map[string]any) error {
-	plain := fallback.New("input-page")
+	// Not certainly the only issue: still `page: z.never()`'s 400, with this service's message.
+	plain := schemaRefused(fallback.New("input-page"), "page")
 	rest := make(map[string]any, len(m))
 	for k, v := range m {
 		switch {

@@ -17,16 +17,22 @@ const { Provider: TRPCProvider } = createTRPCReact<AppRouter>();
 /**
  * Real `~/utils/trpc` hooks and cache over a link that answers from `answer`; only the network is
  * replaced. A fresh client and query cache per mount.
+ *
+ * `staleTime` defaults to React Query's own 0. Pass the app's global value (`Infinity`, in
+ * `~/utils/trpc`) when a test counts requests: at 0 every newly mounted observer refetches,
+ * which the app never does.
  */
 export function ScriptedTrpcNetwork({
   answer,
   children,
+  staleTime,
 }: {
   answer: ScriptedAnswer;
   children: ReactNode;
+  staleTime?: number;
 }) {
   const [queryClient] = useState(
-    () => new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    () => new QueryClient({ defaultOptions: { queries: { retry: false, staleTime } } })
   );
   const [client] = useState(() => {
     const link: TRPCLink<AppRouter> =

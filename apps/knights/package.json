@@ -1,6 +1,6 @@
 {
   "name": "@civitai/knights-app",
-  "version": "0.0.45",
+  "version": "0.0.48",
   "private": true,
   "type": "module",
   "scripts": {
@@ -14,6 +14,7 @@
     "dev:enqueue-recent": "tsx --env-file=.env scripts/vite-run.ts scripts/dev-enqueue-recent.ts",
     "import:yesno": "tsx --env-file=.env scripts/vite-run.ts scripts/import-yesno.ts",
     "rebuild:hidden-checks": "tsx --env-file=.env scripts/vite-run.ts scripts/rebuild-hidden-checks.ts",
+    "verdict-label-batch": "tsx scripts/vite-run.ts scripts/verdict-label-batch.ts",
     "lint": "eslint . --ext .js,.ts,.svelte --cache --cache-strategy metadata"
   },
   "dependencies": {

@@ -129,6 +129,8 @@ const (
 const (
 	apiKeyTypeUser   = "User"
 	apiKeyTypeSystem = "System"
+	// apiKeyTypeAccess is an OAuth access token: never cached, read from the primary on every request.
+	apiKeyTypeAccess = "Access"
 )
 
 // APIKeys resolves API keys. A nil *APIKeys on the Resolver (FEED_GO_BEARER_AUTH off) keeps every
@@ -403,6 +405,11 @@ type cachedAPIKey struct {
 	userID int
 	scope  int64
 	typ    string
+	// uncacheable marks a row the app never caches (isCacheableApiKey false: an OAuth client's key, an
+	// `Access` token), read from the primary for this request (readPrincipalWith's allowUncacheable).
+	// Such a key is never isFullScopeUserKey: its subject is `oauth` when it has a clientId, and an
+	// `Access` token is no `User` key.
+	uncacheable bool
 }
 
 // resolveBearer is getSessionFromBearerToken for an API key, followed by the parts of createContext and
@@ -446,10 +453,11 @@ func (r *Resolver) resolveBearer(ctx context.Context, key string) (*SessionUser,
 }
 
 // fullUserKey is isFullScopeUserKey for a cached key: a personal (`User`) key holding exactly
-// TokenScope.Full. A cached key is never an OAuth client's (readPrincipal refuses a clientId), so its
-// subject is always `apiKey`.
+// TokenScope.Full, whose subject is `apiKey`. A cached key is never an OAuth client's (readPrincipal
+// refuses a clientId), so its subject is always `apiKey`; a row the app never caches (k.uncacheable)
+// is an OAuth client's key (subject `oauth`) or an `Access` token, never this.
 func (k *cachedAPIKey) fullUserKey() bool {
-	return k.typ == apiKeyTypeUser && k.scope == ScopeFull
+	return !k.uncacheable && k.typ == apiKeyTypeUser && k.scope == ScopeFull
 }
 
 // keyUser is getBearerTokenUser for a cached key: the session user the key stands for, marked as an API
@@ -458,7 +466,8 @@ func (k *cachedAPIKey) fullUserKey() bool {
 // (`bearer-system-account`): the app reads its access from the primary database.
 func (r *Resolver) keyUser(ctx context.Context, apiKey *cachedAPIKey) (*SessionUser, error) {
 	u, err := r.user(ctx, apiKey.userID)
-	if err != nil {
+	if err != nil || u == nil {
+		// nil: the hub has no session user for the id (Resolver.HubByID), getSessionUserById's null.
 		return nil, err
 	}
 	// getBearerTokenUser: a banned or memorialized user, or the moderation account, has no bearer session.
@@ -493,6 +502,19 @@ func (r *Resolver) keyUser(ctx context.Context, apiKey *cachedAPIKey) (*SessionU
 // k.Primary is set (fillPrincipal), outside a sample; anything else the app would answer from the
 // primary database is a fallback.
 func (k *APIKeys) readPrincipal(ctx context.Context, hash string, now time.Time) (*cachedAPIKey, error) {
+	return k.readPrincipalWith(ctx, hash, now, false)
+}
+
+// readPrincipalWith is readPrincipal. With allowUncacheable (the public list's
+// FEED_GO_V1_MODELS_SERVE_OAUTH_KEY only: ListOptions.Uncacheable), a miss whose primary row the app
+// never caches (isCacheableApiKey false: an OAuth client's key, an `Access` token) is decided from that
+// row as getSessionFromBearerToken decides it, instead of `bearer-key-uncacheable`: the app reads the
+// primary for such a key on every request (its cache read misses, as the cache never holds one) and
+// caches nothing, and nothing is cached here either. The row is decided exactly as a cached entry
+// (decidePrincipal: expiry, scope, the due lastUsedAt write) and marked cachedAPIKey.uncacheable, so
+// it is never a full-scope personal key. A cached entry outside the cacheable set is still
+// `bearer-key-uncacheable` (the app never writes one, and reads one as a miss it does not fill).
+func (k *APIKeys) readPrincipalWith(ctx context.Context, hash string, now time.Time, allowUncacheable bool) (*cachedAPIKey, error) {
 	if k.Cache == nil || k.Cache.Redis == nil {
 		return nil, fallback.New("bearer-unconfigured")
 	}
@@ -511,18 +533,28 @@ func (k *APIKeys) readPrincipal(ctx context.Context, hash string, now time.Time)
 		if k.Primary == nil || sampleRead(ctx) {
 			return nil, fallback.New("bearer-key-cache-miss")
 		}
-		if b, err = k.fillPrincipal(ctx, hash, now, started); err != nil {
+		f, err := k.fillPrincipal(ctx, hash, now, started)
+		if err != nil {
 			return nil, err
 		}
+		if f.uncacheable {
+			if !allowUncacheable {
+				return nil, fallback.New("bearer-key-uncacheable")
+			}
+			if f.b == nil {
+				return nil, fallback.New("bearer-key-cache-shape")
+			}
+		}
 		// Decided as a hit, with ctx: a filled key whose lastUsedAt is due makes the app's write too
-		// (getSessionFromBearerToken writes it after cacheApiKey).
-		return k.decidePrincipal(ctx, b, now)
+		// (getSessionFromBearerToken writes it after cacheApiKey, or with no cache write for a row the app
+		// never caches).
+		return k.decidePrincipal(ctx, f.b, now, f.uncacheable)
 	}
 	if err != nil || len(b) == 0 {
 		// A read error: the app reads the primary without filling (`fill: false`). Not filled here.
 		return nil, fallback.Wrap("bearer-key-cache-miss", err)
 	}
-	return k.decidePrincipal(ctx, b, now)
+	return k.decidePrincipal(ctx, b, now, false)
 }
 
 func (k *APIKeys) principalKey(hash string) string {
@@ -531,8 +563,10 @@ func (k *APIKeys) principalKey(hash string) string {
 
 // decidePrincipal is readPrincipal's decision on an entry's bytes: the cached one, or the one a miss
 // just filled (so a filled key is decided exactly as the same entry read from the cache, the due
-// lastUsedAt write included).
-func (k *APIKeys) decidePrincipal(ctx context.Context, b []byte, now time.Time) (*cachedAPIKey, error) {
+// lastUsedAt write included). uncacheableRow is set only for the packed row of a primary read the app
+// never caches (readPrincipalWith's allowUncacheable): its clientId may be set and its type may be
+// `Access` (sqlAPIKeyByHash's allow-list); every other check is the cached entry's.
+func (k *APIKeys) decidePrincipal(ctx context.Context, b []byte, now time.Time, uncacheableRow bool) (*cachedAPIKey, error) {
 	v, err := hydrate.Unpack(b)
 	if err != nil {
 		return nil, fallback.Wrap("bearer-key-cache-miss", err)
@@ -553,7 +587,12 @@ func (k *APIKeys) decidePrincipal(ctx context.Context, b []byte, now time.Time) 
 	// isCacheableApiKey: `clientId === null` (absent is undefined, not null) and a User or System key.
 	clientID, has := row["clientId"]
 	typ, _ := row["type"].(string)
-	if !has || clientID != nil || (typ != apiKeyTypeUser && typ != apiKeyTypeSystem) {
+	if uncacheableRow {
+		// A row the app reads from the primary on every request: the findFirst's type allow-list.
+		if !has || (typ != apiKeyTypeUser && typ != apiKeyTypeSystem && typ != apiKeyTypeAccess) {
+			return nil, fallback.New("bearer-key-cache-shape")
+		}
+	} else if !has || clientID != nil || (typ != apiKeyTypeUser && typ != apiKeyTypeSystem) {
 		return nil, fallback.New("bearer-key-uncacheable")
 	}
 	// isLive: `expiresAt === null` or not before now (absent reads as an invalid date: not live).
@@ -578,7 +617,7 @@ func (k *APIKeys) decidePrincipal(ctx context.Context, b []byte, now time.Time) 
 	if !ok || userID <= 0 {
 		return nil, fallback.New("bearer-key-cache-shape")
 	}
-	out := &cachedAPIKey{userID: userID, scope: scope, typ: typ}
+	out := &cachedAPIKey{userID: userID, scope: scope, typ: typ, uncacheable: uncacheableRow}
 	if scope&(ScopeClientCredentialsOnly|ScopeRunnerOnly) != 0 {
 		return out, nil // refused before the lastUsedAt write
 	}
@@ -745,13 +784,15 @@ func (r *apiKeyRow) entry() ([]byte, error) {
 // DefaultKeyFillTimeout. With MaxFills fills already running, a new one reads nothing and falls back
 // (`bearer-key-cache-miss`, uncounted: nothing was read).
 //
-//   - no row (an unknown key, an expired one, a type outside the allow-list): `bearer-key-unknown`. The
-//     app answers no session; this service hands it back (each route's answer to a null bearer
-//     session is not modelled here), and caches nothing, as the app caches nothing;
-//   - a row the app does not cache (an OAuth client's key, an `Access` token):
-//     `bearer-key-uncacheable`, nothing written;
+//   - no row (an unknown key, an expired one, a type outside the allow-list): `bearer-key-unknown`,
+//     marked so UnknownKey reads it. The app answers no session and caches nothing; nothing is cached
+//     here either. Each route decides what that answer is: the public v1 routes answer it signed out
+//     with FEED_GO_V1_ANSWER_UNKNOWN_KEY (server.answerUnknownKey), every other caller hands it back;
+//   - a row the app does not cache (an OAuth client's key, an `Access` token): nothing written, and the
+//     row returned packed as the entry would be, marked uncacheable (b nil when it does not pack), for
+//     readPrincipalWith to hand back `bearer-key-uncacheable` or decide it (allowUncacheable);
 //   - a failed read: `bearer-key-miss-failed`, nothing written.
-func (k *APIKeys) fillPrincipal(ctx context.Context, hash string, now, started time.Time) ([]byte, error) {
+func (k *APIKeys) fillPrincipal(ctx context.Context, hash string, now, started time.Time) (filledPrincipal, error) {
 	// Revoke window: a request joining a read already running gets that read's row, which may be the
 	// row as it stood before a revoke that committed after the read began, where a read of its own
 	// would have found none. It can join only while its cache read still missed, i.e. before the
@@ -777,22 +818,53 @@ func (k *APIKeys) fillPrincipal(ctx context.Context, hash string, now, started t
 		}
 		k.observe(k.Observe, "computed")
 		if row == nil {
-			return nil, fallback.New("bearer-key-unknown")
+			return nil, unknownKeyError{fallback.New("bearer-key-unknown")}
 		}
 		if !row.cacheable() {
-			return nil, fallback.New("bearer-key-uncacheable")
+			// cacheApiKey writes nothing for it. Packed only so the request is decided as a cached entry is.
+			b, err := row.entry()
+			if err != nil {
+				b = nil
+			}
+			return filledPrincipal{b: b, uncacheable: true}, nil
 		}
 		b, err := row.entry()
 		if err != nil {
 			return nil, fallback.Wrap("bearer-key-cache-shape", err)
 		}
 		k.writePrincipal(fctx, hash, b, row, started)
-		return b, nil
+		return filledPrincipal{b: b}, nil
 	})
 	if err != nil {
-		return nil, err
+		return filledPrincipal{}, err
 	}
-	return v.([]byte), nil
+	return v.(filledPrincipal), nil
+}
+
+// filledPrincipal is fillPrincipal's answer: the row packed as the principal-cache entry, and whether
+// the app caches such a row at all (uncacheable: written nowhere).
+type filledPrincipal struct {
+	b           []byte
+	uncacheable bool
+}
+
+// unknownKeyError marks fillPrincipal's no-row answer: the primary read ran, as getSessionFromBearerToken
+// runs it, and found no ApiKey row, so the app's getSessionFromBearerToken returns null for the key. The
+// fallback it wraps is unchanged (fallback.Reason, SafeDetail and Error() read through it), so a caller
+// that does not ask UnknownKey sees exactly the fallback it saw before the mark existed.
+type unknownKeyError struct{ error }
+
+func (e unknownKeyError) Unwrap() error { return e.error }
+
+// UnknownKey reports whether err is (or wraps) the no-row answer of a principal-cache miss filled from
+// the primary (FEED_GO_BEARER_KEY_MISS_FILL): a key the app resolves to no session. Never true for a
+// miss that was not read (`bearer-key-cache-miss`: no primary, a sample, a full fill bulkhead), a read
+// that failed (`bearer-key-miss-failed`), a revocation tombstone (`bearer-key-revoked`: the app re-reads
+// the primary, which this service does not) or any other refusal. A caller that re-wraps the error with
+// fallback.Wrap drops the mark, and the request is then handed back as before.
+func UnknownKey(err error) bool {
+	var u unknownKeyError
+	return errors.As(err, &u)
 }
 
 // readKeyRow runs sqlAPIKeyByHash on the primary: nil, nil when no row matches. now is the app's

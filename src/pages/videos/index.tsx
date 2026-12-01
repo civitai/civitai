@@ -9,6 +9,8 @@ import { MasonryContainer } from '~/components/MasonryColumns/MasonryContainer';
 import { Meta } from '~/components/Meta/Meta';
 import { videoFeedSearchOn } from '~/components/Search/search-target';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { VideoFeedFilters } from '~/components/Filters/FeedFilters/VideoFeedFilters';
+import { SubNav2 } from '~/components/AppLayout/SubNav';
 
 function VideosPage() {
   const { hidden, ...filters } = useImageFilters('videos');
@@ -40,4 +42,8 @@ function VideosPage() {
   );
 }
 
-export default Page(VideosPage, { InnerLayout: FeedLayout, announcements: true });
+export default Page(VideosPage, {
+  InnerLayout: FeedLayout,
+  announcements: true,
+  subNav: <SubNav2 filters={<VideoFeedFilters ml="auto" />} />,
+});

@@ -18,6 +18,7 @@ import {
   CIVITAI_IMAGE_HOSTS,
   hasUrlAmbiguousBytes,
 } from '~/server/schema/blocks/civitai-image-url';
+import { startUploadBytesCheck } from '~/server/services/upload-bytes-check';
 import {
   assertClientKeysIssuedToCaller,
   type DecodeBudget,
@@ -204,6 +205,11 @@ async function assertKeysUsable({
       throw generationImageUnavailableError();
     // A key issued to the caller with no row is an upload that never reached the scan.
     const unrecorded = new Set(issuers.unrecorded);
+    // The caller's own uploads: an unrecorded uuid may name something that is not an upload.
+    startUploadBytesCheck({
+      keys: unrowed.flatMap(keysIn).filter((key) => !unrecorded.has(key)),
+      site: 'generation-input',
+    });
     if (appBlock && unrowed.flatMap(keysIn).some((key) => !unrecorded.has(key))) {
       appBlock.refusing('unrowed');
       throw appSourceUnusableError();
@@ -211,7 +217,7 @@ async function assertKeysUsable({
     return;
   }
   try {
-    await assertClientKeysIssuedToCaller({ urls: unrowed, userId, now });
+    await assertClientKeysIssuedToCaller({ urls: unrowed, userId, now, site: 'generation-input' });
   } catch (error) {
     if (error instanceof TRPCError && error.code === 'BAD_REQUEST')
       throw generationImageUnavailableError();

@@ -31,6 +31,7 @@ import {
   stagesWorkedBy,
 } from './ranks';
 import { SMITES } from '../smites/config';
+import { NO_CONSENSUS_RERATE_REASON } from './reasons';
 import {
   BUCKET_LEVELS,
   FEED,
@@ -511,9 +512,6 @@ export async function staffedRanks(db: Executor, now: Date): Promise<Set<string>
   }
   return new Set();
 }
-
-/** `reason` of a rating item re-rated to its most-voted level because its last stage reached no consensus (`rerate`). */
-export const NO_CONSENSUS_RERATE_REASON = 'no-consensus-rerate';
 
 type SplitItem = { id: number; minRank: string; questionKey: string; imageId: number };
 

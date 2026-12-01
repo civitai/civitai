@@ -18,7 +18,7 @@ export function StickerInventoryCard({ flat }: { flat?: boolean } = {}) {
   const features = useFeatureFlags();
   const currentUser = useCurrentUser();
   const [toppingUp, setToppingUp] = useState<number | null>(null);
-  const { sticker, isLoading } = useOwnedSticker();
+  const { sticker, isLoading } = useOwnedSticker({ includeOrnaments: true });
   const { data: balanceRows } = trpc.cosmetic.getStickerBalances.useQuery(undefined, {
     enabled: !!features.stickers,
   });

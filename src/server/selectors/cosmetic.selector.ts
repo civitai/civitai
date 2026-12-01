@@ -87,7 +87,15 @@ export type ProfileBackgroundCosmetic = BadgeCosmetic & {
 };
 
 export type StickerCosmetic = Omit<SimpleCosmetic, 'data'> & {
-  data: { slug: string; url: string; animated?: boolean; uses?: number; pricePerUse?: number };
+  data: {
+    slug: string;
+    url: string;
+    animated?: boolean;
+    uses?: number;
+    pricePerUse?: number;
+    /** A Tree Farm ornament: hung on trees only, never offered by an ordinary picker. */
+    ornament?: boolean;
+  };
 };
 
 export type CardGlow = { color?: string; intensity?: number; animated?: boolean };

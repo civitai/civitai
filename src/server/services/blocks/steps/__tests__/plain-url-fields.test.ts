@@ -81,6 +81,16 @@ describe('what reaches the app', () => {
     });
   });
 
+  it("a wasm run's stdout stream url is stripped, its stdout kept", () => {
+    expect(
+      stripPlainUrlFields('wasm', {
+        stdoutUrl: 'https://orch.example/s',
+        stdout: 'hi',
+        exitCode: 0,
+      })
+    ).toEqual({ stdout: 'hi', exitCode: 0 });
+  });
+
   it("an image training run's selected input images are stripped", () => {
     const { rest } = splitPassThroughStep('imageResourceTraining', {
       sampleInputImages: ['https://orch.example/in1.png'],
