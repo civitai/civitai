@@ -246,6 +246,14 @@ export function buildCandidatesQuery({
         WHERE existing."collectionId" = ${targetCollectionId}
           AND existing."imageId" = c."imageId"
       )
+      -- The shared image gate's answer, read from the view rather than restated; no row is not
+      -- servable. Videos keep their path: the gate's content rules are image-only.
+      AND (
+        i.type::text <> 'image'
+        OR EXISTS (
+          SELECT 1 FROM "KnightsImageGate" g WHERE g."imageId" = c."imageId" AND g.servable
+        )
+      )
   `;
 }
 

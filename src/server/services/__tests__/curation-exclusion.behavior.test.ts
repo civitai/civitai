@@ -36,7 +36,8 @@ beforeAll(async () => {
     CREATE TABLE "User" (id int PRIMARY KEY, "deletedAt" timestamp(3), "bannedAt" timestamp(3));
     CREATE TABLE "Image" (
       id int PRIMARY KEY, "userId" int NOT NULL, "nsfwLevel" int NOT NULL, ingestion text NOT NULL,
-      poi boolean NOT NULL, minor boolean NOT NULL, "needsReview" text
+      poi boolean NOT NULL, minor boolean NOT NULL, "needsReview" text,
+      type text NOT NULL DEFAULT 'image'
     );
     CREATE TABLE "CollectionItem" (
       id serial PRIMARY KEY, "collectionId" int NOT NULL, "imageId" int, status text NOT NULL,
@@ -46,6 +47,7 @@ beforeAll(async () => {
     INSERT INTO "User" (id) VALUES (1);
     INSERT INTO "Image" (id, "userId", "nsfwLevel", ingestion, poi, minor)
       SELECT id, 1, 1, 'Scanned', false, false FROM unnest(ARRAY[${IMAGES}]) AS id;
+    CREATE TABLE "KnightsImageGate" AS SELECT id AS "imageId", true AS servable FROM "Image";
     INSERT INTO "CollectionItem" ("collectionId", "imageId", status, "createdAt")
       SELECT ${SOURCE}, id, 'ACCEPTED', now() - interval '1 hour' FROM unnest(ARRAY[${IMAGES}]) AS id;
   `);
