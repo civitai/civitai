@@ -610,15 +610,28 @@ func (s *Server) compute(ctx context.Context, r *http.Request) (*computed, error
 		return nil, err
 	}
 	out := &computed{value: res.Value(), viewerClass: feedViewerClass(user, crawler)}
-	if user == nil && !crawler {
-		// createContext: cacheable only without a session user (a banned user still has one) and
-		// without a verified crawler.
+	if galleryCacheable(user, crawler, req.Input) {
 		out.ttl = &trpc.SignedOutTTL
 	}
 	if err := out.encode(ctx); err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+// galleryPorts are the gallery's switched input ports (feed.Config.Gallery); none without Deps.
+func (s *Server) galleryPorts() feed.GalleryPorts {
+	if s.Deps == nil {
+		return feed.GalleryPorts{}
+	}
+	return s.Deps.Config.Gallery
+}
+
+// galleryCacheable is createContext's policy for the gallery's answer: the public TTL only without a
+// session user (a banned user still has one) and without a verified crawler, unless
+// noEdgeCacheWhen(isViewerScopedImageFeed) lowers it for a viewer-scoped input.
+func galleryCacheable(user *auth.SessionUser, crawler bool, in *feed.Input) bool {
+	return user == nil && !crawler && !in.ViewerScopedGallery()
 }
 
 // prepare is compute up to the handler call: the request's input, viewer and domain cap as
@@ -641,7 +654,7 @@ func (s *Server) prepareViewer(ctx context.Context, r *http.Request) (feed.Reque
 	if err != nil {
 		return feed.Request{}, nil, fallback.Wrap("input-envelope", err)
 	}
-	in, err := feed.Parse(raw)
+	in, err := feed.ParseGallery(raw, s.galleryPorts())
 	if err != nil {
 		return feed.Request{}, nil, err
 	}
