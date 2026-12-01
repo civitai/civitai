@@ -8,6 +8,7 @@ import { signalClient } from '~/utils/signal-client';
 import type * as ClickhouseClient from '~/server/clickhouse/client';
 import { TagSource, ImageIngestionStatus } from '~/shared/utils/prisma/enums';
 import type * as BlocklistService from '~/server/services/blocklist.service';
+import type * as FliptClient from '~/server/flipt/client';
 
 const {
   mockDbWrite,
@@ -142,6 +143,17 @@ vi.mock('~/server/services/post.service', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   bustCachesForPosts: mockBustPosts,
 }));
+// Flags a test turns on; every other flag reads as the real client answers.
+const { fliptOn } = vi.hoisted(() => ({ fliptOn: new Set<string>() }));
+vi.mock('~/server/flipt/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof FliptClient>();
+  return {
+    ...actual,
+    isFlipt: (flag: string, ...rest: unknown[]) =>
+      fliptOn.has(flag) ? Promise.resolve(true) : (actual.isFlipt as any)(flag, ...rest),
+  };
+});
+
 vi.mock('~/server/db/client', () => ({
   dbWrite: mockDbWrite,
   dbRead: mockDbWrite,
@@ -1281,6 +1293,62 @@ describe('image-scan-result webhook - pipeline tests', () => {
       expect(flips[0].params.join(' ')).toContain(failureType);
       expect(verdictFor(44)).toBeUndefined();
       expect(tagsWritten(44)).toHaveLength(0);
+    });
+
+    // A long video under the spread flag: the first extraction keeps up to 50 frames and the spread
+    // up to 99 more. However many frames are flagged, the video stays one review item.
+    it('writes one scan label item and one review verdict for a 149-frame video with flagged frames', async () => {
+      fliptOn.add('scan-label-queue-writer');
+      try {
+        const frame = (blockedReason?: string) => ({
+          $type: 'imageScanning',
+          status: 'succeeded',
+          output: scanOutput(blockedReason ? { blockedReason } : {}),
+        });
+        const repeatOf = (count: number, flagged: number[]) => ({
+          $type: 'repeat',
+          input: { template: { $type: 'imageScanning' } },
+          output: {
+            steps: Array.from({ length: count }, (_, i) =>
+              frame(flagged.includes(i) ? 'refused' : undefined)
+            ),
+          },
+        });
+        const video = (imageId: number, first: number, spread: number) =>
+          deliver(imageId, [
+            { $type: 'videoFrameExtraction', name: 'videoFrames', output: { frames: [] } },
+            repeatOf(first, [0, first - 1]),
+            { $type: 'videoFrameExtraction', name: 'videoFramesSpread', output: { frames: [] } },
+            repeatOf(spread, [0, spread - 1]),
+            hashStep,
+          ]);
+        const writesFor = (imageId: number) =>
+          mockDbWrite.$executeRaw.mock.calls
+            .map(sqlOf)
+            .filter((sql: any) => sql.params.includes(imageId));
+
+        mockDbWrite.$executeRaw.mockClear();
+        await video(45, 50, 99);
+        const longWrites = writesFor(45);
+        mockDbWrite.$executeRaw.mockClear();
+        await video(46, 1, 1);
+        const shortWrites = writesFor(46);
+
+        const labelItems = longWrites.filter((sql: any) =>
+          sql.text.includes('INSERT INTO "ScanLabelItem"')
+        );
+        expect(labelItems).toHaveLength(1);
+        // needsReview is a column of the one Image row, so the review queue holds the video once;
+        // 149 frames, four of them flagged, write exactly what a two-frame video writes.
+        expect(
+          longWrites.filter((sql: any) => sql.text.includes('"needsReview"')).length
+        ).toBeGreaterThan(0);
+        expect(longWrites.map((sql: any) => sql.text)).toEqual(
+          shortWrites.map((sql: any) => sql.text)
+        );
+      } finally {
+        fliptOn.clear();
+      }
     });
   });
 });
