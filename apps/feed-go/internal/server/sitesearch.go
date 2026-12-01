@@ -488,7 +488,7 @@ func searchRouted(u *url.URL) bool {
 // escaped slash (`%2F`, read differently across Next versions) and a decoded `token` in any case (the
 // sibling static route). The answer to such a request is the wrapper's, whatever the path says.
 func searchRoutedEscaped(u *url.URL) bool {
-	if u.RawPath == "" || u != nil {
+	if u.RawPath == "" {
 		return false
 	}
 	rest, ok := strings.CutPrefix(u.RawPath, SearchPath+"/")
