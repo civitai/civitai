@@ -1,5 +1,5 @@
 -- Apply MANUALLY, per environment, before deploying the Knights release that sells shields: the old CHECK rejects
--- kind = 'shield'. Re-runnable. The catalog table is small, so re-checking the constraint under its lock is brief.
+-- kind = 'shield'. Re-runnable.
 
 BEGIN;
 

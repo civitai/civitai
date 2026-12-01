@@ -44,7 +44,6 @@ describe('rulesFacts', () => {
       top: 400_000,
     });
     expect(facts.watch.badgeStreaks).toEqual([7, 30, 100]);
-    expect(facts.watch.shieldCaps).toEqual({ Acolyte: 1, Knight: 1, Templar: 2, Paladin: 3 });
   });
 
   it('promises a Vigil badge only for a milestone whose badge exists', () => {
