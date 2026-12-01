@@ -39,6 +39,7 @@ import {
   ecosystemTakesSampleImages,
   versionStepDefault,
   versionSuffix,
+  seenFor,
   type ExtraParamField,
   type LabelType,
   type Media,
@@ -827,15 +828,77 @@ export function selectionFromTotal(prices: Record<string, number>, runs: Run[]):
   return sum;
 }
 
-/** The default step budget for a run — the main app's fixed per-base default (`aiToolkitStepDefault`
- *  parity). Dataset size does NOT scale it: repeats absorb the image count, so a big dataset lowers
- *  per-image "seen" rather than inflating steps (and price). */
-export function defaultStepsForRun(run: Run): number {
-  return versionStepDefault(runVersion(run).key);
+/** The seeded step budget targets this multiple of the type's exposure target (`seenFor`): the A/B on a
+ *  14-image NoobAI character set kept the likeness and followed prompts at 2x, overfit at the 2,000-step
+ *  default and under-baked at 0.5x. */
+export const SEED_EXPOSURE_FACTOR = 2;
+
+/** What the seed needs beyond the run: the trainable item count (repeat copies included, as the exposure
+ *  check counts) and the media the type's target is read for. */
+export interface StepSeed {
+  imageCount: number;
+  media: Media;
+}
+
+/** The default step budget for a run: `SEED_EXPOSURE_FACTOR` x the type's exposure target x items / batch,
+ *  capped at the model's fixed per-base default (`aiToolkitStepDefault` parity). Without a `seed` (the
+ *  pre-Review price estimates, where no dataset exists yet) it is that fixed default. */
+export function defaultStepsForRun(run: Run, loraType = '', seed?: StepSeed): number {
+  const cap = versionStepDefault(runVersion(run).key);
+  if (!seed || seed.imageCount <= 0) return cap;
+  const batch = runEngine(run) === 'kohya' ? kohyaDefaults(runVersion(run)).batchSize : 1;
+  const want = Math.round(
+    (SEED_EXPOSURE_FACTOR * seenFor(loraType, seed.media) * seed.imageCount) / batch
+  );
+  return Math.min(cap, Math.max(1, want));
+}
+
+export interface ParamsSeed {
+  trigger: string;
+  loraType: string;
+  seed?: StepSeed;
+}
+
+/** A run's params on entering Review again. Params still at the previous seed follow the new one wholesale;
+ *  a hand-edited run keeps every value it has, Steps included, even if the image count changed since
+ *  (the exposure check says if it drifted). Steps still at the previous seed are not an edit, so they
+ *  follow the new image count. */
+export function reseedRunParams(
+  run: Run,
+  existing: RunParams | undefined,
+  prev: ParamsSeed,
+  next: ParamsSeed
+): RunParams {
+  const fresh = defaultRunParams(run, next.trigger, next.loraType, next.seed);
+  if (!existing) return fresh;
+  const before = defaultRunParams(run, prev.trigger, prev.loraType, prev.seed);
+  if (JSON.stringify(existing) === JSON.stringify(before)) return fresh;
+  return {
+    ...fresh,
+    ...existing,
+    steps: existing.steps === before.steps ? fresh.steps : existing.steps,
+  };
+}
+
+/** Exposure (times each item is seen) against the type's target: below 0.6x is low, 3x and up is high
+ *  (amber: may overtrain), 6x and up very high (red). */
+export const HIGH_EXPOSURE_FACTOR = 3;
+export const VERY_HIGH_EXPOSURE_FACTOR = 6;
+export type ExposureLevel = 'low' | 'ok' | 'high' | 'very-high';
+export function exposureLevel(seen: number, target: number): ExposureLevel {
+  if (seen < Math.round(target * 0.6)) return 'low';
+  if (seen >= target * VERY_HIGH_EXPOSURE_FACTOR) return 'very-high';
+  if (seen >= target * HIGH_EXPOSURE_FACTOR) return 'high';
+  return 'ok';
 }
 
 /** A run's Review-step params from its chosen model's defaults — per run, since a sweep can mix models. */
-export function defaultRunParams(run: Run, trigger = '', loraType = ''): RunParams {
+export function defaultRunParams(
+  run: Run,
+  trigger = '',
+  loraType = '',
+  seed?: StepSeed
+): RunParams {
   const kohya = runEngine(run) === 'kohya';
   const version = runVersion(run);
   const d = kohya
@@ -857,7 +920,7 @@ export function defaultRunParams(run: Run, trigger = '', loraType = ''): RunPara
     captionDropoutRate: '',
     rankDropout: '',
     trainConv: false,
-    steps: defaultStepsForRun(run),
+    steps: defaultStepsForRun(run, loraType, seed),
     epochs: d.epochs,
     unetLr: String(d.unetLr),
     textEncoderLr: String(d.textEncoderLr),
@@ -978,9 +1041,10 @@ export function paramDeviations(
   params: RunParams,
   labelMode: LabelType,
   trigger = '',
-  loraType = ''
+  loraType = '',
+  seed?: StepSeed
 ): ParamDeviation[] {
-  const defaults = defaultRunParams(run, trigger, loraType);
+  const defaults = defaultRunParams(run, trigger, loraType, seed);
   const caps = runExtraCapabilities(run, labelMode, params);
   const out: ParamDeviation[] = [];
   for (const field of Object.keys(defaults) as (keyof RunParams)[]) {

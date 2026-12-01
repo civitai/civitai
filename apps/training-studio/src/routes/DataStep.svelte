@@ -249,7 +249,7 @@
   // The estimate at the Review step's default step budget (fixed per base model — dataset size no
   // longer moves it). Null (unpriced) hides the badge.
   const estTotal = $derived(selectionFromTotal(prices, selection.runs));
-  const stepBudgets = $derived(selection.runs.map(defaultStepsForRun));
+  const stepBudgets = $derived(selection.runs.map((r) => defaultStepsForRun(r)));
   const estSteps = $derived(Math.max(...stepBudgets));
   // A multi-run sweep can mix budgets (anima 1500 + LTX 3000) — "up to" keeps the badge honest.
   const mixedStepBudgets = $derived(new Set(stepBudgets).size > 1);

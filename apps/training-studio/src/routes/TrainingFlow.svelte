@@ -20,6 +20,8 @@
     buildTrainingRuns,
     stampMature,
     defaultRunParams,
+    reseedRunParams,
+    type StepSeed,
     isLabeled,
     isImgMature,
     isTrainable,
@@ -110,6 +112,8 @@
   // The trigger and LoRA type the current Review params were seeded with.
   let paramsSeedTrigger = '';
   let paramsSeedLoraType = '';
+  // What the last Review seed counted; not drafted — a restored draft re-seeds untouched steps once.
+  let paramsSeedAt: StepSeed | undefined;
   let presetType = $state('');
   let openAdvanced = $state('');
   let acknowledgedAdvanced = $state<Record<string, boolean>>({});
@@ -468,21 +472,24 @@
       promptsSeed = { labels, prompts: JSON.stringify(samplePrompts) };
     }
     const { loraType } = selection;
+    const seed = trainsPairs ? undefined : { imageCount: trainableCount, media: selection.media };
     runParams = Object.fromEntries(
       selection.runs.map((run) => {
         const key = runParamsKey(run);
-        const existing = runParams[key];
-        // Params still at the previous seed's defaults follow a trigger change (shuffle/keep) or a
-        // LoRA type change (network size).
-        const untouched =
-          existing &&
-          JSON.stringify(existing) ===
-            JSON.stringify(defaultRunParams(run, paramsSeedTrigger, paramsSeedLoraType));
-        return [key, existing && !untouched ? { ...defaultRunParams(run, t, loraType), ...existing } : defaultRunParams(run, t, loraType)];
+        return [
+          key,
+          reseedRunParams(
+            run,
+            runParams[key],
+            { trigger: paramsSeedTrigger, loraType: paramsSeedLoraType, seed: paramsSeedAt },
+            { trigger: t, loraType, seed }
+          ),
+        ];
       })
     );
     paramsSeedTrigger = t;
     paramsSeedLoraType = loraType;
+    paramsSeedAt = seed;
     leaveData();
     step = 3;
   }
