@@ -21,7 +21,6 @@ const mine = (review: unknown = null) => ({
   review,
 });
 
-// Real flags provider, real trpc hooks and dialog store; only the network is scripted.
 const renderControls = () =>
   renderWithProviders(
     <ScriptedTrpcNetwork
