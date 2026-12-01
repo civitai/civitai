@@ -17,7 +17,7 @@ import { PopularModelsSection } from './PopularModelsSection';
 import { RecentReviewsSection } from './RecentReviewsSection';
 import { ShowcaseSection } from './ShowcaseSection';
 
-const h = vi.hoisted(() => ({ items: [] as any[] }));
+const h = vi.hoisted(() => ({ items: [] as any[], renderBody: false }));
 // A real react-query query, so a disabled one reports isLoading=false like production does.
 function useFakeQuery(enabled?: boolean) {
   return useQuery({
@@ -71,13 +71,23 @@ vi.mock('~/components/Cards/ModelCardContext', async (importOriginal) => ({
   useModelSaleBadges: () => ({}),
 }));
 // The cards and grid are not under test; the section body is what must (not) show up.
+// `renderBody` lets the View all cases below render the grid inside.
 vi.mock('~/components/Profile/ProfileSection', () => ({
-  ProfileSection: () => <div data-testid="section-body" style={{ height: 120 }} />,
+  ProfileSection: ({ children }: { children: React.ReactNode }) =>
+    h.renderBody ? (
+      <div data-testid="section-body">{children}</div>
+    ) : (
+      <div data-testid="section-body" style={{ height: 120 }} />
+    ),
   ProfileSectionPreview: () => <div data-testid="section-body" style={{ height: 120 }} />,
   ProfileSectionNoResults: () => null,
 }));
-vi.mock('~/components/Cards/ModelCard', () => ({ ModelCard: () => null }));
-vi.mock('~/components/Cards/ImageCard', () => ({ ImageCard: () => null }));
+vi.mock('~/components/Cards/ModelCard', () => ({
+  ModelCard: () => <div data-testid="card" style={{ height: 200 }} />,
+}));
+vi.mock('~/components/Cards/ImageCard', () => ({
+  ImageCard: () => <div data-testid="card" style={{ height: 200 }} />,
+}));
 vi.mock('~/components/Cards/GenericImageCard', () => ({ GenericImageCard: () => null }));
 vi.mock('~/components/Image/Providers/ImagesProvider', () => ({
   ImagesProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
@@ -133,6 +143,7 @@ const settle = () => new Promise((r) => setTimeout(r, 300));
 
 beforeEach(() => {
   h.items = [];
+  h.renderBody = false;
 });
 
 // First visit renders at once (no cached size) and, being far below the fold, is reported out of
@@ -196,4 +207,32 @@ test('ShowcaseSection with nothing to showcase renders nothing even with a cache
   await visitThenReturn(ShowcaseSection, [sections[5].item], [], emptyUser);
   await settle();
   expect(host().firstElementChild).toBeNull();
+});
+
+// The shelves clip to two rows on a wide screen; View all unfolds what the clip hides.
+describe.each(sections.slice(0, 4))('$name with more items than its rows show', ({ Section }) => {
+  const shown = () =>
+    [...document.querySelectorAll<HTMLElement>('[data-testid="card"]')].filter(
+      (c) => getComputedStyle(c).visibility !== 'hidden'
+    ).length;
+
+  test('offers View all, which unfolds every item in place and folds back', async () => {
+    h.renderBody = true;
+    h.items = Array.from({ length: 13 }, (_, i) => ({ id: i + 1 }));
+    const screen = await renderWithProviders(
+      <IntersectionObserverProvider id={`view-all-${providerCount++}`}>
+        <div style={{ width: 1440 }}>
+          <Section user={user} />
+        </div>
+      </IntersectionObserverProvider>
+    );
+    await expect.poll(shown, { timeout: 5000 }).toBeGreaterThan(0);
+    await expect.poll(shown).toBeLessThan(13);
+
+    await screen.getByRole('button', { name: 'View all 13' }).click();
+    await expect.poll(shown).toBe(13);
+
+    await screen.getByRole('button', { name: 'Show less' }).click();
+    await expect.poll(shown).toBeLessThan(13);
+  });
 });
