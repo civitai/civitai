@@ -55,8 +55,9 @@ const stillRunningSql = Prisma.sql`c.status = ${CrucibleStatus.Active}::"Crucibl
   AND c."endAt" > now()`;
 
 /**
- * An entry an enforce starting-image check has passed, or could not check after its last try. One
- * it failed is removed before the verdict is written, so it never gets here. The verdict half of
+ * Entries no enforce starting-image check holds: the crucible is not enforcing, or the entry passed,
+ * or it could not be checked after its last try. One it failed is removed before the verdict is
+ * written, so it never gets here. The verdict half of
  * `pendingStartingImageCheckWhere` decides which entries still owe a check; an entry in neither set
  * (no verdict, out of tries) is stranded and reported. Keep the two in step.
  */

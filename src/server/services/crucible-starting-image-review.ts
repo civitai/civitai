@@ -115,11 +115,7 @@ type JudgePreset = {
   /** One call per starting image instead of one with all of them. */
   perImage: boolean;
 };
-/**
- * Chosen by the `crucible-starting-images-judge` Flipt variant; anything else is `qwen`. A preset
- * whose deciding judge is external still sends any call rated R or up, or unrated, to the
- * self-hosted judge (`pickStartingImageJudges`).
- */
+/** Chosen by the `crucible-starting-images-judge` Flipt variant; anything else is `qwen`. */
 export const STARTING_IMAGE_JUDGE_PRESETS: Record<string, JudgePreset> = {
   luna: { decide: AI_MODELS.GPT_5_6_LUNA, record: [], perImage: false },
   qwen: { decide: DEFAULT_REVIEW_MODEL, record: [], perImage: false },
@@ -220,10 +216,7 @@ export type StartingImageCheck = {
   recorded: (Judgement | { model: AIModel; error: string })[];
 };
 
-/**
- * The preset's judges on one entry. An external judge never sees an image rated above PG-13 or
- * unrated: such an entry is decided by the self-hosted judge, and no external judge records.
- */
+/** The preset's judges on one entry, as `pickStartingImageJudges` allows them. */
 export async function checkEntry(
   entry: PendingEntry,
   startingImages: StartingImage[],

@@ -130,6 +130,18 @@ describe('runCrucibleThemeReview', () => {
     expect(acceptCrucibleEntry).not.toHaveBeenCalled();
   });
 
+  it('leaves a passing entry to the accept sweep while an enforce starting-image check holds it', async () => {
+    scoreTheme(PASS);
+    dbMock.dbRead.$queryRaw.mockResolvedValue([{ ...entry(1), startingImageMode: 'enforce' }]);
+
+    await runCrucibleThemeReview();
+
+    expect(acceptCrucibleEntry).not.toHaveBeenCalled();
+    expect([...(hashes.values().next().value?.values() ?? [])]).toEqual([
+      expect.stringContaining('"done":true'),
+    ]);
+  });
+
   it('accepts a passing entry once, and reviews it no more', async () => {
     scoreTheme(PASS);
 
