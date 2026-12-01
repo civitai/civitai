@@ -3524,6 +3524,32 @@ models where the app's limit is 0. On (`Ports.NullParity`):
   app's (`modelfeed.zodNullMessages`, generated with `testdata/golden/model-getall-zod/null.json` by
   `gen-getall-zod.mjs`). Anything else is the plain `input-invalid` hand-back.
 
+### 15.2.21 `poiOnly` and `minorOnly` (behind a switch, default off)
+
+`FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY` (default off; `Ports.PoiMinorOnly`). Off, a truthy one is
+`input-poiOnly` / `input-minorOnly`, as before. On, each is `z.boolean().optional()` (a non-boolean is
+`input-invalid`; a null too, unless `FEED_GO_GETALL_NULL_PARITY` answers it first with the schema's
+400, §15.2.20), and getModelsRaw reads them only for a moderator (`if (isModerator)`,
+`sessionUser?.isModerator`): after the excluded-tag clause it adds `<p>."poi" = true` and
+`<p>."minor" = true` (`<p>` the denormalized-columns alias, `mm` or `mbm`), with no bound value. For
+anyone else, signed out included, they change nothing. Neither sets `isPrivate` or touches the
+personal-lead eligibility; the pinned pages (lead, official pin) are read with the same clauses.
+
+### 15.2.22 A signed-in request with no `browsingLevel` (behind a switch, default off)
+
+`resolveRequestBrowsingLevels` fills an absent `browsingLevel` for a signed-in caller with
+`getRequestBrowsingLevel` (`getServerBrowsingLevel` over the session user and the request's
+`canViewNsfw`): SFW (3) where NSFW is not viewable; elsewhere the saved `browsingLevel`, held to the
+selectable levels unless a moderator's, when `showNsfw` is on and the level is set; else PG (1). The
+domain cap then clamps it (`clampToDomainCap`). With `FEED_GO_GETALL_SERVE_LEVEL_ABSENT` off this is
+`model-level-absent`, as before. On (`Config.ServeLevelAbsent`), the server reads it off the session
+user (`browsing.RequestLevel`, the function site search's viewer level reads too) into
+`Request.ViewerLevel`, and `resolveLevel` uses it, clamped to the cap and not held to the viewer a
+second time. Still handed back: a saved `browsingLevel` or `showNsfw` of another kind
+(`auth.SessionUser.BrowsingPrefsUnread`: its JavaScript truthiness is not reproduced), under its own
+reason `model-level-prefs-unread` (`Request.ViewerLevelUnread`), and an uncapped signed-out request (a
+verified crawler's) with no level, still `model-level-absent`.
+
 ### 15.3 Flags
 
 Only the state each flag runs in production is ported. A `FEED_GO_*` mirror below that reads off is
