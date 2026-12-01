@@ -215,7 +215,9 @@ const voidedIds = () =>
 
 // updatePendingImageRatings reads the image's votes to grade them.
 const votesGraded = () =>
-  mockCh.$query.mock.calls.some(([sql]) => (sql as string[]).join('').includes('WHERE imageId'));
+  mockCh.$query.mock.calls.some(([sql]) =>
+    /FROM knights_new_order_image_rating\s+WHERE imageId = /.test((sql as string[]).join(''))
+  );
 
 const NO_CONSENSUS = { level: NsfwLevel.X, score: 100 };
 const CONSENSUS_X = { level: NsfwLevel.X, score: 10_000 };
