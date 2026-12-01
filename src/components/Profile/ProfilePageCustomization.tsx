@@ -3,9 +3,8 @@ import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLe
 import { useComputedColorScheme } from '@mantine/core';
 import {
   profileBarBackground,
-  profileCardBackground,
   profileCardInk,
-  themePanel,
+  profilePageCardBackground,
 } from '~/components/Profile/profile-card-color';
 import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { Flags } from '~/shared/utils/flags';
@@ -35,12 +34,8 @@ export function ProfilePageCustomization({ userId }: { userId: number }) {
   const theme = (scheme === 'light' && data.pageTheme?.light) || data.pageTheme?.dark;
   const cardColor = theme?.color ?? null;
   const cardOpacity = theme?.opacity ?? null;
-  // Without a colour, an opacity (or a page background, which needs panels to sit on) uses the
-  // theme's own panel colour; its text needs no change.
-  const card = profileCardBackground(
-    cardColor ?? (cardOpacity != null || background ? themePanel[scheme] : null),
-    cardOpacity
-  );
+  // On the theme's own panel colour (no colour picked) the text needs no change.
+  const card = profilePageCardBackground(cardColor, cardOpacity, !!background, scheme);
   const bar = profileBarBackground(cardColor);
   const cardInk = profileCardInk(cardColor, cardOpacity, scheme);
   // The bar is the same colour, nearly opaque, so it can need the other ink.
