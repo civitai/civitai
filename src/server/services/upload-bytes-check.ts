@@ -37,10 +37,7 @@ export const UPLOAD_BYTES_PREFIX = 64 * 1024;
 export const UPLOAD_BYTES_DEADLINE_MS = 1_500;
 const CONCURRENCY = 4;
 const MAX_READS = 16;
-/**
- * A passed key is skipped by the Image-row check once its row exists, so its marker is short to
- * bound Redis memory; the others last a day.
- */
+/** Passed keys get a short marker to bound Redis memory; the Image-row check covers them once their row exists. */
 const markerTtlSeconds = (outcome: UploadBytesOutcome) =>
   outcome === 'passed' ? 60 * 60 : 24 * 60 * 60;
 const MARKER_DEADLINE_MS = 300;
@@ -288,7 +285,7 @@ async function mark(key: string, outcome: UploadBytesOutcome, etag: string | nul
       null
     );
   } catch {
-    // The next save checks the key again.
+    // Unmarked: rechecked once the in-process memo expires or by another process.
   }
 }
 
