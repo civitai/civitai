@@ -24,8 +24,9 @@ CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
   `data.waiver = 'event'`, so the existing overlays and hover cards draw it and it never counts
   against the free sticker allowance or the team remix waiver.
 - **Trees only.** Ornaments are refused on ordinary images, in comment stickers and in chat. A tree
-  takes ornaments only. The sticker balances behind the general pickers still list owned ornaments;
-  hiding them there is front-end work.
+  takes ornaments only. The client sticker pickers (chat, comments, image placement) read the
+  user's cosmetics and still list owned ornaments, which placement then refuses; hiding them there is
+  front-end work. The server's owned-sticker cache leaves them out.
 - **Once a day per ornament.** Owning an ornament lets a player hang it once per UTC day; nothing is
   consumed. Several different ornaments from one player may go on one tree.
 - **20 per tree**, decided under the tree's row lock; a full tree is frozen while it loads.

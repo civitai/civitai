@@ -9,6 +9,7 @@ import {
   ornamentCosmeticSql,
   ornamentOnImageSql,
   ornamentPlacementData,
+  ornamentRefusal,
 } from '~/server/events/tree-farm/ornament-row';
 import { treefarm2026 } from '~/server/events/treefarm2026.event';
 import { getFeatureFlagsLazy } from '~/server/services/feature-flags.service';
@@ -158,8 +159,6 @@ export async function placeOrnament({
     if (tree.status !== 'line') throw throwBadRequestError('That is not a tree on the line');
 
     const ornaments = await countOrnaments(tx, imageId);
-    if (ornaments >= TREE_CAPACITY) throw throwBadRequestError('This tree is full');
-
     const [hungToday] = await tx.$queryRaw<{ hung: boolean }[]>`
       SELECT EXISTS (
         SELECT 1 FROM "Placement" p WHERE ${hungTodaySql(
@@ -168,7 +167,8 @@ export async function placeOrnament({
         )}
       ) AS hung
     `;
-    if (hungToday?.hung) throw throwBadRequestError("You've already hung that ornament today");
+    const refusal = ornamentRefusal({ ornaments, hungToday: !!hungToday?.hung });
+    if (refusal) throw throwBadRequestError(refusal);
 
     // Notes per placer per hour. Counted here rather than in Redis because the placer lock above
     // already serialises this placer, so the count is exact and fails closed.

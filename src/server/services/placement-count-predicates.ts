@@ -49,11 +49,7 @@ export const teamWaivedWhere = <W extends object>(where: W) => ({
   data: { path: ['waiver'], equals: TEAM_WAIVER },
 });
 
-/**
- * Marker on a free row an event game made on its own capacity (a Tree Farm ornament), in
- * `Placement.data`. Like a team-waived row it spends none of the free tier, but it is NOT a team
- * waiver: `teamWaivedWhere` also counts the team waiver's own daily cap, which ornaments must not touch.
- */
+/** Not the team waiver: its daily cap counts `team` rows, which ornaments must stay out of. */
 export const EVENT_WAIVER = 'event';
 
 export const eventWaivedWhere = <W extends object>(where: W) => ({

@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { EVENT_WAIVER } from '~/server/services/placement-count-predicates';
-import { TREE_FARM_2026_EVENT } from '~/shared/constants/treefarm2026.constants';
+import { TREE_CAPACITY, TREE_FARM_2026_EVENT } from '~/shared/constants/treefarm2026.constants';
 import type { StickerPlacementInput } from '~/shared/utils/sticker-placement';
 import { normalizeStickerPlacement } from '~/shared/utils/sticker-placement';
 
@@ -39,3 +39,16 @@ export const hungTodaySql = (placerId: Prisma.Sql, cosmeticId: Prisma.Sql) =>
     AND p.data ->> 'waiver' = ${EVENT_WAIVER}
     AND p.data ->> 'event' = ${TREE_FARM_2026_EVENT}
     AND (p.data ->> 'cosmeticId')::int = ${cosmeticId}`;
+
+/** Why placeOrnament refuses this hang, given what it read under its locks; null to hang it. */
+export function ornamentRefusal({
+  ornaments,
+  hungToday,
+}: {
+  ornaments: number;
+  hungToday: boolean;
+}) {
+  if (ornaments >= TREE_CAPACITY) return 'This tree is full';
+  if (hungToday) return "You've already hung that ornament today";
+  return null;
+}

@@ -5,13 +5,14 @@ import {
   hungTodaySql,
   ornamentOnImageSql,
   ornamentPlacementData,
+  ornamentRefusal,
 } from '~/server/events/tree-farm/ornament-row';
 import { TREE_CAPACITY } from '~/shared/constants/treefarm2026.constants';
 
 // Rules: once a day per ornament, 20 per tree (docs/features/holiday-tree-farm.md,
-// civitai/civitai#11055). This runs the SQL that decides placeOrnament's refusals on a real
-// Postgres, with rows from placeOrnament's own builder; the comparison and locked transaction around
-// it get their own test before the line is switched on.
+// civitai/civitai#11055). The SQL that placeOrnament reads under its locks runs on a real Postgres,
+// with rows from placeOrnament's own builder, and feeds ornamentRefusal, the rule placeOrnament
+// throws on. Two placers racing for the last slot is the concurrency test that gates the line.
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -82,6 +83,12 @@ describe('once a day per ornament', () => {
     await hang({ placer: PLACER, cosmeticId: ORNAMENT, imageId: 1 });
     expect(await hungToday(PLACER, ORNAMENT)).toBe(true);
     expect(await hungToday(PLACER, OTHER_ORNAMENT)).toBe(false);
+    expect(ornamentRefusal({ ornaments: 1, hungToday: await hungToday(PLACER, ORNAMENT) })).toBe(
+      "You've already hung that ornament today"
+    );
+    expect(
+      ornamentRefusal({ ornaments: 1, hungToday: await hungToday(PLACER, OTHER_ORNAMENT) })
+    ).toBeNull();
   });
 
   it('a taken-down ornament still used its day', async () => {
@@ -99,13 +106,18 @@ describe('20 per tree', () => {
   it('counts approved ornaments only, so the 21st is refused and a takedown frees a slot', async () => {
     for (let i = 0; i < TREE_CAPACITY; i++)
       await hang({ placer: 9000 + i, cosmeticId: ORNAMENT, imageId: TREE_IMAGE });
-    // placeOrnament refuses when this count is >= TREE_CAPACITY.
     expect(await ornamentsOn(TREE_IMAGE)).toBe(TREE_CAPACITY);
+    expect(ornamentRefusal({ ornaments: await ornamentsOn(TREE_IMAGE), hungToday: false })).toBe(
+      'This tree is full'
+    );
 
     await h.prisma.$executeRaw`
       UPDATE "Placement" SET status = 'removed'
       WHERE id = (SELECT MIN(id) FROM "Placement" WHERE "targetId" = ${TREE_IMAGE})
     `;
     expect(await ornamentsOn(TREE_IMAGE)).toBe(TREE_CAPACITY - 1);
+    expect(
+      ornamentRefusal({ ornaments: await ornamentsOn(TREE_IMAGE), hungToday: false })
+    ).toBeNull();
   });
 });
