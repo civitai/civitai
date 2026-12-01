@@ -296,7 +296,7 @@ describe('🔴 POSITIVE CONTROL: the fixture really is drifted', () => {
   });
 });
 
-describe('offsite-listing::loadOwnedEditableListing (via updateListing)', () => {
+describe('listing-revision::loadOwnedEditableListing (via updateListing)', () => {
   // The probe edit is the content rating: an on-site listing's name / tagline / description /
   // category come from the app, so an admitted caller's edit of those is refused AFTER this gate,
   // and a probe using them could not tell "admitted" from "refused".
@@ -585,7 +585,7 @@ const OFFSITE_GATES: Array<{
   refused: Record<string, unknown>;
 }> = [
   {
-    name: 'offsite-listing::loadOwnedEditableListing (updateListing)',
+    name: 'listing-revision::loadOwnedEditableListing (updateListing)',
     entry: 'live',
     run: (userId) => updateListing({ listingId: LIVE, patch: { name: 'Renamed' }, userId }),
     granted: { listingId: LIVE },

@@ -149,9 +149,16 @@ const tx = {
   $queryRaw: (...a: Parameters<typeof raw.queryRaw>) => raw.queryRaw(...a),
   articleContentLinkHold: holdDelegate,
   image: {
-    findMany: async ({ where }: { where: { url?: { in: string[] }; id?: unknown } }) =>
+    findMany: async ({
+      where,
+    }: {
+      where: { url?: { in: string[] }; userId?: number; id?: unknown };
+    }) =>
       where.url
-        ? q(`SELECT id, url, ingestion FROM "Image" WHERE url = ANY($1)`, [where.url.in])
+        ? q(
+            `SELECT id, url, ingestion, "userId" FROM "Image" WHERE url = ANY($1) AND ($2::int IS NULL OR "userId" = $2)`,
+            [where.url.in, where.userId ?? null]
+          )
         : [],
     findUnique: async () => null,
     createManyAndReturn: async ({ data }: { data: { url: string; userId: number }[] }) => {
@@ -481,15 +488,74 @@ describe('content naming an existing row by url', () => {
     }
   );
 
-  it.each([
-    ["the owner's own image", AUTHOR],
-    ["another user's ordinary image", OTHER],
-  ])('accepts and links %s', async (_, userId) => {
-    const id = await givenRow(userId);
+  it("accepts and links the owner's own image", async () => {
+    const id = await givenRow(AUTHOR);
     expect(await save(null)).toBe('accepted');
     await link();
     expect(await connected()).toEqual([id]);
     expect(queued()).toEqual([id]);
+  });
+
+  it("🔴 refuses another user's image a save adds", async () => {
+    await givenRow(OTHER);
+    expect(await save(null)).toBe('BAD_REQUEST');
+  });
+
+  it("🔴 links no row for another user's image already stored, and makes no copy", async () => {
+    await givenRow(OTHER);
+    // `Image.url` is not unique in production, so a copy is caught at the create, not the table.
+    const create = vi.spyOn(tx.image, 'createManyAndReturn');
+    expect(await save(CONTENT)).toBe('accepted');
+    await link();
+    expect(await connected()).toEqual([]);
+    expect(queued()).toEqual([]);
+    expect(create.mock.calls.flatMap(([{ data }]) => data.map((row) => row.url))).toEqual([]);
+    create.mockRestore();
+  });
+
+  it("🔴 refuses a save that adds another user's image beside the owner's own", async () => {
+    await givenRow(AUTHOR);
+    await q(`INSERT INTO "Image" (url, "userId") VALUES ($1, $2)`, [KEY2, OTHER]);
+    const result = await assertArticleContentUrlsUsable({
+      content: `<p>${img(KEY)}${img(KEY2)}</p>`,
+      storedContent: null,
+      userId: AUTHOR,
+      ownerId: AUTHOR,
+    }).then(
+      () => 'accepted',
+      (e: { code?: string }) => e.code ?? e
+    );
+    expect(result).toBe('BAD_REQUEST');
+  });
+
+  it("🔴 refuses a moderator's save that adds their own image to someone else's article", async () => {
+    await givenRow(EDITOR);
+    const result = await assertArticleContentUrlsUsable({
+      content: CONTENT,
+      storedContent: null,
+      userId: EDITOR,
+      ownerId: AUTHOR,
+    }).then(
+      () => 'accepted',
+      (e: { code?: string }) => e.code ?? e
+    );
+    expect(result).toBe('BAD_REQUEST');
+  });
+
+  it("🔴 keeps an image a moderator's edit uploads linked through the author's next save", async () => {
+    await link({ userId: EDITOR });
+    const owners = () =>
+      q<{ userId: number }>(`SELECT "userId" FROM "Image" WHERE url = $1`, [KEY]);
+    expect(await owners()).toEqual([{ userId: AUTHOR }]);
+    const [{ id }] = await q<{ id: number }>(`SELECT id FROM "Image" WHERE url = $1`, [KEY]);
+    await link();
+    expect(await connected()).toEqual([id]);
+  });
+
+  it("🔴 links no row a moderator's edit created, for an article that is not theirs", async () => {
+    await givenRow(EDITOR);
+    await link({ userId: EDITOR });
+    expect(await connected()).toEqual([]);
   });
 });
 

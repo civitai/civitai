@@ -9,7 +9,7 @@ import { isAppBlocksDevTunnelEnabled } from '~/server/services/app-blocks-flag';
 import type { DevTunnelFrame } from '~/server/services/blocks/dev-tunnel-frame.service';
 import { resolveDevTunnelFrame } from '~/server/services/blocks/dev-tunnel-frame.service';
 import { stampDirectPreviewActivity } from '~/server/services/blocks/dev-tunnel.service';
-import { writeOauthConsent } from '~/server/services/blocks/oauth-consent-sync.service';
+import { writeOauthConsent } from '~/server/services/blocks/oauth-consent-write';
 import { reopenBanDisabledClient } from '~/server/services/oauth-ban-marker';
 import { getFeatureFlagsAsync, isFliptDecisive } from '~/server/services/feature-flags.service';
 import { APP_ASSISTANT_DAILY_BUZZ_CAP } from '~/shared/constants/app-assistant.constants';

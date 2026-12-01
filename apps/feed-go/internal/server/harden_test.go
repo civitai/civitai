@@ -708,6 +708,10 @@ func TestMetricsEndpointLabelIsFeedEndpoint(t *testing.T) {
 		"feed_go_cache_miss_total": true,
 		// The search guard is one per process, used by the list route alone.
 		"feed_go_search_rejected_total": true,
+		// An API key's lastUsedAt write is made while resolving it, before any endpoint's compute.
+		"feed_go_bearer_last_used_total": true,
+		// An API key's uncached user is read from the hub while resolving it, likewise.
+		"feed_go_apikey_session_hub_total": true,
 		// A writer's batch mixes endpoints: its dropped rows are per table.
 		"feed_go_eval_capture_rows_dropped_total": true}
 	checked := 0
@@ -741,9 +745,10 @@ func TestMetricsEndpointLabelIsFeedEndpoint(t *testing.T) {
 	// site-search); 32-35: the page-prefetch shadow families feed_go_ssr_shadow_compare_total,
 	// feed_go_ssr_shadow_field_diffs_total, feed_go_ssr_shadow_response_total and
 	// feed_go_ssr_shadow_compare_viewer_total; 36: feed_go_trpc_entry_total (seeded on the three tRPC
-	// endpoints); 37: feed_go_v1_models_list_key_total (seeded on v1-models).
-	if checked != 37 {
-		t.Fatalf("checked %d per-endpoint families, want 37 (a family was renamed or lost)", checked)
+	// endpoints); 37: feed_go_v1_models_list_key_total (seeded on v1-models); 38:
+	// feed_go_v1_models_list_session_total (seeded on v1-models).
+	if checked != 38 {
+		t.Fatalf("checked %d per-endpoint families, want 38 (a family was renamed or lost)", checked)
 	}
 }
 

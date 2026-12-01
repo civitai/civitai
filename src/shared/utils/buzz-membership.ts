@@ -17,6 +17,9 @@ export const BUZZ_MEMBERSHIP_PREMIUM_MULTIPLIER = 1.25;
  */
 export const BUZZ_MEMBERSHIP_SUBSCRIPTION_TYPE = 'buzzPurchase';
 
+/** Whether a session tier (`ctx.user.tier`, `isMemberTier`) counts as a membership. */
+export const isMemberSessionTier = (tier?: string | null) => !!tier && tier !== 'free';
+
 export const isMetadataTrue = (value: unknown) => value === true || value === 'true';
 
 /**

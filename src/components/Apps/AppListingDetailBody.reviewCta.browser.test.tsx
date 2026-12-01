@@ -68,9 +68,9 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
 vi.mock('~/components/Apps/AppListingComments', () => ({
   AppListingComments: () => <div data-testid="mock-comments" />,
 }));
-// `UserAvatar` needs a `ContentSettingsProvider` the shared setup does not mount.
-vi.mock('~/components/UserAvatar/UserAvatar', () => ({
-  UserAvatar: () => <div data-testid="mock-user-avatar" />,
+// `UserAvatarBase` needs a `ContentSettingsProvider` the shared setup does not mount.
+vi.mock('~/components/UserAvatar/UserAvatarBase', () => ({
+  UserAvatarBase: () => <div data-testid="mock-user-avatar" />,
   UserProfileLink: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
 }));
 vi.mock('~/components/Chat/ChatUserButton', () => ({ ChatUserButton: () => null }));

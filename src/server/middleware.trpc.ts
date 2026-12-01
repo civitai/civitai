@@ -14,6 +14,7 @@ import { ITEM_HOLDER_BUSY_MESSAGE } from '~/server/services/item-holder-lock';
 import { getAllHiddenForUser } from '~/server/services/user-preferences.service';
 import { isUsageLimitRef, type UsageLimitRef } from '~/shared/constants/usage-limits';
 import { middleware } from '~/server/trpc';
+import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import { claimRateLimitAttempt } from '~/server/utils/rate-limit-bucket';
 import { type InFlightLimit, withInFlightLimit } from '~/server/utils/in-flight-limit';
 import type { RateLimit } from '~/server/utils/rate-limit-window';
@@ -46,6 +47,15 @@ export async function resolveHiddenPreferenceExclusions(ctx: Pick<Context, 'user
     excludedModelIds: hiddenModels.map((x) => x.id),
   };
 }
+
+export const OWNER_VIEW_REQUIRED =
+  'Reading your moderation state needs a signed-in session or a full-access API key';
+/** FORBIDDEN unless `ownerOrModeratorViewer` resolves a viewer: scoped keys are refused. */
+export const ownerViewOnly = middleware(({ ctx, next }) => {
+  if (!ownerOrModeratorViewer(ctx))
+    throw new TRPCError({ code: 'FORBIDDEN', message: OWNER_VIEW_REQUIRED });
+  return next();
+});
 
 export const applyUserPreferences = middleware(async ({ input, ctx, next }) => {
   return withSpan('trpc:middleware:applyUserPreferences', async () => {

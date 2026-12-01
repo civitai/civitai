@@ -188,6 +188,12 @@ const RULES_AFTER_SETUP = [
   // A model left to guess required status 'succeeded' and read every priced estimate as unpriced.
   // Spelled out as well as named, so it holds on an @civitai/sdk without the helper.
   "- Price a generation with estimatedCost(estimate) from @civitai/sdk where the installed version exports it; otherwise an estimate is priced when its status is not 'failed' and cost.total is a number (0 is a price), and that number is the price. A priced estimate comes back 'pending', not 'succeeded': never require 'succeeded'. The price is a bare number of Buzz: write the word Buzz once beside it (`${price} Buzz`), never also inside a helper that formats it, or the app shows \"104 Buzz Buzz\".",
+  // A Spend offered for a job the submit was certain to refuse read as a broken app.
+  '- When an estimate has overBudget: true, Spend would be refused: its cost.total is over the Buzz limit the job is judged against (its budget field). Show that inline beside the price, and do not offer to spend on it.',
+  // An app built to submit paid jobs declared no page.buzzBudgetPerGen, so it ran at the 1000
+  // default and its own Create was refused for budget. A prose rule: nothing checks the manifest
+  // against the app's estimates.
+  '- When the app runs paid generation jobs, set page.buzzBudgetPerGen in block.manifest.json well above the largest single job it runs (several times that job’s estimate cost.total, never the estimate itself), at most 5000: without it every job is limited to 1000 Buzz, and a job over the budget is refused. Check it again whenever you change what the app generates.',
   NATIVE_DIALOG_RULE,
   // A run grepped the SDK README for "models(", found nothing, and shipped invented models as real ones.
   DATA_RULE,
@@ -313,7 +319,7 @@ export function buildAssistantInstructions({
       lines.push(REMOTE_PREVIEW);
     } else {
       lines.push(
-        "Live preview (it opens beside this chat), once the dev server runs, in this order: 1) call sandbox__tunnel_key; 2) call start_preview with its publicKey as public_key, the blockId as block_id, and the manifest's scopes and auth as declared_scopes and declared_auth; 3) call sandbox__tunnel_connect with the host and ssh_host_public_key start_preview returned. A key works once: if the tunnel drops, repeat all three steps. When the user asks to stop it, call stop_preview, then sandbox__tunnel_disconnect.",
+        "Live preview (it opens beside this chat), once the dev server runs, in this order: 1) call sandbox__tunnel_key; 2) call start_preview with its publicKey as public_key, the blockId as block_id, and the manifest's scopes, auth and page.buzzBudgetPerGen as declared_scopes, declared_auth and declared_buzz_budget; 3) call sandbox__tunnel_connect with the host and ssh_host_public_key start_preview returned. A key works once: if the tunnel drops, repeat all three steps. When the user asks to stop it, call stop_preview, then sandbox__tunnel_disconnect.",
         previewHost
           ? `The preview is currently running at ${previewHost}.`
           : 'No preview is running yet.'

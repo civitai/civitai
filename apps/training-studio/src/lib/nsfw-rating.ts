@@ -23,6 +23,13 @@ export function asNsfwRating(level: string | null | undefined): NsfwRating | und
     : undefined;
 }
 
+/**
+ * Generating with an epoch's raw weights is private generation, which the main app caps at PG-13
+ * (`capsGenerationOutput` in src/server/services/orchestrator/form-graph/output-restrictions.ts).
+ */
+export const UNPUBLISHED_EPOCH_RATING_NOTE =
+  'Generating with an unpublished epoch is limited to PG and PG-13.';
+
 export function isMatureNsfwLevel(level: string | null | undefined): boolean {
   const rating = asNsfwRating(level);
   return !!rating && MATURE_NSFW_LEVELS.has(rating);

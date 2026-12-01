@@ -1,5 +1,6 @@
 import { getByIdSchema } from '~/server/schema/base.schema';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
+import { assertCosmeticTypeEnabled } from '~/server/services/creator-shop-type-gate';
 import { throwAuthorizationError } from '~/server/utils/errorHandling';
 import { CosmeticType } from '~/shared/utils/prisma/enums';
 import {
@@ -104,8 +105,6 @@ const opensShop = middleware(async ({ ctx, next }) => {
   return next();
 });
 
-// Creating stickers is flag-gated; rendering and owning them are not, so this
-// guards the write paths only.
 // Packs are flag-gated at the mutation, not just hidden from lists: an id in
 // hand would otherwise be enough to build or edit one.
 const assertPacksEnabled = (features: FeatureAccess) => {
@@ -117,18 +116,13 @@ const assertMysteryPacksEnabled = (features: FeatureAccess) => {
     throw throwAuthorizationError('Mystery packs are not available yet');
 };
 
-const assertStickersEnabled = (features: FeatureAccess, type?: CosmeticType) => {
-  if (type === CosmeticType.Sticker && !features.stickers)
-    throw throwAuthorizationError('Stickers are not available yet');
-};
-
 export const creatorShopRouter = router({
   // #region [Creator: submit & manage]
   submitItem: creatorShopProcedure
     .use(opensShop)
     .input(submitCreatorShopItemSchema)
     .mutation(({ input, ctx }) => {
-      assertStickersEnabled(ctx.features, input.cosmeticType);
+      assertCosmeticTypeEnabled(ctx.features, input.cosmeticType);
       return submitCreatorShopItem({ ...input, userId: ctx.user.id });
     }),
   // #region [Packs]

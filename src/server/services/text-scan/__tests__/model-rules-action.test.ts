@@ -13,7 +13,7 @@ const { unpublishModelById, refreshModelData, bustPublicModelResponseCache, sync
 
 // Hand-listed: the real modules build clients at load.
 vi.mock('~/server/services/model.service', () => ({ unpublishModelById }));
-vi.mock('~/server/services/model-version.service', () => ({ bustPublicModelResponseCache }));
+vi.mock('~/server/services/public-model-response-cache', () => ({ bustPublicModelResponseCache }));
 vi.mock('~/server/redis/caches', () => ({ dataForModelsCache: { refresh: refreshModelData } }));
 vi.mock('~/server/services/text-scan/actions/model-rules-hold', () => ({ syncModelRulesHold }));
 

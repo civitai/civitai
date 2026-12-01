@@ -3420,7 +3420,8 @@ const REDIS_KEYS_UNPREFIXED = {
     TAG_IDS_FOR_IMAGES: 'packed:caches:tag-ids-for-images',
     PAID_ACCESS: 'packed:caches:paid-access',
     PAID_ACCESS_CAP_TIER: 'packed:caches:paid-access-cap-tier',
-    FEATURE_PAGES_SERVICE_TOKEN: 'packed:caches:feature-pages-service-token',
+    // `<prefix>:<clientId>:<resource>`
+    HUB_SERVICE_TOKEN: 'packed:caches:hub-service-token',
     FEATURE_PAGES_VIEWER_HANDLE: 'packed:caches:feature-pages-viewer-handle',
     // `<prefix>:row:<surface>:<entityType>:<entityId>` (a cached space row) and
     // `<prefix>:written:<surface>:<entityType>:<entityId>` (when that row was last written) —
@@ -3546,7 +3547,6 @@ const REDIS_KEYS_UNPREFIXED = {
     // change via `invalidateSubscriptionCaches`; TTL backstops the non-webhook paths.
     // See `getValidCreatorMembershipMap` in creator-membership.service.
     CREATOR_MEMBERSHIP_VALID: 'packed:caches:creator-membership-valid',
-    PROFILE_MEMBER_TIER: 'packed:caches:profile-member-tier',
     // Per-user `id -> { hideModelBuzz, hideModelDownloads, hideModelGenerations }` — the
     // three model-metric-privacy DEFAULT flags read off `User.settings` at read time
     // (#3266). A tiny derived slice so the hot model-read paths (feed / v1 list /

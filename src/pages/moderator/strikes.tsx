@@ -33,13 +33,22 @@ import { NotFound } from '~/components/AppLayout/NotFound';
 import { Meta } from '~/components/Meta/Meta';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { useIsMobile } from '~/hooks/useIsMobile';
-import { Form, InputNumber, InputSelect, InputTextArea, useForm } from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputNumber } from '~/libs/form/inputs/InputNumber';
+import { InputSelect } from '~/libs/form/inputs/InputSelect';
+import { InputTextArea } from '~/libs/form/inputs/InputTextArea';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { createStrikeSchema, strikeStatusColorScheme } from '~/server/schema/strike.schema';
 import type { UserStandingRow } from '~/server/schema/strike.schema';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { EntityType, StrikeReason, StrikeStatus } from '~/shared/utils/prisma/enums';
 import { formatDate } from '~/utils/date-helpers';
-import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
+import {
+  showErrorNotification,
+  showSuccessNotification,
+  showWarningNotification,
+} from '~/utils/notifications';
+import { getCreateStrikeNotice } from '~/utils/strike-notice';
 import { getDisplayName } from '~/utils/string-helpers';
 import { trpc } from '~/utils/trpc';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
@@ -716,8 +725,11 @@ function IssueStrikeModal({
   }, [reason]);
 
   const createMutation = trpc.strike.create.useMutation({
-    async onSuccess() {
-      showSuccessNotification({ message: 'Strike has been issued' });
+    async onSuccess(strike) {
+      // Rate-limited: keep the form open so the moderator can change the reason.
+      const { issued, ...notice } = getCreateStrikeNotice(strike);
+      if (!issued) return showWarningNotification(notice);
+      showSuccessNotification(notice);
       await Promise.all([
         queryUtils.strike.getUserStandings.invalidate(),
         queryUtils.strike.getUserHistory.invalidate(),

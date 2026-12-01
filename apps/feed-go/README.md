@@ -35,6 +35,15 @@ scripts touch it; its CI is `.github/workflows/feed-go.yml`.
 |                                   | `POST /internal/shadow/api/v1/models`, `…/models/id`   | shadow comparison of the REST model endpoints, body and response headers (DESIGN.md §16)                                                        |
 |                                   | `GET /debug/pprof/…`                                   | `net/http/pprof`, only with `FEED_GO_PPROF=true` (default off; DESIGN.md §10.2)                                                                 |
 
+A public route named in `FEED_GO_HANDBACK_OFF` (comma-separated endpoint labels: `as-posts`,
+`model-getall`, `infinite`, `v1-images`, `v1-models`, `v1-models-id`, `site-search`; default empty; set
+only once that route's Node implementation is deleted), or one request carrying `X-Feed-Go-No-Handback`,
+never hands back: a request it does not compute is answered here with an explicit 503 (the tRPC error
+envelope, or a REST JSON body) carrying `X-Feed-Go-Served: go` and the reason in
+`X-Feed-Go-Handback-Reason`; the fallback is counted as before (DESIGN.md §20). A listed route still
+needs its `FEED_GO_*_FALLBACK_URL` set (startup refuses it otherwise): the URL decides that the route
+is mounted, and it is never dialled once the route is listed.
+
 A request from a blocked region (`REGION_BLOCK_CONFIG`) is handed to the Node app, which answers its
 451, unless `FEED_GO_ANSWER_REGION_BLOCKED=true` (default off): then every public route writes that
 same 451 here (outcome `region_blocked`; DESIGN.md §6.2). Likewise an `image.getInfinite` request
@@ -71,7 +80,9 @@ each behind its own default-off switch (`FEED_GO_V1_MODELS_ANSWER_METHOD`,
 `FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY`, `FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT`,
 `FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT`, `FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED`,
 `FEED_GO_TRPC_ANSWER_ORIGIN`, and image.getInfinite's 400 to a GET with no input,
-`FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE`; outcome `fixed_answer`; DESIGN.md §6.3).
+`FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE`; outcome `fixed_answer`; DESIGN.md §6.3), and the tRPC routes'
+answer to a request the app certainly refuses, `FEED_GO_TRPC_ANSWER_MALFORMED` (the app's status and
+code, this service's message; a malformed envelope 400 where the app answers 500; DESIGN.md §6.3.1).
 
 Every answer on the public routes carries `X-Feed-Go-Served`: `go` when this service computed it
 (or answered the error itself), `node` when it was proxied to the Node app, including the proxy's own 502. The browser's shadow compare (`src/utils/faro/shadowCompare.ts`) reads it, so a proxied answer,
@@ -176,7 +187,16 @@ Node answers with the body any caller gets is computed here, and every other one
 its own reason (DESIGN.md §16.10). The public list does so with `FEED_GO_V1_MODELS_SERVE_CREDENTIAL`
 on (default off; needs `FEED_GO_BEARER_AUTH` and `FEED_GO_SERVE_V1_MODELS`): a key Node searches for
 signed out is answered here, and a full-scope key, a principal-cache miss and every other shape fall
-back with its own reason (DESIGN.md §16.12). A list request
+back with its own reason (DESIGN.md §16.12). A list session cookie is handed back
+(`v1-models-session-cookie`) unless `FEED_GO_V1_MODELS_SERVE_SESSION_ANON` is on (default off; needs
+`FEED_GO_SERVE_V1_MODELS`): then a cookie that resolves to nobody is answered here with the signed-out
+body, and a user (`v1-models-session`) or a banned user (`v1-models-session-banned`) is handed back
+(DESIGN.md §16.13; `feed_go_v1_models_list_session_total` splits them). With
+`FEED_GO_V1_MODELS_SERVE_SIGNED_IN` on as well (default off; needs `FEED_GO_SERVE_V1_MODELS` and
+`FEED_GO_V1_MODELS_SERVE_SESSION_ANON` or `FEED_GO_V1_MODELS_SERVE_CREDENTIAL`), a session user and a
+full-scope personal key's user are answered here as the viewer; a moderator, an own list, a `username`
+filter that may name the viewer and file preferences not read here are handed back under their own
+`v1-models-signed-in-*` reasons (DESIGN.md §16.14). A list request
 with a text `query` is answered from the search index the Node app reads (`SEARCH_HOST`,
 `SEARCH_API_KEY`, `MEILI_CALL_TIMEOUT_MS` capped at 2.5 s, the `MEILI_CIRCUIT_*` breaker settings)
 only with `FEED_GO_V1_MODELS_SERVE_QUERY` on (default off: `v1-models-query`; DESIGN.md §16.11); a
@@ -238,7 +258,12 @@ input key outside the schema is read as zod strips it only behind
 `FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY` (default off: the `input-unknown-key` fallback; DESIGN.md
 §15.2.18). `pending` is computed only behind `FEED_GO_GETALL_SERVE_INPUT_PENDING` (default off: the
 `input-pending` fallback; DESIGN.md §15.2.19). A JSON null is read as the app's schema reads it only
-behind `FEED_GO_GETALL_NULL_PARITY` (default off: a null reads as an absent key; DESIGN.md §15.2.20). `image.getInfinite`'s
+behind `FEED_GO_GETALL_NULL_PARITY` (default off: a null reads as an absent key; DESIGN.md §15.2.20).
+`poiOnly` / `minorOnly` (a moderator's filter) are computed only behind
+`FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY` (default off: the `input-poiOnly` / `input-minorOnly`
+fallbacks; DESIGN.md §15.2.21), and a signed-in request with no `browsingLevel` is read at the
+viewer's saved level only behind `FEED_GO_GETALL_SERVE_LEVEL_ABSENT` (default off: the
+`model-level-absent` fallback; DESIGN.md §15.2.22). `image.getInfinite`'s
 `publishedOnly` input is computed only behind `FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY` (default
 off: the `input-publishedOnly` fallback; DESIGN.md §14.2.1), and its `postIds` input only behind `FEED_GO_INFINITE_SERVE_INPUT_POST_IDS`
 (default off: the `input-postIds` fallback; DESIGN.md §14.2.2), and its `hubId` input (a

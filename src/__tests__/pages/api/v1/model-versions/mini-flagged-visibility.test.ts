@@ -1,6 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 /**
  * `GET /api/v1/model-versions/mini/[id]` for a version of a model flagged `poi`: served to its
@@ -81,7 +82,17 @@ const FILE = {
   hashes: { SHA256: 'A'.repeat(64) },
 };
 
-async function request(rows: object[]) {
+const SCOPED_KEY = {
+  headers: { authorization: 'Bearer key' },
+  context: {
+    tokenScope: TokenScope.ModelsRead,
+    apiKeyId: 5,
+    apiKeyType: 'User',
+    subject: { type: 'apiKey', id: 5 },
+  },
+};
+
+async function request(rows: object[], credential?: typeof SCOPED_KEY) {
   const mockQueryRaw = dbMock.dbWrite.$queryRaw;
   mockQueryRaw.mockReset();
   mockQueryRaw.mockResolvedValueOnce(rows).mockResolvedValueOnce([structuredClone(FILE)]);
@@ -95,7 +106,8 @@ async function request(rows: object[]) {
     {
       method: 'GET',
       query: { id: String(VERSION_ID) },
-      headers: { host: 'civitai.com' },
+      headers: { host: 'civitai.com', ...credential?.headers },
+      context: credential?.context,
     } as unknown as NextApiRequest,
     res
   );
@@ -130,6 +142,23 @@ describe('mini/[id], flagged model', () => {
   ])('%s is served', async (_label, user) => {
     currentUser.value = user;
     const { status, body } = await request([versionRow]);
+    expect(status).toBe(200);
+    expect(body.hashes.SHA256).toBe(FILE.hashes.SHA256);
+  });
+
+  // civitai/civitai#11015
+  it("the owner's scoped key gets the unknown-id response", async () => {
+    currentUser.value = { id: OWNER_ID, isModerator: false };
+    const unknown = await request([], SCOPED_KEY);
+    currentUser.value = { id: OWNER_ID, isModerator: false };
+    expect(await request([versionRow], SCOPED_KEY)).toEqual(unknown);
+    expect(unknown.status).toBe(404);
+  });
+
+  it("control: the owner's scoped key is served the owner's unflagged draft", async () => {
+    currentUser.value = { id: OWNER_ID, isModerator: false };
+    const draft = { ...versionRow, poi: false, status: 'Draft', modelStatus: 'Draft' };
+    const { status, body } = await request([draft], SCOPED_KEY);
     expect(status).toBe(200);
     expect(body.hashes.SHA256).toBe(FILE.hashes.SHA256);
   });

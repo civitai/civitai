@@ -1,32 +1,28 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
-import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { NsfwLevel } from '~/server/common/enums';
 import { dealCopyCheckFor } from '~/server/services/__tests__/deal-file-copy.fake';
 
 /**
  * The redesign's members-only page customisation: who may set it, what a visitor is shown, and
- * "Set as background". Membership is read from the subscription and override tables, so these
- * answer from those rows.
+ * "Set as background". Membership is the owner's hub session tier, so these answer from it.
  */
+
+// The hub's by-id read, per user, so a check against the viewer instead of the owner reads the wrong tier.
+let tier: string | null;
+let visitorTier: string;
+vi.mock('@civitai/auth', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  createSessionClient: () => ({
+    getSessionUserById: async (id: number) => ({ id, tier: id === OWNER ? tier : visitorTier }),
+  }),
+}));
 
 const { assertPageCustomizationAllowed, getProfileCustomization, setProfileBackground } =
   await import('~/server/services/profile-customization.service');
 
 const OWNER = 5;
 const VISITOR = 6;
-
-const subscription = (tier: string, status = 'active') => ({
-  id: 's1',
-  status,
-  metadata: null,
-  buzzType: 'yellow',
-  product: { id: 'p', name: 'p', description: null, metadata: { tier }, provider: 'Civitai' },
-  price: { id: 'pr', unitAmount: 1000, interval: 'month', currency: 'usd', active: true },
-});
-
-let subscriptions: ReturnType<typeof subscription>[];
-let override: { tier: string } | null;
 
 const scannedImage = (nsfwLevel: number, over: Record<string, unknown> = {}) => ({
   id: 70,
@@ -44,17 +40,8 @@ const scannedImage = (nsfwLevel: number, over: Record<string, unknown> = {}) => 
 
 beforeEach(() => {
   vi.clearAllMocks();
-  // A cold member cache: visitors' reads fall through to the tables below.
-  redisMock.redis.packed.get.mockResolvedValue(null as never);
-  redisMock.redis.setNxKeepTtlWithEx.mockResolvedValue(true as never);
-  subscriptions = [];
-  override = null;
-  dbMock.dbWrite.customerSubscription.findMany.mockImplementation(
-    (async () => subscriptions) as never
-  );
-  dbMock.dbWrite.userMembershipOverride.findUnique.mockImplementation(
-    (async () => override) as never
-  );
+  tier = null;
+  visitorTier = 'free';
   dbMock.dbWrite.userProfile.findUnique.mockResolvedValue({
     backgroundImageId: null,
     sfwBackgroundImageId: null,
@@ -73,6 +60,13 @@ describe('assertPageCustomizationAllowed', () => {
     await expect(save({ backgroundImage: { url: 'new.jpg' } })).rejects.toThrow(/for members/);
   });
 
+  it("treats civitai.com's own colours as members-only too", async () => {
+    await expect(save({ sfwPageTheme: { dark: { color: '#112233' } } })).rejects.toThrow(
+      /for members/
+    );
+    await expect(save({ sfwPageTheme: null })).resolves.toBeUndefined();
+  });
+
   it('treats the sidebar colour as members-only too', async () => {
     await expect(save({ pageTheme: { sidebar: { color: '#1b2a4a' } } })).rejects.toThrow(
       /for members/
@@ -85,20 +79,15 @@ describe('assertPageCustomizationAllowed', () => {
     );
   });
 
-  it('lets a paying member, and a comped member, set them', async () => {
-    subscriptions = [subscription('gold')];
-    await expect(
-      save({ pageTheme: { dark: { color: '#112233', opacity: 70 } } })
-    ).resolves.toBeUndefined();
-    subscriptions = [];
-    override = { tier: 'silver' };
+  it('lets a member set them', async () => {
+    tier = 'silver';
     await expect(
       save({ pageTheme: { dark: { color: '#112233', opacity: 70 } } })
     ).resolves.toBeUndefined();
   });
 
-  it('does not count a free override as a membership', async () => {
-    override = { tier: 'free' };
+  it('does not count the free tier as a membership', async () => {
+    tier = 'free';
     await expect(save({ pageTheme: { dark: { color: '#112233', opacity: 70 } } })).rejects.toThrow(
       /for members/
     );
@@ -127,7 +116,7 @@ describe('assertPageCustomizationAllowed', () => {
   });
 
   it('refuses any redesign field without the flag, and passes a save that touches none', async () => {
-    subscriptions = [subscription('gold')];
+    tier = 'gold';
     await expect(save({ about: '<p>hi</p>' }, false)).rejects.toThrow(/not available/);
     await expect(save({}, false)).resolves.toBeUndefined();
   });
@@ -149,7 +138,7 @@ describe('getProfileCustomization', () => {
   };
 
   it("shows a member's background and colours to a visitor", async () => {
-    subscriptions = [subscription('gold')];
+    tier = 'gold';
     stored();
     const result = await getProfileCustomization({ userId: OWNER, viewerId: VISITOR });
     expect(result).toMatchObject({
@@ -159,8 +148,16 @@ describe('getProfileCustomization', () => {
     expect(result.stored).toBeNull();
   });
 
+  it("gates on the owner's membership, not the visitor's: hides a free owner's values from a member visitor", async () => {
+    tier = 'free';
+    visitorTier = 'gold';
+    stored();
+    const result = await getProfileCustomization({ userId: OWNER, viewerId: VISITOR });
+    expect(result).toMatchObject({ background: null, pageTheme: null });
+  });
+
   it('returns the light-mode pair beside the dark one', async () => {
-    subscriptions = [subscription('gold')];
+    tier = 'gold';
     stored({
       pageTheme: {
         dark: { color: '#112233', opacity: 70 },
@@ -175,7 +172,7 @@ describe('getProfileCustomization', () => {
   });
 
   it('returns a sidebar colour set on its own, to visitors and to the owner to edit', async () => {
-    subscriptions = [subscription('gold')];
+    tier = 'gold';
     stored({
       backgroundImageId: null,
       backgroundImage: null,
@@ -188,7 +185,7 @@ describe('getProfileCustomization', () => {
   });
 
   it('ignores a stored theme that is not the allowed shape', async () => {
-    subscriptions = [subscription('gold')];
+    tier = 'gold';
     stored({
       backgroundImageId: null,
       backgroundImage: null,
@@ -215,7 +212,7 @@ describe('getProfileCustomization', () => {
   });
 
   it('never sends a mature background on civitai.com, even to its owner', async () => {
-    subscriptions = [subscription('gold')];
+    tier = 'gold';
     stored({ backgroundImage: scannedImage(NsfwLevel.R) });
     for (const viewerId of [VISITOR, OWNER]) {
       const result = await getProfileCustomization({ userId: OWNER, viewerId, domain: 'green' });
@@ -231,7 +228,7 @@ describe('getProfileCustomization', () => {
   });
 
   it("does not send a background outside the visitor's browsing level", async () => {
-    subscriptions = [subscription('gold')];
+    tier = 'gold';
     stored({ backgroundImage: scannedImage(NsfwLevel.R) });
     const sfwVisitor = await getProfileCustomization({
       userId: OWNER,
@@ -252,7 +249,7 @@ describe('getProfileCustomization', () => {
   });
 
   it('uses the civitai.com override there', async () => {
-    subscriptions = [subscription('gold')];
+    tier = 'gold';
     stored({
       sfwBackgroundImageId: 71,
       sfwBackgroundImage: scannedImage(NsfwLevel.PG, { id: 71 }),
@@ -261,8 +258,30 @@ describe('getProfileCustomization', () => {
     expect(result.background).toMatchObject({ id: 71 });
   });
 
+  it("uses civitai.com's own colours there and the main ones elsewhere, falling back when unset", async () => {
+    tier = 'gold';
+    stored({ sfwPageTheme: { dark: { color: '#445566' }, sidebar: { color: '#1b2a4a' } } });
+    expect((await getProfileCustomization({ userId: OWNER, domain: 'green' })).pageTheme).toEqual({
+      dark: { color: '#445566' },
+      sidebar: { color: '#1b2a4a' },
+    });
+    expect((await getProfileCustomization({ userId: OWNER, domain: 'red' })).pageTheme).toEqual({
+      dark: { color: '#112233', opacity: 70 },
+    });
+    const owner = await getProfileCustomization({ userId: OWNER, viewerId: OWNER, domain: 'red' });
+    expect(owner.stored?.sfwPageTheme).toEqual({
+      dark: { color: '#445566' },
+      sidebar: { color: '#1b2a4a' },
+    });
+
+    stored();
+    expect((await getProfileCustomization({ userId: OWNER, domain: 'green' })).pageTheme).toEqual({
+      dark: { color: '#112233', opacity: 70 },
+    });
+  });
+
   it('does not serve its owner a background under a safety block, on the page or in the editor', async () => {
-    subscriptions = [subscription('gold')];
+    tier = 'gold';
     stored({
       backgroundImage: scannedImage(NsfwLevel.PG, { ingestion: 'Blocked', blockedFor: 'tos' }),
     });
@@ -278,7 +297,7 @@ describe('getProfileCustomization', () => {
   });
 
   it('withholds an unscanned background from visitors but not from its owner', async () => {
-    subscriptions = [subscription('gold')];
+    tier = 'gold';
     stored({ backgroundImage: scannedImage(NsfwLevel.PG, { ingestion: 'Pending' }) });
     expect(
       (await getProfileCustomization({ userId: OWNER, viewerId: VISITOR })).background
@@ -314,7 +333,7 @@ describe("the customizer's stored values", () => {
 
 describe('setProfileBackground', () => {
   it("refuses another user's image, also for a moderator, and writes nothing", async () => {
-    subscriptions = [subscription('gold')];
+    tier = 'gold';
     dbMock.dbRead.user.findUnique.mockResolvedValue({ isModerator: true } as never);
     dbMock.dbRead.image.findUnique.mockResolvedValue({ userId: VISITOR } as never);
     await expect(setProfileBackground({ userId: OWNER, imageId: 70 })).rejects.toThrow(
@@ -324,7 +343,7 @@ describe('setProfileBackground', () => {
   });
 
   it("sets the owner's own image, as the civitai.com override on civitai.com", async () => {
-    subscriptions = [subscription('gold')];
+    tier = 'gold';
     dbMock.dbRead.image.findUnique.mockResolvedValue({ userId: OWNER } as never);
     await setProfileBackground({ userId: OWNER, imageId: 70, domain: 'green' });
     expect(dbMock.dbWrite.userProfile.upsert).toHaveBeenCalledWith(
@@ -334,7 +353,7 @@ describe('setProfileBackground', () => {
 
   it("refuses the owner's own image when it is a service review's copy, and writes nothing", async () => {
     const REVIEW_COPY = 71;
-    subscriptions = [subscription('gold')];
+    tier = 'gold';
     dbMock.dbRead.image.findUnique.mockResolvedValue({ userId: OWNER } as never);
     dbMock.dbWrite.$queryRaw.mockImplementationOnce(dealCopyCheckFor(REVIEW_COPY));
     await expect(setProfileBackground({ userId: OWNER, imageId: REVIEW_COPY })).rejects.toThrow(

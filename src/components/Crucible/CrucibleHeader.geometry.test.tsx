@@ -41,6 +41,7 @@ const crucible: CrucibleHeaderData = {
   user: { id: 1, username: 'host', deletedAt: null, image: null } as never,
   image: { id: 1, url: COVER_URL, name: null, nsfwLevel: 1, ...COVER },
   heroImage: null,
+  bannerAbove: false,
   _count: { entries: 0 },
   paidEntryCount: 0,
   entrantCount: 0,
@@ -97,11 +98,11 @@ function card() {
   return title.closest('.rounded-xl')!.getBoundingClientRect();
 }
 
-async function render(viewport: { width: number; height: number }) {
+async function render(viewport: { width: number; height: number }, bannerAbove = false) {
   await page.viewport(viewport.width, viewport.height);
   // The header's follow toggle and menus query in the background; none of them decide the layout.
   installTrpcWire({});
-  renderWithTrpcWire(<CrucibleHeader crucible={crucible} />, {
+  renderWithTrpcWire(<CrucibleHeader crucible={{ ...crucible, bannerAbove }} />, {
     viewer: { id: 2, username: 'viewer' },
     flags: {},
   });
@@ -114,20 +115,23 @@ async function render(viewport: { width: number; height: number }) {
 afterEach(() => cleanup());
 
 describe('CrucibleHeader cover', () => {
-  test('at 390px the cover is drawn full width and the card covers none of it', async () => {
-    await render(PHONE_VIEWPORT);
+  test.each([false, true])(
+    'at 390px the cover is drawn full width and the card covers none of it (bannerAbove: %s)',
+    async (bannerAbove) => {
+      await render(PHONE_VIEWPORT, bannerAbove);
 
-    const covers = visibleCovers().map(paintedRect);
-    expect(covers.length).toBeGreaterThan(0);
-    const cardRect = card();
-    const clear = covers.filter((r) => overlapArea(r, cardRect) === 0);
+      const covers = visibleCovers().map(paintedRect);
+      expect(covers.length).toBeGreaterThan(0);
+      const cardRect = card();
+      const clear = covers.filter((r) => overlapArea(r, cardRect) === 0);
 
-    expect(clear).toHaveLength(1);
-    const [cover] = clear;
-    expect(cover.right - cover.left).toBeGreaterThanOrEqual(PHONE_VIEWPORT.width - 1);
-    expect(Math.round(area(cover))).toBe(Math.round(PHONE_VIEWPORT.width ** 2 * (9 / 16)));
-    expect(cover.bottom).toBeLessThanOrEqual(cardRect.top);
-  });
+      expect(clear).toHaveLength(1);
+      const [cover] = clear;
+      expect(cover.right - cover.left).toBeGreaterThanOrEqual(PHONE_VIEWPORT.width - 1);
+      expect(Math.round(area(cover))).toBe(Math.round(PHONE_VIEWPORT.width ** 2 * (9 / 16)));
+      expect(cover.bottom).toBeLessThanOrEqual(cardRect.top);
+    }
+  );
 
   test('at 1280px the header keeps the cover as the background behind the card', async () => {
     await render(LAPTOP_VIEWPORT);
@@ -136,5 +140,23 @@ describe('CrucibleHeader cover', () => {
     expect(covers).toHaveLength(1);
     expect(getComputedStyle(covers[0]).position).toBe('absolute');
     expect(getComputedStyle(covers[0]).objectFit).toBe('contain');
+    expect(overlapArea(paintedRect(covers[0]), card())).toBeGreaterThan(0);
+  });
+
+  test('at 1280px with bannerAbove the whole cover paints above the card', async () => {
+    await render(LAPTOP_VIEWPORT, true);
+
+    const covers = visibleCovers();
+    expect(covers).toHaveLength(1);
+    const cover = paintedRect(covers[0]);
+    const cardRect = card();
+    expect(cover.bottom).toBeLessThanOrEqual(cardRect.top);
+    expect(cover.top).toBeGreaterThanOrEqual(0);
+    // `object-contain`, not cropped to the box: the painted box keeps the image's own ratio.
+    expect((cover.right - cover.left) / (cover.bottom - cover.top)).toBeCloseTo(
+      COVER.width / COVER.height,
+      1
+    );
+    expect(cover.bottom - cover.top).toBeGreaterThan(LAPTOP_VIEWPORT.height / 2);
   });
 });

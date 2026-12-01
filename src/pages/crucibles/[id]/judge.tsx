@@ -57,6 +57,7 @@ import { numberWithCommas } from '~/utils/number-helpers';
 import { showErrorNotification, showInfoNotification } from '~/utils/notifications';
 import { removeTags } from '~/utils/string-helpers';
 import { LoginRedirect } from '~/components/LoginRedirect/LoginRedirect';
+import { crucibleDescriptionToPlainText } from '~/components/Crucible/crucible-description-markdown';
 
 const querySchema = z.object({
   id: z.coerce.number(),
@@ -485,7 +486,9 @@ function CrucibleJudgePage({ id }: InferGetServerSidePropsType<typeof getServerS
 
   const onlyOwnEntries = judgeableEntryCount < 2;
   const showDoneState = allPairsJudged || onlyOwnEntries;
-  const theme = crucible.description ? removeTags(crucible.description).trim() : '';
+  const theme = crucible.description
+    ? crucibleDescriptionToPlainText(removeTags(crucible.description))
+    : '';
 
   return (
     <>

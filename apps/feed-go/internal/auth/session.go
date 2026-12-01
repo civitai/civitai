@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -43,6 +44,17 @@ type SessionUser struct {
 	raw map[string]any
 }
 
+// FilePreferences is the session user's `filePreferences` as the session entry holds it (the value
+// Node's session user carries: packages/civitai-auth SessionUser.filePreferences), and whether the
+// entry holds the key at all. Read as is: v1models.FilePreferences decides it.
+func (u *SessionUser) FilePreferences() (any, bool) {
+	if u == nil || u.raw == nil {
+		return nil, false
+	}
+	v, ok := u.raw["filePreferences"]
+	return v, ok
+}
+
 // Resolver turns a request into a viewer. It is deliberately narrow: any credential shape it does not
 // handle exactly as the main app does (an API key it cannot decide, an uncached session user) is a
 // fallback, never a guess. Session cookies are read as getHubSession reads them (readSessionToken in
@@ -71,11 +83,32 @@ type Resolver struct {
 	// fetch the session user from the auth hub (Hub) as the Node path does, instead of falling back
 	// (`session-cache-miss`). A failed fetch still falls back: `session-hub-invalid` where Node would
 	// resolve the session as invalid, `session-hub-unavailable` where it would be unavailable
-	// (authhub.Reason). An API key's miss is not fetched: Node reads it by user id with the service
-	// secret (getSessionUserById), a different hub call.
+	// (authhub.Reason). An API key's miss is fetched by HubByID instead, under its own switch.
 	HubFetch bool
 	Hub      *authhub.Client
+	// HubByID, when set (FEED_GO_APIKEY_SESSION_HUB_FETCH, default off), reads an API key's user that
+	// the session cache does not hold (a miss, or a cleared entry) from the auth hub by user id, as
+	// getBearerTokenUser's getSessionUserById does (packages/civitai-auth/src/session-client.ts:217-253),
+	// instead of falling back (`session-cache-miss`, `session-cache-cleared`). The hub's "no such user"
+	// (authhub.ErrNoUser) is Node's null: the key stands for no session, signed out. Any other failed
+	// fetch falls back `session-hub-by-id-unavailable` (Node answers signed out there too, but the
+	// session may be fine: the app decides). A sample read never fetches (`session-cache-miss`). nil:
+	// every such miss falls back as before.
+	HubByID *authhub.ByID
+	// OnHubByID, when set, is told each HubByID read's result (HubByIDResults).
+	OnHubByID func(result string)
 }
+
+// The results of a HubByID read (feed_go_apikey_session_hub_total's `result`): a user the hub
+// answered, the hub's "no such user" (signed out), or any other failure (handed back).
+const (
+	HubByIDUser        = "user"
+	HubByIDNoUser      = "no_user"
+	HubByIDUnavailable = "unavailable"
+)
+
+// HubByIDResults lists every result, for seeding the counter.
+var HubByIDResults = []string{HubByIDUser, HubByIDNoUser, HubByIDUnavailable}
 
 // ModerationAccountUsername is MODERATION_ACCOUNT_USERNAME (packages/civitai-auth).
 const ModerationAccountUsername = "CivitaiModeration"
@@ -182,12 +215,37 @@ func (r *Resolver) resolve(ctx context.Context, req *http.Request) (*SessionUser
 	return u, nil
 }
 
+// user is the session user an API key's userId stands for: getSessionUserById. (nil, nil) is the
+// hub's "no such user" (HubByID only): no session.
 func (r *Resolver) user(ctx context.Context, id int) (*SessionUser, error) {
 	m, ok := r.cachedSession(ctx, id)
-	if !ok {
+	if ok {
+		u, err := SessionUserFrom(id, m)
+		// readCachedUser reads a cleared entry as a miss, which getSessionUserById fetches.
+		if fallback.Reason(err) != "session-cache-cleared" || r.HubByID == nil || sampleRead(ctx) {
+			return u, err
+		}
+	} else if r.HubByID == nil || sampleRead(ctx) {
 		return nil, fallback.New("session-cache-miss")
 	}
+	m, err := r.HubByID.Identity(ctx, id)
+	switch {
+	case errors.Is(err, authhub.ErrNoUser):
+		r.observeHubByID(HubByIDNoUser)
+		return nil, nil
+	case err != nil:
+		r.observeHubByID(HubByIDUnavailable)
+		return nil, fallback.Wrap("session-hub-by-id-unavailable", err)
+	}
+	r.observeHubByID(HubByIDUser)
+	// The hub's user is read as a cached one, so its id must still be the key's user's.
 	return SessionUserFrom(id, m)
+}
+
+func (r *Resolver) observeHubByID(result string) {
+	if r.OnHubByID != nil {
+		r.OnHubByID(result)
+	}
 }
 
 // sessionUser is user for a session cookie's token: resolveSessionUser

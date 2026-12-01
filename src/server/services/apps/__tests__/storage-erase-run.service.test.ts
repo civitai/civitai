@@ -487,14 +487,12 @@ function scriptedStore(docs: Doc[], retryKey?: string) {
 }
 
 describe('advanceStorageEraseRun', () => {
-  it('🔴 a purged document with no stamp is stamped from its write BEFORE the purge (the backfill rule), never left to look newer', async () => {
+  it('🔴 the purge is handed the restamp built for this app and collection (the store stamps with it: doc-store.serve-time.pglite)', async () => {
     const { store, calls } = scriptedStore([
       { key: 'k1', data: { bio: 'Long' }, stamp: { schemaMajor: null, updatedAt: BEFORE } },
     ]);
-    const restampFor = vi.fn(
-      async () => (stamp: { updatedAt: Date }, before: object) =>
-        stamp.updatedAt.getTime() === BEFORE.getTime() && 'bio' in before ? 61 : null
-    );
+    const restamp = () => null;
+    const restampFor = vi.fn(async () => restamp);
     await advanceStorageEraseRun(run(), {
       store,
       load: async () => READY,
@@ -502,11 +500,8 @@ describe('advanceStorageEraseRun', () => {
       restampFor,
       persist: noPersist,
     });
-    expect(restampFor).toHaveBeenCalledWith('ab_ERASE_7', 'cards');
-    const opts = calls[0][2] as {
-      restamp: (s: { updatedAt: Date }, b: object) => number | null;
-    };
-    expect(opts.restamp({ updatedAt: BEFORE }, { bio: 'Long' })).toBe(61);
+    expect(restampFor.mock.calls).toEqual([['ab_ERASE_7', 'cards']]);
+    expect((calls[0][2] as { restamp: unknown }).restamp).toBe(restamp);
   });
 
   it('🔴 serve time on: the purge derives index rows from the served body at the current major', async () => {

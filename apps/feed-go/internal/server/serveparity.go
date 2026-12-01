@@ -325,15 +325,18 @@ func (s *Server) sampledParity(r *http.Request, endpoint string, c *computed, vi
 // lastUsedAt write due). The list route's answers to an API key are replayed too
 // (V1ModelsViewerAPIKeySignedOut, V1ModelsServeCredential): served as the signed-out body because
 // the key is not a full-scope personal key, which the replay holds to Node's own reading of the same
-// key, so a key Node starts searching as its user reads as a body difference rather than nothing.
-// `[id]`'s answers to a `?token=` with no Authorization line are replayed too (parityReplaysQueryToken).
+// key, so a key Node starts searching as its user reads as a body difference rather than nothing. So
+// are its answers to a full-scope personal key computed for the key's user (V1ModelsViewerFullKey,
+// V1ListSignedIn): the replay is Node's search as that same user, which the answer is held to. (A
+// session cookie is no API credential: a signed-in session's answer is replayed with the request's
+// own cookies, like every cookie answer.) `[id]`'s answers to a `?token=` with no Authorization line are replayed too (parityReplaysQueryToken).
 // Every other credentialed answer is still skipped_credential.
 func parityReplaysCredential(endpoint string, r *http.Request, c *computed) bool {
 	if c == nil {
 		return false
 	}
 	if endpoint == EndpointV1Models {
-		return c.viewerClass == V1ModelsViewerAPIKeySignedOut
+		return c.viewerClass == V1ModelsViewerAPIKeySignedOut || c.viewerClass == V1ModelsViewerFullKey
 	}
 	if endpoint == EndpointV1ModelsID {
 		return parityReplaysQueryToken(r, c)

@@ -3,7 +3,7 @@ import { loggingMock } from '~/__tests__/mocks/logging.mock';
 
 // The event registry fails to load. Purchases of event items must refuse and
 // log; the shop list must hide only event items and keep rendering the rest.
-vi.mock('~/server/events', () => {
+vi.mock('~/server/events/registered-events', () => {
   throw new Error('event engine failed to load');
 });
 

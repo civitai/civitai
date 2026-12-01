@@ -1,5 +1,5 @@
 import { sql, type Kysely, type SqlBool } from 'kysely';
-import { closeOpenYesNoItem, type RetireReason } from './close';
+import { closeOpenYesNoItem, RETIRED_WHILE_REPORTED_META_KEY, type RetireReason } from './close';
 import { parseCsv } from './csv';
 import type { DB } from '@civitai/db-schema/kysely';
 import {
@@ -9,6 +9,7 @@ import {
   readWithoutJit,
   REWORD_OF_META_KEY,
   YESNO_QUESTION_MAX,
+  YESNO_REPORTED,
 } from '@civitai/db/knights';
 import { servableImage } from '../image-gate';
 import {
@@ -70,6 +71,12 @@ const utcNow = sql<Date>`(now() AT TIME ZONE 'utc')`;
 
 /** An item the import closed as withdrawn. */
 const retired = sql<SqlBool>`("KnightsQueueItem"."status" = 'Closed' AND "KnightsQueueItem"."reason" = 'retired')`;
+
+/** Withdrawn while players' reports waited for a moderator: listed again, it goes back to waiting, not to players. */
+const reopenStatus = sql<string>`CASE WHEN "KnightsQueueItem"."meta" ->> ${sql.lit(RETIRED_WHILE_REPORTED_META_KEY)} = 'true' THEN ${YESNO_REPORTED} ELSE 'Open' END`;
+
+/** Players reported it past the threshold: it waits for a moderator, so the file does not rewrite it. */
+const reported = sql<SqlBool>`("KnightsQueueItem"."status" = ${YESNO_REPORTED})`;
 
 /** Closed by a moderator. Unlike other moderated items, the import never reopens it. */
 const moderatorRetired = sql<SqlBool>`("KnightsQueueItem"."reason" IS NOT DISTINCT FROM ${MODERATOR_RETIRED})`;
@@ -308,17 +315,17 @@ export async function importYesNo(
             yesEffect: eb.ref('excluded.yesEffect'),
             noEffect: eb.ref('excluded.noEffect'),
             // Merged, so reopening a moderated item keeps its moderation record.
-            meta: sql`COALESCE("KnightsQueueItem"."meta", '{}'::jsonb) || excluded."meta"`,
+            meta: sql`(COALESCE("KnightsQueueItem"."meta", '{}'::jsonb) || excluded."meta") - ${sql.lit(RETIRED_WHILE_REPORTED_META_KEY)}`,
             updatedAt: eb.ref('excluded.updatedAt'),
-            // A question the file withdrew and now lists again, with no answers, is open again.
-            status: sql<string>`CASE WHEN ${retired} THEN 'Open' ELSE "KnightsQueueItem"."status" END`,
+            // A question the file withdrew and now lists again, with no answers, is open again (or reported, if it was).
+            status: sql<string>`CASE WHEN ${retired} THEN ${reopenStatus} ELSE "KnightsQueueItem"."status" END`,
             reason: sql<
               string | null
             >`CASE WHEN ${retired} THEN NULL ELSE "KnightsQueueItem"."reason" END`,
             resolvedAt: sql<Date | null>`CASE WHEN ${retired} THEN NULL ELSE "KnightsQueueItem"."resolvedAt" END`,
           }))
           .where(
-            sql<SqlBool>`"KnightsQueueItem"."voteCount" = 0 AND NOT ${moderatorRetired} AND (${retired} OR NOT ${isModeratedSql} AND
+            sql<SqlBool>`"KnightsQueueItem"."voteCount" = 0 AND NOT ${moderatorRetired} AND NOT ${reported} AND (${retired} OR NOT ${isModeratedSql} AND
               ("KnightsQueueItem"."questionKey", "KnightsQueueItem"."imageId", "KnightsQueueItem"."audience", "KnightsQueueItem"."prompt",
                "KnightsQueueItem"."yesEffect", "KnightsQueueItem"."noEffect", "KnightsQueueItem"."meta")
               IS DISTINCT FROM
@@ -359,7 +366,7 @@ async function countModerated(db: Kysely<DB>, skipped: YesNoRow[]): Promise<numb
     .selectFrom('KnightsQueueItem')
     .select('externalId')
     .where('voteCount', '=', 0)
-    .where(sql<SqlBool>`(${isModeratedSql} OR ${moderatorRetired})`)
+    .where(sql<SqlBool>`(${isModeratedSql} OR ${moderatorRetired} OR ${reported})`)
     .where(
       'externalId',
       'in',
@@ -404,7 +411,13 @@ async function reviveReworded(db: Kysely<DB>, skipped: YesNoRow[]): Promise<numb
     const reopened = await readWithoutJit(db, (trx) =>
       trx
         .updateTable('KnightsQueueItem')
-        .set({ status: 'Open', reason: null, resolvedAt: null, updatedAt: utcNow })
+        .set({
+          status: reopenStatus,
+          reason: null,
+          resolvedAt: null,
+          meta: sql`COALESCE("meta", '{}'::jsonb) - ${sql.lit(RETIRED_WHILE_REPORTED_META_KEY)}`,
+          updatedAt: utcNow,
+        })
         .where('id', '=', latest.id)
         .where('status', '=', 'Closed')
         .where('reason', '=', 'retired')
@@ -465,7 +478,11 @@ async function countRefused(db: Kysely<DB>, batch: YesNoRow[]): Promise<number> 
   }).length;
 }
 
-/** Closes open questions the producer withdrew, and their open reworded copies. Unanswered ones just close; answered ones drop their answers' gold like any no-outcome close. */
+/**
+ * Closes open questions the producer withdrew, and their open reworded copies, reported ones included (their reports are
+ * resolved, so a moderator cannot keep them back). Unanswered ones just close; answered ones drop their answers' gold like
+ * any no-outcome close.
+ */
 async function retireWithdrawn(
   db: Kysely<DB>,
   ids: string[],
@@ -479,7 +496,7 @@ async function retireWithdrawn(
     const open = await db
       .selectFrom('KnightsQueueItem')
       .select('id')
-      .where('status', '=', 'Open')
+      .where('status', 'in', ['Open', YESNO_REPORTED])
       .where('audience', 'is not', null)
       .where((eb) => {
         const withdrawn = ids.slice(at, at + batchSize);
@@ -490,7 +507,7 @@ async function retireWithdrawn(
       })
       .execute();
     for (const { id } of open) {
-      if (await closeOpenYesNoItem(db, id, reason, now, meta)) result.retired++;
+      if (await closeOpenYesNoItem(db, id, reason, now, meta, { reported: true })) result.retired++;
     }
   }
 }

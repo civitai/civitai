@@ -138,7 +138,7 @@ export type CollectionReadConfiguration = "Private" | "Public" | "Unlisted";
 
 export type CollectionType = "Model" | "Article" | "Post" | "Image" | "Model3D";
 
-export type CollectionMode = "Contest" | "Bookmark";
+export type CollectionMode = "Contest" | "Bookmark" | "Folder";
 
 export type CollectionItemStatus = "ACCEPTED" | "REVIEW" | "REJECTED";
 
@@ -4080,6 +4080,7 @@ export interface CollectionItem {
   tagId: number | null;
   tag?: Tag | null;
   scores?: CollectionItemScore[];
+  showcasedAt: Date | null;
 }
 
 export interface CollectionItemScore {
@@ -5371,6 +5372,34 @@ export interface KnightsUnsure {
   createdAt: Date;
 }
 
+export interface KnightsQuestionReport {
+  id: bigint;
+  playerId: number;
+  itemId: number;
+  reason: string;
+  questionKey: string;
+  imageId: number;
+  createdAt: Date;
+  resolvedAt: Date | null;
+  resolvedBy: number | null;
+  counted: boolean;
+  note: string | null;
+}
+
+export interface KnightsImagePull {
+  id: number;
+  imageId: number;
+  itemId: number;
+  reason: string;
+  reportId: number | null;
+  filing: string;
+  attempts: number;
+  lastAttemptAt: Date | null;
+  createdAt: Date;
+  resolvedAt: Date | null;
+  resolvedBy: number | null;
+}
+
 export interface KnightsLegacyPlayerDay {
   playerId: number;
   day: Date;
@@ -6263,11 +6292,13 @@ export interface UserProfile {
   profileSectionsSettings: JsonValue;
   showcaseItems: JsonValue;
   showcaseSections: JsonValue;
+  folderRows: JsonValue | null;
   backgroundImageId: number | null;
   backgroundImage?: Image | null;
   sfwBackgroundImageId: number | null;
   sfwBackgroundImage?: Image | null;
   pageTheme: JsonValue | null;
+  sfwPageTheme: JsonValue | null;
   pinnedItems: JsonValue;
   about: string | null;
 }
@@ -7590,6 +7621,9 @@ export interface Crucible {
   takenDownById: number | null;
   takedownReason: string | null;
   takedownRefundsCreator: boolean;
+  bannerAbove: boolean;
+  startingImageMode: string | null;
+  startingImageNsfwLevel: number;
   entries?: CrucibleEntry[];
   reports?: CrucibleReport[];
   engagements?: CrucibleEngagement[];
@@ -7654,6 +7688,10 @@ export interface CrucibleEntry {
   position: number | null;
   buzzTransactionId: string | null;
   createdAt: Date;
+  referenceVerdict: string | null;
+  referenceAttempts: number;
+  referenceCheckedAt: Date | null;
+  referenceDetail: JsonValue | null;
 }
 
 export interface Prize {

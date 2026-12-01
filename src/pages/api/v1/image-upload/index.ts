@@ -10,6 +10,11 @@ import {
   withholdUnrecordedUploadKey,
 } from '~/server/services/image-url-ownership';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { isUploadMediaMimeType } from '~/shared/constants/mime-types';
+import { logUploadContentType, mimeTypeFromFilename } from '~/server/utils/upload-content-type';
+
+/** Seconds the presigned PUT stays valid. */
+export const IMAGE_UPLOAD_PUT_EXPIRES_IN = 60 * 60;
 
 export default async function imageUpload(req: NextApiRequest, res: NextApiResponse) {
   // 5xx attribution: bypasses the endpoint wrappers, so its 500s were
@@ -30,7 +35,27 @@ export default async function imageUpload(req: NextApiRequest, res: NextApiRespo
   // Recorded before the key is presigned, so a refusal (when on) hands out no usable key.
   if (withholdUnrecordedUploadKey(res, await recordUploadKeyOwner(imageKey, userId))) return;
   const { s3, bucket, backend } = await getImageUploadBackend();
-  const result = await getCustomPutUrl(bucket, imageKey, s3);
+  // Only a type the client itself sent is signed: a signed type the client then does not send
+  // fails the PUT, so a type derived here (from the filename) is logged, never signed.
+  const sent: unknown = req.body?.contentType;
+  const declared = typeof sent === 'string' && sent ? sent : undefined;
+  const contentType = isUploadMediaMimeType(declared) ? declared : undefined;
+  const derived = mimeTypeFromFilename(req.body?.filename);
+  if (declared && !contentType)
+    logUploadContentType({ route: 'presign', reason: 'unlisted', userId, key: imageKey, declared });
+  if (declared && derived && declared !== derived)
+    logUploadContentType({
+      route: 'presign',
+      reason: 'mismatch',
+      userId,
+      key: imageKey,
+      declared,
+      derived,
+    });
+  const result = await getCustomPutUrl(bucket, imageKey, s3, {
+    expiresIn: IMAGE_UPLOAD_PUT_EXPIRES_IN,
+    contentType,
+  });
 
   // Register in storage-resolver (fire-and-forget)
   registerMediaLocation(imageKey, backend, 0);

@@ -515,6 +515,10 @@ export function AppAssistantWorkspace({
   // The open app was seen paused on this page (its name): when it runs again it is looked at afresh,
   // and a preview found then leaves the user on the tab they are on (they pressed Start in the chat).
   const resumedApp = useRef<string | null>(null);
+  // The app (its key) the user last pressed Start for (`startByHand`): once it runs with no live
+  // preview, its preview is started too. Not for any other start (a message, export, submit), whose
+  // reply or task may start its own dev server.
+  const startedByHand = useRef<string | null>(null);
   // A preview the server runner started has no id here: it is hidden, and civitai lets it idle out.
   const stopPreview = useCallback(() => {
     const current = live.current.session;
@@ -1047,17 +1051,55 @@ export function AppAssistantWorkspace({
       if (probedApp.current === active.name) probedApp.current = null;
     }
   }, [active?.state, active?.name, revoked]);
+  /**
+   * The runner opens the open app's preview again, with no reply: the pane's Restart preview, and
+   * the start of a built app's preview once it runs after a pause (`stay`: the user started it from
+   * the chat, and stays there).
+   */
+  const restartPreview = useCallback(
+    async ({ stay = false } = {}) => {
+      const app = live.current.active;
+      // One restart at a time: a second click (or a click during the start after a pause) joins
+      // nothing and sends nothing.
+      if (!app || restarting.current === app.app) return;
+      restarting.current = app.app;
+      setRestart({ pending: true, error: null });
+      try {
+        // A paused app is started first, by the page's own start; the runner waits for it to run.
+        if (app.state === 'suspended') await openRef.current(app.app);
+        const shown = await restartRunnerPreview(app.app, { credentials: runnerCredentials });
+        if (live.current.active?.app !== app.app) return;
+        setRestart(IDLE_RESTART);
+        // The start after Start does not replace a preview a reply showed meanwhile.
+        if (stay && live.current.session) return;
+        showPreview({ ...shown, sessionId: null, view: ++runnerViews.current }, { stay });
+      } catch (error) {
+        if (live.current.active?.app === app.app)
+          setRestart({
+            pending: false,
+            error: error instanceof Error && error.message ? error.message : RESTART_PREVIEW_FAILED,
+          });
+      } finally {
+        if (restarting.current === app.app) restarting.current = null;
+      }
+    },
+    [runnerCredentials, showPreview]
+  );
   // On the server runner, once per app opened (on a visit, or from the switcher) and seen running, and
   // again each time it runs after a pause: a live preview of it is shown at once; none (or no answer)
-  // offers Restart preview. civitai lists a tunnel until its idle window ends even when its sandbox
-  // side is gone, so a listed one can still fail to load: the pane then offers Restart preview too
-  // (`AppAssistantPreview`).
+  // offers Restart preview, except after the user pressed Start for it, where the preview is started
+  // at once for any app that offer is for (built, or not known not to be). A visit, or a start by a
+  // message, export or submit, does not start one: that would start dev servers unasked.
+  // civitai lists a tunnel until its idle window ends even when its sandbox side is gone, so a listed
+  // one can still fail to load: the pane then offers Restart preview too (`AppAssistantPreview`).
   const runningApp = remoteRunner && canPreview && active?.state === 'running' ? active : null;
   useEffect(() => {
     if (!runningApp || probedApp.current === runningApp.name) return;
     probedApp.current = runningApp.name;
     const stay = resumedApp.current === runningApp.name;
     resumedApp.current = null;
+    const pressedStart = stay && startedByHand.current === runningApp.app;
+    if (startedByHand.current === runningApp.app) startedByHand.current = null;
     if (live.current.session) return;
     const { name, app } = runningApp;
     const blockId = isAppBlockId(app) ? app : null;
@@ -1088,32 +1130,11 @@ export function AppAssistantWorkspace({
       if (live.current.active?.name !== name || live.current.session) return;
       if (built !== false) setPreviewable(true);
       setNoLivePreview(true);
+      // Started by the user's Start after a pause: its preview starts too, with the pane showing
+      // that, and a failure leaves the Restart preview offer with why.
+      if (pressedStart && built !== false) void restartPreview({ stay });
     })();
-  }, [runningApp, showPreview]);
-  /** The pane's Restart preview: the runner opens the open app's preview again, with no reply. */
-  const restartPreview = useCallback(async () => {
-    const app = live.current.active;
-    // One restart at a time: a second click joins nothing and sends nothing.
-    if (!app || restarting.current === app.app) return;
-    restarting.current = app.app;
-    setRestart({ pending: true, error: null });
-    try {
-      // A paused app is started first, by the page's own start; the runner waits for it to run.
-      if (app.state === 'suspended') await openRef.current(app.app);
-      const shown = await restartRunnerPreview(app.app, { credentials: runnerCredentials });
-      if (live.current.active?.app !== app.app) return;
-      setRestart(IDLE_RESTART);
-      showPreview({ ...shown, sessionId: null, view: ++runnerViews.current });
-    } catch (error) {
-      if (live.current.active?.app === app.app)
-        setRestart({
-          pending: false,
-          error: error instanceof Error && error.message ? error.message : RESTART_PREVIEW_FAILED,
-        });
-    } finally {
-      if (restarting.current === app.app) restarting.current = null;
-    }
-  }, [runnerCredentials, showPreview]);
+  }, [runningApp, showPreview, restartPreview]);
   const previewRestart = useMemo(
     () =>
       remoteRunner && canPreview && previewable
@@ -1342,7 +1363,12 @@ export function AppAssistantWorkspace({
     }
   }, []);
   const startByHand = useCallback(
-    (target: Sandbox) => void startApp(target).catch(() => undefined),
+    (target: Sandbox) => {
+      if (target.state === 'suspended') startedByHand.current = target.app;
+      void startApp(target).catch(() => {
+        if (startedByHand.current === target.app) startedByHand.current = null;
+      });
+    },
     [startApp]
   );
   // Picking a paused app starts it, which pauses the one that runs.

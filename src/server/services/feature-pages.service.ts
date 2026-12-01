@@ -2,8 +2,8 @@ import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { CIVITAI_OWNED_DOMAINS, hubBaseUrl, registrableDomain } from '@civitai/auth';
 import { env } from '~/env/server';
+import { hubServiceToken } from '~/server/auth/hub-service-token';
 import { isLocalOrigin } from '~/env/local-origin';
-import { mintHubServiceToken } from '~/server/auth/hub-service-token';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { redis, REDIS_KEYS } from '~/server/redis/client';
 import { clusterCacheGuard } from '~/server/redis/cluster-cache-guard';
@@ -11,7 +11,7 @@ import type {
   FeaturePageMineInput,
   FeaturePageVoteInput,
 } from '~/server/schema/feature-pages.schema';
-import { fetchThroughCache, setFetchThroughCache } from '~/server/utils/cache-helpers';
+import { fetchThroughCache } from '~/server/utils/cache-helpers';
 import { outboundFetch } from '~/server/utils/fetch-timeout';
 import { withTimeoutFallback } from '~/server/utils/timeout-helpers';
 import {
@@ -32,10 +32,6 @@ const SIGNER_VOTE_PATH = '/internal/vote';
 const SIGNER_MINE_PATH = '/internal/mine';
 
 const SIGNER_TIMEOUT_MS = 8_000;
-// Hub service tokens live 15 minutes, and fetchThroughCache can hand out an entry up to one TTL past
-// its refresh while another pod refreshes it, so the TTL stays under half the token's life.
-const SERVICE_TOKEN_TTL_SECONDS = 5 * 60;
-const SERVICE_TOKEN_KEY = REDIS_KEYS.CACHES.FEATURE_PAGES_SERVICE_TOKEN;
 const VIEWER_HANDLE_TTL_SECONDS = 24 * 60 * 60;
 const VIEWER_HANDLE_TIMEOUT_MS = 1_500;
 const VIEWER_HANDLE_MISS_TTL_SECONDS = 60;
@@ -87,18 +83,8 @@ function signerConfig() {
     clientSecret: FEATURE_PAGES_CLIENT_SECRET,
   };
 }
-type SignerConfig = NonNullable<ReturnType<typeof signerConfig>>;
 
 export const isFeaturePagesSignerConfigured = () => signerConfig() !== null;
-
-async function mintServiceToken({ clientId, clientSecret }: SignerConfig): Promise<string> {
-  const token = await mintHubServiceToken({
-    clientId,
-    clientSecret,
-    resource: SIGNER_TOKEN_RESOURCE,
-  });
-  return token.accessToken;
-}
 
 const tryAgain = () =>
   new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Feature pages: try again' });
@@ -145,15 +131,7 @@ export async function callSigner(
 
   let res: Response;
   try {
-    const token = await fetchThroughCache(SERVICE_TOKEN_KEY, () => mintServiceToken(config), {
-      ttl: SERVICE_TOKEN_TTL_SECONDS,
-    });
-    res = await send(token);
-    if (res.status === 401) {
-      const fresh = await mintServiceToken(config);
-      await setFetchThroughCache(SERVICE_TOKEN_KEY, fresh, { ttl: SERVICE_TOKEN_TTL_SECONDS });
-      res = await send(fresh);
-    }
+    res = await hubServiceToken(SIGNER_TOKEN_RESOURCE, config).call(send);
   } catch (e) {
     log({ message: 'signer call failed', path, error: safeError(e) });
     throw new SignerUnavailableError(e);

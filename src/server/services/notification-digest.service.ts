@@ -23,7 +23,12 @@ import {
   recordDigestEvents,
   type DigestEvent,
 } from '~/server/notifications/digest-tracking';
-import { MISSED_DIGEST_EMAIL_TYPE } from '~/server/notifications/missed-digest.constants';
+import {
+  isMissedDigestOn,
+  MISSED_DIGEST_EMAIL_TYPE,
+  MISSED_DIGEST_STATE_COLUMNS,
+  type MissedDigestState,
+} from '~/server/notifications/missed-digest.constants';
 import {
   silenceCheckTypeAges,
   silencedUsersAmong,
@@ -48,6 +53,17 @@ export const DIGEST_MIN_GAP_MS = 6 * DAY_MS;
 export const DIGEST_CYCLE_MS = 7 * DAY_MS;
 /** Notifications listed in one email; the rest are "and N more". */
 export const DIGEST_ITEM_LIMIT = 10;
+/**
+ * Types the digest never lists or counts, on top of the types that send their own email: it covers
+ * a user's own account activity only, so announcements, promotions and reminders stay out of it.
+ */
+export const DIGEST_EXCLUDED_TYPES = [
+  'civitai-features',
+  'system-announcement',
+  'system-message',
+  'join-community',
+  'event-reminder',
+];
 /** Users read per main-DB page and per notifications-app call. */
 export const DIGEST_USER_BATCH = 1000;
 /** One run stops after this long, or this many sends; the next scheduled run carries on. */
@@ -60,6 +76,8 @@ export type DigestCursor = { cycleStartedAt: string; lastUserId: number; done: b
 
 export const digestSkipReasons = [
   'no-verified-email',
+  // The digest is off for the user (`isMissedDigestOn`): an opt-out, or an older account that never
+  // opted in.
   'opted-out',
   'not-in-rollout',
   'all-notifications-off',
@@ -85,11 +103,10 @@ export type DigestRunResult = {
   cycleDone: boolean;
 };
 
-type Candidate = {
+type Candidate = MissedDigestState & {
   id: number;
   email: string | null;
   hasEmail: boolean;
-  optedOut: boolean;
   isModerator: boolean;
   lastSentAt: Date | null;
 };
@@ -113,15 +130,15 @@ export type DigestDeps = {
 const UNDEFINED_TABLE = '42P01';
 const isUndefinedTable = (e: unknown) => (e as { code?: string } | null)?.code === UNDEFINED_TABLE;
 
+/** What `isMissedDigestOn` reads, for the user aliased `u` (shared with the settings read). */
+const digestStateColumns = sql.raw(MISSED_DIGEST_STATE_COLUMNS);
+
 /** One page of users after `afterId`, with what decides whether they can be emailed at all. */
 async function readCandidates(db: Kysely<DB>, afterId: number, limit: number) {
   const { rows } = await sql<Candidate>`
     SELECT u.id, u.email,
       (u.email IS NOT NULL AND u."emailVerified" IS NOT NULL) AS "hasEmail",
-      EXISTS (
-        SELECT 1 FROM "UserEmailNotificationOptOut" o
-        WHERE o."userId" = u.id AND o."type" = ${MISSED_DIGEST_EMAIL_TYPE}
-      ) AS "optedOut",
+      ${digestStateColumns},
       coalesce(u."isModerator", false) AS "isModerator",
       d."lastSentAt"
     FROM "User" u
@@ -138,14 +155,11 @@ async function readCandidates(db: Kysely<DB>, afterId: number, limit: number) {
  * The send goes to the address read here, never the page's copy.
  */
 async function recipientOnPrimary(db: Kysely<DB>, userId: number) {
-  const { rows } = await sql<{ email: string | null; reachable: boolean; optedOut: boolean }>`
+  const { rows } = await sql<MissedDigestState & { email: string | null; reachable: boolean }>`
     SELECT u.email,
       (u.email IS NOT NULL AND u."emailVerified" IS NOT NULL
         AND u."deletedAt" IS NULL AND u."bannedAt" IS NULL) AS "reachable",
-      EXISTS (
-        SELECT 1 FROM "UserEmailNotificationOptOut" o
-        WHERE o."userId" = u.id AND o."type" = ${MISSED_DIGEST_EMAIL_TYPE}
-      ) AS "optedOut"
+      ${digestStateColumns}
     FROM "User" u
     WHERE u.id = ${userId}`.execute(db);
   return rows[0] ?? null;
@@ -357,7 +371,7 @@ export async function runMissedNotificationDigest(deps: DigestDeps = {}): Promis
       const reachable: Candidate[] = [];
       for (const user of page) {
         if (!user.hasEmail || !user.email) result.skipped['no-verified-email']++;
-        else if (user.optedOut) result.skipped['opted-out']++;
+        else if (!isMissedDigestOn(user)) result.skipped['opted-out']++;
         else if (!(await inRollout(user.id, user.isModerator))) result.skipped['not-in-rollout']++;
         else reachable.push(user);
       }
@@ -392,7 +406,7 @@ export async function runMissedNotificationDigest(deps: DigestDeps = {}): Promis
               userId: user.id,
               since: new Date(Math.max(windowStart, user.lastSentAt?.getTime() ?? 0)),
             })),
-            excludeTypes: emailNotificationTypeList,
+            excludeTypes: [...emailNotificationTypeList, ...DIGEST_EXCLUDED_TYPES],
             limit: DIGEST_ITEM_LIMIT,
           })
         : [];
@@ -422,7 +436,7 @@ export async function runMissedNotificationDigest(deps: DigestDeps = {}): Promis
           result.skipped['no-verified-email']++;
           continue;
         }
-        if (recipient.optedOut) {
+        if (!isMissedDigestOn(recipient)) {
           result.skipped['opted-out']++;
           continue;
         }

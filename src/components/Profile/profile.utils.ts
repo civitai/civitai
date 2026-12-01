@@ -1,14 +1,3 @@
-import type { ProfileSectionProps } from '~/components/Profile/ProfileSection';
-import { MyImagesSection } from '~/components/Profile/Sections/MyImagesSection';
-import { MyModelsSection } from '~/components/Profile/Sections/MyModelsSection';
-import { PopularArticlesSection } from '~/components/Profile/Sections/PopularArticlesSection';
-import { PopularModelsSection } from '~/components/Profile/Sections/PopularModelsSection';
-import { RecentReviewsSection } from '~/components/Profile/Sections/RecentReviewsSection';
-import { OnSaleSection } from '~/components/Profile/Sections/OnSaleSection';
-import { ShopSection } from '~/components/Profile/Sections/ShopSection';
-import { ShowcaseSection } from '~/components/Profile/Sections/ShowcaseSection';
-import { CreatorJourneySection } from '~/components/Profile/Sections/CreatorJourneySection';
-import { RecentSection } from '~/components/Profile/Sections/RecentSection';
 import type {
   CustomShowcaseKey,
   ProfileSectionSchema,
@@ -35,22 +24,6 @@ export const defaultProfileSectionStatus: Record<ProfileSectionType, boolean> = 
   // Renders nothing until the creator has earned something, so it can be on for everyone.
   creatorJourney: true,
   recent: true,
-} as const;
-
-export const ProfileSectionComponent: Record<
-  ProfileSectionType,
-  React.ComponentType<ProfileSectionProps>
-> = {
-  showcase: ShowcaseSection,
-  popularModels: PopularModelsSection,
-  popularArticles: PopularArticlesSection,
-  modelsOverview: MyModelsSection,
-  imagesOverview: MyImagesSection,
-  recentReviews: RecentReviewsSection,
-  shop: ShopSection,
-  onSale: OnSaleSection,
-  creatorJourney: CreatorJourneySection,
-  recent: RecentSection,
 } as const;
 
 export const profileSectionLabels: Record<ProfileSectionType, string> = {
@@ -93,7 +66,7 @@ export const getAllAvailableProfileSections = (
     // Allows to filter items we've removed from available sections.
     ...userSections.filter(
       ({ key }) =>
-        Object.keys(ProfileSectionComponent).includes(key) ||
+        Object.keys(profileSectionLabels).includes(key) ||
         customKeys.includes(key as CustomShowcaseKey)
     ),
     ...defaultSectionOrder(userSections.length === 0)

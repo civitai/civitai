@@ -1266,7 +1266,9 @@ const SQL_STAMP_UNSTAMPED = `UPDATE appdata.doc d SET schema_major = $6::int
     AND d.schema_major IS NULL AND d.updated_at = $7::timestamptz
   RETURNING 1`;
 // Whether a collection still holds an unstamped production document (the serve-time approve
-// guard). $1 app, $2 ns, $3 coll
+// guard and the stamp sweep's check). An index probe once the hand-applied partial index
+// `doc_unstamped_idx` exists (`20261130120000_appdata_doc_unstamped_idx.sql`), a scan of the
+// collection's rows before; the answer is the same. $1 app, $2 ns, $3 coll
 const SQL_HAS_UNSTAMPED = `SELECT EXISTS (SELECT 1 FROM appdata.doc d
   WHERE d.app_id = $1 AND d.ns = $2 AND d.coll = $3 AND d.schema_major IS NULL) AS unstamped`;
 // The same before the `schema_major` column exists: no document is stamped, so any document is.
@@ -3459,12 +3461,27 @@ function buildDocStore(deps: DocStoreDeps) {
             // Served (a serve-time app): the rewritten body's index rows are its SERVED body's, at
             // the stamp it keeps (or the major this rewrite stamps), as the served reindex built
             // them; a value the declared type refuses gets no row rather than failing the rewrite.
+            const restamped =
+              opts.restamp && (row.schema_major === null || row.schema_major === undefined)
+                ? opts.restamp(
+                    {
+                      scopeUid: scope,
+                      key,
+                      schemaMajor: null,
+                      updatedAt: new Date(row.updated_at as string | Date),
+                    },
+                    before
+                  )
+                : null;
+            // The rewritten body is served from the stamp it will carry: the one the restamp gives
+            // an unstamped document, else the major this rewrite stamps, else the one it keeps.
             const servedNext = opts.served
               ? servedData(
                   {
                     data: next,
                     schema_major:
-                      coll.schemaMajor !== undefined ? coll.schemaMajor : row.schema_major,
+                      restamped ??
+                      (coll.schemaMajor !== undefined ? coll.schemaMajor : row.schema_major),
                   },
                   opts.served
                 )
@@ -3489,18 +3506,6 @@ function buildDocStore(deps: DocStoreDeps) {
                     ceiling: scope !== 0 ? 'viewer' : 'author',
                   }
             );
-            const restamped =
-              opts.restamp && (row.schema_major === null || row.schema_major === undefined)
-                ? opts.restamp(
-                    {
-                      scopeUid: scope,
-                      key,
-                      schemaMajor: null,
-                      updatedAt: new Date(row.updated_at as string | Date),
-                    },
-                    before
-                  )
-                : null;
             await stampWrittenDoc(
               c,
               ctx,

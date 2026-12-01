@@ -57,12 +57,12 @@ func nodeRepoFile(t *testing.T, rel string) string {
 // turfEvents is the Node registry's turf events with their dates, and the two constants the window is
 // built on are still Node's: read from the source, so a new turf event, a moved date or a changed
 // player cache fails here rather than serving a running event's feed without its hats. Every event in
-// `events` (src/server/events/index.ts) is resolved to its file; one with a `turf:` key is a turf event.
+// `events` (src/server/events/registered-events.ts) is resolved to its file; one with a `turf:` key is a turf event.
 func TestTurfEventsMirrorNode(t *testing.T) {
-	index := nodeRepoFile(t, "src/server/events/index.ts")
+	index := nodeRepoFile(t, "src/server/events/registered-events.ts")
 	list := regexp.MustCompile(`(?m)^export const events = \[([^\]]*)\];`).FindStringSubmatch(index)
 	if list == nil {
-		t.Fatal("src/server/events/index.ts: no `export const events = [...]`")
+		t.Fatal("src/server/events/registered-events.ts: no `export const events = [...]`")
 	}
 	var names []string
 	for _, n := range strings.Split(list[1], ",") {
@@ -102,7 +102,7 @@ func TestTurfEventsMirrorNode(t *testing.T) {
 	for _, n := range names {
 		imp := regexp.MustCompile(`(?m)^import \{ ` + regexp.QuoteMeta(n) + ` \} from '~/([^']+)';`).FindStringSubmatch(index)
 		if imp == nil {
-			t.Fatalf("%s: no import in src/server/events/index.ts", n)
+			t.Fatalf("%s: no import in src/server/events/registered-events.ts", n)
 		}
 		src := nodeRepoFile(t, "src/"+imp[1]+".ts")
 		if !regexp.MustCompile(`(?m)^\s*turf\s*:`).MatchString(src) {

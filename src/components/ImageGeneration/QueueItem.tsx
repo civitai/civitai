@@ -31,6 +31,7 @@ import {
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { useEffect, useState } from 'react';
 import { GeneratedOutput } from '~/components/ImageGeneration/GeneratedOutput';
+import { openGeneratedOutputLightbox } from '~/components/Dialog/triggers/generated-output-lightbox';
 import { GenerationDetailsTable } from '~/components/ImageGeneration/GenerationDetails';
 import { PopoverOrSheet } from '~/components/generation_v2/PopoverOrSheet';
 import { useMobileGenerator } from '~/hooks/useMobileGenerator';
@@ -712,11 +713,15 @@ function StepOutputs({
             <SiteRestrictedBlock key={image.id} />
           ) : outputActions && image.type === 'image' && image.available && !image.blockedReason ? (
             <div key={image.id} className="flex flex-col gap-1.5">
-              <GeneratedOutput image={image} />
+              <GeneratedOutput image={image} onOpen={() => openGeneratedOutputLightbox(image)} />
               <OutputActions output={image} actions={outputActions} />
             </div>
           ) : (
-            <GeneratedOutput key={image.id} image={image} />
+            <GeneratedOutput
+              key={image.id}
+              image={image}
+              onOpen={() => openGeneratedOutputLightbox(image)}
+            />
           )
         )}
         {pendingRating.map((image) => (
