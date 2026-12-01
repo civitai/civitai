@@ -6,7 +6,7 @@ import { dealCopyCheckFor } from '~/server/services/__tests__/deal-file-copy.fak
 /**
  * The redesign's members-only page customisation: who may set it, what a visitor is shown, and
  * "Set as background". Membership is the owner's hub session tier, so these answer from it.
- * Members-only is the profile redesign's decision (#9693); every pageTheme key follows it.
+ * Members-only is the profile redesign's decision (#9693).
  */
 
 // The hub's by-id read, per user, so a check against the viewer instead of the owner reads the wrong tier.
