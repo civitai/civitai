@@ -176,6 +176,28 @@ export const FEEDBACK_RULE =
 export const NATIVE_DIALOG_RULE =
   '- Never use window.confirm, alert, prompt or print: an App Block frame blocks them and they return at once (confirm returns false). Confirm a Buzz spend with in-app UI, such as an inline confirm button showing the quoted price, and show a status or notice next to the action it is about.';
 
+/**
+ * maxBuzz is not a maximum. An app sent `maxBuzz: 250` on a `kind: 'step'` body believing it capped
+ * the charge, and was charged several times that: the host reserves max(maxBuzz, quote). A prose
+ * rule: nothing checks how an app uses maxBuzz.
+ */
+export const MAX_BUZZ_RULE =
+  "- maxBuzz in a workflow body is the least a job reserves, not a maximum: a kind: 'step' job can be charged well above it. Never call it a maximum or a cap, and never rely on it to limit spend: the limit is page.buzzBudgetPerGen, which an estimate's overBudget is judged against, and the price to show is the estimate's cost.total.";
+
+/**
+ * A finished job whose output waits for its rating reads `processing` (and carries `ratingPending`)
+ * for a few minutes. An app showed that as stuck, and the user paid for a second job. A prose rule.
+ */
+export const IN_FLIGHT_RULE =
+  '- While a paid job runs, or its snapshot has ratingPending: true (a finished job can read \'processing\' for a few minutes while its result waits for its rating), show "Finishing…", never an error or a retry, keep the action that started it disabled, and never start the job again.';
+
+/**
+ * One key per user action. The host treats a repeat of the same key within 10 minutes as the same
+ * job; a fresh key is a new paid job. A prose rule: nothing checks where an app mints its key.
+ */
+export const IDEMPOTENCY_RULE =
+  '- Make one idempotencyKey per user action (crypto.randomUUID() when they press the button) and send that same key on every retry of that action: a new key is a new paid job. When the app loads, look for a job still running or just finished with app.workflows.list() before you offer to run it again.';
+
 /** The cover rule (`cover.ts`), told to the model. */
 export const COVER_RULE =
   "- When the user asks for a store cover image for the app, call generate_app_cover with a prompt that describes the app's subject and mood, with no text or logos. It spends nothing itself: the user sees the price and a button, and only their press makes the cover and puts it on the app's store listing. Tell them that in one short sentence; your reply ends there. Never make a cover any other way, and never call generate_app_cover unless they asked for a cover.";
@@ -194,6 +216,9 @@ const RULES_AFTER_SETUP = [
   // default and its own Create was refused for budget. A prose rule: nothing checks the manifest
   // against the app's estimates.
   '- When the app runs paid generation jobs, set page.buzzBudgetPerGen in block.manifest.json well above the largest single job it runs (several times that job’s estimate cost.total, never the estimate itself), at most 5000: without it every job is limited to 1000 Buzz, and a job over the budget is refused. Check it again whenever you change what the app generates.',
+  MAX_BUZZ_RULE,
+  IN_FLIGHT_RULE,
+  IDEMPOTENCY_RULE,
   NATIVE_DIALOG_RULE,
   // A run grepped the SDK README for "models(", found nothing, and shipped invented models as real ones.
   DATA_RULE,

@@ -4,6 +4,9 @@ import {
   assistantSystemPrompt,
   checkKindOf,
   docsUrlOf,
+  IDEMPOTENCY_RULE,
+  IN_FLIGHT_RULE,
+  MAX_BUZZ_RULE,
   THEME_RULE,
 } from '@civitai/app-assistant';
 import {
@@ -167,6 +170,9 @@ describe('buildAssistantSystemPrompt', () => {
         "- Price a generation with estimatedCost(estimate) from @civitai/sdk where the installed version exports it; otherwise an estimate is priced when its status is not 'failed' and cost.total is a number (0 is a price), and that number is the price. A priced estimate comes back 'pending', not 'succeeded': never require 'succeeded'. The price is a bare number of Buzz: write the word Buzz once beside it (`${price} Buzz`), never also inside a helper that formats it, or the app shows \"104 Buzz Buzz\".",
         OVER_BUDGET_RULE_TEXT,
         BUZZ_BUDGET_PER_GEN_RULE_TEXT,
+        MAX_BUZZ_RULE_TEXT,
+        IN_FLIGHT_RULE_TEXT,
+        IDEMPOTENCY_RULE_TEXT,
         NATIVE_DIALOG_RULE_TEXT,
         "- Civitai data (models, images, creators, their stats) comes from the public API through app.site from @civitai/sdk, for example app.site.get('models', { query: { query, types: 'LORA', sort: 'Most Downloaded', limit: 24 } }); its routes are listed at https://developer.civitai.com/site/reference.md. Never invent data in place of real data the user asked for. If they need data neither gives, tell them before you build and let them choose: an app using what is available, or clearly labelled sample data (then set_checklist with data: 'sample', and a visible \"Sample data\" label at the top of the app). The preview check has no internet, so a real-data app shows its loading or error state there: that is expected, not a reason to use sample data.",
         BUZZ_TRANSACTIONS_RULE_TEXT,
@@ -189,6 +195,21 @@ const OVER_BUDGET_RULE_TEXT =
 // ran at the 1000 default and its own Create was refused for budget.
 const BUZZ_BUDGET_PER_GEN_RULE_TEXT =
   '- When the app runs paid generation jobs, set page.buzzBudgetPerGen in block.manifest.json well above the largest single job it runs (several times that job’s estimate cost.total, never the estimate itself), at most 5000: without it every job is limited to 1000 Buzz, and a job over the budget is refused. Check it again whenever you change what the app generates.';
+
+// The whole sentence: an app sent maxBuzz believing it capped the charge, and a step job was
+// charged several times that (the host reserves max(maxBuzz, quote)).
+const MAX_BUZZ_RULE_TEXT =
+  "- maxBuzz in a workflow body is the least a job reserves, not a maximum: a kind: 'step' job can be charged well above it. Never call it a maximum or a cap, and never rely on it to limit spend: the limit is page.buzzBudgetPerGen, which an estimate's overBudget is judged against, and the price to show is the estimate's cost.total.";
+
+// The whole sentence: a finished job held for its rating read 'processing', the app looked stuck,
+// and the user paid for a second job.
+const IN_FLIGHT_RULE_TEXT =
+  '- While a paid job runs, or its snapshot has ratingPending: true (a finished job can read \'processing\' for a few minutes while its result waits for its rating), show "Finishing…", never an error or a retry, keep the action that started it disabled, and never start the job again.';
+
+// The whole sentence: that second job carried a NEW idempotency key, so the host could not see it
+// as a repeat of the first.
+const IDEMPOTENCY_RULE_TEXT =
+  '- Make one idempotencyKey per user action (crypto.randomUUID() when they press the button) and send that same key on every retry of that action: a new key is a new paid job. When the app loads, look for a job still running or just finished with app.workflows.list() before you offer to run it again.';
 
 // The whole sentence: an app asked for Buzz approval with window.confirm, which a block frame skips.
 const NATIVE_DIALOG_RULE_TEXT =
@@ -268,9 +289,37 @@ describe('pricing an estimate', () => {
         ESTIMATE_RULE,
         OVER_BUDGET_RULE_TEXT,
         BUZZ_BUDGET_PER_GEN_RULE_TEXT,
+        MAX_BUZZ_RULE_TEXT,
       ]);
     }
   );
+});
+
+describe('paid jobs: maxBuzz, finishing, retries', () => {
+  // On both runners, with or without subagents: each rule once, and the exported constant is
+  // the pinned sentence, so a reworded rule fails here.
+  it.each([
+    ['browser', false],
+    ['browser', true],
+    ['remote', false],
+    ['remote', true],
+  ] as const)(
+    'the %s system prompt (subagents: %s) carries each rule once',
+    (runner, subagents) => {
+      const lines = assistantSystemPrompt(runner, subagents)('BUILT-IN RULES').split('\n');
+      expect(lines.filter((line) => line.includes('maxBuzz'))).toEqual([MAX_BUZZ_RULE_TEXT]);
+      expect(lines.filter((line) => line.includes('ratingPending'))).toEqual([IN_FLIGHT_RULE_TEXT]);
+      expect(lines.filter((line) => line.includes('idempotencyKey'))).toEqual([
+        IDEMPOTENCY_RULE_TEXT,
+      ]);
+    }
+  );
+
+  it('exports the pinned sentences', () => {
+    expect(MAX_BUZZ_RULE).toBe(MAX_BUZZ_RULE_TEXT);
+    expect(IN_FLIGHT_RULE).toBe(IN_FLIGHT_RULE_TEXT);
+    expect(IDEMPOTENCY_RULE).toBe(IDEMPOTENCY_RULE_TEXT);
+  });
 });
 
 describe('the viewer’s Buzz transactions', () => {
