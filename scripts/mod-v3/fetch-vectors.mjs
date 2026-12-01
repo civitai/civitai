@@ -6,9 +6,14 @@
  *
  *   QDRANT_URL=... QDRANT_API_KEY=... node scripts/mod-v3/fetch-vectors.mjs --labels export.csv --out <dir>
  *     [--collection images_semantic] [--batch 256] [--concurrency 1] [--max-batches N] [--resume]
+ *     [--sleep-ms 250] [--max-calls N] [--timeout-ms 30000]
  *
  * Qdrant reads original vectors from its on-disk store, so these reads compete with live search. Pilot with
  * --max-batches while someone watches search latency, then continue with --resume.
+ *
+ * Pacing: --sleep-ms between calls; any non-2xx or a timeout stops the run (exit 1) with no retry, and only a
+ * connection reset is retried, once. --max-calls counts every HTTP request, retries included; reaching it with ids
+ * left exits 3. Either way state.json keeps the cursor for --resume.
  */
 import { createHash } from 'node:crypto';
 import {
@@ -35,12 +40,18 @@ const batchSize = Number(arg('--batch', 256));
 const concurrency = Number(arg('--concurrency', 1));
 const maxBatches = Number(arg('--max-batches', Infinity));
 const resume = process.argv.includes('--resume');
+const sleepMs = Number(arg('--sleep-ms', 250));
+const maxCalls = Number(arg('--max-calls', Infinity));
+const timeoutMs = Number(arg('--timeout-ms', 30000));
 const url = process.env.QDRANT_URL;
 if (!labels || !out || !url) throw new Error('--labels, --out and QDRANT_URL are required');
 if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 1000)
   throw new Error('Bad --batch (1-1000)');
 if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 8)
   throw new Error('Bad --concurrency (1-8)');
+if (!Number.isInteger(sleepMs) || sleepMs < 0) throw new Error('Bad --sleep-ms');
+if (!(maxCalls >= 1)) throw new Error('Bad --max-calls');
+if (!Number.isInteger(timeoutMs) || timeoutMs < 1) throw new Error('Bad --timeout-ms');
 
 const [header, ...lines] = readFileSync(labels, 'utf8').trim().split(/\r?\n/);
 const idColumn = header.split(',').indexOf('imageId');
@@ -51,20 +62,56 @@ const ids = [...new Set(lines.map((line) => Number(line.split(',')[idColumn])))]
 for (const id of ids)
   if (!Number.isInteger(id) || id <= 0) throw new Error(`Bad image id in ${labels}`);
 
-async function retrieve(batch) {
-  for (let attempt = 1; ; attempt++) {
-    const res = await fetch(`${url}/collections/${encodeURIComponent(collection)}/points`, {
+const RESET_CODES = new Set(['ECONNRESET', 'EPIPE', 'UND_ERR_SOCKET']);
+const latencies = [];
+let calls = 0;
+const startedAt = Date.now();
+class CallCapReached extends Error {}
+
+function logProgress() {
+  const sorted = [...latencies].sort((a, b) => a - b);
+  const pct = (p) => sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))] ?? null;
+  console.error(
+    JSON.stringify({
+      calls,
+      elapsedS: Math.round((Date.now() - startedAt) / 1000),
+      p50Ms: pct(0.5),
+      p95Ms: pct(0.95),
+    })
+  );
+}
+
+async function call(batch) {
+  if (calls >= maxCalls) throw new CallCapReached(`--max-calls ${maxCalls} reached`);
+  calls++;
+  const started = Date.now();
+  try {
+    return await fetch(`${url}/collections/${encodeURIComponent(collection)}/points`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
         ...(process.env.QDRANT_API_KEY ? { 'api-key': process.env.QDRANT_API_KEY } : {}),
       },
       body: JSON.stringify({ ids: batch, with_vector: true, with_payload: false }),
+      signal: AbortSignal.timeout(timeoutMs),
     });
-    if (res.ok) return (await res.json()).result;
-    if (attempt >= 3) throw new Error(`Qdrant ${res.status}: ${await res.text()}`);
-    await new Promise((r) => setTimeout(r, 1000 * attempt));
+  } finally {
+    latencies.push(Date.now() - started);
+    if (calls % 100 === 0) logProgress();
   }
+}
+
+async function retrieve(batch) {
+  let res;
+  try {
+    res = await call(batch);
+  } catch (err) {
+    if (!RESET_CODES.has(err?.cause?.code)) throw err;
+    console.error(`connection reset (${err.cause.code}), retrying once`);
+    res = await call(batch);
+  }
+  if (!res.ok) throw new Error(`Qdrant ${res.status}: ${(await res.text()).slice(0, 500)}`);
+  return (await res.json()).result;
 }
 
 mkdirSync(out, { recursive: true });
@@ -83,39 +130,46 @@ if (!resume) {
 }
 
 let run = 0;
-while (state.cursor < ids.length && run < maxBatches) {
-  const group = [];
-  for (
-    let c = 0;
-    c < concurrency && state.cursor + group.length * batchSize < ids.length && run + c < maxBatches;
-    c++
-  )
-    group.push(ids.slice(state.cursor + c * batchSize, state.cursor + (c + 1) * batchSize));
-  const started = Date.now();
-  const results = await Promise.all(group.map(retrieve));
-  const idChunks = [];
-  const vecChunks = [];
-  for (const points of results)
-    for (const point of points) {
-      const vector = Array.isArray(point.vector) ? point.vector : null;
-      if (!vector || vector.length !== DIMENSIONS) {
-        state.wrongSize++;
-        continue;
+let failure = null;
+try {
+  while (state.cursor < ids.length && run < maxBatches) {
+    if (run > 0 && sleepMs > 0) await new Promise((r) => setTimeout(r, sleepMs));
+    const group = [];
+    for (
+      let c = 0;
+      c < concurrency &&
+      state.cursor + group.length * batchSize < ids.length &&
+      run + c < maxBatches;
+      c++
+    )
+      group.push(ids.slice(state.cursor + c * batchSize, state.cursor + (c + 1) * batchSize));
+    // A failed call fails the whole group: nothing of it is written and the cursor stays.
+    const results = await Promise.all(group.map(retrieve));
+    const idChunks = [];
+    const vecChunks = [];
+    for (const points of results)
+      for (const point of points) {
+        const vector = Array.isArray(point.vector) ? point.vector : null;
+        if (!vector || vector.length !== DIMENSIONS) {
+          state.wrongSize++;
+          continue;
+        }
+        idChunks.push(Buffer.from(new Int32Array([Number(point.id)]).buffer));
+        vecChunks.push(Buffer.from(Float32Array.from(vector).buffer));
+        state.found++;
       }
-      idChunks.push(Buffer.from(new Int32Array([Number(point.id)]).buffer));
-      vecChunks.push(Buffer.from(Float32Array.from(vector).buffer));
-      state.found++;
-    }
-  // Both files, then the cursor: a crash between them leaves the cursor behind, and a resume re-fetches that group.
-  appendFileSync(idPath, Buffer.concat(idChunks));
-  appendFileSync(vecPath, Buffer.concat(vecChunks));
-  state.cursor = Math.min(state.cursor + group.length * batchSize, ids.length);
-  state.batches += group.length;
-  run += group.length;
-  writeFileSync(statePath, JSON.stringify(state));
-  if (state.batches % 50 < group.length || state.cursor >= ids.length)
-    console.error(`${state.cursor}/${ids.length} ids, last group ${Date.now() - started} ms`);
+    // Both files, then the cursor: a crash between them leaves the cursor behind, and a resume re-fetches that group.
+    appendFileSync(idPath, Buffer.concat(idChunks));
+    appendFileSync(vecPath, Buffer.concat(vecChunks));
+    state.cursor = Math.min(state.cursor + group.length * batchSize, ids.length);
+    state.batches += group.length;
+    run += group.length;
+    writeFileSync(statePath, JSON.stringify(state));
+  }
+} catch (err) {
+  failure = err;
 }
+logProgress();
 
 const sha256 = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
 writeFileSync(
@@ -136,6 +190,8 @@ console.log(
   JSON.stringify({
     collection,
     done: state.cursor >= ids.length,
+    calls,
+    stopped: failure ? `${failure.name}: ${failure.message}` : null,
     requested: ids.length,
     fetchedThrough: state.cursor,
     found: state.found,
@@ -143,3 +199,4 @@ console.log(
     wrongSize: state.wrongSize,
   })
 );
+if (failure) process.exitCode = failure instanceof CallCapReached ? 3 : 1;
