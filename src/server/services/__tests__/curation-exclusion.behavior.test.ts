@@ -86,12 +86,9 @@ describe('curation exclusion on the auto-feature candidate pool', () => {
       VALUES ('${AUTO_FEATURE_SURFACE}', 10, 'p'), ('${AUTO_FEATURE_SURFACE}', 11, 'p')`);
 
     expect(await pool(true)).toEqual([12]);
-    // Unreadable flag (Flipt down): existing exclusions keep filtering.
     expect(await pool(null)).toEqual([12]);
-    // Kill: false puts both back, with the rows still there.
     expect(await pool(false)).toEqual(IMAGES);
 
-    // Restore: undo puts them back with the flag on, and keeps the record.
     expect(await query(buildUndoSql(AUTO_FEATURE_SURFACE, [10]))).toEqual([{ imageId: 10 }]);
     expect(await pool(true)).toEqual([10, 12]);
     expect(await query(buildUndoSql(AUTO_FEATURE_SURFACE, 'all'))).toEqual([{ imageId: 11 }]);

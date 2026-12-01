@@ -213,7 +213,8 @@ describe('curation exclusion in the run', () => {
   });
 
   it('the kill: a false flag reads no exclusions, so the excluded image is picked', async () => {
-    // FLIPT_LOCAL_OVERRIDES at runtime, so the job's own flag read is what answers false.
+    // Set on the live client's localOverrides (what FLIPT_LOCAL_OVERRIDES feeds) so the job's real
+    // flag read returns false; no mock stands in for it.
     const overrides = (
       globalThis as unknown as {
         __civitaiFliptClient: { config: { localOverrides: Record<string, string> } };

@@ -2,11 +2,7 @@ import { Prisma } from '@prisma/client';
 import { dbWrite } from '~/server/db/client';
 import { FLIPT_FEATURE_FLAGS, readFliptBoolean } from '~/server/flipt/client';
 
-/**
- * Keeps images out of the auto-feature candidate pool, so the job never picks them. It does not
- * unfeature an image already in the collection. Rows live in "CurationExclusion" (raw SQL only;
- * the model is `@no-type`). Append-only: undo stamps `undoneAt`.
- */
+/** Exclusions only keep images out of the candidate pool; an image already in the collection stays. */
 export const AUTO_FEATURE_SURFACE = 'auto-feature';
 
 /**
