@@ -82,7 +82,6 @@ export function imageIngestionLogName(useImageScanning: boolean) {
 type MediaUrlRef = { $ref: string; path: string };
 
 const VIDEO_FRAME_EXTRACTION = { frameRate: 1, uniqueThreshold: 0.9, maxFrames: 50 } as const;
-// The spread extraction never returns more frames than this.
 const SPREAD_MAX_FRAMES = 100;
 // ffmpeg can emit one frame past the count its rate asks for, so the rate asks for one fewer.
 const SPREAD_FRAME_SAMPLES = SPREAD_MAX_FRAMES - 1;
