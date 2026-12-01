@@ -1,7 +1,8 @@
 package v1models
 
 import (
-	"regexp"
+	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -10,48 +11,44 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 )
 
-// The list's answers to a request the app certainly refuses, at the app's status with this service's
-// own message (operator decision 2026-12-01, "same status, Go's message"), each behind its own switch:
+// The list's answers to a request the app certainly refuses, with the app's own body, byte for byte
+// (operator decision 2026-12-01 for `/api/v1/models`: "Node's exact error body"), each behind its own
+// switch:
 //
 //   - Config.AnswerMalformed (FEED_GO_V1_MODELS_ANSWER_MALFORMED): a query modelsEndpointSchema
-//     refuses whatever the rest of it holds (schemaRefuses): the handler's 400, written right after
-//     its authedOnly 401 and before anything else it reads. zod collects every issue and the handler
-//     answers 400 for any, so one key it certainly refuses decides the status, whatever the other keys
-//     hold. Only a query that would otherwise be handed back is marked, so an answer this service
-//     already writes (the authedOnly 401, the schema 400s issues.go writes with the app's own body)
+//     refuses, answered with the handler's `res.status(400).json({ error: parsedParams.error })`, written
+//     right after its authedOnly 401 and before anything else it reads (so under the wrapper's
+//     Cache-Control). zod reports every issue of every key, in shape order, so the body is written only
+//     when every key the query names is decided here (schemaIssues): each issue is the schema's own
+//     object, projected into schemas.json (modelsEndpointIssues), and a key whose issue this service
+//     cannot name exactly leaves the request handed back. Only a query that would otherwise be handed
+//     back is marked, so an answer this service already writes (the authedOnly 401, issues.go's 400s)
 //     stands.
 //   - Config.AnswerCursor (FEED_GO_V1_MODELS_ANSWER_CURSOR): a database-path cursor parseCursor
-//     (src/server/utils/pagination-helpers.ts) certainly refuses with its 400 (cursorRefused), written
-//     by handleEndpointError under noStore.
+//     (src/server/utils/pagination-helpers.ts) certainly refuses, answered with its BAD_REQUEST message
+//     as handleEndpointError writes it: `{"message":…}` under noStore (cursorRefusedMessage).
 
-// MalformedMessage is the message of the schema 400 this service writes (malformedBody).
-const MalformedMessage = "Invalid query parameter: "
+// The array keys of modelsEndpointSchema: a repeated query key is an array they may accept.
+var schemaArrayKeys = map[string]bool{
+	"types": true, "status": true, "baseModels": true, "ids": true, "modelVersionIds": true,
+	"allowCommercialUse": true, "fileFormats": true, "collectionItemStatus": true,
+	"excludedModelIds": true, "excludedUserIds": true, "excludedTagIds": true, "excludedImageIds": true,
+}
 
-// CursorRefusedBody is the 400 this service writes to a cursor parseCursor refuses, in
-// handleEndpointError's `{"message":…}` shape.
-const CursorRefusedBody = `{"message":"Invalid cursor: the cursor does not fit this sort"}`
-
-// schemaRefusedAlways are the modelsEndpointSchema keys whose schema refuses every value a query string
-// can give them (a string, or an array of strings): z.number() (browsingLevel, collectionId,
-// collectionTagId), z.boolean() (the licensing booleans, pending, disablePoi, disableMinor, isFeatured,
-// poiOnly, minorOnly) and z.array(z.number()) (the excluded* lists). Measured on civitai.com
-// 2026-12-01: browsingLevel, collectionId, collectionTagId, allowNoCredit, excludedTagIds, pending,
-// disablePoi and isFeatured each answer 400.
-var schemaRefusedAlways = map[string]bool{
+// schemaRefusedString are the keys whose schema refuses every string: z.number() and z.boolean() keys,
+// and the array keys a lone string cannot be (z.array, z.enum(…).array()).
+var schemaRefusedString = map[string]bool{
 	"browsingLevel": true, "collectionId": true, "collectionTagId": true,
 	"allowNoCredit": true, "allowDerivatives": true, "allowDifferentLicense": true,
 	"pending": true, "disablePoi": true, "disableMinor": true, "isFeatured": true, "poiOnly": true, "minorOnly": true,
 	"excludedModelIds": true, "excludedUserIds": true, "excludedTagIds": true, "excludedImageIds": true,
+	"fileFormats": true, "collectionItemStatus": true,
 }
 
-// schemaScalars are the modelsEndpointSchema keys whose schema refuses an array: a repeated key (req.query
-// holds an array for it) is refused whatever its values. Number() of an array of two or more is NaN
-// (limit, page, rating); the rest are z.string(), an enum, keysetCursorSchema's union or
-// booleanString, none of which takes an array.
-var schemaScalars = map[string]bool{
-	"limit": true, "page": true, "rating": true, "cursor": true, "query": true, "tag": true, "tagname": true,
-	"user": true, "username": true, "sort": true, "period": true, "periodMode": true, "checkpointType": true,
-	"availability": true,
+// schemaEnums are the enum keys, read by the values their issue lists (listIssueTexts.values).
+var schemaEnums = map[string]bool{
+	"sort": true, "period": true, "periodMode": true, "types": true, "status": true,
+	"checkpointType": true, "availability": true,
 }
 
 // schemaBooleans are the booleanString keys: z.boolean().or(z.stringbool()).or(z.number()), whose only
@@ -62,153 +59,245 @@ var schemaBooleans = map[string]bool{
 	"fromPlatform": true, "followed": true, "newCreators": true, "archived": true,
 }
 
-// checkpointTypes and availabilities are the CheckpointType and Availability enums
-// (packages/civitai-db-schema/src/enums.ts).
-var (
-	checkpointTypes = map[string]bool{"Trained": true, "Merge": true}
-	availabilities  = map[string]bool{"Public": true, "Unsearchable": true, "Private": true, "EarlyAccess": true}
-)
-
-// The array-of-enum keys' values (z.enum(…).array()), as the app's schema lists them.
-var (
-	fileFormatValues           = inputschema.Get(inputschema.AllModels).ItemEnum("fileFormats")
-	collectionItemStatusValues = inputschema.Get(inputschema.AllModels).ItemEnum("collectionItemStatus")
-)
-
-var (
-	plainDigits = regexp.MustCompile(`^[0-9]+$`)
-	negDigits   = regexp.MustCompile(`^-[0-9]+$`)
-)
-
-// schemaRefuses returns the first key (in query order) of a query modelsEndpointSchema certainly refuses,
-// or "" when none is. A value whose reading the app may decide another way (a non-ASCII number, a
-// fraction, whitespace around a boolean) is never called refused.
-func schemaRefuses(params []feed.QueryParam) string {
-	for _, p := range params {
-		if keyRefused(p.Key, p.Values) {
-			return p.Key
-		}
-	}
-	return ""
+// schemaStrings are the keys whose schema takes any one string: z.string(), keysetCursorSchema (its
+// z.string() arm), and baseModels' union with z.string().
+var schemaStrings = map[string]bool{
+	"cursor": true, "query": true, "tag": true, "tagname": true, "user": true, "username": true, "baseModels": true,
 }
 
-func keyRefused(key string, v []string) bool {
-	if schemaRefusedAlways[key] {
-		return true
+// itemEnumValues are the enum arrays' element values, as the app's schema lists them.
+var itemEnumValues = map[string]map[string]bool{
+	"fileFormats":          inputschema.Get(inputschema.AllModels).ItemEnum("fileFormats"),
+	"collectionItemStatus": inputschema.Get(inputschema.AllModels).ItemEnum("collectionItemStatus"),
+	"allowCommercialUse":   commercialUses,
+}
+
+// schemaIssues are the issues modelsEndpointSchema reports for a query, in the order zod reports them,
+// and whether every one is decided here: false when a key's verdict, or the text of its issue, is not
+// read here as the app reads it (a value Number() or stringbool may read another way, a key named
+// after an Object.prototype member, an issue text the projection lacks).
+func schemaIssues(params []feed.QueryParam) ([]listIssue, bool) {
+	var out []listIssue
+	for _, p := range params {
+		if feed.JSObjectPrototypeKey(p.Key) {
+			return nil, false
+		}
+		if _, inSchema := listIssueTexts.order[p.Key]; !inSchema {
+			// zod drops a key outside the schema.
+			continue
+		}
+		texts, ok := keyIssues(p.Key, p.Values)
+		if !ok {
+			return nil, false
+		}
+		for _, t := range texts {
+			out = append(out, listIssue{key: p.Key, text: t})
+		}
 	}
+	// Shape order; one key's elements keep their index order.
+	slices.SortStableFunc(out, func(a, b listIssue) int {
+		return listIssueTexts.order[a.key] - listIssueTexts.order[b.key]
+	})
+	return out, true
+}
+
+// keyIssues are one key's issues (none: the schema accepts its values), and whether they are decided.
+func keyIssues(key string, v []string) ([]string, bool) {
+	text := func(t string) ([]string, bool) { return []string{t}, t != "" }
 	if len(v) == 0 {
-		return false
+		return nil, false
 	}
-	if len(v) > 1 && (schemaScalars[key] || schemaBooleans[key]) {
-		return true
+	if len(v) > 1 && !schemaArrayKeys[key] {
+		return text(listIssueTexts.repeated[key])
+	}
+	if len(v) > 1 || key == "ids" || key == "modelVersionIds" || key == "allowCommercialUse" {
+		return itemIssues(key, v)
+	}
+	s := v[0]
+	switch {
+	case schemaRefusedString[key]:
+		return text(listIssueTexts.invalid[key])
+	case schemaStrings[key]:
+		return nil, true
+	case schemaEnums[key]:
+		set := listIssueTexts.values[key]
+		if len(set) == 0 {
+			return nil, false
+		}
+		if set[s] {
+			return nil, true
+		}
+		return text(listIssueTexts.invalid[key])
+	case schemaBooleans[key]:
+		if !boolDecided(s) {
+			return nil, false
+		}
+		if _, ok := stringbool(s); ok {
+			return nil, true
+		}
+		return text(listIssueTexts.invalid[key])
+	}
+	n, decided := jsNumber(s)
+	if !decided || math.IsInf(n, 0) {
+		return nil, false
 	}
 	switch key {
 	case "limit":
 		// z.preprocess(Number, z.number().min(0).max(100)).
-		return jsNaNCertain(v[0]) || digitsAbove(v[0], 100) || negativeNonZero(v[0])
+		switch {
+		case math.IsNaN(n):
+			return text(listIssueTexts.invalid[key])
+		case n > 100:
+			return text(listIssueTexts.bounds["limitTooBig"])
+		case n < 0:
+			return text(listIssueTexts.bounds["limitTooSmall"])
+		}
+		return nil, true
 	case "page":
-		// z.preprocess(Number, z.number().min(1)): NaN, or below 1 (an empty value is Number('') = 0).
-		return jsNaNCertain(v[0]) || v[0] == "" || zeroDigits(v[0]) || negativeNonZero(v[0])
+		// z.preprocess(Number, z.number().min(1)).
+		switch {
+		case math.IsNaN(n):
+			return text(listIssueTexts.invalid[key])
+		case n < 1:
+			return text(listIssueTexts.bounds["pageTooSmall"])
+		}
+		return nil, true
 	case "rating":
 		// z.preprocess(Number, z.number()).
-		return jsNaNCertain(v[0])
-	case "checkpointType":
-		return !checkpointTypes[v[0]]
-	case "availability":
-		return !availabilities[v[0]]
-	case "sort", "period", "periodMode":
-		return listIssueTexts.rejects(key, v[0])
-	case "types", "status":
-		// z.union([z.enum(E), z.enum(E).array()]): every value in the enum.
-		for _, s := range v {
-			if listIssueTexts.rejects(key, s) {
-				return true
-			}
+		if math.IsNaN(n) {
+			return text(listIssueTexts.invalid[key])
 		}
-	case "fileFormats", "collectionItemStatus":
-		// z.enum(…).array(): one value is a string, not an array; a repeated key every element in the enum.
-		if len(v) == 1 {
-			return true
-		}
-		enum := fileFormatValues
-		if key == "collectionItemStatus" {
-			enum = collectionItemStatusValues
-		}
-		for _, s := range v {
-			if !enum[s] {
-				return true
-			}
-		}
-	case "allowCommercialUse":
-		// licensingSchema's preprocess: a lone empty value is undefined; otherwise each element in the enum.
-		if len(v) == 1 && v[0] == "" {
+		return nil, true
+	}
+	return nil, false
+}
+
+// itemIssues are an array key's issues, one per element it refuses, at that element's index. `ids` and
+// `modelVersionIds` (commaDelimitedNumberArray) split one value on commas and Number() each part;
+// `allowCommercialUse` takes a lone empty value as undefined and wraps one value in an array; the
+// excluded lists refuse every element (a string where a number is wanted).
+func itemIssues(key string, v []string) ([]string, bool) {
+	var out []string
+	add := func(i int) bool {
+		head, ok := listIssueTexts.itemHead[key]
+		if !ok {
 			return false
 		}
-		for _, s := range v {
-			if !commercialUses[s] {
-				return true
+		out = append(out, head+strconv.Itoa(i)+listIssueTexts.itemTail[key])
+		return true
+	}
+	switch key {
+	case "types", "status":
+		// A repeated key with an element outside the enum: the union's one issue, its array arm listing
+		// each bad element at its index.
+		set := listIssueTexts.values[key]
+		if len(set) == 0 {
+			return nil, false
+		}
+		var bad []int
+		for i, s := range v {
+			if !set[s] {
+				bad = append(bad, i)
 			}
 		}
+		if len(bad) == 0 {
+			return nil, true
+		}
+		e, ok := listIssueTexts.enumArray[key]
+		if !ok {
+			return nil, false
+		}
+		return []string{e.text(bad)}, true
+	case "baseModels":
+		return nil, true
 	case "ids", "modelVersionIds":
-		// commaDelimitedNumberArray: one value split on commas, each part Number()'d; NaN is refused.
 		parts := v
 		if len(v) == 1 {
 			parts = strings.Split(v[0], ",")
 		}
-		for _, s := range parts {
-			if jsNaNCertain(s) {
-				return true
+		for i, s := range parts {
+			n, decided := jsNumber(s)
+			if !decided || math.IsInf(n, 0) {
+				return nil, false
+			}
+			if math.IsNaN(n) && !add(i) {
+				return nil, false
 			}
 		}
+		return out, true
+	case "allowCommercialUse":
+		if len(v) == 1 && v[0] == "" {
+			return nil, true
+		}
+	case "excludedModelIds", "excludedUserIds", "excludedTagIds", "excludedImageIds":
+		for i := range v {
+			if !add(i) {
+				return nil, false
+			}
+		}
+		return out, true
 	}
-	if schemaBooleans[key] {
-		return boolRefused(v[0])
+	set, ok := itemEnumValues[key]
+	if !ok {
+		return nil, false
 	}
-	return false
-}
-
-// jsNaNCertain reports whether Number(s) is certainly NaN: decided for ASCII s only.
-func jsNaNCertain(s string) bool {
-	nan, ok := jsNaN(s)
-	return ok && nan
-}
-
-// digitsAbove reports whether s is plain decimal digits whose value is above max.
-func digitsAbove(s string, max int) bool {
-	if !plainDigits.MatchString(s) {
-		return false
+	for i, s := range v {
+		if !set[s] && !add(i) {
+			return nil, false
+		}
 	}
-	n, err := strconv.Atoi(s)
-	return err != nil || n > max
+	return out, true
 }
 
-// zeroDigits reports whether s is plain decimal digits reading 0.
-func zeroDigits(s string) bool {
-	return plainDigits.MatchString(s) && strings.Trim(s, "0") == ""
+// jsNumber is Number(s), decided for ASCII s only: JS's ASCII whitespace trimmed, an empty string 0,
+// a text jsNumberRE does not match NaN, Infinity infinite, a 0x / 0o / 0b literal or a decimal its
+// value.
+func jsNumber(s string) (float64, bool) {
+	if !feed.IsASCII(s) {
+		return 0, false
+	}
+	t := strings.Trim(s, "\t\n\v\f\r ")
+	switch {
+	case t == "":
+		return 0, true
+	case !jsNumberRE.MatchString(t):
+		return math.NaN(), true
+	case strings.HasSuffix(t, "Infinity"):
+		if strings.HasPrefix(t, "-") {
+			return math.Inf(-1), true
+		}
+		return math.Inf(1), true
+	}
+	if len(t) > 2 && t[0] == '0' && strings.ContainsRune("xXoObB", rune(t[1])) {
+		base := map[byte]int{'x': 16, 'X': 16, 'o': 8, 'O': 8, 'b': 2, 'B': 2}[t[1]]
+		n, err := strconv.ParseUint(t[2:], base, 64)
+		if err != nil {
+			return 0, false
+		}
+		return float64(n), true
+	}
+	n, err := strconv.ParseFloat(t, 64)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
 }
 
-// negativeNonZero reports whether s is `-` and decimal digits reading a number below 0 (`-0` is not).
-func negativeNonZero(s string) bool {
-	return negDigits.MatchString(s) && strings.Trim(s[1:], "0") != ""
-}
-
-// boolRefused reports whether booleanString certainly refuses one string: printable ASCII with no
-// whitespace (stringbool's reading of it is then the case-insensitive compare stringbool makes here)
-// that is neither a truthy nor a falsy word.
-func boolRefused(s string) bool {
+// boolDecided reports whether stringbool's reading of s is the one made here: printable ASCII with no
+// whitespace (JS lowercases no non-ASCII letter onto one of its words' letters, but whether stringbool
+// trims is not read here).
+func boolDecided(s string) bool {
 	for i := 0; i < len(s); i++ {
 		if c := s[i]; c <= ' ' || c > '~' {
 			return false
 		}
 	}
-	_, ok := stringbool(s)
-	return !ok
+	return true
 }
 
-// malformedAnswer marks fb, the fallback a list query would be handed back with, with the schema 400
-// when Config.AnswerMalformed may answer it: no answer already stands (an authedOnly 401, a schema 400
-// written with the app's body), no key is named after an Object.prototype member (req.query is not
-// built here as the app builds it then), and the schema certainly refuses the query.
+// malformedAnswer marks fb, the fallback a list query would be handed back with, with the schema's 400
+// when Config.AnswerMalformed may answer it: no answer already stands (an authedOnly 401, issues.go's
+// 400), and the schema refuses the query with issues every one of which is decided here.
 func malformedAnswer(params []feed.QueryParam, fb error) error {
 	if true {
 		return fb // STUB: today's hand-back (red-first commit)
@@ -216,78 +305,115 @@ func malformedAnswer(params []feed.QueryParam, fb error) error {
 	if _, answered := nodeanswer.From(fb); answered {
 		return fb
 	}
-	for _, p := range params {
-		if feed.JSObjectPrototypeKey(p.Key) {
-			return fb
-		}
-	}
-	key := schemaRefuses(params)
-	if key == "" {
+	issues, decided := schemaIssues(params)
+	if !decided || len(issues) == 0 {
 		return fb
 	}
-	return nodeanswer.Wrap(fb, nodeanswer.Answer{Kind: nodeanswer.V1ModelsMalformed, Status: 400, Body: malformedBody(key)})
-}
-
-// malformedBody is `{"error":"Invalid query parameter: <key>"}`; key is a schema key (plain ASCII
-// letters), so it needs no escaping.
-func malformedBody(key string) []byte {
-	return []byte(`{"error":"` + MalformedMessage + key + `"}`)
-}
-
-// cursorRefused reports whether parseCursor certainly throws its 400 for a string cursor over fields (two
-// or more: every model sort has a tiebreak): a cursor keysetCursorSchema turns into a Date (a scalar for
-// a multi-field sort), a token count other than the sort's, or a token on parseInt's branch that is NaN
-// or outside CURSOR_MIN (0) .. INT4_MAX (a Date is refused only for a multi-field sort). A token on the date branch (dayjs.utc) throws or reads as a date,
-// so it decides nothing either way: one certainly refused token refuses the cursor, wherever it is.
-func cursorRefused(fields []sortField, cursor string) bool {
-	if true {
-		return false // STUB: today's hand-back (red-first commit)
+	texts := make([]string, len(issues))
+	for i, is := range issues {
+		texts[i] = is.text
 	}
+	body, ok := nodeanswer.ZodErrorBody(texts)
+	if !ok {
+		return fb
+	}
+	return nodeanswer.Wrap(fb, nodeanswer.Answer{Kind: nodeanswer.V1ModelsMalformed, Status: 400, Body: body})
+}
+
+// cursorRefusedMessage is parseCursor's throwBadRequestError message for a string cursor over fields,
+// when it certainly throws one this service can write exactly; "" otherwise. In parseCursor's order: a
+// cursor keysetCursorSchema turns into a Date is a scalar, refused for a multi-field sort (every model
+// sort has a tiebreak); a token count other than the sort's; then each token in turn, the first that
+// throws deciding the message. A date-branch token (one holding a `-` that is not
+// NUMERIC_CURSOR_TOKEN) is read only where dayjsUTC reads it as dayjs.utc does (a valid date: the next
+// token); any other reading of it leaves the cursor undecided. A numeric-branch token is parseInt's:
+// NaN, or outside CURSOR_MIN (0) .. INT4_MAX, throws with the token quoted in the message, which is
+// written only for a printable-ASCII token.
+func cursorRefusedMessage(fields []sortField, cursor string) string {
+	if true {
+		return "" // STUB: today's hand-back (red-first commit)
+	}
+	n := strconv.Itoa(len(fields))
 	if len(fields) != 1 && isoStrictCursor.MatchString(cursor) {
-		return true
+		return "Invalid cursor: expected " + n + " value(s) for this sort, received 1"
 	}
 	values := strings.Split(cursor, "|")
 	if len(values) != len(fields) {
-		return true
+		return "Invalid cursor: expected " + n + " value(s) for this sort, received " + strconv.Itoa(len(values))
 	}
 	for _, v := range values {
-		if cursorTokenRefused(v) {
-			return true
+		if strings.Contains(v, "-") && !numericCursorToken.MatchString(v) {
+			if _, ok := dayjsUTC(normalizeCursorTimestamp(v)); ok {
+				continue
+			}
+			return ""
 		}
+		refused, decided := parseIntRefused(v)
+		if !decided {
+			return ""
+		}
+		if refused == "" {
+			continue
+		}
+		for i := 0; i < len(v); i++ {
+			if c := v[i]; c < 0x20 || c > 0x7e {
+				return ""
+			}
+		}
+		return "Invalid cursor: " + refused + ` "` + v + `"`
 	}
-	return false
+	return ""
 }
 
-// cursorTokenRefused reports whether parseCursor's numeric branch certainly refuses token v. The branch
-// takes a token holding no `-`, or one matching NUMERIC_CURSOR_TOKEN (`^-?\d+$`); parseInt skips leading
-// whitespace (decided here for ASCII whitespace only: a token whose first character past it is not
-// ASCII is undecided), reads an optional sign and the digits after it, and is NaN without any.
-func cursorTokenRefused(v string) bool {
-	if strings.Contains(v, "-") {
-		if !numericCursorToken.MatchString(v) {
-			return false // the date branch
-		}
-		return negativeNonZero(v) || digitsAbove(strings.TrimPrefix(v, "-"), int4Max)
-	}
+// parseIntRefused is parseCursor's numeric branch over token v: "unparseable numeric value" when
+// parseInt(v, 10) is NaN, "numeric value out of range" when it is below 0 or above INT4_MAX, "" when it
+// is read. parseInt skips leading whitespace (decided here for ASCII whitespace: a token whose first
+// character past it is not ASCII is undecided), reads an optional sign and the digits after it.
+func parseIntRefused(v string) (string, bool) {
 	s := strings.TrimLeft(v, "\t\n\v\f\r ")
 	if s != "" && s[0] >= 0x80 {
-		return false
+		return "", false
 	}
-	s = strings.TrimPrefix(s, "+")
+	neg := false
+	if s != "" && (s[0] == '+' || s[0] == '-') {
+		neg = s[0] == '-'
+		s = s[1:]
+	}
 	end := 0
 	for end < len(s) && s[end] >= '0' && s[end] <= '9' {
 		end++
 	}
 	if end == 0 {
-		return true
+		return "unparseable numeric value", true
 	}
-	return digitsAbove(s[:end], int4Max)
+	if neg && strings.Trim(s[:end], "0") != "" {
+		return "numeric value out of range", true
+	}
+	if d := strings.TrimLeft(s[:end], "0"); len(d) > 10 || (len(d) == 10 && d > "2147483647") {
+		return "numeric value out of range", true
+	}
+	return "", true
 }
 
-// errCursorRefused is the `v1-models-cursor` fallback fb marked with this service's 400 to a cursor
-// parseCursor refuses (CursorRefusedBody, under noStore as handleEndpointError writes it).
-func errCursorRefused(fb error) error {
+// errCursorRefused is the `v1-models-cursor` fallback fb marked with parseCursor's 400 as
+// handleEndpointError writes it (`{"message":…}` under noStore).
+func errCursorRefused(fb error, message string) error {
 	return nodeanswer.Wrap(fb, nodeanswer.Answer{
-		Kind: nodeanswer.V1ModelsCursorRefused, Status: 400, Body: []byte(CursorRefusedBody), CacheControl: handlerErrorCacheControl,
+		Kind: nodeanswer.V1ModelsCursorRefused, Status: 400, Body: cursorRefusedBody(message), CacheControl: handlerErrorCacheControl,
 	})
+}
+
+// cursorRefusedBody is JSON.stringify({ message }) for a printable-ASCII message: only `"` and `\` are
+// escaped.
+func cursorRefusedBody(message string) []byte {
+	var b strings.Builder
+	b.WriteString(`{"message":"`)
+	for i := 0; i < len(message); i++ {
+		if c := message[i]; c == '"' || c == '\\' {
+			b.WriteByte('\\')
+		}
+		b.WriteByte(message[i])
+	}
+	b.WriteString(`"}`)
+	return []byte(b.String())
 }

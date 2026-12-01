@@ -248,8 +248,8 @@ type V1Models struct {
 	// FEED_GO_COMPUTE_MISSES and a FEED_GO_CACHE_WRITEBACK that opens the primary (ValidateUsernameMiss).
 	ServeUsernameMiss bool
 	// AnswerMalformed is FEED_GO_V1_MODELS_ANSWER_MALFORMED (default off): a list query the schema
-	// certainly refuses is answered with the app's 400 and this service's message instead of handed
-	// back. AnswerCursor is FEED_GO_V1_MODELS_ANSWER_CURSOR (default off): a cursor parseCursor certainly
+	// certainly refuses is answered with the app's 400 and its own body instead of handed back.
+	// AnswerCursor is FEED_GO_V1_MODELS_ANSWER_CURSOR (default off): a cursor parseCursor certainly
 	// refuses, likewise (`v1-models-cursor`). They read nothing.
 	AnswerMalformed, AnswerCursor bool
 }

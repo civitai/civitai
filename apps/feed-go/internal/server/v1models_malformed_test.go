@@ -10,20 +10,18 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/v1models"
 )
 
-// FEED_GO_V1_MODELS_ANSWER_MALFORMED and _ANSWER_CURSOR end to end: the app's status (measured on
-// civitai.com 2026-12-01: `browsingLevel=1` 400 under the wrapper's public Cache-Control, `sort=Newest
-// &cursor=abc|5` 400 under `no-store, max-age=0`, both with the wrapper's Vary and CORS headers), this
-// service's own body, and Next's ETag over it (next/dist/server/lib/etag.js, node, 2026-12-01).
-// Counted fixed_answer; off, each is handed back with the reason it had. Red before the change: every
-// one was proxied.
+// FEED_GO_V1_MODELS_ANSWER_MALFORMED and _ANSWER_CURSOR end to end, against civitai.com's own answers
+// (measured 2026-12-01): `browsingLevel=1` 400 under the wrapper's public Cache-Control, `sort=Newest
+// &cursor=abc|5` 400 under `no-store, max-age=0`, both with the wrapper's Vary and CORS headers, and
+// these bodies and ETags byte for byte. Counted fixed_answer; off, each is handed back with the reason
+// it had. Red before the change: every one was proxied.
 
 const (
-	malformedBrowsingLevelBody = `{"error":"Invalid query parameter: browsingLevel"}`
-	malformedBrowsingLevelETag = `"mhr14mkagp1e"`
-	malformedTagBody           = `{"error":"Invalid query parameter: tag"}`
-	malformedTagETag           = `"pip6rdpj1d14"`
-	cursorRefusedBody          = `{"message":"Invalid cursor: the cursor does not fit this sort"}`
-	cursorRefusedETag          = `"izdb59z1q71r"`
+	malformedBrowsingLevelBody = `{"error":{"name":"ZodError","message":"[\n  {\n    \"expected\": \"number\",\n    \"code\": \"invalid_type\",\n` +
+		`    \"path\": [\n      \"browsingLevel\"\n    ],\n    \"message\": \"Invalid input: expected number, received string\"\n  }\n]"}}`
+	malformedBrowsingLevelETag = `"a2y0r143eq6o"`
+	cursorRefusedBody          = `{"message":"Invalid cursor: unparseable numeric value \"abc\""}`
+	cursorRefusedETag          = `"ajjl2k5x861r"`
 )
 
 func TestV1ModelsMalformedAnswers(t *testing.T) {
@@ -46,9 +44,6 @@ func TestV1ModelsMalformedAnswers(t *testing.T) {
 		{"browsingLevel, nsfw", "nsfw=true&browsingLevel=31", malformed, nil, 400,
 			restHeaders(map[string]string{"cache-control": v1ModelsPublicCC, "etag": malformedBrowsingLevelETag, "content-type": v1ModelsJSONContent}),
 			malformedBrowsingLevelBody, "v1-models-browsingLevel"},
-		{"repeated tag", "tag=assets&tag=tool&limit=20", malformed, nil, 400,
-			restHeaders(map[string]string{"cache-control": v1ModelsPublicCC, "etag": malformedTagETag, "content-type": v1ModelsJSONContent}),
-			malformedTagBody, "v1-models-input-duplicate"},
 		{"cursor", "sort=Newest&cursor=abc%7C5", cursor, cursorErr, 400,
 			restHeaders(map[string]string{"cache-control": handlerErrorCC, "etag": cursorRefusedETag, "content-type": v1ModelsJSONContent}),
 			cursorRefusedBody, "v1-models-cursor"},

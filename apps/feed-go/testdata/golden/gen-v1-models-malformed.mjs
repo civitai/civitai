@@ -93,6 +93,9 @@ const queries = [
   'types=LoRA&types=Checkpoint',
   'types=Checkpoint&types=LoRA',
   'status=Published&status=Foo',
+  'types=Foo&types=LORA&types=Bar',
+  'status=Foo&status=Bar&status=Published',
+  'types=LORA&types=Foo&status=Foo&status=Draft',
   'sort=Downloads',
   'period=week',
   // A lone value of an array-of-enum key, and a bad element of a repeated one.
@@ -110,6 +113,26 @@ const queries = [
   'needsReview=x',
   'fromPlatform=nope',
   'newCreators=2',
+  // Number() spellings: Infinity, exponents, hex, whitespace.
+  'limit=Infinity',
+  'rating=Infinity',
+  'rating=-Infinity',
+  'page=Infinity',
+  'limit=1e3',
+  'limit=0x10',
+  'limit=%201%20',
+  'page=0x0',
+  'rating=0b2',
+  // Several issues at once, in and out of shape order, with keys outside the schema.
+  'nsfw=true&browsingLevel=1&limit=200&sortBy=Newest',
+  'limit=200&browsingLevel=1',
+  'excludedTagIds=1&excludedTagIds=x&ids=a,2,b&page=0',
+  'types=LORA&types=Foo&browsingLevel=1',
+  'hidePaid=maybe&onSale=1&period=Foo',
+  'modelVersionIds=1&modelVersionIds=x&fileFormats=Pt&fileFormats=GGUF&fileFormats=Nope',
+  'allowCommercialUse=Sell&allowCommercialUse=Nope&collectionId=3',
+  'cursor=1&cursor=2&limit=1&limit=2&tag=a&tag=b',
+  'hidePaid=%20true&browsingLevel=1',
   // Refused keys next to other issues and other keys: still 400.
   'browsingLevel=1&types=LoRA',
   'browsingLevel=31&limit=50&nsfw=true&sort=Newest',
@@ -190,24 +213,38 @@ const cursors = [
   ['Hot', '12|7'],
   ['Highest Rated', ' 5|6|7'],
   ['Newest', '0-|5'],
+  // The message names the first token that throws, quoted.
+  ['Highest Rated', '5|x"y|abc'],
+  ['Highest Rated', 'a\\b|1|2'],
+  ['Newest', '2026-01-01 00:00:00.000|-0'],
+  ['Newest', '2026-01-01 00:00:00.000|-1'],
+  ['Highest Rated', '1|00002147483648|3'],
+  ['Highest Rated', '1|2147483647abc|3'],
 ];
 
 const cases = [];
 for (const query of queries) {
   const reqQuery = searchParamsToUrlQuery(new URLSearchParams(query));
   const r = modelsEndpointSchema.safeParse(reqQuery);
-  cases.push({ query, status: r.success ? 'accepted' : 400 });
+  // The handler's own write: `res.status(400).json({ error: parsedParams.error })`.
+  cases.push(
+    r.success
+      ? { query, status: 'accepted' }
+      : { query, status: 400, body: JSON.stringify({ error: r.error }) }
+  );
 }
 const cursorCases = [];
 for (const [sort, raw] of cursors) {
-  let status = 'accepted';
+  const c = { sort, cursor: raw, status: 'accepted' };
   try {
     getCursorClauses(orderBys[sort], keysetCursorSchema.parse(raw));
   } catch (e) {
     if (e?.code !== 'BAD_REQUEST') throw e;
-    status = 400;
+    // handleEndpointError's write of a TRPCError whose message is not JSON: `{ message }`.
+    c.status = 400;
+    c.body = JSON.stringify({ message: e.message });
   }
-  cursorCases.push({ sort, cursor: raw, status });
+  cursorCases.push(c);
 }
 const out = {
   description:
