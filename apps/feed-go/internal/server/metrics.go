@@ -174,6 +174,10 @@ type Metrics struct {
 	// 503 here (feed.WithFeedRetry), by outcome (feed_go_feed_retry_total: endpoint, outcome, one of
 	// feed.RetryOutcomes). Seeded on the infinite route.
 	FeedRetry *prometheus.CounterVec
+	// HydrateRetry counts the gallery's second hydrates of a feed page the replica first hydrated none
+	// of (feed.WithHydrateRetry), by outcome (feed_go_feed_hydrate_retry_total: endpoint, outcome, one
+	// of feed.HydrateRetryOutcomes). Seeded on the as-posts route.
+	HydrateRetry *prometheus.CounterVec
 	// ParityLongRefused counts the FEED_GO_NODE_TIMEOUT_PARITY and FEED_GO_V1_NODE_TIMEOUT_PARITY
 	// computations that reached the request budget with every long slot taken
 	// (FEED_GO_NODE_PARITY_LONG_IN_FLIGHT) and so ended as the `deadline` fallback, as without the
@@ -184,6 +188,11 @@ type Metrics struct {
 	// class: auth.ListKeyClasses), served or handed back alike, so the share Node searches for signed
 	// out can be read off the traffic this service receives. Seeded on the list for every class.
 	V1ModelsListKey *prometheus.CounterVec
+	// V1ImagesQueryToken counts the public `GET /api/v1/images` requests whose `?token=` (no
+	// Authorization header) ServeV1ImagesQueryToken read, by class (feed_go_v1_images_query_token_total:
+	// endpoint, class: auth.ImagesQueryTokenClasses), served or handed back alike. Seeded on the images
+	// route for every class; 0 with the switch off (nothing is read then).
+	V1ImagesQueryToken *prometheus.CounterVec
 	// V1ModelsListSession counts the public `GET /api/v1/models` requests whose session cookie
 	// V1ListAnonSessions read, by what the cookie resolved to (feed_go_v1_models_list_session_total:
 	// endpoint, class: V1ModelsListSessionClasses), served or handed back alike, so the share a signed-in
@@ -428,6 +437,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "feed_go_v1_models_list_key_total",
 			Help: "Public GET /api/v1/models requests carrying an API credential (an Authorization header or a token query value) decided with FEED_GO_V1_MODELS_SERVE_CREDENTIAL on, by key class: full (a cached full-scope personal key: handed back), scoped (any other cached key with no write due: answered signed out, unless the query names an own list), miss (no principal-cache entry: handed back), other (no bearer, a provider or service token, a malformed or repeated credential, or a cached entry the app would not answer from the cache: handed back); with FEED_GO_V1_MODELS_SERVE_SIGNED_IN on, a full-scope personal key is full-viewer (its user read: answered as that viewer, or handed back under a v1-models-signed-in-* or v1-models-key-own-list reason), full-no-session (a banned or memorialized user, the moderation account, or with FEED_GO_APIKEY_SESSION_HUB_FETCH a user the auth hub does not know: answered signed out) or full (its user not read here: handed back under its own reason). Counted whatever the outcome.",
 		}, []string{EndpointLabel, "class"}),
+		V1ImagesQueryToken: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_v1_images_query_token_total",
+			Help: "Public GET /api/v1/images requests carrying a token query value and no Authorization header, read with FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN on, by class: full (a cached full-scope personal key: decided as the same key in the header), scoped (any other cached key: decided as the header key), miss (no principal-cache entry and no ApiKey row to fill it from, possibly the webhook token, or a failed read: handed back v1-images-query-token-miss), signed-out (a provider or service token: answered signed out, or handed back v1-images-query-token-cookie with a session cookie), other (several token values, an ambiguous escape, a malformed value, or a cached entry the app would not answer from the cache: handed back). Counted whatever the outcome.",
+		}, []string{EndpointLabel, "class"}),
 		V1ModelsListSession: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_v1_models_list_session_total",
 			Help: "Public GET /api/v1/models requests carrying a session cookie and no API credential, read with FEED_GO_V1_MODELS_SERVE_SESSION_ANON on, by what the cookie resolved to: unresolved (nobody: a token that does not verify, a revoked one, the moderation account's, a memorialized account's, or no cookie under the host's names: answered signed out), resolved (a user, FEED_GO_V1_MODELS_SERVE_SIGNED_IN off: handed back v1-models-session), banned (a banned user: handed back v1-models-session-banned, the app answers 403), error (the resolve fell back, e.g. a session-cache miss: handed back under its own reason), signed-in (a user, with FEED_GO_V1_MODELS_SERVE_SIGNED_IN on: answered as that viewer, or handed back under a v1-models-signed-in-* reason; resolved is then never counted). Counted whatever the outcome.",
@@ -439,6 +452,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		FeedRetry: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_feed_retry_total",
 			Help: "image.getInfinite feed-service calls that failed as the app's 503 with FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE on, by what became of the one retry: recovered (the second call answered 200), failed (it failed again: the 503), other (another answer, handled as before), handed_back (too little of the request budget left for a whole call: handed back, the app's call is the retry), short_recovered (less than a whole call left, so a short second call was made with the time left under FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME, and it answered 200), short_handed_back (that short call failed too: handed back as before).",
+		}, []string{EndpointLabel, "outcome"}),
+		HydrateRetry: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_feed_hydrate_retry_total",
+			Help: "image.getImagesAsPostsInfinite feed pages whose ids the replica hydrated none of, read once more after a pause with FEED_GO_AS_POSTS_FEED_HYDRATE_RETRY on, by outcome: rescued (the second read found rows: replica lag), still_empty (it found none either: the empty page with the feed's cursor, as Node answers), error (the second read failed or the request ended), skipped (no retry: the request already spent its one, or its deadline left too little; handed back as feed-hydrate-empty).",
 		}, []string{EndpointLabel, "outcome"}),
 		MetricsFullWait: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_metrics_full_wait_total",
@@ -564,7 +581,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		m.ShadowPhase, m.ShadowPhaseCPU, m.ShadowPhaseSolo, m.ShadowPhaseSoloWall,
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
 		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.CacheWrites, m.BearerLastUsed, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
-		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.ShadowServable, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession)
+		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.HydrateRetry, m.ShadowServable, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession, m.V1ImagesQueryToken)
 	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite} {
 		for _, entry := range []string{TRPCEntryTRPCGo, TRPCEntryNodePath} {
 			for _, sess := range []string{TRPCEntrySessionCookie, TRPCEntrySessionNone} {
@@ -578,11 +595,17 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	for _, o := range feed.RetryOutcomes {
 		m.FeedRetry.WithLabelValues(EndpointInfinite, o)
 	}
+	for _, o := range feed.HydrateRetryOutcomes {
+		m.HydrateRetry.WithLabelValues(EndpointAsPosts, o)
+	}
 	for _, e := range []string{EndpointInfinite, EndpointModelGetAll, EndpointV1Models, EndpointV1Images} {
 		m.ParityLongRefused.WithLabelValues(e)
 	}
 	for _, c := range auth.ListKeyClasses {
 		m.V1ModelsListKey.WithLabelValues(EndpointV1Models, c)
+	}
+	for _, c := range auth.ImagesQueryTokenClasses {
+		m.V1ImagesQueryToken.WithLabelValues(EndpointV1Images, c)
 	}
 	for _, c := range V1ModelsListSessionClasses {
 		m.V1ModelsListSession.WithLabelValues(EndpointV1Models, c)

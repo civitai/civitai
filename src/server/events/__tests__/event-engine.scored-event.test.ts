@@ -18,6 +18,10 @@ import { EVENT_DECORATION_DEFINITIONS } from '~/shared/constants/event-decoratio
 import { testerFlag } from '~/test-utils/testerFlagFake';
 import { teamBalanceKeys } from '~/server/events/team-balance';
 import { createLuaRedis, type LuaRedis } from '~/server/utils/__tests__/redis-lua-harness';
+import {
+  TREE_FARM_2026_EVENT,
+  TREE_FARM_2026_STARTS_AT,
+} from '~/shared/constants/treefarm2026.constants';
 
 const { mockCreateNotification, mockRefresh, mockScoring, mockReferee, mockSync } = vi.hoisted(
   () => ({
@@ -280,6 +284,18 @@ describe('end-of-event cleanup', () => {
 
     expect(anyWrite()).toEqual([0, 0, 0, 0, 0]);
     expect(redisMock.redis.set).not.toHaveBeenCalled();
+  });
+
+  it('builds no donor leaderboard for an event with no teams (Tree Farm), and does not throw', async () => {
+    const mid = new Date(TREE_FARM_2026_STARTS_AT.getTime() + 24 * 60 * 60 * 1000);
+    expect(events.find((e) => e.name === TREE_FARM_2026_EVENT)?.teams).toEqual([]);
+
+    await expect(eventEngine.updateLeaderboard(mid)).resolves.not.toThrow();
+
+    const treeFarmWrites = dbMock.dbWrite.$executeRawUnsafe.mock.calls.filter(([sql]) =>
+      String(sql).includes(TREE_FARM_2026_EVENT)
+    );
+    expect(treeFarmWrites).toEqual([]);
   });
 
   it('keeps an ended event eligible for cleanup for exactly 7 days', () => {

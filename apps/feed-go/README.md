@@ -55,7 +55,11 @@ the second call the app would have made after a hand-back (`feed_go_feed_retry_t
 request budget leaves no time for that retry, the request is still handed back (`handed_back`) unless
 `FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME=true` too (default off): then a short second call
 is made first with the time left, when at least 500 ms is (`short_recovered`), and a failure of it is
-handed back as before (`short_handed_back`; DESIGN.md §14.11). With
+handed back as before (`short_handed_back`; DESIGN.md §14.11). On the gallery route a feed page
+whose ids the replica hydrates none of is the `feed-hydrate-empty` fallback unless
+`FEED_GO_AS_POSTS_FEED_HYDRATE_RETRY=true` (default off): then the same replica is read once more after
+a 150 ms pause, and a second empty read is the empty page with the feed's cursor Node answers after its
+own rescue read (`feed_go_feed_hydrate_retry_total`: `rescued`, `still_empty`, `error`). With
 `FEED_GO_SERVE_CRAWLERS=true` (default off) the three tRPC feed routes decide a crawler user agent's
 verified-crawler header as the app does (the user agent, the client address, the crawlers' published
 ranges) and compute a verified crawler's answer, instead of handing it to the app
@@ -196,7 +200,15 @@ body, and a user (`v1-models-session`) or a banned user (`v1-models-session-bann
 `FEED_GO_V1_MODELS_SERVE_SESSION_ANON` or `FEED_GO_V1_MODELS_SERVE_CREDENTIAL`), a session user and a
 full-scope personal key's user are answered here as the viewer; a moderator, an own list, a `username`
 filter that may name the viewer and file preferences not read here are handed back under their own
-`v1-models-signed-in-*` reasons (DESIGN.md §16.14). A list request
+`v1-models-signed-in-*` reasons (DESIGN.md §16.14). On `GET /api/v1/images`,
+`FEED_GO_V1_IMAGES_SERVE_BEARER` answers an Authorization key, and `FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN`
+(default off; needs `FEED_GO_V1_IMAGES_SERVE_BEARER` and `FEED_GO_BEARER_AUTH`) a `?token=` sent with
+no Authorization header: a principal-cache hit is decided as the same key in the header, a provider
+or service token is answered signed out, a miss is filled from the primary as the header key's miss is
+(`FEED_GO_BEARER_KEY_MISS_FILL`), and a value with no ApiKey row (it may be the webhook token, a secret
+this service does not hold), a failed read and every other shape are handed back under a
+`v1-images-query-token-*` reason
+(DESIGN.md §13.8.1; `feed_go_v1_images_query_token_total` counts the classes). A list request
 with a text `query` is answered from the search index the Node app reads (`SEARCH_HOST`,
 `SEARCH_API_KEY`, `MEILI_CALL_TIMEOUT_MS` capped at 2.5 s, the `MEILI_CIRCUIT_*` breaker settings)
 only with `FEED_GO_V1_MODELS_SERVE_QUERY` on (default off: `v1-models-query`; DESIGN.md §16.11); a
