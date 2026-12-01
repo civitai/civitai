@@ -353,8 +353,9 @@ describe('the SQL the sweep runs', () => {
     await sweepAcceptedCrucibleEntries([subscriber()]);
     const query = sqlOf(dbMock.dbRead.$queryRaw.mock.calls[0] as unknown[]);
 
-    expect(squash(query.sql)).toMatch(/^SELECT c\.id, .* FROM "Crucible" c WHERE/);
-    expect(squash(query.sql)).toContain('c."startingImageMode"');
+    expect(squash(query.sql)).toMatch(
+      /^SELECT c\.id, c\."eventTags", c\."startingImageMode" FROM "Crucible" c WHERE/
+    );
     expect(bound(query, 'c."eventTags" && ?::text[]')).toEqual([TAG]);
     expect(bound(query, 'c.status = ?::"CrucibleStatus"')).toBe('Active');
     expect(squash(query.sql)).toContain('AND c."endAt" > now()');

@@ -291,16 +291,18 @@ describe('getCrucibleStartingImagesForViewer', () => {
     ...extra,
   });
 
+  const visible = {
+    userId: OWNER,
+    nsfwLevel: 1 | 8,
+    textNsfw: false,
+    ingestion: 'Scanned',
+    takenDownAt: null,
+    startingImageMode: 'flag',
+    image: { ingestion: 'Scanned', nsfwLevel: 1, needsReview: null, tosViolation: false },
+  };
+
   beforeEach(() => {
-    dbMock.dbRead.crucible.findUnique.mockResolvedValue({
-      userId: OWNER,
-      nsfwLevel: 1 | 8,
-      textNsfw: false,
-      ingestion: 'Scanned',
-      takenDownAt: null,
-      startingImageMode: 'flag',
-      image: { ingestion: 'Scanned', nsfwLevel: 1, needsReview: null, tosViolation: false },
-    });
+    dbMock.dbRead.crucible.findUnique.mockResolvedValue(visible);
     dbMock.dbRead.imageConnection.findMany.mockResolvedValue([
       { entityId: 7, image: image(1, 1) },
       { entityId: 7, image: image(2, 8) },
@@ -318,6 +320,39 @@ describe('getCrucibleStartingImagesForViewer', () => {
       userId: 77,
     });
     expect(x.images.map((i) => i.id)).toEqual([1, 2]);
+  });
+
+  // Same visibility as the crucible's own page (assertCrucibleVisible).
+  it.each([
+    ['taken down', { takenDownAt: new Date() }, {}],
+    ['still being scanned', { ingestion: 'Pending' }, {}],
+    ['off-site on the green site', {}, { isGreen: true }],
+    ['by a creator the viewer is blocked from', {}, { blockedCreatorIds: [OWNER] }],
+  ])('is not found for a crucible %s', async (_, crucibleOverrides, viewer) => {
+    dbMock.dbRead.crucible.findUnique.mockResolvedValue({ ...visible, ...crucibleOverrides });
+    await expect(
+      getCrucibleStartingImagesForViewer({ crucibleId: 7, browsingLevel: 1, userId: 77, ...viewer })
+    ).rejects.toThrow('Crucible not found');
+    // A moderator still sees it.
+    await expect(
+      getCrucibleStartingImagesForViewer({
+        crucibleId: 7,
+        browsingLevel: 1,
+        userId: MOD,
+        isModerator: true,
+        ...viewer,
+      })
+    ).resolves.toMatchObject({ hiddenCount: expect.any(Number) });
+  });
+
+  it('sends nothing for a crucible with no starting-image check', async () => {
+    dbMock.dbRead.crucible.findUnique.mockResolvedValue({
+      ...visible,
+      startingImageMode: null,
+    });
+    await expect(
+      getCrucibleStartingImagesForViewer({ crucibleId: 7, browsingLevel: 1, userId: 77 })
+    ).resolves.toEqual({ images: [], hiddenCount: 0 });
   });
 
   it('never sends a mature starting image to a green-site viewer', async () => {

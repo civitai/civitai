@@ -111,4 +111,17 @@ describe('a hosted model 5xx', () => {
     await expect(call()).rejects.toThrow(/^Civitai LLM error 503/);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+
+  it('stops after its tries when the 5xx persists', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    fetchMock.mockResolvedValue(Response.json({ error: 'down' }, { status: 503 }));
+    await expect(
+      civitaiLLM!.getJsonCompletionWithUsage({
+        model: 'civitai/test-model',
+        messages: [{ role: 'user', content: 'x' }],
+        retries: 1,
+      })
+    ).rejects.toThrow(/^Civitai LLM error 503/);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
 });

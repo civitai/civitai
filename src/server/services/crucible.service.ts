@@ -165,6 +165,7 @@ import { crucibleEloRedis } from '~/server/redis/crucible-elo.redis';
 import { Tracker } from '~/server/clickhouse/client';
 import { createLogger } from '~/utils/logging';
 import { createNotification } from '~/server/services/notification.service';
+import { isImageOwner } from '~/server/services/util.service';
 import { resolveCoverImageId } from '~/server/services/cover-image.service';
 import { getEngineRefusal } from '~/shared/utils/remix-tier';
 import {
@@ -883,8 +884,7 @@ export const createCrucible = async ({
 const STARTING_IMAGES_IMAGE_ONLY = 'Starting images are for image crucibles only.';
 
 async function assertOwnStartingImage(imageId: number, userId: number) {
-  const image = await dbRead.image.findUnique({ where: { id: imageId }, select: { userId: true } });
-  if (image?.userId !== userId)
+  if (!(await isImageOwner({ userId, imageId, allowMods: false })))
     throw throwAuthorizationError('Starting images must be your own images.');
 }
 
