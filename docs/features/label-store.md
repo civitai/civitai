@@ -97,8 +97,8 @@ question's `votesToResolve`, not unanimous), so the store's `consensus` computes
 Knights verdicts (`apps/knights/src/lib/server/conversion/verdict-labels.ts`), behind `KNIGHTS_VERDICT_LABELS`: one `knight`
 label per settled rating verdict once it is written back, question `image.rating` v1, value the settled level, labeller ref
 `knights:verdict`, ref `KnightsVerdict:<itemId>:<value>`. Only images the Knights image gate calls servable are labelled,
-and a verdict re-rated because no stage agreed gets none. The writer only checks the `image.rating` rule (one label, not
-unanimous) and writes nothing while it is missing or different: the rule is created by hand, since adding or changing it
+and a verdict re-rated because no stage agreed gets none. The writer checks that the `image.rating` rule has the expected
+settings and writes nothing while it is missing or different: the rule is created by hand, since adding or changing it
 moves the consensus of every label on that question. The backlog's first batch runs by hand with
 `pnpm --filter @civitai/knights-app run verdict-label-batch` (dry run, `--apply`, `--rerun-check`, and `--print-undo`, the SQL
 that deletes the labels an apply wrote, by their refs; turn the switch off before running it). The undo is one transaction,
