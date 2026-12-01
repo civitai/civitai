@@ -703,6 +703,21 @@ describe('getDailyStatus', () => {
     expect((await at(D3)).shieldCoversToday).toBe(false); // the shield is already spoken for
   });
 
+  it("says when a shield kept the streak through yesterday, once today's Watch is done", async () => {
+    await seedPlayer(pg, 1);
+    await completeWatchOn(1, D1);
+    const at = (day: string) =>
+      getDailyStatus(db, { playerId: 1, rank: 'Knight', level: 1, now: NOON(day) });
+    expect((await at(D1)).shieldKeptStreak).toBe(false);
+    expect((await at(D3)).shieldKeptStreak).toBe(false); // D2 missed, today's Watch not done yet
+
+    await completeWatchOn(1, D3);
+
+    expect(await at(D3)).toMatchObject({ streak: 2, shieldKeptStreak: true });
+    await completeWatchOn(1, D4);
+    expect((await at(D4)).shieldKeptStreak).toBe(false);
+  });
+
   it('works for a player who has not voted yet', async () => {
     await seedPlayer(pg, 1);
     expect(

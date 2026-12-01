@@ -102,7 +102,13 @@
           <b>{daily.streak} {daily.streak === 1 ? 'day' : 'days'}</b>
         </p>
         <p class="sub">
-          {daily.shieldCoversToday ? 'Shield covers today' : daily.shields > 0 ? 'Weekly shield ready' : 'No shield held'}
+          {daily.shieldKeptStreak
+            ? 'Your shield kept your streak'
+            : daily.shieldCoversToday
+            ? 'Shield covers today'
+            : daily.shields > 0
+            ? `Shields: ${daily.shields}/${daily.maxShields}`
+            : 'No shield held'}
         </p>
       </div>
       <div>

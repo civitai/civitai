@@ -46,7 +46,7 @@
         <p>
           <strong>{notice.title}</strong>
           {notice.message}
-          {#if notice.consequence === 'smite'}
+          {#if notice.consequence === 'smite' || notice.consequence === 'shielded'}
             <span class="check-answers">
               You judged {notice.answerLabel}{#if notice.correctLabel}; the Order judged it {notice.correctLabel}{/if}.
             </span>

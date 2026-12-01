@@ -2,7 +2,7 @@ import { sql, type Kysely, type Transaction } from 'kysely';
 import { utc } from '@civitai/db/kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { DAILY, dailyGoldCapFor, goldWithinCap, shieldCapFor, streakBonusGold } from './config';
-import { dayLabel, dayStart, nextDayStart, utcDay, type Day } from './days';
+import { addDays, dayLabel, dayStart, nextDayStart, utcDay, type Day } from './days';
 import {
   advanceStreak,
   grantWeeklyShield,
@@ -99,6 +99,28 @@ export async function ensureKeeper(trx: Executor, playerId: number, today: Day) 
     .execute();
 }
 
+/**
+ * Spends one shield to block a game-issued smite, counting the week's grant and the rank's cap. False when none is held.
+ * Takes the KnightsPlayer row lock: call it after locking the player's NewOrderPlayer row, the order the vote path takes them.
+ */
+export async function spendShield(
+  trx: Executor,
+  { playerId, rank, now }: { playerId: number; rank: string; now: Date }
+): Promise<boolean> {
+  const today = utcDay(now);
+  await ensureKeeper(trx, playerId, today);
+  const stored = await readKeeper(trx, playerId, true);
+  if (!stored) return false;
+  const state = grantWeeklyShield(stored, today, shieldCapFor(rank));
+  if (state.shields <= 0) return false;
+  await trx
+    .updateTable('KnightsPlayer')
+    .set({ shields: state.shields - 1, shieldWeek: dateOf(state.shieldWeek) })
+    .where('playerId', '=', playerId)
+    .execute();
+  return true;
+}
+
 async function completeWatch(
   trx: Executor,
   playerId: number,
@@ -187,11 +209,24 @@ export type DailyStatus = {
   maxShields: number;
   /** Missing today would still leave the streak alive, because a shield will cover it. */
   shieldCoversToday: boolean;
+  /** Today's Watch kept the streak through a missed yesterday, so a shield was spent on it. */
+  shieldKeptStreak: boolean;
   /** Paid when today's Watch completes; what was paid once it has. */
   bonusGold: number;
   /** Names today's Watch in this career: a new day or a career reset starts a new one. */
   watch: string;
 };
+
+/** Whether the player completed the Watch of `day` in this career. */
+async function watchedOn(db: Executor, playerId: number, day: Day, startAt: Date) {
+  const row = await db
+    .selectFrom('KnightsPlayerDay')
+    .select('watchCompletedAt')
+    .where('playerId', '=', playerId)
+    .where('day', '=', dateOf(day))
+    .executeTakeFirst();
+  return watchStands(row?.watchCompletedAt ?? null, startAt);
+}
 
 export async function getDailyStatus(
   db: Executor,
@@ -214,6 +249,10 @@ export async function getDailyStatus(
   const watchDone = watchStands(row?.watchCompletedAt ?? null, startAt);
   const goldCap = dailyGoldCapFor(rank, level);
   const goldRecorded = row?.goldRecorded ?? 0;
+  const streak = liveStreak(state, today, cap);
+  // A streak past 1 that skipped yesterday can only have been kept by a shield.
+  const shieldKeptStreak =
+    watchDone && streak >= 2 && !(await watchedOn(db, playerId, addDays(today, -1), startAt));
 
   return {
     votes: sinceReset ?? row?.votes ?? 0,
@@ -222,10 +261,11 @@ export async function getDailyStatus(
     goldRecorded,
     goldCap,
     capReached: goldCap > 0 && goldRecorded >= goldCap,
-    streak: liveStreak(state, today, cap),
+    streak,
     shields: grantWeeklyShield(state, today, cap).shields,
     maxShields: cap,
     shieldCoversToday: shieldCoversToday(state, today, cap),
+    shieldKeptStreak,
     bonusGold:
       watchDone && row ? row.bonusGold : streakBonusGold(advanceStreak(state, today, cap).streak),
     watch: `${today}:${startAt.toISOString()}`,
