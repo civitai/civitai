@@ -58,6 +58,12 @@ describe('runSelector', () => {
     expect(calls.written).toEqual([[PREEMPT]]);
     // The gate-failed id is never sent to Qdrant.
     expect(calls.vectorIds).toEqual([[CONTROL, NO_VECTOR, PREEMPT]]);
+    expect(calls.audit).toEqual([
+      { imageId: CONTROL, decision: 'keep', applied: true },
+      { imageId: PREEMPT, decision: 'preempt', applied: true },
+      { imageId: GATE_FAILED, decision: 'gateFailed', applied: true },
+      { imageId: NO_VECTOR, decision: 'noVector', applied: true },
+    ]);
   });
 
   it('flag null: gate only; no Qdrant read, no head, no rows', async () => {

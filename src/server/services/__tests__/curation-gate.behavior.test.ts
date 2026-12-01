@@ -55,12 +55,12 @@ describe('gateKept', () => {
 
   it('keeps only ids passing both gate columns with no enabled excluded tag', async () => {
     const kept = await gateKept(all, [PRIVATE_TAG], query);
-    expect([...kept].sort()).toEqual([CONTROL, DISABLED_TAG]);
+    expect([...kept].sort((a, b) => a - b)).toEqual([CONTROL, DISABLED_TAG]);
   });
 
   it('applies the private tag list only when given (the control for the private leg)', async () => {
     const kept = await gateKept(all, [], query);
-    expect([...kept].sort()).toEqual([CONTROL, PRIVATE_TAGGED, DISABLED_TAG]);
+    expect([...kept].sort((a, b) => a - b)).toEqual([CONTROL, PRIVATE_TAGGED, DISABLED_TAG]);
   });
 });
 

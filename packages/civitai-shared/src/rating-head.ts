@@ -1,6 +1,6 @@
 /**
- * A linear softmax head over an image embedding, as `scripts/mod-v3/rating-head.mjs` trains it.
- * The weights are deployment config, never part of this repo.
+ * A linear softmax head over an image embedding. The weights are deployment config, never part of
+ * this repo.
  *
  * Format: `{ classes: string[], dimensions: D, W: number[] }`, row-major. Class k's weights are
  * W[k*(D+1) .. k*(D+1)+D-1] and its bias is W[k*(D+1)+D]. The input vector is L2-normalised first

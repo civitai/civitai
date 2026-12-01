@@ -1,6 +1,3 @@
--- ============================================================
--- KnightsImageGate: SELECT for the main app's read role
--- ============================================================
 -- NOT AUTO-APPLIED. Migrations in this repo are applied by hand (see CLAUDE.md -> Database).
 -- Dev first, then production, and only once the premise readback below passes.
 --
