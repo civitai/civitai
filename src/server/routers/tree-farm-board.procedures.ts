@@ -21,10 +21,16 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 type Ctx = { user?: { id: number; isModerator?: boolean }; cache?: { skip?: boolean } | null };
 
-/** 404 when the viewer cannot read the event; a viewer who sees more than a signed-out one is not edge-cached. */
-async function assertReadable(ctx: Ctx) {
-  const access = await getEventAccess(treefarm2026, ctx.user);
+/** 404 when the viewer cannot read the event. Every Tree Farm read goes through this one gate. */
+export async function assertTreeFarmReadable(user?: Ctx['user']) {
+  const access = await getEventAccess(treefarm2026, user);
   if (!canReadEvent(access)) throw throwNotFoundError();
+  return access;
+}
+
+/** A viewer who sees more than a signed-out one is not edge-cached. */
+async function assertReadable(ctx: Ctx) {
+  const access = await assertTreeFarmReadable(ctx.user);
   if (ctx.user && access !== (await getEventAccess(treefarm2026, undefined))) skipEdgeCache(ctx);
 }
 

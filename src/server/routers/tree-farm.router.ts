@@ -1,24 +1,18 @@
 import * as z from 'zod';
-import { getEventAccess } from '~/server/events/event-access';
 import {
   getFreshTreesCollectionId,
   getLine,
   getLineHealth,
 } from '~/server/events/tree-farm/line.service';
 import { getMyTreeFarm } from '~/server/events/tree-farm/tree-farm.service';
-import { treefarm2026 } from '~/server/events/treefarm2026.event';
 import { protectedProcedure, publicProcedure, router } from '~/server/trpc';
 import { domainServableLevels, viewerBrowsingLevel } from '~/server/utils/browsing-level';
-import { throwNotFoundError } from '~/server/utils/errorHandling';
-import { treeFarmBoardProcedures } from '~/server/routers/tree-farm-board.procedures';
+import {
+  assertTreeFarmReadable,
+  treeFarmBoardProcedures,
+} from '~/server/routers/tree-farm-board.procedures';
 import { toQueueImage } from '~/server/utils/queue-image';
-import { canReadEvent } from '~/shared/constants/event-access.constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
-
-async function assertReadable(user?: { id: number; isModerator?: boolean }) {
-  const access = await getEventAccess(treefarm2026, user);
-  if (!canReadEvent(access)) throw throwNotFoundError();
-}
 
 // Holiday Tree Farm (events/tree-farm). Hanging an ornament is the sticker placement mutation.
 export const treeFarmRouter = router({
@@ -28,7 +22,7 @@ export const treeFarmRouter = router({
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(z.object({ browsingLevel: z.number().int() }))
     .query(async ({ ctx, input }) => {
-      await assertReadable(ctx.user);
+      await assertTreeFarmReadable(ctx.user);
       const line = await getLine();
       const domainLevels = domainServableLevels(ctx);
       const viewerLevels = viewerBrowsingLevel(ctx, input.browsingLevel);
@@ -44,14 +38,14 @@ export const treeFarmRouter = router({
   getShipped: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .query(async ({ ctx }) => {
-      await assertReadable(ctx.user);
+      await assertTreeFarmReadable(ctx.user);
       return { collectionId: await getFreshTreesCollectionId() };
     }),
   // The viewer's ornaments of this event and which already hung today.
   getMine: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .query(async ({ ctx }) => {
-      await assertReadable(ctx.user);
+      await assertTreeFarmReadable(ctx.user);
       return getMyTreeFarm(ctx.user.id);
     }),
 });
