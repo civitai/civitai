@@ -23,6 +23,8 @@ export const MOD_ACTION = {
   casePartyView: 'case-party-view',
   casePartyAction: 'case-party-action',
   caseTick: 'case-tick',
+  blocklistAdd: 'blocklist-add',
+  blocklistRemove: 'blocklist-remove',
 } as const;
 
 /**
@@ -393,6 +395,57 @@ export const imageTagModerateResult = z.object({
 export type ImageTagModerateResult = z.infer<typeof imageTagModerateResult>;
 /** What the action answers: the result inside `modActionResponse`. */
 export const imageTagModerateResponse = z.object({ result: imageTagModerateResult });
+
+// blocklist-add / blocklist-remove (`MOD_ACTION.blocklistAdd`, `MOD_ACTION.blocklistRemove`) — add entries
+// to, or remove them from, one moderator blocklist through the `/blocklists` page's own checks and write
+// (`blocklist-edit.ts` in the moderator app): the row lock, the profanity floor, the protected scan tags,
+// the edit log and the mod activity row. `type` is checked against the page's lists there, not here.
+//
+// `blocklist*Request` is what a caller of the main app's `/api/mod/blocklist/*` sends; `blocklist*Input`
+// adds the acting moderator, asserted by the main app after its `/blocklists` page-access check. The
+// spoke resolves that moderator's grants itself.
+export const blocklistEditRequest = z.object({
+  type: z
+    .string()
+    .min(1)
+    .max(64)
+    .describe('The list, as the /blocklists tabs name it, e.g. ProfanityWord.'),
+  id: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(MAX_INT4)
+    .optional()
+    .describe('The row id you read. Absent acts on the row the list enforces.'),
+  entries: z
+    .array(z.string().trim().min(1).max(500))
+    .min(1)
+    .max(1000)
+    .describe('Entries exactly as stored; a removal matches them case-insensitively.'),
+});
+export const blocklistAddRequest = blocklistEditRequest.extend({
+  confirmImpact: z
+    .boolean()
+    .optional()
+    .describe('ProfanityWord only: add even though the entries match allowed words (else 409).'),
+});
+export type BlocklistAddRequest = z.infer<typeof blocklistAddRequest>;
+export type BlocklistRemoveRequest = z.infer<typeof blocklistEditRequest>;
+
+const actingModerator = { userId: z.number().int().positive().max(MAX_INT4) };
+export const blocklistAddInput = blocklistAddRequest.extend(actingModerator);
+export type BlocklistAddInput = z.infer<typeof blocklistAddInput>;
+export const blocklistRemoveInput = blocklistEditRequest.extend(actingModerator);
+export type BlocklistRemoveInput = z.infer<typeof blocklistRemoveInput>;
+
+/** What both actions answer inside `modActionResponse`: how many entries the row gained or lost. A
+ *  refusal is a 4xx with the page's own message, never `count: 0`. */
+export const blocklistEditResult = z.object({
+  count: z.number().int().positive(),
+  cacheStale: z.boolean(),
+});
+export type BlocklistEditResult = z.infer<typeof blocklistEditResult>;
+export const blocklistEditResponse = z.object({ result: blocklistEditResult });
 
 // Called by the main app's public /requests pages, signed out as well as in. Nothing here carries an
 // acting moderator: the submitter is a member of the public, so the spoke verifies Turnstile itself and
