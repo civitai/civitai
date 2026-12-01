@@ -652,6 +652,8 @@ export interface TrainingDetail {
   /** The training step's orchestrator ecosystem (e.g. `sdxl`) — what an epoch's blob AIR is scoped
    *  by. Absent on runs whose step carries none (older main-app runs). */
   ecosystem?: string;
+  /** The training engine (`kohya` / `ai-toolkit`) — picks the time-estimate rate. */
+  engine?: string;
   /** Sample media type — drives how samples render (image tiles, `<video>`, or a full-width `<audio>` card). */
   media: Media;
   /** Convenience: video-model samples are `<video>`. */
@@ -830,6 +832,7 @@ export function workflowToDetail(w: FetchedWorkflow): TrainingDetail | null {
     startedAt,
     completedAt,
     ecosystem: typeof input.ecosystem === 'string' && input.ecosystem ? input.ecosystem : undefined,
+    engine: typeof input.engine === 'string' && input.engine ? input.engine : undefined,
     media,
     isVideo: media === 'video',
     prompts,
