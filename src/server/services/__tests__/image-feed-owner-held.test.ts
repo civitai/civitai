@@ -53,6 +53,24 @@ async function pendingFeed(needsReview: string | null, isModerator: boolean) {
   return result.items.map((x) => ({ needsReview: x.needsReview, metadata: x.metadata }));
 }
 
+async function pendingBlockedFor(blockedFor: string, isModerator: boolean) {
+  rows.current = [{ ...heldRow(null), ingestion: 'Blocked', blockedFor }];
+  const result = await getAllImages({
+    asModerator: true,
+    asOwner: true,
+    limit: 20,
+    period: 'AllTime',
+    periodMode: 'published',
+    sort: 'Newest',
+    browsingLevel: 31,
+    include: [],
+    pending: true,
+    user: { id: isModerator ? 5 : OWNER, isModerator },
+    userId: OWNER,
+  } as unknown as Parameters<typeof getAllImages>[0]);
+  return result.items.map((x) => x.blockedFor);
+}
+
 beforeEach(() => {
   rows.current = [];
 });
@@ -66,6 +84,18 @@ describe("getAllImages: the owner's pending feed", () => {
     expect(await pendingFeed(needsReview, false)).toEqual([
       { needsReview: expected, metadata: { width: 10 } },
     ]);
+  });
+
+  // The query already drops such a row for a non-moderator; this pins the row cut on its own.
+  it.each([
+    ['a safety block', 'tos', null],
+    ['a hold the owner clears', 'AiNotVerified', 'AiNotVerified'],
+  ])('tells the owner of %s only a reason they can act on', async (_, blockedFor, expected) => {
+    expect(await pendingBlockedFor(blockedFor, false)).toEqual([expected]);
+  });
+
+  it('gives a moderator the block reason as stored', async () => {
+    expect(await pendingBlockedFor('tos', true)).toEqual(['tos']);
   });
 
   it('gives a moderator the hold and the rule as stored', async () => {

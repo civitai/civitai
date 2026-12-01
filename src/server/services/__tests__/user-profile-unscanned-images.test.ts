@@ -130,6 +130,23 @@ describe('getUserWithProfile — unscanned cover and avatar', () => {
     expect(user.profilePicture?.url).toBe('avatar-Scanned');
   });
 
+  it('serves the avatar without the rule keys in its metadata, to a moderator too', async () => {
+    setUser('Scanned');
+    (kysely.user as { profilePicture: Record<string, unknown> }).profilePicture.metadata = {
+      width: 1,
+      ruleId: 'rule-csam-1',
+      ruleReason: 'csam hold',
+      blockPublishedAppId: 7,
+    };
+    for (const viewer of [{}, { sessionUserId: VISITOR, isModerator: true }]) {
+      const user = await getUserWithProfile({ id: OWNER, ...viewer });
+      expect(user.profilePicture).toMatchObject({ url: 'avatar-Scanned', metadata: { width: 1 } });
+      expect(JSON.stringify(user.profilePicture)).not.toMatch(
+        /csam|ruleId|ruleReason|blockPublishedAppId/i
+      );
+    }
+  });
+
   it('withholds an unrated cover from a visitor and serves it to its owner', async () => {
     setUser('Scanned');
     (

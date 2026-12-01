@@ -38,6 +38,22 @@ describe('getProfilePictureOfUser', () => {
     expect((await getProfilePictureOfUser(db, 5))?.url).toBe('other-review');
   });
 
+  it('returns the picture without the rule keys in its metadata', async () => {
+    await pg.exec(
+      `UPDATE "Image" SET metadata = '{"width": 1, "ruleId": "rule-poi-1", "ruleReason": "poi hold", "blockPublishedAppId": 7}' WHERE id = 5`
+    );
+    try {
+      const picture = await getProfilePictureOfUser(db, 5);
+      expect(picture).toMatchObject({
+        url: 'other-review',
+        metadata: { width: 1 },
+      });
+      expect(JSON.stringify(picture)).not.toMatch(/poi|ruleId|ruleReason|blockPublishedAppId/i);
+    } finally {
+      await pg.exec(`UPDATE "Image" SET metadata = NULL WHERE id = 5`);
+    }
+  });
+
   it('returns no picture held csam or minor, nor one for a user without a picture', async () => {
     expect(await getProfilePictureOfUser(db, 2)).toBeNull();
     expect(await getProfilePictureOfUser(db, 4)).toBeNull();
