@@ -105,9 +105,9 @@ func jsLowerToASCII(s string) (string, bool) {
 		case r == '\u212A':
 			b.WriteByte('k')
 		case r >= 'A' && r <= 'Z':
-			b.WriteByte(byte(r) + ('a' - 'A'))
+			b.WriteRune(r + ('a' - 'A'))
 		case r < 0x80:
-			b.WriteByte(byte(r))
+			b.WriteRune(r)
 		default:
 			return "", false
 		}

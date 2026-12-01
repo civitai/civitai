@@ -69,6 +69,9 @@ func TestServeListOwnUsername(t *testing.T) {
 			w := ownWorld()
 			w.usernames["viewer_a"] = 4242
 			w.usernames["artist_one"] = 1001
+			// The filters the non-ASCII rows name (the lookup finds a user for each, as for viewer_a).
+			w.usernames["vewer_a"] = 4242
+			w.usernames["kelvin"] = 4242
 			d := w.deps(t)
 			d.Config.ServeOwnUsername = c.on
 			ans, err := ServeList(context.Background(), d, d.Sources,
