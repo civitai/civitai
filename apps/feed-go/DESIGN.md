@@ -4684,7 +4684,9 @@ answered with a session cookie too, as Node reads no cookie once it has a bearer
 
 **Window.** A key created between this service's primary read and the moment Node would have read it is
 answered signed out here and signed in by Node; the same window exists, the other way round, for every
-filled key, and the serve-parity sampler replays these answers with their credential.
+filled key. Only the list's answers are replayed by the serve-parity sampler with their credential (class
+`api-key-signed-out`); the images answers class as `api-key-anon` and the `[id]` answers carry an Authorization
+header, so both are skipped (`skipped_credential`): nothing compares them against Node.
 
 **Metrics.** `feed_go_v1_unknown_key_total{feed_endpoint, outcome}` counts every such key on the three
 routes, on or off: `signed-out` (answered, or then handed back as any signed-out key would be, e.g. an own
