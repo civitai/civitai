@@ -120,7 +120,6 @@ beforeEach(() => {
   mocks.letServerAnswer = () => undefined;
 });
 
-/** Holds the "server" until `mocks.letServerAnswer()`. */
 const holdServer = () => {
   mocks.serverOpen = new Promise<void>((resolve) => (mocks.letServerAnswer = resolve));
 };
@@ -180,6 +179,26 @@ describe('Start a story item is ready when the menu opens', () => {
     await page.getByRole('button', { name: 'kebab' }).click();
     await expect.element(page.getByRole('menuitem', { name: 'Other' })).toBeVisible();
     expect(offered()).toBe(true);
+  });
+
+  // Away from where the last test left the pointer, so only the event under test can start it.
+  test.each([
+    ['focus', (el: HTMLElement) => el.focus()],
+    [
+      'pointer down',
+      (el: HTMLElement) => el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })),
+    ],
+  ])('%s on the kebab starts the fetch', async (_name, act) => {
+    renderWithProviders(
+      <div style={{ marginLeft: 600, marginTop: 300 }}>
+        <Kebab />
+      </div>
+    );
+    const kebab = page.getByRole('button', { name: 'kebab' });
+    await expect.element(kebab).toBeVisible();
+    expect(mocks.fetches).not.toHaveBeenCalled();
+    act(kebab.element() as HTMLElement);
+    await vi.waitFor(() => expect(mocks.fetches).toHaveBeenCalledTimes(1));
   });
 
   test('control: with nothing prefetched the item arrives only after the round trip', async () => {
