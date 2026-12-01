@@ -166,8 +166,7 @@ describe('relevance search with semantic matches', () => {
     expect(second).toEqual({ ids: [22, 23], nextCursor: undefined });
   });
 
-  // Who may search songs at all: docs/features/music.md (`canSeeSongs`). The owner-only view stays
-  // textual, and the flag is the semantic rollout switch.
+  // Owner-only search stays textual; the flag is the semantic rollout switch.
   it('stays textual with the flag off, for another sort, without a query, or owner-only', async () => {
     const { source, calls } = semanticSource([21]);
     await search(source, {}, { semantic: false });

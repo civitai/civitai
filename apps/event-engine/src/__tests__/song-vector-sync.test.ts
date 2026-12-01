@@ -42,6 +42,8 @@ async function withDb(seed: string, run: (pg: Pg) => Promise<void>) {
   }
 }
 
+// Pins SONG_ELIGIBLE_SQL (a superset of the text index's songSearchEligibleWhere) and the clean
+// lyrics rule getSongLyrics reads.
 describe('song documents, against the real query', () => {
   test('carry title, creator, genre, owner tags and clean lyrics, in that order', async () => {
     await withDb(
