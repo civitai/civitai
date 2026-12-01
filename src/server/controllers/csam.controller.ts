@@ -9,7 +9,7 @@ import {
 import { BanReasonCode } from '~/server/common/enums';
 import { dbWrite } from '~/server/db/client';
 import type { CsamReportType } from '~/shared/utils/prisma/enums';
-import { CSAM_IMAGE_FILING_NO_IMAGE_REFUSAL } from '~/shared/constants/csam-context.constants';
+import { csamImageFilingNoImageRefusal } from '~/server/services/csam-private-contact';
 import { logToAxiom } from '~/server/logging/client';
 import {
   FlaggedConsumerFetchError,
@@ -70,10 +70,10 @@ export const CSAM_HELD_MEDIA_COPY_FAILED_MESSAGE =
  */
 export async function refuseImageFilingWithoutImages(type: CsamReportType, imageIds: number[]) {
   if (type !== 'Image') return;
-  if (!imageIds.length) throwBadRequestError(CSAM_IMAGE_FILING_NO_IMAGE_REFUSAL);
+  if (!imageIds.length) throwBadRequestError(await csamImageFilingNoImageRefusal());
   // primary: a replica may lag an image's removal, and this gates removing the account
   const existing = await dbWrite.image.count({ where: { id: { in: imageIds } } });
-  if (!existing) throwBadRequestError(CSAM_IMAGE_FILING_NO_IMAGE_REFUSAL);
+  if (!existing) throwBadRequestError(await csamImageFilingNoImageRefusal());
 }
 
 /** The report plus everything it triggers. Split from the tRPC handler so `/api/mod/csam/*` can reach

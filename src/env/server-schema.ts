@@ -883,6 +883,9 @@ export const serverSchema = z
     CSAM_BUCKET_NAME: z.string().default(''),
     CSAM_UPLOAD_REGION: z.string().default(''),
     CSAM_UPLOAD_ENDPOINT: z.string().default(''),
+    // Who a moderator tells privately about what a CSAM report can't carry. SERVER ONLY: it is rendered
+    // into mod-only responses and must never ship in the client bundle. Empty falls back to a role and alerts mods.
+    CSAM_PRIVATE_CONTACT: z.string().default(''),
     // Personal-data export archives: a private bucket of their own (short lifecycle), never a
     // prefix of another. All optional: the export job logs an error and builds nothing without them.
     PERSONAL_DATA_EXPORT_ENDPOINT: z.string().default(''),
