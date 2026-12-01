@@ -127,6 +127,8 @@ if (state.requested !== ids.length) throw new Error('labels changed since the ru
 if (!resume) {
   writeFileSync(idPath, '');
   writeFileSync(vecPath, '');
+  // Before any call, so a first call that fails still leaves every file the manifest hashes.
+  writeFileSync(statePath, JSON.stringify(state));
 }
 
 let run = 0;
@@ -168,6 +170,11 @@ try {
   }
 } catch (err) {
   failure = err;
+  // First, so nothing after it can hide why the run stopped.
+  console.error(
+    `stopped: ${err.name}: ${err.message}`,
+    err.cause ? `(cause: ${err.cause.code ?? err.cause.message})` : ''
+  );
 }
 logProgress();
 
