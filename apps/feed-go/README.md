@@ -208,7 +208,13 @@ or service token is answered signed out, a miss is filled from the primary as th
 (`FEED_GO_BEARER_KEY_MISS_FILL`), and a value with no ApiKey row (it may be the webhook token, a secret
 this service does not hold), a failed read and every other shape are handed back under a
 `v1-images-query-token-*` reason
-(DESIGN.md §13.8.1; `feed_go_v1_images_query_token_total` counts the classes). A list request
+(DESIGN.md §13.8.1; `feed_go_v1_images_query_token_total` counts the classes).
+`FEED_GO_V1_ANSWER_UNKNOWN_KEY` (default off; needs `FEED_GO_BEARER_AUTH`, and acts only with
+`FEED_GO_BEARER_KEY_MISS_FILL`) answers an API key the primary has no ApiKey row for on all three v1
+routes as Node does, with the signed-out body and the credentialed headers, instead of handing it back
+(`bearer-key-unknown`); a `?token=` sent with a session cookie is still handed back
+(`v1-unknown-key-cookie`, it may be the webhook token) (DESIGN.md §16.15;
+`feed_go_v1_unknown_key_total`). A list request
 with a text `query` is answered from the search index the Node app reads (`SEARCH_HOST`,
 `SEARCH_API_KEY`, `MEILI_CALL_TIMEOUT_MS` capped at 2.5 s, the `MEILI_CIRCUIT_*` breaker settings)
 only with `FEED_GO_V1_MODELS_SERVE_QUERY` on (default off: `v1-models-query`; DESIGN.md §16.11); a
