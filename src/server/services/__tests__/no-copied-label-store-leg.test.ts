@@ -102,7 +102,7 @@ describe('the gate and the label store take their legs from one definition', () 
     for (const name of ['labelStoreHeldSql', 'imagePredicateSql'])
       expect(slice(source, `function ${name}`, '\n}\n')).not.toMatch(KYSELY_LEG);
     expect(legs(source, 'labelStoreHeldSql')).toBe(
-      "...imageNotCsamHeld(), sql<SqlBool>`NOT ${sql.raw(ownerHeldImageSql('img'))}`, ...LABEL_STORE_EXCLUSIONS.map((name) => skillCheckExclusion(name)(eb)), minorSignalScan(eb), minorSignalLevel(eb), sql<SqlBool>`NOT ${sql.raw(heldPHashTwinSql('img'))}`, sql<SqlBool>`NOT ${sql.raw(postHeldImageSql('img'))}`, sql<SqlBool>`NOT ${sql.raw(minorSafetyBannedOwnerSql('img'))}`,"
+      "...imageNotCsamHeld(), sql<SqlBool>`NOT ${sql.raw(ownerHeldImageSql('img'))}`, ...LABEL_STORE_EXCLUSIONS.map((name) => skillCheckExclusion(name)(eb)), minorSignalScan(eb), minorSignalLevel(eb), sql<SqlBool>`NOT ${sql.raw(heldPHashTwinSql('img'))}`, ...notHeldByPostOrOwner(),"
     );
   });
 

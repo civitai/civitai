@@ -375,19 +375,19 @@ describe('a hold on its post, model or owner', () => {
     });
   });
 
-  describe('its model or version unpublished as mature-underage', () => {
-    it.each(['Model', 'ModelVersion'])(
-      '%s: leaves training, and returns when republished',
-      async (table) => {
-        await run(
-          `UPDATE "${table}" SET "meta" = '{"unpublishedReason": "${MATURE_UNDERAGE_REASON}"}'`
-        );
-        await expectHeldAtReadTime();
+  describe('its model or version unpublished for a minor reason', () => {
+    it.each([
+      ['Model', MATURE_UNDERAGE_REASON],
+      ['ModelVersion', MATURE_UNDERAGE_REASON],
+      ['Model', 'photo-real-underage'],
+      ['ModelVersion', 'photo-real-underage'],
+    ])('%s %s: leaves training, and returns when republished', async (table, reason) => {
+      await run(`UPDATE "${table}" SET "meta" = '{"unpublishedReason": "${reason}"}'`);
+      await expectHeldAtReadTime();
 
-        await run(`UPDATE "${table}" SET "meta" = NULL`);
-        expect(await trainable()).toEqual(IN);
-      }
-    );
+      await run(`UPDATE "${table}" SET "meta" = NULL`);
+      expect(await trainable()).toEqual(IN);
+    });
 
     it('a model unpublished for another reason holds nothing (the control)', async () => {
       await run(`UPDATE "Model" SET "meta" = '{"unpublishedReason": "other"}'`);
@@ -413,6 +413,45 @@ describe('a hold on its post, model or owner', () => {
 
     it('a hold on another post holds nothing (the control)', async () => {
       await hold('Post', POST + 1);
+      expect(await trainable()).toEqual(IN);
+    });
+  });
+
+  // A confirmed hold on a draft post, or on a post its owner republished, leaves no unpublish reason to read.
+  describe('a live CSAM hold on its post or model, with no unpublish reason', () => {
+    const hold = (entityType: string, entityId: number, label: string, status: string) =>
+      run(`INSERT INTO "TextScanHold" ("entityType", "entityId", "label", "status", "textHash", "text", "reason", "updatedAt")
+           VALUES ('${entityType}', ${entityId}, '${label}', '${status}', 'h', 't', 'r', now())`);
+
+    it.each([
+      ['Image', IMAGE, 'Confirmed'],
+      ['Post', POST, 'Confirmed'],
+      ['Model', 5, 'Pending'],
+      ['Model', 5, 'Confirmed'],
+    ])('%s %s %s: leaves training, and returns when dismissed', async (entityType, id, status) => {
+      await hold(entityType, id, 'csam', status);
+      await expectHeldAtReadTime();
+
+      await run(`UPDATE "TextScanHold" SET "status" = 'Dismissed'`);
+      expect(await trainable()).toEqual(IN);
+    });
+
+    it('a confirmed post hold whose removal stamp the owner cleared by republishing still holds', async () => {
+      await run(
+        `UPDATE "Post" SET "metadata" = '{"unpublishedReason": "${CSAM_HOLD_POST_UNPUBLISH_REASON}"}'`
+      );
+      await hold('Post', POST, 'csam', 'Confirmed');
+      await run(`UPDATE "Post" SET "metadata" = '{}'`);
+      await expectHeldAtReadTime();
+    });
+
+    it('a hold on another model holds nothing (the control)', async () => {
+      await hold('Model', 6, 'csam', 'Confirmed');
+      expect(await trainable()).toEqual(IN);
+    });
+
+    it('a model hold for another label holds nothing (the control)', async () => {
+      await hold('Model', 5, 'modelRules', 'Pending');
       expect(await trainable()).toEqual(IN);
     });
   });

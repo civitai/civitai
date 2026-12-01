@@ -68,21 +68,28 @@ export const BAN_REASONS_ALWAYS_REMOVING_MEDIA = [
 ] as const;
 /**
  * Whether the post of the "Image" row aliased `image` was removed by a CSAM text hold, has text CSAM-held
- * (`postTextCsamHeldText`), or belongs to a model or version unpublished as `mature-underage`. Unlike `heldUrlSql`, a
- * report covering the image releases nothing. Never NULL.
+ * (`postTextCsamHeldText`), belongs to a model or version unpublished for a `MINOR_UNPUBLISH_REASONS` reason, or the
+ * image, its post or its model is under a live CSAM text hold. The hold is read directly: a draft post or a republish
+ * carries no unpublish reason. Unlike `heldUrlSql`, a report covering the image releases nothing. Never NULL.
  */
 export function postHeldImageSql(image: string): string {
   if (!/^[a-z_][a-z0-9_]*$/i.test(image) || /^ph_/i.test(image))
     throw new Error(`Bad table alias: ${image}`);
+  const minorReasons = MINOR_UNPUBLISH_REASONS.map((reason) => `'${reason}'`).join(', ');
   return `EXISTS (SELECT 1 FROM "Post" ph_p
     LEFT JOIN "ModelVersion" ph_mv ON ph_mv.id = ph_p."modelVersionId"
     LEFT JOIN "Model" ph_mo ON ph_mo.id = ph_mv."modelId"
     WHERE ph_p.id = ${image}."postId" AND (
       ph_p.metadata ->> 'unpublishedReason' = '${CSAM_HOLD_POST_UNPUBLISH_REASON}'
-      OR ph_mv.meta ->> 'unpublishedReason' = '${MATURE_UNDERAGE_REASON}'
-      OR ph_mo.meta ->> 'unpublishedReason' = '${MATURE_UNDERAGE_REASON}'
+      OR ph_mv.meta ->> 'unpublishedReason' IN (${minorReasons})
+      OR ph_mo.meta ->> 'unpublishedReason' IN (${minorReasons})
       OR EXISTS (SELECT 1 FROM "PostText" ph_t
         WHERE ph_t."postId" = ph_p.id AND ${postTextCsamHeldText('ph_t')})
+      OR EXISTS (SELECT 1 FROM "TextScanHold" ph_h
+        WHERE ((ph_h."entityType" = 'Image' AND ph_h."entityId" = ${image}.id)
+          OR (ph_h."entityType" = 'Post' AND ph_h."entityId" = ph_p.id)
+          OR (ph_h."entityType" = 'Model' AND ph_h."entityId" = ph_mo.id))
+          AND ${liveCsamTextHoldText('ph_h')})
     ))`;
 }
 

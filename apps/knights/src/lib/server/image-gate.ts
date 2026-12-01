@@ -44,19 +44,31 @@ export const IMAGE_GATE_COLUMNS = [
 ] as const;
 export type ImageGateColumn = (typeof IMAGE_GATE_COLUMNS)[number];
 
+/** A hold on the image's post, model or owner. Only ever ANDed in: it narrows every column and loosens none. */
+const notHeldByPostOrOwner = (): Expression<SqlBool>[] => [
+  sql<SqlBool>`NOT ${sql.raw(postHeldImageSql('img'))}`,
+  sql<SqlBool>`NOT ${sql.raw(minorSafetyBannedOwnerSql('img'))}`,
+];
+const narrowed =
+  (column: (eb: Builder) => Expression<SqlBool>) =>
+  (eb: Builder): Expression<SqlBool> =>
+    eb.and([column(eb), ...notHeldByPostOrOwner()]);
+
 /**
  * What each column answers, read from the tables themselves. "KnightsImageGate" is this, compiled
  * (`imageGateViewSql`). The moderator app keeps reading the tables directly; the main app reads the
  * view only for the auto-feature selector (see Two readers above).
  */
 export const imageGateColumns: Record<ImageGateColumn, (eb: Builder) => Expression<SqlBool>> = {
-  servable: servableImageFromTables,
-  sweepServable: servableImageContentFromTables,
-  skillCheckEligible: (eb) =>
-    eb.and([servableImageFromTables(eb), ...gateExclusions(false).map((clause) => clause(eb))]),
-  skillCheckLasting: (eb) =>
-    eb.and([servableImageFromTables(eb), ...gateExclusions(true).map((clause) => clause(eb))]),
-  modReviewContent: modReviewContentFromTables,
+  servable: narrowed(servableImageFromTables),
+  sweepServable: narrowed(servableImageContentFromTables),
+  skillCheckEligible: narrowed((eb) =>
+    eb.and([servableImageFromTables(eb), ...gateExclusions(false).map((clause) => clause(eb))])
+  ),
+  skillCheckLasting: narrowed((eb) =>
+    eb.and([servableImageFromTables(eb), ...gateExclusions(true).map((clause) => clause(eb))])
+  ),
+  modReviewContent: narrowed(modReviewContentFromTables),
 };
 
 /** The SELECT behind "KnightsImageGate", its parameters written in. A NULL answer reads as false. */
@@ -124,8 +136,7 @@ export function labelStoreHeldSql(): string {
     minorSignalScan(eb),
     minorSignalLevel(eb),
     sql<SqlBool>`NOT ${sql.raw(heldPHashTwinSql('img'))}`,
-    sql<SqlBool>`NOT ${sql.raw(postHeldImageSql('img'))}`,
-    sql<SqlBool>`NOT ${sql.raw(minorSafetyBannedOwnerSql('img'))}`,
+    ...notHeldByPostOrOwner(),
   ]);
 }
 

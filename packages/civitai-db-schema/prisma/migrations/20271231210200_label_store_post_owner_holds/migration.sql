@@ -200,11 +200,16 @@ CROSS JOIN LATERAL (
     LEFT JOIN "Model" ph_mo ON ph_mo.id = ph_mv."modelId"
     WHERE ph_p.id = img."postId" AND (
       ph_p.metadata ->> 'unpublishedReason' = 'csam-text-hold'
-      OR ph_mv.meta ->> 'unpublishedReason' = 'mature-underage'
-      OR ph_mo.meta ->> 'unpublishedReason' = 'mature-underage'
+      OR ph_mv.meta ->> 'unpublishedReason' IN ('mature-underage', 'photo-real-underage')
+      OR ph_mo.meta ->> 'unpublishedReason' IN ('mature-underage', 'photo-real-underage')
       OR EXISTS (SELECT 1 FROM "PostText" ph_t
         WHERE ph_t."postId" = ph_p.id AND (ph_t."csamHeld" OR EXISTS (SELECT 1 FROM "TextScanHold" pth
     WHERE pth."entityType" = 'PostText' AND pth."entityId" = ph_t.id AND (pth.label = 'csam' AND pth.status IN ('Pending', 'Confirmed')))))
+      OR EXISTS (SELECT 1 FROM "TextScanHold" ph_h
+        WHERE ((ph_h."entityType" = 'Image' AND ph_h."entityId" = img.id)
+          OR (ph_h."entityType" = 'Post' AND ph_h."entityId" = ph_p.id)
+          OR (ph_h."entityType" = 'Model' AND ph_h."entityId" = ph_mo.id))
+          AND (ph_h.label = 'csam' AND ph_h.status IN ('Pending', 'Confirmed')))
     )) and NOT EXISTS (SELECT 1 FROM "User" mb_u
     WHERE mb_u.id = img."userId" AND mb_u."bannedAt" IS NOT NULL
       AND COALESCE(mb_u.meta -> 'banDetails' ->> 'reasonCode' IN ('SexualMinor', 'SexualMinorGenerator', 'SexualMinorTraining'), true)))
