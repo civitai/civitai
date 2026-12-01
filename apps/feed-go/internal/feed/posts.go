@@ -38,6 +38,8 @@ type Config struct {
 	// CompletionConcurrency caps the lazy-post-images completion fetches one request runs at once
 	// (FEED_GO_COMPLETION_CONCURRENCY; <= 0 = DefaultCompletionConcurrency, sized for shadow load).
 	CompletionConcurrency int
+	// Gallery are the gallery's switched input ports (ParseGallery), each off by default.
+	Gallery GalleryPorts
 }
 
 // AddonSource reads `system:browsing-setting-addons` from the system redis.
@@ -316,6 +318,10 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 		// (an empty page, so no hydrate reads it); the pinned and sponsored posts still apply it.
 		RequiringMeta: in.RequiringMeta,
 		Domain:        req.BoardColor,
+		// `scheduled` too (each call spreads the input): the owner's own scheduled posts are kept by
+		// the pinned and sponsored posts, and on the Postgres path by the page and its completions (on
+		// the feed path the mapper refuses it first, so no page is hydrated).
+		Scheduled: in.Scheduled,
 	}
 
 	overscan := int(math.Ceil(float64(in.Limit) * 2)) // so posts can be merged
@@ -348,6 +354,8 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 				Tools:           in.Tools,
 				Tags:            tags,
 				Techniques:      in.Techniques,
+				// The gallery never has a creator scope, so the feed refuses it (an empty page).
+				Scheduled: in.Scheduled,
 			},
 			hydrate: func(ctx context.Context, ids, postIDs []int) ([]Image, error) {
 				h := hq

@@ -438,6 +438,24 @@ func apiKeys(cfg *config.Config, packed *hydrate.PackedReader, primary hydrate.Q
 	return k
 }
 
+// apiKeyHubByID is the by-id hub read of an API key's uncached session user
+// (FEED_GO_APIKEY_SESSION_HUB_FETCH), or nil: the switch off, eval mode or a frozen clock, no
+// AUTH_INTERNAL_TOKEN, or no hub base. Its base is hubFetchBase's (packages/civitai-auth/src/hub.ts):
+// AUTH_HUB_INTERNAL_URL, else AUTH_JWT_ISSUER.
+func apiKeyHubByID(cfg *config.Config) *authhub.ByID {
+	if !cfg.APIKeySessionHubFetch || cfg.Eval.Mode || !cfg.Eval.Now.IsZero() {
+		return nil
+	}
+	base := cfg.AuthHubInternalURL
+	if base == "" {
+		base = cfg.AuthIssuer
+	}
+	if strings.TrimSpace(cfg.AuthInternalToken) == "" || strings.TrimRight(base, "/") == "" {
+		return nil
+	}
+	return &authhub.ByID{Base: base, Token: cfg.AuthInternalToken}
+}
+
 // opensPrimary is whether run() opens the primary pool (DATABASE_URL): only with the miss computation
 // on and a written-back cache whose lookup reads the primary (hydrate.PrimaryCaches). A replica-only
 // allowlist (e.g. metrics,tag-ids) never opens it.
@@ -618,6 +636,13 @@ func run(log *slog.Logger) error {
 		resolver.Hub = &authhub.Client{Issuer: cfg.AuthIssuer, JWKSURI: cfg.AuthJWKSURI, InternalURL: cfg.AuthHubInternalURL}
 	}
 	log.Info("session hub fetch", "FEED_GO_SESSION_HUB_FETCH", cfg.SessionHubFetch, "AUTH_HUB_INTERNAL_URL_set", cfg.AuthHubInternalURL != "")
+	// An API key's uncached user read from the hub by id (getSessionUserById); the secret is never logged.
+	if resolver.HubByID = apiKeyHubByID(cfg); resolver.HubByID != nil {
+		resolver.OnHubByID = metrics.ObserveAPIKeySessionHub
+		metrics.SeedAPIKeySessionHub()
+	}
+	log.Info("api key session hub fetch", "FEED_GO_APIKEY_SESSION_HUB_FETCH", cfg.APIKeySessionHubFetch,
+		"active", resolver.HubByID != nil, "AUTH_INTERNAL_TOKEN_set", strings.TrimSpace(cfg.AuthInternalToken) != "")
 	// API keys resolved from the app's principal cache (DESIGN.md §4.2); off, every one falls back.
 	resolver.APIKeys = apiKeys(cfg, packed, primary, metrics)
 	// The secrets themselves are never logged: only whether each is set.
@@ -639,6 +664,7 @@ func run(log *slog.Logger) error {
 			PrioritizedVersionCache: cfg.PrioritizedVersionCache,
 			VisibleDecorationEvents: cfg.DecorationEvents,
 			CompletionConcurrency:   cfg.CompletionConcurrency,
+			Gallery:                 feed.GalleryPorts{Scheduled: cfg.GalleryServeInputScheduled},
 		},
 	}
 	// The hourly API-key lastUsedAt write (FEED_GO_BEARER_LAST_USED_WRITE), through its own pool.
@@ -1118,6 +1144,8 @@ func run(log *slog.Logger) error {
 		"on", srv.Parity != nil && srv.Parity.V1ImagesUpstream != nil)
 
 	public := server.PublicMux(srv)
+	log.Info("public image.getImagesAsPostsInfinite ports",
+		"FEED_GO_GALLERY_SERVE_INPUT_SCHEDULED", cfg.GalleryServeInputScheduled)
 	log.Info("public model.getAll", "FEED_GO_SERVE_MODEL_GETALL", cfg.ServeModelGetAll,
 		"FEED_GO_GETALL_SERVE_INPUT_IDS", cfg.GetAllServeInputIDs, "FEED_GO_GETALL_SERVE_INPUT_FOLLOWED", cfg.GetAllServeInputFollowed,
 		"FEED_GO_GETALL_SERVE_HIDE_PAID", cfg.GetAllServeHidePaid,

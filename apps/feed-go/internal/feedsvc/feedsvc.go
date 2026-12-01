@@ -119,6 +119,11 @@ type Query struct {
 	// PublishedOnly is `publishedOnly: true` (UNSUPPORTED_FLAGS, after `pending`): image.getInfinite
 	// sends it only without a `userId` (beside one it routes to Postgres, or the handler withdrew it).
 	PublishedOnly bool
+	// Scheduled is `scheduled: true` (the mapper's `visibility: 'scheduled'`, after the model scope):
+	// refused without a creator scope (`flag:scheduled:no-user`, an empty page), else sent as
+	// `visibility=scheduled` after `model3dIds`. Only the gallery sets it (image.getInfinite falls
+	// back on `scheduled`, and on `notPublished`, which the mapper reads first).
+	Scheduled bool
 	// Techniques is the input's `techniques` as sent; the positive ids are sent (after `tools`), in
 	// order and with repeats. Unlike `tags`, a list of only impossible ids is not refused: no
 	// `techniques` is sent.
@@ -458,6 +463,11 @@ func Map(q Query) (string, *Refusal) {
 	} else if q.ModelID != 0 {
 		return skip("modelId")
 	}
+	// `visibility`: `scheduled: true` is the creator's own scheduled posts, so without a creator
+	// (`!userId`: 0, as Node's truthiness reads it) it is refused, an empty page.
+	if q.Scheduled && q.UserID == 0 {
+		return skip("flag:scheduled:no-user")
+	}
 
 	// Parsed last: a cursor the feed cannot read is refused, so every other reason comes first.
 	offset, before := 0, 0
@@ -562,6 +572,9 @@ func Map(q Query) (string, *Refusal) {
 	}
 	if q.Model3DID != 0 {
 		p.set("model3dIds", strconv.Itoa(q.Model3DID))
+	}
+	if q.Scheduled {
+		p.set("visibility", "scheduled")
 	}
 	p.set("sort", sort)
 	if days != 0 {
