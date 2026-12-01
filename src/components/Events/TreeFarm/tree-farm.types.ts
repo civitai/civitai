@@ -1,3 +1,4 @@
+import type { SkyBand } from '~/shared/utils/north-pole-time';
 import type { ComponentProps } from 'react';
 import type { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 
@@ -59,7 +60,7 @@ export type TreeFarmLeaderboard = {
 };
 export type TreeFarmMyRanks = Record<TreeFarmBoard, { rank: number | null; count: number }>;
 
-export type SkyBand = 'dawn' | 'day' | 'dusk' | 'night';
+export type { SkyBand };
 /** The shape of the backend's skyBlendAt(): draw `from`, then `to` over it at opacity `blend`. */
 export type SkyBlend = { from: SkyBand; to: SkyBand; blend: number };
 

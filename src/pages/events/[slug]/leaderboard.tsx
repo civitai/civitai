@@ -1,7 +1,7 @@
 import { Button, Container, SegmentedControl, Text } from '@mantine/core';
 import clsx from 'clsx';
 import { useState } from 'react';
-import { NotFound } from '~/components/AppLayout/NotFound';
+import { TreeFarmGate } from '~/components/Events/TreeFarm/TreeFarmGate';
 import { BOARD_LABELS, TreeFarmBoardRows } from '~/components/Events/TreeFarm/TreeFarmBoardRows';
 import styles from '~/components/Events/TreeFarm/TreeFarm.module.scss';
 import {
@@ -13,17 +13,22 @@ import { TREE_FARM_EVENT } from '~/components/Events/TreeFarm/tree-farm.types';
 import { Meta } from '~/components/Meta/Meta';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 
 const LIMIT = 100;
 
 export default function TreeFarmLeaderboardPage() {
-  const features = useFeatureFlags();
+  return (
+    <TreeFarmGate>
+      <TreeFarmLeaderboard />
+    </TreeFarmGate>
+  );
+}
+
+function TreeFarmLeaderboard() {
   const currentUser = useCurrentUser();
   const [board, setBoard] = useState<TreeFarmBoard>('ornaments');
   const { data } = useTreeFarmLeaderboard(board, LIMIT);
   const { data: ranks } = useTreeFarmMyRanks();
-  if (!features.treeFarm2026) return <NotFound />;
   const mine = currentUser ? ranks[board] : null;
 
   return (

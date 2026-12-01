@@ -86,7 +86,7 @@ export function useOwnedSticker({ includeOrnaments = false } = {}) {
         slug: stickerData?.slug,
         url: stickerData?.url,
         animated: stickerData?.animated,
-        ornament: !!stickerData?.ornament,
+        ornament: isOrnamentData(stickerData),
         pricePerUse: stickerData?.pricePerUse,
         createdById,
         flags,

@@ -74,7 +74,9 @@ vi.mock('~/components/Sticker/use-sticker-drag-out', () => ({
 vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => ({ id: 7 }) }));
 vi.mock('~/utils/trpc', async (importOriginal) => ({
   ...(await importOriginal<typeof Trpc>()),
+  // eslint-disable-next-line local-rules/no-hand-enumerated-trpc-mock -- pre-existing enumerated list; this file only adds the tray's inert treeFarm.getMine
   trpc: {
+    treeFarm: { getMine: { useQuery: () => ({ data: undefined }) } },
     cosmetic: {
       getStickerBalances: { useQuery: () => ({ data: [] }) },
       getStickerRecentUse: { useQuery: () => ({ data: [] }) },
