@@ -24,7 +24,7 @@ export async function csamPrivateContact(): Promise<string> {
   return CSAM_PRIVATE_CONTACT_FALLBACK;
 }
 
-/** A report with no image can't be sent, while filing it still removes the account: never say "file". */
+/** A report with no image can't be sent, but filing it still removes the account: the wording must never invite filing. */
 export async function csamImageFilingNoImageRefusal(): Promise<string> {
   return `Nothing was filed. An image report needs at least one image that still exists. Select only the images you are reporting; don't add one just to file. If there is no image to report, or it no longer exists, don't file here: tell ${await csamPrivateContact()} privately now. It may still need to be reported.`;
 }
