@@ -43,7 +43,9 @@ export const isUsableStartingImage = (image: StartingImage, crucibleNsfwLevel: n
   image.nsfwLevel !== NsfwLevel.Blocked &&
   (image.nsfwLevel & crucibleNsfwLevel) !== 0 &&
   !isRestrictedImage(image) &&
-  !getEngineRefusal(image);
+  // The entrant's edit may run on a self-hosted engine (the required model's), and the generator
+  // doesn't re-check the source, so judge it at the strictest tier.
+  !getEngineRefusal(image, 'mature');
 
 /** What the crucible's starting images rate it, as a model's showcase does: their levels OR'd. */
 export const startingImagesNsfwLevel = (images: StartingImage[], crucibleNsfwLevel: number) =>
