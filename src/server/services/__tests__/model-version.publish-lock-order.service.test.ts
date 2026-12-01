@@ -185,6 +185,33 @@ describe('publishModelVersionById offers a version that leaves Private to the Kn
     expect(await offered()).toEqual([[VERSION_ID]]);
   });
 
+  it('offers a live Private version a future-dated publish keeps live', async () => {
+    stub({ status: 'Published', availability: 'Private' });
+    await publishModelVersionById({
+      id: VERSION_ID,
+      publishedAt: new Date(Date.now() + 86_400_000),
+      enforceTakedown: true,
+    });
+    expect(await offered()).toEqual([[VERSION_ID]]);
+  });
+
+  it('offers nothing when the publish rolls back', async () => {
+    stub({ status: 'Draft', availability: 'Private' });
+    const txImpl = dbMock.dbWrite.$transaction.getMockImplementation();
+    dbMock.dbWrite.$transaction.mockImplementation((async (...args: unknown[]) => {
+      if (txImpl) await (txImpl as (...a: unknown[]) => Promise<unknown>)(...args);
+      throw new Error('could not serialize access');
+    }) as never);
+    try {
+      await expect(
+        publishModelVersionById({ id: VERSION_ID, enforceTakedown: true })
+      ).rejects.toThrow('could not serialize access');
+      expect(await offered()).toEqual([]);
+    } finally {
+      if (txImpl) dbMock.dbWrite.$transaction.mockImplementation(txImpl);
+    }
+  });
+
   it('offers a Private draft published now', async () => {
     stub({ status: 'Draft', availability: 'Private' });
     await publishModelVersionById({ id: VERSION_ID, enforceTakedown: true });

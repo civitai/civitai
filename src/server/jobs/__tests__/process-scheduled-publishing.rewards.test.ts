@@ -784,6 +784,18 @@ describe('processScheduledPublishing :: Knights offer for versions leaving Priva
     expect(await offered()).toEqual([]);
   });
 
+  it('offers nothing when the go-live rolls back', async () => {
+    stubTx([{ id: 101, availability: 'Private' }], [101]);
+    const txImpl = mockDbWrite.$transaction.getMockImplementation()!;
+    mockDbWrite.$transaction.mockImplementation(async (...args: unknown[]) => {
+      await (txImpl as (...a: unknown[]) => Promise<unknown>)(...args);
+      throw new Error('could not serialize access');
+    });
+    stubReads({ versions: versions(101) });
+    await runJob().catch(() => undefined);
+    expect(await offered()).toEqual([]);
+  });
+
   it('offers nothing for a Private version the status-checked UPDATE skipped', async () => {
     stubTx([{ id: 101, availability: 'Private' }], []);
     stubReads({ versions: versions(101) });

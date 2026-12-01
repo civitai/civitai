@@ -1,5 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { ModelStatus } from '~/shared/utils/prisma/enums';
 
 // A version's name and trained words are scanned only where they differ from the stored row,
@@ -178,5 +180,57 @@ describe('upsertModelVersion — a concurrent edit of the scanned fields', () =>
 
     await expect(edit({ name: STORED.name })).rejects.toThrow('changed while you were saving');
     expect(mockTx.modelVersion.update).not.toHaveBeenCalled();
+  });
+});
+
+// A save gives the version its model's availability, so it can take one out of Private; its posts
+// may have been live, and the Knights publish sweep, which reads posts by publishedAt, never reaches them.
+describe('upsertModelVersion — a save that takes a live version out of Private', () => {
+  // The offer's config read fails, so queueLeftPrivateForKnights logs the version ids it was given:
+  // that log is what these read. It runs unawaited, so each read waits a tick for it.
+  beforeEach(() => {
+    redisMock.sysRedis.get.mockRejectedValue(new Error('config read failed'));
+  });
+  afterEach(() => {
+    redisMock.sysRedis.get.mockReset();
+  });
+  const offered = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    return loggingMock.logToAxiom.mock.calls
+      .map(([entry]) => entry as { type?: string; ids?: number[] })
+      .filter((entry) => entry?.type === 'knights-v2-left-private-error')
+      .map((entry) => entry.ids);
+  };
+  const saved = (stored: string, after: { status: string; availability: string }) => {
+    seed({ ...STORED, availability: stored } as never);
+    mockTx.modelVersion.update.mockResolvedValue({ id: VERSION_ID, modelId: MODEL_ID, ...after });
+  };
+
+  it('offers a live version the save made Public', async () => {
+    saved('Private', { status: ModelStatus.Published, availability: 'Public' });
+    await edit({});
+    expect(await offered()).toEqual([[VERSION_ID]]);
+  });
+
+  it('offers nothing for a version that was already Public', async () => {
+    saved('Public', { status: ModelStatus.Published, availability: 'Public' });
+    await edit({});
+    expect(await offered()).toEqual([]);
+  });
+
+  it('offers nothing for a version that is not live', async () => {
+    saved('Private', { status: ModelStatus.Draft, availability: 'Public' });
+    await edit({});
+    expect(await offered()).toEqual([]);
+  });
+
+  it('offers nothing when the save rolls back', async () => {
+    saved('Private', { status: ModelStatus.Published, availability: 'Public' });
+    dbMock.dbWrite.$transaction.mockImplementation(async (fn: (tx: typeof mockTx) => unknown) => {
+      await fn(mockTx);
+      throw new Error('could not serialize access');
+    });
+    await expect(edit({})).rejects.toThrow('could not serialize access');
+    expect(await offered()).toEqual([]);
   });
 });

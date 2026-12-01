@@ -1224,6 +1224,7 @@ export const upsertModelVersion = async ({
           }
         : undefined;
 
+    let leftPrivate = false;
     const version = await dbWrite.$transaction(
       async (tx) => {
         // The name and trained words were scanned as a diff against `storedText`. Lock the row and
@@ -1234,10 +1235,11 @@ export const upsertModelVersion = async ({
             trainedWords: string[];
             trainingStatus: TrainingStatus | null;
             usageControl: ModelUsageControl;
+            availability: Availability;
           } & PublishState & { baseModel: string })[]
         >`
           SELECT name, "trainedWords", "trainingStatus", "baseModel", "usageControl", status,
-            "publishedAt", "initialPublishedAt"
+            "publishedAt", "initialPublishedAt", availability
           FROM "ModelVersion" WHERE id = ${id} FOR UPDATE
         `;
         if (storedText && locked && !sameVersionText(locked, storedText))
@@ -1344,10 +1346,19 @@ export const upsertModelVersion = async ({
             tx,
           });
 
+        // The write above gives the version its model's availability, so a save can take it out of
+        // Private.
+        leftPrivate =
+          locked?.availability === Availability.Private &&
+          updated.availability !== Availability.Private &&
+          updated.status === ModelStatus.Published;
         return updated;
       },
       { maxWait: 10000, timeout: 30000 }
     );
+    // Never throws. The publish sweep reads posts by publishedAt, so it misses a post that was live
+    // before its version left Private.
+    if (leftPrivate) void queueLeftPrivateForKnights({ modelVersionIds: [version.id] });
     // First after commit, so a later step that throws cannot drop it.
     if (!isModerator && comTextChanged) {
       await queueComFaceRecheck(version.modelId);
@@ -2267,10 +2278,10 @@ export const publishModelVersionById = async ({
   // (dataForModelsCache.lookupFn, getDbWithoutLag) route to primary during the
   // replication window — otherwise a concurrent feed read can poison
   // dataForModelsCache with the pre-publish version state.
-  await preventModelVersionLag(version.modelId, id);
-  // Never throws. The publish sweep reads posts by publishedAt, so it misses a post that was live
-  // before its version left Private.
+  // Never throws, and first after the commit: a later step that throws cannot drop it. The publish
+  // sweep reads posts by publishedAt, so it misses a post that was live before its version left Private.
   if (leftPrivate) void queueLeftPrivateForKnights({ modelVersionIds: [version.id] });
+  await preventModelVersionLag(version.modelId, id);
 
   // Fetch posts and images for search-index update. Use dbWrite — these run
   // immediately after publish commit and the replica may not yet have the
