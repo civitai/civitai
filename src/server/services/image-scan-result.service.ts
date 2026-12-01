@@ -63,6 +63,7 @@ type MediaHashStep = {
 };
 type RepeatStep = {
   $type: 'repeat';
+  input?: { template?: { $type?: string } };
   output: {
     steps: Array<MediaRatingStep | WdTaggingStep>;
   };
@@ -383,12 +384,18 @@ function hasEveryFrameOutput(frames: Array<{ output?: unknown }>) {
 }
 
 /** Every frame's step of this type, across all of a video's frame extractions. */
-function repeatedFrames(steps: ScanResultStep[], frameType: 'wdTagging' | 'mediaRating') {
+function repeatedFrames(
+  steps: ScanResultStep[],
+  frameType: 'wdTagging' | 'mediaRating'
+): Array<{ $type: string; output?: unknown }> {
+  // A submitted repeat that came back without frames counts as a frame with no output.
   return steps
     .filter(
-      (x): x is RepeatStep => x.$type === 'repeat' && x.output?.steps?.[0]?.$type === frameType
+      (x): x is RepeatStep =>
+        x.$type === 'repeat' &&
+        (x.input?.template?.$type === frameType || x.output?.steps?.[0]?.$type === frameType)
     )
-    .flatMap((x) => x.output.steps);
+    .flatMap((x) => (x.output?.steps?.length ? x.output.steps : [{ $type: frameType }]));
 }
 
 function aggregateWdTaggingRepeater(steps: ScanResultStep[]) {

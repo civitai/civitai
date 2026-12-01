@@ -854,7 +854,8 @@ describe('createImageIngestionRequest video frame sampling', () => {
       maxFrames: 50,
     },
   };
-  // The last sample of the spread extraction, at the sample count its rate is sized for.
+  // The extractor walks more samples than it keeps (it trims to maxFrames afterwards); the
+  // spread rate is sized for that walk, so this is where its last sample lands.
   const lastSampleSeconds = ({ frameRate, maxFrames }: FrameInput) =>
     (maxFrames * 2 - 1) / frameRate;
 
@@ -909,6 +910,10 @@ describe('createImageIngestionRequest video frame sampling', () => {
       expect(lastSampleSeconds(spread.input)).toBeGreaterThanOrEqual(duration * 0.9);
       expect(lastSampleSeconds(spread.input)).toBeLessThanOrEqual(duration);
       expect(repeatsOver('videoFramesSpread')).toHaveLength(2);
+      expect(mockDbWrite.image.findUnique).toHaveBeenCalledWith({
+        where: { id: 7 },
+        select: { metadata: true },
+      });
     }
   );
 
@@ -951,7 +956,12 @@ describe('createImageIngestionRequest video frame sampling', () => {
     const [first, spread] = extractions();
     expect(first).toEqual(todaysFirstExtraction);
     expect(repeatsOver('videoFrames')).toHaveLength(2);
-    expect(spread.input.frameRate).toBeGreaterThan(0);
+    const inflatedRate = spread.input.frameRate;
+
+    mockSubmitWorkflow.mockClear();
+    storedDuration(60 * 60);
+    await submitVideo();
+    expect(inflatedRate).toBe(extractions()[1].input.frameRate);
   });
 
   it('never reads a duration for an image', async () => {

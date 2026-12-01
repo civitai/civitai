@@ -889,6 +889,36 @@ describe('image-scan-result webhook - pipeline tests', () => {
         expect(ingestionSignalsFor(61)).not.toContain(ImageIngestionStatus.Scanned);
       }
     );
+
+    it.each(['wdTagging', 'mediaRating'])(
+      'records an Error when the second extraction returns no %s frames',
+      async (emptyType) => {
+        const submittedEmpty = (frameType: string) => ({
+          $type: 'repeat',
+          input: { template: { $type: frameType } },
+          output: {
+            steps:
+              frameType === emptyType
+                ? []
+                : [frameType === 'wdTagging' ? tagFrame(tags) : rateFrame(pass)],
+          },
+        });
+        await processImageScanWorkflow({
+          workflowId: 'workflow-video-second-extraction-empty',
+          status: 'succeeded',
+          imageId: 62,
+          steps: [
+            repeatOf(tagFrame(tags)),
+            repeatOf(rateFrame(pass)),
+            submittedEmpty('wdTagging'),
+            submittedEmpty('mediaRating'),
+          ] as any,
+        });
+
+        expect(errorFlips()).toHaveLength(1);
+        expect(ingestionSignalsFor(62)).not.toContain(ImageIngestionStatus.Scanned);
+      }
+    );
   });
 
   // The imageScanning pipeline through the real shared stages; only the database, ClickHouse
@@ -1180,6 +1210,13 @@ describe('image-scan-result webhook - pipeline tests', () => {
         ingestion: ImageIngestionStatus.Scanned,
         nsfwLevel: 8,
       });
+    });
+
+    it('marks a video Error when the second extraction returns no frames', async () => {
+      await deliver(48, [frameRepeat(scanStep(scanOutput({ nsfwLevel: 'pg' }))), frameRepeat()]);
+
+      expect(errorFlipsFor(48)).toHaveLength(1);
+      expect(verdictFor(48)).toBeUndefined();
     });
 
     it('marks a video Error when a frame of the second extraction has no output', async () => {
