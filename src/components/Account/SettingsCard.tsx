@@ -191,6 +191,7 @@ export function SettingsCard() {
 
         <Divider label="Features" />
         <FitPostImagesToggle />
+        {flags.mysteryBox && <ShowMysteryBoxesToggle />}
         <EarlyAdopterToggle />
         {normalizedToggleableFeatures.length > 0 && (
           <ToggleableFeatures data={normalizedToggleableFeatures} />
@@ -296,6 +297,23 @@ export function HideBlueBuzzToggle() {
       checked={hideBlueBuzzInHeader ?? false}
       disabled={isPending}
       onChange={(e) => mutate({ hideBlueBuzzInHeader: e.target.checked })}
+      styles={{ track: { flex: '0 0 1em' } }}
+    />
+  );
+}
+
+export function ShowMysteryBoxesToggle() {
+  const { hideMysteryBoxes } = useCurrentUserSettings();
+  const { mutate, isPending } = useMutateUserSettings();
+
+  return (
+    <Switch
+      name="hideMysteryBoxes"
+      label="Show Mystery Boxes"
+      description="Off hides Mystery Boxes in the shop and on event pages, and stops you buying them. Boxes you already have stay in your inventory."
+      checked={hideMysteryBoxes !== true}
+      disabled={isPending}
+      onChange={(e) => mutate({ hideMysteryBoxes: !e.target.checked })}
       styles={{ track: { flex: '0 0 1em' } }}
     />
   );

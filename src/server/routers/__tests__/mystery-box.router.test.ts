@@ -42,6 +42,7 @@ import { mysteryBoxRouter } from '../mystery-box.router';
 import { openMysteryBoxInput } from '~/server/schema/mystery-box.schema';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { ApiKeyType } from '~/shared/utils/prisma/enums';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 
 const holder = {
   id: 2,
@@ -395,5 +396,53 @@ describe('a moderator on a scoped key reads event boxes as the user alone', () =
   it('mysteryBox.getHeld', async () => {
     await reader().getHeld();
     expect((mockHeld.mock.calls as unknown[][])[0]?.[0]).toMatchObject({ isModerator: false });
+  });
+});
+
+// "Show Mystery Boxes" off (settings `hideMysteryBoxes`) hides the listings, while the boxes a user
+// already holds stay readable: they paid for them. To whoever wants to fold the setting into the
+// held reads too: that would hide bought boxes, which the opt-out deliberately does not do.
+describe('the hideMysteryBoxes setting hides box listings but not held boxes', () => {
+  const settingsRow = (settings: Record<string, unknown>) => [
+    { id: holder.id, settings, showNsfw: false, blurNsfw: true, autoplayGifs: true },
+  ];
+
+  beforeEach(() => {
+    mockRead.mockClear();
+    mockCatalog.mockClear();
+    mockHeld.mockClear();
+  });
+
+  it('turns the listing reads off for a viewer who hid boxes', async () => {
+    dbMock.dbWrite.$queryRaw.mockResolvedValue(settingsRow({ hideMysteryBoxes: true }) as never);
+    const as = caller({ mysteryBox: true });
+
+    await as.getForEvent({ event: 'treefarm2026' });
+    await as.getCatalogForEvent({ event: 'treefarm2026' });
+
+    expect((mockRead.mock.calls as unknown[][])[0]?.[0]).toMatchObject({
+      mysteryBoxEnabled: false,
+    });
+    expect((mockCatalog.mock.calls as unknown[][])[0]?.[0]).toMatchObject({
+      mysteryBoxEnabled: false,
+    });
+  });
+
+  it('leaves the held boxes read on for that viewer', async () => {
+    dbMock.dbWrite.$queryRaw.mockResolvedValue(settingsRow({ hideMysteryBoxes: true }) as never);
+
+    await caller({ mysteryBox: true }).getHeld();
+
+    expect((mockHeld.mock.calls as unknown[][])[0]?.[0]).toMatchObject({ mysteryBoxEnabled: true });
+  });
+
+  it('shows listings to a viewer who did not hide boxes', async () => {
+    dbMock.dbWrite.$queryRaw.mockResolvedValue(settingsRow({}) as never);
+
+    await caller({ mysteryBox: true }).getCatalogForEvent({ event: 'treefarm2026' });
+
+    expect((mockCatalog.mock.calls as unknown[][])[0]?.[0]).toMatchObject({
+      mysteryBoxEnabled: true,
+    });
   });
 });

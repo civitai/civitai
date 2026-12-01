@@ -1,5 +1,6 @@
 import type { Context, ProtectedContext } from '~/server/createContext';
 import { eventViewerOf } from '~/server/events/event-viewer';
+import { getUserSettings } from '~/server/services/user.service';
 import { getRegion } from '~/server/utils/region-blocking';
 
 /** A signed-in viewer of mystery boxes: who they are, the `mysteryBox` flag and their country. */
@@ -16,3 +17,13 @@ export const publicMysteryBoxViewer = (ctx: Context) => ({
   mysteryBoxEnabled: ctx.features.mysteryBox,
   countryCode: ctx.req ? getRegion(ctx.req).countryCode : null,
 });
+
+/**
+ * The `mysteryBox` flag as box listings and purchases see it: also off for a viewer who turned
+ * boxes off (`hideMysteryBoxes`). Held boxes, opening and history ignore the setting.
+ */
+export async function mysteryBoxesShownTo(ctx: Context) {
+  if (!ctx.features.mysteryBox) return false;
+  if (!ctx.user) return true;
+  return (await getUserSettings(ctx.user.id)).hideMysteryBoxes !== true;
+}

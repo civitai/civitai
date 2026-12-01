@@ -1,28 +1,26 @@
-import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { useMysteryBoxesShown } from '~/components/MysteryBox/useMysteryBoxesShown';
 import { trpc } from '~/utils/trpc';
 
 /**
- * An event's mystery boxes as the viewer sees them. Fetches nothing with the `mysteryBox` flag off,
- * or outside the flags provider (it fails closed there rather than throwing).
+ * An event's mystery boxes as the viewer sees them. Fetches nothing with the `mysteryBox` flag off or
+ * boxes hidden in settings, or outside the flags provider (it fails closed there rather than throwing).
  */
 export function useEventMysteryBoxes(event: string) {
-  const features = useOptionalFeatureFlags();
-  const { data } = trpc.mysteryBox.getForEvent.useQuery(
-    { event },
-    { enabled: !!features?.mysteryBox }
-  );
+  const shown = useMysteryBoxesShown();
+  const { data } = trpc.mysteryBox.getForEvent.useQuery({ event }, { enabled: shown });
   return data ?? [];
 }
 
 /**
  * An event's mystery boxes on sale, with base odds, for a viewer not on a team (signed out, or not
- * joined). Fetches nothing with the `mysteryBox` flag off, or until `enabled`.
+ * joined). Fetches nothing with the `mysteryBox` flag off, boxes
+ * hidden in settings, or until `enabled`.
  */
 export function useEventMysteryBoxCatalog(event: string, enabled = true) {
-  const features = useOptionalFeatureFlags();
+  const shown = useMysteryBoxesShown();
   const { data } = trpc.mysteryBox.getCatalogForEvent.useQuery(
     { event },
-    { enabled: enabled && !!features?.mysteryBox }
+    { enabled: enabled && shown }
   );
   return data ?? [];
 }
