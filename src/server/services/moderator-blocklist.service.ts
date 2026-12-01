@@ -50,6 +50,7 @@ function asRefusal(e: unknown): never {
     throw new TRPCError({
       code: REFUSAL_CODES[e.status as keyof typeof REFUSAL_CODES],
       message: e.message,
+      cause: e,
     });
   throw e;
 }

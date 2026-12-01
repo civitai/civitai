@@ -410,7 +410,7 @@ export const blocklistEditRequest = z.object({
     .min(1)
     .max(64)
     .describe('The list, as the /blocklists tabs name it, e.g. ProfanityWord.'),
-  id: z.coerce
+  id: z
     .number()
     .int()
     .positive()
