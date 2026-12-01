@@ -19,6 +19,7 @@ let db: PGlite;
 beforeAll(async () => {
   db = new PGlite();
   await db.exec(`
+    CREATE DOMAIN "ImageIngestionStatus" AS TEXT;
     CREATE TABLE "User" (id int PRIMARY KEY, "deletedAt" timestamp(3), "bannedAt" timestamp(3));
     CREATE TABLE "Image" (
       id int PRIMARY KEY,
@@ -28,6 +29,7 @@ beforeAll(async () => {
       poi boolean NOT NULL,
       minor boolean NOT NULL,
       "needsReview" text,
+      "blockedFor" text,
       type text NOT NULL DEFAULT 'image'
     );
     CREATE TABLE "CollectionItem" (

@@ -13,7 +13,8 @@ const TARGET = 107;
 const CONTROL = 10; // servable image: stays a candidate
 const CONTENT_FAILED = 11; // passes every check the query had, but the gate says not servable
 const NO_GATE_ROW = 12; // an image the gate has no row for
-const VIDEO = 13; // the gate's content rules are image-only: videos keep their path
+const VIDEO = 13; // bypasses the gate, keeps the candidate query's checks: stays a candidate
+const BLOCKED_VIDEO = 14; // Scanned, but carries a block marker the query must refuse
 
 let db: PGlite;
 
@@ -22,10 +23,12 @@ let db: PGlite;
 beforeAll(async () => {
   db = new PGlite();
   await db.exec(`
+    CREATE DOMAIN "ImageIngestionStatus" AS TEXT;
     CREATE TABLE "User" (id int PRIMARY KEY, "deletedAt" timestamp(3), "bannedAt" timestamp(3));
     CREATE TABLE "Image" (
       id int PRIMARY KEY, "userId" int NOT NULL, "nsfwLevel" int NOT NULL, ingestion text NOT NULL,
-      poi boolean NOT NULL, minor boolean NOT NULL, "needsReview" text, type text NOT NULL
+      poi boolean NOT NULL, minor boolean NOT NULL, "needsReview" text, type text NOT NULL,
+      "blockedFor" text
     );
     CREATE TABLE "CollectionItem" (
       id serial PRIMARY KEY, "collectionId" int NOT NULL, "imageId" int, status text NOT NULL,
@@ -39,10 +42,12 @@ beforeAll(async () => {
       (${CONTENT_FAILED}, 1, 1, 'Scanned', false, false, 'image'),
       (${NO_GATE_ROW}, 1, 1, 'Scanned', false, false, 'image'),
       (${VIDEO}, 1, 1, 'Scanned', false, false, 'video');
+    INSERT INTO "Image" (id, "userId", "nsfwLevel", ingestion, poi, minor, type, "blockedFor") VALUES
+      (${BLOCKED_VIDEO}, 1, 1, 'Scanned', false, false, 'video', 'TOS');
     INSERT INTO "KnightsImageGate" VALUES (${CONTROL}, true), (${CONTENT_FAILED}, false), (${VIDEO}, false);
     INSERT INTO "CollectionItem" ("collectionId", "imageId", status, "createdAt")
       SELECT ${SOURCE}, id, 'ACCEPTED', now() - interval '1 hour'
-      FROM unnest(ARRAY[${CONTROL}, ${CONTENT_FAILED}, ${NO_GATE_ROW}, ${VIDEO}]) AS id;
+      FROM unnest(ARRAY[${CONTROL}, ${CONTENT_FAILED}, ${NO_GATE_ROW}, ${VIDEO}, ${BLOCKED_VIDEO}]) AS id;
   `);
 });
 
@@ -75,6 +80,21 @@ describe('auto-feature candidates and the shared image gate', () => {
       (await db.query<{ imageId: number }>(sql.text, sql.values as unknown[])).rows;
     const kept = await withoutUnservable(rows, run);
     expect(kept.map((r) => r.imageId)).toEqual([CONTROL, LATER_BATCH]);
+  });
+
+  // Ruled for civitai/civitai#11125: videos bypass the image gate, so the candidate query itself must
+  // refuse a block marker on every candidate. Don't drop it as redundant with the gate.
+  it('refuses a Scanned video with a block marker; an unblocked video stays (the control)', async () => {
+    const q = buildCandidatesQuery({
+      collectionIds: [SOURCE],
+      targetCollectionId: TARGET,
+      windowDays: 7,
+    }) as Prisma.Sql;
+    const ids = (await db.query<{ imageId: number }>(q.text, q.values as unknown[])).rows.map(
+      (r) => r.imageId
+    );
+    expect(ids).toContain(VIDEO);
+    expect(ids).not.toContain(BLOCKED_VIDEO);
   });
 
   it('treats a row of unknown type as an image, so it must pass the gate', async () => {

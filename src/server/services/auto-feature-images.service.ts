@@ -20,6 +20,7 @@ import {
 } from '~/server/common/auto-feature';
 import { intervalDays } from '~/server/utils/sql-interval';
 import { chunkIds } from '~/utils/array-helpers';
+import { hasBlockMarkerSql } from '~/server/common/image-visibility';
 
 export type AutoFeatureCandidate = {
   imageId: number;
@@ -238,6 +239,7 @@ export function buildCandidatesQuery({
       AND NOT i.poi
       AND NOT i.minor
       AND i."needsReview" IS NULL
+      AND NOT ${hasBlockMarkerSql('i')}
       AND u."deletedAt" IS NULL
       AND u."bannedAt" IS NULL
       AND u.id > 0
