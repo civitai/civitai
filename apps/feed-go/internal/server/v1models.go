@@ -11,6 +11,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
+	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 	"github.com/civitai/civitai/apps/feed-go/internal/shadow"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 	"github.com/civitai/civitai/apps/feed-go/internal/v1models"
@@ -168,7 +169,7 @@ func (s *Server) computeV1Models(ctx context.Context, r *http.Request) (*compute
 		return nil, fallback.New("method")
 	}
 	// Parsed before the session: Node answers a 400/401/429 without it.
-	if _, err := s.V1Models.Deps.ParseList(r.URL.RawQuery, !sampledRequest(r)); err != nil {
+	if _, err := s.V1Models.Deps.ParseListOwn(r.URL.RawQuery, !sampledRequest(r), listOwnList(ctx)); err != nil {
 		return nil, err
 	}
 	// With V1ListSignedIn the public route already decided the viewer (v1ListSession for a session
@@ -199,6 +200,7 @@ func (s *Server) computeV1Models(ctx context.Context, r *http.Request) (*compute
 	ans, err := v1models.ServeList(ctx, s.V1Models.Deps, s.V1Models.Users, v1models.ListRequest{
 		Query: r.URL.RawQuery, Path: r.URL.Path, Host: host, RegionRestricted: s.regionRestricted(r),
 		TrainingDataSQL: sqlHash, Rules: rules, Serving: !sampledRequest(r), Viewer: viewer,
+		OwnList: listOwnList(ctx),
 	})
 	if err != nil {
 		return nil, err
@@ -253,6 +255,11 @@ const V1ModelsViewerAPIKeySignedOut = "api-key-signed-out" //nolint:gosec // G10
 // serve-side parity sampler too (parityReplaysCredential), so Node's search as that user is what the
 // answer is held to.
 const V1ModelsViewerFullKey = "full-key-user"
+
+// V1ModelsViewerScopedKeyOwnList is the viewer class of a public list answer to a scoped key's own list
+// answered for the key's user (V1ModelsServeOwnList, scopedOwnList): replayed with its credential by
+// the serve-side parity sampler too (parityReplaysCredential).
+const V1ModelsViewerScopedKeyOwnList = "scoped-key-own-list"
 
 type credentialDecidedKey struct{}
 
@@ -328,6 +335,7 @@ func (s *Server) v1ListSession(ctx context.Context, r *http.Request) (context.Co
 	}
 	class := V1ModelsListSessionUnresolved
 	var viewer *v1models.ListViewer
+	own := false
 	switch {
 	case err != nil:
 		class = V1ModelsListSessionError
@@ -336,7 +344,7 @@ func (s *Server) v1ListSession(ctx context.Context, r *http.Request) (context.Co
 		err = fallback.New("v1-models-session-banned")
 	case user != nil && s.V1ListSignedIn:
 		class = V1ModelsListSessionSignedIn
-		viewer, err = signedInViewer(r, user, "v1-models-signed-in-own-list")
+		viewer, own, err = s.signedInViewer(ctx, r, user, "v1-models-signed-in-own-list", OwnListCallerSession)
 	case user != nil:
 		class = V1ModelsListSessionResolved
 		err = fallback.New("v1-models-session")
@@ -346,7 +354,7 @@ func (s *Server) v1ListSession(ctx context.Context, r *http.Request) (context.Co
 		return ctx, err
 	}
 	if viewer != nil {
-		return withListViewer(auth.WithResolved(ctx, user, nil), viewer), nil
+		return withOwnList(withListViewer(auth.WithResolved(ctx, user, nil), viewer), own), nil
 	}
 	return auth.WithResolved(ctx, nil, nil), nil
 }
@@ -361,24 +369,34 @@ func (s *Server) v1ListSession(ctx context.Context, r *http.Request) (context.Co
 //     the addons' bypass, none of which is ported;
 //   - a query naming one of the caller's own lists, `hidden`, `followed` or `favorites`, whatever its
 //     value (ownListReason: `v1-models-signed-in-own-list` for a session, `v1-models-key-own-list` for
-//     a key, as v1ListCredential names it): the handler's CollectionsRead check and the lists' reads
-//     are not ported;
+//     a key, as v1ListCredential names it), with V1ModelsServeOwnList off. On, such a query is answered
+//     (own true: the port reads the lists for the viewer, v1models.ListRequest.OwnList): a session
+//     holds no token scope and a full-scope key every bit, so requestHoldsScope passes both whatever
+//     REST_SCOPE_ENFORCE says, and searchViewer keeps either as the viewer;
 //   - file preferences not read exactly (`v1-models-signed-in-file-preferences`,
 //     v1models.FilePreferences): runModelSearch picks each primary file with them.
 //
 // A `username` filter that may name the viewer is ServeList's own hand-back
 // (`v1-models-signed-in-own-username`), once the query is parsed.
-func signedInViewer(r *http.Request, u *auth.SessionUser, ownListReason string) (*v1models.ListViewer, error) {
+func (s *Server) signedInViewer(ctx context.Context, r *http.Request, u *auth.SessionUser, ownListReason, caller string) (*v1models.ListViewer, bool, error) {
 	if u.IsModerator {
-		return nil, fallback.New("v1-models-signed-in-moderator")
+		return nil, false, fallback.New("v1-models-signed-in-moderator")
 	}
 	own, err := namesOwnList(r)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if own {
-		return nil, fallback.New(ownListReason)
+		// STUB (red commit): today's hand-back.
+		return nil, false, fallback.New(ownListReason)
 	}
+	v, err := listViewerFor(u)
+	return v, own, err
+}
+
+// listViewerFor is the ListViewer of a user the route answers as the viewer: file preferences not read
+// exactly are `v1-models-signed-in-file-preferences` (runModelSearch picks each primary file with them).
+func listViewerFor(u *auth.SessionUser) (*v1models.ListViewer, error) {
 	prefs, ok := v1models.FilePreferences(u.FilePreferences())
 	if !ok {
 		return nil, fallback.New("v1-models-signed-in-file-preferences")
@@ -459,7 +477,12 @@ func (s *Server) v1ListCredential(ctx context.Context, r *http.Request) (context
 	// With V1ModelsServeOAuthKey a key the app never caches (an OAuth client's key, an `Access` token)
 	// is read from the primary as the app reads it, and decided as signed out (class uncacheable)
 	// instead of `bearer-key-uncacheable`; an own list is still handed back below.
-	class, user, err = s.Resolver.ListCredentialWith(ctx, r, auth.ListOptions{SignedIn: s.V1ListSignedIn, Uncacheable: s.V1ModelsServeOAuthKey})
+	// With V1ModelsServeOwnList a scoped key on a query naming an own list is also read for its user
+	// and scope (auth.ListOptions.ScopedUser), the principal still once; otherwise nothing past it.
+	ownNamed, ownErr := namesOwnList(r)
+	scopedOwn := s.V1ModelsServeOwnList && ownErr == nil && ownNamed
+	key, err := s.Resolver.ListCredentialKey(ctx, r, auth.ListOptions{SignedIn: s.V1ListSignedIn, Uncacheable: s.V1ModelsServeOAuthKey, ScopedUser: scopedOwn})
+	class, user = key.Class, key.User
 	s.Metrics.V1ModelsListKey.WithLabelValues(EndpointV1Models, class).Inc()
 	// A key with no ApiKey row (class miss): signed out with FEED_GO_V1_ANSWER_UNKNOWN_KEY, then decided
 	// below as any signed-out key (an own list still handed back).
@@ -467,11 +490,11 @@ func (s *Server) v1ListCredential(ctx context.Context, r *http.Request) (context
 		return ctx, err
 	}
 	if user != nil {
-		viewer, err := signedInViewer(r, user, "v1-models-key-own-list")
+		viewer, own, err := s.signedInViewer(ctx, r, user, "v1-models-key-own-list", OwnListCallerFullKey)
 		if err != nil {
 			return ctx, err
 		}
-		return withListViewer(ctx, viewer), nil
+		return withOwnList(withListViewer(ctx, viewer), own), nil
 	}
 	own, err := namesOwnList(r)
 	if err != nil {
@@ -481,4 +504,155 @@ func (s *Server) v1ListCredential(ctx context.Context, r *http.Request) (context
 		return ctx, fallback.New("v1-models-key-own-list")
 	}
 	return context.WithValue(ctx, listSignedOutKey{}, true), nil
+}
+
+// The callers an own list is decided for (feed_go_v1_models_own_list_total's caller label).
+const (
+	OwnListCallerSession   = "session"
+	OwnListCallerFullKey   = "full-key"
+	OwnListCallerScopedKey = "scoped-key"
+)
+
+// OwnListCallers are the own-list callers, in the order the counter is seeded.
+var OwnListCallers = []string{OwnListCallerSession, OwnListCallerFullKey, OwnListCallerScopedKey}
+
+// The outcomes of a public list request naming an own list with V1ModelsServeOwnList on
+// (feed_go_v1_models_own_list_total's outcome label).
+const (
+	// OwnListAnswered: answered here (200, or a 304 to it).
+	OwnListAnswered = "answered"
+	// OwnListUnauthorized: answered here with Node's 401 (nodeanswer.V1ModelsOwnListUnauthorized).
+	OwnListUnauthorized = "unauthorized"
+	// OwnListFixed: answered here with another fixed answer (a schema 400, the paging 429).
+	OwnListFixed = "fixed"
+	// OwnListFavoritesMissing: a favorites request whose bookmark collections Node would create first:
+	// handed back (v1models.ErrFavoritesMissing).
+	OwnListFavoritesMissing = "favorites-missing"
+	// OwnListHandedBack: handed back under any other reason.
+	OwnListHandedBack = "handed-back"
+)
+
+// OwnListOutcomes are the own-list outcomes, in the order the counter is seeded.
+var OwnListOutcomes = []string{OwnListAnswered, OwnListUnauthorized, OwnListFixed, OwnListFavoritesMissing, OwnListHandedBack}
+
+// ownListObs records the caller of a public list request naming an own list, once the route decided it
+// (noteOwnList); serveV1ModelsLabelled counts it under the request's outcome.
+type ownListObs struct{ caller string }
+
+type ownListObsKey struct{}
+
+// noteOwnList records caller on the request's observation, when there is one.
+func noteOwnList(ctx context.Context, caller string) {
+	if o, _ := ctx.Value(ownListObsKey{}).(*ownListObs); o != nil {
+		o.caller = caller
+	}
+}
+
+type ownListKey struct{}
+
+// withOwnList marks the list request as one whose caller may read its own lists (own true).
+func withOwnList(ctx context.Context, own bool) context.Context {
+	if !own {
+		return ctx
+	}
+	return context.WithValue(ctx, ownListKey{}, true)
+}
+
+// listOwnList reports whether withOwnList marked the request: the port then reads `favorites`, `hidden`
+// and `followed` (v1models.ListRequest.OwnList).
+func listOwnList(ctx context.Context) bool {
+	v, _ := ctx.Value(ownListKey{}).(bool)
+	return v
+}
+
+// ownListQuery reads the query's own-list keys as the handler does: authed, `favorites` or `hidden`
+// named (authedOnlyOptions: `Object.keys(req.query)`, whatever the value); truthy, any of the three
+// read true by its booleanString (searchViewer's `ownList`). A value the schema rejects is not decided
+// here (`v1-models-own-list-input`).
+func ownListQuery(r *http.Request) (authed, truthy bool, err error) {
+	params, err := feed.ParseSearch(r.URL.RawQuery)
+	if err != nil {
+		return false, false, fallback.New("v1-models-query-encoding")
+	}
+	for _, p := range params {
+		if !slices.Contains(auth.ListOwnListKeys, p.Key) {
+			continue
+		}
+		if p.Key != "followed" {
+			authed = true
+		}
+		b, err := v1models.OwnListValue(p.Values)
+		if err != nil {
+			return false, false, err
+		}
+		truthy = truthy || b
+	}
+	return authed, truthy, nil
+}
+
+// scopedOwnList decides a scoped key's request naming an own list (V1ModelsServeOwnList; DESIGN.md
+// §16.16) as the Node route does:
+//
+//  1. MixedAuthEndpoint's getApiAuthSession(MODEL_VIEW_SCOPE): the key's session is its user
+//     (key.ScopedUser; none for a key that stands for no session), and under REST_SCOPE_ENFORCE=enforce
+//     none for a key holding neither ModelsRead nor AIServicesRead (applySessionScope);
+//  2. the handler's authedOnlyOptions check (index.ts:71-77): `favorites` or `hidden` named with no
+//     session, or under enforce without CollectionsRead (requestHoldsScope), is the 401
+//     (`v1-models-own-list-key-no-session`, `v1-models-own-list-key-scope`; answered as
+//     nodeanswer.V1ModelsOwnListUnauthorized). Off and report never refuse a held session;
+//  3. searchViewer: the user, moderator rights withheld (withModeratorRightsFor: a scoped key keeps
+//     none; the system account never reaches here), when an own list reads true and `availability` is
+//     not Private (an unported key, handed back by the port); otherwise signed out.
+//
+// `followed` alone with no session is Node's signed-out search with hidePrivateModels off: not ported
+// (`v1-models-own-list-signed-out`).
+func (s *Server) scopedOwnList(ctx context.Context, r *http.Request, key auth.ListKey) (context.Context, error) {
+	noteOwnList(ctx, OwnListCallerScopedKey)
+	authed, truthy, err := ownListQuery(r)
+	if err != nil {
+		return ctx, err
+	}
+	enforce := s.RestScopeEnforce == "enforce"
+	user := key.ScopedUser
+	if user != nil && enforce && key.Scope&(auth.ScopeModelsRead|auth.ScopeAIServicesRead) == 0 {
+		user = nil
+	}
+	if authed && user == nil {
+		return ctx, ownListUnauthorized("v1-models-own-list-key-no-session")
+	}
+	if authed && enforce && key.Scope&auth.ScopeCollectionsRead == 0 {
+		return ctx, ownListUnauthorized("v1-models-own-list-key-scope")
+	}
+	if user == nil {
+		return ctx, fallback.New("v1-models-own-list-signed-out")
+	}
+	if !truthy {
+		// searchViewer's undefined: the signed-out search, the own-list keys read false.
+		return withOwnList(context.WithValue(ctx, listSignedOutKey{}, true), true), nil
+	}
+	viewer, err := listViewerFor(user)
+	if err != nil {
+		return ctx, err
+	}
+	return withScopedOwnList(withOwnList(withListViewer(ctx, viewer), true)), nil
+}
+
+// ownListUnauthorized is the handler's authedOnlyOptions 401 to a key, under its own reason.
+func ownListUnauthorized(reason string) error {
+	return nodeanswer.Wrap(fallback.New(reason), nodeanswer.Answer{
+		Kind: nodeanswer.V1ModelsOwnListUnauthorized, Status: http.StatusUnauthorized, Body: []byte(nodeanswer.UnauthorizedBody),
+	})
+}
+
+type scopedOwnListKey struct{}
+
+// withScopedOwnList marks a list answered for a scoped key's user (scopedOwnList): its viewer class is
+// V1ModelsViewerScopedKeyOwnList.
+func withScopedOwnList(ctx context.Context) context.Context {
+	return context.WithValue(ctx, scopedOwnListKey{}, true)
+}
+
+func scopedOwnListAnswer(ctx context.Context) bool {
+	v, _ := ctx.Value(scopedOwnListKey{}).(bool)
+	return v
 }

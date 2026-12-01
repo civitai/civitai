@@ -56,6 +56,17 @@ type RawInput struct {
 	CoverageNext       bool
 	BrowsingLevel      int
 	Now                time.Time
+	// HiddenBy is `hidden && sessionUser?.id`: the viewer whose Hide engagements the list keeps (0 =
+	// no clause).
+	HiddenBy int
+	// Followed is `followed && sessionUser?.id`; FollowedUserIDs are the users the viewer follows (none:
+	// the `1 = 0` clause, Node's "Return no results").
+	Followed        bool
+	FollowedUserIDs []int
+	// CollectionID is `collectionId` (the favorites list's bookmark collection; 0 = none), read for
+	// CollectionViewerID with getAvailableCollectionItemsFilterForUser's `userId` arm.
+	CollectionID       int
+	CollectionViewerID int
 	// misses: the cache misses computed instead of falling back (Deps.misses).
 	misses missServe
 }
@@ -562,4 +573,11 @@ func uniqueInts(ids []int) []int {
 		}
 	}
 	return out
+}
+
+// collectionItemsFilter is getAvailableCollectionItemsFilterForUser's rawAND with no `statuses` and a
+// signed-in `userId` (a single fragment): accepted items, and the user's own items still in review.
+func collectionItemsFilter(userID int) *sqlFrag {
+	return sqlRaw(`(ci."status" = `).arg("ACCEPTED").raw(`::"CollectionItemStatus" OR (ci."status" = `).
+		arg("REVIEW").raw(`::"CollectionItemStatus" AND ci."addedById" = `).arg(userID).raw(`))`)
 }
