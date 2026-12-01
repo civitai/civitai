@@ -69,7 +69,11 @@ export function ProfileHeader({ username }: { username: string }) {
         style={
           {
             '--cover-image-size-desktop': `${constants.profile.coverImageAspectRatio * 100}%`,
-            '--cover-image-size-mobile': `${constants.profile.mobileCoverImageAspectRatio * 100}%`,
+            '--cover-image-size-mobile': `${
+              (features.profileRedesign
+                ? constants.profile.redesignMobileCoverImageAspectRatio
+                : constants.profile.mobileCoverImageAspectRatio) * 100
+            }%`,
           } as React.CSSProperties
         }
       >
@@ -87,7 +91,12 @@ export function ProfileHeader({ username }: { username: string }) {
                     type={image.type}
                     width={Math.min(image.width ?? 1920, 1920)}
                     style={{ maxWidth: '100%' }}
-                    className="w-full max-w-full absolute-center"
+                    className={
+                      // Fill the box so a cover wider than it doesn't leave bands above and below.
+                      features.profileRedesign && image.type === 'image'
+                        ? 'absolute inset-0 size-full max-w-full object-cover'
+                        : 'w-full max-w-full absolute-center'
+                    }
                   />
                 )}
                 <div className={classes.coverImageNsfwActions}>

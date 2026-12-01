@@ -402,6 +402,8 @@ export const constants = {
   profile: {
     coverImageAspectRatio: 1 / 4,
     mobileCoverImageAspectRatio: 1 / 4,
+    // A phone-width 4:1 strip is under 100px tall; the redesign crops the cover's sides instead.
+    redesignMobileCoverImageAspectRatio: 1 / 2,
     coverImageHeight: 400,
     coverImageWidth: 1600,
     // The desktop profile sidebar (ProfileLayout2's w-[320px]).
