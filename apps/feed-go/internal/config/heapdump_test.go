@@ -39,6 +39,12 @@ func TestLoadHeapDump(t *testing.T) {
 			t.Errorf("switch on, FEED_GO_HEAP_DUMP_THRESHOLD_MIB=%q: err %v, want a refusal naming the variable", in, err)
 		}
 	}
+	// A Config not built by Load: out-of-range values are a threshold nothing crosses, never 0.
+	for _, mib := range []int{0, -1, 1048577} {
+		if got := (&Config{HeapDumpThresholdMiB: mib}).HeapDumpThresholdBytes(); got != 18446744073709551615 {
+			t.Errorf("HeapDumpThresholdMiB %d -> %d bytes, want the largest uint64", mib, got)
+		}
+	}
 	// Off, a bad value is unused and never refuses a start.
 	t.Setenv("FEED_GO_HEAP_DUMP", "false")
 	t.Setenv("FEED_GO_HEAP_DUMP_THRESHOLD_MIB", "junk")

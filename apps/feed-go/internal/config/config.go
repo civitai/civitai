@@ -6,6 +6,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"regexp"
@@ -1117,10 +1118,11 @@ const (
 	maxHeapDumpThresholdMiB     = 1 << 20
 )
 
-// HeapDumpThresholdBytes is HeapDumpThresholdMiB in bytes (0 if it is not positive).
+// HeapDumpThresholdBytes is HeapDumpThresholdMiB in bytes. Out of range (a Config not built by
+// Load) it is the largest uint64, a threshold no heap crosses: never 0, which would dump on any heap.
 func (c *Config) HeapDumpThresholdBytes() uint64 {
 	if c.HeapDumpThresholdMiB <= 0 || c.HeapDumpThresholdMiB > maxHeapDumpThresholdMiB {
-		return 0
+		return math.MaxUint64
 	}
 	return uint64(c.HeapDumpThresholdMiB) << 20
 }

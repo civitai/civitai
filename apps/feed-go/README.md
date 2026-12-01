@@ -345,11 +345,15 @@ fixed set the runtime defines.
 
 A transient live-heap spike is gone before anyone can pull `/debug/pprof/heap` by hand.
 `FEED_GO_HEAP_DUMP=true` (default off) starts a watcher that samples the live heap once a second
-(runtime/metrics `/gc/heap/live:bytes`, the series behind `go_gc_heap_live_bytes`; no stop-the-world)
-and, the first time it is above `FEED_GO_HEAP_DUMP_THRESHOLD_MIB` (default 250; with the switch on it
-must be an integer from 1 to 1048576 or startup refuses it), writes the heap profile and the goroutine profile
-(`debug=0`) in memory. At most one dump per process per hour; a later dump replaces the earlier one
-(`internal/heapdump`). Off, no goroutine, no series and no route exist.
+(runtime/metrics `/gc/heap/live:bytes`, the series behind `go_gc_heap_live_bytes`, and the GC cycle
+count; no stop-the-world). The first time the live heap is above `FEED_GO_HEAP_DUMP_THRESHOLD_MIB`
+(default 250; with the switch on it must be an integer from 1 to 1048576 or startup refuses it), it
+arms a dump on that GC cycle and captures the heap profile and the goroutine profile (`debug=0`) in
+memory as soon as the NEXT cycle completes: the runtime publishes a cycle's heap profile one cycle
+late, so a capture on the triggering sample would show the heap from before the spike. With no GC
+within a minute it forces one and captures the heap at that moment. At most one dump per process per
+hour; a later dump replaces the earlier one (`internal/heapdump`). Off, no goroutine, no series and no
+route exist.
 
 Each dump is read two ways, neither needing an exec into the pod nor any credential:
 
@@ -365,16 +369,16 @@ Each dump is read two ways, neither needing an exec into the pod nor any credent
 
   The response headers `X-Heap-Dump-At` and `X-Heap-Dump-Live-Bytes` say when and at what live heap
   it fired. The dump lives in process memory: a restart loses it, so read it before the pod goes.
-- **Log line**: one `heap dump taken` line (level WARN) per dump, with `at`, `live_heap_bytes`,
-  `threshold_bytes`, `heap_profile_bytes`, `goroutine_profile_bytes` and, when the base64 is at most
+- **Log line**: one `heap dump taken` line (level WARN) per dump, with `at` (the trigger),
+  `live_heap_bytes`, `gc_cycle`, `profile_gc_cycle_lag` (0: the profile is the triggering cycle's own
+  heap; more: a later one), `forced_gc`, `threshold_bytes`, `heap_profile_bytes`, `goroutine_profile_bytes` and, when the base64 is at most
   192 KiB, `heap_profile_b64` (decode with `base64 -d > heap.pb.gz`); over that cap it carries
   `heap_profile_b64_omitted` instead and the profile is on the endpoint only.
 
 Metrics: `feed_go_heap_dumps_total{result=taken|skipped_rate_limited|error}` (pre-initialised at 0
 with the switch on; `skipped_rate_limited` counts a crossing of the threshold inside the hour, once per
-crossing, not once per sample) and `feed_go_heap_dump_last_live_bytes`. The heap profile's in-use
-figures are as of a recent completed GC (up to two cycles old, per `runtime/pprof`); the watcher does
-not force a GC, which would record the heap after the spiking request ended.
+crossing, not once per sample) and `feed_go_heap_dump_last_live_bytes`. The heap profile's
+`inuse_space` is the triggering GC cycle's live heap when `profile_gc_cycle_lag` is 0.
 
 Benchmarks (run by the `feed-go benchmarks (allocs/op gate)` job of `.github/workflows/feed-go.yml`,
 on a dispatch): `BenchmarkRoute/{as-posts,infinite,model-getall}` is one served signed-in request per
