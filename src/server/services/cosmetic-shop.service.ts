@@ -1194,7 +1194,6 @@ export const getShopSectionsWithItems = async ({
             ),
           },
         })),
-        // Display only: moderators get the stripped row too (no moderation tool reads it).
         image: !!section.image
           ? imageForViewer(
               {

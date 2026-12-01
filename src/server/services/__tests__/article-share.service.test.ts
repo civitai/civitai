@@ -386,6 +386,27 @@ describe('getArticleByShareToken: cover and viewer', () => {
     expect(result.status === 'ok' && result.article.coverImage).toBeUndefined();
   });
 
+  it('returns the cover and the banner without the rule keys in their metadata', async () => {
+    const ruled = {
+      width: 1,
+      ruleId: 'rule-csam-1',
+      ruleReason: 'csam hold',
+      blockPublishedAppId: 7,
+    };
+    articles({
+      coverImage: cover({ metadata: ruled }),
+      bannerImage: cover({ id: 6, metadata: ruled }),
+    });
+    const result = await read();
+    expect(result.status).toBe('ok');
+    if (result.status !== 'ok') return;
+    expect(result.article.coverImage).toMatchObject({ id: 5, metadata: { width: 1 } });
+    expect(result.article.bannerImage).toMatchObject({ id: 6, metadata: { width: 1 } });
+    expect(JSON.stringify([result.article.coverImage, result.article.bannerImage])).not.toMatch(
+      /csam|ruleId|ruleReason|blockPublishedAppId/i
+    );
+  });
+
   it('returns the cover and the banner each in its own field', async () => {
     articles({ coverImage: cover({}), bannerImage: cover({ id: 6 }) });
     const result = await read();

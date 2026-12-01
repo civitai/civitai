@@ -108,7 +108,6 @@ export const fallbackPictureOf = (
 export function profilePictureOf(
   row: Pick<CreatorRow, Extract<keyof CreatorRow, `profilePicture${string}`>>
 ) {
-  // An avatar is display only: everyone, moderators included, gets the stripped row.
   return withoutHeldPicture(
     row.profilePictureId !== null
       ? imageForViewer(

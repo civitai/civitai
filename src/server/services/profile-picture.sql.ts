@@ -44,7 +44,6 @@ export async function getServableProfilePictures(db: RawQueryClient, imageIds: n
     FROM "Image" i
     WHERE i.id IN (${Prisma.join(imageIds)}) AND ${servableProfilePictureSql}
   `;
-  // An avatar is display only: everyone, moderators included, gets the stripped row.
   return pictures.map((picture) => imageForViewer(picture, false));
 }
 

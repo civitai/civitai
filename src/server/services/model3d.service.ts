@@ -114,7 +114,6 @@ const model3dFileSelect = {
 // and which an image's owner may have hidden.
 const model3dImageSelect = { ...imageSelect, meta: false } satisfies Prisma.ImageSelect;
 
-/** A 3D model surface is display only: every viewer, moderators included, gets the stripped row. */
 const forDisplay = <T extends Parameters<typeof imageForViewer>[0]>(image: T | null) =>
   image && imageForViewer(image, false);
 

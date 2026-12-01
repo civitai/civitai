@@ -349,7 +349,6 @@ export async function lookupProfilePictures(ids: (number | undefined)[], fromWri
     WHERE u.id IN (${Prisma.join(goodIds)})
       AND ${servableProfilePictureSql}
   `;
-  // An avatar is display only: everyone, moderators included, gets the stripped row.
   return Object.fromEntries(profilePictures.map((x) => [x.userId, imageForViewer(x, false)]));
 }
 

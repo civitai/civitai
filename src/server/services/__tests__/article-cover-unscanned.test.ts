@@ -199,10 +199,8 @@ describe('article card covers blocked by a moderation action', () => {
 });
 
 describe('article card covers held for review', () => {
-  it.each([
-    ['the author', { id: AUTHOR }],
-    ['a moderator', { id: 6, isModerator: true }],
-  ])('the feed carries %s a held cover with only that it is held', async (_, viewer) => {
+  it('the feed carries its author a held cover with only that it is held', async () => {
+    const viewer = { id: AUTHOR };
     dbMock.dbRead.image.findMany.mockResolvedValue([
       {
         ...coverOf(0),
@@ -228,5 +226,40 @@ describe('article card covers held for review', () => {
     expect(JSON.stringify(items.map((a) => a.coverImage))).not.toMatch(
       /csam|ruleId|ruleReason|blockPublishedAppId/i
     );
+  });
+
+  // The feed hides a card whose cover has a `blockedFor` (useApplyHiddenPreferences), and only a
+  // moderator is served a blocked cover: stripping it for a moderator would show the card.
+  it('the feed carries a moderator a blocked cover with its block reason', async () => {
+    dbMock.dbRead.image.findMany.mockResolvedValue([
+      { ...coverOf(0), ingestion: 'Blocked', blockedFor: 'moderated', needsReview: 'csam' },
+    ] as never);
+    const { items } = await getArticles({
+      limit: 10,
+      sort: ArticleSort.Newest,
+      period: MetricTimeframe.AllTime,
+      periodMode: 'published',
+      browsingLevel: 1,
+      sessionUser: { id: 6, isModerator: true },
+    } as Parameters<typeof getArticles>[0]);
+
+    expect(items[0].coverImage).toMatchObject({ blockedFor: 'moderated', needsReview: 'csam' });
+  });
+
+  it('a scoped-key moderator gets the stripped cover', async () => {
+    dbMock.dbRead.image.findMany.mockResolvedValue([
+      { ...coverOf(0), needsReview: 'csam', metadata: { width: 1, ruleId: 'rule-csam-1' } },
+    ] as never);
+    const { items } = await getArticles({
+      limit: 10,
+      sort: ArticleSort.Newest,
+      period: MetricTimeframe.AllTime,
+      periodMode: 'published',
+      browsingLevel: 1,
+      sessionUser: { id: 6, isModerator: true },
+      asModerator: false,
+    } as Parameters<typeof getArticles>[0]);
+
+    expect(items[0].coverImage).toMatchObject({ needsReview: 'review', metadata: { width: 1 } });
   });
 });

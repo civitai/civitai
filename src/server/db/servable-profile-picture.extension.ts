@@ -138,7 +138,6 @@ export function applyProfilePicturePlan(result: unknown, plan: Plan): void {
       continue;
     }
     for (const field of node.added) delete picture[field];
-    // An avatar is display only: everyone, moderators included, gets the stripped row.
     result[key] = imageForViewer(picture as Parameters<typeof imageForViewer>[0], false);
   }
 }

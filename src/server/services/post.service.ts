@@ -2752,8 +2752,7 @@ export const getPostContestCollectionDetails = async ({
     },
   });
 
-  // A cover is display only: everyone, moderators included, gets the stripped row. Stripped here,
-  // not in `getCollectionById`, whose other callers gate on the raw fields.
+  // Stripped here, not in `getCollectionById`, whose other callers gate on the raw fields.
   const shown = {
     ...collection,
     image: collection.image && imageForViewer(collection.image, false),

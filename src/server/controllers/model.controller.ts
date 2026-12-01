@@ -2671,7 +2671,6 @@ export async function getModelCollectionShowcaseHandler({
       !!found.image &&
       isCoverWithinBrowsingLevel(found.image, relatedPostsBrowsingLevel(ctx, undefined)) &&
       (await isCoverShownByBrowsingRules(found.image, ctx));
-    // A cover is display only: everyone, moderators included, gets the stripped row.
     const collection = {
       ...found,
       image: coverShown && found.image ? imageForViewer(found.image, false) : null,

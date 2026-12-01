@@ -189,7 +189,6 @@ export const getAllCollectionsInfiniteHandler = async ({
             items: collectionItemCounts[item.id] ?? 0,
             contributors: contributorCounts[item.id] ?? 0,
           },
-          // A cover is display only: everyone, moderators included, gets the stripped row.
           image: item.image
             ? imageForViewer(
                 {

@@ -98,7 +98,6 @@ export const serviceOfferingSelect = {
   coverImage: { select: { ...profileImageSelect, modelRestricted: true } },
 } satisfies Prisma.ServiceOfferingSelect;
 
-/** An offering's cover is display only: everyone, moderators included, gets the stripped row. */
 const withDisplayCover = <T extends { coverImage: Parameters<typeof imageForViewer>[0] | null }>(
   offering: T
 ): T => ({

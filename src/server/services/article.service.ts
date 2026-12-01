@@ -759,7 +759,8 @@ export const getArticles = async ({
             profilePicture,
             cosmetics: userCosmetics,
           },
-          // A cover is display only: everyone, moderators included, gets the stripped row.
+          // A moderator keeps the block reason: the feed hides a card by its cover's `blockedFor`, and
+          // only a moderator is served a blocked cover.
           coverImage: coverImage
             ? imageForViewer(
                 {
@@ -770,7 +771,7 @@ export const getArticles = async ({
                   metadata: coverImage.metadata as ImageMetadata,
                   tags: coverImage?.tags.flatMap((x) => x.tag.id),
                 },
-                false
+                asModerator === true
               )
             : undefined,
           cosmetic: cosmetics[article.id] ?? null,
