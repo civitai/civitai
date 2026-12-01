@@ -886,7 +886,8 @@ describe('createImageIngestionRequest video frame sampling', () => {
   };
   // The hard per-extraction frame cap the moderation ruling set.
   const MAX_SPREAD_FRAMES = 100;
-  const MAX_UPLOAD_SECONDS = constants.mediaUpload.maxVideoDurationSeconds;
+  // The spacing of a spread over a video with no usable length.
+  const MAX_UPLOAD_SECONDS = 245;
   // ffmpeg samples at k / frameRate and may emit one frame past duration * frameRate.
   const framesEmitted = ({ frameRate }: FrameInput, duration: number) =>
     Math.floor(duration * frameRate) + 1;
@@ -980,56 +981,71 @@ describe('createImageIngestionRequest video frame sampling', () => {
     expect(lastSampleSeconds(extractions()[1].input, 240)).toBeGreaterThanOrEqual(240 * 0.95);
   });
 
-  // A clip probed short but reported long keeps its short-clip coverage and adds the fallback
-  // spread, so a stream the probe under-measures is still sampled to the upload maximum.
-  it('adds the fallback spread to a clip probed at 60s but reported at 240s', async () => {
+  // A reported length longer than the probed one only ever adds coverage, out to the reported
+  // length: a stream the probe under-measured is still sampled to its end, and an inflated report
+  // cannot thin the sampling of the measured length.
+  it('keeps every frame of a clip probed at 60s but reported at 240s, and covers 240s', async () => {
     reportedDuration(240);
     probedDuration(60);
     await submitVideo();
 
-    const [first, spread, ...rest] = extractions();
+    const [first, coverage, ...rest] = extractions();
     expect(rest).toEqual([]);
     expect(first.input).toEqual({
       ...todaysFirstExtraction.input,
       uniqueThreshold: 1,
       maxFrames: MAX_SPREAD_FRAMES,
     });
-    expectEverySampleKeptWithinCap(spread.input, MAX_UPLOAD_SECONDS);
-    expect(lastSampleSeconds(spread.input, MAX_UPLOAD_SECONDS)).toBeGreaterThanOrEqual(
-      MAX_UPLOAD_SECONDS * 0.95
-    );
-    expect(
-      framesEmitted(first.input, 60) + framesEmitted(spread.input, MAX_UPLOAD_SECONDS)
-    ).toBeLessThanOrEqual(200);
+    expectEverySampleKeptWithinCap(coverage.input, 240);
+    expect(lastSampleSeconds(coverage.input, 240)).toBeGreaterThanOrEqual(240 * 0.9);
   });
 
-  // A longer uploader-reported length widens a long video's spread up to the upload maximum, so a
-  // stream the probe under-measured is still covered; it never thins the spread past that spacing.
   it.each([
-    [120, 240, 240],
-    [120, 3600, MAX_UPLOAD_SECONDS],
-    [240, 240, 240],
+    [120, 900, 900],
+    [120, 3600, 3600],
   ])(
-    'spreads a video probed at %ss and reported at %ss over %ss',
+    'keeps the spread of a video probed at %ss and adds coverage of its reported %ss',
     async (probed, reported, covered) => {
       reportedDuration(reported);
       probedDuration(probed);
       await submitVideo();
 
-      const [first, spread, ...rest] = extractions();
+      const [first, spread, coverage, ...rest] = extractions();
       expect(rest).toEqual([]);
       expect(first).toEqual(todaysFirstExtraction);
-      expect(lastSampleSeconds(spread.input, covered)).toBeGreaterThanOrEqual(covered * 0.9);
-      expect(lastSampleSeconds(spread.input, covered)).toBeLessThanOrEqual(covered);
-      expectEverySampleKeptWithinCap(spread.input, covered);
-
-      mockSubmitWorkflow.mockClear();
-      reportedDuration(undefined);
-      probedDuration(covered);
-      await submitVideo();
-      expect(spread.input.frameRate).toBe(extractions()[1].input.frameRate);
+      expect(framesEmitted(spread.input, probed)).toBeGreaterThanOrEqual(MAX_SPREAD_FRAMES - 1);
+      expectEverySampleKeptWithinCap(spread.input, probed);
+      expect(lastSampleSeconds(coverage.input, covered)).toBeGreaterThanOrEqual(covered * 0.9);
+      expectEverySampleKeptWithinCap(coverage.input, covered);
+      expect(repeatsOver(coverage.name as string)).toHaveLength(2);
     }
   );
+
+  it('spreads at the fallback spacing over a reported 900s when the probe has no answer', async () => {
+    reportedDuration(900);
+    probedDuration(undefined);
+    await submitVideo();
+
+    const [first, spread, ...rest] = extractions();
+    expect(rest).toEqual([]);
+    expect(first).toEqual(todaysFirstExtraction);
+    expect(lastSampleSeconds(spread.input, 900)).toBeGreaterThanOrEqual(900 * 0.9);
+    expectEverySampleKeptWithinCap(spread.input, 900);
+  });
+
+  it('adds no coverage when the reported and probed lengths agree', async () => {
+    reportedDuration(240);
+    probedDuration(240);
+    await submitVideo();
+    const agreed = extractions();
+
+    mockSubmitWorkflow.mockClear();
+    reportedDuration(undefined);
+    probedDuration(240);
+    await submitVideo();
+    expect(agreed).toEqual(extractions());
+    expect(agreed).toHaveLength(2);
+  });
 
   it.each([
     ['probed long, reported short', 240, 60, 'long'],

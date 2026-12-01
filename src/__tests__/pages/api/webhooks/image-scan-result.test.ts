@@ -1353,6 +1353,26 @@ describe('image-scan-result webhook - pipeline tests', () => {
         expect(
           writesFor(47).filter((sql: any) => sql.text.includes('INSERT INTO "ScanLabelItem"'))
         ).toHaveLength(1);
+
+        // A third, coverage extraction: flags only there still make exactly one label item, and the
+        // video writes what a two-frame video writes.
+        mockDbWrite.$executeRaw.mockClear();
+        await deliver(48, [
+          { $type: 'videoFrameExtraction', name: 'videoFrames', output: { frames: [] } },
+          repeatOf(50, []),
+          { $type: 'videoFrameExtraction', name: 'videoFramesSpread', output: { frames: [] } },
+          repeatOf(99, []),
+          { $type: 'videoFrameExtraction', name: 'videoFramesCoverage', output: { frames: [] } },
+          repeatOf(99, [3, 60]),
+          hashStep,
+        ]);
+        const threeStepWrites = writesFor(48);
+        expect(
+          threeStepWrites.filter((sql: any) => sql.text.includes('INSERT INTO "ScanLabelItem"'))
+        ).toHaveLength(1);
+        expect(threeStepWrites.map((sql: any) => sql.text)).toEqual(
+          shortWrites.map((sql: any) => sql.text)
+        );
       } finally {
         fliptOn.clear();
       }

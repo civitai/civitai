@@ -26,7 +26,6 @@ import { hashContent } from '~/server/services/entity-moderation.service';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { videoDurationSeconds } from '~/server/services/blocks/block-collection-item-fields';
 import { probeVideoDimensions } from '~/server/services/video-dimensions';
-import { constants } from '~/server/common/constants';
 import type { MediaType, ModelType } from '~/shared/utils/prisma/enums';
 import { EntityModerationStatus, ModelHashType, ScanResultCode } from '~/shared/utils/prisma/enums';
 import { modelFileScanAir } from '~/shared/utils/model-file-scan-air';
@@ -86,12 +85,15 @@ const MAX_FRAMES_KEPT = 100;
 // Keeps every frame: the extractor drops a frame only when it is MORE than uniqueThreshold similar
 // to a kept one, or past maxFrames.
 const KEEP_EVERY_FRAME = { uniqueThreshold: 1, maxFrames: MAX_FRAMES_KEPT } as const;
-// Up to this length the first extraction's 1fps sampling is the whole scan; no spread.
+// A clip probed at or under this length keeps the 1fps extraction alone, unless its reported
+// length is longer.
 const SPREAD_MIN_DURATION_SECONDS = 100;
 // ffmpeg can emit one frame past the count its rate asks for, so the spread asks for one fewer.
 const SPREAD_FRAME_SAMPLES = MAX_FRAMES_KEPT - 1;
-// With no measured duration, the samples are spaced for the longest video an upload may be.
-const SPREAD_FALLBACK_DURATION_SECONDS = constants.mediaUpload.maxVideoDurationSeconds;
+// With no measured duration, the spread covers at least this long.
+const SCAN_FLOOR_SECONDS = 245;
+// A reported length must pass the probed one by more than this to add coverage.
+const REPORTED_LONGER_TOLERANCE_SECONDS = 1;
 // The probe sits on the scan submit; past this the spread runs at the fallback spacing.
 const SCAN_PROBE_DEADLINE_MS = 3_000;
 // Bounds the spread for an implausible duration.
@@ -99,34 +101,37 @@ const SPREAD_MAX_DURATION_SECONDS = 60 * 60;
 
 type FrameExtraction = { frameRate: number; uniqueThreshold: number; maxFrames: number };
 
+const spreadRateOver = (seconds: number) =>
+  SPREAD_FRAME_SAMPLES / Math.min(seconds, SPREAD_MAX_DURATION_SECONDS);
+
 /**
- * The first extraction's input and the second, spread extraction's frameRate for a video of this
- * length; the spread runs at the fallback spacing when the length is unknown. The reported length
- * only ever widens coverage, for a stream the probe may have under-measured: a clip probed short but
- * reported long keeps every first-extraction frame and gets the fallback spread too.
+ * Frame sampling for a video: the first extraction's input and the frameRates of the spreads it
+ * needs. The reported length only ever widens coverage, since the probe may under-measure a stream.
  */
 export function videoFrameSampling(
   durationSeconds: number | undefined,
   reportedSeconds?: number
-): {
-  first: FrameExtraction;
-  spreadRate?: number;
-} {
-  const fallbackRate = SPREAD_FRAME_SAMPLES / SPREAD_FALLBACK_DURATION_SECONDS;
+): { first: FrameExtraction; spreadRates: number[] } {
   if (durationSeconds === undefined || !Number.isFinite(durationSeconds) || durationSeconds <= 0)
-    return { first: VIDEO_FRAME_EXTRACTION, spreadRate: fallbackRate };
+    return {
+      first: VIDEO_FRAME_EXTRACTION,
+      spreadRates: [spreadRateOver(Math.max(SCAN_FLOOR_SECONDS, reportedSeconds ?? 0))],
+    };
+  // Coverage out to a reported length past the probed one (and past the no-spread length), added
+  // beside the probed sampling so an inflated report cannot thin it.
+  const coverage =
+    reportedSeconds !== undefined &&
+    reportedSeconds >
+      Math.max(durationSeconds + REPORTED_LONGER_TOLERANCE_SECONDS, SPREAD_MIN_DURATION_SECONDS)
+      ? [spreadRateOver(reportedSeconds)]
+      : [];
   if (durationSeconds <= SPREAD_MIN_DURATION_SECONDS)
-    return reportedSeconds !== undefined && reportedSeconds > SPREAD_MIN_DURATION_SECONDS
-      ? { first: { ...VIDEO_FRAME_EXTRACTION, ...KEEP_EVERY_FRAME }, spreadRate: fallbackRate }
-      : { first: VIDEO_FRAME_EXTRACTION };
-  // A longer reported length widens the spread, but no further than the fallback spacing.
-  const spreadSeconds = Math.max(
-    durationSeconds,
-    Math.min(reportedSeconds ?? 0, SPREAD_FALLBACK_DURATION_SECONDS)
-  );
+    return coverage.length
+      ? { first: { ...VIDEO_FRAME_EXTRACTION, ...KEEP_EVERY_FRAME }, spreadRates: coverage }
+      : { first: VIDEO_FRAME_EXTRACTION, spreadRates: [] };
   return {
     first: VIDEO_FRAME_EXTRACTION,
-    spreadRate: SPREAD_FRAME_SAMPLES / Math.min(spreadSeconds, SPREAD_MAX_DURATION_SECONDS),
+    spreadRates: [spreadRateOver(durationSeconds), ...coverage],
   };
 }
 
@@ -146,7 +151,7 @@ async function storedVideoDuration(imageId: number) {
 
 /**
  * The video's duration as the orchestrator's ffprobe measures it (undefined when the probe has no
- * answer), and the uploader-reported duration, which can only add a spread, never size one.
+ * answer), and the uploader-reported duration.
  */
 async function probedVideoDuration(imageId: number, url: string) {
   const startedAt = Date.now();
@@ -282,7 +287,10 @@ export async function createImageIngestionRequest({
           videoFrameSampling(probedSeconds, reportedSeconds)
         )
       : undefined;
-  const spreadRate = sampling?.spreadRate;
+  const spreadSteps = (sampling?.spreadRates ?? []).map((frameRate, i) => ({
+    name: i === 0 ? 'videoFramesSpread' : 'videoFramesCoverage',
+    frameRate,
+  }));
   const frameScanRepeats = (frameStep: string) =>
     imageScanSteps({
       mediaUrl: { $ref: 'frame', path: 'url' },
@@ -315,23 +323,21 @@ export async function createImageIngestionRequest({
             input: { videoUrl: mediaUrl, ...(sampling?.first ?? VIDEO_FRAME_EXTRACTION) },
           },
           ...frameScanRepeats('videoFrames'),
-          ...(spreadRate === undefined
-            ? []
-            : [
-                {
-                  $type: 'videoFrameExtraction',
-                  name: 'videoFramesSpread',
-                  metadata,
-                  priority,
-                  input: {
-                    videoUrl: mediaUrl,
-                    ...VIDEO_FRAME_EXTRACTION,
-                    ...KEEP_EVERY_FRAME,
-                    frameRate: spreadRate,
-                  },
-                },
-                ...frameScanRepeats('videoFramesSpread'),
-              ]),
+          ...spreadSteps.flatMap(({ name, frameRate }) => [
+            {
+              $type: 'videoFrameExtraction',
+              name,
+              metadata,
+              priority,
+              input: {
+                videoUrl: mediaUrl,
+                ...VIDEO_FRAME_EXTRACTION,
+                ...KEEP_EVERY_FRAME,
+                frameRate,
+              },
+            },
+            ...frameScanRepeats(name),
+          ]),
         ];
 
   const body: WorkflowTemplate = {
