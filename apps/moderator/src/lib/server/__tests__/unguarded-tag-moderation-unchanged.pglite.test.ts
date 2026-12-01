@@ -172,3 +172,29 @@ describe('unguarded moderator Keep/Remove (differential)', () => {
     expect({ r, s: await snapshot() }).toMatchSnapshot();
   });
 });
+
+describe("a song's rating", () => {
+  // A song is rated only by its own scans: no tag write recomputes it from its tags.
+  it('is left as its scans set it when a moderator removes the tag that matched it', async () => {
+    await pg.exec(
+      `INSERT INTO "Image" (id, type, "postId", "nsfwLevel") VALUES (200, 'audio', 1, ${X})`
+    );
+    await flag(200, 10);
+    await pg.query(`SELECT upsert_tag_on_image(200, 11)`);
+
+    await moderateImageTags({ imageId: 200, tagIds: [10], disable: true, userId: MODERATOR });
+
+    const { rows } = await pg.query<{ nsfwLevel: number }>(
+      `SELECT "nsfwLevel" FROM "Image" WHERE id = 200`
+    );
+    expect(rows[0].nsfwLevel).toBe(X);
+  });
+
+  it('control: a picture in the same state is recomputed from its tags', async () => {
+    await moderateImageTags({ imageId: 100, tagIds: [10], disable: true, userId: MODERATOR });
+    const { rows } = await pg.query<{ nsfwLevel: number }>(
+      `SELECT "nsfwLevel" FROM "Image" WHERE id = 100`
+    );
+    expect(rows[0].nsfwLevel).toBe(R);
+  });
+});

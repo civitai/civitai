@@ -546,6 +546,7 @@ export type {
 } from './output';
 export {
   canonicalTrainingStepType,
+  isBlockedBlob,
   isTrainingStepType,
   mediaFromBlobs,
   mediaSlotsFromBlobs,

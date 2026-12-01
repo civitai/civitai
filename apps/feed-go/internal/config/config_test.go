@@ -296,6 +296,10 @@ func TestLoadGetAllServeNewCreatorsPublishedRangeDefaultsOff(t *testing.T) {
 		{"FEED_GO_GETALL_SERVE_INPUT_PAGE", func(c *Config) bool { return c.GetAllServeInputPage }},
 		{"FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY", func(c *Config) bool { return c.GetAllServeInputUnknownKey }},
 		{"FEED_GO_GETALL_SERVE_INPUT_PENDING", func(c *Config) bool { return c.GetAllServeInputPending }},
+		{"FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CANDIDATES_MISS", func(c *Config) bool { return c.GetAllServePersonalLeadCandidatesMiss }},
+		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS needs the primary pool to load on:
+		// TestPersonalLeadHiddenMissNeedsThePrimaryPool.
+		{"FEED_GO_GETALL_SERVE_PERSONAL_LEAD_FAILED", func(c *Config) bool { return c.GetAllServePersonalLeadFailed }},
 		{"FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY", func(c *Config) bool { return c.GetAllServeInputPoiMinorOnly }},
 		{"FEED_GO_GETALL_SERVE_LEVEL_ABSENT", func(c *Config) bool { return c.GetAllServeLevelAbsent }},
 		{"FEED_GO_GETALL_NULL_PARITY", func(c *Config) bool { return c.GetAllNullParity }},
@@ -1818,6 +1822,70 @@ func TestLoadGalleryUnmappedSortsDefaultOff(t *testing.T) {
 		}
 		if c.GalleryAnswerUnmappedSorts != want {
 			t.Errorf("FEED_GO_GALLERY_ANSWER_UNMAPPED_SORTS=%q -> %v, want %v", in, c.GalleryAnswerUnmappedSorts, want)
+		}
+	}
+}
+
+// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS reads the block lists from the primary pool, the one
+// feed-go opens from DATABASE_URL (its read-only primary login) only for the primary-reading
+// write-back lookups (OpensPrimary). With that pool not opened, Load refuses the switch; with it, the
+// switch loads and the pool's URL is DATABASE_URL, not the API-key write login's.
+func TestPersonalLeadHiddenMissNeedsThePrimaryPool(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS", "true")
+	t.Setenv("FEED_GO_API_KEY_WRITE_DATABASE_URL", "x://apikey-write")
+	for name, env := range map[string]map[string]string{
+		"no write-back":                 {"FEED_GO_COMPUTE_MISSES": "true", "FEED_GO_CACHE_WRITEBACK": "", "DATABASE_URL": "x://primary"},
+		"write-back reading no primary": {"FEED_GO_COMPUTE_MISSES": "true", "FEED_GO_CACHE_WRITEBACK": "metrics", "DATABASE_URL": "x://primary"},
+		"misses not computed":           {"FEED_GO_COMPUTE_MISSES": "false", "FEED_GO_CACHE_WRITEBACK": "image-frames", "DATABASE_URL": "x://primary"},
+	} {
+		for k, v := range env {
+			t.Setenv(k, v)
+		}
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS needs the primary pool") {
+			t.Errorf("%s: %v, want the primary-pool refusal", name, err)
+		}
+	}
+	t.Setenv("FEED_GO_COMPUTE_MISSES", "true")
+	t.Setenv("FEED_GO_CACHE_WRITEBACK", "image-frames")
+	t.Setenv("DATABASE_URL", "x://primary")
+	c, err := Load()
+	if err != nil || !c.OpensPrimary() || c.PrimaryDatabaseURL != "x://primary" || !c.GetAllServePersonalLeadHiddenMiss {
+		t.Fatalf("with the primary pool: %v, opens %v, primary %q", err, c != nil && c.OpensPrimary(), c.PrimaryDatabaseURL)
+	}
+	// Control: the switch off loads without the pool.
+	t.Setenv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS", "")
+	t.Setenv("FEED_GO_CACHE_WRITEBACK", "")
+	if _, err := Load(); err != nil {
+		t.Fatalf("off: %v", err)
+	}
+}
+
+// The empty-hydrate answers' switches: each off unless set, each its own.
+func TestLoadFeedHydrateEmptySwitches(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	read := func(c *Config) [2]bool {
+		return [2]bool{c.V1ImagesServeFeedHydrateEmpty, c.InfiniteServeFeedHydrateEmpty}
+	}
+	for env, want := range map[string][2]bool{
+		"": {false, false}, "FEED_GO_V1_IMAGES_SERVE_FEED_HYDRATE_EMPTY": {true, false},
+		"FEED_GO_INFINITE_SERVE_FEED_HYDRATE_EMPTY": {false, true},
+	} {
+		t.Setenv("FEED_GO_V1_IMAGES_SERVE_FEED_HYDRATE_EMPTY", "")
+		t.Setenv("FEED_GO_INFINITE_SERVE_FEED_HYDRATE_EMPTY", "")
+		if env != "" {
+			t.Setenv(env, "true")
+		}
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := read(c); got != want {
+			t.Errorf("%q on: %v, want %v", env, got, want)
 		}
 	}
 }

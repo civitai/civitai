@@ -57,6 +57,11 @@ type V1Deps struct {
 	Now            func() time.Time
 	// Ports are the switches of the shapes ported behind one (ParseV1With).
 	Ports V1Ports
+	// ServeFeedHydrateEmpty is FEED_GO_V1_IMAGES_SERVE_FEED_HYDRATE_EMPTY: a feed page whose ids the
+	// replica hydrates none of is Node's answer to it (answerWithoutFeed('rest')'s hydrate:empty: the
+	// empty page with the feed's cursor, as the feed's own empty page) instead of the
+	// `feed-hydrate-empty` fallback.
+	ServeFeedHydrateEmpty bool
 }
 
 // V1Request is one call.
@@ -373,6 +378,7 @@ func v1Page(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, sessionU
 		ExcludedTagIDs:          excluded,
 		ViewerID:                viewer.ID,
 		IsModerator:             viewer.IsModerator,
+		CanSeeSongs:             viewer.CanSeeSongs,
 		SessionUserID:           sessionUser,
 		PostID:                  in.PostID,
 		TargetUserID:            userID,
@@ -396,8 +402,14 @@ func v1Page(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, sessionU
 	}
 	rows = publishedFor(rows, viewer, now)
 	if len(rows) == 0 {
+		NoteEmptyHydrate(ctx, len(ans.IDs))
 		// Node retries an empty DataPacket hydrate on another replica (hydrateWithReadRescue), which
-		// this service does not reach.
+		// has rescued none in production (feed_hydrate_datapacket_rescue_total: 0 of 116,145 in the 7
+		// days to 2026-12-01), then answers hydrate:empty with answerWithoutFeed('rest'):
+		// `{ items: [], nextCursor }`, the same object as the feed's own empty page.
+		if d.ServeFeedHydrateEmpty {
+			return feedNext(next), nil
+		}
 		return nil, fallback.New("feed-hydrate-empty")
 	}
 	byID := make(map[int]RawImage, len(rows))
@@ -496,6 +508,7 @@ func v1LegacyPage(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, vi
 		ExcludedTagIDs: excluded,
 		ViewerID:       viewer.ID,
 		IsModerator:    viewer.IsModerator,
+		CanSeeSongs:    viewer.CanSeeSongs,
 		SessionUserID:  sessionUser,
 		PostID:         in.PostID,
 		ImageID:        in.ImageID,

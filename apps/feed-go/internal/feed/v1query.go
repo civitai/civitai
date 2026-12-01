@@ -123,6 +123,9 @@ const imageIDsBatchMax = 100
 // the API key Resolve hands to the app, is also allowed.
 var v1Schema = inputschema.Get(inputschema.ImagesEndpoint)
 
+// V1SchemaKey reports whether k is a key of /api/v1/images' query schema.
+func V1SchemaKey(k string) bool { return v1Schema.Has(k) }
+
 var v1TransportKeys = map[string]bool{"token": true}
 
 // v1Defaults are imagesEndpointSchema's defaults, decoded once at package init.

@@ -35,10 +35,11 @@ beforeAll(async () => {
     CREATE TABLE "Post" (id int PRIMARY KEY, "modelVersionId" int);
     CREATE TABLE "Image" (id int PRIMARY KEY, "postId" int);
     CREATE TABLE "Article" (id int PRIMARY KEY, "coverId" int, "bannerId" int);
+    CREATE TYPE "CollectionType" AS ENUM ('Model', 'Article', 'Post', 'Image', 'Music');
     CREATE TABLE "Collection" (
       id int PRIMARY KEY, "imageId" int, "userId" int NOT NULL DEFAULT 1,
       read "CollectionReadConfiguration" NOT NULL DEFAULT 'Public',
-      availability "Availability" NOT NULL DEFAULT 'Public'
+      availability "Availability" NOT NULL DEFAULT 'Public', type "CollectionType"
     );
     CREATE TABLE "CollectionItem" (
       id serial PRIMARY KEY, "collectionId" int NOT NULL, "modelId" int, "postId" int, "imageId" int, "articleId" int

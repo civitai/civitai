@@ -6,6 +6,10 @@ import type {
 } from '@civitai/orchestration-client';
 import * as z from 'zod';
 import { env } from '~/env/server';
+import {
+  getSystemOrchestratorToken,
+  isSystemOrchestratorConfigured,
+} from '~/server/services/orchestrator/system-token';
 import { OrchPriorityTypes } from '~/server/common/enums';
 import { postDiscordAlert } from '~/server/common/mod-alert';
 import { dbWrite } from '~/server/db/client';
@@ -525,7 +529,7 @@ export async function runTrainingCanary({
     return { ...summary, skipped: 'invalid-config' };
   }
   const config = parsedConfig.data;
-  if (!env.ORCHESTRATOR_ACCESS_TOKEN) return { ...summary, skipped: 'no-orchestrator-token' };
+  if (!isSystemOrchestratorConfigured()) return { ...summary, skipped: 'no-orchestrator-token' };
 
   const state = readState(await readKeyValue(TRAINING_CANARY_STATE_KEY));
   const alerts: CanaryAlert[] = [];
@@ -541,9 +545,10 @@ export async function runTrainingCanary({
   };
 
   const quotes: Array<[TrainingCanaryEntry, CanaryResult]> = [];
+  const token = await getSystemOrchestratorToken();
   await limitConcurrency(
     config.matrix.map((entry) => async () => {
-      quotes.push([entry, await quoteEntry(entry, config, env.ORCHESTRATOR_ACCESS_TOKEN, now)]);
+      quotes.push([entry, await quoteEntry(entry, config, token, now)]);
     }),
     3
   );

@@ -6,16 +6,16 @@ CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
 
 ## Pieces
 
-| Piece | Where |
-|---|---|
-| Event registration (window, flag, preview) | `src/server/events/treefarm2026.event.ts`, constants in `src/shared/constants/treefarm2026.constants.ts` |
-| Hanging an ornament | `placeOrnament` in `src/server/events/tree-farm/tree-farm.service.ts`, reached from the normal sticker placement mutation |
-| The line: generate, stage, ship | `src/server/events/tree-farm/line.service.ts`, job `tree-farm-line` (every minute) |
-| Tree prompt | `src/server/events/tree-farm/recipes.ts` |
-| North Pole time (sky bands, crossfade) | `src/shared/utils/north-pole-time.ts` |
-| Who may play | `treeFarmPlayerSql` in `src/server/events/tree-farm/player.ts` |
-| Reads | `treeFarm.getLine`, `treeFarm.getMine` (`src/server/routers/tree-farm.router.ts`) |
-| Table | `EventTree` (migration `20271231181500_event_tree`) |
+| Piece                                      | Where                                                                                                                     |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| Event registration (window, flag, preview) | `src/server/events/treefarm2026.event.ts`, constants in `src/shared/constants/treefarm2026.constants.ts`                  |
+| Hanging an ornament                        | `placeOrnament` in `src/server/events/tree-farm/tree-farm.service.ts`, reached from the normal sticker placement mutation |
+| The line: generate, stage, ship            | `src/server/events/tree-farm/line.service.ts`, job `tree-farm-line` (every minute)                                        |
+| Tree prompt                                | `src/server/events/tree-farm/recipes.ts`                                                                                  |
+| North Pole time (sky bands, crossfade)     | `src/shared/utils/north-pole-time.ts`                                                                                     |
+| Who may play                               | `treeFarmPlayerSql` in `src/server/events/tree-farm/player.ts`                                                            |
+| Reads                                      | `treeFarm.getLine`, `treeFarm.getMine` (`src/server/routers/tree-farm.router.ts`)                                         |
+| Table                                      | `EventTree` (migration `20271231181500_event_tree`)                                                                       |
 
 ## Rules
 
@@ -51,11 +51,11 @@ CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
 
 ## Switches
 
-| Flag | Default | What it does |
-|---|---|---|
-| `treeFarm2026` | moderators | Who can play (with the event window and preview, via event access). |
-| `treeFarm2026Line` | off (dark) | The line job, tree generation, the line read and the tree lookup in sticker placement. Off stops all spend, and nothing reads `EventTree`. |
-| `treeFarm2026Notes` | on | Ornament notes. |
+| Flag                | Default    | What it does                                                                                                                               |
+| ------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `treeFarm2026`      | moderators | Who can play (with the event window and preview, via event access).                                                                        |
+| `treeFarm2026Line`  | off (dark) | The line job, tree generation, the line read and the tree lookup in sticker placement. Off stops all spend, and nothing reads `EventTree`. |
+| `treeFarm2026Notes` | on         | Ornament notes.                                                                                                                            |
 
 ## Launch
 
@@ -68,4 +68,5 @@ CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
 4. Switch `treeFarm2026Line` on and watch the line's health on `treeFarm.getLine` (moderators).
 5. Testers fill a tree: the 21st ornament is refused, the tree ships, Fresh Trees holds it, the slot
    refills.
-6. Add Fresh Trees to the home page blocks, set the start date, open the player flag.
+6. Add Fresh Trees to the home page blocks and open the player flag. The start date is
+   `TREE_FARM_2026_STARTS_AT`.

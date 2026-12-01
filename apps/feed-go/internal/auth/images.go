@@ -127,7 +127,7 @@ func (r *Resolver) ImagesCredentialWith(ctx context.Context, req *http.Request, 
 		// A sample with no description (a sampler that predates it): the key was not sent.
 		return ImagesViewer{}, "", fallback.New("bearer-token")
 	}
-	if opts.QueryToken && noAuthorization(req) && AnyQueryToken(req.URL.RawQuery) {
+	if opts.QueryToken && NoAuthorization(req) && AnyQueryToken(req.URL.RawQuery) {
 		return r.imagesQueryToken(ctx, req)
 	}
 	key, present, err := bearerToken(req)
@@ -151,10 +151,10 @@ func (r *Resolver) ImagesCredentialWith(ctx context.Context, req *http.Request, 
 	return kv, "", err
 }
 
-// noAuthorization reports whether readRequestBearerToken skips the header branch: no Authorization
+// NoAuthorization reports whether readRequestBearerToken skips the header branch: no Authorization
 // line, or one empty line (`req.headers.authorization` is falsy). Several lines are not this case:
 // bearerToken hands them back (`bearer-multiple-headers`).
-func noAuthorization(req *http.Request) bool {
+func NoAuthorization(req *http.Request) bool {
 	values := req.Header.Values("Authorization")
 	return len(values) == 0 || (len(values) == 1 && values[0] == "")
 }
@@ -174,7 +174,8 @@ func noAuthorization(req *http.Request) bool {
 //     (FEED_GO_BEARER_KEY_MISS_FILL), then decided as a hit. A webhook token has no ApiKey row, so its
 //     fill finds none and writes nothing; that, a failed read and a full fill bulkhead are handed back
 //     `v1-images-query-token-miss` (ImagesQueryTokenMiss), and Node, which never looks a webhook token
-//     up, answers it;
+//     up, answers it. The no-row case keeps UnknownKey's mark, so the route can answer it signed out
+//     (FEED_GO_V1_ANSWER_UNKNOWN_KEY) when no session cookie could make a webhook token's answer differ;
 //   - a token holding `:` or the orchestrator service token: signed out with no lookup, as the header
 //     (ImagesQueryTokenSignedOut). Were it a webhook token, Node would read the cookies instead; the
 //     route hands back such an answer when the request names a session cookie
@@ -231,7 +232,13 @@ func (r *Resolver) imagesQueryToken(ctx context.Context, req *http.Request) (Ima
 	if class == "" {
 		switch fallback.Reason(err) {
 		case "bearer-key-cache-miss", "bearer-key-unknown", "bearer-key-miss-failed":
-			return ImagesViewer{}, ImagesQueryTokenMiss, fallback.New("v1-images-query-token-miss")
+			miss := fallback.New("v1-images-query-token-miss")
+			if UnknownKey(err) {
+				// The same hand-back, marked: with FEED_GO_V1_ANSWER_UNKNOWN_KEY the route answers a value
+				// with no ApiKey row signed out unless the request names a session cookie.
+				miss = unknownKeyError{miss}
+			}
+			return ImagesViewer{}, ImagesQueryTokenMiss, miss
 		}
 		return kv, ImagesQueryTokenOther, err
 	}

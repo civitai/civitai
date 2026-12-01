@@ -243,6 +243,7 @@ describe('getImagesByEntity associates tags per image', () => {
       type: 'Bounty',
       include: ['tags'],
       seesReportListed: false,
+      asModerator: false,
     });
 
     // Positive control: an early return would make every assertion below a
@@ -261,7 +262,12 @@ describe('getImagesByEntity associates tags per image', () => {
       { ...baseRow, id: 70, entityId: 1, poi: false, minor: false },
     ]);
 
-    const result = await getImagesByEntity({ id: 1, type: 'Bounty', seesReportListed: false });
+    const result = await getImagesByEntity({
+      id: 1,
+      type: 'Bounty',
+      seesReportListed: false,
+      asModerator: false,
+    });
 
     expect(result).toHaveLength(1);
     expect(imageTagsFetch).not.toHaveBeenCalled();
