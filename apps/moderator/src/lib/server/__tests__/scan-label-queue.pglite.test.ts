@@ -1043,6 +1043,21 @@ describe('a card its moderator cannot use', () => {
       expect((await claimNext(WITHOUT_GRANT, {}, later(4000 + LEASE_MS)))?.itemId).toBe(next);
     });
 
+    // The dropped card's media fails in the browser, which then offers a skip: that skip must not
+    // rewrite the server's drop as the moderator's own skip.
+    it.each(['skip', 'media-error'] as const)(
+      'is dropped: a %s afterwards leaves the drop as recorded, and the page moves on',
+      async (reason) => {
+        const dropped = await seedItem(1);
+        const card = (await claimNext(WITHOUT_GRANT, {}, NOW))!;
+        await pg.query(`INSERT INTO "Image" (id, url, "blockedFor") VALUES (99, 'key-1', 'CSAM')`);
+        expect(await mediaForToken(card.token, WITHOUT_GRANT, later(1000))).toBeNull();
+        expect(await skipCard(card.token, 1, reason, later(2000))).toBe(true);
+        expect(await reasonOf(dropped, 1)).toBe('withheld');
+        expect(await claimRow(dropped, 1)).toMatchObject({ releasedAt: later(1000) });
+      }
+    );
+
     // A failed read is likely transient: dropping on it would empty a moderator's queue in an outage.
     it('is not dropped when the withheld read fails', async () => {
       await seedItem(1);

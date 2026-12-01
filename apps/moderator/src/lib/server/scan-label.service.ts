@@ -222,7 +222,8 @@ export async function itemWithheld(itemId: number, csamReview: boolean): Promise
 /**
  * Releases this moderator's claim on an item they have not voted on: the slot frees at once, and
  * `releasedAt` keeps the item out of their own queue for good. Other moderators are unaffected, and
- * nothing is recorded against the item. True when a claim was released.
+ * nothing is recorded against the item. A claim already released keeps its first reason and time.
+ * True when a claim was released.
  */
 async function releaseClaim(
   itemId: number,
@@ -235,12 +236,14 @@ async function releaseClaim(
     .set({ expiresAt: now, releasedAt: now, releaseReason: reason })
     .where('itemId', '=', itemId)
     .where('userId', '=', userId)
+    .where('releasedAt', 'is', null)
     .executeTakeFirst();
   return released.numUpdatedRows > 0n;
 }
 
 /** Skip: release the claim the card's token holds, so the next load serves another card. A token
- *  with no claim of this moderator's (another's, or voted with) releases nothing. */
+ *  with no claim of this moderator's (another's, or voted with) releases nothing. A claim the server
+ *  already dropped counts as skipped, and its drop stays recorded as the server's. */
 export async function skipCard(
   token: string,
   userId: number,
@@ -249,11 +252,13 @@ export async function skipCard(
 ): Promise<boolean> {
   const claim = await dbWrite
     .selectFrom('ScanLabelClaim')
-    .select('itemId')
+    .select(['itemId', 'releasedAt'])
     .where('token', '=', token)
     .where('userId', '=', userId)
     .executeTakeFirst();
-  return !!claim && releaseClaim(claim.itemId, userId, reason, now);
+  if (!claim) return false;
+  if (claim.releasedAt) return true;
+  return releaseClaim(claim.itemId, userId, reason, now);
 }
 
 type MediaRefusal =
