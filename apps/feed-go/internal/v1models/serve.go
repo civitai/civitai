@@ -184,9 +184,6 @@ type ListRequest struct {
 	Viewer *ListViewer
 }
 
-// stubOwnUsername is the red-first commit's stub: the switch is ignored, today's hand-back.
-const stubOwnUsername = true
-
 // UsernameResolver is the `username` filter's user lookup on the replica.
 type UsernameResolver interface {
 	UserIDByUsername(ctx context.Context, username string) (int, bool, error)
@@ -226,7 +223,7 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 			}
 		}()
 		switch {
-		case !d.Config.ServeOwnUsername || stubOwnUsername:
+		case !d.Config.ServeOwnUsername:
 			return nil, errSignedInOwnUsername()
 		case !ownUsername(req.Viewer, in.Username):
 			// ownScoped's conservative reading: a viewer whose username is not ASCII.
