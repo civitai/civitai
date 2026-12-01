@@ -1,6 +1,19 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PGlite } from '@electric-sql/pglite';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as ImageService from '~/server/services/image.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { pgliteKysely } from '~/__tests__/pglite-kysely';
+import {
+  CSAM_LINK_TABLES_SQL,
+  WITHHELD_TABLES_SQL,
+} from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
+
+// A Knights level is written by Kysely SQL (`writeKnightsLevel`), run here on PGlite.
+const holder = vi.hoisted(() => ({ pg: null as unknown as PGlite }));
+vi.mock('~/server/db/kyselyDb', () => {
+  const db = pgliteKysely(() => holder.pg);
+  return { kyselyRead: db, kyselyWrite: db };
+});
 
 vi.mock('~/server/services/image.service', async (importOriginal) => ({
   ...(await importOriginal<typeof ImageService>()),
@@ -98,8 +111,40 @@ describe('level setters: models index', () => {
   const updatedPost = (postId: number | null) =>
     dbMock.dbWrite.$queryRaw.mockResolvedValueOnce([{ postId }] as never);
 
+  beforeAll(async () => {
+    holder.pg = new PGlite();
+    await holder.pg.exec(CSAM_LINK_TABLES_SQL);
+    await holder.pg.exec(`
+      CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'Rescan');
+      CREATE TABLE "Image" (
+        id int PRIMARY KEY, url text NOT NULL DEFAULT 'key', type text NOT NULL DEFAULT 'image',
+        ingestion "ImageIngestionStatus" NOT NULL DEFAULT 'Scanned', "needsReview" text, "blockedFor" text,
+        minor boolean NOT NULL DEFAULT false, poi boolean NOT NULL DEFAULT false,
+        "acceptableMinor" boolean NOT NULL DEFAULT false, "tosViolation" boolean NOT NULL DEFAULT false,
+        "modelRestricted" boolean NOT NULL DEFAULT false, "nsfwLevel" int NOT NULL DEFAULT 4,
+        "nsfwLevelLocked" boolean NOT NULL DEFAULT false, "userId" int NOT NULL DEFAULT 2, "pHash" bigint,
+        "postId" int, metadata jsonb, "updatedAt" timestamp
+      );
+      ${WITHHELD_TABLES_SQL}
+      ALTER TABLE "User" ADD COLUMN "deletedAt" timestamp;
+      ALTER TABLE "Model" ADD COLUMN status text, ADD COLUMN "deletedAt" timestamp;
+      ALTER TABLE "ModelVersion" ADD COLUMN status text;
+      CREATE TABLE "KnightsQueueItem" (id int PRIMARY KEY, "imageId" int, status text, "minRank" text,
+        "resolvedValue" text, reason text);
+      CREATE TABLE "KnightsVote" ("itemId" int, stage text, answer text, weight float, "blockReason" text);
+      CREATE TABLE "ModActivity" (id serial PRIMARY KEY, "userId" int, "entityType" text, activity text,
+        "entityId" int, details jsonb);
+    `);
+  });
+  afterAll(() => holder.pg.close());
+  /** The image a Knights level is written to, on post `postId`. */
+  const knightsImage = async (postId: number | null) => {
+    await holder.pg.exec(`TRUNCATE "Image"`);
+    await holder.pg.query(`INSERT INTO "Image" (id, "postId") VALUES ($1, $2)`, [IMAGE_ID, postId]);
+  };
+
   it('a Knights level hands the re-rated post image over', async () => {
-    updatedPost(10);
+    await knightsImage(10);
 
     await setImageNsfwLevelFromKnights({ id: IMAGE_ID, nsfwLevel: 8, userId: 7 });
 
@@ -115,7 +160,7 @@ describe('level setters: models index', () => {
   });
 
   it('a Knights level hands over an image on no post too', async () => {
-    updatedPost(null);
+    await knightsImage(null);
 
     await setImageNsfwLevelFromKnights({ id: IMAGE_ID, nsfwLevel: 8, userId: 7 });
 
