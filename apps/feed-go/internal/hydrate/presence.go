@@ -424,6 +424,20 @@ func (p *PresenceProbe) VisibleModel3DIDs(context.Context, []int, int, bool) (ma
 	return map[int]bool{}, nil
 }
 
+// ImageResources is image.getInfinite's `includeBaseModel` read (Sources.ImageResources) under the
+// probe: the checker's own read under WithPresence(p), so a miss the computation would answer is
+// recorded on p and a miss Go falls back on still falls back (`image-resources-miss`, which the probe
+// classifies as that cache's miss). A checker without the read answers no resources.
+func (p *PresenceProbe) ImageResources(ctx context.Context, imageIDs []int) (map[int][]ImageResource, error) {
+	r, ok := p.Checker.(interface {
+		ImageResources(context.Context, []int) (map[int][]ImageResource, error)
+	})
+	if !ok {
+		return map[int][]ImageResource{}, nil
+	}
+	return r.ImageResources(WithPresence(ctx, p), imageIDs)
+}
+
 // Misses is the missed-id count per cache over every Page call so far (a copy).
 func (p *PresenceProbe) Misses() map[string]int {
 	p.mu.Lock()

@@ -355,6 +355,8 @@ export const imageRouter = router({
         user: ctx.user,
         ownerView: credentialViews(ctx).asOwner,
         servableLevels: requestServableLevels(ctx),
+        isGreen: !!ctx.features.isGreen,
+        track: ctx.track,
       })
     ),
   // Per viewer (the music flag), so no `edgeCacheIt`.
