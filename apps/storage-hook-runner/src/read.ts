@@ -1,5 +1,5 @@
 import type { QuickJSHandle, QuickJSWASMModule } from 'quickjs-emscripten-core';
-import { MAX_READ_OUTPUT_BYTES } from './limits.ts';
+import { MAX_READ_OUTPUT_BYTES, READ_OUTPUT_MS_PER_KIB } from './limits.ts';
 import { fault } from './result.ts';
 import type { HookFaultCause, HookResult } from './result.ts';
 import {
@@ -21,9 +21,12 @@ import type { CallScope, LoadedModule } from './sandbox.ts';
  * page (`timeoutMs`), and every document is called in the same context, so state a hook keeps
  * in its module carries from one document to the next within a page, but never to another page.
  *
- * THE DEADLINE COUNTS ONLY THE AUTHOR'S TIME. The runner's own work on each document (building and
- * parsing its input, serialising an output that ran no author code, copying, validating,
- * disposing) is measured as it happens and pushes the deadline back, up to `hostAllowanceMs` for
+ * THE DEADLINE COUNTS THE AUTHOR'S TIME. Building, copying in and parsing each document's input
+ * (which the author does not choose) is measured and pushes the deadline back. The author's call
+ * stays on the deadline. So does the output side (serialising the call's output, copying,
+ * validating, disposing), except a fixed credit per KiB of output actually produced
+ * (READ_OUTPUT_MS_PER_KIB, never more than that side measured), so an output that is slow to
+ * serialise but small earns nothing. Both credits together stop at `hostAllowanceMs` for
  * the page. Between documents the page checks the deadline itself, so a hook whose work is native
  * (no interrupt poll) still ends as `timeout`, at most one document late. See the clocks in
  * limits.ts.
@@ -62,7 +65,7 @@ export type ReadArgs = {
   source: string;
   timeoutMs: number;
   page: ReadPage;
-  /** The most the runner's measured per-document work may push the deadline back (`readHostAllowanceMs`). */
+  /** The most the runner's credits (input measured, output per KiB) may push the deadline back (`readHostAllowanceMs`). */
   hostAllowanceMs: number;
 };
 
@@ -143,7 +146,7 @@ function readPage(scope: CallScope, args: ReadArgs): ReadResult | HookResult {
       ...(parent === undefined ? {} : { parent }),
     });
     const r = readOne(scope, loaded, fn, inputJson, clock);
-    clock.settle();
+    clock.settleOutput();
     if ('allow' in r) return r;
     // Between documents: a swallowed interrupt, or a deadline passed with no interrupt at all (the
     // document's work was native and never polled), ends the page here, not after the last one.
@@ -154,30 +157,45 @@ function readPage(scope: CallScope, args: ReadArgs): ReadResult | HookResult {
 }
 
 /**
- * Splits one document's wall time into the author's share (charged: it stays on the deadline) and
- * the runner's (everything else since the document started, credited as it is settled).
+ * One document's credits. The INPUT phase (building, copying in and parsing the input, up to the
+ * author's call) is measured and credited in full. The author's call is never credited. The
+ * OUTPUT phase (from serialising the call's output to the end of the document) is the author's,
+ * less READ_OUTPUT_MS_PER_KIB per KiB of output text produced, and never more than the phase
+ * measured: the measurement only caps the credit, it never earns it. So time an output spends
+ * serialising beyond that rate (many `undefined` keys, deep nesting, a toJSON whose work is one
+ * native call) is the author's whether or not it ran author code.
  */
 class DocClock {
   private readonly start = performance.now();
-  private author = 0;
-  private credited = 0;
+  private outputStart: number | null = null;
+  private outputBytes = 0;
   private readonly credit: (ms: number) => void;
 
   constructor(credit: (ms: number) => void) {
     this.credit = credit;
   }
 
-  /** `ms` of the time since the start was the author's. */
-  charge(ms: number): void {
-    this.author += ms;
+  /** The input is parsed and the author's call is next: credits the input phase. */
+  settleInput(): void {
+    this.credit(performance.now() - this.start);
   }
 
-  /** Credits the runner's time since the start that is neither charged nor already credited. */
-  settle(): void {
-    const runner = performance.now() - this.start - this.author - this.credited;
-    if (runner <= 0) return;
-    this.credited += runner;
-    this.credit(runner);
+  /** The author's call returned; serialising its output starts the output phase. */
+  startOutput(): void {
+    this.outputStart = performance.now();
+  }
+
+  /** The output text copied out of the VM was `bytes` UTF-8 bytes. */
+  produced(bytes: number): void {
+    this.outputBytes = bytes;
+  }
+
+  /** The document is done: credits the output phase at the per-KiB rate (zero if never reached). */
+  settleOutput(): void {
+    if (this.outputStart === null) return;
+    const measured = performance.now() - this.outputStart;
+    const bytes = Math.min(this.outputBytes, MAX_READ_OUTPUT_BYTES);
+    this.credit(Math.min(measured, (bytes / 1024) * READ_OUTPUT_MS_PER_KIB));
   }
 }
 
@@ -199,7 +217,7 @@ function readOne(
   inputJson: string,
   clock: DocClock
 ): DocOutcome {
-  const { ctx, wasInterrupted, polls } = scope;
+  const { ctx, wasInterrupted } = scope;
   const held: QuickJSHandle[] = [];
   const hold = (h: QuickJSHandle) => {
     held.push(h);
@@ -210,11 +228,9 @@ function readOne(
     const parsed = ctx.callFunction(parse, json, hold(ctx.newString(inputJson)));
     if (parsed.error) return perDoc(vmError(parsed.error), 'error');
     // The input's build, copy and parse were the runner's: credited before the author's call.
-    clock.settle();
+    clock.settleInput();
 
-    const callStart = performance.now();
     const called = ctx.callFunction(fn, ctx.undefined, hold(parsed.value));
-    clock.charge(performance.now() - callStart);
     if (called.error) return perDoc(vmError(called.error), 'error');
     const out = hold(called.value);
 
@@ -225,29 +241,25 @@ function readOne(
       return { hide: true, cause: 'invalid_result' };
     }
 
-    // Serialised inside the VM, so getters and toJSON run under the page's limits. Charged to the
-    // author when it ran author code (QuickJS polled the interrupt: it polls only while JS runs)
-    // or produced more UTF-16 units than the cap; otherwise it is the runner's work, which costs
-    // about as much as any output within the cap.
-    const polledBefore = polls();
-    const stringifyStart = performance.now();
+    // Serialised inside the VM, so getters and toJSON run under the page's limits, on the
+    // author's clock: only the output's size earns credit back (`clock.produced`, below).
+    clock.startOutput();
     const serialised = ctx.callFunction(stringify, json, out);
-    const stringifyMs = performance.now() - stringifyStart;
-    const ranAuthorCode = polls() !== polledBefore;
-    if (ranAuthorCode) clock.charge(stringifyMs);
     if (serialised.error) return perDoc(vmError(serialised.error), 'invalid_result');
     const text = hold(serialised.value);
     if (ctx.typeof(text) !== 'string') return { hide: true, cause: 'invalid_result' };
     // UTF-16 units, measured inside the VM before the text is copied out of it: more units than
     // the byte cap is certainly too many bytes, and it bounds the copy.
     const units = hold(ctx.getProp(text, 'length'));
+    // Too many earns nothing: it is never copied.
     if (ctx.getNumber(units) - BODY_ENVELOPE > MAX_READ_OUTPUT_BYTES) {
-      if (!ranAuthorCode) clock.charge(stringifyMs);
       return { hide: true, cause: 'invalid_result' };
     }
     const copied = ctx.getString(text);
     // Then UTF-8 bytes, the unit the stored-document cap is in.
-    if (Buffer.byteLength(copied, 'utf8') - BODY_ENVELOPE > MAX_READ_OUTPUT_BYTES) {
+    const bytes = Buffer.byteLength(copied, 'utf8');
+    clock.produced(bytes);
+    if (bytes - BODY_ENVELOPE > MAX_READ_OUTPUT_BYTES) {
       return { hide: true, cause: 'invalid_result' };
     }
     return validateReadReturn(copied);

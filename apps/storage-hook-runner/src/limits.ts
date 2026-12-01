@@ -113,16 +113,20 @@ export const MAX_READ_RESPONSE_BYTES = 8 * 1024 * 1024;
  * A read page's clocks. Three, nested:
  *
  * 1. THE AUTHOR'S CLOCK, `timeoutMs` (plus the compile allowance, as for a hook): the VM deadline
- *    armed for the whole page. Every instant spent running the author's code counts against it:
- *    the module's evaluation, each call of the default export, and serialising its output when
- *    that ran author code (a `toJSON` or a getter: QuickJS polled the interrupt while serialising)
- *    or produced more UTF-16 units than MAX_READ_OUTPUT_BYTES.
+ *    armed for the whole page. It counts the module's evaluation and, per document, everything
+ *    from the call of the default export to the end of the document: the call, serialising its
+ *    output (whether or not that runs author code: an output can be slow to serialise with no
+ *    author code and no poll, e.g. 200,000 `undefined` keys that serialise to `{}`), copying the
+ *    output out, parsing and validating it, disposing the document's handles.
  *
- * 2. THE RUNNER'S PER-DOCUMENT WORK, which does NOT count against the author: building each
- *    document's input, copying it in and parsing it inside the VM, serialising an output that ran
- *    no author code, copying the output out, parsing and validating it, disposing the document's
- *    handles. It is MEASURED per document as it happens and the deadline is pushed back by
- *    exactly that much, up to `readHostAllowanceMs` for the page (the sum, not per document).
+ * 2. THE RUNNER'S CREDITS, which push the deadline back, together up to `readHostAllowanceMs` for
+ *    the page (the sum, not per document):
+ *    - INPUT, MEASURED: building each document's input, copying it in and parsing it inside the
+ *      VM (the author does not choose the stored document), credited as measured.
+ *    - OUTPUT, A FIXED RATE: READ_OUTPUT_MS_PER_KIB per KiB of output text the document actually
+ *      produced, never more than its output side (serialising to disposing) measured. The
+ *      measured serialisation time only caps it, it never earns it, so a small output earns ~0
+ *      however long it took. The author's call itself is never credited.
  *    Past the allowance the runner's work spends the author's time, so a page on a host much
  *    slower than the allowance assumes ends as a clean `timeout`, never at the backstop.
  *
@@ -146,7 +150,23 @@ export const READ_HOST_MS_PER_DOC = 0.25;
  */
 export const READ_HOST_MS_PER_KIB = 0.1;
 
-/** The most the runner's measured per-document work may push a page's deadline back. */
+/**
+ * The output side's credit: this much per KiB of output text a document actually produced (its
+ * UTF-8 bytes as copied out of the VM, at most MAX_READ_OUTPUT_BYTES), never more than the time
+ * from serialising the output to the end of the document measured (the measurement only caps
+ * the credit, it never earns it). NOT the measured serialisation time: an output can be slow to
+ * serialise without author code and without producing anything (200,000 `undefined` keys
+ * serialise to `{}`), so only its size earns credit. The author's call itself is never credited.
+ * Measured on a dev box for the realistic shape (62.7 KiB of ~1,350 small keys: serialising,
+ * copying out, parsing, validating, disposing) at 0.019-0.022 ms per KiB (identity, key-loop
+ * redact, deep clone; the worst single document 4.4 ms); 0.1 is ~5x that for a slower or busier
+ * CPU. The cost of that headroom:
+ * a hook whose output is cheap to serialise (one long string) earns up to 6.4 ms per document it
+ * did not spend, bounded with the input credit by `readHostAllowanceMs` for the page.
+ */
+export const READ_OUTPUT_MS_PER_KIB = 0.1;
+
+/** The most the runner's credits (input measured, output per KiB) may push a page's deadline back. */
 export function readHostAllowanceMs(docs: number, requestBytes: number): number {
   return docs * READ_HOST_MS_PER_DOC + (requestBytes / 1024) * READ_HOST_MS_PER_KIB;
 }

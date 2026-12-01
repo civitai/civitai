@@ -180,8 +180,6 @@ export type CallScope = {
    * must not count against the author (a read page's per-document work; see limits.ts).
    */
   extend: (ms: number) => void;
-  /** How many times QuickJS has polled the interrupt handler so far: it polls only while JS runs. */
-  polls: () => number;
 };
 
 /**
@@ -212,9 +210,7 @@ export function evaluateOn<R>(
     deadline =
       start + COMPILE_ALLOWANCE_FACTOR * compileMs + COMPILE_ALLOWANCE_FLOOR_MS + timeoutMs;
   };
-  let polls = 0;
   rt.setInterruptHandler(() => {
-    polls++;
     if (performance.now() >= deadline) {
       interrupted = true;
       return true;
@@ -244,7 +240,6 @@ export function evaluateOn<R>(
       extend: (ms: number) => {
         if (ms > 0) deadline += ms;
       },
-      polls: () => polls,
     });
     // An interrupt can be SWALLOWED: one that fires inside `Error.prepareStackTrace` while QuickJS
     // builds a stack (`new Error()`, `Error.captureStackTrace`, reading `.stack`) is discarded

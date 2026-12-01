@@ -243,9 +243,10 @@ describe('POST /v1/read: page faults', () => {
     expect(two.result).toMatchObject({ kind: 'docs' });
   });
 
-  // Serialising an output is the runner's work, credited to the page, ONLY when it runs no author
-  // code and fits the cap. Both pages below carry 20+ large (one-string, cheap to parse) documents,
-  // so the page's runner allowance is far larger than the time at stake: only the charge decides.
+  // Serialising an output is the author's time; only the output's size earns credit back (a fixed
+  // rate per KiB produced, see READ_OUTPUT_MS_PER_KIB). Every page below carries 20+ large
+  // (one-string, cheap to parse) documents, so the page's runner allowance is far larger than the
+  // time at stake: only the credit model decides.
   const bigCheapDocs = (n: number) =>
     Array.from({ length: n }, (_, i) => readDoc(i, { body: { fill: 'z'.repeat(63 * 1024) } }));
 
@@ -275,6 +276,39 @@ describe('POST /v1/read: page faults', () => {
       kind: 'docs',
       docs: docs.slice(0, 2).map((d) => ({ key: d.key, hide: true, cause: 'invalid_result' })),
     });
+  });
+
+  // Outputs whose serialisation is slow but runs no author code and polls no interrupt. Under a
+  // MEASURED credit for serialising the output, each page below ran ~720 ms at timeoutMs 50 (14x
+  // the author's clock). Credit is now a fixed rate per KiB of output actually
+  // produced (and never more than measured), so each ends as `timeout` near its deadline. The
+  // 100 large cheap documents give the page a runner allowance (~650 ms) far above the bound:
+  // only the credit model decides.
+  it.each([
+    [
+      '200,000 keys that are all undefined (serialises to {})',
+      'const O = {}; for (let i = 0; i < 2e5; i++) O["k" + i] = undefined; export default function read() { return { body: O }; }',
+    ],
+    [
+      'an object nested 3,000 deep',
+      'let N = {}; for (let i = 0; i < 3000; i++) N = { a: N }; export default function read() { return { body: N }; }',
+    ],
+    [
+      'a toJSON whose one heavy call is native (no interrupt poll)',
+      'export default function read() { return { body: { toJSON() { return { at: "x".repeat(3e6).indexOf("y") }; } } }; }',
+    ],
+  ])('an output slow to serialise, %s, is not credited to the page', async (_what, source) => {
+    // 150 ms, not the default 50: building 200,000 keys at module level takes tens of ms of the
+    // author's clock, and a page that times out while loading would pass vacuously.
+    const timeoutMs = 150;
+    const docs = bigCheapDocs(100);
+    const { result, elapsedMs } = await read(source, { docs, timeoutMs });
+    expect(result).toMatchObject({ kind: 'fault', cause: 'timeout' });
+    // timeoutMs, plus the cheap documents' measured input work, the per-KiB credit for what the
+    // output produced (~15 KiB a document for the nested one, ~0 for the others) and at most one
+    // document's overrun. Measured 160-200 ms on a dev box after the fix, 810-835 ms before it.
+    expect(elapsedMs).toBeGreaterThanOrEqual(timeoutMs);
+    expect(elapsedMs).toBeLessThan(timeoutMs + 100);
   });
 
   it.each([
@@ -401,9 +435,9 @@ describe('POST /v1/read: realistic large documents at the default timeoutMs', ()
     Array.from({ length: n }, (_, i) => readDoc(i, { body: manyKeyBody(i) }));
 
   // Page sizes: identity at the contract's largest page. The other two do real per-key work in
-  // the author's own time (deep clone ~1.5 ms, key-loop redact ~0.35 ms per document on a dev
+  // the author's own call (deep clone ~1.5 ms, key-loop redact ~0.35 ms per document on a dev
   // box), which `timeoutMs` bounds honestly: on that box the largest page served at the default
-  // 50 ms was 33 documents for deep clone and 100 for redact (the benchmark measures it). Tested
+  // 50 ms was ~35 documents for deep clone and 100 for redact (the benchmark measures it). Tested
   // at about a third of that, so a slower CI runner stays green.
   it.each([
     ['identity', 100, 'export default function read(d) { return { body: d.body } }'],

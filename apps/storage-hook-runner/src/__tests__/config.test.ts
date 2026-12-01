@@ -50,7 +50,7 @@ describe('loadConfig', () => {
     }
     // POSITIVE CONTROL: the same queue in check mode keeps a quarter of it, whatever the pool.
     expect(loadConfig({ ...read, POOL_SIZE: '7', RUNNER_MODE: 'check' }).maxPerApp).toBe(25);
-    expect(loadConfig({ ...read, POOL_SIZE: '7', MAX_PER_APP: '3' }).maxPerApp).toBe(3);
+    expect(loadConfig({ ...read, POOL_SIZE: '7', MAX_PER_APP: '5' }).maxPerApp).toBe(5);
   });
 
   it('MAX_PER_APP defaults to 4 in remix mode, whatever MAX_QUEUE is', () => {
