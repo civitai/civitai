@@ -207,6 +207,38 @@ export const csamReportListedImageIdsSql = (filter?: CsamReportFilter) => `SELEC
 /** Every image id listed on any CsamReport, whatever its state, as text. */
 export const CSAM_REPORT_LISTED_IMAGE_IDS_SQL = csamReportListedImageIdsSql();
 
+/** The ids `CSAM_REPORT_LISTED_IMAGE_IDS_SQL` lists, as bigints, so a join on "Image".id can use its
+ *  primary key. An entry that is not a number lists nothing. */
+// The CASE, not a WHERE: Postgres may run the cast before a WHERE's pattern test.
+export const LISTED_IMAGE_IDS_SQL = `SELECT CASE WHEN rl_ids.id ~ '^[0-9]{1,18}$' THEN (rl_ids.id)::bigint END
+  FROM (${CSAM_REPORT_LISTED_IMAGE_IDS_SQL}) rl_ids`;
+
+/**
+ * Whether the "Image" row aliased `image` has the pHash of a held image: one held by its own row (in the
+ * CSAM queue, or a CSAM block in its comma list), a CSAM hash in "BlockedImage", or an image listed on any
+ * CsamReport. It matches by pHash at any url; `sharedFileHeldImageSql` matches by url. The held pHashes are one uncorrelated subquery, which Postgres hashes once per statement,
+ * so a row costs one hash probe. Never NULL.
+ */
+export function heldPHashTwinSql(image: string): string {
+  if (!/^[a-z_][a-z0-9_]*$/i.test(image) || /^ht_/i.test(image))
+    throw new Error(`Bad table alias: ${image}`);
+  return `COALESCE(${image}."pHash" IN (
+    SELECT ht_q."pHash" FROM "Image" ht_q WHERE ht_q."needsReview" = 'csam' AND ht_q."pHash" IS NOT NULL
+    UNION ALL
+    SELECT ht_c."pHash" FROM "Image" ht_c WHERE ht_c."blockedFor" = 'CSAM' AND ht_c."pHash" IS NOT NULL
+    UNION ALL
+    SELECT ht_b."pHash" FROM "Image" ht_b
+    WHERE ht_b.ingestion = 'Blocked' AND ht_b."blockedFor" <> 'AiNotVerified' AND ht_b."blockedFor" <> 'CSAM'
+      AND ht_b."pHash" IS NOT NULL
+      AND ${csamInBlockedForSql('ht_b."blockedFor"')}
+    UNION ALL
+    SELECT ht_h.hash FROM "BlockedImage" ht_h WHERE ht_h.reason = 'CSAM'
+    UNION ALL
+    SELECT ht_l."pHash" FROM "Image" ht_l
+    WHERE ht_l.id = ANY(ARRAY(${LISTED_IMAGE_IDS_SQL})) AND ht_l."pHash" IS NOT NULL
+  ), false)`;
+}
+
 /**
  * The users a CsamReport passing `filter` names, as its subject or its secondary user. One distinct
  * `"userId"` text per row, never null, since the secondary user is read out of the report's details.
