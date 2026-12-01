@@ -14,6 +14,7 @@ vi.mock('~/server/clickhouse/client', () => ({ clickhouse: mockClickhouse }));
 import {
   BANKABLE_EARNING_PREDICATE_SQL,
   bankableMarkConditions,
+  bankableMarkSql,
   clickhouseDateTime,
   generationTipsPaidSql,
   getBankableAmount,
@@ -745,7 +746,6 @@ describe('peak-earning predicates', () => {
   });
 });
 
-// The transaction list marks rows from its own query; these hold its conditions to the ledger's text.
 describe('bankableMarkConditions', () => {
   const marks = bankableMarkConditions(userId);
   const cutoverLiteral = clickhouseDateTime(BANKABLE_CUTOVER);
@@ -761,6 +761,32 @@ describe('bankableMarkConditions', () => {
     expect(squash(marks.bankable.replace(cutoverLiteral, String(BANKABLE_CUTOVER)))).toBe(
       earnedWhere
     );
+  });
+
+  it('marks as banked the bank rows from the accounts the ledger counts as consumed', async () => {
+    mockLedger({ snapshot: 0, earned: 0, consumed: 0 });
+    await getBankableAmount(userId, 0, afterSettle);
+
+    const consumedFrom = squash(
+      `FROM buzzTransactions WHERE fromAccountId = ${userId} AND fromAccountType IN (${buzzBankTypesSql}) AND date >= ${String(
+        BANKABLE_CUTOVER
+      )}`
+    );
+    expect(issuedSql('AS consumed')).toContain(consumedFrom);
+    expect(squash(marks.banked.replace(cutoverLiteral, String(BANKABLE_CUTOVER)))).toBe(
+      `${consumedFrom.replace('FROM buzzTransactions WHERE ', '')} AND type = 'bank'`
+    );
+  });
+
+  it("marks as not bankable only other users' credits that are not extractions", () => {
+    expect(marks.notBankable).toContain(`fromAccountId != ${userId}`);
+    expect(marks.notBankable).toContain(`type != 'extract'`);
+  });
+
+  it('tries the marks in precedence order, earnings before the not-bankable catch-all', () => {
+    const labels = [...bankableMarkSql(userId).matchAll(/\), '(\w+)'/g)].map((m) => m[1]);
+    expect(labels).toEqual(['bankable', 'usesBankable', 'banked', 'notBankable']);
+    expect(bankableMarkSql(userId)).toMatch(/, ''\)$/);
   });
 
   it('marks as using bankable exactly the direct payments the ledger counts as spent', () => {

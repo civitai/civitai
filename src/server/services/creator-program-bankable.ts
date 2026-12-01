@@ -367,24 +367,25 @@ export function paidToUsersSql(userId: number, { from, to }: { from: Date; to?: 
 export type BankableMark = 'bankable' | 'notBankable' | 'usesBankable' | 'banked';
 
 /**
- * How one transaction row bears on `userId`'s bankable amount, for the transaction history, tried in
- * order. `bankable` is a row of the ledger's `earned`, `usesBankable` the direct leg of
- * `paidToUsersSql`.
+ * Conditions for a transaction's mark, in precedence order (they feed `multiIf`). `bankable` mirrors
+ * the ledger's `earned`, `usesBankable` the direct leg of `paidToUsersSql`, `banked` the `bank` rows
+ * of `consumed`.
  */
 export function bankableMarkConditions(userId: number): Record<BankableMark, string> {
   const sinceCutover = `date >= ${clickhouseDateTime(BANKABLE_CUTOVER)}`;
   const toMyBank = `toAccountId = ${userId} AND toAccountType IN (${buzzBankTypesSql}) AND ${sinceCutover}`;
+  const fromMyBank = `fromAccountId = ${userId} AND fromAccountType IN (${buzzBankTypesSql})`;
   const paidToUser = `fromAccountId = ${userId} AND toAccountId > 0 AND toAccountId != ${userId} AND toAccountType IN (${buzzBankTypesSql}) AND ${sinceCutover}`;
   return {
     bankable: `${toMyBank} AND ${BANKABLE_EARNING_PREDICATE_SQL}`,
     usesBankable: `${paidToUser} AND ${BANKABLE_EARNING_PREDICATE_SQL} AND ${RECEIVED_FROM_USER_SQL}`,
-    banked: `fromAccountId = ${userId} AND type = 'bank' AND ${sinceCutover}`,
+    banked: `${fromMyBank} AND ${sinceCutover} AND type = 'bank'`,
     // An extraction hands banked Buzz back, and a transfer to oneself moves nothing.
     notBankable: `${toMyBank} AND fromAccountId != ${userId} AND type != 'extract'`,
   };
 }
 
-/** Rows before the cutover, Blue rows and spends to Civitai get `''`: they are not marked. */
+/** A row matching no condition gets `''` and is not marked (pre-cutover rows, for one). */
 export function bankableMarkSql(userId: number) {
   return `multiIf(${Object.entries(bankableMarkConditions(userId))
     .map(([mark, condition]) => `(${condition}), '${mark}'`)

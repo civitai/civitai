@@ -213,7 +213,10 @@ describe('getUserBuzzTransactionsMulti — the ClickHouse type seam', () => {
     // predicate. Measured both ways rather than reasoned — two earlier versions of
     // this comment had it backwards in both directions.
     // Only the WHERE: the list's `bankable` column names types in the SELECT.
-    for (const q of sql) expect(q.slice(q.indexOf('WHERE'))).not.toMatch(/\btype IN \(/);
+    for (const q of sql) {
+      expect(q.indexOf('WHERE')).toBeGreaterThanOrEqual(0);
+      expect(q.slice(q.indexOf('WHERE'))).not.toMatch(/\btype IN \(/);
+    }
   });
 
   /**
@@ -653,6 +656,8 @@ describe('streamUserBuzzTransactionsCsv — workflow refunds net into their char
 
 describe('getUserBuzzTransactionsMulti — the bankable mark', () => {
   const squash = (sql: string) => sql.replace(/\s+/g, ' ');
+  // The mark itself names both account columns, so a direction is read from the WHERE alone.
+  const where = (sql: string) => squash(sql.slice(sql.indexOf('WHERE')));
   const list = () =>
     getUserBuzzTransactionsMulti({ accountId: ACCOUNT_ID, ...WINDOW } as Parameters<
       typeof getUserBuzzTransactionsMulti
@@ -661,15 +666,22 @@ describe('getUserBuzzTransactionsMulti — the bankable mark', () => {
   it('selects the shared bankable mark on both direction queries', async () => {
     await list();
 
-    const sqls = sentSql().map(squash);
-    expect(sqls.some((q) => q.includes(`toAccountId = ${ACCOUNT_ID} AND`))).toBe(true);
-    expect(sqls.some((q) => q.includes(`fromAccountId = ${ACCOUNT_ID} AND`))).toBe(true);
-    for (const q of sqls) expect(q).toContain(squash(`${bankableMarkSql(ACCOUNT_ID)} AS bankable`));
+    const sqls = sentSql();
+    const wheres = sqls.map(where);
+    expect(
+      wheres.filter((w) => w.startsWith(`WHERE toAccountId = ${ACCOUNT_ID} AND`))
+    ).toHaveLength(1);
+    expect(
+      wheres.filter((w) => w.startsWith(`WHERE fromAccountId = ${ACCOUNT_ID} AND`))
+    ).toHaveLength(1);
+    // Wiring only: what the mark's conditions are is pinned in creator-program-bankable.test.ts.
+    for (const q of sqls)
+      expect(squash(q)).toContain(squash(`${bankableMarkSql(ACCOUNT_ID)} AS bankable`));
   });
 
   it('returns each row with its mark, and no mark where ClickHouse gives none', async () => {
     mockQuery.mockImplementation(async (sql: string) =>
-      sql.includes(`toAccountId = ${ACCOUNT_ID} AND`)
+      where(sql).startsWith(`WHERE toAccountId = ${ACCOUNT_ID} AND`)
         ? [
             row({ transactionId: '00000000-0000-0000-0000-000000000003', bankable: 'bankable' }),
             row({ transactionId: '00000000-0000-0000-0000-000000000002', bankable: 'notBankable' }),
