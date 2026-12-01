@@ -13,6 +13,7 @@ import {
   getBlocklistDTO,
   upsertBlocklist,
   removeBlocklistItems,
+  unknownTagNames,
 } from '$lib/server/blocklist.service';
 
 const querySchema = z.object({
@@ -90,7 +91,12 @@ export const actions: Actions = {
     const form = await request.formData();
     const type = String(form.get('type') ?? '');
     const id = parseRowId(form.get('id'));
-    const items = parseItems(form.get('blocklist'));
+    const parsed = parseItems(form.get('blocklist'));
+    // Spelled as the scan stores tag names, or an entry could never match one.
+    const items =
+      type === 'ScanMinorReviewTag'
+        ? parsed.map((item) => item.toLowerCase().replace(/_/g, ' '))
+        : parsed;
 
     if (!isType(type)) return fail(400, { error: 'Invalid blocklist type.' });
     if (id === null) return fail(400, { error: 'Invalid blocklist row.' });
@@ -98,6 +104,15 @@ export const actions: Actions = {
 
     const inert = inertEntries(type, items);
     if (inert.length > 0) return fail(400, { error: inertEntriesError(type, inert) });
+    if (type === 'ScanMinorReviewTag') {
+      const unknown = await unknownTagNames(items);
+      if (unknown.length > 0)
+        return fail(400, {
+          error: `No image tag has this name, so it could never match: ${unknown
+            .map((n) => `"${n}"`)
+            .join(', ')}.`,
+        });
+    }
 
     // Asked once per submitted text: the page resubmits the same text with `confirmImpact` set.
     const raw = String(form.get('blocklist') ?? '');

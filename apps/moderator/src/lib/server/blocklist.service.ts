@@ -2,7 +2,7 @@ import type { Transaction } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { REDIS_KEYS, type RedisKeyTemplateCache } from '@civitai/redis';
 import { bustKeyBestEffort } from './cache';
-import { dbWrite } from './db';
+import { dbRead, dbWrite } from './db';
 import { recordModActivity } from './mod-activity';
 import { logToAxiom } from './axiom';
 import { getRedis } from './redis';
@@ -132,7 +132,15 @@ export class BlocklistRowMismatchError extends Error {
 }
 
 /** Types whose row is created only by a hand-applied seed, never by a moderator's first add. */
-const SEEDED_TYPES: readonly string[] = ['ProfanityWord'];
+const SEEDED_TYPES: readonly string[] = ['ProfanityWord', 'ScanMinorReviewTag'];
+
+/** The names no image tag carries. `names` are compared as stored: lowercase, spaces not `_`. */
+export async function unknownTagNames(names: string[]): Promise<string[]> {
+  if (names.length === 0) return [];
+  const known = await dbRead.selectFrom('Tag').select('name').where('name', 'in', names).execute();
+  const found = new Set(known.map((tag) => tag.name));
+  return names.filter((name) => !found.has(name));
+}
 
 export class BlocklistNotSeededError extends Error {
   constructor() {

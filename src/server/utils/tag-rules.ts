@@ -372,6 +372,7 @@ export function scanTagsNeedMinorReview({
     !promptTags.some(isMinorTag);
   if (!signalsRead) return !tags.some((tag) => styleTags.includes(tag.name));
 
-  const signals = new Set(signalTags.map((name) => name.toLowerCase()));
+  // Stored tagger tag names use spaces where the tagger's own names use underscores.
+  const signals = new Set(signalTags.map((name) => name.toLowerCase().replace(/_/g, ' ')));
   return imageTags.some((tag) => signals.has(tag.name.toLowerCase()));
 }

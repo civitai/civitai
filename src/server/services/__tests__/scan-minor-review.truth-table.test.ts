@@ -61,6 +61,7 @@ const scan = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  reviewTagList.read = async () => [];
   vi.mocked(dbMock.dbWrite.$queryRaw).mockImplementation((async (strings: TemplateStringsArray) => {
     const text = strings.join('');
     if (text.includes('TagsOnImageDetails'))
@@ -242,7 +243,7 @@ describe('the count of what a scan newly sets after a moderator review', () => {
 });
 
 describe('below R, a minor tag routes to review on the tagger signal list', () => {
-  const SIGNAL = 'listed-signal';
+  const SIGNAL = 'listed signal';
   const tagged = (name: string, nsfwLevel: number, source: TagSource = TagSource.WD14) => ({
     name,
     nsfwLevel,
@@ -267,9 +268,31 @@ describe('below R, a minor tag routes to review on the tagger signal list', () =
     expect(await minorReview()).toBe(true);
   });
 
+  it('a list entry matches whatever its case or underscores', async () => {
+    reviewTagList.read = async () => ['Listed_Signal'];
+    scan.tags = [child(PG), tagged(SIGNAL, PG)];
+    expect(await minorReview()).toBe(true);
+  });
+
   it('a listed signal outranks a style tag', async () => {
     scan.tags = [child(PG), tagged(styleTags[0], PG), tagged(SIGNAL, PG)];
     expect(await minorReview()).toBe(true);
+  });
+
+  it('an adult tag keeps a listed signal out of review', async () => {
+    scan.tags = [child(PG), tagged(SIGNAL, PG), tagged('adult', PG)];
+    expect(await minorReview()).toBe(false);
+  });
+
+  it('a listed signal from the prompt alone does not count', () => {
+    expect(
+      scanTagsNeedMinorReview({
+        imageTags: [{ name: tagsNeedingReview[0], source: TagSource.WD14 }],
+        promptTags: [{ name: SIGNAL, source: TagSource.Computed }],
+        checkedLevel: PG,
+        signalTags: [SIGNAL],
+      })
+    ).toBe(false);
   });
 
   it.each([R, X])('rating %s, minor tag with no listed signal: reviewed', async (level) => {
