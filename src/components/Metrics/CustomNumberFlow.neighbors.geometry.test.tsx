@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from 'vitest';
 import { page } from 'vitest/browser';
 import { AnimatedCount } from '~/components/Metrics/AnimatedCount';
+import { CustomNumberFlow } from '~/components/Metrics/CustomNumberFlow';
 import { nextLayout, renderWithProviders } from '../../../test/geometry-setup';
 
 /**
@@ -91,4 +92,33 @@ describe('CustomNumberFlow digit window', () => {
       expect(perDigit[n].length, `digit ${n}: ink bands ${JSON.stringify(perDigit[n])}`).toBe(1);
     }
   });
+});
+
+// The gradient is clipped to the digits' text, so it has to sit on the element that holds that text.
+test('a gradient count paints its digits', async () => {
+  renderWithProviders(
+    <div
+      data-testid="gradient"
+      style={{
+        background: '#fff',
+        fontSize: 14,
+        fontWeight: 700,
+        padding: 10,
+        width: 60,
+        ['--buzz-gradient' as string]: 'linear-gradient(#000, #000)',
+      }}
+    >
+      <CustomNumberFlow value={54} gradient />
+    </div>
+  );
+  await nextLayout();
+  const host = document.querySelector('[data-testid="gradient"]')!;
+  const digits = [...host.querySelectorAll('[data-testid="cnf-digit"]')];
+  expect(digits).toHaveLength(2);
+  for (const digit of digits) {
+    const inked = (await inkRows(host, digit.getBoundingClientRect())).reduce((a, b) => a + b, 0);
+    expect(inked, `ink pixels in digit ${(digit as HTMLElement).dataset.digit}`).toBeGreaterThan(
+      10
+    );
+  }
 });

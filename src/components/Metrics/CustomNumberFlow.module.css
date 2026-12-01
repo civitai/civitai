@@ -64,8 +64,8 @@
   transition: top 400ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
-/* On the digit's window rather than the stack: one tile per window, whatever the stack's row gap. */
-.gradient .digit,
+/* On each stack row rather than the stack: one tile per row, whatever the gap between rows. */
+.gradient .row,
 .gradient .symbol {
   background: var(--buzz-gradient);
   background-size: 100% 1em;
@@ -74,7 +74,7 @@
   -webkit-text-fill-color: transparent;
 }
 
-.gradient .digit {
+.gradient .row {
   background-size: 100% var(--cnf-row);
 }
 
