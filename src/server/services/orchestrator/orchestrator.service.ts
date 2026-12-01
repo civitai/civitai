@@ -113,19 +113,20 @@ export function videoFrameSampling(
   durationSeconds: number | undefined,
   reportedSeconds?: number
 ): { first: FrameExtraction; spreadRates: number[] } {
+  // Coverage out to a reported length past what is already sampled, added beside that sampling so
+  // an inflated report cannot thin it.
+  const coverageBeyond = (sampledSeconds: number) =>
+    reportedSeconds !== undefined && reportedSeconds > sampledSeconds
+      ? [spreadRateOver(reportedSeconds)]
+      : [];
   if (durationSeconds === undefined || !Number.isFinite(durationSeconds) || durationSeconds <= 0)
     return {
       first: VIDEO_FRAME_EXTRACTION,
-      spreadRates: [spreadRateOver(Math.max(SCAN_FLOOR_SECONDS, reportedSeconds ?? 0))],
+      spreadRates: [spreadRateOver(SCAN_FLOOR_SECONDS), ...coverageBeyond(SCAN_FLOOR_SECONDS)],
     };
-  // Coverage out to a reported length past the probed one (and past the no-spread length), added
-  // beside the probed sampling so an inflated report cannot thin it.
-  const coverage =
-    reportedSeconds !== undefined &&
-    reportedSeconds >
-      Math.max(durationSeconds + REPORTED_LONGER_TOLERANCE_SECONDS, SPREAD_MIN_DURATION_SECONDS)
-      ? [spreadRateOver(reportedSeconds)]
-      : [];
+  const coverage = coverageBeyond(
+    Math.max(durationSeconds + REPORTED_LONGER_TOLERANCE_SECONDS, SPREAD_MIN_DURATION_SECONDS)
+  );
   if (durationSeconds <= SPREAD_MIN_DURATION_SECONDS)
     return coverage.length
       ? { first: { ...VIDEO_FRAME_EXTRACTION, ...KEEP_EVERY_FRAME }, spreadRates: coverage }

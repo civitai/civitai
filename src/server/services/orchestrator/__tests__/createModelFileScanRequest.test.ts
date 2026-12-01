@@ -2,7 +2,6 @@ import type * as DeliveryWorker from '~/utils/delivery-worker';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type * as FliptClient from '~/server/flipt/client';
 import type * as LoggingClient from '~/server/logging/client';
-import type * as DeliveryWorker from '~/utils/delivery-worker';
 
 const {
   mockDbWrite,
@@ -1025,16 +1024,34 @@ describe('createImageIngestionRequest video frame sampling', () => {
     }
   );
 
-  it('spreads at the fallback spacing over a reported 900s when the probe has no answer', async () => {
-    reportedDuration(900);
+  // With no probe answer, a reported length past the floor adds coverage beside the floor spread
+  // and never thins it.
+  it.each([900, 3600])(
+    'keeps the floor spread and covers a reported %ss when the probe has no answer',
+    async (reported) => {
+      reportedDuration(reported);
+      probedDuration(undefined);
+      await submitVideo();
+
+      const [first, floor, coverage, ...rest] = extractions();
+      expect(rest).toEqual([]);
+      expect(first).toEqual(todaysFirstExtraction);
+      expectEverySampleKeptWithinCap(floor.input, MAX_UPLOAD_SECONDS);
+      expect(lastSampleSeconds(floor.input, MAX_UPLOAD_SECONDS)).toBeGreaterThanOrEqual(
+        MAX_UPLOAD_SECONDS * 0.95
+      );
+      expect(lastSampleSeconds(coverage.input, reported)).toBeGreaterThanOrEqual(reported * 0.9);
+      expectEverySampleKeptWithinCap(coverage.input, reported);
+    }
+  );
+
+  it('spreads once at the floor spacing when the probe has no answer and the report is shorter', async () => {
+    reportedDuration(200);
     probedDuration(undefined);
     await submitVideo();
 
-    const [first, spread, ...rest] = extractions();
-    expect(rest).toEqual([]);
-    expect(first).toEqual(todaysFirstExtraction);
-    expect(lastSampleSeconds(spread.input, 900)).toBeGreaterThanOrEqual(900 * 0.9);
-    expectEverySampleKeptWithinCap(spread.input, 900);
+    expectFallbackSpread();
+    expect(extractions()).toHaveLength(2);
   });
 
   it('adds no coverage when the reported and probed lengths agree', async () => {
