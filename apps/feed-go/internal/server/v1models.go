@@ -200,10 +200,38 @@ func (s *Server) computeV1Models(ctx context.Context, r *http.Request) (*compute
 		Query: r.URL.RawQuery, Path: r.URL.Path, Host: host, RegionRestricted: s.regionRestricted(r),
 		TrainingDataSQL: sqlHash, Rules: rules, Serving: !sampledRequest(r), Viewer: viewer,
 	})
+	s.countOwnUsername(ans, err)
 	if err != nil {
 		return nil, err
 	}
 	return v1ModelsAnswer(ans)
+}
+
+// The outcomes of feed_go_v1_models_list_own_username_total (countOwnUsername).
+const (
+	// V1ModelsOwnUsernameAnswered: FEED_GO_V1_MODELS_SERVE_OWN_USERNAME on, answered for the viewer.
+	V1ModelsOwnUsernameAnswered = "answered"
+	// V1ModelsOwnUsernameOff: the switch off: handed back `v1-models-signed-in-own-username`.
+	V1ModelsOwnUsernameOff = "off"
+)
+
+// V1ModelsOwnUsernameOutcomes are countOwnUsername's outcomes, in the order the counter is seeded.
+var V1ModelsOwnUsernameOutcomes = []string{V1ModelsOwnUsernameAnswered, V1ModelsOwnUsernameOff}
+
+// countOwnUsername counts a list answer (or hand-back) for a viewer whose `username` filter may name
+// themselves: ServeList marks the answer (Answer.OwnUsername) or hands it back under one of its two
+// own-username reason. Every other request is not counted.
+func (s *Server) countOwnUsername(ans *v1models.Answer, err error) {
+	outcome := ""
+	switch {
+	case err == nil && ans != nil && ans.OwnUsername:
+		outcome = V1ModelsOwnUsernameAnswered
+	case fallback.Reason(err) == "v1-models-signed-in-own-username":
+		outcome = V1ModelsOwnUsernameOff
+	}
+	if outcome != "" && s.Metrics != nil && s.Metrics.V1ModelsListOwnUsername != nil {
+		s.Metrics.V1ModelsListOwnUsername.WithLabelValues(EndpointV1Models, outcome).Inc()
+	}
 }
 
 // computeV1ModelsID answers a REST `/api/v1/models/[id]` request (the PublicEndpoint handler: no
