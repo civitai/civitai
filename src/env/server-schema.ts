@@ -399,6 +399,16 @@ export const serverSchema = z
     // Optional cookie domain override for cross-subdomain session sharing (e.g., PR previews)
     // When set, session cookies will use this domain (e.g., ".civitaic.com") instead of the hostname
     NEXTAUTH_COOKIE_DOMAIN: z.string().optional(),
+    // Qdrant, read-only, for the auto-feature selector's vector reads (`curation-vectors.ts`).
+    // Unset: the selector skips its run when the exclusion flag is on.
+    QDRANT_URL: z.url().optional(),
+    QDRANT_API_KEY: z.string().optional(),
+    // The selector's rating head (head.json) and pre-empt policy ({ classes, minProb }), JSON. Private
+    // deployment config. Unset: the selector skips its run when the exclusion flag is on.
+    CURATION_HEAD_JSON: z.string().optional(),
+    CURATION_PREEMPT_POLICY: z.string().optional(),
+    // Private excluded tag ids for the selector's gate, comma-separated. Unset: the selector skips.
+    CURATION_EXCLUDED_TAG_IDS: z.string().optional(),
     CLICKHOUSE_HOST: isProd ? z.string() : z.string().optional(),
     CLICKHOUSE_USERNAME: isProd ? z.string() : z.string().optional(),
     CLICKHOUSE_PASSWORD: isProd ? z.string() : z.string().optional(),

@@ -33,8 +33,8 @@ export type StartingImage = Prisma.ImageGetPayload<{ select: typeof startingImag
 
 /**
  * A starting image entrants are shown and the check compares against: rated, inside the crucible's
- * levels, not restricted by its base model, and one the remix engines accept (not blocked, held,
- * minor or a real person). Read at use, because a rescan can change any of it.
+ * levels, not restricted by its base model, and one the remix engines accept at their strictest
+ * tier (not blocked, held, minor, acceptable-minor or a real person). Read at use, because a rescan can change any of it.
  */
 export const isUsableStartingImage = (image: StartingImage, crucibleNsfwLevel: number) =>
   image.type === MediaType.image &&
@@ -43,7 +43,9 @@ export const isUsableStartingImage = (image: StartingImage, crucibleNsfwLevel: n
   image.nsfwLevel !== NsfwLevel.Blocked &&
   (image.nsfwLevel & crucibleNsfwLevel) !== 0 &&
   !isRestrictedImage(image) &&
-  !getEngineRefusal(image);
+  // The entrant's edit may run on a self-hosted engine (the required model's), and the generator
+  // doesn't re-check the source, so judge it at the strictest tier.
+  !getEngineRefusal(image, 'mature');
 
 /** What the crucible's starting images rate it, as a model's showcase does: their levels OR'd. */
 export const startingImagesNsfwLevel = (images: StartingImage[], crucibleNsfwLevel: number) =>

@@ -100,6 +100,29 @@ describe('the servable profile picture gate', () => {
     expect(result[3].profilePicture).toEqual(picture('Scanned'));
   });
 
+  it('serves a picture with no server-owned metadata key, to every reader', async () => {
+    const served = {
+      id: 1,
+      url: 'avatar',
+      ingestion: 'Scanned',
+      nsfwLevel: 1,
+      metadata: {
+        width: 1,
+        ruleId: 'rule-csam-1',
+        ruleReason: 'csam hold',
+        blockPublishedAppId: 7,
+      },
+    };
+    const result = await gateProfilePictures(
+      { select: { id: true, user: { select: simpleUserSelect } } },
+      queryReturning({ id: 10, user: { id: 1, username: 'u', profilePicture: served } }),
+      vi.fn()
+    );
+
+    expect(result.user.profilePicture).toMatchObject({ url: 'avatar', metadata: { width: 1 } });
+    expect(JSON.stringify(result)).not.toMatch(/csam|ruleId|ruleReason|blockPublishedAppId/i);
+  });
+
   it('nulls a sibling image naming a held picture, keeps one naming nothing held', async () => {
     const held = (needsReview: string) => ({ ...picture('Scanned'), nsfwLevel: 1, needsReview });
     const rows = [

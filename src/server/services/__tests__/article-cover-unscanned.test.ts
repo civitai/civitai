@@ -83,6 +83,7 @@ const feedCovers = async (
     periodMode: 'published',
     browsingLevel,
     sessionUser,
+    asModerator: !!sessionUser?.isModerator,
   } as Parameters<typeof getArticles>[0]);
   return items.map((a) => a.coverImage?.url ?? null);
 };
@@ -157,6 +158,14 @@ describe('article card covers restricted by their base model', () => {
     expect(await feedCovers({ id: AUTHOR }, 31)).toEqual(ALL);
   });
 
+  it('Civitai News withholds a scanned cover that carries a block reason', async () => {
+    dbMock.dbRead.image.findMany.mockResolvedValue(
+      STATES.map((_, i) => ({ ...coverOf(i), ingestion: 'Scanned', blockedFor: 'tos' })) as never
+    );
+    const { articles } = await getCivitaiNews();
+    expect(articles.map((a) => a.coverImage?.url ?? null)).toEqual([null, null, null]);
+  });
+
   it('Civitai News withholds a mature restricted cover', async () => {
     dbMock.dbRead.image.findMany.mockResolvedValue(mature(true) as never);
     const { articles } = await getCivitaiNews();
@@ -178,6 +187,7 @@ describe('article card covers blocked by a moderation action', () => {
       periodMode: 'published',
       browsingLevel: 1,
       sessionUser: viewer,
+      asModerator: !!viewer.isModerator,
     } as Parameters<typeof getArticles>[0]);
     return items.map((a) => (a.coverImage ? [a.coverImage.url, a.coverImage.hash] : null));
   };
@@ -195,5 +205,73 @@ describe('article card covers blocked by a moderation action', () => {
     expect(await authorCovers({ id: AUTHOR })).toEqual(
       STATES.map((s) => [`cover-${s}`, 'blur-hash'])
     );
+  });
+});
+
+describe('article card covers held for review', () => {
+  it('the feed carries its author a held cover with only that it is held', async () => {
+    const viewer = { id: AUTHOR };
+    dbMock.dbRead.image.findMany.mockResolvedValue([
+      {
+        ...coverOf(0),
+        needsReview: 'csam',
+        metadata: {
+          width: 1,
+          ruleId: 'rule-csam-1',
+          ruleReason: 'csam hold',
+          blockPublishedAppId: 7,
+        },
+      },
+    ] as never);
+    const { items } = await getArticles({
+      limit: 10,
+      sort: ArticleSort.Newest,
+      period: MetricTimeframe.AllTime,
+      periodMode: 'published',
+      browsingLevel: 1,
+      sessionUser: viewer,
+      asModerator: false,
+    } as Parameters<typeof getArticles>[0]);
+
+    expect(items[0].coverImage).toMatchObject({ needsReview: 'review', metadata: { width: 1 } });
+    expect(JSON.stringify(items.map((a) => a.coverImage))).not.toMatch(
+      /csam|ruleId|ruleReason|blockPublishedAppId/i
+    );
+  });
+
+  // The feed hides a card whose cover has a `blockedFor` (useApplyHiddenPreferences): stripping the
+  // reason for a moderator would show the card.
+  it('the feed carries a moderator a blocked cover with its block reason', async () => {
+    dbMock.dbRead.image.findMany.mockResolvedValue([
+      { ...coverOf(0), ingestion: 'Blocked', blockedFor: 'moderated', needsReview: 'csam' },
+    ] as never);
+    const { items } = await getArticles({
+      limit: 10,
+      sort: ArticleSort.Newest,
+      period: MetricTimeframe.AllTime,
+      periodMode: 'published',
+      browsingLevel: 1,
+      sessionUser: { id: 6, isModerator: true },
+      asModerator: true,
+    } as Parameters<typeof getArticles>[0]);
+
+    expect(items[0].coverImage).toMatchObject({ blockedFor: 'moderated', needsReview: 'csam' });
+  });
+
+  it('a scoped-key moderator gets the stripped cover', async () => {
+    dbMock.dbRead.image.findMany.mockResolvedValue([
+      { ...coverOf(0), needsReview: 'csam', metadata: { width: 1, ruleId: 'rule-csam-1' } },
+    ] as never);
+    const { items } = await getArticles({
+      limit: 10,
+      sort: ArticleSort.Newest,
+      period: MetricTimeframe.AllTime,
+      periodMode: 'published',
+      browsingLevel: 1,
+      sessionUser: { id: 6, isModerator: true },
+      asModerator: false,
+    } as Parameters<typeof getArticles>[0]);
+
+    expect(items[0].coverImage).toMatchObject({ needsReview: 'review', metadata: { width: 1 } });
   });
 });

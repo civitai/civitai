@@ -64,7 +64,7 @@ import {
 } from '~/server/services/feed-request-capture.service';
 import { CURSOR_UNPARSED, DEEP_OFFSET } from '~/server/services/feed-shadow.service';
 import { resolveJumpTo } from '~/shared/utils/jump-to-month';
-import { ownerVisibleBlockedFor, ownerVisibleNeedsReview } from '~/shared/utils/image-blocked';
+import { imageForViewer, ownerVisibleBlockedFor } from '~/shared/utils/image-blocked';
 import {
   countUnservedAnswer,
   feedHydrateQuery,
@@ -3788,16 +3788,14 @@ const getAllImagesUncaptured = async (
       const userData = userBasicData[creatorId];
 
       return {
-        ...i,
-        // Override the RAW `p."model3dId"` (spread in via `...i`) with the
+        // A pending feed lists the owner's held images; they learn only that one is held.
+        ...imageForViewer(i, isModerator),
+        // Override the RAW `p."model3dId"` (spread in from `i` above) with the
         // visibility-gated value: keep the id only when the viewer may see the
         // linked Model3D, else null. Drives the feed-modal chip from a prop —
         // no ambient `model3d.getByPostId`. (`null` here is the three-state
         // "resolved-absent" the chip needs to NOT fall back.)
         model3dId: i.model3dId != null && visibleModel3DIds?.has(i.model3dId) ? i.model3dId : null,
-        // A pending feed lists the owner's held images; they learn only that one is held.
-        needsReview: isModerator ? i.needsReview : ownerVisibleNeedsReview(i.needsReview),
-        metadata: isModerator ? i.metadata : stripBlockProvenanceMetadata(i.metadata),
         meta: imageMeta?.[i.id] ?? null,
         ...feedThumbnailFields(thumbnail, i.nsfwLevel, creatorId, { ownerId, isModerator }),
         // `modelVersionIds` is auto-detected only and `modelVersionIdsManual` is uploader-asserted,
@@ -5620,6 +5618,7 @@ export const getImagesByEntity = async ({
   isModerator,
   ownerSeesHeld = false,
   seesReportListed,
+  asModerator,
 }: {
   id?: number;
   ids?: number[];
@@ -5631,6 +5630,8 @@ export const getImagesByEntity = async ({
   /** The request carries the owner's view (`credentialViews`): `userId`'s held and listed images show. */
   ownerSeesHeld?: boolean;
   seesReportListed: boolean;
+  /** `actsAsModerator(ctx)`: only that viewer gets the raw review state and moderation metadata. */
+  asModerator: boolean;
 }) => {
   if (!id && (!ids || ids.length === 0)) {
     return [];
@@ -5706,7 +5707,10 @@ export const getImagesByEntity = async ({
     tagsVar = await getImageTagsForImages(imageIds);
   }
 
-  return attachTagsToImages(images, tagsVar);
+  return attachTagsToImages(
+    images.map((i) => imageForViewer(i, asModerator)),
+    tagsVar
+  );
 };
 
 /** Refuses unless `postId` belongs to `userId`. */

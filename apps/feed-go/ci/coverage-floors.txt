@@ -33,6 +33,7 @@ internal/flipt 88
 internal/fliptuser 90
 internal/feedsvc 92
 internal/hydrate 86
+internal/heapdump 96
 internal/inputschema 80
 internal/jskeys 100
 internal/jspack 88

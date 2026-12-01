@@ -1,6 +1,7 @@
 package sitesearch
 
 import (
+	"errors"
 	"math"
 	"slices"
 	"sort"
@@ -62,8 +63,28 @@ type FilterPart struct {
 	IsGroup bool
 }
 
+// invalid is the `search-input-invalid` fallback for a value the schema certainly refuses (Refused): a
+// kind, a bound, an option or a required key zod checks as it is checked here. Node answers it 400.
 func invalid(field, format string, args ...any) error {
+	return refusal{fallback.NewfSafe("search-input-invalid", field, format, args...)}
+}
+
+// unproven is the same fallback for a value this reader cannot prove zod refuses (a value it could not
+// scan as Next's JSON.parse reads it): never answered as a refusal.
+func unproven(field, format string, args ...any) error {
 	return fallback.NewfSafe("search-input-invalid", field, format, args...)
+}
+
+// refusal marks a fallback whose value the schema certainly refuses.
+type refusal struct{ error }
+
+func (e refusal) Unwrap() error { return e.error }
+
+// Refused reports whether err is a body the route's zod schema certainly refuses (invalid): Node's
+// `parse` throws its 400 `invalid_search_request` for it, whatever the rest of the body holds.
+func Refused(err error) bool {
+	var r refusal
+	return errors.As(err, &r)
 }
 
 // value kinds the schemas read.
@@ -73,7 +94,7 @@ func readString(raw []byte, key string, max int) (string, error) {
 	}
 	s, err := decodeString(raw)
 	if err != nil {
-		return "", invalid(key, "%s: string", key)
+		return "", unproven(key, "%s: string", key)
 	}
 	if utf16Len(s) > max {
 		return "", invalid(key, "%s: longer than %d", key, max)
@@ -87,7 +108,7 @@ func readStringList(raw []byte, key string, maxItems, maxLen int) ([]string, err
 	}
 	elems, err := parseArray(raw)
 	if err != nil {
-		return nil, invalid(key, "%s: list", key)
+		return nil, unproven(key, "%s: list", key)
 	}
 	if len(elems) > maxItems {
 		return nil, invalid(key, "%s: more than %d", key, maxItems)
@@ -104,7 +125,8 @@ func readStringList(raw []byte, key string, maxItems, maxLen int) ([]string, err
 }
 
 // readInt is `z.number().int()` with its bounds: a finite integral number in the safe range (zod 4's
-// int), then min and max. An integral value past 2^53 falls back whatever zod says of it.
+// int), then min and max. An integral value outside the safe range is refused, as zod 4's int() refuses
+// it (its safeint format: Number.isSafeInteger after JSON.parse's rounding, which ParseFloat shares).
 func readInt(raw []byte, key string, min, max int) (int, error) {
 	if len(raw) == 0 || (raw[0] != '-' && (raw[0] < '0' || raw[0] > '9')) {
 		return 0, invalid(key, "%s: not a number", key)
@@ -134,7 +156,7 @@ func readFilter(raw []byte) (*Filter, error) {
 	}
 	elems, err := parseArray(raw)
 	if err != nil {
-		return nil, invalid("filter", "filter: list")
+		return nil, unproven("filter", "filter: list")
 	}
 	if len(elems) > maxItems {
 		return nil, invalid("filter", "filter: more than %d parts", maxItems)
@@ -236,7 +258,7 @@ var facetStrippedKeys = map[string]bool{
 // readParams reads an object against one schema: kinds (what each key is), schema (the generated key
 // list), stripped (keys outside the schema dropped as zod strips them, rather than falling back; nil
 // for none) and required (keys zod requires).
-func readParams(raw []byte, kinds map[string]int, schema *inputschema.Schema, stripped map[string]bool, required ...string) (*Params, error) {
+func readParams(raw []byte, kinds map[string]int, schema *inputschema.Schema, stripped map[string]bool, stripAll bool, required ...string) (*Params, error) {
 	if !isObject(raw) {
 		return nil, invalid("body", "not an object")
 	}
@@ -251,7 +273,7 @@ func readParams(raw []byte, kinds map[string]int, schema *inputschema.Schema, st
 		kind, known := kinds[m.key]
 		// Invariant guard, unreachable while TestFacetStrippedKeysAreStrippedByZod holds: a stripped key
 		// the schema has (the deploy gap's case) is NOT dropped, so it falls back below.
-		if !known && stripped[m.key] && !schema.Has(m.key) {
+		if !known && (stripped[m.key] || stripAll) && !schema.Has(m.key) {
 			continue
 		}
 		if !known || !schema.Has(m.key) {
@@ -377,8 +399,17 @@ func ParsePath(rest string) (Route, string, error) {
 }
 
 // ParseBody reads body (the request's JSON) for route against its schema. It does not check the
-// indexes (CheckIndexes).
+// indexes (CheckIndexes). A key outside the schema falls back (`input-unknown-key`).
 func ParseBody(route Route, index string, body []byte) (*Request, error) {
+	return ParseBodyWith(route, index, body, false)
+}
+
+// ParseBodyWith is ParseBody; with stripUnknown, a key outside its schema is dropped unread, as zod
+// strips it (the object schemas' default), at every level: never forwarded. A key the schema has but
+// this reader does not read still falls back. On the index and facet routes a `queries` list is still
+// `input-unknown-key`: siteSearchQueries reads it for civitai.com's profanity check, which the stripped
+// request would not.
+func ParseBodyWith(route Route, index string, body []byte, stripUnknown bool) (*Request, error) {
 	if !validBody(body) {
 		return nil, fallback.New("search-input")
 	}
@@ -396,6 +427,9 @@ func ParseBody(route Route, index string, body []byte) (*Request, error) {
 		schema := inputschema.Get(inputschema.SiteMultiSearch)
 		var unknown []string
 		for _, m := range o.members {
+			if stripUnknown && !schema.Has(m.key) {
+				continue
+			}
 			if m.key != "queries" || !schema.Has(m.key) {
 				unknown = append(unknown, m.key)
 			}
@@ -410,14 +444,14 @@ func ParseBody(route Route, index string, body []byte) (*Request, error) {
 		}
 		elems, err := parseArray(queriesRaw)
 		if err != nil {
-			return nil, invalid("queries", "queries: list")
+			return nil, unproven("queries", "queries: list")
 		}
 		if len(elems) < 1 || len(elems) > 20 {
 			return nil, invalid("queries", "queries: %d", len(elems))
 		}
 		qschema := inputschema.Get(inputschema.SiteMultiSearchQuery)
 		for _, e := range elems {
-			p, err := readParams(trim(e), queryKinds, qschema, nil, "indexUid")
+			p, err := readParams(trim(e), queryKinds, qschema, nil, stripUnknown, "indexUid")
 			if err != nil {
 				return nil, err
 			}
@@ -428,13 +462,19 @@ func ParseBody(route Route, index string, body []byte) (*Request, error) {
 			return nil, fallback.NewfSafe("input-unknown-key", fallback.Token(unknown[0]), "unknown key %q", unknown[0])
 		}
 	case RouteSearch:
-		p, err := readParams(trim(body), paramsKinds, inputschema.Get(inputschema.SiteSearchParams), nil)
+		if stripUnknown && queriesList(body) {
+			return nil, fallback.NewfSafe("input-unknown-key", "queries", "unknown key %q", "queries")
+		}
+		p, err := readParams(trim(body), paramsKinds, inputschema.Get(inputschema.SiteSearchParams), nil, stripUnknown)
 		if err != nil {
 			return nil, err
 		}
 		req.Params = p
 	case RouteFacet:
-		p, err := readParams(trim(body), facetKinds, inputschema.Get(inputschema.SiteFacetSearch), facetStrippedKeys, "facetName")
+		if stripUnknown && queriesList(body) {
+			return nil, fallback.NewfSafe("input-unknown-key", "queries", "unknown key %q", "queries")
+		}
+		p, err := readParams(trim(body), facetKinds, inputschema.Get(inputschema.SiteFacetSearch), facetStrippedKeys, stripUnknown, "facetName")
 		if err != nil {
 			return nil, err
 		}
@@ -490,4 +530,94 @@ func (r *Request) QueryTexts() []string {
 	}
 	add(r.Params)
 	return out
+}
+
+// RawQueryTexts is siteSearchQueries (profanity-list.service.ts) over the body as Next's JSON.parse
+// reads it, for a request the schema refuses or a path the route does not answer (no parsed Request):
+// `body.queries` when it is a list, each element's `q` when that element is an object whose `q` is a
+// string; else the body's own `q` when it is a string. ok is false where JSON.parse's value is not
+// reproduced here (a duplicate key, a lone surrogate escape in a text it reads).
+func RawQueryTexts(body []byte) (texts []string, ok bool) {
+	raw := trim(body)
+	read := func(v []byte) ([]string, bool) {
+		if !isObject(v) {
+			// A list is an object without `q`; any other value has none.
+			return nil, true
+		}
+		o, err := parseObject(v)
+		if err != nil {
+			return nil, false
+		}
+		q, has := o.get("q")
+		if !has {
+			return nil, true
+		}
+		q = trim(q)
+		if !isString(q) {
+			return nil, true
+		}
+		if loneSurrogateEscape(q) {
+			return nil, false
+		}
+		s, err := decodeString(q)
+		if err != nil {
+			return nil, false
+		}
+		return []string{s}, true
+	}
+	if isObject(raw) {
+		o, err := parseObject(raw)
+		if err != nil {
+			return nil, false
+		}
+		if qs, has := o.get("queries"); has && isArray(trim(qs)) {
+			elems, err := parseArray(trim(qs))
+			if err != nil {
+				return nil, false
+			}
+			var out []string
+			for _, e := range elems {
+				t, ok := read(trim(e))
+				if !ok {
+					return nil, false
+				}
+				out = append(out, t...)
+			}
+			return out, true
+		}
+	}
+	return read(raw)
+}
+
+// loneSurrogateEscape reports whether a raw string literal holds a `\uD800`-`\uDFFF` escape, paired or
+// not, in any case (JSON.parse keeps a lone one; the decoder here replaces it): read conservatively.
+func loneSurrogateEscape(raw []byte) bool {
+	for i := 0; i+5 < len(raw); i++ {
+		if raw[i] != '\\' {
+			continue
+		}
+		if raw[i+1] == '\\' {
+			i++
+			continue
+		}
+		if raw[i+1] == 'u' && (raw[i+2] == 'd' || raw[i+2] == 'D') && strings.ContainsRune("89abcdefABCDEF", rune(raw[i+3])) {
+			return true
+		}
+	}
+	return false
+}
+
+// queriesList reports whether body is an object with a `queries` list (siteSearchQueries reads its
+// texts instead of the body's `q`). A body this cannot scan reports false: its parse refuses it.
+func queriesList(body []byte) bool {
+	raw := trim(body)
+	if !isObject(raw) {
+		return false
+	}
+	o, err := parseObject(raw)
+	if err != nil {
+		return false
+	}
+	q, ok := o.get("queries")
+	return ok && isArray(trim(q))
 }

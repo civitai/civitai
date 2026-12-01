@@ -3665,6 +3665,8 @@ const REDIS_KEYS_UNPREFIXED = {
     // one integer per eligible collection, consumed from the front, with an hour's TTL.
     FEATURED_COLLECTIONS_CYCLE: 'home-blocks:featured-collections:cycle',
     FEATURED_COLLECTIONS_CYCLE_LOCK: 'home-blocks:featured-collections:cycle-lock',
+    // Consecutive live auto-feature runs where the curation selector removed every candidate.
+    AUTO_FEATURE_SELECTOR_ZERO_RUNS: 'home-blocks:auto-feature:selector-zero-runs',
   },
   CACHE_LOCKS: 'cache-lock',
   BUZZ: {

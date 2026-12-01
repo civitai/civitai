@@ -82,6 +82,9 @@ interpolate model output and are unbounded.
 
 ### Useful queries
 
+The auto-feature selector's audit shares this table as `model = 'mod-v3-head'`; add
+`AND model != 'mod-v3-head'` to keep it out of the queries below.
+
 ```sql
 -- decision mix for a collection
 SELECT decision, count() FROM collectionAiReviewEvents

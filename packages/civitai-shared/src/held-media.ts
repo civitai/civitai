@@ -229,15 +229,14 @@ export const csamReportListedImageIdsSql = (filter?: CsamReportFilter) => `SELEC
 export const CSAM_REPORT_LISTED_IMAGE_IDS_SQL = csamReportListedImageIdsSql();
 
 /** The ids `CSAM_REPORT_LISTED_IMAGE_IDS_SQL` lists, as bigints, so a join on "Image".id can use its
- *  primary key. An entry that is not a number lists nothing. */
-// The CASE, not a WHERE: Postgres may run the cast before a WHERE's pattern test.
+ *  primary key. An entry that is not a number lists nothing. A CASE, not a WHERE, because Postgres may
+ *  run the cast before a WHERE's pattern test. */
 export const LISTED_IMAGE_IDS_SQL = `SELECT CASE WHEN rl_ids.id ~ '^[0-9]{1,18}$' THEN (rl_ids.id)::bigint END
   FROM (${CSAM_REPORT_LISTED_IMAGE_IDS_SQL}) rl_ids`;
 
 /**
- * Whether the "Image" row aliased `image` has the pHash of a held image: held by its own row (as `heldImageSql`
- * reads it) or by its owner (`ownerHeldImageSql`, whatever its block), by a CSAM hash block, by a CsamReport listing, or by a CSAM signal on its label item. It
- * matches by pHash at any url; `sharedFileHeldImageSql` matches by url. The held pHashes are one uncorrelated subquery,
+ * Whether the "Image" row aliased `image` shares a pHash, at any url, with an image held by its own row, its owner
+ * (`ownerHeldImageSql`), a CSAM hash block, a CsamReport listing or its label item. One uncorrelated subquery,
  * hashed once per statement. Never NULL.
  */
 export function heldPHashTwinSql(image: string): string {
@@ -246,11 +245,8 @@ export function heldPHashTwinSql(image: string): string {
   return `COALESCE(${image}."pHash" IN (
     SELECT ht_q."pHash" FROM "Image" ht_q WHERE ht_q."needsReview" = 'csam' AND ht_q."pHash" IS NOT NULL
     UNION ALL
-    SELECT ht_c."pHash" FROM "Image" ht_c WHERE ht_c."blockedFor" = 'CSAM' AND ht_c."pHash" IS NOT NULL
-    UNION ALL
     SELECT ht_b."pHash" FROM "Image" ht_b
-    WHERE ht_b.ingestion = 'Blocked' AND ht_b."blockedFor" <> 'AiNotVerified' AND ht_b."blockedFor" <> 'CSAM'
-      AND ht_b."pHash" IS NOT NULL
+    WHERE ht_b."blockedFor" ILIKE '%csam%' AND ht_b."pHash" IS NOT NULL
       AND ${csamInBlockedForSql('ht_b."blockedFor"')}
     UNION ALL
     SELECT ht_h.hash FROM "BlockedImage" ht_h WHERE ht_h.reason = 'CSAM'

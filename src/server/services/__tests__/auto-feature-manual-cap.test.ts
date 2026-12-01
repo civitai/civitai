@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as Eligibility from '~/server/jobs/refresh-featured-collections-eligibility';
 import type { HomeBlockMetaSchema } from '~/server/schema/home-block.schema';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -13,6 +13,7 @@ const { aggregateWindowCounts, buildWindowCountsQuery, runAutoFeatureImages } = 
   '~/server/services/auto-feature-images.service'
 );
 const { FLIPT_FEATURE_FLAGS } = await import('~/server/flipt/client');
+const { env } = await import('~/env/server');
 
 const AUTO_USER = 42;
 const A_HUMAN = 43;
@@ -74,7 +75,10 @@ const autoRow = (userId: number) => ({
  */
 const respondWith = (
   windowRows: ReturnType<typeof manualRow>[],
-  excludedImageIds: number[] = []
+  excludedImageIds: number[] = [],
+  // What "KnightsImageGate" keeps, for a run whose selector reads it.
+  gateKeptImageIds?: number[],
+  unservableImageIds: number[] = []
 ) => {
   // The exclusion lookup reads the primary. No Flipt in tests, so the flag reads null, which
   // keeps filtering.
@@ -87,6 +91,15 @@ const respondWith = (
   return dbMock.dbRead.$queryRaw.mockImplementation(async (query: unknown) => {
     const sql = (query as { sql?: string })?.sql ?? '';
     if (sql.includes('ImageReaction')) return candidateRows();
+    if (gateKeptImageIds && sql.includes(`type::text <> 'image'`)) return [];
+    // The view answers two reads: the always-on servable filter, and the selector's gate.
+    if (sql.includes('"KnightsImageGate"')) {
+      if (sql.includes('g.servable'))
+        return candidateRows()
+          .filter(({ imageId }) => !unservableImageIds.includes(imageId))
+          .map(({ imageId }) => ({ imageId }));
+      if (gateKeptImageIds) return gateKeptImageIds.map((imageId) => ({ imageId }));
+    }
     if (!sql.includes('"CollectionItem"')) throw new Error(`unexpected query: ${sql.slice(0, 80)}`);
 
     const filters = sql.slice(sql.lastIndexOf('FROM'));
@@ -165,6 +178,7 @@ describe('run diagnostics', () => {
           candidate(2, CAPPED_CREATOR, 400),
           candidate(3, CAPPED_CREATOR, 300),
         ];
+      if (sql.includes('"KnightsImageGate"')) return [1, 2, 3].map((imageId) => ({ imageId }));
       return [];
     });
 
@@ -192,6 +206,14 @@ describe('run diagnostics', () => {
       scored: 2,
       blocked: { creatorRun: 0, creatorWindow: 0, collectionWindow: 1 },
     });
+  });
+});
+
+describe('the shared image gate in the run', () => {
+  // The control is 'picks it when it has none' below: same fixtures, every image servable.
+  it('never features an image the gate does not mark servable', async () => {
+    respondWith([], [], undefined, [1]);
+    expect(pickedUserIds(await runAutoFeatureImages())).toEqual([OTHER_CREATOR]);
   });
 });
 
@@ -232,6 +254,56 @@ describe('curation exclusion in the run', () => {
     } finally {
       delete overrides[FLIPT_FEATURE_FLAGS.CURATION_EXCLUSION_AUTO_FEATURE];
     }
+  });
+});
+
+describe('curation selector in the run', () => {
+  // Cleared here rather than assumed unset, so a live selector cannot judge the candidates.
+  const clearSelectorConfig = () => {
+    const config = env as Record<string, unknown>;
+    for (const key of [
+      'CURATION_EXCLUDED_TAG_IDS',
+      'CURATION_HEAD_JSON',
+      'CURATION_PREEMPT_POLICY',
+    ])
+      config[key] = undefined;
+  };
+  beforeEach(clearSelectorConfig);
+  afterEach(clearSelectorConfig);
+
+  it('a live selector that cannot run skips the whole run rather than picking unjudged', async () => {
+    block.metadata = metadata({ dryRun: false, selectorDryRun: false });
+    respondWith([]);
+    const result = await runAutoFeatureImages();
+
+    expect(result).toEqual({ reason: 'selector-unconfigured' });
+    expect(dbMock.dbWrite.collectionItem.createMany).not.toHaveBeenCalled();
+  });
+
+  it('a live selector: the run picks only from what the gate kept', async () => {
+    // Flipt reads null in tests: the gate-only path, which needs only the tag list.
+    (env as Record<string, unknown>).CURATION_EXCLUDED_TAG_IDS = '900001';
+    block.metadata = metadata({ dryRun: false, selectorDryRun: false });
+    respondWith([], [], [2]);
+    const result = await runAutoFeatureImages();
+
+    expect(result).toMatchObject({
+      selector: { status: 'ran', gateFailed: 1, before: 2, after: 1 },
+    });
+    // Image 1 (CAPPED_CREATOR) failed the gate; image 2 is the control that stays picked.
+    expect(pickedUserIds(result)).toEqual([OTHER_CREATOR]);
+    expect(dbMock.dbWrite.collectionItem.createMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: [expect.objectContaining({ imageId: 2 })] })
+    );
+  });
+
+  it('a dry-run selector leaves the run picking as before (the control)', async () => {
+    block.metadata = metadata({ selectorDryRun: true });
+    respondWith([]);
+    const result = await runAutoFeatureImages();
+
+    expect(result).toMatchObject({ selector: { status: 'skip', dryRun: true } });
+    expect(pickedUserIds(result)).toEqual([CAPPED_CREATOR, OTHER_CREATOR]);
   });
 });
 

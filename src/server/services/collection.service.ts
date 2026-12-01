@@ -2703,6 +2703,7 @@ export const getCollectionItemsByCollectionId = async ({
           ...userPreferencesInput,
           browsingLevel: input.browsingLevel,
           sessionUser: itemsViewer,
+          asModerator: !!itemsViewer?.isModerator,
           ids: articleIds,
           include: ['cosmetics'],
         })
