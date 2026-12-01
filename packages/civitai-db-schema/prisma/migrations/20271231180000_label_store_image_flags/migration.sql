@@ -1,5 +1,5 @@
--- label_store.training_examples leaves out an image while its row carries a minor or real-person flag, and shows it
--- again once the flag is lifted. Read at query time: nothing is scrubbed or untrained, and consensus is unchanged.
+-- label_store.training_examples leaves out an image while its row carries a minor or real-person flag or is held for
+-- minor or real-person review, and shows it again once that is lifted. Read at query time: nothing is scrubbed or untrained, and consensus is unchanged.
 -- The flag rule is `imageNotPersonFlagged` (packages/civitai-db/src/knights.ts), which "KnightsImageGate" also reads;
 -- the SQL between the generated markers is `labelStoreImageFlagsSql`'s output (apps/knights), and
 -- `label-store-flags.test.ts` fails if this copy differs: regenerate it rather than editing it here.
@@ -29,4 +29,5 @@ WHERE c."trainable" AND s."excludedAt" IS NULL
 -- generated: labelStoreImageFlagsSql
 ("img"."acceptableMinor" = false and "img"."poi" = false and "img"."minor" = false)
 -- end generated
+    AND "img"."needsReview" IS DISTINCT FROM 'minor' AND "img"."needsReview" IS DISTINCT FROM 'poi'
   , s."subjectType" <> 'image');

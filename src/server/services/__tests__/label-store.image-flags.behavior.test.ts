@@ -16,6 +16,7 @@ const IMAGE = 501;
 const ITEM = 7;
 const MODS = [21, 22, 23];
 const FLAGS = ['minor', 'acceptableMinor', 'poi'] as const;
+const REVIEWS = ['minor', 'poi'] as const;
 
 beforeAll(async () => {
   db.pg = await PGlite.create();
@@ -89,14 +90,26 @@ describe('an image flagged after it was labelled', () => {
     expect(await subject()).toMatchObject({ excludedAt: null, pHash: 77 });
   });
 
-  it('only under review, with no flag, stays trainable and unscrubbed', async () => {
-    await setImage(`"needsReview" = 'minor'`);
+  it.each(REVIEWS)(
+    'needsReview %s: leaves training, keeps its content, and returns when lifted',
+    async (review) => {
+      await setImage(`"needsReview" = '${review}'`);
+      expect(await trainable()).toEqual([]);
+      expect(await subject()).toMatchObject({ excludedAt: null, pHash: 77 });
+
+      await setImage(`"needsReview" = NULL`);
+      expect(await trainable()).toEqual([{ siteId: String(IMAGE) }]);
+    }
+  );
+
+  it('another needsReview value leaves the example in place (the control)', async () => {
+    await setImage(`"needsReview" = 'tag'`);
 
     expect(await trainable()).toEqual([{ siteId: String(IMAGE) }]);
     expect(await subject()).toMatchObject({ excludedAt: null, pHash: 77 });
   });
 
-  it('a CSAM block still scrubs the subject when the next judgement lands', async () => {
+  it('the existing CSAM exclusion is unchanged', async () => {
     await setImage(`"blockedFor" = 'CSAM'`);
     await db.pg.query(
       `INSERT INTO "ScanLabelVote" ("itemId", "userId", "block") VALUES ($1, 24, false)`,
