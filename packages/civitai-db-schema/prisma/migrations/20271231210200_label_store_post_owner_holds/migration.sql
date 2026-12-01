@@ -6,7 +6,8 @@
 -- per statement, and each per-row leg stays an index probe. In the WHERE clause, the planner prices those sets per row
 -- and can swap a probe for a scan of the whole of "Image".
 --
--- Apply MANUALLY, per environment, as the owner of the label_store schema, after the migrations before it. Re-runnable.
+-- Apply MANUALLY, per environment, as the owner of the label_store schema, after 20271231210100_label_store_held_twin_index.
+-- Re-runnable.
 -- Same columns in the same order, so CREATE OR REPLACE keeps the grants on the view, and pipeline_failures, which
 -- selects from it, follows.
 CREATE OR REPLACE VIEW label_store.training_examples WITH (security_barrier) AS
@@ -148,11 +149,8 @@ CROSS JOIN LATERAL (
   ) and not exists (select 1 as "one" from "ImageResourceNew" as "irn" inner join "ModelVersion" as "mv" on "mv"."id" = "irn"."modelVersionId" inner join "Model" as "m" on "m"."id" = "mv"."modelId" where "irn"."imageId" = "img"."id" and ("m"."minor" = true or "m"."poi" = true)) and not exists (select 1 as "one" from "TextScanHold" as "t" where "t"."status" = 'Pending' and (("t"."entityType" = 'Image' and "t"."entityId" = "img"."id") or ("t"."entityType" = 'Post' and "t"."entityId" = "img"."postId"))) and not exists (select 1 as "one" from "ScanLabelItem" as "si" where "si"."imageId" = "img"."id" and (exists (select 1 as "one" from "ScanLabelFlag" as "sf" where "sf"."itemId" = "si"."id" and sf.snapshot ->> 'minorDetected' = 'true') or exists (select 1 as "one" from "ScanLabelVote" as "sv" where "sv"."itemId" = "si"."id" and ("sv"."reason" = 'school-nsfw' or "sv"."reason" like 'minor-%')))) and (("img"."nsfwLevel" != 0 and "img"."nsfwLevel" < 4) or not exists (select 1 as "one" from "TagsOnImageDetails" as "st" where "st"."imageId" = "img"."id" and "st"."tagId" in (5351, 306619, 154326, 161829, 163032) and "st"."disabled" = false)) and NOT COALESCE(img."pHash" IN (
     SELECT ht_q."pHash" FROM "Image" ht_q WHERE ht_q."needsReview" = 'csam' AND ht_q."pHash" IS NOT NULL
     UNION ALL
-    SELECT ht_c."pHash" FROM "Image" ht_c WHERE ht_c."blockedFor" = 'CSAM' AND ht_c."pHash" IS NOT NULL
-    UNION ALL
     SELECT ht_b."pHash" FROM "Image" ht_b
-    WHERE ht_b.ingestion = 'Blocked' AND ht_b."blockedFor" <> 'AiNotVerified' AND ht_b."blockedFor" <> 'CSAM'
-      AND ht_b."pHash" IS NOT NULL
+    WHERE ht_b."blockedFor" ILIKE '%csam%' AND ht_b."pHash" IS NOT NULL
       AND EXISTS (
       SELECT 1 FROM unnest(string_to_array(ht_b."blockedFor", ',')) AS mw_reason(value)
       WHERE lower(btrim(mw_reason.value)) = 'csam'
