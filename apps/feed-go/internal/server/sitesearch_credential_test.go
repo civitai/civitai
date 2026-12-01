@@ -194,14 +194,14 @@ func TestServeSearchCredential(t *testing.T) {
 				t.Errorf("window %s: %d (all windows %d), want the one request counted there", c.window, rate.count(c.window), rate.charged())
 			}
 			call := string(up.calls[0].Body)
-			for _, s := range c.has {
-				if !strings.Contains(call, s) {
-					t.Errorf("backend call lacks %q:\n%s", s, call)
+			for _, frag := range c.has {
+				if !strings.Contains(call, frag) {
+					t.Errorf("backend call lacks %q:\n%s", frag, call)
 				}
 			}
-			for _, s := range c.lacks {
-				if strings.Contains(call, s) {
-					t.Errorf("backend call holds %q:\n%s", s, call)
+			for _, frag := range c.lacks {
+				if strings.Contains(call, frag) {
+					t.Errorf("backend call holds %q:\n%s", frag, call)
 				}
 			}
 		})
