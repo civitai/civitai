@@ -79,6 +79,11 @@ const SOURCE_TABLES = `
     "modelVersionId" integer,
     "metadata" jsonb NOT NULL DEFAULT '{}'
   );
+  CREATE TABLE "PostText" (
+    "id" integer PRIMARY KEY,
+    "postId" integer NOT NULL,
+    "csamHeld" boolean NOT NULL DEFAULT false
+  );
   -- A suite may create "User" with its own columns before booting the store.
   CREATE TABLE IF NOT EXISTS "User" ("id" integer PRIMARY KEY);
   ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "bannedAt" timestamp, ADD COLUMN IF NOT EXISTS "meta" jsonb;

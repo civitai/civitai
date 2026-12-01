@@ -67,9 +67,9 @@ export const BAN_REASONS_ALWAYS_REMOVING_MEDIA = [
   'SexualMinorTraining',
 ] as const;
 /**
- * Whether the post of the "Image" row aliased `image` was removed by a CSAM text hold, or the model or version it
- * belongs to was unpublished as `mature-underage`. Unlike `heldUrlSql`, a report covering the image releases nothing.
- * Never NULL.
+ * Whether the post of the "Image" row aliased `image` was removed by a CSAM text hold, has text CSAM-held
+ * (`postTextCsamHeldText`), or belongs to a model or version unpublished as `mature-underage`. Unlike `heldUrlSql`, a
+ * report covering the image releases nothing. Never NULL.
  */
 export function postHeldImageSql(image: string): string {
   if (!/^[a-z_][a-z0-9_]*$/i.test(image) || /^ph_/i.test(image))
@@ -81,6 +81,8 @@ export function postHeldImageSql(image: string): string {
       ph_p.metadata ->> 'unpublishedReason' = '${CSAM_HOLD_POST_UNPUBLISH_REASON}'
       OR ph_mv.meta ->> 'unpublishedReason' = '${MATURE_UNDERAGE_REASON}'
       OR ph_mo.meta ->> 'unpublishedReason' = '${MATURE_UNDERAGE_REASON}'
+      OR EXISTS (SELECT 1 FROM "PostText" ph_t
+        WHERE ph_t."postId" = ph_p.id AND ${postTextCsamHeldText('ph_t')})
     ))`;
 }
 

@@ -40,7 +40,7 @@ beforeEach(async () => {
   await db.pg.exec(`
     TRUNCATE label_store.subject, label_store.change, label_store.record_failure RESTART IDENTITY CASCADE;
     TRUNCATE "Image", "CsamReport", "BlockedImage", "ImageCdnModeratorDelete", "ImageResourceNew",
-      "ModelVersion", "Model", "TagsOnImageDetails", "Post", "User", "TextScanHold" RESTART IDENTITY CASCADE;
+      "ModelVersion", "Model", "TagsOnImageDetails", "Post", "PostText", "User", "TextScanHold" RESTART IDENTITY CASCADE;
   `);
   await db.pg.query(`INSERT INTO "Image" ("id", "userId", "url") VALUES ($1, $2, 'u-501')`, [
     IMAGE,
@@ -413,6 +413,37 @@ describe('a hold on its post, model or owner', () => {
 
     it('a hold on another post holds nothing (the control)', async () => {
       await hold('Post', POST + 1);
+      expect(await trainable()).toEqual(IN);
+    });
+  });
+
+  describe('a CSAM hold on its post text', () => {
+    const TEXT = 41;
+    const textHold = (label: string, status: string) =>
+      run(`INSERT INTO "PostText" ("id", "postId") VALUES (${TEXT}, ${POST});
+        INSERT INTO "TextScanHold" ("entityType", "entityId", "label", "status", "textHash", "text", "reason", "updatedAt")
+        VALUES ('PostText', ${TEXT}, '${label}', '${status}', 'h', 't', 'r', now())`);
+
+    it.each(['Pending', 'Confirmed'])(
+      '%s: leaves training, and returns when dismissed',
+      async (status) => {
+        await textHold('csam', status);
+        await expectHeldAtReadTime();
+
+        await run(`UPDATE "TextScanHold" SET "status" = 'Dismissed'`);
+        expect(await trainable()).toEqual(IN);
+      }
+    );
+
+    it('a text flagged CSAM-held leaves training', async () => {
+      await run(
+        `INSERT INTO "PostText" ("id", "postId", "csamHeld") VALUES (${TEXT}, ${POST}, true)`
+      );
+      await expectHeldAtReadTime();
+    });
+
+    it('a hold for another label holds nothing (the control)', async () => {
+      await textHold('modelRules', 'Pending');
       expect(await trainable()).toEqual(IN);
     });
   });

@@ -204,6 +204,9 @@ CROSS JOIN LATERAL (
       ph_p.metadata ->> 'unpublishedReason' = 'csam-text-hold'
       OR ph_mv.meta ->> 'unpublishedReason' = 'mature-underage'
       OR ph_mo.meta ->> 'unpublishedReason' = 'mature-underage'
+      OR EXISTS (SELECT 1 FROM "PostText" ph_t
+        WHERE ph_t."postId" = ph_p.id AND (ph_t."csamHeld" OR EXISTS (SELECT 1 FROM "TextScanHold" pth
+    WHERE pth."entityType" = 'PostText' AND pth."entityId" = ph_t.id AND (pth.label = 'csam' AND pth.status IN ('Pending', 'Confirmed')))))
     )) and NOT EXISTS (SELECT 1 FROM "User" mb_u
     WHERE mb_u.id = img."userId" AND mb_u."bannedAt" IS NOT NULL
       AND COALESCE(mb_u.meta -> 'banDetails' ->> 'reasonCode' IN ('SexualMinor', 'SexualMinorGenerator', 'SexualMinorTraining'), true)))
