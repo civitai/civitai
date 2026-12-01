@@ -12659,8 +12659,8 @@ model Crucible {
   // Starting images are ImageConnection rows (entityType 'CrucibleStartingImage'). Entries are
   // checked against them when this is set: 'shadow' | 'flag' | 'enforce' (CHECK in the migration).
   startingImageMode String?
-  // Bitwise OR of the starting images' nsfwLevel; 0 when there are none. Kept current by the
-  // nsfw-level rollup, like a model's showcase.
+  // Bitwise OR of the starting images' nsfwLevel; 0 when there are none. Written by the
+  // starting-images service and nsfw-level rollup (follow-up PR).
   startingImageNsfwLevel Int     @default(0)
 
   entries     CrucibleEntry[]
