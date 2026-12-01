@@ -458,7 +458,8 @@ func (k *cachedAPIKey) fullUserKey() bool {
 // (`bearer-system-account`): the app reads its access from the primary database.
 func (r *Resolver) keyUser(ctx context.Context, apiKey *cachedAPIKey) (*SessionUser, error) {
 	u, err := r.user(ctx, apiKey.userID)
-	if err != nil {
+	if err != nil || u == nil {
+		// nil: the hub has no session user for the id (Resolver.HubByID), getSessionUserById's null.
 		return nil, err
 	}
 	// getBearerTokenUser: a banned or memorialized user, or the moderation account, has no bearer session.

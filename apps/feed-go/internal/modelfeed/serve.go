@@ -92,6 +92,10 @@ type Config struct {
 	// (Deps.GalleryHolds, feed.HoldComputingGallery), as getShowcaseHeldLevels' rebuild decides the
 	// hold, instead of the `gallery-settings-miss` fallback.
 	ServeGallerySettingsMiss bool
+	// ServeLevelAbsent is FEED_GO_GETALL_SERVE_LEVEL_ABSENT (default off): a signed-in request with no
+	// `browsingLevel` is read at the viewer's saved level (Request.ViewerLevel, which the server fills
+	// only with this on) instead of the `model-level-absent` fallback.
+	ServeLevelAbsent bool
 }
 
 // Deps are model.getAll's collaborators.
@@ -156,6 +160,18 @@ type Request struct {
 	Viewer *Viewer
 	// Cap is the domain cap (browsing.DomainCap); 0 = uncapped.
 	Cap int
+	// ViewerLevel is getRequestBrowsingLevel for the signed-in viewer (browsing.RequestLevel: their
+	// saved level, SFW where NSFW is not viewable, PG with mature content off), the level
+	// resolveRequestBrowsingLevels fills a request with no `browsingLevel` with. 0 = not read: the
+	// server reads it only with Config.ServeLevelAbsent on and the saved preferences readable
+	// (auth.SessionUser.BrowsingPrefsUnread unset); such a request then falls back
+	// (`model-level-absent`), as before.
+	ViewerLevel int
+	// ViewerLevelUnread: with Config.ServeLevelAbsent on, the viewer's saved browsingLevel or
+	// showNsfw is of another kind (auth.SessionUser.BrowsingPrefsUnread), so ViewerLevel was not
+	// read. A request with no level then falls back under its own reason, ReasonLevelPrefsUnread,
+	// so the signed-in leftover is countable apart from the crawler's `model-level-absent`.
+	ViewerLevelUnread bool
 	// BoardColor is the request's board color (getRequestBoardDomainColor): which "new & upcoming"
 	// board `newCreators` reads.
 	BoardColor string
@@ -349,13 +365,28 @@ func (b *newCreatorsRead) userIDs(ctx context.Context, d *Deps) ([]int, error) {
 	return ids, nil
 }
 
+// ReasonLevelPrefsUnread is a signed-in request with no `browsingLevel` whose saved preferences are of
+// a kind getServerBrowsingLevel's JavaScript truthiness is not reproduced for (Request.ViewerLevelUnread).
+const ReasonLevelPrefsUnread = "model-level-prefs-unread"
+
 // resolveLevel is resolveRequestBrowsingLevels after applyDomainFeature: a signed-in caller with no
-// level gets their saved one (not read here: falls back); a sent level is held to the viewer
-// (stripBlockedForNonModerator), then the domain cap clamps it (an absent or disjoint level becomes
-// the cap). Uncapped and absent is a verified crawler's request.
+// level gets their saved one (Request.ViewerLevel; not read: falls back), which the domain cap then
+// clamps (it is not held to the viewer again: getServerBrowsingLevel already held it); a sent level
+// is held to the viewer (stripBlockedForNonModerator), then the domain cap clamps it (an absent or
+// disjoint level becomes the cap). Uncapped and absent signed out is a verified crawler's request,
+// which still falls back.
 func resolveLevel(in *Input, req Request) (int, error) {
 	if in.BrowsingLevel == nil {
-		if req.Viewer != nil || req.Cap == 0 {
+		if req.Viewer != nil {
+			if req.ViewerLevel == 0 {
+				if req.ViewerLevelUnread {
+					return 0, fallback.New(ReasonLevelPrefsUnread)
+				}
+				return 0, fallback.New("model-level-absent")
+			}
+			return browsing.ClampToCap(req.ViewerLevel, req.Cap), nil
+		}
+		if req.Cap == 0 {
 			return 0, fallback.New("model-level-absent")
 		}
 		return req.Cap, nil
@@ -574,7 +605,7 @@ func servePage(ctx context.Context, d *Deps, in *Input, level int, cursor string
 		NewCreators: in.NewCreators, NewCreatorUserIDs: board,
 		SearchIDs: searchIDs, Hidden: in.Hidden && viewerID != 0,
 		Availability: in.Availability, SupportsGeneration: in.SupportsGeneration, FeaturedModelIDs: featuredIDs,
-		Pending: in.Pending,
+		Pending: in.Pending, PoiOnly: in.PoiOnly, MinorOnly: in.MinorOnly,
 	}
 	if in.Period != "AllTime" && in.PeriodMode != "stats" {
 		q.PeriodCutoff = decreaseDate(now, in.Period)
