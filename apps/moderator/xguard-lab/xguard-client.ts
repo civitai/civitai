@@ -52,7 +52,6 @@ type WorkflowResponse = {
   steps?: Array<{ $type?: string; output?: { results?: LabelResult[] } }>;
 };
 
-/** A token source, read per scan, lets a long run use a token that refreshes and drop one refused. */
 export type OrchestratorConfig = { endpoint: string; token: string | ServiceTokenSource };
 
 // SvelteKit reads env through `$env/dynamic/private`, not `process.env`, so a caller inside the app passes

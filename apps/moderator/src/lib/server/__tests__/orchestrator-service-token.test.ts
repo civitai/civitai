@@ -82,7 +82,6 @@ describe('manager calls (orchestrator.ts)', () => {
     expect(await orchestrator.releaseModerationGate('wf-1', true)).toEqual({ ok: true });
     expect(await orchestrator.revokeOrchestratorUserTokens(42)).toBe(true);
     expect(sentWith()).toEqual(['Bearer hub-token-1', 'Bearer hub-token-1']);
-    // The request itself goes through unchanged, not only its credential.
     expect(orchestratorCalls[0]).toMatchObject({
       url: 'https://orchestration.civitai.com/v1/manager/workflows/wf-1/moderation-gate',
       method: 'POST',
