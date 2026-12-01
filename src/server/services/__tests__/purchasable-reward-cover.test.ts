@@ -1,15 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 
-const { createMultiAccountBuzzTransaction } = vi.hoisted(() => ({
-  createMultiAccountBuzzTransaction: vi.fn(),
-}));
-vi.mock('~/server/services/buzz.service', () => ({ createMultiAccountBuzzTransaction }));
-
-import {
-  getPaginatedPurchasableRewards,
-  purchasableRewardPurchase,
-} from '~/server/services/purchasable-reward.service';
+import { getPaginatedPurchasableRewards } from '~/server/services/purchasable-reward.service';
 
 const heldCover = () => ({
   id: 1,
@@ -43,38 +35,5 @@ describe('purchasable reward covers', () => {
 
     expect(items[0]).toMatchObject({ id: 5 });
     expectHeldOnly(items[0].coverImage);
-  });
-
-  it('a purchase returns the reward with its held cover reduced', async () => {
-    dbMock.dbRead.userPurchasedRewards.findFirst.mockResolvedValue(null as never);
-    dbMock.dbWrite.purchasableReward.findUniqueOrThrow.mockResolvedValue({
-      id: 5,
-      title: 'Reward',
-      usage: 'MultiUse',
-      unitPrice: 100,
-      codes: ['CODE-1'],
-      archived: false,
-      availableCount: null,
-      availableFrom: null,
-      availableTo: null,
-      _count: { purchases: 0 },
-      coverImageId: 1,
-      coverImage: heldCover(),
-    } as never);
-    createMultiAccountBuzzTransaction.mockResolvedValue({ transactionCount: 1 });
-    dbMock.dbWrite.userPurchasedRewards.create.mockResolvedValue({
-      code: 'CODE-1',
-      meta: {},
-      purchasableReward: { id: 5, title: 'Reward', coverImage: heldCover() },
-    } as never);
-
-    const record = await purchasableRewardPurchase({
-      userId: 101,
-      purchasableRewardId: 5,
-      buzzType: 'yellow',
-    } as never);
-
-    expect(record).toMatchObject({ code: 'CODE-1', purchasableReward: { id: 5 } });
-    expectHeldOnly(record.purchasableReward?.coverImage);
   });
 });

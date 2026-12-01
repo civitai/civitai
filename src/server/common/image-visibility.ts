@@ -713,7 +713,7 @@ export const liftedMetadataSql = liftedUnderGraceSql(
     ELSE "metadata" END)`
 );
 
-/** `metadata` for an unblock: the grace markers and rule keys off; while the owner is deleted, `liftedUnderGraceSql` records the lift for the account restore. */
+/** `metadata` for an unblock: the grace markers and rule keys off. */
 export const unblockedMetadataSql = liftedUnderGraceSql(
   Prisma.sql`"metadata" - 'ruleId' - 'ruleReason'${minusPriorKeysSql}`
 );
