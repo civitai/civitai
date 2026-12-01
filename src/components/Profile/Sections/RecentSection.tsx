@@ -19,13 +19,12 @@ import { useAddToShowcaseAction } from '~/components/Profile/AddToShowcaseMenuIt
 import { useSetProfileBackground } from '~/components/Profile/SetAsBackground';
 import type { ProfileSectionProps } from '~/components/Profile/ProfileSection';
 import { ProfileSection, ProfileSectionPreview } from '~/components/Profile/ProfileSection';
+import { getRecentTileLayout } from '~/components/Profile/Sections/recent-section.utils';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { ArticleSort, ImageSort } from '~/server/common/enums';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
 import { MetricTimeframe } from '~/shared/utils/prisma/enums';
 import classes from '~/components/Profile/ProfileSection.module.css';
-
-const RECENT_TILE_RATIO = 2.2;
 
 export const RecentSection = ({ user }: ProfileSectionProps) => {
   const [ref, inView] = useInViewDynamic({ id: 'profile-recent-section' });
@@ -53,6 +52,7 @@ export const RecentSection = ({ user }: ProfileSectionProps) => {
 
   const image = images[0];
   const article = articles[0];
+  const layout = image ? getRecentTileLayout(image) : undefined;
   const isLoading = imagesLoading || articlesLoading;
   const isNullState = !isLoading && !image && !article;
 
@@ -66,16 +66,18 @@ export const RecentSection = ({ user }: ProfileSectionProps) => {
         ) : (
           <ProfileSection title="Most recent" icon={<IconClock />}>
             {/* Image and article share a top and bottom edge; their buttons share the row under them. */}
-            <div className="grid grid-cols-1 gap-x-4 gap-y-2 @md:grid-cols-[2fr_1fr]">
+            <div
+              className="grid grid-cols-1 gap-x-4 gap-y-2 @md:grid-cols-[var(--recent-columns)]"
+              style={{ '--recent-columns': layout?.columns ?? '2fr 1fr' } as React.CSSProperties}
+            >
               {image && (
                 <div className="min-w-0 @md:col-start-1 @md:row-start-1">
                   <ImagesProvider images={[image]}>
                     <ImageCard
                       data={image}
                       hideCreator
-                      aspectRatio={RECENT_TILE_RATIO}
-                      // The tile spans most of the content column, about twice a feed card.
-                      mediaWidth={1080}
+                      aspectRatio={layout?.imageRatio}
+                      mediaWidth={layout?.mediaWidth}
                     />
                   </ImagesProvider>
                 </div>
@@ -87,10 +89,9 @@ export const RecentSection = ({ user }: ProfileSectionProps) => {
               )}
               {article && (
                 <div className="min-w-0 @md:col-start-2 @md:row-start-1">
-                  {/* Twice as wide a column beside a 2.2:1 tile: 1.1:1 keeps the two the same height. */}
                   <ArticleCard
                     data={article}
-                    aspectRatio={image ? RECENT_TILE_RATIO / 2 : 'landscape'}
+                    aspectRatio={layout?.articleRatio ?? 'landscape'}
                     label="Latest article"
                   />
                 </div>
