@@ -86,7 +86,7 @@ export const getBountyEntryHandler = async ({
         id: entry.id,
         type: 'BountyEntry',
         include: ['tags'],
-        isModerator: ctx.user?.isModerator,
+        isModerator: actsAsModerator(ctx),
         userId: ownerOrModeratorViewer(ctx)?.id,
         ownerSeesHeld: isSessionOrFullUserKey(ctx),
         seesReportListed: seesReportListed(ctx),
