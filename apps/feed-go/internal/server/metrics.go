@@ -174,6 +174,10 @@ type Metrics struct {
 	// 503 here (feed.WithFeedRetry), by outcome (feed_go_feed_retry_total: endpoint, outcome, one of
 	// feed.RetryOutcomes). Seeded on the infinite route.
 	FeedRetry *prometheus.CounterVec
+	// HydrateRetry counts the gallery's second hydrates of a feed page the replica first hydrated none
+	// of (feed.WithHydrateRetry), by outcome (feed_go_feed_hydrate_retry_total: endpoint, outcome, one
+	// of feed.HydrateRetryOutcomes). Seeded on the as-posts route.
+	HydrateRetry *prometheus.CounterVec
 	// ParityLongRefused counts the FEED_GO_NODE_TIMEOUT_PARITY and FEED_GO_V1_NODE_TIMEOUT_PARITY
 	// computations that reached the request budget with every long slot taken
 	// (FEED_GO_NODE_PARITY_LONG_IN_FLIGHT) and so ended as the `deadline` fallback, as without the
@@ -440,6 +444,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "feed_go_feed_retry_total",
 			Help: "image.getInfinite feed-service calls that failed as the app's 503 with FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE on, by what became of the one retry: recovered (the second call answered 200), failed (it failed again: the 503), other (another answer, handled as before), handed_back (too little of the request budget left for a whole call: handed back, the app's call is the retry), short_recovered (less than a whole call left, so a short second call was made with the time left under FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME, and it answered 200), short_handed_back (that short call failed too: handed back as before).",
 		}, []string{EndpointLabel, "outcome"}),
+		HydrateRetry: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_feed_hydrate_retry_total",
+			Help: "image.getImagesAsPostsInfinite feed pages whose ids the replica hydrated none of, read once more after a pause with FEED_GO_AS_POSTS_FEED_HYDRATE_RETRY on, by outcome: rescued (the second read found rows: replica lag), still_empty (it found none either: the empty page with the feed's cursor, as Node answers), error (the second read failed or the request ended).",
+		}, []string{EndpointLabel, "outcome"}),
 		MetricsFullWait: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_metrics_full_wait_total",
 			Help: "image.getImagesAsPostsInfinite metrics lookups whose wait on another process's populate lock ran out and was continued to Node's 3 s budget (FEED_GO_AS_POSTS_METRICS_FULL_WAIT), by outcome: filled (every hash landed in time: counts), unknown (one still absent at the budget: those images statsUnknown, as Node answers), busy (FEED_GO_METRICS_FULL_WAIT_MAX waits already held: fell back metrics-full-wait-busy), failed (a re-read failed or the request ended: fell back).",
@@ -564,7 +572,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		m.ShadowPhase, m.ShadowPhaseCPU, m.ShadowPhaseSolo, m.ShadowPhaseSoloWall,
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
 		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.CacheWrites, m.BearerLastUsed, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
-		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.ShadowServable, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession)
+		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.HydrateRetry, m.ShadowServable, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession)
 	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite} {
 		for _, entry := range []string{TRPCEntryTRPCGo, TRPCEntryNodePath} {
 			for _, sess := range []string{TRPCEntrySessionCookie, TRPCEntrySessionNone} {
@@ -577,6 +585,9 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	}
 	for _, o := range feed.RetryOutcomes {
 		m.FeedRetry.WithLabelValues(EndpointInfinite, o)
+	}
+	for _, o := range feed.HydrateRetryOutcomes {
+		m.HydrateRetry.WithLabelValues(EndpointAsPosts, o)
 	}
 	for _, e := range []string{EndpointInfinite, EndpointModelGetAll, EndpointV1Models, EndpointV1Images} {
 		m.ParityLongRefused.WithLabelValues(e)

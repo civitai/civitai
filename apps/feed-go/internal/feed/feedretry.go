@@ -192,3 +192,49 @@ func fetchInfiniteFeedOnce(ctx context.Context, f FeedFetcher, query string, vie
 	}
 	return ans, nil
 }
+
+// The outcomes of the gallery's empty-hydrate retry (feed_go_feed_hydrate_retry_total{outcome}).
+const (
+	// HydrateRescued: the second hydrate of the feed's ids, after HydrateRetryPause, found rows; the
+	// page is computed from them.
+	HydrateRescued = "rescued"
+	// HydrateStillEmpty: the second hydrate found none either: the page is empty with the feed's
+	// cursor, the answer Node gives once its own rescue read finds none (answerWithoutFeed's
+	// `hydrate:empty`).
+	HydrateStillEmpty = "still_empty"
+	// HydrateRetryError: the second hydrate failed, or the request ended during the pause: that error
+	// is the request's, as a failed first hydrate's is.
+	HydrateRetryError = "error"
+)
+
+// HydrateRetryOutcomes is every outcome of the empty-hydrate retry, in a fixed order (the series are
+// seeded).
+var HydrateRetryOutcomes = []string{HydrateRescued, HydrateStillEmpty, HydrateRetryError}
+
+// HydrateRetryPause is the pause before the second hydrate: long enough for a lagging replica to
+// apply the rows the feed already lists, short beside the request budget.
+var HydrateRetryPause = 150 * time.Millisecond
+
+type hydrateRetryKey struct{}
+
+// WithHydrateRetry turns on the gallery's empty-hydrate retry for computes under ctx: when the feed
+// service lists ids and the replica hydrates none of them, the same replica is read once more after
+// HydrateRetryPause, and a second empty read is answered as Node answers it (an empty page with the
+// feed's cursor) instead of the `feed-hydrate-empty` fallback. observe is told each retry's outcome
+// (one of HydrateRetryOutcomes).
+//
+// Why the same replica: Node's hydrateWithReadRescue reads the other replica on an empty hydrate,
+// which this service does not reach; the likely cause of an empty hydrate is replica lag, which a
+// second read of the same replica after a pause covers (operator 2026-12-01, "Retry same replica
+// once"). The outcome counts measure whether it does.
+func WithHydrateRetry(ctx context.Context, observe func(outcome string)) context.Context {
+	if observe == nil {
+		observe = func(string) {}
+	}
+	return context.WithValue(ctx, hydrateRetryKey{}, observe)
+}
+
+func hydrateRetryFrom(ctx context.Context) (func(string), bool) {
+	observe, ok := ctx.Value(hydrateRetryKey{}).(func(string))
+	return observe, ok
+}
