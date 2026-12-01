@@ -45,6 +45,7 @@ type Item = {
   status?: string;
   listed?: boolean;
   archived?: boolean;
+  itemDefinitionId?: number;
   type?: string;
   createdById?: number;
 };
@@ -56,6 +57,7 @@ async function addAndRun({
   status = 'Published',
   listed = true,
   archived = false,
+  itemDefinitionId,
   type = 'ContentDecoration',
   createdById,
 }: Item) {
@@ -66,9 +68,9 @@ async function addAndRun({
     createdById ?? null,
   ]);
   await db.query(
-    `INSERT INTO "CosmeticShopItem" (id, "cosmeticId", "availableFrom", status, listed, "archivedAt")
-     VALUES ($1, $1, $2, $3, $4, CASE WHEN $5 THEN now() END)`,
-    [ITEM, availableFrom ?? null, status, listed, archived]
+    `INSERT INTO "CosmeticShopItem" (id, "cosmeticId", "availableFrom", status, listed, "archivedAt", "itemDefinitionId")
+     VALUES ($1, $1, $2, $3, $4, CASE WHEN $5 THEN now() END, $6)`,
+    [ITEM, availableFrom ?? null, status, listed, archived, itemDefinitionId ?? null]
   );
   await db.query(
     `INSERT INTO "CosmeticShopSectionItem" ("shopItemId", "shopSectionId", "createdAt") VALUES ($1, 1, COALESCE($2::timestamp, now()))`,
@@ -115,8 +117,13 @@ describe(TYPE, () => {
     expect(await addAndRun({ status: 'Draft' })).toEqual([]);
   });
 
-  it('skips archived items, creator-made items and stickers', async () => {
-    for (const item of [{ archived: true }, { createdById: 7 }, { type: 'Sticker' }]) {
+  it('skips archived, creator-made, sticker and mystery-box items', async () => {
+    for (const item of [
+      { archived: true },
+      { createdById: 7 },
+      { type: 'Sticker' },
+      { itemDefinitionId: 5 },
+    ]) {
       await db.exec(
         `DELETE FROM "CosmeticShopSectionItem"; DELETE FROM "CosmeticShopItem"; DELETE FROM "Cosmetic";`
       );
