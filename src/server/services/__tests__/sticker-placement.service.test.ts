@@ -330,7 +330,8 @@ describe('every guard refuses the mutation rather than filtering a listing', () 
   });
 
   it('refuses a Tree Farm ornament on an ordinary image', async () => {
-    // Ornaments carry unlimited uses, so without this refusal an owned one goes on any image.
+    // Ornaments hang on trees only (docs/features/holiday-tree-farm.md); they carry unlimited uses,
+    // so without this refusal an owned one goes on any image.
     queryRaw
       .mockResolvedValueOnce([
         {

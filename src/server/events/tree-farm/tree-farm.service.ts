@@ -4,7 +4,12 @@ import { dbWrite } from '~/server/db/client';
 import { bustFetchThroughCache } from '~/server/utils/cache-helpers';
 import { getEventAccess } from '~/server/events/event-access';
 import { treeFarmPlayerSql } from '~/server/events/tree-farm/player';
-import { ornamentCosmeticSql, ornamentPlacementData } from '~/server/events/tree-farm/ornament-row';
+import {
+  hungTodaySql,
+  ornamentCosmeticSql,
+  ornamentOnImageSql,
+  ornamentPlacementData,
+} from '~/server/events/tree-farm/ornament-row';
 import { treefarm2026 } from '~/server/events/treefarm2026.event';
 import { getFeatureFlagsLazy } from '~/server/services/feature-flags.service';
 import { assertCanPlace } from '~/server/services/placement-moderation.service';
@@ -27,20 +32,6 @@ import type { StickerPlacementInput } from '~/shared/utils/sticker-placement';
 import { normalizeStickerComment, stickerMaxScale } from '~/shared/utils/sticker-placement';
 
 const EVENT = TREE_FARM_2026_EVENT;
-
-/** A Placement `p` that is an ornament on the tree image: what fills a tree. */
-export const ornamentOnImageSql = (imageId: Prisma.Sql) =>
-  Prisma.sql`p.surface = 'sticker' AND p."targetType" = 'image' AND p."targetId" = ${imageId}
-    AND p.status = 'approved'`;
-
-/** A Placement `p` that used this ornament's day, in any status: a taken-down one still did. */
-const hungTodaySql = (placerId: Prisma.Sql, cosmeticId: Prisma.Sql) =>
-  Prisma.sql`p."placerId" = ${placerId}
-    AND p.free = true
-    AND p."createdAt" >= date_trunc('day', now() AT TIME ZONE 'UTC')
-    AND p.data ->> 'waiver' = ${EVENT_WAIVER}
-    AND p.data ->> 'event' = ${EVENT}
-    AND (p.data ->> 'cosmeticId')::int = ${cosmeticId}`;
 
 /**
  * Class key for the per-placer advisory lock: taken before any row lock (placeOrnament takes it,

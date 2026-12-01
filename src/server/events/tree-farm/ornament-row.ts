@@ -25,3 +25,17 @@ export const ornamentPlacementData = (o: {
   event: TREE_FARM_2026_EVENT,
   treeId: o.treeId,
 });
+
+/** A Placement `p` that is an ornament on the tree image: what fills a tree. */
+export const ornamentOnImageSql = (imageId: Prisma.Sql) =>
+  Prisma.sql`p.surface = 'sticker' AND p."targetType" = 'image' AND p."targetId" = ${imageId}
+    AND p.status = 'approved'`;
+
+/** A Placement `p` that used this ornament's day, in any status: a taken-down one still did. */
+export const hungTodaySql = (placerId: Prisma.Sql, cosmeticId: Prisma.Sql) =>
+  Prisma.sql`p."placerId" = ${placerId}
+    AND p.free = true
+    AND p."createdAt" >= date_trunc('day', now() AT TIME ZONE 'UTC')
+    AND p.data ->> 'waiver' = ${EVENT_WAIVER}
+    AND p.data ->> 'event' = ${TREE_FARM_2026_EVENT}
+    AND (p.data ->> 'cosmeticId')::int = ${cosmeticId}`;

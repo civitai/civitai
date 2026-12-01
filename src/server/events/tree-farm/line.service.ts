@@ -21,16 +21,16 @@ import {
   TREE_LINE_SLOTS,
   TREE_LOAD_IN_MS,
 } from '~/shared/constants/treefarm2026.constants';
-import {
-  areOrnamentNotesOn,
-  countOrnaments,
-  isTreeLineOn,
-  ornamentOnImageSql,
-  shipsAt,
-} from './tree-farm.service';
+import { areOrnamentNotesOn, countOrnaments, isTreeLineOn, shipsAt } from './tree-farm.service';
+import { ornamentOnImageSql } from './ornament-row';
 import { ACTIVE_TREE_RECIPE, recipeLabel } from './recipes';
 import type { SkyBand } from '~/shared/utils/north-pole-time';
-import { bandsNearest, northPoleClock, skyBandAt } from '~/shared/utils/north-pole-time';
+import {
+  bandsNearest,
+  NORTH_POLE_TIME_ZONE,
+  northPoleClock,
+  skyBandAt,
+} from '~/shared/utils/north-pole-time';
 
 /**
  * How far ahead a tree is generated for: generation plus the scan takes minutes and the buffer
@@ -67,9 +67,8 @@ type AlertType = 'bufferLow' | 'breaker' | 'dayCap' | 'generationFailed';
 
 /** One stable Axiom event per alert type, at most once per ALERT_EVERY_S. */
 async function alert(type: AlertType, details: Record<string, unknown>) {
-  const fresh = await redis
-    .set(keys.alert(type) as never, '1', { NX: true, EX: ALERT_EVERY_S })
-    .catch(() => 'OK');
+  // Redis down: alert anyway, a duplicate beats a silent outage.
+  const fresh = await claimOnce(keys.alert(type) as never, ALERT_EVERY_S).catch(() => true);
   if (!fresh) return;
   logToAxiom({
     name: 'treefarm.alert',
@@ -375,6 +374,14 @@ async function publishTree(treeId: number) {
         WHERE id = ${treeId} AND status = 'shipped' AND "shipDoneAt" IS NULL
       `;
         if (!tree) return null;
+        // Re-checked here, not only at ship: a repair minutes later must not publish an image a
+        // moderator blocked in between.
+        if (!(await treeImagePasses(tree.imageId))) {
+          await tx.$executeRaw`
+          UPDATE "EventTree" SET status = 'failed', "failReason" = 'gate at publish' WHERE id = ${treeId}
+        `;
+          return null;
+        }
         await tx.$executeRaw`
         INSERT INTO "CollectionItem" ("collectionId", "imageId", "addedById", status)
         SELECT ${collectionId}, ${tree.imageId}, ${OFFICIAL}, 'ACCEPTED'::"CollectionItemStatus"
@@ -592,7 +599,7 @@ export async function getLine() {
   return {
     capacity: TREE_CAPACITY,
     notesEnabled: areOrnamentNotesOn(),
-    northPole: { ...northPoleClock(), band: skyBandAt(), timeZone: 'America/Boise' as const },
+    northPole: { ...northPoleClock(), band: skyBandAt(), timeZone: NORTH_POLE_TIME_ZONE },
     treesShipped: line.treesShipped,
     trees: line.trees.map((t) => ({
       treeId: t.treeId,
