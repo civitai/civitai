@@ -56,7 +56,11 @@ func TestBlockedNameMatch(t *testing.T) {
 		{`[{"id":1,"name":"İstanbul"}]`, "İSTANBUL", true, true},
 		{`[{"id":1,"name":"ΣΟΦΟΣ"}]`, "character", false, true},
 		{`[{"id":1,"name":"ΣΟΦΟΣ"}]`, "σοφος", false, false},
-		{`[{"id":1,"name":"plain"}]`, "ΣΟΦΟΣ", false, false},
+		// A sigma tag against a list no name of which lowercases to a sigma: decided, not blocked.
+		{`[{"id":1,"name":"plain"}]`, "ΣΟΦΟΣ", false, true},
+		// Lowercase sigmas on both sides are exact.
+		{`[{"id":1,"name":"σοφος"}]`, "σοφος", true, true},
+		{`[{"id":1,"name":"σοφος"}]`, "ΣΟΦΟΣ", false, false},
 		{"[{\"id\":1,\"name\":\"x\U000E0080y\"}]", "character", false, false},
 	} {
 		r := testkit.NewRedis()
