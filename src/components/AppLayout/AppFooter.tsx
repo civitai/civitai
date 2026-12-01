@@ -17,6 +17,7 @@ import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { ColorDomain } from '~/shared/constants/domain.constants';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import { trpc } from '~/utils/trpc';
+import classes from './AppFooter.module.scss';
 
 const footerLinks: (React.ComponentProps<typeof Button<typeof Link>> & {
   domains?: ColorDomain[];
@@ -280,6 +281,7 @@ export function AppFooter() {
                     offset={7}
                     processing
                     color="yellow"
+                    classNames={{ indicator: classes.finitePulse }}
                   >
                     {button}
                   </Indicator>

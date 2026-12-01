@@ -5,6 +5,7 @@ import {
   BOUNTIES_SEARCH_INDEX,
   COLLECTIONS_SEARCH_INDEX,
   COMICS_SEARCH_INDEX,
+  SONGS_SEARCH_INDEX,
   METRICS_IMAGES_SEARCH_INDEX,
   MODELS_SEARCH_INDEX,
   TOOLS_SEARCH_INDEX,
@@ -22,6 +23,7 @@ import {
   toolsSearchIndex,
   comicsSearchIndex,
 } from '~/server/search-index';
+import { songsSearchIndex } from '~/server/search-index/songs.search-index';
 import type { SearchIndexUpdateSyncResult } from '~/server/search-index/base.search-index';
 import { ModEndpoint } from '~/server/utils/endpoint-helpers';
 import { commaDelimitedEnumArray, commaDelimitedNumberArray } from '~/utils/zod-helpers';
@@ -35,6 +37,7 @@ const searchIndexes = {
   [BOUNTIES_SEARCH_INDEX]: bountiesSearchIndex,
   [TOOLS_SEARCH_INDEX]: toolsSearchIndex,
   [COMICS_SEARCH_INDEX]: comicsSearchIndex,
+  [SONGS_SEARCH_INDEX]: songsSearchIndex,
 };
 
 export const schema = z.object({
@@ -50,6 +53,7 @@ export const schema = z.object({
     BOUNTIES_SEARCH_INDEX,
     TOOLS_SEARCH_INDEX,
     COMICS_SEARCH_INDEX,
+    SONGS_SEARCH_INDEX,
   ] as const satisfies ReadonlyArray<keyof typeof searchIndexes>),
 });
 export default ModEndpoint(async function updateIndexSync(

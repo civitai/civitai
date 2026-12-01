@@ -60,6 +60,11 @@ export function isUploadMediaMimeType(type: string | undefined): type is string 
 export const AUDIO_MIME_TYPE = [MIME_TYPES.mp3, MIME_TYPES.wav];
 export const ZIP_MIME_TYPE = [MIME_TYPES.zip, MIME_TYPES.xZipCompressed, MIME_TYPES.xZipMultipart];
 
+/** `.mp3`, `.wav`: the extensions whose MIME type is mapped to audio. */
+export const AUDIO_FILE_EXTENSIONS = Object.entries(MIME_TYPES)
+  .filter(([, mime]) => MEDIA_TYPE[mime] === MediaType.audio)
+  .map(([ext]) => `.${ext}`);
+
 export function getMimeTypeFromExt(ext: string) {
   if (!Object.hasOwn(MIME_TYPES, ext)) return undefined;
   return MIME_TYPES[ext as keyof typeof MIME_TYPES];
