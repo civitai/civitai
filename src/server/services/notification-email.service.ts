@@ -5,6 +5,12 @@ import { logToAxiom } from '~/server/logging/client';
 import type { BareNotification } from '~/server/notifications/base.notifications';
 import { populateNotificationDetails } from '~/server/notifications/detail-fetchers';
 import {
+  isMissedDigestOn,
+  MISSED_DIGEST_EMAIL_TYPE,
+  MISSED_DIGEST_OPT_IN_TYPE,
+  type MissedDigestState,
+} from '~/server/notifications/missed-digest.constants';
+import {
   getNotificationMessage,
   isEmailNotificationType,
   notificationProcessors,
@@ -53,8 +59,49 @@ export function verifyEmailUnsubscribe(userId: number, type: string, sig: string
   return verifyEmailLinkSignature(unsubscribeMessage(userId, type), sig);
 }
 
+/**
+ * Turns the weekly digest on or off for one user, in one statement: on deletes the opt-out row and
+ * writes the opt-in row, off does the reverse (see missed-digest.constants). Returns true when this
+ * call wrote its row (false when it was already there, or the user does not exist).
+ */
+export async function setMissedDigestEmail(userId: number, enabled: boolean) {
+  const [remove, add] = enabled
+    ? [MISSED_DIGEST_EMAIL_TYPE, MISSED_DIGEST_OPT_IN_TYPE]
+    : [MISSED_DIGEST_OPT_IN_TYPE, MISSED_DIGEST_EMAIL_TYPE];
+  const inserted = await dbWrite.$executeRaw`
+    WITH removed AS (
+      DELETE FROM "UserEmailNotificationOptOut" WHERE "userId" = ${userId} AND "type" = ${remove}
+    )
+    INSERT INTO "UserEmailNotificationOptOut" ("userId", "type")
+    SELECT ${userId}, ${add}
+    WHERE EXISTS (SELECT 1 FROM "User" WHERE id = ${userId})
+    ON CONFLICT DO NOTHING`;
+  return inserted > 0;
+}
+
+/**
+ * Whether the weekly digest is on for this user, read on the primary so a toggle made a moment ago
+ * already shows. False for a user that does not exist.
+ */
+export async function getMissedDigestEmailOn(userId: number) {
+  const [row] = await dbWrite.$queryRaw<MissedDigestState[]>`
+    SELECT u."createdAt",
+      EXISTS (
+        SELECT 1 FROM "UserEmailNotificationOptOut" o
+        WHERE o."userId" = u.id AND o."type" = ${MISSED_DIGEST_EMAIL_TYPE}
+      ) AS "optedOut",
+      EXISTS (
+        SELECT 1 FROM "UserEmailNotificationOptOut" o
+        WHERE o."userId" = u.id AND o."type" = ${MISSED_DIGEST_OPT_IN_TYPE}
+      ) AS "optedIn"
+    FROM "User" u
+    WHERE u.id = ${userId}`;
+  return row ? isMissedDigestOn(row) : false;
+}
+
 /** Returns true when this call turned the email off, false when it was already off. */
 export async function optOutOfNotificationEmail(userId: number, type: string) {
+  if (type === MISSED_DIGEST_EMAIL_TYPE) return setMissedDigestEmail(userId, false);
   const inserted = await dbWrite.$executeRaw`
     INSERT INTO "UserEmailNotificationOptOut" ("userId", "type")
     SELECT ${userId}, ${type}

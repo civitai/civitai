@@ -199,19 +199,36 @@ describe('unsubscribe signature', () => {
   });
 });
 
+/** The digest-state read (`getMissedDigestEmailOn`): an account created on `createdAt`, no digest rows. */
+const digestState = (createdAt: string) =>
+  dbMock.dbWrite.$queryRaw.mockResolvedValueOnce([
+    { createdAt: new Date(createdAt), optedOut: false, optedIn: false },
+  ] as never);
+
 describe('getUserEmailSettings', () => {
-  it('a user with no rows gets email for every email type, and the weekly digest', async () => {
+  it('a newer account with no rows gets email for every email type, and the weekly digest', async () => {
     dbMock.dbWrite.userEmailNotificationOptOut.findMany.mockResolvedValue([] as never);
+    digestState('2027-01-10T06:00:00.000Z');
     const types = await getUserEmailSettings({ userId: 1 });
     expect(types).toContain(DEAL);
     expect(types).toContain(MISSED_DIGEST_EMAIL_TYPE);
     expect(types).toHaveLength(emailOptOutTypeList.length);
   });
 
+  it('an older account with no rows gets every email type but the weekly digest', async () => {
+    dbMock.dbWrite.userEmailNotificationOptOut.findMany.mockResolvedValue([] as never);
+    digestState('2025-03-02T06:00:00.000Z');
+    const types = await getUserEmailSettings({ userId: 1 });
+    expect(types).toContain(DEAL);
+    expect(types).not.toContain(MISSED_DIGEST_EMAIL_TYPE);
+    expect(types).toHaveLength(emailOptOutTypeList.length - 1);
+  });
+
   it('an opt-out row turns that one type off', async () => {
     dbMock.dbWrite.userEmailNotificationOptOut.findMany.mockResolvedValue([
       { type: DEAL },
     ] as never);
+    digestState('2027-01-10T06:00:00.000Z');
     const types = await getUserEmailSettings({ userId: 1 });
     expect(types).not.toContain(DEAL);
     expect(types).toHaveLength(emailOptOutTypeList.length - 1);
@@ -227,12 +244,36 @@ describe('toggleEmailSetting', () => {
     });
   });
 
-  it('turning the weekly digest off writes its opt-out row', async () => {
+  // The digest's rows themselves are exercised against Postgres in notification-digest.service.test.
+  it('turning the weekly digest off drops its opt-in row and writes its opt-out row', async () => {
+    dbMock.dbWrite.$executeRaw.mockClear();
+    dbMock.dbWrite.userEmailNotificationOptOut.createMany.mockClear();
     await toggleEmailSetting({ userId: 1, type: [MISSED_DIGEST_EMAIL_TYPE], enabled: false });
-    expect(dbMock.dbWrite.userEmailNotificationOptOut.createMany).toHaveBeenCalledWith({
-      data: [{ userId: 1, type: MISSED_DIGEST_EMAIL_TYPE }],
-      skipDuplicates: true,
-    });
+    // Values in order: the user, the type deleted, the user, the type inserted, the user.
+    expect(dbMock.dbWrite.$executeRaw).toHaveBeenCalledWith(
+      expect.anything(),
+      1,
+      'missed-notification-digest-opt-in',
+      1,
+      'missed-notification-digest',
+      1
+    );
+    expect(dbMock.dbWrite.userEmailNotificationOptOut.createMany).not.toHaveBeenCalled();
+  });
+
+  it('turning the weekly digest on drops its opt-out row and writes its opt-in row', async () => {
+    dbMock.dbWrite.$executeRaw.mockClear();
+    dbMock.dbWrite.userEmailNotificationOptOut.deleteMany.mockClear();
+    await toggleEmailSetting({ userId: 1, type: [MISSED_DIGEST_EMAIL_TYPE], enabled: true });
+    expect(dbMock.dbWrite.$executeRaw).toHaveBeenCalledWith(
+      expect.anything(),
+      1,
+      'missed-notification-digest',
+      1,
+      'missed-notification-digest-opt-in',
+      1
+    );
+    expect(dbMock.dbWrite.userEmailNotificationOptOut.deleteMany).not.toHaveBeenCalled();
   });
 
   it('refuses to record an opt-out for a type that never emails', async () => {

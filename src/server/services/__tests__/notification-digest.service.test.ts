@@ -81,6 +81,9 @@ const digestClick = (await import('~/pages/api/notifications/digest-click')).def
 const { decode: decodeHtml } = await import('he');
 const unsubscribe = (await import('~/pages/api/notifications/email-unsubscribe'))
   .default as unknown as (req: NextApiRequest, res: NextApiResponse) => Promise<void>;
+const { getUserEmailSettings, toggleEmailSetting } = await import(
+  '~/server/services/notification.service'
+);
 
 const MIGRATIONS = path.resolve(
   __dirname,
@@ -138,7 +141,10 @@ beforeAll(async () => {
   h.pg = new PGlite();
   await h.pg.exec(`
     CREATE TABLE "User" ("id" integer PRIMARY KEY, "email" text, "emailVerified" timestamp(3),
-      "deletedAt" timestamp(3), "bannedAt" timestamp(3), "isModerator" boolean DEFAULT false);
+      "deletedAt" timestamp(3), "bannedAt" timestamp(3), "isModerator" boolean DEFAULT false,
+      -- After the digest's default-on cutoff, so the fixture users get it unless they opt out; the
+      -- "on for whom" cases set their own.
+      "createdAt" timestamp(3) NOT NULL DEFAULT '2026-12-05 09:30:00');
     CREATE TABLE "UserNotificationSettings" ("id" serial PRIMARY KEY, "userId" integer NOT NULL,
       "type" text NOT NULL, "disabledAt" timestamp(3) NOT NULL DEFAULT now());
   `);
@@ -229,6 +235,42 @@ const mailedTo = () =>
 beforeEach(async () => {
   clock = NOW;
   h.kv.clear();
+  // The settings switch reads and writes plain opt-out rows through Prisma; run those on the same
+  // tables, so the switch cases hold whichever client a write goes through.
+  const optOuts = dbMock.dbWrite.userEmailNotificationOptOut;
+  optOuts.findMany.mockImplementation(
+    (async ({ where }: { where: { userId: number } }) =>
+      (
+        await h.pg.query(`SELECT type FROM "UserEmailNotificationOptOut" WHERE "userId" = $1`, [
+          where.userId,
+        ])
+      ).rows) as never
+  );
+  optOuts.deleteMany.mockImplementation((async ({
+    where,
+  }: {
+    where: { userId: number; type: { in: string[] } };
+  }) => ({
+    count:
+      (
+        await h.pg.query(
+          `DELETE FROM "UserEmailNotificationOptOut" WHERE "userId" = $1 AND type = any($2::text[])`,
+          [where.userId, where.type.in]
+        )
+      ).affectedRows ?? 0,
+  })) as never);
+  optOuts.createMany.mockImplementation((async ({
+    data,
+  }: {
+    data: Array<{ userId: number; type: string }>;
+  }) => {
+    for (const row of data)
+      await h.pg.query(
+        `INSERT INTO "UserEmailNotificationOptOut" ("userId", type) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+        [row.userId, row.type]
+      );
+    return { count: data.length };
+  }) as never);
   vi.mocked(sendEmail).mockReset();
   h.unseen.mockReset();
   h.unseen.mockImplementation(async (input: UnseenNotificationsInput) => unseenFor(input));
@@ -747,6 +789,172 @@ describe('the digest email', () => {
     const result = await run();
     expect(mailedTo()).toEqual(['nine@example.com']);
     expect(result.skipped['opted-out']).toBe(2);
+  });
+});
+
+describe('on for whom: older accounts opt in, newer accounts opt out', () => {
+  // Literal, not imported: these are what is stored, so a change to either is a data change.
+  const OPT_IN = 'missed-notification-digest-opt-in';
+  const OPT_OUT = 'missed-notification-digest';
+  // The cutoff is 2026-12-01 00:00:00 UTC. User 1 (unseen notifications, a start floor a pass ago)
+  // is the subject; nine is always emailed and is the control that the run sent at all.
+  const BEFORE = '2025-06-14 08:00:00';
+  const JUST_BEFORE = '2026-11-30 23:59:59.999';
+  const AT_CUTOFF = '2026-12-01 00:00:00';
+  const AFTER = '2027-02-03 17:45:00';
+
+  const createdAt = (at: string) =>
+    h.pg.query(`UPDATE "User" SET "createdAt" = $1 WHERE id = 1`, [at]);
+  const addRow = (type: string) =>
+    h.pg.query(`INSERT INTO "UserEmailNotificationOptOut" ("userId", type) VALUES (1, $1)`, [type]);
+  const rowsOf1 = async () =>
+    (
+      await h.pg.query<{ type: string }>(
+        `SELECT type FROM "UserEmailNotificationOptOut" WHERE "userId" = 1 ORDER BY type`
+      )
+    ).rows.map((r) => r.type);
+  /** What the settings switch shows for user 1. */
+  const switchOn = async () => (await getUserEmailSettings({ userId: 1 })).includes(OPT_OUT);
+  /** Whether a fresh run emails user 1, after clearing what the last run sent. */
+  const emailsOne = async () => {
+    // A fresh pass: the last run's cursor said the pass was done.
+    h.kv.clear();
+    vi.mocked(sendEmail).mockReset();
+    await h.pg.query(
+      `UPDATE "UserNotificationDigest" SET "lastSentAt" = $1 WHERE "userId" IN (1, 9)`,
+      [STARTED_AT]
+    );
+    await run();
+    const to = mailedTo();
+    expect(to).toContain('nine@example.com');
+    return to.includes('one@example.com');
+  };
+  const unsubscribeOne = async () => {
+    const query = Object.fromEntries(new URL(getEmailUnsubscribeUrl(1, OPT_OUT)).searchParams);
+    let status = 0;
+    const res = {
+      status(code: number) {
+        status = code;
+        return res;
+      },
+      setHeader: () => res,
+      send: () => res,
+    } as unknown as NextApiResponse;
+    await unsubscribe(
+      { method: 'POST', query, body: {}, headers: {} } as unknown as NextApiRequest,
+      res
+    );
+    expect(status).toBe(200);
+  };
+
+  it.each([
+    ['created long before the cutoff', BEFORE],
+    ['created a millisecond before the cutoff', JUST_BEFORE],
+  ])('an account %s with no row is off: not emailed, and the switch shows off', async (_, at) => {
+    await createdAt(at);
+    expect(await emailsOne()).toBe(false);
+    expect(await switchOn()).toBe(false);
+  });
+
+  it.each([
+    ['created exactly at the cutoff', AT_CUTOFF],
+    ['created after the cutoff', AFTER],
+  ])('an account %s with no row is on: emailed, and the switch shows on', async (_, at) => {
+    await createdAt(at);
+    expect(await emailsOne()).toBe(true);
+    expect(await switchOn()).toBe(true);
+  });
+
+  it('an older account with no row is skipped on the page read: never asked about or looked up', async () => {
+    // The page read is what keeps every older account out of the rollout check and the unseen
+    // query; the re-read before a send would also stop the email, but only after that work.
+    await createdAt(BEFORE);
+    const asked: number[] = [];
+    const result = await run({
+      inRollout: async (id) => {
+        asked.push(id);
+        return true;
+      },
+    });
+    expect(asked).toEqual([2, 5, 6, 9]);
+    const looked = h.unseen.mock.calls.flatMap(([input]) =>
+      (input as UnseenNotificationsInput).users.map((u) => u.userId)
+    );
+    expect(looked).not.toContain(1);
+    expect(result.skipped['opted-out']).toBe(2);
+  });
+
+  it('an older account with an opt-in row is on', async () => {
+    await createdAt(BEFORE);
+    await addRow(OPT_IN);
+    expect(await emailsOne()).toBe(true);
+    expect(await switchOn()).toBe(true);
+  });
+
+  it('an older account that opted out before stays off, and can turn it on and off from the switch', async () => {
+    await createdAt(BEFORE);
+    await addRow(OPT_OUT);
+    expect(await emailsOne()).toBe(false);
+    expect(await switchOn()).toBe(false);
+
+    await toggleEmailSetting({ userId: 1, type: [OPT_OUT], enabled: true });
+    expect(await rowsOf1()).toEqual([OPT_IN]);
+    expect(await switchOn()).toBe(true);
+    expect(await emailsOne()).toBe(true);
+
+    await toggleEmailSetting({ userId: 1, type: [OPT_OUT], enabled: false });
+    expect(await rowsOf1()).toEqual([OPT_OUT]);
+    expect(await switchOn()).toBe(false);
+    expect(await emailsOne()).toBe(false);
+  });
+
+  it('a newer account with an opt-out row is off, and can turn it back on from the switch', async () => {
+    await createdAt(AFTER);
+    await addRow(OPT_OUT);
+    expect(await emailsOne()).toBe(false);
+    expect(await switchOn()).toBe(false);
+
+    await toggleEmailSetting({ userId: 1, type: [OPT_OUT], enabled: true });
+    expect(await switchOn()).toBe(true);
+    expect(await emailsOne()).toBe(true);
+
+    await toggleEmailSetting({ userId: 1, type: [OPT_OUT], enabled: false });
+    expect(await switchOn()).toBe(false);
+    expect(await emailsOne()).toBe(false);
+  });
+
+  it.each([
+    ['an older account that opted in', BEFORE, true],
+    ['a newer account', AFTER, false],
+  ])('the one-click unsubscribe turns it off for %s', async (_, at, optedIn) => {
+    await createdAt(at);
+    if (optedIn) await addRow(OPT_IN);
+    expect(await switchOn()).toBe(true);
+
+    await unsubscribeOne();
+    expect(await rowsOf1()).toEqual([OPT_OUT]);
+    expect(await switchOn()).toBe(false);
+    expect(await emailsOne()).toBe(false);
+  });
+
+  it('an opt-out row wins over an opt-in row', async () => {
+    await createdAt(BEFORE);
+    await addRow(OPT_IN);
+    await addRow(OPT_OUT);
+    expect(await emailsOne()).toBe(false);
+    expect(await switchOn()).toBe(false);
+  });
+
+  it('an older account that opted in and then opts out after the page was read is not sent', async () => {
+    await createdAt(BEFORE);
+    await addRow(OPT_IN);
+    await run({
+      inRollout: async (id) => {
+        if (id === 1) await toggleEmailSetting({ userId: 1, type: [OPT_OUT], enabled: false });
+        return true;
+      },
+    });
+    expect(mailedTo()).toEqual(['nine@example.com']);
   });
 });
 
