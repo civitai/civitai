@@ -364,6 +364,33 @@ export function paidToUsersSql(userId: number, { from, to }: { from: Date; to?: 
   `;
 }
 
+export type BankableMark = 'bankable' | 'notBankable' | 'usesBankable' | 'banked';
+
+/**
+ * How one transaction row bears on `userId`'s bankable amount, for the transaction history, tried in
+ * order. `bankable` is a row of the ledger's `earned`, `usesBankable` the direct leg of
+ * `paidToUsersSql`.
+ */
+export function bankableMarkConditions(userId: number): Record<BankableMark, string> {
+  const sinceCutover = `date >= ${clickhouseDateTime(BANKABLE_CUTOVER)}`;
+  const toMyBank = `toAccountId = ${userId} AND toAccountType IN (${buzzBankTypesSql}) AND ${sinceCutover}`;
+  const paidToUser = `fromAccountId = ${userId} AND toAccountId > 0 AND toAccountId != ${userId} AND toAccountType IN (${buzzBankTypesSql}) AND ${sinceCutover}`;
+  return {
+    bankable: `${toMyBank} AND ${BANKABLE_EARNING_PREDICATE_SQL}`,
+    usesBankable: `${paidToUser} AND ${BANKABLE_EARNING_PREDICATE_SQL} AND ${RECEIVED_FROM_USER_SQL}`,
+    banked: `fromAccountId = ${userId} AND type = 'bank' AND ${sinceCutover}`,
+    // An extraction hands banked Buzz back, and a transfer to oneself moves nothing.
+    notBankable: `${toMyBank} AND fromAccountId != ${userId} AND type != 'extract'`,
+  };
+}
+
+/** Rows before the cutover, Blue rows and spends to Civitai get `''`: they are not marked. */
+export function bankableMarkSql(userId: number) {
+  return `multiIf(${Object.entries(bankableMarkConditions(userId))
+    .map(([mark, condition]) => `(${condition}), '${mark}'`)
+    .join(', ')}, '')`;
+}
+
 /** A day past what is stored: a row landing later than that would be left out of it for good. */
 const SPENT_SETTLE_MS = 24 * 60 * 60 * 1000;
 

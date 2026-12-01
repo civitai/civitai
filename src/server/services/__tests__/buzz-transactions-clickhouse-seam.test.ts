@@ -69,6 +69,7 @@ import {
   streamUserBuzzTransactionsCsv,
 } from '~/server/services/buzz.service';
 import { TransactionType } from '~/shared/constants/buzz.constants';
+import { bankableMarkSql } from '~/server/services/creator-program-bankable';
 import { getUserBuzzTransactionsMultiSchema } from '~/server/schema/buzz.schema';
 import {
   TRANSACTION_TYPE_FILTER_OPTIONS,
@@ -211,7 +212,8 @@ describe('getUserBuzzTransactionsMulti — the ClickHouse type seam', () => {
     // `_` is a word character, so the anchor is what keeps this assertion about OUR
     // predicate. Measured both ways rather than reasoned — two earlier versions of
     // this comment had it backwards in both directions.
-    for (const q of sql) expect(q).not.toMatch(/\btype IN \(/);
+    // Only the WHERE: the list's `bankable` column names types in the SELECT.
+    for (const q of sql) expect(q.slice(q.indexOf('WHERE'))).not.toMatch(/\btype IN \(/);
   });
 
   /**
@@ -646,5 +648,50 @@ describe('streamUserBuzzTransactionsCsv — workflow refunds net into their char
       ['2026-07-20T08:00:00.000Z', 'Generation', '-11'],
     ]);
     expect(rows[1 + 1][6]).toBe('charge wf-split');
+  });
+});
+
+describe('getUserBuzzTransactionsMulti — the bankable mark', () => {
+  const squash = (sql: string) => sql.replace(/\s+/g, ' ');
+  const list = () =>
+    getUserBuzzTransactionsMulti({ accountId: ACCOUNT_ID, ...WINDOW } as Parameters<
+      typeof getUserBuzzTransactionsMulti
+    >[0]);
+
+  it('selects the shared bankable mark on both direction queries', async () => {
+    await list();
+
+    const sqls = sentSql().map(squash);
+    expect(sqls.some((q) => q.includes(`toAccountId = ${ACCOUNT_ID} AND`))).toBe(true);
+    expect(sqls.some((q) => q.includes(`fromAccountId = ${ACCOUNT_ID} AND`))).toBe(true);
+    for (const q of sqls) expect(q).toContain(squash(`${bankableMarkSql(ACCOUNT_ID)} AS bankable`));
+  });
+
+  it('returns each row with its mark, and no mark where ClickHouse gives none', async () => {
+    mockQuery.mockImplementation(async (sql: string) =>
+      sql.includes(`toAccountId = ${ACCOUNT_ID} AND`)
+        ? [
+            row({ transactionId: '00000000-0000-0000-0000-000000000003', bankable: 'bankable' }),
+            row({ transactionId: '00000000-0000-0000-0000-000000000002', bankable: 'notBankable' }),
+            row({ transactionId: '00000000-0000-0000-0000-000000000001', bankable: '' }),
+          ]
+        : []
+    );
+
+    const { transactions } = await list();
+
+    expect(transactions.map((t) => t.bankable)).toEqual(['bankable', 'notBankable', null]);
+  });
+
+  it('leaves the CSV export query without the mark', async () => {
+    const csv: string[] = [];
+    for await (const chunk of streamUserBuzzTransactionsCsv({
+      accountId: ACCOUNT_ID,
+      ...WINDOW,
+    } as Parameters<typeof streamUserBuzzTransactionsCsv>[0]))
+      csv.push(chunk);
+
+    expect(sentSql().length).toBeGreaterThan(0);
+    for (const q of sentSql()) expect(q).not.toContain('AS bankable');
   });
 });

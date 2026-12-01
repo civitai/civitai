@@ -13,6 +13,8 @@ vi.mock('~/server/clickhouse/client', () => ({ clickhouse: mockClickhouse }));
 
 import {
   BANKABLE_EARNING_PREDICATE_SQL,
+  bankableMarkConditions,
+  clickhouseDateTime,
   generationTipsPaidSql,
   getBankableAmount,
   LAST_PRE_CUTOVER_COMPENSATION_PREFIX,
@@ -740,5 +742,32 @@ describe('peak-earning predicates', () => {
   type IN ('compensation', 'licenseFee')
   OR (type = 'purchase' AND fromAccountId != 0)
 )`);
+  });
+});
+
+// The transaction list marks rows from its own query; these hold its conditions to the ledger's text.
+describe('bankableMarkConditions', () => {
+  const marks = bankableMarkConditions(userId);
+  const cutoverLiteral = clickhouseDateTime(BANKABLE_CUTOVER);
+
+  it('marks as bankable exactly the rows the ledger sums as earned', async () => {
+    mockLedger({ snapshot: 0, earned: 0, consumed: 0 });
+    await getBankableAmount(userId, 0, afterSettle);
+
+    const earnedWhere = issuedSql('AS consumed').match(
+      /\( SELECT sum\(amount\) FROM buzzTransactions WHERE (.*?) \) AS earned/
+    )?.[1];
+    // The ledger passes the cutover as a query parameter; the list inlines it.
+    expect(squash(marks.bankable.replace(cutoverLiteral, String(BANKABLE_CUTOVER)))).toBe(
+      earnedWhere
+    );
+  });
+
+  it('marks as using bankable exactly the direct payments the ledger counts as spent', () => {
+    expect(squash(paidToUsersSql(userId, { from: BANKABLE_CUTOVER }))).toContain(
+      squash(
+        `SELECT toInt64(amount) AS amount FROM buzzTransactions WHERE ${marks.usesBankable} UNION ALL`
+      )
+    );
   });
 });

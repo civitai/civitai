@@ -91,6 +91,7 @@ import { toPascalCase } from '~/utils/string-helpers';
 import { redactTransactionCounterparty } from '~/server/services/buzz-transaction-redaction';
 import { createBalanceDisplayReader } from '~/server/services/buzz-balance-display';
 import { buzzService } from '~/server/services/buzz-client';
+import { bankableMarkSql, type BankableMark } from '~/server/services/creator-program-bankable';
 import {
   createBuzzTransactionMany,
   getMultipliersForUser,
@@ -292,6 +293,7 @@ type ClickhouseBuzzTransaction = {
   description: string;
   details: string;
   externalTransactionId: string;
+  bankable?: BankableMark | '';
 };
 
 // Each direction is its own query. Wrapping both in a UNION ALL defeats
@@ -308,6 +310,7 @@ function buildBranchQuery({
   cursor,
   limit,
   ordered = true,
+  withBankable = false,
 }: TransactionQueryParams & { direction: 'from' | 'to' }) {
   const types = accountTypes.map((t) => `'${t}'`).join(',');
   const clauses = [
@@ -320,7 +323,9 @@ function buildBranchQuery({
   ].filter(isDefined);
 
   return `
-    SELECT transactionId, date, type, amount, fromAccountId, fromAccountType, toAccountId, toAccountType, description, details, externalTransactionId
+    SELECT transactionId, date, type, amount, fromAccountId, fromAccountType, toAccountId, toAccountType, description, details, externalTransactionId${
+      withBankable ? `, ${bankableMarkSql(accountId)} AS bankable` : ''
+    }
     FROM buzzTransactions
     WHERE ${clauses.join(' AND ')}
     ${ordered ? 'ORDER BY date DESC, toString(transactionId) DESC' : ''}
@@ -350,6 +355,8 @@ type TransactionQueryParams = {
   // projections — measured at 13M rows read versus 92K for the same slice. Paths
   // that already bound the row count sort in-process instead.
   ordered?: boolean;
+  /** Adds the row's `bankable` mark, which only the transaction list shows. */
+  withBankable?: boolean;
 };
 
 // The cost budget is what actually bounds a wide request, but it fails OPEN on a
@@ -447,6 +454,7 @@ async function hydrateTransactions(rows: ClickhouseBuzzTransaction[], accountId:
   return rows.map((row) =>
     redactTransactionCounterparty({
       ...toSignedTransaction(row, accountId),
+      bankable: row.bankable || null,
       fromUser: usersById.get(row.fromAccountId),
       toUser: usersById.get(row.toAccountId),
     })
@@ -583,7 +591,7 @@ export async function getUserBuzzTransactionsMulti({
   // ~54K — so pages are assembled from unordered slices instead. One extra row
   // tells us whether another page exists.
   const rows: ClickhouseBuzzTransaction[] = [];
-  for await (const slice of walkTransactionSlices({ accountId, ...input })) {
+  for await (const slice of walkTransactionSlices({ accountId, ...input, withBankable: true })) {
     for (const row of slice) rows.push(row);
     if (rows.length > limit) break;
   }
