@@ -215,8 +215,8 @@ export const LISTED_IMAGE_IDS_SQL = `SELECT CASE WHEN rl_ids.id ~ '^[0-9]{1,18}$
 
 /**
  * Whether the "Image" row aliased `image` has the pHash of a held image: one held by its own row (in the
- * CSAM queue, or a CSAM block in its comma list), a CSAM hash in "BlockedImage", or an image listed on any
- * CsamReport. It matches by pHash at any url; `sharedFileHeldImageSql` matches by url. The held pHashes are one uncorrelated subquery, which Postgres hashes once per statement,
+ * CSAM queue, or a CSAM block in its comma list), one whose owner a CsamReport names (`heldImageSql`'s owner
+ * legs, with its exemptions), a CSAM hash in "BlockedImage", or an image listed on any CsamReport. It matches by pHash at any url; `sharedFileHeldImageSql` matches by url. The held pHashes are one uncorrelated subquery, which Postgres hashes once per statement,
  * so a row costs one hash probe. Never NULL.
  */
 export function heldPHashTwinSql(image: string): string {
@@ -233,6 +233,14 @@ export function heldPHashTwinSql(image: string): string {
       AND ${csamInBlockedForSql('ht_b."blockedFor"')}
     UNION ALL
     SELECT ht_h.hash FROM "BlockedImage" ht_h WHERE ht_h.reason = 'CSAM'
+    UNION ALL
+    SELECT ht_o."pHash" FROM "Image" ht_o
+    WHERE ht_o."userId" = ANY(ARRAY(
+        SELECT CASE WHEN ht_n."userId" ~ '^[0-9]{1,18}$' THEN (ht_n."userId")::bigint END
+        FROM (${csamReportNamedUserIdsSql(() => 'true')}) ht_n
+      ))
+      AND ht_o."userId" <> ${PLACEHOLDER_OWNER_ID} AND ht_o."blockedFor" IS DISTINCT FROM 'AiNotVerified'
+      AND ht_o."pHash" IS NOT NULL
     UNION ALL
     SELECT ht_l."pHash" FROM "Image" ht_l
     WHERE ht_l.id = ANY(ARRAY(${LISTED_IMAGE_IDS_SQL})) AND ht_l."pHash" IS NOT NULL

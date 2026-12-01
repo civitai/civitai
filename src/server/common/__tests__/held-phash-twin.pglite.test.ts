@@ -10,11 +10,13 @@ beforeAll(async () => {
   db.pg = await PGlite.create();
   await db.pg.exec(`
     CREATE TABLE "Image" (
-      id integer PRIMARY KEY, url text NOT NULL, "pHash" bigint,
+      id integer PRIMARY KEY, url text NOT NULL, "pHash" bigint, "userId" integer NOT NULL DEFAULT 5,
       "needsReview" text, "blockedFor" text, ingestion text NOT NULL DEFAULT 'Scanned'
     );
     CREATE TABLE "BlockedImage" (hash bigint PRIMARY KEY, reason text NOT NULL);
-    CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" integer, images jsonb NOT NULL DEFAULT '[]');
+    CREATE TABLE "CsamReport" (
+      id serial PRIMARY KEY, "userId" integer, images jsonb NOT NULL DEFAULT '[]', details jsonb
+    );
   `);
 });
 
@@ -69,6 +71,34 @@ describe('heldPHashTwinSql', () => {
     await db.pg.exec(`INSERT INTO "CsamReport" (images) VALUES (${images}::jsonb)`);
     expect(await isTwin()).toBe(true);
   });
+
+  it.each([
+    ['its subject', `"userId"`],
+    ['its secondary user', `details`],
+  ])(
+    'is true for a copy of an image whose owner a CsamReport names as %s',
+    async (_label, column) => {
+      await held(`"userId" = 9`);
+      await db.pg.exec(
+        column === 'details'
+          ? `INSERT INTO "CsamReport" (details) VALUES ('{"secondaryUserId": 9}')`
+          : `INSERT INTO "CsamReport" ("userId") VALUES (9)`
+      );
+      expect(await isTwin()).toBe(true);
+    }
+  );
+
+  it.each([
+    ['the placeholder owner', `"userId" = -1`, -1],
+    ['an AiNotVerified block', `"userId" = 9, "blockedFor" = 'AiNotVerified'`, 9],
+  ])(
+    'is false for a copy of an image of a named owner when it is %s',
+    async (_label, set, owner) => {
+      await held(set);
+      await db.pg.exec(`INSERT INTO "CsamReport" ("userId") VALUES (${owner})`);
+      expect(await isTwin()).toBe(false);
+    }
+  );
 
   it.each([
     ['a non-CSAM block', `"blockedFor" = 'TOS', ingestion = 'Blocked'`],
