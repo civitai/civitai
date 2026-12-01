@@ -73,6 +73,7 @@ describe('Recent Reviews on a redesigned profile panel', () => {
     expect(box(text).left).toBe(box(heading).left);
     // Reviews are told apart by a divider instead of a card.
     const second = document.querySelectorAll('.mantine-Paper-root')[1];
+    expect(getComputedStyle(card).borderTopWidth).toBe('0px');
     expect(getComputedStyle(second).borderTopWidth).toBe('1px');
   });
 

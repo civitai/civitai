@@ -1,5 +1,4 @@
 import {
-  Badge,
   Button,
   Group,
   Paper,
@@ -9,7 +8,7 @@ import {
   useComputedColorScheme,
   useMantineTheme,
 } from '@mantine/core';
-import { IconCategory, IconPhoto, IconStar } from '@tabler/icons-react';
+import { IconCategory, IconStar } from '@tabler/icons-react';
 import React from 'react';
 
 import { ContainerGrid2 } from '~/components/ContainerGrid/ContainerGrid';
@@ -145,14 +144,6 @@ export const RecentReviewsSection = ({ user }: ProfileSectionProps) => {
                                 </Group>
                               </Button>
                             )}
-                            {/* {review.helper && (review.helper?.imageCount ?? 0) > 0 && (
-                              <Badge px={4} py={2} radius="sm" style={{ height: '26px' }}>
-                                <Group gap={2}>
-                                  <IconPhoto size={15} />{' '}
-                                  <span>{abbreviateNumber(review.helper.imageCount)}</span>
-                                </Group>
-                              </Badge>
-                            )} */}
                           </Group>
                         </Stack>
                       </Stack>
