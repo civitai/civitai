@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   textHits: [] as number[],
   meili: [] as { query: string; options: Record<string, unknown> }[],
   prelude: undefined as unknown,
+  preludeArgs: [] as unknown[],
   visible: undefined as number[] | undefined,
 }));
 vi.mock('~/server/meilisearch/client', async (importOriginal) => ({
@@ -55,7 +56,13 @@ const MOD = { id: 1, isModerator: true } as never;
 function search(
   source: CandidateSource,
   over: Partial<typeof input> = {},
-  viewer: { music?: boolean; semantic?: boolean; user?: never; servableLevels?: number } = {}
+  viewer: {
+    music?: boolean;
+    semantic?: boolean;
+    user?: never;
+    servableLevels?: number;
+    isGreen?: boolean;
+  } = {}
 ) {
   return searchSongs({
     input: { ...input, ...over },
@@ -64,13 +71,18 @@ function search(
     ownerView: false,
     servableLevels: viewer.servableLevels ?? allBrowsingLevelsFlag,
     semanticSource: source,
-    semanticPrelude: (async () => h.prelude) as never,
+    isGreen: viewer.isGreen,
+    semanticPrelude: (async (args: unknown) => {
+      h.preludeArgs.push(args);
+      return h.prelude;
+    }) as never,
   });
 }
 
 beforeEach(() => {
   h.textHits = [11, 12];
   h.meili = [];
+  h.preludeArgs = [];
   h.prelude = allowed(NsfwLevel.PG | NsfwLevel.PG13);
   h.visible = undefined;
   // The visibility re-read: every song the tests use is visible unless a test says otherwise.
@@ -135,6 +147,30 @@ describe('relevance search with semantic matches', () => {
     expect(calls).toEqual([]);
   });
 
+  it("hands the query guard the viewer's request: level, domain cap, green site and index", async () => {
+    const { source } = semanticSource([21]);
+    await search(
+      source,
+      { browsingLevel: NsfwLevel.PG13 },
+      { servableLevels: NsfwLevel.PG | NsfwLevel.PG13, isGreen: true, user: MOD }
+    );
+    expect(h.preludeArgs[0]).toMatchObject({
+      index: 'songs_semantic',
+      query: input.query,
+      requestedLevel: NsfwLevel.PG13,
+      browsingLevelCap: NsfwLevel.PG | NsfwLevel.PG13,
+      isGreen: true,
+      user: MOD,
+    });
+  });
+
+  it('a search-service outage keeps the text matches', async () => {
+    const source: CandidateSource = async () => {
+      throw new Error('Search service error (503)');
+    };
+    expect((await search(source)).ids).toEqual([11, 12]);
+  });
+
   it('a refused query keeps its text matches and adds no semantic ones', async () => {
     h.prelude = { refusedBy: 'blocked' };
     const { source, calls } = semanticSource([21]);
@@ -174,7 +210,6 @@ describe('relevance search with semantic matches', () => {
     await search(source, { query: '' });
     await search(source, {}, { music: false, user: { id: 5 } as never });
     expect(calls).toEqual([]);
-    // Without a query, relevance falls back to the newest first.
     expect(h.meili[2].options.sort).toEqual(['sortAtUnix:desc']);
   });
 

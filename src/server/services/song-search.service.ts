@@ -4,6 +4,7 @@ import type { SearchSongsInput } from '~/server/schema/song-search.schema';
 import { ownerViewerId } from '~/server/auth/full-user-credential';
 import { getImageIdsVisibleToViewer } from '~/server/services/image-visibility.service';
 import { Flags } from '~/shared/utils/flags';
+import { logToAxiom } from '~/server/logging/client';
 import { MetricTimeframe } from '~/shared/utils/prisma/enums';
 import { decreaseDate } from '~/utils/date-helpers';
 import { semanticSearchPrelude, type QueryTracker } from '~/server/services/semantic-query-guard';
@@ -28,7 +29,7 @@ const SORTS: Record<SearchSongsInput['sort'], string[]> = {
   newest: ['sortAtUnix:desc'],
   mostPlayed: ['playCount:desc', 'sortAtUnix:desc'],
   mostLiked: ['likeCount:desc', 'sortAtUnix:desc'],
-  // Meilisearch's own ranking; without a query, the newest first.
+  // Empty: Meilisearch's own ranking.
   relevance: [],
 };
 
@@ -176,6 +177,10 @@ export async function searchSongs({
             source: semanticSource,
             prelude: semanticPrelude,
             depth: Math.min(end, BLEND_DEPTH),
+          }).catch((error: Error) => {
+            // A search-service outage leaves the text matches, as the flag being off would.
+            logToAxiom({ type: 'error', name: 'song-semantic-search', message: error.message });
+            return [] as number[];
           })
         : [];
     const blended = [...new Set([...textIds, ...semantic])].slice(0, BLEND_DEPTH);
