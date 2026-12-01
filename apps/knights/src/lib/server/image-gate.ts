@@ -120,7 +120,6 @@ export function labelStoreHeldSql(): string {
   ]);
 }
 
-/** The skill-check exclusions `labelStoreHeldSql` carries. */
 export const LABEL_STORE_EXCLUSIONS = ['csam-signal', 'reported-image', 'minor-or-poi-model'];
 
 /**

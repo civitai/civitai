@@ -66,6 +66,18 @@ describe('heldPHashTwinSql', () => {
     ['in the CSAM queue', `"needsReview" = 'csam'`],
     ['blocked as CSAM', `"blockedFor" = 'CSAM'`],
     ['blocked with CSAM in a comma list', `"blockedFor" = 'TOS, csam', ingestion = 'Blocked'`],
+    [
+      'blocked with CSAM in a comma list, scanned',
+      `"blockedFor" = 'TOS, csam', ingestion = 'Scanned'`,
+    ],
+    [
+      'blocked with CSAM in a comma list, errored',
+      `"blockedFor" = 'TOS,CSAM', ingestion = 'Error'`,
+    ],
+    [
+      'blocked with Csam in odd case and spacing',
+      `"blockedFor" = ' Csam ,TOS', ingestion = 'Scanned'`,
+    ],
   ])('is true for a copy of an image %s, under another url', async (_label, set) => {
     await held(set);
     expect(await isTwin()).toBe(true);
@@ -134,9 +146,15 @@ describe('heldPHashTwinSql', () => {
 
   it.each([
     ['a non-CSAM block', `"blockedFor" = 'TOS', ingestion = 'Blocked'`],
+    ['a non-CSAM comma list, scanned', `"blockedFor" = 'TOS, csamish', ingestion = 'Scanned'`],
     ['another review', `"needsReview" = 'minor'`],
   ])('is false for a copy of an image with %s', async (_label, set) => {
     await held(set);
+    expect(await isTwin()).toBe(false);
+  });
+
+  it('is false for a pHash "BlockedImage" holds for another reason', async () => {
+    await db.pg.exec(`INSERT INTO "BlockedImage" VALUES (77, 'TOS')`);
     expect(await isTwin()).toBe(false);
   });
 
@@ -149,6 +167,22 @@ describe('heldPHashTwinSql', () => {
       'blocked with CSAM in a comma list',
       `"blockedFor" = 'TOS, csam', ingestion = 'Blocked'`,
       true,
+    ],
+    [
+      'blocked with CSAM in a comma list, scanned',
+      `"blockedFor" = 'TOS, csam', ingestion = 'Scanned'`,
+      true,
+    ],
+    [
+      'blocked with CSAM in a comma list, errored',
+      `"blockedFor" = 'TOS,CSAM', ingestion = 'Error'`,
+      true,
+    ],
+    ['blocked with Csam in odd case', `"blockedFor" = ' Csam ,TOS', ingestion = 'Scanned'`, true],
+    [
+      'blocked for a non-CSAM reason, scanned',
+      `"blockedFor" = 'TOS', ingestion = 'Scanned'`,
+      false,
     ],
     ['owned by a report subject', `"userId" = 31`, true],
     ['owned by a secondary user on a report', `"userId" = 32`, true],
