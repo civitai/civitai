@@ -229,7 +229,7 @@ produce. `FEED_GO_COMPUTE_MISSES=false` restores the fallbacks.
 | `model-tags-miss` | `modelTagCache` (`packed:caches:model-tags:<modelId>`): model.getAll, asked for the models the data cache answered (the data cache's appendFn) | the same file's lookupFn (a plain fetch's `dbRead`) | `TagsOnModels` of the models on the replica (with write-back on too), `{modelId, tagIds}` in row order, a `notFound` marker for a model with none (whose data entry then keeps its own `tags`); the tag records from `basic-tags` as for a hit |
 | `image-tags-miss` | `imageTagsCache` (`packed:caches:image-tags:<imageId>`): image.getInfinite with `include: ['tags']` | `src/server/redis/caches.ts` lookupFn: `readImageTagsForImages` → `listImageTagsForImages` (`packages/civitai-db-queries/src/hot-reads.db.ts`, the fetch's `kyselyRead`) | the `ImageTag` view's `imageTagCompositeSelect` columns on the replica, `score DESC, tagId ASC`, the numeric `score` and bigint vote counts read as numbers (as `@civitai/db/kysely` parses them), `lastUpvote` a Date; `{imageId, tags}` per image with a row, a `notFound` marker otherwise. ttl an hour, `staleWhileRevalidate` off (an entry is never stale). Not in `FEED_GO_CACHE_WRITEBACK`'s names: computed entries are never written (only kept in process for `recentTTL`) |
 | `v1-models-showcase-miss`, `prioritized-showcase-miss` | `getVersionShowcaseCache` (`packed:caches:version-showcase:<versionId>`): the curated-showcase guard of the model routes and image.getInfinite's carousel (§16.9) | `src/server/services/version-showcase.service.ts` lookupFn (`getDbWithoutLagBatch('modelVersion', ids)`), as `curatedSiteFor` reads it for `withCuratedShowcases` and `getCarouselShowcaseIds` | only the decision: whether any of the missed versions has a `ModelVersionShowcaseItem` row that is not removed, one `LIMIT 1` query on the replica (never the primary), and none while any missed version carries its `lag-helper:modelVersion:<id>` flag (it falls back as a miss) or the flag read fails (it falls back as `<reason>-failed`; §16.9). No entry is built, written or kept in process; a row or a failed read (`<reason>-failed`) falls back. Counted as `version-showcase` in `feed_go_cache_miss_total` |
-| `image-resources-miss` | `imageResourcesCache` (`packed:caches:image-resources:<imageId>`): `GET /api/v1/images` | `src/server/redis/caches.ts` lookupFn: on a plain fetch's miss `getDbWithoutLagBatch('imageResource', ids)` (the replica unless an id carries its lag flag), or the primary for every miss while the Flipt flag `image-resource-use-write` is on | the lookupFn's own query (`imageResourcesQuery`, `src/server/redis/image-resources.sql.ts`: `ImageResourceNew` joined to `ModelVersion` and `Model`, `ORDER BY ir."imageId", ir."modelVersionId"` on both sides, since the row order is the cached order) on the replica, ONLY with its own switch `FEED_GO_COMPUTE_IMAGE_RESOURCES_MISS` on (default OFF: a kill for this one computation, apart from `FEED_GO_COMPUTE_MISSES`) and while `image-resource-use-write` is known off (`hydrate.ImageResourceUseWriteFlag`, read from Flipt in the background every 5 s; unread, a last good read older than 1 minute, a flag Flipt does not know (a 404, read as on here), or on, the miss falls back as before); none while any missed image carries `lag-helper:imageResource:<id>` or that read fails (nothing in the Node app sets that flag today), nor for a miss Node would not write back (a bust's debounce marker, a failed cache read). An image with no row is absent, as its `notFound` marker is. Nothing is written back or kept in process (the entry stays a miss until Node fills it); a failed query is `image-resources-miss-failed`. Counted as `image-resources` in `feed_go_cache_miss_total` |
+| `image-resources-miss` | `imageResourcesCache` (`packed:caches:image-resources:<imageId>`): `GET /api/v1/images`, and image.getInfinite with `includeBaseModel` (§14.2.7) | `src/server/redis/caches.ts` lookupFn: on a plain fetch's miss `getDbWithoutLagBatch('imageResource', ids)` (the replica unless an id carries its lag flag), or the primary for every miss while the Flipt flag `image-resource-use-write` is on | the lookupFn's own query (`imageResourcesQuery`, `src/server/redis/image-resources.sql.ts`: `ImageResourceNew` joined to `ModelVersion` and `Model`, `ORDER BY ir."imageId", ir."modelVersionId"` on both sides, since the row order is the cached order) on the replica, ONLY with its own switch `FEED_GO_COMPUTE_IMAGE_RESOURCES_MISS` on (default OFF: a kill for this one computation, apart from `FEED_GO_COMPUTE_MISSES`) and while `image-resource-use-write` is known off (`hydrate.ImageResourceUseWriteFlag`, read from Flipt in the background every 5 s; unread, a last good read older than 1 minute, a flag Flipt does not know (a 404, read as on here), or on, the miss falls back as before); none while any missed image carries `lag-helper:imageResource:<id>` or that read fails (nothing in the Node app sets that flag today), nor for a miss Node would not write back (a bust's debounce marker, a failed cache read). An image with no row is absent, as its `notFound` marker is. Nothing is written back or kept in process (the entry stays a miss until Node fills it); a failed query is `image-resources-miss-failed`. Counted as `image-resources` in `feed_go_cache_miss_total` |
 | `user-follows-miss` | `userFollowsCache` (`packed:caches:user-follows:<userId>`): image.getInfinite with `followed: true`, signed in | `src/server/redis/caches.ts` lookupFn (a plain fetch's `dbRead`) | `UserEngagement` rows of type `Follow` on the replica, no `ORDER BY` (Prisma sends none), `{userId, follows}` with the target ids in row order, a `notFound` marker (no follows) for a user with none. ttl a day, `staleWhileRevalidate` off. Not in `FEED_GO_CACHE_WRITEBACK`'s names: computed entries are never written, and not kept in process either (the viewer's own follow set, read back after they change it) |
 
 The tag-ids values are `{imageId, tags}` with the tag ids in row order (Node's lookup has no `ORDER
@@ -2732,6 +2732,59 @@ service's Flipt evaluation is not parity-checked against, then `User.settings`; 
 is paged from the turf rank (Redis), the viewer's own stickers (Postgres) or filtered by the hatted
 set (Redis) and the worn hats (system Redis), up to three reads per page. None of that is ported: a
 request whose answer cannot be reproduced exactly keeps its hand-back.
+
+### 14.2.7 `notPublished`, `scheduled`, `jumpTo`, `includeBaseModel`, `hidden`, `imageId` and unknown keys (each behind its own switch, default off)
+
+Seven switches, each lifting one input from the unsupported list (`feed.InfinitePorts`); off, the input
+is the `input-<key>` (or `input-unknown-key`) fallback it always was, checked in the same order. Each
+changes nothing while `FEED_GO_SERVE_INFINITE` is off, except what the shadow computes. Node:
+`getInfiniteImagesSchema` (src/server/schema/image.schema.ts), `getInfiniteImagesHandler`
+(src/server/controllers/image.controller.ts), `getAllImagesUncaptured` / `getAllImagesIndex`
+(src/server/services/image.service.ts), `mapSearchInputToFeedQuery` (feed-shadow.service.ts),
+`resolveJumpTo` (src/shared/utils/jump-to-month.ts).
+
+- **`notPublished` (`FEED_GO_INFINITE_SERVE_INPUT_NOT_PUBLISHED`) and `scheduled`
+  (`FEED_GO_INFINITE_SERVE_INPUT_SCHEDULED`).** Both `z.coerce.boolean().optional()`: absent is none,
+  any present value is `Boolean(value)` (`"false"` and `[]` are true, `0`, `""` and null false). One
+  Node code path reads both (the mapper's `visibility` ternary and getAllImages' publish clause), but
+  each has its own switch: with one on and the other off, a request carrying the other still falls
+  back. Feed path: `visibility=unpublished` (else `scheduled`), set after `model3dIds`, refused without
+  a creator (`flag:<visibility>:no-user`, the empty page). Postgres page and the feed hydrate:
+  `notPublished` for a moderator or the viewer's own creator scope (canRequestUnpublished) is
+  `(p."publishedAt" IS NULL)` in place of the publish clause; otherwise, not pending, a signed-in
+  viewer's `scheduled` without `publishedOnly` is `(p."publishedAt" < now() OR (p."userId" = <viewer>
+  AND p."publishedAt" > now()))`, and anything else the strict clause. Both are viewer-scoped
+  (isViewerScopedImageFeed): never edge-cached.
+- **`jumpTo` (`FEED_GO_INFINITE_SERVE_INPUT_JUMP_TO`).** `jumpToMonthSchema` (`^\d{4}-(0[1-9]|1[0-2])$`;
+  anything else, a null included, is `input-invalid`). It acts only with a creator (the resolved
+  `userId`) and a Newest / Oldest sort; the month is `Date.UTC`'s, which reads a year 0-99 as 1900 +
+  year. Feed path: unless a feed cursor already pages, the keyset `<end-1>|2147483647` (Newest) or
+  `<start>|0` (Oldest); beside an offset cursor `jumpTo:offset`, the empty page. Postgres page: the
+  creator's edge image id (`i."id" <= (SELECT j.id … "createdAt" < <end> ORDER BY "createdAt" DESC
+  LIMIT 1)`, or `>=` from `<start>` ascending), after the period clause. The feed hydrate drops it.
+- **`includeBaseModel` (`FEED_GO_INFINITE_SERVE_INPUT_INCLUDE_BASE_MODEL`).** `z.boolean().optional()`.
+  True, the page reads imageResourcesCache (hydrate.Sources.ImageResources, the public images endpoint's
+  reader: a miss computed from the replica, else `image-resources-miss`), and each image's
+  `modelVersionIds` / `modelVersionIdsManual` are the detected / uploader-asserted resources' version
+  ids in cached order and `baseModel` the first Checkpoint's raw base model (caches.ts'
+  getBaseModelFromResources), null for none or no entry. Without it the three stay `[]`, `[]`,
+  undefined.
+- **`hidden` (`FEED_GO_INFINITE_SERVE_INPUT_HIDDEN`).** `z.boolean().optional()`. True, always the
+  Postgres path (requiresImageDbPath; beside a `hubId` the schema's BAD_REQUEST). Signed out Node throws
+  a 401, left to it (`hidden-signed-out`). Signed in, the viewer's Hide engagements (replica); none is
+  `{ items: [], nextCursor: undefined, source: 'db' }`, read ahead of the collection, prioritized and
+  cursor branches as there; otherwise `i."id" = ANY(<ids>)` first (Node's `IN (…)`), never cached. A
+  list past 30 000 ids falls back (`hidden-many`): Node binds one parameter per id. Viewer-scoped.
+- **`imageId` (`FEED_GO_INFINITE_SERVE_INPUT_IMAGE_ID`).** `z.number().optional()` (null and non-numbers
+  are `input-invalid`; a number that is not an int4 integer `input-imageId`, detail `not-int4`). Non-zero,
+  always the Postgres path, `i.id = <imageId>` after the post clauses, never cached, a scoped feed (Hat
+  Turf keys are ignored there), and the answered image held by its own post's model
+  (withoutHeldFromViewer), as for `ids`.
+- **Unknown keys (`FEED_GO_INFINITE_SERVE_INPUT_UNKNOWN_KEY`).** zod strips a key outside the schema.
+  Only the keys production sends (2026-11-29: `deleted`, `id`, `imageIds`, `includeMeta`, `nsfw`, none of
+  them a schema key; `feed.strippedUnknownKeys`, matched case-sensitively) read as absent; any other
+  unknown key stays the `input-unknown-key` hand-back, the owner's choice, so §5.1's deploy-gap guard
+  holds: a key the app adds to the schema before this build knows it is handed back, never ignored.
 
 ### 14.3 Flags
 
