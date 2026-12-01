@@ -12,6 +12,7 @@ vi.mock('~/server/jobs/refresh-featured-collections-eligibility', async (importO
 const { aggregateWindowCounts, buildWindowCountsQuery, runAutoFeatureImages } = await import(
   '~/server/services/auto-feature-images.service'
 );
+const { FLIPT_FEATURE_FLAGS } = await import('~/server/flipt/client');
 
 const AUTO_USER = 42;
 const A_HUMAN = 43;
@@ -209,6 +210,27 @@ describe('curation exclusion in the run', () => {
 
     expect(result).toMatchObject({ excluded: 0 });
     expect(pickedUserIds(result)).toEqual([CAPPED_CREATOR, OTHER_CREATOR]);
+  });
+
+  it('the kill: a false flag reads no exclusions, so the excluded image is picked', async () => {
+    // FLIPT_LOCAL_OVERRIDES at runtime, so the job's own flag read is what answers false.
+    const overrides = (
+      globalThis as unknown as {
+        __civitaiFliptClient: { config: { localOverrides: Record<string, string> } };
+      }
+    ).__civitaiFliptClient.config.localOverrides;
+    overrides[FLIPT_FEATURE_FLAGS.CURATION_EXCLUSION_AUTO_FEATURE] = 'off';
+    try {
+      respondWith([], [1]);
+      dbMock.dbWrite.$queryRaw.mockClear();
+      const result = await runAutoFeatureImages();
+
+      expect(result).toMatchObject({ excluded: 0, exclusionFlag: false });
+      expect(pickedUserIds(result)).toEqual([CAPPED_CREATOR, OTHER_CREATOR]);
+      expect(dbMock.dbWrite.$queryRaw).not.toHaveBeenCalled();
+    } finally {
+      delete overrides[FLIPT_FEATURE_FLAGS.CURATION_EXCLUSION_AUTO_FEATURE];
+    }
   });
 });
 

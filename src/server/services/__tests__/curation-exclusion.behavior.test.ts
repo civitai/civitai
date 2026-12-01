@@ -71,7 +71,6 @@ describe('curation exclusion on the auto-feature candidate pool', () => {
   // Decided in civitai/civitai#11105: an UNREADABLE flag keeps filtering, so a Flipt outage never
   // re-features an excluded image; only an explicit false is the kill. Don't "simplify" null to off.
   it('filters while on or unreadable, restores on kill and on undo', async () => {
-    // The hand-applied migration itself.
     await db.exec(
       readFileSync(
         resolve(

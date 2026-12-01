@@ -10,9 +10,8 @@ import { FLIPT_FEATURE_FLAGS, readFliptBoolean } from '~/server/flipt/client';
 export const AUTO_FEATURE_SURFACE = 'auto-feature';
 
 /**
- * Read once per auto-feature run. True: filter. False: the kill, nothing filtered, so every
- * excluded image is back in the pool that run. Null (Flipt down,
- * key missing): existing exclusions keep filtering, so an outage never re-features an image.
+ * Null (Flipt down, key missing) keeps filtering, so an outage never re-features an excluded
+ * image; only an explicit false is the kill.
  */
 export const readAutoFeatureExclusionFlag = () =>
   readFliptBoolean(FLIPT_FEATURE_FLAGS.CURATION_EXCLUSION_AUTO_FEATURE);
