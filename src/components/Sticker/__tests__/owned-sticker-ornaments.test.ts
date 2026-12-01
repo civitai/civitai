@@ -25,9 +25,11 @@ const read = async (opts?: { includeOrnaments?: boolean }) => {
     return null;
   };
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+  const root = createRoot(document.createElement('div'));
   await act(async () => {
-    createRoot(document.createElement('div')).render(createElement(Probe));
+    root.render(createElement(Probe));
   });
+  await act(async () => root.unmount());
   return ids;
 };
 
