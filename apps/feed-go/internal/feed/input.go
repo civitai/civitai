@@ -175,6 +175,10 @@ type GalleryPorts struct {
 	// Creator is FEED_GO_GALLERY_SERVE_INPUT_USER: compute a request with `userId` or `username`, the
 	// creator scope (Input.UserID, Input.Username). Off, either is its `input-<key>` fallback.
 	Creator bool
+	// SettingsMiss is FEED_GO_GALLERY_SERVE_GALLERY_SETTINGS_MISS: a model gallery-settings key absent
+	// from the cache is rebuilt as Node rebuilds it (Deps.GalleryHolds; with `gallery-settings` written
+	// back the whole entry, otherwise its hold only). Off, it is the `gallery-settings-miss` fallback.
+	SettingsMiss bool
 }
 
 // galleryLegacyKeys are keys outside getInfiniteImagesSchema that clients the site does not ship send

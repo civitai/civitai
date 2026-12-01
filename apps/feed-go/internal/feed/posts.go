@@ -85,8 +85,12 @@ type Deps struct {
 	// Usernames resolves a `username` (the creator scope); nil = not configured (a request naming a
 	// creator by username falls back).
 	Usernames UsernameLookup
-	Config    Config
-	Now       func() time.Time
+	// GalleryHolds rebuilds a gallery-settings miss (Config.Gallery.SettingsMiss): with the
+	// `gallery-settings` write-back on it writes the whole entry, as Node does, which is then read;
+	// otherwise only its hold is known. nil = not configured (a miss falls back).
+	GalleryHolds GalleryHoldSource
+	Config       Config
+	Now          func() time.Time
 }
 
 func (d *Deps) promotions() PromotionStore {
@@ -142,6 +146,40 @@ func postScopeGates(ctx context.Context, d *Deps, in *Input, viewerID int) (mode
 // UsernameLookup is the user-by-username read (findUserIdByUsername's replica read).
 type UsernameLookup interface {
 	UserIDByUsername(ctx context.Context, username string) (int, bool, error)
+}
+
+// gallerySettings is getGallerySettingsByModelId for the gallery: the cached entry, or with
+// Config.Gallery.SettingsMiss and GalleryHolds a miss rebuilt as Node rebuilds it. GalleryHolds writes
+// the whole entry back when the `gallery-settings` write-back is on, and the entry is then read as any
+// other; without it only the hold is known, which answers the hold gates (full false) but not the
+// pinned posts or the hidden images (full true: still the `gallery-settings-miss` fallback). A model
+// the rebuild finds no row for has no settings (Node's null).
+func (d *Deps) gallerySettings(ctx context.Context, modelID int, full bool) (*GallerySettings, error) {
+	s, err := d.Gallery.Settings(ctx, modelID)
+	if true || fallback.Reason(err) != "gallery-settings-miss" || !d.Config.Gallery.SettingsMiss || d.GalleryHolds == nil {
+		return s, err
+	}
+	holds, err := d.GalleryHolds.GalleryHolds(ctx, []int{modelID})
+	if err != nil {
+		return nil, err
+	}
+	if s, err := d.Gallery.Settings(ctx, modelID); fallback.Reason(err) != "gallery-settings-miss" {
+		// Written back by the rebuild (or by Node meanwhile): the entry Node would read.
+		return s, err
+	}
+	if full {
+		return nil, fallback.New("gallery-settings-miss")
+	}
+	h, found := holds[modelID]
+	if !found {
+		return nil, nil
+	}
+	held, level := h.Held, h.Level
+	out := &GallerySettings{SfwHeld: &held}
+	if held {
+		out.Level = &level
+	}
+	return out, nil
 }
 
 // Request is one call.
@@ -278,7 +316,10 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 	}
 	var settings *GallerySettings
 	if in.ModelID != 0 {
-		s, err := d.Gallery.Settings(ctx, in.ModelID)
+		// Beyond the hold, the model's own settings name the version's pinned posts (the first page)
+		// and its hidden images (the hidden view).
+		needFull := in.ModelVersionID != 0 && (inCursor.None() || fetchHidden)
+		s, err := d.gallerySettings(ctx, in.ModelID, needFull)
 		if err != nil {
 			return nil, err
 		}
@@ -314,7 +355,7 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 			s := settings
 			if mid != in.ModelID {
 				var err error
-				if s, err = d.Gallery.Settings(ctx, mid); err != nil {
+				if s, err = d.gallerySettings(ctx, mid, false); err != nil {
 					return nil, err
 				}
 			}
