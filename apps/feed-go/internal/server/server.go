@@ -453,6 +453,11 @@ type Server struct {
 	// the preflight's 200, the 405) when the request is one Next answers it to; off, it is the `method`
 	// hand-back.
 	SearchAnswerMethod bool
+	// SearchAnswerRegionBlocked is FEED_GO_SEARCH_ANSWER_REGION_BLOCKED (default off): a public
+	// `/api/search/*` request from a blocked region gets the handler's 451 here, with
+	// MixedAuthEndpoint's headers, when the wrapper passes it to the handler unchanged
+	// (searchRegionDecided); off, and for any other, it is the `region-blocked` hand-back.
+	SearchAnswerRegionBlocked bool
 	// SearchFallback serves what the public `/api/search/*` route does not (FEED_GO_SEARCH_FALLBACK_URL:
 	// the Node app answering it). The route is mounted only when it is set.
 	SearchFallback http.Handler
