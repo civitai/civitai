@@ -56,10 +56,11 @@ const SQL_LEG = new RegExp(
 const KYSELY_LEG =
   /'(?:CsamReport|BlockedImage|ScanLabel\w*|ImageResourceNew|ImageCdnModeratorDelete|ModelVersion|Model|TagsOnImageDetails)(?: as \w+)?'|'\w+\.(?:acceptableMinor|minor|poi|needsReview|blockedFor)'|'(?:csam|CSAM|minor|poi)'/;
 
-/** The array `name` passes to `imagePredicateSql`, its whitespace collapsed. */
+/** The array `name` passes to `imagePredicateSql`, its comments dropped and its whitespace collapsed. */
 const legs = (source: string, name: string) =>
   slice(slice(source, `export function ${name}`, '\n}\n'), 'imagePredicateSql((eb) => [', '\n  ]);')
     .slice('imagePredicateSql((eb) => ['.length)
+    .replace(/\/\/[^\n]*/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 
@@ -101,7 +102,7 @@ describe('the gate and the label store take their legs from one definition', () 
     for (const name of ['labelStoreHeldSql', 'imagePredicateSql'])
       expect(slice(source, `function ${name}`, '\n}\n')).not.toMatch(KYSELY_LEG);
     expect(legs(source, 'labelStoreHeldSql')).toBe(
-      "...imageNotCsamHeld(), // The gate's owner leg skips an AiNotVerified block, which the gate refuses on its own; this view does not. sql<SqlBool>`NOT ${sql.raw(ownerHeldImageSql('img'))}`, ...LABEL_STORE_EXCLUSIONS.map((name) => skillCheckExclusion(name)(eb)), minorSignalScan(eb), minorSignalLevel(eb), sql<SqlBool>`NOT ${sql.raw(heldPHashTwinSql('img'))}`,"
+      "...imageNotCsamHeld(), sql<SqlBool>`NOT ${sql.raw(ownerHeldImageSql('img'))}`, ...LABEL_STORE_EXCLUSIONS.map((name) => skillCheckExclusion(name)(eb)), minorSignalScan(eb), minorSignalLevel(eb), sql<SqlBool>`NOT ${sql.raw(heldPHashTwinSql('img'))}`,"
     );
   });
 

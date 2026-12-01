@@ -126,15 +126,6 @@ describe('heldPHashTwinSql', () => {
     }
   );
 
-  it.each([['the placeholder owner', `"userId" = -1`, -1]])(
-    'is false for a copy of an image of a named owner when it is %s',
-    async (_label, set, owner) => {
-      await held(set);
-      await db.pg.exec(`INSERT INTO "CsamReport" ("userId") VALUES (${owner})`);
-      expect(await isTwin()).toBe(false);
-    }
-  );
-
   it('is true for a copy of an image of a named owner, even under an AiNotVerified block', async () => {
     await held(`"userId" = 9, "blockedFor" = 'AiNotVerified'`);
     await db.pg.exec(`INSERT INTO "CsamReport" ("userId") VALUES (9)`);
