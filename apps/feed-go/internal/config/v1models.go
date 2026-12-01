@@ -79,6 +79,16 @@ type V1Models struct {
 	// (`bearer-key-uncacheable`). Needs FEED_GO_V1_MODELS_SERVE_CREDENTIAL (Validate) and the
 	// principal-cache miss fill, FEED_GO_BEARER_KEY_MISS_FILL (ValidateOAuthKey): the row is that read.
 	ServeOAuthKey bool
+	// ServeKeyProvider is FEED_GO_V1_MODELS_SERVE_KEY_PROVIDER (default off): on the PUBLIC
+	// `GET /api/v1/models` route, a bearer holding `:` (a per-provider download token) or the
+	// orchestrator service token, which getSessionFromBearerToken answers with no session, is answered
+	// with the signed-out body instead of handed back (`v1-models-key-provider`, `-key-service`). Needs
+	// FEED_GO_V1_MODELS_SERVE_CREDENTIAL (Validate): the key is read only with that switch.
+	ServeKeyProvider bool
+	// ServeKeyNone is FEED_GO_V1_MODELS_SERVE_KEY_NONE (default off): on the PUBLIC `GET /api/v1/models`
+	// route, an Authorization header with no token part is decided by the cookies as resolveSession
+	// decides it, instead of handed back (`v1-models-key-none`). It reads nothing new.
+	ServeKeyNone bool
 	// ServeOwnList is FEED_GO_V1_MODELS_SERVE_OWN_LIST (default off): on the PUBLIC
 	// `GET /api/v1/models` route, a query naming the caller's own `hidden`, `followed` or `favorites`
 	// list is answered for that caller (DESIGN.md §16.16) instead of handed back
@@ -265,6 +275,10 @@ type V1Models struct {
 	// (`v1-models-username-miss`). It reads the primary the miss computation opens, so it needs
 	// FEED_GO_COMPUTE_MISSES and a FEED_GO_CACHE_WRITEBACK that opens the primary (ValidateUsernameMiss).
 	ServeUsernameMiss bool
+	// ServeTagUnicode is FEED_GO_V1_MODELS_SERVE_TAG_UNICODE (default off): the list's `tag`
+	// blocked-name test is made with JS's lowercasing, so a non-ASCII tag or blocked name is answered
+	// instead of handed back (`v1-models-tag`). It reads nothing new.
+	ServeTagUnicode bool
 }
 
 // LoadV1Models reads the V1Models settings from the environment.
@@ -287,6 +301,9 @@ func LoadV1Models() V1Models {
 		ServeOwnUsername: boolEnv("FEED_GO_V1_MODELS_SERVE_OWN_USERNAME", false),
 		// The list's keys the app never caches (an OAuth client's key, an Access token), signed out.
 		ServeOAuthKey: boolEnv("FEED_GO_V1_MODELS_SERVE_OAUTH_KEY", false),
+		// The list's bearers that stand for no session, and an Authorization header with no token.
+		ServeKeyProvider: boolEnv("FEED_GO_V1_MODELS_SERVE_KEY_PROVIDER", false),
+		ServeKeyNone:     boolEnv("FEED_GO_V1_MODELS_SERVE_KEY_NONE", false),
 		// The list's own lists (hidden, followed, favorites), for the caller they belong to.
 		ServeOwnList:      boolEnv("FEED_GO_V1_MODELS_SERVE_OWN_LIST", false),
 		ImagesBearerAuth:  boolEnv("FEED_GO_V1_IMAGES_BEARER_AUTH", false),
@@ -330,6 +347,7 @@ func LoadV1Models() V1Models {
 		AnswerQuery:             boolEnv("FEED_GO_V1_MODELS_ANSWER_QUERY", false),
 		ServeQueryCursor:        boolEnv("FEED_GO_V1_MODELS_SERVE_QUERY_CURSOR", false),
 		ServeUsernameMiss:       boolEnv("FEED_GO_V1_MODELS_SERVE_USERNAME_MISS", false),
+		ServeTagUnicode:         boolEnv("FEED_GO_V1_MODELS_SERVE_TAG_UNICODE", false),
 
 		PrototypeKeysFallBack: boolEnv("FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK", false),
 	}
@@ -397,6 +415,9 @@ func (c V1Models) Validate(bearerAuth bool) error {
 	}
 	if c.ServeOwnUsername && !c.ServeSignedIn {
 		return errors.New("FEED_GO_V1_MODELS_SERVE_OWN_USERNAME is on without FEED_GO_V1_MODELS_SERVE_SIGNED_IN: GET /api/v1/models answers a viewer only with that switch, so it would answer no own username filter")
+	}
+	if c.ServeKeyProvider && !c.ServeCredential {
+		return errors.New("FEED_GO_V1_MODELS_SERVE_KEY_PROVIDER is on without FEED_GO_V1_MODELS_SERVE_CREDENTIAL: GET /api/v1/models reads an API key only with that switch, so it would answer no provider token")
 	}
 	if c.ServeOAuthKey && !c.ServeCredential {
 		return errors.New("FEED_GO_V1_MODELS_SERVE_OAUTH_KEY is on without FEED_GO_V1_MODELS_SERVE_CREDENTIAL: GET /api/v1/models reads an API key only with that switch, so it would answer no OAuth key")

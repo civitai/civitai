@@ -947,6 +947,11 @@ type blockedList struct {
 	namesErr error
 	// namesASCII: every name is ASCII, so its strings.ToLower is JS's toLowerCase.
 	namesASCII bool
+	// jsNames are the names JSLower decides, lowercased as JS lowercases them; jsSigma reports a name
+	// holding a U+03A3 (left out of jsNames: JS lowercases it by its neighbours), jsUndecided a name
+	// JSLower does not decide at all.
+	jsNames              map[string]bool
+	jsSigma, jsUndecided bool
 }
 
 // IDs returns the blocked tag ids.
@@ -976,6 +981,29 @@ func (b *BlockedTags) NamesASCII(ctx context.Context) (map[string]bool, bool, er
 		return nil, false, err
 	}
 	return l.names, l.namesASCII, l.namesErr
+}
+
+// BlockedNameMatch is isBlockedTagName (src/server/utils/blocked-browsing-tags.ts) for name: whether
+// `name.toLowerCase()` is one of the blocked tags' `t.name.toLowerCase()`, with JS's lowercasing
+// (JSLower). decided is false when that is not decided here: a blocked name or the name holds a code
+// point JSLower does not decide, or both may hold a sigma whose final form JS decides by its
+// neighbours.
+func (b *BlockedTags) BlockedNameMatch(ctx context.Context, name string) (blocked, decided bool, err error) {
+	l, err := b.list(ctx)
+	if err != nil {
+		return false, false, err
+	}
+	if l.namesErr != nil {
+		return false, false, l.namesErr
+	}
+	if l.jsUndecided {
+		return false, false, nil
+	}
+	lower, ok, sigma := JSLower(name)
+	if !ok || sigma || (l.jsSigma && HasSigma(lower)) {
+		return false, false, nil
+	}
+	return l.jsNames[lower], true, nil
 }
 
 func (b *BlockedTags) list(ctx context.Context) (*blockedList, error) {
@@ -1040,7 +1068,8 @@ func parseBlockedList(raw []byte) (*blockedList, error) {
 	if err := dec.Decode(&list); err != nil || list == nil {
 		return nil, fallback.New("blocked-tags-stale")
 	}
-	l := &blockedList{ids: make(map[int]bool, len(list)), names: make(map[string]bool, len(list)), namesASCII: true}
+	l := &blockedList{ids: make(map[int]bool, len(list)), names: make(map[string]bool, len(list)), namesASCII: true,
+		jsNames: make(map[string]bool, len(list))}
 	for _, t := range list {
 		n, _ := t["id"].(json.Number)
 		f, err := n.Float64()
@@ -1056,6 +1085,14 @@ func parseBlockedList(raw []byte) (*blockedList, error) {
 		} else if l.names != nil {
 			l.names[strings.ToLower(name)] = true
 			l.namesASCII = l.namesASCII && IsASCII(name)
+			switch lower, ok, sigma := JSLower(name); {
+			case !ok:
+				l.jsUndecided = true
+			case sigma:
+				l.jsSigma = true
+			default:
+				l.jsNames[lower] = true
+			}
 		}
 	}
 	return l, nil

@@ -178,6 +178,11 @@ type Config struct {
 	// (`v1-models-signed-in-own-username`). A non-ASCII viewer username is compared as JS lowercases it
 	// (ownUsername).
 	ServeOwnUsername bool
+	// ServeTagUnicode is FEED_GO_V1_MODELS_SERVE_TAG_UNICODE: the `tag` filter's blocked-name test is
+	// made with JS's own lowercasing (feed.BlockedTags.BlockedNameMatch), so a non-ASCII tag, or a
+	// blocked list holding a non-ASCII name, is answered instead of handed back (`v1-models-tag`). A tag
+	// or name whose lowercase this service does not decide (feed.JSLower) is still handed back.
+	ServeTagUnicode bool
 }
 
 // listPorts are the list filters Config turns on for a public request (Deps.ParseList; a shadow sample
@@ -195,7 +200,7 @@ func (c Config) answerPorts() ListPorts {
 		PrototypeKeys:   c.PrototypeKeysFallBack,
 		AnswerInputEnum: c.AnswerInputEnum, AnswerSort: c.AnswerSort, AnswerSortRecentlyAdded: c.AnswerSortRecentlyAdded,
 		AnswerInputBool: c.AnswerInputBool, AnswerIDs: c.AnswerIDs, AnswerQuery: c.AnswerQuery,
-		ServeQueryCursor: c.ServeQueryCursor,
+		ServeQueryCursor: c.ServeQueryCursor, TagUnicode: false && c.ServeTagUnicode, // STUB (red-first commit)
 	}
 }
 

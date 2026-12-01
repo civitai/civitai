@@ -3997,6 +3997,7 @@ The public model API: `src/pages/api/v1/models/index.ts` (a `MixedAuthEndpoint`)
 | `FEED_GO_V1_MODELS_ANSWER_INPUT_ENUM`, `_ANSWER_SORT`, `_ANSWER_INPUT_BOOL`, `_ANSWER_IDS`, `_ANSWER_QUERY` (feed-go only, default off) | the list's 400 to a query `modelsEndpointSchema` rejects (`{ error: ZodError }`): an enum string or `allowCommercialUse` element, a sort outside ModelSort, a booleanString, an `ids` part Number() reads as NaN, a repeated `query`; `_ANSWER_QUERY` also the handler's 400 to a text query with `page` | written here (fixed answer, `internal/v1models/issues.go`) from the schema's own issue objects projected into `schemas.json` (`modelsEndpointIssues`), only when every other key reads cleanly and only for the kinds whose switch is on; off, each keeps its old reason. Not ported, with a narrower reason while the switch is on: a repeated `types`/`status` with a bad element (`v1-models-input-enum-array`), an `ids` part that is a number but not plain digits, or non-ASCII (`v1-models-ids-number`). A non-ASCII booleanString is the `v1-models-input-bool` fallback with every switch off (JS lowercases it differently from Go, so the app answers 400 where this port served) |
 | `FEED_GO_V1_MODELS_ANSWER_SORT_RECENTLY_ADDED` (feed-go only, default off) | getModelsRaw's 400 to `sort=Recently Added` without a collection (`handleEndpointError`: `{"message":…}`, `no-store, max-age=0`) | written here without a text query; with one (its search runs first) `v1-models-sort-recently-added-query` |
 | `FEED_GO_V1_MODELS_SERVE_QUERY_CURSOR` (feed-go only, default off) | a text query's cursor Number() reads as NaN or negative is search offset 0 | read as 0 here; any other non-digit cursor `v1-models-query-cursor` |
+| `FEED_GO_V1_MODELS_SERVE_TAG_UNICODE` (feed-go only, default off) | enforceBlockedBrowsingTagsForModels' `isBlockedTagName(tagname ?? tag, blocked.map((t) => t.name.toLowerCase()))`: JS's toLowerCase on both sides | made with `feed.JSLower` (`feed.BlockedTags.BlockedNameMatch`): the simple case mapping, U+0130's two-code-point lowercase; a name or tag holding a code point Go's Unicode tables do not assign, or a U+03A3 whose final form JS decides by its neighbours where it could matter, is still `v1-models-tag`. Off, a non-ASCII tag or a blocked list holding a non-ASCII name is `v1-models-tag` |
 | `FEED_GO_V1_MODELS_SERVE_USERNAME_MISS` (feed-go only, default off; needs the primary open: `FEED_GO_COMPUTE_MISSES` and a `FEED_GO_CACHE_WRITEBACK` cache that reads it) | getModelsRaw reads the username on dbRead, then dbWrite, and throws its 404 when neither has it | the primary is read after a replica miss: a user found there is listed, none found is the 404 (fixed answer `v1-models-user-not-found`); with a text query that 404 is `v1-models-username-miss-query` |
 
 ### 16.4 The Node sampler (flag `feed-go-shadow-v1-models`, default OFF)
@@ -4673,6 +4674,23 @@ to, so a key Node starts searching as its user shows as a body difference. An an
 
 **Serving it.** Credentialed list requests reach this service only once the deployment's credential
 bypass stops sending them to the Node app; until then the switch changes nothing observable.
+
+**Tokens that stand for no session (`FEED_GO_V1_MODELS_SERVE_KEY_PROVIDER`, default off; needs
+`FEED_GO_V1_MODELS_SERVE_CREDENTIAL`).** `getSessionFromBearerToken` answers a token holding `:` (a
+per-provider download token) and the orchestrator service token with no session, without a lookup, and
+`resolveSession` reads no cookie once there is a bearer: Node's body is the signed-out one (measured on
+civitai.com, 2026-12-01: `Bearer prov:secret` and `?token=a:b`, 200, the signed-out items under the
+credentialed headers). On, `auth.ListOptions.NoSessionToken` decides them so (class `other`) instead of
+`v1-models-key-provider` / `v1-models-key-service`; an own list is still `v1-models-key-own-list`.
+
+**No token (`FEED_GO_V1_MODELS_SERVE_KEY_NONE`, default off).** `readRequestBearerToken` reads no token
+from an Authorization header with no token part (`header.split(' ')[1]` empty or absent; the `?token=`
+is then not read) or, with no header, from an empty first `?token=` value; `resolveSession` then reads
+the cookies (measured: `Bearer`, `Bearer `, `Token`, `?token=`, each 200 signed out with the
+credentialed headers). On, such a request (`auth.ListKeyNone`, listBearer's own `v1-models-key-none`) is
+decided by its cookies: none is the signed-out body; a session cookie goes the session cookie's way
+(`FEED_GO_V1_MODELS_SERVE_SESSION_ANON`, the session read without the Authorization header or `token`
+values), and is `v1-models-key-none` without that switch. The headers stay the credentialed arm.
 
 **OAuth keys (`FEED_GO_V1_MODELS_SERVE_OAUTH_KEY`, default off).** The principal cache never holds a
 key whose ApiKey row has a `clientId` or is an `Access` token (`isCacheableApiKey`,

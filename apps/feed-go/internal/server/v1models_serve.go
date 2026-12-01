@@ -3,7 +3,9 @@ package server
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
@@ -207,11 +209,22 @@ func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Con
 		bearer := s.V1BearerAuth && detail
 		// V1ModelsServeCredential, the public list only: a credentialed request is decided below
 		// (v1ListCredential) instead of preflight's `bearer-token`.
-		listKey := serving && !detail && s.V1ModelsServeCredential && carriesListCredential(r)
+		// V1ModelsServeKeyNone, the public list only: an Authorization header with no token part is read
+		// as resolveSession reads it, by the cookies (keyNone), not as an API credential.
+		keyNone := false && serving && !detail && s.V1ModelsServeKeyNone && // STUB (red-first commit)
+			carriesListCredential(r) && auth.ListKeyNone(r)
+		listKey := serving && !detail && s.V1ModelsServeCredential && carriesListCredential(r) && !keyNone
 		// V1ListAnonSessions, the public list only: a session cookie on a request carrying no API
 		// credential is read below (v1ListSession) instead of the serve-only `v1-models-session-cookie`.
-		listSession := serving && !detail && s.V1ListAnonSessions && !carriesListCredential(r) && v1models.HasSessionCookie(r.Header)
-		if !bearer && !listKey {
+		listSession := serving && !detail && s.V1ListAnonSessions && (keyNone || !carriesListCredential(r)) && v1models.HasSessionCookie(r.Header)
+		if keyNone && v1models.HasSessionCookie(r.Header) && !listSession {
+			return nil, fallback.New("v1-models-key-none")
+		}
+		if keyNone {
+			if r.Method != http.MethodGet {
+				return nil, fallback.New("method")
+			}
+		} else if !bearer && !listKey {
 			if err := v1ModelsPreflight(r); err != nil {
 				return nil, err
 			}
@@ -238,10 +251,20 @@ func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Con
 			// After the serve-only checks (an `etag` query and a conditional request this service does not
 			// decide still fall back first) and before the port, whose 400s and 429 Node writes only after
 			// MixedAuthEndpoint resolved the session (and refused a banned one).
+			sr := r
+			if keyNone {
+				// resolveSession reads the cookies alone once readRequestBearerToken gave no token.
+				sr = withoutCredential(r.Clone(ctx))
+			}
 			var err error
-			if ctx, err = s.v1ListSession(ctx, r); err != nil {
+			if ctx, err = s.v1ListSession(ctx, sr); err != nil {
 				return nil, err
 			}
+		}
+		if keyNone && listViewer(ctx) == nil {
+			// No session (no cookie, or one that resolves to nobody): the signed-out body, as for a
+			// request carrying no credential at all.
+			ctx = context.WithValue(ctx, listSignedOutKey{}, true)
 		}
 		// V1BearerAuth, `[id]` only: the credential decided as the Node route decides it, after the
 		// checks above and before the port (which then answers as for any caller).
@@ -412,4 +435,22 @@ func etagChecked(r *http.Request) bool {
 		}
 	}
 	return false
+}
+
+// withoutCredential is r with its Authorization header and `token` query values removed: what
+// resolveSession reads once readRequestBearerToken gave no token (the cookies alone).
+func withoutCredential(r *http.Request) *http.Request {
+	r.Header.Del("Authorization")
+	u := *r.URL
+	var kept []string
+	for _, pair := range strings.Split(u.RawQuery, "&") {
+		key, _, _ := strings.Cut(pair, "=")
+		if k, err := url.QueryUnescape(key); err == nil && k == "token" {
+			continue
+		}
+		kept = append(kept, pair)
+	}
+	u.RawQuery = strings.Join(kept, "&")
+	r.URL = &u
+	return r
 }

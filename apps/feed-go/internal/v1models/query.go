@@ -67,6 +67,8 @@ type ListPorts struct {
 	// issues.go): off, the input falls back with the reason it had before.
 	AnswerInputEnum, AnswerSort, AnswerSortRecentlyAdded, AnswerInputBool, AnswerIDs, AnswerQuery bool
 	ServeQueryCursor                                                                              bool
+	// TagUnicode is Config.ServeTagUnicode: a non-ASCII `tag` is read (its blocked-name test is JS's).
+	TagUnicode bool
 	// OwnList: the request's caller was decided as one Node lets read its own lists
 	// (FEED_GO_V1_MODELS_SERVE_OWN_LIST, a public request only: the server's signedInViewer and scopedOwnList), so
 	// `favorites`, `hidden` and `followed` are read (ListInput.Favorites and the rest) instead of the
@@ -443,9 +445,9 @@ func (c *listIssues) read(in *ListInput, p feed.QueryParam) error {
 		if err != nil {
 			return err
 		}
-		if !feed.IsASCII(s) {
+		if !feed.IsASCII(s) && !ports.TagUnicode {
 			// The blocked-name test lowercases the name (`toLowerCase`), whose non-ASCII mappings
-			// Go's tables do not follow exactly.
+			// Go's tables do not follow exactly (TagUnicode decides them: feed.JSLower).
 			return fallback.New("v1-models-tag")
 		}
 		in.Tag = s

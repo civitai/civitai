@@ -210,7 +210,10 @@ filter that may name the viewer and file preferences not read here are handed ba
 `v1-models-signed-in-*` reasons (DESIGN.md §16.14). `FEED_GO_V1_MODELS_SERVE_OWN_USERNAME` (default off;
 needs `FEED_GO_V1_MODELS_SERVE_SIGNED_IN`) answers a viewer whose `username` filter is their own, with
 the addons' tag exclusions left out as Node leaves them out, instead of handing it back
-(`v1-models-signed-in-own-username`). `FEED_GO_V1_MODELS_SERVE_OAUTH_KEY` (default
+(`v1-models-signed-in-own-username`). `FEED_GO_V1_MODELS_SERVE_KEY_PROVIDER` and `_SERVE_KEY_NONE`
+(default off) answer a list bearer that stands for no session, and a credential with no token, as the
+app does (DESIGN.md §16.12); `FEED_GO_V1_MODELS_SERVE_TAG_UNICODE` makes the `tag` filter's blocked-name
+test with JS's lowercasing. `FEED_GO_V1_MODELS_SERVE_OAUTH_KEY` (default
 off; needs `FEED_GO_V1_MODELS_SERVE_CREDENTIAL` and `FEED_GO_BEARER_KEY_MISS_FILL`) answers a list key
 the app never caches (an OAuth client's key, an `Access` token) with the signed-out body, its row read
 from the primary as the app reads it, instead of handing it back `bearer-key-uncacheable` (DESIGN.md
