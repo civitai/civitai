@@ -6995,7 +6995,7 @@ export async function updateImageNsfwLevel({
           )
           AND (${reblock} OR NOT ${hasBlockMarkerSql('i')})
       `;
-      // undefined: refused as a withheld loosening, so the caller sends it to a moderator.
+      // undefined: not written (a withheld loosening, or the row is gone); the caller escalates it.
       if (!written) return !reblock && hasBlockMarker(image) ? skippedBlocked() : undefined;
     }
     try {
