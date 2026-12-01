@@ -5842,6 +5842,13 @@ budget, 91 s for the four routes that may run under `NodeParityBudget` (`model.g
 `image.getInfinite`, `/api/v1/images`, the `/api/v1/models` list), so this service's own budget ends a
 call first.
 
+**Routes the app keeps under a public route's prefix.** Two of the app's static pages sit under a
+prefix a public route takes: site search's `/api/search/token` (the browser's search token) and
+`/api/v1/models/com-face`. Deleting the route's implementation keeps them, so they are always handed
+back to the app, whatever `FEED_GO_HANDBACK_OFF` says (`nodeKeptPath`, matched as Next matches a static
+route: decoded, case-sensitive, with or without a trailing slash). The no-hand-back header still wins
+on them; the forwarder never sends one there.
+
 **Deploy order.** A release of this service containing the switch and the header must be live before
 any route-deletion PR merges; the switch is then set for the route in the same rollout that removes its
 Node implementation.
