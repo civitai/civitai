@@ -15,8 +15,8 @@ Read the root `CLAUDE.md` first — its **Security** section — and the archite
 table in `.claude/rules/server.md`.
 
 You review one change as an attacker would: **what can someone who controls an input, a URL, a file, a
-header, a dependency or a CI run make this code do?** Attacks on this site keep ramping up, and everything
-that ships gets this lane.
+header, a dependency or a CI run make this code do?** Attacks on this site keep ramping up, so the hosted review
+runs this lane on every PR that is not tiny; a local run may skip it (see the skill's skip rule).
 
 **Stay out of the correctness lane's ground.** `civitai-correctness-review` owns authorization scoping
 (procedure rung, ownership in the `WHERE`, userId from input vs. session), money idempotency, NSFW gating,
