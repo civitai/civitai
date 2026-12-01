@@ -4,8 +4,10 @@
 //	success: {"result":{"data":<superjson envelope>}}
 //	error:   {"error":{"json":{"message":…,"code":-32xxx,"data":{"code":"BAD_REQUEST","httpStatus":400,"path":…}}}}
 //
-// Batched requests (`?batch=1`, or a path naming several procedures) are refused: the procedure this
-// service serves is never batched by the web client (NEVER_BATCH_PROCEDURES in src/utils/trpc.ts).
+// Batched requests (`?batch=1`, or a path naming several procedures) are refused by ParseInput: the
+// procedures this service serves are never batched by the web client (NEVER_BATCH_PROCEDURES in
+// src/utils/trpc.ts). The one batch shape a caller can answer is a batch of exactly one query
+// (WriteBatchResult); the server package decides which requests that is (trpc_batch.go).
 package trpc
 
 import (
@@ -309,4 +311,28 @@ func WriteResult(w http.ResponseWriter, payload []byte, ttl *CacheTTL) {
 	_, _ = w.Write([]byte(`{"result":{"data":`))
 	_, _ = w.Write(payload)
 	_, _ = w.Write([]byte(`}}`))
+}
+
+// WriteBatchResult writes the success answer to a batch of exactly one query, as tRPC v11's
+// resolveResponse writes a non-streamed batch (the httpBatchLink branch): the body is
+// `JSON.stringify(transformTRPCResponse(config, [res]))`, and transformTRPCResponse maps each item as
+// it maps the unbatched one, so the bytes are WriteResult's body inside `[` and `]`:
+//
+//	[{"result":{"data":<payload>}}]
+//
+// The status is 200 (getHTTPStatusCode of one result), with Content-Type application/json and Vary,
+// as on an unbatched answer. Cache-Control is always the app's private default: createContext never
+// makes a request with a `batch` query value cacheable (`!req.query?.batch`), so responseMeta sets no
+// Cache-Control and applyApiRequestPolicy's private default stands. The caller computes payload with
+// no cache TTL (so its format is chosen as for an answer that is not edge-cacheable). Like WriteResult,
+// it keeps no reference to payload once it returns.
+func WriteBatchResult(w http.ResponseWriter, payload []byte) {
+	h := w.Header()
+	h.Set("Content-Type", "application/json")
+	h.Set("Cache-Control", apipolicy.PrivateCacheControl())
+	h.Set("Vary", Vary)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(`[{"result":{"data":`))
+	_, _ = w.Write(payload)
+	_, _ = w.Write([]byte(`}}]`))
 }

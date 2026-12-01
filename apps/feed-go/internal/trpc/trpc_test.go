@@ -289,3 +289,21 @@ func TestResponsesCarryTRPCVary(t *testing.T) {
 		}
 	}
 }
+
+// WriteBatchResult writes a batch of one result as tRPC's resolveResponse writes it: the payload in
+// `[{"result":{"data":` … `}}]`, status 200, Content-Type, the private Cache-Control and Vary.
+func TestWriteBatchResult(t *testing.T) {
+	w := httptest.NewRecorder()
+	WriteBatchResult(w, []byte(`{"json":{"items":[],"nextCursor":null}}`))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d, want 200", w.Code)
+	}
+	if got, want := w.Body.String(), `[{"result":{"data":{"json":{"items":[],"nextCursor":null}}}}]`; got != want {
+		t.Fatalf("body %s, want %s", got, want)
+	}
+	for k, want := range map[string]string{"Content-Type": "application/json", "Cache-Control": "max-age=0, private, no-cache", "Vary": "trpc-accept, accept"} {
+		if got := w.Header().Values(k); len(got) != 1 || got[0] != want {
+			t.Errorf("%s = %q, want [%q]", k, got, want)
+		}
+	}
+}

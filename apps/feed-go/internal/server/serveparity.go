@@ -241,9 +241,13 @@ type parityReplay struct {
 	// headers are a REST route's served response headers (computed.headers), for the REST header
 	// comparison; nil on the tRPC routes.
 	headers []v1models.Header
-	// body is the served request's body, replayed as it came (site search's POST; nil elsewhere: the
-	// GET routes have none).
+	// body is the served request's body, replayed as it came (site search's POST, a single-call
+	// model.getAll batch's POST; nil elsewhere: the GET routes have none).
 	body []byte
+	// batch marks the replay of an answered single-call model.getAll batch (trpc_batch.go): method,
+	// url, header and body are the batch's as it came, so Node answers the same batch, and its
+	// one-element array is unwrapped before the comparison (ttl is nil: a batch is never cacheable).
+	batch bool
 	// indexBefore is the site-search churn check's first read: each index the served request's backend
 	// call read, with its updatedAt just before that call (readIndexStamps; nil when not read or a read
 	// failed). Read only with FEED_GO_SEARCH_PARITY_FACET_COUNTS on.
@@ -299,8 +303,14 @@ func (s *Server) sampledParity(r *http.Request, endpoint string, c *computed, vi
 		cached:   c.cached,
 		headers:  slices.Clone(c.headers),
 	}
-	if r.URL.User != nil {
-		u := *r.URL.User
+	if b := batchCallOf(r.Context()); b != nil && b.synthetic {
+		// The batch as it came, not the unbatched GET computed from it.
+		rep.batch = true
+		rep.method, rep.url, rep.header = b.orig.Method, *b.orig.URL, b.orig.Header.Clone()
+		rep.body = bytes.Clone(b.body)
+	}
+	if rep.url.User != nil {
+		u := *rep.url.User
 		rep.url.User = &u
 	}
 	rep.crawler, rep.crawlerDecided = crawlerDecision(r.Context())
@@ -504,7 +514,16 @@ func (s *Server) replay(ctx context.Context, rep *parityReplay) string {
 			Data json.RawMessage `json:"data"`
 		} `json:"result"`
 	}
-	if err := json.Unmarshal(rec.body.Bytes(), &env); err != nil || env.Result == nil || len(env.Result.Data) == 0 {
+	nodeBody := rec.body.Bytes()
+	if rep.batch {
+		// A batch's answer is an array of one result per call: exactly one here.
+		var items []json.RawMessage
+		if err := json.Unmarshal(nodeBody, &items); err != nil || len(items) != 1 {
+			return ParityBadBody
+		}
+		nodeBody = items[0]
+	}
+	if err := json.Unmarshal(nodeBody, &env); err != nil || env.Result == nil || len(env.Result.Data) == 0 {
 		return ParityBadBody
 	}
 	goBody := rep.goBody
@@ -518,7 +537,10 @@ func (s *Server) replay(ctx context.Context, rep *parityReplay) string {
 	}
 	c := &computed{payload: goBody, ttl: rep.ttl, trivial: rep.trivial, cached: rep.cached}
 	out := s.compareAnswer(ctx, sel, sink, c, env.Result.Data, nodeHeaders, sel.HeaderSet(), nil)
-	s.captureParity(rep, env.Result.Data, nodeHeaders, out)
+	if !rep.batch {
+		// A batch is not captured: the capture records an unbatched request.
+		s.captureParity(rep, env.Result.Data, nodeHeaders, out)
+	}
 	return ParityCompared
 }
 

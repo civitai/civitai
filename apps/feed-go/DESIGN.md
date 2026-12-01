@@ -489,7 +489,9 @@ the authenticated viewer or for nobody.
   `cookie` for any session cookie name (the REST routes' list), else `none`. This separates the
   signed-out and signed-in Node-path routes' traffic from the transport routes'. It counts only what a
   weighted route sends here (its feed-go share), never the share that goes to the Node app. Metric only: a client
-  that sends `X-Replaced-Path` itself moves a count, nothing else.
+  that sends `X-Replaced-Path` itself moves a count, nothing else. A request naming `batch` on the
+  `model.getAll` route is also counted after its answer by outcome
+  (`feed_go_trpc_batch_total{feed_endpoint,outcome,reason}`, §15.8.1).
 - The viewer id comes **only** from the `sub` of a session token whose ES256 signature verifies
   against the auth hub's JWKS, with the same checks as `packages/civitai-auth/src/verify.ts`:
   algorithm pinned (never taken from the token), issuer, expiry, no `aud`, not a `swap` token,
@@ -1447,7 +1449,9 @@ with what Go served (site search: §18.6 "Serve-side parity").
 - **Upstream and viewer.** The replay goes through the fallback proxy code to the same Node app as the
   route's hand-backs (the tRPC routes: `FEED_GO_FALLBACK_URL`; the model routes:
   `FEED_GO_V1_FALLBACK_URL`, `ServeParity.V1Upstream`; site search: `FEED_GO_SEARCH_FALLBACK_URL`,
-  `ServeParity.SearchUpstream`, POST with the served request's body; a route whose target is unset
+  `ServeParity.SearchUpstream`, POST with the served request's body; an answered single-call
+  `model.getAll` batch, §15.8.1, as the batch came, its POST body included, and Node's one-element
+  array unwrapped before the comparison; a route whose target is unset
   is not replayed), never to another, but its own instance, so its failures are counted as its outcome,
   never in `feed_go_fallback_proxy_errors_total`. It carries the original's headers,
   cookies included, so Node resolves the same session and computes for the same viewer; the
@@ -3730,6 +3734,85 @@ per endpoint, `sum by (feed_endpoint) (rate(feed_go_fallback_total{mode="serve",
 with `sum by (feed_endpoint) (feed_go_serve_in_flight)`. A gallery `bulkhead` rate that rises when
 model.getAll is served means the shared pool is too small for both: turn the switch off and size it
 first.
+
+### 15.8.1 A batch of one call (`FEED_GO_TRPC_SERVE_SINGLE_BATCH`, default off)
+
+`model.getAll` is in the web client's `NEVER_BATCH_PROCEDURES`, yet a share of the signed-in requests
+on `/api/trpc/model.getAll` arrive as a tRPC batch holding exactly one call, as a GET or a POST.
+(The current bundle's batch links set no `methodOverride`, and tRPC v11's batch links split a long
+batch rather than switch it to POST, so where the POSTs come from is not settled here.) Off, every
+request naming `batch` is handed back as before: a GET as `input-envelope` (`trpc.ParseInput`'s
+`ErrBatched`), a POST as `method`. With the switch on (it needs `FEED_GO_SERVE_MODEL_GETALL`, and the
+process refuses to start without it), the single-call shape is computed and answered here; every other
+shape is handed back.
+
+**What Node does** (tRPC 11.17, `@trpc/server/src/unstable-core-do-not-import/http/`):
+
+- `src/pages/api/trpc/[trpc].ts` builds the handler with `allowMethodOverride: true`, so a query may
+  arrive as a POST (`resolveResponse.ts`'s `TYPE_ACCEPTED_METHOD_MAP_WITH_METHOD_OVERRIDE`: query
+  `['GET', 'POST']`), and `maxBatchSize`.
+- `contentType.ts` `jsonContentTypeHandler`: a batch is `searchParams.get('batch') === '1'` exactly
+  (`batch=true` is an unbatched call whose input is the inputs object); the path is split on `,`; a GET
+  reads `input` from the query, a POST `req.json()` (in the pages adapter, Next's parsed body
+  re-stringified); the inputs must be an object (else 400), and each call takes the key of its index
+  (another key is ignored). The handler matches a Content-Type starting with `application/json`
+  (case-sensitive); a POST without one is `UNSUPPORTED_MEDIA_TYPE` (415). A `trpc-accept` header, or
+  `application/jsonl` in Accept, asks for the streamed batch (JSON lines).
+- `resolveResponse.ts`, the non-streamed batch branch: `JSON.stringify(transformTRPCResponse(config,
+  results))`, an array with one item per call, each serialized as the unbatched answer is
+  (`transformer.ts` maps the items one by one). One success is therefore
+  `[{"result":{"data":<envelope>}}]`, status 200 (`getHTTPStatusCode.ts`: one status for the batch, 207
+  when the calls' differ), headers `content-type: application/json` and `vary: trpc-accept, accept`.
+  An error inside the batch is `[{"error":<shape>}]` with the error's status. A malformed inputs
+  object is a batch error too (`[{"error":…"Unexpected end of JSON input"…}]`, 400); a malformed POST
+  body is Next's own 400 before tRPC.
+- `src/server/createContext.ts`: `cacheable = !session?.user && !req.query?.batch && …`. A batch is
+  never edge-cacheable, signed out included, so its Cache-Control is the private default
+  (`applyApiRequestPolicy`) and its body may be devalue for a capable client.
+
+**What is answered**: a GET or POST with exactly one `batch=1` (and a query Go's parser reads as
+URLSearchParams does: no `;`, no malformed escape), on exactly `/api/trpc/model.getAll` (no comma list,
+no escaped path), no streamed-batch header, and an inputs object with the single key `"0"` whose value
+is an object (no other key, no duplicate, nothing after it). A GET carries it in exactly one `input`
+query value, with no body and no Content-Type but JSON; a POST in its body (at most 1 MiB, the site
+search bound), with exactly one Content-Type starting with `application/json` (case-sensitive, as
+tRPC's match), media type `application/json`, no charset but UTF-8, no Content-Encoding, and no
+`input` in its query. The one call is computed as the unbatched GET with `input=<the call's envelope>`
+is (`singleBatchRequest` builds that request: the same headers, cookie included, so a session and a
+signed-out viewer resolve exactly as unbatched), with no cache TTL (`modelGetAllTTL`), and written as
+`[{"result":{"data":<payload>}}]` (`trpc.WriteBatchResult`): status 200, `Content-Type:
+application/json`, the private Cache-Control, `Vary`.
+
+**What is handed back** (the request as it came: method, query and body), under:
+
+| reason | when |
+|---|---|
+| `trpc-batch-shape` | a `batch` value other than one `1`; a query Go and URLSearchParams could read differently; a path other than the procedure's; a GET without exactly one `input`, with a body, or with a non-JSON Content-Type; a POST naming `input` in its query; inputs that are not an object with the single key `"0"` holding an object (two calls, another key, a duplicate, trailing bytes, malformed JSON in a GET's `input`) |
+| `trpc-batch-body` | a POST whose Content-Type is not as above, that carries a Content-Encoding, whose body is over 1 MiB (Node reads up to 17 MB), or whose body is not JSON |
+| `trpc-batch-stream` | a `trpc-accept` header, or `application/jsonl` in Accept (the streamed batch is not written here) |
+| `trpc-batch-method` | a method other than GET or POST |
+| `trpc-batch-cacheable` | the computation returned a cache TTL for a batch. Never expected; a guard on the route/compute seam |
+
+Every error of an answered shape's computation is handed back too, under its own reason (`origin`,
+`model-cursor`, `input-envelope`, …): none of the unbatched route's fixed answers (§6.3.1, §15.2.17,
+§15.2.20, the origin 401) is written for a batch, since a batch's error is an array. The one exception
+is the region block's 451, which the app answers before tRPC runs, a batch included (§6). A comma-list
+path never reaches the route: the public mux routes only `/api/trpc/model.getAll`.
+
+**Counted** on `feed_go_trpc_batch_total{feed_endpoint="model-getall",outcome,reason}`: outcome
+`answered`, `region_blocked` or `handed_back` (by the fallback reason; `none` otherwise), with the switch
+off too (then every request is `handed_back` under the reason it always had). The hand-backs are on
+`feed_go_fallback_total` as well, and the four request-decided reasons are seeded there.
+
+**Compared**: an answered batch's serve-parity replay (§7.2) sends the Node app the batch as it came
+(method, query, body, headers) and compares the one element of Node's array with the payload served,
+and Node's headers with the batch's (a Node answer that is not a one-element array is `bad_body`). The
+Node shadow sampler never samples a batch (`feed-go-shadow.ts` refuses `req.query.batch`), so the
+replay is the only comparison of these answers. Neither is written to the eval capture (§19.6), which
+records unbatched requests.
+
+**Not covered**: with `FEED_GO_HANDBACK_OFF` naming the route, a batch's hand-back would be that 503,
+written for one unbatched query.
 
 ## 16. `GET /api/v1/models` and `GET /api/v1/models/[id]` (REST, shadow; served only behind `FEED_GO_SERVE_V1_MODELS`, default off)
 

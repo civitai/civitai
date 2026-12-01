@@ -342,6 +342,12 @@ type Server struct {
 	// route. Off, every request there is the `model-getall-off` fallback (proxied to the Node app)
 	// before anything is computed or a serve slot taken.
 	ServeModelGetAll bool
+	// TRPCServeSingleBatch is FEED_GO_TRPC_SERVE_SINGLE_BATCH (default off; needs ServeModelGetAll): on
+	// the public model.getAll route, a tRPC batch of exactly one call (`?batch=1`, GET with the input
+	// in the query or POST with it in the body) is computed as the unbatched GET is and answered in
+	// tRPC's batch envelope; every other request naming `batch` is handed back under a trpc-batch-*
+	// reason (trpc_batch.go, DESIGN.md §15.8.1). Off, a batch is handed back as before.
+	TRPCServeSingleBatch bool
 	// PersonalHotLead reads the `personal-hot-lead` flag per viewer (personal_lead.go); nil = every
 	// request that flag could lead is the model-getall-personal-hot-lead-unknown fallback.
 	PersonalHotLead UserFlagReader
@@ -801,15 +807,22 @@ func (s *Server) computeModelGetAll(ctx context.Context, r *http.Request) (*comp
 		return nil, err
 	}
 	out := &computed{value: ans.Value, trivial: ans.Trivial, viewerClass: feedViewerClass(user, crawler)}
-	if user == nil && !crawler {
-		// createContext: cacheable without a session user (a banned user still has one) and without a
-		// verified crawler.
-		out.ttl = &trpc.SignedOutTTL
-	}
+	out.ttl = modelGetAllTTL(ctx, user, crawler)
 	if err := out.encode(ctx); err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+// modelGetAllTTL is createContext's cache policy for a model.getAll answer: cacheable (SignedOutTTL)
+// without a session user (a banned user still has one), without a verified crawler, and without a
+// `batch` query value (`!req.query?.batch`): an answered single-call batch (singleBatchServed) is never
+// cacheable, signed out included. nil otherwise.
+func modelGetAllTTL(ctx context.Context, user *auth.SessionUser, crawler bool) *trpc.CacheTTL {
+	if user != nil || crawler || singleBatchServed(ctx) {
+		return nil
+	}
+	return &trpc.SignedOutTTL
 }
 
 // prepareModelGetAllViewer is computeModelGetAll up to the handler call, with the session user it
@@ -1403,6 +1416,10 @@ func (s *Server) ServeModelGetAllHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.computeModelsFn != nil {
 		fn = s.computeModelsFn
 	}
+	if batched(r.URL) {
+		s.serveModelGetAllBatch(w, r, off, fn)
+		return
+	}
 	s.serve(w, r, EndpointModelGetAll, ProcedureModelGetAll, off, fn)
 }
 
@@ -1525,6 +1542,16 @@ func (s *Server) serveLabelled(w http.ResponseWriter, r *http.Request, endpoint,
 			err = s.errOriginFor(r)
 		}
 	}
+	// A request naming `batch` on the model.getAll route (nil elsewhere); synthetic: an answered
+	// single-call batch, whose r is the unbatched GET built from its one call (trpc_batch.go).
+	batch := batchCallOf(r.Context())
+	synthetic := batch != nil && batch.synthetic
+	if err == nil && synthetic && c.ttl != nil {
+		// createContext never caches a batch: an answer computed with a TTL had its format chosen for
+		// an edge-cacheable answer (computed.encode), so it is not written as the batch's.
+		c.release()
+		c, err = nil, fallback.New(ReasonTRPCBatchCacheable)
+	}
 	if err == nil {
 		// An answer that loaded no row is `served_empty`, as in the shadow path, so the per-served-call
 		// figures cover only answers that did the work.
@@ -1533,7 +1560,12 @@ func (s *Server) serveLabelled(w http.ResponseWriter, r *http.Request, endpoint,
 			served = "served_empty"
 		}
 		w.Header().Set(ServedByHeader, ServedByGo)
-		trpc.WriteResult(w, c.payload, c.ttl)
+		if synthetic {
+			trpc.WriteBatchResult(w, c.payload)
+		} else {
+			trpc.WriteResult(w, c.payload, c.ttl)
+		}
+		batch.note(BatchOutcomeAnswered, nil)
 		s.noteWriteFormat(ctx, endpoint, c)
 		// The serve-side parity sample (off by default) copies what it compares before the release;
 		// its replay starts only after the answer is written and never touches w.
@@ -1542,26 +1574,42 @@ func (s *Server) serveLabelled(w http.ResponseWriter, r *http.Request, endpoint,
 		setOutcome(span, served)
 		s.Metrics.Requests.WithLabelValues(endpoint, "serve", served).Inc()
 		tracing.Observe(ctx, s.Metrics.Duration.WithLabelValues(endpoint, "serve", served), time.Since(start).Seconds())
-		s.startParity(replay)                          //nolint:contextcheck // the replay runs after the answer, on the server's background context (Close cancels it): it must outlive the request
-		s.sampleServeCapture(r, endpoint, viewer, nil) //nolint:contextcheck // the capture finishes after the answer, on the server's background context
+		s.startParity(replay) //nolint:contextcheck // the replay runs after the answer, on the server's background context (Close cancels it): it must outlive the request
+		if !synthetic {
+			// An answered batch is not captured: the capture records an unbatched request.
+			s.sampleServeCapture(r, endpoint, viewer, nil) //nolint:contextcheck // the capture finishes after the answer, on the server's background context
+		}
 		return
 	}
+	// The region block is answered before tRPC runs, a batch included (writeRegionBlocked).
 	if s.answerRegionBlocked(ctx, span, start, w, endpoint, err) {
+		batch.note(BatchOutcomeRegionBlocked, nil)
 		return
 	}
-	// r, not ctx, carries the devalue mark (set above, after the span).
-	if s.answerFeedUnavailable(ctx, span, start, w, endpoint, procedure, trpc.DevalueWrite(r.Context(), nil), err) {
-		return
+	// An answered batch's other errors are never written here: each answer below is the one an
+	// unbatched query gets, and a batch's is an array (with its own status), so it is handed back.
+	if !synthetic {
+		// r, not ctx, carries the devalue mark (set above, after the span).
+		if s.answerFeedUnavailable(ctx, span, start, w, endpoint, procedure, trpc.DevalueWrite(r.Context(), nil), err) {
+			return
+		}
+		if s.answerTRPCFixed(ctx, span, start, w, endpoint, procedure, trpc.DevalueWrite(r.Context(), nil), err) {
+			return
+		}
 	}
-	if s.answerTRPCFixed(ctx, span, start, w, endpoint, procedure, trpc.DevalueWrite(r.Context(), nil), err) {
-		return
-	}
+	batch.note(BatchOutcomeHandedBack, err)
 	if !s.serveFallback(ctx, span, start, endpoint, err) {
 		return
 	}
 	if s.Fallback == nil && !s.EvalMode {
 		w.Header().Set(ServedByHeader, ServedByGo)
 		trpc.WriteError(w, procedure, &trpc.Error{Code: "INTERNAL_SERVER_ERROR", HTTPStatus: 503, Message: "unavailable"})
+		return
+	}
+	if synthetic {
+		// The batch as it came (method, query and body), not the GET computed from it, with this
+		// request's context.
+		s.handBack(s.Fallback, w, batch.orig.WithContext(r.Context()), endpoint, err)
 		return
 	}
 	// The original request (and its context): the budget bounded only this service's own compute.

@@ -91,6 +91,11 @@ type Config struct {
 	// route (`/api/trpc/model.getAll`). Off, every request there is the `model-getall-off` fallback,
 	// proxied to the Node app unchanged.
 	ServeModelGetAll bool
+	// TRPCServeSingleBatch is FEED_GO_TRPC_SERVE_SINGLE_BATCH (default off): on the public model.getAll
+	// route, answer a tRPC batch of exactly one call (`?batch=1`, GET or POST) in tRPC's batch envelope;
+	// every other batch shape is handed back under a trpc-batch-* reason. Needs FEED_GO_SERVE_MODEL_GETALL
+	// (Load refuses it alone: nothing would be computed).
+	TRPCServeSingleBatch bool
 	// GetAllServeInputIDs / GetAllServeInputFollowed are FEED_GO_GETALL_SERVE_INPUT_IDS and
 	// FEED_GO_GETALL_SERVE_INPUT_FOLLOWED (each default off): compute a model.getAll request with
 	// `ids` / `followed` (DESIGN.md §15.2.4). Off, it is the `input-ids` / `input-followed` fallback, as
@@ -645,6 +650,7 @@ func Load() (*Config, error) {
 		LoadingOpenToAll:                 boolEnv("FEED_GO_GENERATION_LOADING_OPEN_TO_ALL", true),
 		Pprof:                            boolEnv("FEED_GO_PPROF", false),
 		ServeModelGetAll:                 boolEnv("FEED_GO_SERVE_MODEL_GETALL", false),
+		TRPCServeSingleBatch:             boolEnv("FEED_GO_TRPC_SERVE_SINGLE_BATCH", false),
 		ServeInfinite:                    boolEnv("FEED_GO_SERVE_INFINITE", false),
 		HandBackOff:                      setEnv("FEED_GO_HANDBACK_OFF"),
 		InfiniteServeSortRandom:          boolEnv("FEED_GO_INFINITE_SERVE_SORT_RANDOM", false),
@@ -857,6 +863,9 @@ func Load() (*Config, error) {
 	}
 	if c.BearerLastUsedWrite && c.APIKeyWriteDatabaseURL == "" {
 		return nil, errors.New("FEED_GO_BEARER_LAST_USED_WRITE is on without FEED_GO_API_KEY_WRITE_DATABASE_URL")
+	}
+	if c.TRPCServeSingleBatch && !c.ServeModelGetAll {
+		return nil, errors.New("FEED_GO_TRPC_SERVE_SINGLE_BATCH is on without FEED_GO_SERVE_MODEL_GETALL (the batch is computed by the model.getAll route)")
 	}
 	return c, nil
 }

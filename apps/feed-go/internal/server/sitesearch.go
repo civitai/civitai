@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"mime"
 	"net/http"
 	"net/netip"
@@ -846,20 +845,12 @@ func (s *Server) ServeSearchHTTP(w http.ResponseWriter, r *http.Request) {
 // leaves r.Body replayable for the fallback proxy. Past the limit it is `search-body-size` (Node's 413);
 // a read that fails (the client went away) is `canceled`, which is not proxied.
 func bufferSearchBody(r *http.Request) (*http.Request, error) {
-	if r.Body == nil || r.Body == http.NoBody {
-		return r.WithContext(withSearchBody(r.Context(), nil)), nil
-	}
-	buf, err := io.ReadAll(io.LimitReader(r.Body, maxSearchBody+1))
+	r, buf, over, err := bufferBody(r, maxSearchBody)
 	if err != nil {
-		return r, fallback.New("canceled")
+		return r, err
 	}
-	orig := r.Body
 	r = r.WithContext(withSearchBody(r.Context(), buf))
-	r.Body = struct {
-		io.Reader
-		io.Closer
-	}{io.MultiReader(bytes.NewReader(buf), orig), orig}
-	if len(buf) > maxSearchBody {
+	if over {
 		return r, fallback.New("search-body-size")
 	}
 	return r, nil

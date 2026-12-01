@@ -196,6 +196,11 @@ type Metrics struct {
 	// or its cookie twin, signed in); session is cookie when the request names a session cookie
 	// (v1models.HasSessionCookie), else none. Counted before anything else runs, served or not.
 	TRPCEntry *prometheus.CounterVec
+	// TRPCBatch counts the requests naming `batch` on the public model.getAll route (trpc_batch.go), by
+	// outcome (answered, region_blocked, handed_back) and the hand-back's fallback reason (none
+	// otherwise), the switch FEED_GO_TRPC_SERVE_SINGLE_BATCH off included: off, every one is handed
+	// back under the reason it always had.
+	TRPCBatch *prometheus.CounterVec
 	// MetricsFullWait counts the image.getImagesAsPostsInfinite metrics lookups continued to Node's
 	// budget under FEED_GO_AS_POSTS_METRICS_FULL_WAIT (hydrate.MissCompute.MetricsFullWait), by outcome
 	// (feed_go_metrics_full_wait_total: feed_endpoint, outcome, one of hydrate.FullWaitOutcomes). Only
@@ -424,6 +429,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "feed_go_trpc_entry_total",
 			Help: "Requests reaching a public tRPC route, by endpoint, entry (trpc-go: rewritten from /api/trpc-go/<procedure>, X-Replaced-Path set; node-path: sent on /api/trpc/<procedure>) and session (cookie: names a session cookie; none). Counted on arrival, whatever the outcome; it sees only the requests the ingress split sends to this service, never the Node share of a weighted route.",
 		}, []string{EndpointLabel, "entry", "session"}),
+		TRPCBatch: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_trpc_batch_total",
+			Help: "Requests naming `batch` on the public model.getAll route, by outcome: answered (FEED_GO_TRPC_SERVE_SINGLE_BATCH on: a batch of exactly one call, computed and written as a one-element batch), region_blocked (the app's 451, which it answers before tRPC, a batch included), handed_back (to the Node app, or not proxied when the client left: reason canceled), by the hand-back's fallback reason (none for the other outcomes): trpc-batch-shape, trpc-batch-body, trpc-batch-stream, trpc-batch-method for a shape not answered, trpc-batch-cacheable (never expected), any reason the computation of an answered shape fell back on, error for a compute error; with the switch off, the reason the request always had (input-envelope for a GET, method for a POST, model-getall-off). Counted after the answer.",
+		}, []string{EndpointLabel, "outcome", "reason"}),
 		V1ModelsListKey: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_v1_models_list_key_total",
 			Help: "Public GET /api/v1/models requests carrying an API credential (an Authorization header or a token query value) decided with FEED_GO_V1_MODELS_SERVE_CREDENTIAL on, by key class: full (a cached full-scope personal key: handed back), scoped (any other cached key with no write due: answered signed out, unless the query names an own list), miss (no principal-cache entry: handed back), other (no bearer, a provider or service token, a malformed or repeated credential, or a cached entry the app would not answer from the cache: handed back); with FEED_GO_V1_MODELS_SERVE_SIGNED_IN on, a full-scope personal key is full-viewer (its user read: answered as that viewer, or handed back under a v1-models-signed-in-* or v1-models-key-own-list reason), full-no-session (a banned or memorialized user, the moderation account, or with FEED_GO_APIKEY_SESSION_HUB_FETCH a user the auth hub does not know: answered signed out) or full (its user not read here: handed back under its own reason). Counted whatever the outcome.",
@@ -564,13 +573,18 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		m.ShadowPhase, m.ShadowPhaseCPU, m.ShadowPhaseSolo, m.ShadowPhaseSoloWall,
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
 		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.CacheWrites, m.BearerLastUsed, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
-		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.ShadowServable, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession)
+		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.ShadowServable, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.TRPCBatch, m.V1ModelsListKey, m.V1ModelsListSession)
 	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite} {
 		for _, entry := range []string{TRPCEntryTRPCGo, TRPCEntryNodePath} {
 			for _, sess := range []string{TRPCEntrySessionCookie, TRPCEntrySessionNone} {
 				m.TRPCEntry.WithLabelValues(e, entry, sess)
 			}
 		}
+	}
+	m.TRPCBatch.WithLabelValues(EndpointModelGetAll, BatchOutcomeAnswered, BatchReasonNone)
+	m.TRPCBatch.WithLabelValues(EndpointModelGetAll, BatchOutcomeRegionBlocked, BatchReasonNone)
+	for _, r := range slices.Concat(TRPCBatchReasons, []string{"model-getall-off", "input-envelope", "method"}) {
+		m.TRPCBatch.WithLabelValues(EndpointModelGetAll, BatchOutcomeHandedBack, r)
 	}
 	for _, o := range hydrate.FullWaitOutcomes {
 		m.MetricsFullWait.WithLabelValues(EndpointAsPosts, o)
@@ -661,6 +675,8 @@ func RequestFallbackReasons() map[string][]string {
 		"verified-bot", "input-envelope", "input-invalid", "input-unknown-key", "input-ids",
 		"model-cursor", "model-sort-recently-added", "model-collection-id", "model-ids", "input-hidePaid",
 		"input-published-range",
+		// A request naming `batch` that is not the single-call shape (FEED_GO_TRPC_SERVE_SINGLE_BATCH on).
+		ReasonTRPCBatchShape, ReasonTRPCBatchBody, ReasonTRPCBatchStream, ReasonTRPCBatchMethod,
 	}, prefixed("input-", modelfeed.UnsupportedInputKeys()))
 	v1Models := sortedUnion(policy, v1, []string{
 		"v1-models-session-cookie", "v1-models-etag", "v1-models-query-encoding", "v1-models-authed-only",
