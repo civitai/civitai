@@ -1229,7 +1229,6 @@ export class Tracker {
     );
   }
 
-  /** `collectionAiReview` for many rows in one send. */
   public collectionAiReviewMany(rows: Parameters<Tracker['collectionAiReview']>[0][]) {
     const createdAt = new Date();
     return this.trackMany(
