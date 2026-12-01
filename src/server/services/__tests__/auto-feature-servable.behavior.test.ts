@@ -1,7 +1,10 @@
 import { PGlite } from '@electric-sql/pglite';
 import type { Prisma } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { buildCandidatesQuery } from '~/server/services/auto-feature-images.service';
+import {
+  buildCandidatesQuery,
+  withoutUnservable,
+} from '~/server/services/auto-feature-images.service';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -54,7 +57,16 @@ describe('auto-feature candidates and the shared image gate', () => {
       targetCollectionId: TARGET,
       windowDays: 7,
     }) as Prisma.Sql;
-    const { rows } = await db.query<{ imageId: number }>(q.text, q.values as unknown[]);
-    expect(rows.map((r) => r.imageId).sort((a, b) => a - b)).toEqual([CONTROL, VIDEO]);
+    const run = async (sql: Prisma.Sql) =>
+      (await db.query<{ imageId: number }>(sql.text, sql.values as unknown[])).rows;
+    const rows = (await db.query<{ imageId: number; type: string }>(q.text, q.values as unknown[]))
+      .rows;
+    const kept = await withoutUnservable(rows, run);
+    expect(kept.map((r) => r.imageId).sort((a, b) => a - b)).toEqual([CONTROL, VIDEO]);
+  });
+
+  it('treats a row of unknown type as an image, so it must pass the gate', async () => {
+    const run = async () => [] as { imageId: number }[];
+    expect(await withoutUnservable([{ imageId: 1, type: 'unknown' }], run)).toEqual([]);
   });
 });

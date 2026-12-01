@@ -48,8 +48,6 @@ beforeAll(async () => {
     INSERT INTO "Image" (id, "userId", "nsfwLevel", ingestion, poi, minor) VALUES
       (${REVIVED}, 1, 1, 'Scanned', false, false),
       (${FRESH}, 2, 1, 'Scanned', false, false);
-    -- Both pass the shared image gate (auto-feature-servable.behavior.test.ts covers a failing one).
-    CREATE TABLE "KnightsImageGate" AS SELECT id AS "imageId", true AS servable FROM "Image";
 
     -- Submitted long ago, accepted (curated) an hour ago: curatedAt = reviewedAt.
     INSERT INTO "CollectionItem" ("collectionId", "imageId", status, "createdAt", "reviewedAt") VALUES

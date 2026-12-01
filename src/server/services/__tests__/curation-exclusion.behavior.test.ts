@@ -47,7 +47,6 @@ beforeAll(async () => {
     INSERT INTO "User" (id) VALUES (1);
     INSERT INTO "Image" (id, "userId", "nsfwLevel", ingestion, poi, minor)
       SELECT id, 1, 1, 'Scanned', false, false FROM unnest(ARRAY[${IMAGES}]) AS id;
-    CREATE TABLE "KnightsImageGate" AS SELECT id AS "imageId", true AS servable FROM "Image";
     INSERT INTO "CollectionItem" ("collectionId", "imageId", status, "createdAt")
       SELECT ${SOURCE}, id, 'ACCEPTED', now() - interval '1 hour' FROM unnest(ARRAY[${IMAGES}]) AS id;
   `);

@@ -87,6 +87,10 @@ const respondWith = (
   return dbMock.dbRead.$queryRaw.mockImplementation(async (query: unknown) => {
     const sql = (query as { sql?: string })?.sql ?? '';
     if (sql.includes('ImageReaction')) return candidateRows();
+    // Every fixture image passes the shared gate (auto-feature-servable.behavior.test.ts covers one
+    // that does not).
+    if (sql.includes('"KnightsImageGate"'))
+      return candidateRows().map(({ imageId }) => ({ imageId }));
     if (!sql.includes('"CollectionItem"')) throw new Error(`unexpected query: ${sql.slice(0, 80)}`);
 
     const filters = sql.slice(sql.lastIndexOf('FROM'));
@@ -165,6 +169,7 @@ describe('run diagnostics', () => {
           candidate(2, CAPPED_CREATOR, 400),
           candidate(3, CAPPED_CREATOR, 300),
         ];
+      if (sql.includes('"KnightsImageGate"')) return [1, 2, 3].map((imageId) => ({ imageId }));
       return [];
     });
 

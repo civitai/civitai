@@ -224,7 +224,7 @@ export function buildCandidatesQuery({
     )
     -- Only reactions since curation: the score's age clock starts at curatedAt, so counting older
     -- reactions would let a re-curated image carry its whole history into a fresh decay window.
-    SELECT c."imageId", i."userId", c."collectionId", c."curatedAt",
+    SELECT c."imageId", i."userId", c."collectionId", c."curatedAt", i.type::text AS type,
            (SELECT count(*) FROM "ImageReaction" r
             WHERE r."imageId" = c."imageId" AND r."createdAt" >= c."curatedAt") AS reactions
     FROM cand c
@@ -246,15 +246,34 @@ export function buildCandidatesQuery({
         WHERE existing."collectionId" = ${targetCollectionId}
           AND existing."imageId" = c."imageId"
       )
-      -- The shared image gate's answer, read from the view rather than restated; no row is not
-      -- servable. Videos keep their path: the gate's content rules are image-only.
-      AND (
-        i.type::text <> 'image'
-        OR EXISTS (
-          SELECT 1 FROM "KnightsImageGate" g WHERE g."imageId" = c."imageId" AND g.servable
-        )
-      )
   `;
+}
+
+// The view evaluates per row: probed by id it is cheap, but as an EXISTS inside the candidate query
+// the planner evaluates far more of it (over 30s on prod). Hence a lookup after, in small batches.
+const SERVABLE_BATCH = 100;
+
+export const buildServableSql = (imageIds: number[]) => Prisma.sql`
+  SELECT u.id AS "imageId" FROM unnest(${imageIds}::int[]) AS u(id)
+  JOIN "KnightsImageGate" g ON g."imageId" = u.id
+  WHERE g.servable`;
+
+/**
+ * `rows` without images the shared image gate ("KnightsImageGate") does not mark servable; no gate
+ * row is not servable. Videos keep their path: the gate's content rules are image-only.
+ */
+export async function withoutUnservable<T extends { imageId: number; type: string }>(
+  rows: T[],
+  query: (sql: Prisma.Sql) => Promise<{ imageId: number }[]> = (sql) => dbRead.$queryRaw(sql)
+) {
+  // Anything not known to be video or audio is treated as an image, so it must pass the gate.
+  const isImage = (r: T) => r.type !== 'video' && r.type !== 'audio';
+  const images = rows.filter(isImage).map((r) => r.imageId);
+  const servable = new Set<number>();
+  for (let i = 0; i < images.length; i += SERVABLE_BATCH)
+    for (const r of await query(buildServableSql(images.slice(i, i + SERVABLE_BATCH))))
+      servable.add(r.imageId);
+  return rows.filter((r) => !isImage(r) || servable.has(r.imageId));
 }
 
 async function fetchCandidates(args: {
@@ -263,10 +282,20 @@ async function fetchCandidates(args: {
   windowDays: number;
 }) {
   const rows = await dbRead.$queryRaw<
-    { imageId: number; userId: number; collectionId: number; curatedAt: Date; reactions: bigint }[]
+    {
+      imageId: number;
+      userId: number;
+      collectionId: number;
+      curatedAt: Date;
+      type: string;
+      reactions: bigint;
+    }[]
   >(buildCandidatesQuery(args));
 
-  return rows.map((r) => ({ ...r, reactions: Number(r.reactions) }));
+  return (await withoutUnservable(rows)).map(({ type: _type, ...r }) => ({
+    ...r,
+    reactions: Number(r.reactions),
+  }));
 }
 
 /**
