@@ -417,6 +417,15 @@ type Config struct {
 	// AuthHubInternalURL is AUTH_HUB_INTERNAL_URL (same var as the Node app): where that fetch goes when
 	// set; unset, it goes to the token's issuer (AUTH_JWT_ISSUER).
 	AuthHubInternalURL string
+	// APIKeySessionHubFetch is FEED_GO_APIKEY_SESSION_HUB_FETCH (default off): on a session-cache miss
+	// (or a cleared entry) for an API key's user, read the user from the auth hub by user id as the Node
+	// app does (getSessionUserById; auth.Resolver.HubByID) instead of falling back (`session-cache-miss`).
+	// The fetch goes to AUTH_HUB_INTERNAL_URL, else AUTH_JWT_ISSUER, with AuthInternalToken. Never wired
+	// in eval mode, or without the secret or a hub base (the miss then falls back as with it off).
+	APIKeySessionHubFetch bool
+	// AuthInternalToken is AUTH_INTERNAL_TOKEN (same var as the Node app, which presents it on the same
+	// call), read only with APIKeySessionHubFetch. Never logged: only whether it is set.
+	AuthInternalToken string
 	// BearerLastUsedWrite is FEED_GO_BEARER_LAST_USED_WRITE (default off): make the hourly API-key
 	// `lastUsedAt` write the app makes (auth.APIKeys.LastUsed: its Redis claim, then the row update, fire
 	// and forget) and answer, instead of falling back (`bearer-last-used`). Needs FEED_GO_BEARER_AUTH
@@ -694,6 +703,9 @@ func Load() (*Config, error) {
 	c.RevocationMarkerCache = envSwitchOn(os.Getenv("SESSION_REVOCATION_CACHE"))
 	c.SessionHubFetch = boolEnv("FEED_GO_SESSION_HUB_FETCH", false)
 	c.AuthHubInternalURL = os.Getenv("AUTH_HUB_INTERNAL_URL")
+	if c.APIKeySessionHubFetch = boolEnv("FEED_GO_APIKEY_SESSION_HUB_FETCH", false); c.APIKeySessionHubFetch {
+		c.AuthInternalToken = os.Getenv("AUTH_INTERNAL_TOKEN")
+	}
 	if c.BearerLastUsedWrite = boolEnv("FEED_GO_BEARER_LAST_USED_WRITE", false); c.BearerLastUsedWrite {
 		c.APIKeyWriteDatabaseURL = os.Getenv("FEED_GO_API_KEY_WRITE_DATABASE_URL")
 	}

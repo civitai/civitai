@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -82,10 +83,18 @@ type Resolver struct {
 	// fetch the session user from the auth hub (Hub) as the Node path does, instead of falling back
 	// (`session-cache-miss`). A failed fetch still falls back: `session-hub-invalid` where Node would
 	// resolve the session as invalid, `session-hub-unavailable` where it would be unavailable
-	// (authhub.Reason). An API key's miss is not fetched: Node reads it by user id with the service
-	// secret (getSessionUserById), a different hub call.
+	// (authhub.Reason). An API key's miss is fetched by HubByID instead, under its own switch.
 	HubFetch bool
 	Hub      *authhub.Client
+	// HubByID, when set (FEED_GO_APIKEY_SESSION_HUB_FETCH, default off), reads an API key's user that
+	// the session cache does not hold (a miss, or a cleared entry) from the auth hub by user id, as
+	// getBearerTokenUser's getSessionUserById does (packages/civitai-auth/src/session-client.ts:217-253),
+	// instead of falling back (`session-cache-miss`, `session-cache-cleared`). The hub's "no such user"
+	// (authhub.ErrNoUser) is Node's null: the key stands for no session, signed out. Any other failed
+	// fetch falls back `session-hub-by-id-unavailable` (Node answers signed out there too, but the
+	// session may be fine: the app decides). A sample read never fetches (`session-cache-miss`). nil:
+	// every such miss falls back as before.
+	HubByID *authhub.ByID
 }
 
 // ModerationAccountUsername is MODERATION_ACCOUNT_USERNAME (packages/civitai-auth).
@@ -193,11 +202,27 @@ func (r *Resolver) resolve(ctx context.Context, req *http.Request) (*SessionUser
 	return u, nil
 }
 
+// user is the session user an API key's userId stands for: getSessionUserById. (nil, nil) is the
+// hub's "no such user" (HubByID only): no session.
 func (r *Resolver) user(ctx context.Context, id int) (*SessionUser, error) {
 	m, ok := r.cachedSession(ctx, id)
-	if !ok {
+	if ok {
+		u, err := SessionUserFrom(id, m)
+		// readCachedUser reads a cleared entry as a miss, which getSessionUserById fetches.
+		if fallback.Reason(err) != "session-cache-cleared" || r.HubByID == nil || sampleRead(ctx) {
+			return u, err
+		}
+	} else if r.HubByID == nil || sampleRead(ctx) {
 		return nil, fallback.New("session-cache-miss")
 	}
+	m, err := r.HubByID.Identity(ctx, id)
+	switch {
+	case errors.Is(err, authhub.ErrNoUser):
+		return nil, nil
+	case err != nil:
+		return nil, fallback.Wrap("session-hub-by-id-unavailable", err)
+	}
+	// The hub's user is read as a cached one, so its id must still be the key's user's.
 	return SessionUserFrom(id, m)
 }
 
