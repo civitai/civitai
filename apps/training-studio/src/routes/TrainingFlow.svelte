@@ -272,22 +272,10 @@
   });
   const matureCount = $derived(
     trainsPairs
-      ? readyPairs.filter(
-          (p) => isMatureNsfwLevel(p.before.nsfwLevel) || isMatureNsfwLevel(p.after?.nsfwLevel)
+      ? readyPairs.filter((p) =>
+          isMatureNsfwLevel(higherNsfwRating(p.before.nsfwLevel, p.after?.nsfwLevel))
         ).length
       : images.filter(isImgMature).length
-  );
-  // A pair counts once, at the higher of its two ratings. A dataset with v2 verdicts counts mature
-  // by verdict, not upload rating, so it gets no breakdown.
-  const matureRatings = $derived(
-    (trainsPairs
-      ? ratingBreakdown(
-          readyPairs.map((p) => higherNsfwRating(p.before.nsfwLevel, p.after?.nsfwLevel))
-        )
-      : images.some((i) => i.v2Mature !== undefined)
-      ? []
-      : ratingBreakdown(images.filter(isTrainable).map((i) => i.nsfwLevel))
-    ).filter((r) => r.mature)
   );
 
   // The blobs the submit sends (buildTrainingRuns / pairItems), keyed order-free.
@@ -341,6 +329,20 @@
   });
   const reviewMatureCount = $derived(
     ratedMature?.key === datasetKey ? ratedMature.count : matureCount
+  );
+  // A pair counts once, at the higher of its two ratings. A dataset counted by v2 verdict (the
+  // server's count for pairs, each image's for singles) gets no breakdown: the letters may disagree.
+  const matureRatings = $derived(
+    (trainsPairs
+      ? ratedMature?.key === datasetKey
+        ? []
+        : ratingBreakdown(
+            readyPairs.map((p) => higherNsfwRating(p.before.nsfwLevel, p.after?.nsfwLevel))
+          )
+      : images.some((i) => i.v2Mature !== undefined)
+      ? []
+      : ratingBreakdown(images.filter(isTrainable).map((i) => i.nsfwLevel))
+    ).filter((r) => r.mature)
   );
 
   // Review holds Start until the orchestrator would take every dataset file, for the dataset it was made for.
