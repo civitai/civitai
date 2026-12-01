@@ -1229,6 +1229,16 @@ export class Tracker {
     );
   }
 
+  /** `collectionAiReview` for many rows in one send. */
+  public collectionAiReviewMany(rows: Parameters<Tracker['collectionAiReview']>[0][]) {
+    const createdAt = new Date();
+    return this.trackMany(
+      'collectionAiReviewEvents',
+      rows.map((values) => ({ ...values, applied: values.applied ? 1 : 0, createdAt })),
+      { skipActorMeta: true }
+    );
+  }
+
   public retoolAudit(values: {
     action: string;
     privileged: boolean;

@@ -1,0 +1,107 @@
+import { describe, expect, it } from 'vitest';
+import { VectorReadError } from '@civitai/shared/vector-read';
+import { runSelector, type SelectorDeps } from '~/server/services/curation-selector.service';
+
+// Synthetic head and policy, not real weights: class "a" reads dim 0, class "b" dim 1; "b" pre-empts.
+const config = {
+  head: JSON.stringify({ classes: ['a', 'b'], dimensions: 2, W: [4, 0, 0, 0, 4, 0] }),
+  policy: JSON.stringify({ classes: ['b'], minProb: 0.9 }),
+  excludedTagIds: '900001',
+};
+
+const CONTROL = 1; // passes the gate, has a vector, scores "a": stays picked
+const GATE_FAILED = 2;
+const NO_VECTOR = 3;
+const PREEMPT = 4;
+const candidates = [CONTROL, GATE_FAILED, NO_VECTOR, PREEMPT].map((imageId) => ({ imageId }));
+
+function fakes(over: Partial<SelectorDeps> = {}) {
+  const calls = { vectorIds: [] as number[][], written: [] as number[][], audit: [] as unknown[] };
+  const deps: SelectorDeps = {
+    gateKept: async (ids) => new Set(ids.filter((id) => id !== GATE_FAILED)),
+    readVectors: async (ids) => {
+      calls.vectorIds.push(ids);
+      return new Map([
+        [CONTROL, [1, 0]],
+        [PREEMPT, [0, 1]],
+      ]);
+    },
+    writeExclusions: async (ids) => {
+      calls.written.push(ids);
+      return ids.map((imageId) => ({ imageId }));
+    },
+    audit: async (rows) => {
+      calls.audit.push(...rows);
+    },
+    config,
+    ...over,
+  };
+  return { deps, calls };
+}
+
+const run = (flag: boolean | null, deps: SelectorDeps, dryRun = false) =>
+  runSelector(candidates, flag, { dryRun, collectionId: 107, userId: 42, deps });
+const ids = (r: { candidates: { imageId: number }[] }) => r.candidates.map((c) => c.imageId);
+
+describe('runSelector', () => {
+  it('flag true: drops gate-failed, no-vector and pre-empted candidates; writes only pre-empts', async () => {
+    const { deps, calls } = fakes();
+    const r = await run(true, deps);
+    expect(ids(r)).toEqual([CONTROL]);
+    expect(r).toMatchObject({
+      status: 'ran',
+      gateFailed: 1,
+      noVector: 1,
+      preempted: 1,
+      written: 1,
+    });
+    expect(calls.written).toEqual([[PREEMPT]]);
+    // The gate-failed id is never sent to Qdrant.
+    expect(calls.vectorIds).toEqual([[CONTROL, NO_VECTOR, PREEMPT]]);
+  });
+
+  it('flag null: gate only; no Qdrant read, no head, no rows', async () => {
+    const { deps, calls } = fakes();
+    const r = await run(null, deps);
+    expect(ids(r)).toEqual([CONTROL, NO_VECTOR, PREEMPT]);
+    expect(r).toMatchObject({ status: 'ran', gateFailed: 1, noVector: 0, preempted: 0 });
+    expect(calls.vectorIds).toEqual([]);
+    expect(calls.written).toEqual([]);
+  });
+
+  it('flag false (the kill): returns the candidates untouched and calls nothing', async () => {
+    const { deps, calls } = fakes({
+      gateKept: () => Promise.reject(new Error('gate read on kill')),
+    });
+    const r = await run(false, deps);
+    expect(r).toEqual({ status: 'off', candidates });
+    expect(calls.audit).toEqual([]);
+  });
+
+  it('a Qdrant timeout skips the run and writes nothing', async () => {
+    const { deps, calls } = fakes({
+      readVectors: () => Promise.reject(new VectorReadError('timeout')),
+    });
+    const r = await run(true, deps);
+    expect(r).toMatchObject({ status: 'skip', reason: 'vector-read-failed' });
+    expect(calls.written).toEqual([]);
+    expect(calls.audit).toEqual([]);
+  });
+
+  it('dry run: audits every decision unapplied, returns the candidates unchanged, writes nothing', async () => {
+    const { deps, calls } = fakes();
+    const r = await run(true, deps, true);
+    expect(ids(r)).toEqual([CONTROL, GATE_FAILED, NO_VECTOR, PREEMPT]);
+    expect(r).toMatchObject({ gateFailed: 1, noVector: 1, preempted: 1, written: 0 });
+    expect(calls.written).toEqual([]);
+    expect(calls.audit).toHaveLength(4);
+    expect(calls.audit.every((a) => (a as { applied: boolean }).applied === false)).toBe(true);
+  });
+
+  it('missing private config skips rather than running without the gate', async () => {
+    const { deps } = fakes({ config: { ...config, excludedTagIds: undefined } });
+    expect(await run(null, deps)).toMatchObject({ status: 'skip', reason: 'unconfigured' });
+    const noHead = fakes({ config: { ...config, head: undefined } }).deps;
+    expect(await run(true, noHead)).toMatchObject({ status: 'skip', reason: 'unconfigured' });
+  });
+});

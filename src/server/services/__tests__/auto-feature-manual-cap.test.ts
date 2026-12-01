@@ -235,6 +235,27 @@ describe('curation exclusion in the run', () => {
   });
 });
 
+describe('curation selector in the run', () => {
+  // No CURATION_* config in tests, so a live selector cannot judge the candidates.
+  it('a live selector that cannot run skips the whole run rather than picking unjudged', async () => {
+    block.metadata = metadata({ dryRun: false, selectorDryRun: false });
+    respondWith([]);
+    const result = await runAutoFeatureImages();
+
+    expect(result).toEqual({ reason: 'selector-unconfigured' });
+    expect(dbMock.dbWrite.collectionItem.createMany).not.toHaveBeenCalled();
+  });
+
+  it('a dry-run selector leaves the run picking as before (the control)', async () => {
+    block.metadata = metadata({ selectorDryRun: true });
+    respondWith([]);
+    const result = await runAutoFeatureImages();
+
+    expect(result).toMatchObject({ selector: { status: 'skip', dryRun: true } });
+    expect(pickedUserIds(result)).toEqual([CAPPED_CREATOR, OTHER_CREATOR]);
+  });
+});
+
 describe('buildWindowCountsQuery', () => {
   const sql = (capWindowDays = 30) =>
     (buildWindowCountsQuery({ targetCollectionId: 107, capWindowDays }) as { sql: string }).sql;

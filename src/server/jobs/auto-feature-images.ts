@@ -1,6 +1,8 @@
 import { AUTO_FEATURE_JOB_DATE_KEY } from '~/server/common/auto-feature';
+import { notifyModAlert } from '~/server/common/mod-alert';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { logToAxiom } from '~/server/logging/client';
+import { REDIS_KEYS, redis } from '~/server/redis/client';
 import { runAutoFeatureImages } from '~/server/services/auto-feature-images.service';
 import { createJob, getJobDate } from './job';
 
@@ -41,8 +43,51 @@ export const autoFeatureImages = createJob('auto-feature-images', '20 * * * *', 
       blockedByRunCap: result.blocked.creatorRun,
       blockedByCreatorCap: result.blocked.creatorWindow,
       blockedByCollectionCap: result.blocked.collectionWindow,
-      payload: { excluded: result.excluded, exclusionFlag: result.exclusionFlag },
+      payload: {
+        excluded: result.excluded,
+        exclusionFlag: result.exclusionFlag,
+        selector: result.selector,
+      },
     });
 
+  await trackSelectorZeroRuns(result);
   return result;
 });
+
+type RunResult = Awaited<ReturnType<typeof runAutoFeatureImages>>;
+const ZERO_RUNS_TTL_SECONDS = 7 * 24 * 60 * 60;
+
+/**
+ * Pages when two runs in a row with a live curation selector picked nothing: a selector run that
+ * skipped (`selector-*`) or one that judged and left no picks. Any run that picks resets the count;
+ * a dry-run or killed selector leaves it alone.
+ */
+export async function trackSelectorZeroRuns(
+  result: RunResult,
+  deps = {
+    incr: async () => {
+      const key = REDIS_KEYS.HOMEBLOCKS.AUTO_FEATURE_SELECTOR_ZERO_RUNS;
+      const n = await redis.incrBy(key, 1);
+      await redis.expire(key, ZERO_RUNS_TTL_SECONDS);
+      return n;
+    },
+    reset: () => redis.del(REDIS_KEYS.HOMEBLOCKS.AUTO_FEATURE_SELECTOR_ZERO_RUNS),
+    page: notifyModAlert,
+  }
+) {
+  const skipped = 'reason' in result && result.reason.startsWith('selector-');
+  const live = 'picked' in result && result.selector.status === 'ran' && !result.selector.dryRun;
+  if ('picked' in result && result.picked > 0) {
+    await deps.reset();
+    return;
+  }
+  if (!skipped && !live) return;
+  const n = await deps.incr();
+  if (n === 2)
+    await deps.page(
+      'Auto-feature: curation selector picked nothing twice',
+      `Two consecutive auto-feature runs with the selector live picked zero images (last: ${
+        skipped ? (result as { reason: string }).reason : 'judged, nothing left'
+      }). Turning curation-exclusion-auto-feature off is the kill.`
+    );
+}

@@ -6,6 +6,7 @@ import {
   readAutoFeatureExclusionFlag,
   withoutExcluded,
 } from '~/server/services/curation-exclusion.service';
+import { runSelector } from '~/server/services/curation-selector.service';
 import { getFeaturedCollectionsState } from '~/server/jobs/refresh-featured-collections-eligibility';
 import { CollectionItemStatus, HomeBlockType } from '~/shared/utils/prisma/enums';
 import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
@@ -364,7 +365,18 @@ export async function runAutoFeatureImages({
   ]);
 
   const exclusionFlag = await readAutoFeatureExclusionFlag();
-  const { candidates, excluded } = await withoutExcluded(fetched, exclusionFlag);
+  const { candidates: unexcluded, excluded } = await withoutExcluded(fetched, exclusionFlag);
+
+  const dryRun = dryRunOverride ?? config.dryRun;
+  const selection = await runSelector(unexcluded, exclusionFlag, {
+    dryRun: dryRun || config.selectorDryRun,
+    collectionId: config.collectionId,
+    userId: autoFeatureUserId,
+  });
+  // A live selector that could not judge this run's candidates must not let them through unjudged.
+  if (selection.status === 'skip' && !(dryRun || config.selectorDryRun))
+    return { reason: `selector-${selection.reason}` as const };
+  const { candidates, ...selector } = selection;
 
   // Derived from the clock rather than stored, so a missed run doesn't park the rotation on one
   // collection: any two consecutive runs land on different offsets.
@@ -379,7 +391,6 @@ export async function runAutoFeatureImages({
     rotationOffset,
   });
 
-  const dryRun = dryRunOverride ?? config.dryRun;
   const summary = {
     dryRun,
     windowDays: config.windowDays,
@@ -388,6 +399,7 @@ export async function runAutoFeatureImages({
     candidates: fetched.length,
     excluded,
     exclusionFlag,
+    selector: { ...selector, dryRun: dryRun || config.selectorDryRun },
     // What the caps were applied to, and what they refused. A short run is legitimate — the caps
     // doing their job — but it is otherwise indistinguishable from the job not running at all,
     // which is the shape of a 79-hour outage nobody noticed in August.
