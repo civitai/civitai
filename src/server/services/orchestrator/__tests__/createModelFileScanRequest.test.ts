@@ -1005,6 +1005,7 @@ describe('createImageIngestionRequest video frame sampling', () => {
 
   it.each([
     ['probed long, reported short', 240, 60, 'long'],
+    ['probed long, reported longer', 120, 240, 'long'],
     ['both short', 60, 80, 'short'],
   ])('keeps the usual path when %s', async (_, probed, reported, path) => {
     reportedDuration(reported);
@@ -1016,6 +1017,7 @@ describe('createImageIngestionRequest video frame sampling', () => {
       expect(first).toEqual(todaysFirstExtraction);
       expect(rest).toHaveLength(1);
       expect(lastSampleSeconds(rest[0].input, probed)).toBeGreaterThanOrEqual(probed * 0.95);
+      expect(lastSampleSeconds(rest[0].input, probed)).toBeLessThanOrEqual(probed);
     } else {
       expect(rest).toEqual([]);
       expect(first.input.uniqueThreshold).toBe(1);
