@@ -48,7 +48,10 @@ export function ProfilePageCustomization({ userId }: { userId: number }) {
   const sidebarColor = data.pageTheme?.sidebar?.color ?? null;
   // The sidebar's gradient starts at its colour and darkens, so read its ink at the top.
   const sidebarInk = profileCardInk(sidebarColor, 100, scheme);
-  if (!background && !card && !sidebarColor) return null;
+  const reactionsOpacity = data.pageTheme?.reactions?.opacity;
+  const reactions =
+    reactionsOpacity != null ? profileCardBackground(themePanel[scheme], reactionsOpacity) : null;
+  if (!background && !card && !sidebarColor && !reactions) return null;
 
   const rules = [
     card &&
@@ -69,6 +72,9 @@ export function ProfilePageCustomization({ userId }: { userId: number }) {
       `[data-subnav],[data-profile-bar]{background-color:${bar}!important;backdrop-filter:blur(8px);${inkVars(
         barInk
       )}${mantineInk}}`,
+    // The image cards' own background is their reaction box: the picture covers the rest.
+    reactions &&
+      `[data-profile-content] [data-images-card]{background-color:${reactions}!important}`,
     // Wider gutters so the background frames the content; panels frost it lightly, so it still shows.
     background &&
       '[data-profile-content]{padding-left:24px;padding-right:24px}:root{--profile-card-blur:blur(2px)}',

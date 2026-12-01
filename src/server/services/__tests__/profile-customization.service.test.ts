@@ -6,6 +6,7 @@ import { dealCopyCheckFor } from '~/server/services/__tests__/deal-file-copy.fak
 /**
  * The redesign's members-only page customisation: who may set it, what a visitor is shown, and
  * "Set as background". Membership is the owner's hub session tier, so these answer from it.
+ * Members-only is the profile redesign's decision (#9693); every pageTheme key follows it.
  */
 
 // The hub's by-id read, per user, so a check against the viewer instead of the owner reads the wrong tier.
@@ -62,6 +63,21 @@ describe('assertPageCustomizationAllowed', () => {
 
   it('treats the sidebar colour as members-only too', async () => {
     await expect(save({ pageTheme: { sidebar: { color: '#1b2a4a' } } })).rejects.toThrow(
+      /for members/
+    );
+  });
+
+  it('treats the reaction boxes opacity as members-only too, but lets a lapsed member keep theirs', async () => {
+    await expect(save({ pageTheme: { reactions: { opacity: 70 } } })).rejects.toThrow(
+      /for members/
+    );
+    dbMock.dbWrite.userProfile.findUnique.mockResolvedValue({
+      backgroundImageId: null,
+      sfwBackgroundImageId: null,
+      pageTheme: { reactions: { opacity: 70 } },
+    } as never);
+    await expect(save({ pageTheme: { reactions: { opacity: 70 } } })).resolves.toBeUndefined();
+    await expect(save({ pageTheme: { reactions: { opacity: 50 } } })).rejects.toThrow(
       /for members/
     );
   });
@@ -175,6 +191,19 @@ describe('getProfileCustomization', () => {
     expect(visitor.pageTheme).toEqual({ sidebar: { color: '#1b2a4a' } });
     const owner = await getProfileCustomization({ userId: OWNER, viewerId: OWNER });
     expect(owner.stored?.pageTheme).toEqual({ sidebar: { color: '#1b2a4a' } });
+  });
+
+  it('returns a reaction boxes opacity set on its own, to visitors and to the owner to edit', async () => {
+    tier = 'gold';
+    stored({
+      backgroundImageId: null,
+      backgroundImage: null,
+      pageTheme: { reactions: { opacity: 60 } },
+    });
+    const visitor = await getProfileCustomization({ userId: OWNER, viewerId: VISITOR });
+    expect(visitor.pageTheme).toEqual({ reactions: { opacity: 60 } });
+    const owner = await getProfileCustomization({ userId: OWNER, viewerId: OWNER });
+    expect(owner.stored?.pageTheme).toEqual({ reactions: { opacity: 60 } });
   });
 
   it('ignores a stored theme that is not the allowed shape', async () => {

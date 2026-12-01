@@ -145,6 +145,8 @@ export const showcaseItemSchema = z.object({
 
 export const profileAboutMaxLength = 5000;
 
+export const profileReactionsOpacityMin = 40;
+
 // No colour means the theme's own panel colour, at the opacity given.
 const profileThemeColorSchema = z
   .object({
@@ -156,8 +158,9 @@ const profileThemeColorSchema = z
   })
   .refine((theme) => theme.color != null || theme.opacity != null, 'Pick a colour or an opacity');
 /**
- * A member's card colours, per theme (light mode falls back to dark when it has none), and the
- * sidebar's own colour, which the cards' colour never touches.
+ * A member's card colours, per theme (light mode falls back to dark when it has none), the
+ * sidebar's own colour, which the cards' colour never touches, and the opacity of the image cards'
+ * reaction boxes in both themes.
  */
 export const profilePageThemeSchema = z.object({
   dark: profileThemeColorSchema.optional(),
@@ -167,8 +170,17 @@ export const profilePageThemeSchema = z.object({
       color: z.string().regex(/^#[0-9a-f]{6}$/i),
     })
     .optional(),
+  reactions: z
+    .object({
+      opacity: z.number().int().min(profileReactionsOpacityMin).max(100),
+    })
+    .optional(),
 });
 export type ProfilePageTheme = z.infer<typeof profilePageThemeSchema>;
+/** The theme to store, or null once nothing is left in it. */
+export function pageThemeOrNull(theme: ProfilePageTheme) {
+  return theme.dark || theme.light || theme.sidebar || theme.reactions ? theme : null;
+}
 export type ProfileThemeMode = 'dark' | 'light';
 const profileAboutAllowedTags = [
   'p',

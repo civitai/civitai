@@ -7,6 +7,7 @@ import type {
 import * as z from 'zod';
 import type { ShowcaseItemSchema } from '~/server/schema/user-profile.schema';
 import {
+  pageThemeOrNull,
   profilePageThemeSchema,
   profilePinnedItemsLimit,
   showcaseItemSchema,
@@ -86,7 +87,8 @@ export async function assertPageCustomizationAllowed({
       const prev = storedTheme?.[mode];
       return !!next && (next.color !== prev?.color || next.opacity !== prev?.opacity);
     }) ||
-    (!!pageTheme?.sidebar && pageTheme.sidebar.color !== storedTheme?.sidebar?.color);
+    (!!pageTheme?.sidebar && pageTheme.sidebar.color !== storedTheme?.sidebar?.color) ||
+    (!!pageTheme?.reactions && pageTheme.reactions.opacity !== storedTheme?.reactions?.opacity);
 
   const raises =
     setsImage(backgroundImage, stored?.backgroundImageId) ||
@@ -257,8 +259,7 @@ export async function imagesHiddenFromModerator(userId: number) {
 /** A stored theme, or null when it is missing or not the shape the schema allows. */
 function parsePageTheme(value: unknown): ProfilePageTheme | null {
   const parsed = profilePageThemeSchema.safeParse(value);
-  const { dark, light, sidebar } = parsed.success ? parsed.data : {};
-  return parsed.success && (dark || light || sidebar) ? parsed.data : null;
+  return parsed.success ? pageThemeOrNull(parsed.data) : null;
 }
 
 /** A stored pinned list, keeping only entries of the allowed shape, at most the limit. */
