@@ -9,9 +9,8 @@ export type SkyBand = (typeof SKY_BANDS)[number];
 
 /**
  * Local start of each band in minutes after midnight, in cycle order; a band runs until the next
- * starts. The one source for the tree recipe and the page. Set from Boise's December sun (MST all
- * month): sunrise 7:58 (Dec 1) to 8:18 (Dec 31), sunset 5:06-5:18 PM (timeanddate.com,
- * sunrise-sunset.org). Dawn opens about 45 min before sunrise; night falls about 45 min after sunset.
+ * starts. The one source for the tree recipe and the page. Dawn opens about 45 min before December
+ * sunrise; night falls about 45 min after sunset.
  */
 const BAND_STARTS: { band: SkyBand; minute: number }[] = [
   { band: 'dawn', minute: 7 * 60 + 15 },

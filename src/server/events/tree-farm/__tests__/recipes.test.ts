@@ -9,7 +9,12 @@ describe('tree recipes', () => {
     it(`${recipe.key} fills every variable and keeps its size`, () => {
       for (let i = 0; i < 200; i++) {
         const step = recipe.buildStep(Math.random, SKY_BANDS[i % SKY_BANDS.length]);
-        const input = step.input as { prompt: string; width: number; height: number; seed: number };
+        const input = step.input as unknown as {
+          prompt: string;
+          width: number;
+          height: number;
+          seed: number;
+        };
         expect(input.prompt).not.toMatch(/\{\w+\}/);
         expect(input.width).toBe(recipe.width);
         expect(input.height).toBe(recipe.height);

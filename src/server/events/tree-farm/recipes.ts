@@ -2,8 +2,7 @@ import type { ImageGenStepTemplate } from '@civitai/orchestration-client';
 import type { SkyBand } from '~/shared/utils/north-pole-time';
 
 /**
- * How a Tree Farm tree is generated: MiniMax H3 (Justin's pick from the tree style trials), with the
- * sky drawn for the North Pole time band the tree will be staged in. Every tree draws each variable
+ * How a Tree Farm tree is generated: MiniMax H3, with the sky drawn for the North Pole time band the tree will be staged in. Every tree draws each variable
  * afresh: a fixed prompt with only a new seed gives near-identical trees.
  */
 export type TreeRecipe = {

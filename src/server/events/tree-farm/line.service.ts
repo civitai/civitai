@@ -5,6 +5,7 @@ import { constants } from '~/server/common/constants';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { redis } from '~/server/redis/client';
+import { claimOnce } from '~/server/redis/claim-once';
 import { bustFetchThroughCache, fetchThroughCache } from '~/server/utils/cache-helpers';
 import { publishedPlacementImageWhere } from '~/server/selectors/placement-image.selector';
 import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
@@ -20,7 +21,13 @@ import {
   TREE_LINE_SLOTS,
   TREE_LOAD_IN_MS,
 } from '~/shared/constants/treefarm2026.constants';
-import { areOrnamentNotesOn, countOrnaments, isTreeLineOn, shipsAt } from './tree-farm.service';
+import {
+  areOrnamentNotesOn,
+  countOrnaments,
+  isTreeLineOn,
+  ornamentOnImageSql,
+  shipsAt,
+} from './tree-farm.service';
 import { ACTIVE_TREE_RECIPE, recipeLabel } from './recipes';
 import type { SkyBand } from '~/shared/utils/north-pole-time';
 import { bandsNearest, northPoleClock, skyBandAt } from '~/shared/utils/north-pole-time';
@@ -53,6 +60,7 @@ const keys = {
   heartbeat: `${EVENT}:line:heartbeat`,
   alert: (type: string) => `${EVENT}:line:alert:${type}`,
   freshTrees: `${EVENT}:line:fresh-trees`,
+  shipOnRead: `${EVENT}:line:ship-on-read`,
 } as const;
 
 type AlertType = 'bufferLow' | 'breaker' | 'dayCap' | 'generationFailed';
@@ -100,10 +108,6 @@ const officialUser = {
   username: 'CivitaiOfficial',
   isModerator: false,
 } as SessionUser;
-
-// ---------------------------------------------------------------------------
-// Generation
-// ---------------------------------------------------------------------------
 
 async function submitTrees(now: Date) {
   if (await redis.get(keys.breaker as never)) return { submitted: 0, paused: true };
@@ -270,10 +274,6 @@ async function collectTrees() {
     }
   }
 }
-
-// ---------------------------------------------------------------------------
-// The line
-// ---------------------------------------------------------------------------
 
 /** The CivitaiOfficial "Fresh Trees" collection, created on first use. */
 async function freshTreesCollectionId() {
@@ -485,6 +485,7 @@ export async function runTreeFarmLine(now = new Date()) {
 
   if (now >= TREE_FARM_2026_ENDS_AT) {
     const result = await shipDueTrees({ endOfEvent: true });
+    await repairShipped();
     return { ended: true, ...result };
   }
 
@@ -517,10 +518,6 @@ export async function getLineHealth() {
   return raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
 }
 
-// ---------------------------------------------------------------------------
-// Reading the line
-// ---------------------------------------------------------------------------
-
 const LINE_CACHE_KEY = `${EVENT}:line:view` as const;
 
 type LineTreeRow = {
@@ -547,8 +544,7 @@ async function readLine() {
     SELECT t.id AS "treeId", t.slot, t."imageId", t."postId", t.status, t."fullAt",
       i.url, i.width, i.height, i."nsfwLevel", i.type::text AS type,
       (SELECT COUNT(*)::int FROM "Placement" p
-       WHERE p.surface = 'sticker' AND p."targetType" = 'image' AND p."targetId" = t."imageId"
-         AND p.status = 'approved') AS ornaments
+       WHERE ${ornamentOnImageSql(Prisma.raw('t."imageId"'))}) AS ornaments
     FROM "EventTree" t JOIN "Image" i ON i.id = t."imageId"
     WHERE t.event = ${EVENT} AND t.status IN ('line', 'full')
     ORDER BY t.slot
@@ -565,22 +561,29 @@ export async function bustLineCache() {
   await bustFetchThroughCache(LINE_CACHE_KEY).catch(() => null);
 }
 
+/** Fleet-wide, so ship-on-read costs the primary one pass per window, not one per poll. */
+const SHIP_ON_READ_EVERY_S = 3;
+
+async function shipOnRead() {
+  if (!(await claimOnce(keys.shipOnRead as never, SHIP_ON_READ_EVERY_S))) return;
+  const { shipped, staged } = await shipDueTrees();
+  if (shipped || staged) await bustLineCache();
+}
+
 /**
- * The line as the event page polls it. Also ships what is due (fire-and-forget, under row locks
- * with SKIP LOCKED), so a watched tree ships ~TREE_LOAD_IN_MS after it fills rather than at the
- * next job tick. Never generates: only the job submits.
+ * The line as the event page polls it. Also ships what is due (fire-and-forget, at most once per
+ * SHIP_ON_READ_EVERY_S across all readers), so a watched tree ships ~TREE_LOAD_IN_MS after it
+ * fills rather than at the next job tick. Never generates: only the job submits.
  */
 export async function getLine() {
   if (isTreeLineOn() && Date.now() < TREE_FARM_2026_ENDS_AT.getTime())
-    void shipDueTrees()
-      .then(({ shipped, staged }) => (shipped || staged ? bustLineCache() : undefined))
-      .catch((error) =>
-        logToAxiom({
-          name: 'treefarm.ship-on-read',
-          type: 'error',
-          message: (error as Error).message,
-        })
-      );
+    void shipOnRead().catch((error) =>
+      logToAxiom({
+        name: 'treefarm.ship-on-read',
+        type: 'error',
+        message: (error as Error).message,
+      })
+    );
 
   const line = await fetchThroughCache(LINE_CACHE_KEY, readLine, { ttl: 5 });
   return {

@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { constants } from '~/server/common/constants';
 import { dbWrite } from '~/server/db/client';
 import { bustFetchThroughCache } from '~/server/utils/cache-helpers';
@@ -30,10 +31,23 @@ import {
 
 const EVENT = TREE_FARM_2026_EVENT;
 
+/** A Placement `p` that is an ornament on the tree image: what fills a tree. */
+export const ornamentOnImageSql = (imageId: Prisma.Sql) =>
+  Prisma.sql`p.surface = 'sticker' AND p."targetType" = 'image' AND p."targetId" = ${imageId}
+    AND p.status = 'approved'`;
+
+/** A Placement `p` that used this ornament's day, in any status: a taken-down one still did. */
+const hungTodaySql = (placerId: Prisma.Sql, cosmeticId: Prisma.Sql) =>
+  Prisma.sql`p."placerId" = ${placerId}
+    AND p.free = true
+    AND p."createdAt" >= date_trunc('day', now() AT TIME ZONE 'UTC')
+    AND p.data ->> 'waiver' = ${EVENT_WAIVER}
+    AND p.data ->> 'event' = ${EVENT}
+    AND (p.data ->> 'cosmeticId')::int = ${cosmeticId}`;
+
 /**
- * Class key for the per-placer advisory lock. Every tree-farm write that decides on a placer's own
- * history (an ornament's once-a-day rule, the starter claim) takes it FIRST, then any row lock.
- * Distinct from the free tier's 0x74ee0001/2 (free-placement.service.ts).
+ * Class key for the per-placer advisory lock: taken before any row lock (placeOrnament takes it,
+ * then the tree row). Distinct from the free tier's 0x74ee0001/2 (free-placement.service.ts).
  */
 export const TREE_FARM_PLACER_LOCK = 0x74ee0010;
 const LOCK_TIMEOUT = '3s';
@@ -151,16 +165,12 @@ export async function placeOrnament({ placerId, imageId, data, hasTrack }: Place
     const ornaments = await countOrnaments(tx, imageId);
     if (ornaments >= TREE_CAPACITY) throw throwBadRequestError('This tree is full');
 
-    // Any status: a taken-down ornament still used its day.
     const [hungToday] = await tx.$queryRaw<{ hung: boolean }[]>`
       SELECT EXISTS (
-        SELECT 1 FROM "Placement" p
-        WHERE p."placerId" = ${placerId}
-          AND p.free = true
-          AND p."createdAt" >= date_trunc('day', now() AT TIME ZONE 'UTC')
-          AND p.data ->> 'waiver' = ${EVENT_WAIVER}
-          AND p.data ->> 'event' = ${EVENT}
-          AND (p.data ->> 'cosmeticId')::int = ${cosmetic.id}
+        SELECT 1 FROM "Placement" p WHERE ${hungTodaySql(
+          Prisma.sql`${placerId}`,
+          Prisma.sql`${cosmetic.id}`
+        )}
       ) AS hung
     `;
     if (hungToday?.hung) throw throwBadRequestError("You've already hung that ornament today");
@@ -228,9 +238,7 @@ export async function placeOrnament({ placerId, imageId, data, hasTrack }: Place
 /** Approved sticker placements on one image. Inside a tree's row lock it is the slot count. */
 export async function countOrnaments(client: Pick<typeof dbWrite, '$queryRaw'>, imageId: number) {
   const [row] = await client.$queryRaw<{ n: number }[]>`
-    SELECT COUNT(*)::int AS n FROM "Placement"
-    WHERE surface = 'sticker' AND "targetType" = 'image' AND "targetId" = ${imageId}
-      AND status = 'approved'
+    SELECT COUNT(*)::int AS n FROM "Placement" p WHERE ${ornamentOnImageSql(Prisma.sql`${imageId}`)}
   `;
   return row?.n ?? 0;
 }
@@ -247,13 +255,7 @@ export async function getMyTreeFarm(userId: number) {
     SELECT DISTINCT ON (c.id) c.id AS "cosmeticId",
       uc."claimKey" = ${`${EVENT}:starter`} AS starter,
       EXISTS (
-        SELECT 1 FROM "Placement" p
-        WHERE p."placerId" = ${userId}
-          AND p.free = true
-          AND p."createdAt" >= date_trunc('day', now() AT TIME ZONE 'UTC')
-          AND p.data ->> 'waiver' = ${EVENT_WAIVER}
-          AND p.data ->> 'event' = ${EVENT}
-          AND (p.data ->> 'cosmeticId')::int = c.id
+        SELECT 1 FROM "Placement" p WHERE ${hungTodaySql(Prisma.sql`${userId}`, Prisma.raw('c.id'))}
       ) AS "hungToday"
     FROM "UserCosmetic" uc
     JOIN "Cosmetic" c ON c.id = uc."cosmeticId"

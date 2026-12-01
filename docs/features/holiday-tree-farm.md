@@ -23,8 +23,9 @@ CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
   `data.ornament = true`. Each one is an approved, free `Placement` on the tree image, marked
   `data.waiver = 'event'`, so the existing overlays and hover cards draw it and it never counts
   against the free sticker allowance or the team remix waiver.
-- **Trees only.** Ornaments are refused on ordinary images, in comment stickers and in chat, and left
-  out of the sticker pickers. A tree takes ornaments only.
+- **Trees only.** Ornaments are refused on ordinary images, in comment stickers and in chat. A tree
+  takes ornaments only. The sticker balances behind the general pickers still list owned ornaments;
+  hiding them there is front-end work.
 - **Once a day per ornament.** Owning an ornament lets a player hang it once per UTC day; nothing is
   consumed. Several different ornaments from one player may go on one tree.
 - **20 per tree**, decided under the tree's row lock; a full tree is frozen while it loads.
@@ -42,6 +43,8 @@ CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
 - A full tree ships about a minute after it fills: the event page's read ships what is due, and the
   job is the backstop. Shipping adds the tree to Fresh Trees, publishes the post, and stamps
   `shipDoneAt`; the job finishes any ship that stopped part way.
+- Sky bands follow Boise's December sun (MST all month; sunrise 7:58 to 8:18, sunset 5:06 to 5:18 PM):
+  dawn 07:15, day 08:45, dusk 16:45, night 18:00.
 - Staging prefers a tree for the current band and falls back to the nearest band, so a dry band never
   leaves a slot empty.
 

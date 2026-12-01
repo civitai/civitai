@@ -33,9 +33,6 @@ CREATE TABLE IF NOT EXISTS "EventTree" (
       CHECK (("slot" IS NOT NULL) = ("status" IN ('line', 'full')))
 );
 
--- For a database that has the table from an earlier draft of this file.
-ALTER TABLE "EventTree" ADD COLUMN IF NOT EXISTS "shipDoneAt" TIMESTAMP(3);
-
 CREATE UNIQUE INDEX IF NOT EXISTS "EventTree_imageId_key" ON "EventTree"("imageId");
 CREATE INDEX IF NOT EXISTS "EventTree_event_status_idx" ON "EventTree"("event", "status");
 -- Two trees can never hold one slot.

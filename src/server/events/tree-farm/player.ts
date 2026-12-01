@@ -6,9 +6,7 @@ import {
 } from '~/shared/constants/treefarm2026.constants';
 
 /**
- * Who may play the Tree Farm, against the user row aliased `u`: one predicate for hanging
- * ornaments, the starter claim, the boards and the milestone claims, so they cannot disagree.
- * Good standing (not banned, deleted, excluded from events or participation-banned) and not muted;
+ * Who may play the Tree Farm, against the user row aliased `u`. Good standing (not banned, deleted, excluded from events or participation-banned) and not muted;
  * with TREE_FARM_2026_NEW_ACCOUNTS_ALLOWED off, also older than the event or above the score tier.
  * Its only bound values are integers and code constants.
  */

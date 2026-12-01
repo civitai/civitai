@@ -276,13 +276,12 @@ export async function createStickerPlacement({
   free = false,
   spendType,
 }: CreateStickerPlacement) {
-  // `data` stays the pose every reader draws, so a moving sticker is drawn where it starts by
-  // anything that does not know about tracks, and the size check below sees the real start.
-  // A Tree Farm tree takes ornaments only, by its own rule, before any space is read: the tree
-  // post's own space is `off`, so nothing on a tree ever reaches the paths below.
+  // A tree takes ornaments by its own rule only; its post space is `off`, so the paths below would refuse it.
   const tree = await findEventTreeByImage(imageId);
   if (tree) return placeOrnament({ placerId, imageId, data: requested, hasTrack: !!track });
 
+  // `data` stays the pose every reader draws, so a moving sticker is drawn where it starts by
+  // anything that does not know about tracks, and the size check below sees the real start.
   const data = track ? { ...requested, ...trackStartPose(track) } : requested;
   const space = await resolvePlacementSpaceFor({
     surface: SURFACE,
