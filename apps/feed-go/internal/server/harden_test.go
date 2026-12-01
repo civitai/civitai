@@ -741,15 +741,17 @@ func TestMetricsEndpointLabelIsFeedEndpoint(t *testing.T) {
 	// feed_go_eval_capture_unresolved_total included; 26: feed_go_feed_retry_total (seeded on infinite);
 	// 27: feed_go_shadow_servable_total (seeded on site-search); 28: feed_go_metrics_full_wait_total
 	// (seeded on as-posts); 29: feed_go_parity_long_refused_total (seeded on infinite, model-getall, v1-models and v1-images);
-	// 30, 31: feed_go_search_parity_index_reads_total and feed_go_search_parity_churn_total (seeded on
-	// site-search); 32-35: the page-prefetch shadow families feed_go_ssr_shadow_compare_total,
+	// 30-33: the page-prefetch shadow families feed_go_ssr_shadow_compare_total,
 	// feed_go_ssr_shadow_field_diffs_total, feed_go_ssr_shadow_response_total and
-	// feed_go_ssr_shadow_compare_viewer_total; 36: feed_go_trpc_entry_total (seeded on the three tRPC
-	// endpoints); 37: feed_go_v1_models_list_key_total (seeded on v1-models); 38:
-	// feed_go_v1_models_list_session_total (seeded on v1-models); 39: feed_go_feed_hydrate_retry_total
-	// (seeded on as-posts); 40: feed_go_v1_images_query_token_total (seeded on v1-images).
-	if checked != 40 {
-		t.Fatalf("checked %d per-endpoint families, want 40 (a family was renamed or lost)", checked)
+	// feed_go_ssr_shadow_compare_viewer_total; 34: feed_go_trpc_entry_total (seeded on the three tRPC
+	// endpoints); 35: feed_go_v1_models_list_key_total (seeded on v1-models); 36:
+	// feed_go_v1_models_list_session_total (seeded on v1-models); 37: feed_go_feed_hydrate_retry_total
+	// (seeded on as-posts); 38: feed_go_v1_images_query_token_total (seeded on v1-images). Not gathered
+	// (no series seeded): feed_go_search_parity_index_reads_total and feed_go_search_parity_churn_total,
+	// site search's serve-parity churn check, now that site search is not replayed (its Node
+	// implementation is deleted).
+	if checked != 38 {
+		t.Fatalf("checked %d per-endpoint families, want 38 (a family was renamed or lost)", checked)
 	}
 }
 

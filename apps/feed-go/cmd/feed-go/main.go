@@ -231,8 +231,9 @@ func searchProfanityChecker(ctx context.Context, cfg *config.Config, sc config.S
 	return c, nil
 }
 
-// searchPassthroughFlag is the Flipt flag the Node app's `/api/search/*` passes a response through
-// unparsed under (FLIPT_FEATURE_FLAGS.SITE_SEARCH_PASSTHROUGH, isSiteSearchPassthroughOn).
+// searchPassthroughFlag is the Flipt flag the Node app's `/api/search/*` passed a response through
+// unparsed under (FLIPT_FEATURE_FLAGS.SITE_SEARCH_PASSTHROUGH). Node's implementation of the route is
+// deleted (DESIGN.md §20.3); this service is the flag's only reader now.
 const searchPassthroughFlag = "site-search-passthrough"
 
 // searchPassthroughSwitch reads searchPassthroughFlag in the background with

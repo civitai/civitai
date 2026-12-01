@@ -225,8 +225,9 @@ REST endpoint's shadow also needs
 `NEXT_PUBLIC_IMAGE_LOCATION` (the same edge URL prefix the Node app publishes); it builds
 `metadata.nextPage` as the production Node app does (`https://<host>`).
 
-The site search's serve-side parity replay (`POST /api/search/*`, under
-`FEED_GO_SERVE_PARITY_SAMPLE_RATE`) counts a replay whose only difference is a count over the same
+The site search's serve-side parity replay is off: its Node implementation is deleted (DESIGN.md
+§20.3), so `site-search` is not in `ParityEndpoints`. While it ran (`POST /api/search/*`, under
+`FEED_GO_SERVE_PARITY_SAMPLE_RATE`), it counted a replay whose only difference is a count over the same
 hits as `membership`. With `FEED_GO_SEARCH_PARITY_FACET_COUNTS=true` (default off) such a replay is
 `facet_counts` instead only when every index the request read moved between a read of its
 `updatedAt` just before the served backend call and one after Node's answer (the search backend's own

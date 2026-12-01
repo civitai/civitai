@@ -493,8 +493,10 @@ func TestPublicMuxMountsSearchWithItsUpstream(t *testing.T) {
 	if code := statusOf(PublicMux(s), searchToolsPath); code != http.StatusNotFound {
 		t.Fatalf("no upstream: %d, want 404 (not mounted)", code)
 	}
-	if code := statusOf(InternalMux(s, http.NotFoundHandler(), false), "/internal/shadow"+SearchPath); code == http.StatusNotFound {
-		t.Fatal("the shadow endpoint is not on the internal listener")
+	// The shadow endpoint is on neither listener: the Node app's implementation is deleted
+	// (sitesearch_node_deleted_test.go), and it was never on the public one.
+	if code := statusOf(InternalMux(s, http.NotFoundHandler(), false), "/internal/shadow"+SearchPath); code != http.StatusNotFound {
+		t.Fatalf("the shadow endpoint is on the internal listener: %d", code)
 	}
 	if code := statusOf(PublicMux(s), "/internal/shadow"+SearchPath); code != http.StatusNotFound {
 		t.Fatalf("the shadow endpoint is on the public listener: %d", code)

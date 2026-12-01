@@ -48,12 +48,16 @@ const (
 const ParityReplayHeader = "X-Feed-Go-Parity-Replay"
 
 // ParityEndpoints are the routes the sampler replays: the public tRPC routes whose answers the shadow
-// comparison describes, the two public model routes and the images route (REST: Node's plain-JSON body
-// and the REST header list are compared, as their shadow samples are), and site search (REST: Node's
-// body against the body served, not the shadow's call-and-answer document, CompareSearch;
-// SearchComparedHeaders). The images route is replayed only with its own upstream
-// (ServeParity.V1ImagesUpstream, FEED_GO_SERVE_PARITY_V1_IMAGES).
-var ParityEndpoints = []string{EndpointAsPosts, EndpointInfinite, EndpointModelGetAll, EndpointV1Models, EndpointV1ModelsID, EndpointV1Images, EndpointSearch}
+// comparison describes, and the two public model routes and the images route (REST: Node's plain-JSON
+// body and the REST header list are compared, as their shadow samples are). The images route is
+// replayed only with its own upstream (ServeParity.V1ImagesUpstream, FEED_GO_SERVE_PARITY_V1_IMAGES).
+//
+// Not site search (EndpointSearch): the Node app's implementation of it is deleted (DESIGN.md §20.3),
+// so a replay would only reach the app's forwarder back to this service, compare this service with
+// itself and charge the viewer's rate-limit window a second time. Its replay code
+// (serveparity_search.go: sampleSearchParity, refundReplayCharge, the churn check behind
+// FEED_GO_SEARCH_PARITY_FACET_COUNTS) is unreachable while it is not listed here.
+var ParityEndpoints = []string{EndpointAsPosts, EndpointInfinite, EndpointModelGetAll, EndpointV1Models, EndpointV1ModelsID, EndpointV1Images}
 
 // Outcomes of feed_go_serve_parity_total. Every sampled served request ends in exactly one.
 const (
@@ -205,15 +209,8 @@ func (m *Metrics) seedServeParity() {
 			m.ParityResponse.WithLabelValues(e, r)
 		}
 	}
-	// The site-search churn check's series, whatever FEED_GO_SEARCH_PARITY_FACET_COUNTS reads.
-	for _, phase := range []string{searchStampBefore, searchStampAfter} {
-		for _, r := range []string{"ok", "error", "forbidden"} {
-			m.SearchParityIndexReads.WithLabelValues(EndpointSearch, phase, r)
-		}
-	}
-	for _, v := range SearchChurnVerdicts {
-		m.SearchParityChurn.WithLabelValues(EndpointSearch, v)
-	}
+	// No site-search churn-check series (feed_go_search_parity_index_reads_total,
+	// feed_go_search_parity_churn_total): site search is not replayed (ParityEndpoints).
 }
 
 // parityReplay is what a replay needs, taken from the served request before the handler returns: the

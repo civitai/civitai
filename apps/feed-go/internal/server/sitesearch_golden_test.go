@@ -19,9 +19,10 @@ import (
 
 // The site-search golden fixtures (testdata/golden/site-search, README "site-search"): each names a
 // request, the viewer, the host and the search backend's answer, and expects Node's answer — the call
-// it makes and the bytes it writes — or the fallback Go must take. src/server/__tests__/
-// feed-go-site-search.golden.test.ts runs the real Node handler over the same fixtures and requires
-// the same call and bytes, so the two are held to each other through the files.
+// it makes and the bytes it writes — or the fallback Go must take. The fixtures are Node's recorded
+// answers: src/server/__tests__/feed-go-site-search.golden.test.ts held the real Node handler to them
+// until Node's implementation of the route was deleted (DESIGN.md §20.3); they are now a frozen record
+// of Node's behaviour.
 const siteSearchGoldenDir = "../../testdata/golden/site-search"
 
 // goldenSiteSearchMin bounds the fixtures found: a glob that matched nothing would pass every case.

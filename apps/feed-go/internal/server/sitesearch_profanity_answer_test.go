@@ -19,8 +19,9 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/v1models"
 )
 
-// searchRefusalGolden is Node's profanity refusal, held to the real handler by
-// src/server/__tests__/feed-go-site-search.golden.test.ts.
+// searchRefusalGolden is Node's profanity refusal, recorded from the real handler (held to it by
+// src/server/__tests__/feed-go-site-search.golden.test.ts until Node's implementation of the route was
+// deleted, DESIGN.md §20.3).
 const searchRefusalGolden = "../../testdata/golden/site-search-refusal/refused.json"
 
 type searchRefusalFixture struct {
