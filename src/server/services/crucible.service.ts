@@ -715,6 +715,7 @@ export const createCrucible = async ({
         userId,
         isModerator,
         crucibleNsfwLevel: nsfwLevel,
+        crucibleContentType: contentType ?? MediaType.image,
       })
     : [];
 
@@ -879,6 +880,8 @@ export const createCrucible = async ({
   return opened;
 };
 
+const STARTING_IMAGES_IMAGE_ONLY = 'Starting images are for image crucibles only.';
+
 async function assertOwnStartingImage(imageId: number, userId: number) {
   const image = await dbRead.image.findUnique({ where: { id: imageId }, select: { userId: true } });
   if (image?.userId !== userId)
@@ -895,12 +898,17 @@ export async function resolveStartingImages({
   userId,
   isModerator,
   crucibleNsfwLevel,
+  crucibleContentType,
 }: {
   images: StartingImageInput[];
   userId: number;
   isModerator: boolean;
   crucibleNsfwLevel: number;
+  crucibleContentType: string;
 }) {
+  // The check judges image entries only: on any other crucible no entry would ever get a verdict.
+  if (crucibleContentType !== MediaType.image)
+    throw throwBadRequestError(STARTING_IMAGES_IMAGE_ONLY);
   const ids: number[] = [];
   for (const image of images) {
     const id = await resolveCoverImageId({
@@ -1322,6 +1330,7 @@ export const updateCrucible = async ({
       buzzTransactionId: true,
       seedTransactionId: true,
       ingestion: true,
+      startingImageMode: true,
       image: { select: crucibleCoverScanSelect },
     },
   });
@@ -1436,6 +1445,10 @@ export const updateCrucible = async ({
   // A content type switch re-checks every pick, since an earlier one can now make the wrong media.
   if (canEditSettings || isModeratorFixingRunning) {
     const contentTypeChanged = next.contentType !== current.contentType;
+    if (contentTypeChanged && next.contentType !== MediaType.image && crucible.startingImageMode)
+      throw throwBadRequestError(
+        `${STARTING_IMAGES_IMAGE_ONLY} Remove its starting images before changing its content type.`
+      );
     await assertRequiredModelsMakeContentType(
       contentTypeChanged ? next.allowedResources : addedResources,
       next.contentType

@@ -104,7 +104,7 @@ export const CRUCIBLE_RESOURCE_REQUIREMENTS_COST = 500;
 /** Matches ModelVersionMultiSelect's default `maxSelections`. */
 export const CRUCIBLE_MAX_ALLOWED_RESOURCES = 10;
 
-/** Images an entrant must edit one of. Free to set. */
+/** Most starting images a crucible can have. */
 export const CRUCIBLE_MAX_STARTING_IMAGES = 4;
 /**
  * What the starting-image check does with an entry that edits none of them: shadow only records the

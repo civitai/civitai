@@ -56,8 +56,9 @@ const stillRunningSql = Prisma.sql`c.status = ${CrucibleStatus.Active}::"Crucibl
 
 /**
  * An entry an enforce starting-image check has passed, or could not check after its last try. One
- * it failed is removed before the verdict is written, so it never gets here. The complement of the
- * verdict test in `pendingStartingImageCheckWhere`: keep the two in step.
+ * it failed is removed before the verdict is written, so it never gets here. The verdict half of
+ * `pendingStartingImageCheckWhere` decides which entries still owe a check; an entry in neither set
+ * (no verdict, out of tries) is stranded and reported. Keep the two in step.
  */
 const startingImagePassedSql = Prisma.sql`(c."startingImageMode" IS DISTINCT FROM 'enforce'
   OR ce."referenceVerdict" = 'pass'
@@ -246,6 +247,8 @@ export async function sweepAcceptedCrucibleEntries(
     result.revoked += revoked;
     if (!reviews || budget <= 0) continue;
 
+    // The theme review accepts its own entries unless a starting-image check holds them.
+    if (reviewed.has(crucible.id) && !crucible.startingImageMode) continue;
     // In SQL, so entries the theme review has not finished with can't fill the page.
     const themed = reviewed.has(crucible.id)
       ? [...(await getThemeReviewDoneEntryIds(crucible.id))]

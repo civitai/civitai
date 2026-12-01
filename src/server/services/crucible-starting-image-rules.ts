@@ -96,7 +96,7 @@ export async function updateCrucibleStartingImageNsfwLevels(crucibleIds: number[
 /**
  * Entries the check still owes a verdict: image entries judges can see (as `visibleEntryImageSql`),
  * unchecked or unscored with tries left. Keep in step with `visibleEntryImageSql`, and the verdict
- * test with `startingImagePassedSql` (crucible-entry-accepted.ts), its complement.
+ * test with `startingImagePassedSql` (crucible-entry-accepted.ts).
  */
 export const pendingStartingImageCheckWhere = (
   crucibles: { id: number; nsfwLevel: number }[]
@@ -123,7 +123,10 @@ export const pendingStartingImageCheckWhere = (
   ],
 });
 
-/** Replaces the crucible's starting images with `imageIds`: writes for a batch `$transaction`. */
+/**
+ * Replaces the crucible's starting images with `imageIds`: writes for a batch `$transaction`. Not
+ * `updateEntityImages`, which requires the caller's own images and at least one.
+ */
 export const writeStartingImageConnections = (
   tx: typeof dbWrite,
   crucibleId: number,

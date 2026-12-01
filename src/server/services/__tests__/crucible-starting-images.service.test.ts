@@ -22,6 +22,7 @@ const crucible = (
     startAt: new Date(state === 'pending' ? now + hour : now - 2 * hour),
     endAt: new Date(state === 'ended' ? now - hour : now + 2 * hour),
     nsfwLevel: 1,
+    contentType: 'image',
     startingImageMode,
   };
 };
@@ -164,6 +165,16 @@ describe('setCrucibleStartingImages, choosing the images', () => {
   ])('refuses an image %s', async (_, overrides, message) => {
     stored({ 1: {}, 2: overrides });
     await expect(set({ images: picked(1, 2) })).rejects.toThrow(message);
+    expect(dbMock.dbWrite.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('refuses starting images on a video crucible', async () => {
+    dbMock.dbWrite.crucible.findUnique.mockResolvedValue({
+      ...crucible('pending'),
+      contentType: 'video',
+    });
+    stored({ 1: {} });
+    await expect(set({ images: picked(1) })).rejects.toThrow('image crucibles only');
     expect(dbMock.dbWrite.$transaction).not.toHaveBeenCalled();
   });
 

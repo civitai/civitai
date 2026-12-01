@@ -1061,6 +1061,13 @@ describe('createCrucible — starting images', () => {
     dbMock.dbWrite.crucible.findMany.mockResolvedValue([]);
   });
 
+  it('refuses starting images on a video crucible, before any money moves', async () => {
+    await expect(
+      createCrucible(input({ contentType: 'video', startingImages: [startingImage] }))
+    ).rejects.toThrow('image crucibles only');
+    expect(crucibleCreate).not.toHaveBeenCalled();
+  });
+
   it('stores no check mode without starting images', async () => {
     await createCrucible(input({ startingImageMode: 'enforce' }));
     expect(crucibleCreate.mock.calls[0][0].data.startingImageMode).toBeNull();

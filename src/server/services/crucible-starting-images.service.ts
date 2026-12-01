@@ -40,6 +40,7 @@ export async function setCrucibleStartingImages({
       startAt: true,
       endAt: true,
       nsfwLevel: true,
+      contentType: true,
       startingImageMode: true,
     },
   });
@@ -74,6 +75,7 @@ export async function setCrucibleStartingImages({
         userId,
         isModerator,
         crucibleNsfwLevel: crucible.nsfwLevel,
+        crucibleContentType: crucible.contentType,
       })
     : [];
   const now = new Date();

@@ -278,6 +278,8 @@ describe('team points for accepted crucible entrants', () => {
       key === REDIS_SYS_KEYS.SYSTEM.CRUCIBLE_THEME_REVIEW
         ? JSON.stringify({ crucibles: { [RALLY]: { theme: 'cake', judgeId: 1, mode: 'enforce' } } })
         : null) as never);
+    // Switched from enforce to flag mid-run: the review held these accepts while it was enforce.
+    await db.query(`UPDATE "Crucible" SET "startingImageMode" = 'flag' WHERE id = $1`, [RALLY]);
     try {
       await enter(1);
       await enter(2);
@@ -287,6 +289,7 @@ describe('team points for accepted crucible entrants', () => {
       expect(ledger.map((r) => r.sourceId)).toEqual(['crucibleEntry:1']);
     } finally {
       redisMock.sysRedis.get.mockReset();
+      await db.query(`UPDATE "Crucible" SET "startingImageMode" = NULL WHERE id = $1`, [RALLY]);
     }
   });
 
