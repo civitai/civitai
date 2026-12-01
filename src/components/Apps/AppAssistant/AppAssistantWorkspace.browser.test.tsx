@@ -13,6 +13,7 @@ import type { Sandbox } from '~/components/Apps/AppAssistant/sandboxClient';
 import { fakeSandboxFiles } from '~/components/Apps/AppAssistant/__tests__/fakeSandboxFiles';
 import type * as SandboxAppBuiltMod from '~/components/Apps/AppAssistant/sandboxAppBuilt';
 import { SandboxApiError } from '~/components/Apps/AppAssistant/sandboxClient';
+import { firstReplyLine } from '~/components/Apps/AppAssistant/useLatestReply';
 import type * as RemoteRunnerMod from '~/components/Apps/AppAssistant/remoteRunner';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../../test/component-setup';
@@ -59,6 +60,7 @@ const m = vi.hoisted(() => ({
     ) => void;
     onReplyResume?: (trigger: 'retry' | 'visible' | 'online') => boolean;
     onChatChange?: (chatId: string | null) => void;
+    onReplyChange?: (reply: { chatId: string | null; running: boolean; text: string }) => void;
     onReady?: () => void;
     subagents?: unknown;
     composerTop?: ReactNode;
@@ -4893,11 +4895,9 @@ describe('AppAssistantWorkspace on a phone: the chat docked on the Preview tab',
     await expect.element(previewPane()).toBeInTheDocument();
   }
 
-  /** The chat's `reply-change` (components-chat 0.37), as it fires on the element. */
+  /** The chat's `reply-change` (components-chat 0.37), as `AppAssistantChat` hands it on. */
   function replyChange(running: boolean, text: string, chatId = m.chatId) {
-    m.element!.dispatchEvent(
-      new CustomEvent('reply-change', { detail: { chatId, running, text }, bubbles: true })
-    );
+    m.chat!.onReplyChange!({ chatId, running, text });
   }
   /** A reply starts in the open chat (the chat cannot send meanwhile), then ends with `text`. */
   function replyRuns() {
@@ -5030,7 +5030,8 @@ describe('AppAssistantWorkspace on a phone: the chat docked on the Preview tab',
     expect(dot().query()).toBeNull();
   });
 
-  test('NEGATIVE CONTROL: the chat holding by itself, with no reply event, is not a reply', async () => {
+  // INVARIANT GUARD, not regression coverage: nothing reads `canSend` for the bar since 0.37.
+  test('INVARIANT GUARD: the chat holding by itself, with no reply event, is not a reply', async () => {
     await visitWithPreview();
     // A saved chat opening: the chat cannot send for a moment, then can again.
     m.opening = true;
@@ -5041,6 +5042,28 @@ describe('AppAssistantWorkspace on a phone: the chat docked on the Preview tab',
     m.announce();
     await settle();
     expect(dot().query()).toBeNull();
+  });
+
+  test('the bar’s line is the reply’s first line as plain words', () => {
+    expect(
+      [
+        '```tsx\nconst x = 1;\n```\nDone.',
+        'Created `app_state.ts` and **wired** it up',
+        '> ## Title here',
+        '- first item\n- second',
+        '1. Step one',
+        '_emphasis_ and ~~gone~~ text',
+        '',
+      ].map(firstReplyLine)
+    ).toEqual([
+      'const x = 1;',
+      'Created app_state.ts and wired it up',
+      'Title here',
+      'first item',
+      'Step one',
+      'emphasis and gone text',
+      '',
+    ]);
   });
 
   test('🔴 the preview’s Tell the assistant puts its words in the docked box, staying on Preview', async () => {

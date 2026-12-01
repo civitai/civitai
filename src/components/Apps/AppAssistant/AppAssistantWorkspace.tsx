@@ -406,7 +406,7 @@ export function AppAssistantWorkspace({
   const [chatReady, setChatReady] = useState(false);
   // The latest reply (running, its first line, each one that lands), for the chat docked on the
   // Preview tab (`DockedChatBar`).
-  const replies = useLatestReply(chatRef, chatReady);
+  const replies = useLatestReply();
   // The chat is docked on the Preview tab (set below, where the layout is known).
   const dockedRef = useRef(false);
   const dockPaneRef = useRef<HTMLDivElement | null>(null);
@@ -1957,6 +1957,7 @@ export function AppAssistantWorkspace({
             onBeforeSend={onSend}
             onReplyResume={onReplyResume}
             onChatChange={onChatOpened}
+            onReplyChange={replies.onReplyChange}
             subagents={subagents ? APP_ASSISTANT_SUBAGENTS : undefined}
             remoteRunner={runner}
             composerTop={
