@@ -35,6 +35,7 @@ vi.mock('$lib/server/skill-check/runtime', () => ({
 }));
 vi.mock('./inquisitor.server', () => ({
   inquisitorView: async () => ({ mode: 'inquisitor' }),
+  inquisitorLevel: () => null,
   inquisitorActions: {},
 }));
 // Consent has its own tests (membership.test.ts); these cover what /play does once it is given.
@@ -108,9 +109,11 @@ const run = (user: Record<string, unknown> = {}) => {
       const status = await given(...args);
       return status && { rating: { belowBar: false }, ...status };
     });
-  return load({ locals: { user: { id: 7, ...user } }, depends: vi.fn() } as never) as Promise<
-    Record<string, any>
-  >;
+  return load({
+    locals: { user: { id: 7, ...user } },
+    depends: vi.fn(),
+    url: new URL('http://knights.test/play'),
+  } as never) as Promise<Record<string, any>>;
 };
 
 beforeEach(() => {

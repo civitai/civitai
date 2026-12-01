@@ -1,6 +1,7 @@
 <script lang="ts">
   import { enhance } from '$app/forms';
   import { invalidateAll } from '$app/navigation';
+  import { navigating } from '$app/state';
   import type { SubmitFunction } from '@sveltejs/kit';
   import AnswerPill from '$lib/AnswerPill.svelte';
   import Icon from '$lib/Icon.svelte';
@@ -30,6 +31,17 @@
   const rankName = (stage: string) =>
     (KNIGHTS_STAGE_RANKS as readonly string[]).includes(stage) ? `${stage}s` : stage;
   const votes = (n: number) => `${n} ${n === 1 ? 'vote' : 'votes'}`;
+  /** "All", then each level: a link, so the pick survives votes and skips (the page reloads its own URL). */
+  const levelOptions = $derived([{ value: null, label: 'All' }, ...data.levels]);
+  /** The header already shows the total, so only a level chip carries a count. */
+  const waitingAt = (value: string | null) =>
+    value === null ? null : (data.stats.waitingByLevel?.[value] ?? null);
+  const pickedLabel = $derived(data.levels.find((level) => level.value === data.level)?.label);
+  // A chip picked a moment ago shows as picked, and the review dims, until its level's review arrives.
+  const loadingLevel = $derived(
+    navigating.to?.url.pathname === '/play' ? navigating.to.url.searchParams.get('level') : undefined
+  );
+  const shownLevel = $derived(loadingLevel === undefined ? data.level : loadingLevel);
 
   const submit: SubmitFunction = ({ submitter }) => {
     submitting = true;
@@ -84,10 +96,25 @@
     </dl>
   </header>
 
+  <nav class="inq-levels" aria-label="Filter the queue by level">
+    {#each levelOptions as option (option.value ?? 'all')}
+      {@const waiting = waitingAt(option.value)}
+      <a
+        class="chip"
+        class:on={shownLevel === option.value}
+        href={option.value === null ? '/play' : `/play?level=${option.value}`}
+        aria-current={shownLevel === option.value ? 'page' : undefined}
+        data-sveltekit-noscroll
+      >
+        {option.label}{#if waiting !== null}<span class="chip-count">{waiting}</span>{/if}
+      </a>
+    {/each}
+  </nav>
+
   {#if review}
     <!-- Keyed on the review, so the image and the sidebar always change together. -->
     {#key review.token}
-      <div class="inq-body">
+      <div class="inq-body" class:loading={loadingLevel !== undefined} aria-busy={loadingLevel !== undefined}>
         <div class="inq-main">
           <div class="stagewrap">
             <ImageStage
@@ -228,7 +255,13 @@
   {:else if data.unreadable}
     <p class="inq-empty" role="alert">We can't load the queue right now; try again shortly.</p>
   {:else}
-    <p class="inq-empty">Nothing waiting for you. Check back later.</p>
+    {#if pickedLabel}
+      <p class="inq-empty">
+        Nothing waiting for you at {pickedLabel}. <a href="/play">See every level</a>
+      </p>
+    {:else}
+      <p class="inq-empty">Nothing waiting for you. Check back later.</p>
+    {/if}
     {#if message}
       <p class="notice flat" role="alert">{message}</p>
     {/if}
@@ -438,6 +471,41 @@
   .inq-confirm-row {
     display: flex;
     gap: 8px;
+  }
+  .inq-body.loading {
+    opacity: 0.5;
+    pointer-events: none;
+    transition: opacity 150ms ease;
+  }
+  .inq-levels {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    min-height: 36px;
+    padding: 0 0.9rem;
+    border: 1px solid var(--io-gold-muted);
+    border-radius: 999px;
+    color: var(--io-parchment);
+    font: 500 0.8rem/1 var(--io-font-ui);
+    text-decoration: none;
+  }
+  .chip:hover {
+    border-color: var(--io-gold);
+  }
+  .chip.on {
+    border-color: var(--io-gold);
+    background: var(--io-gold);
+    color: var(--io-bg);
+  }
+  .chip-count {
+    opacity: 0.75;
+    font-variant-numeric: tabular-nums;
   }
   .inq-empty {
     padding: 32px 0;

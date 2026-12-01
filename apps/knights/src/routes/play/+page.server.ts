@@ -62,7 +62,7 @@ import {
 } from '$lib/server/apprenticeship/apprenticeship.service';
 import { isReturningPlayer, whatsNewCopy } from '$lib/whats-new';
 import { pickItem } from './next-item.server';
-import { inquisitorActions, inquisitorView } from './inquisitor.server';
+import { inquisitorActions, inquisitorLevel, inquisitorView } from './inquisitor.server';
 import { apprenticePayload, progressPayload } from './apprentice';
 import { requestStanding, requireRequestMember } from '$lib/server/request-reads';
 import type { Actions, PageServerLoad } from './$types';
@@ -125,9 +125,10 @@ async function acolyteLevelCard(progress: Notice | null, userId: number): Promis
     : { ...progress, levelGold };
 }
 
-export const load: PageServerLoad = async ({ locals, depends }) => {
+export const load: PageServerLoad = async ({ locals, depends, url }) => {
   depends('app:play');
-  if (await inquisitorQueueOpen(locals.user)) return inquisitorView(locals.user.id);
+  if (await inquisitorQueueOpen(locals.user))
+    return inquisitorView(locals.user.id, inquisitorLevel(url.searchParams.get('level')));
   const [status, { muted }] = await Promise.all([
     requireRequestMember(db, locals),
     requestStanding(db, locals),
