@@ -185,20 +185,19 @@ contract, put its `checks` object in that result; otherwise end your report with
 Still give your own best severity; the gate may recompute it from these facts. Report all three on
 every finding. When your invoker gives you a JSON result contract, they are fields of each finding;
 otherwise end each finding with them as `impact / reach / evidence`, e.g.
-`access / normal-use / traced src/server/services/x.service.ts:42`.
+`money / unusual-state / traced src/server/services/x.service.ts:42`.
 
 - `impact`, what goes wrong if it ships: `money` (Buzz, a charge, a payout moved wrongly), `access` (a
-  user gets or keeps what they should not, or loses what they should have; also code execution, SSRF
-  and injection that reads or writes beyond the caller's rights), `data-loss` (rows or files destroyed
-  or corrupted), `privacy` (PII, secrets or private content exposed), `wrong-for-user` (a visible wrong
-  result, nothing lost), `internal` (cost only we see: an unthrottled endpoint that burns paid
-  credit, log noise), `maintainability` (nothing wrong yet: a hazard the next edit would arm).
-- `reach`, when it happens: `normal-use` (an ordinary request any caller can make), `unusual-state` (a
-  rare but real state, or an input only a privileged caller can reach), `theoretical` (you found no
-  path to it).
-- `evidence`, `{kind, ref}`: `traced` (you followed entry to sink; `ref` is the `file:line` of the
-  sink), `reproduced` (you ran it; `ref` is the short repro), `inferred` (you reasoned it without
-  tracing; `ref` is the `file:line` you reasoned from).
+  user gets or keeps what they should not, or loses what they should have: auth, ownership, bans,
+  moderation, NSFW gating), `data-loss` (rows or files destroyed or corrupted), `privacy` (PII or private
+  content shown to the wrong person), `wrong-for-user` (a visible wrong result, nothing lost: a wrong
+  count, a dead button), `internal` (cost only we see: an extra query, log noise), `maintainability`
+  (nothing wrong yet: a duplicate, a misleading comment).
+- `reach`, when it happens: `normal-use` (an ordinary request on the main path), `unusual-state` (a rare
+  but real state: a retry, a webhook delivered twice, a race), `theoretical` (you found no path to it).
+- `evidence`, `{kind, ref}`: `traced` (you followed the path; `ref` is the `file:line` that does it),
+  `reproduced` (you ran it; `ref` is the short repro), `inferred` (you reasoned it without tracing;
+  `ref` is the `file:line` you reasoned from).
 
 Report the reach you can show, not the worst you can imagine. The allowed values, for tools:
 
@@ -210,6 +209,11 @@ Report the reach you can show, not the worst you can imagine. The allowed values
 }
 ```
 <!-- /pr-review-gate:facts -->
+
+For this lane the facts map as follows: code execution, SSRF and injection that reads or writes beyond
+the caller's rights are `access`; a secret or private content exposed is `privacy`; an unthrottled
+endpoint that burns paid credit is `internal`; an input only a privileged caller can reach is
+`unusual-state` at most.
 
 On a security finding, `reproduced` names the test or file you ran, never the request that exercises the
 gap; `traced` with the `file:line` earns the same severity. **confirmed** is `traced` or `reproduced`,
