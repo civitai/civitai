@@ -866,6 +866,7 @@ describe('the store sweep, absent or failing', () => {
   });
 });
 
+// A listing in any form CSAM_REPORT_LISTED_IMAGE_IDS_SQL reads excludes, as the gate reads it (civitai/civitai#11128).
 describe('the scrub reads one definition of a report listing', () => {
   const migration = (dir: string) =>
     readFileSync(
