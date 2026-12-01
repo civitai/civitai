@@ -8,8 +8,14 @@
  * under the endpoint (`/` is the endpoint itself). Each must resolve to a route file: a Next.js
  * route under `src/pages` for the site's services, a SvelteKit `+server.ts` under
  * `apps/auth/src/routes` for the hub's. The endpoint itself may instead be a directory of routes,
- * the base its paths are under. The routes found are pinned per service (a ledger), so a path the
- * extraction misses, or a service added or removed, fails as well.
+ * the base its paths are under. The site's document store is one catch-all file, so a storage path
+ * must also be a path of `matchStorageRoute`. The routes found are pinned per service (a ledger), so
+ * a path the extraction misses, or a service added or removed, fails as well.
+ *
+ * Every `METHOD /path` a text names must be a method its route answers: for a storage path,
+ * `matchStorageRoute`'s; for any other route, the methods its file's source accepts (its
+ * `req.method` guard, `MixedAuthEndpoint`'s methods, or a SvelteKit endpoint's exported handlers).
+ * Those pairs are pinned per service too.
  *
  * App search and app data are the one exception: their endpoints are separate services
  * (`apps/app-index-go`, `apps/app-data-go`), at a URL this repo does not route; the test pins that
@@ -20,6 +26,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { blockTokenExchangeEndpoint, buildEntities } from '~/server/registry-adapter/entities';
 import type { Entity } from '~/server/registry-adapter/protocol';
+import { matchStorageRoute } from '~/server/services/apps/doc-store-api';
 
 const SERVICE = 'urn:schema:apps.civitai.com:service@v1';
 const SITE = 'https://site.example';
@@ -122,6 +129,94 @@ function routesOf(e: Entity): { endpoint: string; paths: string[] } {
   return { endpoint, paths: [...paths] };
 }
 
+/*
+ * The site's document store is one optional catch-all route file
+ * (`src/pages/api/v1/blocks/storage/[[...path]].ts`), so resolving a file proves nothing about a
+ * storage path: the paths, and the method each answers, are `matchStorageRoute`'s. A `{param}`
+ * segment is filled with a sample value before it is asked.
+ */
+const STORAGE_FILE = path.join(REPO, 'src/pages/api/v1/blocks/storage/[[...path]].ts');
+const STORAGE_PREFIX = ['api', 'v1', 'blocks', 'storage'];
+const SAMPLE: Record<string, string> = { collection: 'c', key: 'k', parent: 'p' };
+const storageSegs = (segs: string[]) =>
+  segs.slice(STORAGE_PREFIX.length).map((s) => {
+    if (!isTemplate(s)) return s;
+    const sample = SAMPLE[s.slice(1, -1)];
+    if (sample === undefined) throw new Error(`no sample value for storage path segment ${s}`);
+    return sample;
+  });
+
+/** The route file of `p`, or null; a storage path only when the store has that path. */
+function resolve(origin: string, p: string): string | null {
+  const { root, route } = ROUTERS[origin];
+  const segs = segmentsOf(p);
+  const file = route(root, segs);
+  if (file === STORAGE_FILE && matchStorageRoute('GET', storageSegs(segs)) === null) return null;
+  return file;
+}
+
+const HTTP_METHOD = '(?:GET|POST|PUT|PATCH|DELETE)';
+const ADVERTISED_ROUTE = new RegExp(
+  `\\b(${HTTP_METHOD}(?:(?:, | and )${HTTP_METHOD})*) (\\/[^\\s,;)]*)((?: (?:and|or) \\/[^\\s,;)]*)*)`,
+  'g'
+);
+
+/**
+ * Every `METHOD /path` a service's text names, as `METHOD /url/path` under its endpoint: `GET, PUT
+ * and DELETE /a and /b` is all six pairs.
+ */
+function methodsOf(e: Entity): string[] {
+  const body = e.body as Body;
+  const endpoint = new URL(body.endpoint).pathname.replace(/\/+$/, '');
+  const pairs = new Set<string>();
+  for (const text of [body.description ?? '', ...Object.values(body.parameters ?? {})]) {
+    for (const m of text.matchAll(ADVERTISED_ROUTE)) {
+      const methods = m[1].split(/, | and /);
+      const tokens = [m[2], ...[...m[3].matchAll(/\/[^\s,;)]*/g)].map((x) => x[0])];
+      for (const token of tokens) {
+        const p = token.replace(/[.:]+$/, '');
+        for (const method of methods) pairs.add(`${method} ${p === '/' ? endpoint : endpoint + p}`);
+      }
+    }
+  }
+  return [...pairs];
+}
+
+/**
+ * The methods a route file answers, read from its source: a Next.js handler's
+ * `req.method !== 'X'` guards, a `MixedAuthEndpoint` handler's methods (`GET` when it passes none,
+ * as `endpoint-helpers.ts` defaults them), or a SvelteKit endpoint's exported method handlers.
+ * Throws on a file of any other shape, so a route whose methods this cannot read is not passed.
+ */
+function fileMethods(file: string): string[] {
+  const src = fs.readFileSync(file, 'utf8');
+  if (file.endsWith('+server.ts')) {
+    return [
+      ...src.matchAll(
+        new RegExp(`^export (?:const|(?:async )?function) (${HTTP_METHOD})\\b`, 'gm')
+      ),
+    ].map((m) => m[1]);
+  }
+  const guarded = [...src.matchAll(new RegExp(`req\\.method !== '(${HTTP_METHOD})'`, 'g'))];
+  if (guarded.length > 0) return [...new Set(guarded.map((m) => m[1]))];
+  if (/^export default MixedAuthEndpoint\(/m.test(src)) {
+    const explicit = src.match(/\}\s*,\s*\[([^\]]*)\]\s*\);\s*$/);
+    return explicit ? [...explicit[1].matchAll(/'([A-Z]+)'/g)].map((m) => m[1]) : ['GET'];
+  }
+  throw new Error(`cannot read the methods of ${path.relative(REPO, file)}`);
+}
+
+/** Whether the route `p` answers `method` (`resolve` found its file). */
+function accepts(origin: string, method: string, p: string): boolean {
+  const file = resolve(origin, p);
+  if (file === null) return false;
+  if (file === STORAGE_FILE) {
+    const m = matchStorageRoute(method, storageSegs(segmentsOf(p)));
+    return m !== null && 'route' in m;
+  }
+  return fileMethods(file).includes(method);
+}
+
 const SETS = buildEntities([], {
   baseUrl: SITE,
   appSearchUrl: 'https://search.example/search',
@@ -192,7 +287,8 @@ describe('every advertised route resolves to a route of this repo', () => {
   });
 
   it.each(ROUTED.map((e) => [e.urn, e] as const))('🔴 %s', (_urn, e) => {
-    const { root, route } = ROUTERS[new URL((e.body as Body).endpoint).origin];
+    const origin = new URL((e.body as Body).endpoint).origin;
+    const { root, route } = ROUTERS[origin];
     const { endpoint, paths } = routesOf(e);
     // The endpoint: a route, or the directory its paths are under.
     const endpointSegs = segmentsOf(endpoint);
@@ -200,8 +296,75 @@ describe('every advertised route resolves to a route of this repo', () => {
       route(root, endpointSegs) !== null || isDir(path.join(root, ...endpointSegs)),
       `endpoint ${endpoint} is neither a route nor a directory of routes under ${root}`
     ).toBe(true);
-    const unresolved = paths.filter((p) => route(root, segmentsOf(p)) === null);
-    expect(unresolved, `advertised routes with no route file under ${root}`).toEqual([]);
+    const unresolved = paths.filter((p) => resolve(origin, p) === null);
+    expect(unresolved, `advertised routes with no route under ${root}`).toEqual([]);
+  });
+
+  // The method ledger: every `METHOD /path` each body names. The runtime record names no method.
+  it('🔴 the methods each service names', () => {
+    expect(Object.fromEntries(ROUTED.map((e) => [e.urn, methodsOf(e)]))).toEqual({
+      'urn:apps.civitai.com:runtime/iframe@1': [],
+      'urn:apps.civitai.com:service/app-catalog@1': ['GET /api/v1/apps', 'GET /api/v1/apps/{slug}'],
+      'urn:apps.civitai.com:service/app-storage@1': [
+        'GET /api/v1/blocks/storage',
+        'GET /api/v1/blocks/storage/{collection}',
+        'POST /api/v1/blocks/storage/{collection}',
+        'POST /api/v1/blocks/storage/_get/{collection}',
+        'GET /api/v1/blocks/storage/{collection}/{key}',
+        'PUT /api/v1/blocks/storage/{collection}/{key}',
+        'DELETE /api/v1/blocks/storage/{collection}/{key}',
+        'GET /api/v1/blocks/storage/{collection}/@me',
+        'PUT /api/v1/blocks/storage/{collection}/@me',
+        'DELETE /api/v1/blocks/storage/{collection}/@me',
+        'GET /api/v1/blocks/storage/{collection}/@me/{parent}',
+        'PUT /api/v1/blocks/storage/{collection}/@me/{parent}',
+        'DELETE /api/v1/blocks/storage/{collection}/@me/{parent}',
+      ],
+      'urn:apps.civitai.com:service/app-workflows@1': [
+        'POST /api/v1/blocks/workflows/estimate',
+        'POST /api/v1/blocks/workflows/submit',
+        'POST /api/v1/blocks/workflows/poll',
+        'POST /api/v1/blocks/workflows/cancel',
+        'POST /api/v1/blocks/workflows/query',
+      ],
+      'urn:apps.civitai.com:service/app-submit@1': [
+        'POST /api/v1/blocks/submit-version',
+        'GET /api/v1/blocks/submissions',
+      ],
+      'urn:apps.civitai.com:service/block-token-exchange@1': ['POST /api/auth/oauth/token'],
+    });
+  });
+
+  it.each(ROUTED.map((e) => [e.urn, e] as const))(
+    '🔴 %s answers the methods it names',
+    (_urn, e) => {
+      const origin = new URL((e.body as Body).endpoint).origin;
+      const refused = methodsOf(e).filter((pair) => {
+        const [method, p] = pair.split(' ');
+        return !accepts(origin, method, p);
+      });
+      expect(refused, 'advertised METHOD /path pairs the route does not answer').toEqual([]);
+    }
+  );
+
+  it('the method readers find real methods and refuse made-up ones', () => {
+    const file = (...p: string[]) => path.join(REPO, ...p);
+    expect(fileMethods(file('src/pages/api/v1/blocks/workflows/cancel.ts'))).toEqual(['POST']);
+    expect(fileMethods(file('src/pages/api/v1/blocks/submissions.ts'))).toEqual(['GET']);
+    expect(fileMethods(file('src/pages/api/v1/apps/index.ts'))).toEqual(['GET']);
+    expect(fileMethods(file('apps/auth/src/routes/api/auth/oauth/token/+server.ts'))).toEqual([
+      'POST',
+    ]);
+    expect(accepts(SITE, 'GET', '/api/v1/blocks/workflows/submit')).toBe(false);
+    expect(accepts(SITE, 'POST', '/api/v1/blocks/submissions')).toBe(false);
+    expect(accepts(SITE, 'POST', '/api/v1/apps')).toBe(false);
+    expect(accepts(HUB, 'GET', '/api/auth/oauth/token')).toBe(false);
+    // The store: a path it has, at a method it does not answer; and a path it does not have.
+    expect(accepts(SITE, 'POST', '/api/v1/blocks/storage/_get/{collection}')).toBe(true);
+    expect(accepts(SITE, 'GET', '/api/v1/blocks/storage/_get/{collection}')).toBe(false);
+    expect(accepts(SITE, 'PATCH', '/api/v1/blocks/storage/{collection}/{key}')).toBe(false);
+    expect(resolve(SITE, '/api/v1/blocks/storage/_batch/{collection}')).toBeNull();
+    expect(resolve(SITE, '/api/v1/blocks/storage/{collection}/{key}/x/y/z')).toBeNull();
   });
 
   // Positive and negative controls on the resolvers themselves, so the green above is not a
