@@ -13,12 +13,15 @@ import { useQueryImages } from '~/components/Image/image.utils';
 import ImagesInfinite from '~/components/Image/Infinite/ImagesInfinite';
 import { ImagesProvider } from '~/components/Image/Providers/ImagesProvider';
 import { IsClient } from '~/components/IsClient/IsClient';
+import { MasonryContainer } from '~/components/MasonryColumns/MasonryContainer';
+import { MasonryProvider } from '~/components/MasonryColumns/MasonryProvider';
 import { ModelsInfinite } from '~/components/Model/Infinite/ModelsInfinite';
 import { useQueryModels } from '~/components/Model/model.utils';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { openFolderEditModal } from '~/components/Dialog/triggers/folder-edit';
 import { folderUrl } from '~/components/Profile/Folders/folder.utils';
 import { UserProfileLayout } from '~/components/Profile/ProfileLayout2';
+import { constants } from '~/server/common/constants';
 import { ArticleSort, ImageSort, ModelSort } from '~/server/common/enums';
 import { getUserBannedAtByUsername } from '~/server/services/user-banned-at.service';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
@@ -151,34 +154,40 @@ function UserFolderPage() {
         <IsClient>
           {view === 'all' ? (
             <AllView folderId={folder.id} counts={folder.counts} onSeeAll={setView} />
-          ) : view === 'models' ? (
-            <ModelsInfinite
-              filters={{
-                collectionId: folder.id,
-                sort: ModelSort.Newest,
-                period: MetricTimeframe.AllTime,
-              }}
-              disableStoreFilters
-            />
-          ) : view === 'images' ? (
-            <ImagesInfinite
-              filters={{
-                collectionId: folder.id,
-                sort: ImageSort.Newest,
-                period: MetricTimeframe.AllTime,
-              }}
-              collectionId={folder.id}
-              disableStoreFilters
-            />
           ) : (
-            <ArticlesInfinite
-              filters={{
-                collectionId: folder.id,
-                sort: ArticleSort.Newest,
-                period: MetricTimeframe.AllTime,
-              }}
-              disableStoreFilters
-            />
+            <MasonryProvider columnWidth={constants.cardSizes.model}>
+              <MasonryContainer p={0}>
+                {view === 'models' ? (
+                  <ModelsInfinite
+                    filters={{
+                      collectionId: folder.id,
+                      sort: ModelSort.Newest,
+                      period: MetricTimeframe.AllTime,
+                    }}
+                    disableStoreFilters
+                  />
+                ) : view === 'images' ? (
+                  <ImagesInfinite
+                    filters={{
+                      collectionId: folder.id,
+                      sort: ImageSort.Newest,
+                      period: MetricTimeframe.AllTime,
+                    }}
+                    collectionId={folder.id}
+                    disableStoreFilters
+                  />
+                ) : (
+                  <ArticlesInfinite
+                    filters={{
+                      collectionId: folder.id,
+                      sort: ArticleSort.Newest,
+                      period: MetricTimeframe.AllTime,
+                    }}
+                    disableStoreFilters
+                  />
+                )}
+              </MasonryContainer>
+            </MasonryProvider>
           )}
         </IsClient>
       )}
