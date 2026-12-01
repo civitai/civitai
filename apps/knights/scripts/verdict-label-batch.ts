@@ -14,9 +14,9 @@ import {
   formatBatchFile,
   parseBatchFile,
   runVerdictBatch,
-  undoVerdictBatchSql,
   type VerdictBatchMode,
 } from '../src/lib/server/conversion/verdict-batch';
+import { undoVerdictBatchSql } from '../src/lib/server/conversion/verdict-batch-undo';
 
 const readBatchFile = (file: string) => parseBatchFile(readFileSync(file, 'utf8'));
 

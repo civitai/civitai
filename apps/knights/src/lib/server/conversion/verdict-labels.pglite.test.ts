@@ -11,9 +11,9 @@ import {
   formatBatchFile,
   parseBatchFile,
   runVerdictBatch,
-  undoVerdictBatchSql,
   type StampedItem,
 } from './verdict-batch';
+import { undoVerdictBatchSql } from './verdict-batch-undo';
 import { VERDICT_RULE, verdictLabelConfig } from './verdict-labels';
 
 const NOW = new Date('2026-12-20T12:00:00Z');
