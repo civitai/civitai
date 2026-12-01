@@ -1,25 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
-import type * as TrainingDataRestricted from '~/server/services/training-data-restricted.service';
-
-// The rule set id, real by default; a case can swap in a distinct literal (or a throw) to prove a
-// writer reads it at write time rather than one it fixed earlier.
-const rules = vi.hoisted(() => ({ id: undefined as undefined | (() => string) }));
-vi.mock('~/server/services/training-data-restricted.service', async (importOriginal) => {
-  const real = await importOriginal<typeof TrainingDataRestricted>();
-  return {
-    ...real,
-    trainingDataListingRulesId: () => (rules.id ?? real.trainingDataListingRulesId)(),
-  };
-});
-
 import { jobsArrayEntries } from './run-jobs-array';
-import { trainingDataRulesLiveWriterJob } from '~/server/jobs/training-data-rules-live-writer';
+import {
+  trainingDataRulesLiveWriterJob,
+  writeTrainingDataRulesLiveCounted,
+} from '~/server/jobs/training-data-rules-live-writer';
 import { trainingDataRulesLiveWriteCounter } from '~/server/prom/training-data-rules-live-writer.metrics';
 import {
   publishTrainingDataRulesLive,
   refreshTrainingDataRulesLive,
 } from '~/server/services/feed-go-training-data-rules';
+import { trainingDataListingRulesId } from '~/server/services/training-data-restricted.service';
 
 /**
  * The `training-data-rules-live-writer` job runs beside Node's on-demand publisher of the same hash
@@ -37,7 +28,6 @@ type EvalCall = [string, { keys: string[]; arguments: string[] }];
 const evalCalls = () => evalCmd.mock.calls as unknown as EvalCall[];
 
 beforeEach(() => {
-  rules.id = undefined;
   evalCmd.mockReset().mockResolvedValue(1 as never);
 });
 
@@ -58,7 +48,9 @@ describe('the job writes what the on-demand publisher writes', () => {
       expect(script).toContain("redis.call('HPEXPIRE', KEYS[1], ARGV[3], 'FIELDS', 1, ARGV[1])");
       expect(opts.keys).toEqual([KEY]);
       expect(opts.arguments).toHaveLength(3);
+      // This build's rule set id, `<sha256 hex>;rules=<n>`, the shape the Go side compares to.
       expect(opts.arguments[0]).toMatch(/^[0-9a-f]{64};rules=\d+$/);
+      expect(opts.arguments[0]).toBe(trainingDataListingRulesId());
       expect(opts.arguments.slice(1)).toEqual(['1', '300000']);
     }
     expect(job).toEqual(onDemand);
@@ -67,11 +59,15 @@ describe('the job writes what the on-demand publisher writes', () => {
     expect(redisMock.redis.setNX).not.toHaveBeenCalled();
   });
 
-  it('reads the rule set id at write time', async () => {
-    rules.id = () => 'f00dfeed;rules=9';
-    expect(await refreshTrainingDataRulesLive()).toBe('wrote');
+  it('writes the rule set id it reads on this call', async () => {
+    let id = 'f00dfeed;rules=9';
+    const rulesId = () => id;
+    expect(await refreshTrainingDataRulesLive(rulesId)).toBe('wrote');
+    id = 'beefcafe;rules=10';
+    expect(await refreshTrainingDataRulesLive(rulesId)).toBe('wrote');
     expect(evalCalls().map(([, o]) => o)).toEqual([
       { keys: [KEY], arguments: ['f00dfeed;rules=9', '1', '300000'] },
+      { keys: [KEY], arguments: ['beefcafe;rules=10', '1', '300000'] },
     ]);
   });
 
@@ -80,10 +76,11 @@ describe('the job writes what the on-demand publisher writes', () => {
     expect(await refreshTrainingDataRulesLive()).toBe('write_failed');
 
     evalCmd.mockReset().mockResolvedValue(1 as never);
-    rules.id = () => {
-      throw new Error('no statement');
-    };
-    await expect(refreshTrainingDataRulesLive()).rejects.toThrow('no statement');
+    await expect(
+      refreshTrainingDataRulesLive(() => {
+        throw new Error('no statement');
+      })
+    ).rejects.toThrow('no statement');
     expect(evalCmd).not.toHaveBeenCalled();
   });
 });
@@ -115,23 +112,27 @@ describe('the job counts the key by outcome', () => {
       expect(seeded).toContain(`training-data-rules-live|${outcome}`);
   });
 
-  it('wrote; then write_failed; then error, which fails the run', async () => {
+  it('wrote, then write_failed (the run still succeeds), through the scheduled job', async () => {
     let before = await counts();
-    await trainingDataRulesLiveWriterJob.run({}).result;
+    expect(await trainingDataRulesLiveWriterJob.run({}).result).toEqual({
+      'training-data-rules-live': 'wrote',
+    });
     expect(await deltaSince(before)).toEqual({ 'training-data-rules-live|wrote': 1 });
     expect(evalCalls().map(([, o]) => o.keys)).toEqual([[KEY]]);
 
     before = await counts();
     evalCmd.mockRejectedValue(new Error('cluster down'));
-    await trainingDataRulesLiveWriterJob.run({}).result;
+    expect(await trainingDataRulesLiveWriterJob.run({}).result).toEqual({
+      'training-data-rules-live': 'write_failed',
+    });
     expect(await deltaSince(before)).toEqual({ 'training-data-rules-live|write_failed': 1 });
+  });
 
-    before = await counts();
-    evalCmd.mockReset().mockResolvedValue(1 as never);
-    rules.id = () => {
-      throw new Error('no statement');
-    };
-    await expect(trainingDataRulesLiveWriterJob.run({}).result).rejects.toThrow('no statement');
+  it('a refresh that throws counts error and fails the run', async () => {
+    const before = await counts();
+    await expect(
+      writeTrainingDataRulesLiveCounted(() => Promise.reject(new Error('no statement')))
+    ).rejects.toThrow('no statement');
     expect(await deltaSince(before)).toEqual({ 'training-data-rules-live|error': 1 });
     expect(evalCmd).not.toHaveBeenCalled();
   });

@@ -26,15 +26,22 @@ import { createJob } from './job';
 export const trainingDataRulesLiveWriterJob = createJob(
   'training-data-rules-live-writer',
   '* * * * *',
-  async () => {
-    let outcome: TrainingDataRulesLiveWriteOutcome;
-    try {
-      outcome = await refreshTrainingDataRulesLive();
-    } catch (err) {
-      countTrainingDataRulesLiveWrite('training-data-rules-live', 'error');
-      throw err;
-    }
-    countTrainingDataRulesLiveWrite('training-data-rules-live', outcome);
-    return { 'training-data-rules-live': outcome };
-  }
+  () => writeTrainingDataRulesLiveCounted()
 );
+
+/** The job's run: write the field and count the outcome. `refresh` is a parameter for tests only. */
+export async function writeTrainingDataRulesLiveCounted(
+  refresh: () => Promise<
+    Exclude<TrainingDataRulesLiveWriteOutcome, 'error'>
+  > = refreshTrainingDataRulesLive
+) {
+  let outcome: TrainingDataRulesLiveWriteOutcome;
+  try {
+    outcome = await refresh();
+  } catch (err) {
+    countTrainingDataRulesLiveWrite('training-data-rules-live', 'error');
+    throw err;
+  }
+  countTrainingDataRulesLiveWrite('training-data-rules-live', outcome);
+  return { 'training-data-rules-live': outcome };
+}

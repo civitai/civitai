@@ -73,11 +73,14 @@ export const publishTrainingDataRulesLive = createTrainingDataRulesPublisher({
  * (`trainingDataListingRulesId`, read at write time), value '1' and
  * FEED_GO_TRAINING_DATA_RULES_TTL_MS. Unlike the publisher it is awaited, skips the per-process
  * throttle (it neither reads nor moves the publisher's next write time) and says what happened:
- * `write_failed` when the cache cluster refused it. The `training-data-rules-live-writer` job calls
- * this so the field stays live without a request to the public model routes.
+ * `write_failed` when the cache cluster refused it; a `rulesId` that throws propagates. The
+ * `training-data-rules-live-writer` job calls this with no argument so the field stays live without
+ * a request to the public model routes; `rulesId` is a parameter only so a test can pass its own.
  */
-export async function refreshTrainingDataRulesLive(): Promise<'wrote' | 'write_failed'> {
-  const field = trainingDataListingRulesId();
+export async function refreshTrainingDataRulesLive(
+  rulesId: () => string = trainingDataListingRulesId
+): Promise<'wrote' | 'write_failed'> {
+  const field = rulesId();
   try {
     await writeTrainingDataRulesLive(field, FEED_GO_TRAINING_DATA_RULES_TTL_MS);
     return 'wrote';
