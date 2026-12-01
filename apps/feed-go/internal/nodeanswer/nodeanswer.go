@@ -97,6 +97,19 @@ const (
 	// preflight's 200 to OPTIONS, the wrapper's 405 to anything else, both before the handler (and so
 	// before its API policy and Cache-Control). FEED_GO_SEARCH_ANSWER_METHOD.
 	SearchMethod Kind = "search-method"
+	// SearchInvalid: `/api/search/*`'s refusal of a request after its rate limit and profanity check:
+	// the 400 `invalid_search_request` to a body its zod schema refuses, the 404 `not_found` to a path
+	// the catch-all receives but does not route, the 403 `index_not_accessible` to an index it does not
+	// search, each in SiteSearchError's body with this service's message. FEED_GO_SEARCH_ANSWER_INVALID.
+	SearchInvalid Kind = "search-invalid"
+	// SearchUpstreamRejection: the search backend's 4xx (but 401 and 403), passed through by
+	// `/api/search/*` at its status with the backend's error object (postToSearch).
+	// FEED_GO_SEARCH_ANSWER_UPSTREAM_REJECTION.
+	SearchUpstreamRejection Kind = "search-upstream-rejection"
+	// SearchRateLimited: `/api/search/*`'s 429 past its rate limit (checkSiteSearchRateLimit), with
+	// Retry-After (Answer.RetryAfter). Not decided by the request alone: the window is the cache's
+	// count. FEED_GO_SEARCH_ANSWER_RATE_LIMITED.
+	SearchRateLimited Kind = "search-rate-limited"
 )
 
 // The JSON bodies the REST handlers write with these answers (res.json over the literal object).
@@ -114,6 +127,17 @@ const (
 	// `code` SEARCH_REFUSED_CODE). Held to the real handler through
 	// testdata/golden/site-search-refusal/refused.json.
 	SearchRefusedBody = `{"message":"This search is not allowed.","code":"search_refused","type":"invalid_request"}`
+	// SearchRateLimitedBody is the site-search route's 429 (src/pages/api/search/[...path].ts).
+	SearchRateLimitedBody = `{"message":"Too many searches. Try again in a moment.","code":"too_many_requests","type":"invalid_request"}`
+	// SearchNotFoundBody is the site-search route's 404 to a path it does not route (`route`'s
+	// SiteSearchError(404, 'not_found', 'Not found')).
+	SearchNotFoundBody = `{"message":"Not found","code":"not_found","type":"invalid_request"}`
+	// SearchInvalidBody is the site-search route's 400 to a body its schema refuses, with this service's
+	// message (Node's is the first zod issue's).
+	SearchInvalidBody = `{"message":"Invalid search request: the body does not match the search schema","code":"invalid_search_request","type":"invalid_request"}`
+	// SearchIndexBody is the site-search route's 403 to an index it does not search, with this service's
+	// message (Node's names the index).
+	SearchIndexBody = `{"message":"Index is not searchable","code":"index_not_accessible","type":"invalid_request"}`
 )
 
 // Answer is the response, as the Node route writes it, less the headers every answer of that route
@@ -137,6 +161,8 @@ type Answer struct {
 	// at Status. Empty for every other kind.
 	TRPCCode    string
 	TRPCMessage string
+	// RetryAfter is the Retry-After header the answer carries ("" = none): SearchRateLimited's.
+	RetryAfter string
 }
 
 // Error is a fallback (Fallback) whose Node answer is Answer.

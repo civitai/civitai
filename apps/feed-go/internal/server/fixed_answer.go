@@ -87,6 +87,12 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 		return s.galleryPorts().UnmappedSorts
 	case nodeanswer.SearchMethod:
 		return s.SearchAnswerMethod
+	case nodeanswer.SearchInvalid:
+		return s.SearchAnswerInvalid
+	case nodeanswer.SearchUpstreamRejection:
+		return s.SearchAnswerUpstreamRejection
+	case nodeanswer.SearchRateLimited:
+		return s.SearchAnswerRateLimited
 	}
 	return false
 }
