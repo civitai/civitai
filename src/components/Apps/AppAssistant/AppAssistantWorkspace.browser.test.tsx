@@ -314,6 +314,7 @@ vi.mock('~/components/Apps/AppAssistant/AppAssistantChat', async () => {
           draft: { get: () => m.box },
           dictating: { get: () => m.dictating },
           canSend: { get: () => m.canSend() },
+          replying: { get: () => m.running },
           giveBack: { value: m.giveBack },
           retryReply: { value: m.retryReply },
           askAgain: { value: m.askAgain },
@@ -4892,15 +4893,27 @@ describe('AppAssistantWorkspace on a phone: the chat docked on the Preview tab',
     await expect.element(previewPane()).toBeInTheDocument();
   }
 
-  /** A reply runs (the chat cannot send), then ends. */
+  /** The chat's `reply-change` (components-chat 0.37), as it fires on the element. */
+  function replyChange(running: boolean, text: string, chatId = m.chatId) {
+    m.element!.dispatchEvent(
+      new CustomEvent('reply-change', { detail: { chatId, running, text }, bubbles: true })
+    );
+  }
+  /** A reply starts in the open chat (the chat cannot send meanwhile), then ends with `text`. */
   function replyRuns() {
     m.running = true;
     m.announce();
+    replyChange(true, '');
   }
-  function replyEnds() {
+  function replyEnds(text = REPLY) {
     m.running = false;
     m.announce();
+    replyChange(false, text);
   }
+  // Markdown, as the chat holds a reply's words: the bar shows its first line as plain words.
+  const REPLY =
+    '## Added a **dark mode** toggle — see [the header](#top)\n\nIt follows the system theme.';
+  const REPLY_LINE = 'Added a dark mode toggle — see the header';
 
   test('🔴 the Preview tab shows the chat docked: its bar and message box, collapsed', async () => {
     await visitWithPreview();
@@ -4958,7 +4971,7 @@ describe('AppAssistantWorkspace on a phone: the chat docked on the Preview tab',
     expect(chatPane().element().getAttribute('data-docked')).toBe('collapsed');
   });
 
-  test('🔴 a reply shows as replying in the bar, and once it lands, a dot until the chat is opened', async () => {
+  test('🔴 a reply shows as replying in the bar, then its first line and a dot until the chat is opened', async () => {
     await visitWithPreview();
     await expect.element(status()).toHaveTextContent(/^Chat with the assistant$/);
     m.box = 'add a dark mode';
@@ -4969,7 +4982,7 @@ describe('AppAssistantWorkspace on a phone: the chat docked on the Preview tab',
 
     replyEnds();
     await expect.element(dot()).toBeInTheDocument();
-    await expect.element(status()).toHaveTextContent(/^Chat with the assistant · New reply$/);
+    await expect.element(status()).toHaveTextContent(new RegExp(`^${REPLY_LINE} · New reply$`));
 
     // Opening the chat shows the reply: the dot goes, and stays gone once closed again.
     await toggle().click();
@@ -5000,13 +5013,24 @@ describe('AppAssistantWorkspace on a phone: the chat docked on the Preview tab',
     replyRuns();
     await expect.element(status()).toHaveTextContent(/^Replying…$/);
     replyEnds();
-    await expect.element(status()).toHaveTextContent(/^Chat with the assistant$/);
+    await expect.element(status()).toHaveTextContent(new RegExp(`^${REPLY_LINE}$`));
     await toggle().click();
     await settle();
     expect(dot().query()).toBeNull();
   });
 
-  test('NEGATIVE CONTROL: the chat holding by itself, with no message sent, is not a reply', async () => {
+  test('NEGATIVE CONTROL: another chat opening shows its latest reply, and is no new reply', async () => {
+    await visitWithPreview();
+    // A reply left running in one chat, then another chat opens holding a finished reply.
+    replyChange(true, '', 'chat-one');
+    await expect.element(status()).toHaveTextContent(/^Replying…$/);
+    replyChange(false, 'Your **app** is ready.', 'chat-two');
+    await expect.element(status()).toHaveTextContent(/^Your app is ready\.$/);
+    await settle();
+    expect(dot().query()).toBeNull();
+  });
+
+  test('NEGATIVE CONTROL: the chat holding by itself, with no reply event, is not a reply', async () => {
     await visitWithPreview();
     // A saved chat opening: the chat cannot send for a moment, then can again.
     m.opening = true;

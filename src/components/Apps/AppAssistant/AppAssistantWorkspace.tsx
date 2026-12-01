@@ -79,7 +79,7 @@ import {
 } from '~/components/Apps/AppAssistant/assistantGate';
 import { useFillScrollParent } from '~/components/Apps/AppAssistant/useFillScrollParent';
 import { useChatDock } from '~/components/Apps/AppAssistant/useChatDock';
-import { useReplyActivity } from '~/components/Apps/AppAssistant/useReplyActivity';
+import { useLatestReply } from '~/components/Apps/AppAssistant/useLatestReply';
 import { DockedChatBar } from '~/components/Apps/AppAssistant/DockedChatBar';
 import { useAppsHeaderSlot } from '~/components/Apps/appsHeaderSlot';
 import { buildAssistantInstructions } from '~/components/Apps/AppAssistant/assistantInstructions';
@@ -404,9 +404,9 @@ export function AppAssistantWorkspace({
   // FORKABLE APPS — `?fork=<slug>`: the fork's app is created with its files (or, if it exists,
   // opened), and a fresh one gets a new chat once the chat has started. See `AppAssistantFork`.
   const [chatReady, setChatReady] = useState(false);
-  // Whether a reply runs and when one lands, for the chat docked on the Preview tab (`DockedChatBar`).
-  const replies = useReplyActivity(chatRef, chatReady);
-  const { expectReply, forget: forgetReply } = replies;
+  // The latest reply (running, its first line, each one that lands), for the chat docked on the
+  // Preview tab (`DockedChatBar`).
+  const replies = useLatestReply(chatRef, chatReady);
   // The chat is docked on the Preview tab (set below, where the layout is known).
   const dockedRef = useRef(false);
   const dockPaneRef = useRef<HTMLDivElement | null>(null);
@@ -1042,10 +1042,9 @@ export function AppAssistantWorkspace({
     resumeAskRef.current = asking;
     setResumeAsk(asking);
     void retryWhenReady(chatRef, asking.stop.signal).then((asked) => {
-      if (asked) expectReply();
       if (resumeAskRef.current === asking) finishResumeAsk(asked);
     });
-  }, [resumeAsk, active, chatId, mcpServers, endResumeAsk, finishResumeAsk, expectReply]);
+  }, [resumeAsk, active, chatId, mcpServers, endResumeAsk, finishResumeAsk]);
   // The app has RESUME_ASK_TIMEOUT_MS to run, and the chat as long again to take the ask once it does.
   const resuming = !!resumeAsk;
   const waitingOnChat = !!resumeAsk?.asking;
@@ -1275,8 +1274,7 @@ export function AppAssistantWorkspace({
     setHeld(null);
     released.current = held.message;
     held.message.release();
-    expectReply();
-  }, [held, active, chatId, mcpServers, giveBackHeld, expectReply]);
+  }, [held, active, chatId, mcpServers, giveBackHeld]);
   // Paused (or its tools gone) after the release but before the chat sent it: it would go without the
   // app's tools, and nothing would wake the app. It comes back to the user instead.
   const runningWithTools = active?.state === 'running' && mcpServers.length > 0;
@@ -1354,32 +1352,15 @@ export function AppAssistantWorkspace({
       const chat = `\n${chatIdRef.current}`;
       for (const keys of [autoGaveUp.current, autoWoke.current])
         keys.forEach((key) => key.endsWith(chat) && keys.delete(key));
-      let kept = false;
-      onBeforeSend(text, (waiting) => {
-        kept = true;
-        return queue(waiting);
-      });
-      // Kept back, its reply starts once it is released (below), not now.
-      if (!kept) expectReply();
+      onBeforeSend(text, queue);
     },
-    [endResumeAsk, onBeforeSend, dismissForkSetup, expectReply]
-  );
-  // The chat asks again for a failed reply by itself unless the page keeps it from asking.
-  const onReplyResumeSeen = useCallback(
-    (trigger: ReplyResumeDetail['trigger']) => {
-      const keep = onReplyResume(trigger);
-      if (!keep) expectReply();
-      return keep;
-    },
-    [onReplyResume, expectReply]
+    [endResumeAsk, onBeforeSend, dismissForkSetup]
   );
   const onChatReady = useCallback(() => setChatReady(true), []);
   const onChatOpened = useCallback(
     (id: string | null) => {
       if (id !== chatIdRef.current) {
         endResumeAsk();
-        // A reply of the chat left behind does not land in this one.
-        forgetReply();
         setSlot(null);
         // The card re-sends a message of the chat it was sent in, never of another.
         lastSent.current = null;
@@ -1387,7 +1368,7 @@ export function AppAssistantWorkspace({
       onChatChange(id);
       checkOpenedChat(id);
     },
-    [endResumeAsk, onChatChange, checkOpenedChat, forgetReply]
+    [endResumeAsk, onChatChange, checkOpenedChat]
   );
 
   const starting =
@@ -1974,7 +1955,7 @@ export function AppAssistantWorkspace({
             onToolResult={onToolResult}
             chatRef={chatRef}
             onBeforeSend={onSend}
-            onReplyResume={onReplyResumeSeen}
+            onReplyResume={onReplyResume}
             onChatChange={onChatOpened}
             subagents={subagents ? APP_ASSISTANT_SUBAGENTS : undefined}
             remoteRunner={runner}
@@ -1986,6 +1967,7 @@ export function AppAssistantWorkspace({
                       ref={dock.barRef}
                       expanded={dockOpen}
                       replying={replies.replying}
+                      latest={replies.line}
                       unread={unread}
                       onToggle={() => setDockOpen((open) => !open)}
                     />
