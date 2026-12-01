@@ -87,7 +87,7 @@ each behind its own default-off switch (`FEED_GO_V1_MODELS_ANSWER_METHOD`,
 `FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE`; outcome `fixed_answer`; DESIGN.md §6.3), and the tRPC routes'
 answer to a request the app certainly refuses, `FEED_GO_TRPC_ANSWER_MALFORMED` (the app's status and
 code, this service's message; a malformed envelope 400, as the app, but for a primitive `json`, which the
-app answers 500; DESIGN.md §6.3.1).
+app answers 500 (measured); DESIGN.md §6.3.1).
 
 Every answer on the public routes carries `X-Feed-Go-Served`: `go` when this service computed it
 (or answered the error itself), `node` when it was proxied to the Node app, including the proxy's own 502. The browser's shadow compare (`src/utils/faro/shadowCompare.ts`) reads it, so a proxied answer,

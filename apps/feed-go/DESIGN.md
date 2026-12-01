@@ -1033,9 +1033,10 @@ status and tRPC code and **this service's own message** (`nodeanswer.TRPCMalform
   answer, **measured** 2026-12-01 on the production app (`user.getCreator`, a procedure this service
   does not serve, unbatched GET, accepted origin): **400 `BAD_REQUEST`** for not JSON, `null`, a number,
   a boolean, an object with no `json` key, `{"json":null}` and a `__proto__` path; **500** only for a
-  `json` that is a primitive (measured for a number: `applyDomainFeature` writes to it). Answered 400
-  here (operator decision 2026-12-01: "400, Go's message"), so only the message differs from the app,
-  except for a primitive `json`, where the status does too. (This section once said the app answers
+  `json` that is a primitive (measured for a number and a string: `applyDomainFeature` writes to it). Answered 400
+  here (operator decision 2026-12-01: "400, Go's message"), so on the measured shapes only the message
+  differs from the app, except for a primitive `json` (and where the app's 403 or 429 comes first, below),
+  where the status does too. (This section once said the app answers
   all of these 500, from a reading of tRPC's `getInputs`; the measurement refutes it, and what turns the
   transformer's throw into BAD_REQUEST on the app's path is not identified here.) A top-level string or array (either may be a devalue payload the app serves), every meta
   or annotation shape not modelled (the app may apply it), a batch, and an input Go's query parser

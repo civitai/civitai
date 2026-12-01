@@ -79,8 +79,9 @@ const (
 	// caller from an origin the app does not accept), at the status and tRPC code the app answers it
 	// with (Answer.Status, Answer.TRPCCode) and this service's own message (Answer.TRPCMessage): only
 	// the message text differs from the app's, except a malformed envelope whose `json` is a primitive,
-	// which the app answers 500 and which is answered 400 here (operator decision 2026-12-01; every other
-	// malformed envelope is the app's 400 too, measured). FEED_GO_TRPC_ANSWER_MALFORMED.
+	// which the app answers 500 and which is answered 400 here (operator decision 2026-12-01; the other
+	// measured malformed shapes are the app's 400 too, unless its 403 or 429 comes first: DESIGN.md
+	// §6.3.1). FEED_GO_TRPC_ANSWER_MALFORMED.
 	TRPCMalformed Kind = "trpc-malformed"
 	// GallerySort: image.getImagesAsPostsInfinite's 400 to `sort: 'Random'` / `'Recently Added'` on the
 	// feed path: getAllImagesIndex's answerWithoutFeed (`Sort "<sort>" is not supported`) where the

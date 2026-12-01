@@ -407,7 +407,7 @@ type Config struct {
 	// input its schema refuses, a credentialed caller from an origin the app does not accept) with the
 	// app's status and tRPC code and this service's own message, instead of handing it back. A
 	// malformed envelope is answered 400, as the app answers it, except a primitive `json` (the app's
-	// 500). Like
+	// 500, measured: DESIGN.md §6.3.1). Like
 	// FEED_GO_TRPC_ANSWER_ORIGIN, only in front of a production build of the app (its origin 401s; any
 	// other build accepts every origin).
 	TRPCAnswerMalformed bool
