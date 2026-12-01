@@ -46,14 +46,23 @@ const sidebarBackground = {
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 
-const renderPreview = async () => {
+const badge = {
+  id: 10,
+  name: 'Star',
+  type: CosmeticType.Badge,
+  source: 'Purchase',
+  description: null,
+  data: { url: 'star.png' },
+} as unknown as Parameters<typeof CosmeticPreview>[0]['cosmetic'];
+
+const renderPreview = async (cosmetic = sidebarBackground) => {
   const providers = React.createElement(
     FeatureFlagsProvider,
     { flags: {} as FeatureAccess },
     React.createElement(
       BrowserSettingsProvider,
       null,
-      React.createElement(CosmeticPreview, { cosmetic: sidebarBackground })
+      React.createElement(CosmeticPreview, { cosmetic })
     )
   );
   await act(async () => {
@@ -101,11 +110,36 @@ describe('CosmeticPreview sidebar background', () => {
   it('waits for a signed-in buyer’s profile rather than drawing a blank one', async () => {
     currentUser = { id: 7, username: 'buyer' };
     expect(await renderPreview()).toBeNull();
+    expect(container.querySelector('.mantine-Loader-root')).not.toBeNull();
   });
 
   it('falls back to placeholders when the buyer’s profile fails to load', async () => {
     currentUser = { id: 7, username: 'buyer' };
     profileFailed = true;
     expect(await renderPreview()).not.toBeNull();
+  });
+});
+
+describe('CosmeticPreview creator-card cosmetics', () => {
+  const spinner = () => container.querySelector('.mantine-Loader-root');
+
+  it('tells a signed-out shopper to sign in instead of spinning forever', async () => {
+    await renderPreview(badge);
+    expect(spinner()).toBeNull();
+    expect(container.textContent).toContain('Sign in to preview');
+  });
+
+  it('waits for a signed-in buyer’s profile', async () => {
+    currentUser = { id: 7, username: 'buyer' };
+    await renderPreview(badge);
+    expect(spinner()).not.toBeNull();
+  });
+
+  it('stops waiting when the buyer’s profile fails to load', async () => {
+    currentUser = { id: 7, username: 'buyer' };
+    profileFailed = true;
+    await renderPreview(badge);
+    expect(spinner()).toBeNull();
+    expect(container.textContent).not.toContain('Sign in');
   });
 });

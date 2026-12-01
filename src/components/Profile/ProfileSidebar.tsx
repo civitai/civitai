@@ -40,7 +40,10 @@ import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 
 import { RankBadge } from '~/components/Leaderboard/RankBadge';
 import { UserContextMenu } from '~/components/Profile/UserContextMenu';
-import { SidebarBackgroundArt } from '~/components/Profile/SidebarBackgroundArt';
+import {
+  SidebarBackgroundArt,
+  sidebarHeaderArtClassName,
+} from '~/components/Profile/SidebarBackgroundArt';
 import { UserStats } from '~/components/Profile/UserStats';
 import { ShareButton } from '~/components/ShareButton/ShareButton';
 import { Username } from '~/components/User/Username';
@@ -411,7 +414,7 @@ export function ProfileSidebar({ username, className }: { username: string; clas
       {sidebarBackground && (
         <SidebarBackgroundArt
           data={sidebarBackground.data as SidebarBackgroundCosmetic['data']}
-          className="absolute inset-x-0 top-0 -z-10 h-60"
+          className={sidebarHeaderArtClassName}
         />
       )}
       {redesign ? (

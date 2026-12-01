@@ -8,6 +8,9 @@ import type { SidebarBackgroundCosmetic } from '~/server/selectors/cosmetic.sele
 const bottomFade = 'linear-gradient(to bottom, black 45%, transparent)';
 const fadeStyle: CSSProperties = { maskImage: bottomFade, WebkitMaskImage: bottomFade };
 
+/** Where the art sits behind the top of a profile sidebar; the shop preview uses it too so the crop matches. */
+export const sidebarHeaderArtClassName = 'absolute inset-x-0 top-0 -z-10 h-60';
+
 /** A `SidebarBackground` cosmetic's art; the caller positions and sizes it. */
 export function SidebarBackgroundArt({
   data,

@@ -58,8 +58,7 @@ export const CosmeticPreview = ({
   const [activeImageIndex, setActiveImageIndex] = useState(0);
 
   if (
-    (!user && isProfileRelated) ||
-    (isSidebarBackground && userLoading) ||
+    ((isProfileRelated || isSidebarBackground) && userLoading) ||
     (!images && !isProfileRelated)
   ) {
     return (
@@ -90,8 +89,23 @@ export const CosmeticPreview = ({
     case CosmeticType.NamePlate:
     case CosmeticType.ProfileBackground:
     case CosmeticType.CardDecoration:
+      // The card is drawn from the viewer's own profile, which signed-out viewers don't have.
       if (!userWithEquippedCosmetics) {
-        return null;
+        return (
+          <Stack gap="xl" align="center">
+            {!hideHeader && (
+              <Text fw="bold" align="center">
+                Preview
+              </Text>
+            )}
+            <Text size="sm" c="dimmed" align="center">
+              {currentUser
+                ? 'Your creator card couldn’t load, so there’s no preview right now.'
+                : 'Sign in to preview this on your creator card.'}
+            </Text>
+            {descriptionBox}
+          </Stack>
+        );
       }
 
       return (
@@ -113,7 +127,7 @@ export const CosmeticPreview = ({
       );
     case CosmeticType.SidebarBackground: {
       const sidebarData = cosmetic.data as SidebarBackgroundCosmetic['data'];
-      if (!sidebarData?.url) return null;
+      if (!sidebarData?.url) return descriptionBox;
 
       return (
         <Stack gap="xl" align="center">
