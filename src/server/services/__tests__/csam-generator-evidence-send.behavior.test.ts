@@ -824,7 +824,7 @@ describe('a file a moderator excluded', () => {
     const config = {
       base: 'https://orchestrator.example.invalid',
       origin: 'https://orchestrator.example.invalid',
-      token: 'test-token',
+      token: async () => 'test-token',
     };
     const objects = new Map<string, Buffer>();
     const store: PreserveStore = {

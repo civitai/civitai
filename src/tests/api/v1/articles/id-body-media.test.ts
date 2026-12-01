@@ -59,6 +59,7 @@ function state(
     ingestion: 'Scanned',
     needsReview: null,
     tosViolation: false,
+    blockedFor: null,
     modelRestricted: false,
     ...extra,
   };

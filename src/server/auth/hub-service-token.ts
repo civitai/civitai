@@ -1,5 +1,5 @@
 import { mintServiceToken } from '@civitai/auth';
-import { REDIS_KEYS } from '~/server/redis/client';
+import { redis, REDIS_KEYS } from '~/server/redis/client';
 import { fetchThroughCache, setFetchThroughCache } from '~/server/utils/cache-helpers';
 import { fetchTimeoutSignal } from '~/server/utils/fetch-timeout';
 
@@ -28,6 +28,8 @@ export function hubServiceToken(resource: string, client: HubServiceClient) {
 
   return {
     token,
+    /** Drops a token the resource rejected, so the next `token()` mints a fresh one. */
+    invalidate: () => redis.del(key).then(() => undefined),
     /** Sends with the cached token, and once more with a fresh one if the resource answers 401. */
     async call(send: (token: string) => Promise<Response>): Promise<Response> {
       const res = await send(await token());

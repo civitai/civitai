@@ -1,9 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type * as Caches from '~/server/redis/caches';
+
+vi.mock('~/server/redis/caches', async (importOriginal) => ({
+  ...(await importOriginal<typeof Caches>()),
+  userContentOverviewCache: { refresh: vi.fn() },
+}));
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { BlockedReason, NsfwLevel } from '~/server/common/enums';
 import { Model3DStatus } from '~/shared/utils/prisma/enums';
 
-const { getModel3DById } = await import('~/server/services/model3d.service');
+const { getModel3DById, getModel3DFeedItemsByIds, getModel3DRelatedPosts, unpublishModel3D } =
+  await import('~/server/services/model3d.service');
 
 // Blocked-level images stay with their uploader (civitai/civitai#9809).
 const UPLOADER = 5;
@@ -46,5 +53,97 @@ describe('getModel3DById images rated Blocked', () => {
 
   it('are kept for their uploader', async () => {
     expect((await imagesFor(null, { id: UPLOADER })).thumbnail).toEqual(blockedImage(null));
+  });
+});
+
+// An image held for review, carrying server-owned metadata keys.
+describe('getModel3DById images held by a rule', () => {
+  const heldImage = {
+    id: 2,
+    url: 'u',
+    userId: UPLOADER,
+    nsfwLevel: NsfwLevel.PG,
+    modelRestricted: false,
+    ingestion: 'Scanned',
+    blockedFor: null,
+    needsReview: 'csam',
+    metadata: { width: 1, ruleId: 'rule-csam-1', ruleReason: 'csam hold', blockPublishedAppId: 7 },
+  };
+
+  it.each([
+    ['their uploader', { id: UPLOADER }],
+    ['a moderator', { id: 6, isModerator: true }],
+  ])('reach %s with only that they are held', async (_who, user) => {
+    dbMock.dbRead.model3D.findUnique.mockResolvedValue({
+      id: 9,
+      userId: UPLOADER,
+      status: Model3DStatus.Published,
+      deletedAt: null,
+      thumbnailImage: heldImage,
+      sourceImage: heldImage,
+      tags: [],
+    } as never);
+    dbMock.dbRead.model3DReview.findUnique.mockResolvedValue(null as never);
+    const model = await getModel3DById({ id: 9, user: user as never });
+
+    expect(model.thumbnailImage).toMatchObject({ needsReview: 'review', metadata: { width: 1 } });
+    expect(JSON.stringify([model.thumbnailImage, model.sourceImage])).not.toMatch(
+      /csam|ruleId|ruleReason|blockPublishedAppId/i
+    );
+  });
+
+  const expectHeldOnly = (images: unknown) => {
+    expect(JSON.stringify(images)).not.toMatch(/csam|ruleId|ruleReason|blockPublishedAppId/i);
+    expect(JSON.stringify(images)).toContain('"needsReview":"review"');
+  };
+
+  it('reach a feed card with only that they are held', async () => {
+    dbMock.dbRead.model3D.findMany.mockResolvedValue([
+      { id: 9, userId: UPLOADER, thumbnailImage: heldImage, tags: [] },
+    ] as never);
+    const [card] = await getModel3DFeedItemsByIds({ ids: [9], user: { id: UPLOADER } as never });
+    expect(card.thumbnailImage).toMatchObject({ id: 2, metadata: { width: 1 } });
+    expectHeldOnly(card.thumbnailImage);
+  });
+
+  it('reach a related post with only that they are held', async () => {
+    dbMock.dbRead.model3D.findUnique.mockResolvedValue({ id: 9, userId: UPLOADER } as never);
+    dbMock.dbRead.post.findMany.mockResolvedValue([
+      {
+        id: 30,
+        title: null,
+        userId: UPLOADER,
+        publishedAt: null,
+        nsfwLevel: 1,
+        user: {},
+        images: [heldImage],
+      },
+    ] as never);
+    const { items } = await getModel3DRelatedPosts({
+      input: { model3dId: 9, limit: 10 } as never,
+      user: { id: UPLOADER } as never,
+    });
+    expect(items[0].images[0]).toMatchObject({ id: 2, metadata: { width: 1 } });
+    expectHeldOnly(items[0].images);
+  });
+
+  it('come back from a write with only that they are held', async () => {
+    dbMock.dbWrite.model3D.findUnique.mockResolvedValue({
+      id: 9,
+      userId: UPLOADER,
+      status: Model3DStatus.Published,
+      deletedAt: null,
+    } as never);
+    dbMock.dbWrite.model3D.update.mockResolvedValue({
+      id: 9,
+      userId: UPLOADER,
+      thumbnailImage: heldImage,
+      sourceImage: heldImage,
+    } as never);
+    const updated = await unpublishModel3D({
+      input: { id: 9 } as never,
+      user: { id: UPLOADER } as never,
+    });
+    expectHeldOnly([updated.thumbnailImage, updated.sourceImage]);
   });
 });

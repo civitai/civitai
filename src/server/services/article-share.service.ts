@@ -13,6 +13,7 @@ import { sysRedis } from '~/server/redis/client';
 import type { ImageMetaProps } from '~/server/schema/image.schema';
 import type { ImageMetadata } from '~/server/schema/media.schema';
 import { connectionImageExists, imageSelect } from '~/server/selectors/image.selector';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import { userWithCosmeticsSelect } from '~/server/selectors/user.selector';
 import {
   AccessTokenLimitError,
@@ -363,13 +364,17 @@ function toSharedArticle(
     !isMinorMatureImage(image)
       ? image
       : undefined;
-  const toShared = (image: Row) => ({
-    ...withoutMinorFlag(image),
-    nsfwLevel: image.nsfwLevel as NsfwLevel,
-    meta: image.meta as ImageMetaProps,
-    metadata: image.metadata as ImageMetadata,
-    tags: image.tags.flatMap((x) => x.tag.id),
-  });
+  const toShared = (image: Row) =>
+    imageForViewer(
+      {
+        ...withoutMinorFlag(image),
+        nsfwLevel: image.nsfwLevel as NsfwLevel,
+        meta: image.meta as ImageMetaProps,
+        metadata: image.metadata as ImageMetadata,
+        tags: image.tags.flatMap((x) => x.tag.id),
+      },
+      false
+    );
   const coverImage = shown(article.coverImage);
   const bannerImage = shown(article.bannerImage);
   return {
@@ -384,6 +389,7 @@ function toSharedArticle(
       ({
         ingestion: _ingestion,
         needsReview: _needsReview,
+        blockedFor: _blockedFor,
         tosViolation: _tosViolation,
         modelRestricted: _modelRestricted,
         minor: _minor,

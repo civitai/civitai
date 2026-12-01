@@ -159,6 +159,10 @@ import { createNotification } from '~/server/services/notification.service';
 import { scanEntitiesInBackground, scanModelAndRules } from '~/server/services/text-scan/submit';
 import { queueLeftPrivateForKnights } from '~/server/services/knights/sources';
 import {
+  availabilityToRestoreAfterPublish,
+  versionAvailabilityOnSave,
+} from '~/server/services/model-version-availability';
+import {
   queueComFaceRecheck,
   queueComFaceRestore,
 } from '~/server/services/model-com-face-recheck.service';
@@ -1224,7 +1228,6 @@ export const upsertModelVersion = async ({
           }
         : undefined;
 
-    let leftPrivate = false;
     const version = await dbWrite.$transaction(
       async (tx) => {
         // The name and trained words were scanned as a diff against `storedText`. Lock the row and
@@ -1259,13 +1262,7 @@ export const upsertModelVersion = async ({
           data: {
             ...data,
             meta: (mergedMeta as Prisma.ModelVersionUpdateInput['meta']) ?? undefined,
-            // A version keeps its model's availability, except a Private one scheduled for later: it
-            // stays Private until the go-live job, which offers it to the Knights.
-            availability:
-              locked?.status === ModelStatus.Scheduled &&
-              locked.availability === Availability.Private
-                ? undefined
-                : existingVersion.model.availability,
+            availability: versionAvailabilityOnSave(locked, existingVersion.model.availability),
             settings: settings !== null ? settings : Prisma.JsonNull,
             monetization:
               existingVersion.monetization?.id && !monetization
@@ -1352,19 +1349,10 @@ export const upsertModelVersion = async ({
             tx,
           });
 
-        // The write above gives the version its model's availability, so a save can take it out of
-        // Private.
-        leftPrivate =
-          locked?.availability === Availability.Private &&
-          updated.availability !== Availability.Private &&
-          updated.status === ModelStatus.Published;
         return updated;
       },
       { maxWait: 10000, timeout: 30000 }
     );
-    // The publish sweep reads posts by publishedAt, so it misses a post that was live before its
-    // version left Private.
-    if (leftPrivate) void queueLeftPrivateForKnights({ modelVersionIds: [version.id] });
     // First after commit, so a later step that throws cannot drop it.
     if (!isModerator && comTextChanged) {
       await queueComFaceRecheck(version.modelId);
@@ -2199,10 +2187,26 @@ export const publishModelVersionById = async ({
         }
 
         updatedVersion = updated;
-        leftPrivate = stored?.availability === Availability.Private;
+        const restore = availabilityToRestoreAfterPublish(
+          stored,
+          currentVersion.model.availability
+        );
+        if (restore)
+          await tx.modelVersion.update({ where: { id }, data: { availability: restore } });
+        const written = restore ?? Availability.Public;
+        leftPrivate =
+          stored?.availability === Availability.Private && written !== Availability.Private;
       }
 
       if (!updatedVersion) {
+        // A version scheduled for later keeps its availability until the go-live job, which offers
+        // it to the Knights if it was Private; publishModelById schedules the same way. A republish
+        // of a live version keeps what a save would.
+        const availability = isLive
+          ? versionAvailabilityOnSave(stored, currentVersion.model.availability)
+          : status === ModelStatus.Scheduled
+          ? undefined
+          : currentVersion.model.availability;
         updatedVersion = await tx.modelVersion.update({
           where: { id },
           data: {
@@ -2210,12 +2214,7 @@ export const publishModelVersionById = async ({
             // re-release it at once, taking a scheduled model with it.
             status: isLive ? ModelStatus.Published : status,
             meta,
-            // A version scheduled for later keeps its availability until the go-live job, which
-            // offers it to the Knights if it was Private; publishModelById schedules the same way.
-            availability:
-              status === ModelStatus.Scheduled && !isLive
-                ? undefined
-                : currentVersion.model.availability,
+            availability,
           },
           select: {
             id: true,
@@ -2227,7 +2226,7 @@ export const publishModelVersionById = async ({
         // A scheduled version's images stay hidden until it goes live; only a live one is offered.
         leftPrivate =
           stored?.availability === Availability.Private &&
-          currentVersion.model.availability !== Availability.Private &&
+          (availability ?? stored?.availability) !== Availability.Private &&
           (isLive || status === ModelStatus.Published);
 
         // Anti-bump guard: publishedAt is immutable once a version has gone

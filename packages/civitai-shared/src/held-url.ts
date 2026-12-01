@@ -1,4 +1,4 @@
-import { CSAM_REPORT_LISTED_IMAGE_IDS_SQL, sqlRef } from './held-media';
+import { CSAM_REPORT_LISTED_IMAGE_IDS_SQL, LISTED_IMAGE_IDS_SQL, sqlRef } from './held-media';
 
 /**
  * When the image CDN must not retract a stored url: the url-level hold that the main app's
@@ -188,12 +188,6 @@ export function heldUrlSql(
     )
   )`;
 }
-
-/** The ids `CSAM_REPORT_LISTED_IMAGE_IDS_SQL` lists, as bigints, so a join on "Image".id can use its
- *  primary key. An entry that is not a number lists nothing. */
-// The CASE, not a WHERE: Postgres may run the cast before a WHERE's pattern test.
-const LISTED_IMAGE_IDS_SQL = `SELECT CASE WHEN rl_ids.id ~ '^[0-9]{1,18}$' THEN (rl_ids.id)::bigint END
-  FROM (${CSAM_REPORT_LISTED_IMAGE_IDS_SQL}) rl_ids`;
 
 /**
  * Whether the url `url` (a column reference) carries reported bytes: an image row or moderator delete

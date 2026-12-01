@@ -45,6 +45,23 @@ const (
 	personalLeadWriteTimeout = 250 * time.Millisecond
 )
 
+// PersonalLeadMissCases are the cases PersonalLeadStore answers with its miss switches on, counted by
+// Observe (feed_go_personal_lead_miss_total): a stale candidate list served, a missing or unreadable
+// one answered with no lead, and a hidden-preferences field read from the database.
+var PersonalLeadMissCases = []string{"candidates-stale", "candidates-missing", "candidates-unavailable", "hidden-filled",
+	"compute-failed", "follows-miss", "lead-unavailable"}
+
+// errNoPersonalLeadCandidates is computePersonalLead's `'no-candidates'`: getPersonalLeadCandidates
+// gave null (no entry, or a read the cache guard could not answer). getPersonalLeadModelIds then
+// returns no lead and writes nothing. Not a fallback.
+var errNoPersonalLeadCandidates = errors.New("personal lead: no candidate list")
+
+func (s *PersonalLeadStore) observe(miss string) {
+	if s.Observe != nil {
+		s.Observe(miss)
+	}
+}
+
 // PersonalLeadCandidatesKey is REDIS_KEYS.CACHES.PERSONAL_HOT_LEAD_CANDIDATES
 // (packages/civitai-redis/src/client.ts): the global candidate list `{ data, cachedAt }`, packed.
 const PersonalLeadCandidatesKey = "packed:caches:personal-hot-lead-candidates"
@@ -98,7 +115,7 @@ type PersonalLeadHidden struct {
 // PersonalLeadSources are computePersonalLead's reads (implemented by *PersonalLeadStore). A fallback
 // error from one hands the page back; any other error is ReasonPersonalLeadFailed.
 type PersonalLeadSources interface {
-	// Candidates is getPersonalLeadCandidates: the global list, fresh.
+	// Candidates is getPersonalLeadCandidates: the global list (fresh only, unless ServeCandidatesMiss).
 	Candidates(ctx context.Context) ([]PersonalLeadCandidate, error)
 	// Stake is listModelStake on the replica: likes, then Favorite, Notify and Mute engagements.
 	Stake(ctx context.Context, userID int) ([]PersonalLeadStake, error)
@@ -129,8 +146,9 @@ type PersonalLeadPage1 struct {
 // the lead computed under personalLeadBudget and cached (personalLeadTTL), or, past the budget, no
 // lead, cached as `[]` for personalLeadTimeoutTTL. A level of 0 is Node's `!browsingLevel`: no lead.
 //
-// Node answers a failed compute and a missing candidate list with no lead and no write; here each is
-// handed back instead (ReasonPersonalLeadFailed, ReasonPersonalLeadCandidates), as is a read Node
+// Node answers a failed compute and a missing candidate list with no lead and no write; here a failed
+// compute is handed back (ReasonPersonalLeadFailed), and so is a missing list unless
+// PersonalLeadStore.ServeCandidatesMiss answers it as Node does (errNoPersonalLeadCandidates), as is a read Node
 // would have filled (a hidden-preferences or follows miss). noCompute (a shadow sample) hands back a
 // page whose entry is not cached, rather than computing and writing a lead Node did not.
 func personalLeadFirstPage(ctx context.Context, d *Deps, req Request, level int) ([]int, error) {
@@ -147,6 +165,10 @@ func personalLeadFirstPage(ctx context.Context, d *Deps, req Request, level int)
 	userID := req.Viewer.ID
 	ids, hit, err := p.Cache.FirstPageLead(ctx, userID, level)
 	if err != nil {
+		if personalLeadUnavailable(ctx, d, err) {
+			// `if (cached === 'unavailable') return [];`: no lead, nothing computed or written.
+			return []int{}, nil
+		}
 		return nil, err
 	}
 	if hit {
@@ -180,6 +202,24 @@ func personalLeadFirstPage(ctx context.Context, d *Deps, req Request, level int)
 		return []int{}, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
+	}
+	if errors.Is(out.err, errNoPersonalLeadCandidates) {
+		// `if (result === 'failed' || result === 'no-candidates') return [];`: no lead, no write.
+		return []int{}, nil
+	}
+	if out.err != nil && d.Config.ServePersonalLeadFailed && ctx.Err() == nil {
+		// computePersonalLead threw: `.catch(…) => 'failed'`, then `return [];` before the write. A
+		// database error here, or a follow list whose replica fill failed (`user-follows-miss-failed`:
+		// userFollowsCache's lookupFn threw). A plain `user-follows-miss` (no fill ran: misses not
+		// computed) is one Node fills and serves a lead for, so it still hands back.
+		switch fallback.Reason(out.err) {
+		case "":
+			d.observePersonalLead("compute-failed")
+			return []int{}, nil
+		case "user-follows-miss-failed":
+			d.observePersonalLead("follows-miss")
+			return []int{}, nil
+		}
 	}
 	if out.err != nil {
 		if fallback.Reason(out.err) != "" {
@@ -297,7 +337,7 @@ func (p *PackedPersonalLeads) FirstPageLead(ctx context.Context, userID, browsin
 		return nil, false, nil
 	}
 	if err != nil {
-		return nil, false, fallback.Wrap(ReasonPersonalLeadReadFailed, err)
+		return nil, false, leadReadError{fallback.Wrap(ReasonPersonalLeadReadFailed, err)}
 	}
 	if len(raw) == 0 {
 		return nil, false, fallback.New(ReasonPersonalLeadUndecodable)
@@ -345,6 +385,23 @@ type PersonalLeadStore struct {
 	Prefix    string
 	DB        Querier
 	FollowsOf func(ctx context.Context, userID int) ([]int, error)
+	// ServeCandidatesMiss is FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CANDIDATES_MISS: answer the candidate list
+	// as getPersonalLeadCandidates does instead of handing the page back. A stale entry is served (and
+	// kept per process), a missing or unreadable one is no lead with nothing written
+	// (errNoPersonalLeadCandidates). Off, each is ReasonPersonalLeadCandidates.
+	ServeCandidatesMiss bool
+	// ServeHiddenMiss is FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS: read only the four fields the
+	// lead reads (hidden models, hidden / blocked / blocked-by users), each as getAllHiddenForUsersCached
+	// reads it: the hash's field, or, absent or null, the source query (the replica for the hidden
+	// models and users, Primary for the two block lists, as Node's BlockedUsers / BlockedByUsers read
+	// dbWrite); a hash that cannot be read reads all four from source. Nothing is written back. Off,
+	// any of the eight filled fields missing is ReasonPersonalLeadHidden.
+	ServeHiddenMiss bool
+	// Primary is the primary database, for the block lists' fill (nil: such a miss is still
+	// ReasonPersonalLeadHidden).
+	Primary Querier
+	// Observe, when set, counts each PersonalLeadMissCases case this store answered.
+	Observe func(miss string)
 
 	mu sync.Mutex
 	l1 []PersonalLeadCandidate
@@ -354,7 +411,9 @@ type PersonalLeadStore struct {
 // Candidates implements PersonalLeadSources: getPersonalLeadCandidates. The per-process copy is
 // served for personalLeadCandidatesL1 after it was read (Node's candidatesL1); otherwise the entry is
 // read, and only a fresh one (cachedAt within personalLeadCandidatesFresh) is served and kept. A
-// missing, stale, unreadable or misshapen entry is ReasonPersonalLeadCandidates.
+// missing, stale, unreadable or misshapen entry is ReasonPersonalLeadCandidates; with
+// ServeCandidatesMiss a stale one is served and kept, a missing or unreadable one is
+// errNoPersonalLeadCandidates, and only a misshapen one hands back.
 func (s *PersonalLeadStore) Candidates(ctx context.Context) ([]PersonalLeadCandidate, error) {
 	s.mu.Lock()
 	if s.l1 != nil && time.Since(s.at) < personalLeadCandidatesL1 {
@@ -368,9 +427,19 @@ func (s *PersonalLeadStore) Candidates(ctx context.Context) ([]PersonalLeadCandi
 	}
 	raw, err := s.Redis.Get(ctx, s.Prefix+PersonalLeadCandidatesKey).Bytes()
 	if errors.Is(err, redis.Nil) {
+		if s.ServeCandidatesMiss {
+			// `return entry?.data ?? null` for no entry: no lead.
+			s.observe("candidates-missing")
+			return nil, errNoPersonalLeadCandidates
+		}
 		return nil, fallback.Safef(ReasonPersonalLeadCandidates, "missing")
 	}
 	if err != nil {
+		if s.ServeCandidatesMiss && ctx.Err() == nil {
+			// clusterCacheGuard.readOr's 'unavailable': null, no lead.
+			s.observe("candidates-unavailable")
+			return nil, errNoPersonalLeadCandidates
+		}
 		return nil, fallback.Wrap(ReasonPersonalLeadCandidates, err)
 	}
 	data, cachedAt, ok := parsePersonalLeadCandidates(raw)
@@ -379,7 +448,12 @@ func (s *PersonalLeadStore) Candidates(ctx context.Context) ([]PersonalLeadCandi
 	}
 	// `Date.now() - entry.cachedAt > PERSONAL_LEAD_CANDIDATES_FRESH_MS`.
 	if float64(clock.Now().UnixMilli())-cachedAt > float64(personalLeadCandidatesFresh.Milliseconds()) {
-		return nil, fallback.Safef(ReasonPersonalLeadCandidates, "stale")
+		if !s.ServeCandidatesMiss {
+			return nil, fallback.Safef(ReasonPersonalLeadCandidates, "stale")
+		}
+		// Node serves a stale entry (and keeps it per process) while its refresh runs; the refresh is
+		// the model-feed-cache-writers job's here.
+		s.observe("candidates-stale")
 	}
 	s.mu.Lock()
 	s.l1, s.at = data, time.Now()
@@ -547,12 +621,19 @@ var hiddenFieldsFilled = []string{"hidden-tags-4", "hidden-images-3", hiddenFiel
 // Hidden implements PersonalLeadSources: one HGETALL of `packed:user:<id>:hidden-prefs`, as
 // getAllHiddenForUsersCached reads it. A failed read (Node then reads every field from the database),
 // an absent or null field (Node fills it) or a read field that is not the list Node writes is
-// ReasonPersonalLeadHidden.
+// ReasonPersonalLeadHidden; with ServeHiddenMiss only the four fields the lead reads are read, each
+// filled from its source query as Node fills it (hiddenFilled).
 func (s *PersonalLeadStore) Hidden(ctx context.Context, userID int) (PersonalLeadHidden, error) {
 	if s.Redis == nil {
 		return PersonalLeadHidden{}, fallback.Safef(ReasonPersonalLeadHidden, "unconfigured")
 	}
 	fields, err := s.Redis.HGetAll(ctx, s.Prefix+"packed:user:"+strconv.Itoa(userID)+":hidden-prefs").Result()
+	if s.ServeHiddenMiss && (err == nil || ctx.Err() == nil) {
+		if err != nil {
+			fields = nil // UNREADABLE_HASH: every field from source, nothing written
+		}
+		return s.hiddenFilled(ctx, userID, fields)
+	}
 	if err != nil {
 		return PersonalLeadHidden{}, fallback.Wrap(ReasonPersonalLeadHidden, err)
 	}
@@ -644,4 +725,104 @@ func without(ids, drop []int) []int {
 		}
 	}
 	return out
+}
+
+// The hidden-preferences fills (user-preferences.service.ts): HiddenModels and HiddenUsers read the
+// replica (dbRead), BlockedUsers and BlockedByUsers the primary (dbWrite: a refill inside the replica
+// lag would miss a fresh block). Only the ids are read here; the user JOIN is kept, as it decides which
+// engagements count.
+const (
+	sqlLeadHiddenModels = `SELECT "modelId" FROM "ModelEngagement" WHERE "userId" = $1 AND "type" = 'Hide'::"ModelEngagementType"`
+	sqlLeadHiddenUsers  = `SELECT ue."targetUserId" FROM "UserEngagement" ue JOIN "User" u ON u."id" = ue."targetUserId" ` +
+		`WHERE ue."userId" = $1 AND ue.type = 'Hide'::"UserEngagementType"`
+	sqlLeadBlockedUsers = `SELECT ue."targetUserId" FROM "UserEngagement" ue JOIN "User" u ON u."id" = ue."targetUserId" ` +
+		`WHERE ue."userId" = $1 AND ue.type = 'Block'::"UserEngagementType"`
+	sqlLeadBlockedBy = `SELECT ue."userId" FROM "UserEngagement" ue JOIN "User" u ON u."id" = ue."userId" ` +
+		`WHERE ue."targetUserId" = $1 AND ue.type = 'Block'::"UserEngagementType"`
+)
+
+// hiddenFilled is Hidden with ServeHiddenMiss: each of the four fields the lead reads from fields (the
+// hash; nil when it could not be read), or, absent or null there, from its source query. A field the
+// hash holds in a shape Node does not write is still ReasonPersonalLeadHidden, as is a block-list miss
+// with no Primary.
+func (s *PersonalLeadStore) hiddenFilled(ctx context.Context, userID int, fields map[string]string) (PersonalLeadHidden, error) {
+	type part struct {
+		field string
+		users bool
+		db    Querier
+		sql   string
+	}
+	parts := []part{
+		{hiddenFieldModels, false, s.DB, sqlLeadHiddenModels},
+		{hiddenFieldUsers, true, s.DB, sqlLeadHiddenUsers},
+		{hiddenFieldBlocked, true, s.Primary, sqlLeadBlockedUsers},
+		{hiddenFieldBlockedBy, true, s.Primary, sqlLeadBlockedBy},
+	}
+	ids := make([][]int, len(parts))
+	miss := make([]bool, len(parts))
+	// Every field decided before any query starts: a hand-back leaves no query running.
+	for i, p := range parts {
+		raw, ok := fields[p.field]
+		if ok && raw != "" {
+			if v, err := hydrate.Unpack([]byte(raw)); err == nil && v != nil {
+				var list []int
+				if p.users {
+					list, ok = decodeUserList([]byte(raw))
+				} else {
+					list, ok = decodeIDList([]byte(raw))
+				}
+				if !ok {
+					return PersonalLeadHidden{}, fallback.Safef(ReasonPersonalLeadHidden, "shape")
+				}
+				ids[i] = list
+				continue
+			}
+		}
+		if p.db == nil {
+			return PersonalLeadHidden{}, fallback.Safef(ReasonPersonalLeadHidden, "miss")
+		}
+		miss[i] = true
+	}
+	filled := false
+	g, gctx := errgroup.WithContext(ctx)
+	for i, p := range parts {
+		if !miss[i] {
+			continue
+		}
+		filled = true
+		g.Go(func() error {
+			list, err := queryIDs(gctx, p.db, p.sql, userID)
+			ids[i] = list
+			return err
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return PersonalLeadHidden{}, err
+	}
+	if filled {
+		s.observe("hidden-filled")
+	}
+	out := PersonalLeadHidden{ModelIDs: ids[0]}
+	for _, l := range ids[1:] {
+		out.UserIDs = append(out.UserIDs, l...)
+	}
+	return out, nil
+}
+
+// queryIDs runs a one-column integer query for userID.
+func queryIDs(ctx context.Context, db Querier, sql string, userID int) ([]int, error) {
+	rows, err := db.Query(ctx, sql, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []int{}
+	for rows.Next() {
+		var id int32
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, int(id))
+	}
+	return out, rows.Err()
 }

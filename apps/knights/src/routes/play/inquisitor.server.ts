@@ -7,13 +7,17 @@ import { setImageLevelAsModerator } from '$lib/server/inquisitor/main-app';
 import { OverrideWriteError } from '$lib/server/inquisitor/override-error';
 import {
   castReviewVote,
+  dismissReview,
   nextReview,
   sendToInquisitor,
+  skipReview,
   type ReviewVoteRejection,
 } from '$lib/server/inquisitor/review.service';
 import { queueDeps } from '$lib/server/queue/runtime';
 import { ratingGuide } from '$lib/server/rules';
 import { skillChecks } from '$lib/server/skill-check/runtime';
+import { skipStore } from '$lib/server/skip-runtime';
+import { skippedFor } from '$lib/server/skips';
 import { feedSecret } from '$lib/server/smites/runtime';
 
 /** The rating levels a moderator answers with; Blocked is the separate "Send to Inquisitor". */
@@ -61,10 +65,13 @@ async function assertModerator(locals: App.Locals) {
 /** What `/play` shows a moderator: the next review with its sidebar, and their stats. */
 export async function inquisitorView(moderatorId: number) {
   const now = queueDeps.now();
-  const { poolCap } = await skillChecks();
+  const [{ poolCap }, { review: skipped }] = await Promise.all([
+    skillChecks(),
+    skippedFor(skipStore, moderatorId),
+  ]);
   const [review, stats] = await Promise.all([
-    nextReview(db, { moderatorId, now, poolCap }),
-    moderatorStats(db, { moderatorId, now, poolCap }),
+    nextReview(db, { moderatorId, now, poolCap, skipped }),
+    moderatorStats(db, { moderatorId, now, poolCap, skipped }),
   ]);
   return {
     mode: 'inquisitor' as const,
@@ -145,5 +152,45 @@ export const inquisitorActions = {
       });
     }
     return { reviewed: 'sent' as const };
+  },
+
+  inquisitorSkip: async ({ request, locals }: RequestEvent) => {
+    await assertModerator(locals);
+    const reviewId = reviewIdFrom(await request.formData(), locals.user.id);
+    if (reviewId === null) {
+      return fail(400, { message: 'This page is out of date. Reload it to keep reviewing.' });
+    }
+    const result = await skipReview(
+      db,
+      { reviewId, moderatorId: locals.user.id },
+      { now: queueDeps.now, store: skipStore }
+    );
+    if (result.status === 'rejected') {
+      return fail(409, { message: REJECTION_TEXT[result.reason], next: true });
+    }
+    return { reviewed: 'skipped' as const };
+  },
+
+  inquisitorDismiss: async ({ request, locals }: RequestEvent) => {
+    await assertModerator(locals);
+    const reviewId = reviewIdFrom(await request.formData(), locals.user.id);
+    if (reviewId === null) {
+      return fail(400, { message: 'This page is out of date. Reload it to keep reviewing.' });
+    }
+    const result = await dismissReview(
+      db,
+      { reviewId, moderatorId: locals.user.id },
+      { now: queueDeps.now }
+    );
+    if (result.status === 'rejected') {
+      return fail(409, {
+        message: REJECTION_TEXT[result.reason],
+        next: MOVE_ON.has(result.reason),
+      });
+    }
+    return {
+      reviewed: 'dismissed' as const,
+      message: 'Kept out of the skill checks. Here is the next one.',
+    };
   },
 };

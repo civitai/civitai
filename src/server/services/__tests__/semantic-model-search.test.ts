@@ -252,12 +252,11 @@ describe('name and keyword matches', () => {
       candidateSource: ranking([1, 2, 3, 9], undefined, [9]),
     });
     expect(result.items.map((m) => m.id)).toEqual([9, 1, 2, 3]);
-    // A model tagged with a query word is in the same first tier as a name match.
-    expect(sent[0].allWords).toEqual({
-      key: 'name',
-      text: 'civetai',
-      orAnyOf: { key: 'tags', values: ['civetai'] },
-    });
+    // Name matches are read first, then a model tagged with a query word fills the window.
+    expect(sent.map((filter) => filter.allWords).filter(Boolean)).toEqual([
+      { key: 'name', text: 'civetai' },
+      { key: 'name', text: 'civetai', orAnyOf: { key: 'tags', values: ['civetai'] } },
+    ]);
   });
 
   it('order the matches: exact name, then named for every word, then most liked', async () => {

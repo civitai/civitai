@@ -1,3 +1,4 @@
+import type * as DeliveryWorker from '~/utils/delivery-worker';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type * as FliptClient from '~/server/flipt/client';
 import type * as LoggingClient from '~/server/logging/client';
@@ -144,6 +145,7 @@ describe('createModelFileScanRequest', () => {
       vi.resetModules();
       vi.doMock('~/env/server', () => ({
         env: {
+          LOGGING: [],
           ORCHESTRATOR_ACCESS_TOKEN: undefined,
           NEXTAUTH_URL: 'https://civitai.test',
           WEBHOOK_TOKEN: 'wh-token',
@@ -179,6 +181,7 @@ describe('createModelFileScanRequest', () => {
       vi.resetModules();
       vi.doMock('~/env/server', () => ({
         env: {
+          LOGGING: [],
           ORCHESTRATOR_ACCESS_TOKEN: undefined,
           NEXTAUTH_URL: 'https://civitai.test',
           WEBHOOK_TOKEN: 'wh-token',
@@ -206,6 +209,7 @@ describe('createModelFileScanRequest', () => {
       vi.resetModules();
       vi.doMock('~/env/server', () => ({
         env: {
+          LOGGING: [],
           ORCHESTRATOR_ACCESS_TOKEN: 'present',
           NEXTAUTH_URL: 'https://civitai.test',
           WEBHOOK_TOKEN: 'wh-token',

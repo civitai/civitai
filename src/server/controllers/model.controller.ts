@@ -127,6 +127,7 @@ import {
 } from '~/server/selectors/model.selector';
 import { userWithCosmeticsSelect } from '~/server/selectors/user.selector';
 import { getArticles } from '~/server/services/article.service';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import { getCollectionItemCount } from '~/server/services/collection.service';
 import { hasEntityAccess } from '~/server/services/common.service';
 import { getDownloadFilename, getFilesByEntity } from '~/server/services/file.service';
@@ -2003,7 +2004,7 @@ export const findResourcesToAssociateHandler = async ({
         input: { ...modelInput, take: modelInput.limit },
         select: associatedResourceSelect,
       }),
-      getArticles({ ...articleInput }),
+      getArticles({ ...articleInput, asModerator: false }),
     ]);
 
     return { models, articles };
@@ -2670,7 +2671,10 @@ export async function getModelCollectionShowcaseHandler({
       !!found.image &&
       isCoverWithinBrowsingLevel(found.image, relatedPostsBrowsingLevel(ctx, undefined)) &&
       (await isCoverShownByBrowsingRules(found.image, ctx));
-    const collection = { ...found, image: coverShown ? found.image : null };
+    const collection = {
+      ...found,
+      image: coverShown && found.image ? imageForViewer(found.image, false) : null,
+    };
     if (!canReadCollectionItems(permissions)) return { ...collection, itemCount: null };
     const [itemCount] = await getCollectionItemCount({
       collectionIds: [collection.id],
