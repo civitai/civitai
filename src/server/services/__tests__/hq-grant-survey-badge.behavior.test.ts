@@ -9,7 +9,7 @@ import { ITEM_HOLDER_LOCK_CLASS } from '@civitai/shared/item-holder-lock';
  * regwrites.hq_grant_survey_badge_v1, the registered write Civitai HQ calls to grant the survey's team badge. Runs the
  * migration itself, as a non-superuser table owner, against a Postgres stand-in with the real roles: regwrite_owner
  * (the function's NOLOGIN owner, column grants only) and hq_regwrites (EXECUTE on the function, nothing else).
- * The eligibility rules it pins are the ones the migration's header states (introduced in civitai/civitai#11097).
+ * The eligibility rules it pins are the ones the migration's header states.
  */
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
@@ -292,11 +292,19 @@ describe('hq_grant_survey_badge_v1: what it grants', () => {
   });
 
   it('works for a caller with no USAGE on public, as on prod', async () => {
-    await pg.exec('REVOKE USAGE ON SCHEMA public FROM hq_regwrites');
+    await pg.exec(
+      'REVOKE USAGE ON SCHEMA public FROM PUBLIC; REVOKE USAGE ON SCHEMA public FROM hq_regwrites'
+    );
     try {
+      const priv = await pg.query<{ u: boolean }>(
+        `SELECT has_schema_privilege('hq_regwrites', 'public', 'USAGE') AS u`
+      );
+      expect(priv.rows).toEqual([{ u: false }]);
       expect(await call(BLUE_JOINER)).toMatchObject({ granted: 1, cosmetic_id: BLUE });
     } finally {
-      await pg.exec('GRANT USAGE ON SCHEMA public TO hq_regwrites');
+      await pg.exec(
+        'GRANT USAGE ON SCHEMA public TO PUBLIC; GRANT USAGE ON SCHEMA public TO hq_regwrites'
+      );
     }
   });
 
@@ -627,11 +635,20 @@ describe('the migration guard', () => {
   it.each(['regwrite_owner', TABLE_OWNER])(
     'refuses when hq_regwrites is a member of %s',
     async (role) => {
+      // The fixture makes the applying role a member of regwrite_owner, so membership in the applying role would
+      // also trip the regwrite_owner check; cut that link for the TABLE_OWNER case so only its own check can fire.
+      const viaOwnerOnly = role === TABLE_OWNER;
+      if (viaOwnerOnly) await pg.exec(`REVOKE regwrite_owner FROM ${TABLE_OWNER}`);
       await pg.exec(`GRANT ${role} TO hq_regwrites`);
       try {
+        const m = await pg.query<{ m: boolean }>(
+          `SELECT pg_has_role('hq_regwrites', 'regwrite_owner', 'MEMBER') AS m`
+        );
+        expect(m.rows).toEqual([{ m: !viaOwnerOnly }]);
         await expect(applyAsOwner(migrationFor(MAP))).rejects.toThrow(/hq_regwrites is a member/);
       } finally {
         await pg.exec(`REVOKE ${role} FROM hq_regwrites`);
+        if (viaOwnerOnly) await pg.exec(`GRANT regwrite_owner TO ${TABLE_OWNER}`);
       }
     }
   );
