@@ -71,12 +71,13 @@ const autoRow = (userId: number) => ({
  * the check looks at the text AFTER the last FROM, so moving a filter into the JOIN or writing it
  * as `IN (…)` or without a space is caught too.
  */
-const respondWith = (windowRows: ReturnType<typeof manualRow>[]) =>
+const respondWith = (windowRows: ReturnType<typeof manualRow>[], excludedImageIds: number[] = []) =>
   dbMock.dbRead.$queryRaw.mockImplementation(async (query: unknown) => {
     const sql = (query as { sql?: string })?.sql ?? '';
     if (sql.includes('ImageReaction')) return candidateRows();
-    // No Flipt in tests, so the exclusion flag reads null and the run checks for exclusions: none.
-    if (sql.includes('"CurationExclusion"')) return [];
+    // No Flipt in tests, so the exclusion flag reads null, which keeps filtering.
+    if (sql.includes('"CurationExclusion"'))
+      return excludedImageIds.map((imageId) => ({ imageId }));
     if (!sql.includes('"CollectionItem"')) throw new Error(`unexpected query: ${sql.slice(0, 80)}`);
 
     const filters = sql.slice(sql.lastIndexOf('FROM'));
@@ -181,6 +182,24 @@ describe('run diagnostics', () => {
       scored: 2,
       blocked: { creatorRun: 0, creatorWindow: 0, collectionWindow: 1 },
     });
+  });
+});
+
+describe('curation exclusion in the run', () => {
+  it('keeps an image with an active exclusion out of the picks', async () => {
+    respondWith([], [1]);
+    const result = await runAutoFeatureImages();
+
+    expect(result).toMatchObject({ excluded: 1, exclusionFlag: null });
+    expect(pickedUserIds(result)).toEqual([OTHER_CREATOR]);
+  });
+
+  it('picks it when it has none (the control)', async () => {
+    respondWith([]);
+    const result = await runAutoFeatureImages();
+
+    expect(result).toMatchObject({ excluded: 0 });
+    expect(pickedUserIds(result)).toEqual([CAPPED_CREATOR, OTHER_CREATOR]);
   });
 });
 

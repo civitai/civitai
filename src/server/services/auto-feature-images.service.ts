@@ -363,10 +363,8 @@ export async function runAutoFeatureImages({
     }),
   ]);
 
-  const { candidates, excluded } = await withoutExcluded(
-    fetched,
-    await readAutoFeatureExclusionFlag()
-  );
+  const exclusionFlag = await readAutoFeatureExclusionFlag();
+  const { candidates, excluded } = await withoutExcluded(fetched, exclusionFlag);
 
   // Derived from the clock rather than stored, so a missed run doesn't park the rotation on one
   // collection: any two consecutive runs land on different offsets.
@@ -388,6 +386,7 @@ export async function runAutoFeatureImages({
     capWindowDays: config.capWindowDays,
     candidates: candidates.length,
     excluded,
+    exclusionFlag,
     // What the caps were applied to, and what they refused. A short run is legitimate — the caps
     // doing their job — but it is otherwise indistinguishable from the job not running at all,
     // which is the shape of a 79-hour outage nobody noticed in August.

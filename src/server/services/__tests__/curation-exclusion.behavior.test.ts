@@ -68,6 +68,8 @@ describe('curation exclusion on the auto-feature candidate pool', () => {
   });
 
   // Each step pairs an excluded image (10, 11) with an unexcluded control (12).
+  // Decided in civitai/civitai#11105: an UNREADABLE flag keeps filtering, so a Flipt outage never
+  // re-features an excluded image; only an explicit false is the kill. Don't "simplify" null to off.
   it('filters while on or unreadable, restores on kill and on undo', async () => {
     // The hand-applied migration itself.
     await db.exec(
@@ -93,7 +95,7 @@ describe('curation exclusion on the auto-feature candidate pool', () => {
     // Restore: undo puts them back with the flag on, and keeps the record.
     expect(await query(buildUndoSql(AUTO_FEATURE_SURFACE, [10]))).toEqual([{ imageId: 10 }]);
     expect(await pool(true)).toEqual([10, 12]);
-    expect(await query(buildUndoSql(AUTO_FEATURE_SURFACE))).toEqual([{ imageId: 11 }]);
+    expect(await query(buildUndoSql(AUTO_FEATURE_SURFACE, 'all'))).toEqual([{ imageId: 11 }]);
     expect(await pool(true)).toEqual(IMAGES);
     const { rows } = await db.query<{ n: number }>(
       `SELECT count(*)::int AS n FROM "CurationExclusion" WHERE "undoneAt" IS NOT NULL`

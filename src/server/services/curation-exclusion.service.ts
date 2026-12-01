@@ -16,15 +16,15 @@ export const AUTO_FEATURE_SURFACE = 'auto-feature';
 export const readAutoFeatureExclusionFlag = () =>
   readFliptBoolean(FLIPT_FEATURE_FLAGS.CURATION_EXCLUSION_AUTO_FEATURE);
 
-export const buildActiveSql = (surface: string, imageIds: number[]) => Prisma.sql`
+const buildActiveSql = (surface: string, imageIds: number[]) => Prisma.sql`
   SELECT "imageId" FROM "CurationExclusion"
   WHERE surface = ${surface} AND "undoneAt" IS NULL AND "imageId" = ANY(${imageIds}::int[])`;
 
-/** Stamps `undoneAt` on the active exclusions on `surface` (all of them, or only `imageIds`). */
-export const buildUndoSql = (surface: string, imageIds?: number[]) => Prisma.sql`
+/** Stamps `undoneAt` on the active exclusions on `surface`: only `imageIds`, or every one. */
+export const buildUndoSql = (surface: string, imageIds: number[] | 'all') => Prisma.sql`
   UPDATE "CurationExclusion" SET "undoneAt" = now()
   WHERE surface = ${surface} AND "undoneAt" IS NULL
-  ${imageIds ? Prisma.sql`AND "imageId" = ANY(${imageIds}::int[])` : Prisma.empty}
+  ${imageIds === 'all' ? Prisma.empty : Prisma.sql`AND "imageId" = ANY(${imageIds}::int[])`}
   RETURNING "imageId"`;
 
 type Query = (sql: Prisma.Sql) => Promise<{ imageId: number }[]>;

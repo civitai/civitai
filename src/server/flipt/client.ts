@@ -613,9 +613,11 @@ export enum FLIPT_FEATURE_FLAGS {
   // so the homepage cannot change until both are deliberately turned on.
   AUTO_FEATURE_IMAGES = 'auto-feature-images',
   // Keeps images with an active "CurationExclusion" row out of the auto-feature candidate pool.
-  // Read once per run with readFliptBoolean (no entityId). Kill = enabled false: an enabled boolean
-  // answers true whatever its rollout rules say. Unreadable keeps existing exclusions. Create the
-  // key disabled, and apply migration `20271231184217_curation_exclusion`, before the release.
+  // Read once per run with readFliptBoolean (entity "global", no context). A boolean answers with
+  // its first matching rollout's value, else `enabled`, so the kill is false from both: no rollout
+  // answering true AND disabled (simplest: delete the rollouts, disable). Unreadable keeps existing
+  // exclusions. Create the key disabled with no rollouts, and apply migration
+  // `20271231184217_curation_exclusion`, before the release.
   CURATION_EXCLUSION_AUTO_FEATURE = 'curation-exclusion-auto-feature',
   // Arms the placement Buzz reconcile sweep. Default-off, and it must STAY off
   // until the migration's backfill has been re-run against the deployed code —
