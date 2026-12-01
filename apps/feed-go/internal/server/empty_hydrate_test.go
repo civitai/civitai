@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
 )
 
@@ -88,5 +90,43 @@ func TestEmptyHydrateLog(t *testing.T) {
 	feed.NoteEmptyHydrate(s.withEmptyHydrateNote(context.Background(), EndpointModelGetAll, r), 5)
 	if buf.Len() != 0 {
 		t.Fatalf("model-getall logged: %s", buf.String())
+	}
+}
+
+// The hook reaches the compute: a serving compute on as-posts, image.getInfinite and /api/v1/images
+// whose feed page hydrates empty (here: the compute reports one, as the feed's sites do) logs one
+// empty_hydrate line with the request's schema keys; model.getAll's compute logs none.
+func TestComputeServeCarriesTheEmptyHydrateNote(t *testing.T) {
+	for _, c := range []struct {
+		endpoint, target, keys string
+		logged                 bool
+	}{
+		{EndpointAsPosts, "/api/trpc/" + Procedure + "?input=" + url.QueryEscape(`{"json":{"modelVersionId":9}}`), "modelVersionId", true},
+		{EndpointInfinite, "/api/trpc/" + ProcedureInfinite + "?input=" + url.QueryEscape(`{"json":{"limit":2}}`), "limit", true},
+		{EndpointV1Images, "/api/v1/images?limit=2&sort=Newest", "limit,sort", true},
+		{EndpointModelGetAll, "/api/trpc/" + ProcedureModelGetAll + "?input=" + url.QueryEscape(`{"json":{"limit":2}}`), "", false},
+	} {
+		var buf bytes.Buffer
+		s := &Server{Metrics: NewMetrics(prometheus.NewRegistry()), Log: quietLog(),
+			Events: &EventLog{Log: slog.New(slog.NewJSONHandler(&buf, nil))}}
+		r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, c.target, nil)
+		_, err := s.computeServe(r, c.endpoint, func(ctx context.Context, _ *http.Request) (*computed, error) {
+			feed.NoteEmptyHydrate(ctx, 3)
+			return &computed{}, nil
+		})
+		if err != nil {
+			t.Fatalf("%s: %v", c.endpoint, err)
+		}
+		got := buf.String()
+		if !c.logged {
+			if got != "" {
+				t.Errorf("%s: logged %s", c.endpoint, got)
+			}
+			continue
+		}
+		if !strings.Contains(got, `"msg":"empty_hydrate"`) || !strings.Contains(got, `"endpoint":"`+c.endpoint+`"`) ||
+			!strings.Contains(got, `"keys":"`+c.keys+`"`) || !strings.Contains(got, `"ids":3`) {
+			t.Errorf("%s: %s, want one empty_hydrate line with keys %q and ids 3", c.endpoint, got, c.keys)
+		}
 	}
 }

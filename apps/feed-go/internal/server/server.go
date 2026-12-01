@@ -1236,12 +1236,6 @@ func (s *Server) InFlight() int64 { return s.inFlight.Load() }
 // fallback, error, panic, deadline, client gone) by the deferred release. The slot shows on
 // feed_go_serve_in_flight under endpoint, the route holding it.
 func (s *Server) computeServe(r *http.Request, endpoint string, fn func(context.Context, *http.Request) (*computed, error)) (*computed, error) {
-	if emptyHydrateEndpoints[endpoint] {
-		inner := fn
-		fn = func(ctx context.Context, r *http.Request) (*computed, error) {
-			return inner(s.withEmptyHydrateNote(ctx, endpoint, r), r)
-		}
-	}
 	return s.computeInSlot(r, endpoint, "serve", s.serveBudget(endpoint), fn)
 }
 
@@ -1251,6 +1245,14 @@ func (s *Server) computeServe(r *http.Request, endpoint string, fn func(context.
 func (s *Server) computeInSlot(r *http.Request, endpoint, where string, budget time.Duration, fn func(context.Context, *http.Request) (*computed, error)) (*computed, error) {
 	if !s.acquireServe() {
 		return nil, errBulkhead
+	}
+	if emptyHydrateEndpoints[endpoint] {
+		// The empty-hydrate log line (withEmptyHydrateNote), on every serving compute: the public
+		// routes' and the SSR serve's.
+		inner := fn
+		fn = func(ctx context.Context, r *http.Request) (*computed, error) {
+			return inner(s.withEmptyHydrateNote(ctx, endpoint, r), r)
+		}
 	}
 	g := s.Metrics.ServeInFlight[endpoint]
 	g.Inc()

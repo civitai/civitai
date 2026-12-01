@@ -91,3 +91,23 @@ func TestServeInfiniteFeedHydrateEmpty(t *testing.T) {
 		}
 	}
 }
+
+// image.getInfinite's empty hydrate is noted once with the feed's id count, switch on or off.
+func TestInfiniteEmptyHydrateNoted(t *testing.T) {
+	const query = "levels=1&excludedTags=9901&excludePoi=1&sort=reactions&limit=2"
+	for _, on := range []bool{false, true} {
+		f := newInfFixture(t)
+		f.feed.answers[query] = feedsvc.Answer{Status: 200, IDs: []int{40, 41}, NextCursor: "1700000000000|40"}
+		f.deps.ServeFeedHydrateEmpty = on
+		in, err := ParseInfinite(map[string]any{"limit": num("2")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var noted []int
+		ctx := WithEmptyHydrateNote(context.Background(), func(_ context.Context, ids int) { noted = append(noted, ids) })
+		_, _ = ServeInfinite(ctx, f.deps, InfiniteRequest{Input: in, Cap: 1})
+		if !reflect.DeepEqual(noted, []int{2}) {
+			t.Errorf("on=%v: noted %v, want [2]", on, noted)
+		}
+	}
+}
