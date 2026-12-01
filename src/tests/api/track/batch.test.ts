@@ -301,7 +301,7 @@ describe('POST /api/track/batch', () => {
   });
 
   it('rejects an oversized batch (> TRACK_BATCH_MAX) with 400 and no dispatch', async () => {
-    const { TRACK_BATCH_MAX } = await import('~/server/schema/track.schema');
+    const { TRACK_BATCH_MAX } = await import('~/shared/constants/track.constants');
     const handler = await importHandler();
     const tooMany = Array.from({ length: TRACK_BATCH_MAX + 1 }, () => searchEvent);
     const req = makeReq({ origin: 'https://civitai.com', body: tooMany });

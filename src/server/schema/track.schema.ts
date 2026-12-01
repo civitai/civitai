@@ -5,6 +5,11 @@ import {
 } from '~/shared/constants/feed-events.constants';
 import * as z from 'zod';
 import {
+  IMPRESSION_ENTITIES_MAX,
+  IMPRESSION_SURFACES,
+  TRACK_BATCH_MAX,
+} from '~/shared/constants/track.constants';
+import {
   BRIDGE_HOSTS,
   BRIDGE_MESSAGE_BATCH_MAX,
   BRIDGE_MESSAGE_COUNT_MAX,
@@ -1029,8 +1034,6 @@ const appSessionSchema = z.object({
   }),
 });
 
-export const TRACK_BATCH_MAX = 100;
-
 export type TrackActionInput = z.infer<typeof trackActionSchema>;
 export const trackActionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('AddToBounty_Click') }),
@@ -1108,36 +1111,7 @@ export function isImpressionEntityType(value: string | undefined): value is Impr
   return value !== undefined && IMPRESSION_ENTITY_TYPE_SET.has(value);
 }
 
-// Where the impression happened. Becomes a LowCardinality(String) column, so it
-// is a closed enum rather than free text — a tampered client cannot introduce a
-// new value and blow up the column's dictionary.
-export const IMPRESSION_SURFACES = [
-  'home',
-  'images',
-  'videos',
-  'posts',
-  'models',
-  'articles',
-  'collections',
-  'bounties',
-  'search',
-  'user',
-  'hubs',
-  'challenges',
-  '3d-models',
-  'ecosystems',
-  'tag',
-  'tools',
-  'comics',
-  'crucibles',
-  'events',
-  'other',
-] as const;
 export type ImpressionSurface = (typeof IMPRESSION_SURFACES)[number];
-
-// Entities per event. The browser flushes at this cap; the ceiling exists so a
-// tampered body can't turn one request into an unbounded ClickHouse insert.
-export const IMPRESSION_ENTITIES_MAX = 250;
 
 export const trackImpressionSchema = z.object({
   // Random per-tab token, minted client-side and never persisted. NOT an
@@ -1219,55 +1193,6 @@ export function parseTrackBatch(raw: unknown): TrackBatchInput | null {
     if (event.success) events.push(event.data);
   }
   return events.length ? events : null;
-}
-
-// `addAction` kinds that must NOT be held in the coalescing buffer — enqueueing
-// one triggers an immediate flush so a browser crash (which sendBeacon can't
-// cover — it only fires on navigation/tab-hide) can't lose it. Everything else
-// (all searches + the high-VOLUME top-of-funnel clicks) batches on the
-// interval/size/unload triggers, which is where the load win lives (these
-// immediate kinds are low-volume).
-//
-// Two categories qualify, selected CONSERVATIVELY (when in doubt → immediate):
-//
-//   MONEY / CONVERSION-critical:
-//   - Generator_Submit      — anchors the generation→revenue funnel (externalId join)
-//   - PurchaseFunds_Confirm — buzz purchase completion (real money)
-//   - PurchaseFunds_Cancel  — checkout-funnel drop-off (purchase funnel)
-//   - NotEnoughFunds        — purchase-funnel signal (insufficient balance)
-//   - Tip_Confirm           — buzz tip send (money moves)
-//   - AddToBounty_Confirm   — buzz committed to a bounty
-//   - AwardBounty_Confirm   — buzz awarded from a bounty
-//   - Membership_Cancel     — subscription churn
-//   - Membership_Downgrade  — subscription downgrade
-//
-//   COMPLIANCE / SAFETY-critical:
-//   - CSAM_Help_Triggered   — child-safety signal; must never be buffered/crash-lost
-//
-// Batched (low-value, high-volume or non-critical): the *_Click intents,
-// TipInteractive_Click/_Cancel (pre-confirm/cancel UI steps — the money move is
-// Tip_Confirm), LoginRedirect, ProfanitySearch, Model_Create_Click,
-// Image_Remix_Click, and every trackSearch event.
-export const IMMEDIATE_FLUSH_ACTION_TYPES = new Set<TrackActionInput['type']>([
-  // money / conversion
-  'Generator_Submit',
-  'PurchaseFunds_Confirm',
-  'PurchaseFunds_Cancel',
-  'NotEnoughFunds',
-  'Tip_Confirm',
-  'AddToBounty_Confirm',
-  'AwardBounty_Confirm',
-  'Membership_Cancel',
-  'Membership_Downgrade',
-  // compliance / safety
-  'CSAM_Help_Triggered',
-]);
-
-// A batch event flushes immediately only when it's an `action` whose type is in
-// the set above. Searches are never immediate (they're the bulk of the volume →
-// always batched). Used by the client buffer to decide immediate-flush vs coalesce.
-export function isImmediateFlushTrackEvent(event: TrackBatchEvent): boolean {
-  return event.kind === 'action' && IMMEDIATE_FLUSH_ACTION_TYPES.has(event.data.type);
 }
 
 // ── App Blocks postMessage BRIDGE message counts ─────────────────────────────
