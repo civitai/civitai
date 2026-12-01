@@ -131,7 +131,8 @@ export const LISTING_ASSET_FORMAT_TO_MIME: Partial<
  * The refusal for an animated listing image (animated WebP / GIF, or an APNG). Every
  * surface that shows listing media renders a still frame, so motion would reach a
  * reviewer and a viewer only as whatever its first frame happens to be — refused at
- * every ingest that reads the bytes, and at attach for a row that recorded it.
+ * every ingest that reads the bytes, and at attach: on a recorded animated reading,
+ * or, for a row with no reading, on a measurement of its stored bytes.
  */
 export const LISTING_ANIMATED_IMAGE_REASON =
   "animated images can't be used as listing media — upload a still PNG, JPEG or WebP";
@@ -152,8 +153,9 @@ export type ListingImageMeta = {
   /** MIME type (from `Image.mimeType`) when known; unconstrained when absent. */
   mimeType?: string | null;
   /**
-   * The ingest measured more than one frame in the stored bytes. Only `true` refuses:
-   * a row no measuring path created carries no reading, which is not evidence either way.
+   * A recorded measurement found more than one frame in the stored bytes. Only `true`
+   * refuses HERE; this validator never reads bytes. The attach gate measures a row that
+   * recorded no reading itself (`loadValidatedImage`), and refuses it if it cannot.
    */
   animated?: boolean | null;
 };

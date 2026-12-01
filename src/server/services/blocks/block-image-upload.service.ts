@@ -125,7 +125,7 @@ export async function persistBlockUploadImage(opts: {
     metadata: {
       size: measured.sizeBytes,
       ...storedObjectEtagMetadata(measured.etag),
-      // Animated block images are kept, but a listing attach of this row refuses them.
+      // Animated block images are kept; the reading lets a listing attach of this row refuse one.
       ...storedObjectAnimatedMetadata(measured.animated),
       ...blurhashMetadata(blur),
     },

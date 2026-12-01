@@ -370,7 +370,7 @@ describe('screenshot CRUD', () => {
     width: 1280,
     height: 720,
     mimeType: 'image/png',
-    metadata: { size: 100_000 },
+    metadata: { size: 100_000, storedAnimated: false },
     ingestion: 'Scanned',
     nsfwLevel: 1,
   };
@@ -445,7 +445,7 @@ describe('screenshot CRUD', () => {
       width: 512,
       height: 200,
       mimeType: 'image/png',
-      metadata: {},
+      metadata: { storedAnimated: false },
       ingestion: 'Scanned',
       nsfwLevel: 1,
     });
@@ -457,7 +457,7 @@ describe('screenshot CRUD', () => {
       width: 512,
       height: 512,
       mimeType: 'image/png',
-      metadata: {},
+      metadata: { storedAnimated: false },
       ingestion: 'Scanned',
       nsfwLevel: 1,
     });
@@ -726,7 +726,7 @@ describe('screenshot CRUD', () => {
       width: 512,
       height: 512,
       mimeType: 'image/png',
-      metadata: {},
+      metadata: { storedAnimated: false },
       ingestion: 'Scanned',
       nsfwLevel: 1,
     });
@@ -775,7 +775,7 @@ describe('screenshot CRUD', () => {
       width: 512,
       height: 512,
       mimeType: 'image/png',
-      metadata: {},
+      metadata: { storedAnimated: false },
       ingestion: 'Pending',
       nsfwLevel: 1,
     });
@@ -812,7 +812,7 @@ describe('screenshot CRUD', () => {
       width: 512,
       height: 512,
       mimeType: 'image/png',
-      metadata: {},
+      metadata: { storedAnimated: false },
       ingestion: 'Scanned',
       nsfwLevel: 1,
     });
@@ -841,7 +841,7 @@ describe('screenshot CRUD', () => {
       width: 512,
       height: 512,
       mimeType: 'image/png',
-      metadata: {},
+      metadata: { storedAnimated: false },
       ingestion: 'Scanned',
       nsfwLevel: 1,
     });
@@ -870,7 +870,7 @@ describe('screenshot CRUD', () => {
       width: 512,
       height: 512,
       mimeType: 'image/png',
-      metadata: {},
+      metadata: { storedAnimated: false },
       ingestion: 'NotFound',
       nsfwLevel: 1,
     });
@@ -893,7 +893,7 @@ describe('screenshot CRUD', () => {
       width: 512,
       height: 512,
       mimeType: 'image/png',
-      metadata: {},
+      metadata: { storedAnimated: false },
       ingestion: 'Blocked',
       nsfwLevel: 1,
     });
@@ -931,7 +931,7 @@ describe('screenshot CRUD', () => {
       width: 512,
       height: 512,
       mimeType: 'image/png',
-      metadata: {},
+      metadata: { storedAnimated: false },
       ingestion: 'Scanned',
       nsfwLevel: 8, // NsfwLevel.X
     });
@@ -1150,7 +1150,7 @@ describe('mod live-asset edit re-derives contentRating (raise-only)', () => {
     width: 1280,
     height: 720,
     mimeType: 'image/png',
-    metadata: { size: 100_000 },
+    metadata: { size: 100_000, storedAnimated: false },
     ingestion: 'Scanned',
   };
 
@@ -1218,7 +1218,7 @@ describe('mod live-asset edit re-derives contentRating (raise-only)', () => {
       width: 512,
       height: 512,
       mimeType: 'image/png',
-      metadata: {},
+      metadata: { storedAnimated: false },
       ingestion: 'Scanned',
       nsfwLevel: NsfwLevel.X,
     });

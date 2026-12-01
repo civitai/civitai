@@ -256,7 +256,7 @@ const CREATE_IMAGE_CALLER_LEDGER: Record<
     calls: 1,
     spreads: [
       'storedObjectEtagMetadata(measured.etag)',
-      // `{ storedAnimated: true }` or nothing — a measured fact, no server-owned column.
+      // `{ storedAnimated: <boolean> }` — a measured fact, no server-owned column.
       'storedObjectAnimatedMetadata(measured.animated)',
       'blurhashMetadata(blur)',
     ],
@@ -296,7 +296,10 @@ const CREATE_IMAGE_CALLER_LEDGER: Record<
   },
   'src/server/services/blocks/offsite-listing.service.ts#persistListingAssetImage': {
     calls: 1,
-    spreads: ['storedObjectEtagMetadata(measured.etag)'],
+    spreads: [
+      'storedObjectEtagMetadata(measured.etag)',
+      'storedObjectAnimatedMetadata(measured.animated)',
+    ],
     serverColumns: [],
     clientUrl: ['true'],
   },

@@ -120,26 +120,32 @@ export function classifyStoredObjectIntegrity(
 }
 
 /**
- * `Image.metadata` key recording that the stored object was measured as ANIMATED
- * (more than one frame) at persist time. Written only as `true`, by a measuring
- * persist path that keeps animated bytes (block uploads); the listing persist path
- * refuses them outright, so its rows never carry it.
+ * `Image.metadata` key recording whether the stored object measured ANIMATED (more
+ * than one frame) at persist time: `true` or `false`, written by the measuring
+ * persist paths (listing uploads, which refuse `true`, and block uploads, which keep
+ * it).
  *
- * Paired with {@link STORED_OBJECT_ETAG_META_KEY}: the attach gate re-checks the tag,
- * so a row whose bytes were replaced since this reading is refused before this flag
- * is consulted. Absence is "not measured as animated", never a claim of stillness.
+ * What the attach gate does with it: `true` is refused; `false` is trusted unless the
+ * entity-tag re-check reports a MISMATCH (which refuses the row anyway). That re-check
+ * fails OPEN — no recorded tag, an absent object, an unreachable store or a missing
+ * current tag all let the row through — so a `false` reading is only as fresh as that
+ * check can prove. A row with NO reading (written before this existed, or by a path
+ * that never measured it) is measured at attach instead, and refused when its bytes
+ * cannot be read.
  */
 export const STORED_OBJECT_ANIMATED_META_KEY = 'storedAnimated' as const;
 
-/** The metadata fragment for {@link STORED_OBJECT_ANIMATED_META_KEY}: present only when animated. */
-export function storedObjectAnimatedMetadata(
-  animated: boolean
-): Record<string, true> | Record<string, never> {
-  return animated ? { [STORED_OBJECT_ANIMATED_META_KEY]: true } : {};
+/** The metadata fragment for {@link STORED_OBJECT_ANIMATED_META_KEY}: the measured reading. */
+export function storedObjectAnimatedMetadata(animated: boolean): Record<string, boolean> {
+  return { [STORED_OBJECT_ANIMATED_META_KEY]: animated };
 }
 
-/** Whether an `Image.metadata` blob recorded an animated measurement. Only a literal `true` counts. */
-export function readRecordedAnimated(metadata: unknown): boolean {
-  if (typeof metadata !== 'object' || metadata === null) return false;
-  return (metadata as Record<string, unknown>)[STORED_OBJECT_ANIMATED_META_KEY] === true;
+/**
+ * The animation reading an `Image.metadata` blob recorded: `true`, `false`, or `null`
+ * when it recorded none (anything but a literal boolean is no reading).
+ */
+export function readRecordedAnimated(metadata: unknown): boolean | null {
+  if (typeof metadata !== 'object' || metadata === null) return null;
+  const value = (metadata as Record<string, unknown>)[STORED_OBJECT_ANIMATED_META_KEY];
+  return typeof value === 'boolean' ? value : null;
 }

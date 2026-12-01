@@ -333,7 +333,7 @@ describe('persistListingAssetImage refuses animated bytes, whatever the client s
       expect(mockCreateImage).toHaveBeenCalledTimes(1);
       const metadata = (mockCreateImage.mock.calls[0][0] as { metadata: Record<string, unknown> })
         .metadata;
-      expect('storedAnimated' in metadata).toBe(false);
+      expect(metadata.storedAnimated).toBe(false);
     });
   }
 });
@@ -425,7 +425,83 @@ describe('a block-uploaded animated image cannot be attached as a listing cover'
 
   it('control: a still block upload attaches as the cover', async () => {
     const { metadata, attach } = await blockPersistThenAttachAsCover(await STILLS.webp());
-    expect('storedAnimated' in metadata).toBe(false);
+    expect(metadata.storedAnimated).toBe(false);
     await expect(attach()).resolves.toMatchObject({ status: 'attached', coverId: 500 });
+  });
+});
+
+/**
+ * FAIL-CLOSED for rows that recorded NO animation reading — written before readings
+ * existed, or by a path that never measured its bytes (block generation outputs and
+ * sources, ordinary site uploads attached by id). The attach gate measures the stored
+ * object itself, through the real probe, and refuses on motion OR on bytes it cannot
+ * read. Rows are built directly with a metadata blob that carries no reading.
+ */
+describe('a row with no recorded reading is measured at attach', () => {
+  const LISTING = {
+    id: 'apl_2',
+    kind: 'onsite',
+    slug: 's2',
+    name: 'n2',
+    category: null,
+    contentRating: null,
+    userId: OWNER,
+    iconId: null,
+    coverId: null,
+  };
+  const owner = { id: OWNER, isModerator: false } as never;
+
+  function unrecordedRow(metadata: Record<string, unknown> = { size: 1000 }) {
+    mockDb.appListing.findUnique.mockResolvedValue(LISTING);
+    mockDb.image.findUnique.mockResolvedValue({
+      id: 610,
+      userId: OWNER,
+      url: KEY,
+      type: 'image',
+      width: 1280,
+      height: 720,
+      mimeType: 'image/webp',
+      metadata,
+      ingestion: 'Scanned',
+      nsfwLevel: 1,
+    });
+  }
+  const attach = () => setListingCover({ listingId: 'apl_2', imageId: 610 }, owner);
+  const gets = () =>
+    mockS3Send.mock.calls.filter(([command]) => command instanceof GetObjectCommand).length;
+
+  for (const [name, make] of Object.entries(ANIMATED)) {
+    it(`refuses an unrecorded ${name}`, async () => {
+      store.set(KEY, await make());
+      unrecordedRow();
+      await expect(attach()).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: ANIMATED_REFUSAL,
+      });
+      expect(mockDb.appListing.update).not.toHaveBeenCalled();
+    });
+  }
+
+  it('allows an unrecorded still', async () => {
+    store.set(KEY, await STILLS.webp());
+    unrecordedRow();
+    await expect(attach()).resolves.toMatchObject({ status: 'attached', coverId: 610 });
+  });
+
+  it('refuses an unrecorded row whose bytes cannot be read', async () => {
+    unrecordedRow(); // nothing stored at KEY
+    await expect(attach()).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: "we couldn't read that cover to check it — upload it again",
+    });
+    expect(mockDb.appListing.update).not.toHaveBeenCalled();
+  });
+
+  it('a recorded still reading is trusted: no read of the bytes at attach', async () => {
+    store.set(KEY, await animatedWebp()); // what the bytes are does not get asked
+    unrecordedRow({ size: 1000, storedAnimated: false });
+    mockS3Send.mockClear();
+    await expect(attach()).resolves.toMatchObject({ status: 'attached', coverId: 610 });
+    expect(gets()).toBe(0);
   });
 });

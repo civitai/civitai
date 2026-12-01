@@ -415,7 +415,12 @@ describe('listing media — the re-check fails CLOSED only on disagreement', () 
     mockS3Send.mockClear();
 
     await expect(attachAsIcon()).resolves.toMatchObject({ status: 'attached' });
-    expect(mockS3Send).not.toHaveBeenCalled();
+    // No HEAD: there is no tag to compare. (The row records no animation reading either,
+    // so the attach gate does READ its bytes once to measure them — a different request,
+    // pinned in listing-asset-animated-refusal.test.ts.)
+    expect(
+      mockS3Send.mock.calls.filter(([command]) => command instanceof HeadObjectCommand)
+    ).toHaveLength(0);
   });
 });
 
