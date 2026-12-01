@@ -228,12 +228,10 @@ export const LISTED_IMAGE_IDS_SQL = `SELECT CASE WHEN rl_ids.id ~ '^[0-9]{1,18}$
   FROM (${CSAM_REPORT_LISTED_IMAGE_IDS_SQL}) rl_ids`;
 
 /**
- * Whether the "Image" row aliased `image` has the pHash of a held image: one held by its own row (in the
- * CSAM queue, or a CSAM block in its comma list), one whose owner a CsamReport names (`heldImageSql`'s owner
- * legs, with its exemptions), a CSAM hash in "BlockedImage", an image listed on any CsamReport, or an image with a
- * CSAM signal on its label item (`csamSignalImageSql`'s label-item legs). It matches by pHash at any url;
- * `sharedFileHeldImageSql` matches by url. The held pHashes are one uncorrelated subquery, which Postgres hashes once
- * per statement, so a row costs one hash probe. Never NULL.
+ * Whether the "Image" row aliased `image` has the pHash of a held image: held by its own row or its owner (as
+ * `heldImageSql` reads them), by a CSAM hash block, by a CsamReport listing, or by a CSAM signal on its label item. It
+ * matches by pHash at any url; `sharedFileHeldImageSql` matches by url. The held pHashes are one uncorrelated subquery,
+ * hashed once per statement. Never NULL.
  */
 export function heldPHashTwinSql(image: string): string {
   if (!/^[a-z_][a-z0-9_]*$/i.test(image) || /^ht_/i.test(image))
