@@ -153,12 +153,11 @@ beforeAll(async () => {
   holder.db = await PGlite.create();
   await bootLabelStore(holder.db);
   await holder.db.exec(`
-    -- The label store fixture creates "Model" (id, minor, poi); these are the rest of what this suite reads.
+    -- The label store fixture creates "Model" (id, minor, poi, meta); these are the rest of what this suite reads.
     ALTER TABLE "Model"
       ADD COLUMN name text, ADD COLUMN description text, ADD COLUMN "userId" int, ADD COLUMN status text,
       ADD COLUMN nsfw boolean NOT NULL DEFAULT false, ADD COLUMN "sfwOnly" boolean NOT NULL DEFAULT false,
-      ADD COLUMN "gallerySettings" jsonb, ADD COLUMN "lockedProperties" text[] NOT NULL DEFAULT '{}',
-      ADD COLUMN meta jsonb;
+      ADD COLUMN "gallerySettings" jsonb, ADD COLUMN "lockedProperties" text[] NOT NULL DEFAULT '{}';
     CREATE TABLE "EntityModeration" (
       "entityType" text, "entityId" int, "workflowId" text, result jsonb,
       PRIMARY KEY ("entityType", "entityId")
