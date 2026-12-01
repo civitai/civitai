@@ -2,7 +2,7 @@ import { getWorkflow, submitWorkflow } from '@civitai/orchestration-client';
 import type { ImageBlob, WorkflowStep } from '@civitai/orchestration-client';
 import { Prisma } from '@prisma/client';
 import { constants } from '~/server/common/constants';
-import { dbWrite } from '~/server/db/client';
+import { dbRead, dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { redis } from '~/server/redis/client';
 import { claimOnce } from '~/server/redis/claim-once';
@@ -22,7 +22,7 @@ import {
   TREE_LOAD_IN_MS,
 } from '~/shared/constants/treefarm2026.constants';
 import { areOrnamentNotesOn, countOrnaments, isTreeLineOn, shipsAt } from './tree-farm.service';
-import { ornamentOnImageSql } from './ornament-row';
+import { ornamentOnImageSql, utcDayStartSql } from './ornament-row';
 import { ACTIVE_TREE_RECIPE, recipeLabel } from './recipes';
 import type { SkyBand } from '~/shared/utils/north-pole-time';
 import {
@@ -118,7 +118,7 @@ async function submitTrees(now: Date) {
     SELECT
       COUNT(*) FILTER (WHERE status = 'ready' AND band = ${band})::int AS ready,
       COUNT(*) FILTER (WHERE status = 'generating')::int AS generating,
-      COUNT(*) FILTER (WHERE "createdAt" >= date_trunc('day', now() AT TIME ZONE 'UTC'))::int AS today
+      COUNT(*) FILTER (WHERE "createdAt" >= ${utcDayStartSql})::int AS today
     FROM "EventTree" WHERE event = ${EVENT}
   `;
   const { ready = 0, generating = 0, today = 0 } = counts ?? {};
@@ -274,15 +274,28 @@ async function collectTrees() {
   }
 }
 
+const findFreshTrees = (db: typeof dbRead) =>
+  db.collection.findFirst({
+    where: { userId: OFFICIAL, name: FRESH_TREES_NAME },
+    select: { id: true },
+  });
+
+/**
+ * The Fresh Trees collection id for readers, or null before the first tree ships. Never creates
+ * it and never writes the cache: the ship path trusts that key as read from the primary.
+ */
+export async function getFreshTreesCollectionId() {
+  const cached = await redis.get(keys.freshTrees as never).catch(() => null);
+  if (cached) return Number(cached);
+  return (await findFreshTrees(dbRead))?.id ?? null;
+}
+
 /** The CivitaiOfficial "Fresh Trees" collection, created on first use. */
 async function freshTreesCollectionId() {
   const cached = await redis.get(keys.freshTrees as never).catch(() => null);
   if (cached) return Number(cached);
   // primary: create-if-missing; a replica miss right after the create would make a second collection.
-  const existing = await dbWrite.collection.findFirst({
-    where: { userId: OFFICIAL, name: FRESH_TREES_NAME },
-    select: { id: true },
-  });
+  const existing = await findFreshTrees(dbWrite);
   const id =
     existing?.id ??
     (
@@ -508,7 +521,7 @@ export async function runTreeFarmLine(now = new Date()) {
       COUNT(*) FILTER (WHERE status IN ('line', 'full'))::int AS line,
       COUNT(*) FILTER (WHERE status = 'ready')::int AS ready,
       COUNT(*) FILTER (WHERE status = 'generating')::int AS generating,
-      COUNT(*) FILTER (WHERE "createdAt" >= date_trunc('day', now() AT TIME ZONE 'UTC'))::int AS today,
+      COUNT(*) FILTER (WHERE "createdAt" >= ${utcDayStartSql})::int AS today,
       COUNT(*) FILTER (WHERE status = 'failed' AND "createdAt" > now() - interval '1 hour')::int AS "failedLastHour"
     FROM "EventTree" WHERE event = ${EVENT}
   `;

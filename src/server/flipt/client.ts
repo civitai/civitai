@@ -621,6 +621,11 @@ export enum FLIPT_FEATURE_FLAGS {
   // collections pool. Default-off, and the job's config carries its own `dryRun` on top,
   // so the homepage cannot change until both are deliberately turned on.
   AUTO_FEATURE_IMAGES = 'auto-feature-images',
+  // Keeps images with an active "CurationExclusion" row out of the auto-feature candidate pool.
+  // Kill = read false: a boolean answers with its first matching rollout, else `enabled`, so delete
+  // the rollouts AND disable. Unreadable keeps filtering. Create the key disabled with no rollouts,
+  // and apply migration `20271231184217_curation_exclusion`, before the release.
+  CURATION_EXCLUSION_AUTO_FEATURE = 'curation-exclusion-auto-feature',
   // Arms the placement Buzz reconcile sweep. Default-off, and it must STAY off
   // until the migration's backfill has been re-run against the deployed code —
   // everything approved between the ALTER and that re-run carries no

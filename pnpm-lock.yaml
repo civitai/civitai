@@ -94,8 +94,8 @@ importers:
         specifier: ^0.13.0
         version: 0.13.0(@civitai/sdk@0.33.0)
       '@civitai/components-chat':
-        specifier: ^0.36.2
-        version: 0.36.2(@civitai/sdk@0.33.0)(lit@3.3.3)(zod@4.6.7)
+        specifier: ^0.37.0
+        version: 0.37.0(@civitai/sdk@0.33.0)(lit@3.3.3)(zod@4.6.7)
       '@civitai/cybertipline-tools':
         specifier: ^0.1.0
         version: 0.1.0(patch_hash=b5c92914227f8e97ba962a6763022ab306cdab165a2c34a834b4d182e51a8846)
@@ -2529,8 +2529,8 @@ packages:
       '@civitai/sdk': '>=0.8.0 <1.0.0'
       lit: ^3.3.0
 
-  '@civitai/components-chat@0.36.2':
-    resolution: {integrity: sha512-VbkttG0L24a3K2DU72QypoimCrBN3xgUNzNbDBJbDi6GJG0UFQ4LIFBI7oti7zDpQ0yVCnQ47d+wBYye63T+Rg==}
+  '@civitai/components-chat@0.37.0':
+    resolution: {integrity: sha512-moSi0prLG+rNI58Oc9CrT4K1RuyhpybYAaSmUfPz54WUtvkqmxKXAAcFKUUH/rRYgLqHWYp7EtCfQfz+0p6cmA==}
     engines: {node: '>=20'}
     peerDependencies:
       '@civitai/sdk': '>=0.8.0 <1.0.0'
@@ -13588,7 +13588,7 @@ snapshots:
       - supports-color
       - zod
 
-  '@civitai/components-chat@0.36.2(@civitai/sdk@0.33.0)(lit@3.3.3)(zod@4.6.7)':
+  '@civitai/components-chat@0.37.0(@civitai/sdk@0.33.0)(lit@3.3.3)(zod@4.6.7)':
     dependencies:
       '@ai-sdk/openai-compatible': 2.0.77(zod@4.6.7)
       '@civitai/components': 0.13.1(@civitai/sdk@0.33.0)

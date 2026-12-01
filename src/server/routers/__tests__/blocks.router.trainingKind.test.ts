@@ -1503,3 +1503,23 @@ describe('training SUBMIT — the base model licence', () => {
     expect(realSubmits()).toHaveLength(1);
   });
 });
+
+describe('training CONSENT while impersonating', () => {
+  const consentAs = (impersonatedBy?: number) =>
+    blocksRouter
+      .createCaller({ ...ctx(VIEWER), impersonatedBy } as never)
+      .consentTrainingQuote({ blockToken: 't', quoteId: `tq_${'1'.repeat(32)}` });
+
+  it('refuses before it reads the token, granting nothing', async () => {
+    await expect(consentAs(5)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: "Buzz can't be spent while impersonating",
+    });
+    expect(h.authorize).not.toHaveBeenCalled();
+  });
+
+  it('control: the user’s own session reads the token', async () => {
+    await consentAs().catch(() => undefined);
+    expect(h.authorize).toHaveBeenCalled();
+  });
+});

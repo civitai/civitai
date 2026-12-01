@@ -1,6 +1,10 @@
 import * as z from 'zod';
 import { getEventAccess } from '~/server/events/event-access';
-import { getLine, getLineHealth } from '~/server/events/tree-farm/line.service';
+import {
+  getFreshTreesCollectionId,
+  getLine,
+  getLineHealth,
+} from '~/server/events/tree-farm/line.service';
 import { getMyTreeFarm } from '~/server/events/tree-farm/tree-farm.service';
 import { treefarm2026 } from '~/server/events/treefarm2026.event';
 import { protectedProcedure, publicProcedure, router } from '~/server/trpc';
@@ -34,6 +38,12 @@ export const treeFarmRouter = router({
         })),
         health: ctx.user?.isModerator ? await getLineHealth() : undefined,
       };
+    }),
+  getShipped: publicProcedure
+    .meta({ requiredScope: TokenScope.MediaRead })
+    .query(async ({ ctx }) => {
+      await assertReadable(ctx.user);
+      return { collectionId: await getFreshTreesCollectionId() };
     }),
   // The viewer's ornaments of this event and which already hung today.
   getMine: protectedProcedure

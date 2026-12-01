@@ -483,6 +483,7 @@ describe('upsertBlocklist', () => {
           activity: 'add',
           entries: ['quaxle'],
           countDelta: 1,
+          time: expect.any(String),
         },
       })
     );
