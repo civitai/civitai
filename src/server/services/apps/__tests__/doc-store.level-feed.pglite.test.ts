@@ -167,6 +167,7 @@ describe('the level streams over the store (rls on)', () => {
           currentMajor: 1,
           appBlockId: app,
           levelsOn: true,
+          readHooked: false,
         },
       ])
     );

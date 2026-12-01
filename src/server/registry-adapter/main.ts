@@ -115,6 +115,7 @@ import { createDocFeed } from '~/server/registry-adapter/doc-feed';
 import { createGrpcServer, listenGrpc } from '~/server/registry-adapter/grpc';
 import { liveLevelDocSource, liveSharedDocSource } from '~/server/registry-adapter/doc-source.live';
 import { composeAdapter, docStreamResolvers } from '~/server/registry-adapter/doc-streams';
+import { createReadHookedMetrics } from '~/server/registry-adapter/read-hooked';
 import {
   createLevelFeed,
   createLevelStreamFill,
@@ -291,6 +292,9 @@ function main() {
     counter: createNeverServedMetrics(metricsRegistry).neverServed,
     log: (line) => console.log('registry-adapter:', line),
   });
+  // Streams ended `read_hooked` (`read-hooked.ts`), per feed: on the same /metrics, served once any
+  // feed that can end one is on.
+  const { onReadHooked } = createReadHookedMetrics(metricsRegistry);
   let metricsServed = !!policyRegistry;
   const serveMetrics = (what: string) => {
     if (metricsServed) return;
@@ -389,6 +393,7 @@ function main() {
           sleep: abortableSleep,
           onError,
           timing: privateTiming,
+          onReadHooked,
         })
       : undefined;
   // The bound is read only while the allowlist names a client: a bad value cannot stop the
@@ -419,6 +424,7 @@ function main() {
       maxRecords: levelConfig.maxRecords,
       fill,
       onError,
+      onReadHooked,
     });
   }
   const viewerOn = viewerStreamsOn(process.env.REGISTRY_ADAPTER_VIEWER_STREAMS);
@@ -449,6 +455,7 @@ function main() {
           pollMs,
           sleep: abortableSleep,
           onError,
+          onReadHooked,
         })
       : undefined;
   const adapter = composeAdapter(entities, docs, privateDocs, levelDocs, viewerDocs);

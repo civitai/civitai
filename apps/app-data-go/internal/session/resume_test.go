@@ -552,6 +552,54 @@ func TestWhatAStreamsEndDoesToItsSnapshot(t *testing.T) {
 	eventually(t, "the drop", func() bool { _, _, ok := rc.snaps.of(); return !ok })
 }
 
+// 🔴 READ-HOOKED: the adapter ends a read-hooked collection's stream `read_hooked`. Its saved snapshot
+// is dropped, a read meeting the end (or its cooldown) answers the reason and none of the records, and
+// a stream resumed from a snapshot saved before a hook was approved serves nothing from it either.
+func TestAReadHookedEndDropsTheCacheAndServesNothing(t *testing.T) {
+	readHooked := func(err error) bool {
+		var ended *EndedError
+		return errors.As(err, &ended) && ended.Reason == "read_hooked"
+	}
+	end := registry.Event{Type: registry.End, Meta: json.RawMessage(`{"reason":"read_hooked"}`)}
+
+	// A live stream, saved, then ended.
+	r := newCacheRig(t, Options{})
+	st := r.liveA()
+	r.m.Sweep()
+	if _, _, ok := r.snaps.of(); !ok {
+		t.Fatal("not saved")
+	}
+	st.push(t, step{ev: end})
+	eventually(t, "the drop", func() bool { _, _, ok := r.snaps.of(); return !ok })
+	if got, err := read(t, r.m, "tok-a", schemaA); !readHooked(err) || len(got) != 0 {
+		t.Fatalf("🔴 after the end: %q %v, want read_hooked and nothing", urns(got), err)
+	}
+
+	// A snapshot saved before the hook, resumed: the end arrives before the sync, nothing is served.
+	rb := newCacheRig(t, Options{})
+	rb.liveA()
+	rb.restart()
+	if _, _, ok := rb.snaps.of(); !ok {
+		t.Fatal("not saved at shutdown")
+	}
+	type answer struct {
+		ents []registry.Entity
+		err  error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		ents, err := readWithin(rb.m, "tok-a", 2*time.Second)
+		done <- answer{ents, err}
+	}()
+	eventually(t, "the resume", func() bool { return len(rb.o.resumed()) == 1 })
+	rb.o.last(t, "tok-a").push(t, step{ev: end})
+	a := <-done
+	if !readHooked(a.err) || len(a.ents) != 0 {
+		t.Fatalf("🔴 a resumed snapshot was served past a read_hooked end: %q %v", urns(a.ents), a.err)
+	}
+	eventually(t, "the drop", func() bool { _, _, ok := rb.snaps.of(); return !ok })
+}
+
 // A stream reopened for a floor is a fresh snapshot, never a resume.
 func TestAFloorReopenNeverResumes(t *testing.T) {
 	r := newCacheRig(t, Options{OverlayTTL: time.Minute, ReopenEvery: time.Minute})

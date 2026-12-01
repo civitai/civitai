@@ -470,6 +470,30 @@ export const STORAGE_HOOK_KEY_OF: Readonly<Record<StorageHookKind, 'hook' | 'rea
   Object.freeze({ write: 'hook', read: 'readHook' });
 
 /**
+ * THE READ-HOOKED RULE for every reader that serves an app's documents WITHOUT the site (the
+ * registry adapter's private, import, level and per-viewer feeds and its registry export; the
+ * app-data mint gate; the site's app-data shadow): whether `manifest` names a `readHook` key on
+ * `collection`, or on ANY collection when `collection` is omitted. Only the site's REST read runs a
+ * read hook, so a collection this answers true for must never be served by any of them.
+ *
+ * Read from the RAW manifest, by the key alone, never from {@link parseManifestStorage}: the parser
+ * drops a `readHook` it refuses (the `readHooks` switch off, beside `registry`, a bad file) and is
+ * all-or-nothing, so a parsed declaration can read as unhooked while the author declared a hook.
+ * Fails closed: any `readHook` value, valid or not, counts.
+ */
+export function manifestDeclaresReadHook(manifest: unknown, collection?: string): boolean {
+  if (!isPlainObject(manifest) || !isPlainObject(manifest.storage)) return false;
+  const collections = manifest.storage.collections;
+  if (!isPlainObject(collections)) return false;
+  const hooked = (name: string) => {
+    if (!Object.prototype.hasOwnProperty.call(collections, name)) return false;
+    const decl = collections[name];
+    return isPlainObject(decl) && decl[STORAGE_HOOK_KEY_OF.read] !== undefined;
+  };
+  return collection === undefined ? Object.keys(collections).some(hooked) : hooked(collection);
+}
+
+/**
  * The manifest's `outputDir` as a bundle-path prefix: `""` when it names the project root (every
  * file is inside it), `null` when the manifest has none (or one the validator refuses anyway).
  */

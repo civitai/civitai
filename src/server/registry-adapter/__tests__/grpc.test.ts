@@ -800,6 +800,7 @@ describe('🔴 a shared-collection level subscription is refused on gRPC (level-
           family: [{ urn: SCHEMA, body: { type: 'object' } }],
           appBlockId: 'ab_grpc_board',
           levelsOn: true,
+          readHooked: false,
         }),
         store,
         pollMs: 60_000,
