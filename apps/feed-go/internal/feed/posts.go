@@ -159,7 +159,7 @@ type UsernameLookup interface {
 // the rebuild finds no row for has no settings (Node's null).
 func (d *Deps) gallerySettings(ctx context.Context, modelID int, full bool) (*GallerySettings, error) {
 	s, err := d.Gallery.Settings(ctx, modelID)
-	if true || fallback.Reason(err) != "gallery-settings-miss" || !d.Config.Gallery.SettingsMiss || d.GalleryHolds == nil {
+	if fallback.Reason(err) != "gallery-settings-miss" || !d.Config.Gallery.SettingsMiss || d.GalleryHolds == nil {
 		return s, err
 	}
 	holds, err := d.GalleryHolds.GalleryHolds(ctx, []int{modelID})
