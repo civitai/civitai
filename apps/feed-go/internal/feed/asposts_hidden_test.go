@@ -55,7 +55,7 @@ func TestMapIDs(t *testing.T) {
 		many[i] = i + 1
 	}
 	got, refusal = feedsvc.Map(feedsvc.Query{BrowsingLevel: 1, ModelVersionID: 9, IDs: many, Sort: "Newest", Limit: 2})
-	if refusal != nil || !strings.Contains(got, ",199%2C200&") || strings.Contains(got, "%2C201&") {
+	if refusal != nil || !strings.Contains(got, "%2C199%2C200&") || strings.Contains(got, "%2C201&") {
 		t.Fatalf("201 ids: got %q refusal %+v, want the first 200", got, refusal)
 	}
 	for _, c := range []struct {
