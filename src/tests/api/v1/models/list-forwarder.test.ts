@@ -15,6 +15,12 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
  * `/api/v1/models` in src/server/__tests__/feed-go-region-blocked-451.test.ts.
  */
 
+// The real wrapper hashes an API key to look it up (generateSecretHash): set before anything loads
+// the auth package's env.
+vi.hoisted(() => {
+  process.env.NEXTAUTH_SECRET ??= 'test-nextauth-secret';
+});
+
 vi.mock('@civitai/next-axiom', () => ({
   withAxiom:
     (h: (...args: unknown[]) => unknown) =>
