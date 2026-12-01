@@ -7,7 +7,7 @@ import {
   withoutExcluded,
 } from '~/server/services/curation-exclusion.service';
 import { runSelector } from '~/server/services/curation-selector.service';
-import { buildPHashTwinSql } from '~/server/services/curation-gate';
+import { buildPHashTwinSql, readGate } from '~/server/services/curation-gate';
 import { getFeaturedCollectionsState } from '~/server/jobs/refresh-featured-collections-eligibility';
 import { CollectionItemStatus, HomeBlockType } from '~/shared/utils/prisma/enums';
 import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
@@ -20,7 +20,6 @@ import {
   isAutoFeaturedRow,
 } from '~/server/common/auto-feature';
 import { intervalDays } from '~/server/utils/sql-interval';
-import { chunkIds } from '~/utils/array-helpers';
 import { hasBlockMarkerSql } from '~/server/common/image-visibility';
 
 export type AutoFeatureCandidate = {
@@ -254,15 +253,6 @@ export function buildCandidatesQuery({
   `;
 }
 
-// The view evaluates per row: cheap probed by id, but as an EXISTS inside the candidate query the
-// planner evaluates far more of it. Hence a lookup after, in small batches.
-const SERVABLE_BATCH = 100;
-
-export const buildServableSql = (imageIds: number[]) => Prisma.sql`
-  SELECT u.id AS "imageId" FROM unnest(${imageIds}::int[]) AS u(id)
-  JOIN "KnightsImageGate" g ON g."imageId" = u.id
-  WHERE g.servable`;
-
 /**
  * `rows` without images the shared image gate ("KnightsImageGate") does not mark servable (no gate
  * row is not servable), then without any row, of any media type, whose pHash a held image has.
@@ -276,9 +266,7 @@ export async function withoutUnservable<T extends { imageId: number; type: strin
   // Anything not known to be video or audio is treated as an image, so it must pass the gate.
   const isImage = (r: T) => r.type !== 'video' && r.type !== 'audio';
   const images = rows.filter(isImage).map((r) => r.imageId);
-  const servable = new Set<number>();
-  for (const batch of chunkIds(images, SERVABLE_BATCH))
-    for (const r of await query(buildServableSql(batch))) servable.add(r.imageId);
+  const servable = await readGate(images, Prisma.sql`g.servable`, query);
   const kept = rows.filter((r) => !isImage(r) || servable.has(r.imageId));
   if (!kept.length) return kept;
   const twins = new Set(

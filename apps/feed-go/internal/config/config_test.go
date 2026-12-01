@@ -641,9 +641,15 @@ func TestLoadHandBackSwitchesDefaultOff(t *testing.T) {
 		"FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME",
 		"FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR",
 		"FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS",
+		"FEED_GO_INFINITE_ANSWER_FEED_REFUSED",
+		"FEED_GO_INFINITE_SERVE_USERNAME_MISS",
+		"FEED_GO_INFINITE_ANSWER_INPUT_SORT",
+		"FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT",
 	}
 	read := func(c *Config) []bool {
-		return []bool{c.InfiniteAnswerFeedUnavailableNoTime, c.InfiniteServeCollectionContributor, c.V1ImagesIgnoreUnknownKeys}
+		return []bool{c.InfiniteAnswerFeedUnavailableNoTime, c.InfiniteServeCollectionContributor, c.V1ImagesIgnoreUnknownKeys,
+			c.InfiniteAnswerFeedRefused, c.InfiniteServeUsernameMiss, c.InfiniteAnswerInputSort,
+			c.InfiniteServeIncludeMetaSelect}
 	}
 	for _, n := range names {
 		t.Setenv(n, "")
@@ -1911,6 +1917,17 @@ func TestPersonalLeadHiddenMissNeedsThePrimaryPool(t *testing.T) {
 	t.Setenv("FEED_GO_CACHE_WRITEBACK", "")
 	if _, err := Load(); err != nil {
 		t.Fatalf("off: %v", err)
+	}
+}
+
+// FEED_GO_INFINITE_SERVE_USERNAME_MISS needs the primary open; off, nothing is refused.
+func TestValidateInfiniteUsernameMiss(t *testing.T) {
+	on := &Config{InfiniteServeUsernameMiss: true}
+	if on.ValidateInfiniteUsernameMiss(false) == nil || on.ValidateInfiniteUsernameMiss(true) != nil {
+		t.Fatal("on: want refused without the primary, accepted with it")
+	}
+	if (&Config{}).ValidateInfiniteUsernameMiss(false) != nil {
+		t.Fatal("off: want accepted")
 	}
 }
 

@@ -228,7 +228,7 @@ const CREATE_IMAGE_CALLER_LEDGER: Record<
   // `deps.createImage`.
   'src/server/services/cover-image.service.ts#resolveCoverImageId': {
     calls: 1,
-    spreads: ['pickClientImageColumns(image)'],
+    spreads: ['pickClientImageColumns(columns)'],
     serverColumns: [],
   },
   'src/server/services/image.service.ts#setVideoThumbnail': {

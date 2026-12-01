@@ -176,6 +176,11 @@ func (s *Sources) Check(ctx context.Context, req PageRequest, racedSince time.Ti
 		}{CacheImageTags, images, s.Packed.Queue(stage1, KeyImageTags, images, 0)})
 	}
 	metrics := s.queueMetricsExists(stage1, images)
+	// As Page: the image meta only with 'metaSelect' (read raw: its values are compressed).
+	var meta *metaRead
+	if req.MetaSelect {
+		meta = s.queueMeta(stage1, images)
+	}
 	stage1.Exec(ctx)
 
 	out := map[string]int{}
@@ -220,6 +225,27 @@ func (s *Sources) Check(ctx context.Context, req PageRequest, racedSince time.Ti
 			out[r.name] = n
 		}
 		countRaced(r.name, entries)
+	}
+	if meta != nil {
+		// A miss as imageMetasFrom reads one: no key, or a value it would look up (unreadable, a
+		// debounce marker, another image's); a failed read is an error.
+		for i, id := range meta.ids {
+			if meta.cmds == nil {
+				out[MissImageMeta]++
+				continue
+			}
+			b, err := meta.cmds[i].Bytes()
+			if errors.Is(err, redis.Nil) {
+				out[MissImageMeta]++
+				continue
+			}
+			if err != nil {
+				return PresenceResult{}, fmt.Errorf("presence %s: %w", MissImageMeta, err)
+			}
+			if _, ok, _ := metaEntry(b, id, true); !ok {
+				out[MissImageMeta]++
+			}
+		}
 	}
 	for _, m := range metrics {
 		n, err := m.exists.Result()

@@ -108,6 +108,7 @@ vi.mock('~/utils/signal-client', () => ({
 
 import { addImageRating } from '~/server/services/games/new-order.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { NsfwLevel, NewOrderImageRatingStatus } from '~/server/common/enums';
 import { KNIGHTS_VOTE_NSFW_LEVEL_REASON } from '@civitai/shared/new-order';
@@ -154,6 +155,9 @@ beforeEach(() => {
   );
   dbMock.dbRead.image.findUnique.mockImplementation(async (args: any) =>
     rows[args.where.id] ? row(args.where.id, args.select) : null
+  );
+  dbMock.dbWrite.image.findMany.mockImplementation(async (args: any) =>
+    (args.where.id.in as number[]).filter((id) => rows[id]).map((id) => row(id, args.select))
   );
   dbMock.dbRead.newOrderPlayer.findUnique.mockResolvedValue({
     user: {},
@@ -317,6 +321,17 @@ describe('grading a Knight vote when it is cast', () => {
     ingestion: 'Scanned',
     blockedFor: null,
   };
+  // The primary is what the lock lookup and the Inquisitor queue's block check both read.
+  const onPrimary = (fields: Record<string, unknown>) => {
+    dbMock.dbWrite.image.findUnique.mockResolvedValue({ ...moderatorLock, ...fields } as never);
+    dbMock.dbWrite.image.findMany.mockImplementation(async (args: any) => [
+      { ...row(CLEAN, args.select), ...moderatorLock, ...fields },
+    ]);
+  };
+  const escalationSkipped = () =>
+    loggingMock.logToAxiom.mock.calls.some(
+      ([e]) => (e as { name?: string })?.name === 'new-order-escalation-skipped'
+    );
   it.each([
     ['a moderator lock with no reason', { metadata: null }, NsfwLevel.R, CONSENSUS_X],
     ['an unlocked image', { nsfwLevelLocked: false }, undefined, CONSENSUS_X],
@@ -327,24 +342,64 @@ describe('grading a Knight vote when it is cast', () => {
       CONSENSUS_X,
     ],
     ['a locked level of 0', { nsfwLevel: 0 }, undefined, CONSENSUS_X],
-    ['a locked Blocked level', { nsfwLevel: NsfwLevel.Blocked }, undefined, CONSENSUS_XXX],
-    ['Blocked ingestion', { ingestion: 'Blocked' }, undefined, CONSENSUS_X],
-    ['a block reason', { blockedFor: 'Moderated' }, undefined, CONSENSUS_X],
   ])(
     'a refused consensus on %s: closes at the lock or goes to a moderator',
-    async (_, row, ruled, tally) => {
+    async (_, fields, ruled, tally) => {
       mockUpdateLevel.mockResolvedValue(undefined);
-      dbMock.dbWrite.image.findUnique.mockResolvedValue({ ...moderatorLock, ...row } as never);
+      onPrimary(fields);
       try {
         await castVote({ voteNumber: 5, rating: NsfwLevel.X, tally });
         expect(gradedAgainst()).toEqual(ruled === undefined ? undefined : [CLEAN, ruled]);
         if (ruled === undefined) expect(inquisitorPool.getCount).toHaveBeenCalledWith(CLEAN);
         else expect(inquisitorPool.getCount).not.toHaveBeenCalled();
+        expect(voidedIds()).toEqual([]);
       } finally {
         dbMock.dbWrite.image.findUnique.mockReset();
       }
     }
   );
+
+  // The Inquisitor queue takes no blocked image, so nothing will settle these votes: void them.
+  it.each([
+    ['a locked Blocked level', { nsfwLevel: NsfwLevel.Blocked }, CONSENSUS_XXX],
+    ['Blocked ingestion', { ingestion: 'Blocked' }, CONSENSUS_X],
+    ['a block reason', { blockedFor: 'Moderated' }, CONSENSUS_X],
+  ])(
+    'a consensus refused on a blocked image (%s) voids its votes and grades nothing',
+    async (_, fields, tally) => {
+      mockUpdateLevel.mockResolvedValue(undefined);
+      onPrimary(fields);
+      dbMock.dbRead.image.findMany.mockImplementation(async (args: any) => [
+        { ...row(CLEAN, args.select), ...moderatorLock, ...fields },
+      ]);
+      try {
+        expect(await castVote({ voteNumber: 5, rating: NsfwLevel.X, tally })).toBe(
+          NewOrderImageRatingStatus.Inconclusive
+        );
+        expect(votesGraded()).toBe(false);
+        expect(inquisitorPool.getCount).not.toHaveBeenCalled();
+        expect(knightPool.reset).toHaveBeenCalledWith({ id: CLEAN });
+        expect(voidedIds()).toEqual([CLEAN]);
+        expect(escalationSkipped()).toBe(true);
+      } finally {
+        dbMock.dbWrite.image.findUnique.mockReset();
+      }
+    }
+  );
+
+  it('a block the replica has not seen yet is still refused by the Inquisitor queue', async () => {
+    mockUpdateLevel.mockResolvedValue(undefined);
+    onPrimary({ blockedFor: 'Moderated' });
+    try {
+      expect(await castVote({ voteNumber: 5, rating: NsfwLevel.X, tally: CONSENSUS_X })).toBe(
+        NewOrderImageRatingStatus.Inconclusive
+      );
+      expect(inquisitorPool.getCount).not.toHaveBeenCalled();
+      expect(voidedIds()).toEqual([CLEAN]);
+    } finally {
+      dbMock.dbWrite.image.findUnique.mockReset();
+    }
+  });
 
   it('control: a consensus the write applies grades the votes and sends nothing to a moderator', async () => {
     mockUpdateLevel.mockResolvedValue(NsfwLevel.X);

@@ -405,6 +405,23 @@ type Config struct {
 	// page depends only on `read`; feed.InfinitePorts.CollectionContributor). Off, it is the
 	// `collection-contributor` fallback, as before.
 	InfiniteServeCollectionContributor bool
+	// InfiniteAnswerFeedRefused is FEED_GO_INFINITE_ANSWER_FEED_REFUSED (default off): image.getInfinite's
+	// BAD_REQUEST to a feed query the mapper rejects (a sort the feed lacks, a page past the deep offset,
+	// an unparsed cursor), answerWithoutFeed's own message (server.Server.InfiniteAnswerFeedRefused). Off,
+	// the `feed-<reason>` fallback.
+	InfiniteAnswerFeedRefused bool
+	// InfiniteServeUsernameMiss is FEED_GO_INFINITE_SERVE_USERNAME_MISS (default off): a `username` the
+	// replica misses is read on the primary (findUserIdByUsername); none there is the feed path's 404
+	// (feed.InfiniteDeps.Primary, server.Server.InfiniteServeUsernameMiss). Off, or without the primary open, the `username-miss` fallback.
+	InfiniteServeUsernameMiss bool
+	// InfiniteAnswerInputSort is FEED_GO_INFINITE_ANSWER_INPUT_SORT (default off): a `sort` outside
+	// ImageSort gets the input schema's 400 BAD_REQUEST, this service's message, once the viewer resolves
+	// (server.Server.InfiniteAnswerInputSort). Off, the `input-sort` fallback.
+	InfiniteAnswerInputSort bool
+	// InfiniteServeIncludeMetaSelect is FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT (default off): an
+	// image.getInfinite `include` holding 'metaSelect' is answered with each image's imageMetaCache
+	// value as its `meta` (feed.InfinitePorts.MetaSelect). Off, it is the `input-include` fallback.
+	InfiniteServeIncludeMetaSelect bool
 	// V1ImagesIgnoreUnknownKeys is FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS (default off): on `GET
 	// /api/v1/images`, a query key outside imagesEndpointSchema is ignored, as zod strips it, and kept
 	// in `nextPage` (req.query), v1-models' policy (feed.V1Ports.UnknownKeys). Off, it is the
@@ -777,6 +794,10 @@ func Load() (*Config, error) {
 		V1NodeTimeoutParity:                 boolEnv("FEED_GO_V1_NODE_TIMEOUT_PARITY", false),
 		ServeCrawlers:                       boolEnv("FEED_GO_SERVE_CRAWLERS", false),
 		InfiniteServeCollectionContributor:  boolEnv("FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR", false),
+		InfiniteAnswerFeedRefused:           boolEnv("FEED_GO_INFINITE_ANSWER_FEED_REFUSED", false),
+		InfiniteServeUsernameMiss:           boolEnv("FEED_GO_INFINITE_SERVE_USERNAME_MISS", false),
+		InfiniteAnswerInputSort:             boolEnv("FEED_GO_INFINITE_ANSWER_INPUT_SORT", false),
+		InfiniteServeIncludeMetaSelect:      boolEnv("FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT", false),
 		V1ImagesIgnoreUnknownKeys:           boolEnv("FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS", false),
 
 		AnswerRegionBlocked: boolEnv("FEED_GO_ANSWER_REGION_BLOCKED", false),
@@ -1302,4 +1323,14 @@ func tierMetadataKey() string {
 		return v
 	}
 	return "tier"
+}
+
+// ValidateInfiniteUsernameMiss refuses FEED_GO_INFINITE_SERVE_USERNAME_MISS unless the primary is open
+// (primaryOpen, as V1Models.ValidateUsernameMiss reads it): without it every username miss would still
+// fall back, so the setting would claim what it cannot do.
+func (c *Config) ValidateInfiniteUsernameMiss(primaryOpen bool) error {
+	if c.InfiniteServeUsernameMiss && !primaryOpen {
+		return errors.New("FEED_GO_INFINITE_SERVE_USERNAME_MISS is on without the primary database open: it needs FEED_GO_COMPUTE_MISSES and a FEED_GO_CACHE_WRITEBACK cache that reads the primary (DATABASE_URL)")
+	}
+	return nil
 }

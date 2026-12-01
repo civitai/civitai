@@ -64,6 +64,35 @@ type V1Models struct {
 	// FEED_GO_V1_MODELS_SERVE_SESSION_ANON and FEED_GO_V1_MODELS_SERVE_CREDENTIAL, the two reads it
 	// answers (Validate).
 	ServeSignedIn bool
+	// ServeOwnUsername is FEED_GO_V1_MODELS_SERVE_OWN_USERNAME (default off): on the PUBLIC
+	// `GET /api/v1/models` route, a signed-in viewer (FEED_GO_V1_MODELS_SERVE_SIGNED_IN) whose `username`
+	// filter names themselves is answered with the browsing-settings addons' excluded tags left out, as
+	// Node's applyAddonExclusions leaves them out for its own scope (DESIGN.md §16.14), instead of
+	// handed back (`v1-models-signed-in-own-username`). A non-ASCII viewer username is compared as JS
+	// lowercases it, so nothing is handed back. Needs FEED_GO_V1_MODELS_SERVE_SIGNED_IN
+	// (Validate): no other request has a viewer.
+	ServeOwnUsername bool
+	// ServeOAuthKey is FEED_GO_V1_MODELS_SERVE_OAUTH_KEY (default off): on the PUBLIC
+	// `GET /api/v1/models` route, an API key whose ApiKey row exists but which the app never caches (an
+	// OAuth client's key, an `Access` token) is read from the primary as the app reads it on every
+	// request and answered with the signed-out body (DESIGN.md §16.12), instead of handed back
+	// (`bearer-key-uncacheable`). Needs FEED_GO_V1_MODELS_SERVE_CREDENTIAL (Validate) and the
+	// principal-cache miss fill, FEED_GO_BEARER_KEY_MISS_FILL (ValidateOAuthKey): the row is that read.
+	ServeOAuthKey bool
+	// ServeOwnList is FEED_GO_V1_MODELS_SERVE_OWN_LIST (default off): on the PUBLIC
+	// `GET /api/v1/models` route, a query naming the caller's own `hidden`, `followed` or `favorites`
+	// list is answered for that caller (DESIGN.md §16.16) instead of handed back
+	// (`v1-models-signed-in-own-list`, `v1-models-key-own-list`): a session's and a full-scope key's
+	// user (FEED_GO_V1_MODELS_SERVE_SIGNED_IN decides them), and a scoped key's user, whose 401 follows
+	// RestScopeEnforce as the app's does. A favorites request whose bookmark collections the app would
+	// create first is handed back (`v1-models-own-list-favorites-missing`). Needs
+	// FEED_GO_V1_MODELS_SERVE_SIGNED_IN and REST_SCOPE_ENFORCE set (ValidateOwnList).
+	ServeOwnList bool
+	// RestScopeEnforce is the app's REST_SCOPE_ENFORCE as its env schema reads it (`off`, `report` or
+	// `enforce`; unset, empty or any other value is `off`); RestScopeEnforceSet reports whether the
+	// variable is set at all, which ServeOwnList requires.
+	RestScopeEnforce    string
+	RestScopeEnforceSet bool
 	// ImagesBearerAuth is FEED_GO_V1_IMAGES_BEARER_AUTH (default off): a `GET /api/v1/images` SHADOW
 	// sample carrying an API credential (the Node sampler's description of it, never the key:
 	// FEED_GO_SHADOW_V1_IMAGES_CREDENTIALS there) is computed for the viewer the key stands for
@@ -235,7 +264,13 @@ func LoadV1Models() V1Models {
 		// The list's session cookies that resolve to nobody, on the public route.
 		ServeSessionAnon: boolEnv("FEED_GO_V1_MODELS_SERVE_SESSION_ANON", false),
 		// The list's signed-in callers (a session user, a full-scope key's user), as the viewer.
-		ServeSignedIn:     boolEnv("FEED_GO_V1_MODELS_SERVE_SIGNED_IN", false),
+		ServeSignedIn: boolEnv("FEED_GO_V1_MODELS_SERVE_SIGNED_IN", false),
+		// A signed-in viewer's own `username` filter, answered with the addon tag exclusions off.
+		ServeOwnUsername: boolEnv("FEED_GO_V1_MODELS_SERVE_OWN_USERNAME", false),
+		// The list's keys the app never caches (an OAuth client's key, an Access token), signed out.
+		ServeOAuthKey: boolEnv("FEED_GO_V1_MODELS_SERVE_OAUTH_KEY", false),
+		// The list's own lists (hidden, followed, favorites), for the caller they belong to.
+		ServeOwnList:      boolEnv("FEED_GO_V1_MODELS_SERVE_OWN_LIST", false),
 		ImagesBearerAuth:  boolEnv("FEED_GO_V1_IMAGES_BEARER_AUTH", false),
 		ImagesServeBearer: boolEnv("FEED_GO_V1_IMAGES_SERVE_BEARER", false),
 		// The images route's session cookies.
@@ -282,6 +317,9 @@ func LoadV1Models() V1Models {
 		c.AppsDomain = "civit.ai"
 	}
 	c.PreviewDomain, c.PreviewDomainSet = os.LookupEnv("APP_ASSISTANT_PREVIEW_DOMAIN")
+	var enforce string
+	enforce, c.RestScopeEnforceSet = os.LookupEnv("REST_SCOPE_ENFORCE")
+	c.RestScopeEnforce = RestScopeEnforcement(enforce)
 	if ms, err := strconv.Atoi(strings.TrimSpace(os.Getenv("MEILI_CALL_TIMEOUT_MS"))); err == nil && ms > 0 {
 		c.SearchTimeout = time.Duration(ms) * time.Millisecond
 	}
@@ -333,6 +371,12 @@ func (c V1Models) Validate(bearerAuth bool) error {
 	}
 	if c.ServeSignedIn && !c.Serve {
 		return errors.New("FEED_GO_V1_MODELS_SERVE_SIGNED_IN is on without FEED_GO_SERVE_V1_MODELS: the public model routes compute nothing, so it would answer no signed-in caller")
+	}
+	if c.ServeOwnUsername && !c.ServeSignedIn {
+		return errors.New("FEED_GO_V1_MODELS_SERVE_OWN_USERNAME is on without FEED_GO_V1_MODELS_SERVE_SIGNED_IN: GET /api/v1/models answers a viewer only with that switch, so it would answer no own username filter")
+	}
+	if c.ServeOAuthKey && !c.ServeCredential {
+		return errors.New("FEED_GO_V1_MODELS_SERVE_OAUTH_KEY is on without FEED_GO_V1_MODELS_SERVE_CREDENTIAL: GET /api/v1/models reads an API key only with that switch, so it would answer no OAuth key")
 	}
 	if c.ServeSignedIn && !c.ServeSessionAnon && !c.ServeCredential {
 		return errors.New("FEED_GO_V1_MODELS_SERVE_SIGNED_IN is on without FEED_GO_V1_MODELS_SERVE_SESSION_ANON or FEED_GO_V1_MODELS_SERVE_CREDENTIAL: GET /api/v1/models reads a session cookie only with the first and an API key only with the second, so it would answer no signed-in caller")
@@ -387,6 +431,35 @@ func (c V1Models) ValidateOrigin() error {
 	return nil
 }
 
+// RestScopeEnforcement is the app's REST_SCOPE_ENFORCE schema (src/env/server-schema.ts:
+// `z.enum(['off', 'report', 'enforce']).default('off').catch('off')`): one of the three values exactly,
+// case and spaces included, or `off`.
+func RestScopeEnforcement(v string) string {
+	switch v {
+	case "off", "report", "enforce":
+		return v
+	}
+	return "off"
+}
+
+// ValidateOwnList refuses FEED_GO_V1_MODELS_SERVE_OWN_LIST without FEED_GO_V1_MODELS_SERVE_SIGNED_IN
+// (the session and full-key viewers it answers own lists for are that switch's) or without
+// REST_SCOPE_ENFORCE set: a scoped key's 401 follows the app's value, and an unset one here where the
+// app sets it would answer a key the app refuses, so it must be mirrored explicitly from the app's own
+// setting.
+func (c V1Models) ValidateOwnList() error {
+	if !c.ServeOwnList {
+		return nil
+	}
+	if !c.ServeSignedIn {
+		return errors.New("FEED_GO_V1_MODELS_SERVE_OWN_LIST is on without FEED_GO_V1_MODELS_SERVE_SIGNED_IN: GET /api/v1/models answers an own list only for a viewer that switch decides")
+	}
+	if !c.RestScopeEnforceSet {
+		return errors.New("FEED_GO_V1_MODELS_SERVE_OWN_LIST is on without REST_SCOPE_ENFORCE: a scoped key's 401 on an own list follows the app's REST_SCOPE_ENFORCE, so set it as the app's pods have it")
+	}
+	return nil
+}
+
 // ValidateMisses refuses any of the v1 models miss switches (FEED_GO_V1_MODELS_SERVE_DATA_MISS,
 // _TAGS_MISS, _TAG_NAME_STALE, _SHOWCASE_MISS, _FILES_MISS, _GALLERY_SETTINGS_MISS, _MEMBERSHIP_MISS) without computeMisses (FEED_GO_COMPUTE_MISSES,
 // Config.ComputeMisses): with no miss computation every such miss would fall back anyway, so the
@@ -410,6 +483,17 @@ func (c V1Models) ValidateMisses(computeMisses bool) error {
 		if sw.on {
 			return errors.New(sw.name + " is on without FEED_GO_COMPUTE_MISSES: that miss on the v1 model routes is computed by the miss computation that switch turns on")
 		}
+	}
+	return nil
+}
+
+// ValidateOAuthKey refuses FEED_GO_V1_MODELS_SERVE_OAUTH_KEY unless the principal-cache miss fill is
+// wired (missFill: FEED_GO_BEARER_KEY_MISS_FILL on, outside eval mode and a frozen clock): an OAuth key
+// is never cached, so without that primary read every one would still be handed back as a miss, and
+// the setting would claim what it cannot do.
+func (c V1Models) ValidateOAuthKey(missFill bool) error {
+	if c.ServeOAuthKey && !missFill {
+		return errors.New("FEED_GO_V1_MODELS_SERVE_OAUTH_KEY is on without FEED_GO_BEARER_KEY_MISS_FILL: an OAuth key is never in the principal cache, so its ApiKey row is read from the primary by the miss fill that switch turns on (never in eval mode)")
 	}
 	return nil
 }

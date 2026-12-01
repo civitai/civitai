@@ -98,8 +98,9 @@
   let excludeTags = $state<string[]>([...JUNK_TAGS]);
   let excludeCharacter = $state(true);
   let excludeSource = $state(true);
-  // Review-step fields, owned here for the same reason. Name and prompts remember what they were seeded
-  // from: while unedited they follow a changed trigger / dataset, once edited they're kept. Empty
+  // Review-step fields (the name is also asked on Select), owned here for the same reason. Name and
+  // prompts remember what they were seeded from: while unedited they follow a changed trigger /
+  // dataset, once edited they're kept. Empty
   // `samplePrompts` means unseeded — Review never lets the list reach zero.
   let reviewName = $state('');
   let reviewNameSeed: string | null = null;
@@ -450,7 +451,8 @@
   function enterReview() {
     if (!selection) return;
     const t = runTrigger.trim();
-    if (reviewNameSeed === null || reviewName === reviewNameSeed) {
+    // A name typed on Select counts as edited: only a blank or still-seeded name follows the trigger.
+    if (!reviewName.trim() || reviewName === reviewNameSeed) {
       reviewName = t;
       reviewNameSeed = t;
     }
@@ -610,6 +612,7 @@
 
   {#if step === 1}
     <Select
+      bind:name={reviewName}
       {prices}
       {enabledModelFlags}
       initial={selection}
@@ -647,6 +650,7 @@
       {reuseItems}
       bind:images
       bind:trigger
+      name={reviewName}
       bind:labelMode
       bind:autoLabel
       bind:filter={dataFilter}

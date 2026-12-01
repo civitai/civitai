@@ -129,6 +129,13 @@ var goldenInfinitePorts = map[string]goldenInfinitePort{
 			"collection-contributor-served": "collection-contributor",
 		},
 	},
+	"MetaSelect": {
+		on: func(fx *goldenFixture) *bool { return &fx.Config.ServeIncludeMetaSelect },
+		fixtures: map[string]string{
+			"include-meta-select-served":      "input-include",
+			"include-meta-select-cold-lookup": "input-include",
+		},
+	},
 	"NotPublished": {
 		on:       func(fx *goldenFixture) *bool { return &fx.Config.ServeNotPublished },
 		fixtures: map[string]string{"not-published-signed-out-creator": "input-notPublished"},

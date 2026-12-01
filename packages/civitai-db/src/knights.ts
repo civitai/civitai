@@ -2,7 +2,7 @@ import { sql, type ExpressionBuilder, type Kysely, type SqlBool, type Transactio
 import type { DB } from '@civitai/db-schema/kysely';
 import * as shared from '@civitai/shared';
 import {
-  CSAM_REPORT_LISTED_IMAGE_IDS_SQL,
+  notCsamReportListedImageSql,
   heldImageKnownSql,
   sharedFileHeldImageSql,
 } from '@civitai/shared/held-media';
@@ -96,7 +96,7 @@ export const imageNotPersonFlagged = (eb: ExpressionBuilder<Joined, 'img' | 'p'>
 export const imageNotCsamHeld = () => [
   // A clean image's nullable columns make the held check NULL, not false.
   sql<SqlBool>`NOT ${sql.raw(heldImageKnownSql('img'))}`,
-  sql<SqlBool>`(img.id)::text NOT IN (${sql.raw(CSAM_REPORT_LISTED_IMAGE_IDS_SQL)})`,
+  sql.raw<SqlBool>(notCsamReportListedImageSql('img')),
   sql<SqlBool>`NOT ${sql.raw(sharedFileHeldImageSql('img'))}`,
 ];
 

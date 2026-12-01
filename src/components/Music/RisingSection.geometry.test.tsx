@@ -1,6 +1,10 @@
 import type { ReactNode } from 'react';
 import { describe, expect, test, vi } from 'vitest';
-import { PHONE_VIEWPORT, renderAtViewport } from '../../../test/geometry-setup';
+import {
+  LOADABLE_IMAGE_DATA_URI,
+  PHONE_VIEWPORT,
+  renderAtViewport,
+} from '../../../test/geometry-setup';
 import type * as BrowsingLevelProvider from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import type * as RoutedDialogLinkModule from '~/components/Dialog/RoutedDialogLink';
 import type * as HiddenPreferences from '~/components/HiddenPreferences/useApplyHiddenPreferences';
@@ -216,10 +220,14 @@ test('with 7 songs at 1440 the small tiles follow Pencil `CnGl0`: wide/narrow/mi
 test('a cover fills a wide small tile, past the width its image was requested at', async () => {
   server.rising = [1, 2, 3];
   songCovers.reset();
+  // The cover must really load: SongArt swaps a cover that fails for the placeholder (#10273), and
+  // a plain path such as `cover-2` 404s on the test server, removing the <img> ~15 ms after mount.
+  // A blob: URL loads locally and getEdgeUrl passes it through; a data: URI it would rewrite.
+  const coverUrl = URL.createObjectURL(await (await fetch(LOADABLE_IMAGE_DATA_URI)).blob());
   songCovers.served = [1, 2, 3].map((songId) => ({
     songId,
     id: 1000 + songId,
-    url: `cover-${songId}`,
+    url: coverUrl,
     hash: null,
     nsfwLevel: 1,
   }));
@@ -229,10 +237,14 @@ test('a cover fills a wide small tile, past the width its image was requested at
     </SignedOutSessionProvider>,
     DESKTOP
   );
-  await vi.waitFor(() => expect(tiles()[1].querySelector('img')).not.toBeNull());
+  const cover = () => tiles()[1].querySelector('img');
+  await vi.waitFor(() =>
+    expect(cover()?.naturalWidth ?? 0, 'loaded cover width').toBeGreaterThan(0)
+  );
   const tile = tiles()[1].getBoundingClientRect();
-  const img = tiles()[1].querySelector('img')!.getBoundingClientRect();
+  const img = cover()!.getBoundingClientRect();
   expect(tile.width).toBeGreaterThan(760);
   expect(img.width).toBeCloseTo(tile.width, 0);
   songCovers.reset();
+  URL.revokeObjectURL(coverUrl);
 });
