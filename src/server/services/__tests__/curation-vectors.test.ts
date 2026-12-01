@@ -3,7 +3,7 @@ import { VectorReadError } from '@civitai/shared/vector-read';
 import { readCurationVectors } from '~/server/services/curation-vectors';
 
 /**
- * Condition of the Moderation Lead's ruling on reusing the site's read-only key (it reads every
+ * Condition of reusing the site's read-only key (civitai/civitai#11123; the key reads every
  * collection): retrieve by id only, no payload, the `images_semantic` alias only. If this goes red
  * because the call became a search, a scroll, a payload read or a named collection, that needs a
  * new ruling, not a test edit.

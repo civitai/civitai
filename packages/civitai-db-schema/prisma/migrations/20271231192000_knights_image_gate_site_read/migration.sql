@@ -2,8 +2,7 @@
 -- KnightsImageGate: SELECT for the main app's read role
 -- ============================================================
 -- NOT AUTO-APPLIED. Migrations in this repo are applied by hand (see CLAUDE.md -> Database).
--- Ruled by the Moderation Lead. Applied through the Release Captain's gate package, dev first, then
--- production, and only once the premise readback below passes.
+-- Dev first, then production, and only once the premise readback below passes.
 --
 -- The auto-feature curation selector (`src/server/services/curation-gate.ts`) reads the view
 -- through the main app's replica connection. The view's own migration revokes PUBLIC and grants

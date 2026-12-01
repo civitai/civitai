@@ -98,7 +98,7 @@ describe('runSelector', () => {
     expect(calls.audit.every((a) => (a as { applied: boolean }).applied === false)).toBe(true);
   });
 
-  // Moderation Lead's grant ruling: a refused gate read is never read as servable. Live, it throws
+  // Ruled with the gate's read grant (civitai/civitai#11123): a refused gate read is never servable. Live, it throws
   // and the run picks nothing; only a shadow run carries on, unchanged.
   it('a gate privilege error fails closed live, and is a skip in shadow', async () => {
     const gateDown = { gateKept: () => Promise.reject(new Error('permission denied')) };

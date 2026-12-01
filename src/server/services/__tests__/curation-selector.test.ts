@@ -10,10 +10,6 @@ import {
 const head = parseRatingHead({ classes: ['a', 'b'], dimensions: 2, W: [4, 0, 0, 0, 4, 0] });
 const policy = parsePreemptPolicy({ classes: ['b'], minProb: 0.9 }, head);
 
-const CONTROL = 1; // passes the gate, has a vector, scores "a": stays picked
-const A = [1, 0];
-const B = [0, 1];
-
 const judge = (ids: number[], gateKept: number[], vectors: Record<number, number[]>) =>
   judgeCandidates({
     ids,
@@ -23,22 +19,9 @@ const judge = (ids: number[], gateKept: number[], vectors: Record<number, number
     policy,
   });
 
+// The four outcomes, each with a control, are pinned through runSelector
+// (curation-selector.service.test.ts); these are the two rules only this layer decides.
 describe('judgeCandidates', () => {
-  it('drops a gate-failed candidate and keeps the control', () => {
-    const got = judge([CONTROL, 2], [CONTROL], { [CONTROL]: A, 2: A });
-    expect(got).toEqual({ keep: [CONTROL], gateFailed: [2], noVector: [], preempt: [] });
-  });
-
-  it('drops a candidate with no vector and keeps the control', () => {
-    const got = judge([CONTROL, 3], [CONTROL, 3], { [CONTROL]: A });
-    expect(got).toEqual({ keep: [CONTROL], gateFailed: [], noVector: [3], preempt: [] });
-  });
-
-  it('pre-empts a candidate whose top class is a policy class, and keeps the control', () => {
-    const got = judge([CONTROL, 4], [CONTROL, 4], { [CONTROL]: A, 4: B });
-    expect(got).toEqual({ keep: [CONTROL], gateFailed: [], noVector: [], preempt: [4] });
-  });
-
   it('keeps a policy-class candidate the head is not sure enough of', () => {
     // [1, 1.1] normalises to near-equal logits: top class "b" at well under 0.9.
     const got = judge([5], [5], { 5: [1, 1.1] });

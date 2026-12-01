@@ -1,3 +1,5 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
 import { readVectors, VectorReadError } from '../vector-read';
 
@@ -58,6 +60,20 @@ describe('readVectors', () => {
       VectorReadError
     );
     expect(q.calls).toHaveLength(0);
+  });
+
+  it('times out on its own with the default fetch, against a server that never answers', async () => {
+    const server = createServer(() => undefined); // accepts, never responds
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const read = readVectors([1], { ...base, url: `http://127.0.0.1:${port}`, timeoutMs: 50 });
+      const hung = new Promise((r) => setTimeout(() => r('still waiting after 2s'), 2000));
+      expect(await Promise.race([read.catch((e) => e), hung])).toBeInstanceOf(VectorReadError);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
   });
 
   it('throws on a timeout, so the caller skips its run', async () => {

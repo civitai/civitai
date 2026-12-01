@@ -13,6 +13,7 @@ const { aggregateWindowCounts, buildWindowCountsQuery, runAutoFeatureImages } = 
   '~/server/services/auto-feature-images.service'
 );
 const { FLIPT_FEATURE_FLAGS } = await import('~/server/flipt/client');
+const { env } = await import('~/env/server');
 
 const AUTO_USER = 42;
 const A_HUMAN = 43;
@@ -236,7 +237,17 @@ describe('curation exclusion in the run', () => {
 });
 
 describe('curation selector in the run', () => {
-  // No CURATION_* config in tests, so a live selector cannot judge the candidates.
+  // Cleared here rather than assumed unset, so a live selector cannot judge the candidates.
+  beforeEach(() => {
+    const config = env as Record<string, unknown>;
+    for (const key of [
+      'CURATION_EXCLUDED_TAG_IDS',
+      'CURATION_HEAD_JSON',
+      'CURATION_PREEMPT_POLICY',
+    ])
+      config[key] = undefined;
+  });
+
   it('a live selector that cannot run skips the whole run rather than picking unjudged', async () => {
     block.metadata = metadata({ dryRun: false, selectorDryRun: false });
     respondWith([]);

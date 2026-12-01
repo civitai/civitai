@@ -64,6 +64,12 @@ describe('trackSelectorZeroRuns', () => {
     expect(pages).toHaveLength(0);
   });
 
+  it('a skipped or dry run between two emptied runs neither counts nor resets', async () => {
+    const { deps, pages } = fakes();
+    await feed(deps, removedAll, skipped, ran({ before: 10, after: 0, dryRun: true }), removedAll);
+    expect(pages).toHaveLength(1);
+  });
+
   it('never counts an empty window, a skipped run or a dry run', async () => {
     const { deps, pages } = fakes();
     await feed(deps, ran({ before: 0, after: 0 }), ran({ before: 0, after: 0 }));

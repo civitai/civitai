@@ -85,8 +85,8 @@ export type SelectorResult<T> =
  *   no new rows, so existing exclusions are all that pre-empts.
  * - true: gate, then vectors and the head. Gate-failed and no-vector candidates are dropped from
  *   this run's picks without a row; head pre-empts are dropped and recorded in CurationExclusion.
- * Dry run: every decision is audited with applied = 0, and the candidates come back unchanged
- * with nothing written, and any error becomes a `skip` so a shadow run never changes the job.
+ * Dry run: audits every decision with applied = 0, writes nothing, returns candidates unchanged, and
+ * turns any error into a `skip`.
  * A live `skip` means the caller must not pick from this run; a live error is thrown.
  */
 export async function runSelector<T extends { imageId: number }>(
