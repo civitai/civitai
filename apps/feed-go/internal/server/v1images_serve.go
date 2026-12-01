@@ -243,14 +243,17 @@ func (s *Server) countV1ImagesKeyPort(port string, err error) {
 // REST_SCOPE_ENFORCE with ServeV1ImagesKeyScope on (else "": a key short of the scope is handed back),
 // and ServeV1ImagesOAuthKey.
 func (s *Server) v1ImagesKeyOptions() (keyScope string, uncacheable bool) {
-	return "", false // stub: the key ports are not wired yet
+	if s.ServeV1ImagesKeyScope {
+		keyScope = s.RestScopeEnforce
+	}
+	return keyScope, s.ServeV1ImagesOAuthKey
 }
 
 // v1ImagesKeyNone reports whether the public route reads r, an Authorization header with no token
 // part (auth.HeaderKeyNone), as resolveSession does: as a request with no API credential, whose
 // cookies decide the session (ServeV1ImagesKeyNone). Off, such a request is `v1-images-key-none`.
 func (s *Server) v1ImagesKeyNone(r *http.Request, serving bool) bool {
-	return false // stub: the key ports are not wired yet
+	return serving && s.ServeV1ImagesKeyNone && auth.HeaderKeyNone(r)
 }
 
 // v1APICredential reports whether an images request carries an API credential, read as loosely as

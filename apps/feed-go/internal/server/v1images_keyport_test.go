@@ -111,7 +111,7 @@ func TestServeV1ImagesKeyPorts(t *testing.T) {
 				return
 			}
 			if w.Code != http.StatusOK || up.count() != 0 || w.Body.String() != emptyV1Body || rec.last() != c.query {
-				t.Fatalf("code %d proxied %d body %q feed query %q, want 200 0 %s %q", w.Code, up.count(), w.Body.String(), emptyV1Body, rec.last(), c.query)
+				t.Fatalf("code %d proxied %d body %q feed query %q, want 200 0 %q %q", w.Code, up.count(), w.Body.String(), rec.last(), emptyV1Body, c.query)
 			}
 			for name, want := range map[string]string{
 				// PublicEndpoint's credentialed arm: the header is there, whatever it resolved to.

@@ -140,7 +140,6 @@ func (r *Resolver) ImagesCredentialWith(ctx context.Context, req *http.Request, 
 	if r == nil || r.APIKeys == nil {
 		return ImagesViewer{}, "", fallback.New("bearer-token")
 	}
-	opts.KeyScope, opts.Uncacheable = "", false // stub: the key ports are not wired yet
 	if desc, ok := sampleCredentialOf(req); ok {
 		switch desc {
 		case SampleCredentialProvider, SampleCredentialService:
