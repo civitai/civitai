@@ -28,13 +28,6 @@ vi.mock('~/server/events/event-access', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   getEventAccess: async () => 'open',
 }));
-vi.mock('~/server/services/placement-moderation.service', () => ({
-  assertCanPlace: async () => undefined,
-}));
-// The scan gate's own predicate is tested where it lives; here every tree image passes it.
-vi.mock('~/server/selectors/placement-image.selector', () => ({
-  publishedPlacementImageWhere: () => ({}),
-}));
 const { afterPostPublish } = vi.hoisted(() => ({ afterPostPublish: vi.fn(async () => undefined) }));
 vi.mock('~/server/services/post.service', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -75,7 +68,20 @@ const PREREQUISITES = `
     type "CosmeticType" NOT NULL
   );
   CREATE TABLE "UserCosmetic" ("userId" INTEGER NOT NULL, "cosmeticId" INTEGER NOT NULL);
-  CREATE TABLE "Image" (id INTEGER PRIMARY KEY, "nsfwLevel" INTEGER NOT NULL DEFAULT 1);
+  CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Blocked');
+  CREATE TABLE "Image" (
+    id INTEGER PRIMARY KEY, "nsfwLevel" INTEGER NOT NULL DEFAULT 1,
+    ingestion "ImageIngestionStatus" NOT NULL DEFAULT 'Scanned',
+    "tosViolation" BOOLEAN NOT NULL DEFAULT false, minor BOOLEAN NOT NULL DEFAULT false,
+    poi BOOLEAN NOT NULL DEFAULT false, "needsReview" TEXT,
+    "acceptableMinor" BOOLEAN NOT NULL DEFAULT false,
+    "modelRestricted" BOOLEAN NOT NULL DEFAULT false
+  );
+  CREATE TABLE "UserEngagement" ("userId" INTEGER NOT NULL, "targetUserId" INTEGER NOT NULL, type TEXT NOT NULL);
+  CREATE TABLE "PlacementSuspension" (
+    "userId" INTEGER PRIMARY KEY, reason TEXT, "createdAt" TIMESTAMP(3) NOT NULL DEFAULT now(),
+    "createdById" INTEGER
+  );
   CREATE TABLE "Placement" (
     id SERIAL PRIMARY KEY, surface TEXT NOT NULL, "targetType" TEXT NOT NULL,
     "targetId" INTEGER NOT NULL, "ownerId" INTEGER NOT NULL, "placerId" INTEGER NOT NULL,
@@ -131,9 +137,10 @@ describe.skipIf(!URL_BASE)('Tree Farm races on Postgres', () => {
 
   beforeEach(async () => {
     await sql.query(
-      `TRUNCATE "EventTree", "Placement", "Image", "Post", "CollectionItem" RESTART IDENTITY`
+      `TRUNCATE "EventTree", "Placement", "Image", "Post", "CollectionItem", "UserEngagement",
+        "PlacementSuspension" RESTART IDENTITY`
     );
-    // Every dbWrite call the code under test makes goes to this real Postgres.
+    // Only these dbWrite methods are forwarded; anything else stays a mock.
     const w = dbMock.dbWrite;
     w.$queryRaw.mockImplementation(((...a: Parameters<typeof prisma.$queryRaw>) =>
       prisma.$queryRaw(...a)) as never);
@@ -142,6 +149,8 @@ describe.skipIf(!URL_BASE)('Tree Farm races on Postgres', () => {
     w.$transaction.mockImplementation(((fn: never, opts: never) =>
       prisma.$transaction(fn, opts)) as never);
     w.image.findFirst.mockImplementation(((a: never) => prisma.image.findFirst(a)) as never);
+    w.placementSuspension.findUnique.mockImplementation(((a: never) =>
+      prisma.placementSuspension.findUnique(a)) as never);
     // The Fresh Trees collection id, as the line caches it; the collection is not in this schema.
     redisMock.redis.get.mockImplementation((async (key: string) =>
       key === `${EVENT}:line:fresh-trees` ? '77' : null) as never);
@@ -221,5 +230,32 @@ describe.skipIf(!URL_BASE)('Tree Farm races on Postgres', () => {
     expect(afterPostPublish).toHaveBeenCalledTimes(1);
     expect(await count(`SELECT count(*) AS n FROM "CollectionItem"`)).toBe(1);
     expect((await sql.query(`SELECT status FROM "EventTree"`)).rows[0].status).toBe('shipped');
+  });
+
+  // The real scan gate, not a stub: a tree whose image fails it at ship time never publishes.
+  it('does not publish a tree whose image fails the gate', async () => {
+    const imageId = await treeWith(0, TREE_CAPACITY);
+    await sql.query(`INSERT INTO "Post" (id) VALUES (${imageId})`);
+    await sql.query(
+      `UPDATE "EventTree" SET status = 'full', "postId" = ${imageId}, "fullAt" = now() - interval '5 minutes'`
+    );
+    await sql.query(`UPDATE "Image" SET "tosViolation" = true WHERE id = ${imageId}`);
+
+    await shipDueTrees();
+
+    expect(afterPostPublish).not.toHaveBeenCalled();
+    expect(await count(`SELECT count(*) AS n FROM "CollectionItem"`)).toBe(0);
+    expect((await sql.query(`SELECT status, "failReason" FROM "EventTree"`)).rows[0]).toEqual({
+      status: 'failed',
+      failReason: 'gate at ship',
+    });
+  });
+
+  it('refuses a player with suspended placement privileges', async () => {
+    const imageId = await treeWith(0, 0);
+    await sql.query(`INSERT INTO "PlacementSuspension" ("userId") VALUES (1)`);
+
+    await expect(hang(1, imageId)).rejects.toThrow('your placement privileges are suspended');
+    expect(await count(`SELECT count(*) AS n FROM "Placement"`)).toBe(0);
   });
 });
