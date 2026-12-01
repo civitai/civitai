@@ -676,6 +676,7 @@ describe('"KnightsImageGate" on an image whose post, model or owner is held', ()
       },
     ],
     ['its owner banned for minor safety', (id) => ownerBanned(id, 'SexualMinor')],
+    // Fail-closed on purpose (civitai/civitai#11184): a ban with no readable reason counts as a minor-safety ban.
     ['its owner banned for no recorded reason', (id) => ownerBanned(id, null)],
   ];
 

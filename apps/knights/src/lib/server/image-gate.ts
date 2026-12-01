@@ -122,9 +122,9 @@ export function labelStoreImageFlagsSql(): string {
 }
 
 /**
- * What `training_examples` reads: the gate's CSAM and minor legs, plus legs it does not read (the owner leg for any
- * block, `minorSignalLevel`, a pHash twin of a held image, a hold on its post, model or owner). True when none holds
- * the image. Written into the label store migration like `labelStoreImageFlagsSql`.
+ * What `training_examples` reads: the gate's CSAM and minor legs and its post/owner hold legs, plus three it does not
+ * read (the owner leg for any block, `minorSignalLevel`, a pHash twin of a held image). True when none holds the image.
+ * Written into the label store migration like `labelStoreImageFlagsSql`.
  */
 export function labelStoreHeldSql(): string {
   return imagePredicateSql((eb) => [
