@@ -116,10 +116,8 @@ the existing **More like this** button when the primary input supports hover. Ho
 button can show up to six matches. Hovering elsewhere on the card does not start a search.
 Clicking or tapping the button still opens the full search.
 
-The preview uses the existing image search procedure, visibility checks, and rate limits. It
-sends a provisional minimum score to the search backend, but does not display scores. The cutoff is part
-of the candidate cache key only when the request supplies it. Text searches and unfiltered
-**More like this** searches keep their existing cache keys.
+The preview uses the existing **More like this** ranking, visibility checks, and rate limits.
+It does not apply a minimum similarity score or display numeric scores.
 
 ## Search by uploaded image
 

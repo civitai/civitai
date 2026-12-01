@@ -9,8 +9,6 @@ import { HoverCard } from '~/components/MantineOverlays';
 import { useHoverCapable } from '~/components/UserAvatar/UserHoverCard';
 import { trpc } from '~/utils/trpc';
 
-const PREVIEW_MIN_SIMILARITY = 0.85;
-
 export function SimilarImagesHoverCard({
   imageId,
   children,
@@ -49,7 +47,6 @@ export function SimilarImagesPreview({ imageId }: { imageId: number }) {
       imageId,
       limit: 6,
       browsingLevel,
-      minSimilarity: PREVIEW_MIN_SIMILARITY,
     },
     {
       staleTime: 60_000,

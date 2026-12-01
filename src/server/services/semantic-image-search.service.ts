@@ -313,12 +313,7 @@ export async function searchSemanticImages({
   const query: SearchQuery = uploadAnchor
     ? { imageUrl: uploadAnchor.imageUrl }
     : input.imageId
-    ? {
-        similarTo: input.imageId,
-        ...(collection === 'images' && input.minSimilarity !== undefined
-          ? { minSimilarity: input.minSimilarity }
-          : {}),
-      }
+    ? { similarTo: input.imageId }
     : input.spellcheck === false
     ? { text: input.query ?? '', spellcheck: false }
     : { text: input.query ?? '' };

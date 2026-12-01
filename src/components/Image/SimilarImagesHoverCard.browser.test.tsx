@@ -24,7 +24,7 @@ function render(
   ui: ReactElement,
   {
     enabled = true,
-    respond = () => ({ items: [match], similarityScores: { 21: 0.92 } }),
+    respond = () => ({ items: [match] }),
   }: { enabled?: boolean; respond?: () => unknown } = {}
 ) {
   wire = installTrpcWire({
@@ -70,7 +70,10 @@ function movePointer(from: Element | null, to: Element) {
 
 describe('similar images hover preview', () => {
   test('uses separate hover targets without moving the card or opening both panels', async () => {
-    const requests = render(<Card />);
+    const matchIds = [21, 35, 28, 42, 33, 25];
+    const requests = render(<Card />, {
+      respond: () => ({ items: matchIds.map((id) => ({ ...match, id })) }),
+    });
     const root = page.getByTestId('card');
     const creator = page.getByRole('button', { name: 'Creator' });
     const creatorPanel = page.getByText("Couldn't load this creator.");
@@ -90,10 +93,15 @@ describe('similar images hover preview', () => {
     expect(creatorPanel.query()).toBeNull();
     expect(result.element().closest('[data-testid="card"]')).toBeNull();
     expect(root.element().getBoundingClientRect().toJSON()).toEqual(geometry);
-    expect(page.getByText('92%', { exact: true }).query()).toBeNull();
+    expect(
+      page
+        .getByRole('link', { name: /^Open similar image / })
+        .elements()
+        .map((link) => link.getAttribute('href'))
+    ).toEqual(matchIds.map((id) => `/images/${id}`));
     expect(page.getByRole('slider').query()).toBeNull();
     expect(requests.callsTo('semanticImageSearch.search').map(({ input }) => input)).toEqual([
-      { authed: true, imageId: 10, minSimilarity: 0.85, limit: 6, browsingLevel: 1 },
+      { authed: true, imageId: 10, limit: 6, browsingLevel: 1 },
     ]);
 
     movePointer(target.element(), creator.element());

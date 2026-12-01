@@ -14,7 +14,6 @@ const h = vi.hoisted(() => ({
   resourcesOn: false,
   mltOn: false,
   steerOn: false,
-  previewOn: false,
   search: vi.fn(),
   createFeedback: vi.fn(),
   trackSearch: vi.fn(),
@@ -29,7 +28,6 @@ vi.mock('~/server/services/feature-flags.service', async (importOriginal) => ({
     imageSearchResources: h.resourcesOn,
     moreLikeThis: h.mltOn,
     moreLikeThisSteer: h.steerOn,
-    similarImagesHoverPreview: h.previewOn,
   }),
 }));
 vi.mock('~/server/services/semantic-image-search.service', async (importOriginal) => ({
@@ -72,31 +70,12 @@ beforeEach(() => {
   h.resourcesOn = false;
   h.mltOn = false;
   h.steerOn = false;
-  h.previewOn = false;
   h.search.mockResolvedValue({ items: [], nextCursor: undefined });
   h.createFeedback.mockResolvedValue({ id: 1 });
   h.trackSearch.mockResolvedValue(undefined);
 });
 
 describe('semanticImageSearch router', () => {
-  it('requires the hover flag for threshold searches without changing plain More like this', async () => {
-    h.flagOn = true;
-    h.mltOn = true;
-    await expect(caller().search({ imageId: 10, minSimilarity: 0.85 })).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-    });
-    expect(h.search).not.toHaveBeenCalled();
-
-    await caller().search({ imageId: 10 });
-    h.previewOn = true;
-    await caller().search({ imageId: 10, minSimilarity: 0.85 });
-    expect(h.search).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        input: expect.objectContaining({ imageId: 10, minSimilarity: 0.85 }),
-      })
-    );
-  });
-
   it('refuses search without the flag', async () => {
     h.flagOn = false;
     await expect(caller().search({ query: 'fox' })).rejects.toMatchObject({ code: 'FORBIDDEN' });
