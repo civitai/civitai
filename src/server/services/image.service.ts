@@ -6928,6 +6928,12 @@ async function afterImageNsfwLevelSet({
   await trackModActivity(userId, { entityType: 'image', entityId: id, activity });
 }
 
+/** On `Image i`: unlocked, or locked by an earlier Knights vote. A moderator's lock is not a vote's. */
+const notModeratorLockedSql = Prisma.sql`(
+  NOT i."nsfwLevelLocked"
+  OR COALESCE(i."metadata"->>'nsfwLevelReason', '') = ${KNIGHTS_VOTE_NSFW_LEVEL_REASON}
+)`;
+
 const BLOCKED_RATING_REFUSED = 'This image is blocked: lift the block before rating it.';
 
 export async function updateImageNsfwLevel({
@@ -6994,8 +7000,10 @@ export async function updateImageNsfwLevel({
             AND ${Prisma.raw(moderatorWithheldSql('i', { csamReview: false }))}
           )
           AND (${reblock} OR NOT ${hasBlockMarkerSql('i')})
+          AND ${notModeratorLockedSql}
       `;
-      // undefined: not written (a withheld loosening, or the row is gone); the caller escalates it.
+      // undefined: not written (a withheld loosening, a moderator's lock, or the row is gone); the
+      // caller escalates it.
       if (!written) return !reblock && hasBlockMarker(image) ? skippedBlocked() : undefined;
     }
     try {
@@ -7169,10 +7177,7 @@ export async function setImageNsfwLevelFromKnights({
         "updatedAt" = NOW()
     WHERE i."id" = ${id}
       AND NOT ${hasBlockMarkerSql('i')}
-      AND (
-        NOT i."nsfwLevelLocked"
-        OR COALESCE(i."metadata"->>'nsfwLevelReason', '') = ${KNIGHTS_VOTE_NSFW_LEVEL_REASON}
-      )
+      AND ${notModeratorLockedSql}
       AND NOT (
         ${Prisma.raw(loosensImageLevelSql(nsfwLevel, 'i."nsfwLevel"'))}
         AND ${Prisma.raw(moderatorWithheldSql('i', { csamReview: false }))}

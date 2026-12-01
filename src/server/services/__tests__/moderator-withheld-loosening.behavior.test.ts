@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
+import { KNIGHTS_VOTE_NSFW_LEVEL_REASON } from '@civitai/shared/new-order';
 import {
   CSAM_LINK_TABLES_SQL,
   WITHHELD_TABLES_SQL,
@@ -197,6 +198,44 @@ describe('updateImageNsfwLevel', () => {
       dbMock.dbWrite.$executeRaw.mockReset();
       await holder.db.exec(
         `UPDATE "Image" SET "nsfwLevel" = 4 WHERE id IN (${WITHHELD}, ${CLEAN})`
+      );
+    }
+  });
+
+  it("a Knights consensus leaves a moderator's locked rating alone, and rewrites one a vote locked", async () => {
+    const raw = pgliteRaw(holder.db);
+    dbMock.dbWrite.$executeRaw.mockImplementation(raw.executeRaw as never);
+    const consensus = () => {
+      current(CLEAN);
+      return updateImageNsfwLevel({
+        id: CLEAN,
+        nsfwLevel: 16,
+        userId: 1,
+        isModerator: true,
+        activity: 'setNsfwLevelKono',
+      });
+    };
+    const level = async () =>
+      (
+        await holder.db.query<{ nsfwLevel: number }>(
+          `SELECT "nsfwLevel" FROM "Image" WHERE id = ${CLEAN}`
+        )
+      ).rows[0].nsfwLevel;
+    await holder.db.exec(
+      `UPDATE "Image" SET "nsfwLevel" = 8, "nsfwLevelLocked" = TRUE, metadata = NULL WHERE id = ${CLEAN}`
+    );
+    try {
+      expect(await consensus()).toBeUndefined();
+      expect(await level()).toBe(8);
+      await holder.db.exec(
+        `UPDATE "Image" SET metadata = jsonb_build_object('nsfwLevelReason', '${KNIGHTS_VOTE_NSFW_LEVEL_REASON}') WHERE id = ${CLEAN}`
+      );
+      await settle(consensus());
+      expect(await level()).toBe(16);
+    } finally {
+      dbMock.dbWrite.$executeRaw.mockReset();
+      await holder.db.exec(
+        `UPDATE "Image" SET "nsfwLevel" = 4, "nsfwLevelLocked" = FALSE, metadata = NULL WHERE id = ${CLEAN}`
       );
     }
   });
