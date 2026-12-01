@@ -8,6 +8,7 @@ import { useQueryArticles } from '~/components/Article/article.utils';
 import { ArticlesInfinite } from '~/components/Article/Infinite/ArticlesInfinite';
 import { ArticleCard } from '~/components/Cards/ArticleCard';
 import { ImageCard } from '~/components/Cards/ImageCard';
+import { ImpressionSentinel } from '~/components/TrackView/ImpressionSentinel';
 import { ModelCard } from '~/components/Cards/ModelCard';
 import { useQueryImages } from '~/components/Image/image.utils';
 import ImagesInfinite from '~/components/Image/Infinite/ImagesInfinite';
@@ -256,7 +257,10 @@ function AllView({
           render={(shown) => (
             <ImagesProvider images={shown}>
               {shown.map((image) => (
-                <ImageCard key={image.id} data={image} hideCreator />
+                <div key={image.id} className="relative">
+                  <ImpressionSentinel impressions={[{ entityType: 'Image', entityId: image.id }]} />
+                  <ImageCard data={image} hideCreator />
+                </div>
               ))}
             </ImagesProvider>
           )}
