@@ -1420,12 +1420,74 @@ describe("bounty entry images and the owner's view, against the real image query
   });
 });
 
-// The held-media viewer rule (src/pages/api/mod/held-media): a moderator holding the csamReports grant.
-describe('who the bounty reads treat as a held-media viewer', () => {
-  beforeEach(() => {
+// The held-media viewer rule (src/pages/api/mod/held-media): a moderator holding the csamReports
+// grant on a session or a full-access key, plus an uploader's own listed image on the same
+// credentials. Run through the bounty page and feed with the image query on an in-process Postgres.
+describe('who the bounty reads serve a report-listed image', () => {
+  const OWNER = 5;
+  const UPLOADER = 30;
+  const CLEAN = 201;
+  const LISTED = 202;
+  const scoped = {
+    apiKeyId: 7,
+    apiKeyType: 'User',
+    subject: { type: 'apiKey', id: 7 },
+    tokenScope: TokenScope.MediaRead,
+  };
+  const moderator = { id: 7, isModerator: true };
+  let pg: PGlite;
+
+  beforeAll(async () => {
+    pg = new PGlite();
+    await pg.exec(`
+      CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
+      CREATE TABLE "Image" (
+        id int PRIMARY KEY, "nsfwLevel" int DEFAULT 1, "needsReview" text, "blockedFor" text,
+        "userId" int, poi boolean, minor boolean,
+        ingestion "ImageIngestionStatus" DEFAULT 'Scanned',
+        "modelRestricted" boolean NOT NULL DEFAULT false,
+        "acceptableMinor" boolean NOT NULL DEFAULT false,
+        "tosViolation" boolean NOT NULL DEFAULT false
+      );
+      CREATE TABLE "ImageConnection" ("imageId" int, "entityId" int, "entityType" text);
+      CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, images jsonb);
+      INSERT INTO "Image" (id, "userId") VALUES (${CLEAN}, ${OWNER}), (${LISTED}, ${UPLOADER});
+      INSERT INTO "ImageConnection" VALUES (${CLEAN}, 9, 'Bounty'), (${LISTED}, 9, 'Bounty');
+      INSERT INTO "CsamReport" ("userId", images) VALUES (${UPLOADER}, '[${LISTED}]');
+    `);
+  });
+  afterAll(() => pg.close());
+
+  beforeEach(async () => {
+    const actual = await vi.importActual<typeof BountyService>('~/server/services/bounty.service');
+    mockBountyImages.mockImplementation(actual.getBountyImages as never);
+    mockImagesForBounties.mockImplementation(actual.getImagesForBounties as never);
     mockAssert.mockResolvedValue(undefined);
-    dbMock.dbRead.$queryRaw.mockReset().mockResolvedValue([]);
-    dbMock.dbRead.bounty.findUnique.mockResolvedValue({
+    (dbMock.dbRead.$queryRaw as unknown as ReturnType<typeof vi.fn>).mockImplementation(
+      pgliteRaw(pg).queryRaw
+    );
+    // Loads the rows the SQL above chose, and only those.
+    dbMock.dbRead.imageConnection.findMany.mockImplementation((async (args: {
+      where: { imageId: { in: number[] } };
+    }) =>
+      args.where.imageId.in.map((id) => ({
+        entityId: 9,
+        image: {
+          id,
+          userId: id === LISTED ? UPLOADER : OWNER,
+          nsfwLevel: 1,
+          tags: [],
+          meta: null,
+          hideMeta: false,
+          metadata: null,
+          needsReview: null,
+          blockedFor: null,
+          ingestion: 'Scanned',
+          poi: false,
+          minor: false,
+        },
+      }))) as never);
+    const bounty = {
       id: 9,
       name: 'B',
       availability: 'Public',
@@ -1433,62 +1495,59 @@ describe('who the bounty reads treat as a held-media viewer', () => {
       nsfw: false,
       nsfwLevel: 1,
       moderatorNsfwLevel: null,
-      user: { id: 5 },
+      user: { id: OWNER },
       details: null,
       tags: [],
       meta: {},
-    });
-    dbMock.dbRead.bounty.findMany.mockResolvedValue([]);
+    };
+    dbMock.dbRead.bounty.findUnique.mockResolvedValue(bounty as never);
+    dbMock.dbRead.bounty.findMany.mockResolvedValue([bounty] as never);
   });
-  afterEach(() => dbMock.dbRead.$queryRaw.mockReset());
-  const viewers = {
-    'a moderator with the grant': [{ id: 7, isModerator: true }, { csamReports: true }, true],
-    'a moderator without it': [{ id: 7, isModerator: true }, { csamReports: false }, false],
-    'a grant without moderator': [{ id: 6 }, { csamReports: true }, false],
-    'a signed-out visitor': [undefined, { csamReports: false }, false],
-    'a moderator with the grant on a MediaRead-scoped key': [
-      { id: 7, isModerator: true },
-      { csamReports: true },
-      false,
-      {
-        apiKeyId: 7,
-        apiKeyType: 'User',
-        subject: { type: 'apiKey', id: 7 },
-        tokenScope: TokenScope.MediaRead,
-      },
-    ],
-  } as const;
+  afterEach(() => {
+    mockBountyImages.mockReset().mockResolvedValue([]);
+    mockImagesForBounties.mockReset().mockResolvedValue({});
+    dbMock.dbRead.$queryRaw.mockReset();
+    dbMock.dbRead.imageConnection.findMany.mockReset();
+  });
 
-  it.each(Object.keys(viewers))('%s', async (who) => {
-    const [user, flags, sees, credential] = viewers[who as keyof typeof viewers] as readonly [
-      unknown,
-      object,
-      boolean,
-      object?
-    ];
-    const ctx = { user, features: { canViewNsfw: true, ...flags }, ...credential } as never;
-    await getBountyHandler({ input: { id: 9 }, ctx });
-    dbMock.dbRead.bounty.findMany.mockResolvedValue([
-      {
-        id: 9,
-        name: 'B',
-        nsfw: false,
-        nsfwLevel: 1,
-        moderatorNsfwLevel: null,
-        tags: [],
-        user: { id: 5 },
-      },
-    ]);
-    await getInfiniteBountiesHandler({
-      input: { limit: 10, period: 'AllTime', sort: 'Newest' } as never,
-      ctx,
+  const ids = (images: { id: number }[] = []) => images.map((i) => i.id).sort();
+  const reads = [
+    [
+      'the bounty page',
+      async (ctx: never) => ids((await getBountyHandler({ input: { id: 9 }, ctx })).images),
+    ],
+    [
+      'the bounty feed',
+      async (ctx: never) =>
+        ids(
+          (
+            await getInfiniteBountiesHandler({
+              input: { limit: 10, period: 'AllTime', sort: 'Newest' } as never,
+              ctx,
+            })
+          ).items[0]?.images
+        ),
+    ],
+  ] as const;
+  type Viewer = { user?: object; csamReports?: boolean } & Record<string, unknown>;
+  const viewers: Array<[string, Viewer, number[]]> = [
+    ['a moderator with the grant', { user: moderator, csamReports: true }, [CLEAN, LISTED]],
+    ['a moderator without the grant', { user: moderator, csamReports: false }, [CLEAN]],
+    [
+      'a moderator with the grant on a MediaRead-scoped key',
+      { user: moderator, csamReports: true, ...scoped },
+      [CLEAN],
+    ],
+    ['the uploader on a session', { user: { id: UPLOADER } }, [CLEAN, LISTED]],
+    ['the uploader on a MediaRead-scoped key', { user: { id: UPLOADER }, ...scoped }, [CLEAN]],
+    ['a signed-out visitor', {}, [CLEAN]],
+  ];
+
+  describe.each(reads)('%s', (_read, read) => {
+    it.each(viewers)('%s', async (_who, { csamReports = false, ...rest }, expected) => {
+      const ctx = { ...uncapped, ...rest, features: { canViewNsfw: true, csamReports } } as never;
+      expect(await read(ctx)).toEqual(expected);
     });
-    expect(mockBountyImages).toHaveBeenLastCalledWith(
-      expect.objectContaining({ seesReportListed: sees, ownerSeesReportListed: !credential })
-    );
-    expect(mockImagesForBounties).toHaveBeenLastCalledWith(
-      expect.objectContaining({ seesReportListed: sees, ownerSeesReportListed: !credential })
-    );
   });
 });
 

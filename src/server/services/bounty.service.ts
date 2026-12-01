@@ -1232,7 +1232,7 @@ export const deleteBountyById = async ({
 
 /**
  * The ids of the bounties' images the viewer may see, by the entity image rules and the bounty
- * search index's exclusions.
+ * search index's exclusions (see seesReportListed in report-listed-viewer.ts).
  */
 async function getVisibleBountyImageIds({
   bountyIds,
