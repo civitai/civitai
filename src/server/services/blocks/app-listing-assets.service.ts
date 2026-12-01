@@ -55,6 +55,7 @@ import type { AppRole } from '~/server/services/blocks/app-access.service';
 import { listingEditorRole } from '~/shared/constants/app-capabilities.constants';
 import {
   classifyStoredObjectIntegrity,
+  readRecordedAnimated,
   readRecordedEtag,
 } from '~/server/services/blocks/stored-object-integrity';
 import {
@@ -809,6 +810,9 @@ async function loadValidatedImage(
       height: image.height,
       mimeType: image.mimeType,
       sizeBytes: typeof size === 'number' ? size : null,
+      // Recorded by a measuring persist path that keeps animated bytes (block
+      // uploads); the tag re-check above has already refused a row whose bytes changed.
+      animated: readRecordedAnimated(image.metadata),
     },
     kind
   );

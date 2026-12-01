@@ -127,6 +127,15 @@ export const LISTING_ASSET_FORMAT_TO_MIME: Partial<
   webp: 'image/webp',
 };
 
+/**
+ * The refusal for an animated listing image (animated WebP / GIF, or an APNG). Every
+ * surface that shows listing media renders a still frame, so motion would reach a
+ * reviewer and a viewer only as whatever its first frame happens to be — refused at
+ * every ingest that reads the bytes, and at attach for a row that recorded it.
+ */
+export const LISTING_ANIMATED_IMAGE_REASON =
+  "animated images can't be used as listing media — upload a still PNG, JPEG or WebP";
+
 /** Max caption length (a one-line gallery caption, not markdown). */
 export const LISTING_SCREENSHOT_CAPTION_MAX = 280;
 
@@ -142,6 +151,11 @@ export type ListingImageMeta = {
   sizeBytes?: number | null;
   /** MIME type (from `Image.mimeType`) when known; unconstrained when absent. */
   mimeType?: string | null;
+  /**
+   * The ingest measured more than one frame in the stored bytes. Only `true` refuses:
+   * a row no measuring path created carries no reading, which is not evidence either way.
+   */
+  animated?: boolean | null;
 };
 
 export type ValidateListingImageResult = { ok: true } | { ok: false; reason: string };
@@ -212,6 +226,7 @@ export function validateListingImage(
       reason: `unsupported image type "${meta.mimeType}" (allowed: ${LISTING_ASSET_ALLOWED_MIME.join(', ')})`,
     };
   }
+  if (meta.animated === true) return { ok: false, reason: LISTING_ANIMATED_IMAGE_REASON };
   const cap = KIND_SIZE_CAP[kind];
   if (meta.sizeBytes != null && meta.sizeBytes > cap) {
     return { ok: false, reason: `${kind} is ${meta.sizeBytes} bytes (max ${cap})` };

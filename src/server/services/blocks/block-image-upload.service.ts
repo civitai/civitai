@@ -19,7 +19,10 @@ import {
 import type { ImageMetaProps } from '~/server/schema/image.schema';
 import type { PersistBlockUploadImageInput } from '~/server/schema/blocks/block-image-upload.schema';
 import { measureUploadedImageWithBytes } from '~/server/services/blocks/measure-uploaded-image';
-import { storedObjectEtagMetadata } from '~/server/services/blocks/stored-object-integrity';
+import {
+  storedObjectAnimatedMetadata,
+  storedObjectEtagMetadata,
+} from '~/server/services/blocks/stored-object-integrity';
 import { BLOCK_IMAGE_MAX_BYTES } from '~/shared/constants/block-image-upload.constants';
 import { sniffImageFormat, type ImageMagicFormat } from '~/shared/utils/image-magic-bytes';
 import type { SessionUser } from '~/types/session';
@@ -122,6 +125,8 @@ export async function persistBlockUploadImage(opts: {
     metadata: {
       size: measured.sizeBytes,
       ...storedObjectEtagMetadata(measured.etag),
+      // Animated block images are kept, but a listing attach of this row refuses them.
+      ...storedObjectAnimatedMetadata(measured.animated),
       ...blurhashMetadata(blur),
     },
     // A server-owned provenance key: `createImage` drops any copy in `metadata`, so this

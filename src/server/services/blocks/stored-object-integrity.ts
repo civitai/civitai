@@ -118,3 +118,28 @@ export function classifyStoredObjectIntegrity(
   if (current === null) return { status: 'unverifiable', reason: 'no-current-etag' };
   return current === recorded ? { status: 'match' } : { status: 'mismatch' };
 }
+
+/**
+ * `Image.metadata` key recording that the stored object was measured as ANIMATED
+ * (more than one frame) at persist time. Written only as `true`, by a measuring
+ * persist path that keeps animated bytes (block uploads); the listing persist path
+ * refuses them outright, so its rows never carry it.
+ *
+ * Paired with {@link STORED_OBJECT_ETAG_META_KEY}: the attach gate re-checks the tag,
+ * so a row whose bytes were replaced since this reading is refused before this flag
+ * is consulted. Absence is "not measured as animated", never a claim of stillness.
+ */
+export const STORED_OBJECT_ANIMATED_META_KEY = 'storedAnimated' as const;
+
+/** The metadata fragment for {@link STORED_OBJECT_ANIMATED_META_KEY}: present only when animated. */
+export function storedObjectAnimatedMetadata(
+  animated: boolean
+): Record<string, true> | Record<string, never> {
+  return animated ? { [STORED_OBJECT_ANIMATED_META_KEY]: true } : {};
+}
+
+/** Whether an `Image.metadata` blob recorded an animated measurement. Only a literal `true` counts. */
+export function readRecordedAnimated(metadata: unknown): boolean {
+  if (typeof metadata !== 'object' || metadata === null) return false;
+  return (metadata as Record<string, unknown>)[STORED_OBJECT_ANIMATED_META_KEY] === true;
+}

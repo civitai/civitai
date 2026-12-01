@@ -1,6 +1,9 @@
 import { TRPCError } from '@trpc/server';
 
-import { listingAssetTooLargeReason } from '~/server/schema/blocks/app-listing.schema';
+import {
+  LISTING_ANIMATED_IMAGE_REASON,
+  listingAssetTooLargeReason,
+} from '~/server/schema/blocks/app-listing.schema';
 import { validateExternalUrl } from '~/server/schema/blocks/external-app.schema';
 import type {
   FetchListingMetaInput,
@@ -8,6 +11,7 @@ import type {
   IngestListingAssetFromUrlInput,
 } from '~/server/schema/blocks/listing-meta.schema';
 import { extractListingMeta, type ListingMetaSuggestion } from '~/server/utils/og-metadata';
+import { isAnimatedRaster } from '~/server/utils/image-animation';
 import { SafeFetchError, safeFetch } from '~/server/utils/safe-fetch';
 
 /**
@@ -162,11 +166,13 @@ export async function ingestListingAssetFromUrl(opts: {
   let width: number | undefined;
   let height: number | undefined;
   let format: string | undefined;
+  let animated = false;
   try {
     const meta = await sharp(fetched.bytes).metadata();
     width = meta.width;
     height = meta.height;
     format = meta.format;
+    animated = isAnimatedRaster(meta, fetched.bytes);
   } catch {
     throw new TRPCError({
       code: 'BAD_REQUEST',
@@ -180,6 +186,11 @@ export async function ingestListingAssetFromUrl(opts: {
       code: 'BAD_REQUEST',
       message: 'Unsupported image type — upload a PNG, JPEG or WebP manually.',
     });
+  }
+
+  // These bytes are stored as fetched, so an animated source would reach the store as-is.
+  if (animated) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: LISTING_ANIMATED_IMAGE_REASON });
   }
 
   // Ceiling on either side — the byte cap alone doesn't bound decoded dimensions
