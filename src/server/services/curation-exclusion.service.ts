@@ -22,6 +22,13 @@ export const buildUndoSql = (surface: string, imageIds: number[] | 'all') => Pri
   ${imageIds === 'all' ? Prisma.empty : Prisma.sql`AND "imageId" = ANY(${imageIds}::int[])`}
   RETURNING "imageId"`;
 
+/** Records exclusions; an image that already has an active one on `surface` is left as it is. */
+export const buildInsertSql = (surface: string, policy: string, imageIds: number[]) => Prisma.sql`
+  INSERT INTO "CurationExclusion" (surface, "imageId", policy)
+  SELECT ${surface}, id, ${policy} FROM unnest(${imageIds}::int[]) AS id
+  ON CONFLICT (surface, "imageId") WHERE "undoneAt" IS NULL DO NOTHING
+  RETURNING "imageId"`;
+
 type Query = (sql: Prisma.Sql) => Promise<{ imageId: number }[]>;
 
 /**
