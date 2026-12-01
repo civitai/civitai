@@ -246,6 +246,23 @@ describe('xguard lab config (xguard-api.ts)', () => {
     expect(await tokenOf()).toBeUndefined();
   });
 
+  it('refuses a scan, sending no key, when the app has no credential for an off-origin endpoint', async () => {
+    useClient();
+    h.env.ORCHESTRATOR_ENDPOINT = 'https://orchestration-dev.civitai.com';
+    const prior = process.env.ORCHESTRATOR_ACCESS_TOKEN;
+    process.env.ORCHESTRATOR_ACCESS_TOKEN = 'classic-key';
+    try {
+      await expect(
+        scan({ input: { positivePrompt: 'p' }, policies: [], orchestrator: orchestratorEnv() })
+      ).rejects.toThrow('Orchestrator is not configured.');
+    } finally {
+      if (prior === undefined) delete process.env.ORCHESTRATOR_ACCESS_TOKEN;
+      else process.env.ORCHESTRATOR_ACCESS_TOKEN = prior;
+    }
+    expect(orchestratorCalls).toEqual([]);
+    expect(mints).toBe(0);
+  });
+
   it('drops a hub token the orchestrator refuses a scan with', async () => {
     useClient();
     orchestratorStatus = 401;
