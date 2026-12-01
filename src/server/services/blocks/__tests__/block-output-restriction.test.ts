@@ -524,7 +524,8 @@ describe('🔴 F2 — a 3D mesh takes its thumbnail / preview rating', () => {
 });
 
 // A non-GLB mesh: the site's `isUnratedOutput` holds it for its rating, so this strict
-// rule still applies to it. A GLB is not held (see "a GLB takes the site's rule" below).
+// rule still applies to it. A GLB is not held (see "a polyGen mesh as the orchestrator sends
+// it: a GLB takes the site rule" below).
 describe('🔴 round 2 — a non-GLB mesh is rated only when EVERY rating source has rated', () => {
   const mesh = (id: string) => ({
     id,
@@ -1356,6 +1357,36 @@ describe('🔴 a polyGen mesh as the orchestrator sends it: a GLB takes the site
       { restricted: true, reason: 'ceiling' },
       { pending: true },
     ]);
+  });
+
+  it('NO rating source at all on a finished step: a GLB is delivered unrated, an FBX is restricted unrated', () => {
+    const noSource = (format: string) =>
+      wf([], {
+        completedAt: COMPLETED,
+        allowMatureContent: false,
+        steps: [
+          {
+            $type: 'polyGen',
+            name: BLOCK_STEP_NAME,
+            status: 'succeeded',
+            metadata: {},
+            output: { model: meshBlob('n1', format) },
+          },
+        ],
+      });
+    const glb = snapshotFromWorkflow(noSource('glb'), SFW_SIGNED_IN, { now: LONG_AFTER });
+    expect(glb.outputs).toStrictEqual([{ url: 'https://cdn/n1.glb' }]);
+    expect(glb.model3dOutputs).toStrictEqual([
+      { url: 'https://cdn/n1.glb', format: 'glb', variant: 'model' },
+    ]);
+    expect(glb.status).toBe('succeeded');
+    expect(glb).not.toHaveProperty('ratingPending');
+    expect(
+      projectAppWorkflow(noSource('glb'), SFW_SIGNED_IN, { now: LONG_AFTER }).outputs
+    ).toStrictEqual([{ url: 'https://cdn/n1.glb' }]);
+    const fbx = snapshotFromWorkflow(noSource('fbx'), SFW_SIGNED_IN, { now: LONG_AFTER });
+    expect(fbx.outputs).toStrictEqual([{ restricted: true, reason: 'unrated' }]);
+    expect(JSON.stringify(fbx)).not.toContain('n1.fbx');
   });
 
   it("SEAM: a mesh is delivered unrated exactly where the site's isUnratedOutput says it is not awaiting a rating", () => {

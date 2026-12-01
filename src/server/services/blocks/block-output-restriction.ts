@@ -57,7 +57,7 @@ import type {
  *      never holds a GLB for its thumbnail's rating). `{ url }`, unrated, never held and
  *      never never-rated. A non-GLB mesh (FBX) still awaits its rating.
  *   1b. NEVER TO BE RATED (`opts.neverRated`: an `imageResourceTraining` sample, a
- *      mesh on a finished step with no rating source): where a rating could restrict
+ *      non-GLB mesh on a finished step with no rating source): where a rating could restrict
  *      it, `{ restricted: true, reason: 'unrated' }` — terminal, no url, no
  *      `ratingPending`, refused like any restricted slot; otherwise `{ url }`. A hold
  *      would never release.
