@@ -100,12 +100,15 @@ export function RenderRichText({
   fallbackHtml,
   className,
   imageGuard,
+  loopVideos,
 }: {
   content: Record<string, any>;
   fallbackHtml?: string;
   className?: string;
   /** Article bodies: guard each image and video by its scanned level. Omitted, media renders bare. */
   imageGuard?: BodyImageGuard;
+  /** Article bodies: a body video loops once played. */
+  loopVideos?: boolean;
 }) {
   const { allowed } = useThirdPartyConsent();
   const contentRef = useRef<HTMLDivElement>(null);
@@ -142,11 +145,12 @@ export function RenderRichText({
           nodeMapping: {
             media: ({ node }) => {
               const attrs = node.attrs as any;
-              if (guardNsfwLevel === undefined) return <EdgeMediaComponent {...attrs} />;
+              if (guardNsfwLevel === undefined)
+                return <EdgeMediaComponent {...attrs} loop={loopVideos} />;
               return guard(
                 attrs.url ?? '',
                 attrs,
-                <EdgeMediaComponent {...attrs} size={null} align={null} />
+                <EdgeMediaComponent {...attrs} size={null} align={null} loop={loopVideos} />
               );
             },
             ...(guardNsfwLevel !== undefined && {
@@ -234,7 +238,7 @@ export function RenderRichText({
       // fallback does not apply `imageGuard`.
       return { ok: false as const };
     }
-  }, [content, allowed, toCurrentDomain, host, imagesByUrl, guardNsfwLevel]);
+  }, [content, allowed, toCurrentDomain, host, imagesByUrl, guardNsfwLevel, loopVideos]);
 
   if (!memoized.ok)
     // The fallback cannot mask a spoiler, so it leaves spoilers out rather than show them.

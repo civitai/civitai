@@ -240,7 +240,7 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
       onMutedChange?.(nextMuted);
     }, [onMutedChange, setVolume, volume]);
 
-    // Set by the first tap: from then on the viewer starts and stops it, never the viewport.
+    // Set by the first tap: from then on the viewport never starts it; only the viewer does.
     const [tapped, setTapped] = useState(false);
     const handleTapToPlay = useCallback(() => {
       const video = ref.current;

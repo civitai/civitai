@@ -357,22 +357,31 @@ describe('RenderRichText spoilers', () => {
 });
 
 describe('RenderRichText body media', () => {
-  test('a video in the article body loops once played', async () => {
-    renderWithProviders(
-      <RenderRichText
-        content={{
-          type: 'doc',
-          content: [
-            {
-              type: 'media',
-              attrs: { url: '00000001-0000-4000-8000-000000000000', type: 'video' },
-            },
-          ],
-        }}
-      />
-    );
-
+  const videoBody = {
+    type: 'doc',
+    content: [
+      { type: 'media', attrs: { url: '00000001-0000-4000-8000-000000000000', type: 'video' } },
+    ],
+  };
+  const bodyVideo = async () => {
     await vi.waitFor(() => expect(document.querySelector('video')).toBeTruthy());
-    expect(document.querySelector('video')?.loop).toBe(true);
+    return document.querySelector('video')!;
+  };
+
+  test('a video in an article body loops once played', async () => {
+    renderWithProviders(<RenderRichText content={videoBody} loopVideos />);
+    expect((await bodyVideo()).loop).toBe(true);
+  });
+
+  test('a guarded article body video loops too', async () => {
+    renderWithProviders(
+      <RenderRichText content={videoBody} imageGuard={{ images: [], nsfwLevel: 1 }} loopVideos />
+    );
+    expect((await bodyVideo()).loop).toBe(true);
+  });
+
+  test('a video in any other body, such as a comment, does not loop', async () => {
+    renderWithProviders(<RenderRichText content={videoBody} />);
+    expect((await bodyVideo()).loop).toBe(false);
   });
 });
