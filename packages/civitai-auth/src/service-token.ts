@@ -139,7 +139,8 @@ export function createServiceTokenSource(
         if (at - lastForcedMintAt < FORCED_MINT_FLOOR_MS) {
           if (inflight) return inflight;
           if (servable(at)) return current.token;
-        } else if (!inflight) {
+        } else if (!inflight && !(failure && at < failure.until)) {
+          // Only a mint that actually starts spends the window, not one the backoff refuses.
           lastForcedMintAt = at;
         }
         return startMint();

@@ -174,6 +174,33 @@ describe('createServiceTokenSource', () => {
     expect(mint).toHaveBeenCalledTimes(9);
   });
 
+  it('does not spend the forced-mint window on a mint the backoff refuses', async () => {
+    let clock = 0;
+    let fail = false;
+    let minted = 0;
+    const mint = vi.fn(async () => {
+      if (fail) throw new ServiceTokenError(503);
+      return { accessToken: `tok-${++minted}`, expiresIn: 900 };
+    });
+    const source = createServiceTokenSource(input, {
+      mint,
+      now: () => clock,
+      onRefreshError: () => {},
+    });
+
+    expect(await source.token()).toBe('tok-1');
+    fail = true;
+    clock = 300_000; // background refresh fails: backoff until 305 s
+    await source.token();
+    await new Promise((resolve) => setImmediate(resolve));
+    source.invalidate();
+    clock = 301_000;
+    await expect(source.token()).rejects.toBeInstanceOf(ServiceTokenError);
+    fail = false;
+    clock = 305_000; // backoff over, well inside 30 s of the refused attempt
+    expect(await source.token()).toBe('tok-2');
+  });
+
   it('reports a failing background refresh once per failure streak, and keeps serving', async () => {
     let clock = 0;
     let fail = false;
