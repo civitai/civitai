@@ -17,6 +17,7 @@ import {
   type Img,
   type ImgBatch,
   type RunParams,
+  type StepSeed,
   type SamplePrompt,
   type Selection,
 } from './trainingFlow';
@@ -37,6 +38,8 @@ export interface FlowDraftState {
   runParams: Record<string, RunParams>;
   paramsSeedTrigger: string;
   paramsSeedLoraType: string;
+  /** What the last Review seed counted; absent in drafts saved before steps were seeded from it. */
+  paramsSeedAt?: StepSeed;
   presetType: string;
   /** The batch's submit key. A resumed Start reuses it, so a run an unconfirmed Start may have
    *  launched is found instead of charged again. */
