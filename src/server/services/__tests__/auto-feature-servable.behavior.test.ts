@@ -65,6 +65,18 @@ describe('auto-feature candidates and the shared image gate', () => {
     expect(kept.map((r) => r.imageId).sort((a, b) => a - b)).toEqual([CONTROL, VIDEO]);
   });
 
+  it('reads every batch, not only the first', async () => {
+    const LATER_BATCH = 1000;
+    await db.exec(`INSERT INTO "KnightsImageGate" VALUES (${LATER_BATCH}, true)`);
+    const rows = [CONTROL, ...Array.from({ length: 250 }, (_, i) => 500 + i), LATER_BATCH].map(
+      (imageId) => ({ imageId, type: 'image' })
+    );
+    const run = async (sql: Prisma.Sql) =>
+      (await db.query<{ imageId: number }>(sql.text, sql.values as unknown[])).rows;
+    const kept = await withoutUnservable(rows, run);
+    expect(kept.map((r) => r.imageId)).toEqual([CONTROL, LATER_BATCH]);
+  });
+
   it('treats a row of unknown type as an image, so it must pass the gate', async () => {
     const run = async () => [] as { imageId: number }[];
     expect(await withoutUnservable([{ imageId: 1, type: 'unknown' }], run)).toEqual([]);

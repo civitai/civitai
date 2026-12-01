@@ -249,8 +249,8 @@ export function buildCandidatesQuery({
   `;
 }
 
-// The view evaluates per row: probed by id it is cheap, but as an EXISTS inside the candidate query
-// the planner evaluates far more of it (over 30s on prod). Hence a lookup after, in small batches.
+// The view evaluates per row: cheap probed by id, but as an EXISTS inside the candidate query the
+// planner evaluates far more of it. Hence a lookup after, in small batches.
 const SERVABLE_BATCH = 100;
 
 export const buildServableSql = (imageIds: number[]) => Prisma.sql`
@@ -260,7 +260,7 @@ export const buildServableSql = (imageIds: number[]) => Prisma.sql`
 
 /**
  * `rows` without images the shared image gate ("KnightsImageGate") does not mark servable; no gate
- * row is not servable. Videos keep their path: the gate's content rules are image-only.
+ * row is not servable. Videos and audio keep their path: the gate's content rules are image-only.
  */
 export async function withoutUnservable<T extends { imageId: number; type: string }>(
   rows: T[],
