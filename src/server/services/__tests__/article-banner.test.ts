@@ -269,6 +269,24 @@ describe('getArticleById banner visibility', () => {
     expect(await readBanner(banner, { userId: READER })).toBeUndefined();
   });
 
+  const heldBanner = {
+    ...bannerRow('Scanned', 'csam'),
+    metadata: { width: 1, ruleId: 'rule-csam-1', ruleReason: 'csam hold', blockPublishedAppId: 7 },
+  };
+
+  it('shows the owner a held banner with only that it is held', async () => {
+    const banner = await readBanner(heldBanner as never, { userId: OWNER });
+    expect(banner).toMatchObject({ needsReview: 'review', metadata: { width: 1 } });
+    expect(JSON.stringify(banner)).not.toMatch(/csam|ruleId|ruleReason|blockPublishedAppId/i);
+  });
+
+  // The banner's review badge moderates from the raw state: 'review' would offer the approve menu.
+  it('shows a moderator the raw review state of a held banner', async () => {
+    expect(
+      await readBanner(heldBanner as never, { userId: READER, isModerator: true })
+    ).toMatchObject({ needsReview: 'csam', metadata: { ruleId: 'rule-csam-1' } });
+  });
+
   it('shows the owner and a moderator their unscanned banner', async () => {
     expect(await readBanner(bannerRow('Pending'), { userId: OWNER })).toMatchObject({
       id: BANNER,

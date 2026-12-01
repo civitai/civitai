@@ -57,9 +57,14 @@ const listed = async (
   filter: Record<string, unknown>,
   sessionUser?: { id: number; isModerator?: boolean }
 ) =>
-  (await getArticles({ ...base, ...filter, sessionUser } as never)).items.map(
-    (a: { id: number }) => a.id
-  );
+  (
+    await getArticles({
+      ...base,
+      ...filter,
+      sessionUser,
+      asModerator: !!sessionUser?.isModerator,
+    } as never)
+  ).items.map((a: { id: number }) => a.id);
 
 describe.each([
   ['a collection', { collectionId: 5 }],

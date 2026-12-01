@@ -2,9 +2,13 @@ import type { BearerCredential } from '~/server/auth/full-user-credential';
 import { credentialViews } from '~/server/services/oauth/enforce-token-scope';
 import {
   canSeeCollectionDetails,
+  createEmptyPermissions,
   getCollectionById,
   getUserCollectionPermissionsById,
 } from '~/server/services/collection.service';
+import { canSeeSongs } from '~/server/services/song-visibility-sql';
+import { CollectionType } from '~/shared/utils/prisma/enums';
+import type { SessionUser } from '~/types/session';
 
 type ViewerCtx = BearerCredential & {
   apiKeyId?: number | null;
@@ -30,5 +34,15 @@ export async function readCollectionForViewer(ctx: ViewerCtx, id: number) {
     input: { id },
     viewer: views.asOwner ? ctx.user : ctx.user ? {} : undefined,
   });
+  // A playlist holds songs: until music is public it is there only for its owner and for viewers
+  // who can see songs, and answers as missing to anyone else.
+  if (collection.type === CollectionType.Music) {
+    const viewer = views.asOwner || views.asModerator ? ctx.user ?? undefined : undefined;
+    if (
+      !canSeeSongs(viewer as SessionUser | undefined, views.asModerator) &&
+      viewer?.id !== collection.userId
+    )
+      return { permissions: createEmptyPermissions(id), collection: null };
+  }
   return { permissions, collection };
 }

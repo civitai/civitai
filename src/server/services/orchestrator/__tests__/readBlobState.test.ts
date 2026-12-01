@@ -14,7 +14,10 @@ vi.mock('@civitai/orchestration-client', () => ({
   headBlob,
   NsfwLevel: { PG: 'pg', PG13: 'pg13', R: 'r', X: 'x', XXX: 'xxx', NA: 'na' },
 }));
-vi.mock('~/server/services/orchestrator/client', () => ({ createOrchestratorClient: () => ({}) }));
+vi.mock('~/server/services/orchestrator/client', () => ({
+  createOrchestratorClient: () => ({}),
+  internalOrchestratorClient: {},
+}));
 vi.mock('~/env/server', () => ({ env: { ORCHESTRATOR_ACCESS_TOKEN: 'system' } }));
 // Pass-through: what is under test is what the refill returns or throws, not the cache.
 vi.mock('~/server/utils/cache-helpers', () => ({ fetchThroughCache }));

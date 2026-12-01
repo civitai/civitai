@@ -63,6 +63,10 @@ export async function levelNeeds(
   });
 }
 
+/** `needs` narrowed to the one level a moderator picked; all of them without a pick. */
+export const atLevel = (needs: LevelNeed[], level?: string | null) =>
+  level ? needs.filter((n) => n.level === level) : needs;
+
 /**
  * Which reviews to serve, in order: pairs to finish on levels under their share, then each short level, neediest first.
  * Finishing a pair fills its level, so a level stops taking finished pairs once it reaches its share.

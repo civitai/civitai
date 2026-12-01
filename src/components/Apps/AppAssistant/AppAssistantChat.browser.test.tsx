@@ -8,7 +8,12 @@ type InitOptions = {
   requestGrants: (scopes: readonly string[]) => boolean | Promise<boolean>;
 };
 
-const m = vi.hoisted(() => ({ options: null as null | InitOptions, configureChat: vi.fn() }));
+const m = vi.hoisted(() => ({
+  options: null as null | InitOptions,
+  configureChat: vi.fn(),
+  /** A `reply-change` the fake chat fires the moment `app` starts it. */
+  announceOnStart: null as null | { chatId: string | null; running: boolean; text: string },
+}));
 
 vi.mock('@civitai/sdk', () => ({
   initialize: vi.fn(async (options: InitOptions) => {
@@ -54,6 +59,16 @@ vi.mock('@civitai/components-chat/civitai-chat/define', () => {
             configured: m.configureChat.mock.calls.length,
           };
           this.#app = value;
+          // As 0.37 can: the chat it opens on start announces its latest reply at once, before
+          // the page's component has said it is ready.
+          if (m.announceOnStart)
+            this.dispatchEvent(
+              new CustomEvent('reply-change', {
+                detail: m.announceOnStart,
+                bubbles: true,
+                composed: true,
+              })
+            );
         }
       }
     );
@@ -128,6 +143,33 @@ describe('AppAssistantChat', () => {
     await vi.waitFor(() => expect(chatEl()).not.toBeNull());
     // Unset, the element's default is `activity`: a line while a call runs, then nothing.
     expect(chatEl().getAttribute('tool-calls')).toBe('details');
+  });
+
+  test('🔴 hears the latest reply the chat announces as it starts, before it says it is ready', async () => {
+    const announced = { chatId: 'chat-1', running: false, text: 'Your app is ready.' };
+    m.announceOnStart = announced;
+    try {
+      const onReplyChange = vi.fn();
+      const onReady = vi.fn();
+      renderWithProviders(
+        <AppAssistantChat
+          tokens={tokens()}
+          tools={{}}
+          instructions={() => ''}
+          mcpServers={[]}
+          onReplyChange={onReplyChange}
+          onReady={onReady}
+        />
+      );
+      await vi.waitFor(() => expect(onReady).toHaveBeenCalled());
+      expect(onReplyChange.mock.calls).toEqual([[announced]]);
+      // Later ones too, on the same element.
+      const next = { chatId: 'chat-1', running: true, text: '' };
+      chatEl().dispatchEvent(new CustomEvent('reply-change', { detail: next }));
+      expect(onReplyChange.mock.calls.at(-1)).toEqual([next]);
+    } finally {
+      m.announceOnStart = null;
+    }
   });
 
   test('grants only the scopes the chat token holds', async () => {

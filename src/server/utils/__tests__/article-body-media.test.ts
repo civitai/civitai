@@ -152,6 +152,7 @@ describe('what a reader is served of a body image', () => {
     nsfwLevel: 1,
     needsReview: null,
     tosViolation: false,
+    blockedFor: null,
     modelRestricted: false,
     minor: false,
   });
@@ -193,6 +194,7 @@ describe('a reader is served only the site images linked to the article', () => 
     nsfwLevel: 1,
     needsReview: null,
     tosViolation: false,
+    blockedFor: null,
     modelRestricted: false,
     minor: false,
     userId: 1,

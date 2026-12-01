@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import { assertNotImpersonating } from '~/server/auth/refuse-while-impersonating';
 import { Prisma } from '@prisma/client';
 import { protectedProcedure, router } from '~/server/trpc';
 import { dbRead, dbWrite } from '~/server/db/client';
@@ -58,6 +59,7 @@ export const oauthConsentRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "Spend limits can't be changed while impersonating");
       const consent = await dbWrite.oauthConsent.findUnique({
         where: { userId_clientId: { userId: ctx.user.id, clientId: input.clientId } },
         select: { id: true },

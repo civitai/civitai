@@ -569,6 +569,7 @@ function ArticleDetailsPage({ id }: InferGetServerSidePropsType<typeof getServer
             content={article.contentJson}
             fallbackHtml={article.content}
             imageGuard={{ images: article.contentImages, nsfwLevel: article.nsfwLevel }}
+            loopVideos
             className={features.articleTypography ? articleBodyClasses.articleBody : undefined}
           />
         </article>

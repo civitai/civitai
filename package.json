@@ -1,6 +1,6 @@
 {
   "name": "model-share",
-  "version": "5.1.584",
+  "version": "5.1.588",
   "private": true,
   "packageManager": "pnpm@10.28.1",
   "engines": {
@@ -176,7 +176,7 @@
     "@civitai/auth": "workspace:*",
     "@civitai/buzz": "workspace:*",
     "@civitai/components": "^0.13.0",
-    "@civitai/components-chat": "^0.36.2",
+    "@civitai/components-chat": "^0.37.0",
     "@civitai/cybertipline-tools": "^0.1.0",
     "@civitai/db-queries": "workspace:*",
     "@civitai/db-schema": "workspace:*",
@@ -185,7 +185,7 @@
     "@civitai/mod-utils": "workspace:*",
     "@civitai/moderation": "workspace:*",
     "@civitai/next-axiom": "^0.17.0",
-    "@civitai/orchestration-client": "0.2.8",
+    "@civitai/orchestration-client": "0.2.9",
     "@civitai/sdk": "^0.33.0",
     "@civitai/shared": "workspace:*",
     "@civitai/storage": "workspace:*",

@@ -9,6 +9,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feed"
+	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 	"github.com/civitai/civitai/apps/feed-go/internal/tracing"
 	"github.com/civitai/civitai/apps/feed-go/internal/v1models"
 )
@@ -67,6 +68,12 @@ func (s *Server) serveV1ModelsLabelled(w http.ResponseWriter, r *http.Request, e
 		vctx, viewer = s.observeViewer(r.Context())
 		r = r.WithContext(vctx)
 	}
+	// The own-list observation (V1ModelsServeOwnList, the list only): the decision records the caller.
+	var own *ownListObs
+	if endpoint == EndpointV1Models && s.V1ModelsServeOwnList {
+		own = &ownListObs{}
+		r = r.WithContext(context.WithValue(r.Context(), ownListObsKey{}, own))
+	}
 	var (
 		c   *computed
 		err error
@@ -96,6 +103,7 @@ func (s *Server) serveV1ModelsLabelled(w http.ResponseWriter, r *http.Request, e
 			replay = s.sampleParity(r, endpoint, c, viewer)
 		}
 		c.release()
+		s.countOwnList(own, OwnListAnswered)
 		setOutcome(span, served)
 		s.Metrics.Requests.WithLabelValues(endpoint, "serve", served).Inc()
 		tracing.Observe(ctx, s.Metrics.Duration.WithLabelValues(endpoint, "serve", served), time.Since(start).Seconds())
@@ -107,13 +115,32 @@ func (s *Server) serveV1ModelsLabelled(w http.ResponseWriter, r *http.Request, e
 		return
 	}
 	if s.answerV1Fixed(ctx, span, start, w, r, endpoint, err) {
+		outcome := OwnListFixed
+		if a, _ := nodeanswer.From(err); a.Kind == nodeanswer.V1ModelsOwnListUnauthorized {
+			outcome = OwnListUnauthorized
+		}
+		s.countOwnList(own, outcome)
 		return
+	}
+	if fallback.Reason(err) == v1models.ErrFavoritesMissing {
+		s.countOwnList(own, OwnListFavoritesMissing)
+	} else {
+		s.countOwnList(own, OwnListHandedBack)
 	}
 	if !s.serveFallback(ctx, span, start, endpoint, err) {
 		return
 	}
 	s.handBack(s.V1Fallback, w, r, endpoint, err)
 	s.sampleServeCapture(r, endpoint, viewer, err) //nolint:contextcheck // the capture finishes after the answer, on the server's background context
+}
+
+// countOwnList counts a public list request whose own-list caller was decided (o.caller set) under
+// outcome (feed_go_v1_models_own_list_total); nothing for any other request.
+func (s *Server) countOwnList(o *ownListObs, outcome string) {
+	if o == nil || o.caller == "" {
+		return
+	}
+	s.Metrics.V1ModelsOwnList.WithLabelValues(EndpointV1Models, o.caller, outcome).Inc()
 }
 
 // writeV1Models writes a computed answer as Node's res.json does: c.headers (v1models.ResponseHeaders),
@@ -240,6 +267,10 @@ func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Con
 			if listViewer(ctx) != nil {
 				c.viewerClass = V1ModelsViewerFullKey
 			}
+			if scopedOwnListAnswer(ctx) {
+				// A scoped key's own list, answered for the key's user (scopedOwnList).
+				c.viewerClass = V1ModelsViewerScopedKeyOwnList
+			}
 		}
 		if serving && c.notFound && !c.absent {
 			c.release()
@@ -252,7 +283,7 @@ func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Con
 		}
 		if !detail {
 			// nsfw, for the headers; the port already parsed this query.
-			list, err := s.v1ModelsDeps().ParseList(r.URL.RawQuery, !sampledRequest(r))
+			list, err := s.v1ModelsDeps().ParseListOwn(r.URL.RawQuery, !sampledRequest(r), listOwnList(ctx))
 			if err != nil {
 				c.release()
 				return nil, err

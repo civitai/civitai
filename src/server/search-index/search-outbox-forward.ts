@@ -6,7 +6,7 @@ import { logToAxiom } from '~/server/logging/client';
 export const SEARCH_UPDATE_EVENT = 'search.update';
 
 /** The entities whose index updates the semantic search sync hears about through "Outbox". */
-export type SearchOutboxEntity = 'Article' | 'Comic';
+export type SearchOutboxEntity = 'Article' | 'Comic' | 'Song';
 
 /**
  * Why an index update was queued. Metrics churn every article on each run without changing what

@@ -80,6 +80,22 @@ describe('creator card profile picture', () => {
     expect(read?.user.image).toBe(expected);
   });
 
+  it('builds the picture without the rule keys in its metadata', () => {
+    const ruled = {
+      ...creatorRow('Scanned'),
+      profilePictureNeedsReview: 'poi',
+      profilePictureMetadata: {
+        width: 1,
+        ruleId: 'rule-poi-1',
+        ruleReason: 'poi hold',
+        blockPublishedAppId: 7,
+      },
+    };
+    const picture = profilePictureOf(ruled as never);
+    expect(picture).toMatchObject({ url: 'avatar-Scanned', metadata: { width: 1 } });
+    expect(JSON.stringify(picture)).not.toMatch(/poi|ruleId|ruleReason|blockPublishedAppId/i);
+  });
+
   it('carries a Scanned picture', async () => {
     row.current = creatorRow('Scanned');
     const read = await readUserCreatorViaKysely(db, { id: 5 });

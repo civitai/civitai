@@ -6,14 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"mime"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/redis/go-redis/v9"
 
@@ -192,6 +193,10 @@ func (s *Server) observeSearchServable(endpoint string, r *http.Request, err err
 func (s *Server) searchPreCompute(r *http.Request) error {
 	if regionMatches(s.RegionBlockRules, r) {
 		if why := searchRegionUndecided(r); why != "" {
+			if why == "credential" {
+				// An API key the wrapper resolves without refusing (FEED_GO_SEARCH_SERVE_CREDENTIAL).
+				return s.searchRegionCredential(r)
+			}
 			return fallback.Safef("region-blocked", "%s", why)
 		}
 		return errRegionBlocked
@@ -251,18 +256,23 @@ func searchRegionDecided(err error) bool {
 }
 
 // writeSearchRegionBlocked writes Node's answer to a blocked region on this route, for a request
-// searchRegionUndecided passed: the wrapper's headers (searchWrapperHeaders, uncredentialed: next.config's,
-// `Vary: Authorization`, the CORS headers), the wrapper's public Cache-Control (addPublicCacheHeaders,
-// its default max-age: the request carries no credential and no verified crawler), then the API
-// policy's status, Content-Type and body (applyApiRequestPolicy's `res.end`: no ETag). Plus
-// X-Feed-Go-Served: go; X-Handled-By (the app's pod name) is not written, as on every answer.
-func writeSearchRegionBlocked(w http.ResponseWriter) {
+// searchRegionUndecided passed (or, with an API key, searchRegionCredential): the wrapper's headers
+// (searchWrapperHeaders: next.config's, the Vary the credential picks, the CORS headers), the wrapper's
+// Cache-Control (for a credential PRIVATE_CACHE_CONTROL, else addPublicCacheHeaders at its default
+// max-age: a verified crawler is never decided here), then the API policy's status, Content-Type and
+// body (applyApiRequestPolicy's `res.end`: no ETag). Plus X-Feed-Go-Served: go; X-Handled-By (the app's
+// pod name) is not written, as on every answer.
+func writeSearchRegionBlocked(w http.ResponseWriter, credentialed bool) {
 	ans := apipolicy.RegionBlockResponse()
 	h := w.Header()
-	for _, x := range searchWrapperHeaders(false) {
+	for _, x := range searchWrapperHeaders(credentialed) {
 		h.Set(x.Name, x.Value)
 	}
-	h.Set("Cache-Control", searchPublicCacheControl)
+	if credentialed {
+		h.Set("Cache-Control", searchPrivateCacheControl)
+	} else {
+		h.Set("Cache-Control", searchPublicCacheControl)
+	}
 	h.Set("Content-Type", ans.ContentType)
 	h.Set("Content-Length", strconv.Itoa(len(ans.Body)))
 	h.Set(ServedByHeader, ServedByGo)
@@ -438,7 +448,8 @@ func (s *Server) searchMethod(r *http.Request) error {
 	if !searchAnsweredMethods[r.Method] {
 		return fallback.New("search-method-method")
 	}
-	if !searchRouted(r.URL) {
+	routed := searchRouted(r.URL) || (s.SearchAnswerMethodEscapedPath && searchRoutedEscaped(r.URL))
+	if !routed {
 		return fallback.New("search-method-path")
 	}
 	if !bodyless(r) {
@@ -478,6 +489,35 @@ func searchRouted(u *url.URL) bool {
 	return true
 }
 
+// searchRoutedEscaped reports whether Next routes an ESCAPED path (u.RawPath set, which searchRouted
+// refuses) to `/api/search/[...path]`: Next matches the raw path and decodes each catch-all segment
+// with decodeURIComponent, so it routes when every raw segment under SearchPath is non-empty and
+// decodes cleanly (valid escapes, valid UTF-8: otherwise decodeURIComponent throws and Next answers
+// 400), and no decoded segment is `.` or `..` (normalised first). Handed back besides (false): an
+// escaped slash (`%2F`, read differently across Next versions) and a decoded `token` in any case (the
+// sibling static route). The answer to such a request is the wrapper's, whatever the path says.
+// A raw backslash or raw non-ASCII byte is not one Next reads as decoded here (it redirects or its
+// HTTP parser refuses it); parity for those rests on the hand-back proxy, which forwards
+// url.URL.EscapedPath (re-escaping them, a path Next does route here) rather than the raw request URI.
+func searchRoutedEscaped(u *url.URL) bool {
+	if u.RawPath == "" {
+		return false
+	}
+	rest, ok := strings.CutPrefix(u.RawPath, SearchPath+"/")
+	if !ok || rest == "" || strings.Contains(strings.ToLower(rest), "%2f") {
+		return false
+	}
+	var decoded []string
+	for seg := range strings.SplitSeq(rest, "/") {
+		d, err := url.PathUnescape(seg)
+		if err != nil || seg == "" || !utf8.ValidString(d) || d == "" || d == "." || d == ".." {
+			return false
+		}
+		decoded = append(decoded, d)
+	}
+	return !strings.EqualFold(strings.Join(decoded, "/"), "token")
+}
+
 // writeSearchMethod writes the wrapper's answer (searchMethod) as Node does: the headers
 // searchWrapperHeaders gives it (the request's credential form decides the Vary); for the preflight,
 // addCorsHeaders' Access-Control-Max-Age after them and no body; for the 405, Next's ETag over the body
@@ -512,22 +552,83 @@ func writeSearchMethod(w http.ResponseWriter, r *http.Request, a nodeanswer.Answ
 // UTF-8): any other type is a string body zod refuses, another charset is decoded by iconv, and neither
 // is reproduced (`search-content-type`).
 func searchJSONBody(r *http.Request) error {
-	values := r.Header.Values("Content-Type")
-	if len(values) != 1 {
-		return fallback.New("search-content-type")
-	}
-	mt, params, err := mime.ParseMediaType(values[0])
-	if err != nil || (mt != "application/json" && mt != "application/ld+json") {
-		return fallback.New("search-content-type")
-	}
-	if cs, ok := params["charset"]; ok && !strings.EqualFold(cs, "utf-8") {
+	mt, params, ok := nextContentType(r.Header)
+	if !ok || (mt != "application/json" && mt != "application/ld+json") || !utf8Charset(params) {
 		return fallback.New("search-content-type")
 	}
 	return nil
 }
 
+// utf8Charset reports whether a Content-Type's charset is absent or utf-8 (raw-body's default, which
+// this service reads as it is read).
+func utf8Charset(params map[string]string) bool {
+	cs, ok := params["charset"]
+	return !ok || strings.EqualFold(cs, "utf-8")
+}
+
+// The `content-type` package's grammar (next/dist/compiled/content-type, which Next's parseBody reads
+// the header with): a token (RFC 7230 tchars), and each parameter `; name=value` with a token or a quoted
+// string.
+const ctTChars = "[!#$%&'*+.^_`|~0-9A-Za-z-]+"
+
+var (
+	ctTypeRe  = regexp.MustCompile(`^` + ctTChars + `/` + ctTChars + `$`)
+	ctParamRe = regexp.MustCompile(`^; *(` + ctTChars + `) *= *("(?:[\x0b\x20\x21\x23-\x5b\x5d-\x7e]|\\[\x0b\x20-\x7e])*"|` + ctTChars + `) *`)
+	ctQuoted  = regexp.MustCompile(`\\([\x0b\x20-\x7e])`)
+)
+
+// nextContentType is the media type and parameters Next's parseBody reads from r's Content-Type:
+// `parse(req.headers['content-type'] || 'text/plain')`, and `text/plain` when that throws (a type that
+// is not `token/token`, a trailing `;`, a parameter out of the grammar). ok is false where the reading
+// is not reproduced: several Content-Type lines (Node keeps the first, a proxy may not) or a byte
+// outside ASCII (latin-1 in Node).
+func nextContentType(h http.Header) (mt string, params map[string]string, ok bool) {
+	values := h.Values("Content-Type")
+	switch {
+	case len(values) > 1:
+		return "", nil, false
+	case len(values) == 0 || values[0] == "":
+		return "text/plain", nil, true
+	}
+	v := values[0]
+	for i := 0; i < len(v); i++ {
+		if v[i] >= 0x80 {
+			return "", nil, false
+		}
+	}
+	idx := strings.IndexByte(v, ';')
+	typ := v
+	if idx >= 0 {
+		typ = v[:idx]
+	}
+	typ = strings.Trim(typ, " \t\n\v\f\r")
+	if !ctTypeRe.MatchString(typ) {
+		return "text/plain", nil, true
+	}
+	params = map[string]string{}
+	if idx >= 0 {
+		for idx < len(v) {
+			m := ctParamRe.FindStringSubmatch(v[idx:])
+			if m == nil {
+				break
+			}
+			idx += len(m[0])
+			val := m[2]
+			if val[0] == '"' {
+				val = ctQuoted.ReplaceAllString(val[1:len(val)-1], "$1")
+			}
+			params[strings.ToLower(m[1])] = val
+		}
+		if idx != len(v) {
+			return "text/plain", nil, true
+		}
+	}
+	return strings.ToLower(typ), params, true
+}
+
 // searchCompute is the route's compute, the shadow's and the public route's alike (serving tells them
-// apart). In order: the method, the path, any API credential (`bearer-token`), on the public route an
+// apart). In order: the method, the path, any API credential (`bearer-token`, unless
+// FEED_GO_SEARCH_SERVE_CREDENTIAL lets the session decide it: searchCredential), on the public route an
 // `etag` query (`search-etag`: MixedAuthEndpoint may add X-Expires from its database), the body, the
 // session (a banned one is Node's 403: `search-banned`), the profanity refusal civitai.com applies
 // (`search-profanity`, searchProfane), the viewer, the rate limit (public route only), then the port.
@@ -542,12 +643,18 @@ func (s *Server) searchCompute(serving bool) func(context.Context, *http.Request
 			// An escaped segment is decoded by Next's catch-all in a way not reproduced.
 			return nil, fallback.New("search-path")
 		}
+		// A refusal Node writes only after its rate limit and profanity check (searchRefusalLater): the
+		// path's 404 or the body's 400, carried to the end of the checks below.
+		var later error
 		route, index, err := sitesearch.ParsePath(rest)
 		if err != nil {
-			return nil, err
+			if later = s.searchRefusalLater(serving, r, err); later == nil {
+				return nil, err
+			}
 		}
-		if len(r.Header.Values("Authorization")) > 0 || auth.AnyQueryToken(r.URL.RawQuery) {
-			return nil, fallback.New("bearer-token")
+		// An API credential: decided by the session below only with FEED_GO_SEARCH_SERVE_CREDENTIAL.
+		if err := s.searchCredential(r, serving); err != nil {
+			return nil, err
 		}
 		etag := etagChecked(r)
 		if etag {
@@ -555,16 +662,33 @@ func (s *Server) searchCompute(serving bool) func(context.Context, *http.Request
 				return nil, err
 			}
 		}
+		// textBody: Next's body parser reads the body as a string, which only an unrouted path's 404
+		// (route() reads no body) answers as Node does (searchTextBody).
+		textBody := false
 		if err := searchJSONBody(r); err != nil {
-			return nil, err
+			if later == nil || !searchTextBody(r) {
+				return nil, err
+			}
+			textBody = true
 		}
 		// The body and a sample's recorded answer ride on the REQUEST's context: ctx is the computation's
 		// own (computeWithin derives it from its caller's context, which is not the request's in the
 		// shadow).
 		body, _ := r.Context().Value(searchBodyKey{}).([]byte)
-		req, err := sitesearch.ParseBody(route, index, body)
-		if err != nil {
-			return nil, err
+		if len(body) == 0 && !textBody && serving && s.SearchAnswerInvalid {
+			// Next's JSON parser reads an empty body as `{}` (parseJson's special case).
+			body = []byte("{}")
+		}
+		var req *sitesearch.Request
+		if later == nil {
+			if req, err = sitesearch.ParseBodyWith(route, index, body, serving && s.SearchStripUnknownKeys); err != nil {
+				if later = s.searchRefusalLater(serving, r, err); later == nil {
+					return nil, s.searchBodyParserAnswer(serving, r, body, err)
+				}
+			}
+		} else if !textBody && !sitesearch.ValidBody(body) {
+			// Next's body parser answers an unreadable body before the route does.
+			return nil, s.searchBodyParserAnswer(serving, r, body, fallback.New("search-input"))
 		}
 		if s.Resolver == nil {
 			return nil, fallback.New("search-unconfigured")
@@ -574,7 +698,7 @@ func (s *Server) searchCompute(serving bool) func(context.Context, *http.Request
 			return nil, err
 		}
 		if user != nil && user.Banned {
-			return nil, fallback.New("search-banned")
+			return nil, s.searchBannedAnswer(serving, fallback.New("search-banned"))
 		}
 		if user != nil && user.BrowsingPrefsUnread {
 			return nil, fallback.New("search-session-shape")
@@ -587,7 +711,14 @@ func (s *Server) searchCompute(serving bool) func(context.Context, *http.Request
 		// servable probe, and computed regardless (Node samples a request only after its own check has
 		// passed it).
 		refuse := false
-		if verdict := s.searchProfanityVerdict(ctx, serving, color, req); verdict != profanity.Clean {
+		var texts []string
+		if color == "green" {
+			// Only the SFW site reads them (searchProfanityVerdict).
+			if texts, err = searchQueryTexts(req, body, later, textBody); err != nil {
+				return nil, err
+			}
+		}
+		if verdict := s.searchProfanityVerdict(ctx, serving, color, texts); verdict != profanity.Clean {
 			if s.searchRefuses(serving, verdict, r) {
 				refuse = true
 			} else if err := searchServeOnly(r, serving, fallback.New("search-profanity")); err != nil {
@@ -622,14 +753,19 @@ func (s *Server) searchCompute(serving bool) func(context.Context, *http.Request
 				return nil, err
 			}
 			if s.chargeSearch(ctx, r, key) > int64(max) {
-				// Node answers its 429 and counts the request (the charge is refunded first).
-				return nil, fallback.New("search-rate-limited")
+				// Node answers its 429 and counts the request: written here with SearchAnswerRateLimited (the
+				// charge kept), else handed back (the charge refunded first).
+				return nil, s.searchRateLimited(ctx, key)
 			}
 		}
 		if refuse {
 			// Node's refusal, the request counted in its window as Node counts it (the charge is kept:
 			// serveSearchLabelled writes the answer instead of handing the request back).
 			return nil, nodeanswer.Wrap(fallback.New("search-profanity"), searchRefusal)
+		}
+		if later != nil {
+			// Node's route() refusal, after the rate limit counted the request (the charge is kept).
+			return nil, later
 		}
 		// The churn check's first read, on a request drawn for the replay (withSearchParityDraw): each
 		// index the call reads, just before the call (nil when a read fails: the replay is then
@@ -640,7 +776,7 @@ func (s *Server) searchCompute(serving bool) func(context.Context, *http.Request
 		}
 		ans, err := sitesearch.Compute(ctx, up, req, viewer, s.searchPassthrough())
 		if err != nil {
-			return nil, err
+			return nil, s.searchComputeAnswer(serving, err)
 		}
 		c := &computed{payload: ans.Body, searchBefore: before}
 		if !serving {
@@ -659,13 +795,13 @@ func (s *Server) searchCompute(serving bool) func(context.Context, *http.Request
 // text, an unread flag or list; see internal/profanity). Counted per mode in
 // feed_go_search_profanity_total: a shadow sample is one Node passed, so `profane` there is a
 // disagreement and `unproven` the share the check hands back.
-func (s *Server) searchProfanityVerdict(ctx context.Context, serving bool, color string, req *sitesearch.Request) profanity.Verdict {
+func (s *Server) searchProfanityVerdict(ctx context.Context, serving bool, color string, texts []string) profanity.Verdict {
 	if color != "green" {
 		return profanity.Clean
 	}
 	ctx, phase := tracing.StartPhase(ctx, tracing.PhaseSearchProfanity)
 	defer phase.End()
-	res := s.SearchProfanity.Check(ctx, req.QueryTexts())
+	res := s.SearchProfanity.Check(ctx, texts)
 	mode := "shadow"
 	if serving {
 		mode = "serve"
@@ -704,6 +840,9 @@ func writeSearchRefusal(w http.ResponseWriter, r *http.Request, a nodeanswer.Ans
 	h := w.Header()
 	for _, x := range searchResponseHeaders(v1models.CarriesCallerCredentials(r.Header, r.URL.RawQuery)) {
 		h.Set(x.Name, x.Value)
+	}
+	if a.RetryAfter != "" {
+		h.Set("Retry-After", a.RetryAfter)
 	}
 	etag := v1models.ETag(a.Body)
 	h.Set("ETag", etag)
@@ -851,7 +990,10 @@ func (s *Server) serveSearchLabelled(w http.ResponseWriter, r *http.Request) {
 	} else if err = s.searchMethod(r); err == nil {
 		// searchMethod (FEED_GO_SEARCH_ANSWER_METHOD) decided a method other than POST before anything
 		// is read, as the wrapper decides it: its answer is written below, a hand-back proxied as it came.
-		if r, err = bufferSearchBody(r); err == nil {
+		if r, err = bufferSearchBody(r); err != nil {
+			// Next's body parser refuses a body past its limit before the route runs.
+			err = s.searchBodyParserAnswer(true, r, nil, err)
+		} else {
 			// The API request policy's region block only: this path is not bot-aware, so the app removes
 			// any verified-crawler header rather than deciding one (the crawler user agent does not
 			// matter). searchPreCompute: a blocked region is always handed back.
@@ -868,7 +1010,7 @@ func (s *Server) serveSearchLabelled(w http.ResponseWriter, r *http.Request) {
 		// A blocked region the wrapper passes to the handler unchanged (FEED_GO_SEARCH_ANSWER_REGION_BLOCKED):
 		// the handler's 451 with the wrapper's headers. Nothing was charged (the compute never ran).
 		if s.SearchAnswerRegionBlocked && searchRegionDecided(err) {
-			writeSearchRegionBlocked(w)
+			writeSearchRegionBlocked(w, v1models.CarriesCallerCredentials(r.Header, r.URL.RawQuery))
 			setOutcome(span, OutcomeRegionBlocked)
 			s.Metrics.Requests.WithLabelValues(EndpointSearch, "serve", OutcomeRegionBlocked).Inc()
 			tracing.Observe(ctx, s.Metrics.Duration.WithLabelValues(EndpointSearch, "serve", OutcomeRegionBlocked), time.Since(start).Seconds())
@@ -878,6 +1020,27 @@ func (s *Server) serveSearchLabelled(w http.ResponseWriter, r *http.Request) {
 		// kept, as Node counts the request.
 		if a, ok := nodeanswer.From(err); ok && a.Kind == nodeanswer.SearchProfanity && s.SearchServeProfanity {
 			writeSearchRefusal(w, r, a)
+			s.countFixed(ctx, span, start, EndpointSearch, a, err)
+			return
+		}
+		// The handler's later refusals (FEED_GO_SEARCH_ANSWER_INVALID, _UPSTREAM_REJECTION, _RATE_LIMITED):
+		// written as the profanity refusal is, the charge kept, as Node counts the request. A conditional
+		// request Next's fresh may read otherwise is handed back (the answer carries Next's ETag).
+		if a, ok := nodeanswer.From(err); ok && searchHandlerAnswer[a.Kind] && s.fixedAnswerOn(a.Kind) &&
+			!v1models.ConditionalUnsupported(r.Header) {
+			writeSearchRefusal(w, r, a)
+			s.countFixed(ctx, span, start, EndpointSearch, a, err)
+			return
+		}
+		// Next's body-parser refusal and the wrapper's banned 403 (FEED_GO_SEARCH_ANSWER_BODY_PARSER,
+		// _ANSWER_BANNED), both before the handler: nothing was charged.
+		if a, ok := nodeanswer.From(err); ok && s.fixedAnswerOn(a.Kind) && (a.Kind == nodeanswer.SearchBodyParser ||
+			(a.Kind == nodeanswer.SearchBanned && !v1models.ConditionalUnsupported(r.Header))) {
+			if a.Kind == nodeanswer.SearchBodyParser {
+				writeSearchBodyParser(w, a)
+			} else {
+				writeSearchBanned(w, r, a)
+			}
 			s.countFixed(ctx, span, start, EndpointSearch, a, err)
 			return
 		}
@@ -923,4 +1086,222 @@ func writeSearch(w http.ResponseWriter, c *computed) {
 	h.Set(ServedByHeader, ServedByGo)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(c.payload) //nolint:gosec // G705: a computed JSON body under application/json, not reflected input
+}
+
+// searchHandlerAnswer are the handler's answers after its rate limit (serveSearchLabelled writes them
+// with the route's headers, the charge kept).
+var searchHandlerAnswer = map[nodeanswer.Kind]bool{
+	nodeanswer.SearchInvalid:           true,
+	nodeanswer.SearchUpstreamRejection: true,
+	nodeanswer.SearchRateLimited:       true,
+}
+
+// The handler's refusals SearchAnswerInvalid writes (SiteSearchError's body: message, code, type).
+var (
+	searchNotFound = nodeanswer.Answer{Kind: nodeanswer.SearchInvalid, Status: http.StatusNotFound, Body: []byte(nodeanswer.SearchNotFoundBody)}
+	searchInvalid  = nodeanswer.Answer{Kind: nodeanswer.SearchInvalid, Status: http.StatusBadRequest, Body: []byte(nodeanswer.SearchInvalidBody)}
+	searchNoIndex  = nodeanswer.Answer{Kind: nodeanswer.SearchInvalid, Status: http.StatusForbidden, Body: []byte(nodeanswer.SearchIndexBody)}
+)
+
+// searchRefusalLater is the public route's answer to a request route() refuses, which Node writes only
+// after its rate limit and its profanity check (both read before `route`), so the compute carries it to
+// the end of its checks; nil when the request is handed back now (err stands). With SearchAnswerInvalid,
+// serving only:
+//
+//   - `search-path` on a path Next's catch-all receives as it came (searchRouted: unescaped, not the
+//     `token` route): route()'s 404 (it reads no body);
+//   - `search-input-invalid` on a body the schema certainly refuses (sitesearch.Refused): parse()'s 400,
+//     whatever else the body holds (zod reports one issue; this service writes its own message).
+//
+// Anything this cannot prove (an escaped path, a value the reader could not scan) is handed back.
+func (s *Server) searchRefusalLater(serving bool, r *http.Request, err error) error {
+	if !serving || !s.SearchAnswerInvalid {
+		return nil
+	}
+	switch fallback.Reason(err) {
+	case "search-path":
+		if searchRouted(r.URL) {
+			return nodeanswer.Wrap(err, searchNotFound)
+		}
+	case "search-input-invalid":
+		if sitesearch.Refused(err) {
+			return nodeanswer.Wrap(err, searchInvalid)
+		}
+	}
+	return nil
+}
+
+// searchQueryTexts are the texts civitai.com's profanity check reads (siteSearchQueries(req.body)): the
+// parsed request's, or, for a request route() will refuse (later), the raw body's as JSON.parse reads
+// it (none for a body Next reads as a string, textBody); a body whose reading is not reproduced hands
+// the request back under the refusal's own reason.
+func searchQueryTexts(req *sitesearch.Request, body []byte, later error, textBody bool) ([]string, error) {
+	if later == nil {
+		return req.QueryTexts(), nil
+	}
+	if textBody {
+		// siteSearchQueries of a string body: none.
+		return nil, nil
+	}
+	texts, ok := sitesearch.RawQueryTexts(body)
+	if !ok {
+		var a *nodeanswer.Error
+		if errors.As(later, &a) {
+			return nil, a.Fallback
+		}
+		return nil, later
+	}
+	return texts, nil
+}
+
+// searchRateLimited is the request past its window: with SearchAnswerRateLimited, Node's 429 with
+// Retry-After as checkFixedWindowWith computes it (the key's TTL after the count, in whole seconds, when
+// positive; else the window's); else, or when the TTL cannot be read (Node then fails open and serves
+// the request), the `search-rate-limited` hand-back.
+func (s *Server) searchRateLimited(ctx context.Context, key string) error {
+	fb := fallback.New("search-rate-limited")
+	if !s.SearchAnswerRateLimited {
+		return fb
+	}
+	ttl, err := s.Search.Rate.TTL(ctx, key).Result()
+	if err != nil {
+		return fb
+	}
+	secs := int64(searchRateWindow / time.Second)
+	if ttl >= time.Second {
+		secs = int64(ttl / time.Second)
+	}
+	return nodeanswer.Wrap(fb, nodeanswer.Answer{
+		Kind: nodeanswer.SearchRateLimited, Status: http.StatusTooManyRequests,
+		Body: []byte(nodeanswer.SearchRateLimitedBody), RetryAfter: strconv.FormatInt(secs, 10),
+	})
+}
+
+// searchComputeAnswer marks a compute refusal Node writes itself, serving only: the backend's 4xx
+// passed through (SearchAnswerUpstreamRejection, sitesearch.RejectionOf) and assertSiteSearchIndex's 403
+// (SearchAnswerInvalid). Any other error is returned as it is.
+func (s *Server) searchComputeAnswer(serving bool, err error) error {
+	if !serving {
+		return err
+	}
+	if rj, ok := sitesearch.RejectionOf(err); ok && s.SearchAnswerUpstreamRejection {
+		return nodeanswer.Wrap(err, nodeanswer.Answer{Kind: nodeanswer.SearchUpstreamRejection, Status: rj.Status, Body: rj.Body})
+	}
+	if fallback.Reason(err) == "search-index" && s.SearchAnswerInvalid {
+		return nodeanswer.Wrap(err, searchNoIndex)
+	}
+	return err
+}
+
+// searchTextBody reports whether Next's body parser reads r's body as a UTF-8 string (parseBody: any
+// Content-Type but JSON and form, `text/plain` when absent or unparseable, nextContentType; raw-body
+// decodes UTF-8 with replacement, so any bytes under the limit). Another charset is not reproduced.
+func searchTextBody(r *http.Request) bool {
+	mt, params, ok := nextContentType(r.Header)
+	if !ok || mt == "application/json" || mt == "application/ld+json" || mt == "application/x-www-form-urlencoded" {
+		return false
+	}
+	return utf8Charset(params)
+}
+
+// searchBodyParserAnswer marks a body Next's API body parser refuses before the route runs
+// (api-utils/node/parse-body.js, sent with sendError), serving only, with SearchAnswerBodyParser, for a
+// request Next routes to this handler as it came (searchRouted) whose charset raw-body decodes as UTF-8
+// (searchParserCharset): `search-body-size` (raw-body's limit, 1 MB: 413 `Body exceeded 1mb limit`)
+// and `search-input` for a JSON body JSON.parse refuses (searchInvalidJSON: 400 `Invalid JSON`). Any
+// other error, or a body this cannot prove JSON.parse refuses, is returned as it is.
+func (s *Server) searchBodyParserAnswer(serving bool, r *http.Request, body []byte, err error) error {
+	if !serving || !s.SearchAnswerBodyParser || !searchRouted(r.URL) || !searchParserCharset(r) {
+		return err
+	}
+	switch fallback.Reason(err) {
+	case "search-body-size":
+		return nodeanswer.Wrap(err, nodeanswer.Answer{
+			Kind: nodeanswer.SearchBodyParser, Status: http.StatusRequestEntityTooLarge, Body: []byte(nodeanswer.BodyTooLargeText),
+		})
+	case "search-input":
+		if searchInvalidJSON(r, body) {
+			return nodeanswer.Wrap(err, nodeanswer.Answer{
+				Kind: nodeanswer.SearchBodyParser, Status: http.StatusBadRequest, Body: []byte(nodeanswer.InvalidJSONText),
+			})
+		}
+	}
+	return err
+}
+
+// searchParserCharset reports whether raw-body decodes r's body as UTF-8: a Content-Type Next reads
+// (nextContentType) whose charset is absent or utf-8. Another charset (iconv's) is not reproduced.
+func searchParserCharset(r *http.Request) bool {
+	_, params, ok := nextContentType(r.Header)
+	return ok && utf8Charset(params)
+}
+
+// searchMaxParserNesting bounds the brackets a body may hold for searchInvalidJSON: Go's JSON checker
+// refuses nesting past 10000, which JSON.parse may read.
+const searchMaxParserNesting = 1000
+
+// searchInvalidJSON reports whether JSON.parse certainly refuses body as Next hands it over: a JSON
+// Content-Type (parseJson), a non-empty body (an empty one is `{}`), valid UTF-8 (raw-body replaces an
+// invalid byte, which JSON.parse may then read), no byte-order mark (iconv strips it), not valid JSON,
+// and too few brackets for nesting to be why.
+func searchInvalidJSON(r *http.Request, body []byte) bool {
+	if searchJSONBody(r) != nil || len(body) == 0 || !utf8.Valid(body) || bytes.HasPrefix(body, []byte("\xef\xbb\xbf")) {
+		return false
+	}
+	if bytes.Count(body, []byte("["))+bytes.Count(body, []byte("{")) > searchMaxParserNesting {
+		return false
+	}
+	return !json.Valid(body)
+}
+
+// writeSearchBodyParser writes Next's body-parser refusal as sendError writes it: the status, the
+// message as the body with no Content-Type (`res.end(message)`), next.config's headers alone (the
+// wrapper never ran), no ETag. Plus X-Feed-Go-Served: go. Next also sets the message as the status
+// line's reason phrase, which Go's server does not write (HTTP/2 has none).
+func writeSearchBodyParser(w http.ResponseWriter, a nodeanswer.Answer) {
+	h := w.Header()
+	for _, x := range v1models.ConfigHeaders() {
+		h.Set(x.Name, x.Value)
+	}
+	h["Content-Type"] = nil
+	h.Set("Content-Length", strconv.Itoa(len(a.Body)))
+	h.Set(ServedByHeader, ServedByGo)
+	w.WriteHeader(a.Status)
+	_, _ = w.Write(a.Body) //nolint:gosec // G705: a constant text body, not reflected input
+}
+
+// searchBanned is getApiAuthSession's refusal of a banned session (whenBanned 'refuse').
+var searchBanned = nodeanswer.Answer{Kind: nodeanswer.SearchBanned, Status: http.StatusForbidden, Body: []byte(nodeanswer.BannedBody)}
+
+// searchBannedAnswer marks a banned session's `search-banned` hand-back with the wrapper's 403, serving
+// only, with SearchAnswerBanned; a conditional request Next's fresh may read otherwise (the 403 has
+// Next's ETag) stays handed back. The wrapper refuses it before the handler: nothing is charged.
+func (s *Server) searchBannedAnswer(serving bool, err error) error {
+	if !serving || !s.SearchAnswerBanned {
+		return err
+	}
+	return nodeanswer.Wrap(err, searchBanned)
+}
+
+// writeSearchBanned writes the wrapper's 403 as Node does: the wrapper's headers (searchWrapperHeaders,
+// the request's credential form deciding the Vary), its Cache-Control for a credential, Next's ETag over
+// the body and the body under res.json's Content-Type, or Next's 304 to a conditional request that ETag
+// satisfies. Plus X-Feed-Go-Served: go.
+func writeSearchBanned(w http.ResponseWriter, r *http.Request, a nodeanswer.Answer) {
+	h := w.Header()
+	for _, x := range searchWrapperHeaders(v1models.CarriesCallerCredentials(r.Header, r.URL.RawQuery)) {
+		h.Set(x.Name, x.Value)
+	}
+	h.Set("Cache-Control", searchPrivateCacheControl)
+	etag := v1models.ETag(a.Body)
+	h.Set("ETag", etag)
+	h.Set(ServedByHeader, ServedByGo)
+	if v1models.Fresh(r.Header, etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	h.Set("Content-Type", v1models.JSONContentType)
+	h.Set("Content-Length", strconv.Itoa(len(a.Body)))
+	w.WriteHeader(a.Status)
+	_, _ = w.Write(a.Body) //nolint:gosec // G705: a constant JSON body under application/json, not reflected input
 }

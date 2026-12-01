@@ -420,6 +420,68 @@ describe('bounty images on a capped site', () => {
 
   beforeEach(() => mockAssert.mockResolvedValue(undefined));
 
+  const heldImage = {
+    ...image(10, NsfwLevel.PG),
+    userId: OWNER,
+    needsReview: 'csam',
+    blockedFor: 'csam',
+    metadata: { width: 1, ruleId: 'rule-csam-1', ruleReason: 'csam hold', blockPublishedAppId: 7 },
+  };
+  const heldReads = async (ctx: object) => {
+    dbMock.dbRead.bounty.findUnique.mockResolvedValue(detailBounty);
+    mockBountyImages.mockResolvedValue([heldImage]);
+    dbMock.dbRead.bounty.findMany.mockResolvedValue([feedBounty(1)]);
+    mockImagesForBounties.mockResolvedValue({ 1: [heldImage] });
+    return [
+      (await getBountyHandler({ input: { id: 9 }, ctx: ctx as never })).images,
+      (await getInfiniteBountiesHandler({ input: feedInput, ctx: ctx as never })).items[0].images,
+    ] as Record<string, unknown>[][];
+  };
+  const scopedKeyOf = (user: object) => ({
+    ...signedInSfw,
+    user,
+    apiKeyId: 7,
+    apiKeyType: 'User',
+    subject: { type: 'apiKey', id: 7 },
+    tokenScope: TokenScope.MediaRead,
+  });
+
+  it('the detail and the feed send their owner a held image with only that it is held', async () => {
+    for (const images of await heldReads({ ...signedInSfw, user: { id: OWNER } })) {
+      expect(images).toHaveLength(1);
+      expect(images[0]).toMatchObject({ needsReview: 'review', metadata: { width: 1 } });
+      expect(JSON.stringify(images)).not.toMatch(/csam|ruleId|ruleReason|blockPublishedAppId/i);
+    }
+  });
+
+  // The image reads list held rows only for a moderator; a reduced-scope key must not ask as one.
+  it('the detail and the feed pick images for a moderator on a reduced-scope key as for anyone else', async () => {
+    await heldReads(scopedKeyOf({ id: 6, isModerator: true }));
+    expect(mockBountyImages).toHaveBeenCalledTimes(1);
+    expect(mockImagesForBounties).toHaveBeenCalledTimes(1);
+    expect(mockBountyImages).toHaveBeenCalledWith(expect.objectContaining({ isModerator: false }));
+    expect(mockImagesForBounties).toHaveBeenCalledWith(
+      expect.objectContaining({ isModerator: false })
+    );
+  });
+
+  it('the detail and the feed pick images as a moderator for a moderator on a session (control)', async () => {
+    await heldReads({ ...signedInSfw, user: { id: 6, isModerator: true } });
+    expect(mockBountyImages).toHaveBeenCalledWith(expect.objectContaining({ isModerator: true }));
+    expect(mockImagesForBounties).toHaveBeenCalledWith(
+      expect.objectContaining({ isModerator: true })
+    );
+  });
+
+  // The carousel's review badge moderates from the raw state: 'review' would offer the approve menu.
+  it('the detail and the feed send a moderator on a session the raw review state', async () => {
+    for (const images of await heldReads({ ...signedInSfw, user: { id: 6, isModerator: true } }))
+      expect(images[0]).toMatchObject({
+        needsReview: 'csam',
+        metadata: { ruleId: 'rule-csam-1' },
+      });
+  });
+
   it('the feed sends a capped viewer no image above the cap, and drops a bounty left with none', async () => {
     dbMock.dbRead.bounty.findMany.mockResolvedValue([feedBounty(1), feedBounty(2)]);
     mockImagesForBounties.mockResolvedValue({
@@ -1044,7 +1106,10 @@ describe('bounty images keep their moderation state for their uploader and moder
     ['feed', 'moderator'],
   ] as const)('the %s sends them to its %s', async (read, who) => {
     const [image] = await reads[read](viewers[who], [safe]);
-    expect(image).toMatchObject(moderation);
+    // The uploader learns only that the image is held (`ownerVisibleNeedsReview`).
+    expect(image).toMatchObject(
+      who === 'moderator' ? moderation : { ...moderation, needsReview: 'review' }
+    );
   });
 
   // An unrated flag raises images to XXX and never lowers one (#10178).
@@ -1280,6 +1345,8 @@ describe("bounty entry images and the owner's view, against the real image query
       CREATE TABLE "ImageConnection" ("imageId" int, "entityId" int, "entityType" text);
       CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, images jsonb);
       INSERT INTO "Image" (id, "needsReview", index) VALUES (${CLEAN}, NULL, 0), (${HELD}, 'csam', 1);
+      UPDATE "Image" SET metadata = '{"ruleId": 12, "ruleReason": "CSAM hash match", "blockPublishedAppId": "apb_x", "size": 10}'
+        WHERE id = ${HELD};
       INSERT INTO "Image" (id, ingestion, index) VALUES (${UNSCANNED}, 'Pending', 2);
       INSERT INTO "Image" (id, "needsReview", index) VALUES (${IN_REVIEW}, 'poi', 3);
       INSERT INTO "ImageConnection" VALUES (${CLEAN}, 3, 'BountyEntry'), (${HELD}, 3, 'BountyEntry'),
@@ -1305,22 +1372,42 @@ describe("bounty entry images and the owner's view, against the real image query
     vi.restoreAllMocks();
   });
 
-  const entryIdsFor = async (ctx: never) =>
-    ((await getBountyEntryHandler({ input: { id: 3 }, ctx })).images as { id: number }[])
-      .map((i) => i.id)
-      .sort();
-  const entriesIdsFor = async (ctx: never) =>
-    (
-      ((await getBountyEntriesHandler({ input: { id: 9 } as never, ctx })).items[0]?.images ??
-        []) as { id: number }[]
-    )
-      .map((i) => i.id)
-      .sort();
+  type ReadImage = { id: number; needsReview: string | null; metadata: Record<string, unknown> };
+  const entryImages = async (ctx: never) =>
+    (await getBountyEntryHandler({ input: { id: 3 }, ctx })).images as unknown as ReadImage[];
+  const entriesImages = async (ctx: never) =>
+    ((await getBountyEntriesHandler({ input: { id: 9 } as never, ctx })).items[0]?.images ??
+      []) as unknown as ReadImage[];
+  const moderatorSession = { user: { id: 7, isModerator: true }, ...uncapped } as never;
 
   describe.each([
-    ['getBountyEntry', entryIdsFor],
-    ['getBountyEntries', entriesIdsFor],
-  ] as const)('%s', (_name, imageIds) => {
+    ['getBountyEntry', entryImages],
+    ['getBountyEntries', entriesImages],
+  ] as const)('%s', (_name, images) => {
+    const imageIds = async (ctx: never) => (await images(ctx)).map((i) => i.id).sort();
+    const held = async (ctx: never) => (await images(ctx)).find((i) => i.id === HELD);
+
+    // Decision (civitai/civitai#11120): an owner learns only that their image is held, never which
+    // hold or which rule; a reduced-scope key reads as a non-moderator.
+    it('tells the uploader only that an image is held, with no rule or reason', async () => {
+      const image = await held(session);
+      expect(image?.needsReview).toBe('review');
+      expect(image?.metadata).toEqual({ size: 10 });
+      expect(JSON.stringify(await images(session))).not.toMatch(/csam/i);
+    });
+    it('gives a moderator the hold and the rule that matched', async () => {
+      const image = await held(moderatorSession);
+      expect(image?.needsReview).toBe('csam');
+      expect(image?.metadata).toMatchObject({ ruleId: 12, ruleReason: 'CSAM hash match' });
+    });
+    it('lists a moderator on a MediaRead-scoped key only what another signed-in user sees', async () => {
+      const scopedModerator = {
+        ...(scopedKey as object),
+        user: { id: 7, isModerator: true },
+      } as never;
+      expect(await imageIds(scopedModerator)).toEqual([CLEAN]);
+      expect(await held(scopedModerator)).toBeUndefined();
+    });
     it('shows the held, unscanned and in-review images to their uploader on a session', async () => {
       expect(await imageIds(session)).toEqual([CLEAN, HELD, UNSCANNED, IN_REVIEW]);
     });
@@ -1551,7 +1638,7 @@ describe("bounty image reads give a scoped key no owner's view", () => {
     ],
   ] as const)("%s strips the owner's moderation fields on a scoped key", async (_, images) => {
     const [onSession] = (await images(session)) as Record<string, unknown>[];
-    expect(onSession).toMatchObject({ poi: true, needsReview: 'poi', ingestion: 'Scanned' });
+    expect(onSession).toMatchObject({ poi: true, needsReview: 'review', ingestion: 'Scanned' });
     const [onKey] = (await images(scopedKey)) as Record<string, unknown>[];
     expect(onKey).toBeDefined();
     for (const field of ['poi', 'needsReview', 'blockedFor', 'ingestion'])

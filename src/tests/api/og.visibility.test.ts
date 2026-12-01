@@ -127,6 +127,29 @@ describe('/api/og?type=post', () => {
   });
 });
 
+describe('/api/og?type=post with a song in it', () => {
+  it('picks no song as the card image and counts only pictures and videos', async () => {
+    dbMock.dbRead.post.findFirst.mockResolvedValue({
+      id: 7,
+      title: 'P',
+      detail: '',
+      user: { username: 'u' },
+      _count: { images: 1 },
+    } as never);
+    await render('post');
+
+    const pick = dbMock.dbRead.image.findFirst.mock.calls[0]?.[0] as { where: Where };
+    expect(matches({ type: 'audio' }, { type: pick.where.type })).toBe(false);
+    expect(matches({ type: 'image' }, { type: pick.where.type })).toBe(true);
+    const count = (
+      dbMock.dbRead.post.findFirst.mock.calls[0]?.[0] as never as {
+        select: { _count: { select: { images: { where?: Where } } } };
+      }
+    ).select._count.select.images;
+    expect(count.where?.type).toEqual({ not: 'audio' });
+  });
+});
+
 describe('/api/og?type=image', () => {
   beforeEach(() => {
     // A mature level renders the card without a cover, so no cover fetch decides the cache.
