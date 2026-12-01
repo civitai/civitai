@@ -27,6 +27,16 @@ describe.each([
   ['blocks.router.ts', 'grantScopes', "App permissions can't be changed while impersonating"],
   [
     'blocks.router.ts',
+    'optInConfirmWithinLimit',
+    "App permissions can't be changed while impersonating",
+  ],
+  [
+    'blocks.router.ts',
+    'raiseAppDailyLimit',
+    "App permissions can't be changed while impersonating",
+  ],
+  [
+    'blocks.router.ts',
     'upsertSubscription',
     "App permissions can't be changed while impersonating",
   ],

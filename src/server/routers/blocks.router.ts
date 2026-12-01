@@ -4600,6 +4600,7 @@ export const blocksRouter = router({
         })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
       const userId = ctx.user!.id;
       const { isAppConfirmedStepWithinLimitEnabled } = await import(
         '~/server/services/app-blocks-flag'
@@ -4699,6 +4700,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "App permissions can't be changed while impersonating");
       const userId = ctx.user!.id;
       const { isAppDailyLimitRaiseEnabled } = await import('~/server/services/app-blocks-flag');
       if (!ctx.features.appBlocks || !(await isAppDailyLimitRaiseEnabled({ user: ctx.user }))) {
