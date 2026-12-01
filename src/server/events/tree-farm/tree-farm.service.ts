@@ -4,6 +4,7 @@ import { dbWrite } from '~/server/db/client';
 import { bustFetchThroughCache } from '~/server/utils/cache-helpers';
 import { getEventAccess } from '~/server/events/event-access';
 import { treeFarmPlayerSql } from '~/server/events/tree-farm/player';
+import { TREE_FARM_STARTER_CLAIM_KEY } from '~/server/events/tree-farm/starter.service';
 import {
   hungTodaySql,
   ornamentCosmeticSql,
@@ -246,7 +247,7 @@ export async function getMyTreeFarm(userId: number) {
     { cosmeticId: number; starter: boolean; hungToday: boolean }[]
   >`
     SELECT DISTINCT ON (c.id) c.id AS "cosmeticId",
-      uc."claimKey" = ${`${EVENT}:starter`} AS starter,
+      uc."claimKey" = ${TREE_FARM_STARTER_CLAIM_KEY} AS starter,
       EXISTS (
         SELECT 1 FROM "Placement" p WHERE ${hungTodaySql(Prisma.sql`${userId}`, Prisma.raw('c.id'))}
       ) AS "hungToday"

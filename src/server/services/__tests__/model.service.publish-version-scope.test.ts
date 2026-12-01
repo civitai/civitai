@@ -263,15 +263,62 @@ describe('publishModelById offers versions that leave Private to the Knights', (
       .filter((entry) => entry?.type === 'knights-v2-left-private-error')
       .map((entry) => entry.ids);
   };
-  const privateRead = (ids: number[]) =>
+  const hiddenRead = (rows: { id: number; status: string; availability: string }[]) =>
     mockTx.$queryRaw.mockImplementation((async (strings: string[]) =>
-      strings.join('?').includes("AND availability = 'Private'")
-        ? ids.map((id) => ({ id }))
+      strings.join('?').includes("AND availability IN ('Private', 'Unsearchable')")
+        ? rows
         : []) as never);
+  const privateRead = (ids: number[]) =>
+    hiddenRead(ids.map((id) => ({ id, status: 'Draft', availability: 'Private' })));
+  const restored = () =>
+    (
+      mockTx.modelVersion.updateMany.mock.calls as [
+        { where: { id?: { in: number[] } }; data: { availability?: string } }
+      ][]
+    )
+      .filter(([{ data }]) => data.availability)
+      .map(([{ where, data }]) => [where.id?.in, data.availability]);
+
+  // A moderator may have hidden a live version; publishing the model again keeps that, the rule
+  // versionAvailabilityOnSave applies to a save. A version not yet live takes the publish's Public.
+  it('keeps a live Private version Private, and offers nothing', async () => {
+    hiddenRead([{ id: OWN_VERSION_ID, status: 'Published', availability: 'Private' }]);
+    await publishModelById({ id: MODEL_ID, versionIds: [OWN_VERSION_ID] });
+    expect(restored()).toEqual([[[OWN_VERSION_ID], 'Private']]);
+    expect(await offered()).toEqual([]);
+  });
+
+  it('keeps a live Unsearchable version Unsearchable', async () => {
+    hiddenRead([{ id: OWN_VERSION_ID, status: 'Published', availability: 'Unsearchable' }]);
+    await publishModelById({ id: MODEL_ID, versionIds: [OWN_VERSION_ID] });
+    expect(restored()).toEqual([[[OWN_VERSION_ID], 'Unsearchable']]);
+  });
+
+  it('makes a live Unsearchable version Private when its model is Private', async () => {
+    hiddenRead([{ id: OWN_VERSION_ID, status: 'Published', availability: 'Unsearchable' }]);
+    mockTx.model.update.mockResolvedValueOnce({
+      id: MODEL_ID,
+      userId: OWNER_ID,
+      nsfw: false,
+      modelVersions: [{ id: OWN_VERSION_ID, baseModel: 'Illustrious' }],
+      status: 'Published',
+      availability: 'Private',
+    });
+    await publishModelById({ id: MODEL_ID, versionIds: [OWN_VERSION_ID] });
+    expect(restored()).toEqual([[[OWN_VERSION_ID], 'Private']]);
+  });
+
+  it('neither restores nor offers an Unsearchable version it publishes now', async () => {
+    hiddenRead([{ id: OWN_VERSION_ID, status: 'Draft', availability: 'Unsearchable' }]);
+    await publishModelById({ id: MODEL_ID, versionIds: [OWN_VERSION_ID] });
+    expect(restored()).toEqual([]);
+    expect(await offered()).toEqual([]);
+  });
 
   it('offers a Private version it publishes now', async () => {
     privateRead([OWN_VERSION_ID]);
     await publishModelById({ id: MODEL_ID, versionIds: [OWN_VERSION_ID] });
+    expect(restored()).toEqual([]);
     expect(await offered()).toEqual([[OWN_VERSION_ID]]);
   });
 

@@ -759,7 +759,7 @@ export async function getStickerPlacementDetail({
  * re-rating the image brings them back. Only flagged stickers cost an image
  * read, so a page with none makes no database call here.
  */
-async function keptOffPlacementIds(
+export async function keptOffPlacementIds(
   rows: { id: number; targetId: number; cosmeticId: number | null }[]
 ) {
   const cosmeticIds = [...new Set(rows.map((row) => row.cosmeticId).filter(isDefined))];

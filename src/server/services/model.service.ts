@@ -248,6 +248,7 @@ import {
   publishModelVersionsWithEarlyAccess,
   purgePublicModelShowcaseEdgeCache,
 } from '~/server/services/model-version.service';
+import { availabilityToRestoreAfterPublish } from '~/server/services/model-version-availability';
 import { trackModActivity } from '~/server/services/moderator.service';
 import { getHighestTierSubscription } from '~/server/services/subscriptions.service';
 import { getCategoryTags } from '~/server/services/system-cache';
@@ -5287,6 +5288,7 @@ const publishedModelSelect = {
   userId: true,
   modelVersions: { select: { id: true, baseModel: true } },
   status: true,
+  availability: true,
 } satisfies Prisma.ModelSelect;
 
 // Fails open like the check: a model that cannot be held is published.
@@ -5458,13 +5460,22 @@ export const publishModelById = async ({
       if (includeVersions) {
         if (status === ModelStatus.Published) {
           // Read before the publish below writes availability = 'Public' over it.
-          const privateVersions = await tx.$queryRaw<{ id: number }[]>`
-            SELECT id FROM "ModelVersion"
+          const hiddenVersions = await tx.$queryRaw<
+            { id: number; status: ModelStatus; availability: Availability }[]
+          >`
+            SELECT id, status, availability FROM "ModelVersion"
             WHERE id IN (${Prisma.join(versionIds)}) AND "modelId" = ${id}
-              AND availability = 'Private'
+              AND availability IN ('Private', 'Unsearchable')
             FOR NO KEY UPDATE
           `;
-          leftPrivateIds = privateVersions.map((v) => v.id);
+          const restores = hiddenVersions.map((v) => ({
+            id: v.id,
+            from: v.availability,
+            to: availabilityToRestoreAfterPublish(v, model.availability),
+          }));
+          leftPrivateIds = restores
+            .filter((v) => v.from === Availability.Private && !v.to)
+            .map((v) => v.id);
           // Publish model versions with early access check. Anti-bump guard
           // for ModelVersion.publishedAt lives inside this call.
           await publishModelVersionsWithEarlyAccess({
@@ -5473,6 +5484,14 @@ export const publishModelById = async ({
             publishedAt,
             tx,
           });
+          for (const availability of [Availability.Private, Availability.Unsearchable]) {
+            const ids = restores.filter((v) => v.to === availability).map((v) => v.id);
+            if (ids.length)
+              await tx.modelVersion.updateMany({
+                where: { id: { in: ids } },
+                data: { availability },
+              });
+          }
         } else if (status === ModelStatus.Scheduled) {
           // Schedule model versions. A version already live stays live: put back to Scheduled with
           // its past date, the job would re-release it at once and take the model with it.
