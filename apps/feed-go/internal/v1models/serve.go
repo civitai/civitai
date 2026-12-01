@@ -539,7 +539,7 @@ func (d *Deps) tagBlocked(ctx context.Context, tag string) (bool, error) {
 	if d.Blocked == nil {
 		return false, fallback.New("blocked-tags-unconfigured")
 	}
-	if false && d.Config.ServeTagUnicode { // STUB (red-first commit)
+	if d.Config.ServeTagUnicode {
 		blocked, decided, err := d.Blocked.BlockedNameMatch(ctx, tag)
 		if err != nil {
 			return false, err

@@ -211,8 +211,7 @@ func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Con
 		// (v1ListCredential) instead of preflight's `bearer-token`.
 		// V1ModelsServeKeyNone, the public list only: an Authorization header with no token part is read
 		// as resolveSession reads it, by the cookies (keyNone), not as an API credential.
-		keyNone := false && serving && !detail && s.V1ModelsServeKeyNone && // STUB (red-first commit)
-			carriesListCredential(r) && auth.ListKeyNone(r)
+		keyNone := serving && !detail && s.V1ModelsServeKeyNone && carriesListCredential(r) && auth.ListKeyNone(r)
 		listKey := serving && !detail && s.V1ModelsServeCredential && carriesListCredential(r) && !keyNone
 		// V1ListAnonSessions, the public list only: a session cookie on a request carrying no API
 		// credential is read below (v1ListSession) instead of the serve-only `v1-models-session-cookie`.
@@ -220,15 +219,13 @@ func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Con
 		if keyNone && v1models.HasSessionCookie(r.Header) && !listSession {
 			return nil, fallback.New("v1-models-key-none")
 		}
-		if keyNone {
-			if r.Method != http.MethodGet {
-				return nil, fallback.New("method")
-			}
-		} else if !bearer && !listKey {
+		switch {
+		case !keyNone && !bearer && !listKey:
 			if err := v1ModelsPreflight(r); err != nil {
 				return nil, err
 			}
-		} else if r.Method != http.MethodGet {
+		case r.Method != http.MethodGet:
+			// A credential decided below (or none, keyNone): only preflight's method check.
 			return nil, fallback.New("method")
 		}
 		blockCORS := false

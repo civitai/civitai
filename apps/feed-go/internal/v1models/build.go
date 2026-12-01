@@ -200,7 +200,7 @@ func (c Config) answerPorts() ListPorts {
 		PrototypeKeys:   c.PrototypeKeysFallBack,
 		AnswerInputEnum: c.AnswerInputEnum, AnswerSort: c.AnswerSort, AnswerSortRecentlyAdded: c.AnswerSortRecentlyAdded,
 		AnswerInputBool: c.AnswerInputBool, AnswerIDs: c.AnswerIDs, AnswerQuery: c.AnswerQuery,
-		ServeQueryCursor: c.ServeQueryCursor, TagUnicode: false && c.ServeTagUnicode, // STUB (red-first commit)
+		ServeQueryCursor: c.ServeQueryCursor, TagUnicode: c.ServeTagUnicode,
 	}
 }
 

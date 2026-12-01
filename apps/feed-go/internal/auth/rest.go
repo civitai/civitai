@@ -281,7 +281,7 @@ func (r *Resolver) ListCredentialWith(ctx context.Context, req *http.Request, op
 // principal is still read exactly once). A failed user read (`session-cache-miss`,
 // `bearer-system-account`, ...) is returned as the error, with the class.
 func (r *Resolver) ListCredentialKey(ctx context.Context, req *http.Request, opts ListOptions) (ListKey, error) {
-	class, apiKey, err := r.listPrincipal(ctx, req, opts.Uncacheable, false && opts.NoSessionToken) // STUB (red-first commit)
+	class, apiKey, err := r.listPrincipal(ctx, req, opts.Uncacheable, opts.NoSessionToken)
 	if err != nil {
 		return ListKey{Class: class}, err
 	}
