@@ -549,14 +549,14 @@ export async function setFetchThroughCache<T>(
 }
 
 /** What `refillFetchThroughCache` did. */
-export type FetchThroughRefillOutcome = 'wrote' | 'lock_held' | 'write_failed';
+export type FetchThroughRefillOutcome = 'wrote' | 'lock_held' | 'lock_failed' | 'write_failed';
 
 /**
  * Rebuilds a `fetchThroughCache` entry now, whatever its age: exactly the refill `fetchThroughCache`
  * runs on an expired entry (the same refresh lock `cache-lock:<key>` taken SET NX for `lockTTL`, the
  * same origin fetch, the same `{ data, cachedAt }` entry for `ttl * 2`, the lock released after), so a
  * scheduled writer writes nothing a reader's refill would not. A lock held elsewhere is `lock_held`
- * and writes nothing; a write the cluster refused is `write_failed`. A failing `fetchFn` throws.
+ * and writes nothing; a lock command that failed is `lock_failed` and writes nothing; a write the cluster refused is `write_failed`. A failing `fetchFn` throws.
  *
  * `ttl`, `lockTTL`, `compress` and `cacheName` MUST match what the key's `fetchThroughCache()` passes.
  */
@@ -572,7 +572,9 @@ export async function refillFetchThroughCache<T>(
     .call('refillFetchThroughCache lock (cache cluster)', () =>
       redis.setNxKeepTtlWithEx(lockKey, '1', lockTTL)
     )
-    .catch(() => false);
+    .catch(() => 'failed' as const);
+  // The lock command itself failing (the cluster, its guard's deadline or breaker) is not contention.
+  if (gotLock === 'failed') return 'lock_failed';
   if (!gotLock) return 'lock_held';
   try {
     const data = await fetchFn();

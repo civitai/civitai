@@ -1,15 +1,18 @@
 // The `model-feed-cache-writers` job's writes (`~/server/jobs/model-feed-cache-writers`), one count
-// per key per run by outcome. Imported from `@civitai/telemetry/client` directly, like
+// per key per run by outcome, as `civitai_app_model_feed_cache_writes_total` (registerCounterWithLabels
+// adds the `civitai_app_` prefix). Imported from `@civitai/telemetry/client` directly, like
 // `home-block-l1.metrics.ts`, so the services it is recorded beside pull in no pool gauges.
 //
 // Why it exists: every write goes through the cluster-cache guard's best-effort write, so a refused
-// write and a run that found the refresh lock held both end the job "successfully". The job's own
+// write, a run that found the refresh lock held and a lock command that failed all end the job
+// "successfully". The job's own
 // success metric cannot tell them from a write that landed; this can.
 import { registerCounterWithLabels } from '@civitai/telemetry/client';
 
 export const MODEL_FEED_CACHE_WRITE_OUTCOMES = [
   'wrote',
   'lock_held',
+  'lock_failed',
   'write_failed',
   'error',
 ] as const;
@@ -27,7 +30,8 @@ export const modelFeedCacheWriteCounter = registerCounterWithLabels({
   name: 'model_feed_cache_writes_total',
   help:
     'model-feed-cache-writers job writes, by key and outcome: wrote (the write landed), lock_held ' +
-    '(another writer held the refresh lock: nothing written), write_failed (the cache cluster ' +
+    '(another writer held the refresh lock: nothing written), lock_failed (the lock command itself ' +
+    'failed, as in a cache cluster outage: nothing written), write_failed (the cache cluster ' +
     'refused the write), error (the read before the write threw)',
   labelNames: ['key', 'outcome'] as const,
 });

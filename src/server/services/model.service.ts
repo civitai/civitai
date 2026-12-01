@@ -9268,17 +9268,20 @@ let candidatesL1: { data: PersonalLeadCandidate[]; at: number } | undefined;
  * for an hour) under its 60 s refresh lock. Two callers write it the same way: the background refresh a
  * stale read starts (`getPersonalLeadCandidates`), and the `model-feed-cache-writers` job, which keeps
  * it fresh for the Go feed service without a Node read. A lock held elsewhere is `lock_held` and writes
- * nothing; a write the cluster refused is `write_failed`.
+ * nothing; a lock command that failed is `lock_failed` and writes nothing; a write the cluster refused
+ * is `write_failed`. The background refresh ignores the outcome.
  */
 export async function refreshPersonalLeadCandidates(): Promise<
-  'wrote' | 'lock_held' | 'write_failed'
+  'wrote' | 'lock_held' | 'lock_failed' | 'write_failed'
 > {
   const key = REDIS_KEYS.CACHES.PERSONAL_HOT_LEAD_CANDIDATES;
   const gotLock = await clusterCacheGuard
     .call('personal hot lead candidates lock', () =>
       redis.setNxKeepTtlWithEx(`${REDIS_KEYS.CACHE_LOCKS}:${key}`, '1', 60)
     )
-    .catch(() => false);
+    .catch(() => 'failed' as const);
+  // The lock command itself failing (the cluster, its guard's deadline or breaker) is not contention.
+  if (gotLock === 'failed') return 'lock_failed';
   if (!gotLock) return 'lock_held';
   const { kyselyRead } = await loadKyselyDb();
   const data = await listRecentlyVersionedModels(kyselyRead, {

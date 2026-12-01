@@ -137,6 +137,12 @@ describe('the personal hot-lead candidate list: the job writes what the on-deman
     packedSet.mockRejectedValue(new Error('cluster down'));
     expect(await refreshPersonalLeadCandidates()).toBe('write_failed');
   });
+  it('a lock command that throws is lock_failed, not lock_held, and writes nothing', async () => {
+    lock.mockRejectedValue(new Error('cluster down'));
+    expect(await refreshPersonalLeadCandidates()).toBe('lock_failed');
+    expect(lock.mock.calls).toEqual([[`cache-lock:${CANDIDATES_KEY}`, '1', 60]]);
+    expect(packedSet).not.toHaveBeenCalled();
+  });
 });
 
 describe('the models new-creators boards: the job writes what getNewCreatorUserIds writes', () => {
@@ -188,6 +194,13 @@ describe('the models new-creators boards: the job writes what getNewCreatorUserI
     packedSet.mockRejectedValue(new Error('cluster down'));
     expect(await refreshModelNewCreatorBoard('new_creators')).toBe('write_failed');
   });
+  it('a lock command that throws is lock_failed, not lock_held, and reads and writes nothing', async () => {
+    lock.mockRejectedValue(new Error('cluster down'));
+    expect(await refreshModelNewCreatorBoard('new_creators')).toBe('lock_failed');
+    expect(lock.mock.calls).toEqual([[`cache-lock:${BOARD_KEY}`, '1', 10]]);
+    expect(packedSet).not.toHaveBeenCalled();
+    expect(dbMock.dbRead.$queryRaw).not.toHaveBeenCalled();
+  });
 });
 
 async function counts() {
@@ -238,5 +251,29 @@ describe('the job counts each key by outcome', () => {
       'new-creators:new_creators-red|wrote': 1,
       'new-creators:new_creators-red|error': 1,
     });
+  });
+
+  it('a cache-cluster outage on the lock counts lock_failed on every key (seeded at 0), and the run succeeds', async () => {
+    const before = await counts();
+    for (const key of [
+      'personal-hot-lead-candidates',
+      'new-creators:new_creators',
+      'new-creators:new_creators-red',
+    ])
+      expect(before[`${key}|lock_failed`]).toBeGreaterThanOrEqual(0);
+    lock.mockRejectedValue(new Error('cluster down'));
+    await modelFeedCacheWritersJob.run({}).result;
+    const after = await counts();
+    const delta = Object.fromEntries(
+      Object.entries(after)
+        .map(([k, v]) => [k, v - (before[k] ?? 0)])
+        .filter(([, v]) => v !== 0)
+    );
+    expect(delta).toEqual({
+      'personal-hot-lead-candidates|lock_failed': 1,
+      'new-creators:new_creators|lock_failed': 1,
+      'new-creators:new_creators-red|lock_failed': 1,
+    });
+    expect(packedSet).not.toHaveBeenCalled();
   });
 });
