@@ -456,11 +456,10 @@ func (s *Server) v1ListCredential(ctx context.Context, r *http.Request) (context
 		user  *auth.SessionUser
 		err   error
 	)
-	if s.V1ListSignedIn {
-		class, user, err = s.Resolver.ListCredentialViewer(ctx, r)
-	} else {
-		class, err = s.Resolver.ListCredential(ctx, r)
-	}
+	// With V1ModelsServeOAuthKey a key the app never caches (an OAuth client's key, an `Access` token)
+	// is read from the primary as the app reads it, and decided as signed out (class uncacheable)
+	// instead of `bearer-key-uncacheable`; an own list is still handed back below.
+	class, user, err = s.Resolver.ListCredentialWith(ctx, r, auth.ListOptions{SignedIn: s.V1ListSignedIn, Uncacheable: s.V1ModelsServeOAuthKey})
 	s.Metrics.V1ModelsListKey.WithLabelValues(EndpointV1Models, class).Inc()
 	// A key with no ApiKey row (class miss): signed out with FEED_GO_V1_ANSWER_UNKNOWN_KEY, then decided
 	// below as any signed-out key (an own list still handed back).

@@ -15,6 +15,7 @@ vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 const MIGRATIONS = [
   '20261020120000_appeal_decision_record',
   '20271210120000_csam_comma_list_appeal_record',
+  '20271231210300_csam_scalar_listing_appeal_record',
 ].map((dir) =>
   path.resolve(
     __dirname,
@@ -276,6 +277,19 @@ describe('exclusions', () => {
   it('writes nothing for an image named in a report', async () => {
     await db.pg.query(`INSERT INTO "CsamReport" ("images") VALUES ($1)`, [
       JSON.stringify([{ id: 1 }, { id: IMAGE, hash: 'h' }]),
+    ]);
+    await decide('Rejected');
+
+    expect(await records()).toEqual([]);
+  });
+
+  it.each([
+    ['a bare id', (id: number) => [1, id]],
+    ['a bare string id', (id: number) => [String(id)]],
+    ['a string id', (id: number) => [{ id: String(id) }]],
+  ])('writes nothing for an image a report lists as %s', async (_, images) => {
+    await db.pg.query(`INSERT INTO "CsamReport" ("images") VALUES ($1)`, [
+      JSON.stringify(images(IMAGE)),
     ]);
     await decide('Rejected');
 

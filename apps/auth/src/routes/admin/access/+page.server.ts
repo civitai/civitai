@@ -5,6 +5,7 @@ import { banDisabledMarkKey } from '@civitai/auth/ban-disabled-mark';
 import { isSelfOnlyClientId } from '@civitai/auth/self-only-client';
 import { getRedis } from '$lib/server/redis';
 import { db } from '$lib/server/db/db';
+import { textArrayEquals } from '$lib/server/db/text-array';
 import type { AccessMode } from '$lib/server/oauth/access';
 import { logOAuthEvent } from '$lib/server/oauth/audit-log';
 import { APP_BLOCK_OAUTH_CLIENT_ID_PREFIX } from '$lib/server/oauth/block-guard';
@@ -98,7 +99,7 @@ async function updateClient(
   redirectUris?: string[]
 ) {
   let query = db.updateTable('OauthClient').set(values).where('id', '=', id);
-  if (redirectUris) query = query.where('redirectUris', '=', redirectUris);
+  if (redirectUris) query = query.where(textArrayEquals('redirectUris', redirectUris));
   if (scope !== 'any') query = query.where('userId', '=', SYSTEM_USER_ID);
   if (scope === 'confidential-system') query = query.where('isConfidential', '=', true);
   const updated = await query.returning('id').executeTakeFirst();
