@@ -16,7 +16,7 @@ import { IsClient } from '~/components/IsClient/IsClient';
 import { ModelsInfinite } from '~/components/Model/Infinite/ModelsInfinite';
 import { useQueryModels } from '~/components/Model/model.utils';
 import { NextLink } from '~/components/NextLink/NextLink';
-import { openFolderEditModal } from '~/components/Profile/Folders/folder-dialogs';
+import { openFolderEditModal } from '~/components/Dialog/triggers/folder-edit';
 import { folderUrl } from '~/components/Profile/Folders/folder.utils';
 import { UserProfileLayout } from '~/components/Profile/ProfileLayout2';
 import { ArticleSort, ImageSort, ModelSort } from '~/server/common/enums';

@@ -45,7 +45,14 @@ type ListInput struct {
 	AllowCommercialUse []string
 	PaidAccess         bool
 	SupportsGeneration bool
+	// Favorites, Hidden and Followed are the caller's own lists (booleanString each), read only with
+	// ListPorts.OwnList; otherwise `favorites` / `hidden` are the 401 and `followed` its fallback.
+	Favorites, Hidden, Followed bool
 }
+
+// ownList reports whether the query asks for one of the caller's own lists (a truthy `favorites`,
+// `hidden` or `followed`).
+func (in *ListInput) ownList() bool { return in.Favorites || in.Hidden || in.Followed }
 
 // ListPorts are the list filters served behind their own switch (Config.ServeAllowCommercialUse,
 // ServePaidAccess, ServeSupportsGeneration) on a public request, all off by default; a shadow sample
@@ -60,11 +67,18 @@ type ListPorts struct {
 	// issues.go): off, the input falls back with the reason it had before.
 	AnswerInputEnum, AnswerSort, AnswerSortRecentlyAdded, AnswerInputBool, AnswerIDs, AnswerQuery bool
 	ServeQueryCursor                                                                              bool
+	// OwnList: the request's caller was decided as one Node lets read its own lists
+	// (FEED_GO_V1_MODELS_SERVE_OWN_LIST, a public request only: the server's signedInViewer and scopedOwnList), so
+	// `favorites`, `hidden` and `followed` are read (ListInput.Favorites and the rest) instead of the
+	// authedOnly 401 and the `v1-models-followed` fallback.
+	OwnList bool
 }
 
 // lifts reports whether the unported key key is read under p.
 func (p ListPorts) lifts(key string) bool {
 	switch key {
+	case "favorites", "hidden", "followed":
+		return p.OwnList
 	case "allowCommercialUse":
 		return p.AllowCommercialUse
 	case "paidAccess":
@@ -222,6 +236,12 @@ func ParseList(raw string) (*ListInput, error) {
 // The server's own reads of a list query (its early 400 check, the headers' `nsfw`) parse it this way,
 // as ServeList does.
 func (d *Deps) ParseList(raw string, serving bool) (*ListInput, error) {
+	return d.ParseListOwn(raw, serving, false)
+}
+
+// ParseListOwn is ParseList for a public request whose caller the server decided may read its own
+// lists (ownList: ListPorts.OwnList). A shadow sample never is: ownList is read serving only.
+func (d *Deps) ParseListOwn(raw string, serving, ownList bool) (*ListInput, error) {
 	if !serving {
 		var p ListPorts
 		if d != nil {
@@ -231,9 +251,11 @@ func (d *Deps) ParseList(raw string, serving bool) (*ListInput, error) {
 		return ParseListWith(raw, p)
 	}
 	if d == nil {
-		return ParseList(raw)
+		return ParseListWith(raw, ListPorts{OwnList: ownList})
 	}
-	return ParseListWith(raw, d.Config.listPorts())
+	p := d.Config.listPorts()
+	p.OwnList = ownList
+	return ParseListWith(raw, p)
 }
 
 // ParseListWith is ParseList with the keys ports lifts read instead of falling back, and the input
@@ -254,7 +276,7 @@ func ParseListWith(raw string, ports ListPorts) (*ListInput, error) {
 	in := &ListInput{Limit: 100, Sort: SortHighestRated, Period: "AllTime", PeriodMode: "published", Query: params}
 	for _, p := range params {
 		switch {
-		case authedOnly[p.Key]:
+		case authedOnly[p.Key] && !ports.OwnList:
 			// authedOnlyOptions: a signed-out caller naming either is a 401, the handler's first check
 			// (before the schema, so whatever else the query holds), with the wrapper's headers.
 			return nil, nodeanswer.Wrap(fallback.New("v1-models-authed-only"), nodeanswer.Answer{
@@ -456,8 +478,39 @@ func (c *listIssues) read(in *ListInput, p feed.QueryParam) error {
 		if in.SupportsGeneration, err = c.boolParam(p.Key, v); err != nil {
 			return err
 		}
+	case "favorites", "hidden", "followed":
+		b, err := ownListBool(v)
+		if err != nil {
+			return err
+		}
+		switch p.Key {
+		case "favorites":
+			in.Favorites = b
+		case "hidden":
+			in.Hidden = b
+		default:
+			in.Followed = b
+		}
 	}
 	return nil
+}
+
+// OwnListValue is ownListBool for the server's own-list decision, which reads the keys' truthiness
+// before the port parses them.
+func OwnListValue(v []string) (bool, error) { return ownListBool(v) }
+
+// ownListBool reads an own-list key's booleanString. A value the schema rejects (a repeated key, a
+// string outside stringbool's) is not answered with the schema's 400 here:
+// `v1-models-own-list-input`.
+func ownListBool(v []string) (bool, error) {
+	if len(v) != 1 {
+		return false, fallback.New("v1-models-own-list-input")
+	}
+	b, ok := stringbool(v[0])
+	if !ok {
+		return false, fallback.New("v1-models-own-list-input")
+	}
+	return b, nil
 }
 
 // enumIssue records key's rejected-string issue for s when the schema's enum holds no s and enum
@@ -548,6 +601,10 @@ func parseTextSearch(in *ListInput, ports ListPorts) error {
 		return fallback.New("v1-models-query-encoding")
 	}
 	if in.Page > 0 {
+		if in.Favorites {
+			// The handler reads (and may create) the bookmark collections before this 400.
+			return fallback.New("v1-models-own-list-favorites-query-page")
+		}
 		fb := fallback.New("v1-models-query")
 		if !ports.AnswerQuery {
 			return fb

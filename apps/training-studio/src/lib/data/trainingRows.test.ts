@@ -8,6 +8,7 @@ import {
   epochArchiveParts,
   estimateArchiveTokenLength,
   namedDownloadUrl,
+  queueLines,
   runFileStem,
   workflowToDetail,
   workflowToRow,
@@ -548,4 +549,83 @@ it('reads checkpoint count, ecosystem and effective settings from Kohya runs', (
   });
   expect(detail!.dataset).toEqual([{ air: 'image-1', caption: 'ohwx, portrait' }]);
   expect(detail!.settings.negativePrompt).toBe('blurry');
+});
+
+describe('a run waiting for a trainer', () => {
+  const queued = (stepStatus: string, queuePosition?: Record<string, unknown>) =>
+    workflow({
+      status: 'scheduled',
+      steps: [
+        {
+          $type: 'training',
+          status: stepStatus,
+          queuePosition,
+          input: { engine: 'ai-toolkit', ecosystem: 'sdxl', epochs: 10 },
+          output: {
+            epochs: [{ epochNumber: 1, traceUrl: 'https://x/trace/1?sig=1', samples: [] }],
+          },
+        },
+      ],
+    });
+
+  it('carries its queue placement instead of reading as a starting trainer', () => {
+    const detail = workflowToDetail(
+      queued('unassigned', {
+        support: 'available',
+        precedingJobs: 4,
+        estimatedStartAt: '2026-12-01T15:30:00Z',
+      })
+    )!;
+    expect(detail.state).toBe('training');
+    expect(detail.queue).toEqual({
+      preparing: false,
+      precedingJobs: 4,
+      estimatedStartAt: '2026-12-01T15:30:00Z',
+      noWorker: false,
+    });
+  });
+
+  it('has no queue once the step is processing', () => {
+    expect(workflowToDetail(queued('processing'))!.queue).toBeUndefined();
+  });
+
+  it('has no queue while held for review', () => {
+    const held = workflow({
+      status: 'processing',
+      steps: [
+        {
+          $type: 'training',
+          status: 'unassigned',
+          input: { engine: 'ai-toolkit', ecosystem: 'sdxl' },
+          output: { moderationStatus: 'underReview', epochs: [] },
+        },
+      ],
+    });
+    expect(workflowToDetail(held)!.queue).toBeUndefined();
+  });
+
+  it('says no trainer is free, how many are ahead, and a future start only', () => {
+    const now = new Date('2026-12-01T12:00:00Z');
+    const lines = queueLines(
+      {
+        preparing: false,
+        noWorker: true,
+        precedingJobs: 1,
+        estimatedStartAt: '2026-12-01T11:00:00Z',
+      },
+      now
+    );
+    expect(lines.title).toBe('Queued — waiting for a free trainer');
+    expect(lines.details).toEqual([
+      'Every trainer that can run this model is busy right now.',
+      '1 training ahead of yours.',
+    ]);
+    const future = queueLines(
+      { preparing: true, noWorker: false, estimatedStartAt: '2026-12-01T13:00:00Z' },
+      now
+    );
+    expect(future.title).toBe('Getting the base model ready');
+    expect(future.details).toHaveLength(1);
+    expect(future.details[0]).toMatch(/^Estimated start: /);
+  });
 });
