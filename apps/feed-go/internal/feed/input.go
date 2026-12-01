@@ -217,7 +217,7 @@ func ParseGallery(m map[string]any, ports GalleryPorts) (*Input, error) {
 	if ports.Hidden {
 		unsupported = withoutKey(unsupported, "hidden")
 	}
-	if ports.Creator && false {
+	if ports.Creator {
 		unsupported = withoutKey(withoutKey(unsupported, "userId"), "username")
 	}
 	absent := trpcTransportKeys
