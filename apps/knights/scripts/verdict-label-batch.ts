@@ -4,7 +4,7 @@
  * - `... --limit 500 --apply --ids-out <file>`: write it; the file (created, never overwritten) lists each item it stamped,
  *   its outcome, its label's ref and the id of the label it wrote. It holds production ids: keep it outside the repo.
  * - `... --rerun-check <file>`: re-run exactly those items, rolled back; fails if any gets a label again.
- * - `... --print-undo <file>`: print the SQL that deletes the labels the apply wrote, by their refs. Connects to nothing.
+ * - `... --print-undo <file>`: print the SQL that deletes the labels the apply wrote, by their label ids. Connects to nothing.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { parse } from 'pg-connection-string';
