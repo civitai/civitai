@@ -2,7 +2,9 @@ import { PGlite } from '@electric-sql/pglite';
 import { readFileSync } from 'fs';
 import path from 'path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
+import { CacheTTL } from '~/server/common/constants';
 
 /**
  * The folder reads against real tables: per-type counts, which items a folder card shows, and who
@@ -17,9 +19,13 @@ vi.mock('~/server/db/kyselyDb', () => ({
   kyselyWrite: pgliteKysely(() => pg),
 }));
 
-const { getFolderSummaries, getProfileFolder, getFolderItems, getFoldersForItem } = await import(
-  '~/server/services/profile-folder-reads.service'
-);
+const {
+  getFolderSummaries,
+  getViewerFolderSummaries,
+  getProfileFolder,
+  getFolderItems,
+  getFoldersForItem,
+} = await import('~/server/services/profile-folder-reads.service');
 
 const MIGRATION = readFileSync(
   path.resolve(
@@ -73,6 +79,7 @@ const item = (id: number, column: 'modelId' | 'imageId' | 'articleId', extra = '
   );
 
 beforeEach(async () => {
+  installFakeCacheRedis();
   await pg.exec(`DELETE FROM "CollectionItem"; DELETE FROM "Collection";`);
   await pg.query(
     `INSERT INTO "Collection" (id, "userId", mode, read) VALUES
@@ -140,6 +147,45 @@ describe('getProfileFolder', () => {
     await expect(
       getProfileFolder({ folderId: FOLDER, userId: STRANGER, viewerId: STRANGER })
     ).rejects.toThrow(/not found/i);
+  });
+});
+
+describe('getViewerFolderSummaries', () => {
+  it('serves visitors a cached summary while the owner reads the folder live', async () => {
+    await item(1, 'modelId');
+    const visitorCount = async () =>
+      (await getViewerFolderSummaries([FOLDER], false)).get(FOLDER)?.counts.total;
+    expect(await visitorCount()).toBe(1);
+
+    await item(2, 'imageId');
+    expect(await visitorCount()).toBe(1);
+    expect((await getViewerFolderSummaries([FOLDER], true)).get(FOLDER)?.counts).toEqual({
+      Model: 1,
+      Image: 1,
+      Article: 0,
+      total: 2,
+    });
+    const visitorFolder = await getProfileFolder({
+      folderId: FOLDER,
+      userId: OWNER,
+      viewerId: STRANGER,
+    });
+    expect(visitorFolder.counts.total).toBe(1);
+    const ownerFolder = await getProfileFolder({
+      folderId: FOLDER,
+      userId: OWNER,
+      viewerId: OWNER,
+    });
+    expect(ownerFolder.counts.total).toBe(2);
+
+    // Nothing busts the cache, so its TTL is what bounds how far a visitor trails the folder.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + (CacheTTL.sm + 1) * 1000);
+      expect(await visitorCount()).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
