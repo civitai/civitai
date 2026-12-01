@@ -347,12 +347,14 @@ describe('the moderator preview carries every image with its level, overrides in
     await split.setRedSlots(LISTING_ID, { icon: 24, cover: 22 });
     const preview = await getListingPreviewForReview({ listingId: LISTING_ID });
     expect(preview?.media).toEqual({
-      icon: { imageId: 11, url: 'edge:a.png@256', nsfwLevel: PG },
-      cover: { imageId: 11, url: 'edge:a.png@1200', nsfwLevel: PG },
+      icon: { imageId: 11, url: 'edge:a.png@256', nsfwLevel: PG, videoUrl: null },
+      cover: { imageId: 11, url: 'edge:a.png@1200', nsfwLevel: PG, videoUrl: null },
       // Blocked is shown to the moderator (as attached) — it is the reviewer's to reject.
-      redIcon: { imageId: 24, url: 'edge:rb.png@256', nsfwLevel: R },
-      redCover: { imageId: 22, url: 'edge:rc.png@1200', nsfwLevel: XXX },
-      screenshots: [{ imageId: 13, url: 'edge:c.png@1200', nsfwLevel: PG13, caption: 'cap-0' }],
+      redIcon: { imageId: 24, url: 'edge:rb.png@256', nsfwLevel: R, videoUrl: null },
+      redCover: { imageId: 22, url: 'edge:rc.png@1200', nsfwLevel: XXX, videoUrl: null },
+      screenshots: [
+        { imageId: 13, url: 'edge:c.png@1200', nsfwLevel: PG13, caption: 'cap-0', videoUrl: null },
+      ],
     });
     // Read through the WRITE client, like the rest of the review's media state.
     expect(redStatements.dbWrite).toBeGreaterThan(0);

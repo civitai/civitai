@@ -62,7 +62,7 @@ import {
 
 /** Pinned literally, not imported: the wording is the contract under test. */
 const ANIMATED_REFUSAL =
-  "animated images can't be used as listing media — upload a still PNG, JPEG or WebP";
+  "animated images can't be used as listing media — upload a still PNG, JPEG or WebP, or an MP4 or WebM video for an animated cover";
 
 // ---------------------------------------------------------------------------
 // A minimal object store the real probe + head talk to.

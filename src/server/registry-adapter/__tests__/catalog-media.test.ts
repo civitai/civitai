@@ -7,6 +7,7 @@ import { listingIconUrl } from '~/server/services/blocks/listing-media-url';
 /** A scanned, unflagged image at `nsfwLevel`, stored at `url`. */
 const icon = (url: string, nsfwLevel: number): ListingMediaImage => ({
   url,
+  type: 'image',
   nsfwLevel,
   ingestion: 'Scanned',
   needsReview: null,
