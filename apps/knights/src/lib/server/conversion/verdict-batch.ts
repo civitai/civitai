@@ -119,11 +119,12 @@ export async function runVerdictBatch(
           throw new Error('rerun-check: a re-run wrote a label for an item the apply had done');
       }
       if (mode !== 'apply') throw new Rollback();
-      onStamped?.(
-        batch.taken.flatMap((t) =>
-          t.outcome === 'failed' ? [] : [{ itemId: t.itemId, outcome: t.outcome, ref: t.ref }]
-        )
+      const stamped: StampedItem[] = batch.taken.flatMap((t) =>
+        t.outcome === 'failed' ? [] : [{ itemId: t.itemId, outcome: t.outcome, ref: t.ref }]
       );
+      // A file the re-run check and the undo could not read back is not written, and the batch not kept.
+      parseBatchFile(formatBatchFile(stamped));
+      onStamped?.(stamped);
     });
   } catch (error) {
     if (!(error instanceof Rollback)) throw error;

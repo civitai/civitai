@@ -508,6 +508,16 @@ describe('runVerdictBatch', () => {
     expect(await stamped()).toBe(0);
   });
 
+  it('keeps nothing from an apply whose batch file could not be read back', async () => {
+    await item(101, "8'");
+
+    await expect(runVerdictBatch(db, { mode: 'apply', limit: 1 })).rejects.toThrow(
+      'not a batch file line'
+    );
+    expect(await verdictLabels()).toEqual([]);
+    expect(await stamped()).toBe(0);
+  });
+
   it('reports no control when the batch writes nothing', async () => {
     await item(101, '8');
     await pg.exec(`UPDATE "Image" SET "needsReview" = 'poi' WHERE "id" = 101`);
