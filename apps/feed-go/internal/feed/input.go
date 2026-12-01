@@ -250,7 +250,7 @@ func ParseGallery(m map[string]any, ports GalleryPorts) (*Input, error) {
 	if ports.Creator {
 		unsupported = withoutKey(withoutKey(unsupported, "userId"), "username")
 	}
-	if ports.FilterKeys && false {
+	if ports.FilterKeys {
 		for _, k := range galleryFilterKeys {
 			unsupported = withoutKey(unsupported, k)
 		}
