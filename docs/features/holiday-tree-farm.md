@@ -63,7 +63,7 @@ CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
    run, then the scoped drift check in `.claude/rules/database.md`). Done for 2026: dev and prod.
 2. Deploy with `treeFarm2026Line` off.
 3. `tree-farm.concurrency.pg.test.ts` passes in CI (placers racing for the last slot, one placer on
-   two trees at once). Shipping once is held by two guards and is checked by the tester pass in 5.
+   two trees at once, a tree claimed twice publishing once).
 4. Switch `treeFarm2026Line` on and watch the line's health on `treeFarm.getLine` (moderators).
 5. Testers fill a tree: the 21st ornament is refused, the tree ships, Fresh Trees holds it, the slot
    refills.

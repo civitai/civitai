@@ -4,6 +4,7 @@ import { PrismaClient } from '@prisma/client';
 import { Client } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 
 /**
  * placeOrnament's two race guards on a real Postgres (docs/features/holiday-tree-farm.md): the
@@ -30,8 +31,19 @@ vi.mock('~/server/events/event-access', async (importOriginal) => ({
 vi.mock('~/server/services/placement-moderation.service', () => ({
   assertCanPlace: async () => undefined,
 }));
+// The scan gate's own predicate is tested where it lives; here every tree image passes it.
+vi.mock('~/server/selectors/placement-image.selector', () => ({
+  publishedPlacementImageWhere: () => ({}),
+}));
+const { afterPostPublish } = vi.hoisted(() => ({ afterPostPublish: vi.fn(async () => undefined) }));
+vi.mock('~/server/services/post.service', () => ({
+  afterPostPublish,
+  addPostImage: vi.fn(),
+  createPost: vi.fn(),
+}));
 
 const { placeOrnament } = await import('~/server/events/tree-farm/tree-farm.service');
+const { shipDueTrees } = await import('~/server/events/tree-farm/line.service');
 const { TREE_CAPACITY, TREE_FARM_2026_EVENT: EVENT } = await import(
   '~/shared/constants/treefarm2026.constants'
 );
@@ -46,9 +58,15 @@ const MIGRATION = path.resolve(
   __dirname,
   '../../../../../packages/civitai-db-schema/prisma/migrations/20271231181500_event_tree/migration.sql'
 );
-// The parts of the real schema placeOrnament touches.
+// The parts of the real schema placeOrnament and the ship path touch.
 const PREREQUISITES = `
   CREATE TYPE "CosmeticType" AS ENUM ('Sticker');
+  CREATE TYPE "CollectionItemStatus" AS ENUM ('ACCEPTED', 'REVIEW', 'REJECTED');
+  CREATE TABLE "Post" (id INTEGER PRIMARY KEY, "publishedAt" TIMESTAMP(3));
+  CREATE TABLE "CollectionItem" (
+    id SERIAL PRIMARY KEY, "collectionId" INTEGER NOT NULL, "imageId" INTEGER,
+    "addedById" INTEGER, status "CollectionItemStatus" NOT NULL
+  );
   CREATE TABLE "User" (
     id INTEGER PRIMARY KEY, "bannedAt" TIMESTAMP(3), "deletedAt" TIMESTAMP(3),
     flags INTEGER NOT NULL DEFAULT 0, meta JSONB NOT NULL DEFAULT '{}', muted BOOLEAN DEFAULT false
@@ -113,7 +131,9 @@ describe.skipIf(!URL_BASE)('Tree Farm races on Postgres', () => {
   });
 
   beforeEach(async () => {
-    await sql.query(`TRUNCATE "EventTree", "Placement", "Image" RESTART IDENTITY`);
+    await sql.query(
+      `TRUNCATE "EventTree", "Placement", "Image", "Post", "CollectionItem" RESTART IDENTITY`
+    );
     // Every dbWrite call the code under test makes goes to this real Postgres.
     const w = dbMock.dbWrite;
     w.$queryRaw.mockImplementation(((...a: Parameters<typeof prisma.$queryRaw>) =>
@@ -122,6 +142,11 @@ describe.skipIf(!URL_BASE)('Tree Farm races on Postgres', () => {
       prisma.$executeRaw(...a)) as never);
     w.$transaction.mockImplementation(((fn: never, opts: never) =>
       prisma.$transaction(fn, opts)) as never);
+    w.image.findFirst.mockImplementation(((a: never) => prisma.image.findFirst(a)) as never);
+    // The Fresh Trees collection id, as the line caches it; the collection is not in this schema.
+    redisMock.redis.get.mockImplementation((async (key: string) =>
+      key === `${EVENT}:line:fresh-trees` ? '77' : null) as never);
+    afterPostPublish.mockClear();
   });
 
   /** A tree on the line in `slot`, already holding `ornaments` hung by other players. */
@@ -173,5 +198,22 @@ describe.skipIf(!URL_BASE)('Tree Farm races on Postgres', () => {
 
     expect(outcomes.filter((o) => o.status === 'fulfilled')).toHaveLength(1);
     expect(await count(`SELECT count(*) AS n FROM "Placement" WHERE "placerId" = 1`)).toBe(1);
+  });
+
+  // Deterministic, not a race: the state a second caller is in when it claimed the tree before the
+  // first finished. publishTree's own guard (shipDoneAt) must keep that to one publish.
+  it('publishes a shipped tree once, even when it is claimed a second time', async () => {
+    const imageId = await treeWith(0, TREE_CAPACITY);
+    await sql.query(`INSERT INTO "Post" (id) VALUES (${imageId})`);
+    const loadedIn = `status = 'full', "postId" = ${imageId}, "fullAt" = now() - interval '5 minutes'`;
+    await sql.query(`UPDATE "EventTree" SET ${loadedIn}`);
+
+    await shipDueTrees();
+    await sql.query(`UPDATE "EventTree" SET ${loadedIn}, slot = 0`);
+    await shipDueTrees();
+
+    expect(afterPostPublish).toHaveBeenCalledTimes(1);
+    expect(await count(`SELECT count(*) AS n FROM "CollectionItem"`)).toBe(1);
+    expect((await sql.query(`SELECT status FROM "EventTree"`)).rows[0].status).toBe('shipped');
   });
 });
