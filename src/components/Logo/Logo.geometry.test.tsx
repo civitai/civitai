@@ -4,11 +4,21 @@
  */
 import '@mantine/core/styles.css';
 import { afterAll, describe, expect, test, vi } from 'vitest';
-import { renderWithProviders, nextLayout, withReducedMotion } from '../../../test/geometry-setup';
+import {
+  renderWithProviders as renderWithAppProviders,
+  nextLayout,
+  withReducedMotion,
+} from '../../../test/geometry-setup';
+import { ScriptedTrpcNetwork } from '../../../test/scriptedTrpcNetwork';
 import { getHoliday, Logo, LogoVariant } from '~/components/Logo/Logo';
 
-// The Twitch badge beside the logo asks tRPC whether the stream is live.
-vi.mock('~/hooks/useIsLive', () => ({ useIsLive: () => false }));
+// The Twitch badge beside the logo asks tRPC whether the stream is live; it is not.
+const renderWithProviders = (ui: React.ReactElement) =>
+  renderWithAppProviders(
+    <ScriptedTrpcNetwork answer={(path) => (path === 'system.getLiveNow' ? false : undefined)}>
+      {ui}
+    </ScriptedTrpcNetwork>
+  );
 
 // Logo reads the date once, when its module loads; fix it to a Christmas day before that import.
 vi.hoisted(() => {
