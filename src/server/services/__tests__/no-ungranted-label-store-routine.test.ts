@@ -17,6 +17,20 @@ const APP_EXECUTABLE = new Set([
   'text_hash',
 ]);
 
+/**
+ * Print-only files: SQL an operator runs by hand under a role that holds the routine; the file imports no database
+ * client and executes nothing. Pinned to file and routine, so an app call to the same routine elsewhere still fails.
+ */
+const HAND_RUN_SQL = [
+  // The verdict batch undo (`--print-undo`), docs/features/label-store.md.
+  {
+    file: 'apps/knights/src/lib/server/conversion/verdict-batch-undo.ts',
+    routine: 'refresh_consensus',
+  },
+];
+const isHandRun = (c: { file: string; routine: string }) =>
+  HAND_RUN_SQL.some((h) => h.file === c.file && h.routine === c.routine);
+
 const ROOT = path.resolve(__dirname, '../../../..');
 const SCANNED = ['src', 'apps', 'packages'];
 const SKIPPED_DIRS = new Set(['node_modules', 'migrations', 'dist', 'build', 'coverage']);
@@ -90,6 +104,12 @@ describe('🔴 app code calls only the allowlisted label_store routines', () => 
   });
 
   it('calls no routine outside the allowlist', () => {
-    expect(calls.filter((c) => !APP_EXECUTABLE.has(c.routine))).toEqual([]);
+    expect(calls.filter((c) => !APP_EXECUTABLE.has(c.routine) && !isHandRun(c))).toEqual([]);
+  });
+
+  it('exempts only hand-run SQL that is still there', () => {
+    expect(
+      HAND_RUN_SQL.filter((h) => !calls.some((c) => c.file === h.file && c.routine === h.routine))
+    ).toEqual([]);
   });
 });
