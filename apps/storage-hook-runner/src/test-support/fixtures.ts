@@ -1,5 +1,5 @@
 import { createHash, createHmac } from 'node:crypto';
-import type { HookInput } from '../contract.ts';
+import type { HookInput, ReadDoc, ReadInput } from '../contract.ts';
 
 export const SECRET = 'test-secret-0123456789abcdef0123456789abcdef';
 
@@ -96,3 +96,47 @@ export default defineRemixApp({
     return images;
   },
 });`;
+
+/** A stored document of a read page. Keys, versions and times differ per index. */
+export function readDoc(i: number, over: Partial<ReadDoc> = {}): ReadDoc {
+  return {
+    key: `doc-${i}-${(i * 7919).toString(36)}`,
+    body: { title: `title ${i}`, n: i },
+    version: 10 + i,
+    createdAt: new Date(Date.UTC(2026, 0, 1 + (i % 28))).toISOString(),
+    updatedAt: new Date(Date.UTC(2026, 1, 1 + (i % 28), 12)).toISOString(),
+    author: i % 2 ? { kind: 'app' } : { kind: 'user', isViewer: i % 4 === 0 },
+    ...over,
+  };
+}
+
+/** A signed `POST /v1/read` body for `source` over `docs`, every top-level field consistent. */
+export function readBody(
+  source: string,
+  opts: {
+    docs?: ReadDoc[];
+    input?: Partial<Omit<ReadInput, 'docs'>>;
+    ts?: number;
+    timeoutMs?: number;
+    sha256?: string;
+  } = {}
+) {
+  const input: ReadInput = {
+    op: 'read',
+    collection: 'notes',
+    app: { blockId: 'app-read-demo' },
+    from: null,
+    viewer: { userId: 5151 },
+    docs: opts.docs ?? [readDoc(1), readDoc(2), readDoc(3)],
+    ...opts.input,
+  };
+  return {
+    ts: opts.ts ?? Math.floor(Date.now() / 1000),
+    appId: input.app.blockId,
+    collection: input.collection,
+    sha256: opts.sha256 ?? sha256(source),
+    source,
+    ...(opts.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
+    input,
+  };
+}

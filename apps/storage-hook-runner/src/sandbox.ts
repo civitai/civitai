@@ -133,17 +133,22 @@ export class QuickJSInstance {
     return new QuickJSInstance(() => instantiate(compiled));
   }
 
-  async evaluate(args: EvaluateArgs): Promise<SandboxOutput> {
+  evaluate(args: EvaluateArgs): Promise<SandboxOutput> {
+    return this.use((qjs) => evaluateHookOn(qjs, args));
+  }
+
+  /** Runs one call (`call` makes its own fresh runtime, e.g. through `evaluateOn`) on the instance. */
+  async use<T extends { poisoned: boolean }>(call: (qjs: QuickJSWASMModule) => T): Promise<T> {
     if (!this.current) {
       this.created++;
       this.current = this.create();
     }
-    let out: SandboxOutput;
+    let out: T;
     try {
       // Inside the try: a rejected instantiation must be dropped too, or every later call would
       // await the same rejected promise and the worker would answer 500 forever.
       const qjs = await this.current;
-      out = evaluateHookOn(qjs, args);
+      out = call(qjs);
     } catch (err) {
       // Instantiation failed, the runtime or context could not be created, or disposal failed
       // (SandboxDisposeError): a runner fault, never the hook's. Start the next call on a new
@@ -218,7 +223,7 @@ export function evaluateOn<R>(
   let result: R | HookResult | undefined;
   let poisoned = false;
   let disposeFailed = false;
-  let setupError: SandboxSetupError | null = null;
+  let runnerError: SandboxSetupError | SandboxDisposeError | null = null;
   try {
     result = body({
       rt,
@@ -233,8 +238,10 @@ export function evaluateOn<R>(
     // and the hook carries on. Whatever it then returned, past its deadline, is a timeout.
     if (interrupted) result = fault('timeout', 'interrupted at the deadline');
   } catch (err) {
-    if (err instanceof SandboxSetupError) {
-      setupError = err;
+    // A body that disposes handles as it goes (a read page, per document) reports a failed
+    // dispose the same way: a runner fault (the throw below makes the caller replace the instance).
+    if (err instanceof SandboxSetupError || err instanceof SandboxDisposeError) {
+      runnerError = err;
     } else {
       // A throw out of the WASM boundary itself (a host stack overflow, a WASM trap). The
       // instance's state is unknown from here: the caller replaces it.
@@ -258,7 +265,7 @@ export function evaluateOn<R>(
       disposeFailed = true;
     }
   }
-  if (setupError) throw setupError;
+  if (runnerError) throw runnerError;
   if (disposeFailed) throw new SandboxDisposeError('disposing the call failed');
   return { result: result as R | HookResult, elapsedMs: performance.now() - start, poisoned };
 }

@@ -77,8 +77,8 @@ export const REMIX_REPLAY_OVERHEAD_MS = 30;
 export const REMIX_INSTANCE_ALLOWANCE_MS = 50;
 
 /**
- * How long a remix app is refused (423 `quarantined`) after the backstop terminated a worker
- * running one of its calls. In-process: each pod keeps its own list.
+ * How long a remix app (or a read hook) is refused (423 `quarantined`) after the backstop
+ * terminated a worker running one of its calls. In-process: each pod keeps its own list.
  */
 export const REMIX_QUARANTINE_MS = 10 * 60 * 1000;
 
@@ -88,6 +88,50 @@ export function remixBudgetMs(replays: number): number {
     replays * (REMIX_REPLAY_TIMEOUT_MS + REMIX_REPLAY_OVERHEAD_MS) + REMIX_INSTANCE_ALLOWANCE_MS
   );
 }
+
+/** Documents one read page carries: a get is a page of 1, a list page up to this many. */
+export const MAX_READ_DOCS = 100;
+
+/**
+ * A read hook's output body, serialised inside the VM, at most this many UTF-16 units. A stored
+ * document is at most 64 KiB of UTF-8, and UTF-8 never takes fewer bytes than UTF-16 takes units,
+ * so a hook that returns a stored body unchanged always fits.
+ */
+export const MAX_READ_BODY_CHARS = 64 * 1024;
+
+/**
+ * Each document's share of a read page's deadline beyond `timeoutMs`: building its input,
+ * parsing it inside the VM, serialising the output and disposing its handles.
+ */
+export const READ_DOC_OVERHEAD_MS = 1;
+
+/**
+ * A read page's share of the backstop for the work outside its armed deadline: runtime setup, the
+ * compile-only pass and the compile allowance, and disposal.
+ */
+export const READ_SETUP_MS = 30;
+
+/** The deadline armed for a whole read page (one deadline, not one per document). */
+export function readDeadlineMs(timeoutMs: number, docs: number): number {
+  return timeoutMs + docs * READ_DOC_OVERHEAD_MS;
+}
+
+/** A read page's budget, before the backstop's margin. */
+export function readBudgetMs(timeoutMs: number, docs: number): number {
+  return readDeadlineMs(timeoutMs, docs) + READ_SETUP_MS;
+}
+
+/**
+ * The per-app cap in read mode: a page of 100 documents holds a worker for up to
+ * `readBudgetMs(500, 100) + BACKSTOP_MS`, and a list page is one call, so one app gets 8.
+ */
+export const READ_DEFAULT_MAX_PER_APP = 8;
+
+/**
+ * Request body cap in read mode: 64 KiB of source plus 100 documents of up to 64 KiB each with
+ * their metadata, plus envelope. Read mode only; check and remix keep MAX_BODY_BYTES.
+ */
+export const MAX_READ_BODY_BYTES = 8 * 1024 * 1024;
 
 /** Hook source size cap (UTF-8 bytes), matching the manifest-side cap. */
 export const MAX_SOURCE_BYTES = 64 * 1024;

@@ -26,8 +26,16 @@ describe('loadConfig', () => {
     ['another value', 'both'],
   ])('refuses a RUNNER_MODE that is %s', (_what, mode) => {
     expect(() => loadConfig({ STORAGE_HOOK_RUNNER_SECRET: secret, RUNNER_MODE: mode })).toThrow(
-      'RUNNER_MODE must be check or remix'
+      'RUNNER_MODE must be check, remix or read'
     );
+  });
+
+  it('accepts RUNNER_MODE=read, and MAX_PER_APP defaults to 8 there, whatever MAX_QUEUE is', () => {
+    const read = { STORAGE_HOOK_RUNNER_SECRET: secret, RUNNER_MODE: 'read', MAX_QUEUE: '100' };
+    expect(loadConfig(read)).toMatchObject({ mode: 'read', maxPerApp: 8 });
+    // POSITIVE CONTROL: the same queue in check mode keeps a quarter of it.
+    expect(loadConfig({ ...read, RUNNER_MODE: 'check' }).maxPerApp).toBe(25);
+    expect(loadConfig({ ...read, MAX_PER_APP: '3' }).maxPerApp).toBe(3);
   });
 
   it('MAX_PER_APP defaults to 4 in remix mode, whatever MAX_QUEUE is', () => {

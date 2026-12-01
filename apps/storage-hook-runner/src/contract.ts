@@ -3,6 +3,7 @@ import {
   MAX_REMIX_ANSWER_CHARS,
   MAX_REMIX_BRANCHES,
   MAX_REMIX_EFFECTS,
+  MAX_READ_DOCS,
   TIMEOUT_DEFAULT_MS,
   TIMEOUT_MAX_MS,
   TIMEOUT_MIN_MS,
@@ -128,6 +129,57 @@ export const RemixReplayRequest = z.strictObject({
     }),
 });
 export type RemixReplayRequest = z.infer<typeof RemixReplayRequest>;
+
+/** One stored document of a read page, as the read path loaded it. */
+export const ReadDoc = z.strictObject({
+  key: z.string().min(1).max(200),
+  /** The stored document's data. */
+  body: z.record(z.string(), z.unknown()),
+  version: z.number().int().nonnegative(),
+  /** ISO 8601 (`Date.prototype.toISOString`). */
+  createdAt: z.iso.datetime(),
+  updatedAt: z.iso.datetime(),
+  author: z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('user'), isViewer: z.boolean() }),
+    z.strictObject({ kind: z.literal('app') }),
+  ]),
+  /** On a viewer-keyed collection only, as on a write. */
+  parent: z.string().min(1).max(96).nullable().optional(),
+});
+export type ReadDoc = z.infer<typeof ReadDoc>;
+
+/** One page of a read: a get is a page of one document, a list page up to MAX_READ_DOCS. */
+export const ReadInput = z.strictObject({
+  op: z.literal('read'),
+  collection: Name,
+  app: z.strictObject({ blockId: Name }),
+  /** The importing app's blockId on a `?from=` read, else null. */
+  from: Name.nullable(),
+  /** null for a signed-out viewer. */
+  viewer: z.strictObject({ userId: z.number().int().nullable() }),
+  docs: z.array(ReadDoc).min(1).max(MAX_READ_DOCS),
+});
+export type ReadInput = z.infer<typeof ReadInput>;
+
+/**
+ * The wire contract of `POST /v1/read`, strict like `/v1/check`'s: an unknown or missing field is
+ * a 400, which the caller treats as the whole page unavailable (fail closed).
+ */
+export const ReadRequest = z
+  .strictObject({
+    ts: z.number().int(),
+    appId: Name,
+    collection: Name,
+    sha256: z.string().regex(/^[0-9a-f]{64}$/),
+    source: z.string(),
+    /** Clamped to [TIMEOUT_MIN_MS, TIMEOUT_MAX_MS]; default TIMEOUT_DEFAULT_MS. For the page. */
+    timeoutMs: z.number().finite().optional(),
+    input: ReadInput,
+  })
+  .refine((r) => r.input.collection === r.collection && r.input.app.blockId === r.appId, {
+    message: 'input.collection / input.app.blockId must match collection / appId',
+  });
+export type ReadRequest = z.infer<typeof ReadRequest>;
 
 export function clampTimeout(ms: number | undefined): number {
   if (ms === undefined) return TIMEOUT_DEFAULT_MS;
