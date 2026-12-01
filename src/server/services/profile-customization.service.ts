@@ -8,6 +8,7 @@ import * as z from 'zod';
 import type { ShowcaseItemSchema } from '~/server/schema/user-profile.schema';
 import {
   pageThemeOrNull,
+  pageThemeSetsChange,
   profilePageThemeSchema,
   profilePinnedItemsLimit,
   showcaseItemSchema,
@@ -82,18 +83,8 @@ export async function assertPageCustomizationAllowed({
     storedId: number | null | undefined
   ) => !!image && image.id !== storedId;
   // A theme colour counts as set only where it differs from what is stored for that theme.
-  const setsTheme = (next: UserProfileUpdateSchema['pageTheme'], storedRaw: unknown) => {
-    const storedTheme = parsePageTheme(storedRaw);
-    return (
-      (['dark', 'light'] as const).some((mode) => {
-        const value = next?.[mode];
-        const prev = storedTheme?.[mode];
-        return !!value && (value.color !== prev?.color || value.opacity !== prev?.opacity);
-      }) ||
-      (!!next?.sidebar && next.sidebar.color !== storedTheme?.sidebar?.color) ||
-      (!!next?.reactions && next.reactions.opacity !== storedTheme?.reactions?.opacity)
-    );
-  };
+  const setsTheme = (next: UserProfileUpdateSchema['pageTheme'], storedRaw: unknown) =>
+    pageThemeSetsChange(next, parsePageTheme(storedRaw));
 
   const raises =
     setsImage(backgroundImage, stored?.backgroundImageId) ||

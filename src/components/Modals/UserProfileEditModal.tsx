@@ -42,11 +42,7 @@ import remarkGfm from 'remark-gfm';
 import { CardColorPicker } from '~/components/Profile/CardColorPicker';
 import { SidebarColorPicker } from '~/components/Profile/SidebarColorPicker';
 import { CREATOR_STUDIO_URL } from '~/shared/constants/creator-studio.constants';
-import {
-  pageThemeOrNull,
-  profileAboutMaxLength,
-  profileReactionsOpacityMin,
-} from '~/server/schema/user-profile.schema';
+import { pageThemeOrNull, profileReactionsOpacityMin } from '~/server/schema/user-profile.schema';
 import type { ProfilePageTheme } from '~/server/schema/user-profile.schema';
 import type {
   ProfileSectionSchema,
