@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { PAYMENT_REFUND_ACTIVITY_PREFIX } from '~/shared/constants/creator-program.constants';
 
 const positive = z.number().positive();
 
@@ -61,7 +62,7 @@ export type CreatorMetrics = {
   account: {
     muted: boolean;
     pendingRestriction: boolean;
-    /** A payment of theirs was refunded or charged back in the last 120 days. */
+    /** A payment of theirs was refunded or charged back recently (`REFUNDED_PAYMENT_SQL`). */
     refundedPayment?: boolean;
   };
 };
@@ -133,3 +134,14 @@ export function evaluateCreator(metrics: CreatorMetrics, ctx: BatchContext) {
 
   return fired;
 }
+
+/**
+ * Whether user `u` had a payment refunded or a dispute lost recently, from their `ModActivity`
+ * history. Stripe accepts disputes for up to 120 days after a charge.
+ */
+export const REFUNDED_PAYMENT_SQL = `EXISTS (
+  SELECT 1 FROM "ModActivity" m
+  WHERE m."entityType" = 'user' AND m."entityId" = u.id
+    AND m."createdAt" > now() - interval '120 days'
+    AND (m.activity LIKE '${PAYMENT_REFUND_ACTIVITY_PREFIX}%' OR m.activity LIKE 'chargeback:%')
+)`;

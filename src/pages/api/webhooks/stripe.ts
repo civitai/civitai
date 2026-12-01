@@ -673,9 +673,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
                 })
               );
             }
-            // Bought Buzz is bankable, and a refund takes none of it back: the Creator Program's
-            // pre-payout review flags the payer (`refundedPayment`). A lost dispute is already on
-            // their history as its `chargeback:` row.
+            // A refund takes back none of the bought Buzz, so record it for the pre-payout review.
+            // A lost dispute already writes its `chargeback:` row.
             if (reason === 'refund' && paymentIntentLoaded)
               await attempt('payer-refund-record', () =>
                 recordPayerRefund({ customerId, paymentIntentId })
