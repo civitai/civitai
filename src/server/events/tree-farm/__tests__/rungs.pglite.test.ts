@@ -8,7 +8,7 @@ import {
   TREE_FARM_CLAIM_END,
   TREE_FARM_MILESTONES,
 } from '~/server/events/tree-farm/boards.service';
-import { isCosmeticWindowOpen } from '~/server/services/cosmetic.service';
+import { isCosmeticAvailable, isCosmeticWindowOpen } from '~/server/services/cosmetic.service';
 import {
   TREE_FARM_2026_EVENT as EVENT,
   TREE_FARM_2026_STARTS_AT as START,
@@ -102,6 +102,8 @@ beforeEach(async () => {
   }
   dbMock.dbRead.userCosmetic.findMany.mockImplementation(((args: never) =>
     h.prisma.userCosmetic.findMany(args)) as never);
+  dbMock.dbRead.cosmetic.findUnique.mockImplementation(((args: never) =>
+    h.prisma.cosmetic.findUnique(args)) as never);
 
   await h.pg.exec(`TRUNCATE "User", "EventTree", "Placement", "Cosmetic", "UserCosmetic"`);
   await h.pg.exec(`INSERT INTO "User" (id) VALUES (${PARTICIPANT}), (${BYSTANDER})`);
@@ -192,5 +194,16 @@ describe('getMyTreeFarmMilestones', () => {
       [idOf(0)]
     );
     expect((await getMyTreeFarmMilestones(PARTICIPANT))[0].claimable).toBe(false);
+  });
+});
+
+// The claim itself (user.claimCosmetic's check) on an opened rung, and the page agreeing with it.
+describe('isCosmeticAvailable on an opened rung', () => {
+  it('lets a participant claim and refuses a bystander', async () => {
+    await openReachedRungs(FIRST.at, AFTER_START);
+    expect(await isCosmeticAvailable(idOf(0), PARTICIPANT)).toBe(true);
+    expect(await isCosmeticAvailable(idOf(0), BYSTANDER)).toBe(false);
+    const [page] = await getMyTreeFarmMilestones(PARTICIPANT);
+    expect(page.claimable).toBe(true);
   });
 });

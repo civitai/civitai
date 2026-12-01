@@ -27,9 +27,8 @@ const START = TREE_FARM_2026_STARTS_AT;
 export const TREE_FARM_CLAIM_END = new Date('2027-01-08T00:00:00.000Z');
 
 /**
- * The community-goal ladder (Justin, 11/30): each rung opens its cosmetic for claiming once that many
- * trees have shipped since the start. Thresholds are placeholders Justin tunes after day-one pace.
- * Cosmetics are found by exact name (the cosmetics seat's stable names), never by id.
+ * Community-goal ladder: each rung opens its cosmetic for claiming once that many trees have shipped
+ * since the start. Cosmetics are found by exact name, never by id.
  */
 export const TREE_FARM_MILESTONES = [
   { id: 'badge', at: 50, cosmeticName: 'Tree Farm Badge' },
@@ -246,22 +245,29 @@ export async function openReachedRungs(treesShipped: number, now: Date) {
   return opened;
 }
 
+const treeFarmGates = {
+  machineryOn: async () => !!(await getFeatureFlagsAsync({})).treeFarm2026Line,
+  // Fully on, not just for testers: a rung, once opened, grants for good.
+  launched: async () => {
+    const fliptKey = getFeatureFliptKey('treeFarm2026');
+    return !!fliptKey && (await isFliptPublic(fliptKey));
+  },
+};
+
 /**
  * The tree-farm-boards job. Boards and goal run while the machinery flag is on (it stays off until the
  * EventTree migration is applied) from a day before the start until the claim window closes. Opening
  * rungs also needs `treeFarm2026` fully on: a no-user evaluation never matches the tester segment.
  */
-export async function refreshTreeFarmBoards(now = new Date()) {
+export async function refreshTreeFarmBoards(now = new Date(), gates = treeFarmGates) {
   const from = new Date(START.getTime() - 24 * 60 * 60 * 1000);
   if (now < from || now >= TREE_FARM_CLAIM_END) return { skipped: 'outside window' };
-  if (!(await getFeatureFlagsAsync({})).treeFarm2026Line) return { skipped: 'machinery off' };
+  if (!(await gates.machineryOn())) return { skipped: 'machinery off' };
 
   const started = Date.now();
   const { treesShipped, rows } = await readCounts();
   await writeBoards(rows, treesShipped);
-  const fliptKey = getFeatureFliptKey('treeFarm2026');
-  const opened =
-    fliptKey && (await isFliptPublic(fliptKey)) ? await openReachedRungs(treesShipped, now) : [];
+  const opened = (await gates.launched()) ? await openReachedRungs(treesShipped, now) : [];
   const ms = Date.now() - started;
   if (ms > 30_000) logToAxiom({ type: 'warning', name: 'tree-farm-boards-slow', payload: { ms } });
   return { treesShipped, players: rows.length, opened, ms };
