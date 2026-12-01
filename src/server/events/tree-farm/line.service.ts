@@ -2,7 +2,7 @@ import { getWorkflow, submitWorkflow } from '@civitai/orchestration-client';
 import type { ImageBlob, WorkflowStep } from '@civitai/orchestration-client';
 import { Prisma } from '@prisma/client';
 import { constants } from '~/server/common/constants';
-import { dbWrite } from '~/server/db/client';
+import { dbRead, dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { redis } from '~/server/redis/client';
 import { claimOnce } from '~/server/redis/claim-once';
@@ -272,6 +272,20 @@ async function collectTrees() {
       await failTree(tree.id, `collect: ${(error as Error).message}`.slice(0, 500));
     }
   }
+}
+
+/**
+ * The Fresh Trees collection id for readers, or null before the first tree ships. Never creates
+ * it: only a ship does (freshTreesCollectionId).
+ */
+export async function getFreshTreesCollectionId() {
+  const cached = await redis.get(keys.freshTrees as never).catch(() => null);
+  if (cached) return Number(cached);
+  const existing = await dbRead.collection.findFirst({
+    where: { userId: OFFICIAL, name: FRESH_TREES_NAME },
+    select: { id: true },
+  });
+  return existing?.id ?? null;
 }
 
 /** The CivitaiOfficial "Fresh Trees" collection, created on first use. */
