@@ -287,6 +287,42 @@ describe('balancing the pool by level', () => {
       waiting: 1,
     });
   });
+
+  it('serves only the picked level when a moderator filters by one, by the same shares', async () => {
+    // poolCap 10: a share of 2 per level. PG holds a check, so unfiltered the shorter XXX comes first.
+    await pooled(101, '1');
+    await reviewed(1, { value: '1', level: 1 });
+    const pg = await reviewed(2, { value: '1', level: 1 });
+    const xxx = await reviewed(3, { value: '16', level: 16 });
+    expect(reviewIdOf(await nextReview(db, { moderatorId: MOD_A, poolCap: 10 }))).toBe(xxx);
+
+    expect(reviewIdOf(await nextReview(db, { moderatorId: MOD_A, poolCap: 10, level: '1' }))).toBe(
+      pg
+    );
+    await vote(pg, MOD_A, '1');
+    // The pair under way fills PG's last place, so the other PG review is not started.
+    expect(await nextReview(db, { moderatorId: MOD_A, poolCap: 10, level: '1' })).toBeNull();
+    expect(reviewIdOf(await nextReview(db, { moderatorId: MOD_A, poolCap: 10 }))).toBe(xxx);
+  });
+
+  it('serves nothing at a picked level that already has its share of the pool', async () => {
+    // poolCap 5: a share of 1 per level, and PG holds one check.
+    await pooled(101, '1');
+    await reviewed(1, { value: '1', level: 1 });
+    expect(await nextReview(db, { moderatorId: MOD_A, poolCap: 5, level: '1' })).toBeNull();
+  });
+
+  it('counts what waits at each level, by the same shares as the total', async () => {
+    // poolCap 10: a share of 2 per level. Five PG reviews, but PG needs only two.
+    for (const id of [1, 2, 3, 4, 5]) await reviewed(id, { value: '1', level: 1 });
+    await vote(await reviewed(6, { value: '4', level: 4 }), MOD_B, '4');
+    await reviewed(7, { value: '16', level: 16 });
+
+    expect(await moderatorStats(db, { moderatorId: MOD_A, now: NOW, poolCap: 10 })).toMatchObject({
+      waiting: 4,
+      waitingByLevel: { '1': 2, '2': 0, '4': 1, '8': 0, '16': 1 },
+    });
+  });
 });
 
 describe('voting', () => {

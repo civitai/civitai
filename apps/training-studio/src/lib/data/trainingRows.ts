@@ -3,6 +3,7 @@ import type {
   AiToolkitTrainingInput,
   Workflow,
   WorkflowStatus,
+  WorkflowStepQueuePosition,
 } from '@civitai/orchestration-client';
 import {
   TRAINING_REVIEW_COPY,
@@ -195,9 +196,6 @@ const STATE_BY_STATUS: Record<WorkflowStatus, RunState> = {
   expired: 'failed',
 };
 
-/** Statuses before any worker has the job; `preparing` means one has it and is fetching the base model. */
-const QUEUED_STATUSES: ReadonlySet<WorkflowStatus> = new Set(['unassigned', 'scheduled']);
-
 /** Missing fields are valid when reading older or foreign workflows. */
 type TrainingStepInput = Partial<
   Omit<AiToolkitTrainingInput, 'engine' | 'optimizerType' | 'lrScheduler'>
@@ -343,6 +341,13 @@ function resolveWorkflow(w: FetchedWorkflow) {
   const rate = (step as { estimatedProgressRate?: number | null } | undefined)
     ?.estimatedProgressRate;
   const progress = typeof rate === 'number' ? Math.max(0, Math.min(1, rate)) : undefined;
+  const queueStep = step as
+    | { status?: WorkflowStatus; queuePosition?: WorkflowStepQueuePosition | null }
+    | undefined;
+  const queue =
+    state === 'training'
+      ? trainingQueue(queueStep?.status ?? w.status, queueStep?.queuePosition)
+      : undefined;
 
   // Base model: the exact `air` the run trained on, else the card the user picked (metadata), else
   // the step's ecosystem. cardType must beat the ecosystem fallback: several cards share an
@@ -372,9 +377,8 @@ function resolveWorkflow(w: FetchedWorkflow) {
     input,
     output,
     progress,
-    queued:
-      state === 'training' &&
-      QUEUED_STATUSES.has((step as { status?: WorkflowStatus } | undefined)?.status ?? w.status),
+    queue,
+    queued: !!queue,
     startedAt: (step as { startedAt?: string | null } | undefined)?.startedAt ?? undefined,
     completedAt: (step as { completedAt?: string | null } | undefined)?.completedAt ?? undefined,
     // The studio stamps the chosen media, so it wins over the card; the 'image' default is only for a
@@ -576,6 +580,56 @@ export interface EpochTrace {
  *  without finished weights. Later epochs' traces aren't written until their turn. */
 export const liveTraceIndex = (traces: EpochTrace[]) => traces.findIndex((t) => !t.done);
 
+/** A training step no worker has started yet. The workflow is already `training` then, but the trace
+ *  stays empty until a worker picks the job up, which can take hours when the trainers are busy. */
+export interface TrainingQueue {
+  /** The worker's resources (the base model) are downloading, rather than the job waiting its turn. */
+  preparing: boolean;
+  /** Jobs ahead of this one. */
+  precedingJobs?: number;
+  estimatedStartAt?: string;
+  /** No worker can take the job right now (`queuePosition.support === 'unavailable'`). */
+  noWorker: boolean;
+}
+
+const WAITING_STATUSES = new Set<WorkflowStatus>(['unassigned', 'preparing', 'scheduled']);
+
+function trainingQueue(
+  status: WorkflowStatus | undefined,
+  position: WorkflowStepQueuePosition | null | undefined
+): TrainingQueue | undefined {
+  if (!status || !WAITING_STATUSES.has(status)) return undefined;
+  return {
+    preparing: status === 'preparing',
+    ...(typeof position?.precedingJobs === 'number' && { precedingJobs: position.precedingJobs }),
+    ...(position?.estimatedStartAt && { estimatedStartAt: position.estimatedStartAt }),
+    noWorker: position?.support === 'unavailable',
+  };
+}
+
+/** The queued run's panel copy. An estimated start already in the past is dropped: it reads as a
+ *  promise the queue has broken, and the orchestrator re-estimates on the next poll. */
+export function queueLines(queue: TrainingQueue, now: Date): { title: string; details: string[] } {
+  const details: string[] = [];
+  if (queue.noWorker) details.push('Every trainer that can run this model is busy right now.');
+  const ahead = queue.precedingJobs ?? 0;
+  if (ahead > 0) details.push(`${ahead} training${ahead === 1 ? '' : 's'} ahead of yours.`);
+  const start = queue.estimatedStartAt ? new Date(queue.estimatedStartAt) : null;
+  if (start && start.getTime() > now.getTime()) {
+    const sameDay = start.toDateString() === now.toDateString();
+    const at = start.toLocaleString(undefined, {
+      ...(!sameDay && { weekday: 'short' }),
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+    details.push(`Estimated start: ${at}.`);
+  }
+  return {
+    title: queue.preparing ? 'Getting the base model ready' : 'Queued — waiting for a free trainer',
+    details,
+  };
+}
+
 /** A single training run's detail, for the Open screen. */
 export interface TrainingDetail {
   workflowId: string;
@@ -614,6 +668,8 @@ export interface TrainingDetail {
   /** The currently-training epoch's tail-able trace stream (step progress + logs), when tracing is on.
    *  Absent unless a run is mid-epoch. */
   liveTraceUrl?: string;
+  /** Set while the training step waits for a worker; absent once it runs. */
+  queue?: TrainingQueue;
   /** Every epoch's trace, in epoch order. Empty when the run didn't request tracing. */
   traces: EpochTrace[];
   /** Only epochs that have actually produced content (a sample or downloadable weights). A still-training
@@ -650,6 +706,7 @@ export function workflowToDetail(w: FetchedWorkflow): TrainingDetail | null {
     code,
     name,
     progress,
+    queue,
     startedAt,
     completedAt,
   } = resolveWorkflow(w);
@@ -779,6 +836,7 @@ export function workflowToDetail(w: FetchedWorkflow): TrainingDetail | null {
     ...(input.samples?.sourceImages?.length ? { sourceImages: input.samples.sourceImages } : {}),
     plannedEpochs: input.epochs ?? undefined,
     progress,
+    ...(queue && { queue }),
     liveTraceUrl,
     traces,
     epochs,

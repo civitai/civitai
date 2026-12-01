@@ -10,6 +10,7 @@
  * Renders the real `SubNav2` with the real filter components at an explicit viewport, against the
  * real cascade (see `test/geometry-setup.tsx` for why this is not a `component` test: Tailwind is
  * not loaded there, so every utility class would be inert and the assertions would pass vacuously).
+ * Which filter bar each route gets is copied into `FEEDS` from the pages, not read from them.
  */
 import { MantineProvider } from '@mantine/core';
 import type { ReactNode } from 'react';
@@ -68,6 +69,21 @@ vi.mock('~/utils/trpc', async (importOriginal) => {
 });
 
 const { SubNav2 } = await import('./SubNav');
+const { ArticleFeedFilters } = await import('~/components/Filters/FeedFilters/ArticleFeedFilters');
+const { BountyFeedFilters } = await import('~/components/Filters/FeedFilters/BountyFeedFilters');
+const { ComicFeedFilters } = await import('~/components/Filters/FeedFilters/ComicFeedFilters');
+const { HubFeedFilters } = await import('~/components/Filters/FeedFilters/HubFeedFilters');
+const { ImageFeedFilters } = await import('~/components/Filters/FeedFilters/ImageFeedFilters');
+const { Model3DFeedFilters } = await import('~/components/Filters/FeedFilters/Model3DFeedFilters');
+const { ModelFeedFilters } = await import('~/components/Filters/FeedFilters/ModelFeedFilters');
+const { PostFeedFilters } = await import('~/components/Filters/FeedFilters/PostFeedFilters');
+const { VideoFeedFilters } = await import('~/components/Filters/FeedFilters/VideoFeedFilters');
+const { ToolFeedFilters } = await import('~/components/Filters/FeedFilters/ToolFeedFilters');
+const { ToolImageFeedFilters } = await import(
+  '~/components/Filters/FeedFilters/ToolImageFeedFilters'
+);
+const { AppsStoreFeedFilters } = await import('~/components/Apps/AppsStoreFeedFilters');
+const { StorylineFeedFilters } = await import('~/components/Storyline/StorylineFeedFilters');
 const { FiltersProvider } = await import('~/providers/FiltersProvider');
 
 function Shell({ children }: { children: ReactNode }) {
@@ -107,28 +123,29 @@ const PHONES = [
   { width: 360, height: 780 },
 ] as const;
 
-const FEEDS = [
-  '/images',
-  '/models',
-  '/videos',
-  '/3d-models',
-  '/posts',
-  '/articles',
-  '/bounties',
-  '/tools',
-  '/tools/[slug]',
-  '/comics',
-  // The app store's filters live on the store (`/apps/store`); `/apps` is the viewer's app home.
-  '/apps/store',
-  '/storylines',
-] as const;
+// Copies of the filter bar each feed page passes in its `subNav` page option; nothing checks
+// they stay in step, so change both together.
+const FEEDS: [string, () => ReactNode][] = [
+  ['/images', () => <ImageFeedFilters ml="auto" hideMediaTypes />],
+  ['/models', () => <ModelFeedFilters ml="auto" />],
+  ['/videos', () => <VideoFeedFilters ml="auto" />],
+  ['/3d-models', () => <Model3DFeedFilters ml="auto" />],
+  ['/posts', () => <PostFeedFilters ml="auto" />],
+  ['/articles', () => <ArticleFeedFilters ml="auto" />],
+  ['/bounties', () => <BountyFeedFilters ml="auto" />],
+  ['/tools', () => <ToolFeedFilters ml="auto" />],
+  ['/tools/[slug]', () => <ToolImageFeedFilters ml="auto" />],
+  ['/comics', () => <ComicFeedFilters ml="auto" />],
+  ['/apps/store', () => <AppsStoreFeedFilters ml="auto" />],
+  ['/storylines', () => <StorylineFeedFilters ml="auto" />],
+];
 
 describe('sub nav phone row', () => {
   test('the real cascade is loaded — without this every assertion below is vacuous', async () => {
     setRoute('/images');
     await renderAtViewport(
       <Shell>
-        <SubNav2 />
+        <SubNav2 filters={<ImageFeedFilters ml="auto" hideMediaTypes />} />
       </Shell>,
       { width: 390, height: 844 }
     );
@@ -136,12 +153,12 @@ describe('sub nav phone row', () => {
   });
 
   for (const viewport of PHONES) {
-    for (const path of FEEDS) {
+    for (const [path, filters] of FEEDS) {
       test(`${path} at ${viewport.width}px: the gear sits on the filter row inside the viewport`, async () => {
         setRoute(path);
         await renderAtViewport(
           <Shell>
-            <SubNav2 />
+            <SubNav2 filters={filters()} />
           </Shell>,
           viewport
         );
@@ -194,11 +211,17 @@ describe('sub nav phone row', () => {
     }
   }
 
-  test('the hub pages hide their filters on phones and the gear stays at the right edge', async () => {
+  test('a filter bar hidden on phones (as the hub pages pass it) leaves the gear at the right edge', async () => {
     setRoute('/hubs/[id]/[[...slug]]');
     await renderAtViewport(
       <Shell>
-        <SubNav2 />
+        <SubNav2
+          filters={
+            <div className="ml-auto @max-sm:hidden">
+              <HubFeedFilters />
+            </div>
+          }
+        />
       </Shell>,
       { width: 390, height: 844 }
     );

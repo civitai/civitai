@@ -12,10 +12,12 @@ const fadeStyle: CSSProperties = { maskImage: bottomFade, WebkitMaskImage: botto
 export function SidebarBackgroundArt({
   data,
   className,
+  style,
   loading,
 }: {
   data: SidebarBackgroundCosmetic['data'];
   className?: string;
+  style?: CSSProperties;
   loading?: 'lazy';
 }) {
   if (!data.url) return null;
@@ -24,7 +26,7 @@ export function SidebarBackgroundArt({
     <div
       aria-hidden
       className={clsx('pointer-events-none overflow-hidden', className)}
-      style={fadeStyle}
+      style={{ ...style, ...fadeStyle }}
     >
       <EdgeMedia
         src={data.url}
