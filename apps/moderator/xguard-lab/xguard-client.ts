@@ -10,6 +10,9 @@
  * `storeFullResponse` is what makes the model's explanation come back. Without it `modelReason` is
  * an empty string with `finishReason: 'length'`, which reads like a bug and is really an opt-in.
  */
+
+import { serviceTokenFetch, type ServiceTokenSource } from '@civitai/auth';
+
 export type LabelPolicy = {
   label: string;
   policy: string;
@@ -49,7 +52,8 @@ type WorkflowResponse = {
   steps?: Array<{ $type?: string; output?: { results?: LabelResult[] } }>;
 };
 
-export type OrchestratorConfig = { endpoint: string; token: string };
+/** A token source, read per scan, lets a long run use a token that refreshes and drop one refused. */
+export type OrchestratorConfig = { endpoint: string; token: string | ServiceTokenSource };
 
 // SvelteKit reads env through `$env/dynamic/private`, not `process.env`, so a caller inside the app passes
 // its config in; the CLIs fall back to the environment.
@@ -109,11 +113,16 @@ export async function scan(args: {
     ],
   };
 
-  const res = await fetch(`${endpoint}/v2/consumer/workflows?wait=${wait}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    body: JSON.stringify(body),
-  });
+  const source =
+    typeof token === 'string' ? { token: async () => token, invalidate: () => undefined } : token;
+  const res = await serviceTokenFetch(() => source)(
+    `${endpoint}/v2/consumer/workflows?wait=${wait}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }
+  );
   if (!res.ok) {
     throw new Error(`orchestrator HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
   }

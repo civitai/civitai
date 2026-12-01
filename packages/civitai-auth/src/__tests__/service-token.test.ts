@@ -3,7 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({ loadAuthEnv: vi.fn() }));
 vi.mock('../env', () => ({ loadAuthEnv: h.loadAuthEnv }));
 
-import { createServiceTokenSource, mintServiceToken, ServiceTokenError } from '../service-token';
+import {
+  createServiceTokenSource,
+  mintServiceToken,
+  ORCHESTRATION_RESOURCE,
+  serviceTokenFetch,
+  ServiceTokenError,
+  systemOrchestratorCredential,
+} from '../service-token';
 
 const input = { clientId: 'svc', clientSecret: 's3:cr%t', resource: 'https://a.test' };
 
@@ -144,5 +151,84 @@ describe('createServiceTokenSource', () => {
     expect(signals[0].aborted).toBe(false);
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(signals[0].aborted).toBe(true);
+  });
+});
+
+describe('systemOrchestratorCredential', () => {
+  it('mints a hub token for the orchestration resource when the client env is set', async () => {
+    const fetch = vi.fn(async () =>
+      Response.json({ access_token: 'hub-tok', token_type: 'Bearer', expires_in: 900 })
+    );
+    vi.stubGlobal('fetch', fetch);
+    const credential = systemOrchestratorCredential({
+      ORCHESTRATOR_CLIENT_ID: 'orch-client',
+      ORCHESTRATOR_CLIENT_SECRET: 'x',
+      ORCHESTRATOR_ACCESS_TOKEN: 'classic',
+    });
+
+    expect(await credential?.token()).toBe('hub-tok');
+    const [, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(new URLSearchParams(String(init.body)).get('resource')).toBe(ORCHESTRATION_RESOURCE);
+  });
+
+  it('falls back to the classical key without the client env, and is null with neither', async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+
+    expect(
+      await systemOrchestratorCredential({
+        ORCHESTRATOR_CLIENT_ID: 'only-id',
+        ORCHESTRATOR_ACCESS_TOKEN: 'classic',
+      })?.token()
+    ).toBe('classic');
+    expect(systemOrchestratorCredential({})).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('stays classical in ORCHESTRATOR_MODE=dev, even with the client env set', async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const credential = systemOrchestratorCredential({
+      ORCHESTRATOR_MODE: 'dev',
+      ORCHESTRATOR_CLIENT_ID: 'dev-client',
+      ORCHESTRATOR_CLIENT_SECRET: 'x',
+      ORCHESTRATOR_ACCESS_TOKEN: 'classic',
+    });
+
+    expect(credential?.kind).toBe('classic');
+    expect(await credential?.token()).toBe('classic');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('serviceTokenFetch', () => {
+  it('sends the token as the bearer, and drops it when the resource answers 401', async () => {
+    let mints = 0;
+    const sent: (string | null)[] = [];
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      const request = new Request(input, init);
+      if (request.url === 'https://auth.test/api/auth/oauth/token')
+        return Response.json({ access_token: `t${++mints}`, expires_in: 900 });
+      sent.push(request.headers.get('authorization'));
+      return new Response(null, { status: sent.length === 1 ? 401 : 200 });
+    });
+    const source = createServiceTokenSource({ ...input, resource: 'https://fetch.test' });
+    const authorized = serviceTokenFetch(() => source);
+
+    expect((await authorized('https://fetch.test/a')).status).toBe(401);
+    expect((await authorized('https://fetch.test/a')).status).toBe(200);
+    expect(sent).toEqual(['Bearer t1', 'Bearer t2']);
+  });
+
+  it('sends the request unchanged with no credential', async () => {
+    let sent: Request | undefined;
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      sent = new Request(input, init);
+      return new Response(null);
+    });
+
+    await serviceTokenFetch(() => null)('https://fetch.test/a', { headers: { 'x-a': '1' } });
+    expect(sent?.headers.get('x-a')).toBe('1');
+    expect(sent?.headers.has('authorization')).toBe(false);
   });
 });
