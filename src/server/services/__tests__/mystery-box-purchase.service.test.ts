@@ -1031,8 +1031,7 @@ describe('buying a mystery box', () => {
       expect(mocks.refundMultiTx).not.toHaveBeenCalled();
     });
 
-    // The buyer's own opt-out stops new purchases only. To whoever wants it to refuse like the kill
-    // switch: refusing this retry leaves the buyer charged with no box.
+    // Refusing a charged retry would leave the buyer charged with no box.
     it('grants a charged claim even after the buyer turned Mystery Boxes off', async () => {
       seedOwnClaim();
       mocks.listMultiTx.mockResolvedValue([{ amount: PRICE }]);

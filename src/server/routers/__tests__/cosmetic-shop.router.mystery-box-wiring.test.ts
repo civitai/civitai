@@ -81,6 +81,20 @@ describe('purchaseShopItem hands the service the mystery box flag and the buyer 
     });
   });
 
+  it('refuses nobody who left boxes shown, and nobody with the flag off', async () => {
+    dbMock.dbWrite.$queryRaw.mockResolvedValue([
+      { id: buyer.id, settings: {}, showNsfw: false, blurNsfw: true },
+    ] as never);
+    await purchase({ mysteryBox: true });
+    await purchase({ mysteryBox: false });
+    dbMock.dbWrite.$queryRaw.mockResolvedValue([] as never);
+    expect(
+      mockPurchase.mock.calls.map(
+        ([arg]) => (arg as { mysteryBoxesHidden?: boolean }).mysteryBoxesHidden
+      )
+    ).toEqual([false, false]);
+  });
+
   it('passes the mysteryBox flag through, on and off', async () => {
     await purchase({ mysteryBox: true });
     await purchase({ mysteryBox: false });

@@ -19,8 +19,9 @@ export const publicMysteryBoxViewer = (ctx: Context) => ({
 });
 
 /**
- * The `mysteryBox` flag as box listings and purchases see it: also off for a viewer who turned
- * boxes off (`hideMysteryBoxes`). Held boxes, opening and history ignore the setting.
+ * The `mysteryBox` flag for box listings: also off for a viewer who turned boxes off
+ * (`hideMysteryBoxes`). Held boxes, opening and history ignore the setting; purchases get it as a
+ * separate `mysteryBoxesHidden`.
  */
 export async function mysteryBoxesShownTo(ctx: Context) {
   if (!ctx.features.mysteryBox) return false;
