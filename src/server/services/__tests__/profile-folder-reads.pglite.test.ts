@@ -154,6 +154,16 @@ describe('getFolderItems', () => {
     ]);
     expect(await getFolderItems({ folderId: FOLDER, userId: STRANGER })).toEqual([]);
   });
+
+  it('puts the showcased items first in card order, then the rest newest first', async () => {
+    for (const id of [1, 2, 3, 4]) await item(id, 'modelId');
+    await pg.exec(`
+      UPDATE "CollectionItem" SET "showcasedAt" = now() - interval '1 minute' WHERE id = 1;
+      UPDATE "CollectionItem" SET "showcasedAt" = now() - interval '2 minutes' WHERE id = 3;
+    `);
+    const items = await getFolderItems({ folderId: FOLDER, userId: OWNER });
+    expect(items.map((entry) => entry.collectionItemId)).toEqual([3, 1, 4, 2]);
+  });
 });
 
 describe('getFoldersForItem', () => {
