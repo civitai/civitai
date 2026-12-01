@@ -760,8 +760,8 @@ export const getArticles = async ({
             profilePicture,
             cosmetics: userCosmetics,
           },
-          // A moderator keeps the block reason: the feed hides a card by its cover's `blockedFor`, and
-          // only a moderator is served a blocked cover.
+          // A moderator keeps the block reason: the feed hides a card by its cover's `blockedFor`. Anyone
+          // else keeps only a reason the owner can act on (`ownerVisibleBlockedFor`).
           coverImage: coverImage
             ? imageForViewer(
                 {

@@ -239,8 +239,8 @@ describe('article card covers held for review', () => {
     );
   });
 
-  // The feed hides a card whose cover has a `blockedFor` (useApplyHiddenPreferences), and only a
-  // moderator is served a blocked cover: stripping it for a moderator would show the card.
+  // The feed hides a card whose cover has a `blockedFor` (useApplyHiddenPreferences): stripping the
+  // reason for a moderator would show the card.
   it('the feed carries a moderator a blocked cover with its block reason', async () => {
     dbMock.dbRead.image.findMany.mockResolvedValue([
       { ...coverOf(0), ingestion: 'Blocked', blockedFor: 'moderated', needsReview: 'csam' },
