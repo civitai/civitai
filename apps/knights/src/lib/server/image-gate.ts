@@ -20,6 +20,10 @@ type Builder = ExpressionBuilder<Joined, 'img' | 'p'>;
  * one combined answer, none saying why an image is out. The open-report check on a single image still reads ImageReport
  * and Report directly. Every column but `sweepServable` and `modReviewContent` implies `servable`; `modReviewContent`
  * implies `sweepServable`. A new column goes last: CREATE OR REPLACE VIEW only appends.
+ *
+ * Two readers: the Knights role, and the main app's read role for the auto-feature selector
+ * (`src/server/services/curation-gate.ts`, migration 20271231192000). Keep the view WHERE-free with
+ * only imageId and boolean columns, or mark it security_barrier.
  */
 export const IMAGE_GATE_COLUMNS = [
   'servable',
