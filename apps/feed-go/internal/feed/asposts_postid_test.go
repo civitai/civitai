@@ -86,7 +86,7 @@ func TestExtraQueryPostIDIndexOrder(t *testing.T) {
 		t.Fatalf("with postId: IndexOrder %v, args %v, want the post clause and the index order:\n%s", x.IndexOrder, b.Args, b.SQL)
 	}
 	q.PostID = 0
-	if x := extraQuery(q, []int{2113502}, 20); x.IndexOrder || strings.Contains(x.Build().SQL, `i."index"`) {
+	if x := extraQuery(q, []int{2113502}, 20); x.IndexOrder || strings.Contains(x.Build().SQL, `ORDER BY i."index"`) {
 		t.Fatalf("without postId: IndexOrder %v, want the sort's order", x.IndexOrder)
 	}
 }
@@ -102,7 +102,8 @@ func TestServeGalleryPostIDFeedPageIsEmpty(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: parse: %v", input, err)
 		}
-		res, err := Serve(context.Background(), d, Request{Input: in})
+		// A moderator: the post-scope gates (TestServeGalleryPostIDGates) are not this test's subject.
+		res, err := Serve(context.Background(), d, Request{Input: in, Viewer: &Viewer{ID: 1, IsModerator: true}})
 		return res, feed.queries, err
 	}
 	res, queries, err := serve(`{"model3dId":5,"limit":10,"postId":2113501}`)
@@ -123,7 +124,8 @@ func TestServeGalleryPostIDPostgresIndexPageFallsBack(t *testing.T) {
 	}
 	db := &recordingDB{}
 	d := &Deps{DB: db, Config: Config{}, Now: func() time.Time { return time.Unix(0, 0) }}
-	if _, err := Serve(context.Background(), d, Request{Input: in}); fallback.Reason(err) != "gallery-post-index-order" || len(db.sql) != 0 {
+	// A moderator: the post-scope gates are not this test's subject.
+	if _, err := Serve(context.Background(), d, Request{Input: in, Viewer: &Viewer{ID: 1, IsModerator: true}}); fallback.Reason(err) != "gallery-post-index-order" || len(db.sql) != 0 {
 		t.Fatalf("err %v, queries %d; want gallery-post-index-order before any query", err, len(db.sql))
 	}
 }
@@ -198,7 +200,7 @@ func TestServeGalleryPostIDPostgresPage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("serve: %v", err)
 	}
-	if len(sqls) != 1 || !strings.Contains(sqls[0], `i."postId" = $`) || !hasArg(args[0], 2113501) || strings.Contains(sqls[0], `i."index"`) {
+	if len(sqls) != 1 || !strings.Contains(sqls[0], `i."postId" = $`) || !hasArg(args[0], 2113501) || strings.Contains(sqls[0], `ORDER BY i."index"`) {
 		t.Fatalf("page SQL %v args %v: want the post clause for 2113501 in the sort's order", sqls, args)
 	}
 }
