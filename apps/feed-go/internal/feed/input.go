@@ -95,6 +95,12 @@ type Input struct {
 	// but the cache policy (ViewerScopedGallery). The handler destructures it, so no getAllImages call
 	// reads it.
 	Hidden bool
+	// UserID and Username are the creator scope (`userId`, `username`), read with GalleryPorts.Creator:
+	// a `username` is resolved to an id when UserID is 0 (prepareImageFeedRequest; the replica read, a
+	// miss falls back as Node reads the primary next). Every getAllImages call keeps that creator's
+	// images (ImagesQuery.TargetUserID) and the feed query is sent their `userIds`.
+	UserID   int
+	Username string
 }
 
 // imagesSchema is getInfiniteImagesSchema's allow-list and defaults (why: the inputschema package doc).
@@ -166,6 +172,9 @@ type GalleryPorts struct {
 	// Hidden is FEED_GO_GALLERY_SERVE_INPUT_HIDDEN: compute a request with `hidden: true` (Input.Hidden,
 	// the model owner's view of the images it hides). Off, it is the `input-hidden` fallback.
 	Hidden bool
+	// Creator is FEED_GO_GALLERY_SERVE_INPUT_USER: compute a request with `userId` or `username`, the
+	// creator scope (Input.UserID, Input.Username). Off, either is its `input-<key>` fallback.
+	Creator bool
 }
 
 // galleryLegacyKeys are keys outside getInfiniteImagesSchema that clients the site does not ship send
@@ -208,6 +217,9 @@ func ParseGallery(m map[string]any, ports GalleryPorts) (*Input, error) {
 	if ports.Hidden {
 		unsupported = withoutKey(unsupported, "hidden")
 	}
+	if ports.Creator && false {
+		unsupported = withoutKey(withoutKey(unsupported, "userId"), "username")
+	}
 	absent := trpcTransportKeys
 	if ports.StrippedKeys {
 		absent = galleryAbsentKeys
@@ -229,6 +241,11 @@ func ParseGallery(m map[string]any, ports GalleryPorts) (*Input, error) {
 	if !in.IncludeCosmetics {
 		return nil, fallback.New("input-include-no-cosmetics")
 	}
+	if ports.Creator {
+		if err := parseCreator(m, in); err != nil {
+			return nil, err
+		}
+	}
 	if v, ok := m["hidden"]; ports.Hidden && ok {
 		// z.boolean().optional(): a boolean, or absent; anything else (null included) is the BAD_REQUEST.
 		b, isBool := v.(bool)
@@ -242,6 +259,31 @@ func ParseGallery(m map[string]any, ports GalleryPorts) (*Input, error) {
 		in.Scheduled = jsTruthy(m["scheduled"])
 	}
 	return in, nil
+}
+
+// parseCreator reads the creator scope as image.getInfinite reads it: `userId` a positive int4 integer
+// (a 0 is `gallery-user-zero`: the feed and the pinned posts' getAllImages read it differently, the
+// feed as no creator, getAllImages as falsy, then looking a `username` up; anything else the schema's or
+// this service's refusal), `username` a string usernameSchema's pattern accepts.
+func parseCreator(m map[string]any, in *Input) error {
+	if v, ok := m["userId"]; ok && v != nil {
+		n, err := intIn(v, 0, math.MaxInt32)
+		if err != nil {
+			return fallback.NewfSafe("input-invalid", "userId", "userId: %v", err)
+		}
+		if n == 0 {
+			return fallback.New("gallery-user-zero")
+		}
+		in.UserID = n
+	}
+	if v, ok := m["username"]; ok && v != nil {
+		s, isStr := v.(string)
+		if !isStr || !usernameRE.MatchString(s) {
+			return fallback.NewfSafe("input-invalid", "username", "username")
+		}
+		in.Username = s
+	}
+	return nil
 }
 
 // ViewerScopedGallery is isViewerScopedImageFeed (src/server/schema/image.schema.ts) for the inputs

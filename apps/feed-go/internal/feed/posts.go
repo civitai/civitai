@@ -82,8 +82,11 @@ type Deps struct {
 	// Models resolves a post's version and a version's model (resolveImageModelIds' caches) for the
 	// gates of a request with a `postId`; nil = not configured (such a request falls back).
 	Models modelResolver
-	Config Config
-	Now    func() time.Time
+	// Usernames resolves a `username` (the creator scope); nil = not configured (a request naming a
+	// creator by username falls back).
+	Usernames UsernameLookup
+	Config    Config
+	Now       func() time.Time
 }
 
 func (d *Deps) promotions() PromotionStore {
@@ -134,6 +137,11 @@ func postScopeGates(ctx context.Context, d *Deps, in *Input, viewerID int) (mode
 		return nil, false, err
 	}
 	return modelIDs, len(posts) > 0, nil
+}
+
+// UsernameLookup is the user-by-username read (findUserIdByUsername's replica read).
+type UsernameLookup interface {
+	UserIDByUsername(ctx context.Context, username string) (int, bool, error)
 }
 
 // Request is one call.
@@ -354,6 +362,25 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 	disablePoi := pageFilters.DisablePoi
 	disableMinor := pageFilters.DisableMinor
 
+	// The creator scope: `userId ?? findUserIdByUsername(username)` (prepareImageFeedRequest; the pinned
+	// and sponsored posts' getAllImages resolve the same name to the same id), after the gates that
+	// answer an empty gallery without reading it.
+	creatorID := in.UserID
+	if creatorID == 0 && in.Username != "" {
+		if d.Usernames == nil {
+			return nil, fallback.New("username-unconfigured")
+		}
+		id, found, err := d.Usernames.UserIDByUsername(ctx, in.Username)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			// The feed path answers 404 (getAllImagesIndex); getAllImages reads the primary next.
+			return nil, fallback.New("username-miss")
+		}
+		creatorID = id
+	}
+
 	q := ImagesQuery{
 		Limit:          int(math.Ceil(float64(in.Limit) * 2)), // overscan, so posts can be merged
 		Sort:           in.Sort,
@@ -391,6 +418,8 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 		// where there is no model scope (`postId && !modelId`).
 		PostID:     in.PostID,
 		IndexOrder: in.PostID != 0 && in.ModelID == 0,
+		// And the creator scope (`i."userId" = <creator>`, a page of the viewer's own never cached).
+		TargetUserID: creatorID,
 	}
 
 	overscan := int(math.Ceil(float64(in.Limit) * 2)) // so posts can be merged
@@ -436,6 +465,7 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 				// `[...postIds, postId]`: refused on the page (`input:postId`), sent beside a completion.
 				PostID: in.PostID,
 				IDs:    hiddenIDs,
+				UserID: creatorID,
 			},
 			hydrate: func(ctx context.Context, ids, postIDs []int) ([]Image, error) {
 				h := hq
