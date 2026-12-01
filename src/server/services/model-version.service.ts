@@ -157,6 +157,7 @@ import {
 } from '~/server/services/image.service';
 import { createNotification } from '~/server/services/notification.service';
 import { scanEntitiesInBackground, scanModelAndRules } from '~/server/services/text-scan/submit';
+import { queueLeftPrivateForKnights } from '~/server/services/knights/sources';
 import {
   queueComFaceRecheck,
   queueComFaceRestore,
@@ -1223,6 +1224,7 @@ export const upsertModelVersion = async ({
           }
         : undefined;
 
+    let leftPrivate = false;
     const version = await dbWrite.$transaction(
       async (tx) => {
         // The name and trained words were scanned as a diff against `storedText`. Lock the row and
@@ -1233,10 +1235,11 @@ export const upsertModelVersion = async ({
             trainedWords: string[];
             trainingStatus: TrainingStatus | null;
             usageControl: ModelUsageControl;
+            availability: Availability;
           } & PublishState & { baseModel: string })[]
         >`
           SELECT name, "trainedWords", "trainingStatus", "baseModel", "usageControl", status,
-            "publishedAt", "initialPublishedAt"
+            "publishedAt", "initialPublishedAt", availability
           FROM "ModelVersion" WHERE id = ${id} FOR UPDATE
         `;
         if (storedText && locked && !sameVersionText(locked, storedText))
@@ -1256,7 +1259,13 @@ export const upsertModelVersion = async ({
           data: {
             ...data,
             meta: (mergedMeta as Prisma.ModelVersionUpdateInput['meta']) ?? undefined,
-            availability: existingVersion.model.availability, // Will ensure a version keeps the parent's availability.
+            // A version keeps its model's availability, except a Private one scheduled for later: it
+            // stays Private until the go-live job, which offers it to the Knights.
+            availability:
+              locked?.status === ModelStatus.Scheduled &&
+              locked.availability === Availability.Private
+                ? undefined
+                : existingVersion.model.availability,
             settings: settings !== null ? settings : Prisma.JsonNull,
             monetization:
               existingVersion.monetization?.id && !monetization
@@ -1343,10 +1352,19 @@ export const upsertModelVersion = async ({
             tx,
           });
 
+        // The write above gives the version its model's availability, so a save can take it out of
+        // Private.
+        leftPrivate =
+          locked?.availability === Availability.Private &&
+          updated.availability !== Availability.Private &&
+          updated.status === ModelStatus.Published;
         return updated;
       },
       { maxWait: 10000, timeout: 30000 }
     );
+    // The publish sweep reads posts by publishedAt, so it misses a post that was live before its
+    // version left Private.
+    if (leftPrivate) void queueLeftPrivateForKnights({ modelVersionIds: [version.id] });
     // First after commit, so a later step that throws cannot drop it.
     if (!isModerator && comTextChanged) {
       await queueComFaceRecheck(version.modelId);
@@ -2151,6 +2169,7 @@ export const publishModelVersionById = async ({
   });
 
   let movedPostIds: number[] = [];
+  let leftPrivate = false;
   const version = await dbWrite.$transaction(
     async (tx) => {
       // Re-checked here, under a lock, because the caller's check ran before this transaction and
@@ -2160,8 +2179,8 @@ export const publishModelVersionById = async ({
       if (enforceTakedown && downed)
         throw throwAuthorizationError('You are not authorized to publish this model version');
       // Under the lock: a replica read can still show a version the owner just published as Draft.
-      const [stored] = await tx.$queryRaw<{ status: ModelStatus }[]>`
-        SELECT status FROM "ModelVersion" WHERE id = ${id}
+      const [stored] = await tx.$queryRaw<{ status: ModelStatus; availability: Availability }[]>`
+        SELECT status, availability FROM "ModelVersion" WHERE id = ${id}
       `;
       const isLive = stored?.status === ModelStatus.Published;
 
@@ -2180,6 +2199,7 @@ export const publishModelVersionById = async ({
         }
 
         updatedVersion = updated;
+        leftPrivate = stored?.availability === Availability.Private;
       }
 
       if (!updatedVersion) {
@@ -2190,7 +2210,12 @@ export const publishModelVersionById = async ({
             // re-release it at once, taking a scheduled model with it.
             status: isLive ? ModelStatus.Published : status,
             meta,
-            availability: currentVersion.model.availability,
+            // A version scheduled for later keeps its availability until the go-live job, which
+            // offers it to the Knights if it was Private; publishModelById schedules the same way.
+            availability:
+              status === ModelStatus.Scheduled && !isLive
+                ? undefined
+                : currentVersion.model.availability,
           },
           select: {
             id: true,
@@ -2199,6 +2224,11 @@ export const publishModelVersionById = async ({
             model: { select: { userId: true, id: true, type: true, nsfw: true } },
           },
         });
+        // A scheduled version's images stay hidden until it goes live; only a live one is offered.
+        leftPrivate =
+          stored?.availability === Availability.Private &&
+          currentVersion.model.availability !== Availability.Private &&
+          (isLive || status === ModelStatus.Published);
 
         // Anti-bump guard: publishedAt is immutable once a version has gone
         // public. Allowed transitions: NULL (Draft) -> set, or future
@@ -2255,6 +2285,9 @@ export const publishModelVersionById = async ({
 
   if (!version) throw throwNotFoundError('Something went wrong. Please try again.');
 
+  // First after the commit, so a later step that throws cannot drop it. The publish sweep reads posts by
+  // publishedAt and misses a post that was live before its version left Private.
+  if (leftPrivate) void queueLeftPrivateForKnights({ modelVersionIds: [version.id] });
   // Flag replica-lag BEFORE any post-commit reader runs so lag-aware lookups
   // (dataForModelsCache.lookupFn, getDbWithoutLag) route to primary during the
   // replication window — otherwise a concurrent feed read can poison

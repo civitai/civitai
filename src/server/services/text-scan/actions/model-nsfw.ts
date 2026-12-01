@@ -512,8 +512,9 @@ export async function applyHeldVerdictLeavingPrivate(db: RawDb, modelId: number)
   return true;
 }
 
-/** The level and the public cache, after `applyHeldVerdictLeavingPrivate` committed. The write it
- *  follows has committed, so a failure is queued for the nsfw-level job and logged, not thrown. */
+/** After `applyHeldVerdictLeavingPrivate` committed: busts the model's gallery settings cache, then
+ *  refreshes its level and public cache. A refresh failure is queued for the nsfw-level job and
+ *  logged, not thrown. */
 export async function finishHeldVerdictApply(modelId: number) {
   // The flip clears sfwOnly, which the cached gallery hold carries.
   await bustModelGallerySettings([modelId]).catch(() => null);

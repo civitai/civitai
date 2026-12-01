@@ -28,6 +28,8 @@ import {
 import { updateComicNsfwLevels } from '~/server/services/nsfwLevels.service';
 import { markComicProjectsChapterPublished } from '~/server/services/comics/chapter-publish.service';
 import { scanEntitiesInBackground } from '~/server/services/text-scan/submit';
+import { queueLeftPrivateForKnights } from '~/server/services/knights/sources';
+import { Availability } from '~/shared/utils/prisma/enums';
 import { isDefined } from '~/utils/type-guards';
 import { createJob, getJobDate } from './job';
 
@@ -324,11 +326,12 @@ export const processScheduledPublishing = createJob(
     // What the UPDATEs below actually published, with each post's owner as of the write: they
     // re-check every row, so one taken down or moved since the selects drops out, and must get none
     // of the side effects. Returned rather than assigned out, so a rollback yields none.
-    const { flippedPosts, publishedModelIds, publishedVersionIds } = await dbWrite.$transaction(
+    const committed = await dbWrite.$transaction(
       async (tx) => {
         let flipped: ScheduledEntity[] = [];
         let publishedModels = new Set<number>();
         let publishedVersions = new Set<number>();
+        let privateVersionIds: number[] = [];
         const modelsToUpdate = uniq(versionModels.map(({ modelId }) => modelId));
 
         // Models, then versions, each by id: the order the model publish and takedown paths take
@@ -341,11 +344,17 @@ export const processScheduledPublishing = createJob(
             ORDER BY id FOR NO KEY UPDATE
           `;
         const scheduledVersionIds = scheduledModelVersions.map(({ id }) => id);
-        if (scheduledVersionIds.length)
-          await tx.$queryRaw`
-            SELECT id FROM "ModelVersion" WHERE id IN (${Prisma.join(scheduledVersionIds)})
+        if (scheduledVersionIds.length) {
+          // Read under the lock: the go-live below writes availability = 'Public' over it.
+          const versionRows = await tx.$queryRaw<{ id: number; availability: Availability }[]>`
+            SELECT id, availability FROM "ModelVersion"
+            WHERE id IN (${Prisma.join(scheduledVersionIds)})
             ORDER BY id FOR NO KEY UPDATE
           `;
+          privateVersionIds = versionRows
+            .filter((v) => v.availability === Availability.Private)
+            .map((v) => v.id);
+        }
 
         if (modelsToUpdate.length) await tx.$executeRaw(lastVersionAtSql(modelsToUpdate));
 
@@ -426,10 +435,16 @@ export const processScheduledPublishing = createJob(
           flippedPosts: flipped,
           publishedModelIds: publishedModels,
           publishedVersionIds: publishedVersions,
+          leftPrivate: privateVersionIds.filter((id) => publishedVersions.has(id)),
         };
       },
       { timeout: 30000 }
     );
+    const { flippedPosts, publishedModelIds, publishedVersionIds, leftPrivate } = committed;
+
+    // The publish sweep reads posts by publishedAt, so it misses a post that was live before its
+    // version left Private.
+    if (leftPrivate.length) void queueLeftPrivateForKnights({ modelVersionIds: leftPrivate });
 
     // Undated until now, so never scanned. First after the commit: the steps below are unguarded, and
     // these posts are live now, so the next run never selects them again — a scan skipped is lost.
