@@ -16,10 +16,19 @@ export function isFrameRepeatOf(step: unknown, frameType: string) {
 
 /**
  * Every frame step of this type across all of a workflow's frame repeats. A repeat that came back
- * without frames counts as one frame with no output.
+ * without frames, or a frame extraction with no repeat of this type to match it, counts as one
+ * frame with no output.
  */
 export function framesOfType(steps: unknown[], frameType: string): FrameStep[] {
-  return (steps as RepeatLike[])
-    .filter((step) => isFrameRepeatOf(step, frameType))
-    .flatMap((step) => (step.output?.steps?.length ? step.output.steps : [{ $type: frameType }]));
+  const repeats = (steps as RepeatLike[]).filter((step) => isFrameRepeatOf(step, frameType));
+  const extractions = (steps as RepeatLike[]).filter(
+    (step) => step.$type === 'videoFrameExtraction'
+  ).length;
+  const unmatched = Math.max(0, extractions - repeats.length);
+  return [
+    ...repeats.flatMap((step) =>
+      step.output?.steps?.length ? step.output.steps : [{ $type: frameType }]
+    ),
+    ...Array.from({ length: unmatched }, () => ({ $type: frameType })),
+  ];
 }
