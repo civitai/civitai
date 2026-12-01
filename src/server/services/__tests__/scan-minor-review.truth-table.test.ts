@@ -9,7 +9,8 @@ import { TagSource } from '~/shared/utils/prisma/enums';
 
 /**
  * RESTRICT site of the minor content rule: which scanned images the scan sends to the minor review
- * queue. Expected values are the rule as it stood before the gates shared it.
+ * queue. The first blocks pin the rule as it stood before the gates shared it; the signal list
+ * routing below R follows civitai/civitai#11100.
  */
 
 vi.mock('~/utils/metadata/audit', async (importOriginal) => ({

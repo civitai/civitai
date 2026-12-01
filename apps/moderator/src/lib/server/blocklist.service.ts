@@ -134,11 +134,27 @@ export class BlocklistRowMismatchError extends Error {
 /** Types whose row is created only by a hand-applied seed, never by a moderator's first add. */
 const SEEDED_TYPES: readonly string[] = ['ProfanityWord', 'ScanMinorReviewTag'];
 
-/** The names no image tag carries. `names` are compared as stored: lowercase, spaces not `_`. */
+/**
+ * The names the image tagger has never applied to an image. `names` are compared as the scan
+ * stores tag names: lowercase, spaces for underscores.
+ */
 export async function unknownTagNames(names: string[]): Promise<string[]> {
   if (names.length === 0) return [];
-  const known = await dbRead.selectFrom('Tag').select('name').where('name', 'in', names).execute();
-  const found = new Set(known.map((tag) => tag.name));
+  const known = await dbRead
+    .selectFrom('Tag as t')
+    .select('t.name')
+    .where('t.name', 'in', names)
+    .where(({ exists, selectFrom }) =>
+      exists(
+        selectFrom('TagsOnImageDetails as toi')
+          .select('toi.tagId')
+          .whereRef('toi.tagId', '=', 't.id')
+          .where('toi.automated', '=', true)
+          .where('toi.source', 'in', ['WD14', 'Rekognition'])
+      )
+    )
+    .execute();
+  const found = new Set(known.map((tag) => tag.name.toLowerCase()));
   return names.filter((name) => !found.has(name));
 }
 

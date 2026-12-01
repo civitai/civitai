@@ -108,7 +108,7 @@ export const actions: Actions = {
       const unknown = await unknownTagNames(items);
       if (unknown.length > 0)
         return fail(400, {
-          error: `No image tag has this name, so it could never match: ${unknown
+          error: `The image tagger has never applied this tag, so it could never match: ${unknown
             .map((n) => `"${n}"`)
             .join(', ')}.`,
         });

@@ -343,8 +343,9 @@ const imageTaggerSources: TagSource[] = [TagSource.WD14, TagSource.Rekognition];
 
 /**
  * Whether a scan's tags send the image to minor review. Rated R and above, a minor tag does.
- * Below R, the image tagger's own tags are read against `signalTags`; without tagger output, a
- * readable list, or with a minor tag that came only from the prompt, the earlier style rule decides.
+ * Below R, the image tagger's tags are matched against `signalTags`. The earlier style rule decides
+ * instead when the list is empty or unreadable, the scan is unrated or has no image tagger output,
+ * or a minor tag came only from the prompt.
  */
 export function scanTagsNeedMinorReview({
   imageTags,
