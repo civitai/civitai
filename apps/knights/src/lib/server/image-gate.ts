@@ -1,6 +1,7 @@
 import { sql, type Expression, type ExpressionBuilder, type SqlBool } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import {
+  imageNotPersonFlagged,
   modReviewContent as modReviewContentFromTables,
   noOpenImagePull,
   noOpenImageReport,
@@ -57,6 +58,24 @@ export function imageGateViewSql(): string {
       ])
       .compile()
   );
+}
+
+/**
+ * `imageNotPersonFlagged` as SQL over `img`, true when no flag is set. The label store's `training_examples` view
+ * reads this, written into its migration between the generated markers; `label-store-flags.test.ts` fails if that
+ * copy differs.
+ */
+export function labelStoreImageFlagsSql(): string {
+  const text = inlineSql(
+    offlineDb()
+      .selectFrom('Image as img')
+      .innerJoin('Post as p', 'p.id', 'img.postId')
+      .select((eb) => eb.and(imageNotPersonFlagged(eb)).as('notFlagged'))
+      .compile()
+  );
+  const match = /^select (.*) as "notFlagged" from /.exec(text);
+  if (!match) throw new Error(`Unexpected compiled SQL: ${text}`);
+  return match[1];
 }
 
 /**
