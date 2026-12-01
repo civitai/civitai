@@ -708,7 +708,7 @@ func TestServeV1FeedAnswers(t *testing.T) {
 }
 
 func TestShapeV1VideoStillWithoutCustomThumbnail(t *testing.T) {
-	r := row(10, 100, "video", "vid-uuid", 4, `{"width":640,"height":360,"duration":45}`)
+	r := row(10, 100, "video", "vid-uuid", 4, `{"width":640,"height":360,"duration":75}`)
 	// The custom thumbnail is R and the request PG only: the video's own still is published.
 	it, err := ShapeV1Image(r, V1Hydrated{Thumb: hydrate.Thumbnail{URL: "t", NsfwLevel: 4}, HasThumb: true}, browsing.PG, loc)
 	if err != nil {
