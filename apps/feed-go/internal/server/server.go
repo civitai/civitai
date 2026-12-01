@@ -431,6 +431,17 @@ type Server struct {
 	// FEED_GO_BEARER_LAST_USED_WRITE and an expiring key are still handed back. Off, the route behaves
 	// exactly as before it existed.
 	V1ModelsServeOAuthKey bool
+	// V1ModelsServeOwnList is FEED_GO_V1_MODELS_SERVE_OWN_LIST (default off; needs
+	// FEED_GO_V1_MODELS_SERVE_SIGNED_IN and REST_SCOPE_ENFORCE set): on the PUBLIC `GET /api/v1/models`
+	// route, a query naming the caller's own `hidden`, `followed` or `favorites` list is answered for
+	// that caller (signedInViewer, scopedOwnList; DESIGN.md §16.16) instead of handed back
+	// (`v1-models-signed-in-own-list`, `v1-models-key-own-list`): a session's or a full-scope key's
+	// user, and a scoped key's user, whose 401 follows RestScopeEnforce. Off, the route behaves exactly
+	// as before it existed.
+	V1ModelsServeOwnList bool
+	// RestScopeEnforce is the app's REST_SCOPE_ENFORCE (`off`, `report` or `enforce`), read only by
+	// V1ModelsServeOwnList's scoped-key decision.
+	RestScopeEnforce string
 	// V1ImagesBearerAuth is FEED_GO_V1_IMAGES_BEARER_AUTH (default off; needs FEED_GO_BEARER_AUTH): a
 	// `/api/v1/images` SHADOW sample carrying an API credential (its description, never the key) is
 	// computed for the viewer the key stands for (auth.Resolver.ImagesCredential; DESIGN.md §13.8.1)

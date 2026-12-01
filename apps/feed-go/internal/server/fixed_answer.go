@@ -50,6 +50,8 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 		return s.V1ImagesServeMethods
 	case nodeanswer.V1ModelsAuthedOnly:
 		return s.V1ModelsAnswerAuthOnly
+	case nodeanswer.V1ModelsOwnListUnauthorized:
+		return s.V1ModelsServeOwnList
 	case nodeanswer.V1ModelsPageLimit:
 		return s.V1ModelsAnswerPageLimit
 	case nodeanswer.V1ModelsInputInvalid:
@@ -110,7 +112,7 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 // v1FixedKinds are the kinds each REST route can answer; any other kind on that route is handed back.
 var v1FixedKinds = map[string][]nodeanswer.Kind{
 	EndpointV1Models: {
-		nodeanswer.V1ModelsMethod, nodeanswer.V1ModelsAuthedOnly, nodeanswer.V1ModelsPageLimit,
+		nodeanswer.V1ModelsMethod, nodeanswer.V1ModelsAuthedOnly, nodeanswer.V1ModelsOwnListUnauthorized, nodeanswer.V1ModelsPageLimit,
 		nodeanswer.V1ModelsInputInvalid, nodeanswer.V1ModelsQueryPage, nodeanswer.V1ModelsRecentlyAdded,
 		nodeanswer.V1ModelsUserNotFound,
 	},
