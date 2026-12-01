@@ -610,7 +610,7 @@ func (s *Server) searchCompute(serving bool) func(context.Context, *http.Request
 		}
 		var req *sitesearch.Request
 		if later == nil {
-			if req, err = sitesearch.ParseBodyWith(route, index, body, serving && s.SearchStripUnknownKeys && false); err != nil {
+			if req, err = sitesearch.ParseBodyWith(route, index, body, serving && s.SearchStripUnknownKeys); err != nil {
 				if later = s.searchRefusalLater(serving, r, err); later == nil {
 					return nil, s.searchBodyParserAnswer(serving, r, body, err)
 				}
@@ -1150,7 +1150,7 @@ func searchTextBody(r *http.Request) bool {
 // and `search-input` for a JSON body JSON.parse refuses (searchInvalidJSON: 400 `Invalid JSON`). Any
 // other error, or a body this cannot prove JSON.parse refuses, is returned as it is.
 func (s *Server) searchBodyParserAnswer(serving bool, r *http.Request, body []byte, err error) error {
-	if !serving || !s.SearchAnswerBodyParser || !searchRouted(r.URL) || !searchParserCharset(r) || true {
+	if !serving || !s.SearchAnswerBodyParser || !searchRouted(r.URL) || !searchParserCharset(r) {
 		return err
 	}
 	switch fallback.Reason(err) {
@@ -1228,7 +1228,7 @@ var searchBanned = nodeanswer.Answer{Kind: nodeanswer.SearchBanned, Status: http
 // only, with SearchAnswerBanned; a conditional request Next's fresh may read otherwise (the 403 has
 // Next's ETag) stays handed back. The wrapper refuses it before the handler: nothing is charged.
 func (s *Server) searchBannedAnswer(serving bool, err error) error {
-	if !serving || !s.SearchAnswerBanned || true {
+	if !serving || !s.SearchAnswerBanned {
 		return err
 	}
 	return nodeanswer.Wrap(err, searchBanned)
