@@ -1,14 +1,17 @@
 import Fastify from 'fastify';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { z } from 'zod';
-import { CheckRequest, RemixReplayRequest, clampTimeout } from './contract.ts';
+import { CheckRequest, ReadRequest, RemixReplayRequest, clampTimeout } from './contract.ts';
 import type { RefusalCode } from './contract.ts';
 import {
   MAX_BODY_BYTES,
+  MAX_READ_BODY_BYTES,
   MAX_REMIX_SOURCE_BYTES,
   MAX_SOURCE_BYTES,
   REMIX_QUARANTINE_MS,
   SIG_HEADER,
+  readBudgetMs,
+  readHostAllowanceMs,
   remixBudgetMs,
 } from './limits.ts';
 import type { Metrics } from './metrics.ts';
@@ -17,6 +20,7 @@ import type { HookPool } from './pool.ts';
 import { outcomeOf } from './result.ts';
 import type { HookResult } from './result.ts';
 import type { RunnerMode } from './config.ts';
+import type { ReadResult } from './read.ts';
 import type { RemixReplayResult } from './remix.ts';
 import { createSelfTestRunner } from './selftest-runner.ts';
 import type { SelfTestReport } from './selftest.ts';
@@ -50,6 +54,17 @@ export type RemixReplayResponse =
       error: { code: RefusalCode; message: string; tripped?: boolean };
     };
 
+/** The body of every `POST /v1/read` answer: one page's result. */
+export type ReadResponse =
+  | { ts: number; req: string; result: ReadResult; elapsedMs: number }
+  | {
+      ts: number;
+      req: string;
+      error: { code: RefusalCode; message: string; tripped?: boolean };
+    };
+
+type AnyResponse = CheckResponse | RemixReplayResponse | ReadResponse;
+
 const STATUS: Record<RefusalCode, number> = {
   bad_signature: 401,
   stale_timestamp: 401,
@@ -71,6 +86,7 @@ const SELF_TEST_TTL_MS = 5_000;
  * Routes:
  *   POST /v1/check  signed hook evaluation (see README "Contract"), in mode `check` only
  *   POST /v1/remix/replay  signed remix app replay (see README "Remix replay"), in mode `remix` only
+ *   POST /v1/read   signed read hook over one page of documents (see README "Read hooks"), in mode `read` only
  *   GET  /healthz   process is up
  *   GET  /readyz    a worker is ready AND the served route's built-in self-test passes
  *
@@ -81,13 +97,15 @@ const SELF_TEST_TTL_MS = 5_000;
 export function buildApp(deps: AppDeps): FastifyInstance {
   const nowSec = deps.nowSec ?? (() => Math.floor(Date.now() / 1000));
   const nowMs = deps.nowMs ?? (() => performance.now());
-  const app = Fastify({ logger: deps.logger ?? false, bodyLimit: MAX_BODY_BYTES });
+  // A read page carries up to 100 stored documents; the other modes keep the smaller cap.
+  const bodyLimit = deps.mode === 'read' ? MAX_READ_BODY_BYTES : MAX_BODY_BYTES;
+  const app = Fastify({ logger: deps.logger ?? false, bodyLimit });
 
   app.addContentTypeParser('application/json', { parseAs: 'buffer' }, (_req, body, done) => {
     done(null, body);
   });
 
-  const send = (reply: FastifyReply, status: number, body: CheckResponse | RemixReplayResponse) => {
+  const send = (reply: FastifyReply, status: number, body: AnyResponse) => {
     const text = JSON.stringify(body);
     return reply
       .code(status)
@@ -115,7 +133,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
 
   app.setErrorHandler((err: { code?: string; statusCode?: number }, _request, reply) => {
     if (err.code === 'FST_ERR_CTP_BODY_TOO_LARGE') {
-      return refuse(reply, '', 'body_too_large', `body exceeds ${MAX_BODY_BYTES} bytes`);
+      return refuse(reply, '', 'body_too_large', `body exceeds ${bodyLimit} bytes`);
     }
     const status = err.statusCode && err.statusCode >= 400 ? err.statusCode : 500;
     return reply.code(status).send({ error: { code: err.code ?? 'internal' } });
@@ -157,7 +175,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     reply: FastifyReply,
     schema: z.ZodType<T>,
     maxSourceBytes: number
-  ): { req: string; body: T } | { sent: FastifyReply } => {
+  ): { req: string; body: T; bytes: number } | { sent: FastifyReply } => {
     const raw = request.body;
     if (!Buffer.isBuffer(raw)) {
       return { sent: refuse(reply, '', 'bad_request', 'content-type must be application/json') };
@@ -198,7 +216,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       const message = 'sha256(source) does not match sha256';
       return { sent: refuse(reply, req, 'sha_mismatch', message, body.appId) };
     }
-    return { req, body };
+    return { req, body, bytes: raw.length };
   };
 
   /** A pool rejection as its refusal: each is a runner fault, never an author's. */
@@ -248,7 +266,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
         op: body.op,
         outcome,
       });
-      deps.metrics.duration.observe({ outcome }, out.elapsedMs / 1000);
+      deps.metrics.duration.observe({ op: body.op, outcome }, out.elapsedMs / 1000);
       return send(reply, 200, { ts: nowSec(), req, result: out.result, elapsedMs: out.elapsedMs });
     });
 
@@ -276,6 +294,40 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       { tripped }
     );
 
+  /**
+   * Runs a call that the backstop may terminate, under the (appId, sha256) quarantine: a quarantined
+   * source is refused 423 before it reaches a worker (and again if it is still queued when another
+   * call trips the quarantine), and a call the backstop terminates while its worker was busy on it
+   * (not starved) starts the quarantine. Remix and read calls; never a permission check.
+   */
+  const runQuarantined = async <T>(
+    reply: FastifyReply,
+    req: string,
+    appId: string,
+    sha256: string,
+    call: (admit: () => boolean) => Promise<T>
+  ): Promise<{ out: T } | { sent: FastifyReply }> => {
+    const key = quarantineKey(appId, sha256);
+    if (isQuarantined(key)) return { sent: refuseQuarantined(reply, req, appId, false) };
+    try {
+      // A call queued behind another that tripped the quarantine never runs.
+      return { out: await call(() => !isQuarantined(key)) };
+    } catch (err) {
+      if (err instanceof NotAdmittedError)
+        return { sent: refuseQuarantined(reply, req, appId, false) };
+      // Starved of CPU by other work on the pod: the runner's fault, not the app's.
+      if (err instanceof BackstopError && !err.starved) {
+        // A call admitted before another call tripped the quarantine is the same fault.
+        if (isQuarantined(key)) return { sent: refuseQuarantined(reply, req, appId, false) };
+        // Expired entries go here too, or apps that tripped once and never called again pile up.
+        for (const [k, until] of quarantinedUntil) if (nowMs() >= until) quarantinedUntil.delete(k);
+        quarantinedUntil.set(key, nowMs() + REMIX_QUARANTINE_MS);
+        return { sent: refuseQuarantined(reply, req, appId, true) };
+      }
+      return { sent: refusePoolError(reply, req, appId, err) };
+    }
+  };
+
   if (deps.mode === 'remix')
     app.post('/v1/remix/replay', async (request, reply) => {
       const signed = readSigned(request, reply, RemixReplayRequest, MAX_REMIX_SOURCE_BYTES);
@@ -284,35 +336,19 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       const { source, base, branches = [], autoAnswer } = body.input;
       const logs = [base, ...branches.map((branch) => [...base, ...branch])];
 
-      const key = quarantineKey(body.appId, body.sha256);
-      if (isQuarantined(key)) return refuseQuarantined(reply, req, body.appId, false);
-      let out;
-      try {
-        out = await deps.pool.runRemix({
+      const ran = await runQuarantined(reply, req, body.appId, body.sha256, (admit) =>
+        deps.pool.runRemix({
           appId: body.appId,
           source: body.source,
           image: source,
           logs,
           autoAnswer,
           budgetMs: remixBudgetMs(logs.length),
-          // A call queued behind another that tripped the quarantine never runs.
-          admit: () => !isQuarantined(key),
-        });
-      } catch (err) {
-        if (err instanceof NotAdmittedError)
-          return refuseQuarantined(reply, req, body.appId, false);
-        // Starved of CPU by other work on the pod: the runner's fault, not the app's.
-        if (err instanceof BackstopError && !err.starved) {
-          // A call admitted before another call tripped the quarantine is the same fault.
-          if (isQuarantined(key)) return refuseQuarantined(reply, req, body.appId, false);
-          // Expired entries go here too, or apps that tripped once and never called again pile up.
-          for (const [k, until] of quarantinedUntil)
-            if (nowMs() >= until) quarantinedUntil.delete(k);
-          quarantinedUntil.set(key, nowMs() + REMIX_QUARANTINE_MS);
-          return refuseQuarantined(reply, req, body.appId, true);
-        }
-        return refusePoolError(reply, req, body.appId, err);
-      }
+          admit,
+        })
+      );
+      if ('sent' in ran) return ran.sent;
+      const { out } = ran;
 
       for (const result of out.results) {
         const outcome = 'cause' in result ? result.cause : result.done ? 'done' : 'effect';
@@ -324,6 +360,51 @@ export function buildApp(deps: AppDeps): FastifyInstance {
         results: out.results,
         elapsedMs: out.elapsedMs,
       });
+    });
+
+  if (deps.mode === 'read')
+    app.post('/v1/read', async (request, reply) => {
+      const signed = readSigned(request, reply, ReadRequest, MAX_SOURCE_BYTES);
+      if ('sent' in signed) return signed.sent;
+      const { req, body, bytes } = signed;
+      const { collection, app: appRef, from, viewer, docs } = body.input;
+      const timeoutMs = clampTimeout(body.timeoutMs);
+      // Sized by the request's bytes, which bound the documents' (see the clocks in limits.ts).
+      const hostAllowanceMs = readHostAllowanceMs(docs.length, bytes);
+
+      const ran = await runQuarantined(reply, req, body.appId, body.sha256, (admit) =>
+        deps.pool.runRead({
+          appId: body.appId,
+          source: body.source,
+          timeoutMs,
+          page: { collection, app: appRef, from, viewer, docs },
+          hostAllowanceMs,
+          budgetMs: readBudgetMs(timeoutMs, docs.length, bytes),
+          admit,
+        })
+      );
+      if ('sent' in ran) return ran.sent;
+      const { result, elapsedMs } = ran.out;
+
+      // The caller pairs results with its documents by position; a page that does not echo every
+      // key in order would mispair them, so it is a runner fault, never served.
+      if (
+        result.kind === 'docs' &&
+        (result.docs.length !== docs.length || result.docs.some((d, i) => d.key !== docs[i].key))
+      ) {
+        return refuse(reply, req, 'worker_crashed', 'read page answered out of order', body.appId);
+      }
+
+      const outcome = result.kind === 'docs' ? 'docs' : result.cause;
+      deps.metrics.calls.inc({ app: body.appId, collection, op: 'read', outcome });
+      deps.metrics.duration.observe({ op: 'read', outcome }, elapsedMs / 1000);
+      if (result.kind === 'docs') {
+        for (const d of result.docs) {
+          const docOutcome = 'body' in d ? 'served' : d.cause ?? 'hidden';
+          deps.metrics.readDocs.inc({ app: body.appId, collection, outcome: docOutcome });
+        }
+      }
+      return send(reply, 200, { ts: nowSec(), req, result, elapsedMs });
     });
 
   return app;
