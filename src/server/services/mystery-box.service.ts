@@ -897,14 +897,6 @@ const purchaseResult = (items: { id: bigint; itemDefinitionId: number }[]) => ({
  * buyer's item-holder lock, and the claim is written before that lock is released, so two tabs
  * cannot both buy the last thing left for them.
  */
-/**
- * Whether a buyer's own "Show Mystery Boxes" opt-out refuses this purchase. New purchases only: a
- * claim already pending may have been charged, and finishing it is what turns that charge into the
- * box they paid for. The kill switch and region block refuse both; this is the buyer's choice.
- */
-export const optOutRefusesPurchase = (hidden: boolean | undefined, pendingClaim: unknown) =>
-  !!hidden && !pendingClaim;
-
 export async function purchaseMysteryBox({
   userId,
   isModerator,
@@ -976,7 +968,9 @@ export async function purchaseMysteryBox({
   // region block still wins, as state unknown.
   const event = await runPurchaseChecks(pendingClaim, async () => {
     if (!mysteryBoxEnabled) throw throwBadRequestError('This box is not available');
-    if (optOutRefusesPurchase(mysteryBoxesHidden, pendingClaim))
+    // The buyer's own opt-out stops new purchases only: a pending claim may already be charged, and
+    // finishing it is what turns that charge into the box they paid for.
+    if (mysteryBoxesHidden && !pendingClaim)
       throw throwBadRequestError("You've turned off Mystery Boxes in your settings");
     // Box listings are unlisted by design, so `listed` is not asked.
     if (shopItem.status !== CosmeticShopItemStatus.Published)

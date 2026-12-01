@@ -337,6 +337,7 @@ const buy = ({
   expectedUnitAmount = PRICE,
   payWith,
   mysteryBoxEnabled = true,
+  mysteryBoxesHidden,
   creatorMysteryPacksEnabled = true,
   countryCode = 'US',
   isModerator,
@@ -349,6 +350,8 @@ const buy = ({
   isModerator?: boolean;
   payWith?: 'default' | 'blue-first';
   mysteryBoxEnabled?: boolean;
+  /** The buyer turned "Show Mystery Boxes" off. */
+  mysteryBoxesHidden?: boolean;
   creatorMysteryPacksEnabled?: boolean;
   countryCode?: string | null;
 } = {}) =>
@@ -363,6 +366,7 @@ const buy = ({
     buzzType: 'yellow',
     packsEnabled: true,
     mysteryBoxEnabled,
+    mysteryBoxesHidden,
     creatorMysteryPacksEnabled,
     countryCode,
   });
@@ -689,6 +693,12 @@ describe('buying a mystery box', () => {
     };
 
     it('while the flag is off', () => refused(buy({ mysteryBoxEnabled: false }), 'not available'));
+
+    it('from a buyer who turned Mystery Boxes off, saying so', () =>
+      refused(
+        buy({ mysteryBoxesHidden: true }),
+        "You've turned off Mystery Boxes in your settings"
+      ));
 
     it('a listing that is not published', async () => {
       dbMock.dbRead.cosmeticShopItem.findUnique.mockResolvedValue({ ...listing, status: 'Draft' });
@@ -1019,6 +1029,17 @@ describe('buying a mystery box', () => {
       await buy();
       expect(world.items).toHaveLength(1);
       expect(mocks.refundMultiTx).not.toHaveBeenCalled();
+    });
+
+    // The buyer's own opt-out stops new purchases only. To whoever wants it to refuse like the kill
+    // switch: refusing this retry leaves the buyer charged with no box.
+    it('grants a charged claim even after the buyer turned Mystery Boxes off', async () => {
+      seedOwnClaim();
+      mocks.listMultiTx.mockResolvedValue([{ amount: PRICE }]);
+      mocks.createMultiTx.mockResolvedValue(duplicateLegs());
+      await buy({ mysteryBoxesHidden: true });
+      expect(world.items).toHaveLength(1);
+      expect(claims.rows.get(txId(KEY_A))?.status).toBe('paid');
     });
 
     it('grants a charged claim after the listing sold out and changed price', async () => {
