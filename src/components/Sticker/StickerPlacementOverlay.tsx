@@ -654,8 +654,7 @@ export function StickerPlacementOverlay({
                 <span
                   className={clsx(
                     'pointer-events-none absolute rounded border-2',
-                    // Selected: a solid white edge in a blue ring, so it never
-                    // reads as one more amber "awaiting review" outline.
+                    // Not amber: the selection must not read as one more "awaiting review" outline.
                     selected?.id === placement.id
                       ? 'border-solid border-white ring-2 ring-blue-5'
                       : 'border-dashed border-yellow-6',

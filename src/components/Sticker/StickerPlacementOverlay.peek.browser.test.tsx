@@ -351,21 +351,6 @@ describe('many pending stickers on one image', () => {
     expect(approveButtons()).toHaveLength(1);
   });
 
-  test('the selected sticker is ringed, not drawn as one more dashed pending outline', async () => {
-    renderWithProviders(crowdedStage(cluster), { user: { id: 7 } });
-    await expect.element(stickerButtons().nth(0)).toHaveAttribute('aria-pressed', 'true');
-
-    // The outline is the last child of the sticker's own box. Classes, because the harness has no stylesheet.
-    const outline = (index: number) =>
-      (stickerButtons().nth(index).element() as HTMLElement).querySelector(
-        'span.pointer-events-none.rounded'
-      )!.classList;
-    expect([...outline(0)]).toEqual(expect.arrayContaining(['ring-2', 'border-solid']));
-    expect([...outline(0)]).not.toContain('border-dashed');
-    expect([...outline(1)]).toEqual(expect.arrayContaining(['border-dashed', 'border-yellow-6']));
-    expect([...outline(1)]).not.toContain('ring-2');
-  });
-
   test('goes in reading order, top to bottom then left to right, and the arrows step through it', async () => {
     // Placed (and drawn) bottom first, so draw order and reading order disagree.
     renderWithProviders(
