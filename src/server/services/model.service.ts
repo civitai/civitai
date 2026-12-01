@@ -6847,10 +6847,7 @@ export async function getHeldGalleryLevel(selector: ImageModelSelector) {
   if (!modelIds) return 0;
 
   const levels = await getShowcaseHeldLevels([...modelIds].map((modelId) => ({ modelId })));
-  let held: number | undefined;
-  for (const level of levels.values())
-    held = Flags.intersection(held ?? allBrowsingLevelsFlag, level);
-  return held;
+  return levels.size ? intersectLevels(levels.values()) : undefined;
 }
 
 /**
