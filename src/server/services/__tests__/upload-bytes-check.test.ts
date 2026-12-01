@@ -266,7 +266,8 @@ describe('upload bytes check', () => {
       if (owner) issuedTo.set(key, owner);
       return key;
     };
-    const readsOf = (key: string) => send.mock.calls.filter(([c]) => c.input.Key === key).length;
+    const readsOf = (key: string) =>
+      send.mock.calls.filter(([c]) => (c as GetObjectCommand).input.Key === key).length;
     const accepts = async (key: string, now: Date) => {
       await assertClientKeysIssuedToCaller({ urls: [key], userId: CALLER, now });
       await vi.waitFor(() => expect(readsOf(key)).toBe(1));

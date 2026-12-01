@@ -6,6 +6,7 @@ import { registerCounterWithLabels, registerHistogram } from '~/server/prom/clie
 import type { RedisKeyTemplateCache } from '~/server/redis/client';
 import { REDIS_KEYS, redis } from '~/server/redis/client';
 import { ftypBrands, sniffUploadMediaMimeType } from '~/shared/utils/image-magic-bytes';
+import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import { fetchTimeoutSignal } from '~/server/utils/fetch-timeout';
 import {
   isNotFoundError,
@@ -169,44 +170,44 @@ export async function checkUploadBytes({
     if (!toRead.length) return results;
 
     const signal = fetchTimeoutSignal(deadlineMs);
-    const queue = [...toRead];
-    const worker = async () => {
-      for (let key = queue.shift(); key !== undefined; key = queue.shift()) {
-        const read = await readPrefix(backend, key, signal);
-        if (read.status === 'missing') record(key, 'missing');
-        else if (read.status === 'unavailable') {
-          record(key, 'unavailable');
-          logUnavailable(site, [key], read.error);
-        } else {
-          const kind = classifyUploadPrefix(read.bytes);
-          const outcome: UploadBytesOutcome =
-            kind.kind === 'image' || kind.kind === 'video'
-              ? 'passed'
-              : kind.kind === 'other_container'
-              ? 'other_container'
-              : 'mismatched';
-          record(key, outcome);
-          if (outcome !== 'passed')
-            logToAxiom({
-              type: 'warning',
-              name: 'upload-bytes-check',
-              message: 'Upload bytes are not an image or video',
-              payload: {
-                outcome,
-                site,
-                key,
-                claimedType,
-                brand: kind.kind === 'other_container' ? kind.format : undefined,
-                sizeBytes: read.sizeBytes,
-                etag: read.etag,
-                head: Buffer.from(read.bytes.subarray(0, 16)).toString('hex'),
-              },
-            });
-          await mark(key, outcome, read.etag);
-        }
+    const readOne = async (key: string) => {
+      const read = await readPrefix(backend, key, signal);
+      if (read.status === 'missing') record(key, 'missing');
+      else if (read.status === 'unavailable') {
+        record(key, 'unavailable');
+        logUnavailable(site, [key], read.error);
+      } else {
+        const kind = classifyUploadPrefix(read.bytes);
+        const outcome: UploadBytesOutcome =
+          kind.kind === 'image' || kind.kind === 'video'
+            ? 'passed'
+            : kind.kind === 'other_container'
+            ? 'other_container'
+            : 'mismatched';
+        record(key, outcome);
+        if (outcome !== 'passed')
+          logToAxiom({
+            type: 'warning',
+            name: 'upload-bytes-check',
+            message: 'Upload bytes are not an image or video',
+            payload: {
+              outcome,
+              site,
+              key,
+              claimedType,
+              brand: kind.kind === 'other_container' ? kind.format : undefined,
+              sizeBytes: read.sizeBytes,
+              etag: read.etag,
+              head: Buffer.from(read.bytes.subarray(0, 16)).toString('hex'),
+            },
+          });
+        await mark(key, outcome, read.etag);
       }
     };
-    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, toRead.length) }, worker));
+    await limitConcurrency(
+      toRead.map((key) => () => readOne(key)),
+      CONCURRENCY
+    );
     return results;
   } catch (err) {
     logUnavailable(site, unique, err);
