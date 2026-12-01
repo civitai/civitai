@@ -177,9 +177,25 @@ export const profilePageThemeSchema = z.object({
     .optional(),
 });
 export type ProfilePageTheme = z.infer<typeof profilePageThemeSchema>;
+const profilePageThemeKeys = Object.keys(
+  profilePageThemeSchema.shape
+) as (keyof ProfilePageTheme)[];
 /** The theme to store, or null once nothing is left in it. */
 export function pageThemeOrNull(theme: ProfilePageTheme) {
-  return theme.dark || theme.light || theme.sidebar || theme.reactions ? theme : null;
+  return profilePageThemeKeys.some((key) => theme[key]) ? theme : null;
+}
+/** Whether `next` sets any theme key to something other than what `prev` stores for it. */
+export function pageThemeSetsChange(
+  next: ProfilePageTheme | null | undefined,
+  prev: ProfilePageTheme | null | undefined
+) {
+  return profilePageThemeKeys.some((key) => {
+    const nextValue: Record<string, unknown> | undefined = next?.[key];
+    const prevValue: Record<string, unknown> | undefined = prev?.[key];
+    if (!nextValue) return false;
+    const fields = new Set([...Object.keys(nextValue), ...Object.keys(prevValue ?? {})]);
+    return [...fields].some((field) => nextValue[field] !== prevValue?.[field]);
+  });
 }
 export type ProfileThemeMode = 'dark' | 'light';
 const profileAboutAllowedTags = [
