@@ -97,9 +97,7 @@
       Skip this card <span class="ml-2 text-xs opacity-70">S</span>
     </Button>
   {/if}
-  {#if confirmingSkip}
-    <!-- The confirm step stands alone: no vote control while it is open. -->
-  {:else if !picking}
+  {#if !confirmingSkip && !picking}
     <div class="grid grid-cols-2 gap-3">
       <Button
         type="button"
@@ -121,7 +119,7 @@
         Don’t block <span class="ml-2 text-xs opacity-70">N</span>
       </Button>
     </div>
-  {:else}
+  {:else if !confirmingSkip}
     <input type="hidden" name="block" value="1" />
     <div class="flex items-center justify-between">
       <p class="text-sm text-dark-0">Why block it?</p>
