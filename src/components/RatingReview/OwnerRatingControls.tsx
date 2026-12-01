@@ -121,7 +121,7 @@ export function OwnerRatingControls({
         <Text size="sm" c="dimmed">
           Rating:
         </Text>
-        {state.kind === 'open' ? (
+        {state.kind === 'open' && scanReason ? (
           <Tooltip label="Why this rating?" withArrow>
             <Badge
               component="button"
