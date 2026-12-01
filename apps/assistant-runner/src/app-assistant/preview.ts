@@ -50,15 +50,10 @@ const LISTEN_PROBE =
 
 /**
  * The warm-up's whole bound (`devServerWarmUp`), and how much of it may go to waiting for the port.
- * A dev server listens before its first dependency pre-bundle and compile, and a new app's first
- * preview frame was seen to time out ("didn't respond in time") until something reloaded it. The
- * warm-up loads the app's page and its whole module graph from inside the sandbox, as the frame
- * would, so the dev server does that first pre-bundle and compile before the frame asks. Measured
- * on one toy Vite 6 app (react, mantine, lodash-es, tabler icons) on one machine, cold dependency
- * cache, 3 trials each: a browser's first full load took 1.7-1.9 s with no warm-up and the same
- * after asking for only the page and its entry, and 0.19-0.34 s after this crawl (which itself
- * took 1.6-2.0 s). A real app's first boot was not measured. It never fails a start: past its
- * bound the preview opens as it did before.
+ * The warm-up loads the app's page and its whole module graph from inside the sandbox, as the
+ * frame would, so the dev server does its first pre-bundle and compile before the frame asks. A
+ * dev server listens before that compile, and a new app's first frame was seen to time out until
+ * something reloaded it. Past its bound the preview opens as it did before.
  */
 export const DEV_SERVER_WARM_UP_MS = 45_000;
 export const DEV_SERVER_WARM_UP_LISTEN_MS = DEV_SERVER_WAIT_MS;
@@ -78,8 +73,8 @@ export const WARM_UP_COMMAND_MS = DEV_SERVER_WARM_UP_MS + 2_000;
  * client and HMR runtime (`/@vite/…`, `/@react-refresh`) are never asked for. Exits 0 printing the
  * page's status and how many modules it asked for; 4 when nothing listened in `listenMs` or the
  * whole took `budgetMs`. Every input is one of these numbers: nothing else is put into the
- * command, and nothing it reads leaves the sandbox but that count. The parameters other than
- * their defaults are for tests only (`preview.test.ts` runs it against a real server).
+ * command, and nothing it reads leaves the sandbox but the status line it prints. The parameters
+ * other than their defaults are for tests only (`preview.test.ts` runs it against a real server).
  */
 export function devServerWarmUp(
   port: number = DEV_SERVER_PORT,
@@ -343,9 +338,10 @@ export class RunnerPreview {
    * and reporting ready without ever opening it). The block id, scopes and auth come from the
    * project's `block.manifest.json` (the directory the start command `cd`s into, else the app's
    * own key), as the assistant would pass them. Before it opens, the new dev server's page and
-   * module graph are loaded (`#warmUp`, bounded, never failing the open). `null` when there is
-   * nothing to say: this run already tried for this app, or a preview of it is already open. A
-   * refusal is reported, never thrown: the dev server did start.
+   * module graph are loaded (`#warmUp`, bounded: whatever it answers is logged and the open goes
+   * on; only an abort of the call itself propagates). `null` when there is nothing to say: this
+   * run already tried for this app, or a preview of it is already open. A refusal is reported,
+   * never thrown: the dev server did start.
    */
   openAfterDevServer(input: unknown, signal?: AbortSignal): Promise<AutoPreview | null> {
     return this.#serial(async () => {
@@ -432,9 +428,10 @@ export class RunnerPreview {
 
   /**
    * Loads the app's page and its module graph from inside the sandbox (`devServerWarmUp`), so the
-   * dev server's first pre-bundle and compile are done before the preview frame loads. Bounded by `DEV_SERVER_WARM_UP_MS`
-   * in the sandbox and by the call's own timeout past that; whatever it answers (nothing listening,
-   * out of time, a tool error, no answer) is logged and the start goes on: it never fails one.
+   * dev server's first pre-bundle and compile are done before the preview frame loads. Bounded by
+   * `DEV_SERVER_WARM_UP_MS` in the sandbox and by the call's own timeout past that. Whatever it
+   * answers (nothing listening, out of time, a tool error, no answer) is logged and the start goes
+   * on; only an abort of the call itself propagates.
    */
   async #warmUp(signal?: AbortSignal): Promise<void> {
     let answer: { text: string; isError: boolean };

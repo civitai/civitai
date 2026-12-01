@@ -1436,17 +1436,12 @@ export const TOKEN_WAIT_TIMEOUT_MS = 15_000;
 export const DEV_TUNNEL_READY_TIMEOUT_MS = 30_000;
 
 /**
- * How many automatic attempts a `timeout` on the DEV TUNNEL may schedule: one.
+ * How many automatic attempts a `timeout` on the DEV TUNNEL may schedule.
  *
- * An automatic attempt RELOADS the frame (re-keys the iframe), which for a dev
- * server restarts every module download, so the long window above stays the main
- * wait and a reload is not repeated. One is still worth it: the timeout that is
- * left in practice is a NEW app's first boot, where the dev server listens before
- * its first dependency pre-bundle and compile and the first frame waits out that
- * compile. The compile is then cached by the dev server (and, when the assistant
- * starts it, the runner loads the page's module graph itself before it opens the
- * preview), so the reload finds it done. A second `timeout` settles on the
- * dev-server copy with the manual Retry.
+ * One automatic attempt: a reload re-keys the iframe and restarts every module
+ * download, so the long window stays the main wait; one retry covers a new app's
+ * first compile, which the dev server then has cached. A second timeout settles
+ * on the dev-server copy with the manual Retry.
  */
 export const DEV_TUNNEL_TIMEOUT_AUTO_RETRIES = 1;
 
