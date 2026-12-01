@@ -1417,7 +1417,8 @@ func (s *Server) bearerOrigin(fn func(context.Context, *http.Request) (*computed
 			return nil, err
 		}
 		if user == nil || !user.APIKey {
-			return nil, fallback.New("origin")
+			// resolveBearer answers no session or an API-key one, so `!user.APIKey` is defensive.
+			return nil, fallback.Safef("origin", "%s", "bearer-no-session")
 		}
 		return fn(auth.WithResolved(ctx, user, nil), r)
 	}
