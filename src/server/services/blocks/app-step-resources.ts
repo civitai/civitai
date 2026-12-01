@@ -422,7 +422,8 @@ function collectAppStepVersionIds(input: unknown): number[] {
  * generation.
  *
  * An `ecosystem` field also caps the output when it names a restricted ecosystem (our key ignoring
- * case, or our generator's spelling of it), whether or not the step names a version, and when its value can't be read before the run.
+ * case, or our generator's spelling of it), whether or not the step names a version, and when its
+ * value can't be read before the run.
  * @stopgap: app-step-ecosystem-cap (this paragraph)
  */
 export async function checkAppStepResources(
