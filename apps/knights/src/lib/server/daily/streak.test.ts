@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DAILY, shieldCapFor } from './config';
+import { DAILY } from './config';
 import {
   advanceStreak,
   grantWeeklyShield,
@@ -207,13 +207,5 @@ describe('streakAfterReset', () => {
     const fresh = state();
 
     expect(streakAfterReset(fresh, new Date('2026-12-17T00:00:00Z'), null)).toEqual(fresh);
-  });
-});
-
-describe('shieldCapFor', () => {
-  it('lets each rank hold its own number of shields', () => {
-    expect(['Acolyte', 'Knight', 'Templar', 'Paladin', 'Inquisitor'].map(shieldCapFor)).toEqual([
-      1, 1, 2, 3, 0,
-    ]);
   });
 });

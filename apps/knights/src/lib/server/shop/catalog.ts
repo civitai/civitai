@@ -127,7 +127,6 @@ export async function loadShop(
     const cosmetic = cosmetics.find((row) => row.id === item.cosmeticId);
     // An item whose cosmetic row is gone cannot be granted, so it is not shown.
     if (item.kind === 'cosmetic' && !cosmetic) return [];
-    // Cap 0: nothing to buy.
     if (item.kind === 'shield' && shieldCap === 0) return [];
     const held = owned.filter((row) => row.cosmeticId === item.cosmeticId);
     const isSticker = cosmetic?.type === 'Sticker';

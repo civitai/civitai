@@ -259,7 +259,6 @@ export async function buyItem(
         })
         .execute();
     }
-    // Under the NewOrderPlayer lock taken above.
     if (item.kind === 'shield') await grantShield(trx, shieldHolder);
     return { purchase, replayed: false, held: false };
   });
