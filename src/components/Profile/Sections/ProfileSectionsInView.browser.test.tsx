@@ -10,6 +10,8 @@ import type * as ModelUtilsMod from '~/components/Model/model.utils';
 import type * as ReviewUtilsMod from '~/components/ResourceReview/resourceReview.utils';
 import type * as TrpcMod from '~/utils/trpc';
 import { IntersectionObserverProvider } from '~/components/IntersectionObserver/IntersectionObserverProvider';
+import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
+import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import { MyImagesSection } from './MyImagesSection';
 import { MyModelsSection } from './MyModelsSection';
 import { OnSaleSection } from './OnSaleSection';
@@ -131,11 +133,13 @@ let providerCount = 0;
 // A fresh provider id per mount keeps one test's cached size from leaking into the next.
 const mount = (Section: React.ComponentType<any>, providerId: string, top: number, u = user) =>
   renderWithProviders(
-    <IntersectionObserverProvider id={providerId}>
-      <div data-testid="host" style={{ position: 'absolute', top, left: 0, width: 600 }}>
-        <Section user={u} />
-      </div>
-    </IntersectionObserverProvider>
+    <FeatureFlagsProvider flags={{} as FeatureAccess}>
+      <IntersectionObserverProvider id={providerId}>
+        <div data-testid="host" style={{ position: 'absolute', top, left: 0, width: 600 }}>
+          <Section user={u} />
+        </div>
+      </IntersectionObserverProvider>
+    </FeatureFlagsProvider>
   );
 
 const host = () => document.querySelector<HTMLElement>('[data-testid="host"]')!;
