@@ -81,7 +81,7 @@ type MediaUrlRef = { $ref: string; path: string };
 
 const VIDEO_FRAME_EXTRACTION = { frameRate: 1, uniqueThreshold: 0.9, maxFrames: 50 } as const;
 const SPREAD_FRAME_SAMPLES = VIDEO_FRAME_EXTRACTION.maxFrames * 2;
-// Keeps the spread rate above zero for an implausible duration.
+// Bounds the spread for an implausible stored duration.
 const SPREAD_MAX_DURATION_SECONDS = 60 * 60;
 
 /**

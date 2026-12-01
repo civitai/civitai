@@ -31,6 +31,7 @@ import { bustPostCachesLazy } from '~/server/services/bust-post-caches-lazy';
 import { evictHomeBlocksForImages } from '~/server/services/home-block-cache.service';
 import { fanOutArticleImageUpdates } from '~/server/utils/webhook-debounce';
 import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
+import { framesOfType, isFrameRepeatOf } from '~/server/services/scan-frame-repeats';
 
 type RawRepeatStep = {
   $type?: string;
@@ -41,11 +42,7 @@ type RawRepeatStep = {
 /** Whether a workflow was submitted with imageScanning, whatever state its steps ended in. */
 export function isImageScanningWorkflow(steps: unknown[]) {
   return (steps as RawRepeatStep[]).some(
-    (step) =>
-      step.$type === 'imageScanning' ||
-      (step.$type === 'repeat' &&
-        (step.input?.template?.$type === 'imageScanning' ||
-          step.output?.steps?.[0]?.$type === 'imageScanning'))
+    (step) => step.$type === 'imageScanning' || isFrameRepeatOf(step, 'imageScanning')
   );
 }
 
@@ -144,18 +141,7 @@ export function parseImageScanningSteps(workflowSteps: unknown[], workflowId: st
   const single = steps.find((step) => step.$type === 'imageScanning')?.output;
   if (single) return { ...readScan(single as ScanningOutput, workflowId), perceptualHash };
 
-  // A video can carry more than one frame extraction; every one's frames count.
-  const frames = (steps as Array<RawStep & RawRepeatStep>)
-    .filter(
-      (step) =>
-        step.$type === 'repeat' &&
-        (step.input?.template?.$type === 'imageScanning' ||
-          step.output?.steps?.[0]?.$type === 'imageScanning')
-    )
-    // A submitted repeat that came back without frames counts as a frame with no output.
-    .flatMap((step): RawStep[] =>
-      step.output?.steps?.length ? (step.output.steps as RawStep[]) : [{ $type: 'imageScanning' }]
-    );
+  const frames = framesOfType(steps, 'imageScanning') as RawStep[];
   if (!frames.length || !frames.every((frame) => frame.output))
     throw new Error(`Incomplete workflow: ${workflowId}. Missing imageScanning output`);
 

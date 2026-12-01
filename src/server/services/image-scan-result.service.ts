@@ -14,6 +14,7 @@ import { handleLogError } from '~/server/utils/errorHandling';
 import { refreshProfilePicturesForImagesLazy } from '~/server/services/refresh-profile-pictures-lazy';
 import { bustPostCachesLazy } from '~/server/services/bust-post-caches-lazy';
 import { evictHomeBlocksForImages } from '~/server/services/home-block-cache.service';
+import { framesOfType } from '~/server/services/scan-frame-repeats';
 import { csamBlockedSql, withoutGraceMarkersSql } from '~/server/common/image-visibility';
 import {
   readJobFailureReason,
@@ -63,7 +64,6 @@ type MediaHashStep = {
 };
 type RepeatStep = {
   $type: 'repeat';
-  input?: { template?: { $type?: string } };
   output: {
     steps: Array<MediaRatingStep | WdTaggingStep>;
   };
@@ -383,23 +383,8 @@ function hasEveryFrameOutput(frames: Array<{ output?: unknown }>) {
   return frames.length > 0 && frames.every((x) => isDefined(x?.output));
 }
 
-/** Every frame's step of this type, across all of a video's frame extractions. */
-function repeatedFrames(
-  steps: ScanResultStep[],
-  frameType: 'wdTagging' | 'mediaRating'
-): Array<{ $type: string; output?: unknown }> {
-  // A submitted repeat that came back without frames counts as a frame with no output.
-  return steps
-    .filter(
-      (x): x is RepeatStep =>
-        x.$type === 'repeat' &&
-        (x.input?.template?.$type === frameType || x.output?.steps?.[0]?.$type === frameType)
-    )
-    .flatMap((x) => (x.output?.steps?.length ? x.output.steps : [{ $type: frameType }]));
-}
-
 function aggregateWdTaggingRepeater(steps: ScanResultStep[]) {
-  const wdTaggingSteps = repeatedFrames(steps, 'wdTagging') as WdTaggingStep[];
+  const wdTaggingSteps = framesOfType(steps, 'wdTagging') as WdTaggingStep[];
   if (!hasEveryFrameOutput(wdTaggingSteps)) return;
 
   return wdTaggingSteps.reduce<WdTaggingStep['output']>(
@@ -421,7 +406,7 @@ function aggregateWdTaggingRepeater(steps: ScanResultStep[]) {
 }
 
 function aggregateMediaRatingRepeater(steps: ScanResultStep[]) {
-  const mediaRatingSteps = repeatedFrames(steps, 'mediaRating') as MediaRatingStep[];
+  const mediaRatingSteps = framesOfType(steps, 'mediaRating') as MediaRatingStep[];
   if (!hasEveryFrameOutput(mediaRatingSteps)) return;
 
   return mediaRatingSteps.reduce<MediaRatingStep['output']>(
