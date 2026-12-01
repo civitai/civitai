@@ -866,8 +866,9 @@ describe('on for whom: older accounts opt in, newer accounts opt out', () => {
   });
 
   it('an older account with no row is skipped on the page read: never asked about or looked up', async () => {
-    // The page read is what keeps every older account out of the rollout check and the unseen
-    // query; the re-read before a send would also stop the email, but only after that work.
+    // The page read is what keeps an older account with no opt-in row out of the rollout check and
+    // the unseen query; the re-read before a send would also stop the email, but only after that
+    // work.
     await createdAt(BEFORE);
     const asked: number[] = [];
     const result = await run({
@@ -951,6 +952,21 @@ describe('on for whom: older accounts opt in, newer accounts opt out', () => {
         .filter((r) => r.event === 'unsubscribe')
         .map((r) => r.userId)
     ).toEqual([1]);
+  });
+
+  it('one switch call with the digest and another email type writes each its own rows', async () => {
+    const DEAL = 'service-deal-requested';
+    await createdAt(BEFORE);
+    await addRow(OPT_IN);
+
+    await toggleEmailSetting({ userId: 1, type: [OPT_OUT, DEAL], enabled: false });
+    expect(await rowsOf1()).toEqual([OPT_OUT, DEAL]);
+    expect(await switchOn()).toBe(false);
+
+    await toggleEmailSetting({ userId: 1, type: [OPT_OUT, DEAL], enabled: true });
+    expect(await rowsOf1()).toEqual([OPT_IN]);
+    expect(await switchOn()).toBe(true);
+    expect(await getUserEmailSettings({ userId: 1 })).toContain(DEAL);
   });
 
   it('an opt-out row wins over an opt-in row', async () => {
