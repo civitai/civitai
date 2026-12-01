@@ -56,6 +56,17 @@ type RawInput struct {
 	CoverageNext       bool
 	BrowsingLevel      int
 	Now                time.Time
+	// HiddenBy is `hidden && sessionUser?.id`: the viewer whose Hide engagements the list keeps (0 =
+	// no clause).
+	HiddenBy int
+	// Followed is `followed && sessionUser?.id`; FollowedUserIDs are the users the viewer follows (none:
+	// the `1 = 0` clause, Node's "Return no results").
+	Followed        bool
+	FollowedUserIDs []int
+	// CollectionID is `collectionId` (the favorites list's bookmark collection; 0 = none), read for
+	// CollectionViewerID with getAvailableCollectionItemsFilterForUser's `userId` arm.
+	CollectionID       int
+	CollectionViewerID int
 	// misses: the cache misses computed instead of falling back (Deps.misses).
 	misses missServe
 }
@@ -375,6 +386,19 @@ func RawQuery(in *RawInput) (string, []any, error) {
 	if len(in.Types) > 0 {
 		and = append(and, sqlRaw(`m.type = ANY(ARRAY[`).sub(sqlJoinArgs(in.Types, ",")).raw(`]::"ModelType"[])`))
 	}
+	if in.HiddenBy != 0 {
+		and = append(and, sqlRaw(`EXISTS (
+          SELECT 1 FROM "ModelEngagement" e
+          WHERE e."modelId" = mm."modelId" AND e."userId" = `).arg(in.HiddenBy).raw(` AND e."type" = 'Hide'::"ModelEngagementType")
+        `))
+	}
+	if in.Followed {
+		if len(in.FollowedUserIDs) == 0 {
+			and = append(and, sqlRaw(`1 = 0`))
+		} else {
+			and = append(and, sqlRaw(`mm."userId" IN (`).sub(sqlJoinArgs(in.FollowedUserIDs, ",")).raw(")"))
+		}
+	}
 	switch {
 	case len(in.BaseModels) > 0 && !useBM:
 		and = append(and, sqlRaw(`EXISTS (
@@ -426,6 +450,17 @@ func RawQuery(in *RawInput) (string, []any, error) {
 			col = "coveredNext"
 		}
 		and = append(and, sqlRaw(`EXISTS (SELECT 1 FROM "GenerationCoverage" gc WHERE gc."modelId" = m."id" AND gc."`+col+`")`))
+	}
+	if in.CollectionID != 0 {
+		// The `sort !== RecentlyAdded` arm (a Recently Added favorites list is handed back before this),
+		// with no collectionTagId (an unported key).
+		and = append(and, sqlRaw(`EXISTS (
+        SELECT 1 FROM "CollectionItem" ci
+        WHERE ci."modelId" = mm."modelId"
+        AND ci."collectionId" = `).arg(in.CollectionID).raw(`
+        AND `).sub(collectionItemsFilter(in.CollectionViewerID)).raw(`
+        
+      )`))
 	}
 
 	order := orderBy(in.Sort, pAlias)
@@ -562,4 +597,11 @@ func uniqueInts(ids []int) []int {
 		}
 	}
 	return out
+}
+
+// collectionItemsFilter is getAvailableCollectionItemsFilterForUser's rawAND with no `statuses` and a
+// signed-in `userId` (a single fragment): accepted items, and the user's own items still in review.
+func collectionItemsFilter(userID int) *sqlFrag {
+	return sqlRaw(`(ci."status" = `).arg("ACCEPTED").raw(`::"CollectionItemStatus" OR (ci."status" = `).
+		arg("REVIEW").raw(`::"CollectionItemStatus" AND ci."addedById" = `).arg(userID).raw(`))`)
 }

@@ -30,6 +30,11 @@ const (
 	// V1ModelsAuthedOnly: the 401 `/api/v1/models` answers a signed-out caller naming `favorites` or
 	// `hidden`. FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY.
 	V1ModelsAuthedOnly Kind = "v1-models-authed-only"
+	// V1ModelsOwnListUnauthorized: the same 401 to an API key naming `favorites` or `hidden` whose
+	// request holds no session for it (a key that stands for none, or short of MODEL_VIEW_SCOPE under
+	// REST_SCOPE_ENFORCE=enforce) or no CollectionsRead under REST_SCOPE_ENFORCE=enforce.
+	// FEED_GO_V1_MODELS_SERVE_OWN_LIST.
+	V1ModelsOwnListUnauthorized Kind = "v1-models-own-list-unauthorized"
 	// V1ModelsPageLimit: the 429 of `/api/v1/models`' paging guard. FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT.
 	V1ModelsPageLimit Kind = "v1-models-page-limit"
 	// V1ModelsInputInvalid: the 400 `/api/v1/models` answers a query its schema rejects (`{ error:

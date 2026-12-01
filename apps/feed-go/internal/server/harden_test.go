@@ -750,9 +750,9 @@ func TestMetricsEndpointLabelIsFeedEndpoint(t *testing.T) {
 	// (seeded on as-posts); 40: feed_go_v1_images_query_token_total (seeded on v1-images); 41:
 	// feed_go_personal_lead_miss_total (seeded on model-getall); 42: feed_go_v1_unknown_key_total (seeded on
 	// v1-images, v1-models and v1-models-id); 43: feed_go_v1_models_list_own_username_total (seeded on
-	// v1-models).
-	if checked != 43 {
-		t.Fatalf("checked %d per-endpoint families, want 43 (a family was renamed or lost)", checked)
+	// v1-models); 44: feed_go_v1_models_own_list_total (seeded on v1-models).
+	if checked != 44 {
+		t.Fatalf("checked %d per-endpoint families, want 44 (a family was renamed or lost)", checked)
 	}
 }
 
