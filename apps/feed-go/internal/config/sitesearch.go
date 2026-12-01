@@ -74,6 +74,21 @@ type SiteSearch struct {
 	// wrapper's credentialed headers. Inert without FEED_GO_BEARER_AUTH (no key is resolved). A
 	// `?token=` stays handed back.
 	ServeCredential bool
+	// AnswerInvalid is FEED_GO_SEARCH_ANSWER_INVALID (default off): a public POST whose body the route's
+	// schema certainly refuses (400 invalid_search_request), to a path the route's catch-all receives
+	// but does not answer (404 not_found), or naming an index the route does not search (403
+	// index_not_accessible) gets Node's status and code here, with this service's message, after the
+	// rate limit and the profanity refusal as Node orders them; off, it is the `search-input-invalid`,
+	// `search-path` or `search-index` hand-back.
+	AnswerInvalid bool
+	// AnswerUpstreamRejection is FEED_GO_SEARCH_ANSWER_UPSTREAM_REJECTION (default off): a search the
+	// backend rejects with a 4xx (but 401 and 403) gets that status and the backend's error object, as
+	// Node passes it through; off, it is the `search-upstream-status` hand-back.
+	AnswerUpstreamRejection bool
+	// AnswerRateLimited is FEED_GO_SEARCH_ANSWER_RATE_LIMITED (default off): a public request past the
+	// route's rate limit gets Node's 429 with its Retry-After here, the request counted as Node counts
+	// it; off, it is the `search-rate-limited` hand-back (refunded, for Node to count and answer).
+	AnswerRateLimited bool
 }
 
 // LoadSiteSearch reads the SiteSearch settings from the environment.
@@ -100,6 +115,9 @@ func LoadSiteSearch() SiteSearch {
 		AnswerRegionBlocked:     boolEnv("FEED_GO_SEARCH_ANSWER_REGION_BLOCKED", false),
 		AnswerMethodEscapedPath: boolEnv("FEED_GO_SEARCH_ANSWER_METHOD_ESCAPED_PATH", false),
 		ServeCredential:         boolEnv("FEED_GO_SEARCH_SERVE_CREDENTIAL", false),
+		AnswerInvalid:           boolEnv("FEED_GO_SEARCH_ANSWER_INVALID", false),
+		AnswerUpstreamRejection: boolEnv("FEED_GO_SEARCH_ANSWER_UPSTREAM_REJECTION", false),
+		AnswerRateLimited:       boolEnv("FEED_GO_SEARCH_ANSWER_RATE_LIMITED", false),
 		MetadataAPIKey:          strings.TrimSpace(os.Getenv("FEED_GO_SEARCH_METADATA_API_KEY")),
 	}
 }

@@ -64,6 +64,7 @@ const READERS: Array<[string, (viewer: Viewer) => Promise<unknown>]> = [
         userId: userFor(viewer)?.id,
         isModerator: viewer === 'moderator',
         seesReportListed: false,
+        asModerator: viewer === 'moderator',
       }),
   ],
 ];

@@ -487,8 +487,21 @@ type Server struct {
 	// request carrying an API key in its Authorization header is decided as MixedAuthEndpoint decides
 	// it (searchCredential: the key's session, through Resolver) instead of the `bearer-token`
 	// hand-back; with SearchAnswerRegionBlocked a blocked region's request with such a key gets the
-	// handler's 451 (searchRegionCredential). A `?token=` is still handed back.
+	// handler's 451 (searchRegionCredential). A `?token=` with no Authorization line is still handed back.
 	SearchServeCredential bool
+	// SearchAnswerInvalid is FEED_GO_SEARCH_ANSWER_INVALID (default off): the route's 400 to a body its
+	// schema certainly refuses, its 404 to a path its catch-all does not answer and its 403 to an index
+	// it does not search, written here (nodeanswer.SearchInvalid) after the rate limit and the
+	// profanity refusal; off, the `search-input-invalid`, `search-path` and `search-index` hand-backs.
+	SearchAnswerInvalid bool
+	// SearchAnswerUpstreamRejection is FEED_GO_SEARCH_ANSWER_UPSTREAM_REJECTION (default off): the
+	// backend's 4xx (but 401 and 403) passed through as Node passes it (nodeanswer.SearchUpstreamRejection);
+	// off, the `search-upstream-status` hand-back.
+	SearchAnswerUpstreamRejection bool
+	// SearchAnswerRateLimited is FEED_GO_SEARCH_ANSWER_RATE_LIMITED (default off): the route's 429 past
+	// its rate limit, with Retry-After, written here (nodeanswer.SearchRateLimited); off, the
+	// `search-rate-limited` hand-back.
+	SearchAnswerRateLimited bool
 	// SearchFallback serves what the public `/api/search/*` route does not (FEED_GO_SEARCH_FALLBACK_URL:
 	// the Node app answering it). The route is mounted only when it is set.
 	SearchFallback http.Handler

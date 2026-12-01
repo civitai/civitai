@@ -329,9 +329,12 @@ The hosted review knows each lane by a name, which is what `record` takes:
 | `reuse` | `civitai-reuse-review` |
 | `tests` | `civitai-test-review` |
 | `comments` | `comment-review` |
+| `security` | `civitai-security-review` (hosted only: `record` does not take it yet) |
 
-`civitai-reduction-review` and `civitai-security-review` have no hosted lane name yet, so they are never recorded: run them locally and keep their
-findings in section B.
+`civitai-reduction-review` has no hosted lane name yet, so it is never recorded: run it locally and keep its
+findings in section B. `civitai-security-review` is the hosted `security` lane, which runs on every non-tiny PR
+and is advisory (its findings never block). `record` does not accept `security` yet, so do not pass it to
+`--lanes`: run it locally, keep its findings in section B, and let the hosted review run it as well.
 
 A recorded lane is identified by **its definition file as it is at `$AGENTS_REF`** (step 0a): the
 version comes from that file's raw bytes, and the model is its `model:` value as written. Spawn the

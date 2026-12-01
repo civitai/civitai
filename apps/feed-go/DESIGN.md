@@ -3311,6 +3311,42 @@ Node's whichever are on.
   `modelfeed.Request.PersonalLeadNoCompute`: an uncached one is `unsupported`). The Go-first probe (§7.1) does not run the gate: it measures cache
   presence, which the gate does not read.
 
+
+#### 15.2.3.1 Page 1's lead with no fresh candidate list or a hidden-preferences miss (behind two switches, default off)
+
+Off, page 1 hands back when the global candidate list is missing, unreadable or stale
+(`model-getall-personal-hot-lead-candidates`) or any of the eight hidden-preferences fields is missing
+(`model-getall-personal-hot-lead-hidden`), so that Node's own read refreshed them. Once the Node path is
+deleted, the candidate list is written only by the `model-feed-cache-writers` job, and a hand-back is a
+503: one skipped job run would refuse page 1 to every flagged viewer.
+
+- `FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CANDIDATES_MISS` reads the list as `getPersonalLeadCandidates`
+  does: a **stale** entry is served (and kept per process for 60 s, as `candidatesL1`); a **missing**
+  entry, or a read that fails (`clusterCacheGuard.readOr`'s `'unavailable'`), is `null`, which
+  `computePersonalLead` answers `'no-candidates'` and `getPersonalLeadModelIds` answers with no lead and
+  **no write** (plain Hot). An entry not in Node's shape still hands back. Node also starts a background
+  refresh on a stale or missing read; here the job is the refresh.
+- `FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS` reads only the four fields `computePersonalLead` uses
+  (`hidden-models-3`, `hidden-users-5`, `blocked-users-2`, `blocked-by-users-2`), each as
+  `getAllHiddenForUsersCached` does: the hash's field, or, absent or null, its source query (`HiddenModels`
+  / `HiddenUsers` on the replica, `BlockedUsers` / `BlockedByUsers` on the primary); a hash that cannot be
+  read reads all four from source. Nothing is written back (Node's `get` writes the field; the hash keeps
+  being filled by the app's other readers). Known divergences: Node also fills the four fields the lead
+  does not read inside the 150 ms budget, so where those fills are slow Node's page has no lead and this
+  one has; and the no-write.
+
+- `FEED_GO_GETALL_SERVE_PERSONAL_LEAD_FAILED` answers the rest of `getPersonalLeadModelIds`' failures as
+  it does: a per-viewer lead read the cache guard cannot answer (`'unavailable'`) is no lead on page 1
+  (nothing computed or written) and no exclusion on a later page; a page 1 compute that throws
+  (`.catch(…) => 'failed'`: a database error in the stake, follows or hidden fill, or a follow list whose
+  fill failed, `user-follows-miss-failed`) is no lead with nothing written. A follow-list miss is first
+  filled from the replica as `userFollowsCache`'s lookup does (`FEED_GO_COMPUTE_MISSES`); a plain
+  `user-follows-miss` (no fill ran) still hands back, as Node would fill it and serve a lead. Shape mismatches and a cancelled request still hand back.
+
+All three count each case in `feed_go_personal_lead_miss_total{feed_endpoint,case}` (`candidates-stale`,
+`candidates-missing`, `candidates-unavailable`, `hidden-filled`, `compute-failed`, `follows-miss`,
+`lead-unavailable`).
+
 ### 15.2.4 `ids` and `followed` (each behind its own switch, default off)
 
 `FEED_GO_GETALL_SERVE_INPUT_IDS` and `FEED_GO_GETALL_SERVE_INPUT_FOLLOWED` (both default off) each
@@ -5087,6 +5123,9 @@ written in `JSON.stringify`'s form, so there the bytes are equal.
 | `FEED_GO_SEARCH_ANSWER_REGION_BLOCKED` | answer a public `/api/search/*` request from a blocked region with the handler's 451 (the API policy's status, Content-Type and body, `res.end`: no ETag) after MixedAuthEndpoint's headers (next.config's, `Vary: Authorization`, the CORS headers, the public `Cache-Control: public, s-maxage=300, stale-while-revalidate=150`), outcome `region_blocked`, instead of the `region-blocked` hand-back (default off). Only where the wrapper passes the request to the handler unchanged: a routed POST with no caller credential, no verified-crawler header, no `etag` query, a JSON Content-Type and a non-empty body that parses; any other is still handed back, its safe detail naming why (`method`, `path`, `credential`, `crawler`, `etag`, `content-type`, `body`). With `FEED_GO_SEARCH_SERVE_CREDENTIAL` on too, a request whose one `Authorization` line carries a bearer (no `?token=`) and that passes every other check is answered too, once the key's session resolves here to a user who is not banned, to nobody, or to a key short of a cookie session's views (`getApiAuthSession` never refuses a bearer session), with the wrapper's credentialed headers (`Vary: Authorization, Cookie`, `Cache-Control: max-age=0, private, no-cache`) |
 | `FEED_GO_SEARCH_SERVE_CREDENTIAL` | decide a public `/api/search/*` request's `Authorization` API key as MixedAuthEndpoint does (18.3, the Viewer row; `internal/server/sitesearch_credential.go`) instead of the `bearer-token` hand-back (default off). Inert without `FEED_GO_BEARER_AUTH` (every key stays `bearer-token`). A credentialed answer is not replayed by the serve-side parity sampler (`skipped_credential`) |
 | `FEED_GO_SEARCH_ANSWER_METHOD_ESCAPED_PATH` | with `FEED_GO_SEARCH_ANSWER_METHOD` on, also answer a non-POST `/api/search/*` request whose path Go keeps escaped (`url.URL.RawPath`: a media file name with spaces and parentheses, `GET /api/search/My%20Video%20(1).mp4`, the production shape of `search-method-path`) with the wrapper's 405 / preflight, where Next still routes it to the handler: every raw segment non-empty and decoding cleanly with decodeURIComponent (valid escapes, valid UTF-8), no decoded `.` or `..`, no `%2F`, not the sibling `token` route (default off: the `search-method-path` hand-back) |
+| `FEED_GO_SEARCH_ANSWER_INVALID` | answer a public `/api/search/*` POST that the handler's `route()` refuses, at Node's status and `SiteSearchError` code with this service's message, after the rate limit counted it and civitai.com's profanity check passed it (the 422 wins, over `siteSearchQueries` of the body as JSON.parse reads it; a body whose texts are not read as JSON.parse reads them is handed back): a body the zod schema certainly refuses (`sitesearch.Refused`: a kind, a bound, an option or a required key; 400 `invalid_search_request`), a path the catch-all receives as it came but does not route (`searchRouted`; 404 `not_found`, Node's own message; with a JSON body Next's parser accepts, or a body it reads as a UTF-8 string, `searchTextBody`, which route() never reads), an index the route does not search (403 `index_not_accessible`). An empty JSON body is read as `{}`, as Next's parser reads it (so the index route searches with no parameters). The charge is kept, as Node counts the request (default off: the `search-input-invalid`, `search-path` and `search-index` hand-backs) |
+| `FEED_GO_SEARCH_ANSWER_UPSTREAM_REJECTION` | pass the search backend's 4xx (but 401 and 403) through at its status, as `postToSearch` does, when its body is a flat JSON object with name keys (each value compacted, as the 200's reshaping keeps a value's spelling); any other body, and every other non-200, stays `search-upstream-status` (default off) |
+| `FEED_GO_SEARCH_ANSWER_RATE_LIMITED` | answer a public `/api/search/*` request past its window with Node's 429 (`too_many_requests`) and `Retry-After` as `checkFixedWindowWith` computes it (the key's TTL in whole seconds when positive, else 60); the request stays counted. A TTL that cannot be read, where Node fails open, stays `search-rate-limited` (default off: the `search-rate-limited` hand-back, refunded) |
 | `FEED_GO_SEARCH_PARITY_FACET_COUNTS` | a serve-parity replay with the same hits in the same order whose every difference is a churnable count over the matched set is `facet_counts`, not `membership`, when every index the request read moved between a read before the served call and one after Node's answer (18.6, the churn check; default off; with `FEED_GO_SERVE_PARITY_SAMPLE_RATE` above 0) |
 
 ### 18.8 Parity evidence
