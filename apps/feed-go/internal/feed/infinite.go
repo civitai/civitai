@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,6 +24,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
+	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 	"github.com/civitai/civitai/apps/feed-go/internal/tracing"
 )
@@ -1133,6 +1136,11 @@ type InfiniteDeps struct {
 	GalleryHolds GalleryHoldSource
 	// Hubs reads the hub tables (Ports.HubID); nil = Gallery's replica.
 	Hubs HubReader
+	// Primary is the primary database (Node's dbWrite), read only by a `username` the replica misses
+	// (FEED_GO_INFINITE_SERVE_USERNAME_MISS sets it): a user there is the creator scope, none on the feed
+	// path getAllImagesIndex's 404 (userNotFound, written by the server behind the same switch); nil =
+	// that miss falls back (`username-miss`).
+	Primary hydrate.Querier
 }
 
 // hubDeps are the hub resolution's reads: Hubs (or the gallery store), the version→model cache and
@@ -1387,8 +1395,20 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 			return nil, err
 		}
 		if !found {
-			// The index path answers 404; the Postgres path reads the primary next.
-			return nil, fallback.New("username-miss")
+			// findUserIdByUsername reads the primary next (dbWrite); with no user there the index path
+			// answers 404, the Postgres path later, after its own steps (handed back).
+			if d.Primary == nil {
+				return nil, fallback.New("username-miss")
+			}
+			if id, found, err = hydrate.UserIDByUsername(ctx, d.Primary, in.Username); err != nil {
+				return nil, err
+			}
+			if !found {
+				if useIndex {
+					return nil, userNotFound()
+				}
+				return nil, fallback.New("username-miss")
+			}
 		}
 		userID = id
 	}
@@ -1564,7 +1584,8 @@ func infiniteFromFeed(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q
 	query, refusal := feedsvc.Map(fq)
 	if refusal != nil {
 		if refusal.Rejected {
-			return nil, fallback.New("feed-" + refusal.Reason) // answerWithoutFeed: a BAD_REQUEST
+			// answerWithoutFeed: a BAD_REQUEST (written with FEED_GO_INFINITE_ANSWER_FEED_REFUSED).
+			return nil, feedRefused(refusal.Reason)
 		}
 		return page([]any{}, "", true), nil // a shape the feed cannot express: an empty page
 	}
@@ -1979,4 +2000,39 @@ func IsASCII(s string) bool {
 		}
 	}
 	return true
+}
+
+// Node's messages for the feed queries the mapper rejects (answerWithoutFeed, image.service.ts):
+// DEEP_OFFSET and CURSOR_UNPARSED.
+const (
+	feedDeepOffsetMessage = "This feed cannot be paged this far; narrow the filters"
+	feedCursorMessage     = "Malformed cursor; pass the nextCursor from the previous page"
+)
+
+// feedRefused is a rejected feed query's `feed-<reason>` fallback, marked with answerWithoutFeed's
+// BAD_REQUEST (throwBadRequestError, rethrown by getInfiniteImagesHandler as the TRPCError it is) when
+// the reason is one Node names; any other is the plain fallback. The server writes the answer only
+// with FEED_GO_INFINITE_ANSWER_FEED_REFUSED (nodeanswer.InfiniteFeedRefused); off, it is handed back.
+func feedRefused(reason string) error {
+	fb := fallback.New("feed-" + reason)
+	// (`sort:` is not reached on this route: the parse admits only the sorts the mapper knows, and
+	// Random / Recently Added only beside a collection, on the Postgres path.)
+	msg := ""
+	switch {
+	case reason == fmt.Sprintf("offset>%d", feedsvc.MaxOffset):
+		msg = feedDeepOffsetMessage
+	case reason == "cursor:unparsed":
+		msg = feedCursorMessage
+	default:
+		return fb
+	}
+	return nodeanswer.Wrap(fb, nodeanswer.Answer{Kind: nodeanswer.InfiniteFeedRefused, Status: http.StatusBadRequest,
+		TRPCCode: "BAD_REQUEST", TRPCMessage: msg})
+}
+
+// userNotFound is getAllImagesIndex's 404 to a `username` neither database has a user for
+// (throwNotFoundError('User not found')), on the `username-miss` fallback.
+func userNotFound() error {
+	return nodeanswer.Wrap(fallback.New("username-miss"), nodeanswer.Answer{Kind: nodeanswer.InfiniteUserNotFound,
+		Status: http.StatusNotFound, TRPCCode: "NOT_FOUND", TRPCMessage: "User not found"})
 }
