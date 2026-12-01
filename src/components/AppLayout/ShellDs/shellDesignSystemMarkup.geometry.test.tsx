@@ -21,11 +21,16 @@
  */
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { cdp, page, userEvent } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import { cleanup } from 'vitest-browser-react';
 import { MantineProvider } from '@mantine/core';
 import type { Viewport } from '../../../../test/geometry-setup';
-import { cascadeEvidence, nextLayout, renderAtViewport } from '../../../../test/geometry-setup';
+import {
+  cascadeEvidence,
+  nextLayout,
+  renderAtViewport,
+  withReducedMotion,
+} from '../../../../test/geometry-setup';
 import type * as TrpcModule from '~/utils/trpc';
 import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
 import type * as BrowsingAddonsModule from '~/providers/BrowsingSettingsAddonsProvider';
@@ -711,15 +716,9 @@ describe('the Known Issues dot', () => {
   test.each([false, true])(
     'does not pulse with reduced motion (design-system markup: %s)',
     async (ds) => {
-      await cdp().send('Emulation.setEmulatedMedia', {
-        features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
-      });
-      try {
-        expect(matchMedia('(prefers-reduced-motion: reduce)').matches).toBe(true);
+      await withReducedMotion(async () => {
         expect(iterations(await dot(ds))).toEqual([]);
-      } finally {
-        await cdp().send('Emulation.setEmulatedMedia', { features: [] });
-      }
+      });
     }
   );
 });
