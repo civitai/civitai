@@ -567,12 +567,13 @@ func utf8Charset(params map[string]string) bool {
 }
 
 // The `content-type` package's grammar (next/dist/compiled/content-type, which Next's parseBody reads
-// the header with): a token, and each parameter `; name=value` with a token or a quoted string.
-const ctToken = "[!#$%&'*+.^_`|~0-9A-Za-z-]+"
+// the header with): a token (RFC 7230 tchars), and each parameter `; name=value` with a token or a quoted
+// string.
+const ctTChars = "[!#$%&'*+.^_`|~0-9A-Za-z-]+"
 
 var (
-	ctTypeRe  = regexp.MustCompile(`^` + ctToken + `/` + ctToken + `$`)
-	ctParamRe = regexp.MustCompile(`^; *(` + ctToken + `) *= *("(?:[\x0b\x20\x21\x23-\x5b\x5d-\x7e]|\\[\x0b\x20-\x7e])*"|` + ctToken + `) *`)
+	ctTypeRe  = regexp.MustCompile(`^` + ctTChars + `/` + ctTChars + `$`)
+	ctParamRe = regexp.MustCompile(`^; *(` + ctTChars + `) *= *("(?:[\x0b\x20\x21\x23-\x5b\x5d-\x7e]|\\[\x0b\x20-\x7e])*"|` + ctTChars + `) *`)
 	ctQuoted  = regexp.MustCompile(`\\([\x0b\x20-\x7e])`)
 )
 
