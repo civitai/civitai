@@ -649,6 +649,7 @@ describe('POST /api/v1/blocks/submit-version (token auth)', () => {
     const problems = [
       {
         collection: 'cards',
+        kind: 'write' as const,
         file: 'hooks/cards.js',
         reason: 'sha_mismatch' as const,
         expected: 'a'.repeat(64),
