@@ -40,7 +40,7 @@ import {
   getServerTransactionType,
   getTransactionBadgeLabel,
   getTransactionDescription,
-  mergeWorkflowRefundsByPage,
+  mergeWorkflowRefundsAcrossPages,
 } from '~/utils/buzz-transaction-display';
 import { capitalize } from '~/utils/string-helpers';
 import { showErrorNotification } from '~/utils/notifications';
@@ -103,8 +103,8 @@ export default function UserTransactions() {
   const transactions = useMemo(
     () =>
       filterTransactionsByDisplayType(
-        // Per page, so a charge and refund split across pages stay two rows and nothing refetches.
-        mergeWorkflowRefundsByPage(data?.pages.map((page) => page.transactions) ?? []),
+        // Over every loaded page, so a charge and refund that land on different pages still fold.
+        mergeWorkflowRefundsAcrossPages(data?.pages.map((page) => page.transactions) ?? []),
         typeChoice
       ),
     [data, typeChoice]
