@@ -96,7 +96,7 @@ func InternalMux(s *Server, metrics http.Handler, withPprof bool) *http.ServeMux
 	mux.Handle("/readyz", &s.Readiness)
 	// The heap-threshold dump (FEED_GO_HEAP_DUMP, heapdump.Start): mounted only when the switch is on,
 	// and only here, never on PublicMux.
-	if s.HeapDump != nil && false { // STUB: red-first commit
+	if s.HeapDump != nil {
 		mux.Handle(heapdump.Path, s.HeapDump)
 		mux.Handle(heapdump.GoroutinePath, s.HeapDump)
 	}

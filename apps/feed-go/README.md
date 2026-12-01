@@ -347,7 +347,7 @@ A transient live-heap spike is gone before anyone can pull `/debug/pprof/heap` b
 `FEED_GO_HEAP_DUMP=true` (default off) starts a watcher that samples the live heap once a second
 (runtime/metrics `/gc/heap/live:bytes`, the series behind `go_gc_heap_live_bytes`; no stop-the-world)
 and, the first time it is above `FEED_GO_HEAP_DUMP_THRESHOLD_MIB` (default 250; with the switch on it
-must be a positive integer or startup refuses it), writes the heap profile and the goroutine profile
+must be an integer from 1 to 1048576 or startup refuses it), writes the heap profile and the goroutine profile
 (`debug=0`) in memory. At most one dump per process per hour; a later dump replaces the earlier one
 (`internal/heapdump`). Off, no goroutine, no series and no route exist.
 

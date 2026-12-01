@@ -92,8 +92,8 @@ type Config struct {
 	// /debug/heapdump/latest and logged (internal/heapdump). Off, nothing is started or mounted.
 	HeapDump bool
 	// HeapDumpThresholdMiB is FEED_GO_HEAP_DUMP_THRESHOLD_MIB (default 250): the live heap, MiB, above
-	// which HeapDump takes its profile. With HeapDump on, a set value that is not a positive integer
-	// refuses to start.
+	// which HeapDump takes its profile. With HeapDump on, a set value that is not an integer in
+	// [1, 1048576] refuses to start.
 	HeapDumpThresholdMiB int
 	// ServeModelGetAll is FEED_GO_SERVE_MODEL_GETALL (default off): compute `model.getAll` on the public
 	// route (`/api/trpc/model.getAll`). Off, every request there is the `model-getall-off` fallback,
@@ -681,6 +681,7 @@ func Load() (*Config, error) {
 		CoverageNext:                     boolEnv("FEED_GO_GENERATION_COVERAGE_NEXT", true),
 		LoadingOpenToAll:                 boolEnv("FEED_GO_GENERATION_LOADING_OPEN_TO_ALL", true),
 		Pprof:                            boolEnv("FEED_GO_PPROF", false),
+		HeapDump:                         boolEnv("FEED_GO_HEAP_DUMP", false),
 		ServeModelGetAll:                 boolEnv("FEED_GO_SERVE_MODEL_GETALL", false),
 		ServeInfinite:                    boolEnv("FEED_GO_SERVE_INFINITE", false),
 		HandBackOff:                      setEnv("FEED_GO_HANDBACK_OFF"),
@@ -1109,24 +1110,33 @@ func primaryWrites(w hydrate.WriteSet) []string {
 	return out
 }
 
-// DefaultHeapDumpThresholdMiB is FEED_GO_HEAP_DUMP_THRESHOLD_MIB's default.
-const DefaultHeapDumpThresholdMiB = 250
+// DefaultHeapDumpThresholdMiB is FEED_GO_HEAP_DUMP_THRESHOLD_MIB's default; maxHeapDumpThresholdMiB
+// (1 TiB) bounds it so HeapDumpThresholdBytes cannot overflow.
+const (
+	DefaultHeapDumpThresholdMiB = 250
+	maxHeapDumpThresholdMiB     = 1 << 20
+)
+
+// HeapDumpThresholdBytes is HeapDumpThresholdMiB in bytes (0 if it is not positive).
+func (c *Config) HeapDumpThresholdBytes() uint64 {
+	if c.HeapDumpThresholdMiB <= 0 || c.HeapDumpThresholdMiB > maxHeapDumpThresholdMiB {
+		return 0
+	}
+	return uint64(c.HeapDumpThresholdMiB) << 20
+}
 
 // heapDumpThresholdMiB is FEED_GO_HEAP_DUMP_THRESHOLD_MIB: the default when unset; with the switch on,
 // a set value must be a positive integer (a typo must not arm the dump at a threshold nobody chose).
 // With the switch off the value is unused and never refuses a start.
 func heapDumpThresholdMiB(on bool) (int, error) {
-	if !on || on { // STUB: red-first commit
-		return 0, nil
-	}
 	v := strings.TrimSpace(os.Getenv("FEED_GO_HEAP_DUMP_THRESHOLD_MIB"))
 	if v == "" {
 		return DefaultHeapDumpThresholdMiB, nil
 	}
 	n, err := strconv.Atoi(v)
-	if err != nil || n <= 0 {
+	if err != nil || n <= 0 || n > maxHeapDumpThresholdMiB {
 		if on {
-			return 0, fmt.Errorf("FEED_GO_HEAP_DUMP_THRESHOLD_MIB=%q: want a positive integer (MiB)", v)
+			return 0, fmt.Errorf("FEED_GO_HEAP_DUMP_THRESHOLD_MIB=%q: want a positive integer (MiB) up to %d", v, maxHeapDumpThresholdMiB)
 		}
 		return DefaultHeapDumpThresholdMiB, nil
 	}

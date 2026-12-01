@@ -1254,7 +1254,7 @@ func run(log *slog.Logger) error {
 	// pprof only on the internal listener, and only with FEED_GO_PPROF set (default off).
 	// OpenMetrics on request only with tracing on: the exemplars ride in that format alone.
 	// The heap-threshold dump (FEED_GO_HEAP_DUMP, default off): off, no goroutine, no series, no route.
-	if d := heapdump.Start(ctx, cfg.HeapDump, uint64(cfg.HeapDumpThresholdMiB)<<20, reg, log); d != nil {
+	if d := heapdump.Start(ctx, cfg.HeapDump, cfg.HeapDumpThresholdBytes(), reg, log); d != nil {
 		srv.HeapDump = d.Handler()
 		log.Info("heap-threshold dump enabled on the internal listener", "addr", cfg.InternalAddr,
 			"path", heapdump.Path, "FEED_GO_HEAP_DUMP_THRESHOLD_MIB", cfg.HeapDumpThresholdMiB)

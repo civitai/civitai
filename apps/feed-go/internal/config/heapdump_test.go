@@ -22,14 +22,18 @@ func TestLoadHeapDump(t *testing.T) {
 		}
 	}
 	t.Setenv("FEED_GO_HEAP_DUMP", "true")
-	for in, want := range map[string]int{"300": 300, " 1 ": 1, "4096": 4096} {
-		t.Setenv("FEED_GO_HEAP_DUMP_THRESHOLD_MIB", in)
+	for _, tc := range []struct {
+		in    string
+		mib   int
+		bytes uint64
+	}{{"300", 300, 314572800}, {"\t1\n", 1, 1048576}, {"1048576", 1048576, 1099511627776}} {
+		t.Setenv("FEED_GO_HEAP_DUMP_THRESHOLD_MIB", tc.in)
 		c, err := Load()
-		if err != nil || c.HeapDumpThresholdMiB != want {
-			t.Errorf("FEED_GO_HEAP_DUMP_THRESHOLD_MIB=%q -> %v (%v), want %d", in, c, err, want)
+		if err != nil || c.HeapDumpThresholdMiB != tc.mib || c.HeapDumpThresholdBytes() != tc.bytes {
+			t.Errorf("FEED_GO_HEAP_DUMP_THRESHOLD_MIB=%q -> %v (%v), want %d MiB = %d bytes", tc.in, c, err, tc.mib, tc.bytes)
 		}
 	}
-	for _, in := range []string{"0", "-5", "junk", "1.5"} {
+	for _, in := range []string{"0", "-5", "junk", "1.5", "1048577"} {
 		t.Setenv("FEED_GO_HEAP_DUMP_THRESHOLD_MIB", in)
 		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "FEED_GO_HEAP_DUMP_THRESHOLD_MIB") {
 			t.Errorf("switch on, FEED_GO_HEAP_DUMP_THRESHOLD_MIB=%q: err %v, want a refusal naming the variable", in, err)

@@ -181,7 +181,38 @@ func (d *Dumper) Run(ctx context.Context) {
 // least MinGap old. It reports whether it took a dump. An attempt that fails also starts the gap,
 // so a broken capture is not retried every Interval.
 func (d *Dumper) Check() bool {
-	return false // STUB: red-first commit
+	live := d.LiveHeap()
+	if live <= d.Threshold {
+		d.above = false
+		return false
+	}
+	crossing := !d.above
+	d.above = true
+	now := d.Now()
+	if !d.lastAt.IsZero() && now.Sub(d.lastAt) < d.MinGap {
+		if crossing {
+			d.Metrics.Dumps.WithLabelValues(ResultSkippedRateLimited).Inc()
+		}
+		return false
+	}
+	d.lastAt = now
+	var heap, gr bytes.Buffer
+	if err := d.Capture("heap", &heap); err != nil {
+		d.Metrics.Dumps.WithLabelValues(ResultError).Inc()
+		d.Log.Error("heap dump failed", "live_heap_bytes", live, "threshold_bytes", d.Threshold, "err", err)
+		return false
+	}
+	dump := &Dump{At: now, LiveBytes: live, Heap: heap.Bytes()}
+	if err := d.Capture("goroutine", &gr); err == nil {
+		dump.Goroutine = gr.Bytes()
+	}
+	d.mu.Lock()
+	d.last = dump
+	d.mu.Unlock()
+	d.Metrics.Dumps.WithLabelValues(ResultTaken).Inc()
+	d.Metrics.LastLiveBytes.Set(float64(live))
+	d.logDump(dump)
+	return true
 }
 
 // logDump is the one line a dump emits: when, how big the heap was, the threshold, the profiles'
@@ -214,5 +245,22 @@ func (d *Dumper) Latest() *Dump {
 // as application/octet-stream with the dump's time and live heap in headers; 404 before the first
 // dump (or when the goroutine profile could not be written).
 func (d *Dumper) Handler() http.Handler {
-	return http.NotFoundHandler() // STUB: red-first commit
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dump := d.Latest()
+		var body []byte
+		if dump != nil {
+			body = dump.Heap
+			if r.URL.Path == GoroutinePath {
+				body = dump.Goroutine
+			}
+		}
+		if body == nil {
+			http.Error(w, "no heap dump taken yet", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("X-Heap-Dump-At", dump.At.UTC().Format(time.RFC3339Nano))
+		w.Header().Set("X-Heap-Dump-Live-Bytes", strconv.FormatUint(dump.LiveBytes, 10))
+		_, _ = w.Write(body)
+	})
 }
