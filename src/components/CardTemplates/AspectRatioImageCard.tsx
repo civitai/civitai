@@ -94,7 +94,7 @@ export type AspectRatioImageCardProps<T extends DialogKey> = {
    * entitled to that impression even though the card is not about the image.
    */
   impression?: ImpressionTarget;
-  /** A video plays where it sits on a click, with sound; a corner link opens `routedDialog`. */
+  /** Safe videos play in place on click, with sound; a corner link opens `routedDialog` when given. */
   playInPlace?: boolean;
 } & ContentTypeProps;
 
