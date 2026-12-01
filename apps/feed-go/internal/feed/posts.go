@@ -322,6 +322,10 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 		// the pinned and sponsored posts, and on the Postgres path by the page and its completions (on
 		// the feed path the mapper refuses it first, so no page is hydrated).
 		Scheduled: in.Scheduled,
+		// So does `postId` (getAllImages' `i."postId" = <postId>`), ordered by the post's own index
+		// where there is no model scope (`postId && !modelId`).
+		PostID:     in.PostID,
+		IndexOrder: in.PostID != 0 && in.ModelID == 0,
 	}
 
 	overscan := int(math.Ceil(float64(in.Limit) * 2)) // so posts can be merged
@@ -356,6 +360,8 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 				Techniques:      in.Techniques,
 				// The gallery never has a creator scope, so the feed refuses it (an empty page).
 				Scheduled: in.Scheduled,
+				// `[...postIds, postId]`: refused on the page (`input:postId`), sent beside a completion.
+				PostID: in.PostID,
 			},
 			hydrate: func(ctx context.Context, ids, postIDs []int) ([]Image, error) {
 				h := hq
@@ -368,6 +374,11 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 			},
 		}
 	} else {
+		if q.IndexOrder && false {
+			// A post's own media paged on its nullable index (getCursor('i."index"')): not ported for
+			// the gallery's page loop.
+			return nil, fallback.New("gallery-post-index-order")
+		}
 		if !in.NumericCursor() {
 			// getCursor reads a single-field sort's cursor as one integer; anything else is a 400.
 			return nil, fallback.Newf("input-cursor", "%q", in.CursorText)
