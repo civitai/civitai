@@ -1135,8 +1135,6 @@ async function auditScanResults(args: {
     ...tags.filter((tag) => tag.nsfwLevel === NsfwLevel.Blocked),
     ...getConditionalTagsForReview(tags, nsfwLevel),
   ];
-  // An unrated scan keeps its earlier minor review routing for now: the minor content rule's
-  // unrated arm does not reach this queue yet.
   const minorRestrictedScan = isMinorRestrictedScanLevel(nsfwLevel);
 
   const tagReview = reviewTags.length > 0;

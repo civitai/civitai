@@ -33,13 +33,14 @@ CREATE TABLE "TagsOnImageDetails" (
   "automated" BOOLEAN NOT NULL
 );
 INSERT INTO "Tag" VALUES (1, 'zorb wd'), (2, 'zorb legacy'), (3, 'zorb user'), (4, 'zorb computed'),
-  (5, 'zorb unused');
+  (5, 'zorb unused'), (6, 'zorb unconfirmed');
 INSERT INTO "TagsOnImageDetails" VALUES
   (10, 1, 'WD14', true),
   (11, 2, 'Rekognition', true),
   (12, 3, 'User', false),
   (13, 1, 'User', false),
-  (14, 4, 'Computed', true);
+  (14, 4, 'Computed', true),
+  (15, 6, 'WD14', false);
 `;
 
 let pg: PGlite;
@@ -60,7 +61,13 @@ describe('unknownTagNames', () => {
 
   it('refuses tags only users, other sources or nobody applied, and names no tag has', async () => {
     expect(
-      await unknownTagNames(['zorb user', 'zorb computed', 'zorb unused', 'zorb missing'])
-    ).toEqual(['zorb user', 'zorb computed', 'zorb unused', 'zorb missing']);
+      await unknownTagNames([
+        'zorb user',
+        'zorb computed',
+        'zorb unconfirmed',
+        'zorb unused',
+        'zorb missing',
+      ])
+    ).toEqual(['zorb user', 'zorb computed', 'zorb unconfirmed', 'zorb unused', 'zorb missing']);
   });
 });

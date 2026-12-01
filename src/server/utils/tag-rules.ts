@@ -352,7 +352,7 @@ export const isMinorRestrictedScanLevel = (level: number) =>
  * above, a minor tag does.
  * Below R, the image tagger's tags are matched against `signalTags`. The earlier style rule decides
  * instead when the list is empty or unreadable, the scan is unrated or has no image tagger output,
- * or a minor tag came only from the prompt.
+ * or the prompt adds a minor tag the image tagger did not produce.
  */
 export function scanTagsNeedMinorReview({
   imageTags,
