@@ -83,6 +83,21 @@ export function ProfileHeader({ username }: { username: string }) {
               <>
                 {!safe ? (
                   <MediaHash {...image} style={{ width: '100%', height: '100%' }} />
+                ) : features.profileRedesign ? (
+                  // Fill the box so a cover wider than it doesn't leave bands above and below.
+                  // EdgeVideo ignores className, so the fill goes through style and wrapperProps.
+                  // transform-none undoes the `.coverImage > div` centring translate.
+                  <div className="absolute inset-0 transform-none">
+                    <EdgeMedia
+                      src={image.url}
+                      name={image.name ?? image.id.toString()}
+                      alt={image.name ?? undefined}
+                      type={image.type}
+                      width={Math.min(image.width ?? 1920, 1920)}
+                      style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                      wrapperProps={{ className: 'size-full' }}
+                    />
+                  </div>
                 ) : (
                   <EdgeMedia
                     src={image.url}
@@ -91,12 +106,7 @@ export function ProfileHeader({ username }: { username: string }) {
                     type={image.type}
                     width={Math.min(image.width ?? 1920, 1920)}
                     style={{ maxWidth: '100%' }}
-                    className={
-                      // Fill the box so a cover wider than it doesn't leave bands above and below.
-                      features.profileRedesign && image.type === 'image'
-                        ? 'absolute inset-0 size-full max-w-full object-cover'
-                        : 'w-full max-w-full absolute-center'
-                    }
+                    className="w-full max-w-full absolute-center"
                   />
                 )}
                 <div className={classes.coverImageNsfwActions}>
