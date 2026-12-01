@@ -18,16 +18,22 @@ export function TreeFarmBoardRows({ rows }: { rows: TreeFarmLeaderboard['rows'] 
     );
   return (
     <ol className="m-0 flex list-none flex-col gap-1 p-0">
-      {rows.map((r) => (
+      {rows.map((r, i) => (
         <li
-          key={r.user.id}
+          key={r.user?.id ?? `gone-${i}`}
           className={clsx(styles.tile, 'flex items-center gap-3 rounded-lg px-3 py-2')}
         >
           <Text fw={800} w={28}>
             {r.rank}
           </Text>
           <div className="min-w-0 flex-1">
-            <UserAvatar userId={r.user.id} user={r.user} withUsername linkToProfile />
+            {r.user ? (
+              <UserAvatar userId={r.user.id} user={r.user} withUsername linkToProfile />
+            ) : (
+              <Text size="sm" c="gray.4">
+                A tree farmer
+              </Text>
+            )}
           </div>
           <Text fw={800}>{r.count}</Text>
         </li>
