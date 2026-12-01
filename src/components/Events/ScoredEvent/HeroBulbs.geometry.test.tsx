@@ -31,7 +31,7 @@ async function bulbAnimations() {
 }
 
 describe('HeroBulbs twinkle', () => {
-  test('animates only composited properties, on the same timing', async () => {
+  test('animates only composited properties', async () => {
     const animations = await bulbAnimations();
 
     expect(animations.length, 'the bulbs twinkle').toBeGreaterThan(0);
@@ -42,11 +42,29 @@ describe('HeroBulbs twinkle', () => {
         animated.filter((p) => !COMPOSITED.has(p)),
         `${a.animationName} on ${effect.pseudoElement ?? 'the bulb'}`
       ).toEqual([]);
-      const timing = effect.getTiming();
-      expect([timing.duration, timing.iterations, timing.direction]).toEqual([
-        2400,
-        Infinity,
-        'alternate',
+    }
+  });
+
+  test("each bulb's glow runs in step with the bulb", async () => {
+    const animations = await bulbAnimations();
+    const effects = animations.map((a) => a.effect as KeyframeEffect);
+    const bulbs = effects.filter((e) => !e.pseudoElement);
+    const glows = effects.filter((e) => e.pseudoElement === '::after');
+
+    expect(glows.length, 'every bulb has a glow').toBe(bulbs.length);
+    // The bulbs are staggered, so a glow left on the default delay would drift from its bulb.
+    expect(new Set(bulbs.map((b) => b.getTiming().delay)).size).toBeGreaterThan(1);
+    for (const glow of glows) {
+      const bulb = bulbs.find((b) => b.target === glow.target);
+      expect(bulb, 'the glow belongs to an animated bulb').toBeDefined();
+      const { delay, duration, iterations, direction, easing } = glow.getTiming();
+      const own = bulb!.getTiming();
+      expect([delay, duration, iterations, direction, easing]).toEqual([
+        own.delay,
+        own.duration,
+        own.iterations,
+        own.direction,
+        own.easing,
       ]);
     }
   });
