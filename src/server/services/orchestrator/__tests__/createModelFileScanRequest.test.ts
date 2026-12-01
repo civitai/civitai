@@ -108,6 +108,7 @@ import {
   ModelFileScanSubmissionError,
 } from '~/server/services/orchestrator/orchestrator.service';
 import { DeliveryWorkerError, StorageResolverError } from '~/utils/delivery-worker';
+import { constants } from '~/server/common/constants';
 
 const baseInput = {
   fileId: 1,
@@ -883,8 +884,9 @@ describe('createImageIngestionRequest video frame sampling', () => {
       maxFrames: 50,
     },
   };
+  // The hard per-extraction frame cap the moderation ruling set.
   const MAX_SPREAD_FRAMES = 100;
-  const MAX_UPLOAD_SECONDS = 245;
+  const MAX_UPLOAD_SECONDS = constants.mediaUpload.maxVideoDurationSeconds;
   // ffmpeg samples at k / frameRate and may emit one frame past duration * frameRate.
   const framesEmitted = ({ frameRate }: FrameInput, duration: number) =>
     Math.floor(duration * frameRate) + 1;
@@ -1029,11 +1031,12 @@ describe('createImageIngestionRequest video frame sampling', () => {
     expectFallbackSpread();
   });
 
-  it('spreads at the fallback spacing when the probe passes its deadline', async () => {
+  it('submits at the fallback spacing 3s into a probe that never answers', async () => {
     reportedDuration(30);
     mockInvokeVideoMetadata.mockReturnValueOnce(new Promise(() => undefined));
     const submitted = submitVideo();
-    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(mockSubmitWorkflow).toHaveBeenCalledTimes(1);
     await submitted;
 
     expectFallbackSpread();

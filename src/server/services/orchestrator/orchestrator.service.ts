@@ -88,12 +88,14 @@ const MAX_FRAMES_KEPT = 100;
 const KEEP_EVERY_FRAME = { uniqueThreshold: 1, maxFrames: MAX_FRAMES_KEPT } as const;
 // A video up to this long gets no spread: the first extraction walks it to the end at 1fps.
 const SPREAD_MIN_DURATION_SECONDS = 100;
-// A video up to this long has every first-extraction frame kept.
+// A video up to this long has its first-extraction frames kept, up to MAX_FRAMES_KEPT.
 const KEEP_EVERY_FRAME_MAX_DURATION_SECONDS = 100;
 // ffmpeg can emit one frame past the count its rate asks for, so the spread asks for one fewer.
 const SPREAD_FRAME_SAMPLES = MAX_FRAMES_KEPT - 1;
 // With no measured duration, the samples are spaced for the longest video an upload may be.
 const SPREAD_FALLBACK_DURATION_SECONDS = constants.mediaUpload.maxVideoDurationSeconds;
+// The probe sits on the scan submit; past this the spread runs at the fallback spacing.
+const SCAN_PROBE_DEADLINE_MS = 3_000;
 // Bounds the spread for an implausible duration.
 const SPREAD_MAX_DURATION_SECONDS = 60 * 60;
 
@@ -147,7 +149,7 @@ async function probedVideoDuration(imageId: number, url: string) {
   const startedAt = Date.now();
   const [probed, reportedSeconds] = await Promise.all([
     // A probe error leaves the spread at its fallback spacing; it never fails the scan submit.
-    probeVideoDimensions(url).catch(() => null),
+    probeVideoDimensions(url, { deadlineMs: SCAN_PROBE_DEADLINE_MS }).catch(() => null),
     storedVideoDuration(imageId),
   ]);
   const probedSeconds = probed?.duration;
