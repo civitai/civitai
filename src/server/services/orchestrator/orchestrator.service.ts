@@ -88,8 +88,6 @@ const MAX_FRAMES_KEPT = 100;
 const KEEP_EVERY_FRAME = { uniqueThreshold: 1, maxFrames: MAX_FRAMES_KEPT } as const;
 // A video up to this long gets no spread: the first extraction walks it to the end at 1fps.
 const SPREAD_MIN_DURATION_SECONDS = 100;
-// A video up to this long has its first-extraction frames kept, up to MAX_FRAMES_KEPT.
-const KEEP_EVERY_FRAME_MAX_DURATION_SECONDS = 100;
 // ffmpeg can emit one frame past the count its rate asks for, so the spread asks for one fewer.
 const SPREAD_FRAME_SAMPLES = MAX_FRAMES_KEPT - 1;
 // With no measured duration, the samples are spaced for the longest video an upload may be.
@@ -103,8 +101,9 @@ type FrameExtraction = { frameRate: number; uniqueThreshold: number; maxFrames: 
 
 /**
  * The first extraction's input and the second, spread extraction's frameRate for a video of this
- * length; the spread runs at the fallback spacing when the length is unknown, and is added at
- * it to a short clip the uploader reported as long, in case the probe under-measured the stream.
+ * length; the spread runs at the fallback spacing when the length is unknown. A clip probed short
+ * but reported long, which the probe may have under-measured, keeps every first-extraction frame
+ * and gets the fallback spread too.
  */
 export function videoFrameSampling(
   durationSeconds: number | undefined,
@@ -117,16 +116,9 @@ export function videoFrameSampling(
   if (durationSeconds === undefined || !Number.isFinite(durationSeconds) || durationSeconds <= 0)
     return { first: VIDEO_FRAME_EXTRACTION, spreadRate: fallbackRate };
   if (durationSeconds <= SPREAD_MIN_DURATION_SECONDS)
-    return {
-      first:
-        durationSeconds <= KEEP_EVERY_FRAME_MAX_DURATION_SECONDS
-          ? { ...VIDEO_FRAME_EXTRACTION, ...KEEP_EVERY_FRAME }
-          : VIDEO_FRAME_EXTRACTION,
-      spreadRate:
-        reportedSeconds !== undefined && reportedSeconds > SPREAD_MIN_DURATION_SECONDS
-          ? fallbackRate
-          : undefined,
-    };
+    return reportedSeconds !== undefined && reportedSeconds > SPREAD_MIN_DURATION_SECONDS
+      ? { first: { ...VIDEO_FRAME_EXTRACTION, ...KEEP_EVERY_FRAME }, spreadRate: fallbackRate }
+      : { first: VIDEO_FRAME_EXTRACTION };
   return {
     first: VIDEO_FRAME_EXTRACTION,
     spreadRate: SPREAD_FRAME_SAMPLES / Math.min(durationSeconds, SPREAD_MAX_DURATION_SECONDS),

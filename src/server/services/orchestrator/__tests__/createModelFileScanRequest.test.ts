@@ -1021,29 +1021,26 @@ describe('createImageIngestionRequest video frame sampling', () => {
       expect(framesEmitted(rest[0].input, probed)).toBeGreaterThanOrEqual(MAX_SPREAD_FRAMES - 1);
     } else {
       expect(rest).toEqual([]);
-      expect(first.input.uniqueThreshold).toBe(1);
+      expect(first).toEqual(todaysFirstExtraction);
     }
   });
 
-  it.each([
-    [1, 2],
-    [30, 31],
-    [75.76, 76],
-    [99, 100],
-  ])('keeps every 1fps frame of a %ss video, with no spread', async (duration, frames) => {
-    probedDuration(duration);
-    await submitVideo();
+  // A clip of 100s or less is scanned exactly as it is with the flag off: today's deduped 1fps
+  // extraction and no spread.
+  it.each([1, 30, 75.76, 99, 100])(
+    'submits a %ss clip exactly as with the flag off',
+    async (duration) => {
+      probedDuration(duration);
+      await submitVideo();
+      const flagOn = submittedSteps();
+      expect(extractions()).toEqual([todaysFirstExtraction]);
 
-    const [only, ...rest] = extractions();
-    expect(rest).toEqual([]);
-    expect(only).toEqual({
-      ...todaysFirstExtraction,
-      input: { ...todaysFirstExtraction.input, uniqueThreshold: 1, maxFrames: MAX_SPREAD_FRAMES },
-    });
-    expect(framesEmitted(only.input, duration)).toBe(frames);
-    expectEverySampleKeptWithinCap(only.input, duration);
-    expect(repeatsOver('videoFrames')).toHaveLength(2);
-  });
+      mockSubmitWorkflow.mockClear();
+      mockIsFlipt.mockReset().mockResolvedValue(false);
+      await submitVideo();
+      expect(flagOn).toEqual(submittedSteps());
+    }
+  );
 
   it.each([
     ['missing', undefined],

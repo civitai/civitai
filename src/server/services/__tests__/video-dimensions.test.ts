@@ -82,6 +82,24 @@ describe('probeVideoDimensions', () => {
 
     expect(await result).toBeNull();
   });
+
+  // A scan submit probes every flagged video; an answered probe must not leave its deadline timer.
+  it('leaves no deadline timer once the probe answers', async () => {
+    vi.useFakeTimers();
+    try {
+      getVideoMetadataMock.mockResolvedValue({
+        width: 640,
+        height: 360,
+        fps: 24,
+        duration: '00:00:12.5000000',
+      });
+
+      await probeVideoDimensions(KEY, { deadlineMs: 3_000 });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('parseTimeSpanSeconds', () => {
