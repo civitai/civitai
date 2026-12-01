@@ -192,6 +192,10 @@ describe('publishModelVersionById offers a version that leaves Private to the Kn
       publishedAt: new Date(Date.now() + 86_400_000),
       enforceTakedown: true,
     });
+    const [[write]] = dbMock.dbWrite.modelVersion.update.mock.calls as [
+      [{ data: { availability?: string } }]
+    ];
+    expect(write.data.availability).toBe('Public');
     expect(await offered()).toEqual([[VERSION_ID]]);
   });
 

@@ -1259,7 +1259,13 @@ export const upsertModelVersion = async ({
           data: {
             ...data,
             meta: (mergedMeta as Prisma.ModelVersionUpdateInput['meta']) ?? undefined,
-            availability: existingVersion.model.availability, // Will ensure a version keeps the parent's availability.
+            // A version keeps its model's availability, except a Private one scheduled for later: it
+            // stays Private until the go-live job, which offers it to the Knights.
+            availability:
+              locked?.status === ModelStatus.Scheduled &&
+              locked.availability === Availability.Private
+                ? undefined
+                : existingVersion.model.availability,
             settings: settings !== null ? settings : Prisma.JsonNull,
             monetization:
               existingVersion.monetization?.id && !monetization

@@ -201,10 +201,15 @@ describe('upsertModelVersion — a save that takes a live version out of Private
       .filter((entry) => entry?.type === 'knights-v2-left-private-error')
       .map((entry) => entry.ids);
   };
-  const saved = (stored: string, after: { status: string; availability: string }) => {
-    seed({ ...STORED, availability: stored } as never);
+  const saved = (
+    stored: string,
+    after: { status: string; availability: string },
+    storedStatus: string = ModelStatus.Published
+  ) => {
+    seed({ ...STORED, availability: stored, status: storedStatus } as never);
     mockTx.modelVersion.update.mockResolvedValue({ id: VERSION_ID, modelId: MODEL_ID, ...after });
   };
+  const writtenAvailability = () => mockTx.modelVersion.update.mock.calls[0][0].data.availability;
 
   it('offers a live version the save made Public', async () => {
     saved('Private', { status: ModelStatus.Published, availability: 'Public' });
@@ -216,6 +221,41 @@ describe('upsertModelVersion — a save that takes a live version out of Private
     saved('Public', { status: ModelStatus.Published, availability: 'Public' });
     await edit({});
     expect(await offered()).toEqual([]);
+  });
+
+  it('offers nothing for a live version the save leaves Private', async () => {
+    saved('Private', { status: ModelStatus.Published, availability: 'Private' });
+    await edit({});
+    expect(await offered()).toEqual([]);
+  });
+
+  // The go-live job offers a version that is still Private when it publishes, so a save before then
+  // must not make it Public.
+  it('keeps a Private version scheduled for later Private', async () => {
+    saved(
+      'Private',
+      { status: ModelStatus.Scheduled, availability: 'Private' },
+      ModelStatus.Scheduled
+    );
+    await edit({});
+    expect(writtenAvailability()).toBeUndefined();
+    expect(await offered()).toEqual([]);
+  });
+
+  it("gives a Public version scheduled for later its model's availability", async () => {
+    saved(
+      'Public',
+      { status: ModelStatus.Scheduled, availability: 'Public' },
+      ModelStatus.Scheduled
+    );
+    await edit({});
+    expect(writtenAvailability()).toBe('Public');
+  });
+
+  it("gives a live Private version its model's availability", async () => {
+    saved('Private', { status: ModelStatus.Published, availability: 'Public' });
+    await edit({});
+    expect(writtenAvailability()).toBe('Public');
   });
 
   it('offers nothing for a version that is not live', async () => {
