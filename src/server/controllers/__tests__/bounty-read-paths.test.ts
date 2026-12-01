@@ -1334,6 +1334,16 @@ describe("bounty entry images and the owner's view, against the real image query
       expect(image?.needsReview).toBe('csam');
       expect(image?.metadata).toMatchObject({ ruleId: 12, ruleReason: 'CSAM hash match' });
     });
+    it('treats a moderator on a MediaRead-scoped key as any other viewer', async () => {
+      const scopedModerator = {
+        ...(scopedKey as object),
+        user: { id: 7, isModerator: true },
+      } as never;
+      const image = await held(scopedModerator);
+      expect(image, 'the held image is listed to a scoped moderator').toBeDefined();
+      expect(image?.needsReview).toBe('review');
+      expect(image?.metadata).toEqual({ size: 10 });
+    });
     it('shows the held, unscanned and in-review images to their uploader on a session', async () => {
       expect(await imageIds(session)).toEqual([CLEAN, HELD, UNSCANNED, IN_REVIEW]);
     });
