@@ -71,8 +71,6 @@ export const routes: ApiRoutes = {
     import('~/server/api-routes/admin/temp/backfill-removal-score-exemptions'),
   'temp/backfill-swept-trained-models': () =>
     import('~/server/api-routes/admin/temp/backfill-swept-trained-models'),
-  'temp/backfill-tensor-dtype-bytes': () =>
-    import('~/server/api-routes/admin/temp/backfill-tensor-dtype-bytes'),
   'temp/backfill-trained-model-permissions': () =>
     import('~/server/api-routes/admin/temp/backfill-trained-model-permissions'),
   'temp/backfill-unique-generators': () =>

@@ -218,7 +218,6 @@ describe('storage-resolver attribution call-site ledger', () => {
     expect(scan('resolveDownloadUrl')).toEqual({
       'pages/api/download/vault/[vaultItemId].ts': ['vault|derived'],
       'pages/api/internal/get-presigned-url.ts': ['internal-presigned|internal'],
-      'server/api-routes/admin/temp/backfill-tensor-dtype-bytes.ts': ['other|internal'],
       'server/api-routes/mod/training-data/resolve.ts': ['training-data|derived'],
       'server/controllers/model.controller.ts': ['link|derived', 'link|derived'],
       'server/services/download-link/download-link.service.ts': ['other|internal'],
