@@ -87,22 +87,23 @@ type CardHat = {
 };
 
 /**
- * The hat the member's avatar shows during the showcase window: their pick, else the first in shelf
- * order (worn, then dearest, then newest), which is the server's default too (showcase-hat.ts).
+ * The hat the member's avatar shows: their pick, which outlasts the event on the roster (the
+ * standings keep the hat the player chose). With no pick, the first in shelf order (worn, then
+ * dearest, then newest) during the showcase window, as the server defaults (showcase-hat.ts), and
+ * the worn hat after it.
  */
-export function showcaseHat<T extends CardHat>(hats: T[]) {
+export function avatarHat<T extends CardHat>(hats: T[], showcaseLive: boolean) {
   const withArt = hats.filter((h) => !!h.url);
-  return withArt.find((h) => h.picked) ?? withArt[0];
+  return withArt.find((h) => h.picked) ?? (showcaseLive ? withArt[0] : hats.find((h) => h.worn));
 }
 
 /**
- * The podium hero and the hats left for its mini row. The hero is the worn hat, else the dearest
- * (the hat list is in shelf order: worn, then dearest, then newest), else nothing. While the showcase
- * is live, a picked hat goes in front of that.
+ * The podium hero and the hats left for its mini row: the member's pick, else the worn hat, else the
+ * dearest (the hat list is in shelf order: worn, then dearest, then newest), else nothing.
  */
-export function podiumHero<T extends CardHat>(hats: T[], showcaseLive = false) {
+export function podiumHero<T extends CardHat>(hats: T[]) {
   const withArt = hats.filter((h) => !!h.url);
-  const picked = showcaseLive ? withArt.find((h) => h.picked) : undefined;
+  const picked = withArt.find((h) => h.picked);
   const hero = picked ?? withArt[0];
   if (!hero) return { hero: undefined, label: 'none' as const, rest: [] as T[] };
   return {
