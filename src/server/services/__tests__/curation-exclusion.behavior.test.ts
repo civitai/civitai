@@ -7,6 +7,7 @@ import { buildCandidatesQuery } from '~/server/services/auto-feature-images.serv
 import {
   AUTO_FEATURE_SURFACE,
   buildInsertSql,
+  buildUndoneSql,
   buildUndoSql,
   withoutExcluded,
 } from '~/server/services/curation-exclusion.service';
@@ -118,5 +119,11 @@ describe('curation exclusion on the auto-feature candidate pool', () => {
     // 10 was undone, so the same policy leaves it; 11 is the control, never excluded, so it is written.
     expect(await insert([10, 11])).toEqual([{ imageId: 11 }]);
     expect(await pool(true)).toEqual([10]);
+    // What the selector reads to keep 10: undone for this policy. 11 is still active; another
+    // policy's undo list is empty.
+    expect(await query(buildUndoneSql(AUTO_FEATURE_SURFACE, 'test-policy', [10, 11]))).toEqual([
+      { imageId: 10 },
+    ]);
+    expect(await query(buildUndoneSql(AUTO_FEATURE_SURFACE, 'other-policy', [10]))).toEqual([]);
   });
 });

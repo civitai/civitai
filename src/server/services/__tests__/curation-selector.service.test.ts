@@ -19,6 +19,7 @@ function fakes(over: Partial<SelectorDeps> = {}) {
   const calls = { vectorIds: [] as number[][], written: [] as number[][], audit: [] as unknown[] };
   const deps: SelectorDeps = {
     nonImageIds: async () => new Set<number>(),
+    undoneIds: async () => new Set<number>(),
     gateKept: async (ids) => new Set(ids.filter((id) => id !== GATE_FAILED)),
     readVectors: async (ids) => {
       calls.vectorIds.push(ids);
@@ -94,6 +95,29 @@ describe('runSelector', () => {
       decision: 'videoExcluded',
       applied: true,
     });
+  });
+
+  // Decided in civitai/civitai#11123: a moderator's undo sticks. Without this the head pre-empts the
+  // undone image again on every live run, and the undo changes nothing.
+  it('keeps a pre-empt whose exclusion by this policy was undone, and writes nothing for it', async () => {
+    const { deps, calls } = fakes({
+      undoneIds: async (ids) => new Set(ids.filter((id) => id === PREEMPT)),
+    });
+    const r = await run(true, deps);
+    expect(ids(r)).toEqual([CONTROL, PREEMPT]);
+    expect(r).toMatchObject({ status: 'ran', preempted: 0, written: 0 });
+    expect(calls.written).toEqual([]);
+    expect(calls.audit).toContainEqual({ imageId: PREEMPT, decision: 'keep', applied: true });
+  });
+
+  it('an undo never makes a gate-failed image pickable', async () => {
+    const { deps } = fakes({
+      gateKept: async (ids) => new Set(ids.filter((id) => id !== PREEMPT && id !== GATE_FAILED)),
+      undoneIds: async (ids) => new Set(ids),
+    });
+    const r = await run(true, deps);
+    expect(ids(r)).toEqual([CONTROL]);
+    expect(r).toMatchObject({ status: 'ran', gateFailed: 2, preempted: 0 });
   });
 
   it('flag null: gate only; no Qdrant read, no head, no rows', async () => {

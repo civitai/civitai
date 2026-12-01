@@ -19,8 +19,6 @@ const judge = (ids: number[], gateKept: number[], vectors: Record<number, number
     policy,
   });
 
-// The four outcomes, each with a control, are pinned through runSelector
-// (curation-selector.service.test.ts); these are the two rules only this layer decides.
 describe('judgeCandidates', () => {
   it('keeps a policy-class candidate the head is not sure enough of', () => {
     // [1, 1.1] normalises to near-equal logits: top class "b" at well under 0.9.

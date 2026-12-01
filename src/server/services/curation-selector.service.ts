@@ -4,7 +4,11 @@ import { Tracker } from '~/server/clickhouse/tracker';
 import { logToAxiom } from '~/server/logging/client';
 import { dbWrite } from '~/server/db/client';
 import { gateKept, nonImageIds, parseExcludedTagIds } from '~/server/services/curation-gate';
-import { AUTO_FEATURE_SURFACE, buildInsertSql } from '~/server/services/curation-exclusion.service';
+import {
+  AUTO_FEATURE_SURFACE,
+  buildInsertSql,
+  buildUndoneSql,
+} from '~/server/services/curation-exclusion.service';
 import { judgeCandidates, loadSelectorConfig } from '~/server/services/curation-selector';
 import { readCurationVectors } from '~/server/services/curation-vectors';
 
@@ -17,6 +21,7 @@ export type SelectorDeps = {
   nonImageIds: typeof nonImageIds;
   gateKept: typeof gateKept;
   readVectors: typeof readCurationVectors;
+  undoneIds: (imageIds: number[]) => Promise<Set<number>>;
   writeExclusions: (imageIds: number[]) => Promise<{ imageId: number }[]>;
   audit: (rows: { imageId: number; decision: Decision; applied: boolean }[]) => Promise<void>;
   config: { head?: string; policy?: string; excludedTagIds?: string };
@@ -26,11 +31,18 @@ const siteDeps = (collectionId: number, userId: number): SelectorDeps => ({
   nonImageIds,
   gateKept,
   readVectors: readCurationVectors,
+  // The primary, like `withoutExcluded`: an undo made just before a run must count.
+  undoneIds: async (ids) => {
+    const rows = await dbWrite.$queryRaw<{ imageId: number }[]>(
+      buildUndoneSql(AUTO_FEATURE_SURFACE, SELECTOR_MODEL, ids)
+    );
+    return new Set(rows.map((r) => r.imageId));
+  },
   writeExclusions: (ids) =>
     dbWrite.$queryRaw(buildInsertSql(AUTO_FEATURE_SURFACE, SELECTOR_MODEL, ids)),
   audit: async (rows) => {
     if (!rows.length) return;
-    // Counts only: the decision, never the head's score.
+    // The decision only, never the head's score.
     await new Tracker().collectionAiReviewMany(
       rows.map((r) => ({
         collectionId,
@@ -83,12 +95,14 @@ export type SelectorResult<T> =
 /**
  * The selector, inside the auto-feature run before picking. `flag` is the run's one read of the
  * exclusion flag:
+ * Whenever it runs (null or true), non-image candidates are audited as `videoExcluded` and, unless
+ * dry run, dropped from picks; no CurationExclusion row.
  * - false (the kill): does nothing.
- * Whenever it runs (null or true), non-image candidates are dropped as `videoExcluded`, no row.
  * - null (unreadable): the gate only. Gate-failed candidates are dropped; no Qdrant read, no head,
  *   no new rows, so existing exclusions are all that pre-empts.
  * - true: gate, then vectors and the head. Gate-failed and no-vector candidates are dropped from
- *   this run's picks without a row; head pre-empts are dropped and recorded in CurationExclusion.
+ *   this run's picks without a row; head pre-empts are dropped and recorded in CurationExclusion,
+ *   except one a moderator already undid for this policy, which is kept: an undo sticks.
  * Dry run: audits every decision with applied = 0, writes nothing, returns candidates unchanged, and
  * turns any error into a `skip`.
  * A live `skip` means the caller must not pick from this run; a live error is thrown.
@@ -149,6 +163,12 @@ async function select<T extends { imageId: number }>(
       throw e;
     }
     judged = judgeCandidates({ ids, gateKept: kept, vectors, ...selector });
+    const undone = judged.preempt.length ? await deps.undoneIds(judged.preempt) : new Set<number>();
+    judged = {
+      ...judged,
+      keep: [...judged.keep, ...judged.preempt.filter((id) => undone.has(id))],
+      preempt: judged.preempt.filter((id) => !undone.has(id)),
+    };
   }
 
   // Written before the audit, so an audit row saying applied never outlives a failed write.
