@@ -1517,6 +1517,12 @@ function getAllImagesUncaptured(input) {
       }, {})
     : undefined;
   const tagIdsVar = include.includes('tagIds') ? cacheFetch(K.tagIds, ids) : undefined;
+  // getMetaForImages ('metaSelect'): imageMetaCache.fetch, the whole fetched value per image.
+  let imageMeta;
+  if (include.includes('metaSelect') && ids.length > 0) {
+    T.metaRead = true;
+    imageMeta = cacheFetch(K.meta, ids, { lookup: lookupImageMeta, idKey: 'id', ttl: 5 * HOUR });
+  }
   // getImageTagsForImages: imageTagsCache.fetch, each tag `{...tag, imageId, id: tagId, type: tagType,
   // nsfwLevel: tagNsfwLevel, name: tagName}`, flattened in image order.
   let tagsVar;
@@ -1611,7 +1617,7 @@ function getAllImagesUncaptured(input) {
     return {
       ...i,
       model3dId: null,
-      meta: null,
+      meta: imageMeta?.[i.id] ?? null,
       // ...feedThumbnailFields(...): `nsfwLevel` overrides in place, `thumbnailUrl` is added here. The
       // creator gets a block-marked thumbnail only where `ownerMediaAllowed` is true (an entry cached
       // without the field counts as false).
@@ -3802,6 +3808,25 @@ const INFINITE = [
     input: { collectionId: 9102, sort: 'Newest', browsingLevel: 31, limit: 10 },
   },
   {
+    name: 'include-meta-select-served',
+    description: 'FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT on: `include` holding `metaSelect` on a post (7001): each image’s `meta` is imageMetaCache.fetch’s whole value, `{ id, meta }` less cachedAt (8001 compressed, 8002 written before compression).',
+    goConfig: { serveIncludeMetaSelect: true },
+    viewer: null,
+    host: HOST.blue,
+    input: { postId: 7001, browsingLevel: 31, limit: 5, include: ['cosmetics', 'metaSelect'] },
+    replies: {},
+  },
+  {
+    name: 'include-meta-select-cold-lookup',
+    description: 'FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT on: a cold image-meta key (8001) is looked up on the database, `{ id, meta }`, beside a cached one (8002).',
+    goConfig: { serveIncludeMetaSelect: true },
+    viewer: 1003,
+    host: HOST.blue,
+    input: { postId: 7001, browsingLevel: 31, limit: 5, include: ['cosmetics', 'metaSelect'] },
+    replies: {},
+    cold: ['packed:caches:image-meta:8001'],
+  },
+  {
     name: 'collection-private-other-viewer',
     description: 'A private collection (9102) read by 1003, whose contributor row holds no VIEW: no read, Node’s empty page; no page query.',
     viewer: 1003,
@@ -5245,7 +5270,7 @@ function emitInfinite() {
         ...(spec.randomSeed !== undefined ? { 'collection:random-seed': { raw: spec.randomSeed } } : {}),
       },
       db: {
-        ...dbTables({ tags: true }),
+        ...dbTables({ tags: true, meta: T.metaRead }),
         usernames: [...T.usernames],
         // The system user's posts on each version Node looked one up for (hasSystemPosts).
         ...(T.systemPostReads.size

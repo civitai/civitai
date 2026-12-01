@@ -129,6 +129,13 @@ var goldenInfinitePorts = map[string]goldenInfinitePort{
 			"collection-contributor-served": "collection-contributor",
 		},
 	},
+	"MetaSelect": {
+		on: func(fx *goldenFixture) *bool { return &fx.Config.ServeIncludeMetaSelect },
+		fixtures: map[string]string{
+			"include-meta-select-served":      "input-include",
+			"include-meta-select-cold-lookup": "input-include",
+		},
+	},
 }
 
 // goldenInfinitePortCase is one fixture of one port.
