@@ -1,15 +1,27 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createKyselyClients } from '@civitai/db/kysely';
 import type { DB } from '@civitai/db-schema/kysely';
-import { runVerdictBatch, type VerdictBatchMode } from '../src/lib/server/conversion/verdict-batch';
+import {
+  runVerdictBatch,
+  undoVerdictBatchSql,
+  type VerdictBatchMode,
+} from '../src/lib/server/conversion/verdict-batch';
 
 /**
- * One Knights verdict label batch, run by hand against `DATABASE_URL` (no localhost guard: it is for the backfill's
- * first batch, run under the hub gate). Prints the counts as JSON.
- * - `pnpm run verdict-label-batch --limit 500 [--ids-out <file>]`: dry run, rolled back.
- * - `... --apply --ids-out <file>`: write it; the file gets the item ids it took, one per line.
- * - `... --rerun-check <file>`: run the same items again, rolled back; `written` must be 0.
+ * One Knights verdict label batch, run by hand. No localhost guard: it runs against whatever `DATABASE_URL` points at.
+ * - `pnpm run verdict-label-batch --limit 500`: dry run, rolled back.
+ * - `... --limit 500 --apply --ids-out <file>`: write it; the file (created, never overwritten) gets the ids it stamped.
+ * - `... --limit 500 --rerun-check <file>`: re-run those items, rolled back; fails if any gets a label again.
+ * - `... --print-undo <file>`: print the SQL that takes those labels back. Connects to nothing.
  */
+function readIds(file: string): number[] {
+  const lines = readFileSync(file, 'utf8')
+    .split('\n')
+    .filter((l) => l !== '');
+  if (!lines.every((l) => /^[1-9]\d{0,9}$/.test(l))) throw new Error(`${file}: not item ids`);
+  return lines.map(Number);
+}
+
 function parseArgs(argv: string[]) {
   const value = (flag: string) => {
     const i = argv.indexOf(flag);
@@ -22,20 +34,24 @@ function parseArgs(argv: string[]) {
   const rerunFile = value('--rerun-check');
   if (apply && rerunFile) throw new Error('--apply and --rerun-check are exclusive');
   const mode: VerdictBatchMode = apply ? 'apply' : rerunFile ? 'rerun-check' : 'dry-run';
-  const itemIds = rerunFile
-    ? readFileSync(rerunFile, 'utf8')
-        .split('\n')
-        .filter((l) => l.trim())
-        .map((l) => Number(l))
-    : undefined;
-  if (itemIds?.some((id) => !Number.isInteger(id))) throw new Error(`${rerunFile}: not item ids`);
   const idsOut = value('--ids-out');
-  if (apply && !idsOut) throw new Error('--apply needs --ids-out, for the re-run check');
-  return { mode, limit: Number(value('--limit')), itemIds, idsOut };
+  if (apply && !idsOut)
+    throw new Error('--apply needs --ids-out, for the re-run check and the undo');
+  return {
+    mode,
+    limit: Number(value('--limit')),
+    itemIds: rerunFile ? readIds(rerunFile) : undefined,
+    idsOut,
+    undoFile: value('--print-undo'),
+  };
 }
 
 async function main() {
-  const { mode, limit, itemIds, idsOut } = parseArgs(process.argv.slice(2));
+  const { mode, limit, itemIds, idsOut, undoFile } = parseArgs(process.argv.slice(2));
+  if (undoFile) {
+    console.log(undoVerdictBatchSql(readIds(undoFile)));
+    return;
+  }
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) throw new Error('DATABASE_URL is not set.');
   const { db } = createKyselyClients<DB>({
@@ -45,11 +61,15 @@ async function main() {
     max: 1,
   });
   try {
-    const { itemIds: taken, ...run } = await runVerdictBatch(db, { mode, limit, itemIds });
-    if (idsOut) writeFileSync(idsOut, taken.map((id) => `${id}\n`).join(''));
-    console.log(
-      JSON.stringify({ ...run, taken: taken.length, first: taken[0], last: taken.at(-1) })
-    );
+    const run = await runVerdictBatch(db, {
+      mode,
+      limit,
+      itemIds,
+      // Written before the commit, and never over an existing file.
+      onStamped: (ids) =>
+        writeFileSync(idsOut as string, ids.map((id) => `${id}\n`).join(''), { flag: 'wx' }),
+    });
+    console.log(JSON.stringify(run));
   } finally {
     await db.destroy();
   }

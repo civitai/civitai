@@ -1,6 +1,7 @@
 import { sql, type Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { utc } from '@civitai/db/kysely';
+import { NO_CONSENSUS_RERATE_REASON } from '../queue/queue.service';
 import { logGaveUp, MAX_REFUSALS, notRecentlyFailed, type LabelLog } from './labels';
 
 /**
@@ -35,13 +36,26 @@ export function verdictLabelConfig(env: Record<string, string | undefined>): Ver
     : { enabled: false };
 }
 
-export async function ensureVerdictRule(db: Kysely<DB>): Promise<void> {
-  await sql`
-    INSERT INTO label_store.rule ("question", "questionVersion", "minHuman", "requireUnanimous")
-    VALUES (${VERDICT_QUESTION}, ${VERDICT_QUESTION_VERSION}, 1, false)
-    ON CONFLICT DO NOTHING
+/**
+ * The rule the verdict labels are recorded under. The writer only checks it: creating or changing a label-store rule moves the
+ * consensus of every label already on that question, so it is a step of its own, never a side effect of a pass.
+ */
+export const VERDICT_RULE = { minHuman: 1, requireUnanimous: false } as const;
+
+export async function verdictRuleReady(db: Kysely<DB>): Promise<boolean> {
+  const { rows } = await sql<{ minHuman: number; requireUnanimous: boolean }>`
+    SELECT "minHuman", "requireUnanimous" FROM label_store.rule
+    WHERE "question" = ${VERDICT_QUESTION} AND "questionVersion" = ${VERDICT_QUESTION_VERSION}
   `.execute(db);
+  return (
+    rows.length === 1 &&
+    rows[0].minHuman === VERDICT_RULE.minHuman &&
+    rows[0].requireUnanimous === VERDICT_RULE.requireUnanimous
+  );
 }
+
+/** `labelled`: its label was already in the store. `failed`: refused this time, left for a retry. */
+export type VerdictOutcome = 'written' | 'excluded' | 'noImage' | 'labelled' | 'gaveUp' | 'failed';
 
 export type VerdictCursor = { resolvedAt: Date; itemId: number };
 export type VerdictBatch = {
@@ -52,8 +66,8 @@ export type VerdictBatch = {
   /** Verdicts the store refused; they stay unmarked and a later pass retries them. */
   failed: number;
   cursor: VerdictCursor | null;
-  /** Every verdict the batch took, in order, with its label's `sourceRef` and whether this batch wrote it. */
-  taken: { itemId: number; ref: string; written: boolean }[];
+  /** Each verdict in batch order, with the `sourceRef` its label has or would have, and what the batch did with it. */
+  taken: { itemId: number; ref: string; outcome: VerdictOutcome }[];
 };
 
 type Row = {
@@ -61,6 +75,7 @@ type Row = {
   resolvedAt: Date;
   written: boolean;
   excluded: boolean;
+  hasImage: boolean;
   done: boolean;
   gaveUp: boolean;
 };
@@ -81,7 +96,9 @@ const refOf = (alias: 'i' | 'b') =>
 /**
  * One `knight` label per settled verdict of the rating question, ref `KnightsVerdict:<itemId>:<value>`. Only an image
  * "KnightsImageGate" calls servable at write time is labelled: the gate is the role's only view of CSAM and hold state, so
- * anything it keeps out (for any reason) gets no label, and a gate read that raises writes nothing. An item is marked
+ * anything it keeps out (for any reason) gets no label, and a gate read that raises writes nothing. A verdict re-rated
+ * because its last stage reached no consensus is excluded too: the panel never agreed on it. Excluded verdicts are marked
+ * like the rest, so the pass walks past them instead of taking them again every tick. An item is marked
  * with the value it was settled on once that value is recorded, refused for good, excluded, or its image is gone.
  */
 export async function writeVerdictBatch(
@@ -93,7 +110,7 @@ export async function writeVerdictBatch(
     : sql``;
   const { rows } = await sql<Row & { ref: string }>`
     WITH batch AS (
-      SELECT i."id", i."imageId", i."resolvedValue", i."resolvedAt", q."key" AS "questionKey", q."version"
+      SELECT i."id", i."imageId", i."resolvedValue", i."resolvedAt", i."reason", q."key" AS "questionKey", q."version"
       FROM "KnightsQueueItem" i
       JOIN "KnightsQuestion" q ON q."key" = i."questionKey" AND q."kind" = 'choice'
       WHERE ${pending}
@@ -103,7 +120,8 @@ export async function writeVerdictBatch(
       LIMIT ${limit}
     ), base AS (
       SELECT b.*, ${refOf('b')} AS "ref", m."url", m."pHash", m."id" IS NOT NULL AS "hasImage",
-        m."id" IS NOT NULL AND NOT coalesce(g."servable", false) AS "excluded"
+        m."id" IS NOT NULL AND (NOT coalesce(g."servable", false)
+          OR b."reason" IS NOT DISTINCT FROM ${NO_CONSENSUS_RERATE_REASON}) AS "excluded"
       FROM batch b
       LEFT JOIN "Image" m ON m."id" = b."imageId"
       LEFT JOIN "KnightsImageGate" g ON g."imageId" = b."imageId"
@@ -149,7 +167,7 @@ export async function writeVerdictBatch(
       WHERE o."done" AND i."id" = o."id" AND i."resolvedValue" = o."resolvedValue"
       RETURNING 1
     )
-    SELECT o."id" AS "itemId", o."resolvedAt", (o."labelId" IS NOT NULL) AS "written", o."excluded", o."done", o."gaveUp", o."ref"
+    SELECT o."id" AS "itemId", o."resolvedAt", (o."labelId" IS NOT NULL) AS "written", o."excluded", o."hasImage", o."done", o."gaveUp", o."ref"
     FROM verdict o
     ORDER BY o."resolvedAt", o."id"
   `.execute(db);
@@ -161,6 +179,14 @@ export async function writeVerdictBatch(
     excluded: rows.filter((r) => r.excluded).length,
     failed: rows.filter((r) => !r.done).length,
     cursor: last ? { resolvedAt: new Date(last.resolvedAt), itemId: Number(last.itemId) } : after,
-    taken: rows.map((r) => ({ itemId: Number(r.itemId), ref: r.ref, written: r.written })),
+    taken: rows.map((r) => ({ itemId: Number(r.itemId), ref: r.ref, outcome: outcomeOf(r) })),
   };
+}
+
+function outcomeOf(r: Row): VerdictOutcome {
+  if (!r.done) return 'failed';
+  if (r.written) return 'written';
+  if (r.excluded) return 'excluded';
+  if (!r.hasImage) return 'noImage';
+  return r.gaveUp ? 'gaveUp' : 'labelled';
 }
