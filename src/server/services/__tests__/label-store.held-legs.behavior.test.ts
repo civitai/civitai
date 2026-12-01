@@ -110,15 +110,14 @@ describe('held by its own row or its owner', () => {
   });
 });
 
-// The image is its own row on its url, so 'reported-image' holds these too: no case here fails on the listed-ids leg alone.
+// Each JSON form of a listing is pinned in held-phash-twin.pglite.test.ts: here the image is its own row on its url, so
+// 'reported-image' would hold a listed image even without the listed-ids leg.
 describe('listed on a CSAM report', () => {
-  it.each([
-    ['an object', `[{"id": ${IMAGE}}]`],
-    ['a scalar', `[${IMAGE}]`],
-    ['a string', `["${IMAGE}"]`],
-  ])('as %s: leaves training', async (_form, images) => {
-    await run(`INSERT INTO "CsamReport" ("userId", "images") VALUES (99, '${images}')`);
-    await expectHeldAtReadTime();
+  it('a report listing other images holds nothing (the control)', async () => {
+    await run(
+      `INSERT INTO "CsamReport" ("userId", "images") VALUES (99, '[${OTHER}, {"id": 602}, "603"]')`
+    );
+    expect(await trainable()).toEqual(IN);
   });
 });
 

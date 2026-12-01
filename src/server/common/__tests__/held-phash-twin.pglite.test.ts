@@ -1,6 +1,6 @@
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { heldPHashTwinSql } from '@civitai/shared/held-media';
+import { heldImageSql, heldPHashTwinSql } from '@civitai/shared/held-media';
 
 /** `heldPHashTwinSql` run against the columns it reads: a copy of held bytes under another url. */
 
@@ -136,6 +136,38 @@ describe('heldPHashTwinSql', () => {
   ])('is false for a copy of an image with %s', async (_label, set) => {
     await held(set);
     expect(await isTwin()).toBe(false);
+  });
+
+  // The twin set restates heldImageSql's legs as pHashes: each row below must read the same through both. A leg added to
+  // one and not the other turns its row red; add a row here for any new held state.
+  it.each([
+    ['in the CSAM queue', `"needsReview" = 'csam'`, true],
+    ['blocked as CSAM', `"blockedFor" = 'CSAM'`, true],
+    [
+      'blocked with CSAM in a comma list',
+      `"blockedFor" = 'TOS, csam', ingestion = 'Blocked'`,
+      true,
+    ],
+    ['owned by a report subject', `"userId" = 31`, true],
+    ['owned by a secondary user on a report', `"userId" = 32`, true],
+    [
+      'owned by a report subject, AiNotVerified',
+      `"userId" = 31, "blockedFor" = 'AiNotVerified'`,
+      false,
+    ],
+    ['the placeholder owner', `"userId" = -1`, false],
+    ['with another review', `"needsReview" = 'tag'`, false],
+  ])('agrees with heldImageSql on an image %s', async (_label, set, expected) => {
+    await db.pg.exec(
+      `INSERT INTO "CsamReport" ("userId", details) VALUES (31, '{"secondaryUserId": 32}'), (-1, NULL)`
+    );
+    await held(set);
+    const own = (
+      await db.pg.query<{ held: boolean }>(
+        `SELECT COALESCE(${heldImageSql('img')}, false) AS held FROM "Image" img WHERE img.id = 2`
+      )
+    ).rows[0].held;
+    expect({ own, twin: await isTwin() }).toEqual({ own: expected, twin: expected });
   });
 
   it('is false, not NULL, for an image with no pHash', async () => {
