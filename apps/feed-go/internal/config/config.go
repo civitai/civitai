@@ -515,7 +515,7 @@ type Config struct {
 	GalleryServeGallerySettingsMiss bool
 	// GalleryServeFilterKeys is FEED_GO_GALLERY_SERVE_FILTER_KEYS (default off): compute an
 	// `image.getImagesAsPostsInfinite` request carrying the gallery filter store's `followed`,
-	// `notPublished`, `pending`, `poiOnly` or `minorOnly` (feed.GalleryPorts.FilterKeys). Off, each is
+	// `notPublished`, `pending`, `poiOnly`, `minorOnly` or `baseModels` (feed.GalleryPorts.FilterKeys). Off, each is
 	// its `input-<key>` fallback, as before the port.
 	GalleryServeFilterKeys bool
 	// JWKSRefresh is FEED_GO_JWKS_REFRESH_MS: how often the signing keys are

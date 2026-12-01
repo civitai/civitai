@@ -202,10 +202,14 @@ type GalleryFilters struct {
 	// PoiOnly and MinorOnly are `poiOnly` / `minorOnly` (z.boolean()): a moderator's POI / minor filter
 	// on every getAllImages call (the feed mapper ignores both, so its hydrate applies them).
 	PoiOnly, MinorOnly bool
+	// BaseModels is `baseModels` (z.string().array()), as sent (order, repeats and empty names kept):
+	// on every getAllImages call only images with a resource of those base models
+	// (ImagesQuery.BaseModels), and the feed query's non-empty names (`baseModels`).
+	BaseModels []string
 }
 
 // galleryFilterKeys are the keys GalleryPorts.FilterKeys lifts from the unsupported list.
-var galleryFilterKeys = []string{"followed", "notPublished", "pending", "poiOnly", "minorOnly"}
+var galleryFilterKeys = []string{"followed", "notPublished", "pending", "poiOnly", "minorOnly", "baseModels"}
 
 // galleryLegacyKeys are keys outside getInfiniteImagesSchema that clients the site does not ship send
 // to the gallery (the fallback log names them under `input-unknown-key`; nothing in src sends them):
@@ -306,6 +310,14 @@ func ParseGallery(m map[string]any, ports GalleryPorts) (*Input, error) {
 // included, the schema's BAD_REQUEST).
 func parseGalleryFilters(m map[string]any, f *GalleryFilters) error {
 	f.NotPublished = jsTruthy(m["notPublished"])
+	if v, ok := m["baseModels"]; ok {
+		// `.optional()`, not nullish: a literal null is the BAD_REQUEST (baseModelNames refuses it).
+		names, err := baseModelNames(v)
+		if err != nil {
+			return err
+		}
+		f.BaseModels = names
+	}
 	for key, dst := range map[string]*bool{"followed": &f.Followed, "pending": &f.Pending, "poiOnly": &f.PoiOnly, "minorOnly": &f.MinorOnly} {
 		v, ok := m[key]
 		if !ok {

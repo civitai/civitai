@@ -28,8 +28,17 @@ func TestParseGalleryFilterKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (GalleryFilters{Followed: true, NotPublished: true, Pending: true, PoiOnly: true}); in.Filters != want {
-		t.Fatalf("filters %+v, want %+v", in.Filters, want)
+	if f := in.Filters; !f.Followed || !f.NotPublished || !f.Pending || !f.PoiOnly || f.MinorOnly || f.BaseModels != nil {
+		t.Fatalf("filters %+v, want followed, notPublished, pending, poiOnly", in.Filters)
+	}
+	bm, err := ParseGallery(parseObj(t, `{"baseModels":["SDXL 1.0","","SDXL 1.0"]}`), filtersOn)
+	if err != nil || len(bm.Filters.BaseModels) != 3 || bm.Filters.BaseModels[1] != "" {
+		t.Fatalf("baseModels: %+v, %v; want kept as sent", bm, err)
+	}
+	for _, bad := range []string{`{"baseModels":null}`, `{"baseModels":"SDXL 1.0"}`, `{"baseModels":[1]}`} {
+		if _, err := ParseGallery(parseObj(t, bad), filtersOn); fallback.Reason(err) != "input-invalid" {
+			t.Errorf("%s: %v, want input-invalid", bad, err)
+		}
 	}
 	for _, k := range []string{"followed", "pending", "poiOnly", "minorOnly"} {
 		one, err := ParseGallery(parseObj(t, `{"`+k+`":true}`), filtersOn)
@@ -128,5 +137,23 @@ func TestServeGalleryNotPublishedAuthorization(t *testing.T) {
 		if len(db.sql) != 1 || strings.Contains(db.sql[0], `(p."publishedAt" IS NULL)`) != c.draft {
 			t.Errorf("%s: page SQL %d, draft clause %v, want %v", c.name, len(db.sql), len(db.sql) == 1 && strings.Contains(db.sql[0], `(p."publishedAt" IS NULL)`), c.draft)
 		}
+	}
+}
+
+// `baseModels` reaches the feed query (its non-empty names) and the Postgres page.
+func TestServeGalleryBaseModels(t *testing.T) {
+	feed := &fakeFeed{answers: map[string]feedsvc.Answer{}}
+	in, err := ParseGallery(parseObj(t, `{"model3dId":5,"limit":10,"baseModels":["SDXL 1.0",""]}`), filtersOn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = Serve(context.Background(), &Deps{Feed: feed, Config: Config{ImageIndexFeed: true}, Now: func() time.Time { return time.Unix(0, 0) }}, Request{Input: in})
+	if len(feed.queries) != 1 || !strings.Contains(feed.queries[0], "&baseModels=SDXL+1.0&") {
+		t.Fatalf("feed queries %v: want one carrying baseModels=SDXL+1.0", feed.queries)
+	}
+	db := &recordingDB{}
+	_, _ = Serve(context.Background(), &Deps{DB: db, Now: func() time.Time { return time.Unix(0, 0) }}, Request{Input: in})
+	if len(db.sql) != 1 || !strings.Contains(db.sql[0], `mv."baseModel" = ANY(`) {
+		t.Fatalf("page SQL %v: want the base-model clause", db.sql)
 	}
 }

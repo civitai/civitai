@@ -467,6 +467,7 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 		NotPublished: in.Filters.NotPublished && (viewer.IsModerator || (viewer.ID != 0 && creatorID == viewer.ID)),
 		PoiOnly:      in.Filters.PoiOnly,
 		MinorOnly:    in.Filters.MinorOnly,
+		BaseModels:   in.Filters.BaseModels,
 	}
 
 	overscan := int(math.Ceil(float64(in.Limit) * 2)) // so posts can be merged
@@ -516,6 +517,7 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 				// The mapper refuses `pending` (flag:pending) and reads `notPublished` as sent.
 				Pending:      in.Filters.Pending,
 				NotPublished: in.Filters.NotPublished,
+				BaseModels:   in.Filters.BaseModels,
 			},
 			hydrate: func(ctx context.Context, ids, postIDs []int) ([]Image, error) {
 				h := hq
