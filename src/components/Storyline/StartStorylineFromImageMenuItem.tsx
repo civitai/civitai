@@ -15,14 +15,30 @@ import { trpc } from '~/utils/trpc';
  * Its query runs on mount, which is when the menu opens: `Menu.Dropdown` renders nothing until then
  * (see `RemixGalleryMenuItems`).
  */
-export function StartStorylineFromImageMenuItem({ image }: { image: StorylineSparkImage }) {
+function useStorylineGate(imageId: number) {
   const features = useFeatureFlags();
   const enabled = !!features.storylines && !!features.remixGallery;
   const browsingLevel = useViewerBrowsingLevelDebounced();
-  const { data: visibility } = trpc.placement.getRemixGalleryVisibility.useQuery(
-    { imageId: image.id, browsingLevel },
-    { enabled }
-  );
+  return { enabled, input: { imageId, browsingLevel } };
+}
+
+/**
+ * Handlers for the menu's trigger that start this item's query before the menu opens, so it renders
+ * on the menu's first frame. Not run on card mount: that would be one query per card in a feed.
+ */
+export function useStorylineItemPrefetch(imageId: number, eligible: boolean) {
+  const { enabled, input } = useStorylineGate(imageId);
+  const utils = trpc.useUtils();
+  if (!enabled || !eligible) return {};
+  const prefetch = () => void utils.placement.getRemixGalleryVisibility.prefetch(input);
+  return { onPointerEnter: prefetch, onFocus: prefetch, onPointerDown: prefetch };
+}
+
+export function StartStorylineFromImageMenuItem({ image }: { image: StorylineSparkImage }) {
+  const { enabled, input } = useStorylineGate(image.id);
+  const { data: visibility } = trpc.placement.getRemixGalleryVisibility.useQuery(input, {
+    enabled,
+  });
 
   if (!enabled || !visibility?.open) return null;
 
