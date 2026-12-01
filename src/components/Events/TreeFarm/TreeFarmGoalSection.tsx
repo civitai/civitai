@@ -58,7 +58,7 @@ export function TreeFarmGoalSection({
                   {m.cosmetic?.name ?? 'Reward coming soon'}
                 </Text>
                 <Text size="xs" c="gray.4">
-                  {m.reached ? 'Unlocked' : `At ${m.at} trees`}
+                  {m.reached ? 'Unlocked' : m.at === null ? 'Coming soon' : `At ${m.at} trees`}
                 </Text>
                 {signedIn && state?.claimed ? (
                   <Text size="xs" fw={700} c="green.3">

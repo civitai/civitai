@@ -13,6 +13,7 @@ import { toUtcTimestamp } from '~/server/services/creator-milestone-exclusions';
 import { getEventUserMap } from '~/server/services/event.service';
 import { getFeatureFlagsAsync, getFeatureFliptKey } from '~/server/services/feature-flags.service';
 import { keptOffPlacementIds } from '~/server/services/sticker-placement.service';
+import { throwBadRequestError } from '~/server/utils/errorHandling';
 import { inlineSqlValues } from '~/server/utils/sql-inline';
 import { STICKER_PLACEMENT_RATING_MASK } from '~/shared/constants/cosmetic-flags.constants';
 import {
@@ -28,17 +29,30 @@ const START = TREE_FARM_2026_STARTS_AT;
 export const TREE_FARM_CLAIM_END = new Date('2027-01-08T00:00:00.000Z');
 
 /**
- * Community-goal ladder: each rung opens its cosmetic for claiming once that many trees have shipped
- * since the start. Cosmetics are found by exact name, never by id.
+ * Community-goal ladder, in unlock order: each rung opens its cosmetic for claiming once its target
+ * of trees has shipped since the start. Cosmetics are found by exact name, never by id. Targets are
+ * not here: each is picked when the rung before it unlocks and stored in KeyValue
+ * (MILESTONE_TARGETS_KEY), so players only ever see the next one.
  */
 export const TREE_FARM_MILESTONES = [
-  { id: 'badge', at: 50, cosmeticName: 'Tree Farm Badge' },
-  { id: 'background', at: 150, cosmeticName: 'Tree Farm Snowy Farm' },
-  { id: 'frame', at: 400, cosmeticName: 'Tree Farm Tinsel Frame' },
-  { id: 'badge-anim', at: 1000, cosmeticName: 'Tree Farm Badge (Animated)' },
-  { id: 'background-anim', at: 2500, cosmeticName: 'Tree Farm Snowy Farm (Animated)' },
-  { id: 'frame-anim', at: 5000, cosmeticName: 'Tree Farm Twinkle Frame (Animated)' },
+  { id: 'badge', cosmeticName: 'Tree Farm Badge' },
+  { id: 'background', cosmeticName: 'Tree Farm Snowy Farm' },
+  { id: 'frame', cosmeticName: 'Tree Farm Tinsel Frame' },
+  { id: 'badge-anim', cosmeticName: 'Tree Farm Badge (Animated)' },
+  { id: 'background-anim', cosmeticName: 'Tree Farm Snowy Farm (Animated)' },
+  { id: 'frame-anim', cosmeticName: 'Tree Farm Twinkle Frame (Animated)' },
 ] as const;
+
+export type TreeFarmRungId = (typeof TREE_FARM_MILESTONES)[number]['id'];
+export const TREE_FARM_RUNG_IDS = TREE_FARM_MILESTONES.map((rung) => rung.id) as [
+  TreeFarmRungId,
+  ...TreeFarmRungId[]
+];
+
+/** `{ [rungId]: trees }`. Written only by setTreeFarmMilestoneTarget. */
+export const MILESTONE_TARGETS_KEY = `${EVENT}:milestone-targets`;
+// Only the first rung has a target before anyone sets one; a later default would reveal a number nobody picked.
+const DEFAULT_TARGETS: Partial<Record<TreeFarmRungId, number>> = { badge: 50 };
 
 export type TreeFarmBoard = 'ornaments' | 'trees';
 
@@ -187,24 +201,73 @@ type RungCosmetic = {
   availableQuery: string | null;
 };
 
-/** A name matching 2+ cosmetics yields null; openReachedRungs logs it. */
-async function getRungCosmetics(db: typeof dbRead | typeof dbWrite = dbRead) {
-  const names = TREE_FARM_MILESTONES.map((rung) => rung.cosmeticName);
-  const rows = await db.$queryRaw<RungCosmetic[]>`
-    SELECT id, name, "availableStart", "availableEnd", "availableQuery" FROM "Cosmetic"
-    WHERE name = ANY(${names}::text[]) AND source = 'Claim' AND data->>'event' = ${EVENT}
-  `;
-  const byName = new Map<string, RungCosmetic[]>();
-  for (const row of rows) byName.set(row.name, [...(byName.get(row.name) ?? []), row]);
-  return TREE_FARM_MILESTONES.map((rung) => {
-    const matches = byName.get(rung.cosmeticName) ?? [];
-    return { rung, cosmetic: matches.length === 1 ? matches[0] : null, matches: matches.length };
+/**
+ * A rung's target counts only if every earlier rung has one and it is above the one before it;
+ * anything else is unset, and so is every rung after it.
+ */
+export function validTargets(raw: unknown[]): (number | null)[] {
+  let prev: number | null = 0;
+  return raw.map((value) => {
+    prev =
+      prev !== null && typeof value === 'number' && Number.isInteger(value) && value > prev
+        ? value
+        : null;
+    return prev;
   });
 }
 
+async function getMilestoneTargets(db: typeof dbRead | typeof dbWrite) {
+  const [row] = await db.$queryRaw<{ value: unknown }[]>`
+    SELECT value FROM "KeyValue" WHERE key = ${MILESTONE_TARGETS_KEY}
+  `;
+  const stored =
+    row?.value && typeof row.value === 'object' ? (row.value as Record<string, unknown>) : {};
+  return validTargets(
+    TREE_FARM_MILESTONES.map((rung) => stored[rung.id] ?? DEFAULT_TARGETS[rung.id])
+  );
+}
+
+/** A name matching 2+ cosmetics yields null; openReachedRungs logs it. */
+async function getRungCosmetics(db: typeof dbRead | typeof dbWrite = dbRead) {
+  const names = TREE_FARM_MILESTONES.map((rung) => rung.cosmeticName);
+  const [rows, targets] = await Promise.all([
+    db.$queryRaw<RungCosmetic[]>`
+      SELECT id, name, "availableStart", "availableEnd", "availableQuery" FROM "Cosmetic"
+      WHERE name = ANY(${names}::text[]) AND source = 'Claim' AND data->>'event' = ${EVENT}
+    `,
+    getMilestoneTargets(db),
+  ]);
+  const byName = new Map<string, RungCosmetic[]>();
+  for (const row of rows) byName.set(row.name, [...(byName.get(row.name) ?? []), row]);
+  return TREE_FARM_MILESTONES.map((rung, index) => {
+    const matches = byName.get(rung.cosmeticName) ?? [];
+    return {
+      rung,
+      at: targets[index],
+      cosmetic: matches.length === 1 ? matches[0] : null,
+      matches: matches.length,
+    };
+  });
+}
+
+type Rung = Awaited<ReturnType<typeof getRungCosmetics>>[number];
+
+/** Index of the first rung whose cosmetic has never opened; -1 once every rung has. */
+const nextRungIndex = (rungs: Rung[]) => rungs.findIndex((r) => !r.cosmetic?.availableStart);
+
+/**
+ * What players may see: every opened rung and the next one. Later rungs (their targets and their
+ * rewards) never leave the server.
+ */
+export function revealedRungs(rungs: Rung[]) {
+  const next = nextRungIndex(rungs);
+  return next === -1 ? rungs : rungs.slice(0, next + 1);
+}
+
+/** Opens rungs strictly in order: one opens only after the rung before it has. */
 export async function openReachedRungs(treesShipped: number, now: Date) {
   const opened: number[] = [];
-  for (const { rung, cosmetic, matches } of await getRungCosmetics(dbWrite)) {
+  for (const { rung, at, cosmetic, matches } of await getRungCosmetics(dbWrite)) {
     if (!cosmetic) {
       if (now >= START)
         logToAxiom({
@@ -212,26 +275,82 @@ export async function openReachedRungs(treesShipped: number, now: Date) {
           name: matches ? 'tree-farm-rung-ambiguous' : 'tree-farm-rung-missing',
           payload: { rung: rung.id, cosmeticName: rung.cosmeticName, matches },
         });
-      continue;
+      break;
     }
-    if (treesShipped < rung.at || cosmetic.availableStart) continue;
-    // Only a never-opened rung: a rung closed by hand (availableEnd moved to the past) stays closed.
+    // Opened before, or closed by hand (availableEnd moved to the past, which keeps it closed).
+    if (cosmetic.availableStart) continue;
+    if (at === null || treesShipped < at) break;
     const updated = await dbWrite.$executeRaw`
       UPDATE "Cosmetic"
       SET "availableStart" = now(), "availableEnd" = ${TREE_FARM_CLAIM_END},
           "availableQuery" = ${participationAvailableQuery()}
       WHERE id = ${cosmetic.id} AND source = 'Claim' AND "availableStart" IS NULL
     `;
-    if (!updated) continue;
+    if (!updated) break;
     opened.push(cosmetic.id);
     logToAxiom({
       type: 'info',
       name: 'tree-farm-rung-opened',
-      payload: { rung: rung.id, cosmeticId: cosmetic.id, treesShipped },
+      payload: { rung: rung.id, cosmeticId: cosmetic.id, treesShipped, at },
     });
   }
   if (opened.length) await cosmeticCache.refresh(opened);
   return opened;
+}
+
+/**
+ * Sets the next rung's target. Only the next unopened rung: setting a later one early would let a
+ * read or a reply reveal it. A target at or below the current count opens the rung on the job's next
+ * run (within 2 minutes), so it needs `allowImmediateOpen`.
+ */
+export async function setTreeFarmMilestoneTarget({
+  rung: rungId,
+  at,
+  allowImmediateOpen = false,
+  moderatorId,
+}: {
+  rung: TreeFarmRungId;
+  at: number;
+  allowImmediateOpen?: boolean;
+  moderatorId: number;
+}) {
+  const rungs = await getRungCosmetics(dbWrite);
+  const index = rungs.findIndex((r) => r.rung.id === rungId);
+  const next = nextRungIndex(rungs);
+  if (next === -1) throw throwBadRequestError('Every milestone has already unlocked.');
+  if (index !== next)
+    throw throwBadRequestError(
+      `Only the next milestone can be set: "${rungs[next].rung.id}", not "${rungId}".`
+    );
+  const prevAt = index ? rungs[index - 1].at : 0;
+  if (prevAt === null)
+    throw throwBadRequestError(`The milestone before "${rungId}" has no valid target.`);
+  if (at <= prevAt)
+    throw throwBadRequestError(`The target must be above the previous milestone's ${prevAt}.`);
+  if (!allowImmediateOpen) {
+    const goal = await redis.get(boardKeys().goal);
+    const treesShipped = goal ? (JSON.parse(goal).treesShipped as number) : null;
+    if (treesShipped === null)
+      throw throwBadRequestError(
+        'The trees-shipped count is unavailable; retry, or pass allowImmediateOpen.'
+      );
+    if (at <= treesShipped)
+      throw throwBadRequestError(
+        `${treesShipped} trees have already shipped, so ${at} would unlock "${rungId}" within 2 minutes. Pass allowImmediateOpen to do that.`
+      );
+  }
+
+  await dbWrite.$executeRaw`
+    INSERT INTO "KeyValue" (key, value)
+    VALUES (${MILESTONE_TARGETS_KEY}, jsonb_build_object(${rungId}::text, ${at}::int))
+    ON CONFLICT (key) DO UPDATE SET value = "KeyValue".value || EXCLUDED.value
+  `;
+  logToAxiom({
+    type: 'info',
+    name: 'tree-farm-target-set',
+    payload: { rung: rungId, at, previous: rungs[index].at, moderatorId, allowImmediateOpen },
+  });
+  return getTreeFarmGoal();
 }
 
 const treeFarmGates = {
@@ -346,18 +465,19 @@ export async function getTreeFarmGoal({ onDegraded }: Degraded = {}) {
   );
   if (treesShipped == null) onDegraded?.();
 
-  const rungs = await getRungCosmetics();
+  const rungs = revealedRungs(await getRungCosmetics());
   const ids = rungs.flatMap(({ cosmetic }) => (cosmetic ? [cosmetic.id] : []));
   const cosmetics = ids.length ? await cosmeticCache.fetch(ids) : {};
   return {
     treesShipped: treesShipped ?? 0,
     claimsCloseAt: TREE_FARM_CLAIM_END,
-    milestones: rungs.map(({ rung, cosmetic }) => {
+    /** Opened rungs and the next one; the next one's `at` is null until its target is set. */
+    milestones: rungs.map(({ rung, at, cosmetic }) => {
       const lookup = cosmetic ? cosmetics[cosmetic.id] : undefined;
       return {
         id: rung.id,
-        at: rung.at,
-        reached: (treesShipped ?? 0) >= rung.at,
+        at,
+        reached: !!cosmetic?.availableStart,
         claimUrl: cosmetic ? `/claim/cosmetic/${cosmetic.id}` : null,
         cosmetic: lookup
           ? { id: lookup.id, name: lookup.name, type: lookup.type, data: lookup.data }
@@ -373,7 +493,7 @@ export async function getTreeFarmGoal({ onDegraded }: Degraded = {}) {
  * even if the query text changes after a rung opened.
  */
 export async function getMyTreeFarmMilestones(userId: number) {
-  const rungs = await getRungCosmetics();
+  const rungs = revealedRungs(await getRungCosmetics());
   const ids = rungs.flatMap(({ cosmetic }) => (cosmetic ? [cosmetic.id] : []));
   const owned = ids.length
     ? await dbRead.userCosmetic.findMany({
