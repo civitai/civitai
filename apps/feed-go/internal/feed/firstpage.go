@@ -70,7 +70,7 @@ func extraQuery(q ImagesQuery, postIDs []int, limit int) ImagesQuery {
 	x.PostIDs, x.Limit = postIDs, limit
 	// The handler clears `modelId` on these fetches, so an input `postId` orders them by the post's own
 	// index (getAllImages' `postId && !modelId`).
-	x.IndexOrder = x.IndexOrder && false
+	x.IndexOrder = x.PostID != 0
 	return x
 }
 

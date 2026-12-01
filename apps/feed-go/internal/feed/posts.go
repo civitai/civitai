@@ -374,7 +374,7 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 			},
 		}
 	} else {
-		if q.IndexOrder && false {
+		if q.IndexOrder {
 			// A post's own media paged on its nullable index (getCursor('i."index"')): not ported for
 			// the gallery's page loop.
 			return nil, fallback.New("gallery-post-index-order")

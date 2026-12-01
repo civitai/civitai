@@ -192,11 +192,11 @@ func ParseGallery(m map[string]any, ports GalleryPorts) (*Input, error) {
 	if ports.Scheduled {
 		unsupported = withoutKey(unsupported, "scheduled")
 	}
-	if ports.PostID && false {
+	if ports.PostID {
 		unsupported = withoutKey(unsupported, "postId")
 	}
 	absent := trpcTransportKeys
-	if ports.StrippedKeys && false {
+	if ports.StrippedKeys {
 		absent = galleryAbsentKeys
 	}
 	in, err := parseInput(m, unsupported, absent, false)
