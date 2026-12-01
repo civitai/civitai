@@ -76,8 +76,14 @@ node scripts/mod-v3/rating-head.mjs ... --out <dir>/head-shuffled --shuffle-trai
   - the export's image count equals the audit's kept count.
 - **Held out:** every image a moderator rated or reviewed, plus one `splitKey` group (pHash, else id) in five.
 - **Head:** a multinomial logistic probe that takes the argmax.
-- **Baseline:** the image's level before the verdict (`resolvedFromLevel`). The `mod_locked` set has no recoverable
-  pre-ruling level, so it reports none.
+- **Baseline:** the image's level before the verdict (`resolvedFromLevel`). The `mod_locked` set has no recorded
+  pre-ruling level, so it reports none unless `--tag-levels` is given.
+- **Tag-level proxy (optional):** `DATABASE_URL=<replica> node scripts/mod-v3/tag-levels.mjs --labels <dir>/export.csv
+  --out <dir>/tag-levels` recomputes each image's level from its machine tags (read-only) and prints coverage,
+  agreement with the recorded level on `knights`, and a control id per set. Pass
+  `--tag-levels <dir>/tag-levels/tag-levels.csv [--tag-variant tagLevel|tagLevelEnabled]` to rating-head: it becomes
+  the `mod_locked` baseline, adds `knights_heldout_tag` (the same ids as `knights_heldout`, against the proxy) and
+  reports `keepHeadOnLocked`. `keepHead` is unchanged. Add the tag-levels manifest to the deletion step.
 
 ## 4. Deletion
 

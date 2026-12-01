@@ -13,6 +13,9 @@
  * 4. Report. Per held-out set: n, probe accuracy and macro-F1; the pre-verdict level (resolvedFromLevel) on the ids
  *    that have one, with probe accuracy on those same ids and an exact McNemar test; ratingV2 n = 0 (not stored per
  *    image). The head is kept only if it beats that baseline on mod_confirmed with p < 0.05.
+ *    --tag-levels <tag-levels.csv> (from tag-levels.mjs) adds the machine-tag level as mod_locked's baseline and as a
+ *    second knights_heldout baseline (its calibration), and reports keepHeadOnLocked by the same rule; keepHead is
+ *    unchanged. --tag-variant picks the column (default tagLevel).
  *
  * Writes report.json, head.json (weights) and manifest.json to --out (an absolute path). All stay on the desk.
  */
@@ -38,6 +41,9 @@ const vectorDir = arg('--vectors');
 const out = arg('--out') && resolve(arg('--out'));
 if (!auditPath || !labelsPath || !vectorDir || !out)
   throw new Error('--audit, --labels, --vectors, --out required');
+const tagLevelsPath = arg('--tag-levels');
+const tagVariant = arg('--tag-variant') ?? 'tagLevel';
+if (!['tagLevel', 'tagLevelEnabled'].includes(tagVariant)) throw new Error('Bad --tag-variant');
 
 function readCsv(path) {
   const [header, ...lines] = readFileSync(path, 'utf8').trim().split(/\r?\n/);
@@ -76,6 +82,13 @@ for (const r of labelRows) {
   image.splitKey = Number(r.splitKey);
   images.set(id, image);
 }
+
+// The machine-tag level, a proxy for the scanner where the stored level is a ruling (tag-levels.mjs).
+if (tagLevelsPath)
+  for (const r of readCsv(tagLevelsPath)) {
+    const image = images.get(Number(r.imageId));
+    if (image) image.scanner.tag = r[tagVariant];
+  }
 
 // --- 1. controls. Any failure exits 1 before training.
 const audit = readCsv(auditPath);
@@ -242,12 +255,20 @@ const sets = {
     scanner: 'mod_confirmed',
     ids: heldOut.filter((id) => has(id, 'mod_confirmed')),
   },
-  // Image.nsfwLevel already holds the ruling; the level before it is not recorded.
+  // Image.nsfwLevel already holds the ruling; the level before it is not recorded, only the machine tags' proxy.
   mod_locked: {
     truth: 'mod_locked',
-    scanner: null,
+    scanner: tagLevelsPath ? 'tag' : null,
     ids: heldOut.filter((id) => has(id, 'mod_locked')),
   },
+  // The same ids as knights_heldout against the proxy: how far it is from the recorded level.
+  ...(tagLevelsPath && {
+    knights_heldout_tag: {
+      truth: 'knights',
+      scanner: 'tag',
+      ids: heldOut.filter((id) => has(id, 'knights') && !MOD_SETS.some((s) => has(id, s))),
+    },
+  }),
   // Moderator images Knights also settled: the same ids scored against both label sets.
   mod_confirmed_vs_knights: {
     truth: 'knights',
@@ -314,6 +335,14 @@ report.keepHead =
     : null;
 report.keepHeadBasis =
   'mod_confirmed ids with a pre-ruling level: probe accuracy above the scanner, McNemar p < 0.05 (ratingV2 n=0)';
+if (tagLevelsPath) {
+  const locked = report.sets.mod_locked;
+  report.tagVariant = tagVariant;
+  report.keepHeadOnLocked =
+    locked.scanner.n > 0
+      ? locked.probeOnScannerIds.accuracy > locked.scanner.accuracy && locked.paired.mcnemarP < 0.05
+      : null;
+}
 
 mkdirSync(out, { recursive: true });
 writeFileSync(join(out, 'report.json'), JSON.stringify(report, null, 2));
