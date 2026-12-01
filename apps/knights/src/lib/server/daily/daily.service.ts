@@ -131,6 +131,17 @@ export async function saveShields(trx: Executor, playerId: number, state: Streak
     .execute();
 }
 
+/** Adds one bought shield; false at the rank's cap. Same lock order as `lockShields`. */
+export async function grantShield(
+  trx: Executor,
+  player: { playerId: number; rank: string; now: Date }
+): Promise<boolean> {
+  const state = await lockShields(trx, player);
+  if (state.shields >= shieldCapFor(player.rank)) return false;
+  await saveShields(trx, player.playerId, { ...state, shields: state.shields + 1 });
+  return true;
+}
+
 /** Spends one shield to block a game-issued smite. False when none is held. Same lock order as `lockShields`. */
 export async function spendShield(
   trx: Executor,

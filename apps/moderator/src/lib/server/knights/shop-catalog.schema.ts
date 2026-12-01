@@ -4,7 +4,6 @@ import { MEMBERSHIP_DAYS, SHOP_TIERS } from '@civitai/shared/knights-shop';
 import { checkboxField, int4Id } from '../query';
 import { MAX_INT4 } from '../users.service';
 
-export const SHOP_KINDS = ['buzz_pack', 'cosmetic', 'membership', 'shield'] as const;
 export const SHOP_RANKS = Object.values(NewOrderRankType);
 
 const positiveInt = (message: string) =>

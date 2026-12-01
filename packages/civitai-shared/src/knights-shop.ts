@@ -5,6 +5,10 @@ export const DEAL_PERCENT = 20;
 
 export const SHOP_TIERS = ['bronze', 'silver', 'gold'] as const;
 
+/** Every kind the shop sells (`KnightsShopItem_kind_check`), in the order the shop lays out its sections. */
+export const SHOP_KINDS = ['buzz_pack', 'shield', 'membership', 'cosmetic'] as const;
+export type ShopKind = (typeof SHOP_KINDS)[number];
+
 export type ShopItem = {
   id: number;
   kind: string;

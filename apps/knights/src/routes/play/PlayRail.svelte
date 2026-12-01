@@ -30,6 +30,15 @@
   const id = (name: string) => (sheet ? `sheet-${name}` : name);
 
   const strip = $derived(watchStrip(daily));
+  const shieldLine = $derived(
+    daily.shieldKeptStreak
+      ? 'Your shield kept your streak'
+      : daily.shieldCoversToday
+      ? 'Shield covers today'
+      : daily.shields > 0
+      ? `Shields: ${daily.shields}/${daily.maxShields}`
+      : 'No shield held'
+  );
   // Gold today ticks to its new value when a landed vote refreshes the page's data, as the header's gold counter does.
   let shownGold = $state(untrack(() => daily.goldRecorded));
   $effect(() => {
@@ -102,13 +111,7 @@
           <b>{daily.streak} {daily.streak === 1 ? 'day' : 'days'}</b>
         </p>
         <p class="sub">
-          {daily.shieldKeptStreak
-            ? 'Your shield kept your streak'
-            : daily.shieldCoversToday
-            ? 'Shield covers today'
-            : daily.shields > 0
-            ? `Shields: ${daily.shields}/${daily.maxShields}`
-            : 'No shield held'}
+          {shieldLine}
         </p>
       </div>
       <div>

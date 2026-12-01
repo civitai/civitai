@@ -19,8 +19,7 @@ import { MainAppRejectedError, type MainAppPort } from './main-app';
 import { hasActiveMembership } from './inventory';
 import { boughtShieldThisWeek, shieldWeekOf } from './shield';
 import { shieldCapFor } from '../daily/config';
-import { lockShields, saveShields } from '../daily/daily.service';
-import type { StreakState } from '../daily/streak';
+import { grantShield, lockShields } from '../daily/daily.service';
 import { isSellable, stockFor, utcDay, type ShopItem } from '@civitai/shared/knights-shop';
 
 type Purchase = Selectable<DB['KnightsShopPurchase']>;
@@ -178,11 +177,11 @@ export async function buyItem(
       return refuse('has-membership');
     }
 
-    // One cap for granted and bought shields: buying at it would buy nothing.
-    let shields: StreakState | null = null;
+    // One cap for granted and bought shields: buying at it would buy nothing. Checked before the gold.
+    const shieldHolder = { playerId, rank: player.rankType, now };
     if (item.kind === 'shield') {
-      shields = await lockShields(trx, { playerId, rank: player.rankType, now });
-      if (shields.shields >= shieldCapFor(player.rankType)) return refuse('shields-full');
+      const { shields } = await lockShields(trx, shieldHolder);
+      if (shields >= shieldCapFor(player.rankType)) return refuse('shields-full');
       if (await boughtShieldThisWeek(trx, playerId, now)) return refuse('shield-this-week');
     }
 
@@ -262,7 +261,8 @@ export async function buyItem(
         })
         .execute();
     }
-    if (shields) await saveShields(trx, playerId, { ...shields, shields: shields.shields + 1 });
+    // Under the row lock taken above, so the cap it re-checks still holds.
+    if (item.kind === 'shield') await grantShield(trx, shieldHolder);
     return { purchase, replayed: false, held: false };
   });
 

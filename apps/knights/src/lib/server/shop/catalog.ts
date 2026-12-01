@@ -21,6 +21,7 @@ import {
   stockFor,
   utcDay,
   type ShopItem,
+  type ShopKind,
 } from '@civitai/shared/knights-shop';
 
 /** Affordability is not a state: the player's gold is checked at the press. */
@@ -36,7 +37,7 @@ export type CardState =
 
 export type ShopCard = {
   id: number;
-  kind: 'buzz_pack' | 'cosmetic' | 'membership' | 'shield';
+  kind: ShopKind;
   name: string;
   description: string;
   price: number;

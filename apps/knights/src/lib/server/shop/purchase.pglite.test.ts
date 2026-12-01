@@ -771,8 +771,11 @@ describe('a shield', () => {
   it('adds one shield below the rank cap, spends its gold and counts as spent', async () => {
     await promote('Templar');
     await holdShields(1);
+    const granted = { item_kind: 'shield', outcome: 'granted' };
+    const counted = await counterValue('knights_shop_purchases_total', granted);
 
     expect(await buy('shield')).toMatchObject({ status: 'granted', kind: 'shield', gold: 5000 });
+    expect(await counterValue('knights_shop_purchases_total', granted)).toBe(counted + 1);
     expect(await shields()).toBe(2);
     expect(await player()).toMatchObject({ goldConverted: 5000 });
     expect(await purchases()).toEqual([

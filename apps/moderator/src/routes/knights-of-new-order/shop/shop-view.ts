@@ -1,13 +1,19 @@
-import { DEAL_PERCENT, MEMBERSHIP_DAYS, isSellable } from '@civitai/shared/knights-shop';
+import {
+  DEAL_PERCENT,
+  MEMBERSHIP_DAYS,
+  SHOP_KINDS,
+  isSellable,
+  type ShopKind,
+} from '@civitai/shared/knights-shop';
 import type { ShopItemRow } from '$lib/server/knights/shop-catalog.service';
 
-export type Kind = 'buzz_pack' | 'shield' | 'membership' | 'cosmetic';
+export type Kind = ShopKind;
 export type StatusFilter = 'live' | 'retired' | 'all';
 export type TodayEntry = { id: number; price: number; deal: boolean; hidden: boolean };
 export type Today = ReadonlyMap<number, TodayEntry>;
 
 /** The order the Knights shop lays its sections out in. */
-export const KIND_ORDER: readonly Kind[] = ['buzz_pack', 'shield', 'membership', 'cosmetic'];
+export const KIND_ORDER: readonly Kind[] = SHOP_KINDS;
 export const KIND_GROUP: Record<Kind, string> = {
   buzz_pack: 'Buzz packs',
   shield: 'Shields',
