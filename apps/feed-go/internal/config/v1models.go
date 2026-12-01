@@ -81,9 +81,9 @@ type V1Models struct {
 	// ImagesServeQueryToken is FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN (default off): the PUBLIC
 	// `/api/v1/images` route reads a `?token=` sent with no Authorization header (DESIGN.md §13.8.1)
 	// instead of handing it back (`bearer-query-token`): a principal-cache hit is decided as the same key
-	// in the header, a token that stands for no session is answered signed out, and every other value
-	// (a miss, which may be the webhook token, included) is handed back under its own
-	// `v1-images-query-token-*` reason. Needs FEED_GO_V1_IMAGES_SERVE_BEARER, the header path it reuses
+	// in the header (a miss filled from the primary first, as the header key's miss is), a token that
+	// stands for no session is answered signed out, and every other value (one with no ApiKey row, which
+	// may be the webhook token, included) is handed back under its own `v1-images-query-token-*` reason. Needs FEED_GO_V1_IMAGES_SERVE_BEARER, the header path it reuses
 	// (and through it FEED_GO_BEARER_AUTH and FEED_GO_SERVE_V1_IMAGES) (Validate).
 	ImagesServeQueryToken bool
 	// ParityImages is FEED_GO_SERVE_PARITY_V1_IMAGES (default off): the serve-side parity sampler

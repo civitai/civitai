@@ -190,6 +190,11 @@ func noAuthorization(req *http.Request) bool {
 //     cached entry readPrincipal refuses (`bearer-key-revoked`, `bearer-last-used`, ...).
 func (r *Resolver) imagesQueryToken(ctx context.Context, req *http.Request) (ImagesViewer, string, error) {
 	raw := req.URL.RawQuery
+	// A raw `#` in the query: Node's `new URL(req.url)` ends the query there (the rest is the fragment),
+	// while Go keeps it in RawQuery, so the two read different `token` values. Not decided here.
+	if strings.Contains(raw, "#") {
+		return ImagesViewer{}, ImagesQueryTokenOther, fallback.New("v1-images-query-token-escape")
+	}
 	var node []string // the `token` values as URLSearchParams reads the pairs
 	for _, pair := range strings.Split(raw, "&") {
 		if pair == "" {

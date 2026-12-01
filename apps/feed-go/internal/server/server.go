@@ -427,8 +427,10 @@ type Server struct {
 	// ServeV1ImagesQueryToken is FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN (default off; needs
 	// FEED_GO_V1_IMAGES_SERVE_BEARER): on the PUBLIC `/api/v1/images` route, a `?token=` with no
 	// Authorization header is read (auth.ImagesOptions.QueryToken): a principal-cache hit is decided as
-	// the same key in the header, a token that stands for no session is answered signed out, and
-	// everything else is handed back under a `v1-images-query-token-*` reason, counted by class
+	// the same key in the header (a miss filled from the primary first, as the header key's miss is), a
+	// token that stands for no session is answered signed out, and everything else (a value with no
+	// ApiKey row, which may be the webhook token, included) is handed back under a
+	// `v1-images-query-token-*` reason, counted by class
 	// (feed_go_v1_images_query_token_total). Off, such a request is `bearer-query-token`, as before it
 	// existed. The shadow never sees one (the Node sampler does not sample a `?token=` request).
 	ServeV1ImagesQueryToken bool

@@ -125,6 +125,23 @@ func TestImagesQueryTokenSwitchOn(t *testing.T) {
 	}
 }
 
+// A raw `#` left in the query (a client that sends one unescaped): Go keeps it in RawQuery, Node's URL
+// parser ends the query there, so the two read different `token` values (here "k-full#:" vs "k-full").
+// Handed back `v1-images-query-token-escape` with no principal read, never answered signed out on the
+// strength of the `:` Go sees. Audit round 1 B1.
+func TestImagesQueryTokenRawHashIsHandedBack(t *testing.T) {
+	f, reads := restFixture(t)
+	req := restRequest("/api/v1/images?limit=2&token=k-full")
+	req.URL.RawQuery += "#:"
+	kv, class, err := f.r.ImagesCredentialWith(req.Context(), req, ImagesOptions{QueryToken: true})
+	if got := fallback.Reason(err); got != "v1-images-query-token-escape" || class != ImagesQueryTokenOther || kv.User != nil {
+		t.Fatalf("raw #: reason %q class %q user %v, want v1-images-query-token-escape, %q, none", got, class, kv.User, ImagesQueryTokenOther)
+	}
+	if n := reads.Load(); n != 0 {
+		t.Fatalf("raw #: principal reads = %d, want 0", n)
+	}
+}
+
 // With the switch off (the default, and ImagesCredential), every `?token=` with no Authorization header
 // is still `bearer-query-token` with no principal read, the cached full key included: byte-identical
 // to the code before the switch. An invariant guard on the off arm.

@@ -198,8 +198,10 @@ filter that may name the viewer and file preferences not read here are handed ba
 `FEED_GO_V1_IMAGES_SERVE_BEARER` answers an Authorization key, and `FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN`
 (default off; needs `FEED_GO_V1_IMAGES_SERVE_BEARER` and `FEED_GO_BEARER_AUTH`) a `?token=` sent with
 no Authorization header: a principal-cache hit is decided as the same key in the header, a provider
-or service token is answered signed out, and a miss (it may be the webhook token, a secret this
-service does not hold) and every other shape are handed back under a `v1-images-query-token-*` reason
+or service token is answered signed out, a miss is filled from the primary as the header key's miss is
+(`FEED_GO_BEARER_KEY_MISS_FILL`), and a value with no ApiKey row (it may be the webhook token, a secret
+this service does not hold), a failed read and every other shape are handed back under a
+`v1-images-query-token-*` reason
 (DESIGN.md §13.8.1; `feed_go_v1_images_query_token_total` counts the classes). A list request
 with a text `query` is answered from the search index the Node app reads (`SEARCH_HOST`,
 `SEARCH_API_KEY`, `MEILI_CALL_TIMEOUT_MS` capped at 2.5 s, the `MEILI_CIRCUIT_*` breaker settings)
