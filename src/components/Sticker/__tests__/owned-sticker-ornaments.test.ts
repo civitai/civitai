@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { resolveOwnedStickers } from '~/components/Sticker/sticker.util';
 
 /**
- * A seeded ornament is `data: { event: 'treefarm2026', ornament: true }`. Chat, comments and the
- * image placer read the owned stickers through `resolveOwnedStickers`, so this is the layer that
- * keeps an ornament out of them. A caller opts in with `includeOrnaments`.
+ * A seeded ornament is `data: { event: 'treefarm2026', ornament: true }`. Chat and comments read
+ * the owned stickers through `resolveOwnedStickers`, so this is the layer that keeps an ornament
+ * out of them. A caller opts in with `includeOrnaments`.
  */
 const sticker = (id: number, extra: Record<string, unknown> = {}) =>
   ({

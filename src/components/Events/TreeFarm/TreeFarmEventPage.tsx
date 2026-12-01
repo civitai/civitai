@@ -85,7 +85,12 @@ export function TreeFarmEventPage() {
             goal={goal}
             mine={signedIn ? mine : []}
             signedIn={signedIn}
-            onClaimed={() => utils.user.getById.invalidate()}
+            onClaimed={() =>
+              Promise.all([
+                utils.user.getById.invalidate(),
+                utils.treeFarm.getMyMilestones.invalidate(),
+              ])
+            }
           />
           <TreeFarmLeaderboardPreview signedIn={signedIn} />
           <TreeFarmShippedSection />
