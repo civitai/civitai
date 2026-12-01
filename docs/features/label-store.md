@@ -125,9 +125,15 @@ SELECT label_store.record_label(
 Readers get a role that can select five views and nothing else: `labels_feed`, `predictions_feed`,
 `changes_feed`, `training_examples` (trainable subjects with outcome and bytes pointer) and
 `pipeline_failures` (trainable subjects the model got wrong). Pull `changes_feed` by
-`("txid", "id") > (cursor)` in that order, and apply each row to keep a copy of the labels, predictions and
-trainable examples. A `label` change whose `refId` is no longer in `labels_feed` means that label was taken back: delete it. The view holds back rows of transactions still running, so a cursor never skips one;
+`("txid", "id") > (cursor)` in that order, and apply each row to keep a copy of the labels and predictions.
+A `label` change whose `refId` is no longer in `labels_feed` means that label was taken back: delete it. The
+view holds back rows of transactions still running, so a cursor never skips one;
 a long transaction on the primary delays the feed until it ends.
+
+`training_examples` reads each image subject's `Image` row when queried. It leaves out a subject whose
+row is gone, carries a minor or real-person flag (the gate's `imageNotPersonFlagged`), or is held for
+minor or real-person review (`needsReview` of `minor` or `poi`), and brings it back when that is lifted. A flag change writes no `changes_feed` row, so read
+trainable examples from `training_examples` itself rather than from a copy kept off the feed.
 
 The reader role is created outside this repo; the migration's grant block is re-run once it exists.
 There is no writer role: predictions come in through an authenticated site endpoint.
