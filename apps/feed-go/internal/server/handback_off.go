@@ -132,7 +132,8 @@ func writeHandBackOff(w http.ResponseWriter, r *http.Request, endpoint, reason s
 // HandBackOffFallbackEnv is, for each public route's endpoint label, the env var of the fallback upstream
 // whose presence mounts that route (publicRoutes): a REST route is not mounted at all without it, and a
 // tRPC route without FEED_GO_FALLBACK_URL answers its own INTERNAL_SERVER_ERROR before handBack. So a
-// hand-back-off route still needs it set; it is never dialled once the route is listed.
+// hand-back-off route still needs it set, and it is still dialled for the routes the Node app keeps under
+// the route's prefix (nodeKeptPath), so it must point at the live Node app.
 var HandBackOffFallbackEnv = map[string]string{
 	EndpointAsPosts:     "FEED_GO_FALLBACK_URL",
 	EndpointModelGetAll: "FEED_GO_FALLBACK_URL",
@@ -169,7 +170,7 @@ func CheckHandBackOff(set map[string]bool, fallbackSet func(env string) bool) er
 			strings.Join(unknown, ","), strings.Join(ServedEndpoints, ","))
 	}
 	if len(unmounted) > 0 {
-		return fmt.Errorf("FEED_GO_HANDBACK_OFF: keep each listed route's fallback URL set (it decides the route is mounted; it is never dialled once listed): %s",
+		return fmt.Errorf("FEED_GO_HANDBACK_OFF: keep each listed route's fallback URL set (it decides the route is mounted, and the Node app's kept routes under it are still proxied there): %s",
 			strings.Join(unmounted, "; "))
 	}
 	return nil
