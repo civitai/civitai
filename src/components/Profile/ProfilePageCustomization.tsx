@@ -64,9 +64,9 @@ export function ProfilePageCustomization({ userId }: { userId: number }) {
       `[data-subnav],[data-profile-bar]{background-color:${bar}!important;backdrop-filter:blur(8px);${inkVars(
         barInk
       )}${mantineInk}}`,
-    // Wider gutters so the background frames the content; panels frost it lightly, so it still shows.
-    background &&
-      '[data-profile-content]{padding-left:24px;padding-right:24px}:root{--profile-card-blur:blur(2px)}',
+    // Wider gutters so the background frames the content. Panels take no backdrop-filter: on a
+    // composited panel, Chrome re-rasterises its cards half a pixel off, so they visibly shake.
+    background && '[data-profile-content]{padding-left:24px;padding-right:24px}',
   ].filter(Boolean);
 
   return (
