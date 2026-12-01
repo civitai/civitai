@@ -26,7 +26,7 @@ import {
 import {
   isMissedDigestOn,
   MISSED_DIGEST_EMAIL_TYPE,
-  MISSED_DIGEST_OPT_IN_TYPE,
+  MISSED_DIGEST_STATE_COLUMNS,
   type MissedDigestState,
 } from '~/server/notifications/missed-digest.constants';
 import {
@@ -130,16 +130,8 @@ export type DigestDeps = {
 const UNDEFINED_TABLE = '42P01';
 const isUndefinedTable = (e: unknown) => (e as { code?: string } | null)?.code === UNDEFINED_TABLE;
 
-/** What `isMissedDigestOn` reads, for the user aliased `u`. */
-const digestStateColumns = sql`u."createdAt",
-      EXISTS (
-        SELECT 1 FROM "UserEmailNotificationOptOut" o
-        WHERE o."userId" = u.id AND o."type" = ${MISSED_DIGEST_EMAIL_TYPE}
-      ) AS "optedOut",
-      EXISTS (
-        SELECT 1 FROM "UserEmailNotificationOptOut" o
-        WHERE o."userId" = u.id AND o."type" = ${MISSED_DIGEST_OPT_IN_TYPE}
-      ) AS "optedIn"`;
+/** What `isMissedDigestOn` reads, for the user aliased `u` (shared with the settings read). */
+const digestStateColumns = sql.raw(MISSED_DIGEST_STATE_COLUMNS);
 
 /** One page of users after `afterId`, with what decides whether they can be emailed at all. */
 async function readCandidates(db: Kysely<DB>, afterId: number, limit: number) {

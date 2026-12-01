@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { signEmailLink, verifyEmailLinkSignature } from '~/server/email/link-signing';
 import { notificationEmail } from '~/server/email/templates/notification.email';
@@ -8,6 +9,7 @@ import {
   isMissedDigestOn,
   MISSED_DIGEST_EMAIL_TYPE,
   MISSED_DIGEST_OPT_IN_TYPE,
+  MISSED_DIGEST_STATE_COLUMNS,
   type MissedDigestState,
 } from '~/server/notifications/missed-digest.constants';
 import {
@@ -85,15 +87,7 @@ export async function setMissedDigestEmail(userId: number, enabled: boolean) {
  */
 export async function getMissedDigestEmailOn(userId: number) {
   const [row] = await dbWrite.$queryRaw<MissedDigestState[]>`
-    SELECT u."createdAt",
-      EXISTS (
-        SELECT 1 FROM "UserEmailNotificationOptOut" o
-        WHERE o."userId" = u.id AND o."type" = ${MISSED_DIGEST_EMAIL_TYPE}
-      ) AS "optedOut",
-      EXISTS (
-        SELECT 1 FROM "UserEmailNotificationOptOut" o
-        WHERE o."userId" = u.id AND o."type" = ${MISSED_DIGEST_OPT_IN_TYPE}
-      ) AS "optedIn"
+    SELECT ${Prisma.raw(MISSED_DIGEST_STATE_COLUMNS)}
     FROM "User" u
     WHERE u.id = ${userId}`;
   return row ? isMissedDigestOn(row) : false;

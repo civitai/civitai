@@ -9,9 +9,11 @@
  *
  * Two keys because one cannot carry both meanings: accounts that unsubscribed while the digest was
  * on for everyone already hold a `MISSED_DIGEST_EMAIL_TYPE` row, and it must keep meaning off.
- * `isMissedDigestOn` is the whole rule; the job, the settings switch and the one-click unsubscribe
- * all go through it. Turning the digest on deletes the opt-out row and writes the opt-in row;
- * turning it off (switch or unsubscribe link) does the reverse.
+ * Reads go through `isMissedDigestOn` over the columns `MISSED_DIGEST_STATE_COLUMNS` selects: the
+ * job (its page read and its re-read before a send) and the settings switch's state. Writes go
+ * through `setMissedDigestEmail` (notification-email.service): the settings switch and the one-click
+ * unsubscribe. Turning the digest on deletes the opt-out row and writes the opt-in row; turning it
+ * off does the reverse.
  */
 export const MISSED_DIGEST_EMAIL_TYPE = 'missed-notification-digest';
 export const MISSED_DIGEST_OPT_IN_TYPE = 'missed-notification-digest-opt-in';
@@ -39,3 +41,19 @@ export function isMissedDigestOn({ createdAt, optedOut, optedIn }: MissedDigestS
   if (optedIn) return true;
   return createdAt.getTime() >= MISSED_DIGEST_DEFAULT_ON_FROM.getTime();
 }
+
+/**
+ * The columns `isMissedDigestOn` reads, for the user aliased `u`: one SELECT list for the job and the
+ * settings read, so the two cannot disagree. Raw SQL text so both query builders can splice it
+ * (Kysely `sql.raw`, Prisma `Prisma.raw`); it interpolates only the two type-key constants above,
+ * never input.
+ */
+export const MISSED_DIGEST_STATE_COLUMNS = `u."createdAt",
+      EXISTS (
+        SELECT 1 FROM "UserEmailNotificationOptOut" o
+        WHERE o."userId" = u.id AND o."type" = '${MISSED_DIGEST_EMAIL_TYPE}'
+      ) AS "optedOut",
+      EXISTS (
+        SELECT 1 FROM "UserEmailNotificationOptOut" o
+        WHERE o."userId" = u.id AND o."type" = '${MISSED_DIGEST_OPT_IN_TYPE}'
+      ) AS "optedIn"`;
