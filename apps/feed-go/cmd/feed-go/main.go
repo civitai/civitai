@@ -668,7 +668,7 @@ func run(log *slog.Logger) error {
 			CompletionConcurrency:   cfg.CompletionConcurrency,
 			Gallery: feed.GalleryPorts{
 				Scheduled: cfg.GalleryServeInputScheduled, PostID: cfg.GalleryServeInputPostID,
-				StrippedKeys: cfg.GalleryServeStrippedKeys,
+				StrippedKeys: cfg.GalleryServeStrippedKeys, Hidden: cfg.GalleryServeInputHidden,
 			},
 		},
 	}
@@ -1158,7 +1158,8 @@ func run(log *slog.Logger) error {
 	log.Info("public image.getImagesAsPostsInfinite ports",
 		"FEED_GO_GALLERY_SERVE_INPUT_SCHEDULED", cfg.GalleryServeInputScheduled,
 		"FEED_GO_GALLERY_SERVE_INPUT_POST_ID", cfg.GalleryServeInputPostID,
-		"FEED_GO_GALLERY_SERVE_STRIPPED_KEYS", cfg.GalleryServeStrippedKeys)
+		"FEED_GO_GALLERY_SERVE_STRIPPED_KEYS", cfg.GalleryServeStrippedKeys,
+		"FEED_GO_GALLERY_SERVE_INPUT_HIDDEN", cfg.GalleryServeInputHidden)
 	log.Info("public model.getAll", "FEED_GO_SERVE_MODEL_GETALL", cfg.ServeModelGetAll,
 		"FEED_GO_GETALL_SERVE_INPUT_IDS", cfg.GetAllServeInputIDs, "FEED_GO_GETALL_SERVE_INPUT_FOLLOWED", cfg.GetAllServeInputFollowed,
 		"FEED_GO_GETALL_SERVE_HIDE_PAID", cfg.GetAllServeHidePaid,

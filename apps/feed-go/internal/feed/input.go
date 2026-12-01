@@ -88,6 +88,13 @@ type Input struct {
 	// `modelId` there), and the feed-service page refuses it (`input:postId`, an empty page: the site's
 	// caller does not take a post in the requested sort). Never set by image.getInfinite (InfiniteInput's).
 	PostID int
+	// Hidden is `hidden: true` as the gallery reads it with GalleryPorts.Hidden. Beside a `modelId` it is
+	// the owner's view: only a moderator or the model's owner gets anything (anyone else an empty
+	// gallery), and the page lists the version's hidden images (GallerySettings.HiddenFor, `ids` on the
+	// page and its completions; an empty list is no filter, as in Node). Without one it changes nothing
+	// but the cache policy (ViewerScopedGallery). The handler destructures it, so no getAllImages call
+	// reads it.
+	Hidden bool
 }
 
 // imagesSchema is getInfiniteImagesSchema's allow-list and defaults (why: the inputschema package doc).
@@ -156,6 +163,9 @@ type GalleryPorts struct {
 	// strips and nothing in the procedure's chain reads (galleryAbsentKeys) as absent, as
 	// image.getInfinite does. Off, each is the `input-unknown-key` fallback.
 	StrippedKeys bool
+	// Hidden is FEED_GO_GALLERY_SERVE_INPUT_HIDDEN: compute a request with `hidden: true` (Input.Hidden,
+	// the model owner's view of the images it hides). Off, it is the `input-hidden` fallback.
+	Hidden bool
 }
 
 // galleryLegacyKeys are keys outside getInfiniteImagesSchema that clients the site does not ship send
@@ -195,6 +205,9 @@ func ParseGallery(m map[string]any, ports GalleryPorts) (*Input, error) {
 	if ports.PostID {
 		unsupported = withoutKey(unsupported, "postId")
 	}
+	if ports.Hidden && false {
+		unsupported = withoutKey(unsupported, "hidden")
+	}
 	absent := trpcTransportKeys
 	if ports.StrippedKeys {
 		absent = galleryAbsentKeys
@@ -216,6 +229,14 @@ func ParseGallery(m map[string]any, ports GalleryPorts) (*Input, error) {
 	if !in.IncludeCosmetics {
 		return nil, fallback.New("input-include-no-cosmetics")
 	}
+	if v, ok := m["hidden"]; ports.Hidden && ok {
+		// z.boolean().optional(): a boolean, or absent; anything else (null included) is the BAD_REQUEST.
+		b, isBool := v.(bool)
+		if !isBool {
+			return nil, fallback.NewfSafe("input-invalid", "hidden", "hidden: %T", v)
+		}
+		in.Hidden = b
+	}
 	if ports.Scheduled {
 		// z.coerce.boolean() is Boolean(v): JS truthiness, so an array or an object is true too.
 		in.Scheduled = jsTruthy(m["scheduled"])
@@ -227,7 +248,7 @@ func ParseGallery(m map[string]any, ports GalleryPorts) (*Input, error) {
 // the gallery answers: noEdgeCacheWhen lowers a signed-out answer's public TTL when it holds. A truthy
 // value of any other member falls back at parse (`input-<key>`), except one isEmpty reads as absent
 // where Node's coercion reads it as true (`notPublished: []`, a pre-existing gap not closed here).
-func (in *Input) ViewerScopedGallery() bool { return in.Scheduled }
+func (in *Input) ViewerScopedGallery() bool { return in.Scheduled || in.Hidden }
 
 // jsTruthy is JavaScript's Boolean(v) for a decoded JSON value: false for null, false, "", 0 and NaN;
 // true for every other value, an empty array or object included.

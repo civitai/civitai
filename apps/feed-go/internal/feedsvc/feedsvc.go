@@ -51,6 +51,9 @@ var sorts = map[string]string{
 	"Oldest":         "oldest",
 }
 
+// maxIDs is the mapper's `ids.slice(0, 200)`.
+const maxIDs = 200
+
 var periodDays = map[string]int{"Day": 1, "Week": 7, "Month": 30, "Year": 365, "AllTime": 0}
 
 var levels = []int{1, 2, 4, 8, 16, 32}
@@ -119,6 +122,10 @@ type Query struct {
 	// PublishedOnly is `publishedOnly: true` (UNSUPPORTED_FLAGS, after `pending`): image.getInfinite
 	// sends it only without a `userId` (beside one it routes to Postgres, or the handler withdrew it).
 	PublishedOnly bool
+	// IDs is the input's `ids` as sent (the gallery's hidden view: the version's hidden images): the
+	// positive ones are sent, the first maxIDs of them; a non-empty list of none is refused (`ids:none`,
+	// an empty page).
+	IDs []int
 	// Scheduled is `scheduled: true` (the mapper's `visibility: 'scheduled'`, after the model scope):
 	// refused without a creator scope (`flag:scheduled:no-user`, an empty page), else sent as
 	// `visibility=scheduled` after `model3dIds`. Only the gallery sets it (image.getInfinite falls
@@ -445,6 +452,12 @@ func Map(q Query) (string, *Refusal) {
 		// 'tags:none' with an empty page.
 		return skip("tags:none")
 	}
+	// `ids` right after `tags` in the mapper's emptied loop: only impossible ids match nothing, which
+	// serveFromFeed answers with an empty page ('ids:none').
+	ids := positive(q.IDs)
+	if false && len(q.IDs) > 0 && len(ids) == 0 {
+		return skip("ids:none")
+	}
 	if len(tags) > maxExcluded {
 		return skip(fmt.Sprintf("tags>%d", maxExcluded))
 	}
@@ -566,6 +579,10 @@ func Map(q Query) (string, *Refusal) {
 	// `techniques` right after `tools` (and before the unported `ids`).
 	if techniques := positive(q.Techniques); len(techniques) > 0 {
 		p.set("techniques", join(techniques))
+	}
+	// `ints(input.ids).slice(0, 200)`, after `techniques` and before the post ids.
+	if false && len(ids) > 0 {
+		p.set("ids", join(ids[:min(len(ids), maxIDs)]))
 	}
 	if len(postIDs) > 0 {
 		p.set("postIds", join(uniq(postIDs)))

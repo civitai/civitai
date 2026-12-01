@@ -499,6 +499,10 @@ type Config struct {
 	// strips from the gallery's input (feed.GalleryPorts.StrippedKeys) as absent. Off, each is the
 	// `input-unknown-key` fallback, as before the port.
 	GalleryServeStrippedKeys bool
+	// GalleryServeInputHidden is FEED_GO_GALLERY_SERVE_INPUT_HIDDEN (default off): compute an
+	// `image.getImagesAsPostsInfinite` request with `hidden: true` (feed.GalleryPorts), the model owner's
+	// view of the images it hides. Off, such a request is the `input-hidden` fallback, as before the port.
+	GalleryServeInputHidden bool
 	// JWKSRefresh is FEED_GO_JWKS_REFRESH_MS: how often the signing keys are
 	// refetched, so a key the auth hub removed stops verifying without a restart.
 	JWKSRefresh time.Duration
@@ -724,6 +728,7 @@ func Load() (*Config, error) {
 		GalleryServeInputScheduled:         boolEnv("FEED_GO_GALLERY_SERVE_INPUT_SCHEDULED", false),
 		GalleryServeInputPostID:            boolEnv("FEED_GO_GALLERY_SERVE_INPUT_POST_ID", false),
 		GalleryServeStrippedKeys:           boolEnv("FEED_GO_GALLERY_SERVE_STRIPPED_KEYS", false),
+		GalleryServeInputHidden:            boolEnv("FEED_GO_GALLERY_SERVE_INPUT_HIDDEN", false),
 
 		RedisSysSentinels:        os.Getenv("REDIS_SYS_SENTINELS"),
 		RedisSysSentinelName:     os.Getenv("REDIS_SYS_SENTINEL_NAME"),

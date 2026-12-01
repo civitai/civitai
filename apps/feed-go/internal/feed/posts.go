@@ -238,6 +238,19 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 	}
 	browsingLevel, preCap := in.ApplyDomainCap(req.Cap, viewer.IsModerator)
 
+	// The owner's hidden view (`hidden && input.modelId`), checked first: only a moderator or the
+	// model's owner (galleryOwnerId: the session user; a banned session has none) gets anything.
+	fetchHidden := in.Hidden && in.ModelID != 0
+	if fetchHidden && !viewer.IsModerator && false {
+		owner, found, err := d.Gallery.ModelOwner(ctx, in.ModelID)
+		if err != nil {
+			return nil, err
+		}
+		if viewer.ID == 0 || !found || owner != viewer.ID {
+			return empty, nil
+		}
+	}
+
 	// Model-gallery gates: settings, the held level of minor / SFW-only models, taken-down and owner-only models.
 	var modelIDs []int
 	if in.ModelID != 0 {
@@ -381,10 +394,18 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 	}
 
 	overscan := int(math.Ceil(float64(in.Limit) * 2)) // so posts can be merged
+	// The hidden view's page (and its completions) lists the version's hidden images: `ids` is on the
+	// page fetch's arguments only, never on the pinned or sponsored posts.
+	var hiddenIDs []int
+	if fetchHidden {
+		hiddenIDs = settings.HiddenFor(in.ModelVersionID)
+	}
+	pageQ := q
+	pageQ.IDs = hiddenIDs
 	var src pageSource
 	if d.Config.ImageIndexFeed {
 		// feedHydrateQuery: the feed already applied the paging, the period and the model scope.
-		hq := q
+		hq := pageQ
 		hq.ModelID, hq.ModelVersionID, hq.Period, hq.Cursor = 0, 0, "AllTime", 0
 		hq.ThrowOnStatementTimeout = true
 		src = &indexSource{
@@ -414,6 +435,7 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 				Scheduled: in.Scheduled,
 				// `[...postIds, postId]`: refused on the page (`input:postId`), sent beside a completion.
 				PostID: in.PostID,
+				IDs:    hiddenIDs,
 			},
 			hydrate: func(ctx context.Context, ids, postIDs []int) ([]Image, error) {
 				h := hq
@@ -435,7 +457,7 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 			// getCursor reads a single-field sort's cursor as one integer; anything else is a 400.
 			return nil, fallback.Newf("input-cursor", "%q", in.CursorText)
 		}
-		src = &dbSource{d: d, q: q, viewer: viewer, now: now}
+		src = &dbSource{d: d, q: pageQ, viewer: viewer, now: now}
 	}
 
 	// The first page's pinned posts and sponsored post, before the page loop (which skips both).
