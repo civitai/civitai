@@ -1037,6 +1037,69 @@ fx('fallback-list-favorites', list('favorites=false'), baseWorld(), {
 
 // --- writing -------------------------------------------------------------------------------------
 
+// 17. The list filters served behind FEED_GO_V1_MODELS_SERVE_FILTERS, _SERVE_AVAILABILITY and
+// _SERVE_USER. `hidePaid`: getModelsRaw's NOT EXISTS / free-version clause (publicOnly while
+// hidePrivateModels), the gated versions left off the card and its paid chip unset
+// (`world.paidAccessGateVersions`: getModelPaidAccessGates' versionIds).
+{
+  const w = baseWorld();
+  addModel(w, modelRow(5951, { cursorId: '1|1|5951' }), [version(6951), version(6952)], {
+    files: { 6951: [file(7951, 6951)], 6952: [file(7952, 6952)] },
+  });
+  addModel(w, modelRow(5952, { cursorId: '1|1|5952' }), [version(6953)], {
+    files: { 6953: [file(7953, 6953)] },
+  });
+  w.paidAccessGates = [5951];
+  w.paidAccessGateVersions = { 5951: [6951] };
+  fx('list-filter-hide-paid', list('hidePaid=true&limit=5'), w);
+}
+// `checkpointType` with other types (its OR of literal types), `onSale`, a repeated `fileFormats`
+// (interpolated), and a `rating` (parsed, never read by getModelsRaw).
+{
+  const w = baseWorld();
+  addModel(w, modelRow(5961, { cursorId: '1|1|5961', type: 'Checkpoint' }), [version(6961)], {
+    files: { 6961: [file(7961, 6961)] },
+  });
+  fx(
+    'list-filter-checkpoint-onsale-formats',
+    list(
+      'checkpointType=Trained&types=Checkpoint&types=LORA&onSale=true&fileFormats=SafeTensor&fileFormats=GGUF&rating=3&limit=5'
+    ),
+    w
+  );
+}
+// `modelVersionIds`: the EXISTS clause and the card's versions narrowed to the listed ones (an empty
+// part is Number('') = 0).
+{
+  const w = baseWorld();
+  addModel(w, modelRow(5971, { cursorId: '1|1|5971' }), [version(6971), version(6972)], {
+    files: { 6971: [file(7971, 6971)], 6972: [file(7972, 6972)] },
+  });
+  fx('list-filter-model-version-ids', list('modelVersionIds=6972,,99&limit=5'), w);
+}
+// `availability` other than Private: its clause in place of `!= 'Private'`.
+{
+  const w = baseWorld();
+  addModel(w, modelRow(5981, { cursorId: '1|1|5981', availability: 'Unsearchable' }), [version(6981)], {
+    files: { 6981: [file(7981, 6981)] },
+  });
+  fx('list-filter-availability', list('availability=Unsearchable&limit=5'), w);
+}
+// `user` (not slugified): the user lookup of `username || user`, and hidePrivateModels off (a Private
+// version shown, Hide Paid's free version not held to Public).
+{
+  const w = baseWorld();
+  addModel(
+    w,
+    modelRow(5991, { cursorId: '1|1|5991', userId: 1002 }),
+    [version(6991), version(6992, { availability: 'Private' })],
+    { files: { 6991: [file(7991, 6991)], 6992: [file(7992, 6992)] } }
+  );
+  w.usernames['Artist Two'] = 1002;
+  fx('list-filter-user', list('user=Artist%20Two&hidePaid=true&limit=5'), w);
+}
+
+
 /** The world's cache values under their real keys, as the Node app writes them. */
 function redisEntries(w) {
   const out = {};

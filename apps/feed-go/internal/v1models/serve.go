@@ -219,6 +219,15 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 	if err != nil {
 		return nil, err
 	}
+	if req.Viewer != nil && in.User != "" && in.Username == "" {
+		// `user` names the listed user for a signed-in viewer: whether it is the viewer's own listing
+		// (applyAddonExclusions, the availability check) is not decided here.
+		return nil, fallback.New("v1-models-user-signed-in")
+	}
+	if in.Availability != "" && in.ownList() {
+		// searchViewer's privateListing over a caller's own list: not ported.
+		return nil, fallback.New("v1-models-availability-own-list")
+	}
 	if ownScoped(req.Viewer, in.Username) {
 		if !d.Config.ServeOwnUsername {
 			return nil, errSignedInOwnUsername()
@@ -296,11 +305,11 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 		return listAnswer(in, nil, "", origin, path), nil
 	}
 	target, userMissing := 0, false
-	if in.Username != "" {
+	if listed := listedUsername(in); listed != "" {
 		if users == nil {
 			return nil, fallback.New("v1-models-username-miss")
 		}
-		id, ok, err := users.UserIDByUsername(ctx, in.Username)
+		id, ok, err := users.UserIDByUsername(ctx, listed)
 		if err != nil {
 			return nil, err
 		}
@@ -310,7 +319,7 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 			if !d.Config.ServeUsernameMiss || d.Primary == nil {
 				return nil, fallback.New("v1-models-username-miss")
 			}
-			if id, ok, err = hydrate.UserIDByUsername(ctx, d.Primary, in.Username); err != nil {
+			if id, ok, err = hydrate.UserIDByUsername(ctx, d.Primary, listed); err != nil {
 				return nil, err
 			}
 			if !ok {
@@ -341,11 +350,18 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 		// getModelsRaw's throwNotFoundError, after its tag lookup.
 		return nil, ErrUserNotFound()
 	}
+	if in.Availability == "Private" && (req.Viewer == nil || target != req.Viewer.ID) {
+		// getModelsRaw's throwAuthorizationError: Private models are listed only to their owner (the
+		// listed user is the viewer) and moderators (never answered here). After its user lookup.
+		return nil, ErrAvailabilityPrivate()
+	}
 	raw := RawInput{
 		Take: in.Limit, Cursor: in.Cursor, Archived: in.Archived, DisablePoi: true, TargetUserID: target, TagID: tagID,
 		Types: in.Types, BaseModels: in.BaseModels, Sort: in.Sort, Period: in.Period, PeriodMode: in.PeriodMode,
 		IDs: in.IDs, EarlyAccess: in.EarlyAccess, BrowsingLevel: level,
 		AllowCommercialUse: in.AllowCommercialUse, PaidAccess: in.PaidAccess, SupportsGeneration: in.SupportsGeneration,
+		HidePaid: in.HidePaid, OnSale: in.OnSale, CheckpointType: in.CheckpointType, FileFormats: in.FileFormats,
+		ModelVersionIDs: in.ModelVersionIDs, Availability: in.Availability,
 		misses: d.misses(req.Serving),
 	}
 	if req.Viewer != nil {
@@ -432,10 +448,10 @@ func (d *Deps) listPage(ctx context.Context, req ListRequest, in *ListInput, raw
 }
 
 // hidePrivateModels is getModelsRaw's `!ids && !username && !user && !followed && !collectionId`
-// (model.service.ts:849): the search's ids are an array, even empty; `user` is an unported key; followed
-// is the parsed value, collectionId the favorites list's collection.
+// (model.service.ts): the search's ids are an array, even empty; followed is the parsed value,
+// collectionId the favorites list's collection.
 func hidePrivateModels(in *ListInput, raw *RawInput) bool {
-	return raw.IDs == nil && in.Username == "" && !in.Followed && raw.CollectionID == 0
+	return raw.IDs == nil && in.Username == "" && in.User == "" && !in.Followed && raw.CollectionID == 0
 }
 
 // textSearchRounds is the most searches one text-search page makes: the handler's TEXT_SEARCH_ROUNDS.

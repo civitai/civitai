@@ -63,6 +63,8 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 		return s.V1Models != nil && s.V1Models.Deps != nil && s.V1Models.Deps.Config.AnswerSortRecentlyAdded
 	case nodeanswer.V1ModelsUserNotFound:
 		return s.V1Models != nil && s.V1Models.Deps != nil && s.V1Models.Deps.Config.ServeUsernameMiss
+	case nodeanswer.V1ModelsAvailabilityPrivate:
+		return s.V1Models != nil && s.V1Models.Deps != nil && s.V1Models.Deps.Config.ServeAvailability
 	case nodeanswer.V1ImagesPageLimit:
 		return s.V1ImagesAnswerPageLimit
 	case nodeanswer.V1ImagesFeedRefused:
@@ -114,7 +116,7 @@ var v1FixedKinds = map[string][]nodeanswer.Kind{
 	EndpointV1Models: {
 		nodeanswer.V1ModelsMethod, nodeanswer.V1ModelsAuthedOnly, nodeanswer.V1ModelsOwnListUnauthorized, nodeanswer.V1ModelsPageLimit,
 		nodeanswer.V1ModelsInputInvalid, nodeanswer.V1ModelsQueryPage, nodeanswer.V1ModelsRecentlyAdded,
-		nodeanswer.V1ModelsUserNotFound,
+		nodeanswer.V1ModelsUserNotFound, nodeanswer.V1ModelsAvailabilityPrivate,
 	},
 	EndpointV1ModelsID: {nodeanswer.V1ModelsIDMethod},
 	EndpointV1Images: {

@@ -48,6 +48,18 @@ type ListInput struct {
 	// Favorites, Hidden and Followed are the caller's own lists (booleanString each), read only with
 	// ListPorts.OwnList; otherwise `favorites` / `hidden` are the 401 and `followed` its fallback.
 	Favorites, Hidden, Followed bool
+	// HidePaid, OnSale, CheckpointType ("" = none), FileFormats and ModelVersionIDs (nil = none) are
+	// getModelsRaw's filters of those names, read only with ListPorts.Filters (filters.go); `rating`
+	// is read there too and changes nothing (getModelsRaw reads no rating).
+	HidePaid, OnSale bool
+	CheckpointType   string
+	FileFormats      []string
+	ModelVersionIDs  []int
+	// Availability is `availability` ("" = none), read only with ListPorts.Availability.
+	Availability string
+	// User is `user` (z.string(), not slugified; "" = none: the empty string is falsy to `username ||
+	// user`), read only with ListPorts.User.
+	User string
 }
 
 // ownList reports whether the query asks for one of the caller's own lists (a truthy `favorites`,
@@ -67,12 +79,19 @@ type ListPorts struct {
 	// issues.go): off, the input falls back with the reason it had before.
 	AnswerInputEnum, AnswerSort, AnswerSortRecentlyAdded, AnswerInputBool, AnswerIDs, AnswerQuery bool
 	ServeQueryCursor                                                                              bool
+	// Filters, Availability and User are Config.ServeFilters, ServeAvailability and ServeUser
+	// (filters.go): `hidePaid`, `onSale`, `checkpointType`, `fileFormats`, `modelVersionIds` and
+	// `rating`; `availability`; `user`. Off, each key falls back with its `v1-models-<key>` reason.
+	Filters, Availability, User bool
 	// OwnList: the request's caller was decided as one Node lets read its own lists
 	// (FEED_GO_V1_MODELS_SERVE_OWN_LIST, a public request only: the server's signedInViewer and scopedOwnList), so
 	// `favorites`, `hidden` and `followed` are read (ListInput.Favorites and the rest) instead of the
 	// authedOnly 401 and the `v1-models-followed` fallback.
 	OwnList bool
 }
+
+// stubOff keeps the red-first commit's ports off (removed by the wiring commit).
+const stubOff = false
 
 // lifts reports whether the unported key key is read under p.
 func (p ListPorts) lifts(key string) bool {
@@ -85,6 +104,12 @@ func (p ListPorts) lifts(key string) bool {
 		return p.PaidAccess
 	case "supportsGeneration":
 		return p.SupportsGeneration
+	case "hidePaid", "onSale", "checkpointType", "fileFormats", "modelVersionIds", "rating":
+		return p.Filters && stubOff // STUB: today's hand-back (red-first commit)
+	case "availability":
+		return p.Availability && stubOff // STUB
+	case "user":
+		return p.User && stubOff // STUB
 	}
 	return false
 }
@@ -248,6 +273,7 @@ func (d *Deps) ParseListOwn(raw string, serving, ownList bool) (*ListInput, erro
 			p = d.Config.answerPorts()
 		}
 		p.AllowCommercialUse, p.PaidAccess, p.SupportsGeneration = true, true, true
+		p.Filters, p.Availability, p.User = true, true, true
 		return ParseListWith(raw, p)
 	}
 	if d == nil {
@@ -478,6 +504,16 @@ func (c *listIssues) read(in *ListInput, p feed.QueryParam) error {
 		if in.SupportsGeneration, err = c.boolParam(p.Key, v); err != nil {
 			return err
 		}
+	case "hidePaid":
+		if in.HidePaid, err = c.boolParam(p.Key, v); err != nil {
+			return err
+		}
+	case "onSale":
+		if in.OnSale, err = c.boolParam(p.Key, v); err != nil {
+			return err
+		}
+	case "checkpointType", "fileFormats", "modelVersionIds", "rating", "availability", "user":
+		return readFilter(in, p.Key, v)
 	case "favorites", "hidden", "followed":
 		b, err := ownListBool(v)
 		if err != nil {
