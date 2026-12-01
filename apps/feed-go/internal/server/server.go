@@ -244,6 +244,11 @@ type Server struct {
 	// V1ImagesAnswerCursor is FEED_GO_V1_IMAGES_ANSWER_CURSOR: `/api/v1/images`' 400 to a cursor that
 	// is neither the feed's own nor an offset in range (`v1-cursor`).
 	V1ImagesAnswerCursor bool
+	// V1ImagesServeUsernameMiss is FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS (default off): with the primary
+	// read wired (feed.V1Deps.Primary), `/api/v1/images`' legacy-path 404 to a username neither database
+	// has (nodeanswer.V1ImagesUserNotFound), written here; the feed path's empty page and a user found on
+	// the primary are computed by the port. Off, the `v1-username-miss` hand-back.
+	V1ImagesServeUsernameMiss bool
 	// TRPCAnswerOrigin is FEED_GO_TRPC_ANSWER_ORIGIN: on the public tRPC routes, the app's 401 to a
 	// request from an origin it does not accept that carries no credential (errOriginFor). Only for a
 	// deployment in front of a production build of the app (a non-production build accepts every
@@ -440,7 +445,7 @@ type Server struct {
 	// as before it existed.
 	V1ModelsServeOwnList bool
 	// RestScopeEnforce is the app's REST_SCOPE_ENFORCE (`off`, `report` or `enforce`), read only by
-	// V1ModelsServeOwnList's scoped-key decision.
+	// V1ModelsServeOwnList's scoped-key decision and ServeV1ImagesKeyScope's.
 	RestScopeEnforce string
 	// V1ImagesBearerAuth is FEED_GO_V1_IMAGES_BEARER_AUTH (default off; needs FEED_GO_BEARER_AUTH): a
 	// `/api/v1/images` SHADOW sample carrying an API credential (its description, never the key) is
@@ -471,6 +476,28 @@ type Server struct {
 	// (feed_go_v1_images_query_token_total). Off, such a request is `bearer-query-token`, as before it
 	// existed. The shadow never sees one (the Node sampler does not sample a `?token=` request).
 	ServeV1ImagesQueryToken bool
+	// ServeV1ImagesKeyNone is FEED_GO_V1_IMAGES_SERVE_KEY_NONE (default off; needs
+	// FEED_GO_V1_IMAGES_SERVE_BEARER): on the PUBLIC `/api/v1/images` route, an Authorization header
+	// with no token part (auth.HeaderKeyNone: `Bearer`, `Bearer `) is read as resolveSession reads it,
+	// as no API credential: the cookies decide the session (signed out with none; a session cookie
+	// needs ServeV1ImagesSession, as without the header), instead of `v1-images-key-none`. The answer
+	// keeps the credentialed headers (the header is there). Off, the route behaves as before.
+	ServeV1ImagesKeyNone bool
+	// ServeV1ImagesKeyScope is FEED_GO_V1_IMAGES_SERVE_KEY_SCOPE (default off; needs
+	// FEED_GO_V1_IMAGES_SERVE_BEARER and REST_SCOPE_ENFORCE set): on the PUBLIC `/api/v1/images`
+	// route, an API key holding neither MediaRead nor AIServicesRead is decided as applySessionScope
+	// decides it under RestScopeEnforce (auth.ImagesOptions.KeyScope): signed out under `enforce`, the
+	// key's user with neither view under `off` and `report` (a moderator handed back
+	// `v1-images-key-scope-moderator`), instead of `v1-images-key-scope`. Off, as before.
+	ServeV1ImagesKeyScope bool
+	// ServeV1ImagesOAuthKey is FEED_GO_V1_IMAGES_SERVE_OAUTH_KEY (default off; needs
+	// FEED_GO_V1_IMAGES_SERVE_BEARER and FEED_GO_BEARER_KEY_MISS_FILL): on the PUBLIC `/api/v1/images`
+	// route, an API key whose ApiKey row the app never caches (an OAuth client's key, an `Access`
+	// token) is read from the primary as getSessionFromBearerToken reads it on every request and
+	// decided as any key that is not a full-scope personal key (auth.ImagesOptions.Uncacheable): its
+	// user with neither view, held to the route's scope, instead of `bearer-key-uncacheable`. Off, as
+	// before.
+	ServeV1ImagesOAuthKey bool
 	// V1AnswerUnknownKey is FEED_GO_V1_ANSWER_UNKNOWN_KEY (default off; needs FEED_GO_BEARER_AUTH, and
 	// does anything only with FEED_GO_BEARER_KEY_MISS_FILL, the only read that finds a key has no row):
 	// on the PUBLIC `/api/v1/images`, `/api/v1/models` and `/api/v1/models/[id]` routes, an API key the
@@ -1023,7 +1050,13 @@ func (s *Server) computeV1For(ctx context.Context, r *http.Request, serving bool
 		user   *auth.SessionUser
 		full   = true
 		apiKey = v1APICredential(r)
+		// keyNone: an Authorization header with no token part, read as no API credential
+		// (ServeV1ImagesKeyNone): resolveSession reads the cookies instead.
+		keyNone = apiKey && s.v1ImagesBearer(serving) && s.Resolver != nil && s.v1ImagesKeyNone(r, serving)
 	)
+	if keyNone {
+		apiKey = false
+	}
 	if apiKey {
 		if !s.v1ImagesBearer(serving) || s.Resolver == nil {
 			return nil, fallback.New("bearer-token")
@@ -1034,16 +1067,12 @@ func (s *Server) computeV1For(ctx context.Context, r *http.Request, serving bool
 		}
 		user, full = kv.User, kv.Full
 	} else {
-		if user, err = s.Resolver.Resolve(ctx, r); err != nil {
-			return nil, err
+		user, err = s.v1ImagesSessionUser(ctx, r, serving)
+		if keyNone {
+			s.countV1ImagesKeyPort(V1ImagesKeyPortNone, err)
 		}
-		if serving && user != nil {
-			if !s.ServeV1ImagesSession {
-				return nil, fallback.New("v1-images-session")
-			}
-			if user.IsModerator && !user.Banned {
-				return nil, fallback.New("v1-images-session-moderator")
-			}
+		if err != nil {
+			return nil, err
 		}
 	}
 	if serving && r.URL != nil && r.URL.Host != "" {
@@ -1073,8 +1102,30 @@ func (s *Server) computeV1For(ctx context.Context, r *http.Request, serving bool
 	if err != nil {
 		return nil, err
 	}
+	// A header with no token part that reads as nobody is classed as a credential with no session
+	// (its answer carries the credentialed headers); a cookie's user is classed as that session.
 	return &computed{payload: buf.Bytes(), buf: buf, trivial: ans.Trivial,
-		viewerClass: v1ImagesViewerClass(user, apiKey, full, verifiedCrawler(r))}, nil
+		viewerClass: v1ImagesViewerClass(user, apiKey || (keyNone && user == nil), full, verifiedCrawler(r))}, nil
+}
+
+// v1ImagesSessionUser is the images route's session read for a request with no API credential (or,
+// with ServeV1ImagesKeyNone, an Authorization header with no token part): the cookie session, as
+// resolveSession reads it. Serving, a user is handed back without ServeV1ImagesSession
+// (`v1-images-session`), and a moderator's session always (`v1-images-session-moderator`).
+func (s *Server) v1ImagesSessionUser(ctx context.Context, r *http.Request, serving bool) (*auth.SessionUser, error) {
+	user, err := s.Resolver.Resolve(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	if serving && user != nil {
+		if !s.ServeV1ImagesSession {
+			return nil, fallback.New("v1-images-session")
+		}
+		if user.IsModerator && !user.Banned {
+			return nil, fallback.New("v1-images-session-moderator")
+		}
+	}
+	return user, nil
 }
 
 // release hands a pooled payload back to its pool and drops payload, so a use after it reads nothing

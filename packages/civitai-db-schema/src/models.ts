@@ -5130,6 +5130,7 @@ export interface ScanLabelClaim {
   expiresAt: Date;
   token: string | null;
   releasedAt: Date | null;
+  releaseReason: string | null;
 }
 
 export interface ScanLabelCopyObject {

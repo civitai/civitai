@@ -91,7 +91,7 @@ type ShopBlockItem = {
  * What one viewer sees of a shop block. The block body is shared by every viewer, so the
  * per-viewer block filter the shop page applies on the server has to happen here: the same rule,
  * a cosmetic's creator or a pack's lister, either direction of the block. That rule also lives in
- * `getShopSectionsWithItems`; a change to one belongs in the other.
+ * `getShopSectionsWithItems` and `shopItemCredit`; a change to one belongs in the others.
  */
 export function visibleShopBlockItems<T extends ShopBlockItem>(
   items: T[],
@@ -102,4 +102,16 @@ export function visibleShopBlockItems<T extends ShopBlockItem>(
     return sellerId == null || !blockRelations.has(sellerId);
   });
   return maxItems ? visible.slice(0, maxItems) : visible;
+}
+
+/**
+ * Who a shop card credits, by the rule `visibleShopBlockItems` filters on: a cosmetic's creator, or
+ * a pack's lister. An official cosmetic has no creator, so it credits nobody, never the moderator
+ * who listed it.
+ */
+export function shopItemCredit<U>(item: {
+  cosmetic?: { creator?: U | null } | null;
+  addedBy?: U | null;
+}): U | null {
+  return item.cosmetic ? item.cosmetic.creator ?? null : item.addedBy ?? null;
 }

@@ -150,6 +150,9 @@ export function withSongCoversStub<T extends object>(trpc: T): T {
         ? reaction
         : key === 'useQueries'
         ? useQueries
+        : key === 'useUtils'
+        ? // An image card's menu trigger reads the utils to prefetch its story item on hover.
+          () => ({ placement: { getRemixGalleryVisibility: { prefetch: () => undefined } } })
         : Reflect.get(target, key),
   });
 }

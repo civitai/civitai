@@ -74,7 +74,8 @@ beforeAll(async () => {
     CREATE TABLE "Post" (id int PRIMARY KEY, "publishedAt" timestamp, availability text);
     CREATE TABLE "Image" (
       id int PRIMARY KEY, "userId" int NOT NULL, "postId" int, ingestion text,
-      "tosViolation" boolean, "needsReview" text, "blockedFor" text
+      "tosViolation" boolean, "needsReview" text, "blockedFor" text,
+      "acceptableMinor" boolean DEFAULT false
     );
     -- Read by getTurfStock's count of the player's live hats; empty here.
     CREATE TABLE "EventTurfSticker" (

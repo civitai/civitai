@@ -533,8 +533,10 @@ describe('🔴 the catalog’s app and release streams carry an app only to a to
     const port = await httpServer(source({ rating: 'x' }).adapter);
     const anon = await get(port, q(SERVICES));
     const x = await get(port, q(SERVICES), bearer('x-token'));
-    expect(events(anon.text)).toEqual(['upsert', 'live']);
+    // The runtime record and the site's four app API services: none belongs to an app.
+    expect(events(anon.text)).toEqual(['upsert', 'upsert', 'upsert', 'upsert', 'upsert', 'live']);
     expect(anon.text).toContain('urn:apps.civitai.com:runtime/iframe@1');
+    expect(anon.text).toContain('urn:apps.civitai.com:service/app-storage@1');
     expect(events(x.text)).toEqual(events(anon.text));
   });
 

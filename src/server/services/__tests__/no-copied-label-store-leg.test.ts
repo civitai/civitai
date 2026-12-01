@@ -80,13 +80,13 @@ describe('the gate and the label store take their legs from one definition', () 
     );
     for (const leg of [
       "heldImageKnownSql('img')",
-      'NOT IN (${sql.raw(CSAM_REPORT_LISTED_IMAGE_IDS_SQL)})',
+      "notCsamReportListedImageSql('img')",
       "sharedFileHeldImageSql('img')",
     ])
       expect(held).toContain(leg);
     expect(body).not.toMatch(/'img\.(minor|acceptableMinor|poi)'/);
     expect(body).not.toMatch(
-      /heldImageKnownSql|heldImageSql|sharedFileHeldImageSql|CSAM_REPORT_LISTED_IMAGE_IDS_SQL/
+      /heldImageKnownSql|heldImageSql|sharedFileHeldImageSql|notCsamReportListedImageSql|CSAM_REPORT_LISTED_IMAGE_IDS_SQL/
     );
   });
 

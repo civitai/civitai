@@ -41,7 +41,7 @@ vi.mock('@civitai/orchestration-client', () => ({
     }
     return undefined;
   }),
-  NsfwLevel: { PG: 'PG', PG13: 'PG13', R: 'R', X: 'X', XXX: 'XXX' },
+  NsfwLevel: { PG: 'pg', PG13: 'pg13', R: 'r', X: 'x', XXX: 'xxx', NA: 'na' },
   WorkflowStatus: {
     UNASSIGNED: 'unassigned',
     PREPARING: 'preparing',
@@ -150,7 +150,7 @@ describe('imageUpload — mature-content rejection is a 400 BAD_REQUEST, not a 5
   it('rejects a mature blob when allowMatureContent === false with BAD_REQUEST', async () => {
     // data present (success round-trip) but a mature nsfwLevel → user-content reject.
     mockInvokeImageUploadStepTemplate.mockResolvedValue({
-      data: { blob: { nsfwLevel: 'R' } },
+      data: { blob: { nsfwLevel: 'r' } },
       error: undefined,
     });
 
@@ -163,7 +163,7 @@ describe('imageUpload — mature-content rejection is a 400 BAD_REQUEST, not a 5
   });
 
   it('returns data untouched on the success path (safe blob)', async () => {
-    const data = { blob: { nsfwLevel: 'PG' } };
+    const data = { blob: { nsfwLevel: 'pg' } };
     mockInvokeImageUploadStepTemplate.mockResolvedValue({ data, error: undefined });
 
     const result = await imageUpload({
@@ -175,7 +175,7 @@ describe('imageUpload — mature-content rejection is a 400 BAD_REQUEST, not a 5
   });
 
   it('returns a mature blob untouched when allowMatureContent is not false', async () => {
-    const data = { blob: { nsfwLevel: 'R' } };
+    const data = { blob: { nsfwLevel: 'r' } };
     mockInvokeImageUploadStepTemplate.mockResolvedValue({ data, error: undefined });
 
     const result = await imageUpload({ sourceImage: 'https://x/y.png', token: 'tok' });

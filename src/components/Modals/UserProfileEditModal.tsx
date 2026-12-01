@@ -816,7 +816,13 @@ export default function UserProfileEditModal() {
       <InputSimpleImageUpload
         name="coverImage"
         label="Cover Image"
-        description={`Suggested resolution: ${constants.profile.coverImageWidth}x${constants.profile.coverImageHeight}px`}
+        description={`Suggested resolution: ${constants.profile.coverImageWidth}x${
+          constants.profile.coverImageHeight
+        }px${
+          redesign
+            ? '. Phones show a taller crop from the centre, so keep the subject in the middle.'
+            : ''
+        }`}
         aspectRatio={constants.profile.coverImageAspectRatio}
         // Im aware ideally this should ideally be 450, but images will look better on a higher res here
         previewWidth={constants.profile.coverImageWidth}
