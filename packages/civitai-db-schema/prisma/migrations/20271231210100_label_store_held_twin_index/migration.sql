@@ -1,5 +1,5 @@
--- label_store.training_examples, regenerated so its pHash-twin leg reads every image whose block names CSAM, whatever
--- its ingestion, through "Image_csam_blockedFor_pHash_idx". Otherwise unchanged from 20271231190000_label_store_held_legs.
+-- label_store.training_examples, regenerated from labelStoreHeldSql; its pHash-twin leg reads
+-- "Image_csam_blockedFor_pHash_idx".
 -- The SQL between each pair of generated markers is that function's output, and `label-store-flags.test.ts` fails if
 -- this copy differs: regenerate it rather than editing it here.
 -- The legs run in a LATERAL subquery behind OFFSET 0, one row at a time: their report and hash sets are still read once

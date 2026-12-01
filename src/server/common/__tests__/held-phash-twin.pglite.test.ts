@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
@@ -217,6 +219,22 @@ describe('heldPHashTwinSql', () => {
 
   it('refuses an alias it uses itself', () => {
     expect(() => heldPHashTwinSql('ht_q')).toThrow();
+  });
+
+  // Rewording the leg's predicate (lower() LIKE, ~*) still passes every row test above, but stops Postgres matching
+  // the partial index, and the leg reads the whole of "Image". Change the index migration with it.
+  it('keeps the block leg on the predicate of "Image_csam_blockedFor_pHash_idx"', () => {
+    const migration = readFileSync(
+      join(
+        __dirname,
+        '../../../../packages/civitai-db-schema/prisma/migrations/20271231210000_image_csam_blocked_for_phash_idx/migration.sql'
+      ),
+      'utf8'
+    );
+    const predicate = migration.match(/WHERE (.+);/)![1];
+    expect(heldPHashTwinSql('img')).toContain(
+      `WHERE ${predicate.replace(/"(blockedFor|pHash)"/g, 'ht_b."$1"')}`
+    );
   });
 });
 
