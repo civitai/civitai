@@ -34,6 +34,7 @@ import { applyTagRules } from '~/server/jobs/apply-tag-rules';
 import { applyVotedTags } from '~/server/jobs/apply-voted-tags';
 import { cacheCleanup } from '~/server/jobs/cache-cleanup';
 import { modelFeedCacheWritersJob } from '~/server/jobs/model-feed-cache-writers';
+import { profanityBlocklistCacheWriterJob } from '~/server/jobs/profanity-blocklist-cache-writer';
 import { checkProcessingResourceTrainingV2 } from '~/server/jobs/check-processing-resource-training-v2';
 import { trainingCanaryJob } from '~/server/jobs/training-canary';
 import { cleanImageResources } from '~/server/jobs/clean-image-resources';
@@ -299,6 +300,7 @@ export const jobs: Job[] = [
   resourceGenerationAvailability,
   cacheCleanup,
   modelFeedCacheWritersJob,
+  profanityBlocklistCacheWriterJob,
   nextauthCleanup,
   syncEmailBlocklist,
   applyTagRules,
