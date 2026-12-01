@@ -3,10 +3,9 @@ import { childBrowsingTagIds } from '@civitai/shared';
 import { dbRead } from '~/server/db/client';
 
 /**
- * The ids among `imageIds` the selector may pick. Reads "KnightsImageGate" rather than restating
- * it: `skillCheckLasting` is servable plus every lasting skill-check exclusion, and
- * `modReviewContent` the moderator-review content rule. No gate row means not kept. Images with
- * an enabled child-browsing tag or a private excluded tag are not kept either.
+ * The ids among `imageIds` the selector may pick, read from "KnightsImageGate" (see image-gate.ts
+ * for the columns). No gate row means not kept; images with an enabled child-browsing tag or a
+ * private excluded tag are not kept either.
  */
 export function buildGateKeptSql(imageIds: number[], excludedTagIds: number[]) {
   const tagIds = [...childBrowsingTagIds, ...excludedTagIds];
@@ -29,6 +28,22 @@ export async function gateKept(
 ) {
   if (!imageIds.length) return new Set<number>();
   const rows = await query(buildGateKeptSql(imageIds, excludedTagIds));
+  return new Set(rows.map((r) => r.imageId));
+}
+
+/**
+ * The ids among `imageIds` that are not images (video, audio). The gate's content rules and the
+ * head are image-only, so the selector excludes these from auto-feature on purpose (counted as
+ * `videoExcluded`) rather than letting them fail the gate unnamed.
+ */
+export async function nonImageIds(
+  imageIds: number[],
+  query: Query = (sql) => dbRead.$queryRaw(sql)
+) {
+  if (!imageIds.length) return new Set<number>();
+  const rows = await query(Prisma.sql`
+    SELECT id AS "imageId" FROM "Image"
+    WHERE id = ANY(${imageIds}::int[]) AND type::text <> 'image'`);
   return new Set(rows.map((r) => r.imageId));
 }
 

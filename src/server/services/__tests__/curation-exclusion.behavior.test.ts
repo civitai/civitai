@@ -101,7 +101,9 @@ describe('curation exclusion on the auto-feature candidate pool', () => {
     expect(rows[0].n).toBe(2);
   });
 
-  it('writes one active row per image: a repeat is a no-op, an undone image can be excluded again', async () => {
+  // Decided in civitai/civitai#11123: an undo sticks. Re-excluding an image the policy already
+  // excluded once would silently reverse a moderator's undo on the next run.
+  it('writes one active row per image; a repeat is a no-op, and an undo sticks', async () => {
     await db.exec(migrationSql());
     await db.exec(`TRUNCATE "CurationExclusion"`);
     const insert = (ids: number[]) =>
@@ -113,10 +115,8 @@ describe('curation exclusion on the auto-feature candidate pool', () => {
     expect(await pool(true)).toEqual([11]);
 
     await query(buildUndoSql(AUTO_FEATURE_SURFACE, [10]));
-    expect(await insert([10])).toEqual([{ imageId: 10 }]);
-    const { rows } = await db.query<{ n: number }>(
-      `SELECT count(*)::int AS n FROM "CurationExclusion" WHERE "imageId" = 10`
-    );
-    expect(rows[0].n).toBe(2);
+    // 10 was undone, so the same policy leaves it; 11 is the control, never excluded, so it is written.
+    expect(await insert([10, 11])).toEqual([{ imageId: 11 }]);
+    expect(await pool(true)).toEqual([10]);
   });
 });

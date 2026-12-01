@@ -90,6 +90,7 @@ const respondWith = (
   return dbMock.dbRead.$queryRaw.mockImplementation(async (query: unknown) => {
     const sql = (query as { sql?: string })?.sql ?? '';
     if (sql.includes('ImageReaction')) return candidateRows();
+    if (gateKeptImageIds && sql.includes(`type::text <> 'image'`)) return [];
     if (gateKeptImageIds && sql.includes('"KnightsImageGate"'))
       return gateKeptImageIds.map((imageId) => ({ imageId }));
     if (!sql.includes('"CollectionItem"')) throw new Error(`unexpected query: ${sql.slice(0, 80)}`);

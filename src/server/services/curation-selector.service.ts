@@ -3,7 +3,7 @@ import { env } from '~/env/server';
 import { Tracker } from '~/server/clickhouse/tracker';
 import { logToAxiom } from '~/server/logging/client';
 import { dbWrite } from '~/server/db/client';
-import { gateKept, parseExcludedTagIds } from '~/server/services/curation-gate';
+import { gateKept, nonImageIds, parseExcludedTagIds } from '~/server/services/curation-gate';
 import { AUTO_FEATURE_SURFACE, buildInsertSql } from '~/server/services/curation-exclusion.service';
 import { judgeCandidates, loadSelectorConfig } from '~/server/services/curation-selector';
 import { readCurationVectors } from '~/server/services/curation-vectors';
@@ -11,9 +11,10 @@ import { readCurationVectors } from '~/server/services/curation-vectors';
 /** `model` on its audit rows in collectionAiReviewEvents, and `policy` on the rows it writes. */
 export const SELECTOR_MODEL = 'mod-v3-head';
 
-type Decision = 'keep' | 'preempt' | 'gateFailed' | 'noVector';
+type Decision = 'keep' | 'preempt' | 'gateFailed' | 'noVector' | 'videoExcluded';
 
 export type SelectorDeps = {
+  nonImageIds: typeof nonImageIds;
   gateKept: typeof gateKept;
   readVectors: typeof readCurationVectors;
   writeExclusions: (imageIds: number[]) => Promise<{ imageId: number }[]>;
@@ -22,6 +23,7 @@ export type SelectorDeps = {
 };
 
 const siteDeps = (collectionId: number, userId: number): SelectorDeps => ({
+  nonImageIds,
   gateKept,
   readVectors: readCurationVectors,
   writeExclusions: (ids) =>
@@ -71,6 +73,7 @@ export type SelectorResult<T> =
   | {
       status: 'ran';
       candidates: T[];
+      videoExcluded: number;
       gateFailed: number;
       noVector: number;
       preempted: number;
@@ -81,6 +84,7 @@ export type SelectorResult<T> =
  * The selector, inside the auto-feature run before picking. `flag` is the run's one read of the
  * exclusion flag:
  * - false (the kill): does nothing.
+ * Whenever it runs (null or true), non-image candidates are dropped as `videoExcluded`, no row.
  * - null (unreadable): the gate only. Gate-failed candidates are dropped; no Qdrant read, no head,
  *   no new rows, so existing exclusions are all that pre-empts.
  * - true: gate, then vectors and the head. Gate-failed and no-vector candidates are dropped from
@@ -122,7 +126,9 @@ async function select<T extends { imageId: number }>(
   const selector = flag === null ? null : loadSelectorConfig(deps.config);
   if (flag === true && !selector) return { status: 'skip', reason: 'unconfigured', candidates };
 
-  const ids = candidates.map((c) => c.imageId);
+  // Not images: out of auto-feature by decision (see `nonImageIds`), before the image-only gate.
+  const video = await deps.nonImageIds(candidates.map((c) => c.imageId));
+  const ids = candidates.map((c) => c.imageId).filter((id) => !video.has(id));
   const kept = await deps.gateKept(ids, excludedTagIds);
 
   let judged: { keep: number[]; gateFailed: number[]; noVector: number[]; preempt: number[] };
@@ -148,13 +154,15 @@ async function select<T extends { imageId: number }>(
   // Written before the audit, so an audit row saying applied never outlives a failed write.
   const written =
     !dryRun && judged.preempt.length ? (await deps.writeExclusions(judged.preempt)).length : 0;
+  const decisions = { ...judged, videoExcluded: [...video] };
   await deps.audit(
-    (['keep', 'preempt', 'gateFailed', 'noVector'] as const).flatMap((decision) =>
-      judged[decision].map((imageId) => ({ imageId, decision, applied: !dryRun }))
+    (['keep', 'preempt', 'gateFailed', 'noVector', 'videoExcluded'] as const).flatMap((decision) =>
+      decisions[decision].map((imageId) => ({ imageId, decision, applied: !dryRun }))
     )
   );
 
   const counts = {
+    videoExcluded: video.size,
     gateFailed: judged.gateFailed.length,
     noVector: judged.noVector.length,
     preempted: judged.preempt.length,

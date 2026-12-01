@@ -18,6 +18,7 @@ const candidates = [CONTROL, GATE_FAILED, NO_VECTOR, PREEMPT].map((imageId) => (
 function fakes(over: Partial<SelectorDeps> = {}) {
   const calls = { vectorIds: [] as number[][], written: [] as number[][], audit: [] as unknown[] };
   const deps: SelectorDeps = {
+    nonImageIds: async () => new Set<number>(),
     gateKept: async (ids) => new Set(ids.filter((id) => id !== GATE_FAILED)),
     readVectors: async (ids) => {
       calls.vectorIds.push(ids);
@@ -64,6 +65,35 @@ describe('runSelector', () => {
       { imageId: GATE_FAILED, decision: 'gateFailed', applied: true },
       { imageId: NO_VECTOR, decision: 'noVector', applied: true },
     ]);
+  });
+
+  // Decided for v1 (civitai/civitai#11123): the gate and head are image-only, so a video is out of
+  // auto-feature on purpose, counted on its own rather than buried in gateFailed.
+  it('excludes a video by name: counted, audited, never gated or read from Qdrant', async () => {
+    const VIDEO = 9;
+    const gated: number[][] = [];
+    const { deps, calls } = fakes({
+      nonImageIds: async () => new Set([VIDEO]),
+      gateKept: async (ids) => {
+        gated.push(ids);
+        return new Set(ids);
+      },
+    });
+    const r = await runSelector([{ imageId: CONTROL }, { imageId: VIDEO }], true, {
+      dryRun: false,
+      collectionId: 107,
+      userId: 42,
+      deps,
+    });
+    expect(ids(r)).toEqual([CONTROL]);
+    expect(r).toMatchObject({ status: 'ran', videoExcluded: 1, gateFailed: 0 });
+    expect(gated).toEqual([[CONTROL]]);
+    expect(calls.vectorIds).toEqual([[CONTROL]]);
+    expect(calls.audit).toContainEqual({
+      imageId: VIDEO,
+      decision: 'videoExcluded',
+      applied: true,
+    });
   });
 
   it('flag null: gate only; no Qdrant read, no head, no rows', async () => {

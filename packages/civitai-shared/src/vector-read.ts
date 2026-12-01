@@ -51,7 +51,6 @@ export async function readVectors(
   const out = new Map<number, number[]>();
   let next = 0;
   let failed = false;
-  // The first failure stops every worker taking another batch; the run is skipped anyway.
   const readBatch = async (batch: number[]) => {
     let res: Response;
     try {

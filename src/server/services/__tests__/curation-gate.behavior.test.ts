@@ -2,7 +2,7 @@ import { PGlite } from '@electric-sql/pglite';
 import type { Prisma } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { childBrowsingTagIds } from '@civitai/shared';
-import { gateKept, parseExcludedTagIds } from '~/server/services/curation-gate';
+import { gateKept, nonImageIds, parseExcludedTagIds } from '~/server/services/curation-gate';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -28,6 +28,9 @@ beforeAll(async () => {
     CREATE TABLE "KnightsImageGate" (
       "imageId" int PRIMARY KEY, "skillCheckLasting" boolean NOT NULL, "modReviewContent" boolean NOT NULL
     );
+    CREATE TYPE "MediaType" AS ENUM ('image', 'video', 'audio');
+    CREATE TABLE "Image" (id int PRIMARY KEY, type "MediaType" NOT NULL);
+    INSERT INTO "Image" VALUES (${CONTROL}, 'image'), (101, 'video'), (102, 'audio');
     CREATE TABLE "TagsOnImageDetails" ("imageId" int NOT NULL, "tagId" int NOT NULL, disabled boolean NOT NULL);
     INSERT INTO "KnightsImageGate" VALUES
       (${CONTROL}, true, true), (${NOT_LASTING}, false, true), (${NOT_MOD_REVIEW}, true, false),
@@ -61,6 +64,13 @@ describe('gateKept', () => {
   it('applies the private tag list only when given (the control for the private leg)', async () => {
     const kept = await gateKept(all, [], query);
     expect([...kept].sort((a, b) => a - b)).toEqual([CONTROL, PRIVATE_TAGGED, DISABLED_TAG]);
+  });
+});
+
+describe('nonImageIds', () => {
+  it('returns the video and audio ids, not the image (the control)', async () => {
+    const got = await nonImageIds([CONTROL, 101, 102], query);
+    expect([...got].sort((a, b) => a - b)).toEqual([101, 102]);
   });
 });
 
