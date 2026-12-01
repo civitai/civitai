@@ -50,6 +50,7 @@ import {
   isShowcaseHatShowing,
 } from '~/components/Cosmetics/EventDecoration/AvatarHat';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { constants } from '~/server/common/constants';
 import { formatDate } from '~/utils/date-helpers';
 import { trpc } from '~/utils/trpc';
 import { CopyButton } from '~/components/CopyButton/CopyButton';
@@ -100,7 +101,7 @@ const mapSize: Record<
     badgeCount: 7,
   },
   desktop: {
-    avatar: 144,
+    avatar: constants.profile.sidebarAvatarSize,
     icons: 24,
     username: 'xl',
     text: 'md',
@@ -405,14 +406,15 @@ export function ProfileSidebar({ username, className }: { username: string; clas
       className={clsx(className, redesign && 'isolate')}
       gap={sizeOpts.spacing}
       p="md"
-      pt={hatPaddingTop}
+      pt={hatPaddingTop ?? constants.profile.sidebarAvatarTop}
       pos={redesign ? 'relative' : undefined}
       data-profile-redesign={redesign || undefined}
     >
       {sidebarBackground && (
         <SidebarBackgroundArt
           data={sidebarBackground.data as SidebarBackgroundCosmetic['data']}
-          className="absolute inset-x-0 top-0 -z-10 h-60"
+          className="absolute inset-x-0 top-0 -z-10"
+          style={{ height: constants.profile.sidebarArtHeight }}
         />
       )}
       {redesign ? (
