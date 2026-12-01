@@ -44,6 +44,7 @@ describe('oauthClient writes while impersonating', () => {
     ['delete', () => caller(5).delete({ id: OWN_APP.id })],
   ])('refuses %s before any lookup or write', async (_, call) => {
     await expect(call()).rejects.toMatchObject(REFUSED);
+    expect(dbMock.dbRead.user.findUnique).not.toHaveBeenCalled();
     expect(dbMock.dbWrite.oauthClient.findFirst).not.toHaveBeenCalled();
     expect(dbMock.dbWrite.oauthClient.create).not.toHaveBeenCalled();
     expect(dbMock.dbWrite.oauthClient.update).not.toHaveBeenCalled();
