@@ -43,7 +43,7 @@ vi.mock('~/server/clickhouse/client', async (importOriginal) => ({
   },
 }));
 
-import { getTransactionsReport } from '~/server/services/buzz.service';
+import { REPORT_WORKFLOW_REFUND_SQL, getTransactionsReport } from '~/server/services/buzz.service';
 
 const USER = 990100030;
 
@@ -114,8 +114,8 @@ describe('getTransactionsReport', () => {
   it('emits every bucket in the window, including the ones with no rows', async () => {
     // Two real days out of the eight the `day` window covers (7 days back through today).
     $query.mockResolvedValue([
-      { bucket: '2026-08-26', gained: '2115', spent: '1075' },
-      { bucket: '2026-08-31', gained: '1977', spent: '0' },
+      { bucket: '2026-08-26', other: '2115', refunds: '0', debits: '1075' },
+      { bucket: '2026-08-31', other: '1977', refunds: '0', debits: '0' },
     ]);
 
     const report = await getTransactionsReport({
@@ -267,7 +267,7 @@ describe('getTransactionsReport', () => {
 
   it('buckets weeks on Monday, matching ClickHouse toMonday', async () => {
     // 2026-08-31 is a Monday; the `week` window reaches back five whole weeks.
-    $query.mockResolvedValue([{ bucket: '2026-08-31', gained: '500', spent: '0' }]);
+    $query.mockResolvedValue([{ bucket: '2026-08-31', other: '500', refunds: '0', debits: '0' }]);
 
     const report = await getTransactionsReport({
       userId: USER,
@@ -293,49 +293,50 @@ describe('getTransactionsReport', () => {
 // ── A workflow's refund is netted against spending ───────────────────────────
 // Every model step of an App Assistant run is its own workflow: a Generation charge naming
 // details.workflowId, then a Refund of the unused part naming the same workflow. Counting the refund as
-// "gained" and the charge as "spent" inflated both series by the refund. Per bucket now:
+// "gained" and the charge as "spent" inflated both series by the refund.
+// A workflow refund is netted against spending per bucket:
 //   spent = max(0, debits - workflowRefunds), gained = otherCredits + max(0, workflowRefunds - debits)
 
-// The exact predicate the netting turns on, mirrored from `refundKey` in buzz-transaction-display.ts.
-const WORKFLOW_REFUND =
-  "(type IN ('refund','7','unknown_7') AND amount > 0 AND JSONType(details, 'workflowId') = 'String' AND JSONExtractString(details, 'workflowId') != '')";
-
-describe('getTransactionsReport workflow refund netting (SQL)', () => {
+describe('getTransactionsReport workflow refund netting', () => {
+  // The one SQL-shape pin: credits are read once and split by the shared predicate, and debits never
+  // parse details.
   it('splits credits into workflow refunds and other credits in one read', async () => {
     await getTransactionsReport({ userId: USER, window: 'day', accountType: 'yellow' });
 
-    const { gained } = branches(sqlOf());
-    expect(gained).toContain(`${WORKFLOW_REFUND} AS workflowRefund`);
+    const { gained, spent } = branches(sqlOf());
     expect(gained).toContain(
-      'if(workflowRefund, 0, amount) AS other, if(workflowRefund, amount, 0) AS refunds'
+      `${REPORT_WORKFLOW_REFUND_SQL} AS workflowRefund,\n` +
+        '        if(workflowRefund, 0, amount) AS other, if(workflowRefund, amount, 0) AS refunds'
     );
-    // One credit read and one debit read, as before the netting.
     expect(sqlOf().match(/FROM buzzTransactions/g)).toHaveLength(2);
-  });
-
-  it('parses details only on credits, never on debits', async () => {
-    await getTransactionsReport({ userId: USER, window: 'day', accountType: 'yellow' });
-
-    const { spent } = branches(sqlOf());
-    expect(spent).toContain('amount AS debits');
     expect(spent).not.toContain('details');
   });
 
-  // The clamp is what keeps a bar from going negative when a refund outweighs its bucket's debits.
-  it('clamps spent at zero and carries the excess refund into gained', async () => {
-    await getTransactionsReport({ userId: USER, window: 'day', accountType: 'yellow' });
+  it('draws each bucket from its raw sums, netted and never negative', async () => {
+    // Pairwise distinct: Aug 26 nets inside the bucket, Aug 28 refunds more than it spent, Aug 29 has
+    // a refund smaller than its debits. 64-bit sums arrive as strings.
+    $query.mockResolvedValue([
+      { bucket: '2026-08-26', other: '13', refunds: '29', debits: '48' },
+      { bucket: '2026-08-28', other: '0', refunds: '41', debits: '0' },
+      { bucket: '2026-08-29', other: '7', refunds: '17', debits: '61' },
+    ]);
 
-    const sql = sqlOf();
-    expect(sql).toContain(
-      'toInt64(other) + greatest(toInt64(refunds) - toInt64(debits), 0) AS gained'
-    );
-    expect(sql).toContain('greatest(toInt64(debits) - toInt64(refunds), 0) AS spent');
+    const report = await getTransactionsReport({
+      userId: USER,
+      window: 'day',
+      accountType: 'yellow',
+    });
+
+    expect(report[2].accounts[0]).toEqual({ accountType: 'yellow', gained: 13, spent: 19 });
+    expect(report[4].accounts[0]).toEqual({ accountType: 'yellow', gained: 41, spent: 0 });
+    expect(report[5].accounts[0]).toEqual({ accountType: 'yellow', gained: 7, spent: 44 });
+    expect(report[3].accounts[0]).toEqual({ accountType: 'yellow', gained: 0, spent: 0 });
   });
 });
 
 // Runs the report query in a real ClickHouse (clickhouse local), so the totals below are what the SQL
 // computes, not what it looks like. Needs CLICKHOUSE_LOCAL_BIN (a `clickhouse` binary); CI does not set
-// it, so CI skips this block and relies on the SQL assertions above.
+// it, so CI skips this block and relies on the tests above and on `netReportBucket`'s own tests.
 const CLICKHOUSE_BIN = process.env.CLICKHOUSE_LOCAL_BIN;
 
 type LedgerRow = {

@@ -1,4 +1,5 @@
 import type { ChartOptions } from 'chart.js';
+import { abbreviateNumber } from '~/utils/number-helpers';
 
 // Narrowed to the chart types these defaults serve: bare `ChartOptions` spans every chart type,
 // which is expensive to type-check.
@@ -12,13 +13,7 @@ export const truncateLabel = (text: string, max: number) =>
 export const abbreviateValue = (value: number | string): string => {
   const num = Number(value);
   if (num === 0) return '';
-  // On the magnitude, so a negative tick abbreviates too instead of printing -1500000.
-  const abs = Math.abs(num);
-  const sign = num < 0 ? '-' : '';
-  if (abs >= 1_000_000)
-    return `${sign}${(abs / 1_000_000).toFixed(abs % 1_000_000 === 0 ? 0 : 1)}M`;
-  if (abs >= 1_000) return `${sign}${(abs / 1_000).toFixed(abs % 1_000 === 0 ? 0 : 1)}K`;
-  return num.toString();
+  return abbreviateNumber(num).toUpperCase();
 };
 
 /**

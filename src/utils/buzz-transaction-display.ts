@@ -76,11 +76,8 @@ export function formatSignedAmount(amount: number) {
 }
 
 // ── One row per orchestration workflow ───────────────────────────────────────
-// A workflow is charged up front as a Generation (details.workflowId) and later partly refunded as a
-// Refund naming the same workflow, so a cheap chat used to list a "Generation -12" and a "Refund +11"
-// per model step. The transaction list and the CSV export fold the two into one net row, and the
-// spent/gained chart nets the refund against the spend (`buildTransactionsReportQuery`). The tRPC
-// list response still carries both gross legs; the page folds them.
+// A workflow is charged as a Generation (details.workflowId) and later partly refunded as a Refund
+// naming the same workflow; the two are netted wherever shown.
 
 /**
  * What makes a row a workflow refund: its type and the details key naming the workflow. ONE
@@ -91,6 +88,26 @@ export function formatSignedAmount(amount: number) {
 export const WORKFLOW_REFUND_TYPE = TransactionType.Refund;
 export const WORKFLOW_ID_DETAILS_KEY = 'workflowId';
 const WORKFLOW_CHARGE_TYPE = TransactionType.Generation;
+
+/** One chart bucket's raw sums, as the report query returns them (ClickHouse sends 64-bit sums as strings). */
+export type ReportBucketSums = {
+  other: number | string;
+  refunds: number | string;
+  debits: number | string;
+};
+
+/**
+ * A chart bucket's bars. Workflow refunds net against the bucket's debits, and neither bar goes
+ * negative: spent = max(0, debits - refunds), gained = other + max(0, refunds - debits). A refund
+ * whose charge is in another bucket (or currency) therefore shows as gained in its own bar.
+ */
+export function netReportBucket({ other, refunds, debits }: ReportBucketSums) {
+  const net = Number(debits) - Number(refunds);
+  return {
+    gained: Number(other) + Math.max(0, -net),
+    spent: Math.max(0, net),
+  };
+}
 
 export type WorkflowRefund = { grossAmount: number; refundAmount: number; refundDate: Date };
 

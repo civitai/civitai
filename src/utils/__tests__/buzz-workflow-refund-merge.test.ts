@@ -4,8 +4,8 @@ import {
   formatSignedAmount,
   getTransactionBadgeLabel,
   getTransactionDescription,
-  WORKFLOW_REFUND_MAX_HELD_ROWS,
   createWorkflowRefundMerger,
+  netReportBucket,
   mergeWorkflowRefunds,
   mergeWorkflowRefundsAcrossPages,
 } from '~/utils/buzz-transaction-display';
@@ -386,7 +386,7 @@ describe('createWorkflowRefundMerger bounds', () => {
 
     // The chain leaves no cut that splits no pair, so only the cap lets anything out.
     expect(emitted.length).toBeGreaterThan(0);
-    // Generous for a loaded CI box; the quadratic cut took ~4.8s on this input.
+    // Generous for a loaded CI box.
     expect(elapsed).toBeLessThan(2_000);
     const rest = merger.flush();
     expect(conservationViolations(legs, [...emitted, ...rest])).toEqual([]);
@@ -415,8 +415,7 @@ describe('createWorkflowRefundMerger bounds', () => {
     expect(conservationViolations(legs, [...emitted, ...rest])).toEqual([]);
   });
 
-  it('defaults the cap to the named constant', () => {
-    expect(WORKFLOW_REFUND_MAX_HELD_ROWS).toBe(50_000);
+  it('caps the hold-back by default', () => {
     // 60,000 chained rows: exactly the 10,000 above the cap leave on the first push.
     const emitted = createWorkflowRefundMerger<Leg>().push(chain(30_000));
     expect(represented(emitted)).toBe(10_000);
@@ -539,5 +538,38 @@ describe('createWorkflowRefundMerger bounds', () => {
     expect(conservationViolations(legs, [output[1], output[0], ...output.slice(2)])).not.toEqual(
       []
     );
+  });
+});
+
+// The chart's bars from a bucket's raw sums. Every input pairwise distinct.
+describe('netReportBucket', () => {
+  it('nets workflow refunds against debits inside the bucket', () => {
+    expect(netReportBucket({ other: 13, refunds: 29, debits: 48 })).toEqual({
+      gained: 13,
+      spent: 19,
+    });
+  });
+
+  it("shows a refund larger than the bucket's debits as gained, never as negative spend", () => {
+    expect(netReportBucket({ other: 7, refunds: 53, debits: 11 })).toEqual({
+      gained: 49,
+      spent: 0,
+    });
+    expect(netReportBucket({ other: 0, refunds: 41, debits: 0 })).toEqual({ gained: 41, spent: 0 });
+  });
+
+  it('nets exactly to zero when the refund equals the debits', () => {
+    expect(netReportBucket({ other: 5, refunds: 37, debits: 37 })).toEqual({ gained: 5, spent: 0 });
+  });
+
+  it('draws an empty bucket flat', () => {
+    expect(netReportBucket({ other: 0, refunds: 0, debits: 0 })).toEqual({ gained: 0, spent: 0 });
+  });
+
+  it('reads 64-bit sums sent as strings', () => {
+    expect(netReportBucket({ other: '23', refunds: '17', debits: '61' })).toEqual({
+      gained: 23,
+      spent: 44,
+    });
   });
 });
