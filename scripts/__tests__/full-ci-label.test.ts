@@ -300,9 +300,11 @@ describe('the full-ci label', () => {
       expect(pending.needs).toBeUndefined();
     });
 
-    it('verdict: after unit and component, also when cancelled or failed', () => {
+    it('verdict: after pending, unit and component, also when cancelled or failed', () => {
       expect(norm(verdict.if ?? '')).toBe(`always() && ${ON_PR_DISPATCH}`);
+      // After `pending` too: otherwise a late pending job could overwrite the verdict.
       expect(([] as string[]).concat(verdict.needs ?? [])).toEqual([
+        'full-ci-status-pending',
         'unit',
         'component',
         'component-ledger',

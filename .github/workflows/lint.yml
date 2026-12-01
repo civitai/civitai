@@ -2432,9 +2432,12 @@ jobs:
             || echo "::warning::could not post the pending full-ci / unit status"
 
   # always(): it must also run when the run is cancelled or a shard fails, to replace `pending`.
+  # It needs `full-ci-status-pending` too, so it never posts BEFORE `pending` (measured: with the
+  # hosted queue backed up, the pending job started after the unit shard had finished), which
+  # would leave a stale `pending` over the verdict.
   full-ci-status:
     name: full-ci / unit verdict (full-ci dispatch)
-    needs: [unit, component, component-ledger]
+    needs: [full-ci-status-pending, unit, component, component-ledger]
     runs-on: ubuntu-latest
     if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.pr != '' }}
     permissions:
