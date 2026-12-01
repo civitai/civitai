@@ -151,21 +151,16 @@ func TestAvailabilityPrivateAnswer(t *testing.T) {
 	}
 }
 
-// A signed-in viewer's `user` filter, and an availability on a caller's own list, are handed back before
-// anything is read.
+// An availability=Private on a caller's own list is handed back before anything is read; another
+// availability there is not.
 func TestServeListFiltersHandedBack(t *testing.T) {
 	d := &Deps{Config: Config{ServeUser: true, ServeAvailability: true}}
-	for _, c := range []struct {
-		query string
-		req   ListRequest
-		want  string
-	}{
-		{"user=someone", ListRequest{Serving: true, Viewer: &ListViewer{ID: 7}}, "v1-models-user-signed-in"},
-		{"availability=Public&followed=true", ListRequest{Serving: true, Viewer: &ListViewer{ID: 7}, OwnList: true}, "v1-models-availability-own-list"},
-	} {
-		c.req.Query = c.query
-		if _, err := ServeList(context.Background(), d, nil, c.req); fallback.Reason(err) != c.want {
-			t.Errorf("%q: %v, want %q", c.query, err, c.want)
-		}
+	req := ListRequest{Serving: true, Viewer: &ListViewer{ID: 7}, OwnList: true, Query: "availability=Private&followed=true"}
+	if _, err := ServeList(context.Background(), d, nil, req); fallback.Reason(err) != "v1-models-availability-own-list" {
+		t.Errorf("Private own list: %v, want v1-models-availability-own-list", err)
+	}
+	req.Query = "availability=Public&followed=true"
+	if _, err := ServeList(context.Background(), d, nil, req); fallback.Reason(err) == "v1-models-availability-own-list" {
+		t.Errorf("Public own list handed back as %v", err)
 	}
 }

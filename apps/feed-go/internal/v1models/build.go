@@ -188,7 +188,7 @@ type Config struct {
 	// own is answered with getModelsRaw's 401 (nodeanswer.V1ModelsAvailabilityPrivate), instead of
 	// falling back (`v1-models-availability`); a shadow sample always computes it.
 	ServeAvailability bool
-	// ServeUser is FEED_GO_V1_MODELS_SERVE_USER: a signed-out list request with `user` is computed (the
+	// ServeUser is FEED_GO_V1_MODELS_SERVE_USER: a list request with `user` is computed (the
 	// user lookup of `username || user`, its 404 as the username's) instead of falling back
 	// (`v1-models-user`); a shadow sample always computes it.
 	ServeUser bool

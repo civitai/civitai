@@ -40,9 +40,19 @@ var (
 // decimal digits, and an optional fraction. (Its value is never read.)
 var plainRating = regexp.MustCompile(`^-?[0-9]{1,15}(\.[0-9]{1,15})?$`)
 
+// filterFallbacks are the filter keys' own fallbacks, each its `v1-models-<key>` reason as a literal.
+var filterFallbacks = map[string]error{
+	"checkpointType":  fallback.New("v1-models-checkpointType"),
+	"availability":    fallback.New("v1-models-availability"),
+	"user":            fallback.New("v1-models-user"),
+	"rating":          fallback.New("v1-models-rating"),
+	"fileFormats":     fallback.New("v1-models-fileFormats"),
+	"modelVersionIds": fallback.New("v1-models-modelVersionIds"),
+}
+
 // readFilter reads one of the filter keys into in (read: the key's switch is on).
 func readFilter(in *ListInput, key string, v []string) error {
-	fb := fallback.New("v1-models-" + key)
+	fb := filterFallbacks[key]
 	switch key {
 	case "checkpointType":
 		if len(v) != 1 || !checkpointTypesEnum[v[0]] {

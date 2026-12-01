@@ -219,13 +219,11 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 	if err != nil {
 		return nil, err
 	}
-	if req.Viewer != nil && in.User != "" && in.Username == "" {
-		// `user` names the listed user for a signed-in viewer: whether it is the viewer's own listing
-		// (applyAddonExclusions, the availability check) is not decided here.
-		return nil, fallback.New("v1-models-user-signed-in")
-	}
-	if in.Availability != "" && in.ownList() {
-		// searchViewer's privateListing over a caller's own list: not ported.
+	if in.Availability == "Private" && in.ownList() {
+		// searchViewer's privateListing: a narrower credential's own list with availability Private is
+		// searched as signed out (src/pages/api/v1/models/index.ts): not ported. `user` needs no such
+		// carve-out: applyAddonExclusions own-scopes on `username` alone, and the Private check below
+		// compares the listed user's id with the viewer's, as getModelsRaw does.
 		return nil, fallback.New("v1-models-availability-own-list")
 	}
 	if ownScoped(req.Viewer, in.Username) {

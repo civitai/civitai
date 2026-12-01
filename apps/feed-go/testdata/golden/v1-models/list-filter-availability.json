@@ -21,12 +21,12 @@
   "world": {
     "models": [
       {
-        "id": 5981,
-        "name": "Model 5981",
+        "id": 5801,
+        "name": "Model 5801",
         "sfwName": null,
         "coverImageId": null,
         "sfwCoverImageId": null,
-        "description": "<p>About model 5981</p>",
+        "description": "<p>About model 5801</p>",
         "sfwDescription": null,
         "allowNoCredit": true,
         "allowCommercialUse": [
@@ -54,7 +54,7 @@
         "locked": false,
         "meta": {},
         "mode": null,
-        "availability": "Unsearchable",
+        "availability": "Public",
         "rank": {
           "downloadCount": 10,
           "thumbsUpCount": 5,
@@ -64,21 +64,21 @@
           "tippedAmountCount": 0
         },
         "userId": 1001,
-        "cursorId": "1|1|5981"
+        "cursorId": "1|1|5801"
       }
     ],
     "modelData": {
-      "5981": {
-        "modelId": 5981,
+      "5801": {
+        "modelId": 5801,
         "hashes": [
-          "H5981"
+          "H5801"
         ],
         "tags": [],
         "versions": [
           {
-            "id": 6981,
+            "id": 6801,
             "index": 0,
-            "name": "v6981",
+            "name": "v6801",
             "earlyAccessTimeFrame": 0,
             "baseModel": "SDXL 1.0",
             "baseModelType": "Standard",
@@ -93,7 +93,7 @@
             "flags": 0,
             "availability": "Public",
             "nsfwLevel": 1,
-            "description": "<p>Version 6981</p>",
+            "description": "<p>Version 6801</p>",
             "trainedWords": [],
             "vaeId": null,
             "covered": false,
@@ -103,8 +103,8 @@
       }
     },
     "modelTags": {
-      "5981": {
-        "modelId": 5981,
+      "5801": {
+        "modelId": 5801,
         "tagIds": [
           11,
           12
@@ -166,21 +166,21 @@
     },
     "paidAccessGates": [],
     "paidAccess": {
-      "6981": "notFound"
+      "6801": "notFound"
     },
     "images": {
-      "6981": "notFound"
+      "6801": "notFound"
     },
     "imageTags": {},
     "files": {
-      "6981": {
-        "modelVersionId": 6981,
+      "6801": {
+        "modelVersionId": 6801,
         "files": [
           {
-            "id": 7981,
-            "url": "https://storage.example.test/models/7981.safetensors",
+            "id": 7801,
+            "url": "https://storage.example.test/models/7801.safetensors",
             "sizeKB": 12345.6789,
-            "name": "file_7981.safetensors",
+            "name": "file_7801.safetensors",
             "overrideName": null,
             "type": "Model",
             "visibility": "Public",
@@ -191,15 +191,15 @@
             "scannedAt": {
               "$date": "2026-05-04T09:30:00.000Z"
             },
-            "modelVersionId": 6981,
+            "modelVersionId": 6801,
             "hashes": [
               {
                 "type": "AutoV2",
-                "hash": "A7981"
+                "hash": "A7801"
               },
               {
                 "type": "SHA256",
-                "hash": "ABCDEF7981"
+                "hash": "ABCDEF7801"
               }
             ],
             "metadata": {
@@ -244,9 +244,9 @@
       "vaeLinked": [],
       "modelMetrics": [
         {
-          "modelId": 5981,
-          "downloadCount": 1008,
-          "thumbsUpCount": 301,
+          "modelId": 5801,
+          "downloadCount": 1004,
+          "thumbsUpCount": 303,
           "thumbsDownCount": 3,
           "commentCount": 12,
           "tippedAmountCount": 40
@@ -254,15 +254,15 @@
       ],
       "versionMetrics": [
         {
-          "modelVersionId": 6981,
-          "downloadCount": 102,
+          "modelVersionId": 6801,
+          "downloadCount": 104,
           "thumbsUpCount": 21,
           "thumbsDownCount": 1
         }
       ],
       "versionMeta": [
         {
-          "id": 6981,
+          "id": 6801,
           "meta": {}
         }
       ]
@@ -275,18 +275,18 @@
     "responseCache": {}
   },
   "redis": {
-    "packed:caches:data-for-model-2:5981": {
+    "packed:caches:data-for-model-2:5801": {
       "value": {
-        "modelId": 5981,
+        "modelId": 5801,
         "hashes": [
-          "H5981"
+          "H5801"
         ],
         "tags": [],
         "versions": [
           {
-            "id": 6981,
+            "id": 6801,
             "index": 0,
-            "name": "v6981",
+            "name": "v6801",
             "earlyAccessTimeFrame": 0,
             "baseModel": "SDXL 1.0",
             "baseModelType": "Standard",
@@ -301,7 +301,7 @@
             "flags": 0,
             "availability": "Public",
             "nsfwLevel": 1,
-            "description": "<p>Version 6981</p>",
+            "description": "<p>Version 6801</p>",
             "trainedWords": [],
             "vaeId": null,
             "covered": false,
@@ -312,11 +312,11 @@
           "$date": "2026-06-15T11:55:00.000Z"
         }
       },
-      "packed": "3gAFp21vZGVsSWTNF12maGFzaGVzkaVINTk4MaR0YWdzkKh2ZXJzaW9uc5HeABKiaWTNG0WlaW5kZXgApG5hbWWldjY5ODG0ZWFybHlBY2Nlc3NUaW1lRnJhbWUAqWJhc2VNb2RlbKhTRFhMIDEuMK1iYXNlTW9kZWxUeXBlqFN0YW5kYXJkqWNyZWF0ZWRBdNb/afcOkK50cmFpbmluZ1N0YXR1c8CrcHVibGlzaGVkQXTW/2n4YBCmc3RhdHVzqVB1Ymxpc2hlZKVmbGFncwCsYXZhaWxhYmlsaXR5plB1YmxpY6luc2Z3TGV2ZWwBq2Rlc2NyaXB0aW9uszxwPlZlcnNpb24gNjk4MTwvcD6sdHJhaW5lZFdvcmRzkKV2YWVJZMCnY292ZXJlZMKrY292ZXJlZE5leHTCqGNhY2hlZEF01v9qL+gU"
+      "packed": "3gAFp21vZGVsSWTNFqmmaGFzaGVzkaVINTgwMaR0YWdzkKh2ZXJzaW9uc5HeABKiaWTNGpGlaW5kZXgApG5hbWWldjY4MDG0ZWFybHlBY2Nlc3NUaW1lRnJhbWUAqWJhc2VNb2RlbKhTRFhMIDEuMK1iYXNlTW9kZWxUeXBlqFN0YW5kYXJkqWNyZWF0ZWRBdNb/afcOkK50cmFpbmluZ1N0YXR1c8CrcHVibGlzaGVkQXTW/2n4YBCmc3RhdHVzqVB1Ymxpc2hlZKVmbGFncwCsYXZhaWxhYmlsaXR5plB1YmxpY6luc2Z3TGV2ZWwBq2Rlc2NyaXB0aW9uszxwPlZlcnNpb24gNjgwMTwvcD6sdHJhaW5lZFdvcmRzkKV2YWVJZMCnY292ZXJlZMKrY292ZXJlZE5leHTCqGNhY2hlZEF01v9qL+gU"
     },
-    "packed:caches:model-tags:5981": {
+    "packed:caches:model-tags:5801": {
       "value": {
-        "modelId": 5981,
+        "modelId": 5801,
         "tagIds": [
           11,
           12
@@ -325,7 +325,7 @@
           "$date": "2026-06-15T11:55:00.000Z"
         }
       },
-      "packed": "3gADp21vZGVsSWTNF12mdGFnSWRzkgsMqGNhY2hlZEF01v9qL+gU"
+      "packed": "3gADp21vZGVsSWTNFqmmdGFnSWRzkgsMqGNhY2hlZEF01v9qL+gU"
     },
     "packed:caches:basic-tags:11": {
       "value": {
@@ -418,7 +418,7 @@
       },
       "packed": "3gACqG5vdEZvdW5kw6hjYWNoZWRBdNb/ai/oFA=="
     },
-    "packed:caches:paid-access:ModelVersion:6981": {
+    "packed:caches:paid-access:ModelVersion:6801": {
       "value": {
         "notFound": true,
         "cachedAt": {
@@ -427,7 +427,7 @@
       },
       "packed": "3gACqG5vdEZvdW5kw6hjYWNoZWRBdNb/ai/oFA=="
     },
-    "packed:caches:images-for-model-version-2:6981": {
+    "packed:caches:images-for-model-version-2:6801": {
       "value": {
         "notFound": true,
         "cachedAt": {
@@ -436,15 +436,15 @@
       },
       "packed": "3gACqG5vdEZvdW5kw6hjYWNoZWRBdNb/ai/oFA=="
     },
-    "packed:caches:files-for-model-version-2:6981": {
+    "packed:caches:files-for-model-version-2:6801": {
       "value": {
-        "modelVersionId": 6981,
+        "modelVersionId": 6801,
         "files": [
           {
-            "id": 7981,
-            "url": "https://storage.example.test/models/7981.safetensors",
+            "id": 7801,
+            "url": "https://storage.example.test/models/7801.safetensors",
             "sizeKB": 12345.6789,
-            "name": "file_7981.safetensors",
+            "name": "file_7801.safetensors",
             "overrideName": null,
             "type": "Model",
             "visibility": "Public",
@@ -455,15 +455,15 @@
             "scannedAt": {
               "$date": "2026-05-04T09:30:00.000Z"
             },
-            "modelVersionId": 6981,
+            "modelVersionId": 6801,
             "hashes": [
               {
                 "type": "AutoV2",
-                "hash": "A7981"
+                "hash": "A7801"
               },
               {
                 "type": "SHA256",
-                "hash": "ABCDEF7981"
+                "hash": "ABCDEF7801"
               }
             ],
             "metadata": {
@@ -477,7 +477,7 @@
           "$date": "2026-06-15T11:55:00.000Z"
         }
       },
-      "packed": "3gADrm1vZGVsVmVyc2lvbklkzRtFpWZpbGVzkd4AD6JpZM0fLaN1cmzZNGh0dHBzOi8vc3RvcmFnZS5leGFtcGxlLnRlc3QvbW9kZWxzLzc5ODEuc2FmZXRlbnNvcnOmc2l6ZUtCy0DIHNbmMfihpG5hbWW1ZmlsZV83OTgxLnNhZmV0ZW5zb3JzrG92ZXJyaWRlTmFtZcCkdHlwZaVNb2RlbKp2aXNpYmlsaXR5plB1YmxpY7BwaWNrbGVTY2FuUmVzdWx0p1N1Y2Nlc3OxcGlja2xlU2Nhbk1lc3NhZ2WxTm8gUGlja2xlIGltcG9ydHOvdmlydXNTY2FuUmVzdWx0p1N1Y2Nlc3OwdmlydXNTY2FuTWVzc2FnZcCpc2Nhbm5lZEF01v9p+GcYrm1vZGVsVmVyc2lvbklkzRtFpmhhc2hlc5LeAAKkdHlwZaZBdXRvVjKkaGFzaKVBNzk4Md4AAqR0eXBlplNIQTI1NqRoYXNoqkFCQ0RFRjc5ODGobWV0YWRhdGHeAAOmZm9ybWF0qlNhZmVUZW5zb3Kkc2l6ZaZwcnVuZWSiZnCkZnAxNqhjYWNoZWRBdNb/ai/oFA=="
+      "packed": "3gADrm1vZGVsVmVyc2lvbklkzRqRpWZpbGVzkd4AD6JpZM0eeaN1cmzZNGh0dHBzOi8vc3RvcmFnZS5leGFtcGxlLnRlc3QvbW9kZWxzLzc4MDEuc2FmZXRlbnNvcnOmc2l6ZUtCy0DIHNbmMfihpG5hbWW1ZmlsZV83ODAxLnNhZmV0ZW5zb3JzrG92ZXJyaWRlTmFtZcCkdHlwZaVNb2RlbKp2aXNpYmlsaXR5plB1YmxpY7BwaWNrbGVTY2FuUmVzdWx0p1N1Y2Nlc3OxcGlja2xlU2Nhbk1lc3NhZ2WxTm8gUGlja2xlIGltcG9ydHOvdmlydXNTY2FuUmVzdWx0p1N1Y2Nlc3OwdmlydXNTY2FuTWVzc2FnZcCpc2Nhbm5lZEF01v9p+GcYrm1vZGVsVmVyc2lvbklkzRqRpmhhc2hlc5LeAAKkdHlwZaZBdXRvVjKkaGFzaKVBNzgwMd4AAqR0eXBlplNIQTI1NqRoYXNoqkFCQ0RFRjc4MDGobWV0YWRhdGHeAAOmZm9ybWF0qlNhZmVUZW5zb3Kkc2l6ZaZwcnVuZWSiZnCkZnAxNqhjYWNoZWRBdNb/ai/oFA=="
     },
     "packed:caches:user-metric-privacy-defaults:1001": {
       "value": {

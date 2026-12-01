@@ -1038,28 +1038,50 @@ fx('fallback-list-favorites', list('favorites=false'), baseWorld(), {
 // --- writing -------------------------------------------------------------------------------------
 
 // 17. The list filters served behind FEED_GO_V1_MODELS_SERVE_FILTERS, _SERVE_AVAILABILITY and
-// _SERVE_USER. `hidePaid`: getModelsRaw's NOT EXISTS / free-version clause (publicOnly while
-// hidePrivateModels), the gated versions left off the card and its paid chip unset
-// (`world.paidAccessGateVersions`: getModelPaidAccessGates' versionIds).
+// _SERVE_USER. Every model here is an existing fixture's, byte for byte (5401 of fixture 10, 5801 of
+// fixture 14), so the cache records it packs add nothing to the corpus the msgpack benchmarks decode.
+const userModel = (w) =>
+  addModel(
+    w,
+    modelRow(5401, { type: 'Checkpoint', userId: 1002, cursorId: '1|1|5401' }),
+    [version(6401), version(6402, { index: 1, availability: 'EarlyAccess' })],
+    {
+      files: {
+        6401: [
+          file(7401, 6401, {
+            name: 'model.safetensors',
+            metadata: { format: 'SafeTensor', size: 'full', fp: 'fp16' },
+          }),
+          file(7402, 6401, {
+            name: 'model.safetensors',
+            metadata: { format: 'SafeTensor', size: 'pruned', fp: 'fp16' },
+          }),
+        ],
+        6402: [file(7403, 6402)],
+      },
+    }
+  );
+const tagModel = (w) =>
+  addModel(w, modelRow(5801, { cursorId: '1|1|5801' }), [version(6801)], {
+    files: { 6801: [file(7801, 6801)] },
+  });
+// `user` (not slugified) with `hidePaid`: the user lookup of `username || user`, hidePrivateModels off
+// (the EarlyAccess version stays, and Hide Paid's free version is not held to Public), the gated
+// version left off the card (`world.paidAccessGateVersions`: getModelPaidAccessGates' versionIds) and
+// the paid chip unset.
 {
   const w = baseWorld();
-  addModel(w, modelRow(5951, { cursorId: '1|1|5951' }), [version(6951), version(6952)], {
-    files: { 6951: [file(7951, 6951)], 6952: [file(7952, 6952)] },
-  });
-  addModel(w, modelRow(5952, { cursorId: '1|1|5952' }), [version(6953)], {
-    files: { 6953: [file(7953, 6953)] },
-  });
-  w.paidAccessGates = [5951];
-  w.paidAccessGateVersions = { 5951: [6951] };
-  fx('list-filter-hide-paid', list('hidePaid=true&limit=5'), w);
+  userModel(w);
+  w.paidAccessGates = [5401];
+  w.paidAccessGateVersions = { 5401: [6401] };
+  w.usernames['Artist Two'] = 1002;
+  fx('list-filter-user-hide-paid', list('user=Artist%20Two&hidePaid=true&limit=5'), w);
 }
 // `checkpointType` with other types (its OR of literal types), `onSale`, a repeated `fileFormats`
 // (interpolated), and a `rating` (parsed, never read by getModelsRaw).
 {
   const w = baseWorld();
-  addModel(w, modelRow(5961, { cursorId: '1|1|5961', type: 'Checkpoint' }), [version(6961)], {
-    files: { 6961: [file(7961, 6961)] },
-  });
+  tagModel(w);
   fx(
     'list-filter-checkpoint-onsale-formats',
     list(
@@ -1069,34 +1091,18 @@ fx('fallback-list-favorites', list('favorites=false'), baseWorld(), {
   );
 }
 // `modelVersionIds`: the EXISTS clause and the card's versions narrowed to the listed ones (an empty
-// part is Number('') = 0).
+// part is Number('') = 0); `user` keeps both versions visible otherwise.
 {
   const w = baseWorld();
-  addModel(w, modelRow(5971, { cursorId: '1|1|5971' }), [version(6971), version(6972)], {
-    files: { 6971: [file(7971, 6971)], 6972: [file(7972, 6972)] },
-  });
-  fx('list-filter-model-version-ids', list('modelVersionIds=6972,,99&limit=5'), w);
+  userModel(w);
+  w.usernames['Artist Two'] = 1002;
+  fx('list-filter-model-version-ids', list('user=Artist%20Two&modelVersionIds=6402,,99&limit=5'), w);
 }
 // `availability` other than Private: its clause in place of `!= 'Private'`.
 {
   const w = baseWorld();
-  addModel(w, modelRow(5981, { cursorId: '1|1|5981', availability: 'Unsearchable' }), [version(6981)], {
-    files: { 6981: [file(7981, 6981)] },
-  });
+  tagModel(w);
   fx('list-filter-availability', list('availability=Unsearchable&limit=5'), w);
-}
-// `user` (not slugified): the user lookup of `username || user`, and hidePrivateModels off (a Private
-// version shown, Hide Paid's free version not held to Public).
-{
-  const w = baseWorld();
-  addModel(
-    w,
-    modelRow(5991, { cursorId: '1|1|5991', userId: 1002 }),
-    [version(6991), version(6992, { availability: 'Private' })],
-    { files: { 6991: [file(7991, 6991)], 6992: [file(7992, 6992)] } }
-  );
-  w.usernames['Artist Two'] = 1002;
-  fx('list-filter-user', list('user=Artist%20Two&hidePaid=true&limit=5'), w);
 }
 
 

@@ -1,5 +1,5 @@
 {
-  "name": "list-filter-hide-paid",
+  "name": "list-filter-user-hide-paid",
   "now": "2026-06-15T12:00:00.000Z",
   "config": {
     "imageLocation": "https://image.example.test/golden",
@@ -12,7 +12,7 @@
   },
   "request": {
     "path": "/api/v1/models",
-    "query": "hidePaid=true&limit=5",
+    "query": "user=Artist%20Two&hidePaid=true&limit=5",
     "headers": {
       "host": "site.example.test",
       "cf-ipcountry": "US"
@@ -21,12 +21,12 @@
   "world": {
     "models": [
       {
-        "id": 5951,
-        "name": "Model 5951",
+        "id": 5401,
+        "name": "Model 5401",
         "sfwName": null,
         "coverImageId": null,
         "sfwCoverImageId": null,
-        "description": "<p>About model 5951</p>",
+        "description": "<p>About model 5401</p>",
         "sfwDescription": null,
         "allowNoCredit": true,
         "allowCommercialUse": [
@@ -35,7 +35,7 @@
         ],
         "allowDerivatives": true,
         "allowDifferentLicense": false,
-        "type": "LORA",
+        "type": "Checkpoint",
         "minor": false,
         "sfwOnly": false,
         "poi": false,
@@ -63,68 +63,22 @@
           "collectedCount": 2,
           "tippedAmountCount": 0
         },
-        "userId": 1001,
-        "cursorId": "1|1|5951"
-      },
-      {
-        "id": 5952,
-        "name": "Model 5952",
-        "sfwName": null,
-        "coverImageId": null,
-        "sfwCoverImageId": null,
-        "description": "<p>About model 5952</p>",
-        "sfwDescription": null,
-        "allowNoCredit": true,
-        "allowCommercialUse": [
-          "Image",
-          "RentCivit"
-        ],
-        "allowDerivatives": true,
-        "allowDifferentLicense": false,
-        "type": "LORA",
-        "minor": false,
-        "sfwOnly": false,
-        "poi": false,
-        "nsfw": false,
-        "nsfwLevel": 1,
-        "status": "Published",
-        "createdAt": {
-          "$date": "2026-05-01T08:00:00.000Z"
-        },
-        "lastVersionAt": {
-          "$date": "2026-06-01T10:00:00.500Z"
-        },
-        "publishedAt": {
-          "$date": "2026-05-02T08:00:00.000Z"
-        },
-        "locked": false,
-        "meta": {},
-        "mode": null,
-        "availability": "Public",
-        "rank": {
-          "downloadCount": 10,
-          "thumbsUpCount": 5,
-          "thumbsDownCount": 0,
-          "commentCount": 1,
-          "collectedCount": 2,
-          "tippedAmountCount": 0
-        },
-        "userId": 1001,
-        "cursorId": "1|1|5952"
+        "userId": 1002,
+        "cursorId": "1|1|5401"
       }
     ],
     "modelData": {
-      "5951": {
-        "modelId": 5951,
+      "5401": {
+        "modelId": 5401,
         "hashes": [
-          "H5951"
+          "H5401"
         ],
         "tags": [],
         "versions": [
           {
-            "id": 6951,
+            "id": 6401,
             "index": 0,
-            "name": "v6951",
+            "name": "v6401",
             "earlyAccessTimeFrame": 0,
             "baseModel": "SDXL 1.0",
             "baseModelType": "Standard",
@@ -139,16 +93,16 @@
             "flags": 0,
             "availability": "Public",
             "nsfwLevel": 1,
-            "description": "<p>Version 6951</p>",
+            "description": "<p>Version 6401</p>",
             "trainedWords": [],
             "vaeId": null,
             "covered": false,
             "coveredNext": false
           },
           {
-            "id": 6952,
-            "index": 0,
-            "name": "v6952",
+            "id": 6402,
+            "index": 1,
+            "name": "v6402",
             "earlyAccessTimeFrame": 0,
             "baseModel": "SDXL 1.0",
             "baseModelType": "Standard",
@@ -161,42 +115,9 @@
             },
             "status": "Published",
             "flags": 0,
-            "availability": "Public",
+            "availability": "EarlyAccess",
             "nsfwLevel": 1,
-            "description": "<p>Version 6952</p>",
-            "trainedWords": [],
-            "vaeId": null,
-            "covered": false,
-            "coveredNext": false
-          }
-        ]
-      },
-      "5952": {
-        "modelId": 5952,
-        "hashes": [
-          "H5952"
-        ],
-        "tags": [],
-        "versions": [
-          {
-            "id": 6953,
-            "index": 0,
-            "name": "v6953",
-            "earlyAccessTimeFrame": 0,
-            "baseModel": "SDXL 1.0",
-            "baseModelType": "Standard",
-            "createdAt": {
-              "$date": "2026-05-03T09:00:00.000Z"
-            },
-            "trainingStatus": null,
-            "publishedAt": {
-              "$date": "2026-05-04T09:00:00.000Z"
-            },
-            "status": "Published",
-            "flags": 0,
-            "availability": "Public",
-            "nsfwLevel": 1,
-            "description": "<p>Version 6953</p>",
+            "description": "<p>Version 6402</p>",
             "trainedWords": [],
             "vaeId": null,
             "covered": false,
@@ -206,15 +127,8 @@
       }
     },
     "modelTags": {
-      "5951": {
-        "modelId": 5951,
-        "tagIds": [
-          11,
-          12
-        ]
-      },
-      "5952": {
-        "modelId": 5952,
+      "5401": {
+        "modelId": 5401,
         "tagIds": [
           11,
           12
@@ -275,28 +189,26 @@
       "1002": "notFound"
     },
     "paidAccessGates": [
-      5951
+      5401
     ],
     "paidAccess": {
-      "6951": "notFound",
-      "6952": "notFound",
-      "6953": "notFound"
+      "6401": "notFound",
+      "6402": "notFound"
     },
     "images": {
-      "6951": "notFound",
-      "6952": "notFound",
-      "6953": "notFound"
+      "6401": "notFound",
+      "6402": "notFound"
     },
     "imageTags": {},
     "files": {
-      "6951": {
-        "modelVersionId": 6951,
+      "6401": {
+        "modelVersionId": 6401,
         "files": [
           {
-            "id": 7951,
-            "url": "https://storage.example.test/models/7951.safetensors",
+            "id": 7401,
+            "url": "https://storage.example.test/models/7401.safetensors",
             "sizeKB": 12345.6789,
-            "name": "file_7951.safetensors",
+            "name": "model.safetensors",
             "overrideName": null,
             "type": "Model",
             "visibility": "Public",
@@ -307,15 +219,47 @@
             "scannedAt": {
               "$date": "2026-05-04T09:30:00.000Z"
             },
-            "modelVersionId": 6951,
+            "modelVersionId": 6401,
             "hashes": [
               {
                 "type": "AutoV2",
-                "hash": "A7951"
+                "hash": "A7401"
               },
               {
                 "type": "SHA256",
-                "hash": "ABCDEF7951"
+                "hash": "ABCDEF7401"
+              }
+            ],
+            "metadata": {
+              "format": "SafeTensor",
+              "size": "full",
+              "fp": "fp16"
+            }
+          },
+          {
+            "id": 7402,
+            "url": "https://storage.example.test/models/7402.safetensors",
+            "sizeKB": 12345.6789,
+            "name": "model.safetensors",
+            "overrideName": null,
+            "type": "Model",
+            "visibility": "Public",
+            "pickleScanResult": "Success",
+            "pickleScanMessage": "No Pickle imports",
+            "virusScanResult": "Success",
+            "virusScanMessage": null,
+            "scannedAt": {
+              "$date": "2026-05-04T09:30:00.000Z"
+            },
+            "modelVersionId": 6401,
+            "hashes": [
+              {
+                "type": "AutoV2",
+                "hash": "A7402"
+              },
+              {
+                "type": "SHA256",
+                "hash": "ABCDEF7402"
               }
             ],
             "metadata": {
@@ -326,14 +270,14 @@
           }
         ]
       },
-      "6952": {
-        "modelVersionId": 6952,
+      "6402": {
+        "modelVersionId": 6402,
         "files": [
           {
-            "id": 7952,
-            "url": "https://storage.example.test/models/7952.safetensors",
+            "id": 7403,
+            "url": "https://storage.example.test/models/7403.safetensors",
             "sizeKB": 12345.6789,
-            "name": "file_7952.safetensors",
+            "name": "file_7403.safetensors",
             "overrideName": null,
             "type": "Model",
             "visibility": "Public",
@@ -344,52 +288,15 @@
             "scannedAt": {
               "$date": "2026-05-04T09:30:00.000Z"
             },
-            "modelVersionId": 6952,
+            "modelVersionId": 6402,
             "hashes": [
               {
                 "type": "AutoV2",
-                "hash": "A7952"
+                "hash": "A7403"
               },
               {
                 "type": "SHA256",
-                "hash": "ABCDEF7952"
-              }
-            ],
-            "metadata": {
-              "format": "SafeTensor",
-              "size": "pruned",
-              "fp": "fp16"
-            }
-          }
-        ]
-      },
-      "6953": {
-        "modelVersionId": 6953,
-        "files": [
-          {
-            "id": 7953,
-            "url": "https://storage.example.test/models/7953.safetensors",
-            "sizeKB": 12345.6789,
-            "name": "file_7953.safetensors",
-            "overrideName": null,
-            "type": "Model",
-            "visibility": "Public",
-            "pickleScanResult": "Success",
-            "pickleScanMessage": "No Pickle imports",
-            "virusScanResult": "Success",
-            "virusScanMessage": null,
-            "scannedAt": {
-              "$date": "2026-05-04T09:30:00.000Z"
-            },
-            "modelVersionId": 6953,
-            "hashes": [
-              {
-                "type": "AutoV2",
-                "hash": "A7953"
-              },
-              {
-                "type": "SHA256",
-                "hash": "ABCDEF7953"
+                "hash": "ABCDEF7403"
               }
             ],
             "metadata": {
@@ -402,7 +309,7 @@
       }
     },
     "metricPrivacy": {
-      "1001": {
+      "1002": {
         "hideModelBuzz": false,
         "hideModelDownloads": false,
         "hideModelGenerations": false
@@ -434,17 +341,9 @@
       "vaeLinked": [],
       "modelMetrics": [
         {
-          "modelId": 5951,
+          "modelId": 5401,
           "downloadCount": 1000,
-          "thumbsUpCount": 310,
-          "thumbsDownCount": 3,
-          "commentCount": 12,
-          "tippedAmountCount": 40
-        },
-        {
-          "modelId": 5952,
-          "downloadCount": 1001,
-          "thumbsUpCount": 311,
+          "thumbsUpCount": 306,
           "thumbsDownCount": 3,
           "commentCount": 12,
           "tippedAmountCount": 40
@@ -452,64 +351,56 @@
       ],
       "versionMetrics": [
         {
-          "modelVersionId": 6951,
-          "downloadCount": 100,
+          "modelVersionId": 6401,
+          "downloadCount": 103,
           "thumbsUpCount": 21,
           "thumbsDownCount": 1
         },
         {
-          "modelVersionId": 6952,
-          "downloadCount": 101,
+          "modelVersionId": 6402,
+          "downloadCount": 104,
           "thumbsUpCount": 22,
-          "thumbsDownCount": 1
-        },
-        {
-          "modelVersionId": 6953,
-          "downloadCount": 102,
-          "thumbsUpCount": 23,
           "thumbsDownCount": 1
         }
       ],
       "versionMeta": [
         {
-          "id": 6951,
+          "id": 6401,
           "meta": {}
         },
         {
-          "id": 6952,
-          "meta": {}
-        },
-        {
-          "id": 6953,
+          "id": 6402,
           "meta": {}
         }
       ]
     },
     "vaeFiles": [],
-    "usernames": {},
+    "usernames": {
+      "Artist Two": 1002
+    },
     "tagIdsByName": {},
     "blockedTags": [],
     "trainingData": [],
     "responseCache": {},
     "paidAccessGateVersions": {
-      "5951": [
-        6951
+      "5401": [
+        6401
       ]
     }
   },
   "redis": {
-    "packed:caches:data-for-model-2:5951": {
+    "packed:caches:data-for-model-2:5401": {
       "value": {
-        "modelId": 5951,
+        "modelId": 5401,
         "hashes": [
-          "H5951"
+          "H5401"
         ],
         "tags": [],
         "versions": [
           {
-            "id": 6951,
+            "id": 6401,
             "index": 0,
-            "name": "v6951",
+            "name": "v6401",
             "earlyAccessTimeFrame": 0,
             "baseModel": "SDXL 1.0",
             "baseModelType": "Standard",
@@ -524,16 +415,16 @@
             "flags": 0,
             "availability": "Public",
             "nsfwLevel": 1,
-            "description": "<p>Version 6951</p>",
+            "description": "<p>Version 6401</p>",
             "trainedWords": [],
             "vaeId": null,
             "covered": false,
             "coveredNext": false
           },
           {
-            "id": 6952,
-            "index": 0,
-            "name": "v6952",
+            "id": 6402,
+            "index": 1,
+            "name": "v6402",
             "earlyAccessTimeFrame": 0,
             "baseModel": "SDXL 1.0",
             "baseModelType": "Standard",
@@ -546,9 +437,9 @@
             },
             "status": "Published",
             "flags": 0,
-            "availability": "Public",
+            "availability": "EarlyAccess",
             "nsfwLevel": 1,
-            "description": "<p>Version 6952</p>",
+            "description": "<p>Version 6402</p>",
             "trainedWords": [],
             "vaeId": null,
             "covered": false,
@@ -559,50 +450,11 @@
           "$date": "2026-06-15T11:55:00.000Z"
         }
       },
-      "packed": "3gAFp21vZGVsSWTNFz+maGFzaGVzkaVINTk1MaR0YWdzkKh2ZXJzaW9uc5LeABKiaWTNGyelaW5kZXgApG5hbWWldjY5NTG0ZWFybHlBY2Nlc3NUaW1lRnJhbWUAqWJhc2VNb2RlbKhTRFhMIDEuMK1iYXNlTW9kZWxUeXBlqFN0YW5kYXJkqWNyZWF0ZWRBdNb/afcOkK50cmFpbmluZ1N0YXR1c8CrcHVibGlzaGVkQXTW/2n4YBCmc3RhdHVzqVB1Ymxpc2hlZKVmbGFncwCsYXZhaWxhYmlsaXR5plB1YmxpY6luc2Z3TGV2ZWwBq2Rlc2NyaXB0aW9uszxwPlZlcnNpb24gNjk1MTwvcD6sdHJhaW5lZFdvcmRzkKV2YWVJZMCnY292ZXJlZMKrY292ZXJlZE5leHTC3gASomlkzRsopWluZGV4AKRuYW1lpXY2OTUytGVhcmx5QWNjZXNzVGltZUZyYW1lAKliYXNlTW9kZWyoU0RYTCAxLjCtYmFzZU1vZGVsVHlwZahTdGFuZGFyZKljcmVhdGVkQXTW/2n3DpCudHJhaW5pbmdTdGF0dXPAq3B1Ymxpc2hlZEF01v9p+GAQpnN0YXR1c6lQdWJsaXNoZWSlZmxhZ3MArGF2YWlsYWJpbGl0eaZQdWJsaWOpbnNmd0xldmVsAatkZXNjcmlwdGlvbrM8cD5WZXJzaW9uIDY5NTI8L3A+rHRyYWluZWRXb3Jkc5CldmFlSWTAp2NvdmVyZWTCq2NvdmVyZWROZXh0wqhjYWNoZWRBdNb/ai/oFA=="
+      "packed": "3gAFp21vZGVsSWTNFRmmaGFzaGVzkaVINTQwMaR0YWdzkKh2ZXJzaW9uc5LeABKiaWTNGQGlaW5kZXgApG5hbWWldjY0MDG0ZWFybHlBY2Nlc3NUaW1lRnJhbWUAqWJhc2VNb2RlbKhTRFhMIDEuMK1iYXNlTW9kZWxUeXBlqFN0YW5kYXJkqWNyZWF0ZWRBdNb/afcOkK50cmFpbmluZ1N0YXR1c8CrcHVibGlzaGVkQXTW/2n4YBCmc3RhdHVzqVB1Ymxpc2hlZKVmbGFncwCsYXZhaWxhYmlsaXR5plB1YmxpY6luc2Z3TGV2ZWwBq2Rlc2NyaXB0aW9uszxwPlZlcnNpb24gNjQwMTwvcD6sdHJhaW5lZFdvcmRzkKV2YWVJZMCnY292ZXJlZMKrY292ZXJlZE5leHTC3gASomlkzRkCpWluZGV4AaRuYW1lpXY2NDAytGVhcmx5QWNjZXNzVGltZUZyYW1lAKliYXNlTW9kZWyoU0RYTCAxLjCtYmFzZU1vZGVsVHlwZahTdGFuZGFyZKljcmVhdGVkQXTW/2n3DpCudHJhaW5pbmdTdGF0dXPAq3B1Ymxpc2hlZEF01v9p+GAQpnN0YXR1c6lQdWJsaXNoZWSlZmxhZ3MArGF2YWlsYWJpbGl0eatFYXJseUFjY2Vzc6luc2Z3TGV2ZWwBq2Rlc2NyaXB0aW9uszxwPlZlcnNpb24gNjQwMjwvcD6sdHJhaW5lZFdvcmRzkKV2YWVJZMCnY292ZXJlZMKrY292ZXJlZE5leHTCqGNhY2hlZEF01v9qL+gU"
     },
-    "packed:caches:data-for-model-2:5952": {
+    "packed:caches:model-tags:5401": {
       "value": {
-        "modelId": 5952,
-        "hashes": [
-          "H5952"
-        ],
-        "tags": [],
-        "versions": [
-          {
-            "id": 6953,
-            "index": 0,
-            "name": "v6953",
-            "earlyAccessTimeFrame": 0,
-            "baseModel": "SDXL 1.0",
-            "baseModelType": "Standard",
-            "createdAt": {
-              "$date": "2026-05-03T09:00:00.000Z"
-            },
-            "trainingStatus": null,
-            "publishedAt": {
-              "$date": "2026-05-04T09:00:00.000Z"
-            },
-            "status": "Published",
-            "flags": 0,
-            "availability": "Public",
-            "nsfwLevel": 1,
-            "description": "<p>Version 6953</p>",
-            "trainedWords": [],
-            "vaeId": null,
-            "covered": false,
-            "coveredNext": false
-          }
-        ],
-        "cachedAt": {
-          "$date": "2026-06-15T11:55:00.000Z"
-        }
-      },
-      "packed": "3gAFp21vZGVsSWTNF0CmaGFzaGVzkaVINTk1MqR0YWdzkKh2ZXJzaW9uc5HeABKiaWTNGymlaW5kZXgApG5hbWWldjY5NTO0ZWFybHlBY2Nlc3NUaW1lRnJhbWUAqWJhc2VNb2RlbKhTRFhMIDEuMK1iYXNlTW9kZWxUeXBlqFN0YW5kYXJkqWNyZWF0ZWRBdNb/afcOkK50cmFpbmluZ1N0YXR1c8CrcHVibGlzaGVkQXTW/2n4YBCmc3RhdHVzqVB1Ymxpc2hlZKVmbGFncwCsYXZhaWxhYmlsaXR5plB1YmxpY6luc2Z3TGV2ZWwBq2Rlc2NyaXB0aW9uszxwPlZlcnNpb24gNjk1MzwvcD6sdHJhaW5lZFdvcmRzkKV2YWVJZMCnY292ZXJlZMKrY292ZXJlZE5leHTCqGNhY2hlZEF01v9qL+gU"
-    },
-    "packed:caches:model-tags:5951": {
-      "value": {
-        "modelId": 5951,
+        "modelId": 5401,
         "tagIds": [
           11,
           12
@@ -611,20 +463,7 @@
           "$date": "2026-06-15T11:55:00.000Z"
         }
       },
-      "packed": "3gADp21vZGVsSWTNFz+mdGFnSWRzkgsMqGNhY2hlZEF01v9qL+gU"
-    },
-    "packed:caches:model-tags:5952": {
-      "value": {
-        "modelId": 5952,
-        "tagIds": [
-          11,
-          12
-        ],
-        "cachedAt": {
-          "$date": "2026-06-15T11:55:00.000Z"
-        }
-      },
-      "packed": "3gADp21vZGVsSWTNF0CmdGFnSWRzkgsMqGNhY2hlZEF01v9qL+gU"
+      "packed": "3gADp21vZGVsSWTNFRmmdGFnSWRzkgsMqGNhY2hlZEF01v9qL+gU"
     },
     "packed:caches:basic-tags:11": {
       "value": {
@@ -717,7 +556,7 @@
       },
       "packed": "3gACqG5vdEZvdW5kw6hjYWNoZWRBdNb/ai/oFA=="
     },
-    "packed:caches:paid-access:ModelVersion:6951": {
+    "packed:caches:paid-access:ModelVersion:6401": {
       "value": {
         "notFound": true,
         "cachedAt": {
@@ -726,7 +565,7 @@
       },
       "packed": "3gACqG5vdEZvdW5kw6hjYWNoZWRBdNb/ai/oFA=="
     },
-    "packed:caches:paid-access:ModelVersion:6952": {
+    "packed:caches:paid-access:ModelVersion:6402": {
       "value": {
         "notFound": true,
         "cachedAt": {
@@ -735,7 +574,7 @@
       },
       "packed": "3gACqG5vdEZvdW5kw6hjYWNoZWRBdNb/ai/oFA=="
     },
-    "packed:caches:paid-access:ModelVersion:6953": {
+    "packed:caches:images-for-model-version-2:6401": {
       "value": {
         "notFound": true,
         "cachedAt": {
@@ -744,7 +583,7 @@
       },
       "packed": "3gACqG5vdEZvdW5kw6hjYWNoZWRBdNb/ai/oFA=="
     },
-    "packed:caches:images-for-model-version-2:6951": {
+    "packed:caches:images-for-model-version-2:6402": {
       "value": {
         "notFound": true,
         "cachedAt": {
@@ -753,33 +592,15 @@
       },
       "packed": "3gACqG5vdEZvdW5kw6hjYWNoZWRBdNb/ai/oFA=="
     },
-    "packed:caches:images-for-model-version-2:6952": {
+    "packed:caches:files-for-model-version-2:6401": {
       "value": {
-        "notFound": true,
-        "cachedAt": {
-          "$date": "2026-06-15T11:55:00.000Z"
-        }
-      },
-      "packed": "3gACqG5vdEZvdW5kw6hjYWNoZWRBdNb/ai/oFA=="
-    },
-    "packed:caches:images-for-model-version-2:6953": {
-      "value": {
-        "notFound": true,
-        "cachedAt": {
-          "$date": "2026-06-15T11:55:00.000Z"
-        }
-      },
-      "packed": "3gACqG5vdEZvdW5kw6hjYWNoZWRBdNb/ai/oFA=="
-    },
-    "packed:caches:files-for-model-version-2:6951": {
-      "value": {
-        "modelVersionId": 6951,
+        "modelVersionId": 6401,
         "files": [
           {
-            "id": 7951,
-            "url": "https://storage.example.test/models/7951.safetensors",
+            "id": 7401,
+            "url": "https://storage.example.test/models/7401.safetensors",
             "sizeKB": 12345.6789,
-            "name": "file_7951.safetensors",
+            "name": "model.safetensors",
             "overrideName": null,
             "type": "Model",
             "visibility": "Public",
@@ -790,15 +611,47 @@
             "scannedAt": {
               "$date": "2026-05-04T09:30:00.000Z"
             },
-            "modelVersionId": 6951,
+            "modelVersionId": 6401,
             "hashes": [
               {
                 "type": "AutoV2",
-                "hash": "A7951"
+                "hash": "A7401"
               },
               {
                 "type": "SHA256",
-                "hash": "ABCDEF7951"
+                "hash": "ABCDEF7401"
+              }
+            ],
+            "metadata": {
+              "format": "SafeTensor",
+              "size": "full",
+              "fp": "fp16"
+            }
+          },
+          {
+            "id": 7402,
+            "url": "https://storage.example.test/models/7402.safetensors",
+            "sizeKB": 12345.6789,
+            "name": "model.safetensors",
+            "overrideName": null,
+            "type": "Model",
+            "visibility": "Public",
+            "pickleScanResult": "Success",
+            "pickleScanMessage": "No Pickle imports",
+            "virusScanResult": "Success",
+            "virusScanMessage": null,
+            "scannedAt": {
+              "$date": "2026-05-04T09:30:00.000Z"
+            },
+            "modelVersionId": 6401,
+            "hashes": [
+              {
+                "type": "AutoV2",
+                "hash": "A7402"
+              },
+              {
+                "type": "SHA256",
+                "hash": "ABCDEF7402"
               }
             ],
             "metadata": {
@@ -812,17 +665,17 @@
           "$date": "2026-06-15T11:55:00.000Z"
         }
       },
-      "packed": "3gADrm1vZGVsVmVyc2lvbklkzRsnpWZpbGVzkd4AD6JpZM0fD6N1cmzZNGh0dHBzOi8vc3RvcmFnZS5leGFtcGxlLnRlc3QvbW9kZWxzLzc5NTEuc2FmZXRlbnNvcnOmc2l6ZUtCy0DIHNbmMfihpG5hbWW1ZmlsZV83OTUxLnNhZmV0ZW5zb3JzrG92ZXJyaWRlTmFtZcCkdHlwZaVNb2RlbKp2aXNpYmlsaXR5plB1YmxpY7BwaWNrbGVTY2FuUmVzdWx0p1N1Y2Nlc3OxcGlja2xlU2Nhbk1lc3NhZ2WxTm8gUGlja2xlIGltcG9ydHOvdmlydXNTY2FuUmVzdWx0p1N1Y2Nlc3OwdmlydXNTY2FuTWVzc2FnZcCpc2Nhbm5lZEF01v9p+GcYrm1vZGVsVmVyc2lvbklkzRsnpmhhc2hlc5LeAAKkdHlwZaZBdXRvVjKkaGFzaKVBNzk1Md4AAqR0eXBlplNIQTI1NqRoYXNoqkFCQ0RFRjc5NTGobWV0YWRhdGHeAAOmZm9ybWF0qlNhZmVUZW5zb3Kkc2l6ZaZwcnVuZWSiZnCkZnAxNqhjYWNoZWRBdNb/ai/oFA=="
+      "packed": "3gADrm1vZGVsVmVyc2lvbklkzRkBpWZpbGVzkt4AD6JpZM0c6aN1cmzZNGh0dHBzOi8vc3RvcmFnZS5leGFtcGxlLnRlc3QvbW9kZWxzLzc0MDEuc2FmZXRlbnNvcnOmc2l6ZUtCy0DIHNbmMfihpG5hbWWxbW9kZWwuc2FmZXRlbnNvcnOsb3ZlcnJpZGVOYW1lwKR0eXBlpU1vZGVsqnZpc2liaWxpdHmmUHVibGljsHBpY2tsZVNjYW5SZXN1bHSnU3VjY2Vzc7FwaWNrbGVTY2FuTWVzc2FnZbFObyBQaWNrbGUgaW1wb3J0c692aXJ1c1NjYW5SZXN1bHSnU3VjY2Vzc7B2aXJ1c1NjYW5NZXNzYWdlwKlzY2FubmVkQXTW/2n4ZxiubW9kZWxWZXJzaW9uSWTNGQGmaGFzaGVzkt4AAqR0eXBlpkF1dG9WMqRoYXNopUE3NDAx3gACpHR5cGWmU0hBMjU2pGhhc2iqQUJDREVGNzQwMahtZXRhZGF0Yd4AA6Zmb3JtYXSqU2FmZVRlbnNvcqRzaXplpGZ1bGyiZnCkZnAxNt4AD6JpZM0c6qN1cmzZNGh0dHBzOi8vc3RvcmFnZS5leGFtcGxlLnRlc3QvbW9kZWxzLzc0MDIuc2FmZXRlbnNvcnOmc2l6ZUtCy0DIHNbmMfihpG5hbWWxbW9kZWwuc2FmZXRlbnNvcnOsb3ZlcnJpZGVOYW1lwKR0eXBlpU1vZGVsqnZpc2liaWxpdHmmUHVibGljsHBpY2tsZVNjYW5SZXN1bHSnU3VjY2Vzc7FwaWNrbGVTY2FuTWVzc2FnZbFObyBQaWNrbGUgaW1wb3J0c692aXJ1c1NjYW5SZXN1bHSnU3VjY2Vzc7B2aXJ1c1NjYW5NZXNzYWdlwKlzY2FubmVkQXTW/2n4ZxiubW9kZWxWZXJzaW9uSWTNGQGmaGFzaGVzkt4AAqR0eXBlpkF1dG9WMqRoYXNopUE3NDAy3gACpHR5cGWmU0hBMjU2pGhhc2iqQUJDREVGNzQwMqhtZXRhZGF0Yd4AA6Zmb3JtYXSqU2FmZVRlbnNvcqRzaXplpnBydW5lZKJmcKRmcDE2qGNhY2hlZEF01v9qL+gU"
     },
-    "packed:caches:files-for-model-version-2:6952": {
+    "packed:caches:files-for-model-version-2:6402": {
       "value": {
-        "modelVersionId": 6952,
+        "modelVersionId": 6402,
         "files": [
           {
-            "id": 7952,
-            "url": "https://storage.example.test/models/7952.safetensors",
+            "id": 7403,
+            "url": "https://storage.example.test/models/7403.safetensors",
             "sizeKB": 12345.6789,
-            "name": "file_7952.safetensors",
+            "name": "file_7403.safetensors",
             "overrideName": null,
             "type": "Model",
             "visibility": "Public",
@@ -833,15 +686,15 @@
             "scannedAt": {
               "$date": "2026-05-04T09:30:00.000Z"
             },
-            "modelVersionId": 6952,
+            "modelVersionId": 6402,
             "hashes": [
               {
                 "type": "AutoV2",
-                "hash": "A7952"
+                "hash": "A7403"
               },
               {
                 "type": "SHA256",
-                "hash": "ABCDEF7952"
+                "hash": "ABCDEF7403"
               }
             ],
             "metadata": {
@@ -855,52 +708,9 @@
           "$date": "2026-06-15T11:55:00.000Z"
         }
       },
-      "packed": "3gADrm1vZGVsVmVyc2lvbklkzRsopWZpbGVzkd4AD6JpZM0fEKN1cmzZNGh0dHBzOi8vc3RvcmFnZS5leGFtcGxlLnRlc3QvbW9kZWxzLzc5NTIuc2FmZXRlbnNvcnOmc2l6ZUtCy0DIHNbmMfihpG5hbWW1ZmlsZV83OTUyLnNhZmV0ZW5zb3JzrG92ZXJyaWRlTmFtZcCkdHlwZaVNb2RlbKp2aXNpYmlsaXR5plB1YmxpY7BwaWNrbGVTY2FuUmVzdWx0p1N1Y2Nlc3OxcGlja2xlU2Nhbk1lc3NhZ2WxTm8gUGlja2xlIGltcG9ydHOvdmlydXNTY2FuUmVzdWx0p1N1Y2Nlc3OwdmlydXNTY2FuTWVzc2FnZcCpc2Nhbm5lZEF01v9p+GcYrm1vZGVsVmVyc2lvbklkzRsopmhhc2hlc5LeAAKkdHlwZaZBdXRvVjKkaGFzaKVBNzk1Mt4AAqR0eXBlplNIQTI1NqRoYXNoqkFCQ0RFRjc5NTKobWV0YWRhdGHeAAOmZm9ybWF0qlNhZmVUZW5zb3Kkc2l6ZaZwcnVuZWSiZnCkZnAxNqhjYWNoZWRBdNb/ai/oFA=="
+      "packed": "3gADrm1vZGVsVmVyc2lvbklkzRkCpWZpbGVzkd4AD6JpZM0c66N1cmzZNGh0dHBzOi8vc3RvcmFnZS5leGFtcGxlLnRlc3QvbW9kZWxzLzc0MDMuc2FmZXRlbnNvcnOmc2l6ZUtCy0DIHNbmMfihpG5hbWW1ZmlsZV83NDAzLnNhZmV0ZW5zb3JzrG92ZXJyaWRlTmFtZcCkdHlwZaVNb2RlbKp2aXNpYmlsaXR5plB1YmxpY7BwaWNrbGVTY2FuUmVzdWx0p1N1Y2Nlc3OxcGlja2xlU2Nhbk1lc3NhZ2WxTm8gUGlja2xlIGltcG9ydHOvdmlydXNTY2FuUmVzdWx0p1N1Y2Nlc3OwdmlydXNTY2FuTWVzc2FnZcCpc2Nhbm5lZEF01v9p+GcYrm1vZGVsVmVyc2lvbklkzRkCpmhhc2hlc5LeAAKkdHlwZaZBdXRvVjKkaGFzaKVBNzQwM94AAqR0eXBlplNIQTI1NqRoYXNoqkFCQ0RFRjc0MDOobWV0YWRhdGHeAAOmZm9ybWF0qlNhZmVUZW5zb3Kkc2l6ZaZwcnVuZWSiZnCkZnAxNqhjYWNoZWRBdNb/ai/oFA=="
     },
-    "packed:caches:files-for-model-version-2:6953": {
-      "value": {
-        "modelVersionId": 6953,
-        "files": [
-          {
-            "id": 7953,
-            "url": "https://storage.example.test/models/7953.safetensors",
-            "sizeKB": 12345.6789,
-            "name": "file_7953.safetensors",
-            "overrideName": null,
-            "type": "Model",
-            "visibility": "Public",
-            "pickleScanResult": "Success",
-            "pickleScanMessage": "No Pickle imports",
-            "virusScanResult": "Success",
-            "virusScanMessage": null,
-            "scannedAt": {
-              "$date": "2026-05-04T09:30:00.000Z"
-            },
-            "modelVersionId": 6953,
-            "hashes": [
-              {
-                "type": "AutoV2",
-                "hash": "A7953"
-              },
-              {
-                "type": "SHA256",
-                "hash": "ABCDEF7953"
-              }
-            ],
-            "metadata": {
-              "format": "SafeTensor",
-              "size": "pruned",
-              "fp": "fp16"
-            }
-          }
-        ],
-        "cachedAt": {
-          "$date": "2026-06-15T11:55:00.000Z"
-        }
-      },
-      "packed": "3gADrm1vZGVsVmVyc2lvbklkzRsppWZpbGVzkd4AD6JpZM0fEaN1cmzZNGh0dHBzOi8vc3RvcmFnZS5leGFtcGxlLnRlc3QvbW9kZWxzLzc5NTMuc2FmZXRlbnNvcnOmc2l6ZUtCy0DIHNbmMfihpG5hbWW1ZmlsZV83OTUzLnNhZmV0ZW5zb3JzrG92ZXJyaWRlTmFtZcCkdHlwZaVNb2RlbKp2aXNpYmlsaXR5plB1YmxpY7BwaWNrbGVTY2FuUmVzdWx0p1N1Y2Nlc3OxcGlja2xlU2Nhbk1lc3NhZ2WxTm8gUGlja2xlIGltcG9ydHOvdmlydXNTY2FuUmVzdWx0p1N1Y2Nlc3OwdmlydXNTY2FuTWVzc2FnZcCpc2Nhbm5lZEF01v9p+GcYrm1vZGVsVmVyc2lvbklkzRsppmhhc2hlc5LeAAKkdHlwZaZBdXRvVjKkaGFzaKVBNzk1M94AAqR0eXBlplNIQTI1NqRoYXNoqkFCQ0RFRjc5NTOobWV0YWRhdGHeAAOmZm9ybWF0qlNhZmVUZW5zb3Kkc2l6ZaZwcnVuZWSiZnCkZnAxNqhjYWNoZWRBdNb/ai/oFA=="
-    },
-    "packed:caches:user-metric-privacy-defaults:1001": {
+    "packed:caches:user-metric-privacy-defaults:1002": {
       "value": {
         "hideModelBuzz": false,
         "hideModelDownloads": false,
