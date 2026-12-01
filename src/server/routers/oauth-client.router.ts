@@ -1,6 +1,7 @@
 import { TRPCError } from '@trpc/server';
 import { isSystemAccountMeta } from '@civitai/auth';
 import { moderatorProcedure, protectedProcedure, publicProcedure, router } from '~/server/trpc';
+import { assertNotImpersonating } from '~/server/auth/refuse-while-impersonating';
 import { constants } from '~/server/common/constants';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { generateKey, generateSecretHash } from '~/server/utils/key-generator';
@@ -235,6 +236,7 @@ export const oauthClientRouter = router({
     .meta({ requiredScope: TokenScope.UserWrite })
     .input(createOauthClientSchema)
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "OAuth apps can't be changed while impersonating");
       await rejectSystemAccount(ctx.user.id);
       // Shown to other users on the consent screen.
       await throwOnBlockedUserContent([input.name, input.description], {
@@ -281,6 +283,7 @@ export const oauthClientRouter = router({
     .meta({ requiredScope: TokenScope.UserWrite })
     .input(updateOauthClientSchema)
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "OAuth apps can't be changed while impersonating");
       rejectAppBlockClient(input.id);
       rejectAppAssistantClient(input.id);
       const client = await findOwnedClient(ctx.user.id, { id: input.id });
@@ -319,6 +322,7 @@ export const oauthClientRouter = router({
     .meta({ requiredScope: TokenScope.UserWrite })
     .input(rotateOauthClientSecretSchema)
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "OAuth apps can't be changed while impersonating");
       rejectAppBlockClient(input.id);
       rejectAppAssistantClient(input.id);
       await findOwnedClient(ctx.user.id, { id: input.id, isConfidential: true });
@@ -360,6 +364,7 @@ export const oauthClientRouter = router({
     .meta({ requiredScope: TokenScope.UserWrite })
     .input(deleteOauthClientSchema)
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "OAuth apps can't be changed while impersonating");
       rejectAppBlockClient(input.id);
       const owned = await findOwnedClient(ctx.user.id, { id: input.id });
       rejectDeletingDisabledSelfOnlyClient(owned);
