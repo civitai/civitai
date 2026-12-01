@@ -1864,3 +1864,34 @@ describe('STANDING consent — an opted-in viewer, within their daily limit', ()
     expect(counter('system:blocks:buzz-cap:')).toBe(0);
   });
 });
+
+describe('CONSENT while impersonating', () => {
+  const as = (impersonatedBy?: number) =>
+    blocksRouter.createCaller({ ...ctx(VIEWER), impersonatedBy } as never);
+
+  describe.each([
+    {
+      name: 'consentQuoteGrant',
+      call: (c: ReturnType<typeof as>) =>
+        c.consentQuoteGrant({ kind: 'step', blockToken: 't', quoteId: SEEDED }),
+    },
+    {
+      name: 'consentQuoteGrantStanding',
+      call: (c: ReturnType<typeof as>) =>
+        c.consentQuoteGrantStanding({ blockToken: 't', quoteId: SEEDED }),
+    },
+  ])('$name', ({ call }) => {
+    it('refuses before it reads the token, granting nothing', async () => {
+      await expect(call(as(5))).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: "Buzz can't be spent while impersonating",
+      });
+      expect(h.authorize).not.toHaveBeenCalled();
+    });
+
+    it('control: the user’s own session reads the token', async () => {
+      await call(as()).catch(() => undefined);
+      expect(h.authorize).toHaveBeenCalled();
+    });
+  });
+});

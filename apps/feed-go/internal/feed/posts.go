@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"net/http"
 	"sort"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/clock"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
+	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 )
 
@@ -172,6 +174,60 @@ func (d *Deps) gallerySettings(ctx context.Context, modelID int) (*GallerySettin
 	// Not written back (the `gallery-settings` write-back off): only the hold is known, which cannot
 	// say which posts a version pins (skipped on every page) or hides. Hand back as before.
 	return nil, fallback.New("gallery-settings-miss")
+}
+
+// unmappedSortFirstPage is what the app answers to `sort: 'Random'` / `'Recently Added'` before the
+// page query, on the feed path. On a version's first page the handler fetches the pinned posts, then
+// the sponsored post, with getAllImages, which refuses either sort without a collection: `Recently
+// Added sort requires a collectionId` first thing, `Random sort requires a collectionId` only past its
+// blocked-tag check (every requested tag blocked is that call's empty page, and the next fetch runs).
+// Returned as that 400 (nodeanswer.GallerySort) when a fetch would run and refuse; nil when the page
+// decides (indexSource.serve: the mapper's 400, or an earlier refusal's empty page). The Postgres page
+// is getAllImages too (not answered here: gallery-sort-query), as is a Random first page whose
+// getAllImages call answers something else before its refusal (a username scope, an unselectable level).
+func unmappedSortFirstPage(ctx context.Context, d *Deps, in *Input, req Request, pinned []int,
+	browsingLevel int, preCap *int, allBlocked bool, inCursor Cursor, now time.Time) error {
+	if !d.Config.ImageIndexFeed {
+		return fallback.New("gallery-sort-query")
+	}
+	if !inCursor.None() || in.ModelVersionID == 0 {
+		return nil
+	}
+	random := in.UnmappedSort == "Random"
+	if random && allBlocked {
+		// Each getAllImages call returns its empty page before the refusal; so does the page.
+		return nil
+	}
+	if random && (in.UserID == 0 && in.Username != "" || browsingLevel != 0 && browsing.OnlySelectable(browsingLevel) == 0) {
+		// Ahead of the Random refusal getAllImages resolves the username (a miss is its 404) and
+		// returns an empty page for a level of unselectable bits only: left to the app.
+		return fallback.New("gallery-sort-query")
+	}
+	refuses := len(pinned) > 0
+	if !refuses {
+		var err error
+		if refuses, err = sponsoredWouldFetch(ctx, firstPageArgs{
+			promotions: d.promotions(), audience: d.Config.CreatorPromotions, viewer: req.Viewer,
+			bannedSession: req.BannedSession, modelID: in.ModelID, modelVersionID: in.ModelVersionID,
+			pinnedIDs: pinned, browsingLevel: browsingLevel, preCap: preCap, now: now,
+		}); err != nil {
+			return err
+		}
+	}
+	if !refuses {
+		return nil
+	}
+	return nodeanswer.Wrap(fallback.New("gallery-sort-collection"), nodeanswer.Answer{Kind: nodeanswer.GallerySort,
+		Status: http.StatusBadRequest, TRPCCode: "BAD_REQUEST", TRPCMessage: in.UnmappedSort + " sort requires a collectionId"})
+}
+
+// galleryFeedSort is the sort the feed query carries: the input's unmapped sort when it has one (the
+// mapper rejects it), else its sort.
+func galleryFeedSort(in *Input) string {
+	if in.UnmappedSort != "" {
+		return in.UnmappedSort
+	}
+	return in.Sort
 }
 
 // Request is one call.
@@ -393,6 +449,11 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	if in.UnmappedSort != "" {
+		if err := unmappedSortFirstPage(ctx, d, in, req, pinned, browsingLevel, preCap, allBlocked, inCursor, now); err != nil {
+			return nil, err
+		}
+	}
 	if allBlocked {
 		return empty, nil
 	}
@@ -520,7 +581,7 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 				DisableMinor:    disableMinor,
 				DisablePoi:      disablePoi,
 				ViewerID:        viewer.ID,
-				Sort:            in.Sort,
+				Sort:            galleryFeedSort(in),
 				Period:          in.Period,
 				HasGeneration:   len(in.Generation) > 0,
 				HasRemixOfID:    in.HasRemixOfID,

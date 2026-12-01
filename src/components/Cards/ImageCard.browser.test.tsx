@@ -82,6 +82,7 @@ import { IntersectionObserverProvider } from '~/components/IntersectionObserver/
 import { renderWithProviders, LOADABLE_IMAGE_DATA_URI } from '../../../test/component-setup';
 import { cleanup } from 'vitest-browser-react';
 import { MediaType } from '~/shared/utils/prisma/enums';
+import { page, userEvent } from 'vitest/browser';
 
 // The two column widths the featured/home grid lays out (HomeBlock.module.scss:
 // 336px, and 296px in the three narrower rules).
@@ -454,6 +455,7 @@ describe('ImageCard embedded in an article body', () => {
     };
     renderWithProviders(
       <IntersectionObserverProvider>
+        <div data-testid="pointer-rest" className="h-4 w-full" />
         {/* The same card at the same width, outside the article. */}
         <EmbedRow count={3}>
           <div data-testid="feed" className="w-full min-w-0">
@@ -477,6 +479,9 @@ describe('ImageCard embedded in an article body', () => {
       expect(document.querySelector('[data-testid="embed"] :is(video, img)')).not.toBeNull()
     );
     const embed = document.querySelector('[data-testid="embed"]')!;
+    // The real pointer stays wherever earlier browser tests left it. Over this card, the hover
+    // zoom (scale 1.05) lifts the media's top 6.5px above the card's.
+    await userEvent.hover(page.getByTestId('pointer-rest'));
     // Measured once the layout settles: the media and the badge load after the element mounts.
     await vi.waitFor(() => {
       const card = embed.firstElementChild!.getBoundingClientRect();

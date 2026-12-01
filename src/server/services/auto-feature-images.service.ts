@@ -2,6 +2,10 @@ import { Prisma } from '@prisma/client';
 import { dbRead, dbWrite } from '~/server/db/client';
 import type { AutoFeatureSchema } from '~/server/schema/home-block.schema';
 import { homeBlockCacheBust } from '~/server/services/home-block-cache.service';
+import {
+  readAutoFeatureExclusionFlag,
+  withoutExcluded,
+} from '~/server/services/curation-exclusion.service';
 import { getFeaturedCollectionsState } from '~/server/jobs/refresh-featured-collections-eligibility';
 import { CollectionItemStatus, HomeBlockType } from '~/shared/utils/prisma/enums';
 import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
@@ -346,7 +350,7 @@ export async function runAutoFeatureImages({
   if (eligible === null) return { reason: 'eligibility-state-missing' as const };
   if (eligible.length === 0) return { reason: 'no-eligible-collections' as const };
 
-  const [candidates, counts] = await Promise.all([
+  const [fetched, counts] = await Promise.all([
     fetchCandidates({
       collectionIds: eligible,
       targetCollectionId: config.collectionId,
@@ -358,6 +362,9 @@ export async function runAutoFeatureImages({
       autoFeatureUserId,
     }),
   ]);
+
+  const exclusionFlag = await readAutoFeatureExclusionFlag();
+  const { candidates, excluded } = await withoutExcluded(fetched, exclusionFlag);
 
   // Derived from the clock rather than stored, so a missed run doesn't park the rotation on one
   // collection: any two consecutive runs land on different offsets.
@@ -377,7 +384,10 @@ export async function runAutoFeatureImages({
     dryRun,
     windowDays: config.windowDays,
     capWindowDays: config.capWindowDays,
-    candidates: candidates.length,
+    // Before exclusion; `excluded` of them were dropped.
+    candidates: fetched.length,
+    excluded,
+    exclusionFlag,
     // What the caps were applied to, and what they refused. A short run is legitimate — the caps
     // doing their job — but it is otherwise indistinguishable from the job not running at all,
     // which is the shape of a 79-hour outage nobody noticed in August.
