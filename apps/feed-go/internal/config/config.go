@@ -562,6 +562,10 @@ type Config struct {
 	// for the rest (server.Server.AsPostsMetricsFullWait). Off, it is the `metrics-miss-failed`
 	// fallback, as before. Needs the miss computation and its ClickHouse reader.
 	AsPostsMetricsFullWait bool
+	// AsPostsFeedHydrateRetry is FEED_GO_AS_POSTS_FEED_HYDRATE_RETRY (default off): read an empty
+	// gallery feed hydrate once more after a pause (server.Server.AsPostsHydrateEmptyRetry). Off, it is
+	// the `feed-hydrate-empty` fallback, as before.
+	AsPostsFeedHydrateRetry bool
 	// MetricsFullWaitMax is FEED_GO_METRICS_FULL_WAIT_MAX (default hydrate.DefaultMetricsFullWaitMax, 4;
 	// unset, zero, negative or junk is the default): the full waits one process holds at once, each
 	// holding its request's bulkhead slot for up to 3 s. A wait past it falls back
@@ -799,6 +803,7 @@ func Load() (*Config, error) {
 	}
 	c.ClickHouseTimeout = min(time.Duration(positiveIntEnv("FEED_GO_CLICKHOUSE_TIMEOUT_MS", 2000))*time.Millisecond, c.RequestBudget/2)
 	c.MetricsLockWait = time.Duration(positiveIntEnv("FEED_GO_METRICS_LOCK_WAIT_MS", 500)) * time.Millisecond
+	c.AsPostsFeedHydrateRetry = boolEnv("FEED_GO_AS_POSTS_FEED_HYDRATE_RETRY", false)
 	if c.AsPostsMetricsFullWait = boolEnv("FEED_GO_AS_POSTS_METRICS_FULL_WAIT", false); c.AsPostsMetricsFullWait {
 		c.MetricsFullWaitMax = positiveIntEnv("FEED_GO_METRICS_FULL_WAIT_MAX", hydrate.DefaultMetricsFullWaitMax)
 	}

@@ -1011,6 +1011,8 @@ func run(log *slog.Logger) error {
 		ServeCrawlers: cfg.ServeCrawlers,
 		// FEED_GO_AS_POSTS_METRICS_FULL_WAIT: an exhausted metrics lock wait continued to Node's budget.
 		AsPostsMetricsFullWait: cfg.AsPostsMetricsFullWait && sources.Compute != nil && sources.Compute.MetricsFullWait != nil,
+		// FEED_GO_AS_POSTS_FEED_HYDRATE_RETRY: an empty gallery feed hydrate read once more after a pause.
+		AsPostsHydrateEmptyRetry: cfg.AsPostsFeedHydrateRetry,
 
 		// The fixed answers (each default off): a request-decided Node answer written here.
 		V1ModelsAnswerMethod:       cfg.V1ModelsAnswerMethod,

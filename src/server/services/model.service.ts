@@ -5380,6 +5380,7 @@ export const publishModelById = async ({
   else publishedAt = new Date();
 
   let movedPostIds: number[] = [];
+  let leftPrivateIds: number[] = [];
   const model = await dbWrite.$transaction(
     async (tx) => {
       // The caller read the meta before this: a wipe, a moderator or a scan may have written the
@@ -5456,6 +5457,14 @@ export const publishModelById = async ({
 
       if (includeVersions) {
         if (status === ModelStatus.Published) {
+          // Read before the publish below writes availability = 'Public' over it.
+          const privateVersions = await tx.$queryRaw<{ id: number }[]>`
+            SELECT id FROM "ModelVersion"
+            WHERE id IN (${Prisma.join(versionIds)}) AND "modelId" = ${id}
+              AND availability = 'Private'
+            FOR NO KEY UPDATE
+          `;
+          leftPrivateIds = privateVersions.map((v) => v.id);
           // Publish model versions with early access check. Anti-bump guard
           // for ModelVersion.publishedAt lives inside this call.
           await publishModelVersionsWithEarlyAccess({
@@ -5530,6 +5539,9 @@ export const publishModelById = async ({
     { timeout: 10000 }
   );
 
+  // First after the commit, so a later step that throws cannot drop it. The publish sweep reads posts by
+  // publishedAt and misses a post that was live before its version left Private.
+  if (leftPrivateIds.length) void queueLeftPrivateForKnights({ modelVersionIds: leftPrivateIds });
   // Flag replica-lag BEFORE any post-commit reader runs so lag-aware lookups
   // (dataForModelsCache.lookupFn, getDbWithoutLag) route to primary during the
   // replication window — otherwise a concurrent feed read can poison
@@ -6835,10 +6847,7 @@ export async function getHeldGalleryLevel(selector: ImageModelSelector) {
   if (!modelIds) return 0;
 
   const levels = await getShowcaseHeldLevels([...modelIds].map((modelId) => ({ modelId })));
-  let held: number | undefined;
-  for (const level of levels.values())
-    held = Flags.intersection(held ?? allBrowsingLevelsFlag, level);
-  return held;
+  return levels.size ? intersectLevels(levels.values()) : undefined;
 }
 
 /**

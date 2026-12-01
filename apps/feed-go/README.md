@@ -55,7 +55,11 @@ the second call the app would have made after a hand-back (`feed_go_feed_retry_t
 request budget leaves no time for that retry, the request is still handed back (`handed_back`) unless
 `FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME=true` too (default off): then a short second call
 is made first with the time left, when at least 500 ms is (`short_recovered`), and a failure of it is
-handed back as before (`short_handed_back`; DESIGN.md §14.11). With
+handed back as before (`short_handed_back`; DESIGN.md §14.11). On the gallery route a feed page
+whose ids the replica hydrates none of is the `feed-hydrate-empty` fallback unless
+`FEED_GO_AS_POSTS_FEED_HYDRATE_RETRY=true` (default off): then the same replica is read once more after
+a 150 ms pause, and a second empty read is the empty page with the feed's cursor Node answers after its
+own rescue read (`feed_go_feed_hydrate_retry_total`: `rescued`, `still_empty`, `error`). With
 `FEED_GO_SERVE_CRAWLERS=true` (default off) the three tRPC feed routes decide a crawler user agent's
 verified-crawler header as the app does (the user agent, the client address, the crawlers' published
 ranges) and compute a verified crawler's answer, instead of handing it to the app
