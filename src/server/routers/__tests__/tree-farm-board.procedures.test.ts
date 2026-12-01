@@ -58,12 +58,22 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+type Caller = ReturnType<typeof ctxFor>['caller'];
+const READS: [string, (caller: Caller) => Promise<unknown>][] = [
+  ['getLeaderboard', (c) => c.getLeaderboard({ board: 'ornaments' })],
+  ['getGoal', (c) => c.getGoal()],
+  ['getMyRanks', (c) => c.getMyRanks()],
+  ['getMyMilestones', (c) => c.getMyMilestones()],
+  ['getStarters', (c) => c.getStarters()],
+];
+
 describe('reads', () => {
-  it('is not found for a viewer the event is closed to', async () => {
+  it.each(READS)('%s is not found for a viewer the event is closed to', async (_name, read) => {
+    await expect(read(ctxFor(OUTSIDER).caller)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  it('is not found for a signed-out viewer before the event opens', async () => {
     await expect(ctxFor().caller.getStarters()).rejects.toMatchObject({ code: 'NOT_FOUND' });
-    await expect(ctxFor(OUTSIDER).caller.getStarters()).rejects.toMatchObject({
-      code: 'NOT_FOUND',
-    });
   });
 
   // A tester's preview answer must not be served from the edge to signed-out viewers.

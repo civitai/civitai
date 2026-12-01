@@ -51,6 +51,7 @@ const USERS = {
   otherEvent: 10,
   excludedFromEvents: 11,
   participationBanned: 12,
+  excludedFromLeaderboards: 13,
 };
 const TREES = { shipped: 1, line: 2, failed: 3, shippedBeforeStart: 4, otherEvent: 5 };
 const IMAGE = (tree: number) => 100 + tree;
@@ -88,6 +89,9 @@ beforeAll(async () => {
   await pg.query(`UPDATE "User" SET "bannedAt" = now() WHERE id = $1`, [USERS.banned]);
   await pg.query(`UPDATE "User" SET muted = true WHERE id = $1`, [USERS.muted]);
   await pg.query(`UPDATE "User" SET "isModerator" = true WHERE id = $1`, [USERS.moderator]);
+  await pg.query(`UPDATE "User" SET "excludeFromLeaderboards" = true WHERE id = $1`, [
+    USERS.excludedFromLeaderboards,
+  ]);
   await pg.query(`UPDATE "User" SET flags = $2 WHERE id = $1`, [
     USERS.excludedFromEvents,
     UserFlag.ExcludeFromEventPoints,
@@ -122,6 +126,7 @@ beforeAll(async () => {
     USERS.moderator,
     USERS.excludedFromEvents,
     USERS.participationBanned,
+    USERS.excludedFromLeaderboards,
   ])
     await ornament(user, TREES.shipped);
   await ornament(USERS.removedOnly, TREES.shipped, { status: 'removed' });

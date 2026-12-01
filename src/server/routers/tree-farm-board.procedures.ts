@@ -37,7 +37,6 @@ const leaderboardInput = z.object({
   limit: z.number().int().min(1).max(100).default(10),
 });
 
-// Milestone cosmetics are claimed through the existing `user.claimCosmetic`, not a procedure here.
 export const treeFarmBoardProcedures = {
   getLeaderboard: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })

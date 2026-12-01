@@ -111,7 +111,6 @@ async function keptOffOrnamentIds(tx: Prisma.TransactionClient) {
   return [...(await keptOffPlacementIds(rows))];
 }
 
-/** Trees of this event shipped since the start. */
 export const treesShippedSql = () => Prisma.sql`
   SELECT count(*)::int AS shipped FROM "EventTree"
   WHERE event = ${EVENT} AND status = 'shipped' AND "shippedAt" >= ${START}
@@ -188,7 +187,7 @@ type RungCosmetic = {
   availableQuery: string | null;
 };
 
-/** Each rung's cosmetic, by exact name: this event's Claim cosmetics only. A name matching 2+ is skipped. */
+/** A name matching 2+ cosmetics yields null; openReachedRungs logs it. */
 async function getRungCosmetics(db: typeof dbRead | typeof dbWrite = dbRead) {
   const names = TREE_FARM_MILESTONES.map((rung) => rung.cosmeticName);
   const rows = await db.$queryRaw<RungCosmetic[]>`
