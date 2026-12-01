@@ -7,6 +7,7 @@ import type { ForwardedRequestLike } from '~/server/trpc/feed-go-forwarded-heade
 import { FEED_GO_FORWARDED_HEADERS, headerValue } from '~/server/trpc/feed-go-forwarded-headers';
 import { fetchTimeoutSignal } from '~/server/utils/fetch-timeout';
 import { pickSessionCookies } from '~/server/utils/session-cookies';
+import { matchWebhookToken } from '~/server/utils/webhook-token';
 
 /**
  * The thin forwarder to the Go feed service (apps/feed-go DESIGN.md §20): what a route's handler
@@ -28,6 +29,11 @@ import { pickSessionCookies } from '~/server/utils/session-cookies';
  *   input>` with the original request's credential, session cookies, host, region, client-address,
  *   user-agent, verified-crawler and Origin/Referer headers. A result is returned decoded; the Go
  *   service's tRPC error is thrown as a `TRPCError` with the same code (so the same HTTP status).
+ * - **A `?token=` credential** (both kinds): the Go service hands back every request carrying one, so
+ *   a `?token=` the app reads as the request's credential (no Authorization header, not the webhook
+ *   token: `queryTokenBearer`) is sent as `Authorization: Bearer <token>` and every `token` pair is
+ *   dropped from the forwarded query; the other pairs are kept as written. Any other `?token=` is
+ *   passed on as received. The token is never a metric label.
  * - **Anything else** (the env unset, a timeout, a failed call, an answer that is not the route's:
  *   no `x-feed-go-served`, as the mux's own 404 of a release without the route; an envelope that does
  *   not decode) is unavailable: `SERVICE_UNAVAILABLE` (503) on tRPC, a 503 JSON body on REST. 🔴 Never
@@ -223,6 +229,48 @@ export function restForwardHeaders(
   return out;
 }
 
+/** An API key's characters: printable ASCII, no space (a key is a hex string). */
+const HEADER_SAFE_TOKEN = /^[\x21-\x7e]+$/;
+
+/**
+ * The `?token=` value to send to the Go service as `Authorization: Bearer <token>`, or undefined to
+ * leave the request as received. It mirrors the app's own reading (`readRequestBearerToken`,
+ * src/server/auth/request-bearer-token.ts): a non-empty Authorization header wins and the query is
+ * never read; otherwise the FIRST `token` value (URLSearchParams.get) is the credential, unless it is
+ * empty or the webhook token, which the app does not read as a bearer. A value that is not printable
+ * ASCII without spaces is left as received too: as a header it would not be the same credential (the
+ * header's token is its second space-separated part) or could not be sent at all. The Go service hands
+ * back any `?token=` request, so only the header form can be answered there.
+ */
+export function queryTokenBearer(
+  authorization: string | undefined,
+  firstToken: string | null | undefined
+): string | undefined {
+  if (authorization) return undefined;
+  if (!firstToken || !HEADER_SAFE_TOKEN.test(firstToken)) return undefined;
+  if (matchWebhookToken(firstToken)) return undefined;
+  return firstToken;
+}
+
+/**
+ * A raw query string's pairs as a URL's `searchParams` reads them. The leading `&` keeps the
+ * URLSearchParams constructor from stripping a leading `?`, which a URL's own query parse never does.
+ */
+function formParams(query: string): URLSearchParams {
+  return new URLSearchParams(`&${query}`);
+}
+
+/**
+ * A raw query string without its `token` pairs (every one, the key read as URLSearchParams reads it,
+ * so `%74oken` too); every other pair is kept exactly as written, in order.
+ */
+export function withoutTokenPairs(query: string): string {
+  return query
+    .split('&')
+    .filter((pair) => !pair || ![...formParams(pair).keys()].includes('token'))
+    .join('&');
+}
+
 /** What a REST route's handler receives (a NextApiRequest is one). */
 export type ForwardRestRequest = ForwardedRequestLike & {
   method?: string;
@@ -350,21 +398,26 @@ export function createFeedGoForwarder(deps: FeedGoForwarderDeps) {
   }): Promise<unknown> {
     const { procedure, req } = args;
     let target: string;
+    let bearer: string | undefined;
     try {
       const params = new URLSearchParams({
         input: JSON.stringify(superjson.serialize(args.input)),
       });
-      // A `?token=` credential on the original request is the Go service's to read, as the app read it.
+      // A `?token=` the app reads as the credential goes as `Authorization: Bearer` (queryTokenBearer),
+      // never in the query; any other `?token=` is passed on as the app received it.
       const token = req.query.token;
-      if (typeof token === 'string') params.set('token', token);
+      bearer = queryTokenBearer(
+        headerValue(req.headers.authorization),
+        Array.isArray(token) ? token[0] : token
+      );
+      if (bearer === undefined && typeof token === 'string') params.set('token', token);
       target = `/api/trpc/${procedure}?${params.toString()}`;
     } catch {
       throw unavailable(procedure, 'error');
     }
-    const sent = await forward(procedure, target, {
-      method: 'GET',
-      headers: trpcForwardHeaders(req),
-    });
+    const headers = trpcForwardHeaders(req);
+    if (bearer !== undefined) headers.authorization = `Bearer ${bearer}`;
+    const sent = await forward(procedure, target, { method: 'GET', headers });
     if (!sent.ok) throw unavailable(procedure, sent.outcome);
     const reason = headerValue(sent.res.headers[FEED_GO_HANDBACK_REASON]);
     let envelope: { result?: { data?: unknown }; error?: unknown };
@@ -432,7 +485,21 @@ export function createFeedGoForwarder(deps: FeedGoForwarderDeps) {
     }
     const headers = restForwardHeaders(req.headers);
     if (body) headers['content-length'] = String(body.length);
-    const sent = await forward(route, req.url ?? '/', { method, headers, body });
+    let target = req.url ?? '/';
+    const queryAt = target.indexOf('?');
+    if (queryAt !== -1) {
+      const query = target.slice(queryAt + 1);
+      const bearer = queryTokenBearer(
+        headerValue(req.headers.authorization),
+        formParams(query).get('token')
+      );
+      if (bearer !== undefined) {
+        headers.authorization = `Bearer ${bearer}`;
+        const kept = withoutTokenPairs(query);
+        target = target.slice(0, queryAt) + (kept ? `?${kept}` : '');
+      }
+    }
+    const sent = await forward(route, target, { method, headers, body });
     if (!sent.ok) {
       record(route, sent.outcome);
       return writeUnavailable(res);

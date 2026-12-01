@@ -11,6 +11,7 @@ import type { AddressInfo } from 'node:net';
 import { TRPCError } from '@trpc/server';
 import superjson from 'superjson';
 import { describe, expect, it, vi } from 'vitest';
+import { resetEnv, setEnv } from '~/__tests__/mocks/env.mock';
 import type { FeedGoForwardOutcome } from '~/server/prom/feed-go-forwarder.metrics';
 import type {
   FeedGoForwarderConfig,
@@ -26,6 +27,8 @@ import {
   servedOutcome,
   readFeedGoForwarderConfig,
 } from '~/server/trpc/feed-go-forwarder';
+
+type QueryLike = Partial<Record<string, string | string[]>>;
 
 const BASE = 'http://feed-go.test:8080';
 const UNAVAILABLE = 'This service is temporarily unavailable — please retry.';
@@ -156,17 +159,103 @@ describe('callTrpc', () => {
     });
   });
 
-  it('carries a ?token= credential to the Go route as the app received it', async () => {
-    const { fwd, send, call } = harness();
-    send.mockResolvedValueOnce(
-      goAnswer(200, JSON.stringify({ result: { data: superjson.serialize({}) } }))
-    );
-    await fwd.callTrpc({
-      procedure: 'model.getAll',
-      input: {},
-      req: { headers: {}, query: { token: 'k' } },
+  describe('a ?token= credential', () => {
+    async function forwarded(req: { headers: Record<string, string>; query: QueryLike }) {
+      const h = harness();
+      h.send.mockResolvedValueOnce(
+        goAnswer(200, JSON.stringify({ result: { data: superjson.serialize({}) } }))
+      );
+      await h.fwd.callTrpc({ procedure: 'model.getAll', input: { limit: 3 }, req });
+      return h;
+    }
+    const INPUT = 'input=%7B%22json%22%3A%7B%22limit%22%3A3%7D%7D';
+
+    it('is sent as Authorization: Bearer, never in the query, without an Authorization header', async () => {
+      const { call, records } = await forwarded({
+        headers: { host: 'civitai.example' },
+        query: { token: 'abc123', trpc: 'model.getAll' },
+      });
+      expect(call().url).toBe(`http://feed-go.test:8080/api/trpc/model.getAll?${INPUT}`);
+      expect(call().headers).toEqual({
+        host: 'civitai.example',
+        origin: 'https://civitai.example',
+        authorization: 'Bearer abc123',
+        'x-feed-go-no-handback': '1',
+      });
+      expect(records).toEqual([['model.getAll', 'served', undefined]]);
     });
-    expect(new URL(call().url).searchParams.get('token')).toBe('k');
+
+    it('is the FIRST token value, as the app reads it; every one is dropped', async () => {
+      const { call } = await forwarded({ headers: {}, query: { token: ['first', 'second'] } });
+      expect(call().url).toBe(`http://feed-go.test:8080/api/trpc/model.getAll?${INPUT}`);
+      expect(call().headers.authorization).toBe('Bearer first');
+    });
+
+    it('leaves the request as today when an Authorization header is present (the header wins)', async () => {
+      const { call } = await forwarded({
+        headers: { authorization: 'Bearer header-key' },
+        query: { token: 'query-key' },
+      });
+      expect(call().url).toBe(
+        `http://feed-go.test:8080/api/trpc/model.getAll?${INPUT}&token=query-key`
+      );
+      expect(call().headers.authorization).toBe('Bearer header-key');
+    });
+
+    it('adds nothing for an empty ?token=', async () => {
+      const { call } = await forwarded({ headers: {}, query: { token: '' } });
+      expect(call().url).toBe(`http://feed-go.test:8080/api/trpc/model.getAll?${INPUT}&token=`);
+      expect(call().headers.authorization).toBeUndefined();
+    });
+
+    it('adds nothing when the first value is empty (`?token=&token=k` is no credential to the app)', async () => {
+      const { call } = await forwarded({ headers: {}, query: { token: ['', 'k'] } });
+      expect(call().url).toBe(`http://feed-go.test:8080/api/trpc/model.getAll?${INPUT}`);
+      expect(call().headers.authorization).toBeUndefined();
+    });
+
+    it('is not sent as a bearer when it is the webhook token', async () => {
+      setEnv({ WEBHOOK_TOKEN: 'hook-secret-7f3a' });
+      try {
+        const { call } = await forwarded({ headers: {}, query: { token: 'hook-secret-7f3a' } });
+        expect(call().url).toBe(
+          `http://feed-go.test:8080/api/trpc/model.getAll?${INPUT}&token=hook-secret-7f3a`
+        );
+        expect(call().headers.authorization).toBeUndefined();
+      } finally {
+        resetEnv();
+      }
+    });
+
+    it('is never a metric label', async () => {
+      const h = harness();
+      h.send.mockResolvedValueOnce(
+        goAnswer(503, goError('SERVICE_UNAVAILABLE', 503, 'model.getAll', 'x'), {
+          'x-feed-go-handback-reason': 'bearer-key-cache-miss',
+        })
+      );
+      const recorded: unknown[][] = [];
+      const observed: unknown[][] = [];
+      const fwd = createFeedGoForwarder({
+        config: { base: new URL(BASE) },
+        send: h.send,
+        record: (route, outcome, reason) => recorded.push([route, outcome, reason]),
+        observeCall: (route, outcome, seconds) => observed.push([route, outcome, seconds]),
+      });
+      await expect(
+        fwd.callTrpc({
+          procedure: 'model.getAll',
+          input: {},
+          req: { headers: {}, query: { token: 'tok-9d2e' } },
+        })
+      ).rejects.toBeInstanceOf(TRPCError);
+      expect(h.call().headers.authorization).toBe('Bearer tok-9d2e');
+      expect(recorded).toEqual([['model.getAll', 'handed_back', 'bearer-key-cache-miss']]);
+      expect(observed.map(([route, outcome]) => [route, outcome])).toEqual([
+        ['model.getAll', 'answered'],
+      ]);
+      expect(JSON.stringify([recorded, observed])).not.toContain('tok-9d2e');
+    });
   });
 
   it("throws the Go service's own tRPC error with the same code", async () => {
@@ -387,6 +476,105 @@ describe('serveRest', () => {
         'retry-after': '2',
       });
     }
+  });
+
+  describe('a ?token= credential', () => {
+    async function forwarded(url: string, headers: Record<string, string> = {}) {
+      const h = harness();
+      h.send.mockResolvedValueOnce(goAnswer(200, '{"items":[]}'));
+      const { res } = recorder();
+      await h.fwd.serveRest({
+        route: 'v1-models',
+        req: { method: 'GET', url, headers: { host: 'civitai.example', ...headers }, query: {} },
+        res,
+      });
+      return h;
+    }
+
+    it('is sent as Authorization: Bearer and dropped from the query; other pairs kept as written', async () => {
+      const { call, records } = await forwarded(
+        '/api/v1/models?limit=3&token=abc123&query=a+b%20c&tag=x%2Fy&token=second'
+      );
+      expect(call().url).toBe(
+        'http://feed-go.test:8080/api/v1/models?limit=3&query=a+b%20c&tag=x%2Fy'
+      );
+      expect(call().headers).toEqual({
+        host: 'civitai.example',
+        authorization: 'Bearer abc123',
+        'x-feed-go-no-handback': '1',
+      });
+      expect(records).toEqual([['v1-models', 'served', undefined]]);
+    });
+
+    it('drops an escaped `token` key too, and the `?` when nothing else is left', async () => {
+      const { call } = await forwarded('/api/v1/models?%74oken=abc123');
+      expect(call().url).toBe('http://feed-go.test:8080/api/v1/models');
+      expect(call().headers.authorization).toBe('Bearer abc123');
+    });
+
+    it('leaves the request as today when an Authorization header is present (the header wins)', async () => {
+      const { call } = await forwarded('/api/v1/models?limit=3&token=query-key', {
+        authorization: 'Bearer header-key',
+      });
+      expect(call().url).toBe('http://feed-go.test:8080/api/v1/models?limit=3&token=query-key');
+      expect(call().headers.authorization).toBe('Bearer header-key');
+    });
+
+    it('adds nothing for an empty ?token=', async () => {
+      const { call } = await forwarded('/api/v1/models?limit=3&token=');
+      expect(call().url).toBe('http://feed-go.test:8080/api/v1/models?limit=3&token=');
+      expect(call().headers.authorization).toBeUndefined();
+    });
+
+    it('adds nothing when the first value is empty (`?token=&token=k` is no credential to the app)', async () => {
+      const { call } = await forwarded('/api/v1/models?token=&token=k');
+      expect(call().url).toBe('http://feed-go.test:8080/api/v1/models?token=&token=k');
+      expect(call().headers.authorization).toBeUndefined();
+    });
+
+    it('is not sent as a bearer when it is the webhook token', async () => {
+      setEnv({ WEBHOOK_TOKEN: 'hook-secret-7f3a' });
+      try {
+        const { call } = await forwarded('/api/v1/models?token=hook-secret-7f3a');
+        expect(call().url).toBe('http://feed-go.test:8080/api/v1/models?token=hook-secret-7f3a');
+        expect(call().headers.authorization).toBeUndefined();
+      } finally {
+        resetEnv();
+      }
+    });
+
+    it('is not sent as a bearer when a header could not carry it as the same credential', async () => {
+      const { call } = await forwarded('/api/v1/models?token=a%20b');
+      expect(call().url).toBe('http://feed-go.test:8080/api/v1/models?token=a%20b');
+      expect(call().headers.authorization).toBeUndefined();
+    });
+
+    it('is never a metric label', async () => {
+      const h = harness();
+      h.send.mockResolvedValueOnce(
+        goAnswer(503, '{"error":"x"}', { 'x-feed-go-handback-reason': 'bearer-key-cache-miss' })
+      );
+      const recorded: unknown[][] = [];
+      const observed: unknown[][] = [];
+      const fwd = createFeedGoForwarder({
+        config: { base: new URL(BASE) },
+        send: h.send,
+        record: (route, outcome, reason) => recorded.push([route, outcome, reason]),
+        observeCall: (route, outcome, seconds) => observed.push([route, outcome, seconds]),
+      });
+      const { res } = recorder();
+      await fwd.serveRest({
+        route: 'v1-models',
+        req: { method: 'GET', url: '/api/v1/models?token=tok-9d2e', headers: {}, query: {} },
+        res,
+      });
+      expect(h.call().headers.authorization).toBe('Bearer tok-9d2e');
+      expect(recorded).toEqual([['v1-models', 'handed_back', 'bearer-key-cache-miss']]);
+      expect(observed.map(([route, outcome]) => [route, outcome])).toEqual([
+        ['v1-models', 'answered'],
+      ]);
+      expect(JSON.stringify([recorded, observed])).not.toContain('tok-9d2e');
+    });
   });
 });
 
