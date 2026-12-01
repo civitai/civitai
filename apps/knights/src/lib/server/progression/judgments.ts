@@ -49,7 +49,6 @@ export type Judgment = {
   close: boolean;
   /** A failed skill check that cost the player a smite. */
   smite: boolean;
-  /** A failed skill check whose smite a held shield blocked. */
   shielded: boolean;
   status: JudgmentStatus;
   xp: number;

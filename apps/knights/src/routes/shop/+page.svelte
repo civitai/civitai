@@ -107,7 +107,7 @@
       : card.kind === 'membership'
       ? 'One week of membership perks added to your Civitai account.'
       : card.kind === 'shield'
-      ? 'A shield is added. It is used up automatically on a missed day or a failed skill check.'
+      ? 'A shield is added. It is used up automatically to keep your streak through one missed day, or to block the smite of a failed skill check.'
       : `${count(card.buzz ?? 0)} Buzz sent to your Civitai wallet.`;
     if (!reducedMotion() && from !== to) floater = { amount: from - to, key: Date.now() };
     skipped = false;
@@ -243,7 +243,7 @@
     {#if shields.length > 0}
       <div class="section-head">
         <h2 class="eyebrow">Shields</h2>
-        <p class="refresh">Kept until used</p>
+        <p class="refresh">Kept until used, up to your rank's limit</p>
       </div>
       <div class="shields">
         {#each shields as card, i (card.id)}

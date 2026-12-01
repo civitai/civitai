@@ -4,10 +4,10 @@ import { isoWeekStart, utcDay } from '../daily/days';
 
 type Executor = Kysely<DB> | Transaction<DB>;
 
-/** The ISO week (its Monday, UTC) a shield purchase made at `now` counts against; stored in the purchase's grant. */
+/** The ISO week a shield purchase counts against; stored as `grant.week` and matched by `boughtShieldThisWeek`. */
 export const shieldWeekOf = (now: Date) => isoWeekStart(utcDay(now));
 
-/** The shop sells each player one shield per ISO week (Monday UTC); a failed purchase does not count. */
+/** One shield per ISO week; a failed purchase does not count. */
 export async function boughtShieldThisWeek(
   db: Executor,
   playerId: number,

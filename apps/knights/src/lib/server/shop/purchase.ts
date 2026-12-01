@@ -177,7 +177,7 @@ export async function buyItem(
       return refuse('has-membership');
     }
 
-    // One cap for granted and bought shields: buying at it would buy nothing. Checked before the gold.
+    // Before the gold check: at the cap a purchase would buy nothing.
     const shieldHolder = { playerId, rank: player.rankType, now };
     if (item.kind === 'shield') {
       const { shields } = await lockShields(trx, shieldHolder);
@@ -197,7 +197,6 @@ export async function buyItem(
         : item.kind === 'shield'
         ? { shields: 1, week: shieldWeekOf(now) }
         : { tier: item.tier, days: item.days };
-    // Granted in the purchase's own transaction: nothing downstream to wait for.
     const grantedNow = item.kind === 'cosmetic' || item.kind === 'shield';
 
     let conversionId: number | null = null;
@@ -234,7 +233,6 @@ export async function buyItem(
       })
       .returningAll()
       .executeTakeFirstOrThrow();
-    // One clock for both stamps: a cosmetic or shield is granted in the instant it is bought.
     if (grantedNow) {
       purchase = await trx
         .updateTable('KnightsShopPurchase')
@@ -261,7 +259,7 @@ export async function buyItem(
         })
         .execute();
     }
-    // Under the row lock taken above, so the cap it re-checks still holds.
+    // Under the NewOrderPlayer lock taken above.
     if (item.kind === 'shield') await grantShield(trx, shieldHolder);
     return { purchase, replayed: false, held: false };
   });

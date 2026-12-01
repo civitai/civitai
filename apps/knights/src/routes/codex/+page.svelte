@@ -207,12 +207,14 @@
           {facts.watch.startingShields} shield and get one more each week. Unused shields stack up to your
           rank's limit: {facts.watch.shieldCaps.Knight} as a Knight, {facts.watch.shieldCaps.Templar} as a
           Templar, {facts.watch.shieldCaps.Paladin} as a Paladin. Below your limit you can also buy one in the
-          shop, one a week; a bought shield is kept until it is used.
+          shop, one a week; a bought shield stays until it is used, unless your rank drops or you restart your career,
+          which trims your shields to the new limit.
         </p>
         <p>
           A shield is used up automatically, either way: it keeps your streak when you miss exactly one day
-          (miss two or more and the streak resets), and it blocks the smite when you fail a skill check. Only
-          the game's own smites can be blocked; a moderator's never can.
+          (miss two or more and the streak resets), and it blocks the smite when you fail a skill check. Only a
+          failed skill check's smite can be blocked; other smites, such as an Acolyte's for too many wrong answers or
+          one a moderator gives, never are.
         </p>
         <p>
           Reach a streak of {facts.watch.badgeStreaks.join(', ')} days and you earn a Vigil badge for it, once

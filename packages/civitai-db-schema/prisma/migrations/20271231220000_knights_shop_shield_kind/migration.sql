@@ -1,8 +1,5 @@
--- Lets the Knights gold shop sell a shield: a `shield` item carries no Buzz, cosmetic, membership tier or length. A bought
--- shield is added to "KnightsPlayer".shields under the player's rank cap (apps/knights `shieldCapFor`).
---
--- Apply MANUALLY, per environment, before deploying the Knights release that sells shields. Re-runnable. The table holds a
--- few dozen catalog rows, so re-checking the constraint under its lock is instant.
+-- Apply MANUALLY, per environment, before deploying the Knights release that sells shields: the old CHECK rejects
+-- kind = 'shield'. Re-runnable. The catalog table is small, so re-checking the constraint under its lock is brief.
 
 BEGIN;
 

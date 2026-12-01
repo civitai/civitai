@@ -16,10 +16,7 @@ export const newPlayerState = (today: Day): StreakState => ({
   shieldWeek: isoWeekStart(today),
 });
 
-/**
- * Granted lazily when a new ISO week is first seen, one per week that passed, never above `cap` (the rank's,
- * `shieldCapFor`). Shields above the cap, left by a rank that dropped, are trimmed to it.
- */
+/** Lazy grant: one per elapsed ISO week, capped at `cap`; a count above it (rank dropped) is trimmed down. */
 export function grantWeeklyShield(state: StreakState, today: Day, cap: number): StreakState {
   const week = isoWeekStart(today);
   const weeks = Math.floor(daysBetween(state.shieldWeek, week) / 7);

@@ -49,7 +49,6 @@ export const newShopItemSchema = z.discriminatedUnion(
         'Memberships are sold one week at a time.'
       ),
     }),
-    // One shield, added to the player's held shields under their rank's cap.
     z.object({ kind: z.literal('shield'), ...settings }),
   ],
   { error: 'Pick what the item is.' }

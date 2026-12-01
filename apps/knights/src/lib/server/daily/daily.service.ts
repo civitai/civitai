@@ -100,8 +100,8 @@ export async function ensureKeeper(trx: Executor, playerId: number, today: Day) 
 }
 
 /**
- * The player's shields after the week's grant, capped by their rank, under the KnightsPlayer row lock. Lock the player's
- * NewOrderPlayer row first, the order the vote path takes them. Write a change back with `saveShields`.
+ * Shields after the week's grant, under the KnightsPlayer row lock. Lock the player's NewOrderPlayer row first, as the
+ * vote path does. Persist with `saveShields`.
  */
 export async function lockShields(
   trx: Executor,
@@ -113,7 +113,7 @@ export async function lockShields(
   return grantWeeklyShield(stored, today, shieldCapFor(rank));
 }
 
-/** The shields the player holds now, after the week's grant, capped by their rank. Reads without a lock. */
+/** Shields held now, after the week's grant. No lock. */
 export async function heldShields(
   db: Executor,
   { playerId, rank, now }: { playerId: number; rank: string; now: Date }
@@ -131,7 +131,7 @@ export async function saveShields(trx: Executor, playerId: number, state: Streak
     .execute();
 }
 
-/** Adds one bought shield; false at the rank's cap. Same lock order as `lockShields`. */
+/** Adds one bought shield; false at the rank's cap. */
 export async function grantShield(
   trx: Executor,
   player: { playerId: number; rank: string; now: Date }
@@ -142,7 +142,7 @@ export async function grantShield(
   return true;
 }
 
-/** Spends one shield to block a game-issued smite. False when none is held. Same lock order as `lockShields`. */
+/** Spends one shield to block a failed skill check's smite. False when none is held. */
 export async function spendShield(
   trx: Executor,
   player: { playerId: number; rank: string; now: Date }
@@ -249,7 +249,6 @@ export type DailyStatus = {
   watch: string;
 };
 
-/** Whether the player completed the Watch of `day` in this career. */
 async function watchedOn(db: Executor, playerId: number, day: Day, startAt: Date) {
   const row = await db
     .selectFrom('KnightsPlayerDay')
@@ -282,7 +281,7 @@ export async function getDailyStatus(
   const goldCap = dailyGoldCapFor(rank, level);
   const goldRecorded = row?.goldRecorded ?? 0;
   const streak = liveStreak(state, today, cap);
-  // A streak past 1 that skipped yesterday can only have been kept by a shield.
+  // Derived, not stored: a streak of 2+ with no Watch yesterday means a shield covered the gap.
   const shieldKeptStreak =
     watchDone && streak >= 2 && !(await watchedOn(db, playerId, addDays(today, -1), startAt));
 

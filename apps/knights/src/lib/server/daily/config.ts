@@ -8,11 +8,11 @@ export const DAILY = {
   /** Paid as earned gold for a completed Watch, times the streak (capped by `streakCap`). */
   watchBonusGold: 2000,
   streakCap: 7,
-  /** Shields a new player starts with; one more is granted per ISO week, up to their rank's cap. */
+  /** Shields a new player starts with. */
   startingShields: 1,
 } as const;
 
-/** Most shields a rank can hold, granted and bought alike. Inquisitors do not play the daily loop. */
+/** Most shields a rank can hold, granted and bought alike. */
 export const SHIELD_CAP_BY_RANK: Record<Rank, number> = {
   Acolyte: 1,
   Knight: 1,

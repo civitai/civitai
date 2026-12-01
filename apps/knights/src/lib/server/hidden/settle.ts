@@ -21,7 +21,6 @@ export type CheckOutcome = {
   playerId: number;
   verdict: 'correct' | 'failed' | 'inconclusive';
   /** `close`: one level off the known answer, graded inconclusive (`isCloseAnswer`). */
-  /** `shielded`: a smite a held shield blocked. */
   consequence: 'warning' | 'smite' | 'shielded' | 'close' | null;
   smites: number;
 };
@@ -191,7 +190,8 @@ export async function gradeHiddenVotes(
       .executeTakeFirstOrThrow();
     const known_ = known.get(-v.itemId) as string;
     const smites = Number(n) >= 1 || isSevereUnderRating(v.answer, known_, settings.severeDistance);
-    // Only this game smite can be blocked: a moderator's is written by the main app and never passes through here.
+    // Only a failed skill check's smite can be blocked: an Acolyte's wrong-answer smite and every smite the main app
+    // writes (a moderator's, the abuse scan's) never pass through here.
     const shielded =
       smites &&
       (await spendShield(trx, { playerId: v.playerId, rank: rankOf.get(v.playerId) ?? '', now }));

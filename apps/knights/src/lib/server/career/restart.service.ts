@@ -7,7 +7,8 @@ import { dismissResetNotice } from '../smites/smites.service';
 
 /**
  * A player's own career restart. Mirrors the main app's `resetPlayer` (`new-order.service.ts`): Acolyte, no XP,
- * unconverted gold forfeited, active smites cleansed, shields trimmed to an Acolyte's cap, and `startAt` moved, which is what voids earlier votes and so their fervor. The shared `fervor` column is the original game's, so it is not written.
+ * unconverted gold forfeited, active smites cleansed, and `startAt` moved, which is what voids earlier votes and so their fervor. The shared `fervor` column is the original game's, so it is not written.
+ * Knights-only: shields are trimmed to an Acolyte's cap.
  * `startAt` comes from the database clock under the player row lock, the same ordering conversions rely on.
  */
 export async function restartCareer(

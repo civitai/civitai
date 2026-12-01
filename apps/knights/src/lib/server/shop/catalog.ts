@@ -57,7 +57,6 @@ export type ShopCard = {
   /** How an avatar frame sits around the avatar, so the try-on preview places it as the main site does. */
   frameFit: FrameFit | null;
   heldUses: number | null;
-  /** For a shield: how many the player holds now, and their rank's cap. */
   shields: { held: number; cap: number } | null;
 };
 
@@ -128,7 +127,7 @@ export async function loadShop(
     const cosmetic = cosmetics.find((row) => row.id === item.cosmeticId);
     // An item whose cosmetic row is gone cannot be granted, so it is not shown.
     if (item.kind === 'cosmetic' && !cosmetic) return [];
-    // A rank that holds no shields (Inquisitors) is not offered one.
+    // Cap 0: nothing to buy.
     if (item.kind === 'shield' && shieldCap === 0) return [];
     const held = owned.filter((row) => row.cosmeticId === item.cosmeticId);
     const isSticker = cosmetic?.type === 'Sticker';
