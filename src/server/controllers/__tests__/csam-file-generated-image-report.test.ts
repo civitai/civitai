@@ -115,6 +115,19 @@ describe('a generated-image report with no file URL', () => {
     expect(softDeleteUser).not.toHaveBeenCalled();
   });
 
+  it('files when a job has a blank URL beside a real one', async () => {
+    orchestratorAnswers(200);
+
+    await expect(
+      fileWith({
+        generatedImages: [
+          { jobId: 'job-1', blobs: [{ url: '' }, { url: 'https://orchestrator.test/blob-1' }] },
+        ],
+      })
+    ).resolves.toBeDefined();
+    expect(createCsamReport).toHaveBeenCalledTimes(1);
+  });
+
   it('files when one job of several has a file URL', async () => {
     orchestratorAnswers(200);
 
