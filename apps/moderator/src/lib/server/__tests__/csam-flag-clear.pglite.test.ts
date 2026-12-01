@@ -84,6 +84,9 @@ const USERS: Record<string, { id: number; bannedAt?: boolean; meta?: string }> =
   chargebackBanNoNotes: { id: 128, bannedAt: true, meta: ban('Chargeback') },
   mismatch: { id: 140 },
   reportedImage: { id: 150 },
+  reportedImageBare: { id: 152 },
+  reportedImageBareString: { id: 153 },
+  reportedImageStringId: { id: 154 },
   otherImageReported: { id: 151 },
   notedByPattern: { id: 160, bannedAt: true, meta: ban('Other', 'zzfixturenote') },
   otherBanUnset: { id: 161, bannedAt: true, meta: ban('Other', 'spam') },
@@ -134,6 +137,11 @@ beforeAll(async () => {
     -- Names nobody this suite owns, and lists one of 150's removed images.
     INSERT INTO "CsamReport" ("userId", "reportSentAt", "details", "images") VALUES
       (-1, NULL, '{}', '[{"id": 1501, "fileId": "f1"}]');
+    -- The other forms a report may list an image in: a bare id, a bare string id, a string id.
+    INSERT INTO "CsamReport" ("userId", "reportSentAt", "details", "images") VALUES
+      (-1, NULL, '{}', '[1521]'),
+      (-1, NULL, '{}', '["1531"]'),
+      (-1, NULL, '{}', '[{"id": "1541"}]');
     -- 151's only listed image is one the clear does not touch. The rest are shapes no job writes,
     -- ids past int range among them, which every lookup must read past.
     INSERT INTO "CsamReport" ("userId", "reportSentAt", "details", "images") VALUES
@@ -220,6 +228,9 @@ const HELD = [
   'minorTrainingBan',
   'noReasonBan',
   'reportedImage',
+  'reportedImageBare',
+  'reportedImageBareString',
+  'reportedImageStringId',
 ];
 
 describe('a held user', () => {

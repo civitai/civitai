@@ -231,6 +231,35 @@ type Config struct {
 	// `image.getInfinite` request with `postIds` (feed.InfinitePorts). Off, such a request is the
 	// `input-postIds` fallback, as before the port.
 	InfiniteServeInputPostIDs bool
+	// InfiniteServeInputNotPublished is FEED_GO_INFINITE_SERVE_INPUT_NOT_PUBLISHED (default off): compute an
+	// `image.getInfinite` request with a truthy `notPublished` (the unpublished view; the feed mapper's `visibility=unpublished`) (feed.InfinitePorts.NotPublished). Off, such a request is the
+	// `input-notPublished` fallback, as before the port.
+	InfiniteServeInputNotPublished bool
+	// InfiniteServeInputScheduled is FEED_GO_INFINITE_SERVE_INPUT_SCHEDULED (default off): compute an
+	// `image.getInfinite` request with a truthy `scheduled` (the viewer's own scheduled posts; the feed mapper's `visibility=scheduled`) (feed.InfinitePorts.Scheduled). Off, such a request is the
+	// `input-scheduled` fallback, as before the port.
+	InfiniteServeInputScheduled bool
+	// InfiniteServeInputJumpTo is FEED_GO_INFINITE_SERVE_INPUT_JUMP_TO (default off): compute an
+	// `image.getInfinite` request with `jumpTo` (a creator's chronological feed started at a month) (feed.InfinitePorts.JumpTo). Off, such a request is the
+	// `input-jumpTo` fallback, as before the port.
+	InfiniteServeInputJumpTo bool
+	// InfiniteServeInputIncludeBaseModel is FEED_GO_INFINITE_SERVE_INPUT_INCLUDE_BASE_MODEL (default off): compute an
+	// `image.getInfinite` request with `includeBaseModel` (each image's resources from imageResourcesCache) (feed.InfinitePorts.IncludeBaseModel). Off, such a request is the
+	// `input-includeBaseModel` fallback, as before the port.
+	InfiniteServeInputIncludeBaseModel bool
+	// InfiniteServeInputHidden is FEED_GO_INFINITE_SERVE_INPUT_HIDDEN (default off): compute an
+	// `image.getInfinite` request with `hidden` (the signed-in viewer's Hide engagements, on Postgres) (feed.InfinitePorts.Hidden). Off, such a request is the
+	// `input-hidden` fallback, as before the port.
+	InfiniteServeInputHidden bool
+	// InfiniteServeInputImageID is FEED_GO_INFINITE_SERVE_INPUT_IMAGE_ID (default off): compute an
+	// `image.getInfinite` request with `imageId` (one image by id, on Postgres) (feed.InfinitePorts.ImageID). Off, such a request is the
+	// `input-imageId` fallback, as before the port.
+	InfiniteServeInputImageID bool
+	// InfiniteServeInputUnknownKey is FEED_GO_INFINITE_SERVE_INPUT_UNKNOWN_KEY (default off): compute an
+	// `image.getInfinite` request with one of the keys outside getInfiniteImagesSchema production sends
+	// (deleted, id, imageIds, includeMeta, nsfw), read as absent as zod strips it (any other unknown key still falls back) (feed.InfinitePorts.UnknownKey). Off, such a request is the
+	// `input-unknown-key` fallback, as before the port.
+	InfiniteServeInputUnknownKey bool
 	// InfiniteServeSortRandom is FEED_GO_INFINITE_SERVE_SORT_RANDOM (default off): compute an
 	// image.getInfinite request for a collection's `sort: 'Random'` (feed.InfinitePorts.SortRandom). Off,
 	// it is the `input-sort` fallback, as before the port. It changes nothing while ServeInfinite is
@@ -376,6 +405,23 @@ type Config struct {
 	// page depends only on `read`; feed.InfinitePorts.CollectionContributor). Off, it is the
 	// `collection-contributor` fallback, as before.
 	InfiniteServeCollectionContributor bool
+	// InfiniteAnswerFeedRefused is FEED_GO_INFINITE_ANSWER_FEED_REFUSED (default off): image.getInfinite's
+	// BAD_REQUEST to a feed query the mapper rejects (a sort the feed lacks, a page past the deep offset,
+	// an unparsed cursor), answerWithoutFeed's own message (server.Server.InfiniteAnswerFeedRefused). Off,
+	// the `feed-<reason>` fallback.
+	InfiniteAnswerFeedRefused bool
+	// InfiniteServeUsernameMiss is FEED_GO_INFINITE_SERVE_USERNAME_MISS (default off): a `username` the
+	// replica misses is read on the primary (findUserIdByUsername); none there is the feed path's 404
+	// (feed.InfiniteDeps.Primary, server.Server.InfiniteServeUsernameMiss). Off, or without the primary open, the `username-miss` fallback.
+	InfiniteServeUsernameMiss bool
+	// InfiniteAnswerInputSort is FEED_GO_INFINITE_ANSWER_INPUT_SORT (default off): a `sort` outside
+	// ImageSort gets the input schema's 400 BAD_REQUEST, this service's message, once the viewer resolves
+	// (server.Server.InfiniteAnswerInputSort). Off, the `input-sort` fallback.
+	InfiniteAnswerInputSort bool
+	// InfiniteServeIncludeMetaSelect is FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT (default off): an
+	// image.getInfinite `include` holding 'metaSelect' is answered with each image's imageMetaCache
+	// value as its `meta` (feed.InfinitePorts.MetaSelect). Off, it is the `input-include` fallback.
+	InfiniteServeIncludeMetaSelect bool
 	// V1ImagesIgnoreUnknownKeys is FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS (default off): on `GET
 	// /api/v1/images`, a query key outside imagesEndpointSchema is ignored, as zod strips it, and kept
 	// in `nextPage` (req.query), v1-models' policy (feed.V1Ports.UnknownKeys). Off, it is the
@@ -713,8 +759,15 @@ func Load() (*Config, error) {
 		InfiniteServeGallerySettingsMiss: boolEnv("FEED_GO_INFINITE_SERVE_GALLERY_SETTINGS_MISS", false),
 		V1ImagesServeGallerySettingsMiss: boolEnv("FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS", false),
 
-		InfiniteServeInputPostIDs: boolEnv("FEED_GO_INFINITE_SERVE_INPUT_POST_IDS", false),
-		InfiniteServeInputHubID:   boolEnv("FEED_GO_INFINITE_SERVE_INPUT_HUB_ID", false),
+		InfiniteServeInputPostIDs:          boolEnv("FEED_GO_INFINITE_SERVE_INPUT_POST_IDS", false),
+		InfiniteServeInputHubID:            boolEnv("FEED_GO_INFINITE_SERVE_INPUT_HUB_ID", false),
+		InfiniteServeInputNotPublished:     boolEnv("FEED_GO_INFINITE_SERVE_INPUT_NOT_PUBLISHED", false),
+		InfiniteServeInputScheduled:        boolEnv("FEED_GO_INFINITE_SERVE_INPUT_SCHEDULED", false),
+		InfiniteServeInputJumpTo:           boolEnv("FEED_GO_INFINITE_SERVE_INPUT_JUMP_TO", false),
+		InfiniteServeInputIncludeBaseModel: boolEnv("FEED_GO_INFINITE_SERVE_INPUT_INCLUDE_BASE_MODEL", false),
+		InfiniteServeInputHidden:           boolEnv("FEED_GO_INFINITE_SERVE_INPUT_HIDDEN", false),
+		InfiniteServeInputImageID:          boolEnv("FEED_GO_INFINITE_SERVE_INPUT_IMAGE_ID", false),
+		InfiniteServeInputUnknownKey:       boolEnv("FEED_GO_INFINITE_SERVE_INPUT_UNKNOWN_KEY", false),
 
 		InfiniteServeJudgeScore:     boolEnv("FEED_GO_INFINITE_SERVE_JUDGE_SCORE", false),
 		InfiniteServeHatTurfIgnored: boolEnv("FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED", false),
@@ -741,6 +794,10 @@ func Load() (*Config, error) {
 		V1NodeTimeoutParity:                 boolEnv("FEED_GO_V1_NODE_TIMEOUT_PARITY", false),
 		ServeCrawlers:                       boolEnv("FEED_GO_SERVE_CRAWLERS", false),
 		InfiniteServeCollectionContributor:  boolEnv("FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR", false),
+		InfiniteAnswerFeedRefused:           boolEnv("FEED_GO_INFINITE_ANSWER_FEED_REFUSED", false),
+		InfiniteServeUsernameMiss:           boolEnv("FEED_GO_INFINITE_SERVE_USERNAME_MISS", false),
+		InfiniteAnswerInputSort:             boolEnv("FEED_GO_INFINITE_ANSWER_INPUT_SORT", false),
+		InfiniteServeIncludeMetaSelect:      boolEnv("FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT", false),
 		V1ImagesIgnoreUnknownKeys:           boolEnv("FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS", false),
 
 		AnswerRegionBlocked: boolEnv("FEED_GO_ANSWER_REGION_BLOCKED", false),
@@ -1266,4 +1323,14 @@ func tierMetadataKey() string {
 		return v
 	}
 	return "tier"
+}
+
+// ValidateInfiniteUsernameMiss refuses FEED_GO_INFINITE_SERVE_USERNAME_MISS unless the primary is open
+// (primaryOpen, as V1Models.ValidateUsernameMiss reads it): without it every username miss would still
+// fall back, so the setting would claim what it cannot do.
+func (c *Config) ValidateInfiniteUsernameMiss(primaryOpen bool) error {
+	if c.InfiniteServeUsernameMiss && !primaryOpen {
+		return errors.New("FEED_GO_INFINITE_SERVE_USERNAME_MISS is on without the primary database open: it needs FEED_GO_COMPUTE_MISSES and a FEED_GO_CACHE_WRITEBACK cache that reads the primary (DATABASE_URL)")
+	}
+	return nil
 }

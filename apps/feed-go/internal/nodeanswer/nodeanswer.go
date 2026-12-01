@@ -118,6 +118,17 @@ const (
 	// SearchBanned: MixedAuthEndpoint's 403 to a banned session on `/api/search/*` (getApiAuthSession,
 	// whenBanned 'refuse'). FEED_GO_SEARCH_ANSWER_BANNED.
 	SearchBanned Kind = "search-banned"
+	// InfiniteFeedRefused: image.getInfinite's BAD_REQUEST to a feed query the mapper rejects
+	// (answerWithoutFeed: `Sort "<sort>" is not supported`, a page past the deep offset, an unparsed
+	// cursor), its own message. FEED_GO_INFINITE_ANSWER_FEED_REFUSED.
+	InfiniteFeedRefused Kind = "infinite-feed-refused"
+	// InfiniteUserNotFound: image.getInfinite's NOT_FOUND to a `username` neither the replica nor the
+	// primary has a user for, on the feed path (getAllImagesIndex). Not decided by the request alone
+	// (both databases are read). FEED_GO_INFINITE_SERVE_USERNAME_MISS.
+	InfiniteUserNotFound Kind = "infinite-user-not-found"
+	// InfiniteInputSort: image.getInfinite's BAD_REQUEST to a `sort` outside ImageSort (the input
+	// schema's refusal), this service's message. FEED_GO_INFINITE_ANSWER_INPUT_SORT.
+	InfiniteInputSort Kind = "infinite-input-sort"
 )
 
 // The JSON bodies the REST handlers write with these answers (res.json over the literal object).

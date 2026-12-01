@@ -102,7 +102,6 @@ const respondWith = (
           .map(({ imageId }) => ({ imageId }));
       if (gateKeptImageIds) return gateKeptImageIds.map((imageId) => ({ imageId }));
     }
-    // The always-on held-pHash twin read.
     if (sql.includes('"BlockedImage"')) return twinImageIds.map((imageId) => ({ imageId }));
     if (!sql.includes('"CollectionItem"')) throw new Error(`unexpected query: ${sql.slice(0, 80)}`);
 
@@ -229,6 +228,7 @@ describe('held-pHash twins in a live run with the default selector config', () =
     block.metadata = metadata({ dryRun: false });
     respondWith([], [], undefined, [], [1]);
     expect(pickedUserIds(await runAutoFeatureImages())).toEqual([OTHER_CREATOR]);
+    expect(dbMock.dbWrite.collectionItem.createMany).toHaveBeenCalledTimes(1);
     expect(dbMock.dbWrite.collectionItem.createMany).toHaveBeenCalledWith(
       expect.objectContaining({ data: [expect.objectContaining({ imageId: 2 })] })
     );

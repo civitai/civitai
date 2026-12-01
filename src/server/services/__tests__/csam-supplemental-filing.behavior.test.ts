@@ -317,6 +317,54 @@ describe('a supplemental report', () => {
     expect(await blocked()).toEqual([]);
   });
 
+  const LISTING_FORMS = [
+    ['a bare id', (id: number) => [id]],
+    ['a bare string id', (id: number) => [String(id)]],
+    ['a string id', (id: number) => [{ id: String(id) }]],
+  ] as const;
+  const listAs = (images: unknown[]) =>
+    db.pg.query(
+      `INSERT INTO "CsamReport" ("userId", "reportSentAt", "images", "type", "details")
+       VALUES ($1, NULL, $2, 'Image', '{}')`,
+      [OWNER, JSON.stringify(images)]
+    );
+
+  it.each(LISTING_FORMS)('refuses an image a report lists as %s', async (_, images) => {
+    await image(101);
+    await view(101);
+    await listAs(images(101));
+
+    await expect(file([101])).rejects.toThrow('Already in a report: #101');
+    expect(await blocked()).toEqual([]);
+  });
+
+  it.each(LISTING_FORMS)(
+    'counts no image a report lists as %s as unreviewed',
+    async (_, images) => {
+      await image(101);
+      await view(101);
+      await image(102);
+      await listAs(images(102));
+
+      await file([101]);
+
+      const [row] = await filed();
+      expect(row.details.supplemental).toMatchObject({ unreviewedImageIds: [] });
+    }
+  );
+
+  it('control: a report listing another image leaves this one unreviewed', async () => {
+    await image(101);
+    await view(101);
+    await image(102);
+    await listAs([1020]);
+
+    await file([101]);
+
+    const [row] = await filed();
+    expect(row.details.supplemental).toMatchObject({ unreviewedImageIds: [102] });
+  });
+
   it.each([
     ['unsent', { sent: false, reportId: null }],
     ['opened but never sent', { sent: false, reportId: 901 }],

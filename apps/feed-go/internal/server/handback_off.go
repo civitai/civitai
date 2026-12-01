@@ -6,7 +6,9 @@ package server
 // (Server.HandBackOff), or for one request carrying NoHandbackHeader (the forwarder's own requests),
 // handBack writes an explicit 503 instead of proxying: the tRPC error envelope on a tRPC route, a JSON
 // body on a REST one, with X-Feed-Go-Served: go and the fallback reason in X-Feed-Go-Handback-Reason.
-// Never a 404, never proxied.
+// Never a 404, never proxied. One exception: a route the Node app keeps under the same prefix
+// (nodeKeptPath: `/api/search/token`, `/api/v1/models/com-face`) is still handed back, since the app
+// still answers it.
 //
 // The fallback is counted exactly as before (serveFallback runs first, unchanged), so the hand-back
 // share the deletion clock reads is continuous across the switch. A request whose client has gone
@@ -15,6 +17,7 @@ package server
 import (
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -46,9 +49,52 @@ var trpcProcedures = map[string]string{
 }
 
 // handBackOff reports whether a request on endpoint that this service does not answer is answered with
-// the 503 instead of handed back: its route is in HandBackOff, or it carries NoHandbackHeader.
+// the 503 instead of handed back: it carries NoHandbackHeader, or its route is in HandBackOff and the
+// request is not for a route the Node app keeps (nodeKeptPath).
 func (s *Server) handBackOff(r *http.Request, endpoint string) bool {
-	return s.HandBackOff[endpoint] || r.Header.Get(NoHandbackHeader) != ""
+	if r.Header.Get(NoHandbackHeader) != "" {
+		return true
+	}
+	return s.HandBackOff[endpoint] && !nodeKeptPath(endpoint, r.URL)
+}
+
+// nodeKeptPath reports whether u is a route the Node app still answers itself although this public
+// route takes its path prefix: deleting the route's Node implementation does not delete it, so a
+// request for it is always handed back to the app, whatever FEED_GO_HANDBACK_OFF says. No loop: the
+// app answers it with its own handler, never with the thin forwarder (which forwards only the deleted
+// implementation's route). NoHandbackHeader still wins (handBackOff): the forwarder never sends a kept
+// route, so there the header is the client's own and decides only its own request.
+//
+// The kept routes are the app's static pages under a public route's prefix (Next prefers a static
+// route over a dynamic one), matched as Next matches them: the decoded path, case-sensitive, with or
+// without a trailing slash (Next's trailing-slash redirect is the app's answer too):
+//
+//   - site search: `/api/search/token` (src/pages/api/search/token.ts, the browser's search token);
+//     searchRouted and searchRoutedEscaped refuse it, so this service never answers it.
+//   - /api/v1/models/[id]: `/api/v1/models/com-face` (src/pages/api/v1/models/com-face.ts).
+//
+// Another spelling (`/api/search/TOKEN`) reaches the app's catch-all, whose forwarder sends it back here
+// with NoHandbackHeader: the 503 either way, so it is not kept. The tRPC routes and /api/v1/images are
+// mounted by exact path, so they take no prefix.
+func nodeKeptPath(endpoint string, u *url.URL) bool {
+	if u == nil {
+		return false
+	}
+	kept, ok := nodeKeptPaths[endpoint]
+	if !ok {
+		return false
+	}
+	p := u.Path
+	if len(p) > 1 {
+		p = strings.TrimSuffix(p, "/")
+	}
+	return slices.Contains(kept, p)
+}
+
+// nodeKeptPaths are the routes nodeKeptPath keeps, by the public route's endpoint label.
+var nodeKeptPaths = map[string][]string{
+	EndpointSearch:     {SearchPath + "/token"},
+	EndpointV1ModelsID: {V1ModelsPath + "/com-face"},
 }
 
 // writeHandBackOff writes the hand-back-off 503 for endpoint, reason being the fallback reason
@@ -86,7 +132,8 @@ func writeHandBackOff(w http.ResponseWriter, r *http.Request, endpoint, reason s
 // HandBackOffFallbackEnv is, for each public route's endpoint label, the env var of the fallback upstream
 // whose presence mounts that route (publicRoutes): a REST route is not mounted at all without it, and a
 // tRPC route without FEED_GO_FALLBACK_URL answers its own INTERNAL_SERVER_ERROR before handBack. So a
-// hand-back-off route still needs it set; it is never dialled once the route is listed.
+// hand-back-off route still needs it set, and it is still dialled for the routes the Node app keeps under
+// the route's prefix (nodeKeptPath), so it must point at the live Node app.
 var HandBackOffFallbackEnv = map[string]string{
 	EndpointAsPosts:     "FEED_GO_FALLBACK_URL",
 	EndpointModelGetAll: "FEED_GO_FALLBACK_URL",
@@ -123,7 +170,7 @@ func CheckHandBackOff(set map[string]bool, fallbackSet func(env string) bool) er
 			strings.Join(unknown, ","), strings.Join(ServedEndpoints, ","))
 	}
 	if len(unmounted) > 0 {
-		return fmt.Errorf("FEED_GO_HANDBACK_OFF: keep each listed route's fallback URL set (it decides the route is mounted; it is never dialled once listed): %s",
+		return fmt.Errorf("FEED_GO_HANDBACK_OFF: keep each listed route's fallback URL set (it decides the route is mounted, and the Node app's kept routes under it are still proxied there): %s",
 			strings.Join(unmounted, "; "))
 	}
 	return nil

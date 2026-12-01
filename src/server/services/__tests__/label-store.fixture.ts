@@ -13,6 +13,12 @@ export const CSAM_COMMA_LIST_MIGRATION = path.resolve(
   '../../../../packages/civitai-db-schema/prisma/migrations/20271210120100_csam_comma_list_label_store/migration.sql'
 );
 
+/** Redefines `label_store.image_row_excluded` again, to read a bare-id listing too. */
+export const SCALAR_LISTING_MIGRATION = path.resolve(
+  __dirname,
+  '../../../../packages/civitai-db-schema/prisma/migrations/20271231210400_csam_scalar_listing_label_store/migration.sql'
+);
+
 /** Redefines `label_store.training_examples` to leave out flagged images. */
 export const IMAGE_FLAGS_MIGRATION = path.resolve(
   __dirname,
@@ -128,6 +134,7 @@ export async function bootLabelStore(db: PGlite) {
   await db.exec(SOURCE_TABLES);
   await db.exec(readFileSync(LABEL_STORE_MIGRATION, 'utf8'));
   await db.exec(readFileSync(CSAM_COMMA_LIST_MIGRATION, 'utf8'));
+  await db.exec(readFileSync(SCALAR_LISTING_MIGRATION, 'utf8'));
   await db.exec(readFileSync(IMAGE_FLAGS_MIGRATION, 'utf8'));
   await db.exec(readFileSync(HELD_LEGS_MIGRATION, 'utf8'));
 }

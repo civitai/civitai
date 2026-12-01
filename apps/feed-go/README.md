@@ -43,7 +43,8 @@ never hands back: a request it does not compute is answered here with an explici
 envelope, or a REST JSON body) carrying `X-Feed-Go-Served: go` and the reason in
 `X-Feed-Go-Handback-Reason`; the fallback is counted as before (DESIGN.md §20). A listed route still
 needs its `FEED_GO_*_FALLBACK_URL` set (startup refuses it otherwise): the URL decides that the route
-is mounted, and it is never dialled once the route is listed.
+is mounted, and it is still dialled for the routes the Node app keeps under that prefix
+(`/api/search/token`, `/api/v1/models/com-face`), so it must point at the live Node app.
 
 A request from a blocked region (`REGION_BLOCK_CONFIG`) is handed to the Node app, which answers its
 451, unless `FEED_GO_ANSWER_REGION_BLOCKED=true` (default off): then every public route writes that
@@ -205,7 +206,11 @@ filter that may name the viewer and file preferences not read here are handed ba
 `v1-models-signed-in-*` reasons (DESIGN.md §16.14). `FEED_GO_V1_MODELS_SERVE_OWN_USERNAME` (default off;
 needs `FEED_GO_V1_MODELS_SERVE_SIGNED_IN`) answers a viewer whose `username` filter is their own, with
 the addons' tag exclusions left out as Node leaves them out, instead of handing it back
-(`v1-models-signed-in-own-username`; a non-ASCII viewer username stays handed back). On `GET /api/v1/images`,
+(`v1-models-signed-in-own-username`). `FEED_GO_V1_MODELS_SERVE_OAUTH_KEY` (default
+off; needs `FEED_GO_V1_MODELS_SERVE_CREDENTIAL` and `FEED_GO_BEARER_KEY_MISS_FILL`) answers a list key
+the app never caches (an OAuth client's key, an `Access` token) with the signed-out body, its row read
+from the primary as the app reads it, instead of handing it back `bearer-key-uncacheable` (DESIGN.md
+§16.12, "OAuth keys"; class `uncacheable`). On `GET /api/v1/images`,
 `FEED_GO_V1_IMAGES_SERVE_BEARER` answers an Authorization key, and `FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN`
 (default off; needs `FEED_GO_V1_IMAGES_SERVE_BEARER` and `FEED_GO_BEARER_AUTH`) a `?token=` sent with
 no Authorization header: a principal-cache hit is decided as the same key in the header, a provider
@@ -297,7 +302,12 @@ off: the `collection-judge-score` fallback; DESIGN.md §14.2.4), and the Hat Tur
 ignores them (no session user, or a scoped feed) only behind `FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED`
 (default off: the `infinite-hat-turf` fallback; DESIGN.md §14.2.5), and with it a signed-in viewer's
 main feed carrying them while no turf event can be running only behind
-`FEED_GO_INFINITE_SERVE_HAT_TURF` (default off: the `infinite-hat-turf` fallback; DESIGN.md §14.2.6). On the model page's carousel
+`FEED_GO_INFINITE_SERVE_HAT_TURF` (default off: the `infinite-hat-turf` fallback; DESIGN.md §14.2.6). Its
+`notPublished`, `scheduled`, `jumpTo`, `includeBaseModel`, `hidden` and `imageId` inputs, and the five
+keys outside its schema production sends (`deleted`, `id`, `imageIds`, `includeMeta`, `nsfw`; any other
+still falls back), are computed only behind `FEED_GO_INFINITE_SERVE_INPUT_NOT_PUBLISHED`,
+`_SCHEDULED`, `_JUMP_TO`, `_INCLUDE_BASE_MODEL`, `_HIDDEN`, `_IMAGE_ID` and `_UNKNOWN_KEY` (each default
+off: the `input-<key>` / `input-unknown-key` fallback; DESIGN.md §14.2.7). On the model page's carousel
 (`prioritizedUserIds` with a `modelVersionId`) a version-showcase miss that is a bust's debounce marker
 or a lag-flagged version is decided as the app's lookup decides it (the flagged version on the primary)
 only behind `FEED_GO_INFINITE_SERVE_SHOWCASE_MISS` (default off: the `prioritized-showcase-miss`
