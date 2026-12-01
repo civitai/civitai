@@ -47,6 +47,7 @@ const GATE_KIND = {
   collections: 'level',
   bounties: 'level',
   videos: 'level',
+  songs: 'level',
   challenges: 'challenge',
   crucibles: 'crucible',
 } as const satisfies Record<string, ViewerGate['kind']>;
