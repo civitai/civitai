@@ -8,6 +8,8 @@ import (
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
+	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
+	"github.com/civitai/civitai/apps/feed-go/internal/testkit"
 )
 
 var postIDOn = GalleryPorts{PostID: true}
@@ -30,13 +32,14 @@ func TestGalleryPostIDAndStrippedKeysPortsOffFallBackAsBefore(t *testing.T) {
 // On, `postId` is read as image.getInfinite reads it: a non-negative int4 integer, 0 = none; anything
 // else is the schema's or this service's refusal (input-invalid).
 func TestParseGalleryPostID(t *testing.T) {
-	for input, want := range map[string]int{`{"postId":7}`: 7, `{"postId":0}`: 0, `{"postId":null}`: 0, `{}`: 0} {
+	for input, want := range map[string]int{`{"postId":7}`: 7, `{"postId":0}`: 0, `{}`: 0} {
 		in, err := ParseGallery(parseObj(t, input), postIDOn)
 		if err != nil || in.PostID != want {
 			t.Errorf("%s: %+v, %v, want PostID %d", input, in, err, want)
 		}
 	}
-	for _, input := range []string{`{"postId":-1}`, `{"postId":1.5}`, `{"postId":"7"}`, `{"postId":2147483648}`} {
+	// z.number().optional(): a literal null is the schema's BAD_REQUEST too.
+	for _, input := range []string{`{"postId":null}`, `{"postId":-1}`, `{"postId":1.5}`, `{"postId":"7"}`, `{"postId":2147483648}`} {
 		if _, err := ParseGallery(parseObj(t, input), postIDOn); fallback.Reason(err) != "input-invalid" {
 			t.Errorf("%s: %v, want input-invalid", input, err)
 		}
@@ -122,5 +125,101 @@ func TestServeGalleryPostIDPostgresIndexPageFallsBack(t *testing.T) {
 	d := &Deps{DB: db, Config: Config{}, Now: func() time.Time { return time.Unix(0, 0) }}
 	if _, err := Serve(context.Background(), d, Request{Input: in}); fallback.Reason(err) != "gallery-post-index-order" || len(db.sql) != 0 {
 		t.Fatalf("err %v, queries %d; want gallery-post-index-order before any query", err, len(db.sql))
+	}
+}
+
+// fakeModels is the post→version and version→model caches (resolveImageModelIds' reads).
+type fakeModels struct{ posts, versions map[int]int }
+
+func (f fakeModels) PostVersions(_ context.Context, ids []int) (map[int]int, error) {
+	out := map[int]int{}
+	for _, id := range ids {
+		if v, ok := f.posts[id]; ok {
+			out[id] = v
+		}
+	}
+	return out, nil
+}
+
+func (f fakeModels) VersionModels(_ context.Context, ids []int) (map[int]int, error) {
+	out := map[int]int{}
+	for _, id := range ids {
+		if m, ok := f.versions[id]; ok {
+			out[id] = m
+		}
+	}
+	return out, nil
+}
+
+// postGallery serves `input` on the Postgres path over model 2113701 (version 2113601) and model 2113702
+// (version 2113602, taken down, owned by 2113902), recording the page SQL. Post 2113501 is on version
+// 2113601, post 2113502 on version 2113602; post 2113509 is in no cache.
+func postGallery(t *testing.T, input string, viewer *Viewer) (*Result, []string, [][]any, error) {
+	t.Helper()
+	var sqls []string
+	var args [][]any
+	owners := map[int]int{2113701: 2113901, 2113702: 2113902}
+	modes := map[int]any{2113701: nil, 2113702: "TakenDown"}
+	db := &testkit.DB{Routes: []testkit.Route{
+		{Match: `SELECT "modelId" FROM "ModelVersion" WHERE id = $1`, Rows: func(a []any) (*testkit.Rows, error) {
+			return testkit.NewRows([]string{"modelId"}, []any{map[int]int{2113601: 2113701, 2113602: 2113702}[a[0].(int)]}), nil
+		}},
+		{Match: `SELECT "userId", mode::text, poi FROM "Model"`, Rows: func(a []any) (*testkit.Rows, error) {
+			var out [][]any
+			for _, id := range a[0].([]int) {
+				out = append(out, []any{owners[id], modes[id], false})
+			}
+			return testkit.NewRows([]string{"userId", "mode", "poi"}, out...), nil
+		}},
+		{Match: `"cursorId"`, SQLRows: func(sql string, a []any) (*testkit.Rows, error) {
+			sqls, args = append(sqls, sql), append(args, a)
+			return testkit.NewRows(nil), nil
+		}},
+	}}
+	cache := testkit.NewRedis()
+	for _, m := range []int{2113701, 2113702} {
+		cache.SetString(hydrate.GallerySettingsKey("", m), []byte(`{"sfwHeld":false,"pinnedPosts":{}}`))
+	}
+	d := &Deps{DB: db, Gallery: &GalleryStore{Cache: cache, DB: db}, Hydrator: &recordingHydrator{page: &hydrate.Page{}},
+		Models: fakeModels{posts: map[int]int{2113501: 2113601, 2113502: 2113602}, versions: map[int]int{2113601: 2113701, 2113602: 2113702}},
+		Config: Config{CreatorPromotions: PromotionsOff}, Now: func() time.Time { return time.Unix(0, 0) }}
+	in, err := ParseGallery(parseObj(t, input), postIDOn)
+	if err != nil {
+		t.Fatalf("%s: parse: %v", input, err)
+	}
+	res, err := Serve(context.Background(), d, Request{Input: in, Viewer: viewer})
+	return res, sqls, args, err
+}
+
+// On the Postgres path a model gallery with a post scope pages the post's images in the sort's order.
+func TestServeGalleryPostIDPostgresPage(t *testing.T) {
+	_, sqls, args, err := postGallery(t, `{"modelId":2113701,"modelVersionId":2113601,"limit":10,"postId":2113501}`, nil)
+	if err != nil {
+		t.Fatalf("serve: %v", err)
+	}
+	if len(sqls) != 1 || !strings.Contains(sqls[0], `i."postId" = $`) || !hasArg(args[0], 2113501) || strings.Contains(sqls[0], `i."index"`) {
+		t.Fatalf("page SQL %v args %v: want the post clause for 2113501 in the sort's order", sqls, args)
+	}
+}
+
+// The post's own version's model gates the gallery too (resolveImageModelIds): a post on a model
+// withheld from the viewer, or a post the caches do not hold, empties the gallery before any page
+// query; a moderator is not gated.
+func TestServeGalleryPostIDGates(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		input  string
+		viewer *Viewer
+		pages  int
+	}{
+		{"a post on a taken-down model, signed out", `{"modelId":2113701,"modelVersionId":2113601,"limit":10,"postId":2113502}`, nil, 0},
+		{"a post the caches do not hold", `{"modelId":2113701,"modelVersionId":2113601,"limit":10,"postId":2113509}`, nil, 0},
+		{"a post on a taken-down model, its owner", `{"modelId":2113701,"modelVersionId":2113601,"limit":10,"postId":2113502}`, &Viewer{ID: 2113902}, 1},
+		{"a moderator", `{"modelId":2113701,"modelVersionId":2113601,"limit":10,"postId":2113502}`, &Viewer{ID: 1, IsModerator: true}, 1},
+	} {
+		res, sqls, _, err := postGallery(t, c.input, c.viewer)
+		if err != nil || len(sqls) != c.pages || (c.pages == 0 && (res == nil || len(res.Items) != 0)) {
+			t.Errorf("%s: result %+v, err %v, page queries %d; want %d", c.name, res, err, len(sqls), c.pages)
+		}
 	}
 }

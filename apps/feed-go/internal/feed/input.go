@@ -203,7 +203,11 @@ func ParseGallery(m map[string]any, ports GalleryPorts) (*Input, error) {
 	if err != nil {
 		return nil, err
 	}
-	if v, ok := m["postId"]; ports.PostID && ok && v != nil {
+	if v, ok := m["postId"]; ports.PostID && ok {
+		if v == nil {
+			// z.number().optional(): a literal null is the schema's BAD_REQUEST.
+			return nil, fallback.NewfSafe("input-invalid", "postId", "postId: null")
+		}
 		// As image.getInfinite reads it: a negative, a fraction or past int4 is not answered here.
 		if in.PostID, err = intIn(v, 0, math.MaxInt32); err != nil {
 			return nil, fallback.NewfSafe("input-invalid", "postId", "postId: %v", err)

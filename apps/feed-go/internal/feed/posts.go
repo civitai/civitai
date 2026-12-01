@@ -79,8 +79,11 @@ type Deps struct {
 	// Promotions and Resources default to Gallery (tests replace them).
 	Promotions PromotionStore
 	Resources  ImageResourceReader
-	Config     Config
-	Now        func() time.Time
+	// Models resolves a post's version and a version's model (resolveImageModelIds' caches) for the
+	// gates of a request with a `postId`; nil = not configured (such a request falls back).
+	Models modelResolver
+	Config Config
+	Now    func() time.Time
 }
 
 func (d *Deps) promotions() PromotionStore {
@@ -95,6 +98,42 @@ func (d *Deps) resources() ImageResourceReader {
 		return d.Resources
 	}
 	return d.Gallery
+}
+
+// postScopeGates are getHeldGalleryLevel's and isModelGalleryWithheld's model resolution for a request
+// with a `postId` (the gallery's single selectors: model, version, post): the models whose hold
+// intersects (the post's version's model included), and whether the gallery is withheld from viewerID.
+// A selector that cannot be resolved (a post or version the caches do not hold) withholds everything,
+// held level 0 (resolveImageModelIds' null). Withheld models withhold it unless the viewer wrote the
+// post on a model only its owner may otherwise see: the gallery's own models must then not be withheld,
+// and the post not withheld from them (getWithheldPostIds), as image.getInfinite reads it
+// (singleGalleryWithheld).
+func postScopeGates(ctx context.Context, d *Deps, in *Input, viewerID int) (modelIDs []int, withheld bool, err error) {
+	if d.Models == nil {
+		return nil, false, fallback.New("gallery-post-models-unconfigured")
+	}
+	modelIDs, ok, err := resolveImageModelIDs(ctx, d.Models, in.ModelID, in.ModelVersionID, in.PostID, nil)
+	if err != nil || !ok {
+		return nil, err == nil, err
+	}
+	if w, err := d.Gallery.Withheld(ctx, modelIDs, viewerID); err != nil || !w {
+		return modelIDs, false, err
+	}
+	if viewerID <= 0 {
+		return nil, true, nil
+	}
+	galleryIDs, ok, err := resolveImageModelIDs(ctx, d.Models, in.ModelID, in.ModelVersionID, 0, nil)
+	if err != nil || !ok {
+		return nil, err == nil, err
+	}
+	if w, err := d.Gallery.Withheld(ctx, galleryIDs, viewerID); err != nil || w {
+		return nil, err == nil, err
+	}
+	posts, err := d.Gallery.WithheldPosts(ctx, []int{in.PostID}, viewerID)
+	if err != nil {
+		return nil, false, err
+	}
+	return modelIDs, len(posts) > 0, nil
 }
 
 // Request is one call.
@@ -225,16 +264,29 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 		settings = s
 	}
 	if !viewer.IsModerator {
-		if versionMissing {
-			// resolveImageModelIds returned null: held level 0 and withheld.
-			return empty, nil
-		}
-		withheld, err := d.Gallery.Withheld(ctx, modelIDs, viewer.ID)
-		if err != nil {
-			return nil, err
-		}
-		if withheld {
-			return empty, nil
+		if in.PostID != 0 {
+			// The post is a selector too (resolveImageModelIds): its version's model joins the hold and
+			// the withholding, with the post author's carve-out (isModelGalleryWithheld).
+			ids, withheld, err := postScopeGates(ctx, d, in, viewer.ID)
+			if err != nil {
+				return nil, err
+			}
+			if withheld {
+				return empty, nil
+			}
+			modelIDs = ids
+		} else {
+			if versionMissing {
+				// resolveImageModelIds returned null: held level 0 and withheld.
+				return empty, nil
+			}
+			withheld, err := d.Gallery.Withheld(ctx, modelIDs, viewer.ID)
+			if err != nil {
+				return nil, err
+			}
+			if withheld {
+				return empty, nil
+			}
 		}
 		held, isHeld := 0, false
 		for _, mid := range modelIDs {
