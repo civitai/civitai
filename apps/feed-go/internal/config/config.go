@@ -356,6 +356,35 @@ type Config struct {
 	V1ImagesAnswerInputBool   bool
 	V1ImagesAnswerSort        bool
 	V1ImagesAnswerBaseModels  bool
+	// V1ImagesAnswerInputNumber, _InputUsername, _InputPeriod, _InputType, _InputIDs, _Tags and
+	// _DateCursor are FEED_GO_V1_IMAGES_ANSWER_INPUT_NUMBER, _ANSWER_INPUT_USERNAME,
+	// _ANSWER_INPUT_PERIOD, _ANSWER_INPUT_TYPE, _ANSWER_INPUT_IDS, _ANSWER_TAGS and
+	// _ANSWER_DATE_CURSOR (each default off): the route's 400 for one more kind of query each, instead
+	// of its fallback (`v1-input-number`, `v1-input-username`, `v1-input-period`, `v1-input-type`,
+	// `v1-input-ids`, `v1-tags`, `v1-cursor`): a number key Number() reads as NaN or a plain integer
+	// outside its range, a username outside its pattern, a period or type outside its enum, `ids` parts
+	// that are NaN or below 1 (or too many of them), `tags` parts that are NaN, and a feed cursor in
+	// keysetCursorSchema's Date spelling (feed.V1Ports). _ANSWER_TAGS needs FEED_GO_V1_IMAGES_SERVE_TAGS
+	// and _ANSWER_DATE_CURSOR needs FEED_GO_V1_IMAGES_ANSWER_CURSOR (ValidateV1ImagesInput).
+	V1ImagesAnswerInputNumber   bool
+	V1ImagesAnswerInputUsername bool
+	V1ImagesAnswerInputPeriod   bool
+	V1ImagesAnswerInputType     bool
+	V1ImagesAnswerInputIDs      bool
+	V1ImagesAnswerTags          bool
+	V1ImagesAnswerDateCursor    bool
+	// V1ImagesServeOtherMethods is FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS (default off; needs
+	// FEED_GO_V1_IMAGES_SERVE_METHODS): a bodyless PUT, PATCH or DELETE on `/api/v1/images` is computed as
+	// a GET, as PublicEndpoint (no method gate) runs the handler for it, instead of `method`; a request
+	// with a body is handed back `method-body`, any other method `method-other`.
+	V1ImagesServeOtherMethods bool
+	// V1ImagesServeCrawlers is FEED_GO_V1_IMAGES_SERVE_CRAWLERS (default off): the public
+	// `/api/v1/images` route decides the verified-crawler header as the app's API request policy does
+	// (resolveVerifiedBotHeader, as FEED_GO_SERVE_CRAWLERS on the tRPC routes) and computes the answer
+	// (a verified crawler's carries PublicEndpoint's private Cache-Control) instead of handing every
+	// crawler user agent back (`crawler-user-agent`); a request only the app reads exactly is
+	// `crawler-unreadable`.
+	V1ImagesServeCrawlers bool
 	// AnswerRegionBlocked is FEED_GO_ANSWER_REGION_BLOCKED (default off): answer a public request from a
 	// region on REGION_BLOCK_CONFIG with the app's own 451 here (server.Server.AnswerRegionBlocked).
 	// Off, it is the `region-blocked` fallback, proxied to the Node app, which answers the 451.
@@ -786,6 +815,15 @@ func Load() (*Config, error) {
 		V1ImagesAnswerInputBool:      boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_BOOL", false),
 		V1ImagesAnswerSort:           boolEnv("FEED_GO_V1_IMAGES_ANSWER_SORT", false),
 		V1ImagesAnswerBaseModels:     boolEnv("FEED_GO_V1_IMAGES_ANSWER_BASE_MODELS", false),
+		V1ImagesAnswerInputNumber:    boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_NUMBER", false),
+		V1ImagesAnswerInputUsername:  boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_USERNAME", false),
+		V1ImagesAnswerInputPeriod:    boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_PERIOD", false),
+		V1ImagesAnswerInputType:      boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_TYPE", false),
+		V1ImagesAnswerInputIDs:       boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_IDS", false),
+		V1ImagesAnswerTags:           boolEnv("FEED_GO_V1_IMAGES_ANSWER_TAGS", false),
+		V1ImagesAnswerDateCursor:     boolEnv("FEED_GO_V1_IMAGES_ANSWER_DATE_CURSOR", false),
+		V1ImagesServeOtherMethods:    boolEnv("FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS", false),
+		V1ImagesServeCrawlers:        boolEnv("FEED_GO_V1_IMAGES_SERVE_CRAWLERS", false),
 
 		InfiniteAnswerFeedUnavailable:       boolEnv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE", false),
 		InfiniteAnswerFeedUnavailableNoTime: boolEnv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME", false),
@@ -1331,6 +1369,23 @@ func tierMetadataKey() string {
 func (c *Config) ValidateInfiniteUsernameMiss(primaryOpen bool) error {
 	if c.InfiniteServeUsernameMiss && !primaryOpen {
 		return errors.New("FEED_GO_INFINITE_SERVE_USERNAME_MISS is on without the primary database open: it needs FEED_GO_COMPUTE_MISSES and a FEED_GO_CACHE_WRITEBACK cache that reads the primary (DATABASE_URL)")
+	}
+	return nil
+}
+
+// ValidateV1ImagesInput refuses an images input switch whose answer needs another switch that is off:
+// FEED_GO_V1_IMAGES_ANSWER_TAGS without FEED_GO_V1_IMAGES_SERVE_TAGS (`tags` is the v1-tags fallback
+// before it is read), FEED_GO_V1_IMAGES_ANSWER_DATE_CURSOR without FEED_GO_V1_IMAGES_ANSWER_CURSOR (the
+// cursor answer it widens), and FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS without
+// FEED_GO_V1_IMAGES_SERVE_METHODS (the method decision it widens): each would claim what it cannot do.
+func (c *Config) ValidateV1ImagesInput() error {
+	switch {
+	case c.V1ImagesAnswerTags && !c.V1ImagesServeTags:
+		return errors.New("FEED_GO_V1_IMAGES_ANSWER_TAGS is on without FEED_GO_V1_IMAGES_SERVE_TAGS: a tags query is handed back before its parts are read, so it would answer none")
+	case c.V1ImagesAnswerDateCursor && !c.V1ImagesAnswerCursor:
+		return errors.New("FEED_GO_V1_IMAGES_ANSWER_DATE_CURSOR is on without FEED_GO_V1_IMAGES_ANSWER_CURSOR: the date cursor's 400 is written with the cursor answer that switch turns on")
+	case c.V1ImagesServeOtherMethods && !c.V1ImagesServeMethods:
+		return errors.New("FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS is on without FEED_GO_V1_IMAGES_SERVE_METHODS: the images route decides a method other than GET only with that switch")
 	}
 	return nil
 }

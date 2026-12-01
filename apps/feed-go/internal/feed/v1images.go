@@ -271,7 +271,7 @@ func nextCursorText(r *v1Result) (string, bool) {
 // v1Page is runImageSearch's feed-service arm: getImagesFromFeedServiceForRest, then the shaping.
 // viewer is the views' viewer (feedViewer), sessionUser the session user's id (`currentUserId`).
 func v1Page(ctx context.Context, d *V1Deps, in *V1Input, viewer Viewer, sessionUser, level int) (*v1Result, error) {
-	if err := AssertFeedOffsetCursor(in.Cursor); err != nil {
+	if err := AssertFeedOffsetCursorWith(in.Cursor, d.Ports.AnswerDateCursor); err != nil {
 		return nil, err
 	}
 	if in.Limit < 1 {
