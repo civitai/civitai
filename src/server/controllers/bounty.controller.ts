@@ -146,7 +146,7 @@ export const getInfiniteBountiesHandler = async ({
       getImagesForBounties({
         bountyIds: bountIds,
         userId: ownerViewer?.id,
-        isModerator: user?.isModerator,
+        isModerator: actsAsModerator(ctx),
         ...reportListedViewerOf(ctx),
       }),
       getTextRatedBountyLevels(items.filter(mayBeTextRated).map((bounty) => bounty.id)),
@@ -253,7 +253,7 @@ export const getBountyHandler = async ({ input, ctx }: { input: GetByIdInput; ct
       getBountyImages({
         id: bounty.id,
         userId: ownerViewer?.id,
-        isModerator: user?.isModerator,
+        isModerator: actsAsModerator(ctx),
         ...reportListedViewerOf(ctx),
       }),
       mayBeTextRated(bounty) ? getTextRatedBountyLevels([bounty.id]) : new Map<number, number>(),

@@ -446,15 +446,27 @@ describe('bounty images on a capped site', () => {
     tokenScope: TokenScope.MediaRead,
   });
 
-  it.each([
-    ['their owner', { ...signedInSfw, user: { id: OWNER } }],
-    ['a moderator on a reduced-scope key', scopedKeyOf({ id: 6, isModerator: true })],
-  ])('the detail and the feed send %s a held image with only that it is held', async (_, ctx) => {
-    for (const images of await heldReads(ctx)) {
+  it('the detail and the feed send their owner a held image with only that it is held', async () => {
+    for (const images of await heldReads({ ...signedInSfw, user: { id: OWNER } })) {
       expect(images).toHaveLength(1);
       expect(images[0]).toMatchObject({ needsReview: 'review', metadata: { width: 1 } });
       expect(JSON.stringify(images)).not.toMatch(/csam|ruleId|ruleReason|blockPublishedAppId/i);
     }
+  });
+
+  // The image reads list held rows only for a moderator; a reduced-scope key must not ask as one.
+  it('the detail and the feed pick images for a moderator on a reduced-scope key as for anyone else', async () => {
+    await heldReads(scopedKeyOf({ id: 6, isModerator: true }));
+    expect(mockBountyImages).toHaveBeenCalledTimes(1);
+    expect(mockImagesForBounties).toHaveBeenCalledTimes(1);
+    expect(mockBountyImages.mock.calls[0][0]).toMatchObject({ isModerator: false });
+    expect(mockImagesForBounties.mock.calls[0][0]).toMatchObject({ isModerator: false });
+  });
+
+  it('the detail and the feed pick images as a moderator for a moderator on a session (control)', async () => {
+    await heldReads({ ...signedInSfw, user: { id: 6, isModerator: true } });
+    expect(mockBountyImages.mock.calls[0][0]).toMatchObject({ isModerator: true });
+    expect(mockImagesForBounties.mock.calls[0][0]).toMatchObject({ isModerator: true });
   });
 
   // The carousel's review badge moderates from the raw state: 'review' would offer the approve menu.
@@ -1371,7 +1383,8 @@ describe("bounty entry images and the owner's view, against the real image query
     const imageIds = async (ctx: never) => (await images(ctx)).map((i) => i.id).sort();
     const held = async (ctx: never) => (await images(ctx)).find((i) => i.id === HELD);
 
-    // Ruling: an owner learns only that their image is held, never which hold or which rule.
+    // Decision (civitai/civitai#11120): an owner learns only that their image is held, never which
+    // hold or which rule; a reduced-scope key reads as a non-moderator.
     it('tells the uploader only that an image is held, with no rule or reason', async () => {
       const image = await held(session);
       expect(image?.needsReview).toBe('review');

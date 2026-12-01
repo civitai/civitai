@@ -1123,7 +1123,7 @@ function isArticleImageViewable<
 function viewableArticleImage(
   image: (ArticleImageRow & { minor?: boolean | null }) | null | undefined,
   viewer: ArticleImageViewer,
-  /** The banner's review badge moderates from the raw state. */
+  /** The article page's review badges (cover and banner) moderate from the raw state. */
   asModerator: boolean
 ) {
   if (!isArticleImageViewable(image, viewer)) return undefined;
