@@ -8,7 +8,10 @@ import type {
 import { profileFolderLimits } from '~/server/schema/profile-folders.schema';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import type { FolderCounts, FolderItemRef } from '~/server/services/profile-folder-reads.service';
-import { getFolderSummaries } from '~/server/services/profile-folder-reads.service';
+import {
+  getViewerFolderSummaries,
+  seesAllFolders,
+} from '~/server/services/profile-folder-reads.service';
 import { queueScamScan } from '~/server/services/text-scan/scam-scan-queue';
 import {
   throwAuthorizationError,
@@ -83,9 +86,9 @@ export async function getProfileFolders(
     viewerId,
     isModerator,
   }: GetProfileFoldersInput & { viewerId?: number; isModerator?: boolean },
-  loadSummaries = getFolderSummaries
+  loadSummaries = getViewerFolderSummaries
 ) {
-  const seesAll = viewerId === userId || !!isModerator;
+  const seesAll = seesAllFolders({ userId, viewerId, isModerator });
   const [folders, profile] = await Promise.all([
     dbRead.collection.findMany({
       where: {
@@ -100,7 +103,10 @@ export async function getProfileFolders(
     dbRead.userProfile.findUnique({ where: { userId }, select: { folderRows: true } }),
   ]);
 
-  const summaries = await loadSummaries(folders.map((folder) => folder.id));
+  const summaries = await loadSummaries(
+    folders.map((folder) => folder.id),
+    seesAll
+  );
 
   const storedRows = (profile?.folderRows ?? []) as FolderRowSchema[];
   const hiddenIds = new Set(
