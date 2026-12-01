@@ -16,8 +16,8 @@ import { trainingDataListingRulesId } from '~/server/services/training-data-rest
  * The first case pins its write to literals: they are the Go feed service's reader's contract
  * (apps/feed-go/internal/v1models/trainingdata_rules.go: HGETALL `feed-go:training-data-rules-live`,
  * vouching only while its live fields are exactly the Go build's `<sha256>;rules=<n>`). The last
- * block pins that no other code writes it: the public model route handlers import nothing from the
- * writer's module, and the job is the only non-test caller of the write.
+ * block pins that no other code writes it: the exact set of non-test code files that name the key,
+ * and of those that name the write, across src, packages and apps.
  */
 
 const KEY = 'feed-go:training-data-rules-live';
@@ -128,69 +128,85 @@ describe('the job counts the key by outcome', () => {
 });
 
 /**
- * The job is the key's only writer. If a public model route handler wrote it again, the handlers
- * would keep the field live on every request they serve, and `v1-models-training-data-drift` could
- * no longer show whether the job keeps it live.
+ * The job is the key's only writer. If anything else wrote it (a public model route handler again,
+ * or any code calling `hSetWithTTL(redis, REDIS_KEYS.FEED_GO.TRAINING_DATA_RULES_LIVE, …)` directly),
+ * it could keep a field live while the job is not running, and `v1-models-training-data-drift`
+ * could no longer show whether the job keeps it live. So this pins, as exact ledgers that fail when
+ * they grow or shrink, every non-test code file under src, packages and apps that names the key, and
+ * every one that names the write. A new writer has to name one or the other, so it lands in a ledger
+ * and the case goes red until someone decides it belongs there.
  */
 const ROOT = path.resolve(__dirname, '../../../..');
-const MODULE = 'feed-go-training-data-rules';
+const SCANNED = ['src', 'packages', 'apps'];
+const SERVICE = 'src/server/services/feed-go-training-data-rules.ts';
 const JOB = 'src/server/jobs/training-data-rules-live-writer.ts';
-const HANDLERS = ['src/pages/api/v1/models/index.ts', 'src/pages/api/v1/models/[id].ts'];
 
-/** The module specifiers a source text imports (static, dynamic, require, re-export). */
-function specifiers(text: string) {
-  return [...text.matchAll(/(?:\bfrom|\bimport|\brequire)\s*\(?\s*['"]([^'"]+)['"]/g)].map(
-    (m) => m[1]
-  );
-}
-const importsModule = (text: string) =>
-  specifiers(text).some((s) => s.split('/').pop()?.replace(/\.ts$/, '') === MODULE);
+/**
+ * The key: its REDIS_KEYS name, or its literal. `\b` keeps the metric's
+ * `TRAINING_DATA_RULES_LIVE_WRITE_*` constants out; `(?!-writer)` keeps the job's name out (a
+ * module path or a mention of the job is not the key).
+ */
+const KEY_REF = /TRAINING_DATA_RULES_LIVE\b|training-data-rules-live(?!-writer)/;
+/** The one write function a caller outside the service module goes through. */
+const WRITE_REF = /\brefreshTrainingDataRulesLive\b/;
 
-/** Every non-test .ts/.tsx file under src, repo-relative. */
-function sourceFiles(dir = 'src'): string[] {
+const CODE = /\.(tsx?|jsx?|mjs|cjs|svelte|go|lua)$/;
+const TEST_FILE = /(\.(test|spec)\.[cm]?[jt]sx?|_test\.go)$/;
+const SKIPPED_DIRS = new Set(['node_modules', '__tests__', '__mocks__', 'testdata', 'dist']);
+
+/** Every non-test code file under `dir`, repo-relative (hidden directories skipped: build output). */
+function codeFiles(dir: string): string[] {
   return readdirSync(path.join(ROOT, dir), { withFileTypes: true }).flatMap((e) => {
     const rel = `${dir}/${e.name}`;
     if (e.isDirectory())
-      return e.name === 'node_modules' || e.name === '__tests__' ? [] : sourceFiles(rel);
-    return /\.tsx?$/.test(e.name) && !/\.(test|spec)\.tsx?$/.test(e.name) ? [rel] : [];
+      return SKIPPED_DIRS.has(e.name) || e.name.startsWith('.') ? [] : codeFiles(rel);
+    return e.isFile() && CODE.test(e.name) && !TEST_FILE.test(e.name) ? [rel] : [];
   });
 }
 
 describe('the job is the only writer', () => {
   const read = (rel: string) => readFileSync(path.join(ROOT, rel), 'utf8');
+  const files = SCANNED.flatMap((d) => codeFiles(d));
+  const referencing = (re: RegExp) => files.filter((f) => re.test(read(f))).sort();
 
-  it('the scan sees an import of the module (positive control)', () => {
-    expect(importsModule(read(JOB))).toBe(true);
-    // The two shapes the handlers used to import it in, and a multi-line one.
+  it('the scan reaches every scanned tree and sees the key and the write (positive control)', () => {
+    for (const dir of SCANNED)
+      expect(files.filter((f) => f.startsWith(`${dir}/`)).length, dir).toBeGreaterThan(100);
+    // The real write, and the hypothetical direct writer the ledger exists to catch.
+    expect(read(SERVICE)).toMatch(KEY_REF);
     expect(
-      importsModule(
-        "import { publishTrainingDataRulesLive } from '~/server/services/feed-go-training-data-rules';"
-      )
-    ).toBe(true);
-    expect(
-      importsModule("import {\n  a,\n  b,\n} from '../services/feed-go-training-data-rules';")
-    ).toBe(true);
-    expect(
-      importsModule("import { x } from '~/server/services/feed-go-training-data-rules-x';")
-    ).toBe(false);
+      "await hSetWithTTL(redis, REDIS_KEYS.FEED_GO.TRAINING_DATA_RULES_LIVE, id, '1', 300_000);"
+    ).toMatch(KEY_REF);
+    expect("redis.hSet('feed-go:training-data-rules-live', id, '1');").toMatch(KEY_REF);
+    expect('void refreshTrainingDataRulesLive();').toMatch(WRITE_REF);
+    // What the key pattern must not take for the key.
+    expect('TRAINING_DATA_RULES_LIVE_WRITE_OUTCOMES').not.toMatch(KEY_REF);
+    expect("from '~/server/jobs/training-data-rules-live-writer';").not.toMatch(KEY_REF);
   });
 
-  it('neither public model route handler imports from the module', () => {
-    for (const handler of HANDLERS) {
-      const text = read(handler);
-      expect(text.length, handler).toBeGreaterThan(0);
-      expect(importsModule(text), handler).toBe(false);
-    }
+  it('the non-test code files that name the key are exactly these', () => {
+    expect(referencing(KEY_REF)).toEqual([
+      // feed-go's reader (HGETALL); it never writes.
+      'apps/feed-go/internal/v1models/trainingdata_rules.go',
+      // REDIS_KEYS.FEED_GO.TRAINING_DATA_RULES_LIVE, the definition.
+      'packages/civitai-redis/src/client.ts',
+      // The job: its doc comment, and the literal as its counter's `key` label.
+      JOB,
+      // The counter's `key` label values.
+      'src/server/prom/training-data-rules-live-writer.metrics.ts',
+      // The write itself.
+      SERVICE,
+    ]);
   });
 
-  it('the job is the only non-test file that imports the module or calls the write', () => {
-    const files = sourceFiles();
-    expect(files.length).toBeGreaterThan(1000);
-    expect(files).toEqual(expect.arrayContaining([JOB, ...HANDLERS]));
-    const importers = files.filter((f) => importsModule(read(f)));
-    expect(importers).toEqual([JOB]);
-    // A caller of the write has to import it; the job imports it by name.
-    const callers = importers.filter((f) => read(f).includes('refreshTrainingDataRulesLive'));
-    expect(callers).toEqual([JOB]);
+  it('the non-test code files that name the write are exactly these', () => {
+    expect(referencing(WRITE_REF)).toEqual([
+      // The only caller.
+      JOB,
+      // A comment naming the write.
+      'src/server/prom/training-data-rules-live-writer.metrics.ts',
+      // The definition.
+      SERVICE,
+    ]);
   });
 });

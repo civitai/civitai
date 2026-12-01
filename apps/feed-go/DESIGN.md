@@ -4239,13 +4239,23 @@ deployment config. Every answer carries `X-Feed-Go-Served` (`go` or `node`), as 
    last old process stops), another build's (a release that changed the rules, while the jobs pool or
    feed-go is behind), or a failed or timed-out read falls back (`v1-models-training-data-drift`),
    and Node answers by its own rules. The window left is the gap between the jobs pool and the pools
-   answering the routes, which roll separately: while the jobs pool runs a build with this build's
-   rules and the answering pools still run the old ones, Go lists by rules no answering Node process
-   lists by yet, the rules the release they are rolling to lists by (as a Node process of the new
-   build already answering in that rollout would). It lasts as long as the answering pools stay
-   behind, so a web rollout that is halted or rolled back while the jobs pool keeps the new build
-   holds it open until one of them moves. The other order (answering pools ahead of the jobs pool)
-   only falls back. No deployment setting: the hash is read on the
+   answering the routes. They take the same image, but the web pools roll gradually behind a canary
+   and the jobs pool rolls at once, so on any release that changes the listing rules the jobs pool
+   runs ahead for the whole canary. That is the default order, not a corner case: the job writes the
+   new build's id, a feed-go with the matching rules vouches, and Go lists by rules most answering
+   Node processes do not list by yet (the rules the release they are rolling to lists by). If that
+   canary fails, the jobs pool keeps the new build and the window stays open until the next release.
+   Rolling the jobs pool after the answering pools cannot be done: one image moves them all. The
+   control is feed-go's own release: release feed-go's matching rules only after the web rollout
+   completes, and roll feed-go back if that rollout fails. The other order (answering pools ahead of
+   the jobs pool, Go on the old rules) does not fall back: the job still writes the old build's id,
+   so Go vouches and lists by the old rules for as long as the jobs pool lags. Nor is that the
+   exposure the route handlers' writes left: while they wrote, that case ended within seconds, once
+   the first answering process of the new build published its id and the hash held two. Either way
+   the exposure is bounded: the serving Node build re-checks every download under its own rules
+   (`src/server/services/file.service.ts`, the Training Data checks before a file is served), so a
+   mismatch exposes at most listing entries (name, size, hashes, and a link that returns not-found)
+   under rules one release apart. No deployment setting: the hash is read on the
    cache cluster feed-go already reads, under its `CACHE_KEY_NAMESPACE` prefix.
 5. The body as `JSON.stringify` writes it (`v1models.NodeBody`: the plain writer's `\u2028` /
    `\u2029` escapes written raw); a body holding an escaped U+FFFD (an invalid UTF-8 byte) has no
