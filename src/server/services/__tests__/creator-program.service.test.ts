@@ -886,6 +886,23 @@ describe('getBanked after the bankable-amount cutover', () => {
     );
   });
 
+  it('counts bought Buzz in remaining while the flag is on', async () => {
+    mockClickhouse.$query.mockImplementation(async (parts: string[] | string) => {
+      const sql = typeof parts === 'string' ? parts : parts.join('');
+      if (sql.includes('AS balance')) return [{ balance: '30000' }];
+      return [{ earned: '10000', bought: '20000', consumed: '0' }];
+    });
+    mockBankedAmounts(0, 5000);
+    fliptFlags.boughtBankable = true;
+    try {
+      const result = await getBanked(userId);
+      expect(result.bankable?.remaining).toBe(55000);
+      expect(result.bankable?.boughtBankable).toBe(true);
+    } finally {
+      fliptFlags.boughtBankable = false;
+    }
+  });
+
   it('reads the ledger without waiting for the banked balance', async () => {
     let releaseBalance!: () => void;
     const balanceGate = new Promise<void>((resolve) => (releaseBalance = resolve));

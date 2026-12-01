@@ -127,7 +127,8 @@ export const SENT_TO_USER_SQL = `(fromAccountType IN (${userAccountTypesSql}) AN
  */
 export const PLATFORM_PURCHASE_SQL = `(
   (type = 'purchase' AND fromAccountId = 0 AND externalTransactionId NOT LIKE 'renewalBonus:%')
-  OR (type = 'redeemable' AND (description LIKE 'Redeemed code SH-%' OR description LIKE 'Redeemed code KG-%'))
+  OR (type = 'redeemable' AND fromAccountId = 0
+    AND (description LIKE 'Redeemed code SH-%' OR description LIKE 'Redeemed code KG-%'))
 )`;
 
 /** A sale the platform pays out to the seller after charging the buyer, named in `details`. */
