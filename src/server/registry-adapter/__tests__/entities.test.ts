@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CatalogApp } from '~/server/registry-adapter/entities';
 import {
+  blockTokenExchangeEndpoint,
   buildEntities,
   parseAppDataUrl,
   parseAppSearchUrl,
@@ -95,6 +96,24 @@ const SUSPENDED: CatalogApp = {
 
 const urns = (sets: ReturnType<typeof buildEntities>, schema: string) =>
   (sets.get(schema) ?? []).map((e) => e.urn);
+
+/** The service entity `urn` of one build; fails the test when it is not there. */
+const serviceOf = (sets: ReturnType<typeof buildEntities>, urn: string) => {
+  const found = (sets.get(SERVICE) ?? []).find((e) => e.urn === urn);
+  if (!found) throw new Error(`no service ${urn}`);
+  return found;
+};
+
+const RUNTIME_URN = 'urn:apps.civitai.com:runtime/iframe@1';
+const CATALOG_URN = 'urn:apps.civitai.com:service/app-catalog@1';
+const STORAGE_URN = 'urn:apps.civitai.com:service/app-storage@1';
+const WORKFLOWS_URN = 'urn:apps.civitai.com:service/app-workflows@1';
+const SUBMIT_URN = 'urn:apps.civitai.com:service/app-submit@1';
+const SEARCH_URN = 'urn:apps.civitai.com:service/app-search@1';
+const DATA_URN = 'urn:apps.civitai.com:service/app-data@1';
+const EXCHANGE_URN = 'urn:apps.civitai.com:service/block-token-exchange@1';
+/** The services every build publishes, from the site's base URL alone. */
+const STATIC_SERVICES = [RUNTIME_URN, CATALOG_URN, STORAGE_URN, WORKFLOWS_URN, SUBMIT_URN];
 
 describe('buildEntities', () => {
   const sets = buildEntities([ORBIT, TIDE, SUSPENDED], ON);
@@ -253,33 +272,160 @@ describe('buildEntities', () => {
     expect(skipped[2]).toMatch(/^forkOf of kelp-fork dropped: .*invalid slug/);
   });
 
-  it('one static runtime record', () => {
-    expect(sets.get(SERVICE)).toEqual([
-      expect.objectContaining({
-        urn: 'urn:apps.civitai.com:runtime/iframe@1',
-        schemas: [SERVICE],
-        body: expect.objectContaining({
-          kind: 'app-runtime',
-          reads: RELEASE,
-          endpoint: 'https://site.example/apps',
-          parameters: {
-            namespace: 'apps.civitai.com',
-            launch: 'https://site.example/apps/run/{slug}',
-            submit: 'https://site.example/apps/submit',
-          },
-        }),
-      }),
+  it('🔴 the static services: the runtime record and the site app APIs, all at the base URL', () => {
+    expect(urns(sets, SERVICE)).toEqual([
+      'urn:apps.civitai.com:runtime/iframe@1',
+      'urn:apps.civitai.com:service/app-catalog@1',
+      'urn:apps.civitai.com:service/app-storage@1',
+      'urn:apps.civitai.com:service/app-workflows@1',
+      'urn:apps.civitai.com:service/app-submit@1',
     ]);
+    for (const e of sets.get(SERVICE) ?? []) expect(e.schemas).toEqual([SERVICE]);
+    expect(serviceOf(sets, RUNTIME_URN).body).toEqual(
+      expect.objectContaining({
+        kind: 'app-runtime',
+        reads: RELEASE,
+        endpoint: 'https://site.example/apps',
+        parameters: {
+          namespace: 'apps.civitai.com',
+          launch: 'https://site.example/apps/run/{slug}',
+          submit: 'https://site.example/apps/submit',
+        },
+      })
+    );
   });
 
-  it('🔴 app search is published only with an endpoint: the service set is [runtime, app-search]', () => {
+  // The whole body of each: a consumer (and its model) reads this text to decide how to call it.
+  it('the app catalog service', () => {
+    expect(serviceOf(sets, CATALOG_URN).body).toEqual({
+      name: 'App catalog',
+      kind: 'catalog',
+      description:
+        "Lists and reads the Civitai apps published in the store, as the site's app store shows them. Authorization is optional: Bearer, a Civitai API key or OAuth access token, reads at the caller's own browsing level; without one (or with an invalid one) the caller reads the public catalog at PG only. An app whose content rating is outside the caller's browsing level is not listed, and a mature app only on civitai.red. GET / lists apps, answering JSON { items, metadata: { nextCursor, nextPage } }; GET /{slug} answers one app's detail (its card fields, gallery and the actions its manifest declares), or 404 when it is not published or the caller may not see it. Rate limited per caller; every error answers JSON { error, message, code }.",
+      reads: APP,
+      endpoint: 'https://site.example/api/v1/apps',
+      parameters: {
+        slug: 'Path, GET /{slug} only: the app.',
+        kind: 'List only: all, onsite or offsite. all unless given.',
+        category: 'List only: only apps of this store category.',
+        sort: 'List only: top-rated, popular, newest or name. top-rated unless given.',
+        limit: 'List only: apps per page, 1 to 50. 20 unless given.',
+        cursor: "List only: the previous page's metadata.nextCursor.",
+      },
+    });
+  });
+
+  it('the app storage service (no reads: its documents are of each app’s own schemas)', () => {
+    expect(serviceOf(sets, STORAGE_URN).body).toEqual({
+      name: 'App storage',
+      kind: 'data',
+      description:
+        "Reads and writes a Civitai app's documents on civitai.com: the signed-in viewer's own documents, and the app's shared collections, in the storage collections its approved manifest declares. Authorization: Bearer, an App Block token or a Civitai OAuth access token of the app's own OAuth client, carrying the app's apps:storage scope; writing a document into a shared collection that viewers author also needs the viewer's grant of apps:storage:publish. GET / answers the app's declared collections and its storage limits; GET /{collection} lists documents, answering JSON { items, nextCursor }; POST /{collection} creates one; POST /_get/{collection} reads up to 100 by key, body { keys }; GET, PUT and DELETE /{collection}/{key} read, write or delete one; GET, PUT and DELETE /{collection}/@me and /{collection}/@me/{parent} do the same for the viewer's own document of a viewer-keyed collection. A document answers as { key, data, version, createdAt, updatedAt, author }. A POST or PUT body is a JSON object. Errors answer JSON { code, message, error }; 503 storage_disabled while the store is off.",
+      endpoint: 'https://site.example/api/v1/blocks/storage',
+      parameters: {
+        collection: "Path: a storage collection declared in the app's manifest.",
+        key: 'Path: a document key, 1 to 128 of A-Z a-z 0-9 . _ : -',
+        parent: 'Path, @me/{parent} only: the parent key of a parent+viewer keyed collection.',
+        from: "Any collection route: the slug of another app whose collection this app's manifest imports; the call runs in that app, as the same viewer. This app unless given.",
+        keyPrefix: 'List only: only the documents whose key starts with this.',
+        sort: 'List only: key, createdAt, updatedAt or a declared index, prefixed - for descending. key unless given.',
+        limit: 'List only: documents per page, 1 to 100. 25 unless given.',
+        cursor: "List only: the previous page's nextCursor.",
+        author: "List only: me, for the viewer's own documents only.",
+        'where[field]': 'List only: only the documents whose declared index field equals this.',
+      },
+    });
+  });
+
+  it('the app workflows service', () => {
+    expect(serviceOf(sets, WORKFLOWS_URN).body).toEqual({
+      name: 'App generation workflows',
+      kind: 'orchestration',
+      description:
+        "Runs and tracks a Civitai app's generations on the orchestrator, spending the signed-in viewer's Buzz within the per-generation budget the app's token carries and the viewer's daily and per-app caps. Authorization: Bearer, an App Block token or a Civitai OAuth access token of the app's own OAuth client, carrying the app's ai:write:budgeted scope; a signed-out viewer is refused. Every route is a POST with a JSON body: POST /estimate, body { body }, prices a workflow without running it; POST /submit, body { body, idempotencyKey }, runs it (a retry with the same idempotencyKey is never charged twice); POST /poll, body { workflowId, waitSeconds }, reads one; POST /cancel, body { workflowId }, cancels one; each answers { snapshot }. POST /query, body { cursor, limit }, lists this app's own workflows of the viewer, answering { workflows, cursor }. A workflow is readable only by the viewer it was run for and only through the app that ran it. A budget refusal answers 200 with a failed snapshot quoting the price.",
+      endpoint: 'https://site.example/api/v1/blocks/workflows',
+      parameters: {
+        body: 'estimate and submit: the workflow to run, as the App Blocks SDK builds it.',
+        idempotencyKey: 'submit only, required: 1 to 64 of A-Z a-z 0-9 _ -',
+        workflowId: 'poll and cancel: the id a submit answered.',
+        waitSeconds:
+          'poll only: how long the read may wait for the workflow to change, at most 15. No wait unless given.',
+        cursor: "query only: the previous page's cursor.",
+        limit: 'query only: workflows per page, 1 to 50. 20 unless given.',
+      },
+    });
+  });
+
+  it('the app submit service', () => {
+    expect(serviceOf(sets, SUBMIT_URN).body).toEqual({
+      name: 'App submit',
+      kind: 'submit',
+      description:
+        "Submits a Civitai app version for review, and reads the review and deploy state of the caller's own submissions; what the civitai CLI's app submit uses. Authorization: Bearer, a Civitai API key of the author, or an OAuth access token carrying the AppBlocksSubmit scope; the author must be allowed to publish apps and not banned. POST /submit-version, body { bundleBase64, sourceCommit, sourceDirty }, submits the bundle, a base64 ZIP of at most 50 MiB whose manifest names the app and version, answering JSON { publishRequestId, slug, version, status, listing }. GET /submissions answers { submissions } of the caller's own, newest first; with id, { submission }. Both are rate limited.",
+      endpoint: 'https://site.example/api/v1/blocks',
+      parameters: {
+        bundleBase64: 'POST /submit-version, required: the app bundle, a base64 ZIP.',
+        sourceCommit:
+          'POST /submit-version: the 40-character git commit the bundle was built from. Unknown unless given.',
+        sourceDirty:
+          'POST /submit-version: true or false, whether that checkout had uncommitted changes. Unknown unless given.',
+        id: 'GET /submissions: one submission, by its publishRequestId.',
+        blockId: "GET /submissions: only this app's submissions, by its slug.",
+      },
+    });
+  });
+
+  it('🔴 the static services follow the base URL: endpoint and rev move with it', () => {
+    const other = buildEntities([], { baseUrl: 'https://other.example' });
+    expect(
+      (other.get(SERVICE) ?? []).map((e) => (e.body as { endpoint: string }).endpoint)
+    ).toEqual([
+      'https://other.example/apps',
+      'https://other.example/api/v1/apps',
+      'https://other.example/api/v1/blocks/storage',
+      'https://other.example/api/v1/blocks/workflows',
+      'https://other.example/api/v1/blocks',
+    ]);
+    // rev is the body's: the same across catalogs, different at another base URL.
+    const again = buildEntities([], { baseUrl: 'https://site.example' });
+    for (const urn of STATIC_SERVICES) {
+      expect(serviceOf(again, urn).rev).toBe(serviceOf(sets, urn).rev);
+      expect(serviceOf(other, urn).rev).not.toBe(serviceOf(sets, urn).rev);
+    }
+  });
+
+  it('🔴 the block token exchange is published only with an endpoint, with its whole body', () => {
+    const HUB = 'https://hub.invalid/api/auth/oauth/token';
+    const out = buildEntities([ORBIT], { ...ON, blockTokenExchangeUrl: HUB });
+    expect(urns(out, SERVICE)).toEqual([...STATIC_SERVICES, EXCHANGE_URN]);
+    expect(urns(buildEntities([ORBIT], { ...ON, blockTokenExchangeUrl: '' }), SERVICE)).toEqual(
+      STATIC_SERVICES
+    );
+    const exchange = serviceOf(out, EXCHANGE_URN);
+    expect(exchange.schemas).toEqual([SERVICE]);
+    expect(exchange.body).toEqual({
+      name: 'Block token exchange',
+      kind: 'token-exchange',
+      description:
+        "Exchanges an App Block token for a short-lived Civitai access token that reads the app's stored documents for its viewer, so a relay can read the registry's private document streams on the viewer's behalf. An RFC 8693 token exchange: POST /, form-encoded, with grant_type urn:ietf:params:oauth:grant-type:token-exchange, subject_token_type urn:civitai:token-type:block-token, the block token as subject_token and exactly one resource; authenticated as a confidential OAuth client (HTTP Basic or client_secret_post) that Civitai allowlists for the block exchange and registers as a relay of that resource. The block token must carry apps:storage, and its app must be listed for the resource and be its OAuth client's one approved block. Answers JSON { access_token, issued_token_type, token_type, expires_in, scope }: an AppDataRead token for the viewer, expiring with the block token and within 15 minutes, never refreshable; a block token is exchanged once. Errors answer JSON { error, error_description }.",
+      endpoint: HUB,
+      parameters: {
+        grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
+        subject_token_type: 'urn:civitai:token-type:block-token',
+        subject_token: 'The App Block token to exchange.',
+        resource: 'The registry resource the token is for; exactly one.',
+        scope: 'AppDataRead, the only scope minted. AppDataRead unless given.',
+        requested_token_type:
+          'urn:ietf:params:oauth:token-type:access_token if given; nothing else.',
+      },
+    });
+  });
+
+  it('🔴 app search is published only with an endpoint: the service set is [static..., app-search]', () => {
     const SEARCH = 'https://search.invalid/search';
     const withSearch = buildEntities([ORBIT, TIDE], { ...ON, appSearchUrl: SEARCH });
-    expect(urns(withSearch, SERVICE)).toEqual([
-      'urn:apps.civitai.com:runtime/iframe@1',
-      'urn:apps.civitai.com:service/app-search@1',
-    ]);
-    const search = (withSearch.get(SERVICE) ?? [])[1];
+    expect(urns(withSearch, SERVICE)).toEqual([...STATIC_SERVICES, SEARCH_URN]);
+    const search = serviceOf(withSearch, SEARCH_URN);
     expect(search.schemas).toEqual([SERVICE]);
     // The whole body: a consumer (and its model) reads this text to decide how to call the endpoint.
     expect(search.body).toEqual({
@@ -298,14 +444,14 @@ describe('buildEntities', () => {
     });
     // The endpoint is the one given, not derived from the site's base URL.
     const other = buildEntities([], { ...ON, appSearchUrl: 'https://elsewhere.invalid/s' });
-    expect((other.get(SERVICE) ?? [])[1].body).toMatchObject({
+    expect(serviceOf(other, SEARCH_URN).body).toMatchObject({
       endpoint: 'https://elsewhere.invalid/s',
     });
     // rev is the body's: the same across builds (and catalogs), and moves with the endpoint.
     const again = buildEntities([], { baseUrl: 'https://site.example', appSearchUrl: SEARCH });
-    expect((again.get(SERVICE) ?? [])[1].rev).toBe(search.rev);
+    expect(serviceOf(again, SEARCH_URN).rev).toBe(search.rev);
     expect(search.rev).toMatch(/^[0-9a-f]{16}$/);
-    expect((other.get(SERVICE) ?? [])[1].rev).not.toBe(search.rev);
+    expect(serviceOf(other, SEARCH_URN).rev).not.toBe(search.rev);
   });
 
   it.each([
@@ -313,17 +459,14 @@ describe('buildEntities', () => {
     ['empty', { appSearchUrl: '' }],
   ])('🔴 app search %s: no app search entity', (_name, extra) => {
     const out = buildEntities([ORBIT], { ...ON, ...extra });
-    expect(urns(out, SERVICE)).toEqual(['urn:apps.civitai.com:runtime/iframe@1']);
+    expect(urns(out, SERVICE)).toEqual(STATIC_SERVICES);
   });
 
-  it('🔴 app data is published only with an endpoint: the service set is [runtime, app-data]', () => {
+  it('🔴 app data is published only with an endpoint: the service set is [static..., app-data]', () => {
     const DATA = 'https://data.invalid/data/v1';
     const withData = buildEntities([ORBIT, TIDE], { ...ON, appDataUrl: DATA });
-    expect(urns(withData, SERVICE)).toEqual([
-      'urn:apps.civitai.com:runtime/iframe@1',
-      'urn:apps.civitai.com:service/app-data@1',
-    ]);
-    const data = (withData.get(SERVICE) ?? [])[1];
+    expect(urns(withData, SERVICE)).toEqual([...STATIC_SERVICES, DATA_URN]);
+    const data = serviceOf(withData, DATA_URN);
     expect(data.schemas).toEqual([SERVICE]);
     // The whole body: a consumer (and its model) reads this text to decide how to call the API.
     expect(data.body).toEqual({
@@ -353,14 +496,14 @@ describe('buildEntities', () => {
     expect(Object.keys(data.body as object)).not.toContain('reads');
     // The endpoint is the one given, not derived from the site's base URL.
     const other = buildEntities([], { ...ON, appDataUrl: 'https://elsewhere.invalid/d/v1' });
-    expect((other.get(SERVICE) ?? [])[1].body).toMatchObject({
+    expect(serviceOf(other, DATA_URN).body).toMatchObject({
       endpoint: 'https://elsewhere.invalid/d/v1',
     });
     // rev is the body's: the same across builds (and catalogs), and moves with the endpoint.
     const again = buildEntities([], { baseUrl: 'https://site.example', appDataUrl: DATA });
-    expect((again.get(SERVICE) ?? [])[1].rev).toBe(data.rev);
+    expect(serviceOf(again, DATA_URN).rev).toBe(data.rev);
     expect(data.rev).toMatch(/^[0-9a-f]{16}$/);
-    expect((other.get(SERVICE) ?? [])[1].rev).not.toBe(data.rev);
+    expect(serviceOf(other, DATA_URN).rev).not.toBe(data.rev);
   });
 
   it.each([
@@ -372,29 +515,38 @@ describe('buildEntities', () => {
       appSearchUrl: 'https://search.invalid/s',
       ...extra,
     });
-    expect(urns(out, SERVICE)).toEqual([
-      'urn:apps.civitai.com:runtime/iframe@1',
-      'urn:apps.civitai.com:service/app-search@1',
-    ]);
+    expect(urns(out, SERVICE)).toEqual([...STATIC_SERVICES, SEARCH_URN]);
   });
 
-  it('🔴 both services together: [runtime, app-search, app-data], each at its own endpoint', () => {
+  it('🔴 every service together, each at its own endpoint', () => {
     const out = buildEntities([ORBIT], {
       ...ON,
       appSearchUrl: 'https://search.invalid/search',
       appDataUrl: 'https://data.invalid/data/v1',
+      blockTokenExchangeUrl: 'https://hub.invalid/api/auth/oauth/token',
     });
     const services = out.get(SERVICE) ?? [];
     expect(services.map((e) => [e.urn, (e.body as { endpoint: string }).endpoint])).toEqual([
-      ['urn:apps.civitai.com:runtime/iframe@1', 'https://site.example/apps'],
-      ['urn:apps.civitai.com:service/app-search@1', 'https://search.invalid/search'],
-      ['urn:apps.civitai.com:service/app-data@1', 'https://data.invalid/data/v1'],
+      [RUNTIME_URN, 'https://site.example/apps'],
+      [CATALOG_URN, 'https://site.example/api/v1/apps'],
+      [STORAGE_URN, 'https://site.example/api/v1/blocks/storage'],
+      [WORKFLOWS_URN, 'https://site.example/api/v1/blocks/workflows'],
+      [SUBMIT_URN, 'https://site.example/api/v1/blocks'],
+      [SEARCH_URN, 'https://search.invalid/search'],
+      [DATA_URN, 'https://data.invalid/data/v1'],
+      [EXCHANGE_URN, 'https://hub.invalid/api/auth/oauth/token'],
     ]);
     expect(services.map((e) => (e.body as { kind: string }).kind)).toEqual([
       'app-runtime',
+      'catalog',
+      'data',
+      'orchestration',
+      'submit',
       'search',
       'data',
+      'token-exchange',
     ]);
+    for (const e of services) expect(e.schemas).toEqual([SERVICE]);
   });
 
   it('rev changes with the body and only with it', () => {
@@ -522,5 +674,31 @@ describe('parseAppDataUrl (REGISTRY_ADAPTER_APP_DATA_URL)', () => {
     expect(() => parseServiceUrl('SOME_OTHER_URL', 'https://u@x.invalid/')).toThrow(
       new Error('SOME_OTHER_URL must not carry credentials')
     );
+  });
+});
+
+describe('blockTokenExchangeEndpoint (from AUTH_JWT_ISSUER)', () => {
+  it.each([
+    ['https://hub.invalid', 'https://hub.invalid/api/auth/oauth/token'],
+    ['https://hub.invalid/', 'https://hub.invalid/api/auth/oauth/token'],
+    ['https://HUB.invalid//', 'https://hub.invalid/api/auth/oauth/token'],
+    [' https://hub.invalid ', 'https://hub.invalid/api/auth/oauth/token'],
+    ['https://hub.invalid/auth', 'https://hub.invalid/auth/api/auth/oauth/token'],
+  ])('%s: the token endpoint %s', (issuer, endpoint) => {
+    expect(blockTokenExchangeEndpoint(issuer)).toBe(endpoint);
+  });
+
+  it.each([
+    ['unset', undefined],
+    ['empty', ''],
+    ['blank', ' '],
+    ['http', 'http://hub.invalid'],
+    ['not a URL', 'hub.invalid'],
+    ['credentials', 'https://u:p@hub.invalid'],
+    ['query', 'https://hub.invalid?x=1'],
+    ['empty query', 'https://hub.invalid?'],
+    ['fragment', 'https://hub.invalid#x'],
+  ])('%s: nothing is published, and nothing throws', (_name, issuer) => {
+    expect(blockTokenExchangeEndpoint(issuer)).toBeUndefined();
   });
 });
