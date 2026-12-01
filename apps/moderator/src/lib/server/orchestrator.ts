@@ -16,14 +16,14 @@ export function orchestratorCredential() {
   }
   return found;
 }
-const credential = orchestratorCredential;
 
-export const isOrchestratorConfigured = () => !!env.ORCHESTRATOR_ENDPOINT && !!credential();
+export const isOrchestratorConfigured = () =>
+  !!env.ORCHESTRATOR_ENDPOINT && !!orchestratorCredential();
 
 // Reads the credential per request, so a hub token is refreshed as it ages. In the SDK client's `fetch`
 // rather than a request interceptor: the client lets an interceptor's throw escape to the caller, but
 // reports a fetch failure as a missing response, which every caller already handles.
-const authorizedFetch = serviceTokenFetch(credential);
+const authorizedFetch = serviceTokenFetch(orchestratorCredential);
 
 // The orchestrator is an external service (NOT the main app), so calling it directly isn't a main-app
 // callback. Lazy so an unconfigured dev env doesn't crash at import.
@@ -46,14 +46,14 @@ export function getOrchestratorClient(): OrchestratorClient {
 
 /** A fetch to the orchestrator as the app itself. Throws when the credential cannot be had. */
 export async function orchestratorFetch(url: string, init?: RequestInit): Promise<Response> {
-  if (!credential()) throw new Error('Orchestrator is not configured.');
+  if (!orchestratorCredential()) throw new Error('Orchestrator is not configured.');
   return authorizedFetch(url, init);
 }
 
 /** The orchestrator's base URL, or null when it or the credential is not configured. */
 export function orchestratorBase(): string | null {
   const endpoint = env.ORCHESTRATOR_ENDPOINT;
-  if (!endpoint || !credential()) return null;
+  if (!endpoint || !orchestratorCredential()) return null;
   return endpoint.endsWith('/') ? endpoint.slice(0, -1) : endpoint;
 }
 
