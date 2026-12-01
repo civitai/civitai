@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client';
 import { childBrowsingTagIds } from '@civitai/shared';
 import { dbRead } from '~/server/db/client';
 
-// The view evaluates per row: `= ANY` over it took ~12s per 100 ids on prod, an unnest join ~0.1s.
+// The view evaluates per row: join it through unnest, never `= ANY`, and keep batches small.
 const GATE_BATCH = 100;
 
 /**
