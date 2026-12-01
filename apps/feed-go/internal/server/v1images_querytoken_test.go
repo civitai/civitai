@@ -141,7 +141,7 @@ func TestServeV1ImagesQueryTokenClasses(t *testing.T) {
 // value; a Node body that differs is counted as a mismatch, not as a match or a skip.
 func TestServeParityV1ImagesReplaysAQueryToken(t *testing.T) {
 	const target = "/api/v1/images?userId=42&token=k-media-read"
-	run := func(t *testing.T, nodeBody string) (*nodeStub, *prometheus.Registry) {
+	run := func(t *testing.T, nodeBody string) *prometheus.Registry {
 		t.Helper()
 		reg := prometheus.NewRegistry()
 		s, up, _ := serveV1ImagesServer(t, reg, true)
@@ -166,16 +166,16 @@ func TestServeParityV1ImagesReplaysAQueryToken(t *testing.T) {
 		if v := v1ParityOutcome(t, reg, EndpointV1Images, ParityCompared); v != 1 {
 			t.Fatalf("serve_parity{v1-images,compared} = %v, want 1", v)
 		}
-		return node, reg
+		return reg
 	}
 	t.Run("the same body: a match", func(t *testing.T) {
-		_, reg := run(t, `{"items":[],"metadata":{}}`)
+		reg := run(t, `{"items":[],"metadata":{}}`)
 		if v := compareCount(t, reg, EndpointV1Images, "match_empty", SourceServeParity); v != 1 {
 			t.Fatalf("compare{match_empty,serve-parity} = %v, want 1", v)
 		}
 	})
 	t.Run("a different body: a mismatch", func(t *testing.T) {
-		_, reg := run(t, `{"items":[{"id":901}],"metadata":{}}`)
+		reg := run(t, `{"items":[{"id":901}],"metadata":{}}`)
 		for _, r := range []string{"match", "match_empty"} {
 			if v := compareCount(t, reg, EndpointV1Images, r, SourceServeParity); v != 0 {
 				t.Fatalf("compare{%s,serve-parity} = %v, want 0", r, v)
