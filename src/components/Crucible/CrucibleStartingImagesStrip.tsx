@@ -10,7 +10,7 @@ import { trpc } from '~/utils/trpc';
 
 /**
  * The images an entrant must edit one of, at their browsing level. The edit runs on the first
- * required model that can edit, else the default edit engine. `canEdit` is false when the viewer
+ * required model that can edit, else (or for a mature image) the default edit engine. `canEdit` is false when the viewer
  * can't enter (their own crucible, entries closed), which leaves the strip as information.
  */
 export function CrucibleStartingImagesStrip({
@@ -28,11 +28,9 @@ export function CrucibleStartingImagesStrip({
       { ids: requiredVersionIds },
       { enabled: canEdit && requiredVersionIds.length > 0 }
     );
-  const engine = getCrucibleEditEngine(
-    (resources ?? [])
-      .filter((resource) => resource.canGenerate || resource.substitute?.canGenerate)
-      .map((resource) => ({ baseModel: resource.baseModel, modelVersionId: resource.id }))
-  );
+  const editModels = (resources ?? [])
+    .filter((resource) => resource.canGenerate || resource.substitute?.canGenerate)
+    .map((resource) => ({ baseModel: resource.baseModel, modelVersionId: resource.id }));
   const { data } = trpc.crucible.getStartingImages.useQuery({ crucibleId, browsingLevel });
   if (!data || (!data.images.length && !data.hiddenCount)) return null;
 
@@ -69,13 +67,14 @@ export function CrucibleStartingImagesStrip({
                 leftSection={<IconWand size={12} />}
                 // Until the required models load, a click would open the default edit engine.
                 loading={engineLoading}
-                onClick={() =>
+                onClick={() => {
+                  const source = { ...image, type: MediaType.image };
                   startRemix({
                     kind: 'edit',
-                    image: { ...image, type: MediaType.image },
-                    engine,
-                  })
-                }
+                    image: source,
+                    engine: getCrucibleEditEngine(editModels, source),
+                  });
+                }}
               >
                 Edit this image
               </Button>

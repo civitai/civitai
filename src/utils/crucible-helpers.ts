@@ -3,6 +3,8 @@ import { CrucibleIngestionStatus, CrucibleStatus, MediaType } from '~/shared/uti
 import { getBaseModelConfig, getEcosystem } from '~/shared/constants/basemodel.constants';
 import { getWorkflowsForEcosystem } from '~/shared/generation/config/workflows';
 import type { RemixEngine } from '~/shared/constants/remix.constants';
+import type { RemixSourceImage } from '~/shared/utils/remix-tier';
+import { getRemixTier } from '~/shared/utils/remix-tier';
 import {
   CRUCIBLE_ENTRY_WARNING_PERCENT,
   crucibleRankingsAreFinal,
@@ -81,12 +83,15 @@ export function baseModelMakesMediaType(baseModel: string, mediaType: MediaType)
 
 /**
  * The engine to edit a starting image with: the first required model that can run an edit, so the
- * edit is made on the model the entry must use. Undefined when none can, and the caller keeps the
- * default edit engine.
+ * edit is made on the model the entry must use. Undefined when none can, or when the image is rated
+ * above PG-13: a required model may be an external provider that refuses mature input and still
+ * charges for the run, so the caller's rating-based engine (self-hosted for mature) takes it.
  */
 export function getCrucibleEditEngine(
-  models: { baseModel: string; modelVersionId: number }[]
+  models: { baseModel: string; modelVersionId: number }[],
+  image: RemixSourceImage
 ): RemixEngine | undefined {
+  if (getRemixTier(image) === 'mature') return undefined;
   for (const { baseModel, modelVersionId } of models) {
     const ecosystem = getEcosystem(baseModel);
     if (!ecosystem) continue;

@@ -10,6 +10,8 @@ import { ScriptedTrpcNetwork } from '../../../test/scriptedTrpcNetwork';
 import { CrucibleStartingImagesStrip } from '~/components/Crucible/CrucibleStartingImagesStrip';
 
 let startingImages: { images: Record<string, unknown>[]; hiddenCount: number };
+// `undefined` leaves the required models' query unanswered (in flight).
+let resources: unknown[] | undefined = [];
 
 function Network({ children }: { children: ReactNode }) {
   return (
@@ -18,7 +20,7 @@ function Network({ children }: { children: ReactNode }) {
         path === 'crucible.getStartingImages'
           ? startingImages
           : path === 'generation.getResourceDataByIds'
-          ? []
+          ? resources
           : undefined
       }
     >
@@ -37,13 +39,34 @@ const image = (id: number) => ({
   height: 512,
   nsfwLevel: 1,
 });
-const strip = (canEdit: boolean) => (
+const strip = (canEdit: boolean, requiredVersionIds: number[] = []) => (
   <Network>
-    <CrucibleStartingImagesStrip crucibleId={1} canEdit={canEdit} requiredVersionIds={[]} />
+    <CrucibleStartingImagesStrip
+      crucibleId={1}
+      canEdit={canEdit}
+      requiredVersionIds={requiredVersionIds}
+    />
   </Network>
 );
 
 describe('CrucibleStartingImagesStrip', () => {
+  test('holds Edit this image until the required models load, so it cannot open the wrong engine', async () => {
+    startingImages = { images: [image(1)], hiddenCount: 0 };
+    resources = undefined;
+    renderWithProviders(strip(true, [7]));
+
+    await expect.element(page.getByText('Your entry must edit one of these')).toBeVisible();
+    await expect.element(page.getByRole('button', { name: 'Edit this image' })).toBeDisabled();
+  });
+
+  test('enables Edit this image once the required models have loaded', async () => {
+    startingImages = { images: [image(1)], hiddenCount: 0 };
+    resources = [];
+    renderWithProviders(strip(true, [7]));
+
+    await expect.element(page.getByRole('button', { name: 'Edit this image' })).toBeEnabled();
+  });
+
   test('offers each image to edit, and says how many are hidden at the viewer’s level', async () => {
     startingImages = { images: [image(1), image(2)], hiddenCount: 3 };
     renderWithProviders(strip(true));
