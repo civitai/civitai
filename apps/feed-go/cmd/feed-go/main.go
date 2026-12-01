@@ -386,6 +386,21 @@ func userHubsReader(cfg *config.Config) (server.UserFlagReader, error) {
 	return flipt.NewUserFlag(fc, server.UserHubsFlag), nil
 }
 
+// musicReader reads server.MusicFlag per viewer from FLIPT_URL for the image reads' song rule (nil
+// without it: only moderators see other users' songs, as Node answers when Flipt cannot). Answers are
+// cached per viewer (fliptuser.UserFlag); a read is bounded as the personal hot lead's is.
+func musicReader(cfg *config.Config) (server.UserFlagReader, error) {
+	if cfg.FliptURL == "" {
+		return nil, nil
+	}
+	fc, err := flipt.New(flipt.Config{URL: cfg.FliptURL, ClientToken: cfg.FliptClientToken, Environment: cfg.FliptEnvironment,
+		Timeout: personalHotLeadTimeout})
+	if err != nil {
+		return nil, err
+	}
+	return flipt.NewUserFlag(fc, server.MusicFlag), nil
+}
+
 // lastUsedMaxConns bounds the pool the lastUsedAt writes use (auth.MaxLastUsedInFlight bounds the
 // writes themselves; a write waits for a connection inside its own timeout).
 const lastUsedMaxConns = 2
@@ -724,6 +739,8 @@ func run(log *slog.Logger) error {
 		Addons:        deps.Addons.Addons,
 		Blocked:       blocked,
 		ImageLocation: cfg.ImageLocation,
+		// FEED_GO_V1_IMAGES_SERVE_FEED_HYDRATE_EMPTY: an empty hydrate is the app's empty page.
+		ServeFeedHydrateEmpty: cfg.V1ImagesServeFeedHydrateEmpty,
 		// The Node app this service shadows is the production build (isProd): nextPage on https://<host>.
 		NodeProduction: true,
 		// The shapes behind their own switches: computed in the shadow and served alike.
@@ -743,9 +760,11 @@ func run(log *slog.Logger) error {
 	// The image.getInfinite shadow shares all of the gallery's dependencies, plus the post→version /
 	// version→model caches and the username lookup the REST port reads, and the blocked tag list.
 	infinite := &feed.InfiniteDeps{
-		Deps:    deps,
-		Sources: sources,
-		Blocked: blocked,
+		Deps: deps,
+		// FEED_GO_INFINITE_SERVE_FEED_HYDRATE_EMPTY: an empty hydrate is the app's empty page.
+		ServeFeedHydrateEmpty: cfg.InfiniteServeFeedHydrateEmpty,
+		Sources:               sources,
+		Blocked:               blocked,
 		// `newCreators`: the "new & upcoming" boards' cached entries, read-only.
 		NewCreators: &feed.NewCreatorBoards{Cache: cache, Prefix: cfg.CacheKeyPrefix},
 		Ports: feed.InfinitePorts{
@@ -966,6 +985,11 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		log.Error("flag not read; every hubId request falls back", "flag", server.UserHubsFlag, "err", err)
 	}
+	// nil (no FLIPT_URL, or a bad one): only moderators see other users' songs.
+	music, err := musicReader(cfg)
+	if err != nil {
+		log.Error("flag not read; only moderators see other users' songs", "flag", server.MusicFlag, "err", err)
+	}
 	fallbackSet := map[string]bool{
 		"FEED_GO_FALLBACK_URL":           cfg.FallbackURL != "",
 		"FEED_GO_V1_FALLBACK_URL":        mc.FallbackURL != "",
@@ -991,6 +1015,7 @@ func run(log *slog.Logger) error {
 		// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1: a flagged viewer's Hot page 1, led by their lead.
 		ServePersonalLeadPage1: cfg.GetAllServePersonalLeadPage1,
 		UserHubs:               userHubs,
+		Music:                  music,
 		// FLIPT_DEPLOYMENT_ID, the targeting property Node's buildFliptContext adds.
 		FliptDeploymentID: cfg.FliptDeploymentID,
 		ServeInfinite:     cfg.ServeInfinite,
@@ -1216,6 +1241,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_GETALL_NULL_PARITY", cfg.GetAllNullParity)
 	log.Info("public image.getInfinite", "FEED_GO_SERVE_INFINITE", cfg.ServeInfinite,
 		"FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY", cfg.InfiniteServeInputPublishedOnly,
+		"FEED_GO_INFINITE_SERVE_FEED_HYDRATE_EMPTY", cfg.InfiniteServeFeedHydrateEmpty,
 		"FEED_GO_INFINITE_SERVE_INPUT_POST_IDS", cfg.InfiniteServeInputPostIDs,
 		"FEED_GO_INFINITE_SERVE_SORT_RANDOM", cfg.InfiniteServeSortRandom,
 		"FEED_GO_INFINITE_SERVE_GALLERY_SETTINGS_MISS", cfg.InfiniteServeGallerySettingsMiss,
@@ -1235,6 +1261,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT", cfg.V1ImagesAnswerPageLimit,
 		"FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED", cfg.V1ImagesAnswerFeedRefused,
 		"FEED_GO_V1_IMAGES_ANSWER_CURSOR", cfg.V1ImagesAnswerCursor,
+		"FEED_GO_V1_IMAGES_SERVE_FEED_HYDRATE_EMPTY", cfg.V1ImagesServeFeedHydrateEmpty,
 		"FEED_GO_TRPC_ANSWER_ORIGIN", cfg.TRPCAnswerOrigin,
 		"FEED_GO_TRPC_ANSWER_MALFORMED", cfg.TRPCAnswerMalformed,
 		"FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE", cfg.InfiniteServeInputEnvelope)

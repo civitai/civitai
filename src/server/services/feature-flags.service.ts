@@ -416,6 +416,7 @@ const featureFlags = createFeatureFlags({
   ideogram4Training: { availability: ['mod'] },
   // Old trainer only — Training Studio gates ACE-Step on its own `training-studio-audio-training`.
   audioTraining: { availability: ['mod'] },
+  music: { availability: ['mod'], fliptKey: 'music' },
   trainingStudioAudioTraining: {
     availability: ['mod'],
     fliptKey: 'training-studio-audio-training',
@@ -542,6 +543,9 @@ const featureFlags = createFeatureFlags({
   // The semantic collection and bounty search endpoints. Dark: Flipt is their only switch.
   semanticCollectionSearch: { availability: [], fliptKey: 'semantic-collection-search' },
   semanticBountySearch: { availability: [], fliptKey: 'semantic-bounty-search' },
+  // Song search's relevance sort adds semantic matches after the close text matches. Dark: Flipt
+  // is the only switch; off is text search alone.
+  songSemanticSearch: { availability: [], fliptKey: 'semantic-song-search' },
   // The crucibles feed's search box, answered from the semantic search. Off, the feed has no
   // search box. Dark: Flipt is its only switch.
   semanticCrucibleSearch: { availability: [], fliptKey: 'semantic-crucible-search' },
