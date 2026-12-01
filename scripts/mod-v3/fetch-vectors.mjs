@@ -6,7 +6,7 @@
  *
  *   QDRANT_URL=... QDRANT_API_KEY=... node scripts/mod-v3/fetch-vectors.mjs --labels export.csv --out <dir>
  *     [--collection images_semantic] [--batch 256] [--concurrency 1] [--max-batches N] [--resume]
- *     [--sleep-ms 250] [--max-calls N] [--timeout-ms 30000]
+ *     [--sleep-ms 250] [--max-calls N] [--timeout-ms 30000] [--api-key-env QDRANT_API_KEY]
  *
  * Qdrant reads original vectors from its on-disk store, so these reads compete with live search. Pilot with
  * --max-batches while someone watches search latency, then continue with --resume.
@@ -14,6 +14,9 @@
  * Pacing: --sleep-ms between calls; any non-2xx or a timeout stops the run (exit 1) with no retry, and only a
  * connection reset is retried, once. --max-calls counts every HTTP request, retries included; reaching it with ids
  * left exits 3. Either way state.json keeps the cursor for --resume.
+ *
+ * Preflight: GET <QDRANT_URL>/healthz, sent without the key, must answer 200 before anything is written or any
+ * retrieve is sent; otherwise exit 5.
  */
 import { createHash } from 'node:crypto';
 import {
@@ -43,6 +46,9 @@ const resume = process.argv.includes('--resume');
 const sleepMs = Number(arg('--sleep-ms', 250));
 const maxCalls = Number(arg('--max-calls', Infinity));
 const timeoutMs = Number(arg('--timeout-ms', 30000));
+const apiKeyEnv = arg('--api-key-env', 'QDRANT_API_KEY');
+const apiKey = process.env[apiKeyEnv];
+if (process.argv.includes('--api-key-env') && !apiKey) throw new Error(`${apiKeyEnv} is not set`);
 const url = process.env.QDRANT_URL;
 if (!labels || !out || !url) throw new Error('--labels, --out and QDRANT_URL are required');
 if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 1000)
@@ -90,7 +96,7 @@ async function call(batch) {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        ...(process.env.QDRANT_API_KEY ? { 'api-key': process.env.QDRANT_API_KEY } : {}),
+        ...(apiKey ? { 'api-key': apiKey } : {}),
       },
       body: JSON.stringify({ ids: batch, with_vector: true, with_payload: false }),
       signal: AbortSignal.timeout(timeoutMs),
@@ -112,6 +118,17 @@ async function retrieve(batch) {
   }
   if (!res.ok) throw new Error(`Qdrant ${res.status}: ${(await res.text()).slice(0, 500)}`);
   return (await res.json()).result;
+}
+
+try {
+  const health = await fetch(`${url}/healthz`, { signal: AbortSignal.timeout(timeoutMs) });
+  if (health.status !== 200) throw new Error(`status ${health.status}`);
+} catch (err) {
+  console.error(
+    `preflight failed: GET /healthz: ${err.message}`,
+    err.cause ? `(cause: ${err.cause.code ?? err.cause.message})` : ''
+  );
+  process.exit(5);
 }
 
 mkdirSync(out, { recursive: true });
@@ -184,9 +201,17 @@ writeFileSync(
   JSON.stringify(
     [
       // Rows from the files themselves: a crash-and-resume can repeat a group in both.
-      { path: idPath, sha256: sha256(idPath), rows: statSync(idPath).size / 4 },
-      { path: vecPath, sha256: sha256(vecPath), rows: statSync(vecPath).size / (4 * DIMENSIONS) },
-      { path: statePath, sha256: sha256(statePath), rows: 1 },
+      ...[
+        [idPath, 4],
+        [vecPath, 4 * DIMENSIONS],
+        [statePath, null],
+      ]
+        .filter(([path]) => existsSync(path))
+        .map(([path, rowBytes]) => ({
+          path,
+          sha256: sha256(path),
+          rows: rowBytes ? statSync(path).size / rowBytes : 1,
+        })),
       { path: out, sha256: null, rows: null },
     ],
     null,
