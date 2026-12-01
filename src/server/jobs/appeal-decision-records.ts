@@ -36,7 +36,7 @@ const reportNamesImage = (imageId: Prisma.Sql) => Prisma.sql`(EXISTS (
 
 /**
  * An excluded image, judged on its live row. Restated in sweepLabelStore and in
- * `label_store.image_row_excluded` (migration 20271210120100_csam_comma_list_label_store); edit all
+ * `label_store.image_row_excluded` (migration 20271231210400_csam_scalar_listing_label_store); edit all
  * three together.
  */
 export const excludedImageRow = (i: Prisma.Sql) => Prisma.sql`(
