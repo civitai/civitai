@@ -16,7 +16,8 @@ import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { afterAll, describe, expect, it } from 'vitest';
 
-import { recentFullCiDispatch, WINDOW_SECONDS } from '../ci/full-ci-recent-dispatch.mjs';
+import { recentFullCiDispatch, runName } from '../ci/full-ci-recent-dispatch.mjs';
+import { fullCiStatus } from '../ci/full-ci-status.mjs';
 import { classifyUnitJobs } from '../ci/full-ci-unit-shards.mjs';
 import { SUITES } from '../ci/lint-dispatch-passed.mjs';
 import { BATCH_WORKFLOWS, dispatchArgs } from '../ci/unit-batched.mjs';
@@ -270,6 +271,154 @@ describe('the full-ci label', () => {
     });
   });
 
+  // lint.yml's run-name names a dispatch carrying `pr` after its PR (what full-ci.yml's
+  // recent-dispatch check matches, runName in full-ci-recent-dispatch.mjs), and leaves every other
+  // run to GitHub's default name (whitespace only).
+  it('lint.yml names a full-ci dispatch after its PR, and nothing else', () => {
+    const raw = parse(readFileSync(path.join(WORKFLOW_DIR, 'lint.yml'), 'utf8')) as {
+      'run-name'?: string;
+    };
+    expect(norm(raw['run-name'] ?? '')).toBe(
+      "github.event_name == 'workflow_dispatch' && inputs.pr != '' && format('Lint: full-ci for PR #{0}', inputs.pr) || ' '"
+    );
+    expect(runName('{0}')).toBe('Lint: full-ci for PR #{0}');
+  });
+
+  // A full-ci dispatch posts `full-ci / unit` on the commit it tests: `pending` at start, the
+  // verdict at the end. Only a dispatch carrying `pr` (the main batch never passes it, pinned
+  // above), only `statuses: write`, and SHA/PR reach the shell through env.
+  describe('lint.yml, the `full-ci / unit` status', () => {
+    const jobs = load('lint.yml').jobs ?? {};
+    const pending = jobs['full-ci-status-pending'] ?? {};
+    const verdict = jobs['full-ci-status'] ?? {};
+    const ON_PR_DISPATCH = "github.event_name == 'workflow_dispatch' && inputs.pr != ''";
+    const URL =
+      '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}';
+
+    it('pending: on a dispatch carrying pr, nothing else', () => {
+      expect(norm(pending.if ?? '')).toBe(ON_PR_DISPATCH);
+      expect(pending.needs).toBeUndefined();
+    });
+
+    it('verdict: after unit and component, also when cancelled or failed', () => {
+      expect(norm(verdict.if ?? '')).toBe(`always() && ${ON_PR_DISPATCH}`);
+      expect(([] as string[]).concat(verdict.needs ?? [])).toEqual([
+        'unit',
+        'component',
+        'component-ledger',
+      ]);
+    });
+
+    it.each([
+      ['pending', pending],
+      ['verdict', verdict],
+    ])('%s: statuses write only, SHA and PR through env, nothing interpolated', (_n, job) => {
+      expect(job.permissions).toEqual({ statuses: 'write' });
+      expect(job['continue-on-error']).toBeUndefined();
+      const step = (job.steps ?? []).find((st) => typeof st.run === 'string');
+      expect(step?.run).not.toContain('${{');
+      expect(step?.env?.SHA).toBe('${{ github.sha }}');
+      expect(step?.env?.PR).toBe('${{ inputs.pr }}');
+      expect(step?.env?.RUN_URL).toBe(URL);
+    });
+
+    // Runs both steps with a stand-in gh that logs each call and answers the statuses read with
+    // the case's newest `full-ci / unit` target_url.
+    describe('run with a stand-in gh', () => {
+      const tmp = mkdtempSync(path.join(tmpdir(), 'full-ci-status-'));
+      afterAll(() => rmSync(tmp, { recursive: true, force: true }));
+      const bin = path.join(tmp, 'bin');
+      mkdirSync(bin);
+      const log = path.join(tmp, 'gh.log');
+      writeFileSync(
+        path.join(bin, 'gh'),
+        [
+          '#!/usr/bin/env bash',
+          `printf '%s\\n' "$*" >> '${log}'`,
+          'case "$*" in',
+          '  *"/commits/"*"/statuses"*) printf "%s" "$LATEST" ;;',
+          'esac',
+          '',
+        ].join('\n')
+      );
+      chmodSync(path.join(bin, 'gh'), 0o755);
+      const SHA = 'b'.repeat(40);
+      const RUN = 'https://github.com/o/r/actions/runs/77';
+      const runStep = (job: Job, env: Record<string, string>) => {
+        const script = path.join(tmp, 'step.sh');
+        writeFileSync(
+          script,
+          (job.steps ?? []).find((st) => typeof st.run === 'string')?.run ?? ''
+        );
+        writeFileSync(log, '');
+        execFileSync('bash', ['-e', script], {
+          cwd: path.resolve(HERE, '../..'),
+          env: {
+            PATH: `${bin}:${process.env.PATH}`,
+            GH_TOKEN: 'x',
+            REPO: 'o/r',
+            SHA,
+            PR: '305',
+            RUN_URL: RUN,
+            LATEST: RUN,
+            ...env,
+          },
+          stdio: ['ignore', 'ignore', 'pipe'],
+        });
+        return readFileSync(log, 'utf8')
+          .split('\n')
+          .filter((l) => l.startsWith('api -X POST'));
+      };
+      const post = (state: string, description: string) =>
+        `api -X POST repos/o/r/statuses/${SHA} -f state=${state} -f context=full-ci / unit -f description=${description} (full-ci for #305) -f target_url=${RUN}`;
+
+      it('pending posts pending on the commit, linking the run', () => {
+        expect(runStep(pending, {})).toEqual([post('pending', 'Full unit suite running')]);
+      });
+
+      it.each([
+        ['success', 'success', 'skipped', 'success', 'Full unit suite passed'],
+        [
+          'failure',
+          'failure',
+          'success',
+          'success',
+          'Full unit suite failed: unit failure, component success, ledger success',
+        ],
+        ['error', 'cancelled', 'skipped', 'skipped', 'Full unit suite cancelled'],
+      ])('verdict posts %s', (state, UNIT, COMPONENT, COMPONENT_LEDGER, description) => {
+        expect(runStep(verdict, { UNIT, COMPONENT, COMPONENT_LEDGER })).toEqual([
+          post(state, description),
+        ]);
+      });
+
+      // A cancelled run replaced by a newer dispatch must not overwrite the newer `pending`.
+      it('a cancelled run posts nothing once a newer run owns the status', () => {
+        const env = { UNIT: 'cancelled', COMPONENT: 'skipped', COMPONENT_LEDGER: 'skipped' };
+        expect(
+          runStep(verdict, { ...env, LATEST: 'https://github.com/o/r/actions/runs/78' })
+        ).toEqual([]);
+        expect(runStep(verdict, { ...env, LATEST: '' })).toEqual([
+          post('error', 'Full unit suite cancelled'),
+        ]);
+      });
+
+      it.each([
+        ['pending', pending],
+        ['verdict', verdict],
+      ])('%s posts nothing when pr is not a PR number', (_n, job) => {
+        expect(
+          runStep(job, {
+            PR: '1; echo',
+            UNIT: 'success',
+            COMPONENT: 'success',
+            COMPONENT_LEDGER: 'success',
+          })
+        ).toEqual([]);
+      });
+    });
+  });
+
   // A verify job posts commit statuses and bisects. full-ci.yml's dispatches are ALSO
   // github-actions[bot], on a PR branch, so a new verify job must check the ref. (unit-verify
   // predates this: full-ci never sends `only: unit`; it sends `only: all`.)
@@ -329,6 +478,8 @@ describe('the full-ci label', () => {
         'component-verify',
         'eslint',
         'full-ci-done',
+        'full-ci-status',
+        'full-ci-status-pending',
         'label-now',
         'packages',
         'passed',
@@ -820,22 +971,23 @@ describe('the full-ci label', () => {
         // ago, dispatches nothing: it used to cancel that run and start the same suites again. WHICH
         // runs count is recentFullCiDispatch's job, tested below; this pins that the step asks it
         // first and stops on its answer, and that it fails open.
-        describe('a full-ci dispatch of the same commit already exists', () => {
-          const run = (status: string, conclusion: string | null, ageSeconds = 0) => ({
+        describe('a full-ci dispatch of the same commit for this PR is queued or running', () => {
+          // PR '1' is what `dispatched` passes; its run name is `Lint: full-ci for PR #1`.
+          const run = (status: string, conclusion: string | null, over = {}) => ({
             id: 42,
             event: 'workflow_dispatch',
             head_sha: 'a'.repeat(40),
             head_branch: 'some-branch',
+            display_title: 'Lint: full-ci for PR #1',
             status,
             conclusion,
-            updated_at: new Date(Date.now() - ageSeconds * 1000).toISOString(),
             actor: { login: 'github-actions[bot]' },
+            ...over,
           });
 
           it.each([
             ['queued', run('queued', null)],
             ['in progress', run('in_progress', null)],
-            ['passed a minute ago', run('completed', 'success', 60)],
           ])('dispatches nothing when it is %s', (_label, r) => {
             expect(dispatched('false', ALL_FILES, false, { workflow_runs: [r] })).toEqual([]);
             const calls = readFileSync(log, 'utf8');
@@ -850,10 +1002,20 @@ describe('the full-ci label', () => {
             );
           });
 
+          // A pass removes the label (lint.yml, `full-ci-done`), so re-adding it asks for a new
+          // run; a main-batch or another PR's dispatch of the same commit is not this PR's.
           it.each([
-            ['failed', run('completed', 'failure', 60)],
-            ['was cancelled', run('completed', 'cancelled', 60)],
-            ['passed 20 minutes ago', run('completed', 'success', 1200)],
+            ['passed a minute ago', run('completed', 'success')],
+            ['failed', run('completed', 'failure')],
+            ['was cancelled', run('completed', 'cancelled')],
+            [
+              'is a main-batch dispatch, in progress',
+              run('in_progress', null, { display_title: 'Lint' }),
+            ],
+            [
+              "is another PR's dispatch, in progress",
+              run('in_progress', null, { display_title: 'Lint: full-ci for PR #12' }),
+            ],
           ])('dispatches as before when it %s', (_label, r) => {
             expect(dispatched('false', ALL_FILES, false, { workflow_runs: [r] })).toEqual(
               ['lint.yml', ...BATCH].sort()
@@ -1024,59 +1186,52 @@ describe('the full-ci label', () => {
     });
   });
 
-  // What full-ci.yml counts as "already dispatched on this commit". Fixtures use a sha, branch and
-  // id distinct from each other and from every constant the code names.
+  // What full-ci.yml counts as "a full-ci dispatch for this PR and commit is in flight". Fixtures
+  // use a sha, branch, PR and id distinct from each other and from every constant the code names.
   describe('recentFullCiDispatch', () => {
-    const NOW = Date.parse('2026-12-01T03:00:00Z');
     const SHA = 'c0ffee'.padEnd(40, '1');
-    const want = { sha: SHA, branch: 'feat/x', now: NOW };
+    const want = { sha: SHA, branch: 'feat/x', pr: '4471' };
     const run = (over: Record<string, unknown> = {}) => ({
       id: 9187,
       event: 'workflow_dispatch',
       head_sha: SHA,
       head_branch: 'feat/x',
-      status: 'completed',
-      conclusion: 'success',
-      updated_at: new Date(NOW - 125_000).toISOString(),
+      display_title: 'Lint: full-ci for PR #4471',
+      status: 'in_progress',
+      conclusion: null,
       actor: { login: 'github-actions[bot]' },
       ...over,
     });
-    const ago = (s: number) => new Date(NOW - s * 1000).toISOString();
 
-    it('the window is ten minutes', () => {
-      expect(WINDOW_SECONDS).toBe(600);
+    // The literal lint.yml's run-name produces; pinned on both sides (see the run-name test).
+    it('names a PR dispatch `Lint: full-ci for PR #<n>`', () => {
+      expect(runName('4471')).toBe('Lint: full-ci for PR #4471');
     });
 
     it.each([
-      ['a pass 125 s ago', [run()], 9187],
-      ['a pass exactly at the window edge', [run({ updated_at: ago(600) })], 9187],
-      ['a queued run', [run({ status: 'queued', conclusion: null })], 9187],
+      ['a run in progress', [run()], 9187],
+      ['a queued run', [run({ status: 'queued' })], 9187],
+      ['a waiting run', [run({ status: 'waiting' })], 9187],
+      ['a pending run', [run({ status: 'pending' })], 9187],
+      ['a requested run', [run({ status: 'requested' })], 9187],
       [
-        'a run in progress, however old',
-        [run({ status: 'in_progress', conclusion: null, updated_at: ago(5000) })],
-        9187,
-      ],
-      ['a waiting run', [run({ status: 'waiting', conclusion: null })], 9187],
-      ['a pending run', [run({ status: 'pending', conclusion: null })], 9187],
-      ['a requested run', [run({ status: 'requested', conclusion: null })], 9187],
-      [
-        'the second of two runs, the first failed',
-        [run({ id: 5, conclusion: 'failure' }), run({ id: 6 })],
+        'the second of two runs, the first finished',
+        [run({ id: 5, status: 'completed', conclusion: 'failure' }), run({ id: 6 })],
         6,
       ],
-      ['a pass 601 s ago', [run({ updated_at: ago(601) })], null],
-      ['a failed run', [run({ conclusion: 'failure' })], null],
-      ['a cancelled run', [run({ conclusion: 'cancelled' })], null],
-      ['a pass on another commit', [run({ head_sha: 'd'.repeat(40) })], null],
-      ['a pass on another branch', [run({ head_branch: 'main' })], null],
-      ['a pass by a person, not the dispatch token', [run({ actor: { login: 'someone' } })], null],
-      ['a pull_request run', [run({ event: 'pull_request' })], null],
-      ['a pass with no timestamp', [run({ updated_at: undefined })], null],
+      ['a run that passed', [run({ status: 'completed', conclusion: 'success' })], null],
+      ['a run that failed', [run({ status: 'completed', conclusion: 'failure' })], null],
+      ['a cancelled run', [run({ status: 'completed', conclusion: 'cancelled' })], null],
+      ['a main-batch dispatch of the commit', [run({ display_title: 'Lint' })], null],
       [
-        'a pass dated in the future',
-        [run({ updated_at: new Date(NOW + 60_000).toISOString() })],
+        "another PR's dispatch of the commit",
+        [run({ display_title: 'Lint: full-ci for PR #447' })],
         null,
       ],
+      ['a run on another commit', [run({ head_sha: 'd'.repeat(40) })], null],
+      ['a run on another branch', [run({ head_branch: 'main' })], null],
+      ['a run by a person, not the dispatch token', [run({ actor: { login: 'someone' } })], null],
+      ['a pull_request run', [run({ event: 'pull_request' })], null],
       ['no runs', [], null],
     ])('%s', (_label, runs, id) => {
       expect(recentFullCiDispatch(runs, want)).toBe(id);
@@ -1084,16 +1239,44 @@ describe('the full-ci label', () => {
 
     it('prints the id from the CLI, nothing when none counts, and fails on unreadable input', () => {
       const cli = path.resolve(HERE, '../ci/full-ci-recent-dispatch.mjs');
-      const fresh = { ...run({ status: 'in_progress', conclusion: null }), id: 31337 };
       const call = (input: string) =>
-        execFileSync('node', [cli, SHA, 'feat/x'], {
+        execFileSync('node', [cli, SHA, 'feat/x', '4471'], {
           input,
           encoding: 'utf8',
           stdio: ['pipe', 'pipe', 'ignore'],
         });
-      expect(call(JSON.stringify({ workflow_runs: [fresh] }))).toBe('31337\n');
+      expect(call(JSON.stringify({ workflow_runs: [run({ id: 31337 })] }))).toBe('31337\n');
       expect(call(JSON.stringify({ workflow_runs: [] }))).toBe('');
       expect(() => call('1')).toThrow();
+    });
+  });
+
+  // The `full-ci / unit` verdict a full-ci dispatch posts (lint.yml, `full-ci-status`).
+  describe('fullCiStatus', () => {
+    it.each([
+      ['every job passed', 'success', 'success', 'success', 'success'],
+      ['the component suite skipped as already passed', 'success', 'success', 'skipped', 'success'],
+      ['both component jobs skipped', 'success', 'skipped', 'skipped', 'success'],
+      ['a unit shard failed', 'failure', 'success', 'success', 'failure'],
+      ['a component shard failed', 'success', 'failure', 'skipped', 'failure'],
+      ['the component ledger failed', 'success', 'success', 'failure', 'failure'],
+      ['unit skipped', 'skipped', 'success', 'success', 'failure'],
+      ['no unit result', '', 'success', 'success', 'failure'],
+      ['unit cancelled', 'cancelled', 'skipped', 'skipped', 'error'],
+      ['component cancelled after unit failed', 'failure', 'cancelled', 'skipped', 'error'],
+      ['the ledger cancelled', 'success', 'success', 'cancelled', 'error'],
+    ])('%s', (_label, unit, component, componentLedger, state) => {
+      expect(fullCiStatus({ unit, component, componentLedger }).state).toBe(state);
+    });
+
+    it('prints `<state> <description>` from the CLI', () => {
+      const cli = path.resolve(HERE, '../ci/full-ci-status.mjs');
+      const out = (...a: string[]) => execFileSync('node', [cli, ...a], { encoding: 'utf8' });
+      expect(out('success', 'skipped', 'skipped')).toBe('success Full unit suite passed\n');
+      expect(out('cancelled', 'skipped', 'skipped')).toBe('error Full unit suite cancelled\n');
+      expect(out('failure', 'success', 'success')).toBe(
+        'failure Full unit suite failed: unit failure, component success, ledger success\n'
+      );
     });
   });
 });

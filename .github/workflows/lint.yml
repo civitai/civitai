@@ -1,4 +1,9 @@
 name: Lint
+# A full-ci dispatch (it carries `pr`) is named after its PR, so full-ci.yml can tell it apart
+# from a main-batch or another PR's dispatch of the same commit through the runs API, which does
+# not return inputs (scripts/ci/full-ci-recent-dispatch.mjs, `runName`). Every other run gets
+# only whitespace, which GitHub replaces with its usual event-specific name.
+run-name: "${{ github.event_name == 'workflow_dispatch' && inputs.pr != '' && format('Lint: full-ci for PR #{0}', inputs.pr) || ' ' }}"
 
 # Regression guard for code quality.
 #
@@ -2393,6 +2398,84 @@ jobs:
             say "**Could not remove the \`full-ci\` label** from #$PR (${out//[$'\r\n']/ }); remove it by hand, or later pushes keep running the unit shards."
           fi
           say "To run the full suite again, re-add it: \`gh pr edit $PR --add-label full-ci\`"
+
+  # ── A full-ci DISPATCH POSTS ITS UNIT VERDICT ON THE COMMIT: `full-ci / unit` ─────────────────
+  #
+  # A dispatched run's check-runs are not in the PR's checks list (full-ci.yml's header). When the
+  # PR run skips its related tier because the label is on (`label-now`), the head commit would show
+  # no unit result at all. So a dispatch that carries `pr` (only full-ci.yml passes it) posts a
+  # commit status on the commit it tests (`github.sha`): `pending` when it starts, then `success` or
+  # `failure` from the unit and component jobs, or `error` when the run was cancelled. A commit
+  # status IS listed in the PR's checks. Main-batch and hand dispatches carry no `pr` and post
+  # nothing. scripts/ci/full-ci-status.mjs decides the state; scripts/__tests__/full-ci-label.test.ts
+  # pins both jobs.
+  full-ci-status-pending:
+    name: full-ci / unit pending (full-ci dispatch)
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.pr != '' }}
+    permissions:
+      statuses: write
+    timeout-minutes: 2
+    steps:
+      - name: Post pending
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          if ! [[ "$PR" =~ ^[0-9]+$ ]]; then echo "::warning::the pr input is not a PR number; no status posted"; exit 0; fi
+          gh api -X POST "repos/$REPO/statuses/$SHA" -f state=pending -f "context=full-ci / unit" \
+            -f "description=Full unit suite running (full-ci for #$PR)" -f "target_url=$RUN_URL" >/dev/null \
+            || echo "::warning::could not post the pending full-ci / unit status"
+
+  # always(): it must also run when the run is cancelled or a shard fails, to replace `pending`.
+  full-ci-status:
+    name: full-ci / unit verdict (full-ci dispatch)
+    needs: [unit, component, component-ledger]
+    runs-on: ubuntu-latest
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.pr != '' }}
+    permissions:
+      statuses: write
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/ci/full-ci-status.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Post the verdict
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          UNIT: ${{ needs.unit.result }}
+          COMPONENT: ${{ needs.component.result }}
+          COMPONENT_LEDGER: ${{ needs.component-ledger.result }}
+        run: |
+          set -uo pipefail
+          if ! [[ "$PR" =~ ^[0-9]+$ ]]; then echo "::warning::the pr input is not a PR number; no status posted"; exit 0; fi
+          read -r state description < <(node scripts/ci/full-ci-status.mjs "$UNIT" "$COMPONENT" "$COMPONENT_LEDGER")
+          # A cancelled run was usually replaced by a newer dispatch: post `error` only while the
+          # newest `full-ci / unit` status on this commit is still this run's, so it never
+          # overwrites the newer run's `pending`.
+          if [ "$state" = error ]; then
+            latest=$(gh api "repos/$REPO/commits/$SHA/statuses?per_page=100" \
+              --jq '[.[] | select(.context == "full-ci / unit")][0].target_url // ""' || echo "$RUN_URL")
+            if [ -n "$latest" ] && [ "$latest" != "$RUN_URL" ]; then
+              echo "A newer run owns full-ci / unit on this commit ($latest); not posting error."
+              exit 0
+            fi
+          fi
+          gh api -X POST "repos/$REPO/statuses/$SHA" -f "state=$state" -f "context=full-ci / unit" \
+            -f "description=$description (full-ci for #$PR)" -f "target_url=$RUN_URL" >/dev/null \
+            || { echo "::warning::could not post the full-ci / unit status ($state)"; exit 0; }
+          echo "Posted full-ci / unit: $state ($description) on $SHA"
 
   # ── THE MAIN BATCH'S OTHER SUITES, AS ONE COMMIT STATUS ──────────────────────────────────────
   #

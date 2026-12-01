@@ -45,7 +45,8 @@ name: Full CI on label
 # the head commit (the commit's check-runs API, the Actions tab), but `gh pr checks` and the PR's
 # status rollup list only pull_request-event runs, so they still show the draft run's skipped
 # `Unit tests` there. This job's summary links the two runs; open `Start full CI on label` to
-# reach them. Later PR runs (on push) test the merge commit as usual, with the unit shards
+# reach them. The dispatched Lint run's unit verdict alone IS in the checks list, as the
+# `full-ci / unit` commit status (see below). Later PR runs (on push) test the merge commit as usual, with the unit shards
 # until a full unit run has passed (see the label section above).
 # The dispatched Lint run is `only: all`: every suite but ESLint, which is PR-only and already
 # ran on the PR, and the whole-repo typecheck, which `tekton / typecheck` runs on the PR (a
@@ -100,21 +101,25 @@ name: Full CI on label
 # is running) `Typecheck test files` and `Package unit tests`. So the dispatch passes `skip_passed` and skips
 # the suites that run passed (lint.yml, the `passed` job); the unit shards always run.
 #
-# ── NO DISPATCH WHEN A FULL RUN OF THIS COMMIT IS RUNNING OR JUST PASSED ─────────────────────
+# ── NO DISPATCH WHILE A FULL RUN OF THIS COMMIT FOR THIS PR IS QUEUED OR RUNNING ─────────────
 #
 # Removing and re-adding the label on the same commit used to dispatch again every time. Lint's
 # dispatch concurrency group (`dispatch-<ref>-all`) then cancelled the full run in flight and
 # started the same suites from scratch. So before anything else this job looks for a Lint
-# workflow_dispatch run by github-actions[bot] on the PR's head commit and branch that is still
-# queued or running, or that succeeded in the last 10 minutes
-# (scripts/ci/full-ci-recent-dispatch.mjs, tested in scripts/__tests__/full-ci-label.test.ts). If
-# it finds one, nothing is dispatched and the summary links it. A failed or cancelled run, an
-# older one, or an API error dispatches as before, so re-adding the label still retries.
+# workflow_dispatch run by github-actions[bot] on the PR's head commit and branch, named for this
+# PR (lint.yml's `run-name`, so a main-batch or another PR's dispatch of the commit never counts),
+# that is still queued or running (scripts/ci/full-ci-recent-dispatch.mjs, tested in
+# scripts/__tests__/full-ci-label.test.ts). If it finds one, nothing is dispatched and the summary
+# links it. A finished run (passed, failed or cancelled) or an API error dispatches as before:
+# after a pass lint.yml removes the label, so adding it again asks for a new run.
 #
-# Runs for the same PR and label queue behind each other (the `concurrency` below, no cancel), so
-# a second labeled event a few seconds later sees the first one's dispatch instead of racing it.
-# A newer dispatch for a NEW commit still cancels the older commit's full run: that is Lint's own
-# dispatch group, keyed on the branch.
+# The dispatched run posts its unit verdict on the commit as the `full-ci / unit` status (lint.yml,
+# `full-ci-status`), which the PR's checks list shows.
+#
+# Runs for the same PR and label wait for each other (the `concurrency` below), so a second
+# labeled event a few seconds later sees the first one's dispatch instead of racing it. A newer
+# dispatch for a NEW commit still cancels the older commit's full run: that is Lint's own dispatch
+# group, keyed on the branch.
 
 on:
   pull_request:
@@ -125,8 +130,11 @@ permissions:
   contents: read
 
 # Per PR AND per label name: any other label starts a run here whose job skips, and it must not
-# queue a `full-ci` dispatch behind it. Never cancels: a dispatcher cancelled after dispatching
-# Lint but before the batch suites would leave them undispatched, and the next one would skip.
+# queue a `full-ci` dispatch behind it. No cancel-in-progress: a running dispatcher is never
+# stopped (stopped after dispatching Lint but before the batch suites, it would leave them
+# undispatched while the next one skips on Lint's run). GitHub keeps at most ONE waiting run per
+# group, though: a newer labeled event replaces the one still waiting, which is fine, since the
+# newest does the same work.
 concurrency:
   group: full-ci-label-${{ github.event.pull_request.number }}-${{ github.event.label.name }}
   cancel-in-progress: false
@@ -169,17 +177,17 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          # Is a full-ci dispatch of this exact commit still running, or did one pass in the last
-          # 10 minutes? See the header. An API error or unreadable answer counts as "no".
+          # Is a full-ci dispatch of this exact commit for this PR still queued or running? See the
+          # header. An API error or unreadable answer counts as "no".
           recent=$(gh api "repos/$REPO/actions/workflows/lint.yml/runs?event=workflow_dispatch&head_sha=$HEAD_SHA&per_page=20" \
-              | node scripts/ci/full-ci-recent-dispatch.mjs "$HEAD_SHA" "$HEAD_REF" || true)
+              | node scripts/ci/full-ci-recent-dispatch.mjs "$HEAD_SHA" "$HEAD_REF" "$PR" || true)
           if [ -n "$recent" ]; then
             url="https://github.com/$REPO/actions/runs/$recent"
-            echo "A full-ci Lint dispatch of $HEAD_SHA is running or passed in the last 10 minutes: $url. Nothing dispatched."
+            echo "A full-ci Lint dispatch of $HEAD_SHA for #$PR is still queued or running: $url. Nothing dispatched."
             {
-              echo "### Full CI already dispatched on this commit"
-              echo "A Lint dispatch of \`$HEAD_SHA\` is queued, running, or passed in the last 10 minutes: $url"
-              echo "Nothing was dispatched again. Push a new commit, or re-add the label after it fails or after 10 minutes, to run it again."
+              echo "### Full CI already running on this commit"
+              echo "A full-ci Lint dispatch of \`$HEAD_SHA\` for this PR is queued or running: $url"
+              echo "Nothing was dispatched again. Its result is posted on the commit as \`full-ci / unit\`. Re-add the label after it finishes, or push, to run it again."
             } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
