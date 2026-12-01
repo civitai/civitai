@@ -487,6 +487,9 @@ func searchRouted(u *url.URL) bool {
 // 400), and no decoded segment is `.` or `..` (normalised first). Handed back besides (false): an
 // escaped slash (`%2F`, read differently across Next versions) and a decoded `token` in any case (the
 // sibling static route). The answer to such a request is the wrapper's, whatever the path says.
+// A raw backslash or raw non-ASCII byte is not one Next reads as decoded here (it redirects or its
+// HTTP parser refuses it); parity for those rests on the hand-back proxy, which forwards
+// url.URL.EscapedPath (re-escaping them, a path Next does route here) rather than the raw request URI.
 func searchRoutedEscaped(u *url.URL) bool {
 	if u.RawPath == "" {
 		return false
