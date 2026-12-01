@@ -221,7 +221,9 @@ async function getMilestoneTargets(db: typeof dbRead | typeof dbWrite) {
     SELECT value FROM "KeyValue" WHERE key = ${MILESTONE_TARGETS_KEY}
   `;
   const stored =
-    row?.value && typeof row.value === 'object' ? (row.value as Record<string, unknown>) : {};
+    row?.value && typeof row.value === 'object' && !Array.isArray(row.value)
+      ? (row.value as Record<string, unknown>)
+      : {};
   return validTargets(
     TREE_FARM_MILESTONES.map((rung) => stored[rung.id] ?? DEFAULT_TARGETS[rung.id])
   );
@@ -252,8 +254,12 @@ async function getRungCosmetics(db: typeof dbRead | typeof dbWrite = dbRead) {
 
 type Rung = Awaited<ReturnType<typeof getRungCosmetics>>[number];
 
-/** Index of the first rung whose cosmetic has never opened; -1 once every rung has. */
-const nextRungIndex = (rungs: Rung[]) => rungs.findIndex((r) => !r.cosmetic?.availableStart);
+// A start set by hand for later does not count until it arrives.
+const hasOpened = (cosmetic: RungCosmetic | null, now = new Date()) =>
+  !!cosmetic?.availableStart && cosmetic.availableStart <= now;
+
+/** Index of the first rung whose cosmetic has not opened; -1 once every rung has. */
+const nextRungIndex = (rungs: Rung[]) => rungs.findIndex((r) => !hasOpened(r.cosmetic));
 
 /**
  * What players may see: every opened rung and the next one. Later rungs (their targets and their
@@ -278,7 +284,8 @@ export async function openReachedRungs(treesShipped: number, now: Date) {
       break;
     }
     // Opened before, or closed by hand (availableEnd moved to the past, which keeps it closed).
-    if (cosmetic.availableStart) continue;
+    if (hasOpened(cosmetic, now)) continue;
+    if (cosmetic.availableStart) break; // Scheduled by hand for later: it opens itself then.
     if (at === null || treesShipped < at) break;
     const updated = await dbWrite.$executeRaw`
       UPDATE "Cosmetic"
@@ -328,12 +335,9 @@ export async function setTreeFarmMilestoneTarget({
   if (at <= prevAt)
     throw throwBadRequestError(`The target must be above the previous milestone's ${prevAt}.`);
   if (!allowImmediateOpen) {
-    const goal = await redis.get(boardKeys().goal);
-    const treesShipped = goal ? (JSON.parse(goal).treesShipped as number) : null;
-    if (treesShipped === null)
-      throw throwBadRequestError(
-        'The trees-shipped count is unavailable; retry, or pass allowImmediateOpen.'
-      );
+    // The live count from the primary, not the board's copy, which can be minutes behind.
+    const [count] = await dbWrite.$queryRaw<{ shipped: number }[]>(treesShippedSql());
+    const treesShipped = count?.shipped ?? 0;
     if (at <= treesShipped)
       throw throwBadRequestError(
         `${treesShipped} trees have already shipped, so ${at} would unlock "${rungId}" within 2 minutes. Pass allowImmediateOpen to do that.`
@@ -343,7 +347,9 @@ export async function setTreeFarmMilestoneTarget({
   await dbWrite.$executeRaw`
     INSERT INTO "KeyValue" (key, value)
     VALUES (${MILESTONE_TARGETS_KEY}, jsonb_build_object(${rungId}::text, ${at}::int))
-    ON CONFLICT (key) DO UPDATE SET value = "KeyValue".value || EXCLUDED.value
+    ON CONFLICT (key) DO UPDATE SET value = CASE
+      WHEN jsonb_typeof("KeyValue".value) = 'object' THEN "KeyValue".value || EXCLUDED.value
+      ELSE EXCLUDED.value END
   `;
   logToAxiom({
     type: 'info',
@@ -477,7 +483,7 @@ export async function getTreeFarmGoal({ onDegraded }: Degraded = {}) {
       return {
         id: rung.id,
         at,
-        reached: !!cosmetic?.availableStart,
+        reached: hasOpened(cosmetic),
         claimUrl: cosmetic ? `/claim/cosmetic/${cosmetic.id}` : null,
         cosmetic: lookup
           ? { id: lookup.id, name: lookup.name, type: lookup.type, data: lookup.data }

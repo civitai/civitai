@@ -252,6 +252,18 @@ describe('only the next milestone leaves the server', () => {
     for (const at of hiddenTargets) expect(payload).not.toContain(String(at));
   });
 
+  // A start set by hand for later is not an unlock: the rung after it stays hidden.
+  it('treats a rung scheduled for later as not yet open', async () => {
+    await setTargets(TARGETS);
+    await h.pg.query(`UPDATE "Cosmetic" SET "availableStart" = $2 WHERE id = $1`, [
+      idOf(0),
+      new Date(AFTER_START.getTime() + 86_400_000),
+    ]);
+    const goal = await getTreeFarmGoal();
+    expect(goal.milestones.map((m) => [m.id, m.reached])).toEqual([[FIRST.id, false]]);
+    expect(await openReachedRungs(10_000, AFTER_START)).toEqual([]);
+  });
+
   it('shows the next rung with no target until one is set', async () => {
     shipped(60);
     await openReachedRungs(60, AFTER_START);
@@ -270,7 +282,13 @@ describe('setTreeFarmMilestoneTarget', () => {
     allowImmediateOpen?: boolean
   ) => setTreeFarmMilestoneTarget({ rung, at, allowImmediateOpen, moderatorId: 9 });
 
+  // 60 trees shipped in Postgres; the board's Redis copy is set per test.
   beforeEach(async () => {
+    await h.pg.query(
+      `INSERT INTO "EventTree" (id, event, status, "imageId", "shippedAt")
+       SELECT g, $1, 'shipped', NULL, $2 FROM generate_series(2, 60) g`,
+      [EVENT, AFTER_START]
+    );
     shipped(60);
     await openReachedRungs(60, AFTER_START);
   });
@@ -286,6 +304,13 @@ describe('setTreeFarmMilestoneTarget', () => {
     expect(await storedTargets()).toEqual({ background: 200 });
   });
 
+  // A row written by hand as something other than an object would swallow every later set.
+  it('replaces a targets row that is not an object', async () => {
+    await setTargets(['badge', 50] as never);
+    await set('background', 180);
+    expect(await storedTargets()).toEqual({ background: 180 });
+  });
+
   it('refuses an opened rung, a rung past the next one, and a target not above the previous', async () => {
     await expect(set('badge', 70)).rejects.toThrow(/Only the next milestone/);
     await expect(set('frame', 500)).rejects.toThrow(/Only the next milestone/);
@@ -293,10 +318,11 @@ describe('setTreeFarmMilestoneTarget', () => {
     expect(await storedTargets()).toBeNull();
   });
 
-  it('refuses a target already reached unless told to open it, and an unknown count', async () => {
+  it('refuses a target already reached unless told to open it, judged on the live count', async () => {
     await expect(set('background', 60)).rejects.toThrow(/allowImmediateOpen/);
-    shipped(null);
-    await expect(set('background', 180)).rejects.toThrow(/unavailable/);
+    // The board's copy lags (10 trees); the job opens on the live count (60), so the guard must too.
+    shipped(10);
+    await expect(set('background', 55)).rejects.toThrow(/allowImmediateOpen/);
     expect(await storedTargets()).toBeNull();
 
     await set('background', 60, true);
