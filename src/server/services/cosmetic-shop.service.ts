@@ -1093,8 +1093,7 @@ export const getShopSectionsWithItems = async ({
     AND: [{ OR: [{ availableTo: { gte: new Date() } }, { availableTo: null }] }],
     // Creator items in official sections can lose their Published
     // status after being featured (revert/reject), or be delisted by
-    // their creator while staying Published — hide both. Moderators
-    // still see them, to review drafts in place.
+    // their creator while staying Published — hide both.
     ...(isModerator ? {} : { status: CosmeticShopItemStatus.Published, listed: true }),
   };
   // Sections that also take every shop item carrying their event tag. Read separately because a
