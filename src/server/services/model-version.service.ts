@@ -2203,10 +2203,31 @@ export const publishModelVersionById = async ({
         }
 
         updatedVersion = updated;
-        leftPrivate = stored?.availability === Availability.Private;
+        // The early-access write makes it Public; a republish of a live Private or Unsearchable
+        // version puts back what a save would keep.
+        const held =
+          isLive &&
+          (stored?.availability === Availability.Private ||
+            stored?.availability === Availability.Unsearchable);
+        const written =
+          (held && versionAvailabilityOnSave(stored, currentVersion.model.availability)) ||
+          (held && stored?.availability) ||
+          Availability.Public;
+        if (written !== Availability.Public)
+          await tx.modelVersion.update({ where: { id }, data: { availability: written } });
+        leftPrivate =
+          stored?.availability === Availability.Private && written !== Availability.Private;
       }
 
       if (!updatedVersion) {
+        // A version scheduled for later keeps its availability until the go-live job, which offers
+        // it to the Knights if it was Private; publishModelById schedules the same way. A republish
+        // of a live version keeps what a save would.
+        const availability = isLive
+          ? versionAvailabilityOnSave(stored, currentVersion.model.availability)
+          : status === ModelStatus.Scheduled
+          ? undefined
+          : currentVersion.model.availability;
         updatedVersion = await tx.modelVersion.update({
           where: { id },
           data: {
@@ -2214,12 +2235,7 @@ export const publishModelVersionById = async ({
             // re-release it at once, taking a scheduled model with it.
             status: isLive ? ModelStatus.Published : status,
             meta,
-            // A version scheduled for later keeps its availability until the go-live job, which
-            // offers it to the Knights if it was Private; publishModelById schedules the same way.
-            availability:
-              status === ModelStatus.Scheduled && !isLive
-                ? undefined
-                : currentVersion.model.availability,
+            availability,
           },
           select: {
             id: true,
@@ -2231,7 +2247,7 @@ export const publishModelVersionById = async ({
         // A scheduled version's images stay hidden until it goes live; only a live one is offered.
         leftPrivate =
           stored?.availability === Availability.Private &&
-          currentVersion.model.availability !== Availability.Private &&
+          (availability ?? stored?.availability) !== Availability.Private &&
           (isLive || status === ModelStatus.Published);
 
         // Anti-bump guard: publishedAt is immutable once a version has gone

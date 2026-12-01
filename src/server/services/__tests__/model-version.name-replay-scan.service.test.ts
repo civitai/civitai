@@ -222,6 +222,12 @@ describe("upsertModelVersion — a save and the version's availability", () => {
     ).toBe('Private');
   });
 
+  it('makes a Public version scheduled for later Private when its model is Private', async () => {
+    expect(await saved({ status: ModelStatus.Scheduled, availability: 'Public' }, 'Private')).toBe(
+      'Private'
+    );
+  });
+
   it("gives a live Public version its model's availability", async () => {
     expect(
       await saved({ status: ModelStatus.Published, availability: 'Public' }, 'Unsearchable')
