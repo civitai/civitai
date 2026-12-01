@@ -483,6 +483,12 @@ type Server struct {
 	// (searchRoutedEscaped: `GET /api/search/My%20Video%20(1).mp4`) gets the wrapper's answer too,
 	// instead of the `search-method-path` hand-back.
 	SearchAnswerMethodEscapedPath bool
+	// SearchServeCredential is FEED_GO_SEARCH_SERVE_CREDENTIAL (default off): a public `/api/search/*`
+	// request carrying an API key in its Authorization header is decided as MixedAuthEndpoint decides
+	// it (searchCredential: the key's session, through Resolver) instead of the `bearer-token`
+	// hand-back; with SearchAnswerRegionBlocked a blocked region's request with such a key gets the
+	// handler's 451 (searchRegionCredential). A `?token=` is still handed back.
+	SearchServeCredential bool
 	// SearchFallback serves what the public `/api/search/*` route does not (FEED_GO_SEARCH_FALLBACK_URL:
 	// the Node app answering it). The route is mounted only when it is set.
 	SearchFallback http.Handler
