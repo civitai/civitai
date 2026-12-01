@@ -8,6 +8,8 @@ export interface DockedChatBarProps {
   expanded: boolean;
   /** A reply is running. */
   replying: boolean;
+  /** The first line of the latest reply, as plain words; `''` while there is none. */
+  latest: string;
   /** A reply ended while the chat was collapsed, and the user has not opened it since. */
   unread: boolean;
   onToggle: () => void;
@@ -15,11 +17,11 @@ export interface DockedChatBarProps {
 
 /**
  * The docked chat's bar, in the chat's `composer-top` slot right above its message box: one 44px
- * row that opens and closes the chat over the preview, says while a reply runs, and shows a dot once
- * a reply has landed that the user has not seen.
+ * row that opens and closes the chat over the preview, shows one line of the latest reply (or that a
+ * reply is running), and a dot once a reply has landed that the user has not seen.
  */
 export const DockedChatBar = forwardRef<HTMLDivElement, DockedChatBarProps>(function DockedChatBar(
-  { expanded, replying, unread, onToggle },
+  { expanded, replying, latest, unread, onToggle },
   ref
 ) {
   const Chevron = expanded ? IconChevronDown : IconChevronUp;
@@ -36,14 +38,14 @@ export const DockedChatBar = forwardRef<HTMLDivElement, DockedChatBarProps>(func
         <Chevron size={18} className="shrink-0" aria-hidden />
         <Text
           size="sm"
-          c={replying ? undefined : 'dimmed'}
+          c={replying || latest ? undefined : 'dimmed'}
           truncate
           className="min-w-0 flex-1 text-left"
           id="app-assistant-docked-chat-status"
           role="status"
           data-testid="docked-chat-status"
         >
-          {replying ? 'Replying…' : 'Chat with the assistant'}
+          {replying ? 'Replying…' : latest || 'Chat with the assistant'}
           {unread && <span className="sr-only"> · New reply</span>}
         </Text>
         {unread && (
