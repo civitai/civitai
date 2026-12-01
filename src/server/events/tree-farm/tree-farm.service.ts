@@ -4,6 +4,7 @@ import { dbWrite } from '~/server/db/client';
 import { bustFetchThroughCache } from '~/server/utils/cache-helpers';
 import { getEventAccess } from '~/server/events/event-access';
 import { treeFarmPlayerSql } from '~/server/events/tree-farm/player';
+import { ornamentCosmeticSql, ornamentPlacementData } from '~/server/events/tree-farm/ornament-row';
 import { treefarm2026 } from '~/server/events/treefarm2026.event';
 import { getFeatureFlagsLazy } from '~/server/services/feature-flags.service';
 import { assertCanPlace } from '~/server/services/placement-moderation.service';
@@ -23,11 +24,7 @@ import {
 } from '~/shared/constants/cosmetic-flags.constants';
 import { isOrnamentData } from '~/shared/utils/ornament';
 import type { StickerPlacementInput } from '~/shared/utils/sticker-placement';
-import {
-  normalizeStickerComment,
-  normalizeStickerPlacement,
-  stickerMaxScale,
-} from '~/shared/utils/sticker-placement';
+import { normalizeStickerComment, stickerMaxScale } from '~/shared/utils/sticker-placement';
 
 const EVENT = TREE_FARM_2026_EVENT;
 
@@ -203,14 +200,12 @@ export async function placeOrnament({ placerId, imageId, data, hasTrack }: Place
         free: true,
         status: 'approved',
         resolvedAt: new Date(),
-        data: {
+        data: ornamentPlacementData({
           cosmeticId: cosmetic.id,
-          ...normalizeStickerPlacement(data),
-          ...(comment ? { comment } : {}),
-          waiver: EVENT_WAIVER,
-          event: EVENT,
+          pose: data,
+          comment: comment || undefined,
           treeId: tree.id,
-        },
+        }),
       },
       select: { id: true },
     });
@@ -261,8 +256,7 @@ export async function getMyTreeFarm(userId: number) {
     JOIN "Cosmetic" c ON c.id = uc."cosmeticId"
     WHERE uc."userId" = ${userId}
       AND c.type = 'Sticker'::"CosmeticType"
-      AND c.data ->> 'event' = ${EVENT}
-      AND (c.data ->> 'ornament')::boolean IS TRUE
+      AND ${ornamentCosmeticSql()}
     ORDER BY c.id, starter DESC
   `;
   const nextResetAt = new Date();
