@@ -67,6 +67,37 @@ export const BAN_REASONS_ALWAYS_REMOVING_MEDIA = [
   'SexualMinorTraining',
 ] as const;
 /**
+ * Whether the post of the "Image" row aliased `image` was removed by a CSAM text hold, or the model or version it
+ * belongs to was unpublished as `mature-underage`. Unlike `heldUrlSql`, a report covering the image releases nothing.
+ * Never NULL.
+ */
+export function postHeldImageSql(image: string): string {
+  if (!/^[a-z_][a-z0-9_]*$/i.test(image) || /^ph_/i.test(image))
+    throw new Error(`Bad table alias: ${image}`);
+  return `EXISTS (SELECT 1 FROM "Post" ph_p
+    LEFT JOIN "ModelVersion" ph_mv ON ph_mv.id = ph_p."modelVersionId"
+    LEFT JOIN "Model" ph_mo ON ph_mo.id = ph_mv."modelId"
+    WHERE ph_p.id = ${image}."postId" AND (
+      ph_p.metadata ->> 'unpublishedReason' = '${CSAM_HOLD_POST_UNPUBLISH_REASON}'
+      OR ph_mv.meta ->> 'unpublishedReason' = '${MATURE_UNDERAGE_REASON}'
+      OR ph_mo.meta ->> 'unpublishedReason' = '${MATURE_UNDERAGE_REASON}'
+    ))`;
+}
+
+/**
+ * Whether the owner of the "Image" row aliased `image` is banned for a reason in `BAN_REASONS_ALWAYS_REMOVING_MEDIA`,
+ * or for no readable reason. Never NULL.
+ */
+export function minorSafetyBannedOwnerSql(image: string): string {
+  if (!/^[a-z_][a-z0-9_]*$/i.test(image) || /^mb_/i.test(image))
+    throw new Error(`Bad table alias: ${image}`);
+  const reasons = BAN_REASONS_ALWAYS_REMOVING_MEDIA.map((code) => `'${code}'`).join(', ');
+  return `EXISTS (SELECT 1 FROM "User" mb_u
+    WHERE mb_u.id = ${image}."userId" AND mb_u."bannedAt" IS NOT NULL
+      AND COALESCE(mb_u.meta -> 'banDetails' ->> 'reasonCode' IN (${reasons}), true))`;
+}
+
+/**
  * The `CsamReport.details` key written once a sent report's evidence copy has been verified. Absent
  * until that verification exists; `archivedAt` alone does not confirm a verified copy.
  */

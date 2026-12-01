@@ -1,6 +1,7 @@
 import { sql, type Expression, type ExpressionBuilder, type SqlBool } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { heldPHashTwinSql, ownerHeldImageSql } from '@civitai/shared/held-media';
+import { minorSafetyBannedOwnerSql, postHeldImageSql } from '@civitai/shared/held-url';
 import { GRACE_PRIOR_NEEDS_REVIEW_KEY } from '@civitai/shared/account-deletion-grace';
 import { PERSON_REVIEW_FLAGS } from '@civitai/shared/image-review-types';
 import {
@@ -109,8 +110,9 @@ export function labelStoreImageFlagsSql(): string {
 }
 
 /**
- * What `training_examples` reads: the gate's CSAM and minor legs, plus three it does not read (the owner leg for any
- * block, `minorSignalLevel`, a pHash twin of a held image). True when none holds the image. Written into the label
+ * What `training_examples` reads: the gate's CSAM and minor legs, plus legs it does not read (the owner leg for any
+ * block, `minorSignalLevel`, a pHash twin of a held image, a hold on its post, model or owner). True when none holds
+ * the image. Written into the label
  * store's migration like `labelStoreImageFlagsSql`.
  */
 export function labelStoreHeldSql(): string {
@@ -122,10 +124,17 @@ export function labelStoreHeldSql(): string {
     minorSignalScan(eb),
     minorSignalLevel(eb),
     sql<SqlBool>`NOT ${sql.raw(heldPHashTwinSql('img'))}`,
+    sql<SqlBool>`NOT ${sql.raw(postHeldImageSql('img'))}`,
+    sql<SqlBool>`NOT ${sql.raw(minorSafetyBannedOwnerSql('img'))}`,
   ]);
 }
 
-export const LABEL_STORE_EXCLUSIONS = ['csam-signal', 'reported-image', 'minor-or-poi-model'];
+export const LABEL_STORE_EXCLUSIONS = [
+  'csam-signal',
+  'reported-image',
+  'minor-or-poi-model',
+  'text-scan-hold',
+];
 
 /**
  * `column` of "KnightsImageGate" for `img`. Carries the JIT marker: the view still runs the CSAM subplans.
