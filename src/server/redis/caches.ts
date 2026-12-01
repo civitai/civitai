@@ -359,7 +359,7 @@ const profilePictureRawCache = createCachedObject<ProfileImage>({
   lookupFn: (ids, fromWrite) => lookupProfilePictures(ids as (number | undefined)[], fromWrite),
   ttl: CacheTTL.day,
 });
-/** Strips on read as well as on fill, so an entry cached before the fill stripped serves stripped. */
+/** Strips on read as well as on fill, so what it serves does not depend on how the entry was filled. */
 export const profilePictureCache = {
   ...profilePictureRawCache,
   fetch: async (...args: Parameters<typeof profilePictureRawCache.fetch>) => {

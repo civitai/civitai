@@ -86,7 +86,7 @@ describe("getAllImages: the owner's pending feed", () => {
     ]);
   });
 
-  // The feed once cut only the hold and the rule here, and passed the block reason through.
+  // The query already drops such a row for a non-moderator; this pins the row cut on its own.
   it.each([
     ['a safety block', 'tos', null],
     ['a hold the owner clears', 'AiNotVerified', 'AiNotVerified'],
