@@ -203,9 +203,15 @@
           The Watch, streaks and days played are for Knights and above.
         </p>
         <p>
-          Miss a day and the streak resets. You start with {facts.watch.maxShields} shield and get one more
-          each week, holding at most {facts.watch.maxShields}. A shield is used only when you miss exactly one day;
-          miss two or more and the streak resets.
+          Miss a day and the streak resets, unless a shield covers it. You start with
+          {facts.watch.startingShields} shield and get one more each week. Unused shields stack up to your
+          rank's limit: {facts.watch.shieldCaps.Knight} as a Knight, {facts.watch.shieldCaps.Templar} as a
+          Templar, {facts.watch.shieldCaps.Paladin} as a Paladin.
+        </p>
+        <p>
+          A shield is used up automatically, either way: it keeps your streak when you miss exactly one day
+          (miss two or more and the streak resets), and it blocks the smite when you fail a skill check. Only
+          the game's own smites can be blocked; a moderator's never can.
         </p>
         <p>
           Reach a streak of {facts.watch.badgeStreaks.join(', ')} days and you earn a Vigil badge for it, once

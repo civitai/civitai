@@ -1,7 +1,7 @@
 import { sql, type Kysely, type Transaction } from 'kysely';
 import { utc } from '@civitai/db/kysely';
 import type { DB } from '@civitai/db-schema/kysely';
-import { DAILY, dailyGoldCapFor, goldWithinCap, streakBonusGold } from './config';
+import { DAILY, dailyGoldCapFor, goldWithinCap, shieldCapFor, streakBonusGold } from './config';
 import { dayLabel, dayStart, nextDayStart, utcDay, type Day } from './days';
 import {
   advanceStreak,
@@ -103,10 +103,11 @@ async function completeWatch(
   trx: Executor,
   playerId: number,
   today: Day,
-  startAt: Date
+  startAt: Date,
+  rank: string
 ): Promise<number> {
   const before = (await readStreakState(trx, playerId, startAt, true)) ?? newPlayerState(today);
-  const { shieldUsed: _spent, ...after } = advanceStreak(before, today);
+  const { shieldUsed: _spent, ...after } = advanceStreak(before, today, shieldCapFor(rank));
   await trx
     .updateTable('KnightsPlayer')
     .set({
@@ -159,7 +160,7 @@ export async function recordVoteDay(
   const recorded = goldWithinCap(dailyGoldCapFor(rank, level), row.goldRecorded, gold);
   const votes = (await votesSinceMidDayReset(trx, playerId, today, startAt)) ?? row.votes + 1;
   const watchCompleted = !watchStands(row.watchCompletedAt, startAt) && votes >= DAILY.watchSize;
-  const bonus = watchCompleted ? await completeWatch(trx, playerId, today, startAt) : 0;
+  const bonus = watchCompleted ? await completeWatch(trx, playerId, today, startAt, rank) : 0;
 
   await trx
     .updateTable('KnightsPlayerDay')
@@ -209,6 +210,7 @@ export async function getDailyStatus(
     votesSinceMidDayReset(db, playerId, today, startAt),
   ]);
   const state = stored ?? newPlayerState(today);
+  const cap = shieldCapFor(rank);
   const watchDone = watchStands(row?.watchCompletedAt ?? null, startAt);
   const goldCap = dailyGoldCapFor(rank, level);
   const goldRecorded = row?.goldRecorded ?? 0;
@@ -220,12 +222,12 @@ export async function getDailyStatus(
     goldRecorded,
     goldCap,
     capReached: goldCap > 0 && goldRecorded >= goldCap,
-    streak: liveStreak(state, today),
-    shields: grantWeeklyShield(state, today).shields,
-    maxShields: DAILY.maxShields,
-    shieldCoversToday: shieldCoversToday(state, today),
+    streak: liveStreak(state, today, cap),
+    shields: grantWeeklyShield(state, today, cap).shields,
+    maxShields: cap,
+    shieldCoversToday: shieldCoversToday(state, today, cap),
     bonusGold:
-      watchDone && row ? row.bonusGold : streakBonusGold(advanceStreak(state, today).streak),
+      watchDone && row ? row.bonusGold : streakBonusGold(advanceStreak(state, today, cap).streak),
     watch: `${today}:${startAt.toISOString()}`,
   };
 }

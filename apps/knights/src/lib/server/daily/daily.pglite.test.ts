@@ -397,7 +397,7 @@ describe('streaks and shields', () => {
   it('lets a shield cover one missed day, and spends it', async () => {
     await seedPlayer(pg, 1);
     await completeWatchOn(1, D1);
-    expect((await keeper(1)).shields).toBe(DAILY.maxShields);
+    expect((await keeper(1)).shields).toBe(1);
 
     await completeWatchOn(1, D3);
 
@@ -413,7 +413,7 @@ describe('streaks and shields', () => {
     await completeWatchOn(1, '2026-12-21'); // Monday: Saturday and Sunday missed
 
     expect((await keeper(1)).streak).toBe(1);
-    expect((await keeper(1)).shields).toBe(DAILY.maxShields);
+    expect((await keeper(1)).shields).toBe(1);
 
     await completeWatchOn(1, '2026-12-23'); // Tuesday missed, the week's shield covers it
     expect(await keeper(1)).toMatchObject({ streak: 2, shields: 0 });
@@ -660,9 +660,24 @@ describe('getDailyStatus', () => {
       goldCap: cap,
       capReached: false,
       streak: 0,
-      shields: DAILY.maxShields,
-      maxShields: DAILY.maxShields,
+      shields: 1,
+      maxShields: 1,
     });
+  });
+
+  it("reports the shield cap of the player's rank, with unused shields stacking to it", async () => {
+    await seedPlayer(pg, 1);
+    await pg.query(
+      `INSERT INTO "KnightsPlayer" ("playerId", shields, "shieldWeek") VALUES (1, 1, '2026-12-07')
+       ON CONFLICT ("playerId") DO UPDATE SET shields = 1, "shieldWeek" = '2026-12-07'`
+    );
+    const at = (rank: string) =>
+      getDailyStatus(db, { playerId: 1, rank, level: 1, now: NOON('2026-12-21') });
+
+    expect(await at('Templar')).toMatchObject({ shields: 2, maxShields: 2 });
+    expect(await at('Paladin')).toMatchObject({ shields: 3, maxShields: 3 });
+    expect(await at('Knight')).toMatchObject({ shields: 1, maxShields: 1 });
+    expect(await at('Inquisitor')).toMatchObject({ shields: 0, maxShields: 0 });
   });
 
   it('flags the cap as reached', async () => {
@@ -695,7 +710,7 @@ describe('getDailyStatus', () => {
     ).toMatchObject({
       votes: 0,
       streak: 0,
-      shields: DAILY.maxShields,
+      shields: 1,
       watchDone: false,
     });
   });
