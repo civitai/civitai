@@ -11,7 +11,14 @@
  * --max-batches while someone watches search latency, then continue with --resume.
  */
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { join, resolve } from 'node:path';
 
 const DIMENSIONS = 256;
@@ -115,9 +122,11 @@ writeFileSync(
   join(out, 'manifest.json'),
   JSON.stringify(
     [
-      { path: idPath, sha256: sha256(idPath), rows: state.found },
-      { path: vecPath, sha256: sha256(vecPath), rows: state.found },
+      // Rows from the files themselves: a crash-and-resume can repeat a group in both.
+      { path: idPath, sha256: sha256(idPath), rows: statSync(idPath).size / 4 },
+      { path: vecPath, sha256: sha256(vecPath), rows: statSync(vecPath).size / (4 * DIMENSIONS) },
       { path: statePath, sha256: sha256(statePath), rows: 1 },
+      { path: out, sha256: null, rows: null },
     ],
     null,
     2

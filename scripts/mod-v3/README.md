@@ -6,7 +6,7 @@ prompts. It reads a replica and Qdrant, and it writes only local files.
 ## 1. Export (replica, read-only, batched)
 
 ```bash
-DATABASE_URL=<replica> pnpm exec tsx scripts/mod-v3/export.ts --out <dir> [--batch 50000] [--max-batches N] [--resume]
+DATABASE_URL=<replica> pnpm exec tsx scripts/mod-v3/export.ts --out <dir> [--batch 10000] [--max-batches N]
   [--candidates <file.sql>] [--locked-limit N] [--exclude-tag-ids-file <path>] [--print-sql] [--control-weak-gate]
 ```
 
@@ -24,10 +24,11 @@ DATABASE_URL=<replica> pnpm exec tsx scripts/mod-v3/export.ts --out <dir> [--bat
 - **Candidates:** by default, the rating label sets (`knights`, `mod_confirmed`, `mod_locked`). `--candidates` takes one
   SELECT with an `"imageId"` column; its other columns pass through to `export.csv`.
 - **Batches:** all batches run in one REPEATABLE READ READ ONLY transaction, `--batch` images per statement.
-  `--max-batches` is a pilot run; `--resume` continues it in a new snapshot, and `meta.json` counts the snapshots.
+  `--max-batches` is a pilot: its audit is marked incomplete and rating-head refuses it. The real run starts again
+  in a new `--out`, so every row comes from one snapshot.
 - **Role:** the role must be able to read `"KnightsImageGate"`.
 - **Outputs:** `audit.csv`, `export.csv` (kept images, plus `splitKey`), `meta.json` (the view's definition hash,
-  server version, batches) and `manifest.json` (path, sha256 and row count of each output).
+  server version, batches) and `manifest.json` (path, sha256 and row count of each output, and the directory).
 
 ### Audit
 
@@ -38,7 +39,9 @@ as the view; the others come from the shared CSAM, held and withheld SQL. For ea
 - the lowest such id, as the control;
 - `leaked`, the number of kept images it matches.
 
-`leaked` must be 0 on every `exclusion` leg. Otherwise `export.ts` exits 2 and the export must not be used. `info` legs
+`leaked` must be 0 on every `exclusion` leg. On the legs that are themselves keep terms (the four ruled skill-check
+legs, the two tag legs, `no_image_row`) it is 0 by construction; on the others it checks the database's view
+against this repo's definitions. Otherwise `export.ts` exits 2 and the export must not be used. `info` legs
 (`gate:prompt-flag`, `gate:uploader-banned-or-muted`, `not_servable`) are not excluded and are reported for their n. A leg with no dropped
 images has no control id; report it as "no instance to prove".
 
@@ -53,7 +56,7 @@ QDRANT_URL=... QDRANT_API_KEY=... node scripts/mod-v3/fetch-vectors.mjs --labels
 ```
 
 These reads come from Qdrant's on-disk vectors and compete with live search. Pilot `--max-batches 1` while someone
-watches search p99, then continue with `--resume`. The script requests vectors only (`with_payload: false`).
+watches search p99, then continue with `--resume` (vectors carry no snapshot). The script requests vectors only (`with_payload: false`).
 
 ## 3. Rating head
 

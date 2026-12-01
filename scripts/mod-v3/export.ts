@@ -7,8 +7,8 @@
  *     [--locked-limit N]               default candidates only: newest moderator-locked images (default 50000)
  *     [--exclude-tag-ids-file <path>]  integer tag ids, one per line, kept off the repo; their images are dropped
  *     [--batch N]                      images per statement (default 50000)
- *     [--max-batches N]                stop after N batches (a pilot); rerun with --resume to continue
- *     [--resume]                       continue from <out>/state.json (a new snapshot: recorded in meta.json)
+ *     [--max-batches N]                stop after N batches: a pilot, marked incomplete; the real run starts over
+ *                                      in a new --out, so every row comes from one snapshot (no resume on purpose)
  *     [--print-sql]                    write <out>/batch.sql for review and exit without connecting
  *     [--control-weak-gate]            positive control: keep on sweepServable instead; writes only audit.csv, whose
  *                                      `leaked` column must then go above 0 wherever the stricter legs have instances
@@ -77,6 +77,10 @@ export function ratingCandidatesSql(lockedLimit: number): string {
     SELECT DISTINCT ON (i."imageId") i."imageId", 'knights'::text AS source, i."resolvedValue" AS value,
       i."resolvedFromLevel"::text AS scanner,
       (EXISTS (SELECT 1 FROM "KnightsInquisitorReview" r WHERE r."imageId" = i."imageId")
+        OR EXISTS (
+          SELECT 1 FROM "KnightsQueueItem" o
+          WHERE o."imageId" = i."imageId" AND o."status" IN ('Inquisitor', 'Ruling')
+        )
         OR ${modRated('i."imageId"')}) AS "modTouched"
     FROM "KnightsQueueItem" i
     WHERE i."questionKey" = '${RATING_QUESTION}' AND i."status" = 'Resolved' AND i."appliedAt" IS NOT NULL
@@ -122,7 +126,8 @@ function skillCheckLegs(): Array<[string, string]> {
     );
     const match = /^select ([\s\S]*) as "leg" from "Image" as "img"/.exec(text);
     if (!match) throw new Error(`Could not compile exclusion ${name}`);
-    return [`gate:${name}`, `NOT (${match[1]})`];
+    // A NULL clause reads as excluded, as the view reads a NULL pass condition as false.
+    return [`gate:${name}`, `NOT COALESCE((${match[1]}), false)`];
   });
 }
 
@@ -184,7 +189,7 @@ export function buildBatchSql({
 judged AS MATERIALIZED (
   SELECT ids."imageId",
     img."id" IS NOT NULL AND ${gateTerms.join(' AND ')} AS "_gateKeeps",
-    abs(hashtext(COALESCE(img."pHash"::text, 'id:' || ids."imageId"::text))) AS "_splitKey",
+    hashtext(COALESCE(img."pHash"::text, 'id:' || ids."imageId"::text)) & 2147483647 AS "_splitKey",
 ${legs
   .map(([name, predicate]) => `    COALESCE((${predicate}), false) AS "_leg:${name}"`)
   .join(',\n')}
@@ -281,26 +286,22 @@ async function main() {
   if (!Number.isInteger(batch) || batch < 1) throw new Error('Bad --batch');
   const statePath = join(out, 'state.json');
   const exportPath = join(out, 'export.csv');
-  const resume = flag('--resume');
-  if (!resume && existsSync(statePath))
-    throw new Error(`${statePath} exists: pass --resume or use a new --out`);
+  if (flag('--resume'))
+    throw new Error('--resume is not supported: start a fresh run in a new --out');
+  if (existsSync(statePath)) throw new Error(`${statePath} exists: use a new --out`);
 
-  const state: State = resume
-    ? JSON.parse(readFileSync(statePath, 'utf8'))
-    : {
-        cursorIndex: 0,
-        batches: 0,
-        snapshots: 0,
-        candidates: 0,
-        kept: 0,
-        gateDropped: 0,
-        gateControl: null,
-        keptControl: null,
-        exportRows: 0,
-        legs: Object.fromEntries(
-          legNames.map((n) => [n, { images: 0, controlId: null, leaked: 0 }])
-        ),
-      };
+  const state: State = {
+    cursorIndex: 0,
+    batches: 0,
+    snapshots: 0,
+    candidates: 0,
+    kept: 0,
+    gateDropped: 0,
+    gateControl: null,
+    keptControl: null,
+    exportRows: 0,
+    legs: Object.fromEntries(legNames.map((n) => [n, { images: 0, controlId: null, leaked: 0 }])),
+  };
 
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error('DATABASE_URL (a replica) is required');
@@ -335,8 +336,7 @@ async function main() {
         .filter((n) => !n.startsWith('_') && n !== 'imageId');
       if (!header) {
         header = ['imageId', ...candidateCols.filter((n) => n !== 'imageId'), 'splitKey'];
-        if (!weakGate && (!resume || !existsSync(exportPath)))
-          writeFileSync(exportPath, `${header.join(',')}\n`);
+        if (!weakGate) writeFileSync(exportPath, `${header.join(',')}\n`);
       }
       let lastImage: number | null = null;
       let lines = '';
@@ -399,6 +399,7 @@ async function main() {
       `dropped,total,${state.candidates - state.kept},,0`,
       `kept,total,${state.kept},${state.keptControl ?? ''},0`,
       `candidates,total,${state.candidates},,0`,
+      `complete,total,${done ? 1 : 0},,0`,
     ];
     writeFileSync(auditPath, `${auditRows.join('\n')}\n`);
     const metaPath = join(out, 'meta.json');
@@ -418,11 +419,14 @@ async function main() {
       )
     );
     const outputs = [auditPath, metaPath, statePath, ...(weakGate ? [] : [exportPath])];
-    const manifest = outputs.map((path) => ({
-      path,
-      sha256: sha256(path),
-      rows: readFileSync(path, 'utf8').trimEnd().split('\n').length,
-    }));
+    const manifest = [
+      ...outputs.map((path) => ({
+        path,
+        sha256: sha256(path),
+        rows: readFileSync(path, 'utf8').trimEnd().split('\n').length,
+      })),
+      { path: out, sha256: null, rows: null },
+    ];
     writeFileSync(join(out, 'manifest.json'), JSON.stringify(manifest, null, 2));
     const leaked = legNames.filter((n) => !infoLegs.has(n) && state.legs[n].leaked > 0);
     console.log(

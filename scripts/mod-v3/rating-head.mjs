@@ -7,17 +7,18 @@
  * 1. Controls, before training; any failure exits 1: every audit leg has leaked = 0; each leg's dropped control id is
  *    absent from the labels and vectors (a leg with no instance is reported as such, not as proven); the kept control is
  *    present; the export holds exactly the audit's kept image count.
- * 2. Split. Any image a moderator rated or reviewed (a mod_* row, or modTouched) is held out. The rest split by
- *    splitKey (pHash, else id): one group in five held out. Training reads Knights consensus on the rest.
+ * 2. Split, by splitKey (pHash, else id) group: a group with any image a moderator rated or reviewed (a mod_* row, or
+ *    modTouched) is held out whole, and one other group in five. Training reads Knights consensus on the rest.
  * 3. Head. Multinomial logistic regression on the L2-normalised vector, argmax only: no thresholds.
  * 4. Report. Per held-out set: n, probe accuracy and macro-F1; the pre-verdict level (resolvedFromLevel) on the ids
  *    that have one, with probe accuracy on those same ids and an exact McNemar test; ratingV2 n = 0 (not stored per
  *    image). The head is kept only if it beats that baseline on mod_confirmed with p < 0.05.
  *
- * Writes report.json and head.json (weights) to --out. Both stay on the desk that ran it.
+ * Writes report.json, head.json (weights) and manifest.json to --out (an absolute path). All stay on the desk.
  */
+import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 const DIMENSIONS = 256;
 const CLASSES = ['1', '2', '4', '8', '16'];
@@ -34,7 +35,7 @@ const arg = (name) => {
 const auditPath = arg('--audit');
 const labelsPath = arg('--labels');
 const vectorDir = arg('--vectors');
-const out = arg('--out');
+const out = arg('--out') && resolve(arg('--out'));
 if (!auditPath || !labelsPath || !vectorDir || !out)
   throw new Error('--audit, --labels, --vectors, --out required');
 
@@ -98,6 +99,8 @@ for (const r of audit) {
 }
 // The two files agree: the export holds exactly the images the audit kept.
 const auditKept = Number(audit.find((r) => r.leg === 'kept')?.images);
+if (audit.find((r) => r.leg === 'complete')?.images !== '1')
+  failures.push('audit is from an incomplete export (a pilot): run the full export');
 if (auditKept !== images.size)
   failures.push(`export has ${images.size} images, audit kept ${auditKept}`);
 console.log(JSON.stringify({ controls, auditKept, exportImages: images.size }, null, 1));
@@ -110,13 +113,16 @@ if (failures.length) {
 const train = [];
 const heldOut = [];
 let noVector = 0;
+// A pHash group with any moderator-touched member is held out whole, so no twin of a held-out image trains.
+const modLabelled = (image) => image.modTouched || MOD_SETS.some((s) => image.sources.has(s));
+const heldGroups = new Set();
+for (const image of images.values()) if (modLabelled(image)) heldGroups.add(image.splitKey);
 for (const [id, image] of images) {
   if (!row.has(id)) {
     noVector++;
     continue;
   }
-  const modLabelled = image.modTouched || MOD_SETS.some((s) => image.sources.has(s));
-  if (modLabelled || image.splitKey % 5 === 0) heldOut.push(id);
+  if (heldGroups.has(image.splitKey) || image.splitKey % 5 === 0) heldOut.push(id);
   else if (image.knights !== undefined) train.push(id);
 }
 
@@ -314,5 +320,21 @@ writeFileSync(join(out, 'report.json'), JSON.stringify(report, null, 2));
 writeFileSync(
   join(out, 'head.json'),
   JSON.stringify({ classes: CLASSES, dimensions: DIMENSIONS, W: Array.from(W) })
+);
+const sha256 = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
+writeFileSync(
+  join(out, 'manifest.json'),
+  JSON.stringify(
+    [
+      ...['report.json', 'head.json'].map((name) => ({
+        path: join(out, name),
+        sha256: sha256(join(out, name)),
+        rows: 1,
+      })),
+      { path: out, sha256: null, rows: null },
+    ],
+    null,
+    2
+  )
 );
 console.log(JSON.stringify(report, null, 2));
