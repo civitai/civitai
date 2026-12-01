@@ -399,10 +399,29 @@ export function StickerPlacementOverlay({
     ? visible.filter((placement) => placement.isPending && placement.ownerId === viewerId)
     : [];
   const crowded = ownerPending.length >= 2;
+  // Reading order, so stepping and auto-advance go top to bottom, left to right.
+  const queue = crowded
+    ? [...ownerPending].sort((a, b) => a.data.y - b.data.y || a.data.x - b.data.x)
+    : [];
   const [selectedId, setSelectedId] = useState<number | null>(null);
-  const selected = crowded
-    ? ownerPending.find((placement) => placement.id === selectedId)
-    : undefined;
+  // Escape opts out of the preselection until the owner picks one again.
+  const [cleared, setCleared] = useState(false);
+  const picked = queue.find((placement) => placement.id === selectedId);
+  const selected = picked ?? (cleared ? undefined : queue[0]);
+  const selectedIndex = selected ? queue.indexOf(selected) : -1;
+  const selectPending = (id: number) => {
+    setSelectedId(id);
+    setCleared(false);
+  };
+  const stepSelection = (delta: -1 | 1) => {
+    if (selectedIndex < 0) return;
+    selectPending(queue[(selectedIndex + delta + queue.length) % queue.length].id);
+  };
+  // Answered: move on before the refetch drops it, to the next one or, from the last, the one before.
+  const advanceSelection = () => {
+    const next = queue[selectedIndex + 1] ?? queue[selectedIndex - 1];
+    if (next) selectPending(next.id);
+  };
   // If both strips are blocked the bar stays at the bottom; covered stickers stay
   // reachable by keyboard and the queue.
   const barEdge = (() => {
@@ -422,8 +441,11 @@ export function StickerPlacementOverlay({
     return reaches('bottom') && !reaches('top') ? ('top' as const) : ('bottom' as const);
   })();
   useEffect(() => {
-    if (selectedId != null && !selected) setSelectedId(null);
-  }, [selectedId, selected]);
+    if (selectedId != null && !picked) setSelectedId(null);
+  }, [selectedId, picked]);
+  useEffect(() => {
+    if (!crowded) setCleared(false);
+  }, [crowded]);
 
   if (!placements.length) return null;
 
@@ -578,13 +600,13 @@ export function StickerPlacementOverlay({
                 ? {
                     role: 'button',
                     tabIndex: 0,
-                    'aria-pressed': selectedId === placement.id,
+                    'aria-pressed': selected?.id === placement.id,
                     'aria-label': `Select ${art.name}`,
-                    onClick: () => setSelectedId(selectedId === placement.id ? null : placement.id),
+                    onClick: () => selectPending(placement.id),
                     onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => {
                       if (event.key !== 'Enter' && event.key !== ' ') return;
                       event.preventDefault();
-                      setSelectedId(selectedId === placement.id ? null : placement.id);
+                      selectPending(placement.id);
                     },
                   }
                 : null)}
@@ -631,10 +653,12 @@ export function StickerPlacementOverlay({
               {placement.isPending && (
                 <span
                   className={clsx(
-                    'pointer-events-none absolute rounded border-2 border-yellow-6',
-                    selectedId === placement.id && crowded
-                      ? 'border-solid bg-yellow-6/20'
-                      : 'border-dashed',
+                    'pointer-events-none absolute rounded border-2',
+                    // Selected: a solid white edge in a blue ring, so it never
+                    // reads as one more amber "awaiting review" outline.
+                    selected?.id === placement.id
+                      ? 'border-solid border-white ring-2 ring-blue-5'
+                      : 'border-dashed border-yellow-6',
                     // Inside the artwork's own box on a card, outside it in the
                     // detail view. A card draws this inside two `overflow-hidden`
                     // layers over `object-fit: cover` media, so an outset ring on
@@ -842,7 +866,13 @@ export function StickerPlacementOverlay({
                 count={ownerPending.length}
                 selected={selected}
                 selectedName={selected ? artwork.get(selected.data.cosmeticId)?.name : undefined}
-                onClear={() => setSelectedId(null)}
+                position={selectedIndex + 1}
+                onStep={stepSelection}
+                onAnswered={advanceSelection}
+                onClear={() => {
+                  setSelectedId(null);
+                  setCleared(true);
+                }}
                 edge={barEdge}
                 lifted={isVideo}
                 clearPill={

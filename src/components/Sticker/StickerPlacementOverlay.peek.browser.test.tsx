@@ -26,9 +26,16 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
   trpc: (await import('../../../test/trpcProxyStub')).makeTrpcProxy(),
 }));
 vi.mock('~/components/Sticker/StickerPlacementActions', () => ({
-  StickerPlacementActions: ({ placementIds }: { placementIds: number[] }) => (
+  // Approve stands in for a successful answer: the real one calls `onDone` from the mutation's onSuccess.
+  StickerPlacementActions: ({
+    placementIds,
+    onDone,
+  }: {
+    placementIds: number[];
+    onDone?: () => void;
+  }) => (
     <div>
-      <button>Approve</button>
+      <button onClick={onDone}>Approve</button>
       <button>Decline</button>
       <span data-testid="acting-on">{placementIds.join(',')}</span>
     </div>
@@ -316,26 +323,89 @@ const select = async (index: number) => {
 };
 
 describe('many pending stickers on one image', () => {
-  test('draw no button pair per sticker; selecting one brings up a single pair for it', async () => {
+  test('draw one button pair, already on the first sticker, with no click', async () => {
     renderWithProviders(crowdedStage(cluster), { user: { id: 7 } });
 
-    await expect.element(page.getByText('Pick a sticker to approve or decline')).toBeVisible();
-    await expect.poll(() => approveButtons().length).toBe(0);
+    await expect.element(page.getByRole('button', { name: 'Approve' })).toBeVisible();
+    expect(approveButtons()).toHaveLength(1);
     expect(stickerButtons().elements()).toHaveLength(8);
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('1');
+    await expect.element(page.getByText('Test · 1 of 8')).toBeVisible();
+    await expect
+      .element(page.getByText('Pick a sticker to approve or decline'))
+      .not.toBeInTheDocument();
+  });
+
+  test('clicking another sticker moves the selection, and the pair acts on that one', async () => {
+    renderWithProviders(crowdedStage(cluster), { user: { id: 7 } });
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('1');
 
     await select(2);
-
-    await expect.poll(() => approveButtons().length).toBe(1);
     await expect.element(page.getByTestId('acting-on')).toHaveTextContent('3');
     await expect.element(stickerButtons().nth(2)).toHaveAttribute('aria-pressed', 'true');
+    await expect.element(stickerButtons().nth(0)).toHaveAttribute('aria-pressed', 'false');
 
-    await select(5);
-    await expect.poll(() => approveButtons().length).toBe(1);
-    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('6');
+    // A second click keeps it: Escape is what clears.
+    await select(2);
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('3');
+    expect(approveButtons()).toHaveLength(1);
+  });
 
-    await select(5);
-    await expect.poll(() => approveButtons().length).toBe(0);
-    await expect.element(page.getByText('Pick a sticker to approve or decline')).toBeVisible();
+  test('the selected sticker is ringed, not drawn as one more dashed pending outline', async () => {
+    renderWithProviders(crowdedStage(cluster), { user: { id: 7 } });
+    await expect.element(stickerButtons().nth(0)).toHaveAttribute('aria-pressed', 'true');
+
+    // The outline is the last child of the sticker's own box. Classes, because the harness has no stylesheet.
+    const outline = (index: number) =>
+      (stickerButtons().nth(index).element() as HTMLElement).querySelector(
+        'span.pointer-events-none.rounded'
+      )!.classList;
+    expect([...outline(0)]).toEqual(expect.arrayContaining(['ring-2', 'border-solid']));
+    expect([...outline(0)]).not.toContain('border-dashed');
+    expect([...outline(1)]).toEqual(expect.arrayContaining(['border-dashed', 'border-yellow-6']));
+    expect([...outline(1)]).not.toContain('ring-2');
+  });
+
+  test('goes in reading order, top to bottom then left to right, and the arrows step through it', async () => {
+    // Placed (and drawn) bottom first, so draw order and reading order disagree.
+    renderWithProviders(
+      crowdedStage([pendingAt(1, 0.5, 0.6), pendingAt(2, 0.6, 0.3), pendingAt(3, 0.3, 0.3)]),
+      { user: { id: 7 } }
+    );
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('3');
+    await expect.element(page.getByText('Test · 1 of 3')).toBeVisible();
+
+    await userEvent.click(page.getByRole('button', { name: 'Next sticker' }));
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('2');
+    await expect.element(page.getByText('Test · 2 of 3')).toBeVisible();
+
+    await userEvent.click(page.getByRole('button', { name: 'Next sticker' }));
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('1');
+
+    await userEvent.click(page.getByRole('button', { name: 'Next sticker' }));
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('3');
+
+    await userEvent.click(page.getByRole('button', { name: 'Previous sticker' }));
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('1');
+    await expect.element(page.getByText('Test · 3 of 3')).toBeVisible();
+  });
+
+  test('answering moves on to the next sticker, and from the last to the one before', async () => {
+    const view = await renderWithProviders(crowdedStage(cluster.slice(0, 3)), { user: { id: 7 } });
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('1');
+
+    await userEvent.click(page.getByRole('button', { name: 'Approve' }));
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('2');
+
+    // The refetch drops the answered one; the selection stays where it moved to.
+    await view.rerender(crowdedStage(cluster.slice(1, 3)));
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('2');
+    await expect.element(page.getByText('Test · 1 of 2')).toBeVisible();
+
+    await select(1);
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('3');
+    await userEvent.click(page.getByRole('button', { name: 'Approve' }));
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('2');
   });
 
   test('Escape from the bar clears the selection and does not reach the page', async () => {
@@ -343,7 +413,6 @@ describe('many pending stickers on one image', () => {
     document.addEventListener('keydown', reached);
     try {
       renderWithProviders(crowdedStage(cluster), { user: { id: 7 } });
-      await select(0);
       await expect.element(page.getByRole('button', { name: 'Approve' })).toBeInTheDocument();
       (page.getByRole('button', { name: 'Approve' }).element() as HTMLElement).focus();
 
@@ -351,6 +420,17 @@ describe('many pending stickers on one image', () => {
 
       await expect.poll(() => approveButtons().length).toBe(0);
       expect(reached).not.toHaveBeenCalled();
+      await expect.element(page.getByText('Pick a sticker to approve or decline')).toBeVisible();
+      await expect.element(page.getByText('8 waiting')).toBeVisible();
+      expect(
+        stickerButtons()
+          .elements()
+          .map((el) => el.getAttribute('aria-pressed'))
+      ).not.toContain('true');
+
+      // Picking one again brings the pair back.
+      await select(4);
+      await expect.element(page.getByTestId('acting-on')).toHaveTextContent('5');
     } finally {
       document.removeEventListener('keydown', reached);
     }
@@ -364,6 +444,12 @@ describe('many pending stickers on one image', () => {
       await expect.element(page.getByRole('link', { name: 'Review all' })).toBeInTheDocument();
       (page.getByRole('link', { name: 'Review all' }).element() as HTMLElement).focus();
 
+      // The first Escape clears the preselection; the next one is the page's.
+      await userEvent.keyboard('{Escape}');
+      await expect.poll(() => approveButtons().length).toBe(0);
+      expect(reached).not.toHaveBeenCalled();
+
+      (page.getByRole('link', { name: 'Review all' }).element() as HTMLElement).focus();
       await userEvent.keyboard('{Escape}');
 
       expect(reached).toHaveBeenCalled();
@@ -374,8 +460,9 @@ describe('many pending stickers on one image', () => {
 
   test('exactly two pending already use the bar; a non-owner sees none', async () => {
     const view = await renderWithProviders(crowdedStage(cluster.slice(0, 2)), { user: { id: 7 } });
-    await expect.element(page.getByText('Pick a sticker to approve or decline')).toBeVisible();
-    await expect.poll(() => approveButtons().length).toBe(0);
+    await expect.element(page.getByText('Test · 1 of 2')).toBeVisible();
+    await expect.poll(() => approveButtons().length).toBe(1);
+    expect(stickerButtons().elements()).toHaveLength(2);
 
     await view.rerender(
       <div style={{ position: 'relative', width: 390, height: 390 }}>
@@ -540,18 +627,20 @@ describe('the bar keeps clear of stickers and the Hide controls pill', () => {
     expect(bar.top - stage.top).toBeLessThan(stage.height / 2);
   });
 
-  test('a selection does not come back when its sticker is answered and later pending again', async () => {
+  test('a selection answered elsewhere falls back to the first, and does not come back when pending again', async () => {
     const view = await renderWithProviders(crowdedStage(cluster), { user: { id: 7 } });
-    await select(0);
-    await expect.poll(() => approveButtons().length).toBe(1);
+    await select(3);
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('4');
 
-    const answered = [{ ...cluster[0], isPending: false, status: 'Approved' }, ...cluster.slice(1)];
+    const answered = cluster.map((placement) =>
+      placement.id === 4 ? { ...placement, isPending: false, status: 'Approved' } : placement
+    );
     await view.rerender(crowdedStage(answered as PlacedSticker[]));
-    await expect.element(page.getByText('Pick a sticker to approve or decline')).toBeVisible();
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('1');
 
     await view.rerender(crowdedStage(cluster));
-    await expect.element(page.getByText('Pick a sticker to approve or decline')).toBeVisible();
-    await expect.poll(() => approveButtons().length).toBe(0);
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('1');
+    expect(approveButtons()).toHaveLength(1);
   });
 
   test('a sticker at the bottom edge is still selectable', async () => {
