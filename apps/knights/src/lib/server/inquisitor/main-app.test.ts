@@ -108,7 +108,6 @@ describe('setImageLevelAsModerator through the in-cluster address', () => {
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     const { port } = server.address() as AddressInfo;
-    // Plain http on a non-local name, as an in-cluster service address is.
     process.env.CIVITAI_INTERNAL_URL = `http://127.0.0.1:${port}`;
     process.env.CIVITAI_APP_URL = 'https://civitai.com';
   });
@@ -146,6 +145,15 @@ describe('setImageLevelAsModerator through the in-cluster address', () => {
       expect(seen).toHaveLength(1);
     }
   );
+
+  it('takes a plain-http in-cluster address on a non-local name, which a public CIVITAI_APP_URL may not be', async () => {
+    // `.invalid` never resolves: the call is attempted (no answer) rather than refused as not https.
+    process.env.CIVITAI_INTERNAL_URL = 'http://main-app.invalid';
+    const error = await write().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(OverrideWriteError);
+    expect((error as OverrideWriteError).ambiguous).toBe(true);
+    expect((error as Error).message).not.toContain('https');
+  });
 
   it('throws an ambiguous error when the main app gives no answer in time', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout'] });
