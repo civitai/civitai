@@ -1290,6 +1290,51 @@ describe('🔴 a polyGen mesh as the orchestrator sends it: a GLB takes the site
     ).toStrictEqual({ url: 'https://cdn/g1.glb' });
   });
 
+  it('a BLOCKED preview render blocks every mesh, and a moderation block beats MatureContent', () => {
+    const withPreview = (thumbnail: Record<string, unknown>, previewImage: Record<string, unknown>) =>
+      wf([], {
+        completedAt: COMPLETED,
+        allowMatureContent: false,
+        steps: [
+          {
+            $type: 'polyGen',
+            name: BLOCK_STEP_NAME,
+            status: 'succeeded',
+            metadata: {},
+            output: { model: meshBlob('g1', 'glb'), thumbnail },
+          },
+          {
+            $type: 'model3DPreview',
+            name: 'preview',
+            status: 'succeeded',
+            output: { images: [previewImage] },
+          },
+        ],
+      });
+    // A thumbnail rated pg, the render blocked with no rating: the GLB is blocked.
+    const rendered = snapshotFromWorkflow(
+      withPreview(image('t1', 'pg'), image('p1', null, { blockedReason: 'Moderated' })),
+      SFW_SIGNED_IN,
+      { now: LONG_AFTER }
+    );
+    expect(rendered.outputs).toStrictEqual([
+      { blocked: true },
+      { url: 'https://cdn/t1.png', nsfwLevel: 'pg' },
+    ]);
+    expect(JSON.stringify(rendered)).not.toContain('g1.glb');
+    // A MatureContent thumbnail and a Moderated render: the mesh reports the moderation block.
+    expect(
+      snapshotFromWorkflow(
+        withPreview(
+          image('t1', null, { blockedReason: 'MatureContent' }),
+          image('p1', null, { blockedReason: 'Moderated' })
+        ),
+        SFW_SIGNED_IN,
+        { now: LONG_AFTER }
+      ).outputs
+    ).toStrictEqual([{ blocked: true }, { restricted: true, reason: 'ceiling' }]);
+  });
+
   it("a pending GLB with nothing landed keeps a rating of its own", () => {
     const w = wf([], {
       completedAt: COMPLETED,

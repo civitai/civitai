@@ -82,9 +82,10 @@ import type {
  * A 3D mesh is never rated itself; the producers copy the most severe rating of its
  * thumbnail and the workflow's `model3DPreview` images onto it BEFORE this runs
  * (`propagateMeshRating` in `services/blocks/workflow.service`). While any of those
- * sources is unrated a GLB carries the most severe rating that HAS landed (none: rule 1a,
- * delivered unrated, as on the site) and any other mesh is unrated (rule 1); with no
- * source at all on a finished step a non-GLB mesh is never-rated (rule 1b).
+ * sources is unrated a GLB carries the most severe rating that HAS landed (none: its own
+ * value, which the orchestrator never sets, so rule 1a delivers it unrated, as on the
+ * site) and any other mesh is unrated (rule 1); with no source at all on a finished step
+ * a non-GLB mesh is never-rated (rule 1b). A BLOCKED source blocks every mesh (rule 0).
  *
  * ⚠️ HOW FAR 'pool' vs 'ceiling' CAN BE TOLD APART. The workflow carries only the
  * resulting flag, not who wrote it, so step 5 infers it from the CURRENT token. Two

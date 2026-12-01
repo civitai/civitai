@@ -456,7 +456,10 @@ function meshRatingOf(
     // rating it carries — and it may carry none, which would otherwise read as "nothing
     // landed" and hand a GLB out unrated.
     if (isBlockedBlob(source as OrchestratorBlobLike)) {
-      blockedReason ??= (source as { blockedReason: string }).blockedReason;
+      blockedReason = strongerBlock(
+        blockedReason,
+        (source as { blockedReason: string }).blockedReason
+      );
       return;
     }
     const level = (source as { nsfwLevel?: unknown }).nsfwLevel;
@@ -494,6 +497,16 @@ function meshVerdict(
   if (rating) return rating;
   const odd = ratings.find((r) => !isNaVerdict(r));
   return (odd ?? 'na') as MeshLevel;
+}
+
+/**
+ * Of two block reasons, the one the classifier should report: a moderation block beats
+ * `MatureContent` (which rule 0 reports as a maturity restriction), so a moderation block
+ * is never relabelled as a maturity one. Neither is ever a url.
+ */
+function strongerBlock(a: string | null, b: string): string {
+  if (a === null) return b;
+  return a.trim().toLowerCase() === 'maturecontent' ? b : a;
 }
 
 /**
@@ -545,8 +558,9 @@ function meshAwaitsRating(s: StepOutputSlot): boolean {
  * one: `isUnratedOutput` ({@link meshAwaitsRating}).
  *   - A GLB does not wait. It carries the most severe rating that HAS landed, exactly the
  *     site's `maxNsfwLevel` over its sources, so a thumbnail already rated above the
- *     viewer's ceiling still restricts it; with none landed it is delivered unrated
- *     (`classifyBlockOutput` rule 1a), as the site shows it.
+ *     viewer's ceiling still restricts it; with none landed it keeps its own value, which
+ *     the orchestrator never sets, so it is delivered unrated (`classifyBlockOutput`
+ *     rule 1a), as the site shows it.
  *   - Any other mesh (an FBX) is strict ({@link meshRatingOf}): every source must have
  *     rated, else it stays unrated and is held; with no source at all on a finished step
  *     it is marked `neverRated`.
@@ -565,7 +579,9 @@ export function propagateMeshRating(
     if (s.type !== 'model3d') return s;
     // A blocked source: the classifier's rule 0 decides (`MatureContent` → ceiling,
     // anything else → blocked). Never a url.
-    if (mesh.kind === 'blocked') return { ...s, blockedReason: mesh.blockedReason };
+    if (mesh.kind === 'blocked') {
+      return { ...s, blockedReason: strongerBlock(s.blockedReason, mesh.blockedReason) };
+    }
     if (mesh.kind === 'rated') return meshWithRating(s, mesh.rating);
     if (mesh.kind === 'pending') {
       // A GLB carries what has landed, else its own value (none: unrated, delivered by
