@@ -121,6 +121,15 @@ export const RECEIVED_FROM_USER_SQL = `(fromAccountId > 0 AND fromAccountType IN
  */
 export const SENT_TO_USER_SQL = `(fromAccountType IN (${userAccountTypesSql}) AND toAccountId > 0 AND toAccountType IN (${userAccountTypesSql}))`;
 
+/**
+ * Buzz bought from Civitai: purchases (card, crypto, membership Buzz, prepaid tokens) and redeemed
+ * Buzz codes. The same rows `getPoolValue` funds the pool from, renewal bonuses excluded.
+ */
+export const PLATFORM_PURCHASE_SQL = `(
+  (type = 'purchase' AND fromAccountId = 0 AND externalTransactionId NOT LIKE 'renewalBonus:%')
+  OR (type = 'redeemable' AND (description LIKE 'Redeemed code SH-%' OR description LIKE 'Redeemed code KG-%'))
+)`;
+
 /** A sale the platform pays out to the seller after charging the buyer, named in `details`. */
 export const PLATFORM_PAID_SALE_SQL = `(type = 'sell' AND fromAccountId = 0 AND JSONExtractInt(details, 'purchasedBy') > 0)`;
 
@@ -199,11 +208,15 @@ export type BankableLedger = {
   spent: number;
   /** Closed months since the cutover: banked, minus extracted, plus extraction fees. */
   consumed: number;
+  /** Buzz bought from Civitai since the cutover (`PLATFORM_PURCHASE_SQL`). */
+  bought?: number;
 };
 
 export type BankableAmount = BankableLedger & {
   /** What may still be banked this month, before the tier cap. Never negative. */
   remaining: number;
+  /** Whether `bought` counted towards `remaining`. */
+  boughtBankable: boolean;
 };
 
 /**
@@ -451,14 +464,21 @@ export async function getBankableLedger(
   const monthStart = dayjs.utc(now).startOf('month').toDate();
   const [snapshot, [sums], spent] = await Promise.all([
     getCutoverSnapshot(userId, now),
-    clickhouse.$query<{ earned: number; consumed: number }>`
+    clickhouse.$query<{ earned: number; bought: number; consumed: number }>`
+      SELECT
+        tupleElement(received, 1) AS earned,
+        tupleElement(received, 2) AS bought,
+        consumed
+      FROM (
       SELECT
         (
-          SELECT sum(amount) FROM buzzTransactions
+          SELECT tuple(
+            sumIf(amount, ${BANKABLE_EARNING_PREDICATE_SQL}),
+            sumIf(amount, ${PLATFORM_PURCHASE_SQL})
+          ) FROM buzzTransactions
           WHERE toAccountId = ${userId} AND toAccountType IN (${buzzBankTypesSql})
             AND date >= ${BANKABLE_CUTOVER}
-            AND ${BANKABLE_EARNING_PREDICATE_SQL}
-        ) AS earned,
+        ) AS received,
         (
           SELECT sumIf(amount, type = 'bank')
             + sumIf(amount, type = 'fee' AND description = ${sqlString(EXTRACTION_FEE_DESCRIPTION)})
@@ -471,6 +491,7 @@ export async function getBankableLedger(
             AND type = 'extract'
             AND date >= ${BANKABLE_CUTOVER} AND date < ${monthStart}
         ) AS consumed
+      )
     `,
     getSpent(userId, now),
   ]);
@@ -480,6 +501,7 @@ export async function getBankableLedger(
     earned: Number(sums?.earned ?? 0),
     spent,
     consumed: Number(sums?.consumed ?? 0),
+    bought: Number(sums?.bought ?? 0),
   };
 }
 
@@ -489,27 +511,31 @@ export async function getBankableLedger(
  */
 export function withBankedThisMonth(
   ledger: BankableLedger,
-  bankedThisMonth: number
+  bankedThisMonth: number,
+  { boughtBankable = false }: { boughtBankable?: boolean } = {}
 ): BankableAmount {
   // What the creator paid other users comes out of what they earned, then out of the snapshot.
   // Both are totals since the cutover, so later earnings make up the snapshot first.
   const remaining = Math.max(
     0,
     ledger.snapshot +
-      ledger.earned -
+      ledger.earned +
+      // A ledger cached before `bought` existed has none.
+      (boughtBankable ? ledger.bought ?? 0 : 0) -
       // A ledger cached before `spent` existed has none.
       (ledger.spent ?? 0) -
       ledger.consumed -
       bankedThisMonth
   );
-  return { ...ledger, remaining };
+  return { ...ledger, remaining, boughtBankable };
 }
 
 export async function getBankableAmount(
   userId: number,
   bankedThisMonth: number,
-  now = new Date()
+  now = new Date(),
+  { boughtBankable = false }: { boughtBankable?: boolean } = {}
 ): Promise<BankableAmount | null> {
   const ledger = await getBankableLedger(userId, now);
-  return ledger && withBankedThisMonth(ledger, bankedThisMonth);
+  return ledger && withBankedThisMonth(ledger, bankedThisMonth, { boughtBankable });
 }

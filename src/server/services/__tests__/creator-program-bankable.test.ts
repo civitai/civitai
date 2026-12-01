@@ -18,6 +18,7 @@ import {
   LAST_PRE_CUTOVER_COMPENSATION_PREFIX,
   paidToUsersSql,
   PEAK_EARNING_PREDICATE_SQL,
+  PLATFORM_PURCHASE_SQL,
   PRE_CUTOVER_PEAK_EARNING_PREDICATE_SQL,
   RECEIVED_FROM_USER_SQL,
   receivedFromUsersSql,
@@ -48,6 +49,7 @@ function mockLedger({
   spent = 0,
   spentToday = 0,
   consumed,
+  bought = 0,
   ingestSettled = true,
 }: {
   snapshot?: number;
@@ -56,6 +58,8 @@ function mockLedger({
   spent?: number;
   spentToday?: number;
   consumed: number;
+  /** Bought from Civitai since the cutover. */
+  bought?: number;
   ingestSettled?: boolean;
 }) {
   mockClickhouse.$query.mockImplementation(async (parts: string[] | string) => {
@@ -63,7 +67,7 @@ function mockLedger({
     if (sql.includes('AS balance')) return [{ balance: String(snapshot ?? 0) }];
     if (sql.includes('AS settled')) return ingestSettled ? [{ settled: 1 }] : [];
     if (sql.includes('AS consumed'))
-      return [{ earned: String(earned), consumed: String(consumed) }];
+      return [{ earned: String(earned), bought: String(bought), consumed: String(consumed) }];
     if (sql.includes('AS spent'))
       return [{ spent: String(sql.includes('AND date < ') ? spent : spentToday) }];
     throw new Error(`unexpected query: ${sql}`);
@@ -125,7 +129,9 @@ describe('getBankableAmount', () => {
       earned: 50_000,
       spent: 0,
       consumed: 30_000,
+      bought: 0,
       remaining: 100_000,
+      boughtBankable: false,
     });
   });
 
@@ -170,6 +176,43 @@ describe('getBankableAmount', () => {
 
     mockLedger({ snapshot: 0, earned: 25_000, spent: 25_000, consumed: 0 });
     expect((await getBankableAmount(userId, 0, afterSettle))?.remaining).toBe(0);
+  });
+
+  describe('with bought Buzz bankable', () => {
+    const on = { boughtBankable: true };
+
+    it('adds Buzz bought from Civitai only when the flag is on', async () => {
+      mockLedger({ snapshot: 0, earned: 10_000, bought: 50_000, consumed: 0 });
+
+      expect((await getBankableAmount(userId, 0, afterSettle))?.remaining).toBe(10_000);
+      expect((await getBankableAmount(userId, 0, afterSettle, on))?.remaining).toBe(60_000);
+    });
+
+    // alexds9's case: buy Buzz, pay creators with it. It is theirs to bank, and none comes off yours.
+    it('leaves no shortfall after paying other users with bought Buzz', async () => {
+      mockLedger({ snapshot: 0, earned: 0, bought: 500_000, spent: 500_000, consumed: 0 });
+      expect((await getBankableAmount(userId, 0, afterSettle, on))?.remaining).toBe(0);
+
+      mockLedger({ snapshot: 0, earned: 20_000, bought: 500_000, spent: 500_000, consumed: 0 });
+      expect((await getBankableAmount(userId, 0, afterSettle, on))?.remaining).toBe(20_000);
+    });
+
+    it('still takes what was paid to other users beyond what was earned and bought', async () => {
+      mockLedger({ snapshot: 0, earned: 10_000, bought: 10_000, spent: 30_000, consumed: 0 });
+      expect((await getBankableAmount(userId, 0, afterSettle, on))?.remaining).toBe(0);
+    });
+
+    it('counts purchases, membership Buzz and redeemed codes, not renewal bonuses', async () => {
+      mockLedger({ snapshot: 0, earned: 0, consumed: 0 });
+      await getBankableAmount(userId, 0, afterSettle, on);
+
+      const sql = issuedSql('AS bought');
+      expect(sql).toContain("type = 'purchase' AND fromAccountId = 0");
+      expect(sql).toContain("externalTransactionId NOT LIKE 'renewalBonus:%'");
+      expect(sql).toContain("description LIKE 'Redeemed code SH-%'");
+      // The earning predicate moved into its own sumIf: in the WHERE it would drop every purchase.
+      expect(sql).toMatch(/sumIf\(amount, \( type IN \('licenseFee'/);
+    });
   });
 
   it('never reports a negative remaining amount', async () => {
@@ -243,7 +286,9 @@ describe('getBankableAmount', () => {
       earned: 2_000,
       spent: 0,
       consumed: 0,
+      bought: 0,
       remaining: 2_000,
+      boughtBankable: false,
     });
     expect(sysRedis.hSet).toHaveBeenCalledWith(
       REDIS_SYS_KEYS.CREATOR_PROGRAM.BANKABLE_SNAPSHOT,
@@ -295,7 +340,7 @@ describe('getBankableAmount', () => {
     );
   });
 
-  it('computes earned and consumed from the right accounts and dates', async () => {
+  it('computes earned, bought and consumed from the right accounts and dates', async () => {
     mockLedger({ snapshot: 0, earned: 0, consumed: 0 });
 
     await getBankableAmount(userId, 0, afterSettle);
@@ -303,11 +348,12 @@ describe('getBankableAmount', () => {
     const cutover = String(BANKABLE_CUTOVER);
     const monthStart = String(new Date('2026-12-01T00:00:00Z'));
     expect(issuedSql('AS consumed')).toBe(
-      squash(`SELECT
-        ( SELECT sum(amount) FROM buzzTransactions
+      squash(`SELECT tupleElement(received, 1) AS earned, tupleElement(received, 2) AS bought,
+        consumed FROM ( SELECT
+        ( SELECT tuple( sumIf(amount, ${BANKABLE_EARNING_PREDICATE_SQL}),
+            sumIf(amount, ${PLATFORM_PURCHASE_SQL}) ) FROM buzzTransactions
           WHERE toAccountId = ${userId} AND toAccountType IN (${buzzBankTypesSql})
-            AND date >= ${cutover}
-            AND ${BANKABLE_EARNING_PREDICATE_SQL} ) AS earned,
+            AND date >= ${cutover} ) AS received,
         ( SELECT sumIf(amount, type = 'bank')
             + sumIf(amount, type = 'fee' AND description = 'Extraction fee')
           FROM buzzTransactions
@@ -316,7 +362,7 @@ describe('getBankableAmount', () => {
         - ( SELECT sum(amount) FROM buzzTransactions
           WHERE toAccountId = ${userId} AND toAccountType IN (${buzzBankTypesSql})
             AND type = 'extract'
-            AND date >= ${cutover} AND date < ${monthStart} ) AS consumed`)
+            AND date >= ${cutover} AND date < ${monthStart} ) AS consumed )`)
     );
   });
 

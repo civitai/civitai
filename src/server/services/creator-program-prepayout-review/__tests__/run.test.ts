@@ -42,6 +42,7 @@ const account = (over: Partial<AccountState> = {}): AccountState => ({
   createdAt: new Date('2024-01-01'),
   muted: false,
   pendingRestriction: false,
+  refundedPayment: false,
   banned: false,
   programBanned: false,
   ...over,

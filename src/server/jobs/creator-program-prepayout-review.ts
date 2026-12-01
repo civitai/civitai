@@ -11,6 +11,7 @@ import {
 import { parseLimits } from '~/server/services/creator-program-prepayout-review/signals';
 import { createPayoutReviewStore } from '~/server/services/creator-program-prepayout-review/store';
 import { moderatorApp } from '~/server/services/moderator-app.service';
+import { PAYMENT_REFUND_ACTIVITY_PREFIX } from '~/shared/constants/creator-program.constants';
 import { createJob } from './job';
 
 const { PREPAYOUT_LIMITS } = REDIS_SYS_KEYS.CREATOR_PROGRAM;
@@ -29,7 +30,16 @@ async function loadAccounts(userIds: number[]) {
         (u.onboarding & ${OnboardingSteps.BannedCreatorProgram}) != 0 AS "programBanned",
         EXISTS (
           SELECT 1 FROM "UserRestriction" r WHERE r."userId" = u.id AND r.status = 'Pending'
-        ) AS "pendingRestriction"
+        ) AS "pendingRestriction",
+        -- Stripe accepts disputes for up to 120 days after a charge.
+        EXISTS (
+          SELECT 1 FROM "ModActivity" m
+          WHERE m."entityType" = 'user' AND m."entityId" = u.id
+            AND m."createdAt" > now() - interval '120 days'
+            AND (m.activity LIKE ${
+              PAYMENT_REFUND_ACTIVITY_PREFIX + '%'
+            } OR m.activity LIKE 'chargeback:%')
+        ) AS "refundedPayment"
       FROM "User" u
       WHERE u.id = ANY(${chunk}::int[])
     `;

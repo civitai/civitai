@@ -94,3 +94,6 @@ export const CAPPED_BUZZ_VALUE = (1 / 1000) * 100; // $0.001 per Buzz (*100 to c
 
 // Order matters, the first one is the default color we'll show.
 export const SUPPORTED_BUZZ = buzzBankTypes;
+
+/** ModActivity prefix for a refunded or disputed payment on the payer's account history. */
+export const PAYMENT_REFUND_ACTIVITY_PREFIX = 'payment-refund:';
