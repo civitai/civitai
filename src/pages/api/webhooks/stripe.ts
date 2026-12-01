@@ -673,8 +673,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
                 })
               );
             }
-            // A refund takes back none of the bought Buzz, so record it for the pre-payout review.
-            // A lost dispute already writes its `chargeback:` row.
+            // Recorded on the payer for the Creator Program's pre-payout review.
             if (reason === 'refund' && paymentIntentLoaded)
               await attempt('payer-refund-record', () =>
                 recordPayerRefund({ customerId, paymentIntentId })

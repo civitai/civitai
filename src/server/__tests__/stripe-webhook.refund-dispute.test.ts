@@ -545,8 +545,7 @@ describe('stripe webhook: charge.refunded', () => {
     expect(clawbacks().map((c) => c.appOwnerShareCents)).toEqual([-300]);
   });
 
-  // Bought Buzz is bankable and a refund takes none of it back, so the payer's history records it
-  // for the Creator Program's pre-payout review.
+  // The Creator Program's pre-payout review reads this row from the payer's history.
   it('records a full refund on the payer once, however often Stripe delivers it', async () => {
     seedGift('pi_gift');
 
