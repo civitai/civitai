@@ -16,7 +16,7 @@
 -- Additive and idempotent (`IF NOT EXISTS`). A new, empty table: no backfill, no lock on any
 -- existing table.
 --
--- ROLLBACK: disable the flag, then revert the code. Keep the table: it is the record of what was
+-- ROLLBACK: make the flag read false (delete its rollouts, then disable it), then revert the code. Keep the table: it is the record of what was
 -- applied.
 
 SET lock_timeout = '3s';

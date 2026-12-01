@@ -384,7 +384,8 @@ export async function runAutoFeatureImages({
     dryRun,
     windowDays: config.windowDays,
     capWindowDays: config.capWindowDays,
-    candidates: candidates.length,
+    // Before exclusion, as before this filter existed; `excluded` of them were dropped.
+    candidates: fetched.length,
     excluded,
     exclusionFlag,
     // What the caps were applied to, and what they refused. A short run is legitimate — the caps
