@@ -573,6 +573,15 @@ describe('the migration guard', () => {
     }
   });
 
+  it.each(['regwrite_owner', TABLE_OWNER])('refuses when hq_regwrites is a member of %s', async (role) => {
+    await pg.exec(`GRANT ${role} TO hq_regwrites`);
+    try {
+      await expect(applyAsOwner(migrationFor(MAP))).rejects.toThrow(/hq_regwrites is a member/);
+    } finally {
+      await pg.exec(`REVOKE ${role} FROM hq_regwrites`);
+    }
+  });
+
   it('refuses a superuser', async () => {
     await expect(pg.exec(migrationFor(MAP))).rejects.toThrow(/not a superuser/);
     await pg.exec('ROLLBACK');

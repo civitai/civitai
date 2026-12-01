@@ -54,6 +54,12 @@ BEGIN
      OR pg_catalog.has_schema_privilege('public', 'regwrites', 'CREATE') THEN
     RAISE EXCEPTION 'PUBLIC holds USAGE or CREATE on schema regwrites; revoke it first';
   END IF;
+  -- a member of the owner or of the applying role could SET ROLE and write "UserCosmetic" directly
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'hq_regwrites')
+     AND (pg_catalog.pg_has_role('hq_regwrites', 'regwrite_owner', 'MEMBER')
+          OR pg_catalog.pg_has_role('hq_regwrites', current_user, 'MEMBER')) THEN
+    RAISE EXCEPTION 'hq_regwrites is a member of regwrite_owner or %; revoke that membership first', current_user;
+  END IF;
   IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'hq_regwrites')
      AND pg_catalog.has_schema_privilege('hq_regwrites', 'regwrites', 'CREATE') THEN
     RAISE EXCEPTION 'hq_regwrites holds CREATE on schema regwrites; revoke it first';
