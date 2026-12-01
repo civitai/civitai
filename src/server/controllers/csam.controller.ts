@@ -66,7 +66,7 @@ export const CSAM_HELD_MEDIA_COPY_FAILED_MESSAGE =
 
 /**
  * Refuses an image report that names no image that still exists: it could never be sent, while filing
- * it removes the account. Read on the primary, before anything is written.
+ * it removes the account.
  */
 export async function refuseImageFilingWithoutImages(type: CsamReportType, imageIds: number[]) {
   if (type !== 'Image') return;

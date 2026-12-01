@@ -128,6 +128,7 @@ describe('an image report with no image that still exists', () => {
       await expect(file(OWNER, ids)).rejects.toThrow(refusalTo(CONTACT));
       if (ids.length)
         expect(dbMock.dbWrite.image.count).toHaveBeenCalledWith({ where: { id: { in: ids } } });
+      else expect(dbMock.dbWrite.image.count).not.toHaveBeenCalled();
       expect(dbMock.dbRead.image.count).not.toHaveBeenCalled();
       expect(createCsamReport).not.toHaveBeenCalled();
       expect(createSupplementalCsamReport).not.toHaveBeenCalled();
