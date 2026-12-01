@@ -396,3 +396,6 @@ func utf16Len(s string) int {
 func validBody(raw []byte) bool {
 	return utf8.Valid(raw) && json.Valid(raw)
 }
+
+// ValidBody is validBody: a request body Next's JSON parser reads as it is read here.
+func ValidBody(raw []byte) bool { return validBody(raw) }

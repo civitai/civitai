@@ -71,7 +71,7 @@ var goldenProbeCases = []goldenProbeCase{
 	{"infinite", ProcedureInfinite, goldenMinInfinite, goldenSetup, (*Server).computeInfinite, SyntheticInfiniteRequest,
 		[]string{hydrate.CacheMetrics, CacheNewCreators}, []string{hydrate.CacheTagIDs}, true},
 	{"model-getall", ProcedureModelGetAll, goldenMinModels, goldenSetupModels, (*Server).computeModelGetAll, SyntheticModelGetAllRequest,
-		[]string{hydrate.CacheUserCosmetics}, []string{CacheModelData, CacheModelTags, CacheModelFrames, CacheModelDecorations, hydrate.CacheTagIDs,
+		[]string{hydrate.CacheUserCosmetics, CacheNewCreators}, []string{CacheModelData, CacheModelTags, CacheModelFrames, CacheModelDecorations, hydrate.CacheTagIDs,
 			CacheOfficialModels}, false},
 	// GET /api/v1/images: the probe runs the public route's compute (a session is handed back there),
 	// under hydrate.WithPresence as model.getAll's does. The golden server reads no ClickHouse and no
@@ -382,6 +382,9 @@ func TestClassifyProbe(t *testing.T) {
 			[]string{hydrate.CacheThumbnails, hydrate.CacheTagIDs}},
 		{"a session miss", fallback.New("session-cache-miss"), nil, ProbeWouldMiss, []string{CacheSessionUser}},
 		{"a cleared session", fallback.New("session-cache-cleared"), nil, ProbeWouldMiss, []string{CacheSessionUser}},
+		{"a session miss the hub answered as invalid", fallback.New("session-hub-invalid"), nil, ProbeWouldMiss, []string{CacheSessionUser}},
+		{"a session miss the hub could not answer", fallback.New("session-hub-unavailable"), nil, ProbeWouldMiss, []string{CacheSessionUser}},
+		{"an API key's user the hub could not be read for", fallback.New("session-hub-by-id-unavailable"), nil, ProbeWouldMiss, []string{CacheSessionUser}},
 		{"gallery settings to rebuild", fallback.New("gallery-settings-stale"), nil, ProbeWouldMiss, []string{CacheGallerySettings}},
 		{"gallery settings absent", fallback.New("gallery-settings-miss"), nil, ProbeWouldMiss, []string{CacheGallerySettings}},
 		{"another fallback after a page miss", fallback.New("sponsored-post"), map[string]int{hydrate.CacheMetrics: 1}, ProbeUnsupported,

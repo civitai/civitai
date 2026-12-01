@@ -14,6 +14,8 @@ export const routes: ApiRoutes = {
   'apps/assistant-trace/transcript': () =>
     import('~/server/api-routes/mod/apps/assistant-trace/transcript'),
   'apps/refund-workflows': () => import('~/server/api-routes/mod/apps/refund-workflows'),
+  'apps/review-agent/v1/chat/completions': () =>
+    import('~/server/api-routes/mod/apps/review-agent/v1/chat/completions'),
   'apps/workflow-charges': () => import('~/server/api-routes/mod/apps/workflow-charges'),
   'audit/change-history': () => import('~/server/api-routes/mod/audit/change-history'),
   'ban-user': () => import('~/server/api-routes/mod/ban-user'),
@@ -27,6 +29,7 @@ export const routes: ApiRoutes = {
   'clean-up': () => import('~/server/api-routes/mod/clean-up'),
   'collection/set-item-tag': () => import('~/server/api-routes/mod/collection/set-item-tag'),
   'comment/bulk-delete': () => import('~/server/api-routes/mod/comment/bulk-delete'),
+  'comment/fp-visibility': () => import('~/server/api-routes/mod/comment/fp-visibility'),
   'comment/remove-as-tos': () => import('~/server/api-routes/mod/comment/remove-as-tos'),
   'comment/restore-from-tos': () => import('~/server/api-routes/mod/comment/restore-from-tos'),
   'compute-tags': () => import('~/server/api-routes/mod/compute-tags'),
@@ -64,6 +67,7 @@ export const routes: ApiRoutes = {
   'homeblock/delete': () => import('~/server/api-routes/mod/homeblock/delete'),
   'homeblock/reorder': () => import('~/server/api-routes/mod/homeblock/reorder'),
   'homeblock/update': () => import('~/server/api-routes/mod/homeblock/update'),
+  'image/kono-report-image': () => import('~/server/api-routes/mod/image/kono-report-image'),
   'image/kono-set-nsfw-level': () => import('~/server/api-routes/mod/image/kono-set-nsfw-level'),
   'image/report-csam': () => import('~/server/api-routes/mod/image/report-csam'),
   'image/set-nsfw-level': () => import('~/server/api-routes/mod/image/set-nsfw-level'),
@@ -197,6 +201,7 @@ export const routes: ApiRoutes = {
   'user/memorial-reverse': () => import('~/server/api-routes/mod/user/memorial-reverse'),
   'user/message-as-civitai': () => import('~/server/api-routes/mod/user/message-as-civitai'),
   'user/mute': () => import('~/server/api-routes/mod/user/mute'),
+  'user/participation-ban': () => import('~/server/api-routes/mod/user/participation-ban'),
   'user/personal-data-export-release': () =>
     import('~/server/api-routes/mod/user/personal-data-export-release'),
   'user/reactions': () => import('~/server/api-routes/mod/user/reactions'),

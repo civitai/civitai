@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import type * as OgImageHelpers from '~/server/utils/og-image-helpers';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import type * as LagHelpers from '~/server/db/db-lag-helpers';
 import { answerShowcaseQueries } from '~/__tests__/mocks/showcase-queries';
 
 const { fetchImageAsDataUri } = vi.hoisted(() => ({ fetchImageAsDataUri: vi.fn() }));
@@ -9,6 +10,19 @@ vi.mock('~/server/utils/og-image-helpers', async (importOriginal) => ({
   ...(await importOriginal<typeof OgImageHelpers>()),
   fetchImageAsDataUri,
 }));
+// Models a recent write flagged: getDbWithoutLag routes their reads to the primary.
+const { laggedModels } = vi.hoisted(() => ({ laggedModels: new Set<number>() }));
+vi.mock('~/server/db/db-lag-helpers', async (importOriginal) => {
+  const actual = await importOriginal<typeof LagHelpers>();
+  const { dbMock } = await import('~/__tests__/mocks/db.mock');
+  return {
+    ...actual,
+    getDbWithoutLag: async (...args: Parameters<typeof actual.getDbWithoutLag>) =>
+      args[0] === 'model' && laggedModels.has(Number(args[1]))
+        ? dbMock.dbWrite
+        : actual.getDbWithoutLag(...args),
+  };
+});
 
 import handler from '~/pages/api/og';
 
@@ -95,8 +109,8 @@ const pickedUrl = () => {
 const mockModel = (
   userId: number,
   extra: { mode?: string; coverImageId?: number; minor?: boolean; gallerySettings?: unknown } = {}
-) =>
-  dbMock.dbRead.model.findFirst.mockResolvedValue({
+) => {
+  const row = {
     name: 'M',
     description: '',
     meta: null,
@@ -106,7 +120,12 @@ const mockModel = (
     userId,
     user: { username: 'creator', settings: null },
     modelVersions: [{ id: VERSION_ID, description: '' }],
-  });
+  };
+  dbMock.dbRead.model.findFirst.mockResolvedValue(row);
+  // The gallery settings are rebuilt from the primary.
+  dbMock.dbWrite.model.findFirst.mockResolvedValue(row);
+  return row;
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -264,6 +283,23 @@ describe('/api/og?type=model on a minor or SFW-only model', () => {
   it('picks the image within the gallery level the owner stored', async () => {
     mockModel(OWNER_ID, { minor: true, gallerySettings: { level: 1 } });
     await render();
+    expect(pickedUrl()).toBe('owner-pg');
+  });
+
+  // The replica has not seen the minor flag yet; the primary has, and the write flagged the model.
+  it('reads a just-flagged hold from the primary', async () => {
+    const replicaRow = mockModel(OWNER_ID, { gallerySettings: { level: 1 } });
+    dbMock.dbWrite.model.findFirst.mockResolvedValue({ ...replicaRow, minor: true } as never);
+    await render();
+    expect(pickedUrl()).toBe('owner-pg13');
+
+    fetchImageAsDataUri.mockClear();
+    laggedModels.add(1);
+    try {
+      await render();
+    } finally {
+      laggedModels.delete(1);
+    }
     expect(pickedUrl()).toBe('owner-pg');
   });
 

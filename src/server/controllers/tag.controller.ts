@@ -1,4 +1,5 @@
 import type { TagsOnTagsType, TagType } from '~/shared/utils/prisma/enums';
+import { TRPCError } from '@trpc/server';
 import { constants } from '~/server/common/constants';
 import type { Context, ProtectedContext } from '~/server/createContext';
 import { dbRead } from '~/server/db/client';
@@ -13,7 +14,7 @@ import type {
   RemoveTagVotesSchema,
 } from '~/server/schema/tag.schema';
 import { canViewerOpenModel } from '~/server/services/model-visibility.service';
-import { isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
+import { isSessionOrFullUserKey, ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import { getHomeExcludedTags } from '~/server/services/system-cache';
 import {
   addTags,
@@ -124,9 +125,10 @@ export const getVotableTagsHandler = async ({
   try {
     const results = await getVotableTags({
       ...input,
-      userId: ctx.user?.id,
+      userId: ownerOrModeratorViewer(ctx)?.id,
       isModerator: ctx.user?.isModerator,
       ownerSeesHeld: isSessionOrFullUserKey(ctx),
+      music: !!ctx.features?.music,
     });
 
     return results;
@@ -147,6 +149,7 @@ export const addTagVotesHandler = async ({
       ...input,
       userId: ctx.user.id,
       isModerator: ctx.user.isModerator,
+      csamReview: !!ctx.features?.csamReports,
     });
   } catch (error) {
     throw throwDbError(error);
@@ -175,10 +178,17 @@ export const addTagsHandler = async ({ input }: { input: AdjustTagsSchema }) => 
   }
 };
 
-export const disableTagsHandler = async ({ input }: { input: AdjustTagsSchema }) => {
+export const disableTagsHandler = async ({
+  input,
+  ctx,
+}: {
+  input: AdjustTagsSchema;
+  ctx: ProtectedContext;
+}) => {
   try {
-    await disableTags(input);
+    await disableTags({ ...input, csamReview: !!ctx.features?.csamReports });
   } catch (error) {
+    if (error instanceof TRPCError) throw error;
     throw throwDbError(error);
   }
 };

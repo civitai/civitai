@@ -7,6 +7,7 @@ import {
   caseIntakeInput,
   casePartyActionInput,
   casePartyViewInput,
+  caseTickInput,
   feedbackTriageInput,
   imageModerateInput,
   imageTagModerateInput,
@@ -23,16 +24,21 @@ import {
 import { CSAM_BLOCKLIST_RETRY, CsamBlocklistWriteError } from '../image-moderation-effects';
 import { recordAbuseRun } from '../abuse-detection.service';
 import { logToAxiom } from '../axiom';
+import { holdsCsamReview } from '../held-media';
 import { getClickhouse } from '../clickhouse';
 import { caseIntake, defaultCaseIntakeDeps } from '../cases/case-intake-action';
 import { casePartyAction, casePartyView, defaultCasePartyDeps } from '../cases/case-party';
+import { caseTick, defaultCaseTickDeps } from '../cases/case-tick';
 import { enabledDefinitions, publicDefinition } from '../cases/definitions';
+import { applyGrants } from '../access';
 import { civitaiAppUrl } from '../civitai-url';
 import { dbRead, dbWrite } from '../db';
 import { triageFeedback } from '../feedback.service';
 import { getModeratorDb } from '../moderator-db';
+import { loadPageAccessGrants } from '../page-access';
 import { relabelBuildBatchAction } from '../relabel-batch-build';
 import { heldRemovalMessage, type HeldRemoval } from '../removal-hold';
+import { withheldRefusal } from '../retracted-media';
 import { moderateImageTags } from '../image-tags.service';
 import { SYSTEM_USER_ID } from '../users.service';
 
@@ -77,11 +83,32 @@ const notRestoredMessage = (notRestored: number[], notFound: number[], restored:
     .filter(Boolean)
     .join(' ');
 
+/** The moderator a trusted caller acts for by id, with the roles a session would carry (the auth hub
+ *  reads them from `UserRole`). A token-authenticated request has no session and loads no page grants,
+ *  so both are read here; the roles from the primary, so a role just revoked no longer counts. */
+async function moderatorById(userId: number) {
+  applyGrants(await loadPageAccessGrants());
+  const rows = await dbWrite
+    .selectFrom('UserRole')
+    .select('role')
+    .where('userId', '=', userId)
+    .execute();
+  return { id: userId, roles: rows.map((r) => r.role) };
+}
+
 // Backs the main app's `image.moderate` (block/unblock over one or more ids). Single-image verdicts loop
 // the spoke services; the moderator UI always sends one id, but the batch shape is preserved.
 const imageModerate: ModAction<z.infer<typeof imageModerateInput>> = {
   schema: imageModerateInput,
   handler: async ({ ids, reviewAction, userId, ip, userAgent, canConfirmReRemoval }) => {
+    // A block only protects, so it is never refused; an unblock of a batch with a withheld image
+    // acts on none of it.
+    const moderator = await moderatorById(userId);
+    const csamReview = holdsCsamReview(moderator);
+    if (reviewAction === 'unblock') {
+      const withheld = await withheldRefusal(moderator, ids);
+      if (withheld) throw Object.assign(new Error(withheld), { status: 403 });
+    }
     const held: HeldRemoval[] = [];
     const notRestored: number[] = [];
     const notFound: number[] = [];
@@ -92,7 +119,7 @@ const imageModerate: ModAction<z.infer<typeof imageModerateInput>> = {
     for (const imageId of ids) {
       // Delegated accept uses the smart default (removeMinorFlag is a spoke-only, minor-page option).
       if (reviewAction === 'unblock')
-        await acceptImage({ imageId, userId, restoreRemoved: true }).then(
+        await acceptImage({ imageId, userId, restoreRemoved: true, csamReview }).then(
           async () => ((await isKeptForDeletedOwner(imageId)) ? kept : restored).push(imageId),
           (e) => {
             if (e instanceof ImageNotRestoredError) notRestored.push(imageId);
@@ -264,6 +291,11 @@ const casePartyActionAction: ModAction<z.infer<typeof casePartyActionInput>> = {
   handler: (input) => casePartyAction(input, defaultCasePartyDeps(dbWrite)),
 };
 
+const caseTickAction: ModAction<z.infer<typeof caseTickInput>> = {
+  schema: caseTickInput,
+  handler: () => caseTick(defaultCaseTickDeps(dbWrite)),
+};
+
 export const modActions: Record<string, ModAction> = {
   [MOD_ACTION.imageModerate]: imageModerate,
   [MOD_ACTION.abuseReport]: abuseReport,
@@ -274,4 +306,5 @@ export const modActions: Record<string, ModAction> = {
   [MOD_ACTION.caseIntake]: caseIntakeAction,
   [MOD_ACTION.casePartyView]: casePartyViewAction,
   [MOD_ACTION.casePartyAction]: casePartyActionAction,
+  [MOD_ACTION.caseTick]: caseTickAction,
 };

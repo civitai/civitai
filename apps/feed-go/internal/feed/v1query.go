@@ -11,6 +11,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
 	"github.com/civitai/civitai/apps/feed-go/internal/inputschema"
 	"github.com/civitai/civitai/apps/feed-go/internal/jskeys"
+	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 )
 
 // QueryParam is one key of Next's `req.query`: its values in order (a repeated key collects them).
@@ -40,12 +41,78 @@ type V1Input struct {
 	// IDs is the `ids` batch as sent (duplicates kept; 1 to imageIDsBatchMax positive ids). A batch
 	// takes the legacy Postgres path (runImageSearch's useLegacyMethod).
 	IDs []int
+	// ImageID is `imageId` (0 = absent; read only with V1Ports.ImageID). It takes the legacy Postgres
+	// path too, as does a ModelID without a ModelVersionID (V1Ports.ModelOnly): Legacy.
+	ImageID int
 	// WithMeta adds each image's cached `meta`; FlatMeta is `flatMeta` (nil = undefined: flat on the
 	// feed path, wrapped as `{id, meta}` on the legacy path).
 	WithMeta bool
 	FlatMeta *bool
+	// Tags is `tags` as sent (order and repeats kept; read only with V1Ports.Tags): the tag inclusion
+	// filter, before enforceBlockedBrowsingTags strips the blocked ones.
+	Tags []int
+	// BaseModels is `baseModels` as sent, each name trimmed (order and repeats kept; read only with
+	// V1Ports.BaseModels): only images with a resource on one of these base models.
+	BaseModels []string
+	// WithTags is `withTags=true` (read only with V1Ports.WithTags): each image's `tags`, as
+	// `{ id, name }`.
+	WithTags bool
 	// Query is req.query in Object.keys order, for nextPage.
 	Query []QueryParam
+}
+
+// V1Ports are the switches of the `/api/v1/images` shapes ported behind one (DESIGN.md §13.2.1). Off,
+// the shape falls back with the reason it had before its port.
+type V1Ports struct {
+	// ImageID is FEED_GO_V1_IMAGES_SERVE_IMAGE_ID: answer an `imageId` on the legacy path instead of the
+	// `v1-image-id` fallback.
+	ImageID bool
+	// ModelOnly is FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY: answer a `modelId` without a `modelVersionId` on
+	// the legacy path instead of the `v1-model-only` fallback.
+	ModelOnly bool
+	// UnknownKeys is FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS: ignore a key outside the schema, as zod
+	// strips it (it stays in Query, so nextPage keeps it as req.query does), instead of the
+	// `input-unknown-key` fallback: v1-models' policy.
+	UnknownKeys bool
+	// Tags is FEED_GO_V1_IMAGES_SERVE_TAGS: answer a `tags` filter (blocked tags stripped) instead of
+	// the `v1-tags` fallback.
+	Tags bool
+	// BaseModels is FEED_GO_V1_IMAGES_SERVE_BASE_MODELS: answer a `baseModels` filter instead of the
+	// `v1-base-models` fallback.
+	BaseModels bool
+	// WithTags is FEED_GO_V1_IMAGES_SERVE_WITH_TAGS: answer `withTags=true` (each image's tags) instead
+	// of the `v1-with-tags` fallback.
+	WithTags bool
+	// RepeatedFilters is FEED_GO_V1_IMAGES_SERVE_REPEATED_FILTERS: read a repeated `tags`, `ids` or
+	// `baseModels` as the schema reads req.query's array (each element one part: no comma split, a
+	// baseModels element not trimmed) instead of the `v1-input-duplicate` fallback. Each filter is
+	// still behind its own switch (Tags, BaseModels; `ids` has none).
+	RepeatedFilters bool
+	// UnmappedSorts is FEED_GO_V1_IMAGES_SERVE_UNMAPPED_SORTS: read `Random` and `Recently Added`
+	// (ImageSort values the feed does not serve) instead of the `v1-sort` fallback, so the feed mapper
+	// refuses them as the app's does; the legacy path falls back `v1-sort-legacy`.
+	UnmappedSorts bool
+	// AnswerRepeatedKey, AnswerInputBool, AnswerSort and AnswerBaseModels are
+	// FEED_GO_V1_IMAGES_ANSWER_REPEATED_KEY, _ANSWER_INPUT_BOOL, _ANSWER_SORT and _ANSWER_BASE_MODELS:
+	// mark the route's 400 (v1InvalidAnswer) for one kind of schema issue each, instead of its
+	// fallback (`v1-input-duplicate`, `v1-input-bool`, `v1-sort`, `v1-base-models`).
+	AnswerRepeatedKey bool
+	AnswerInputBool   bool
+	AnswerSort        bool
+	AnswerBaseModels  bool
+}
+
+// AnswersInput reports whether any schema-issue answer is on (nodeanswer.V1ImagesInputInvalid is
+// marked only then).
+func (p V1Ports) AnswersInput() bool {
+	return p.AnswerRepeatedKey || p.AnswerInputBool || p.AnswerSort || p.AnswerBaseModels
+}
+
+// Legacy is runImageSearch's useLegacyMethod on this route (`postOrder` is the posts route's only):
+// an `ids` batch, a truthy `imageId`, or a truthy `modelId` without a truthy `modelVersionId` read
+// getAllImages itself instead of the feed.
+func (in *V1Input) Legacy() bool {
+	return len(in.IDs) > 0 || in.ImageID != 0 || (in.ModelID != 0 && in.ModelVersionID == 0)
 }
 
 // imageIDsBatchMax is IMAGE_IDS_BATCH_MAX (src/server/common/constants.ts): the most ids one `ids`
@@ -56,12 +123,19 @@ const imageIDsBatchMax = 100
 // the API key Resolve hands to the app, is also allowed.
 var v1Schema = inputschema.Get(inputschema.ImagesEndpoint)
 
+// V1SchemaKey reports whether k is a key of /api/v1/images' query schema.
+func V1SchemaKey(k string) bool { return v1Schema.Has(k) }
+
 var v1TransportKeys = map[string]bool{"token": true}
 
 // v1Defaults are imagesEndpointSchema's defaults, decoded once at package init.
 var v1Defaults = struct{ period, sort string }{
 	period: v1Schema.DefaultString("period"), sort: v1Schema.DefaultString("sort"),
 }
+
+// v1BaseModelNames are the names `baseModels` may hold (commaDelimitedEnumArray([...baseModels]):
+// the base model record names, as the app's own schema projection lists them).
+var v1BaseModelNames = v1Schema.ItemEnum("baseModels")
 
 // v1ParsedKeys are the schema keys ParseV1 reads: every one (TestInputKeyLedger), so a key added to
 // the schema must be ported or made a fallback.
@@ -167,42 +241,87 @@ func objectKeyOrder(params []QueryParam) []QueryParam {
 	return jskeys.Order(params, func(p QueryParam) string { return p.Key })
 }
 
-// ParseV1 is imagesEndpointSchema.safeParse(req.query) plus the routing runImageSearch does, for the
-// supported subset. Shapes not ported, and every input Node answers with a 400, fall back.
-func ParseV1(raw string) (*V1Input, error) {
+// JSObjectPrototypeKey reports whether a query key is named after a property a plain JavaScript
+// object inherits from Object.prototype (or is `__proto__`). Next builds req.query on a plain object,
+// so such a key is not an ordinary unknown key there: the others become own properties holding
+// [function, value], and `__proto__` replaces the object's prototype (later keys named after an
+// Array.prototype member, such as `sort`, then read arrays; req.query's later copies drop the key
+// itself). ParseV1With and v1models.ParseListWith keep it falling back.
+func JSObjectPrototypeKey(k string) bool { return jsObjectPrototypeKeys[k] }
+
+// jsObjectPrototypeKeys are JSObjectPrototypeKey's names.
+var jsObjectPrototypeKeys = map[string]bool{
+	"__proto__": true, "constructor": true, "hasOwnProperty": true, "isPrototypeOf": true,
+	"propertyIsEnumerable": true, "toLocaleString": true, "toString": true, "valueOf": true,
+	"__defineGetter__": true, "__defineSetter__": true, "__lookupGetter__": true, "__lookupSetter__": true,
+}
+
+// ParseV1 is ParseV1With every port off.
+func ParseV1(raw string) (*V1Input, error) { return ParseV1With(raw, V1Ports{}) }
+
+// ParseV1With is imagesEndpointSchema.safeParse(req.query) plus the routing runImageSearch does, for
+// the supported subset and the shapes ports turns on. Shapes not ported, and every input Node answers
+// with a 400, fall back; with an answer switch on (V1Ports.AnswerRepeatedKey and the rest), a query
+// whose only issues are of answered kinds carries the route's 400 instead (v1Issues.answer).
+func ParseV1With(raw string, ports V1Ports) (*V1Input, error) {
 	params, err := ParseSearch(raw)
 	if err != nil {
 		return nil, err
 	}
+	iss := &v1Issues{ports: ports}
 	vals := map[string]string{}
+	// arrays are the repeated keys the schema reads as arrays (ports.RepeatedFilters).
+	arrays := map[string][]string{}
 	for _, p := range params {
 		if !v1Schema.Has(p.Key) {
 			continue
 		}
 		if len(p.Values) > 1 {
-			// An array reaches a scalar schema member: a 400.
-			return nil, fallback.New("v1-input-duplicate")
+			// An array reaches the schema member: a list for ids, tags and baseModels (each preprocess
+			// keeps an array), a 400 for every other.
+			dup := fallback.New("v1-input-duplicate")
+			switch {
+			case ports.RepeatedFilters && v1ArrayKeys[p.Key]:
+				arrays[p.Key] = p.Values
+			case iss.repeated(p.Key, dup):
+			default:
+				return iss.fail(dup)
+			}
+			continue
 		}
 		vals[p.Key] = p.Values[0]
 	}
-	has := func(k string) bool { _, ok := vals[k]; return ok }
+	has := func(k string) bool {
+		_, ok := vals[k]
+		_, arr := arrays[k]
+		return ok || arr
+	}
 
-	// Shapes taking a path this service does not port.
+	// Shapes taking a path this service does not port (or ports behind a switch that is off).
 	switch {
-	case has("imageId"):
-		return nil, fallback.New("v1-image-id")
-	case has("tags"):
-		return nil, fallback.New("v1-tags")
-	case has("baseModels"):
-		return nil, fallback.New("v1-base-models")
+	case has("imageId") && !ports.ImageID:
+		return iss.fail(fallback.New("v1-image-id"))
+	case has("tags") && !ports.Tags:
+		return iss.fail(fallback.New("v1-tags"))
+	case has("baseModels") && !ports.BaseModels:
+		return iss.fail(fallback.New("v1-base-models"))
 	}
 	// After unsupported keys so the reason names the parity gap (the app's shape counter uses this order).
 	keys := make([]string, 0, len(params))
 	for _, p := range params {
 		keys = append(keys, p.Key)
 	}
-	if k, ok := v1Schema.Unknown(keys, v1TransportKeys); ok {
-		return nil, fallback.NewfSafe("input-unknown-key", fallback.Token(k), "%s", k)
+	if k, ok := v1Schema.Unknown(keys, v1TransportKeys); ok && !ports.UnknownKeys {
+		return iss.fail(fallback.NewfSafe("input-unknown-key", fallback.Token(k), "%s", k))
+	}
+	if ports.UnknownKeys {
+		// A key named after an Object.prototype member is not stripped the way zod strips other keys
+		// (JSObjectPrototypeKey): those still fall back.
+		for _, k := range keys {
+			if jsObjectPrototypeKeys[k] && !v1Schema.Has(k) {
+				return iss.fail(fallback.NewfSafe("input-unknown-key", fallback.Token(k), "%s", k))
+			}
+		}
 	}
 
 	// The limit's default is not in the projection (numericString's preprocess hides it); it is the
@@ -222,95 +341,166 @@ func ParseV1(raw string) (*V1Input, error) {
 	}
 	for k, dst := range map[string]*int{
 		"limit": &in.Limit, "page": &in.Page, "postId": &in.PostID, "modelId": &in.ModelID,
-		"modelVersionId": &in.ModelVersionID, "userId": &in.UserID,
+		"modelVersionId": &in.ModelVersionID, "userId": &in.UserID, "imageId": &in.ImageID,
 	} {
 		if err := num(k, dst); err != nil {
-			return nil, err
+			return iss.fail(err)
 		}
 	}
 	if in.Limit > 200 {
-		return nil, fallback.New("v1-input-number")
+		return iss.fail(fallback.New("v1-input-number"))
 	}
 	if has("userId") && in.UserID == 0 {
 		// `userId=0` is not nullish, so no username is looked up for the feed, while getAllImages
 		// still resolves the username for the hydrate: not ported.
-		return nil, fallback.New("v1-user-zero")
+		return iss.fail(fallback.New("v1-user-zero"))
 	}
-	if in.ModelID != 0 && in.ModelVersionID == 0 {
-		// A modelId without a version takes the legacy Postgres path.
-		return nil, fallback.New("v1-model-only")
+	if has("imageId") && in.ImageID == 0 {
+		// `imageId=0` is falsy to runImageSearch (no legacy path) yet a present key to the feed query
+		// mapper, which refuses it (an empty page, a 400 beside a feed cursor): not ported, so it stays
+		// the shape's fallback with the switch on.
+		return iss.fail(fallback.New("v1-image-id"))
+	}
+	if in.ModelID != 0 && in.ModelVersionID == 0 && !ports.ModelOnly {
+		// A modelId without a version takes the legacy Postgres path (served with ports.ModelOnly).
+		return iss.fail(fallback.New("v1-model-only"))
 	}
 	if v, ok := vals["username"]; ok {
 		if !usernameRE.MatchString(v) {
-			return nil, fallback.New("v1-input-username")
+			return iss.fail(fallback.New("v1-input-username"))
 		}
 		in.Username = v
 	}
 	if v, ok := vals["period"]; ok {
 		if !v1Periods[v] {
-			return nil, fallback.New("v1-input-period")
+			return iss.fail(fallback.New("v1-input-period"))
 		}
 		in.Period = v
 	}
 	if v, ok := vals["sort"]; ok {
-		if !v1Sorts[v] {
-			return nil, fallback.New("v1-sort")
+		switch fb := fallback.New("v1-sort"); {
+		case v1Sorts[v]:
+			in.Sort = v
+		case v1UnmappedSorts[v] && v1IssueTexts.imageSorts[v]:
+			// An ImageSort the feed does not serve: the schema takes it, and the feed mapper refuses it
+			// (ServeV1; the legacy path falls back).
+			if !ports.UnmappedSorts {
+				return iss.fail(fb)
+			}
+			in.Sort = v
+		case v1IssueTexts.imageSorts[v]:
+			// Any other ImageSort (one the app adds later): what its feed mapper does with it is not
+			// known here, so it falls back whatever the switches.
+			return iss.fail(fb)
+		case len(v1IssueTexts.imageSorts) > 0 && iss.invalid(v1IssueSort, "sort", fb):
+		default:
+			return iss.fail(fb)
 		}
-		in.Sort = v
 	}
 	if v, ok := vals["nsfw"]; ok {
 		if lvl, ok := nsfwDeprecatedLevels[v]; ok {
 			in.Nsfw = &lvl
 		} else {
 			b, err := stringbool(v)
-			if err != nil {
-				return nil, err
-			}
-			if b {
-				lvl := browsing.NSFWLevels
-				in.Nsfw = &lvl
+			switch {
+			case err == nil:
+				if b {
+					lvl := browsing.NSFWLevels
+					in.Nsfw = &lvl
+				}
+			case iss.invalid(v1IssueBool, "nsfw", err):
+			default:
+				return iss.fail(err)
 			}
 		}
 	}
 	if v, ok := vals["browsingLevel"]; ok {
 		n, err := v1Int(v)
 		if err != nil {
-			return nil, err
+			return iss.fail(err)
 		}
 		in.BrowsingLevel = &n
 	}
-	if v, ok := vals["ids"]; ok {
+	if vs, ok := arrays["ids"]; ok {
+		if in.IDs, err = v1IDParts(vs); err != nil {
+			return iss.fail(err)
+		}
+	} else if v, ok := vals["ids"]; ok {
 		if in.IDs, err = v1IDs(v); err != nil {
-			return nil, err
+			return iss.fail(err)
+		}
+	}
+	if vs, ok := arrays["tags"]; ok {
+		if in.Tags, err = v1TagParts(vs); err != nil {
+			return iss.fail(err)
+		}
+	} else if v, ok := vals["tags"]; ok {
+		if in.Tags, err = v1Tags(v); err != nil {
+			return iss.fail(err)
+		}
+	}
+	if vs, ok := arrays["baseModels"]; ok {
+		if in.BaseModels, err = v1BaseModelParts(vs, false, iss); err != nil {
+			return iss.fail(err)
+		}
+	} else if v, ok := vals["baseModels"]; ok {
+		if in.BaseModels, err = v1BaseModelParts(strings.Split(v, ","), true, iss); err != nil {
+			return iss.fail(err)
 		}
 	}
 	in.Cursor = vals["cursor"]
 	if v, ok := vals["type"]; ok {
 		if !v1Types[v] {
-			return nil, fallback.New("v1-input-type")
+			return iss.fail(fallback.New("v1-input-type"))
 		}
 		in.Type = v
 	}
-	bools := map[string]*bool{}
 	var withTags, flatMeta bool
-	bools["withMeta"], bools["withTags"], bools["flatMeta"], bools["requiringMeta"] = &in.WithMeta, &withTags, &flatMeta, &in.RequiringMeta
-	for k, dst := range bools {
-		if v, ok := vals[k]; ok {
-			b, err := stringbool(v)
-			if err != nil {
-				return nil, err
+	// In the schema's order (the reason is the same for each; the order only decides which key an
+	// unanswered one stops at).
+	for _, b := range []struct {
+		key string
+		dst *bool
+	}{{"withMeta", &in.WithMeta}, {"requiringMeta", &in.RequiringMeta}, {"flatMeta", &flatMeta}, {"withTags", &withTags}} {
+		v, ok := vals[b.key]
+		if !ok {
+			continue
+		}
+		parsed, err := stringbool(v)
+		switch {
+		case err == nil:
+			*b.dst = parsed
+		case iss.invalid(v1IssueBool, b.key, err):
+			if b.key == "flatMeta" {
+				// The key has no value in the parsed input: flatMeta stays undefined.
+				delete(vals, "flatMeta")
 			}
-			*dst = b
+		default:
+			return iss.fail(err)
 		}
 	}
-	if has("flatMeta") {
+	if _, ok := vals["flatMeta"]; ok {
 		in.FlatMeta = &flatMeta
 	}
 	if withTags {
-		return nil, fallback.New("v1-with-tags")
+		if !ports.WithTags {
+			return iss.fail(fallback.New("v1-with-tags"))
+		}
+		in.WithTags = true
+	}
+	if len(iss.issues) > 0 {
+		return nil, iss.answer()
 	}
 	return in, nil
 }
+
+// v1UnmappedSorts are the ImageSort values the feed mapper refuses (`sort:` in its SORTS table's
+// absence), pinned by name: a sort the app adds later is not assumed to be refused (it falls back).
+var v1UnmappedSorts = map[string]bool{"Random": true, "Recently Added": true}
+
+// v1ArrayKeys are the schema keys whose preprocess keeps req.query's array for a repeated key
+// (commaDelimitedNumberArray, commaDelimitedEnumArray): read with V1Ports.RepeatedFilters.
+var v1ArrayKeys = map[string]bool{"ids": true, "tags": true, "baseModels": true}
 
 // v1Int accepts the plain decimal integers numericString turns into the same integer; anything Number()
 // reads otherwise (fractions, exponents, hex, blanks, signs) falls back.
@@ -330,8 +520,11 @@ func v1Int(v string) (int, error) {
 // integer from 1 to 2^31-1. Number() reads more (hex, exponents, a fraction of .0, `+1`) and the
 // schema takes those too, so they fall back rather than being refused; so do ids past int4, which
 // zod accepts and Postgres then rejects.
-func v1IDs(v string) ([]int, error) {
-	parts := strings.Split(v, ",")
+func v1IDs(v string) ([]int, error) { return v1IDParts(strings.Split(v, ",")) }
+
+// v1IDParts is v1IDs over its parts: the comma list's, or a repeated `ids`' elements (the schema maps
+// Number over req.query's array as over the split list, so each element reads as one part).
+func v1IDParts(parts []string) ([]int, error) {
 	if len(parts) > imageIDsBatchMax {
 		return nil, fallback.New("v1-input-ids")
 	}
@@ -348,7 +541,67 @@ func v1IDs(v string) ([]int, error) {
 	return ids, nil
 }
 
+// v1Tags is commaDelimitedNumberArray() (z.number().array(), no bounds) for the spellings that read
+// the same in Go: split on `,`, each part trimmed, every part a plain decimal integer from 1 to
+// 2^31-1, order and repeats kept. Number() reads more (an empty part as 0, fractions, negatives, hex,
+// exponents) and the schema takes those (NaN is its 400), so they stay the shape's own `v1-tags`
+// fallback, as do ids past int4.
+func v1Tags(v string) ([]int, error) { return v1TagParts(strings.Split(v, ",")) }
+
+// v1TagParts is v1Tags over its parts: the comma list's, or a repeated `tags`' elements (Number over
+// each element, as over each split part; Number trims as String.prototype.trim does, so the same
+// ASCII trim holds).
+func v1TagParts(parts []string) ([]int, error) {
+	tags := make([]int, 0, len(parts))
+	for _, p := range parts {
+		n, err := v1Int(strings.Trim(p, " \t\n\v\f\r"))
+		if err != nil || n < 1 {
+			return nil, fallback.New("v1-tags")
+		}
+		tags = append(tags, n)
+	}
+	return tags, nil
+}
+
+// v1BaseModelParts is commaDelimitedEnumArray([...baseModels]) over parts: the comma list's, each
+// trimmed (split), or a repeated `baseModels`' elements, each as sent (the preprocess keeps
+// req.query's array, so an element is neither split nor trimmed). Every part must be one of the base
+// model names (case-sensitive; an empty part is none), order and repeats kept. Any other part is the
+// schema's 400: answered with AnswerBaseModels (one issue per such part, at its index; iss), else the
+// shape's own `v1-base-models` fallback. A split part holding a byte String.prototype.trim may read
+// differently from this ASCII trim (a Unicode space) is not decided here: that fallback, whatever
+// the switches.
+func v1BaseModelParts(parts []string, split bool, iss *v1Issues) ([]string, error) {
+	names := make([]string, 0, len(parts))
+	fb := fallback.New("v1-base-models")
+	for i, p := range parts {
+		name := p
+		if split {
+			if strings.ContainsFunc(p, func(r rune) bool { return r >= 0x80 }) {
+				return nil, fb
+			}
+			name = strings.Trim(p, " \t\n\v\f\r")
+		}
+		if v1BaseModelNames[name] {
+			names = append(names, name)
+			continue
+		}
+		if !iss.baseModelItem(i, fb) {
+			return nil, fb
+		}
+	}
+	return names, nil
+}
+
+// stringbool is z.stringbool()'s reading (case-insensitive: JS toLowerCase), for ASCII. A value with
+// any other byte is none of its words in JS (no non-ASCII character lowercases to one of their
+// letters there), while Go's strings.ToLower may make it one (U+0130 to `i`): a rejection.
 func stringbool(v string) (bool, error) {
+	for i := 0; i < len(v); i++ {
+		if v[i] >= 0x80 {
+			return false, fallback.New("v1-input-bool")
+		}
+	}
 	l := strings.ToLower(v)
 	switch {
 	case stringboolTrue[l]:
@@ -360,7 +613,8 @@ func stringbool(v string) (bool, error) {
 }
 
 // AssertFeedOffsetCursor is runImageSearch's assertFeedOffsetCursor: a cursor that is neither the feed's
-// own nor an `<offset>[|<anything>]` in range is a 400 (a fallback here).
+// own nor an `<offset>[|<anything>]` in range is a 400 (the `v1-cursor` fallback), which carries the
+// app's answer (v1CursorAnswer) when its text is known.
 func AssertFeedOffsetCursor(cursor string) error {
 	if cursor == "" {
 		return nil
@@ -370,14 +624,39 @@ func AssertFeedOffsetCursor(cursor string) error {
 	}
 	m := feedOffsetCursorRE.FindStringSubmatch(cursor)
 	if m == nil {
-		return fallback.New("v1-cursor")
+		return v1CursorError("not a feed offset", cursor)
 	}
+	// A digit run past int64 is past int4 either way (Number reads it as a large finite number).
 	n, err := strconv.ParseInt(m[1], 10, 64)
 	if err != nil || n < 0 || n > 1<<31-1 {
-		return fallback.New("v1-cursor")
+		return v1CursorError("out of range", cursor)
 	}
 	return nil
 }
+
+// v1CursorError is the `v1-cursor` fallback carrying the app's 400: throwBadRequestError(`Invalid
+// cursor: <what> "<value>"`), which handleEndpointError answers as `{"message":…}` under noStore's
+// Cache-Control (src/server/services/image-search.service.ts, src/server/utils/endpoint-helpers.ts).
+// The value is String(cursor), the request's string, unless keysetCursorSchema turned it into a Date
+// (its strict `YYYY-MM-DDTHH:mm:ss.SSSZ` spelling), whose toISOString this service does not compute:
+// such a cursor, and one whose text is not printable ASCII (plainJSONMessage), carry no answer.
+func v1CursorError(what, cursor string) error {
+	fb := fallback.New("v1-cursor")
+	if dateCursorRE.MatchString(cursor) {
+		return fb
+	}
+	body, ok := plainJSONMessage("Invalid cursor: " + what + ` "` + cursor + `"`)
+	if !ok {
+		return fb
+	}
+	return nodeanswer.Wrap(fb, nodeanswer.Answer{
+		Kind: nodeanswer.V1ImagesCursor, Status: 400, Body: body, CacheControl: "no-store, max-age=0",
+	})
+}
+
+// dateCursorRE is the spelling keysetCursorSchema's transform may read as a Date (dayjs strict
+// `YYYY-MM-DDTHH:mm:ss.SSS[Z]`), matched loosely: any such shape is left to the app.
+var dateCursorRE = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$`)
 
 var feedOffsetCursorRE = regexp.MustCompile(`^(-?\d+)(?:\|[^|]*)?$`)
 

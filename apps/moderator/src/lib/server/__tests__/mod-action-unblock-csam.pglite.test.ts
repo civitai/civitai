@@ -1,3 +1,4 @@
+import { TEXT_SCAN_HOLD_TABLE_SQL } from '../../../test/held-image-tables';
 import type { PGlite } from '@electric-sql/pglite';
 import { MOD_ACTION } from '@civitai/moderation';
 import { Kysely } from 'kysely';
@@ -20,6 +21,10 @@ const { dbHandle, replicaHandle } = vi.hoisted(() => ({
 }));
 
 vi.mock('$env/dynamic/private', () => ({ env: {} }));
+vi.mock('../redis', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../redis')>()),
+  getSysRedis: () => ({ get: async () => '{}', set: async () => 'OK' }),
+}));
 vi.mock('../db', () => ({
   get dbRead() {
     if (!dbHandle.current) throw new Error('the pglite client was not installed for this test');
@@ -51,12 +56,13 @@ const { modActions } = await import('../mod-actions/registry');
 const { trackImageRestore } = await import('../image-moderation-effects');
 
 const SCHEMA = `
+${TEXT_SCAN_HOLD_TABLE_SQL}
 CREATE TYPE "EntityType" AS ENUM ('Image', 'Post', 'Model');
 CREATE TYPE "AppealStatus" AS ENUM ('Pending', 'Approved', 'Rejected');
 CREATE DOMAIN "ImageIngestionStatus" AS TEXT;
 CREATE TABLE "Image" (
   "id" INTEGER PRIMARY KEY,
-  "type" TEXT,
+  "type" TEXT NOT NULL DEFAULT 'image',
   "needsReview" TEXT,
   "blockedFor" TEXT,
   "ingestion" TEXT,
@@ -72,6 +78,9 @@ CREATE TABLE "Image" (
   "scanJobs" JSONB
 );
 CREATE TABLE "ImageTagForReview" ("imageId" INTEGER, "tagId" INTEGER);
+-- The acting moderator holds the super role, so no image is withheld from them.
+CREATE TABLE "UserRole" ("userId" INTEGER, "role" TEXT);
+INSERT INTO "UserRole" VALUES (2, 'moderator:admin');
 CREATE TABLE "TagsOnImageDetails" ("imageId" INTEGER, "tagId" INTEGER, "disabled" BOOLEAN);
 CREATE TABLE "ModActivity" ("entityType" TEXT, "entityId" INTEGER, "activity" TEXT);
 CREATE TABLE "JobQueue" ("type" TEXT, "entityType" TEXT, "entityId" INTEGER, "data" JSONB,

@@ -29,18 +29,16 @@ import { UploadNotice } from '~/components/UploadNotice/UploadNotice';
 import { useArticleScanStatus } from '~/hooks/useArticleScanStatus';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { persistedValueLostIdentity, useFormStorage } from '~/hooks/useFormStorage';
-import {
-  Form,
-  InputMultiFileUpload,
-  InputMultiSelect,
-  InputRTE,
-  InputSwitch,
-  InputSelect,
-  InputSimpleImageUpload,
-  InputTags,
-  InputText,
-  useForm,
-} from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputMultiFileUpload } from '~/libs/form/inputs/InputMultiFileUpload';
+import { InputMultiSelect } from '~/libs/form/inputs/InputMultiSelect';
+import { InputRTE } from '~/libs/form/inputs/InputRTE';
+import { InputSwitch } from '~/libs/form/inputs/InputSwitch';
+import { InputSelect } from '~/libs/form/inputs/InputSelect';
+import { InputSimpleImageUpload } from '~/libs/form/inputs/InputSimpleImageUpload';
+import { InputTags } from '~/libs/form/inputs/InputTags';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { constants } from '~/server/common/constants';
 import { articleFormSchema } from '~/components/Article/article-form.schema';
@@ -386,6 +384,7 @@ export function ArticleUpsertForm({ article }: Props) {
                 'align',
                 'civitaiEmbed',
                 'spoiler',
+                'markdown',
               ]}
               withAsterisk
               stickyToolbar

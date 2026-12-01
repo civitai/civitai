@@ -14,6 +14,7 @@ import { recordModActivity } from './mod-activity';
 import { queueDocumentsForImageMinorChanges } from './image-models-reindex';
 import { listWithheldIds, withheldRefusal } from './retracted-media';
 import { holdsCsamReview } from './held-media';
+import { assertNotWithheld, notWithheldTarget } from './withheld-write';
 import { getMediaProbeStorage } from './storage';
 import type { MediaType } from '$lib/media/edge-url';
 
@@ -195,8 +196,13 @@ export async function rescanStuckImages({
     .where('id', 'in', ids)
     .where(stuckWhere())
     .where('nsfwLevelLocked', '=', false)
+    .where(notWithheldTarget(holdsCsamReview(viewer)))
     .returning('id')
     .execute();
+  const left = ids.filter((id) => !rescanned.some((row) => row.id === id));
+  if (left.length)
+    skipped += (await listWithheldIds(left, { csamReview: holdsCsamReview(viewer) }, 'to-ingest'))
+      .size;
 
   // One row per image, as `bulkRemove` does: ModActivity keys on the content id.
   await Promise.all(
@@ -214,6 +220,7 @@ const ingestionErrorWhere = sql`
   AND i."createdAt" < (now() AT TIME ZONE 'UTC') - INTERVAL '1 hour'
   AND i.ingestion = 'Error'::"ImageIngestionStatus"
   AND i."nsfwLevel" = 0
+  AND i.type <> 'audio'
 `;
 
 export type IngestionErrorImage = {
@@ -298,14 +305,20 @@ async function probeImageMediaPresence(key: string) {
   return exists ? MediaPresence.Present : MediaPresence.Absent;
 }
 
+const SONG_RESOLVE_REFUSAL =
+  'A song is published only by its own scan, which is retried automatically; it cannot be rated here.';
+
 export async function resolveIngestionError({
   id,
   nsfwLevel,
   userId,
+  csamReview,
 }: {
   id: number;
   nsfwLevel: number;
   userId: number;
+  /** The moderator's CSAM grant: an image withheld from them is left as it is. */
+  csamReview: boolean;
 }): Promise<void> {
   const image = await dbWrite
     .selectFrom('Image')
@@ -315,6 +328,8 @@ export async function resolveIngestionError({
       'url',
       'blockedFor',
       'needsReview',
+      'type',
+      'nsfwLevel',
       thumbnailParentId.as('parentId'),
       eb
         .selectFrom('User')
@@ -330,6 +345,8 @@ export async function resolveIngestionError({
     .where('id', '=', id)
     .executeTakeFirst();
   if (!image) throw new Error('Image not found');
+  // A song is published only by its own scan; the ingest cron retries it, so no rating here can.
+  if (image.type === 'audio') throw new Error(SONG_RESOLVE_REFUSAL);
 
   const refusal = ingestionResolveRefusal({
     blockedFor: image.blockedFor,
@@ -393,7 +410,8 @@ export async function resolveIngestionError({
       nsfwLevelLocked: true,
       ingestion: 'Scanned',
       blockedFor: null,
-      scannedAt: new Date(),
+      // Not now(): resolving must not move the image in feeds. firstVisibleAt does that, once.
+      scannedAt: sql`COALESCE("scannedAt", "createdAt")`,
       metadata: sql`${JSON.stringify(metadata)}::jsonb`,
     })
     .where('id', '=', id)
@@ -417,9 +435,12 @@ export async function resolveIngestionError({
           .where('User.deletedAt', 'is', null)
       )
     )
+    .where(notWithheldTarget(csamReview))
     .executeTakeFirst();
-  if (Number(result?.numUpdatedRows ?? 0) === 0)
+  if (Number(result?.numUpdatedRows ?? 0) === 0) {
+    await assertNotWithheld([id], csamReview);
     throw new Error('This image changed since the queue loaded; reload the queue.');
+  }
   if (image.blockedFor !== null) await dropBlockedImageDeleteQueue(id);
   await invalidateThumbnails(id, [image.parentId]);
   await bustProfilePictures({ imageIds: [id] });
@@ -431,7 +452,13 @@ export async function resolveIngestionError({
 
   void syncSearchIndex({ entityType: 'image', entityId: id, action: 'update' });
 
-  await recordModActivity({ userId, entityType: 'image', entityId: id, activity: 'setNsfwLevel' });
+  await recordModActivity({
+    userId,
+    entityType: 'image',
+    entityId: id,
+    activity: 'setNsfwLevel',
+    details: { from: image.nsfwLevel, to: nsfwLevel },
+  });
 
   await bustAfterWrite('ingestion-error-cache-bust', () =>
     Promise.all([

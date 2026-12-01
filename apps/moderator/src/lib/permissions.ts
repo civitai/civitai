@@ -107,6 +107,12 @@ export const PERMISSIONS = [
   // Ends a creator's Buzz earnings from the program. Checked by the main app's
   // `/api/mod/user/creator-program-ban` by this literal (`ModeratorGrantId`), so rename the two together.
   { id: 'user.creatorProgram.ban', label: 'Ban or unban an account from the Creator Program' },
+  // Checked by the main app's `/api/mod/user/participation-ban` and the contest-ban page by this literal
+  // (`ModeratorGrantId`), so rename the two together.
+  {
+    id: 'user.participation.ban',
+    label: 'Ban or unban an account from contests, challenges, crucibles, events and leaderboards',
+  },
   // The widest read in the app: everything an account generated on-site and in Comfy Cloud, published
   // or not, prompts included. Reaching User Lookup or the restriction queue is not consent to that.
   { id: 'user.generations.view', label: 'View a user’s generated media' },
@@ -237,6 +243,9 @@ export const PERMISSIONS = [
   { id: 'cases.act', label: 'Import, send, pause and act on takedown cases' },
   { id: 'cases.pii', label: 'Read claimant and recipient details on takedown cases' },
   { id: 'cases.unpause', label: 'Resume paused takedown notice sends' },
+  // The scan minor review list decides which scanned images go to a moderator for minor review, so
+  // editing it is apart from the `/blocklists` page grant that opens every other list.
+  { id: 'blocklists.scanMinorReview', label: 'Edit the Scan Minor Review Tag list' },
 ] as const satisfies readonly { id: string; label: string }[];
 
 export type Permission = (typeof PERMISSIONS)[number];

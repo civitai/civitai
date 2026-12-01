@@ -38,7 +38,7 @@ import (
 const (
 	goldenDir = "../../testdata/golden/v1-models"
 	// The fixture count gen-v1-models.mjs writes: fewer found means the glob matched the wrong place.
-	goldenMin = 40
+	goldenMin = 42
 )
 
 type goldenEntry struct {
@@ -58,8 +58,10 @@ type goldenFixture struct {
 		// SERVER_DOMAIN_RED and its aliases, as the Node golden test sets them.
 		ServerDomainRed        string `json:"serverDomainRed"`
 		ServerDomainRedAliases string `json:"serverDomainRedAliases"`
-		// ServeDataMiss is FEED_GO_V1_MODELS_SERVE_DATA_MISS (with the miss computation on): a fixture
-		// whose `coldModelData` records are computed by dataForModelsCache's lookup.
+		// ServeDataMiss is the miss computation on (FEED_GO_COMPUTE_MISSES, which a shadow sample
+		// computes every v1 models miss under, and FEED_GO_V1_MODELS_SERVE_DATA_MISS): a fixture whose
+		// `coldModelData` records are computed by dataForModelsCache's lookup, `coldModelTags` by
+		// modelTagCache's and `staleTags` named by tagCache's.
 		ServeDataMiss bool `json:"serveDataMiss"`
 	} `json:"config"`
 	Request struct {
@@ -81,6 +83,8 @@ type goldenFixture struct {
 		TrainingDataSQL *goldenSQL `json:"trainingDataSql"`
 		// Search is the text search's call, when Node made one.
 		Search *goldenSearch `json:"search"`
+		// Refills are the searches and statements after the first, when Node refilled the page.
+		Refills *goldenRefills `json:"refills"`
 	} `json:"expect"`
 }
 
@@ -110,7 +114,16 @@ func (g *goldenSearch) same(req SearchRequest) error {
 	return nil
 }
 
-// goldenSearcher answers the fixture's text search from `world.search.hits` and records each call.
+// goldenRefills are the refill rounds' calls, in order: every search after the first, and every model
+// and training data statement after the first.
+type goldenRefills struct {
+	Search          []goldenSearch `json:"search"`
+	SQL             []goldenSQL    `json:"sql"`
+	TrainingDataSQL []goldenSQL    `json:"trainingDataSql"`
+}
+
+// goldenSearcher answers the fixture's text search from `world.search.hits`, the hits from the first
+// call's offset on (a call at offset gets the limit hits from there), and records each call.
 type goldenSearcher struct {
 	hits []int
 	reqs []SearchRequest
@@ -118,7 +131,30 @@ type goldenSearcher struct {
 
 func (g *goldenSearcher) SearchModelIDs(_ context.Context, req SearchRequest) ([]int, error) {
 	g.reqs = append(g.reqs, req)
-	return g.hits, nil
+	at := req.Offset - g.reqs[0].Offset
+	if at >= len(g.hits) {
+		return []int{}, nil
+	}
+	return g.hits[at:min(at+req.Limit, len(g.hits))], nil
+}
+
+// stmt is the fixture's n-th (0-based) statement of a kind: first the one it pins, then its refills'.
+func stmt(first *goldenSQL, refills []goldenSQL, n int) *goldenSQL {
+	if n == 0 {
+		return first
+	}
+	if n-1 < len(refills) {
+		return &refills[n-1]
+	}
+	return nil
+}
+
+// refills is the fixture's refill rounds; none when it pins none.
+func (fx *goldenFixture) refills() goldenRefills {
+	if fx.Expect.Refills == nil {
+		return goldenRefills{}
+	}
+	return *fx.Expect.Refills
 }
 
 type goldenSQL struct {
@@ -319,10 +355,11 @@ func goldenSetup(t *testing.T, fx *goldenFixture) *goldenEnv {
 				// A fallback fixture records no Node statement: only the reason is pinned.
 				return toRows(modelColumns, models), nil
 			}
-			if fx.Expect.SQL == nil {
+			want := stmt(fx.Expect.SQL, fx.refills().SQL, env.stmts-1)
+			if want == nil {
 				return nil, errors.New("a model statement was built; the fixture expects none")
 			}
-			if err := fx.Expect.SQL.sameStatement("model statement", sql, args, false); err != nil {
+			if err := want.sameStatement("model statement", sql, args, false); err != nil {
 				return nil, err
 			}
 			return toRows(modelColumns, models), nil
@@ -332,10 +369,11 @@ func goldenSetup(t *testing.T, fx *goldenFixture) *goldenEnv {
 		{Match: `AS restricted`, SQLRows: func(sql string, args []any) (*testkit.Rows, error) {
 			env.tdStmts++
 			if fx.Expect.Fallback == "" {
-				if fx.Expect.TrainingDataSQL == nil {
+				want := stmt(fx.Expect.TrainingDataSQL, fx.refills().TrainingDataSQL, env.tdStmts-1)
+				if want == nil {
 					return nil, errors.New("a training data statement was sent; the fixture expects none")
 				}
-				if err := fx.Expect.TrainingDataSQL.sameStatement("training data statement", sql, args, true); err != nil {
+				if err := want.sameStatement("training data statement", sql, args, true); err != nil {
 					return nil, err
 				}
 			}
@@ -405,7 +443,8 @@ func goldenSetup(t *testing.T, fx *goldenFixture) *goldenEnv {
 	}}
 
 	if fx.Config.ServeDataMiss {
-		env.db.Routes = append(modelDataLookupRoutes(t, fx), env.db.Routes...)
+		lookups := append(append(modelDataLookupRoutes(t, fx), tagLookupRoutes(t, fx)...), filesLookupRoutes(t, fx)...)
+		env.db.Routes = append(lookups, env.db.Routes...)
 	}
 	packed := &hydrate.PackedReader{Redis: cache, Now: nowFn}
 	sources := &hydrate.Sources{Packed: packed, Cache: cache, Replica: env.db}
@@ -520,6 +559,118 @@ func modelDataLookupRoutes(t *testing.T, fx *goldenFixture) []testkit.Route {
 				}
 			}
 			return testkit.NewRows([]string{"modelId", "hash"}, rows...), nil
+		}},
+	}
+}
+
+// tagLookupRoutes answer modelTagCache's lookup (TagsOnModels: each requested model's
+// `world.modelTags` tag ids, in record order) and tagCache's name lookup (each requested tag of
+// `world.tags`): the rows those records were written from (gen-v1-models.mjs).
+func tagLookupRoutes(t *testing.T, fx *goldenFixture) []testkit.Route {
+	t.Helper()
+	var modelTags map[string]struct {
+		TagIDs []int `json:"tagIds"`
+	}
+	fx.world(t, "modelTags", &modelTags)
+	var tags map[string]struct {
+		Name string `json:"name"`
+	}
+	fx.world(t, "tags", &tags)
+	return []testkit.Route{
+		{Match: `FROM "TagsOnModels" WHERE "modelId" = ANY`, Rows: func(args []any) (*testkit.Rows, error) {
+			ids, _ := args[0].([]int)
+			var rows [][]any
+			for _, id := range ids {
+				for _, tid := range modelTags[strconv.Itoa(id)].TagIDs {
+					rows = append(rows, []any{int64(id), int64(tid)})
+				}
+			}
+			return testkit.NewRows([]string{"modelId", "tagId"}, rows...), nil
+		}},
+		{Match: `SELECT id, name FROM "Tag" WHERE id = ANY`, Rows: func(args []any) (*testkit.Rows, error) {
+			ids, _ := args[0].([]int)
+			var rows [][]any
+			for _, id := range ids {
+				if tg, ok := tags[strconv.Itoa(id)]; ok {
+					rows = append(rows, []any{int64(id), tg.Name})
+				}
+			}
+			return testkit.NewRows([]string{"id", "name"}, rows...), nil
+		}},
+	}
+}
+
+// filesLookupRoutes answer filesForModelVersionCache's lookup (its ModelFile and ModelFileHash reads)
+// with the rows each requested version's `world.files` record was written from: the files in record
+// order, `metadata` as the JSON text of the record's own (its key order kept, as the jsonb text
+// Prisma parses), the hashes in record order.
+func filesLookupRoutes(t *testing.T, fx *goldenFixture) []testkit.Route {
+	t.Helper()
+	var records map[string]struct {
+		Files []map[string]json.RawMessage `json:"files"`
+	}
+	fx.world(t, "files", &records)
+	cols := []string{"id", "url", "sizeKB", "name", "overrideName", "type", "visibility", "pickleScanResult",
+		"pickleScanMessage", "virusScanResult", "virusScanMessage", "scannedAt", "modelVersionId", "metadata"}
+	column := func(col string, raw json.RawMessage) any {
+		if string(raw) == "null" || raw == nil {
+			return nil
+		}
+		if col == "metadata" {
+			return string(raw)
+		}
+		var v any
+		_ = json.Unmarshal(raw, &v)
+		switch x := revive(v).(type) {
+		case float64:
+			if col == "sizeKB" {
+				return x
+			}
+			return int64(x)
+		default:
+			return x
+		}
+	}
+	type hash struct {
+		fileID    int64
+		typ, hash string
+	}
+	var hashes []hash
+	for _, r := range records {
+		for _, f := range r.Files {
+			var id int64
+			_ = json.Unmarshal(f["id"], &id)
+			var hs []struct{ Type, Hash string }
+			_ = json.Unmarshal(f["hashes"], &hs)
+			for _, h := range hs {
+				hashes = append(hashes, hash{id, h.Type, h.Hash})
+			}
+		}
+	}
+	return []testkit.Route{
+		{Match: `FROM "ModelFile"` + "\n" + `WHERE "modelVersionId" = ANY`, Rows: func(args []any) (*testkit.Rows, error) {
+			ids, _ := args[0].([]int)
+			var rows [][]any
+			for _, id := range ids {
+				for _, f := range records[strconv.Itoa(id)].Files {
+					row := make([]any, len(cols))
+					for i, c := range cols {
+						row[i] = column(c, f[c])
+					}
+					rows = append(rows, row)
+				}
+			}
+			return testkit.NewRows(cols, rows...), nil
+		}},
+		{Match: `type::text AS type, hash::text AS hash FROM "ModelFileHash"`, Rows: func(args []any) (*testkit.Rows, error) {
+			ids := argIDs(args)
+			var rows [][]any
+			for _, h := range hashes {
+				if ids[int(h.fileID)] {
+					rows = append(rows, []any{h.fileID, h.typ, h.hash})
+				}
+			}
+			return testkit.NewRows([]string{"fileId", "type", "hash"}, rows...), nil
 		}},
 	}
 }
@@ -659,21 +810,26 @@ func goldenRun(t *testing.T, fx *goldenFixture) {
 	switch {
 	case fx.Expect.Search == nil && searched:
 		t.Errorf("a search call was made; the fixture expects none")
-	case fx.Expect.Search != nil && (env.search == nil || len(env.search.reqs) != 1):
-		t.Errorf("search calls: %v, want Node's one", env.search)
+	case fx.Expect.Search != nil && (env.search == nil || len(env.search.reqs) != 1+len(fx.refills().Search)):
+		t.Errorf("search calls: %v, want Node's %d", env.search, 1+len(fx.refills().Search))
 	case fx.Expect.Search != nil:
 		if err := fx.Expect.Search.same(env.search.reqs[0]); err != nil {
 			t.Error(err)
+		}
+		for i, want := range fx.refills().Search {
+			if err := want.same(env.search.reqs[i+1]); err != nil {
+				t.Errorf("refill %d: %v", i+1, err)
+			}
 		}
 	}
 	// With no hit Node still sends its statement (no id clause) and discards its rows: none is sent
 	// here.
 	noHits := searched && len(env.search.hits) == 0
-	if fx.Expect.SQL != nil && env.stmts != 1 && (!noHits || env.stmts != 0) {
-		t.Errorf("model statements: %d, want 1", env.stmts)
+	if want := 1 + len(fx.refills().SQL); fx.Expect.SQL != nil && env.stmts != want && (!noHits || env.stmts != 0) {
+		t.Errorf("model statements: %d, want %d", env.stmts, want)
 	}
-	if fx.Expect.TrainingDataSQL != nil && env.tdStmts != 1 {
-		t.Errorf("training data statements: %d, want 1", env.tdStmts)
+	if want := 1 + len(fx.refills().TrainingDataSQL); fx.Expect.TrainingDataSQL != nil && env.tdStmts != want {
+		t.Errorf("training data statements: %d, want %d", env.tdStmts, want)
 	}
 	if bytes.Equal(got, want) {
 		return

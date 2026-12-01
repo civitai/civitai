@@ -35,6 +35,8 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/feed-go/internal/modelfeed"
+	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
+	"github.com/civitai/civitai/apps/feed-go/internal/profanity"
 	"github.com/civitai/civitai/apps/feed-go/internal/safe"
 	"github.com/civitai/civitai/apps/feed-go/internal/shadow"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
@@ -74,6 +76,30 @@ const V1ImagesPath = "/api/v1/images"
 // (reason `deadline`) and nothing computed so far is sent.
 const DefaultRequestBudget = 6 * time.Second
 
+// NodeParityBudget bounds a public image.getInfinite or model.getAll computation under
+// NodeTimeoutParity, in place of the request budget (never below it: Server.serveBudget).
+//
+// Why: the app's procedures have no request deadline of their own. getInfinite makes one feed call
+// under its own 5 s FEED_PRIMARY_TIMEOUT_MS and then loads the page's rows, and getAll runs its
+// statements to their end; neither gives up on the request itself. Under the request budget (6 s) a
+// computation that outlives it is the `deadline` fallback, and the app then starts the request again
+// from the beginning. This budget is past anything those procedures take in a working cluster, and
+// short of the time the edge in front of the service waits for an answer, so it is the app's
+// behaviour, bounded only where the edge would end the request anyway.
+const NodeParityBudget = 90 * time.Second
+
+// ListenerBudget is the budget the public listener's write deadline is sized for
+// (PublicHTTPServer): the longest budget any public route computes under (serveBudget), so the
+// request budget, or NodeParityBudget when a parity switch puts a route under it and that is the
+// longer.
+func (s *Server) ListenerBudget() time.Duration {
+	b := s.budget()
+	for _, e := range ServedEndpoints {
+		b = max(b, s.serveBudget(e))
+	}
+	return b
+}
+
 // shadowSampleTimeout bounds a whole shadow sample (compute under the request budget, then compare).
 const shadowSampleTimeout = 30 * time.Second
 
@@ -93,25 +119,82 @@ func isSampled(ctx context.Context) bool {
 	return v
 }
 
+// crawlerKey carries the verified-crawler decision trpcRequestPolicy made for a public request (the
+// crawler's name, "" for none), as applyApiRequestPolicy leaves it in the request's header.
+type crawlerKey struct{}
+
+func withCrawlerDecision(ctx context.Context, bot string) context.Context {
+	return context.WithValue(ctx, crawlerKey{}, bot)
+}
+
+// crawlerDecision is the decision withCrawlerDecision carries ("" for none); decided false when the
+// request had none made here (ServeCrawlers off, a REST route, a Node sample).
+func crawlerDecision(ctx context.Context) (bot string, decided bool) {
+	bot, decided = ctx.Value(crawlerKey{}).(string)
+	return bot, decided
+}
+
+// policyHeader is h as the app's API request policy leaves it for a request whose verified-crawler
+// header this service decided (applyApiRequestPolicy: the crawler set, or the header removed), so an
+// eval capture of it reads as the app's route saw it; h itself, unchanged, when nothing was decided.
+func policyHeader(h http.Header, bot string, decided bool) http.Header {
+	if !decided {
+		return h
+	}
+	h = h.Clone()
+	if bot != "" {
+		h.Set(verifiedBotHeader, bot)
+	} else {
+		h.Del(verifiedBotHeader)
+	}
+	return h
+}
+
 // verifiedCrawler is requestVerifiedCrawler (src/server/utils/browsing-level.ts) as the app reads it
 // after applyApiRequestPolicy has decided the header:
 //
 //   - on a Node sample, the app has already decided it, so its value is read as the app parses it
 //     (parseVerifiedBotHeader: `googlebot` or `bingbot`, anything else is no crawler);
-//   - on a public request, a crawler's user agent never gets here: apiRequestPolicy (serve) hands it
-//     back first (`crawler-user-agent`: only the app holds the address ranges that verify it). For
-//     any other user agent the app's policy removes whatever header came in, so it is no crawler
-//     whatever it carries.
+//   - on a public tRPC request with ServeCrawlers on, trpcRequestPolicy decided it as the app does
+//     (apipolicy.VerifiedBot), whatever header came in;
+//   - on any other public request, a crawler's user agent never gets here: apiRequestPolicy (serve)
+//     hands it back first (`crawler-user-agent`). For any other user agent the app's policy removes
+//     whatever header came in, so it is no crawler whatever it carries.
 func verifiedCrawler(r *http.Request) bool {
 	if isSampled(r.Context()) {
 		v := r.Header.Get(verifiedBotHeader)
 		return v == "googlebot" || v == "bingbot"
 	}
-	return false
+	bot, _ := crawlerDecision(r.Context())
+	return bot != ""
+}
+
+// servesCrawler is verifiedCrawler on the two routes that compute a verified crawler only with
+// ServeCrawlers on (image.getImagesAsPostsInfinite, model.getAll); off, such a request has already
+// fallen back (`verified-bot`, or `crawler-user-agent` on the public route).
+func (s *Server) servesCrawler(r *http.Request) bool {
+	return s.ServeCrawlers && verifiedCrawler(r)
+}
+
+// verifiedBotFallback is the `verified-bot` fallback of image.getImagesAsPostsInfinite and
+// model.getAll with ServeCrawlers off: a request carrying the verified-crawler header (a Node sample's,
+// the app's decision; or one sent to the public route, which the app's policy may strip) is the app's.
+// On, the header is read as the app reads it (verifiedCrawler).
+func (s *Server) verifiedBotFallback(r *http.Request) error {
+	if !s.ServeCrawlers && r.Header.Get(verifiedBotHeader) != "" {
+		return fallback.New("verified-bot")
+	}
+	return nil
 }
 
 // Server wires a request to the port.
 type Server struct {
+	// Version is this binary's release (main.version), sent as VersionHeader on every public answer
+	// (PublicMux). Empty, the header is not sent.
+	Version string
+	// HeapDump serves the heap-threshold dump (heapdump.Dumper.Handler) on the internal listener only;
+	// nil (FEED_GO_HEAP_DUMP off) mounts nothing.
+	HeapDump http.Handler
 	// Readiness answers the internal /readyz (the zero value is ready); Drain fails it at shutdown.
 	Readiness Readiness
 	Resolver  *auth.Resolver
@@ -129,13 +212,105 @@ type Server struct {
 	// request from a blocked region here (writeRegionBlocked, outcome `region_blocked`) instead of
 	// proxying it as the `region-blocked` fallback. Off, the request is handed back as before.
 	AnswerRegionBlocked bool
+	// HandBackOff is FEED_GO_HANDBACK_OFF (default empty): the public routes, by endpoint label
+	// (ServedEndpoints), whose Node implementation is gone, so a request this service does not answer
+	// there is never handed back: it is answered with an explicit 503 here (handback_off.go). Empty,
+	// every route hands back as before.
+	HandBackOff map[string]bool
+	// The fixed answers (fixed_answer.go, DESIGN.md §6.3), each FEED_GO_* switch default off: a
+	// request the Node app answers with a response the request alone decides is written here (outcome
+	// `fixed_answer`) instead of handed back. Off, it is the same fallback as before.
+	//
+	// V1ModelsAnswerMethod is FEED_GO_V1_MODELS_ANSWER_METHOD: `/api/v1/models` to a method other than
+	// GET, MixedAuthEndpoint's CORS preflight 200 (OPTIONS) or 405 (anything else).
+	V1ModelsAnswerMethod bool
+	// V1ModelsIDServeMethods is FEED_GO_V1_MODELS_ID_SERVE_METHODS: on `/api/v1/models/{id}`, HEAD and
+	// a POST with no body computed as a GET (PublicEndpoint has no method gate), and OPTIONS without
+	// an Origin or an Authorization answered with the CORS preflight's 200.
+	V1ModelsIDServeMethods bool
+	// V1ImagesServeMethods is FEED_GO_V1_IMAGES_SERVE_METHODS: the same on `/api/v1/images` (no
+	// block-scope middleware, so every OPTIONS is the preflight's 200).
+	V1ImagesServeMethods bool
+	// V1ModelsAnswerAuthOnly is FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY: `/api/v1/models`' 401 to a
+	// signed-out caller naming `favorites` or `hidden`.
+	V1ModelsAnswerAuthOnly bool
+	// V1ModelsAnswerPageLimit is FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT: `/api/v1/models`' paging 429.
+	V1ModelsAnswerPageLimit bool
+	// V1ImagesAnswerPageLimit is FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT: `/api/v1/images`' paging 429.
+	V1ImagesAnswerPageLimit bool
+	// V1ImagesAnswerFeedRefused is FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED: `/api/v1/images`' 400 to a
+	// query the feed mapper refuses (`feed-refused`).
+	V1ImagesAnswerFeedRefused bool
+	// V1ImagesAnswerCursor is FEED_GO_V1_IMAGES_ANSWER_CURSOR: `/api/v1/images`' 400 to a cursor that
+	// is neither the feed's own nor an offset in range (`v1-cursor`).
+	V1ImagesAnswerCursor bool
+	// TRPCAnswerOrigin is FEED_GO_TRPC_ANSWER_ORIGIN: on the public tRPC routes, the app's 401 to a
+	// request from an origin it does not accept that carries no credential (errOriginFor). Only for a
+	// deployment in front of a production build of the app (a non-production build accepts every
+	// origin).
+	TRPCAnswerOrigin bool
+	// TRPCAnswerMalformed is FEED_GO_TRPC_ANSWER_MALFORMED: on the public tRPC routes, an answer at the
+	// app's status and tRPC code, with this service's own message, to a request the app certainly
+	// refuses (nodeanswer.TRPCMalformed: malformedAnswer's callers). A malformed envelope is answered
+	// 400, as the app answers it, except a primitive `json` (the app's 500, measured). Off, each is its fallback,
+	// handed back as before.
+	TRPCAnswerMalformed bool
+	// InfiniteServeInputEnvelope is FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE: on the public
+	// image.getInfinite route, the app's 400 (its ZodError) to an unbatched GET with no `input` that
+	// carries no credential (errNoInputFor). Off, it is the `input-envelope` fallback, as before.
+	InfiniteServeInputEnvelope bool
 	// AnswerInfiniteFeedUnavailable is FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE (default off): on the
 	// public image.getInfinite route, write the app's 503 here (writeFeedUnavailable, outcome
 	// `feed_unavailable`) for a feed-service failure the app answers with it whatever
 	// feed-service-degrade says (feed.UnavailableError), instead of handing the request back as the
-	// `feed-unavailable` / `feed-status` fallback, where the app calls the feed again. Off, the request
-	// is handed back as before.
+	// `feed-unavailable` / `feed-status` fallback, where the app calls the feed again. That second call
+	// is made here instead, once, before the 503 (feed.WithFeedRetry, feed_go_feed_retry_total). Off,
+	// the request is handed back as before, with no retry here.
 	AnswerInfiniteFeedUnavailable bool
+	// AnswerInfiniteFeedUnavailableNoTime is FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME (default
+	// off): with AnswerInfiniteFeedUnavailable on, a failed feed call whose retry the request's budget
+	// has no room for (less than one whole feed call left) gets a short second call here with the time
+	// left (feed.WithShortRetry, at least feed.ShortRetryMin; outcomes short_recovered /
+	// short_handed_back) instead of being handed back at once. A failed short call is handed back as
+	// before: the switch never answers a 503 the hand-back would not have. (The name is from its first
+	// version, which answered that failure with the 503.) Off, or with AnswerInfiniteFeedUnavailable
+	// off, nothing changes.
+	AnswerInfiniteFeedUnavailableNoTime bool
+	// NodeTimeoutParity is FEED_GO_NODE_TIMEOUT_PARITY (default off): the public image.getInfinite and
+	// model.getAll routes time out as the app's own procedures do (NodeParityBudget,
+	// ServeInfiniteHTTP). Off, both run under the request budget, as before.
+	NodeTimeoutParity bool
+	// V1NodeTimeoutParity is FEED_GO_V1_NODE_TIMEOUT_PARITY (default off): the public
+	// `GET /api/v1/models` list and `GET /api/v1/images` routes time out as the app's handlers do
+	// (NodeParityBudget, serveBudget). Off, both run under the request budget, as before.
+	V1NodeTimeoutParity bool
+	// ParityLongInFlight is FEED_GO_NODE_PARITY_LONG_IN_FLIGHT (0 = DefaultParityLongInFlight): how many
+	// NodeTimeoutParity and V1NodeTimeoutParity computations a pod runs past the request budget at once,
+	// all routes together (parityLongSlot).
+	ParityLongInFlight int
+	// ServeCrawlers is FEED_GO_SERVE_CRAWLERS (default off): on the three tRPC feed routes the
+	// verified-crawler header is decided here as the app's API request policy decides it
+	// (apipolicy.VerifiedBot: the user agent, the client address, the crawlers' published ranges)
+	// instead of handing every crawler user agent to the app (`crawler-user-agent`), and a verified
+	// crawler is computed as the app computes it (verifiedCrawler): signed in for the domain cap where
+	// NSFW is viewable, signed out elsewhere, never a viewer, never edge-cached. A crawler request only
+	// the app can read exactly is the narrower `crawler-unreadable` fallback (apipolicy.ErrUnreadable).
+	// image.getImagesAsPostsInfinite and model.getAll also compute a shadow sample that carries the
+	// app's verified-crawler header (off, they fall back `verified-bot`), and on the public route ignore
+	// an incoming header the app's policy strips. The REST routes are unchanged.
+	ServeCrawlers bool
+	// AsPostsMetricsFullWait is FEED_GO_AS_POSTS_METRICS_FULL_WAIT (default off): on the public
+	// image.getImagesAsPostsInfinite route, a metrics lookup whose wait on another process's populate
+	// lock ran out is continued to Node's budget and answered as Node does, an image whose stats never
+	// landed statsUnknown (hydrate.WithMetricsFullWait; the waits a process holds at once are bounded
+	// by hydrate.MissCompute.MetricsFullWait). Off, it is the `metrics-miss-failed` fallback, as
+	// before. Never in the shadow or the Go-first probe.
+	AsPostsMetricsFullWait bool
+	// AsPostsHydrateEmptyRetry is FEED_GO_AS_POSTS_FEED_HYDRATE_RETRY (default off): on the public
+	// gallery route, a feed page whose ids the replica hydrates none of is read once more after a pause
+	// (feed.WithHydrateRetry, counted in feed_go_feed_hydrate_retry_total), and a second empty read is
+	// Node's empty page with the feed's cursor. Off, it is the `feed-hydrate-empty` fallback.
+	AsPostsHydrateEmptyRetry bool
 	// Fallback serves what this service does not (a reverse proxy to the Node app). Required to serve
 	// public traffic; nil only in shadow-only deployments, where the public route is not exposed.
 	Fallback http.Handler
@@ -179,9 +354,21 @@ type Server struct {
 	// PersonalHotLead reads the `personal-hot-lead` flag per viewer (personal_lead.go); nil = every
 	// request that flag could lead is the model-getall-personal-hot-lead-unknown fallback.
 	PersonalHotLead UserFlagReader
+	// ServePersonalLeadCursor is FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR (default off): serve a later
+	// page (a cursor) of a flagged viewer's Hot feed with their cached lead excluded (personal_lead.go,
+	// modelfeed.Request.PersonalLeadCursor). Off, every later page the flag leads falls back, as before;
+	// page 1 is ServePersonalLeadPage1's.
+	ServePersonalLeadCursor bool
+	// ServePersonalLeadPage1 is FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1 (default off): serve page 1 of a
+	// flagged viewer's Hot feed led by their lead (personal_lead.go, modelfeed.Request.PersonalLeadFirstPage).
+	// Off, page 1 falls back, as before.
+	ServePersonalLeadPage1 bool
 	// UserHubs reads the `user-hubs` flag per viewer (hubs.go) for an image.getInfinite `hubId`; nil =
 	// every such request is the infinite-hub-flag-unknown fallback.
 	UserHubs UserFlagReader
+	// Music reads the `music` flag per viewer (music.go): which viewers the image reads serve other
+	// users' songs to. nil = only moderators, as Node answers when Flipt cannot.
+	Music UserFlagReader
 	// FliptDeploymentID is FLIPT_DEPLOYMENT_ID: the `deploymentId` targeting property Node's
 	// buildFliptContext adds when it is set.
 	FliptDeploymentID string
@@ -196,6 +383,13 @@ type Server struct {
 	V1Models *V1ModelsDeps
 	// ServeV1Models is FEED_GO_SERVE_V1_MODELS (default off); off, every request is the v1-models-off fallback.
 	ServeV1Models bool
+	// V1ModelsServeOrigin is FEED_GO_V1_MODELS_SERVE_ORIGIN (default off): a public `[id]` request with
+	// an Origin is answered with withBlockScope's CORS decided by BlockOrigins (DESIGN.md §16.8) instead
+	// of falling back (`v1-models-origin`). Off, it falls back as before the switch existed.
+	V1ModelsServeOrigin bool
+	// BlockOrigins is the block-app origin allow-list V1ModelsServeOrigin reads; nil with it on = every
+	// such request is the `v1-models-origin-list` fallback.
+	BlockOrigins *v1models.BlockOrigins
 	// ServeV1Images is FEED_GO_SERVE_V1_IMAGES (default off); off, every request on the public
 	// `/api/v1/images` route is the v1-images-off fallback (v1images_serve.go).
 	ServeV1Images bool
@@ -205,6 +399,68 @@ type Server struct {
 	// every one (`bearer-token`). The list is unaffected either way. Off, both routes behave exactly as
 	// before it existed.
 	V1BearerAuth bool
+	// V1ModelsServeCredential is FEED_GO_V1_MODELS_SERVE_CREDENTIAL (default off; needs
+	// FEED_GO_BEARER_AUTH and FEED_GO_SERVE_V1_MODELS): the PUBLIC `GET /api/v1/models` route decides an
+	// API credential (an Authorization header or a `?token=`) as MixedAuthEndpoint does
+	// (auth.Resolver.ListCredential; DESIGN.md §16.12) and answers the keys Node searches for signed
+	// out, instead of handing every one back `bearer-token`. The shadow is unaffected. Off, the route
+	// behaves exactly as before it existed.
+	V1ModelsServeCredential bool
+	// V1ListAnonSessions is FEED_GO_V1_MODELS_SERVE_SESSION_ANON (default off; needs
+	// FEED_GO_SERVE_V1_MODELS): the PUBLIC `GET /api/v1/models` route reads a session cookie on a request
+	// carrying no API credential as MixedAuthEndpoint does (Resolver.Resolve; v1ListSession; DESIGN.md
+	// §16.13) and answers one that resolves to nobody with the signed-out body and the credentialed
+	// headers, instead of handing every one back (`v1-models-session-cookie`). A resolved user is still
+	// handed back. The shadow is unaffected. Off, the route behaves exactly as before it existed.
+	V1ListAnonSessions bool
+	// V1ListSignedIn is FEED_GO_V1_MODELS_SERVE_SIGNED_IN (default off; needs FEED_GO_SERVE_V1_MODELS
+	// and FEED_GO_V1_MODELS_SERVE_SESSION_ANON or FEED_GO_V1_MODELS_SERVE_CREDENTIAL): on the PUBLIC
+	// `GET /api/v1/models` route, a session cookie V1ListAnonSessions resolves to a non-banned user, and
+	// a full-scope personal key V1ModelsServeCredential reads, are answered for that user as the viewer
+	// (v1models.ListViewer; DESIGN.md §16.14) instead of handed back (`v1-models-session`,
+	// `v1-models-key-full`). A moderator, a query naming an own list and file preferences not read here
+	// are still handed back, each under its own `v1-models-signed-in-*` reason. The shadow is
+	// unaffected. Off, the route behaves exactly as before it existed.
+	V1ListSignedIn bool
+	// V1ImagesBearerAuth is FEED_GO_V1_IMAGES_BEARER_AUTH (default off; needs FEED_GO_BEARER_AUTH): a
+	// `/api/v1/images` SHADOW sample carrying an API credential (its description, never the key) is
+	// computed for the viewer the key stands for (auth.Resolver.ImagesCredential; DESIGN.md §13.8.1)
+	// instead of falling back `bearer-token`. Off, the shadow behaves as before it existed.
+	V1ImagesBearerAuth bool
+	// ServeV1ImagesBearer is FEED_GO_V1_IMAGES_SERVE_BEARER (default off; needs FEED_GO_BEARER_AUTH
+	// and FEED_GO_SERVE_V1_IMAGES): the PUBLIC `/api/v1/images` route answers a request carrying an API
+	// credential the same way, instead of handing it back `bearer-token`. Off, the public route behaves
+	// as before it existed. Independent of V1ImagesBearerAuth, so the shadow can read the share before
+	// anything is served.
+	ServeV1ImagesBearer bool
+	// ServeV1ImagesSession is FEED_GO_V1_IMAGES_SERVE_SESSION (default off; needs
+	// FEED_GO_SERVE_V1_IMAGES): the PUBLIC `/api/v1/images` route answers a request carrying a session
+	// cookie for the session the resolver reads from it (signed out for one that does not resolve, the
+	// anonymous body for a banned user, as getApiAuthSession's `whenBanned: 'anonymous'`), instead of
+	// handing it back (`v1-images-session-cookie`, `v1-images-session`). A moderator's session is still
+	// handed back (`v1-images-session-moderator`). Off, the public route behaves as before it existed;
+	// the shadow, which computes every cookie sample, is the same either way.
+	ServeV1ImagesSession bool
+	// ServeV1ImagesQueryToken is FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN (default off; needs
+	// FEED_GO_V1_IMAGES_SERVE_BEARER): on the PUBLIC `/api/v1/images` route, a `?token=` with no
+	// Authorization header is read (auth.ImagesOptions.QueryToken): a principal-cache hit is decided as
+	// the same key in the header (a miss filled from the primary first, as the header key's miss is), a
+	// token that stands for no session is answered signed out, and everything else (a value with no
+	// ApiKey row, which may be the webhook token, included) is handed back under a
+	// `v1-images-query-token-*` reason, counted by class
+	// (feed_go_v1_images_query_token_total). Off, such a request is `bearer-query-token`, as before it
+	// existed. The shadow never sees one (the Node sampler does not sample a `?token=` request).
+	ServeV1ImagesQueryToken bool
+	// V1AnswerUnknownKey is FEED_GO_V1_ANSWER_UNKNOWN_KEY (default off; needs FEED_GO_BEARER_AUTH, and
+	// does anything only with FEED_GO_BEARER_KEY_MISS_FILL, the only read that finds a key has no row):
+	// on the PUBLIC `/api/v1/images`, `/api/v1/models` and `/api/v1/models/[id]` routes, an API key the
+	// primary has no ApiKey row for (auth.UnknownKey) is answered signed out with the credentialed
+	// headers, as Node answers it, instead of handed back `bearer-key-unknown` (answerUnknownKey;
+	// DESIGN.md §16.15). Each route still needs its own key switch (ServeV1ImagesBearer and, for a
+	// `?token=`, ServeV1ImagesQueryToken; V1ModelsServeCredential; V1BearerAuth). A `?token=` sent with a
+	// session cookie is handed back (`v1-unknown-key-cookie`): it may be the webhook token. Counted
+	// (feed_go_v1_unknown_key_total) on or off. Off, every route behaves exactly as before it existed.
+	V1AnswerUnknownKey bool
 	// V1Fallback serves what the public `/api/v1/models` routes do not (a reverse proxy to the Node app
 	// that answers `/api/v1`, FEED_GO_V1_FALLBACK_URL: a different upstream from Fallback). The routes
 	// are mounted only when it is set.
@@ -219,9 +475,60 @@ type Server struct {
 	// Search serves the public `POST /api/search/*` route (sitesearch.go): the search backend and the
 	// rate-limit store. The shadow needs neither (it reshapes the backend response Node recorded).
 	Search *SearchDeps
+	// SearchProfanity is civitai.com's site-search profanity check (internal/profanity), run on the
+	// public route and on shadow samples alike; nil hands back every query with text on the SFW site.
+	SearchProfanity *profanity.Checker
 	// ServeSearch is FEED_GO_SERVE_SEARCH (default off); off, every request on the public
 	// `/api/search/*` route is the search-off fallback.
 	ServeSearch bool
+	// SearchServeProfanity is FEED_GO_SEARCH_SERVE_PROFANITY (default off): on the SFW site a search the
+	// profanity check refuses is answered here with Node's 422 refusal (nodeanswer.SearchProfanity),
+	// once the rate limit counted it; off, it is the `search-profanity` hand-back.
+	SearchServeProfanity bool
+	// SearchAnswerMethod is FEED_GO_SEARCH_ANSWER_METHOD (default off): a public `/api/search/*`
+	// request whose method is not POST gets MixedAuthEndpoint's answer here (nodeanswer.SearchMethod:
+	// the preflight's 200, the 405) when the request is one Next answers it to; off, it is the `method`
+	// hand-back.
+	SearchAnswerMethod bool
+	// SearchAnswerRegionBlocked is FEED_GO_SEARCH_ANSWER_REGION_BLOCKED (default off): a public
+	// `/api/search/*` request from a blocked region gets the handler's 451 here, with
+	// MixedAuthEndpoint's headers, when the wrapper passes it to the handler unchanged
+	// (searchRegionDecided); off, and for any other, it is the `region-blocked` hand-back.
+	SearchAnswerRegionBlocked bool
+	// SearchAnswerMethodEscapedPath is FEED_GO_SEARCH_ANSWER_METHOD_ESCAPED_PATH (default off): with
+	// SearchAnswerMethod, a non-POST request to an escaped path Next still routes to the handler
+	// (searchRoutedEscaped: `GET /api/search/My%20Video%20(1).mp4`) gets the wrapper's answer too,
+	// instead of the `search-method-path` hand-back.
+	SearchAnswerMethodEscapedPath bool
+	// SearchServeCredential is FEED_GO_SEARCH_SERVE_CREDENTIAL (default off): a public `/api/search/*`
+	// request carrying an API key in its Authorization header is decided as MixedAuthEndpoint decides
+	// it (searchCredential: the key's session, through Resolver) instead of the `bearer-token`
+	// hand-back; with SearchAnswerRegionBlocked a blocked region's request with such a key gets the
+	// handler's 451 (searchRegionCredential). A `?token=` with no Authorization line is still handed back.
+	SearchServeCredential bool
+	// SearchAnswerInvalid is FEED_GO_SEARCH_ANSWER_INVALID (default off): the route's 400 to a body its
+	// schema certainly refuses, its 404 to a path its catch-all does not answer and its 403 to an index
+	// it does not search, written here (nodeanswer.SearchInvalid) after the rate limit and the
+	// profanity refusal; off, the `search-input-invalid`, `search-path` and `search-index` hand-backs.
+	SearchAnswerInvalid bool
+	// SearchAnswerUpstreamRejection is FEED_GO_SEARCH_ANSWER_UPSTREAM_REJECTION (default off): the
+	// backend's 4xx (but 401 and 403) passed through as Node passes it (nodeanswer.SearchUpstreamRejection);
+	// off, the `search-upstream-status` hand-back.
+	SearchAnswerUpstreamRejection bool
+	// SearchAnswerRateLimited is FEED_GO_SEARCH_ANSWER_RATE_LIMITED (default off): the route's 429 past
+	// its rate limit, with Retry-After, written here (nodeanswer.SearchRateLimited); off, the
+	// `search-rate-limited` hand-back.
+	SearchAnswerRateLimited bool
+	// SearchAnswerBodyParser is FEED_GO_SEARCH_ANSWER_BODY_PARSER (default off): Next's body-parser
+	// refusals (413 past the limit, 400 `Invalid JSON`) written here (nodeanswer.SearchBodyParser) for a
+	// request Next routes to the handler; off, the `search-body-size` and `search-input` hand-backs.
+	SearchAnswerBodyParser bool
+	// SearchStripUnknownKeys is FEED_GO_SEARCH_STRIP_UNKNOWN_KEYS (default off): a body key outside the
+	// schema is dropped as zod strips it (sitesearch.ParseBodyWith); off, `input-unknown-key`.
+	SearchStripUnknownKeys bool
+	// SearchAnswerBanned is FEED_GO_SEARCH_ANSWER_BANNED (default off): a banned session's request gets
+	// MixedAuthEndpoint's 403 here (nodeanswer.SearchBanned); off, the `search-banned` hand-back.
+	SearchAnswerBanned bool
 	// SearchFallback serves what the public `/api/search/*` route does not (FEED_GO_SEARCH_FALLBACK_URL:
 	// the Node app answering it). The route is mounted only when it is set.
 	SearchFallback http.Handler
@@ -255,6 +562,9 @@ type Server struct {
 
 	// inFlight counts the public requests holding a serve slot (feed_go_serve_in_flight).
 	inFlight atomic.Int64
+	// parityLongInFlight counts the NodeParityBudget computations past the request budget now
+	// (parityLongSlot).
+	parityLongInFlight atomic.Int64
 
 	// The shadow goroutines' lifetime: bg is cancelled by Close, which then waits on shadows.
 	bgOnce   sync.Once
@@ -359,6 +669,9 @@ type computed struct {
 	// headers are a REST answer's response headers (v1models.ResponseHeaders): what the public route
 	// writes and what the shadow compares. nil for the tRPC answers and for /api/v1/images.
 	headers []v1models.Header
+	// searchBefore is a served search's churn-check first read (searchCompute: each index's updatedAt
+	// just before the backend call, on a request drawn for the replay); nil elsewhere.
+	searchBefore []indexStamp
 }
 
 // compute answers a request, or returns a fallback/other error.
@@ -367,20 +680,34 @@ func (s *Server) compute(ctx context.Context, r *http.Request) (*computed, error
 	if err != nil {
 		return nil, err
 	}
-	signedOut := user == nil
+	crawler := s.servesCrawler(r)
 	res, err := feed.Serve(ctx, s.Deps, req)
 	if err != nil {
 		return nil, err
 	}
-	out := &computed{value: res.Value(), viewerClass: feedViewerClass(user, false)}
-	if signedOut {
-		// createContext: cacheable only without a session user (a banned user still has one).
+	out := &computed{value: res.Value(), viewerClass: feedViewerClass(user, crawler)}
+	if galleryCacheable(user, crawler, req.Input) {
 		out.ttl = &trpc.SignedOutTTL
 	}
 	if err := out.encode(ctx); err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+// galleryPorts are the gallery's switched input ports (feed.Config.Gallery); none without Deps.
+func (s *Server) galleryPorts() feed.GalleryPorts {
+	if s.Deps == nil {
+		return feed.GalleryPorts{}
+	}
+	return s.Deps.Config.Gallery
+}
+
+// galleryCacheable is createContext's policy for the gallery's answer: the public TTL only without a
+// session user (a banned user still has one) and without a verified crawler, unless
+// noEdgeCacheWhen(isViewerScopedImageFeed) lowers it for a viewer-scoped input.
+func galleryCacheable(user *auth.SessionUser, crawler bool, in *feed.Input) bool {
+	return user == nil && !crawler && !in.ViewerScopedGallery()
 }
 
 // prepare is compute up to the handler call: the request's input, viewer and domain cap as
@@ -401,14 +728,14 @@ func (s *Server) prepareViewer(ctx context.Context, r *http.Request) (feed.Reque
 	}
 	raw, err := trpc.ParseInput(r)
 	if err != nil {
-		return feed.Request{}, nil, fallback.Wrap("input-envelope", err)
+		return feed.Request{}, nil, s.inputEnvelopeError(ctx, r, err)
 	}
-	in, err := feed.Parse(raw)
+	in, err := feed.ParseGallery(raw, s.galleryPorts())
 	if err != nil {
 		return feed.Request{}, nil, err
 	}
-	if r.Header.Get(verifiedBotHeader) != "" {
-		return feed.Request{}, nil, fallback.New("verified-bot")
+	if err := s.verifiedBotFallback(r); err != nil {
+		return feed.Request{}, nil, err
 	}
 	user, err := s.Resolver.Resolve(ctx, r)
 	if err != nil {
@@ -418,11 +745,14 @@ func (s *Server) prepareViewer(ctx context.Context, r *http.Request) (feed.Reque
 	isModerator := authorized && user.IsModerator
 	color := s.Hosts.ColorOf(r.Host)
 	restricted := regionMatches(s.RegionRules, r)
-	cap := browsing.DomainCap(authorized, browsing.CanViewNsfw(color, restricted, isModerator))
+	canViewNsfw := browsing.CanViewNsfw(color, restricted, isModerator)
+	// requestDomainBrowsingLevelCap: a verified crawler counts as signed in where NSFW is viewable.
+	cap := browsing.DomainCap(authorized || (s.servesCrawler(r) && canViewNsfw), canViewNsfw)
 
-	req := feed.Request{Input: in, Cap: cap, BannedSession: user != nil && user.Banned}
+	req := feed.Request{Input: in, Cap: cap, BannedSession: user != nil && user.Banned, BoardColor: s.Hosts.BoardColorOf(r.Host, s.HostPrimaries)}
 	if authorized {
-		req.Viewer = &feed.Viewer{ID: user.ID, IsModerator: isModerator}
+		req.Viewer = &feed.Viewer{ID: user.ID, IsModerator: isModerator, CanSeeSongs: s.canSeeSongs(ctx, user, isModerator)}
+		req.ViewerUsername = user.Username
 	}
 	return req, user, nil
 }
@@ -468,7 +798,12 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 	}
 	raw, err := trpc.ParseInput(r)
 	if err != nil {
-		return feed.InfiniteRequest{}, nil, false, fallback.Wrap("input-envelope", err)
+		// A GET with no input and no credential is the app's own 400 (errNoInputFor), answered with
+		// InfiniteServeInputEnvelope; any other refusal is inputEnvelopeError's (TRPCAnswerMalformed).
+		if fb := errNoInputFor(r, err); isKind(fb, nodeanswer.InfiniteNoInput) {
+			return feed.InfiniteRequest{}, nil, false, fb
+		}
+		return feed.InfiniteRequest{}, nil, false, s.inputEnvelopeError(ctx, r, err)
 	}
 	in, err := feed.ParseInfiniteWith(raw, s.Infinite.Ports)
 	if err != nil {
@@ -496,7 +831,7 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 		BoardColor: s.Hosts.BoardColorOf(r.Host, s.HostPrimaries),
 	}
 	if authorized {
-		req.Viewer = &feed.Viewer{ID: user.ID, IsModerator: isModerator}
+		req.Viewer = &feed.Viewer{ID: user.ID, IsModerator: isModerator, CanSeeSongs: s.canSeeSongs(ctx, user, isModerator)}
 		req.ViewerUsername = user.Username
 	}
 	return req, user, crawler, nil
@@ -508,24 +843,29 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 // of ctx.cache): public TTL signed out, none for a session.
 //
 // A viewer the `personal-hot-lead` flag is on for falls back on every page of a feed Node leads
-// (personalHotLead), here and so in the shadow too (an `unsupported` sample, never a diff). The
+// (personalHotLead), here and so in the shadow too (an `unsupported` sample, never a diff), except a
+// later page with ServePersonalLeadCursor on, which is computed with the cached lead excluded, and
+// page 1 with ServePersonalLeadPage1 on, which is led by the viewer's lead (a shadow sample reads
+// the lead Node cached and never computes one: modelfeed.Request.PersonalLeadNoCompute). The
 // Go-first probe does not run that gate: it measures cache presence, which the gate does not read.
 func (s *Server) computeModelGetAll(ctx context.Context, r *http.Request) (*computed, error) {
 	req, user, err := s.prepareModelGetAllViewer(ctx, r)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.personalHotLead(ctx, req, user); err != nil {
+	if err := s.personalHotLead(ctx, &req, user); err != nil {
 		return nil, err
 	}
-	signedOut := user == nil
+	req.PersonalLeadNoCompute = sampledRequest(r)
+	crawler := s.servesCrawler(r)
 	ans, err := modelfeed.Serve(ctx, s.Models, req)
 	if err != nil {
 		return nil, err
 	}
-	out := &computed{value: ans.Value, trivial: ans.Trivial, viewerClass: feedViewerClass(user, false)}
-	if signedOut {
-		// createContext: cacheable without a session user (a banned user still has one).
+	out := &computed{value: ans.Value, trivial: ans.Trivial, viewerClass: feedViewerClass(user, crawler)}
+	if user == nil && !crawler {
+		// createContext: cacheable without a session user (a banned user still has one) and without a
+		// verified crawler.
 		out.ttl = &trpc.SignedOutTTL
 	}
 	if err := out.encode(ctx); err != nil {
@@ -535,7 +875,8 @@ func (s *Server) computeModelGetAll(ctx context.Context, r *http.Request) (*comp
 }
 
 // prepareModelGetAllViewer is computeModelGetAll up to the handler call, with the session user it
-// resolved (nil: none); the Go-first probe runs the same steps.
+// resolved (nil: none); the Go-first probe runs the same steps. The request carries its board color
+// for `newCreators`.
 func (s *Server) prepareModelGetAllViewer(ctx context.Context, r *http.Request) (modelfeed.Request, *auth.SessionUser, error) {
 	if s.Models == nil {
 		return modelfeed.Request{}, nil, fallback.New("model-getall-unconfigured")
@@ -545,26 +886,66 @@ func (s *Server) prepareModelGetAllViewer(ctx context.Context, r *http.Request) 
 	}
 	raw, err := trpc.ParseInput(r)
 	if err != nil {
-		return modelfeed.Request{}, nil, fallback.Wrap("input-envelope", err)
+		return modelfeed.Request{}, nil, s.inputEnvelopeError(ctx, r, err)
 	}
 	in, err := modelfeed.ParseWith(raw, s.Models.Config.Ports)
+	// The schema's 400 for `page` (FEED_GO_GETALL_SERVE_INPUT_PAGE) or a null
+	// (FEED_GO_GETALL_NULL_PARITY) comes after publicProcedure's
+	// middlewares (the origin, decided before this compute, and the session and token scope): it is
+	// carried through the same steps as a served answer and returned only once the viewer resolved;
+	// a step that does not pass is the plain hand-back of the same reason.
+	var pageAnswer error
+	var plain error // the hand-back when a step below does not pass
+	// So does a schema refusal TRPCAnswerMalformed answers (modelfeed.schemaRefused); off, it is
+	// returned at once, as before.
+	if a, ok := nodeanswer.From(err); ok && (a.Kind == nodeanswer.GetAllInputPage || a.Kind == nodeanswer.GetAllInputNull ||
+		(a.Kind == nodeanswer.TRPCMalformed && s.TRPCAnswerMalformed)) {
+		pageAnswer, plain, err = err, fallback.New(fallback.Reason(err)), nil
+	}
 	if err != nil {
 		return modelfeed.Request{}, nil, err
 	}
-	if r.Header.Get(verifiedBotHeader) != "" {
-		return modelfeed.Request{}, nil, fallback.New("verified-bot")
+	if err := s.verifiedBotFallback(r); err != nil {
+		if pageAnswer != nil {
+			return modelfeed.Request{}, nil, plain
+		}
+		return modelfeed.Request{}, nil, err
 	}
 	user, err := s.Resolver.Resolve(ctx, r)
 	if err != nil {
+		if pageAnswer != nil {
+			return modelfeed.Request{}, nil, plain
+		}
 		return modelfeed.Request{}, nil, err
+	}
+	if pageAnswer != nil {
+		return modelfeed.Request{}, nil, pageAnswer
 	}
 	authorized := user != nil && !user.Banned
 	isModerator := authorized && user.IsModerator
 	color := s.Hosts.ColorOf(r.Host)
 	restricted := regionMatches(s.RegionRules, r)
-	req := modelfeed.Request{Input: in, Cap: browsing.DomainCap(authorized, browsing.CanViewNsfw(color, restricted, isModerator))}
+	canViewNsfw := browsing.CanViewNsfw(color, restricted, isModerator)
+	req := modelfeed.Request{
+		Input: in,
+		// requestDomainBrowsingLevelCap: a verified crawler counts as signed in where NSFW is viewable.
+		Cap:        browsing.DomainCap(authorized || (s.servesCrawler(r) && canViewNsfw), canViewNsfw),
+		BoardColor: s.Hosts.BoardColorOf(r.Host, s.HostPrimaries),
+	}
 	if authorized {
-		req.Viewer = &modelfeed.Viewer{ID: user.ID, Username: user.Username, IsModerator: isModerator}
+		req.Viewer = &modelfeed.Viewer{ID: user.ID, Username: user.Username, IsModerator: isModerator,
+			CanSeeSongs: s.canSeeSongs(ctx, user, isModerator)}
+		// resolveRequestBrowsingLevels: no `browsingLevel` is the viewer's getRequestBrowsingLevel, read
+		// off the session user (FEED_GO_GETALL_SERVE_LEVEL_ABSENT). A saved preference of another kind
+		// is not read (its JavaScript truthiness is not reproduced): left 0 and marked, it falls back
+		// as model-level-prefs-unread.
+		if in.BrowsingLevel == nil && s.Models.Config.ServeLevelAbsent {
+			if user.BrowsingPrefsUnread {
+				req.ViewerLevelUnread = true
+			} else {
+				req.ViewerLevel = browsing.RequestLevel(true, isModerator, user.BrowsingLevel, user.ShowNsfw, canViewNsfw)
+			}
+		}
 	}
 	return req, user, nil
 }
@@ -575,10 +956,23 @@ func (s *Server) computeV1(ctx context.Context, r *http.Request) (*computed, err
 	return s.computeV1For(ctx, r, false)
 }
 
-// computeV1For is computeV1; serving, a request whose session resolves to a user (a banned one
+// computeV1For is computeV1; serving, a request whose session cookie resolves to a user (a banned one
 // included) falls back (`v1-images-session`) instead of being answered for that viewer: the public
-// route serves signed-out callers only (v1ImagesServeOnly hands a session cookie back first; this
-// holds whatever cookie name the resolver reads).
+// route serves cookie-less callers only (v1ImagesServeOnly hands a session cookie back first; this
+// holds whatever cookie name the resolver reads). With ServeV1ImagesSession the session is answered as
+// the shadow answers it (a cookie session reads with a cookie session's views: owner, and moderator
+// for a moderator), except a moderator's (`v1-images-session-moderator`), whose moderator view is not
+// yet measured against Node's in production; a banned user is answered the signed-out body, as
+// `whenBanned: 'anonymous'`.
+//
+// A request carrying an API credential (any Authorization line, any non-empty `token` value: the
+// looser reading of v1ModelsPreflight) falls back `bearer-token` unless the images bearer switch of
+// this path is on (v1ImagesBearer); then the credential is decided as getApiAuthSession decides it
+// (auth.Resolver.ImagesCredentialWith, a `?token=` read only when serving with
+// ServeV1ImagesQueryToken: v1ImagesCredential) and the page is read with runImageSearch's credentialViews: a
+// full-scope personal key as its user's cookie session reads it, any other key with neither the
+// owner's nor the moderator's view but its user's id as the feed query's viewer (V1Request.Viewer and
+// SessionUserID).
 func (s *Server) computeV1For(ctx context.Context, r *http.Request, serving bool) (*computed, error) {
 	if s.V1 == nil {
 		return nil, fallback.New("v1-unconfigured")
@@ -586,22 +980,37 @@ func (s *Server) computeV1For(ctx context.Context, r *http.Request, serving bool
 	if r.Method != http.MethodGet {
 		return nil, fallback.New("method")
 	}
-	in, err := feed.ParseV1(r.URL.RawQuery)
+	in, err := feed.ParseV1With(r.URL.RawQuery, s.V1.Ports)
 	if err != nil {
 		return nil, err
 	}
-	// getApiAuthSession(whenBanned: 'anonymous'): a banned session is no user at all. An API credential
-	// falls back: PublicEndpoint's credentialed cache headers and REST_SCOPE_ENFORCE are not ported
-	// (DESIGN.md §4.2), and the sampler never sends one.
-	if auth.HasAPICredential(r) {
-		return nil, fallback.New("bearer-token")
-	}
-	user, err := s.Resolver.Resolve(ctx, r)
-	if err != nil {
-		return nil, err
-	}
-	if serving && user != nil {
-		return nil, fallback.New("v1-images-session")
+	// getApiAuthSession(whenBanned: 'anonymous'): a banned session is no user at all.
+	var (
+		user   *auth.SessionUser
+		full   = true
+		apiKey = v1APICredential(r)
+	)
+	if apiKey {
+		if !s.v1ImagesBearer(serving) || s.Resolver == nil {
+			return nil, fallback.New("bearer-token")
+		}
+		kv, err := s.v1ImagesCredential(ctx, r, serving)
+		if err != nil {
+			return nil, err
+		}
+		user, full = kv.User, kv.Full
+	} else {
+		if user, err = s.Resolver.Resolve(ctx, r); err != nil {
+			return nil, err
+		}
+		if serving && user != nil {
+			if !s.ServeV1ImagesSession {
+				return nil, fallback.New("v1-images-session")
+			}
+			if user.IsModerator && !user.Banned {
+				return nil, fallback.New("v1-images-session-moderator")
+			}
+		}
 	}
 	if serving && r.URL != nil && r.URL.Host != "" {
 		// An absolute-form request line: r.Host is the URL's host and the Host header Node reads for
@@ -610,13 +1019,18 @@ func (s *Server) computeV1For(ctx context.Context, r *http.Request, serving bool
 	}
 	var viewer *feed.Viewer
 	viewerUsername := ""
+	sessionUserID := 0
 	if user != nil && !user.Banned {
-		viewer = &feed.Viewer{ID: user.ID, IsModerator: user.IsModerator}
-		viewerUsername = user.Username
+		sessionUserID = user.ID
+		if full {
+			viewer = &feed.Viewer{ID: user.ID, IsModerator: user.IsModerator, CanSeeSongs: s.canSeeSongs(ctx, user, user.IsModerator)}
+			viewerUsername = user.Username
+		}
 	}
 	restricted := regionMatches(s.RegionRules, r)
 	ans, err := feed.ServeV1(ctx, s.V1, feed.V1Request{
-		Input: in, Viewer: viewer, ViewerUsername: viewerUsername, RegionRestricted: restricted, Host: r.Host, Path: r.URL.Path,
+		Input: in, Viewer: viewer, ViewerUsername: viewerUsername, SessionUserID: sessionUserID,
+		RegionRestricted: restricted, Host: r.Host, Path: r.URL.Path,
 	})
 	if err != nil {
 		return nil, err
@@ -625,7 +1039,8 @@ func (s *Server) computeV1For(ctx context.Context, r *http.Request, serving bool
 	if err != nil {
 		return nil, err
 	}
-	return &computed{payload: buf.Bytes(), buf: buf, trivial: ans.Trivial}, nil
+	return &computed{payload: buf.Bytes(), buf: buf, trivial: ans.Trivial,
+		viewerClass: v1ImagesViewerClass(user, apiKey, full, verifiedCrawler(r))}, nil
 }
 
 // release hands a pooled payload back to its pool and drops payload, so a use after it reads nothing
@@ -698,9 +1113,10 @@ func (s *Server) noteWriteFormat(ctx context.Context, endpoint string, c *comput
 //     AnswerRegionBlocked on, and which is otherwise the `region-blocked` fallback (the app answers it).
 //   - a user agent matching a crawler pattern is `crawler-user-agent`: verifyBot may then set the
 //     verified-crawler header (it also needs the IP in that crawler's published ranges), which changes
-//     the answer, and only the app holds those ranges. A request whose user agent matches none can
-//     never be verified, so its incoming header is the app's to strip; one that still carries it
-//     falls back in prepare (`verified-bot`).
+//     the answer. The REST routes leave that decision to the app; the tRPC feed routes make it here
+//     with ServeCrawlers on (trpcRequestPolicy). A request whose user agent matches none can never be
+//     verified, so its incoming header is the app's to strip; one that still carries it falls back in
+//     prepare (`verified-bot`) with ServeCrawlers off.
 //
 // The policy's default response headers need nothing here: Cache-Control is written with every
 // answer (trpc.WriteResult; the app's private default unless the answer is edge-cacheable).
@@ -713,6 +1129,26 @@ func (s *Server) apiRequestPolicy(r *http.Request) error {
 		return fallback.New("crawler-user-agent")
 	}
 	return nil
+}
+
+// trpcRequestPolicy is apiRequestPolicy for the tRPC feed routes. With ServeCrawlers on, the
+// verified-crawler header is decided here as resolveVerifiedBotHeader decides it on a tRPC path
+// (apipolicy.VerifiedBot) and carried on the returned request's context (verifiedCrawler reads it),
+// in place of the `crawler-user-agent` hand-back: the region block first, as the app's policy runs
+// it, then the crawler. A request only the app can read exactly is `crawler-unreadable`. Off, it is
+// apiRequestPolicy.
+func (s *Server) trpcRequestPolicy(r *http.Request) (*http.Request, error) {
+	if !s.ServeCrawlers {
+		return r, s.apiRequestPolicy(r)
+	}
+	if regionMatches(s.RegionBlockRules, r) {
+		return r, errRegionBlocked
+	}
+	bot, err := apipolicy.VerifiedBot(r.Header)
+	if err != nil {
+		return r, fallback.Wrap("crawler-unreadable", err)
+	}
+	return r.WithContext(withCrawlerDecision(r.Context(), bot)), nil
 }
 
 // regionMatches is IsRegionRestricted over rules for r's region (countryOf, cf-region-code), at the
@@ -800,8 +1236,23 @@ func (s *Server) InFlight() int64 { return s.inFlight.Load() }
 // fallback, error, panic, deadline, client gone) by the deferred release. The slot shows on
 // feed_go_serve_in_flight under endpoint, the route holding it.
 func (s *Server) computeServe(r *http.Request, endpoint string, fn func(context.Context, *http.Request) (*computed, error)) (*computed, error) {
+	return s.computeInSlot(r, endpoint, "serve", s.serveBudget(endpoint), fn)
+}
+
+// computeInSlot is computeServe under budget: the public routes' serveBudget, or the request budget
+// for the SSR serve endpoint (ssrCompute). A budget past the request budget runs fn in a parity long
+// slot (parityLongSlot). where is the panic counter's label (`serve`, or ModeSSR).
+func (s *Server) computeInSlot(r *http.Request, endpoint, where string, budget time.Duration, fn func(context.Context, *http.Request) (*computed, error)) (*computed, error) {
 	if !s.acquireServe() {
 		return nil, errBulkhead
+	}
+	if emptyHydrateEndpoints[endpoint] {
+		// The empty-hydrate log line (withEmptyHydrateNote), on every serving compute: the public
+		// routes' and the SSR serve's.
+		inner := fn
+		fn = func(ctx context.Context, r *http.Request) (*computed, error) {
+			return inner(s.withEmptyHydrateNote(ctx, endpoint, r), r)
+		}
 	}
 	g := s.Metrics.ServeInFlight[endpoint]
 	g.Inc()
@@ -809,7 +1260,82 @@ func (s *Server) computeServe(r *http.Request, endpoint string, fn func(context.
 		g.Dec()
 		s.releaseServe()
 	}()
-	return s.computeWithin(r.Context(), r, "serve", fn)
+	if budget > s.budget() {
+		fn = s.parityLongSlot(endpoint, fn)
+	}
+	return s.computeWithinBudget(r.Context(), r, where, budget, fn)
+}
+
+// DefaultParityLongInFlight is Server.ParityLongInFlight's default (FEED_GO_NODE_PARITY_LONG_IN_FLIGHT).
+const DefaultParityLongInFlight = 4
+
+func (s *Server) parityLongLimit() int64 {
+	if s.ParityLongInFlight > 0 {
+		return int64(s.ParityLongInFlight)
+	}
+	return DefaultParityLongInFlight
+}
+
+// parityLongSlot is fn for a computation under NodeParityBudget, bounded in how many such
+// computations a pod may run past the request budget at once: when one reaches the request budget
+// it takes a long slot (at most parityLongLimit per pod) for the rest of its run, and with none free
+// it is cancelled and ends as the `deadline` fallback, exactly as without NodeTimeoutParity. So the
+// serve slots (MaxInFlight) a slow-statement burst can hold past the request budget are bounded, and
+// the other routes keep the rest.
+func (s *Server) parityLongSlot(endpoint string, fn func(context.Context, *http.Request) (*computed, error)) func(context.Context, *http.Request) (*computed, error) {
+	return func(ctx context.Context, r *http.Request) (*computed, error) {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		var mu sync.Mutex
+		held, refused, done := false, false, false
+		t := time.AfterFunc(s.budget(), func() {
+			mu.Lock()
+			defer mu.Unlock()
+			if done {
+				return
+			}
+			if s.acquireParityLong() {
+				held = true
+				return
+			}
+			refused = true
+			cancel()
+		})
+		// finish stops the timer and gives the slot back; deferred too, so a panic in fn (recovered
+		// further up, in within) does the same.
+		finish := func() bool {
+			t.Stop()
+			mu.Lock()
+			defer mu.Unlock()
+			done = true
+			if held {
+				held = false
+				s.parityLongInFlight.Add(-1)
+			}
+			return refused
+		}
+		defer finish() // a second call does nothing
+		c, err := fn(ctx, r)
+		if finish() {
+			c.release()
+			s.Metrics.ParityLongRefused.WithLabelValues(endpoint).Inc()
+			return nil, fallback.Safef("deadline", "budget %v, parity long slots full", s.budget())
+		}
+		return c, err
+	}
+}
+
+func (s *Server) acquireParityLong() bool {
+	limit := s.parityLongLimit()
+	for {
+		n := s.parityLongInFlight.Load()
+		if n >= limit {
+			return false
+		}
+		if s.parityLongInFlight.CompareAndSwap(n, n+1) {
+			return true
+		}
+	}
 }
 
 func (s *Server) budget() time.Duration {
@@ -817,6 +1343,19 @@ func (s *Server) budget() time.Duration {
 		return s.RequestBudget
 	}
 	return DefaultRequestBudget
+}
+
+// serveBudget is the budget of a public computation on endpoint: NodeParityBudget (never below the
+// request budget) for image.getInfinite and model.getAll under NodeTimeoutParity, and for the
+// `/api/v1/models` list and `/api/v1/images` under V1NodeTimeoutParity; the request budget otherwise.
+// The shadow and the Go-first probe always run under the request budget.
+func (s *Server) serveBudget(endpoint string) time.Duration {
+	switch {
+	case s.NodeTimeoutParity && (endpoint == EndpointInfinite || endpoint == EndpointModelGetAll),
+		s.V1NodeTimeoutParity && (endpoint == EndpointV1Models || endpoint == EndpointV1Images):
+		return max(s.budget(), NodeParityBudget)
+	}
+	return s.budget()
 }
 
 // background is the parent context of every shadow sample; Close cancels it.
@@ -860,8 +1399,13 @@ func (s *Server) panicked(where string, value any, stack []byte) {
 // `canceled` fallback; a panic anywhere in the computation, its errgroup workers included, is counted
 // under where and is the `panic` fallback.
 func (s *Server) computeWithin(parent context.Context, r *http.Request, where string, fn func(context.Context, *http.Request) (*computed, error)) (*computed, error) {
+	return s.computeWithinBudget(parent, r, where, s.budget(), fn)
+}
+
+// computeWithinBudget is computeWithin under budget instead of the request budget.
+func (s *Server) computeWithinBudget(parent context.Context, r *http.Request, where string, budget time.Duration, fn func(context.Context, *http.Request) (*computed, error)) (*computed, error) {
 	var c *computed
-	err := s.within(parent, where, func(ctx context.Context) (err error) {
+	err := s.withinBudget(parent, where, budget, func(ctx context.Context) (err error) {
 		c, err = fn(ctx, r)
 		return err
 	})
@@ -876,7 +1420,11 @@ func (s *Server) computeWithin(parent context.Context, r *http.Request, where st
 // budget, its panic, cancellation and deadline turned into the same fallbacks. An error from within
 // means whatever fn produced must be discarded.
 func (s *Server) within(parent context.Context, where string, fn func(context.Context) error) error {
-	budget := s.budget()
+	return s.withinBudget(parent, where, s.budget(), fn)
+}
+
+// withinBudget is within under budget instead of the request budget.
+func (s *Server) withinBudget(parent context.Context, where string, budget time.Duration, fn func(context.Context) error) error {
 	// One write-back budget for the whole computation: its cache writes, however many caches it
 	// fills in sequence, wait at most one hydrate write bound in total (hydrate.WithWriteBudget).
 	ctx, cancel := context.WithTimeout(hydrate.WithWriteBudget(parent), budget)
@@ -902,7 +1450,26 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.computeFn != nil {
 		fn = s.computeFn
 	}
+	if s.AsPostsMetricsFullWait {
+		inner := fn
+		fn = func(ctx context.Context, r *http.Request) (*computed, error) {
+			return inner(hydrate.WithMetricsFullWait(ctx), r)
+		}
+	}
+	if s.AsPostsHydrateEmptyRetry {
+		inner := fn
+		fn = func(ctx context.Context, r *http.Request) (*computed, error) {
+			return inner(feed.WithHydrateRetry(ctx, s.countHydrateRetry), r)
+		}
+	}
 	s.serve(w, r, EndpointAsPosts, Procedure, nil, fn)
+}
+
+// countHydrateRetry counts one gallery empty-hydrate retry's outcome.
+func (s *Server) countHydrateRetry(outcome string) {
+	if s.Metrics != nil {
+		s.Metrics.HydrateRetry.WithLabelValues(EndpointAsPosts, outcome).Inc()
+	}
 }
 
 // errModelGetAllOff is the `model-getall-off` fallback: the public model.getAll route with
@@ -940,6 +1507,21 @@ func (s *Server) ServeInfiniteHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.computeInfiniteFn != nil {
 		fn = s.computeInfiniteFn
 	}
+	// NodeTimeoutParity: one feed call with the client's whole timeout (the computation runs under
+	// NodeParityBudget, so the request's budget never cuts it short), and a failed call the app answers
+	// with its 503 is that 503 here, as serveFromFeed answers it: the app's procedure never calls the
+	// feed a second time, so no retry is made here either, whole or short.
+	if s.AnswerInfiniteFeedUnavailable && !s.NodeTimeoutParity {
+		// The 503 answered here takes away the app's own feed call after a hand-back, so the second call
+		// is made here instead (feed.WithFeedRetry). Off, the hand-back makes it: no retry here.
+		ctx := feed.WithFeedRetry(r.Context(), s.countFeedRetry)
+		if s.AnswerInfiniteFeedUnavailableNoTime {
+			// Less than one whole call left: a short second call with the time left, then the
+			// hand-back as before if it fails too (feed.WithShortRetry). Off, handed back at once.
+			ctx = feed.WithShortRetry(ctx)
+		}
+		r = r.WithContext(ctx)
+	}
 	s.serve(w, r, EndpointInfinite, ProcedureInfinite, off, fn)
 }
 
@@ -953,7 +1535,13 @@ func (s *Server) bearerOrigin(fn func(context.Context, *http.Request) (*computed
 			return nil, err
 		}
 		if user == nil || !user.APIKey {
-			return nil, fallback.New("origin")
+			// resolveBearer answers no session or an API-key one, so `!user.APIKey` is defensive. A key
+			// that resolved to no session is not isBearerAuth: the app refuses the origin (401).
+			fb := fallback.Safef("origin", "%s", "bearer-no-session")
+			if originRefusedCertain(s.AllowedOrigins, r, false) {
+				return nil, originMalformed(fb)
+			}
+			return nil, fb
 		}
 		return fn(auth.WithResolved(ctx, user, nil), r)
 	}
@@ -1006,7 +1594,7 @@ func (s *Server) serveLabelled(w http.ResponseWriter, r *http.Request, endpoint,
 	if off != nil {
 		err = off
 	} else {
-		switch err = s.apiRequestPolicy(r); {
+		switch r, err = s.trpcRequestPolicy(r); {
 		case err != nil:
 		case AcceptableOrigin(r, s.AllowedOrigins):
 			c, err = s.computeServe(r, endpoint, fn)
@@ -1016,8 +1604,10 @@ func (s *Server) serveLabelled(w http.ResponseWriter, r *http.Request, endpoint,
 			c, err = s.computeServe(r, endpoint, s.bearerOrigin(fn))
 		default:
 			// The app's answer differs by environment and credential (non-production and bearer callers
-			// are accepted, a cookie caller in production is refused): never decided here.
-			err = fallback.New("origin")
+			// are accepted, a cookie caller in production is refused): decided here only for a request
+			// carrying no credential, whose answer in production is the app's 401 (errOriginFor), written
+			// with TRPCAnswerOrigin on.
+			err = s.errOriginFor(r)
 		}
 	}
 	if err == nil {
@@ -1048,6 +1638,9 @@ func (s *Server) serveLabelled(w http.ResponseWriter, r *http.Request, endpoint,
 	if s.answerFeedUnavailable(ctx, span, start, w, endpoint, procedure, trpc.DevalueWrite(r.Context(), nil), err) {
 		return
 	}
+	if s.answerTRPCFixed(ctx, span, start, w, endpoint, procedure, trpc.DevalueWrite(r.Context(), nil), err) {
+		return
+	}
 	if !s.serveFallback(ctx, span, start, endpoint, err) {
 		return
 	}
@@ -1074,20 +1667,27 @@ const (
 
 // handBack hands a public request this service did not answer (err: the fallback, or the compute
 // error) to upstream, the route's Node app. Every public route's hand-back goes through it, so eval
-// mode's stub covers them all: with EvalMode the stub is written and upstream is never called (it may
-// be nil). Otherwise ServedByHeader says the Node app answered (set before the proxy copies the app's
-// headers in, so it is on the proxy's own 502 too) and the request is proxied.
+// mode's stub and the hand-back-off answer cover them all: with EvalMode the stub is written and
+// upstream is never called (it may be nil); with the route's hand-back off, or the request carrying
+// NoHandbackHeader (handBackOff), the explicit 503 is written instead and upstream is never called
+// either (writeHandBackOff). Otherwise ServedByHeader says the Node app answered (set before the proxy
+// copies the app's headers in, so it is on the proxy's own 502 too) and the request is proxied.
 func (s *Server) handBack(upstream http.Handler, w http.ResponseWriter, r *http.Request, endpoint string, err error) {
-	w.Header().Set(ServedByHeader, ServedByNode)
+	reason := fallback.Reason(err)
+	if reason == "" {
+		reason = HandbackReasonError
+	}
 	if s.EvalMode {
-		reason := fallback.Reason(err)
-		if reason == "" {
-			reason = HandbackReasonError
-		}
+		w.Header().Set(ServedByHeader, ServedByNode)
 		w.Header().Set(HandbackReasonHeader, reason)
 		w.WriteHeader(HandbackStatus)
 		return
 	}
+	if s.handBackOff(r, endpoint) {
+		writeHandBackOff(w, r, endpoint, reason)
+		return
+	}
+	w.Header().Set(ServedByHeader, ServedByNode)
 	s.proxyVia(upstream, w, r, endpoint)
 }
 
@@ -1133,9 +1733,37 @@ type ShadowRequest struct {
 	// Upstream is a site-search sample's search-backend response, as Node received it (its 200 body):
 	// the shadow reshapes it rather than asking the backend again (DESIGN.md §18.4).
 	Upstream json.RawMessage `json:"upstream,omitempty"`
-	// SampleRate is the rate the Node sampler took this sample at, after its own limits (0: not sent;
-	// no sampler sends it yet). Read only for the eval capture's weight (EvalCapture.ShadowRate).
+	// SampleRate is the effective rate the Node sampler took this sample at: its configured rate times
+	// the share of selected requests its per-second bucket and in-flight cap admitted for the endpoint
+	// over a recent window (0: not sent, an older sampler). Read only for the eval capture's weight;
+	// a value outside (0, 1] is ignored (sampleRateOr).
 	SampleRate float64 `json:"sampleRate,omitempty"`
+	// CorpusOnly marks a corpus-only sample (FEED_GO_SHADOW_CORPUS_ONLY_RATE, DESIGN.md §19.6 T4): a
+	// credentialed request Node took the credential out of, sent for the eval capture only. It is never
+	// computed or compared, carries no Node answer, and is refused if it still carries a credential
+	// (captureCorpusOnly).
+	CorpusOnly bool `json:"corpusOnly,omitempty"`
+	// Credential is a corpus-only sample's credential class: evalcorpus.CredentialHeader or
+	// evalcorpus.CredentialQuery, exactly (anything else is refused).
+	Credential string `json:"credential,omitempty"`
+	// Source is where the Node app took the sample: ShadowSourceSSR for a page prefetch its
+	// getServerSideProps answered (counted in the feed_go_ssr_shadow_* families); anything else,
+	// absent included, is the /api/trpc sampler's (the feed_go_shadow_* families, as before).
+	Source string `json:"source,omitempty"`
+}
+
+// ShadowSourceSSR is ShadowRequest.Source for a page-prefetch sample.
+const ShadowSourceSSR = "ssr"
+
+// shadowSink is where a shadow sample's comparison is counted, by its Source (read only from the
+// allow-list: ShadowSourceSSR, else the /api/trpc sampler's).
+func (s *Server) shadowSink(req ShadowRequest) compareSink {
+	if req.Source == ShadowSourceSSR {
+		return compareSink{source: SourceSSRShadow, results: s.Metrics.SSRShadowResults, diffs: s.Metrics.SSRShadowDiffs,
+			response: s.Metrics.SSRShadowResponse, viewer: s.Metrics.SSRShadowViewer}
+	}
+	return compareSink{source: SourceShadow, results: s.Metrics.ShadowResults, diffs: s.Metrics.ShadowDiffs,
+		response: s.Metrics.ShadowResponse, viewer: s.Metrics.ShadowViewer}
 }
 
 // ResponseHeaderSetREST marks a sample whose ResponseHeaders are shadow.RESTComparedHeaders.
@@ -1227,7 +1855,30 @@ func (s *Server) shadowHandlerLabelled(w http.ResponseWriter, r *http.Request, e
 		return
 	}
 	var req ShadowRequest
-	if err := json.Unmarshal(body, &req); err != nil || len(req.Node) == 0 {
+	err = json.Unmarshal(body, &req)
+	if err == nil && req.CorpusOnly {
+		// Capture-only: never computed or compared, so no shadow result is counted. Done here rather
+		// than on a goroutine: the viewer is not resolved (a corpus-only request carries no cookie
+		// and no credential, so it is signed out) and Record only strips, signs and queues, so it
+		// costs no I/O. It holds the queue slot (released by defer) and the shutdown registration
+		// (s.shadows, released by this handler's defer) until it returns; a panic is recovered and
+		// counted as the sample goroutine's is, and answered 500.
+		s.endPhase(spanCtx, decode, endpoint, "decode", "ok")
+		code := http.StatusInternalServerError
+		func() {
+			defer func() { <-s.ShadowQueue }()
+			defer func() {
+				if p := recover(); p != nil {
+					s.panicked("eval-capture", p, debug.Stack())
+				}
+			}()
+			code = s.captureCorpusOnly(spanCtx, endpoint, req)
+		}()
+		setOutcome(span, "corpus_only")
+		w.WriteHeader(code)
+		return
+	}
+	if err != nil || len(req.Node) == 0 {
 		s.endPhase(spanCtx, decode, endpoint, "decode", "bad_request")
 		<-s.ShadowQueue
 		setOutcome(span, "bad_request")
@@ -1297,9 +1948,15 @@ func syntheticTRPCRequest(ctx context.Context, req ShadowRequest, procedure stri
 // SyntheticV1Request rebuilds the REST request a v1-images sample describes: its path and raw query
 // string as Node received them, and the forwarded headers. It is marked as a sample (withSampled): its
 // verified-crawler header is the app's own decision, which the response headers read
-// (v1ImagesCompute), as on the model routes.
+// (v1ImagesCompute), as on the model routes. A credential description (SampleCredentialHeader, the
+// Node sampler's FEED_GO_SHADOW_V1_IMAGES_CREDENTIALS) goes on its context, not its headers, where
+// only auth.Resolver.ImagesCredential reads it (V1ImagesBearerAuth).
 func SyntheticV1Request(ctx context.Context, req ShadowRequest) (*http.Request, error) {
-	r, err := http.NewRequestWithContext(withSampled(auth.WithRedactedCredentials(ctx)), http.MethodGet, V1ImagesPath, nil)
+	ctx = withSampled(auth.WithRedactedCredentials(ctx))
+	if v, ok := req.Headers[SampleCredentialHeader]; ok {
+		ctx = auth.WithSampleCredential(ctx, v)
+	}
+	r, err := http.NewRequestWithContext(ctx, http.MethodGet, V1ImagesPath, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1310,6 +1967,9 @@ func SyntheticV1Request(ctx context.Context, req ShadowRequest) (*http.Request, 
 	r.URL = &url.URL{Path: path, RawQuery: req.Input}
 	r.RequestURI = ""
 	for k, v := range req.Headers {
+		if k == SampleCredentialHeader {
+			continue
+		}
 		r.Header.Set(k, v)
 	}
 	if h := req.Headers["host"]; h != "" {
@@ -1320,7 +1980,6 @@ func SyntheticV1Request(ctx context.Context, req ShadowRequest) (*http.Request, 
 
 func (s *Server) compare(ctx context.Context, endpoint string, req ShadowRequest) {
 	build, computeFn := SyntheticRequest, s.compute
-	compareFn, classify := shadow.Compare, shadow.Classify
 	if s.computeFn != nil {
 		computeFn = s.computeFn
 	}
@@ -1328,47 +1987,48 @@ func (s *Server) compare(ctx context.Context, endpoint string, req ShadowRequest
 	case EndpointV1Images:
 		// The public route's compute, with the headers it writes (v1ImagesCompute; computeV1Fn in tests).
 		build, computeFn = SyntheticV1Request, s.v1ImagesCompute(false)
-		// `modelVersionIds` compared as a multiset (shadow.CompareV1Images).
-		compareFn, classify = shadow.CompareV1Images, shadow.ClassifyJSON
 	case EndpointInfinite:
-		// The superjson envelope, as for the gallery; classified by image id (a flat page).
 		build, computeFn = SyntheticInfiniteRequest, s.computeInfinite
-		classify = trpcClassify(endpoint)
 		if s.computeInfiniteFn != nil {
 			computeFn = s.computeInfiniteFn
 		}
 	case EndpointModelGetAll:
-		// The superjson envelope, as for the gallery; classified by model id (a flat page).
 		build, computeFn = SyntheticModelGetAllRequest, s.computeModelGetAll
-		classify = trpcClassify(endpoint)
 		if s.computeModelsFn != nil {
 			computeFn = s.computeModelsFn
 		}
 	}
-	if b, c, cl, ok := s.v1ModelsRoute(endpoint); ok {
-		build, computeFn, compareFn, classify = b, c, shadow.CompareJSON, cl
+	if b, c, ok := s.v1ModelsRoute(endpoint); ok {
+		build, computeFn = b, c
 	}
-	if b, c, cl, ok := s.associatedRoute(endpoint); ok {
-		build, computeFn, classify = b, c, cl
+	if b, c, ok := s.associatedRoute(endpoint); ok {
+		build, computeFn = b, c
 	}
-	if b, c, cl, ok := s.searchRoute(endpoint); ok {
-		build, computeFn, compareFn, classify = b, c, shadow.CompareJSON, cl
+	if b, c, ok := s.searchRoute(endpoint); ok {
+		build, computeFn = b, c
 	}
+	// How the two answers are compared: the one selection the parity replay and the eval harness make
+	// too (CompareSelection).
+	sel := CompareSelection(endpoint)
 	span := trace.SpanFromContext(ctx)
 	// The sample's credential is the sampler's placeholder, never a key: the compute's Resolve reads
 	// the marker off this context (auth.WithRedactedCredentials).
 	ctx = auth.WithRedactedCredentials(ctx)
 	// The eval capture reads the viewer the compute resolves (nil observer with the capture off).
 	ctx, viewer := s.observeViewer(ctx)
+	sink := s.shadowSink(req)
 	r, err := build(ctx, req)
 	if err != nil {
 		setOutcome(span, "bad_request")
-		s.Metrics.ShadowResults.WithLabelValues(endpoint, "bad_request").Inc()
+		sink.results.WithLabelValues(endpoint, "bad_request").Inc()
 		return
 	}
 	start := time.Now()
 	phase := s.startPhase()
 	c, err := s.computeWithin(ctx, r, "shadow", computeFn)
+	// Site search: what the public route would have done with the request, by the compute's final
+	// outcome (the budget's deadline, a cancellation and a panic included).
+	s.observeSearchServable(endpoint, r, err)
 	if err != nil {
 		if reason := fallback.Reason(err); reason != "" {
 			s.endPhase(ctx, phase, endpoint, "compute", "fallback")
@@ -1385,7 +2045,7 @@ func (s *Server) compare(ctx context.Context, endpoint string, req ShadowRequest
 			if span.IsRecording() {
 				span.SetAttributes(attrShadowResult.String(result))
 			}
-			s.Metrics.ShadowResults.WithLabelValues(endpoint, result).Inc()
+			sink.results.WithLabelValues(endpoint, result).Inc()
 			tracing.Observe(ctx, s.Metrics.Duration.WithLabelValues(endpoint, "shadow", "fallback"), time.Since(start).Seconds())
 			s.captureShadow(ctx, endpoint, req, r, viewer, compareOutcome{result: result, reason: reason})
 			return
@@ -1393,7 +2053,7 @@ func (s *Server) compare(ctx context.Context, endpoint string, req ShadowRequest
 		s.endPhase(ctx, phase, endpoint, "compute", "error")
 		setOutcome(span, "error")
 		s.Metrics.Requests.WithLabelValues(endpoint, "shadow", "error").Inc()
-		s.Metrics.ShadowResults.WithLabelValues(endpoint, "go_error").Inc()
+		sink.results.WithLabelValues(endpoint, "go_error").Inc()
 		s.noteError(ctx, slog.LevelWarn, "shadow compute failed", "shadow", endpoint, err)
 		s.captureShadow(ctx, endpoint, req, r, viewer, compareOutcome{result: "go_error"})
 		return
@@ -1412,10 +2072,9 @@ func (s *Server) compare(ctx context.Context, endpoint string, req ShadowRequest
 	s.Metrics.Requests.WithLabelValues(endpoint, "shadow", served).Inc()
 	tracing.Observe(ctx, s.Metrics.Duration.WithLabelValues(endpoint, "shadow", served), time.Since(start).Seconds())
 	phase = s.startPhase()
-	sink := compareSink{source: SourceShadow, results: s.Metrics.ShadowResults, diffs: s.Metrics.ShadowDiffs, response: s.Metrics.ShadowResponse}
 	// The phase ends once compared, before the result is counted (a reader of the result then sees
 	// the phase).
-	out := s.compareAnswer(ctx, endpoint, sink, c, req.Node, req.ResponseHeaders, req.ResponseHeaderSet, compareFn, classify,
+	out := s.compareAnswer(ctx, sel, sink, c, req.Node, req.ResponseHeaders, req.ResponseHeaderSet,
 		func(ok bool) {
 			outcome := "ok"
 			if !ok {
@@ -1436,31 +2095,26 @@ type compareOutcome struct {
 }
 
 // compareSink is where one comparison is counted: the comparison families curried with its source
-// (shadow: a Node sample; serve-parity: a replay of a served answer, serveparity.go).
+// (shadow: a Node sample; serve-parity: a replay of a served answer, serveparity.go), or the
+// feed_go_ssr_shadow_* families (ssr-shadow: a page-prefetch sample). viewer is the per-viewer-class
+// body family (nil: not counted per class, as for serve-parity).
 type compareSink struct {
 	source                   string
 	results, diffs, response *prometheus.CounterVec
+	viewer                   *prometheus.CounterVec
 }
 
-// trpcClassify is the classifier of a tRPC endpoint's superjson envelope: the gallery's posts
-// (shadow.Classify), or a flat page classified by item id (image.getInfinite, model.getAll).
-func trpcClassify(endpoint string) func(*shadow.Report, []byte, []byte) string {
-	switch endpoint {
-	case EndpointInfinite, EndpointModelGetAll:
-		return shadow.ClassifyFlat
-	}
-	return shadow.Classify
-}
-
-// compareAnswer compares Go's answer c with Node's (node; nodeHeaders, nil = not sent) and counts the
-// result, the differing categories and the header comparison into sink, and returns them. It is the
-// one comparison both the shadow sample and the serve-side parity replay run. The two bodies that
-// cannot be compared are result bad_request. compared (nil = none) runs once the comparison is done
-// (ok false: bad_request), before the result is counted.
-func (s *Server) compareAnswer(ctx context.Context, endpoint string, sink compareSink, c *computed, node []byte, nodeHeaders map[string]string, headerSet string,
-	compareFn func([]byte, []byte) (*shadow.Report, error), classify func(*shadow.Report, []byte, []byte) string, compared func(ok bool)) compareOutcome {
+// compareAnswer compares Go's answer c with Node's (node; nodeHeaders, nil = not sent) by sel
+// (CompareSelection of the endpoint) and counts the result, the differing categories and the header
+// comparison into sink, and returns them. It is the one comparison both the shadow sample and the
+// serve-side parity replay run. The two bodies that cannot be compared are result bad_request.
+// compared (nil = none) runs once the comparison is done (ok false: bad_request), before the result
+// is counted.
+func (s *Server) compareAnswer(ctx context.Context, sel Selection, sink compareSink, c *computed, node []byte, nodeHeaders map[string]string, headerSet string,
+	compared func(ok bool)) compareOutcome {
+	endpoint := sel.Endpoint
 	span := trace.SpanFromContext(ctx)
-	report, err := compareFn(c.payload, node)
+	report, err := sel.Compare(c.payload, node)
 	if err != nil {
 		if compared != nil {
 			compared(false)
@@ -1468,7 +2122,7 @@ func (s *Server) compareAnswer(ctx context.Context, endpoint string, sink compar
 		sink.results.WithLabelValues(endpoint, "bad_request").Inc()
 		return compareOutcome{result: "bad_request"}
 	}
-	result := classify(report, c.payload, node)
+	result := sel.Classify(report, c.payload, node)
 	if c.trivial && result == "match" {
 		// A trivial answer that differs is still counted as the diff it is (fields, membership, …).
 		result = "match_empty"
@@ -1487,24 +2141,18 @@ func (s *Server) compareAnswer(ctx context.Context, endpoint string, sink compar
 		// JSON.stringify text (v1ImagesCompute): nothing to compare.
 		sink.response.WithLabelValues(endpoint, "uncompared").Inc()
 	default:
-		goHeaders, names := trpc.ResultHeaders(c.ttl), shadow.ComparedHeaders
-		if isRESTEndpoint(endpoint) {
+		goHeaders := trpc.ResultHeaders(c.ttl)
+		if sel.REST {
 			// The REST routes: the headers the public route writes (v1models_serve.go, v1images_serve.go).
 			goHeaders = v1models.HeaderMap(c.headers)
-			if headerSet == ResponseHeaderSetREST {
-				names = shadow.RESTComparedHeaders
-				if endpoint == EndpointSearch {
-					names = SearchComparedHeaders
-				}
-			}
 		}
-		respDiffs = shadow.CompareResponseHeaders(goHeaders, nodeHeaders, names)
+		respDiffs = shadow.CompareResponseHeaders(goHeaders, nodeHeaders, sel.HeaderNames(headerSet))
 		respResult = "match"
 		if len(respDiffs) > 0 {
 			respResult = "mismatch"
 		}
 		sink.response.WithLabelValues(endpoint, respResult).Inc()
-		if c.viewerClass != "" && sink.source == SourceShadow && isFeedViewerEndpoint(endpoint) {
+		if c.viewerClass != "" && sink.source == SourceShadow && hasViewerResponseClass(endpoint) {
 			// Who may cache the answer differs by viewer (signed out: the edge), so the headers'
 			// result is read per class too.
 			s.Metrics.ShadowResponseViewer.WithLabelValues(endpoint, c.viewerClass, respResult).Inc()
@@ -1517,8 +2165,8 @@ func (s *Server) compareAnswer(ctx context.Context, endpoint string, sink compar
 		span.SetAttributes(attrShadowResult.String(result))
 	}
 	sink.results.WithLabelValues(endpoint, result).Inc()
-	if c.viewerClass != "" && sink.source == SourceShadow {
-		s.Metrics.ShadowViewer.WithLabelValues(endpoint, c.viewerClass, result).Inc()
+	if c.viewerClass != "" && sink.viewer != nil {
+		sink.viewer.WithLabelValues(endpoint, c.viewerClass, result).Inc()
 	}
 	diffs := make([]shadow.Diff, 0, len(report.Diffs)+len(respDiffs))
 	diffs = append(diffs, report.Diffs...)

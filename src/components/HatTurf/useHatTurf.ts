@@ -144,7 +144,8 @@ export function useTurfGate(enabled = true) {
   const features = useFeatureFlags();
   const definition = usePlayableEventDecoration(
     'Image',
-    enabled && !!user && (!!features.hatTurfImageDetail || !!features.hatTurfFeedCard)
+    enabled && !!user && (!!features.hatTurfImageDetail || !!features.hatTurfFeedCard),
+    'play'
   );
   const event = definition?.event;
   const { data: stock } = trpc.hatTurf.getStock.useQuery(

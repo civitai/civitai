@@ -4,6 +4,7 @@ import { freshPglite } from '../../../test/pglite';
 import {
   DEFERRED_BLOCK_EFFECT_TABLE_SQL,
   SET_ASIDE_TABLE_SQL,
+  TEXT_SCAN_HOLD_TABLE_SQL,
 } from '../../../test/held-image-tables';
 import { Kysely } from 'kysely';
 import { REDIS_KEYS } from '@civitai/redis';
@@ -78,7 +79,7 @@ CREATE TABLE "Image" (
   "type" TEXT,
   "needsReview" TEXT,
   "blockedFor" TEXT,
-  "ingestion" TEXT,
+  "ingestion" TEXT NOT NULL DEFAULT 'Pending',
   "metadata" JSONB,
   "pHash" BIGINT,
   "postId" INTEGER,
@@ -89,6 +90,7 @@ CREATE TABLE "Image" (
   "nsfwLevelLocked" BOOLEAN NOT NULL DEFAULT FALSE
 );
 ${SET_ASIDE_TABLE_SQL}
+${TEXT_SCAN_HOLD_TABLE_SQL}
 ${DEFERRED_BLOCK_EFFECT_TABLE_SQL}
 CREATE TABLE "CollectionItem" ("imageId" INTEGER);
 CREATE TABLE "CsamReport" (
@@ -220,14 +222,14 @@ describe('moderator writes that change a custom thumbnail', () => {
   });
 
   it('updateImageNsfwLevel evicts the parent video entry', async () => {
-    await updateImageNsfwLevel({ id: THUMBNAIL_ID, nsfwLevel: 16, userId: 1 });
+    await updateImageNsfwLevel({ csamReview: true, id: THUMBNAIL_ID, nsfwLevel: 16, userId: 1 });
 
     expect(bustedKeys()).toContain(key(VIDEO_ID));
     expect(reindexed()).toEqual([VIDEO_ID]);
   });
 
   it('acceptImage evicts the parent video entry', async () => {
-    await acceptImage({ imageId: THUMBNAIL_ID, userId: 1 });
+    await acceptImage({ csamReview: true, imageId: THUMBNAIL_ID, userId: 1 });
 
     expect(bustedKeys()).toContain(key(VIDEO_ID));
     expect(reindexed()).toEqual([VIDEO_ID]);
@@ -248,7 +250,7 @@ describe('updateImageNsfwLevel and the post gallery caches', () => {
     await db.query(`UPDATE "Image" SET "postId" = 42 WHERE "id" = $1`, [PLAIN_IMAGE_ID]);
     vi.mocked(bustPostGalleryCaches).mockClear();
 
-    await updateImageNsfwLevel({ id: PLAIN_IMAGE_ID, nsfwLevel: 16, userId: 1 });
+    await updateImageNsfwLevel({ csamReview: true, id: PLAIN_IMAGE_ID, nsfwLevel: 16, userId: 1 });
 
     expect(bustPostGalleryCaches).toHaveBeenCalledWith([42]);
   });

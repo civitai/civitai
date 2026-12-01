@@ -26,6 +26,8 @@ vi.mock('~/server/services/user.service', async (importOriginal) => ({
 
 import { getPostResourcesHandler } from '~/server/controllers/post.controller';
 import { dbRead } from '~/server/db/client';
+import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { ApiKeyType } from '~/shared/utils/prisma/enums';
 
 const POST_ID = 9;
 const OWNER = 5;
@@ -52,11 +54,19 @@ function postIs(state: { published?: boolean; private?: boolean }) {
   });
 }
 
-async function resourcesFor(user: User) {
+// A personal key with only a read scope: it carries neither the owner's view nor a moderator's.
+const NARROW_KEY = {
+  apiKeyId: 1,
+  apiKeyType: ApiKeyType.User,
+  subject: { type: 'apiKey', id: 1 },
+  tokenScope: TokenScope.MediaRead,
+};
+
+async function resourcesFor(user: User, credential: object = {}) {
   try {
     return await getPostResourcesHandler({
       input: { id: POST_ID },
-      ctx: { user } as never,
+      ctx: { user, ...credential } as never,
     });
   } catch (e) {
     if ((e as TRPCError).code === 'NOT_FOUND') return 'NOT_FOUND';
@@ -103,12 +113,25 @@ describe('post.getResources visibility', () => {
     expect(mockGetPostResources).toHaveBeenCalledWith({
       id: POST_ID,
       userId: OWNER,
-      isModerator: undefined,
+      isModerator: false,
     });
     expect(mockGetPostResources).toHaveBeenCalledWith({
       id: POST_ID,
       userId: MOD!.id,
       isModerator: true,
+    });
+  });
+
+  it.each([
+    ['owner', SELF],
+    ['moderator', MOD],
+  ])("a %s's narrow-scope key reads the published post's resources as no one", async (_, user) => {
+    postIs({});
+    expect(await resourcesFor(user, NARROW_KEY)).toEqual([LORA]);
+    expect(mockGetPostResources).toHaveBeenCalledWith({
+      id: POST_ID,
+      userId: undefined,
+      isModerator: undefined,
     });
   });
 

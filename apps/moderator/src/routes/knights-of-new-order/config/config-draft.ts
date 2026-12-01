@@ -61,6 +61,11 @@ export const NUMBER_ROWS: Record<NumberKey, { unit: string; percent?: true; desc
       unit: 'days',
       description: 'A question nobody has answered for this long is closed.',
     },
+    yesNoReportThreshold: {
+      unit: 'players',
+      description:
+        'Players who must report a question before it stops being served to anyone and waits for a moderator in Trials, Questions, Reported.',
+    },
     harvestHiddenCheckShare: {
       unit: '%',
       percent: true,
@@ -82,6 +87,15 @@ type ToggleOption = { value: ToggleChoice; label: string };
 
 /** Positive labels, the Knights default first. `on`/`off` are the stored boolean (true/false), whatever the label says. */
 export const TOGGLE_ROWS: Record<ToggleKey, { description: string; options: ToggleOption[] }> = {
+  yesNoPlayerDefault: {
+    description:
+      'Whether players who never touched the questions switch in Knights settings get yes/no questions. Default follows KNIGHTS_YESNO_PLAYER_DEFAULT, which is off unless set to on. A player\'s own choice always wins.',
+    options: [
+      { value: 'default', label: 'Default' },
+      { value: 'on', label: 'On' },
+      { value: 'off', label: 'Off' },
+    ],
+  },
   apprenticeSmites: {
     description: 'Too many wrong answers earn an Acolyte a smite.',
     options: [

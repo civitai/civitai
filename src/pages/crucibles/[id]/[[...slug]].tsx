@@ -42,6 +42,7 @@ import {
   CRUCIBLE_PRIZE_BUZZ_TYPE,
   areCrucibleEntriesClosed,
   getCrucibleEntriesCloseAt,
+  isCrucibleTrackModel,
 } from '~/utils/crucible-helpers';
 import { Flags } from '~/shared/utils/flags';
 import type { CrucibleBuzzType } from '~/components/Crucible/crucible-create-form';
@@ -50,6 +51,7 @@ import { trpc } from '~/utils/trpc';
 import { env } from '~/env/client';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { useHiddenPreferencesContext } from '~/components/HiddenPreferences/HiddenPreferencesProvider';
 import { requiresEmailVerification } from '~/server/common/email-verification-gate';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { CrucibleHeader } from '~/components/Crucible/CrucibleHeader';
@@ -57,6 +59,8 @@ import { openCrucibleOwnerRemoveEntryModal } from '~/components/Crucible/Crucibl
 import { PrizeClaimBanner } from '~/components/Prize/PrizeClaimBanner';
 import { CrucibleLeaderboard } from '~/components/Crucible/CrucibleLeaderboard';
 import { CrucibleRulesPanel } from '~/components/Crucible/CrucibleRulesPanel';
+import { CrucibleStartingImagesEditor } from '~/components/Crucible/CrucibleStartingImagesEditor';
+import { CrucibleStartingImagesStrip } from '~/components/Crucible/CrucibleStartingImagesStrip';
 import { CrucibleDiscussion } from '~/components/Crucible/CrucibleDiscussion';
 import { CrucibleEventTagsPanel } from '~/components/Crucible/CrucibleEventTagsPanel';
 import { CrucibleTakeDownPanel } from '~/components/Crucible/CrucibleTakeDownPanel';
@@ -71,6 +75,8 @@ import { EligibleModelsList } from '~/components/EligibleModels/EligibleModelsLi
 import {
   CRUCIBLE_ENTRIES_CLOSED_MESSAGE,
   crucibleRankingsAreFinal,
+  hasCrucibleStarted,
+  type CrucibleStartingImageMode,
 } from '~/shared/constants/crucible.constants';
 import {
   CrucibleIngestionStatus,
@@ -97,6 +103,7 @@ import { generationFormStore } from '~/store/generation-form.store';
 import { RESTRICTED_IMAGE_REASON } from '~/shared/utils/restricted-image';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { dialogStore } from '~/components/Dialog/dialogStore';
+import { crucibleDescriptionToPlainText } from '~/components/Crucible/crucible-description-markdown';
 
 const querySchema = z.object({
   id: z.coerce.number(),
@@ -124,6 +131,7 @@ const CANCEL_CRUCIBLE_DIALOG_ID = 'cancel-crucible';
 function CrucibleDetailPage({ id }: InferGetServerSidePropsType<typeof getServerSideProps>) {
   const router = useRouter();
   const currentUser = useCurrentUser();
+  const { blockRelations } = useHiddenPreferencesContext();
   const features = useFeatureFlags();
   const entryBuzzType = getCrucibleEntryBuzzType(!!features.isGreen);
   const queryUtils = trpc.useUtils();
@@ -448,7 +456,9 @@ function CrucibleDetailPage({ id }: InferGetServerSidePropsType<typeof getServer
         nsfw={isOffDomain}
         meta={{
           title: `${crucible.name} | Civitai Crucible`,
-          description: crucible.description ?? undefined,
+          description: crucible.description
+            ? crucibleDescriptionToPlainText(crucible.description)
+            : undefined,
           canonical: `${env.NEXT_PUBLIC_BASE_URL}${getCrucibleUrl(crucible.id, crucible.name)}`,
         }}
       >
@@ -471,6 +481,7 @@ function CrucibleDetailPage({ id }: InferGetServerSidePropsType<typeof getServer
             user: crucible.user,
             image: crucible.image,
             heroImage: crucible.heroImage,
+            bannerAbove: crucible.bannerAbove,
             _count: crucible._count,
             paidEntryCount,
             entrantCount: crucible.entrantCount,
@@ -486,6 +497,7 @@ function CrucibleDetailPage({ id }: InferGetServerSidePropsType<typeof getServer
             entries={podiumEntries}
             prizeWinners={crucible.prizeWinners}
             buzzType={CRUCIBLE_PRIZE_BUZZ_TYPE}
+            blockRelations={blockRelations}
           />
         )}
 
@@ -535,6 +547,7 @@ function CrucibleDetailPage({ id }: InferGetServerSidePropsType<typeof getServer
                 showUserEntries={!!currentUser}
                 currentUserId={currentUser?.id}
                 maxUserEntries={maxUserEntries}
+                blockRelations={blockRelations}
               />
             </div>
 
@@ -701,6 +714,12 @@ function CrucibleDetailPage({ id }: InferGetServerSidePropsType<typeof getServer
                     visible: crucible.allowedBaseModels.length > 0,
                   },
                   {
+                    label: 'Model Not Detected?',
+                    value:
+                      'Made it off-site? Add the model you used to your post with + Resource, then enter',
+                    visible: allowedResources.length > 0 || crucible.allowedBaseModels.length > 0,
+                  },
+                  {
                     label: 'Total Entry Cap',
                     value: `${numberWithCommas(crucible.maxTotalEntries ?? 0)} entries`,
                     visible: !!crucible.maxTotalEntries,
@@ -730,7 +749,33 @@ function CrucibleDetailPage({ id }: InferGetServerSidePropsType<typeof getServer
                   },
                   { label: 'Ties', value: 'The earlier entry ranks higher' },
                 ]}
-              />
+              >
+                {crucible.startingImageMode && (
+                  <CrucibleStartingImagesStrip
+                    crucibleId={crucible.id}
+                    canEdit={
+                      canSubmitEntries &&
+                      !entriesClosed &&
+                      !isCreator &&
+                      !allEntriesUsed &&
+                      !currentUser?.muted
+                    }
+                    requiredVersionIds={allowedResources}
+                  />
+                )}
+              </CrucibleRulesPanel>
+
+              {features.crucibleStartingImages && canEdit && crucible.managedStartingImages && (
+                <CrucibleStartingImagesEditor
+                  // Remount on a saved change so the draft starts from what the server holds.
+                  key={crucible.managedStartingImages.map((image) => image.id).join(',')}
+                  crucibleId={crucible.id}
+                  images={crucible.managedStartingImages}
+                  mode={crucible.startingImageMode as CrucibleStartingImageMode | null}
+                  started={hasCrucibleStarted(crucible)}
+                  isModerator={isModerator}
+                />
+              )}
 
               {isModerator && <CrucibleEventTagsPanel crucibleId={crucible.id} />}
 
@@ -816,6 +861,7 @@ const getSubmitEntryProps = (crucible: CrucibleDetail, entryBuzzType: CrucibleBu
   maxClipSeconds: crucible.maxClipSeconds,
   requiresResources:
     Array.isArray(crucible.allowedResources) && crucible.allowedResources.length > 0,
+  hasStartingImages: !!crucible.startingImageMode,
   allowedBaseModels: crucible.allowedBaseModels,
   startAt: crucible.startAt,
   endAt: crucible.endAt,
@@ -887,15 +933,15 @@ function CrucibleReviewNotice({
   );
 }
 
-function useGeneratableVersionIds(versionIds: number[]) {
+function useGeneratableVersions(versionIds: number[]) {
   const { data: resources } = trpc.generation.getResourceDataByIds.useQuery(
     { ids: versionIds },
     { enabled: versionIds.length > 0 }
   );
-  return new Set(
+  return new Map(
     resources
       ?.filter((resource) => resource.canGenerate || resource.substitute?.canGenerate)
-      .map((resource) => resource.id)
+      .map((resource) => [resource.id, resource.baseModel])
   );
 }
 
@@ -907,19 +953,30 @@ function GenerateEntryButton({
   contentType: MediaType;
   requiredVersionIds: number[];
 }) {
-  const generatable = useGeneratableVersionIds(requiredVersionIds);
+  const generatable = useGeneratableVersions(requiredVersionIds);
   const generatableIds = requiredVersionIds.filter((id) => generatable.has(id));
   if (requiredVersionIds.length > 0 && !generatableIds.length) return null;
 
-  return (
+  // The generator takes its mode from the preselected (first) model, so that model picks the label.
+  const isTrack = isCrucibleTrackModel(contentType, generatable.get(generatableIds[0]));
+  const button = (
     <Button
       variant="filled"
       fullWidth
       leftSection={<IconBrush size={16} />}
       onClick={() => openCrucibleGenerator(contentType, generatableIds)}
     >
-      Generate an entry
+      {isTrack ? 'Make your track' : 'Generate an entry'}
     </Button>
+  );
+  if (!isTrack) return button;
+  return (
+    <div>
+      {button}
+      <Text size="xs" c="dimmed" ta="center" mt={4}>
+        Then post a video of it and add the model with + Resource.
+      </Text>
+    </div>
   );
 }
 
@@ -1024,7 +1081,7 @@ function EligibleModelsPanel({
     id: crucibleId,
     browsingLevel,
   });
-  const generatable = useGeneratableVersionIds(versionIds);
+  const generatable = useGeneratableVersions(versionIds);
   const missing = isLoading ? 0 : versionIds.length - models.length;
 
   return (

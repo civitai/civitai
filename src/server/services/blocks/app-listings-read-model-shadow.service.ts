@@ -62,6 +62,7 @@ import { rateLimited } from '~/server/utils/shadow-sampler';
 import { withTimeoutFallback } from '~/server/utils/timeout-helpers';
 import { CACHED_FLAG_GATE_REFRESH_MS } from '~/server/utils/cached-flag-gate';
 import { isAppSubListingId, isSubListingCard } from '~/shared/constants/app-sub-listing.constants';
+import { redactPrivateMediaText } from '~/server/services/apps/shared-private-media-urls';
 
 /** What the `app-listings-read-model` flag says to do with a store grid or REST list page. */
 export type ReadModelMode = 'database' | 'shadow' | 'serve';
@@ -368,8 +369,9 @@ export function servedSubListingCardOf(card: ReadModelSubListingCard): SubListin
   return {
     cardType: 'sub-listing',
     id: card.id,
-    name: card.name,
-    tagline: card.tagline,
+    // As the store's own hydration reads them (`subListingRowForReaders`).
+    name: redactPrivateMediaText(card.name),
+    tagline: redactPrivateMediaText(card.tagline),
     kind: card.kind,
     category: card.category,
     contentRating: card.contentRating,
@@ -629,7 +631,11 @@ export type ListingsShadowDeps = {
   /** `decodeListingCursor`. */
   decodeCursor: (cursor: string | undefined) => DecodedDbCursor | Promise<DecodedDbCursor>;
   /** `encodeListingCursor`. */
-  encodeCursor: (sortKey: string, id: string, mean?: number) => string | Promise<string>;
+  encodeCursor: (
+    sortKey: string,
+    id: string,
+    mean?: number
+  ) => string | undefined | Promise<string | undefined>;
   /** `listAvailableListings`: the database page a served page is compared with. */
   dbPage: (input: ListAppListingsInput, opts: ListAvailableListingsOpts) => Promise<ListingPage>;
   /** `listStoreListingsBySlugs`: what the database shows this viewer of `slugs`. */

@@ -129,6 +129,23 @@ describe('articles search index', () => {
     expect(record).toHaveProperty('cover', null);
   });
 
+  it.each(['NotFound', 'Pending', 'Error'])(
+    '🔴 clears the legacy cover key of an article whose cover is %s',
+    async (ingestion) => {
+      const [record] = await recordsOf({
+        articles: [
+          article({
+            coverImage: { ...image(10, 1), ingestion },
+            bannerImage: null,
+            cover: 'key-10',
+          }),
+        ],
+        cosmetics: {},
+      });
+      expect(record).toHaveProperty('cover', null);
+    }
+  );
+
   it('keeps the legacy cover key of an article whose cover is shown (control)', async () => {
     const [record] = await recordsOf({
       articles: [article({ coverImage: image(10, 4), bannerImage: null, cover: 'key-10' })],
@@ -165,6 +182,36 @@ describe('articles search index', () => {
       cosmetics: {},
     });
     expect(record?.coverImage).toMatchObject({ id: 10 });
+  });
+
+  it('indexes a served cover without the rule keys in its metadata', async () => {
+    const cover = {
+      ...image(10, 1),
+      metadata: {
+        width: 1,
+        ruleId: 'rule-csam-1',
+        ruleReason: 'csam hold',
+        blockPublishedAppId: 7,
+      },
+    };
+    const [record] = await recordsOf({
+      articles: [article({ coverImage: cover, bannerImage: null })],
+      cosmetics: {},
+    });
+    expect(record?.coverImage).toMatchObject({ id: 10, metadata: { width: 1 } });
+    expect(JSON.stringify(record?.coverImage)).not.toMatch(
+      /csam|ruleId|ruleReason|blockPublishedAppId/i
+    );
+  });
+
+  it('leaves out a banner-only article whose scanned banner carries a block reason', async () => {
+    const records = await recordsOf({
+      articles: [
+        article({ coverImage: null, bannerImage: { ...image(11, 1), blockedFor: 'moderated' } }),
+      ],
+      cosmetics: {},
+    });
+    expect(records).toEqual([]);
   });
 
   it('leaves out a banner-only article whose banner awaits review', async () => {

@@ -42,15 +42,13 @@ import { CosmeticSample } from '~/components/Shop/CosmeticSample';
 import { useCFImageUpload } from '~/hooks/useCFImageUpload';
 import { constants } from '~/server/common/constants';
 
-import {
-  Form,
-  InputDatePicker,
-  InputNumber,
-  InputRTE,
-  InputSwitch,
-  InputText,
-  useForm,
-} from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputDatePicker } from '~/libs/form/inputs/InputDatePicker';
+import { InputNumber } from '~/libs/form/inputs/InputNumber';
+import { InputRTE } from '~/libs/form/inputs/InputRTE';
+import { InputSwitch } from '~/libs/form/inputs/InputSwitch';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { useForm } from '~/libs/form/hooks/useForm';
 import type { CosmeticShopItemMeta } from '~/server/schema/cosmetic-shop.schema';
 import { upsertCosmeticShopItemInput } from '~/server/schema/cosmetic-shop.schema';
 import type { GetPaginatedCosmeticsInput } from '~/server/schema/cosmetic.schema';
@@ -96,6 +94,7 @@ const cosmeticTypeOptions: { value: CosmeticType; label: string }[] = [
   { value: CosmeticType.NamePlate, label: 'Name Plate' },
   { value: CosmeticType.Sticker, label: 'Sticker' },
   { value: CosmeticType.CardDecoration, label: 'Creator Card Glow' },
+  { value: CosmeticType.SidebarBackground, label: 'Profile Sidebar Background' },
 ];
 
 const cosmeticSourceOptions: { value: CosmeticSource; label: string }[] = [
@@ -111,6 +110,7 @@ const isImageBasedCosmeticType = (type: CosmeticType) =>
   type === CosmeticType.ProfileDecoration ||
   type === CosmeticType.ContentDecoration ||
   type === CosmeticType.ProfileBackground ||
+  type === CosmeticType.SidebarBackground ||
   type === CosmeticType.Sticker;
 
 /**
@@ -213,7 +213,7 @@ const NewCosmeticInlineCreator = ({ onCreated }: { onCreated: (cosmeticId: numbe
       data = { url: imageId, animated };
     } else if (type === CosmeticType.ContentDecoration) {
       data = { url: imageId };
-    } else if (type === CosmeticType.ProfileBackground) {
+    } else if (type === CosmeticType.ProfileBackground || type === CosmeticType.SidebarBackground) {
       data = { url: imageId, type: MediaType.image };
     } else if (type === CosmeticType.Sticker) {
       data = { url: imageId, slug, animated };

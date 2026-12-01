@@ -3,6 +3,10 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as Revocation from '~/server/services/user-token-revocation.service';
 import type * as ApiKeyService from '~/server/services/api-key.service';
 
+vi.mock('~/server/db/kyselyDb', async () =>
+  (await import('~/__tests__/mocks/no-ledger-kysely')).noLedgerKyselyDb()
+);
+
 // A banned or deleted account's API keys and OAuth tokens must stop working everywhere, including
 // in the orchestrator's auth cache. `revokeUserTokens` does that and is covered on its own; this
 // pins that every ban and deletion reaches it.
@@ -95,9 +99,11 @@ describe('banning revokes the account’s API tokens', () => {
       (args: { data: { meta: Record<string, unknown> } }) => Promise<{ count: number }>
     >(async () => ({ count: 1 }));
     dbMock.dbWrite.user.findUnique.mockResolvedValue(account(null) as never);
-    dbMock.dbWrite.$transaction.mockImplementation((async (fn: (tx: unknown) => unknown) =>
+    dbMock.dbWrite.$transaction.mockImplementationOnce((async (fn: (tx: unknown) => unknown) =>
       fn({
+        $queryRawUnsafe: async () => [],
         user: {
+          findUnique: async () => account(null),
           updateMany,
           findUniqueOrThrow: async () => account(new Date()),
         },

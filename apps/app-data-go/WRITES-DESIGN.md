@@ -614,7 +614,10 @@ Answer: **no, not without routing**. The fix:
 is a snapshot read from the store at that moment (`DESIGN.md:30-36`), holding every committed write and
 carrying heads that meet any earlier floor. A block token whose one exchange was spent on the dead
 replica cannot open a stream: the read answers `401 block_token_spent`, and the SDK gets a fresh block
-token from its host and retries once.
+token from its host and retries once. With the shared cache on ([CACHE-DESIGN.md](CACHE-DESIGN.md)) the
+exchanges and each private stream's snapshot survive it (the overlays do not, and need not): a block
+token is not spent again, and a private stream resumes from its snapshot, answered only once the
+adapter's first poll since is in.
 
 **The contract a client may rely on:** a write acknowledged by this service is in the store; a read
 through this service on the same token afterwards returns it (with the floors, also after routing
@@ -867,6 +870,12 @@ On this service (no label carries a token, user, app, collection or key, as the 
 - `app_data_level_stream_records{bit}` against its bound, and `app_data_streams_open` against
   `MAX_STREAMS` (the alerts above);
 - `app_data_signed_out_reads_total{outcome}`;
+- `app_data_shared_refusals_total{reason}`: shared and signed-out reads answered `401`/`503` instead of
+  documents, by a fixed reason set (`metrics.SharedRefusalReasons`: the answer's code, with
+  `viewer_refused`, `block_mismatch`, `block_token_refused` and `signed_out_busy` naming causes whose
+  codes are shared or vague; a reason outside the set counts as `other`). Each such read is also one
+  `app_data_reads_total{source="registry"}` `refused`/`unavailable`/`floor_not_met`, and never an
+  `app_data_fallbacks_total` (whose reasons it reuses: a shared read never goes to REST);
 - **write-to-stream lag**, observed after cutover: the time from a write's acknowledgement to the first
   stream event at a sequence ≥ the write's, as a histogram. It sizes nothing; it measures how stale
   every other reader is.

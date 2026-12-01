@@ -92,7 +92,7 @@ import {
 import { getJudgeCommentForImage } from '~/server/services/challenge-judge-review.service';
 import { deriveDomainCurrency } from '~/server/games/daily-challenge/challenge-currency';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
-import { isSessionOrFullUserKey } from '~/server/auth/full-user-credential';
+import { isSessionOrFullUserKey, ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import { refuseProfaneSearch } from '~/server/utils/refuse-profane-search';
 
 /**
@@ -352,7 +352,13 @@ export const challengeRouter = router({
   rescan: moderatorProcedure
     .input(challengeQuickActionSchema)
     .use(isFlagProtected('challengePlatform'))
-    .mutation(({ input, ctx }) => rescanChallenge({ id: input.id, moderatorId: ctx.user.id })),
+    .mutation(({ input, ctx }) =>
+      rescanChallenge({
+        id: input.id,
+        moderatorId: ctx.user.id,
+        csamReview: !!ctx.features?.csamReports,
+      })
+    ),
 
   rejudge: moderatorProcedure
     .input(challengeQuickActionSchema)
@@ -451,7 +457,7 @@ export const challengeRouter = router({
     .query(({ input, ctx }) =>
       getJudgeCommentForImage({
         ...input,
-        userId: ctx.user?.id,
+        userId: ownerOrModeratorViewer(ctx)?.id,
         isModerator: ctx.user?.isModerator,
         ownerSeesHeld: isSessionOrFullUserKey(ctx),
       })
@@ -481,7 +487,9 @@ export const challengeRouter = router({
   playgroundReviewImage: moderatorProcedure
     .input(playgroundReviewImageSchema)
     .use(isFlagProtected('challengePlatform'))
-    .mutation(({ input }) => playgroundReviewImage(input)),
+    .mutation(({ input, ctx }) =>
+      playgroundReviewImage({ ...input, csamReview: !!ctx.features?.csamReports })
+    ),
 
   // Moderator: Playground — dry-run the pairwise ladder over a real field. Writes nothing, but
   // every comparison is a paid LLM call, so it stays behind moderatorProcedure.

@@ -22,7 +22,9 @@ import {
   readObject,
   recordFinalScanResult,
   markCopyDeletes,
+  releaseEntryCopies,
   settleCopyDeletes,
+  findScanCopyImageId,
 } from '~/server/services/creator-service-deal-file.service';
 import { probeVideoDimensions } from '~/server/services/video-dimensions';
 import { readVideoLengths } from '~/server/utils/video-lengths';
@@ -36,6 +38,7 @@ import {
   listZipPaths,
   MAX_ID3_TAGS,
   everyEntryHead,
+  holdsPdfHeader,
   isMediaName,
   sniffEntry,
   SNIFF_BYTES,
@@ -45,6 +48,7 @@ import {
 } from '~/server/utils/service-deal-zip';
 import {
   SERVICE_FINAL_OVER_LEVEL_REASON,
+  SERVICE_FINAL_PDF_REFUSAL,
   SERVICE_FINAL_SCAN_GIVE_UP_MS,
   SERVICE_FINAL_VIDEO_EXTENSIONS,
   SERVICE_FINAL_VIDEO_LENGTH_UNCLEAR,
@@ -200,13 +204,8 @@ async function submitEntryImage(
   // An image already submitted, or already judged and its copy deleted, is never ingested again.
   if (!row || row.imageId || row.scanStatus !== 'Pending') return;
 
-  let imageId: number | undefined;
-  if (row.scanKey) {
-    // A crash left the object, and maybe the Image row: find it so it is never ingested twice.
-    const [existing] = await dbWrite.$queryRaw<{ id: number }[]>`
-      SELECT "id" FROM "Image" WHERE "url" = ${row.scanKey}::text LIMIT 1`;
-    imageId = existing?.id;
-  }
+  // A crash left the object, and maybe the Image row.
+  let imageId = row.scanKey ? await findScanCopyImageId(row.scanKey) : undefined;
   if (!imageId) {
     const copy = await buildEntryScanCopy(original);
     let scanKey = row.scanKey;
@@ -355,23 +354,32 @@ async function isTorchArchive(file: ClaimedFinal) {
   });
 }
 
-/** The Final's first bytes past any leading ID3v2 tags, which a player skips to play what follows. */
-async function readHead(file: ClaimedFinal) {
+/** Up to SNIFF_BYTES of the Final from `offset`. */
+async function readSniffWindow(file: ClaimedFinal, offset: number) {
+  if (offset >= file.size) return Buffer.alloc(0);
+  const response = await getS3Client().send(
+    new GetObjectCommand({
+      Bucket: await getBucket(),
+      Key: file.s3Key,
+      Range: `bytes=${offset}-${offset + SNIFF_BYTES - 1}`,
+    })
+  );
+  if (!response.Body) throw new Error('Empty object body');
+  return Buffer.from(await response.Body.transformToByteArray());
+}
+
+/**
+ * The Final's first bytes past any leading ID3v2 tags, which a player skips to play what follows.
+ * `prefix` is the window at offset 0, already read.
+ */
+async function readHead(file: ClaimedFinal, prefix: Buffer) {
+  let head = prefix;
   let offset = 0;
   for (let tags = 0; ; tags++) {
-    if (offset >= file.size) return Buffer.alloc(0);
-    const response = await getS3Client().send(
-      new GetObjectCommand({
-        Bucket: await getBucket(),
-        Key: file.s3Key,
-        Range: `bytes=${offset}-${offset + SNIFF_BYTES - 1}`,
-      })
-    );
-    if (!response.Body) throw new Error('Empty object body');
-    const head = Buffer.from(await response.Body.transformToByteArray());
     const tag = tags < MAX_ID3_TAGS ? id3TagLength(head) : 0;
     if (!tag) return head;
     offset += tag;
+    head = await readSniffWindow(file, offset);
   }
 }
 
@@ -392,9 +400,10 @@ const isModelName = (name: string) =>
  * begin like that format, and a zip under a model name must be in torch's layout. Returns whether
  * it is an image.
  */
-async function isImageByContent(file: ClaimedFinal) {
-  const head = await readHead(file);
+async function isImageByContent(file: ClaimedFinal, prefix: Buffer) {
+  const head = await readHead(file, prefix);
   const kind = sniffEntry(head);
+  if (kind === 'pdf') throw new ZipRejectedError(SERVICE_FINAL_PDF_REFUSAL);
   if (kind === 'video')
     throw new ZipRejectedError(
       file.kind === 'Attachment'
@@ -421,56 +430,21 @@ async function isImageByContent(file: ClaimedFinal) {
   return kind === 'image';
 }
 
+// An inline preview of these types must strip or refuse embedded data: images.
 const TEXT_EXTENSIONS = new Set(['txt', 'md', 'json', 'yaml', 'yml', 'csv']);
-const PDF_END = Buffer.from('%%EOF');
-/** How far from the end a PDF's `%%EOF` may sit, and how much of its start is read. */
-const PDF_ENDS_BYTES = 1024;
-/** What may follow `%%EOF`: whitespace or NUL padding. */
-const PDF_PADDING = new Set([0x00, 0x09, 0x0a, 0x0c, 0x0d, 0x20]);
 
 type DocumentBytes = {
   /** Every byte, in order. */
   open: () => AsyncIterable<Buffer> | Promise<AsyncIterable<Buffer>>;
-  /** The first and last `bytes`, read without the rest when the source allows it. */
-  ends?: (bytes: number) => Promise<{ head: Buffer; tail: Buffer }>;
 };
-
-async function streamedEnds(open: DocumentBytes['open'], bytes: number) {
-  let head = Buffer.alloc(0);
-  let tail = Buffer.alloc(0);
-  for await (const chunk of await open()) {
-    if (head.length < bytes) head = Buffer.concat([head, chunk]).subarray(0, bytes);
-    tail = Buffer.concat([tail, chunk]);
-    if (tail.length > bytes) tail = tail.subarray(tail.length - bytes);
-  }
-  return { head, tail };
-}
-
-/**
- * A PDF opens with its header line (`%PDF-1.7`), followed by no other format's signature, and ends
- * with `%%EOF`.
- */
-function isPdfShaped(head: Buffer, tail: Buffer) {
-  const header = /^%PDF-\d\.\d[ \t]*[\r\n]+/.exec(head.toString('latin1'));
-  if (!header) return false;
-  if (sniffEntry(head.subarray(header[0].length), { tsAnywhere: false }) !== 'other') return false;
-  const end = tail.lastIndexOf(PDF_END);
-  return end >= 0 && tail.subarray(end + PDF_END.length).every((byte) => PDF_PADDING.has(byte));
-}
 
 /**
  * A document has no content scan, so a Final or a zip entry named as one must be what its name says,
- * all of it: a text file is valid UTF-8 with no NUL byte anywhere, and a PDF is shaped like one
- * (`isPdfShaped`). Anything else would be delivered unscanned, so it is refused.
+ * all of it: a text file is valid UTF-8 with no NUL byte anywhere. Anything else would be delivered
+ * unscanned, so it is refused.
  */
-async function isTheDocumentItsNamed(name: string, { open, ends }: DocumentBytes) {
-  const extension = fileExtension(name);
-  const text = TEXT_EXTENSIONS.has(extension);
-  if (!text && extension !== 'pdf') return true;
-  if (!text) {
-    const { head, tail } = await (ends ?? ((bytes) => streamedEnds(open, bytes)))(PDF_ENDS_BYTES);
-    return isPdfShaped(head, tail);
-  }
+async function isTheDocumentItsNamed(name: string, { open }: DocumentBytes) {
+  if (!TEXT_EXTENSIONS.has(fileExtension(name))) return true;
   const decoder = new TextDecoder('utf-8', { fatal: true });
   try {
     for await (const chunk of await open()) {
@@ -485,22 +459,9 @@ async function isTheDocumentItsNamed(name: string, { open, ends }: DocumentBytes
   return true;
 }
 
-async function readAll(stream: AsyncIterable<Buffer>) {
-  const chunks: Buffer[] = [];
-  for await (const chunk of stream) chunks.push(chunk);
-  return Buffer.concat(chunks);
-}
-
-/** The Final's bytes, its ends read as two ranges. */
 async function finalBytes(file: ClaimedFinal): Promise<DocumentBytes> {
   const source = s3ZipSource(getS3Client(), await getBucket(), file.s3Key, file.size);
-  return {
-    open: () => source.readRange(0, file.size),
-    ends: async (bytes) => ({
-      head: await readAll(source.readRange(0, Math.min(bytes, file.size))),
-      tail: await readAll(source.readRange(Math.max(0, file.size - bytes), file.size)),
-    }),
-  };
+  return { open: () => source.readRange(0, file.size) };
 }
 
 /** A Final that is itself an image has a single entry: the file. */
@@ -593,13 +554,9 @@ async function unpackVideo(file: ClaimedFinal, probeVideo: typeof probeVideoDime
     UPDATE "ServiceDealFile"
     SET "scannedEtag" = ${object.ETag}::text, "scannedVersionId" = ${object.VersionId ?? null}::text
     WHERE "id" = ${file.id}::int`;
-  // A crash after the Image was made leaves it to be found, so it is never ingested twice.
-  const [existing] = entry.scanKey
-    ? await dbWrite.$queryRaw<{ id: number }[]>`
-        SELECT "id" FROM "Image" WHERE "url" = ${scanKey}::text LIMIT 1`
-    : [];
+  // A crash after the Image was made leaves it to be found.
   const imageId =
-    existing?.id ??
+    (entry.scanKey ? await findScanCopyImageId(scanKey) : undefined) ??
     (
       await createScanImage(
         scanKey,
@@ -625,6 +582,8 @@ export async function unpackFinals({
   const began = Date.now();
   try {
     const extension = fileExtension(file.fileName);
+    const prefix = await readSniffWindow(file, 0);
+    if (holdsPdfHeader(prefix)) throw new ZipRejectedError(SERVICE_FINAL_PDF_REFUSAL);
     if (extension === 'zip') {
       if (!(await unpackZip(file, shouldStop))) {
         await release(file.id);
@@ -634,7 +593,7 @@ export async function unpackFinals({
       await unpackVideo(file, probeVideo);
     } else if (isImageName(file.fileName)) {
       await unpackImage(file);
-    } else if (await isImageByContent(file)) {
+    } else if (await isImageByContent(file, prefix)) {
       await unpackImage(file);
     } else if (!(await isTheDocumentItsNamed(file.fileName, await finalBytes(file)))) {
       throw notItsFormat('document', extension);
@@ -905,20 +864,24 @@ let danglingCountedAt = 0;
 
 /**
  * Counts and logs entries pointing at a gone image, at most hourly. Each refuses and keeps its file
- * (`imageGone`), so a growing count is a backlog; `marked` ones are our own delete, which the next
- * copy run settles. Null when it did not count this run.
+ * (`imageGone`). `settling` ones are our own delete within the settle window, which the next copy
+ * run settles; `dangling` ones (unmarked, or marked past that window) are a backlog. Null when it did
+ * not count this run.
  */
 export async function countDanglingScanCopies({ now = Date.now() } = {}) {
   if (now - danglingCountedAt < 60 * 60_000) return null;
   danglingCountedAt = now;
-  const [counts] = await dbWrite.$queryRaw<{ marked: number; unmarked: number }[]>`
-    SELECT count(*) FILTER (WHERE e."copyDeleteStartedAt" IS NOT NULL)::int AS marked,
-      count(*) FILTER (WHERE e."copyDeleteStartedAt" IS NULL)::int AS unmarked
+  const [counts] = await dbWrite.$queryRaw<{ settling: number; dangling: number }[]>`
+    SELECT count(*) FILTER (WHERE NOT ${entryImageGone(Prisma.sql`e`, {
+      exceptSettling: true,
+    })})::int AS settling,
+      count(*) FILTER (WHERE ${entryImageGone(Prisma.sql`e`, { exceptSettling: true })})::int
+        AS dangling
     FROM "ServiceDealFileEntry" e WHERE ${entryImageGone(Prisma.sql`e`)}`;
   logUnpack(
     'entries pointing at a gone image',
-    { count: counts.unmarked, total: counts.marked + counts.unmarked },
-    counts.unmarked ? 'warning' : 'info'
+    { count: counts.dangling, total: counts.settling + counts.dangling },
+    counts.dangling ? 'warning' : 'info'
   );
   return counts;
 }
@@ -951,13 +914,11 @@ export async function deleteEntryScanCopies({ limit = 50 } = {}) {
       const gone = await deleteImages([row.imageId], {
         updatePosts: false,
         actor: { system: 'creator-service-deal-unpack' },
+        onDeleted: releaseEntryCopies([row.id]),
       });
       // A copy kept for its case stays pointed at, and so does one gone without our delete.
-      const settled = await settleCopyDeletes(
-        [row.id],
-        (gone ?? []).map(({ id }) => id)
-      );
-      if (settled.length) deleted++;
+      await settleCopyDeletes([row.id]);
+      if (gone.some(({ id }) => id === row.imageId)) deleted++;
     } catch (error) {
       logUnpack(
         'scan copy delete failed; it will be retried',

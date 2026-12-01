@@ -22,7 +22,11 @@ import { createLogger } from '~/utils/logging';
 import type { JobContext } from './job';
 import { createJob, getJobDate } from './job';
 
-import { intArrayLiteral, withMetricExcludedUsers } from '~/server/jobs/leaderboard-board-query';
+import {
+  intArrayLiteral,
+  leaderboardExcludedSql,
+  withMetricExcludedUsers,
+} from '~/server/jobs/leaderboard-board-query';
 
 const log = createLogger('leaderboard', 'blue');
 
@@ -33,11 +37,6 @@ const log = createLogger('leaderboard', 'blue');
 const eligibleAccountSql = (excludedUserIds: number[], alias = 'u') =>
   `${alias}."deletedAt" IS NULL AND ${alias}."bannedAt" IS NULL AND ${alias}."mutedAt" IS NULL
     AND ${alias}.id <> ALL(${intArrayLiteral(excludedUserIds)})`;
-
-// Moderators are excluded by role, not the flag: the flag also bars event earnings, which moderators keep.
-// `isModerator` is nullable: `IS TRUE` keeps a NULL from excluding the account.
-const leaderboardExcludedSql = (alias = 'u') =>
-  `(${alias}."excludeFromLeaderboards" OR ${alias}."isModerator" IS TRUE)`;
 
 /** Must run before the board is sliced, or an excluded account costs the board a slot. */
 function withoutExcluded<T extends { userId: number }>(rows: T[], excludedUserIds: number[]) {

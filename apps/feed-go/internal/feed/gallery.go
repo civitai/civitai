@@ -19,6 +19,9 @@ type GallerySettings struct {
 	Level       *int             `json:"level"`
 	SfwHeld     *bool            `json:"sfwHeld"`
 	PinnedPosts map[string][]int `json:"pinnedPosts"`
+	// HiddenImages are the image ids each version hides from its gallery (the owner's hidden view,
+	// Input.Hidden, lists them).
+	HiddenImages map[string][]int `json:"hiddenImages"`
 }
 
 // GalleryStore reads what the model-gallery gates need.
@@ -31,7 +34,7 @@ type GalleryStore struct {
 // Settings returns a model's gallery settings, nil for "none". A key that Node would rebuild (absent,
 // or built before the SFW hold) falls back: the rebuild reads the model and the creator's hidden users.
 func (g *GalleryStore) Settings(ctx context.Context, modelID int) (*GallerySettings, error) {
-	raw, err := g.Cache.Get(ctx, g.Prefix+"model:gallery-settings:"+strconv.Itoa(modelID)).Bytes()
+	raw, err := g.Cache.Get(ctx, hydrate.GallerySettingsKey(g.Prefix, modelID)).Bytes()
 	if errors.Is(err, redis.Nil) {
 		return nil, fallback.New("gallery-settings-miss")
 	}
@@ -64,7 +67,7 @@ func (g *GalleryStore) settingsRead(ctx context.Context, modelIDs []int) (map[in
 	cmds := make([]*redis.StringCmd, len(modelIDs))
 	_, _ = g.Cache.Pipelined(ctx, func(p redis.Pipeliner) error {
 		for i, id := range modelIDs {
-			cmds[i] = p.Get(ctx, g.Prefix+"model:gallery-settings:"+strconv.Itoa(id))
+			cmds[i] = p.Get(ctx, hydrate.GallerySettingsKey(g.Prefix, id))
 		}
 		return nil
 	})
@@ -93,14 +96,27 @@ type GalleryHoldSource interface {
 	GalleryHolds(ctx context.Context, modelIDs []int) (map[int]hydrate.GalleryHold, error)
 }
 
-// holdComputingGallery is the gallery image.getInfinite's hold gates read with
-// InfinitePorts.GallerySettingsMiss on: its SettingsMany answers an absent key from the model's own
-// row (GalleryHoldSource), as getShowcaseHeldLevels' getGallerySettingsByModelId rebuild does, holding
-// only what the hold reads (`sfwHeld` and `level`: heldLevels is its one reader here). A model the
-// rebuild finds no row for is no settings (nil), as Node's null. Every other read is the store's.
+// holdComputingGallery is the gallery the hold gates read with a gallery-settings miss served
+// (image.getInfinite's InfinitePorts.GallerySettingsMiss, GET /api/v1/images'
+// FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS): its SettingsMany answers an absent key from the
+// model's own row via GalleryHoldSource (which, with gallery-settings write-back on, also writes the
+// whole entry Node would), as getShowcaseHeldLevels' getGallerySettingsByModelId rebuild does,
+// keeping only `sfwHeld` and `level`. A model with no row is no settings (nil), as Node's null. Every
+// other read is the store's.
 type holdComputingGallery struct {
 	*GalleryStore
 	holds GalleryHoldSource
+}
+
+// HoldComputingGallery is store with an absent gallery-settings key's hold computed by holds
+// (holdComputingGallery), for GET /api/v1/images' hold gates with
+// FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS on; nil holds is the store itself (the miss falls
+// back).
+func HoldComputingGallery(store *GalleryStore, holds GalleryHoldSource) V1Gallery {
+	if holds == nil {
+		return store
+	}
+	return holdComputingGallery{GalleryStore: store, holds: holds}
 }
 
 func (g holdComputingGallery) SettingsMany(ctx context.Context, modelIDs []int) (map[int]*GallerySettings, error) {
@@ -167,6 +183,32 @@ func (s *GallerySettings) PinnedFor(versionID int) []int {
 	return s.PinnedPosts[strconv.Itoa(versionID)]
 }
 
+// HiddenFor returns the image ids a version hides from its gallery (`hiddenImages[modelVersionId] ??
+// []`): none without settings or a version.
+func (s *GallerySettings) HiddenFor(versionID int) []int {
+	if s == nil || versionID == 0 {
+		return nil
+	}
+	return s.HiddenImages[strconv.Itoa(versionID)]
+}
+
+// ModelOwner returns a model's owner (`dbRead.model.findUnique({ where: { id }, select: { userId } })`
+// on the replica); found is false when no model has the id.
+func (g *GalleryStore) ModelOwner(ctx context.Context, modelID int) (owner int, found bool, err error) {
+	rows, err := g.DB.Query(ctx, `SELECT "userId" FROM "Model" WHERE id = $1`, modelID)
+	if err != nil {
+		return 0, false, err
+	}
+	defer rows.Close()
+	if rows.Next() {
+		if err := rows.Scan(&owner); err != nil {
+			return 0, false, err
+		}
+		found = true
+	}
+	return owner, found, rows.Err()
+}
+
 // VersionModel returns a version's model id, or 0 when the version does not exist.
 func (g *GalleryStore) VersionModel(ctx context.Context, versionID int) (int, error) {
 	rows, err := g.DB.Query(ctx, `SELECT "modelId" FROM "ModelVersion" WHERE id = $1`, versionID)
@@ -183,12 +225,55 @@ func (g *GalleryStore) VersionModel(ctx context.Context, versionID int) (int, er
 	return modelID, rows.Err()
 }
 
-// Withheld is isModelGalleryWithheld for resolved model ids: a taken-down model the viewer does not own.
+// WithheldPosts is getWithheldPostIds: of the named posts, those on a taken-down model the viewer does
+// not own, or on an owner-only model the viewer neither owns nor wrote the post for
+// (canViewPostOnModel). A post the replica does not have yet is withheld too. A viewerID <= 0 owns
+// nothing.
+func (g *GalleryStore) WithheldPosts(ctx context.Context, postIDs []int, viewerID int) (map[int]bool, error) {
+	withheld := make(map[int]bool, len(postIDs))
+	for _, id := range hydrate.Unique(postIDs) {
+		withheld[id] = true
+	}
+	if len(withheld) == 0 {
+		return withheld, nil
+	}
+	rows, err := g.DB.Query(ctx, `SELECT p.id, p."userId", m."userId", m.mode::text, m.poi
+		FROM "Post" p
+		LEFT JOIN "ModelVersion" mv ON mv.id = p."modelVersionId"
+		LEFT JOIN "Model" m ON m.id = mv."modelId"
+		WHERE p.id = ANY($1::int[])`, postIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	signedIn := viewerID > 0
+	for rows.Next() {
+		var postID, authorID int
+		var ownerID *int
+		var mode *string
+		var poi *bool
+		if err := rows.Scan(&postID, &authorID, &ownerID, &mode, &poi); err != nil {
+			return nil, err
+		}
+		takenDown := ownerID != nil && mode != nil && *mode == "TakenDown" && *ownerID != viewerID
+		hidden := ownerID != nil && poi != nil && *poi && (!signedIn || (*ownerID != viewerID && authorID != viewerID))
+		if !takenDown && !hidden {
+			delete(withheld, postID)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return withheld, nil
+}
+
+// Withheld is isModelGalleryWithheld for resolved model ids: a taken-down or owner-only model
+// (canViewPoiModel) the viewer does not own. A viewerID <= 0 owns nothing.
 func (g *GalleryStore) Withheld(ctx context.Context, modelIDs []int, viewerID int) (bool, error) {
 	if len(modelIDs) == 0 {
 		return false, nil
 	}
-	rows, err := g.DB.Query(ctx, `SELECT "userId", mode::text FROM "Model" WHERE id = ANY($1::int[])`, modelIDs)
+	rows, err := g.DB.Query(ctx, `SELECT "userId", mode::text, poi FROM "Model" WHERE id = ANY($1::int[])`, modelIDs)
 	if err != nil {
 		return false, err
 	}
@@ -196,10 +281,14 @@ func (g *GalleryStore) Withheld(ctx context.Context, modelIDs []int, viewerID in
 	for rows.Next() {
 		var userID int
 		var mode *string
-		if err := rows.Scan(&userID, &mode); err != nil {
+		var poi bool
+		if err := rows.Scan(&userID, &mode, &poi); err != nil {
 			return false, err
 		}
 		if mode != nil && *mode == "TakenDown" && userID != viewerID {
+			return true, nil
+		}
+		if poi && (viewerID <= 0 || userID != viewerID) {
 			return true, nil
 		}
 	}

@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { sql, type Kysely, type RawBuilder } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { GRACE_PRIOR_KEYS } from '@civitai/shared/account-deletion-grace';
+import { csamInBlockedForSql } from '@civitai/shared/csam-blocked-for';
+import { isSongsOwnCover } from './profile-picture-clear.db';
 import {
   IMAGE_REVIEW_PRECEDENCE,
   REVIEWS_KEPT_WHEN_LIFTED,
@@ -65,7 +67,13 @@ export type ImageFiles = {
   keepShopArtwork?: RawBuilder<boolean>;
 };
 
-/** Not under CSAM review or blocked for CSAM. Read against the image row, unqualified. */
+/** The image row, unqualified, holds a CSAM block anywhere in its comma list of block reasons. */
+const CSAM_BLOCKED = sql<boolean>`${sql.raw(csamInBlockedForSql('"blockedFor"'))}`;
+
+/**
+ * Not under CSAM review and `blockedFor` not exactly the CSAM reason, read against the image row, unqualified.
+ * Exact on purpose (a listed site in `no-exact-csam-blocked-for`): a purge hold is not widened.
+ */
 const notCsamFlagged = sql<boolean>`"needsReview" IS DISTINCT FROM 'csam' AND "blockedFor" IS DISTINCT FROM 'CSAM'`;
 
 /**
@@ -169,11 +177,11 @@ function deleteStatement(table: 'Image' | 'Post', options: DeleteOptions, ids: n
   if (hides)
     ctes.push(sql`hidden AS (
       UPDATE "Image" SET ingestion = 'Blocked', "nsfwLevel" = ${NSFW_LEVEL_BLOCKED},
-        "blockedFor" = CASE WHEN "blockedFor" = 'CSAM' THEN "blockedFor" ELSE 'moderated' END,
+        "blockedFor" = CASE WHEN ${CSAM_BLOCKED} THEN "blockedFor" ELSE 'moderated' END,
         -- Out of every review queue but the CSAM one, so no queue's accept lifts the block; a pending
         -- appeal keeps its flag unless the image is CSAM-blocked (as keepPendingAppealFlags does).
         "needsReview" = CASE WHEN "needsReview" = 'csam' THEN "needsReview"
-          WHEN "blockedFor" IS DISTINCT FROM 'CSAM' AND EXISTS (SELECT 1 FROM "Appeal" a WHERE a."entityType" = 'Image'
+          WHEN NOT ${CSAM_BLOCKED} AND EXISTS (SELECT 1 FROM "Appeal" a WHERE a."entityType" = 'Image'
             AND a."entityId" = "Image".id AND a.status = 'Pending') THEN 'appeal' END,
         metadata = CASE WHEN jsonb_typeof(metadata) = 'object'
             THEN ${withoutGrace} || COALESCE(${marker}, '{}'::jsonb)
@@ -486,6 +494,59 @@ export async function deletePostRows(
   return splitOutcome(rows);
 }
 
+/**
+ * A cover row made for this song: its own image naming the song as its parent. Only such a row is
+ * reused by a retried save, or deleted when it is replaced or its song is deleted.
+ */
+export function isCoverOfSong(
+  row: { userId: number; postId: number | null; metadata: unknown } | null | undefined,
+  song: { id: number; userId: number }
+) {
+  return (
+    isSongsOwnCover(row, song) &&
+    (row?.metadata as { parentId?: unknown } | null)?.parentId === song.id
+  );
+}
+
+/**
+ * Of `ids`, each song's cover (`isCoverOfSong`) by song id. Read before the song's delete: it cascades
+ * the song's `Track` row, which is the only link to the cover.
+ */
+export async function readSongCovers(db: Kysely<DB>, ids: number[]): Promise<Map<number, number>> {
+  if (!ids.length) return new Map();
+  const { rows } = await sql<{
+    songId: number;
+    songUserId: number;
+    id: number;
+    userId: number;
+    postId: number | null;
+    metadata: unknown;
+  }>`
+    SELECT t."imageId" AS "songId", s."userId" AS "songUserId", c.id, c."userId", c."postId", c.metadata
+    FROM "Track" t
+    JOIN "Image" s ON s.id = t."imageId"
+    JOIN "Image" c ON c.id = t."coverImageId"
+    WHERE t."imageId" = ANY(${[...new Set(ids)]}::int[])
+  `.execute(db);
+  return new Map(
+    rows
+      .filter((row) => isCoverOfSong(row, { id: row.songId, userId: row.songUserId }))
+      .map((row) => [row.songId, row.id])
+  );
+}
+
+/** The covers (`readSongCovers`) of the songs a delete removed, less the ids it already listed. */
+export function coversOfDeletedSongs(
+  covers: Map<number, number>,
+  deleted: { id: number }[],
+  listed: number[]
+) {
+  const skip = new Set(listed);
+  return [...new Set(deleted.flatMap(({ id }) => covers.get(id) ?? []))].filter(
+    (id) => !skip.has(id)
+  );
+}
+
 /** Queues a deleted image's stored file again, as when a delete made outside the queue fails. */
 export async function queueImageStorageDelete(
   db: Kysely<DB>,
@@ -511,6 +572,8 @@ export const IMAGE_USES = {
   collections: ['Collection', 'imageId'],
   UserProfile: ['UserProfile', 'coverImageId'],
   userProfileSfwCover: ['UserProfile', 'sfwCoverImageId'],
+  userProfileBackground: ['UserProfile', 'backgroundImageId'],
+  userProfileSfwBackground: ['UserProfile', 'sfwBackgroundImageId'],
   announcementCovers: ['Announcement', 'coverId'],
   clubCover: ['Club', 'coverImageId'],
   clubHeader: ['Club', 'headerImageId'],
@@ -544,6 +607,7 @@ export const IMAGE_USES = {
   storylineHeroes: ['Storyline', 'heroImageId'],
   storylineSparks: ['Storyline', 'sparkImageId'],
   storylineCoverUploads: ['StorylineCoverUpload', 'imageId'],
+  trackCover: ['Track', 'coverImageId'],
 } as const satisfies Record<string, readonly [string, string]>;
 
 /**
@@ -562,15 +626,48 @@ export const DEAL_FILE_IMAGE_USES = {
  */
 export const IMAGE_USES_WITHOUT_RELATION = { ...DEAL_FILE_IMAGE_USES };
 
-/** True in SQL when a deal file points at the image whose id is `id`. */
+/**
+ * True in SQL when the image whose id is `id` is a service review's copy of a deal file: an object
+ * the server made for one review, never reused anywhere else.
+ */
+export const reviewCopyImageSql = (id: RawBuilder<unknown> | ReturnType<typeof sql.ref>) =>
+  sql<boolean>`EXISTS (SELECT 1 FROM "ServiceDealReviewImage" ri WHERE ri."imageId" = ${id})`;
+
+/** The tables of `DEAL_FILE_IMAGE_USES`, whose `scanKey` names the copy's object. */
+const DEAL_FILE_SCAN_KEY_TABLES = [
+  ...new Set(Object.values(DEAL_FILE_IMAGE_USES).map(([table]) => table)),
+];
+
+/**
+ * True in SQL when a deal file points at the image whose id is `id`, or names its object as a
+ * `scanKey`: the key is recorded before the copy's Image row and the pointer only after it.
+ * 🔴 The key leg reads the partial `scanKey` indexes of migration
+ * `20271206120000_deal_file_copy_indexes`.
+ */
 export const dealFileImageSql = (id: RawBuilder<unknown> | ReturnType<typeof sql.ref>) =>
   sql<boolean>`(${sql.join(
-    Object.values(DEAL_FILE_IMAGE_USES).map(
-      ([table, column]) =>
-        sql`EXISTS (SELECT 1 FROM ${sql.table(table)} d WHERE d.${sql.id(column)} = ${id})`
-    ),
+    [
+      ...Object.values(DEAL_FILE_IMAGE_USES).map(
+        ([table, column]) =>
+          sql`EXISTS (SELECT 1 FROM ${sql.table(table)} d WHERE d.${sql.id(column)} = ${id})`
+      ),
+      sql`EXISTS (SELECT 1 FROM "Image" si WHERE si.id = ${id} AND (${sql.join(
+        DEAL_FILE_SCAN_KEY_TABLES.map(
+          (table) => sql`EXISTS (SELECT 1 FROM ${sql.table(table)} d WHERE d."scanKey" = si.url)`
+        ),
+        sql` OR `
+      )}))`,
+    ],
     sql` OR `
   )})`;
+
+/**
+ * True in SQL when the image whose id is `id` is a copy the server made of a deal file, for its
+ * scan (`dealFileImageSql`) or a service review (`reviewCopyImageSql`). No client names its key or
+ * attaches it anywhere.
+ */
+export const serverCopyImageSql = (id: RawBuilder<unknown> | ReturnType<typeof sql.ref>) =>
+  sql<boolean>`(${dealFileImageSql(id)} OR ${reviewCopyImageSql(id)})`;
 
 /**
  * The key a stored url names, lowercased; shop artwork columns hold whatever the client sent.

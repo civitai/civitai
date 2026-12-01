@@ -435,6 +435,53 @@ describe('POST /api/blocks/submit-version', () => {
     expect(res._body).toEqual({ message: refusal.message, storageHookErrors: problems });
   });
 
+  it('🔴 a stored-manifest extension refusal returns the structured storageExtendsErrors', async () => {
+    const { StorageExtendsRefusal } = await import('~/server/services/apps/storage-extends');
+    const problems = [{ collection: 'notes', reason: 'extends_chain' as const }];
+    mockSubmitVersion.mockRejectedValue(new StorageExtendsRefusal(problems, ['notes chains']));
+    const res = makeRes();
+    await invoke(makeReq({ body: { bundleBase64 } }), res);
+    expect(res._status).toBe(400);
+    expect(res._body).toEqual({
+      message: 'storage extends: notes chains',
+      storageExtendsErrors: [{ collection: 'notes', reason: 'extends_chain' }],
+    });
+  });
+
+  it('🔴 an extension the manifest validator refused returns storageExtendsErrors beside manifestErrors', async () => {
+    const { ManifestValidationRefusal } = await import(
+      '~/server/services/blocks/manifest-submit-validation'
+    );
+    mockSubmitVersion.mockRejectedValue(
+      new ManifestValidationRefusal(
+        ['storage.collections.notes.extends: at most 4 collections may declare extends'],
+        [{ collection: 'notes', reason: 'extends_limit' }]
+      )
+    );
+    const res = makeRes();
+    await invoke(makeReq({ body: { bundleBase64 } }), res);
+    expect(res._status).toBe(400);
+    expect(res._body).toEqual({
+      message:
+        'Invalid manifest: storage.collections.notes.extends: at most 4 collections may declare extends',
+      manifestErrors: ['storage.collections.notes.extends: at most 4 collections may declare extends'],
+      storageExtendsErrors: [{ collection: 'notes', reason: 'extends_limit' }],
+    });
+  });
+
+  it('a manifest refusal with no extension problem carries no storageExtendsErrors', async () => {
+    const { ManifestValidationRefusal } = await import(
+      '~/server/services/blocks/manifest-submit-validation'
+    );
+    mockSubmitVersion.mockRejectedValue(new ManifestValidationRefusal(['name must be a string']));
+    const res = makeRes();
+    await invoke(makeReq({ body: { bundleBase64 } }), res);
+    expect(res._body).toEqual({
+      message: 'Invalid manifest: name must be a string',
+      manifestErrors: ['name must be a string'],
+    });
+  });
+
   it('🔴 a module-graph refusal returns 400 with the structured moduleGraphErrors', async () => {
     const { ModuleGraphRefusal } = await import('~/server/services/blocks/bundle-module-graph');
     const problems = [{ kind: 'bare-specifier' as const, importer: 'main.js', specifier: 'react' }];
@@ -461,6 +508,16 @@ describe('POST /api/blocks/submit-version', () => {
     const arg = mockSubmitVersion.mock.calls[0][0];
     expect(arg.sourceCommit).toBe('4f3a9c2e17b06d85fa1c39e470b28d6ac519e0f3');
     expect(arg.sourceDirty).toBe(true);
+  });
+
+  it('passes sdkFloorOverride through to the service verbatim', async () => {
+    const sdkFloorOverride = [{ package: '@civitai/sdk', installed: '0.29.4', minimum: '0.40.1' }];
+    const res = makeRes();
+    await invoke(makeReq({ body: { bundleBase64, sdkFloorOverride } }), res);
+    expect(res._status).toBe(200);
+    expect(mockSubmitVersion.mock.calls[0][0].sdkFloorOverride).toEqual([
+      { package: '@civitai/sdk', installed: '0.29.4', minimum: '0.40.1' },
+    ]);
   });
 
   it('passes sourceDirty:false through as FALSE, not as absent', async () => {
@@ -544,5 +601,65 @@ describe('POST /api/blocks/submit-version', () => {
     await invoke(makeReq({ body: {} }), res2);
     expect(res2._status).toBe(400);
     expect(res2._body).toEqual({ message: 'Invalid bundle payload' });
+  });
+});
+
+describe('POST /api/blocks/submit-version — staff platform updates', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockSession.value = MOD;
+    mockEnv.BUNDLE_S3_ENDPOINT = 'https://s3.example';
+    mockEnv.BUNDLE_S3_BUCKET = 'bundles';
+    mockOther.isProd = false;
+    mockIsAllowedOrigin.mockReturnValue(true);
+    mockIsAppBlocksEnabled.mockResolvedValue(true);
+    mockIsAppBlocksAuthorEnabled.mockResolvedValue(true);
+    mockTakeSubmitSlot.mockResolvedValue({ ok: true });
+    mockSubmitVersion.mockReset();
+    mockSubmitVersion.mockResolvedValue(SERVICE_RESULT);
+  });
+
+  it('🔴 a bundle missing an unshipped update answers 409 platform_update_missing with the updates', async () => {
+    const { PlatformUpdateMissingRefusal } = await import(
+      '~/server/services/blocks/platform-update-bundle-check'
+    );
+    const missing = [
+      {
+        id: 'apu_1',
+        reason: 'Fix the deprecated SDK call',
+        by: 'mod-jane',
+        paths: ['src/a.ts'],
+        commitSha: 'c'.repeat(40),
+        baseCommitSha: 'a'.repeat(40),
+      },
+    ];
+    const refusal = new PlatformUpdateMissingRefusal(missing);
+    mockSubmitVersion.mockRejectedValue(refusal);
+    const res = makeRes();
+    await invoke(makeReq({ body: { bundleBase64 } }), res);
+    expect(res._status).toBe(409);
+    expect(res._body).toEqual({
+      message: refusal.message,
+      code: 'platform_update_missing',
+      // The owner reads the official sender, never the staff member's username.
+      details: { updates: [{ ...missing[0], by: 'CivitaiOfficial (App Assistant)' }] },
+    });
+  });
+
+  it('passes allowUnmergedPlatformUpdate through to the service; absent stays absent', async () => {
+    await invoke(makeReq({ body: { bundleBase64, allowUnmergedPlatformUpdate: true } }), makeRes());
+    expect(mockSubmitVersion.mock.calls[0][0].allowUnmergedPlatformUpdate).toBe(true);
+    await invoke(makeReq({ body: { bundleBase64 } }), makeRes());
+    expect(mockSubmitVersion.mock.calls[1][0].allowUnmergedPlatformUpdate).toBeUndefined();
+  });
+
+  it('400s a non-boolean allowUnmergedPlatformUpdate with a message naming the field', async () => {
+    const res = makeRes();
+    await invoke(makeReq({ body: { bundleBase64, allowUnmergedPlatformUpdate: 'yes' } }), res);
+    expect(res._status).toBe(400);
+    expect(res._body).toEqual({
+      message: 'Invalid submit payload: allowUnmergedPlatformUpdate must be a boolean',
+    });
+    expect(mockSubmitVersion).not.toHaveBeenCalled();
   });
 });

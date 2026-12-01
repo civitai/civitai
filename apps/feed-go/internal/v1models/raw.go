@@ -25,8 +25,11 @@ const (
 
 // RawInput is the part of getModelsRaw's input (src/server/services/model.service.ts) the ported REST
 // shapes reach, after enforceBlockedBrowsingTagsForModels has applied the browsing-settings addons.
-// The viewer is always signed out here: every per-viewer clause binds a null user id.
+// The viewer is signed out (ViewerID 0: every per-viewer clause binds a null user id), or a list
+// ListViewer, never a moderator.
 type RawInput struct {
+	// ViewerID is the list's signed-in viewer (ListViewer.ID), 0 when signed out.
+	ViewerID       int
 	Take           int // 0 = undefined (the query then reads 100 + 1)
 	Cursor         string
 	Archived       bool
@@ -45,11 +48,16 @@ type RawInput struct {
 	PeriodMode       string
 	IDs              []int
 	EarlyAccess      bool
-	BrowsingLevel    int
-	Now              time.Time
-	// ComputeDataMiss: a model-data cache miss is computed with the cache's lookup (Deps.Sources)
-	// instead of falling back (`v1-models-data-miss`): the list, per Deps.computeDataMiss.
-	ComputeDataMiss bool
+	// AllowCommercialUse, PaidAccess and SupportsGeneration are the list's filters of those names
+	// (ListPorts); CoverageNext is nextCoverageEnabled, the coverage column SupportsGeneration reads.
+	AllowCommercialUse []string
+	PaidAccess         bool
+	SupportsGeneration bool
+	CoverageNext       bool
+	BrowsingLevel      int
+	Now                time.Time
+	// misses: the cache misses computed instead of falling back (Deps.misses).
+	misses missServe
 }
 
 // usesBaseModelMetrics is getModelsRaw's useBaseModelMetrics.
@@ -327,18 +335,33 @@ func RawQuery(in *RawInput) (string, []any, error) {
 	if !in.Archived {
 		and = append(and, sqlRaw("("+pAlias+`."mode" IS NULL OR `+pAlias+`."mode" != `).arg("Archived").raw(`::"ModelModifier")`))
 	}
+	// The viewer is bound as Node binds `userId` (`sessionUser?.id`): NULL signed out.
+	var viewer any
+	if in.ViewerID != 0 {
+		viewer = in.ViewerID
+	}
 	if in.DisablePoi {
-		and = append(and, sqlRaw("("+pAlias+`."poi" = false OR mm."userId" = `).arg(nil).raw(")"))
+		and = append(and, sqlRaw("("+pAlias+`."poi" = false OR mm."userId" = `).arg(viewer).raw(")"))
 	}
 	if in.DisableMinor {
-		and = append(and, sqlRaw(pAlias+`."minor" = false`))
+		// `userId ? (minor = false OR mm."userId" = userId) : minor = false`.
+		if in.ViewerID != 0 {
+			and = append(and, sqlRaw("("+pAlias+`."minor" = false OR mm."userId" = `).arg(in.ViewerID).raw(")"))
+		} else {
+			and = append(and, sqlRaw(pAlias+`."minor" = false`))
+		}
 	}
 	if len(in.ExcludedTagIDs) > 0 {
-		and = append(and, sqlRaw(`NOT EXISTS (
+		notExcluded := sqlRaw(`NOT EXISTS (
       SELECT 1 FROM "TagsOnModels" tom
       WHERE tom."modelId" = m."id"
         AND tom."tagId" IN (`).sub(sqlJoinArgs(uniqueInts(in.ExcludedTagIDs), ",")).raw(`)
-    )`))
+    )`)
+		// `userId ? (notExcluded OR m."userId" = userId) : notExcluded`.
+		if in.ViewerID != 0 {
+			notExcluded = sqlRaw("(").sub(notExcluded).raw(` OR m."userId" = `).arg(in.ViewerID).raw(")")
+		}
+		and = append(and, notExcluded)
 	}
 	if in.TagID != nil {
 		and = append(and, sqlRaw(`EXISTS (
@@ -372,6 +395,9 @@ func RawQuery(in *RawInput) (string, []any, error) {
 		and = append(and, sqlRaw(`(mm."lastVersionAt" >= `).arg(periodStart(in.Now, in.Period)).raw(")"))
 	}
 	and = append(and, sqlRaw(pAlias+`."status" = `).arg("Published").raw(`::"ModelStatus"`))
+	if len(in.AllowCommercialUse) > 0 {
+		and = append(and, sqlRaw(`m."allowCommercialUse" && ARRAY[`).sub(sqlJoinArgs(in.AllowCommercialUse, ",")).raw(`]::"CommercialUse"[]`))
+	}
 	if len(in.IDs) > 0 {
 		and = append(and, sqlRaw(`mm."modelId" IN (`).sub(sqlJoinArgs(in.IDs, ",")).raw(")"))
 	}
@@ -383,7 +409,24 @@ func RawQuery(in *RawInput) (string, []any, error) {
           AND pamv.status = 'Published'::"ModelStatus" AND pa."endsAt" > NOW()
       )`))
 	}
+	if in.PaidAccess {
+		and = append(and, sqlRaw(`EXISTS (
+        SELECT 1 FROM "PaidAccess" pa
+        JOIN "ModelVersion" pamv ON pamv.id = pa."entityId"
+        WHERE pa."entityType" = 'ModelVersion' AND pamv."modelId" = m.id
+          AND pamv.status = 'Published'::"ModelStatus" AND pa."timeframeDays" IS NULL
+      )`))
+	}
 	and = append(and, sqlRaw(pAlias+`."availability" != 'Private'::"Availability"`))
+	if in.SupportsGeneration {
+		// coveredForUserSql for runModelSearch's audience `{ next: nextCoverageEnabled(), member: true }`:
+		// a member reads the one coverage column.
+		col := "covered"
+		if in.CoverageNext {
+			col = "coveredNext"
+		}
+		and = append(and, sqlRaw(`EXISTS (SELECT 1 FROM "GenerationCoverage" gc WHERE gc."modelId" = m."id" AND gc."`+col+`")`))
+	}
 
 	order := orderBy(in.Sort, pAlias)
 	cc, err := getCursorClauses(order, in.Cursor)

@@ -1,6 +1,9 @@
 import { withPlaceholderData } from '~/hooks/trpcHelpers';
 import type { SemanticModelSearchRequest } from '~/server/schema/semantic-model-search.schema';
 import { spellcheckFor, useSearchAsTyped } from '~/components/Search/useSearchAsTyped';
+import { useSearchSort } from '~/components/Search/useSearchSort';
+import { isSortAvailable, modelSortOptions } from '~/components/Filters/sort-availability';
+import { useSortAvailability } from '~/components/Filters/useSortAvailability';
 import { keepPreviousData } from '@tanstack/react-query';
 import { isEqual } from 'lodash-es';
 import { useRouter } from 'next/router';
@@ -323,6 +326,15 @@ export const useQueryModels = (
   return { data, models: items, isLoading: isLoading || loadingPreferences, ...rest };
 };
 
+/** The model search's own sort (absent is Best match), and the sorts it offers, as the feed's menu. */
+export const useModelSearchSort = () => {
+  const availability = useSortAvailability();
+  const sorts = modelSortOptions.filter((value) =>
+    isSortAvailable({ type: 'models', value }, availability)
+  );
+  return { ...useSearchSort(sorts), sorts };
+};
+
 /**
  * The models feed answered by the semantic search: the feed's own filters and the viewer's add-ons,
  * as useQueryModels sends them, with the query. Idle without a query.
@@ -341,10 +353,12 @@ export const useSemanticModelFeed = (
       : browsingSettingsAddons.settings.excludedTagIds ?? []),
   ];
   const { asTyped } = useSearchAsTyped(query);
+  const { searchSort } = useModelSearchSort();
   const { cursor, ids, modelVersionIds, query: _feedQuery, limit, ...feedFilters } = filters;
   const input: SemanticModelSearchRequest = {
     ...feedFilters,
     query: query ?? '',
+    searchSort,
     ...spellcheckFor(asTyped),
     browsingLevel,
     excludedTagIds,
@@ -432,7 +446,14 @@ export const useToggleCheckpointCoverageMutation = () => {
  */
 const SHOWCASE_PAGE_SIZE = 50;
 
-export const useModelShowcaseCollection = ({ modelId }: { modelId: number }) => {
+export const useModelShowcaseCollection = ({
+  modelId,
+  withModels = true,
+}: {
+  modelId: number;
+  /** False reads only the collection: its models are a feed load, so fetch them where shown. */
+  withModels?: boolean;
+}) => {
   const queryUtils = trpc.useUtils();
 
   const { data: showcase, isLoading: loadingCollection } =
@@ -451,7 +472,7 @@ export const useModelShowcaseCollection = ({ modelId }: { modelId: number }) => 
       periodMode: 'published',
       limit: SHOWCASE_PAGE_SIZE,
     },
-    { enabled: !loadingCollection && !!showcase?.id, keepPreviousData: true }
+    { enabled: withModels && !loadingCollection && !!showcase?.id, keepPreviousData: true }
   );
 
   const setShowcaseMutation = trpc.model.setCollectionShowcase.useMutation({

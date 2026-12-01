@@ -21,15 +21,14 @@
 // `_get` is a POST with a body (not a GET query) because 100 keys of 128 characters do not
 // fit in a URL every proxy accepts.
 //
-// REMOVED (docs/app-storage-generic-core.md, rollout step 5): marks, counters, their tallies and
-// server-side publish. Their routes are not routes any more and answer exactly as any unknown
-// one: `PATCH /:c/:key` (the tally operators) a `405` naming the methods the path has,
-// `/:c/:key/counters/:name` and `/:c/:key/marks/:name` a `404 not_found`, `_publish` /
-// `_unpublish` a `404 not_found`, with ONE exception below. A list naming `markedBy` or `mark` is
-// refused as any unknown parameter, and `sort=counter:` / `sort=mark:` as any undeclared sort field. A document is
-// still presented with `counters: {}`, `marks: {}` and `viewer` (`presentDocs`), because
-// published SDK releases refuse a document without them. Reports go through the report API
-// (`doc-store-report-api.ts`); votes and per-viewer entries are viewer-keyed documents (`@me`).
+// NO MARKS, COUNTERS, TALLIES OR SERVER-SIDE PUBLISH (docs/app-storage-generic-core.md). Their
+// paths are not in the table above and answer as any unknown one: `PATCH /:c/:key` a `405` naming
+// the methods the path has, `/:c/:key/counters/:name`, `/:c/:key/marks/:name` and `_publish` /
+// `_unpublish` a `404 not_found`, but for the report mark alias below. A list naming `markedBy` or
+// `mark` is refused as any unknown parameter, and `sort=counter:` / `sort=mark:` as any undeclared
+// sort field. A document reply carries no `counters`, `marks` or `viewer` (`PresentedDoc`); a
+// collection's info entry carries no `counters` or `marks` (`presentDeclaration`). Reports go through the report API (`doc-store-report-api.ts`);
+// votes and per-viewer entries are viewer-keyed documents (`@me`).
 //
 // THE REPORT MARK ALIAS. Apps bundled with an SDK older than 0.30 report with
 // `collection.mark(key, 'report')`, i.e. `PUT /:c/:key/marks/report`, and the `report` mark worked
@@ -37,7 +36,7 @@
 // a `PUT` files a report through `fileReport`, exactly the code the report API runs (same gates,
 // same budget, same `doc_mark` row and dedupe, same moderator queue), and answers `{marked: true}`,
 // the shape those SDKs read; a `DELETE` answers what it always did, `400 invalid_request` "a report
-// cannot be withdrawn", before any budget or trust lookup. Every other mark name is still no route.
+// cannot be withdrawn", before any budget or trust lookup. Every other mark name is no route.
 // It is public-route only: the internal route never served it.
 //
 // IMPORTS. Every collection route takes an optional `?from=<source blockId>`. A `from` naming the
@@ -98,7 +97,11 @@ import {
 import { gateHook } from '~/server/services/apps/doc-store-hook';
 import { assertOwnedModelVersions } from '~/server/services/apps/doc-store-ownership';
 import { validateDocAgainstCollectionSchema } from '~/server/services/apps/doc-store-schema';
-import { resolveSchemaMajor } from '~/server/services/apps/doc-store-schema-major';
+import {
+  resolveSchemaMajor,
+  resolveServedChain,
+} from '~/server/services/apps/doc-store-schema-major';
+import { isServeTimeOn, serveAtCurrentMajor } from '~/server/services/apps/storage-serve-time';
 import type {
   DocAuthor,
   DocCollection,
@@ -115,6 +118,7 @@ import {
   viewerKeyedDocKey,
 } from '~/server/services/apps/doc-store-viewer-keyed';
 import {
+  docStoreDependency,
   DOC_STORE_BOUNDS,
   DocStoreError,
   REPORT_MARK,
@@ -155,6 +159,7 @@ import {
 } from '~/server/utils/shared-storage-rate-limit';
 import {
   APP_STORAGE_COLLECTION_NAME_RE,
+  APP_STORAGE_ENABLED_FEATURES,
   APP_STORAGE_PUBLISH_SCOPE,
   collectionNeedsPublishScope,
   type DeclaredStorageCollection,
@@ -166,7 +171,7 @@ import {
 
 /** Every literal path segment, and the one position each may occupy. */
 const GET_MANY_SEGMENT = '_get';
-/** The removed per-mark path's segment, kept for the report mark alias only. */
+/** The per-mark path's segment: the report mark alias only. */
 const MARKS_SEGMENT = 'marks';
 export const STORAGE_RESERVED_SEGMENTS = [
   { segment: GET_MANY_SEGMENT, position: 0 },
@@ -623,30 +628,20 @@ export type PresentedDoc = {
   createdAt: string;
   updatedAt: string;
   author: PresentedAuthor;
-  /**
-   * 🔴 SDK COMPATIBILITY, NOT DATA. Counters, marks and their tallies were removed
-   * (docs/app-storage-generic-core.md, rollout step 5), but `@civitai/sdk` up to 0.30 refuses a
-   * document reply without `counters` and `marks` (each an object of numbers) and without
-   * `viewer` (`null`, or `{ marks: string[] }`): `toDocument` throws "malformed". So every
-   * document is sent with them EMPTY, on every collection, whatever its manifest declares:
-   * `{}`, `{}`, and `{ marks: [] }` for a signed-in viewer (`null` for an anonymous one). Drop
-   * them only once no supported SDK release reads them.
-   */
-  counters: Record<string, never>;
-  marks: Record<string, never>;
-  viewer: { marks: never[] } | null;
+  // No `counters`, `marks` or `viewer`: the store serves none. `@civitai/sdk` 0.14 through 0.32
+  // refuses a document reply without them (its `toDocument` throws "malformed"); 0.33 is the first
+  // that ignores them, and an app that declares `storage` cannot be submitted or approved on an
+  // older one (`storage-sdk-floor.ts`).
 };
 
 /**
  * Store records → wire documents. The store's `author.uid` is read here ONLY to look up a
  * username for a `showAuthor` collection, and is never copied to the output: every field of
- * `PresentedAuthor` is listed explicitly. `signedIn`: whether the request has a viewer, which
- * decides the compatibility `viewer` field (`PresentedDoc`).
+ * `PresentedAuthor` is listed explicitly.
  */
 async function presentDocs(
   docs: readonly (DocRecord | null)[],
-  decl: DeclaredStorageCollection,
-  signedIn: boolean
+  decl: DeclaredStorageCollection
 ): Promise<(PresentedDoc | null)[]> {
   const usernames = new Map<number, string>();
   if (decl.showAuthor) {
@@ -676,34 +671,39 @@ async function presentDocs(
           createdAt: d.createdAt.toISOString(),
           updatedAt: d.updatedAt.toISOString(),
           author: author(d.author),
-          counters: {},
-          marks: {},
-          viewer: signedIn ? { marks: [] } : null,
         }
       : null
   );
 }
 
-async function presentDoc(doc: DocRecord, decl: DeclaredStorageCollection, signedIn: boolean) {
-  return (await presentDocs([doc], decl, signedIn))[0] as PresentedDoc;
+async function presentDoc(doc: DocRecord, decl: DeclaredStorageCollection) {
+  return (await presentDocs([doc], decl))[0] as PresentedDoc;
 }
 
 /**
  * `open`: whether a viewer-keyed collection takes `@me` writes (`isViewerKeyedWritable`).
- * `counters` and `marks` are always empty, whatever the manifest declares: the store serves
- * neither (docs/app-storage-generic-core.md, rollout step 5); the SDK's `StorageCollectionInfo`
- * still types both as lists.
+ * No `counters` or `marks`, whatever the manifest declares: the store serves neither
+ * (docs/app-storage-generic-core.md), and no `@civitai/sdk` release reads them from an info
+ * reply (`info()` checks only that `collections`, `limits` and `usage` are objects).
  */
-function presentDeclaration(decl: DeclaredStorageCollection, open: boolean) {
+function presentDeclaration(
+  decl: DeclaredStorageCollection,
+  open: boolean,
+  extensionsEnabled: boolean
+) {
   return {
     kind: decl.kind,
     visibility: decl.visibility,
     ...(decl.visibility === 'shared' ? { write: decl.write ?? 'own' } : {}),
-    counters: [],
-    marks: [],
     indexes: Object.fromEntries(decl.indexes),
     showAuthor: decl.showAuthor,
     ...(decl.keyedBy ? { keyedBy: decl.keyedBy, open } : {}),
+    // An extension collection names its base (source blockId + collection); the SDK's
+    // `extended()` reads this key. Gated on the `extensions` switch: turning it off is the
+    // rollback lever, and the collection then serves as a plain private one.
+    ...(extensionsEnabled && decl.extends
+      ? { extends: { from: decl.extends.from, collection: decl.extends.collection } }
+      : {}),
   };
 }
 
@@ -738,6 +738,68 @@ async function withSchemaMajor(access: StorageAccess, coll: DocCollection): Prom
     collection: coll.name,
   });
   return { ...coll, schemaMajor };
+}
+
+/**
+ * Whether reads of these documents are served at the current major (`storage-serve-time.ts`):
+ * production only, and `app-blocks-storage-serve-time` on for the app whose documents they are
+ * (the SOURCE app through an import, whose access this is).
+ */
+async function serveTimeOn(access: StorageAccess): Promise<boolean> {
+  return access.ctx.ns === PUBLISHED_NS && (await isServeTimeOn(access.ctx.appId));
+}
+
+/**
+ * `coll` for a read: while serve-time reads are on, with the store's `serve` (each body carried
+ * from its stamp to the collection's current major), from the SAME cached derivation the write
+ * stamp comes from (`resolveServedChain`). A chain that cannot be derived leaves the read as stored
+ * (the resolver logs why); it never refuses it.
+ */
+async function servedCollection(
+  access: StorageAccess,
+  coll: DocCollection
+): Promise<DocCollection> {
+  if (!(await serveTimeOn(access))) return coll;
+  const chain = await resolveServedChain({
+    appBlockId: access.ctx.appId,
+    head: access.enforcedManifest,
+    collection: coll.name,
+  });
+  if (!chain) return coll;
+  return {
+    ...coll,
+    serve: serveAtCurrentMajor(chain, { appBlockId: access.ctx.appId, collection: coll.name }),
+  };
+}
+
+/**
+ * The indexes of the listed app's collections a reindex run is still building
+ * (`buildingIndexesFor`); null outside the production namespace or while both
+ * `app-blocks-storage-index-backfill` and `app-blocks-storage-serve-time` are off for the listed
+ * (SOURCE, through an import) app. A
+ * failed read is a retryable 503, never "ready".
+ */
+async function buildingIndexes(
+  ctx: StorageAccess['ctx'],
+  collection?: string
+): Promise<Map<string, Set<string>> | null> {
+  if (ctx.ns !== PUBLISHED_NS) return null;
+  const { buildingIndexesFor, isIndexBackfillOn } = await import(
+    '~/server/services/apps/storage-migration-run.service'
+  );
+  // A serve-time app's approve reserves reindex runs for indexes its migrations moved
+  // (`serveTimeRunPlan`), so their building state is served whatever the backfill flag says.
+  if (!(await isIndexBackfillOn(ctx.appId)) && !(await isServeTimeOn(ctx.appId))) return null;
+  return docStoreDependency(buildingIndexesFor(ctx.appId, collection));
+}
+
+/** Whether a list filters or sorts on a declared index (so may meet one still being built). */
+function listUsesIndex(query: DocListQuery): boolean {
+  const field = query.sort?.replace(/^-/, '');
+  return (
+    Object.keys(query.where ?? {}).length > 0 ||
+    (field !== undefined && field !== 'key' && field !== 'createdAt' && field !== 'updatedAt')
+  );
 }
 
 export function requireViewer(access: StorageAccess): number {
@@ -1127,7 +1189,8 @@ async function run(
   requested: OperationRoute,
   access: StorageAccess,
   store: DocStore,
-  via: AppStorageVia
+  via: AppStorageVia,
+  extensionsEnabled: boolean
 ): Promise<Reply> {
   const { ctx } = access;
   const ok = (body: unknown, status = 200): Reply => ({ status, body });
@@ -1159,12 +1222,32 @@ async function run(
       store.viewerLimits(requireViewer(access)),
     ]);
     const L = store.limits;
+    // Only while reindex runs are on for the app: each declared index's state, `building` while a
+    // run rebuilds it (its lists answer `index_building`), else `ready`. Absent while off, so the
+    // reply is unchanged.
+    const building = await buildingIndexes(ctx);
     const collections = await Promise.all(
       [...access.collections].map(
         async ([name, decl]) =>
           [
             name,
-            presentDeclaration(decl, decl.keyedBy ? await isViewerKeyedWritable(ctx, name) : false),
+            {
+              ...presentDeclaration(
+                decl,
+                decl.keyedBy ? await isViewerKeyedWritable(ctx, name) : false,
+                extensionsEnabled
+              ),
+              ...(building
+                ? {
+                    indexStates: Object.fromEntries(
+                      [...decl.indexes.keys()].map((index) => [
+                        index,
+                        building.get(name)?.has(index) ? 'building' : 'ready',
+                      ])
+                    ),
+                  }
+                : {}),
+            },
           ] as const
       )
     );
@@ -1184,8 +1267,8 @@ async function run(
           // `app-blocks-storage-unchanged-writes-free` is on for the app — every shared PUT,
           // changed or not (the field keeps its name).
           privateWritesPerMinute: DOC_STORE_PRIVATE_WRITE_RATE_LIMIT_MAX,
-          // The marks-and-counters bucket is gone with marks and counters (rollout step 5). Kept at
-          // 0, not dropped: every SDK from 0.14 to 0.31 types it as a required number.
+          // No marks or counters, so no bucket for them: 0, never dropped, as every SDK from 0.14
+          // to 0.32 types it as a required number.
           marksAndCountersPerMinute: 0,
           // The report API's daily budget (`assertReportGate`).
           reportsPerDay: DOC_STORE_REPORT_RATE_LIMIT_MAX,
@@ -1200,10 +1283,9 @@ async function run(
   const coll = collectionOf(access, requested.collection);
   const decl = coll.config;
   const shared = decl.visibility === 'shared';
-  const signedIn = ctx.viewerUid !== null;
   const { route, keyed } = await viewerKeyedRoute(requested, access, coll);
   const written = async (doc: WrittenDocRecord) => {
-    const presented = await presentDoc(doc, decl, signedIn);
+    const presented = await presentDoc(doc, decl);
     return service ? { ...presented, seq: doc.seq, recordId: doc.recordId } : presented;
   };
 
@@ -1216,28 +1298,34 @@ async function run(
       return ok({ marked: true });
     }
     case 'unreportMark':
-      // As the removed route answered it: a report cannot be withdrawn (re-filing after a
-      // moderator's dismissal would re-open it), refused before any budget or trust lookup.
+      // A report cannot be withdrawn (re-filing after a moderator's dismissal would re-open it):
+      // refused before any budget or trust lookup.
       throw new DocStoreError('invalid_request', 'a report cannot be withdrawn', {
         mark: REPORT_MARK,
       });
     case 'list': {
       const query = parseListQuery(req, decl);
-      const result = await store.list(ctx, coll, query);
+      const building = listUsesIndex(query) ? await buildingIndexes(ctx, coll.name) : null;
+      const served = await servedCollection(access, coll);
+      const result = await store.list(
+        ctx,
+        building ? { ...served, buildingIndexes: building.get(coll.name) ?? new Set() } : served,
+        query
+      );
       return ok({
-        items: await presentDocs(result.items, decl, signedIn),
+        items: await presentDocs(result.items, decl),
         nextCursor: result.nextCursor,
       });
     }
     case 'get': {
-      const doc = await store.get(ctx, coll, route.key);
+      const doc = await store.get(ctx, await servedCollection(access, coll), route.key);
       if (!doc) throw new DocStoreError('not_found', 'document not found');
-      return ok(await presentDoc(doc, decl, signedIn));
+      return ok(await presentDoc(doc, decl));
     }
     case 'getMany': {
       const { keys } = parseBody(getManyBody, body);
-      const docs = await store.getMany(ctx, coll, keys);
-      return ok({ items: await presentDocs(docs, decl, signedIn) });
+      const docs = await store.getMany(ctx, await servedCollection(access, coll), keys);
+      return ok({ items: await presentDocs(docs, decl) });
     }
     case 'create':
     case 'put':
@@ -1267,10 +1355,13 @@ async function run(
       // so a refusal spends no scan. Its pass pins the store write to the version it was shown.
       const writeOp = route.op;
       const writeKey = route.op === 'put' || route.op === 'delete' ? route.key : undefined;
-      const decide = () =>
+      // A hooked collection's `before` is read through `coll`: while serve-time reads are on, it is
+      // the SERVED body, the shape `after` and the client use (a renamed field is under its new
+      // name in all three). Off, or with no hook, `coll` as it is.
+      const decide = async () =>
         gateHook({
           access,
-          coll,
+          coll: decl.hook ? await servedCollection(access, coll) : coll,
           store,
           op: writeOp,
           key: writeKey,
@@ -1347,7 +1438,12 @@ async function run(
       // create always writes a new key, so it is never unchanged.
       if (putIn && route.op === 'put' && (await isUnchangedWriteFree(req))) {
         await charge('write', access, req);
-        const stored = await store.putIfUnchanged(ctx, coll, route.key, putIn.data, {
+        // While serve-time reads are on, with the major a write stamps: a document stamped with an
+        // older one is not unchanged, so the ordinary write re-stamps it (`putIfUnchanged`).
+        const unchangedColl = (await serveTimeOn(access))
+          ? await withSchemaMajor(access, coll)
+          : coll;
+        const stored = await store.putIfUnchanged(ctx, unchangedColl, route.key, putIn.data, {
           ifVersion: putIn.ifVersion,
         });
         if (stored) {
@@ -1464,6 +1560,11 @@ export type StorageApiDeps = {
    * `501 not_supported_here`, and answers each write's `seq` / `recordId`.
    */
   via?: AppStorageVia;
+  /**
+   * The `extensions` storage feature, which decides whether `info` names an extension
+   * collection's base. Unset: the compile-time switch, `APP_STORAGE_ENABLED_FEATURES.extensions`.
+   */
+  extensionsEnabled?: boolean;
 };
 
 /**
@@ -1527,6 +1628,7 @@ export function createStorageHandler(deps: StorageApiDeps = { store: getDocStore
   const shadow = deps.shadow ?? shadowAppDataList;
   const via = deps.via ?? 'direct';
   const getStore = deps.store ?? getDocStore;
+  const extensionsEnabled = deps.extensionsEnabled ?? APP_STORAGE_ENABLED_FEATURES.extensions;
   return async function storageHandler(req: NextApiRequest, res: NextApiResponse) {
     try {
       const match = servedMatch(
@@ -1613,7 +1715,7 @@ export function createStorageHandler(deps: StorageApiDeps = { store: getDocStore
       // Content levels (`doc-levels.ts`): with the flag on for the app whose documents this
       // reaches, the store gates every shared read on the token's viewer level.
       const gated = await withDocLevelGate(access, claims);
-      const reply = await run(req, body, op, gated, getStore(), via);
+      const reply = await run(req, body, op, gated, getStore(), via, extensionsEnabled);
       res.status(reply.status).json(reply.body);
       if (op.op === 'list' && reply.status === 200) {
         // After the response: the shadow only compares, and nothing it does reaches the caller.

@@ -193,7 +193,8 @@ func TestBuildModelVersionGalleryQuery(t *testing.T) {
 		`((irr."imageId" <= $`,
 		`(i."poi" != TRUE OR p."userId" = $`,
 		`(i."minor" != TRUE OR i."userId" = $`,
-		`(i."blockedFor" IS NULL OR i."userId" = $`,
+		`(i."blockedFor" IS NULL OR (i."userId" = $`,
+		`("i"."userId" <> $`,
 		`i."acceptableMinor" = FALSE`,
 		`(p."publishedAt" < now())`,
 		`irr."imageId" "cursorId"`,
@@ -381,7 +382,8 @@ func TestParseGallerySettings(t *testing.T) {
 
 func TestResultValueNextCursor(t *testing.T) {
 	got, _ := superjson.Serialize((&Result{}).Value())
-	if want := `{"json":{"items":[]},"meta":{"values":{"nextCursor":["undefined"]},"v":1}}`; string(got) != want {
+	// node: JSON.stringify(superjson.serialize({nextCursor: undefined, items: []})).
+	if want := `{"json":{"nextCursor":null,"items":[]},"meta":{"values":{"nextCursor":["undefined"]},"v":1}}`; string(got) != want {
 		t.Fatalf("got %s want %s", got, want)
 	}
 	got, _ = superjson.Serialize((&Result{NextCursor: Cursor{N: 12}}).Value())

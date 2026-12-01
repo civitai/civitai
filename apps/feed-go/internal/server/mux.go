@@ -3,6 +3,9 @@ package server
 import (
 	"net/http"
 	"net/http/pprof"
+
+	"github.com/civitai/civitai/apps/feed-go/internal/heapdump"
+	"github.com/civitai/civitai/apps/feed-go/internal/v1models"
 )
 
 // PublicMux is the public listener's routes: the gallery procedure, `model.getAll` — computed only
@@ -16,13 +19,33 @@ import (
 // else proxied to V1ImagesFallback. With SearchFallback set (FEED_GO_SEARCH_FALLBACK_URL), everything under
 // `/api/search/`, computed only with ServeSearch (FEED_GO_SERVE_SEARCH), else proxied to SearchFallback
 // (a path the port does not answer, `/api/search/token` among them, falls back: `search-path`). Nothing
-// else. It never carries a debug route, whatever the pprof toggle says.
-func PublicMux(s *Server) *http.ServeMux {
+// else. It never carries a debug route, whatever the pprof toggle says. Every answer it writes, a
+// route's own, a hand-back's or the mux's 404, carries VersionHeader (withVersion).
+func PublicMux(s *Server) http.Handler {
 	mux := http.NewServeMux()
 	for _, rt := range publicRoutes(s) {
 		mux.Handle(rt.pattern, rt.handler)
 	}
-	return mux
+	return withVersion(mux, s.Version)
+}
+
+// VersionHeader names the feed-go release that handled a public request (Server.Version), on every
+// answer the public listener writes: computed here or handed back to the Node app. Any cache that
+// stores the body stores this header with it, so a stale answer still names the binary that produced
+// it. The name is a wire contract with the web client's shadow compare, so it is a literal.
+const VersionHeader = "X-Feed-Go-Version"
+
+// withVersion sets VersionHeader to version before h runs, so a handler's own headers and a proxied
+// answer's (ReverseProxy adds the upstream's to these) are written alongside it. An empty version
+// sets nothing.
+func withVersion(h http.Handler, version string) http.Handler {
+	if version == "" {
+		return h
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(VersionHeader, version)
+		h.ServeHTTP(w, r)
+	})
 }
 
 // publicRoute is one pattern PublicMux mounts.
@@ -36,9 +59,9 @@ type publicRoute struct {
 // TestEvalModeStubsEveryPublicRoute, which reads this list).
 func publicRoutes(s *Server) []publicRoute {
 	routes := []publicRoute{
-		{"/api/trpc/" + Procedure, s},
-		{"/api/trpc/" + ProcedureModelGetAll, http.HandlerFunc(s.ServeModelGetAllHTTP)},
-		{"/api/trpc/" + ProcedureInfinite, http.HandlerFunc(s.ServeInfiniteHTTP)},
+		{"/api/trpc/" + Procedure, s.countTRPCEntry(EndpointAsPosts, s)},
+		{"/api/trpc/" + ProcedureModelGetAll, s.countTRPCEntry(EndpointModelGetAll, http.HandlerFunc(s.ServeModelGetAllHTTP))},
+		{"/api/trpc/" + ProcedureInfinite, s.countTRPCEntry(EndpointInfinite, http.HandlerFunc(s.ServeInfiniteHTTP))},
 	}
 	// In eval mode every route is mounted, its upstream or not: the stub never dials one (handBack), and
 	// an unmounted route would answer the mux's 404, which a harness could read as Node's own 404.
@@ -59,7 +82,9 @@ func publicRoutes(s *Server) []publicRoute {
 }
 
 // InternalMux is the internal listener's routes: metrics, liveness (/healthz), readiness (/readyz), the shadow endpoints, the Go-first
-// probe endpoint (`/internal/probe/<procedure>`), and — only when
+// probe endpoint (`/internal/probe/<procedure>`), the SSR serve endpoint
+// (`/internal/serve/image.getInfinite`, ssr_serve.go), the heap-threshold dump's
+// `/debug/heapdump/latest[/goroutine]` when Server.HeapDump is set (FEED_GO_HEAP_DUMP), and — only when
 // withPprof (FEED_GO_PPROF) — the net/http/pprof handlers under /debug/pprof/, so a CPU profile can be
 // pulled through a port-forward (`/debug/pprof/profile?seconds=30`).
 func InternalMux(s *Server, metrics http.Handler, withPprof bool) *http.ServeMux {
@@ -69,6 +94,12 @@ func InternalMux(s *Server, metrics http.Handler, withPprof bool) *http.ServeMux
 	// shutdown can fail it without the liveness probe restarting the pod mid-drain.
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.Handle("/readyz", &s.Readiness)
+	// The heap-threshold dump (FEED_GO_HEAP_DUMP, heapdump.Start): mounted only when the switch is on,
+	// and only here, never on PublicMux.
+	if s.HeapDump != nil {
+		mux.Handle(heapdump.Path, s.HeapDump)
+		mux.Handle(heapdump.GoroutinePath, s.HeapDump)
+	}
 	if s.EvalMode {
 		// An eval pod is never sampled: neither the shadow comparisons nor the Go-first probes are
 		// routed (config.LoadEval refuses the switches that would feed them).
@@ -83,6 +114,9 @@ func InternalMux(s *Server, metrics http.Handler, withPprof bool) *http.ServeMux
 	mux.HandleFunc("/internal/shadow/"+ProcedureAssociated, s.ShadowAssociatedHandler)
 	mux.HandleFunc("/internal/shadow"+SearchPath, s.ShadowSearchHandler)
 	mux.HandleFunc(ProbePathPrefix, s.ProbeHandler)
+	// The SSR serve endpoint (ssr_serve.go). No switch of its own: nothing calls it unless the Node app
+	// opts in, and the app's flag is the kill switch.
+	mux.HandleFunc(SSRServePathPrefix+ProcedureInfinite, s.SSRServeInfiniteHandler)
 	return withPprofRoutes(mux, withPprof)
 }
 
@@ -98,4 +132,41 @@ func withPprofRoutes(mux *http.ServeMux, withPprof bool) *http.ServeMux {
 		mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
 	}
 	return mux
+}
+
+// The TRPCEntry label values.
+const (
+	TRPCEntryTRPCGo        = "trpc-go"
+	TRPCEntryNodePath      = "node-path"
+	TRPCEntrySessionCookie = "cookie"
+	TRPCEntrySessionNone   = "none"
+)
+
+// replacedPathHeader is the header the ingress router's path rewrite sets to the original path when it
+// rewrites one (the /api/trpc-go/<procedure> routes rewrite to /api/trpc/<procedure>).
+const replacedPathHeader = "X-Replaced-Path"
+
+// TRPCEntryLabels are the entry and session labels of a public tRPC request (Metrics.TRPCEntry). A
+// client can send X-Replaced-Path itself on the Node path; that only moves a count.
+func TRPCEntryLabels(r *http.Request) (entry, session string) {
+	entry = TRPCEntryNodePath
+	if r.Header.Get(replacedPathHeader) != "" {
+		entry = TRPCEntryTRPCGo
+	}
+	session = TRPCEntrySessionNone
+	if v1models.HasSessionCookie(r.Header) {
+		session = TRPCEntrySessionCookie
+	}
+	return entry, session
+}
+
+// countTRPCEntry counts r on Metrics.TRPCEntry, then runs h.
+func (s *Server) countTRPCEntry(endpoint string, h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.Metrics != nil && s.Metrics.TRPCEntry != nil {
+			entry, session := TRPCEntryLabels(r)
+			s.Metrics.TRPCEntry.WithLabelValues(endpoint, entry, session).Inc()
+		}
+		h.ServeHTTP(w, r)
+	})
 }

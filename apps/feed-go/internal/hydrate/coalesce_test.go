@@ -346,3 +346,53 @@ func TestRecentSweepRateLimited(t *testing.T) {
 		t.Fatalf("after expiry: todo %v, %d entries; want 1 kept alone", todo, len(c.recent))
 	}
 }
+
+// Expired answers are dropped well before the map nears recentMax: one answer a TTL after 1 000
+// others leaves only itself. Before, they stayed until the map reached recentMax.
+func TestRecentExpiredSweptBelowMax(t *testing.T) {
+	now := pageNow
+	c := &MissCompute{Now: func() time.Time { return now }}
+	ids := make([]int, 1_000)
+	for i := range ids {
+		ids[i] = i + 10
+	}
+	c.remember(MissImageTags, ids, nil)
+	now = pageNow.Add(recentTTL)
+	c.remember(MissImageTags, []int{1}, nil)
+	if n := len(c.recent); n != 1 {
+		t.Fatalf("%d entries a TTL after 1000 answers, want 1 (the expired ones dropped)", n)
+	}
+}
+
+// The steady-state bound that keeps the heap flat: 7 new ids every 300 ms (23 ids/s) for 3 hours
+// never hold more than two TTLs of answers plus one tick's. Before, the map grew to recentMax
+// (50 000 entries) and only then dropped its expired entries: the live-heap sawtooth that
+// OOM-killed the pods.
+func TestRecentSteadyStateBounded(t *testing.T) {
+	const perTick, tick = 7, 300 * time.Millisecond
+	now := pageNow
+	c := &MissCompute{Now: func() time.Time { return now }}
+	ticks := int(3 * time.Hour / tick)
+	// Two TTLs of ticks, plus the tick that sweeps.
+	bound := perTick * (int(2*recentTTL/tick) + 1)
+	peak, next := 0, 1
+	for i := 0; i < ticks; i++ {
+		now = pageNow.Add(time.Duration(i) * tick)
+		ids := make([]int, perTick)
+		for j := range ids {
+			ids[j] = next
+			next++
+		}
+		c.remember(MissImageTags, ids, nil)
+		peak = max(peak, len(c.recent))
+	}
+	if next <= recentMax {
+		t.Fatalf("only %d distinct ids: the run must exceed recentMax (%d) to see the old growth", next-1, recentMax)
+	}
+	if peak > bound {
+		t.Fatalf("peak %d entries over %d distinct ids, want at most %d (about two TTLs of answers)", peak, next-1, bound)
+	}
+	if peak < perTick*int(recentTTL/tick) {
+		t.Fatalf("peak %d entries: fewer than one TTL of answers (%d), so answers are dropped before they expire", peak, perTick*int(recentTTL/tick))
+	}
+}

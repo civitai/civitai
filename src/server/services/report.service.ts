@@ -1,4 +1,6 @@
+import { credentialViews } from '~/server/auth/full-user-credential';
 import { Prisma } from '@prisma/client';
+import { notWithheldTargetSql } from '@civitai/shared/retracted-media-tier';
 import { randomUUID } from 'crypto';
 import { MERGE_PERMISSION_REPORT_REASON } from '@civitai/shared/merge-permission';
 import { NO_REPORT_REWARD_KEY, reportersWithoutReward } from '@civitai/shared/report-reward';
@@ -10,26 +12,30 @@ import {
   reviewKeyAfterSql,
   csamBlockedSql,
   liftedNsfwLevelSql,
+  liftedNsfwLevelLockedSql,
   liftKeptBlockedSql,
+  liftableByUnblockSql,
 } from '~/server/common/image-visibility';
 import dayjs from '~/shared/utils/dayjs';
 import {
-  BlockedReason,
   NotificationCategory,
   NsfwLevel,
   SearchIndexUpdateQueueAction,
 } from '~/server/common/enums';
 
 import { dbRead, dbWrite } from '~/server/db/client';
+import { getVisibleSongIds } from '~/server/services/image-visibility.service';
+import { readSong } from '~/server/services/song-read.service';
 import { reviewPublic } from '~/server/services/creator-service-deal-review-publish';
 import { reportAcceptedReward } from '~/server/rewards';
 import type { GetByIdInput } from '~/server/schema/base.schema';
 import { constants } from '~/server/common/constants';
 import { TransactionType, type BuzzSpendType } from '~/shared/constants/buzz.constants';
-import type {
-  CreateEntityAppealInput,
-  CreateReportInput,
-  ResolveAppealInput,
+import {
+  MINOR_VIOLATION,
+  type CreateEntityAppealInput,
+  type CreateReportInput,
+  type ResolveAppealInput,
 } from '~/server/schema/report.schema';
 import { withAdditionalReport } from '~/server/services/report-details';
 import { ReportEntity } from '~/shared/utils/report-helpers';
@@ -43,7 +49,7 @@ import {
   bulkRemoveBlockedImages,
   queueImageSearchIndexUpdate,
   dropBlockedImageDeleteQueue,
-  resetBlockedNsfwLevel,
+  rerateLiftedImages,
   restartBlockedImageDeleteClock,
 } from '~/server/services/image.service';
 import {
@@ -306,6 +312,15 @@ const validateReportCreation = async ({
   // if alsoReportedBy includes the userId, then do nothing
   if (alsoReportedBy.includes(userId)) return existingReport;
 
+  // A person's report is filed afresh rather than folded into a report the system filed that a moderator
+  // dismissed: a dismissal leaves previouslyReviewedCount at 0, so no fold would ever reopen it.
+  if (
+    userId !== constants.system.user.id &&
+    existingReport.userId === constants.system.user.id &&
+    existingReport.status === ReportStatus.Unactioned
+  )
+    return null;
+
   const mergedDetails = withAdditionalReport(existingReport.details, { userId, details });
 
   // if alsoReportedBy count is greater than previouslyReviewedCount * 2,
@@ -397,6 +412,49 @@ type CreateReportProps = CreateReportInput & {
   /** Fold only into a report still waiting for a moderator, never one already closed. */
   foldIntoPendingOnly?: boolean;
 };
+/**
+ * Song reports carry a time within the stored length (any time when there is none: refusing would
+ * leave the song unreportable). The song rules apply only to a reporter who can open the song; any
+ * other image gets the image answer, so a refusal never tells a hidden song from a hidden image. For
+ * user-filed reports only: scanners and Knights file timeless image reports that must keep landing on
+ * a song.
+ */
+export async function assertSongReportTime(
+  input: CreateReportInput,
+  viewer: {
+    user: { id: number; isModerator?: boolean | null };
+    features?: { music?: boolean };
+  } & Parameters<typeof credentialViews>[0]
+) {
+  const details: { timestampSec?: number; violation?: string } = input.details ?? {};
+  const visible =
+    input.type === ReportEntity.Image && input.reason !== ReportReason.StickerPlacement
+      ? await getVisibleSongIds({
+          ids: [input.id],
+          viewer: {
+            user: viewer.user,
+            features: { music: !!viewer.features?.music },
+            ownerView: credentialViews(viewer).asOwner,
+          },
+        })
+      : null;
+  // getVisibleSongIds is the reporter-can-open rule; the read itself adds none on top.
+  const song = visible?.has(input.id)
+    ? await readSong(input.id, { visibility: 'unchecked' })
+    : null;
+  if (!song) {
+    if (details.timestampSec !== undefined)
+      throw throwBadRequestError('Only a report on a song can carry a time.');
+    return;
+  }
+  if (details.timestampSec === undefined)
+    throw throwBadRequestError('Say when in the song this happens.');
+  if (song.durationSec !== null && details.timestampSec > song.durationSec)
+    throw throwBadRequestError('That time is past the end of the song.');
+  if (input.reason === ReportReason.TOSViolation && details.violation === MINOR_VIOLATION)
+    throw throwBadRequestError('A song cannot be reported as a depiction of a minor.');
+}
+
 /**
  * A sticker report names the placement it is about, and the placement has to be
  * on the thing being reported.
@@ -1464,7 +1522,7 @@ export async function getAppealExcludedIds({
           SELECT 1 FROM "UserReport" ur JOIN "Report" r ON r.id = ur."reportId"
           WHERE ur."userId" = c.id AND r.reason = 'CSAM'
         )
-        OR EXISTS (SELECT 1 FROM "Image" o WHERE o."userId" = c.id AND o."blockedFor" = 'CSAM')
+        OR EXISTS (SELECT 1 FROM "Image" o WHERE o."userId" = c.id AND ${csamBlockedSql('o')})
     `,
   ]);
   return { images: new Set(images.map((r) => r.id)), users: new Set(users.map((r) => r.id)) };
@@ -1557,6 +1615,9 @@ function closeUnreviewedAppeals(limit: number) {
  * one `closedSilently` gets no refund and no notice, and one whose owner is deleted no notice.
  */
 function closeDismissedReviewAppeals(limit: number) {
+  const appellantHoldsCsamBlock = Prisma.sql`EXISTS (
+    SELECT 1 FROM "Image" o WHERE o."userId" = "Appeal"."userId" AND ${csamBlockedSql('o')}
+  )`;
   return dbWrite.$queryRaw<(ClaimedOrphan & { closedSilently: boolean; ownerDeleted: boolean })[]>`
     UPDATE "Appeal"
     SET status = 'Void'::"AppealStatus", "resolvedReason" = ${
@@ -1579,9 +1640,7 @@ function closeDismissedReviewAppeals(limit: number) {
     ) AND status = 'Pending'::"AppealStatus"
     RETURNING id, "userId", "entityType", "entityId", "buzzTransactionId",
       (
-        EXISTS (
-          SELECT 1 FROM "Image" o WHERE o."userId" = "Appeal"."userId" AND o."blockedFor" = 'CSAM'
-        )
+        ${appellantHoldsCsamBlock}
         OR EXISTS (
           SELECT 1 FROM "UserReport" ur JOIN "Report" r ON r.id = ur."reportId"
           WHERE ur."userId" = "Appeal"."userId" AND r.reason = 'CSAM'
@@ -1877,17 +1936,20 @@ export async function resolveEntityAppeal({
   refundBuzz,
   userId,
   modelAppealKind,
+  csamReview = false,
 }: ResolveAppealInput & {
   userId?: number;
   /** 'flag' leaves a model's pending lock review, which is ruled on by its own path, open. */
   modelAppealKind?: 'flag';
+  /** The resolving moderator's CSAM grant: without it, an approval lifts no withheld image. */
+  csamReview?: boolean;
 }) {
   // An approval of an image removed for CSAM or under the review flag is refused whole, and every
   // appeal stays Pending. One that turns so after this read is reopened by `settleResolvedAppeals`.
   if (entityType === EntityType.Image && status === AppealStatus.Approved && ids.length) {
     const held = await dbWrite.$queryRaw<{ id: number }[]>`
       SELECT id FROM "Image" WHERE id = ANY(${ids}::int[])
-        AND ("blockedFor" = ${BlockedReason.CSAM} OR "needsReview" = 'csam')
+        AND (${csamBlockedSql()} OR "needsReview" = 'csam')
     `;
     if (held.length)
       throw throwBadRequestError(
@@ -1932,7 +1994,7 @@ export async function resolveEntityAppeal({
   });
   if (appeals.length === 0) return [];
 
-  await settleResolvedAppeals(appeals, { status, resolvedMessage, refundBuzz });
+  await settleResolvedAppeals(appeals, { status, resolvedMessage, refundBuzz, csamReview });
   return appeals;
 }
 
@@ -1956,13 +2018,18 @@ export async function settleResolvedAppeals(
     resolvedMessage,
     refundBuzz,
     lockReview,
+    csamReview = false,
   }: Pick<ResolveAppealInput, 'status' | 'resolvedMessage' | 'refundBuzz'> & {
     /** Set for a model's lock review: the owner's words come from `lockReviewRulingMessage`, not
      *  `resolvedMessage`. */
     lockReview?: { unlocked: RequestableLock[]; reason?: string | null; cooldown?: boolean };
+    /** As `resolveEntityAppeal` takes it. */
+    csamReview?: boolean;
   }
 ) {
   const approved = status === AppealStatus.Approved;
+  // An approval never lifts a withheld image, whichever caller settles it.
+  const notWithheld = Prisma.raw(notWithheldTargetSql({ csamReview }));
 
   // Batch-fetch recipients once to avoid N+1 lookups inside the loop.
   const recipientIds = [...new Set(appeals.map((a) => a.userId))];
@@ -1989,11 +2056,12 @@ export async function settleResolvedAppeals(
                 SET "needsReview" = ${reviewKeyAfterSql('human', liftedNeedsReviewSql)},
                     "blockedFor" = ${liftedBlockedForSql},
                     "nsfwLevel" = ${liftedNsfwLevelSql},
+                    "nsfwLevelLocked" = ${liftedNsfwLevelLockedSql},
                     ingestion = ${liftedIngestionSql},
                     "metadata" = ${liftedMetadataSql}
                 WHERE id = ${appeal.entityId}
-                  AND "blockedFor" IS DISTINCT FROM ${BlockedReason.CSAM}
-                  AND "needsReview" IS DISTINCT FROM 'csam'
+                  AND ${liftableByUnblockSql}
+                  AND ${notWithheld}
                 RETURNING "postId", "pHash", ${liftKeptBlockedSql} AS "keptBlocked"
               `
             : await dbWrite.$queryRaw<Written[]>`
@@ -2011,9 +2079,7 @@ export async function settleResolvedAppeals(
           const restored = approved && !updated.keptBlocked;
           if (approved && !restored) await restartBlockedImageDeleteClock([appeal.entityId]);
           if (restored) {
-            // Shared restore path: reset+unlock a Blocked-locked row so the recompute isn't a
-            // no-op, then recompute. Same helper handleUnblockImages uses. (ClickUp 868kfwdzq)
-            await resetBlockedNsfwLevel(appeal.entityId);
+            await rerateLiftedImages([appeal.entityId]);
             await dropBlockedImageDeleteQueue([appeal.entityId]);
           }
           if (approved) {

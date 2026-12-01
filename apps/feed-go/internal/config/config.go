@@ -6,6 +6,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"regexp"
@@ -53,7 +54,8 @@ type Config struct {
 	DecorationEvents map[string]bool // FEED_GO_DECORATION_EVENTS: events whose hats every viewer sees (started, flag base on; DESIGN.md §8)
 	ShadowWorkers    int             // FEED_GO_SHADOW_WORKERS: concurrent shadow comparisons
 	// ServeParityRate is FEED_GO_SERVE_PARITY_SAMPLE_RATE (default 0 = off): the fraction of served
-	// tRPC answers replayed to the Node app and compared (server.ServeParity, DESIGN.md §7.2). Outside
+	// tRPC, public model-route and site-search answers replayed to the Node app and compared
+	// (server.ServeParity, DESIGN.md §7.2). Outside
 	// [0, 1] or junk reads as 0.
 	ServeParityRate float64
 	// EvalCapture is FEED_GO_EVAL_CAPTURE (default off): the eval capture taps (server.EvalCapture,
@@ -86,6 +88,14 @@ type Config struct {
 	// Pprof is FEED_GO_PPROF (default off): serve net/http/pprof under /debug/pprof/ on the internal
 	// listener only (never the public one).
 	Pprof bool
+	// HeapDump is FEED_GO_HEAP_DUMP (default off): take one heap profile when the live heap crosses
+	// HeapDumpThresholdMiB, at most once an hour, served on the internal listener at
+	// /debug/heapdump/latest and logged (internal/heapdump). Off, nothing is started or mounted.
+	HeapDump bool
+	// HeapDumpThresholdMiB is FEED_GO_HEAP_DUMP_THRESHOLD_MIB (default 250): the live heap, MiB, above
+	// which HeapDump takes its profile. With HeapDump on, a set value that is not an integer in
+	// [1, 1048576] refuses to start.
+	HeapDumpThresholdMiB int
 	// ServeModelGetAll is FEED_GO_SERVE_MODEL_GETALL (default off): compute `model.getAll` on the public
 	// route (`/api/trpc/model.getAll`). Off, every request there is the `model-getall-off` fallback,
 	// proxied to the Node app unchanged.
@@ -100,6 +110,14 @@ type Config struct {
 	// request with Hide Paid on, with the port of the free-version rule (DESIGN.md §15.2.7). Off, it
 	// is the `input-hidePaid` fallback.
 	GetAllServeHidePaid bool
+	// GetAllServeInputNewCreators is FEED_GO_GETALL_SERVE_INPUT_NEW_CREATORS (default off): compute a
+	// model.getAll request with `newCreators` (DESIGN.md §15.2.8). Off, it is the `input-newCreators`
+	// fallback.
+	GetAllServeInputNewCreators bool
+	// GetAllServeInputPublishedRange is FEED_GO_GETALL_SERVE_INPUT_PUBLISHED_RANGE (default off):
+	// compute a model.getAll request with `publishedFrom` / `publishedTo` (DESIGN.md §15.2.9). Off,
+	// they are the `input-publishedFrom` / `input-publishedTo` fallbacks.
+	GetAllServeInputPublishedRange bool
 	// GetAllServeUserCosmeticsMiss is FEED_GO_GETALL_SERVE_USER_COSMETICS_MISS (default off): on, a
 	// model.getAll page computes its owners' user-cosmetics misses (the image pages' lookup) instead
 	// of falling back (`user-cosmetics-miss`); written back only as FEED_GO_CACHE_WRITEBACK lists
@@ -111,6 +129,85 @@ type Config struct {
 	// FEED_GO_CACHE_WRITEBACK lists `creator-memberships`. It needs the miss computation
 	// (FEED_GO_COMPUTE_MISSES, default on).
 	GetAllServeMembershipMiss bool
+	// GetAllServePersonalLeadCursor is FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR (default off): compute
+	// a later page (a cursor) of the Hot feed of a viewer the `personal-hot-lead` flag is on for, with
+	// the viewer's cached lead excluded as Node's later page excludes it (DESIGN.md §15.2.3). Off, it is
+	// the `model-getall-personal-hot-lead` fallback, as before; page 1 is
+	// GetAllServePersonalLeadPage1's.
+	GetAllServePersonalLeadCursor bool
+	// GetAllServePersonalLeadPage1 is FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1 (default off): compute
+	// page 1 of the Hot feed of a viewer the `personal-hot-lead` flag is on for, leading with the
+	// viewer's lead as Node's getPersonalLeadModelIds does (the cached entry, else computed under Node's
+	// 150 ms budget and cached for the later pages; DESIGN.md §15.2.3). Off, page 1 is the
+	// `model-getall-personal-hot-lead` fallback, as before.
+	GetAllServePersonalLeadPage1 bool
+	// GetAllServeInputQuery is FEED_GO_GETALL_SERVE_INPUT_QUERY (default off): compute a model.getAll
+	// request with a text `query` (getModelsRaw's search, over the search index GET /api/v1/models reads:
+	// SEARCH_HOST). Off, or with no search host, it is the `input-query` fallback.
+	GetAllServeInputQuery bool
+	// GetAllServeInputHidden is FEED_GO_GETALL_SERVE_INPUT_HIDDEN (default off): compute a model.getAll
+	// request with `hidden` (the viewer's Hide engagements). Off, it is the `input-hidden` fallback.
+	GetAllServeInputHidden bool
+	// GetAllServeInputSupportsGeneration is FEED_GO_GETALL_SERVE_INPUT_SUPPORTS_GENERATION (default
+	// off): compute a model.getAll request with `supportsGeneration` (the GenerationCoverage EXISTS).
+	// Off, a truthy one is the `input-supportsGeneration` fallback.
+	GetAllServeInputSupportsGeneration bool
+	// GetAllServeInputIsFeatured is FEED_GO_GETALL_SERVE_INPUT_IS_FEATURED (default off): compute a
+	// model.getAll request with `isFeatured` (the featured list's cached entry, read-only). Off,
+	// `isFeatured: true` is the `input-isFeatured` fallback.
+	GetAllServeInputIsFeatured bool
+	// GetAllServeInputAvailability is FEED_GO_GETALL_SERVE_INPUT_AVAILABILITY (default off): compute a
+	// model.getAll request with `availability`. Off, a value is the `input-availability` fallback.
+	GetAllServeInputAvailability bool
+	// GetAllServeInputPage is FEED_GO_GETALL_SERVE_INPUT_PAGE (default off): answer a model.getAll
+	// request naming `page` with the app's ZodError 400 where that is the schema's only issue. Off, it
+	// is the `input-page` fallback.
+	GetAllServeInputPage bool
+	// GetAllServeInputUnknownKey is FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY (default off): read a
+	// model.getAll input carrying a key outside the schema as zod does, without it. Off, it is the
+	// `input-unknown-key` fallback.
+	GetAllServeInputUnknownKey bool
+	// GetAllServeInputPending is FEED_GO_GETALL_SERVE_INPUT_PENDING (default off): compute a
+	// model.getAll request with `pending` (the unrated level clause, and the uncached pending image
+	// read from the replica). Off, `pending: true` is the `input-pending` fallback.
+	GetAllServeInputPending bool
+	// GetAllServePersonalLeadCandidatesMiss is FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CANDIDATES_MISS (default
+	// off): page 1's personal Hot lead reads the candidate list as getPersonalLeadCandidates does — a stale
+	// entry served, a missing or unreadable one no lead (nothing written) — instead of the
+	// model-getall-personal-hot-lead-candidates hand-back.
+	GetAllServePersonalLeadCandidatesMiss bool
+	// GetAllServePersonalLeadHiddenMiss is FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS (default off):
+	// page 1's lead reads only the four hidden-preferences fields it uses, a missing one from its source
+	// query (the replica; the primary for the block lists), instead of the
+	// model-getall-personal-hot-lead-hidden hand-back. Nothing is written back.
+	GetAllServePersonalLeadHiddenMiss bool
+	// GetAllServePersonalLeadFailed is FEED_GO_GETALL_SERVE_PERSONAL_LEAD_FAILED (default off): a flagged
+	// viewer's lead read that fails is no lead (page 1) / no exclusion (later pages), and a page 1 lead
+	// compute that fails (a database error, a follow list whose replica fill failed) is no lead with nothing
+	// written, as getPersonalLeadModelIds answers them, instead of the hand-back.
+	GetAllServePersonalLeadFailed bool
+	// GetAllServeInputPoiMinorOnly is FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY (default off): compute a
+	// model.getAll request with `poiOnly` or `minorOnly` (a moderator's POI / minor filter; nothing for
+	// anyone else). Off, a truthy one is the `input-poiOnly` / `input-minorOnly` fallback.
+	GetAllServeInputPoiMinorOnly bool
+	// GetAllServeLevelAbsent is FEED_GO_GETALL_SERVE_LEVEL_ABSENT (default off): compute a signed-in
+	// model.getAll request with no `browsingLevel` at the viewer's saved level (getRequestBrowsingLevel),
+	// as resolveRequestBrowsingLevels fills it. Off, it is the `model-level-absent` fallback.
+	GetAllServeLevelAbsent bool
+	// GetAllNullParity is FEED_GO_GETALL_NULL_PARITY (default off): read a model.getAll input's JSON
+	// nulls as the app's schema does (a refused one is the app's ZodError 400 where it is the only
+	// issue, else the hand-back; `limit: null` is limit 0). Off, a null reads as an absent key.
+	GetAllNullParity bool
+	// GetAllServeSortRecentlyAdded is FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED (default off): compute a
+	// model.getAll request sorted Recently Added beside a collection (the CollectionItem join). Off, it
+	// is the `model-sort-recently-added` fallback, as it stays without a collection (Node's 400).
+	GetAllServeSortRecentlyAdded bool
+	// GetAllServeGallerySettingsMiss is FEED_GO_GETALL_SERVE_GALLERY_SETTINGS_MISS (default off): on a
+	// model.getAll page, answer a model gallery-settings key absent from the cache from the model's row
+	// (feed.HoldComputingGallery over hydrate.Sources.GalleryHolds), as Node's rebuild decides the hold,
+	// instead of the `gallery-settings-miss` fallback. Needs FEED_GO_COMPUTE_MISSES (otherwise the miss
+	// falls back).
+	GetAllServeGallerySettingsMiss bool
 	// TierMetadataKey is TIER_METADATA_KEY, the Node app's own variable read as its
 	// `z.string().default('tier')` reads it: unset is `tier`, and any value set, the empty string
 	// included, is the key as given (set empty, Node reads `productMeta[""]`, so every tier is free).
@@ -120,6 +217,12 @@ type Config struct {
 	// route (`/api/trpc/image.getInfinite`). Off, every request there is the `infinite-off` fallback,
 	// proxied to the Node app unchanged.
 	ServeInfinite bool
+	// HandBackOff is FEED_GO_HANDBACK_OFF (default empty): a comma-separated list of public route
+	// endpoint labels (as-posts, model-getall, infinite, v1-images, v1-models, v1-models-id, site-search)
+	// that no longer hand back to the Node app: a request not answered there is this service's 503
+	// (server.HandBackOff, DESIGN.md §20). Set only once that route's Node implementation is deleted.
+	// An unknown label fails startup (main).
+	HandBackOff map[string]bool
 	// InfiniteServeInputPublishedOnly is FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY (default off):
 	// compute an `image.getInfinite` request with `publishedOnly` (feed.InfinitePorts). Off, such a
 	// request is the `input-publishedOnly` fallback, as before the port.
@@ -138,11 +241,92 @@ type Config struct {
 	// row (its hold only, never written back), as the Node rebuild decides it, instead of the
 	// `gallery-settings-miss` fallback. Needs FEED_GO_COMPUTE_MISSES (otherwise the miss falls back).
 	InfiniteServeGallerySettingsMiss bool
+	// V1ImagesServeGallerySettingsMiss is FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS (default off):
+	// on `GET /api/v1/images`, answer a model gallery-settings key absent from the cache as Node's
+	// rebuild decides its hold (feed.HoldComputingGallery over hydrate.Sources.GalleryHolds: from the
+	// model's row, and with `gallery-settings` in FEED_GO_CACHE_WRITEBACK the whole entry, written
+	// back as Node writes it) instead of the `gallery-settings-miss` fallback. Needs
+	// FEED_GO_COMPUTE_MISSES (otherwise the miss falls back), and gallery-settings in
+	// FEED_GO_CACHE_WRITEBACK (Load fails without it: Node's fallback fills the key, so serving without
+	// writing it would leave it cold for every other reader).
+	V1ImagesServeGallerySettingsMiss bool
 	// InfiniteServeInputHubID is FEED_GO_INFINITE_SERVE_INPUT_HUB_ID (default off): compute an
 	// `image.getInfinite` request with `hubId` (a user-composed hub, and its `hubExcludedSources`;
 	// feed.InfinitePorts.HubID), reading the `user-hubs` flag per viewer from FLIPT_URL. Off, such a
 	// request is the `input-hubId` (or `input-hubExcludedSources`) fallback, as before the port.
 	InfiniteServeInputHubID bool
+	// InfiniteServeJudgeScore is FEED_GO_INFINITE_SERVE_JUDGE_SCORE (default off): on an
+	// `image.getInfinite` collection page, answer an item whose note holds a judge's score with it
+	// (`judgeScore`; feed.InfinitePorts.JudgeScore). Off, such a page is the `collection-judge-score`
+	// fallback, as before the port.
+	InfiniteServeJudgeScore bool
+	// InfiniteServeHatTurfIgnored is FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED (default off): compute an
+	// `image.getInfinite` request carrying a Hat Turf sort or Show filter where the app ignores them
+	// without a read (no session user, or a scoped feed; feed.InfinitePorts.HatTurfIgnored). Off, such a
+	// request is the `infinite-hat-turf` fallback, as before the port; on, a signed-in viewer's main
+	// feed still is.
+	InfiniteServeHatTurfIgnored bool
+	// InfiniteServeHatTurf is FEED_GO_INFINITE_SERVE_HAT_TURF (default off): with
+	// FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED on, also compute a signed-in viewer's main feed carrying a
+	// Hat Turf sort or Show filter while no turf event can be running (feed.InfinitePorts.HatTurf), as
+	// the feed without them, as the app answers it then. While one can, and off, it is the
+	// `infinite-hat-turf` fallback. Alone (HAT_TURF_IGNORED off) it changes nothing.
+	InfiniteServeHatTurf bool
+	// InfiniteServeShowcaseMiss is FEED_GO_INFINITE_SERVE_SHOWCASE_MISS (default off): on an
+	// `image.getInfinite` carousel (prioritizedUserIds with a modelVersionId), a version-showcase miss
+	// that is a bust's debounce marker or a lag-flagged version is decided as Node's lookup decides it
+	// (the flagged version on the primary; feed.InfinitePorts.ShowcaseMiss) instead of the
+	// `prioritized-showcase-miss` fallback. Nothing is written. Needs FEED_GO_COMPUTE_MISSES (otherwise
+	// the miss falls back); a flagged version also needs the primary, which is opened only for a
+	// written-back cache that reads it (without it the flagged miss still falls back).
+	InfiniteServeShowcaseMiss bool
+	// V1ImagesServeImageID is FEED_GO_V1_IMAGES_SERVE_IMAGE_ID (default off): compute a `GET
+	// /api/v1/images` request with `imageId` on the legacy Postgres path (feed.V1Ports.ImageID). Off,
+	// such a request is the `v1-image-id` fallback, as before the port.
+	V1ImagesServeImageID bool
+	// V1ImagesServeModelOnly is FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY (default off): compute a `GET
+	// /api/v1/images` request with a `modelId` and no `modelVersionId` on the legacy Postgres path
+	// (feed.V1Ports.ModelOnly). Off, such a request is the `v1-model-only` fallback, as before the port.
+	// The page is read per version of the model (feed.ImagesQuery.PerVersionTopN), the same rows as
+	// Node's join without reading the model's whole gallery first (DESIGN.md §13.2.1, Cost).
+	V1ImagesServeModelOnly bool
+	// V1ImagesServeTags is FEED_GO_V1_IMAGES_SERVE_TAGS (default off): compute a `GET /api/v1/images`
+	// request with `tags` (feed.V1Ports.Tags), the blocked browsing tags stripped as Node strips them.
+	// Off, such a request is the `v1-tags` fallback, as before the port.
+	V1ImagesServeTags bool
+	// V1ImagesServeBaseModels is FEED_GO_V1_IMAGES_SERVE_BASE_MODELS (default off): compute a `GET
+	// /api/v1/images` request with `baseModels` (feed.V1Ports.BaseModels). Off, such a request is the
+	// `v1-base-models` fallback, as before the port.
+	V1ImagesServeBaseModels bool
+	// V1ImagesServeWithTags is FEED_GO_V1_IMAGES_SERVE_WITH_TAGS (default off): compute a `GET
+	// /api/v1/images` request with `withTags=true` (feed.V1Ports.WithTags: each image's tags as `{ id,
+	// name }`, from the image-tags cache). Off, such a request is the `v1-with-tags` fallback, as before
+	// the port.
+	V1ImagesServeWithTags bool
+	// V1ImagesServeRepeatedFilters is FEED_GO_V1_IMAGES_SERVE_REPEATED_FILTERS (default off): compute a
+	// `GET /api/v1/images` request repeating `tags`, `ids` or `baseModels` (`?tags=1&tags=2`), which the
+	// schema reads as the array req.query holds: each element one part, no comma split, a baseModels
+	// element not trimmed (feed.V1Ports.RepeatedFilters; each filter still behind its own switch). Off,
+	// such a request is the `v1-input-duplicate` fallback, as before.
+	V1ImagesServeRepeatedFilters bool
+	// V1ImagesServeUnmappedSorts is FEED_GO_V1_IMAGES_SERVE_UNMAPPED_SORTS (default off): read the
+	// ImageSort values the feed does not serve (`Random`, `Recently Added`), which the schema accepts,
+	// and hand them to the feed mapper, which refuses them (its 400 under
+	// FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED) as the app's does; on the legacy path they fall back
+	// (`v1-sort-legacy`). Off, such a request is the `v1-sort` fallback, as before.
+	V1ImagesServeUnmappedSorts bool
+	// V1ImagesAnswerRepeatedKey, V1ImagesAnswerInputBool, V1ImagesAnswerSort and
+	// V1ImagesAnswerBaseModels are FEED_GO_V1_IMAGES_ANSWER_REPEATED_KEY, _ANSWER_INPUT_BOOL,
+	// _ANSWER_SORT and _ANSWER_BASE_MODELS (each default off): the route's 400 (`{ error: ZodError }`)
+	// to a query its schema rejects, for one kind of issue each: a repeated key the schema reads as a
+	// scalar (`v1-input-duplicate`), a booleanString or `nsfw` it rejects (`v1-input-bool`), a sort
+	// outside ImageSort (`v1-sort`), a baseModels part that is no base model name (`v1-base-models`).
+	// A query with issues of several kinds is answered only with each kind's switch on; off, each is
+	// its fallback, as before (feed.V1Ports).
+	V1ImagesAnswerRepeatedKey bool
+	V1ImagesAnswerInputBool   bool
+	V1ImagesAnswerSort        bool
+	V1ImagesAnswerBaseModels  bool
 	// AnswerRegionBlocked is FEED_GO_ANSWER_REGION_BLOCKED (default off): answer a public request from a
 	// region on REGION_BLOCK_CONFIG with the app's own 451 here (server.Server.AnswerRegionBlocked).
 	// Off, it is the `region-blocked` fallback, proxied to the Node app, which answers the 451.
@@ -150,10 +334,103 @@ type Config struct {
 	// InfiniteAnswerFeedUnavailable is FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE (default off): on the
 	// public image.getInfinite route, answer a failed feed-service call with the app's own 503 here
 	// (server.Server.AnswerInfiniteFeedUnavailable), for the requests the app answers it to whatever
-	// feed-service-degrade says (feed.UnavailableError). Off, it is the `feed-unavailable` /
+	// feed-service-degrade says (feed.UnavailableError), after one retry of the call here
+	// (feed.WithFeedRetry). Off, it is the `feed-unavailable` /
 	// `feed-status` fallback, proxied to the Node app, which calls the feed again. It changes nothing
 	// while ServeInfinite is off.
 	InfiniteAnswerFeedUnavailable bool
+	// InfiniteAnswerFeedUnavailableNoTime is FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME (default
+	// off): with InfiniteAnswerFeedUnavailable on, a failed feed call the whole-call retry has no time
+	// for gets a short second call with the time left (server.Server.AnswerInfiniteFeedUnavailableNoTime,
+	// feed.WithShortRetry), and is handed back as before if that fails too. Off, or with
+	// InfiniteAnswerFeedUnavailable off, it is handed back at once, as before.
+	InfiniteAnswerFeedUnavailableNoTime bool
+	// NodeTimeoutParity is FEED_GO_NODE_TIMEOUT_PARITY (default off): the public image.getInfinite and
+	// model.getAll routes time out as the app's procedures do (server.Server.NodeTimeoutParity): their
+	// computation runs under server.NodeParityBudget instead of RequestBudget, and on image.getInfinite
+	// with InfiniteAnswerFeedUnavailable on, a failed feed call is answered with the app's 503 after
+	// the one call the app makes, never retried here (InfiniteAnswerFeedUnavailableNoTime then changes
+	// nothing). Off, both routes run under RequestBudget, as before.
+	NodeTimeoutParity bool
+	// NodeParityLongInFlight is FEED_GO_NODE_PARITY_LONG_IN_FLIGHT (default 4): under NodeTimeoutParity,
+	// how many of those computations a pod runs past RequestBudget at once; one that reaches it with
+	// none free ends as the `deadline` fallback, as without the switch (server.Server.ParityLongInFlight).
+	NodeParityLongInFlight int
+	// V1NodeTimeoutParity is FEED_GO_V1_NODE_TIMEOUT_PARITY (default off): the public
+	// `GET /api/v1/models` list and `GET /api/v1/images` routes time out as the app's handlers do
+	// (server.Server.V1NodeTimeoutParity): their computation runs under server.NodeParityBudget instead
+	// of RequestBudget, bounded per pod by NodeParityLongInFlight past RequestBudget. Its own switch:
+	// NodeTimeoutParity does not turn it on, nor it that. Off, both routes run under RequestBudget, as
+	// before.
+	V1NodeTimeoutParity bool
+	// ServeCrawlers is FEED_GO_SERVE_CRAWLERS (default off): the tRPC feed routes
+	// (image.getInfinite, image.getImagesAsPostsInfinite, model.getAll) decide the verified-crawler
+	// header as the app's API request policy does and compute a verified crawler's answer
+	// (server.Server.ServeCrawlers) instead of handing every crawler user agent to the app
+	// (`crawler-user-agent`); a crawler request only the app reads exactly is `crawler-unreadable`.
+	// Off, as before.
+	ServeCrawlers bool
+	// InfiniteServeCollectionContributor is FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR (default
+	// off): on `image.getInfinite`, answer a collection page whose read is granted only by the viewer's
+	// contributor row holding VIEW, with the page the owner's branch computes for that viewer (Node's
+	// page depends only on `read`; feed.InfinitePorts.CollectionContributor). Off, it is the
+	// `collection-contributor` fallback, as before.
+	InfiniteServeCollectionContributor bool
+	// V1ImagesIgnoreUnknownKeys is FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS (default off): on `GET
+	// /api/v1/images`, a query key outside imagesEndpointSchema is ignored, as zod strips it, and kept
+	// in `nextPage` (req.query), v1-models' policy (feed.V1Ports.UnknownKeys). Off, it is the
+	// `input-unknown-key` fallback, as before.
+	V1ImagesIgnoreUnknownKeys bool
+	// The fixed answers (server.Server's fields of the same names; DESIGN.md §6.3), each default off:
+	// a request the Node app answers with a response the request alone decides is written here instead
+	// of handed back. Off, it is the same fallback as before.
+	//
+	// V1ModelsAnswerMethod is FEED_GO_V1_MODELS_ANSWER_METHOD: `/api/v1/models`' CORS preflight 200
+	// (OPTIONS) and 405 (any other method but GET).
+	V1ModelsAnswerMethod bool
+	// V1ModelsIDServeMethods is FEED_GO_V1_MODELS_ID_SERVE_METHODS: on `/api/v1/models/{id}`, HEAD and
+	// an empty POST computed as a GET, and OPTIONS without an Origin or Authorization answered with the
+	// CORS preflight's 200.
+	V1ModelsIDServeMethods bool
+	// V1ImagesServeMethods is FEED_GO_V1_IMAGES_SERVE_METHODS: the same on `/api/v1/images`, every
+	// OPTIONS included.
+	V1ImagesServeMethods bool
+	// V1ModelsAnswerAuthOnly is FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY: `/api/v1/models`' 401 to a
+	// signed-out `favorites` / `hidden`.
+	V1ModelsAnswerAuthOnly bool
+	// V1ModelsAnswerPageLimit is FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT: `/api/v1/models`' paging 429.
+	V1ModelsAnswerPageLimit bool
+	// V1ImagesAnswerPageLimit is FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT: `/api/v1/images`' paging 429.
+	V1ImagesAnswerPageLimit bool
+	// V1ImagesAnswerFeedRefused is FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED: `/api/v1/images`' 400 to a
+	// query the feed mapper refuses.
+	V1ImagesAnswerFeedRefused bool
+	// V1ImagesAnswerCursor is FEED_GO_V1_IMAGES_ANSWER_CURSOR: `/api/v1/images`' 400 to a cursor that
+	// is neither the feed's own nor an offset in range (`v1-cursor`).
+	V1ImagesAnswerCursor bool
+	// V1ImagesServeFeedHydrateEmpty is FEED_GO_V1_IMAGES_SERVE_FEED_HYDRATE_EMPTY (default off): a feed
+	// page whose ids the replica hydrates none of is the app's answer to it (the empty page with the
+	// feed's cursor, answerWithoutFeed('rest')) instead of the feed-hydrate-empty fallback.
+	V1ImagesServeFeedHydrateEmpty bool
+	// InfiniteServeFeedHydrateEmpty is FEED_GO_INFINITE_SERVE_FEED_HYDRATE_EMPTY (default off): the same
+	// on image.getInfinite (answerWithoutFeed('website'): `{ items: [], nextCursor, source: 'feed' }`).
+	InfiniteServeFeedHydrateEmpty bool
+	// TRPCAnswerOrigin is FEED_GO_TRPC_ANSWER_ORIGIN: the public tRPC routes' 401 to a request with no
+	// credential from an origin the allow-list does not hold. Only in front of a production build.
+	TRPCAnswerOrigin bool
+	// TRPCAnswerMalformed is FEED_GO_TRPC_ANSWER_MALFORMED (default off): the public tRPC routes answer a
+	// request the app certainly refuses (a malformed input envelope, an absent input, a model.getAll
+	// input its schema refuses, a credentialed caller from an origin the app does not accept) with the
+	// app's status and tRPC code and this service's own message, instead of handing it back. A
+	// malformed envelope is answered 400, as the app answers it, except a primitive `json` (the app's
+	// 500, measured: DESIGN.md §6.3.1). Like
+	// FEED_GO_TRPC_ANSWER_ORIGIN, only in front of a production build of the app (its origin 401s; any
+	// other build accepts every origin).
+	TRPCAnswerMalformed bool
+	// InfiniteServeInputEnvelope is FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE (default off): the public
+	// image.getInfinite route's 400 (the app's ZodError) to an unbatched GET with no `input` and no
+	// credential. Off, it is the `input-envelope` fallback, as before.
+	InfiniteServeInputEnvelope bool
 	// WriteDevalue is TRPC_WRITE_DEVALUE, the main app's own switch, read as the app reads it (exactly
 	// "true" is on; default off): write a public tRPC answer as devalue where the app would
 	// (server.Server.WriteDevalue). Off, every answer is superjson.
@@ -169,6 +446,43 @@ type Config struct {
 	// OrchestratorServiceToken is ORCHESTRATOR_SERVICE_TOKEN (same var as the Node app), which the app
 	// answers as an unknown key without a lookup. Read only with BearerAuth.
 	OrchestratorServiceToken string
+	// BearerKeyMissFill is FEED_GO_BEARER_KEY_MISS_FILL (default off): answer a principal-cache miss as
+	// getSessionFromBearerToken does (auth.APIKeys.Primary): the ApiKey row read from the primary
+	// (DATABASE_URL, the pool the primary-reading write-back caches open), cached with the app's TTL,
+	// encoding and SET NX, then decided as a hit. Off, every miss falls back (`bearer-key-cache-miss`).
+	// Needs FEED_GO_BEARER_AUTH and the primary open (ValidateBearerKeyMissFill), or Load fails. Never
+	// wired in eval mode or with a frozen clock.
+	BearerKeyMissFill bool
+	// BearerKeyMissFillConcurrency is FEED_GO_BEARER_KEY_MISS_FILL_CONCURRENCY: how many of those fills
+	// one process runs at once (auth.APIKeys.MaxFills; 0, unset or negative = auth.DefaultMaxKeyFills,
+	// 2). A miss past it is not read and falls back (`bearer-key-cache-miss`).
+	BearerKeyMissFillConcurrency int
+
+	// SessionHubFetch is FEED_GO_SESSION_HUB_FETCH (default off): on a session-cache miss for a session
+	// cookie, fetch the session user from the auth hub as the Node app does (auth.Resolver.HubFetch)
+	// instead of falling back (`session-cache-miss`).
+	SessionHubFetch bool
+	// AuthHubInternalURL is AUTH_HUB_INTERNAL_URL (same var as the Node app): where that fetch goes when
+	// set; unset, it goes to the token's issuer (AUTH_JWT_ISSUER).
+	AuthHubInternalURL string
+	// APIKeySessionHubFetch is FEED_GO_APIKEY_SESSION_HUB_FETCH (default off): on a session-cache miss
+	// (or a cleared entry) for an API key's user, read the user from the auth hub by user id as the Node
+	// app does (getSessionUserById; auth.Resolver.HubByID) instead of falling back (`session-cache-miss`).
+	// The fetch goes to AUTH_HUB_INTERNAL_URL, else AUTH_JWT_ISSUER, with AuthInternalToken. Never wired
+	// in eval mode, or without the secret or a hub base (the miss then falls back as with it off).
+	APIKeySessionHubFetch bool
+	// AuthInternalToken is AUTH_INTERNAL_TOKEN (same var as the Node app, which presents it on the same
+	// call), read only with APIKeySessionHubFetch. Never logged: only whether it is set.
+	AuthInternalToken string
+	// BearerLastUsedWrite is FEED_GO_BEARER_LAST_USED_WRITE (default off): make the hourly API-key
+	// `lastUsedAt` write the app makes (auth.APIKeys.LastUsed: its Redis claim, then the row update, fire
+	// and forget) and answer, instead of falling back (`bearer-last-used`). Needs FEED_GO_BEARER_AUTH
+	// and APIKeyWriteDatabaseURL, or Load fails. Never wired in eval mode.
+	BearerLastUsedWrite bool
+	// APIKeyWriteDatabaseURL is FEED_GO_API_KEY_WRITE_DATABASE_URL, read only with BearerLastUsedWrite:
+	// the primary, through a login allowed exactly that write (UPDATE of "ApiKey"."lastUsedAt", and
+	// SELECT of "id" for its WHERE). Its own variable: the primary login DATABASE_URL names is read-only.
+	APIKeyWriteDatabaseURL string
 
 	// RevocationMarkerCache is SESSION_REVOCATION_CACHE (default on; off|0|false turns it off, as
 	// isEnvSwitchOn): a failed revocation read still denies a revocation this process has already read.
@@ -205,6 +519,43 @@ type Config struct {
 	// CompletionConcurrency is FEED_GO_COMPLETION_CONCURRENCY: the lazy-post-images completion
 	// fetches one request runs at once. The default is sized for shadow load; serving may want more.
 	CompletionConcurrency int
+	// GalleryServeInputScheduled is FEED_GO_GALLERY_SERVE_INPUT_SCHEDULED (default off): compute an
+	// `image.getImagesAsPostsInfinite` request with `scheduled` (feed.GalleryPorts). Off, such a
+	// request is the `input-scheduled` fallback, as before the port.
+	GalleryServeInputScheduled bool
+	// GalleryServeInputPostID is FEED_GO_GALLERY_SERVE_INPUT_POST_ID (default off): compute an
+	// `image.getImagesAsPostsInfinite` request with `postId` (feed.GalleryPorts). Off, such a request is
+	// the `input-postId` fallback, as before the port.
+	GalleryServeInputPostID bool
+	// GalleryServeStrippedKeys is FEED_GO_GALLERY_SERVE_STRIPPED_KEYS (default off): read the keys zod
+	// strips from the gallery's input (feed.GalleryPorts.StrippedKeys) as absent. Off, each is the
+	// `input-unknown-key` fallback, as before the port.
+	GalleryServeStrippedKeys bool
+	// GalleryServeInputHidden is FEED_GO_GALLERY_SERVE_INPUT_HIDDEN (default off): compute an
+	// `image.getImagesAsPostsInfinite` request with `hidden: true` (feed.GalleryPorts), the model owner's
+	// view of the images it hides. Off, such a request is the `input-hidden` fallback, as before the port.
+	GalleryServeInputHidden bool
+	// GalleryServeInputUser is FEED_GO_GALLERY_SERVE_INPUT_USER (default off): compute an
+	// `image.getImagesAsPostsInfinite` request with `userId` or `username`, the creator scope
+	// (feed.GalleryPorts.Creator). Off, either is its `input-<key>` fallback, as before the port.
+	GalleryServeInputUser bool
+	// GalleryServeGallerySettingsMiss is FEED_GO_GALLERY_SERVE_GALLERY_SETTINGS_MISS (default off): an
+	// `image.getImagesAsPostsInfinite` model gallery whose gallery-settings key is absent is rebuilt as
+	// Node rebuilds it (feed.GalleryPorts.SettingsMiss; needs FEED_GO_COMPUTE_MISSES, and `gallery-settings`
+	// in FEED_GO_CACHE_WRITEBACK, without which the miss still falls back). Off, it is the
+	// `gallery-settings-miss` fallback, as before the port.
+	GalleryServeGallerySettingsMiss bool
+	// GalleryServeFilterKeys is FEED_GO_GALLERY_SERVE_FILTER_KEYS (default off): compute an
+	// `image.getImagesAsPostsInfinite` request carrying the gallery filter store's `followed`,
+	// `notPublished`, `pending`, `poiOnly`, `minorOnly`, `baseModels` or `newCreators` (feed.GalleryPorts.FilterKeys). Off, each is
+	// its `input-<key>` fallback, as before the port.
+	GalleryServeFilterKeys bool
+	// GalleryAnswerUnmappedSorts is FEED_GO_GALLERY_ANSWER_UNMAPPED_SORTS (default off): an
+	// `image.getImagesAsPostsInfinite` request sorted Random or Recently Added is answered with the app's
+	// 400 (`Sort "<sort>" is not supported`, or on a version's first page with pinned or sponsored posts
+	// `<sort> sort requires a collectionId`) on the feed path (feed.GalleryPorts.UnmappedSorts).
+	// Off, it is the `input-sort` fallback, as before the port.
+	GalleryAnswerUnmappedSorts bool
 	// JWKSRefresh is FEED_GO_JWKS_REFRESH_MS: how often the signing keys are
 	// refetched, so a key the auth hub removed stops verifying without a restart.
 	JWKSRefresh time.Duration
@@ -256,6 +607,22 @@ type Config struct {
 	// bounds only that wait, not this service's own ClickHouse read (ClickHouseTimeout). Unset, zero,
 	// negative or not an integer is the default, as for every FEED_GO_*_MS variable.
 	MetricsLockWait time.Duration
+	// AsPostsMetricsFullWait is FEED_GO_AS_POSTS_METRICS_FULL_WAIT (default off): on the public
+	// image.getImagesAsPostsInfinite route, a metrics lookup whose wait on another process's populate
+	// lock ran out (MetricsLockWait) keeps re-reading to Node's own budget (3 s from the lookup's
+	// start) and answers as Node does then: the counts of each image whose hash landed, statsUnknown
+	// for the rest (server.Server.AsPostsMetricsFullWait). Off, it is the `metrics-miss-failed`
+	// fallback, as before. Needs the miss computation and its ClickHouse reader.
+	AsPostsMetricsFullWait bool
+	// AsPostsFeedHydrateRetry is FEED_GO_AS_POSTS_FEED_HYDRATE_RETRY (default off): read an empty
+	// gallery feed hydrate once more after a pause (server.Server.AsPostsHydrateEmptyRetry). Off, it is
+	// the `feed-hydrate-empty` fallback, as before.
+	AsPostsFeedHydrateRetry bool
+	// MetricsFullWaitMax is FEED_GO_METRICS_FULL_WAIT_MAX (default hydrate.DefaultMetricsFullWaitMax, 4;
+	// unset, zero, negative or junk is the default): the full waits one process holds at once, each
+	// holding its request's bulkhead slot for up to 3 s. A wait past it falls back
+	// (`metrics-full-wait-busy`). Read only with AsPostsMetricsFullWait.
+	MetricsFullWaitMax int
 	// ClickHouseMaxInFlight is FEED_GO_CLICKHOUSE_MAX_IN_FLIGHT (default 4): the ClickHouse reads one
 	// pod sends at once; a read past it falls back at once (`metrics-miss-failed`).
 	ClickHouseMaxInFlight int
@@ -338,27 +705,97 @@ func Load() (*Config, error) {
 		CoverageNext:                     boolEnv("FEED_GO_GENERATION_COVERAGE_NEXT", true),
 		LoadingOpenToAll:                 boolEnv("FEED_GO_GENERATION_LOADING_OPEN_TO_ALL", true),
 		Pprof:                            boolEnv("FEED_GO_PPROF", false),
+		HeapDump:                         boolEnv("FEED_GO_HEAP_DUMP", false),
 		ServeModelGetAll:                 boolEnv("FEED_GO_SERVE_MODEL_GETALL", false),
 		ServeInfinite:                    boolEnv("FEED_GO_SERVE_INFINITE", false),
+		HandBackOff:                      setEnv("FEED_GO_HANDBACK_OFF"),
 		InfiniteServeSortRandom:          boolEnv("FEED_GO_INFINITE_SERVE_SORT_RANDOM", false),
 		InfiniteServeGallerySettingsMiss: boolEnv("FEED_GO_INFINITE_SERVE_GALLERY_SETTINGS_MISS", false),
+		V1ImagesServeGallerySettingsMiss: boolEnv("FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS", false),
 
 		InfiniteServeInputPostIDs: boolEnv("FEED_GO_INFINITE_SERVE_INPUT_POST_IDS", false),
 		InfiniteServeInputHubID:   boolEnv("FEED_GO_INFINITE_SERVE_INPUT_HUB_ID", false),
 
-		InfiniteAnswerFeedUnavailable: boolEnv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE", false),
+		InfiniteServeJudgeScore:     boolEnv("FEED_GO_INFINITE_SERVE_JUDGE_SCORE", false),
+		InfiniteServeHatTurfIgnored: boolEnv("FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED", false),
+		InfiniteServeHatTurf:        boolEnv("FEED_GO_INFINITE_SERVE_HAT_TURF", false),
+		InfiniteServeShowcaseMiss:   boolEnv("FEED_GO_INFINITE_SERVE_SHOWCASE_MISS", false),
+
+		V1ImagesServeImageID:    boolEnv("FEED_GO_V1_IMAGES_SERVE_IMAGE_ID", false),
+		V1ImagesServeModelOnly:  boolEnv("FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY", false),
+		V1ImagesServeTags:       boolEnv("FEED_GO_V1_IMAGES_SERVE_TAGS", false),
+		V1ImagesServeBaseModels: boolEnv("FEED_GO_V1_IMAGES_SERVE_BASE_MODELS", false),
+		V1ImagesServeWithTags:   boolEnv("FEED_GO_V1_IMAGES_SERVE_WITH_TAGS", false),
+
+		V1ImagesServeRepeatedFilters: boolEnv("FEED_GO_V1_IMAGES_SERVE_REPEATED_FILTERS", false),
+		V1ImagesServeUnmappedSorts:   boolEnv("FEED_GO_V1_IMAGES_SERVE_UNMAPPED_SORTS", false),
+		V1ImagesAnswerRepeatedKey:    boolEnv("FEED_GO_V1_IMAGES_ANSWER_REPEATED_KEY", false),
+		V1ImagesAnswerInputBool:      boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_BOOL", false),
+		V1ImagesAnswerSort:           boolEnv("FEED_GO_V1_IMAGES_ANSWER_SORT", false),
+		V1ImagesAnswerBaseModels:     boolEnv("FEED_GO_V1_IMAGES_ANSWER_BASE_MODELS", false),
+
+		InfiniteAnswerFeedUnavailable:       boolEnv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE", false),
+		InfiniteAnswerFeedUnavailableNoTime: boolEnv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME", false),
+		NodeTimeoutParity:                   boolEnv("FEED_GO_NODE_TIMEOUT_PARITY", false),
+		NodeParityLongInFlight:              positiveIntEnv("FEED_GO_NODE_PARITY_LONG_IN_FLIGHT", 4),
+		V1NodeTimeoutParity:                 boolEnv("FEED_GO_V1_NODE_TIMEOUT_PARITY", false),
+		ServeCrawlers:                       boolEnv("FEED_GO_SERVE_CRAWLERS", false),
+		InfiniteServeCollectionContributor:  boolEnv("FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR", false),
+		V1ImagesIgnoreUnknownKeys:           boolEnv("FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS", false),
 
 		AnswerRegionBlocked: boolEnv("FEED_GO_ANSWER_REGION_BLOCKED", false),
-		WriteDevalue:        trpc.WriteDevalueOn(os.Getenv(trpc.WriteDevalueEnv)),
-		ImageLocation:       os.Getenv("NEXT_PUBLIC_IMAGE_LOCATION"),
 
-		GetAllServeInputIDs:             boolEnv("FEED_GO_GETALL_SERVE_INPUT_IDS", false),
-		GetAllServeInputFollowed:        boolEnv("FEED_GO_GETALL_SERVE_INPUT_FOLLOWED", false),
-		GetAllServeHidePaid:             boolEnv("FEED_GO_GETALL_SERVE_HIDE_PAID", false),
-		GetAllServeUserCosmeticsMiss:    boolEnv("FEED_GO_GETALL_SERVE_USER_COSMETICS_MISS", false),
-		GetAllServeMembershipMiss:       boolEnv("FEED_GO_GETALL_SERVE_MEMBERSHIP_MISS", false),
-		TierMetadataKey:                 tierMetadataKey(),
-		InfiniteServeInputPublishedOnly: boolEnv("FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY", false),
+		V1ModelsAnswerMethod:          boolEnv("FEED_GO_V1_MODELS_ANSWER_METHOD", false),
+		V1ModelsIDServeMethods:        boolEnv("FEED_GO_V1_MODELS_ID_SERVE_METHODS", false),
+		V1ImagesServeMethods:          boolEnv("FEED_GO_V1_IMAGES_SERVE_METHODS", false),
+		V1ModelsAnswerAuthOnly:        boolEnv("FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY", false),
+		V1ModelsAnswerPageLimit:       boolEnv("FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT", false),
+		V1ImagesAnswerPageLimit:       boolEnv("FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT", false),
+		V1ImagesAnswerFeedRefused:     boolEnv("FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED", false),
+		V1ImagesAnswerCursor:          boolEnv("FEED_GO_V1_IMAGES_ANSWER_CURSOR", false),
+		V1ImagesServeFeedHydrateEmpty: boolEnv("FEED_GO_V1_IMAGES_SERVE_FEED_HYDRATE_EMPTY", false),
+		InfiniteServeFeedHydrateEmpty: boolEnv("FEED_GO_INFINITE_SERVE_FEED_HYDRATE_EMPTY", false),
+		TRPCAnswerOrigin:              boolEnv("FEED_GO_TRPC_ANSWER_ORIGIN", false),
+		TRPCAnswerMalformed:           boolEnv("FEED_GO_TRPC_ANSWER_MALFORMED", false),
+		InfiniteServeInputEnvelope:    boolEnv("FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE", false),
+		WriteDevalue:                  trpc.WriteDevalueOn(os.Getenv(trpc.WriteDevalueEnv)),
+		ImageLocation:                 os.Getenv("NEXT_PUBLIC_IMAGE_LOCATION"),
+
+		GetAllServeInputIDs:                   boolEnv("FEED_GO_GETALL_SERVE_INPUT_IDS", false),
+		GetAllServeInputFollowed:              boolEnv("FEED_GO_GETALL_SERVE_INPUT_FOLLOWED", false),
+		GetAllServeHidePaid:                   boolEnv("FEED_GO_GETALL_SERVE_HIDE_PAID", false),
+		GetAllServeInputNewCreators:           boolEnv("FEED_GO_GETALL_SERVE_INPUT_NEW_CREATORS", false),
+		GetAllServeInputPublishedRange:        boolEnv("FEED_GO_GETALL_SERVE_INPUT_PUBLISHED_RANGE", false),
+		GetAllServeUserCosmeticsMiss:          boolEnv("FEED_GO_GETALL_SERVE_USER_COSMETICS_MISS", false),
+		GetAllServeMembershipMiss:             boolEnv("FEED_GO_GETALL_SERVE_MEMBERSHIP_MISS", false),
+		GetAllServePersonalLeadCursor:         boolEnv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CURSOR", false),
+		GetAllServePersonalLeadPage1:          boolEnv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_PAGE1", false),
+		GetAllServeInputQuery:                 boolEnv("FEED_GO_GETALL_SERVE_INPUT_QUERY", false),
+		GetAllServeInputHidden:                boolEnv("FEED_GO_GETALL_SERVE_INPUT_HIDDEN", false),
+		GetAllServeInputSupportsGeneration:    boolEnv("FEED_GO_GETALL_SERVE_INPUT_SUPPORTS_GENERATION", false),
+		GetAllServeInputIsFeatured:            boolEnv("FEED_GO_GETALL_SERVE_INPUT_IS_FEATURED", false),
+		GetAllServeInputAvailability:          boolEnv("FEED_GO_GETALL_SERVE_INPUT_AVAILABILITY", false),
+		GetAllServeInputPage:                  boolEnv("FEED_GO_GETALL_SERVE_INPUT_PAGE", false),
+		GetAllServeInputUnknownKey:            boolEnv("FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY", false),
+		GetAllServeInputPending:               boolEnv("FEED_GO_GETALL_SERVE_INPUT_PENDING", false),
+		GetAllServePersonalLeadCandidatesMiss: boolEnv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CANDIDATES_MISS", false),
+		GetAllServePersonalLeadHiddenMiss:     boolEnv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS", false),
+		GetAllServePersonalLeadFailed:         boolEnv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_FAILED", false),
+		GetAllServeInputPoiMinorOnly:          boolEnv("FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY", false),
+		GetAllServeLevelAbsent:                boolEnv("FEED_GO_GETALL_SERVE_LEVEL_ABSENT", false),
+		GetAllNullParity:                      boolEnv("FEED_GO_GETALL_NULL_PARITY", false),
+		GetAllServeSortRecentlyAdded:          boolEnv("FEED_GO_GETALL_SERVE_SORT_RECENTLY_ADDED", false),
+		GetAllServeGallerySettingsMiss:        boolEnv("FEED_GO_GETALL_SERVE_GALLERY_SETTINGS_MISS", false),
+		TierMetadataKey:                       tierMetadataKey(),
+		InfiniteServeInputPublishedOnly:       boolEnv("FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY", false),
+		GalleryServeInputScheduled:            boolEnv("FEED_GO_GALLERY_SERVE_INPUT_SCHEDULED", false),
+		GalleryServeInputPostID:               boolEnv("FEED_GO_GALLERY_SERVE_INPUT_POST_ID", false),
+		GalleryServeStrippedKeys:              boolEnv("FEED_GO_GALLERY_SERVE_STRIPPED_KEYS", false),
+		GalleryServeInputHidden:               boolEnv("FEED_GO_GALLERY_SERVE_INPUT_HIDDEN", false),
+		GalleryServeInputUser:                 boolEnv("FEED_GO_GALLERY_SERVE_INPUT_USER", false),
+		GalleryServeGallerySettingsMiss:       boolEnv("FEED_GO_GALLERY_SERVE_GALLERY_SETTINGS_MISS", false),
+		GalleryServeFilterKeys:                boolEnv("FEED_GO_GALLERY_SERVE_FILTER_KEYS", false),
+		GalleryAnswerUnmappedSorts:            boolEnv("FEED_GO_GALLERY_ANSWER_UNMAPPED_SORTS", false),
 
 		RedisSysSentinels:        os.Getenv("REDIS_SYS_SENTINELS"),
 		RedisSysSentinelName:     os.Getenv("REDIS_SYS_SENTINEL_NAME"),
@@ -370,10 +807,20 @@ func Load() (*Config, error) {
 	ms := intEnv("REDIS_SYS_READ_TIMEOUT_MS", 1000)
 	c.SysReadTimeout = time.Duration(ms) * time.Millisecond
 	c.RevocationMarkerCache = envSwitchOn(os.Getenv("SESSION_REVOCATION_CACHE"))
+	c.SessionHubFetch = boolEnv("FEED_GO_SESSION_HUB_FETCH", false)
+	c.AuthHubInternalURL = os.Getenv("AUTH_HUB_INTERNAL_URL")
+	if c.APIKeySessionHubFetch = boolEnv("FEED_GO_APIKEY_SESSION_HUB_FETCH", false); c.APIKeySessionHubFetch {
+		c.AuthInternalToken = os.Getenv("AUTH_INTERNAL_TOKEN")
+	}
+	if c.BearerLastUsedWrite = boolEnv("FEED_GO_BEARER_LAST_USED_WRITE", false); c.BearerLastUsedWrite {
+		c.APIKeyWriteDatabaseURL = os.Getenv("FEED_GO_API_KEY_WRITE_DATABASE_URL")
+	}
 	if c.BearerAuth = boolEnv("FEED_GO_BEARER_AUTH", false); c.BearerAuth {
 		c.APIKeySecret = os.Getenv("NEXTAUTH_SECRET")
 		c.OrchestratorServiceToken = os.Getenv("ORCHESTRATOR_SERVICE_TOKEN")
 	}
+	c.BearerKeyMissFill = boolEnv("FEED_GO_BEARER_KEY_MISS_FILL", false)
+	c.BearerKeyMissFillConcurrency = max(intEnv("FEED_GO_BEARER_KEY_MISS_FILL_CONCURRENCY", 0), 0)
 	c.Hosts = browsing.HostColors{}
 	c.HostPrimaries = map[string]string{}
 	for _, color := range []string{"green", "blue", "red"} {
@@ -418,6 +865,10 @@ func Load() (*Config, error) {
 	}
 	c.ClickHouseTimeout = min(time.Duration(positiveIntEnv("FEED_GO_CLICKHOUSE_TIMEOUT_MS", 2000))*time.Millisecond, c.RequestBudget/2)
 	c.MetricsLockWait = time.Duration(positiveIntEnv("FEED_GO_METRICS_LOCK_WAIT_MS", 500)) * time.Millisecond
+	c.AsPostsFeedHydrateRetry = boolEnv("FEED_GO_AS_POSTS_FEED_HYDRATE_RETRY", false)
+	if c.AsPostsMetricsFullWait = boolEnv("FEED_GO_AS_POSTS_METRICS_FULL_WAIT", false); c.AsPostsMetricsFullWait {
+		c.MetricsFullWaitMax = positiveIntEnv("FEED_GO_METRICS_FULL_WAIT_MAX", hydrate.DefaultMetricsFullWaitMax)
+	}
 	c.ClickHouseMaxInFlight = positiveIntEnv("FEED_GO_CLICKHOUSE_MAX_IN_FLIGHT", 4)
 	if c.ComputeMisses && os.Getenv("CLICKHOUSE_METRICS_HOST") != "" && os.Getenv("CLICKHOUSE_METRICS_USERNAME") != "" {
 		c.MetricsClickHouseURL = os.Getenv("CLICKHOUSE_METRICS_HOST")
@@ -449,6 +900,9 @@ func Load() (*Config, error) {
 	if c.DatabaseURL == "" {
 		return nil, errors.New("DATAPACKET_DATABASE_RO_URL, DATABASE_REPLICA_URL or DATABASE_URL is required")
 	}
+	if c.HeapDumpThresholdMiB, err = heapDumpThresholdMiB(c.HeapDump); err != nil {
+		return nil, err
+	}
 	if c.EvalCapture {
 		c.EvalClickHouseURL = os.Getenv("FEED_GO_EVAL_CLICKHOUSE_URL")
 		c.EvalClickHouseUser = os.Getenv("FEED_GO_EVAL_CLICKHOUSE_USER")
@@ -461,13 +915,52 @@ func Load() (*Config, error) {
 		return nil, errors.New("FEED_GO_CACHE_WRITEBACK needs DATABASE_URL for " + strings.Join(primaryWrites(c.CacheWriteBack), ",") +
 			" (the primary those lookups read)")
 	}
+	if c.GetAllServePersonalLeadHiddenMiss && !c.OpensPrimary() {
+		// The block lists' fill reads the primary (Node's dbWrite) through the pool feed-go opens only
+		// for the primary-reading write-back lookups: DATABASE_URL, feed-go's own read-only primary
+		// login (never the API-key write login, FEED_GO_API_KEY_WRITE_DATABASE_URL, which reads only
+		// "ApiKey"). Without that pool every block-list miss would hand back, so refuse instead.
+		return nil, errors.New("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS needs the primary pool: FEED_GO_COMPUTE_MISSES on" +
+			" and FEED_GO_CACHE_WRITEBACK naming a primary-reading cache (" + strings.Join(hydrate.PrimaryCaches, ",") + "), with DATABASE_URL")
+	}
+	if c.V1ImagesServeGallerySettingsMiss && !c.CacheWriteBack[hydrate.MissGallerySettings] {
+		return nil, errors.New("FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS needs gallery-settings in FEED_GO_CACHE_WRITEBACK" +
+			" (Node's fallback writes the key; serving without writing would leave it cold for every reader)")
+	}
+	if err := c.ValidateBearerKeyMissFill(); err != nil {
+		return nil, err
+	}
 	if c.RedisURL == "" || c.RedisSysURL == "" {
 		return nil, errors.New("REDIS_URL and REDIS_SYS_URL are both required")
 	}
 	if c.AuthJWKSURI == "" || c.AuthIssuer == "" {
 		return nil, errors.New("AUTH_JWKS_URI and AUTH_JWT_ISSUER are required")
 	}
+	if c.BearerLastUsedWrite && !c.BearerAuth {
+		return nil, errors.New("FEED_GO_BEARER_LAST_USED_WRITE is on without FEED_GO_BEARER_AUTH")
+	}
+	if c.BearerLastUsedWrite && c.APIKeyWriteDatabaseURL == "" {
+		return nil, errors.New("FEED_GO_BEARER_LAST_USED_WRITE is on without FEED_GO_API_KEY_WRITE_DATABASE_URL")
+	}
 	return c, nil
+}
+
+// ValidateBearerKeyMissFill refuses FEED_GO_BEARER_KEY_MISS_FILL without the key resolver
+// (FEED_GO_BEARER_AUTH) or without the primary open: the process opens DATABASE_URL only with the miss
+// computation (FEED_GO_COMPUTE_MISSES) and a FEED_GO_CACHE_WRITEBACK cache that reads the primary, and
+// the replica will not do (a key created or revoked moments ago must read as the app reads it).
+func (c *Config) ValidateBearerKeyMissFill() error {
+	if !c.BearerKeyMissFill {
+		return nil
+	}
+	if !c.BearerAuth {
+		return errors.New("FEED_GO_BEARER_KEY_MISS_FILL is on without FEED_GO_BEARER_AUTH")
+	}
+	if !c.ComputeMisses || !c.CacheWriteBack.NeedsPrimary() {
+		return errors.New("FEED_GO_BEARER_KEY_MISS_FILL is on without the primary database open: it needs FEED_GO_COMPUTE_MISSES" +
+			" and a FEED_GO_CACHE_WRITEBACK cache that reads the primary (DATABASE_URL)")
+	}
+	return nil
 }
 
 // CookieNames returns the session cookie names to read on a request to reqHost, in the order the main app
@@ -642,6 +1135,12 @@ func env(k, def string) string {
 	return def
 }
 
+// OpensPrimary reports whether feed-go opens its primary pool (DATABASE_URL): only for the
+// written-back miss lookups that read the primary, which run only with the misses computed.
+func (c *Config) OpensPrimary() bool {
+	return c.ComputeMisses && c.CacheWriteBack.NeedsPrimary()
+}
+
 // primaryWrites are the caches of w whose lookups read the primary (hydrate.PrimaryCaches), for the
 // missing-DATABASE_URL error.
 func primaryWrites(w hydrate.WriteSet) []string {
@@ -652,6 +1151,40 @@ func primaryWrites(w hydrate.WriteSet) []string {
 		}
 	}
 	return out
+}
+
+// DefaultHeapDumpThresholdMiB is FEED_GO_HEAP_DUMP_THRESHOLD_MIB's default; maxHeapDumpThresholdMiB
+// (1 TiB) bounds it so HeapDumpThresholdBytes cannot overflow.
+const (
+	DefaultHeapDumpThresholdMiB = 250
+	maxHeapDumpThresholdMiB     = 1 << 20
+)
+
+// HeapDumpThresholdBytes is HeapDumpThresholdMiB in bytes. Out of range (a Config not built by
+// Load) it is the largest uint64, a threshold no heap crosses: never 0, which would dump on any heap.
+func (c *Config) HeapDumpThresholdBytes() uint64 {
+	if c.HeapDumpThresholdMiB <= 0 || c.HeapDumpThresholdMiB > maxHeapDumpThresholdMiB {
+		return math.MaxUint64
+	}
+	return uint64(c.HeapDumpThresholdMiB) << 20
+}
+
+// heapDumpThresholdMiB is FEED_GO_HEAP_DUMP_THRESHOLD_MIB: the default when unset; with the switch on,
+// a set value must be a positive integer (a typo must not arm the dump at a threshold nobody chose).
+// With the switch off the value is unused and never refuses a start.
+func heapDumpThresholdMiB(on bool) (int, error) {
+	v := strings.TrimSpace(os.Getenv("FEED_GO_HEAP_DUMP_THRESHOLD_MIB"))
+	if v == "" {
+		return DefaultHeapDumpThresholdMiB, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 || n > maxHeapDumpThresholdMiB {
+		if on {
+			return 0, fmt.Errorf("FEED_GO_HEAP_DUMP_THRESHOLD_MIB=%q: want a positive integer (MiB) up to %d", v, maxHeapDumpThresholdMiB)
+		}
+		return DefaultHeapDumpThresholdMiB, nil
+	}
+	return n, nil
 }
 
 func boolEnv(k string, def bool) bool {

@@ -1,3 +1,4 @@
+import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
 import { TRPCError } from '@trpc/server';
 import { FLIPT_FEATURE_FLAGS, readFliptBoolean } from '~/server/flipt/client';
 import { toPublicApiVersionFlags } from '~/shared/constants/model-version-flags.constants';
@@ -134,7 +135,6 @@ import { createFile } from '../services/model-file.service';
 import { getLinkedFileData } from '~/server/services/linked-file-data.service';
 import { assertBountyEntryFileUrlAllowed } from '~/server/utils/model-file-url-bound';
 import { getResourceData } from './../services/generation/generation.service';
-import { env } from '~/env/server';
 import { getWorkflow } from '~/server/services/orchestrator/workflows';
 import { assertBaseModelAttestations } from '~/server/services/base-model-attestation.service';
 import {
@@ -317,12 +317,14 @@ const loadModelVersion = async ({
     const regularResources = allResources.filter((r) => !isLinkedComponent(r.settings));
 
     // Batch-fetch file data for linked components to enrich sizeKB/fileName at read time
-    const linkedFileIds = [
-      ...new Set(
-        linkedComponentResources.map((r) => (r.settings as LinkedComponentSettings).fileId)
-      ),
-    ].filter(Boolean);
-    const linkedFileDataMap = await getLinkedFileData(linkedFileIds);
+    const linkedFileDataMap = await getLinkedFileData(
+      linkedComponentResources
+        .map((r) => ({
+          fileId: (r.settings as LinkedComponentSettings).fileId,
+          modelVersionId: r.resource.id,
+        }))
+        .filter((l) => !!l.fileId)
+    );
 
     const linkedComponents = selectLiveLinkedComponents(
       linkedComponentResources.map((r) => {
@@ -1557,7 +1559,7 @@ export async function recheckModelVersionTrainingStatusHandler({
   if (!workflowId) throw throwBadRequestError('No workflowId found for this model version');
 
   const workflow = await getWorkflow({
-    token: env.ORCHESTRATOR_ACCESS_TOKEN,
+    client: internalOrchestratorClient,
     path: { workflowId },
   });
 

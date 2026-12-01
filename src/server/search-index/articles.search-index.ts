@@ -23,6 +23,7 @@ import type { ImageMetaProps } from '~/server/schema/image.schema';
 import { parseBitwiseBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
 import { getCosmeticsForEntity } from '~/server/services/cosmetic.service';
 import { getPublicWithheldImageIds } from '~/server/services/article-image-holds';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 
 const MEILISEARCH_DOCUMENT_BATCH_SIZE = 1000;
 const INDEX_ID = ARTICLES_SEARCH_INDEX;
@@ -92,8 +93,9 @@ export const transformData = async ({
   // withholds: the index has no viewer.
   const withheld = (image: NonNullable<Article['coverImage']>) =>
     withheldImageIds.has(image.id) || isMinorMatureImage(image) || isRestrictedImage(image);
+  // A blocked banner is not a fallback: the document carries no block reason for a client to hide by.
   const servable = (image: Article['coverImage']) =>
-    image && !withheld(image) ? servableArticleImage(image) : null;
+    image && !withheld(image) && !hasBlockMarker(image) ? servableArticleImage(image) : null;
   const records = articles
     .map(({ tags, stats, bannerImage, user, ...articleRecord }) => {
       // Blocked or under-review cover: not indexed. Unscanned cover: indexed without it, so the
@@ -109,7 +111,7 @@ export const transformData = async ({
         user: withoutUserImage(user),
         // The legacy `cover` is the same image's key. Null, not absent: an update merges into the
         // stored document.
-        ...(coverWithheld && { cover: null }),
+        ...((coverWithheld || (!!cover && !servable(cover))) && { cover: null }),
         // `content` is a searchable attribute and is stored as HTML, so tag and
         // attribute names were indexed as prose — a query for `iframe` could
         // match on markup. Regex-strip rather than a full HTML-to-text pass:
@@ -135,7 +137,7 @@ export const transformData = async ({
         tags: tags.map((articleTag) => articleTag.tag),
         coverImage: coverImage
           ? {
-              ...withoutMinorFlag(coverImage),
+              ...imageForViewer(withoutMinorFlag(coverImage), false),
               // Lift the cover image nsfwLevel to the article's aggregate so
               // front-end filters (ImageGuard blur, browsingLevel mask) reflect
               // the article's true rating whenever content images, userNsfwLevel,

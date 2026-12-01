@@ -162,6 +162,8 @@ const MODELS = {
   5004: { id: 5004, userId: 1002, mode: null, minor: false, sfwOnly: false, galleryLevel: null },
   5005: { id: 5005, userId: 1002, mode: null, minor: false, sfwOnly: false, galleryLevel: null },
   5006: { id: 5006, userId: 1001, mode: null, minor: false, sfwOnly: false, galleryLevel: null },
+  // 1002's model whose version 6701 pins post 7030 (the requiring-meta-pinned-* fixtures).
+  5007: { id: 5007, userId: 1002, mode: null, minor: false, sfwOnly: false, galleryLevel: null },
 };
 const VERSIONS = {
   6001: 5001,
@@ -171,6 +173,7 @@ const VERSIONS = {
   6301: 5004,
   6401: 5005,
   6501: 5006,
+  6701: 5007,
 };
 // ModelVersion.baseModel per version (the `baseModels` filter). Read only by a fixture that sends it.
 const VERSION_BASE_MODELS = {
@@ -181,6 +184,7 @@ const VERSION_BASE_MODELS = {
   6301: 'Pony',
   6401: 'Illustrious',
   6501: 'SDXL 1.0',
+  6701: 'SDXL 1.0',
 };
 const settings = (extra) => ({
   hiddenTags: [],
@@ -200,6 +204,7 @@ const GALLERY_SETTINGS = {
   5004: settings({ pinnedPosts: { 6301: [7101] } }),
   5005: settings({}),
   5006: settings({}),
+  5007: settings({ pinnedPosts: { 6701: [7030] } }),
 };
 
 // Posts: [id, userId, modelVersionId, publishedAt]
@@ -216,6 +221,7 @@ for (const [id, userId, versionId, publishedAt] of [
   [7009, 1002, 6001, day(7)],
   [7010, 1001, null, day(6)],
   [7020, 1002, null, day(6, 6)],
+  [7030, 1002, null, day(6, 18)],
   [7101, 1002, 6301, day(2)],
   [7102, 1001, 6301, day(13)],
   [7103, 1002, 6301, day(1)],
@@ -297,7 +303,9 @@ image(8009, 7010, {
   type: 'video',
   metadata: { width: 1280, height: 720, duration: 45, thumbnailId: 8909 },
 });
-// Two videos whose cached thumbnails are not servable: one marked, one cached before the field existed.
+// Three videos whose cached thumbnails are not servable: one marked under a block that refuses its
+// owner the media, one cached before either field existed, one marked under a hold that leaves its
+// owner the media (ownerMediaAllowed, src/server/common/image-block-marker.ts).
 image(8031, 7020, {
   type: 'video',
   metadata: { width: 1280, height: 720, duration: 12, thumbnailId: 8931 },
@@ -306,6 +314,11 @@ image(8032, 7020, {
   index: 1,
   type: 'video',
   metadata: { width: 1280, height: 720, duration: 12, thumbnailId: 8932 },
+});
+image(8033, 7020, {
+  index: 2,
+  type: 'video',
+  metadata: { width: 1280, height: 720, duration: 12, thumbnailId: 8933 },
 });
 // A post of eight, its images created on different weekdays (the createdAt string sort) and out of
 // index order (the Newest index sort).
@@ -336,6 +349,21 @@ image(8302, 7301, { index: 1, nsfwLevel: 4 });
 image(8401, 7401);
 // An image that hides its meta: the column holds one, the cache and the lookup answer null.
 image(8030, 7011, { hideMeta: true, hasMeta: false });
+// Post 7030's three images (1002's): one carrying a block that refuses its owner the media (CSAM),
+// one carrying only a hold that leaves the owner the media (AiNotVerified, OWNER_MEDIA_EXEMPT_BLOCKS
+// in src/server/common/image-block-marker.ts), one with no block. The rows still read Scanned and
+// rated, so only the block clauses (blockedMediaListConditions) tell them apart.
+image(8041, 7030, { index: 0 });
+image(8042, 7030, { index: 1 });
+image(8043, 7030, { index: 2 });
+// A fourth, as a metadata-blocked image reads in production: blocked for AiNotVerified, its ingestion
+// Blocked and its level Blocked (32), so the level gate drops it everywhere but where getAllImages
+// leaves the gates out for `requiringMeta` (the red domain).
+image(8044, 7030, { index: 3, nsfwLevel: 32 });
+IMAGES[8041].blockedFor = 'CSAM';
+IMAGES[8042].blockedFor = 'AiNotVerified';
+IMAGES[8044].blockedFor = 'AiNotVerified';
+IMAGES[8044].ingestion = 'Blocked';
 // An acceptableMinor image (1001's), listed only in a collection, and there only to its owner and to
 // moderators.
 image(8501, 7501);
@@ -370,6 +398,9 @@ const COLLECTIONS = {
     ],
   },
   9103: { id: 9103, read: 'Public', userId: 1002, contributors: [] },
+  // A judged item whose score superjson annotates (-0): FEED_GO_INFINITE_SERVE_JUDGE_SCORE does not
+  // rebuild it.
+  9104: { id: 9104, read: 'Public', userId: 1002, contributors: [] },
 };
 const COLLECTION_ITEMS = [
   { id: 95001, collectionId: 9101, imageId: 8001, status: 'ACCEPTED', addedById: 1001, note: null, tagId: null },
@@ -383,6 +414,11 @@ const COLLECTION_ITEMS = [
   { id: 95103, collectionId: 9102, imageId: 8105, status: 'ACCEPTED', addedById: 1002, note: null, tagId: null },
   { id: 95201, collectionId: 9103, imageId: 8201, status: 'ACCEPTED', addedById: 1001, note: null, tagId: null },
   { id: 95202, collectionId: 9103, imageId: 8202, status: 'ACCEPTED', addedById: 1001, note: '{"score":{"theme":7,"wittiness":5}}', tagId: null },
+  // The judge job's note shape (score, summary, judge), integer-like keys (JS lists them first, ascending),
+  // a fraction and an exponent; and a judge that declined (an empty score object, which is not null).
+  { id: 95203, collectionId: 9103, imageId: 8203, status: 'ACCEPTED', addedById: 1002, note: '{"score":{"wittiness":1e1,"10":2,"theme":7.50,"2":-3},"summary":"judged","judgeId":4}', tagId: null },
+  { id: 95204, collectionId: 9103, imageId: 8204, status: 'ACCEPTED', addedById: 1001, note: '{"score":{},"summary":"declined"}', tagId: null },
+  { id: 95301, collectionId: 9104, imageId: 8201, status: 'ACCEPTED', addedById: 1001, note: '{"score":{"theme":-0}}', tagId: null },
 ];
 // User-composed hubs (UserHub rows and their UserHubSource rows: prisma/schema.full.prisma), read by
 // image.getInfinite's `hubId` (resolveHubSources). 9301 is public (1001's): a creator, a version, a
@@ -485,12 +521,18 @@ const META_UNCOMPRESSED = new Set([8002]);
 const META_NOT_FOUND = new Set([8009]);
 const metaOf = (id) => (IMAGES[id].hideMeta ? null : prismaJson(META[id] ?? null));
 
+// OWNER_MEDIA_EXEMPT_BLOCKS and ownerMediaAllowed (src/server/common/image-block-marker.ts).
+const OWNER_MEDIA_EXEMPT_BLOCKS = ['AiNotVerified'];
+const ownerMediaAllowed = (image) =>
+  image.blockedFor != null ? OWNER_MEDIA_EXEMPT_BLOCKS.includes(image.blockedFor) : image.ingestion !== 'Blocked';
+
 // Video thumbnails (thumbnailCache, keyed by the video's id).
 const THUMBNAILS = {
   8005: { id: 8905, url: uuid(8905), width: 640, height: 360, nsfwLevel: 1, blockMarked: false, parentId: 8005 },
   8009: { id: 8909, url: uuid(8909), width: 640, height: 360, nsfwLevel: 2, blockMarked: false, parentId: 8009 },
-  8031: { id: 8931, url: uuid(8931), width: 640, height: 360, nsfwLevel: 1, blockMarked: true, parentId: 8031 },
+  8031: { id: 8931, url: uuid(8931), width: 640, height: 360, nsfwLevel: 1, blockMarked: true, ownerMediaAllowed: false, parentId: 8031 },
   8032: { id: 8932, url: uuid(8932), width: 640, height: 360, nsfwLevel: 1, parentId: 8032 },
+  8033: { id: 8933, url: uuid(8933), width: 640, height: 360, nsfwLevel: 1, blockMarked: true, ownerMediaAllowed: true, parentId: 8033 },
 };
 // Tag ids per image (tagIdsForImagesCache). None are tags the addons exclude.
 const tagIdsOf = (id) => [501 + (id % 3), 520 + (id % 7)];
@@ -1262,7 +1304,13 @@ function imageSql(q) {
     if (!(p.publishedAt < NOW)) return false;
     if (!isModerator) {
       if (!((i.availability !== 'Private' && i.ingestion !== 'Blocked') || p.userId === userId)) return false;
-      if (!(i.blockedFor === null || i.userId === userId)) return false;
+      // blockedMediaListConditions({ userId: ownerId }) (src/server/common/image-visibility.ts): an
+      // image with a blockedFor reason is moderators' alone, plus its owner's where ownerMediaAllowed
+      // allows (imageBlockedForConditions); and the owner's own images only where ownerMediaAllowed
+      // allows (ownerMediaSql).
+      const ownersOwn = !!userId && i.userId === userId;
+      if (!(i.blockedFor === null || (ownersOwn && ownerMediaAllowed(i)))) return false;
+      if (ownersOwn && !ownerMediaAllowed(i)) return false;
     }
     if (q.disablePoi && !(i.poi !== true || p.userId === userId)) return false;
     if (q.disableMinor && !(i.minor !== true || (userId && i.userId === userId))) return false;
@@ -1271,7 +1319,7 @@ function imageSql(q) {
     if (without !== 'minorMature' && !isModerator && isMinorMatureImage(i) && !(userId && i.userId === userId)) return false;
     if (q.excludedTagIds?.length && tagIdsOf(i.id).some((t) => q.excludedTagIds.includes(t)) && !(userId && i.userId === userId)) return false;
     if (!prioritized && q.modelVersionId && !RESOURCES[i.id].some((r) => r.modelVersionId === q.modelVersionId)) return false;
-    if (!prioritized && !q.modelVersionId && q.modelId && !RESOURCES[i.id].some((r) => VERSIONS[r.modelVersionId] === q.modelId)) return false;
+    if (without !== 'model' && !prioritized && !q.modelVersionId && q.modelId && !RESOURCES[i.id].some((r) => VERSIONS[r.modelVersionId] === q.modelId)) return false;
     if (prioritized && q.modelVersionId && p.modelVersionId !== q.modelVersionId) return false;
     if (without !== 'prioritized' && prioritized && !iifOrder && !q.prioritizedUserIds.includes(i.userId)) return false;
     if (without !== 'reactions' && reactionsOn && !REACTIONS.some((r) => r.userId === userId && r.imageId === i.id && q.reactions.includes(r.reaction))) return false;
@@ -1284,6 +1332,8 @@ function imageSql(q) {
     if (without !== 'techniques' && q.techniques?.length && !techniqueIdsOf(i.id).some((t) => q.techniques.includes(t))) return false;
     if (q.postId && i.postId !== q.postId) return false;
     if (q.postIds?.length && !q.postIds.includes(i.postId)) return false;
+    // `if (imageId) AND.push(i.id = imageId)` (the REST endpoint's legacy path).
+    if (without !== 'imageId' && q.imageId && i.id !== q.imageId) return false;
     if (q.excludedUserIds?.length && q.excludedUserIds.includes(i.userId)) return false;
     // EXISTS (… FROM "ImageTool" … HAVING array_agg(it."toolId") @> ARRAY[tools]::integer[]): every
     // listed tool on the image; an image with no tool row has no group, so never matches.
@@ -1296,10 +1346,19 @@ function imageSql(q) {
     if (i.needsReview !== null) return false;
     // `acceptableMinor = FALSE`; in a collection the image's owner (and a moderator) still sees it.
     if (i.acceptableMinor && (!q.collectionId || (!isModerator && i.userId !== userId))) return false;
-    if ((i.nsfwLevel & browsingLevel) === 0 || i.nsfwLevel === 0) return false;
+    // `if (!requiringMeta || domain !== 'red')`: the level and reviewed gates, left out for
+    // `requiringMeta` on red. Only the level is mirrored (as in the Go harness): the one image that is
+    // not reviewed, 8044, is also outside every level, so the level alone decides it here.
+    if (without !== 'metaGates' && !(q.requiringMeta && q.domain === 'red') && ((i.nsfwLevel & browsingLevel) === 0 || i.nsfwLevel === 0)) return false;
+    // `if (requiringMeta) AND.push(i."blockedFor" = AiNotVerified)`, after the gates.
+    if (without !== 'requiringMeta' && q.requiringMeta && i.blockedFor !== 'AiNotVerified') return false;
     return true;
   };
   let rows = Object.values(IMAGES).filter((i) => passes(i, true));
+  // FROM "ImageResourceNew" irr … JOIN "ModelVersion" mv … WHERE mv."modelId" = <model>: one row per
+  // resource row on a version of the model, so an image that used two of its versions is listed twice.
+  if (!prioritized && !q.modelVersionId && q.modelId)
+    rows = rows.flatMap((i) => RESOURCES[i.id].filter((r) => VERSIONS[r.modelVersionId] === q.modelId).map(() => i));
   // JOIN ct ON ct."imageId" = i.id: one row per matching item, with its note, status and adder.
   if (collectionItems)
     rows = rows.flatMap((i) =>
@@ -1326,7 +1385,18 @@ function imageSql(q) {
   // The same for the ids, new-creators, reactions and prioritized-creators clauses: the tables hold every
   // row each alone decides on.
   // (`ids` only as the input's own: the feed hydrate's ids are the feed's page, whose rows are held.)
-  for (const [key, on] of [['ids', !!q.ids?.length && !q.throwOnStatementTimeout && T.idsCandidates], ['newCreators', !!board], ['reactions', reactionsOn], ['prioritized', prioritized && !iifOrder]]) {
+  // (`imageId` and a version-less model only on the REST endpoint's legacy path, whose fixtures
+  // postdate the rest: T.v1Candidates. `requiringMeta` everywhere, with the rows the gates alone drop.)
+  for (const [key, on] of [
+    ['ids', !!q.ids?.length && !q.throwOnStatementTimeout && T.idsCandidates],
+    ['newCreators', !!board],
+    ['reactions', reactionsOn],
+    ['prioritized', prioritized && !iifOrder],
+    ['imageId', !!q.imageId && T.v1Candidates],
+    ['model', !prioritized && !q.modelVersionId && !!q.modelId && T.v1Candidates],
+    ['requiringMeta', !!q.requiringMeta],
+    ['metaGates', !!q.requiringMeta],
+  ]) {
     if (!on) continue;
     without = key;
     for (const i of Object.values(IMAGES)) if (passes(i, true)) T.posts.add(i.postId);
@@ -1542,7 +1612,15 @@ function getAllImagesUncaptured(input) {
       ...i,
       model3dId: null,
       meta: null,
+      // ...feedThumbnailFields(...): `nsfwLevel` overrides in place, `thumbnailUrl` is added here. The
+      // creator gets a block-marked thumbnail only where `ownerMediaAllowed` is true (an entry cached
+      // without the field counts as false).
       nsfwLevel: Math.max(thumbnail?.nsfwLevel ?? 0, i.nsfwLevel),
+      thumbnailUrl:
+        thumbnail &&
+        (thumbnail.blockMarked === false || (creatorId === userId && thumbnail.ownerMediaAllowed === true) || isModerator)
+          ? thumbnail.url
+          : undefined,
       modelVersionIds: resources?.filter((r) => r.detected).map((r) => r.modelVersionId) ?? [],
       modelVersionIdsManual: resources?.filter((r) => !r.detected).map((r) => r.modelVersionId) ?? [],
       publishedAt: i.publishedAt ? i.sortAt : undefined,
@@ -1561,11 +1639,6 @@ function getAllImagesUncaptured(input) {
       tagIds: tagIdsVar?.[i.id]?.tags,
       cosmetic: frames?.[i.id] ?? null,
       eventDecoration: eventDecorations?.[i.id] ?? null,
-      // feedThumbnailFields
-      thumbnailUrl:
-        thumbnail && (thumbnail.blockMarked === false || creatorId === userId || isModerator)
-          ? thumbnail.url
-          : undefined,
       judgeScore: parseJudgeScore(collectionItemNote ?? null),
     };
   });
@@ -1673,32 +1746,47 @@ function resolveImageModelIds({ modelId, modelVersionId, postId, postIds = [] })
   for (const m of modelIds) T.models.add(m);
   return modelIds;
 }
-/** getGallerySettingsByModelId's rebuild of an absent key (model.service.ts), for what the hold
- *  reads: `getModel` (getDbWithoutLag('model', id): no lag flag in any fixture, so the replica's row),
- *  null for no row; `sfwHeld = minor || sfwOnly`; and, when the model has settings or is held,
- *  getGalleryHiddenPreferences' `level` (`settings.level ?? allBrowsingLevelsFlag`, over the stored
- *  settings with `level: heldGalleryLevel(stored.level, model)` for a held model). Node then SETs the
- *  key for a week; feed-go does not (the entry's creatorHiddenUserIds is a primary read), so the write
- *  is not recorded. The hidden tags, users and images and the pinned posts are not modelled: no reader
- *  of a rebuilt entry here reads them. */
-function rebuildGallerySettingsHold(modelId) {
+/** getGallerySettingsByModelId's rebuild of an absent key (model.service.ts): `getModel`
+ *  (getDbWithoutLag('model', id): no lag flag in any fixture, so the replica's row), null for no row
+ *  (nothing written); `sfwHeld = minor || sfwOnly`; when the model has settings (the fixture's stored
+ *  `gallerySettings` is `{ level }`, or null for a null galleryLevel) or is held,
+ *  `{ ...getGalleryHiddenPreferences(...), creatorHiddenUserIds, sfwHeld }` (the stored settings with
+ *  `level: heldGalleryLevel(stored.level, model)` for a held model; `level ?? allBrowsingLevelsFlag`),
+ *  else the `none` marker. Node SETs `toJson` of it (JSON.stringify: no bigint here) for a week
+ *  (CacheTTL.week), recorded as a raw write. No fixture model stores hidden tags, users, images or
+ *  pinned posts, and no creator hides a user (the fixture has no CreatorGalleryHiddenUser row), so
+ *  those lists are empty. */
+function rebuildGallerySettings(key, modelId) {
   const model = MODELS[modelId];
   if (!model) return null;
   const sfwHeld = model.minor || model.sfwOnly;
-  const stored = model.galleryLevel === null ? {} : { level: model.galleryLevel };
-  if (model.galleryLevel === null && !sfwHeld) return null;
-  if (!sfwHeld) return { level: stored.level ?? allBrowsingLevelsFlag, sfwHeld };
-  // heldGalleryLevel: Flags.intersection(stored ?? 0, limit) || limit (browsingLevel.constants.ts),
-  // limit = modelBrowsingLevelLimit (minorContentBrowsingLevelsFlag = sfwBrowsingLevelsFlag here).
-  const limit = model.minor || model.sfwOnly ? sfwBrowsingLevelsFlag : allBrowsingLevelsFlag;
-  return { level: intersection(stored.level ?? 0, limit) || limit, sfwHeld };
+  const gallerySettings = model.galleryLevel === null ? null : { level: model.galleryLevel };
+  let settings = null;
+  if (gallerySettings || sfwHeld) {
+    const stored = gallerySettings ?? {};
+    // heldGalleryLevel: Flags.intersection(stored ?? 0, limit) || limit (browsingLevel.constants.ts),
+    // limit = modelBrowsingLevelLimit (minorContentBrowsingLevelsFlag = sfwBrowsingLevelsFlag here).
+    const limit = model.minor || model.sfwOnly ? sfwBrowsingLevelsFlag : allBrowsingLevelsFlag;
+    const level = sfwHeld ? intersection(stored.level ?? 0, limit) || limit : stored.level;
+    const preferences = {
+      hiddenTags: [],
+      hiddenUsers: [],
+      hiddenImages: {},
+      level: level ?? allBrowsingLevelsFlag,
+      pinnedPosts: {},
+    };
+    settings = { ...preferences, creatorHiddenUserIds: [], sfwHeld };
+  }
+  const none = { none: true, hiddenTags: [], hiddenUsers: [], hiddenImages: {}, pinnedPosts: {} };
+  T.writes.set(key, { raw: JSON.stringify(settings ?? none), ex: 60 * 60 * 24 * 7 });
+  return settings;
 }
 function gallerySettingsOf(modelId) {
   const key = `model:gallery-settings:${modelId}`;
   T.models.add(modelId);
   if (T.cold.has(key)) {
     T.coldRead.add(key);
-    return rebuildGallerySettingsHold(modelId);
+    return rebuildGallerySettings(key, modelId);
   }
   T.raw.set(key, JSON.stringify(GALLERY_SETTINGS[modelId]));
   const cached = GALLERY_SETTINGS[modelId];
@@ -1716,11 +1804,50 @@ function getHeldGalleryLevel(selector) {
   }
   return held;
 }
+function anyModelWithheld(modelIds, viewerId) {
+  return [...modelIds].some(
+    (id) =>
+      (MODELS[id].mode === 'TakenDown' && MODELS[id].userId !== viewerId) ||
+      (MODELS[id].poi && !(viewerId > 0 && MODELS[id].userId === viewerId))
+  );
+}
+/** getWithheldPostIds (model.service.ts): the posts' read; one not found is withheld. No fixture
+ *  model is owner-only, so a post's author never exempts it. */
+function getWithheldPostIds(postIds, viewerId) {
+  const withheld = new Set(postIds);
+  for (const id of postIds) {
+    const post = POSTS[id];
+    if (!post) continue;
+    const model = post.modelVersionId ? MODELS[VERSIONS[post.modelVersionId]] : undefined;
+    if (!model || !(model.mode === 'TakenDown' && model.userId !== viewerId)) withheld.delete(id);
+  }
+  return withheld;
+}
 function isModelGalleryWithheld(selector, viewerId) {
   const modelIds = resolveImageModelIds(selector);
   if (!modelIds) return true;
-  if (!modelIds.size) return false;
-  return [...modelIds].some((id) => MODELS[id].mode === 'TakenDown' && MODELS[id].userId !== viewerId);
+  if (!anyModelWithheld(modelIds, viewerId)) return false;
+  const postIds = [...new Set([...(selector.postIds ?? []), selector.postId])].filter(Boolean);
+  if (!viewerId || !postIds.length) return true;
+  const galleryIds = resolveImageModelIds({ ...selector, postId: null, postIds: null });
+  if (!galleryIds || anyModelWithheld(galleryIds, viewerId)) return true;
+  return getWithheldPostIds(postIds, viewerId).size > 0;
+}
+/** getGalleryPostIds (model.service.ts): a listed post withheld from the viewer is dropped, not the
+ *  page. Null when nothing may be served. */
+function getGalleryPostIds(selector, viewerId) {
+  const listed = [...new Set(selector.postIds ?? [])];
+  if (!listed.length) return isModelGalleryWithheld(selector, viewerId) ? null : { postIds: selector.postIds };
+  if (isModelGalleryWithheld({ ...selector, postIds: null }, viewerId)) return null;
+  // A listed post not found yet could be on any model: only the post read can clear it.
+  const listedPosts = cacheFetch(K.postVersion, listed);
+  if (listed.every((id) => listedPosts[id])) {
+    const listedModelIds = resolveImageModelIds({ postIds: listed });
+    if (listedModelIds && !anyModelWithheld(listedModelIds, viewerId)) return { postIds: selector.postIds };
+  }
+  const withheld = getWithheldPostIds(listed, viewerId);
+  const postIds = listed.filter((id) => !withheld.has(id));
+  return postIds.length ? { postIds } : null;
 }
 
 function asPostsHandler({ input: { limit, cursor, hidden, ...input }, ctx }) {
@@ -1731,8 +1858,9 @@ function asPostsHandler({ input: { limit, cursor, hidden, ...input }, ctx }) {
   const moderatorView = !!user?.isModerator;
   const modelGallerySettings = input.modelId ? gallerySettingsOf(input.modelId) : null;
   const heldLevel = moderatorView ? undefined : getHeldGalleryLevel(input);
-  const withheld = moderatorView ? false : isModelGalleryWithheld(input, user?.id);
-  if (withheld) return { nextCursor: undefined, items: [] };
+  const gallery = moderatorView ? { postIds: input.postIds } : getGalleryPostIds(input, user?.id);
+  if (!gallery) return { nextCursor: undefined, items: [] };
+  input = { ...input, postIds: gallery.postIds ?? undefined };
   if (heldLevel !== undefined) {
     const browsingLevel = intersection(input.browsingLevel, heldLevel);
     if (!browsingLevel) return { nextCursor: undefined, items: [] };
@@ -1750,6 +1878,7 @@ function asPostsHandler({ input: { limit, cursor, hidden, ...input }, ctx }) {
       followed: false,
       postIds: versionPinnedPosts,
       user,
+      domain: ctx.domain,
       include: [...input.include, 'tagIds', 'profilePictures'],
     });
     let versionPinnedImages = pinnedPostsImages;
@@ -1798,6 +1927,7 @@ function asPostsHandler({ input: { limit, cursor, hidden, ...input }, ctx }) {
       followed: false,
       postIds: [sponsoredPost.postId],
       user,
+      domain: ctx.domain,
       include: [...input.include, 'tagIds', 'profilePictures'],
     });
     const approved = new Set(sponsoredPost.imageIds);
@@ -1805,7 +1935,7 @@ function asPostsHandler({ input: { limit, cursor, hidden, ...input }, ctx }) {
   }
   const sponsoredPostId = sponsored.length ? sponsoredPost?.postId : undefined;
 
-  const pageFetchArgs = { ...input, followed: false, ids: undefined, user, include: [...input.include, 'tagIds', 'profilePictures'] };
+  const pageFetchArgs = { ...input, followed: false, domain: ctx.domain, ids: undefined, user, include: [...input.include, 'tagIds', 'profilePictures'] };
   while (true) {
     const { nextCursor, items } = fetchFn(structuredCloneInput({ ...pageFetchArgs, cursor, limit: Math.ceil(limit * 2) }));
     for (const image of items) {
@@ -1927,7 +2057,7 @@ function runAsPosts(spec) {
     ...raw,
   };
   const features = { imageIndexFeed: spec.nodeFlags.imageIndexFeed, galleryLazyPostImages: spec.nodeFlags.lazy, creatorPromotions: spec.nodeFlags.creatorPromotions };
-  return { value: asPostsHandler({ input, ctx: { user, features } }), cacheable: !session && !isViewerScopedImageFeed(raw) };
+  return { value: asPostsHandler({ input, ctx: { user, features, domain: boardColorOf(spec.host) } }), cacheable: !session && !isViewerScopedImageFeed(raw) };
 }
 
 // --- image.getInfinite's `hubId` --------------------------------------------------------------------
@@ -2189,10 +2319,31 @@ const isViewerScopedImageFeed = (input) =>
   !!input.reactions?.length ||
   ['followed', 'hidden', 'pending', 'notPublished', 'scheduled', 'poiOnly', 'minorOnly', 'pendingReviewOnly'].some((k) => !!input[k]);
 const isViewerScopedInfiniteFeed = (input) =>
-  isViewerScopedImageFeed(input) || ['hatSort', 'hatTurfMine', 'hideTurfHats', 'hideWornHats'].some((k) => !!input[k]);
+  isViewerScopedImageFeed(input) || ['hatSort', 'hatTurfMine', 'hatTurfExpired', 'hideTurfHats', 'hideWornHats'].some((k) => !!input[k]);
+
+/** isScopedImageFeed (image.controller.ts): a feed scoped to a model, hub, creator, collection or
+ *  picked images, not the main one. */
+const isScopedImageFeed = (input) =>
+  !!(
+    input.modelId ||
+    input.modelVersionId ||
+    input.model3dId ||
+    input.hubId ||
+    input.collectionId ||
+    input.postId ||
+    input.postIds?.length ||
+    input.userId ||
+    input.username ||
+    input.ids?.length ||
+    input.imageId ||
+    input.reviewId ||
+    input.remixOfId
+  );
 
 /** requiresImageDbPath (src/server/schema/image.schema.ts), for the inputs these fixtures send. */
 const requiresImageDbPath = (input) =>
+  // The feed service has no filter for images blocked until their metadata is verified.
+  (!!input.requiringMeta && !!input.userId) ||
   !!input.postId ||
   !!input.postIds?.length ||
   !!input.collectionId ||
@@ -2235,26 +2386,40 @@ function withoutHeldFromViewer(user, images) {
   });
 }
 
-/** getInfiniteImagesHandler (image.controller.ts) without Hat Turf (no fixture sends a hat key); then
- *  withSharedFeedUsers, which changes no decoded value (one shared `user` object per
- *  creator is a superjson referential equality, not a different value). */
+/** The registered events with a `turf` config (src/server/events/registered-events.ts `events`; birthday2026's
+ *  startDate / endDate are BIRTHDAY_2026_STARTS_AT / _ENDS_AT, src/shared/constants/birthday2026.constants.ts). */
+const TURF_EVENTS = [{ name: 'birthday2026', start: new Date('2026-11-01T00:00:00.000Z'), end: new Date('2026-12-01T00:00:00.000Z') }];
+
+/** Whether getHatTurfFeedEvent (src/server/events/turf/turf-feed.ts) can find an event at `now`: only
+ *  one that isRunning (turf.service.ts: mode not 'off', startDate <= now < endDate). With none, it is
+ *  null for every viewer, whatever the flags, the live override or the viewer's settings say. */
+const turfEventRunning = (now) => TURF_EVENTS.some((e) => now >= e.start && now < e.end);
+
+/** getInfiniteImagesHandler (image.controller.ts) with Hat Turf only where `turfEvent` is null: no
+ *  session user, a scoped feed, or no turf event running at NOW (the hat keys are stripped). A
+ *  signed-in viewer's main feed while one runs asks the flags and the event engine, which is not
+ *  modelled: such a fixture is a fallback. Then withSharedFeedUsers, which changes no decoded value
+ *  (one shared `user` object per creator is a superjson referential equality, not a different value). */
 function infiniteHandler({ input, ctx }) {
   const { user, features } = ctx;
   // `hubId` is a plain feed input behind the `userHubs` feature: refused (UNAUTHORIZED) while it is off.
   if (input.hubId && !features.userHubs) throw new NodeError(401, 'Hubs are not available yet');
-  const { hatSort: _s, hatTeams: _t, hatTurfMine: _m, hideTurfHats: _h, hideWornHats: _w, ...unhatted } = input;
+  const { hatSort, hatTeams: _t, hatTurfMine, hatTurfExpired, hideTurfHats, hideWornHats, ...unhatted } = input;
   // `publishedOnly` beside a `userId` that is not the caller's own is withdrawn (the own-content
   // submit pickers only ever send their own id): it neither pins the DB path nor reaches the mapper.
   let scopedInput =
     unhatted.publishedOnly && unhatted.userId && unhatted.userId !== user?.id
       ? { ...unhatted, publishedOnly: undefined }
       : unhatted;
+  if ((hatSort || hatTurfMine || hatTurfExpired || hideTurfHats || hideWornHats) && !isScopedImageFeed(scopedInput) && user?.id && turfEventRunning(NOW))
+    throw new Error('getHatTurfFeedEvent for a signed-in viewer while a turf event runs is not modelled: declare the fixture a fallback');
   // A hub is only expressible on the feed service, so it pins the feed path whatever the flag says.
   const useIndex = !!input.hubId || (features.imageIndexFeed && !requiresImageDbPath(scopedInput));
   const moderatorView = !!user?.isModerator;
   const heldLevel = moderatorView ? undefined : getHeldGalleryLevel(scopedInput);
-  const withheld = moderatorView ? false : isModelGalleryWithheld(scopedInput, user?.id);
-  if (withheld) return { items: [], nextCursor: undefined };
+  const gallery = moderatorView ? { postIds: scopedInput.postIds } : getGalleryPostIds(scopedInput, user?.id);
+  if (!gallery) return { items: [], nextCursor: undefined };
+  scopedInput = { ...scopedInput, postIds: gallery.postIds ?? undefined };
   if (heldLevel !== undefined) {
     const browsingLevel = intersection(scopedInput.browsingLevel, heldLevel);
     if (!browsingLevel) return { items: [], nextCursor: undefined };
@@ -2361,6 +2526,7 @@ function runV1(spec) {
     postId: num(query.postId),
     modelId: num(query.modelId),
     modelVersionId: num(query.modelVersionId),
+    imageId: num(query.imageId),
     username: query.username,
     userId: num(query.userId),
     period: query.period ?? 'AllTime',
@@ -2386,6 +2552,7 @@ function runV1(spec) {
       return ids;
     })(),
     withMeta: query.withMeta === undefined ? false : booleanString(query.withMeta),
+    requiringMeta: query.requiringMeta === undefined ? undefined : booleanString(query.requiringMeta),
     flatMeta: query.flatMeta === undefined ? undefined : booleanString(query.flatMeta),
   };
   const { limit, page, cursor, nsfw, browsingLevel, type, withMeta, flatMeta, ...data } = p;
@@ -2403,8 +2570,10 @@ function runV1(spec) {
       if (!level) return ok({ items: [], metadata: {} });
     }
   }
-  // runImageSearch: an `ids` batch takes the legacy path (getAllImages), everything else the feed.
-  const useLegacyMethod = Array.isArray(data.ids) && data.ids.length > 0;
+  // runImageSearch's useLegacyMethod: an `ids` batch, an `imageId`, or a `modelId` without a version
+  // take the legacy path (getAllImages), everything else the feed (`postOrder` is the posts route's).
+  const useLegacyMethod =
+    (Array.isArray(data.ids) && data.ids.length > 0) || data.imageId ? true : !!data.modelId && !data.modelVersionId;
   if (!useLegacyMethod && cursor !== undefined && cursor !== '' && !parseFeedCursor(cursor) && !/^(-?\d+)(?:\|[^|]*)?$/.test(cursor))
     throw new NodeError(400, 'cursor');
   const include = ['tagIds', 'profilePictures'];
@@ -2790,6 +2959,24 @@ const AS_POSTS = [
     input: { modelId: 5001, modelVersionId: 6001, sort: 'Newest', browsingLevel: 1, limit: 2, techniques: [3] },
     replies: {},
   },
+  // `requiringMeta`: the feed mapper refuses it (an empty page, no feed call), and the pinned post's
+  // getAllImages call (`...input`, with the request's `domain`) applies it.
+  {
+    name: 'requiring-meta-pinned',
+    description: '`requiringMeta` on a version that pins post 7030, signed in as its creator on an NSFW host: the page is empty (the feed cannot express the flag); the pinned post keeps only 8042 (blocked AiNotVerified): not 8043 (no block), nor 8041 (CSAM, refused to its owner), nor 8044 (Blocked level, outside 31).',
+    viewer: 1002,
+    host: HOST.blue,
+    input: { modelId: 5007, modelVersionId: 6701, requiringMeta: true, sort: 'Newest', browsingLevel: 31, limit: 5 },
+    replies: {},
+  },
+  {
+    name: 'requiring-meta-pinned-red',
+    description: 'The same on the red domain: getAllImages leaves the level and reviewed gates out for `requiringMeta` there, so the pinned post also lists 8044, whose level is Blocked.',
+    viewer: 1002,
+    host: HOST.red,
+    input: { modelId: 5007, modelVersionId: 6701, requiringMeta: true, sort: 'Newest', browsingLevel: 31, limit: 5 },
+    replies: {},
+  },
   // Fallbacks: shapes feed-go does not answer.
   {
     name: 'fallback-techniques-not-int4',
@@ -2959,6 +3146,32 @@ const V1 = [
     query: 'modelVersionId=6101&browsingLevel=31&limit=5',
     replies: { 'levels=1%2C2&excludedTags=9901&versionIds=6101&excludeMinor=1&excludePoi=1&sort=reactions&limit=5': { body: { items: [8301] } } },
   },
+  // A model's gallery-settings key absent (getShowcaseHeldLevels' miss: getGallerySettingsByModelId
+  // rebuilds it from the model row and writes it back for a week), answered with
+  // FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS on; off, the miss falls back.
+  {
+    name: 'cold-gallery-settings-held-model-version',
+    description: 'held-model-version with model 5002’s gallery-settings key absent: the rebuild reads the row (SFW-only, stored level 3), held at heldGalleryLevel(3) = PG|PG-13, so the same page; Node writes the rebuilt entry back for a week.',
+    query: 'modelVersionId=6101&browsingLevel=31&limit=5',
+    goConfig: { serveGallerySettingsMiss: true },
+    cold: ['model:gallery-settings:5002'],
+    replies: { 'levels=1%2C2&excludedTags=9901&versionIds=6101&excludeMinor=1&excludePoi=1&sort=reactions&limit=5': { body: { items: [8301] } } },
+  },
+  {
+    name: 'cold-gallery-settings-unheld-model-version',
+    description: 'model-version-id-filter with model 5001’s gallery-settings key absent: the rebuild finds it neither minor nor SFW-only with no stored settings, so no hold, and Node writes the `none` marker back for a week.',
+    query: 'modelVersionId=6001&limit=3',
+    goConfig: { serveGallerySettingsMiss: true },
+    cold: ['model:gallery-settings:5001'],
+    replies: { 'levels=1&excludedTags=9901&versionIds=6001&excludeMinor=1&excludePoi=1&sort=reactions&limit=3': { body: { items: [8005, 8001, 8003], ...fc('1718100000000', '8003') } } },
+  },
+  {
+    name: 'cold-gallery-settings-switch-off',
+    description: 'held-model-version with model 5002’s gallery-settings key absent and FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS off: the gallery-settings-miss fallback, as before the port.',
+    query: 'modelVersionId=6101&browsingLevel=31&limit=5',
+    cold: ['model:gallery-settings:5002'],
+    fallback: 'gallery-settings-miss',
+  },
   {
     name: 'withheld-model-version',
     description: 'A taken-down model’s version: `{ items: [], metadata: {} }` for everyone.',
@@ -2991,8 +3204,8 @@ const V1 = [
   },
   {
     name: 'video-thumbnails-unservable',
-    description: '`ids` of two videos whose cached thumbnails are not servable (one marked, one with no marker field): each falls back to a still cut from the video.',
-    query: 'ids=8031,8032&type=video',
+    description: '`ids` of three videos whose cached thumbnails are not servable (one marked under a block that refuses the owner, one with no marker field, one marked under a hold that leaves the owner the media): each falls back to a still cut from the video.',
+    query: 'ids=8031,8032,8033&type=video',
   },
   {
     name: 'signed-in-moderator',
@@ -3083,10 +3296,98 @@ const V1 = [
     query: 'withMeta=true&flatMeta=false&limit=2',
     replies: { 'levels=1&excludedTags=9901&excludeMinor=1&excludePoi=1&sort=reactions&limit=2': { body: { items: [8005, 8001], ...fc('1718000000000', '8001') } } },
   },
+  // `imageId` and a `modelId` without a version: the same legacy path (runImageSearch's
+  // useLegacyMethod), each behind its own switch (FEED_GO_V1_IMAGES_SERVE_IMAGE_ID / _MODEL_ONLY).
+  {
+    name: 'image-id',
+    description: '`imageId`: getAllImages with `i.id = <imageId>` (no model gate: it names no model); the post’s other image is not on the page.',
+    query: 'imageId=8002&browsingLevel=3',
+    goConfig: { serveV1ImageId: true },
+  },
+  {
+    name: 'image-id-below-level',
+    description: '`imageId` of an R image at the default PG level: the level clause drops it, an empty page.',
+    query: 'imageId=8004',
+    goConfig: { serveV1ImageId: true },
+  },
+  {
+    name: 'image-id-held-post',
+    description: '`imageId` of an R image posted to an SFW-only model: no gallery gate (no model named), so the query returns it, and withoutHeldImages drops it by its post’s hold.',
+    query: 'imageId=8302&browsingLevel=31',
+    goConfig: { serveV1ImageId: true },
+  },
+  {
+    name: 'image-id-limit-zero',
+    description: '`imageId` with `limit=0`: LIMIT 1 reads the image and pops it as the look-ahead row, so the page is empty with a numeric nextCursor and a nextPage.',
+    query: 'imageId=8001&limit=0',
+    goConfig: { serveV1ImageId: true },
+  },
+  {
+    name: 'image-id-with-model',
+    description: '`imageId` with a `modelId` and no version: the model’s resource join lists an image once per version of the model it used (8001 used two), and the image clause keeps both rows.',
+    query: 'imageId=8001&modelId=5001',
+    goConfig: { serveV1ImageId: true, serveV1ModelOnly: true },
+  },
+  {
+    name: 'model-only',
+    description: '`modelId` without a version: getAllImages over the model’s resource rows, by `irr."imageId"` descending (the engagement sorts collapse to it); the look-ahead row’s id is a numeric nextCursor.',
+    query: 'modelId=5001&limit=3',
+    goConfig: { serveV1ModelOnly: true },
+  },
+  {
+    name: 'model-only-oldest-duplicate',
+    description: '`modelId` without a version, Oldest: by id ascending; image 8001 used two of the model’s versions, so it is two rows, and both are items.',
+    query: 'modelId=5001&sort=Oldest&limit=3&browsingLevel=3',
+    goConfig: { serveV1ModelOnly: true },
+  },
+  {
+    name: 'model-only-cursor',
+    description: '`modelId` without a version continued by a numeric cursor (inclusive on `irr."imageId"`).',
+    query: 'modelId=5001&limit=2&cursor=8006',
+    goConfig: { serveV1ModelOnly: true },
+  },
+  {
+    name: 'model-only-page',
+    description: '`modelId` without a version with `page=2`: OFFSET (page - 1) * limit, currentPage and pageSize, nextPage with page=3.',
+    query: 'modelId=5001&page=2&limit=2&sort=Newest',
+    goConfig: { serveV1ModelOnly: true },
+  },
+  {
+    name: 'model-only-held',
+    description: '`modelId` of an SFW-only model: level 31 held to PG|PG-13, so its R image is not read.',
+    query: 'modelId=5002&browsingLevel=31',
+    goConfig: { serveV1ModelOnly: true },
+  },
+  {
+    name: 'model-only-withheld',
+    description: '`modelId` of a taken-down model: `{ items: [], metadata: {} }`, no query.',
+    query: 'modelId=5003',
+    goConfig: { serveV1ModelOnly: true },
+  },
+  {
+    name: 'model-only-requiring-meta',
+    description: '`modelId` without a version with `requiringMeta`: getAllImages adds `i."blockedFor" = AiNotVerified`, which a signed-out caller’s block clauses never keep: an empty page.',
+    query: 'modelId=5001&requiringMeta=true',
+    goConfig: { serveV1ModelOnly: true },
+  },
+  {
+    name: 'ids-requiring-meta-owner',
+    description: '`ids` with `requiringMeta`, signed in as the posts’ creator: only the image blocked as AiNotVerified (its owner keeps it), not the unblocked one, nor the CSAM-blocked one (refused to its owner too).',
+    query: 'ids=8041,8042,8043&requiringMeta=true',
+    viewer: 1002,
+  },
   // Fallbacks.
+  { name: 'fallback-image-id', description: '`imageId` with FEED_GO_V1_IMAGES_SERVE_IMAGE_ID off: the shape falls back as before its port.', query: 'imageId=8001', fallback: 'v1-image-id' },
+  {
+    name: 'fallback-image-id-zero',
+    description: '`imageId=0` with FEED_GO_V1_IMAGES_SERVE_IMAGE_ID on: falsy to runImageSearch (no legacy path) but present to the feed mapper (an empty page), so not ported: the shape’s fallback.',
+    query: 'imageId=0',
+    goConfig: { serveV1ImageId: true, serveV1ModelOnly: true },
+    fallback: 'v1-image-id',
+  },
   { name: 'fallback-ids-hex', description: '`ids` spelled as Number() reads hex: Node takes it, feed-go reads only plain decimals.', query: 'ids=8001,0x1f43', fallback: 'v1-input-ids' },
   { name: 'fallback-ids-feed-cursor', description: 'A feed cursor on an `ids` batch: getCursor cannot read it (a 400 on Node).', query: 'ids=8001&cursor=feed%3A1%3A2', fallback: 'v1-legacy-cursor' },
-  { name: 'fallback-model-only', description: 'A `modelId` without a version takes the legacy Postgres path.', query: 'modelId=5001', fallback: 'v1-model-only' },
+  { name: 'fallback-model-only', description: 'A `modelId` without a version with FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY off: the shape falls back as before its port.', query: 'modelId=5001', fallback: 'v1-model-only' },
   { name: 'fallback-page-limit', description: '`page * limit > 1000` is a 429 on Node.', query: 'page=20&limit=100', fallback: 'v1-page-limit' },
 ];
 
@@ -3114,6 +3415,61 @@ const INFINITE = [
     replies: {
       'levels=1&excludedTags=9901&excludePoi=1&sort=reactions&limit=4': { body: { items: [8005, 8001, 8003, 8007], ...fc('1718000000000', '8007') } },
     },
+  },
+  // FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED: the hat keys where Node never asks whether the viewer plays.
+  {
+    name: 'hat-turf-signed-out-ignored',
+    description: 'A Hat Turf sort with its teams, signed out: getHatTurfFeedEvent is null without a read, so the handler strips the keys and serves the global feed; the answer is viewer-scoped (never edge-cached).',
+    goConfig: { serveHatTurfIgnored: true },
+    viewer: null,
+    host: HOST.green,
+    input: { hatSort: 'most', hatTeams: ['red'], sort: 'Most Reactions', period: 'AllTime', browsingLevel: 31, limit: 4 },
+    replies: {
+      'levels=1&excludedTags=9901&excludePoi=1&sort=reactions&limit=4': { body: { items: [8005, 8001, 8003, 8007], ...fc('1718000000000', '8007') } },
+    },
+  },
+  {
+    name: 'hat-turf-scoped-signed-in',
+    description: 'Show filters on a model version’s feed, signed in: a scoped feed never reads the hat-turf flags, so the keys are stripped and the version’s feed is served.',
+    goConfig: { serveHatTurfIgnored: true },
+    viewer: 1003,
+    host: HOST.blue,
+    input: { modelId: 5001, modelVersionId: 6001, hatTurfMine: true, hideWornHats: true, sort: 'Newest', browsingLevel: 31, limit: 3 },
+    replies: {
+      'levels=1%2C2%2C4%2C8%2C16&excludedTags=9911%2C9901&versionIds=6001&excludeMinor=1&excludePoi=1&viewerId=1003&sort=newest&limit=3': { body: { items: [8001, 8007, 8006], ...fc('1718000000000', '8006') } },
+    },
+  },
+  // FEED_GO_INFINITE_SERVE_HAT_TURF: a signed-in viewer's main feed while no turf event runs (NOW is
+  // before birthday2026's start), when Node strips the hat keys for every viewer.
+  {
+    name: 'hat-turf-signed-in-sort-no-event',
+    description: 'A Hat Turf sort with its teams on a signed-in viewer’s main feed while no turf event runs: getHatTurfFeedEvent finds none, so the handler strips the keys and serves the global feed; viewer-scoped.',
+    goConfig: { serveHatTurfIgnored: true, serveHatTurf: true },
+    viewer: 1003,
+    host: HOST.blue,
+    input: { hatSort: 'most', hatTeams: ['Pink'], sort: 'Newest', browsingLevel: 31, limit: 10 },
+    replies: {
+      'levels=1%2C2%2C4%2C8%2C16&excludedTags=9911%2C9901&excludeMinor=1&excludePoi=1&viewerId=1003&sort=newest&limit=10': { body: { items: [8204, 8007, 8006, 8004, 8002, 8001] } },
+    },
+  },
+  {
+    name: 'hat-turf-signed-in-show-filters-no-event',
+    description: 'Every Show filter and the own-hats chips on a signed-in viewer’s main feed while no turf event runs: no hat is read or hidden, the global feed is served as without them.',
+    goConfig: { serveHatTurfIgnored: true, serveHatTurf: true },
+    viewer: 1003,
+    host: HOST.blue,
+    input: { hatTurfMine: true, hatTurfExpired: true, hideTurfHats: true, hideWornHats: true, sort: 'Newest', browsingLevel: 31, limit: 10 },
+    replies: {
+      'levels=1%2C2%2C4%2C8%2C16&excludedTags=9911%2C9901&excludeMinor=1&excludePoi=1&viewerId=1003&sort=newest&limit=10': { body: { items: [8204, 8007, 8006, 8004, 8002, 8001] } },
+    },
+  },
+  {
+    name: 'collection-judge-score-served',
+    description: 'FEED_GO_INFINITE_SERVE_JUDGE_SCORE on, collection 9103: each item’s parseJudgeScore: 8202’s score, 8203’s in JS key order (2, 10, then as written) with 7.5 and 10, 8204’s empty score object, 8201’s null.',
+    goConfig: { serveJudgeScore: true },
+    viewer: null,
+    host: HOST.green,
+    input: { collectionId: 9103, sort: 'Newest', browsingLevel: 1, limit: 10 },
   },
   {
     name: 'global-signed-in-blue-newest',
@@ -3438,6 +3794,14 @@ const INFINITE = [
     input: { collectionId: 9102, sort: 'Newest', browsingLevel: 31, limit: 10 },
   },
   {
+    name: 'collection-contributor-served',
+    description: 'FEED_GO_INFINITE_SERVE_COLLECTION_CONTRIBUTOR on: a private collection (9102) read by 1002, whose contributor row holds VIEW: Node grants read, and the page is the one any signed-in reader gets, bound to 1002 (its own non-rejected items kept, its acceptableMinor exemption, not the owner’s).',
+    goConfig: { serveCollectionContributor: true },
+    viewer: 1002,
+    host: HOST.blue,
+    input: { collectionId: 9102, sort: 'Newest', browsingLevel: 31, limit: 10 },
+  },
+  {
     name: 'collection-private-other-viewer',
     description: 'A private collection (9102) read by 1003, whose contributor row holds no VIEW: no read, Node’s empty page; no page query.',
     viewer: 1003,
@@ -3568,14 +3932,23 @@ const INFINITE = [
   },
   {
     name: 'post-ids-taken-down-stranger',
-    description: '`postIds` naming a post on a taken-down model (7401 on 5003) read by someone else: the gallery is withheld, the handler’s empty page.',
+    description: '`postIds` naming a post on a taken-down model (7401 on 5003) beside two live ones (7101, 7201), read by someone else: the withheld post is dropped from the list, the live posts’ images served.',
     goConfig: { servePostIds: true },
     viewer: 1003,
     host: HOST.blue,
-    input: { postIds: [7401, 7101], sort: 'Newest', browsingLevel: 31, limit: 10 },
+    input: { postIds: [7401, 7101, 7201], sort: 'Newest', browsingLevel: 31, limit: 10 },
+    alsoPosts: [7401],
+  },
+  {
+    name: 'post-ids-all-taken-down-stranger',
+    description: '`postIds` naming only a post on a taken-down model, read by someone else: every listed post is withheld, the handler’s empty page.',
+    goConfig: { servePostIds: true },
+    viewer: 1003,
+    host: HOST.blue,
+    input: { postIds: [7401], sort: 'Newest', browsingLevel: 31, limit: 10 },
     // The rows only: their per-image caches would be read by no Node answer (the harness's cold-metrics
     // runs require a held metric hash to be read).
-    alsoPosts: [7401, 7101],
+    alsoPosts: [7401],
   },
   {
     name: 'post-ids-taken-down-owner',
@@ -3888,6 +4261,31 @@ const INFINITE = [
       'levels=1&excludedTags=9901&excludePoi=1&sort=reactions&limit=4': { body: { items: [8005, 8001, 8003, 8007], ...fc('1718000000000', '8007') } },
     },
   },
+  // `requiringMeta` (#9491): beside a `userId` it routes to Postgres (requiresImageDbPath), and every
+  // Postgres page applies it; on the red domain getAllImages leaves the level and reviewed gates out.
+  {
+    name: 'requiring-meta-own-creator',
+    description: '`requiringMeta` beside the viewer’s own `userId` on an NSFW host: requiresImageDbPath, so the Postgres page, no feed call; only 8042 (blocked AiNotVerified): not 8043 (no block), nor 8041 (CSAM, refused to its owner), nor 8044 (its level Blocked, outside 31).',
+    viewer: 1002,
+    host: HOST.blue,
+    input: { userId: 1002, requiringMeta: true, sort: 'Newest', browsingLevel: 31, limit: 10 },
+  },
+  {
+    name: 'requiring-meta-own-creator-red',
+    description: 'The same on the red domain: the level and reviewed gates are left out for `requiringMeta`, so 8044 is listed too (Newest: 8044, then 8042).',
+    viewer: 1002,
+    host: HOST.red,
+    input: { userId: 1002, requiringMeta: true, sort: 'Newest', browsingLevel: 31, limit: 10 },
+  },
+  {
+    name: 'requiring-meta-moderator-db-path',
+    description: 'image-index-feed off, `requiringMeta` without a `userId`, a moderator on an NSFW host: the Postgres page of every creator, narrowed to the images blocked AiNotVerified: 8042 only (8044’s level is outside 31, and the gates stay off red).',
+    viewer: 1004,
+    host: HOST.blue,
+    nodeFlags: { imageIndexFeed: false },
+    goConfig: { imageIndexFeed: false },
+    input: { requiringMeta: true, sort: 'Newest', browsingLevel: 31, limit: 10 },
+  },
   // Fallbacks.
   {
     name: 'fallback-published-only-off',
@@ -3965,8 +4363,54 @@ const INFINITE = [
     input: { someNewFilter: true, useIndex: true, browsingLevel: 1, limit: 2 },
   },
   {
+    name: 'fallback-hat-turf-signed-in-switch-on',
+    description: 'FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED on and FEED_GO_INFINITE_SERVE_HAT_TURF off, a Show filter on a signed-in viewer’s main feed: Node asks the hat-turf flags and the event engine whether the viewer plays; handed back.',
+    goConfig: { serveHatTurfIgnored: true },
+    fallback: 'infinite-hat-turf',
+    viewer: 1003,
+    host: HOST.blue,
+    input: { hideTurfHats: true, browsingLevel: 31, limit: 10 },
+  },
+  {
+    name: 'fallback-hat-turf-signed-in-event-running',
+    description: 'FEED_GO_INFINITE_SERVE_HAT_TURF on, a Hat Turf sort on a signed-in viewer’s main feed while birthday2026 runs: whether the viewer plays reads per-viewer flags and the event engine; not read here.',
+    goConfig: { serveHatTurfIgnored: true, serveHatTurf: true },
+    fallback: 'infinite-hat-turf',
+    now: new Date('2026-11-17T09:30:00.000Z'),
+    viewer: 1003,
+    host: HOST.blue,
+    input: { hatSort: 'fewest', browsingLevel: 31, limit: 10 },
+  },
+  {
+    name: 'fallback-hat-turf-signed-in-just-ended',
+    description: 'FEED_GO_INFINITE_SERVE_HAT_TURF on, a Show filter 3 minutes after birthday2026 ended: a Node server may still hold the viewer’s event from its player cache (60 s) and the clocks may differ (5 min), so it still hands back.',
+    goConfig: { serveHatTurfIgnored: true, serveHatTurf: true },
+    fallback: 'infinite-hat-turf',
+    now: new Date('2026-12-01T00:03:00.000Z'),
+    viewer: 1003,
+    host: HOST.blue,
+    input: { hideTurfHats: true, browsingLevel: 31, limit: 10 },
+  },
+  {
+    name: 'fallback-hat-sort-invalid',
+    description: '`hatSort: ""`: not one of HAT_SORTS, so getInfiniteImagesSchema’s BAD_REQUEST, whatever the switch (it used to be served as no sort).',
+    fallback: 'input-invalid',
+    viewer: null,
+    host: HOST.green,
+    input: { hatSort: '', browsingLevel: 31, limit: 4 },
+  },
+  {
+    name: 'fallback-collection-judge-score-unmodelled',
+    description: 'FEED_GO_INFINITE_SERVE_JUDGE_SCORE on, a judge’s score of -0 (9104’s 8201): superjson annotates it, so it is not rebuilt here.',
+    goConfig: { serveJudgeScore: true },
+    fallback: 'collection-judge-score',
+    viewer: null,
+    host: HOST.green,
+    input: { collectionId: 9104, sort: 'Newest', browsingLevel: 1, limit: 10 },
+  },
+  {
     name: 'fallback-hat-turf-sort',
-    description: 'A Hat Turf sort: Node reads the event engine and the turf rank; not ported.',
+    description: 'A Hat Turf sort on a signed-in main feed with both Hat Turf switches off: handed back.',
     fallback: 'infinite-hat-turf',
     viewer: 1003,
     host: HOST.blue,
@@ -4165,6 +4609,34 @@ const INFINITE = [
     input: { ids: [8302, 8301, 8001], sort: 'Newest', browsingLevel: 31, limit: 10 },
   },
   {
+    name: 'ids-blocked-owner',
+    description: 'Post 7030’s three images for their owner: the image under a block that refuses the owner the media (CSAM) is left out (blockedMediaListConditions); the one under a hold that leaves the owner the media (AiNotVerified) is kept, as is the unblocked one.',
+    viewer: 1002,
+    host: HOST.green,
+    input: { ids: [8041, 8042, 8043], sort: 'Newest', browsingLevel: 1, limit: 10 },
+  },
+  {
+    name: 'ids-blocked-other-user',
+    description: 'The same images for a signed-in viewer who is not their owner: only the unblocked one.',
+    viewer: 1001,
+    host: HOST.green,
+    input: { ids: [8041, 8042, 8043], sort: 'Newest', browsingLevel: 1, limit: 10 },
+  },
+  {
+    name: 'ids-blocked-signed-out',
+    description: 'The same images signed out: only the unblocked one.',
+    viewer: null,
+    host: HOST.green,
+    input: { ids: [8041, 8042, 8043], sort: 'Newest', browsingLevel: 1, limit: 10 },
+  },
+  {
+    name: 'ids-blocked-moderator',
+    description: 'The same images for a moderator (the positive control): no block clause, all three.',
+    viewer: 1004,
+    host: HOST.green,
+    input: { ids: [8041, 8042, 8043], sort: 'Newest', browsingLevel: 1, limit: 10 },
+  },
+  {
     name: 'ids-single-signed-out',
     description: 'A single id, signed out (PG): the image alone, cacheable.',
     viewer: null,
@@ -4187,17 +4659,24 @@ const INFINITE = [
   },
   {
     name: 'ids-video-thumbnails-unservable',
-    description: 'Two videos whose cached thumbnails are not servable (one marked, one with no marker field), signed out: no thumbnailUrl; the thumbnail still counts toward the level.',
+    description: 'Three videos whose cached thumbnails are not servable (one marked under a block that refuses the owner, one with no marker field, one marked under a hold that leaves the owner the media), signed out: no thumbnailUrl; the thumbnail still counts toward the level.',
     viewer: null,
     host: HOST.green,
-    input: { ids: [8031, 8032], types: ['video'], browsingLevel: 1, limit: 10 },
+    input: { ids: [8031, 8032, 8033], types: ['video'], browsingLevel: 1, limit: 10 },
   },
   {
     name: 'ids-video-thumbnails-unservable-creator',
-    description: 'The same videos for their creator: the thumbnailUrl is served.',
+    description: 'The same videos for their creator: only the thumbnail whose block leaves the owner the media (ownerMediaAllowed) has a thumbnailUrl; the refused one and the one cached without the field have none.',
     viewer: 1002,
     host: HOST.green,
-    input: { ids: [8031, 8032], types: ['video'], browsingLevel: 1, limit: 10 },
+    input: { ids: [8031, 8032, 8033], types: ['video'], browsingLevel: 1, limit: 10 },
+  },
+  {
+    name: 'ids-video-thumbnails-unservable-other-user',
+    description: 'The same videos for a signed-in viewer who is not their creator: no thumbnailUrl, not even where the block leaves the owner the media.',
+    viewer: 1001,
+    host: HOST.green,
+    input: { ids: [8031, 8032, 8033], types: ['video'], browsingLevel: 1, limit: 10 },
   },
   {
     name: 'ids-and-reactions-empty',
@@ -4362,6 +4841,22 @@ const INFINITE = [
   {
     name: 'prioritized-system-user-own-post',
     description: 'The system user alone on version 6501, where it has posts: only its images, oldest post first, then by index and id.',
+    viewer: null,
+    host: HOST.green,
+    input: { modelId: 5006, modelVersionId: 6501, prioritizedUserIds: [-1], browsingLevel: 1, limit: 10 },
+  },
+  // FEED_GO_INFINITE_SERVE_SHOWCASE_MISS: the carousel version's showcase entry is a bust's debounce
+  // marker. getCarouselShowcaseIds reads it through getVersionShowcaseCache().fetch
+  // (src/server/services/version-showcase.service.ts:224-228, 340-342), which looks a debounced id up
+  // like any miss and does not write it back (packages/civitai-redis/src/cached-array.ts:573-577). No
+  // fixture world curates a showcase, so the lookup finds no row, curatedSiteFor is false, the
+  // carousel is the live Postgres page, and Node writes nothing for the version: the answer is
+  // prioritized-system-user-own-post's.
+  {
+    name: 'prioritized-showcase-debounced',
+    description: 'The system user alone on version 6501 (its own posts), the version’s showcase entry a bust’s debounce marker: Node looks the version up, finds no showcase row and serves the live page, writing nothing for it.',
+    goConfig: { serveShowcaseMiss: true },
+    showcaseDebounced: true,
     viewer: null,
     host: HOST.green,
     input: { modelId: 5006, modelVersionId: 6501, prioritizedUserIds: [-1], browsingLevel: 1, limit: 10 },
@@ -4531,7 +5026,9 @@ function writeEntries() {
   for (const key of T.cold) if (!T.coldRead.has(key)) throw new Error(`fixture ${T.fixture}: cold key ${key} never read`);
   const out = {};
   for (const [key, w] of [...T.writes.entries()].sort()) {
-    out[key] = { value: mark(w.value), packed: packMarked(mark(w.value)), ex: w.ex };
+    // A plain string value (the gallery settings' JSON) is recorded as written; the rest is packed.
+    if (w.raw !== undefined) out[key] = { raw: w.raw, ex: w.ex };
+    else out[key] = { value: mark(w.value), packed: packMarked(mark(w.value)), ex: w.ex };
   }
   return out;
 }
@@ -4652,6 +5149,8 @@ function emitV1() {
   mkdirSync(dir, { recursive: true });
   for (const spec of V1) {
     newTrace(spec.name, spec);
+    // The tables of an `imageId` or version-less model page hold every row its clause alone decides on.
+    T.v1Candidates = true;
     const host = spec.host ?? HOST.blue;
     let expect;
     if (spec.fallback) {
@@ -4659,13 +5158,15 @@ function emitV1() {
     } else {
       const { value } = runV1({ ...spec, host });
       checkReplies(spec);
-      expect = { body: JSON.parse(JSON.stringify(value)) };
+      // Only a fixture whose misses Node writes carries `writes` (the harness reads none as nothing).
+      const writes = writeEntries();
+      expect = { body: JSON.parse(JSON.stringify(value)), ...(Object.keys(writes).length ? { writes } : {}) };
     }
     writeFixture(dir, spec.name, {
       name: spec.name,
       description: spec.description,
       now: NOW.toISOString(),
-      config: { imageLocation: IMAGE_LOCATION },
+      config: { imageLocation: IMAGE_LOCATION, ...(spec.goConfig ?? {}) },
       request: {
         query: spec.query,
         path: '/api/v1/images',
@@ -4689,6 +5190,8 @@ function emitInfinite() {
   resetDevalueDir('infinite');
   for (const spec of INFINITE) {
     newTrace(spec.name, spec);
+    // A spec's own instant is only for a fallback: the mirror computes every answer at NOW.
+    if (spec.now && !spec.fallback) throw new Error(`${spec.name}: \`now\` is only for a fallback fixture`);
     const nodeFlags = { ...FLAGS_ON, ...(spec.nodeFlags ?? {}) };
     const goConfig = { ...GO_ON, ...(spec.goConfig ?? {}), decorationEvents: spec.events ?? [], frameCacheNegative: FRAME_CACHE_NEGATIVE };
     let expect;
@@ -4710,6 +5213,12 @@ function emitInfinite() {
       const { value, cacheable } = runInfinite({ ...spec, nodeFlags });
       checkReplies(spec);
       alsoCached(spec);
+      // `spec.showcaseDebounced`: the carousel version's showcase entry is the marker a bust writes
+      // (`{ [idKey]: id, debounce: true }`, cached-array.ts:761). The mirror does not model the
+      // showcase read: Node looks the marker up, finds no row in any fixture world and writes nothing
+      // (dontCache), so the answer and the writes are the uncurated version's.
+      if (spec.showcaseDebounced)
+        T.packed.set(`packed:caches:version-showcase:${spec.input.modelVersionId}`, { modelVersionId: spec.input.modelVersionId, debounce: true });
       // `spec.alsoPosts`: posts whose rows the tables hold although Node's answer reads none of them (a
       // withheld gallery), so a feed-go that skipped the gate would answer them.
       for (const id of spec.alsoPosts ?? []) T.posts.add(id);
@@ -4722,7 +5231,7 @@ function emitInfinite() {
     writeFixture(dir, spec.name, {
       name: spec.name,
       description: spec.description,
-      now: NOW.toISOString(),
+      now: (spec.now ?? NOW).toISOString(),
       config: goConfig,
       request: {
         input: JSON.stringify(superjson.serialize(spec.input)),

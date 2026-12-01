@@ -16,10 +16,19 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/http/httptrace"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
+	"github.com/civitai/civitai/apps/feed-go/internal/tracing"
 )
 
 // Limits of the mapper (feed-shadow.service.ts).
@@ -41,6 +50,9 @@ var sorts = map[string]string{
 	"Newest":         "newest",
 	"Oldest":         "oldest",
 }
+
+// maxIDs is the mapper's `ids.slice(0, 200)`.
+const maxIDs = 200
 
 var periodDays = map[string]int{"Day": 1, "Week": 7, "Month": 30, "Year": 365, "AllTime": 0}
 
@@ -110,6 +122,19 @@ type Query struct {
 	// PublishedOnly is `publishedOnly: true` (UNSUPPORTED_FLAGS, after `pending`): image.getInfinite
 	// sends it only without a `userId` (beside one it routes to Postgres, or the handler withdrew it).
 	PublishedOnly bool
+	// IDs is the input's `ids` as sent (the gallery's hidden view: the version's hidden images): the
+	// positive ones are sent, the first maxIDs of them; a non-empty list of none is refused (`ids:none`,
+	// an empty page).
+	IDs []int
+	// Scheduled is `scheduled: true` (the mapper's `visibility: 'scheduled'`, after the model scope):
+	// refused without a creator scope (`flag:scheduled:no-user`, an empty page), else sent as
+	// `visibility=scheduled` after `model3dIds`. Only the gallery sets it (image.getInfinite falls
+	// back on `scheduled`, and on `notPublished`, which the mapper reads first).
+	Scheduled bool
+	// NotPublished is `notPublished: true` (the mapper's `visibility: 'unpublished'`, read before
+	// `scheduled`): refused without a creator scope (`flag:unpublished:no-user`, an empty page), else
+	// sent as `visibility=unpublished`. The mapper reads the input as sent (no authorization here).
+	NotPublished bool
 	// Techniques is the input's `techniques` as sent; the positive ids are sent (after `tools`), in
 	// order and with repeats. Unlike `tags`, a list of only impossible ids is not refused: no
 	// `techniques` is sent.
@@ -431,6 +456,12 @@ func Map(q Query) (string, *Refusal) {
 		// 'tags:none' with an empty page.
 		return skip("tags:none")
 	}
+	// `ids` right after `tags` in the mapper's emptied loop: only impossible ids match nothing, which
+	// serveFromFeed answers with an empty page ('ids:none').
+	ids := positive(q.IDs)
+	if len(q.IDs) > 0 && len(ids) == 0 {
+		return skip("ids:none")
+	}
 	if len(tags) > maxExcluded {
 		return skip(fmt.Sprintf("tags>%d", maxExcluded))
 	}
@@ -448,6 +479,18 @@ func Map(q Query) (string, *Refusal) {
 		versionIDs = strconv.Itoa(q.ModelVersionID)
 	} else if q.ModelID != 0 {
 		return skip("modelId")
+	}
+	// `visibility`: `scheduled: true` is the creator's own scheduled posts, so without a creator
+	// (`!userId`: 0, as Node's truthiness reads it) it is refused, an empty page.
+	visibility := ""
+	switch {
+	case q.NotPublished:
+		visibility = "unpublished"
+	case q.Scheduled:
+		visibility = "scheduled"
+	}
+	if visibility != "" && q.UserID == 0 {
+		return skip("flag:" + visibility + ":no-user")
 	}
 
 	// Parsed last: a cursor the feed cannot read is refused, so every other reason comes first.
@@ -548,11 +591,18 @@ func Map(q Query) (string, *Refusal) {
 	if techniques := positive(q.Techniques); len(techniques) > 0 {
 		p.set("techniques", join(techniques))
 	}
+	// `ints(input.ids).slice(0, 200)`, after `techniques` and before the post ids.
+	if len(ids) > 0 {
+		p.set("ids", join(ids[:min(len(ids), maxIDs)]))
+	}
 	if len(postIDs) > 0 {
 		p.set("postIds", join(uniq(postIDs)))
 	}
 	if q.Model3DID != 0 {
 		p.set("model3dIds", strconv.Itoa(q.Model3DID))
+	}
+	if visibility != "" {
+		p.set("visibility", visibility)
 	}
 	p.set("sort", sort)
 	if days != 0 {
@@ -609,6 +659,22 @@ func IsShadow(ctx context.Context) bool {
 	return v
 }
 
+type attemptKey struct{}
+
+// WithAttempt marks ctx's feed-service calls as attempt n of one request's feed call (1 when unmarked):
+// the short or whole second call after a failed first one is 2. Read only for the call's span.
+func WithAttempt(ctx context.Context, n int) context.Context {
+	return context.WithValue(ctx, attemptKey{}, n)
+}
+
+// attempt is ctx's WithAttempt mark, 1 when there is none.
+func attempt(ctx context.Context) int {
+	if n, ok := ctx.Value(attemptKey{}).(int); ok && n > 0 {
+		return n
+	}
+	return 1
+}
+
 // Timeout is FEED_PRIMARY_TIMEOUT_MS.
 const Timeout = 5 * time.Second
 
@@ -619,15 +685,21 @@ type Client struct {
 	Timeout time.Duration // 0 = Timeout
 }
 
+// AttemptTimeout is the timeout Fetch gives one call: Timeout unless the client sets its own.
+func (c *Client) AttemptTimeout() time.Duration {
+	if c.Timeout == 0 {
+		return Timeout
+	}
+	return c.Timeout
+}
+
 // Fetch is `GET <base>/v1/feed?<query>`. A transport error or timeout is an error; a non-2xx status
 // is an Answer with that status and no ids. The request-source headers follow ctx's mode (WithShadow).
-func (c *Client) Fetch(ctx context.Context, query string) (Answer, error) {
-	timeout := c.Timeout
-	if timeout == 0 {
-		timeout = Timeout
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+func (c *Client) Fetch(ctx context.Context, query string) (a Answer, err error) {
+	ctx, cancel := context.WithTimeout(ctx, c.AttemptTimeout())
 	defer cancel()
+	ctx, span := startFetchSpan(ctx)
+	defer func() { span.end(err) }()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(c.BaseURL, "/")+"/v1/feed?"+query, nil)
 	if err != nil {
 		return Answer{}, err
@@ -646,6 +718,7 @@ func (c *Client) Fetch(ctx context.Context, query string) (Answer, error) {
 	if err != nil {
 		return Answer{}, err
 	}
+	span.response(res.StatusCode)
 	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode < 200 || res.StatusCode > 299 {
 		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 1<<16))
@@ -661,7 +734,7 @@ func (c *Client) Fetch(ctx context.Context, query string) (Answer, error) {
 	if err := dec.Decode(&body); err != nil {
 		return Answer{}, fmt.Errorf("feed answer: %w", err)
 	}
-	a := Answer{Status: res.StatusCode, IDs: Ints(body.Items)}
+	a = Answer{Status: res.StatusCode, IDs: Ints(body.Items)}
 	if s, ok := body.NextCursor.(string); ok {
 		a.NextCursor = s
 	}
@@ -687,4 +760,86 @@ func Ints(v []any) []int {
 		out = append(out, int(f))
 	}
 	return out
+}
+
+// The feed-service call's span attributes.
+var (
+	attrMethod     = attribute.Key("http.request.method")
+	attrPath       = attribute.Key("url.path")
+	attrStatus     = attribute.Key("http.response.status_code")
+	attrAttempt    = attribute.Key("feed_go.feed.attempt")
+	attrTimeout    = attribute.Key("feed_go.feed.timeout_ms")
+	attrConnReused = attribute.Key("feed_go.upstream.conn_reused")
+	attrConnWait   = attribute.Key("feed_go.upstream.conn_wait_ms")
+	attrTTFB       = attribute.Key("feed_go.upstream.ttfb_ms")
+	attrErrorType  = attribute.Key("error.type")
+)
+
+// fetchSpan is one feed-service call's client span (`feed-service fetch`) with its connection timings
+// (net/http/httptrace); a no-op on a request that is not sampled.
+type fetchSpan struct {
+	span      trace.Span
+	mu        sync.Mutex
+	start     time.Time
+	getConn   time.Time
+	gotConn   time.Time
+	reused    bool
+	firstByte time.Time
+}
+
+// startFetchSpan starts the call's span under ctx's request span when that is recording (ctx already
+// carries the call's own deadline), and traces the connection through the returned context.
+func startFetchSpan(ctx context.Context) (context.Context, *fetchSpan) {
+	parent := trace.SpanFromContext(ctx)
+	if !parent.IsRecording() {
+		return ctx, nil
+	}
+	f := &fetchSpan{start: time.Now()}
+	kv := []attribute.KeyValue{attrMethod.String(http.MethodGet), attrPath.String("/v1/feed"), attrAttempt.Int(attempt(ctx))}
+	if deadline, ok := ctx.Deadline(); ok {
+		kv = append(kv, attrTimeout.Int64(time.Until(deadline).Milliseconds()))
+	}
+	ctx, f.span = parent.TracerProvider().Tracer(tracing.TracerName).Start(ctx, "feed-service fetch",
+		trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(kv...))
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GetConn: func(string) { f.mu.Lock(); f.getConn = time.Now(); f.mu.Unlock() },
+		GotConn: func(info httptrace.GotConnInfo) {
+			f.mu.Lock()
+			f.gotConn, f.reused = time.Now(), info.Reused
+			f.mu.Unlock()
+		},
+		GotFirstResponseByte: func() { f.mu.Lock(); f.firstByte = time.Now(); f.mu.Unlock() },
+	})
+	return ctx, f
+}
+
+func millis(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
+
+// response records the status and the connection timings once the headers are in.
+func (f *fetchSpan) response(status int) {
+	if f == nil {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	kv := []attribute.KeyValue{attrStatus.Int(status), attrConnReused.Bool(f.reused)}
+	if !f.getConn.IsZero() && !f.gotConn.IsZero() {
+		kv = append(kv, attrConnWait.Float64(millis(f.gotConn.Sub(f.getConn))))
+	}
+	if !f.firstByte.IsZero() {
+		kv = append(kv, attrTTFB.Float64(millis(f.firstByte.Sub(f.start))))
+	}
+	f.span.SetAttributes(kv...)
+}
+
+// end ends the span: a failed call is an error span with its class and error.type, never its text.
+func (f *fetchSpan) end(err error) {
+	if f == nil {
+		return
+	}
+	if err != nil {
+		f.span.SetStatus(codes.Error, fallback.Class(err))
+		f.span.SetAttributes(attrErrorType.String(fallback.Type(err)))
+	}
+	f.span.End()
 }

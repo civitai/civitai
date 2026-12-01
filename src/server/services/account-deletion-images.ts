@@ -14,13 +14,13 @@ import { sql } from 'kysely';
 import { uniq } from 'lodash-es';
 import { toPrismaSql } from '~/server/db/prisma-sql-kysely';
 import { EntityType, JobQueueType } from '~/shared/utils/prisma/enums';
-import { BlockedReason, NsfwLevel, SearchIndexUpdateQueueAction } from '~/server/common/enums';
+import { NsfwLevel, SearchIndexUpdateQueueAction } from '~/server/common/enums';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import {
   queueImageSearchIndexUpdate,
   refreshImageLevelCaches,
-  resetBlockedNsfwLevel,
+  rerateLiftedImages,
   dropBlockedImageDeleteQueue,
 } from '~/server/services/image.service';
 import { bustCachesForPosts } from '~/server/services/post.service';
@@ -29,8 +29,14 @@ import { REDIS_SYS_KEYS, sysRedis } from '~/server/redis/client';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
 import { IMAGE_REVIEW_PRECEDENCE, RESTORABLE_REVIEWS } from '@civitai/shared/image-review-types';
 import { getPendingAppealImageIds } from '~/server/services/image-appeal-flag';
-import { csamBlockedSql, pendingImageAppealSql } from '~/server/common/image-visibility';
+import {
+  csamBlockedSql,
+  csamInBlockedFor,
+  pendingImageAppealSql,
+} from '~/server/common/image-visibility';
 import { Prisma } from '@prisma/client';
+import { blockedForNamesCsam } from '@civitai/shared/csam-blocked-for';
+import { moderatorWithheldSql } from '@civitai/shared/retracted-media-tier';
 import {
   PRIOR_BLOCKED_FOR_KEY,
   PRIOR_INGESTION_KEY,
@@ -172,7 +178,7 @@ const recordedLevelSql = (kind: 'restore' | 'floor', alias?: 'i') => {
     WHEN ${col('nsfwLevel')} = ${NsfwLevel.Blocked}
       AND to_jsonb(${col('nsfwLevelLocked')}) = ${meta}->${PRIOR_NSFW_LOCKED_KEY}::text
       AND (${csamBlockedSql(alias)}) IS NOT TRUE
-      AND ${meta}->>${PRIOR_BLOCKED_FOR_KEY}::text IS DISTINCT FROM ${BlockedReason.CSAM}
+      AND NOT ${csamInBlockedFor(Prisma.sql`(${meta}->>${PRIOR_BLOCKED_FOR_KEY}::text)`)}
       AND jsonb_typeof(${meta}->${PRIOR_NSFW_LEVEL_KEY}::text) = 'number'
       AND ${meta}->>${PRIOR_NSFW_LEVEL_KEY}::text ~ '^[1-9][0-9]{0,1}$'
       AND (${meta}->${PRIOR_NSFW_LOCKED_KEY}::text = 'true'::jsonb
@@ -213,6 +219,19 @@ async function raiseToRecordedFloor(rows: { id: number; floorLevel: number | nul
   if (raised.length) await refreshImageLevelCaches(raised.map((x) => x.id));
 }
 
+/** A row at Blocked the restore leaves visible (the rows `visible` below keeps): no CSAM block,
+ *  current or recorded, and no recorded Blocked ingestion. Reads the pre-update row, so it uses the
+ *  recorded prior keys. */
+const RESTORED_FROM_BLOCKED = Prisma.sql`(
+  "nsfwLevel" = ${NsfwLevel.Blocked}
+  AND (${csamBlockedSql()}) IS NOT TRUE
+  AND NOT ${csamInBlockedFor(Prisma.sql`("metadata"->>${PRIOR_BLOCKED_FOR_KEY}::text)`)}
+  AND "metadata"->>${PRIOR_INGESTION_KEY}::text <> 'Blocked'
+)`;
+
+/** An account restore is no moderator's ruling on the media, so it lifts no withheld image. */
+const WITHHELD_FROM_RESTORE = Prisma.raw(moderatorWithheldSql('i', { csamReview: false }));
+
 /**
  * One restore pass: claims up to RESTORE_BATCH_SIZE of the account's grace-blocked rows, puts back
  * what the grace block recorded, and strips the breadcrumbs. `recordedLevel` is set on a row whose
@@ -230,19 +249,17 @@ export function restoreAccountDeletionImageBatch(userId: number) {
       recordedReview: string | null;
       recordedLevel: number | null;
       floorLevel: number | null;
-      nsfwLevelLocked: boolean;
     }[]
   >`
     UPDATE "Image"
     SET ingestion = CASE
-          WHEN "blockedFor" = ${
-            BlockedReason.CSAM
-          } OR "metadata"->>${PRIOR_BLOCKED_FOR_KEY}::text = ${BlockedReason.CSAM}
+          WHEN ${csamBlockedSql()}
+            OR ${csamInBlockedFor(Prisma.sql`("metadata"->>${PRIOR_BLOCKED_FOR_KEY}::text)`)}
           THEN 'Blocked'::"ImageIngestionStatus"
           ELSE ("metadata"->>${PRIOR_INGESTION_KEY}::text)::"ImageIngestionStatus"
         END,
         "blockedFor" = CASE
-          WHEN "blockedFor" = ${BlockedReason.CSAM} THEN "blockedFor"
+          WHEN ${csamBlockedSql()} THEN "blockedFor"
           ELSE "metadata"->>${PRIOR_BLOCKED_FOR_KEY}::text
         END,
         -- The one column holds one review: of the current flag and the recorded one, the higher in
@@ -259,8 +276,17 @@ export function restoreAccountDeletionImageBatch(userId: number) {
           THEN "needsReview"
           ELSE c."recordedReview"
         END,
-        -- Read from the updated row itself, not from the claim's columns.
-        "nsfwLevel" = COALESCE(${recordedLevelSql('restore')}, "nsfwLevel"),
+        -- Read from the updated row itself, not from the claim's columns. A restored row with no
+        -- recorded rating comes off Blocked and unlocked here, for the caller's re-rate.
+        "nsfwLevel" = COALESCE(
+          ${recordedLevelSql('restore')},
+          CASE WHEN ${RESTORED_FROM_BLOCKED} THEN 0 END,
+          "nsfwLevel"
+        ),
+        "nsfwLevelLocked" = CASE
+          WHEN ${recordedLevelSql('restore')} IS NULL AND ${RESTORED_FROM_BLOCKED} THEN FALSE
+          ELSE "nsfwLevelLocked"
+        END,
         "metadata" = "metadata"${minusPriorKeysSql}
     FROM (
       SELECT i.id, i."needsReview" AS "currentReview",
@@ -270,7 +296,7 @@ export function restoreAccountDeletionImageBatch(userId: number) {
           WHEN i."metadata"->>${PRIOR_NEEDS_REVIEW_KEY}::text = 'appeal' AND (
             NOT ${pendingImageAppealSql(Prisma.sql`i.id`)}
             OR (${csamBlockedSql('i')}) IS TRUE
-            OR i."metadata"->>${PRIOR_BLOCKED_FOR_KEY}::text = ${BlockedReason.CSAM}
+            OR ${csamInBlockedFor(Prisma.sql`(i."metadata"->>${PRIOR_BLOCKED_FOR_KEY}::text)`)}
           ) THEN NULL
           ELSE i."metadata"->>${PRIOR_NEEDS_REVIEW_KEY}::text
         END AS "recordedReview",
@@ -282,13 +308,14 @@ export function restoreAccountDeletionImageBatch(userId: number) {
         AND i."metadata"->>${PRIOR_INGESTION_KEY}::text IS NOT NULL
         AND i."metadata"->>${PRIOR_INGESTION_KEY}::text IN (SELECT unnest(enum_range(NULL::"ImageIngestionStatus"))::text)
         AND (SELECT COALESCE(u."deletedAt", u."bannedAt") IS NULL FROM "User" u WHERE u.id = ${userId})
+        AND NOT ${WITHHELD_FROM_RESTORE}
       LIMIT ${RESTORE_BATCH_SIZE}
       -- FOR UPDATE re-reads the newest row version, so a moderator rating committed mid-restore is
       -- not routed to the caller's re-rate, which would unlock it.
       FOR UPDATE OF i
     ) c
     WHERE "Image".id = c.id
-    RETURNING "Image".id, "postId", ingestion, "blockedFor", "needsReview", "nsfwLevelLocked", c."currentReview", c."recordedReview", c."recordedLevel", c."floorLevel"
+    RETURNING "Image".id, "postId", ingestion, "blockedFor", "needsReview", c."currentReview", c."recordedReview", c."recordedLevel", c."floorLevel"
   `;
 }
 
@@ -347,7 +374,7 @@ export async function unblockAccountDeletionImages(userId: number) {
     }
 
     const visible = restored.filter(
-      (x) => x.ingestion !== 'Blocked' && x.blockedFor !== BlockedReason.CSAM
+      (x) => x.ingestion !== 'Blocked' && !blockedForNamesCsam(x.blockedFor)
     );
     const ids = visible.map((x) => x.id);
     const postIds = uniq(visible.map((x) => x.postId).filter((id): id is number => id != null));
@@ -357,19 +384,11 @@ export async function unblockAccountDeletionImages(userId: number) {
     // A row whose recorded rating was put back above; re-rating it would drop a moderator's lock.
     const rerate = visible.filter((x) => x.recordedLevel == null);
     const rated = visible.filter((x) => x.recordedLevel != null).map((x) => x.id);
-    // One the restore left unlocked and found locked by the reset was rated by a moderator in
-    // between: the reset passes it by.
-    const rerateUnlocked = rerate.filter((x) => !x.nsfwLevelLocked).map((x) => x.id);
-    const rerateLocked = rerate.filter((x) => x.nsfwLevelLocked).map((x) => x.id);
     if (ids.length)
       await limitConcurrency(
         [
-          // Blocking force-set `nsfwLevel` to Blocked and left the rating lock on, which the
-          // recompute skips; resetBlockedNsfwLevel is the shared undo for that.
           async () => {
-            if (rerateUnlocked.length)
-              await resetBlockedNsfwLevel(rerateUnlocked, { unlockedOnly: true });
-            if (rerateLocked.length) await resetBlockedNsfwLevel(rerateLocked);
+            await rerateLiftedImages(rerate.map((x) => x.id));
             await raiseToRecordedFloor(rerate);
           },
           () => refreshImageLevelCaches(rated),
@@ -395,6 +414,24 @@ export async function unblockAccountDeletionImages(userId: number) {
   `;
   const skipped = audit?.count ?? 0;
 
+  const [held] = await dbWrite.$queryRaw<{ count: number }[]>`
+    SELECT COUNT(*)::int AS count
+    FROM "Image" i
+    WHERE i."userId" = ${userId}
+      AND i.ingestion = 'Blocked'::"ImageIngestionStatus"
+      AND i."metadata"->>${PRIOR_INGESTION_KEY}::text IS NOT NULL
+      AND ${WITHHELD_FROM_RESTORE}
+  `;
+  const withheld = held?.count ?? 0;
+  if (withheld > 0)
+    logToAxiom({
+      type: 'info',
+      name: 'account-deletion-image-restore',
+      message: 'left withheld images blocked',
+      userId,
+      payload: { withheld },
+    });
+
   if (skipped > 0 || !drained)
     logToAxiom({
       type: 'warning',
@@ -410,7 +447,7 @@ export async function unblockAccountDeletionImages(userId: number) {
       passes,
     });
 
-  return { unblocked, stillBlocked, skipped, drained };
+  return { unblocked, stillBlocked, skipped, withheld, drained };
 }
 
 export async function countPendingAccountDeletionImageRestores(userId: number) {

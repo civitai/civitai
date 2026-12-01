@@ -53,7 +53,7 @@ const call = ({ isGreen, restricted = false }: { isGreen: boolean; restricted?: 
     ctx: {
       user: { id: 1 },
       features: { isGreen, canViewNsfw: !isGreen && !restricted },
-      req: { headers: { 'cf-ipcountry': 'US' } },
+      req: { headers: { host: 'example.test', 'cf-ipcountry': 'US' } },
     } as unknown as Context,
     input: { id: 10 },
   });
@@ -104,5 +104,30 @@ describe('collection.getById review counts by domain', () => {
 
     expect(pendingReviewCount).toBe(0);
     expect(redPendingReviewCount).toBe(0);
+  });
+});
+
+describe('collection.getById on a playlist', () => {
+  const read = (user: { id: number; isModerator?: boolean }) => {
+    mockGetCollectionById.mockResolvedValue({ id: 10, userId: 1, type: 'Music' });
+    return getCollectionByIdHandler({
+      ctx: {
+        user,
+        features: { isGreen: false },
+        req: { headers: { host: 'example.test' } },
+      } as unknown as Context,
+      input: { id: 10 },
+    });
+  };
+
+  it("answers as for a missing collection to a viewer who can't see songs", async () => {
+    const answer = await read({ id: 2 });
+    expect(answer.collection).toBeNull();
+    expect(answer.permissions).toMatchObject({ read: false, manage: false, write: false });
+  });
+
+  it('shows it to its owner and to a moderator', async () => {
+    expect((await read({ id: 1 })).collection).toMatchObject({ id: 10 });
+    expect((await read({ id: 2, isModerator: true })).collection).toMatchObject({ id: 10 });
   });
 });

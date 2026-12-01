@@ -1,5 +1,5 @@
 import { queueImageDeletes } from '@civitai/db-queries/content-deletion';
-import { ownerMediaAllowed } from '~/server/common/image-block-marker';
+import { ownerMediaAllowed, ownerVisibleBlockedFor } from '~/server/common/image-block-marker';
 import { sanitizeHtml } from '~/utils/html-sanitize-helpers';
 import { kyselyOver } from '~/server/db/prisma-kysely';
 import {
@@ -18,7 +18,7 @@ import { Prisma } from '@prisma/client';
 import { TRPCError } from '@trpc/server';
 import type { ManipulateType } from 'dayjs';
 import { truncate } from 'lodash-es';
-import { NsfwLevel } from '~/server/common/enums';
+import type { NsfwLevel } from '~/server/common/enums';
 import { TEXT_MODERATION_RETRY_STATUSES } from '~/server/jobs/text-moderation-retry.constants';
 import {
   hasBlockMarker,
@@ -74,6 +74,7 @@ import type {
   EventDecorationCosmetic,
 } from '~/server/selectors/cosmetic.selector';
 import { connectionImageExists, imageSelect } from '~/server/selectors/image.selector';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import { userWithCosmeticsSelect } from '~/server/selectors/user.selector';
 import {
   articleOwnImageIds,
@@ -93,6 +94,7 @@ import { lockAccessTokens, revokeActiveAccessTokens } from '~/server/services/ac
 import { isSharedArticle, sharedArticleTextHash } from '~/server/services/article-share.helpers';
 import { getArticleScheduleError } from '~/server/services/article-schedule.helpers';
 import { articleReadableWhere, canViewArticle } from '~/server/services/article-read';
+import { getUsersBlockingViewer } from '~/server/services/user-preferences.service';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import { newTagNames } from '~/server/services/new-tag-names';
 import {
@@ -112,13 +114,16 @@ import { resolveCoverImageId } from '~/server/services/cover-image.service';
 import { shopArtworkUrls } from '~/server/services/image-url-ownership';
 import { enqueueImageIngestion, resolveIngestionError } from '~/server/services/image.service';
 import {
+  assertMayLoosenImages,
+  withheldImageIds,
+} from '~/server/services/moderator-withheld.service';
+import {
   enqueueCollectionRebuild,
   getCollectionIdsForArticle,
 } from '~/server/services/collection-media-index';
 import { getCategoryTags, getSystemTags } from '~/server/services/system-cache';
-import { amIBlockedByUser } from '~/server/services/user.service';
 import { isImageOwner } from '~/server/services/util.service';
-import { getArticleImageHolds } from '~/server/services/article-image-holds';
+import { getArticleImageHolds, getBodyUrlsWithRows } from '~/server/services/article-image-holds';
 import { imageAllowedByItsModelSql } from '~/server/services/collection-cover-visibility';
 import {
   handleLogError,
@@ -148,6 +153,7 @@ import { getFilesByEntity } from './file.service';
 import { articleContentJson } from '~/server/utils/article-content-json';
 import { getContentMedia } from '~/server/services/article-content-cleanup.service';
 import { isProbeableMediaKey } from '~/server/utils/created-image-media-probe';
+import { findAbsentImages } from '~/server/services/article-absent-images';
 import {
   assertContentLinkHoldWritable,
   classifyUnlinkedContentUrls,
@@ -170,7 +176,10 @@ import {
   keyIssuers,
   MAX_KEYS,
   recordedKeys,
+  serverCopySql,
+  urlScheme,
 } from '~/server/services/image-url-ownership';
+import { assertNotDealFileImages } from '~/server/services/deal-file-image';
 import { createNotification } from '~/server/services/notification.service';
 import { updateArticleNsfwLevels } from '~/server/services/nsfwLevels.service';
 import { submitTextModeration } from '~/server/services/text-moderation.service';
@@ -325,12 +334,13 @@ export const getArticles = async ({
   forceHidePrivate,
   eventDecorationViewer,
   reportListedViewer = { seesReportListed: false },
-  asModerator = !!sessionUser?.isModerator,
+  asModerator,
 }: GetInfiniteArticlesSchema & {
   reportListedViewer?: Omit<ReportListedViewer, 'userId'>;
   sessionUser?: { id: number; isModerator?: boolean; username?: string };
-  /** `actsAsModerator(ctx)`: a moderator on a scoped key gets no blocked cover. */
-  asModerator?: boolean;
+  /** `actsAsModerator(ctx)`: a moderator on a scoped key gets no blocked cover. Required, so no
+   * caller inherits a moderator view from `sessionUser` alone. */
+  asModerator: boolean;
   include?: Array<'cosmetics'>;
   // Who sees event decorations before launch (see getEventDecorationsForEntity). Set only by
   // routes whose response is never cached for another viewer.
@@ -724,9 +734,7 @@ export const getArticles = async ({
           ...(((storedCoverId != null && storedCoverId !== article.coverId) ||
             (article.coverId != null && minorHiddenCoverIds.has(article.coverId)) ||
             (!!viewable && !coverImage) ||
-            (!!cover &&
-              !coverImage &&
-              (isRestrictedImage(cover) || cover.nsfwLevel === NsfwLevel.Blocked))) && {
+            (!!cover && !coverImage)) && {
             cover: null,
           }),
           tags: tags.map(({ tag }) => ({
@@ -752,15 +760,20 @@ export const getArticles = async ({
             profilePicture,
             cosmetics: userCosmetics,
           },
+          // A moderator keeps the block reason: the feed hides a card by its cover's `blockedFor`. Anyone
+          // else keeps only a reason the owner can act on (`ownerVisibleBlockedFor`).
           coverImage: coverImage
-            ? {
-                ...coverImage,
-                // Lift the cover image nsfwLevel to the article's aggregate so card-level NSFW filtering (ImageGuard blur, browsingLevel mask) reflects content images or userNsfwLevel that may have raised the rating above the cover's own level.
-                nsfwLevel: Math.max(article.nsfwLevel ?? 0, coverImage.nsfwLevel ?? 0),
-                meta: coverImage.meta as ImageMetaProps,
-                metadata: coverImage.metadata as ImageMetadata,
-                tags: coverImage?.tags.flatMap((x) => x.tag.id),
-              }
+            ? imageForViewer(
+                {
+                  ...coverImage,
+                  // Lift the cover image nsfwLevel to the article's aggregate so card-level NSFW filtering (ImageGuard blur, browsingLevel mask) reflects content images or userNsfwLevel that may have raised the rating above the cover's own level.
+                  nsfwLevel: Math.max(article.nsfwLevel ?? 0, coverImage.nsfwLevel ?? 0),
+                  meta: coverImage.meta as ImageMetaProps,
+                  metadata: coverImage.metadata as ImageMetadata,
+                  tags: coverImage?.tags.flatMap((x) => x.tag.id),
+                },
+                asModerator === true
+              )
             : undefined,
           cosmetic: cosmetics[article.id] ?? null,
           eventDecoration: eventDecorations[article.id] ?? null,
@@ -845,7 +858,7 @@ export const getCivitaiNews = async () => {
       summary:
         article.summary ?? truncate(removeTags(removeSpoilers(article.content)), { length: 200 }),
       coverImage: coverImage
-        ? { ...coverImage, tags: coverImage?.tags.flatMap((x) => x.tag.id) }
+        ? imageForViewer({ ...coverImage, tags: coverImage?.tags.flatMap((x) => x.tag.id) }, false)
         : undefined,
       type: article.collection === 'Newsroom' ? 'news' : 'updates',
     };
@@ -941,10 +954,8 @@ export const getArticleById = async ({
 
     if (!article || !canViewArticle(article, { id: userId, isModerator }))
       throw throwNotFoundError(`No article with id ${id}`);
-    if (userId && !isModerator) {
-      const blocked = await amIBlockedByUser({ userId, targetUserId: article.userId });
-      if (blocked) throw throwNotFoundError(`No article with id ${id}`);
-    }
+    const blockedBy = await getUsersBlockingViewer({ id: userId, isModerator });
+    if (blockedBy.has(article.userId)) throw throwNotFoundError(`No article with id ${id}`);
 
     // Fetch connected images with ingestion status, and what the body needs to guard each by level.
     const imageConnections = await dbRead.imageConnection.findMany({
@@ -986,12 +997,17 @@ export const getArticleById = async ({
     const coverHidden = hiddenByModel(article.coverImage) || ownerRefused(article.coverImage);
     const bannerHidden = hiddenByModel(article.bannerImage) || ownerRefused(article.bannerImage);
     const coverWithheld = coverHidden || minorMatureHidden(article.coverImage, userId, isModerator);
-    const coverImage = viewableArticleImage(coverWithheld ? null : article.coverImage, viewer);
+    const coverImage = viewableArticleImage(
+      coverWithheld ? null : article.coverImage,
+      viewer,
+      !!isModerator
+    );
     const bannerImage = viewableArticleImage(
       bannerHidden || minorMatureHidden(article.bannerImage, userId, isModerator)
         ? null
         : article.bannerImage,
-      viewer
+      viewer,
+      !!isModerator
     );
     // For the owner's edit form only: anyone else learns nothing about an image they cannot see.
     const isOwner = userId !== undefined && userId === article.userId;
@@ -1005,7 +1021,9 @@ export const getArticleById = async ({
       (image) =>
         !listedHidden.has(image.id) &&
         (isModerator ||
-          (userId === article.userId ? !withheldFromAuthor(image) : isServableBodyImage(image)))
+          (userId === article.userId
+            ? !withheldFromAuthor(image)
+            : isServableBodyImage(image) && image.userId === article.userId))
     );
     // On the edit form a listed body image, and one withheld from its author, is placeholdered, not
     // dropped, so a save keeps it; it stays withheld so the strip below catches any other spelling
@@ -1024,6 +1042,14 @@ export const getArticleById = async ({
       withoutMinorFlag(image)
     );
     const nonOwner = !isModerator && userId !== article.userId;
+    const rowUrls =
+      nonOwner && article.content
+        ? await getBodyUrlsWithRows(
+            [article.content],
+            bodyImages.map((image) => image.url),
+            dbRead
+          )
+        : undefined;
     const body =
       placeholdered.length && article.content
         ? withheldMediaPlaceholders(article.content, new Set(placeholdered))
@@ -1031,7 +1057,10 @@ export const getArticleById = async ({
     const content = !body
       ? body
       : nonOwner
-      ? readerArticleBody(body, bodyImages, listedHidden).content
+      ? readerArticleBody(body, bodyImages, listedHidden, {
+          rowUrls,
+          ownerId: article.userId,
+        }).content
       : isModerator && !withheld.length
       ? body
       : removeBodyMedia(body, { withheld });
@@ -1048,11 +1077,7 @@ export const getArticleById = async ({
     return {
       ...article,
       // The legacy `cover` is the same image's key.
-      ...((coverWithheld ||
-        (!!article.coverImage &&
-          !coverImage &&
-          (isRestrictedImage(article.coverImage) ||
-            article.coverImage.nsfwLevel === NsfwLevel.Blocked))) && {
+      ...((coverWithheld || (!!article.coverImage && !coverImage)) && {
         cover: null,
       }),
       nsfwLevel: article.nsfwLevel as NsfwLevel,
@@ -1088,7 +1113,10 @@ const articleImageViewer = (
 
 /** On cards and feeds a moderator gets no exception for a restricted image; anyone else per `servableArticleImage`. */
 function isArticleImageViewable<
-  T extends Pick<ArticleImageRow, 'ingestion' | 'needsReview' | 'nsfwLevel' | 'modelRestricted'>
+  T extends Pick<
+    ArticleImageRow,
+    'ingestion' | 'needsReview' | 'nsfwLevel' | 'modelRestricted' | 'blockedFor'
+  >
 >(image: T | null | undefined, viewer: ArticleImageViewer): image is T {
   if (!image) return false;
   if (viewer === 'owner') return true;
@@ -1098,17 +1126,22 @@ function isArticleImageViewable<
 
 function viewableArticleImage(
   image: (ArticleImageRow & { minor?: boolean | null }) | null | undefined,
-  viewer: ArticleImageViewer
+  viewer: ArticleImageViewer,
+  /** The article page's review badges (cover and banner) moderate from the raw state. */
+  asModerator: boolean
 ) {
   if (!isArticleImageViewable(image, viewer)) return undefined;
   const { minor, ...row } = image;
-  return {
-    ...row,
-    nsfwLevel: image.nsfwLevel as NsfwLevel,
-    meta: image.meta as ImageMetaProps,
-    metadata: image.metadata as ImageMetadata,
-    tags: image.tags.flatMap((x) => x.tag.id),
-  };
+  return imageForViewer(
+    {
+      ...row,
+      nsfwLevel: image.nsfwLevel as NsfwLevel,
+      meta: image.meta as ImageMetaProps,
+      metadata: image.metadata as ImageMetadata,
+      tags: image.tags.flatMap((x) => x.tag.id),
+    },
+    asModerator
+  );
 }
 
 const ARTICLE_VIOLATION_STATUS_LOCKED_MESSAGE =
@@ -2419,15 +2452,43 @@ export async function assertArticleContentUrlsUsable({
 }) {
   const missing = await contentUrlsWithoutRows(content);
   const stored = new Set(storedContent ? getContentMedia(storedContent).map((m) => m.url) : []);
+  // A url this save adds may name an existing row; linking skips a copy already stored.
+  const added = [...new Set(getContentMedia(content).map((m) => m.url))].filter(
+    (url) => !stored.has(url)
+  );
+  if (added.length) {
+    // primary: guards the save, and a copy recorded moments ago must already refuse.
+    const rows = await dbWrite.image.findMany({
+      where: { url: { in: added } },
+      select: { id: true, url: true, userId: true },
+    });
+    await assertNotDealFileImages(
+      rows.map((row) => row.id),
+      'used here'
+    );
+    const ownUrls = new Set(rows.filter((row) => row.userId === ownerId).map((row) => row.url));
+    if (rows.some((row) => !ownUrls.has(row.url)))
+      throw imageUrlUnavailableError(ARTICLE_CONTENT_IMAGE_UNAVAILABLE_MESSAGE);
+  }
   try {
     // Linking may hold any of these rather than link it, so the hold must be readable first.
     if (missing.length) await assertContentLinkHoldWritable();
     for (const urls of urlChunks(missing.filter((url) => !stored.has(url)))) {
-      await assertClientImageUrlsUsable({ urls, userId: ownerId });
-      await assertClientKeysIssuedToCaller({ urls, userId: ownerId, alsoIssuedTo: userId });
+      await assertClientImageUrlsUsable({ urls, userId: ownerId, site: 'article-content' });
+      await assertClientKeysIssuedToCaller({
+        urls,
+        userId: ownerId,
+        alsoIssuedTo: userId,
+        site: 'article-content',
+      });
     }
     for (const urls of urlChunks(missing.filter((url) => stored.has(url)))) {
-      await assertClientImageUrlsUsable({ urls, userId: ownerId, shopArtwork: false });
+      await assertClientImageUrlsUsable({
+        urls,
+        userId: ownerId,
+        shopArtwork: false,
+        site: 'article-content',
+      });
       const { issuedToOthers } = await keyIssuers({ urls, userId: ownerId, alsoIssuedTo: userId });
       if (issuedToOthers.length) throw imageUrlUnavailableError();
     }
@@ -2465,7 +2526,12 @@ export async function checkSavedArticleContentUrls({
     lookupFailed: false,
   };
   for (const urls of urlChunks(await contentUrlsWithoutRows(content))) {
-    await assertClientImageUrlsUsable({ urls, userId: ownerId, shopArtwork: false });
+    await assertClientImageUrlsUsable({
+      urls,
+      userId: ownerId,
+      shopArtwork: false,
+      site: 'article-rescan',
+    });
     const issuers = await keyIssuers({ urls, userId: ownerId });
     result.issuedToOthers.push(...issuers.issuedToOthers);
     result.unrecorded.push(...issuers.unrecorded);
@@ -2643,19 +2709,42 @@ export async function linkArticleContentImages({
 
     if (!cleanupOnly) {
       // Batch query: Get all existing images in one query
-      const existingImages = await tx.image.findMany({
+      const rowsByUrl = await tx.image.findMany({
         where: { url: { in: imageUrls } },
-        select: { id: true, url: true, ingestion: true },
+        select: { id: true, url: true, ingestion: true, userId: true },
       });
+      // Only the owner's rows link; a url whose rows are all someone else's gets neither a link
+      // nor a new row.
+      const existingImages = rowsByUrl
+        .filter((img) => img.userId === ownerId)
+        .map(({ userId: _userId, ...img }) => img);
+      const urlsWithRows = new Set(rowsByUrl.map((img) => img.url));
 
       const existingUrlMap = new Map(existingImages.map((img) => [img.url, img]));
+      // Still content, so never an orphan, but no connection: it serves its deal or review only.
+      const copyIds = existingImages.length
+        ? new Set(
+            (
+              await tx.$queryRaw<{ id: number }[]>`
+                SELECT i.id FROM "Image" i
+                WHERE i.id IN (${Prisma.join(existingImages.map((img) => img.id))})
+                  AND ${serverCopySql('i')}
+              `
+            ).map((row) => row.id)
+          )
+        : new Set<number>();
+      if (copyIds.size)
+        logToAxiom({
+          type: 'info',
+          name: 'article-content-copy-skipped',
+          message: 'skipped linking a server copy in article content',
+          payload: { articleId, count: copyIds.size },
+        });
 
       // Batch create: Missing images (upsert with unique constraint handles races)
       const missingMedia = contentImages.filter(
         (media) =>
-          !existingUrlMap.has(media.url) &&
-          !held.has(media.url) &&
-          !isUnfinishedUploadUrl(media.url)
+          !urlsWithRows.has(media.url) && !held.has(media.url) && !isUnfinishedUploadUrl(media.url)
       );
       const newlyCreatedImages: { id: number; url: string }[] = [];
 
@@ -2663,7 +2752,8 @@ export async function linkArticleContentImages({
         const newImages = await tx.image.createManyAndReturn({
           data: missingMedia.map((media) => ({
             url: media.url,
-            userId,
+            // The author's, whoever saved: only the author's rows link to the article.
+            userId: ownerId,
             type: media.type,
             name: media.alt,
             ingestion: ImageIngestionStatus.Pending,
@@ -2682,7 +2772,7 @@ export async function linkArticleContentImages({
       // Batch upsert: ImageConnections
       for (const url of imageUrls) {
         const image = existingUrlMap.get(url);
-        if (!image) continue;
+        if (!image || copyIds.has(image.id)) continue;
 
         await tx.imageConnection.upsert({
           where: {
@@ -2705,14 +2795,14 @@ export async function linkArticleContentImages({
 
       // Queue images for ingestion
       const pendingExistingImages = existingImages.filter(
-        (img) => img.ingestion === ImageIngestionStatus.Pending
+        (img) => img.ingestion === ImageIngestionStatus.Pending && !copyIds.has(img.id)
       );
       imagesToIngest = [...newlyCreatedImages, ...pendingExistingImages];
     } else {
       // In cleanupOnly mode, we still need to know which images are in the current content
       // so we can detect orphans. Query by URL to get their IDs.
       const existingImages = await tx.image.findMany({
-        where: { url: { in: imageUrls } },
+        where: { url: { in: imageUrls }, userId: ownerId },
         select: { id: true },
       });
       contentImageIds = existingImages.map((img) => img.id);
@@ -2940,6 +3030,7 @@ export async function getArticleScanStatus({
     (i) =>
       i.ingestion === ImageIngestionStatus.Error || i.ingestion === ImageIngestionStatus.NotFound
   );
+  const absentImages = errorImages.filter(isAbsentImage);
   // Rescan is a re-queued (in-flight) image — treat it as non-terminal alongside
   // Pending so `allComplete` is false and the client keeps polling until it settles.
   const pendingImages = images.filter(
@@ -2973,7 +3064,7 @@ export async function getArticleScanStatus({
         id: i.id,
         url: mediaUrl(i),
         ingestion: i.ingestion,
-        blockedFor: i.blockedFor,
+        blockedFor: viewerIsModerator ? i.blockedFor : ownerVisibleBlockedFor(i.blockedFor),
         nsfwLevelLocked: i.nsfwLevelLocked,
       })),
       error: errorImages.map((i) => {
@@ -3001,9 +3092,8 @@ export async function getArticleScanStatus({
       updatedAt: moderation?.updatedAt ?? null,
     },
     errorReason: articleIngestionErrorReason({
-      errorImages: errorImages.filter((i) => i.ingestion === ImageIngestionStatus.Error).length,
-      missingImages: errorImages.filter((i) => i.ingestion === ImageIngestionStatus.NotFound)
-        .length,
+      errorImages: errorImages.length - absentImages.length,
+      missingImages: absentImages.length,
       // The same rule as the owner's notification: a check still being retried has not failed yet.
       textError: required && textCheckSpentRetries(moderation),
     }),
@@ -3221,11 +3311,36 @@ export type RecomputeIngestionResult = {
 };
 
 const recomputeImageSelect = {
+  id: true,
+  url: true,
   ingestion: true,
   nsfwLevel: true,
   blockedFor: true,
   needsReview: true,
+  tosViolation: true,
+  minor: true,
+  poi: true,
 } as const;
+
+/** Its upload is absent: the scan found no file, or its `blob:` url was never uploaded. */
+const isAbsentImage = (image: { ingestion: ImageIngestionStatus; url: string }) =>
+  image.ingestion === ImageIngestionStatus.NotFound ||
+  (image.ingestion === ImageIngestionStatus.Error && urlScheme(image.url) === 'blob');
+
+const carriesImageHold = (image: {
+  ingestion: ImageIngestionStatus;
+  nsfwLevel: number;
+  blockedFor: string | null;
+  needsReview: string | null;
+  tosViolation: boolean;
+  minor: boolean;
+  poi: boolean;
+}) =>
+  image.needsReview != null ||
+  hasBlockMarker(image) ||
+  image.tosViolation ||
+  image.minor ||
+  image.poi;
 
 /**
  * In-transaction half of the ingestion state machine. Takes the advisory lock,
@@ -3307,18 +3422,28 @@ export async function recomputeArticleIngestionInTx(
   const images = [...connections.map((c) => c.image), ...ownImages];
   const imageStates: ImageIngestionStatus[] = images.map((image) => image.ingestion);
 
+  // A missing image is left out for readers (only Scanned images are served), so it hides the
+  // article only while it carries a hold a moderator has to clear.
+  const isMissing = (image: (typeof images)[number]) =>
+    isAbsentImage(image) && !carriesImageHold(image);
+
   const totalImages = imageStates.length;
   const scannedImages = imageStates.filter((s) => s === ImageIngestionStatus.Scanned).length;
   const blockedImages = imageStates.filter((s) => s === ImageIngestionStatus.Blocked).length;
-  const missingImages = imageStates.filter((s) => s === ImageIngestionStatus.NotFound).length;
-  const errorImages =
-    imageStates.filter((s) => s === ImageIngestionStatus.Error).length + missingImages;
+  const missingImages = images.filter(isMissing).length;
+  const errorImages = images.filter(
+    (image) =>
+      !isMissing(image) &&
+      (image.ingestion === ImageIngestionStatus.Error ||
+        image.ingestion === ImageIngestionStatus.NotFound)
+  ).length;
 
   // A refused content url counts as a blocked image; a deferred one is applied below.
   const imageBlocked = blockedImages > 0 || !!hold?.refused.length;
   const imageError = errorImages > 0;
   const imageDone =
-    totalImages === 0 || scannedImages + blockedImages + errorImages === totalImages;
+    totalImages === 0 ||
+    scannedImages + blockedImages + errorImages + missingImages === totalImages;
 
   // --- Text moderation side ---
   const textModeration = await tx.entityModeration.findUnique({
@@ -3374,7 +3499,12 @@ export async function recomputeArticleIngestionInTx(
   });
   const errorEpisode = readIngestionErrorState(current.metadata);
   const inErrorEpisode = current.ingestion === ArticleIngestionStatus.Error || !!errorEpisode;
-  const inputHeld = images.some((image) => image.needsReview != null || hasBlockMarker(image));
+  const inputHeld = images.some(
+    (image) =>
+      image.needsReview != null ||
+      hasBlockMarker(image) ||
+      (isAbsentImage(image) && !isMissing(image))
+  );
   // A deferred url keeps the article off public, a moderator's rating included: it covers the
   // images it was given, not a url still waiting to be proved. An Error episode ends only past
   // unheld images: the retry job republishes unwatched, so it must not publish past one a
@@ -3419,7 +3549,7 @@ export async function recomputeArticleIngestionInTx(
   // A text check the retry job is still retrying is not yet a failure worth telling the owner of.
   const textSpent = hasText && textCheckSpentRetries(textModeration);
   const reason = articleIngestionErrorReason({
-    errorImages: errorImages - missingImages,
+    errorImages,
     missingImages,
     textError: textSpent,
   });
@@ -3616,11 +3746,13 @@ export async function resolveArticleImageScan({
   imageId,
   nsfwLevel,
   userId,
+  csamReview,
 }: {
   articleId: number;
   imageId: number;
   nsfwLevel: NsfwLevel;
   userId: number;
+  csamReview: boolean;
 }): Promise<void> {
   // Guard against a mistyped/cross-article imageId silently overriding an
   // unrelated image: the image must be this article's cover or one of its
@@ -3639,7 +3771,7 @@ export async function resolveArticleImageScan({
   if (!articleOwnImageIds(article).includes(imageId) && !connection)
     throw throwBadRequestError(`Image ${imageId} does not belong to article ${articleId}`);
 
-  await resolveIngestionError({ id: imageId, nsfwLevel, userId });
+  await resolveIngestionError({ id: imageId, nsfwLevel, userId, csamReview });
   await recomputeArticleIngestion(articleId);
   await articlesSearchIndex.queueUpdate(
     [{ id: articleId, action: SearchIndexUpdateQueueAction.Update }],
@@ -3784,31 +3916,55 @@ async function rearmArticleImages(images: RescanImage[], articleUserId: number, 
  * One retry round for an article at ingestion Error: re-queues its Error images, and its NotFound
  * ones when `includeNotFound`. Sends nothing, and says `deferred`, when the eligible images exceed
  * `budget`, unless `budget` is the whole tick's (`fullBudget`), which then takes the first ones.
+ * An Error image whose file is confirmed gone (`findAbsentImages`) is set NotFound instead, since a
+ * scan of it can only fail again; `gone` counts them, and the caller recomputes the article.
  */
 export async function retryArticleErrorImages({
   article,
   includeNotFound,
   budget,
   fullBudget,
+  absentImages = findAbsentImages,
 }: {
   article: { id: number; userId: number; coverId: number | null; bannerId: number | null };
   includeNotFound: boolean;
   budget: number;
   fullBudget: boolean;
-}): Promise<{ sent: number; deferred: boolean }> {
+  absentImages?: (images: { id: number; url: string }[]) => Promise<Set<number>>;
+}): Promise<{ sent: number; deferred: boolean; gone: number }> {
   const failed = (await articleRescanCandidates(article)).filter(
     (image) =>
       (image.ingestion === ImageIngestionStatus.Error ||
         (includeNotFound && image.ingestion === ImageIngestionStatus.NotFound)) &&
       canRescanArticleImage(image, article.userId)
   );
-  if (failed.length > budget && !fullBudget) return { sent: 0, deferred: true };
+  if (failed.length > budget && !fullBudget) return { sent: 0, deferred: true, gone: 0 };
+  const batch = failed.slice(0, budget);
+  const absent = await absentImages(
+    batch.filter((image) => image.ingestion === ImageIngestionStatus.Error)
+  );
+  const gone = await markArticleImagesNotFound([...absent], article.userId);
   const sent = await rearmArticleImages(
-    failed.slice(0, budget),
+    batch.filter((image) => !absent.has(image.id)),
     article.userId,
     'article-ingestion-error-retry'
   );
-  return { sent: sent.length, deferred: false };
+  return { sent: sent.length, deferred: false, gone: gone.size };
+}
+
+/** Sets NotFound on the images still at Error and still eligible (`rescanArticleImageWhere`); returns the ids it set. */
+async function markArticleImagesNotFound(imageIds: number[], articleUserId: number) {
+  if (!imageIds.length) return new Set<number>();
+  const set = await dbWrite.image.updateManyAndReturn({
+    where: {
+      id: { in: imageIds },
+      ...rescanArticleImageWhere(articleUserId),
+      ingestion: ImageIngestionStatus.Error,
+    },
+    data: { ingestion: ImageIngestionStatus.NotFound },
+    select: { id: true },
+  });
+  return new Set(set.map(({ id }) => id));
 }
 
 /**
@@ -3822,7 +3978,8 @@ export async function retryArticleErrorImages({
 export async function rescanArticle({
   id,
   isModerator,
-}: GetByIdInput & { isModerator?: boolean }): Promise<void> {
+  csamReview = false,
+}: GetByIdInput & { isModerator?: boolean; csamReview?: boolean }): Promise<void> {
   // --- Rate limit (owners only, mods bypass) ---
   const cacheKey = `${REDIS_KEYS.ARTICLE.RESCAN}:${id}` as const;
   if (!isModerator) {
@@ -3887,7 +4044,13 @@ export async function rescanArticle({
   }
 
   // --- Re-queue already-processed images for rescan ---
-  const candidates = await articleRescanCandidates(article);
+  let candidates = await articleRescanCandidates(article);
+  // A rescan, the owner's included, skips what is withheld from its caller.
+  const withheld = await withheldImageIds(
+    candidates.map((image) => image.id),
+    { csamReview }
+  );
+  candidates = candidates.filter((image) => !withheld.has(image.id));
   // Mark re-queued images non-terminal so the article reads as in-progress
   // (allComplete=false) and the status poll keeps running until they resolve.
   await rearmArticleImages(candidates, article.userId, 'article-rescan-image');
@@ -3967,11 +4130,13 @@ export async function rescanArticleImage({
   imageId,
   userId,
   isModerator,
+  csamReview = false,
 }: {
   articleId: number;
   imageId: number;
   userId: number;
   isModerator?: boolean;
+  csamReview?: boolean;
 }): Promise<void> {
   const db = await getDbWithoutLag('article', articleId);
   const article = await db.article.findUnique({
@@ -3991,6 +4156,7 @@ export async function rescanArticleImage({
     }));
   if (!belongs)
     throw throwBadRequestError(`Image ${imageId} does not belong to article ${articleId}`);
+  if (isModerator) await assertMayLoosenImages([imageId], { csamReview });
 
   // --- Rate limit (owners only, mods bypass) ---
   const cacheKey = `${REDIS_KEYS.ARTICLE.RESCAN}:image:${imageId}` as const;
@@ -4017,7 +4183,10 @@ export async function rescanArticleImage({
     throwBadRequestError(
       'This image cannot be rescanned from the article. Remove it from the article if it is not needed.'
     );
-  if (!canRescanArticleImage(image, article.userId)) {
+  // The owner is refused a withheld image exactly as any other image the article cannot rescan.
+  const withheldFromOwner =
+    !isModerator && (await withheldImageIds([imageId], { csamReview })).has(imageId);
+  if (!canRescanArticleImage(image, article.userId) || withheldFromOwner) {
     if (image.ingestion === ImageIngestionStatus.Pending) return;
     throw refused();
   }

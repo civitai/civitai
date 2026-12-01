@@ -28,7 +28,10 @@ import {
   type EmbedderOptions,
   JobBudget,
   MixedStampError,
+  stepTimeout,
 } from '@/vector-sync/embedder';
+import { memoryRetryKv, retryKeys, retryStore } from '@/vector-sync/retries';
+import { logger } from '@/utils/logger';
 import {
   eligibleSql,
   IMAGE_ROW_COLUMNS,
@@ -378,6 +381,14 @@ describe('embed inputs', () => {
     });
     expect(buildEmbedInput(imageRow(1, { type: 'video', duration: 10, url: 'v' }), opts)).toEqual({
       input: { id: '1', videoUrl: 'https://cdn.example/v/original=true/v.mp4' },
+    });
+  });
+
+  // Songs are Image rows; the image collection must never hold one.
+  test('a song (audio) is never embedded into the image collection', () => {
+    const opts = { imageLocation: 'https://cdn.example', embedVideo: true };
+    expect(buildEmbedInput(imageRow(1, { type: 'audio', url: 'song-key' }), opts)).toEqual({
+      skip: 'unsupported-type',
     });
   });
 
@@ -1378,13 +1389,13 @@ describe('review round 5', () => {
     for (let id = 1; id <= 2000; id++)
       queue.add(id, { topic: 'postgres.Image', partition: 0, offset: String(id) });
     await queue.flush();
-    expect(queue.deferred.size).toBe(2000);
+    expect(queue.retryCount).toBe(2000);
 
     queue.setGate(null);
     queue.add(null, { topic: 'postgres.Image', partition: 0, offset: '2001' });
     await queue.flush();
     expect(embedder.calls.flat()).toHaveLength(512);
-    expect(queue.deferred.size).toBe(2000 - 512);
+    expect(queue.retryCount).toBe(2000 - 512);
   });
 
   test('a backfill waits while the connector check fails and resumes when it passes', async () => {
@@ -1445,7 +1456,16 @@ describe('collection layout', () => {
       alias: 'images_semantic',
     });
     expect(created.map((c) => c.field_name).sort()).toEqual(
-      ['baseModels', 'nsfwLevel', 'postId', 'sortAt', 'tagIds', 'type', 'userId'].sort()
+      [
+        'baseModels',
+        'modelVersionIds',
+        'nsfwLevel',
+        'postId',
+        'sortAt',
+        'tagIds',
+        'type',
+        'userId',
+      ].sort()
     );
     expect(created.every((c) => c.field_schema.on_disk === true)).toBe(true);
     // userId is only an exclusion and postId is not a search filter: no HNSW links for them.
@@ -1809,6 +1829,65 @@ describe('embedding gate', () => {
     expect(await reason({ CDC_IMAGE_ENABLED: undefined }, { withoutImageCdc: true })).toBeNull();
   });
 
+  // Only the image consumer trades the 30-minute step timeout for re-queueing; backfill,
+  // reconcile and the other domains' consumers (Embedder.fromConfig directly) keep it.
+  test('the image consumer submits with its short step timeout and re-queues an expired workflow; every other embedder keeps 30 minutes', async () => {
+    const submit = (build: () => Promise<Embedder | null>, env: Record<string, string> = {}) =>
+      withEnv(env, async () => {
+        const posts: Array<{ timeout: string }[]> = [];
+        vi.stubGlobal('fetch', (async (url: string | URL | Request, init?: RequestInit) => {
+          if (init?.method === 'POST') {
+            posts.push(JSON.parse(String(init.body)).steps);
+            return new Response(JSON.stringify({ id: 'wf-1', status: 'unassigned' }));
+          }
+          // Expired once; a re-submit would succeed.
+          return new Response(
+            posts.length === 1
+              ? JSON.stringify({
+                  id: 'wf-1',
+                  status: 'expired',
+                  steps: [{ name: 'img-1', status: 'expired' }],
+                })
+              : workflowBody(['1'])
+          );
+        }) as unknown as typeof fetch);
+        try {
+          const e = (await build())!;
+          const result = await e.embed([{ id: '1', imageUrl: 'https://cdn.example/1.jpeg' }]);
+          return {
+            timeouts: [...new Set(posts.flat().map((s) => s.timeout))],
+            posts: posts.length,
+            unfinished: result.unfinished,
+          };
+        } finally {
+          vi.unstubAllGlobals();
+        }
+      });
+    const consumer = async () => (await import('@/vector-sync/consumer')).consumerEmbedder();
+    const direct = (priority: 'low' | 'normal') => async () =>
+      (await import('@/vector-sync/embedder')).Embedder.fromConfig(priority);
+
+    expect(await submit(consumer)).toEqual({ timeouts: ['00:05:00'], posts: 1, unfinished: [1] });
+    expect(await submit(consumer, { VECTOR_SYNC_EMBED_STEP_TIMEOUT_SECONDS: '120' })).toMatchObject(
+      { timeouts: ['00:02:00'], unfinished: [1] }
+    );
+    // 0 restores the old behaviour: 30 minutes, re-submitted inside the call.
+    expect(await submit(consumer, { VECTOR_SYNC_EMBED_STEP_TIMEOUT_SECONDS: '0' })).toEqual({
+      timeouts: ['00:30:00'],
+      posts: 2,
+      unfinished: undefined,
+    });
+    for (const priority of ['normal', 'low'] as const)
+      expect(await submit(direct(priority))).toEqual({
+        timeouts: ['00:30:00'],
+        posts: 2,
+        unfinished: undefined,
+      });
+    await expect(
+      withEnv({ VECTOR_SYNC_EMBED_STEP_TIMEOUT_SECONDS: '1801' }, consumer)
+    ).rejects.toThrow(/VECTOR_SYNC_EMBED_STEP_TIMEOUT_SECONDS="1801"/);
+  });
+
   test('the consumer builds no embedder unless its own config allows it', async () => {
     // The connector half is the queue's pausable gate, not a reason to build no embedder.
     const build = (env: Record<string, string | undefined>) =>
@@ -1934,13 +2013,13 @@ describe('review round 2', () => {
     queue.add(1, { topic: 'postgres.Image', partition: 0, offset: '0' });
     await queue.flush();
     expect(embedder.calls).toEqual([]);
-    expect(queue.deferred.has(1)).toBe(true);
+    expect(queue.retryCount).toBe(1);
 
     queue.setGate(null);
     queue.add(2, { topic: 'postgres.Image', partition: 0, offset: '1' });
     await queue.flush();
     expect(embedder.calls.flat().sort()).toEqual(['1', '2']);
-    expect(queue.deferred.size).toBe(0);
+    expect(queue.retryCount).toBe(0);
     expect(queue.embedStopped).toBeNull();
   });
 
@@ -2979,5 +3058,196 @@ describe('ratelimit module', () => {
     expect(rl.hold(0, 1000)).toBe(250);
     expect(rl.waitMs(1100)).toBe(150);
     expect(rl.allowance(128, true, 1100)).toBe(0);
+  });
+});
+
+describe('flush embed wait', () => {
+  const KEYS = retryKeys('c');
+
+  /**
+   * One workflow per image. Workflows for ids in `stuck` are accepted and then come back expired,
+   * as the orchestrator reports one never picked up before its step timeout.
+   */
+  function orchestrator(stuck: Set<string>) {
+    const posts: string[][] = [];
+    const timeouts = new Set<string>();
+    const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        const ids = stepIds(init);
+        posts.push(ids);
+        for (const step of JSON.parse(String(init.body)).steps) timeouts.add(step.timeout);
+        if (!ids.some((id) => stuck.has(id))) return new Response(workflowBody(ids));
+        return new Response(JSON.stringify({ id: `wf-${ids[0]}`, status: 'unassigned' }));
+      }
+      const id = String(url).match(/wf-(\d+)/)![1];
+      return new Response(
+        JSON.stringify({
+          id: `wf-${id}`,
+          status: 'expired',
+          steps: [{ name: `img-${id}`, status: 'expired' }],
+        })
+      );
+    }) as unknown as typeof fetch;
+    // The options consumerEmbedder sets (see 'embedding gate'); maxRetries > 0, so an in-flush
+    // outage re-submit would show as a second post.
+    const embedder = new Embedder({
+      endpoint: 'http://orch',
+      token: 't',
+      maxInFlight: 128,
+      maxRetries: 3,
+      batchSize: 1,
+      priority: 'normal',
+      fetch: fetchImpl,
+      sleep: async () => undefined,
+      stepTimeoutSeconds: 300,
+      requeueOutages: true,
+    });
+    return { embedder, posts, timeouts };
+  }
+
+  function setup(stuck: Set<string>, kv = memoryRetryKv()) {
+    const pg = new FakePg().put(imageRow(1), imageRow(2), imageRow(3));
+    const store = new FakeStore();
+    const orch = orchestrator(stuck);
+    const commits: unknown[] = [];
+    const newQueue = () =>
+      new VectorSyncQueue(
+        { pg: pg as unknown as Pool, store, embedder: orch.embedder },
+        async (o) => void commits.push(o),
+        retryStore(kv, 'c')
+      );
+    const queue = newQueue();
+    queue.add(1, { topic: 'postgres.Image', partition: 0, offset: '0' });
+    queue.add(2, { topic: 'postgres.Image', partition: 0, offset: '1' });
+    const queued = () => Object.fromEntries(kv.hash(KEYS.queue));
+    const dropped = () => [...kv.zset(KEYS.dropped).keys()];
+    return { kv, pg, store, queue, newQueue, commits, queued, dropped, ...orch };
+  }
+  const postsFor = (posts: string[][], id: string) => posts.filter((p) => p.includes(id)).length;
+
+  test('an expired workflow ends the flush: the rest is stored and committed, that id re-queued durably', async () => {
+    const { store, queue, commits, posts, timeouts, queued } = setup(new Set(['2']));
+    await queue.flush();
+    expect(store.points.has(1)).toBe(true);
+    expect(store.points.has(2)).toBe(false);
+    expect(commits).toEqual([[{ topic: 'postgres.Image', partition: 0, offset: '2' }]]);
+    // One attempt, and no re-submit inside the flush.
+    expect(queued()).toEqual({ '2': '1' });
+    expect(postsFor(posts, '2')).toBe(1);
+    expect([...timeouts]).toEqual(['00:05:00']);
+  });
+
+  test('a re-queued id is embedded by a later flush with no new event, also after a restart', async () => {
+    const stuck = new Set(['2']);
+    const { store, queue, newQueue, commits, posts, queued } = setup(stuck);
+    await queue.flush();
+    // No event: the same process takes it again.
+    await queue.flush();
+    expect(postsFor(posts, '2')).toBe(2);
+    expect(queued()).toEqual({ '2': '2' });
+    // A new process on the same Redis, with no event either.
+    stuck.clear();
+    const restarted = newQueue();
+    await restarted.flush();
+    expect(postsFor(posts, '2')).toBe(3);
+    expect(store.points.has(2)).toBe(true);
+    expect(queued()).toEqual({});
+    expect(restarted.retryCount).toBe(0);
+    // The first flush already covered both offsets.
+    expect(commits).toHaveLength(1);
+  });
+
+  test('ids never submitted (embedding paused, a failed flush) keep their attempt count', async () => {
+    const { store, queue, posts, queued, dropped } = setup(new Set(['2', '3']));
+    await queue.flush();
+    expect(queued()).toEqual({ '2': '1' });
+
+    // Paused: neither the queued id nor a new one is submitted, or charged an attempt.
+    queue.setGate('paused');
+    queue.add(2, { topic: 'postgres.Image', partition: 0, offset: '2' });
+    queue.add(3, { topic: 'postgres.Image', partition: 0, offset: '3' });
+    await queue.flush();
+    expect(postsFor(posts, '2')).toBe(1);
+    expect(queued()).toEqual({ '2': '1', '3': '0' });
+
+    // A flush that fails before embedding leaves what it took queued, unchanged.
+    queue.setGate(null);
+    const failing = vi.spyOn(store, 'existing').mockRejectedValueOnce(new Error('qdrant down'));
+    await expect(queue.flush()).rejects.toThrow('qdrant down');
+    failing.mockRestore();
+    expect(queued()).toEqual({ '2': '1', '3': '0' });
+
+    // Every remaining attempt is still there: id 2 goes 3 more times, id 3 all 4.
+    for (let flush = 0; flush < 8; flush++) await queue.flush();
+    expect(postsFor(posts, '2')).toBe(4);
+    expect(postsFor(posts, '3')).toBe(4);
+    expect(dropped().sort()).toEqual(['2', '3']);
+  });
+
+  test('on its 4th expiry an id moves to the dropped set, and the flush logs it', async () => {
+    const warn = vi.spyOn(logger, 'warn');
+    try {
+      const { queue, posts, queued, dropped } = setup(new Set(['2']));
+      for (let flush = 0; flush < 6; flush++) await queue.flush();
+      expect(postsFor(posts, '2')).toBe(4);
+      expect(queued()).toEqual({});
+      expect(dropped()).toEqual(['2']);
+      expect(queue.retryCount).toBe(0);
+      const logged = warn.mock.calls.filter(
+        ([, msg]) =>
+          msg === 'vector-sync: ids moved to the dropped retry set; reconcile will find them'
+      );
+      expect(logged.map(([fields]) => fields)).toEqual([
+        { dropped: 1, reasons: { attempts: 1 }, ids: [2] },
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test('a new id past the queue bound goes to the dropped set, not silently forgotten', async () => {
+    const kv = memoryRetryKv();
+    const store = retryStore(kv, 'c', { maxIds: 1 });
+    expect((await store.settle({ done: [], parked: [], expired: [5, 6] })).dropped).toEqual([
+      [6, 'full'],
+    ]);
+    expect(Object.fromEntries(kv.hash(KEYS.queue))).toEqual({ '5': '1' });
+    expect([...kv.zset(KEYS.dropped).keys()]).toEqual(['6']);
+  });
+
+  test('a Redis write that fails commits nothing; the flush succeeds once it is written', async () => {
+    const { kv, store, queue, commits, queued } = setup(new Set(['2']));
+    const write = kv.write;
+    kv.write = async () => {
+      throw new Error('redis down');
+    };
+    await expect(queue.flush()).rejects.toThrow('redis down');
+    expect(commits).toEqual([]);
+    // The vector that was paid for is kept; only the commit waits.
+    expect(store.points.has(1)).toBe(true);
+    kv.write = write;
+    await queue.flush();
+    expect(commits).toEqual([[{ topic: 'postgres.Image', partition: 0, offset: '2' }]]);
+    expect(queued()).toEqual({ '2': '1' });
+  });
+
+  test('with Redis down, a flush with nothing to re-queue still commits', async () => {
+    const { kv, queue, commits, store } = setup(new Set());
+    const down = async () => {
+      throw new Error('redis down');
+    };
+    kv.write = down;
+    kv.hLen = down;
+    kv.hmGet = down;
+    kv.hRandFieldCount = down;
+    await queue.flush();
+    expect(store.points.has(2)).toBe(true);
+    expect(commits).toEqual([[{ topic: 'postgres.Image', partition: 0, offset: '2' }]]);
+  });
+
+  test('step timeouts are written as hh:mm:ss', () => {
+    expect(stepTimeout(300)).toBe('00:05:00');
+    expect(stepTimeout(1800)).toBe('00:30:00');
+    expect(stepTimeout(3661)).toBe('01:01:01');
   });
 });

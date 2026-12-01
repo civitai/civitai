@@ -97,6 +97,7 @@ export const trainingDetailsBaseModelsMageFlow = ['mageflow'] as const;
 export const trainingDetailsBaseModelsIdeogram4 = ['ideogram4'] as const;
 export const trainingDetailsBaseModelsMossImage = ['mossimage_base', 'mossimage_sft'] as const;
 export const trainingDetailsBaseModelsFlux3Klein = ['flux3klein'] as const;
+export const trainingDetailsBaseModelsNoobAI = ['noobai_eps', 'noobai_vpred'] as const;
 export const trainingDetailsBaseModelsAcestep15 = ['acestep_15'] as const;
 export const trainingDetailsBaseModelsAcestep15Xl = [
   'acestep_15_xl_base',
@@ -124,6 +125,7 @@ const trainingDetailsBaseModelsImage = [
   ...trainingDetailsBaseModelsIdeogram4,
   ...trainingDetailsBaseModelsMossImage,
   ...trainingDetailsBaseModelsFlux3Klein,
+  ...trainingDetailsBaseModelsNoobAI,
   ...trainingDetailsBaseModelsMiniMaxH3Image,
 ] as const;
 const trainingDetailsBaseModelsVideo = [
@@ -320,6 +322,7 @@ export const modelVersionUpsertSchema = z.object({
   baseModel: baseModelSchema,
   baseModelType: z.enum(constants.baseModelTypes).nullish(),
   description: getSanitizedStringSchema({
+    allowTables: true,
     allowedTags: ['div', 'strong', 'p', 'em', 'u', 's', 'a', 'br', 'ul', 'ol', 'li', 'code', 'pre'],
     stripEmpty: true,
   }).nullish(),
@@ -526,6 +529,7 @@ export const modelVersionUpsertSchema2 = z.object({
   baseModel: baseModelSchema,
   baseModelType: z.enum(constants.baseModelTypes).nullish(),
   description: getSanitizedStringSchema({
+    allowTables: true,
     // `div` is the blurb wrapper and is already in this narrowed list; `data-id` on it comes from
     // the app-wide attribute defaults. `span` is here for what goes INSIDE a blurb — the colour
     // span, and mentions. `allowBlurbs` is an attribute STRIP toggle, not a tag admission, so it

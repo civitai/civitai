@@ -1,3 +1,4 @@
+import { postModelTablesSql, serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -68,6 +69,7 @@ beforeAll(async () => {
     CREATE TYPE "CollectionContributorPermission" AS ENUM ('VIEW', 'ADD', 'ADD_REVIEW', 'MANAGE');
     CREATE TABLE "ServiceDealReviewImage" ("reviewId" int NOT NULL, "imageId" int NOT NULL);
     CREATE TABLE "Image" (
+      type text NOT NULL DEFAULT 'image',
       minor boolean DEFAULT false,
       id int PRIMARY KEY, "userId" int NOT NULL, "postId" int, "nsfwLevel" int DEFAULT 1,
       "needsReview" text, "blockedFor" text, ingestion "ImageIngestionStatus" DEFAULT 'Scanned',
@@ -96,6 +98,9 @@ beforeAll(async () => {
       id serial PRIMARY KEY, "collectionId" int NOT NULL, "imageId" int, "addedById" int,
       status text NOT NULL
     );
+    ${serverCopyTablesSql};
+    ${postModelTablesSql};
+    ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text;
   `);
   const raw = pgliteRaw(db);
   // Tagged-template calls, and `managesPostCollection`'s single prebuilt `Prisma.sql` argument.
@@ -175,7 +180,12 @@ function ctxFor(viewer: Viewer, { canViewNsfw = true, crawler = false, scopedTok
     }),
     user: viewer.userId ? { id: viewer.userId, isModerator: viewer.isModerator } : undefined,
     features: { canViewNsfw },
-    req: { headers: crawler ? { 'x-civitai-verified-bot': 'googlebot' } : {} },
+    req: {
+      headers: {
+        host: 'example.test',
+        ...(crawler ? { 'x-civitai-verified-bot': 'googlebot' } : {}),
+      },
+    },
     cache: { edgeTTL: 60, browserTTL: 60, staleWhileRevalidate: 30 },
   } as unknown as MediaViewer & { cache: { edgeTTL: number } };
 }

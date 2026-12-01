@@ -285,8 +285,16 @@ export async function platformReply(url: URL, init: RequestInit): Promise<Respon
           stale: true,
         });
       if (!subjectKnown(body.subject)) return json(404, { code: 'unknown_subject' });
-      if (/^\d*$/.test(String(body.authorName ?? '')))
-        return json(400, { code: 'bad_request', message: 'authorName' });
+      // As the platform: a display name of 1 to 60 characters, digits included.
+      if (
+        typeof body.authorName !== 'string' ||
+        body.authorName.length < 1 ||
+        body.authorName.length > 60
+      )
+        return json(400, {
+          code: 'bad_request',
+          message: 'authorName is required: a display name of 1 to 60 characters',
+        });
       if (body.text !== null && !(body.text.length >= 1 && body.text.length <= 4000))
         return json(400, { code: 'bad_request', message: 'text' });
       if (platform.erasedUids.has(body.uid)) return json(409, { code: 'erased' });
@@ -437,7 +445,9 @@ export async function platformReply(url: URL, init: RequestInit): Promise<Respon
 }
 
 export const fetchFake = vi.fn(async (input: string, init: RequestInit = {}) => {
-  if (input === `${HUB}/api/auth/oauth/token`) return json(200, { access_token: 'token' });
+  // The hub's service-token answer always carries `expires_in`, and mintServiceToken refuses one without it.
+  if (input === `${HUB}/api/auth/oauth/token`)
+    return json(200, { access_token: 'token', expires_in: 900 });
   if (input.startsWith(SIGNER)) {
     if (
       platform.failNext[0] === 'timeout' &&
@@ -466,6 +476,7 @@ export const COMMENT_V3_MIGRATIONS = [
   '20261210120000_comment_v3_mirror_changed_columns',
   '20270101120000_comment_v3_old_table_triggers_off',
   '20270102120000_comment_v3_teardown',
+  '20271114120000_comment_v3_metadata',
   '20271125130000_comment_v3_hidden_at',
 ];
 

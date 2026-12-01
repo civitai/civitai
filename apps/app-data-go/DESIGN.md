@@ -172,7 +172,8 @@ REST. The hub still verifies every token it is sent.
   (`app_data_block_exchanges_total{outcome="unverifiable"}`).
 
 **Once per block token.** The hub claims each block token's `jti` and refuses a second exchange of it
-as a replay, so `exchange.BlockCache` sits in front of the block exchange:
+as a replay, so `exchange.BlockCache` sits in front of the block exchange (and, with the shared cache
+on, the issued token is saved in valkey for a restarted process: [CACHE-DESIGN.md](CACHE-DESIGN.md)):
 
 - **Issued:** the token is handed to every stream of that block token (one per collection read)
   until it expires; concurrent opens share one call.
@@ -215,7 +216,10 @@ down for 30 s. Each block exchange is counted in
 `failed`, `spent`, `full`, `unverifiable`, `rate_limited`: a `429` or its hold; `error` is the hub's OAuth code for `refused` and
 `remembered`, or `local` for a token refused here, else `none`). Every outcome but `issued`, `reused`,
 `unverifiable` and a `local` refusal is logged with that code (those are counted only, so a flood or a
-JWKS outage is not a flood of log lines). Neither carries a token, user or app.
+JWKS outage is not a flood of log lines), and with what the read does instead (`read`): `rest` with
+`APP_DATA_WRITES` off, the fallback above; `refused` with it on, where no read has a REST fallback
+(WRITES-DESIGN.md, the cut-over private read and the shared read) and the read answers its refusal.
+Neither carries a token, user or app.
 
 **No wider than REST.** The site's document store reads a block token's own block, holds mature
 ratings to the token's ceiling, and refuses at once a token whose install was uninstalled, turned
@@ -387,8 +391,16 @@ upstream behind a relay holding back every stream's `Live`). The live-wait deadl
 against a slow snapshot:
 
 - a read waits at most `LIVE_WAIT_MS`, then reads REST (`not_live`);
-- a stream that has made one read give up is **stalled**: later reads go to REST at once (`stalled`);
-- a stall does not count as use, so a stalled stream closes at the idle TTL;
+- a stream that has made one read give up is **stalled**: a later read that has a REST fallback (or
+  the shadow's `source: none`) gets it at once (`stalled`);
+- a later read with no fallback (a cut-over read, the keyed get) waits for `Live` within its own
+  live wait, as the first read did, so a stream slower to warm up than one live wait still answers;
+  at most a fixed number of reads wait on one stalled stream at once, and any past it is refused
+  at once (`stalled`);
+- a stall, waiting or not, does not count as use, so a stream that never reaches `Live` closes at
+  the idle TTL;
+- `app_data_stream_open_seconds{stage}` times each open: the exchange, the subscribe call, the
+  snapshot (to `Live`) and the total;
 - a stream that reaches `Live` later serves normally;
 - `REST_MAX_INFLIGHT` bounds the REST load this shifts onto the site.
 
@@ -576,7 +588,9 @@ the stream cap binds; `app_data_block_exchanges_total` (the hub exchange rate); 
 
 ## Not built
 
-- Resuming a stream from its cursor (see "Token lifetime").
+- Resuming a stream from its cursor at its token's expiry (see "Token lifetime"). A private stream
+  is resumed from a saved snapshot across a restart, with the shared cache on
+  ([CACHE-DESIGN.md](CACHE-DESIGN.md), "The resume algorithm").
 - A block-token stream outliving its block token's one exchange (see "Block tokens": the next read
   is REST's).
 - Any write path (P3b; proposed in [WRITES-DESIGN.md](WRITES-DESIGN.md)), the app SDK serving side of P4 (a browser calling this service, which needs a

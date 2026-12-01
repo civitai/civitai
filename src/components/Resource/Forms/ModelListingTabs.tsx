@@ -24,7 +24,8 @@ import { useEffect, useState } from 'react';
 import { useFormContext, useFormState, useWatch } from 'react-hook-form';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { EdgeMedia2 } from '~/components/EdgeMedia/EdgeMedia';
-import { InputRTE, InputText } from '~/libs/form';
+import { InputRTE } from '~/libs/form/inputs/InputRTE';
+import { InputText } from '~/libs/form/inputs/InputText';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { SfwFaceCheckField, SfwFaceVerdict } from '~/server/services/model-sfw-face.service';
 import { MODEL_NAME_MAX_LENGTH } from '~/shared/constants/model-name.constants';
@@ -310,7 +311,7 @@ function ComListing({
           name="sfwDescription"
           label="Description"
           description="Leave it empty to show no description on civitai.com."
-          includeControls={['heading', 'formatting', 'list', 'link', 'media', 'colors']}
+          includeControls={['heading', 'formatting', 'list', 'link', 'media', 'colors', 'markdown']}
           editorSize="xl"
           placeholder="What does your model do, described for civitai.com?"
         />

@@ -76,7 +76,10 @@ import { kyselyOver } from '~/server/db/prisma-kysely';
 import { fromPrismaSql } from '~/server/db/prisma-sql-kysely';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { evictHomeBlocksForImages } from '~/server/services/home-block-cache.service';
-import { contestBannedAtSql, contestBannedSql } from '~/server/services/contest-ban';
+import {
+  participationBannedAtSql,
+  participationBannedSql,
+} from '~/server/services/participation-ban';
 import {
   onModelReviewsChanged,
   onStorySparkPostsHidden,
@@ -197,6 +200,7 @@ import {
   HiddenUsers,
 } from '~/server/services/user-preferences.service';
 import { clearUserEngagement } from '~/server/services/user-engagement';
+import { lockUserRow } from '~/server/services/user-row-lock';
 import { createCachedObject, fetchThroughCache } from '~/server/utils/cache-helpers';
 import { bustRatingTotalsCache } from '~/server/services/resourceReview.cache';
 import { syncReviewsOfMovedPosts } from '~/server/services/resourceReview.visibility';
@@ -208,7 +212,7 @@ import {
   throwNotFoundError,
 } from '~/server/utils/errorHandling';
 import { imageRemovalMode, PRIOR_INGESTION_KEY } from '~/server/utils/image-removal-mode';
-import { withoutGraceMarkersSql } from '~/server/common/image-visibility';
+import { csamBlockedSql, withoutGraceMarkersSql } from '~/server/common/image-visibility';
 import { generateKey, generateSecretHash } from '~/server/utils/key-generator';
 import { DEFAULT_PAGE_SIZE, getPagination, getPagingData } from '~/server/utils/pagination-helpers';
 import { invalidateSession, refreshSession } from '~/server/auth/session-invalidation';
@@ -260,6 +264,8 @@ import {
 } from '~/server/events/showcase-hat';
 import { asJsonbObject, asJsonbObjectSql } from '~/server/utils/jsonb-object';
 import { postHoldsHeldTextSql } from '~/server/services/post-text-hold';
+import { folderRowsWithoutNames } from '~/server/schema/profile-folders.schema';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 
 export const getUsersByIds = async (userIds: number[]) => {
   const users = await dbRead.user.findMany({
@@ -425,7 +431,7 @@ export const getUsers = async ({
   // `bannedAt` is an ISO-8601 UTC string, so the text sort is chronological; every row carries one
   // (checked against production).
   const orderBy = contestBanned
-    ? Prisma.sql`ORDER BY ${contestBannedAtSql} DESC`
+    ? Prisma.sql`ORDER BY ${participationBannedAtSql} DESC`
     : query
     ? Prisma.sql`ORDER BY LENGTH(username) ASC`
     : Prisma.empty;
@@ -452,7 +458,7 @@ export const getUsers = async ({
       }
       AND u."deletedAt" IS NULL
       AND u."id" != -1
-      AND ${contestBanned ? contestBannedSql : Prisma.sql`TRUE`}
+      AND ${contestBanned ? participationBannedSql() : Prisma.sql`TRUE`}
       ${orderBy}
       ${Prisma.raw(limit ? 'LIMIT ' + limit : '')}
   `;
@@ -572,6 +578,8 @@ export type ProfileClearSnapshot = {
     location: string | null;
     showcaseSections: Prisma.JsonValue;
     showcaseItems: Prisma.JsonValue;
+    folderRows: Prisma.JsonValue;
+    about: string | null;
   };
 };
 export type ProfileClearField = (typeof PROFILE_CLEAR_FIELDS)[number];
@@ -584,10 +592,12 @@ const PROFILE_CLEAR_SNAPSHOT_SELECT = {
   location: true,
   showcaseSections: true,
   showcaseItems: true,
+  folderRows: true,
+  about: true,
 } as const;
 
 /**
- * Mod-driven: clear the named public profile fields (location/bio/message/showcaseSections) on
+ * Mod-driven: clear the named public profile fields (location/bio/message/showcaseSections/folderRows/about) on
  * UserProfile. Throws on an empty list. No-op if no UserProfile row exists yet.
  *
  * Clearing bio/message also clears its SFW (civitai.com) override — otherwise the
@@ -627,7 +637,16 @@ export async function clearUserProfileFields({
     data.sfwMessageAddedAt = null;
   }
   if (fields.includes('showcaseSections')) data.showcaseSections = [];
+  if (fields.includes('about')) data.about = null;
   const updated = await dbWrite.$transaction(async (tx) => {
+    if (fields.includes('folderRows')) {
+      // Row names are the text; which folders the owner hid is not, so a clear keeps it.
+      const stored = await tx.userProfile.findUnique({
+        where: { userId },
+        select: { folderRows: true },
+      });
+      data.folderRows = folderRowsWithoutNames(stored?.folderRows);
+    }
     const { count } = await tx.userProfile.updateMany({ where: { userId }, data });
     if (count > 0)
       await trackModActivity(
@@ -2441,6 +2460,10 @@ export async function deleteBasicDataForUser(userId: number) {
   await userBasicCache.refresh(userId);
 }
 
+/**
+ * The cosmetics each user wears, for every surface that draws a user beside content (feeds, cards,
+ * search). A `SidebarBackground` is left out: only the profile page draws it, from its own read.
+ */
 export async function getCosmeticsForUsers(userIds: number[]) {
   const userCosmetics = await userCosmeticCache.fetch(userIds);
   const cosmeticIds = [
@@ -2450,10 +2473,12 @@ export async function getCosmeticsForUsers(userIds: number[]) {
   return Object.fromEntries(
     Object.values(userCosmetics).map((x) => [
       x.userId,
-      x.cosmetics.map((y) => ({
-        ...y,
-        cosmetic: cosmetics[y.cosmeticId],
-      })),
+      x.cosmetics
+        .map((y) => ({
+          ...y,
+          cosmetic: cosmetics[y.cosmeticId],
+        }))
+        .filter((y) => y.cosmetic?.type !== CosmeticType.SidebarBackground),
     ])
   );
 }
@@ -3043,7 +3068,7 @@ export async function blockBannedUserImages(userId: number) {
       "nsfwLevel" = CASE WHEN ingestion = 'Blocked'::"ImageIngestionStatus" THEN "nsfwLevel"
         ELSE ${NsfwLevel.Blocked} END,
       "blockedFor" = CASE
-        WHEN ingestion = 'Blocked'::"ImageIngestionStatus" OR "blockedFor" = ${BlockedReason.CSAM}
+        WHEN ingestion = 'Blocked'::"ImageIngestionStatus" OR ${csamBlockedSql()}
         THEN "blockedFor" ELSE ${BlockedReason.Moderated} END,
       "metadata" = ${withoutGraceMarkersSql()},
       "updatedAt" = NOW()
@@ -3158,7 +3183,7 @@ export const toggleBan = async ({
   banActivity?: string;
 }) => {
   // Get user with username for search index deletion
-  const select = { bannedAt: true, meta: true, username: true, email: true } as const;
+  const select = { bannedAt: true, username: true, email: true } as const;
   // The primary decides the direction: a replica behind the last ban or unban would reverse it, or
   // ban twice and run the ban's side effects again.
   const user = await dbWrite.user.findUnique({ where: { id }, select });
@@ -3166,40 +3191,37 @@ export const toggleBan = async ({
   if (onlyBan && user.bannedAt) throw new AlreadyBannedError(id);
   if (setTo === !!user.bannedAt) return unchangedUser(id);
 
-  const userMeta = (user.meta ?? {}) as UserMeta;
   const bannedAt = force ? null : user.bannedAt;
   // Never banned; an unban stays open so a ban from before this guard can still be lifted.
   if (!bannedAt && isFeedbackCaptureOwner(id))
     throw throwBadRequestError(FEEDBACK_CAPTURE_OWNER_REFUSAL);
 
-  const updatedMeta = bannedAt
-    ? {
-        ...(userMeta ?? {}),
-        banDetails: undefined,
-      }
-    : {
-        ...(userMeta ?? {}),
-        banDetails: {
-          reasonCode,
-          detailsInternal,
-          detailsExternal,
-        },
-        tokenRevocation: undefined,
-      };
+  const updatedUser = await dbWrite.$transaction(async (tx) => {
+    // Only the meta comes from under the lock; the direction is the read above.
+    await lockUserRow(tx, id);
+    const locked = await tx.user.findUnique({ where: { id }, select: { meta: true } });
+    if (!locked) throw throwNotFoundError(`No user with id ${id}`);
+    const userMeta = (locked.meta ?? {}) as UserMeta;
+    const meta = bannedAt
+      ? { ...userMeta, banDetails: undefined }
+      : {
+          ...userMeta,
+          banDetails: { reasonCode, detailsInternal, detailsExternal },
+          tokenRevocation: undefined,
+        };
+    const data = { bannedAt: bannedAt ? null : new Date(), meta };
+    if (!onlyBan) return tx.user.update({ where: { id }, data, omit: { subscriptionId: true } });
 
-  const data = { bannedAt: bannedAt ? null : new Date(), meta: updatedMeta };
-  const updatedUser = onlyBan
-    ? await dbWrite.$transaction(async (tx) => {
-        const { count } = await tx.user.updateMany({ where: { id, bannedAt: null }, data });
-        if (!count) throw new AlreadyBannedError(id);
-        if (banActivity) {
-          await tx.modActivity.create({
-            data: { userId, entityType: 'user', entityId: id, activity: banActivity },
-          });
-        }
-        return tx.user.findUniqueOrThrow({ where: { id }, omit: { subscriptionId: true } });
-      })
-    : await updateUserById({ id, data, updateSource: 'toggleBan' });
+    const { count } = await tx.user.updateMany({ where: { id, bannedAt: null }, data });
+    if (!count) throw new AlreadyBannedError(id);
+    if (banActivity) {
+      await tx.modActivity.create({
+        data: { userId, entityType: 'user', entityId: id, activity: banActivity },
+      });
+    }
+    return tx.user.findUniqueOrThrow({ where: { id }, omit: { subscriptionId: true } });
+  });
+  if (!onlyBan) userUpdateCounter?.inc({ location: 'user.service:updateUserById:toggleBan' });
   void syncOwnerEventHats(id);
   void syncEventRosterMember(id);
   void (bannedAt ? onStorySparkPostsRestored : onStorySparkPostsHidden)({ authorId: id });
@@ -3522,43 +3544,6 @@ export const getBanContentPreview = async ({ userId }: { userId: number }) => {
   return { imageCount, modelCount };
 };
 
-export const toggleContestBan = async ({
-  id,
-  detailsInternal,
-  setTo,
-}: ToggleBanUser & { userId: number; isModerator?: boolean; force?: boolean }) => {
-  // From the primary: the direction, and the whole meta written back, must not come from a stale read.
-  const user = await getUserById({ id, select: { meta: true }, db: dbWrite });
-  if (!user) throw throwNotFoundError(`No user with id ${id}`);
-
-  const userMeta = (user.meta ?? {}) as UserMeta;
-  const bannedAt = userMeta.contestBanDetails?.bannedAt;
-  if (setTo === !!bannedAt) return unchangedUser(id);
-
-  const updatedMeta = bannedAt
-    ? {
-        ...(userMeta ?? {}),
-        contestBanDetails: undefined,
-      }
-    : {
-        ...(userMeta ?? {}),
-        contestBanDetails: {
-          bannedAt: new Date(),
-          detailsInternal,
-        },
-      };
-
-  const updatedUser = await updateUserById({
-    id,
-    data: { meta: updatedMeta },
-    updateSource: 'toggleContestBan',
-  });
-
-  await refreshSession(id, { caller: 'ban' });
-
-  return { ...updatedUser, changed: true };
-};
-
 export const toggleUserArticleEngagement = async ({
   type,
   articleId,
@@ -3726,6 +3711,7 @@ export const toggleBookmarked = async ({
       ids: [entityId],
       userId,
       isModerator,
+      ownerView: false,
     });
     // Race #2: the collection item is guarded by prod-only partial unique indexes
     // (`CollectionItem_model UNIQUE (collectionId, modelId) WHERE modelId IS NOT NULL`, and the
@@ -4161,7 +4147,7 @@ export const getUserBookmarkCollections = async ({ userId }: { userId: number })
 };
 
 export const getUserPurchasedRewards = async ({ userId }: { userId: number }) => {
-  return dbRead.userPurchasedRewards.findMany({
+  const purchases = await dbRead.userPurchasedRewards.findMany({
     where: { userId },
     select: {
       code: true,
@@ -4171,6 +4157,13 @@ export const getUserPurchasedRewards = async ({ userId }: { userId: number }) =>
       },
     },
   });
+  return purchases.map(({ purchasableReward: reward, ...purchase }) => ({
+    ...purchase,
+    purchasableReward: reward && {
+      ...reward,
+      coverImage: reward.coverImage && imageForViewer(reward.coverImage, false),
+    },
+  }));
 };
 
 export async function amIBlockedByUser({

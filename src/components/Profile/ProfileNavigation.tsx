@@ -7,9 +7,13 @@ import {
   IconBookmark,
   IconCategory,
   IconCube,
+  IconFolder,
+  IconId,
   IconLayoutList,
+  IconMusic,
   IconPencilMinus,
   IconPhoto,
+  IconSettings,
   IconShoppingBag,
   IconSticker,
   IconTrophy,
@@ -17,7 +21,14 @@ import {
 } from '@tabler/icons-react';
 import { useRouter } from 'next/router';
 import { useProfileAchievements } from '~/components/CreatorJourney/useProfileAchievements';
+import { openDialog } from '~/components/Dialog/openDialog';
+import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { canShowProfileAppsTab } from '~/components/Profile/profile-apps-tab';
+import {
+  applyHiddenProfileTabs,
+  isProfileHideableTab,
+} from '~/components/Profile/profile-hidden-tabs';
+import type { ProfileHiddenTabsModalProps } from '~/components/Profile/ProfileHiddenTabsModal';
 import { trpc } from '~/utils/trpc';
 import type { DataItem } from '~/components/HomeContentToggle/HomeStyleSegmentedControl';
 import { HomeStyleSegmentedControl } from '~/components/HomeContentToggle/HomeStyleSegmentedControl';
@@ -25,7 +36,11 @@ import homeStyleClasses from '~/components/HomeContentToggle/HomeStyleSegmentedC
 import { useCurrentUserSettings } from '~/components/UserSettings/hooks';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import type { PrivacySettingsSchema } from '~/server/schema/user-profile.schema';
 import { getDisplayName, postgresSlugify } from '~/utils/string-helpers';
+
+const openProfileHiddenTabs = (props: ProfileHiddenTabsModalProps) =>
+  openDialog(() => import('~/components/Profile/ProfileHiddenTabsModal'), props);
 
 type ProfileNavigationProps = {
   username: string;
@@ -50,7 +65,10 @@ export const ProfileNavigation = ({ username }: ProfileNavigationProps) => {
   const { data: user, isLoading: userLoading } = trpc.userProfile.get.useQuery({ username });
   const { count: achievementCount } = useProfileAchievements(user?.id);
 
-  const activePath = router.pathname.split('/').pop() || overviewPath;
+  // A folder's own page sits under the Folders tab.
+  const activePath = router.pathname.includes('/folders')
+    ? 'folders'
+    : router.pathname.split('/').pop() || overviewPath;
   const baseUrl = `/user/${username}`;
 
   const opts: Record<string, DataItem> = {
@@ -58,6 +76,18 @@ export const ProfileNavigation = ({ username }: ProfileNavigationProps) => {
       url: `${baseUrl}/`,
       icon: (props) => <IconAssembly {...props} />,
       label: 'Overview',
+    },
+    folders: {
+      url: `${baseUrl}/folders`,
+      icon: (props) => <IconFolder {...props} />,
+      label: 'Folders',
+      disabled: !features.profileRedesign || !features.profileFolders,
+    },
+    about: {
+      url: `${baseUrl}/about`,
+      icon: (props) => <IconId {...props} />,
+      label: 'About',
+      disabled: !features.profileRedesign,
     },
     models: {
       url: `${baseUrl}/models`,
@@ -82,6 +112,12 @@ export const ProfileNavigation = ({ username }: ProfileNavigationProps) => {
       icon: (props) => <IconVideo {...props} />,
       count: userOverview?.videoCount ?? 0,
       disabled: !!user?.bannedAt,
+    },
+    music: {
+      url: `${baseUrl}/music`,
+      icon: (props) => <IconMusic {...props} />,
+      count: userOverview?.audioCount ?? 0,
+      disabled: !features.music || !!user?.bannedAt,
     },
     '3d-models': {
       url: `${baseUrl}/3d-models`,
@@ -154,13 +190,64 @@ export const ProfileNavigation = ({ username }: ProfileNavigationProps) => {
     },
   };
 
-  return (
+  const privacySettings = user?.profile?.privacySettings as
+    | PrivacySettingsSchema
+    | null
+    | undefined;
+  const tabs = applyHiddenProfileTabs(opts, {
+    hiddenTabs: privacySettings?.hiddenTabs,
+    // The owner sees their tabs as visitors do, and unhides them from the gear.
+    viewerSeesAll: !!isModerator,
+    enabled: !!features.profileRedesign,
+  });
+
+  const segmentedControl = (
     <HomeStyleSegmentedControl
-      data={opts}
+      data={tabs}
       value={activePath}
       // The user decides which tabs exist, so the row waits for it too before picking its density.
       loading={isInitialLoading || isRefetching || userLoading}
       keepLabels={settings.navigation?.keepProfileLabels}
     />
   );
+
+  if (!features.profileRedesign || !isProfileOwner || !user) return segmentedControl;
+
+  // Only the tabs this profile shows for other reasons; hiding one that never renders means nothing.
+  const hideableTabs = Object.entries(opts).flatMap(([key, tab]) =>
+    isProfileHideableTab(key) && !tab.disabled
+      ? [{ key, label: tab.label ?? getDisplayName(key) }]
+      : []
+  );
+
+  return (
+    <div className="flex items-start gap-1 pr-2">
+      <div className="min-w-0 flex-1">{segmentedControl}</div>
+      <LegacyActionIcon
+        size={32}
+        radius="xl"
+        variant="subtle"
+        // The main nav gear's colour (SubNavSettingsButton), level with the pills' top padding.
+        c="var(--mantine-color-bright)"
+        className="mt-1 shrink-0"
+        aria-label="Choose profile tabs"
+        onClick={() =>
+          openProfileHiddenTabs({
+            userId: user.id,
+            username,
+            privacySettings,
+            tabs: hideableTabs,
+          })
+        }
+      >
+        <IconSettings size={16} />
+      </LegacyActionIcon>
+    </div>
+  );
+};
+
+/** The tabs in the site's sub-navigation; with the redesign they render under the banner instead. */
+export const SubnavProfileNavigation = ({ username }: ProfileNavigationProps) => {
+  const features = useFeatureFlags();
+  return features.profileRedesign ? null : <ProfileNavigation username={username} />;
 };

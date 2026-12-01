@@ -667,6 +667,47 @@ describe('POST /api/v1/blocks/submit-version (token auth)', () => {
     expect(res._getJSONData()).toEqual({ message: refusal.message, storageHookErrors: problems });
   });
 
+  it('🔴 a stored-manifest extension refusal returns the structured storageExtendsErrors', async () => {
+    const { StorageExtendsRefusal } = await import('~/server/services/apps/storage-extends');
+    const problems = [{ collection: 'notes', reason: 'extends_not_exportable' as const }];
+    const refusal = new StorageExtendsRefusal(problems, ['notes is not exportable']);
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    mockSubmitVersion.mockRejectedValueOnce(refusal);
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer key' },
+      body: goodBody,
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(400);
+    expect(res._getJSONData()).toEqual({
+      message: 'storage extends: notes is not exportable',
+      storageExtendsErrors: [{ collection: 'notes', reason: 'extends_not_exportable' }],
+    });
+  });
+
+  it('🔴 an extension the manifest validator refused returns storageExtendsErrors beside manifestErrors', async () => {
+    const { ManifestValidationRefusal } = await import(
+      '~/server/services/blocks/manifest-submit-validation'
+    );
+    const refusal = new ManifestValidationRefusal(
+      ['storage.collections.notes.extends is not available yet'],
+      [{ collection: 'notes', reason: 'extends_not_available' }]
+    );
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    mockSubmitVersion.mockRejectedValueOnce(refusal);
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer key' },
+      body: goodBody,
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(400);
+    expect(res._getJSONData()).toEqual({
+      message: 'Invalid manifest: storage.collections.notes.extends is not available yet',
+      manifestErrors: ['storage.collections.notes.extends is not available yet'],
+      storageExtendsErrors: [{ collection: 'notes', reason: 'extends_not_available' }],
+    });
+  });
+
   it('🔴 a module-graph refusal returns 400 with the structured moduleGraphErrors', async () => {
     const { ModuleGraphRefusal } = await import('~/server/services/blocks/bundle-module-graph');
     const problems = [
@@ -713,6 +754,20 @@ describe('POST /api/v1/blocks/submit-version (token auth)', () => {
     const callArg = mockSubmitVersion.mock.calls[0][0];
     expect(callArg.sourceCommit).toBe('4f3a9c2e17b06d85fa1c39e470b28d6ac519e0f3');
     expect(callArg.sourceDirty).toBe(true);
+  });
+
+  it('passes sdkFloorOverride through to the service verbatim', async () => {
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    const sdkFloorOverride = [{ package: '@civitai/sdk', installed: '0.29.4', minimum: '0.40.1' }];
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer good-key' },
+      body: { ...goodBody, sdkFloorOverride },
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(200);
+    expect(mockSubmitVersion.mock.calls[0][0].sdkFloorOverride).toEqual([
+      { package: '@civitai/sdk', installed: '0.29.4', minimum: '0.40.1' },
+    ]);
   });
 
   it('passes sourceDirty:false through as FALSE, not as absent', async () => {
@@ -954,5 +1009,51 @@ describe('/api/v1/blocks/submit-version under bearer-scope-tighten', () => {
     });
     await handler(req as never, res as never);
     expect(res._getStatusCode()).toBe(200);
+  });
+});
+
+describe('POST /api/v1/blocks/submit-version — staff platform updates', () => {
+  beforeEach(() => {
+    // The bearer-scope-tighten block above leaves its variant set; this one runs with it off.
+    mockFliptVariant.mockReset();
+  });
+
+  it('🔴 a bundle missing an unshipped update answers 409 platform_update_missing with the updates', async () => {
+    const { PlatformUpdateMissingRefusal } = await import(
+      '~/server/services/blocks/platform-update-bundle-check'
+    );
+    const missing = [
+      {
+        id: 'apu_1',
+        reason: 'Fix the deprecated SDK call',
+        by: 'mod-jane',
+        paths: ['src/a.ts'],
+        commitSha: 'c'.repeat(40),
+        baseCommitSha: 'a'.repeat(40),
+      },
+    ];
+    const refusal = new PlatformUpdateMissingRefusal(missing);
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    mockSubmitVersion.mockRejectedValueOnce(refusal);
+    const { req, res } = createMocks({ headers: { authorization: 'Bearer key' }, body: goodBody });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(409);
+    expect(res._getJSONData()).toEqual({
+      message: refusal.message,
+      code: 'platform_update_missing',
+      // The owner reads the official sender, never the staff member's username.
+      details: { updates: [{ ...missing[0], by: 'CivitaiOfficial (App Assistant)' }] },
+    });
+  });
+
+  it('passes the CLI’s allowUnmergedPlatformUpdate through to the service', async () => {
+    mockGetSession.mockResolvedValueOnce(MOD_SESSION);
+    const { req, res } = createMocks({
+      headers: { authorization: 'Bearer key' },
+      body: { ...goodBody, allowUnmergedPlatformUpdate: true },
+    });
+    await handler(req as never, res as never);
+    expect(res._getStatusCode()).toBe(200);
+    expect(mockSubmitVersion.mock.calls[0][0].allowUnmergedPlatformUpdate).toBe(true);
   });
 });

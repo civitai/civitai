@@ -1,9 +1,17 @@
 import { globSync, readFileSync, statSync } from 'fs';
 import path from 'path';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PGlite } from '@electric-sql/pglite';
+import { Prisma } from '@prisma/client';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
+import {
+  CSAM_LINK_TABLES_SQL,
+  WITHHELD_TABLES_SQL,
+} from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 import type * as Caches from '~/server/redis/caches';
 import type * as ReDerive from '~/server/services/blocks/app-listing-rating-rederive.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { NsfwLevel } from '~/server/common/enums';
 
 // Which writes of an image's level reach the store-listing rating re-derive: a moderator's
@@ -72,7 +80,8 @@ vi.mock('~/server/games/new-order/utils', async (importOriginal) => {
   };
 });
 
-const { updateImageNsfwLevel } = await import('../image.service');
+const { updateImageNsfwLevel, setImagesNsfwLevel } = await import('../image.service');
+const { setSongReRater } = await import('../audio-scan/song-rating');
 
 const IMAGE_ID = 7301;
 const MOD = 9001;
@@ -97,6 +106,7 @@ beforeEach(() => {
 describe('updateImageNsfwLevel → listing rating re-derive', () => {
   it('a moderator’s re-rate hands the hook the image, its PREVIOUS level and the moderator', async () => {
     const level = await updateImageNsfwLevel({
+      csamReview: true,
       id: IMAGE_ID,
       nsfwLevel: NsfwLevel.PG13,
       userId: MOD,
@@ -117,7 +127,9 @@ describe('updateImageNsfwLevel → listing rating re-derive', () => {
   });
 
   it('a Knights consensus locks through the moderator branch but does not reach the hook', async () => {
+    dbMock.dbWrite.$executeRaw.mockResolvedValue(1);
     await updateImageNsfwLevel({
+      csamReview: true,
       id: IMAGE_ID,
       nsfwLevel: NsfwLevel.PG13,
       userId: MOD,
@@ -125,7 +137,11 @@ describe('updateImageNsfwLevel → listing rating re-derive', () => {
       activity: 'setNsfwLevelKono',
     } as never);
 
-    expect(dbMock.dbWrite.image.update).toHaveBeenCalledTimes(1);
+    expect(
+      dbMock.dbWrite.$executeRaw.mock.calls.filter((call) =>
+        (call[0] as unknown as string[]).join('?').includes('UPDATE "Image" i')
+      )
+    ).toHaveLength(1);
     expect(reDerive).not.toHaveBeenCalled();
   });
 
@@ -137,6 +153,7 @@ describe('updateImageNsfwLevel → listing rating re-derive', () => {
     } as never);
 
     await updateImageNsfwLevel({
+      csamReview: true,
       id: IMAGE_ID,
       nsfwLevel: NsfwLevel.PG13,
       userId: USER,
@@ -156,6 +173,7 @@ describe('updateImageNsfwLevel → version showcase cache', () => {
     } as never);
 
     await updateImageNsfwLevel({
+      csamReview: true,
       id: IMAGE_ID,
       nsfwLevel: NsfwLevel.X,
       userId: MOD,
@@ -170,6 +188,7 @@ describe('updateImageNsfwLevel → version showcase cache', () => {
 
   it('an image with no post has no showcase to refresh', async () => {
     await updateImageNsfwLevel({
+      csamReview: true,
       id: IMAGE_ID,
       nsfwLevel: NsfwLevel.X,
       userId: MOD,
@@ -177,6 +196,55 @@ describe('updateImageNsfwLevel → version showcase cache', () => {
     } as never);
 
     expect(bustCachesForPosts).not.toHaveBeenCalled();
+  });
+});
+
+// A song's level includes its own cover's (docs/features/music.md "A song's rating").
+describe('updateImageNsfwLevel → the song a cover belongs to', () => {
+  const rerate = vi.fn<(songId: number) => Promise<void>>(async () => undefined);
+  const SONG = 7302;
+
+  beforeEach(() => {
+    setSongReRater(rerate);
+    dbMock.dbWrite.track.findUnique.mockResolvedValue({ imageId: SONG } as never);
+  });
+
+  it.each([
+    ['a moderator', undefined],
+    ['a Knights consensus', 'setNsfwLevelKono'],
+  ])('re-rates the song when %s rates its own cover', async (_, activity) => {
+    await updateImageNsfwLevel({
+      csamReview: true,
+      id: IMAGE_ID,
+      nsfwLevel: NsfwLevel.X,
+      userId: MOD,
+      isModerator: true,
+      activity,
+    } as never);
+
+    expect(dbMock.dbWrite.track.findUnique).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { coverImageId: IMAGE_ID } })
+    );
+    expect(rerate).toHaveBeenCalledTimes(1);
+    expect(rerate).toHaveBeenCalledWith(SONG);
+  });
+
+  it('leaves songs alone for an image in a post, which is no song cover', async () => {
+    dbMock.dbWrite.image.findUnique.mockResolvedValue({
+      metadata: {},
+      postId: 55,
+      nsfwLevel: NsfwLevel.PG,
+    } as never);
+
+    await updateImageNsfwLevel({
+      csamReview: true,
+      id: IMAGE_ID,
+      nsfwLevel: NsfwLevel.X,
+      userId: MOD,
+      isModerator: true,
+    } as never);
+
+    expect(rerate).not.toHaveBeenCalled();
   });
 });
 
@@ -198,5 +266,221 @@ describe('who can move a listing rating by re-rating an image', () => {
       'src/server/services/blocks/app-listing-rating-rederive.service.ts',
       'src/server/services/image.service.ts',
     ]);
+  });
+});
+
+describe("policy: a rating write doesn't move a blocked row's level; re-blocking to 32 is allowed", () => {
+  type Row = { ingestion: string; nsfwLevel: number; blockedFor: string | null };
+  const MARKED: [string, Row][] = [
+    ['ingestion Blocked', { ingestion: 'Blocked', nsfwLevel: NsfwLevel.R, blockedFor: null }],
+    ['the Blocked level', { ingestion: 'Scanned', nsfwLevel: NsfwLevel.Blocked, blockedFor: null }],
+    ['a block reason', { ingestion: 'Error', nsfwLevel: NsfwLevel.R, blockedFor: 'moderated' }],
+  ];
+  const CLEAN: Row = { ingestion: 'Scanned', nsfwLevel: NsfwLevel.R, blockedFor: null };
+
+  describe('a moderator rating (the mod api-route and image.controller)', () => {
+    // Evaluates the Prisma where the write sends against the row, as the database would.
+    const matches = (row: Row & { id: number }, where: Record<string, unknown>): boolean =>
+      Object.entries(where).every(([key, cond]) => {
+        const value = row[key as keyof typeof row];
+        if (cond && typeof cond === 'object' && 'not' in cond)
+          return value !== (cond as { not: unknown }).not;
+        return value === cond;
+      });
+    const seed = (row: Row) => {
+      dbMock.dbWrite.image.findUnique.mockResolvedValue({
+        metadata: {},
+        postId: null,
+        nsfwLevel: row.nsfwLevel,
+      } as never);
+      dbMock.dbWrite.image.update.mockImplementation((async ({ where }: { where: never }) => {
+        if (!matches({ id: IMAGE_ID, ...row }, where))
+          throw new Prisma.PrismaClientKnownRequestError('No record was found for an update.', {
+            code: 'P2025',
+            clientVersion: 'test',
+          });
+        return {};
+      }) as never);
+    };
+    const rate = (nsfwLevel: number, skipBlocked?: boolean) =>
+      updateImageNsfwLevel({
+        csamReview: true,
+        id: IMAGE_ID,
+        nsfwLevel,
+        userId: MOD,
+        isModerator: true,
+        skipBlocked,
+      } as never);
+
+    it.each(MARKED)('is refused when the row carries %s', async (_, row) => {
+      seed(row);
+
+      await expect(rate(NsfwLevel.PG13)).rejects.toThrow('This image is blocked');
+      expect(reDerive).not.toHaveBeenCalled();
+    });
+
+    it.each(MARKED)(
+      "is skipped for a moderator's Knights vote when the row carries %s",
+      async (_, row) => {
+        seed(row);
+
+        await expect(rate(NsfwLevel.PG13, true)).resolves.toBe(row.nsfwLevel);
+        expect(reDerive).not.toHaveBeenCalled();
+      }
+    );
+
+    it('re-blocking it to 32 is written', async () => {
+      seed(MARKED[0][1]);
+
+      await expect(rate(NsfwLevel.Blocked)).resolves.toBe(NsfwLevel.Blocked);
+    });
+
+    it('control: an unmarked row takes the rating', async () => {
+      seed(CLEAN);
+
+      await expect(rate(NsfwLevel.PG13)).resolves.toBe(NsfwLevel.PG13);
+    });
+  });
+
+  describe('a batch of moderator ratings (the image.setNsfwLevel endpoint)', () => {
+    const BLOCKED_ID = IMAGE_ID + 1;
+    const rows = [
+      { id: IMAGE_ID, ...CLEAN },
+      { id: BLOCKED_ID, ...MARKED[1][1] },
+      { id: IMAGE_ID + 2, ...CLEAN },
+    ];
+    beforeEach(() => {
+      dbMock.dbWrite.image.findMany.mockResolvedValue(rows as never);
+    });
+    const rateAll = (nsfwLevel: number) =>
+      setImagesNsfwLevel({
+        items: rows.map((row) => ({ imageId: row.id, nsfwLevel })),
+        userId: MOD,
+        csamReview: true,
+      });
+
+    it('refuses the whole batch before any write, naming the blocked image', async () => {
+      await expect(rateAll(NsfwLevel.PG13)).rejects.toThrow(`Nothing was changed: ${BLOCKED_ID}.`);
+      expect(dbMock.dbWrite.image.update).not.toHaveBeenCalled();
+      expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+    });
+
+    // A block that lands after the batch's check: the write's own guard refuses that item.
+    it('a block landing mid-batch names the refused image and the ones already written', async () => {
+      dbMock.dbWrite.image.findMany.mockResolvedValue(
+        rows.map((row) => ({ ...row, ...CLEAN })) as never
+      );
+      dbMock.dbWrite.image.update.mockResolvedValueOnce({} as never).mockRejectedValueOnce(
+        new Prisma.PrismaClientKnownRequestError('No record was found for an update.', {
+          code: 'P2025',
+          clientVersion: 'test',
+        })
+      );
+
+      await expect(rateAll(NsfwLevel.PG13)).rejects.toThrow(
+        `Image ${BLOCKED_ID} is blocked: lift the block before rating it. Already rated: ${IMAGE_ID}.`
+      );
+      expect(dbMock.dbWrite.image.update).toHaveBeenCalledTimes(2);
+    });
+
+    it('re-blocking the batch to 32 is not refused', async () => {
+      await expect(rateAll(NsfwLevel.Blocked)).resolves.toEqual(rows.map((row) => row.id));
+    });
+  });
+
+  // The consensus guard is raw SQL, run here on PGlite.
+  describe('a Knights consensus', () => {
+    let pg: PGlite;
+    beforeAll(async () => {
+      pg = new PGlite();
+      await pg.exec(CSAM_LINK_TABLES_SQL);
+      await pg.exec(`
+        CREATE TYPE "ImageIngestionStatus" AS ENUM
+          ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
+        CREATE TYPE "MediaType" AS ENUM ('image', 'video', 'audio');
+        CREATE TABLE "Image" (
+          id int PRIMARY KEY, url text NOT NULL DEFAULT 'key', type "MediaType" NOT NULL DEFAULT 'image',
+          "mimeType" text, ingestion "ImageIngestionStatus" NOT NULL, "needsReview" text,
+          "blockedFor" text, minor boolean NOT NULL DEFAULT false, "nsfwLevel" int NOT NULL,
+          "userId" int NOT NULL DEFAULT 7, "acceptableMinor" boolean NOT NULL DEFAULT false,
+          "pHash" bigint, "postId" int, metadata jsonb, "nsfwLevelLocked" boolean NOT NULL DEFAULT false,
+          "updatedAt" timestamp
+        );
+        ${WITHHELD_TABLES_SQL}
+        CREATE TABLE "ModActivity" ("userId" int, "entityType" text, activity text, "entityId" int);
+      `);
+    });
+    afterAll(() => pg.close());
+    beforeEach(async () => {
+      await pg.exec(`TRUNCATE "Image"`);
+      const raw = pgliteRaw(pg);
+      dbMock.dbWrite.$executeRaw.mockImplementation(raw.executeRaw as never);
+      dbMock.dbWrite.$queryRaw.mockImplementation(raw.queryRaw as never);
+    });
+    const seed = async (row: Row) => {
+      await pg.query(
+        `INSERT INTO "Image" (id, ingestion, "nsfwLevel", "blockedFor") VALUES ($1, $2, $3, $4)`,
+        [IMAGE_ID, row.ingestion, row.nsfwLevel, row.blockedFor]
+      );
+      dbMock.dbWrite.image.findUnique.mockResolvedValue({
+        metadata: {},
+        postId: null,
+        ...row,
+      } as never);
+    };
+    const level = async () =>
+      (
+        await pg.query<{ nsfwLevel: number }>(`SELECT "nsfwLevel" FROM "Image" WHERE id = $1`, [
+          IMAGE_ID,
+        ])
+      ).rows[0].nsfwLevel;
+    const consensus = (nsfwLevel: number) =>
+      updateImageNsfwLevel({
+        id: IMAGE_ID,
+        nsfwLevel,
+        userId: MOD,
+        isModerator: true,
+        activity: 'setNsfwLevelKono',
+      } as never);
+
+    it.each(MARKED)(
+      'is skipped without throwing when the row carries %s, and returns the level it kept',
+      async (_, row) => {
+        await seed(row);
+
+        await expect(consensus(NsfwLevel.PG13)).resolves.toBe(row.nsfwLevel);
+        expect(await level()).toBe(row.nsfwLevel);
+        expect(
+          loggingMock.logToAxiom.mock.calls.filter(
+            ([e]) => (e as { name?: string })?.name === 'rating-write-skipped-blocked'
+          )
+        ).toEqual([
+          [
+            {
+              type: 'info',
+              name: 'rating-write-skipped-blocked',
+              imageId: IMAGE_ID,
+              source: 'kono-consensus',
+            },
+          ],
+        ]);
+      }
+    );
+
+    it('re-blocking it to 32 is written', async () => {
+      await seed(MARKED[0][1]);
+
+      await consensus(NsfwLevel.Blocked);
+
+      expect(await level()).toBe(NsfwLevel.Blocked);
+    });
+
+    it('control: an unmarked row takes the consensus', async () => {
+      await seed(CLEAN);
+
+      await consensus(NsfwLevel.PG13);
+
+      expect(await level()).toBe(NsfwLevel.PG13);
+    });
   });
 });

@@ -132,6 +132,10 @@ export default AuthedEndpoint(
         // stays absent; the service must not invent a value.
         sourceCommit: parsed.data.sourceCommit,
         sourceDirty: parsed.data.sourceDirty,
+        sdkFloorOverride: parsed.data.sdkFloorOverride,
+        // `--allow-unmerged-platform-update`: queue a bundle that lacks an unshipped staff platform
+        // update (recorded for the moderator); absent, such a bundle is refused 409.
+        allowUnmergedPlatformUpdate: parsed.data.allowUnmergedPlatformUpdate,
         // GitHub Actions OIDC token: dropped here unless `app-blocks-oidc-verified-submit` is on
         // for this submitter, so with the flag off it is never verified or stored.
         // (The verifier module is loaded only when a token was sent.)
@@ -165,6 +169,15 @@ export default AuthedEndpoint(
         res.status(403).json({ message: err.message });
         return;
       }
+      // A bundle that lacks a staff platform update no approved version has shipped, sent without
+      // the override: 409, with each update (id, reason, by, paths) for the client to show.
+      const { isPlatformUpdateMissingRefusal } = await import(
+        '~/server/services/blocks/platform-update-bundle-check'
+      );
+      if (isPlatformUpdateMissingRefusal(err)) {
+        res.status(err.status).json({ message: err.message, code: err.code, details: err.details });
+        return;
+      }
       // A GitHub Actions OIDC token that failed verification: 400 (fix the pipeline) or 503 (GitHub's
       // keys or the replay store did not answer; re-run). The message never contains the token.
       const { isGithubActionsOidcRefusal } = await import(
@@ -183,14 +196,17 @@ export default AuthedEndpoint(
         { isStorageHookRefusal },
         { isManifestValidationRefusal },
         { isModuleGraphRefusal },
+        { storageExtendsErrorsOf },
       ] = await Promise.all([
         import('~/server/services/apps/storage-schema-migrations'),
         import('~/server/services/apps/storage-hooks'),
         import('~/server/services/blocks/manifest-submit-validation'),
         import('~/server/services/blocks/bundle-module-graph'),
+        import('~/server/services/apps/storage-extends'),
       ]);
       // A schema-migration refusal also carries the structured list (collection, pointer,
       // keyword, old → new) so a client can show each breaking change.
+      const storageExtendsErrors = storageExtendsErrorsOf(err);
       res.status(400).json({
         message: (err as Error).message,
         ...(isStorageMigrationRefusal(err) ? { storageBreakingChanges: err.breaking } : {}),
@@ -200,6 +216,9 @@ export default AuthedEndpoint(
         ...(isManifestValidationRefusal(err) ? { manifestErrors: err.errors } : {}),
         // A module-graph refusal carries every import that would not load (importer, specifier).
         ...(isModuleGraphRefusal(err) ? { moduleGraphErrors: err.problems } : {}),
+        // An extension refusal carries one entry per refused `extends` (collection, reason), whether
+        // the manifest validator or the stored-manifest check refused it.
+        ...(storageExtendsErrors ? { storageExtendsErrors } : {}),
       });
     }
   },

@@ -6,6 +6,7 @@ import {
   createBuzzTransaction,
   getMultiAccountTransactionsByPrefix,
 } from '~/server/services/buzz.service';
+import { creatorIsRestricted } from '~/server/services/creator-restriction';
 import { getBlockedPairIds } from '~/server/services/user-preferences.service';
 import { getBuzzApiStatus } from '~/server/utils/buzz-error';
 import { throwBadRequestError, withRetries } from '~/server/utils/errorHandling';
@@ -39,8 +40,6 @@ export async function assertCreatorBoxSellable({
   if (isPack) throw throwBadRequestError(NOT_AVAILABLE);
   // The payout is paid in the colour charged, and Blue would need the shelf's proration.
   if (buzzType === 'blue') throw throwBadRequestError(NOT_AVAILABLE);
-  // A call-site import: that module imports the box service, which imports this one.
-  const { creatorIsRestricted } = await import('~/server/services/creator-mystery-pack.service');
   if (await creatorIsRestricted(dbWrite, sellerId)) throw throwBadRequestError(NOT_AVAILABLE);
   if ((await getBlockedPairIds(buyerId)).includes(sellerId))
     throw throwBadRequestError(NOT_AVAILABLE);

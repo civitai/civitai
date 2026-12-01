@@ -1,7 +1,7 @@
-// Command beacon-go answers the browser beacons POST /api/internal/ping and POST /api/internal/pulse
-// exactly as the Node app does, and either shadow-compares them against Node (BEACON_GO_MODE=shadow,
-// the default: nothing is written) or serves them and writes their tracker rows (serve). See
-// apps/beacon-go/DESIGN.md.
+// Command beacon-go answers the browser beacons POST /api/internal/ping, POST /api/internal/pulse and
+// (with BEACON_GO_TRACK_BATCH_SERVE=true) POST /api/track/batch exactly as the Node app does, and
+// either shadow-compares them against Node (BEACON_GO_MODE=shadow, the default: nothing is written)
+// or serves them and writes their tracker rows (serve). See apps/beacon-go/DESIGN.md.
 package main
 
 import (
@@ -21,8 +21,11 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/civitai/civitai/apps/beacon-go/internal/auth"
+	"github.com/civitai/civitai/apps/beacon-go/internal/authhub"
 	"github.com/civitai/civitai/apps/beacon-go/internal/beacon"
 	"github.com/civitai/civitai/apps/beacon-go/internal/config"
+	"github.com/civitai/civitai/apps/beacon-go/internal/flipt"
+	"github.com/civitai/civitai/apps/beacon-go/internal/fliptuser"
 	"github.com/civitai/civitai/apps/beacon-go/internal/hydrate"
 	"github.com/civitai/civitai/apps/beacon-go/internal/server"
 	"github.com/civitai/civitai/apps/beacon-go/internal/sysredis"
@@ -70,6 +73,67 @@ func trackerWriter(cfg *config.Config, metrics *server.Metrics, reg prometheus.R
 	reg.MustRegister(server.TrackerQueueDepth(w.Depth))
 	return w
 }
+
+// insertWriter builds and starts the serve-mode direct ClickHouse writer (the impression and feed
+// events inserts), counted under the same series as the tracker rows (tables `impressions` and
+// `feedEvents`, one count per insert) and, row by row, under beacon_go_track_batch_insert_rows_total.
+func insertWriter(cfg *config.Config, metrics *server.Metrics) *tracker.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConnsPerHost = cfg.ClickHouseWorkers
+	w := tracker.NewClickHouse(cfg.ClickHouseHost, cfg.ClickHouseUsername, cfg.ClickHousePassword, &http.Client{Transport: tr})
+	w.Record = func(table, result string) { metrics.TrackerWrites.WithLabelValues(table, result).Inc() }
+	w.RecordRows = func(table, result string, rows int) {
+		metrics.TrackBatchInsertRows.WithLabelValues(table, result).Add(float64(rows))
+	}
+	w.Observe = func(table string, d time.Duration) {
+		metrics.TrackerSendSeconds.WithLabelValues(table).Observe(d.Seconds())
+	}
+	w.Start(cfg.ClickHouseWorkers, cfg.ClickHouseQueue)
+	return w
+}
+
+// feedSampleRate starts the background read of the feed events sample rate, or returns nil when
+// FLIPT_URL is unset (every batch with a feed event then falls back).
+func feedSampleRate(ctx context.Context, cfg *config.Config, log *slog.Logger) (func() (lo, hi float64, ok bool), error) {
+	if cfg.FliptURL == "" {
+		return nil, nil
+	}
+	c, err := flipt.New(flipt.Config{URL: cfg.FliptURL, ClientToken: cfg.FliptToken, Environment: cfg.FliptEnvironment})
+	if err != nil {
+		return nil, err
+	}
+	rate := flipt.NewRate(func(ctx context.Context) (bool, string, error) {
+		return c.Variant(ctx, beacon.FeedEventsSampleRateFlag)
+	}, beacon.ParseSampleRate)
+	rate.OnError = func(err error) { log.Warn("feed events sample rate read failed", "err", err) }
+	rate.Start(ctx)
+	return rate.Bounds, nil
+}
+
+// feedHotLeadTimeout bounds one personal-hot-lead read on the request path (feed-go's
+// personalHotLeadTimeout): past it the batch falls back (track-feed-hot-lead-unknown), and Node,
+// which answers the fallback, records the row itself.
+const feedHotLeadTimeout = 250 * time.Millisecond
+
+// feedHotLead is the per-viewer `personal-hot-lead` reader (BEACON_GO_TRACK_BATCH_FEED_HOT_LEAD), or
+// nil with the switch off: every sampled feed batch of a signed-in viewer then falls back, as before.
+// The reader only evaluates; serve mode writes the rows only with the signed-in feed rows sink on too.
+func feedHotLead(cfg *config.Config) (beacon.HotLeadReader, error) {
+	if !cfg.TrackBatchFeedHotLead {
+		return nil, nil
+	}
+	c, err := flipt.New(flipt.Config{URL: cfg.FliptURL, ClientToken: cfg.FliptToken, Environment: cfg.FliptEnvironment, Timeout: feedHotLeadTimeout})
+	if err != nil {
+		return nil, err
+	}
+	return fliptuser.NewUserFlag(func(ctx context.Context, entityID string, evalCtx map[string]string) (bool, error) {
+		return c.Boolean(ctx, beacon.PersonalHotLeadFlag, entityID, evalCtx)
+	}), nil
+}
+
+// needsInserts is whether serve mode's sinks write direct ClickHouse inserts: the impressions sink and
+// the feed rows sink do; without the insert writer their batches would fall back as `no-writer`.
+func needsInserts(s beacon.Sinks) bool { return s.Impressions || s.FeedRows }
 
 func run(log *slog.Logger) error {
 	cfg, err := config.Load(os.Getenv)
@@ -126,7 +190,12 @@ func run(log *slog.Logger) error {
 		CookieNames:         cfg.CookieNames,
 		OnSlot:              func(slot string) { metrics.SessionCookieSlot.WithLabelValues(slot).Inc() },
 		ModerationAccountID: cfg.ModerationAccountID,
+		HubFetch:            cfg.SessionHubFetch,
 	}
+	if cfg.SessionHubFetch {
+		resolver.Hub = &authhub.Client{Issuer: cfg.AuthIssuer, JWKSURI: cfg.AuthJWKSURI, InternalURL: cfg.AuthHubInternalURL}
+	}
+	log.Info("session hub fetch", "BEACON_GO_SESSION_HUB_FETCH", cfg.SessionHubFetch, "AUTH_HUB_INTERNAL_URL_set", cfg.AuthHubInternalURL != "")
 	engine := &beacon.Engine{
 		Sessions: resolver,
 		// In shadow mode the sampler only runs where the Node Tracker is configured, so the computed
@@ -136,6 +205,18 @@ func run(log *slog.Logger) error {
 		UpdateAgeMs:    cfg.UpdateAgeMs,
 		ModeFor:        cfg.ModeFor,
 	}
+	if cfg.Mode == server.ModeServe {
+		s := &engine.TrackBatchSinks
+		s.Impressions, s.Feed, s.FeedRows, s.FeedRowsSignedIn = cfg.ServeSinks()
+		engine.PingServeRollDue = cfg.PingServeRollDue
+	}
+	if engine.FeedSampleRate, err = feedSampleRate(ctx, cfg, log); err != nil {
+		return err
+	}
+	if engine.FeedHotLead, err = feedHotLead(cfg); err != nil {
+		return err
+	}
+	engine.FliptDeploymentID = cfg.FliptDeploymentID
 	srv := &server.Server{
 		Engine:        engine,
 		Mode:          cfg.Mode,
@@ -143,6 +224,8 @@ func run(log *slog.Logger) error {
 		Log:           log,
 		ShadowQueue:   make(chan struct{}, cfg.ShadowWorkers),
 		ComputeBudget: cfg.ComputeBudget,
+		// Read only by the public listener, which runs in serve mode only.
+		TrackBatchServe: cfg.TrackBatchServe,
 	}
 	var writer rowWriter
 	internal := server.InternalHTTPServer(cfg.InternalAddr, server.InternalMux(srv, promhttp.HandlerFor(reg, promhttp.HandlerOpts{})))
@@ -156,9 +239,18 @@ func run(log *slog.Logger) error {
 		w := trackerWriter(cfg, metrics, reg)
 		srv.Writer = w
 		writer = w
+		if needsInserts(engine.TrackBatchSinks) {
+			ins := insertWriter(cfg, metrics)
+			srv.Inserts = ins
+			writer = writers{w, ins}
+		}
 		public = append(public, server.PublicHTTPServer(cfg.Addr, server.PublicMux(srv)))
 	}
-	log.Info("starting", "mode", cfg.Mode)
+	log.Info("starting", "mode", cfg.Mode, "track_batch_serve", cfg.TrackBatchServe,
+		"track_batch_impressions", engine.TrackBatchSinks.Impressions, "track_batch_feed", engine.TrackBatchSinks.Feed,
+		"track_batch_feed_rows", engine.TrackBatchSinks.FeedRows, "track_batch_feed_rows_signed_in", engine.TrackBatchSinks.FeedRowsSignedIn,
+		"ping_serve_roll_due", engine.PingServeRollDue, "feed_sample_rate", engine.FeedSampleRate != nil,
+		"feed_hot_lead", engine.FeedHotLead != nil, "flipt_deployment_id_set", engine.FliptDeploymentID != "")
 
 	servers := append([]*http.Server{internal}, public...)
 	errs := make(chan error, len(servers))
@@ -194,6 +286,25 @@ type drainer interface {
 // rowWriter is the tracker side of the drain (tracker.Client); nil in shadow mode.
 type rowWriter interface {
 	Close(ctx context.Context) (tracker.Abandoned, error)
+}
+
+// writers drains several row writers in turn within one grace period, merging what they give up on.
+type writers []rowWriter
+
+func (ws writers) Close(ctx context.Context) (tracker.Abandoned, error) {
+	all := tracker.Abandoned{Dropped: map[string]int{}}
+	var first error
+	for _, w := range ws {
+		a, err := w.Close(ctx)
+		for t, n := range a.Dropped {
+			all.Dropped[t] += n
+		}
+		all.InFlight += a.InFlight
+		if err != nil && first == nil {
+			first = err
+		}
+	}
+	return all, first
 }
 
 // shutdown is the one grace period, in order: the public listener drains (no new beacon can queue a

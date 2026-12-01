@@ -1,3 +1,5 @@
+import { createOrchestratorClient } from '~/server/services/orchestrator/client';
+import { getSystemOrchestratorToken } from '~/server/services/orchestrator/system-token';
 import { Upload } from '@aws-sdk/lib-storage';
 import {
   parseBlobVerdictHeaders,
@@ -15,7 +17,6 @@ import { dbWrite } from '~/server/db/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-token';
 import { deleteFilesForModelVersionCache } from '~/server/services/model-file.service';
-import { createOrchestratorClient } from '~/server/services/orchestrator/client';
 import { getWorkflow } from '~/server/services/orchestrator/workflows';
 import {
   createBoundedArchive,
@@ -24,7 +25,10 @@ import {
   MEDIA_ARCHIVE_COMPRESSION_LEVEL,
 } from '~/server/utils/archive-helpers';
 import { isTrainingModerationApproved } from '~/server/services/orchestrator/training/publish-from-workflow';
-import { studioDatasetVisibility } from '~/server/services/training-data-restricted.service';
+import {
+  isStudioDatasetPlaceholder,
+  studioDatasetVisibility,
+} from '~/server/services/training-data-restricted.service';
 import { submitTrainingDataScanSafe } from '~/server/services/training-data-scan.service';
 import { ScanResultCode } from '~/shared/utils/prisma/enums';
 import { bytesToKB } from '~/utils/number-helpers';
@@ -75,9 +79,11 @@ type FileMetadata = Record<string, unknown> & {
 
 /**
  * Placeholders still waiting for their dataset, newest first: the newest workflows are the ones
- * whose blobs are surest to still exist. All but the last condition are the partial index
+ * whose blobs are surest to still exist. The first four conditions are the partial index
  * `ModelFile_studio_dataset_pending_idx` verbatim, so the query stays an index read once the
- * backlog is empty; the last skips rows backing off after a failed service-token read.
+ * backlog is empty. The url condition filters on top of it: a row holds the run's epoch as its url
+ * only while it is the placeholder (`isStudioDatasetPlaceholder`). The last condition skips rows
+ * backing off after a failed service-token read.
  */
 export async function getPendingStudioDatasetFileIds(limit: number): Promise<number[]> {
   const rows = await dbWrite.$queryRaw<{ id: number }[]>`
@@ -86,6 +92,7 @@ export async function getPendingStudioDatasetFileIds(limit: number): Promise<num
       AND "sizeKB" = 0
       AND metadata ? 'selectedEpochUrl'
       AND NOT metadata ? 'datasetArchive'
+      AND url = metadata->>'selectedEpochUrl'
       AND (
         NOT metadata ? 'datasetArchiveRetryAfter'
         OR (metadata->>'datasetArchiveRetryAfter')::timestamptz < now()
@@ -170,6 +177,9 @@ const blockedPlaceholder = (url: string, baseUrl: string) => {
   }
 };
 
+/** The orchestrator refused the credential: the run fails and retries rather than skipping the item. */
+class BlobCredentialRefusedError extends Error {}
+
 async function fetchBlob({
   baseUrl,
   token,
@@ -199,6 +209,7 @@ async function fetchBlob({
         signal: AbortSignal.timeout(BLOB_FETCH_TIMEOUT_MS),
       }
     );
+    if (response.status === 401) throw new BlobCredentialRefusedError('blob read refused: 401');
     if (!response.ok) return null;
     return {
       bytes: Buffer.from(await response.arrayBuffer()),
@@ -210,7 +221,8 @@ async function fetchBlob({
         blockedReasonOf(parseBlobVerdictHeaders(response.headers, response.status)) ??
         (blockedPlaceholder(response.url, baseUrl) ? 'blocked' : null),
     };
-  } catch {
+  } catch (error) {
+    if (error instanceof BlobCredentialRefusedError) throw error;
     return null;
   }
 }
@@ -220,13 +232,14 @@ async function fetchBlob({
 async function uploadDatasetZip({
   items,
   baseUrl,
-  token,
+  getToken,
   workflowId,
   key,
 }: {
   items: DatasetItem[];
   baseUrl: string;
-  token: string;
+  /** Read per blob: the service token can expire partway through a long run. */
+  getToken: () => Promise<string>;
   workflowId: string;
   key: string;
 }) {
@@ -273,7 +286,7 @@ async function uploadDatasetZip({
   const rated: RatedEntry[] = [];
   try {
     for (const [index, item] of items.entries()) {
-      const blob = await fetchBlob({ baseUrl, token, air: item.air, workflowId });
+      const blob = await fetchBlob({ baseUrl, token: await getToken(), air: item.air, workflowId });
       if (!blob) continue;
       // A blocked blob is left out, with its caption: what came back is the placeholder. It counts
       // as unrated, so the zip is never fully rated.
@@ -301,7 +314,8 @@ async function uploadDatasetZip({
     await upload.abort().catch(() => undefined);
     body.destroy();
     await uploaded;
-    throw uploadError ?? e;
+    // The abort above sets uploadError, which would hide the refused credential behind it.
+    throw e instanceof BlobCredentialRefusedError ? e : uploadError ?? e;
   }
 
   if (!(await uploaded)) throw uploadError;
@@ -333,6 +347,7 @@ export async function archiveStudioDataset(fileId: number): Promise<StudioDatase
     where: { id: fileId },
     select: {
       id: true,
+      url: true,
       sizeKB: true,
       metadata: true,
       modelVersionId: true,
@@ -354,7 +369,8 @@ export async function archiveStudioDataset(fileId: number): Promise<StudioDatase
   const metadata = (file?.metadata ?? {}) as FileMetadata;
   // Claimed by nobody else in the meantime: the job's lock keeps runs from overlapping, and a row
   // the owner replaced with a real file is no longer a placeholder.
-  if (!file || file.sizeKB !== 0 || metadata.datasetArchive) return { fileId, outcome: 'skipped' };
+  if (!file || !isStudioDatasetPlaceholder(file) || metadata.datasetArchive)
+    return { fileId, outcome: 'skipped' };
 
   const { model } = file.modelVersion;
   const markUnavailable = async (reason: string): Promise<StudioDatasetArchiveResult> => {
@@ -372,7 +388,7 @@ export async function archiveStudioDataset(fileId: number): Promise<StudioDatase
   const ownerClosed = !!(model.user.bannedAt || model.user.deletedAt);
   try {
     const token = ownerClosed
-      ? serviceToken()
+      ? await getSystemOrchestratorToken()
       : await getOrchestratorToken(model.userId, undefined, { allowRestricted: true });
     let workflow: Workflow;
     try {
@@ -398,7 +414,8 @@ export async function archiveStudioDataset(fileId: number): Promise<StudioDatase
       `${file.modelVersionId}_training_data.zip`
     );
     const { items, total } = dataset;
-    const stored = await uploadDatasetZip({ items, baseUrl, token, workflowId, key });
+    const getToken = ownerClosed ? getSystemOrchestratorToken : async () => token;
+    const stored = await uploadDatasetZip({ items, baseUrl, getToken, workflowId, key });
     const sizeKB = bytesToKB(stored.bytes);
     const archived: StudioDatasetArchive = {
       status: 'archived',
@@ -418,7 +435,9 @@ export async function archiveStudioDataset(fileId: number): Promise<StudioDatase
       // the row still being the placeholder, so a file the owner swapped in meanwhile is not
       // overwritten; the zip it built is orphaned.
       const [row] = await tx.$queryRaw<{ metadata: FileMetadata | null }[]>`
-        SELECT metadata FROM "ModelFile" WHERE id = ${file.id} AND "sizeKB" = 0 FOR UPDATE`;
+        SELECT metadata FROM "ModelFile"
+        WHERE id = ${file.id} AND "sizeKB" = 0 AND url = metadata->>'selectedEpochUrl'
+        FOR UPDATE`;
       if (!row) return false;
       const current = row.metadata ?? {};
       await tx.modelFile.update({
@@ -514,12 +533,6 @@ const SERVICE_RETRY_MAX_MS = 24 * 60 * 60 * 1000;
 /** 1h, 2h, 4h ... capped at a day: still retried, without crowding newer rows out of a run. */
 export function serviceRetryDelayMs(attempts: number) {
   return backoffDelay(attempts - 1, { baseMs: SERVICE_RETRY_BASE_MS, maxMs: SERVICE_RETRY_MAX_MS });
-}
-
-function serviceToken() {
-  if (!env.ORCHESTRATOR_ACCESS_TOKEN)
-    throw new Error('no orchestrator service token is configured');
-  return env.ORCHESTRATOR_ACCESS_TOKEN;
 }
 
 async function writeMetadata(fileId: number, metadata: FileMetadata) {

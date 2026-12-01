@@ -2,7 +2,7 @@ import dayjs from '~/shared/utils/dayjs';
 import type { Tracker } from '~/server/clickhouse/client';
 import { clickhouse } from '~/server/clickhouse/client';
 import { CacheTTL, newOrderConfig } from '~/server/common/constants';
-import { hasBlockMarker } from '~/server/common/image-visibility';
+import { hasBlockMarker, KNIGHTS_VOTE_NSFW_LEVEL_REASON } from '~/server/common/image-visibility';
 import type { NewOrderDamnedReason } from '~/server/common/enums';
 import {
   NewOrderImageRatingStatus,
@@ -78,6 +78,7 @@ import { Flags } from '~/shared/utils/flags';
 import { getRandom, shuffle } from '~/utils/array-helpers';
 import { signalClient } from '~/utils/signal-client';
 import { isDefined } from '~/utils/type-guards';
+import { loosensImageLevel, withheldImageIds } from '~/server/services/moderator-withheld.service';
 
 const ACOLYTE_WRONG_ANSWER_LIMIT = 5;
 
@@ -409,7 +410,13 @@ export async function addImageRating({
   damnedReason,
   chTracker,
   isModerator,
-}: AddImageRatingInput & { playerId: number; chTracker?: Tracker; isModerator?: boolean }) {
+  csamReview = false,
+}: AddImageRatingInput & {
+  playerId: number;
+  chTracker?: Tracker;
+  isModerator?: boolean;
+  csamReview?: boolean;
+}) {
   if (!clickhouse) throw throwInternalServerError('Not supported');
 
   // Warm the rated set outside the per-image lock: a cold rebuild reads ClickHouse and must not
@@ -439,6 +446,7 @@ export async function addImageRating({
           damnedReason,
           chTracker,
           isModerator,
+          csamReview,
         });
       }
     )
@@ -459,7 +467,13 @@ async function processImageRating({
   damnedReason,
   chTracker,
   isModerator,
-}: AddImageRatingInput & { playerId: number; chTracker?: Tracker; isModerator?: boolean }) {
+  csamReview = false,
+}: AddImageRatingInput & {
+  playerId: number;
+  chTracker?: Tracker;
+  isModerator?: boolean;
+  csamReview?: boolean;
+}) {
   // Validate player and image existence before consuming rate limit budget
   const player = await getPlayerById({ playerId });
   if (!player) throw throwNotFoundError(`No player with id ${playerId}`);
@@ -558,7 +572,9 @@ async function processImageRating({
       nsfwLevel: rating,
       userId: playerId,
       isModerator,
+      csamReview,
       status: 'Actioned',
+      skipBlocked: true,
     });
     await updatePendingImageRatings({ imageId, rating });
     await removeImageFromQueue({ imageId, valueInQueue });
@@ -622,12 +638,44 @@ async function processImageRating({
     // refused above.
     const hitMaxVotes = newVoteCount >= newOrderConfig.limits.maxKnightVotes;
     if (consensus || hitMaxVotes) {
+      const primaryImage =
+        consensus &&
+        // primary: the replica can lag a raise made since this round began.
+        (await dbWrite.image.findUnique({ where: { id: imageId }, select: { nsfwLevel: true } }));
+      const primaryLevel = primaryImage ? primaryImage.nsfwLevel : image.nsfwLevel;
       // Guard against excessive down-rating: allow down-rating by at most 1 level,
       // escalate to Inquisitor (mod) queue if the distance is greater
       const isExcessiveDownRating =
-        consensus && consensus < image.nsfwLevel && Flags.distance(image.nsfwLevel, consensus) > 1;
+        consensus && consensus < primaryLevel && Flags.distance(primaryLevel, consensus) > 1;
+      // A vote holds no grant, so it does not loosen what is withheld from a moderator without one:
+      // the image keeps its level and goes to a moderator like an excessive down-rating.
+      const isWithheldDownRating =
+        !isExcessiveDownRating &&
+        !!consensus &&
+        loosensImageLevel(primaryLevel, consensus) &&
+        (await withheldImageIds([imageId], { csamReview: false })).has(imageId);
 
-      if (isExcessiveDownRating) {
+      // A consensus the write refuses escalates too (withheld since the check above, or the row is
+      // gone), unless a moderator's lock refused it: then the moderator's level decides.
+      let escalate = isExcessiveDownRating || isWithheldDownRating;
+      let moderatorLevel: NsfwLevel | undefined;
+      if (!escalate && consensus) {
+        currentNsfwLevel = await updateImageNsfwLevel({
+          id: imageId,
+          nsfwLevel: consensus,
+          userId: playerId,
+          isModerator: true,
+          activity: 'setNsfwLevelKono',
+          status: 'Actioned',
+        });
+        if (currentNsfwLevel === undefined) {
+          moderatorLevel = await moderatorLockedLevel(imageId);
+          currentNsfwLevel = moderatorLevel;
+          escalate = moderatorLevel === undefined;
+        }
+      }
+
+      if (escalate && consensus) {
         // No decision made yet — keep all votes (including this one) Pending until mod acts
         currentNsfwLevel = undefined;
 
@@ -656,35 +704,21 @@ async function processImageRating({
             name: 'new-order-down-rating-escalated',
             details: {
               imageId,
-              currentLevel: image.nsfwLevel,
+              currentLevel: primaryLevel,
               consensusLevel: consensus,
-              distance: Flags.distance(image.nsfwLevel, consensus),
+              distance: Flags.distance(primaryLevel, consensus),
               voteCount: newVoteCount,
             },
-            message: `Image ${imageId} down-rating consensus (${
-              image.nsfwLevel
-            } → ${consensus}, distance ${Flags.distance(
-              image.nsfwLevel,
+            message: `Image ${imageId} down-rating consensus (${primaryLevel} → ${consensus}, distance ${Flags.distance(
+              primaryLevel,
               consensus
             )}) escalated to Inquisitor queue`,
           });
       } else {
-        // Apply the consensus decision (same level, up-rating, or down-rating by 1 level)
-        if (consensus) {
-          currentNsfwLevel = await updateImageNsfwLevel({
-            id: imageId,
-            nsfwLevel: consensus,
-            userId: playerId,
-            isModerator: true,
-            activity: 'setNsfwLevelKono',
-            status: 'Actioned',
-          });
-        }
-
-        decidedLevel = consensus ? currentNsfwLevel ?? consensus : null;
+        decidedLevel = consensus ? currentNsfwLevel : null;
 
         // Update pending ratings
-        await updatePendingImageRatings({ imageId, rating: consensus });
+        await updatePendingImageRatings({ imageId, rating: moderatorLevel ?? consensus });
 
         // Clear image from the pool
         await removeImageFromQueue({ imageId, valueInQueue });
@@ -927,6 +961,26 @@ async function voidPendingRatings(imageIds: number[]) {
   } catch (e) {
     handleLogError(e as Error, 'new-order-void-pending-ratings');
   }
+}
+
+/** The level a moderator locked on the image, from the primary; undefined when no moderator's lock holds it. */
+async function moderatorLockedLevel(imageId: number) {
+  // primary: the lock that just refused the write can be newer than the replica.
+  const image = await dbWrite.image.findUnique({
+    where: { id: imageId },
+    select: {
+      nsfwLevel: true,
+      nsfwLevelLocked: true,
+      metadata: true,
+      ingestion: true,
+      blockedFor: true,
+    },
+  });
+  if (!image?.nsfwLevelLocked || !image.nsfwLevel || hasBlockMarker(image)) return undefined;
+  const { nsfwLevelReason } = (image.metadata as ImageMetadata | null) ?? {};
+  return nsfwLevelReason === KNIGHTS_VOTE_NSFW_LEVEL_REASON
+    ? undefined
+    : (image.nsfwLevel as NsfwLevel);
 }
 
 export async function updatePendingImageRatings({
@@ -1645,11 +1699,13 @@ export async function addImageToQueue({
         needsReview: true,
         ingestion: true,
         blockedFor: true,
+        type: true,
       },
     })
   ).filter((image) => {
-    // A blocked image is refused whatever the caller saw: no sample may carry one.
-    if (!isHeldForReview(image) && !hasBlockMarker(image)) return true;
+    // A blocked image is refused whatever the caller saw: no sample may carry one. Nor is a song,
+    // which only its own scan rates.
+    if (!isHeldForReview(image) && !hasBlockMarker(image) && image.type !== 'audio') return true;
     heldIds.push(image.id);
     return false;
   });

@@ -488,6 +488,10 @@ describe('only the doc-store module touches the appdata tables', () => {
     'server/services/apps/__tests__/doc-store.rls.ts',
     // Reads back the schema major each write stamped, and probes the catalog for the column.
     'server/services/apps/__tests__/doc-store.schema-major.pglite.test.ts',
+    // Reads back the stored bodies a served read left untouched.
+    'server/services/apps/__tests__/doc-store.serve-time.pglite.test.ts',
+    // Seeds an app-authored document and a review-namespace one, and hides one to probe a cursor.
+    'server/services/apps/__tests__/doc-store.shared-media-redaction.pglite.test.ts',
     'server/services/apps/__tests__/doc-store.sql-isolation.test.ts',
     // Reads back the seq and record id each write stored, and the tombstone a delete wrote.
     'server/services/apps/__tests__/doc-store.write-seq.pglite.test.ts',
@@ -524,6 +528,10 @@ describe('only the doc-store module touches the appdata tables', () => {
     // The maintenance-run table and its rollback (DDL and policies only).
     'server/services/apps/migrations/20261123120000_appdata_maint_run.down.sql',
     'server/services/apps/migrations/20261123120000_appdata_maint_run.sql',
+    // The partial index of unstamped documents (DDL only; its rollback names only the index).
+    'server/services/apps/migrations/20261130120000_appdata_doc_unstamped_idx.sql',
+    // Marks every document of the serve-time app stamped for the approve guard's control case.
+    'server/services/blocks/__tests__/publish-request.storage-hooks.approve.test.ts',
     // Sets an item's rating columns directly (no rater yet) for the card-path cases.
     'server/services/blocks/__tests__/shared-item-doc-store.pglite.test.ts',
   ];

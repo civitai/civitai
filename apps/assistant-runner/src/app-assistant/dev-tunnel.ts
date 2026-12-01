@@ -44,6 +44,8 @@ export interface DevTunnelStartInput {
   sshPublicKey: string;
   declaredScopes?: string[];
   declaredAuth?: 'block-token' | 'oauth';
+  /** The manifest's `page.buzzBudgetPerGen`: the preview's per-generation budget (civitai caps it). */
+  declaredBuzzBudget?: number;
 }
 
 /**
@@ -64,6 +66,8 @@ export interface PreviewOpenInput {
   previewId: string;
   declaredScopes?: string[];
   declaredAuth?: 'block-token' | 'oauth';
+  /** The manifest's `page.buzzBudgetPerGen`: the preview's per-generation budget (civitai caps it). */
+  declaredBuzzBudget?: number;
 }
 
 /**

@@ -1,3 +1,4 @@
+import { serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
@@ -312,6 +313,8 @@ beforeAll(async () => {
       (28, ${POST_ITEM_REMOVED_LEVEL}, 9);
     INSERT INTO "Collection" ("id", "userId")
       SELECT DISTINCT "collectionId", 1 FROM "CollectionItem";
+    ${serverCopyTablesSql};
+    ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text;
   `);
 });
 
@@ -327,6 +330,7 @@ async function coversFor(
     imagesPerCollection: 10,
     browsingLevel,
     showsImage,
+    viewer: undefined,
   });
   return rows.map(({ image, src }) => ({ imageId: image?.id ?? null, src }));
 }
@@ -417,6 +421,7 @@ describe('getCollectionCoverImages', () => {
       imagesPerCollection: 10,
       browsingLevel: allBrowsingLevelsFlag,
       showsImage: showsEveryImage,
+      viewer: undefined,
     });
     expect(rows.map(({ id, image }) => [id, image?.id ?? null])).toEqual([
       [SHARED_UPLOAD_OWNER_ADDED, 118],

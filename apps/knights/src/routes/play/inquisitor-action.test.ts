@@ -29,8 +29,16 @@ vi.mock('$lib/server/skill-check/runtime', async () => {
   return { skillChecks: async () => ({ ...DEFAULT_SKILL_CHECKS, enabled: true }) };
 });
 vi.mock('$lib/server/image-url', () => ({ imageUrl: (key: string) => key }));
+const skips = vi.hoisted(() => ({ current: undefined as unknown }));
+vi.mock('$lib/server/skip-runtime', () => ({
+  get skipStore() {
+    return skips.current;
+  },
+}));
 
 const { sealItem, sealReview } = await import('$lib/server/feed-token');
+const { memorySkipStore } = await import('$lib/server/skips');
+type Store = ReturnType<typeof memorySkipStore>;
 const { inquisitorActions, inquisitorView } = await import('./inquisitor.server');
 
 let pg: PGlite;
@@ -39,11 +47,14 @@ const fetchMock = vi.fn<typeof fetch>();
 const SESSION = `${sessionCookieName()}=mod-session`;
 
 beforeAll(async () => {
-  ({ pg, db } = await createQueueDb());
+  // The view runs the review read and the stats read at once, each in its own transaction; in prod each has its own
+  // pool connection, so the harness hands its one connection to one transaction at a time.
+  ({ pg, db } = await createQueueDb({ serialize: true }));
   holder.db = db;
 });
 afterAll(() => pg.close());
 beforeEach(async () => {
+  skips.current = memorySkipStore();
   process.env.CIVITAI_APP_URL = 'https://main.example';
   vi.stubGlobal('fetch', fetchMock);
   await pg.exec(
@@ -93,16 +104,19 @@ const call = (
     locals: { user },
   } as never);
 };
-const counts = async () =>
-  (
-    await pg.query(
+const counts = async () => ({
+  ...(
+    await pg.query<{ votes: number; sent: number; open: number }>(
       `SELECT (SELECT count(*)::int FROM "KnightsInquisitorVote") AS votes,
-              (SELECT count(*)::int FROM "KnightsQueueItem" WHERE status='Inquisitor') AS sent`
+              (SELECT count(*)::int FROM "KnightsQueueItem" WHERE status='Inquisitor') AS sent,
+              (SELECT count(*)::int FROM "KnightsInquisitorReview" WHERE status='open') AS open`
     )
-  ).rows[0];
+  ).rows[0],
+  skips: (await (skips.current as Store).list(MOD)).length,
+});
 
 describe('inquisitor actions', () => {
-  it.each(['inquisitorVote', 'sendToInquisitor'] as const)(
+  it.each(['inquisitorVote', 'sendToInquisitor', 'inquisitorSkip', 'inquisitorDismiss'] as const)(
     'refuses a player who is not a moderator with 403 and writes nothing (%s)',
     async (action) => {
       const id = await review();
@@ -113,7 +127,7 @@ describe('inquisitor actions', () => {
           { id: MOD, isModerator: false }
         )
       ).rejects.toMatchObject({ status: 403 });
-      expect(await counts()).toEqual({ votes: 0, sent: 0 });
+      expect(await counts()).toEqual({ votes: 0, sent: 0, skips: 0, open: 1 });
     }
   );
 
@@ -126,7 +140,9 @@ describe('inquisitor actions', () => {
     expect(await call('inquisitorVote', { token: token(), answer: '4' })).toMatchObject({
       status: 400,
     });
-    expect(await counts()).toEqual({ votes: 0, sent: 0 });
+    expect(await call('inquisitorSkip', { token: token() })).toMatchObject({ status: 400 });
+    expect(await call('inquisitorDismiss', { token: token() })).toMatchObject({ status: 400 });
+    expect(await counts()).toEqual({ votes: 0, sent: 0, skips: 0, open: 1 });
   });
 
   it("writes an agreed new level through the main app with only the moderator's session, then confirms", async () => {
@@ -266,8 +282,39 @@ describe('inquisitor actions', () => {
     expect(await call('sendToInquisitor', { token: sealReview('secret', MOD, id) })).toEqual({
       reviewed: 'sent',
     });
-    expect(await counts()).toEqual({ votes: 0, sent: 1 });
+    expect(await counts()).toEqual({ votes: 0, sent: 1, skips: 0, open: 0 });
   });
+
+  it('skips a sealed review for this moderator, leaving it open', async () => {
+    const id = await review();
+    expect(await call('inquisitorSkip', { token: sealReview('secret', MOD, id) })).toEqual({
+      reviewed: 'skipped',
+    });
+    expect(await counts()).toEqual({ votes: 0, sent: 0, skips: 1, open: 1 });
+    expect((await inquisitorView(MOD)).review).toBeFalsy();
+    expect((await inquisitorView(OTHER)).review).toMatchObject({ token: expect.any(String) });
+  });
+
+  it('rules a sealed review out as a skill check and says so', async () => {
+    const id = await review();
+    expect(await call('inquisitorDismiss', { token: sealReview('secret', MOD, id) })).toEqual({
+      reviewed: 'dismissed',
+      message: 'Kept out of the skill checks. Here is the next one.',
+    });
+    expect(await counts()).toEqual({ votes: 0, sent: 0, skips: 0, open: 0 });
+  });
+
+  it.each(['inquisitorSkip', 'inquisitorDismiss'] as const)(
+    'moves a moderator on to the next review when this one was closed meanwhile (%s)',
+    async (action) => {
+      const id = await review();
+      await pg.query(`UPDATE "KnightsInquisitorReview" SET status='split' WHERE id=$1`, [id]);
+      expect(await call(action, { token: sealReview('secret', MOD, id) })).toMatchObject({
+        status: 409,
+        data: { message: expect.stringContaining('closed'), next: true },
+      });
+    }
+  );
 });
 
 describe('inquisitorView', () => {

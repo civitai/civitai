@@ -263,6 +263,7 @@ describe('production catalog snapshot (2026-10-20)', () => {
     //   `StorylineCollaborator.acceptedAt`: `20261215120000_storyline_collaborator_accepted`
     //   the four `Crucible` takedown columns: `20261203120000_crucible_takedown`
     //   `Crucible.ownerRemovalCount`: `20261216120000_crucible_owner_removal_count`
+    //   `Crucible.bannerAbove`: `20271231120100_crucible_banner_above`
     //   the two `app_blocks.storage_*` columns: `20261218120000_app_block_storage_deleted_at`
     //   `Storyline.sparkImageId`: `20261220120000_storyline_spark_image`
     //   `StorylineReport.heldStorylineId` / `.storylineTitle`: `20261222120000_held_storyline`
@@ -298,8 +299,24 @@ describe('production catalog snapshot (2026-10-20)', () => {
     //     `20271125130000_service_deal_buyer_disclosure`
     //   the three `ServiceOffering` request-form columns and the three `ServiceDeal` form columns:
     //     `20271128130000_service_request_form` — drop these at the next catalog recapture.
+    //   `ModActivity.details`: `20271128140000_mod_activity_details`
     //   `OauthConsent.offlineBuzzLimit` / `.offlineBuzzPeriod`: `20271204120000_recipe_runner_ledger`
+    //   the five redesign `UserProfile` columns (`about`, `backgroundImageId`, `sfwBackgroundImageId`,
+    //     `pageTheme`, `pinnedItems`): `20271125120000_profile_redesign_customization`
+    //   `CollectionItem.showcasedAt` / `UserProfile.folderRows`: `20271124120000_profile_folders`
+    //   `UserProfile.sfwPageTheme`: `20271231120000_profile_sfw_page_theme`
+    //   `ScanLabelClaim.releasedAt`: `20271208120000_scan_label_claim_released`
     const inFlightColumns = new Set([
+      'ModActivity.details',
+      'CollectionItem.showcasedAt',
+      'UserProfile.folderRows',
+      'UserProfile.sfwPageTheme',
+      'ScanLabelClaim.releasedAt',
+      'UserProfile.about',
+      'UserProfile.backgroundImageId',
+      'UserProfile.sfwBackgroundImageId',
+      'UserProfile.pageTheme',
+      'UserProfile.pinnedItems',
       'OauthConsent.offlineBuzzLimit',
       'OauthConsent.offlineBuzzPeriod',
       'ServiceDealFileEntry.copyDeleteStartedAt',
@@ -364,6 +381,7 @@ describe('production catalog snapshot (2026-10-20)', () => {
       'Crucible.takedownReason',
       'Crucible.takedownRefundsCreator',
       'Crucible.ownerRemovalCount',
+      'Crucible.bannerAbove',
       'app_blocks.storage_deleted_at',
       'app_blocks.storage_purged_at',
       'Storyline.sparkImageId',
@@ -406,6 +424,13 @@ describe('production catalog snapshot (2026-10-20)', () => {
       'ModelVersion.licensingFeePaidByInvoice',
       // Restricted licensing roots, migration 20271121150000_licensing_root_restricted (manual apply).
       'LicensingRoot.restricted',
+      // Crucible starting images, migration 20271231170000_crucible_starting_images (manual apply).
+      'Crucible.startingImageMode',
+      'Crucible.startingImageNsfwLevel',
+      'CrucibleEntry.referenceVerdict',
+      'CrucibleEntry.referenceAttempts',
+      'CrucibleEntry.referenceCheckedAt',
+      'CrucibleEntry.referenceDetail',
     ]);
     expect(currentFound('missing-column').filter((c) => !inFlightColumns.has(c))).toEqual([]);
     // Control that the kind still fires against a catalog that is behind the schema.

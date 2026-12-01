@@ -510,7 +510,7 @@
     }
   },
   "expect": {
-    "body": "{\"items\":[],\"metadata\":{\"nextCursor\":\"1\",\"nextPage\":\"http://localhost:3000/api/v1/models?query=golden&tag=blocked%20THING&limit=1&cursor=1\"}}",
+    "body": "{\"items\":[],\"metadata\":{}}",
     "sql": null,
     "search": {
       "index": "models_v9",
@@ -524,6 +524,26 @@
           "id"
         ]
       }
+    },
+    "refills": {
+      "search": [
+        {
+          "index": "models_v9",
+          "q": "golden",
+          "params": {
+            "offset": 1,
+            "limit": 2,
+            "filter": [
+              "nsfwLevel IN [1]"
+            ],
+            "attributesToRetrieve": [
+              "id"
+            ]
+          }
+        }
+      ],
+      "sql": [],
+      "trainingDataSql": []
     }
   }
 }

@@ -47,6 +47,7 @@ const GATE_KIND = {
   collections: 'level',
   bounties: 'level',
   videos: 'level',
+  songs: 'level',
   challenges: 'challenge',
   crucibles: 'crucible',
 } as const satisfies Record<string, ViewerGate['kind']>;
@@ -331,24 +332,46 @@ export function searchServiceSource(
 // Cap on the matches ranked ahead of the rest of a text search.
 const MAX_FIRST_MATCHES = 200;
 
+/** Reorders the matches ranked first; may drop none and add none. */
+export type OrderMatches = (ids: number[], text: string) => Promise<number[]>;
+
 /**
- * Text candidates with the points `narrow` admits first (in their own similarity order), then the
- * rest of the semantic ranking without them. The matches are fetched once per source and reused
- * for every later block, so make one per request.
+ * Text candidates with the points the `narrows` admit first (in their own similarity order, or
+ * `order`'s), then the rest of the semantic ranking without them. Each narrow fills what is left of
+ * the window after the ones before it, so a broad narrow cannot crowd out a strict one. The matches
+ * are fetched once per source and reused for every later block, so make one per request.
  */
 function withMatchesFirst(
   source: CandidateSource,
-  narrow: (filter: CandidateFilter, text: string) => CandidateFilter
+  narrows: ((filter: CandidateFilter, text: string) => CandidateFilter)[],
+  { window = MAX_FIRST_MATCHES, order }: { window?: number; order?: OrderMatches } = {}
 ): CandidateSource {
   let matches: ReturnType<CandidateSource> | undefined;
   return async (args) => {
     if (!('text' in args.query) || !args.query.text.trim()) return source(args);
-    matches ??= source({
-      ...args,
-      filter: narrow(args.filter, args.query.text),
-      offset: 0,
-      limit: MAX_FIRST_MATCHES,
-    });
+    const text = args.query.text;
+    matches ??= (async () => {
+      let head: Awaited<ReturnType<CandidateSource>> | undefined;
+      const found: number[] = [];
+      for (const narrow of narrows) {
+        if (found.length >= window) break;
+        const filter = narrow(args.filter, text);
+        const read = await readInOrder(
+          source,
+          {
+            ...args,
+            filter: { ...filter, excludedIds: [...(filter.excludedIds ?? []), ...found] },
+          },
+          window - found.length
+        );
+        head ??= read;
+        found.push(...read.ids);
+      }
+      head = { ...(head ?? { ids: [] }), ids: found };
+      if (!order || head.ids.length < 2) return head;
+      const ids = await order(head.ids, text).catch(() => head.ids);
+      return { ...head, ids };
+    })();
     const first = await matches;
     const rest = (offset: number, limit: number) =>
       source({
@@ -376,16 +399,18 @@ async function readInOrder(
   args: Parameters<CandidateSource>[0],
   total: number
 ) {
-  let read: Awaited<ReturnType<CandidateSource>> = { ids: [] };
+  let first: Awaited<ReturnType<CandidateSource>> | undefined;
   const ids: number[] = [];
   while (ids.length < total) {
     const limit = Math.min(MAX_CANDIDATE_LIMIT, total - ids.length);
-    read = await source({ ...args, offset: ids.length, limit });
+    const read = await source({ ...args, offset: ids.length, limit });
+    first ??= read;
     ids.push(...read.ids);
     // A short block is the end of the ranking.
     if (read.ids.length < limit) break;
   }
-  return { ...read, ids };
+  // The first block's correction and guard: the one the viewer audits.
+  return { ...(first ?? { ids: [] }), ids };
 }
 
 /**
@@ -455,21 +480,28 @@ export function queryKeywords(text: string) {
 /**
  * The points holding every query word in `key` first. Embeddings rank meaning, so a query that is a
  * model's name, or a word of it, otherwise loses to look-alike names and spellings. With
- * `orKeywordKey`, so does a point whose keyword field holds the query or one of its words.
+ * `orKeywordKey`, so does a point whose keyword field holds the query or one of its words, after
+ * the `key` matches: a common word ("style") is a tag on more points than the window holds.
  */
 export function withWordMatchesFirst(
   source: CandidateSource,
   key: string,
-  orKeywordKey?: string
+  orKeywordKey?: string,
+  options?: { window?: number; order?: OrderMatches }
 ): CandidateSource {
-  return withMatchesFirst(source, (filter, text) => ({
-    ...filter,
-    allWords: {
-      key,
-      text,
-      ...(orKeywordKey && { orAnyOf: { key: orKeywordKey, values: queryKeywords(text) } }),
-    },
-  }));
+  const words =
+    (orAnyOf?: (text: string) => { key: string; values: string[] }) =>
+    (filter: CandidateFilter, text: string): CandidateFilter => ({
+      ...filter,
+      allWords: { key, text, ...(orAnyOf && { orAnyOf: orAnyOf(text) }) },
+    });
+  return withMatchesFirst(
+    source,
+    orKeywordKey
+      ? [words(), words((text) => ({ key: orKeywordKey, values: queryKeywords(text) }))]
+      : [words()],
+    options
+  );
 }
 
 /**
@@ -477,10 +509,9 @@ export function withWordMatchesFirst(
  * as horns), so the images tagged with it lose to unrelated ones that share that concept.
  */
 export function withTagMatchesFirst(source: CandidateSource, tagId: number): CandidateSource {
-  return withMatchesFirst(source, (filter) => ({
-    ...filter,
-    tagIds: [...new Set([...(filter.tagIds ?? []), tagId])],
-  }));
+  return withMatchesFirst(source, [
+    (filter) => ({ ...filter, tagIds: [...new Set([...(filter.tagIds ?? []), tagId])] }),
+  ]);
 }
 
 /** The viewer's hidden users, those they blocked and those who blocked them: never candidates. */

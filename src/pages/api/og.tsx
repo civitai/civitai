@@ -5,6 +5,7 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { z } from 'zod';
 import { Prisma } from '@prisma/client';
 import { dbRead } from '~/server/db/client';
+import { getDbWithoutLag } from '~/server/db/db-lag-helpers';
 import {
   bountyImageNsfwLevel,
   getTextRatedBountyLevels,
@@ -24,7 +25,7 @@ import {
   getReportListedHiddenImageIds,
   SIGNED_OUT_REPORT_LISTED,
 } from '~/server/services/report-listed-visibility';
-import type { MediaType } from '~/shared/utils/prisma/enums';
+import { MediaType } from '~/shared/utils/prisma/enums';
 import { abbreviateNumber } from '~/utils/number-helpers';
 import { removeTags } from '~/utils/string-helpers';
 import { removeSpoilers } from '~/utils/html-sanitize-helpers';
@@ -126,6 +127,7 @@ const ogArticleImageSelect = {
   id: true,
   ingestion: true,
   needsReview: true,
+  blockedFor: true,
   modelRestricted: true,
   acceptableMinor: true,
   minor: true,
@@ -175,7 +177,8 @@ function getAspectRatio(img: { width?: number | null; height?: number | null }):
 }
 
 // Link previews have no viewer, so they pick images as getEntityCoverImage does for a signed-out one.
-const ogImageNotFlagged = imageNotFlaggedWhere();
+// No card image is a song: songs show only to viewers with the music flag, and a card is anonymous.
+const ogImageNotFlagged = { ...imageNotFlaggedWhere(), type: { not: MediaType.audio } };
 
 function notFlagged<T extends Parameters<typeof isImageNotFlagged>[0]>(image: T | null): T | null {
   return image && isImageNotFlagged(image) ? image : null;
@@ -210,7 +213,9 @@ function sumReactions(metric: {
 // --- Data fetchers ---
 
 async function fetchModelData(id: number): Promise<EntityData | null> {
-  const model = await dbRead.model.findFirst({
+  // The primary while a just-written minor or sfwOnly hold may not have reached the replica.
+  const db = await getDbWithoutLag('model', id);
+  const model = await db.model.findFirst({
     where: { id, status: 'Published' },
     select: {
       name: true,
@@ -447,7 +452,7 @@ async function fetchPostData(id: number): Promise<EntityData | null> {
       title: true,
       detail: true,
       user: { select: { username: true } },
-      _count: { select: { images: true } },
+      _count: { select: { images: { where: { type: { not: MediaType.audio } } } } },
     },
   });
   if (!post) return null;

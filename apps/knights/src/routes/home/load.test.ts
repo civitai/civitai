@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { LATEST_UPDATE_ID } from '$lib/server/whats-new/entries';
 
 const getPlayerStatus = vi.hoisted(() => vi.fn());
 const getDailyStatus = vi.hoisted(() => vi.fn());
@@ -111,7 +112,11 @@ describe('home: the Inquisitor', () => {
       status: null,
       recap: null,
     });
-    expect(moderatorStats).toHaveBeenCalledWith(expect.anything(), { moderatorId: 7, now: NOW });
+    expect(moderatorStats).toHaveBeenCalledWith(expect.anything(), {
+      moderatorId: 7,
+      now: NOW,
+      poolCap: 500,
+    });
     expect(getPlayerStatus).not.toHaveBeenCalled();
     expect(findRecap).not.toHaveBeenCalled();
   });
@@ -203,6 +208,7 @@ describe("home: what's new", () => {
       level: 12,
       guide: false,
       whatsNew: true,
+      updatesSeen: LATEST_UPDATE_ID,
     });
   });
 

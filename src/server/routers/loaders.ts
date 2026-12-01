@@ -12,6 +12,8 @@ export const routers = {
     import('~/server/routers/app-feedback.router').then((m) => m.appFeedbackRouter),
   appCollaborators: () =>
     import('~/server/routers/app-collaborators.router').then((m) => m.appCollaboratorsRouter),
+  appPlatformUpdates: () =>
+    import('~/server/routers/app-platform-updates.router').then((m) => m.appPlatformUpdatesRouter),
   appStorage: () => import('~/server/routers/app-storage.router').then((m) => m.appStorageRouter),
   appHibernation: () =>
     import('~/server/routers/app-hibernation.router').then((m) => m.appHibernationRouter),
@@ -119,9 +121,12 @@ export const routers = {
   referral: () => import('~/server/routers/referral.router').then((m) => m.referralRouter),
   userProfile: () =>
     import('~/server/routers/user-profile.router').then((m) => m.userProfileRouter),
+  profileFolders: () =>
+    import('~/server/routers/profile-folders.router').then((m) => m.profileFoldersRouter),
   cosmetic: () => import('~/server/routers/cosmetic.router').then((m) => m.cosmeticRouter),
   event: () => import('~/server/routers/event.router').then((m) => m.eventRouter),
   hatTurf: () => import('~/server/routers/hat-turf.router').then((m) => m.hatTurfRouter),
+  treeFarm: () => import('~/server/routers/tree-farm.router').then((m) => m.treeFarmRouter),
   csam: () => import('~/server/routers/csam.router').then((m) => m.csamRouter),
   userPaymentConfiguration: () =>
     import('./user-payment-configuration.router').then((m) => m.userPaymentConfigurationRouter),

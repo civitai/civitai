@@ -9,7 +9,9 @@ import {
   requestVerifiedCrawler,
 } from '~/server/utils/browsing-level';
 import { storedSourceImageIds } from '~/server/utils/source-image-ids';
+import { ownerVisibleBlockedFor } from '~/server/common/image-block-marker';
 import { imageVisibilityConditions } from '~/server/services/image-visibility.service';
+import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import { isRatingWithinCap } from '~/shared/utils/rating-cap';
 import {
   credentialViews,
@@ -55,15 +57,18 @@ export function canViewImageMedia(
   return cap === undefined || isRatingWithinCap(image.nsfwLevel, cap);
 }
 
-/** Signed-out answers are edge-cached by URL alone; a crawler's must not be served to others. */
+/** Signed-out answers are edge-cached by URL alone; use this for one that must not be served to others. */
+export function keepAnswerOutOfEdgeCache(ctx: Partial<Pick<Context, 'cache'>>) {
+  if (!ctx.cache) return;
+  ctx.cache.edgeTTL = 0;
+  ctx.cache.browserTTL = 0;
+  ctx.cache.staleWhileRevalidate = 0;
+}
+
 export function keepCrawlerAnswerOutOfEdgeCache(
   ctx: Pick<Context, 'user' | 'req'> & Partial<Pick<Context, 'cache'>>
 ) {
-  if (!ctx.user && requestVerifiedCrawler(ctx.req) !== null && ctx.cache) {
-    ctx.cache.edgeTTL = 0;
-    ctx.cache.browserTTL = 0;
-    ctx.cache.staleWhileRevalidate = 0;
-  }
+  if (!ctx.user && requestVerifiedCrawler(ctx.req) !== null) keepAnswerOutOfEdgeCache(ctx);
 }
 
 /** The image with `url` null and external video ids dropped; blur hash, size and rating stay. */
@@ -77,19 +82,27 @@ export function withoutMedia<T extends { url: string | null; metadata?: unknown 
 
 /**
  * The owner's view of their image when its block refuses them the media (`ownerMediaAllowed`):
- * the row and its block notice (`blockedFor`, `ingestion`), with no media, blur hash or media
- * references in its generation meta.
+ * the row and its block notice (`ingestion`, and `blockedFor` only when the owner may see it,
+ * `ownerVisibleBlockedFor`), with no media, blur hash or media references in its generation meta.
  */
 export function ownerBlockedNotice<
-  T extends { url: string | null; hash?: string | null; metadata?: unknown; meta?: unknown }
+  T extends {
+    url: string | null;
+    hash?: string | null;
+    metadata?: unknown;
+    meta?: unknown;
+    blockedFor?: string | null;
+  }
 >(image: T): Omit<T, 'url' | 'hash'> & { url: null; hash: null } {
   const meta = (
     image.meta && typeof image.meta === 'object' ? withoutMediaReferences(image.meta) : image.meta
   ) as T['meta'];
-  return { ...withoutMedia(image), hash: null, meta } as Omit<T, 'url' | 'hash'> & {
-    url: null;
-    hash: null;
-  };
+  return {
+    ...withoutMedia(image),
+    hash: null,
+    meta,
+    ...('blockedFor' in image && { blockedFor: ownerVisibleBlockedFor(image.blockedFor) }),
+  } as Omit<T, 'url' | 'hash'> & { url: null; hash: null };
 }
 
 /**
@@ -136,11 +149,19 @@ export async function viewerCanSeeImageMedia(
     postId: number | null;
     ingestion: string;
     blockedFor: string | null;
-  }
+    ownerCsamMarked?: boolean | null;
+  },
+  /** `ownerMediaAllowed`'s, and only for the image's owner. */
+  { reviewedBlocks = false }: { reviewedBlocks?: boolean } = {}
 ) {
-  // A block refuses the media to everyone but a moderator and, for an exempt block, its owner
-  // (`ownerMediaAllowed`).
-  if (!actsAsModerator(ctx) && !ownerMediaAllowed(image)) return false;
+  // A block refuses the media to everyone but a moderator and its owner where `ownerMediaAllowed`
+  // says so (an exempt block, or with `reviewedBlocks` a reviewed one).
+  const owner = !!ctx.user && ctx.user.id === image.userId;
+  if (
+    !actsAsModerator(ctx) &&
+    !ownerMediaAllowed(image, { reviewedBlocks: reviewedBlocks && owner })
+  )
+    return false;
   const media = { nsfwLevel: image.nsfwLevel, user: { id: image.userId } };
   const canSee =
     canViewImageMedia(ctx, media) ||
@@ -192,7 +213,10 @@ export async function viewerCanSeeSourceMedia(
     WHERE ${Prisma.join(
       [
         Prisma.sql`i.id IN (${Prisma.join(sourceIds)})`,
-        ...imageVisibilityConditions({ userId: ctx.user?.id, isModerator: actsAsModerator(ctx) }),
+        ...imageVisibilityConditions({
+          userId: ownerOrModeratorViewer(ctx)?.id,
+          isModerator: actsAsModerator(ctx),
+        }),
       ],
       ' AND '
     )}

@@ -128,6 +128,21 @@ describe('article.getScanStatus authorization', () => {
       viewerIsModerator: true,
     });
   });
+
+  // A narrow key does not carry moderator rights, so it gets the owner check like anyone else.
+  it("rejects a moderator on a scoped key for someone else's article", async () => {
+    const caller = articleRouter.createCaller({
+      ...fakeCtx(moderator),
+      apiKeyId: 9,
+      apiKeyType: 'User',
+      subject: { type: 'apiKey', id: 9 },
+      tokenScope: TokenScope.ArticlesRead,
+    } as never);
+
+    await expect(caller.getScanStatus({ id: ARTICLE_ID })).rejects.toBeInstanceOf(TRPCError);
+    expect(mockFindUnique).toHaveBeenCalled();
+    expect(mockGetArticleScanStatus).not.toHaveBeenCalled();
+  });
 });
 
 // A moderator on a scoped key reads articles as anyone else does: blocked covers, banners and body

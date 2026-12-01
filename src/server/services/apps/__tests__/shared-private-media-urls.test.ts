@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { setEnv } from '~/__tests__/mocks/env.mock';
 import {
   containsPrivateMediaUrl,
+  mayOrderNearPrivateMediaUrl,
+  redactPrivateMediaUrls,
   valueContainsPrivateMediaUrl,
 } from '../shared-private-media-urls';
 
@@ -77,5 +79,53 @@ describe('containsPrivateMediaUrl', () => {
   it('valueContainsPrivateMediaUrl handles a very long array without throwing', () => {
     const long = Array.from({ length: 200_000 }, () => 0);
     expect(valueContainsPrivateMediaUrl({ long })).toBe(false);
+  });
+});
+
+describe('redactPrivateMediaUrls', () => {
+  const BLOB = 'https://orchestration.civitai.com/v2/consumer/blobs/AbC123.jpeg';
+
+  it('returns the input itself when nothing matches', () => {
+    const value = { a: ['x', { b: 'https://image.civitai.com/a/b.jpeg' }] };
+    const out = redactPrivateMediaUrls(value);
+    expect(out).toEqual({ value, redacted: false });
+    expect(out.value).toBe(value);
+  });
+
+  it('a `__proto__` key beside a dropped one stays an own data property', () => {
+    const value = JSON.parse(`{"__proto__": {"x": 1}, "${BLOB}": 1}`);
+    const out = redactPrivateMediaUrls(value).value as Record<string, unknown>;
+    expect(Object.getPrototypeOf(out)).toBe(Object.prototype);
+    expect(Object.keys(out)).toEqual(['__proto__']);
+  });
+});
+
+describe('mayOrderNearPrivateMediaUrl', () => {
+  it.each([
+    ['a whole link', 'https://orchestration.civitai.com/v2/consumer/blobs/abc'],
+    ['the host without punctuation', 'orchestrationcivitaicomv2'],
+    ['a cut-off job-asset path', '/v1/consumer/jobs/0a1b2c3d-'],
+    ['a blob path cut inside its id, encoded twice', '%252Fv2%252Fconsumer%252Fblobs%252Fab'],
+  ])('flags %s', (_l, text) => {
+    expect(mayOrderNearPrivateMediaUrl(text)).toBe(true);
+  });
+
+  it.each([
+    ['plain text', 'a quiet harbor at dusk'],
+    ['a public image link', 'https://image.civitai.com/a/b.jpeg'],
+    ['an ordinary item name', 'item-0042'],
+  ])('passes %s', (_l, text) => {
+    expect(mayOrderNearPrivateMediaUrl(text)).toBe(false);
+  });
+});
+
+describe('mayOrderNearPrivateMediaUrl with a configured orchestrator host', () => {
+  it('flags that host spelled without punctuation', () => {
+    setEnv({ ORCHESTRATOR_ENDPOINT: 'https://jobs.example-orch.net' });
+    try {
+      expect(mayOrderNearPrivateMediaUrl('jobsexampleorchnetv2')).toBe(true);
+    } finally {
+      setEnv({ ORCHESTRATOR_ENDPOINT: undefined });
+    }
   });
 });

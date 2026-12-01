@@ -14,9 +14,10 @@ import {
   type QueryResult,
 } from 'kysely';
 import { parseTimestampAsUtc } from '@civitai/db/kysely';
-import { SERVABLE_IMAGE_CONTENT_MARKER } from '@civitai/db/knights';
+import { JIT_OFF_STATEMENT, SERVABLE_IMAGE_CONTENT_MARKER } from '@civitai/db/knights';
 import type { DB } from '@civitai/db-schema/kysely';
 import {
+  KNIGHTS_APP_COLUMN_UPDATES,
   KNIGHTS_APP_FUNCTIONS,
   KNIGHTS_APP_GRANTS,
   KNIGHTS_APP_ROLE,
@@ -29,8 +30,11 @@ const MIGRATIONS = [
   '20261210120000_knights_v2_tables',
   '20271120160000_knights_inquisitor_review',
   '20271125120000_knights_legacy_player_days',
+  '20271128120000_knights_player_question_settings',
+  '20271128120100_knights_unsure',
   '20271130120000_knights_queue_item_verdict_labelled',
   '20271130120100_knights_queue_item_verdict_unlabelled_idx',
+  '20271208120000_knights_question_report',
 ].map((name) =>
   fileURLToPath(
     new URL(
@@ -40,7 +44,7 @@ const MIGRATIONS = [
   )
 );
 
-const migrationPath = (name: string) =>
+export const migrationPath = (name: string) =>
   fileURLToPath(
     new URL(
       `../../../../packages/civitai-db-schema/prisma/migrations/${name}/migration.sql`,
@@ -56,7 +60,12 @@ export const IMAGE_GATE_REVOKES_MIGRATION = migrationPath(
 );
 
 /** The migration carrying the current "KnightsImageGate" SQL. */
-export const IMAGE_GATE_MIGRATION = migrationPath('20271202120000_knights_image_gate_shared_file');
+export const IMAGE_GATE_MIGRATION = migrationPath(
+  '20271210120200_knights_image_gate_csam_comma_list'
+);
+
+/** Points the main site's knights-new-order leaderboard row at this app's votes. */
+export const SITE_BOARD_MIGRATION = migrationPath('20271209120000_knights_new_order_site_board_v2');
 
 /** Owns the tables and applies the image gate migration, as the tables' owner does in production. Not a superuser. */
 export const TABLE_OWNER = 'knights_table_owner';
@@ -135,7 +144,7 @@ CREATE TABLE "CsamReport" (
   "details" JSONB NOT NULL DEFAULT '{}',
   "images" JSONB NOT NULL DEFAULT '[]'
 );
-CREATE TABLE "ImageCdnModeratorDelete" ("imageId" INTEGER PRIMARY KEY, "url" TEXT NOT NULL, "csamReview" BOOLEAN NOT NULL DEFAULT true);
+CREATE TABLE "ImageCdnModeratorDelete" ("imageId" INTEGER PRIMARY KEY, "url" TEXT NOT NULL, "userId" INTEGER, "csamReview" BOOLEAN NOT NULL DEFAULT true);
 CREATE TABLE "Model" (
   "id" INTEGER PRIMARY KEY,
   "minor" BOOLEAN NOT NULL DEFAULT false,
@@ -474,6 +483,14 @@ async function grantAppRole(pg: PGlite) {
         ([table, privileges]) =>
           `GRANT ${privileges.join(', ')} ON ${quoted(table)} TO ${KNIGHTS_APP_ROLE};`
       ),
+    ...Object.entries(KNIGHTS_APP_COLUMN_UPDATES)
+      .filter(([table]) => present.has(table))
+      .map(
+        ([table, columns]) =>
+          `GRANT UPDATE (${columns.map((c) => `"${c}"`).join(', ')}) ON ${quoted(
+            table
+          )} TO ${KNIGHTS_APP_ROLE};`
+      ),
     ...KNIGHTS_APP_SEQUENCES.filter((s) => present.has(s)).map(
       (s) => `GRANT USAGE ON SEQUENCE "${s}" TO ${KNIGHTS_APP_ROLE};`
     ),
@@ -538,7 +555,7 @@ function dialect(
       const run = async () => {
         const text = compiled.sql.trim().toLowerCase();
         if (text === 'begin' || text === 'commit' || text === 'rollback') jitOff = false;
-        else if (text === 'set local jit = off') jitOff = transactions.open > 0;
+        else if (text === JIT_OFF_STATEMENT.toLowerCase()) jitOff = transactions.open > 0;
         else if (
           compiled.sql.includes(SERVABLE_IMAGE_CONTENT_MARKER) &&
           !(jitOff && transactions.open > 0)

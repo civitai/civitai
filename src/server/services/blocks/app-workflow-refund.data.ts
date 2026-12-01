@@ -1,6 +1,6 @@
+import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
 import { Prisma } from '@prisma/client';
 import { TRPCError } from '@trpc/server';
-import { env } from '~/env/server';
 import { dbWrite } from '~/server/db/client';
 import { getWorkflow } from '~/server/services/orchestrator/workflows';
 
@@ -169,10 +169,11 @@ export type OrchestratorWorkflowCharges =
 export async function getOrchestratorWorkflowCharges(
   workflowId: string
 ): Promise<OrchestratorWorkflowCharges> {
-  const token = env.ORCHESTRATOR_ACCESS_TOKEN;
-  if (!token) throw new Error('ORCHESTRATOR_ACCESS_TOKEN is not configured');
   try {
-    const workflow = await getWorkflow({ token, path: { workflowId } });
+    const workflow = await getWorkflow({
+      client: internalOrchestratorClient,
+      path: { workflowId },
+    });
     return {
       found: true,
       status: String(workflow.status ?? 'unknown'),

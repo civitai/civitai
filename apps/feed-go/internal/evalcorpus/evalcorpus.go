@@ -8,8 +8,8 @@
 // is actually called, not its traffic (DESIGN.md §19).
 //
 // It is pure: no I/O, no clock unless the caller leaves Env.Now zero, nothing global but the
-// embedded input schemas. Its callers are the capture (internal/evalcapture, DESIGN.md §19.6) and,
-// later, the replay harness.
+// embedded input schemas. Its callers are the capture (internal/evalcapture, DESIGN.md §19.6) and the
+// replay harness (internal/evalharness, §19.8).
 //
 // Privacy, by construction rather than by review:
 //   - Headers are an allow-list (keptHeaders): cookies, Authorization, the sampler's credential
@@ -85,6 +85,72 @@ type Request struct {
 	// Headers are the request headers, names in any case. Several values of one header are joined
 	// with ", " by the caller (cookies with "; ").
 	Headers map[string]string
+	// CredentialClass is the credential class of a request whose credential was taken out before it
+	// got here (a corpus-only sample, DESIGN.md §19.6 T4): CredentialHeader or CredentialQuery, "" for
+	// none. Read only when the request itself carries no credential (credentialClass reads
+	// CredentialNone); then the case's class and its signature are exactly those of the same request
+	// carrying a real credential of that class, so the corpus groups the two. Any other value is
+	// ErrCredentialClass.
+	CredentialClass string
+}
+
+// ErrCredentialClass is a Request.CredentialClass that is neither "", CredentialHeader nor
+// CredentialQuery.
+var ErrCredentialClass = errors.New("evalcorpus: credential class override must be header or query")
+
+// HasCredential reports whether req still carries anything Capture reads as a credential or strips as
+// one: an Authorization or SampleCredentialHeader header (present, even empty), a `token` query
+// credential or a session cookie (credentialClass), or a query pair named like a credential
+// (stripQuery). A caller that promises a request was stripped (a corpus-only sample) refuses one for
+// which this is true: the one rule for what a credential is lives here.
+func HasCredential(req Request) bool {
+	h := lowerHeaders(req.Headers)
+	if _, ok := h["authorization"]; ok {
+		return true
+	}
+	if _, ok := h[SampleCredentialHeader]; ok {
+		return true
+	}
+	if credentialClass(h, req.Query) != CredentialNone {
+		return true
+	}
+	_, dropped := stripQuery(req.Query)
+	return dropped
+}
+
+// MayNameViewer reports whether req holds a value Capture tests against the viewer's own identity:
+// a tRPC input's top-level userIDKeys, usernameKeys or collectionKeys key, or a `*UserIds` key (any
+// value), or a REST query pair named by userIDKeys or usernameKeys. A caller that knows a request was
+// signed in but not who signed in (an imported Tempo row says only `authed`) refuses such a request:
+// it cannot tell whether the value names the viewer, so it could not keep the viewer's id out of a
+// case. The key sets are Capture's own, so the two cannot drift.
+func MayNameViewer(req Request) bool {
+	rules, ok := endpointRules[req.Endpoint]
+	if !ok {
+		return false
+	}
+	if rules.rest {
+		for _, p := range splitQuery(req.Query) {
+			if userIDKeys[p.key] || usernameKeys[p.key] {
+				return true
+			}
+		}
+		return false
+	}
+	var env map[string]json.RawMessage
+	if json.Unmarshal([]byte(req.Input), &env) != nil {
+		return false // not stored at all (trpcShape)
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(env["json"], &m) != nil {
+		return false // no object: no key to name anyone
+	}
+	for k := range m {
+		if userIDKeys[k] || usernameKeys[k] || collectionKeys[k] || strings.HasSuffix(k, "UserIds") {
+			return true
+		}
+	}
+	return false
 }
 
 // Viewer is who made the request, as the caller resolved it from the session. The identity fields
@@ -178,6 +244,16 @@ func Capture(req Request, v Viewer, env Env, extra Extra) (*Case, error) {
 		Headers:    keptHeaderValues(headers),
 		Credential: credentialClass(headers, req.Query),
 	}
+	overridden := false
+	switch req.CredentialClass {
+	case "":
+	case CredentialHeader, CredentialQuery:
+		if c.Credential == CredentialNone {
+			c.Credential, overridden = req.CredentialClass, true
+		}
+	default:
+		return nil, fmt.Errorf("%w: %q", ErrCredentialClass, req.CredentialClass)
+	}
 	self := selfMatcher{viewer: v}
 	var input map[string]any
 	if rules.rest {
@@ -186,6 +262,11 @@ func Capture(req Request, v Viewer, env Env, extra Extra) (*Case, error) {
 		input = inputShape
 		if id != "" {
 			input["$id"] = id
+		}
+		// A real query credential is a `token` pair, which restShape records as $credential-param:
+		// the override records it too, so the two sign alike.
+		if overridden && c.Credential == CredentialQuery {
+			input["$credential-param"] = "present"
 		}
 	} else {
 		stored, inputShape := trpcShape(req.Input, &self, rules)
@@ -209,7 +290,10 @@ func Capture(req Request, v Viewer, env Env, extra Extra) (*Case, error) {
 		"host":   hostClass(env.HostColors, headers["host"]),
 		"region": regionClass(env, headers),
 	}
-	if rules.rest {
+	// A tRPC shape carries the class only for an API credential, so a credentialed (or corpus-only, T4)
+	// request signs apart from a signed-out one with the same input; a signed-out or session-cookie
+	// request's shape is unchanged.
+	if rules.rest || hasAPICredentialClass(c.Credential) {
 		shape["credential"] = c.Credential
 	}
 	if extra.Response != "" {

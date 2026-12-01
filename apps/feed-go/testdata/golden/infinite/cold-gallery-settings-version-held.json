@@ -267,6 +267,10 @@
       {
         "id": 6501,
         "modelId": 5006
+      },
+      {
+        "id": 6701,
+        "modelId": 5007
       }
     ],
     "models": [
@@ -313,6 +317,14 @@
       {
         "id": 5006,
         "userId": 1001,
+        "mode": null,
+        "minor": false,
+        "sfwOnly": false,
+        "galleryLevel": null
+      },
+      {
+        "id": 5007,
+        "userId": 1002,
         "mode": null,
         "minor": false,
         "sfwOnly": false,
@@ -608,6 +620,7 @@
             "poi": false,
             "restricted": false,
             "meta": null,
+            "thumbnailUrl": null,
             "modelVersionIds": [],
             "modelVersionIdsManual": [],
             "baseModel": null,
@@ -639,7 +652,6 @@
             ],
             "cosmetic": null,
             "eventDecoration": null,
-            "thumbnailUrl": null,
             "judgeScore": null
           }
         ],
@@ -657,13 +669,13 @@
           "items.0.publishedAt": [
             "Date"
           ],
+          "items.0.thumbnailUrl": [
+            "undefined"
+          ],
           "items.0.baseModel": [
             "undefined"
           ],
           "items.0.tags": [
-            "undefined"
-          ],
-          "items.0.thumbnailUrl": [
             "undefined"
           ],
           "nextCursor": [
@@ -679,6 +691,11 @@
       }
     },
     "cacheable": false,
-    "writes": {}
+    "writes": {
+      "model:gallery-settings:5002": {
+        "raw": "{\"hiddenTags\":[],\"hiddenUsers\":[],\"hiddenImages\":{},\"level\":3,\"pinnedPosts\":{},\"creatorHiddenUserIds\":[],\"sfwHeld\":true}",
+        "ex": 604800
+      }
+    }
   }
 }

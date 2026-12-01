@@ -272,6 +272,7 @@ function ModelVersionDetailsContent({
 
   const { collection, setShowcaseCollection, settingShowcase } = useModelShowcaseCollection({
     modelId: model.id,
+    withModels: false,
   });
 
   const canDownload = version.canDownload || hasDownloadPermissions;
@@ -1273,7 +1274,11 @@ function ModelVersionDetailsContent({
                 <Accordion.Panel>
                   {/* Collapsed by default, so deferring the body moves nothing on first paint. */}
                   {!deferBelowFold && (
-                    <CollectionShowcase modelId={model.id} loading={settingShowcase} />
+                    <CollectionShowcase
+                      modelId={model.id}
+                      loading={settingShowcase}
+                      open={detailAccordions.includes('collection-showcase')}
+                    />
                   )}
                 </Accordion.Panel>
               </Accordion.Item>
@@ -1806,7 +1811,7 @@ function ModelVersionDetailsContent({
                           controlRef={controlRef}
                           styles={{ control: { display: 'none' } }}
                         >
-                          <RenderHtml html={version.description} withMentions />
+                          <RenderHtml html={version.description} withMentions allowTables />
                         </ContentClamp>
                       </Box>
                     )}
@@ -2029,7 +2034,7 @@ function ModelVersionDetailsContent({
           )}
           {model.description ? (
             <ContentClamp maxHeight={460}>
-              <RenderHtml html={model.description} withMentions />
+              <RenderHtml html={model.description} withMentions allowTables />
             </ContentClamp>
           ) : null}
         </Stack>
@@ -2053,7 +2058,7 @@ function VersionDescriptionModal({ description }: { description: string }) {
   const dialog = useDialogContext();
   return (
     <Modal {...dialog} title="About this version" size="lg" centered>
-      <RenderHtml html={description} withMentions />
+      <RenderHtml html={description} withMentions allowTables />
     </Modal>
   );
 }

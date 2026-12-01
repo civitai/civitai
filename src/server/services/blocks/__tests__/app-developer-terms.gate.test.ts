@@ -4,6 +4,7 @@ import { join } from 'path';
 import { TRPCError } from '@trpc/server';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { UNACCEPTED_PUSHER_REFUSAL } from '~/server/services/blocks/app-block-push-ledger.service';
 import { APP_DEVELOPER_TERMS_VERSION } from '~/shared/constants/app-developer-terms.constants';
 
 const accepted = new Set<string>();
@@ -37,11 +38,15 @@ vi.mock('~/server/services/blocks/review-autodeploy.service', async (importOrigi
   ...(await importOriginal<object>()),
   onNewPendingSubmission: background.onNewPendingSubmission,
 }));
+const forgejo = vi.hoisted(() => ({
+  getCommitParents: vi.fn(async (): Promise<string[]> => []),
+}));
 vi.mock('~/server/services/blocks/forgejo.service', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   listRepoTreeAtRef: vi.fn(async () => {
     throw new Error('no Forgejo in this test');
   }),
+  getCommitParents: forgejo.getCommitParents,
 }));
 const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 // Loaded up front, so the wait below covers only the stubs settling, not a cold module import.
@@ -180,6 +185,42 @@ describe('App Developer Terms: publishing is refused server-side until accepted'
       version: '1.0.1',
       pusherUserId: DEV,
     }).catch(() => undefined);
+    expect(db.pubReqCreate).toHaveBeenCalledTimes(1);
+    await settlePushBackgroundWork();
+  });
+
+  it('a push on top of a commit whose pusher has not accepted is refused, changing no pending request', async () => {
+    accepted.add(`${OWNER}:${APP_DEVELOPER_TERMS_VERSION}`);
+    dbMock.dbWrite.$queryRaw.mockResolvedValueOnce([
+      { problem: 'unaccepted', approvedSha: 'a'.repeat(40) },
+    ] as never);
+    const { recordPendingFromPush } = await import('../publish-request.service');
+    const run = recordPendingFromPush({
+      slug: 'my-app',
+      sha: 'abc1234',
+      appBlockId: 'ab_1',
+      manifest: {},
+      version: '1.0.1',
+    });
+    await expect(run).rejects.toThrow(UNACCEPTED_PUSHER_REFUSAL);
+    expect(db.pubReqUpdateMany).toHaveBeenCalledTimes(0);
+    expect(db.pubReqCreate).toHaveBeenCalledTimes(0);
+  });
+
+  it("a manifest save is checked from its commit's parent in Forgejo", async () => {
+    accepted.add(`${OWNER}:${APP_DEVELOPER_TERMS_VERSION}`);
+    const approvedSha = 'a'.repeat(40);
+    dbMock.dbWrite.$queryRaw.mockResolvedValueOnce([{ problem: 'nostart', approvedSha }] as never);
+    forgejo.getCommitParents.mockResolvedValueOnce([approvedSha]);
+    const { recordPendingFromPush } = await import('../publish-request.service');
+    await recordPendingFromPush({
+      slug: 'my-app',
+      sha: 'abc1234',
+      appBlockId: 'ab_1',
+      manifest: {},
+      version: '1.0.1',
+    }).catch(() => undefined);
+    expect(forgejo.getCommitParents).toHaveBeenCalledWith(expect.any(String), 'my-app', 'abc1234');
     expect(db.pubReqCreate).toHaveBeenCalledTimes(1);
     await settlePushBackgroundWork();
   });

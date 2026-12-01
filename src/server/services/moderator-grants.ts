@@ -23,6 +23,7 @@ export type ModeratorGrantId =
   | 'user.creatorScore.grant'
   | 'user.creatorScore.grantLarge'
   | 'user.creatorProgram.ban'
+  | 'user.participation.ban'
   | 'creatorServices.resolveDispute'
   | 'creatorServices.reviewDispute'
   | 'image.removal.confirm'

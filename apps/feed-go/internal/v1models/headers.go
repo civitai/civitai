@@ -21,8 +21,10 @@ import (
 // pin the result against the real Node route (testdata/golden/v1-models-headers, configheaders.json).
 //
 // Not reproduced, so the request falls back instead (internal/server/v1models_serve.go): the list's
-// X-Expires (an `etag` query), `[id]`'s block-scope CORS headers (an Origin), and a conditional
-// request Fresh does not decide as Next does (ConditionalUnsupported). Next's 304 to the others is
+// X-Expires (an `etag` query), `[id]`'s block-scope CORS headers (an Origin; with
+// FEED_GO_V1_MODELS_SERVE_ORIGIN decided by BlockOrigins instead, which adds BlockCORSExposeHeaders
+// for an allowed origin), and a conditional request Fresh does not decide as Next does
+// (ConditionalUnsupported). Next's 304 to the others is
 // these same headers with no body (Fresh, writeV1Models).
 const (
 	corsAllowOrigin  = "*"
@@ -118,6 +120,35 @@ func ResponseHeaders(in HeaderInput, body []byte) []Header {
 		Header{"Cache-Control", cc},
 		Header{"ETag", ETag(body)},
 	)
+}
+
+// CORSMaxAge is CORS_MAX_AGE_SECONDS (endpoint-helpers.ts), which addCorsHeaders sets on a preflight
+// (every wrapper's: the site-search route's too, server.writeSearchMethod).
+const CORSMaxAge = "7200"
+
+// FixedHeaders are the headers Node sends with an answer a route writes from the request alone (a
+// 4xx, a 405, a CORS preflight; server.writeV1Fixed): ResponseHeaders' (the next.config headers, the
+// wrapper's Vary and CORS headers, the wrapper's Cache-Control and Next's ETag over body), with
+// cacheControl in place of the wrapper's when it is not "" (a handler's own, or the API policy's
+// default an answer written before the wrapper's own write keeps), and, for preflight
+// (addCorsHeaders' `res.status(200).end()`), Access-Control-Max-Age and no ETag: `end()` is not
+// res.send, so Next computes none.
+func FixedHeaders(in HeaderInput, body []byte, cacheControl string, preflight bool) []Header {
+	hs := ResponseHeaders(in, body)
+	out := make([]Header, 0, len(hs)+1)
+	for _, h := range hs {
+		switch {
+		case h.Name == "Cache-Control" && cacheControl != "":
+			h.Value = cacheControl
+		case h.Name == "ETag" && preflight:
+			continue
+		}
+		out = append(out, h)
+		if h.Name == "Access-Control-Allow-Methods" && preflight {
+			out = append(out, Header{"Access-Control-Max-Age", CORSMaxAge})
+		}
+	}
+	return out
 }
 
 // HeaderMap is hs keyed by lowercased name, as the Node sampler sends them.

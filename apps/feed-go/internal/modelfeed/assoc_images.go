@@ -20,6 +20,8 @@ type assocImageQuery struct {
 	// ViewerID is the session user (0 = signed out), IsModerator their moderator flag.
 	ViewerID    int
 	IsModerator bool
+	// CanSeeSongs is Viewer.CanSeeSongs: other users' songs are served (songsHiddenSql).
+	CanSeeSongs bool
 	// Level is the model input's browsingLevel; ExcludedTagIDs its excludedTagIds after
 	// enforceBlockedBrowsingTagsForModels added the addons' (nil = none).
 	Level          int
@@ -49,14 +51,9 @@ func (q assocImageQuery) build() (string, []any) {
 		}
 		and = append(and, `(`+strings.Join(or, " OR ")+`)`)
 	}
-	// imageBlockedForConditions: nothing for a moderator.
-	if !q.IsModerator {
-		if q.ViewerID != 0 {
-			and = append(and, `(i."blockedFor" IS NULL OR i."userId" = `+bind(q.ViewerID)+`)`)
-		} else {
-			and = append(and, `(i."blockedFor" IS NULL)`)
-		}
-	}
+	// imageBlockedForConditions({ userId, isModerator }): nothing for a moderator; the owner keeps a
+	// blocked image only where ownerMediaAllowed allows it (#10505). No ownerMediaSql here, as in Node.
+	and = append(and, hydrate.ImageBlockedForSQL(q.ViewerID, q.IsModerator, bind)...)
 	// `if (browsingLevel) browsingLevel = onlySelectableLevels(browsingLevel)`, then the not-pending
 	// branch: `browsingLevel || allBrowsingLevelsFlag`.
 	level := q.Level & table.Levels.All
@@ -68,6 +65,14 @@ func (q assocImageQuery) build() (string, []any) {
 		hydrate.ImageReviewedSQL("i"),
 		// minorMatureImageVisibleSql({ userId, isModerator }).
 		hydrate.MinorMatureImageVisibleSQL("i", q.ViewerID, q.IsModerator, bind))
+	// songsHiddenSql: a viewer who cannot see songs gets none but their own.
+	if !q.IsModerator && !q.CanSeeSongs {
+		if q.ViewerID != 0 {
+			and = append(and, `(i."type" != 'audio' OR i."userId" = `+bind(q.ViewerID)+`)`)
+		} else {
+			and = append(and, `i."type" != 'audio'`)
+		}
+	}
 	// imageNotRestrictedSql({ viewerId: userId }): the uploader carve-out for a positive id only.
 	notRestricted := `((i."nsfwLevel" & ` + strconv.Itoa(table.Levels.NSFW) + `) = 0 OR NOT i."modelRestricted"`
 	if q.ViewerID > 0 {

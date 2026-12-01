@@ -375,8 +375,8 @@
     readinessView.kind === 'ready' || readinessView.kind === 'off'
   );
   // An edit pair goes as a whole, so Remove counts the pairs it takes out.
-  const readinessUnusableCount = $derived.by(() => {
-    if (readinessView.kind !== 'unusable') return undefined;
+  const readinessRemoveCount = $derived.by(() => {
+    if (readinessView.kind !== 'unusable' && readinessView.kind !== 'slow') return undefined;
     const gone = new Set(readinessView.blobIds);
     if (!trainsPairs) return gone.size;
     return pairs.filter((p) => gone.has(p.before.blobId ?? '') || gone.has(p.after?.blobId ?? ''))
@@ -676,7 +676,7 @@
       matureCount={reviewMatureCount}
       {matureRatings}
       readiness={readinessView}
-      {readinessUnusableCount}
+      {readinessRemoveCount}
       onCheckReadinessAgain={() => readinessRound++}
       onRemoveFiles={removeDatasetFiles}
       onStart={start}

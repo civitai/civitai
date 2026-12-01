@@ -6,7 +6,7 @@ import (
 
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
-	"github.com/civitai/civitai/apps/feed-go/internal/flipt"
+	"github.com/civitai/civitai/apps/feed-go/internal/fliptuser"
 )
 
 // UserHubsFlag is the Flipt key of the Node app's `userHubs` feature (feature-flags.service.ts:
@@ -30,7 +30,7 @@ const (
 // answer decides, as in hasFeature (no region or domain rule applies to an `availability: []` flag);
 // a flag that cannot be read falls back, as Node's static fallback for this flag is off.
 //
-// The evaluation is the Flipt server's, not the engine Node runs (flipt.UserFlag), and an answer is
+// The evaluation is the Flipt server's, not the engine Node runs (fliptuser.UserFlag), and an answer is
 // reused for its TTL: a viewer the two disagree on is answered differently. Off here while on in Node
 // only hands a request back. On here while off in Node serves a hub Node would refuse: the hub's
 // contents are still resolved for the viewer's own access, so what it can show is what that viewer
@@ -39,9 +39,9 @@ func (s *Server) userHubs(ctx context.Context, user *auth.SessionUser) error {
 	if s.UserHubs == nil {
 		return fallback.New(ReasonHubFlagUnknown)
 	}
-	entity, evalCtx := flipt.AnonymousEntityID, flipt.AnonymousContext(s.FliptDeploymentID)
+	entity, evalCtx := fliptuser.AnonymousEntityID, fliptuser.AnonymousContext(s.FliptDeploymentID)
 	if user != nil {
-		entity, evalCtx = strconv.Itoa(user.ID), flipt.UserContext(personalHotLeadTarget(user), s.FliptDeploymentID)
+		entity, evalCtx = strconv.Itoa(user.ID), fliptuser.UserContext(personalHotLeadTarget(user), s.FliptDeploymentID)
 	}
 	on, err := s.UserHubs.Enabled(ctx, entity, evalCtx)
 	if err != nil {

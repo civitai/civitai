@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { dbMock } from '~/__tests__/mocks/db.mock';
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { ModelSort, NsfwLevel } from '~/server/common/enums';
 import type { SemanticModelSearchInput } from '~/server/schema/semantic-model-search.schema';
@@ -24,6 +26,9 @@ const h = vi.hoisted(() => ({
   visible: new Set<number>(),
   calls: [] as FeedCall[],
   isPrivate: false,
+  // Models whose last version is older than any period but All Time.
+  outOfPeriod: new Set<number>(),
+  nextCursor: undefined as string | undefined,
   includesInappropriate:
     vi.fn<(input: { prompt?: string }, nsfw?: boolean) => 'minor' | 'poi' | false>(),
   hidden: {
@@ -34,6 +39,8 @@ const h = vi.hoisted(() => ({
     hiddenModels: [{ id: 7, hidden: true }],
   },
   users: new Map<string, number>([['someone', 42]]),
+  // Name and counts per model, as the name-match ordering reads them from Postgres.
+  models: new Map<number, { name: string; thumbsUpCount: number; downloadCount: number }>(),
 }));
 
 vi.mock('~/server/services/semantic-search-audit.service', async (importOriginal) => ({
@@ -44,9 +51,17 @@ vi.mock('~/server/services/semantic-search-audit.service', async (importOriginal
 vi.mock('~/server/services/model.service', () => ({
   getModelsWithImagesAndModelVersions: async (args: FeedCall) => {
     h.calls.push(args);
-    const ids = (args.onlyModelIds ?? []).filter((id) => h.visible.has(id));
+    const { period, periodMode } = args.input;
+    const periodApplies = period !== MetricTimeframe.AllTime && periodMode !== 'stats';
+    const ids = (args.onlyModelIds ?? []).filter(
+      (id) => h.visible.has(id) && !(periodApplies && h.outOfPeriod.has(id))
+    );
     // The feed's order, not the candidates': hydration must not decide the ranking.
-    return { items: [...ids].sort((a, b) => b - a).map((id) => ({ id })), isPrivate: h.isPrivate };
+    return {
+      items: [...ids].sort((a, b) => b - a).map((id) => ({ id })),
+      isPrivate: h.isPrivate,
+      nextCursor: h.nextCursor,
+    };
   },
 }));
 vi.mock('~/server/services/semantic-search-client', async (importOriginal) => ({
@@ -119,6 +134,15 @@ beforeEach(() => {
   h.visible = new Set();
   h.calls = [];
   h.isPrivate = false;
+  h.outOfPeriod = new Set();
+  h.nextCursor = undefined;
+  h.models = new Map();
+  dbMock.dbRead.$queryRaw.mockImplementation(async (_sql: TemplateStringsArray, ids: number[]) =>
+    ids.flatMap((id) => {
+      const model = h.models.get(id);
+      return model ? [{ id, ...model }] : [];
+    })
+  );
   h.includesInappropriate.mockReset().mockReturnValue(false);
   sent = [];
 });
@@ -178,6 +202,46 @@ describe('hydration through the models feed', () => {
   });
 });
 
+describe('sort and period', () => {
+  it("keeps Best match by default, whatever the viewer's saved feed sort", async () => {
+    h.visible = new Set([1, 2, 3]);
+    const result = await run([2, 1, 3], { sort: ModelSort.MostLiked });
+    expect(result.items.map((m) => m.id)).toEqual([2, 1, 3]);
+  });
+
+  it("a search sort orders the best matches by the feed's own sort, and pages by its cursor", async () => {
+    h.visible = new Set([1, 2, 3]);
+    h.nextCursor = 'next';
+    const result = await run([2, 1, 3], { searchSort: ModelSort.MostLiked, limit: 2 });
+    // The fake feed orders by id, descending, as its sort.
+    expect(result.items.map((m) => m.id)).toEqual([3, 2, 1]);
+    expect(result.nextCursor).toBe('next');
+    expect(h.calls[0].input).toMatchObject({ sort: ModelSort.MostLiked, limit: 2 });
+
+    await run([2, 1, 3], { searchSort: ModelSort.MostLiked, cursor: 'next' });
+    expect(h.calls[1].input.cursor).toBe('next');
+  });
+
+  it('sorts only the first SORT_POOL matches, less the hidden ones', async () => {
+    const ids = Array.from({ length: 600 }, (_, i) => i + 1);
+    h.visible = new Set(ids);
+    await run(ids, { searchSort: ModelSort.Newest });
+    const pool = h.calls[0].onlyModelIds ?? [];
+    expect(pool).toEqual(ids.slice(0, 500).filter((id) => id !== 7));
+  });
+
+  it('a period drops the models outside it, under Best match and under a sort', async () => {
+    h.visible = new Set([1, 2, 3]);
+    h.outOfPeriod = new Set([2]);
+    const over = { period: MetricTimeframe.Week };
+    expect((await run([1, 2, 3], over)).items.map((m) => m.id)).toEqual([1, 3]);
+    const sorted = await run([1, 2, 3], { ...over, searchSort: ModelSort.MostDownloaded });
+    expect(sorted.items.map((m) => m.id)).toEqual([3, 1]);
+    // All Time keeps them.
+    expect((await run([1, 2, 3])).items.map((m) => m.id)).toEqual([1, 2, 3]);
+  });
+});
+
 describe('name and keyword matches', () => {
   it('rank a model whose text holds every query word ahead of closer meanings', async () => {
     h.visible = new Set([1, 2, 3, 9]);
@@ -188,12 +252,91 @@ describe('name and keyword matches', () => {
       candidateSource: ranking([1, 2, 3, 9], undefined, [9]),
     });
     expect(result.items.map((m) => m.id)).toEqual([9, 1, 2, 3]);
-    // A model tagged with a query word is in the same first tier as a name match.
-    expect(sent[0].allWords).toEqual({
-      key: 'name',
-      text: 'civetai',
-      orAnyOf: { key: 'tags', values: ['civetai'] },
+    // Name matches are read first, then a model tagged with a query word fills the window.
+    expect(sent.map((filter) => filter.allWords).filter(Boolean)).toEqual([
+      { key: 'name', text: 'civetai' },
+      { key: 'name', text: 'civetai', orAnyOf: { key: 'tags', values: ['civetai'] } },
+    ]);
+  });
+
+  it('order the matches: exact name, then named for every word, then most liked', async () => {
+    h.visible = new Set([1, 2, 3, 4, 5, 6]);
+    h.models = new Map([
+      // Tagged "style" and far more liked: a tag match on one word.
+      [1, { name: 'Anime Style Pack', thumbsUpCount: 90_000, downloadCount: 1 }],
+      [2, { name: 'Lucyon Style + Characters', thumbsUpCount: 10, downloadCount: 1 }],
+      [3, { name: 'Lucyon-Styled Outfits', thumbsUpCount: 500, downloadCount: 1 }],
+      [4, { name: 'lucyon  STYLE', thumbsUpCount: 0, downloadCount: 0 }],
+      [5, { name: 'Lucyon Style v2', thumbsUpCount: 10, downloadCount: 900 }],
+    ]);
+    const result = await searchSemanticModels({
+      input: input({ query: 'Lucyon Style' }),
+      user: VIEWER,
+      queryOptions: OPTIONS,
+      // In similarity order; 6 is a word match the database no longer has.
+      candidateSource: ranking([1, 6, 2, 3, 4, 5], undefined, [1, 6, 2, 3, 4, 5]),
     });
+    expect(result.items.map((m) => m.id)).toEqual([4, 3, 5, 2, 1, 6]);
+  });
+
+  it('order 500 matches, in blocks of at most 100', async () => {
+    const ids = Array.from({ length: 600 }, (_, i) => i + 1);
+    const popular = 450; // Past the 200 most similar.
+    let inFlight = 0;
+    h.visible = new Set(ids);
+    h.models = new Map(
+      ids.map((id) => [id, { name: `wai ${id}`, thumbsUpCount: 0, downloadCount: 0 }])
+    );
+    h.models.set(popular, {
+      name: 'WAI-illustrious-SDXL',
+      thumbsUpCount: 50_000,
+      downloadCount: 0,
+    });
+    const result = await searchSemanticModels({
+      input: input({ query: 'wai', limit: 5 }),
+      user: VIEWER,
+      queryOptions: OPTIONS,
+      candidateSource: async (args) => {
+        expect(args.limit).toBeLessThanOrEqual(100);
+        // One block at a time: a pod has fewer search slots than a head has blocks.
+        expect(++inFlight).toBe(1);
+        await Promise.resolve();
+        inFlight--;
+        return ranking(ids, undefined, ids)(args);
+      },
+    });
+    expect(result.items[0].id).toBe(popular);
+  });
+
+  it("carry the first block's spelling correction when the matches span blocks", async () => {
+    const ids = Array.from({ length: 250 }, (_, i) => i + 1);
+    h.visible = new Set(ids);
+    const result = await searchSemanticModels({
+      input: input({ query: 'wia' }),
+      user: VIEWER,
+      queryOptions: OPTIONS,
+      candidateSource: async (args) => ({
+        ...(await ranking(ids, undefined, ids)(args)),
+        correctedQuery: args.offset === 0 ? 'wai' : 'via',
+      }),
+    });
+    expect(result.correctedQuery).toBe('wai');
+  });
+
+  it('keep the similarity order when the order lookup fails', async () => {
+    h.visible = new Set([1, 2, 3]);
+    dbMock.dbRead.$queryRaw.mockRejectedValue(new Error('replica timeout'));
+    const result = await searchSemanticModels({
+      input: input({ query: 'wai' }),
+      user: VIEWER,
+      queryOptions: OPTIONS,
+      candidateSource: ranking([3, 1, 2], undefined, [3, 1, 2]),
+    });
+    expect(result.items.map((m) => m.id)).toEqual([3, 1, 2]);
+    // Logged: a broken lookup would otherwise turn the ordering off unseen.
+    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'error', name: 'semantic-model-search' })
+    );
   });
 });
 

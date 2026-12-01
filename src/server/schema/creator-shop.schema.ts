@@ -128,6 +128,7 @@ export const creatorCosmeticTypes = [
   CosmeticType.ProfileDecoration,
   CosmeticType.ContentDecoration,
   CosmeticType.ProfileBackground,
+  CosmeticType.SidebarBackground,
   CosmeticType.Sticker,
 ] as const;
 
@@ -413,6 +414,9 @@ export const cosmeticImageRequirements = (type: CosmeticType): CosmeticImageRequ
       return { kind: 'atLeast', width: 120, height: 120, requireTransparency: true };
     case CosmeticType.ProfileBackground:
       return { kind: 'atLeast', width: 450, height: 144, requireTransparency: false };
+    // Drawn across the 320px sidebar top at twice its size (SidebarBackgroundArt).
+    case CosmeticType.SidebarBackground:
+      return { kind: 'atLeast', width: 640, height: 480, requireTransparency: false };
     case CosmeticType.ContentDecoration:
       return { kind: 'atLeast', width: 256, height: 256, requireTransparency: true };
     case CosmeticType.Sticker:

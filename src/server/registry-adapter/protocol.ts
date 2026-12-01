@@ -145,8 +145,9 @@ export interface AdapterContext {
    */
   reader?: (PrincipalToken & { subject: string }) | null;
   /**
-   * The request's `meta` (spec rule 10). Only the level feed reads it, to route and bind a
-   * subscription (`level-feed.ts`); no other stream does.
+   * The request's `meta` (spec rule 10). The level feed reads it, to route and bind a subscription
+   * (`level-feed.ts`); the private feed reads only its `sync` (`private-feed.ts`, THE FIRST POLL'S
+   * SYNC), which neither routes nor binds anything.
    */
   meta?: RequestMeta;
   /**
@@ -162,7 +163,8 @@ export interface Adapter {
    * Whether this source may ever serve `schema`. One it never can (another namespace, a shape its
    * URNs never take) is answered `end` before anything else; `end` means never. A schema it may
    * publish later (a major not minted yet, a collection not exported yet) is served, empty until
-   * then.
+   * then. It is asked before the caller's token is verified (`neverServed`), so it must depend on
+   * the schema and this source's setup only, never on the caller or on whether any data exists.
    */
   serves(schema: string): boolean;
   snapshot(

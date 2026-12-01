@@ -1277,3 +1277,46 @@ describe('approveRequest — removed marks, counters and write "none"', () => {
     expect(outcome ?? '').not.toContain('were removed');
   });
 });
+
+// The shared-content HTML sink check at APPROVE (`shared-html-sink-check.service.ts`): run on the
+// stored bundle this approve ships, before the hold check. This harness's transaction finds no
+// request row, so the hold cannot be placed and the approve is refused with the finding named:
+// the refusal proves the check read these bytes on this path.
+describe('approveRequest — shared-content HTML sink check', () => {
+  let savedZip = holder.zipBytes;
+  afterEach(() => {
+    holder.zipBytes = savedZip;
+  });
+  const approveWithSource = async (source: string) => {
+    savedZip = holder.zipBytes;
+    await setupVkApprove(VK_NEW_MANIFEST);
+    const zip = new JSZip();
+    zip.file('block.manifest.json', JSON.stringify(VK_NEW_MANIFEST));
+    zip.file('index.html', '<html></html>');
+    zip.file('src/Feed.tsx', source);
+    holder.zipBytes = await zip.generateAsync({ type: 'uint8array' });
+    db.write.appBlockPublishRequest.findMany.mockResolvedValue(vkApprovals(false));
+    return approveRequest({ publishRequestId: 'req_vk', reviewerUserId: 9 }).then(
+      () => null,
+      (err: Error) => err.message
+    );
+  };
+
+  it('🔴 refuses a shared-collection app whose own source has an HTML sink, before anything is approved', async () => {
+    const outcome = await approveWithSource('\nel.innerHTML = post.body;\n');
+    expect(outcome).toContain('innerHTML at src/Feed.tsx:2');
+    expect(outcome).toContain('so approve is refused');
+    const approvedWrites = [
+      ...db.write.appBlockPublishRequest.update.mock.calls,
+      ...db.write.appBlockPublishRequest.updateMany.mock.calls,
+    ].filter((c) => (c[0] as { data?: { status?: string } })?.data?.status === 'approved');
+    expect(approvedWrites).toEqual([]);
+    expect(db.write.appBlock.update).not.toHaveBeenCalled();
+  });
+
+  it('positive control: the same app rendering the value as text is not refused by it', async () => {
+    const outcome = await approveWithSource('el.textContent = post.body;\n');
+    // Whatever later step this stubbed harness reaches, it is not the sink check.
+    expect(outcome ?? '').not.toContain('HTML sink');
+  });
+});

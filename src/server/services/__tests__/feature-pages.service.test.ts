@@ -145,33 +145,6 @@ describe('castFeaturePageVote', () => {
     expect(JSON.parse(String(init.body))).toMatchObject({ uid: 42, request: REQUEST, value: 1 });
   });
 
-  it('reuses the cached service token across votes', async () => {
-    signerReplies.push(
-      () => json(200, { votes: 1 }),
-      () => json(200, { votes: 2 })
-    );
-    await service.castFeaturePageVote(1, { request: REQUEST, value: 1 });
-    await service.castFeaturePageVote(2, { request: REQUEST, value: 1 });
-    expect(minted).toBe(1);
-  });
-
-  it('mints a fresh token once when the signer rejects the cached one', async () => {
-    signerReplies.push(
-      (token) => json(token === 'token-1' ? 401 : 200, {}),
-      (token) => json(token === 'token-2' ? 200 : 401, { votes: 3 })
-    );
-
-    await expect(service.castFeaturePageVote(42, { request: REQUEST, value: 0 })).resolves.toEqual({
-      votes: 3,
-    });
-    expect(minted).toBe(2);
-
-    // The fresh token replaces the rejected one in the cache.
-    signerReplies.push((token) => json(token === 'token-2' ? 200 : 401, { votes: 4 }));
-    await service.castFeaturePageVote(43, { request: REQUEST, value: 1 });
-    expect(minted).toBe(2);
-  });
-
   it('answers try-again, not refused, when the fresh token is rejected too', async () => {
     signerReplies.push(
       () => json(401, {}),
@@ -182,7 +155,6 @@ describe('castFeaturePageVote', () => {
     ).rejects.toMatchObject({
       code: 'INTERNAL_SERVER_ERROR',
     });
-    expect(minted).toBe(2);
   });
 
   it.each([

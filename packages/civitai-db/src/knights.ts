@@ -7,6 +7,7 @@ import {
   sharedFileHeldImageSql,
 } from '@civitai/shared/held-media';
 import { withheldCosmeticIds } from '@civitai/shared/knights-shop';
+import { moderatorWithheldSql } from '@civitai/shared/retracted-media-tier';
 import { KNIGHTS_NSFW_LEVEL_QUESTION, KNIGHTS_STAGE_RANKS } from '@civitai/shared/new-order';
 
 // tsx loads CommonJS-scoped workspace packages as one `default` object when an ES module imports them.
@@ -39,6 +40,18 @@ export const REFERENCE_STATUS = {
 export const YESNO_QUESTION_MAX = 600;
 /** `reason` of a yes/no item a moderator closed. The import never reopens one. */
 export const MODERATOR_RETIRED = 'moderator-retired';
+/** `status` of a player yes/no item enough players reported: served to nobody until a moderator keeps or removes it. */
+export const YESNO_REPORTED = 'Reported';
+/** `reason` of a reported yes/no item a moderator removed: never served again, and the import never reopens it. */
+export const REPORT_REMOVED = 'report-removed';
+/** `reason` of a "KnightsImagePull": most reports on the pulled question named the image. */
+export const IMAGE_PULL_REPORTED = 'players-reported';
+/** `filing` of a "KnightsImagePull": its main-app report is still to file, filed, or not needed (the image is gone). */
+export const IMAGE_PULL_FILING = {
+  pending: 'pending',
+  filed: 'filed',
+  notNeeded: 'not-needed',
+} as const;
 export const MODERATION_META_KEY = 'moderation';
 export const REWORD_OF_META_KEY = 'rewordOf';
 /** The image's level when a rating item went to the Inquisitors: what "pushed down" was measured from. */
@@ -65,6 +78,29 @@ type Joined = DB & { img: DB['Image']; p: DB['Post'] };
 export const SERVABLE_IMAGE_CONTENT_MARKER = '/* servable-image-content */';
 
 /**
+ * No minor or real-person flag on the image row. Also read by `label_store.training_examples`, through the SQL
+ * `labelStoreImageFlagsSql` (apps/knights) generates from this, written into the label store's migration;
+ * `label-store-flags.test.ts` fails if that copy differs.
+ */
+export const imageNotPersonFlagged = (eb: ExpressionBuilder<Joined, 'img' | 'p'>) => [
+  eb('img.acceptableMinor', '=', false),
+  eb('img.poi', '=', false),
+  eb('img.minor', '=', false),
+];
+
+/**
+ * Not CSAM-held: not held by its own row or its owner (`heldImageKnownSql`), not listed on a CSAM report, and no other
+ * row on the same file held or listed (`sharedFileHeldImageSql`). Never NULL. Also read by
+ * `label_store.training_examples`, through `labelStoreHeldSql` (apps/knights).
+ */
+export const imageNotCsamHeld = () => [
+  // A clean image's nullable columns make the held check NULL, not false.
+  sql<SqlBool>`NOT ${sql.raw(heldImageKnownSql('img'))}`,
+  sql<SqlBool>`(img.id)::text NOT IN (${sql.raw(CSAM_REPORT_LISTED_IMAGE_IDS_SQL)})`,
+  sql<SqlBool>`NOT ${sql.raw(sharedFileHeldImageSql('img'))}`,
+];
+
+/**
  * The content half of `servableImage`, independent of the post's publish state and privacy: a rated still image with
  * no block marker, no review hold, no real-person or minor flag (those go to the moderators' own queues), no CSAM flag or
  * held owner (`heldImageSql`), no listing on a CSAM report, no other image row or moderator-deleted row on the same file
@@ -82,16 +118,11 @@ export const servableImageContent = (eb: ExpressionBuilder<Joined, 'img' | 'p'>)
     eb('img.ingestion', '!=', 'Blocked'),
     eb('img.blockedFor', 'is', null),
     eb('img.needsReview', 'is', null),
-    eb('img.acceptableMinor', '=', false),
-    eb('img.poi', '=', false),
-    eb('img.minor', '=', false),
+    ...imageNotPersonFlagged(eb),
     eb('img.tosViolation', '=', false),
     // Marks the read for the test harnesses' JIT check (`readWithoutJit`); always true.
     sql<SqlBool>`${sql.raw(SERVABLE_IMAGE_CONTENT_MARKER)} true`,
-    // A clean image's nullable columns make the held check NULL, not false.
-    sql<SqlBool>`NOT ${sql.raw(heldImageKnownSql('img'))}`,
-    sql<SqlBool>`(img.id)::text NOT IN (${sql.raw(CSAM_REPORT_LISTED_IMAGE_IDS_SQL)})`,
-    sql<SqlBool>`NOT ${sql.raw(sharedFileHeldImageSql('img'))}`,
+    ...imageNotCsamHeld(),
     eb.not(
       eb.exists(
         eb
@@ -187,13 +218,32 @@ export const MOD_TAG_REVIEW_SOURCE = 'mod-tag-review';
 export const MOD_TAG_REVIEW_AXIS = 'tag_review';
 
 /**
- * Images players may judge for a moderator review queue: `servableImageContent` and no open report on the image.
+ * The image half of `modReviewEligibleImage`: `servableImageContent`, and not withheld from a moderator without the
+ * CSAM grant (`moderatorWithheldSql`), since a player holds no grant. Expects `Image as img` joined to `Post as p`.
+ */
+export const modReviewContent = (eb: ExpressionBuilder<Joined, 'img' | 'p'>) =>
+  eb.and([
+    servableImageContent(eb),
+    sql<SqlBool>`NOT ${sql.raw(moderatorWithheldSql('img', { csamReview: false }))}`,
+  ]);
+
+/**
+ * Images players may judge for a moderator review queue: `modReviewContent` and no open report on the image.
  * Everything else stays staff-only. Used where the tag review item is created, served, voted on and swept, and by the
  * moderator app's write-back guard. Expects `Image as img` joined to `Post as p`; the post half is the caller's
  * (`servableImage` for serving).
  */
 export const modReviewEligibleImage = (eb: ExpressionBuilder<Joined, 'img' | 'p'>) =>
-  eb.and([servableImageContent(eb), noOpenImageReport]);
+  eb.and([modReviewContent(eb), noOpenImageReport]);
+
+/**
+ * No open "KnightsImagePull" on `img`: players reported the image and no moderator has kept it. Read only where yes/no
+ * questions and Acolyte pairs are served (`yesNoServableImage` in Knights); sweeps ignore it on purpose, so a pull hides
+ * questions rather than closing them (the stale sweep still closes one that ages out).
+ */
+export const noOpenImagePull = sql<SqlBool>`NOT EXISTS (
+  SELECT 1 FROM "KnightsImagePull" ip WHERE ip."imageId" = img.id AND ip."resolvedAt" IS NULL
+)`;
 
 /** No report waiting on a moderator names the image `img`. */
 export const noOpenImageReport = sql<SqlBool>`NOT EXISTS (
@@ -245,6 +295,14 @@ export async function removalLowersLevel(
 }
 
 /**
+ * Turns JIT and parallel workers off for the current transaction in one statement (`set_config(..., true)` is the
+ * transaction-local form). Exported so test harnesses can tell a read that ran with JIT off.
+ */
+export const JIT_OFF_STATEMENT =
+  "SELECT set_config('jit', 'off', true), set_config('max_parallel_workers_per_gather', '0', true)";
+const jitOff = (db: Kysely<DB>) => sql.raw(JIT_OFF_STATEMENT).execute(db);
+
+/**
  * Runs a read that applies `servableImageContent` with JIT and parallel workers off (SET LOCAL, so in a transaction: the
  * caller's, or one opened here). Its CSAM subplans inflate the planner's estimate far past the read's real cost, and for
  * that estimate a server compiles with JIT, or starts parallel workers, for longer than the read runs.
@@ -255,13 +313,11 @@ export async function readWithoutJit<T>(
 ): Promise<T> {
   // Already in a transaction: turn JIT and parallel workers off in it rather than nest one, which Kysely refuses.
   if (db.isTransaction) {
-    await sql`SET LOCAL jit = off`.execute(db);
-    await sql`SET LOCAL max_parallel_workers_per_gather = 0`.execute(db);
+    await jitOff(db);
     return read(db);
   }
   return db.transaction().execute(async (trx) => {
-    await sql`SET LOCAL jit = off`.execute(trx);
-    await sql`SET LOCAL max_parallel_workers_per_gather = 0`.execute(trx);
+    await jitOff(trx);
     return read(trx);
   });
 }

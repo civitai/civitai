@@ -10,6 +10,7 @@ import {
   retractedImageWhereSql,
 } from '@civitai/shared/retracted-media-tier';
 import { dbRead, dbWrite } from './db';
+import type { RoleUser } from './access';
 import { holdsCsamReview } from './held-media';
 import { WITHHELD_REFUSED } from '$lib/held-media';
 import { insertModActivity } from './mod-activity';
@@ -260,6 +261,10 @@ export async function restrictedImageIds(imageIds: number[], opts: { csamReview:
   return (await restrictedImageAccess(imageIds, opts)).kept;
 }
 
+/** The SQLSTATE of a failed read, when it carries one (`57014` is a statement timeout). */
+const readErrorCode = (e: unknown) =>
+  e && typeof e === 'object' && 'code' in e && typeof e.code === 'string' ? e.code : undefined;
+
 /** `restrictedImageIds` for a list a page draws: a failed read withholds every id rather than
  *  failing the page. */
 export async function listWithheldIds(
@@ -347,11 +352,24 @@ export async function withheldImageIds(user: App.Locals['user'] | undefined, ima
 
 /** The refusal for a batch with an image withheld from `user`, which acts on none of it; `null`
  *  when nothing in it is withheld. An id the primary lacks is left to the write, which reports it
- *  not found. */
-export async function withheldRefusal(user: App.Locals['user'] | undefined, imageIds: number[]) {
-  const { kept, missing } = await restrictedImageAccess(imageIds, {
-    csamReview: holdsCsamReview(user),
-  });
+ *  not found. A read that fails refuses the whole batch. */
+export async function withheldRefusal(user: RoleUser, imageIds: number[]) {
+  let access;
+  try {
+    access = await restrictedImageAccess(imageIds, { csamReview: holdsCsamReview(user) });
+  } catch (e) {
+    void logToAxiom({
+      name: 'withheld-refusal-read-failed',
+      type: 'error',
+      payload: {
+        count: imageIds.length,
+        error: e instanceof Error ? e.name : typeof e,
+        code: readErrorCode(e),
+      },
+    });
+    return `${WITHHELD_REFUSED} Nothing was changed.`;
+  }
+  const { kept, missing } = access;
   const withheld = [...kept].filter((id) => !missing.has(id));
   if (!withheld.length) return null;
   return `${WITHHELD_REFUSED} Nothing was changed: ${withheld.join(', ')}.`;

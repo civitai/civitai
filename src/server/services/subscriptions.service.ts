@@ -1,6 +1,7 @@
 import type { TransactionNotification } from '@paddle/paddle-node-sdk';
 import { env } from '~/env/server';
 import { listUserSubscriptionRows } from '@civitai/db-queries/placement';
+import { sessionClient } from '~/server/auth/session-client';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { loadKyselyDb } from '~/server/db/kyselyDb.lazy';
 import {
@@ -41,6 +42,7 @@ import {
   BUZZ_MEMBERSHIP_SUBSCRIPTION_TYPE,
   getBuzzMembershipPrice,
   isMembershipActive,
+  isMemberSessionTier,
   recoverableBadSubscriptionStatuses,
   terminalSubscriptionStatuses,
 } from '~/shared/utils/buzz-membership';
@@ -473,6 +475,18 @@ export const getCapTierViaKysely = async (userId: number): Promise<string | null
     excludedStatuses: activeSubscriptionStatuses.notIn,
   })) as UserSubscriptionRow[];
   return capTierOf(rows.map(toUserSubscription).filter((sub) => sub !== null));
+};
+
+/**
+ * Whether the user is a paying or comped member: their hub session's tier, which ranks active
+ * subscriptions and a `UserMembershipOverride` together. The same value `ctx.user.tier` carries, so a
+ * gate checked here agrees with the controls the UI shows, including for another user (a collection's
+ * owner, a profile's owner). Both subscription and override writes refresh the session.
+ */
+export const isMemberTier = async (userId?: number): Promise<boolean> => {
+  if (!userId || userId <= 0) return false;
+  const user = await sessionClient.getSessionUserById(userId);
+  return isMemberSessionTier(user?.tier);
 };
 
 const capTierOf = (subscriptions: NonNullable<ReturnType<typeof toUserSubscription>>[]) =>

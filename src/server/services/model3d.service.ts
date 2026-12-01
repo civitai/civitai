@@ -30,6 +30,7 @@ import {
   publicBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
 import { canViewModel3d } from '~/server/services/model3d.visibility';
+import { assertNotDealFileImages } from '~/server/services/deal-file-image';
 import {
   getAvailableCollectionItemsFilterForUser,
   getUserCollectionPermissionsById,
@@ -72,6 +73,7 @@ import {
 } from '~/server/services/model3d-rating-v2.service';
 import { NsfwLevel } from '~/server/common/enums';
 import { imageNotRestrictedWhere, withServableImage } from '~/server/common/image-visibility';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import { handlePolyGenWorkflowResult } from '~/server/services/orchestrator/handlers/polyGen.handler';
 import { getPolyGenPrimaryModel } from '~/server/orchestrator/polygen/polygen-output';
 import type { ImageBlob, PolyGenStep, Workflow, WorkflowStep } from '@civitai/orchestration-client';
@@ -111,6 +113,23 @@ const model3dFileSelect = {
 // Every image a 3D model read returns: never its generation data, which no 3D model surface shows
 // and which an image's owner may have hidden.
 const model3dImageSelect = { ...imageSelect, meta: false } satisfies Prisma.ImageSelect;
+
+const forDisplay = <T extends Parameters<typeof imageForViewer>[0]>(image: T | null) =>
+  image && imageForViewer(image, false);
+
+/** A write's `model3dDetailSelect` row as its caller gets it back: both images stripped. */
+const detailForDisplay = <
+  T extends {
+    thumbnailImage: Parameters<typeof imageForViewer>[0] | null;
+    sourceImage: Parameters<typeof imageForViewer>[0] | null;
+  }
+>(
+  row: T
+): T => ({
+  ...row,
+  thumbnailImage: forDisplay(row.thumbnailImage),
+  sourceImage: forDisplay(row.sourceImage),
+});
 
 const model3dDetailSelect = {
   id: true,
@@ -247,12 +266,15 @@ export const getModel3DById = async ({
         })
       : null;
 
+    const servable = withServableImage(
+      withServableImage(model3d, 'thumbnailImage', user?.id),
+      'sourceImage',
+      user?.id
+    );
     return {
-      ...withServableImage(
-        withServableImage(model3d, 'thumbnailImage', user?.id),
-        'sourceImage',
-        user?.id
-      ),
+      ...servable,
+      thumbnailImage: forDisplay(servable.thumbnailImage),
+      sourceImage: forDisplay(servable.sourceImage),
       tags: model3d.tags.map((t) => t.tag),
       userReview,
     };
@@ -296,6 +318,17 @@ export const getModel3DByWorkflowId = async ({
     throw throwDbError(error);
   }
 };
+
+/** False for an image `assertNotDealFileImages` refuses as a use: a source image is dropped, not refused. */
+async function usableHere(imageId: number) {
+  try {
+    await assertNotDealFileImages([imageId], 'used here');
+    return true;
+  } catch (error) {
+    if (error instanceof TRPCError && error.code === 'FORBIDDEN') return false;
+    throw error;
+  }
+}
 
 /**
  * Lazily materialize the Model3D draft for a completed PolyGen workflow.
@@ -393,7 +426,10 @@ export const ensureModel3DFromWorkflow = async ({
           select: { userId: true },
         })
       : null;
-    const sourceImageId = sourceImage?.userId === user.id ? claimedSourceImageId : undefined;
+    const sourceImageId =
+      sourceImage?.userId === user.id && (await usableHere(claimedSourceImageId!))
+        ? claimedSourceImageId
+        : undefined;
 
     await handlePolyGenWorkflowResult({
       workflowId: input.workflowId,
@@ -442,8 +478,10 @@ async function withUserReviews(
   const reviewByModel = new Map(userReviews.map((r) => [r.model3dId, r]));
   return rows.map(({ tags, ...rest }) => {
     const review = reviewByModel.get(rest.id);
+    const servable = withServableImage(rest, 'thumbnailImage', user?.id);
     return {
-      ...withServableImage(rest, 'thumbnailImage', user?.id),
+      ...servable,
+      thumbnailImage: forDisplay(servable.thumbnailImage),
       tags: tags.map((t) => t.tagId),
       userReview: review ? { id: review.id, recommended: review.recommended } : null,
     };
@@ -841,6 +879,7 @@ export const upsertModel3D = async ({
     // apps/moderator image-nsfw-level) skip posted images.
     if (!image || image.userId !== ownerId || image.postId != null)
       throw throwBadRequestError('Invalid thumbnail image.');
+    await assertNotDealFileImages([data.thumbnailImageId], 'used here');
     thumbnailNsfwLevel = image.nsfwLevel;
   } else if (data.thumbnailImageId === null) {
     thumbnailNsfwLevel = 0;
@@ -897,7 +936,7 @@ export const upsertModel3D = async ({
         await queueNsfwRecomputeOnThumbnailChange(row.id, tx);
         return row;
       });
-      return updated;
+      return detailForDisplay(updated);
     }
 
     // Create — name + licenseId are required (handled by zod). Status defaults to Draft.
@@ -918,7 +957,7 @@ export const upsertModel3D = async ({
       return row;
     });
 
-    return created;
+    return detailForDisplay(created);
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     if (
@@ -978,7 +1017,7 @@ export const publishModel3D = async ({
       select: model3dDetailSelect,
     });
     await userContentOverviewCache.refresh(existing.userId);
-    return updated;
+    return detailForDisplay(updated);
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     throw throwDbError(error);
@@ -1008,7 +1047,7 @@ export const unpublishModel3D = async ({
       select: model3dDetailSelect,
     });
     await userContentOverviewCache.refresh(existing.userId);
-    return updated;
+    return detailForDisplay(updated);
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     throw throwDbError(error);
@@ -1096,7 +1135,7 @@ export const setModel3DNsfwLevel = async ({
 
     await userContentOverviewCache.refresh(existing.userId);
 
-    return updated;
+    return detailForDisplay(updated);
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
@@ -1166,7 +1205,7 @@ export const toggleModel3DFlag = async ({
 
     await userContentOverviewCache.refresh(existing.userId);
 
-    return updated;
+    return detailForDisplay(updated);
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     throw throwDbError(error);
@@ -1220,7 +1259,7 @@ export const restoreModel3D = async ({ id, user }: RestoreModel3DInput & { user:
 
     await userContentOverviewCache.refresh(existing.userId);
 
-    return updated;
+    return detailForDisplay(updated);
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     throw throwDbError(error);
@@ -1710,7 +1749,10 @@ export const getModel3DRelatedPosts = async ({
       nextCursor = nextItem?.id;
     }
 
-    return { items, nextCursor };
+    return {
+      items: items.map((post) => ({ ...post, images: post.images.map((i) => forDisplay(i)!) })),
+      nextCursor,
+    };
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     throw throwDbError(error);

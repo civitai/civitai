@@ -1,6 +1,12 @@
 import type { shownActivity } from '@civitai/shared/held-media';
 import type { LIFT_KEPT_ACTIVITY } from '@civitai/shared/account-deletion-grace';
+import {
+  LIKENESS_REQUEST_ACTIVITY,
+  writeLikenessMark,
+} from '@civitai/db-queries/image-removal-confirmation';
 import { dbWrite } from '~/server/db/client';
+import { logToAxiom } from '~/server/logging/client';
+import { likenessRequestMarkFailedCounter } from '~/server/prom/likeness-request.metrics';
 
 type TagActivities = 'moderateTag' | 'disableTag' | 'addTag' | 'deleteTag';
 
@@ -27,6 +33,8 @@ type ModelModActivity = {
     | 'rejectLockReview'
     // A ruling on a restricted-verdict lead in Needs review (`restrictedNsfwVerdict:keep`).
     | `restrictedNsfwVerdict:${'keep' | 'dismiss' | 'rateNsfw' | 'autoApply'}`
+    // A moderator closed a held detection on a flag the model already carries (`textScanRedetection:closed:minor`).
+    | `textScanRedetection:closed:${'minor' | 'poi'}`
     // A moderator's model save added or removed one locked property (`lockProperty:poi`).
     | `lockProperty:${string}`
     | `unlockProperty:${string}`;
@@ -55,7 +63,8 @@ export type ImageModActivity = {
     | 'retractedMedia:view'
     // A version showcase removal: the version it was removed from.
     | `versionShowcaseRemove:${number}`
-    | ReturnType<typeof shownActivity>;
+    | ReturnType<typeof shownActivity>
+    | typeof LIKENESS_REQUEST_ACTIVITY;
 };
 
 type ArticleModActivity = {
@@ -149,6 +158,9 @@ type UserModActivity = {
     // A moderator set or cleared the Creator Program ban
     // (`creatorProgramBan:<set|clear>:<before>:<after>:<{reason,gateRef} JSON>`).
     | `creatorProgramBan:${string}`
+    // A moderator set or cleared the participation ban
+    // (`participationBan:<set|clear>:<before>:<after>:<{reason,gateRef} JSON>`).
+    | `participationBan:${string}`
     // A lost payment dispute on a payment this account made
     // (`chargeback:<disputeId>:<banned|already-banned|skipped-moderator>`), written as the system user.
     | `chargeback:${string}`
@@ -227,6 +239,11 @@ type PublishRequestHoldModActivity = {
   activity: 'publishRequestHoldOverride' | 'publishRequestHoldLateResuspend';
 };
 
+type CommentV3ModActivity = {
+  entityType: 'commentV3';
+  activity: 'fpHide' | 'fpUnhide';
+};
+
 type PostTextModActivity = {
   entityType: 'postText';
   activity: 'refuse' | 'restore' | 'csamHold';
@@ -267,6 +284,7 @@ type ModActivity = {
   | StorylineModActivity
   | SearchQueryRuleModActivity
   | PostTextModActivity
+  | CommentV3ModActivity
 );
 
 // `ON CONFLICT DO NOTHING` carries NO conflict target on purpose: a targetless clause is valid whether or
@@ -303,4 +321,36 @@ export async function trackModActivity(
     SELECT ${userId}, ${input.entityType}, ${input.activity}, UNNEST(${input.entityId}::int[])
     ON CONFLICT DO NOTHING
   `;
+}
+
+/**
+ * Marks images removed on a likeness request. The appeal-decision-records sweep deletes their appeal
+ * training copies by this row; the moderator app's `recordLikenessRequest` writes the same row.
+ * Never throws: it runs after the removal committed, and the steps after it (report actioning, the
+ * search-index delete, the DeleteTOS events) must still run. A failed insert is retried; one that
+ * still fails is counted on `likeness_request_mark_failed_total` for alerting.
+ */
+export async function trackLikenessRequests(
+  userId: number,
+  imageIds: number[],
+  retry?: { tries?: number; backoffMs?: number }
+) {
+  if (!imageIds.length) return;
+  await writeLikenessMark(
+    () =>
+      trackModActivity(userId, {
+        entityType: 'image',
+        entityId: imageIds,
+        activity: LIKENESS_REQUEST_ACTIVITY,
+      }),
+    (e, tries) => {
+      likenessRequestMarkFailedCounter.inc();
+      logToAxiom({
+        type: 'error',
+        name: 'likeness-request-mark-failed',
+        message: `${imageIds.length} images after ${tries} tries: ${(e as Error).message}`,
+      });
+    },
+    retry
+  );
 }

@@ -99,6 +99,8 @@ describe('getImageContestCollectionDetailsHandler', () => {
       id: IMAGE_ID,
       userId: 900,
       isModerator: true,
+      // A moderator sees songs (canSeeSongs).
+      music: true,
       ownerSeesHeld: true,
     });
   });
@@ -116,6 +118,27 @@ describe('getImageContestCollectionDetailsHandler', () => {
     });
     expect(mocks.assertImageVisibleToViewer).toHaveBeenLastCalledWith(
       expect.objectContaining({ ownerSeesHeld: false })
+    );
+  });
+
+  it('asks the entry read as no owner on a scoped key, and as the viewer on a session', async () => {
+    // With no viewer id the entry read applies the read-permission filter and returns no
+    // rejection reasons or own scores (contest-collection-rejection-visibility.test.ts).
+    mocks.assertImageVisibleToViewer.mockResolvedValue({ id: IMAGE_ID, userId: 321 });
+    const scoped = {
+      user: VIEWER,
+      apiKeyId: 5,
+      apiKeyType: 'User',
+      subject: { type: 'apiKey', id: 5 },
+      tokenScope: TokenScope.MediaRead,
+    } as unknown as HandlerCtx;
+    await getImageContestCollectionDetailsHandler({ input: { id: IMAGE_ID }, ctx: scoped });
+    expect(mocks.getImageContestCollectionDetails).toHaveBeenLastCalledWith(
+      expect.objectContaining({ userId: undefined })
+    );
+    await getImageContestCollectionDetailsHandler({ input: { id: IMAGE_ID }, ctx: ctx(VIEWER) });
+    expect(mocks.getImageContestCollectionDetails).toHaveBeenLastCalledWith(
+      expect.objectContaining({ userId: VIEWER.id })
     );
   });
 

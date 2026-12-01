@@ -77,6 +77,37 @@ type Input struct {
 	// tags (imageTagsCache, with the viewer's own votes). Only image.getInfinite reads it (ParseInfinite);
 	// the gallery still falls back on it (Parse: input-include).
 	IncludeTags bool
+	// Scheduled is `scheduled` (z.coerce.boolean) as the gallery reads it with GalleryPorts.Scheduled
+	// (otherwise a truthy one falls back): every getAllImages call the handler makes keeps the owner's
+	// own posts scheduled for later (ImagesQuery.Scheduled), and the feed-service page refuses it
+	// without a creator scope (feedsvc.Query.Scheduled: an empty page). Never set by image.getInfinite.
+	Scheduled bool
+	// PostID is `postId` as the gallery reads it with GalleryPorts.PostID (0 = none, as Node's truthiness
+	// reads it): every getAllImages call keeps that post's images only (ImagesQuery.PostID), ordered by
+	// `i."index"` where it has no model scope (the pinned and sponsored posts always: the handler clears
+	// `modelId` there), and the feed-service page refuses it (`input:postId`, an empty page: the site's
+	// caller does not take a post in the requested sort). Never set by image.getInfinite (InfiniteInput's).
+	PostID int
+	// Hidden is `hidden: true` as the gallery reads it with GalleryPorts.Hidden. Beside a `modelId` it is
+	// the owner's view: only a moderator or the model's owner gets anything (anyone else an empty
+	// gallery), and the page lists the version's hidden images (GallerySettings.HiddenFor, `ids` on the
+	// page and its completions; an empty list is no filter, as in Node). Without one it changes nothing
+	// but the cache policy (ViewerScopedGallery). The handler destructures it, so no getAllImages call
+	// reads it.
+	Hidden bool
+	// UserID and Username are the creator scope (`userId`, `username`), read with GalleryPorts.Creator:
+	// a `username` is resolved to an id when UserID is 0 (prepareImageFeedRequest; the replica read, a
+	// miss falls back as Node reads the primary next). Every getAllImages call keeps that creator's
+	// images (ImagesQuery.TargetUserID) and the feed query is sent their `userIds`.
+	UserID   int
+	Username string
+	// UnmappedSort is `sort: 'Random'` / `'Recently Added'` as the gallery reads it with
+	// GalleryPorts.UnmappedSorts ("" = none): the feed query carries it, and the mapper's rejection is
+	// the app's 400 (GallerySort); every other query runs the default sort (none runs: on a version's
+	// first page the pinned and sponsored getAllImages calls refuse it first, unmappedSortFirstPage).
+	UnmappedSort string
+	// Filters are the gallery filter store's keys (GalleryPorts.FilterKeys).
+	Filters GalleryFilters
 }
 
 // imagesSchema is getInfiniteImagesSchema's allow-list and defaults (why: the inputschema package doc).
@@ -115,8 +146,9 @@ var (
 )
 
 // unsupportedKeys are input keys that change the query in ways not ported yet. Present with a
-// non-empty value, they make the request fall back. `requiringMeta` and `remixOfId` are read only on
-// the feed-service path, where the query mapper refuses them (Input.RequiringMeta / HasRemixOfID).
+// non-empty value, they make the request fall back. `remixOfId` is read only on the feed-service
+// path, where the query mapper refuses it (Input.HasRemixOfID); `requiringMeta` is refused there too,
+// and is getAllImages' clause on every Postgres read (Input.RequiringMeta, ImagesQuery.RequiringMeta).
 var unsupportedKeys = []string{
 	"collectionId", "collectionTagId", "postId", "postIds", "userId", "username", "hubId",
 	"hubExcludedSources", "imageId", "reviewId", "skip", "ids",
@@ -131,17 +163,254 @@ func UnsupportedInputKeys() []string { return append([]string(nil), unsupportedK
 var knownSorts = map[string]bool{SortMostReactions: true, SortMostComments: true, SortMostCollected: true, SortNewest: true, SortOldest: true}
 var knownPeriods = map[string]bool{"AllTime": true, "Day": true, "Week": true, "Month": true, "Year": true}
 
+// GalleryPorts are the gallery's (image.getImagesAsPostsInfinite) input shapes ported behind their own
+// serve switch, each off by default: off, the request falls back exactly as before the port.
+type GalleryPorts struct {
+	// Scheduled is FEED_GO_GALLERY_SERVE_INPUT_SCHEDULED: compute a request with `scheduled`
+	// (Input.Scheduled). Off, a truthy one is the `input-scheduled` fallback.
+	Scheduled bool
+	// PostID is FEED_GO_GALLERY_SERVE_INPUT_POST_ID: compute a request with `postId` (Input.PostID).
+	// Off, a present one is the `input-postId` fallback.
+	PostID bool
+	// StrippedKeys is FEED_GO_GALLERY_SERVE_STRIPPED_KEYS: read the keys outside the schema that zod
+	// strips and nothing in the procedure's chain reads (galleryAbsentKeys) as absent, as
+	// image.getInfinite does. Off, each is the `input-unknown-key` fallback.
+	StrippedKeys bool
+	// Hidden is FEED_GO_GALLERY_SERVE_INPUT_HIDDEN: compute a request with `hidden: true` (Input.Hidden,
+	// the model owner's view of the images it hides). Off, it is the `input-hidden` fallback.
+	Hidden bool
+	// Creator is FEED_GO_GALLERY_SERVE_INPUT_USER: compute a request with `userId` or `username`, the
+	// creator scope (Input.UserID, Input.Username). Off, either is its `input-<key>` fallback.
+	Creator bool
+	// SettingsMiss is FEED_GO_GALLERY_SERVE_GALLERY_SETTINGS_MISS: a model gallery-settings key absent
+	// from the cache is rebuilt as Node rebuilds it (Deps.GalleryHolds; with `gallery-settings` written
+	// back the whole entry, then read; without the write-back it still falls back). Off, it is the
+	// `gallery-settings-miss` fallback.
+	SettingsMiss bool
+	// FilterKeys is FEED_GO_GALLERY_SERVE_FILTER_KEYS: compute a request carrying the gallery filter
+	// store's `followed`, `notPublished`, `pending`, `poiOnly`, `minorOnly`, `baseModels` or
+	// `newCreators` (Input.Filters). Off, each is its `input-<key>` fallback.
+	FilterKeys bool
+	// UnmappedSorts is FEED_GO_GALLERY_ANSWER_UNMAPPED_SORTS: read `sort: 'Random'` / `'Recently Added'`
+	// (Input.UnmappedSort) and answer the app's 400 where the feed mapper or a first page's pinned or
+	// sponsored getAllImages call refuses it (GallerySort). Off,
+	// either is the `input-sort` fallback.
+	UnmappedSorts bool
+}
+
+// unmappedSorts are the ImageSort values the feed service does not have (mapSearchInputToFeedQuery's
+// SORTS lacks them): on the feed path the mapper rejects them, the app's 400.
+var unmappedSorts = map[string]bool{"Random": true, "Recently Added": true}
+
+// GalleryFilters are the gallery filter store's keys the gallery reads with GalleryPorts.FilterKeys.
+type GalleryFilters struct {
+	// Followed is `followed` (z.boolean()). The handler overrides it with false on every fetch, so it
+	// changes only the cache policy (isViewerScopedImageFeed).
+	Followed bool
+	// NotPublished is `notPublished` (z.coerce.boolean()): drafts only, where getAllImages honours it
+	// (a moderator, or the creator scope being the viewer's own; ImagesQuery.NotPublished); the feed
+	// page refuses it without a creator scope (`flag:unpublished:no-user`, an empty page).
+	NotPublished bool
+	// Pending is `pending` (z.boolean()): no published clause and the pending view on every
+	// getAllImages call (ImagesQuery.Pending); the feed page refuses it (`flag:pending`, an empty page).
+	Pending bool
+	// PoiOnly and MinorOnly are `poiOnly` / `minorOnly` (z.boolean()): a moderator's POI / minor filter
+	// on every getAllImages call (the feed mapper ignores both, so its hydrate applies them).
+	PoiOnly, MinorOnly bool
+	// BaseModels is `baseModels` (z.string().array()), as sent (order, repeats and empty names kept):
+	// on every getAllImages call only images with a resource of those base models
+	// (ImagesQuery.BaseModels), and the feed query's non-empty names (`baseModels`).
+	BaseModels []string
+	// NewCreators is `newCreators` (z.boolean()): only the creators on the request's "new & upcoming"
+	// board, on every getAllImages call and the feed query, with the addons resolved under the
+	// `newCreators` scope (enforceBlockedBrowsingTags); an empty board is an empty feed page.
+	NewCreators bool
+}
+
+// galleryFilterKeys are the keys GalleryPorts.FilterKeys lifts from the unsupported list.
+var galleryFilterKeys = []string{"followed", "notPublished", "pending", "poiOnly", "minorOnly", "baseModels", "newCreators"}
+
+// galleryLegacyKeys are keys outside getInfiniteImagesSchema that clients the site does not ship send
+// to the gallery (the fallback log names them under `input-unknown-key`; nothing in src sends them):
+// zod strips them and nothing downstream reads them. TestGalleryStrippedKeysAreStrippedByZod fails
+// when the schema gains one.
+var galleryLegacyKeys = []string{"includeMeta"}
+
+// galleryAbsentKeys are the keys outside the schema ParseGallery reads as absent with
+// GalleryPorts.StrippedKeys: the tRPC client's own, the images feeds' URL query keys the site merges
+// into the gallery's input too (strippedURLKeys), the legacy ones image.getInfinite strips
+// (strippedLegacyKeys) and the gallery's own (galleryLegacyKeys). The deploy-gap risk is
+// image.getInfinite's (DESIGN.md §5.1).
+var galleryAbsentKeys = func() map[string]bool {
+	out := make(map[string]bool, len(trpcTransportKeys)+len(strippedURLKeys)+len(strippedLegacyKeys)+len(galleryLegacyKeys))
+	for k := range trpcTransportKeys {
+		out[k] = true
+	}
+	for _, list := range [][]string{strippedURLKeys, strippedLegacyKeys, galleryLegacyKeys} {
+		for _, k := range list {
+			out[k] = true
+		}
+	}
+	return out
+}()
+
 // Parse validates the decoded input map. A shape outside the supported subset is a fallback; a value
 // the schema itself rejects is also a fallback (the Node app answers it with its own BAD_REQUEST).
-func Parse(m map[string]any) (*Input, error) {
-	in, err := parseInput(m, unsupportedKeys, trpcTransportKeys, false)
+func Parse(m map[string]any) (*Input, error) { return ParseGallery(m, GalleryPorts{}) }
+
+// ParseGallery is Parse with the gallery's switched ports.
+func ParseGallery(m map[string]any, ports GalleryPorts) (*Input, error) {
+	unsupported := unsupportedKeys
+	if ports.Scheduled {
+		unsupported = withoutKey(unsupported, "scheduled")
+	}
+	if ports.PostID {
+		unsupported = withoutKey(unsupported, "postId")
+	}
+	if ports.Hidden {
+		unsupported = withoutKey(unsupported, "hidden")
+	}
+	if ports.Creator {
+		unsupported = withoutKey(withoutKey(unsupported, "userId"), "username")
+	}
+	if ports.FilterKeys {
+		for _, k := range galleryFilterKeys {
+			unsupported = withoutKey(unsupported, k)
+		}
+	}
+	absent := trpcTransportKeys
+	if ports.StrippedKeys {
+		absent = galleryAbsentKeys
+	}
+	unmapped := ""
+	if v, _ := m["sort"].(string); ports.UnmappedSorts && unmappedSorts[v] {
+		// Parsed as the default sort; the request is refused once the mapper reaches the sort.
+		unmapped = v
+		m = without(m, "sort")
+	}
+	in, err := parseInput(m, unsupported, absent, false)
 	if err != nil {
 		return nil, err
+	}
+	if v, ok := m["postId"]; ports.PostID && ok {
+		if v == nil {
+			// z.number().optional(): a literal null is the schema's BAD_REQUEST.
+			return nil, fallback.NewfSafe("input-invalid", "postId", "postId: null")
+		}
+		// As image.getInfinite reads it: a negative, a fraction or past int4 is not answered here.
+		if in.PostID, err = intIn(v, 0, math.MaxInt32); err != nil {
+			return nil, fallback.NewfSafe("input-invalid", "postId", "postId: %v", err)
+		}
 	}
 	if !in.IncludeCosmetics {
 		return nil, fallback.New("input-include-no-cosmetics")
 	}
+	in.UnmappedSort = unmapped
+	if ports.Creator {
+		if err := parseCreator(m, in); err != nil {
+			return nil, err
+		}
+	}
+	if ports.FilterKeys {
+		if err := parseGalleryFilters(m, &in.Filters); err != nil {
+			return nil, err
+		}
+	}
+	if v, ok := m["hidden"]; ports.Hidden && ok {
+		// z.boolean().optional(): a boolean, or absent; anything else (null included) is the BAD_REQUEST.
+		b, isBool := v.(bool)
+		if !isBool {
+			return nil, fallback.NewfSafe("input-invalid", "hidden", "hidden: %T", v)
+		}
+		in.Hidden = b
+	}
+	if ports.Scheduled {
+		// z.coerce.boolean() is Boolean(v): JS truthiness, so an array or an object is true too.
+		in.Scheduled = jsTruthy(m["scheduled"])
+	}
 	return in, nil
+}
+
+// parseGalleryFilters reads GalleryFilters as getInfiniteImagesSchema does: `notPublished` coerced
+// (JS truthiness), the others z.boolean().optional() (a boolean or absent; anything else, a null
+// included, the schema's BAD_REQUEST).
+func parseGalleryFilters(m map[string]any, f *GalleryFilters) error {
+	f.NotPublished = jsTruthy(m["notPublished"])
+	if v, ok := m["baseModels"]; ok {
+		// `.optional()`, not nullish: a literal null is the BAD_REQUEST (baseModelNames refuses it).
+		names, err := baseModelNames(v)
+		if err != nil {
+			return err
+		}
+		f.BaseModels = names
+	}
+	for key, dst := range map[string]*bool{"followed": &f.Followed, "pending": &f.Pending, "poiOnly": &f.PoiOnly, "minorOnly": &f.MinorOnly, "newCreators": &f.NewCreators} {
+		v, ok := m[key]
+		if !ok {
+			continue
+		}
+		b, isBool := v.(bool)
+		if !isBool {
+			return fallback.NewfSafe("input-invalid", key, "%s: %T", key, v)
+		}
+		*dst = b
+	}
+	return nil
+}
+
+// parseCreator reads the creator scope as image.getInfinite reads it: `userId` a positive int4 integer
+// (a 0 is `gallery-user-zero`: the feed and the pinned posts' getAllImages read it differently, the
+// feed as no creator, getAllImages as falsy, then looking a `username` up; anything else the schema's or
+// this service's refusal), `username` a string usernameSchema's pattern accepts.
+func parseCreator(m map[string]any, in *Input) error {
+	if v, ok := m["userId"]; ok && v != nil {
+		n, err := intIn(v, 0, math.MaxInt32)
+		if err != nil {
+			return fallback.NewfSafe("input-invalid", "userId", "userId: %v", err)
+		}
+		if n == 0 {
+			return fallback.New("gallery-user-zero")
+		}
+		in.UserID = n
+	}
+	if v, ok := m["username"]; ok && v != nil {
+		s, isStr := v.(string)
+		if !isStr || !usernameRE.MatchString(s) {
+			return fallback.NewfSafe("input-invalid", "username", "username")
+		}
+		in.Username = s
+	}
+	return nil
+}
+
+// ViewerScopedGallery is isViewerScopedImageFeed (src/server/schema/image.schema.ts) for the inputs
+// the gallery answers: noEdgeCacheWhen lowers a signed-out answer's public TTL when it holds. A truthy
+// value of any other member falls back at parse (`input-<key>`), except one isEmpty reads as absent
+// where Node's coercion reads it as true (`notPublished: []`, a pre-existing gap not closed here).
+func (in *Input) ViewerScopedGallery() bool {
+	f := in.Filters
+	return in.Scheduled || in.Hidden || f.Followed || f.NotPublished || f.Pending || f.PoiOnly || f.MinorOnly
+}
+
+// jsTruthy is JavaScript's Boolean(v) for a decoded JSON value: false for null, false, "", 0 and NaN;
+// true for every other value, an empty array or object included.
+func jsTruthy(v any) bool {
+	switch t := v.(type) {
+	case nil:
+		return false
+	case bool:
+		return t
+	case string:
+		return t != ""
+	case json.Number:
+		f, err := t.Float64()
+		return err != nil || (f != 0 && !math.IsNaN(f))
+	case float64:
+		return t != 0 && !math.IsNaN(t)
+	case int:
+		return t != 0
+	}
+	return true
 }
 
 // parseInput is Parse with the procedure's own list of keys that fall back when present, its own set

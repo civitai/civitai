@@ -399,6 +399,17 @@ export const serverSchema = z
     // Optional cookie domain override for cross-subdomain session sharing (e.g., PR previews)
     // When set, session cookies will use this domain (e.g., ".civitaic.com") instead of the hostname
     NEXTAUTH_COOKIE_DOMAIN: z.string().optional(),
+    // Qdrant, read-only, for the auto-feature selector's vector reads (`curation-vectors.ts`).
+    // Unset: the selector skips its run when the exclusion flag is on.
+    QDRANT_URL: z.url().optional(),
+    QDRANT_API_KEY: z.string().optional(),
+    // The selector's rating head (head.json) and pre-empt policy ({ classes, minProb }), JSON. Private
+    // deployment config. Unset: the selector skips its run when the exclusion flag is on.
+    CURATION_HEAD_JSON: z.string().optional(),
+    CURATION_PREEMPT_POLICY: z.string().optional(),
+    // Private excluded tag ids for the selector's gate, comma-separated. Unset: the selector skips
+    // unless the exclusion flag is off.
+    CURATION_EXCLUDED_TAG_IDS: z.string().optional(),
     CLICKHOUSE_HOST: isProd ? z.string() : z.string().optional(),
     CLICKHOUSE_USERNAME: isProd ? z.string() : z.string().optional(),
     CLICKHOUSE_PASSWORD: isProd ? z.string() : z.string().optional(),
@@ -455,6 +466,9 @@ export const serverSchema = z
     S3_IMAGE_CACHE_BUCKET_OLD: z.string().optional(),
     CF_API_TOKEN: z.string().optional(),
     CF_ZONE_ID: z.string().optional(),
+    // Comma list of host=zoneId: the zone of each served host a tag purge reaches. CF_ZONE_ID
+    // stays the zone for civitai.com when it has no entry here.
+    CF_ZONE_IDS: z.string().optional(),
     // The value the edge puts in `x-civ-cf-verified-bot` on a verified crawler's request. Unset or
     // empty: no request is treated as one (`~/server/bot-cache/bot-cache`).
     CF_VERIFIED_BOT_HEADER_SECRET: z.string().optional(),
@@ -596,7 +610,6 @@ export const serverSchema = z
     DELIVERY_WORKER_ENDPOINT: z.string().optional(),
     DELIVERY_WORKER_TOKEN: z.string().optional(),
     STORAGE_RESOLVER_ENDPOINT: z.string().optional(), // URL for storage-resolver microservice
-    STORAGE_RESOLVER_AUTH: z.string().optional(), // Basic auth credentials (username:password)
     // User-agent substrings whose model downloads resolve to an origin-direct URL
     // instead of the CDN-fronted one. Empty (the default) disables the behaviour
     // entirely, so this ships inert and is turned on by config.
@@ -630,6 +643,9 @@ export const serverSchema = z
     ORCHESTRATOR_ENDPOINT: isProd ? z.url() : z.url().optional(),
     ORCHESTRATOR_MODE: z.string().default('dev'),
     ORCHESTRATOR_ACCESS_TOKEN: z.string().default(''),
+    // The site's auth-hub service client for orchestrator calls; when set, replaces ORCHESTRATOR_ACCESS_TOKEN.
+    ORCHESTRATOR_CLIENT_ID: z.string().optional(),
+    ORCHESTRATOR_CLIENT_SECRET: z.string().optional(),
     // The orchestrator's own credential for the mini model-version endpoint's epoch arm. Unset: inert.
     ORCHESTRATOR_SERVICE_TOKEN: z.string().optional(),
     // Local-dev opt-in for /api/training-studio/host to hand the shared ORCHESTRATOR_ACCESS_TOKEN
@@ -642,12 +658,19 @@ export const serverSchema = z
     AXIOM_ORG_ID: z.string().optional(),
     AXIOM_DATASTREAM: z.string().optional(),
     SEARCH_HOST: z.url().optional(),
+    // Server-only address of SEARCH_HOST's backend for the server's Meilisearch client, which falls
+    // back to SEARCH_HOST when it does not answer. Same backend, same key. Unset = SEARCH_HOST only.
+    SEARCH_CLIENT_INTERNAL_HOST: z.url().optional(),
     SEARCH_API_KEY: z.string().optional(),
     // Search-only Meilisearch key (value + uid). With `siteSearchProxy` on, /api/search queries with
     // it (unset = SEARCH_API_KEY); off, it signs per-viewer browser search tokens (unset = browsers
     // search through /api/search).
     SEARCH_TOKEN_API_KEY: z.string().optional(),
     SEARCH_TOKEN_API_KEY_UID: z.string().optional(),
+    // Server-only address of the search backend for /api/search's own calls, for a deployment where
+    // the server can reach it more directly than the browser-facing NEXT_PUBLIC_SEARCH_HOST. Same
+    // backend, same key. Unset = NEXT_PUBLIC_SEARCH_HOST.
+    SEARCH_INTERNAL_HOST: z.url().optional(),
     // The search service in front of Qdrant, behind semantic image search. Unset = the search page errors.
     SEARCH_SERVICE_URL: z.url().optional(),
     SEARCH_SERVICE_TOKEN: z.string().optional(),

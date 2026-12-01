@@ -4,6 +4,11 @@ import { notificationEmail } from '~/server/email/templates/notification.email';
 import { logToAxiom } from '~/server/logging/client';
 import type { BareNotification } from '~/server/notifications/base.notifications';
 import { populateNotificationDetails } from '~/server/notifications/detail-fetchers';
+import { MISSED_DIGEST_EMAIL_TYPE } from '~/server/notifications/missed-digest.constants';
+import {
+  getMissedDigestEmailOn,
+  setMissedDigestEmail,
+} from '~/server/notifications/missed-digest-settings';
 import {
   getNotificationMessage,
   isEmailNotificationType,
@@ -55,6 +60,14 @@ export function verifyEmailUnsubscribe(userId: number, type: string, sig: string
 
 /** Returns true when this call turned the email off, false when it was already off. */
 export async function optOutOfNotificationEmail(userId: number, type: string) {
+  if (type === MISSED_DIGEST_EMAIL_TYPE) {
+    // Off is not "no row" for an older account, so whether it was on is read first: an older
+    // account that never opted in was already off. The write's own insert count is the atomic half:
+    // of two concurrent calls that both read "on", only the one whose insert landed returns true.
+    const wasOn = await getMissedDigestEmailOn(userId);
+    const inserted = await setMissedDigestEmail(userId, false);
+    return wasOn && inserted;
+  }
   const inserted = await dbWrite.$executeRaw`
     INSERT INTO "UserEmailNotificationOptOut" ("userId", "type")
     SELECT ${userId}, ${type}
@@ -148,6 +161,7 @@ export async function sendNotificationEmails({
         message: prepared.message,
         url: prepared.url,
         btnLabel: prepared.emailButtonLabel,
+        byline: prepared.byline,
         unsubscribeUrl: getEmailUnsubscribeUrl(recipient.id, type),
       });
       outcome.sent++;

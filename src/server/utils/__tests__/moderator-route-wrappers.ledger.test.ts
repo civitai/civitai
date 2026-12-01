@@ -6,8 +6,8 @@ import { afterAll, describe, expect, it } from 'vitest';
 
 /**
  * Every route under `src/server/api-routes/mod` and `src/pages/api/mod` must default-export a call to one of the wrappers below,
- * imported from the module that defines it. `ModEndpoint` and `defineModeratorEndpoint` apply the
- * moderator credential rule (pinned in
+ * imported from the module that defines it. `ModEndpoint`, `defineModeratorEndpoint` and
+ * `defineModeratorStreamEndpoint` apply the moderator credential rule (pinned in
  * `src/server/__tests__/moderator-rest-wrappers.credential-requirements.test.ts`);
  * `WebhookEndpoint` takes the service token instead of a user credential, so its routes are
  * listed by name.
@@ -16,6 +16,7 @@ const WRAPPERS: Record<string, string> = {
   ModEndpoint: '~/server/utils/endpoint-helpers',
   WebhookEndpoint: '~/server/utils/endpoint-helpers',
   defineModeratorEndpoint: '~/server/utils/moderator-endpoint',
+  defineModeratorStreamEndpoint: '~/server/utils/moderator-endpoint',
 };
 
 const WEBHOOK_ROUTES = [
@@ -27,6 +28,7 @@ const WEBHOOK_ROUTES = [
   'enable-stripe-connect',
   'enable-tipalti',
   'flip-phases',
+  'image/kono-report-image',
   'image/kono-set-nsfw-level',
   'knights/notification-types',
   'knights/reset-player',
@@ -556,7 +558,6 @@ const FULL_SCOPE_SESSION_ROUTES = [
   'download/training/[modelVersionId]',
   'media/ingest/[mediaId]',
   'testing/model3d-seed',
-  'user/orchestrator-key',
   'v1/block-tokens/index',
   // A creator's own engagement counts and tipped Buzz: no read scope maps to them yet.
   'v1/creator/engagement',

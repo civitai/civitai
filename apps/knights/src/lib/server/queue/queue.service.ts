@@ -20,7 +20,7 @@ import { votePartitionName } from './vote-partition';
 import { RANKS, rankIndex, type Rank } from '../ranks';
 import { heldSql } from '../conversion/held';
 import { metrics } from '../metrics';
-import { creditVote, insertVote, lockPlayerVoting, notHiddenCreator } from './vote-record';
+import { creditVote, insertVote, lockPlayerVoting, servedTo } from './vote-record';
 import { lockReasonSql, readImageState } from './image-state';
 import { openReview } from '../inquisitor/review.service';
 import {
@@ -31,6 +31,7 @@ import {
   stagesWorkedBy,
 } from './ranks';
 import { SMITES } from '../smites/config';
+import { NO_CONSENSUS_RERATE_REASON } from './reasons';
 import {
   BUCKET_LEVELS,
   FEED,
@@ -54,7 +55,7 @@ import {
   type WritebackDecision,
 } from './resolution';
 
-export { lockPlayerVoting, notHiddenCreator };
+export { lockPlayerVoting, servedTo };
 
 export type ConsensusApplication = {
   questionKey: string;
@@ -173,7 +174,7 @@ END`;
 /** Rows the first round of a stage's normal-order scan reads; each later round reads twice as many as the one before. */
 export const STAGE_SCAN_FIRST_ROUND = FEED.bucketWindowSize * BUCKET_LEVELS.length * 2;
 
-/** The longest scan round that probes `notHiddenCreator` per row; longer rounds read faster as a parallel anti-join. */
+/** The longest scan round that probes `servedTo` per row; longer rounds read faster as a parallel anti-join. */
 export const STAGE_SCAN_PER_ROW_PROBE_MAX = STAGE_SCAN_FIRST_ROUND * 4;
 
 /**
@@ -212,7 +213,7 @@ async function stageWindow(
     servableItems(db)
       .where('i.minRank', '=', stage)
       .where('img.userId', 'is distinct from', userId)
-      .where(notHiddenCreator(userId, { perRow }))
+      .where(servedTo(userId, { perRow }))
       .$if(exclude.length > 0, (qb) => qb.where('i.id', 'not in', exclude))
       .where((eb) =>
         eb.not(
@@ -512,9 +513,6 @@ export async function staffedRanks(db: Executor, now: Date): Promise<Set<string>
   return new Set();
 }
 
-/** `reason` of a rating item re-rated to its most-voted level because its last stage reached no consensus (`rerate`). */
-export const NO_CONSENSUS_RERATE_REASON = 'no-consensus-rerate';
-
 type SplitItem = { id: number; minRank: string; questionKey: string; imageId: number };
 
 /** Only the rating question is re-rated at the end of the path; any other choice question still goes to the Inquisitors. */
@@ -715,7 +713,7 @@ export async function castVote(
         const item = await readWithoutJit(trx, (trx) =>
           servableItems(trx)
             .where('i.id', '=', input.itemId)
-            .where(notHiddenCreator(input.userId))
+            .where(servedTo(input.userId))
             .select([
               'i.id',
               'i.questionKey',

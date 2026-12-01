@@ -1,3 +1,5 @@
+import { assertNotDealFileImages } from '~/server/services/deal-file-image';
+import { deleteImagesIn } from '~/server/services/__tests__/deal-file-copy.fake';
 import { Prisma } from '@prisma/client';
 import { constants } from '~/server/common/constants';
 import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
@@ -320,6 +322,15 @@ const id3Tag = (body: number, footer = false) =>
     footer ? Buffer.concat([Buffer.from('3DI', 'latin1'), Buffer.alloc(7)]) : Buffer.alloc(0),
   ]);
 const MP3_FRAME = () => Buffer.concat([Buffer.from([0xff, 0xfb, 0x90, 0x64]), Buffer.alloc(600)]);
+/** An MP3 whose leading ID3 tag carries a PDF header, which a player skips past. */
+const pdfInId3 = () =>
+  Buffer.concat([
+    id3Tag(300).subarray(0, 10),
+    Buffer.from('%PDF-1.7\n'),
+    Buffer.alloc(291),
+    MP3_FRAME(),
+  ]);
+
 /** A data descriptor with its signature, carrying the checksum and sizes given. */
 const descriptor = (crc: number, compressed: number, uncompressed: number) => {
   const bytes = Buffer.alloc(16);
@@ -442,9 +453,7 @@ beforeEach(async () => {
     ]);
     return { id: row.id };
   });
-  images.deleteImages.mockImplementation(async (ids: number[]) =>
-    q(`DELETE FROM "Image" WHERE id = ANY($1::int[]) RETURNING id`, [ids])
-  );
+  images.deleteImages.mockImplementation(deleteImagesIn(holder.db));
   await holder.db.exec(`
     TRUNCATE "ServiceDealFilePurge", "ServiceDealReviewImage", "ServiceDealReview", "ServiceDealTransaction", "ServiceDealEvent", "ServiceDealFileEntry", "ServiceDealFile", "ServiceDeal", "ServiceOfferingReport", "ServiceOffering", "UserEngagement", "Image", "Report", "ImageReport", "CsamReport", "CsamQueueSetAside" RESTART IDENTITY;
     DELETE FROM "User";
@@ -784,6 +793,15 @@ describe('judging a file by what it is', () => {
     expect(preview.entryCopy.mock.calls[0][0].equals(content)).toBe(true);
   });
 
+  it('reads the head of a Final that is not a zip from storage once', async () => {
+    const dealId = await accepted();
+    await final(dealId, 'notes.txt', Buffer.concat([Buffer.from('BM'), Buffer.alloc(40)]));
+    serveHeads();
+    s3.send.mockClear();
+    expect(await unpack.unpackFinals()).toBe(1);
+    expect(s3.send).toHaveBeenCalledOnce();
+  });
+
   const PK = Buffer.concat([Buffer.from([0x50, 0x4b, 3, 4]), Buffer.alloc(40)]);
   const BMP = Buffer.concat([Buffer.from('BM'), Buffer.alloc(40)]);
   it.each([
@@ -817,8 +835,10 @@ describe('judging a file by what it is', () => {
       Buffer.from('endstream\nendobj\n'),
       Buffer.from(end, 'latin1'),
     ]);
-  const pdfThen = (media: Buffer) =>
-    Buffer.concat([Buffer.from('%PDF-1.7\n'), media, Buffer.from('\n%%EOF\n')]);
+  /** A PDF with no byte outside ASCII, which a text check alone would take as text. */
+  const asciiPdf = Buffer.from(
+    '%PDF-1.4\n1 0 obj\n<< >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n'
+  );
   it.each([
     [
       'a PNG behind 1 KB of text, called notes.txt',
@@ -831,21 +851,6 @@ describe('judging a file by what it is', () => {
       'bytes that are not UTF-8, called notes.md',
       'notes.md',
       Buffer.from([0x68, 0x69, 0xc3, 0x28]),
-    ],
-    ['a .pdf that does not start with its header', 'brief.pdf', Buffer.concat([JUNK, PNG_BYTES()])],
-    ['a .pdf whose header line is followed by a zip', 'brief.pdf', pdfThen(PK)],
-    ['a .pdf whose header line is followed by a PNG', 'brief.pdf', pdfThen(PNG_BYTES())],
-    [
-      'a .pdf whose header runs straight into a PNG',
-      'brief.pdf',
-      Buffer.concat([Buffer.from('%PDF-'), PNG_BYTES(), Buffer.from('\n%%EOF\n')]),
-    ],
-    ['a .pdf with no %%EOF', 'brief.pdf', pdf({ end: 'trailer\n' })],
-    ['a .pdf with more than padding after its %%EOF', 'brief.pdf', pdf({ end: '%%EOF\nzz' })],
-    [
-      'a .pdf whose %%EOF is more than 1 KB from its end',
-      'brief.pdf',
-      Buffer.concat([pdf(), JUNK, Buffer.from('more')]),
     ],
   ])('refuses %s, which would be delivered unscanned', async (_n, name, content) => {
     const dealId = await accepted();
@@ -874,17 +879,50 @@ describe('judging a file by what it is', () => {
     expect(await entries(fileId)).toEqual([]);
   });
 
-  it('refuses a zip whose brief.pdf is not a PDF', async () => {
+  // Deliverable policy (civitai/civitai#10571): PDFs are not accepted. Uploads refuse a .pdf; a
+  // Final stored before that, or a PDF under another name, stops here.
+  it.each([
+    ['a .pdf stored before uploads refused it', 'brief.pdf', pdf()],
+    ['a PDF called notes.txt', 'notes.txt', asciiPdf],
+    [
+      'a PDF behind a line of text, called notes.txt',
+      'notes.txt',
+      Buffer.concat([Buffer.from('read me first\n'), asciiPdf]),
+    ],
+    ['a PDF header inside an ID3 tag, called song.mp3', 'song.mp3', pdfInId3()],
+    ['a PDF called clip.mp4', 'clip.mp4', asciiPdf],
+    ['a PDF called a.png', 'a.png', asciiPdf],
+    [
+      'a PDF header 1,000 bytes in, called notes.txt',
+      'notes.txt',
+      Buffer.concat([Buffer.from('a'.repeat(1000)), asciiPdf]),
+    ],
+  ])('refuses %s as a Final', async (_n, name, content) => {
+    const dealId = await accepted();
+    const fileId = await final(dealId, 'notes.txt', content);
+    await q(`UPDATE "ServiceDealFile" SET "fileName" = $2 WHERE id = $1`, [fileId, name]);
+    serveHeads();
+    expect(await unpack.unpackFinals()).toBe(1);
+    expect(await fileRow(fileId)).toMatchObject({ scanStatus: 'Failed' });
+    expect((await fileRow(fileId)).failReason).toMatch(/PDF files can't be delivered/);
+    expect(await entries(fileId)).toEqual([]);
+  });
+
+  // Deliverable policy (civitai/civitai#10571): PDFs are not accepted, inside a .zip either.
+  it.each([
+    ['a PDF called brief.pdf', 'brief.pdf', pdf()],
+    ['a PDF called docs/notes.txt', 'docs/notes.txt', asciiPdf],
+    ['a brief.pdf that holds plain text', 'brief.pdf', Buffer.from('plain words')],
+    ['a PDF header inside the ID3 tag of song.mp3', 'song.mp3', pdfInId3()],
+  ])('refuses a zip holding %s', async (_n, name, data) => {
     const dealId = await accepted();
     const fileId = await zipFinal(dealId, [
       { name: 'a.png', data: IMAGE_A },
-      { name: 'brief.pdf', data: pdfThen(PNG_BYTES()) },
+      { name, data },
     ]);
     expect(await unpack.unpackFinals()).toBe(1);
-    expect(await fileRow(fileId)).toMatchObject({
-      scanStatus: 'Failed',
-      failReason: "A document in the archive isn't what its name says.",
-    });
+    expect(await fileRow(fileId)).toMatchObject({ scanStatus: 'Failed' });
+    expect((await fileRow(fileId)).failReason).toMatch(/PDF files can't be delivered/);
     expect(await entries(fileId)).toEqual([]);
   });
 
@@ -895,7 +933,6 @@ describe('judging a file by what it is', () => {
       { name: 'docs/notes.txt', data: Buffer.from('Résumé — notes ✓\n'.repeat(100)) },
       // Inflated 16 KB at a time, so the ✓ arrives split across two chunks.
       { name: 'docs/long.txt', data: Buffer.from(`${'a'.repeat(16383)}✓`) },
-      { name: 'brief.pdf', data: pdf() },
     ]);
     expect(await unpack.unpackFinals()).toBe(1);
     expect((await fileRow(fileId)).failReason).toBeNull();
@@ -904,11 +941,21 @@ describe('judging a file by what it is', () => {
 
   it.each([
     ['a UTF-8 .txt', 'notes.txt', Buffer.from('Résumé — notes, ✓ done\n'.repeat(200))],
-    ['a .pdf with a JPEG and a deflated stream in its body', 'brief.pdf', pdf()],
+    // A reader looks for the header in the first 1 KB only.
     [
-      'a .pdf padded with NULs after its %%EOF',
-      'brief.pdf',
-      pdf({ start: '%PDF-1.4\r\n', end: '%%EOF\r\n\u0000\u0000\u0000' }),
+      'a .txt whose "%PDF-" starts just past 1 KB',
+      'notes.txt',
+      Buffer.from(`${'a'.repeat(1025)}%PDF-1.7`),
+    ],
+    [
+      'a .md that quotes "%PDF-" after 1 KB',
+      'notes.md',
+      Buffer.from(`${'# Notes\n'.repeat(200)}A PDF starts with \`%PDF-\`.\n`),
+    ],
+    [
+      'a .json that quotes "%PDF-" after 1 KB',
+      'data.json',
+      Buffer.from(JSON.stringify({ pad: 'a'.repeat(1100), magic: '%PDF-1.7' })),
     ],
   ])('delivers %s', async (_n, name, content) => {
     const dealId = await accepted();
@@ -1077,6 +1124,7 @@ describe('video by any other name', () => {
       torchZip([['data/1', Buffer.concat([id3Tag(20), MP4_BYTES()])]]),
       /\.ckpt model/,
     ],
+    ['weights.ckpt', torchZip([['data/1', pdfInId3(), 'deflate']]), /PDF files can't be delivered/],
     [
       'weights.pt',
       torchZip([['data/0', Buffer.alloc(64)]], 'weights', [], {
@@ -1487,6 +1535,19 @@ describe('resuming', () => {
     expect((await entries(fileId))[0].imageId).toBe(1);
   });
 
+  it('never takes a posted image with the same key for the row a crash left', async () => {
+    const dealId = await accepted();
+    const fileId = await zipFinal(dealId, [{ name: 'a.png', data: IMAGE_A }]);
+    await q(
+      `INSERT INTO "ServiceDealFileEntry" ("fileId", "dealId", "entryIndex", "path", "size", "scanKey") VALUES ($1, 1, 0, 'a.png', 1, 'left-key')`,
+      [fileId]
+    );
+    await q(`INSERT INTO "Image" (url, "postId") VALUES ('left-key', 5), ('left-key', NULL)`);
+    expect(await unpack.unpackFinals()).toBe(1);
+    expect(images.createImage).not.toHaveBeenCalled();
+    expect((await entries(fileId))[0].imageId).toBe(2);
+  });
+
   it('does not submit an image that was already judged and whose copy is gone', async () => {
     const dealId = await accepted();
     const fileId = await zipFinal(dealId, [{ name: 'a.png', data: IMAGE_A }]);
@@ -1847,14 +1908,32 @@ describe('copies of scanned images', () => {
     const { fileId } = await settled();
     const hour = 60 * 60_000;
     const at = Date.now() + 1000 * hour;
-    expect(await unpack.countDanglingScanCopies({ now: at })).toEqual({ marked: 0, unmarked: 0 });
+    expect(await unpack.countDanglingScanCopies({ now: at })).toEqual({ settling: 0, dangling: 0 });
     await q(`DELETE FROM "Image" WHERE id = 1`);
     expect(await unpack.deleteEntryScanCopies()).toBe(0);
     expect((await entries(fileId))[0]).toMatchObject({ imageId: 1, scanKey: 'scan-key-1' });
     expect(await unpack.countDanglingScanCopies({ now: at + hour - 1 })).toBeNull();
     expect(await unpack.countDanglingScanCopies({ now: at + hour })).toEqual({
-      marked: 0,
-      unmarked: 1,
+      settling: 0,
+      dangling: 1,
+    });
+  });
+
+  it('counts a marked entry as dangling once its delete is past the settle window', async () => {
+    const { fileId } = await settled();
+    const at = Date.now() + 2000 * 60 * 60_000;
+    await q(`DELETE FROM "Image" WHERE id = 1`);
+    await q(`UPDATE "ServiceDealFileEntry" SET "copyDeleteStartedAt" = now() WHERE "fileId" = $1`, [
+      fileId,
+    ]);
+    expect(await unpack.countDanglingScanCopies({ now: at })).toEqual({ settling: 1, dangling: 0 });
+    await q(
+      `UPDATE "ServiceDealFileEntry" SET "copyDeleteStartedAt" = now() - interval '31 minutes' WHERE "fileId" = $1`,
+      [fileId]
+    );
+    expect(await unpack.countDanglingScanCopies({ now: at + 60 * 60_000 })).toEqual({
+      settling: 0,
+      dangling: 1,
     });
   });
 
@@ -1883,9 +1962,7 @@ describe('copies of scanned images', () => {
            SELECT $1, i, 'a.png', 1, i, 'Passed' FROM generate_series(1, 51) i`,
         [dealId]
       );
-      images.deleteImages.mockImplementation(async (ids: number[]) =>
-        q(`DELETE FROM "Image" WHERE id = ANY($1::int[]) AND url <> 'kept' RETURNING id`, [ids])
-      );
+      images.deleteImages.mockImplementation(deleteImagesIn(holder.db, `url <> 'kept'`));
     }
     const copies = async () =>
       (await q<{ imageId: number }>(`SELECT "imageId" FROM "ServiceDealFileEntry"`)).map(
@@ -1974,6 +2051,7 @@ describe('copies of scanned images', () => {
       expect(images.deleteImages).toHaveBeenCalledWith([1], {
         updatePosts: false,
         actor: { system: 'creator-service-deal-file' },
+        onDeleted: expect.any(Function),
       });
       expect(await q(`SELECT id FROM "Image" ORDER BY id`)).toEqual([{ id: 2 }, { id: 3 }]);
       const rows = await orphans();
@@ -2100,6 +2178,42 @@ describe('copies of scanned images', () => {
       expect(await files.purgeRemovedFiles()).toBe(1);
       expect(await q(`SELECT id FROM "Image"`)).toEqual([]);
       expect(await q(`SELECT id FROM "ServiceDealFile" WHERE id = $1`, [fileId])).toEqual([]);
+    });
+
+    const keptWhole = async (fileId: number) => {
+      expect(await q(`SELECT id FROM "ServiceDealFile" WHERE id = $1`, [fileId])).toHaveLength(1);
+      expect(
+        await q(`SELECT id FROM "ServiceDealFileEntry" WHERE "fileId" = $1`, [fileId])
+      ).toHaveLength(1);
+      const [{ id }] = await q<{ id: number }>(`SELECT id FROM "Image"`);
+      await expect(assertNotDealFileImages([id], 'used here')).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+    };
+
+    it('keeps the file, its entry and its refused copy when the delete fails to commit', async () => {
+      const fileId = await overLevelFinal();
+      images.deleteImages.mockImplementationOnce(
+        async (
+          ids: number[],
+          options: { onDeleted: (db: never, rows: { id: number }[]) => Promise<void> }
+        ) =>
+          deleteImagesIn(holder.db)(ids, {
+            onDeleted: async (db, rows) => {
+              await options.onDeleted(db as never, rows);
+              throw new Error('commit failed');
+            },
+          })
+      );
+      expect(await files.purgeRemovedFiles()).toBe(0);
+      await keptWhole(fileId);
+    });
+
+    it('keeps the file, its entry and its refused copy when the delete fails', async () => {
+      const fileId = await overLevelFinal();
+      images.deleteImages.mockRejectedValueOnce(new Error('store down'));
+      expect(await files.purgeRemovedFiles()).toBe(0);
+      await keptWhole(fileId);
     });
 
     it.each([
@@ -2433,22 +2547,66 @@ describe('a Final rated outside the domain', () => {
         )
       )[0].copyDeleteStartedAt;
 
-    it('settles our own copy delete that stopped before its clear on the next run, and the finals clear again', async () => {
+    const stranded = () =>
+      loggingMock.logToAxiom.mock.calls.filter(
+        ([entry]) => (entry as { name?: string }).name === 'deal_copy_settle_stranded'
+      );
+
+    it('lets go of our own copy delete that stopped after it committed, and logs nothing', async () => {
       const { dealId, fileId } = await completedRatedFinal('result.zip');
-      expect(await finalsClear(dealId)).toBe(true);
-      images.deleteImages.mockImplementationOnce(async (ids: number[]) => {
-        await q(`DELETE FROM "Image" WHERE id = ANY($1::int[])`, [ids]);
+      images.deleteImages.mockImplementationOnce(async (ids: number[], options: never) => {
+        await deleteImagesIn(holder.db)(ids, options);
         throw new Error('stopped after the delete');
       });
+      loggingMock.logToAxiom.mockClear();
       expect(await unpack.deleteEntryScanCopies()).toBe(0);
-      expect(await marker(fileId)).not.toBeNull();
-      expect(await finalsClear(dealId)).toBe(false);
-      expect((await everyoneSees(dealId, fileId)).buyer).toEqual(refused);
+      expect((await entries(fileId))[0].imageId).toBeNull();
+      expect(await marker(fileId)).toBeNull();
+      expect(await finalsClear(dealId)).toBe(true);
+      expect(stranded()).toEqual([]);
+    });
 
+    it('keeps the copy, pointed and marked, when its delete is taken back, and a retry lets it go', async () => {
+      const { dealId, fileId } = await completedRatedFinal('result.zip');
+      images.deleteImages.mockImplementationOnce(async (ids: number[]) =>
+        deleteImagesIn(holder.db)(ids, {
+          onDeleted: async () => {
+            throw new Error('stopped before the commit');
+          },
+        })
+      );
+      expect(await unpack.deleteEntryScanCopies()).toBe(0);
+      expect((await entries(fileId))[0].imageId).not.toBeNull();
+      expect(await marker(fileId)).not.toBeNull();
+      expect(await q(`SELECT 1 FROM "Image"`)).toHaveLength(1);
+
+      expect(await unpack.deleteEntryScanCopies()).toBe(1);
+      expect((await entries(fileId))[0].imageId).toBeNull();
+      expect(await finalsClear(dealId)).toBe(true);
+    });
+
+    it('keeps a copy deleted elsewhere while marked and held pointed', async () => {
+      const { dealId, fileId } = await completedRatedFinal('result.zip');
+      images.deleteImages.mockImplementationOnce(async () => {
+        await q(`DELETE FROM "Image"`);
+        return [];
+      });
+      loggingMock.logToAxiom.mockClear();
+      expect(await unpack.deleteEntryScanCopies()).toBe(0);
+      expect((await entries(fileId))[0].imageId).not.toBeNull();
+      expect(await finalsClear(dealId)).toBe(false);
+      expect(stranded()).toHaveLength(1);
+      expect(JSON.stringify(stranded())).not.toContain('scan-key');
+      // Gone some other way: a retry finds nothing of its own to let go.
+      expect(await unpack.deleteEntryScanCopies()).toBe(0);
+      expect((await entries(fileId))[0].imageId).not.toBeNull();
+    });
+
+    it('lets go of a copy our own delete returned (control)', async () => {
+      const { dealId, fileId } = await completedRatedFinal('result.zip');
       expect(await unpack.deleteEntryScanCopies()).toBe(1);
       expect((await entries(fileId))[0]).toMatchObject({ imageId: null, scanKey: null });
       expect(await finalsClear(dealId)).toBe(true);
-      expect((await everyoneSees(dealId, fileId)).buyer).toEqual(served);
     });
 
     it('keeps a copy gone without our delete pointed, so the finals stay not clear', async () => {

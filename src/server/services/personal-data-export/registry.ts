@@ -96,6 +96,9 @@ export const REGISTRY: Record<string, RegistryEntry> = {
   AppListingPublishRequest: { subject: ['submittedByUserId'], staff: ['reviewedByUserId'] },
   AppListingReport: { subject: ['reporterUserId'], staff: ['resolvedByUserId'] },
   AppListingModerationEvent: { subject: ['actorUserId'] },
+  // The review-thread messages the user wrote. Who was notified (a reviewer, for a developer's
+  // reply) is written as `[staff]`; a moderator's reply to them is the moderator's row, not theirs.
+  AppReviewMessage: { subject: ['authorUserId'], staff: ['recipientUserId'] },
   AppSubListing: { subject: ['authorUserId'], staff: ['moderatedById'] },
   BlockUserSettings: { subject: ['userId'] },
   BlockUserSubscription: { subject: ['userId', 'installedByUserId'] },
@@ -111,6 +114,7 @@ export const REGISTRY: Record<string, RegistryEntry> = {
   // Batches of private files apps uploaded for the user (OPEN_MEDIA_UPLOAD_BATCH): counts, keys, expiry.
   AppBlockUploadBatch: { subject: ['userId'] },
   AppDeveloperTermsAcceptance: { subject: ['userId'] },
+  AppBlockPush: { subject: ['pusherUserId'] },
   AppDevForgejoIdentity: { subject: ['userId'] },
   OauthConsent: { subject: ['userId'] },
   AdToken: { subject: ['userId'] },

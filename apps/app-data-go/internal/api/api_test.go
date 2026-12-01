@@ -338,7 +338,7 @@ func newStackWith(t *testing.T, registryOn, blockOn bool, opts session.Options) 
 	if blockOn {
 		router.Blocks = &exchange.BlockCache{Hub: ex.ExchangeBlock, Margin: opts.ExpiryMargin,
 			Observe: func(outcome, code string) {
-				s.m.ObserveBlockExchange(slog.New(slog.DiscardHandler))(outcome, code)
+				s.m.ObserveBlockExchange(slog.New(slog.DiscardHandler), s.srv.Writes != nil)(outcome, code)
 			}}
 	}
 	opts.Exchange = router.Exchange
@@ -649,6 +649,36 @@ func TestAStreamShortOfLiveIsGivenUpAndRESTAnswersInTime(t *testing.T) {
 	}
 	if took := time.Since(start); took >= 300*time.Millisecond {
 		t.Fatalf("a stalled stream made the read wait %v", took)
+	}
+}
+
+// A STALLED STREAM MAKES A READ WITH NO FALLBACK WAIT, AND ONE WITH A FALLBACK NOT. With
+// APP_DATA_WRITES on, a read is cut over (no REST): after the stall its next read waits out its own
+// live wait (`not_live`) rather than being refused at once (`stalled`), so a stream slower to warm up
+// than one live wait can still answer it. The site's shadow read (RegistryOnlyHeader) has its own
+// answer, `source: none`, and is still refused at once.
+func TestAStalledStreamMakesACutOverReadWaitAndTheShadowReadNot(t *testing.T) {
+	s := newStack(t, true, session.Options{StallWaiters: 4})
+	base, _ := url.Parse(newFakeWriteSite(t, 0).srv.URL)
+	s.srv.Writes = &writes.Forwarder{Site: base, Key: []byte("api-test-signing-key-0123456789-abc"), Timeout: 2 * time.Second, Metrics: s.m}
+	s.h = s.srv.Handler()
+	s.reg.stall["civitai_slowwarm"] = true
+
+	for i, what := range []string{"the read that stalls the stream", "the read after the stall"} {
+		start := time.Now()
+		g := s.get(t, notesPath, "civitai_slowwarm")
+		took := time.Since(start)
+		if g.status != 503 || !strings.Contains(g.body, `"not_live"`) {
+			t.Fatalf("%s: %d %s, want 503 not_live", what, g.status, g.body)
+		}
+		if took < 300*time.Millisecond {
+			t.Fatalf("🔴 %s (%d) answered after %v, before its live wait (300ms): it did not wait", what, i, took)
+		}
+	}
+	start := time.Now()
+	g := s.getRegistryOnly(t, notesPath, "civitai_slowwarm", "1")
+	if took := time.Since(start); g.status != 200 || g.ans.Source != "none" || g.ans.Reason != "stalled" || took >= 300*time.Millisecond {
+		t.Fatalf("the shadow read: %d %s after %v, want source none, reason stalled, at once", g.status, g.body, took)
 	}
 }
 
@@ -1182,9 +1212,6 @@ var writePaths = []struct{ method, path, body string }{
 
 // 7. With APP_DATA_WRITES off every write route and `info` is the mux's 404, and the read route
 // answers as before, its preflight unchanged.
-// On origin/main the POST to the collection path is the mux's 405 (only GET and OPTIONS are
-// registered there), so `rec.Code != 404` fails for it; the key and info paths are 404 there too, so
-// for those this is an invariant guard.
 func TestWithWritesOffEveryWriteRouteIs404AndReadsAreUnchanged(t *testing.T) {
 	s := newStack(t, false, session.Options{})
 	s.store.by["civitai_writes_off"] = restAnswer{200, `{"items":[],"nextCursor":null}`}
@@ -1206,7 +1233,6 @@ func TestWithWritesOffEveryWriteRouteIs404AndReadsAreUnchanged(t *testing.T) {
 
 // With writes on, each route reaches the forwarder (a fake site counts it), the read route is
 // unchanged, and the collection path's preflight allows the create.
-// Fails on origin/main: Server has no Writes field there (the test does not compile).
 func TestWithWritesOnTheWriteRoutesAreServed(t *testing.T) {
 	s := newStack(t, false, session.Options{})
 	s.store.by["civitai_writes_on"] = restAnswer{200, `{"items":[],"nextCursor":null}`}

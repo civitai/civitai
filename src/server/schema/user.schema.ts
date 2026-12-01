@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { stillMediaTypeSchema } from '~/server/utils/image-columns';
 import { EVENT_POINT_POPS } from '~/shared/constants/event-point-pops.constants';
 import { banReasonDetails } from '~/server/common/constants';
 import { BanReasonCode, OnboardingSteps } from '~/server/common/enums';
@@ -16,7 +17,6 @@ import {
 import {
   ArticleEngagementType,
   BountyEngagementType,
-  MediaType,
   ModelEngagementType,
   TagEngagementType,
 } from '~/shared/utils/prisma/enums';
@@ -107,7 +107,7 @@ export const profilePictureSchema = z.object({
     .looseObject({})
     .transform((metadata) => stripBlockProvenanceMetadata(metadata))
     .optional(),
-  type: z.enum(MediaType).default(MediaType.image),
+  type: stillMediaTypeSchema,
 });
 
 export const creatorCardStatsPreferences = z.array(z.string()).max(3);
@@ -131,6 +131,7 @@ export const userUpdateSchema = z.object({
   profileDecorationId: z.number().nullish(),
   profileBackgroundId: z.number().nullish(),
   cardDecorationId: z.number().nullish(),
+  sidebarBackgroundId: z.number().nullish(),
   autoplayGifs: z.boolean().optional(),
   filePreferences: z
     .object({

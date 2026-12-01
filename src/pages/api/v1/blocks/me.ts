@@ -10,6 +10,11 @@ import {
   type BlockScopedNextApiRequest,
 } from '~/server/middleware/block-scope.middleware';
 import { assertAppBlocksEnabledForTokenUser } from '~/server/services/blocks/block-token-access.service';
+import { blockOutputCeilingFromClaims } from '~/server/services/blocks/block-output-restriction';
+import {
+  blockViewerImageUserSelect,
+  projectBlockViewerImage,
+} from '~/server/services/blocks/block-viewer-image';
 import { checkBlockCatalogRateLimit } from '~/server/utils/block-catalog-rate-limit';
 import { appRateLimitMeta, sendAppRateLimited } from '~/server/utils/app-rate-limit';
 
@@ -35,7 +40,11 @@ import { appRateLimitMeta, sendAppRateLimited } from '~/server/utils/app-rate-li
  * ai:write:budgeted claim — a block that wants the budget along with
  * identity asks for both scopes in its manifest.
  *
- * CORS: handled in withBlockScope from BLOCK_ALLOWED_ORIGINS.
+ * CORS: handled in withBlockScope. An allowlisted origin is echoed, and so is an opaque
+ * `Origin: null` (`allowOpaqueOrigin`): an unverified block is sandboxed without
+ * `allow-same-origin` (for a viewer without the `appBlocksSameOriginFrames` flag), so its
+ * direct `fetch` sends `Origin: null`. That is safe here
+ * because the Bearer block JWT is the only credential this route reads.
  *
  * ## THIS ROUTE AND `blocks.getMyViewer` ARE TWO FRONT DOORS TO ONE CAPABILITY
  *
@@ -223,6 +232,7 @@ const baseHandler = withAxiom(async function handler(req: NextApiRequest, res: N
       bannedAt: true,
       muted: true,
       deletedAt: true,
+      ...blockViewerImageUserSelect,
     },
   });
   if (!user || user.deletedAt) {
@@ -243,10 +253,17 @@ const baseHandler = withAxiom(async function handler(req: NextApiRequest, res: N
     id: user.id,
     username: user.username,
     status: user.muted ? 'muted' : 'active',
+    // The viewer's avatar, judged against this token's output ceiling — see
+    // `projectBlockViewerImage`. Shared with `blocks.getMyViewer`.
+    image: projectBlockViewerImage(user, blockOutputCeilingFromClaims(claims)),
     // buzzBudget is the per-call spend cap the block was issued with —
     // surfaces here so the block can clamp UI without a second API call.
     buzzBudget: claims.buzzBudget ?? null,
   });
 });
 
-export default withBlockScope(baseHandler, { endpoint: 'me', requiredScope: 'user:read:self' });
+export default withBlockScope(baseHandler, {
+  endpoint: 'me',
+  requiredScope: 'user:read:self',
+  allowOpaqueOrigin: true,
+});

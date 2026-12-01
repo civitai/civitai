@@ -59,27 +59,10 @@ type Session struct {
 	CanViewNsfw bool
 }
 
-// ViewerLevel is getRequestBrowsingLevel (src/server/utils/browsing-level.ts, getServerBrowsingLevel):
-// where NSFW is not viewable, SFW signed in and PG signed out; elsewhere the saved level (held to the
-// selectable levels unless a moderator's) when showNsfw is on and the level is set, else PG.
+// ViewerLevel is getRequestBrowsingLevel for a session (browsing.RequestLevel, which model.getAll's
+// absent-level fill reads too).
 func ViewerLevel(s Session) int {
-	if !s.CanViewNsfw {
-		if s.SignedIn {
-			return browsing.SFWLevels
-		}
-		return browsing.PublicLevels
-	}
-	if !s.SignedIn {
-		return browsing.PublicLevels
-	}
-	saved := s.BrowsingLevel
-	if saved != 0 && !s.IsModerator {
-		saved = browsing.OnlySelectable(saved)
-	}
-	if s.ShowNsfw && saved != 0 {
-		return saved
-	}
-	return browsing.PublicLevels
+	return browsing.RequestLevel(s.SignedIn, s.IsModerator, s.BrowsingLevel, s.ShowNsfw, s.CanViewNsfw)
 }
 
 // ViewerOf is the handler's SiteSearchViewer for a session.

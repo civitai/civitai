@@ -21,7 +21,7 @@ import { CacheTTL } from '~/server/common/constants';
 import { clickhouse } from '~/server/clickhouse/client';
 import { dbRead } from '~/server/db/client';
 import { hasBlockMarkerSql } from '~/server/common/image-visibility';
-import { contestBannedSql } from '~/server/services/contest-ban';
+import { participationBannedSql } from '~/server/services/participation-ban';
 import { REDIS_KEYS } from '~/server/redis/client';
 import type { RedisKeyTemplateCache } from '~/server/redis/client';
 import { fetchThroughCache } from '~/server/utils/cache-helpers';
@@ -239,7 +239,7 @@ export async function loadBaseGates(ageCutoff: Date) {
       'contest-score.contest-banned',
       () =>
         dbRead.$queryRaw<{ id: number }[]>`
-        SELECT u.id FROM "User" u WHERE ${contestBannedSql}
+        SELECT u.id FROM "User" u WHERE ${participationBannedSql()}
       `
     ),
   ]);

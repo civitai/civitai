@@ -175,6 +175,23 @@ describe('getUserBuzzTransactionsMulti — the ClickHouse type seam', () => {
     for (const q of sql) expect(q).toContain("type IN ('appAuthorFee','28','unknown_28')");
   });
 
+  it('the /user/transactions "Fee" choice reaches ClickHouse as the Fee type', async () => {
+    const option = TRANSACTION_TYPE_FILTER_OPTIONS.find((o) => o.label === 'Fee');
+    expect(option).toBeDefined();
+    const input = getUserBuzzTransactionsMultiSchema.parse({
+      ...WINDOW,
+      accountTypes: [...WINDOW.accountTypes],
+      type: getServerTransactionType(option!.value),
+    });
+    expect(input.type).toBe(TransactionType.Fee);
+
+    await getUserBuzzTransactionsMulti({ ...input, accountId: ACCOUNT_ID });
+
+    const sql = sentSql();
+    expect(sql.length).toBeGreaterThan(0);
+    for (const q of sql) expect(q).toMatch(/type IN \('fee','25'/);
+  });
+
   it('keeps the filter out of the SQL entirely when no type is asked for', async () => {
     await getUserBuzzTransactionsMulti({
       accountId: ACCOUNT_ID,
@@ -526,5 +543,108 @@ describe('streamUserBuzzTransactionsCsv — the same seam on the export path', (
     const sql = sentSql();
     expect(sql.length).toBeGreaterThan(0);
     for (const q of sql) expect(q).toContain("type IN ('appAuthorFee','28','unknown_28')");
+  });
+});
+
+/**
+ * A workflow's charge and refund leave the export as ONE net row, as the transaction list shows them,
+ * including when they fall in different slices of the export's month-by-month walk.
+ *
+ * The fake answers each branch query from a ledger by the range and direction in its SQL, so the
+ * walk's real slicing decides which slice each row lands in. Amounts pairwise distinct: charge 37 /
+ * refund 29, an unrelated refund of 13 and an unrelated charge of 11.
+ */
+describe('streamUserBuzzTransactionsCsv — workflow refunds net into their charge', () => {
+  const ledger = [
+    row({
+      transactionId: '00000000-0000-0000-0000-00000000000a',
+      date: '2026-08-20 12:00:00',
+      type: 'refund',
+      amount: 13,
+      fromAccountId: 0,
+      toAccountId: ACCOUNT_ID,
+      fromAccountType: 'yellow',
+      toAccountType: 'yellow',
+      details: '{}',
+    }),
+    // The refund opens the newer slice (Aug 10 00:00:00 onward) ...
+    row({
+      transactionId: '00000000-0000-0000-0000-00000000000b',
+      date: '2026-08-10 00:00:20',
+      type: 'refund',
+      amount: 29,
+      fromAccountId: 0,
+      toAccountId: ACCOUNT_ID,
+      fromAccountType: 'yellow',
+      toAccountType: 'yellow',
+      details: JSON.stringify({ workflowId: 'wf-split' }),
+    }),
+    // ... and its charge, 30 seconds earlier, closes the older one.
+    row({
+      transactionId: '00000000-0000-0000-0000-00000000000c',
+      date: '2026-08-09 23:59:50',
+      type: 'generation',
+      amount: 37,
+      fromAccountId: ACCOUNT_ID,
+      toAccountId: 0,
+      fromAccountType: 'yellow',
+      toAccountType: 'yellow',
+      description: 'charge wf-split',
+      details: JSON.stringify({ workflowId: 'wf-split' }),
+    }),
+    row({
+      transactionId: '00000000-0000-0000-0000-00000000000d',
+      date: '2026-07-20 08:00:00',
+      type: 'generation',
+      amount: 11,
+      fromAccountId: ACCOUNT_ID,
+      toAccountId: 0,
+      fromAccountType: 'yellow',
+      toAccountType: 'yellow',
+    }),
+  ];
+
+  function answerFromLedger(sql: string) {
+    const [, from] = /date >= '([^']+)'/.exec(sql) ?? [];
+    const [, to] = /date <= '([^']+)'/.exec(sql) ?? [];
+    const side = sql.includes(`fromAccountId = ${ACCOUNT_ID}`) ? 'fromAccountId' : 'toAccountId';
+    return ledger.filter(
+      (r) => r[side] === ACCOUNT_ID && (r.date as string) >= from && (r.date as string) <= to
+    );
+  }
+
+  async function csvRows() {
+    const chunks: string[] = [];
+    for await (const chunk of streamUserBuzzTransactionsCsv({
+      accountId: ACCOUNT_ID,
+      accountTypes: ['yellow'],
+      start: new Date('2026-07-15T00:00:00Z'),
+      end: new Date('2026-09-10T00:00:00Z'),
+    } as Parameters<typeof streamUserBuzzTransactionsCsv>[0]))
+      chunks.push(chunk);
+    return chunks
+      .join('')
+      .trim()
+      .split('\r\n')
+      .filter(Boolean)
+      .map((line) => line.split(','));
+  }
+
+  it('writes one net row for a pair split across two slices', async () => {
+    mockQuery.mockImplementation(async (sql: string) => answerFromLedger(sql));
+
+    const rows = await csvRows();
+
+    // The two legs really were in different slices: a slice boundary between them, at the second.
+    const ranges = sentSql().map((q) => /date >= '([^']+)'/.exec(q)?.[1]);
+    expect(ranges).toContain('2026-08-10 00:00:00');
+
+    // date, type, amount for every body row, newest first. The folded row keeps the charge's date.
+    expect(rows.slice(1).map(([date, type, amount]) => [date, type, amount])).toEqual([
+      ['2026-08-20T12:00:00.000Z', 'Refund', '13'],
+      ['2026-08-09T23:59:50.000Z', 'Generation', '-8'],
+      ['2026-07-20T08:00:00.000Z', 'Generation', '-11'],
+    ]);
+    expect(rows[1 + 1][6]).toBe('charge wf-split');
   });
 });

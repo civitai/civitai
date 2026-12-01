@@ -18,6 +18,7 @@ import {
   CIVITAI_IMAGE_HOSTS,
   hasUrlAmbiguousBytes,
 } from '~/server/schema/blocks/civitai-image-url';
+import { startUploadBytesCheck } from '~/server/services/upload-bytes-check';
 import {
   assertClientKeysIssuedToCaller,
   type DecodeBudget,
@@ -28,6 +29,7 @@ import {
   keysInTextWithin,
   keysInWithin,
   MAX_KEYS,
+  serverCopySql,
 } from '~/server/services/image-url-ownership';
 import {
   appUsesScannedSourceRows,
@@ -82,6 +84,7 @@ type InputImageRow = {
   url: string;
   userId: number;
   visible: boolean;
+  /** Blocked, a violation, or a deal file's or review's copy: refused whoever owns it. */
   blocked: boolean;
   scanComplete: boolean;
   /** Not scanned yet, in a state the scan still moves on from. */
@@ -147,7 +150,8 @@ async function assertKeysUsable({
     rows.push(
       ...(await dbWrite.$queryRaw<InputImageRow[]>`
         SELECT i.url, i."userId",
-          (i."blockedFor" IS NOT NULL OR i."tosViolation" OR p."tosViolation" IS TRUE) AS blocked,
+          (i."blockedFor" IS NOT NULL OR i."tosViolation" OR p."tosViolation" IS TRUE
+            OR ${serverCopySql('i')}) AS blocked,
           (i.ingestion = 'Scanned' AND i."blockedFor" IS NULL AND i."needsReview" IS NULL
             AND NOT i."tosViolation" AND p."publishedAt" <= now()
             AND p.availability IN ('Public', 'Unsearchable') AND NOT p."tosViolation") IS TRUE AS visible,
@@ -201,6 +205,11 @@ async function assertKeysUsable({
       throw generationImageUnavailableError();
     // A key issued to the caller with no row is an upload that never reached the scan.
     const unrecorded = new Set(issuers.unrecorded);
+    // The caller's own uploads: an unrecorded uuid may name something that is not an upload.
+    startUploadBytesCheck({
+      keys: unrowed.flatMap(keysIn).filter((key) => !unrecorded.has(key)),
+      site: 'generation-input',
+    });
     if (appBlock && unrowed.flatMap(keysIn).some((key) => !unrecorded.has(key))) {
       appBlock.refusing('unrowed');
       throw appSourceUnusableError();
@@ -208,7 +217,7 @@ async function assertKeysUsable({
     return;
   }
   try {
-    await assertClientKeysIssuedToCaller({ urls: unrowed, userId, now });
+    await assertClientKeysIssuedToCaller({ urls: unrowed, userId, now, site: 'generation-input' });
   } catch (error) {
     if (error instanceof TRPCError && error.code === 'BAD_REQUEST')
       throw generationImageUnavailableError();

@@ -1,7 +1,11 @@
 import { CollectionMode, CollectionType } from '@prisma/client';
 import { getEdgeUrl } from '~/client-utils/edge-url';
 import { env } from '~/env/server';
-import { imageNotRestrictedSql } from '~/server/common/image-visibility';
+import {
+  getImageIdsThatMayLeaveSite,
+  imageMayLeaveSiteSql,
+  imageNotRestrictedSql,
+} from '~/server/common/image-visibility';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { createJob, getJobDate } from '~/server/jobs/job';
 import { logToAxiom } from '~/server/logging/client';
@@ -76,6 +80,7 @@ export const contestCollectionYoutubeUpload = createJob(
             AND i.type = 'video'
             AND i."ingestion" = 'Scanned'
             AND ${imageNotRestrictedSql()}
+            AND ${imageMayLeaveSiteSql()}
             -- We only want to upload videos that are longer than 30 seconds
             AND (i.metadata->'duration')::int > 30
             AND (i.metadata->'youtubeVideoId') IS NULL
@@ -99,6 +104,10 @@ export const contestCollectionYoutubeUpload = createJob(
             if (!!item.metadata.youtubeUploadEnqueuedAt) {
               continue;
             }
+
+            // No record is kept for a withheld item; it is re-read each run only while setLastRun
+            // stays commented out.
+            if (!(await mayLeaveSite(item.imageId))) continue;
 
             const callbackUrl = `${env.NEXT_PUBLIC_BASE_URL}/api/webhooks/youtube-upload?token=${env.WEBHOOK_TOKEN}`;
 
@@ -161,3 +170,13 @@ export const contestCollectionYoutubeUpload = createJob(
     // await setLastRun();
   }
 );
+
+/** Re-read just before the upload request; a failed read counts as no. */
+async function mayLeaveSite(imageId: number) {
+  try {
+    return (await getImageIdsThatMayLeaveSite(dbWrite, [imageId])).has(imageId);
+  } catch (error) {
+    logWebhook({ error, imageId, message: 'Image check failed; upload skipped' });
+    return false;
+  }
+}
