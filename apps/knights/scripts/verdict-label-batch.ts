@@ -7,6 +7,7 @@
  * - `... --print-undo <file>`: print the SQL that deletes the labels the apply wrote, by their refs. Connects to nothing.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
+import { parse } from 'pg-connection-string';
 import { createKyselyClients } from '@civitai/db/kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import {
@@ -52,6 +53,8 @@ async function main() {
   }
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) throw new Error('DATABASE_URL is not set.');
+  // Read from the shell, not a .env: say where it goes before it goes there.
+  console.error(`${mode} against ${parse(connectionString).host ?? '(no host)'}`);
   const { db } = createKyselyClients<DB>({
     connectionString,
     sslNoVerify: true,
@@ -63,7 +66,6 @@ async function main() {
       mode,
       limit,
       itemIds,
-      // Before the commit, so an apply whose file cannot be written is not kept.
       // Before the commit: an apply whose file cannot be written is not kept.
       onStamped: (items) => writeFileSync(idsOut as string, formatBatchFile(items), { flag: 'wx' }),
     });

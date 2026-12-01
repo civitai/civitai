@@ -148,17 +148,18 @@ export function undoVerdictBatchSql(items: StampedItem[]): string {
     const m = LINE.exec(`${i.itemId}\t${i.outcome}\t${i.ref}`);
     if (!m || !Number.isSafeInteger(i.itemId))
       throw new Error(`undo: not an item the batch wrote: ${String(i.itemId)}`);
-    return `(${i.itemId}, '${i.ref.slice(i.ref.lastIndexOf(':') + 1)}')`;
+    const value = i.ref.slice(i.ref.lastIndexOf(':') + 1);
+    return `(${i.itemId}, '${i.ref}', '${value}')`;
   });
   if (!rows.length) throw new Error('undo: the batch wrote no label');
   return `-- Turn KNIGHTS_VERDICT_LABELS off first: the marks are reset, so a live tick would write these labels again.
 BEGIN;
-CREATE TEMP TABLE undo_item ("id" INTEGER, "value" TEXT) ON COMMIT DROP;
+CREATE TEMP TABLE undo_item ("id" INTEGER, "ref" TEXT, "value" TEXT) ON COMMIT DROP;
 INSERT INTO undo_item VALUES ${rows.join(', ')};
 CREATE TEMP TABLE undo_label ("id" BIGINT, "subjectId" BIGINT, "question" TEXT, "questionVersion" INTEGER) ON COMMIT DROP;
 WITH gone AS (
   DELETE FROM label_store.label l USING undo_item i
-  WHERE l."sourceRef" = 'KnightsVerdict:' || i."id" || ':' || i."value" AND l."labellerRef" = '${VERDICT_LABELLER_REF}'
+  WHERE l."sourceRef" = i."ref" AND l."labellerRef" = '${VERDICT_LABELLER_REF}'
   RETURNING l."id", l."subjectId", l."question", l."questionVersion"
 )
 INSERT INTO undo_label SELECT * FROM gone;
