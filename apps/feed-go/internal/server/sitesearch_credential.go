@@ -34,8 +34,9 @@ import (
 //     account's write key, ...); with FEED_GO_BEARER_AUTH off every one is `bearer-token`.
 //
 // An Authorization header with no token (no second space-separated part) is no bearer: Node reads the
-// cookies, as Resolve does. A `?token=` stays handed back (`bearer-query-token`): readRequestBearerToken
-// skips the webhook token, which this service does not hold. tRPC's enforceTokenScope does not run on
+// cookies, as Resolve does, and a `?token=` beside a header is never read. A `?token=` alone stays handed
+// back (`bearer-query-token`): readRequestBearerToken skips the webhook token, which this service does
+// not hold. tRPC's enforceTokenScope does not run on
 // this REST route.
 
 // searchPrivateCacheControl is MixedAuthEndpoint's Cache-Control for a credentialed request
@@ -44,8 +45,9 @@ const searchPrivateCacheControl = "max-age=0, private, no-cache"
 
 // searchCredential is the compute's credential check: nil for a request with no Authorization line and
 // no `?token=`, or, on the public route with SearchServeCredential, for one whose Authorization header
-// the compute's Resolve decides (above). Otherwise the hand-back: `bearer-token` (the switch off, or a
-// shadow sample, whose credential is redacted), `bearer-query-token`, `bearer-multiple-headers`.
+// the compute's Resolve decides (above), a `?token=` beside it included. Otherwise the hand-back:
+// `bearer-token` (the switch off, or a shadow sample, whose credential is redacted),
+// `bearer-multiple-headers`, `bearer-query-token` (a `?token=` with no Authorization line).
 func (s *Server) searchCredential(r *http.Request, serving bool) error {
 	lines := len(r.Header.Values("Authorization"))
 	query := auth.AnyQueryToken(r.URL.RawQuery)
@@ -54,12 +56,15 @@ func (s *Server) searchCredential(r *http.Request, serving bool) error {
 		return nil
 	case !serving || !s.SearchServeCredential:
 		return fallback.New("bearer-token")
-	case query:
-		return fallback.New("bearer-query-token")
 	case lines > 1:
 		// Node keeps the first and discards the rest; a proxy in between may not. Not decided here.
 		return fallback.New("bearer-multiple-headers")
+	case lines == 0:
+		// Only a `?token=`: readRequestBearerToken reads it unless it is the webhook token.
+		return fallback.New("bearer-query-token")
 	}
+	// One Authorization line: readRequestBearerToken returns from the header branch (its token, or
+	// none and the cookies) and never reads a `?token=` beside it.
 	return nil
 }
 
