@@ -179,6 +179,12 @@ type Metrics struct {
 	// class: auth.ListKeyClasses), served or handed back alike, so the share Node searches for signed
 	// out can be read off the traffic this service receives. Seeded on the list for every class.
 	V1ModelsListKey *prometheus.CounterVec
+	// V1ModelsListSession counts the public `GET /api/v1/models` requests whose session cookie
+	// V1ListAnonSessions read, by what the cookie resolved to (feed_go_v1_models_list_session_total:
+	// endpoint, class: V1ModelsListSessionClasses), served or handed back alike, so the share a signed-in
+	// port would answer can be read off the traffic this service receives. Seeded on the list for every
+	// class; 0 with the switch off (nothing is resolved then).
+	V1ModelsListSession *prometheus.CounterVec
 	// TRPCEntry counts requests reaching a public tRPC route by how they entered (TRPCEntryLabel):
 	// entry is trpc-go (the ingress path rewrite turned /api/trpc-go/<procedure> into it, so X-Replaced-Path is
 	// set) or node-path (the request came on /api/trpc/<procedure> itself: the edge route, signed out,
@@ -398,7 +404,11 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		}, []string{EndpointLabel, "entry", "session"}),
 		V1ModelsListKey: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_v1_models_list_key_total",
-			Help: "Public GET /api/v1/models requests carrying an API credential (an Authorization header or a token query value) decided with FEED_GO_V1_MODELS_SERVE_CREDENTIAL on, by key class: full (a cached full-scope personal key: handed back), scoped (any other cached key with no write due: answered signed out, unless the query names an own list), miss (no principal-cache entry: handed back), other (no bearer, a provider or service token, a malformed or repeated credential, or a cached entry the app would not answer from the cache: handed back). Counted whatever the outcome.",
+			Help: "Public GET /api/v1/models requests carrying an API credential (an Authorization header or a token query value) decided with FEED_GO_V1_MODELS_SERVE_CREDENTIAL on, by key class: full (a cached full-scope personal key: handed back), scoped (any other cached key with no write due: answered signed out, unless the query names an own list), miss (no principal-cache entry: handed back), other (no bearer, a provider or service token, a malformed or repeated credential, or a cached entry the app would not answer from the cache: handed back); with FEED_GO_V1_MODELS_SERVE_SIGNED_IN on, a full-scope personal key is full-viewer (its user read: answered as that viewer, or handed back under a v1-models-signed-in-* or v1-models-key-own-list reason), full-no-session (a banned or memorialized user: answered signed out) or full (its user not read here: handed back under its own reason). Counted whatever the outcome.",
+		}, []string{EndpointLabel, "class"}),
+		V1ModelsListSession: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_v1_models_list_session_total",
+			Help: "Public GET /api/v1/models requests carrying a session cookie and no API credential, read with FEED_GO_V1_MODELS_SERVE_SESSION_ANON on, by what the cookie resolved to: unresolved (nobody: a token that does not verify, a revoked one, the moderation account's, a memorialized account's, or no cookie under the host's names: answered signed out), resolved (a user, FEED_GO_V1_MODELS_SERVE_SIGNED_IN off: handed back v1-models-session), banned (a banned user: handed back v1-models-session-banned, the app answers 403), error (the resolve fell back, e.g. a session-cache miss: handed back under its own reason), signed-in (a user, with FEED_GO_V1_MODELS_SERVE_SIGNED_IN on: answered as that viewer, or handed back under a v1-models-signed-in-* reason; resolved is then never counted). Counted whatever the outcome.",
 		}, []string{EndpointLabel, "class"}),
 		ParityLongRefused: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_parity_long_refused_total",
@@ -532,7 +542,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		m.ShadowPhase, m.ShadowPhaseCPU, m.ShadowPhaseSolo, m.ShadowPhaseSoloWall,
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
 		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.CacheWrites, m.BearerLastUsed, m.Errors, serveInFlight, m.SearchRejected,
-		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.ShadowServable, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey)
+		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.ShadowServable, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession)
 	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite} {
 		for _, entry := range []string{TRPCEntryTRPCGo, TRPCEntryNodePath} {
 			for _, sess := range []string{TRPCEntrySessionCookie, TRPCEntrySessionNone} {
@@ -551,6 +561,9 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	}
 	for _, c := range auth.ListKeyClasses {
 		m.V1ModelsListKey.WithLabelValues(EndpointV1Models, c)
+	}
+	for _, c := range V1ModelsListSessionClasses {
+		m.V1ModelsListSession.WithLabelValues(EndpointV1Models, c)
 	}
 	for _, s := range []string{"host", "shared"} {
 		m.SessionCookieSlot.WithLabelValues(s)

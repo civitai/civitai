@@ -453,6 +453,7 @@ describe('requesting an upload', () => {
       await expect(upload(dealId, { fileName: name })).resolves.toBeTruthy();
   });
 
+  // Deliverable policy (civitai/civitai#10571): PDFs are not accepted.
   it('refuses a PDF Final, whatever the case of its extension', async () => {
     const dealId = await accepted();
     for (const name of ['brief.pdf', 'Brief.PDF'])

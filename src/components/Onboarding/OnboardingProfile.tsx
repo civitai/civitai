@@ -7,7 +7,9 @@ import { useOnboardingContext } from '~/components/Onboarding/OnboardingProvider
 import { useOnboardingStepCompleteMutation } from '~/components/Onboarding/onboarding.utils';
 import { StepperTitle } from '~/components/Stepper/StepperTitle';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { Form, InputText, useForm } from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { OnboardingSteps } from '~/server/common/enums';
 import { usernameInputSchema } from '~/server/schema/user.schema';
 import { useDebouncer } from '~/utils/debouncer';

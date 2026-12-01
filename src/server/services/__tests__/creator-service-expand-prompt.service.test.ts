@@ -75,9 +75,10 @@ describe('expandServiceDealPrompt', () => {
   });
 
   it.each([
-    ['another seller', () => expand(SELLER + 1)],
+    ['another seller', 'NOT_FOUND', () => expand(SELLER + 1)],
     [
       'a deal past acceptance',
+      'BAD_REQUEST',
       () => (
         dbMock.dbWrite.serviceDeal.findUnique.mockResolvedValue(deal({ status: 'Delivered' })),
         expand()
@@ -85,12 +86,13 @@ describe('expandServiceDealPrompt', () => {
     ],
     [
       'an unpaid deal',
+      'BAD_REQUEST',
       () => (
         dbMock.dbWrite.serviceDeal.findUnique.mockResolvedValue(deal({ heldAt: null })), expand()
       ),
     ],
-  ])('refuses %s before any check or model call', async (_, run) => {
-    await expect(run()).rejects.toThrow();
+  ])('refuses %s with %s before any check or model call', async (_, code, run) => {
+    await expect(run()).rejects.toMatchObject({ code });
     expect(classify).not.toHaveBeenCalled();
     expect(audit).not.toHaveBeenCalled();
     expect(complete).not.toHaveBeenCalled();

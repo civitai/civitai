@@ -219,6 +219,10 @@ const sentTip = () => submitReport.mock.calls[0]?.[0];
 
 describe('a supplemental image report', () => {
   it('refers to every earlier report on the user', async () => {
+    dbMock.dbRead.csamReport.findMany.mockResolvedValue([
+      { reportId: 900 },
+      { reportId: 905 },
+    ] as never);
     await view(501);
     await view(502);
 
@@ -276,7 +280,8 @@ describe('a supplemental image report', () => {
     expect(lines('supplemental-unviewed')).toHaveLength(1);
   });
 
-  it('leaves an ordinary report as it was: no earlier reports and no added text', async () => {
+  it('leaves an ordinary report on a user with no earlier report as it was', async () => {
+    dbMock.dbRead.csamReport.findMany.mockResolvedValue([]);
     await view(501);
 
     await processCsamReport(imageReport([501, 502]));

@@ -1,7 +1,7 @@
 import type { withCuratedShowcases } from '~/server/services/version-showcase.service';
 import { queueLeftPrivateForKnights } from '~/server/services/knights/sources';
 import { deletePostRows } from '@civitai/db-queries/content-deletion';
-import { modelNotWithheldSql } from '~/server/utils/model-withheld';
+import { modelNotTakenDownWhere, modelNotWithheldSql } from '~/server/utils/model-withheld';
 import { PLATFORM_REVENUE_SOURCES_SQL } from '@civitai/buzz';
 import { kyselyOver } from '~/server/db/prisma-kysely';
 import { isGenerationEligible } from '@civitai/shared/generation-eligibility';
@@ -380,6 +380,7 @@ import {
   type ModelSfwFaceSource,
 } from '~/shared/utils/model-sfw-face';
 import { isModelWithheld } from '~/shared/utils/model-withhold';
+import { ownerViewOrModerator } from '~/server/auth/full-user-credential';
 import { canViewPoiModel, canViewPostOnModel } from '~/server/utils/poi-model-visibility';
 import {
   updateModelNsfwLevels,
@@ -590,7 +591,13 @@ export const getModelsRaw = async ({
   faceBrowsingLevel,
   coverage,
   includeWithheld,
+  ownerView = true,
 }: {
+  /**
+   * Whether `user` reads their own taken-down and POI models as their owner: a session or a
+   * full-access key (`isSessionOrFullUserKey`). Their own drafts follow `user` either way.
+   */
+  ownerView?: boolean;
   input: Omit<GetAllModelsOutput, 'limit' | 'page'> & {
     take?: number;
     skip?: number;
@@ -795,6 +802,7 @@ export const getModelsRaw = async ({
 
   const userId = sessionUser?.id;
   const isModerator = sessionUser?.isModerator ?? false;
+  const moderationOwnerId = ownerViewOrModerator(sessionUser, ownerView)?.id;
 
   // Determine which query path to use for base model filtering
   // When using base model metrics, we JOIN ModelBaseModelMetric and use mbm.* for denormalized fields
@@ -849,15 +857,15 @@ export const getModelsRaw = async ({
       modelNotWithheldSql({
         mode: Prisma.sql`${pSql}."mode"`,
         ownerId: Prisma.raw('mm."userId"'),
-        signedIn: !!userId,
-        viewerId: userId,
+        signedIn: !!moderationOwnerId,
+        viewerId: moderationOwnerId,
         isModerator,
       })
     );
   }
 
   if (disablePoi) {
-    AND.push(Prisma.sql`(${pSql}."poi" = false OR mm."userId" = ${userId})`);
+    AND.push(Prisma.sql`(${pSql}."poi" = false OR mm."userId" = ${moderationOwnerId})`);
   }
   if (disableMinor) {
     AND.push(
@@ -1996,9 +2004,12 @@ export const getModelsWithImagesAndModelVersions = async ({
   excludeModelIds,
   coverage,
   heldViewer,
+  ownerView = heldViewer ?? true,
 }: {
   input: GetAllModelsOutput;
   user?: SessionUser;
+  /** `getModelsRaw`'s `ownerView`; defaults to `heldViewer` when that is set. */
+  ownerView?: boolean;
   /**
    * Set when `user` signed in with a session or a full-access key: only then do a held model's
    * owner and moderators see its showcase whole, as in the gallery (`withoutHeldFromViewer`).
@@ -2040,6 +2051,7 @@ export const getModelsWithImagesAndModelVersions = async ({
   const { items, isPrivate, nextCursor } = await getModelsRaw({
     input: rawInput,
     user,
+    ownerView,
     domain,
     include: ['cosmetics'],
     eventDecorationViewer,
@@ -5843,13 +5855,19 @@ export const getDraftModelsByUserId = async <TSelect extends Prisma.ModelSelect>
   select,
   page,
   limit = DEFAULT_PAGE_SIZE,
+  ownerView,
 }: GetAllSchema & {
   userId: number;
   select: TSelect;
+  /** Without it (a scoped key), models a moderator took down are left out. */
+  ownerView: boolean;
 }) => {
   const { take, skip } = getPagination(limit, page);
   const where: Prisma.ModelFindManyArgs['where'] = {
     userId,
+    ...(!ownerView && {
+      AND: [{ status: { not: ModelStatus.UnpublishedViolation } }, modelNotTakenDownWhere],
+    }),
     OR: [
       {
         status: { notIn: [ModelStatus.Published, ModelStatus.Deleted] },
@@ -6200,8 +6218,11 @@ export const getAllModelsWithCategories = async ({
   limit,
   page,
   viewer,
+  poiViewer,
 }: GetModelsWithCategoriesSchema & {
   viewer?: { id?: number; isModerator?: boolean | null } | null;
+  /** Who reads POI-flagged models as their owner: `ownerOrModeratorViewer(ctx)`. */
+  poiViewer: { id?: number; isModerator?: boolean | null } | null | undefined;
 }) => {
   const { take, skip } = getPagination(limit, page);
   const seesUnpublished = !!viewer?.isModerator || (!!viewer?.id && userId === viewer.id);
@@ -6215,8 +6236,8 @@ export const getAllModelsWithCategories = async ({
     deletedAt: null,
     userId,
     // Same rule as canViewPoiModel, as a query: moderators see all, others only their own.
-    ...(!viewer?.isModerator && {
-      OR: [{ poi: false }, ...(viewer?.id ? [{ userId: viewer.id }] : [])],
+    ...(!poiViewer?.isModerator && {
+      OR: [{ poi: false }, ...(poiViewer?.id ? [{ userId: poiViewer.id }] : [])],
     }),
   };
 

@@ -144,8 +144,11 @@
       light-dark(var(--mantine-color-blue-6), var(--mantine-color-blue-4))
     );
     color: var(--mantine-color-text);
-    /* "View all" and other subtle buttons read as links on a member's card colour. */
-    & :global(.mantine-Button-root[data-variant='subtle']) {
+    /* A section's "View all" and the in-section link buttons read as links on a member's card
+       colour. Not every subtle Button: unreacted reaction chips are gray subtle Buttons and
+       must keep their own colour. */
+    & .action :global(.mantine-Button-root[data-variant='subtle']),
+    & :global(.mantine-Button-root[data-variant='subtle']).linkButton {
       /* Mantine sets the button colour inline, so only !important reaches it. */
       color: var(--mantine-color-anchor) !important;
     }

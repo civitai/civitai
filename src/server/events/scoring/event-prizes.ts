@@ -23,7 +23,7 @@ type DayWindow = z.infer<typeof dayWindow>;
 const prizeMode = z.enum(['off', 'shadow', 'live']);
 
 // The `prizes` field of the flagRace key. Shadow computes and logs but grants nothing, and leaves
-// the event's cleanup open so it runs again the next day.
+// the event's cleanup open so it runs again the next hour.
 export const eventPrizesSchema = z.object({
   champion: z
     .object({

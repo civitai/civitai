@@ -15,7 +15,9 @@ import type { EditorCommandsRef } from '~/components/RichTextEditor/RichTextEdit
 import { StickerPicker } from '~/components/Sticker/StickerPicker';
 import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { Form, InputRTE, useForm } from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputRTE } from '~/libs/form/inputs/InputRTE';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { commentContentSchema, commentSectionSchema } from '~/server/schema/commentv3.schema';
 import { removeDuplicates } from '~/utils/array-helpers';
 import { useCommentSection } from './CommentSectionContext';

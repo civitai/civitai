@@ -1364,7 +1364,13 @@ export const getDownloadCommandHandler = async ({
     if ((isModelDeleted(modelVersion) || isModelTakenDown(modelVersion)) && !ctx.user?.isModerator)
       throw throwNotFoundError();
     // As the download route: a POI model's files go only to its owner and moderators.
-    if (!canViewPoiModel(modelVersion.model.poi, modelVersion.model.userId, ctx.user))
+    if (
+      !canViewPoiModel(
+        modelVersion.model.poi,
+        modelVersion.model.userId,
+        ownerOrModeratorViewer(ctx)
+      )
+    )
       throw throwNotFoundError();
 
     const isOwner = ctx.user?.id === modelVersion.model.userId;
@@ -1558,6 +1564,7 @@ export const getMyDraftModelsHandler = async ({
     const results = await getDraftModelsByUserId({
       ...input,
       userId,
+      ownerView: isSessionOrFullUserKey(ctx),
       // NOTE: `_count: { select: { modelVersions: true } }` is intentionally NOT
       // selected here. Prisma compiles that per-row aggregate into a LEFT JOIN
       // against a subquery that GROUPs the ENTIRE ModelVersion table (Postgres
@@ -2159,6 +2166,7 @@ export const getAssociatedResourcesCardDataHandler = async ({
       modelResources?.length > 0
         ? await getModelsRaw({
             user,
+            ownerView: isSessionOrFullUserKey(ctx),
             input: modelInput,
           })
         : { items: [] };

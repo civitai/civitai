@@ -34,20 +34,18 @@ import { CollectionInviteLink } from '~/components/Collections/CollectionInviteL
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { InfoPopover } from '~/components/InfoPopover/InfoPopover';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import {
-  Form,
-  InputBrowsingLevels,
-  InputCheckbox,
-  InputDatePicker,
-  InputMultiSelect,
-  InputNumber,
-  InputSelect,
-  InputSimpleImageUpload,
-  InputTags,
-  InputText,
-  InputTextArea,
-  useForm,
-} from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputBrowsingLevels } from '~/libs/form/inputs/InputBrowsingLevels';
+import { InputCheckbox } from '~/libs/form/inputs/InputCheckbox';
+import { InputDatePicker } from '~/libs/form/inputs/InputDatePicker';
+import { InputMultiSelect } from '~/libs/form/inputs/InputMultiSelect';
+import { InputNumber } from '~/libs/form/inputs/InputNumber';
+import { InputSelect } from '~/libs/form/inputs/InputSelect';
+import { InputSimpleImageUpload } from '~/libs/form/inputs/InputSimpleImageUpload';
+import { InputTags } from '~/libs/form/inputs/InputTags';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { InputTextArea } from '~/libs/form/inputs/InputTextArea';
+import { useForm } from '~/libs/form/hooks/useForm';
 import type { UpsertCollectionInput } from '~/server/schema/collection.schema';
 import { upsertCollectionInput } from '~/server/schema/collection.schema';
 import { baseModels } from '~/shared/constants/basemodel.constants';

@@ -43,6 +43,17 @@ type SessionUser struct {
 	raw map[string]any
 }
 
+// FilePreferences is the session user's `filePreferences` as the session entry holds it (the value
+// Node's session user carries: packages/civitai-auth SessionUser.filePreferences), and whether the
+// entry holds the key at all. Read as is: v1models.FilePreferences decides it.
+func (u *SessionUser) FilePreferences() (any, bool) {
+	if u == nil || u.raw == nil {
+		return nil, false
+	}
+	v, ok := u.raw["filePreferences"]
+	return v, ok
+}
+
 // Resolver turns a request into a viewer. It is deliberately narrow: any credential shape it does not
 // handle exactly as the main app does (an API key it cannot decide, an uncached session user) is a
 // fallback, never a guess. Session cookies are read as getHubSession reads them (readSessionToken in

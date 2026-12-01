@@ -47,6 +47,23 @@ type V1Models struct {
 	// instead of handing every one back (`bearer-token`). Needs FEED_GO_BEARER_AUTH (the key resolver)
 	// and FEED_GO_SERVE_V1_MODELS (the public route computes nothing without it) (Validate).
 	ServeCredential bool
+	// ServeSessionAnon is FEED_GO_V1_MODELS_SERVE_SESSION_ANON (default off): the PUBLIC
+	// `GET /api/v1/models` route reads a session cookie (on a request carrying no API credential) as
+	// MixedAuthEndpoint does and answers one that resolves to nobody with the signed-out body and the
+	// credentialed headers (DESIGN.md §16.13), instead of handing every one back
+	// (`v1-models-session-cookie`). A cookie that resolves to a user is still handed back. Needs
+	// FEED_GO_SERVE_V1_MODELS (Validate).
+	ServeSessionAnon bool
+	// ServeSignedIn is FEED_GO_V1_MODELS_SERVE_SIGNED_IN (default off): the PUBLIC `GET /api/v1/models`
+	// route answers a signed-in caller as the viewer Node searches as (DESIGN.md §16.14): a session
+	// cookie FEED_GO_V1_MODELS_SERVE_SESSION_ANON resolves to a non-banned user, instead of handing it
+	// back (`v1-models-session`), and a full-scope personal key FEED_GO_V1_MODELS_SERVE_CREDENTIAL reads,
+	// instead of handing it back (`v1-models-key-full`). A moderator, an own list, file preferences not
+	// read here and a `username` filter that may name the viewer are still handed back, each under its
+	// own `v1-models-signed-in-*` reason. Needs FEED_GO_SERVE_V1_MODELS and at least one of
+	// FEED_GO_V1_MODELS_SERVE_SESSION_ANON and FEED_GO_V1_MODELS_SERVE_CREDENTIAL, the two reads it
+	// answers (Validate).
+	ServeSignedIn bool
 	// ImagesBearerAuth is FEED_GO_V1_IMAGES_BEARER_AUTH (default off): a `GET /api/v1/images` SHADOW
 	// sample carrying an API credential (the Node sampler's description of it, never the key:
 	// FEED_GO_SHADOW_V1_IMAGES_CREDENTIALS there) is computed for the viewer the key stands for
@@ -199,7 +216,11 @@ func LoadV1Models() V1Models {
 		ImagesFallbackURL: strings.TrimSpace(os.Getenv("FEED_GO_V1_IMAGES_FALLBACK_URL")),
 		BearerAuth:        boolEnv("FEED_GO_V1_BEARER_AUTH", false),
 		// The list's API credentials, on the public route.
-		ServeCredential:   boolEnv("FEED_GO_V1_MODELS_SERVE_CREDENTIAL", false),
+		ServeCredential: boolEnv("FEED_GO_V1_MODELS_SERVE_CREDENTIAL", false),
+		// The list's session cookies that resolve to nobody, on the public route.
+		ServeSessionAnon: boolEnv("FEED_GO_V1_MODELS_SERVE_SESSION_ANON", false),
+		// The list's signed-in callers (a session user, a full-scope key's user), as the viewer.
+		ServeSignedIn:     boolEnv("FEED_GO_V1_MODELS_SERVE_SIGNED_IN", false),
 		ImagesBearerAuth:  boolEnv("FEED_GO_V1_IMAGES_BEARER_AUTH", false),
 		ImagesServeBearer: boolEnv("FEED_GO_V1_IMAGES_SERVE_BEARER", false),
 		// The images route's session cookies.
@@ -262,7 +283,10 @@ func LoadV1Models() V1Models {
 // holds for FEED_GO_V1_IMAGES_BEARER_AUTH and FEED_GO_V1_IMAGES_SERVE_BEARER, and the latter is also
 // refused without FEED_GO_SERVE_V1_IMAGES (the public route computes nothing then), as is
 // FEED_GO_V1_IMAGES_SERVE_SESSION. FEED_GO_V1_MODELS_SERVE_CREDENTIAL is refused without
-// FEED_GO_BEARER_AUTH or without FEED_GO_SERVE_V1_MODELS.
+// FEED_GO_BEARER_AUTH or without FEED_GO_SERVE_V1_MODELS, FEED_GO_V1_MODELS_SERVE_SESSION_ANON without
+// FEED_GO_SERVE_V1_MODELS, and FEED_GO_V1_MODELS_SERVE_SIGNED_IN without FEED_GO_SERVE_V1_MODELS or with
+// neither FEED_GO_V1_MODELS_SERVE_SESSION_ANON nor FEED_GO_V1_MODELS_SERVE_CREDENTIAL (the two reads
+// whose signed-in callers it answers: with neither, it would answer nobody).
 func (c V1Models) Validate(bearerAuth bool) error {
 	if c.Serve && c.FallbackURL == "" {
 		return errors.New("FEED_GO_SERVE_V1_MODELS is on without FEED_GO_V1_FALLBACK_URL: the public model routes need the Node app that serves /api/v1 for their fallbacks")
@@ -281,6 +305,15 @@ func (c V1Models) Validate(bearerAuth bool) error {
 	}
 	if c.ServeCredential && !c.Serve {
 		return errors.New("FEED_GO_V1_MODELS_SERVE_CREDENTIAL is on without FEED_GO_SERVE_V1_MODELS: the public model routes compute nothing, so it would answer no API key")
+	}
+	if c.ServeSessionAnon && !c.Serve {
+		return errors.New("FEED_GO_V1_MODELS_SERVE_SESSION_ANON is on without FEED_GO_SERVE_V1_MODELS: the public model routes compute nothing, so it would answer no session cookie")
+	}
+	if c.ServeSignedIn && !c.Serve {
+		return errors.New("FEED_GO_V1_MODELS_SERVE_SIGNED_IN is on without FEED_GO_SERVE_V1_MODELS: the public model routes compute nothing, so it would answer no signed-in caller")
+	}
+	if c.ServeSignedIn && !c.ServeSessionAnon && !c.ServeCredential {
+		return errors.New("FEED_GO_V1_MODELS_SERVE_SIGNED_IN is on without FEED_GO_V1_MODELS_SERVE_SESSION_ANON or FEED_GO_V1_MODELS_SERVE_CREDENTIAL: GET /api/v1/models reads a session cookie only with the first and an API key only with the second, so it would answer no signed-in caller")
 	}
 	if c.ImagesBearerAuth && !bearerAuth {
 		return errors.New("FEED_GO_V1_IMAGES_BEARER_AUTH is on without FEED_GO_BEARER_AUTH: GET /api/v1/images reads API keys with the key resolver that switch turns on")

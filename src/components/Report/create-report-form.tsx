@@ -5,7 +5,9 @@ import type { DefaultValues, UseFormReturn } from 'react-hook-form';
 import type * as z from 'zod';
 import { useReportTarget } from '~/components/Report/report-target.context';
 import { songReportStartSec, songReportTimeSchema } from '~/components/Report/song-report-time';
-import { Form, InputText, useForm } from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { useForm } from '~/libs/form/hooks/useForm';
+import { InputText } from '~/libs/form/inputs/InputText';
 import { formatPlaybackTime } from '~/utils/audio-player';
 
 type ReportFormContext<TSchema extends z.ZodObject> = {

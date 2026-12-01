@@ -19,6 +19,7 @@ import { resolveModelFileName } from '~/utils/model-file-naming';
 import { removeEmpty } from '~/utils/object-helpers';
 import { isDefined } from '~/utils/type-guards';
 import { canViewPoiModel } from '~/server/utils/poi-model-visibility';
+import { ownerViewOrModerator } from '~/server/auth/full-user-credential';
 import { throwBadRequestError } from '~/server/utils/errorHandling';
 import { dbRead } from '../db/client';
 import { loadKyselyDb } from '~/server/db/kyselyDb.lazy';
@@ -215,6 +216,7 @@ export const getFileForModelVersion = async ({
   fp,
   quantType,
   user,
+  poiOwnerView = true,
   noAuth,
   fileId,
   direct,
@@ -233,6 +235,8 @@ export const getFileForModelVersion = async ({
     tier?: string;
     filePreferences?: UserFilePreferences;
   };
+  /** Whether `user` reads a POI-flagged model as its owner; false for a scoped API key. */
+  poiOwnerView?: boolean;
   noAuth?: boolean;
   fileId?: number;
   /**
@@ -259,7 +263,8 @@ export const getFileForModelVersion = async ({
   if (!modelVersion) return { status: 'not-found' };
 
   // disablePoi - Disables downloads for POI resources.
-  if (!canViewPoiModel(modelVersion.model.poi, modelVersion.model.userId, user)) {
+  const poiViewer = ownerViewOrModerator(user, poiOwnerView);
+  if (!canViewPoiModel(modelVersion.model.poi, modelVersion.model.userId, poiViewer)) {
     return { status: 'not-found' };
   }
 
@@ -369,6 +374,7 @@ export const getFileForModelVersion = async ({
             modelVersionId: linked.resourceId,
             type: 'Model',
             user,
+            poiOwnerView,
             noAuth,
             attribution,
             redCapable,
