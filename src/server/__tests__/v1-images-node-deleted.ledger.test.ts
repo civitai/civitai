@@ -62,9 +62,12 @@ const REMOVED_SYMBOLS = [
   'civitai_app_feed_go_v1_shape_total',
   // feed-go-shadow-credential.ts: the route's credential description for its shadow sample
   'apiCredentialDescriptor',
+  // feed-image-existence-check.metrics.ts: the route's timer bundle (images_search_*), no other caller
+  'ensureRegisterFeedImageExistenceCheckMetrics',
 ];
 
 const REMOVED_FILES = [
+  'src/server/metrics/feed-image-existence-check.metrics.ts',
   'src/server/__tests__/v1-images-feed-go-shadow.test.ts',
   'src/tests/api/v1/images/feed-service.test.ts',
   'src/tests/api/v1/images/ids-batch.test.ts',
