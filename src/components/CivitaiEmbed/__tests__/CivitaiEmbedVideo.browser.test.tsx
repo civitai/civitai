@@ -2,35 +2,48 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../../test/component-setup';
-import type * as FeatureFlagsModule from '~/providers/FeatureFlagsProvider';
-import type * as BrowserSettingsModule from '~/providers/BrowserSettingsProvider';
-import type * as ImagesProviderModule from '~/components/Image/Providers/ImagesProvider';
+import { ScriptedTrpcNetwork } from '../../../../test/scriptedTrpcNetwork';
+import { useState } from 'react';
+import { FeatureFlagsProvider } from '~/providers/FeatureFlagsProvider';
+import {
+  Context as BrowserSettingsContext,
+  createContentSettingsStore,
+} from '~/providers/BrowserSettingsProvider';
+import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import { IntersectionObserverProvider } from '~/components/IntersectionObserver/IntersectionObserverProvider';
 import { BrowsingLevelProvider } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { NsfwLevel } from '~/server/common/enums';
 import type { EmbedImage } from '~/components/CivitaiEmbed/CivitaiEmbedProvider';
 
-// The real ImageGuard2, video player and dialog link; only the viewer settings are stand-ins.
-const settings = vi.hoisted(() => ({ browsingLevel: 1, blurNsfw: false, autoplayGifs: true }));
+// Everything is real: the viewer's settings and flags come in through their own providers.
+const settings = { browsingLevel: 1, blurNsfw: false, autoplayGifs: true };
 
-vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
-  ...(await importOriginal<typeof FeatureFlagsModule>()),
-  useFeatureFlags: () => ({ canViewNsfw: true }),
-}));
-vi.mock('~/providers/BrowserSettingsProvider', async (importOriginal) => ({
-  ...(await importOriginal<typeof BrowserSettingsModule>()),
-  useBrowsingSettings: (selector: (s: unknown) => unknown) =>
-    selector({
+function ViewerSettings({ children }: { children: React.ReactNode }) {
+  const [store] = useState(() =>
+    createContentSettingsStore({
       showNsfw: true,
-      browsingLevel: settings.browsingLevel,
-      blurNsfw: settings.blurNsfw,
-      autoplayGifs: settings.autoplayGifs,
-    }),
-}));
-vi.mock('~/components/Image/Providers/ImagesProvider', async (importOriginal) => ({
-  ...(await importOriginal<typeof ImagesProviderModule>()),
-  useImagesContext: () => ({ getImages: () => [] }),
-}));
+      disableHidden: false,
+      allowAds: false,
+      showEventCosmetics: false,
+      ...settings,
+    } as Parameters<typeof createContentSettingsStore>[0])
+  );
+  return (
+    <BrowserSettingsContext.Provider value={store}>{children}</BrowserSettingsContext.Provider>
+  );
+}
+
+function renderViewer(ui: React.ReactElement) {
+  return renderWithProviders(
+    // Unscripted, so the per-user flag overlay never arrives and the flags below stand.
+    <ScriptedTrpcNetwork answer={() => undefined}>
+      <FeatureFlagsProvider flags={{ canViewNsfw: true } as FeatureAccess}>
+        <ViewerSettings>{ui}</ViewerSettings>
+      </FeatureFlagsProvider>
+    </ScriptedTrpcNetwork>,
+    { user: { id: 9 } }
+  );
+}
 
 const { FullWidthMedia } = await import('~/components/CivitaiEmbed/CivitaiEmbedBlock');
 const { AspectRatioImageCard } = await import('~/components/CardTemplates/AspectRatioImageCard');
@@ -62,21 +75,20 @@ const cardOf = (image: EmbedImage) => (
 );
 
 function renderCard(...extra: React.ReactNode[]) {
-  return renderWithProviders(
+  return renderViewer(
     <BrowsingLevelProvider>
       <IntersectionObserverProvider>
         {cardOf(video)}
         {extra}
       </IntersectionObserverProvider>
-    </BrowsingLevelProvider>,
-    { user: { id: 9 } }
+    </BrowsingLevelProvider>
   );
 }
 
 const videoIn = (testId: string) =>
   document.querySelector(`[data-testid="${testId}"] video`) as HTMLVideoElement | null;
 const playsOf = (element: HTMLVideoElement) =>
-  play.mock.contexts.filter((context) => context === element).length;
+  play.mock.contexts.filter((context: unknown) => context === element).length;
 
 const videoElement = async () => {
   await vi.waitFor(() => expect(document.querySelector('video')).toBeTruthy());
@@ -187,7 +199,7 @@ describe('a card video embed', () => {
   test('once tapped, scrolling away and back does not restart it', async () => {
     // Side by side, so both leave view together. The second is never tapped: its preview
     // restarting proves the round trip was seen.
-    renderWithProviders(
+    renderViewer(
       <BrowsingLevelProvider>
         <IntersectionObserverProvider>
           <div style={{ display: 'flex' }}>
@@ -196,8 +208,7 @@ describe('a card video embed', () => {
           </div>
           <div style={{ height: '200vh' }} />
         </IntersectionObserverProvider>
-      </BrowsingLevelProvider>,
-      { user: { id: 9 } }
+      </BrowsingLevelProvider>
     );
     await vi.waitFor(() => expect(videoIn('card-11')).toBeTruthy());
     const tapped = videoIn('card-10')!;
