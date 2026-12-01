@@ -211,25 +211,21 @@ func (s *Server) computeV1Models(ctx context.Context, r *http.Request) (*compute
 const (
 	// V1ModelsOwnUsernameAnswered: FEED_GO_V1_MODELS_SERVE_OWN_USERNAME on, answered for the viewer.
 	V1ModelsOwnUsernameAnswered = "answered"
-	// V1ModelsOwnUsernameUnicode: on, a viewer whose username is not ASCII: handed back.
-	V1ModelsOwnUsernameUnicode = "unicode"
 	// V1ModelsOwnUsernameOff: the switch off: handed back `v1-models-signed-in-own-username`.
 	V1ModelsOwnUsernameOff = "off"
 )
 
 // V1ModelsOwnUsernameOutcomes are countOwnUsername's outcomes, in the order the counter is seeded.
-var V1ModelsOwnUsernameOutcomes = []string{V1ModelsOwnUsernameAnswered, V1ModelsOwnUsernameUnicode, V1ModelsOwnUsernameOff}
+var V1ModelsOwnUsernameOutcomes = []string{V1ModelsOwnUsernameAnswered, V1ModelsOwnUsernameOff}
 
 // countOwnUsername counts a list answer (or hand-back) for a viewer whose `username` filter may name
 // themselves: ServeList marks the answer (Answer.OwnUsername) or hands it back under one of its two
-// own-username reasons. Every other request is not counted.
+// own-username reason. Every other request is not counted.
 func (s *Server) countOwnUsername(ans *v1models.Answer, err error) {
 	outcome := ""
 	switch {
 	case err == nil && ans != nil && ans.OwnUsername:
 		outcome = V1ModelsOwnUsernameAnswered
-	case fallback.Reason(err) == "v1-models-signed-in-own-username-unicode":
-		outcome = V1ModelsOwnUsernameUnicode
 	case fallback.Reason(err) == "v1-models-signed-in-own-username":
 		outcome = V1ModelsOwnUsernameOff
 	}

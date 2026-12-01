@@ -175,8 +175,8 @@ type Config struct {
 	// whose `username` filter is the viewer's own (isViewerUsername) is answered as Node answers it,
 	// with the browsing-settings addons' excluded tags left out of the input (applyAddonExclusions'
 	// isOwnScoped; withVersionsInput.ownScoped), instead of handed back
-	// (`v1-models-signed-in-own-username`). A viewer whose username is not ASCII is still handed back
-	// (`v1-models-signed-in-own-username-unicode`).
+	// (`v1-models-signed-in-own-username`). A non-ASCII viewer username is compared as JS lowercases it
+	// (ownUsername).
 	ServeOwnUsername bool
 }
 

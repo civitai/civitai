@@ -13,10 +13,10 @@ import (
 
 // FEED_GO_V1_MODELS_SERVE_OWN_USERNAME behind the signed-in session path, on the real port (configured
 // without image URLs, so a request past every viewer check ends at `v1-models-unconfigured-urls`): on,
-// a `username` filter naming the viewer goes on to the port; a viewer whose username is not ASCII is
-// handed back `v1-models-signed-in-own-username-unicode`; off, today's
-// `v1-models-signed-in-own-username`. feed_go_v1_models_list_own_username_total counts the two
-// hand-backs by outcome; a request whose filter names someone else is never counted.
+// a `username` filter naming the viewer goes on to the port, and so does a viewer whose username is not
+// ASCII (compared as JS lowercases it: no hand-back); off, today's `v1-models-signed-in-own-username`.
+// feed_go_v1_models_list_own_username_total counts the off hand-back; a request whose filter names
+// someone else is never counted.
 func TestServeV1ModelsListOwnUsername(t *testing.T) {
 	f := newComputeFixture(t)
 	putSession(t, f, 47, map[string]any{"id": 47, "username": "Viewer_C"})
@@ -32,7 +32,7 @@ func TestServeV1ModelsListOwnUsername(t *testing.T) {
 	}{
 		{"on: the viewer's own username reaches the port", true, 47, list + "&username=viewer_c", "v1-models-unconfigured-urls", ""},
 		{"on: as typed with a space", true, 47, list + "&username=Viewer%20C", "v1-models-unconfigured-urls", ""},
-		{"on: a non-ASCII viewer username", true, 48, list + "&username=vewer_d", "v1-models-signed-in-own-username-unicode", V1ModelsOwnUsernameUnicode},
+		{"on: a non-ASCII viewer username reaches the port", true, 48, list + "&username=vewer_d", "v1-models-unconfigured-urls", ""},
 		{"on: someone else's username", true, 47, list + "&username=someone", "v1-models-unconfigured-urls", ""},
 		{"off: the viewer's own username", false, 47, list + "&username=viewer_c", "v1-models-signed-in-own-username", V1ModelsOwnUsernameOff},
 		{"off: someone else's username", false, 47, list + "&username=someone", "v1-models-unconfigured-urls", ""},
@@ -51,7 +51,7 @@ func TestServeV1ModelsListOwnUsername(t *testing.T) {
 			if n := v1Count(t, reg, EndpointV1Models, "feed_go_fallback_total", map[string]string{"reason": tc.reason}); n != 1 {
 				t.Fatalf("fallback{%s} = %v, want 1", tc.reason, n)
 			}
-			for _, o := range []string{"answered", "unicode", "off"} {
+			for _, o := range []string{"answered", "off"} {
 				want := 0.0
 				if o == tc.outcome {
 					want = 1
@@ -76,7 +76,6 @@ func TestCountOwnUsername(t *testing.T) {
 	}{
 		{"a marked answer", &v1models.Answer{OwnUsername: true}, nil, "answered"},
 		{"an unmarked answer", &v1models.Answer{}, nil, ""},
-		{"the unicode hand-back", nil, fallback.New("v1-models-signed-in-own-username-unicode"), "unicode"},
 		{"the off hand-back", nil, fallback.New("v1-models-signed-in-own-username"), "off"},
 		{"another fallback", nil, fallback.New("v1-models-signed-in-moderator"), ""},
 		{"an error", nil, errors.New("x"), ""},
@@ -84,7 +83,7 @@ func TestCountOwnUsername(t *testing.T) {
 		reg := prometheus.NewRegistry()
 		s := &Server{Metrics: NewMetrics(reg)}
 		s.countOwnUsername(c.ans, c.err)
-		for _, o := range []string{"answered", "unicode", "off"} {
+		for _, o := range []string{"answered", "off"} {
 			want := 0.0
 			if o == c.outcome {
 				want = 1

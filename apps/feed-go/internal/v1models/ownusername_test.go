@@ -60,7 +60,8 @@ func TestServeListOwnUsername(t *testing.T) {
 		{"on: another user's username keeps the addon tags", true, viewerA, "username=artist_one", "", 0, false, true},
 		{"on: no username filter keeps the addon tags", true, viewerA, "", "", 0, false, true},
 		{"on: signed out, the same username keeps the addon tags", true, nil, "username=viewer_a", "", 0, false, true},
-		{"on: a non-ASCII viewer username: handed back", true, &ListViewer{ID: 4242, Username: "Vïewer_A"}, "username=vewer_a", "v1-models-signed-in-own-username-unicode", 0, false, false},
+		{"on: a non-ASCII viewer username is not the filter: answered, the addon tags kept", true, &ListViewer{ID: 4242, Username: "Vïewer_A"}, "username=vewer_a", "", 0, false, true},
+		{"on: a Kelvin-sign viewer username lowers to the filter: the addon tags left out", true, &ListViewer{ID: 4242, Username: "\u212Aelvin"}, "username=kelvin", "", 1, true, false},
 		{"off: the viewer's own username: today's hand-back", false, viewerA, "username=viewer_a", "v1-models-signed-in-own-username", 0, false, false},
 		{"off: another user's username: unchanged", false, viewerA, "username=artist_one", "", 0, false, true},
 	} {
@@ -108,13 +109,13 @@ func TestOwnUsername(t *testing.T) {
 		{v, "", false},
 		{nil, "viewer_a", false},
 		{&ListViewer{ID: 5, Username: "Vïewer"}, "vewer", false},
+		{&ListViewer{ID: 5, Username: "\u212Aelvin"}, "kelvin", true},
+		{&ListViewer{ID: 5, Username: "\u0130x"}, "ix", false},
+		{&ListViewer{ID: 5, Username: "\u212Aelvin"}, "elvin", false},
 		{&ListViewer{ID: 5}, "x", false},
 	} {
 		if got := ownUsername(c.viewer, c.username); got != c.want {
 			t.Errorf("%+v / %q: %v, want %v", c.viewer, c.username, got, c.want)
 		}
-	}
-	if reason(errSignedInOwnUsernameUnicode()) != "v1-models-signed-in-own-username-unicode" {
-		t.Fatal("own-username unicode reason")
 	}
 }

@@ -475,7 +475,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		}, []string{EndpointLabel, "class"}),
 		V1ModelsListOwnUsername: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_v1_models_list_own_username_total",
-			Help: "Public GET /api/v1/models requests for a signed-in viewer (FEED_GO_V1_MODELS_SERVE_SIGNED_IN) whose username filter may name the viewer, by outcome: answered (FEED_GO_V1_MODELS_SERVE_OWN_USERNAME on: answered with the browsing-settings addon tag exclusions left out, as Node's own scope leaves them), unicode (on: the viewer's username is not ASCII, handed back v1-models-signed-in-own-username-unicode), off (the switch off: handed back v1-models-signed-in-own-username). Counted whatever the outcome.",
+			Help: "Public GET /api/v1/models requests for a signed-in viewer (FEED_GO_V1_MODELS_SERVE_SIGNED_IN) whose username filter may name the viewer, by outcome: answered (FEED_GO_V1_MODELS_SERVE_OWN_USERNAME on: answered with the browsing-settings addon tag exclusions left out, as Node's own scope leaves them), off (the switch off: handed back v1-models-signed-in-own-username). Counted whatever the outcome.",
 		}, []string{EndpointLabel, "outcome"}),
 		ParityLongRefused: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_parity_long_refused_total",

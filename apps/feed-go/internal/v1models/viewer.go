@@ -27,7 +27,7 @@ import (
 // with Config.ServeOwnUsername (FEED_GO_V1_MODELS_SERVE_OWN_USERNAME): the addons' excluded tags are
 // then left out of the input (withVersionsInput.ownScoped), as applyAddonExclusions leaves them out.
 // Off, ServeList hands it back (`v1-models-signed-in-own-username`); on, a viewer whose username is not
-// ASCII is still handed back (`v1-models-signed-in-own-username-unicode`).
+// ASCII is compared as JS lowercases it (ownUsername).
 type ListViewer struct {
 	// ID is the user id (never 0).
 	ID int
@@ -81,20 +81,38 @@ func FilePreferences(raw any, present bool) (map[string]string, bool) {
 // (isViewerUsername), which is not ported.
 func errSignedInOwnUsername() error { return fallback.New("v1-models-signed-in-own-username") }
 
-// errSignedInOwnUsernameUnicode is the hand-back, with Config.ServeOwnUsername on, of a signed-in list
-// request with a `username` filter whose viewer's username is not ASCII: JS's toLowerCase of it may
-// read as the filter (the Kelvin sign lowercases to `k`) where this service cannot tell exactly, so
-// whether Node skips the addon tag exclusions is not decided here.
-func errSignedInOwnUsernameUnicode() error {
-	return fallback.New("v1-models-signed-in-own-username-unicode")
+// ownUsername is isViewerUsername(viewer, username) exactly (src/utils/is-viewer.ts: the viewer's username
+// with JS toLowerCase, compared with the list's postgresSlugify'd filter, which is ASCII and lowercase):
+// applyAddonExclusions (src/server/services/blocked-browsing-tags.service.ts) then leaves the addons'
+// excluded tags out of the input (isOwnScoped). JS toLowerCase maps a non-ASCII character to ASCII only for
+// U+212A KELVIN SIGN (to "k"); U+0130 lowercases to "i" plus a combining dot, never ASCII, and every other
+// non-ASCII character stays non-ASCII (measured over every code point, audit round 1 on #11188). So any other
+// non-ASCII character can never equal the ASCII filter: not the viewer's own username.
+func ownUsername(v *ListViewer, username string) bool {
+	if v == nil || username == "" || v.Username == "" {
+		return false
+	}
+	lower, ok := jsLowerToASCII(v.Username)
+	return ok && lower == username
 }
 
-// ownUsername is isViewerUsername(viewer, username) exactly, for a viewer whose username is ASCII
-// (ownScoped hands back every other viewer first): the filter is the viewer's own username,
-// lowercased. Then applyAddonExclusions (src/server/services/blocked-browsing-tags.service.ts) leaves
-// the addons' excluded tags out of the input (isOwnScoped).
-func ownUsername(v *ListViewer, username string) bool {
-	return v != nil && username != "" && feed.IsASCII(v.Username) && v.Username != "" && strings.ToLower(v.Username) == username
+// jsLowerToASCII is JS toLowerCase for a string that can lower to ASCII: A-Z folded, U+212A to "k", other
+// ASCII kept; ok is false when any other non-ASCII character is present (its lowercase is not ASCII).
+func jsLowerToASCII(s string) (string, bool) {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '\u212A':
+			b.WriteByte('k')
+		case r >= 'A' && r <= 'Z':
+			b.WriteByte(byte(r) + ('a' - 'A'))
+		case r < 0x80:
+			b.WriteByte(byte(r))
+		default:
+			return "", false
+		}
+	}
+	return b.String(), true
 }
 
 // ownScoped is isViewerUsername(viewer, username) for the list's `username` filter (postgresSlugify'd:

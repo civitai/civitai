@@ -217,17 +217,17 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 		return nil, err
 	}
 	if ownScoped(req.Viewer, in.Username) {
-		defer func() {
-			if ans != nil {
-				ans.OwnUsername = true
-			}
-		}()
-		switch {
-		case !d.Config.ServeOwnUsername:
+		if !d.Config.ServeOwnUsername {
 			return nil, errSignedInOwnUsername()
-		case !ownUsername(req.Viewer, in.Username):
-			// ownScoped's conservative reading: a viewer whose username is not ASCII.
-			return nil, errSignedInOwnUsernameUnicode()
+		}
+		// Exact (ownUsername): a non-ASCII viewer username that cannot lower to the filter is not the
+		// viewer's own, and is answered as any other user's filter.
+		if ownUsername(req.Viewer, in.Username) {
+			defer func() {
+				if ans != nil {
+					ans.OwnUsername = true
+				}
+			}()
 		}
 	}
 	if in.Text != "" && (d.Search == nil || (req.Serving && !d.Config.ServeQuery)) {
