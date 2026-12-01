@@ -24,11 +24,24 @@ vi.mock('~/server/services/user.service', async (importOriginal) => ({
 }));
 
 const { fileCsamReport } = await import('~/server/controllers/csam.controller');
+const { CSAM_GENERATED_IMAGE_FILING_NO_FILE_REFUSAL } = await import(
+  '~/server/services/csam-private-contact'
+);
 
 const USER = 30;
 const MOD = 2;
-const file = () =>
-  fileCsamReport({ userId: USER, type: 'GeneratedImage', reportedById: MOD } as never);
+const WITH_FILE = {
+  generatedImages: [{ jobId: 'job-1', blobs: [{ url: 'https://orchestrator.test/blob-1' }] }],
+};
+const fileWith = (details: unknown, supplementalOf?: number) =>
+  fileCsamReport({
+    userId: USER,
+    type: 'GeneratedImage',
+    reportedById: MOD,
+    details,
+    ...(supplementalOf && { supplementalOf }),
+  } as never);
+const file = () => fileWith(WITH_FILE);
 const orchestratorAnswers = (status: number) =>
   vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status }));
 
@@ -75,5 +88,50 @@ describe('fileCsamReport (GeneratedImage)', () => {
     await expect(file()).resolves.toMatchObject({ strikesReviewFailed: true });
     expect(createCsamReport).toHaveBeenCalledTimes(1);
     expect(softDeleteUser).toHaveBeenCalledWith({ id: USER, userId: MOD });
+  });
+});
+
+describe('a generated-image report with no file URL', () => {
+  it.each([
+    ['no details', undefined],
+    ['no generated images', { generatedImages: [] }],
+    ['a job with no files', { generatedImages: [{ jobId: 'job-1', blobs: [] }] }],
+    ['only blank URLs', { generatedImages: [{ jobId: 'job-1', blobs: [{ url: '  ' }] }] }],
+  ])('is refused with %s, before anything is filed or the account removed', async (_, details) => {
+    const fetch = orchestratorAnswers(200);
+
+    await expect(fileWith(details)).rejects.toThrow(CSAM_GENERATED_IMAGE_FILING_NO_FILE_REFUSAL);
+    expect(createCsamReport).not.toHaveBeenCalled();
+    expect(softDeleteUser).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('is refused as a supplemental too', async () => {
+    orchestratorAnswers(200);
+
+    await expect(fileWith({ generatedImages: [] }, 77)).rejects.toThrow(
+      CSAM_GENERATED_IMAGE_FILING_NO_FILE_REFUSAL
+    );
+    expect(softDeleteUser).not.toHaveBeenCalled();
+  });
+
+  it('files when one job of several has a file URL', async () => {
+    orchestratorAnswers(200);
+
+    await expect(
+      fileWith({
+        generatedImages: [
+          { jobId: 'job-0', blobs: [] },
+          { jobId: 'job-1', blobs: [{ url: 'https://orchestrator.test/blob-1' }] },
+        ],
+      })
+    ).resolves.toBeDefined();
+    expect(createCsamReport).toHaveBeenCalledTimes(1);
+  });
+
+  it('tells the moderator to add the URLs or use the ban path, and never to file', () => {
+    expect(CSAM_GENERATED_IMAGE_FILING_NO_FILE_REFUSAL).toMatch(/^Nothing was filed\./);
+    expect(CSAM_GENERATED_IMAGE_FILING_NO_FILE_REFUSAL).toContain('orchestrator URLs');
+    expect(CSAM_GENERATED_IMAGE_FILING_NO_FILE_REFUSAL).toContain('normal ban path');
   });
 });

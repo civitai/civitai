@@ -28,3 +28,7 @@ export async function csamPrivateContact(): Promise<string> {
 export async function csamImageFilingNoImageRefusal(): Promise<string> {
   return `Nothing was filed. An image report needs at least one image that still exists. Select only the images you are reporting; don't add one just to file. If there is no image to report, or it no longer exists, don't file here: tell ${await csamPrivateContact()} privately now. It may still need to be reported.`;
 }
+
+/** A generated-image report with no file URL can't produce a CyberTip, but filing it still removes the account. */
+export const CSAM_GENERATED_IMAGE_FILING_NO_FILE_REFUSAL =
+  "Nothing was filed. A generated-image report needs at least one generated file's orchestrator URL. Add the orchestrator URLs of the files you are reporting. If there is nothing to report, don't file here: use the normal ban path.";

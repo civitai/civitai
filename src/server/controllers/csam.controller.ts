@@ -9,7 +9,10 @@ import {
 import { BanReasonCode } from '~/server/common/enums';
 import { dbWrite } from '~/server/db/client';
 import type { CsamReportType } from '~/shared/utils/prisma/enums';
-import { csamImageFilingNoImageRefusal } from '~/server/services/csam-private-contact';
+import {
+  CSAM_GENERATED_IMAGE_FILING_NO_FILE_REFUSAL,
+  csamImageFilingNoImageRefusal,
+} from '~/server/services/csam-private-contact';
 import { logToAxiom } from '~/server/logging/client';
 import {
   FlaggedConsumerFetchError,
@@ -76,6 +79,18 @@ export async function refuseImageFilingWithoutImages(type: CsamReportType, image
   if (!existing) throwBadRequestError(await csamImageFilingNoImageRefusal());
 }
 
+/** Refuses a generated-image report that names no file URL: it could never be sent, while filing it removes the account. */
+export function refuseGeneratedImageFilingWithoutFiles(
+  type: CsamReportType,
+  details: CreateCsamReportSchema['details']
+) {
+  if (type !== 'GeneratedImage') return;
+  const hasFile = (details?.generatedImages ?? []).some(({ blobs }) =>
+    blobs.some(({ url }) => !!url.trim())
+  );
+  if (!hasFile) throwBadRequestError(CSAM_GENERATED_IMAGE_FILING_NO_FILE_REFUSAL);
+}
+
 /** The report plus everything it triggers. Split from the tRPC handler so `/api/mod/csam/*` can reach
  *  it with the acting moderator's id rather than a fabricated tRPC context. */
 export async function fileCsamReport(input: CreateCsamReportSchema & { reportedById: number }) {
@@ -90,6 +105,7 @@ export async function fileCsamReport(input: CreateCsamReportSchema & { reportedB
   )
     throwBadRequestError(FEEDBACK_CAPTURE_OWNER_REFUSAL);
   await refuseImageFilingWithoutImages(type, imageIds);
+  refuseGeneratedImageFilingWithoutFiles(type, details);
   if (contextSources && type !== 'Image')
     throwBadRequestError('Text can be attached to an image report only');
   const contextText = contextSources
