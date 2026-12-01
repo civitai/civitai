@@ -387,6 +387,12 @@ type Config struct {
 	// TRPCAnswerOrigin is FEED_GO_TRPC_ANSWER_ORIGIN: the public tRPC routes' 401 to a request with no
 	// credential from an origin the allow-list does not hold. Only in front of a production build.
 	TRPCAnswerOrigin bool
+	// TRPCAnswerMalformed is FEED_GO_TRPC_ANSWER_MALFORMED (default off): the public tRPC routes answer a
+	// request the app certainly refuses (a malformed input envelope, an absent input, a model.getAll
+	// input its schema refuses, a credentialed caller from an origin the app does not accept) with the
+	// app's status and tRPC code and this service's own message, instead of handing it back. A
+	// malformed envelope is answered 400 where the app answers 500 (deliberate).
+	TRPCAnswerMalformed bool
 	// InfiniteServeInputEnvelope is FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE (default off): the public
 	// image.getInfinite route's 400 (the app's ZodError) to an unbatched GET with no `input` and no
 	// credential. Off, it is the `input-envelope` fallback, as before.
@@ -676,6 +682,7 @@ func Load() (*Config, error) {
 		V1ImagesAnswerFeedRefused:  boolEnv("FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED", false),
 		V1ImagesAnswerCursor:       boolEnv("FEED_GO_V1_IMAGES_ANSWER_CURSOR", false),
 		TRPCAnswerOrigin:           boolEnv("FEED_GO_TRPC_ANSWER_ORIGIN", false),
+		TRPCAnswerMalformed:        boolEnv("FEED_GO_TRPC_ANSWER_MALFORMED", false),
 		InfiniteServeInputEnvelope: boolEnv("FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE", false),
 		WriteDevalue:               trpc.WriteDevalueOn(os.Getenv(trpc.WriteDevalueEnv)),
 		ImageLocation:              os.Getenv("NEXT_PUBLIC_IMAGE_LOCATION"),
