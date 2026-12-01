@@ -36,6 +36,9 @@ export type AutoFeatureSchema = z.infer<typeof autoFeatureSchema>;
 export const autoFeatureSchema = z.object({
   collectionId: z.number().int().positive(),
   dryRun: z.boolean().default(true),
+  // The curation selector (`curation-selector.service.ts`) audits but changes nothing while this
+  // is on, or while `dryRun` is.
+  selectorDryRun: z.boolean().default(true),
   perRun: z.number().int().min(1).max(50).default(5),
   intervalHours: z.number().min(1).max(168).default(6),
   windowDays: z.number().int().min(1).max(90).default(7),

@@ -22,6 +22,27 @@ export const buildUndoSql = (surface: string, imageIds: number[] | 'all') => Pri
   ${imageIds === 'all' ? Prisma.empty : Prisma.sql`AND "imageId" = ANY(${imageIds}::int[])`}
   RETURNING "imageId"`;
 
+/** The ids among `imageIds` whose `policy` exclusion on `surface` a moderator undid. */
+export const buildUndoneSql = (surface: string, policy: string, imageIds: number[]) => Prisma.sql`
+  SELECT DISTINCT "imageId" FROM "CurationExclusion"
+  WHERE surface = ${surface} AND policy = ${policy} AND "undoneAt" IS NOT NULL
+    AND "imageId" = ANY(${imageIds}::int[])`;
+
+/**
+ * Records exclusions. An image with an active row on `surface` is left as it is, and so is one that
+ * `policy` already excluded once: an undo sticks, even while the flag stays on and the same policy
+ * would pre-empt it again.
+ */
+export const buildInsertSql = (surface: string, policy: string, imageIds: number[]) => Prisma.sql`
+  INSERT INTO "CurationExclusion" (surface, "imageId", policy)
+  SELECT ${surface}, u.id, ${policy} FROM unnest(${imageIds}::int[]) AS u(id)
+  WHERE NOT EXISTS (
+    SELECT 1 FROM "CurationExclusion" e
+    WHERE e.surface = ${surface} AND e."imageId" = u.id AND e.policy = ${policy}
+  )
+  ON CONFLICT (surface, "imageId") WHERE "undoneAt" IS NULL DO NOTHING
+  RETURNING "imageId"`;
+
 type Query = (sql: Prisma.Sql) => Promise<{ imageId: number }[]>;
 
 /**
