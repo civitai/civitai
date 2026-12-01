@@ -124,8 +124,6 @@ function AppAccessRequestForm({
     submit.mutate(parsed.data);
   };
 
-  // A plain form rather than `~/libs/form`: one optional field needs no form library, and that
-  // module's barrel would pull every input it exports into the pitch page.
   return (
     <form onSubmit={onSubmit} style={{ width: '100%' }}>
       <Stack gap="sm" align="flex-start" data-testid="app-access-request-form">

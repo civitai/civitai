@@ -11,17 +11,15 @@ import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import type { ServiceOffering } from '~/components/CreatorShop/Services/creator-service.util';
 import { useMutateMyServices } from '~/components/CreatorShop/Services/creator-service.util';
-import {
-  Form,
-  InputCheckbox,
-  InputNumber,
-  InputSelect,
-  InputSimpleImageUpload,
-  InputSwitch,
-  InputText,
-  InputTextArea,
-  useForm,
-} from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputCheckbox } from '~/libs/form/inputs/InputCheckbox';
+import { InputNumber } from '~/libs/form/inputs/InputNumber';
+import { InputSelect } from '~/libs/form/inputs/InputSelect';
+import { InputSimpleImageUpload } from '~/libs/form/inputs/InputSimpleImageUpload';
+import { InputSwitch } from '~/libs/form/inputs/InputSwitch';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { InputTextArea } from '~/libs/form/inputs/InputTextArea';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { upsertServiceOfferingSchema } from '~/server/schema/creator-service.schema';
 import {
   SERVICE_DELIVERY_DAYS_MAX,

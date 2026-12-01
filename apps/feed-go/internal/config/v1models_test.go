@@ -340,6 +340,50 @@ func TestV1ListAnonSessionsSwitch(t *testing.T) {
 	}
 }
 
+// FEED_GO_V1_MODELS_SERVE_SIGNED_IN defaults off, reads as the other switches do and apart from its
+// prerequisites, and is refused at startup without FEED_GO_SERVE_V1_MODELS, or with neither
+// FEED_GO_V1_MODELS_SERVE_SESSION_ANON nor FEED_GO_V1_MODELS_SERVE_CREDENTIAL (it would answer nobody),
+// each with its own message. Red on origin/main by construction: the field does not exist there.
+func TestV1ListSignedInSwitch(t *testing.T) {
+	t.Setenv("FEED_GO_V1_MODELS_SERVE_CREDENTIAL", "")
+	t.Setenv("FEED_GO_V1_MODELS_SERVE_SESSION_ANON", "")
+	t.Setenv("FEED_GO_V1_MODELS_SERVE_SIGNED_IN", "")
+	if LoadV1Models().ServeSignedIn {
+		t.Fatal("FEED_GO_V1_MODELS_SERVE_SIGNED_IN unset reads as on")
+	}
+	t.Setenv("FEED_GO_V1_MODELS_SERVE_SIGNED_IN", "true")
+	if c := LoadV1Models(); !c.ServeSignedIn || c.ServeSessionAnon || c.ServeCredential {
+		t.Fatalf("FEED_GO_V1_MODELS_SERVE_SIGNED_IN=true reads signed-in=%v session-anon=%v credential=%v, want true, false, false", c.ServeSignedIn, c.ServeSessionAnon, c.ServeCredential)
+	}
+	const noServe = "FEED_GO_V1_MODELS_SERVE_SIGNED_IN is on without FEED_GO_SERVE_V1_MODELS"
+	const noRead = "FEED_GO_V1_MODELS_SERVE_SIGNED_IN is on without FEED_GO_V1_MODELS_SERVE_SESSION_ANON or FEED_GO_V1_MODELS_SERVE_CREDENTIAL"
+	for _, c := range []struct {
+		on, serve, session, credential bool
+		refusal                        string // "" = starts
+	}{
+		{false, false, false, false, ""},
+		{true, true, true, false, ""},
+		{true, true, false, true, ""},
+		{true, true, true, true, ""},
+		// Its prerequisites off too (each of those is refused without FEED_GO_SERVE_V1_MODELS first).
+		{true, false, false, false, noServe},
+		{true, true, false, false, noRead},
+	} {
+		v := V1Models{ServeSignedIn: c.on, Serve: c.serve, ServeSessionAnon: c.session, ServeCredential: c.credential}
+		if c.serve {
+			v.FallbackURL = "http://node.invalid"
+		}
+		// FEED_GO_BEARER_AUTH on: the credential switch's own prerequisite never decides a row here.
+		err := v.Validate(true)
+		switch {
+		case c.refusal == "" && err != nil:
+			t.Errorf("%+v: %v, want it to start", c, err)
+		case c.refusal != "" && (err == nil || !strings.HasPrefix(err.Error(), c.refusal)):
+			t.Errorf("%+v: %v, want the refusal %q", c, err, c.refusal)
+		}
+	}
+}
+
 // The list filter switches (_ALLOW_COMMERCIAL_USE, _PAID_ACCESS, _SUPPORTS_GENERATION) and the two miss
 // switches (_GALLERY_SETTINGS_MISS, _MEMBERSHIP_MISS) are each off unless set to a true value, each its
 // own; the miss switches alone are refused without FEED_GO_COMPUTE_MISSES (the filters read no cache).

@@ -20,7 +20,7 @@ import * as z from 'zod';
 import { BuzzTransactionButton } from '~/components/Buzz/BuzzTransactionButton';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { useForm } from '~/libs/form';
+import { useForm } from '~/libs/form/hooks/useForm';
 import {
   GenerationFooter,
   useHasGenerationSlots,

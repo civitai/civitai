@@ -231,7 +231,7 @@ func TestServeV1ModelsListSessionAnonIsReplayed(t *testing.T) {
 // Every class is exported from the start on the list, reading 0, and on no other route. The class
 // names are a literal ledger (they are the metric's label values).
 func TestV1ModelsListSessionIsSeeded(t *testing.T) {
-	want := []string{"unresolved", "resolved", "banned", "error"}
+	want := []string{"unresolved", "resolved", "banned", "error", "signed-in"}
 	if len(V1ModelsListSessionClasses) != len(want) {
 		t.Fatalf("classes %v, want %v", V1ModelsListSessionClasses, want)
 	}

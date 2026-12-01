@@ -292,6 +292,19 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
       [markVideoReady]
     );
 
+    // Releases a removed <video>'s media resources now rather than at GC. Passive cleanup runs
+    // after React detaches the element, so isConnected skips StrictMode's simulated unmount.
+    useEffect(() => {
+      const video = ref.current;
+      if (!video) return;
+      return () => {
+        if (video.isConnected) return;
+        video.pause();
+        video.querySelectorAll('source').forEach((source) => source.remove());
+        video.load();
+      };
+    }, [videoUrl]);
+
     // `.volume` has no attribute, and React only sets the muted *attribute* (the initial default),
     // not the live `.muted` property, so both are pushed imperatively. The element mirroring state
     // is also what lets onVolumeChange tell a native-controls change apart from these writes.

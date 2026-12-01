@@ -1,6 +1,8 @@
 import { describe, expect, test, vi } from 'vitest';
+import { page } from 'vitest/browser';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../test/component-setup';
+import { makeTrpcProxy } from '../../../test/trpcProxyStub';
 import type * as CurrentUserModule from '~/hooks/useCurrentUser';
 import type * as AvailableBuzzModule from '~/components/Buzz/useAvailableBuzz';
 import type * as UseBuzzModule from '~/components/Buzz/useBuzz';
@@ -24,16 +26,14 @@ const mocks = vi.hoisted(() => ({ versions: [] as Version[] }));
 
 vi.mock('~/utils/trpc', async (importOriginal) => ({
   ...(await importOriginal<typeof TrpcModule>()),
-  trpc: {
-    modelVersion: {
-      getVersionsByIds: {
-        useQuery: ({ ids }: { ids: number[] }) => ({
-          data: mocks.versions.filter(({ id }) => ids.includes(id)),
-          isLoading: false,
-        }),
-      },
+  trpc: makeTrpcProxy({
+    'modelVersion.getVersionsByIds': {
+      useQuery: ({ ids }: { ids: number[] }) => ({
+        data: mocks.versions.filter(({ id }) => ids.includes(id)),
+        isLoading: false,
+      }),
     },
-  },
+  }),
 }));
 
 vi.mock('~/hooks/useCurrentUser', async (importOriginal) => ({
@@ -236,5 +236,26 @@ describe('CrucibleUpsertWizard — minimum view time', () => {
         'Minimum view time cannot exceed the maximum clip length'
       )
     );
+  });
+});
+
+describe('CrucibleUpsertWizard — banner layout', () => {
+  function LayoutHarness() {
+    const form = useCrucibleWizardForm(valuesOnStep(1));
+    return (
+      <IsClientProvider>
+        <CrucibleUpsertWizard form={form} loading={false} onSubmit={vi.fn()} />
+        <output data-testid="banner-above">{String(form.watch('bannerAbove'))}</output>
+      </IsClientProvider>
+    );
+  }
+
+  test('defaults to the card over the banner and switches when the host picks above', async () => {
+    renderWithProviders(<LayoutHarness />);
+
+    const value = page.getByTestId('banner-above');
+    await expect.element(value).toHaveTextContent('false');
+    await page.getByText('Banner above card').click();
+    await expect.element(value).toHaveTextContent('true');
   });
 });

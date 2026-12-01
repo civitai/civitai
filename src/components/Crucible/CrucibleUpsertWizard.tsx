@@ -6,6 +6,7 @@ import {
   Input,
   NumberInput,
   Paper,
+  SegmentedControl,
   SimpleGrid,
   Slider,
   Stack,
@@ -61,16 +62,14 @@ import {
 import { CurrencyBadge } from '~/components/Currency/CurrencyBadge';
 import { CurrencyIcon } from '~/components/Currency/CurrencyIcon';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import {
-  Form,
-  InputDateTimePicker,
-  InputMultiSelect,
-  InputNumber,
-  InputSelect,
-  InputText,
-  InputTextArea,
-  useForm,
-} from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputDateTimePicker } from '~/libs/form/inputs/InputDateTimePicker';
+import { InputMultiSelect } from '~/libs/form/inputs/InputMultiSelect';
+import { InputNumber } from '~/libs/form/inputs/InputNumber';
+import { InputSelect } from '~/libs/form/inputs/InputSelect';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { InputTextArea } from '~/libs/form/inputs/InputTextArea';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { withController } from '~/libs/form/hoc/withController';
 import { useIsClient } from '~/providers/IsClientProvider';
 import { NsfwLevel } from '~/server/common/enums';
@@ -501,6 +500,21 @@ export function CrucibleUpsertWizard(props: Props) {
         onUploadingChange={(uploading) => setUploadingImage('heroImage', uploading)}
       />
 
+      <Input.Wrapper
+        label="Banner layout"
+        description="On wide screens, the info card can sit over the banner or below it so the whole image shows. Phones always show it above."
+      >
+        <SegmentedControl
+          mt={8}
+          value={values.bannerAbove ? 'above' : 'over'}
+          onChange={(value) => form.setValue('bannerAbove', value === 'above')}
+          data={[
+            { value: 'over', label: 'Card over banner' },
+            { value: 'above', label: 'Banner above card' },
+          ]}
+        />
+      </Input.Wrapper>
+
       <InputText
         name="name"
         label="Crucible Name"
@@ -513,7 +527,7 @@ export function CrucibleUpsertWizard(props: Props) {
       <InputTextArea
         name="description"
         label="Description"
-        description={`Describe the theme, rules, or inspiration. Maximum ${CRUCIBLE_DESCRIPTION_MAX_LENGTH} characters. (Optional)`}
+        description={`Describe the theme, rules, or inspiration. You can use **bold**, *italic* and [links](https://example.com). Maximum ${CRUCIBLE_DESCRIPTION_MAX_LENGTH} characters, link addresses included. (Optional)`}
         placeholder="e.g., Design an original anime character set in a neon-lit cyberpunk city. Show the full outfit, and keep it an original character — no fan art of existing ones."
         maxLength={CRUCIBLE_DESCRIPTION_MAX_LENGTH}
         autosize
@@ -1099,6 +1113,10 @@ export function CrucibleUpsertWizard(props: Props) {
           <Group justify="space-between">
             <Text c="dimmed">Banner Image</Text>
             <Text fw={500}>{values.heroImage ? 'Custom' : 'Cover image'}</Text>
+          </Group>
+          <Group justify="space-between">
+            <Text c="dimmed">Banner Layout</Text>
+            <Text fw={500}>{values.bannerAbove ? 'Banner above card' : 'Card over banner'}</Text>
           </Group>
         </Stack>
       </Paper>

@@ -130,10 +130,124 @@ func TestListCredential(t *testing.T) {
 // The classes and the own-list keys are literal contracts: the counter's label values, and the
 // query keys searchViewer reads the key's user for (`hidden`, `followed`, `favorites`).
 func TestListCredentialContracts(t *testing.T) {
-	if want := []string{"full", "scoped", "miss", "other"}; !slices.Equal(ListKeyClasses, want) {
+	if want := []string{"full", "scoped", "miss", "other", "full-viewer", "full-no-session"}; !slices.Equal(ListKeyClasses, want) {
 		t.Fatalf("ListKeyClasses = %v, want %v", ListKeyClasses, want)
 	}
 	if want := []string{"favorites", "hidden", "followed"}; !slices.Equal(ListOwnListKeys, want) {
 		t.Fatalf("ListOwnListKeys = %v, want %v", ListOwnListKeys, want)
+	}
+}
+
+// ListCredentialViewer (FEED_GO_V1_MODELS_SERVE_SIGNED_IN) reads a full-scope personal key's user as
+// getBearerTokenUser does instead of handing the key back: a user (full-viewer, the user; the route
+// decides on a moderator), a key standing for no session (full-no-session: a banned user's), a user not
+// read here (full, its own reason). The principal is read exactly once per request either way. The
+// first row is red on origin/main by construction (the method does not exist there); on the old
+// reading every full-key row was `v1-models-key-full`.
+func TestListCredentialViewer(t *testing.T) {
+	f, reads := restFixture(t)
+	f.principal(t, "k-full-mod", f.apiKeyRow(54, nil))       // user 54 is a moderator
+	f.principal(t, "k-full-nosession", f.apiKeyRow(70, nil)) // no session entry for user 70
+	f.session(t, 71, map[string]any{"id": 71, "username": "prefs-h", "filePreferences": map[string]any{"format": "PickleTensor", "fp": "fp32"}})
+	f.principal(t, "k-full-prefs", f.apiKeyRow(71, nil))
+	const list = "/api/v1/models?limit=2"
+	cases := []struct {
+		name     string
+		target   string
+		headers  [][2]string
+		class    string
+		reason   string // "" = no fallback
+		userID   int    // 0 = no user
+		username string
+		mod      bool
+	}{
+		{"a full-scope personal key: its user", list, [][2]string{authz("Bearer k-full")}, ListKeyFullViewer, "", 51, "full-a", false},
+		{"?token= a full key: its user", list + "&token=k-full", nil, ListKeyFullViewer, "", 51, "full-a", false},
+		{"a moderator's full key: the user, moderator kept (the route hands it back)", list, [][2]string{authz("Bearer k-full-mod")}, ListKeyFullViewer, "", 54, "mod-d", true},
+		{"a banned user's full key: no session, answered signed out", list, [][2]string{authz("Bearer k-banned")}, ListKeyFullNoSession, "", 0, "", false},
+		{"a full key whose user the session cache does not hold", list, [][2]string{authz("Bearer k-full-nosession")}, ListKeyFull, "session-cache-miss", 0, "", false},
+		{"a ReadOnly key: unchanged", list, [][2]string{authz("Bearer k-read")}, ListKeyScoped, "", 0, "", false},
+		{"a moderator's ReadOnly key: unchanged, the user not read", list, [][2]string{authz("Bearer k-mod")}, ListKeyScoped, "", 0, "", false},
+		{"a full-scope System key: unchanged", list, [][2]string{authz("Bearer k-system")}, ListKeyScoped, "", 0, "", false},
+		{"a full key with a lastUsedAt write due: unchanged", list, [][2]string{authz("Bearer k-due")}, ListKeyOther, "bearer-last-used", 0, "", false},
+		{"an unknown key: unchanged", list, [][2]string{authz("Bearer k-unknown")}, ListKeyMiss, "bearer-key-cache-miss", 0, "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reads.Store(0)
+			r := restRequest(tc.target, tc.headers...)
+			class, u, err := f.r.ListCredentialViewer(r.Context(), r)
+			if got := fallback.Reason(err); got != tc.reason || (err != nil && got == "") {
+				t.Fatalf("ListCredentialViewer = %v (%q), want %q", err, got, tc.reason)
+			}
+			if class != tc.class {
+				t.Fatalf("class %q, want %q", class, tc.class)
+			}
+			if n := reads.Load(); n != 1 {
+				t.Fatalf("principal reads = %d, want exactly 1", n)
+			}
+			switch {
+			case tc.userID == 0 && u != nil:
+				t.Fatalf("user %d, want none", u.ID)
+			case tc.userID != 0 && (u == nil || u.ID != tc.userID || u.Username != tc.username || u.IsModerator != tc.mod || !u.APIKey):
+				t.Fatalf("user %+v, want id %d %q moderator=%v from the key", u, tc.userID, tc.username, tc.mod)
+			}
+		})
+	}
+
+	// The key's user carries its session entry's file preferences, as the session cookie's user does.
+	r := restRequest(list, authz("Bearer k-full-prefs"))
+	_, u, err := f.r.ListCredentialViewer(r.Context(), r)
+	if err != nil || u == nil {
+		t.Fatalf("k-full-prefs: %v %v, want the user", u, err)
+	}
+	prefs, present := u.FilePreferences()
+	m, isMap := prefs.(map[string]any)
+	if !present || !isMap || m["format"] != "PickleTensor" || m["fp"] != "fp32" || len(m) != 2 {
+		t.Fatalf("FilePreferences() = %v %v, want the entry's {format: PickleTensor, fp: fp32}", prefs, present)
+	}
+	r = restRequest(list, authz("Bearer k-full"))
+	if _, u, _ := f.r.ListCredentialViewer(r.Context(), r); u == nil {
+		t.Fatal("k-full: no user")
+	} else if v, present := u.FilePreferences(); present || v != nil {
+		t.Fatalf("an entry without filePreferences: %v %v, want absent", v, present)
+	}
+}
+
+// Every key ListCredential decides without reading a user is decided identically by
+// ListCredentialViewer, with the same principal reads (so the same lastUsedAt behaviour: the read is
+// the one place it is decided). Only a full-scope personal key differs. A seam guard over the two
+// entry points sharing listPrincipal.
+func TestListCredentialViewerMatchesListCredential(t *testing.T) {
+	f, reads := restFixture(t)
+	const list = "/api/v1/models?limit=2"
+	for _, tc := range []struct {
+		target  string
+		headers [][2]string
+	}{
+		{list, [][2]string{authz("Bearer k-read")}},
+		{list, [][2]string{authz("Bearer k-images")}},
+		{list, [][2]string{authz("Bearer k-mod")}},
+		{list, [][2]string{authz("Bearer k-system")}},
+		{list, [][2]string{authz("Bearer k-cc")}},
+		{list, [][2]string{authz("Bearer k-due")}},
+		{list, [][2]string{authz("Bearer k-unknown")}},
+		{list, [][2]string{authz("Bearer k-oauth")}},
+		{list, [][2]string{authz("Bearer github:x")}},
+		{list, [][2]string{authz("Bearer orch-service-token")}},
+		{list, [][2]string{authz("Bearer")}},
+		{list, [][2]string{authz("Bearer k-read"), authz("Basic x")}},
+		{list + "&token=k-read", nil},
+		{list + "&token=&token=k-read", nil},
+	} {
+		reads.Store(0)
+		r := restRequest(tc.target, tc.headers...)
+		oldClass, oldErr := f.r.ListCredential(r.Context(), r)
+		oldReads := reads.Load()
+		reads.Store(0)
+		newClass, u, newErr := f.r.ListCredentialViewer(r.Context(), r)
+		if newClass != oldClass || fallback.Reason(newErr) != fallback.Reason(oldErr) || (newErr == nil) != (oldErr == nil) || u != nil || reads.Load() != oldReads {
+			t.Errorf("%s %v: viewer %q %v user=%v reads=%d, ListCredential %q %v reads=%d", tc.target, tc.headers, newClass, newErr, u, reads.Load(), oldClass, oldErr, oldReads)
+		}
 	}
 }

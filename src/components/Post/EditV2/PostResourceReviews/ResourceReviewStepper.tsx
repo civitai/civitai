@@ -27,7 +27,9 @@ import { ResourceCover } from '~/components/Post/EditV2/PostResourceReviews/Reso
 import { usePostResourceReviews } from '~/components/Post/EditV2/PostResourceReviews/usePostResourceReviews';
 import { ThumbsDownIcon, ThumbsUpIcon } from '~/components/ThumbsIcon/ThumbsIcon';
 import { useIsMobile } from '~/hooks/useIsMobile';
-import { Form, InputRTE, useForm } from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputRTE } from '~/libs/form/inputs/InputRTE';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { getDisplayName } from '~/utils/string-helpers';
 import { trpc } from '~/utils/trpc';
 

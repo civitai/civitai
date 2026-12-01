@@ -78,6 +78,23 @@ describe('feed baseModels filter', () => {
     ).toMatchObject({ baseModels: ['MiniMax H3'] });
   });
 
+  // civitai/civitai#11015
+  it.each([
+    ['a session or full-access key', true],
+    ['a scoped key', false],
+  ])("reads the models feed with the owner's view only on %s", async (_n, asOwner) => {
+    await getHomeBlockData({
+      input: {},
+      homeBlock: feedBlock({ entity: 'models' }),
+      asOwner,
+    } as Parameters<typeof getHomeBlockData>[0]);
+
+    const [args] = getModelsWithImagesAndModelVersionsMock.mock.calls[0] as unknown[];
+    expect(args).toMatchObject({
+      ownerView: asOwner,
+    });
+  });
+
   it('sends no baseModels to the models feed when the block configures none', async () => {
     await getHomeBlockData({ input: {}, homeBlock: feedBlock({ entity: 'models' }) });
 

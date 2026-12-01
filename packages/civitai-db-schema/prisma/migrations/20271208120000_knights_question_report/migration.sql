@@ -1,17 +1,18 @@
 -- Idempotent: applied by hand, possibly more than once.
 -- "KnightsQuestionReport": one row per player who reported a yes/no queue question, with the reason they picked and
 -- their optional note (trimmed, null when blank, at most 500 characters). The question key and image are a snapshot. Only "counted" rows count toward pulling the question (a held or reset-pending
--- player's report does not). A moderator's keep or remove, or the import withdrawing the question, sets "resolvedAt".
+-- player's report does not). A moderator's keep or remove sets "resolvedAt"; the import withdrawing a reported
+-- question leaves its reports open, so relisting it brings it back as reported.
 -- "KnightsImagePull": an image taken out of every Knights yes/no question and Acolyte pair, at most one open row per
 -- image, until a moderator keeps the question that caused it ("itemId") or returns the image. "reportId" is the
 -- main-app Report filed for it; "filing" is 'pending' until it is 'filed', or 'not-needed' when the main app no longer
 -- has the image; "attempts" and "lastAttemptAt" pace the tick's retries.
--- Order: apply this, then, in the same window (an infra owner, through the grant matrix):
---   the Knights app's role: SELECT, INSERT on both tables; UPDATE ("resolvedAt") on "KnightsQuestionReport";
+-- Order: apply this, then in the same window grant the Knights app's role (knights-app-grants.ts lists them):
+--   SELECT, INSERT on both tables; UPDATE ("resolvedAt") on "KnightsQuestionReport";
 --   UPDATE ("reportId", "filing", "attempts", "lastAttemptAt") on "KnightsImagePull"; USAGE on
---   "KnightsQuestionReport_id_seq" and "KnightsImagePull_id_seq";
---   the moderator app's role: SELECT and UPDATE ("resolvedAt", "resolvedBy") on both tables;
--- then deploy Knights and the moderator app. Knights' /play reads both tables: deploying it first breaks serving.
+--   "KnightsQuestionReport_id_seq" and "KnightsImagePull_id_seq".
+--   The moderator app's roles get access through default privileges; no grant is needed for them.
+-- Then deploy Knights. Its /play reads both tables: deploying it first breaks serving.
 CREATE TABLE IF NOT EXISTS "KnightsQuestionReport" (
   "id" BIGSERIAL PRIMARY KEY,
   "playerId" INTEGER NOT NULL,

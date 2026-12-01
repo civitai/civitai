@@ -99,6 +99,7 @@ import { generationFormStore } from '~/store/generation-form.store';
 import { RESTRICTED_IMAGE_REASON } from '~/shared/utils/restricted-image';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { dialogStore } from '~/components/Dialog/dialogStore';
+import { crucibleDescriptionToPlainText } from '~/components/Crucible/crucible-description-markdown';
 
 const querySchema = z.object({
   id: z.coerce.number(),
@@ -451,7 +452,9 @@ function CrucibleDetailPage({ id }: InferGetServerSidePropsType<typeof getServer
         nsfw={isOffDomain}
         meta={{
           title: `${crucible.name} | Civitai Crucible`,
-          description: crucible.description ?? undefined,
+          description: crucible.description
+            ? crucibleDescriptionToPlainText(crucible.description)
+            : undefined,
           canonical: `${env.NEXT_PUBLIC_BASE_URL}${getCrucibleUrl(crucible.id, crucible.name)}`,
         }}
       >
@@ -474,6 +477,7 @@ function CrucibleDetailPage({ id }: InferGetServerSidePropsType<typeof getServer
             user: crucible.user,
             image: crucible.image,
             heroImage: crucible.heroImage,
+            bannerAbove: crucible.bannerAbove,
             _count: crucible._count,
             paidEntryCount,
             entrantCount: crucible.entrantCount,
