@@ -25,12 +25,14 @@ type Selection struct {
 	REST bool
 }
 
-// compareSelectionEndpoints is every endpoint CompareSelection has a rule for: the endpoints the
-// shadow compares (TestCompareSelectionLedger pins this list to the pinned selections and to the
-// shadowHandler call sites).
+// compareSelectionEndpoints is every endpoint CompareSelection has a rule for that something still
+// compares: the endpoints the shadow compares (TestCompareSelectionLedger pins this list to the pinned
+// selections and to the shadowHandler call sites). Not site search: its Node implementation is deleted
+// (DESIGN.md §20.3), so nothing shadows or replays it; its rule below stays (CompareSearch,
+// ClassifySearch), pinned by TestCompareSelectionSiteSearch.
 var compareSelectionEndpoints = []string{
 	EndpointAsPosts, EndpointInfinite, EndpointModelGetAll, EndpointAssociated,
-	EndpointV1Images, EndpointV1Models, EndpointV1ModelsID, EndpointSearch,
+	EndpointV1Images, EndpointV1Models, EndpointV1ModelsID,
 }
 
 // HasCompareSelection reports whether endpoint is one CompareSelection was decided for, rather than
@@ -52,7 +54,8 @@ func CompareSelectionEndpoints() []string { return slices.Clone(compareSelection
 //   - v1-images: CompareV1Images (modelVersionIds as a multiset), ClassifyJSON
 //   - v1-models: CompareJSON, ClassifyJSON
 //   - v1-models-id: CompareJSON, ClassifyV1ModelID
-//   - site-search: CompareSearch, ClassifySearch (a shadow sample's call-and-answer documents; a
+//   - site-search (nothing compares it now: no shadow, no replay): CompareSearch, ClassifySearch (a
+//     shadow sample's call-and-answer documents; a
 //     serve-side parity replay's two answer bodies, from two backend calls)
 func CompareSelection(endpoint string) Selection {
 	sel := Selection{Endpoint: endpoint, Compare: shadow.Compare, Classify: shadow.Classify, REST: isRESTEndpoint(endpoint)}

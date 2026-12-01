@@ -1504,9 +1504,8 @@ is the record of how it was replayed).
   `serve-parity` for a replay. A query that sums by `feed_endpoint` (the recorded parity ratios)
   reads both; `source` splits them. The replay results are seeded at 0 per endpoint (`match`,
   `fields`, `membership`, `bad_request`; `order` except on `v1-models-id`; `match_empty` where an
-  answer can be trivial, `v1-models-id`'s not-found answer included; `match_cached` on `v1-models-id`;
-  `facet_counts` on `site-search`, whatever `FEED_GO_SEARCH_PARITY_FACET_COUNTS` reads, §18.6).
-  The REST routes' replays (the model routes, site search) are compared, not written to the eval
+  answer can be trivial, `v1-models-id`'s not-found answer included; `match_cached` on `v1-models-id`).
+  The REST routes' replays (the model routes) are compared, not written to the eval
   capture (T2 is the tRPC routes' only, §19.6).
 
 **Time skew runs the other way.** A shadow sample is computed by Go milliseconds AFTER Node answered;
@@ -5205,7 +5204,7 @@ written in `JSON.stringify`'s form, so there the bytes are equal.
 | `FEED_GO_SEARCH_ANSWER_BODY_PARSER` | answer a public `/api/search/*` POST whose body Next's API body parser refuses before the route runs (`parseBody`, `sendError`): past the 1 MB limit its 413 `Body exceeded 1mb limit`, a non-empty JSON body JSON.parse refuses its 400 `Invalid JSON` (text, no Content-Type, next.config's headers only, no ETag; Next's reason phrase is not written). Only on a path Next routes to the handler as it came (`searchRouted`) and a charset raw-body decodes as UTF-8; a body with a byte-order mark, invalid UTF-8 or more than 1000 brackets stays handed back (default off: the `search-body-size` and `search-input` hand-backs) |
 | `FEED_GO_SEARCH_STRIP_UNKNOWN_KEYS` | drop a site-search body key outside the route's schema unread, as zod strips it, at every level (`sitesearch.ParseBodyWith`); a schema key this reader does not read, and a `queries` list on the index or facet route (siteSearchQueries reads it for civitai.com's profanity check), stay `input-unknown-key` (default off) |
 | `FEED_GO_SEARCH_ANSWER_BANNED` | answer a banned session's `/api/search/*` request with MixedAuthEndpoint's 403 (`getApiAuthSession`, whenBanned 'refuse': `{"error": BANNED_ACCOUNT_MESSAGE}`), with the wrapper's credentialed headers and PRIVATE_CACHE_CONTROL and Next's ETag, before the handler (nothing charged); a conditional request Next's fresh may read otherwise stays handed back (default off: the `search-banned` hand-back) |
-| `FEED_GO_SEARCH_PARITY_FACET_COUNTS` | a serve-parity replay with the same hits in the same order whose every difference is a churnable count over the matched set is `facet_counts`, not `membership`, when every index the request read moved between a read before the served call and one after Node's answer (18.6, the churn check; default off; with `FEED_GO_SERVE_PARITY_SAMPLE_RATE` above 0) |
+| `FEED_GO_SEARCH_PARITY_FACET_COUNTS` | **Removed** with site search's serve-side parity replay (§20.3): read by nothing. |
 
 ### 18.8 Parity evidence
 
@@ -5871,12 +5870,18 @@ and keeps `FEED_GO_SERVE_SEARCH` on (off, every request is `search-off`, a 503 o
   included). The forwarder does not count it. A request over the limit is the `search-rate-limited`
   fallback, so with hand-back off it is this service's 503, not Node's 429 (Node answered the 429).
 - **Serve-side parity** no longer replays `site-search` (`ParityEndpoints`;
-  `TestServeParityEndpointsWithoutSiteSearch`); its replay code in `serveparity_search.go` (the replay,
-  `refundReplayCharge`, the churn check behind `FEED_GO_SEARCH_PARITY_FACET_COUNTS`) is unreachable,
-  and its serve-parity and churn-check series are not seeded.
-- **The shadow endpoint** `/internal/shadow/api/search` is not mounted. `ShadowSearchHandler` stays:
-  the golden and port tests drive it with Node's recorded answers (`testdata/golden/site-search`,
-  `site-search-refusal`), now a frozen record of Node's behaviour.
+  `TestServeParityEndpointsWithoutSiteSearch`). Its replay code is deleted: the replay and its
+  rate-limit refund, the churn check (`FEED_GO_SEARCH_PARITY_FACET_COUNTS`, the index reader and
+  `FEED_GO_SEARCH_METADATA_API_KEY`, `feed_go_search_parity_index_reads_total`,
+  `feed_go_search_parity_churn_total`). Both variables are read by nothing now; a deployment that still
+  sets them starts as before (`TestSiteSearchRetiredParityVariablesAreInert`). The answer comparison
+  (`CompareSearch`, `ClassifySearch`) stays, as `CompareSelection`'s rule for the endpoint, though
+  nothing compares the endpoint any more (it is not in `HasCompareSelection`).
+- **The shadow** is deleted: `/internal/shadow/api/search` is not mounted, `ShadowSearchHandler`, the
+  shadow compute (a recorded backend answer, the `{upstream, body}` document), the servable probe
+  (`feed_go_shadow_servable_total`) and site search's shadow-mode series (`ShadowEndpoints`) are gone,
+  and the compute is the public route's alone. The golden fixtures (`testdata/golden/site-search`,
+  `site-search-refusal`), now a frozen record of Node's behaviour, run through that compute.
 - **Cache keys** the deleted handler wrote or refilled and this route reads: the rate-limit windows
   (`site-search:rate-limit:*`: written here, and by the app's `/api/search/token`), and the two
   profanity rows (`system:blocklist:ProfanityWord`, `…:ProfanityBenignWord`): the deleted handler

@@ -46,15 +46,15 @@ const searchPrivateCacheControl = "max-age=0, private, no-cache"
 // searchCredential is the compute's credential check: nil for a request with no Authorization line and
 // no `?token=`, or, on the public route with SearchServeCredential, for one whose Authorization header
 // the compute's Resolve decides (above), a `?token=` beside it included. Otherwise the hand-back:
-// `bearer-token` (the switch off, or a shadow sample, whose credential is redacted),
+// `bearer-token` (the switch off),
 // `bearer-multiple-headers`, `bearer-query-token` (a `?token=` with no Authorization line).
-func (s *Server) searchCredential(r *http.Request, serving bool) error {
+func (s *Server) searchCredential(r *http.Request) error {
 	lines := len(r.Header.Values("Authorization"))
 	query := auth.AnyQueryToken(r.URL.RawQuery)
 	switch {
 	case lines == 0 && !query:
 		return nil
-	case !serving || !s.SearchServeCredential:
+	case !s.SearchServeCredential:
 		return fallback.New("bearer-token")
 	case lines > 1:
 		// Node keeps the first and discards the rest; a proxy in between may not. Not decided here.
@@ -79,7 +79,7 @@ func (s *Server) searchCredential(r *http.Request, serving bool) error {
 // a cookie session's views (`bearer-scoped-key`: getApiAuthSession answers it anonymous or as its user,
 // never refuses it, so the 451 follows either way). The key is read as the wrapper reads it (Resolve:
 // with FEED_GO_BEARER_LAST_USED_WRITE a due lastUsedAt write is made, as getSessionFromBearerToken makes
-// it). A shadow sample never resolves one.
+// it).
 func (s *Server) searchRegionCredential(r *http.Request) error {
 	handBack := fallback.Safef("region-blocked", "%s", "credential")
 	if !s.SearchServeCredential || !s.SearchAnswerRegionBlocked || isSampled(r.Context()) || s.Resolver == nil {

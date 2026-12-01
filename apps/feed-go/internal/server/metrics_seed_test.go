@@ -35,16 +35,23 @@ func TestRequestOutcomesAreSeeded(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m := NewMetrics(reg)
 	// serve: 7 public routes x served, served_empty, fallback, error, + v1-models-id served_cached,
-	// - served_empty on as-posts, v1-models-id and site-search; shadow: 8 endpoints x the same 4,
-	// + v1-models-id served_cached, - served_empty on as-posts and site-search; + region_blocked on the
+	// - served_empty on as-posts, v1-models-id and site-search; shadow: 7 endpoints (not site-search,
+	// whose Node implementation is deleted) x the same 4, + v1-models-id served_cached, - served_empty
+	// on as-posts; + region_blocked on the
 	// 6 public routes that answer it (serve only; site-search hands it back); + feed_unavailable on
 	// infinite (serve only); + not_found on v1-models-id (serve only); + fixed_answer on the 7 public
 	// routes (serve only; site-search's is the profanity refusal).
-	if n := testutil.CollectAndCount(m.Requests); n != 7*4+1-3+8*4+1-2+6+1+1+7 {
-		t.Fatalf("feed_go_requests_total has %d series at construction, want 72", n)
+	if n := testutil.CollectAndCount(m.Requests); n != 7*4+1-3+7*4+1-1+6+1+1+7 {
+		t.Fatalf("feed_go_requests_total has %d series at construction, want 69", n)
 	}
 	served := []string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search"}
-	all := append([]string{"model-associated"}, served...)
+	all := []string{"model-associated", "as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images"}
+	for _, o := range []string{"served", "fallback", "error"} {
+		l := map[string]string{"feed_endpoint": "site-search", "mode": "shadow", "outcome": o}
+		if _, found := metricValue(t, reg, "feed_go_requests_total", l); found {
+			t.Errorf("requests%v exists: site search is not shadowed", l)
+		}
+	}
 	for mode, endpoints := range map[string][]string{"serve": served, "shadow": all} {
 		for _, e := range endpoints {
 			outcomes := []string{"served", "fallback", "error"}
@@ -151,24 +158,24 @@ func TestRequestOutcomesAreSeeded(t *testing.T) {
 func TestShadowResultsAreSeeded(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m := NewMetrics(reg)
-	// source="shadow": 8 endpoints x 10 results, less match_cached on the 7 without a cached answer,
-	// order on v1-models-id (one model: ClassifyV1ModelID has no order) and site-search
-	// (ClassifySearch has none), and match_empty on as-posts and site-search. source="serve-parity" (the
+	// source="shadow": 7 endpoints (not site-search: not shadowed, its Node implementation is deleted) x
+	// 10 results, less match_cached on the 6 without a cached answer, order on v1-models-id (one model:
+	// ClassifyV1ModelID has no order), and match_empty on as-posts. source="serve-parity" (the
 	// same family, seedServeParity): the 3 replayed tRPC endpoints x 6 results, less match_empty on
 	// as-posts; the 2 replayed model routes x 6 (v1-models: no match_cached; v1-models-id: no order);
 	// the replayed images route x 6 (no match_cached); site search is not replayed (its Node
 	// implementation is deleted), so none of its serve-parity results. A curried vector collects the
 	// whole family.
-	if n := testutil.CollectAndCount(m.ShadowResults); n != 8*10-7-2-2+3*6-1+2*6+6 {
-		t.Fatalf("feed_go_shadow_compare_total has %d series at construction, want 69 + 17 + 12 + 6", n)
+	if n := testutil.CollectAndCount(m.ShadowResults); n != 7*10-6-1-1+3*6-1+2*6+6 {
+		t.Fatalf("feed_go_shadow_compare_total has %d series at construction, want 62 + 17 + 12 + 6", n)
 	}
 	common := []string{"match", "fields", "membership", "unsupported", "deadline", "go_error", "bad_request"}
-	for _, e := range []string{"as-posts", "v1-images", "infinite", "model-getall", "v1-models", "v1-models-id", "model-associated", "site-search"} {
+	for _, e := range []string{"as-posts", "v1-images", "infinite", "model-getall", "v1-models", "v1-models-id", "model-associated"} {
 		results := append([]string(nil), common...)
-		if e != "v1-models-id" && e != "site-search" {
+		if e != "v1-models-id" {
 			results = append(results, "order")
 		}
-		if e != "as-posts" && e != "site-search" {
+		if e != "as-posts" {
 			results = append(results, "match_empty")
 		}
 		for _, r := range results {
@@ -180,7 +187,7 @@ func TestShadowResultsAreSeeded(t *testing.T) {
 	if v, found := metricValue(t, reg, "feed_go_shadow_compare_total", map[string]string{"feed_endpoint": "v1-models-id", "result": "match_cached"}); !found || v != 0 {
 		t.Errorf("shadow_compare{v1-models-id,match_cached} = %v found=%v, want a 0 series", v, found)
 	}
-	for _, c := range [][2]string{{"as-posts", "match_cached"}, {"v1-models-id", "order"}, {"as-posts", "match_empty"}, {"site-search", "order"}, {"site-search", "match_empty"}} {
+	for _, c := range [][2]string{{"as-posts", "match_cached"}, {"v1-models-id", "order"}, {"as-posts", "match_empty"}, {"site-search", "order"}, {"site-search", "match_empty"}, {"site-search", "match"}, {"site-search", "deadline"}} {
 		if _, found := metricValue(t, reg, "feed_go_shadow_compare_total", map[string]string{"feed_endpoint": c[0], "result": c[1]}); found {
 			t.Errorf("shadow_compare{%s,%s} exists, but the compare path cannot count it", c[0], c[1])
 		}
@@ -197,7 +204,7 @@ func TestComputeFallbackReasonsAreSeeded(t *testing.T) {
 	// The sum, in order: each serve route x (bulkhead, error, deadline, canceled, panic); each
 	// shadow endpoint x (deadline, canceled, panic); each probe endpoint x the same three; and the
 	// request-determined serve series (TestRequestFallbackReasonsAreSeeded).
-	const want = 7*5 + 8*3 + 4*3 + 228
+	const want = 7*5 + 7*3 + 4*3 + 228
 	if n := testutil.CollectAndCount(m.Fallbacks); n != want {
 		t.Fatalf("feed_go_fallback_total has %d series at construction, want %d", n, want)
 	}
@@ -205,8 +212,14 @@ func TestComputeFallbackReasonsAreSeeded(t *testing.T) {
 		endpoints, reasons []string
 	}{
 		"serve":  {[]string{"as-posts", "model-getall", "infinite", "v1-models", "v1-models-id", "v1-images", "site-search"}, []string{"bulkhead", "error", "deadline", "canceled", "panic"}},
-		"shadow": {[]string{"as-posts", "v1-images", "infinite", "model-getall", "v1-models", "v1-models-id", "model-associated", "site-search"}, []string{"deadline", "canceled", "panic"}},
+		"shadow": {[]string{"as-posts", "v1-images", "infinite", "model-getall", "v1-models", "v1-models-id", "model-associated"}, []string{"deadline", "canceled", "panic"}},
 		"probe":  {[]string{"as-posts", "infinite", "model-getall", "v1-images"}, []string{"deadline", "canceled", "panic"}},
+	}
+	// Site search has no shadow (its Node implementation is deleted): none of its shadow series.
+	for _, r := range []string{"deadline", "canceled", "panic"} {
+		if _, found := metricValue(t, reg, "feed_go_fallback_total", map[string]string{"feed_endpoint": "site-search", "mode": "shadow", "reason": r}); found {
+			t.Errorf("fallback{site-search,shadow,%s} is seeded", r)
+		}
 	}
 	for mode, c := range cases {
 		for _, e := range c.endpoints {

@@ -115,6 +115,8 @@ async function call(
   opts: {
     method?: string;
     path?: string[];
+    /** The raw query string, without the `?`. */
+    query?: string;
     body?: unknown;
     headers?: Record<string, string>;
   } = {}
@@ -143,9 +145,9 @@ async function call(
       'cf-connecting-ip': '192.0.2.7',
       ...opts.headers,
     },
-    url: `/api/search/${path.join('/')}`,
+    url: `/api/search/${path.join('/')}${opts.query ? `?${opts.query}` : ''}`,
     cookies: {},
-    query: { path },
+    query: { path, ...Object.fromEntries(new URLSearchParams(opts.query ?? '')) },
     body: opts.body ?? MULTI,
     socket: { remoteAddress: '10.0.0.1' },
   } as unknown as NextApiRequest;
@@ -246,6 +248,27 @@ describe('POST /api/search/* through the forwarder', () => {
     expect(got.status).toBe(503);
     expect(got.status).not.toBe(404);
     expect(go.seen).toHaveLength(0);
+  });
+});
+
+// The app reads `?token=` as the request's credential here (MixedAuthEndpoint's session read,
+// readRequestBearerToken) and the Go route resolves an Authorization header (bearerToken), so the
+// forwarder sends it as `Authorization: Bearer` (FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES).
+describe('POST /api/search/* ?token= through the forwarder', () => {
+  it('?token=k is forwarded as Authorization: Bearer k, the token taken out of the query', async () => {
+    go.answer = goServed();
+    await call({ query: 'token=k' });
+    expect(go.seen).toHaveLength(1);
+    expect(go.seen[0].url).toBe('/api/search/multi-search');
+    expect(go.seen[0].headers.authorization).toBe('Bearer k');
+  });
+
+  it('control: with an Authorization header, the header is sent and ?token= is passed as received', async () => {
+    go.answer = goServed();
+    await call({ query: 'token=k', headers: { authorization: 'Bearer header-key' } });
+    expect(go.seen).toHaveLength(1);
+    expect(go.seen[0].url).toBe('/api/search/multi-search?token=k');
+    expect(go.seen[0].headers.authorization).toBe('Bearer header-key');
   });
 });
 

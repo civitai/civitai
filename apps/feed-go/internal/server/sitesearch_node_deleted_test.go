@@ -24,23 +24,23 @@ func TestServeParityEndpointsWithoutSiteSearch(t *testing.T) {
 	if !reflect.DeepEqual(ParityEndpoints, want) {
 		t.Fatalf("ParityEndpoints = %v, want %v", ParityEndpoints, want)
 	}
-	p := &ServeParity{Rate: 1, Upstream: http.NotFoundHandler(), V1Upstream: http.NotFoundHandler(), SearchUpstream: http.NotFoundHandler()}
-	if p.on(EndpointSearch) {
-		t.Fatal("the sampler is on for site-search")
+	p := &ServeParity{Rate: 1, Upstream: http.NotFoundHandler(), V1Upstream: http.NotFoundHandler(), V1ImagesUpstream: http.NotFoundHandler()}
+	if p.on(EndpointSearch) || p.upstream(EndpointSearch) != nil {
+		t.Fatal("the sampler is on for site-search, or has an upstream for it")
 	}
 	if !p.on(EndpointV1Models) { // control: the same sampler, with its upstreams, replays /api/v1/models
 		t.Fatal("the sampler is off for v1-models")
 	}
 }
 
-// A served search is never replayed, at rate 1 with its own upstream set (the one a replay would
-// reach), and stays counted once in the viewer's rate-limit window: the charge the public route made
-// when it served it, and nothing else.
+// A served search is never replayed, at rate 1 with every other route's upstream set (a replay could
+// reach no app), and stays counted once in the viewer's rate-limit window: the charge the public route
+// made when it served it, and nothing else.
 func TestServeParityNeverReplaysSiteSearch(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	s, _, rate, fallbackNode := searchServer(t, reg, true)
 	replayNode := &bodyRecorder{}
-	s.Parity = &ServeParity{Rate: 1, Upstream: http.NotFoundHandler(), V1Upstream: http.NotFoundHandler(), SearchUpstream: replayNode,
+	s.Parity = &ServeParity{Rate: 1, Upstream: replayNode, V1Upstream: replayNode, V1ImagesUpstream: replayNode,
 		Queue: make(chan struct{}, 4), Timeout: 2 * time.Second, Random: func() float64 { return 0 }}
 	w := httptest.NewRecorder()
 	PublicMux(s).ServeHTTP(w, searchRequest(searchToolsPath, searchToolsBody, nil))
@@ -75,7 +75,7 @@ func TestServeParitySeriesWithoutSiteSearch(t *testing.T) {
 			t.Errorf("control: serve_parity{v1-models,%s} is not seeded", o)
 		}
 	}
-	for _, r := range []string{"match", "fields", "order", "membership", SearchFacetCountsResult, "bad_request"} {
+	for _, r := range []string{"match", "fields", "order", "membership", "facet_counts", "bad_request"} {
 		if _, found := metricValue(t, reg, "feed_go_shadow_compare_total", map[string]string{"feed_endpoint": EndpointSearch, "result": r, SourceLabel: SourceServeParity}); found {
 			t.Errorf("shadow_compare{site-search,%s,serve-parity} is seeded, but site-search is not replayed", r)
 		}
@@ -83,15 +83,15 @@ func TestServeParitySeriesWithoutSiteSearch(t *testing.T) {
 	if _, found := metricValue(t, reg, "feed_go_shadow_compare_total", map[string]string{"feed_endpoint": EndpointV1Models, "result": "match", SourceLabel: SourceServeParity}); !found {
 		t.Error("control: shadow_compare{v1-models,match,serve-parity} is not seeded")
 	}
-	for _, family := range []string{"feed_go_search_parity_index_reads_total", "feed_go_search_parity_churn_total"} {
-		mfs, err := reg.Gather()
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, mf := range mfs {
-			if mf.GetName() == family && len(mf.GetMetric()) > 0 {
-				t.Errorf("%s has %d seeded series, want none", family, len(mf.GetMetric()))
-			}
+	// The churn check's and the shadow servable probe's families export no series.
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mf := range mfs {
+		switch mf.GetName() {
+		case "feed_go_search_parity_index_reads_total", "feed_go_search_parity_churn_total", "feed_go_shadow_servable_total":
+			t.Errorf("%s exports %d series, want none", mf.GetName(), len(mf.GetMetric()))
 		}
 	}
 }

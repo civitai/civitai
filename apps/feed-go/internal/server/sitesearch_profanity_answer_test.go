@@ -1,12 +1,10 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"strings"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -15,7 +13,6 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 	"github.com/civitai/civitai/apps/feed-go/internal/profanity"
-	"github.com/civitai/civitai/apps/feed-go/internal/sitesearch"
 	"github.com/civitai/civitai/apps/feed-go/internal/v1models"
 )
 
@@ -268,23 +265,6 @@ func TestServeSearchProfanityConditional(t *testing.T) {
 		if fixedCount(t, reg, EndpointSearch) != 1 || rate.charged() != 1 {
 			t.Errorf("%s: fixed %v charged %d, want 1 and 1", c.name, fixedCount(t, reg, EndpointSearch), rate.charged())
 		}
-	}
-}
-
-// The shadow is unchanged by the switch: Node samples a search only after its own check passed it, so
-// a sample the port calls profane is computed and compared (and noted on the servable probe), never
-// answered.
-func TestSearchShadowIgnoresTheRefusalSwitch(t *testing.T) {
-	reg := prometheus.NewRegistry()
-	s, _, _, _, _ := profaneSearchServer(t, reg, true)
-	up := &recordingUpstream{res: &sitesearch.Response{Status: 200, Body: []byte(searchToolsHits)}}
-	body := []byte(`{"q":"ass"}`)
-	ctx := context.WithValue(withSearchBody(context.Background(), body), searchRecordedKey{}, sitesearch.Upstream(up))
-	r := httptest.NewRequestWithContext(ctx, http.MethodPost, searchToolsPath, strings.NewReader(string(body)))
-	r.Host = "green.example.test"
-	r.Header.Set("Content-Type", "application/json")
-	if _, err := s.searchCompute(false)(context.Background(), r); err != nil {
-		t.Fatalf("shadow, profane sample: %v, want computed", err)
 	}
 }
 
