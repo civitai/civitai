@@ -144,14 +144,15 @@ export function parseImageScanningSteps(workflowSteps: unknown[], workflowId: st
   const single = steps.find((step) => step.$type === 'imageScanning')?.output;
   if (single) return { ...readScan(single as ScanningOutput, workflowId), perceptualHash };
 
-  const frames = (
-    steps.find(
+  // A video can carry more than one frame extraction; every one's frames count.
+  const frames = steps
+    .filter(
       (step) =>
         step.$type === 'repeat' &&
         (step.output as { steps?: RawStep[] } | undefined)?.steps?.[0]?.$type === 'imageScanning'
-    )?.output as { steps: RawStep[] } | undefined
-  )?.steps;
-  if (!frames?.length || !frames.every((frame) => frame.output))
+    )
+    .flatMap((step) => (step.output as { steps: RawStep[] }).steps);
+  if (!frames.length || !frames.every((frame) => frame.output))
     throw new Error(`Incomplete workflow: ${workflowId}. Missing imageScanning output`);
 
   return {

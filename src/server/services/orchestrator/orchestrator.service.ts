@@ -24,6 +24,7 @@ import { getRetryAfterSeconds } from '~/server/services/orchestrator/retry-after
 import { submitVideoAudioScan } from '~/server/services/video-audio-scan.service';
 import { hashContent } from '~/server/services/entity-moderation.service';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
+import { videoDurationSeconds } from '~/server/services/blocks/block-collection-item-fields';
 import type { MediaType, ModelType } from '~/shared/utils/prisma/enums';
 import { EntityModerationStatus, ModelHashType, ScanResultCode } from '~/shared/utils/prisma/enums';
 import { modelFileScanAir } from '~/shared/utils/model-file-scan-air';
@@ -77,6 +78,34 @@ export function imageIngestionLogName(useImageScanning: boolean) {
 }
 
 type MediaUrlRef = { $ref: string; path: string };
+
+const VIDEO_FRAME_EXTRACTION = { frameRate: 1, uniqueThreshold: 0.9, maxFrames: 50 } as const;
+const SPREAD_FRAME_SAMPLES = VIDEO_FRAME_EXTRACTION.maxFrames * 2;
+// Keeps the spread rate above zero for an implausible duration.
+const SPREAD_MAX_DURATION_SECONDS = 60 * 60;
+
+/**
+ * frameRate for a second extraction spread evenly across a video of this length, or undefined
+ * when the length is unknown or the first extraction already reaches the end at its own rate.
+ */
+export function spreadFrameRate(durationSeconds: number | undefined): number | undefined {
+  if (durationSeconds === undefined || !Number.isFinite(durationSeconds)) return undefined;
+  if (durationSeconds * VIDEO_FRAME_EXTRACTION.frameRate <= SPREAD_FRAME_SAMPLES) return undefined;
+  return SPREAD_FRAME_SAMPLES / Math.min(durationSeconds, SPREAD_MAX_DURATION_SECONDS);
+}
+
+/** The stored (uploader-reported) duration of a video, or undefined when it can't be read. */
+async function storedVideoDuration(imageId: number) {
+  try {
+    const image = await dbWrite.image.findUnique({
+      where: { id: imageId },
+      select: { metadata: true },
+    });
+    return videoDurationSeconds('video', image?.metadata);
+  } catch {
+    return undefined;
+  }
+}
 
 function imageScanSteps({
   mediaUrl,
@@ -187,6 +216,21 @@ export async function createImageIngestionRequest({
     String(imageId)
   );
   const mediaUrl = { $ref: '$arguments', path: 'mediaUrl' };
+  const spreadRate =
+    type === 'video' &&
+    (await isFlipt(FLIPT_FEATURE_FLAGS.VIDEO_SCAN_SPREAD_FRAMES, String(imageId)))
+      ? spreadFrameRate(await storedVideoDuration(imageId))
+      : undefined;
+  const frameScanRepeats = (frameStep: string) =>
+    imageScanSteps({
+      mediaUrl: { $ref: 'frame', path: 'url' },
+      metadata,
+      priority,
+      useImageScanning,
+    }).map((template) => ({
+      $type: 'repeat',
+      input: { for: { $ref: frameStep, path: 'output.frames', as: 'frame' }, template },
+    }));
 
   const steps =
     type === 'image'
@@ -206,20 +250,21 @@ export async function createImageIngestionRequest({
             name: 'videoFrames',
             metadata,
             priority,
-            input: { videoUrl: mediaUrl, frameRate: 1, uniqueThreshold: 0.9, maxFrames: 50 },
+            input: { videoUrl: mediaUrl, ...VIDEO_FRAME_EXTRACTION },
           },
-          ...imageScanSteps({
-            mediaUrl: { $ref: 'frame', path: 'url' },
-            metadata,
-            priority,
-            useImageScanning,
-          }).map((template) => ({
-            $type: 'repeat',
-            input: {
-              for: { $ref: 'videoFrames', path: 'output.frames', as: 'frame' },
-              template,
-            },
-          })),
+          ...frameScanRepeats('videoFrames'),
+          ...(spreadRate === undefined
+            ? []
+            : [
+                {
+                  $type: 'videoFrameExtraction',
+                  name: 'videoFramesSpread',
+                  metadata,
+                  priority,
+                  input: { videoUrl: mediaUrl, ...VIDEO_FRAME_EXTRACTION, frameRate: spreadRate },
+                },
+                ...frameScanRepeats('videoFramesSpread'),
+              ]),
         ];
 
   const body: WorkflowTemplate = {

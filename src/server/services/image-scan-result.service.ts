@@ -382,13 +382,17 @@ function hasEveryFrameOutput(frames: Array<{ output?: unknown }>) {
   return frames.length > 0 && frames.every((x) => isDefined(x?.output));
 }
 
-function aggregateWdTaggingRepeater(steps: ScanResultStep[]) {
-  const step = steps.find(
-    (x) => x.$type === 'repeat' && x.output?.steps?.[0]?.$type === 'wdTagging'
-  ) as RepeatStep | undefined;
-  if (!step) return;
+/** Every frame's step of this type, across all of a video's frame extractions. */
+function repeatedFrames(steps: ScanResultStep[], frameType: 'wdTagging' | 'mediaRating') {
+  return steps
+    .filter(
+      (x): x is RepeatStep => x.$type === 'repeat' && x.output?.steps?.[0]?.$type === frameType
+    )
+    .flatMap((x) => x.output.steps);
+}
 
-  const wdTaggingSteps = step.output.steps as WdTaggingStep[];
+function aggregateWdTaggingRepeater(steps: ScanResultStep[]) {
+  const wdTaggingSteps = repeatedFrames(steps, 'wdTagging') as WdTaggingStep[];
   if (!hasEveryFrameOutput(wdTaggingSteps)) return;
 
   return wdTaggingSteps.reduce<WdTaggingStep['output']>(
@@ -410,12 +414,7 @@ function aggregateWdTaggingRepeater(steps: ScanResultStep[]) {
 }
 
 function aggregateMediaRatingRepeater(steps: ScanResultStep[]) {
-  const step = steps.find(
-    (x) => x.$type === 'repeat' && x.output?.steps?.[0]?.$type === 'mediaRating'
-  ) as RepeatStep | undefined;
-  if (!step) return;
-
-  const mediaRatingSteps = step.output.steps as MediaRatingStep[];
+  const mediaRatingSteps = repeatedFrames(steps, 'mediaRating') as MediaRatingStep[];
   if (!hasEveryFrameOutput(mediaRatingSteps)) return;
 
   return mediaRatingSteps.reduce<MediaRatingStep['output']>(
