@@ -4,6 +4,8 @@ import type * as Blocklist from '~/server/services/blocklist.service';
 import type * as ImageService from '~/server/services/image.service';
 import { NsfwLevel } from '~/server/common/enums';
 import { styleTags, tagsNeedingReview } from '~/libs/tags';
+import { scanTagsNeedMinorReview } from '~/server/utils/tag-rules';
+import { TagSource } from '~/shared/utils/prisma/enums';
 
 /**
  * RESTRICT site of the minor content rule: which scanned images the scan sends to the minor review
@@ -16,9 +18,11 @@ vi.mock('~/utils/metadata/audit', async (importOriginal) => ({
   includesInappropriate: vi.fn(() => false),
   includesPoi: vi.fn(() => false),
 }));
+const reviewTagList = vi.hoisted(() => ({ read: async (): Promise<string[]> => [] }));
 vi.mock('~/server/services/blocklist.service', async (importOriginal) => ({
   ...(await importOriginal<typeof Blocklist>()),
   stripBenignPhrases: vi.fn(async (text: string) => text),
+  getBlocklistData: vi.fn(() => reviewTagList.read()),
 }));
 vi.mock('~/server/services/image.service', async (importOriginal) => ({
   ...(await importOriginal<typeof ImageService>()),
@@ -50,7 +54,10 @@ const image = {
   ingestion: 'Pending',
 } as unknown as ScanImage;
 
-const scan = { tags: [] as { name: string; nsfwLevel: number }[], associatedMinor: false };
+const scan = {
+  tags: [] as { name: string; nsfwLevel: number; source?: TagSource }[],
+  associatedMinor: false,
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -231,5 +238,86 @@ describe('the count of what a scan newly sets after a moderator review', () => {
     vi.mocked(dbMock.dbRead.$queryRaw).mockReturnValue(new Promise(() => undefined) as never);
     await resolveScanOutcome({ image: { ...image, minor: false }, workflowId: 'wf' });
     expect(writtenMinor()).toBe(true);
+  });
+});
+
+describe('below R, a minor tag routes to review on the tagger signal list', () => {
+  const SIGNAL = 'listed-signal';
+  const tagged = (name: string, nsfwLevel: number, source: TagSource = TagSource.WD14) => ({
+    name,
+    nsfwLevel,
+    source,
+  });
+  const child = (nsfwLevel: number) => tagged(tagsNeedingReview[0], nsfwLevel);
+
+  beforeEach(() => {
+    scan.associatedMinor = false;
+    reviewTagList.read = async () => [SIGNAL];
+  });
+
+  it.each([PG, PG13])('rating %s, minor tag with no listed signal: not reviewed', async (level) => {
+    scan.tags = [child(level), tagged('scene', level)];
+    const outcome = await resolveScanOutcome({ image, workflowId: 'wf' });
+    expect(outcome.audit?.minorReview).toBe(false);
+    expect(outcome.audit?.minor).toBe(true);
+  });
+
+  it.each([PG, PG13])('rating %s, minor tag with a listed signal: reviewed', async (level) => {
+    scan.tags = [child(level), tagged(SIGNAL, level)];
+    expect(await minorReview()).toBe(true);
+  });
+
+  it('a listed signal outranks a style tag', async () => {
+    scan.tags = [child(PG), tagged(styleTags[0], PG), tagged(SIGNAL, PG)];
+    expect(await minorReview()).toBe(true);
+  });
+
+  it.each([R, X])('rating %s, minor tag with no listed signal: reviewed', async (level) => {
+    scan.tags = [child(level), tagged('scene', level)];
+    expect(await minorReview()).toBe(true);
+  });
+
+  describe('keeps the earlier routing (reviewed unless styled) when signals cannot be read', () => {
+    it('the list is empty', async () => {
+      reviewTagList.read = async () => [];
+      scan.tags = [child(PG), tagged('scene', PG)];
+      expect(await minorReview()).toBe(true);
+    });
+
+    it('the list cannot be read', async () => {
+      reviewTagList.read = async () => {
+        throw new Error('db down');
+      };
+      scan.tags = [child(PG), tagged('scene', PG)];
+      expect(await minorReview()).toBe(true);
+    });
+
+    it('the scan has no image tagger output', async () => {
+      scan.tags = [
+        tagged(tagsNeedingReview[0], PG, TagSource.Computed),
+        tagged('pg', PG, TagSource.SpineRating),
+      ];
+      expect(await minorReview()).toBe(true);
+    });
+
+    it('the scan is unrated', async () => {
+      scan.tags = [child(0), tagged('scene', 0)];
+      expect(await minorReview()).toBe(true);
+    });
+
+    it('a style tag still exempts on the earlier routing', async () => {
+      reviewTagList.read = async () => [];
+      scan.tags = [child(PG), tagged(styleTags[0], PG)];
+      expect(await minorReview()).toBe(false);
+    });
+
+    it('the minor tag came only from the prompt', () => {
+      const scene = { name: 'scene', source: TagSource.WD14 };
+      const minorTag = { name: tagsNeedingReview[0], source: TagSource.Computed };
+      const route = (imageTags: (typeof scene)[], promptTags: (typeof scene)[]) =>
+        scanTagsNeedMinorReview({ imageTags, promptTags, checkedLevel: PG, signalTags: [SIGNAL] });
+      expect(route([scene], [minorTag])).toBe(true);
+      expect(route([scene, minorTag], [])).toBe(false);
+    });
   });
 });

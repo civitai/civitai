@@ -1,6 +1,8 @@
 import type { NsfwLevel } from '~/server/common/enums';
 import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { TagSource } from '~/shared/utils/prisma/enums';
+import { isMinorRestrictedLevel } from '@civitai/shared/minor-content-gate';
+import { styleTags, tagsNeedingReview } from '~/libs/tags';
 
 const tagCombos: ComputedTagCombo[] = [
   {
@@ -334,4 +336,42 @@ export function getConditionalTagsForReview<T extends { name: string; confidence
     if (match) toReview.push(...tags.filter((tag) => match.tags.includes(tag.name)));
   }
   return toReview;
+}
+
+type ScanTag = { name: string; source: TagSource };
+const imageTaggerSources: TagSource[] = [TagSource.WD14, TagSource.Rekognition];
+
+/**
+ * Whether a scan's tags send the image to minor review. Rated R and above, a minor tag does.
+ * Below R, the image tagger's own tags are read against `signalTags`; without tagger output, a
+ * readable list, or with a minor tag that came only from the prompt, the earlier style rule decides.
+ */
+export function scanTagsNeedMinorReview({
+  imageTags,
+  promptTags,
+  checkedLevel,
+  signalTags,
+}: {
+  /** The scan's stored automated tags. */
+  imageTags: ScanTag[];
+  /** Tags derived from the prompt that the image's own tags lack. */
+  promptTags: ScanTag[];
+  checkedLevel: number;
+  /** `null` when the list could not be read. */
+  signalTags: string[] | null;
+}): boolean {
+  const tags = [...imageTags, ...promptTags];
+  const isMinorTag = (tag: ScanTag) => tagsNeedingReview.includes(tag.name.toLowerCase());
+  if (!tags.some(isMinorTag) || tags.some((tag) => tag.name === 'adult')) return false;
+  if (checkedLevel !== 0 && isMinorRestrictedLevel(checkedLevel)) return true;
+
+  const signalsRead =
+    checkedLevel !== 0 &&
+    !!signalTags?.length &&
+    imageTags.some((tag) => imageTaggerSources.includes(tag.source)) &&
+    !promptTags.some(isMinorTag);
+  if (!signalsRead) return !tags.some((tag) => styleTags.includes(tag.name));
+
+  const signals = new Set(signalTags.map((name) => name.toLowerCase()));
+  return imageTags.some((tag) => signals.has(tag.name.toLowerCase()));
 }
