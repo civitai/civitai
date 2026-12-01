@@ -112,7 +112,7 @@
   // The trigger and LoRA type the current Review params were seeded with.
   let paramsSeedTrigger = '';
   let paramsSeedLoraType = '';
-  // What the last Review seed counted; not drafted — a restored draft re-seeds untouched steps once.
+  // What the last Review seed counted, so untouched steps can follow a later image-count change.
   let paramsSeedAt: StepSeed | undefined;
   let presetType = $state('');
   let openAdvanced = $state('');
@@ -210,6 +210,7 @@
           promptsSeed,
           paramsSeedTrigger,
           paramsSeedLoraType,
+          paramsSeedAt,
           submitKey,
         },
         entries
@@ -237,6 +238,7 @@
     runParams = s.runParams;
     paramsSeedTrigger = s.paramsSeedTrigger;
     paramsSeedLoraType = s.paramsSeedLoraType;
+    paramsSeedAt = s.paramsSeedAt;
     presetType = s.presetType;
     if (s.submitKey) submitKey = s.submitKey;
     images = draft.images;

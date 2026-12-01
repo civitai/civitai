@@ -494,7 +494,7 @@
         quoteError = '';
         return {
           cost: q.cost,
-          eta: q.steps ? etaRangeLabel([trainingEtaRange('', d.ecosystem ?? '', q.steps)]) : null,
+          eta: q.steps ? etaRangeLabel([trainingEtaRange(d.engine ?? '', d.ecosystem ?? '', q.steps)]) : null,
           matureCount: q.matureCount ?? 0,
         };
       } catch (err) {
