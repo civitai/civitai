@@ -2,7 +2,12 @@ import { PGlite } from '@electric-sql/pglite';
 import type { Prisma } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { childBrowsingTagIds } from '@civitai/shared';
-import { gateKept, nonImageIds, parseExcludedTagIds } from '~/server/services/curation-gate';
+import {
+  buildPHashTwinSql,
+  gateKept,
+  nonImageIds,
+  parseExcludedTagIds,
+} from '~/server/services/curation-gate';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
@@ -90,11 +95,10 @@ describe('gateKept', () => {
     expect([...kept].sort((a, b) => a - b)).toEqual([CONTROL, LATER_BATCH]);
   });
 
-  // The live card's precondition (Mod v3): the gate view doesn't see a copy of held bytes under another
-  // url, so the selector checks the pHash itself.
-  it('does not keep a copy of a held image by pHash; the control is kept', async () => {
-    const kept = await gateKept([CONTROL, PHASH_TWIN], [], query);
-    expect([...kept]).toEqual([CONTROL]);
+  // The gate view doesn't see a copy of held bytes under another url; auto-feature checks the pHash.
+  it('finds a copy of a held image by pHash; the control is not one', async () => {
+    const twins = await query(buildPHashTwinSql([CONTROL, PHASH_TWIN]));
+    expect(twins).toEqual([{ imageId: PHASH_TWIN }]);
   });
 });
 

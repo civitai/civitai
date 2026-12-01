@@ -15,6 +15,8 @@ const CONTENT_FAILED = 11; // passes every check the query had, but the gate say
 const NO_GATE_ROW = 12; // an image the gate has no row for
 const VIDEO = 13; // bypasses the gate, keeps the candidate query's checks: stays a candidate
 const BLOCKED_VIDEO = 14; // Scanned, but carries a block marker the query must refuse
+const PHASH_TWIN = 15; // servable, but a copy of a held image's bytes (same pHash)
+const HELD = 16; // the held original; not a candidate itself
 
 let db: PGlite;
 
@@ -28,8 +30,14 @@ beforeAll(async () => {
     CREATE TABLE "Image" (
       id int PRIMARY KEY, "userId" int NOT NULL, "nsfwLevel" int NOT NULL, ingestion text NOT NULL,
       poi boolean NOT NULL, minor boolean NOT NULL, "needsReview" text, type text NOT NULL,
-      "blockedFor" text
+      "blockedFor" text, "pHash" bigint
     );
+    -- The other tables heldPHashTwinSql reads; empty here.
+    CREATE TABLE "BlockedImage" (hash bigint PRIMARY KEY, reason text NOT NULL);
+    CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, images jsonb NOT NULL DEFAULT '[]', details jsonb);
+    CREATE TABLE "ScanLabelItem" (id int PRIMARY KEY, "imageId" int NOT NULL, "voidReason" text);
+    CREATE TABLE "ScanLabelFlag" ("itemId" int NOT NULL, snapshot jsonb);
+    CREATE TABLE "ScanLabelVote" ("itemId" int NOT NULL, reason text);
     CREATE TABLE "CollectionItem" (
       id serial PRIMARY KEY, "collectionId" int NOT NULL, "imageId" int, status text NOT NULL,
       "createdAt" timestamp(3) NOT NULL, "reviewedAt" timestamp(3)
@@ -44,10 +52,14 @@ beforeAll(async () => {
       (${VIDEO}, 1, 1, 'Scanned', false, false, 'video');
     INSERT INTO "Image" (id, "userId", "nsfwLevel", ingestion, poi, minor, type, "blockedFor") VALUES
       (${BLOCKED_VIDEO}, 1, 1, 'Scanned', false, false, 'video', 'TOS');
-    INSERT INTO "KnightsImageGate" VALUES (${CONTROL}, true), (${CONTENT_FAILED}, false), (${VIDEO}, false);
+    INSERT INTO "Image" (id, "userId", "nsfwLevel", ingestion, poi, minor, type, "pHash", "needsReview") VALUES
+      (${PHASH_TWIN}, 1, 1, 'Scanned', false, false, 'image', 77, NULL),
+      (${HELD}, 1, 1, 'Scanned', false, false, 'image', 77, 'csam');
+    INSERT INTO "KnightsImageGate" VALUES (${CONTROL}, true), (${CONTENT_FAILED}, false), (${VIDEO}, false),
+      (${PHASH_TWIN}, true);
     INSERT INTO "CollectionItem" ("collectionId", "imageId", status, "createdAt")
       SELECT ${SOURCE}, id, 'ACCEPTED', now() - interval '1 hour'
-      FROM unnest(ARRAY[${CONTROL}, ${CONTENT_FAILED}, ${NO_GATE_ROW}, ${VIDEO}, ${BLOCKED_VIDEO}]) AS id;
+      FROM unnest(ARRAY[${CONTROL}, ${CONTENT_FAILED}, ${NO_GATE_ROW}, ${VIDEO}, ${BLOCKED_VIDEO}, ${PHASH_TWIN}]) AS id;
   `);
 });
 
@@ -56,7 +68,7 @@ afterAll(async () => {
 });
 
 describe('auto-feature candidates and the shared image gate', () => {
-  it('drops images the gate does not mark servable; keeps the control and videos', async () => {
+  it('drops images the gate does not mark servable, and copies of held images; keeps the control and videos', async () => {
     const q = buildCandidatesQuery({
       collectionIds: [SOURCE],
       targetCollectionId: TARGET,

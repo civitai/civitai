@@ -7,6 +7,7 @@ import {
   withoutExcluded,
 } from '~/server/services/curation-exclusion.service';
 import { runSelector } from '~/server/services/curation-selector.service';
+import { buildPHashTwinSql } from '~/server/services/curation-gate';
 import { getFeaturedCollectionsState } from '~/server/jobs/refresh-featured-collections-eligibility';
 import { CollectionItemStatus, HomeBlockType } from '~/shared/utils/prisma/enums';
 import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
@@ -277,7 +278,13 @@ export async function withoutUnservable<T extends { imageId: number; type: strin
   const servable = new Set<number>();
   for (const batch of chunkIds(images, SERVABLE_BATCH))
     for (const r of await query(buildServableSql(batch))) servable.add(r.imageId);
-  return rows.filter((r) => !isImage(r) || servable.has(r.imageId));
+  const kept = rows.filter((r) => !isImage(r) || servable.has(r.imageId));
+  if (!kept.length) return kept;
+  // Any media type: a copy of held bytes under another url is never featured.
+  const twins = new Set(
+    (await query(buildPHashTwinSql(kept.map((r) => r.imageId)))).map((r) => r.imageId)
+  );
+  return kept.filter((r) => !twins.has(r.imageId));
 }
 
 async function fetchCandidates(args: {

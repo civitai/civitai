@@ -24,7 +24,9 @@ export function buildGateKeptSql(imageIds: number[], excludedTagIds: number[]) {
 }
 
 /**
- * The ids among `imageIds` whose pHash a held image has (`heldPHashTwinSql`). One statement per run:
+ * The ids among `imageIds` whose pHash a held image has (`heldPHashTwinSql`). Applied to every
+ * auto-feature candidate by `withoutUnservable`, so the selector's input is already twin-free. One
+ * statement per run:
  * the held hashes are computed once per statement. The OFFSET 0 keeps "Image" a primary-key probe per
  * id; without it the planner pushes the test onto a scan of all of "Image".
  */
@@ -46,7 +48,6 @@ export async function gateKept(
       buildGateKeptSql(imageIds.slice(i, i + GATE_BATCH), excludedTagIds)
     ))
       kept.add(r.imageId);
-  if (kept.size) for (const r of await query(buildPHashTwinSql([...kept]))) kept.delete(r.imageId);
   return kept;
 }
 
