@@ -103,8 +103,8 @@ type Input struct {
 	Username string
 	// UnmappedSort is `sort: 'Random'` / `'Recently Added'` as the gallery reads it with
 	// GalleryPorts.UnmappedSorts ("" = none): the feed query carries it, and the mapper's rejection is
-	// the app's 400 (GallerySort); every other query runs the default sort (none runs: Serve refuses
-	// the first page of a version, whose pinned and sponsored getAllImages calls the app runs first).
+	// the app's 400 (GallerySort); every other query runs the default sort (none runs: on a version's
+	// first page the pinned and sponsored getAllImages calls refuse it first, unmappedSortFirstPage).
 	UnmappedSort string
 	// Filters are the gallery filter store's keys (GalleryPorts.FilterKeys).
 	Filters GalleryFilters
@@ -192,7 +192,8 @@ type GalleryPorts struct {
 	// `newCreators` (Input.Filters). Off, each is its `input-<key>` fallback.
 	FilterKeys bool
 	// UnmappedSorts is FEED_GO_GALLERY_ANSWER_UNMAPPED_SORTS: read `sort: 'Random'` / `'Recently Added'`
-	// (Input.UnmappedSort) and answer the app's 400 where the feed mapper refuses it (GallerySort). Off,
+	// (Input.UnmappedSort) and answer the app's 400 where the feed mapper or a first page's pinned or
+	// sponsored getAllImages call refuses it (GallerySort). Off,
 	// either is the `input-sort` fallback.
 	UnmappedSorts bool
 }

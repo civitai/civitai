@@ -83,9 +83,9 @@ const (
 	// here on purpose (operator decision 2026-12-01). FEED_GO_TRPC_ANSWER_MALFORMED.
 	TRPCMalformed Kind = "trpc-malformed"
 	// GallerySort: image.getImagesAsPostsInfinite's 400 to `sort: 'Random'` / `'Recently Added'` on the
-	// feed path (getAllImagesIndex's answerWithoutFeed: `Sort "<sort>" is not supported`), where the
-	// mapper reaches the sort (no earlier refusal) and no getAllImages call runs first (a version's
-	// first page fetches its pinned and sponsored posts first, which the app answers otherwise).
+	// feed path: getAllImagesIndex's answerWithoutFeed (`Sort "<sort>" is not supported`) where the
+	// mapper reaches the sort (no earlier refusal), or on a version's first page getAllImages' own
+	// refusal (`<sort> sort requires a collectionId`) in the pinned or sponsored fetch that runs first.
 	// FEED_GO_GALLERY_ANSWER_UNMAPPED_SORTS.
 	GallerySort Kind = "gallery-sort"
 	// SearchProfanity: the 422 `/api/search/*` answers on the SFW site to a search its profanity check
