@@ -3,13 +3,15 @@ import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLe
 import { useComputedColorScheme } from '@mantine/core';
 import {
   profileBarBackground,
-  profileCardBackground,
   profileCardInk,
-  themePanel,
+  profilePageCardBackground,
+  profileSidebarBackground,
 } from '~/components/Profile/profile-card-color';
 import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { useScrollAreaRef } from '~/components/ScrollArea/ScrollAreaContext';
 import { Flags } from '~/shared/utils/flags';
 import { trpc } from '~/utils/trpc';
+import { useEffect, useState } from 'react';
 
 /**
  * A member's page background and card colour (profile redesign), as page-scoped CSS: cards read
@@ -25,6 +27,30 @@ export function ProfilePageCustomization({ userId }: { userId: number }) {
     { userId, browsingLevel },
     { enabled: redesign }
   );
+  const [backgroundEl, setBackgroundEl] = useState<HTMLDivElement | null>(null);
+  const scrollRef = useScrollAreaRef();
+  useEffect(() => {
+    const scroller = scrollRef?.current;
+    if (!backgroundEl || !scroller) return;
+    // At most once a frame; resizes cover content loading in or the window changing size.
+    let frame = 0;
+    const schedule = () => {
+      frame ||= requestAnimationFrame(() => {
+        frame = 0;
+        alignBackground(backgroundEl, scroller);
+      });
+    };
+    schedule();
+    scroller.addEventListener('scroll', schedule, { passive: true });
+    const resizes = new ResizeObserver(schedule);
+    resizes.observe(scroller);
+    for (const child of scroller.children) resizes.observe(child);
+    return () => {
+      cancelAnimationFrame(frame);
+      scroller.removeEventListener('scroll', schedule);
+      resizes.disconnect();
+    };
+  }, [backgroundEl, scrollRef]);
   if (!redesign || !data) return null;
 
   const background =
@@ -35,12 +61,8 @@ export function ProfilePageCustomization({ userId }: { userId: number }) {
   const theme = (scheme === 'light' && data.pageTheme?.light) || data.pageTheme?.dark;
   const cardColor = theme?.color ?? null;
   const cardOpacity = theme?.opacity ?? null;
-  // Without a colour, an opacity (or a page background, which needs panels to sit on) uses the
-  // theme's own panel colour; its text needs no change.
-  const card = profileCardBackground(
-    cardColor ?? (cardOpacity != null || background ? themePanel[scheme] : null),
-    cardOpacity
-  );
+  // On the theme's own panel colour (no colour picked) the text needs no change.
+  const card = profilePageCardBackground(cardColor, cardOpacity, !!background, scheme);
   const bar = profileBarBackground(cardColor);
   const cardInk = profileCardInk(cardColor, cardOpacity, scheme);
   // The bar is the same colour, nearly opaque, so it can need the other ink.
@@ -56,9 +78,9 @@ export function ProfilePageCustomization({ userId }: { userId: number }) {
     cardInk && `:root{${inkVars(cardInk)}}[data-profile-card]{${mantineInk}}`,
     sidebarColor &&
       sidebarInk &&
-      `[data-profile-sidebar]{background:linear-gradient(180deg,rgba(0,0,0,0),rgba(0,0,0,.45)),${sidebarColor}!important;${inkVars(
-        sidebarInk
-      )}${mantineInk}}`,
+      `[data-profile-sidebar]{background:${profileSidebarBackground(
+        sidebarColor
+      )}!important;${inkVars(sidebarInk)}${mantineInk}}`,
     // Light-variant buttons (Tip) are a tint of their own colour, which washes out on a light surface.
     cardInk === 'dark' &&
       '[data-profile-card] .mantine-Button-root[data-variant="light"]{background-color:rgba(26,27,30,.85)}',
@@ -69,9 +91,9 @@ export function ProfilePageCustomization({ userId }: { userId: number }) {
       `[data-subnav],[data-profile-bar]{background-color:${bar}!important;backdrop-filter:blur(8px);${inkVars(
         barInk
       )}${mantineInk}}`,
-    // Wider gutters so the background frames the content; panels frost it lightly, so it still shows.
-    background &&
-      '[data-profile-content]{padding-left:24px;padding-right:24px}:root{--profile-card-blur:blur(2px)}',
+    // Wider gutters so the background frames the content. Panels take no backdrop-filter: on a
+    // composited panel, Chrome re-rasterises its cards half a pixel off, so they visibly shake.
+    background && '[data-profile-content]{padding-left:24px;padding-right:24px}',
   ].filter(Boolean);
 
   return (
@@ -79,8 +101,10 @@ export function ProfilePageCustomization({ userId }: { userId: number }) {
       <style>{rules.join('')}</style>
       {background && (
         // Pinned to the top of the scroll area and one screen tall, so it never grows with the
-        // profile or scrolls away: the content scrolls over it, under a light scrim.
+        // profile or scrolls away: the content scrolls over it, under a light scrim. The image
+        // pans with the page (alignBackground), so the bottom of the profile shows its bottom.
         <div
+          ref={setBackgroundEl}
           aria-hidden
           className="pointer-events-none sticky top-0 z-[-1] -mx-6 -mb-[100dvh] h-[100dvh]"
           style={{
@@ -88,11 +112,28 @@ export function ProfilePageCustomization({ userId }: { userId: number }) {
               getEdgeUrl(background.url, { width: 1920 })
             )})`,
             backgroundSize: 'cover',
-            backgroundPosition: 'center top',
+            // The vertical position is alignBackground's, so React never resets it on re-render.
+            backgroundPositionX: 'center',
           }}
         />
       )}
     </>
+  );
+}
+
+/** How far down the page background image sits: as far through the image as the reader is through the page. */
+export function backgroundPositionY(scrollTop: number, scrollHeight: number, clientHeight: number) {
+  const scrollable = scrollHeight - clientHeight;
+  if (scrollable <= 0) return '0%';
+  // Clamped for the elastic overscroll past either end on touch devices.
+  return `${Math.min(Math.max(scrollTop / scrollable, 0), 1) * 100}%`;
+}
+
+function alignBackground(el: HTMLElement, scroller: HTMLElement) {
+  el.style.backgroundPositionY = backgroundPositionY(
+    scroller.scrollTop,
+    scroller.scrollHeight,
+    scroller.clientHeight
   );
 }
 

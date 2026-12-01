@@ -228,6 +228,14 @@ export const csamReportListedImageIdsSql = (filter?: CsamReportFilter) => `SELEC
 /** Every image id listed on any CsamReport, whatever its state, as text. */
 export const CSAM_REPORT_LISTED_IMAGE_IDS_SQL = csamReportListedImageIdsSql();
 
+/**
+ * The "Image" row aliased `image` is not listed on any CsamReport. Never NULL: the list holds no NULL. Views pin this
+ * text in their migrations, so a rewrite needs a migration even when it is equivalent.
+ */
+export function notCsamReportListedImageSql(image: string): string {
+  return `(${sqlRef(image)}.id)::text NOT IN (${CSAM_REPORT_LISTED_IMAGE_IDS_SQL})`;
+}
+
 /** The ids `CSAM_REPORT_LISTED_IMAGE_IDS_SQL` lists, as bigints, so a join on "Image".id can use its
  *  primary key. An entry that is not a number lists nothing. A CASE, not a WHERE, because Postgres may
  *  run the cast before a WHERE's pattern test. */

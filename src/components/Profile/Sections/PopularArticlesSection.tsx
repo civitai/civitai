@@ -7,7 +7,7 @@ import { useQueryArticles } from '~/components/Article/article.utils';
 import { ArticleCard } from '~/components/Cards/ArticleCard';
 import { Button, Text } from '@mantine/core';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
-import { ShowcaseGrid } from '~/components/Profile/Sections/ShowcaseGrid';
+import { ShowcaseGrid, useShowcaseViewAll } from '~/components/Profile/Sections/ShowcaseGrid';
 import { useInViewDynamic } from '~/components/IntersectionObserver/IntersectionObserverProvider';
 import classes from '~/components/Profile/ProfileSection.module.css';
 
@@ -26,6 +26,7 @@ export const PopularArticlesSection = ({ user }: ProfileSectionProps) => {
   const articles = useMemo(() => _articles.slice(0, MAX_ARTICLES_DISPLAY), [_articles]);
 
   const isNullState = !isLoading && !articles.length;
+  const viewAll = useShowcaseViewAll({ rows: 1, itemCount: articles.length });
 
   if (isNullState && inView) {
     return null;
@@ -66,11 +67,12 @@ export const PopularArticlesSection = ({ user }: ProfileSectionProps) => {
               </Link>
             }
           >
-            <ShowcaseGrid itemCount={articles.length} rows={1}>
+            <ShowcaseGrid itemCount={articles.length} {...viewAll.gridProps}>
               {articles.map((article) => (
                 <ArticleCard data={article} aspectRatio="square" key={article.id} />
               ))}
             </ShowcaseGrid>
+            {viewAll.toggle}
           </ProfileSection>
         ))}
     </div>
