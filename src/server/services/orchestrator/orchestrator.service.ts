@@ -86,7 +86,7 @@ const MAX_FRAMES_KEPT = 100;
 // Keeps every frame: the extractor drops a frame only when it is MORE than uniqueThreshold similar
 // to a kept one, or past maxFrames.
 const KEEP_EVERY_FRAME = { uniqueThreshold: 1, maxFrames: MAX_FRAMES_KEPT } as const;
-// A video up to this long gets no spread: the first extraction walks it to the end at 1fps.
+// Up to this length the first extraction's 1fps sampling is the whole scan; no spread.
 const SPREAD_MIN_DURATION_SECONDS = 100;
 // ffmpeg can emit one frame past the count its rate asks for, so the spread asks for one fewer.
 const SPREAD_FRAME_SAMPLES = MAX_FRAMES_KEPT - 1;
@@ -101,9 +101,9 @@ type FrameExtraction = { frameRate: number; uniqueThreshold: number; maxFrames: 
 
 /**
  * The first extraction's input and the second, spread extraction's frameRate for a video of this
- * length; the spread runs at the fallback spacing when the length is unknown. A clip probed short
- * but reported long, which the probe may have under-measured, keeps every first-extraction frame
- * and gets the fallback spread too.
+ * length; the spread runs at the fallback spacing when the length is unknown. The reported length
+ * only ever widens coverage, for a stream the probe may have under-measured: a clip probed short but
+ * reported long keeps every first-extraction frame and gets the fallback spread too.
  */
 export function videoFrameSampling(
   durationSeconds: number | undefined,
@@ -119,9 +119,14 @@ export function videoFrameSampling(
     return reportedSeconds !== undefined && reportedSeconds > SPREAD_MIN_DURATION_SECONDS
       ? { first: { ...VIDEO_FRAME_EXTRACTION, ...KEEP_EVERY_FRAME }, spreadRate: fallbackRate }
       : { first: VIDEO_FRAME_EXTRACTION };
+  // A longer reported length widens the spread, but no further than the fallback spacing.
+  const spreadSeconds = Math.max(
+    durationSeconds,
+    Math.min(reportedSeconds ?? 0, SPREAD_FALLBACK_DURATION_SECONDS)
+  );
   return {
     first: VIDEO_FRAME_EXTRACTION,
-    spreadRate: SPREAD_FRAME_SAMPLES / Math.min(durationSeconds, SPREAD_MAX_DURATION_SECONDS),
+    spreadRate: SPREAD_FRAME_SAMPLES / Math.min(spreadSeconds, SPREAD_MAX_DURATION_SECONDS),
   };
 }
 

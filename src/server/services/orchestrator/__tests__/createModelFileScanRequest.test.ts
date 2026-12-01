@@ -1003,9 +1003,36 @@ describe('createImageIngestionRequest video frame sampling', () => {
     ).toBeLessThanOrEqual(200);
   });
 
+  // A longer uploader-reported length widens a long video's spread up to the upload maximum, so a
+  // stream the probe under-measured is still covered; it never thins the spread past that spacing.
+  it.each([
+    [120, 240, 240],
+    [120, 3600, MAX_UPLOAD_SECONDS],
+    [240, 240, 240],
+  ])(
+    'spreads a video probed at %ss and reported at %ss over %ss',
+    async (probed, reported, covered) => {
+      reportedDuration(reported);
+      probedDuration(probed);
+      await submitVideo();
+
+      const [first, spread, ...rest] = extractions();
+      expect(rest).toEqual([]);
+      expect(first).toEqual(todaysFirstExtraction);
+      expect(lastSampleSeconds(spread.input, covered)).toBeGreaterThanOrEqual(covered * 0.9);
+      expect(lastSampleSeconds(spread.input, covered)).toBeLessThanOrEqual(covered);
+      expectEverySampleKeptWithinCap(spread.input, covered);
+
+      mockSubmitWorkflow.mockClear();
+      reportedDuration(undefined);
+      probedDuration(covered);
+      await submitVideo();
+      expect(spread.input.frameRate).toBe(extractions()[1].input.frameRate);
+    }
+  );
+
   it.each([
     ['probed long, reported short', 240, 60, 'long'],
-    ['probed long, reported longer', 120, 240, 'long'],
     ['both short', 60, 80, 'short'],
   ])('keeps the usual path when %s', async (_, probed, reported, path) => {
     reportedDuration(reported);
