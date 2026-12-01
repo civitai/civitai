@@ -15,10 +15,7 @@ import { getCursorClauses } from '~/server/utils/pagination-helpers';
 // (`TZ=UTC node --import tsx apps/feed-go/testdata/golden/gen-v1-models-malformed.mjs`) and the Go
 // tests then judge feed-go against the new verdicts.
 
-const GOLDEN = join(
-  process.cwd(),
-  'apps/feed-go/testdata/golden/v1-models-malformed/status.json'
-);
+const GOLDEN = join(process.cwd(), 'apps/feed-go/testdata/golden/v1-models-malformed/status.json');
 
 // The ORDER BY of each sort on getModelsRaw's ModelMetric path, as the generator uses them.
 const orderBys: Record<string, string> = {
