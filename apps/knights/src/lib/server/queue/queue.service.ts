@@ -38,6 +38,7 @@ import {
   itemBucket,
   lowestTierPerItem,
   orderFeed,
+  PRIORITY_SERVED_FIRST,
   TIER_ESCALATED,
   TIER_NORMAL,
   type LevelBucket,
@@ -59,6 +60,8 @@ export { lockPlayerVoting, servedTo };
 
 export type ConsensusApplication = {
   questionKey: string;
+  /** The settled item the value comes from; the main app checks it before a write that would unhide a restricted image. */
+  itemId: number;
   imageId: number;
   value: string;
   actorId: number;
@@ -66,7 +69,11 @@ export type ConsensusApplication = {
 
 export type ApplyOutcome =
   | { outcome: 'applied' }
-  | { outcome: 'skipped'; reason: 'missing' | 'blocked' | 'locked'; currentLevel: number | null };
+  | {
+      outcome: 'skipped';
+      reason: 'missing' | 'blocked' | 'locked' | 'held';
+      currentLevel: number | null;
+    };
 
 export type QueueDeps = {
   /** A throw is transient: the item stays settled and unapplied and is retried with backoff. A returned skip is final. */
@@ -183,8 +190,11 @@ export const STAGE_SCAN_PER_ROW_PROBE_MAX = STAGE_SCAN_FIRST_ROUND * 4;
  */
 export const STAGE_SCAN_ROW_BUDGET = STAGE_SCAN_FIRST_ROUND * 31;
 
-/** The most priorities one stage's scan reads (producers enqueue at 1 to 3), which bounds a pick at this many row budgets. */
-export const STAGE_SCAN_MAX_PRIORITIES = 3;
+/**
+ * The most priorities one stage's scan reads (producers enqueue at 0 to 3), which bounds a pick at this many row budgets.
+ * `PRIORITY_SERVED_FIRST` stops at its first full bucket, so in practice it reads one round, not a budget.
+ */
+export const STAGE_SCAN_MAX_PRIORITIES = 4;
 
 /**
  * One stage's candidates: one read of the items escalated within the priority window (skipped at the entry stage, where
@@ -297,6 +307,9 @@ async function stageWindow(
         kept.push(row.id);
       }
       if (rows.length < limit || filled === BUCKET_LEVELS.length) break;
+      // Every pick serves this priority while the window holds any of it (`orderFeed`), so one full bucket is all the pick
+      // needs; reading on would only skip rows of that bucket, up to the whole budget, on every pick.
+      if (priority === PRIORITY_SERVED_FIRST && filled > 0) break;
       // Annotated so the cursor's type does not depend on the rows its own round read.
       const last: { id: number; createdAtKey: string } = rows[rows.length - 1];
       after = { createdAt: last.createdAtKey, id: last.id };
@@ -985,6 +998,8 @@ function rerouteForSkip(
 ): Exclude<WritebackDecision, { kind: 'apply' }> {
   if (outcome.reason === 'missing') return { kind: 'missing' };
   if (outcome.reason === 'blocked') return { kind: 'inquisitor', reason: 'blocked' };
+  // The main app refused to unhide a restricted image it holds for another reason: a moderator decides.
+  if (outcome.reason === 'held') return { kind: 'inquisitor', reason: 'held' };
   return outcome.currentLevel && outcome.currentLevel > 0
     ? { kind: 'moderator', level: outcome.currentLevel }
     : { kind: 'inquisitor', reason: 'moderator-locked' };
@@ -1069,6 +1084,7 @@ async function settleResolved(
   try {
     const outcome = await deps.applyConsensus({
       questionKey: claimed.questionKey,
+      itemId,
       imageId: claimed.imageId,
       value: claimed.resolvedValue as string,
       actorId: claimed.resolvedBy as number,
