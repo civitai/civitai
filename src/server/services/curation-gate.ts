@@ -9,24 +9,33 @@ const GATE_BATCH = 100;
 /**
  * The ids among `imageIds` the selector may pick, read from "KnightsImageGate" (see image-gate.ts
  * for the columns). No gate row means not kept; images with an enabled child-browsing tag or a
- * private excluded tag are not kept either, nor is a copy of a held image's bytes (same pHash).
+ * private excluded tag are not kept either.
  */
 export function buildGateKeptSql(imageIds: number[], excludedTagIds: number[]) {
   const tagIds = [...childBrowsingTagIds, ...excludedTagIds];
   return Prisma.sql`
     SELECT g."imageId" FROM unnest(${imageIds}::int[]) AS u(id)
     JOIN "KnightsImageGate" g ON g."imageId" = u.id
-    JOIN "Image" img ON img.id = u.id
     WHERE g."skillCheckLasting" AND g."modReviewContent"
-      AND NOT ${Prisma.raw(heldPHashTwinSql('img'))}
       AND NOT EXISTS (
         SELECT 1 FROM "TagsOnImageDetails" t
         WHERE t."imageId" = g."imageId" AND NOT t."disabled" AND t."tagId" = ANY(${tagIds}::int[])
       )`;
 }
 
+/**
+ * The ids among `imageIds` whose pHash a held image has (`heldPHashTwinSql`). One statement per run:
+ * the held hashes are computed once per statement. The OFFSET 0 keeps "Image" a primary-key probe per
+ * id; without it the planner pushes the test onto a scan of all of "Image".
+ */
+export const buildPHashTwinSql = (imageIds: number[]) => Prisma.sql`
+  SELECT u.id AS "imageId" FROM unnest(${imageIds}::int[]) AS u(id)
+  CROSS JOIN LATERAL (SELECT i."pHash" FROM "Image" i WHERE i.id = u.id OFFSET 0) img
+  WHERE ${Prisma.raw(heldPHashTwinSql('img'))}`;
+
 type Query = (sql: Prisma.Sql) => Promise<{ imageId: number }[]>;
 
+/** `buildGateKeptSql` in batches, then without any copy of a held image's bytes (`buildPHashTwinSql`). */
 export async function gateKept(
   imageIds: number[],
   excludedTagIds: number[],
@@ -38,6 +47,7 @@ export async function gateKept(
       buildGateKeptSql(imageIds.slice(i, i + GATE_BATCH), excludedTagIds)
     ))
       kept.add(r.imageId);
+  if (kept.size) for (const r of await query(buildPHashTwinSql([...kept]))) kept.delete(r.imageId);
   return kept;
 }
 

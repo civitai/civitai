@@ -93,6 +93,8 @@ const respondWith = (
     if (gateKeptImageIds && sql.includes(`type::text <> 'image'`)) return [];
     if (gateKeptImageIds && sql.includes('"KnightsImageGate"'))
       return gateKeptImageIds.map((imageId) => ({ imageId }));
+    // The selector's held-pHash twin read: no fixture image is a twin.
+    if (gateKeptImageIds && sql.includes('"BlockedImage"')) return [];
     if (!sql.includes('"CollectionItem"')) throw new Error(`unexpected query: ${sql.slice(0, 80)}`);
 
     const filters = sql.slice(sql.lastIndexOf('FROM'));
