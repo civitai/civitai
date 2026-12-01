@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { formatCountdown, goalProgress, secondsUntil } from '../tree-farm.utils';
+import { freeOfferFor } from '~/components/Sticker/free-offer';
+import {
+  formatCountdown,
+  goalProgress,
+  nextOrnament,
+  ornamentTray,
+  secondsUntil,
+  TREE_PLACEMENT_SPACE,
+} from '../tree-farm.utils';
 
 const rungs = [50, 150, 400].map((at) => ({ at, cosmetic: null }));
 
@@ -26,4 +34,33 @@ describe('countdown', () => {
     expect(secondsUntil(new Date(), null)).toBeNull();
   });
   it('formats m:ss', () => expect(formatCountdown(65)).toBe('1:05'));
+});
+
+describe('tree tray', () => {
+  const mine = {
+    starterCosmeticId: 2,
+    ornaments: [
+      { cosmeticId: 1, hungToday: false },
+      { cosmeticId: 2, hungToday: false },
+      { cosmeticId: 3, hungToday: true },
+    ],
+  };
+  it('drops the starter first, then any ready one, then nothing', () => {
+    expect(nextOrnament(mine)).toBe(2);
+    expect(
+      nextOrnament({ ...mine, ornaments: [{ cosmeticId: 2, hungToday: true }, mine.ornaments[0]] })
+    ).toBe(1);
+    expect(nextOrnament({ ...mine, ornaments: [{ cosmeticId: 2, hungToday: true }] })).toBeNull();
+  });
+  it('lists owned ornaments and marks the spent ones', () => {
+    const tray = ornamentTray(mine);
+    expect([...tray.ids]).toEqual([1, 2, 3]);
+    expect([...tray.hungToday]).toEqual([3]);
+  });
+  it('shows no price and offers nothing free on a tree', () => {
+    expect(TREE_PLACEMENT_SPACE.price).toBe(0);
+    expect(
+      freeOfferFor(TREE_PLACEMENT_SPACE, { remaining: 5, usedHere: false } as never)
+    ).toBeNull();
+  });
 });

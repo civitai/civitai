@@ -29,3 +29,37 @@ export function goalProgress(
   const fraction = sorted.length ? Math.min(1, (reached + span) / sorted.length) : 0;
   return { next, fraction, remaining: next ? next.at - treesShipped : 0 };
 }
+
+/**
+ * What the sticker tray reads as a tree's placement space: nothing to pay, nothing free to claim,
+ * default ceilings. The server's own space for the tree post is `off`, so a tree the client has not
+ * marked would show "not accepting stickers" instead.
+ */
+export const TREE_PLACEMENT_SPACE = {
+  mode: 'auto',
+  price: 0,
+  settings: {},
+  freeSlotsRemaining: 0,
+} as const;
+
+/** The viewer's owned ornaments for the tray: which to list, and which are spent for today. */
+export function ornamentTray(mine: { ornaments: { cosmeticId: number; hungToday: boolean }[] }) {
+  return {
+    ids: new Set(mine.ornaments.map((o) => o.cosmeticId)),
+    hungToday: new Set(mine.ornaments.filter((o) => o.hungToday).map((o) => o.cosmeticId)),
+  };
+}
+
+/** Where a freshly hung ornament lands before the player moves it (fractions of the tree). */
+export const DEFAULT_SPOT = { x: 0.5, y: 0.55 };
+
+/** The ornament "Hang" drops: the starter first, else any other not yet hung today. */
+export function nextOrnament(mine: {
+  starterCosmeticId: number | null;
+  ornaments: { cosmeticId: number; hungToday: boolean }[];
+}): number | null {
+  const ready = mine.ornaments.filter((o) => !o.hungToday);
+  return (
+    (ready.find((o) => o.cosmeticId === mine.starterCosmeticId) ?? ready[0])?.cosmeticId ?? null
+  );
+}

@@ -40,7 +40,11 @@ export type TreeFarmMilestone = {
   claimUrl: string | null;
 };
 
-export type TreeFarmGoal = { treesShipped: number; milestones: TreeFarmMilestone[] };
+export type TreeFarmGoal = {
+  treesShipped: number;
+  claimsCloseAt: Date;
+  milestones: TreeFarmMilestone[];
+};
 export type TreeFarmMyMilestone = {
   id: string;
   cosmeticId: number | null;
@@ -54,3 +58,10 @@ export type TreeFarmLeaderboard = {
   updatedAt: Date | null;
 };
 export type TreeFarmMyRanks = Record<TreeFarmBoard, { rank: number | null; count: number }>;
+
+/** Key art on the image CDN (direction C, "Shipping day"). */
+export const TREE_FARM_ART = {
+  hero: 'bcbf8217-9cd7-4961-8067-30c7ce91f6bb',
+  home: 'ad87f140-179c-4771-914c-89fcfae4bc47',
+  og: '12edfa87-5b44-401d-99ac-e510d2878c9f',
+} as const;

@@ -4,6 +4,7 @@ import clsx from 'clsx';
 import { EventSectionHeading } from '~/components/Events/ScoredEvent/EventSectionHeading';
 import { CosmeticSample } from '~/components/Shop/CosmeticSample';
 import { NextLink } from '~/components/NextLink/NextLink';
+import { formatDate } from '~/utils/date-helpers';
 import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 import styles from './TreeFarm.module.scss';
@@ -36,6 +37,9 @@ export function TreeFarmGoalSection({
       />
       <div className={clsx(styles.surface, 'rounded-2xl p-4')}>
         <TreeFarmGoalBar goal={goal} />
+        <Text size="xs" c="gray.3" mt={4}>
+          Claim rewards until {formatDate(goal.claimsCloseAt, 'MMM D, YYYY')}
+        </Text>
         <div className="mt-4 grid grid-cols-1 gap-3 @sm:grid-cols-3">
           {goal.milestones.map((m) => {
             const state = mine.find((x) => x.id === m.id);

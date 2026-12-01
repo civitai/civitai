@@ -1,13 +1,16 @@
+import { useEffect } from 'react';
 import { Button, Modal, Stack, Text } from '@mantine/core';
 import { IconSnowflake } from '@tabler/icons-react';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { ImageStickerOverlay } from '~/components/Sticker/ImageStickerOverlay';
 import { StickerPlacementBatchProvider } from '~/components/Sticker/StickerPlacementBatchProvider';
 import { useStickerPlacementDraftStore } from '~/store/sticker-placement-draft.store';
+import { useTreeFarmImagesStore } from './tree-farm.store';
+import { useTreeFarmMine } from './tree-farm.data';
 import { TreeFarmMeter } from './TreeFarmMeter';
 import type { TreeFarmTree } from './tree-farm.types';
 import { TREE_CAPACITY } from './tree-farm.types';
-import { treeFill } from './tree-farm.utils';
+import { DEFAULT_SPOT, nextOrnament, treeFill } from './tree-farm.utils';
 
 /**
  * A line tree is an unpublished draft, so the image page will not serve it: it is drawn from the
@@ -16,7 +19,17 @@ import { treeFill } from './tree-farm.utils';
 export default function TreeFarmTreeModal({ tree }: { tree: TreeFarmTree }) {
   const dialog = useDialogContext();
   const open = useStickerPlacementDraftStore((s) => s.open);
+  const mark = useTreeFarmImagesStore((s) => s.mark);
+  useEffect(() => mark(tree.imageId), [mark, tree.imageId]);
+  const begin = useStickerPlacementDraftStore((s) => s.begin);
+  const { data: mine } = useTreeFarmMine();
+  const ornament = nextOrnament(mine);
   const full = tree.status === 'full';
+
+  const hang = () => {
+    open(tree.imageId);
+    if (ornament != null) begin(ornament, DEFAULT_SPOT);
+  };
 
   return (
     <Modal {...dialog} title={`Tree ${tree.slot + 1}`} size="lg" radius="md" centered>
@@ -45,10 +58,14 @@ export default function TreeFarmTreeModal({ tree }: { tree: TreeFarmTree }) {
           radius="xl"
           color="red"
           leftSection={<IconSnowflake size={18} />}
-          disabled={full}
-          onClick={() => open(tree.imageId)}
+          disabled={full || ornament == null}
+          onClick={hang}
         >
-          {full ? 'Loading onto the truck' : 'Hang an ornament'}
+          {full
+            ? 'Loading onto the truck'
+            : ornament == null
+            ? 'All ornaments used today'
+            : 'Hang an ornament'}
         </Button>
       </Stack>
     </Modal>

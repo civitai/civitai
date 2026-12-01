@@ -72,6 +72,7 @@ const RUNGS = [
 ] as const;
 const goal: TreeFarmGoal = {
   treesShipped: 180,
+  claimsCloseAt: new Date('2027-01-08T00:00:00Z'),
   milestones: RUNGS.map(([name, at], i) => ({
     id: `m${i + 1}`,
     at,
@@ -91,10 +92,10 @@ const myRanks: TreeFarmMyRanks = {
   trees: { rank: 9, count: 2 },
 };
 
-const board = (label: string): TreeFarmLeaderboard => ({
-  rows: Array.from({ length: 5 }, (_, i) => ({
+const board = (label: string, limit: number): TreeFarmLeaderboard => ({
+  rows: Array.from({ length: limit }, (_, i) => ({
     rank: i + 1,
-    count: 40 - i * 6,
+    count: 200 - i * 2,
     user: { id: i + 1, username: `${label}${i + 1}`, image: null } as never,
   })),
   updatedAt: new Date(),
@@ -130,10 +131,10 @@ export const useTreeFarmLine = () => ({ data: line, isLoading: false });
 export const useTreeFarmGoal = () => ({ data: goal, isLoading: false });
 export const useTreeFarmMyMilestones = () => ({ data: myMilestones, isLoading: false });
 export const useTreeFarmMyRanks = () => ({ data: myRanks, isLoading: false });
-export const useTreeFarmMine = () => ({ data: mine, isLoading: false });
+export const useTreeFarmMine = (_enabled = true) => ({ data: mine, isLoading: false });
 export const useTreeFarmStarters = () => ({ data: starters, isLoading: false });
-export const useTreeFarmLeaderboard = (b: TreeFarmBoard) => ({
-  data: board(b === 'ornaments' ? 'hanger' : 'helper'),
+export const useTreeFarmLeaderboard = (b: TreeFarmBoard, limit = 10) => ({
+  data: board(b === 'ornaments' ? 'hanger' : 'helper', limit),
   isLoading: false,
 });
 
