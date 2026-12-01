@@ -129,7 +129,7 @@ func TestServeV1ModelsListKeyNoneWithSession(t *testing.T) {
 // withoutCredential leaves the session read only the cookies: the Authorization header and every
 // `token` query value removed, the other pairs kept as sent.
 func TestWithoutCredential(t *testing.T) {
-	r := httptest.NewRequest(http.MethodGet, "/api/v1/models?limit=2&token=&tok%65n=k-full&sort=Newest&token=k-read", nil)
+	r := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/v1/models?limit=2&token=&tok%65n=k-full&sort=Newest&token=k-read", nil)
 	r.Header.Set("Authorization", "Bearer")
 	r.Header.Set("Cookie", "civ-token=x")
 	got := withoutCredential(r.Clone(r.Context()))
