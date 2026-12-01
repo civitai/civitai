@@ -1710,7 +1710,7 @@ const REPORT_BUCKET_SQL: Record<TransactionsReportWindow, string> = {
 //
 // Cheap conditions first, so ClickHouse's short-circuit evaluation of AND can skip parsing `details` on
 // every credit that is not a positive refund. Debits never reach it.
-export const REPORT_WORKFLOW_REFUND_SQL = `(${clickhouseTransactionTypePredicate(
+const REPORT_WORKFLOW_REFUND_SQL = `(${clickhouseTransactionTypePredicate(
   WORKFLOW_REFUND_TYPE
 )} AND amount > 0 AND JSONType(details, '${WORKFLOW_ID_DETAILS_KEY}') = 'String' AND JSONExtractString(details, '${WORKFLOW_ID_DETAILS_KEY}') != '')`;
 

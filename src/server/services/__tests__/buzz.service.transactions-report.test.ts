@@ -43,7 +43,7 @@ vi.mock('~/server/clickhouse/client', async (importOriginal) => ({
   },
 }));
 
-import { REPORT_WORKFLOW_REFUND_SQL, getTransactionsReport } from '~/server/services/buzz.service';
+import { getTransactionsReport } from '~/server/services/buzz.service';
 
 const USER = 990100030;
 
@@ -292,20 +292,21 @@ describe('getTransactionsReport', () => {
 
 // ── A workflow's refund is netted against spending ───────────────────────────
 // Every model step of an App Assistant run is its own workflow: a Generation charge naming
-// details.workflowId, then a Refund of the unused part naming the same workflow. Counting the refund as
-// "gained" and the charge as "spent" inflated both series by the refund.
-// A workflow refund is netted against spending per bucket:
+// details.workflowId, then a Refund naming the same workflow. A workflow refund is netted against
+// spending per bucket:
 //   spent = max(0, debits - workflowRefunds), gained = otherCredits + max(0, workflowRefunds - debits)
 
 describe('getTransactionsReport workflow refund netting', () => {
-  // The one SQL-shape pin: credits are read once and split by the shared predicate, and debits never
-  // parse details.
+  // The one SQL-shape pin: credits are read once and split by the workflow-refund predicate, and
+  // debits never parse details. The predicate is a literal, not the production constant, so dropping
+  // any of its conditions fails here: every refund spelling, a positive amount, and a workflowId that
+  // is a non-empty STRING (JSONExtractString alone reads a numeric id as '123').
   it('splits credits into workflow refunds and other credits in one read', async () => {
     await getTransactionsReport({ userId: USER, window: 'day', accountType: 'yellow' });
 
     const { gained, spent } = branches(sqlOf());
     expect(gained).toContain(
-      `${REPORT_WORKFLOW_REFUND_SQL} AS workflowRefund,\n` +
+      "(type IN ('refund','7','unknown_7') AND amount > 0 AND JSONType(details, 'workflowId') = 'String' AND JSONExtractString(details, 'workflowId') != '') AS workflowRefund,\n" +
         '        if(workflowRefund, 0, amount) AS other, if(workflowRefund, amount, 0) AS refunds'
     );
     expect(sqlOf().match(/FROM buzzTransactions/g)).toHaveLength(2);
