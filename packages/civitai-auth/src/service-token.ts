@@ -147,7 +147,8 @@ export function createServiceTokenSource(
       }
       if (current && at - current.mintedAt < current.lifetimeMs / 3) return current.token;
       if (current && servable(at)) {
-        // A failed background refresh leaves the current token in use; a later call retries.
+        // A failed background refresh leaves the current token in use; a later call retries once the
+        // mint backoff has passed.
         startMint().catch((error: unknown) => {
           if (refreshErrorReported) return;
           refreshErrorReported = true;
