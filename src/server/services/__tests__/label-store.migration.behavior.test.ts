@@ -375,7 +375,7 @@ describe('durability', () => {
   // Deliberate: the labels and consensus are kept, but the example leaves training_examples, because a
   // deleted row's minor and real-person flags can no longer be read (20271231180000_label_store_image_flags).
   // Do not restore the example without a stored flag to read in the row's place.
-  it('labels and their consensus outlive the image; its training example does not', async () => {
+  it('labels and their consensus still outlive the image in storage; only trainability needs a live, unflagged row', async () => {
     for (const m of MODS) await vote(m, false);
     await db.pg.query(`DELETE FROM "Image" WHERE "id" = $1`, [IMAGE]);
 
