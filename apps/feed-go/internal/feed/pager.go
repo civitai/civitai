@@ -109,6 +109,11 @@ func (s *indexSource) Posts(ctx context.Context, postIDs []int, limit int) ([]Im
 // serve answers one getAllImagesIndex call, or falls back where Node answers with an error (or with
 // something this service cannot reproduce).
 func (s *indexSource) serve(ctx context.Context, q feedsvc.Query) ([]Image, Cursor, error) {
+	if q.NewCreators && len(q.NewCreatorUserIDs) == 0 {
+		// serveFromFeed, before it maps the input: an unpopulated new-creators board is an empty feed,
+		// whatever else the request says (its cursor included).
+		return nil, Cursor{}, nil
+	}
 	query, refusal := feedsvc.Map(q)
 	if refusal != nil {
 		if refusal.Rejected {

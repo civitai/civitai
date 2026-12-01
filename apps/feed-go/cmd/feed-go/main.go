@@ -661,6 +661,8 @@ func run(log *slog.Logger) error {
 		Models: sources,
 		// The gallery's creator scope resolves a `username` on the replica (FEED_GO_GALLERY_SERVE_INPUT_USER).
 		Usernames: sources,
+		// The gallery's `newCreators` reads the boards' cached entries, read-only (FEED_GO_GALLERY_SERVE_FILTER_KEYS).
+		NewCreators: &feed.NewCreatorBoards{Cache: cache, Prefix: cfg.CacheKeyPrefix},
 		// A gallery-settings miss rebuilt as Node does (FEED_GO_GALLERY_SERVE_GALLERY_SETTINGS_MISS).
 		GalleryHolds: sources,
 		Config: feed.Config{

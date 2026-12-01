@@ -8,6 +8,7 @@ import (
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
+	"github.com/civitai/civitai/apps/feed-go/internal/testkit"
 )
 
 var filtersOn = GalleryPorts{FilterKeys: true, Creator: true}
@@ -155,5 +156,36 @@ func TestServeGalleryBaseModels(t *testing.T) {
 	_, _ = Serve(context.Background(), &Deps{DB: db, Now: func() time.Time { return time.Unix(0, 0) }}, Request{Input: in})
 	if len(db.sql) != 1 || !strings.Contains(db.sql[0], `mv."baseModel" = ANY(`) {
 		t.Fatalf("page SQL %v: want the base-model clause", db.sql)
+	}
+}
+
+// `newCreators`: the request's board on the feed query (its ids as `userIds`); an empty board is an
+// empty feed page with no feed call; no board reader configured falls back.
+func TestServeGalleryNewCreators(t *testing.T) {
+	now := time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC)
+	serve := func(board []any, configured bool) ([]string, error) {
+		t.Helper()
+		cache := testkit.NewRedis()
+		cache.SetString(NewCreatorsKey+":images-new", packedBoard(board, float64(now.UnixMilli())))
+		feed := &fakeFeed{answers: map[string]feedsvc.Answer{}}
+		d := &Deps{Feed: feed, Config: Config{ImageIndexFeed: true}, Now: func() time.Time { return now }}
+		if configured {
+			d.NewCreators = &NewCreatorBoards{Cache: cache, Now: func() time.Time { return now }}
+		}
+		in, err := ParseGallery(parseObj(t, `{"model3dId":5,"limit":10,"newCreators":true}`), filtersOn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = Serve(context.Background(), d, Request{Input: in})
+		return feed.queries, err
+	}
+	if queries, err := serve([]any{2118911, 2118912}, true); fallback.Reason(err) != "feed-status" || len(queries) != 1 || !strings.Contains(queries[0], "&userIds=2118911%2C2118912&") {
+		t.Fatalf("board: err %v, queries %v; want one call carrying the board's userIds", err, queries)
+	}
+	if queries, err := serve([]any{}, true); err != nil || len(queries) != 0 {
+		t.Fatalf("empty board: err %v, queries %v; want an empty page and no feed call", err, queries)
+	}
+	if queries, err := serve([]any{2118911}, false); fallback.Reason(err) != "new-creators-unconfigured" || len(queries) != 0 {
+		t.Fatalf("no reader: err %v, queries %v", err, queries)
 	}
 }

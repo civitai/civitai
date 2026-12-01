@@ -85,6 +85,9 @@ type Deps struct {
 	// Usernames resolves a `username` (the creator scope); nil = not configured (a request naming a
 	// creator by username falls back).
 	Usernames UsernameLookup
+	// NewCreators reads the "new & upcoming" boards (`newCreators`); nil = not configured (a request
+	// with `newCreators: true` falls back).
+	NewCreators *NewCreatorBoards
 	// GalleryHolds rebuilds a gallery-settings miss (Config.Gallery.SettingsMiss): with the
 	// `gallery-settings` write-back on it writes the whole entry, as Node does, which is then read;
 	// otherwise only its hold is known. nil = not configured (a miss falls back).
@@ -232,7 +235,12 @@ func stripBlockedTags(ctx context.Context, blocked *BlockedTags, tags []int) (ke
 // ResolveAddonFilters is those two steps for one getAllImages call at browsingLevel: Node runs them
 // on a copy of the input for every call, so each call resolves the addons at its own level.
 func ResolveAddonFilters(in *Input, addons []browsing.Addon, browsingLevel int, isModerator bool) AddonFilters {
-	resolved := browsing.ResolveAddons(addons, AddonLevel(browsingLevel), isModerator, "")
+	// enforceBlockedBrowsingTags' `scope: input.newCreators ? 'newCreators' : undefined`.
+	scope := ""
+	if in.Filters.NewCreators {
+		scope = "newCreators"
+	}
+	resolved := browsing.ResolveAddons(addons, AddonLevel(browsingLevel), isModerator, scope)
 	// In the order Node's input holds them: as sent, then (when any) the addons' tags unioned in by a
 	// Set, then the challenge tag unioned in. The feed-service query sends this list as is.
 	excluded := append([]int(nil), in.ExcludedTagIDs...)
@@ -422,6 +430,18 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 		creatorID = id
 	}
 
+	// `newCreators`: the board of the request's color, read once for the feed query and every
+	// getAllImages call (each reads the same cache entry in Node).
+	var board []int
+	if in.Filters.NewCreators {
+		if d.NewCreators == nil {
+			return nil, fallback.New("new-creators-unconfigured")
+		}
+		var err error
+		if board, err = d.NewCreators.UserIDs(ctx, NewCreatorBoardID(req.BoardColor)); err != nil {
+			return nil, err
+		}
+	}
 	q := ImagesQuery{
 		Limit:          int(math.Ceil(float64(in.Limit) * 2)), // overscan, so posts can be merged
 		Sort:           in.Sort,
@@ -463,11 +483,13 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 		TargetUserID: creatorID,
 		// And the filter store's keys: `pending`, `notPublished` where getAllImages honours it
 		// (canRequestUnpublished), a moderator's `poiOnly` / `minorOnly`.
-		Pending:      in.Filters.Pending,
-		NotPublished: in.Filters.NotPublished && (viewer.IsModerator || (viewer.ID != 0 && creatorID == viewer.ID)),
-		PoiOnly:      in.Filters.PoiOnly,
-		MinorOnly:    in.Filters.MinorOnly,
-		BaseModels:   in.Filters.BaseModels,
+		Pending:           in.Filters.Pending,
+		NotPublished:      in.Filters.NotPublished && (viewer.IsModerator || (viewer.ID != 0 && creatorID == viewer.ID)),
+		PoiOnly:           in.Filters.PoiOnly,
+		MinorOnly:         in.Filters.MinorOnly,
+		BaseModels:        in.Filters.BaseModels,
+		NewCreators:       in.Filters.NewCreators,
+		NewCreatorUserIDs: board,
 	}
 
 	overscan := int(math.Ceil(float64(in.Limit) * 2)) // so posts can be merged
@@ -515,9 +537,11 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 				IDs:    hiddenIDs,
 				UserID: creatorID,
 				// The mapper refuses `pending` (flag:pending) and reads `notPublished` as sent.
-				Pending:      in.Filters.Pending,
-				NotPublished: in.Filters.NotPublished,
-				BaseModels:   in.Filters.BaseModels,
+				Pending:           in.Filters.Pending,
+				NotPublished:      in.Filters.NotPublished,
+				BaseModels:        in.Filters.BaseModels,
+				NewCreators:       in.Filters.NewCreators,
+				NewCreatorUserIDs: board,
 			},
 			hydrate: func(ctx context.Context, ids, postIDs []int) ([]Image, error) {
 				h := hq

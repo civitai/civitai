@@ -206,10 +206,14 @@ type GalleryFilters struct {
 	// on every getAllImages call only images with a resource of those base models
 	// (ImagesQuery.BaseModels), and the feed query's non-empty names (`baseModels`).
 	BaseModels []string
+	// NewCreators is `newCreators` (z.boolean()): only the creators on the request's "new & upcoming"
+	// board, on every getAllImages call and the feed query, with the addons resolved under the
+	// `newCreators` scope (enforceBlockedBrowsingTags); an empty board is an empty feed page.
+	NewCreators bool
 }
 
 // galleryFilterKeys are the keys GalleryPorts.FilterKeys lifts from the unsupported list.
-var galleryFilterKeys = []string{"followed", "notPublished", "pending", "poiOnly", "minorOnly", "baseModels"}
+var galleryFilterKeys = []string{"followed", "notPublished", "pending", "poiOnly", "minorOnly", "baseModels", "newCreators"}
 
 // galleryLegacyKeys are keys outside getInfiniteImagesSchema that clients the site does not ship send
 // to the gallery (the fallback log names them under `input-unknown-key`; nothing in src sends them):
@@ -318,7 +322,7 @@ func parseGalleryFilters(m map[string]any, f *GalleryFilters) error {
 		}
 		f.BaseModels = names
 	}
-	for key, dst := range map[string]*bool{"followed": &f.Followed, "pending": &f.Pending, "poiOnly": &f.PoiOnly, "minorOnly": &f.MinorOnly} {
+	for key, dst := range map[string]*bool{"followed": &f.Followed, "pending": &f.Pending, "poiOnly": &f.PoiOnly, "minorOnly": &f.MinorOnly, "newCreators": &f.NewCreators} {
 		v, ok := m[key]
 		if !ok {
 			continue
