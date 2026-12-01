@@ -7,6 +7,8 @@ import { useFeedSearchQuery } from '~/components/Filters/FeedSearchInput';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { ToolsInfinite } from '~/components/Tool/ToolsInfinite';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { ToolFeedFilters } from '~/components/Filters/FeedFilters/ToolFeedFilters';
+import { SubNav2 } from '~/components/AppLayout/SubNav';
 
 export const getServerSideProps = createServerSideProps({
   useSession: true,
@@ -41,4 +43,8 @@ function ToolsPage() {
   );
 }
 
-export default Page(ToolsPage, { InnerLayout: FeedLayout, announcements: true });
+export default Page(ToolsPage, {
+  InnerLayout: FeedLayout,
+  announcements: true,
+  subNav: <SubNav2 filters={<ToolFeedFilters ml="auto" />} />,
+});
