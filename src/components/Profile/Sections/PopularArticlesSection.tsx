@@ -9,11 +9,14 @@ import { Button, Text } from '@mantine/core';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { ShowcaseGrid } from '~/components/Profile/Sections/ShowcaseGrid';
 import { useInViewDynamic } from '~/components/IntersectionObserver/IntersectionObserverProvider';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import classes from '~/components/Profile/ProfileSection.module.css';
 
 const MAX_ARTICLES_DISPLAY = 32;
 export const PopularArticlesSection = ({ user }: ProfileSectionProps) => {
   const [ref, inView] = useInViewDynamic({ id: 'profile-article-section' });
+  // Two rows like the other shelves, so a half-width pair lines up in the redesign's panels.
+  const rows = useFeatureFlags().profileRedesign ? 2 : 1;
   const { articles: _articles, isLoading } = useQueryArticles(
     {
       limit: MAX_ARTICLES_DISPLAY + 1,
@@ -38,13 +41,13 @@ export const PopularArticlesSection = ({ user }: ProfileSectionProps) => {
       style={
         {
           '--count': articles.length,
-          '--row-count': 1,
+          '--row-count': rows,
         } as React.CSSProperties
       }
     >
       {inView &&
         (isLoading ? (
-          <ProfileSectionPreview />
+          <ProfileSectionPreview rowCount={rows} />
         ) : (
           <ProfileSection
             title="Most popular articles"
@@ -66,7 +69,7 @@ export const PopularArticlesSection = ({ user }: ProfileSectionProps) => {
               </Link>
             }
           >
-            <ShowcaseGrid itemCount={articles.length} rows={1}>
+            <ShowcaseGrid itemCount={articles.length} rows={rows}>
               {articles.map((article) => (
                 <ArticleCard data={article} aspectRatio="square" key={article.id} />
               ))}
