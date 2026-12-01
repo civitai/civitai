@@ -35,7 +35,6 @@ const shadow = createFeedGoShadow({
   config: {
     url: undefined,
     v1ImagesUrl: undefined,
-    infiniteUrl: undefined,
     modelGetAllUrl: undefined,
     modelAssociatedUrl: undefined,
     v1ModelsUrl: undefined,
@@ -45,7 +44,6 @@ const shadow = createFeedGoShadow({
     maxInFlight: 4,
     maxPerSecond: 1000,
     probeUrl: undefined,
-    probeInfiniteUrl: undefined,
     probeModelGetAllUrl: undefined,
     probeRate: 0,
   },

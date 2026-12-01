@@ -65,11 +65,11 @@ vi.mock('~/server/services/promotion.service', () => ({
   getSponsoredGalleryPost: async () => undefined,
 }));
 
-const {
-  getInfiniteImagesHandler,
-  getImagesAsPostsInfiniteHandler,
-  getImagesForModelVersionHandler,
-} = await import('~/server/controllers/image.controller');
+// image.getInfinite's surfaces went with its Node implementation: the Go feed service answers it and
+// its gallery-gate tests cover the withhold (apps/feed-go DESIGN.md §14.1 step 4, §14.2.2).
+const { getImagesAsPostsInfiniteHandler, getImagesForModelVersionHandler } = await import(
+  '~/server/controllers/image.controller'
+);
 const { getPostsInfiniteHandler } = await import('~/server/controllers/post.controller');
 const { isModelGalleryWithheld } = await import('~/server/services/model.service');
 
@@ -97,47 +97,6 @@ const feedInput = (selector: object) =>
   ({ limit: 10, include: [], browsingLevel: allBrowsingLevelsFlag, ...selector } as never);
 
 const surfaces = [
-  [
-    'image.getInfinite by version',
-    (user?: User, subject?: unknown, versionId = 10) =>
-      getInfiniteImagesHandler({
-        input: feedInput({ modelVersionId: versionId }),
-        ctx: ctx(user, subject),
-      }).then((result) => result.items),
-  ],
-  [
-    'image.getInfinite by model',
-    (user?: User, subject?: unknown, versionId = 10) =>
-      getInfiniteImagesHandler({
-        input: feedInput({ modelId: versionId / 10 }),
-        ctx: ctx(user, subject),
-      }).then((result) => result.items),
-  ],
-  // Post 100 is on version 10 and post 200 on version 20; review n is of version 10n.
-  [
-    'image.getInfinite by post',
-    (user?: User, subject?: unknown, versionId = 10) =>
-      getInfiniteImagesHandler({
-        input: feedInput({ postId: versionId * 10 }),
-        ctx: ctx(user, subject),
-      }).then((result) => result.items),
-  ],
-  [
-    'image.getInfinite by a page of posts',
-    (user?: User, subject?: unknown, versionId = 10) =>
-      getInfiniteImagesHandler({
-        input: feedInput({ postIds: [versionId * 10] }),
-        ctx: ctx(user, subject),
-      }).then((result) => result.items),
-  ],
-  [
-    'image.getInfinite by review',
-    (user?: User, subject?: unknown, versionId = 10) =>
-      getInfiniteImagesHandler({
-        input: feedInput({ reviewId: versionId / 10 }),
-        ctx: ctx(user, subject),
-      }).then((result) => result.items),
-  ],
   [
     'image.getImagesAsPostsInfinite',
     (user?: User, subject?: unknown, versionId = 10) =>
@@ -217,17 +176,6 @@ beforeEach(() => {
   }) => ({ modelVersionId: where.id * 10 })) as never);
 });
 
-describe('image.getInfinite by a single selector that cannot be resolved', () => {
-  it('serves another user no images of a post not yet found', async () => {
-    dbMock.dbRead.post.findMany.mockResolvedValue([] as never);
-    const { items } = await getInfiniteImagesHandler({
-      input: feedInput({ postId: 300 }),
-      ctx: ctx({ id: 99 }),
-    });
-    expect(items).toEqual([]);
-  });
-});
-
 describe.each(surfaces)('%s on a taken-down model', (_name, run) => {
   it.each([
     ['a signed-out visitor', undefined, undefined],
@@ -273,22 +221,8 @@ describe.each(surfaces)('%s on a model restricted to its owner', (_name, run) =>
 
 describe("the author of a post on another's owner-only model", () => {
   const author = { id: AUTHOR };
-  const postSurfaces = ['image.getInfinite by post', 'image.getInfinite by a page of posts'];
-  const byPost = (name: string) => postSurfaces.includes(name);
 
-  it('names surfaces that exist', () => {
-    const names: string[] = surfaces.map(([name]) => name);
-    expect(postSurfaces.every((name) => names.includes(name))).toBe(true);
-  });
-  it.each(surfaces.filter(([name]) => byPost(name)))(
-    '%s serves the author its images, and nobody else',
-    async (_name, run) => {
-      expect(await run(author, undefined, 30)).not.toEqual([]);
-      expect(await run({ id: 99 }, undefined, 30)).toEqual([]);
-    }
-  );
-
-  it.each(surfaces.filter(([name]) => !byPost(name)))(
+  it.each(surfaces)(
     "%s still withholds the model's gallery from the author",
     async (_name, run) => {
       expect(await run(author, undefined, 30)).toEqual([]);
@@ -315,16 +249,6 @@ describe("the author of a post on another's owner-only model", () => {
 describe('a request listing posts, some withheld from the viewer', () => {
   type Page = { postIds?: number[]; cursor?: number };
   const listSurfaces = [
-    [
-      'image.getInfinite',
-      async (postIds: number[], user?: User, subject?: unknown, cursor?: number) => {
-        await getInfiniteImagesHandler({
-          input: feedInput({ postIds, cursor }),
-          ctx: ctx(user, subject),
-        });
-        return (fetches.mock.calls as unknown as [Page][]).map(([q]) => q);
-      },
-    ],
     [
       'image.getImagesAsPostsInfinite',
       async (postIds: number[], user?: User, subject?: unknown, cursor?: number) => {
@@ -415,14 +339,6 @@ describe('a request listing posts, some withheld from the viewer', () => {
       const queries = await run(postIds, stranger);
       expect(queries.map((q) => q.postIds)).toEqual([[200]]);
     });
-  });
-
-  it('still withholds the whole request when it also names a withheld model', async () => {
-    await getInfiniteImagesHandler({
-      input: feedInput({ modelId: 1, postIds: [200] }),
-      ctx: ctx(stranger),
-    });
-    expect(fetches).not.toHaveBeenCalled();
   });
 });
 

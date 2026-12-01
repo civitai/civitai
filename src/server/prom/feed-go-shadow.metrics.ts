@@ -51,11 +51,13 @@ export const FEED_GO_SHADOW_OUTCOMES = [
 
 export type FeedGoShadowOutcome = (typeof FEED_GO_SHADOW_OUTCOMES)[number];
 
-/** The mirrored routes, as feed-go labels them (`feed_endpoint` on its feed_go_* series too). */
+/**
+ * The mirrored routes, as feed-go labels them (`feed_endpoint` on its feed_go_* series too). Not
+ * `infinite` (image.getInfinite): its Node implementation is deleted, so there is nothing to mirror.
+ */
 export const FEED_GO_SHADOW_ENDPOINTS = [
   'as-posts',
   'v1-images',
-  'infinite',
   'model-getall',
   'v1-models',
   'v1-models-id',
@@ -74,8 +76,8 @@ const feedGoShadowCounter = registerInstrumentationMetric(
       help:
         'Sampled requests mirrored to the feed-go shadow comparator, by outcome and endpoint ' +
         '(as-posts: image.getImagesAsPostsInfinite, flag feed-go-shadow; v1-images: GET ' +
-        '/api/v1/images, flag feed-go-shadow-v1-images; infinite: image.getInfinite, flag ' +
-        'feed-go-shadow-infinite; model-getall: model.getAll, flag feed-go-shadow-model-getall; ' +
+        '/api/v1/images, flag feed-go-shadow-v1-images; model-getall: model.getAll, flag ' +
+        'feed-go-shadow-model-getall; ' +
         'v1-models / v1-models-id: GET /api/v1/models and /api/v1/models/[id], flag ' +
         'feed-go-shadow-v1-models; model-associated: model.getAssociatedResourcesCardData, flag ' +
         'feed-go-shadow-model-associated; site-search: POST /api/search/*, flag ' +
@@ -148,7 +150,7 @@ const feedGoProbeCounter = registerInstrumentationMetric(
 );
 
 try {
-  for (const endpoint of ['as-posts', 'infinite', 'model-getall', 'v1-images'] as const) {
+  for (const endpoint of ['as-posts', 'model-getall', 'v1-images'] as const) {
     for (const outcome of FEED_GO_PROBE_OUTCOMES) {
       feedGoProbeCounter.inc({ outcome, feed_endpoint: endpoint }, 0);
     }

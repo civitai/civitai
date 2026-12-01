@@ -2,12 +2,12 @@ import { pickSessionCookies } from '~/server/utils/session-cookies';
 
 /**
  * The request headers feed-go's answer depends on, as every caller of its internal listener forwards
- * them: the shadow sampler and the Go-first probe (`feed-go-shadow.ts`), and the SSR prefetch
- * (`feed-go-ssr-prefetch.ts`). One list, so the two cannot drift apart: a sample and a served answer
- * describe the same viewer the same way.
+ * them: the shadow sampler and the Go-first probe (`feed-go-shadow.ts`), and the thin forwarder
+ * (`feed-go-forwarder.ts`, which sends these and more to the public route). One list, so they cannot
+ * drift apart: a sample and a forwarded call describe the same viewer the same way.
  *
- * Its own module, free of `prom-client`, so a page's getServerSideProps can import it without pulling
- * the metrics registry into the page's client test graph.
+ * Its own module, free of `prom-client`, so a module a page imports can use it without pulling the
+ * metrics registry into the page's client test graph.
  *
  * 🔴 The forwarded session cookie is a bearer credential: it may only be sent to feed-go's in-cluster
  * internal listener (`FEED_GO_SHADOW_URL`), never to a public hostname.

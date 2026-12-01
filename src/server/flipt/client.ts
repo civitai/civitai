@@ -325,25 +325,16 @@ export enum FLIPT_FEATURE_FLAGS {
   // per 5s per process; shares FEED_GO_SHADOW_URL and the rate / in-flight / per-second knobs with
   // FEED_GO_SHADOW. See `src/server/trpc/feed-go-shadow.ts`.
   FEED_GO_SHADOW_V1_IMAGES = 'feed-go-shadow-v1-images',
-  // Mirror sampled `image.getInfinite` requests (raw input, the headers the answer depends on,
-  // Node's superjson envelope) to feed-go's `/internal/shadow/image.getInfinite`. Its own flag so
-  // this procedure is enabled separately; shares FEED_GO_SHADOW_URL, the sample rate and the
-  // in-flight cap with FEED_GO_SHADOW, with its own per-second bucket. Default OFF.
-  // See `src/server/trpc/feed-go-shadow.ts`.
+  // NO READER: mirrored image.getInfinite, whose Node implementation is deleted (the Go feed service
+  // computes it; the procedure forwards there). Declared only because ports/manifest.json still names
+  // it as that port's shadow flag; the sign-off edit that moves the port to `go-only` removes this
+  // entry with it. Turning it on does nothing.
   FEED_GO_SHADOW_INFINITE = 'feed-go-shadow-infinite',
   // Mirror sampled `model.getAll` requests (raw input, the headers the answer depends on, Node's
   // superjson envelope) to feed-go's `/internal/shadow/model.getAll`. Its own flag so this procedure
   // is enabled separately; shares FEED_GO_SHADOW_URL, the sample rate and the in-flight cap with
   // FEED_GO_SHADOW, with its own per-second bucket. Default OFF. See `src/server/trpc/feed-go-shadow.ts`.
   FEED_GO_SHADOW_MODEL_GET_ALL = 'feed-go-shadow-model-getall',
-  // The model and post pages' getServerSideProps ask feed-go's internal SSR serve endpoint for
-  // their `image.getInfinite` prefetch and seed the dehydrated state with its answer, running Node's
-  // resolver only when feed-go hands the request back, times out or fails. DEFAULT-OFF: `isFliptSync`
-  // returns null for an unknown flag or an uninitialized client, which keeps Node's resolver.
-  // Evaluated per request (user id, or one of a fixed set of anonymous buckets) so a percentage
-  // rollout splits traffic; the only serving gate (also needs FEED_GO_SHADOW_URL on the pool).
-  // See `src/server/trpc/feed-go-ssr-prefetch.ts`.
-  FEED_GO_SSR_PREFETCH_INFINITE = 'feed-go-ssr-prefetch-infinite',
   // The store grid's and the public REST list's reads of the app store's listings read model
   // (app-index-go `GET /listings`). Variant: `shadow` (serve the database, compare off the response
   // path) | `serve` (serve the read model where it can answer, the database otherwise); any other

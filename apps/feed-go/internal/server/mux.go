@@ -81,9 +81,8 @@ func publicRoutes(s *Server) []publicRoute {
 	return routes
 }
 
-// InternalMux is the internal listener's routes: metrics, liveness (/healthz), readiness (/readyz), the shadow endpoints, the Go-first
-// probe endpoint (`/internal/probe/<procedure>`), the SSR serve endpoint
-// (`/internal/serve/image.getInfinite`, ssr_serve.go), the heap-threshold dump's
+// InternalMux is the internal listener's routes: metrics, liveness (/healthz), readiness (/readyz), the shadow endpoints (every
+// mirrored route but image.getInfinite), the Go-first probe endpoint (`/internal/probe/<procedure>`), the heap-threshold dump's
 // `/debug/heapdump/latest[/goroutine]` when Server.HeapDump is set (FEED_GO_HEAP_DUMP), and — only when
 // withPprof (FEED_GO_PPROF) — the net/http/pprof handlers under /debug/pprof/, so a CPU profile can be
 // pulled through a port-forward (`/debug/pprof/profile?seconds=30`).
@@ -109,14 +108,16 @@ func InternalMux(s *Server, metrics http.Handler, withPprof bool) *http.ServeMux
 	mux.HandleFunc("/internal/shadow"+V1ImagesPath, s.ShadowV1Handler)
 	mux.HandleFunc("/internal/shadow"+V1ModelsPath, s.ShadowV1ModelsHandler)
 	mux.HandleFunc("/internal/shadow"+V1ModelsPath+"/id", s.ShadowV1ModelsIDHandler)
-	mux.HandleFunc("/internal/shadow/"+ProcedureInfinite, s.ShadowInfiniteHandler)
+	// No shadow endpoint for image.getInfinite (ProcedureInfinite): the Node app's implementation is
+	// deleted, so it has no answer to post here. ShadowInfiniteHandler stays: the golden and port
+	// tests drive it with Node's recorded answers.
 	mux.HandleFunc("/internal/shadow/"+ProcedureModelGetAll, s.ShadowModelGetAllHandler)
 	mux.HandleFunc("/internal/shadow/"+ProcedureAssociated, s.ShadowAssociatedHandler)
 	mux.HandleFunc("/internal/shadow"+SearchPath, s.ShadowSearchHandler)
 	mux.HandleFunc(ProbePathPrefix, s.ProbeHandler)
-	// The SSR serve endpoint (ssr_serve.go). No switch of its own: nothing calls it unless the Node app
-	// opts in, and the app's flag is the kill switch.
-	mux.HandleFunc(SSRServePathPrefix+ProcedureInfinite, s.SSRServeInfiniteHandler)
+	// No SSR serve endpoint (`/internal/serve/image.getInfinite`, ssr_serve.go) any more: the Node app's
+	// image.getInfinite procedure forwards to the public route, which answers a page's in-process
+	// prefetch too, so the app no longer calls it. SSRServeInfiniteHandler stays for its tests.
 	return withPprofRoutes(mux, withPprof)
 }
 

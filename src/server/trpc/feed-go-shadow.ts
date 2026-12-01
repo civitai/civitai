@@ -30,8 +30,6 @@ import { isFeedGoParityReplay } from '~/server/trpc/feed-go-parity-replay';
  *
  * - `image.getImagesAsPostsInfinite` (tRPC; flag `feed-go-shadow`): the raw `input` and the
  *   superjson envelope the transformer wrote, captured in an AsyncLocalStorage scope;
- * - `image.getInfinite` (tRPC; flag `feed-go-shadow-infinite`): the same capture, posted to its
- *   own compare path (`feed_endpoint="infinite"`);
  * - `model.getAll` (tRPC; flag `feed-go-shadow-model-getall`): the same capture, posted to its own
  *   compare path (`feed_endpoint="model-getall"`);
  * - `model.getAssociatedResourcesCardData` (tRPC; flag `feed-go-shadow-model-associated`): the same
@@ -46,8 +44,7 @@ import { isFeedGoParityReplay } from '~/server/trpc/feed-go-parity-replay';
  *   `?token=`) is mirrored with a description of it in place of the key
  *   (`feed-go-shadow-credential.ts`: the key's `generateSecretHash`, never the key). The list never.
  *   Corpus-only samples (`FEED_GO_SHADOW_CORPUS_ONLY_RATE`, default 0: off; feed-go DESIGN.md §19.6
- *   T4): a further fraction of the `[id]` requests that would be `skipped_credential`, and of the
- *   sampled credentialed `image.getInfinite` requests (in place of their shadow sample), is posted
+ *   T4): a further fraction of the `[id]` requests that would be `skipped_credential` is posted
  *   with the credential taken out (`corpusOnly`), for feed-go's eval capture only. See `corpusOnly`.
  * - `POST /api/search/*` (flag `feed-go-shadow-site-search`): the request's JSON body, the search
  *   call Node made and the backend's 200 body (both captured by the site-search service), and the
@@ -76,6 +73,11 @@ import { isFeedGoParityReplay } from '~/server/trpc/feed-go-parity-replay';
  * 🔴 The forwarded session cookie is a bearer credential: `FEED_GO_SHADOW_URL` must be an
  * in-cluster address, never a public hostname.
  *
+ * `image.getInfinite` is not mirrored, not probed, and has no corpus-only or page-prefetch sample: its
+ * Node implementation is deleted (the procedure forwards to the Go feed service,
+ * feed-go-forwarder.ts), so there is no Node answer to compare and no Node compute for a probe to run
+ * ahead of.
+ *
  * Go-first probe (flag `feed-go-gofirst-probe`, default off; feed-go DESIGN.md "Go-first probe"):
  * for a sampled `image.getImagesAsPostsInfinite` request, at the START of the request — before the
  * handler computes the page and fills the per-entity caches — the route posts the input, the same
@@ -85,8 +87,8 @@ import { isFeedGoParityReplay } from '~/server/trpc/feed-go-parity-replay';
  * Fire-and-forget: the POST is started before the handler and never awaited. It runs only for a
  * request the shadow sampler already sampled (so it is inside that sample's per-second token), for
  * a further `FEED_GO_GOFIRST_PROBE_SAMPLE_RATE` fraction of them (default 0: off), takes its own
- * slot under the shared in-flight cap, and has the shadow timeout. `image.getInfinite` and
- * `model.getAll` are probed the same way; `GET /api/v1/images` too, at
+ * slot under the shared in-flight cap, and has the shadow timeout. `model.getAll` is probed the same
+ * way; `GET /api/v1/images` too, at
  * `/internal/probe/api/v1/images` with its raw query as `input` and its `path`, at its own rate
  * (`FEED_GO_GOFIRST_PROBE_V1_IMAGES_SAMPLE_RATE`, default 0: off), started where the route decides
  * its sample (after the cheap rejects and the bulkhead slot, before the gallery gates and the search).
@@ -94,9 +96,6 @@ import { isFeedGoParityReplay } from '~/server/trpc/feed-go-parity-replay';
 
 export const FEED_GO_SHADOW_PROCEDURE = 'image.getImagesAsPostsInfinite';
 export const FEED_GO_SHADOW_PATH = `/internal/shadow/${FEED_GO_SHADOW_PROCEDURE}`;
-/** The second tRPC procedure mirrored under its own flag, and feed-go's compare path for it. */
-export const FEED_GO_SHADOW_INFINITE_PROCEDURE = 'image.getInfinite';
-export const FEED_GO_SHADOW_INFINITE_PATH = `/internal/shadow/${FEED_GO_SHADOW_INFINITE_PROCEDURE}`;
 /** The REST route mirrored under its own flag, and feed-go's compare path for it. */
 export const FEED_GO_SHADOW_V1_IMAGES_ROUTE = '/api/v1/images';
 export const FEED_GO_SHADOW_V1_IMAGES_PATH = `/internal/shadow${FEED_GO_SHADOW_V1_IMAGES_ROUTE}`;
@@ -115,8 +114,6 @@ export const FEED_GO_SHADOW_MODEL_ASSOCIATED_PROCEDURE = 'model.getAssociatedRes
 export const FEED_GO_SHADOW_MODEL_ASSOCIATED_PATH = `/internal/shadow/${FEED_GO_SHADOW_MODEL_ASSOCIATED_PROCEDURE}`;
 /** feed-go's Go-first probe path for the procedure. */
 export const FEED_GO_PROBE_PATH = `/internal/probe/${FEED_GO_SHADOW_PROCEDURE}`;
-/** feed-go's Go-first probe path for `image.getInfinite`. */
-export const FEED_GO_PROBE_INFINITE_PATH = `/internal/probe/${FEED_GO_SHADOW_INFINITE_PROCEDURE}`;
 /** feed-go's Go-first probe path for `model.getAll`. */
 export const FEED_GO_PROBE_MODEL_GET_ALL_PATH = `/internal/probe/${FEED_GO_SHADOW_MODEL_GET_ALL_PROCEDURE}`;
 /** feed-go's Go-first probe path for `GET /api/v1/images`. */
@@ -128,7 +125,7 @@ export const SHADOW_DEFAULT_MAX_IN_FLIGHT = 8;
 export const SHADOW_DEFAULT_MAX_PER_SECOND = 5;
 
 // The headers forwarded with every sample (and their picking) live in `feed-go-forwarded-headers.ts`,
-// shared with the SSR prefetch; re-exported here for this module's existing importers.
+// shared with the forwarder; re-exported here for this module's existing importers.
 export { pickShadowHeaders };
 
 /**
@@ -218,8 +215,6 @@ export type FeedGoShadowConfig = {
   /** Full compare endpoint URLs for `/api/v1/models` and `/api/v1/models/[id]`. */
   v1ModelsUrl: string | undefined;
   v1ModelsIdUrl: string | undefined;
-  /** Full compare endpoint URL for `image.getInfinite`, or undefined (disabled). */
-  infiniteUrl: string | undefined;
   /** Full compare endpoint URL for `model.getAll`, or undefined (disabled). */
   modelGetAllUrl: string | undefined;
   /** Full compare endpoint URL for `model.getAssociatedResourcesCardData`, or undefined (disabled). */
@@ -233,8 +228,6 @@ export type FeedGoShadowConfig = {
   maxPerSecond: number;
   /** Full Go-first probe URL, or undefined (disabled). */
   probeUrl: string | undefined;
-  /** Full Go-first probe URL for `image.getInfinite`, or undefined (disabled). */
-  probeInfiniteUrl: string | undefined;
   /** Full Go-first probe URL for `model.getAll`, or undefined (disabled). */
   probeModelGetAllUrl: string | undefined;
   /** The fraction of sampled requests that are also probed (0 = none, 1 = every one). */
@@ -266,9 +259,8 @@ export type FeedGoShadowConfig = {
   v1ModelsQuery?: boolean;
   /**
    * `FEED_GO_SHADOW_CORPUS_ONLY_RATE` (default 0: off; clamped to [0, 1], junk reads 0): the fraction
-   * of sampled `/api/v1/models/[id]` and `image.getInfinite` requests carrying an API credential that
-   * are posted as corpus-only samples (see `corpusOnly`): an `[id]` one rather than counted
-   * `skipped_credential`, an `image.getInfinite` one in place of its shadow sample.
+   * of sampled `/api/v1/models/[id]` requests carrying an API credential that are posted as
+   * corpus-only samples (see `corpusOnly`) rather than counted `skipped_credential`.
    */
   corpusOnlyRate?: number;
 };
@@ -284,12 +276,10 @@ export function readFeedGoShadowConfig(env: Env = process.env): FeedGoShadowConf
   let v1ImagesUrl: string | undefined;
   let v1ModelsUrl: string | undefined;
   let v1ModelsIdUrl: string | undefined;
-  let infiniteUrl: string | undefined;
   let modelGetAllUrl: string | undefined;
   let modelAssociatedUrl: string | undefined;
   let siteSearchUrl: string | undefined;
   let probeUrl: string | undefined;
-  let probeInfiniteUrl: string | undefined;
   let probeModelGetAllUrl: string | undefined;
   let probeV1ImagesUrl: string | undefined;
   const base = env.FEED_GO_SHADOW_URL?.trim();
@@ -301,12 +291,10 @@ export function readFeedGoShadowConfig(env: Env = process.env): FeedGoShadowConf
         v1ImagesUrl = new URL(FEED_GO_SHADOW_V1_IMAGES_PATH, parsed).toString();
         v1ModelsUrl = new URL(FEED_GO_SHADOW_V1_MODELS_PATH, parsed).toString();
         v1ModelsIdUrl = new URL(FEED_GO_SHADOW_V1_MODELS_ID_PATH, parsed).toString();
-        infiniteUrl = new URL(FEED_GO_SHADOW_INFINITE_PATH, parsed).toString();
         modelGetAllUrl = new URL(FEED_GO_SHADOW_MODEL_GET_ALL_PATH, parsed).toString();
         modelAssociatedUrl = new URL(FEED_GO_SHADOW_MODEL_ASSOCIATED_PATH, parsed).toString();
         siteSearchUrl = new URL(FEED_GO_SHADOW_SITE_SEARCH_PATH, parsed).toString();
         probeUrl = new URL(FEED_GO_PROBE_PATH, parsed).toString();
-        probeInfiniteUrl = new URL(FEED_GO_PROBE_INFINITE_PATH, parsed).toString();
         probeModelGetAllUrl = new URL(FEED_GO_PROBE_MODEL_GET_ALL_PATH, parsed).toString();
         probeV1ImagesUrl = new URL(FEED_GO_PROBE_V1_IMAGES_PATH, parsed).toString();
       }
@@ -315,12 +303,10 @@ export function readFeedGoShadowConfig(env: Env = process.env): FeedGoShadowConf
       v1ImagesUrl = undefined;
       v1ModelsUrl = undefined;
       v1ModelsIdUrl = undefined;
-      infiniteUrl = undefined;
       modelGetAllUrl = undefined;
       modelAssociatedUrl = undefined;
       siteSearchUrl = undefined;
       probeUrl = undefined;
-      probeInfiniteUrl = undefined;
       probeModelGetAllUrl = undefined;
       probeV1ImagesUrl = undefined;
     }
@@ -330,12 +316,10 @@ export function readFeedGoShadowConfig(env: Env = process.env): FeedGoShadowConf
     v1ImagesUrl,
     v1ModelsUrl,
     v1ModelsIdUrl,
-    infiniteUrl,
     modelGetAllUrl,
     modelAssociatedUrl,
     siteSearchUrl,
     probeUrl,
-    probeInfiniteUrl,
     probeModelGetAllUrl,
     probeRate: envNumber(env.FEED_GO_GOFIRST_PROBE_SAMPLE_RATE, 0, 0, 1),
     probeV1ImagesUrl,
@@ -535,10 +519,12 @@ function isRestEndpoint(endpoint: FeedGoShadowEndpoint): endpoint is RestEndpoin
   return REST_ENDPOINTS.has(endpoint);
 }
 
-/** The endpoints a corpus-only sample is sent for (`corpusOnly`; feed-go's corpusOnlyEndpoints). */
+/**
+ * The endpoints a corpus-only sample is sent for (`corpusOnly`; feed-go's corpusOnlyEndpoints). Not
+ * `infinite` any more: image.getInfinite's Node implementation is deleted.
+ */
 const CORPUS_ONLY_ENDPOINTS: ReadonlySet<FeedGoShadowEndpoint> = new Set<FeedGoShadowEndpoint>([
   'v1-models-id',
-  'infinite',
 ]);
 
 /**
@@ -566,11 +552,6 @@ export type FeedGoShadowSample = {
   startedAt?: number;
   /** Whether the Go-first probe was already started for this sample (at most once). */
   probed?: boolean;
-  /**
-   * `ssr`: a page-prefetch sample (`sampleSsrPrefetch`), posted with `source: 'ssr'` so feed-go counts
-   * it apart from the /api/trpc samples (its feed_go_ssr_shadow_* families). Absent otherwise.
-   */
-  source?: 'ssr';
   captured?: Captured;
   /** Node's compared response headers, set in `finish`. */
   responseHeaders?: Record<string, string>;
@@ -591,8 +572,6 @@ export type FeedGoShadowDeps = {
   enabledV1Models?: () => boolean;
   /** The `feed-go-shadow-site-search` flag (absent: `POST /api/search/*` is never sampled). */
   enabledSiteSearch?: () => boolean;
-  /** The `feed-go-shadow-infinite` flag (absent: `image.getInfinite` is never sampled). */
-  enabledInfinite?: () => boolean;
   /** The `feed-go-shadow-model-getall` flag (absent: `model.getAll` is never sampled). */
   enabledModelGetAll?: () => boolean;
   /**
@@ -661,7 +640,6 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
   const { config, enabled } = deps;
   const enabledV1Images = deps.enabledV1Images ?? (() => false);
   const enabledV1Models = deps.enabledV1Models ?? (() => false);
-  const enabledInfinite = deps.enabledInfinite ?? (() => false);
   const enabledModelGetAll = deps.enabledModelGetAll ?? (() => false);
   const enabledModelAssociated = deps.enabledModelAssociated ?? (() => false);
   const enabledSiteSearch = deps.enabledSiteSearch ?? (() => false);
@@ -680,13 +658,7 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
   // limiter for App Blocks events defaulting to Date.now; this needs one bucket on a monotonic clock.
   // One bucket per endpoint, each `maxPerSecond`, so a busy route cannot starve another.
   const buckets = createPerSecondBuckets(FEED_GO_SHADOW_ENDPOINTS, config.maxPerSecond, now);
-  // The page-prefetch samples (`sampleSsrPrefetch`) have a bucket and an effective-rate window of
-  // their own, the same size: neither source's volume moves the other's admitted share or rate.
-  const ssrBuckets = createPerSecondBuckets(['infinite'] as const, config.maxPerSecond, now);
-  /**
-   * Per source and endpoint (`ssr:infinite`, `trpc:<endpoint>`), the bound checks `admit` made and
-   * passed, this window and the previous one.
-   */
+  /** Per endpoint, the bound checks `admit` made and passed, this window and the previous one. */
   const admitWindows = new Map<
     string,
     { start: number; checked: number; admitted: number; prevChecked: number; prevAdmitted: number }
@@ -715,11 +687,6 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
     { endpoint: FeedGoShadowEndpoint; url: string | undefined; enabled: () => boolean }
   > = {
     [FEED_GO_SHADOW_PROCEDURE]: { endpoint: 'as-posts', url: config.url, enabled },
-    [FEED_GO_SHADOW_INFINITE_PROCEDURE]: {
-      endpoint: 'infinite',
-      url: config.infiniteUrl,
-      enabled: enabledInfinite,
-    },
     [FEED_GO_SHADOW_MODEL_GET_ALL_PROCEDURE]: {
       endpoint: 'model-getall',
       url: config.modelGetAllUrl,
@@ -735,7 +702,6 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
   /** The compare URL a sample of this endpoint is posted to. */
   function urlOf(endpoint: FeedGoShadowEndpoint) {
     if (isRestEndpoint(endpoint)) return restRoutes[endpoint].url;
-    if (endpoint === 'infinite') return config.infiniteUrl;
     if (endpoint === 'model-getall') return config.modelGetAllUrl;
     if (endpoint === 'model-associated') return config.modelAssociatedUrl;
     return config.url;
@@ -764,9 +730,6 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
       if (input !== undefined && typeof input !== 'string') return undefined;
       if (!route.enabled()) return undefined;
       if (random() >= config.rate) return undefined;
-      // feed-go hands every credentialed tRPC sample back (it never looks the key up), so its eval
-      // capture never holds one: a fraction is sent corpus-only instead, in place of the sample.
-      if (hasApiCredential(req) && corpusOnly(route.endpoint, req)) return undefined;
       const startedAt = epochNow();
       if (!admit(route.endpoint)) return undefined;
       const headers = pickShadowHeaders(req);
@@ -789,31 +752,28 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
    * The bounds: the shared in-flight cap, then the endpoint's per-second bucket. Counts a drop, and
    * counts the check in the endpoint's effective-rate window.
    */
-  function admit(endpoint: FeedGoShadowEndpoint, ssr = false): boolean {
+  function admit(endpoint: FeedGoShadowEndpoint): boolean {
     let ok = true;
     if (inFlight >= config.maxInFlight) {
       record('dropped_overload', endpoint);
       ok = false;
-    } else if (
-      !(ssr && endpoint === 'infinite' ? ssrBuckets.take('infinite') : buckets.take(endpoint))
-    ) {
+    } else if (!buckets.take(endpoint)) {
       record('dropped_rate_limit', endpoint);
       ok = false;
     }
-    const w = admitWindow(endpoint, ssr);
+    const w = admitWindow(endpoint);
     w.checked++;
     if (ok) w.admitted++;
     return ok;
   }
 
   /** The endpoint's effective-rate window, rolled forward to now. */
-  function admitWindow(endpoint: FeedGoShadowEndpoint, ssr = false) {
+  function admitWindow(endpoint: FeedGoShadowEndpoint) {
     const t = now();
-    const key = `${ssr ? 'ssr' : 'trpc'}:${endpoint}`;
-    let w = admitWindows.get(key);
+    let w = admitWindows.get(endpoint);
     if (!w) {
       w = { start: t, checked: 0, admitted: 0, prevChecked: 0, prevAdmitted: 0 };
-      admitWindows.set(key, w);
+      admitWindows.set(endpoint, w);
     } else if (t - w.start >= SAMPLE_RATE_WINDOW_MS) {
       // The current window becomes the previous one, unless it ended more than a window ago.
       const recent = t - w.start < 2 * SAMPLE_RATE_WINDOW_MS;
@@ -833,8 +793,8 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
    * share is of checks, not of selections: a REST sample skipped before its check (a non-200, no
    * capture) was not dropped for capacity, and its request's shape is what decided that.
    */
-  function effectiveRate(endpoint: FeedGoShadowEndpoint, base: number, ssr = false): number {
-    const w = admitWindow(endpoint, ssr);
+  function effectiveRate(endpoint: FeedGoShadowEndpoint, base: number): number {
+    const w = admitWindow(endpoint);
     const checked = w.checked + w.prevChecked;
     if (checked < SAMPLE_RATE_MIN_OBSERVATIONS) return base;
     return (base * (w.admitted + w.prevAdmitted)) / checked;
@@ -937,12 +897,11 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
 
   /**
    * A corpus-only sample (feed-go DESIGN.md §19.6 T4) of a credentialed request, at
-   * FEED_GO_SHADOW_CORPUS_ONLY_RATE of the sampled ones, for the two endpoints feed-go's eval capture
+   * FEED_GO_SHADOW_CORPUS_ONLY_RATE of the sampled ones, for the endpoint feed-go's eval capture
    * takes one of (CORPUS_ONLY_ENDPOINTS): `/api/v1/models/[id]`, which `beginRest` would otherwise
-   * count `skipped_credential`, and `image.getInfinite`, whose shadow sample `begin` would otherwise
-   * send. Posted to the endpoint's compare URL as `{corpusOnly, credential, sampleRate, input, path,
-   * headers}` (`[id]`; `input` the query string) or `{corpusOnly, credential, sampleRate, input,
-   * headers}` (`image.getInfinite`; `input` the raw tRPC input):
+   * count `skipped_credential`. (`image.getInfinite` was the other, until its Node implementation was
+   * deleted.) Posted to the endpoint's compare URL as `{corpusOnly, credential, sampleRate, input,
+   * path, headers}` (`input` the query string):
    *
    * - the credential is taken out of everything sent: no Authorization header and no credential
    *   description, no cookie at all (the session cookie is a credential too), no query pair named
@@ -954,13 +913,13 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
    * - `sampleRate`: FEED_GO_SHADOW_SAMPLE_RATE x this rate x the bucket's admitted share.
    *
    * True when it took the request (sent, or dropped and counted); false when the caller goes on as
-   * without it (`[id]`: counts `skipped_credential`; `image.getInfinite`: sends its shadow sample):
-   * another route, the rate off or not picked, both credential kinds at once, or a body that would
+   * without it (counts `skipped_credential`): another route, the rate off or not picked, both
+   * credential kinds at once, or a body that would
    * still hold the key (`leaksSecret` on the encoded input, path and headers, the last word; the
    * rest of the body is constants and the rate). feed-go checks again and refuses a sample that still
    * carries any credential (its evalcorpus rules, the authority).
    */
-  function corpusOnly(endpoint: FeedGoShadowEndpoint, req: ShadowRequestLike): boolean {
+  function corpusOnly(endpoint: RestEndpoint, req: ShadowRequestLike): boolean {
     const rate = config.corpusOnlyRate ?? 0;
     if (!CORPUS_ONLY_ENDPOINTS.has(endpoint) || rate <= 0 || !urlOf(endpoint)) return false;
     if (random() >= rate) return false;
@@ -975,34 +934,16 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
       const v = headerValue(req.headers[name]);
       if (v) headers[name] = v;
     }
-    const rest = isRestEndpoint(endpoint);
-    let input: string;
-    let path: string | undefined;
-    let probe: string[];
-    if (rest) {
-      input = stripCredentialPairs(rawQuery, secrets);
-      path = q < 0 ? target : target.slice(0, q);
-      // As encoded, and as the reader decodes the query and the path (escape by escape).
-      probe = [JSON.stringify({ input, path, headers }), decodeQuery(input), decodeQuery(path)];
-    } else {
-      // The tRPC input as the procedure reads it (`req.query.input`, already decoded).
-      const raw = req.query.input;
-      if (raw !== undefined && typeof raw !== 'string') return false;
-      input = raw ?? '';
-      probe = [JSON.stringify({ input, headers }), input];
-      // As feed-go reads it: a key spelled with JSON escapes is plain text once parsed.
-      try {
-        probe.push(JSON.stringify(JSON.parse(input)));
-      } catch {
-        // Not JSON: feed-go stores no input it cannot parse.
-      }
-    }
+    const input = stripCredentialPairs(rawQuery, secrets);
+    const path = q < 0 ? target : target.slice(0, q);
+    // As encoded, and as the reader decodes the query and the path (escape by escape).
+    const probe = [JSON.stringify({ input, path, headers }), decodeQuery(input), decodeQuery(path)];
     if (probe.some((text) => leaksSecret(text, secrets))) return false;
     const sample: FeedGoShadowSample = {
       endpoint,
       holdsSlot: false,
       input,
-      ...(path !== undefined ? { path } : {}),
+      path,
       headers,
       done: false,
     };
@@ -1012,57 +953,11 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
       credential,
       sampleRate: (sample.sampleRate ?? config.rate) * rate,
       input,
-      ...(rest ? { path } : {}),
+      path,
       headers,
     });
     schedule(() => post(sample, body, 'corpus_only'));
     return true;
-  }
-
-  /**
-   * A page prefetch's shadow sample (`feed-go-ssr-prefetch.ts`): Node's resolver answered a page's
-   * `image.getInfinite` prefetch in getServerSideProps, so there is no /api/trpc request to sample;
-   * the caller hands over what the request path would have captured instead: the raw tRPC `input`
-   * (the superjson envelope the web client would send), the page request (for the forwarded headers),
-   * the resolver's value and the rate the caller drew this prefetch at (`sampledAt`: the caller has
-   * made the draw, this does not draw again; FEED_GO_SHADOW_SAMPLE_RATE is the /api/trpc sampler's and
-   * is not read). Posted as an `infinite` sample marked `source: 'ssr'` to feed-go's
-   * `/internal/shadow/image.getInfinite`, which counts it apart (feed_go_ssr_shadow_*). Honours the
-   * same kill flag (`feed-go-shadow-infinite`): off, nothing is posted. Bounded by the shared
-   * in-flight cap and a per-second bucket and effective-rate window of its own (`dropped_*`
-   * otherwise), encoded off the request path (`schedule`). No response headers (a prefetch has none:
-   * feed-go compares the body alone). A request carrying an API credential is not posted. True when
-   * the sample was queued. Never throws.
-   */
-  function sampleSsrPrefetch(
-    req: ShadowRequestLike,
-    input: string,
-    value: unknown,
-    sampledAt: number
-  ): boolean {
-    try {
-      const endpoint: FeedGoShadowEndpoint = 'infinite';
-      if (!config.infiniteUrl || !(sampledAt > 0)) return false;
-      if (!enabledInfinite()) return false;
-      if (hasApiCredential(req)) return false;
-      if (!admit(endpoint, true)) return false;
-      inFlight++;
-      const sample: FeedGoShadowSample = {
-        endpoint,
-        holdsSlot: true,
-        input,
-        headers: pickShadowHeaders(req),
-        sampleRate: effectiveRate(endpoint, Math.min(1, sampledAt), true),
-        source: 'ssr',
-        // `data`, not `envelope`: `send` writes it as superjson, as for a devalue response.
-        captured: { data: value },
-        done: false,
-      };
-      schedule(() => send(sample));
-      return true;
-    } catch {
-      return false;
-    }
   }
 
   /** `beginRest` for `GET /api/v1/images`. */
@@ -1105,7 +1000,7 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
   }
 
   /**
-   * The Go-first probe for a sampled request of a probed endpoint (the three tRPC procedures above,
+   * The Go-first probe for a sampled request of a probed endpoint (the two tRPC procedures above,
    * and `GET /api/v1/images` at its own rate): call it at the start of the request, before the
    * handler runs. Starts the POST synchronously (its bytes leave on a later turn of the event
    * loop) and never awaits it; the probe holds its own in-flight slot until the POST settles. At most
@@ -1114,13 +1009,12 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
   function probe(sample: FeedGoShadowSample | undefined): void {
     try {
       if (!sample || sample.probed) return;
-      // The endpoints feed-go has a probe for: three tRPC procedures and `GET /api/v1/images`, the
-      // latter at its own rate (default 0). No other REST sample is probed.
+      // The endpoints probed: two tRPC procedures (not image.getInfinite: its Node implementation is
+      // deleted) and `GET /api/v1/images`, the latter at its own rate (default 0). No other REST
+      // sample is probed.
       const url =
         sample.endpoint === 'as-posts'
           ? config.probeUrl
-          : sample.endpoint === 'infinite'
-          ? config.probeInfiniteUrl
           : sample.endpoint === 'model-getall'
           ? config.probeModelGetAllUrl
           : sample.endpoint === 'v1-images'
@@ -1198,7 +1092,7 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
     if (inFlight === 0) return;
     try {
       const sample = storage.getStore();
-      // The tRPC samples (as-posts, infinite, model-getall, model-associated); a REST sample
+      // The tRPC samples (as-posts, model-getall, model-associated); a REST sample
       // captures its own body.
       if (!sample || isRestEndpoint(sample.endpoint) || sample.captured || sample.done) return;
       sample.captured = wroteDevalue ? { data } : { envelope: written };
@@ -1231,13 +1125,7 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
         body = JSON.stringify(
           isRestEndpoint(endpoint)
             ? { input: sample.input, path: sample.path, headers: sample.headers, node, ...response }
-            : {
-                input: sample.input,
-                headers: sample.headers,
-                node,
-                ...response,
-                ...(sample.source ? { source: sample.source } : {}),
-              }
+            : { input: sample.input, headers: sample.headers, node, ...response }
         );
       }
       // Drop the reference to the captured page now that it is encoded: only `body` is needed
@@ -1418,7 +1306,6 @@ export function createFeedGoShadow(deps: FeedGoShadowDeps) {
     beginV1Images,
     beginSiteSearch,
     captureSiteSearch,
-    sampleSsrPrefetch,
     probe,
     run,
     capture,
@@ -1442,9 +1329,6 @@ function getInstance(): FeedGoShadow {
     ),
     enabledV1Models: createCachedFlagGate(
       readFliptSwitch(() => FLIPT_FEATURE_FLAGS.FEED_GO_SHADOW_V1_MODELS)
-    ),
-    enabledInfinite: createCachedFlagGate(
-      readFliptSwitch(() => FLIPT_FEATURE_FLAGS.FEED_GO_SHADOW_INFINITE)
     ),
     enabledModelGetAll: createCachedFlagGate(
       readFliptSwitch(() => FLIPT_FEATURE_FLAGS.FEED_GO_SHADOW_MODEL_GET_ALL)
@@ -1514,20 +1398,6 @@ export function beginFeedGoShadowV1Models(
     return sample;
   } catch {
     return undefined;
-  }
-}
-
-/** A page prefetch's shadow sample (see `sampleSsrPrefetch`). Never throws. */
-export function sampleFeedGoShadowSsrPrefetch(
-  req: ShadowRequestLike,
-  input: string,
-  value: unknown,
-  sampledAt: number
-): boolean {
-  try {
-    return getInstance().sampleSsrPrefetch(req, input, value, sampledAt);
-  } catch {
-    return false;
   }
 }
 

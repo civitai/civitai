@@ -55,7 +55,7 @@ function useDebugSearchRetry(pagesLoaded: number) {
  *
  * 🔴 These two are not two independent preferences. Together they are the signal
  * `requiresImageDbPath` reads to serve the picker from the database instead of
- * Meilisearch, and `getInfiniteImagesHandler` additionally requires the `userId`
+ * Meilisearch, and image.getInfinite (the Go feed service) additionally requires the `userId`
  * to be the caller's own. Measured on prod 2026-08-27: an image is absent from
  * `metrics_images_v1` for 10-30 minutes after publish, so without this the one
  * image someone opened the picker to submit is the one that is missing.

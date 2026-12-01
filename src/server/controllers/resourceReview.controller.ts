@@ -1,5 +1,5 @@
 import type { Context, ProtectedContext } from '~/server/createContext';
-import { getInfiniteImagesHandler } from '~/server/controllers/image.controller';
+import { getInfiniteImagesFromFeedGo } from '~/server/controllers/image.controller';
 import { getInfiniteImagesSchema } from '~/server/schema/image.schema';
 import { getRequestBrowsingLevel } from '~/server/utils/browsing-level';
 import { MetricTimeframe } from '~/shared/utils/prisma/enums';
@@ -196,7 +196,8 @@ export const getUserRatingTotalHandler = async ({ input }: { input: GetByUsernam
 
 /**
  * The images a review card shows. Ids come from the predicate `imageCount` counts with; hydration
- * reuses the feed's by-id read for `ImageGuard2`'s fields.
+ * reuses the image feed's by-id read for `ImageGuard2`'s fields: `image.getInfinite`, which the Go
+ * feed service answers (its Node implementation is deleted), asked as this request's viewer.
  */
 export const getResourceReviewImagesHandler = async ({
   input,
@@ -215,17 +216,22 @@ export const getResourceReviewImagesHandler = async ({
   });
   if (!ids.length) return { items: [] };
 
-  const { items } = await getInfiniteImagesHandler({
-    input: getInfiniteImagesSchema.parse({
-      ids,
-      limit: ids.length,
-      browsingLevel,
-      period: MetricTimeframe.AllTime,
-      excludedTagIds: input.excludedTagIds,
-      disablePoi: input.disablePoi,
-      disableMinor: input.disableMinor,
-    }),
-    ctx,
+  const feedInput = {
+    ids,
+    limit: ids.length,
+    browsingLevel,
+    period: MetricTimeframe.AllTime,
+    excludedTagIds: input.excludedTagIds,
+    disablePoi: input.disablePoi,
+    disableMinor: input.disableMinor,
+  };
+  // Checked with the procedure's own schema here, as before; sent as written (the Go service parses
+  // it with the same rules).
+  getInfiniteImagesSchema.parse(feedInput);
+  const { items } = await getInfiniteImagesFromFeedGo(feedInput, {
+    headers: ctx.req.headers,
+    // A page's SSR request carries no parsed query: forward it with none.
+    query: ctx.req.query ?? {},
   });
   const order = new Map(ids.map((id, index) => [id, index]));
   return { items: [...items].sort((a, b) => order.get(a.id)! - order.get(b.id)!) };

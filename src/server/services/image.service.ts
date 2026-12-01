@@ -4306,7 +4306,7 @@ type ImageSearchInput = GetInfiniteImagesOutput & {
 /**
  * Strip the session user off a search input before it reaches a log sink.
  *
- * `getInfiniteImagesHandler` spreads the whole `ctx.user` into the search input
+ * The image feed's callers spread the whole `ctx.user` into the search input
  * for business logic, so logging the input verbatim shipped `email`,
  * `emailVerified`, `username` and `createdAt` for every erroring search — 331k
  * records/day in production, each naming a real account.

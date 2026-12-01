@@ -399,7 +399,7 @@ export type GetInfiniteImagesOutput = z.output<typeof getInfiniteImagesSchema>;
 //   Paired with userId for the same reason prioritizedUserIds is paired with a
 //   model: alone it would be a broad-feed DB escape hatch anyone could type
 //   into a URL. Both halves ARE URL params, so pairing narrows the hatch rather
-//   than closing it — getInfiniteImagesHandler additionally withdraws
+//   than closing it — image.getInfinite (the Go feed service) additionally withdraws
 //   `publishedOnly` unless the userId is the caller's own, which is what closes
 //   it. Do not read the pairing here as the whole guard.
 //

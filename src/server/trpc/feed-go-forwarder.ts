@@ -11,7 +11,8 @@ import { matchWebhookToken } from '~/server/utils/webhook-token';
 
 /**
  * The thin forwarder to the Go feed service (apps/feed-go DESIGN.md §20): what a route's handler
- * becomes once its Node implementation is deleted. NOTHING calls it yet; each route's deletion PR wires
+ * becomes once its Node implementation is deleted. Wired: `image.getInfinite` (image.router.ts, and
+ * the app's other callers through `getInfiniteImagesFromFeedGo`). Each other route's deletion PR wires
  * its own handler to it.
  *
  * Once a route's Node code is gone, the Go service answers that route's public requests itself and,

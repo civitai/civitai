@@ -16,7 +16,7 @@ import { mapToViolationType, tosReasonUserMessage } from '~/server/common/tos-re
 import type { Context, ProtectedContext } from '~/server/createContext';
 import { dbRead } from '~/server/db/client';
 import { getDbWithoutLag } from '~/server/db/db-lag-helpers';
-import { getUserFollows, imageTagsCache } from '~/server/redis/caches';
+import { imageTagsCache } from '~/server/redis/caches';
 import { reportAcceptedReward } from '~/server/rewards';
 import type { GetByIdInput } from '~/server/schema/base.schema';
 import {
@@ -47,14 +47,6 @@ import {
   writeModeratorBlock,
   logNoticeUnderReview,
 } from '~/server/services/image.service';
-import { feedHydrateQuery, hydrateWithReadRescue } from '~/server/services/feed-primary.service';
-import {
-  fillTurfPage,
-  getHatTurfFeedEvent,
-  readMyTurfPage,
-  readTurfRankPage,
-  turfHiddenIds,
-} from '~/server/events/turf/turf-feed';
 import {
   clearReviewFlagsOnBlock,
   keepPendingAppealFlags,
@@ -62,10 +54,10 @@ import {
 import { clearAccountDeletionImageMarkers } from '~/server/services/account-deletion-image-markers';
 import { getRequestBrowsingLevel, requestServableLevels } from '~/server/utils/browsing-level';
 import { shownReviewImageLevelsFor } from '~/server/utils/review-image-levels';
-import { holdLeavesImage } from '~/server/utils/held-level';
 import { resolveStrictestAddons } from '~/shared/constants/browsing-settings-addons';
 import { DELETE_PROCESSING_MESSAGE } from '~/shared/constants/delete-after-review.constants';
 import { filterImagesForViewer } from '~/server/utils/model-getall-images';
+import { holdLeavesImage } from '~/server/utils/held-level';
 import { resolveModelFace, showsSfwFace } from '~/shared/utils/model-sfw-face';
 import { readImageAppChip } from '~/server/services/blocks/image-app-chip.service';
 import { buildSearchActor } from '~/server/meilisearch/client';
@@ -136,6 +128,7 @@ import { closeAppealsDeletedByOwner } from '~/server/services/report.service';
 import type {
   GetEntitiesCoverImage,
   GetImageInput,
+  GetInfiniteImagesInput,
   GetInfiniteImagesOutput,
   ImageModerationSchema,
   SetTosViolationSchema,
@@ -143,7 +136,6 @@ import type {
   UpdateImageAcceptableMinorInput,
   UpdateImageNsfwLevelOutput,
 } from './../schema/image.schema';
-import { requiresImageDbPath } from './../schema/image.schema';
 import { FEED_MAX_LIMIT } from '~/server/services/feed-shadow.service';
 import {
   getAllImages,
@@ -159,8 +151,9 @@ import {
 } from './../services/image.service';
 import { Limiter } from '~/server/utils/concurrency-helpers';
 import { withSharedFeedUsers } from '~/server/utils/feed-shared-users';
+import type { ForwardedRequestLike } from '~/server/trpc/feed-go-forwarded-headers';
+import { callFeedGoForwardTrpc } from '~/server/trpc/feed-go-forwarder';
 import { buildPostImagesWire } from '~/server/utils/images-as-posts-wire';
-import { imagesFeedWithoutIndexCounter } from '~/server/prom/client';
 import { constants, POST_IMAGE_LIMIT } from '~/server/common/constants';
 import { logToAxiom } from '~/server/logging/client';
 import { moderatorApp } from '~/server/services/moderator-app.service';
@@ -549,245 +542,28 @@ async function withoutHeldFromViewer<T extends { postId?: number | null; nsfwLev
   });
 }
 
-export const getInfiniteImagesHandler = async ({
-  input,
-  ctx,
-}: {
-  input: GetInfiniteImagesOutput;
-  ctx: Context;
-}) => {
-  const { user, features, signal } = ctx;
-  const eventViewer = eventViewerOf(ctx);
-
-  // The hub pages and the whole hub router are behind `userHubs`, but `hubId` is a
-  // plain feed input, so `/images?hubId=N` would keep serving a hub after the flag
-  // was turned back off — the feed under someone else's chrome. Refused rather than
-  // ignored: silently dropping the filter serves the GLOBAL feed to a caller who
-  // asked for a hub.
-  if (input.hubId && !features.userHubs)
-    throw throwAuthorizationError('Hubs are not available yet');
-
-  // `publishedOnly` + `userId` routes the own-content submit pickers onto the DB
-  // (see `requiresImageDbPath`), and both are plain URL params — so without this,
-  // `/images?userId=<anyone>&publishedOnly=true` would pin an ARBITRARY creator's
-  // feed to the raw-SQL path for any caller, logged out included. That is a wider
-  // promise than the pickers need: all three only ever send `currentUser?.id`.
-  //
-  // Withdrawn rather than refused, because for a foreign `userId` the flag is
-  // genuinely inert rather than ignored: on both the index and the DB path
-  // `publishedOnly`'s only job is to suppress the carve-out that ORs in the
-  // CALLER's own unpublished rows, and that arm cannot match rows already scoped
-  // to somebody else. Refusing would break a URL that works today and means the
-  // same thing either way. The `hubId` conflict in `getInfiniteImagesSchema` still
-  // reads the un-narrowed input and so stays the stricter of the two — it refuses
-  // a combination this would have served, which is the safe direction.
-  const {
-    hatSort,
-    hatTeams,
-    hatTurfMine,
-    hatTurfExpired,
-    hideTurfHats,
-    hideWornHats,
-    ...unhatted
-  } = input;
-  let scopedInput =
-    unhatted.publishedOnly && unhatted.userId && unhatted.userId !== user?.id
-      ? { ...unhatted, publishedOnly: undefined }
-      : unhatted;
-  // Hat Turf sorts and Show filters, for players on the main feed only; anyone else gets the feed as if
-  // unasked. Not on a scoped feed (profile, model, post...): the hydrate drops a model or hub scope, and
-  // the Show filters live in the shared images filter store, so a gallery would silently lose images.
-  const turfEvent =
-    (hatSort || hatTurfMine || hatTurfExpired || hideTurfHats || hideWornHats) &&
-    features.hatTurfFeedCard &&
-    features.hatTurfFeedSorts &&
-    !isScopedImageFeed(scopedInput)
-      ? await getHatTurfFeedEvent(user?.id)
-      : null;
-  const hatFeedSort = turfEvent ? hatSort : undefined;
-  // The images the viewer has a live Turf hat on, or one that expired. A player is always signed in.
-  const hatsOf = turfEvent && (hatTurfMine || hatTurfExpired) ? user?.id : undefined;
-  // The chips are exclusive in the filters menu; sent together, the live hats win.
-  const expiredHats = !hatTurfMine && !!hatTurfExpired;
-  // A Hat Turf sort or the viewer's own hats (live or expired) already picks images by Turf hats, so
-  // hiding them does not apply: only the worn-hat filter does.
-  const hide = { turf: hatFeedSort || hatsOf ? undefined : hideTurfHats, worn: hideWornHats };
-  const hideHats = turfEvent && (hide.turf || hide.worn) ? turfEvent : null;
-  const withoutHidden = async <T extends { id: number }>(items: T[]) => {
-    if (!hideHats) return items;
-    const hidden = await turfHiddenIds(
-      hideHats,
-      items.map((item) => item.id),
-      hide
-    );
-    return items.filter((item) => !hidden.has(item.id));
-  };
-
-  const requiresDbPath = requiresImageDbPath(scopedInput);
-
-  // Use getAllImagesIndex (the feed service) when it can serve the query; otherwise
-  // getAllImages (DB).
-  // A hub is only expressible on the feed service: the raw-SQL path has no
-  // equivalent for its any-of sources. Routing one to the DB would drop the
-  // filter rather than fail, so hubs pin the feed path regardless of the feature flag.
-  const useIndex = !!input.hubId || (features.imageIndexFeed && !requiresDbPath);
-
-  if (!useIndex) {
-    imagesFeedWithoutIndexCounter.inc();
-  }
-
-  try {
-    // A minor or SFW-only model's images are served only at its gallery's held level, and a
-    // taken-down model's only to its owner, except to moderators, who must see what they may need
-    // to remove.
-    const [heldLevel, gallery] = await Promise.all([
-      actsAsModerator(ctx) ? undefined : getHeldGalleryLevel(scopedInput),
-      galleryPostIdsFor(ctx, scopedInput),
-    ]);
-    if (!gallery) return { items: [], nextCursor: undefined };
-    scopedInput = { ...scopedInput, postIds: gallery.postIds ?? undefined };
-    if (heldLevel !== undefined) {
-      const browsingLevel = Flags.intersection(scopedInput.browsingLevel, heldLevel);
-      // The fetches read 0 as their default level, not as none, so an empty intersection is an empty page.
-      if (!browsingLevel) return { items: [], nextCursor: undefined };
-      scopedInput = { ...scopedInput, browsingLevel };
-    }
-    const dbInput = {
-      user,
-      ...credentialViews(ctx),
-      domain: getRequestBoardDomainColor(ctx.req),
-      headers: { src: 'getInfiniteImagesHandler' },
-      include: [...scopedInput.include, 'tagIds' as const],
-      dbTarget: features.datapacketRead ? ('datapacket' as const) : ('read' as const),
-      // Signed-in answers are never edge-cached, so these decorations reach only this viewer.
-      eventDecorationViewer: eventViewer,
-    };
-
-    if (turfEvent && (hatFeedSort || hatsOf)) {
-      // The viewer's own hats are listed whatever they are on, videos too.
-      const input = hatsOf ? { ...scopedInput, types: undefined } : scopedInput;
-      // The hydrate reads an empty follow list as no filter; the feed serves it as nothing.
-      if (input.followed && user && !(await getUserFollows(user.id)).length)
-        return { items: [], nextCursor: undefined, source: 'turf' as const };
-      const cursor = typeof input.cursor === 'string' ? input.cursor : undefined;
-      const result = await fillTurfPage(
-        hatsOf ? 'mine' : 'sort',
-        input.limit,
-        cursor,
-        async (at) => {
-          const read = { event: turfEvent, teams: hatTeams, cursor: at, limit: input.limit };
-          const mine = hatsOf
-            ? await readMyTurfPage({
-                ...read,
-                userId: hatsOf,
-                sort: hatFeedSort,
-                expired: expiredHats,
-              })
-            : undefined;
-          const page = mine ?? (await readTurfRankPage({ ...read, sort: hatFeedSort! }));
-          if (!page.ids.length) return { items: [], nextCursor: page.nextCursor };
-          // Only in the viewer's own live hats: the card shows that hat's time left.
-          const placedAt = expiredHats ? undefined : mine?.placedAt;
-          const rows = await hydrateWithReadRescue(
-            { ...feedHydrateQuery(input, page.ids), ...dbInput },
-            async (query) => (await getAllImages(query)).items
-          );
-          // Picked by id, so held by each post's model; then back in rank order.
-          const byIdRows = new Map(
-            (await withoutHeldFromViewer(ctx, rows)).map((row) => [row.id, row])
-          );
-          const items = page.ids.flatMap((id) => {
-            const row = byIdRows.get(id);
-            if (!row) return [];
-            return placedAt ? [{ ...row, turfPlacedAt: placedAt.get(id) }] : [row];
-          });
-          return { items, nextCursor: page.nextCursor };
-        },
-        withoutHidden
-      );
-      return { ...result, source: 'turf' as const };
-    }
-
-    const readPage = (cursor: typeof scopedInput.cursor) =>
-      readImagePage({ ...scopedInput, cursor });
-    if (hideHats)
-      return await fillTurfPage(
-        'show',
-        scopedInput.limit,
-        scopedInput.cursor,
-        readPage,
-        withoutHidden
-      );
-    return await readPage(scopedInput.cursor);
-  } catch (error) {
-    if (error instanceof TRPCError) throw error;
-    else throw throwDbError(error);
-  }
-
-  async function readImagePage(scopedInput: typeof unhatted) {
-    // Images picked by id name no model, so each is held by its own post's model.
-    const byId = !!scopedInput.imageId || !!scopedInput.ids?.length;
-    if (useIndex) {
-      const result = await getAllImagesIndex({
-        ...scopedInput,
-        user,
-        ...credentialViews(ctx),
-        holdExempt: actsAsModerator(ctx),
-        galleryOwnerId: galleryOwnerId(ctx),
-        domain: getRequestBoardDomainColor(ctx.req),
-        headers: { src: 'getInfiniteImagesHandler' },
-        include: [...scopedInput.include, 'tagIds'],
-        dbTarget: features.datapacketRead ? 'datapacket' : 'read',
-        eventDecorationViewer: eventViewer,
-        signal,
-        actor: buildSearchActor({
-          userId: user?.id,
-          ip: ctx.ip,
-          userAgent: ctx.req.headers['user-agent'],
-        }),
-      });
-      return byId ? { ...result, items: await withoutHeldFromViewer(ctx, result.items) } : result;
-    } else {
-      const result = await getAllImages({
-        ...scopedInput,
-        user,
-        ...credentialViews(ctx),
-        domain: getRequestBoardDomainColor(ctx.req),
-        headers: { src: 'getInfiniteImagesHandler' },
-        include: [...scopedInput.include, 'tagIds'],
-        dbTarget: features.datapacketRead ? 'datapacket' : 'read',
-        eventDecorationViewer: eventViewer,
-      });
-      // Name this branch too, like the index path's `source`. Stamped here rather
-      // than inside getAllImages because the index result type is derived from its
-      // return. No client reads it today — it is the wire contract, and the routing
-      // tests assert on it to tell a DB page from an index page that returned nothing.
-      return {
-        ...result,
-        items: byId ? await withoutHeldFromViewer(ctx, result.items) : result.items,
-        source: 'db' as const,
-      };
-    }
-  }
-};
-
-/** A feed scoped to a model, hub, creator, collection or picked images, not the main one. */
-const isScopedImageFeed = (input: GetInfiniteImagesOutput) =>
-  !!(
-    input.modelId ||
-    input.modelVersionId ||
-    input.model3dId ||
-    input.hubId ||
-    input.collectionId ||
-    input.postId ||
-    input.postIds?.length ||
-    input.userId ||
-    input.username ||
-    input.ids?.length ||
-    input.imageId ||
-    input.reviewId ||
-    input.remixOfId
-  );
+/**
+ * `image.getInfinite`'s answer from the Go feed service's public route, through the thin forwarder
+ * (feed-go-forwarder.ts, apps/feed-go DESIGN.md §20): Node's implementation of the image feed is
+ * deleted. `input` is the input as the caller would send it (the Go service parses it with
+ * getInfiniteImagesSchema's rules itself); `req` is the request whose credential, host, region and
+ * client headers the Go service reads the viewer from. The answer decoded, the Go service's own tRPC
+ * error with its code, or SERVICE_UNAVAILABLE: never NOT_FOUND.
+ *
+ * The one place the app asks for an image feed page: the procedure (image.router.ts), the embed
+ * availability check (civitai-embed.controller.ts, as a signed-out request) and a review card's
+ * images (resourceReview.controller.ts).
+ */
+export function getInfiniteImagesFromFeedGo(
+  input: GetInfiniteImagesInput,
+  req: ForwardedRequestLike
+): Promise<InfiniteImagesOutput> {
+  return callFeedGoForwardTrpc({
+    procedure: 'image.getInfinite',
+    input,
+    req,
+  }) as Promise<InfiniteImagesOutput>;
+}
 
 const getReactionTotals = (post: ImagesAsPostModel) => {
   const stats = post.images[0]?.stats;
@@ -804,6 +580,15 @@ const getReactionTotals = (post: ImagesAsPostModel) => {
 
 export type ImagesAsPostModel = AsyncReturnType<typeof getImagesAsPostsInfiniteHandler>['items'][0];
 type ImageResultSearchIndex = AsyncReturnType<typeof getAllImagesIndex>['items'][number];
+/**
+ * `image.getInfinite`'s answer, as its procedure returns it: the Go feed service computes it (Node's
+ * implementation is deleted; the procedure forwards there, image.router.ts). Written out as the type
+ * the deleted handler's answer was inferred to: a Hat Turf page, or a feed or Postgres page (an empty
+ * gate answer carries no `source`).
+ */
+export type InfiniteImagesOutput =
+  | { items: ImageResultSearchIndex[]; nextCursor: string | undefined; source: 'turf' }
+  | { items: ImageResultSearchIndex[]; nextCursor: string | undefined; source?: 'db' | 'feed' };
 type ImageResultDB = AsyncReturnType<typeof getAllImages>['items'][number];
 // One completion fetch stays inside the search index's hit window (posts) and the feed service's
 // page (rows): a fetch the feed can't answer whole goes to the search index instead.

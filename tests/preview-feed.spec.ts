@@ -49,12 +49,11 @@ import { trpcQuery } from './preview-trpc';
  *
  * ── Why the IMAGES feed is NOT asserted here (deliberately scoped out) ──────────
  * The /images feed (image.getInfinite, broad/unfiltered) does NOT reliably read
- * the DB in a preview: getInfiniteImagesHandler routes a broad query (no
- * postId/modelId/collection/reaction filter → requiresDbPath=false) through
- * getAllImagesIndex — the MEILISEARCH-backed index path — whenever
- * `features.imageIndexFeed` is on,
- * which is the production-like default (src/server/controllers/image.controller.ts
- * :300-320). That path hits an image search index the preview doesn't populate and
+ * the DB in a preview: the Go feed service (which answers it; the Node
+ * implementation is deleted) routes a broad query (no
+ * postId/modelId/collection/reaction filter → requiresDbPath=false) through the
+ * feed service — the index path — whenever its image-index-feed switch is on,
+ * which is the production-like default. That path hits an image search index the preview doesn't populate and
  * then hydrates from the dev clone, so a broad image.getInfinite returns flaky /
  * empty results in preview (observed: 3 items once, 0 items on two consecutive
  * smoke runs). This is the SAME external-index limitation site search has — see the

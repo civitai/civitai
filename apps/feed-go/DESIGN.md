@@ -1437,9 +1437,11 @@ The shadow comparison needs Node to serve the request. Once a route is served fr
 user, Node answers only the fallbacks, and the body parity of what Go serves goes dark. The
 serve-side sampler (`internal/server/serveparity.go`) keeps it lit from the Go side: for a sampled
 fraction of the requests this service **served** (`served` / `served_empty`; on `v1-models-id` also
-`served_cached` and `not_found`) on `as-posts`, `infinite`, `model-getall`, `v1-models`,
+`served_cached` and `not_found`) on `as-posts`, `model-getall`, `v1-models`,
 `v1-models-id`, `v1-images` (only with `FEED_GO_SERVE_PARITY_V1_IMAGES`) and `site-search`, it replays the same request to the Node app and compares Node's body
-with what Go served (site search: §18.6 "Serve-side parity").
+with what Go served (site search: §18.6 "Serve-side parity"). Not `infinite`: the Node app's
+implementation of it is deleted (§20.4), so a replay would reach the app's forwarder back to this
+service and compare this service with itself.
 
 - **Off the latency path.** The sample is decided after `trpc.WriteResult` (the model routes: after
   `writeV1Models`); it copies the served superjson envelope (an answer written as devalue keeps its
@@ -2474,6 +2476,11 @@ no such route nothing more is served.
 
 ## 14. `image.getInfinite` (tRPC, shadow; served only behind `FEED_GO_SERVE_INFINITE`, default off)
 
+> **Node implementation deleted** (§20.4): the procedure forwards to this service. §14.1 is the record
+> of what was ported; the code is at `git show e92b1f7d03:src/server/controllers/image.controller.ts`
+> (`getInfiniteImagesHandler`). The shadow endpoint (§14.4) and the SSR serve endpoint (§14.12) are no
+> longer mounted.
+
 The flat image feed (`/images`, a creator's images, a post's carousel tail, a tag page):
 `src/server/routers/image.router.ts` (`heavyProcedure`, input `getInfiniteImagesSchema`) →
 `getInfiniteImagesHandler` (`image.controller.ts`) → `getAllImagesIndex` (the feed service) or
@@ -3138,6 +3145,10 @@ nor a fallback.
   switch off alone: the no-time case is handed back again.
 
 ### 14.12 The SSR serve endpoint (no switch of its own; the Node app opts in)
+
+> **Not mounted any more** (§20.4): the Node app's procedure forwards to the public route, which answers
+> a page's in-process prefetch through the app's forwarder. Recorded here as it ran; the handler stays
+> for its tests.
 
 Two pages prefetch `image.getInfinite` in their `getServerSideProps` (the model page's carousel and the
 post page's image list) through the server-side helpers, in-process, so none of those calls crosses
@@ -5901,7 +5912,7 @@ request it forwarded is never sent back to it even before the route is listed. A
 itself can only turn its own request's hand-back into this 503: it reads nothing else and grants
 nothing. The fallback proxy never forwards it (`fallbackProxy`).
 
-**The app's forwarder** (`src/server/trpc/feed-go-forwarder.ts`; nothing calls it yet). For the callers
+**The app's forwarder** (`src/server/trpc/feed-go-forwarder.ts`; `image.getInfinite` calls it, §20.4). For the callers
 that reach the app directly once its implementation is gone (a batched tRPC call, a page's in-process
 SSR call, an API host), the route's handler forwards to this service's PUBLIC route
 (`FEED_GO_PUBLIC_URL`, the public listener as the app reaches it), with the no-hand-back header:
@@ -5953,3 +5964,41 @@ Node implementation.
 
 **Counted as public traffic.** A forwarded request is a public request here: it is counted under
 `mode="serve"` like any other (its `trpc_entry` is `node-path`, as it carries no rewritten path).
+
+### 20.4 Deleted: `image.getInfinite` (`infinite`)
+
+The Node app's implementation of the image feed is deleted. The procedure keeps its input schema and
+middleware (`heavyProcedure`, `noEdgeCacheWhen(isViewerScopedInfiniteFeed)`, `withSharedFeedUsers` on
+the decoded answer) and answers through the app's forwarder (`image.router.ts`,
+`getInfiniteImagesFromFeedGo` in `image.controller.ts`). With it went:
+
+- the app's shadow sample of it, its Go-first probe POST and its corpus-only samples
+  (`feed-go-shadow.ts`), and this service's shadow endpoint for it (`/internal/shadow/image.getInfinite`
+  is no longer mounted; `ShadowInfiniteHandler` stays, the golden and port tests drive it with Node's
+  recorded answers);
+- the app's page-prefetch path (`feed-go-ssr-prefetch.ts`, flag `feed-go-ssr-prefetch-infinite`) and
+  this service's SSR serve endpoint (`/internal/serve/image.getInfinite`, §14.12, no longer mounted;
+  `SSRServeInfiniteHandler` stays for its tests): the pages' in-process prefetch runs the procedure,
+  which forwards to the public route, so it is counted on the app's
+  `civitai_app_feed_go_forward_total{route="image.getInfinite"}` and here under `mode="serve"`;
+- its serve-side parity replay (§7.2: `ParityEndpoints`);
+- the eval harness's replay of its cases (`internal/evalharness`: `node-deleted`, not replayable);
+- the app's Hat Turf feed pages (§14.1 step 2): a player's sorts and Show filters are not ported, so
+  while a turf event runs they are the `infinite-hat-turf` fallback, a 503 with hand-back off.
+
+Two other app callers of the deleted handler: a review card's images (`resourceReview.controller.ts`)
+forward as the request's viewer; the embed availability check (`civitai-embed.controller.ts`) keeps its
+own signed-out by-id read (`getAllImages` and the per-post hold), because a signed-out request at a
+level above PG cannot be sent to the public route.
+
+Kept: this service's Go-first probe endpoint for it (`/internal/probe/image.getInfinite`, read-only,
+never calls Node; nothing posts to it any more), its corpus-only capture (nothing sends one any more),
+and its golden fixtures.
+
+The deploy lists `infinite` in `FEED_GO_HANDBACK_OFF` (keeping `FEED_GO_FALLBACK_URL` set). The cache
+keys whose writer the deletion changes are pinned in
+`src/server/__tests__/image-infinite-node-deleted.ledger.test.ts`. One had no other dependable Node
+writer: the images new-creators boards (`packed:caches:new-creators:images-new`, `…:images-new-red`,
+`newCreators`), refilled only by the deleted handler's `getNewCreatorUserIds({ entity: 'images' })`
+read. A scheduled writer for them ships in its own change, merged and live before this deletion. Every
+fallback of §14.2 is a 503 with hand-back off.

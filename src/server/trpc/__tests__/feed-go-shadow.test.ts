@@ -35,7 +35,6 @@ import { pickSessionCookies } from '~/server/utils/session-cookies';
 const URL_ = 'http://feed-go.test:9090/internal/shadow/image.getImagesAsPostsInfinite';
 const V1_URL = 'http://feed-go.test:9090/internal/shadow/api/v1/images';
 const PROBE_URL = 'http://feed-go.test:9090/internal/probe/image.getImagesAsPostsInfinite';
-const INF_URL = 'http://feed-go.test:9090/internal/shadow/image.getInfinite';
 const MODELS_URL = 'http://feed-go.test:9090/internal/shadow/model.getAll';
 const ASSOC_URL = 'http://feed-go.test:9090/internal/shadow/model.getAssociatedResourcesCardData';
 const V1_MODELS_URL = 'http://feed-go.test:9090/internal/shadow/api/v1/models';
@@ -46,7 +45,6 @@ function config(overrides: Partial<FeedGoShadowConfig> = {}): FeedGoShadowConfig
   return {
     url: URL_,
     v1ImagesUrl: V1_URL,
-    infiniteUrl: INF_URL,
     modelGetAllUrl: MODELS_URL,
     modelAssociatedUrl: ASSOC_URL,
     v1ModelsUrl: V1_MODELS_URL,
@@ -56,7 +54,6 @@ function config(overrides: Partial<FeedGoShadowConfig> = {}): FeedGoShadowConfig
     maxInFlight: 4,
     maxPerSecond: 1000,
     probeUrl: PROBE_URL,
-    probeInfiniteUrl: undefined,
     probeModelGetAllUrl: undefined,
     probeRate: 0,
     v1ModelsCredentials: false,
@@ -85,8 +82,6 @@ function harness(
     enabled?: boolean;
     /** The `feed-go-shadow-v1-images` flag (default on here, as `enabled` is). */
     v1?: boolean;
-    /** The `feed-go-shadow-infinite` flag (default OFF here, as in production). */
-    infinite?: boolean;
     /** The `feed-go-shadow-model-getall` flag (default OFF here, as in production). */
     models?: boolean;
     /** The `feed-go-shadow-model-associated` flag (default OFF here, as in production). */
@@ -110,7 +105,6 @@ function harness(
     config: config(opts.config),
     enabled: () => opts.enabled ?? true,
     enabledV1Images: () => opts.v1 ?? true,
-    enabledInfinite: () => opts.infinite ?? false,
     enabledModelGetAll: () => opts.models ?? false,
     enabledModelAssociated: () => opts.associated ?? false,
     enabledV1Models: () => opts.v1Models ?? true,
@@ -161,7 +155,6 @@ describe('readFeedGoShadowConfig', () => {
     expect(readFeedGoShadowConfig({})).toEqual({
       url: undefined,
       v1ImagesUrl: undefined,
-      infiniteUrl: undefined,
       modelGetAllUrl: undefined,
       modelAssociatedUrl: undefined,
       v1ModelsUrl: undefined,
@@ -171,7 +164,6 @@ describe('readFeedGoShadowConfig', () => {
       maxInFlight: SHADOW_DEFAULT_MAX_IN_FLIGHT,
       maxPerSecond: SHADOW_DEFAULT_MAX_PER_SECOND,
       probeUrl: undefined,
-      probeInfiniteUrl: undefined,
       probeModelGetAllUrl: undefined,
       probeRate: 0,
       probeV1ImagesUrl: undefined,
@@ -195,7 +187,6 @@ describe('readFeedGoShadowConfig', () => {
     expect(c).toEqual({
       url: `http://feed-go.internal.test:9090${FEED_GO_SHADOW_PATH}`,
       v1ImagesUrl: 'http://feed-go.internal.test:9090/internal/shadow/api/v1/images',
-      infiniteUrl: 'http://feed-go.internal.test:9090/internal/shadow/image.getInfinite',
       modelGetAllUrl: 'http://feed-go.internal.test:9090/internal/shadow/model.getAll',
       modelAssociatedUrl:
         'http://feed-go.internal.test:9090/internal/shadow/model.getAssociatedResourcesCardData',
@@ -207,7 +198,6 @@ describe('readFeedGoShadowConfig', () => {
       maxInFlight: 3,
       maxPerSecond: 2.5,
       probeUrl: 'http://feed-go.internal.test:9090/internal/probe/image.getImagesAsPostsInfinite',
-      probeInfiniteUrl: 'http://feed-go.internal.test:9090/internal/probe/image.getInfinite',
       probeModelGetAllUrl: 'http://feed-go.internal.test:9090/internal/probe/model.getAll',
       probeRate: 0.5,
       probeV1ImagesUrl: 'http://feed-go.internal.test:9090/internal/probe/api/v1/images',
@@ -293,7 +283,6 @@ describe('readFeedGoShadowConfig', () => {
     expect(c.url).toBeUndefined();
     expect(c.v1ImagesUrl).toBeUndefined();
     expect(c.probeUrl).toBeUndefined();
-    expect(c.infiniteUrl).toBeUndefined();
     expect(c.modelGetAllUrl).toBeUndefined();
     expect(c.modelAssociatedUrl).toBeUndefined();
     expect(c.v1ModelsUrl).toBeUndefined();
@@ -492,8 +481,13 @@ describe('createFeedGoShadow — sampling decision', () => {
     ['rate 0', { config: { rate: 0 } }, request()],
     ['not sampled (random >= rate)', { config: { rate: 0.3 }, random: 0.3 }, request()],
     ['POST (methodOverride)', {}, request({ method: 'POST' })],
-    // image.getInfinite with its own flag off (the gallery flag does not sample it).
-    ['another procedure', {}, request({ query: { trpc: 'image.getInfinite', input: INPUT } })],
+    // image.getInfinite: its Node implementation is deleted, so it is never sampled, with every
+    // flag on (the gallery's included).
+    [
+      'image.getInfinite',
+      { models: true, associated: true },
+      request({ query: { trpc: 'image.getInfinite', input: INPUT } }),
+    ],
     // model.getAll with its own flag off (the gallery flag does not sample it).
     ['model.getAll, its flag off', {}, request({ query: { trpc: 'model.getAll', input: INPUT } })],
     [
@@ -520,13 +514,8 @@ describe('createFeedGoShadow — sampling decision', () => {
     ],
     [
       'an unmirrored procedure',
-      { infinite: true },
+      { models: true },
       request({ query: { trpc: 'image.get', input: INPUT } }),
-    ],
-    [
-      'image.getInfinite with no URL',
-      { infinite: true, config: { infiniteUrl: undefined } },
-      request({ query: { trpc: 'image.getInfinite', input: INPUT } }),
     ],
     [
       'a batch',
@@ -544,14 +533,6 @@ describe('createFeedGoShadow — sampling decision', () => {
       'a feed-go parity replay',
       {},
       request({ headers: { host: 'civitai.com', 'x-feed-go-parity-replay': '1' } }),
-    ],
-    [
-      'a feed-go parity replay of image.getInfinite',
-      { infinite: true },
-      request({
-        headers: { host: 'civitai.com', 'x-feed-go-parity-replay': '1' },
-        query: { trpc: 'image.getInfinite', input: INPUT },
-      }),
     ],
     [
       'a feed-go parity replay of model.getAll',
@@ -575,11 +556,11 @@ describe('createFeedGoShadow — sampling decision', () => {
   it('does not sample a route inherited through the prototype', async () => {
     const key = 'polluted.procedure';
     Object.defineProperty(Object.prototype, key, {
-      value: { endpoint: 'infinite', url: INF_URL, enabled: () => true },
+      value: { endpoint: 'model-getall', url: MODELS_URL, enabled: () => true },
       configurable: true,
     });
     try {
-      const h = harness({ infinite: true, models: true });
+      const h = harness({ models: true });
       expect(serve(h, request({ query: { trpc: key, input: INPUT } }))).toBeUndefined();
       await h.flush();
       expect(h.fetchMock).not.toHaveBeenCalled();
@@ -1673,262 +1654,6 @@ describe('createFeedGoShadow — GET /api/v1/models and /api/v1/models/[id]', ()
   });
 });
 
-describe('createFeedGoShadow — image.getInfinite', () => {
-  const infiniteRequest = (overrides: Record<string, unknown> = {}) =>
-    request({ query: { trpc: 'image.getInfinite', input: INPUT }, ...overrides });
-
-  it('POSTs the raw input, the forwarded headers and the written envelope to its own path', async () => {
-    const h = harness({ enabled: false, infinite: true });
-    const data = {
-      items: [{ id: 8001, createdAt: new Date('2026-01-02T00:00:00.000Z') }],
-      source: 'feed',
-    };
-    const written = superjson.serialize(data);
-    const sample = serve(
-      h,
-      infiniteRequest({ headers: { host: 'civitai.com', cookie: 'a=b; __Secure-civ-token=t' } }),
-      { data, written }
-    );
-    expect(sample?.endpoint).toBe('infinite');
-    await h.flush();
-    expect(h.fetchMock).toHaveBeenCalledTimes(1);
-    const [url, init] = h.fetchMock.mock.calls[0];
-    expect(url).toBe(INF_URL);
-    expect(JSON.parse(init.body as string)).toEqual({
-      input: INPUT,
-      headers: { host: 'civitai.com', cookie: '__Secure-civ-token=t' },
-      node: JSON.parse(JSON.stringify(written)),
-      sampleRate: 1,
-    });
-    expect(h.outcomes).toEqual(['sent']);
-    expect(h.endpoints).toEqual(['infinite']);
-    expect(h.shadow.inFlight()).toBe(0);
-  });
-
-  it('has its own flag: the gallery flag does not sample it, nor its flag the gallery', () => {
-    const gallery = harness({ enabled: true, infinite: false });
-    expect(gallery.shadow.begin(infiniteRequest())).toBeUndefined();
-    expect(gallery.shadow.begin(request())?.endpoint).toBe('as-posts');
-    const infinite = harness({ enabled: false, infinite: true });
-    expect(infinite.shadow.begin(request())).toBeUndefined();
-    expect(infinite.shadow.begin(infiniteRequest())?.endpoint).toBe('infinite');
-  });
-
-  it('shares the in-flight cap with the gallery procedure', async () => {
-    const h = harness({ infinite: true, config: { maxInFlight: 1 } });
-    expect(h.shadow.begin(request())).toBeDefined();
-    expect(h.shadow.begin(infiniteRequest())).toBeUndefined();
-    expect(h.outcomes).toEqual(['dropped_overload']);
-    expect(h.endpoints).toEqual(['infinite']);
-  });
-
-  it('has its own per-second bucket, so it cannot starve the gallery', async () => {
-    const h = harness({ infinite: true, config: { maxPerSecond: 1 }, now: () => 0 });
-    serve(h, infiniteRequest());
-    await h.flush();
-    serve(h, infiniteRequest());
-    await h.flush();
-    expect(h.outcomes).toEqual(['sent', 'dropped_rate_limit']);
-    expect(h.endpoints).toEqual(['infinite', 'infinite']);
-    // The gallery procedure's bucket is untouched.
-    expect(h.shadow.begin(request())?.endpoint).toBe('as-posts');
-  });
-
-  it('a non-200 answer is skipped and frees the slot', async () => {
-    const h = harness({ infinite: true });
-    serve(h, infiniteRequest(), { status: 400 });
-    await h.flush();
-    expect(h.fetchMock).not.toHaveBeenCalled();
-    expect(h.outcomes).toEqual(['skipped_status']);
-    expect(h.endpoints).toEqual(['infinite']);
-    expect(h.shadow.inFlight()).toBe(0);
-  });
-
-  it('ignores the REST capture (a tRPC sample is captured by the transformer)', async () => {
-    const h = harness({ infinite: true });
-    const sample = h.shadow.begin(infiniteRequest())!;
-    h.shadow.captureV1Images(sample, { items: [] });
-    h.shadow.finish(sample, 200);
-    await h.flush();
-    expect(h.outcomes).toEqual(['skipped_no_capture']);
-    expect(h.fetchMock).not.toHaveBeenCalled();
-  });
-
-  // feed-go DESIGN.md §19.6 T4: a credentialed image.getInfinite request is sent corpus-only in place
-  // of its shadow sample, the credential taken out.
-  describe('corpus-only samples, with FEED_GO_SHADOW_CORPUS_ONLY_RATE', () => {
-    // A distinctive synthetic key: it must appear nowhere in what is sent.
-    const KEY = 'zq7-synthetic-K3y-Inf41'; // gitleaks:allow synthetic test key
-    const keptHeaders = { host: 'civitai.com', 'cf-ipcountry': 'GB', 'x-isuk': 'true' };
-    const keyedHeaders = (extra: Record<string, string> = {}) => ({
-      ...keptHeaders,
-      cookie: '__Secure-civ-token=session-value; theme=dark',
-      ...extra,
-    });
-    const bearer = { authorization: `Bearer ${KEY}` };
-
-    /** Every string the fetch mock was called with: the URL, the headers and the body. */
-    function sentText(h: ReturnType<typeof harness>) {
-      return h.fetchMock.mock.calls
-        .map(([url, init]) =>
-          [url, JSON.stringify(init.headers ?? {}), String(init.body)].join('\n')
-        )
-        .join('\n');
-    }
-
-    it.each([
-      [
-        'an Authorization bearer header',
-        infiniteRequest({ headers: keyedHeaders(bearer) }),
-        'header',
-      ],
-      [
-        'a ?token= key',
-        infiniteRequest({
-          headers: keyedHeaders(),
-          query: { trpc: 'image.getInfinite', input: INPUT, token: KEY },
-        }),
-        'query',
-      ],
-      [
-        'a bearer header and the key under another credential-named query pair',
-        infiniteRequest({
-          headers: keyedHeaders(bearer),
-          query: { trpc: 'image.getInfinite', input: INPUT, apiKey: KEY },
-        }),
-        'header',
-      ],
-    ] as const)(
-      '%s: posted in place of the shadow sample, the credential taken out, no Node answer',
-      async (_name, req, credential) => {
-        const h = harness({ infinite: true, config: { corpusOnlyRate: 0.5 } });
-        // The handler gets no sample: Node's answer is never captured or waited for.
-        expect(h.shadow.begin(req)).toBeUndefined();
-        expect(h.fetchMock).not.toHaveBeenCalled();
-        await h.flush();
-        expect(h.fetchMock).toHaveBeenCalledTimes(1);
-        const [url, init] = h.fetchMock.mock.calls[0];
-        expect(url).toBe(INF_URL);
-        expect(JSON.parse(init.body as string)).toEqual({
-          corpusOnly: true,
-          credential,
-          sampleRate: 0.5,
-          input: INPUT,
-          headers: keptHeaders,
-        });
-        const sent = sentText(h);
-        expect(sent).not.toContain(KEY);
-        expect(sent).not.toContain('session-value');
-        expect(sent).not.toContain('authorization');
-        expect(sent).not.toContain('"node"');
-        expect(h.outcomes).toEqual(['corpus_only']);
-        expect(h.endpoints).toEqual(['infinite']);
-        expect(h.shadow.inFlight()).toBe(0);
-      }
-    );
-
-    /** A credentialed request served as an ordinary shadow sample: what it posted. */
-    async function ordinarySample(h: ReturnType<typeof harness>, req: ReturnType<typeof request>) {
-      const sample = serve(h, req);
-      expect(sample?.endpoint).toBe(
-        req.query.trpc === 'image.getInfinite' ? 'infinite' : 'as-posts'
-      );
-      await h.flush();
-      expect(h.fetchMock).toHaveBeenCalledTimes(1);
-      expect(h.outcomes).toEqual(['sent']);
-      return JSON.parse(h.fetchMock.mock.calls[0][1].body as string) as Record<string, unknown>;
-    }
-
-    it.each([
-      ['off (the default)', {}],
-      ['rate 0', { corpusOnlyRate: 0 }],
-    ] as const)('%s: still an ordinary shadow sample', async (_name, cfg) => {
-      const h = harness({ infinite: true, config: cfg });
-      const body = await ordinarySample(h, infiniteRequest({ headers: keyedHeaders(bearer) }));
-      expect(body).not.toHaveProperty('corpusOnly');
-      expect(body.headers).toEqual({
-        ...keptHeaders,
-        cookie: '__Secure-civ-token=session-value',
-        authorization: 'present',
-      });
-    });
-
-    it('not picked at its rate: an ordinary shadow sample', async () => {
-      // random 0.5: under the base rate 1, not under the corpus-only rate 0.5.
-      const h = harness({ infinite: true, config: { corpusOnlyRate: 0.5 }, random: 0.5 });
-      const body = await ordinarySample(h, infiniteRequest({ headers: keyedHeaders(bearer) }));
-      expect(body).not.toHaveProperty('corpusOnly');
-    });
-
-    it.each([
-      [
-        'a bearer header and a ?token= at once',
-        infiniteRequest({
-          headers: keyedHeaders(bearer),
-          query: { trpc: 'image.getInfinite', input: INPUT, token: KEY },
-        }),
-      ],
-      [
-        'an input that holds the key',
-        infiniteRequest({
-          headers: keyedHeaders(bearer),
-          query: { trpc: 'image.getInfinite', input: `{"json":{"limit":5,"note":"${KEY}"}}` },
-        }),
-      ],
-      [
-        'an input that holds the key behind a JSON escape',
-        infiniteRequest({
-          headers: keyedHeaders(bearer),
-          query: {
-            trpc: 'image.getInfinite',
-            input: `{"json":{"limit":5,"note":"\\u007a${KEY.slice(1)}"}}`,
-          },
-        }),
-      ],
-      [
-        'a kept header that holds the key',
-        infiniteRequest({ headers: { ...keyedHeaders(bearer), host: `${KEY}.example` } }),
-      ],
-      ['image.getImagesAsPostsInfinite', request({ headers: keyedHeaders(bearer) })],
-    ] as const)('%s: not sent corpus-only, an ordinary shadow sample', async (_name, req) => {
-      const h = harness({ infinite: true, config: { corpusOnlyRate: 1 } });
-      const body = await ordinarySample(h, req);
-      expect(body).not.toHaveProperty('corpusOnly');
-      expect((body.headers as Record<string, string>).authorization).toBe('present');
-    });
-
-    it('a request with no credential is an ordinary shadow sample, whatever the rate', async () => {
-      const h = harness({ infinite: true, config: { corpusOnlyRate: 1 } });
-      const body = await ordinarySample(h, infiniteRequest({ headers: keptHeaders }));
-      expect(body).not.toHaveProperty('corpusOnly');
-      expect(body.headers).toEqual(keptHeaders);
-    });
-
-    it('takes the shared in-flight cap and the infinite bucket like a sample', async () => {
-      const full = harness({ infinite: true, config: { corpusOnlyRate: 1, maxInFlight: 1 } });
-      // A gallery sample holds the only slot.
-      expect(full.shadow.begin(request())).toBeDefined();
-      expect(full.shadow.begin(infiniteRequest({ headers: keyedHeaders(bearer) }))).toBeUndefined();
-      await full.flush();
-      expect(full.fetchMock).not.toHaveBeenCalled();
-      expect(full.outcomes).toEqual(['dropped_overload']);
-      expect(full.endpoints).toEqual(['infinite']);
-
-      const h = harness({
-        infinite: true,
-        config: { corpusOnlyRate: 1, maxPerSecond: 1 },
-        now: () => 0,
-      });
-      expect(h.shadow.begin(infiniteRequest({ headers: keyedHeaders(bearer) }))).toBeUndefined();
-      await h.flush();
-      expect(h.shadow.begin(infiniteRequest({ headers: keyedHeaders(bearer) }))).toBeUndefined();
-      await h.flush();
-      expect(h.outcomes).toEqual(['corpus_only', 'dropped_rate_limit']);
-      expect(h.fetchMock).toHaveBeenCalledTimes(1);
-    });
-  });
-});
-
 describe('feedGoV1ShapeClass', () => {
   const req = restRequest();
   it.each([
@@ -2441,93 +2166,5 @@ describe('createFeedGoShadow — POST /api/search/*', () => {
     await h.flush();
     expect(h.fetchMock).not.toHaveBeenCalled();
     expect(h.outcomes).toEqual(['skipped_status', 'skipped_no_capture']);
-  });
-});
-
-describe('sampleSsrPrefetch (a page prefetch posted as an infinite sample)', () => {
-  const ssrReq = {
-    headers: {
-      host: 'civitai.com',
-      cookie: 'a=1; __Secure-civ-token=tok',
-      'x-civitai-verified-bot': 'bingbot',
-    },
-    query: {},
-  };
-  const value = { items: [{ id: 3, at: new Date(Date.UTC(2026, 0, 2)), gone: undefined }] };
-  const infReq = request({ query: { trpc: 'image.getInfinite', input: INPUT } });
-
-  it('posts {input, headers, node, source: ssr} to the infinite compare path, Node value as superjson', async () => {
-    // The rate draw is the caller's: a random of 0.99 against FEED_GO_SHADOW_SAMPLE_RATE 0 still posts.
-    const h = harness({ config: { rate: 0 }, random: 0.99, infinite: true });
-    expect(h.shadow.sampleSsrPrefetch(ssrReq, INPUT, value, 0.25)).toBe(true);
-    expect(h.fetchMock).not.toHaveBeenCalled(); // encoded off the request path
-    await h.flush();
-    expect(h.fetchMock).toHaveBeenCalledTimes(1);
-    const [url, init] = h.fetchMock.mock.calls[0];
-    expect(url).toBe(INF_URL);
-    const body = JSON.parse(String(init.body));
-    expect(body).toEqual({
-      input: INPUT,
-      headers: {
-        host: 'civitai.com',
-        cookie: '__Secure-civ-token=tok',
-        'x-civitai-verified-bot': 'bingbot',
-      },
-      node: JSON.parse(JSON.stringify(superjson.serialize(value))),
-      sampleRate: 0.25,
-      source: 'ssr',
-    });
-    expect(h.outcomes).toEqual(['sent']);
-    expect(h.endpoints).toEqual(['infinite']);
-    expect(h.shadow.inFlight()).toBe(0);
-  });
-
-  it('honours the feed-go-shadow-infinite kill flag', async () => {
-    const h = harness({ infinite: false });
-    expect(h.shadow.sampleSsrPrefetch(ssrReq, INPUT, value, 1)).toBe(false);
-    await h.flush();
-    expect(h.fetchMock).not.toHaveBeenCalled();
-    expect(h.outcomes).toEqual([]);
-  });
-
-  it('an /api/trpc infinite sample carries no source', async () => {
-    const h = harness({ infinite: true });
-    serve(h, infReq);
-    await h.flush();
-    expect(h.fetchMock).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(String(h.fetchMock.mock.calls[0][1].body))).not.toHaveProperty('source');
-  });
-
-  it('has a per-second bucket of its own: neither source drains the other', async () => {
-    const h = harness({ infinite: true, config: { maxPerSecond: 1 } });
-    // The /api/trpc sampler spends its one token for this second...
-    expect(h.shadow.begin(infReq)).toBeDefined();
-    expect(h.shadow.begin(infReq)).toBeUndefined();
-    expect(h.outcomes).toEqual(['dropped_rate_limit']);
-    // ...and a page-prefetch sample still has its own, once.
-    expect(h.shadow.sampleSsrPrefetch(ssrReq, INPUT, value, 1)).toBe(true);
-    expect(h.shadow.sampleSsrPrefetch(ssrReq, INPUT, value, 1)).toBe(false);
-    expect(h.outcomes).toEqual(['dropped_rate_limit', 'dropped_rate_limit']);
-  });
-
-  it('is bounded by the in-flight cap, and never posts a credentialed request or without a URL', async () => {
-    const full = harness({ infinite: true, config: { maxInFlight: 1 } });
-    expect(full.shadow.sampleSsrPrefetch(ssrReq, INPUT, value, 1)).toBe(true);
-    expect(full.shadow.sampleSsrPrefetch(ssrReq, INPUT, value, 1)).toBe(false);
-    expect(full.outcomes).toEqual(['dropped_overload']);
-
-    const h = harness({ infinite: true });
-    const bearer = { ...ssrReq, headers: { ...ssrReq.headers, authorization: 'Bearer k' } };
-    expect(h.shadow.sampleSsrPrefetch(bearer, INPUT, value, 1)).toBe(false);
-    expect(h.shadow.sampleSsrPrefetch({ ...ssrReq, query: { token: 'k' } }, INPUT, value, 1)).toBe(
-      false
-    );
-    expect(h.shadow.sampleSsrPrefetch(ssrReq, INPUT, value, 0)).toBe(false);
-    const noUrl = harness({ infinite: true, config: { infiniteUrl: undefined } });
-    expect(noUrl.shadow.sampleSsrPrefetch(ssrReq, INPUT, value, 1)).toBe(false);
-    await h.flush();
-    await noUrl.flush();
-    expect(h.fetchMock).not.toHaveBeenCalled();
-    expect(noUrl.fetchMock).not.toHaveBeenCalled();
   });
 });

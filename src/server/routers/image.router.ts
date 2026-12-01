@@ -69,8 +69,9 @@ import {
   getImagePublishedWithAppHandler,
   getImageResourcesHandler,
   getImagesAsPostsInfiniteHandler,
-  getInfiniteImagesHandler,
 } from './../controllers/image.controller';
+import type { InfiniteImagesOutput } from '~/server/controllers/image.controller';
+import { callFeedGoForwardTrpc } from '~/server/trpc/feed-go-forwarder';
 import { withSharedFeedUsers } from '~/server/utils/feed-shared-users';
 import { cacheIt, edgeCacheIt, noEdgeCacheWhen, rateLimit } from './../middleware.trpc';
 import {
@@ -165,9 +166,25 @@ export const imageRouter = router({
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getInfiniteImagesSchema)
     .use(noEdgeCacheWhen(isViewerScopedInfiniteFeed))
-    // One `user` object per creator on the wire (`image-feed-shared-users`, dark). Here rather
-    // than in the handler, which `civitai-embed` also calls directly.
-    .query(async (opts) => withSharedFeedUsers(await getInfiniteImagesHandler(opts))),
+    // The Go feed service computes the image feed; Node's implementation is deleted. A caller that
+    // still reaches this app (a batched call, a page's in-process SSR prefetch, an API host) is
+    // forwarded to the Go service's public route with the no-hand-back header (feed-go-forwarder.ts):
+    // its answer, its own error, or SERVICE_UNAVAILABLE, never NOT_FOUND. The input is validated here
+    // as before, but forwarded as the caller sent it: the Go service parses it with this schema's
+    // rules itself. The call may run under the Go service's Node-timeout parity budget (91 s,
+    // FEED_GO_FORWARD_TRPC_ROUTES).
+    .use(async ({ next, getRawInput }) => next({ ctx: { forwardInput: await getRawInput() } }))
+    // One `user` object per creator on the wire (`image-feed-shared-users`, dark), as before.
+    .query(async ({ ctx }) =>
+      withSharedFeedUsers(
+        (await callFeedGoForwardTrpc({
+          procedure: 'image.getInfinite',
+          input: ctx.forwardInput,
+          // A page's SSR request carries no parsed query: forward it with none.
+          req: { headers: ctx.req.headers, query: ctx.req.query ?? {} },
+        })) as InfiniteImagesOutput
+      )
+    ),
   getImagesForModelVersion: publicProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(getByIdSchema)

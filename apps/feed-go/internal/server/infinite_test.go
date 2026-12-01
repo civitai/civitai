@@ -121,19 +121,25 @@ func TestComputeInfiniteEarlyFallbacks(t *testing.T) {
 	}
 }
 
-// The compare path is on the internal listener; the public listener's image.getInfinite route is the
-// serving one (ServeInfiniteHTTP, TestPublicMuxRoutesInfinite), never the compare handler.
-func TestInfiniteShadowRouteOnInternalMux(t *testing.T) {
+// The compare path is mounted on neither listener: the Node app's implementation of image.getInfinite
+// is deleted (infinite_node_deleted_test.go), so it has no answer to post. The handler stays, driven
+// directly by the tests above. The public listener's image.getInfinite route is the serving one
+// (ServeInfiniteHTTP, TestPublicMuxRoutesInfinite), never the compare handler.
+func TestInfiniteShadowRouteNotMounted(t *testing.T) {
 	s := muxServer()
 	s.computeInfiniteFn = func(context.Context, *http.Request) (*computed, error) {
 		return &computed{payload: []byte(`{"json":{"items":[]}}`)}, nil
 	}
 	internal := InternalMux(s, okHandler(), false)
-	if code := postInfinite(t, internal, `{"json":{"items":[]}}`); code != http.StatusAccepted {
-		t.Fatalf("internal compare path: %d, want 202", code)
+	if code := postInfinite(t, internal, `{"json":{"items":[]}}`); code != http.StatusNotFound {
+		t.Fatalf("internal compare path: %d, want 404", code)
 	}
 	if code := statusOf(PublicMux(s), "/internal/shadow/"+ProcedureInfinite); code != http.StatusNotFound {
 		t.Fatalf("public /internal/shadow/%s: %d, want 404", ProcedureInfinite, code)
+	}
+	// Control: the handler itself still answers a sample (202), so the 404 above is the mux's.
+	if code := postInfinite(t, http.HandlerFunc(s.ShadowInfiniteHandler), `{"json":{"items":[]}}`); code != http.StatusAccepted {
+		t.Fatalf("the handler, driven directly: %d, want 202", code)
 	}
 	waitFor(t, "the sample to finish", func() bool { return len(s.ShadowQueue) == 0 })
 }

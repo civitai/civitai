@@ -253,12 +253,6 @@ export const trpcClientReadCapabilityRequests = registerCounterWithLabels({
   labelNames: ['phase1_capable'] as const,
 });
 
-// Image feed metrics
-export const imagesFeedWithoutIndexCounter = registerCounter({
-  name: 'images_feed_without_index_total',
-  help: 'Number of times getInfiniteImagesHandler is called with useIndex=false or undefined',
-});
-
 // Creator compensation metrics
 export const creatorCompCreatorsPaidCounter = registerCounterWithLabels({
   name: 'creator_comp_creators_paid_total',
