@@ -1,20 +1,41 @@
-import { Button, Center, Loader, SegmentedControl, SimpleGrid, Stack, Text } from '@mantine/core';
-import { IconCheck } from '@tabler/icons-react';
+import {
+  Button,
+  Center,
+  CloseButton,
+  Loader,
+  SegmentedControl,
+  SimpleGrid,
+  Stack,
+  Text,
+  TextInput,
+} from '@mantine/core';
+import { useDebouncedValue } from '@mantine/hooks';
+import { IconCheck, IconSearch } from '@tabler/icons-react';
 import clsx from 'clsx';
 import { useState } from 'react';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
+import { useQueryArticles } from '~/components/Article/article.utils';
 import { useQueryImages } from '~/components/Image/image.utils';
 import { useQueryModels } from '~/components/Model/model.utils';
-import { ImageSort, ModelSort } from '~/server/common/enums';
+import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { ArticleSort, ImageSort, ModelSort } from '~/server/common/enums';
 import type { ShowcaseItemSchema } from '~/server/schema/user-profile.schema';
 import { MediaType, MetricTimeframe } from '~/shared/utils/prisma/enums';
+import { trpc } from '~/utils/trpc';
 
-type Kind = 'Image' | 'Model';
+type Kind = 'Image' | 'Model' | 'Article';
+
+const kindLabels: Record<Kind, string> = {
+  Image: 'Your images',
+  Model: 'Your models',
+  Article: 'Your articles',
+};
 type Tile = { entityType: Kind; entityId: number; url?: string; type?: MediaType; name?: string };
 
 /**
- * The owner's own images and models, newest first, to add to or take off their showcase with one
- * tap each. Full at the limit: the rest are disabled, never swapped in for an older item.
+ * The owner's own images, models and (where offered) articles, newest first, to add to or take off
+ * a list with one tap each, with a search over the kind shown. Full at the limit: the rest are
+ * disabled, never swapped in for an older item.
  */
 export function ShowcaseOwnItemsPicker({
   userId,
@@ -22,14 +43,36 @@ export function ShowcaseOwnItemsPicker({
   selected,
   limit,
   onToggle,
+  kinds = ['Image', 'Model'],
+  fullMessage = `Your showcase is full (${limit}). Remove an item above to add another.`,
 }: {
   userId: number;
   username: string;
   selected: ShowcaseItemSchema[];
   limit: number;
   onToggle: (item: ShowcaseItemSchema) => void;
+  kinds?: Kind[];
+  fullMessage?: string;
 }) {
-  const [kind, setKind] = useState<Kind>('Image');
+  const [kind, setKind] = useState<Kind>(kinds[0]);
+  const [search, setSearch] = useState('');
+  const [query] = useDebouncedValue(search.trim(), 300);
+  const currentUser = useCurrentUser();
+  // getMyImages always answers for the signed-in user, so it serves the owner only.
+  const viewerIsOwner = currentUser?.id === userId;
+  const myImages = trpc.image.getMyImages.useInfiniteQuery(
+    {
+      mediaTypes: [MediaType.image, MediaType.video],
+      publishedOnly: true,
+      limit: 24,
+      query: query || undefined,
+    },
+    {
+      enabled: kind === 'Image' && viewerIsOwner,
+      getNextPageParam: (lastPage) => lastPage.nextCursor,
+      placeholderData: (previous) => previous,
+    }
+  );
   const images = useQueryImages(
     {
       userId,
@@ -39,17 +82,46 @@ export function ShowcaseOwnItemsPicker({
       withMeta: false,
       notPublished: false,
     },
-    { enabled: kind === 'Image', applyHiddenPreferences: false }
+    { enabled: kind === 'Image' && !viewerIsOwner, applyHiddenPreferences: false }
   );
   const models = useQueryModels(
-    { username, sort: ModelSort.Newest, period: MetricTimeframe.AllTime, limit: 24 },
-    { enabled: kind === 'Model' }
+    {
+      username,
+      sort: ModelSort.Newest,
+      period: MetricTimeframe.AllTime,
+      limit: 24,
+      query: query || undefined,
+    },
+    { enabled: kind === 'Model', keepPreviousData: true }
+  );
+  const articles = useQueryArticles(
+    {
+      username,
+      sort: ArticleSort.Newest,
+      period: MetricTimeframe.AllTime,
+      limit: 24,
+      query: query || undefined,
+    },
+    { enabled: kind === 'Article', applyHiddenPreferences: false, keepPreviousData: true }
   );
 
-  const query = kind === 'Image' ? images : models;
+  const imageQuery = viewerIsOwner ? myImages : images;
+  const imageRows = viewerIsOwner
+    ? myImages.data?.pages.flatMap((page) => page.items) ?? []
+    : images.images;
+  const active = kind === 'Image' ? imageQuery : kind === 'Model' ? models : articles;
+  const searchable = kind !== 'Image' || viewerIsOwner;
   const tiles: Tile[] =
-    kind === 'Image'
-      ? images.images.map((image) => ({
+    kind === 'Article'
+      ? articles.articles.map((article) => ({
+          entityType: 'Article',
+          entityId: article.id,
+          url: article.coverImage?.url,
+          type: article.coverImage?.type as MediaType | undefined,
+          name: article.title,
+        }))
+      : kind === 'Image'
+      ? imageRows.map((image) => ({
           entityType: 'Image',
           entityId: image.id,
           url: image.url,
@@ -69,27 +141,52 @@ export function ShowcaseOwnItemsPicker({
 
   return (
     <Stack gap="xs">
-      <SegmentedControl
-        size="xs"
-        value={kind}
-        onChange={(value) => setKind(value as Kind)}
-        data={[
-          { value: 'Image', label: 'Your images' },
-          { value: 'Model', label: 'Your models' },
-        ]}
-      />
+      {kinds.length > 1 && (
+        <SegmentedControl
+          size="xs"
+          value={kind}
+          onChange={(value) => setKind(value as Kind)}
+          data={kinds.map((value) => ({ value, label: kindLabels[value] }))}
+        />
+      )}
+      {searchable && (
+        <TextInput
+          size="xs"
+          placeholder={
+            kind === 'Image'
+              ? 'Search your images by prompt, post title or tag'
+              : kind === 'Model'
+              ? 'Search your models'
+              : 'Search your articles'
+          }
+          leftSection={<IconSearch size={14} />}
+          rightSection={
+            search ? (
+              <CloseButton size="sm" aria-label="Clear search" onClick={() => setSearch('')} />
+            ) : null
+          }
+          value={search}
+          onChange={(event) => setSearch(event.currentTarget.value)}
+        />
+      )}
       {full && (
         <Text size="xs" c="dimmed">
-          Your showcase is full ({limit}). Remove an item above to add another.
+          {fullMessage}
         </Text>
       )}
-      {query.isLoading ? (
+      {active.isLoading ? (
         <Center py="md">
           <Loader size="sm" />
         </Center>
       ) : tiles.length === 0 ? (
         <Text size="sm" c="dimmed" ta="center" py="md">
-          {kind === 'Image' ? 'You have no published images yet.' : 'You have no models yet.'}
+          {query && searchable
+            ? `Nothing of yours matches "${query}".`
+            : kind === 'Image'
+            ? 'You have no published images yet.'
+            : kind === 'Model'
+            ? 'You have no models yet.'
+            : 'You have no articles yet.'}
         </Text>
       ) : (
         <SimpleGrid cols={{ base: 3, sm: 6 }} spacing={6}>
@@ -137,12 +234,12 @@ export function ShowcaseOwnItemsPicker({
           })}
         </SimpleGrid>
       )}
-      {query.hasNextPage && (
+      {active.hasNextPage && (
         <Button
           variant="subtle"
           size="compact-sm"
-          onClick={() => query.fetchNextPage()}
-          loading={query.isFetchingNextPage}
+          onClick={() => active.fetchNextPage()}
+          loading={active.isFetchingNextPage}
           className="self-center"
         >
           Show more

@@ -1,6 +1,7 @@
 import type { ChipProps } from '@mantine/core';
 import {
   Badge,
+  SegmentedControl,
   Box,
   Button,
   Center,
@@ -169,6 +170,7 @@ const chipProps: Partial<ChipProps> = {
 
 type FormDataSchema = z.infer<typeof schema>;
 
+const comFields = ['sfwBio', 'sfwCoverImage', 'sfwMessage', 'sfwBackgroundImage', 'sfwPageTheme'];
 export default function UserProfileEditModal() {
   const dialog = useDialogContext();
 
@@ -176,6 +178,7 @@ export default function UserProfileEditModal() {
   const currentUser = useCurrentUser();
   const featureFlags = useFeatureFlags();
   const [customizerTab, setCustomizerTab] = useState('profile');
+  const [pageSite, setPageSite] = useState<'all' | 'com'>('all');
 
   const { data: leaderboards = [], isLoading: loadingLeaderboards } =
     trpc.leaderboard.getLeaderboards.useQuery(undefined, {
@@ -471,6 +474,7 @@ export default function UserProfileEditModal() {
         sfwBackgroundImage: (customization?.stored?.sfwBackgroundImage ??
           null) as unknown as FormDataSchema['sfwBackgroundImage'],
         pageTheme: customization?.stored?.pageTheme ?? null,
+        sfwPageTheme: customization?.stored?.sfwPageTheme ?? null,
         about: aboutData?.about ?? null,
       }),
     };
@@ -940,6 +944,7 @@ export default function UserProfileEditModal() {
           previewWidth={constants.profile.coverImageWidth}
         />
       )}
+      {redesign && <SfwColorFields />}
       {!redesign && (
         <Stack gap="xs">
           <Switch
@@ -1070,8 +1075,29 @@ export default function UserProfileEditModal() {
     {
       value: 'page',
       label: 'Profile page',
-      fields: ['bio', 'coverImage', 'location', 'message', 'about', 'backgroundImage', 'pageTheme'],
-      content: profilePageGroup,
+      fields: [
+        'bio',
+        'coverImage',
+        'location',
+        'message',
+        'about',
+        'backgroundImage',
+        'pageTheme',
+        ...comFields,
+      ],
+      content: (
+        <>
+          <SegmentedControl
+            value={pageSite}
+            onChange={(value) => setPageSite(value as 'all' | 'com')}
+            data={[
+              { value: 'all', label: 'Every site' },
+              { value: 'com', label: 'civitai.com' },
+            ]}
+          />
+          {pageSite === 'com' ? civitaiComGroup : profilePageGroup}
+        </>
+      ),
     },
     ...(redesign
       ? [
@@ -1083,12 +1109,6 @@ export default function UserProfileEditModal() {
           },
         ]
       : []),
-    {
-      value: 'com',
-      label: 'Civitai.com',
-      fields: ['sfwBio', 'sfwCoverImage', 'sfwMessage', 'sfwBackgroundImage'],
-      content: civitaiComGroup,
-    },
     ...(!!user?.profile
       ? [
           {
@@ -1146,6 +1166,7 @@ export default function UserProfileEditModal() {
           const field = Object.keys(errors)[0];
           const panel = customizerPanels.find((p) => p.fields.includes(field));
           if (panel) setCustomizerTab(panel.value);
+          if (panel?.value === 'page') setPageSite(comFields.includes(field) ? 'com' : 'all');
         }}
       >
         <Stack>
@@ -1301,5 +1322,55 @@ function SidebarColorField() {
         });
       }}
     />
+  );
+}
+
+/**
+ * civitai.com's own card and sidebar colours, members only. Off, civitai.com shows the colours
+ * set for every site.
+ */
+function SfwColorFields() {
+  const currentUser = useCurrentUser();
+  const form = useFormContext<FormDataSchema>();
+  const [cover, background, sfwPageTheme] = form.watch([
+    'sfwCoverImage',
+    'sfwBackgroundImage',
+    'sfwPageTheme',
+  ]);
+  if (!currentUser?.isPaidMember) return null;
+  const set = (next: ProfilePageTheme | null) =>
+    form.setValue('sfwPageTheme', next && (next.dark || next.light || next.sidebar) ? next : null, {
+      shouldDirty: true,
+    });
+  const images = {
+    cover: cover as { hash?: string | null } | null,
+    background: background as { hash?: string | null } | null,
+  };
+
+  return (
+    <Stack gap="xs">
+      <Switch
+        label="Different colours on civitai.com"
+        checked={sfwPageTheme != null}
+        onChange={(e) => set(e.currentTarget.checked ? form.getValues('pageTheme') ?? {} : null)}
+      />
+      {sfwPageTheme != null && (
+        <>
+          <CardColorPicker
+            value={sfwPageTheme}
+            {...images}
+            onChange={(next) => set({ ...next, sidebar: sfwPageTheme.sidebar })}
+          />
+          <SidebarColorPicker
+            value={sfwPageTheme.sidebar?.color ?? null}
+            {...images}
+            onChange={(color) => {
+              const { sidebar: _sidebar, ...rest } = sfwPageTheme;
+              set(color ? { ...rest, sidebar: { color } } : rest);
+            }}
+          />
+        </>
+      )}
+    </Stack>
   );
 }

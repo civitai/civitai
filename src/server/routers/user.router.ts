@@ -127,6 +127,7 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { getUsageLimits, USAGE_LIMITS_SCOPES } from '~/server/services/usage-limits.service';
 import { getActiveLimits } from '~/server/utils/active-rate-limits';
 import { userCreatorEdgeTag } from '~/server/services/user-creator.service';
+import { assertNotImpersonating } from '~/server/auth/refuse-while-impersonating';
 
 export const userRouter = router({
   getCreator: publicProcedure
@@ -451,7 +452,10 @@ export const userRouter = router({
     .mutation(setEventPointsExclusionHandler),
   requestAdToken: verifiedProcedure
     .meta({ requiredScope: TokenScope.UserWrite })
-    .mutation(({ ctx }) => requestAdToken({ userId: ctx.user.id })),
+    .mutation(({ ctx }) => {
+      assertNotImpersonating(ctx, "Ad tokens can't be requested while impersonating");
+      return requestAdToken({ userId: ctx.user.id });
+    }),
   updateContentSettings: protectedProcedure
     .meta({ requiredScope: TokenScope.UserWrite })
     .input(updateContentSettingsSchema)

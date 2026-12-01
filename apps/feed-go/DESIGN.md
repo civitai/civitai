@@ -543,8 +543,8 @@ the authenticated viewer or for nobody.
   untrusted issuer; Node signs the request out), `session-hub-unavailable` where it is unavailable (a
   timeout, a transport error, another non-2xx status, a body that is not a JSON object). Nothing is
   written back: the hub fills the cache itself. The code is `internal/authhub`, kept byte-identical
-  with beacon-go's copy (its `parity_test.go`). An API key's miss is not fetched (Node's by-id read
-  with the service secret is a different call): `session-cache-miss`.
+  with beacon-go's copy (its `parity_test.go`). An API key's miss is not fetched with this call
+  (Node's by-id read with the service secret is a different one): see §4.2 row 14.
 - The shared moderation account (`CIVITAI_MODERATION_USER_ID`, or the reserved username in any casing)
   is never a session, as in `refuseModerationAccountSession`: refused by the token's `sub` before any
   lookup, and again by the resolved user's id or username. Signed out.
@@ -626,7 +626,7 @@ the Node app unchanged, with the reason on `feed_go_fallback_total`.
 | 11 | The scope is `BigInt(tokenScopeWide ?? tokenScope)` (`packages/civitai-auth/src/token-scope.ts:184`) | the same; a value `BigInt` would not read as an integer → `bearer-key-cache-shape` |
 | 12 | A key holding a client-credentials-only bit (`AppStoreCatalogWrite`, `DownloadLink`) is no session on these routes (`bearer-token.ts:120`) | signed out |
 | 13 | `lastUsedAt` is written (fire-and-forget) when the cached value is null or more than an hour old (`bearer-token.ts:125-130`, `api-key-principal-cache.ts:200-216`) | `bearer-last-used`: this service writes no row. Within the hour (minus the 5 s margin) the app writes nothing either. With `FEED_GO_BEARER_LAST_USED_WRITE` the write is made here as the app makes it (the claim `caches:api-key-last-used:<id>` SET NX EX 3600, a Redis error counting as claimed; then `UPDATE "ApiKey" SET "lastUsedAt" = now WHERE "id" = id` in the background; a failed update, or none matched, releases the claim) and the request is answered, as the app answers whether or not the write lands. The app's rule applies as written (no margin): on either side of the hour the answer is the same, and the shared claim keeps one write per key per hour. Still `bearer-last-used` on a shadow or probe sample and for a `lastUsedAt` that is neither a Date nor null; `bearer-last-used-busy` with `auth.MaxLastUsedInFlight` writes already running (nothing claimed) |
-| 14 | The user is the shared session cache entry `session:data2:<userId>`, else the auth hub (`bearer-token.ts:40`, `packages/civitai-auth/src/session-client.ts:192-196`) | the §4 session read: a miss `session-cache-miss`, a cleared entry `session-cache-cleared`, another id `session-id-mismatch` |
+| 14 | The user is the shared session cache entry `session:data2:<userId>`, else the auth hub (`bearer-token.ts:40`, `packages/civitai-auth/src/session-client.ts:192-196`) | the §4 session read: a miss `session-cache-miss`, a cleared entry `session-cache-cleared`, another id `session-id-mismatch`. With `FEED_GO_APIKEY_SESSION_HUB_FETCH` (default off) a miss or a cleared entry is read from the hub as `getSessionUserById` reads it (`session-client.ts:217-253`: `GET <AUTH_HUB_INTERNAL_URL, else AUTH_JWT_ISSUER>/api/auth/identity?userId=<id>`, `AUTH_INTERNAL_TOKEN` as the Bearer, 1500 ms, concurrent reads of one id share one fetch; `authhub.ByID`) and read as a cached entry (same id check, then rows 15-17). The hub's "no such user" (a 404, a `null` body) is Node's null: signed out. Any other failed fetch (a 401, another non-2xx status, a timeout, a transport error, a body that is not a JSON object), where Node also signs the request out, hands back `session-hub-by-id-unavailable`: the session may be fine. Never fetched on a shadow or probe sample, in eval mode, or without the secret (`session-cache-miss`). Each read is counted in `feed_go_apikey_session_hub_total{result}` (`user`, `no_user`, `unavailable`): a `no_user` rise with `user` flat is a hub answering 404 for users who exist |
 | 15 | A banned user (`bannedAt` truthy) is no session (`bearer-token.ts:47`) | signed out (so, unlike a banned cookie session, the response is public, as the app's `cacheable` is) |
 | 16 | The moderation account, by id or username, is no session (`bearer-token.ts:48`) | signed out |
 | 17 | A system account (`meta.systemAccount` truthy) with any scope bit outside `ReadOnly` reads its moderator access from the primary (`bearer-token.ts:52-66`) | `bearer-system-account` |
@@ -3524,6 +3524,32 @@ models where the app's limit is 0. On (`Ports.NullParity`):
   app's (`modelfeed.zodNullMessages`, generated with `testdata/golden/model-getall-zod/null.json` by
   `gen-getall-zod.mjs`). Anything else is the plain `input-invalid` hand-back.
 
+### 15.2.21 `poiOnly` and `minorOnly` (behind a switch, default off)
+
+`FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY` (default off; `Ports.PoiMinorOnly`). Off, a truthy one is
+`input-poiOnly` / `input-minorOnly`, as before. On, each is `z.boolean().optional()` (a non-boolean is
+`input-invalid`; a null too, unless `FEED_GO_GETALL_NULL_PARITY` answers it first with the schema's
+400, §15.2.20), and getModelsRaw reads them only for a moderator (`if (isModerator)`,
+`sessionUser?.isModerator`): after the excluded-tag clause it adds `<p>."poi" = true` and
+`<p>."minor" = true` (`<p>` the denormalized-columns alias, `mm` or `mbm`), with no bound value. For
+anyone else, signed out included, they change nothing. Neither sets `isPrivate` or touches the
+personal-lead eligibility; the pinned pages (lead, official pin) are read with the same clauses.
+
+### 15.2.22 A signed-in request with no `browsingLevel` (behind a switch, default off)
+
+`resolveRequestBrowsingLevels` fills an absent `browsingLevel` for a signed-in caller with
+`getRequestBrowsingLevel` (`getServerBrowsingLevel` over the session user and the request's
+`canViewNsfw`): SFW (3) where NSFW is not viewable; elsewhere the saved `browsingLevel`, held to the
+selectable levels unless a moderator's, when `showNsfw` is on and the level is set; else PG (1). The
+domain cap then clamps it (`clampToDomainCap`). With `FEED_GO_GETALL_SERVE_LEVEL_ABSENT` off this is
+`model-level-absent`, as before. On (`Config.ServeLevelAbsent`), the server reads it off the session
+user (`browsing.RequestLevel`, the function site search's viewer level reads too) into
+`Request.ViewerLevel`, and `resolveLevel` uses it, clamped to the cap and not held to the viewer a
+second time. Still handed back: a saved `browsingLevel` or `showNsfw` of another kind
+(`auth.SessionUser.BrowsingPrefsUnread`: its JavaScript truthiness is not reproduced), under its own
+reason `model-level-prefs-unread` (`Request.ViewerLevelUnread`), and an uncapped signed-out request (a
+verified crawler's) with no level, still `model-level-absent`.
+
 ### 15.3 Flags
 
 Only the state each flag runs in production is ported. A `FEED_GO_*` mirror below that reads off is
@@ -4968,6 +4994,7 @@ written in `JSON.stringify`'s form, so there the bytes are equal.
 | `FEED_GO_SEARCH_SERVE_PROFANITY` | on the SFW site, answer a search the profanity check refuses with Node's 422 refusal instead of the `search-profanity` hand-back (18.3, the Host row; default off). Unproven verdicts are handed back either way. Held to the real handler by `testdata/golden/site-search-refusal/refused.json` |
 | `FEED_GO_SEARCH_PROFANITY_UNICODE` | the SFW site's profanity check decides text past ASCII (18.3, the profanity check) instead of calling every such query unproven (`text`); what it cannot prove is unproven as `text-invalid` or `list-unicode`. Read by the shadow and the public route alike (default off). Held to the real matcher by `testdata/golden/profanity-unicode/cases.json` |
 | `FEED_GO_SEARCH_ANSWER_METHOD` | answer a public `/api/search/*` request whose method is not POST with the Node route's wrapper answer (the preflight's 200, the 405; 18.3, the Route row) instead of the `method` hand-back (default off). A request Next could answer otherwise is handed back as `search-method-method`, `search-method-body`, `search-method-path` or `search-method-conditional` |
+| `FEED_GO_SEARCH_ANSWER_REGION_BLOCKED` | answer a public `/api/search/*` request from a blocked region with the handler's 451 (the API policy's status, Content-Type and body, `res.end`: no ETag) after MixedAuthEndpoint's headers (next.config's, `Vary: Authorization`, the CORS headers, the public `Cache-Control: public, s-maxage=300, stale-while-revalidate=150`), outcome `region_blocked`, instead of the `region-blocked` hand-back (default off). Only where the wrapper passes the request to the handler unchanged: a routed POST with no caller credential, no verified-crawler header, no `etag` query, a JSON Content-Type and a non-empty body that parses; any other is still handed back, its safe detail naming why (`method`, `path`, `credential`, `crawler`, `etag`, `content-type`, `body`) |
 | `FEED_GO_SEARCH_PARITY_FACET_COUNTS` | a serve-parity replay with the same hits in the same order whose every difference is a churnable count over the matched set is `facet_counts`, not `membership`, when every index the request read moved between a read before the served call and one after Node's answer (18.6, the churn check; default off; with `FEED_GO_SERVE_PARITY_SAMPLE_RATE` above 0) |
 
 ### 18.8 Parity evidence

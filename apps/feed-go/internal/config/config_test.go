@@ -208,6 +208,32 @@ func TestLoadSessionHubFetchDefaultsOff(t *testing.T) {
 	}
 }
 
+// FEED_GO_APIKEY_SESSION_HUB_FETCH defaults off; AUTH_INTERNAL_TOKEN (the Node app's variable) is read
+// only with it on, so a process with the switch off never holds the secret in its config.
+func TestLoadAPIKeySessionHubFetch(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("AUTH_INTERNAL_TOKEN", "svc-secret-golf")
+	for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {
+		t.Setenv("FEED_GO_APIKEY_SESSION_HUB_FETCH", in)
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.APIKeySessionHubFetch != want {
+			t.Errorf("FEED_GO_APIKEY_SESSION_HUB_FETCH=%q -> %v, want %v", in, c.APIKeySessionHubFetch, want)
+		}
+		wantToken := ""
+		if want {
+			wantToken = "svc-secret-golf"
+		}
+		if c.AuthInternalToken != wantToken {
+			t.Errorf("FEED_GO_APIKEY_SESSION_HUB_FETCH=%q: AuthInternalToken = %q, want %q", in, c.AuthInternalToken, wantToken)
+		}
+	}
+}
+
 func TestLoadServeModelGetAllDefaultsOff(t *testing.T) {
 	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
 		t.Setenv(k, "x://"+k)
@@ -270,6 +296,8 @@ func TestLoadGetAllServeNewCreatorsPublishedRangeDefaultsOff(t *testing.T) {
 		{"FEED_GO_GETALL_SERVE_INPUT_PAGE", func(c *Config) bool { return c.GetAllServeInputPage }},
 		{"FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY", func(c *Config) bool { return c.GetAllServeInputUnknownKey }},
 		{"FEED_GO_GETALL_SERVE_INPUT_PENDING", func(c *Config) bool { return c.GetAllServeInputPending }},
+		{"FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY", func(c *Config) bool { return c.GetAllServeInputPoiMinorOnly }},
+		{"FEED_GO_GETALL_SERVE_LEVEL_ABSENT", func(c *Config) bool { return c.GetAllServeLevelAbsent }},
 		{"FEED_GO_GETALL_NULL_PARITY", func(c *Config) bool { return c.GetAllNullParity }},
 	}
 	for _, sw := range switches {

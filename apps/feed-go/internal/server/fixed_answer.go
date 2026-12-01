@@ -15,6 +15,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/apipolicy"
+	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/config"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
@@ -289,13 +290,42 @@ var trpcOriginError = trpc.Error{
 // session first, which may write a cookie; a bearer may resolve to an API key, which the app accepts
 // from any origin), and an Origin and Referer this service reads the host of as the app does
 // (originHeadersDecided). With an empty allow-list nothing is marked: every origin would be refused.
+//
+// The fallback's safe detail names the branch (originUndecided), so the hand-backs left can be split
+// by shape: `no-credential` is the decided one (the 401, a fallback only with TRPCAnswerOrigin off).
 func (s *Server) errOriginFor(r *http.Request) error {
-	err := fallback.New("origin")
-	if len(s.AllowedOrigins) == 0 || r.Method != http.MethodGet || batched(r.URL) ||
-		v1models.CarriesCallerCredentials(r.Header, r.URL.RawQuery) || !originHeadersDecided(r.Header) {
-		return err
+	if why := originUndecided(s.AllowedOrigins, r); why != "" {
+		return fallback.Safef("origin", "%s", why)
 	}
+	err := fallback.Safef("origin", "%s", "no-credential")
 	return nodeanswer.Wrap(err, nodeanswer.Answer{Kind: nodeanswer.TRPCOrigin, Status: http.StatusUnauthorized})
+}
+
+// originUndecided names the first reason errOriginFor cannot write the app's 401 for r, or "" when it
+// can: an empty allow-list (`no-allowlist`), a method other than GET (`method`), a batch (`batch`), a
+// caller credential (`credential-cookie`, `credential-token` or `credential-authorization`: the app
+// resolves it first), or an Origin or Referer this service does not read as the app does (`headers`).
+// Each value is a fixed string, safe to log.
+func originUndecided(allowed map[string]bool, r *http.Request) string {
+	switch {
+	case len(allowed) == 0:
+		return "no-allowlist"
+	case r.Method != http.MethodGet:
+		return "method"
+	case batched(r.URL):
+		return "batch"
+	case v1models.CarriesCallerCredentials(r.Header, r.URL.RawQuery):
+		switch {
+		case v1models.HasSessionCookie(r.Header):
+			return "credential-cookie"
+		case auth.AnyQueryToken(r.URL.RawQuery):
+			return "credential-token"
+		}
+		return "credential-authorization"
+	case !originHeadersDecided(r.Header):
+		return "headers"
+	}
+	return ""
 }
 
 // originHeadersDecided reports whether AcceptableOrigin's reading of the Origin and Referer headers is
