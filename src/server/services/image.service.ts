@@ -7174,8 +7174,7 @@ export async function updateImageNsfwLevel({
     };
     if (kono) {
       const written = await writeKnightsConsensusLevel({ id, nsfwLevel, reblock });
-      // Undefined for every refusal, a blocked image included, so the caller sends the round to a
-      // moderator as Knights v2 does.
+      // Undefined for every refusal, a blocked image included: the caller then grades nothing.
       if (!written) {
         if (!reblock && hasBlockMarker(image)) skippedBlocked();
         return undefined;
