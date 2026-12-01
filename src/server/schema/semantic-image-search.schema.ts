@@ -20,7 +20,6 @@ export const semanticImageSearchSchema = baseQuerySchema
     spellcheck: semanticSpellcheckField,
     // "More like this": the image whose vector is the query.
     imageId: z.number().int().positive().optional(),
-    minSimilarity: z.number().min(0).max(1).optional(),
     // "More like this" without the viewer's own images (results only, never the source image).
     excludeOwn: z.boolean().optional(),
     // "More like this" only: the closest matches carrying this tag first (behind `moreLikeThisSteer`).
@@ -50,11 +49,7 @@ export const semanticImageSearchSchema = baseQuerySchema
     // stays in similarity order). Absent or relevance: similarity order.
     sort: z.enum(['relevance', 'newest']).optional(),
   })
-  .refine((x) => !!x.query || !!x.imageId, { message: 'Enter a query' })
-  .refine((x) => x.minSimilarity === undefined || !!x.imageId, {
-    path: ['minSimilarity'],
-    message: 'A similarity cutoff requires an image',
-  });
+  .refine((x) => !!x.query || !!x.imageId, { message: 'Enter a query' });
 
 /** A moderator case's public reference (apps/moderator `PUBLIC_REF_PATTERN`). */
 const CASE_REF_PATTERN = /^TD-\d{2}-[0-9A-HJKMNP-TV-Z]{6}$/;

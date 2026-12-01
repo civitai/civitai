@@ -7,12 +7,6 @@ describe('semanticImageSearchSchema', () => {
   const parse = (over: Record<string, unknown>) =>
     semanticImageSearchSchema.safeParse({ query: 'a red fox', ...over }).success;
 
-  it('accepts a bounded cutoff only for an image anchor', () => {
-    expect(parse({ minSimilarity: 0.85 })).toBe(false);
-    expect(parse({ query: undefined, imageId: 22, minSimilarity: 0.85 })).toBe(true);
-    expect(parse({ imageId: 22, minSimilarity: 1.1 })).toBe(false);
-  });
-
   it('accepts every base model the feed offers', () => {
     expect(parse({ baseModels: [...baseModels] })).toBe(true);
   });

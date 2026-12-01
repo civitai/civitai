@@ -16,30 +16,6 @@ import {
   type CandidateSource,
 } from '~/server/services/semantic-search-client';
 
-describe('similar image thresholds', () => {
-  afterEach(() => vi.unstubAllGlobals());
-
-  it('passes a threshold to Qdrant only for a cutoff search', async () => {
-    setEnv({ SEARCH_SERVICE_URL: 'http://search.test/' });
-    const bodies: Record<string, unknown>[] = [];
-    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
-      bodies.push(JSON.parse(String(init.body)));
-      return Response.json({ result: { points: [{ id: 21 }] } });
-    });
-    const search = searchServiceSource('images');
-    const args = {
-      filter: { gate: { kind: 'level', nsfwLevels: [1] } } as CandidateFilter,
-      viewer: { isModerator: false },
-      offset: 0,
-      limit: 6,
-    };
-    await search({ ...args, query: { similarTo: 10, minSimilarity: 0.85 } });
-    await search({ ...args, query: { similarTo: 10 } });
-    expect(bodies[0]).toMatchObject({ query: 10, score_threshold: 0.85 });
-    expect(bodies[1]).not.toHaveProperty('score_threshold');
-  });
-});
-
 describe('the content gate', () => {
   let sent: { must: unknown[]; must_not: unknown[] }[];
   beforeEach(() => {
