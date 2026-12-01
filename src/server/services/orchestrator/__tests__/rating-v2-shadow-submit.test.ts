@@ -60,6 +60,8 @@ describe('createImageIngestionRequest — rating-v2 shadow scan', () => {
     await vi.waitFor(() =>
       expect(mockIsFlipt).toHaveBeenCalledWith('image-axis-shadow-scan', '42')
     );
+    // Let the code after the flag read run: a submit that ignored the flag would land here.
+    await new Promise((resolve) => setTimeout(resolve, 50));
 
     expect(result.data?.id).toBe('wf-main');
     expect(mockClientSubmit).toHaveBeenCalledTimes(1);

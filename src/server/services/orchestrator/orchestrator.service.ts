@@ -429,7 +429,7 @@ export async function createImageIngestionRequest({
   // Not awaited: the shadow audio scan must not slow or fail the visual submit.
   if (data && type === 'video' && callbackUrl)
     void submitVideoAudioScan({ imageId, mediaUrl: edgeUrl, priority });
-  // Not awaited, for the same reason. The URL is the one the main scan was just sent.
+  // Not awaited: the shadow scan must not slow or fail the main submit. Its URL is the main scan's.
   if (data && type === 'image' && callbackUrl)
     void submitRatingV2ShadowScan({ imageId, mediaUrl: edgeUrl }).catch((error) =>
       logToAxiom({

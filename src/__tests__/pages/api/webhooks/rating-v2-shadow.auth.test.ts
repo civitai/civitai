@@ -83,3 +83,12 @@ describe('rating-v2-shadow webhook — auth', () => {
     expect(dbMock.dbWrite.$executeRaw).toHaveBeenCalledOnce();
   });
 });
+
+describe('rating-v2-shadow webhook — retry', () => {
+  it('answers a failed workflow read-back with 400, the orchestrator retry signal, and writes nothing', async () => {
+    mockGetWorkflow.mockResolvedValue({ data: undefined });
+
+    expect(await call({ query: { token: TOKEN } })).toBe(400);
+    expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+  });
+});
