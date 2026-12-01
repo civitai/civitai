@@ -55,7 +55,8 @@ beforeAll(async () => {
     ALTER TABLE "Model" ADD COLUMN status text, ADD COLUMN "deletedAt" timestamp;
     ALTER TABLE "ModelVersion" ADD COLUMN status text;
     CREATE TABLE "KnightsQueueItem" (id int PRIMARY KEY, "imageId" int, status text, "minRank" text,
-      "resolvedValue" text, reason text);
+      "resolvedValue" text, reason text,
+        "questionKey" text NOT NULL DEFAULT 'knights.image.nsfwLevel');
     CREATE TABLE "KnightsVote" ("itemId" int, stage text, answer text, weight float, "blockReason" text);
     CREATE TABLE "ModActivity" (id serial PRIMARY KEY, "userId" int, activity text, "entityType" text,
       "entityId" int, details jsonb);

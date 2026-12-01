@@ -123,7 +123,7 @@ beforeAll(async () => {
     ALTER TABLE "ModelVersion" ADD COLUMN status text NOT NULL DEFAULT 'Published';
     CREATE TABLE "KnightsQueueItem" (
       id int PRIMARY KEY, "imageId" int NOT NULL, status text NOT NULL, "minRank" text NOT NULL,
-      "resolvedValue" text, reason text
+      "resolvedValue" text, reason text, "questionKey" text NOT NULL DEFAULT 'knights.image.nsfwLevel'
     );
     CREATE TABLE "KnightsVote" (
       "itemId" int NOT NULL, "playerId" int NOT NULL, stage text NOT NULL, answer text NOT NULL,
@@ -214,11 +214,12 @@ async function item({
   status = 'Resolved',
   value = String(PG13),
   reason = null as string | null,
+  questionKey = 'knights.image.nsfwLevel',
 } = {}) {
   await holder.pg.query(
-    `INSERT INTO "KnightsQueueItem" (id, "imageId", status, "minRank", "resolvedValue", reason)
-     VALUES ($1, $2, $3, 'Templar', $4, $5)`,
-    [id, imageId, status, value, reason]
+    `INSERT INTO "KnightsQueueItem" (id, "imageId", status, "minRank", "resolvedValue", reason, "questionKey")
+     VALUES ($1, $2, $3, 'Templar', $4, $5, $6)`,
+    [id, imageId, status, value, reason, questionKey]
   );
   await holder.pg.exec(`
     INSERT INTO "KnightsVote" ("itemId", "playerId", stage, answer, weight) VALUES
@@ -533,6 +534,7 @@ describe('a lift of a restricted image below R', () => {
     ['a different level', { value: '1' }],
     ['no consensus, re-rated to its most-voted level', { reason: NO_CONSENSUS_RERATE_REASON }],
     ['not resolved', { status: 'Open' }],
+    ['another question', { questionKey: 'knights.yesno.other' }],
   ])('refuses a lift whose item settled %s', async (_label, o) => {
     await restricted();
     await item(o);

@@ -433,7 +433,7 @@ import { openReportStatusesSql } from '~/server/services/held-review.service';
 import { expressionBuilder, sql, type RawBuilder } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { readWithoutJit, servableImageContent } from '@civitai/db/knights';
-import { NO_CONSENSUS_RERATE_REASON } from '@civitai/shared/new-order';
+import { KNIGHTS_NSFW_LEVEL_QUESTION, NO_CONSENSUS_RERATE_REASON } from '@civitai/shared/new-order';
 import { assertNotDealFileImages } from '~/server/services/deal-file-image';
 import { kyselyOver } from '~/server/db/prisma-kysely';
 import { fromPrismaSql } from '~/server/db/prisma-sql-kysely';
@@ -7152,6 +7152,7 @@ async function writeKnightsLevel({
         .select(sql.lit(1).as('one'))
         .where(sql<boolean>`q.id = ${itemId}::int`)
         .whereRef('q.imageId', '=', 'img.id')
+        .where('q.questionKey', '=', KNIGHTS_NSFW_LEVEL_QUESTION)
         .where('q.status', '=', 'Resolved')
         .where('q.resolvedValue', '=', String(nsfwLevel))
         .where(sql<boolean>`q.reason IS DISTINCT FROM ${NO_CONSENSUS_RERATE_REASON}`)
