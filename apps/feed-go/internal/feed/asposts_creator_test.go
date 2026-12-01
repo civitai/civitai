@@ -14,9 +14,14 @@ var creatorOn = GalleryPorts{Creator: true}
 
 type fakeUsernames map[string]int
 
+// UserIDByUsername matches case-insensitively, as the replica's citext User.username does.
 func (f fakeUsernames) UserIDByUsername(_ context.Context, username string) (int, bool, error) {
-	id, ok := f[username]
-	return id, ok, nil
+	for name, id := range f {
+		if strings.EqualFold(name, username) {
+			return id, true, nil
+		}
+	}
+	return 0, false, nil
 }
 
 // Off (the default), the creator scope falls back as before the port. An invariant guard.
