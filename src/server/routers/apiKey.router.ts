@@ -39,7 +39,10 @@ export const apiKeyRouter = router({
   setBuzzLimit: protectedProcedure
     .meta({ requiredScope: TokenScope.Full, requireFullUserCredential: true })
     .input(setBuzzLimitInputSchema)
-    .mutation(setBuzzLimitHandler),
+    .mutation((opts) => {
+      assertNotImpersonating(opts.ctx, "Spend limits can't be changed while impersonating");
+      return setBuzzLimitHandler(opts);
+    }),
   delete: protectedProcedure
     .meta({ requiredScope: TokenScope.Full, requireFullUserCredential: true })
     .input(deleteApiKeyInputSchema)

@@ -1,37 +1,62 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import type { PermissionSet } from '../../../lib/permissions';
 
-const { upsertBlocklist, getBlocklistDTO, unknownTagNames } = vi.hoisted(() => ({
-  upsertBlocklist: vi.fn(),
-  getBlocklistDTO: vi.fn(),
-  unknownTagNames: vi.fn(),
-}));
-const { BlocklistNotSeededError } = vi.hoisted(() => ({
+const { upsertBlocklist, removeBlocklistItems, getBlocklistDTO, unknownTagNames, logToAxiom } =
+  vi.hoisted(() => ({
+    upsertBlocklist: vi.fn(),
+    removeBlocklistItems: vi.fn(),
+    getBlocklistDTO: vi.fn(),
+    unknownTagNames: vi.fn(),
+    logToAxiom: vi.fn(),
+  }));
+const { BlocklistNotSeededError, BlocklistProtectedEntryError } = vi.hoisted(() => ({
   BlocklistNotSeededError: class extends Error {},
+  BlocklistProtectedEntryError: class extends Error {
+    constructor(readonly entries: string[] | null) {
+      super(`protected: ${entries?.join(', ')}`);
+    }
+  },
 }));
 vi.mock('../../../lib/server/blocklist.service', () => ({
   BlocklistRowMismatchError: class extends Error {},
   BlocklistNotSeededError,
+  BlocklistProtectedEntryError,
+  BlocklistBelowFloorError: class extends Error {},
+  SCAN_MINOR_REVIEW_LOCKED_TYPE: 'ScanMinorReviewTagLocked',
   getBlocklistDTO,
   upsertBlocklist,
-  removeBlocklistItems: vi.fn(),
+  removeBlocklistItems,
   unknownTagNames,
 }));
+vi.mock('../../../lib/server/axiom', () => ({ logToAxiom }));
 
 vi.mock('../../../lib/server/user-actions.service', () => ({ callModEndpoint: vi.fn() }));
 // The load's query parser reaches the database client, which throws at import without an env.
-vi.mock('../../../lib/server/query', () => ({ parseQuery: vi.fn() }));
+const { parseQuery } = vi.hoisted(() => ({ parseQuery: vi.fn() }));
+vi.mock('../../../lib/server/query', () => ({ parseQuery }));
 
-const { actions } = await import('../+page.server');
+const { actions, load } = await import('../+page.server');
 
-const add = (type: string, blocklist: string, confirmImpact?: string) => {
+const SCAN_GRANT: PermissionSet = { 'blocklists.scanMinorReview': true };
+
+const post = (
+  action: 'add' | 'remove',
+  fields: Record<string, string>,
+  grants: PermissionSet = SCAN_GRANT
+) => {
   const body = new FormData();
-  body.set('type', type);
-  body.set('blocklist', blocklist);
-  if (confirmImpact !== undefined) body.set('confirmImpact', confirmImpact);
-  const request = new Request('http://localhost/blocklists?/add', { method: 'POST', body });
+  for (const [key, value] of Object.entries(fields)) body.set(key, value);
+  const request = new Request(`http://localhost/blocklists?/${action}`, { method: 'POST', body });
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return actions.add({ request, locals: { user: { id: 1 } } } as any);
+  return actions[action]({ request, locals: { user: { id: 1 }, grants } } as any);
 };
+
+const add = (type: string, blocklist: string, confirmImpact?: string, grants?: PermissionSet) =>
+  post(
+    'add',
+    { type, blocklist, ...(confirmImpact === undefined ? {} : { confirmImpact }) },
+    grants
+  );
 
 describe('blocklists add action', () => {
   beforeEach(() => {
@@ -145,5 +170,117 @@ describe('blocklists add action', () => {
   it('saves a punctuated POI search rule', async () => {
     await add('SemanticSearchPoiRefuse', "zq-vox o'poi");
     expect(upsertBlocklist).toHaveBeenCalledOnce();
+  });
+
+  describe('Scan Minor Review Tag edits', () => {
+    beforeEach(() => {
+      unknownTagNames.mockReset();
+      unknownTagNames.mockResolvedValue([]);
+      removeBlocklistItems.mockReset();
+      removeBlocklistItems.mockResolvedValue({ count: 1, cacheStale: false });
+      logToAxiom.mockReset();
+    });
+
+    it('refuses an add without the grant, writes nothing and logs the refusal', async () => {
+      const result = await add('ScanMinorReviewTag', 'zorb tag', undefined, {});
+      expect(result).toMatchObject({ status: 403 });
+      expect(upsertBlocklist).not.toHaveBeenCalled();
+      expect(logToAxiom).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'scan-minor-review-list-change',
+          payload: expect.objectContaining({
+            userId: 1,
+            activity: 'add',
+            refused: 'permission',
+            entries: ['zorb tag'],
+          }),
+        })
+      );
+    });
+
+    it('refuses a removal without the grant, writes nothing and logs the refusal', async () => {
+      const result = await post(
+        'remove',
+        { type: 'ScanMinorReviewTag', id: '7', blocklist: 'zorb tag' },
+        {}
+      );
+      expect(result).toMatchObject({ status: 403 });
+      expect(removeBlocklistItems).not.toHaveBeenCalled();
+      expect(logToAxiom).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'scan-minor-review-list-change',
+          payload: expect.objectContaining({
+            userId: 1,
+            rowId: 7,
+            activity: 'remove',
+            refused: 'permission',
+          }),
+        })
+      );
+    });
+
+    it('adds and removes with the grant', async () => {
+      expect(await add('ScanMinorReviewTag', 'zorb tag')).toMatchObject({ success: true });
+      expect(upsertBlocklist).toHaveBeenCalledOnce();
+      expect(
+        await post('remove', { type: 'ScanMinorReviewTag', id: '7', blocklist: 'zorb tag' })
+      ).toMatchObject({ success: true });
+      expect(removeBlocklistItems).toHaveBeenCalledOnce();
+    });
+
+    it('does not ask other lists for the grant', async () => {
+      expect(await add('EmailDomain', 'zorb.example', undefined, {})).toMatchObject({
+        success: true,
+      });
+      expect(
+        await post('remove', { type: 'EmailDomain', id: '7', blocklist: 'zorb.example' }, {})
+      ).toMatchObject({ success: true });
+    });
+
+    it('answers 409 when a removal names a protected entry', async () => {
+      removeBlocklistItems.mockRejectedValue(new BlocklistProtectedEntryError(['zorb tag']));
+      const result = await post('remove', {
+        type: 'ScanMinorReviewTag',
+        id: '7',
+        blocklist: 'zorb tag',
+      });
+      expect(result).toMatchObject({
+        status: 409,
+        data: { error: expect.stringContaining('zorb tag') },
+      });
+    });
+  });
+});
+
+describe('blocklists page load', () => {
+  const view = (type: string, grants: PermissionSet) => {
+    parseQuery.mockReturnValue({ type });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return load({ url: new URL('http://localhost/blocklists'), locals: { grants } } as any);
+  };
+
+  beforeEach(() => {
+    getBlocklistDTO.mockReset();
+    getBlocklistDTO.mockImplementation(async ({ type }: { type: string }) =>
+      type === 'ScanMinorReviewTagLocked'
+        ? { id: 9, type, data: ['Zorb_Kept'] }
+        : { id: 7, type, data: ['zorb kept', 'zorb loose'] }
+    );
+  });
+
+  it('shows the scan minor review list read-only without the grant', async () => {
+    expect(await view('ScanMinorReviewTag', {})).toMatchObject({ canEdit: false });
+    expect(await view('ScanMinorReviewTag', SCAN_GRANT)).toMatchObject({ canEdit: true });
+  });
+
+  it('names its protected entries in normalized spelling', async () => {
+    expect(await view('ScanMinorReviewTag', SCAN_GRANT)).toMatchObject({
+      protectedEntries: ['zorb kept'],
+    });
+  });
+
+  it('leaves other lists editable with nothing protected', async () => {
+    expect(await view('EmailDomain', {})).toMatchObject({ canEdit: true, protectedEntries: [] });
+    expect(getBlocklistDTO).not.toHaveBeenCalledWith({ type: 'ScanMinorReviewTagLocked' });
   });
 });

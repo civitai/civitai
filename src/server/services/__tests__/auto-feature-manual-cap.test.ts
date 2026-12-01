@@ -12,6 +12,7 @@ vi.mock('~/server/jobs/refresh-featured-collections-eligibility', async (importO
 const { aggregateWindowCounts, buildWindowCountsQuery, runAutoFeatureImages } = await import(
   '~/server/services/auto-feature-images.service'
 );
+const { FLIPT_FEATURE_FLAGS } = await import('~/server/flipt/client');
 
 const AUTO_USER = 42;
 const A_HUMAN = 43;
@@ -71,8 +72,19 @@ const autoRow = (userId: number) => ({
  * the check looks at the text AFTER the last FROM, so moving a filter into the JOIN or writing it
  * as `IN (…)` or without a space is caught too.
  */
-const respondWith = (windowRows: ReturnType<typeof manualRow>[]) =>
-  dbMock.dbRead.$queryRaw.mockImplementation(async (query: unknown) => {
+const respondWith = (
+  windowRows: ReturnType<typeof manualRow>[],
+  excludedImageIds: number[] = []
+) => {
+  // The exclusion lookup reads the primary. No Flipt in tests, so the flag reads null, which
+  // keeps filtering.
+  dbMock.dbWrite.$queryRaw.mockImplementation(async (query: unknown) => {
+    const sql = (query as { sql?: string })?.sql ?? '';
+    if (!sql.includes('"CurationExclusion"'))
+      throw new Error(`unexpected query: ${sql.slice(0, 80)}`);
+    return excludedImageIds.map((imageId) => ({ imageId }));
+  });
+  return dbMock.dbRead.$queryRaw.mockImplementation(async (query: unknown) => {
     const sql = (query as { sql?: string })?.sql ?? '';
     if (sql.includes('ImageReaction')) return candidateRows();
     if (!sql.includes('"CollectionItem"')) throw new Error(`unexpected query: ${sql.slice(0, 80)}`);
@@ -84,6 +96,7 @@ const respondWith = (windowRows: ReturnType<typeof manualRow>[]) =>
       rows = rows.filter((r) => r.note?.startsWith('auto-featured:'));
     return rows;
   });
+};
 
 /** Narrowed once, loudly, so no assertion can pass against the `{ reason }` early-return shape. */
 const pickedUserIds = (result: Awaited<ReturnType<typeof runAutoFeatureImages>>) => {
@@ -179,6 +192,46 @@ describe('run diagnostics', () => {
       scored: 2,
       blocked: { creatorRun: 0, creatorWindow: 0, collectionWindow: 1 },
     });
+  });
+});
+
+describe('curation exclusion in the run', () => {
+  it('keeps an image with an active exclusion out of the picks', async () => {
+    respondWith([], [1]);
+    const result = await runAutoFeatureImages();
+
+    expect(result).toMatchObject({ excluded: 1 });
+    expect(pickedUserIds(result)).toEqual([OTHER_CREATOR]);
+  });
+
+  it('picks it when it has none (the control)', async () => {
+    respondWith([]);
+    const result = await runAutoFeatureImages();
+
+    expect(result).toMatchObject({ excluded: 0 });
+    expect(pickedUserIds(result)).toEqual([CAPPED_CREATOR, OTHER_CREATOR]);
+  });
+
+  it('the kill: a false flag reads no exclusions, so the excluded image is picked', async () => {
+    // Set on the live client's localOverrides (what FLIPT_LOCAL_OVERRIDES feeds) so the job's real
+    // flag read returns false; no mock stands in for it.
+    const overrides = (
+      globalThis as unknown as {
+        __civitaiFliptClient: { config: { localOverrides: Record<string, string> } };
+      }
+    ).__civitaiFliptClient.config.localOverrides;
+    overrides[FLIPT_FEATURE_FLAGS.CURATION_EXCLUSION_AUTO_FEATURE] = 'off';
+    try {
+      respondWith([], [1]);
+      dbMock.dbWrite.$queryRaw.mockClear();
+      const result = await runAutoFeatureImages();
+
+      expect(result).toMatchObject({ excluded: 0, exclusionFlag: false });
+      expect(pickedUserIds(result)).toEqual([CAPPED_CREATOR, OTHER_CREATOR]);
+      expect(dbMock.dbWrite.$queryRaw).not.toHaveBeenCalled();
+    } finally {
+      delete overrides[FLIPT_FEATURE_FLAGS.CURATION_EXCLUSION_AUTO_FEATURE];
+    }
   });
 });
 

@@ -254,3 +254,39 @@ func buildSponsored(images []Image, lazy bool) superjson.Object {
 		superjson.Field{Key: "review", Val: superjson.Undefined{}},
 	)
 }
+
+// sponsoredWouldFetch is whether the handler's sponsored getAllImages call runs on this first page
+// (loadFirstPage's decision before its fetch): a model version, a viewer the flag gives sponsored
+// posts, a live pick at a level the viewer holds, not already pinned. A viewer whose flag value is not
+// known here, with such a pick, is the `sponsored-post` fallback (the app decides); a failed lookup is
+// `sponsored-lookup`, as in loadFirstPage.
+func sponsoredWouldFetch(ctx context.Context, a firstPageArgs) (bool, error) {
+	if a.modelID == 0 || a.modelVersionID == 0 {
+		return false, nil
+	}
+	on, known := a.audience.For(a.viewer, a.bannedSession)
+	if known && !on {
+		return false, nil
+	}
+	pick, err := SponsoredGalleryPost(ctx, a.promotions, a.modelID, a.modelVersionID, a.now)
+	if err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		if fallback.Reason(err) != "" {
+			return false, err
+		}
+		return false, fallback.Wrap("sponsored-lookup", err)
+	}
+	if pick == nil {
+		return false, nil
+	}
+	level := SponsoredBrowsingLevel(a.browsingLevel, a.preCap, pick.ServingLevel)
+	if level == 0 || containsInt(a.pinnedIDs, pick.PostID) {
+		return false, nil
+	}
+	if !known {
+		return false, fallback.New("sponsored-post")
+	}
+	return true, nil
+}
