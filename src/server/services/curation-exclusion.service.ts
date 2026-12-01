@@ -2,7 +2,6 @@ import { Prisma } from '@prisma/client';
 import { dbWrite } from '~/server/db/client';
 import { FLIPT_FEATURE_FLAGS, readFliptBoolean } from '~/server/flipt/client';
 
-/** Exclusions only keep images out of the candidate pool; an image already in the collection stays. */
 export const AUTO_FEATURE_SURFACE = 'auto-feature';
 
 /**
@@ -27,7 +26,8 @@ type Query = (sql: Prisma.Sql) => Promise<{ imageId: number }[]>;
 
 /**
  * `candidates` without those with an active exclusion, unless `flag` is false (the kill). Reads the
- * primary: replica lag must not let an exclusion written just before a run miss it.
+ * primary: replica lag must not let an exclusion written just before a run miss it. Only filters
+ * candidates; an image already in the collection stays.
  */
 export async function withoutExcluded<T extends { imageId: number }>(
   candidates: T[],
