@@ -18,10 +18,8 @@ import { createCivitaiClient } from '@civitai/orchestration-client';
  * The over-limit refusal end to end through the REAL `@civitai/orchestration-client`: its
  * response interceptor, its generated fetch client and the body it hands back as `error`.
  * `api-key-buzz-limit-refusal.test.ts` mocks that module, so it cannot see what the client does
- * to an error body. 0.2.8 kept the body only for a 400 and replaced any other error status's body
- * with `{ status, detail: statusText }`, so the orchestrator's 402 `detail: "budgetExceeded"`
- * arrived as `detail: "Payment Required"`, the matcher never fired and the caller got
- * BAD_REQUEST "Payment Required" instead of the cap message.
+ * to an error body. This pins that the orchestrator's 402 `detail: "budgetExceeded"` survives the
+ * client and reaches the matcher, so an over-limit caller gets the cap message.
  *
  * The orchestrator here is a loopback HTTP server, so the real fetch, Response and headers run.
  */
