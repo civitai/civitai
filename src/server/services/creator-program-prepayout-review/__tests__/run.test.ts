@@ -166,10 +166,9 @@ describe('runPrepayoutReview', () => {
 
     await runPrepayoutReview(deps);
 
-    expect(store.saveFlag.mock.calls.map(([f]) => [f.userId, f.signals])).toContainEqual([
-      1,
-      ['refunded-payment'],
-    ]);
+    expect(store.saveFlag).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 1, signals: ['refunded-payment'] })
+    );
   });
 
   it('does not review after the 14th, when the batch has already settled', async () => {
