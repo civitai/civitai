@@ -342,8 +342,14 @@ export function getConditionalTagsForReview<T extends { name: string; confidence
 type ScanTag = { name: string; source: TagSource };
 const imageTaggerSources: readonly TagSource[] = IMAGE_TAGGER_SOURCES;
 
+export const isMinorTagName = (name: string) => tagsNeedingReview.includes(name.toLowerCase());
+/** An unrated scan (level 0) is not counted as minor-restricted here. */
+export const isMinorRestrictedScanLevel = (level: number) =>
+  level !== 0 && isMinorRestrictedLevel(level);
+
 /**
- * Whether a scan's tags send the image to minor review. Rated R and above, a minor tag does.
+ * Whether a scan's tags send the image to minor review. An adult tag never does; rated R and
+ * above, a minor tag does.
  * Below R, the image tagger's tags are matched against `signalTags`. The earlier style rule decides
  * instead when the list is empty or unreadable, the scan is unrated or has no image tagger output,
  * or a minor tag came only from the prompt.
@@ -363,9 +369,9 @@ export function scanTagsNeedMinorReview({
   signalTags: string[] | null;
 }): boolean {
   const tags = [...imageTags, ...promptTags];
-  const isMinorTag = (tag: ScanTag) => tagsNeedingReview.includes(tag.name.toLowerCase());
+  const isMinorTag = (tag: ScanTag) => isMinorTagName(tag.name);
   if (!tags.some(isMinorTag) || tags.some((tag) => tag.name === 'adult')) return false;
-  if (checkedLevel !== 0 && isMinorRestrictedLevel(checkedLevel)) return true;
+  if (isMinorRestrictedScanLevel(checkedLevel)) return true;
 
   const signalsRead =
     checkedLevel !== 0 &&

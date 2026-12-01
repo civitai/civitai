@@ -459,7 +459,6 @@ describe('upsertBlocklist', () => {
     expect(insertSpy).not.toHaveBeenCalled();
   });
 
-  // Only the seeded row may hold scan routing entries: a moderator's first add would create it.
   it('refuses to create the ScanMinorReviewTag row, which only the seed may create', async () => {
     await expect(
       upsertBlocklist({ userId: MOD_ID, type: 'ScanMinorReviewTag', blocklist: ['zorb tag'] })

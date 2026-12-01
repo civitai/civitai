@@ -1,5 +1,4 @@
 import { poiWords } from '@civitai/mod-utils/prompt-audit/lists';
-import { isMinorRestrictedLevel } from '@civitai/shared/minor-content-gate';
 import { blockedForNamesCsam } from '@civitai/shared/csam-blocked-for';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { ownerIngestionSignalData } from '~/server/common/image-block-marker';
@@ -31,6 +30,8 @@ import { decideAgeRegexHit } from '~/server/services/age-prompt-shadow.service';
 import {
   getComputedTags,
   getConditionalTagsForReview,
+  isMinorRestrictedScanLevel,
+  isMinorTagName,
   scanTagsNeedMinorReview,
 } from '~/server/utils/tag-rules';
 import { getTagRules } from '~/server/services/system-cache';
@@ -38,7 +39,6 @@ import { Prisma } from '@prisma/client';
 import { insertTagsOnImageNew } from '~/server/services/tagsOnImageNew.service';
 import { isDefined } from '~/utils/type-guards';
 import { normalizeText } from '~/utils/normalize-text';
-import { tagsNeedingReview } from '~/libs/tags';
 import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { createImageTagsForReview } from '~/server/services/image-review.service';
 import {
@@ -1129,7 +1129,7 @@ async function auditScanResults(args: {
   const tags = await withPromptKeywordTags(imageTags, args.prompt);
   const nsfwLevel = Math.max(...[...tags.map((x) => x.nsfwLevel), 0], args.floorLevel ?? 0);
   const nsfw = nsfwLevel > sfwBrowsingLevelsFlag;
-  const minorTags = tags.filter((tag) => tagsNeedingReview.includes(tag.name.toLowerCase()));
+  const minorTags = tags.filter((tag) => isMinorTagName(tag.name));
   const poiTags = tags.filter((tag) => poiWords.includes(tag.name.toLowerCase()));
   const reviewTags = [
     ...tags.filter((tag) => tag.nsfwLevel === NsfwLevel.Blocked),
@@ -1137,7 +1137,7 @@ async function auditScanResults(args: {
   ];
   // An unrated scan keeps its earlier minor review routing for now: the minor content rule's
   // unrated arm does not reach this queue yet.
-  const minorRestrictedScan = nsfwLevel !== 0 && isMinorRestrictedLevel(nsfwLevel);
+  const minorRestrictedScan = isMinorRestrictedScanLevel(nsfwLevel);
 
   const tagReview = reviewTags.length > 0;
   let poiReview = poiTags.length > 0;
