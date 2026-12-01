@@ -92,6 +92,7 @@ const fetchCandidates = async (): Promise<AutoFeatureCandidate[]> => {
 const config: AutoFeatureSchema = {
   collectionId: TARGET,
   dryRun: false,
+  selectorDryRun: true,
   perRun: 1,
   intervalHours: 6,
   windowDays: 7,
