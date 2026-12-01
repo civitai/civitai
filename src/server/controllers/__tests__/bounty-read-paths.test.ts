@@ -420,6 +420,52 @@ describe('bounty images on a capped site', () => {
 
   beforeEach(() => mockAssert.mockResolvedValue(undefined));
 
+  const heldImage = {
+    ...image(10, NsfwLevel.PG),
+    userId: OWNER,
+    needsReview: 'csam',
+    blockedFor: 'csam',
+    metadata: { width: 1, ruleId: 'rule-csam-1', ruleReason: 'csam hold', blockPublishedAppId: 7 },
+  };
+  const heldReads = async (ctx: object) => {
+    dbMock.dbRead.bounty.findUnique.mockResolvedValue(detailBounty);
+    mockBountyImages.mockResolvedValue([heldImage]);
+    dbMock.dbRead.bounty.findMany.mockResolvedValue([feedBounty(1)]);
+    mockImagesForBounties.mockResolvedValue({ 1: [heldImage] });
+    return [
+      (await getBountyHandler({ input: { id: 9 }, ctx: ctx as never })).images,
+      (await getInfiniteBountiesHandler({ input: feedInput, ctx: ctx as never })).items[0].images,
+    ] as Record<string, unknown>[][];
+  };
+  const scopedKeyOf = (user: object) => ({
+    ...signedInSfw,
+    user,
+    apiKeyId: 7,
+    apiKeyType: 'User',
+    subject: { type: 'apiKey', id: 7 },
+    tokenScope: TokenScope.MediaRead,
+  });
+
+  it.each([
+    ['their owner', { ...signedInSfw, user: { id: OWNER } }],
+    ['a moderator on a reduced-scope key', scopedKeyOf({ id: 6, isModerator: true })],
+  ])('the detail and the feed send %s a held image with only that it is held', async (_, ctx) => {
+    for (const images of await heldReads(ctx)) {
+      expect(images).toHaveLength(1);
+      expect(images[0]).toMatchObject({ needsReview: 'review', metadata: { width: 1 } });
+      expect(JSON.stringify(images)).not.toMatch(/csam|ruleId|ruleReason|blockPublishedAppId/i);
+    }
+  });
+
+  // The carousel's review badge moderates from the raw state: 'review' would offer the approve menu.
+  it('the detail and the feed send a moderator on a session the raw review state', async () => {
+    for (const images of await heldReads({ ...signedInSfw, user: { id: 6, isModerator: true } }))
+      expect(images[0]).toMatchObject({
+        needsReview: 'csam',
+        metadata: { ruleId: 'rule-csam-1' },
+      });
+  });
+
   it('the feed sends a capped viewer no image above the cap, and drops a bounty left with none', async () => {
     dbMock.dbRead.bounty.findMany.mockResolvedValue([feedBounty(1), feedBounty(2)]);
     mockImagesForBounties.mockResolvedValue({
@@ -1044,7 +1090,10 @@ describe('bounty images keep their moderation state for their uploader and moder
     ['feed', 'moderator'],
   ] as const)('the %s sends them to its %s', async (read, who) => {
     const [image] = await reads[read](viewers[who], [safe]);
-    expect(image).toMatchObject(moderation);
+    // The uploader learns only that the image is held (`ownerVisibleNeedsReview`).
+    expect(image).toMatchObject(
+      who === 'moderator' ? moderation : { ...moderation, needsReview: 'review' }
+    );
   });
 
   // An unrated flag raises images to XXX and never lowers one (#10178).
@@ -1574,7 +1623,7 @@ describe("bounty image reads give a scoped key no owner's view", () => {
     ],
   ] as const)("%s strips the owner's moderation fields on a scoped key", async (_, images) => {
     const [onSession] = (await images(session)) as Record<string, unknown>[];
-    expect(onSession).toMatchObject({ poi: true, needsReview: 'poi', ingestion: 'Scanned' });
+    expect(onSession).toMatchObject({ poi: true, needsReview: 'review', ingestion: 'Scanned' });
     const [onKey] = (await images(scopedKey)) as Record<string, unknown>[];
     expect(onKey).toBeDefined();
     for (const field of ['poi', 'needsReview', 'blockedFor', 'ingestion'])

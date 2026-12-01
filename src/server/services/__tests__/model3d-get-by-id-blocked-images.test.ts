@@ -48,3 +48,40 @@ describe('getModel3DById images rated Blocked', () => {
     expect((await imagesFor(null, { id: UPLOADER })).thumbnail).toEqual(blockedImage(null));
   });
 });
+
+// An image held for review, carrying server-owned metadata keys.
+describe('getModel3DById images held by a rule', () => {
+  const heldImage = {
+    id: 2,
+    url: 'u',
+    userId: UPLOADER,
+    nsfwLevel: NsfwLevel.PG,
+    modelRestricted: false,
+    ingestion: 'Scanned',
+    blockedFor: null,
+    needsReview: 'csam',
+    metadata: { width: 1, ruleId: 'rule-csam-1', ruleReason: 'csam hold', blockPublishedAppId: 7 },
+  };
+
+  it.each([
+    ['their uploader', { id: UPLOADER }],
+    ['a moderator', { id: 6, isModerator: true }],
+  ])('reach %s with only that they are held', async (_who, user) => {
+    dbMock.dbRead.model3D.findUnique.mockResolvedValue({
+      id: 9,
+      userId: UPLOADER,
+      status: Model3DStatus.Published,
+      deletedAt: null,
+      thumbnailImage: heldImage,
+      sourceImage: heldImage,
+      tags: [],
+    } as never);
+    dbMock.dbRead.model3DReview.findUnique.mockResolvedValue(null as never);
+    const model = await getModel3DById({ id: 9, user: user as never });
+
+    expect(model.thumbnailImage).toMatchObject({ needsReview: 'review', metadata: { width: 1 } });
+    expect(JSON.stringify([model.thumbnailImage, model.sourceImage])).not.toMatch(
+      /csam|ruleId|ruleReason|blockPublishedAppId/i
+    );
+  });
+});

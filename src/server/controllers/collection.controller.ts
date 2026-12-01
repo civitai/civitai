@@ -38,6 +38,7 @@ import type {
 } from '~/server/schema/collection.schema';
 import type { ImageMetaProps } from '~/server/schema/image.schema';
 import { imageSelect } from '~/server/selectors/image.selector';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import { userWithCosmeticsSelect } from '~/server/selectors/user.selector';
 import {
   addContributorToCollection,
@@ -188,12 +189,16 @@ export const getAllCollectionsInfiniteHandler = async ({
             items: collectionItemCounts[item.id] ?? 0,
             contributors: contributorCounts[item.id] ?? 0,
           },
+          // A cover is display only: everyone, moderators included, gets the stripped row.
           image: item.image
-            ? {
-                ...omit(item.image, 'tosViolation'),
-                meta: item.image.meta as ImageMetaProps | null,
-                tags: item.image.tags.map((t) => t.tag),
-              }
+            ? imageForViewer(
+                {
+                  ...omit(item.image, 'tosViolation'),
+                  meta: item.image.meta as ImageMetaProps | null,
+                  tags: item.image.tags.map((t) => t.tag),
+                },
+                false
+              )
             : null,
           images: collectionImageItems.map((ci) => ci.image).filter(isDefined) ?? [],
           srcs: collectionImageItems.map((ci) => ci.src).filter(isDefined) ?? [],
@@ -237,7 +242,7 @@ export const getAllUserCollectionsHandler = async ({
     const clientCollections = collections.map(({ image, ...collection }) => {
       if (!image) return { ...collection, image };
       const { poi, minor, acceptableMinor, tosViolation, ...cover } = image;
-      return { ...collection, image: cover };
+      return { ...collection, image: imageForViewer(cover, false) };
     });
     if (!counts) return clientCollections;
 
@@ -307,7 +312,11 @@ export const getCollectionByIdHandler = async ({
       // Only an editor needs to know a cover is stored but hidden from them.
       collection: {
         ...collection,
-        image: coverShown ? collection.image : null,
+        // The header's review badge moderates from the raw state.
+        image:
+          coverShown && collection.image
+            ? imageForViewer(collection.image, credentialViews(ctx).asModerator)
+            : null,
         coverHidden: permissions.manage && (collection.coverHidden || !coverShown),
       },
       permissions,

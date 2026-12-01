@@ -74,6 +74,7 @@ import type {
   EventDecorationCosmetic,
 } from '~/server/selectors/cosmetic.selector';
 import { connectionImageExists, imageSelect } from '~/server/selectors/image.selector';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import { userWithCosmeticsSelect } from '~/server/selectors/user.selector';
 import {
   articleOwnImageIds,
@@ -758,15 +759,19 @@ export const getArticles = async ({
             profilePicture,
             cosmetics: userCosmetics,
           },
+          // A cover is display only: everyone, moderators included, gets the stripped row.
           coverImage: coverImage
-            ? {
-                ...coverImage,
-                // Lift the cover image nsfwLevel to the article's aggregate so card-level NSFW filtering (ImageGuard blur, browsingLevel mask) reflects content images or userNsfwLevel that may have raised the rating above the cover's own level.
-                nsfwLevel: Math.max(article.nsfwLevel ?? 0, coverImage.nsfwLevel ?? 0),
-                meta: coverImage.meta as ImageMetaProps,
-                metadata: coverImage.metadata as ImageMetadata,
-                tags: coverImage?.tags.flatMap((x) => x.tag.id),
-              }
+            ? imageForViewer(
+                {
+                  ...coverImage,
+                  // Lift the cover image nsfwLevel to the article's aggregate so card-level NSFW filtering (ImageGuard blur, browsingLevel mask) reflects content images or userNsfwLevel that may have raised the rating above the cover's own level.
+                  nsfwLevel: Math.max(article.nsfwLevel ?? 0, coverImage.nsfwLevel ?? 0),
+                  meta: coverImage.meta as ImageMetaProps,
+                  metadata: coverImage.metadata as ImageMetadata,
+                  tags: coverImage?.tags.flatMap((x) => x.tag.id),
+                },
+                false
+              )
             : undefined,
           cosmetic: cosmetics[article.id] ?? null,
           eventDecoration: eventDecorations[article.id] ?? null,
@@ -851,7 +856,7 @@ export const getCivitaiNews = async () => {
       summary:
         article.summary ?? truncate(removeTags(removeSpoilers(article.content)), { length: 200 }),
       coverImage: coverImage
-        ? { ...coverImage, tags: coverImage?.tags.flatMap((x) => x.tag.id) }
+        ? imageForViewer({ ...coverImage, tags: coverImage?.tags.flatMap((x) => x.tag.id) }, false)
         : undefined,
       type: article.collection === 'Newsroom' ? 'news' : 'updates',
     };
@@ -990,12 +995,17 @@ export const getArticleById = async ({
     const coverHidden = hiddenByModel(article.coverImage) || ownerRefused(article.coverImage);
     const bannerHidden = hiddenByModel(article.bannerImage) || ownerRefused(article.bannerImage);
     const coverWithheld = coverHidden || minorMatureHidden(article.coverImage, userId, isModerator);
-    const coverImage = viewableArticleImage(coverWithheld ? null : article.coverImage, viewer);
+    const coverImage = viewableArticleImage(
+      coverWithheld ? null : article.coverImage,
+      viewer,
+      !!isModerator
+    );
     const bannerImage = viewableArticleImage(
       bannerHidden || minorMatureHidden(article.bannerImage, userId, isModerator)
         ? null
         : article.bannerImage,
-      viewer
+      viewer,
+      !!isModerator
     );
     // For the owner's edit form only: anyone else learns nothing about an image they cannot see.
     const isOwner = userId !== undefined && userId === article.userId;
@@ -1111,17 +1121,22 @@ function isArticleImageViewable<
 
 function viewableArticleImage(
   image: (ArticleImageRow & { minor?: boolean | null }) | null | undefined,
-  viewer: ArticleImageViewer
+  viewer: ArticleImageViewer,
+  /** The banner's review badge moderates from the raw state. */
+  asModerator: boolean
 ) {
   if (!isArticleImageViewable(image, viewer)) return undefined;
   const { minor, ...row } = image;
-  return {
-    ...row,
-    nsfwLevel: image.nsfwLevel as NsfwLevel,
-    meta: image.meta as ImageMetaProps,
-    metadata: image.metadata as ImageMetadata,
-    tags: image.tags.flatMap((x) => x.tag.id),
-  };
+  return imageForViewer(
+    {
+      ...row,
+      nsfwLevel: image.nsfwLevel as NsfwLevel,
+      meta: image.meta as ImageMetaProps,
+      metadata: image.metadata as ImageMetadata,
+      tags: image.tags.flatMap((x) => x.tag.id),
+    },
+    asModerator
+  );
 }
 
 const ARTICLE_VIOLATION_STATUS_LOCKED_MESSAGE =

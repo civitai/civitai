@@ -3,6 +3,7 @@ import { TRPCError } from '@trpc/server';
 import type { Context, ProtectedContext } from '../createContext';
 import { reportListedViewerOf, seesReportListed } from '~/server/utils/report-listed-viewer';
 import { actsAsModerator } from '~/server/utils/image-media-visibility';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import type { GetByIdInput } from '../schema/base.schema';
 import {
   addBenefactorUnitAmount,
@@ -175,7 +176,8 @@ export const getInfiniteBountiesHandler = async ({
                 ),
               }))
               .filter(keepsMinorRule(ownerViewer))
-              .map(withoutOthersModerationFields(ownerViewer)),
+              .map(withoutOthersModerationFields(ownerViewer))
+              .map((image) => imageForViewer(image, actsAsModerator(ctx))),
             ctx
           );
           // if there are no images, we don't want to show the bounty
@@ -286,11 +288,17 @@ export const getBountyHandler = async ({ input, ctx }: { input: GetByIdInput; ct
           .filter(keepsMinorRule(ownerViewer))
           .map(withoutOthersModerationFields(ownerViewer)),
         ctx
-      ).map((image) => ({
-        ...image,
-        meta: (image?.meta ?? {}) as ImageMetaProps,
-        metadata: image?.metadata as MixedObject,
-      })),
+      ).map((image) =>
+        // The carousel's review badge moderates from the raw state.
+        imageForViewer(
+          {
+            ...image,
+            meta: (image?.meta ?? {}) as ImageMetaProps,
+            metadata: image?.metadata as MixedObject,
+          },
+          actsAsModerator(ctx)
+        )
+      ),
       tags: bounty.tags.map(({ tag }) => tag),
       files,
     };

@@ -71,7 +71,7 @@ import type { PostImageEditProps, PostImageEditSelect } from '~/server/selectors
 import { editPostImageSelect, postSelect } from '~/server/selectors/post.selector';
 import { ownerMediaAllowed } from '~/server/common/image-block-marker';
 import { ownerBlockedNotice } from '~/server/utils/image-media-visibility';
-import { ownerVisibleNeedsReview } from '~/shared/utils/image-blocked';
+import { imageForViewer, ownerVisibleNeedsReview } from '~/shared/utils/image-blocked';
 import { stripBlockProvenanceMetadata } from '~/shared/utils/block-provenance-metadata';
 import { simpleTagSelect } from '~/server/selectors/tag.selector';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
@@ -2752,12 +2752,18 @@ export const getPostContestCollectionDetails = async ({
     },
   });
 
+  // A cover is display only: everyone, moderators included, gets the stripped row. Stripped here,
+  // not in `getCollectionById`, whose other callers gate on the raw fields.
+  const shown = {
+    ...collection,
+    image: collection.image && imageForViewer(collection.image, false),
+  };
   return {
-    collection,
+    collection: shown,
     items: items.map((item) => {
       return {
         ...item,
-        collection,
+        collection: shown,
       };
     }),
     permissions,

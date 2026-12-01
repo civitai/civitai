@@ -64,7 +64,11 @@ import {
 } from '~/server/services/feed-request-capture.service';
 import { CURSOR_UNPARSED, DEEP_OFFSET } from '~/server/services/feed-shadow.service';
 import { resolveJumpTo } from '~/shared/utils/jump-to-month';
-import { ownerVisibleBlockedFor, ownerVisibleNeedsReview } from '~/shared/utils/image-blocked';
+import {
+  imageForViewer,
+  ownerVisibleBlockedFor,
+  ownerVisibleNeedsReview,
+} from '~/shared/utils/image-blocked';
 import {
   countUnservedAnswer,
   feedHydrateQuery,
@@ -5709,14 +5713,10 @@ export const getImagesByEntity = async ({
     tagsVar = await getImageTagsForImages(imageIds);
   }
 
-  const viewed = asModerator
-    ? images
-    : images.map((i) => ({
-        ...i,
-        needsReview: ownerVisibleNeedsReview(i.needsReview),
-        metadata: stripBlockProvenanceMetadata(i.metadata),
-      }));
-  return attachTagsToImages(viewed, tagsVar);
+  return attachTagsToImages(
+    images.map((i) => imageForViewer(i, asModerator)),
+    tagsVar
+  );
 };
 
 /** Refuses unless `postId` belongs to `userId`. */

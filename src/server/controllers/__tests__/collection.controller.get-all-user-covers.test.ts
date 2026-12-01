@@ -44,4 +44,35 @@ describe('getAllUserCollectionsHandler', () => {
     for (const flag of GATE_FLAGS) expect(withCover.image).not.toHaveProperty(flag);
     expect(bare.image).toBeUndefined();
   });
+
+  it("returns the owner's held cover with only that it is held", async () => {
+    mockUserCollections.mockResolvedValueOnce([
+      {
+        id: 1,
+        name: 'c',
+        userId: 4,
+        image: {
+          ...COVER,
+          userId: 4,
+          needsReview: 'csam',
+          blockedFor: 'csam',
+          metadata: {
+            width: 1,
+            ruleId: 'rule-csam-1',
+            ruleReason: 'csam hold',
+            blockPublishedAppId: 7,
+          },
+        },
+      },
+    ]);
+
+    const [held] = (await call()) as { image?: Record<string, unknown> }[];
+
+    expect(held.image).toMatchObject({
+      needsReview: 'review',
+      blockedFor: null,
+      metadata: { width: 1 },
+    });
+    expect(JSON.stringify(held.image)).not.toMatch(/csam|ruleId|ruleReason|blockPublishedAppId/i);
+  });
 });

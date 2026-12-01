@@ -4,6 +4,7 @@ import {
   namesPicture,
   servableProfilePicture,
 } from '~/server/services/profile-picture.servable';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 
 /**
  * A user's `profilePicture`, read through Prisma's nested select (`simpleUserSelect` and every copy
@@ -134,7 +135,11 @@ export function applyProfilePicturePlan(result: unknown, plan: Plan): void {
           picture as Parameters<typeof fallbackUserImage>[1]
         );
       result[key] = null;
-    } else for (const field of node.added) delete picture[field];
+      continue;
+    }
+    for (const field of node.added) delete picture[field];
+    // An avatar is display only: everyone, moderators included, gets the stripped row.
+    result[key] = imageForViewer(picture as Parameters<typeof imageForViewer>[0], false);
   }
 }
 

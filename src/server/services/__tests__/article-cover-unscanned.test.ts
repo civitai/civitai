@@ -197,3 +197,36 @@ describe('article card covers blocked by a moderation action', () => {
     );
   });
 });
+
+describe('article card covers held for review', () => {
+  it.each([
+    ['the author', { id: AUTHOR }],
+    ['a moderator', { id: 6, isModerator: true }],
+  ])('the feed carries %s a held cover with only that it is held', async (_, viewer) => {
+    dbMock.dbRead.image.findMany.mockResolvedValue([
+      {
+        ...coverOf(0),
+        needsReview: 'csam',
+        metadata: {
+          width: 1,
+          ruleId: 'rule-csam-1',
+          ruleReason: 'csam hold',
+          blockPublishedAppId: 7,
+        },
+      },
+    ] as never);
+    const { items } = await getArticles({
+      limit: 10,
+      sort: ArticleSort.Newest,
+      period: MetricTimeframe.AllTime,
+      periodMode: 'published',
+      browsingLevel: 1,
+      sessionUser: viewer,
+    } as Parameters<typeof getArticles>[0]);
+
+    expect(items[0].coverImage).toMatchObject({ needsReview: 'review', metadata: { width: 1 } });
+    expect(JSON.stringify(items.map((a) => a.coverImage))).not.toMatch(
+      /csam|ruleId|ruleReason|blockPublishedAppId/i
+    );
+  });
+});
