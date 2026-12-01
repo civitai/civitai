@@ -19,6 +19,7 @@ import { STICKER_PLACEMENT_RATING_MASK } from '~/shared/constants/cosmetic-flags
 import {
   TREE_FARM_2026_ENDS_AT,
   TREE_FARM_2026_EVENT,
+  TREE_FARM_2026_MILESTONE_KEY,
   TREE_FARM_2026_STARTS_AT,
 } from '~/shared/constants/treefarm2026.constants';
 import { Flags } from '~/shared/utils/flags';
@@ -36,12 +37,12 @@ export const TREE_FARM_CLAIM_END = new Date('2027-01-08T00:00:00.000Z');
  * (MILESTONE_TARGETS_KEY), so players only ever see the next one.
  */
 export const TREE_FARM_MILESTONES = [
+  { id: 'nameplate', cosmeticName: 'Tree Farm Evergreen Nameplate' },
   { id: 'badge', cosmeticName: 'Tree Farm Badge' },
-  { id: 'background', cosmeticName: 'Tree Farm Snowy Farm' },
-  { id: 'frame', cosmeticName: 'Tree Farm Tinsel Frame' },
-  { id: 'badge-anim', cosmeticName: 'Tree Farm Badge (Animated)' },
-  { id: 'background-anim', cosmeticName: 'Tree Farm Snowy Farm (Animated)' },
+  { id: 'garland', cosmeticName: 'Tree Farm Ornament Garland' },
   { id: 'frame-anim', cosmeticName: 'Tree Farm Twinkle Frame (Animated)' },
+  { id: 'background-anim', cosmeticName: 'Tree Farm Snowy Farm (Animated)' },
+  { id: 'badge-anim', cosmeticName: 'Tree Farm Badge (Animated)' },
 ] as const;
 
 export type TreeFarmRungId = (typeof TREE_FARM_MILESTONES)[number]['id'];
@@ -240,7 +241,8 @@ async function getRungCosmetics(db: typeof dbRead | typeof dbWrite = dbRead) {
   const [rows, rawTargets] = await Promise.all([
     db.$queryRaw<RungCosmetic[]>`
       SELECT id, name, "availableStart", "availableEnd", "availableQuery", data FROM "Cosmetic"
-      WHERE name = ANY(${names}::text[]) AND source = 'Claim' AND data->>'event' = ${EVENT}
+      WHERE name = ANY(${names}::text[]) AND source = 'Claim'
+        AND data->>${TREE_FARM_2026_MILESTONE_KEY} = ${EVENT}
     `,
     getMilestoneTargets(db),
   ]);
@@ -275,7 +277,7 @@ export function revealedRungs(rungs: Rung[]) {
   return next === -1 ? rungs : rungs.slice(0, next + 1);
 }
 
-// An eventOnly cosmetic is removed from everyone at the event end, so its claims must close then too.
+// The end-of-event job is to remove an eventOnly cosmetic from everyone, so its claims close then too.
 const claimEnd = (cosmetic: RungCosmetic) =>
   (cosmetic.data as { eventOnly?: unknown } | null)?.eventOnly === true
     ? TREE_FARM_2026_ENDS_AT
