@@ -1019,7 +1019,13 @@ export const userModel3DCountPublicCache = createUserContentCountCache<UserModel
   `
 );
 
-type UserImageVideoCount = { id: number; imageCount: number; videoCount: number };
+type UserImageVideoCount = {
+  id: number;
+  imageCount: number;
+  videoCount: number;
+  /** Absent on an entry cached before songs were counted. */
+  audioCount?: number;
+};
 export const userImageVideoCountCache = createUserContentCountCache<UserImageVideoCount>(
   'imageVideoCount',
   async (userIds, fromWrite) =>
@@ -1186,6 +1192,7 @@ export const userCollectionCountCache = createUserContentCountCache<UserCollecti
     WHERE "userId" IN (${Prisma.join(userIds)})
       AND "read" = 'Public'
       AND availability != 'Private'
+      AND "type" IS DISTINCT FROM 'Music'
     GROUP BY "userId"
   `
 );
@@ -1199,6 +1206,7 @@ export const userCollectionCountSfwCache = createUserContentCountCache<UserColle
     WHERE "userId" IN (${Prisma.join(userIds)})
       AND "read" = 'Public'
       AND availability != 'Private'
+      AND "type" IS DISTINCT FROM 'Music'
       AND ("nsfwLevel" & ${sfwBrowsingLevelsFlag}) != 0
     GROUP BY "userId"
   `
@@ -1213,6 +1221,7 @@ export const userCollectionCountPublicCache = createUserContentCountCache<UserCo
     WHERE "userId" IN (${Prisma.join(userIds)})
       AND "read" = 'Public'
       AND availability != 'Private'
+      AND "type" IS DISTINCT FROM 'Music'
       AND ("nsfwLevel" & ${publicBrowsingLevelsFlag}) != 0
     GROUP BY "userId"
   `
@@ -1299,6 +1308,7 @@ type UserContentOverview = {
   modelCount: number;
   imageCount: number;
   videoCount: number;
+  audioCount: number;
   postCount: number;
   articleCount: number;
   bountyCount: number;
@@ -1331,6 +1341,7 @@ function mergeOverviewResults(
         postCount: postCounts[id]?.postCount ?? 0,
         imageCount: imageVideoCounts[id]?.imageCount ?? 0,
         videoCount: imageVideoCounts[id]?.videoCount ?? 0,
+        audioCount: imageVideoCounts[id]?.audioCount ?? 0,
         articleCount: articleCounts[id]?.articleCount ?? 0,
         bountyCount: bountyCounts[id]?.bountyCount ?? 0,
         bountyEntryCount: bountyEntryCounts[id]?.bountyEntryCount ?? 0,

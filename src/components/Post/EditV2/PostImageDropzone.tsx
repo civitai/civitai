@@ -13,6 +13,7 @@ import type { SelectedImage } from '~/components/Training/Form/ImageSelectModal'
 import { UploadNotice } from '~/components/UploadNotice/UploadNotice';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useMediaUploadSettingsContext } from '~/components/MediaUploadSettings/MediaUploadSettingsProvider';
+import type { MediaUploadFile } from '~/hooks/useMediaUpload';
 import { useMediaUpload } from '~/hooks/useMediaUpload';
 import { IMAGE_MIME_TYPE, VIDEO_MIME_TYPE } from '~/shared/constants/mime-types';
 import { addPostImageSchema } from '~/server/schema/post.schema';
@@ -163,9 +164,7 @@ export function PostImageDropzone({
    * Settles once the files are queued for upload, or the post they need could not be made, or its
    * create will go unanswered (a newer create replaced it, or the dropzone unmounted).
    */
-  function handleUpload(
-    fileData: { file: File; meta?: Record<string, unknown>; generationWorkflowId?: string }[]
-  ): Promise<unknown> {
+  function handleUpload(fileData: MediaUploadFile[]): Promise<unknown> {
     if (currentUser?.muted) return Promise.resolve();
     if (post) return upload(fileData);
     return new Promise<void>((resolve) => {

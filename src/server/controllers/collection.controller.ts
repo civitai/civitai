@@ -161,6 +161,7 @@ export const getAllCollectionsInfiniteHandler = async ({
       imagesPerCollection: 10, // Some fallbacks
       browsingLevel,
       showsImage,
+      viewer: ctx.user && { ...ctx.user, isModerator: credentialViews(ctx).asModerator },
     });
 
     // Get Item Counts
@@ -350,6 +351,7 @@ export const saveItemHandler = async ({
         isModerator: user.isModerator,
         csamReview: !!ctx.features?.csamReports,
         canAccessUserChallenges: ctx.features.userChallenges,
+        canUseMusic: ctx.features?.music,
         folderAccess: folderAccessFrom(ctx),
         ownerView: credentialViews(ctx).asOwner,
       },
@@ -441,6 +443,7 @@ export const bulkSaveItemsHandler = async ({
         isModerator,
         csamReview: !!ctx.features?.csamReports,
         canAccessUserChallenges: ctx.features.userChallenges,
+        canUseMusic: ctx.features?.music,
         folderAccess: folderAccessFrom(ctx),
         ownerView: credentialViews(ctx).asOwner,
       },
@@ -485,6 +488,7 @@ export const upsertCollectionHandler = async ({
         isModerator: user.isModerator,
         asModerator: actsAsModerator(ctx),
         isMember: isMemberSessionTier(user.tier),
+        canUseMusic: ctx.features?.music,
         ownerView: credentialViews(ctx).asOwner,
       },
       // Read without the owner's view, the editor saw a hidden cover as none; an image: null keeps it.
@@ -537,6 +541,7 @@ export const updateCollectionCoverImageHandler = async ({
         userId: user.id,
         isModerator: user.isModerator,
         asModerator: actsAsModerator(ctx),
+        canUseMusic: ctx.features?.music,
         ownerView: credentialViews(ctx).asOwner,
       },
     });
@@ -813,6 +818,7 @@ export const addSimpleImagePostHandler = async ({
         isModerator,
         csamReview: !!ctx.features?.csamReports,
         canAccessUserChallenges: ctx.features.userChallenges,
+        canUseMusic: ctx.features?.music,
         ownerView: credentialViews(ctx).asOwner,
       },
       permissions,

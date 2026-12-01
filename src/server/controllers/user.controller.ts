@@ -7,7 +7,7 @@ import { env } from '~/env/server';
 import { clickhouse } from '~/server/clickhouse/client';
 import { bustUserCreator } from '~/server/services/user-creator.service';
 import { isAllowedAvatarUrl } from '~/server/utils/image-scan-url';
-import { pickClientImageColumns } from '~/server/utils/image-columns';
+import { pickClientStillImageColumns } from '~/server/utils/image-columns';
 import {
   assertClientImageUrlsUsable,
   assertClientKeysIssuedToCaller,
@@ -793,7 +793,7 @@ export const updateUserHandler = async ({
         profilePicture: newPicture
           ? {
               create: {
-                ...pickClientImageColumns(newPicture),
+                ...pickClientStillImageColumns(newPicture),
                 metadata: {
                   ...stripBlockProvenanceMetadata(newPicture.metadata),
                   profilePicture: true,
