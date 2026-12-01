@@ -231,6 +231,35 @@ type Config struct {
 	// `image.getInfinite` request with `postIds` (feed.InfinitePorts). Off, such a request is the
 	// `input-postIds` fallback, as before the port.
 	InfiniteServeInputPostIDs bool
+	// InfiniteServeInputNotPublished is FEED_GO_INFINITE_SERVE_INPUT_NOT_PUBLISHED (default off): compute an
+	// `image.getInfinite` request with a truthy `notPublished` (the unpublished view; the feed mapper's `visibility=unpublished`) (feed.InfinitePorts.NotPublished). Off, such a request is the
+	// `input-notPublished` fallback, as before the port.
+	InfiniteServeInputNotPublished bool
+	// InfiniteServeInputScheduled is FEED_GO_INFINITE_SERVE_INPUT_SCHEDULED (default off): compute an
+	// `image.getInfinite` request with a truthy `scheduled` (the viewer's own scheduled posts; the feed mapper's `visibility=scheduled`) (feed.InfinitePorts.Scheduled). Off, such a request is the
+	// `input-scheduled` fallback, as before the port.
+	InfiniteServeInputScheduled bool
+	// InfiniteServeInputJumpTo is FEED_GO_INFINITE_SERVE_INPUT_JUMP_TO (default off): compute an
+	// `image.getInfinite` request with `jumpTo` (a creator's chronological feed started at a month) (feed.InfinitePorts.JumpTo). Off, such a request is the
+	// `input-jumpTo` fallback, as before the port.
+	InfiniteServeInputJumpTo bool
+	// InfiniteServeInputIncludeBaseModel is FEED_GO_INFINITE_SERVE_INPUT_INCLUDE_BASE_MODEL (default off): compute an
+	// `image.getInfinite` request with `includeBaseModel` (each image's resources from imageResourcesCache) (feed.InfinitePorts.IncludeBaseModel). Off, such a request is the
+	// `input-includeBaseModel` fallback, as before the port.
+	InfiniteServeInputIncludeBaseModel bool
+	// InfiniteServeInputHidden is FEED_GO_INFINITE_SERVE_INPUT_HIDDEN (default off): compute an
+	// `image.getInfinite` request with `hidden` (the signed-in viewer's Hide engagements, on Postgres) (feed.InfinitePorts.Hidden). Off, such a request is the
+	// `input-hidden` fallback, as before the port.
+	InfiniteServeInputHidden bool
+	// InfiniteServeInputImageID is FEED_GO_INFINITE_SERVE_INPUT_IMAGE_ID (default off): compute an
+	// `image.getInfinite` request with `imageId` (one image by id, on Postgres) (feed.InfinitePorts.ImageID). Off, such a request is the
+	// `input-imageId` fallback, as before the port.
+	InfiniteServeInputImageID bool
+	// InfiniteServeInputUnknownKey is FEED_GO_INFINITE_SERVE_INPUT_UNKNOWN_KEY (default off): compute an
+	// `image.getInfinite` request with one of the keys outside getInfiniteImagesSchema production sends
+	// (deleted, id, imageIds, includeMeta, nsfw), read as absent as zod strips it (any other unknown key still falls back) (feed.InfinitePorts.UnknownKey). Off, such a request is the
+	// `input-unknown-key` fallback, as before the port.
+	InfiniteServeInputUnknownKey bool
 	// InfiniteServeSortRandom is FEED_GO_INFINITE_SERVE_SORT_RANDOM (default off): compute an
 	// image.getInfinite request for a collection's `sort: 'Random'` (feed.InfinitePorts.SortRandom). Off,
 	// it is the `input-sort` fallback, as before the port. It changes nothing while ServeInfinite is
@@ -412,6 +441,13 @@ type Config struct {
 	// V1ImagesAnswerCursor is FEED_GO_V1_IMAGES_ANSWER_CURSOR: `/api/v1/images`' 400 to a cursor that
 	// is neither the feed's own nor an offset in range (`v1-cursor`).
 	V1ImagesAnswerCursor bool
+	// V1ImagesServeFeedHydrateEmpty is FEED_GO_V1_IMAGES_SERVE_FEED_HYDRATE_EMPTY (default off): a feed
+	// page whose ids the replica hydrates none of is the app's answer to it (the empty page with the
+	// feed's cursor, answerWithoutFeed('rest')) instead of the feed-hydrate-empty fallback.
+	V1ImagesServeFeedHydrateEmpty bool
+	// InfiniteServeFeedHydrateEmpty is FEED_GO_INFINITE_SERVE_FEED_HYDRATE_EMPTY (default off): the same
+	// on image.getInfinite (answerWithoutFeed('website'): `{ items: [], nextCursor, source: 'feed' }`).
+	InfiniteServeFeedHydrateEmpty bool
 	// TRPCAnswerOrigin is FEED_GO_TRPC_ANSWER_ORIGIN: the public tRPC routes' 401 to a request with no
 	// credential from an origin the allow-list does not hold. Only in front of a production build.
 	TRPCAnswerOrigin bool
@@ -710,8 +746,15 @@ func Load() (*Config, error) {
 		InfiniteServeGallerySettingsMiss: boolEnv("FEED_GO_INFINITE_SERVE_GALLERY_SETTINGS_MISS", false),
 		V1ImagesServeGallerySettingsMiss: boolEnv("FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS", false),
 
-		InfiniteServeInputPostIDs: boolEnv("FEED_GO_INFINITE_SERVE_INPUT_POST_IDS", false),
-		InfiniteServeInputHubID:   boolEnv("FEED_GO_INFINITE_SERVE_INPUT_HUB_ID", false),
+		InfiniteServeInputPostIDs:          boolEnv("FEED_GO_INFINITE_SERVE_INPUT_POST_IDS", false),
+		InfiniteServeInputHubID:            boolEnv("FEED_GO_INFINITE_SERVE_INPUT_HUB_ID", false),
+		InfiniteServeInputNotPublished:     boolEnv("FEED_GO_INFINITE_SERVE_INPUT_NOT_PUBLISHED", false),
+		InfiniteServeInputScheduled:        boolEnv("FEED_GO_INFINITE_SERVE_INPUT_SCHEDULED", false),
+		InfiniteServeInputJumpTo:           boolEnv("FEED_GO_INFINITE_SERVE_INPUT_JUMP_TO", false),
+		InfiniteServeInputIncludeBaseModel: boolEnv("FEED_GO_INFINITE_SERVE_INPUT_INCLUDE_BASE_MODEL", false),
+		InfiniteServeInputHidden:           boolEnv("FEED_GO_INFINITE_SERVE_INPUT_HIDDEN", false),
+		InfiniteServeInputImageID:          boolEnv("FEED_GO_INFINITE_SERVE_INPUT_IMAGE_ID", false),
+		InfiniteServeInputUnknownKey:       boolEnv("FEED_GO_INFINITE_SERVE_INPUT_UNKNOWN_KEY", false),
 
 		InfiniteServeJudgeScore:     boolEnv("FEED_GO_INFINITE_SERVE_JUDGE_SCORE", false),
 		InfiniteServeHatTurfIgnored: boolEnv("FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED", false),
@@ -743,19 +786,21 @@ func Load() (*Config, error) {
 
 		AnswerRegionBlocked: boolEnv("FEED_GO_ANSWER_REGION_BLOCKED", false),
 
-		V1ModelsAnswerMethod:       boolEnv("FEED_GO_V1_MODELS_ANSWER_METHOD", false),
-		V1ModelsIDServeMethods:     boolEnv("FEED_GO_V1_MODELS_ID_SERVE_METHODS", false),
-		V1ImagesServeMethods:       boolEnv("FEED_GO_V1_IMAGES_SERVE_METHODS", false),
-		V1ModelsAnswerAuthOnly:     boolEnv("FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY", false),
-		V1ModelsAnswerPageLimit:    boolEnv("FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT", false),
-		V1ImagesAnswerPageLimit:    boolEnv("FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT", false),
-		V1ImagesAnswerFeedRefused:  boolEnv("FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED", false),
-		V1ImagesAnswerCursor:       boolEnv("FEED_GO_V1_IMAGES_ANSWER_CURSOR", false),
-		TRPCAnswerOrigin:           boolEnv("FEED_GO_TRPC_ANSWER_ORIGIN", false),
-		TRPCAnswerMalformed:        boolEnv("FEED_GO_TRPC_ANSWER_MALFORMED", false),
-		InfiniteServeInputEnvelope: boolEnv("FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE", false),
-		WriteDevalue:               trpc.WriteDevalueOn(os.Getenv(trpc.WriteDevalueEnv)),
-		ImageLocation:              os.Getenv("NEXT_PUBLIC_IMAGE_LOCATION"),
+		V1ModelsAnswerMethod:          boolEnv("FEED_GO_V1_MODELS_ANSWER_METHOD", false),
+		V1ModelsIDServeMethods:        boolEnv("FEED_GO_V1_MODELS_ID_SERVE_METHODS", false),
+		V1ImagesServeMethods:          boolEnv("FEED_GO_V1_IMAGES_SERVE_METHODS", false),
+		V1ModelsAnswerAuthOnly:        boolEnv("FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY", false),
+		V1ModelsAnswerPageLimit:       boolEnv("FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT", false),
+		V1ImagesAnswerPageLimit:       boolEnv("FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT", false),
+		V1ImagesAnswerFeedRefused:     boolEnv("FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED", false),
+		V1ImagesAnswerCursor:          boolEnv("FEED_GO_V1_IMAGES_ANSWER_CURSOR", false),
+		V1ImagesServeFeedHydrateEmpty: boolEnv("FEED_GO_V1_IMAGES_SERVE_FEED_HYDRATE_EMPTY", false),
+		InfiniteServeFeedHydrateEmpty: boolEnv("FEED_GO_INFINITE_SERVE_FEED_HYDRATE_EMPTY", false),
+		TRPCAnswerOrigin:              boolEnv("FEED_GO_TRPC_ANSWER_ORIGIN", false),
+		TRPCAnswerMalformed:           boolEnv("FEED_GO_TRPC_ANSWER_MALFORMED", false),
+		InfiniteServeInputEnvelope:    boolEnv("FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE", false),
+		WriteDevalue:                  trpc.WriteDevalueOn(os.Getenv(trpc.WriteDevalueEnv)),
+		ImageLocation:                 os.Getenv("NEXT_PUBLIC_IMAGE_LOCATION"),
 
 		GetAllServeInputIDs:                   boolEnv("FEED_GO_GETALL_SERVE_INPUT_IDS", false),
 		GetAllServeInputFollowed:              boolEnv("FEED_GO_GETALL_SERVE_INPUT_FOLLOWED", false),

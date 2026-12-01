@@ -1,7 +1,7 @@
 import * as z from 'zod';
 import { MetricTimeframe } from '~/shared/utils/prisma/enums';
 
-export const songSearchSorts = ['newest', 'mostPlayed', 'mostLiked'] as const;
+export const songSearchSorts = ['newest', 'mostPlayed', 'mostLiked', 'relevance'] as const;
 
 export const searchSongsSchema = z.object({
   query: z.string().trim().max(200).default(''),

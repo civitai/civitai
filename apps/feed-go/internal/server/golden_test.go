@@ -50,7 +50,7 @@ const (
 	// renamed extension cannot pass as zero fixtures.
 	goldenMinAsPosts  = 37
 	goldenMinV1       = 55
-	goldenMinInfinite = 170
+	goldenMinInfinite = 177
 	goldenMinModels   = 70
 	goldenIssuer      = "https://auth.example.test"
 	goldenCookieName  = "__Secure-civ-token"
@@ -156,6 +156,17 @@ type goldenFixture struct {
 		// ServeIncludeMetaSelect is FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT (infinite/
 		// include-meta-select-*): an `include` holding 'metaSelect' served with each image's meta object.
 		ServeIncludeMetaSelect bool `json:"serveIncludeMetaSelect"`
+		// ServeNotPublished, ServeScheduled, ServeJumpTo, ServeIncludeBaseModel, ServeHidden, ServeImageID
+		// and ServeUnknownKey are FEED_GO_INFINITE_SERVE_INPUT_NOT_PUBLISHED / _SCHEDULED / _JUMP_TO /
+		// _INCLUDE_BASE_MODEL / _HIDDEN / _IMAGE_ID / _UNKNOWN_KEY (infinite/ fixtures; absent: off, the
+		// fixture's input falls back).
+		ServeNotPublished     bool `json:"serveNotPublished"`
+		ServeScheduled        bool `json:"serveScheduled"`
+		ServeJumpTo           bool `json:"serveJumpTo"`
+		ServeIncludeBaseModel bool `json:"serveIncludeBaseModel"`
+		ServeHidden           bool `json:"serveHidden"`
+		ServeImageID          bool `json:"serveImageId"`
+		ServeUnknownKey       bool `json:"serveUnknownKey"`
 		// ServeV1ImageID / ServeV1ModelOnly are FEED_GO_V1_IMAGES_SERVE_IMAGE_ID / _MODEL_ONLY
 		// (v1-images/ fixtures; absent: off, the fixture's `imageId` / model without a version falls back).
 		ServeV1ImageID   bool `json:"serveV1ImageId"`
@@ -380,6 +391,13 @@ type goldenDB struct {
 		UserID  int `json:"userId"`
 		Vote    int `json:"vote"`
 	} `json:"tagVotes"`
+	// ImageEngagements are ImageEngagement rows (an infinite/ fixture whose signed-in request has
+	// `hidden`: the viewer's Hide engagements).
+	ImageEngagements []struct {
+		UserID  int    `json:"userId"`
+		ImageID int    `json:"imageId"`
+		Type    string `json:"type"`
+	} `json:"imageEngagements"`
 	Placements []struct {
 		ID         int             `json:"id"`
 		Surface    string          `json:"surface"`
@@ -1708,6 +1726,15 @@ func newGoldenPG(fx *goldenFixture) *testkit.DB {
 			}
 			return testkit.NewRows([]string{"imageId", "reaction"}, rows...), nil
 		}},
+		{Match: `SELECT "imageId" FROM "ImageEngagement" WHERE "userId" = $1 AND type = 'Hide'`, Rows: func(args []any) (*testkit.Rows, error) {
+			var rows [][]any
+			for _, e := range db.ImageEngagements {
+				if e.UserID == goldenInt(args[0]) && e.Type == "Hide" {
+					rows = append(rows, []any{e.ImageID})
+				}
+			}
+			return testkit.NewRows([]string{"imageId"}, rows...), nil
+		}},
 		{Match: `FROM "TagsOnImageVote"`, Rows: func(args []any) (*testkit.Rows, error) {
 			var rows [][]any
 			for _, v := range db.TagVotes {
@@ -2081,7 +2108,10 @@ func goldenSetupMode(t testing.TB, fx *goldenFixture, writeBack bool) *goldenEnv
 			HubID: fx.Config.ServeHubID, JudgeScore: fx.Config.ServeJudgeScore, HatTurfIgnored: fx.Config.ServeHatTurfIgnored,
 			HatTurf:      fx.Config.ServeHatTurf,
 			ShowcaseMiss: fx.Config.ServeShowcaseMiss, CollectionContributor: fx.Config.ServeCollectionContributor,
-			MetaSelect: fx.Config.ServeIncludeMetaSelect},
+			MetaSelect:   fx.Config.ServeIncludeMetaSelect,
+			NotPublished: fx.Config.ServeNotPublished, Scheduled: fx.Config.ServeScheduled, JumpTo: fx.Config.ServeJumpTo,
+			IncludeBaseModel: fx.Config.ServeIncludeBaseModel, Hidden: fx.Config.ServeHidden, ImageID: fx.Config.ServeImageID,
+			UnknownKey: fx.Config.ServeUnknownKey},
 		RandomSeed:   &feed.RandomSeed{Sys: sys},
 		GalleryHolds: sources}
 	s := &Server{Resolver: resolver, Deps: deps, Hosts: goldenHosts, HostPrimaries: goldenPrimaries, V1: v1, Infinite: infinite}

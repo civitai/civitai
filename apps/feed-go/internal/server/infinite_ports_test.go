@@ -136,6 +136,34 @@ var goldenInfinitePorts = map[string]goldenInfinitePort{
 			"include-meta-select-cold-lookup": "input-include",
 		},
 	},
+	"NotPublished": {
+		on:       func(fx *goldenFixture) *bool { return &fx.Config.ServeNotPublished },
+		fixtures: map[string]string{"not-published-signed-out-creator": "input-notPublished"},
+	},
+	"Scheduled": {
+		on:       func(fx *goldenFixture) *bool { return &fx.Config.ServeScheduled },
+		fixtures: map[string]string{"scheduled-signed-out-creator": "input-scheduled"},
+	},
+	"JumpTo": {
+		on:       func(fx *goldenFixture) *bool { return &fx.Config.ServeJumpTo },
+		fixtures: map[string]string{"jump-to-creator-newest": "input-jumpTo"},
+	},
+	"IncludeBaseModel": {
+		on:       func(fx *goldenFixture) *bool { return &fx.Config.ServeIncludeBaseModel },
+		fixtures: map[string]string{"include-base-model-global": "input-includeBaseModel"},
+	},
+	"Hidden": {
+		on:       func(fx *goldenFixture) *bool { return &fx.Config.ServeHidden },
+		fixtures: map[string]string{"hidden-signed-in": "input-hidden"},
+	},
+	"ImageID": {
+		on:       func(fx *goldenFixture) *bool { return &fx.Config.ServeImageID },
+		fixtures: map[string]string{"image-id-signed-out": "input-imageId"},
+	},
+	"UnknownKey": {
+		on:       func(fx *goldenFixture) *bool { return &fx.Config.ServeUnknownKey },
+		fixtures: map[string]string{"unknown-keys-ignored": "input-unknown-key"},
+	},
 }
 
 // goldenInfinitePortCase is one fixture of one port.
