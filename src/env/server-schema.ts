@@ -399,6 +399,10 @@ export const serverSchema = z
     // Optional cookie domain override for cross-subdomain session sharing (e.g., PR previews)
     // When set, session cookies will use this domain (e.g., ".civitaic.com") instead of the hostname
     NEXTAUTH_COOKIE_DOMAIN: z.string().optional(),
+    // Qdrant, read-only, for the auto-feature selector's vector reads (`curation-vectors.ts`).
+    // Unset: the selector skips its run.
+    QDRANT_URL: z.url().optional(),
+    QDRANT_API_KEY: z.string().optional(),
     CLICKHOUSE_HOST: isProd ? z.string() : z.string().optional(),
     CLICKHOUSE_USERNAME: isProd ? z.string() : z.string().optional(),
     CLICKHOUSE_PASSWORD: isProd ? z.string() : z.string().optional(),
