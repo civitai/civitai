@@ -48,6 +48,7 @@ export type TreeFarmMilestone = {
   reached: boolean;
   cosmetic: { id: number; name: string; type: string; data: unknown } | null;
   claimUrl: string | null;
+  claimsCloseAt: Date;
 };
 
 export type TreeFarmGoal = {

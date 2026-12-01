@@ -201,12 +201,21 @@ describe('openReachedRungs', () => {
   // The end-of-event job removes an eventOnly cosmetic at ENDS_AT; a claim after that must be impossible.
   it('closes an eventOnly rung at the event end and every other rung at the claim end', async () => {
     await setTargets(TARGETS);
-    await h.pg.query(`UPDATE "Cosmetic" SET data = data || '{"eventOnly": true}' WHERE id = $1`, [
-      idOf(0),
-    ]);
+    await h.pg.query(
+      `UPDATE "Cosmetic" SET data = data || '{"eventOnly": true}' WHERE id = ANY($1::int[])`,
+      [[idOf(0), idOf(2)]]
+    );
     await openReachedRungs(AT[1], AFTER_START);
     expect((await rungRow(idOf(0))).availableEnd).toEqual(ENDS_AT);
     expect((await rungRow(idOf(1))).availableEnd).toEqual(TREE_FARM_CLAIM_END);
+
+    // The page shows each card's own date, including the date the next rung will close at.
+    const goal = await getTreeFarmGoal();
+    expect(goal.milestones.map((m) => m.claimsCloseAt)).toEqual([
+      ENDS_AT,
+      TREE_FARM_CLAIM_END,
+      ENDS_AT,
+    ]);
   });
 
   // Rungs open in order: a rung whose target is unset, or not above the one before, stops the ladder.

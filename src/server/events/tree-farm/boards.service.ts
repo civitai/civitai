@@ -495,6 +495,8 @@ export async function getTreeFarmGoal({ onDegraded }: Degraded = {}) {
         at,
         reached: hasOpened(cosmetic),
         claimUrl: cosmetic ? `/claim/cosmetic/${cosmetic.id}` : null,
+        // Opened: its stored end (an eventOnly rung's is the event end). Not yet: the end it will get.
+        claimsCloseAt: cosmetic ? cosmetic.availableEnd ?? claimEnd(cosmetic) : TREE_FARM_CLAIM_END,
         cosmetic: lookup
           ? { id: lookup.id, name: lookup.name, type: lookup.type, data: lookup.data }
           : null,

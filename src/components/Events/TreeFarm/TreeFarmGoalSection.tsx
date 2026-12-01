@@ -37,9 +37,6 @@ export function TreeFarmGoalSection({
       />
       <div className={clsx(styles.surface, 'rounded-2xl p-4')}>
         <TreeFarmGoalBar goal={goal} />
-        <Text size="xs" c="gray.3" mt={4}>
-          Claim rewards until {formatDate(goal.claimsCloseAt, 'MMM D, YYYY')}
-        </Text>
         <div className="mt-4 grid grid-cols-1 gap-3 @sm:grid-cols-3">
           {goal.milestones.map((m) => {
             const state = mine.find((x) => x.id === m.id);
@@ -59,6 +56,9 @@ export function TreeFarmGoalSection({
                 </Text>
                 <Text size="xs" c="gray.4">
                   {m.reached ? 'Unlocked' : m.at === null ? 'Coming soon' : `At ${m.at} trees`}
+                </Text>
+                <Text size="xs" c="gray.4">
+                  Claim by {formatDate(m.claimsCloseAt, 'MMM D, YYYY')}
                 </Text>
                 {signedIn && state?.claimed ? (
                   <Text size="xs" fw={700} c="green.3">
