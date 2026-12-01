@@ -126,6 +126,36 @@ describe('held by its own row or its owner', () => {
     }
   );
 
+  describe('under an AiNotVerified block', () => {
+    const aiNotVerified = () =>
+      run(`UPDATE "Image" SET "blockedFor" = 'AiNotVerified' WHERE "id" = ${IMAGE}`);
+
+    it.each([
+      ['the subject', `("userId") VALUES (${OWNER})`],
+      ['the secondary user', `("userId", "details") VALUES (99, '{"secondaryUserId": ${OWNER}}')`],
+    ])('an owner named on a CSAM report as %s still holds the image', async (_n, report) => {
+      await aiNotVerified();
+      await run(`INSERT INTO "CsamReport" ${report}`);
+      await expectHeldAtReadTime();
+
+      await run(`DELETE FROM "CsamReport"`);
+      expect(await trainable()).toEqual(IN);
+    });
+
+    it('a copy of it at another url is held too', async () => {
+      await otherImage(`(${OTHER}, 12, 'u-601', ${HASH}, NULL, 'AiNotVerified', 'Blocked')`);
+      await run(`UPDATE "Image" SET "pHash" = ${HASH} WHERE "id" = ${IMAGE}`);
+      await run(`INSERT INTO "CsamReport" ("userId") VALUES (12)`);
+      await expectHeldAtReadTime();
+    });
+
+    it('an owner no report names holds nothing (the control)', async () => {
+      await aiNotVerified();
+      await run(`INSERT INTO "CsamReport" ("userId") VALUES (99)`);
+      expect(await trainable()).toEqual(IN);
+    });
+  });
+
   it('the placeholder owner named on a report holds nothing (the control)', async () => {
     await run(`UPDATE "Image" SET "userId" = -1 WHERE "id" = ${IMAGE}`);
     await run(`INSERT INTO "CsamReport" ("userId") VALUES (-1)`);

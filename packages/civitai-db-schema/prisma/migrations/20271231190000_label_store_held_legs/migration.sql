@@ -83,7 +83,18 @@ CROSS JOIN LATERAL (
   ) listed
   WHERE listed.id IS NOT NULL))
     )
-  ) and NOT COALESCE((
+  ) and NOT (img."userId" <> -1 AND (
+      EXISTS (SELECT 1 FROM "CsamReport" hr WHERE hr."userId" = img."userId")
+      -- Compared as text, the form "CsamReport_secondaryUserId_idx" indexes, so Postgres picks an
+      -- index probe per row for a few rows or one hashed read per statement for many.
+      -- secondaryUserId is stored as a JSON number; a writer that stores text must normalize it.
+      -- A hand-written "007" matches no one; the pattern keeps a negative id matching no one.
+      OR EXISTS (
+        SELECT 1 FROM "CsamReport" hs
+        WHERE hs.details ->> 'secondaryUserId' = (img."userId")::text
+          AND hs.details ->> 'secondaryUserId' ~ '^[0-9]{1,18}$'
+      )
+    )) and NOT COALESCE((
     EXISTS (
       SELECT 1 FROM "BlockedImage" sb WHERE sb.hash = img."pHash" AND sb.reason = 'CSAM'
     )
@@ -165,7 +176,7 @@ CROSS JOIN LATERAL (
   WHERE hs.details ->> 'secondaryUserId' IS NOT NULL AND true
 ) ht_n
       ))
-      AND ht_o."userId" <> -1 AND ht_o."blockedFor" IS DISTINCT FROM 'AiNotVerified'
+      AND ht_o."userId" <> -1
       AND ht_o."pHash" IS NOT NULL
     UNION ALL
     SELECT ht_s."pHash" FROM "ScanLabelItem" ht_si JOIN "Image" ht_s ON ht_s.id = ht_si."imageId"

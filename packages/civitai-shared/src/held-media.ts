@@ -9,10 +9,6 @@ import { csamInBlockedForSql } from './csam-blocked-for';
 /** The owner `deleteUser` hands kept content to; the main app's `PLACEHOLDER_OWNER_ID`. */
 const PLACEHOLDER_OWNER_ID = -1;
 
-/** Whether `blockedFor` (a column reference) leaves the row's owner able to hold it: not an AiNotVerified block, which
- *  the owner lifts by verifying. Read by `heldImageSql` and `heldPHashTwinSql`. */
-const ownerHoldsBlockSql = (blockedFor: string) => `${blockedFor} IS DISTINCT FROM 'AiNotVerified'`;
-
 /** An alias (`i`) or an aliased column (`m."userId"`), checked because the SQL splices it as written. */
 export function sqlRef(ref: string): string {
   if (!/^[a-z_][a-z0-9_]*(\."[a-z_][a-z0-9_]*")?$/i.test(ref))
@@ -63,8 +59,19 @@ export function heldImageSql(image: string): string {
     ${image}."needsReview" = 'csam'
     OR ${csamInBlockedForSql(`${image}."blockedFor"`)}
     OR (${owner} <> ${PLACEHOLDER_OWNER_ID}
-      AND ${ownerHoldsBlockSql(`${image}."blockedFor"`)} AND ${heldUserSql(owner)})
+      AND ${image}."blockedFor" IS DISTINCT FROM 'AiNotVerified' AND ${heldUserSql(owner)})
   )`;
+}
+
+/**
+ * Whether a CsamReport names the owner of the "Image" row aliased `image` (`heldUserSql`), whatever block the row
+ * carries; never the placeholder owner. `heldImageSql` skips an AiNotVerified block because its readers refuse any
+ * blocked image anyway; a reader that does not, such as training data, reads this instead. Never NULL.
+ */
+export function ownerHeldImageSql(image: string): string {
+  if (!/^[a-z_][a-z0-9_]*$/i.test(image)) throw new Error(`Bad table alias: ${image}`);
+  const owner = `${image}."userId"`;
+  return `(${owner} <> ${PLACEHOLDER_OWNER_ID} AND ${heldUserSql(owner)})`;
 }
 
 /**
@@ -228,8 +235,8 @@ export const LISTED_IMAGE_IDS_SQL = `SELECT CASE WHEN rl_ids.id ~ '^[0-9]{1,18}$
   FROM (${CSAM_REPORT_LISTED_IMAGE_IDS_SQL}) rl_ids`;
 
 /**
- * Whether the "Image" row aliased `image` has the pHash of a held image: held by its own row or its owner (as
- * `heldImageSql` reads them), by a CSAM hash block, by a CsamReport listing, or by a CSAM signal on its label item. It
+ * Whether the "Image" row aliased `image` has the pHash of a held image: held by its own row (as `heldImageSql`
+ * reads it) or by its owner (`ownerHeldImageSql`, whatever its block), by a CSAM hash block, by a CsamReport listing, or by a CSAM signal on its label item. It
  * matches by pHash at any url; `sharedFileHeldImageSql` matches by url. The held pHashes are one uncorrelated subquery,
  * hashed once per statement. Never NULL.
  */
@@ -253,7 +260,7 @@ export function heldPHashTwinSql(image: string): string {
         SELECT CASE WHEN ht_n."userId" ~ '^[0-9]{1,18}$' THEN (ht_n."userId")::bigint END
         FROM (${csamReportNamedUserIdsSql(() => 'true')}) ht_n
       ))
-      AND ht_o."userId" <> ${PLACEHOLDER_OWNER_ID} AND ${ownerHoldsBlockSql('ht_o."blockedFor"')}
+      AND ht_o."userId" <> ${PLACEHOLDER_OWNER_ID}
       AND ht_o."pHash" IS NOT NULL
     UNION ALL
     SELECT ht_s."pHash" FROM "ScanLabelItem" ht_si JOIN "Image" ht_s ON ht_s.id = ht_si."imageId"

@@ -1,6 +1,6 @@
 import { sql, type Expression, type ExpressionBuilder, type SqlBool } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
-import { heldPHashTwinSql } from '@civitai/shared/held-media';
+import { heldPHashTwinSql, ownerHeldImageSql } from '@civitai/shared/held-media';
 import { GRACE_PRIOR_NEEDS_REVIEW_KEY } from '@civitai/shared/account-deletion-grace';
 import { PERSON_REVIEW_FLAGS } from '@civitai/shared/image-review-types';
 import {
@@ -105,7 +105,7 @@ export function labelStoreImageFlagsSql(): string {
 
 /**
  * The CSAM and minor legs the gate reads (`imageNotCsamHeld`, the 'csam-signal', 'reported-image' and
- * 'minor-or-poi-model' exclusions, `minorSignalScan`), plus two the gate does not read: `minorSignalLevel`, which every
+ * 'minor-or-poi-model' exclusions, `minorSignalScan`), plus three the gate does not read: the owner leg whatever the image's block (`ownerHeldImageSql`), `minorSignalLevel`, which every
  * skill-check caller ANDs in, and a pHash twin of a held image (`heldPHashTwinSql`). As SQL over `img`, true when none
  * holds the image. A training-data exclusion only. Written into the label store's migration like
  * `labelStoreImageFlagsSql`.
@@ -113,6 +113,8 @@ export function labelStoreImageFlagsSql(): string {
 export function labelStoreHeldSql(): string {
   return imagePredicateSql((eb) => [
     ...imageNotCsamHeld(),
+    // The gate's owner leg skips an AiNotVerified block, which the gate refuses on its own; this view does not.
+    sql<SqlBool>`NOT ${sql.raw(ownerHeldImageSql('img'))}`,
     ...LABEL_STORE_EXCLUSIONS.map((name) => skillCheckExclusion(name)(eb)),
     minorSignalScan(eb),
     minorSignalLevel(eb),

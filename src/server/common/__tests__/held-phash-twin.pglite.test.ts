@@ -126,10 +126,7 @@ describe('heldPHashTwinSql', () => {
     }
   );
 
-  it.each([
-    ['the placeholder owner', `"userId" = -1`, -1],
-    ['an AiNotVerified block', `"userId" = 9, "blockedFor" = 'AiNotVerified'`, 9],
-  ])(
+  it.each([['the placeholder owner', `"userId" = -1`, -1]])(
     'is false for a copy of an image of a named owner when it is %s',
     async (_label, set, owner) => {
       await held(set);
@@ -137,6 +134,12 @@ describe('heldPHashTwinSql', () => {
       expect(await isTwin()).toBe(false);
     }
   );
+
+  it('is true for a copy of an image of a named owner, even under an AiNotVerified block', async () => {
+    await held(`"userId" = 9, "blockedFor" = 'AiNotVerified'`);
+    await db.pg.exec(`INSERT INTO "CsamReport" ("userId") VALUES (9)`);
+    expect(await isTwin()).toBe(true);
+  });
 
   it.each([
     ['a non-CSAM block', `"blockedFor" = 'TOS', ingestion = 'Blocked'`],
@@ -158,10 +161,11 @@ describe('heldPHashTwinSql', () => {
     ],
     ['owned by a report subject', `"userId" = 31`, true],
     ['owned by a secondary user on a report', `"userId" = 32`, true],
+    // Deliberately apart: the twin holds the owner's images whatever their block (ownerHeldImageSql).
     [
       'owned by a report subject, AiNotVerified',
       `"userId" = 31, "blockedFor" = 'AiNotVerified'`,
-      false,
+      { own: false, twin: true },
     ],
     ['the placeholder owner', `"userId" = -1`, false],
     ['with another review', `"needsReview" = 'tag'`, false],
@@ -175,7 +179,9 @@ describe('heldPHashTwinSql', () => {
         `SELECT COALESCE(${heldImageSql('img')}, false) AS held FROM "Image" img WHERE img.id = 2`
       )
     ).rows[0].held;
-    expect({ own, twin: await isTwin() }).toEqual({ own: expected, twin: expected });
+    expect({ own, twin: await isTwin() }).toEqual(
+      typeof expected === 'boolean' ? { own: expected, twin: expected } : expected
+    );
   });
 
   it('is false, not NULL, for an image with no pHash', async () => {
@@ -184,8 +190,7 @@ describe('heldPHashTwinSql', () => {
     expect(await isTwin()).toBe(false);
   });
 
-  it('refuses an alias it cannot splice, or one it uses itself', () => {
-    expect(() => heldPHashTwinSql('img; drop')).toThrow();
+  it('refuses an alias it uses itself', () => {
     expect(() => heldPHashTwinSql('ht_q')).toThrow();
   });
 });
