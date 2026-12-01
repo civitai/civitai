@@ -19,8 +19,11 @@ describe('the label store and "KnightsImageGate" read one person-flag rule', () 
 
   it('the gate takes its flag legs from imageNotPersonFlagged, not a copy', () => {
     const source = readFileSync(KNIGHTS, 'utf8');
-    const content = source.slice(source.indexOf('export const servableImageContent'));
-    const body = content.slice(0, content.indexOf('\n  ]);\n'));
+    const start = source.indexOf('export const servableImageContent');
+    const end = source.indexOf('\n  ]);\n', start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const body = source.slice(start, end);
     expect(body).toContain('...imageNotPersonFlagged(eb)');
     expect(body).not.toMatch(/'img\.(minor|acceptableMinor|poi)'/);
   });

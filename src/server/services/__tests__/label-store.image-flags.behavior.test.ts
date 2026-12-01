@@ -120,6 +120,29 @@ describe('a subject whose flags cannot be read', () => {
     expect(await subject()).toMatchObject({ excludedAt: null, pHash: 77 });
   });
 
+  it.each(['abc', '9999999999', '99999999999'])(
+    'an image subject id %s that names no Image row is held back, and the view still reads',
+    async (siteId) => {
+      for (const m of MODS)
+        await db.pg.query(
+          `SELECT label_store.record_label(
+             p_subject_type => 'image', p_subject_id => $1, p_content_hash => 'h',
+             p_family => 'test', p_question => 'image.block', p_value => 'clear',
+             p_labeller_kind => 'moderator', p_labeller_user_id => $2, p_source_ref => $3,
+             p_labelled_at => now())`,
+          [siteId, m, `odd-${siteId}-${m}`]
+        );
+      // Trainable by its consensus, so only the view's join can hold it back.
+      expect(
+        await rows(
+          `SELECT c."trainable" FROM label_store.consensus c JOIN label_store.subject s ON s."id" = c."subjectId" WHERE s."subjectId" = '${siteId}'`
+        )
+      ).toEqual([{ trainable: true }]);
+
+      expect(await trainable()).toEqual([{ siteId: String(IMAGE) }]);
+    }
+  );
+
   it('a subject that is not an image is not held back (the control)', async () => {
     await db.pg.exec(`INSERT INTO label_store.rule VALUES ('test.text', 1, 3, true)`);
     for (const m of MODS)
