@@ -132,6 +132,10 @@ type Metrics struct {
 	// CacheMisses counts the per-entity cache misses hydration computed (cache, result: computed |
 	// error), per missed id. Not per endpoint: hydration is shared by both.
 	CacheMisses *prometheus.CounterVec
+	// PersonalLeadMiss counts the personal-lead cases answered as Node answers them
+	// (feed_go_personal_lead_miss_total: feed_endpoint model-getall, case, modelfeed.PersonalLeadMissCases),
+	// seeded.
+	PersonalLeadMiss *prometheus.CounterVec
 	// CacheWrites counts the cache writes of write-back (feed_go_cache_writes_total: cache, result:
 	// written | nx_lost | error), per key. Seeded only for the written-back caches (SeedCacheWrites).
 	CacheWrites *prometheus.CounterVec
@@ -228,6 +232,11 @@ func MetricsHandler(g prometheus.Gatherer, openMetrics bool) http.Handler {
 // ObserveCacheMiss is hydrate.MissCompute's Observe.
 func (m *Metrics) ObserveCacheMiss(cache, result string, n int) {
 	m.CacheMisses.WithLabelValues(cache, result).Add(float64(n))
+}
+
+// ObservePersonalLeadMiss is modelfeed.PersonalLeadStore's Observe.
+func (m *Metrics) ObservePersonalLeadMiss(miss string) {
+	m.PersonalLeadMiss.WithLabelValues(EndpointModelGetAll, miss).Inc()
 }
 
 // ObserveCacheWrite is hydrate.MissCompute's ObserveWrite.
@@ -389,6 +398,10 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "feed_go_cache_miss_total",
 			Help: "Per-entity cache miss ids this service computed itself (result=computed) or failed to (result=error, the request falls back), by cache.",
 		}, []string{"cache", "result"}),
+		PersonalLeadMiss: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_personal_lead_miss_total",
+			Help: "model.getAll page 1 personal-lead cases answered as Node answers them: candidates-stale (a stale candidate list served), candidates-missing / candidates-unavailable (no list: no lead, nothing written), hidden-filled (a hidden-preferences field read from the database).",
+		}, []string{EndpointLabel, "case"}),
 		CacheWrites: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_cache_writes_total",
 			Help: "Cache writes of write-back (FEED_GO_CACHE_WRITEBACK), per key, by cache and result: written, nx_lost (a SET NX found the key filled by another writer since the read; nothing written) or error (the write failed). Series exist only for the written-back caches.",
@@ -559,6 +572,9 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			m.CacheMisses.WithLabelValues(c, r)
 		}
 	}
+	for _, c := range modelfeed.PersonalLeadMissCases {
+		m.PersonalLeadMiss.WithLabelValues(EndpointModelGetAll, c)
+	}
 	for _, v := range modelfeed.ViewerClasses {
 		m.ShadowViewer.WithLabelValues(EndpointAssociated, v, "match")
 	}
@@ -580,7 +596,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	reg.MustRegister(m.Requests, m.Fallbacks, m.Duration, shadowResults, shadowDiffs, shadowResponse, m.ShadowDropped, m.ServeParity, m.SearchParityIndexReads, m.SearchParityChurn, m.EvalCapture, m.EvalCaptureUnresolved, m.EvalCaptureRowsDropped,
 		m.ShadowPhase, m.ShadowPhaseCPU, m.ShadowPhaseSolo, m.ShadowPhaseSoloWall,
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
-		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.CacheWrites, m.BearerLastUsed, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
+		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.PersonalLeadMiss, m.CacheWrites, m.BearerLastUsed, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
 		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.HydrateRetry, m.ShadowServable, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession, m.V1ImagesQueryToken)
 	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite} {
 		for _, entry := range []string{TRPCEntryTRPCGo, TRPCEntryNodePath} {

@@ -810,7 +810,14 @@ func run(log *slog.Logger) error {
 		PersonalLeadPage1: &modelfeed.PersonalLeadPage1{
 			Cache: &modelfeed.PackedPersonalLeads{Redis: cache, Prefix: cfg.CacheKeyPrefix},
 			Sources: &modelfeed.PersonalLeadStore{Redis: cache, Prefix: cfg.CacheKeyPrefix, DB: pool,
-				FollowsOf: sources.UserFollows},
+				FollowsOf: sources.UserFollows,
+				// The candidate list and hidden-preferences misses answered as Node answers them
+				// (FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CANDIDATES_MISS / _HIDDEN_MISS); the block lists' fill
+				// reads the primary (nil when it is not opened: such a miss still hands back).
+				ServeCandidatesMiss: cfg.GetAllServePersonalLeadCandidatesMiss,
+				ServeHiddenMiss:     cfg.GetAllServePersonalLeadHiddenMiss,
+				Primary:             primary,
+				Observe:             metrics.ObservePersonalLeadMiss},
 		},
 	}
 	// The model.getAssociatedResourcesCardData shadow shares model.getAll's deps, plus the viewer's
@@ -1196,6 +1203,9 @@ func run(log *slog.Logger) error {
 		"FEED_GO_GETALL_SERVE_INPUT_PAGE", cfg.GetAllServeInputPage,
 		"FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY", cfg.GetAllServeInputUnknownKey,
 		"FEED_GO_GETALL_SERVE_INPUT_PENDING", cfg.GetAllServeInputPending,
+		"FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CANDIDATES_MISS", cfg.GetAllServePersonalLeadCandidatesMiss,
+		"FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS", cfg.GetAllServePersonalLeadHiddenMiss,
+		"personal lead primary configured", primary != nil,
 		"FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY", cfg.GetAllServeInputPoiMinorOnly,
 		"FEED_GO_GETALL_SERVE_LEVEL_ABSENT", cfg.GetAllServeLevelAbsent,
 		"FEED_GO_GETALL_NULL_PARITY", cfg.GetAllNullParity)

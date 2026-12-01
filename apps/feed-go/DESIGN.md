@@ -3311,6 +3311,33 @@ Node's whichever are on.
   `modelfeed.Request.PersonalLeadNoCompute`: an uncached one is `unsupported`). The Go-first probe (§7.1) does not run the gate: it measures cache
   presence, which the gate does not read.
 
+
+#### 15.2.3.1 Page 1's lead with no fresh candidate list or a hidden-preferences miss (behind two switches, default off)
+
+Off, page 1 hands back when the global candidate list is missing, unreadable or stale
+(`model-getall-personal-hot-lead-candidates`) or any of the eight hidden-preferences fields is missing
+(`model-getall-personal-hot-lead-hidden`), so that Node's own read refreshed them. Once the Node path is
+deleted, the candidate list is written only by the `model-feed-cache-writers` job, and a hand-back is a
+503: one skipped job run would refuse page 1 to every flagged viewer.
+
+- `FEED_GO_GETALL_SERVE_PERSONAL_LEAD_CANDIDATES_MISS` reads the list as `getPersonalLeadCandidates`
+  does: a **stale** entry is served (and kept per process for 60 s, as `candidatesL1`); a **missing**
+  entry, or a read that fails (`clusterCacheGuard.readOr`'s `'unavailable'`), is `null`, which
+  `computePersonalLead` answers `'no-candidates'` and `getPersonalLeadModelIds` answers with no lead and
+  **no write** (plain Hot). An entry not in Node's shape still hands back. Node also starts a background
+  refresh on a stale or missing read; here the job is the refresh.
+- `FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS` reads only the four fields `computePersonalLead` uses
+  (`hidden-models-3`, `hidden-users-5`, `blocked-users-2`, `blocked-by-users-2`), each as
+  `getAllHiddenForUsersCached` does: the hash's field, or, absent or null, its source query (`HiddenModels`
+  / `HiddenUsers` on the replica, `BlockedUsers` / `BlockedByUsers` on the primary); a hash that cannot be
+  read reads all four from source. Nothing is written back (Node's `get` writes the field; the hash keeps
+  being filled by the app's other readers). Known divergences: Node also fills the four fields the lead
+  does not read inside the 150 ms budget, so where those fills are slow Node's page has no lead and this
+  one has; and the no-write.
+
+Both count each case in `feed_go_personal_lead_miss_total{case}` (`candidates-stale`,
+`candidates-missing`, `candidates-unavailable`, `hidden-filled`).
+
 ### 15.2.4 `ids` and `followed` (each behind its own switch, default off)
 
 `FEED_GO_GETALL_SERVE_INPUT_IDS` and `FEED_GO_GETALL_SERVE_INPUT_FOLLOWED` (both default off) each
