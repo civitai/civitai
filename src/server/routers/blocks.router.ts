@@ -7901,6 +7901,7 @@ export const blocksRouter = router({
     .meta({ blockApiKeys: true })
     .input(blockQuoteGrantConsentInputSchema)
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "Buzz can't be spent while impersonating");
       return consentQuoteGrantFor(input.kind, ctx, ctx.user.id, input);
     }),
 
@@ -7914,6 +7915,7 @@ export const blocksRouter = router({
     .meta({ blockApiKeys: true })
     .input(blockStepQuoteStandingConsentInputSchema)
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "Buzz can't be spent while impersonating");
       return consentQuoteGrantStandingFor(ctx, ctx.user.id, input);
     }),
 
@@ -7954,6 +7956,7 @@ export const blocksRouter = router({
     .meta({ blockApiKeys: true })
     .input(blockOutputUnlockConfirmInputSchema)
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "Buzz can't be spent while impersonating");
       const auth = await authorizeOutputUnlockRequest(input.blockToken, ctx.user.id);
       const { deps, unlockService } = await outputUnlockDeps({
         ctx,
@@ -8000,6 +8003,7 @@ export const blocksRouter = router({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, "Buzz can't be spent while impersonating");
       return consentQuoteGrantFor('training', ctx, ctx.user.id, input);
     }),
 
