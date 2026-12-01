@@ -1651,7 +1651,7 @@ describe('buying the daily Blue Buzz box', () => {
       expect(world.items).toHaveLength(2);
     });
 
-    // Its own claim is not today's other box: counted, a retry would refuse its own purchase.
+    // Paid already, so the allowance is not asked again: refusing would strand the charge.
     it('grants a retry of its own charged Blue claim', async () => {
       seedBlueClaim(KEY_A, { status: 'pending' });
       mocks.listMultiTx.mockResolvedValue([{ amount: PRICE }]);

@@ -889,6 +889,10 @@ function sellsDailyBlue(meta: unknown, boxParams: unknown) {
  * The buyer's Blue box purchases this UTC day: paid, pending, or with a refund whose outcome is
  * unknown. A declined charge deletes its claim, so it does not count. Decides a claim only under
  * the buyer's `lockItemHolder`.
+ *
+ * shortcut: a day is the claim's creation day, which the (status, createdAt) index serves. An
+ * uncharged claim from an earlier day resumed today is not counted, so it can sell a second box
+ * that day. Upgrade by stamping the charge day on the claim if that is ever seen.
  */
 function countDailyBlueClaims(
   db: Prisma.TransactionClient,
