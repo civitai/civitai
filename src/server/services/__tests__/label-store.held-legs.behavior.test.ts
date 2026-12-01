@@ -8,7 +8,7 @@ vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
 /**
  * An image the gate holds for CSAM or minor content leaves training at read time, before any sweep or new label, and
- * comes back when the hold lifts. Migration 20271231190000_label_store_held_legs, whose legs `labelStoreHeldSql`
+ * comes back when the hold lifts. The view is the fixture's HELD_LEGS_MIGRATION, whose legs `labelStoreHeldSql`
  * (apps/knights) generates. The labelled image has no pHash unless a case gives it one, so the pHash twin leg stays
  * out of every case but its own. Why each leg is here: docs/features/label-store.md (Reading).
  */

@@ -19,7 +19,7 @@ export const IMAGE_FLAGS_MIGRATION = path.resolve(
   '../../../../packages/civitai-db-schema/prisma/migrations/20271231180000_label_store_image_flags/migration.sql'
 );
 
-/** Adds the gate's CSAM and minor legs to `label_store.training_examples`. */
+/** The newest `label_store.training_examples`, with the legs `labelStoreHeldSql` generates. */
 export const HELD_LEGS_MIGRATION = path.resolve(
   __dirname,
   '../../../../packages/civitai-db-schema/prisma/migrations/20271231210100_label_store_held_twin_index/migration.sql'
