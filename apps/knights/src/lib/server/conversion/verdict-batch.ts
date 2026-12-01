@@ -22,8 +22,30 @@ export type VerdictBatchRun = {
   control: string | null;
 };
 
-/** One line of the batch file an apply leaves: an item it stamped, and what it did with it. */
-export type StampedItem = { itemId: number; outcome: Exclude<VerdictOutcome, 'failed'> };
+/** One line of the batch file an apply leaves: an item it stamped, what it did with it, and its label's `sourceRef`. */
+export type StampedItem = {
+  itemId: number;
+  outcome: Exclude<VerdictOutcome, 'failed'>;
+  ref: string;
+};
+
+const LINE =
+  /^([1-9]\d{0,9})\t(written|excluded|noImage|labelled|gaveUp)\t(KnightsVerdict:\1:[0-9A-Za-z_-]{1,32})$/;
+
+export const formatBatchFile = (items: StampedItem[]) =>
+  items.map((i) => `${i.itemId}\t${i.outcome}\t${i.ref}\n`).join('');
+
+/** The inverse of `formatBatchFile`; refuses any line it would not write, as the undo inlines what it reads. */
+export function parseBatchFile(text: string): StampedItem[] {
+  return text
+    .split('\n')
+    .filter((l) => l !== '')
+    .map((l) => {
+      const m = LINE.exec(l);
+      if (!m) throw new Error(`not a batch file line: ${l.slice(0, 40)}`);
+      return { itemId: Number(m[1]), outcome: m[2] as StampedItem['outcome'], ref: m[3] };
+    });
+}
 
 class Rollback extends Error {}
 
@@ -99,7 +121,7 @@ export async function runVerdictBatch(
       if (mode !== 'apply') throw new Rollback();
       onStamped?.(
         batch.taken.flatMap((t) =>
-          t.outcome === 'failed' ? [] : [{ itemId: t.itemId, outcome: t.outcome }]
+          t.outcome === 'failed' ? [] : [{ itemId: t.itemId, outcome: t.outcome, ref: t.ref }]
         )
       );
     });
@@ -111,21 +133,27 @@ export async function runVerdictBatch(
 }
 
 /**
- * SQL that takes back the labels an apply wrote (`written` items only: a `labelled` item's label predates the batch).
- * It needs DELETE on label_store.label and consensus, INSERT on label_store.change, EXECUTE on refresh_consensus, UPDATE on
- * "KnightsQueueItem" and TEMP; one role must hold them all, as it is one transaction. `refresh_consensus` leaves a
- * subject's consensus as it was when no label is left, so such a row is deleted here. Every deleted label gets a `label`
- * change whose label is gone.
+ * SQL that takes back the labels an apply wrote, by the exact `sourceRef` it wrote (`written` items only: a `labelled`
+ * item's label predates the batch). A mark is reset only while it still holds the batch's value: a later verdict's label
+ * and mark are left alone. One role runs it all, as one transaction: USAGE on label_store; SELECT and DELETE on its label
+ * and consensus; INSERT on its change (and the id sequence); EXECUTE on refresh_consensus; SELECT and UPDATE on
+ * "KnightsQueueItem"; TEMP. `refresh_consensus` leaves a subject's consensus as it was when no label is left, so such a row
+ * is deleted here. Every deleted label gets a `label` change whose label is gone.
  */
 export function undoVerdictBatchSql(items: StampedItem[]): string {
-  const itemIds = items.filter((i) => i.outcome === 'written').map((i) => i.itemId);
-  if (!itemIds.length || !itemIds.every((id) => Number.isSafeInteger(id) && id > 0))
-    throw new Error('undo needs the positive whole ids of written items');
+  const written = items.filter((i) => i.outcome === 'written');
+  // Re-checked here, not only in parseBatchFile: these values are written into the SQL.
+  const rows = written.map((i) => {
+    const m = LINE.exec(`${i.itemId}\t${i.outcome}\t${i.ref}`);
+    if (!m || !Number.isSafeInteger(i.itemId))
+      throw new Error(`undo: not an item the batch wrote: ${String(i.itemId)}`);
+    return `(${i.itemId}, '${i.ref.slice(i.ref.lastIndexOf(':') + 1)}')`;
+  });
+  if (!rows.length) throw new Error('undo: the batch wrote no label');
   return `-- Turn KNIGHTS_VERDICT_LABELS off first: the marks are reset, so a live tick would write these labels again.
 BEGIN;
-CREATE TEMP TABLE undo_item ON COMMIT DROP AS
-  SELECT "id", "verdictLabelledValue" AS "value" FROM "KnightsQueueItem"
-  WHERE "id" IN (${itemIds.join(',')}) AND "verdictLabelledValue" IS NOT NULL;
+CREATE TEMP TABLE undo_item ("id" INTEGER, "value" TEXT) ON COMMIT DROP;
+INSERT INTO undo_item VALUES ${rows.join(', ')};
 CREATE TEMP TABLE undo_label ("id" BIGINT, "subjectId" BIGINT, "question" TEXT, "questionVersion" INTEGER) ON COMMIT DROP;
 WITH gone AS (
   DELETE FROM label_store.label l USING undo_item i
@@ -137,7 +165,7 @@ INSERT INTO label_store.change ("kind", "subjectId", "question", "questionVersio
 SELECT 'label', "subjectId", "question", "questionVersion", "id" FROM undo_label;
 SELECT label_store.refresh_consensus(t."subjectId", t."question", t."questionVersion")
 FROM (SELECT DISTINCT "subjectId", "question", "questionVersion" FROM undo_label) t;
-CREATE TEMP TABLE undo_consensus ("n" BIGINT) ON COMMIT DROP;
+CREATE TEMP TABLE undo_count ("what" TEXT, "n" BIGINT) ON COMMIT DROP;
 WITH emptied AS (
   DELETE FROM label_store.consensus c
   USING (SELECT DISTINCT "subjectId", "question", "questionVersion" FROM undo_label) t
@@ -152,10 +180,16 @@ WITH emptied AS (
   INSERT INTO label_store.change ("kind", "subjectId", "question", "questionVersion")
   SELECT 'consensus', * FROM emptied RETURNING 1
 )
-INSERT INTO undo_consensus SELECT count(*) FROM changed;
-UPDATE "KnightsQueueItem" SET "verdictLabelledValue" = NULL WHERE "id" IN (SELECT "id" FROM undo_item);
-SELECT (SELECT count(*) FROM undo_item) AS "marksReset", (SELECT count(*) FROM undo_label) AS "labelsDeleted",
-  (SELECT "n" FROM undo_consensus) AS "consensusDeleted";
+INSERT INTO undo_count SELECT 'consensus', count(*) FROM changed;
+WITH reset AS (
+  UPDATE "KnightsQueueItem" q SET "verdictLabelledValue" = NULL FROM undo_item i
+  WHERE q."id" = i."id" AND q."verdictLabelledValue" = i."value"
+  RETURNING 1
+)
+INSERT INTO undo_count SELECT 'marks', count(*) FROM reset;
+SELECT (SELECT "n" FROM undo_count WHERE "what" = 'marks') AS "marksReset",
+  (SELECT count(*) FROM undo_label) AS "labelsDeleted",
+  (SELECT "n" FROM undo_count WHERE "what" = 'consensus') AS "consensusDeleted";
 COMMIT;
 `;
 }

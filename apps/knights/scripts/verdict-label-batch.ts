@@ -1,33 +1,23 @@
 /**
  * One Knights verdict label batch, run by hand. No localhost guard: it runs against whatever `DATABASE_URL` points at.
  * - `pnpm run verdict-label-batch --limit 500`: dry run, rolled back.
- * - `... --limit 500 --apply --ids-out <file>`: write it; the file (created, never overwritten) lists each item it stamped
- *   and its outcome.
+ * - `... --limit 500 --apply --ids-out <file>`: write it; the file (created, never overwritten) lists each item it stamped,
+ *   its outcome and its label's ref.
  * - `... --rerun-check <file>`: re-run exactly those items, rolled back; fails if any gets a label again.
- * - `... --print-undo <file>`: print the SQL that takes back the labels the apply wrote. Connects to nothing.
+ * - `... --print-undo <file>`: print the SQL that deletes the labels the apply wrote, by their refs. Connects to nothing.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createKyselyClients } from '@civitai/db/kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import {
+  formatBatchFile,
+  parseBatchFile,
   runVerdictBatch,
   undoVerdictBatchSql,
-  type StampedItem,
   type VerdictBatchMode,
 } from '../src/lib/server/conversion/verdict-batch';
 
-const LINE = /^([1-9]\d{0,9})\t(written|excluded|noImage|labelled|gaveUp)$/;
-
-function readBatchFile(file: string): StampedItem[] {
-  return readFileSync(file, 'utf8')
-    .split('\n')
-    .filter((l) => l !== '')
-    .map((l) => {
-      const m = LINE.exec(l);
-      if (!m) throw new Error(`${file}: not a batch file line: ${l.slice(0, 40)}`);
-      return { itemId: Number(m[1]), outcome: m[2] as StampedItem['outcome'] };
-    });
-}
+const readBatchFile = (file: string) => parseBatchFile(readFileSync(file, 'utf8'));
 
 function parseArgs(argv: string[]) {
   const value = (flag: string) => {
@@ -74,10 +64,8 @@ async function main() {
       limit,
       itemIds,
       // Before the commit, so an apply whose file cannot be written is not kept.
-      onStamped: (items) =>
-        writeFileSync(idsOut as string, items.map((i) => `${i.itemId}\t${i.outcome}\n`).join(''), {
-          flag: 'wx',
-        }),
+      // Before the commit: an apply whose file cannot be written is not kept.
+      onStamped: (items) => writeFileSync(idsOut as string, formatBatchFile(items), { flag: 'wx' }),
     });
     console.log(JSON.stringify(run));
   } finally {

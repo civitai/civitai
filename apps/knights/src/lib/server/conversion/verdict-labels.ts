@@ -120,7 +120,7 @@ export async function writeVerdictBatch(
       JOIN "KnightsQuestion" q ON q."key" = i."questionKey" AND q."kind" = 'choice'
       WHERE ${pending}
         ${afterClause}
-        ${only ? sql`AND i."id" IN (${sql.join(only)})` : sql``}
+        ${only === undefined ? sql`` : sql`AND i."id" = ANY(${only}::int[])`}
         AND ${notRecentlyFailed(refOf('i'))}
       ORDER BY i."resolvedAt", i."id"
       LIMIT ${limit}

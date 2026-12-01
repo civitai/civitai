@@ -7,7 +7,13 @@ import { bootLabelStore, createQueueDb } from '../../../test/pglite-kysely';
 import { seedImage } from '../../../test/seed';
 import { ensureVotePartitions } from '../queue/queue.service';
 import { runLabelPass } from './label-pass';
-import { runVerdictBatch, undoVerdictBatchSql, type StampedItem } from './verdict-batch';
+import {
+  formatBatchFile,
+  parseBatchFile,
+  runVerdictBatch,
+  undoVerdictBatchSql,
+  type StampedItem,
+} from './verdict-batch';
 import { VERDICT_RULE, verdictLabelConfig } from './verdict-labels';
 
 const NOW = new Date('2026-12-20T12:00:00Z');
@@ -471,8 +477,8 @@ describe('runVerdictBatch', () => {
       ...expected,
     });
     expect(onStamped).toHaveBeenCalledWith([
-      { itemId: first, outcome: 'excluded' },
-      { itemId: second, outcome: 'written' },
+      { itemId: first, outcome: 'excluded', ref: `KnightsVerdict:${first}:8` },
+      { itemId: second, outcome: 'written', ref: `KnightsVerdict:${second}:2` },
     ]);
     expect((await verdictLabels()).map((l) => l.sourceRef)).toEqual([`KnightsVerdict:${second}:2`]);
     expect(await stamped()).toBe(2);
@@ -565,7 +571,9 @@ describe('runVerdictBatch', () => {
       counts: counts({ noImage: 1, failed: 1 }),
       control: null,
     });
-    expect(onStamped).toHaveBeenCalledWith([{ itemId: gone, outcome: 'noImage' }]);
+    expect(onStamped).toHaveBeenCalledWith([
+      { itemId: gone, outcome: 'noImage', ref: `KnightsVerdict:${gone}:8` },
+    ]);
   });
 
   it('refuses a limit outside 1 to the cap, before touching anything', async () => {
@@ -593,14 +601,22 @@ describe('runVerdictBatch', () => {
 
 describe('undoVerdictBatchSql', () => {
   const trainable = async (imageId: number) => (await consensus(imageId))?.trainable ?? null;
-  const labelChanges = async () =>
-    Number(
-      (
-        await pg.query<{ n: number }>(
-          `SELECT count(*)::int AS n FROM label_store.change WHERE "kind" = 'label'`
-        )
-      ).rows[0].n
-    );
+  const labelIds = async (refs: string[]) =>
+    (
+      await pg.query<{ id: number }>(
+        `SELECT "id"::int FROM label_store.label WHERE "sourceRef" = ANY($1) ORDER BY "id"`,
+        [refs]
+      )
+    ).rows.map((r) => r.id);
+  const labelChangesFor = async (ids: number[]) =>
+    (
+      await pg.query<{ n: number }>(
+        `SELECT count(c."refId")::int AS n FROM unnest($1::bigint[]) WITH ORDINALITY AS u(id, o)
+         LEFT JOIN label_store.change c ON c."kind" = 'label' AND c."refId" = u.id
+         GROUP BY u.o ORDER BY u.o`,
+        [ids]
+      )
+    ).rows.map((r) => r.n);
 
   it('takes back the labels the batch wrote: consensus no longer trainable, marks reset', async () => {
     const knightOnly = await item(101, '8', { resolvedAt: '2026-12-10 10:00:00' });
@@ -629,13 +645,13 @@ describe('undoVerdictBatchSql', () => {
       onStamped: (s) => stampedItems.push(...s),
     });
     expect(stampedItems).toEqual([
-      { itemId: knightOnly, outcome: 'written' },
-      { itemId: shared, outcome: 'written' },
-      { itemId: earlier, outcome: 'labelled' },
+      { itemId: knightOnly, outcome: 'written', ref: `KnightsVerdict:${knightOnly}:8` },
+      { itemId: shared, outcome: 'written', ref: `KnightsVerdict:${shared}:2` },
+      { itemId: earlier, outcome: 'labelled', ref: `KnightsVerdict:${earlier}:4` },
     ]);
     expect(await verdictLabels()).toHaveLength(4);
     expect(await trainable(101)).toBe(true);
-    const changesBefore = await labelChanges();
+    const undone = await labelIds([`KnightsVerdict:${knightOnly}:8`, `KnightsVerdict:${shared}:2`]);
 
     const report = await pg.exec(undoVerdictBatchSql(stampedItems));
 
@@ -643,7 +659,8 @@ describe('undoVerdictBatchSql', () => {
     expect((await verdictLabels()).map((l) => l.sourceRef).sort()).toEqual(
       [`KnightsVerdict:${earlier}:4`, 'test:moderator:102'].sort()
     );
-    expect(await labelChanges()).toBe(changesBefore + 2);
+    // One `label` change when each was written, one when it was taken back.
+    expect(await labelChangesFor(undone)).toEqual(undone.map(() => 2));
     expect(await trainable(101)).toBe(null);
     // The moderator's label is all that is left on 102, and its consensus is computed from it alone.
     expect(await consensus(102)).toEqual({ outcome: '4', trainable: true, humanLabels: 1 });
@@ -662,14 +679,63 @@ describe('undoVerdictBatchSql', () => {
     });
   });
 
-  it('refuses a batch with no written item, or ids that are not positive whole numbers', () => {
-    for (const ids of [[], [0], [-1], [1.5], [Number.NaN]])
-      expect(() =>
-        undoVerdictBatchSql(ids.map((itemId) => ({ itemId, outcome: 'written' as const })))
-      ).toThrow('positive whole ids of written items');
-    expect(() => undoVerdictBatchSql([{ itemId: 1, outcome: 'labelled' }])).toThrow(
-      'positive whole ids of written items'
-    );
+  it('leaves a later verdict alone: deletes only the label the batch wrote', async () => {
+    const id = await item(101, '8');
+    const batch: StampedItem[] = [];
+    await runVerdictBatch(db, { mode: 'apply', limit: 1, onStamped: (s) => batch.push(...s) });
+    // Re-ruled after the batch: a later pass writes the new verdict and marks the item with it.
+    await pg.query(`UPDATE "KnightsQueueItem" SET "resolvedValue" = '4' WHERE "id" = $1`, [id]);
+    await pass();
+    expect((await verdictLabels()).map((l) => l.sourceRef)).toEqual([
+      `KnightsVerdict:${id}:8`,
+      `KnightsVerdict:${id}:4`,
+    ]);
+
+    const report = await pg.exec(undoVerdictBatchSql(batch));
+
+    expect(report.at(-2)?.rows).toEqual([{ marksReset: 0, labelsDeleted: 1, consensusDeleted: 0 }]);
+    expect((await verdictLabels()).map((l) => l.sourceRef)).toEqual([`KnightsVerdict:${id}:4`]);
+    expect(
+      (
+        await pg.query(`SELECT "verdictLabelledValue" FROM "KnightsQueueItem" WHERE "id" = $1`, [
+          id,
+        ])
+      ).rows
+    ).toEqual([{ verdictLabelledValue: '4' }]);
+  });
+
+  it('refuses a batch that wrote nothing, or a line it would not have written', () => {
+    expect(() =>
+      undoVerdictBatchSql([{ itemId: 1, outcome: 'labelled', ref: 'KnightsVerdict:1:4' }])
+    ).toThrow('the batch wrote no label');
+    for (const item of [
+      { itemId: 0, ref: 'KnightsVerdict:0:4' },
+      { itemId: 1.5, ref: 'KnightsVerdict:1.5:4' },
+      { itemId: 1, ref: 'KnightsVerdict:2:4' },
+      { itemId: 1, ref: "KnightsVerdict:1:4'); DROP TABLE x; --" },
+    ])
+      expect(() => undoVerdictBatchSql([{ ...item, outcome: 'written' }])).toThrow(
+        'not an item the batch wrote'
+      );
+  });
+});
+
+describe('batch file', () => {
+  it('reads back what it writes, and nothing else', () => {
+    const items: StampedItem[] = [
+      { itemId: 12, outcome: 'written', ref: 'KnightsVerdict:12:8' },
+      { itemId: 13, outcome: 'excluded', ref: 'KnightsVerdict:13:2' },
+    ];
+    expect(parseBatchFile(formatBatchFile(items))).toEqual(items);
+    for (const line of [
+      '12\twritten\tKnightsVerdict:13:8',
+      '12\tfailed\tKnightsVerdict:12:8',
+      '012\twritten\tKnightsVerdict:012:8',
+      '12\twritten\tKnightsVerdict:12:8\r',
+      ' 12\twritten\tKnightsVerdict:12:8',
+      "12\twritten\tKnightsVerdict:12:8'",
+    ])
+      expect(() => parseBatchFile(`${line}\n`)).toThrow('not a batch file line');
   });
 });
 
