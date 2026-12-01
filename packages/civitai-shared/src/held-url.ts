@@ -69,7 +69,7 @@ export const BAN_REASONS_ALWAYS_REMOVING_MEDIA = [
 /**
  * Whether the post of the "Image" row aliased `image` was removed by a CSAM text hold, has text CSAM-held
  * (`postTextCsamHeldText`), belongs to a model or version unpublished for a `MINOR_UNPUBLISH_REASONS` reason, or the
- * image, its post or its model is under a live CSAM text hold. The hold is read directly: a draft post or a republish
+ * image's lyrics (a song), its post or its model is under a live CSAM text hold. The hold is read directly: a draft post or a republish
  * carries no unpublish reason. Unlike `heldUrlSql`, a report covering the image releases nothing. Never NULL.
  */
 export function postHeldImageSql(image: string): string {
@@ -86,7 +86,7 @@ export function postHeldImageSql(image: string): string {
       OR EXISTS (SELECT 1 FROM "PostText" ph_t
         WHERE ph_t."postId" = ph_p.id AND ${postTextCsamHeldText('ph_t')})
       OR EXISTS (SELECT 1 FROM "TextScanHold" ph_h
-        WHERE ((ph_h."entityType" = 'Image' AND ph_h."entityId" = ${image}.id)
+        WHERE ((ph_h."entityType" = 'TrackLyrics' AND ph_h."entityId" = ${image}.id)
           OR (ph_h."entityType" = 'Post' AND ph_h."entityId" = ph_p.id)
           OR (ph_h."entityType" = 'Model' AND ph_h."entityId" = ph_mo.id))
           AND ${liveCsamTextHoldText('ph_h')})

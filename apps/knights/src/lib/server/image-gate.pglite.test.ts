@@ -666,7 +666,7 @@ describe('"KnightsImageGate" on an image whose post, model or owner is held', ()
         await hold('PostText', 70, 'Pending');
       },
     ],
-    ['a confirmed CSAM hold on the image', (id) => hold('Image', id, 'Confirmed')],
+    ['a confirmed CSAM hold on its lyrics (a song)', (id) => hold('TrackLyrics', id, 'Confirmed')],
     ['a confirmed CSAM hold on its post', (id) => hold('Post', id, 'Confirmed')],
     [
       'a pending CSAM hold on its model',

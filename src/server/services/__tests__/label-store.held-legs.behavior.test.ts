@@ -424,7 +424,7 @@ describe('a hold on its post, model or owner', () => {
            VALUES ('${entityType}', ${entityId}, '${label}', '${status}', 'h', 't', 'r', now())`);
 
     it.each([
-      ['Image', IMAGE, 'Confirmed'],
+      ['TrackLyrics', IMAGE, 'Confirmed'],
       ['Post', POST, 'Confirmed'],
       ['Model', 5, 'Pending'],
       ['Model', 5, 'Confirmed'],

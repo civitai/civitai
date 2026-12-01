@@ -89,7 +89,7 @@ select "img"."id" as "imageId", COALESCE((((("img"."type" = 'image' and "img"."n
         WHERE ph_t."postId" = ph_p.id AND (ph_t."csamHeld" OR EXISTS (SELECT 1 FROM "TextScanHold" pth
     WHERE pth."entityType" = 'PostText' AND pth."entityId" = ph_t.id AND (pth.label = 'csam' AND pth.status IN ('Pending', 'Confirmed')))))
       OR EXISTS (SELECT 1 FROM "TextScanHold" ph_h
-        WHERE ((ph_h."entityType" = 'Image' AND ph_h."entityId" = img.id)
+        WHERE ((ph_h."entityType" = 'TrackLyrics' AND ph_h."entityId" = img.id)
           OR (ph_h."entityType" = 'Post' AND ph_h."entityId" = ph_p.id)
           OR (ph_h."entityType" = 'Model' AND ph_h."entityId" = ph_mo.id))
           AND (ph_h.label = 'csam' AND ph_h.status IN ('Pending', 'Confirmed')))
@@ -160,7 +160,7 @@ select "img"."id" as "imageId", COALESCE((((("img"."type" = 'image' and "img"."n
         WHERE ph_t."postId" = ph_p.id AND (ph_t."csamHeld" OR EXISTS (SELECT 1 FROM "TextScanHold" pth
     WHERE pth."entityType" = 'PostText' AND pth."entityId" = ph_t.id AND (pth.label = 'csam' AND pth.status IN ('Pending', 'Confirmed')))))
       OR EXISTS (SELECT 1 FROM "TextScanHold" ph_h
-        WHERE ((ph_h."entityType" = 'Image' AND ph_h."entityId" = img.id)
+        WHERE ((ph_h."entityType" = 'TrackLyrics' AND ph_h."entityId" = img.id)
           OR (ph_h."entityType" = 'Post' AND ph_h."entityId" = ph_p.id)
           OR (ph_h."entityType" = 'Model' AND ph_h."entityId" = ph_mo.id))
           AND (ph_h.label = 'csam' AND ph_h.status IN ('Pending', 'Confirmed')))
@@ -304,7 +304,7 @@ select "img"."id" as "imageId", COALESCE((((("img"."type" = 'image' and "img"."n
         WHERE ph_t."postId" = ph_p.id AND (ph_t."csamHeld" OR EXISTS (SELECT 1 FROM "TextScanHold" pth
     WHERE pth."entityType" = 'PostText' AND pth."entityId" = ph_t.id AND (pth.label = 'csam' AND pth.status IN ('Pending', 'Confirmed')))))
       OR EXISTS (SELECT 1 FROM "TextScanHold" ph_h
-        WHERE ((ph_h."entityType" = 'Image' AND ph_h."entityId" = img.id)
+        WHERE ((ph_h."entityType" = 'TrackLyrics' AND ph_h."entityId" = img.id)
           OR (ph_h."entityType" = 'Post' AND ph_h."entityId" = ph_p.id)
           OR (ph_h."entityType" = 'Model' AND ph_h."entityId" = ph_mo.id))
           AND (ph_h.label = 'csam' AND ph_h.status IN ('Pending', 'Confirmed')))
@@ -448,7 +448,7 @@ select "img"."id" as "imageId", COALESCE((((("img"."type" = 'image' and "img"."n
         WHERE ph_t."postId" = ph_p.id AND (ph_t."csamHeld" OR EXISTS (SELECT 1 FROM "TextScanHold" pth
     WHERE pth."entityType" = 'PostText' AND pth."entityId" = ph_t.id AND (pth.label = 'csam' AND pth.status IN ('Pending', 'Confirmed')))))
       OR EXISTS (SELECT 1 FROM "TextScanHold" ph_h
-        WHERE ((ph_h."entityType" = 'Image' AND ph_h."entityId" = img.id)
+        WHERE ((ph_h."entityType" = 'TrackLyrics' AND ph_h."entityId" = img.id)
           OR (ph_h."entityType" = 'Post' AND ph_h."entityId" = ph_p.id)
           OR (ph_h."entityType" = 'Model' AND ph_h."entityId" = ph_mo.id))
           AND (ph_h.label = 'csam' AND ph_h.status IN ('Pending', 'Confirmed')))
@@ -619,7 +619,7 @@ select "img"."id" as "imageId", COALESCE((((("img"."type" = 'image' and "img"."n
         WHERE ph_t."postId" = ph_p.id AND (ph_t."csamHeld" OR EXISTS (SELECT 1 FROM "TextScanHold" pth
     WHERE pth."entityType" = 'PostText' AND pth."entityId" = ph_t.id AND (pth.label = 'csam' AND pth.status IN ('Pending', 'Confirmed')))))
       OR EXISTS (SELECT 1 FROM "TextScanHold" ph_h
-        WHERE ((ph_h."entityType" = 'Image' AND ph_h."entityId" = img.id)
+        WHERE ((ph_h."entityType" = 'TrackLyrics' AND ph_h."entityId" = img.id)
           OR (ph_h."entityType" = 'Post' AND ph_h."entityId" = ph_p.id)
           OR (ph_h."entityType" = 'Model' AND ph_h."entityId" = ph_mo.id))
           AND (ph_h.label = 'csam' AND ph_h.status IN ('Pending', 'Confirmed')))
