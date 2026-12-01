@@ -77,6 +77,13 @@ another level, keeps its row and the review still confirms.
 (escalation `blocked`, shown in the moderator app's Inquisitor queue) and excludes the review. The settled item and its
 players' votes stay as they were.
 
+"Not a skill check" is the one-moderator way to keep an image out of the pool without ruling on it (refused while another
+moderator holds the review): it closes the review `excluded`. The image keeps its level and the settled item stays as it
+was, so the players' consensus stands. "Skip" passes over a review for that moderator only: it stays open for the others,
+and the skip goes in the players' skip store (`lib/server/skips.ts`, kind `review`) so it is not served to them again.
+Like a player's skip it lapses with that store's cap and expiry, and a store that is down only means the review may come
+back.
+
 Closes count as `knights_inquisitor_reviews_closed_total{outcome}`.
 
 ## Where moderators play it
@@ -87,7 +94,9 @@ and the image's current level, how the Order voted (per answer, by the stage the
 the prompt (clamped, with "Show full prompt"), the image's tags, and links to the image, its post and its creator on
 civitai.red, where resources are listed. The image and its answer row always fit the screen (the sidebar scrolls on its
 own); the levels are the player game's answer pills (`$lib/AnswerPill.svelte`), and the number keys vote them in order.
-"Should be Blocked" sits last in the sidebar and asks to confirm before it sends the image to the Inquisitors. The
+Skip sits under the levels (Space skips too). "Not a skill check" and "Should be Blocked" sit last in the sidebar, and each
+asks to confirm before it fires. The
 moderator's own stats sit on top: votes this week, reviews waiting for them (counted up to 1,000), and how often they agreed with the other
 moderator. Reviews are addressed by a sealed token bound to the moderator, under a key of its own, so a review token never
-opens as a feed item. Both actions (`inquisitorVote`, `sendToInquisitor`) are form posts that refuse anyone but a moderator.
+opens as a feed item. Every action (`inquisitorVote`, `inquisitorSkip`, `inquisitorDismiss`, `sendToInquisitor`) is a form post that refuses
+anyone but a moderator.

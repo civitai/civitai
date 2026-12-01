@@ -43,7 +43,7 @@ import { MAX_MANIFEST_BYTES } from '~/server/services/generator-evidence/evidenc
 const config = {
   base: 'https://orchestrator.example.invalid',
   origin: 'https://orchestrator.example.invalid',
-  token: 'test-token',
+  token: async () => 'test-token',
 };
 const USER = 7;
 const WORKFLOW = `${USER}-20261101000000000000`;

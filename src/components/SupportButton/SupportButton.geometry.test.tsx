@@ -4,9 +4,8 @@
  */
 import '@mantine/core/styles.css';
 import { describe, expect, test } from 'vitest';
-import { cdp } from 'vitest/browser';
 import { IconDiamond } from '@tabler/icons-react';
-import { renderWithProviders, nextLayout } from '../../../test/geometry-setup';
+import { renderWithProviders, nextLayout, withReducedMotion } from '../../../test/geometry-setup';
 import { SupportButtonPolymorphic } from '~/components/SupportButton/SupportButton';
 
 const variants = ['primary', 'gift', 'heart', 'sparkle', 'royal', 'premium'] as const;
@@ -34,21 +33,15 @@ describe('SupportButton animations', () => {
   test.each([...animated])(
     'the %s variant does not animate with reduced motion',
     async (variant) => {
-      await cdp().send('Emulation.setEmulatedMedia', {
-        features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
-      });
-      try {
+      await withReducedMotion(async () => {
         const { container } = await renderWithProviders(
           <SupportButtonPolymorphic classVariant={variant} icon={IconDiamond}>
             Pro
           </SupportButtonPolymorphic>
         );
         await nextLayout();
-        expect(matchMedia('(prefers-reduced-motion: reduce)').matches).toBe(true);
         expect(container.querySelector('button')!.getAnimations({ subtree: true })).toEqual([]);
-      } finally {
-        await cdp().send('Emulation.setEmulatedMedia', { features: [] });
-      }
+      });
     }
   );
 });

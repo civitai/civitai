@@ -1,3 +1,4 @@
+import type * as DeliveryWorker from '~/utils/delivery-worker';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type * as FliptClient from '~/server/flipt/client';
 import type * as LoggingClient from '~/server/logging/client';
@@ -54,7 +55,7 @@ vi.mock('~/shared/utils/air', () => ({ stringifyAIR: mockStringifyAIR }));
 // vs transient classification a property of the fake instead of the code under
 // test. The error classes and the classifier here are the real ones.
 vi.mock('~/utils/delivery-worker', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('~/utils/delivery-worker')>();
+  const actual = await importOriginal<typeof DeliveryWorker>();
   return {
     ...actual,
     resolveDownloadUrl: mockResolveDownloadUrl,
@@ -139,6 +140,7 @@ describe('createModelFileScanRequest', () => {
       vi.resetModules();
       vi.doMock('~/env/server', () => ({
         env: {
+          LOGGING: [],
           ORCHESTRATOR_ACCESS_TOKEN: undefined,
           NEXTAUTH_URL: 'https://civitai.test',
           WEBHOOK_TOKEN: 'wh-token',
@@ -173,6 +175,7 @@ describe('createModelFileScanRequest', () => {
       vi.resetModules();
       vi.doMock('~/env/server', () => ({
         env: {
+          LOGGING: [],
           ORCHESTRATOR_ACCESS_TOKEN: undefined,
           NEXTAUTH_URL: 'https://civitai.test',
           WEBHOOK_TOKEN: 'wh-token',
@@ -199,6 +202,7 @@ describe('createModelFileScanRequest', () => {
       vi.resetModules();
       vi.doMock('~/env/server', () => ({
         env: {
+          LOGGING: [],
           ORCHESTRATOR_ACCESS_TOKEN: 'present',
           NEXTAUTH_URL: 'https://civitai.test',
           WEBHOOK_TOKEN: 'wh-token',

@@ -10,7 +10,11 @@ import type * as FliptClient from '~/server/flipt/client';
 // up waiting for the response headers at 300 s. This test therefore checks only "at least 300 s";
 // it does not (and cannot) tell a 300 s deadline from a longer one.
 vi.mock('~/env/server', () => ({
-  env: { ORCHESTRATOR_ENDPOINT: 'https://orchestrator.test', ORCHESTRATOR_ACCESS_TOKEN: 't' },
+  env: {
+    ORCHESTRATOR_ENDPOINT: 'https://orchestrator.test',
+    ORCHESTRATOR_ACCESS_TOKEN: 't',
+    LOGGING: [],
+  },
 }));
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<typeof FliptClient>()),
