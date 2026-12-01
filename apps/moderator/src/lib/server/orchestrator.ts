@@ -3,8 +3,8 @@ import { createCivitaiClient } from '@civitai/orchestration-client';
 import { env } from '$env/dynamic/private';
 import { logAxiomError, logToAxiom } from './axiom';
 
-/** The app's own orchestrator credential. Read it through here, not from ORCHESTRATOR_ACCESS_TOKEN directly. */
 let credentialLogged = false;
+/** The app's own orchestrator credential. Read it through here, not from ORCHESTRATOR_ACCESS_TOKEN directly. */
 export function orchestratorCredential() {
   const found = systemOrchestratorCredential(env);
   if (found && !credentialLogged) {
