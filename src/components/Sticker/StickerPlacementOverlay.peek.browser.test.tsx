@@ -377,21 +377,24 @@ describe('many pending stickers on one image', () => {
   });
 
   test('answering moves on to the next sticker, and from the last to the one before', async () => {
-    const view = await renderWithProviders(crowdedStage(cluster.slice(0, 3)), { user: { id: 7 } });
-    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('1');
-
-    await userEvent.click(page.getByRole('button', { name: 'Approve' }));
-    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('2');
-
-    // The refetch drops the answered one; the selection stays where it moved to.
-    await view.rerender(crowdedStage(cluster.slice(1, 3)));
-    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('2');
-    await expect.element(page.getByText('Test · 1 of 2')).toBeVisible();
-
+    const four = cluster.slice(0, 4);
+    const view = await renderWithProviders(crowdedStage(four), { user: { id: 7 } });
+    // Answer the second, so where the selection lands differs from the first remaining one.
     await select(1);
-    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('3');
-    await userEvent.click(page.getByRole('button', { name: 'Approve' }));
     await expect.element(page.getByTestId('acting-on')).toHaveTextContent('2');
+
+    await userEvent.click(page.getByRole('button', { name: 'Approve' }));
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('3');
+
+    // The refetch drops the answered one; the selection stays where it moved to, not on 1.
+    await view.rerender(crowdedStage(four.filter(({ id }) => id !== 2)));
+    await expect.element(page.getByText('Test · 2 of 3')).toBeVisible();
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('3');
+
+    await select(2);
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('4');
+    await userEvent.click(page.getByRole('button', { name: 'Approve' }));
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('3');
   });
 
   test('an answer that did not go through stays on that sticker, so it can be retried', async () => {
@@ -433,6 +436,23 @@ describe('many pending stickers on one image', () => {
     } finally {
       document.removeEventListener('keydown', reached);
     }
+  });
+
+  test('after Escape, the next crowd of pending stickers is preselected again', async () => {
+    const view = await renderWithProviders(crowdedStage(cluster.slice(0, 3)), { user: { id: 7 } });
+    await expect.element(page.getByRole('button', { name: 'Approve' })).toBeInTheDocument();
+    (page.getByRole('button', { name: 'Approve' }).element() as HTMLElement).focus();
+    await userEvent.keyboard('{Escape}');
+    await expect.element(page.getByText('Pick a sticker to approve or decline')).toBeVisible();
+
+    // Down to one (its own pair, no bar), then a crowd again.
+    await view.rerender(crowdedStage(cluster.slice(0, 1)));
+    await expect
+      .element(page.getByRole('group', { name: 'Pending stickers' }))
+      .not.toBeInTheDocument();
+    await view.rerender(crowdedStage(cluster.slice(0, 3)));
+    await expect.element(page.getByText('Test · 1 of 3')).toBeVisible();
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('1');
   });
 
   test('Escape with nothing selected still reaches the page, so a dialog can close', async () => {

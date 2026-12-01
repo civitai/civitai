@@ -56,7 +56,7 @@ export function StickerPlacementActions({
    * cover more of the image than a wide one.
    */
   stacked?: boolean;
-  /** Called once the action settles, with how many placements did not go through. */
+  /** Called after a successful request (not on a request error), with how many placements did not go through. */
   onDone?: (failed: number) => void;
 }) {
   const [confirming, setConfirming] = useState(false);

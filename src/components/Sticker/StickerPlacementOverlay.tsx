@@ -417,7 +417,7 @@ export function StickerPlacementOverlay({
     if (selectedIndex < 0) return;
     selectPending(queue[(selectedIndex + delta + queue.length) % queue.length].id);
   };
-  // Answered: move on before the refetch drops it, to the next one or, from the last, the one before.
+  // Moves on before the refetch drops the answered one, which would otherwise fall back to the first.
   const advanceSelection = () => {
     const next = queue[selectedIndex + 1] ?? queue[selectedIndex - 1];
     if (next) selectPending(next.id);
