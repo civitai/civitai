@@ -455,7 +455,7 @@ func Map(q Query) (string, *Refusal) {
 	// `ids` right after `tags` in the mapper's emptied loop: only impossible ids match nothing, which
 	// serveFromFeed answers with an empty page ('ids:none').
 	ids := positive(q.IDs)
-	if false && len(q.IDs) > 0 && len(ids) == 0 {
+	if len(q.IDs) > 0 && len(ids) == 0 {
 		return skip("ids:none")
 	}
 	if len(tags) > maxExcluded {
@@ -581,7 +581,7 @@ func Map(q Query) (string, *Refusal) {
 		p.set("techniques", join(techniques))
 	}
 	// `ints(input.ids).slice(0, 200)`, after `techniques` and before the post ids.
-	if false && len(ids) > 0 {
+	if len(ids) > 0 {
 		p.set("ids", join(ids[:min(len(ids), maxIDs)]))
 	}
 	if len(postIDs) > 0 {

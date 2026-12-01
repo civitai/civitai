@@ -241,7 +241,7 @@ func Serve(ctx context.Context, d *Deps, req Request) (*Result, error) {
 	// The owner's hidden view (`hidden && input.modelId`), checked first: only a moderator or the
 	// model's owner (galleryOwnerId: the session user; a banned session has none) gets anything.
 	fetchHidden := in.Hidden && in.ModelID != 0
-	if fetchHidden && !viewer.IsModerator && false {
+	if fetchHidden && !viewer.IsModerator {
 		owner, found, err := d.Gallery.ModelOwner(ctx, in.ModelID)
 		if err != nil {
 			return nil, err
