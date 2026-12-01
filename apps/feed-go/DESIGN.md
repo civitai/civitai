@@ -2313,7 +2313,7 @@ read either way, so a hit with a session cookie is answered as the key's, with
 | `?token=` case | Answer / reason | Class |
 |---|---|---|
 | a principal-cache hit | the header key's answer and reasons | `full` / `scoped` (by the key) |
-| a miss or a failed cache read (may be the webhook token); never read from the primary nor filled, whatever `FEED_GO_BEARER_KEY_MISS_FILL` says | `v1-images-query-token-miss` | `miss` |
+| a miss with no ApiKey row behind it (may be the webhook token: its fill finds no row and writes nothing), a failed read, or a full fill bulkhead; a miss with a row is filled and answered as the header key (`FEED_GO_BEARER_KEY_MISS_FILL`) | `v1-images-query-token-miss` | `miss` |
 | a token holding `:` or the orchestrator service token | signed out, no lookup | `signed-out` |
 | the same with a session cookie (a webhook token there would have Node read the cookie) | `v1-images-query-token-cookie` | `signed-out` |
 | several `token` pairs, an empty one included (which is first is left to every proxy) | `v1-images-query-token-multiple` | `other` |

@@ -51,8 +51,9 @@ const (
 	ImagesQueryTokenFull = "full"
 	// ImagesQueryTokenScoped: a principal-cache hit for any other key, decided as the header key is.
 	ImagesQueryTokenScoped = "scoped"
-	// ImagesQueryTokenMiss: no principal-cache entry for the value (or the cache read failed): it may be
-	// the webhook token, so it is handed back `v1-images-query-token-miss`, and never filled.
+	// ImagesQueryTokenMiss: no principal-cache entry for the value and no ApiKey row behind it (or the
+	// cache or primary read failed, or the fill bulkhead is full): it may be the webhook token, so it is
+	// handed back `v1-images-query-token-miss`.
 	ImagesQueryTokenMiss = "miss"
 	// ImagesQueryTokenSignedOut: a token holding `:` or the orchestrator service token, which
 	// getSessionFromBearerToken answers with no session and no lookup: answered signed out.
@@ -169,9 +170,11 @@ func noAuthorization(req *http.Request) bool {
 // cookies are not read either way). So:
 //
 //   - a hit: the header key's answer, classed by the key (ImagesQueryTokenFull / ImagesQueryTokenScoped);
-//   - a miss, or a failed cache read: `v1-images-query-token-miss` (ImagesQueryTokenMiss). The value may
-//     be a webhook token, which Node never looks up, so the primary is not read and nothing is filled
-//     whatever FEED_GO_BEARER_KEY_MISS_FILL says (withNoKeyFill);
+//   - a miss is read from the primary and filled exactly as the header key's miss is
+//     (FEED_GO_BEARER_KEY_MISS_FILL), then decided as a hit. A webhook token has no ApiKey row, so its
+//     fill finds none and writes nothing; that, a failed read and a full fill bulkhead are handed back
+//     `v1-images-query-token-miss` (ImagesQueryTokenMiss), and Node, which never looks a webhook token
+//     up, answers it;
 //   - a token holding `:` or the orchestrator service token: signed out with no lookup, as the header
 //     (ImagesQueryTokenSignedOut). Were it a webhook token, Node would read the cookies instead; the
 //     route hands back such an answer when the request names a session cookie
@@ -219,7 +222,7 @@ func (r *Resolver) imagesQueryToken(ctx context.Context, req *http.Request) (Ima
 	if strings.Contains(key, ":") || k.isOrchestratorServiceToken(key) {
 		return ImagesViewer{}, ImagesQueryTokenSignedOut, nil
 	}
-	kv, class, err := r.imagesKey(withNoKeyFill(ctx), SecretHash(key, k.Secret))
+	kv, class, err := r.imagesKey(ctx, SecretHash(key, k.Secret))
 	if class == "" {
 		switch fallback.Reason(err) {
 		case "bearer-key-cache-miss", "bearer-key-unknown", "bearer-key-miss-failed":

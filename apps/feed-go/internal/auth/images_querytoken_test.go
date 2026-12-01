@@ -147,25 +147,28 @@ func TestImagesQueryTokenSwitchOff(t *testing.T) {
 	}
 }
 
-// A `?token=` miss is never read from the primary nor filled, even with FEED_GO_BEARER_KEY_MISS_FILL
-// on: the value may be a webhook token, which Node never looks up. The same key in the Authorization
-// header is filled (the positive control: the fixture's fill works), and after that fill the `?token=`
-// is a hit, answered as the header key.
-func TestImagesQueryTokenMissIsNotFilled(t *testing.T) {
+// A `?token=` miss is filled from the primary exactly as the same key in the Authorization header is
+// (FEED_GO_BEARER_KEY_MISS_FILL), then answered as that key: one primary read, the entry written, and
+// the next request a hit with no further read. A value with no ApiKey row (a webhook token among them)
+// reads the primary once, writes nothing, and is handed back `v1-images-query-token-miss`.
+func TestImagesQueryTokenMissIsFilledAsTheHeader(t *testing.T) {
 	db := keyRows(7, 45, ScopeFull, nil, time.Now().Add(-time.Minute), nil, nil, "User", nil)
 	f, _, _ := newFillFixture(t, db)
 	on := ImagesOptions{QueryToken: true}
-	checkImagesWith(t, f.r, on, "/api/v1/images?token=k-cold", nil, imagesWant{reason: "v1-images-query-token-miss"}, "miss")
-	if len(db.Calls) != 0 || f.cache.Has(principalKey("k-cold")) {
-		t.Fatalf("?token= miss: primary reads %d, entry written %v; want 0 and none", len(db.Calls), f.cache.Has(principalKey("k-cold")))
-	}
-	checkImagesWith(t, f.r, on, "/api/v1/images", [][2]string{authz("Bearer k-cold")}, imagesWant{id: 45, full: true}, "")
+	checkImagesWith(t, f.r, on, "/api/v1/images?token=k-cold", nil, imagesWant{id: 45, full: true}, "full")
 	if len(db.Calls) != 1 || !f.cache.Has(principalKey("k-cold")) {
-		t.Fatalf("header miss: primary reads %d, entry written %v; want 1 and the entry", len(db.Calls), f.cache.Has(principalKey("k-cold")))
+		t.Fatalf("?token= miss: primary reads %d, entry written %v; want 1 and the entry", len(db.Calls), f.cache.Has(principalKey("k-cold")))
 	}
 	checkImagesWith(t, f.r, on, "/api/v1/images?token=k-cold", nil, imagesWant{id: 45, full: true}, "full")
 	if len(db.Calls) != 1 {
 		t.Fatalf("?token= after the fill: primary reads %d, want still 1 (a hit)", len(db.Calls))
+	}
+
+	none := keyRows()
+	g, _, _ := newFillFixture(t, none)
+	checkImagesWith(t, g.r, on, "/api/v1/images?token=k-webhookish", nil, imagesWant{reason: "v1-images-query-token-miss"}, "miss")
+	if len(none.Calls) != 1 || g.cache.Has(principalKey("k-webhookish")) {
+		t.Fatalf("?token= with no row: primary reads %d, entry written %v; want 1 and none", len(none.Calls), g.cache.Has(principalKey("k-webhookish")))
 	}
 }
 
