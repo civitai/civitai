@@ -294,6 +294,20 @@ describe('publishModelById offers versions that leave Private to the Knights', (
     expect(restored()).toEqual([[[OWN_VERSION_ID], 'Unsearchable']]);
   });
 
+  it('makes a live Unsearchable version Private when its model is Private', async () => {
+    hiddenRead([{ id: OWN_VERSION_ID, status: 'Published', availability: 'Unsearchable' }]);
+    mockTx.model.update.mockResolvedValueOnce({
+      id: MODEL_ID,
+      userId: OWNER_ID,
+      nsfw: false,
+      modelVersions: [{ id: OWN_VERSION_ID, baseModel: 'Illustrious' }],
+      status: 'Published',
+      availability: 'Private',
+    });
+    await publishModelById({ id: MODEL_ID, versionIds: [OWN_VERSION_ID] });
+    expect(restored()).toEqual([[[OWN_VERSION_ID], 'Private']]);
+  });
+
   it('neither restores nor offers an Unsearchable version it publishes now', async () => {
     hiddenRead([{ id: OWN_VERSION_ID, status: 'Draft', availability: 'Unsearchable' }]);
     await publishModelById({ id: MODEL_ID, versionIds: [OWN_VERSION_ID] });

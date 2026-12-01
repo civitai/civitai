@@ -248,6 +248,7 @@ import {
   publishModelVersionsWithEarlyAccess,
   purgePublicModelShowcaseEdgeCache,
 } from '~/server/services/model-version.service';
+import { versionAvailabilityOnSave } from '~/server/services/model-version-availability';
 import { trackModActivity } from '~/server/services/moderator.service';
 import { getHighestTierSubscription } from '~/server/services/subscriptions.service';
 import { getCategoryTags } from '~/server/services/system-cache';
@@ -5287,6 +5288,7 @@ const publishedModelSelect = {
   userId: true,
   modelVersions: { select: { id: true, baseModel: true } },
   status: true,
+  availability: true,
 } satisfies Prisma.ModelSelect;
 
 // Fails open like the check: a model that cannot be held is published.
@@ -5479,8 +5481,15 @@ export const publishModelById = async ({
             publishedAt,
             tx,
           });
+          // The early-access publish wrote Public over them; put back what a save would keep.
           for (const availability of [Availability.Private, Availability.Unsearchable]) {
-            const ids = kept.filter((v) => v.availability === availability).map((v) => v.id);
+            const ids = kept
+              .filter(
+                (v) =>
+                  (versionAvailabilityOnSave(v, model.availability) ?? v.availability) ===
+                  availability
+              )
+              .map((v) => v.id);
             if (ids.length)
               await tx.modelVersion.updateMany({
                 where: { id: { in: ids } },
