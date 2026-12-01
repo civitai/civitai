@@ -93,6 +93,10 @@ type PageQuery struct {
 	// Pending is `pending`: with a moderator or a signed-in viewer the level clause also admits
 	// unrated models (a moderator's any, the viewer's own).
 	Pending bool
+	// PoiOnly / MinorOnly are `poiOnly` / `minorOnly`: with IsModerator the page is held to the models
+	// marked POI / minor; without it they add nothing.
+	PoiOnly   bool
+	MinorOnly bool
 }
 
 // SQL is one statement and its arguments.
@@ -422,6 +426,16 @@ func (q *PageQuery) Build() (SQL, error) {
 			and = append(and, `(`+notExcluded+` OR m."userId" = `+b.arg(q.ViewerID)+`)`)
 		} else {
 			and = append(and, notExcluded)
+		}
+	}
+	// `if (isModerator) { if (poiOnly) …; if (minorOnly) … }`: after the excluded tags, on the
+	// denormalized columns (<p>), with no bound value.
+	if q.IsModerator {
+		if q.PoiOnly {
+			and = append(and, p+`."poi" = true`)
+		}
+		if q.MinorOnly {
+			and = append(and, p+`."minor" = true`)
 		}
 	}
 	if q.TagID != 0 {

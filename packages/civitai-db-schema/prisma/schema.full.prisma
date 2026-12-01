@@ -7114,6 +7114,7 @@ enum CollectionType {
 enum CollectionMode {
   Contest
   Bookmark
+  Folder
 }
 
 model Collection {
@@ -7199,6 +7200,9 @@ model CollectionItem {
   tagId        Int?
   tag          Tag?                  @relation(fields: [tagId], references: [id], onDelete: SetNull)
   scores       CollectionItemScore[]
+  /// Folders only: when the owner showcased this item; null = not showcased. Ordered oldest first.
+  /// Partial index "CollectionItem_showcase_idx" lives only in its migration.
+  showcasedAt  DateTime?
 
   @@unique([collectionId, articleId, postId, imageId, modelId, model3dId])
   @@index([addedById], type: Hash)
@@ -10258,6 +10262,8 @@ model UserProfile {
   profileSectionsSettings Json      @default("[{\"key\":\"showcase\",\"enabled\":true},{\"key\":\"popularModels\",\"enabled\":true},{\"key\":\"popularArticles\",\"enabled\":true},{\"key\":\"modelsOverview\",\"enabled\":true},{\"key\":\"imagesOverview\",\"enabled\":true},{\"key\":\"recentReviews\",\"enabled\":true}]")
   showcaseItems           Json      @default("[]")
   showcaseSections        Json      @default("[]")
+  /// Profile folder rows: [{ id, name, folders: [{ id, hidden? }] }]. Not part of the general profile read.
+  folderRows              Json?
   // Members-only page customisation (profile redesign). The sfw* image overrides on civitai.com.
   backgroundImageId       Int?
   backgroundImage         Image?    @relation("UserProfileBackgroundImage", fields: [backgroundImageId], references: [id], onDelete: SetNull)
@@ -10266,6 +10272,8 @@ model UserProfile {
   /// Members-only card colours: { dark?: { color, opacity? }, light?: { color, opacity? } }.
   /// Light mode falls back to dark when unset. Shape: profilePageThemeSchema.
   pageTheme               Json?
+  /// civitai.com's own page colours; null shows `pageTheme` there too.
+  sfwPageTheme            Json?
   /// Up to three of the owner's own images or models, shown on the About tab. Shape: showcaseItemSchema[].
   pinnedItems             Json      @default("[]")
   about                   String?
@@ -12656,6 +12664,12 @@ model Crucible {
   takedownRefundsCreator Boolean @default(false)
   // false: info card over the banner from `sm` up. true: banner above the card at every width.
   bannerAbove       Boolean        @default(false)
+  // Starting images are ImageConnection rows (entityType 'CrucibleStartingImage'). Entries are
+  // checked against them when this is set: 'shadow' | 'flag' | 'enforce' (CHECK in the migration).
+  startingImageMode String?
+  // Bitwise OR of the starting images' nsfwLevel; 0 when there are none. Written by the
+  // starting-images service and nsfw-level rollup (follow-up PR).
+  startingImageNsfwLevel Int     @default(0)
 
   entries     CrucibleEntry[]
   reports     CrucibleReport[]
@@ -12752,6 +12766,11 @@ model CrucibleEntry {
   position          Int?
   buzzTransactionId String?
   createdAt         DateTime @default(now())
+  // Starting-image check: 'pass' | 'fail' | 'unscored' (CHECK in the migration); null until checked.
+  referenceVerdict   String?
+  referenceAttempts  Int       @default(0)
+  referenceCheckedAt DateTime?
+  referenceDetail    Json?
 
   @@index([crucibleId], type: Hash)
   @@index([userId], type: Hash)

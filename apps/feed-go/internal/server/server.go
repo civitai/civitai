@@ -453,6 +453,11 @@ type Server struct {
 	// the preflight's 200, the 405) when the request is one Next answers it to; off, it is the `method`
 	// hand-back.
 	SearchAnswerMethod bool
+	// SearchAnswerRegionBlocked is FEED_GO_SEARCH_ANSWER_REGION_BLOCKED (default off): a public
+	// `/api/search/*` request from a blocked region gets the handler's 451 here, with
+	// MixedAuthEndpoint's headers, when the wrapper passes it to the handler unchanged
+	// (searchRegionDecided); off, and for any other, it is the `region-blocked` hand-back.
+	SearchAnswerRegionBlocked bool
 	// SearchFallback serves what the public `/api/search/*` route does not (FEED_GO_SEARCH_FALLBACK_URL:
 	// the Node app answering it). The route is mounted only when it is set.
 	SearchFallback http.Handler
@@ -610,15 +615,28 @@ func (s *Server) compute(ctx context.Context, r *http.Request) (*computed, error
 		return nil, err
 	}
 	out := &computed{value: res.Value(), viewerClass: feedViewerClass(user, crawler)}
-	if user == nil && !crawler {
-		// createContext: cacheable only without a session user (a banned user still has one) and
-		// without a verified crawler.
+	if galleryCacheable(user, crawler, req.Input) {
 		out.ttl = &trpc.SignedOutTTL
 	}
 	if err := out.encode(ctx); err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+// galleryPorts are the gallery's switched input ports (feed.Config.Gallery); none without Deps.
+func (s *Server) galleryPorts() feed.GalleryPorts {
+	if s.Deps == nil {
+		return feed.GalleryPorts{}
+	}
+	return s.Deps.Config.Gallery
+}
+
+// galleryCacheable is createContext's policy for the gallery's answer: the public TTL only without a
+// session user (a banned user still has one) and without a verified crawler, unless
+// noEdgeCacheWhen(isViewerScopedImageFeed) lowers it for a viewer-scoped input.
+func galleryCacheable(user *auth.SessionUser, crawler bool, in *feed.Input) bool {
+	return user == nil && !crawler && !in.ViewerScopedGallery()
 }
 
 // prepare is compute up to the handler call: the request's input, viewer and domain cap as
@@ -641,7 +659,7 @@ func (s *Server) prepareViewer(ctx context.Context, r *http.Request) (feed.Reque
 	if err != nil {
 		return feed.Request{}, nil, fallback.Wrap("input-envelope", err)
 	}
-	in, err := feed.Parse(raw)
+	in, err := feed.ParseGallery(raw, s.galleryPorts())
 	if err != nil {
 		return feed.Request{}, nil, err
 	}
@@ -837,6 +855,17 @@ func (s *Server) prepareModelGetAllViewer(ctx context.Context, r *http.Request) 
 	}
 	if authorized {
 		req.Viewer = &modelfeed.Viewer{ID: user.ID, Username: user.Username, IsModerator: isModerator}
+		// resolveRequestBrowsingLevels: no `browsingLevel` is the viewer's getRequestBrowsingLevel, read
+		// off the session user (FEED_GO_GETALL_SERVE_LEVEL_ABSENT). A saved preference of another kind
+		// is not read (its JavaScript truthiness is not reproduced): left 0 and marked, it falls back
+		// as model-level-prefs-unread.
+		if in.BrowsingLevel == nil && s.Models.Config.ServeLevelAbsent {
+			if user.BrowsingPrefsUnread {
+				req.ViewerLevelUnread = true
+			} else {
+				req.ViewerLevel = browsing.RequestLevel(true, isModerator, user.BrowsingLevel, user.ShowNsfw, canViewNsfw)
+			}
+		}
 	}
 	return req, user, nil
 }
@@ -1404,7 +1433,8 @@ func (s *Server) bearerOrigin(fn func(context.Context, *http.Request) (*computed
 			return nil, err
 		}
 		if user == nil || !user.APIKey {
-			return nil, fallback.New("origin")
+			// resolveBearer answers no session or an API-key one, so `!user.APIKey` is defensive.
+			return nil, fallback.Safef("origin", "%s", "bearer-no-session")
 		}
 		return fn(auth.WithResolved(ctx, user, nil), r)
 	}

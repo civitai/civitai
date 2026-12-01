@@ -1,9 +1,6 @@
 import { Stack, Text } from '@mantine/core';
 import { Menu } from '~/components/MantineOverlays';
-import {
-  ImageMenuItems,
-  type ImageContextMenuProps,
-} from '~/components/Image/ContextMenu/ImageMenuItems';
+import type { ImageContextMenuProps } from '~/components/Image/ContextMenu/ImageMenuItems';
 import {
   useGallerySettings,
   useModel3DGallerySettings,
@@ -16,6 +13,7 @@ import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { trpc } from '~/utils/trpc';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { ImageContextMenuWrapper } from '~/components/Image/ContextMenu/ContextMenu';
+import { LazyImageMenuItems } from '~/components/Image/ContextMenu/LazyImageMenuItems';
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 
 export function ImagesAsPostsContextMenu({ image }: { image: ImageContextMenuProps['image'] }) {
@@ -235,5 +233,5 @@ function ImagesAsPostsContextMenuItems({ image }: ImageContextMenuProps) {
     );
   };
 
-  return <ImageMenuItems image={image} additionalMenuItems={moderationOptions(image)} />;
+  return <LazyImageMenuItems image={image} additionalMenuItems={moderationOptions(image)} />;
 }

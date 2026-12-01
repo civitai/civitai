@@ -1024,6 +1024,8 @@ export const getShopSectionsWithItems = async ({
   // there; official items (createdById null) are never block-filtered.
   const blockedPairIds =
     !isModerator && creatorShopEnabled && userId ? await getBlockedPairIds(userId) : [];
+  // Repeated in SQL by the new-items alert (cosmetic-shop.notifications.ts) and getEventHatCatalog
+  // (event.service.ts): change all three together.
   const shopItemWhere: Prisma.CosmeticShopItemWhereInput = {
     // A `cosmetic` relation filter is an EXISTS on a nullable to-one, so
     // any condition under it drops every pack — a pack placed in a
@@ -1089,19 +1091,12 @@ export const getShopSectionsWithItems = async ({
           ]),
     ],
     archivedAt: null,
+    // Under AND, not a second `OR` key, which would overwrite the `OR` above (pack branch and block filter).
+    AND: [{ OR: [{ availableTo: { gte: new Date() } }, { availableTo: null }] }],
     // Creator items in official sections can lose their Published
     // status after being featured (revert/reject), or be delisted by
     // their creator while staying Published — hide both.
-    ...(isModerator
-      ? {}
-      : {
-          status: CosmeticShopItemStatus.Published,
-          listed: true,
-          // Under AND rather than a second `OR` key, which would
-          // overwrite the pack branch above and take the block filter
-          // with it.
-          AND: [{ OR: [{ availableTo: { gte: new Date() } }, { availableTo: null }] }],
-        }),
+    ...(isModerator ? {} : { status: CosmeticShopItemStatus.Published, listed: true }),
   };
   // Sections that also take every shop item carrying their event tag. Read separately because a
   // tag-only section has no placed items, and the query below otherwise drops it as empty.

@@ -26,7 +26,7 @@ export function ProfileCustomizerTabs({
   return (
     // Every panel stays mounted: the form registers its fields as they render.
     <Tabs value={active} onChange={(next) => next && onChange(next)} keepMounted>
-      <div className="sticky -top-4 z-20 -mx-4 -mt-4 flex flex-col gap-3 bg-[var(--mantine-color-body)] px-4 pt-4">
+      <div className="sticky top-0 z-20 -mx-4 -mt-4 flex flex-col gap-3 bg-[var(--mantine-color-body)] px-4 pt-4">
         {header}
         <Select
           className="sm:hidden"
