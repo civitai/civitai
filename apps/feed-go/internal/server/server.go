@@ -444,6 +444,16 @@ type Server struct {
 	// (feed_go_v1_images_query_token_total). Off, such a request is `bearer-query-token`, as before it
 	// existed. The shadow never sees one (the Node sampler does not sample a `?token=` request).
 	ServeV1ImagesQueryToken bool
+	// V1AnswerUnknownKey is FEED_GO_V1_ANSWER_UNKNOWN_KEY (default off; needs FEED_GO_BEARER_AUTH, and
+	// does anything only with FEED_GO_BEARER_KEY_MISS_FILL, the only read that finds a key has no row):
+	// on the PUBLIC `/api/v1/images`, `/api/v1/models` and `/api/v1/models/[id]` routes, an API key the
+	// primary has no ApiKey row for (auth.UnknownKey) is answered signed out with the credentialed
+	// headers, as Node answers it, instead of handed back `bearer-key-unknown` (answerUnknownKey;
+	// DESIGN.md §16.15). Each route still needs its own key switch (ServeV1ImagesBearer and, for a
+	// `?token=`, ServeV1ImagesQueryToken; V1ModelsServeCredential; V1BearerAuth). A `?token=` sent with a
+	// session cookie is handed back (`v1-unknown-key-cookie`): it may be the webhook token. Counted
+	// (feed_go_v1_unknown_key_total) on or off. Off, every route behaves exactly as before it existed.
+	V1AnswerUnknownKey bool
 	// V1Fallback serves what the public `/api/v1/models` routes do not (a reverse proxy to the Node app
 	// that answers `/api/v1`, FEED_GO_V1_FALLBACK_URL: a different upstream from Fallback). The routes
 	// are mounted only when it is set.
