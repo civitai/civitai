@@ -10,9 +10,9 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
- * Rotating a service secret, turning skip consent on and editing a system app all write only while the row's redirect URIs (and,
- * for an edit, allowed origins; for a rotation, the grants) are as expected. Run against real Postgres, since those are
- * text[] columns and how the array reaches Postgres is what decides whether the write works at all.
+ * Each write is guarded on text[] columns: turning skip consent on on redirectUris, editing a system app on redirectUris and
+ * allowedOrigins, rotating a service secret on grants. Run against real Postgres, since how the array reaches Postgres
+ * decides whether the write works at all.
  */
 
 const { dbHandle } = vi.hoisted(() => ({ dbHandle: { current: null as unknown } }));
