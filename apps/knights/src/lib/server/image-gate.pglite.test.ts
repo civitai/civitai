@@ -786,6 +786,12 @@ describe('"KnightsImageGate" on an image with an open realistic scan label flag'
     expect((await fromView([2], WITHOUT)).get(2)).toEqual(ALL_IN);
   });
 
+  // The orchestrator types the label as a bare string; an upstream recase must not open the gate.
+  it('matches the real label in any case', async () => {
+    await seedPair(scanFlag({ animeRecognition: { label: 'Real', confidence: 0.9 } }));
+    expect((await fromView([2])).get(2)).toEqual(KNIGHTS_OUT);
+  });
+
   // The main app's auto-feature selector keeps g."skillCheckLasting" AND g."modReviewContent"
   // (src/server/services/curation-gate.ts): it stops featuring an image while its flag is open, by decision.
   it('the auto-feature selector columns drop an open real-flagged image and keep an anime one', async () => {

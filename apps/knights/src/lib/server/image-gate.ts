@@ -63,7 +63,7 @@ export const OPEN_REALISTIC_FLAG_SQL = `EXISTS (
     WHERE rf_si."imageId" = img.id AND rf_si.status = 'open' AND rf_si.lane = 'flagged'
       AND EXISTS (
         SELECT 1 FROM "ScanLabelFlag" rf_sf
-        WHERE rf_sf."itemId" = rf_si.id AND rf_sf.snapshot -> 'animeRecognition' ->> 'label' = 'real'
+        WHERE rf_sf."itemId" = rf_si.id AND lower(rf_sf.snapshot -> 'animeRecognition' ->> 'label') = 'real'
       ))`;
 const servedToKnights =
   (column: (eb: Builder) => Expression<SqlBool>) =>

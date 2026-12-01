@@ -84,7 +84,7 @@ select "img"."id" as "imageId", COALESCE(((((("img"."type" = 'image' and "img"."
     WHERE rf_si."imageId" = img.id AND rf_si.status = 'open' AND rf_si.lane = 'flagged'
       AND EXISTS (
         SELECT 1 FROM "ScanLabelFlag" rf_sf
-        WHERE rf_sf."itemId" = rf_si.id AND rf_sf.snapshot -> 'animeRecognition' ->> 'label' = 'real'
+        WHERE rf_sf."itemId" = rf_si.id AND lower(rf_sf.snapshot -> 'animeRecognition' ->> 'label') = 'real'
       ))) and NOT (EXISTS (SELECT 1 FROM "Post" ph_p
     LEFT JOIN "ModelVersion" ph_mv ON ph_mv.id = ph_p."modelVersionId"
     LEFT JOIN "Model" ph_mo ON ph_mo.id = ph_mv."modelId"
@@ -309,7 +309,7 @@ select "img"."id" as "imageId", COALESCE(((((("img"."type" = 'image' and "img"."
     WHERE rf_si."imageId" = img.id AND rf_si.status = 'open' AND rf_si.lane = 'flagged'
       AND EXISTS (
         SELECT 1 FROM "ScanLabelFlag" rf_sf
-        WHERE rf_sf."itemId" = rf_si.id AND rf_sf.snapshot -> 'animeRecognition' ->> 'label' = 'real'
+        WHERE rf_sf."itemId" = rf_si.id AND lower(rf_sf.snapshot -> 'animeRecognition' ->> 'label') = 'real'
       ))) and NOT (EXISTS (SELECT 1 FROM "Post" ph_p
     LEFT JOIN "ModelVersion" ph_mv ON ph_mv.id = ph_p."modelVersionId"
     LEFT JOIN "Model" ph_mo ON ph_mo.id = ph_mv."modelId"
@@ -461,7 +461,7 @@ select "img"."id" as "imageId", COALESCE(((((("img"."type" = 'image' and "img"."
     WHERE rf_si."imageId" = img.id AND rf_si.status = 'open' AND rf_si.lane = 'flagged'
       AND EXISTS (
         SELECT 1 FROM "ScanLabelFlag" rf_sf
-        WHERE rf_sf."itemId" = rf_si.id AND rf_sf.snapshot -> 'animeRecognition' ->> 'label' = 'real'
+        WHERE rf_sf."itemId" = rf_si.id AND lower(rf_sf.snapshot -> 'animeRecognition' ->> 'label') = 'real'
       ))) and NOT (EXISTS (SELECT 1 FROM "Post" ph_p
     LEFT JOIN "ModelVersion" ph_mv ON ph_mv.id = ph_p."modelVersionId"
     LEFT JOIN "Model" ph_mo ON ph_mo.id = ph_mv."modelId"
