@@ -28,8 +28,8 @@ export function loadSelectorConfig(raw: { head?: string; policy?: string }) {
 
 /**
  * Splits candidate ids for one run. Each id lands in exactly one list, checked in this order:
- * - `gateFailed`: not in `gateKept`. Dropped from picks; no row.
- * - `noVector`: passed the gate, no stored vector. Dropped from this run's picks; no row.
+ * - `gateFailed`: not in `gateKept`. Dropped from picks; no CurationExclusion row.
+ * - `noVector`: passed the gate, no stored vector. Dropped from this run's picks; no CurationExclusion row.
  * - `preempt`: the head's top class is a policy class at `minProb` or above. Dropped and recorded.
  * - `keep`: the rest.
  * Only the counts and ids leave here; no score does.

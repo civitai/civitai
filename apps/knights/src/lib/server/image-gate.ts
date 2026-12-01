@@ -36,7 +36,8 @@ export type ImageGateColumn = (typeof IMAGE_GATE_COLUMNS)[number];
 
 /**
  * What each column answers, read from the tables themselves. "KnightsImageGate" is this, compiled
- * (`imageGateViewSql`); the main app and the moderator app keep reading the tables directly.
+ * (`imageGateViewSql`). The moderator app keeps reading the tables directly; the main app reads the
+ * view only for the auto-feature selector (see Two readers above).
  */
 export const imageGateColumns: Record<ImageGateColumn, (eb: Builder) => Expression<SqlBool>> = {
   servable: servableImageFromTables,
