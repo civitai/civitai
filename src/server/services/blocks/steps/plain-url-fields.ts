@@ -23,7 +23,7 @@ export const PLAIN_URL_FIELDS = {
   },
   'BlobArchiveOutput.url': { stepType: 'blobArchive', treatment: 'strip' },
   'CustomComfyOutput.traceUrl': { stepType: 'customComfy', treatment: 'strip' },
-  // The orchestrator's live stdout stream (client 0.2.9); stdout itself stays on the output.
+  // Live stdout stream url (orchestrator-internal).
   'WasmOutput.stdoutUrl': { stepType: 'wasm', treatment: 'strip' },
   'TranscodeOutput.url': { stepType: 'transcode', treatment: 'lift' },
   'TranscodeOutput.publicUrl': { stepType: 'transcode', treatment: 'lift' },
