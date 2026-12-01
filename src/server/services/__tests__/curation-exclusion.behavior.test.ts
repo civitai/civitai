@@ -96,7 +96,7 @@ describe('curation exclusion on the auto-feature candidate pool', () => {
 
     expect(await query(buildUndoSql(AUTO_FEATURE_SURFACE, [10]))).toEqual([{ imageId: 10 }]);
     expect(await pool(true)).toEqual([10, 12]);
-    expect(await query(buildUndoSql(AUTO_FEATURE_SURFACE, 'all'))).toEqual([{ imageId: 11 }]);
+    expect(await query(buildUndoSql(AUTO_FEATURE_SURFACE, 'all', 'p'))).toEqual([{ imageId: 11 }]);
     expect(await pool(true)).toEqual(IMAGES);
     const { rows } = await db.query<{ n: number }>(
       `SELECT count(*)::int AS n FROM "CurationExclusion" WHERE "undoneAt" IS NOT NULL`
@@ -140,5 +140,14 @@ describe('curation exclusion on the auto-feature candidate pool', () => {
     const undone = await query(buildUndoSql(AUTO_FEATURE_SURFACE, 'all', 'mod-v3-head'));
     expect(undone.map((r) => r.imageId).sort((a, b) => a - b)).toEqual([10, 12]);
     expect(await pool(true)).toEqual([10, 12]);
+  });
+
+  // Ruled for civitai/civitai#11170 by the moderation lead: an unscoped 'all' would undo every
+  // policy's exclusions, so it refuses. Don't make the policy optional again.
+  it("refuses 'all' without a policy; an id list without one is allowed", () => {
+    // @ts-expect-error -- the overloads require a policy with 'all'
+    expect(() => buildUndoSql(AUTO_FEATURE_SURFACE, 'all')).toThrow('requires a policy');
+    expect(() => buildUndoSql(AUTO_FEATURE_SURFACE, 'all', '')).toThrow('requires a policy');
+    expect(() => buildUndoSql(AUTO_FEATURE_SURFACE, [10])).not.toThrow();
   });
 });
