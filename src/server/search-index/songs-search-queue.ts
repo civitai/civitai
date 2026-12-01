@@ -21,7 +21,6 @@ export async function queueSongSearchUpdate(ids: number[], action: 'update' | 'd
         ? SearchIndexUpdateQueueAction.Delete
         : SearchIndexUpdateQueueAction.Update,
   }));
-  // The semantic songs collection hears of the same changes (event-engine's song domain).
   await forwardSearchUpdate({ entityType: 'Song', items });
   await SearchIndexUpdate.queueUpdate({ indexName: SONGS_SEARCH_INDEX, items }).catch(
     (error: Error) =>

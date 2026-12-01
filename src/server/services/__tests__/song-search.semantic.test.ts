@@ -137,7 +137,10 @@ describe('relevance search with semantic matches', () => {
     const read = calls.reduce((n, c) => n + c.limit, 0);
     expect(read).toBeLessThanOrEqual(500);
     expect(calls.every((c) => c.offset + c.limit <= 500)).toBe(true);
+    const searched = [calls.length, h.meili.length];
     expect(await search(source, { cursor: 500 })).toEqual({ ids: [] });
+    // Past the blend's depth nothing is searched at all.
+    expect([calls.length, h.meili.length]).toEqual(searched);
   });
 
   it('asks for no semantic matches when close text matches fill the page', async () => {

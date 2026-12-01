@@ -99,7 +99,6 @@ async function semanticSongIds({
     // A short block is the end of the ranking.
     if (block.length < size) break;
   }
-  // A refused correction is judged on the first block, which then comes back empty, as all after.
   return ids;
 }
 
