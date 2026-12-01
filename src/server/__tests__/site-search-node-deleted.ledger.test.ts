@@ -187,9 +187,26 @@ const CACHE_WRITERS: CacheRow[] = [
   {
     // The deleted handler's profanity check (civitai.com) read both rows through the cache-aside
     // populate, so it refilled an expired key on every search it answered, a Go `list-miss` hand-back
-    // included. The surviving refill: the same check from the tRPC semantic searches.
+    // included. The writer that keeps both keys present for the Go service now is the scheduled
+    // profanity-blocklist-cache-writer job (every minute, registered in run-jobs); the other
+    // surviving refill is the same check from the tRPC semantic searches, which runs only when one
+    // of them is called.
     key: 'system:blocklist:ProfanityWord, system:blocklist:ProfanityBenignWord',
     writers: [
+      {
+        file: 'src/server/jobs/profanity-blocklist-cache-writer.ts',
+        pattern:
+          /'profanity-blocklist-cache-writer',\n\s+'\* \* \* \* \*',[\s\S]*outcome = await refreshBlocklistCache\(BlocklistType\[key\]\);/,
+      },
+      {
+        file: 'src/pages/api/webhooks/run-jobs/[[...run]].ts',
+        pattern: /^\s+profanityBlocklistCacheWriterJob,$/m,
+      },
+      {
+        file: 'src/server/services/blocklist.service.ts',
+        pattern:
+          /const row = await readBlocklistRow\(type\);\n\s+return \(await setCache\(\{ type: row\.type, data: row \}\)\) \? 'wrote' : 'write_failed';/,
+      },
       {
         file: 'src/server/services/blocklist.service.ts',
         pattern:

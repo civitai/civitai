@@ -114,8 +114,8 @@ func InternalMux(s *Server, metrics http.Handler, withPprof bool) *http.ServeMux
 	mux.HandleFunc("/internal/shadow/"+ProcedureModelGetAll, s.ShadowModelGetAllHandler)
 	mux.HandleFunc("/internal/shadow/"+ProcedureAssociated, s.ShadowAssociatedHandler)
 	// No shadow endpoint for site search (SearchPath): the Node app's implementation is deleted, so it
-	// has no answer to post here. ShadowSearchHandler stays: the golden and port tests drive it with
-	// Node's recorded answers.
+	// has no answer to post here. The golden tests drive the public route's compute (searchCompute)
+	// with Node's recorded answers instead.
 	mux.HandleFunc(ProbePathPrefix, s.ProbeHandler)
 	// The SSR serve endpoint (ssr_serve.go). No switch of its own: nothing calls it unless the Node app
 	// opts in, and the app's flag is the kill switch.
