@@ -2,6 +2,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { readFileSync } from 'fs';
 import path from 'path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 import { installFakeCacheRedis } from '~/__tests__/mocks/fake-cache-redis';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { CacheTTL } from '~/server/common/constants';
@@ -311,6 +312,31 @@ describe('getProfileFolderHandler', () => {
       ctx,
     });
     expect(folder.counts).toEqual({ Model: 0, Image: 1, Article: 0, total: 1 });
+  });
+
+  it("holds a signed-out viewer's requested level to the domain cap on the folder list", async () => {
+    const { getProfileFoldersHandler } = await import(
+      '~/server/controllers/profile-folders.controller'
+    );
+    await item(1, 'imageId');
+    await item(2, 'imageId');
+    await pg.exec(`UPDATE "Image" SET "nsfwLevel" = ${NsfwLevel.X} WHERE id = 2`);
+    dbMock.dbRead.collection.findMany.mockResolvedValue([
+      { id: FOLDER, name: 'f', description: null, read: 'Public' },
+    ] as never);
+    dbMock.dbRead.userProfile.findUnique.mockResolvedValue({ folderRows: null } as never);
+    const ctx = {
+      user: undefined,
+      features: { canViewNsfw: true, isGreen: false },
+      req: { headers: { host: 'civitai.red' } },
+    } as unknown as Parameters<typeof getProfileFoldersHandler>[0]['ctx'];
+    const { rows } = await getProfileFoldersHandler({
+      input: { userId: OWNER, browsingLevel: allBrowsingLevelsFlag },
+      ctx,
+    });
+    const [card] = rows.flatMap((row) => row.folders);
+    expect(card.counts).toEqual({ Model: 0, Image: 1, Article: 0, total: 1 });
+    expect(card.preview).toEqual([{ type: 'Image', id: 1 }]);
   });
 });
 

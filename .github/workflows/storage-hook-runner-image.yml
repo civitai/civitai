@@ -117,7 +117,7 @@ jobs:
           echo "$out" | tail -20
           echo "exit: $rc"
           [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] || exit 1
-          grep -q 'RUNNER_MODE must be check or remix' <<<"$out"
+          grep -q 'RUNNER_MODE must be check, remix or read' <<<"$out"
 
       # Run as the pod does: read-only root filesystem, uid/gid 1001, no capabilities, no
       # privilege escalation, a 2-CPU quota, and NO network (--network none: the pod's policy
@@ -128,10 +128,13 @@ jobs:
       - name: Serves under the deployment's security context, with no network
         run: |
           set -euo pipefail
-          for mode in check remix; do
+          for mode in check remix read; do
             echo "::group::RUNNER_MODE=$mode"
-            if [ "$mode" = check ]; then served=/v1/check other=/v1/remix/replay
-            else served=/v1/remix/replay other=/v1/check; fi
+            case "$mode" in
+              check) served=/v1/check other=/v1/remix/replay ;;
+              remix) served=/v1/remix/replay other=/v1/check ;;
+              read) served=/v1/read other=/v1/check ;;
+            esac
             secret=$(openssl rand -hex 32)
             docker run -d --name shr --read-only --user 1001:1001 --cap-drop ALL \
               --security-opt no-new-privileges --cpus 2 --network none \

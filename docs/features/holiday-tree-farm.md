@@ -57,6 +57,26 @@ CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
 | `treeFarm2026Line`  | off (dark) | The line job, tree generation, the line read and the tree lookup in sticker placement. Off stops all spend, and nothing reads `EventTree`. |
 | `treeFarm2026Notes` | on         | Ornament notes.                                                                                                                            |
 
+## Community goal milestones
+
+A ladder of claimable cosmetics (`TREE_FARM_MILESTONES` in `boards.service.ts`), unlocked in order as
+trees ship. Players see only the opened rungs and the next one. Later rungs, including their targets
+and rewards, never leave the server. Each target after the first is picked when the rung before it
+unlocks, and lives in the `KeyValue` row `treefarm2026:milestone-targets`. The first rung defaults to
+50. The `tree-farm-boards` job opens a reached rung every 2 minutes once `treeFarm2026` is public.
+
+To set the next target, a moderator calls `treeFarm.setMilestoneTarget` with
+`{ "rung": "<rung id>", "at": <trees> }`, for example through `/api/trpc` with a full-scope token. It
+refuses:
+
+- any rung but the next unopened one;
+- a target not above the last target set;
+- a target at or below the live trees-shipped count, which would open the rung on the next run,
+  unless `allowImmediateOpen: true` is passed.
+
+The rung ids, in order, are the `id`s in `TREE_FARM_MILESTONES`. Each set is logged to Axiom as
+`tree-farm-target-set`, and each opening as `tree-farm-rung-opened`.
+
 ## Launch
 
 1. Apply the `EventTree` migration by hand to each writable environment before the code merges (dry
