@@ -90,9 +90,6 @@ type ListPorts struct {
 	OwnList bool
 }
 
-// stubOff keeps the red-first commit's ports off (removed by the wiring commit).
-const stubOff = false
-
 // lifts reports whether the unported key key is read under p.
 func (p ListPorts) lifts(key string) bool {
 	switch key {
@@ -105,11 +102,11 @@ func (p ListPorts) lifts(key string) bool {
 	case "supportsGeneration":
 		return p.SupportsGeneration
 	case "hidePaid", "onSale", "checkpointType", "fileFormats", "modelVersionIds", "rating":
-		return p.Filters && stubOff // STUB: today's hand-back (red-first commit)
+		return p.Filters
 	case "availability":
-		return p.Availability && stubOff // STUB
+		return p.Availability
 	case "user":
-		return p.User && stubOff // STUB
+		return p.User
 	}
 	return false
 }
