@@ -81,8 +81,8 @@ describe('ShowcaseItemsInput on a phone', () => {
   test('dragging a grip reorders; the same drag from the tile body does not', async () => {
     const onChange = vi.fn();
     const items = [
-      { entityType: 'Model', entityId: 1 },
-      { entityType: 'Model', entityId: 2 },
+      { entityType: 'Model' as const, entityId: 1 },
+      { entityType: 'Model' as const, entityId: 2 },
     ];
     await renderAtViewport(
       <ShowcaseItemsInput value={items} onChange={onChange} />,
