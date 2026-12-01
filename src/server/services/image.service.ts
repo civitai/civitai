@@ -118,6 +118,8 @@ import {
   PRIOR_BLOCKED_FOR_KEY,
   PRIOR_INGESTION_KEY,
   PRIOR_NEEDS_REVIEW_KEY,
+  PRIOR_NSFW_LEVEL_KEY,
+  PRIOR_NSFW_LOCKED_KEY,
 } from '~/server/utils/image-removal-mode';
 import {
   assertImageVisibleToViewer,
@@ -6930,6 +6932,47 @@ async function afterImageNsfwLevelSet({
   await trackModActivity(userId, { entityType: 'image', entityId: id, activity });
 }
 
+/** On `Image i`: unlocked, or locked by an earlier Knights vote. A moderator's lock is not a vote's. */
+const notModeratorLockedSql = Prisma.sql`(
+  NOT i."nsfwLevelLocked"
+  OR COALESCE(i."metadata"->>'nsfwLevelReason', '') = ${KNIGHTS_VOTE_NSFW_LEVEL_REASON}
+)`;
+
+/**
+ * A Knights consensus's level write, refused in the statement itself (0 rows) for a loosening of a
+ * withheld image, a block marker (unless re-blocking), or a moderator's lock. The reason lands with
+ * the lock, so no moderator rating can fall between them.
+ */
+function writeKnightsConsensusLevel({
+  id,
+  nsfwLevel,
+  reblock,
+}: {
+  id: number;
+  nsfwLevel: number;
+  reblock: boolean;
+}) {
+  return dbWrite.$executeRaw`
+    UPDATE "Image" i
+    SET "nsfwLevel" = ${nsfwLevel},
+        "nsfwLevelLocked" = TRUE,
+        "metadata" = COALESCE(i."metadata", '{}'::jsonb)
+          || jsonb_build_object('nsfwLevelReason', ${KNIGHTS_VOTE_NSFW_LEVEL_REASON}::text)
+          -- ratingRecordedUnderGrace on the row as written
+          || CASE WHEN i."metadata"->>${PRIOR_INGESTION_KEY}::text IS NULL THEN '{}'::jsonb
+             ELSE jsonb_build_object(${PRIOR_NSFW_LEVEL_KEY}::text, ${nsfwLevel}::int,
+               ${PRIOR_NSFW_LOCKED_KEY}::text, TRUE) END,
+        "updatedAt" = NOW()
+    WHERE i.id = ${id}
+      AND NOT (
+        ${Prisma.raw(loosensImageLevelSql(nsfwLevel, 'i."nsfwLevel"'))}
+        AND ${Prisma.raw(moderatorWithheldSql('i', { csamReview: false }))}
+      )
+      AND (${reblock} OR NOT ${hasBlockMarkerSql('i')})
+      AND ${notModeratorLockedSql}
+  `;
+}
+
 const BLOCKED_RATING_REFUSED = 'This image is blocked: lift the block before rating it.';
 
 export async function updateImageNsfwLevel({
@@ -6965,12 +7008,6 @@ export async function updateImageNsfwLevel({
       await assertMayLoosenImages([id], { csamReview });
 
     const metadata = (image.metadata as ImageMetadata) ?? undefined;
-    if (activity === 'setNsfwLevelKono' && !reason) reason = KNIGHTS_VOTE_NSFW_LEVEL_REASON;
-    const updatedMetadata = {
-      ...metadata,
-      nsfwLevelReason: reason ?? null,
-      ...ratingRecordedUnderGrace(metadata, nsfwLevel),
-    };
 
     // A blocked image keeps its Blocked level until a lift; rating it Blocked again is allowed. The
     // write decides on the row itself; the read above only names the skip in the log.
@@ -6986,30 +7023,29 @@ export async function updateImageNsfwLevel({
       return image.nsfwLevel;
     };
     if (kono) {
-      // The write itself refuses a consensus that loosens a withheld image, as the webhook's does,
-      // and skips a blocked one rather than throwing.
-      const written = await dbWrite.$executeRaw`
-        UPDATE "Image" i SET "nsfwLevel" = ${nsfwLevel}, "nsfwLevelLocked" = TRUE
-        WHERE i.id = ${id}
-          AND NOT (
-            ${Prisma.raw(loosensImageLevelSql(nsfwLevel, 'i."nsfwLevel"'))}
-            AND ${Prisma.raw(moderatorWithheldSql('i', { csamReview: false }))}
-          )
-          AND (${reblock} OR NOT ${hasBlockMarkerSql('i')})
-      `;
-      if (!written) return !reblock && hasBlockMarker(image) ? skippedBlocked() : image.nsfwLevel;
-    }
-    try {
-      await dbWrite.image.update({
-        where: { ...(kono || reblock ? {} : noBlockMarkerWhere()), id },
-        data: kono
-          ? { metadata: updatedMetadata }
-          : { nsfwLevel, nsfwLevelLocked: true, metadata: updatedMetadata },
-      });
-    } catch (error) {
-      if (kono || !isPrismaRecordNotFound(error)) throw error;
-      if (skipBlocked) return skippedBlocked();
-      throw throwBadRequestError(BLOCKED_RATING_REFUSED);
+      const written = await writeKnightsConsensusLevel({ id, nsfwLevel, reblock });
+      // A blocked image is skipped rather than thrown on; undefined for any other refusal, or a
+      // row that is gone.
+      if (!written) return !reblock && hasBlockMarker(image) ? skippedBlocked() : undefined;
+    } else {
+      try {
+        await dbWrite.image.update({
+          where: { ...(reblock ? {} : noBlockMarkerWhere()), id },
+          data: {
+            nsfwLevel,
+            nsfwLevelLocked: true,
+            metadata: {
+              ...metadata,
+              nsfwLevelReason: reason ?? null,
+              ...ratingRecordedUnderGrace(metadata, nsfwLevel),
+            },
+          },
+        });
+      } catch (error) {
+        if (!isPrismaRecordNotFound(error)) throw error;
+        if (skipBlocked) return skippedBlocked();
+        throw throwBadRequestError(BLOCKED_RATING_REFUSED);
+      }
     }
     await afterImageNsfwLevelSet({
       id,
@@ -7170,10 +7206,7 @@ export async function setImageNsfwLevelFromKnights({
         "updatedAt" = NOW()
     WHERE i."id" = ${id}
       AND NOT ${hasBlockMarkerSql('i')}
-      AND (
-        NOT i."nsfwLevelLocked"
-        OR COALESCE(i."metadata"->>'nsfwLevelReason', '') = ${KNIGHTS_VOTE_NSFW_LEVEL_REASON}
-      )
+      AND ${notModeratorLockedSql}
       AND NOT (
         ${Prisma.raw(loosensImageLevelSql(nsfwLevel, 'i."nsfwLevel"'))}
         AND ${Prisma.raw(moderatorWithheldSql('i', { csamReview: false }))}
