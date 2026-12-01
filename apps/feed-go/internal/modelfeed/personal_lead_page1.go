@@ -209,12 +209,14 @@ func personalLeadFirstPage(ctx context.Context, d *Deps, req Request, level int)
 	}
 	if out.err != nil && d.Config.ServePersonalLeadFailed && ctx.Err() == nil {
 		// computePersonalLead threw: `.catch(…) => 'failed'`, then `return [];` before the write. A
-		// database error here, or a follow list whose fill failed (getUserFollows' lookup threw).
+		// database error here, or a follow list whose replica fill failed (`user-follows-miss-failed`:
+		// userFollowsCache's lookupFn threw). A plain `user-follows-miss` (no fill ran: misses not
+		// computed) is one Node fills and serves a lead for, so it still hands back.
 		switch fallback.Reason(out.err) {
 		case "":
 			d.observePersonalLead("compute-failed")
 			return []int{}, nil
-		case "user-follows-miss":
+		case "user-follows-miss-failed":
 			d.observePersonalLead("follows-miss")
 			return []int{}, nil
 		}

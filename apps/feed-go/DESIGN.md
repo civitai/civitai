@@ -3339,9 +3339,9 @@ deleted, the candidate list is written only by the `model-feed-cache-writers` jo
   it does: a per-viewer lead read the cache guard cannot answer (`'unavailable'`) is no lead on page 1
   (nothing computed or written) and no exclusion on a later page; a page 1 compute that throws
   (`.catch(…) => 'failed'`: a database error in the stake, follows or hidden fill, or a follow list whose
-  fill failed, `user-follows-miss`) is no lead with nothing written. A follow-list miss is first filled
-  from the replica as `userFollowsCache`'s lookup does (`FEED_GO_COMPUTE_MISSES`); only a failed fill
-  reaches this. Shape mismatches and a cancelled request still hand back.
+  fill failed, `user-follows-miss-failed`) is no lead with nothing written. A follow-list miss is first
+  filled from the replica as `userFollowsCache`'s lookup does (`FEED_GO_COMPUTE_MISSES`); a plain
+  `user-follows-miss` (no fill ran) still hands back, as Node would fill it and serve a lead. Shape mismatches and a cancelled request still hand back.
 
 All three count each case in `feed_go_personal_lead_miss_total{feed_endpoint,case}` (`candidates-stale`,
 `candidates-missing`, `candidates-unavailable`, `hidden-filled`, `compute-failed`, `follows-miss`,

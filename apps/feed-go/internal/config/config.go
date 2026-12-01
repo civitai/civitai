@@ -174,7 +174,7 @@ type Config struct {
 	GetAllServePersonalLeadHiddenMiss bool
 	// GetAllServePersonalLeadFailed is FEED_GO_GETALL_SERVE_PERSONAL_LEAD_FAILED (default off): a flagged
 	// viewer's lead read that fails is no lead (page 1) / no exclusion (later pages), and a page 1 lead
-	// compute that fails (a database error, a follow list whose fill failed) is no lead with nothing
+	// compute that fails (a database error, a follow list whose replica fill failed) is no lead with nothing
 	// written, as getPersonalLeadModelIds answers them, instead of the hand-back.
 	GetAllServePersonalLeadFailed bool
 	// GetAllServeInputPoiMinorOnly is FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY (default off): compute a
@@ -1112,14 +1112,14 @@ func env(k, def string) string {
 	return def
 }
 
-// primaryWrites are the caches of w whose lookups read the primary (hydrate.PrimaryCaches), for the
-// missing-DATABASE_URL error.
 // OpensPrimary reports whether feed-go opens its primary pool (DATABASE_URL): only for the
 // written-back miss lookups that read the primary, which run only with the misses computed.
 func (c *Config) OpensPrimary() bool {
 	return c.ComputeMisses && c.CacheWriteBack.NeedsPrimary()
 }
 
+// primaryWrites are the caches of w whose lookups read the primary (hydrate.PrimaryCaches), for the
+// missing-DATABASE_URL error.
 func primaryWrites(w hydrate.WriteSet) []string {
 	out := make([]string, 0, len(hydrate.PrimaryCaches))
 	for _, c := range hydrate.PrimaryCaches {

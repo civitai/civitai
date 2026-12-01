@@ -224,12 +224,13 @@ func TestPersonalLeadHiddenMissFilled(t *testing.T) {
 	}
 }
 
-// followsMiss is leadSources whose follow-list fill failed (hydrate.Sources.UserFollows' fallback).
-type followsMiss struct{ *fakeLeadSources }
-
-func (f followsMiss) Follows(context.Context, int) ([]int, error) {
-	return nil, fallback.Safef("user-follows-miss", "1 id")
+// followsErr is leadSources whose follow-list read answers err (hydrate.Sources.UserFollows' fallbacks).
+type followsErr struct {
+	*fakeLeadSources
+	err error
 }
+
+func (f followsErr) Follows(context.Context, int) ([]int, error) { return nil, f.err }
 
 // FEED_GO_GETALL_SERVE_PERSONAL_LEAD_FAILED (Config.ServePersonalLeadFailed), page 1:
 // getPersonalLeadModelIds' `compute(…).catch(() => 'failed')` then `if (result === 'failed' …) return [];`
@@ -255,8 +256,9 @@ func TestServePersonalLeadPage1Failed(t *testing.T) {
 			s.stakeErr = errors.New("pg: connection reset")
 			return s
 		}, false, ReasonPersonalLeadFailed, "compute-failed"},
-		{"a follow-list fill that failed", func() PersonalLeadSources { return followsMiss{leadSources()} }, false,
-			"user-follows-miss", "follows-miss"},
+		{"a follow-list replica fill that failed", func() PersonalLeadSources {
+			return followsErr{leadSources(), fallback.Wrap("user-follows-miss-failed", errors.New("pg: timeout"))}
+		}, false, "user-follows-miss-failed", "follows-miss"},
 		{"a lead read the cache could not answer", func() PersonalLeadSources { return leadSources() }, true,
 			ReasonPersonalLeadReadFailed, "lead-unavailable"},
 	} {
@@ -327,5 +329,45 @@ func TestServePersonalLeadCursorReadFailed(t *testing.T) {
 	e.deps.Config.ServePersonalLeadFailed = true
 	if _, err := serveLead(e, leadCursorInput()); fallback.Reason(err) != ReasonPersonalLeadUndecodable {
 		t.Fatalf("undecodable, on: %v, want %q", err, ReasonPersonalLeadUndecodable)
+	}
+}
+
+// With the switch on, only Node's own failures are answered: a plain user-follows-miss (no fill ran:
+// Node fills it and serves a lead), a hidden-preferences hand-back and a follow-list shape mismatch
+// still hand back, counting nothing; so does a compute error on a cancelled request.
+func TestServePersonalLeadPage1FailedOnlyNodesFailures(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		src  PersonalLeadSources
+		ctx  func() context.Context
+		want string
+	}{
+		{"a follow list no fill ran for", followsErr{leadSources(), fallback.Safef("user-follows-miss", "1 id")}, nil, "user-follows-miss"},
+		{"a follow list in another shape", followsErr{leadSources(), fallback.Safef("user-follows-shape", "follows")}, nil, "user-follows-shape"},
+		{"a hidden-preferences hand-back", func() PersonalLeadSources {
+			s := leadSources()
+			s.hiddenErr = fallback.Safef(ReasonPersonalLeadHidden, "shape")
+			return s
+		}(), nil, ReasonPersonalLeadHidden},
+	} {
+		e, _ := page1Env(c.src)
+		var seen []string
+		e.deps.Config.ServePersonalLeadFailed = true
+		e.deps.ObservePersonalLead = func(m string) { seen = append(seen, m) }
+		if _, err := servePage1(e, leadPage1Input(), false); fallback.Reason(err) != c.want || len(seen) != 0 {
+			t.Errorf("%s: %v (%q) observed %v, want %q and nothing counted", c.name, err, fallback.Reason(err), seen, c.want)
+		}
+	}
+	// A cancelled request is not read as Node's failure: the lead read error is not answered.
+	e, cache := page1Env(leadSources())
+	var seen []string
+	e.deps.Config.ServePersonalLeadFailed = true
+	e.deps.ObservePersonalLead = func(m string) { seen = append(seen, m) }
+	cache.Err = errors.New("redis: i/o timeout")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := Serve(ctx, e.deps, Request{Input: leadPage1Input(), Viewer: &Viewer{ID: leadViewerID}, PersonalLeadFirstPage: true})
+	if fallback.Reason(err) == "" && err == nil || len(seen) != 0 {
+		t.Fatalf("cancelled: %v observed %v, want a hand-back and nothing counted", err, seen)
 	}
 }
