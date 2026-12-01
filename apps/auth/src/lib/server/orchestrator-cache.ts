@@ -5,8 +5,9 @@ import { logToAxiom } from '$lib/server/axiom';
 // The two orchestrator cache invalidations the hub makes, the same calls the main app makes when a
 // user disconnects an app or changes its Buzz limit (src/server/services/orchestrator/civitai.ts and
 // src/server/http/orchestrator/api-key-spend.ts). Best-effort: never throws, and a failure is logged.
-// Unconfigured (no ORCHESTRATOR_ENDPOINT, or neither the ORCHESTRATOR_CLIENT_ID/SECRET service client nor
-// ORCHESTRATOR_ACCESS_TOKEN), each is a logged no-op and the orchestrator's caches simply age out.
+// With no credential (see systemOrchestratorCredential, which also refuses a service client whose
+// ORCHESTRATOR_ENDPOINT is not the orchestration origin), each is a logged no-op and the orchestrator's
+// caches simply age out.
 
 const TIMEOUT_MS = 5_000;
 
