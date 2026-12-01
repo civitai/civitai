@@ -2,6 +2,10 @@ package server
 
 import (
 	"net/http"
+
+	"github.com/civitai/civitai/apps/feed-go/internal/auth"
+	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
+	"github.com/civitai/civitai/apps/feed-go/internal/v1models"
 )
 
 // An API key with no ApiKey row on the public v1 routes (FEED_GO_V1_ANSWER_UNKNOWN_KEY; DESIGN.md
@@ -51,8 +55,19 @@ var V1UnknownKeyOutcomes = []string{V1UnknownKeySignedOut, V1UnknownKeyCookie, V
 // The key came from the `?token=` value exactly when readRequestBearerToken skips the header
 // (auth.NoAuthorization: no Authorization line, or one empty line); `[id]` never reads a `?token=`, so
 // an unknown key there always came from the header.
-func (s *Server) answerUnknownKey(_ string, _ *http.Request, err error) error {
-	// PROBE: the pre-change behaviour (every unknown key handed back, nothing counted), so CI shows
-	// which new tests are red without the change. Replaced by the real decision in the next commit.
-	return err
+func (s *Server) answerUnknownKey(endpoint string, r *http.Request, err error) error {
+	if !auth.UnknownKey(err) {
+		return err
+	}
+	outcome, out := V1UnknownKeySignedOut, error(nil)
+	switch {
+	case !s.V1AnswerUnknownKey:
+		outcome, out = V1UnknownKeyOff, err
+	case endpoint != EndpointV1ModelsID && auth.NoAuthorization(r) && v1models.HasSessionCookie(r.Header):
+		outcome, out = V1UnknownKeyCookie, fallback.New("v1-unknown-key-cookie")
+	}
+	if s.Metrics != nil && s.Metrics.V1UnknownKey != nil {
+		s.Metrics.V1UnknownKey.WithLabelValues(endpoint, outcome).Inc()
+	}
+	return out
 }

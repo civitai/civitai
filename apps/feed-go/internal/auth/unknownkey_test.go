@@ -46,15 +46,15 @@ func TestUnknownKeyMarksOnlyTheNoRowFill(t *testing.T) {
 		unknown bool
 		reasons map[string]string // reader -> the fallback reason it returns (absent: not pinned here)
 	}{
-		{"no row", keyRows(), true, map[string]string{
+		{"no row", keyRows(), true, map[string]string{ //nolint:gosec // G101: fallback reason labels, not credentials
 			"[id] header": "bearer-key-unknown", "list header": "bearer-key-unknown", "list ?token=": "bearer-key-unknown",
 			"images header": "bearer-key-unknown", "images ?token=": "v1-images-query-token-miss",
 		}},
-		{"a failed read", &testkit.DB{}, false, map[string]string{
+		{"a failed read", &testkit.DB{}, false, map[string]string{ //nolint:gosec // G101: fallback reason labels, not credentials
 			"[id] header": "bearer-key-miss-failed", "list header": "bearer-key-miss-failed", "list ?token=": "bearer-key-miss-failed",
 			"images header": "bearer-key-miss-failed", "images ?token=": "v1-images-query-token-miss",
 		}},
-		{"never read (no primary)", nil, false, map[string]string{
+		{"never read (no primary)", nil, false, map[string]string{ //nolint:gosec // G101: fallback reason labels, not credentials
 			"[id] header": "bearer-key-cache-miss", "list header": "bearer-key-cache-miss", "list ?token=": "bearer-key-cache-miss",
 			"images header": "bearer-key-cache-miss", "images ?token=": "v1-images-query-token-miss",
 		}},
