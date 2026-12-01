@@ -43,7 +43,7 @@ export const FEED_GO_SHADOW_OUTCOMES = [
   // response can echo it (`metadata.nextPage` keeps `?token=`), and feed-go falls back on any
   // credential anyway. Counted so that share of the traffic is still visible.
   'skipped_credential',
-  // A corpus-only sample (FEED_GO_SHADOW_CORPUS_ONLY_RATE; v1-models-id only): a credentialed
+  // A corpus-only sample (FEED_GO_SHADOW_CORPUS_ONLY_RATE; infinite only): a credentialed
   // request posted with the credential taken out, for feed-go's eval capture only, and feed-go
   // answered 2xx. Its other ends are the shared outcomes above (dropped_*, rejected, timeout, error).
   'corpus_only',
@@ -58,7 +58,6 @@ export const FEED_GO_SHADOW_ENDPOINTS = [
   'infinite',
   'model-getall',
   'v1-models',
-  'v1-models-id',
   'model-associated',
   'site-search',
 ] as const;
@@ -76,8 +75,8 @@ const feedGoShadowCounter = registerInstrumentationMetric(
         '(as-posts: image.getImagesAsPostsInfinite, flag feed-go-shadow; v1-images: GET ' +
         '/api/v1/images, flag feed-go-shadow-v1-images; infinite: image.getInfinite, flag ' +
         'feed-go-shadow-infinite; model-getall: model.getAll, flag feed-go-shadow-model-getall; ' +
-        'v1-models / v1-models-id: GET /api/v1/models and /api/v1/models/[id], flag ' +
-        'feed-go-shadow-v1-models; model-associated: model.getAssociatedResourcesCardData, flag ' +
+        'v1-models: GET /api/v1/models, flag feed-go-shadow-v1-models; model-associated: ' +
+        'model.getAssociatedResourcesCardData, flag ' +
         'feed-go-shadow-model-associated; site-search: POST /api/search/*, flag ' +
         'feed-go-shadow-site-search). Only sampled requests are counted ' +
         '(FEED_GO_SHADOW_URL set, FEED_GO_SHADOW_SAMPLE_RATE > 0).',

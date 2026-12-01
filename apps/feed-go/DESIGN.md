@@ -4001,6 +4001,10 @@ The public model API: `src/pages/api/v1/models/index.ts` (a `MixedAuthEndpoint`)
 
 ### 16.4 The Node sampler (flag `feed-go-shadow-v1-models`, default OFF)
 
+**Historical for `[id]`:** the Node implementation of `GET /api/v1/models/[id]` is deleted (§20.7), and
+its sample with it (its credential descriptions, `FEED_GO_SHADOW_V1_MODELS_CREDENTIALS`, and its REST
+corpus-only samples). What follows still holds for the list, and describes `[id]`'s sample as it ran.
+
 One flag for both routes, sampled through the REST sampler of §13.4 (`beginFeedGoShadowV1Models`,
 `captureFeedGoShadowRest`), with its own per-second bucket per route and the shared rate and
 in-flight cap. A request with an API credential is counted (`skipped_credential`) and never sent,
@@ -6034,3 +6038,54 @@ Node implementation.
 
 **Counted as public traffic.** A forwarded request is a public request here: it is counted under
 `mode="serve"` like any other (its `trpc_entry` is `node-path`, as it carries no rewritten path).
+
+### 20.7 Deleted: `GET /api/v1/models/[id]` (`v1-models-id`)
+
+The Node app's implementation of the public single-model route is deleted: its builder
+(`buildPublicModelResponse`), its origin response cache read and write (`fetchModelResponseCached`),
+its Training Data listing step (`withListableTrainingData`), its shadow sample and its per-request
+`publishTrainingDataRulesLive()` call. The route keeps its wrappers (`withBlockScope` over
+`PublicEndpoint`: the block-app CORS and block-token refusals, the request metrics, the CORS preflight,
+Vary, the default cache headers) and the id's 400 (its zod schema, which reads no database), and
+answers everything else through the app's REST forwarder (`src/pages/api/v1/models/[id].ts`), so the
+app's middleware (the region policy, the `/api/v1` cache headers) still runs first. The list
+(`GET /api/v1/models`) is not deleted here: it shares the model service code (`getModelsWithVersions`,
+`getModelsRaw`), the `feed-go-shadow-v1-models` flag and the serve-parity upstream with `[id]`, and has
+its own deletion change. With `[id]` went:
+
+- the app's shadow sample of it (`beginFeedGoShadowV1Models` samples the list only; the credential
+  descriptions of §16.10 and `FEED_GO_SHADOW_V1_MODELS_CREDENTIALS` are gone, and the app sends no REST
+  corpus-only sample, §19.6 T4: `image.getInfinite` is the one endpoint it still sends them for), and
+  this service's shadow endpoint for it (`/internal/shadow/api/v1/models/id` is no longer mounted;
+  `ShadowV1ModelsIDHandler` stays, the golden and port tests drive it with Node's recorded answers);
+- its serve-side parity replay (§7.2: `ParityEndpoints`), including the `?token=` replay of §16.10.
+  The list is still replayed through the same `V1Upstream` (`FEED_GO_V1_FALLBACK_URL`).
+  `parityReplaysCredential`'s `[id]` classes and `parityReplaysQueryToken` stay, unreached;
+- the eval harness's replay of its cases (`internal/evalharness`: `node-deleted`, not replayable). It was
+  the corpus's only REST endpoint; the harness's REST path stays, driven by its unit tests;
+- the Node golden run of the `[id]` fixtures (`src/server/__tests__/feed-go-v1-models.golden.test.ts`
+  now runs the list's only). This service's golden tests still run every fixture, which for `[id]` are
+  now a frozen record of Node's answers.
+
+A `?token=` is forwarded as received, not as `Authorization: Bearer`
+(`FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES` does not list `v1-models-id`): Node's handler never read it as
+a credential (only `PublicEndpoint`'s Vary did), and this route answers it as any caller's while
+`FEED_GO_V1_BEARER_AUTH` is on (§16.10, row 3), which must stay on; converting it would make this route
+look the token up as an API key. A block JWT (any bearer holding `.`) is verified by the app's
+`withBlockScope` first, then forwarded with the same Authorization header, where this route falls back
+(`v1-models-block-token`): with hand-back off that is this service's 503, a deterministic fallback the
+deletion lists.
+
+The deploy lists `v1-models-id` in `FEED_GO_HANDBACK_OFF` (keeping `FEED_GO_V1_FALLBACK_URL` set: the list
+shares it, and `/api/v1/models/com-face` is still handed back through it, `nodeKeptPath`). The keys the
+deleted implementation wrote or rebuilt on a miss keep a Node writer on a surviving path
+(`getModelsWithVersions`, through `runModelSearch` for the list, `/api/v1/blocks/models` and
+`/api/v1/blocks/tools`), or are written by this service itself (`FEED_GO_CACHE_WRITEBACK`), except the
+origin response cache (`packed:caches:public-model-response:v2:<id>:<level>`): its only writer was the
+deleted handler, so it keeps none, and this service, which reads it and never writes it
+(`FEED_GO_MODEL_RESPONSE_CACHE`), builds every miss itself: no fallback, only the build an entry used to
+spare. The Training Data rule-set hash (`feed-go:training-data-rules-live`, §16.8) is written by the list
+on every request, and by the scheduled rule-set writer once that ships; `[id]`'s deletion must not merge
+before that writer is live, since the list's deletion removes its call. The keys whose writer this
+deletion changes are pinned in `src/server/__tests__/v1-models-id-node-deleted.ledger.test.ts`. Every
+fallback of §16.2 and §16.10 on `[id]` is a 503 with hand-back off.

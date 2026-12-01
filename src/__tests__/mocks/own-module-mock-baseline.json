@@ -3239,8 +3239,6 @@
   "src/tests/api/v1/model-versions/private-visibility.test.ts": 9,
   "src/tests/api/v1/model-versions/showcase-exclusions.test.ts": 10,
   "src/tests/api/v1/models/com-face.test.ts": 4,
-  "src/tests/api/v1/models/id-file-download-url.test.ts": 11,
-  "src/tests/api/v1/models/id-origin-cache.test.ts": 11,
   "src/tests/api/v1/models/id-overflow-validation.test.ts": 12,
   "src/tests/api/v1/models/index-feed-go-shadow.test.ts": 6,
   "src/tests/api/v1/models/index-refactor.test.ts": 6,

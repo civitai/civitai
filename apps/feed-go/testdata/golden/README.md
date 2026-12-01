@@ -147,6 +147,11 @@ model statement) to equal what that code produces. A new fixture starts with `ex
 that test fails with `GOLDEN-ACTUAL <file> <json>`, the real answer, which is copied into the fixture.
 `internal/v1models/golden_test.go` then requires the same bytes and statement from Go.
 
+The `[id]` route's Node implementation (`GET /api/v1/models/[id]`) is deleted (DESIGN.md §20.7): the
+Node test runs only the list's fixtures (path `/api/v1/models`) and their header cases. The `[id]`
+fixtures and their header cases are a frozen record of Node's answers, still required from Go; a new
+`[id]` fixture has no Node answer to take, so its expectation cannot be set this way any more.
+
 ```bash
 GOLDEN_NODE_MODULES=<clone>/node_modules node apps/feed-go/testdata/golden/gen-v1-models.mjs
 ```

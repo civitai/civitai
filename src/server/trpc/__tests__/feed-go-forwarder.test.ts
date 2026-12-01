@@ -532,7 +532,11 @@ describe('serveRest', () => {
       expect([...FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES]).toEqual([]);
     });
 
+    // [id]'s Node handler never read `?token=` as a credential (only PublicEndpoint's Vary did), and
+    // its Go route decides it the same way with FEED_GO_V1_BEARER_AUTH on (an answer for any caller).
+    // Converting it to a bearer would make the Go route look the token up as an API key instead.
     it('passes v1-models-id ?token= through unchanged, adding no Authorization (default opt-in set)', async () => {
+      expect(FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES.has('v1-models-id')).toBe(false);
       const { call } = await forwarded(
         '/api/v1/models/42?token=abc123',
         {},

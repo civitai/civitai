@@ -5,8 +5,11 @@ import {
   sfwBrowsingLevelsFlag,
 } from '~/shared/constants/browsingLevel.constants';
 
-// Public-response cache (origin-side cache for GET /api/v1/models/[id]) toggle —
-// only populated on Datapacket (see PUBLIC_MODEL_RESPONSE_TTL in the handler).
+// Public-response cache (origin-side cache for GET /api/v1/models/[id]) toggle — only ever
+// populated on Datapacket. Its one writer was that route's Node handler, deleted: the Go feed service
+// reads the key (FEED_GO_MODEL_RESPONSE_CACHE) and builds every miss itself, never writing it. The
+// bust stays while the Go service reads the key, so an entry written before the deletion is still
+// dropped on a model change.
 const publicModelResponseCacheEnabled = () => env.IS_DATAPACKET;
 
 export function publicModelResponseKey(

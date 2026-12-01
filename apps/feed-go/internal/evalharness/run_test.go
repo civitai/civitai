@@ -209,6 +209,7 @@ func (a *arms) goArm(w http.ResponseWriter, r *http.Request) {
 }
 
 func TestRunEveryVerdict(t *testing.T) {
+	liftNodeDeleted(t) // the corpus's REST cases are `[id]`'s (request_test.go)
 	path := writeAccounts(t, nil, RoleFiltered)
 	accounts, err := LoadAccounts(path, time.Now(), &bytes.Buffer{})
 	if err != nil {
@@ -332,6 +333,7 @@ func withCredential(c Case, credential string) Case {
 }
 
 func TestRunStopsAtMaxCases(t *testing.T) {
+	liftNodeDeleted(t) // the corpus's REST cases are `[id]`'s (request_test.go)
 	soon := time.Now().Add(2 * 24 * time.Hour).UTC().Truncate(time.Second)
 	accounts, err := LoadAccounts(writeAccounts(t, map[string]string{RoleMature: fakeJWT(t, soon.Unix())}, ""), time.Now(), &bytes.Buffer{})
 	if err != nil {
@@ -403,6 +405,7 @@ func TestCallSeparatesCancelFromTimeout(t *testing.T) {
 // TestRunCancelledMidCase: a case in flight when the run is cancelled is infra_miss `canceled`, not a
 // Go timeout (the per-call timeout here is far longer than the test).
 func TestRunCancelledMidCase(t *testing.T) {
+	liftNodeDeleted(t) // the corpus's REST cases are `[id]`'s (request_test.go)
 	accounts, err := LoadAccounts(writeAccounts(t, nil, ""), time.Now(), &bytes.Buffer{})
 	if err != nil {
 		t.Fatal(err)
