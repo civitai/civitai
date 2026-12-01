@@ -796,11 +796,11 @@ describe('on for whom: older accounts opt in, newer accounts opt out', () => {
   // Literal, not imported: these are what is stored, so a change to either is a data change.
   const OPT_IN = 'missed-notification-digest-opt-in';
   const OPT_OUT = 'missed-notification-digest';
-  // The cutoff is 2026-12-01 00:00:00 UTC. User 1 (unseen notifications, a start floor a pass ago)
+  // The cutoff is 2026-12-01 01:00:00 UTC. User 1 (unseen notifications, a start floor a pass ago)
   // is the subject; nine is always emailed and is the control that the run sent at all.
   const BEFORE = '2025-06-14 08:00:00';
-  const JUST_BEFORE = '2026-11-30 23:59:59.999';
-  const AT_CUTOFF = '2026-12-01 00:00:00';
+  const JUST_BEFORE = '2026-12-01 00:59:59.999';
+  const AT_CUTOFF = '2026-12-01 01:00:00';
   const AFTER = '2027-02-03 17:45:00';
 
   const createdAt = (at: string) =>

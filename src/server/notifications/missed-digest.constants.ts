@@ -22,7 +22,7 @@ export const MISSED_DIGEST_DISPLAY_NAME = 'Weekly email of notifications you mis
  * before it get it only if they opt in. Fixed, not "deploy time": it must be at or before the deploy
  * that ships it, and an account created between the two just gets the default-on behaviour.
  */
-export const MISSED_DIGEST_DEFAULT_ON_FROM = new Date('2026-12-01T00:00:00.000Z');
+export const MISSED_DIGEST_DEFAULT_ON_FROM = new Date('2026-12-01T01:00:00.000Z');
 
 export type MissedDigestState = {
   /** `User.createdAt`. */
