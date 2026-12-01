@@ -3507,6 +3507,33 @@ describe('heldUrlSql parity with loadFacts', () => {
       },
     ],
     [
+      'a photo-real-underage version unpublish',
+      true,
+      async () => {
+        await publishedPost(5);
+        await blockedImage(1, { postId: 5 });
+        await sql`UPDATE "ModelVersion" SET meta = '{"unpublishedReason": "photo-real-underage"}' WHERE id = 1`;
+      },
+    ],
+    [
+      'a photo-real-underage model unpublish',
+      true,
+      async () => {
+        await publishedPost(5);
+        await blockedImage(1, { postId: 5 });
+        await sql`UPDATE "Model" SET meta = '{"unpublishedReason": "photo-real-underage"}' WHERE id = 1`;
+      },
+    ],
+    [
+      'a model unpublished for a reason that is not a minor reason',
+      false,
+      async () => {
+        await publishedPost(5);
+        await blockedImage(1, { postId: 5 });
+        await sql`UPDATE "Model" SET meta = '{"unpublishedReason": "other"}' WHERE id = 1`;
+      },
+    ],
+    [
       'a moderator delete on the url with no owner recorded',
       true,
       async () => (

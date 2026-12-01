@@ -120,12 +120,12 @@ export function imageCoveredText(image: string, user: string): string {
  * retracted-media route never serves it through the CDN-refusal leg.
  * - An image: flagged for CSAM review, or its owner held, or, unless a verified report covers it, its
  *   owner named on any report, its post removed by a csam hold, or its model or version unpublished
- *   as `mature-underage`.
+ *   for a `MINOR_UNPUBLISH_REASONS` reason.
  * - A moderator delete: no owner recorded, the owner held, or, unless a report covers it, a CSAM
  *   review flag at deletion or an owner named on any report.
  * - A shop takedown: no owner recorded, or the owner held or named on any report.
  * An unreadable fact fails the statement rather than reading as not held.
- * With `matureUnderage: false` a `mature-underage` unpublish alone does not hold: it takes the
+ * With `matureUnderage: false` such an unpublish alone does not hold: it takes the
  * media off the site but does not limit which moderators may view it.
  * With `owners: false` only a moderator delete flagged for CSAM review that no verified report covers
  * holds. Use it to decide which moderators may view media, never for what cdn-access retracts.
@@ -143,10 +143,11 @@ export function heldUrlSql(
   const taken = /^"?(hx|hp|hmv|hmo|hd|ht|hc|rc|cc)"?\./;
   for (const ref of [u, exceptImageId ? sqlRef(exceptImageId) : ''])
     if (taken.test(ref)) throw new Error(`Alias taken inside heldUrlSql: ${ref}`);
+  const minorReasons = MINOR_UNPUBLISH_REASONS.map((reason) => `'${reason}'`).join(', ');
   const minorRemoval = matureUnderage
     ? `
-          OR COALESCE(hmv.meta ->> 'unpublishedReason' = '${MATURE_UNDERAGE_REASON}', false)
-          OR COALESCE(hmo.meta ->> 'unpublishedReason' = '${MATURE_UNDERAGE_REASON}', false)`
+          OR COALESCE(hmv.meta ->> 'unpublishedReason' IN (${minorReasons}), false)
+          OR COALESCE(hmo.meta ->> 'unpublishedReason' IN (${minorReasons}), false)`
     : '';
   if (!owners)
     return `EXISTS (

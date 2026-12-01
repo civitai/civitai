@@ -15,6 +15,7 @@ import {
   heldUrlSql,
   imageCoveredText,
   MATURE_UNDERAGE_REASON as MATURE_UNDERAGE,
+  MINOR_UNPUBLISH_REASONS,
   ownerHeldText,
   ownerReportedText,
 } from '@civitai/shared/held-url';
@@ -327,7 +328,7 @@ type FactsRow = {
   postModeratorReason: boolean | null;
   postPendingDelete: boolean | null;
   postCsamHoldRemoved: boolean | null;
-  matureUnderageUnpublish: boolean | null;
+  minorReasonUnpublish: boolean | null;
   versionStatus: string | null;
   modelStatus: string | null;
 };
@@ -456,8 +457,10 @@ async function loadFacts(urls: string[]) {
         p.metadata ? 'unpublishedReason' AS "postModeratorReason",
         p.metadata->>'unpublishedReason' = ${POST_PENDING_DELETE_REASON} AS "postPendingDelete",
         p.metadata->>'unpublishedReason' = ${CSAM_HOLD_POST_UNPUBLISH_REASON} AS "postCsamHoldRemoved",
-        (mv.meta->>'unpublishedReason' = ${MATURE_UNDERAGE_REASON}
-          OR mo.meta->>'unpublishedReason' = ${MATURE_UNDERAGE_REASON}) AS "matureUnderageUnpublish",
+        (mv.meta->>'unpublishedReason' = ANY(${[...MINOR_UNPUBLISH_REASONS]}::text[])
+          OR mo.meta->>'unpublishedReason' = ANY(${[
+            ...MINOR_UNPUBLISH_REASONS,
+          ]}::text[])) AS "minorReasonUnpublish",
         mv.status::text AS "versionStatus",
         mo.status::text AS "modelStatus"
       FROM "Image" i
@@ -514,9 +517,7 @@ async function loadFacts(urls: string[]) {
         row.csamReview ||
         holds.held(row.userId) ||
         (!covered(row.id, row.userId) &&
-          (holds.reported(row.userId) ||
-            !!row.postCsamHoldRemoved ||
-            !!row.matureUnderageUnpublish)),
+          (holds.reported(row.userId) || !!row.postCsamHoldRemoved || !!row.minorReasonUnpublish)),
       post:
         row.postId === null
           ? null
