@@ -1823,3 +1823,40 @@ func TestLoadGalleryUnmappedSortsDefaultOff(t *testing.T) {
 		}
 	}
 }
+
+// FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS reads the block lists from the primary pool, the one
+// feed-go opens from DATABASE_URL (its read-only primary login) only for the primary-reading
+// write-back lookups (OpensPrimary). With that pool not opened, Load refuses the switch; with it, the
+// switch loads and the pool's URL is DATABASE_URL, not the API-key write login's.
+func TestPersonalLeadHiddenMissNeedsThePrimaryPool(t *testing.T) {
+	for _, k := range []string{"DATAPACKET_DATABASE_RO_URL", "REDIS_URL", "REDIS_SYS_URL", "AUTH_JWKS_URI", "AUTH_JWT_ISSUER"} {
+		t.Setenv(k, "x://"+k)
+	}
+	t.Setenv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS", "true")
+	t.Setenv("FEED_GO_API_KEY_WRITE_DATABASE_URL", "x://apikey-write")
+	for name, env := range map[string]map[string]string{
+		"no write-back":                 {"FEED_GO_COMPUTE_MISSES": "true", "FEED_GO_CACHE_WRITEBACK": "", "DATABASE_URL": "x://primary"},
+		"write-back reading no primary": {"FEED_GO_COMPUTE_MISSES": "true", "FEED_GO_CACHE_WRITEBACK": "metrics", "DATABASE_URL": "x://primary"},
+		"misses not computed":           {"FEED_GO_COMPUTE_MISSES": "false", "FEED_GO_CACHE_WRITEBACK": "image-frames", "DATABASE_URL": "x://primary"},
+	} {
+		for k, v := range env {
+			t.Setenv(k, v)
+		}
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS needs the primary pool") {
+			t.Errorf("%s: %v, want the primary-pool refusal", name, err)
+		}
+	}
+	t.Setenv("FEED_GO_COMPUTE_MISSES", "true")
+	t.Setenv("FEED_GO_CACHE_WRITEBACK", "image-frames")
+	t.Setenv("DATABASE_URL", "x://primary")
+	c, err := Load()
+	if err != nil || !c.OpensPrimary() || c.PrimaryDatabaseURL != "x://primary" || !c.GetAllServePersonalLeadHiddenMiss {
+		t.Fatalf("with the primary pool: %v, opens %v, primary %q", err, c != nil && c.OpensPrimary(), c.PrimaryDatabaseURL)
+	}
+	// Control: the switch off loads without the pool.
+	t.Setenv("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS", "")
+	t.Setenv("FEED_GO_CACHE_WRITEBACK", "")
+	if _, err := Load(); err != nil {
+		t.Fatalf("off: %v", err)
+	}
+}

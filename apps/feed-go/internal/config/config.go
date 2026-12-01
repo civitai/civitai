@@ -886,6 +886,14 @@ func Load() (*Config, error) {
 		return nil, errors.New("FEED_GO_CACHE_WRITEBACK needs DATABASE_URL for " + strings.Join(primaryWrites(c.CacheWriteBack), ",") +
 			" (the primary those lookups read)")
 	}
+	if c.GetAllServePersonalLeadHiddenMiss && !c.OpensPrimary() {
+		// The block lists' fill reads the primary (Node's dbWrite) through the pool feed-go opens only
+		// for the primary-reading write-back lookups: DATABASE_URL, feed-go's own read-only primary
+		// login (never the API-key write login, FEED_GO_API_KEY_WRITE_DATABASE_URL, which reads only
+		// "ApiKey"). Without that pool every block-list miss would hand back, so refuse instead.
+		return nil, errors.New("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS needs the primary pool: FEED_GO_COMPUTE_MISSES on" +
+			" and FEED_GO_CACHE_WRITEBACK naming a primary-reading cache (" + strings.Join(hydrate.PrimaryCaches, ",") + "), with DATABASE_URL")
+	}
 	if c.V1ImagesServeGallerySettingsMiss && !c.CacheWriteBack[hydrate.MissGallerySettings] {
 		return nil, errors.New("FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS needs gallery-settings in FEED_GO_CACHE_WRITEBACK" +
 			" (Node's fallback writes the key; serving without writing would leave it cold for every reader)")
@@ -1100,6 +1108,12 @@ func env(k, def string) string {
 
 // primaryWrites are the caches of w whose lookups read the primary (hydrate.PrimaryCaches), for the
 // missing-DATABASE_URL error.
+// OpensPrimary reports whether feed-go opens its primary pool (DATABASE_URL): only for the
+// written-back miss lookups that read the primary, which run only with the misses computed.
+func (c *Config) OpensPrimary() bool {
+	return c.ComputeMisses && c.CacheWriteBack.NeedsPrimary()
+}
+
 func primaryWrites(w hydrate.WriteSet) []string {
 	out := make([]string, 0, len(hydrate.PrimaryCaches))
 	for _, c := range hydrate.PrimaryCaches {

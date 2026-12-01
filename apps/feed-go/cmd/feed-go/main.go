@@ -460,7 +460,7 @@ func apiKeyHubByID(cfg *config.Config) *authhub.ByID {
 // on and a written-back cache whose lookup reads the primary (hydrate.PrimaryCaches). A replica-only
 // allowlist (e.g. metrics,tag-ids) never opens it.
 func opensPrimary(cfg *config.Config) bool {
-	return cfg.ComputeMisses && cfg.CacheWriteBack.NeedsPrimary()
+	return cfg.OpensPrimary()
 }
 
 // primaryMaxConns bounds the primary pool, used only by the written-back miss lookups that read it

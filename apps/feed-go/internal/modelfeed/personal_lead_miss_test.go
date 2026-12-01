@@ -175,7 +175,7 @@ func TestPersonalLeadHiddenMissFilled(t *testing.T) {
 		if err != nil || !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: %+v, %v; want %+v", c.name, got, err, c.want)
 		}
-		var keys []string
+		keys := make([]string, 0, len(reads))
 		for k, a := range reads {
 			keys = append(keys, k)
 			if !reflect.DeepEqual(a, []any{4101}) {

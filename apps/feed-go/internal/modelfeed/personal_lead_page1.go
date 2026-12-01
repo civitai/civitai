@@ -114,7 +114,7 @@ type PersonalLeadHidden struct {
 // PersonalLeadSources are computePersonalLead's reads (implemented by *PersonalLeadStore). A fallback
 // error from one hands the page back; any other error is ReasonPersonalLeadFailed.
 type PersonalLeadSources interface {
-	// Candidates is getPersonalLeadCandidates: the global list, fresh.
+	// Candidates is getPersonalLeadCandidates: the global list (fresh only, unless ServeCandidatesMiss).
 	Candidates(ctx context.Context) ([]PersonalLeadCandidate, error)
 	// Stake is listModelStake on the replica: likes, then Favorite, Notify and Mute engagements.
 	Stake(ctx context.Context, userID int) ([]PersonalLeadStake, error)
@@ -145,8 +145,9 @@ type PersonalLeadPage1 struct {
 // the lead computed under personalLeadBudget and cached (personalLeadTTL), or, past the budget, no
 // lead, cached as `[]` for personalLeadTimeoutTTL. A level of 0 is Node's `!browsingLevel`: no lead.
 //
-// Node answers a failed compute and a missing candidate list with no lead and no write; here each is
-// handed back instead (ReasonPersonalLeadFailed, ReasonPersonalLeadCandidates), as is a read Node
+// Node answers a failed compute and a missing candidate list with no lead and no write; here a failed
+// compute is handed back (ReasonPersonalLeadFailed), and so is a missing list unless
+// PersonalLeadStore.ServeCandidatesMiss answers it as Node does (errNoPersonalLeadCandidates), as is a read Node
 // would have filled (a hidden-preferences or follows miss). noCompute (a shadow sample) hands back a
 // page whose entry is not cached, rather than computing and writing a lead Node did not.
 func personalLeadFirstPage(ctx context.Context, d *Deps, req Request, level int) ([]int, error) {
@@ -391,7 +392,9 @@ type PersonalLeadStore struct {
 // Candidates implements PersonalLeadSources: getPersonalLeadCandidates. The per-process copy is
 // served for personalLeadCandidatesL1 after it was read (Node's candidatesL1); otherwise the entry is
 // read, and only a fresh one (cachedAt within personalLeadCandidatesFresh) is served and kept. A
-// missing, stale, unreadable or misshapen entry is ReasonPersonalLeadCandidates.
+// missing, stale, unreadable or misshapen entry is ReasonPersonalLeadCandidates; with
+// ServeCandidatesMiss a stale one is served and kept, a missing or unreadable one is
+// errNoPersonalLeadCandidates, and only a misshapen one hands back.
 func (s *PersonalLeadStore) Candidates(ctx context.Context) ([]PersonalLeadCandidate, error) {
 	s.mu.Lock()
 	if s.l1 != nil && time.Since(s.at) < personalLeadCandidatesL1 {
@@ -599,7 +602,8 @@ var hiddenFieldsFilled = []string{"hidden-tags-4", "hidden-images-3", hiddenFiel
 // Hidden implements PersonalLeadSources: one HGETALL of `packed:user:<id>:hidden-prefs`, as
 // getAllHiddenForUsersCached reads it. A failed read (Node then reads every field from the database),
 // an absent or null field (Node fills it) or a read field that is not the list Node writes is
-// ReasonPersonalLeadHidden.
+// ReasonPersonalLeadHidden; with ServeHiddenMiss only the four fields the lead reads are read, each
+// filled from its source query as Node fills it (hiddenFilled).
 func (s *PersonalLeadStore) Hidden(ctx context.Context, userID int) (PersonalLeadHidden, error) {
 	if s.Redis == nil {
 		return PersonalLeadHidden{}, fallback.Safef(ReasonPersonalLeadHidden, "unconfigured")
@@ -736,8 +740,8 @@ func (s *PersonalLeadStore) hiddenFilled(ctx context.Context, userID int, fields
 		{hiddenFieldBlockedBy, true, s.Primary, sqlLeadBlockedBy},
 	}
 	ids := make([][]int, len(parts))
-	filled := false
-	g, gctx := errgroup.WithContext(ctx)
+	miss := make([]bool, len(parts))
+	// Every field decided before any query starts: a hand-back leaves no query running.
 	for i, p := range parts {
 		raw, ok := fields[p.field]
 		if ok && raw != "" {
@@ -757,6 +761,14 @@ func (s *PersonalLeadStore) hiddenFilled(ctx context.Context, userID int, fields
 		}
 		if p.db == nil {
 			return PersonalLeadHidden{}, fallback.Safef(ReasonPersonalLeadHidden, "miss")
+		}
+		miss[i] = true
+	}
+	filled := false
+	g, gctx := errgroup.WithContext(ctx)
+	for i, p := range parts {
+		if !miss[i] {
+			continue
 		}
 		filled = true
 		g.Go(func() error {
