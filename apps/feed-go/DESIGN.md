@@ -2146,6 +2146,9 @@ image's own (the feed path publishes `sortAt`), and an empty page is an answer (
 
 ### 13.4 The Node sampler (flag `feed-go-shadow-v1-images`, default OFF)
 
+**Historical:** the Node implementation of this route is deleted (§20.5), and the sampler with it. What
+follows describes it as it ran.
+
 `src/server/trpc/feed-go-shadow.ts` (`beginV1Images` / `captureV1Images`), wired in the route's
 handler. Its own Flipt flag, so the REST route is enabled separately from the gallery procedure; it
 shares `FEED_GO_SHADOW_URL`, the sample rate and the in-flight cap with `feed-go-shadow`, and has its
@@ -5953,3 +5956,35 @@ Node implementation.
 
 **Counted as public traffic.** A forwarded request is a public request here: it is counted under
 `mode="serve"` like any other (its `trpc_entry` is `node-path`, as it carries no rewritten path).
+
+### 20.5 Deleted: `GET /api/v1/images` (`v1-images`)
+
+The Node app's implementation of the public images API is deleted (`handleImagesRequest`). The route
+keeps its wrapper (`PublicEndpoint`, GET only: its metrics, CORS and preflight, the default cache
+headers) and answers through the app's REST forwarder (`src/pages/api/v1/images/index.ts`), so the
+app's middleware (the region policy, the `/api/v1` cache headers) still runs first. With it went:
+
+- the app's shadow sample of it (`feed-go-shadow-v1-images`), its Go-first probe POST and its shape
+  counter (`civitai_app_feed_go_v1_shape_total`) (`feed-go-shadow.ts`), and this service's shadow
+  endpoint for it (`/internal/shadow/api/v1/images` is no longer mounted; `ShadowV1Handler` stays, the
+  golden and port tests drive it with Node's recorded answers);
+- its serve-side parity replay (§7.2, §13.8.1: `ParityEndpoints`). `FEED_GO_SERVE_PARITY_V1_IMAGES` still
+  builds its upstream, which no replay uses any more.
+
+Kept: this service's Go-first probe endpoint for it (`/internal/probe/api/v1/images`, read-only, never
+calls Node; nothing posts to it any more), and its golden fixtures. The eval harness never replayed this
+route (`evalcorpus.Endpoints` does not list it), so it has no cases to mark `node-deleted`. The route
+takes exactly `/api/v1/images` (no subtree), so the app keeps no page under its prefix (`nodeKeptPath`).
+
+A `?token=` is forwarded as received, not as `Authorization: Bearer`
+(`FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES` does not list `v1-images`): this route decides a query token
+itself (§13.8.1, `FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN`), and keeps it in `metadata.nextPage` as Node did;
+converting it would drop it from `nextPage`.
+
+The deploy lists `v1-images` in `FEED_GO_HANDBACK_OFF` (keeping `FEED_GO_V1_IMAGES_FALLBACK_URL` set). The
+cache keys the deleted implementation wrote or rebuilt on a miss all keep a Node writer on a surviving path
+(`runImageSearch`, shared with `/api/v1/blocks/images`, `/api/v1/blocks/gated-images` and
+`/api/v1/posts/[id]`; the image feed hydration of `getAllImages`), or are written by this service itself
+(`gallery-settings`, `metrics`, `tag-ids` in `FEED_GO_CACHE_WRITEBACK`). The ones whose writer the deletion
+changes are pinned in `src/server/__tests__/v1-images-node-deleted.ledger.test.ts`. Every fallback of §13.2
+and §13.8 is a 503 with hand-back off.

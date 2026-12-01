@@ -276,7 +276,7 @@ async function outcomeCounts(endpoint = 'as-posts'): Promise<Record<string, numb
   );
   if (!metric) return {};
   const { values } = await metric.get();
-  // This route's series only: the REST route's (feed_endpoint v1-images) are seeded at 0 too.
+  // This route's series only: the REST routes' (feed_endpoint v1-models, ...) are seeded at 0 too.
   return Object.fromEntries(
     values
       .filter((v) => v.labels.feed_endpoint === endpoint)
@@ -428,7 +428,6 @@ describe('feed-go shadow, end to end', () => {
       expect(values.map((v) => v.labels.feed_endpoint).sort(), name).toEqual(
         expect.arrayContaining([
           'as-posts',
-          'v1-images',
           'infinite',
           'model-getall',
           'v1-models',
