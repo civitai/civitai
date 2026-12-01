@@ -184,6 +184,26 @@ describe('articles search index', () => {
     expect(record?.coverImage).toMatchObject({ id: 10 });
   });
 
+  it('indexes a served cover without the rule keys in its metadata', async () => {
+    const cover = {
+      ...image(10, 1),
+      metadata: {
+        width: 1,
+        ruleId: 'rule-csam-1',
+        ruleReason: 'csam hold',
+        blockPublishedAppId: 7,
+      },
+    };
+    const [record] = await recordsOf({
+      articles: [article({ coverImage: cover, bannerImage: null })],
+      cosmetics: {},
+    });
+    expect(record?.coverImage).toMatchObject({ id: 10, metadata: { width: 1 } });
+    expect(JSON.stringify(record?.coverImage)).not.toMatch(
+      /csam|ruleId|ruleReason|blockPublishedAppId/i
+    );
+  });
+
   it('leaves out a banner-only article whose banner awaits review', async () => {
     const records = await recordsOf({
       articles: [article({ coverImage: null, bannerImage: image(11, 1, 'minor') })],

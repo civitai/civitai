@@ -23,6 +23,7 @@ import type { ImageMetaProps } from '~/server/schema/image.schema';
 import { parseBitwiseBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
 import { getCosmeticsForEntity } from '~/server/services/cosmetic.service';
 import { getPublicWithheldImageIds } from '~/server/services/article-image-holds';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 
 const MEILISEARCH_DOCUMENT_BATCH_SIZE = 1000;
 const INDEX_ID = ARTICLES_SEARCH_INDEX;
@@ -135,7 +136,7 @@ export const transformData = async ({
         tags: tags.map((articleTag) => articleTag.tag),
         coverImage: coverImage
           ? {
-              ...withoutMinorFlag(coverImage),
+              ...imageForViewer(withoutMinorFlag(coverImage), false),
               // Lift the cover image nsfwLevel to the article's aggregate so
               // front-end filters (ImageGuard blur, browsingLevel mask) reflect
               // the article's true rating whenever content images, userNsfwLevel,
