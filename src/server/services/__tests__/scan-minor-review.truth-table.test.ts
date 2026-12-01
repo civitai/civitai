@@ -336,9 +336,10 @@ describe('below R, a minor tag routes to review on the tagger signal list', () =
     });
 
     it('the minor tag came only from the prompt', () => {
-      const scene = { name: 'scene', source: TagSource.WD14 };
-      const minorTag = { name: tagsNeedingReview[0], source: TagSource.Computed };
-      const route = (imageTags: (typeof scene)[], promptTags: (typeof scene)[]) =>
+      type Tag = { name: string; source: TagSource };
+      const scene: Tag = { name: 'scene', source: TagSource.WD14 };
+      const minorTag: Tag = { name: tagsNeedingReview[0], source: TagSource.Computed };
+      const route = (imageTags: Tag[], promptTags: Tag[]) =>
         scanTagsNeedMinorReview({ imageTags, promptTags, checkedLevel: PG, signalTags: [SIGNAL] });
       expect(route([scene], [minorTag])).toBe(true);
       expect(route([scene, minorTag], [])).toBe(false);
