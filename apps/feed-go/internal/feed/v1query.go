@@ -716,11 +716,12 @@ const (
 	v1SpellingOther = "v1-input-spelling-other"
 )
 
-// on reports whether s's switch is on in p. STUB (expected red): never, so every spelling is still
-// handed back as before; the next commit reads the switches.
+// on reports whether s's switch is on in p.
 func (s jsSpelling) on(p V1Ports) bool {
-	_ = p
-	return s < 0
+	if s == jsSpellFraction {
+		return p.AnswerInputFraction
+	}
+	return p.AnswerInputSpelling
 }
 
 // port is the label s's answers are counted on; reason the hand-back of a value the schema takes.

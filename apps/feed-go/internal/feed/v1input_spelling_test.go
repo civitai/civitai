@@ -196,7 +196,7 @@ func TestReadJSNumber(t *testing.T) {
 		in    string
 		f     float64
 		spell jsSpelling
-		neg   bool // -0
+		neg   bool // -0 (any other negative's sign is c.f's)
 	}{
 		{"1.5", 1.5, jsSpellFraction, false}, {"-1.5", -1.5, jsSpellFraction, false}, {"+1.5", 1.5, jsSpellFraction, false},
 		{".5", 0.5, jsSpellFraction, false}, {"5.", 5, jsSpellFraction, false}, {"-.5", -0.5, jsSpellFraction, false},
@@ -212,7 +212,7 @@ func TestReadJSNumber(t *testing.T) {
 		{"0b101", 5, jsSpellOther, false}, {"0x1fffffffffffff", 9007199254740991, jsSpellOther, false},
 	} {
 		f, spell, ok := readJSNumber(c.in)
-		if !ok || f != c.f || spell != c.spell || math.Signbit(f) != c.neg {
+		if !ok || f != c.f || spell != c.spell || math.Signbit(f) != (c.neg || c.f < 0) {
 			t.Errorf("readJSNumber(%q) = %v, %d, %v; want %v, %d", c.in, f, spell, ok, c.f, c.spell)
 		}
 	}
