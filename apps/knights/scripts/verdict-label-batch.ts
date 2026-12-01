@@ -2,7 +2,7 @@
  * One Knights verdict label batch, run by hand. No localhost guard: it runs against whatever `DATABASE_URL` points at.
  * - `pnpm run verdict-label-batch --limit 500`: dry run, rolled back.
  * - `... --limit 500 --apply --ids-out <file>`: write it; the file (created, never overwritten) lists each item it stamped,
- *   its outcome and its label's ref.
+ *   its outcome, its label's ref and the id of the label it wrote. It holds production ids: keep it outside the repo.
  * - `... --rerun-check <file>`: re-run exactly those items, rolled back; fails if any gets a label again.
  * - `... --print-undo <file>`: print the SQL that deletes the labels the apply wrote, by their refs. Connects to nothing.
  */

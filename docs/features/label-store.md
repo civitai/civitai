@@ -101,7 +101,9 @@ and a verdict re-rated because no stage agreed gets none. The writer only checks
 unanimous) and writes nothing while it is missing or different: the rule is created by hand, since adding or changing it
 moves the consensus of every label on that question. The backlog's first batch runs by hand with
 `pnpm --filter @civitai/knights-app run verdict-label-batch` (dry run, `--apply`, `--rerun-check`, and `--print-undo`, the SQL
-that deletes the labels an apply wrote, by their refs; turn the switch off before running it).
+that deletes the labels an apply wrote, by their refs; turn the switch off before running it). The undo is one transaction,
+so one role needs all of it: delete on the store's labels and consensus, insert on its changes, `refresh_consensus`, and
+update on `"KnightsQueueItem"`.
 
 Pipelines submit predictions to `POST /api/mod/label-store/predictions` as a moderator holding the
 moderator-app permission `labelStore.submitPrediction`. Images only, up to 500 per call; each comes back

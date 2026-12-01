@@ -67,13 +67,14 @@ export type VerdictBatch = {
   failed: number;
   cursor: VerdictCursor | null;
   /** Each verdict in batch order, with the `sourceRef` its label has or would have, and what the batch did with it. */
-  taken: { itemId: number; ref: string; outcome: VerdictOutcome }[];
+  taken: { itemId: number; ref: string; outcome: VerdictOutcome; labelId: string | null }[];
 };
 
 type Row = {
   itemId: number;
   resolvedAt: Date;
   written: boolean;
+  labelId: string | null;
   excluded: boolean;
   hasImage: boolean;
   done: boolean;
@@ -97,9 +98,8 @@ const refOf = (alias: 'i' | 'b') =>
  * One `knight` label per settled verdict of the rating question, ref `KnightsVerdict:<itemId>:<value>`. Only an image
  * "KnightsImageGate" calls servable at write time is labelled: the gate is the role's only view of CSAM and hold state, so
  * anything it keeps out (for any reason) gets no label, and a gate read that raises writes nothing. A verdict re-rated
- * because its last stage reached no consensus is excluded too: the panel never agreed on it. Excluded verdicts are marked
- * too, or they would head the next tick's batch. An item is marked
- * with the value it was settled on once that value is recorded, refused for good, excluded, or its image is gone.
+ * because its last stage reached no consensus is excluded too. An item is marked with the value it was settled on once
+ * that value is recorded, refused for good, excluded (or it would head every later batch), or its image is gone.
  */
 export async function writeVerdictBatch(
   db: Kysely<DB>,
@@ -173,7 +173,7 @@ export async function writeVerdictBatch(
       WHERE o."done" AND i."id" = o."id" AND i."resolvedValue" = o."resolvedValue"
       RETURNING 1
     )
-    SELECT o."id" AS "itemId", o."resolvedAt", (o."labelId" IS NOT NULL) AS "written", o."excluded", o."hasImage", o."done", o."gaveUp", o."ref"
+    SELECT o."id" AS "itemId", o."resolvedAt", (o."labelId" IS NOT NULL) AS "written", o."labelId"::text, o."excluded", o."hasImage", o."done", o."gaveUp", o."ref"
     FROM verdict o
     ORDER BY o."resolvedAt", o."id"
   `.execute(db);
@@ -185,7 +185,12 @@ export async function writeVerdictBatch(
     excluded: rows.filter((r) => r.excluded).length,
     failed: rows.filter((r) => !r.done).length,
     cursor: last ? { resolvedAt: new Date(last.resolvedAt), itemId: Number(last.itemId) } : after,
-    taken: rows.map((r) => ({ itemId: Number(r.itemId), ref: r.ref, outcome: outcomeOf(r) })),
+    taken: rows.map((r) => ({
+      itemId: Number(r.itemId),
+      ref: r.ref,
+      outcome: outcomeOf(r),
+      labelId: r.labelId,
+    })),
   };
 }
 
