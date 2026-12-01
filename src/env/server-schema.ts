@@ -403,6 +403,10 @@ export const serverSchema = z
     // Unset: the selector skips its run.
     QDRANT_URL: z.url().optional(),
     QDRANT_API_KEY: z.string().optional(),
+    // The selector's rating head (head.json) and pre-empt policy ({ classes, minProb }), JSON. Private
+    // deployment config. Unset: the selector skips its run.
+    CURATION_HEAD_JSON: z.string().optional(),
+    CURATION_PREEMPT_POLICY: z.string().optional(),
     CLICKHOUSE_HOST: isProd ? z.string() : z.string().optional(),
     CLICKHOUSE_USERNAME: isProd ? z.string() : z.string().optional(),
     CLICKHOUSE_PASSWORD: isProd ? z.string() : z.string().optional(),

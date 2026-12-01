@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { parseRatingHead } from '@civitai/shared/rating-head';
-import { judgeCandidates, parsePreemptPolicy } from '~/server/services/curation-selector';
+import {
+  judgeCandidates,
+  loadSelectorConfig,
+  parsePreemptPolicy,
+} from '~/server/services/curation-selector';
 
 // Synthetic head, not real weights: class "a" reads dim 0, class "b" reads dim 1.
 const head = parseRatingHead({ classes: ['a', 'b'], dimensions: 2, W: [4, 0, 0, 0, 4, 0] });
@@ -45,6 +49,27 @@ describe('judgeCandidates', () => {
     const got = judge([6], [], {});
     expect(got.gateFailed).toEqual([6]);
     expect(got.noVector).toEqual([]);
+  });
+});
+
+describe('loadSelectorConfig', () => {
+  const rawHead = JSON.stringify({ classes: ['a', 'b'], dimensions: 1, W: [1, 0, 0, 1] });
+  const rawPolicy = JSON.stringify({ classes: ['b'], minProb: 0.5 });
+
+  it('is null when either value is unset, so the run skips', () => {
+    expect(loadSelectorConfig({ head: rawHead })).toBeNull();
+    expect(loadSelectorConfig({ policy: rawPolicy })).toBeNull();
+  });
+
+  it('loads both when set', () => {
+    expect(loadSelectorConfig({ head: rawHead, policy: rawPolicy })?.policy).toEqual({
+      classes: ['b'],
+      minProb: 0.5,
+    });
+  });
+
+  it('throws on a malformed value rather than skipping quietly', () => {
+    expect(() => loadSelectorConfig({ head: '{', policy: rawPolicy })).toThrow();
   });
 });
 

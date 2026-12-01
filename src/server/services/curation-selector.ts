@@ -1,4 +1,4 @@
-import { scoreRatingHead, type RatingHead } from '@civitai/shared/rating-head';
+import { parseRatingHead, scoreRatingHead, type RatingHead } from '@civitai/shared/rating-head';
 
 /** Which head classes pre-empt an image, and how sure the head must be. Private config. */
 export type PreemptPolicy = { classes: string[]; minProb: number };
@@ -13,6 +13,17 @@ export function parsePreemptPolicy(json: unknown, head: RatingHead): PreemptPoli
   if (typeof minProb !== 'number' || !(minProb >= 0 && minProb <= 1))
     throw new Error('preempt policy: minProb must be in [0, 1]');
   return { classes: classes as string[], minProb };
+}
+
+/**
+ * The head and policy from their private env values (`CURATION_HEAD_JSON`,
+ * `CURATION_PREEMPT_POLICY`). Null when either is unset: the selector skips its run. A value that
+ * is set but malformed throws, so a bad deploy is loud rather than a silent skip.
+ */
+export function loadSelectorConfig(raw: { head?: string; policy?: string }) {
+  if (!raw.head || !raw.policy) return null;
+  const head = parseRatingHead(JSON.parse(raw.head));
+  return { head, policy: parsePreemptPolicy(JSON.parse(raw.policy), head) };
 }
 
 /**
