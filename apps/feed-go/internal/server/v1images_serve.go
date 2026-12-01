@@ -129,7 +129,7 @@ func (s *Server) countV1ImagesPort(port, outcome string) {
 // (crawlerRequestPolicy, the tRPC routes' decision) in place of the `crawler-user-agent` hand-back, and
 // a crawler user agent's decision is counted (answered, or handed back `crawler-unreadable`).
 func (s *Server) v1ImagesRequestPolicy(r *http.Request) (*http.Request, error) {
-	if !s.V1ImagesServeCrawlers || true { // stub: not wired yet
+	if !s.V1ImagesServeCrawlers {
 		return r, s.apiRequestPolicy(r)
 	}
 	out, err := s.crawlerRequestPolicy(r)

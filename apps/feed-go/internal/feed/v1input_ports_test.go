@@ -1,6 +1,7 @@
 package feed
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
@@ -129,13 +130,7 @@ func TestV1InputAnswerPorts(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s: %v, want an answer", query, err)
 		}
-		got := ""
-		for i, p := range a.Ports {
-			if i > 0 {
-				got += ","
-			}
-			got += p
-		}
+		got := strings.Join(a.Ports, ",")
 		if got != want || (want == "" && a.Ports != nil) {
 			t.Errorf("%s: ports %q (%#v), want %q", query, got, a.Ports, want)
 		}

@@ -245,7 +245,7 @@ func (s *Server) v1Method(r *http.Request, endpoint string) (*http.Request, erro
 	// Next's API resolver parses the body before any route code runs, whatever the method, and can
 	// answer first (a 400 for JSON it cannot parse or a charset it cannot decode, a 413 past its size
 	// limit), so only a request it cannot refuse is decided here (bodyless).
-	other := endpoint == EndpointV1Images && s.V1ImagesServeOtherMethods && false // stub: not wired yet
+	other := endpoint == EndpointV1Images && s.V1ImagesServeOtherMethods
 	if !on || !bodyless(r) {
 		if on && other {
 			// FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS: a body Next's parser reads before the handler.

@@ -295,9 +295,6 @@ func ParseV1With(raw string, ports V1Ports) (*V1Input, error) {
 	if err != nil {
 		return nil, err
 	}
-	// stub: the input ports are not wired yet
-	ports.AnswerInputNumber, ports.AnswerInputUsername, ports.AnswerInputPeriod, ports.AnswerInputType = false, false, false, false
-	ports.AnswerInputIDs, ports.AnswerTags = false, false
 	iss := &v1Issues{ports: ports}
 	vals := map[string]string{}
 	// arrays are the repeated keys the schema reads as arrays (ports.RepeatedFilters).
@@ -807,7 +804,6 @@ func AssertFeedOffsetCursor(cursor string) error { return AssertFeedOffsetCursor
 // sent. Either way the message names the cursor as sent (measured: 8 cursors, a DST gap and an
 // out-of-range day among them, under TZ=UTC, America/New_York and Asia/Kolkata, 2026-12-01).
 func AssertFeedOffsetCursorWith(cursor string, answerDate bool) error {
-	answerDate = false // stub: not wired yet
 	if cursor == "" {
 		return nil
 	}
