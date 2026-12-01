@@ -1,4 +1,4 @@
-import { Alert, Group, Stack, Text, ThemeIcon } from '@mantine/core';
+import { Alert, Anchor, Group, Stack, Text, ThemeIcon } from '@mantine/core';
 import { IconBellFilled } from '@tabler/icons-react';
 
 import { trpc } from '~/utils/trpc';
@@ -23,6 +23,8 @@ import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import classes from './ProfileHeader.module.scss';
 import clsx from 'clsx';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { openUserProfileEditModal } from '~/components/Dialog/triggers/user-profile-edit';
 import { constants } from '~/server/common/constants';
 
 export function ProfileHeader({ username }: { username: string }) {
@@ -31,6 +33,7 @@ export function ProfileHeader({ username }: { username: string }) {
   });
   const isMobile = useContainerSmallerThan('sm');
   const features = useFeatureFlags();
+  const currentUser = useCurrentUser();
   const {
     announcements,
     isLoading: announcementsLoading,
@@ -57,6 +60,7 @@ export function ProfileHeader({ username }: { username: string }) {
   }
 
   const { profile } = user;
+  const isOwner = currentUser?.id === user.id;
 
   const renderCoverImage = () => {
     if (!image) {
@@ -113,30 +117,53 @@ export function ProfileHeader({ username }: { username: string }) {
       return;
     }
 
-    return (
-      <Alert px="xs" className={classes.message}>
-        <Group gap="xs" wrap="nowrap">
-          <ThemeIcon size={32} variant="transparent" p={0}>
-            <IconBellFilled />
-          </ThemeIcon>
-          <Stack gap={0}>
-            <Text component="div">
-              <CustomMarkdown
-                rehypePlugins={[rehypeRaw, remarkGfm]}
-                allowedElements={['a', 'p']}
-                unwrapDisallowed
-              >
-                {profile.message}
-              </CustomMarkdown>
+    const content = (
+      <Group gap="xs" wrap="nowrap">
+        <ThemeIcon size={32} variant="transparent" p={0}>
+          <IconBellFilled />
+        </ThemeIcon>
+        <Stack gap={0}>
+          <Text component="div">
+            <CustomMarkdown
+              rehypePlugins={[rehypeRaw, remarkGfm]}
+              allowedElements={['a', 'p']}
+              unwrapDisallowed
+            >
+              {profile.message}
+            </CustomMarkdown>
+          </Text>
+          {profile.messageAddedAt && (
+            <Text c="dimmed" size="xs">
+              <DaysFromNow date={profile.messageAddedAt} />
             </Text>
-            {profile.messageAddedAt && (
-              <Text c="dimmed" size="xs">
-                <DaysFromNow date={profile.messageAddedAt} />
-              </Text>
-            )}
-          </Stack>
-        </Group>
-      </Alert>
+          )}
+        </Stack>
+        {features.profileRedesign && isOwner && (
+          <Anchor
+            component="button"
+            size="xs"
+            className="ml-auto shrink-0 self-start"
+            onClick={() => openUserProfileEditModal({ initialTab: 'page' })}
+          >
+            Remove in profile settings
+          </Anchor>
+        )}
+      </Group>
+    );
+
+    if (!features.profileRedesign) {
+      return (
+        <Alert px="xs" className={classes.message}>
+          {content}
+        </Alert>
+      );
+    }
+
+    // A member's card colour and page background apply here as on the profile's panels.
+    return (
+      <div data-profile-card className={classes.redesignMessage}>
+        {content}
+      </div>
     );
   };
 
