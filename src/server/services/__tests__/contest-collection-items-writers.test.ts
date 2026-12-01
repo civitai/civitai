@@ -83,6 +83,11 @@ const LEDGER: Record<string, { writes: number; busts: number; why: string }> = {
     busts: 0,
     why: 'updatedAt only, which is not cached',
   },
+  'src/server/events/tree-farm/line.service.ts': {
+    writes: 1,
+    busts: 0,
+    why: 'adds a shipped tree to the Tree Farm "Fresh Trees" Collection, plain mode, not a contest',
+  },
   'src/server/events/turf/flag-day.ts': {
     writes: 3,
     busts: 0,

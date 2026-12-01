@@ -77,7 +77,8 @@ import { getPackMembers, purchaseCosmeticPack } from '~/server/services/cosmetic
 import { delistPacksContaining } from '~/server/services/creator-shop-pack.service';
 import { appendItemHistory, shopItemDisplayMeta } from '~/server/services/creator-shop.data';
 import { lockShopItem } from '~/server/services/creator-shop-lock';
-import { isOrnamentCosmeticData, stickerUsesFromCosmeticData } from '~/shared/utils/sticker-token';
+import { isOrnamentData } from '~/shared/utils/ornament';
+import { stickerUsesFromCosmeticData } from '~/shared/utils/sticker-token';
 import {
   getCosmeticArtworkUrl,
   queueCosmeticPerceptualHash,
@@ -1514,7 +1515,7 @@ export const purchaseCosmeticShopItem = async ({
       });
       if (unlimited)
         throw throwBadRequestError(
-          isOrnamentCosmeticData(singleCosmetic.data)
+          isOrnamentData(singleCosmetic.data)
             ? 'You already own this ornament'
             : 'You already have unlimited uses of this sticker'
         );

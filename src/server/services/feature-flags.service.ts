@@ -689,6 +689,16 @@ const featureFlags = createFeatureFlags({
   // UI on `features.birthday2026`: it knows nothing of the dates, the preview or arming. Ask
   // `event.getAccess` (usePlayableEventDecoration) instead.
   birthday2026: { availability: ['mod'], fliptKey: 'birthday-2026' },
+  // Holiday Tree Farm players. Only the Flipt key is used, by event-access.ts (preview and window),
+  // exactly like `birthday2026`: gate UI on `event.getAccess`, not on this flag.
+  treeFarm2026: { availability: ['mod'], fliptKey: 'tree-farm-2026' },
+  // Tree Farm machinery: the line job, every tree generation submit (real orchestrator spend) and the
+  // tree lookup at the top of sticker placement. Read with no user. `[]` = DARK: OFF when the key is
+  // absent or Flipt is down, so a deploy ahead of the EventTree migration never reads the table.
+  treeFarm2026Line: { availability: [], fliptKey: 'tree-farm-2026-line' },
+  // Placer notes on Tree Farm ornaments. Read with no user. `['public']`: ON when the key is absent or
+  // Flipt is down; creating it disabled turns new notes off at once, without a deploy.
+  treeFarm2026Notes: { availability: ['public'], fliptKey: 'tree-farm-2026-notes' },
   // Read through useHatTurfFeed, which also checks the event is playable.
   hatTurfFeedCard: { availability: ['mod'], fliptKey: 'hat-turf-feed-card' },
   // The Hat Turf feed sorts and Show filters; checked TOGETHER with `hatTurfFeedCard`, so testers can

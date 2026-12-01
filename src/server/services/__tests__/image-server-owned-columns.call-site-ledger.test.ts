@@ -826,6 +826,11 @@ const RAW_IMAGE_USE_WRITE_LEDGER: Record<
     writes: ['CollectionItem.imageId', 'CollectionItem.imageId'],
     decision: 'server-derived',
   },
+  // The shipped tree's own image, read from its EventTree row; no client names it.
+  'src/server/events/tree-farm/line.service.ts#publishTree': {
+    writes: ['CollectionItem.imageId'],
+    decision: 'server-derived',
+  },
   // The slot claim clears it, the attach sets the Image this request just made, and the restore
   // puts back the panel's own stored id; no client names any of them.
   'src/server/routers/comics.router.ts#selectPanelImage': {
