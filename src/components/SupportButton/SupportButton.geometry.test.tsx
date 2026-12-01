@@ -11,7 +11,7 @@ import { SupportButtonPolymorphic } from '~/components/SupportButton/SupportButt
 
 const variants = ['primary', 'gift', 'heart', 'sparkle', 'royal', 'premium'] as const;
 // The variants drawn with a glow and a bouncing icon.
-const animated = new Set(['gift', 'sparkle', 'royal', 'premium']);
+const animated = new Set<(typeof variants)[number]>(['gift', 'sparkle', 'royal', 'premium']);
 
 describe('SupportButton animations', () => {
   test.each(variants)('the %s variant runs no animation forever', async (variant) => {
