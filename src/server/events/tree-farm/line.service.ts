@@ -585,7 +585,10 @@ export async function getLine() {
       })
     );
 
-  const line = await fetchThroughCache(LINE_CACHE_KEY, readLine, { ttl: 5 });
+  // Switch off: no line to show, and no read of EventTree at all.
+  const line: Awaited<ReturnType<typeof readLine>> = isTreeLineOn()
+    ? await fetchThroughCache(LINE_CACHE_KEY, readLine, { ttl: 5 })
+    : { trees: [], treesShipped: 0 };
   return {
     capacity: TREE_CAPACITY,
     notesEnabled: areOrnamentNotesOn(),

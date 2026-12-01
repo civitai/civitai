@@ -15,7 +15,7 @@ CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
 | North Pole time (sky bands, crossfade) | `src/shared/utils/north-pole-time.ts` |
 | Who may play | `treeFarmPlayerSql` in `src/server/events/tree-farm/player.ts` |
 | Reads | `treeFarm.getLine`, `treeFarm.getMine` (`src/server/routers/tree-farm.router.ts`) |
-| Table | `EventTree` (migration `20271231120000_event_tree`) |
+| Table | `EventTree` (migration `20271231181500_event_tree`) |
 
 ## Rules
 
@@ -53,7 +53,7 @@ CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
 | Flag | Default | What it does |
 |---|---|---|
 | `treeFarm2026` | moderators | Who can play (with the event window and preview, via event access). |
-| `treeFarm2026Line` | off (dark) | The line job, tree generation and the tree lookup in sticker placement. Off stops all spend. |
+| `treeFarm2026Line` | off (dark) | The line job, tree generation, the line read and the tree lookup in sticker placement. Off stops all spend, and nothing reads `EventTree`. |
 | `treeFarm2026Notes` | on | Ornament notes. |
 
 ## Launch
