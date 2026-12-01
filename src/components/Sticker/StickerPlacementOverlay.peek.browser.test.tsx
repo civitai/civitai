@@ -26,17 +26,18 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
   trpc: (await import('../../../test/trpcProxyStub')).makeTrpcProxy(),
 }));
 vi.mock('~/components/Sticker/StickerPlacementActions', () => ({
-  // Approve stands in for a successful answer: the real one calls `onDone` from the mutation's onSuccess.
+  // The real one calls `onDone(failedCount)` from the mutation's onSuccess. Approve stands in
+  // for an answer that went through, Decline for one that did not.
   StickerPlacementActions: ({
     placementIds,
     onDone,
   }: {
     placementIds: number[];
-    onDone?: () => void;
+    onDone?: (failed: number) => void;
   }) => (
     <div>
-      <button onClick={onDone}>Approve</button>
-      <button>Decline</button>
+      <button onClick={() => onDone?.(0)}>Approve</button>
+      <button onClick={() => onDone?.(1)}>Decline</button>
       <span data-testid="acting-on">{placementIds.join(',')}</span>
     </div>
   ),
@@ -389,6 +390,19 @@ describe('many pending stickers on one image', () => {
 
     await select(1);
     await expect.element(page.getByTestId('acting-on')).toHaveTextContent('3');
+    await userEvent.click(page.getByRole('button', { name: 'Approve' }));
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('2');
+  });
+
+  test('an answer that did not go through stays on that sticker, so it can be retried', async () => {
+    renderWithProviders(crowdedStage(cluster.slice(0, 3)), { user: { id: 7 } });
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('1');
+
+    await userEvent.click(page.getByRole('button', { name: 'Decline' }));
+    await expect.element(page.getByText('Test · 1 of 3')).toBeVisible();
+    await expect.element(page.getByTestId('acting-on')).toHaveTextContent('1');
+
+    // Positive control on the same render: one that goes through does move on.
     await userEvent.click(page.getByRole('button', { name: 'Approve' }));
     await expect.element(page.getByTestId('acting-on')).toHaveTextContent('2');
   });
