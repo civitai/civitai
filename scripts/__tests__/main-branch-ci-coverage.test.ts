@@ -429,9 +429,10 @@ describe('CI coverage for commits on main', () => {
   // main would sit with no verdict, the failure this file exists for.
   //
   // Keying on `github.ref` IS allowed, and is what lint.yml, apps.yml,
-  // moderator-boot.yml and windows-dev-env use: one group for `main`, so per-commit
-  // main runs do not pile up behind PRs under a concurrent-job limit. windows-dev-env
-  // cancels the older main run; the other three queue on push (next test).
+  // moderator-boot.yml, the five Go workflows and windows-dev-env use: one group for
+  // `main`, so per-commit main runs do not pile up behind PRs under a concurrent-job
+  // limit. windows-dev-env cancels the older main run; the others queue on push
+  // (next test).
   // `github.sha` (one group per commit, nothing cancels) also passes.
   it('never lets a PR run cancel the run for a commit on main', () => {
     for (const { file, doc } of workflows) {
@@ -450,14 +451,20 @@ describe('CI coverage for commits on main', () => {
   // On `main` these QUEUE instead of cancelling. `main` takes pushes faster than these runs take,
   // so cancel-in-progress left most push runs `cancelled` with no verdict. PR runs still cancel
   // their PR's stale run. A literal `true` here brings the no-verdict bursts back.
-  it.each(['lint.yml', 'apps.yml', 'moderator-boot.yml'])(
-    '%s queues push runs on main and cancels only non-push runs',
-    (file) => {
-      const doc = workflows.find((w) => w.file === file)?.doc;
-      expect(doc, `${file} not found`).toBeDefined();
-      expect(String(doc?.concurrency?.['cancel-in-progress'] ?? '').replace(/\s+/g, ' ')).toBe(
-        "${{ github.event_name != 'push' }}"
-      );
-    }
-  );
+  it.each([
+    'lint.yml',
+    'apps.yml',
+    'moderator-boot.yml',
+    'feed-go.yml',
+    'beacon-go.yml',
+    'app-data-go.yml',
+    'app-index-go.yml',
+    'content-policy-go.yml',
+  ])('%s queues push runs on main and cancels only non-push runs', (file) => {
+    const doc = workflows.find((w) => w.file === file)?.doc;
+    expect(doc, `${file} not found`).toBeDefined();
+    expect(String(doc?.concurrency?.['cancel-in-progress'] ?? '').replace(/\s+/g, ' ')).toBe(
+      "${{ github.event_name != 'push' }}"
+    );
+  });
 });

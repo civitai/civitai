@@ -1151,6 +1151,54 @@ jobs:
           path: node_modules/.vite
           key: vite-unit-${{ runner.os }}-${{ runner.arch }}-${{ matrix.shard }}-${{ hashFiles('pnpm-lock.yaml') }}
 
+  # ── THE full-ci LABEL AS IT IS NOW, NOT AS THE EVENT SAW IT ─────────────────────────────────
+  #
+  # `github.event.pull_request.labels` is the PR's labels when the event was created. When the
+  # label is removed and re-added around a push (measured on one PR: re-added ~15 s after each
+  # push), the push's event can carry no `full-ci` while the label is back on by the time
+  # this run starts. That run then skipped the unit shards (they read the event's labels) and ran
+  # the related tier, AND the re-add made full-ci.yml dispatch the full unit suite on the same
+  # commit: the related tier's files ran twice, once of them in the full suite.
+  #
+  # This job reads the PR's labels from the API when the run starts, and `related-tests` and
+  # `related-ledger` skip when `full-ci` is on. Only on a ready same-repo PR whose event did NOT
+  # carry the label (the cases where the answer can change anything: with the label in the event,
+  # the related tier already skips; a fork PR is never dispatched by full-ci.yml, so its related
+  # tier must run). FAILS OPEN: an API error, or this job failing or being skipped, leaves the
+  # output empty and the related tier runs as before.
+  #
+  # The full suite does cover them: a label that is on now was added after this event, and that
+  # `labeled` event is what makes full-ci.yml dispatch the full unit suite on this commit.
+  label-now:
+    name: full-ci label now (PR)
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && !contains(github.event.pull_request.labels.*.name, 'full-ci') && github.event.pull_request.head.repo.full_name == github.repository }}
+    permissions:
+      pull-requests: read
+    timeout-minutes: 2
+    outputs:
+      full_ci: ${{ steps.read.outputs.full_ci }}
+    steps:
+      - name: Read the PR's labels
+        id: read
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          if ! labels=$(gh api "repos/$REPO/pulls/$PR" --jq '.labels[].name'); then
+            echo "could not read the PR's labels; the related tier runs"
+            exit 0
+          fi
+          if grep -qxF full-ci <<< "$labels"; then
+            echo "full_ci=true" >> "$GITHUB_OUTPUT"
+            echo "The full-ci label is on now (not in this run's event): the related tier skips; the full unit suite dispatched for the label covers it." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "full_ci=false" >> "$GITHUB_OUTPUT"
+            echo "No full-ci label: the related tier runs."
+          fi
+
   # ── THE PER-PR UNIT TIER: RELATED TESTS + THE SMOKE SET ─────────────────────────────────────
   #
   # What a pull request gets instead of the unit suite (which runs in the main batch, see the
@@ -1173,7 +1221,8 @@ jobs:
   #
   # A FAST SIGNAL, NOT THE VERDICT: it never replaces the batch, which runs every unit file on
   # `main` after the merge. Not on a PR carrying `full-ci` (the `unit` job runs the whole suite
-  # there), not on a draft. The selection diffs HEAD against its first parent: on a PR that is the merge
+  # there), in this run's event or when the run starts (`label-now`: then full-ci.yml's dispatch
+  # runs it), not on a draft. The selection diffs HEAD against its first parent: on a PR that is the merge
   # commit against the base. A dispatch with `only: related` runs it on a branch for the branch
   # head's last commit alone (`HEAD^1..HEAD`), to see what the PR tier would run for one change.
   #
@@ -1207,7 +1256,11 @@ jobs:
   related-tests:
     name: Related unit tests + smoke (PR) (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
-    if: ${{ (github.event_name == 'pull_request' && !github.event.pull_request.draft && !contains(github.event.pull_request.labels.*.name, 'full-ci')) || (github.event_name == 'workflow_dispatch' && inputs.only == 'related') }}
+    # `label-now`: the label as it is when the run starts (see that job). `!cancelled()` because
+    # `label-now` is skipped on a dispatch and on a draft or fork PR, and a job whose need was
+    # skipped is skipped too without a status function.
+    needs: label-now
+    if: ${{ !cancelled() && ((github.event_name == 'pull_request' && !github.event.pull_request.draft && !contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.label-now.outputs.full_ci != 'true') || (github.event_name == 'workflow_dispatch' && inputs.only == 'related')) }}
     timeout-minutes: 30
     # `fail-fast: false`: a red shard must not cancel the other, or its files go unreported and
     # the ledger can only say "missing".
@@ -1309,9 +1362,9 @@ jobs:
   # (merge-component-shard-reports.mjs); or when the union misses a file the plan listed.
   related-ledger:
     name: Related unit tests + smoke (PR)
-    needs: related-tests
+    needs: [label-now, related-tests]
     runs-on: ubuntu-latest
-    if: ${{ !cancelled() && ((github.event_name == 'pull_request' && !github.event.pull_request.draft && !contains(github.event.pull_request.labels.*.name, 'full-ci')) || (github.event_name == 'workflow_dispatch' && inputs.only == 'related')) }}
+    if: ${{ !cancelled() && ((github.event_name == 'pull_request' && !github.event.pull_request.draft && !contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.label-now.outputs.full_ci != 'true') || (github.event_name == 'workflow_dispatch' && inputs.only == 'related')) }}
     timeout-minutes: 10
     steps:
       # scripts/ci only: no install.

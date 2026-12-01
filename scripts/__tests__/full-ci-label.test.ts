@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { afterAll, describe, expect, it } from 'vitest';
 
+import { recentFullCiDispatch, WINDOW_SECONDS } from '../ci/full-ci-recent-dispatch.mjs';
 import { classifyUnitJobs } from '../ci/full-ci-unit-shards.mjs';
 import { SUITES } from '../ci/lint-dispatch-passed.mjs';
 import { BATCH_WORKFLOWS, dispatchArgs } from '../ci/unit-batched.mjs';
@@ -71,6 +72,7 @@ type Job = {
 };
 type Workflow = {
   on?: Record<string, { types?: string[] } | null>;
+  concurrency?: { group?: string; 'cancel-in-progress'?: boolean | string };
   jobs?: Record<string, Job>;
 };
 
@@ -175,21 +177,97 @@ describe('the full-ci label', () => {
     }
   );
 
-  // Or on a dispatch that asks for it by name; never on a push.
+  // Or on a dispatch that asks for it by name; never on a push. "Without the label" twice: not in
+  // the event, and not on the PR when the run starts (`label-now`).
+  const RELATED_IF = `!cancelled() && ((github.event_name == 'pull_request' && !github.event.pull_request.draft && !${FULL} && needs.label-now.outputs.full_ci != 'true') || (github.event_name == 'workflow_dispatch' && inputs.only == 'related'))`;
   it('lint.yml runs related-tests on a ready PR without the label, and nowhere else', () => {
-    expect(norm(load('lint.yml').jobs?.['related-tests']?.if ?? '')).toBe(
-      `(github.event_name == 'pull_request' && !github.event.pull_request.draft && !${FULL}) || (github.event_name == 'workflow_dispatch' && inputs.only == 'related')`
-    );
+    const job = load('lint.yml').jobs?.['related-tests'] ?? {};
+    expect(norm(job.if ?? '')).toBe(RELATED_IF);
+    expect(([] as string[]).concat(job.needs ?? [])).toEqual(['label-now']);
   });
 
-  // The split tier: the plan, the shards and the ledger take the same gate, the ledger after a
+  // The split tier: the shards and the ledger take the same gate, the ledger after a
   // `!cancelled()` so a red shard still gets its verdict.
   it('lint.yml:related-ledger keeps the check name and needs the shards', () => {
     const job = load('lint.yml').jobs?.['related-ledger'] ?? {};
     expect(job.name).toBe('Related unit tests + smoke (PR)');
-    expect(([] as string[]).concat(job.needs ?? [])).toEqual(['related-tests']);
+    expect(([] as string[]).concat(job.needs ?? [])).toEqual(['label-now', 'related-tests']);
     expect(conjuncts(job.if ?? '')[0]).toBe('!cancelled()');
-    expect(norm(job.if ?? '')).toContain(norm(load('lint.yml').jobs?.['related-tests']?.if ?? ''));
+    expect(norm(job.if ?? '')).toBe(RELATED_IF);
+  });
+
+  // The label as it is when the run starts. The event's labels are a snapshot: removed and
+  // re-added around a push, the label can be missing from the push's event while it is on (and
+  // full-ci.yml is dispatching the full unit suite) by the time the run starts. Pinned: runs only
+  // where its answer changes something (a ready same-repo PR whose event lacks the label), reads
+  // the PR from the API with a read-only token, and fails open (an API error writes no output).
+  describe('lint.yml:label-now', () => {
+    const job = load('lint.yml').jobs?.['label-now'] ?? {};
+    const run = (job.steps ?? []).map((s) => s.run ?? '').join('\n');
+
+    it('runs only on a ready same-repo PR whose event does not carry the label', () => {
+      expect(norm(job.if ?? '')).toBe(
+        `github.event_name == 'pull_request' && !github.event.pull_request.draft && !${FULL} && github.event.pull_request.head.repo.full_name == github.repository`
+      );
+    });
+
+    it('has a read-only token and no checkout', () => {
+      expect(job.permissions).toEqual({ 'pull-requests': 'read' });
+      expect((job.steps ?? []).some((s) => s.uses?.startsWith('actions/checkout@'))).toBe(false);
+      expect(job.outputs?.full_ci).toBe('${{ steps.read.outputs.full_ci }}');
+    });
+
+    describe('run with a stand-in gh', () => {
+      const tmp = mkdtempSync(path.join(tmpdir(), 'label-now-'));
+      afterAll(() => rmSync(tmp, { recursive: true, force: true }));
+      const bin = path.join(tmp, 'bin');
+      mkdirSync(bin);
+      writeFileSync(
+        path.join(bin, 'gh'),
+        [
+          '#!/usr/bin/env bash',
+          '[ "$GH_FAIL" = 1 ] && exit 1',
+          '[ "$*" = "api repos/o/r/pulls/7 --jq .labels[].name" ] || exit 3',
+          'printf "%s" "$LABELS"',
+          '',
+        ].join('\n')
+      );
+      chmodSync(path.join(bin, 'gh'), 0o755);
+      const script = path.join(tmp, 'step.sh');
+      writeFileSync(script, run);
+      const output = (labels: string, fail = false) => {
+        const out = path.join(tmp, 'output');
+        writeFileSync(out, '');
+        execFileSync('bash', ['-e', script], {
+          env: {
+            PATH: `${bin}:${process.env.PATH}`,
+            GITHUB_OUTPUT: out,
+            GITHUB_STEP_SUMMARY: path.join(tmp, 'summary'),
+            GH_TOKEN: 'x',
+            PR: '7',
+            REPO: 'o/r',
+            LABELS: labels,
+            GH_FAIL: fail ? '1' : '0',
+          },
+          stdio: ['ignore', 'ignore', 'pipe'],
+        });
+        return readFileSync(out, 'utf8');
+      };
+
+      it.each([
+        ['the label alone', 'full-ci\n', 'full_ci=true\n'],
+        ['the label among others', 'preview\nfull-ci\nbug\n', 'full_ci=true\n'],
+        ['other labels only', 'preview\nbug\n', 'full_ci=false\n'],
+        ['a label that only contains the name', 'no-full-ci\nfull-ci-later\n', 'full_ci=false\n'],
+        ['no labels', '', 'full_ci=false\n'],
+      ])('with %s, writes %j', (_label, labels, want) => {
+        expect(output(labels)).toBe(want);
+      });
+
+      it('writes nothing, and exits 0, when the API call fails', () => {
+        expect(output('full-ci\n', true)).toBe('');
+      });
+    });
   });
 
   // A verify job posts commit statuses and bisects. full-ci.yml's dispatches are ALSO
@@ -251,6 +329,7 @@ describe('the full-ci label', () => {
         'component-verify',
         'eslint',
         'full-ci-done',
+        'label-now',
         'packages',
         'passed',
         'related-cache',
@@ -541,6 +620,17 @@ describe('the full-ci label', () => {
       expect(doc.on?.pull_request?.types).toEqual(['labeled']);
     });
 
+    // Per PR and per label, so another label's skipped run queues nothing behind it and no PR
+    // waits on another; never cancelling, so a dispatcher stopped between dispatching Lint and the
+    // batch suites cannot leave the batch undispatched while the next one skips on Lint's run.
+    it('queues runs for the same PR and label, and never cancels one', () => {
+      expect(doc.concurrency).toEqual({
+        group:
+          'full-ci-label-${{ github.event.pull_request.number }}-${{ github.event.label.name }}',
+        'cancel-in-progress': false,
+      });
+    });
+
     // One job, named so that its skipped check-run (every other label) overlays nothing.
     it('has one job, gated on the label name and on a same-repo PR', () => {
       expect(jobs).toHaveLength(1);
@@ -601,12 +691,14 @@ describe('the full-ci label', () => {
         mkdirSync(bin);
         const log = path.join(tmp, 'gh.log');
         const files = path.join(tmp, 'files.txt');
+        const recent = path.join(tmp, 'recent.json');
         writeFileSync(
           path.join(bin, 'gh'),
           [
             '#!/usr/bin/env bash',
             `echo "$*" >> '${log}'`,
             'case "$*" in',
+            `  *"/actions/workflows/lint.yml/runs?event=workflow_dispatch&"*) cat '${recent}' ;;`,
             '  *"/actions/workflows/lint.yml/runs"*) echo 1 ;;',
             '  *"/actions/runs/1/jobs"*) echo \'{"jobs":[{"name":"Unit tests","conclusion":"skipped"}]}\' ;;',
             `  *"repos/o/r/pulls/1/files"*) [ "$FILES_FAIL" = 1 ] && exit 1; cat '${files}' ;;`,
@@ -633,9 +725,18 @@ describe('the full-ci label', () => {
         const script = path.join(tmp, 'step.sh');
         writeFileSync(script, run);
 
-        const dispatched = (draft: string, changed: string[] = [], filesFail = false) => {
+        const dispatched = (
+          draft: string,
+          changed: string[] = [],
+          filesFail = false,
+          recentRuns: unknown = { workflow_runs: [] }
+        ) => {
           writeFileSync(log, '');
           writeFileSync(files, changed.map((f) => `${f}\n`).join(''));
+          writeFileSync(
+            recent,
+            typeof recentRuns === 'string' ? recentRuns : JSON.stringify(recentRuns)
+          );
           execFileSync('bash', ['-e', script], {
             cwd: path.resolve(HERE, '../..'),
             env: {
@@ -713,6 +814,57 @@ describe('the full-ci label', () => {
           expect(readFileSync(log, 'utf8')).toContain(
             'api repos/o/r/pulls/1/files?per_page=100 --paginate --jq .[] | .filename, (.previous_filename // empty)'
           );
+        });
+
+        // Re-adding the label on a commit whose full-ci dispatch is still running, or passed minutes
+        // ago, dispatches nothing: it used to cancel that run and start the same suites again. WHICH
+        // runs count is recentFullCiDispatch's job, tested below; this pins that the step asks it
+        // first and stops on its answer, and that it fails open.
+        describe('a full-ci dispatch of the same commit already exists', () => {
+          const run = (status: string, conclusion: string | null, ageSeconds = 0) => ({
+            id: 42,
+            event: 'workflow_dispatch',
+            head_sha: 'a'.repeat(40),
+            head_branch: 'some-branch',
+            status,
+            conclusion,
+            updated_at: new Date(Date.now() - ageSeconds * 1000).toISOString(),
+            actor: { login: 'github-actions[bot]' },
+          });
+
+          it.each([
+            ['queued', run('queued', null)],
+            ['in progress', run('in_progress', null)],
+            ['passed a minute ago', run('completed', 'success', 60)],
+          ])('dispatches nothing when it is %s', (_label, r) => {
+            expect(dispatched('false', ALL_FILES, false, { workflow_runs: [r] })).toEqual([]);
+            const calls = readFileSync(log, 'utf8');
+            expect(calls).toContain(
+              `api repos/o/r/actions/workflows/lint.yml/runs?event=workflow_dispatch&head_sha=${'a'.repeat(
+                40
+              )}&per_page=20`
+            );
+            expect(calls).not.toMatch(/actions\/runs\/1\/jobs/);
+            expect(readFileSync(path.join(tmp, 'summary'), 'utf8')).toContain(
+              'https://github.com/o/r/actions/runs/42'
+            );
+          });
+
+          it.each([
+            ['failed', run('completed', 'failure', 60)],
+            ['was cancelled', run('completed', 'cancelled', 60)],
+            ['passed 20 minutes ago', run('completed', 'success', 1200)],
+          ])('dispatches as before when it %s', (_label, r) => {
+            expect(dispatched('false', ALL_FILES, false, { workflow_runs: [r] })).toEqual(
+              ['lint.yml', ...BATCH].sort()
+            );
+          });
+
+          it('dispatches as before when the runs answer is unreadable', () => {
+            expect(dispatched('false', ALL_FILES, false, 'not json')).toEqual(
+              ['lint.yml', ...BATCH].sort()
+            );
+          });
         });
 
         // FAILS OPEN: no file list (a failed call, or none) dispatches every batch suite, ready or
@@ -806,7 +958,7 @@ describe('the full-ci label', () => {
       // dispatching token in the git config.
       const checkout = steps.slice(0, idx).find((s) => s.uses?.startsWith('actions/checkout@'));
       expect(checkout?.with?.['sparse-checkout']).toBe(
-        'scripts/ci/full-ci-unit-shards.mjs\nscripts/ci/full-ci-paths.mjs\nscripts/ci/unit-batched.mjs\n.github/workflows/\n'
+        'scripts/ci/full-ci-unit-shards.mjs\nscripts/ci/full-ci-recent-dispatch.mjs\nscripts/ci/full-ci-paths.mjs\nscripts/ci/unit-batched.mjs\n.github/workflows/\n'
       );
       expect(checkout?.with?.['persist-credentials']).toBe(false);
     });
@@ -869,6 +1021,79 @@ describe('the full-ci label', () => {
       ['no jobs listed yet', [], { expanded: 0, skipped: 0 }],
     ])('%s', (_label, jobs, want) => {
       expect(classifyUnitJobs(jobs)).toEqual(want);
+    });
+  });
+
+  // What full-ci.yml counts as "already dispatched on this commit". Fixtures use a sha, branch and
+  // id distinct from each other and from every constant the code names.
+  describe('recentFullCiDispatch', () => {
+    const NOW = Date.parse('2026-12-01T03:00:00Z');
+    const SHA = 'c0ffee'.padEnd(40, '1');
+    const want = { sha: SHA, branch: 'feat/x', now: NOW };
+    const run = (over: Record<string, unknown> = {}) => ({
+      id: 9187,
+      event: 'workflow_dispatch',
+      head_sha: SHA,
+      head_branch: 'feat/x',
+      status: 'completed',
+      conclusion: 'success',
+      updated_at: new Date(NOW - 125_000).toISOString(),
+      actor: { login: 'github-actions[bot]' },
+      ...over,
+    });
+    const ago = (s: number) => new Date(NOW - s * 1000).toISOString();
+
+    it('the window is ten minutes', () => {
+      expect(WINDOW_SECONDS).toBe(600);
+    });
+
+    it.each([
+      ['a pass 125 s ago', [run()], 9187],
+      ['a pass exactly at the window edge', [run({ updated_at: ago(600) })], 9187],
+      ['a queued run', [run({ status: 'queued', conclusion: null })], 9187],
+      [
+        'a run in progress, however old',
+        [run({ status: 'in_progress', conclusion: null, updated_at: ago(5000) })],
+        9187,
+      ],
+      ['a waiting run', [run({ status: 'waiting', conclusion: null })], 9187],
+      ['a pending run', [run({ status: 'pending', conclusion: null })], 9187],
+      ['a requested run', [run({ status: 'requested', conclusion: null })], 9187],
+      [
+        'the second of two runs, the first failed',
+        [run({ id: 5, conclusion: 'failure' }), run({ id: 6 })],
+        6,
+      ],
+      ['a pass 601 s ago', [run({ updated_at: ago(601) })], null],
+      ['a failed run', [run({ conclusion: 'failure' })], null],
+      ['a cancelled run', [run({ conclusion: 'cancelled' })], null],
+      ['a pass on another commit', [run({ head_sha: 'd'.repeat(40) })], null],
+      ['a pass on another branch', [run({ head_branch: 'main' })], null],
+      ['a pass by a person, not the dispatch token', [run({ actor: { login: 'someone' } })], null],
+      ['a pull_request run', [run({ event: 'pull_request' })], null],
+      ['a pass with no timestamp', [run({ updated_at: undefined })], null],
+      [
+        'a pass dated in the future',
+        [run({ updated_at: new Date(NOW + 60_000).toISOString() })],
+        null,
+      ],
+      ['no runs', [], null],
+    ])('%s', (_label, runs, id) => {
+      expect(recentFullCiDispatch(runs, want)).toBe(id);
+    });
+
+    it('prints the id from the CLI, nothing when none counts, and fails on unreadable input', () => {
+      const cli = path.resolve(HERE, '../ci/full-ci-recent-dispatch.mjs');
+      const fresh = { ...run({ status: 'in_progress', conclusion: null }), id: 31337 };
+      const call = (input: string) =>
+        execFileSync('node', [cli, SHA, 'feat/x'], {
+          input,
+          encoding: 'utf8',
+          stdio: ['pipe', 'pipe', 'ignore'],
+        });
+      expect(call(JSON.stringify({ workflow_runs: [fresh] }))).toBe('31337\n');
+      expect(call(JSON.stringify({ workflow_runs: [] }))).toBe('');
+      expect(() => call('1')).toThrow();
     });
   });
 });

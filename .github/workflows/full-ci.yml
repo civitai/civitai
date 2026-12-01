@@ -99,6 +99,22 @@ name: Full CI on label
 # When it does dispatch Lint on a PR that is not a draft, the PR run on that commit has run (or
 # is running) `Typecheck test files` and `Package unit tests`. So the dispatch passes `skip_passed` and skips
 # the suites that run passed (lint.yml, the `passed` job); the unit shards always run.
+#
+# ── NO DISPATCH WHEN A FULL RUN OF THIS COMMIT IS RUNNING OR JUST PASSED ─────────────────────
+#
+# Removing and re-adding the label on the same commit used to dispatch again every time. Lint's
+# dispatch concurrency group (`dispatch-<ref>-all`) then cancelled the full run in flight and
+# started the same suites from scratch. So before anything else this job looks for a Lint
+# workflow_dispatch run by github-actions[bot] on the PR's head commit and branch that is still
+# queued or running, or that succeeded in the last 10 minutes
+# (scripts/ci/full-ci-recent-dispatch.mjs, tested in scripts/__tests__/full-ci-label.test.ts). If
+# it finds one, nothing is dispatched and the summary links it. A failed or cancelled run, an
+# older one, or an API error dispatches as before, so re-adding the label still retries.
+#
+# Runs for the same PR and label queue behind each other (the `concurrency` below, no cancel), so
+# a second labeled event a few seconds later sees the first one's dispatch instead of racing it.
+# A newer dispatch for a NEW commit still cancels the older commit's full run: that is Lint's own
+# dispatch group, keyed on the branch.
 
 on:
   pull_request:
@@ -107,6 +123,13 @@ on:
 
 permissions:
   contents: read
+
+# Per PR AND per label name: any other label starts a run here whose job skips, and it must not
+# queue a `full-ci` dispatch behind it. Never cancels: a dispatcher cancelled after dispatching
+# Lint but before the batch suites would leave them undispatched, and the next one would skip.
+concurrency:
+  group: full-ci-label-${{ github.event.pull_request.number }}-${{ github.event.label.name }}
+  cancel-in-progress: false
 
 jobs:
   dispatch:
@@ -127,6 +150,7 @@ jobs:
         with:
           sparse-checkout: |
             scripts/ci/full-ci-unit-shards.mjs
+            scripts/ci/full-ci-recent-dispatch.mjs
             scripts/ci/full-ci-paths.mjs
             scripts/ci/unit-batched.mjs
             .github/workflows/
@@ -145,6 +169,20 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          # Is a full-ci dispatch of this exact commit still running, or did one pass in the last
+          # 10 minutes? See the header. An API error or unreadable answer counts as "no".
+          recent=$(gh api "repos/$REPO/actions/workflows/lint.yml/runs?event=workflow_dispatch&head_sha=$HEAD_SHA&per_page=20" \
+              | node scripts/ci/full-ci-recent-dispatch.mjs "$HEAD_SHA" "$HEAD_REF" || true)
+          if [ -n "$recent" ]; then
+            url="https://github.com/$REPO/actions/runs/$recent"
+            echo "A full-ci Lint dispatch of $HEAD_SHA is running or passed in the last 10 minutes: $url. Nothing dispatched."
+            {
+              echo "### Full CI already dispatched on this commit"
+              echo "A Lint dispatch of \`$HEAD_SHA\` is queued, running, or passed in the last 10 minutes: $url"
+              echo "Nothing was dispatched again. Push a new commit, or re-add the label after it fails or after 10 minutes, to run it again."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           # Does a pull_request Lint run on this head commit already run the unit shards? See the
           # header. Polled because the `opened` run can be created a few seconds after this job
           # starts; an API error counts as "not found", which falls back to dispatching. Polling

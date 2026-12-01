@@ -54,9 +54,12 @@ on:
 permissions:
   contents: read
 
+# A push to `main` QUEUES behind the running `main` run instead of cancelling it, as in lint.yml
+# and apps.yml (see lint.yml's `concurrency` comment), so every `main` run that starts finishes
+# with a verdict. PR runs and dispatches still cancel their own stale run.
 concurrency:
   group: content-policy-go-${{ github.event_name == 'workflow_dispatch' && inputs.batch && format('batch-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.ref) || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   test:

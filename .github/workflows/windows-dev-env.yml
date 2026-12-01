@@ -160,7 +160,7 @@ permissions:
 # moderator-boot.yml it still CANCELS the older `main` run instead of queueing:
 # its push trigger is path-filtered, so `main` runs here are rare and bursts of
 # them rarer, and the queue-vs-cancel replay that moved those three did not
-# cover this workflow.
+# cover this workflow. (Deliberately left cancelling when the five Go workflows moved to queueing, for these reasons.)
 #
 # A batch dispatch has a group of its own (the run id), so a hand dispatch on `main` cannot cancel it.
 concurrency:
