@@ -7,6 +7,7 @@ import { bootLabelStore, createQueueDb } from '../../../test/pglite-kysely';
 import { seedImage } from '../../../test/seed';
 import { ensureVotePartitions } from '../queue/queue.service';
 import { runLabelPass } from './label-pass';
+import { runVerdictBatch } from './verdict-batch';
 import { verdictLabelConfig } from './verdict-labels';
 
 const NOW = new Date('2026-12-20T12:00:00Z');
@@ -365,6 +366,78 @@ describe('verdict labels', () => {
       await pg.exec(`GRANT SELECT ON "KnightsImageGate" TO ${KNIGHTS_APP_ROLE}`);
     }
     expect(await pass()).toMatchObject({ verdictLabelsWritten: 1, labelFailures: 0 });
+  });
+});
+
+describe('runVerdictBatch', () => {
+  const stamped = async () =>
+    (await pg.query(`SELECT 1 FROM "KnightsQueueItem" WHERE "verdictLabelledValue" IS NOT NULL`))
+      .rows.length;
+
+  it('dry-runs exactly the batch an apply writes, and a re-run of that batch writes nothing', async () => {
+    const first = await item(101, '8', { resolvedAt: '2026-12-10 10:00:00' });
+    const second = await item(102, '2', { resolvedAt: '2026-12-10 11:00:00' });
+    await item(103, '4', { resolvedAt: '2026-12-10 12:00:00' }); // past the limit
+    await pg.exec(`UPDATE "Image" SET "needsReview" = 'poi' WHERE "id" = 102`);
+
+    const dry = await runVerdictBatch(db, { mode: 'dry-run', limit: 2 });
+    expect(dry).toMatchObject({
+      committed: false,
+      scanned: 2,
+      written: 1,
+      excluded: 1,
+      failed: 0,
+      control: `KnightsVerdict:${first}:8`,
+      itemIds: [first, second],
+    });
+    expect(await verdictLabels()).toEqual([]);
+    expect(await stamped()).toBe(0);
+
+    const applied = await runVerdictBatch(db, { mode: 'apply', limit: 2 });
+    expect(applied).toEqual({ ...dry, mode: 'apply', committed: true });
+    expect((await verdictLabels()).map((l) => l.sourceRef)).toEqual([`KnightsVerdict:${first}:8`]);
+    expect(await stamped()).toBe(2);
+
+    const rerun = await runVerdictBatch(db, {
+      mode: 'rerun-check',
+      limit: 2,
+      itemIds: applied.itemIds,
+    });
+    expect(rerun).toMatchObject({
+      committed: false,
+      scanned: 2,
+      written: 0,
+      excluded: 1,
+      failed: 0,
+    });
+    expect(await verdictLabels()).toHaveLength(1);
+    expect(await stamped()).toBe(2);
+  });
+
+  it('refuses a re-run check on items no apply took, or not the batch it would take', async () => {
+    const first = await item(101, '8', { resolvedAt: '2026-12-10 10:00:00' });
+    const second = await item(102, '2', { resolvedAt: '2026-12-10 11:00:00' });
+    const third = await item(103, '4', { resolvedAt: '2026-12-10 12:00:00' });
+    await runVerdictBatch(db, { mode: 'apply', limit: 2 });
+
+    // Never applied: a re-run of it would write, so it is not a re-run.
+    await expect(
+      runVerdictBatch(db, { mode: 'rerun-check', limit: 1, itemIds: [third] })
+    ).rejects.toThrow('not every item was taken');
+    // Applied, but an earlier item is pending again, so the batch takes it first.
+    await pg.query(`UPDATE "KnightsQueueItem" SET "verdictLabelledValue" = NULL WHERE "id" = $1`, [
+      first,
+    ]);
+    await expect(
+      runVerdictBatch(db, { mode: 'rerun-check', limit: 1, itemIds: [second] })
+    ).rejects.toThrow('took different items');
+    expect(await verdictLabels()).toHaveLength(2);
+    expect(await stamped()).toBe(1);
+  });
+
+  it('takes no more than the cap', async () => {
+    await expect(runVerdictBatch(db, { mode: 'dry-run', limit: 501 })).rejects.toThrow('limit');
+    await expect(runVerdictBatch(db, { mode: 'dry-run', limit: 0 })).rejects.toThrow('limit');
   });
 });
 

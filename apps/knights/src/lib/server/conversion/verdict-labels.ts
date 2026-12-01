@@ -52,6 +52,8 @@ export type VerdictBatch = {
   /** Verdicts the store refused; they stay unmarked and a later pass retries them. */
   failed: number;
   cursor: VerdictCursor | null;
+  /** Every verdict the batch took, in order, with its label's `sourceRef` and whether this batch wrote it. */
+  taken: { itemId: number; ref: string; written: boolean }[];
 };
 
 type Row = {
@@ -159,5 +161,6 @@ export async function writeVerdictBatch(
     excluded: rows.filter((r) => r.excluded).length,
     failed: rows.filter((r) => !r.done).length,
     cursor: last ? { resolvedAt: new Date(last.resolvedAt), itemId: Number(last.itemId) } : after,
+    taken: rows.map((r) => ({ itemId: Number(r.itemId), ref: r.ref, written: r.written })),
   };
 }
