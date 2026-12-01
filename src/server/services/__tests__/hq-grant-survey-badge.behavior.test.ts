@@ -16,7 +16,7 @@ vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
 const MIGRATION_PATH = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
-  '../../../../packages/civitai-db-schema/prisma/migrations/20271231180000_hq_grant_survey_badge/migration.sql'
+  '../../../../packages/civitai-db-schema/prisma/migrations/20271231191700_hq_grant_survey_badge/migration.sql'
 );
 const MIGRATION = readFileSync(MIGRATION_PATH, 'utf8');
 const FN = 'regwrites.hq_grant_survey_badge_v1';
