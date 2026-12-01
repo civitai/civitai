@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
@@ -66,6 +68,18 @@ describe('heldPHashTwinSql', () => {
     ['in the CSAM queue', `"needsReview" = 'csam'`],
     ['blocked as CSAM', `"blockedFor" = 'CSAM'`],
     ['blocked with CSAM in a comma list', `"blockedFor" = 'TOS, csam', ingestion = 'Blocked'`],
+    [
+      'blocked with CSAM in a comma list, scanned',
+      `"blockedFor" = 'TOS, csam', ingestion = 'Scanned'`,
+    ],
+    [
+      'blocked with CSAM in a comma list, errored',
+      `"blockedFor" = 'TOS,CSAM', ingestion = 'Error'`,
+    ],
+    [
+      'blocked with Csam in odd case and spacing',
+      `"blockedFor" = ' Csam ,TOS', ingestion = 'Scanned'`,
+    ],
   ])('is true for a copy of an image %s, under another url', async (_label, set) => {
     await held(set);
     expect(await isTwin()).toBe(true);
@@ -134,9 +148,15 @@ describe('heldPHashTwinSql', () => {
 
   it.each([
     ['a non-CSAM block', `"blockedFor" = 'TOS', ingestion = 'Blocked'`],
+    ['a non-CSAM comma list, scanned', `"blockedFor" = 'TOS, csamish', ingestion = 'Scanned'`],
     ['another review', `"needsReview" = 'minor'`],
   ])('is false for a copy of an image with %s', async (_label, set) => {
     await held(set);
+    expect(await isTwin()).toBe(false);
+  });
+
+  it('is false for a pHash "BlockedImage" holds for another reason', async () => {
+    await db.pg.exec(`INSERT INTO "BlockedImage" VALUES (77, 'TOS')`);
     expect(await isTwin()).toBe(false);
   });
 
@@ -149,6 +169,22 @@ describe('heldPHashTwinSql', () => {
       'blocked with CSAM in a comma list',
       `"blockedFor" = 'TOS, csam', ingestion = 'Blocked'`,
       true,
+    ],
+    [
+      'blocked with CSAM in a comma list, scanned',
+      `"blockedFor" = 'TOS, csam', ingestion = 'Scanned'`,
+      true,
+    ],
+    [
+      'blocked with CSAM in a comma list, errored',
+      `"blockedFor" = 'TOS,CSAM', ingestion = 'Error'`,
+      true,
+    ],
+    ['blocked with Csam in odd case', `"blockedFor" = ' Csam ,TOS', ingestion = 'Scanned'`, true],
+    [
+      'blocked for a non-CSAM reason, scanned',
+      `"blockedFor" = 'TOS', ingestion = 'Scanned'`,
+      false,
     ],
     ['owned by a report subject', `"userId" = 31`, true],
     ['owned by a secondary user on a report', `"userId" = 32`, true],
@@ -183,6 +219,22 @@ describe('heldPHashTwinSql', () => {
 
   it('refuses an alias it uses itself', () => {
     expect(() => heldPHashTwinSql('ht_q')).toThrow();
+  });
+
+  // Rewording the leg's predicate (lower() LIKE, ~*) still passes every row test above, but stops Postgres matching
+  // the partial index, and the leg reads the whole of "Image". Change the index migration with it.
+  it('keeps the block leg on the predicate of "Image_csam_blockedFor_pHash_idx"', () => {
+    const migration = readFileSync(
+      join(
+        __dirname,
+        '../../../../packages/civitai-db-schema/prisma/migrations/20271231210000_image_csam_blocked_for_phash_idx/migration.sql'
+      ),
+      'utf8'
+    );
+    const predicate = migration.match(/WHERE (.+);/)![1];
+    expect(heldPHashTwinSql('img')).toContain(
+      `WHERE ${predicate.replace(/"(blockedFor|pHash)"/g, 'ht_b."$1"')}`
+    );
   });
 });
 

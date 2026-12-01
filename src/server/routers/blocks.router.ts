@@ -11829,7 +11829,9 @@ async function submitCustomComfyWorkflow(opts: {
     undefined,
     true
   );
-  // Every resource the graph loads must be a Civitai version; their base models decide the cap.
+  // Every resource the graph loads must be a Civitai version; their base models, and any
+  // `ecosystem` field in the graph, decide the cap. @stopgap: app-step-ecosystem-cap (the
+  // `ecosystem` clause)
   const { capOutput } = await checkAppStepResources(stepInput, userId);
 
   const token = await getOrchestratorToken(userId, ctx);
@@ -14090,13 +14092,15 @@ async function submitStepWorkflow(opts: {
 // copy, because four operator decisions stated twice disagree the first time one
 // of them changes.
 //
-// 🔴 THE SPEND SHAPE IS THE INLINE-COMFY ONE, REUSED RATHER THAN REINVENTED. The
-// app declares ONE number; the server derives `stepTimeoutSeconds = maxBuzz` and
-// stamps it as the step timeout, which is the physical per-job Buzz cap. The
-// reservation is `max(maxBuzz, whatIf quote)` — the quote is what makes a cap
-// counter honest when the orchestrator prices a `$type` above the declared
-// ceiling — and the whole post-paid belt (static gate, three reservations,
-// settle-to-actual at terminal) is the one `customComfy` already runs.
+// 🔴 THE SPEND SHAPE BORROWS THE INLINE-COMFY BELT, BUT `maxBuzz` IS NOT A CAP HERE.
+// The app declares ONE number. The reservation is `max(maxBuzz, whatIf quote)` —
+// the quote is what makes a cap counter honest when the orchestrator prices a
+// `$type` above the declared amount — and only an UNQUOTED step gets
+// `stepTimeoutSeconds = maxBuzz` stamped as its timeout (see `ceiling` in
+// `submitPassThroughStepWorkflow`: that bounds wall-clock time, not a per-unit
+// price). The per-call budget gate is what refuses a job. The post-paid belt
+// (static gate, three reservations, settle-to-actual at terminal) is the one
+// `customComfy` already runs.
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
@@ -14403,8 +14407,8 @@ async function submitPassThroughStepWorkflow(opts: {
   });
   const { quotedBuzz } = quote;
 
-  // 🔴 THE RESERVATION IS THE LARGER OF THE TWO, AND THE TIMEOUT IS STILL
-  // `maxBuzz`. The declared ceiling is the floor because the job may accrue up
+  // 🔴 THE RESERVATION IS THE LARGER OF THE TWO, AND ONLY AN UNQUOTED STEP GETS
+  // `maxBuzz` AS ITS TIMEOUT. The declared ceiling is the floor because the job may accrue up
   // to it; the quote raises the reservation when the orchestrator prices this
   // `$type` above it. Over-reserving only makes a cap stricter, and the terminal
   // settle refunds `ceiling - actual` back down.

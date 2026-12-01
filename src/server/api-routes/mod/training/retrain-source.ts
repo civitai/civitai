@@ -1,7 +1,7 @@
+import { systemOrchestratorFetch } from '~/server/services/orchestrator/system-token';
 import * as z from 'zod';
 import { TRPCError } from '@trpc/server';
 import { getWorkflow, headBlob, submitWorkflow } from '@civitai/orchestration-client';
-import { env } from '~/env/server';
 import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-token';
 import { getWorkflowCallbacks } from '~/server/orchestrator/orchestrator.utils';
 import { clickhouse } from '~/server/clickhouse/client';
@@ -27,7 +27,7 @@ import {
 } from '~/server/services/orchestrator/training/training-retrain';
 import { assertTrainingTriggerWordAllowed } from '~/server/services/orchestrator/training/training-trigger-word-check';
 import { getTrainingServiceStatus } from '~/server/services/training.service';
-import { fetchTimeoutSignal, outboundFetch } from '~/server/utils/fetch-timeout';
+import { fetchTimeoutSignal } from '~/server/utils/fetch-timeout';
 import { defineModeratorEndpoint, moderatorBoolean } from '~/server/utils/moderator-endpoint';
 import { getTrainingLicenseTerms } from '~/shared/constants/generation-license.constants';
 import type { SessionUser } from '~/types/session';
@@ -71,13 +71,9 @@ async function ownerOrchestrator(userId: number): Promise<OwnerOrchestrator | nu
 
 async function forceRefund(workflowId: string): Promise<number> {
   try {
-    const response = await outboundFetch(
-      `${env.ORCHESTRATOR_ENDPOINT}/v1/manager/workflows/${encodeURIComponent(workflowId)}/refund`,
-      {
-        timeoutMs: 30_000,
-        method: 'POST',
-        headers: { Authorization: `Bearer ${env.ORCHESTRATOR_ACCESS_TOKEN}` },
-      }
+    const response = await systemOrchestratorFetch(
+      `/v1/manager/workflows/${encodeURIComponent(workflowId)}/refund`,
+      { method: 'POST' }
     );
     return response.status;
   } catch {

@@ -171,6 +171,13 @@ type Config struct {
 	// `v1-models-username-miss` fallback. With a text query that 404 falls back as
 	// `v1-models-username-miss-query`; without a primary every miss falls back as before.
 	ServeUsernameMiss bool
+	// ServeOwnUsername is FEED_GO_V1_MODELS_SERVE_OWN_USERNAME: a signed-in list request (ListViewer)
+	// whose `username` filter is the viewer's own (isViewerUsername) is answered as Node answers it,
+	// with the browsing-settings addons' excluded tags left out of the input (applyAddonExclusions'
+	// isOwnScoped; withVersionsInput.ownScoped), instead of handed back
+	// (`v1-models-signed-in-own-username`). A non-ASCII viewer username is compared as JS lowercases it
+	// (ownUsername).
+	ServeOwnUsername bool
 }
 
 // listPorts are the list filters Config turns on for a public request (Deps.ParseList; a shadow sample
@@ -306,6 +313,11 @@ type withVersionsInput struct {
 	// hidePrivate is getModelsRaw's hidePrivateModels (no ids, no username): non-Public versions
 	// are left out.
 	hidePrivate bool
+	// ownScoped is applyAddonExclusions' isOwnScoped (Config.ServeOwnUsername, ownUsername): the
+	// `username` filter is the viewer's own, so the addons' excluded tags are not added to the input,
+	// and so reach neither the statement's tag clause, nor the transform's excluded-tag drop, nor the
+	// showcase filter's input tags (getModelsWithVersions reads the input getModelsRaw mutated).
+	ownScoped bool
 }
 
 // creator is the getModelsRaw item's `user`, as far as the REST bodies read it.
@@ -382,7 +394,8 @@ func (d *Deps) getModelsWithVersions(ctx context.Context, in withVersionsInput) 
 	in.raw.DisablePoi = in.raw.DisablePoi || resolved.DisablePoi
 	if !in.ignoreAddons {
 		in.raw.DisableMinor = in.raw.DisableMinor || resolved.DisableMinor
-		if len(resolved.ExcludedTagIDs) > 0 {
+		// isOwnScoped (a `username` filter naming the viewer): the tag exclusions stay off.
+		if len(resolved.ExcludedTagIDs) > 0 && !in.ownScoped {
 			in.raw.ExcludedTagIDs = uniqueInts(append(append([]int{}, in.raw.ExcludedTagIDs...), resolved.ExcludedTagIDs...))
 		}
 	}

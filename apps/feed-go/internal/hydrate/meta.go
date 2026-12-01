@@ -61,7 +61,7 @@ func inflatePacked(b []byte) ([]byte, error) {
 // evicts it and answers null), a `{debounce: true}` marker, or a value whose own `id` is not id
 // (fetch keys what it read by that member). err is a decoded value this service cannot write as Node
 // would.
-func metaEntry(b []byte, id int) (meta any, ok bool, err error) {
+func metaEntry(b []byte, id int, whole bool) (meta any, ok bool, err error) {
 	raw, inflateErr := inflatePacked(b)
 	if inflateErr != nil || len(raw) == 0 {
 		return nil, false, nil
@@ -80,12 +80,31 @@ func metaEntry(b []byte, id int) (meta any, ok bool, err error) {
 	if nf, _ := o.Get("notFound"); nf == true {
 		return nil, true, nil
 	}
+	if whole {
+		w, err := metaObjectWire(o)
+		if err != nil {
+			return nil, false, err
+		}
+		return w, true, nil
+	}
 	m, _ := o.Get("meta")
 	w, err := metaWire(m)
 	if err != nil {
 		return nil, false, err
 	}
 	return w, true, nil
+}
+
+// metaObjectWire is a cached image-meta value as imageMetaCache.fetch returns it: the stored object
+// (`{ ...result, cachedAt }`) less `cachedAt` (fetch deletes it), members in their order.
+func metaObjectWire(o jspack.Obj) (any, error) {
+	kept := make(jspack.Obj, 0, len(o))
+	for _, kv := range o {
+		if kv.K != "cachedAt" {
+			kept = append(kept, kv)
+		}
+	}
+	return JSWire(kept)
 }
 
 // sameID is whether a cached value's own `id` member names image id as a JS property key does.
@@ -149,6 +168,9 @@ func JSWire(v any) (any, error) {
 type metaRead struct {
 	ids  []int
 	cmds []*redis.StringCmd
+	// whole: each image's value is the whole fetched object (`imageMetas[id] ?? null`, as
+	// getAllImagesUncaptured's 'metaSelect' reads it), not its `meta` member.
+	whole bool
 }
 
 // queueMeta adds the image-meta GETs of (unique) ids to b. Its entries are read raw (metaEntry), not
@@ -188,7 +210,7 @@ func (s *Sources) imageMetasFrom(ctx context.Context, r *metaRead) (map[int]any,
 			miss = append(miss, id) // no client, no key (redis.Nil), or a failed read
 			continue
 		}
-		meta, ok, err := metaEntry(b, id)
+		meta, ok, err := metaEntry(b, id, r.whole)
 		if err != nil {
 			return nil, fallback.Newf("image-meta-shape", "%d: %v", id, err)
 		}
@@ -230,6 +252,11 @@ func (s *Sources) imageMetasFrom(ctx context.Context, r *metaRead) (map[int]any,
 		w, err := metaWire(m)
 		if err != nil {
 			return nil, fallback.Newf("image-meta-shape", "%d: %v", id, err)
+		}
+		if r.whole {
+			// The lookup's `{ id, meta }`, as fetch returns a looked-up row.
+			out[id] = superjson.Object{{Key: "id", Val: int64(id)}, {Key: "meta", Val: w}}
+			continue
 		}
 		out[id] = w
 	}

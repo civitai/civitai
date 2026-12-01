@@ -80,13 +80,13 @@ describe('the gate and the label store take their legs from one definition', () 
     );
     for (const leg of [
       "heldImageKnownSql('img')",
-      'NOT IN (${sql.raw(CSAM_REPORT_LISTED_IMAGE_IDS_SQL)})',
+      "notCsamReportListedImageSql('img')",
       "sharedFileHeldImageSql('img')",
     ])
       expect(held).toContain(leg);
     expect(body).not.toMatch(/'img\.(minor|acceptableMinor|poi)'/);
     expect(body).not.toMatch(
-      /heldImageKnownSql|heldImageSql|sharedFileHeldImageSql|CSAM_REPORT_LISTED_IMAGE_IDS_SQL/
+      /heldImageKnownSql|heldImageSql|sharedFileHeldImageSql|notCsamReportListedImageSql|CSAM_REPORT_LISTED_IMAGE_IDS_SQL/
     );
   });
 
@@ -96,13 +96,13 @@ describe('the gate and the label store take their legs from one definition', () 
     expect(legs(source, 'labelStoreImageFlagsSql')).toBe(
       "...imageNotPersonFlagged(eb), eb.or([ eb('img.needsReview', 'is', null), eb('img.needsReview', 'not in', PERSON_REVIEW_FLAGS), ]), eb.or([eb(priorReview, 'is', null), eb(priorReview, 'not in', PERSON_REVIEW_FLAGS)]),"
     );
-    expect(source).toContain(
-      "export const LABEL_STORE_EXCLUSIONS = ['csam-signal', 'reported-image', 'minor-or-poi-model'];"
+    expect(source.replace(/\s+/g, ' ')).toContain(
+      "export const LABEL_STORE_EXCLUSIONS = [ 'csam-signal', 'reported-image', 'minor-or-poi-model', 'text-scan-hold', ];"
     );
     for (const name of ['labelStoreHeldSql', 'imagePredicateSql'])
       expect(slice(source, `function ${name}`, '\n}\n')).not.toMatch(KYSELY_LEG);
     expect(legs(source, 'labelStoreHeldSql')).toBe(
-      "...imageNotCsamHeld(), sql<SqlBool>`NOT ${sql.raw(ownerHeldImageSql('img'))}`, ...LABEL_STORE_EXCLUSIONS.map((name) => skillCheckExclusion(name)(eb)), minorSignalScan(eb), minorSignalLevel(eb), sql<SqlBool>`NOT ${sql.raw(heldPHashTwinSql('img'))}`,"
+      "...imageNotCsamHeld(), sql<SqlBool>`NOT ${sql.raw(ownerHeldImageSql('img'))}`, ...LABEL_STORE_EXCLUSIONS.map((name) => skillCheckExclusion(name)(eb)), minorSignalScan(eb), minorSignalLevel(eb), sql<SqlBool>`NOT ${sql.raw(heldPHashTwinSql('img'))}`, ...notHeldByPostOrOwner(),"
     );
   });
 

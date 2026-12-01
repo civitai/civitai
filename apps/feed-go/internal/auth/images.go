@@ -41,6 +41,13 @@ type ImagesViewer struct {
 	// content as the user's cookie session does (asOwner, and asModerator for a moderator). False:
 	// neither view, though the user's id still reaches the feed query.
 	Full bool
+	// ShortOfScope reports a key whose principal was read and which holds neither MediaRead nor
+	// AIServicesRead (nor is a full-scope personal key): the key ImagesOptions.KeyScope decides. Set
+	// whatever the outcome, a fallback's included, so the route can count the decision.
+	ShortOfScope bool
+	// Uncacheable reports a key whose ApiKey row the app never caches (an OAuth client's key, an
+	// `Access` token), read from the primary with ImagesOptions.Uncacheable. Set whatever the outcome.
+	Uncacheable bool
 }
 
 // The classes of a `?token=` read by ImagesCredentialWith with ImagesOptions.QueryToken, the class
@@ -73,6 +80,30 @@ type ImagesOptions struct {
 	// QueryToken is FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN: a `?token=` with no Authorization header is
 	// read (imagesQueryToken) instead of falling back `bearer-query-token`.
 	QueryToken bool
+	// KeyScope is FEED_GO_V1_IMAGES_SERVE_KEY_SCOPE: "" hands a key short of the route's scope back
+	// (`v1-images-key-scope`); otherwise it is the app's REST_SCOPE_ENFORCE (`off`, `report` or
+	// `enforce`), and such a key is decided as applySessionScope decides it under that value
+	// (imagesKey).
+	KeyScope string
+	// Uncacheable is FEED_GO_V1_IMAGES_SERVE_OAUTH_KEY: a principal-cache miss whose primary row the app
+	// never caches (an OAuth client's key, an `Access` token) is decided from that row
+	// (readPrincipalWith) as any key that is not a full-scope personal key, instead of
+	// `bearer-key-uncacheable`. It needs the miss fill (APIKeys.Primary).
+	Uncacheable bool
+}
+
+// HeaderKeyNone reports whether req's credential is an Authorization header with no token part: one
+// non-empty line whose second space-separated part (`header.split(' ')[1]`) is missing or empty.
+// readRequestBearerToken then returns no token, the `?token=` is not read (the header is truthy), and
+// resolveSession reads the cookies: the request is decided as one with no API credential. Several
+// lines are not this case (`bearer-multiple-headers`).
+func HeaderKeyNone(req *http.Request) bool {
+	values := req.Header.Values("Authorization")
+	if len(values) != 1 || values[0] == "" {
+		return false
+	}
+	parts := strings.Split(values[0], " ")
+	return len(parts) < 2 || parts[1] == ""
 }
 
 // ImagesCredential decides the API credential of a `GET /api/v1/images` request (one that carries an
@@ -120,15 +151,15 @@ func (r *Resolver) ImagesCredentialWith(ctx context.Context, req *http.Request, 
 		if !ok {
 			return ImagesViewer{}, "", fallback.New("bearer-sample-credential")
 		}
-		kv, _, err = r.imagesKey(withSampleRead(ctx), hash)
+		kv, _, err = r.imagesKey(withSampleRead(ctx), hash, opts)
 		return kv, "", err
 	}
 	if credentialsRedacted(ctx) {
 		// A sample with no description (a sampler that predates it): the key was not sent.
 		return ImagesViewer{}, "", fallback.New("bearer-token")
 	}
-	if opts.QueryToken && noAuthorization(req) && AnyQueryToken(req.URL.RawQuery) {
-		return r.imagesQueryToken(ctx, req)
+	if opts.QueryToken && NoAuthorization(req) && AnyQueryToken(req.URL.RawQuery) {
+		return r.imagesQueryToken(ctx, req, opts)
 	}
 	key, present, err := bearerToken(req)
 	if err != nil {
@@ -147,14 +178,14 @@ func (r *Resolver) ImagesCredentialWith(ctx context.Context, req *http.Request, 
 	if strings.Contains(key, ":") || k.isOrchestratorServiceToken(key) {
 		return ImagesViewer{}, "", nil
 	}
-	kv, _, err = r.imagesKey(ctx, SecretHash(key, k.Secret))
+	kv, _, err = r.imagesKey(ctx, SecretHash(key, k.Secret), opts)
 	return kv, "", err
 }
 
-// noAuthorization reports whether readRequestBearerToken skips the header branch: no Authorization
+// NoAuthorization reports whether readRequestBearerToken skips the header branch: no Authorization
 // line, or one empty line (`req.headers.authorization` is falsy). Several lines are not this case:
 // bearerToken hands them back (`bearer-multiple-headers`).
-func noAuthorization(req *http.Request) bool {
+func NoAuthorization(req *http.Request) bool {
 	values := req.Header.Values("Authorization")
 	return len(values) == 0 || (len(values) == 1 && values[0] == "")
 }
@@ -174,7 +205,8 @@ func noAuthorization(req *http.Request) bool {
 //     (FEED_GO_BEARER_KEY_MISS_FILL), then decided as a hit. A webhook token has no ApiKey row, so its
 //     fill finds none and writes nothing; that, a failed read and a full fill bulkhead are handed back
 //     `v1-images-query-token-miss` (ImagesQueryTokenMiss), and Node, which never looks a webhook token
-//     up, answers it;
+//     up, answers it. The no-row case keeps UnknownKey's mark, so the route can answer it signed out
+//     (FEED_GO_V1_ANSWER_UNKNOWN_KEY) when no session cookie could make a webhook token's answer differ;
 //   - a token holding `:` or the orchestrator service token: signed out with no lookup, as the header
 //     (ImagesQueryTokenSignedOut). Were it a webhook token, Node would read the cookies instead; the
 //     route hands back such an answer when the request names a session cookie
@@ -188,7 +220,7 @@ func noAuthorization(req *http.Request) bool {
 //     (`v1-images-query-token-malformed`): it could hash differently here;
 //   - no NEXTAUTH_SECRET: `bearer-unconfigured`. Each of the last four is ImagesQueryTokenOther, as is a
 //     cached entry readPrincipal refuses (`bearer-key-revoked`, `bearer-last-used`, ...).
-func (r *Resolver) imagesQueryToken(ctx context.Context, req *http.Request) (ImagesViewer, string, error) {
+func (r *Resolver) imagesQueryToken(ctx context.Context, req *http.Request, opts ImagesOptions) (ImagesViewer, string, error) {
 	raw := req.URL.RawQuery
 	// A raw `#` in the query: Node's `new URL(req.url)` ends the query there (the rest is the fragment),
 	// while Go keeps it in RawQuery, so the two read different `token` values. Not decided here.
@@ -227,11 +259,17 @@ func (r *Resolver) imagesQueryToken(ctx context.Context, req *http.Request) (Ima
 	if strings.Contains(key, ":") || k.isOrchestratorServiceToken(key) {
 		return ImagesViewer{}, ImagesQueryTokenSignedOut, nil
 	}
-	kv, class, err := r.imagesKey(ctx, SecretHash(key, k.Secret))
+	kv, class, err := r.imagesKey(ctx, SecretHash(key, k.Secret), opts)
 	if class == "" {
 		switch fallback.Reason(err) {
 		case "bearer-key-cache-miss", "bearer-key-unknown", "bearer-key-miss-failed":
-			return ImagesViewer{}, ImagesQueryTokenMiss, fallback.New("v1-images-query-token-miss")
+			miss := fallback.New("v1-images-query-token-miss")
+			if UnknownKey(err) {
+				// The same hand-back, marked: with FEED_GO_V1_ANSWER_UNKNOWN_KEY the route answers a value
+				// with no ApiKey row signed out unless the request names a session cookie.
+				miss = unknownKeyError{miss}
+			}
+			return ImagesViewer{}, ImagesQueryTokenMiss, miss
 		}
 		return kv, ImagesQueryTokenOther, err
 	}
@@ -260,14 +298,24 @@ func hasInvalidEscape(s string) bool {
 //   - any other key holding MediaRead or AIServicesRead: the user, not Full, unless the user is a
 //     moderator (`v1-images-key-scoped-moderator`: applySessionScope then withholds the moderator flag
 //     under REST_SCOPE_ENFORCE=enforce only, a setting this service does not read);
-//   - any other key: `v1-images-key-scope` (short of the route's scope the app answers signed out
-//     under REST_SCOPE_ENFORCE=enforce and as the user otherwise: not read here either).
+//   - any other key: `v1-images-key-scope`, unless opts.KeyScope names the app's REST_SCOPE_ENFORCE
+//     (imagesKeyScope): applySessionScope(scope: {anyOf: [MediaRead, AIServicesRead]}) then returns
+//     no session under `enforce` (signed out, whatever the user: getApiAuthSession's `insufficient`
+//     defaults to 'anonymous', so no 403), and the session as resolved under `off` and `report` (the
+//     user, neither view; a moderator is handed back `v1-images-key-scope-moderator`, as the scoped
+//     moderator is). `report` also logs a rest-scope-decision event to Axiom, which this service does
+//     not write.
+//
+// With opts.Uncacheable a key the app never caches (an OAuth client's key, an `Access` token) is read
+// from the primary as getSessionFromBearerToken reads it (readPrincipalWith) and is never a full-scope
+// personal key (isFullScopeUserKey wants an `apiKey` subject and a `User` type), so it is decided as
+// any other key above.
 //
 // class is the key's class once readPrincipal answered (ImagesQueryTokenFull for a full-scope personal
 // key, ImagesQueryTokenScoped for any other), whatever follows; "" when readPrincipal refused it.
-func (r *Resolver) imagesKey(ctx context.Context, hash string) (kv ImagesViewer, class string, err error) {
+func (r *Resolver) imagesKey(ctx context.Context, hash string, opts ImagesOptions) (kv ImagesViewer, class string, err error) {
 	k := r.APIKeys
-	apiKey, err := k.readPrincipal(ctx, hash, k.now())
+	apiKey, err := k.readPrincipalWith(ctx, hash, k.now(), opts.Uncacheable)
 	if err != nil {
 		return ImagesViewer{}, "", err
 	}
@@ -275,21 +323,50 @@ func (r *Resolver) imagesKey(ctx context.Context, hash string) (kv ImagesViewer,
 	if apiKey.fullUserKey() {
 		class = ImagesQueryTokenFull
 	}
+	// What the route counts, carried on every return below, a fallback's included.
+	marks := ImagesViewer{Uncacheable: apiKey.uncacheable}
 	if apiKey.scope&(ScopeClientCredentialsOnly|ScopeRunnerOnly) != 0 {
-		return ImagesViewer{}, class, nil
+		// getSessionFromBearerToken's own refusal, before any scope is applied: no session.
+		return marks, class, nil
+	}
+	marks.ShortOfScope = !apiKey.fullUserKey() && apiKey.scope&(ScopeMediaRead|ScopeAIServicesRead) == 0
+	if marks.ShortOfScope && opts.KeyScope == "enforce" {
+		// applySessionScope under `enforce`: no session for a key short of the scope, whoever its
+		// user is (a banned or memorialized user, or one getBearerTokenUser drops, is no session
+		// either), so the user is not read.
+		return marks, class, nil
 	}
 	u, err := r.keyUser(ctx, apiKey)
 	if err != nil || u == nil {
-		return ImagesViewer{}, class, err
+		return marks, class, err
 	}
 	if apiKey.fullUserKey() {
 		return ImagesViewer{User: u, Full: true}, class, nil
 	}
-	if apiKey.scope&(ScopeMediaRead|ScopeAIServicesRead) == 0 {
-		return ImagesViewer{}, class, fallback.New("v1-images-key-scope")
+	if marks.ShortOfScope {
+		return imagesKeyScope(u, marks, opts.KeyScope, class)
 	}
 	if u.IsModerator {
-		return ImagesViewer{}, class, fallback.New("v1-images-key-scoped-moderator")
+		return marks, class, fallback.New("v1-images-key-scoped-moderator")
 	}
-	return ImagesViewer{User: u}, class, nil
+	marks.User = u
+	return marks, class, nil
+}
+
+// imagesKeyScope decides a key short of the route's scope whose user u was read, under the app's
+// REST_SCOPE_ENFORCE (enforce: imagesKey answered it already): "" (FEED_GO_V1_IMAGES_SERVE_KEY_SCOPE
+// off) hands it back `v1-images-key-scope`; `off` and `report` pass the session as resolved, so the
+// key's user reads with neither view, as a scoped key's does (credentialViews), and a moderator is
+// handed back `v1-images-key-scope-moderator` (its flag stays on the session there).
+func imagesKeyScope(u *SessionUser, marks ImagesViewer, enforcement, class string) (ImagesViewer, string, error) {
+	switch enforcement {
+	case "off", "report":
+	default:
+		return marks, class, fallback.New("v1-images-key-scope")
+	}
+	if u.IsModerator {
+		return marks, class, fallback.New("v1-images-key-scope-moderator")
+	}
+	marks.User = u
+	return marks, class, nil
 }

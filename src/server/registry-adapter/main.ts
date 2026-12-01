@@ -147,6 +147,8 @@ import { isSharedDocLevelsOn } from '~/server/services/apps/doc-levels';
 import {
   APP_DATA_URN,
   APP_SEARCH_URN,
+  BLOCK_TOKEN_EXCHANGE_URN,
+  blockTokenExchangeEndpoint,
   buildEntitiesPerRead,
   parseAppDataUrl,
   parseAppSearchUrl,
@@ -208,6 +210,14 @@ function main() {
   );
   const resourceUrl = process.env.REGISTRY_ADAPTER_RESOURCE_URL;
   const issuer = process.env.AUTH_JWT_ISSUER;
+  // The hub's block token exchange is advertised at the hub's token endpoint, from the issuer the
+  // verifier already reads; never a reason not to start.
+  const blockTokenExchangeUrl = blockTokenExchangeEndpoint(issuer);
+  console.log(
+    blockTokenExchangeUrl
+      ? `registry-adapter: service ${BLOCK_TOKEN_EXCHANGE_URN} at ${blockTokenExchangeUrl}`
+      : 'registry-adapter: block token exchange not published (AUTH_JWT_ISSUER unset or not an https: URL)'
+  );
   const resource: ResourceConfig | undefined =
     resourceUrl && issuer
       ? { resource: resourceUrl, issuers: [issuer.replace(/\/+$/, '')] }
@@ -328,6 +338,7 @@ function main() {
       baseUrl,
       appSearchUrl,
       appDataUrl,
+      blockTokenExchangeUrl,
       listings,
       onSkip: (reason) => console.warn('registry-adapter:', reason),
     }),

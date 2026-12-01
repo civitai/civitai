@@ -294,15 +294,13 @@ describe('AssociateModels — nothing is editable unless the list is the saved l
     const dropdown = page.getByRole('button', { name: STUB_SELECT_LABEL });
     await expect.element(dropdown).toBeInTheDocument();
     expect(dropdown.query()).not.toHaveAttribute('disabled');
-    // By LABEL, not by role+name: the SortableItem wrapper is itself `role="button"` and its
-    // accessible name CONTAINS the icon's label, so a role query matches the card first and the
-    // assertion reads the wrong element.
     expect(page.getByLabelText('Remove resource').first().query()).not.toHaveAttribute(
       'data-disabled'
     );
-    expect(
-      page.getByText('Saved two').element().closest('[aria-roledescription="sortable"]')
-    ).toHaveAttribute('aria-disabled', 'false');
+    expect(page.getByLabelText('Reorder Saved two').element()).toHaveAttribute(
+      'aria-disabled',
+      'false'
+    );
   });
 
   test('every edit affordance is inert while a correction is in flight', async () => {
@@ -326,11 +324,12 @@ describe('AssociateModels — nothing is editable unless the list is the saved l
       'true'
     );
     // Drag is the affordance with no disabled ATTRIBUTE of its own: dnd-kit announces it through
-    // `aria-disabled` on the sortable node. Without this the rows stay draggable while every
+    // `aria-disabled` on the drag handle. Without this the rows stay draggable while every
     // button beside them is greyed out, and a reorder sets `changed` — which is the deletion.
-    expect(
-      page.getByText('Saved two').element().closest('[aria-roledescription="sortable"]')
-    ).toHaveAttribute('aria-disabled', 'true');
+    expect(page.getByLabelText('Reorder Saved two').element()).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    );
     // Assert WHICH notice: both branches of the ternary contain "editing is paused", so a matcher
     // on that phrase alone stays green while an inverted condition tells a user mid-refetch that
     // the check failed.

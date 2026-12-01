@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { ImageSort } from '~/server/common/enums';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import {
@@ -273,7 +274,10 @@ export const upsertCosmetic = async (input: UpsertCosmeticInput) => {
   return cosmetic;
 };
 
-/** Refuses a Trophy, or a creatorless cosmetic any Knights of New Order shop item (active or retired) references. */
+/**
+ * Refuses a Trophy, or a creatorless cosmetic any Knights of New Order shop item (active or retired)
+ * references. Returns the row it read.
+ */
 async function assertNotKnightsCosmetic(cosmeticId: number) {
   const cosmetic = await dbWrite.cosmetic.findUnique({
     where: { id: cosmeticId },
@@ -287,6 +291,7 @@ async function assertNotKnightsCosmetic(cosmeticId: number) {
     throw new Error(
       'This cosmetic belongs to Knights of New Order and cannot be listed in the shop'
     );
+  return cosmetic;
 }
 
 export const upsertCosmeticShopItem = async ({
@@ -340,8 +345,10 @@ export const upsertCosmeticShopItem = async ({
   if (id && !existingItem) throw new Error('Shop item not found');
   if (id && existingItem?.cosmeticId == null)
     throw new Error('Packs are edited through the pack editor');
-  if (cosmeticShopItem.cosmeticId !== existingItem?.cosmeticId)
-    await assertNotKnightsCosmetic(cosmeticShopItem.cosmeticId);
+  const cosmetic =
+    cosmeticShopItem.cosmeticId !== existingItem?.cosmeticId
+      ? await assertNotKnightsCosmetic(cosmeticShopItem.cosmeticId)
+      : undefined;
 
   // Re-expanded from the owner's rows rather than trusted from the client, and before the write
   // so what is stored is what the blurb actually says. `addedById` is nullable and only ever
@@ -434,7 +441,9 @@ export const upsertCosmeticShopItem = async ({
         : await tx.cosmeticShopItem.create({
             data: {
               ...data,
-              addedById: userId,
+              // An official cosmetic (no creator) records no lister, so its card credits nobody and
+              // it never joins the listing moderator's own creator shop.
+              addedById: cosmetic?.createdById == null ? null : userId,
               meta: {
                 ...(formMeta ?? {}),
                 purchases: 0,
@@ -1074,8 +1083,8 @@ export const getShopSectionsWithItems = async ({
                       },
                     }
                   : {}),
-                // Creator-made cosmetics (createdById set — official items also
-                // have an addedById, the mod who listed them) are gated behind
+                // Creator-made cosmetics (createdById set; an official item has no
+                // creator, and new ones record no addedById) are gated behind
                 // the creatorShop feature flag; a section of only creator items
                 // disappears entirely for unflagged viewers via the
                 // empty-section filter below.
@@ -1194,11 +1203,14 @@ export const getShopSectionsWithItems = async ({
           },
         })),
         image: !!section.image
-          ? {
-              ...section.image,
-              meta: section.image.meta as ImageMetaProps,
-              metadata: section.image.metadata as MixedObject,
-            }
+          ? imageForViewer(
+              {
+                ...section.image,
+                meta: section.image.meta as ImageMetaProps,
+                metadata: section.image.metadata as MixedObject,
+              },
+              false
+            )
           : section.image,
       }))
   );
@@ -1261,6 +1273,7 @@ export const purchaseCosmeticShopItem = async ({
   packsEnabled,
   expectedVersion,
   mysteryBoxEnabled,
+  mysteryBoxesHidden,
   creatorMysteryPacksEnabled,
   countryCode,
 }: PurchaseCosmeticShopItemInput & {
@@ -1270,6 +1283,7 @@ export const purchaseCosmeticShopItem = async ({
   stickersEnabled?: boolean;
   packsEnabled?: boolean;
   mysteryBoxEnabled?: boolean;
+  mysteryBoxesHidden?: boolean;
   creatorMysteryPacksEnabled?: boolean;
   /** The buyer's country (`getRegion`), for the mystery box region block. */
   countryCode?: string | null;
@@ -1325,6 +1339,7 @@ export const purchaseCosmeticShopItem = async ({
       payWith,
       buzzType,
       mysteryBoxEnabled,
+      mysteryBoxesHidden,
       creatorMysteryPacksEnabled,
       countryCode,
     });

@@ -23,7 +23,8 @@ import { itemKey, type PickedItem } from './optimistic';
 export async function pickItem(
   userId: number,
   rank: string,
-  skipped: Skipped | null,
+  /** The feed kinds only: a skipped review is never a feed item. */
+  skipped: Omit<Skipped, 'review'> | null,
   slot?: number,
   /** Yes/no question ids already handed out ahead of the player, oldest first: the stretch counts them. */
   ahead?: number[],

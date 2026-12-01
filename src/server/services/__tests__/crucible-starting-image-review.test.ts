@@ -169,6 +169,8 @@ describe('which starting images count', () => {
       false
     );
     expect(isUsableStartingImage(image(4, { minor: true }), levels)).toBe(false);
+    // Editable on a self-hosted engine, which refuses an acceptable-minor source.
+    expect(isUsableStartingImage(image(6, { acceptableMinor: true }), levels)).toBe(false);
     expect(isUsableStartingImage(image(5, { ingestion: 'Pending', nsfwLevel: 0 }), levels)).toBe(
       false
     );

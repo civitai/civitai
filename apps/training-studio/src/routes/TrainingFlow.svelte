@@ -20,6 +20,8 @@
     buildTrainingRuns,
     stampMature,
     defaultRunParams,
+    reseedRunParams,
+    type StepSeed,
     isLabeled,
     isImgMature,
     isTrainable,
@@ -98,8 +100,9 @@
   let excludeTags = $state<string[]>([...JUNK_TAGS]);
   let excludeCharacter = $state(true);
   let excludeSource = $state(true);
-  // Review-step fields, owned here for the same reason. Name and prompts remember what they were seeded
-  // from: while unedited they follow a changed trigger / dataset, once edited they're kept. Empty
+  // Review-step fields (the name is also asked on Select), owned here for the same reason. Name and
+  // prompts remember what they were seeded from: while unedited they follow a changed trigger /
+  // dataset, once edited they're kept. Empty
   // `samplePrompts` means unseeded — Review never lets the list reach zero.
   let reviewName = $state('');
   let reviewNameSeed: string | null = null;
@@ -109,6 +112,8 @@
   // The trigger and LoRA type the current Review params were seeded with.
   let paramsSeedTrigger = '';
   let paramsSeedLoraType = '';
+  // What the last Review seed counted, so untouched steps can follow a later image-count change.
+  let paramsSeedAt: StepSeed | undefined;
   let presetType = $state('');
   let openAdvanced = $state('');
   let acknowledgedAdvanced = $state<Record<string, boolean>>({});
@@ -205,6 +210,7 @@
           promptsSeed,
           paramsSeedTrigger,
           paramsSeedLoraType,
+          paramsSeedAt,
           submitKey,
         },
         entries
@@ -232,6 +238,7 @@
     runParams = s.runParams;
     paramsSeedTrigger = s.paramsSeedTrigger;
     paramsSeedLoraType = s.paramsSeedLoraType;
+    paramsSeedAt = s.paramsSeedAt;
     presetType = s.presetType;
     if (s.submitKey) submitKey = s.submitKey;
     images = draft.images;
@@ -450,7 +457,8 @@
   function enterReview() {
     if (!selection) return;
     const t = runTrigger.trim();
-    if (reviewNameSeed === null || reviewName === reviewNameSeed) {
+    // A name typed on Select counts as edited: only a blank or still-seeded name follows the trigger.
+    if (!reviewName.trim() || reviewName === reviewNameSeed) {
       reviewName = t;
       reviewNameSeed = t;
     }
@@ -466,21 +474,24 @@
       promptsSeed = { labels, prompts: JSON.stringify(samplePrompts) };
     }
     const { loraType } = selection;
+    const seed = trainsPairs ? undefined : { imageCount: trainableCount, media: selection.media };
     runParams = Object.fromEntries(
       selection.runs.map((run) => {
         const key = runParamsKey(run);
-        const existing = runParams[key];
-        // Params still at the previous seed's defaults follow a trigger change (shuffle/keep) or a
-        // LoRA type change (network size).
-        const untouched =
-          existing &&
-          JSON.stringify(existing) ===
-            JSON.stringify(defaultRunParams(run, paramsSeedTrigger, paramsSeedLoraType));
-        return [key, existing && !untouched ? { ...defaultRunParams(run, t, loraType), ...existing } : defaultRunParams(run, t, loraType)];
+        return [
+          key,
+          reseedRunParams(
+            run,
+            runParams[key],
+            { trigger: paramsSeedTrigger, loraType: paramsSeedLoraType, seed: paramsSeedAt },
+            { trigger: t, loraType, seed }
+          ),
+        ];
       })
     );
     paramsSeedTrigger = t;
     paramsSeedLoraType = loraType;
+    paramsSeedAt = seed;
     leaveData();
     step = 3;
   }
@@ -610,6 +621,7 @@
 
   {#if step === 1}
     <Select
+      bind:name={reviewName}
       {prices}
       {enabledModelFlags}
       initial={selection}
@@ -647,6 +659,7 @@
       {reuseItems}
       bind:images
       bind:trigger
+      name={reviewName}
       bind:labelMode
       bind:autoLabel
       bind:filter={dataFilter}

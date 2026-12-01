@@ -13,16 +13,28 @@ export const CSAM_COMMA_LIST_MIGRATION = path.resolve(
   '../../../../packages/civitai-db-schema/prisma/migrations/20271210120100_csam_comma_list_label_store/migration.sql'
 );
 
+/** Redefines `label_store.image_row_excluded` again, to read a bare-id listing too. */
+export const SCALAR_LISTING_MIGRATION = path.resolve(
+  __dirname,
+  '../../../../packages/civitai-db-schema/prisma/migrations/20271231210400_csam_scalar_listing_label_store/migration.sql'
+);
+
 /** Redefines `label_store.training_examples` to leave out flagged images. */
 export const IMAGE_FLAGS_MIGRATION = path.resolve(
   __dirname,
   '../../../../packages/civitai-db-schema/prisma/migrations/20271231180000_label_store_image_flags/migration.sql'
 );
 
-/** Adds the gate's CSAM and minor legs to `label_store.training_examples`. */
+/** The newest `label_store.training_examples`, with the legs `labelStoreHeldSql` generates. */
 export const HELD_LEGS_MIGRATION = path.resolve(
   __dirname,
-  '../../../../packages/civitai-db-schema/prisma/migrations/20271231190000_label_store_held_legs/migration.sql'
+  '../../../../packages/civitai-db-schema/prisma/migrations/20271231210200_label_store_post_owner_holds/migration.sql'
+);
+
+/** Re-runnable, so a suite that applies it again after booting the store gets the same table. */
+const TEXT_SCAN_HOLD_MIGRATION = path.resolve(
+  __dirname,
+  '../../../../packages/civitai-db-schema/prisma/migrations/20261016150000_text_scan_hold/migration.sql'
 );
 
 /** A hand-written subset of the site tables the label store hooks into. */
@@ -31,6 +43,7 @@ const SOURCE_TABLES = `
     "id" integer PRIMARY KEY,
     "userId" integer NOT NULL,
     "url" text NOT NULL,
+    "postId" integer,
     "pHash" bigint,
     "meta" jsonb,
     "metadata" jsonb NOT NULL DEFAULT '{}',
@@ -63,9 +76,23 @@ const SOURCE_TABLES = `
   CREATE TABLE "Model" (
     "id" integer PRIMARY KEY,
     "minor" boolean NOT NULL DEFAULT false,
-    "poi" boolean NOT NULL DEFAULT false
+    "poi" boolean NOT NULL DEFAULT false,
+    "meta" jsonb
   );
-  CREATE TABLE "ModelVersion" ("id" integer PRIMARY KEY, "modelId" integer NOT NULL);
+  CREATE TABLE "ModelVersion" ("id" integer PRIMARY KEY, "modelId" integer NOT NULL, "meta" jsonb);
+  CREATE TABLE "Post" (
+    "id" integer PRIMARY KEY,
+    "modelVersionId" integer,
+    "metadata" jsonb NOT NULL DEFAULT '{}'
+  );
+  CREATE TABLE "PostText" (
+    "id" integer PRIMARY KEY,
+    "postId" integer NOT NULL,
+    "csamHeld" boolean NOT NULL DEFAULT false
+  );
+  -- A suite may create "User" with its own columns before booting the store.
+  CREATE TABLE IF NOT EXISTS "User" ("id" integer PRIMARY KEY);
+  ALTER TABLE "User" ADD COLUMN IF NOT EXISTS "bannedAt" timestamp, ADD COLUMN IF NOT EXISTS "meta" jsonb;
   CREATE TABLE "ImageResourceNew" (
     "imageId" integer NOT NULL,
     "modelVersionId" integer NOT NULL,
@@ -126,8 +153,10 @@ const SOURCE_TABLES = `
 
 export async function bootLabelStore(db: PGlite) {
   await db.exec(SOURCE_TABLES);
+  await db.exec(readFileSync(TEXT_SCAN_HOLD_MIGRATION, 'utf8'));
   await db.exec(readFileSync(LABEL_STORE_MIGRATION, 'utf8'));
   await db.exec(readFileSync(CSAM_COMMA_LIST_MIGRATION, 'utf8'));
+  await db.exec(readFileSync(SCALAR_LISTING_MIGRATION, 'utf8'));
   await db.exec(readFileSync(IMAGE_FLAGS_MIGRATION, 'utf8'));
   await db.exec(readFileSync(HELD_LEGS_MIGRATION, 'utf8'));
 }

@@ -62,6 +62,7 @@ import { getWithheldCosmeticIds } from '~/server/services/creator-shop-withheld'
 import { visibleReviewSql } from '~/server/services/resourceReview.visibility';
 import type { CachedObject } from '~/server/utils/cache-helpers';
 import { createCachedObject } from '~/server/utils/cache-helpers';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import { getImageTagRows } from '~/server/redis/image-tag-rows';
 import { getImageTagGateIds } from '~/server/redis/image-tag-gate-ids';
 import { L1_CACHE_BYTE_BUDGETS } from '~/server/redis/l1-cache-budget';
@@ -348,16 +349,26 @@ export async function lookupProfilePictures(ids: (number | undefined)[], fromWri
     WHERE u.id IN (${Prisma.join(goodIds)})
       AND ${servableProfilePictureSql}
   `;
-  return Object.fromEntries(profilePictures.map((x) => [x.userId, x]));
+  return Object.fromEntries(profilePictures.map((x) => [x.userId, imageForViewer(x, false)]));
 }
 
-export const profilePictureCache = createCachedObject<ProfileImage>({
+const profilePictureRawCache = createCachedObject<ProfileImage>({
   key: REDIS_KEYS.CACHES.PROFILE_PICTURES,
   idKey: 'userId',
   staleWhileRevalidate: false, // To avoid delay in creator seeing their new profile picture
   lookupFn: (ids, fromWrite) => lookupProfilePictures(ids as (number | undefined)[], fromWrite),
   ttl: CacheTTL.day,
 });
+/** Strips on read as well as on fill, so what it serves does not depend on how the entry was filled. */
+export const profilePictureCache = {
+  ...profilePictureRawCache,
+  fetch: async (...args: Parameters<typeof profilePictureRawCache.fetch>) => {
+    const pictures = await profilePictureRawCache.fetch(...args);
+    return Object.fromEntries(
+      Object.entries(pictures).map(([id, picture]) => [id, imageForViewer(picture, false)])
+    ) as typeof pictures;
+  },
+};
 
 type EntityCosmeticLookupRaw = {
   equippedToId: number;
@@ -1008,7 +1019,13 @@ export const userModel3DCountPublicCache = createUserContentCountCache<UserModel
   `
 );
 
-type UserImageVideoCount = { id: number; imageCount: number; videoCount: number };
+type UserImageVideoCount = {
+  id: number;
+  imageCount: number;
+  videoCount: number;
+  /** Absent on an entry cached before songs were counted. */
+  audioCount?: number;
+};
 export const userImageVideoCountCache = createUserContentCountCache<UserImageVideoCount>(
   'imageVideoCount',
   async (userIds, fromWrite) =>
@@ -1175,6 +1192,7 @@ export const userCollectionCountCache = createUserContentCountCache<UserCollecti
     WHERE "userId" IN (${Prisma.join(userIds)})
       AND "read" = 'Public'
       AND availability != 'Private'
+      AND "type" IS DISTINCT FROM 'Music'
     GROUP BY "userId"
   `
 );
@@ -1188,6 +1206,7 @@ export const userCollectionCountSfwCache = createUserContentCountCache<UserColle
     WHERE "userId" IN (${Prisma.join(userIds)})
       AND "read" = 'Public'
       AND availability != 'Private'
+      AND "type" IS DISTINCT FROM 'Music'
       AND ("nsfwLevel" & ${sfwBrowsingLevelsFlag}) != 0
     GROUP BY "userId"
   `
@@ -1202,6 +1221,7 @@ export const userCollectionCountPublicCache = createUserContentCountCache<UserCo
     WHERE "userId" IN (${Prisma.join(userIds)})
       AND "read" = 'Public'
       AND availability != 'Private'
+      AND "type" IS DISTINCT FROM 'Music'
       AND ("nsfwLevel" & ${publicBrowsingLevelsFlag}) != 0
     GROUP BY "userId"
   `
@@ -1288,6 +1308,7 @@ type UserContentOverview = {
   modelCount: number;
   imageCount: number;
   videoCount: number;
+  audioCount: number;
   postCount: number;
   articleCount: number;
   bountyCount: number;
@@ -1320,6 +1341,7 @@ function mergeOverviewResults(
         postCount: postCounts[id]?.postCount ?? 0,
         imageCount: imageVideoCounts[id]?.imageCount ?? 0,
         videoCount: imageVideoCounts[id]?.videoCount ?? 0,
+        audioCount: imageVideoCounts[id]?.audioCount ?? 0,
         articleCount: articleCounts[id]?.articleCount ?? 0,
         bountyCount: bountyCounts[id]?.bountyCount ?? 0,
         bountyEntryCount: bountyEntryCounts[id]?.bountyEntryCount ?? 0,

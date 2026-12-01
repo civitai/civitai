@@ -21,6 +21,7 @@ import { ImageGuard2 } from '~/components/ImageGuard/ImageGuard2';
 import { ImageContextMenu } from '~/components/Image/ContextMenu/ImageContextMenu';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import classes from './ProfileHeader.module.scss';
+import sidebarSurface from './ProfileSidebarSurface.module.scss';
 import clsx from 'clsx';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { constants } from '~/server/common/constants';
@@ -69,7 +70,11 @@ export function ProfileHeader({ username }: { username: string }) {
         style={
           {
             '--cover-image-size-desktop': `${constants.profile.coverImageAspectRatio * 100}%`,
-            '--cover-image-size-mobile': `${constants.profile.mobileCoverImageAspectRatio * 100}%`,
+            '--cover-image-size-mobile': `${
+              (features.profileRedesign
+                ? constants.profile.redesignMobileCoverImageAspectRatio
+                : constants.profile.mobileCoverImageAspectRatio) * 100
+            }%`,
           } as React.CSSProperties
         }
       >
@@ -79,6 +84,21 @@ export function ProfileHeader({ username }: { username: string }) {
               <>
                 {!safe ? (
                   <MediaHash {...image} style={{ width: '100%', height: '100%' }} />
+                ) : features.profileRedesign ? (
+                  // Fill the box so a cover wider than it doesn't leave bands above and below.
+                  // EdgeVideo ignores className, so the fill goes through style and wrapperProps.
+                  // transform-none undoes the `.coverImage > div` centring translate.
+                  <div className="absolute inset-0 transform-none">
+                    <EdgeMedia
+                      src={image.url}
+                      name={image.name ?? image.id.toString()}
+                      alt={image.name ?? undefined}
+                      type={image.type}
+                      width={Math.min(image.width ?? 1920, 1920)}
+                      style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                      wrapperProps={{ className: 'size-full' }}
+                    />
+                  </div>
                 ) : (
                   <EdgeMedia
                     src={image.url}
@@ -168,7 +188,8 @@ export function ProfileHeader({ username }: { username: string }) {
   if (isMobile && features.profileRedesign) {
     return (
       <div className="flex flex-col gap-3">
-        <div className={classes.profileSection}>
+        {/* `data-profile-sidebar` takes the member's sidebar colour (ProfilePageCustomization). */}
+        <div data-profile-sidebar className={clsx(classes.profileSection, sidebarSurface.mobile)}>
           <ProfileSidebar username={username} />
         </div>
         {renderCoverImage()}

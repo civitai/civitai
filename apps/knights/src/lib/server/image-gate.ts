@@ -1,6 +1,7 @@
 import { sql, type Expression, type ExpressionBuilder, type SqlBool } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { heldPHashTwinSql, ownerHeldImageSql } from '@civitai/shared/held-media';
+import { minorSafetyBannedOwnerSql, postHeldImageSql } from '@civitai/shared/held-url';
 import { GRACE_PRIOR_NEEDS_REVIEW_KEY } from '@civitai/shared/account-deletion-grace';
 import { PERSON_REVIEW_FLAGS } from '@civitai/shared/image-review-types';
 import {
@@ -29,6 +30,10 @@ type Builder = ExpressionBuilder<Joined, 'img' | 'p'>;
  * one combined answer, none saying why an image is out. The open-report check on a single image still reads ImageReport
  * and Report directly. Every column but `sweepServable` and `modReviewContent` implies `servable`; `modReviewContent`
  * implies `sweepServable`. A new column goes last: CREATE OR REPLACE VIEW only appends.
+ *
+ * Two readers: the Knights role, and the main app's read role for the auto-feature selector
+ * (`src/server/services/curation-gate.ts`, migration 20271231192000). Keep the view WHERE-free with
+ * only imageId and boolean columns, or mark it security_barrier.
  */
 export const IMAGE_GATE_COLUMNS = [
   'servable',
@@ -39,18 +44,51 @@ export const IMAGE_GATE_COLUMNS = [
 ] as const;
 export type ImageGateColumn = (typeof IMAGE_GATE_COLUMNS)[number];
 
+/** A hold on the image's post, model or owner. Only ever ANDed in: it narrows every column and loosens none. */
+const notHeldByPostOrOwner = (): Expression<SqlBool>[] => [
+  sql<SqlBool>`NOT ${sql.raw(postHeldImageSql('img'))}`,
+  sql<SqlBool>`NOT ${sql.raw(minorSafetyBannedOwnerSql('img'))}`,
+];
+const narrowed =
+  (column: (eb: Builder) => Expression<SqlBool>) =>
+  (eb: Builder): Expression<SqlBool> =>
+    eb.and([column(eb), ...notHeldByPostOrOwner()]);
+
+/**
+ * An open scan label item, in any lane, with a scan flag that reads the image as photographic. Knights columns only:
+ * `sweepServable` and `modReviewContent` leave it out, so the sweeps do not close a question for it.
+ */
+export const OPEN_REALISTIC_FLAG_SQL = `EXISTS (
+    SELECT 1 FROM "ScanLabelItem" rf_si
+    WHERE rf_si."imageId" = img.id AND rf_si.status = 'open'
+      AND EXISTS (
+        SELECT 1 FROM "ScanLabelFlag" rf_sf
+        WHERE rf_sf."itemId" = rf_si.id AND lower(rf_sf.snapshot -> 'animeRecognition' ->> 'label') = 'real'
+      ))`;
+const servedToKnights =
+  (column: (eb: Builder) => Expression<SqlBool>) =>
+  (eb: Builder): Expression<SqlBool> =>
+    eb.and([column(eb), sql<SqlBool>`NOT ${sql.raw(OPEN_REALISTIC_FLAG_SQL)}`]);
+
 /**
  * What each column answers, read from the tables themselves. "KnightsImageGate" is this, compiled
- * (`imageGateViewSql`); the main app and the moderator app keep reading the tables directly.
+ * (`imageGateViewSql`). The moderator app keeps reading the tables directly; the main app reads the
+ * view only for the auto-feature selector (see Two readers above).
  */
 export const imageGateColumns: Record<ImageGateColumn, (eb: Builder) => Expression<SqlBool>> = {
-  servable: servableImageFromTables,
-  sweepServable: servableImageContentFromTables,
-  skillCheckEligible: (eb) =>
-    eb.and([servableImageFromTables(eb), ...gateExclusions(false).map((clause) => clause(eb))]),
-  skillCheckLasting: (eb) =>
-    eb.and([servableImageFromTables(eb), ...gateExclusions(true).map((clause) => clause(eb))]),
-  modReviewContent: modReviewContentFromTables,
+  servable: narrowed(servedToKnights(servableImageFromTables)),
+  sweepServable: narrowed(servableImageContentFromTables),
+  skillCheckEligible: narrowed(
+    servedToKnights((eb) =>
+      eb.and([servableImageFromTables(eb), ...gateExclusions(false).map((clause) => clause(eb))])
+    )
+  ),
+  skillCheckLasting: narrowed(
+    servedToKnights((eb) =>
+      eb.and([servableImageFromTables(eb), ...gateExclusions(true).map((clause) => clause(eb))])
+    )
+  ),
+  modReviewContent: narrowed(modReviewContentFromTables),
 };
 
 /** The SELECT behind "KnightsImageGate", its parameters written in. A NULL answer reads as false. */
@@ -104,9 +142,9 @@ export function labelStoreImageFlagsSql(): string {
 }
 
 /**
- * What `training_examples` reads: the gate's CSAM and minor legs, plus three it does not read (the owner leg for any
- * block, `minorSignalLevel`, a pHash twin of a held image). True when none holds the image. Written into the label
- * store's migration like `labelStoreImageFlagsSql`.
+ * What `training_examples` reads: the gate's CSAM and minor legs and its post/owner hold legs, plus three it does not
+ * read (the owner leg for any block, `minorSignalLevel`, a pHash twin of a held image). True when none holds the image.
+ * Written into the label store migration like `labelStoreImageFlagsSql`.
  */
 export function labelStoreHeldSql(): string {
   return imagePredicateSql((eb) => [
@@ -117,11 +155,16 @@ export function labelStoreHeldSql(): string {
     minorSignalScan(eb),
     minorSignalLevel(eb),
     sql<SqlBool>`NOT ${sql.raw(heldPHashTwinSql('img'))}`,
+    ...notHeldByPostOrOwner(),
   ]);
 }
 
-/** The skill-check exclusions `labelStoreHeldSql` carries. */
-export const LABEL_STORE_EXCLUSIONS = ['csam-signal', 'reported-image', 'minor-or-poi-model'];
+export const LABEL_STORE_EXCLUSIONS = [
+  'csam-signal',
+  'reported-image',
+  'minor-or-poi-model',
+  'text-scan-hold',
+];
 
 /**
  * `column` of "KnightsImageGate" for `img`. Carries the JIT marker: the view still runs the CSAM subplans.

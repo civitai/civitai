@@ -10,10 +10,16 @@ import { isUUID } from '~/utils/string-helpers';
 
 export type ArticleBodyImageState = Pick<
   Selectable<DB['Image']>,
-  'url' | 'nsfwLevel' | 'ingestion' | 'needsReview' | 'tosViolation' | 'modelRestricted'
+  | 'url'
+  | 'nsfwLevel'
+  | 'ingestion'
+  | 'needsReview'
+  | 'blockedFor'
+  | 'tosViolation'
+  | 'modelRestricted'
 >;
 
-/** Scanned, rated, not awaiting review, not a violation and not restricted by its base model. */
+/** Scanned, rated, not awaiting review or blocked, not a violation and not restricted by its base model. */
 const isClearedBodyImage = (image: ArticleBodyImageState) =>
   servableArticleImage(image) !== null && !image.tosViolation;
 

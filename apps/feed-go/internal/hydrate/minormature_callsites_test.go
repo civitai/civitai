@@ -35,8 +35,8 @@ type minorRuleSite struct {
 // and fails TestMinorMatureCallSites: the new path must apply the rule (or say why it need not)
 // before the ledger is updated.
 var minorRuleSites = map[string]minorRuleSite{
-	"internal/feed/query.go": {2, 0, 1,
-		"getAllImagesUncaptured: every image page, completion, pinned/sponsored post, feed-service hydrate and REST read is built here, with minorMatureImageVisibleSql({ userId: ownerId, isModerator })"},
+	"internal/feed/query.go": {4, 0, 1,
+		"getAllImagesUncaptured: every image page, completion, pinned/sponsored post, feed-service hydrate and REST read is built here, with minorMatureImageVisibleSql({ userId: ownerId, isModerator }); the other two reads are `jumpTo`'s edge-id subqueries (`FROM \"Image\" j`), which pick an id bound and answer no row, as in Node (no rule there either)"},
 	"internal/hydrate/versionimages.go": {2, 0, 1,
 		"imagesForModelVersionsCache's lookup (getImagesForModelVersion with no user): the rule with no viewer"},
 	"internal/hydrate/models.go": {0, 1, 1,
