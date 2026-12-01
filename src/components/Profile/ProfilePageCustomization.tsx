@@ -3,8 +3,11 @@ import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLe
 import { useComputedColorScheme } from '@mantine/core';
 import {
   profileBarBackground,
+  profileCardBackground,
   profileCardInk,
   profilePageCardBackground,
+  profileSidebarBackground,
+  themePanel,
 } from '~/components/Profile/profile-card-color';
 import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { useScrollAreaRef } from '~/components/ScrollArea/ScrollAreaContext';
@@ -69,7 +72,10 @@ export function ProfilePageCustomization({ userId }: { userId: number }) {
   const sidebarColor = data.pageTheme?.sidebar?.color ?? null;
   // The sidebar's gradient starts at its colour and darkens, so read its ink at the top.
   const sidebarInk = profileCardInk(sidebarColor, 100, scheme);
-  if (!background && !card && !sidebarColor) return null;
+  const reactionsOpacity = data.pageTheme?.reactions?.opacity;
+  const reactions =
+    reactionsOpacity != null ? profileCardBackground(themePanel[scheme], reactionsOpacity) : null;
+  if (!background && !card && !sidebarColor && !reactions) return null;
 
   const rules = [
     card &&
@@ -77,9 +83,9 @@ export function ProfilePageCustomization({ userId }: { userId: number }) {
     cardInk && `:root{${inkVars(cardInk)}}[data-profile-card]{${mantineInk}}`,
     sidebarColor &&
       sidebarInk &&
-      `[data-profile-sidebar]{background:linear-gradient(180deg,rgba(0,0,0,0),rgba(0,0,0,.45)),${sidebarColor}!important;${inkVars(
-        sidebarInk
-      )}${mantineInk}}`,
+      `[data-profile-sidebar]{background:${profileSidebarBackground(
+        sidebarColor
+      )}!important;${inkVars(sidebarInk)}${mantineInk}}`,
     // Light-variant buttons (Tip) are a tint of their own colour, which washes out on a light surface.
     cardInk === 'dark' &&
       '[data-profile-card] .mantine-Button-root[data-variant="light"]{background-color:rgba(26,27,30,.85)}',
@@ -90,6 +96,9 @@ export function ProfilePageCustomization({ userId }: { userId: number }) {
       `[data-subnav],[data-profile-bar]{background-color:${bar}!important;backdrop-filter:blur(8px);${inkVars(
         barInk
       )}${mantineInk}}`,
+    // The image cards' own background is their reaction box: the picture covers the rest.
+    reactions &&
+      `[data-profile-content] [data-images-card]{background-color:${reactions}!important}`,
     // Wider gutters so the background frames the content. Panels take no backdrop-filter: on a
     // composited panel, Chrome re-rasterises its cards half a pixel off, so they visibly shake.
     background && '[data-profile-content]{padding-left:24px;padding-right:24px}',

@@ -159,6 +159,17 @@ type Issues struct {
 	// EnumArray is, per union of an enum and its array (`types`, `status`; modelsEndpointIssues only),
 	// its issue for an array holding one element outside the enum, at index 0.
 	EnumArray map[string]json.RawMessage `json:"enumArray"`
+	// NaN is, per numeric key, its issue for a string Number() reads as NaN (sent 'feed-go-invalid':
+	// numericString's custom issue names that value; browsingLevel's names none). Images only.
+	NaN map[string]json.RawMessage `json:"nan"`
+	// Range is, per `<key>.min` / `<key>.max`, a bounded number's issue below / above its bound
+	// (limit, browsingLevel). Images only.
+	Range map[string]json.RawMessage `json:"range"`
+	// Element is, per `<key>.<kind>` (ids.nan, ids.min, ids.int, tags.nan), an array key's issue for an
+	// element of that kind at index 0. Images only.
+	Element map[string]json.RawMessage `json:"element"`
+	// TooMany is, per array key, its issue for more elements than it allows (ids). Images only.
+	TooMany map[string]json.RawMessage `json:"tooMany"`
 }
 
 // ImagesIssues are imagesEndpointSchema's Issues (`GET /api/v1/images`).

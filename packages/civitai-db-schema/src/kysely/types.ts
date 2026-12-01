@@ -5867,6 +5867,11 @@ export type ScanLabelClaim = {
    * Set when the moderator skipped the card or it was dropped from their queue; it never comes back to them.
    */
   releasedAt: Timestamp | null;
+  /**
+   * Why it was released: 'skip' or 'media-error' (the moderator), 'image-missing' or 'withheld' (the
+   * server). Null on claims released before the column existed.
+   */
+  releaseReason: string | null;
 };
 export type ScanLabelCopyObject = {
   key: string;
