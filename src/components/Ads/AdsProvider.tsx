@@ -1,7 +1,8 @@
 import { useRouter } from 'next/router';
 import { isAdFreeRoute, isRequestsRoute } from '~/components/Ads/ad-free-routes';
+import { resolveAdState } from '~/components/Ads/ad-state';
 import Script from 'next/script';
-import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef } from 'react';
 import { create } from 'zustand';
 import { useThirdPartyConsent } from '~/components/Consent/consent.context';
 import { detectPrivacyUi } from '~/components/Consent/privacy-ui';
@@ -10,6 +11,7 @@ import { outwardTrafficAllowed } from '~/env/local-origin';
 import { isDev } from '~/env/other';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useIsomorphicLayoutEffect } from '~/hooks/useIsomorphicLayoutEffect';
+import { useIsClient } from '~/providers/IsClientProvider';
 import { useBrowsingSettings } from '~/providers/BrowserSettingsProvider';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { isBraveBrowser } from '~/utils/device-helpers';
@@ -107,6 +109,59 @@ export function AdsProvider({
    *  server-render an ad slot and flash it before hydration. */
   gated?: boolean;
 }) {
+  const ads = useAdState(gated);
+
+  useBrowserBlockDetection();
+  useRequestsRouteReload(ads.adsEnabled);
+  useDirectAdsProbe(ads.directAdsProbe);
+  useGatedPageReload(ads.gatedPage, ads.path);
+  useSparteoPageVars(ads.sparteoTag, ads.pageType, ads.path, ads.noAdPage);
+
+  return (
+    <AdsContext.Provider
+      value={{
+        adsBlocked: ads.adsBlocked,
+        adsEnabled: ads.showAds,
+        useDirectAds: ads.useDirectAds,
+        username: ads.username,
+      }}
+    >
+      {children}
+      {ads.consentTag && (
+        <>
+          {/* Google's consent prompt (Privacy & messaging). It can't ride in on Google's ad library:
+              Sparteo loads that only once its CMP check settles, so the prompt must already be here. */}
+          <Script
+            id="google-cmp"
+            src="https://fundingchoicesmessages.google.com/i/pub-8459181330193198?ers=1"
+          />
+          <Script
+            id="google-cmp-present"
+            dangerouslySetInnerHTML={{ __html: GOOGLE_CMP_PRESENT_SNIPPET }}
+          />
+          <PrivacyUiDetector />
+        </>
+      )}
+      {/* Not gated on consent here: where GDPR applies, the tag holds bidding until the CMP answers
+          (or times out) and passes the consent string on. */}
+      {ads.sparteoTag && (
+        <Script
+          id="sparteo-tag"
+          data-cfasync="false"
+          src="https://www.flashb.id/universal/f812656a-2eb5-5363-b9fb-90c27d71eb79.js"
+          onLoad={() => {
+            sparteoTagLoaded = true;
+            useAdProviderStore.setState({ adsBlocked: false });
+          }}
+          onError={() => useAdProviderStore.setState({ adsBlocked: true })}
+        />
+      )}
+    </AdsContext.Provider>
+  );
+}
+
+/** Gathers what the ad rules read and resolves them, plus the page facts the provider passes on. */
+function useAdState(gated: boolean) {
   const router = useRouter();
   const adsBlocked = useAdProviderStore((state) => state.adsBlocked);
   const browserBlocked = useAdProviderStore((state) => state.browserBlocked);
@@ -114,32 +169,58 @@ export function AdsProvider({
   const noAdPage = useAdProviderStore((state) => state.noAdPage);
   const currentUser = useCurrentUser();
   const features = useFeatureFlags();
-  const { allowed: consentAllowed, required: consentRequired } = useThirdPartyConsent();
-
-  // derived value from browsingMode and nsfwOverride
-  const isMember = currentUser?.isMember ?? false;
+  const consent = useThirdPartyConsent();
   const allowAds = useBrowsingSettings((x) => x.allowAds);
-  // .com (isGreen) → Sparteo programmatic ads. .red (isRed) → CivitaiAdUnit direct ads only.
-  // adsEnabled is domain-agnostic; useDirectAds chooses which ad system to render.
+  // A client-only `<Gated>` sets `gateBlocked` in a layout effect below the provider, after this
+  // render; waiting for the client commit keeps the tag off a page it gates.
+  const mounted = useIsClient();
   const useDirectAds = features.isRed;
-  // Some browsers (e.g. Brave) cosmetic-filter our ad elements even though the tag loads, so
-  // `onError` never fires and `adsBlocked` alone can't be trusted. Disable ads for those browsers.
-  const adsAllowedBeforeConsent =
-    outwardTrafficAllowed(env.NEXT_PUBLIC_CIVITAI_LINK, env.NEXT_PUBLIC_LOCAL_ADS_ENABLED) &&
-    !browserBlocked &&
-    (allowAds || !isMember) &&
-    !isAdFreeRoute(router.pathname, router.asPath);
-  // Where CIPA consent is required, the ad tag waits for it.
-  const adsAllowed = adsAllowedBeforeConsent && consentAllowed;
-  const adsEnabled = !isDev && adsAllowed;
-  // Google's consent tag doesn't wait for CIPA consent, since Sparteo needs it wherever it may run, but
-  // it does wait for the region (neither required nor allowed while the region is pending). Dev loads
-  // it too, so its prompt can be tried locally (`?fc=alwaysshow&fctype=gdpr`).
-  const consentTagEnabled =
-    adsAllowedBeforeConsent && (consentRequired || consentAllowed) && !useDirectAds;
 
-  // Ad scripts loaded on an earlier page keep running after a client-side route change. A request page
-  // holds contact details or a case link, so reaching one that way reloads it without them.
+  return {
+    ...resolveAdState({
+      outwardTrafficAllowed: outwardTrafficAllowed(
+        env.NEXT_PUBLIC_CIVITAI_LINK,
+        env.NEXT_PUBLIC_LOCAL_ADS_ENABLED
+      ),
+      browserBlocked,
+      isMember: currentUser?.isMember ?? false,
+      allowAds,
+      adFreeRoute: isAdFreeRoute(router.pathname, router.asPath),
+      consent: { required: consent.required, allowed: consent.allowed },
+      useDirectAds,
+      gated: gated || gateBlocked,
+      mounted,
+      isDev,
+    }),
+    adsBlocked,
+    useDirectAds,
+    username: currentUser?.username,
+    noAdPage,
+    path: router.asPath.split('?')[0],
+    pageType: router.pathname.split('/')[1] || 'home',
+  };
+}
+
+function PrivacyUiDetector() {
+  useEffect(() => detectPrivacyUi(), []);
+  return null;
+}
+
+/** Some browsers (e.g. Brave) cosmetic-filter our ad elements even though the tag loads, so `onError`
+ *  never fires and `adsBlocked` alone can't be trusted. Ads are disabled for those browsers. */
+function useBrowserBlockDetection() {
+  useEffect(() => {
+    // Shared with the web-push failure message — see `isBraveBrowser`.
+    isBraveBrowser().then((isBrave) => {
+      if (isBrave) useAdProviderStore.setState({ browserBlocked: true });
+    });
+  }, []);
+}
+
+/** Ad scripts loaded on an earlier page keep running after a client-side route change. A request page
+ *  holds contact details or a case link, so reaching one that way reloads it without them. */
+function useRequestsRouteReload(adsEnabled: boolean) {
+  const router = useRouter();
   const adsLoadedBefore = useRef(false);
   useEffect(() => {
     if (adsEnabled) adsLoadedBefore.current = true;
@@ -148,49 +229,26 @@ export function AdsProvider({
     if (adsLoadedBefore.current && isRequestsRoute(router.pathname, router.asPath))
       window.location.reload();
   }, [router.pathname, router.asPath]);
+}
 
-  function handleLoadedError() {
-    useAdProviderStore.setState({ adsBlocked: true });
-  }
-
-  function handleTagLoaded() {
-    sparteoTagLoaded = true;
-    useAdProviderStore.setState({ adsBlocked: false });
-  }
-
-  // .red never loads the Sparteo tag, so its onLoad/onError can't report blocking.
+function useDirectAdsProbe(enabled: boolean) {
   useEffect(() => {
-    if (!useDirectAds || !adsEnabled) return;
+    if (!enabled) return;
     const url = isDev ? 'http://localhost:5173' : 'https://advertising.civitai.com';
     fetch(`${url}/api/v1/serve?placement=probe&name=footer&container=1531&browsingLevel=1`, {
       credentials: 'include',
     })
       .then(() => useAdProviderStore.setState({ adsBlocked: false }))
       .catch(() => useAdProviderStore.setState({ adsBlocked: true }));
-  }, [useDirectAds, adsEnabled]);
+  }, [enabled]);
+}
 
-  useEffect(() => {
-    // Shared with the web-push failure message — see `isBraveBrowser`. This used to open-code the
-    // same detection with no rejection handling, which left an unhandled rejection on any Brave
-    // build whose `isBrave()` rejects.
-    isBraveBrowser().then((isBrave) => {
-      if (isBrave) useAdProviderStore.setState({ browserBlocked: true });
-    });
-  }, []);
-
-  // A client-only `<Gated>` sets `gateBlocked` in a layout effect below this provider, after this
-  // render; waiting one commit keeps the tag off a page it gates.
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => setMounted(true), []);
-
-  const gatedPage = (gated || gateBlocked) && !useDirectAds;
-  const sparteoTagEnabled = mounted && adsEnabled && !useDirectAds && !gatedPage;
-  const pageType = router.pathname.split('/')[1] || 'home';
-  const path = router.asPath.split('?')[0];
-
-  // A loaded tag keeps running across client-side navigation, so a gated page reached that way
-  // reloads without it. Once per visit to a path: a page gated only after its data loads would
-  // otherwise loop. Leaving for another page ends the visit, so coming back reloads again.
+/**
+ * A loaded tag keeps running across client-side navigation, so a gated page reached that way reloads
+ * without it. Once per visit to a path: a page gated only after its data loads would otherwise loop.
+ * Leaving for another page ends the visit, so coming back reloads again.
+ */
+function useGatedPageReload(gatedPage: boolean, path: string) {
   useEffect(() => {
     try {
       const reloadedPath = sessionStorage.getItem(GATED_RELOAD_KEY);
@@ -205,56 +263,13 @@ export function AdsProvider({
     }
     window.location.reload();
   }, [gatedPage, path]);
-
-  // Sparteo asks a single-page app to push `_vars` on every route change.
-  useEffect(() => {
-    if (!sparteoTagEnabled) return;
-    window._hbdbrk = window._hbdbrk || [];
-    window._hbdbrk.push(['_vars', { page_type: pageType, no_ad: noAdPage }]);
-  }, [sparteoTagEnabled, pageType, path, noAdPage]);
-
-  return (
-    <AdsContext.Provider
-      value={{
-        adsBlocked,
-        // Gated here, not on the local `adsEnabled`: the consent tag must still mount on gated pages.
-        adsEnabled: adsEnabled && !gatedPage,
-        useDirectAds,
-        username: currentUser?.username,
-      }}
-    >
-      {children}
-      {consentTagEnabled && (
-        <>
-          {/* Google's consent prompt (Privacy & messaging). It can't ride in on Google's ad library:
-              Sparteo loads that only once its CMP check settles, so the prompt must already be here. */}
-          <Script
-            id="google-cmp"
-            src="https://fundingchoicesmessages.google.com/i/pub-8459181330193198?ers=1"
-          />
-          <Script
-            id="google-cmp-present"
-            dangerouslySetInnerHTML={{ __html: GOOGLE_CMP_PRESENT_SNIPPET }}
-          />
-        </>
-      )}
-      {/* Not gated on consent here: where GDPR applies, the tag holds bidding until the CMP answers
-          (or times out) and passes the consent string on. */}
-      {sparteoTagEnabled && (
-        <Script
-          id="sparteo-tag"
-          data-cfasync="false"
-          src="https://www.flashb.id/universal/f812656a-2eb5-5363-b9fb-90c27d71eb79.js"
-          onLoad={handleTagLoaded}
-          onError={handleLoadedError}
-        />
-      )}
-      {consentTagEnabled && <PrivacyUiDetector />}
-    </AdsContext.Provider>
-  );
 }
 
-function PrivacyUiDetector() {
-  useEffect(() => detectPrivacyUi(), []);
-  return null;
+/** Sparteo asks a single-page app to push `_vars` on every route change. */
+function useSparteoPageVars(enabled: boolean, pageType: string, path: string, noAdPage: boolean) {
+  useEffect(() => {
+    if (!enabled) return;
+    window._hbdbrk = window._hbdbrk || [];
+    window._hbdbrk.push(['_vars', { page_type: pageType, no_ad: noAdPage }]);
+  }, [enabled, pageType, path, noAdPage]);
 }
