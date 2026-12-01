@@ -4605,6 +4605,28 @@ to, so a key Node starts searching as its user shows as a body difference. An an
 **Serving it.** Credentialed list requests reach this service only once the deployment's credential
 bypass stops sending them to the Node app; until then the switch changes nothing observable.
 
+**OAuth keys (`FEED_GO_V1_MODELS_SERVE_OAUTH_KEY`, default off).** The principal cache never holds a
+key whose ApiKey row has a `clientId` or is an `Access` token (`isCacheableApiKey`,
+`src/server/auth/api-key-principal-cache.ts`): `getSessionFromBearerToken`
+(`src/server/auth/bearer-token.ts`) reads that row from the primary on every request, caches nothing,
+applies the same scope, `lastUsedAt` and `getBearerTokenUser` steps as for any key, and then reads the
+user's `OauthConsent` row for the spend limit alone (`buzzLimit`, which the list never reads). Such a
+key is never `isFullScopeUserKey` (an OAuth client's key has an `oauth` subject; an `Access` token is
+no `User` key), and `withholdsModerator` withholds a moderator's rights from it (only the system
+user's `apiKey` subject keeps them), so `searchViewer` gives the search no viewer: Node's body is the
+signed-out one, whatever its user and scope, exactly as for a cached scoped key (rows 4 to 6). Off,
+every such key is `bearer-key-uncacheable` (class `other`), as before. On (it needs
+`FEED_GO_V1_MODELS_SERVE_CREDENTIAL`, and `FEED_GO_BEARER_KEY_MISS_FILL` for the primary read: startup
+refuses it without either), the miss fill's row (`auth.APIKeys.readPrincipalWith`; the same
+`sqlAPIKeyByHash` read on the same login, no new column) is decided as a cached entry is decided
+(expiry with the clock margin, the client-credentials and runner refusals, the due `lastUsedAt` write
+or `bearer-last-used`, the system user's `bearer-key-cache-shape`), written to no cache, and answered
+signed out under class `uncacheable`; a query naming an own list is still `v1-models-key-own-list`. The
+option is the public list's alone: the tRPC resolver, the images route and `[id]` (whose
+`withBlockScope` turns a hub OAuth token into block claims) still hand such a key back
+(`TestUncacheableKeyStaysHandedBackOffTheList`). An answer is replayed with its credential by the
+serve-side parity sampler, as any key answered signed out (viewer class `api-key-signed-out`).
+
 ### 16.13 Session cookies on the list that resolve to nobody (`FEED_GO_V1_MODELS_SERVE_SESSION_ANON`, default off)
 
 `GET /api/v1/models` is a `MixedAuthEndpoint` (`src/server/utils/endpoint-helpers.ts`): it sets the

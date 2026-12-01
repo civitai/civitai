@@ -422,6 +422,15 @@ type Server struct {
 	// are still handed back, each under its own `v1-models-signed-in-*` reason. The shadow is
 	// unaffected. Off, the route behaves exactly as before it existed.
 	V1ListSignedIn bool
+	// V1ModelsServeOAuthKey is FEED_GO_V1_MODELS_SERVE_OAUTH_KEY (default off; needs
+	// FEED_GO_V1_MODELS_SERVE_CREDENTIAL and FEED_GO_BEARER_KEY_MISS_FILL): on the PUBLIC
+	// `GET /api/v1/models` route, an API key whose ApiKey row exists but which the app never caches (an
+	// OAuth client's key, an `Access` token) is read from the primary as getSessionFromBearerToken reads
+	// it and answered with the signed-out body (auth.ListOptions.Uncacheable; DESIGN.md §16.12),
+	// instead of handed back `bearer-key-uncacheable`. An own list, a due lastUsedAt write without
+	// FEED_GO_BEARER_LAST_USED_WRITE and an expiring key are still handed back. Off, the route behaves
+	// exactly as before it existed.
+	V1ModelsServeOAuthKey bool
 	// V1ImagesBearerAuth is FEED_GO_V1_IMAGES_BEARER_AUTH (default off; needs FEED_GO_BEARER_AUTH): a
 	// `/api/v1/images` SHADOW sample carrying an API credential (its description, never the key) is
 	// computed for the viewer the key stands for (auth.Resolver.ImagesCredential; DESIGN.md §13.8.1)
