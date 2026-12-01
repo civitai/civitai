@@ -522,7 +522,7 @@
       }
       patch(t.id, { previewUrl: url, blobUrl: url, ...(nsfwLevel ? { nsfwLevel } : {}) });
     });
-    // A directly fetchable (https) item only becomes labelable once `blobUrl` exists — the add-time
+    // A directly fetchable (dev-preview) item only becomes labelable once `blobUrl` exists — the add-time
     // drain saw nothing to do, so run it again now.
     void maybeAutoLabel();
   }
