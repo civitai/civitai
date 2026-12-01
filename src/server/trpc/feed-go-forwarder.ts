@@ -99,7 +99,9 @@ export type FeedGoForwardRestRoute = keyof typeof FEED_GO_FORWARD_REST_ROUTES;
  * reads `?token=` as the credential AND the Go route resolves the header through `bearerToken`
  * (apps/feed-go/internal/auth/bearer.go): `v1-models-id`'s Node handler reads only the header, and its
  * Go `DetailCredential` reads no query, so converting there would turn a token Node ignores into a Go
- * fallback. Empty until a route's PR checks both.
+ * fallback. Not `v1-models` (the list) either, though its deleted Node handler read `?token=`: its Go
+ * route reads the query token itself (FEED_GO_V1_MODELS_SERVE_CREDENTIAL) and keeps it in
+ * `metadata.nextPage` as Node did, which converting would drop. Empty until a route's PR checks both.
  */
 export const FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES: ReadonlySet<FeedGoForwardRestRoute> =
   new Set();

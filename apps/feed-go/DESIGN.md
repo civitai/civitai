@@ -3989,6 +3989,10 @@ The public model API: `src/pages/api/v1/models/index.ts` (a `MixedAuthEndpoint`)
 
 ### 16.4 The Node sampler (flag `feed-go-shadow-v1-models`, default OFF)
 
+**Historical for the list:** the Node implementation of `GET /api/v1/models` is deleted (§20.6), and
+its sample with it (and `FEED_GO_SHADOW_V1_MODELS_QUERY`). What follows still holds for `[id]`, and
+describes the list's sample as it ran.
+
 One flag for both routes, sampled through the REST sampler of §13.4 (`beginFeedGoShadowV1Models`,
 `captureFeedGoShadowRest`), with its own per-second bucket per route and the shared rate and
 in-flight cap. A request with an API credential is counted (`skipped_credential`) and never sent,
@@ -6022,3 +6026,47 @@ Node implementation.
 
 **Counted as public traffic.** A forwarded request is a public request here: it is counted under
 `mode="serve"` like any other (its `trpc_entry` is `node-path`, as it carries no rewritten path).
+
+### 20.6 Deleted: `GET /api/v1/models`, the list (`v1-models`)
+
+The Node app's implementation of the public model list is deleted (its handler, the text-search
+rounds, the own-list 401 and favorites lookup, the viewer narrowing, and the shared session-scope
+helper only it called). The route keeps its wrapper (`MixedAuthEndpoint`, GET only, the route's scope:
+its metrics, CORS and preflight, the 405, the session read with its banned-user refusal, the `etag`
+query's X-Expires, the default cache headers) and answers through the app's REST forwarder
+(`src/pages/api/v1/models/index.ts`), so the app's middleware (the region policy, the `/api/v1` cache
+headers) still runs first. `GET /api/v1/models/[id]` is not deleted here: it shares the model service
+code (`getModelsWithVersions`, `getModelsRaw`), the `feed-go-shadow-v1-models` flag and the serve-parity
+upstream with the list, and has its own deletion change. With the list went:
+
+- the app's shadow sample of it (`beginFeedGoShadowV1Models` now samples `[id]` only;
+  `FEED_GO_SHADOW_V1_MODELS_QUERY` is inert), and this service's shadow endpoint for it
+  (`/internal/shadow/api/v1/models` is no longer mounted; `ShadowV1ModelsHandler` stays, the golden and
+  port tests drive it with Node's recorded answers);
+- its serve-side parity replay (§7.2: `ParityEndpoints`). `[id]` is still replayed through the same
+  `V1Upstream` (`FEED_GO_V1_FALLBACK_URL`). `parityReplaysCredential`'s list classes stay, unreached;
+- the Node golden run of the list fixtures (`src/server/__tests__/feed-go-v1-models.golden.test.ts` now
+  runs the `[id]` ones only). This service's golden tests still run every fixture, which are now a
+  frozen record of Node's answers for the list.
+
+The eval harness never replayed this route (`evalcorpus.Endpoints` does not list it), so it has no cases
+to mark `node-deleted`. The route takes exactly `/api/v1/models` (`[id]` takes the subtree, with its own
+`nodeKeptPath`), so the list's deletion keeps no app page under its prefix.
+
+A `?token=` is forwarded as received, not as `Authorization: Bearer`
+(`FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES` does not list `v1-models`): this route decides a query token
+itself (§16.12, `FEED_GO_V1_MODELS_SERVE_CREDENTIAL`, which must stay on), and keeps it in
+`metadata.nextPage` as Node did; converting it would drop it from `nextPage`.
+
+The deploy lists `v1-models` in `FEED_GO_HANDBACK_OFF` (keeping `FEED_GO_V1_FALLBACK_URL` set: `[id]`
+shares it). The cache keys the deleted implementation wrote or rebuilt on a miss all keep a Node writer
+on a surviving path (`getModelsWithVersions`, through `runModelSearch` for `/api/v1/blocks/models` and
+`/api/v1/blocks/tools`, and directly from `[id]`), or are written by this service itself (`model-data`,
+`model-tags`, `version-files`, `version-images`, `creator-memberships`, `gallery-settings`, `tag-ids` in
+`FEED_GO_CACHE_WRITEBACK`). So does the Training Data rule-set hash (`feed-go:training-data-rules-live`,
+§16.8): the list wrote its field on every request, and `[id]` still does. 🔴 That hash's only writer
+after this deletion is `[id]`'s Node handler: `[id]`'s deletion must give it another writer first, or
+every Training Data listing on both routes falls back (`v1-models-training-data-drift`) once no field is
+live. The keys whose writer this deletion changes are pinned in
+`src/server/__tests__/v1-models-list-node-deleted.ledger.test.ts`. Every fallback of §16.2 is a 503 with
+hand-back off.

@@ -48,12 +48,16 @@ const (
 const ParityReplayHeader = "X-Feed-Go-Parity-Replay"
 
 // ParityEndpoints are the routes the sampler replays: the public tRPC routes whose answers the shadow
-// comparison describes, the two public model routes and the images route (REST: Node's plain-JSON body
-// and the REST header list are compared, as their shadow samples are), and site search (REST: Node's
-// body against the body served, not the shadow's call-and-answer document, CompareSearch;
+// comparison describes, the public `[id]` model route and the images route (REST: Node's plain-JSON
+// body and the REST header list are compared, as their shadow samples are), and site search (REST:
+// Node's body against the body served, not the shadow's call-and-answer document, CompareSearch;
 // SearchComparedHeaders). The images route is replayed only with its own upstream
-// (ServeParity.V1ImagesUpstream, FEED_GO_SERVE_PARITY_V1_IMAGES).
-var ParityEndpoints = []string{EndpointAsPosts, EndpointInfinite, EndpointModelGetAll, EndpointV1Models, EndpointV1ModelsID, EndpointV1Images, EndpointSearch}
+// (ServeParity.V1ImagesUpstream, FEED_GO_SERVE_PARITY_V1_IMAGES). Not the model list
+// (EndpointV1Models): the Node app's implementation of it is deleted, so a replay would only reach the
+// app's forwarder back to this service and compare this service with itself. Its replay code
+// (parityReplaysCredential's list classes, the v1-models upstream it shared with `[id]`) stays for
+// `[id]` and the unit tests that drive it, and is never reached for the list.
+var ParityEndpoints = []string{EndpointAsPosts, EndpointInfinite, EndpointModelGetAll, EndpointV1ModelsID, EndpointV1Images, EndpointSearch}
 
 // Outcomes of feed_go_serve_parity_total. Every sampled served request ends in exactly one.
 const (

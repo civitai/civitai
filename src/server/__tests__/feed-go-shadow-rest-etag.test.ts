@@ -38,7 +38,6 @@ const shadow = createFeedGoShadow({
     infiniteUrl: undefined,
     modelGetAllUrl: undefined,
     modelAssociatedUrl: undefined,
-    v1ModelsUrl: undefined,
     v1ModelsIdUrl: COMPARE_URL,
     rate: 1,
     timeoutMs: 500,
