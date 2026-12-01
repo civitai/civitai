@@ -6207,6 +6207,7 @@ export const getEntityCoverImage = async ({
       userId: signedIn ? viewerId ?? undefined : undefined,
       isModerator,
       seesReportListed,
+      ownerSeesReportListed: true,
     }),
     ' AND '
   );

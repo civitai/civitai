@@ -924,6 +924,8 @@ describe("an article's cover listed on a report", () => {
   });
 });
 
+// The bounty rule (#10190, #10483) on by-id reads: the uploader sees their own listed image where the
+// read shows it to them (ownerSeesHeld), and cannot use it as an input anywhere else.
 describe('an image listed on a report, read by id', () => {
   // 3311 is listed and owned by OWNER; 3312, on the same published post, is not.
   beforeAll(async () => {
@@ -975,8 +977,13 @@ describe('an image listed on a report, read by id', () => {
     expect(await visibleIds({ userId: 30, isModerator: true })).toEqual([3312]);
   });
 
+  it('is closed to its uploader on a read that uses it rather than shows it to them', async () => {
+    expect(await visibleIds({ userId: OWNER })).toEqual([3312]);
+  });
+
   it('opens to its uploader and to a viewer who sees report-listed images', async () => {
-    expect(await visibleIds({ userId: OWNER })).toEqual([3311, 3312]);
+    expect(await visibleIds({ userId: OWNER, ownerSeesHeld: true })).toEqual([3311, 3312]);
+    expect(await visibleIds({ userId: OWNER, ownerSeesReportListed: true })).toEqual([3311, 3312]);
     expect(await visibleIds({ userId: 30, isModerator: true, seesReportListed: true })).toEqual([
       3311, 3312,
     ]);

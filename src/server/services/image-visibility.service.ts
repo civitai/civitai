@@ -125,7 +125,8 @@ export { reportListedImageSql };
  * (`postModelVisibleSql`). A postless image needs the
  * viewer to own it, or to be the cover of a readable article, or an image of a viewable bounty. A
  * service review image opens only where the caller opts in (`shownReviewImageLevels`). A
- * report-listed image is its uploader's and `seesReportListed` viewers' alone, moderators included.
+ * report-listed image is `seesReportListed` viewers' alone, moderators included, and its uploader's on
+ * a read that shows it to them (`ownerSeesReportListed`), never one that uses it as an input.
  */
 export function imageVisibilityConditions({
   userId,
@@ -135,11 +136,14 @@ export function imageVisibilityConditions({
   judgingCrucibleIds,
   ownerKeepsBlockedRow = false,
   seesReportListed = false,
+  ownerSeesReportListed = ownerSeesHeld,
 }: {
   userId?: number;
   isModerator?: boolean;
   /** `seesReportListed(ctx)`. */
   seesReportListed?: boolean;
+  /** `userId` sees their own report-listed images. Defaults to `ownerSeesHeld`: the same read. */
+  ownerSeesReportListed?: boolean;
   /**
    * The owner keeps a blocked image's row, for a read whose handler serves it without its media
    * (`viewerCanSeeImageMedia`) or returns no media at all. Never for a read that returns a url.
@@ -164,11 +168,10 @@ export function imageVisibilityConditions({
    */
   judgingCrucibleIds?: number[];
 }) {
-  // `userId` is already the owner's view (`ownerOrModeratorViewer`), as for the other owner terms.
   const reportListedVisible = reportListedImageSql({
     userId,
     seesReportListed,
-    ownerSeesReportListed: true,
+    ownerSeesReportListed,
   });
   if (isModerator) return [reportListedVisible];
   return [

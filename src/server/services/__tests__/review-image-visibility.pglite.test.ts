@@ -639,7 +639,7 @@ describe('the image page on a report-listed image', () => {
   });
   afterEach(() => db.exec(`TRUNCATE "CsamReport"`));
 
-  const page = async (viewer: Viewer & { seesReportListed?: boolean }) => {
+  const page = async (viewer: Viewer & { seesReportListed?: boolean; ownerSeesHeld?: boolean }) => {
     const { getImage } = await import('~/server/services/image.service');
     return getImage({ id: IMAGE, ...viewer, shownReviewImageLevels: allBrowsingLevelsFlag }).then(
       (image) => image.id,
@@ -654,7 +654,30 @@ describe('the image page on a report-listed image', () => {
   });
 
   it('is served to its uploader and to a moderator with the grant', async () => {
-    expect(await page({ userId: BUYER })).toBe(IMAGE);
+    expect(await page({ userId: BUYER, ownerSeesHeld: true })).toBe(IMAGE);
     expect(await page({ ...MOD, seesReportListed: true })).toBe(IMAGE);
+  });
+
+  // getImage without the owner's view is the remix mint's read.
+  it('is not found for its uploader on a read that uses the image', async () => {
+    expect(await page({ userId: BUYER })).toBe('NOT_FOUND');
+  });
+
+  const usable = (id: number, ownerSeesHeld?: boolean) =>
+    assertImageVisibleToViewer({ id, userId: BUYER, ownerSeesHeld }).then(
+      (image) => image.id,
+      (e: { code?: string }) => e.code
+    );
+
+  // assertImageVisibleToViewer without ownerSeesHeld is the remix app's and the generator's read.
+  it("refuses its uploader a by-id use of it, and still admits the uploader's unlisted image", async () => {
+    const LISTED = 990000012;
+    await db.exec(`
+      INSERT INTO "Image" (id, "userId") VALUES (${LISTED}, ${BUYER});
+      INSERT INTO "CsamReport" (images) VALUES ('["${LISTED}"]');
+    `);
+    expect(await usable(LISTED)).toBe('NOT_FOUND');
+    expect(await usable(UNRELATED)).toBe(UNRELATED);
+    expect(await usable(LISTED, true)).toBe(LISTED);
   });
 });
