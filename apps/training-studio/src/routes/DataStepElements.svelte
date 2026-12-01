@@ -238,8 +238,7 @@
   }
 
   const uploadedCount = $derived(images.filter(isTrainable).length);
-  // The price is quoted at each base model's full default step budget — the ceiling Review's seed
-  // (2x the exposure target for this dataset, capped at that budget) never exceeds, so the badge says
+  // Priced at each base model's full default step budget, the ceiling of Review's seed, so the badge says
   // "up to". Null (unpriced) hides the badge.
   const estTotal = $derived(selectionFromTotal(prices, selection.runs));
   const stepBudgets = $derived(selection.runs.map((r) => defaultStepsForRun(r)));

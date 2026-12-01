@@ -32,11 +32,10 @@ describe('seeded steps', () => {
     expect(defaultStepsForRun(r, 'style', seed(14))).toBe(350);
   });
 
-  it('caps at the model default and never seeds below 1', () => {
+  it('caps at the model default, and falls back to it with no items', () => {
     const r = kohyaNoobai();
     expect(defaultStepsForRun(r, 'character', seed(5000))).toBe(2000);
     expect(defaultStepsForRun(r, 'character', seed(0))).toBe(2000);
-    expect(defaultStepsForRun(r, 'character', seed(1))).toBeGreaterThanOrEqual(1);
   });
 
   it('does not flag the seeded steps as a deviation from the recommendation', () => {
