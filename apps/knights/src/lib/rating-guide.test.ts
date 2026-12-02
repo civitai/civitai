@@ -1,0 +1,59 @@
+import { describe, expect, it } from 'vitest';
+import { levelExamples, levelName } from './rating-guide';
+
+describe('levelName', () => {
+  it('names each rating level the way the guide does', () => {
+    expect(['PG', 'PG-13', 'R', 'X', 'XXX', 'Blocked'].map(levelName)).toEqual([
+      'Safe for all',
+      'Suggestive',
+      'Mature',
+      'Explicit',
+      'Hardcore',
+      'Not allowed',
+    ]);
+  });
+
+  it('falls back to no name for a label it does not know', () => {
+    expect(levelName('?')).toBeNull();
+  });
+});
+
+describe('levelExamples', () => {
+  it('lists the examples shown for each level, and none for Blocked or an unknown label', () => {
+    expect(['PG', 'PG-13', 'R', 'X', 'XXX', 'Blocked', '?'].map(levelExamples)).toEqual([
+      [
+        'Everyday scenes, portraits and landscapes with people fully clothed',
+        'Bare skin in a non-sexual pose, like a bare back, shoulders or legs',
+        'An exposed midriff, not sexualized',
+      ],
+      [
+        'Revealing clothing, like low-cut tops or short skirts',
+        'Small bulges, or a subtle nipple outline through clothing',
+        'Visible underwear or thong straps',
+        'Light gore and non-graphic violence',
+      ],
+      [
+        'Bikinis, one-piece swimsuits or leotards',
+        'Lingerie worn as the outfit',
+        'Partial nudity, with nipples and genitals covered',
+        'A bare butt seen from behind, with no genitals or anus visible',
+        'Big bulges',
+        'Suggestive poses without nudity',
+        'Graphic violence',
+      ],
+      [
+        'Full nudity or visible genitals',
+        'Sex toys shown but not in use',
+        'Adult settings, like a strip club',
+      ],
+      [
+        'Sexual acts and masturbation, including a sex toy in use',
+        'Ejaculation or cum',
+        'Lactation in a sexual context',
+        'Extremely disturbing content',
+      ],
+      [],
+      [],
+    ]);
+  });
+});

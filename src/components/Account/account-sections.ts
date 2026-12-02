@@ -78,6 +78,7 @@ export const accountSections: AccountSection[] = [
       'civbot',
       'chats',
       'blue buzz',
+      'mystery box',
       'early adopter',
       'privacy',
       'reactions',
@@ -139,6 +140,7 @@ export const accountSections: AccountSection[] = [
       'stripe',
       'tipalti',
       'gift',
+      'redeem code',
     ],
   },
   {

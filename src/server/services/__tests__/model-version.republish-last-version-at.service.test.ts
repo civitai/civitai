@@ -38,7 +38,6 @@ vi.mock('~/server/redis/caches', () => ({
 vi.mock('~/server/redis/resource-data.redis', () => ({ resourceDataCache: { bust: vi.fn() } }));
 vi.mock('~/server/search-index', () => ({
   modelsSearchIndex: { queueUpdate: vi.fn() },
-  imagesSearchIndex: { queueUpdate: vi.fn() },
   imagesMetricsSearchIndex: { queueUpdate: vi.fn() },
 }));
 vi.mock('~/server/services/auction.service', () => ({ deleteBidsForModelVersion: vi.fn() }));
@@ -187,7 +186,7 @@ describe('a future-dated publish of a version', () => {
   it('leaves a live version live', async () => {
     const original = dbMock.dbWrite.$queryRaw.getMockImplementation();
     dbMock.dbWrite.$queryRaw.mockImplementation((async (strings: TemplateStringsArray) =>
-      strings.join('?').includes('SELECT status FROM "ModelVersion"')
+      strings.join('?').includes('SELECT status, availability FROM "ModelVersion"')
         ? [{ status: 'Published' }]
         : []) as never);
     try {

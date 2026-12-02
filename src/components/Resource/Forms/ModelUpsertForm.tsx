@@ -1,3 +1,4 @@
+import { COM_FACE_REFUSED_MESSAGE } from '~/shared/utils/model-sfw-face';
 import type { ChipProps } from '@mantine/core';
 import {
   Alert,
@@ -38,19 +39,17 @@ import {
 } from '~/components/Resource/Forms/metric-privacy-hints';
 import { MetricPrivacyControls } from '~/components/Resource/Forms/MetricPrivacyControls';
 import { getMetricVisibilityChoices } from '~/server/utils/model-metric-privacy';
-import {
-  Form,
-  InputCheckbox,
-  InputChipGroup,
-  InputMultiSelect,
-  InputRadioGroup,
-  InputRTE,
-  InputSegmentedControl,
-  InputSelect,
-  InputTags,
-  InputText,
-  useForm,
-} from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputCheckbox } from '~/libs/form/inputs/InputCheckbox';
+import { InputChipGroup } from '~/libs/form/inputs/InputChipGroup';
+import { InputMultiSelect } from '~/libs/form/inputs/InputMultiSelect';
+import { InputRadioGroup } from '~/libs/form/inputs/InputRadioGroup';
+import { InputRTE } from '~/libs/form/inputs/InputRTE';
+import { InputSegmentedControl } from '~/libs/form/inputs/InputSegmentedControl';
+import { InputSelect } from '~/libs/form/inputs/InputSelect';
+import { InputTags } from '~/libs/form/inputs/InputTags';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { TagSort } from '~/server/common/enums';
 import type { ModelMeta, ModelUpsertInput } from '~/server/schema/model.schema';
@@ -82,8 +81,12 @@ import { trpc } from '~/utils/trpc';
 import { isDefined } from '~/utils/type-guards';
 import styles from './ModelUpsertForm.module.scss';
 import { InputCollectionSelect } from '~/libs/form/components/CollectionSelectInput';
-import { ModelListingTabs } from '~/components/Resource/Forms/ModelListingTabs';
+import {
+  ModelListingTabs,
+  confirmSameCardOnBothSites,
+} from '~/components/Resource/Forms/ModelListingTabs';
 import { RequestLockReviewLink } from '~/components/Model/LockReview/RequestLockReview';
+import { NsfwLockSource } from '~/components/Model/LockReview/ComFaceDisputeAlert';
 import { matureLockReasonSentence } from '~/shared/constants/mature-lock-reason.constants';
 import { requestableLocks } from '@civitai/shared/lock-review';
 
@@ -96,9 +99,12 @@ const schema = modelUpsertSchema
     // request is sent. The server schema never sees the reference, no BlurbReference row is
     // written, and the words are left frozen as ordinary text: the control renders, the chip
     // inserts, and the feature silently does nothing on this surface alone.
-    description: getSanitizedStringSchema({ allowBlurbs: true }).refine((data) => {
-      return data && data.length > 0 && data !== '<p></p>';
-    }, 'Cannot be empty'),
+    description: getSanitizedStringSchema({ allowBlurbs: true, allowTables: true }).refine(
+      (data) => {
+        return data && data.length > 0 && data !== '<p></p>';
+      },
+      'Cannot be empty'
+    ),
     poi: z.string().refine((data) => !!data.length, 'Required'),
     attestation: z.boolean().refine((data) => !!data, 'Required'),
   })
@@ -120,10 +126,6 @@ const schema = modelUpsertSchema
   .refine((data) => !(data.availability === Availability.Private && !data.sfwOnly), {
     error: 'Private models must be set to SFW only.',
     path: ['sfwOnly'],
-  })
-  .refine((data) => data.sfwName == null || data.sfwName.trim().length > 0, {
-    error: 'Cannot be empty',
-    path: ['sfwName'],
   });
 
 type ModelUpsertSchema = z.infer<typeof schema>;
@@ -314,8 +316,11 @@ export function ModelUpsertForm({ id, model, children, onSubmit, modelVersionId 
       if (!payload.id) await queryUtils.model.getMyDraftModels.invalidate();
       onSubmit(data);
     },
-    onError: (error) => {
+    onError: (error, payload) => {
       showErrorNotification({ error: new Error(error.message), title: 'Failed to save model' });
+      // A refused civitai.com version can lock the rating, which brings up the Dispute button.
+      if (typeof payload.id === 'number' && error.message === COM_FACE_REFUSED_MESSAGE)
+        void queryUtils.report.getLockReviewState.invalidate({ id: payload.id });
     },
   });
 
@@ -360,18 +365,28 @@ export function ModelUpsertForm({ id, model, children, onSubmit, modelVersionId 
 
     const bountyId = result.success ? result.data.bountyId : undefined;
     if (isDirty || bountyId) {
-      const templateId = result.success ? result.data.templateId : undefined;
+      // A template seeds the first save only: the server reads id + templateId as "create another model".
+      const templateId = rest.id ? undefined : result.success ? result.data.templateId : undefined;
       const selectedCategory = data?.items.find((cat) => cat.id === category);
       const tags =
         tagsOnModels && selectedCategory ? tagsOnModels.concat([selectedCategory]) : tagsOnModels;
-      upsertModelMutation.mutate({
-        ...rest,
-        tagsOnModels: tags,
-        templateId,
-        bountyId,
-        // manually transform poi
-        poi: poi === 'true',
-      });
+      const save = (
+        comFace?: Pick<typeof rest, 'sfwName' | 'sfwDescription' | 'sfwCoverImageId'>
+      ) =>
+        upsertModelMutation.mutate({
+          ...rest,
+          ...comFace,
+          tagsOnModels: tags,
+          templateId,
+          bountyId,
+          // manually transform poi
+          poi: poi === 'true',
+        });
+      if (rest.sfwName != null && !rest.sfwName.trim())
+        return confirmSameCardOnBothSites(() =>
+          save({ sfwName: null, sfwDescription: null, sfwCoverImageId: null })
+        );
+      save();
     } else onSubmit(defaultValues);
   };
 
@@ -472,8 +487,14 @@ export function ModelUpsertForm({ id, model, children, onSubmit, modelVersionId 
     const reason = key === 'nsfw' && model.matureLockReason;
     return (
       <>
-        {reason ? matureLockReasonSentence(reason) : 'Locked by moderator'} ·{' '}
-        <RequestLockReviewLink model={{ ...model, id: model.id }} />
+        {reason ? (
+          matureLockReasonSentence(reason)
+        ) : key === 'nsfw' ? (
+          <NsfwLockSource modelId={model.id} />
+        ) : (
+          'Locked by moderator'
+        )}{' '}
+        · <RequestLockReviewLink model={{ ...model, id: model.id }} />
       </>
     );
   }
@@ -501,6 +522,7 @@ export function ModelUpsertForm({ id, model, children, onSubmit, modelVersionId 
       label="Description"
       description="Tell us what your model does"
       includeControls={[
+        'markdown',
         'heading',
         'formatting',
         'list',

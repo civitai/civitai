@@ -1,4 +1,5 @@
 import { Menu } from '~/components/MantineOverlays';
+import { RemoveFromVersionShowcasesMenuItem } from '~/components/Model/VersionShowcase/RemoveFromVersionShowcasesMenuItem';
 import { isFeedbackCaptureOwner } from '@civitai/shared/feedback-capture';
 import {
   IconAlertTriangle,
@@ -29,6 +30,9 @@ import type { ImageProps } from '~/components/ImageViewer/ImageViewer';
 import { LoginRedirect } from '~/components/LoginRedirect/LoginRedirect';
 import { ToggleSearchableMenuItem } from '~/components/MenuItems/ToggleSearchableMenuItem';
 import { AddToShowcaseMenuItem } from '~/components/Profile/AddToShowcaseMenuItem';
+import { SetAsBackgroundMenuItem } from '~/components/Profile/SetAsBackground';
+import { AddToFolderMenuItem } from '~/components/Profile/Folders/AddToFolderMenuItem';
+import { PinToProfileMenuItem } from '~/components/Profile/PinToProfileMenuItem';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { ReportEntity } from '~/shared/utils/report-helpers';
 import type { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
@@ -37,6 +41,7 @@ import { NextLink } from '~/components/NextLink/NextLink';
 import { useToggleImageFlag } from '~/components/Image/hooks/useToggleImageFlag';
 import { useImageContextMenuContext } from '~/components/Image/ContextMenu/ImageContextMenuProvider';
 import { useImageContext } from '~/components/Image/ImageProvider';
+import { isMoreLikeThisVisible, moreLikeThisHref } from '~/components/Image/MoreLikeThisButton';
 import {
   moderatorBulkImageManagerPath,
   moderatorImageLookupPath,
@@ -49,6 +54,8 @@ export type ImageContextMenuProps = {
   image: Omit<ImageProps, 'tags'> & { ingestion?: ImageIngestionStatus };
   context?: 'image' | 'post';
   additionalMenuItems?: React.ReactNode;
+  /** Items at the top of the menu, before the general ones. */
+  leadingMenuItems?: React.ReactNode;
   noDelete?: boolean;
   /** Images in the post a `context="post"` card stands for; shown in the delete confirmation. */
   postImageCount?: number;
@@ -56,7 +63,14 @@ export type ImageContextMenuProps = {
 };
 
 export function ImageMenuItems(props: ImageContextMenuProps & { disableDelete?: boolean }) {
-  const { image, context = 'image', additionalMenuItems, disableDelete, postImageCount } = props;
+  const {
+    image,
+    context = 'image',
+    additionalMenuItems,
+    leadingMenuItems,
+    disableDelete,
+    postImageCount,
+  } = props;
   const { isOwner, isModerator } = useImageContext();
   const features = useFeatureFlags();
   const { id: imageId, postId, user, userId } = image;
@@ -97,12 +111,17 @@ export function ImageMenuItems(props: ImageContextMenuProps & { disableDelete?: 
   return (
     <>
       {additionalMenuItemsBefore?.(image)}
+      {leadingMenuItems}
       {/* GENERAL */}
       {isOwner && (
         <>
           <AddToShowcaseMenuItem entityType="Image" entityId={imageId} />
+          <RemoveFromVersionShowcasesMenuItem imageId={imageId} />
           {isImage && (
             <>
+              <PinToProfileMenuItem entityType="Image" entityId={imageId} />
+              <AddToFolderMenuItem type="Image" id={imageId} />
+              <SetAsBackgroundMenuItem imageId={imageId} />
               <AddArtFrameMenuItem
                 entityType={CosmeticEntity.Image}
                 entityId={imageId}
@@ -142,10 +161,10 @@ export function ImageMenuItems(props: ImageContextMenuProps & { disableDelete?: 
           View Post
         </Menu.Item>
       )}
-      {features.imageSearch && isImage && image.type === 'image' && (
+      {isImage && isMoreLikeThisVisible(features, image) && (
         <Menu.Item
           component={NextLink}
-          href={`/search/semantic?imageId=${imageId}`}
+          href={moreLikeThisHref(features, imageId)}
           leftSection={<IconSparkles size={14} stroke={1.5} />}
         >
           More like this
@@ -181,6 +200,7 @@ export function ImageMenuItems(props: ImageContextMenuProps & { disableDelete?: 
               Report image
             </Menu.Item>
           </LoginRedirect>
+          <Menu.Divider />
           <HideImageButton as="menu-item" imageId={imageId} />
           {_userId && !isCapture && <HideUserButton as="menu-item" userId={_userId} />}
           {_userId && !isCapture && <BlockUserButton userId={_userId} as="menu-item" />}
@@ -188,6 +208,7 @@ export function ImageMenuItems(props: ImageContextMenuProps & { disableDelete?: 
       )}
       {isModerator && (
         <>
+          {!isOwner && <RemoveFromVersionShowcasesMenuItem imageId={imageId} asModerator />}
           <Menu.Item
             leftSection={<IconFlag size={14} stroke={1.5} />}
             onClick={() =>

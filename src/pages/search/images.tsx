@@ -1,4 +1,18 @@
-import { Center, Loader, Stack, Text, ThemeIcon, Title } from '@mantine/core';
+import {
+  Anchor,
+  Button,
+  Center,
+  Group,
+  Loader,
+  Stack,
+  Text,
+  ThemeIcon,
+  Title,
+} from '@mantine/core';
+import { useEffect } from 'react';
+import { CorrectedQueryNote } from '~/components/Search/FeedSearchSummary';
+import { setImageSearchAsTyped } from '~/components/Search/semanticImageSearchClient';
+import { NextLink } from '~/components/NextLink/NextLink';
 import { useInstantSearch } from 'react-instantsearch';
 import {
   BrowsingLevelFilter,
@@ -11,12 +25,20 @@ import { IconCloudOff, IconPhotoSearch } from '@tabler/icons-react';
 import { TimeoutLoader } from '~/components/Search/TimeoutLoader';
 import { IMAGES_SEARCH_INDEX } from '~/server/common/constants';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { resolveTags } from '~/server/services/semantic-search-client';
+import { imageFeedUrlFromLegacySearch } from '~/components/Image/Infinite/image-feed-search';
+import { legacyImageSearchDestination } from '~/components/Search/search-target';
 import { ImagesProvider } from '~/components/Image/Providers/ImagesProvider';
+import { EndOfFeed } from '~/components/EndOfFeed/EndOfFeed';
 import { InViewLoader } from '~/components/InView/InViewLoader';
 import { ImagesCardMemoized } from '~/components/Image/Infinite/ImagesCard';
 import { adjustImagesCardHeight } from '~/components/Image/Infinite/images-card-footer';
 import { useSearchEventDecorations } from '~/components/Decorations/useSearchEventDecorations';
-import { useInfiniteHitsTransformed } from '~/components/Search/search.utils2';
+import { useInfiniteHitsTransformed, useSearchFeedHits } from '~/components/Search/search.utils2';
+import { useSimilarImage } from '~/components/Search/useSimilarImage';
+import { useScrollToTopOnChange } from '~/hooks/useScrollToTopOnChange';
+import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { useApplyHiddenPreferences } from '~/components/HiddenPreferences/useApplyHiddenPreferences';
 import { renderBaseModelOption } from '~/components/SfwOnlyBadge/SfwOnlyBadge';
 import { SEARCH_FACET_LIMIT } from '~/shared/constants/search.constants';
@@ -64,11 +86,12 @@ function RenderFilters() {
 }
 
 function ImagesHitList() {
-  const { status, indexUiState, results } = useInstantSearch();
+  const { status, indexUiState, results, refresh } = useInstantSearch();
   const correctedQuery = (results?.userData as { correctedQuery?: string }[] | undefined)?.[0]
     ?.correctedQuery;
 
   const { hits, showMore, isLastPage } = useInfiniteHitsTransformed<'images'>();
+  useSearchFeedHits(IMAGES_SEARCH_INDEX, 'Image', hits);
 
   const { loadingPreferences, items, hiddenCount } = useApplyHiddenPreferences({
     type: 'images',
@@ -76,8 +99,29 @@ function ImagesHitList() {
   });
   const decorated = useSearchEventDecorations(hits, items as { id: number }[], { entity: 'Image' });
 
-  // Image search ranks by meaning, so it needs words to rank by; filters alone list nothing.
-  if (!indexUiState.query?.trim()) {
+  const query = indexUiState.query?.trim();
+  const features = useFeatureFlags();
+  const currentUser = useCurrentUser();
+  const similar = useSimilarImage();
+  // A typed query replaces "more like this": drop it from the URL too, or clearing the query would
+  // bring it back.
+  const clearSimilar = similar.refine;
+  const similarTo = query ? undefined : similar.imageId;
+  useEffect(() => {
+    if (query && similar.imageId) clearSimilar(undefined);
+  }, [query, similar.imageId, clearSimilar]);
+  useScrollToTopOnChange(
+    JSON.stringify({
+      query,
+      similarTo,
+      refinementList: indexUiState.refinementList,
+      range: indexUiState.range,
+    })
+  );
+
+  // Image search ranks by meaning, so it needs words (or an image) to rank by; filters alone list
+  // nothing.
+  if (!query && !similarTo) {
     const hasFilters =
       Object.values(indexUiState.refinementList ?? {}).some((values) => values.length > 0) ||
       Object.values(indexUiState.range ?? {}).some(Boolean);
@@ -95,6 +139,11 @@ function ImagesHitList() {
               ? 'Image search starts from what you describe. Filters like users, tags and base model narrow those results, but they can’t list images on their own.'
               : 'Describe what you want to see, like “a red fox in the snow”, then use the filters to narrow the results.'}
           </Text>
+          {features.imageSearchUpload && features.moreLikeThis && currentUser && (
+            <Button component={NextLink} href="/search/by-image" variant="light">
+              Search by image
+            </Button>
+          )}
         </Stack>
       </Center>
     );
@@ -115,8 +164,9 @@ function ImagesHitList() {
               No images found
             </Title>
             <Text align="center">
-              We have a bunch of images, but it looks like we couldn&rsquo;t find any images with
-              prompt or tags matching your query.
+              {similarTo
+                ? 'We couldn’t find images like this one. Try removing some filters.'
+                : 'We have a bunch of images, but it looks like we couldn’t find any images with prompt or tags matching your query.'}
             </Text>
           </Stack>
         </Center>
@@ -157,11 +207,28 @@ function ImagesHitList() {
 
   return (
     <Stack>
-      {correctedQuery && (
-        <Text size="sm">
-          Showing results for <strong>{correctedQuery}</strong>
-        </Text>
+      {similarTo && (
+        <Group gap="xs">
+          <Text size="sm">
+            Showing images like{' '}
+            <Anchor component={NextLink} href={`/images/${similarTo}`} inherit>
+              this image
+            </Anchor>
+          </Text>
+          <Button size="compact-xs" variant="subtle" onClick={() => clearSimilar(undefined)}>
+            Clear
+          </Button>
+        </Group>
       )}
+      <CorrectedQueryNote
+        query={indexUiState.query ?? ''}
+        correctedQuery={correctedQuery}
+        onSearchAsTyped={() => {
+          setImageSearchAsTyped(indexUiState.query);
+          // The same request again: refresh past InstantSearch's cache.
+          refresh();
+        }}
+      />
       {hiddenCount > 0 && (
         <Text c="dimmed">{hiddenCount} images have been hidden due to your settings.</Text>
       )}
@@ -179,7 +246,7 @@ function ImagesHitList() {
         </ImagesProvider>
       </div> */}
       <div>
-        <ImagesProvider images={decorated as any} hideReactions>
+        <ImagesProvider images={decorated as any}>
           <MasonryColumnsVirtual
             data={decorated as any}
             imageDimensions={(data) => {
@@ -195,6 +262,9 @@ function ImagesHitList() {
           />
         </ImagesProvider>
       </div>
+      {hits.length > 0 && isLastPage && (
+        <EndOfFeed text="Try other words or filters to find more" />
+      )}
       {hits.length > 0 && !isLastPage && (
         <InViewLoader
           loadFn={showMore}
@@ -231,8 +301,16 @@ ImageSearch.getLayout = function getLayout(page: React.ReactNode) {
 
 export const getServerSideProps = createServerSideProps({
   useSession: true,
-  resolver: async ({ features }) => {
-    if (!features?.imageSearch)
+  resolver: async ({ features, ctx }) => {
+    const destination = legacyImageSearchDestination(features ?? {});
+    if (destination === 'images-feed')
+      return {
+        redirect: {
+          destination: await imageFeedUrlFromLegacySearch(ctx.query, resolveTags),
+          permanent: false,
+        },
+      };
+    if (destination === 'models-search')
       return { redirect: { destination: '/search/models', permanent: false } };
   },
 });

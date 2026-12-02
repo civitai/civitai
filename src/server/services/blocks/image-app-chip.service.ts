@@ -40,6 +40,7 @@
  * viewer cannot open.
  */
 import { TRPCError } from '@trpc/server';
+import { isSessionOrFullUserKey, ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import type { Context } from '~/server/createContext';
 import { dbRead } from '~/server/db/client';
 import { BLOCK_PUBLISHED_APP_ID_META_KEY } from '~/server/services/blocks/block-image-upload.service';
@@ -47,6 +48,7 @@ import type { PostAppChip } from '~/server/services/blocks/post-app-chip.logic';
 import { readAppIdMarker } from '~/server/services/blocks/post-app-chip.logic';
 import { readAppChip } from '~/server/services/blocks/post-app-chip.service';
 import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
+import { canSeeSongs } from '~/server/services/song-visibility-sql';
 import { viewerCanSeeImageMedia, type MediaViewer } from '~/server/utils/image-media-visibility';
 
 /**
@@ -77,8 +79,10 @@ export async function readImageAppChip({
       try {
         visible = await assertImageVisibleToViewer({
           id: imageId,
-          userId: ctx.user?.id,
+          userId: ownerOrModeratorViewer(ctx)?.id,
           isModerator: ctx.user?.isModerator,
+          music: canSeeSongs(ctx.user ?? undefined),
+          ownerSeesHeld: isSessionOrFullUserKey(ctx),
         });
       } catch (err) {
         // Not visible (or blocked) — the helper's only refusal is NOT_FOUND. Anything

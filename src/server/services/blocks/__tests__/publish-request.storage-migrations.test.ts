@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as FliptClient from '~/server/flipt/client';
 import type * as ManifestSubmitValidation from '~/server/services/blocks/manifest-submit-validation';
 // Submit-time deep manifest validation is pinned in publish-request.submitValidation.test.ts;
 // this file's fixtures are not full manifests, so that seam is a no-op here (approve's own
@@ -22,6 +23,13 @@ vi.mock('~/server/services/blocks/manifest-submit-validation', async (importOrig
  */
 
 const s3Send = vi.hoisted(() => vi.fn().mockResolvedValue({}));
+// The erase flag (`app-blocks-storage-erase`), per app: on only for the app ids in this set.
+const eraseOnFor = vi.hoisted(() => new Set<string>());
+vi.mock('~/server/flipt/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof FliptClient>()),
+  isFlipt: async (flag: string, entityId?: string) =>
+    flag === 'app-blocks-storage-erase' && entityId !== undefined && eraseOnFor.has(entityId),
+}));
 vi.mock('~/utils/bundle-s3', () => ({
   bundleKey: (sha: string) => `bundles/${sha}.zip`,
   getBundleBucket: () => 'bundle-bucket-test',
@@ -96,6 +104,7 @@ async function bundle(version: string, storageDecl: unknown): Promise<Buffer> {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  eraseOnFor.clear();
   dbMock.dbRead.appBlock.findFirst.mockResolvedValue({ id: EXISTING_APP, appId: 'appblk-x' });
   dbMock.dbRead.appListing.findFirst.mockResolvedValue(null);
   dbMock.dbRead.appListingPublishRequest.findFirst.mockResolvedValue(null);
@@ -206,5 +215,146 @@ describe('submitVersion — App Storage schema migrations', () => {
       'no migration covers them: cards "/status" required: false → true; cards "/stars" maximum: 10 → 5.'
     );
     expect(dbMock.dbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
+  });
+});
+
+// docs/app-storage-generic-core.md, "Viewer-keyed documents": `keyedBy` is immutable against
+// EVERY approved version. The only approval that declared `votes` is the 51st newest, outside the
+// capped schema-diff history, so only `baseline.approved` at this call site can see it.
+describe('submitVersion — keyedBy immutability against every approval', () => {
+  const VOTES_NOW = {
+    collections: {
+      cards: { visibility: 'private', schema: V1_SCHEMA },
+      // Not `write: "none"` + counters: those are refused as new declarations (below).
+      votes: { visibility: 'shared', write: 'own' },
+    },
+  };
+  const OLD_VOTES = {
+    blockId: SLUG,
+    version: '0.1.0',
+    storage: {
+      collections: { votes: { visibility: 'shared', write: 'own', keyedBy: 'viewer' } },
+    },
+  };
+  const approvals = (withOld: boolean) => [
+    ...Array.from({ length: 50 }, (_, i) => ({ id: `pubreq_r${i}`, manifest: V1_MANIFEST })),
+    ...(withOld ? [{ id: 'pubreq_old', manifest: OLD_VOTES }] : []),
+  ];
+
+  it('🔴 refuses dropping keyedBy a 51st-newest approval declared, before anything is inserted', async () => {
+    dbMock.dbWrite.appBlockPublishRequest.findMany.mockResolvedValue(approvals(true));
+    await expect(submit(VOTES_NOW)).rejects.toThrow(
+      'storage.collections.votes: an approved version declared it with keyedBy "viewer"'
+    );
+    expect(dbMock.dbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
+  });
+
+  it('positive control: without that approval the same submit is accepted', async () => {
+    dbMock.dbWrite.appBlockPublishRequest.findMany.mockResolvedValue(approvals(false));
+    await expect(submit(VOTES_NOW)).resolves.toBeDefined();
+  });
+});
+
+// docs/app-storage-generic-core.md, rollout step 3: marks, counters and `write: "none"` are
+// deprecated. Submit refuses a NEW one against the previous approved version (what the store
+// enforces, `app_blocks.manifest`), and lets a collection keep, or drop, what it already declares.
+describe('submitVersion — removed marks, counters and write "none"', () => {
+  const VOTES = (extra: Record<string, unknown>) => ({
+    collections: {
+      cards: { visibility: 'private', schema: V1_SCHEMA },
+      votes: { visibility: 'shared', write: 'own', ...extra },
+    },
+  });
+  const ENFORCED = { blockId: SLUG, version: '1.0.0', storage: VOTES({ marks: ['vote'] }) };
+  const refusedFor = async (storageDecl: unknown) =>
+    submit(storageDecl).then(
+      () => null,
+      (e: unknown) => e as Error
+    );
+
+  beforeEach(() => {
+    dbMock.dbWrite.appBlock.findFirst.mockResolvedValue({ id: EXISTING_APP, manifest: ENFORCED });
+    dbMock.dbWrite.appBlockPublishRequest.findMany.mockResolvedValue([
+      { id: 'pubreq_v1', manifest: ENFORCED },
+    ]);
+  });
+
+  it('🔴 refuses a mark the previous approved version did not declare on that collection, before anything is inserted', async () => {
+    const err = await refusedFor(VOTES({ marks: ['vote', 'down'] }));
+    expect(err?.name).toBe('StorageMigrationRefusal');
+    expect(err?.message).toContain(
+      'storage.collections.votes.marks: "down" is not declared on this collection by the previous approved version, and marks were removed'
+    );
+    expect(s3Send).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
+  });
+
+  it('🔴 refuses a new counter, and a new write "none" collection', async () => {
+    expect((await refusedFor(VOTES({ marks: ['vote'], counters: ['views'] })))?.message).toContain(
+      'storage.collections.votes.counters: "views" is not declared on this collection by the previous approved version, and counters were removed'
+    );
+    const none = await refusedFor({
+      collections: {
+        ...VOTES({ marks: ['vote'] }).collections,
+        plays: { visibility: 'shared', write: 'none', counters: ['plays'] },
+      },
+    });
+    expect(none?.message).toContain(
+      'storage.collections.plays.write: "none" is not declared on this collection by the previous approved version, and write "none" was removed'
+    );
+    expect(dbMock.dbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
+  });
+
+  it('keeping the declared mark is accepted', async () => {
+    const result = await submit(VOTES({ marks: ['vote'] }));
+    expect(result.slug).toBe(SLUG);
+    expect(dbMock.dbWrite.appBlockPublishRequest.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('dropping it is accepted', async () => {
+    const result = await submit(VOTES({}));
+    expect(result.slug).toBe(SLUG);
+    expect(dbMock.dbWrite.appBlockPublishRequest.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('🔴 a first version may declare none of them', async () => {
+    // No app yet: the baseline is empty.
+    dbMock.dbRead.appBlock.findFirst.mockResolvedValue(null);
+    dbMock.dbRead.appBlockPublishRequest.findFirst.mockResolvedValue(null);
+    const err = await refusedFor(VOTES({ marks: ['vote'] }));
+    expect(err?.name).toBe('StorageMigrationRefusal');
+    expect(err?.message).toContain(
+      'storage.collections.votes.marks: marks were removed and cannot be declared on a new app (declared: "vote")'
+    );
+    expect(dbMock.dbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
+    // Positive control: the same first version without the mark passes this gate.
+    const without = await refusedFor(VOTES({}));
+    expect(without?.message ?? '').not.toContain('were removed');
+  });
+});
+
+describe('submitVersion — App Storage erase', () => {
+  /** V1's `stars` capped 10 → 5 and erased; `status` filled. */
+  const ERASING = storage({
+    schema: V2_SCHEMA,
+    migrations: [
+      { op: 'default', path: '/status', value: 'draft' },
+      { op: 'erase', path: '/stars' },
+    ],
+  });
+
+  it('🔴 refuses a version that erases while erase is off for the app, before anything is inserted', async () => {
+    await expect(submit(ERASING)).rejects.toThrow(
+      '"erase" migration ops are not available for this app yet: storage.collections.cards ("/stars"). Use "remove" instead, which covers the same changes and keeps the stored values unserved.'
+    );
+    expect(s3Send).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
+  });
+
+  it('accepts it once erase is on for the app', async () => {
+    eraseOnFor.add(EXISTING_APP);
+    const result = await submit(ERASING);
+    expect(result.storageMigrationWarnings).toEqual([]);
+    expect(dbMock.dbWrite.appBlockPublishRequest.create).toHaveBeenCalledTimes(1);
   });
 });

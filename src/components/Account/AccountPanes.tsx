@@ -1,3 +1,4 @@
+import { IconTicket } from '@tabler/icons-react';
 import dynamic from 'next/dynamic';
 import React from 'react';
 
@@ -9,6 +10,7 @@ import { ConnectedAppsCard } from '~/components/Account/ConnectedAppsCard';
 import { CreatorControlsCard } from '~/components/Account/CreatorControlsCard';
 import { DeleteCard } from '~/components/Account/DeleteCard';
 import { MembershipGiftsCard } from '~/components/Account/MembershipGiftsCard';
+import { MembershipHistoryCard } from '~/components/Account/MembershipHistoryCard';
 import { OAuthAppsCard } from '~/components/Account/OAuthAppsCard';
 import { PaymentMethodsCard } from '~/components/Account/PaymentMethodsCard';
 import { ShowcaseHatSetting } from '~/components/Events/ScoredEvent/ShowcaseHatToggle';
@@ -24,7 +26,7 @@ import { UserPaymentConfigurationCard } from '~/components/Account/UserPaymentCo
 import { AccountOverview } from '~/components/Account/AccountOverview';
 import { ContentPane } from '~/components/Account/ContentPane';
 import { PreferencesPane } from '~/components/Account/PreferencesPane';
-import { SettingsStack } from '~/components/Account/SettingsLayout';
+import { PointerCard, SettingsStack } from '~/components/Account/SettingsLayout';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 
 const UsageLimitsPane = dynamic(() =>
@@ -91,9 +93,19 @@ export function AccountPane({ sectionId }: { sectionId: string }) {
       return (
         <SettingsStack>
           <SubscriptionCard flat />
+          <MembershipHistoryCard flat />
           <PaymentMethodsCard flat />
           <UserPaymentConfigurationCard flat />
           <MembershipGiftsCard pointer />
+          {features.buzz && (
+            <PointerCard
+              id="redeem-code"
+              icon={<IconTicket size={18} />}
+              title="Redeem a code"
+              description="Got a Buzz or membership code? Add it to your account."
+              href="/redeem-code"
+            />
+          )}
         </SettingsStack>
       );
 

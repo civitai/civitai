@@ -6,8 +6,8 @@ migration actually retire the `Input*` boilerplate layer?
 
 ## Current state, measured
 
-54 form components run on the house wrapper (`~/libs/form`: `useForm` + `Form` +
-`withController` + ~35 stamped `Input*` exports). Only 2 files in the app own a form on
+54 form components run on the house wrapper (`src/libs/form`: `useForm` + `Form` +
+`withController` + ~35 stamped `Input*` modules under `inputs/`). Only 2 files in the app own a form on
 raw react-hook-form; RHF is not spread across the app, it is spread across
 `src/libs/form`. The form-graph lane (generation) is fully disjoint — no file imports
 from both.
@@ -96,8 +96,6 @@ The boilerplate that genuinely disappears is different, and bigger:
 - **The per-form effect soup** — the watch/setValue cascades in the six forms above
   become resolver branches, `.effect` rules, `correct` policies, and computeds. The
   `lockedProperties` self-watch becomes `dirtyFields()`.
-- Dead code found along the way: `src/libs/form/components/FieldArray.tsx` is
-  unexported with zero users.
 
 ## Recommendation
 

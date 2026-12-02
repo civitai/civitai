@@ -1,8 +1,10 @@
 import { useRouter } from 'next/router';
+import { isAdFreeRoute, isRequestsRoute } from '~/components/Ads/ad-free-routes';
 import Script from 'next/script';
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { create } from 'zustand';
 import { adUnitsLoaded } from '~/components/Ads/ads.utils';
+import { SparteoTag } from '~/components/Ads/SparteoTag';
 import { useThirdPartyConsent } from '~/components/Consent/consent.context';
 import { detectPrivacyUi } from '~/components/Consent/privacy-ui';
 import { IsClient } from '~/components/IsClient/IsClient';
@@ -21,8 +23,12 @@ declare global {
     __tcfapi: (...args: any[]) => void;
     googletag: any;
     adngin: any;
+    _hbdbrk?: unknown[];
   }
 }
+
+let sparteoTagLoaded = false;
+const GATED_RELOAD_KEY = 'civitai:gated-reload';
 
 const adEngineLoaders = {
   production: 'https://cdn.snigelweb.com/adengine/civitai.com/loader.js',
@@ -116,13 +122,6 @@ export function useAdPageNsfwLevel() {
   return useAdProviderStore((state) => state.pageNsfwLevel);
 }
 
-const blockedUrls: string[] = [
-  '/collections/6503138',
-  '/collections/7514194',
-  '/collections/7514211',
-  '/moderator',
-];
-
 export function AdsProvider({
   children,
   gated = false,
@@ -161,10 +160,18 @@ export function AdsProvider({
       !browserBlocked &&
       consentAllowed &&
       (allowAds || !isMember) &&
-      !blockedUrls.some((url) => router.asPath.includes(url)) &&
-      // The gift claim page holds a live gift code in its props, readable by any script on the page.
-      !router.pathname.startsWith('/gift/') &&
-      !router.asPath.split('?')[0].endsWith('/edit');
+      !isAdFreeRoute(router.pathname, router.asPath);
+
+  // Ad scripts loaded on an earlier page keep running after a client-side route change. A request page
+  // holds contact details or a case link, so reaching one that way reloads it without them.
+  const adsLoadedBefore = useRef(false);
+  useEffect(() => {
+    if (adsEnabled) adsLoadedBefore.current = true;
+  }, [adsEnabled]);
+  useEffect(() => {
+    if (adsLoadedBefore.current && isRequestsRoute(router.pathname, router.asPath))
+      window.location.reload();
+  }, [router.pathname, router.asPath]);
 
   function handleLoadedError() {
     useAdProviderStore.setState({ adsBlocked: true });
@@ -221,6 +228,36 @@ export function AdsProvider({
       window.removeEventListener('adnginLoaderReady', callback);
     };
   }, []);
+
+  // A client-only `<Gated>` sets `gateBlocked` in a layout effect below this provider, after this
+  // render; waiting one commit keeps the tag off a page it gates.
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+
+  const gatedPage = (gated || gateBlocked) && !useDirectAds;
+  const sparteoTagEnabled = mounted && adsEnabled && !useDirectAds && !gatedPage;
+  const pageType = router.pathname.split('/')[1] || 'home';
+  const path = router.asPath.split('?')[0];
+
+  // A loaded tag keeps running across client-side navigation, so a gated page reached that way
+  // reloads without it. Once per path: a page gated only after its data loads would otherwise loop.
+  useEffect(() => {
+    if (!gatedPage || !sparteoTagLoaded) return;
+    try {
+      if (sessionStorage.getItem(GATED_RELOAD_KEY) === path) return;
+      sessionStorage.setItem(GATED_RELOAD_KEY, path);
+    } catch {
+      return;
+    }
+    window.location.reload();
+  }, [gatedPage, path]);
+
+  // Sparteo asks a single-page app to push `_vars` on every route change.
+  useEffect(() => {
+    if (!sparteoTagEnabled) return;
+    window._hbdbrk = window._hbdbrk || [];
+    window._hbdbrk.push(['_vars', { page_type: pageType }]);
+  }, [sparteoTagEnabled, pageType, path]);
 
   return (
     <AdsContext.Provider
@@ -284,6 +321,8 @@ export function AdsProvider({
           onLoad={handleLoaded}
         />
       )}
+      {/* Sparteo, which replaces Snigel, serves nothing from this tag until it activates the site. */}
+      {sparteoTagEnabled && <SparteoTag onLoad={() => (sparteoTagLoaded = true)} />}
       {/* Client-gated: the engine is resolved from sessionStorage, which SSR can't see. */}
       <IsClient>
         {adEngine === 'staging' && (

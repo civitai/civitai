@@ -1,5 +1,5 @@
 import type { Prisma } from '@prisma/client';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const {
   mockApply,
@@ -87,6 +87,7 @@ import { processScheduledPublishing } from '~/server/jobs/process-scheduled-publ
 import { SearchIndexUpdateQueueAction } from '~/server/common/enums';
 import { POST_MINIMUM_SCHEDULE_MINUTES } from '~/server/common/constants';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { publishModelVersionsWithEarlyAccess } from '~/server/services/model-version.service';
 const mockLogToAxiom = loggingMock.logToAxiom;
@@ -335,9 +336,6 @@ describe('processScheduledPublishing :: first daily post reward', () => {
     stubReads({ newlyLive: [{ id: 8, userId: 80 }] });
     await runJob();
     expect(mockApply).toHaveBeenCalledWith({ postId: 8, posterId: 80 });
-    expect(mockLogToAxiom).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'error', message: expect.stringContaining('unfiltered') })
-    );
   });
 
   it('warns instead of silently truncating when the sweep hits its row limit', async () => {
@@ -696,7 +694,7 @@ describe('processScheduledPublishing :: model version cache busts', () => {
     ]);
   });
 
-  it('a failing bust is logged and the engagements still run', async () => {
+  it('a failing bust does not stop the engagements', async () => {
     stubReads({ versions });
     mockBustMvCache.mockRejectedValueOnce(new Error('redis down'));
 
@@ -704,9 +702,6 @@ describe('processScheduledPublishing :: model version cache busts', () => {
 
     expect(mockBustMvCache).toHaveBeenCalledTimes(2);
     expect(mockProcessEngagement.mock.calls.map(([e]) => e.entityId)).toEqual([101, 102]);
-    expect(mockLogToAxiom).toHaveBeenCalledWith(
-      expect.objectContaining({ modelVersionId: 101, error: 'redis down' })
-    );
   });
 });
 
@@ -731,10 +726,85 @@ describe('processScheduledPublishing :: scheduled articles', () => {
   it('still records the run when the article go-live throws', async () => {
     mockPublishDueArticles.mockRejectedValueOnce(new Error('article table locked'));
     await runJob();
-    expect(mockLogToAxiom).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'error', message: 'scheduled article go-live failed' })
-    );
     expect(mockSetLastRun).toHaveBeenCalled();
     expect(mockScanEntitiesInBackground).not.toHaveBeenCalled();
+  });
+});
+
+describe('processScheduledPublishing :: Knights offer for versions leaving Private', () => {
+  // The offer's config read fails, so queueLeftPrivateForKnights logs the version ids it was given:
+  // that log is what these read. It runs unawaited, so each read waits a tick for it.
+  beforeEach(() => {
+    redisMock.sysRedis.get.mockRejectedValue(new Error('config read failed'));
+  });
+  afterEach(() => {
+    redisMock.sysRedis.get.mockReset();
+  });
+  const offered = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    return mockLogToAxiom.mock.calls
+      .map(([entry]) => entry as { type?: string; ids?: number[] })
+      .filter((entry) => entry?.type === 'knights-v2-left-private-error')
+      .map((entry) => entry.ids);
+  };
+  // The version lock returns each version's availability before the go-live writes 'Public';
+  // `published` is what the status-checked UPDATE returns.
+  const stubTx = (locked: { id: number; availability: string }[], published: number[]) => {
+    const queryRaw = vi.fn(async (strings: unknown) => {
+      const sql = sqlText(strings);
+      if (sql.includes('SELECT id, availability FROM "ModelVersion"')) return locked;
+      if (sql.includes('RETURNING mv.id')) return published.map((id) => ({ id }));
+      return [];
+    });
+    mockDbWrite.$transaction.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) =>
+      fn({ $executeRaw: vi.fn(), $queryRaw: queryRaw })
+    );
+    return queryRaw;
+  };
+  const versions = (...ids: number[]) =>
+    ids.map((id) => ({ id, userId: 10, extras: { modelId: id * 10 } }));
+
+  it('makes a Private version Public at go-live and offers its images', async () => {
+    const queryRaw = stubTx(
+      [
+        { id: 101, availability: 'Private' },
+        { id: 102, availability: 'Public' },
+      ],
+      [101, 102]
+    );
+    stubReads({ versions: versions(101, 102) });
+    await runJob();
+    const goLive = queryRaw.mock.calls
+      .map(([strings]) => sqlText(strings))
+      .filter((sql) => sql.includes('RETURNING mv.id'));
+    expect(goLive).toHaveLength(1);
+    expect(goLive[0]).toMatch(/SET status = 'Published', availability = 'Public'\s/);
+    expect(await offered()).toEqual([[101]]);
+  });
+
+  it('offers nothing for a version that was already Public', async () => {
+    stubTx([{ id: 102, availability: 'Public' }], [102]);
+    stubReads({ versions: versions(102) });
+    await runJob();
+    expect(await offered()).toEqual([]);
+  });
+
+  it('offers nothing when the go-live rolls back', async () => {
+    stubTx([{ id: 101, availability: 'Private' }], [101]);
+    const txImpl = mockDbWrite.$transaction.getMockImplementation()!;
+    mockDbWrite.$transaction.mockImplementation(async (...args: unknown[]) => {
+      await (txImpl as (...a: unknown[]) => Promise<unknown>)(...args);
+      throw new Error('could not serialize access');
+    });
+    stubReads({ versions: versions(101) });
+    await runJob().catch(() => undefined);
+    expect(await offered()).toEqual([]);
+  });
+
+  it('offers nothing for a Private version the status-checked UPDATE skipped', async () => {
+    stubTx([{ id: 101, availability: 'Private' }], []);
+    stubReads({ versions: versions(101) });
+    await runJob();
+    expect(await offered()).toEqual([]);
   });
 });

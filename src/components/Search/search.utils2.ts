@@ -1,12 +1,15 @@
 import { flagifyBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
 import type { Hit, TransformItemsMetadata } from 'instantsearch.js';
 import { useHits, useInfiniteHits } from 'react-instantsearch';
+import { useEffect } from 'react';
+import type { ImpressionEntityType } from '~/server/schema/track.schema';
+import { recordSearchFeedHits } from '~/utils/feed-events';
 import type { ArticleSearchIndexRecord } from '~/server/search-index/articles.search-index';
 import type { BountySearchIndexRecord } from '~/server/search-index/bounties.search-index';
 import type { CollectionSearchIndexRecord } from '~/server/search-index/collections.search-index';
-import type { ImageSearchIndexRecord } from '~/server/search-index/images.search-index';
 import type { ModelSearchIndexRecord } from '~/server/search-index/models.search-index';
 import type { UserSearchIndexRecord } from '~/server/search-index/users.search-index';
+import type { ImagesInfiniteModel } from '~/server/services/image.service';
 
 import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
 import { transformModelHits } from '~/shared/search/models-transform';
@@ -22,13 +25,34 @@ function modelsTransform(items: Hit<ModelSearchIndexRecord>[]) {
   return transformModelHits(items);
 }
 
+// Image search hits are full images; the optional fields are the ones the retired Meilisearch
+// record carried that the dropdown row still reads when they are there.
+type ImageSearchHit = ImagesInfiniteModel & {
+  prompt?: string;
+  hideMeta?: boolean;
+  tagNames?: string[];
+  sortAt?: Date | null;
+  stats?: ImagesInfiniteModel['stats'] & { reactionCountAllTime?: number };
+};
+
 type ImagesTransformed = ReturnType<typeof imagesTransform>;
-function imagesTransform(items: Hit<ImageSearchIndexRecord>[]) {
+function imagesTransform(items: Hit<ImageSearchHit>[]) {
   return items.map((item) => {
     // Semantic search hits are already full images and carry their own values.
     const hydrated = item as { hasMeta?: boolean; publishedAt?: Date | null };
     return {
       ...item,
+      prompt: item.prompt ?? '',
+      tagNames: item.tagNames ?? [],
+      stats: item.stats && {
+        ...item.stats,
+        reactionCountAllTime:
+          item.stats.reactionCountAllTime ??
+          item.stats.likeCountAllTime +
+            item.stats.heartCountAllTime +
+            item.stats.laughCountAllTime +
+            item.stats.cryCountAllTime,
+      },
       hasMeta: hydrated.hasMeta ?? (!item.hideMeta && item.prompt),
       nsfwLevel: item.nsfwLevel,
       ingestion: ImageIngestionStatus.Scanned,
@@ -137,6 +161,18 @@ export function useHitsTransformed<T extends IndexName>() {
   return useHits<SearchIndexDataMap[T][number]>({
     transformItems,
   });
+}
+
+/** Hands a search page's hits, in order, to its search feed load, for their seen and click rows. */
+export function useSearchFeedHits(
+  index: string,
+  entityType: ImpressionEntityType,
+  hits: { id: number }[]
+) {
+  const ids = hits.map((hit) => hit.id).join(',');
+  useEffect(() => {
+    recordSearchFeedHits(index, entityType, ids ? ids.split(',').map(Number) : []);
+  }, [index, entityType, ids]);
 }
 
 export function useInfiniteHitsTransformed<T extends IndexName>() {

@@ -1,7 +1,9 @@
-import { Anchor, Tabs } from '@mantine/core';
+import { Anchor } from '@mantine/core';
 import Link from 'next/link';
+import { useRouter } from 'next/router';
 import { NotFound } from '~/components/AppLayout/NotFound';
 import { AppAnalyticsPanel } from '~/components/AppBlocks/AppAnalyticsPanel';
+import { AppsDashboardTabs, parseAppsDashboardTab } from '~/components/AppBlocks/AppsDashboardTabs';
 import { RevenuePanel } from '~/components/AppBlocks/RevenuePanel';
 import { Meta } from '~/components/Meta/Meta';
 import { DeveloperRateCard } from '~/components/Apps/AppDeveloperTerms/DeveloperRateCard';
@@ -33,8 +35,13 @@ export const getServerSideProps = createServerSideProps({
   },
 });
 
+/**
+ * The Apps Dashboard. The route stays `/apps/revenue` (the rail entry is labelled
+ * "Dashboard") so links to it keep working; `?tab=revenue|analytics` picks the opening tab.
+ */
 export default function AppBlocksDashboardPage() {
   const features = useFeatureFlags();
+  const router = useRouter();
   if (!features.appBlocks) return <NotFound />;
 
   return (
@@ -62,10 +69,9 @@ export default function AppBlocksDashboardPage() {
         title="Apps Dashboard"
         subtitle={
           <>
-            Revenue share and analytics for your apps. Confirmed earnings accrue here; automated
-            payouts are not yet enabled. Digital goods sales are separate: that rail pays out in
-            Buzz at the time of each settled sale rather than accruing here, and the figures shown
-            are your recorded share. See{' '}
+            Earnings and analytics for your apps. Author fees are paid into your Buzz account once a
+            day. Digital goods sales pay out in Buzz at the time of each settled sale, and the
+            figures shown are your recorded share. See{' '}
             <Anchor component={Link} href="/apps/activity">
               Apps
             </Anchor>{' '}
@@ -74,18 +80,11 @@ export default function AppBlocksDashboardPage() {
         }
       >
         {features.appDeveloperRateCard && <DeveloperRateCard />}
-        <Tabs defaultValue="revenue" keepMounted={false}>
-          <Tabs.List mb="md">
-            <Tabs.Tab value="revenue">Revenue</Tabs.Tab>
-            <Tabs.Tab value="analytics">Analytics</Tabs.Tab>
-          </Tabs.List>
-          <Tabs.Panel value="revenue">
-            <RevenuePanel />
-          </Tabs.Panel>
-          <Tabs.Panel value="analytics">
-            <AppAnalyticsPanel />
-          </Tabs.Panel>
-        </Tabs>
+        <AppsDashboardTabs
+          requestedTab={parseAppsDashboardTab(router.query.tab)}
+          revenue={<RevenuePanel />}
+          analytics={<AppAnalyticsPanel />}
+        />
       </AppsPageLayout>
     </>
   );

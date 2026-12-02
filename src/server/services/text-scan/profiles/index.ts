@@ -13,3 +13,8 @@ import './crucible.profile';
 import './collection.profile';
 import './storyline.profile';
 import './image-caption.profile';
+import './track-lyrics.profile';
+import './service-offering.profile';
+import './post-text.profile';
+import './app-doc.profile';
+import './service-deal-review.profile';

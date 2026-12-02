@@ -2,30 +2,39 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { resolveIngestionError } from '~/server/services/image.service';
+import { setSongReRater } from '~/server/services/audio-scan/song-rating';
 
 const IMAGE_ID = 4242;
 // Not a bare-uuid key, so the missing-media probe is skipped and never reaches storage.
 const UNPROBEABLE_URL = 'https://example.com/legacy.jpeg';
 
-const resolve = () => resolveIngestionError({ id: IMAGE_ID, nsfwLevel: 1, userId: 7 });
+const resolve = () =>
+  resolveIngestionError({ csamReview: true, id: IMAGE_ID, nsfwLevel: 1, userId: 7 });
 
 function armImage(columns: {
   blockedFor?: string | null;
   needsReview?: string | null;
   user?: { bannedAt: Date | null; deletedAt: Date | null };
+  type?: string;
+  scannedAt?: Date | null;
 }) {
   dbMock.dbRead.image.findUnique.mockResolvedValue({
     ingestion: 'Error',
+    type: 'image',
     postId: null,
     userId: 99,
     metadata: {},
     url: UNPROBEABLE_URL,
     blockedFor: null,
     needsReview: null,
+    createdAt: UPLOADED,
+    scannedAt: null,
     user: { bannedAt: null, deletedAt: null },
     ...columns,
   } as never);
 }
+
+const UPLOADED = new Date('2026-01-01T00:00:00Z');
 
 /** The DELETE of this image's pending blocked-image purge row, if one ran. */
 const purgeRowDrops = () =>
@@ -96,6 +105,14 @@ describe('resolveIngestionError and blockedFor', () => {
     expect(purgeRowDrops()).toHaveLength(0);
   });
 
+  it('refuses a song and writes nothing: only its own scan publishes it, and the cron retries that', async () => {
+    armImage({ type: 'audio' });
+
+    await expect(resolve()).rejects.toMatchObject({ code: 'BAD_REQUEST', message: /song/ });
+
+    expect(dbMock.dbWrite.image.updateMany).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['banned', { bannedAt: new Date(), deletedAt: null }],
     ['deleted', { bannedAt: null, deletedAt: new Date() }],
@@ -118,5 +135,35 @@ describe('resolveIngestionError and blockedFor', () => {
     await expect(resolve()).rejects.toMatchObject({ code: 'BAD_REQUEST' });
 
     expect(purgeRowDrops()).toHaveLength(0);
+  });
+
+  // A song's level includes its own cover's (docs/features/music.md "A song's rating").
+  it('re-rates the song whose own cover, a postless image, it publishes', async () => {
+    const rerate = vi.fn<(songId: number) => Promise<void>>(async () => undefined);
+    setSongReRater(rerate);
+    armImage({});
+    dbMock.dbWrite.track.findUnique.mockResolvedValue({ imageId: 4243 } as never);
+
+    await resolve();
+
+    expect(rerate).toHaveBeenCalledTimes(1);
+    expect(rerate).toHaveBeenCalledWith(4243);
+  });
+
+  // sortAt reads scannedAt uncapped, so stamping now() would list the image as new.
+  it.each([
+    ['a scan that never finished takes the upload time', null, UPLOADED],
+    [
+      'an earlier scan time stays',
+      new Date('2026-01-02T00:00:00Z'),
+      new Date('2026-01-02T00:00:00Z'),
+    ],
+  ])('%s', async (_label, scannedAt, expected) => {
+    armImage({ scannedAt });
+
+    await resolve();
+
+    const arg = dbMock.dbWrite.image.updateMany.mock.calls[0][0] as { data: { scannedAt: Date } };
+    expect(arg.data.scannedAt).toEqual(expected);
   });
 });

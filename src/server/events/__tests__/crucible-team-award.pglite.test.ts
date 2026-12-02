@@ -52,6 +52,8 @@ const { acceptCrucibleEntry, revokeCrucibleEntry, sweepAcceptedCrucibleEntries }
 );
 const { crucibleTeamAwardSubscriber } = await import('~/server/events/crucible-team-award');
 const { loadTeamAwards } = await import('~/server/events/scoring/team-awards');
+const { themeVerdictKey } = await import('~/server/services/crucible-theme-review-config');
+const { REDIS_SYS_KEYS } = await import('~/server/redis/client');
 
 const RALLY = 7;
 const UNTAGGED = 8;
@@ -107,14 +109,16 @@ beforeAll(async () => {
     CREATE TABLE "Post" (id int PRIMARY KEY, "publishedAt" timestamptz);
     CREATE TABLE "Image" (
       id int PRIMARY KEY, "postId" int, ingestion "ImageIngestionStatus" DEFAULT 'Scanned',
-      "tosViolation" boolean DEFAULT false, "needsReview" text, "nsfwLevel" int DEFAULT 1
+      "tosViolation" boolean DEFAULT false, "needsReview" text, "nsfwLevel" int DEFAULT 1,
+      "modelRestricted" boolean NOT NULL DEFAULT false
     );
     CREATE TABLE "Crucible" (
       id int PRIMARY KEY, status "CrucibleStatus", "endAt" timestamptz, "nsfwLevel" int,
-      "eventTags" text[]
+      "eventTags" text[], "startingImageMode" text
     );
     CREATE TABLE "CrucibleEntry" (
-      id int PRIMARY KEY, "crucibleId" int, "userId" int, "imageId" int
+      id int PRIMARY KEY, "crucibleId" int, "userId" int, "imageId" int,
+      "referenceVerdict" text, "referenceAttempts" int NOT NULL DEFAULT 0
     );
     CREATE TABLE "Cosmetic" (id int PRIMARY KEY, type text, data jsonb);
     CREATE TABLE "UserCosmetic" (
@@ -220,6 +224,75 @@ describe('team points for accepted crucible entrants', () => {
     expect(await settled()).toBe(0);
   });
 
+  it("accepts an enforce starting-image crucible's entry only once the check has passed it", async () => {
+    await db.query(`UPDATE "Crucible" SET "startingImageMode" = 'enforce' WHERE id = $1`, [RALLY]);
+    try {
+      const unchecked = await enter(1);
+      await enter(2);
+      await enter(3);
+      const retrying = await enter(4);
+      await db.query(`UPDATE "CrucibleEntry" SET "referenceVerdict" = 'pass' WHERE id = 2`);
+      await db.query(
+        `UPDATE "CrucibleEntry" SET "referenceVerdict" = 'unscored', "referenceAttempts" = 3 WHERE id = 3`
+      );
+      await db.query(
+        `UPDATE "CrucibleEntry" SET "referenceVerdict" = 'unscored', "referenceAttempts" = 1 WHERE id = 4`
+      );
+
+      expect(await sweepAcceptedCrucibleEntries()).toMatchObject({ accepted: 2 });
+      expect(await acceptCrucibleEntry(unchecked)).toBe(false);
+      expect(await acceptCrucibleEntry(retrying)).toBe(false);
+    } finally {
+      await db.query(`UPDATE "Crucible" SET "startingImageMode" = NULL WHERE id = $1`, [RALLY]);
+    }
+  });
+
+  it('accepts a theme-reviewed enforce crucible entry only once both checks are done with it', async () => {
+    await db.query(`UPDATE "Crucible" SET "startingImageMode" = 'enforce' WHERE id = $1`, [RALLY]);
+    const review = { theme: 'cake', judgeId: 1, mode: 'enforce' };
+    redisMock.sysRedis.get.mockImplementation((async (key: string) =>
+      key === REDIS_SYS_KEYS.SYSTEM.CRUCIBLE_THEME_REVIEW
+        ? JSON.stringify({ crucibles: { [RALLY]: review } })
+        : null) as never);
+    try {
+      await enter(1);
+      await enter(2);
+      await enter(3);
+      await db.query(`UPDATE "CrucibleEntry" SET "referenceVerdict" = 'pass' WHERE id IN (1, 2)`);
+      const verdicts = new Map([
+        ['1', JSON.stringify({ done: true })],
+        ['3', JSON.stringify({ done: true })],
+      ]);
+      hashes.set(themeVerdictKey(RALLY), verdicts);
+
+      expect(await sweepAcceptedCrucibleEntries()).toMatchObject({ accepted: 1 });
+      expect(ledger.map((r) => r.sourceId)).toEqual(['crucibleEntry:1']);
+    } finally {
+      redisMock.sysRedis.get.mockReset();
+      await db.query(`UPDATE "Crucible" SET "startingImageMode" = NULL WHERE id = $1`, [RALLY]);
+    }
+  });
+
+  it('accepts what the theme review finished while enforce held it, after the check is switched off', async () => {
+    redisMock.sysRedis.get.mockImplementation((async (key: string) =>
+      key === REDIS_SYS_KEYS.SYSTEM.CRUCIBLE_THEME_REVIEW
+        ? JSON.stringify({ crucibles: { [RALLY]: { theme: 'cake', judgeId: 1, mode: 'enforce' } } })
+        : null) as never);
+    // Switched from enforce to flag mid-run: the review held these accepts while it was enforce.
+    await db.query(`UPDATE "Crucible" SET "startingImageMode" = 'flag' WHERE id = $1`, [RALLY]);
+    try {
+      await enter(1);
+      await enter(2);
+      hashes.set(themeVerdictKey(RALLY), new Map([['1', JSON.stringify({ done: true })]]));
+
+      expect(await sweepAcceptedCrucibleEntries()).toMatchObject({ accepted: 1 });
+      expect(ledger.map((r) => r.sourceId)).toEqual(['crucibleEntry:1']);
+    } finally {
+      redisMock.sysRedis.get.mockReset();
+      await db.query(`UPDATE "Crucible" SET "startingImageMode" = NULL WHERE id = $1`, [RALLY]);
+    }
+  });
+
   it('counts a repeated accept of one entry once', async () => {
     const entry = await enter(1);
     await acceptCrucibleEntry(entry);
@@ -305,6 +378,23 @@ describe('team points for accepted crucible entrants', () => {
       `UPDATE "User" SET "bannedAt" = NULL, "deletedAt" = NULL, flags = 0
        WHERE id = ${BLUE}`
     );
+  });
+
+  it.each([
+    ["keeps an award earned before the entrant's exclusion start", 1, 1000],
+    ['drops an award earned on or after it', 0, 0],
+  ])('%s', async (_, daysAhead, points) => {
+    await acceptCrucibleEntry(await enter(1));
+    const from = new Date(Date.now() + daysAhead * 86_400_000).toISOString().slice(0, 10);
+    await db.query(
+      `UPDATE "User" SET flags = ${UserFlag.ExcludeFromEventPoints}, meta = $1::jsonb WHERE id = ${BLUE}`,
+      [JSON.stringify({ eventPointsExcludedFrom: from })]
+    );
+    try {
+      expect(await settled()).toBe(points);
+    } finally {
+      await db.query(`UPDATE "User" SET flags = 0, meta = NULL WHERE id = ${BLUE}`);
+    }
   });
 
   it('gives nothing to an entrant with no team, or one who may not earn', async () => {

@@ -29,6 +29,7 @@ export type DevTunnelBlockHostProps = Omit<DevTunnelFrame, 'iframeSrc' | 'host' 
    * `PageBlockHostProps.onRefreshEntryUrl`.
    */
   refreshEntryUrl?: () => Promise<string>;
+  chromeActions?: ReactNode;
 };
 
 /** The caller's own app, running from its dev tunnel inside the real page host. */
@@ -47,6 +48,7 @@ export function DevTunnelBlockHost({
   tokenErrorFallback,
   onGuestReloaded,
   refreshEntryUrl,
+  chromeActions,
 }: DevTunnelBlockHostProps) {
   const currentUser = useCurrentUser();
   const features = useFeatureFlags();
@@ -106,6 +108,7 @@ export function DevTunnelBlockHost({
     domain,
     maxBrowsingLevel,
     effectiveBrowsingLevel,
+    viewerImage,
     error,
     // `terminal` = the mint failed, nothing usable is left, AND the hook's
     // bounded automatic re-mints are spent. A bare `error` is NOT enough to tear
@@ -163,6 +166,7 @@ export function DevTunnelBlockHost({
       tokenError={error != null}
       tokenTerminal={terminal}
       viewer={viewer}
+      viewerImage={viewerImage}
       theme={theme}
       onConsentGranted={refresh}
       onRetryToken={refresh}
@@ -173,6 +177,7 @@ export function DevTunnelBlockHost({
       // viewer has BOTH flags; see `PageBlockHostProps.canOpenPage`.
       canOpenPage={!!(features.appBlocks && features.appBlocksPages)}
       fit={fit}
+      chromeActions={chromeActions}
     />
   );
 }

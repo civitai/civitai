@@ -31,6 +31,7 @@ vi.mock('~/server/clickhouse/client', () => ({
     impressions = vi.fn();
     getSession = getSession;
   },
+  trackerSends: () => false,
 }));
 vi.mock('~/server/events/points/award', async (importOriginal) => ({
   ...(await importOriginal<typeof Award>()),

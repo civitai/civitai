@@ -1,6 +1,7 @@
 import { Stack, Title } from '@mantine/core';
 import { useRouter } from 'next/router';
 import { z } from 'zod';
+import { Announcements } from '~/components/Announcements/Announcements';
 import { FeedLayout } from '~/components/AppLayout/FeedLayout';
 import { NotFound } from '~/components/AppLayout/NotFound';
 import { Page } from '~/components/AppLayout/Page';
@@ -9,6 +10,7 @@ import { EventHero } from '~/components/Challenge/EventHero';
 import { MasonryContainer } from '~/components/MasonryColumns/MasonryContainer';
 import { Meta } from '~/components/Meta/Meta';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { isPageId, nullIfNotFound } from '~/server/utils/ssr-not-found';
 import { getCanonicalSlugDestination } from '~/utils/canonical-slug';
 import { removeEmpty } from '~/utils/object-helpers';
 import { buildPassthroughQuery } from '~/utils/query-string-helpers';
@@ -26,12 +28,12 @@ export const getServerSideProps = createServerSideProps({
     if (!features?.challengePlatform) return { notFound: true };
 
     const result = querySchema.safeParse(ctx.query);
-    if (!result.success) return { notFound: true };
+    if (!result.success || !isPageId(result.data.id)) return { notFound: true };
 
     if (ssg) {
       const event = await ssg.challenge.getEventById
         .fetch({ id: result.data.id })
-        .catch(() => null);
+        .catch(nullIfNotFound(ctx.res));
 
       if (!event) return { notFound: true };
 
@@ -81,4 +83,7 @@ function ChallengeEventPage() {
   );
 }
 
-export default Page(ChallengeEventPage, { InnerLayout: FeedLayout, announcements: true });
+export default Page(ChallengeEventPage, {
+  InnerLayout: FeedLayout,
+  announcements: <Announcements className="mb-3" />,
+});

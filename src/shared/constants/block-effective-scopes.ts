@@ -83,8 +83,8 @@
  *     that used to be cited here are dropped rather than refreshed — they had already drifted,
  *     and the named function is the durable reference.
  *   - `src/server/services/block-registry.service.ts:2117-2119` — where that flag gate actually
- *     bites: `if (!opts?.unsubmittedSpendAllowed) ephemeralScopes = ephemeralScopes.filter((s) =>
- *     s !== 'ai:write:budgeted')`. ⚠️ It sits in the `else` (BRAND-NEW) branch only. The PENDING
+ *     bites: `if (!opts?.unsubmittedSpendAllowed) ephemeralScopes =
+ *     withoutSpendScope(ephemeralScopes)`. ⚠️ It sits in the `else` (BRAND-NEW) branch only. The PENDING
  *     branch (`:2104-2114`) applies no such strip, so for an author's own pending submission the
  *     caps-and-author-flag argument above is the whole of it.
  * `:455-480` is the call side of the same thing (the resolver call at `:455-459` passes

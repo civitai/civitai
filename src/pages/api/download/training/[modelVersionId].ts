@@ -2,7 +2,7 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { Readable } from 'stream';
 import type { ReadableStream as NodeReadableStream } from 'stream/web';
 import * as z from 'zod';
-import { env } from '~/env/server';
+import { getSystemOrchestratorToken } from '~/server/services/orchestrator/system-token';
 import { AuthedEndpoint, handleEndpointError } from '~/server/utils/endpoint-helpers';
 import { trainingEpochModelFileName } from '~/shared/utils/training-file-names';
 import {
@@ -75,7 +75,7 @@ export default AuthedEndpoint(
           data: { modelVersionId, epochNumber, userId: user.id, host: logHostOf(epochUrl) },
         },
         'webhooks'
-      ).catch();
+      );
       return res.status(404).json({ error: 'Epoch download URL not available' });
     }
 
@@ -91,7 +91,7 @@ export default AuthedEndpoint(
     try {
       orchestratorResponse = await fetch(epochUrl, {
         headers: {
-          Authorization: `Bearer ${env.ORCHESTRATOR_ACCESS_TOKEN}`,
+          Authorization: `Bearer ${await getSystemOrchestratorToken()}`,
         },
         signal: abortController.signal,
       });

@@ -5,7 +5,6 @@ import {
   BOUNTIES_SEARCH_INDEX,
   COLLECTIONS_SEARCH_INDEX,
   COMICS_SEARCH_INDEX,
-  IMAGES_SEARCH_INDEX,
   MODELS_SEARCH_INDEX,
 } from '~/server/common/constants';
 import {
@@ -15,7 +14,6 @@ import {
   mintSearchToken,
 } from '~/server/meilisearch/search-token';
 import { filterableAttributesByIndex } from '~/server/search-index/filterable-attributes';
-import { RETIRED_SEARCH_INDEXES } from '~/server/search-index/retired-indexes';
 import { indexBrowsingLevelClause } from '~/components/Search/search-filters';
 import {
   publicBrowsingLevelsFlag,
@@ -44,7 +42,6 @@ describe('buildSearchRules', () => {
     ['a zero id', { id: 0 }],
   ])('%s gets the filters with no owner carve-out', (_label, viewer) => {
     expect(privacy(buildSearchRules(viewer)[MODELS_SEARCH_INDEX])).toBe(anonModels);
-    expect(privacy(buildSearchRules(viewer, [])[IMAGES_SEARCH_INDEX])).toBe('poi != true');
   });
 
   it('a signed-in user also sees their own models, keyed on user.id', () => {
@@ -52,8 +49,6 @@ describe('buildSearchRules', () => {
     expect(privacy(rules[MODELS_SEARCH_INDEX])).toBe(
       '(poi != true OR user.id = 42) AND (availability != Private OR user.id = 42)'
     );
-    // Images carry no owner carve-out.
-    expect(privacy(rules[IMAGES_SEARCH_INDEX])).toBe('poi != true');
   });
 
   it('moderators on an uncapped site get no filters on any index', () => {
@@ -71,21 +66,13 @@ describe('buildSearchRules', () => {
 
   // A key in the token's rules is a grant, so a retired index must have no key at all: a query
   // on it is refused (403) instead of reaching an index that no longer carries the attributes
-  // its filter names.
+  // its filter names. None of today's retired indexes is a browser index, so retire live ones.
   it('never grants a retired index', () => {
-    expect(RETIRED_SEARCH_INDEXES).toContain(IMAGES_SEARCH_INDEX);
+    const retired = [MODELS_SEARCH_INDEX, ARTICLES_SEARCH_INDEX];
     for (const viewer of viewers) {
-      const granted = Object.keys(buildSearchRules(viewer));
-      expect(granted.filter((index) => RETIRED_SEARCH_INDEXES.includes(index))).toEqual([]);
-      expect(
-        BROWSER_SEARCH_INDEXES.filter((index) => RETIRED_SEARCH_INDEXES.includes(index))
-      ).toEqual([]);
-    }
-  });
-
-  it('restoring a retired index grants it with its filter, never without', () => {
-    for (const viewer of [undefined, { id: 42 }]) {
-      expect(privacy(buildSearchRules(viewer, [])[IMAGES_SEARCH_INDEX])).toBe('poi != true');
+      expect(Object.keys(buildSearchRules(viewer, retired)).sort()).toEqual(
+        BROWSER_SEARCH_INDEXES.filter((index) => !retired.includes(index)).sort()
+      );
     }
   });
 
@@ -107,18 +94,16 @@ describe('buildSearchRules', () => {
         `${MODELS_SEARCH_INDEX}:poi`,
         `${MODELS_SEARCH_INDEX}:availability`,
         `${MODELS_SEARCH_INDEX}:user.id`,
-        `${IMAGES_SEARCH_INDEX}:poi`,
         ...LEVELLED_INDEXES.map((index) => `${index}:nsfwLevel`),
       ])
     );
   });
 });
 
+// The levelled indexes a token grants (collections are searched through /api/search only).
 const LEVELLED_INDEXES = [
   MODELS_SEARCH_INDEX,
-  IMAGES_SEARCH_INDEX,
   ARTICLES_SEARCH_INDEX,
-  COLLECTIONS_SEARCH_INDEX,
   BOUNTIES_SEARCH_INDEX,
   COMICS_SEARCH_INDEX,
 ];
@@ -155,13 +140,11 @@ describe('buildSearchRules: the site content level', () => {
       'a signed-in viewer, capped to PG',
       { id: 42, browsingLevelCap: publicBrowsingLevelsFlag },
       '((poi != true OR user.id = 42) AND (availability != Private OR user.id = 42)) AND (nsfwLevel=1)',
-      '(poi != true) AND (nsfwLevel=1)',
       'nsfwLevel IS NOT EMPTY AND nsfwLevel NOT IN [2, 4, 8, 16, 32]',
     ],
     [
       'a moderator, capped to PG',
       { id: 7, isModerator: true, browsingLevelCap: publicBrowsingLevelsFlag },
-      'nsfwLevel=1',
       'nsfwLevel=1',
       'nsfwLevel IS NOT EMPTY AND nsfwLevel NOT IN [2, 4, 8, 16, 32]',
     ],
@@ -169,13 +152,11 @@ describe('buildSearchRules: the site content level', () => {
       'a moderator with no cap (fails closed to SFW)',
       { id: 7, isModerator: true },
       'nsfwLevel=1 OR nsfwLevel=2',
-      'nsfwLevel=1 OR nsfwLevel=2',
       'nsfwLevel IS NOT EMPTY AND nsfwLevel NOT IN [4, 8, 16, 32]',
     ],
-  ])('pins the filters for %s', (_label, viewer, models, images, comics) => {
+  ])('pins the filters for %s', (_label, viewer, models, comics) => {
     const rules = buildSearchRules(viewer, []);
     expect(rules[MODELS_SEARCH_INDEX]).toEqual({ filter: models });
-    expect(rules[IMAGES_SEARCH_INDEX]).toEqual({ filter: images });
     expect(rules[COMICS_SEARCH_INDEX]).toEqual({ filter: comics });
   });
 
@@ -232,5 +213,18 @@ describe('mintSearchToken', () => {
     expect(payload.apiKeyUid).toBe(PARENT_UID);
     expect(payload.exp).toBe(Math.floor((now + SEARCH_TOKEN_TTL_MS) / 1000));
     expect(payload.searchRules).toEqual(buildSearchRules({ id: 42 }));
+  });
+});
+
+describe('collections: searched through /api/search only', () => {
+  it('no token grants the collections index, whoever the viewer', () => {
+    expect(BROWSER_SEARCH_INDEXES).not.toContain(COLLECTIONS_SEARCH_INDEX);
+    for (const viewer of [
+      null,
+      { id: 7, browsingLevelCap: null },
+      { id: 7, browsingLevelCap: null, isModerator: true },
+      { id: 7 },
+    ])
+      expect(Object.keys(buildSearchRules(viewer, []))).not.toContain(COLLECTIONS_SEARCH_INDEX);
   });
 });

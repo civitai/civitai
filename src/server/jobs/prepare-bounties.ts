@@ -34,7 +34,7 @@ import { isTextScanPoiHidden } from '~/server/services/text-scan/flag-snapshot';
 const log = createLogger('prepare-bounties', 'blue');
 
 const logJob = (data: MixedObject) => {
-  logToAxiom({ name: 'prepare-bounties', type: 'error', ...data }, 'webhooks').catch();
+  logToAxiom({ name: 'prepare-bounties', type: 'error', ...data }, 'webhooks');
 };
 
 const prepareBounties = createJob('prepare-bounties', '0 23 * * *', async () => {
@@ -288,6 +288,14 @@ async function settleExpiredBounty({
           )
           AND be."userId" IS DISTINCT FROM ${userId}
           AND NOT (be.id = ANY(${blockedEntryIds}::int[]))
+          AND NOT EXISTS (
+            SELECT 1 FROM "UserEngagement" ue
+            WHERE ue.type = 'Block'
+              AND (
+                (ue."userId" = be."userId" AND ue."targetUserId" = ${userId})
+                OR (ue."userId" = ${userId} AND ue."targetUserId" = be."userId")
+              )
+          )
         GROUP BY be.id, be."userId", bes."reactionCountAllTime"
         ORDER BY "awardedUnitAmount" DESC, "reactionCountAllTime" DESC, be.id ASC LIMIT 1
       `;
@@ -345,7 +353,7 @@ async function settleExpiredBounty({
           bountyId: id,
         },
         'webhooks'
-      ).catch();
+      );
 
     if (user) {
       bountyRefundedEmail

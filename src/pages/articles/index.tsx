@@ -1,4 +1,5 @@
 import { Stack, Title } from '@mantine/core';
+import { Announcements } from '~/components/Announcements/Announcements';
 import { FeedLayout } from '~/components/AppLayout/FeedLayout';
 import { Page } from '~/components/AppLayout/Page';
 import { useArticleQueryParams } from '~/components/Article/article.utils';
@@ -7,6 +8,8 @@ import { ArticlesInfinite } from '~/components/Article/Infinite/ArticlesInfinite
 import { MasonryContainer } from '~/components/MasonryColumns/MasonryContainer';
 import { Meta } from '~/components/Meta/Meta';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { ArticleFeedFilters } from '~/components/Filters/FeedFilters/ArticleFeedFilters';
+import { SubNav2 } from '~/components/AppLayout/SubNav';
 
 export const getServerSideProps = createServerSideProps({
   useSession: true,
@@ -36,11 +39,15 @@ function ArticlesPage() {
         <Stack gap="xs">
           {query.favorites && <Title>Your Bookmarked Articles</Title>}
           <ArticleCategories />
-          <ArticlesInfinite filters={query} />
+          <ArticlesInfinite filters={query} searchable />
         </Stack>
       </MasonryContainer>
     </>
   );
 }
 
-export default Page(ArticlesPage, { InnerLayout: FeedLayout, announcements: true });
+export default Page(ArticlesPage, {
+  InnerLayout: FeedLayout,
+  announcements: <Announcements className="mb-3" />,
+  subNav: <SubNav2 filters={<ArticleFeedFilters ml="auto" />} />,
+});

@@ -1,6 +1,6 @@
 import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
-import { afterAll, beforeEach, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import '~/__tests__/mocks/logging.mock';
 
@@ -26,7 +26,7 @@ vi.mock('~/server/services/notification.service', () => ({
   createNotification: vi.fn().mockResolvedValue(undefined),
 }));
 
-const { refundBannedEntrantReviews } = await import(
+const { challengeReviewRefundTxId, refundBannedEntrantReviews } = await import(
   '~/server/games/daily-challenge/challenge-rewards'
 );
 
@@ -42,8 +42,15 @@ async function seed() {
   await db?.close();
   db = new PGlite();
   await db.exec(`
-    CREATE TABLE "User" (id int PRIMARY KEY, "bannedAt" timestamp);
-    CREATE TABLE "Image" (id int PRIMARY KEY, "userId" int);
+    CREATE TYPE "ImageIngestionStatus" AS ENUM
+      ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
+    CREATE TABLE "User" (id int PRIMARY KEY, "bannedAt" timestamp, meta jsonb);
+    CREATE TABLE "Image" (
+      id int PRIMARY KEY, "userId" int, "nsfwLevel" int NOT NULL DEFAULT 1,
+      "modelRestricted" boolean NOT NULL DEFAULT false,
+      ingestion "ImageIngestionStatus" NOT NULL DEFAULT 'Scanned', "blockedFor" text,
+      "needsReview" text, "tosViolation" boolean NOT NULL DEFAULT false
+    );
     CREATE TABLE "CollectionItem" (
       "collectionId" int, "imageId" int, "tagId" int, note text, status text
     );
@@ -97,7 +104,7 @@ beforeEach(async () => {
     externalId === 'challenge-review-1-7'
       ? null
       : {
-          fromAccountId: externalId.endsWith('-4')
+          fromAccountId: /-(4|10|11)$/.test(externalId)
             ? CLEAN
             : externalId.endsWith('-9')
             ? 99
@@ -117,6 +124,41 @@ const refundedEntries = () =>
     (txs as { externalTransactionId: string }[]).map((tx) => tx.externalTransactionId)
   );
 
+it('refunds a clean entrant whose paid entry was restricted by its base model after payment', async () => {
+  await db!.exec(`
+    INSERT INTO "Image" VALUES (10, ${CLEAN}, 4, true), (11, ${CLEAN}, 1, true);
+    INSERT INTO "CollectionItem" VALUES
+      (100, 10, ${REVIEW_ME_TAG}, 'challenge-review-1-10', 'ACCEPTED'),
+      (100, 11, ${REVIEW_ME_TAG}, 'challenge-review-1-11', 'ACCEPTED');
+  `);
+  await refund();
+  // 11 is SFW, so the flag does not restrict it; 4 is a clean entrant's unrestricted entry.
+  expect(refundedEntries()).toContain(challengeReviewRefundTxId(1, 10));
+  expect(refundedEntries()).not.toContain(challengeReviewRefundTxId(1, 11));
+  expect(refundedEntries()).not.toContain(challengeReviewRefundTxId(1, 4));
+});
+
+it.each<[string, string]>([
+  ['flagged for review', `"needsReview" = 'tag'`],
+  ['blocked', `"blockedFor" = 'reason'`],
+  ['not yet scanned', `ingestion = 'Pending'`],
+  ['marked as a ToS violation', `"tosViolation" = true`],
+])(
+  "refunds a clean entrant's paid entry still %s at completion, which the judge never sent",
+  async (_, state) => {
+    await db!.exec(`
+      INSERT INTO "Image" ("id", "userId") VALUES (10, ${CLEAN});
+      UPDATE "Image" SET ${state} WHERE id = 10;
+      INSERT INTO "CollectionItem" VALUES
+        (100, 10, ${REVIEW_ME_TAG}, 'challenge-review-1-10', 'ACCEPTED');
+    `);
+    await refund();
+    expect(refundedEntries()).toContain(challengeReviewRefundTxId(1, 10));
+    // A clean entrant's entry the judge can still send is not refunded.
+    expect(refundedEntries()).not.toContain(challengeReviewRefundTxId(1, 4));
+  }
+);
+
 it("refunds a banned entrant's waiting paid review, for what the purchase cost", async () => {
   expect(await refund()).toEqual([1, 8]);
   expect(mockCreateBuzzTransactionMany).toHaveBeenCalledWith(
@@ -129,6 +171,44 @@ it("refunds a banned entrant's waiting paid review, for what the purchase cost",
       })
     )
   );
+});
+
+describe('a participation-banned entrant', () => {
+  const participationBan = () =>
+    db!.exec(
+      `UPDATE "User" SET "bannedAt" = NULL, meta = '{"contestBanDetails":{"bannedAt":"2026-11-28T00:00:00.000Z"}}' WHERE id = ${BANNED}`
+    );
+
+  it('gets their per-entry and flat-rate purchases back, the flat one once', async () => {
+    await participationBan();
+    expect(await refund()).toEqual([1, 2, 8]);
+    expect(refundedEntries().sort()).toEqual([
+      'challenge-review-flat-refund-1-20',
+      'challenge-review-refund-1-1',
+      'challenge-review-refund-1-8',
+    ]);
+    expect(mockCreateBuzzTransactionMany).toHaveBeenCalledWith([
+      expect.objectContaining({
+        fromAccountId: 0,
+        toAccountId: BANNED,
+        amount: PAID,
+        externalTransactionId: 'challenge-review-flat-refund-1-20',
+      }),
+    ]);
+  });
+
+  it('is not refunded a second time on a later completion pass', async () => {
+    await participationBan();
+    await refund();
+    mockCreateBuzzTransactionMany.mockClear();
+    expect(await refund()).toEqual([]);
+    expect(mockCreateBuzzTransactionMany).not.toHaveBeenCalled();
+  });
+
+  it('control: a site-banned entrant keeps the flat-rate policy (no flat refund)', async () => {
+    expect(await refund()).toEqual([1, 8]);
+    expect(refundedEntries()).not.toContain('challenge-review-flat-refund-1-20');
+  });
 });
 
 it('refunds nothing more on a second completion pass', async () => {

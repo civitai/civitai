@@ -1,4 +1,4 @@
-import { hasAppsStoreAccess } from '~/shared/utils/app-blocks-access';
+import { appsNavVisibility } from '~/components/AppLayout/AppHeader/appsNavVisibility';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import type { NavKey } from '~/shared/constants/nav.constants';
 
@@ -63,6 +63,7 @@ export const navRegistry: NavRegistryEntry[] = [
   { key: 'models', url: '/models', defaultGroup: 'bar' },
   { key: 'images', url: '/images', defaultGroup: 'bar' },
   { key: 'videos', url: '/videos', defaultGroup: 'bar' },
+  { key: 'music', url: '/music', defaultGroup: 'bar', visible: (ctx) => ctx.features.music },
   {
     key: '3d-models',
     url: '/3d-models',
@@ -117,11 +118,12 @@ export const navRegistry: NavRegistryEntry[] = [
     key: 'apps',
     url: '/apps',
     defaultGroup: 'bar',
-    // The `/apps` page's own SSR gate restated as a viewer fact — a pill visible under
-    // different flags is a menu entry into the `notFound` `resolveAppsPageAccess` answers
-    // for an ineligible viewer (the #3907/#4668 defect class). Registered in the
-    // store-gate call-site ledger (`appsStoreAccessCallSites.test.ts`).
-    visible: (ctx) => hasAppsStoreAccess(ctx.features),
+    // The same answer as the user-menu Apps entry: the `appsNavLink` flag AND the `/apps`
+    // page's own store gate. Store access alone does not show the pill (the store can be
+    // wider than the header links), and the flag alone cannot point it at the `notFound`
+    // `resolveAppsPageAccess` answers for an ineligible viewer (#3907/#4668). Pinned by the
+    // nav-link ledger in `appsStoreAccessCallSites.test.ts`.
+    visible: (ctx) => appsNavVisibility(ctx.features).marketplace,
     new: new Date('2026-10-01'),
   },
   { key: 'updates', url: '/changelog', defaultGroup: 'bar' },
@@ -131,6 +133,13 @@ export const navRegistry: NavRegistryEntry[] = [
     defaultGroup: 'bar',
     visible: (ctx) => ctx.features.cosmeticShop,
     classes: ['tabRainbow'],
+  },
+  {
+    key: 'services',
+    url: '/services',
+    defaultGroup: 'more',
+    // Mirrors the SSR gate in `src/pages/services/index.tsx`; change both together.
+    visible: (ctx) => !!ctx.features.creatorShop && !!ctx.features.creatorServices,
   },
 
   /**

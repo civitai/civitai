@@ -65,7 +65,7 @@ These are not moderator-specific — they're used everywhere in the main app —
 | Import | Pages |
 |---|---|
 | `~/components/NextLink/NextLink` | 16 |
-| `~/components/EdgeMedia/*` (EdgeMedia, EdgeVideo, EdgeVideoBase) | 8 |
+| `~/components/EdgeMedia/*` (EdgeMedia, EdgeVideo) | 8 |
 | `~/components/NoContent/NoContent` | 6 |
 | `~/components/LegacyActionIcon/LegacyActionIcon` | 6 |
 | `~/components/InView/InViewLoader` | 4 |
@@ -86,7 +86,7 @@ Recommend option 3.
 | `~/utils/notifications` (showError/SuccessNotification) | 15 |
 | `~/utils/string-helpers` | 9 |
 | `~/utils/date-helpers` | 6 |
-| `~/libs/form` (Form, InputTextArea, InputNumber, InputSelect, useForm) | 3 |
+| `~/libs/form/components/Form`, `~/libs/form/hooks/useForm`, `~/libs/form/inputs/{InputTextArea,InputNumber,InputSelect}` | 3 |
 | `~/utils/moderators/moderator.util`, `~/utils/number-helpers`, `~/utils/file-utils`, `~/utils/lazy`, `~/utils/training`, `~/utils/type-guards`, `~/utils/normalize-text`, `~/utils/metadata/audit`, `~/client-utils/cf-images-utils`, `~/hooks/useCheckProfanity` | scattered |
 
 **Verdict:** Small, mostly-pure utilities. Easiest path is vendor-copy into satellite; promote anything heavily reused to `civitai-ui-common` along with Tier D when the time comes. `useCheckProfanity` is the exception — it hits a server endpoint, so its hook must travel with the auditor page and the satellite needs the backing endpoint.

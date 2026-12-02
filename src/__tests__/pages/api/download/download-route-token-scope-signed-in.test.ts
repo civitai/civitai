@@ -82,13 +82,13 @@ import vaultRoute from '~/pages/api/download/vault/[vaultItemId]';
 import attachmentRoute from '~/pages/api/download/attachments/[fileId]';
 import trainingRoute from '~/pages/api/download/training/[modelVersionId]';
 
-const personalKey = (tokenScope: number | undefined) => ({
+const personalKey = (tokenScope: bigint | undefined) => ({
   apiKeyId: 5,
   apiKeyType: 'User',
   subject: { type: 'apiKey', id: 5 },
   ...(tokenScope === undefined ? {} : { tokenScope }),
 });
-const oauthToken = (tokenScope: number) => ({
+const oauthToken = (tokenScope: bigint) => ({
   apiKeyId: 6,
   apiKeyType: 'Access',
   subject: { type: 'oauth', id: 'client-abc' },
@@ -158,8 +158,16 @@ beforeEach(() => {
   h.resolveDownloadUrl.mockResolvedValue({ url: 'https://example.invalid/vault.safetensors' });
   // An attachment on an unpublished entity: its owner and moderators get it.
   h.getFileWithPermission.mockImplementation(
-    async ({ userId, isModerator }: { userId?: number; isModerator?: boolean }) =>
-      userId === OWNER_ID || isModerator
+    async ({
+      userId,
+      isModerator,
+      ownerView,
+    }: {
+      userId?: number;
+      isModerator?: boolean;
+      ownerView?: boolean;
+    }) =>
+      (ownerView && userId === OWNER_ID) || isModerator
         ? { url: 'files/attachment.zip', name: 'attachment.zip', entityType: 'Model', entityId: 1 }
         : null
   );
@@ -280,7 +288,7 @@ describe('vault/[vaultItemId], a moderator and a taken-down model', () => {
 describe('attachments/[fileId]', () => {
   const run = (caller: typeof h.caller) => call(attachmentRoute, { fileId: '8' }, caller);
 
-  it('refuses a key without ModelsRead under enforce, and serves one with it', async () => {
+  it('refuses a key without ModelsRead under enforce, and passes one with it on to the file check', async () => {
     const refused = await run({
       user: { id: OWNER_ID },
       context: oauthToken(TokenScope.UserRead),
@@ -292,7 +300,25 @@ describe('attachments/[fileId]', () => {
       user: { id: OWNER_ID },
       context: personalKey(TokenScope.ModelsRead),
     });
-    expect(allowed.served).toBe('https://example.invalid/attachment.zip');
+    // Past the scope gate, the key gets no owner view, so the owner-only file is not found.
+    expect(allowed.status).toBe(404);
+    expect(h.getFileWithPermission).toHaveBeenCalled();
+
+    // Control: the same owner on a full-scope key gets the file.
+    const full = await run({ user: { id: OWNER_ID }, context: personalKey(TokenScope.Full) });
+    expect(full.served).toBe('https://example.invalid/attachment.zip');
+  });
+
+  it("gives a ModelsRead key no owner's view of its owner's attachment", async () => {
+    // The fixture's file opens only to its owner or a moderator.
+    const scoped = await run({
+      user: { id: OWNER_ID },
+      context: personalKey(TokenScope.ModelsRead),
+    });
+    expect(scoped.served).toBeUndefined();
+    expect(h.getFileWithPermission).toHaveBeenLastCalledWith(
+      expect.objectContaining({ userId: OWNER_ID, ownerView: false })
+    );
   });
 
   it("does not serve a moderator's Read Only key what only a moderator may get", async () => {

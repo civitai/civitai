@@ -1,10 +1,16 @@
 import { withPlaceholderData } from '~/hooks/trpcHelpers';
+import type { SemanticModelSearchRequest } from '~/server/schema/semantic-model-search.schema';
+import { spellcheckFor, useSearchAsTyped } from '~/components/Search/useSearchAsTyped';
+import { useSearchSort } from '~/components/Search/useSearchSort';
+import { isSortAvailable, modelSortOptions } from '~/components/Filters/sort-availability';
+import { useSortAvailability } from '~/components/Filters/useSortAvailability';
 import { keepPreviousData } from '@tanstack/react-query';
 import { isEqual } from 'lodash-es';
 import { useRouter } from 'next/router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as z from 'zod';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
+import type { BaseDataTypeMap } from '~/components/HiddenPreferences/useApplyHiddenPreferences';
 import { useApplyHiddenPreferences } from '~/components/HiddenPreferences/useApplyHiddenPreferences';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useZodRouteParams } from '~/hooks/useZodRouteParams';
@@ -35,6 +41,7 @@ import { trpc } from '~/utils/trpc';
 import { booleanString } from '~/utils/zod-helpers';
 import { baseModels } from '~/shared/constants/basemodel.constants';
 import { usernameSchema } from '~/shared/zod/username.schema';
+import { pageRefusal } from '~/components/Search/search-refusal';
 
 export const modelQueryParamSchema = z
   .object({
@@ -311,21 +318,95 @@ export const useQueryModels = (
     });
   }, [error]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const flatData = useMemo(() => data?.pages.flatMap((x) => (!!x ? x.items : [])), [data]);
-  const { items, loadingPreferences } = useApplyHiddenPreferences({
-    type: 'models',
-    data: flatData,
-    showHidden: !!_filters.hidden,
-    showImageless:
-      (_filters.status ?? []).includes(ModelStatus.Draft) ||
-      _filters.pending ||
-      _filters.availability === Availability.Private,
+  const { items, loadingPreferences } = useModelFeedItems(data?.pages, _filters, {
     isRefetching: rest.isRefetching,
     hiddenTags: excludedTagIds,
   });
 
   return { data, models: items, isLoading: isLoading || loadingPreferences, ...rest };
 };
+
+/** The model search's own sort (absent is Best match), and the sorts it offers, as the feed's menu. */
+export const useModelSearchSort = () => {
+  const availability = useSortAvailability();
+  const sorts = modelSortOptions.filter((value) =>
+    isSortAvailable({ type: 'models', value }, availability)
+  );
+  return { ...useSearchSort(sorts), sorts };
+};
+
+/**
+ * The models feed answered by the semantic search: the feed's own filters and the viewer's add-ons,
+ * as useQueryModels sends them, with the query. Idle without a query.
+ */
+export const useSemanticModelFeed = (
+  filters: Partial<Omit<GetAllModelsInput, 'page'>>,
+  query: string | undefined
+) => {
+  const currentUser = useCurrentUser();
+  const browsingSettingsAddons = useBrowsingSettingsAddons();
+  const browsingLevel = useBrowsingLevelDebounced();
+  const excludedTagIds = [
+    ...(filters.excludedTagIds ?? []),
+    ...(isViewerUsername(currentUser, filters.username)
+      ? []
+      : browsingSettingsAddons.settings.excludedTagIds ?? []),
+  ];
+  const { asTyped } = useSearchAsTyped(query);
+  const { searchSort } = useModelSearchSort();
+  const { cursor, ids, modelVersionIds, query: _feedQuery, limit, ...feedFilters } = filters;
+  const input: SemanticModelSearchRequest = {
+    ...feedFilters,
+    query: query ?? '',
+    searchSort,
+    ...spellcheckFor(asTyped),
+    browsingLevel,
+    excludedTagIds,
+    disablePoi: browsingSettingsAddons.settings.disablePoi ? true : undefined,
+    disableMinor: browsingSettingsAddons.settings.disableMinor ? true : undefined,
+  };
+  const { data, ...rest } = trpc.semanticModelSearch.search.useInfiniteQuery(input, {
+    enabled: !!query,
+    getNextPageParam: (lastPage) => lastPage.nextCursor,
+    ...withPlaceholderData({ keepPreviousData: true }),
+    // The feed's retry banner drives every attempt; a failure never falls back to the keyword feed.
+    retry: 0,
+    trpc: { context: { skipBatch: true }, abortOnUnmount: true },
+  });
+  const { items, loadingPreferences } = useModelFeedItems(data?.pages, filters, {
+    isRefetching: rest.isRefetching,
+    hiddenTags: excludedTagIds,
+  });
+  return {
+    ...rest,
+    models: items,
+    isLoading: rest.isLoading || loadingPreferences,
+    serverRefusal: pageRefusal(data?.pages[0], rest.isPlaceholderData),
+    correctedQuery: data?.pages[0]?.correctedQuery,
+    // Identifies the search, so the feed can scroll to the top when it changes.
+    searchKey: query ? JSON.stringify(input) : undefined,
+  };
+};
+
+/** A models feed's pages, with the viewer's hidden models, users and tags applied as the feed does. */
+function useModelFeedItems<TItem extends BaseDataTypeMap['models'][number]>(
+  pages: ({ items: TItem[] } | undefined)[] | undefined,
+  filters: Partial<Omit<GetAllModelsInput, 'page'>>,
+  { isRefetching, hiddenTags }: { isRefetching: boolean; hiddenTags: number[] }
+) {
+  const flatData = useMemo(() => pages?.flatMap((x) => (!!x ? x.items : [])), [pages]);
+  return useApplyHiddenPreferences({
+    type: 'models',
+    data: flatData,
+    showHidden: !!filters.hidden,
+    showImageless:
+      (filters.status ?? []).includes(ModelStatus.Draft) ||
+      filters.pending ||
+      filters.availability === Availability.Private,
+    isRefetching,
+    hiddenTags,
+  });
+}
 
 export const useToggleCheckpointCoverageMutation = () => {
   const queryUtils = trpc.useUtils();
@@ -365,7 +446,14 @@ export const useToggleCheckpointCoverageMutation = () => {
  */
 const SHOWCASE_PAGE_SIZE = 50;
 
-export const useModelShowcaseCollection = ({ modelId }: { modelId: number }) => {
+export const useModelShowcaseCollection = ({
+  modelId,
+  withModels = true,
+}: {
+  modelId: number;
+  /** False reads only the collection: its models are a feed load, so fetch them where shown. */
+  withModels?: boolean;
+}) => {
   const queryUtils = trpc.useUtils();
 
   const { data: showcase, isLoading: loadingCollection } =
@@ -384,7 +472,7 @@ export const useModelShowcaseCollection = ({ modelId }: { modelId: number }) => 
       periodMode: 'published',
       limit: SHOWCASE_PAGE_SIZE,
     },
-    { enabled: !loadingCollection && !!showcase?.id, keepPreviousData: true }
+    { enabled: withModels && !loadingCollection && !!showcase?.id, keepPreviousData: true }
   );
 
   const setShowcaseMutation = trpc.model.setCollectionShowcase.useMutation({

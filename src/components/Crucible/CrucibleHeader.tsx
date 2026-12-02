@@ -4,6 +4,10 @@ import clsx from 'clsx';
 import Linkify from 'linkify-react';
 import type { Opts } from 'linkifyjs';
 import Link from 'next/link';
+import { createContext, Fragment, useContext, useMemo } from 'react';
+import type { ReactNode } from 'react';
+import ReactMarkdown from 'react-markdown';
+import type { Components } from 'react-markdown';
 import { CrucibleContextMenu } from '~/components/Crucible/CrucibleContextMenu';
 import { CrucibleFollowToggle } from '~/components/Crucible/CrucibleFollowToggle';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
@@ -18,8 +22,15 @@ import { numberWithCommas } from '~/utils/number-helpers';
 import { ContentClamp } from '~/components/ContentClamp/ContentClamp';
 import { CrucibleContentBadges } from '~/components/Crucible/CrucibleContentBadges';
 import { CrucibleUserLink } from '~/components/Crucible/CrucibleUserLink';
+import {
+  CRUCIBLE_DESCRIPTION_ELEMENTS,
+  crucibleDescriptionHref,
+  remarkCrucibleDescription,
+} from '~/components/Crucible/crucible-description-markdown';
 import { OwnerRatingControls } from '~/components/RatingReview/OwnerRatingControls';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { useCurrentDomainHosts } from '~/hooks/useCurrentDomainHref';
+import { isSameSitePath, toOwnRootRelative } from '~/utils/current-domain-href';
 import {
   CRUCIBLE_NO_DESCRIPTION,
   getCrucibleStatusBadge,
@@ -38,24 +49,142 @@ type CrucibleHeaderImage = {
   height: number | null;
 };
 
-// Protocol required: bare hosts, emails and mailto: stay text. Credentials in the URL are refused.
-const descriptionLinkOptions: Opts = {
-  target: '_blank',
-  className: 'text-blue-6 underline dark:text-blue-4',
-  rel: 'nofollow ugc noopener noreferrer',
-  validate: {
-    email: () => false,
-    url: (value) => {
-      if (!/^https?:\/\//i.test(value)) return false;
-      try {
-        const { username, password } = new URL(value);
-        return !username && !password;
-      } catch {
-        return false;
-      }
+const linkClassName = 'text-blue-6 underline dark:text-blue-4';
+
+// Links to our own sites render as root-relative paths, so a civitai.red reader stays on .red.
+// Elsewhere a protocol is required: bare third-party hosts, emails and mailto: stay text.
+// Credentials in the URL are refused.
+const descriptionLinkOptions = (ownHosts: readonly string[]): Opts => {
+  const sameSite = (href: string) => isSameSitePath(toOwnRootRelative(href, ownHosts));
+  return {
+    className: linkClassName,
+    formatHref: (href) => toOwnRootRelative(href, ownHosts),
+    // Linkify omits a falsy attribute.
+    target: (href) => (sameSite(href) ? '' : '_blank'),
+    rel: (href) => (sameSite(href) ? '' : 'nofollow ugc noopener noreferrer'),
+    validate: {
+      email: () => false,
+      url: (value) => {
+        const hasScheme = /^https?:\/\//i.test(value);
+        try {
+          const url = new URL(hasScheme ? value : `https://${value}`);
+          if (url.username || url.password) return false;
+          if (hasScheme) return true;
+          // A bare mention of our own homepage stays text: linked, it would leave this site.
+          return ownHosts.includes(url.host.toLowerCase()) && url.pathname !== '/';
+        } catch {
+          return false;
+        }
+      },
     },
-  },
+  };
 };
+
+// A path that starts the text or follows whitespace or an opening bracket, so "and/or" is not one.
+// "//host" and "/\host" are excluded here and again by isSameSitePath: browsers treat both as
+// another host. So is "/<tab>/host": a browser strips the tab and reads "//host".
+const ROOT_PATH = /(^|(?<!\/)[\s([{])(\/[^\s/\\]\S*)/g;
+const TRAILING_PUNCTUATION = /[.,;:!?)\]}'"]+$/;
+
+// Text inside a Markdown link is not linked again: an anchor can't hold another.
+const InDescriptionLink = createContext(false);
+
+function LinkifiedText({ text }: { text: string }) {
+  const inLink = useContext(InDescriptionLink);
+  const { ownHosts } = useCurrentDomainHosts();
+  const options = useMemo(() => descriptionLinkOptions(ownHosts), [ownHosts]);
+  if (inLink) return <>{text}</>;
+
+  const parts: React.ReactNode[] = [];
+  let last = 0;
+  for (const match of text.matchAll(ROOT_PATH)) {
+    const path = match[2].replace(TRAILING_PUNCTUATION, '');
+    if (!isSameSitePath(path)) continue;
+    const start = match.index + match[1].length;
+    parts.push(text.slice(last, start));
+    parts.push(
+      <a key={start} href={path} className={linkClassName}>
+        {path}
+      </a>
+    );
+    last = start + path.length;
+  }
+  parts.push(text.slice(last));
+
+  return (
+    <>
+      {parts.map((part, i) =>
+        typeof part === 'string' ? (
+          <Linkify key={i} options={options}>
+            {part}
+          </Linkify>
+        ) : (
+          <Fragment key={i}>{part}</Fragment>
+        )
+      )}
+    </>
+  );
+}
+
+const linkifyChildren = (children: ReactNode) =>
+  Array.isArray(children) ? (
+    children.map((child, i) =>
+      typeof child === 'string' ? <LinkifiedText key={i} text={child} /> : child
+    )
+  ) : typeof children === 'string' ? (
+    <LinkifiedText text={children} />
+  ) : (
+    children
+  );
+
+function CrucibleDescription({ text }: { text: string }) {
+  const { ownHosts } = useCurrentDomainHosts();
+  const components = useMemo<Components>(
+    () => ({
+      // The description sits inside a Mantine Text, itself a <p>.
+      p: ({ children }) => (
+        <span className="mb-2 block last:mb-0">{linkifyChildren(children)}</span>
+      ),
+      strong: ({ children }) => <strong>{linkifyChildren(children)}</strong>,
+      em: ({ children }) => <em>{linkifyChildren(children)}</em>,
+      br: () => <> </>,
+      a: ({ href, children }) => {
+        const link = crucibleDescriptionHref(href, ownHosts);
+        const body = (
+          <InDescriptionLink.Provider value={true}>{children}</InDescriptionLink.Provider>
+        );
+        if (!link) return body;
+        return link.external ? (
+          <a
+            href={link.href}
+            target="_blank"
+            rel="nofollow ugc noopener noreferrer"
+            className={linkClassName}
+          >
+            {body}
+          </a>
+        ) : (
+          <a href={link.href} className={linkClassName}>
+            {body}
+          </a>
+        );
+      },
+    }),
+    [ownHosts]
+  );
+
+  return (
+    <ReactMarkdown
+      remarkPlugins={[remarkCrucibleDescription]}
+      allowedElements={CRUCIBLE_DESCRIPTION_ELEMENTS}
+      unwrapDisallowed
+      skipHtml
+      components={components}
+    >
+      {text}
+    </ReactMarkdown>
+  );
+}
 
 export type CrucibleHeaderData = {
   id: number;
@@ -72,6 +201,7 @@ export type CrucibleHeaderData = {
   user: UserWithCosmetics;
   image: CrucibleHeaderImage | null;
   heroImage: CrucibleHeaderImage | null;
+  bannerAbove: boolean;
   _count: {
     entries: number;
   };
@@ -105,6 +235,7 @@ export function CrucibleHeader({
     user,
     image,
     heroImage,
+    bannerAbove,
     _count,
     paidEntryCount,
     entrantCount,
@@ -141,14 +272,16 @@ export function CrucibleHeader({
             // EdgeImage caps maxWidth at the requested width, which left a bare strip on wide screens.
             style={{ maxWidth: 'none' }}
           />
-          <EdgeMedia
-            src={backgroundImage.url}
-            name={backgroundImage.name}
-            type="image"
-            width={1600}
-            className="absolute inset-0 size-full object-contain opacity-70"
-            style={{ maxWidth: 'none' }}
-          />
+          {!bannerAbove && (
+            <EdgeMedia
+              src={backgroundImage.url}
+              name={backgroundImage.name}
+              type="image"
+              width={1600}
+              className="absolute inset-0 hidden size-full object-contain opacity-70 sm:block"
+              style={{ maxWidth: 'none' }}
+            />
+          )}
         </div>
       )}
 
@@ -185,6 +318,30 @@ export function CrucibleHeader({
           </div>
         </div>
 
+        {/* On a phone the card is full width and would hide the background cover, so the cover sits above it. */}
+        {backgroundImage && (
+          <EdgeMedia
+            src={backgroundImage.url}
+            name={backgroundImage.name}
+            type="image"
+            width={1600}
+            className={clsx(
+              '-mx-4 block w-[calc(100%+2rem)] object-cover',
+              bannerAbove
+                ? // Capped so a portrait cover doesn't push the card a screen down.
+                  'sm:mx-0 sm:max-h-[min(70vh,640px)] sm:w-full sm:rounded-xl sm:object-contain'
+                : 'sm:hidden'
+            )}
+            style={{
+              maxWidth: 'none',
+              aspectRatio:
+                backgroundImage.width && backgroundImage.height
+                  ? `${backgroundImage.width} / ${backgroundImage.height}`
+                  : '16 / 9',
+            }}
+          />
+        )}
+
         <div
           className="mb-8 max-w-2xl self-start rounded-xl border border-white/10 p-5 sm:p-8"
           style={{
@@ -220,7 +377,7 @@ export function CrucibleHeader({
                   className="[overflow-wrap:anywhere]"
                   data-testid="crucible-description"
                 >
-                  <Linkify options={descriptionLinkOptions}>{description}</Linkify>
+                  <CrucibleDescription text={description} />
                 </Text>
               </ContentClamp>
             </div>

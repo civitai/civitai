@@ -1,3 +1,4 @@
+import { ownerViewerId } from '~/server/auth/full-user-credential';
 import type { Prisma } from '@prisma/client';
 import { env } from '~/env/server';
 import type { ComponentFileType, ModelFileType } from '~/server/common/constants';
@@ -5,10 +6,10 @@ import { componentFileTypes } from '~/server/common/constants';
 import { EntityAccessPermission } from '~/server/common/enums';
 import type { BaseFileSchema, GetFilesByEntitySchema } from '~/server/schema/file.schema';
 import { getBountyEntryFilteredFiles } from '~/server/services/bountyEntry.service';
-import type { LinkedComponentSettings } from '~/server/schema/model-version.schema';
 import { getPrimaryFile } from '~/server/utils/model-helpers';
 import { ScanResultCode } from '~/shared/utils/prisma/enums';
 import { ModelUsageControl } from '~/shared/utils/prisma/enums';
+import { canViewArticle } from '~/server/services/article-read';
 import { hasFailedScan } from '~/server/utils/failed-scan';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { resolveDownloadUrl } from '~/utils/delivery-worker';
@@ -18,6 +19,7 @@ import { resolveModelFileName } from '~/utils/model-file-naming';
 import { removeEmpty } from '~/utils/object-helpers';
 import { isDefined } from '~/utils/type-guards';
 import { canViewPoiModel } from '~/server/utils/poi-model-visibility';
+import { ownerViewOrModerator } from '~/server/auth/full-user-credential';
 import { throwBadRequestError } from '~/server/utils/errorHandling';
 import { dbRead } from '../db/client';
 import { loadKyselyDb } from '~/server/db/kyselyDb.lazy';
@@ -143,10 +145,13 @@ export const getFileWithPermission = async ({
   fileId,
   userId,
   isModerator,
+  ownerView,
 }: {
   fileId: number;
   userId?: number;
   isModerator?: boolean;
+  /** The request carries the owner's view (a session or a full-scope key). */
+  ownerView: boolean;
 }) => {
   const file = await dbRead.file.findUnique({
     where: { id: fileId },
@@ -161,12 +166,23 @@ export const getFileWithPermission = async ({
         id: file.entityId,
         userId,
         isModerator,
+        ownerView,
       });
       if (!bountyEntryFiles.some((x) => x.id === fileId && !!x.url)) {
         return null;
       }
 
       return file;
+    }
+    case 'Article': {
+      const article = await dbRead.article.findUnique({
+        where: { id: file.entityId },
+        select: { availability: true, userId: true },
+      });
+      if (!article) return isModerator ? file : null;
+      return canViewArticle(article, { id: ownerViewerId(userId, ownerView), isModerator })
+        ? file
+        : null;
     }
     default:
       return file;
@@ -200,6 +216,7 @@ export const getFileForModelVersion = async ({
   fp,
   quantType,
   user,
+  poiOwnerView = true,
   noAuth,
   fileId,
   direct,
@@ -218,6 +235,8 @@ export const getFileForModelVersion = async ({
     tier?: string;
     filePreferences?: UserFilePreferences;
   };
+  /** Whether `user` reads a POI-flagged model as its owner; false for a scoped API key. */
+  poiOwnerView?: boolean;
   noAuth?: boolean;
   fileId?: number;
   /**
@@ -244,7 +263,8 @@ export const getFileForModelVersion = async ({
   if (!modelVersion) return { status: 'not-found' };
 
   // disablePoi - Disables downloads for POI resources.
-  if (!canViewPoiModel(modelVersion.model.poi, modelVersion.model.userId, user)) {
+  const poiViewer = ownerViewOrModerator(user, poiOwnerView);
+  if (!canViewPoiModel(modelVersion.model.poi, modelVersion.model.userId, poiViewer)) {
     return { status: 'not-found' };
   }
 
@@ -335,34 +355,40 @@ export const getFileForModelVersion = async ({
     // fall back to linked components (external files on other model versions)
     if (!file && type && isComponentFileType(type)) {
       const componentType = fileTypeToComponentType(type);
-      const linked = await dbRead.recommendedResource.findFirst({
-        where: {
-          sourceId: modelVersionId,
-          settings: { path: ['isLinkedComponent'], equals: true },
-        },
-        select: { resourceId: true, settings: true },
-      });
-      const settings = linked?.settings as LinkedComponentSettings | null;
-      if (linked && settings?.componentType === componentType) {
-        // Fetch the primary 'Model' file from the linked version
-        const linkedFile = await dbRead.modelFile.findFirst({
-          where: { modelVersionId: linked.resourceId, type: 'Model' },
-          select: {
-            ...downloadFileSelect,
-            modelVersion: {
-              select: { status: true, model: { select: { status: true, mode: true } } },
+      const linked = componentType
+        ? await dbRead.recommendedResource.findFirst({
+            where: {
+              sourceId: modelVersionId,
+              AND: [
+                { settings: { path: ['isLinkedComponent'], equals: true } },
+                { settings: { path: ['componentType'], equals: componentType } },
+              ],
             },
-          },
-          orderBy: { id: 'asc' },
+            select: { resourceId: true },
+          })
+        : null;
+      // The linked version is downloaded under its own gates, as a direct download of it would be;
+      // anything but a served file serves nothing here.
+      const linkedDownload = linked
+        ? await getFileForModelVersion({
+            modelVersionId: linked.resourceId,
+            type: 'Model',
+            user,
+            poiOwnerView,
+            noAuth,
+            attribution,
+            redCapable,
+          })
+        : undefined;
+      // A storage failure stays uncacheable rather than reading as a missing file.
+      if (linkedDownload?.status === 'resolve-failed') return linkedDownload;
+      if (linked && linkedDownload?.status === 'success') {
+        const linkedFile = await dbRead.modelFile.findFirst({
+          where: { id: linkedDownload.fileId, modelVersionId: linked.resourceId },
+          select: downloadFileSelect,
         });
-        // The linked file belongs to another model, which the gates above never saw.
-        const linkedRefused =
-          !!linkedFile &&
-          !isMod &&
-          (isModelDeleted(linkedFile.modelVersion) || isModelTakenDown(linkedFile.modelVersion));
-        if (linkedFile && !linkedRefused) {
-          const { modelVersion: _linkedVersion, ...linkedRow } = linkedFile;
-          file = { ...linkedRow, type: type } as FileResult;
+        if (linkedFile) {
+          file = { ...linkedFile, type: type } as FileResult;
           // Belongs to the linked version, so this version's files are not its siblings.
           versionFiles = [];
         }
@@ -463,7 +489,7 @@ export const getFileForModelVersion = async ({
       fileUrl: file.url,
       fileType: file.type,
       userId: user?.id,
-    }).catch(() => undefined);
+    });
     return { status: 'resolve-failed' };
   }
 };

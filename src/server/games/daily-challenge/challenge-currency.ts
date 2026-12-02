@@ -1,4 +1,7 @@
-import { nsfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
+import {
+  allBrowsingLevelsFlag,
+  nsfwBrowsingLevelsFlag,
+} from '~/shared/constants/browsingLevel.constants';
 import { NsfwLevel } from '~/server/common/enums';
 import { Flags } from '~/shared/utils/flags';
 import { ChallengeSource } from '~/shared/utils/prisma/enums';
@@ -66,14 +69,12 @@ export function computeNsfwEscalation(input: {
 }): NsfwEscalation {
   const cancel =
     input.isNsfw && input.source === ChallengeSource.User && input.buzzType === 'green';
+  // Rating bits only: a stored mask carrying Blocked must not pass it on to the collection gate.
+  const stored = input.allowedNsfwLevel & allBrowsingLevelsFlag;
   if (!input.isNsfw || cancel) {
-    return {
-      allowedNsfwLevel: input.allowedNsfwLevel,
-      nsfwLevel: deriveChallengeNsfwLevel(input.allowedNsfwLevel),
-      cancel,
-    };
+    return { allowedNsfwLevel: stored, nsfwLevel: deriveChallengeNsfwLevel(stored), cancel };
   }
-  const allowedNsfwLevel = input.allowedNsfwLevel | nsfwEscalationBits(input.level);
+  const allowedNsfwLevel = stored | nsfwEscalationBits(input.level);
   return {
     allowedNsfwLevel,
     nsfwLevel: deriveChallengeNsfwLevel(allowedNsfwLevel),

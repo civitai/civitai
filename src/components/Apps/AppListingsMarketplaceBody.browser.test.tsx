@@ -47,12 +47,6 @@ const mocks = vi.hoisted(() => ({
   lastArgs: null as null | Record<string, unknown>,
 }));
 
-// The grid renders AppListingCard, which calls useCurrentUser() (owner "Edit"
-// deep-link gate, added in #3392). Without a mock it hits the real
-// CivitaiSessionContext — absent in the provider stack — and throws "missing
-// CivitaiSessionContext", crashing every card render. Mock a signed-out viewer.
-vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => null }));
-
 /**
  * This suite mounts ANONYMOUSLY (the mock above), and recents are ACCOUNT-scoped
  * (#4048) with `null` — signed out — as its own bucket, not a wildcard. Seeds
@@ -67,22 +61,35 @@ const SESSION_OWNER_ID: number | null = null;
 // fails to load with 0 tests collected and no failing assertion.
 vi.mock('~/utils/trpc', async (importOriginal) => ({
   ...(await importOriginal<typeof TrpcMod>()),
-  trpc: {
-    appListings: {
-      listAvailable: {
-        useInfiniteQuery: (input: Record<string, unknown>) => {
-          mocks.lastArgs = input;
-          return {
-            data: { pages: [{ items: mocks.items, nextCursor: undefined }] },
-            isLoading: false,
-            isFetchingNextPage: false,
-            fetchNextPage: vi.fn(),
-            hasNextPage: false,
-          };
-        },
+  trpc: (await import('../../../test/trpcProxyStub')).makeTrpcProxy({
+    'appListings.listAvailable': {
+      useInfiniteQuery: (input: Record<string, unknown>) => {
+        mocks.lastArgs = input;
+        return {
+          data: { pages: [{ items: mocks.items, nextCursor: undefined }] },
+          isLoading: false,
+          isFetchingNextPage: false,
+          fetchNextPage: vi.fn(),
+          hasNextPage: false,
+        };
       },
     },
-  },
+    // The `/apps/store` test at the end of this file mounts the real layout, whose own
+    // `useAppsNavSections` reads the viewer's nav summary from here.
+    'blocks.getNavSummary': {
+      useQuery: () => ({
+        data: {
+          hasInstalls: true,
+          hasActivity: true,
+          hasSubmissions: false,
+          hasApprovedApps: false,
+          isReviewer: false,
+          hasEditableApps: false,
+          hasPendingInvites: false,
+        },
+      }),
+    },
+  }),
 }));
 
 // 🔴 THE WHOLESALE FACTORY MUST NAME **BOTH** FLAG HOOKS.
@@ -99,9 +106,12 @@ vi.mock('~/utils/trpc', async (importOriginal) => ({
 // gates exactly this rule for its own directory.
 // Both hooks must return the SAME flags: a component may call either, and which one
 // it calls is not something a test file can see.
+const flags = vi.hoisted(() => ({
+  value: { appBlocks: true, appBlocksPages: false } as Record<string, boolean>,
+}));
 vi.mock('~/providers/FeatureFlagsProvider', () => ({
-  useFeatureFlags: () => ({ appBlocks: true, appBlocksPages: false }),
-  useOptionalFeatureFlags: () => ({ appBlocks: true, appBlocksPages: false }),
+  useFeatureFlags: () => flags.value,
+  useOptionalFeatureFlags: () => flags.value,
 }));
 
 // The filters now live in the shared `AdaptiveFiltersDropdown`, which pulls in two
@@ -114,7 +124,6 @@ vi.mock('~/providers/FeatureFlagsProvider', () => ({
 // below fails by burning its timeout. `isClient: true` = post-hydration (so the count
 // badge renders); `mobile: false` = the desktop popover path. The mobile drawer path
 // and the pre-hydration path get their own files.
-vi.mock('~/providers/IsClientProvider', () => ({ useIsClient: () => true }));
 // Spread the real module so newly added exports (e.g. useIsMobileDevice) keep resolving —
 // a hand-listed mock breaks COLLECTION the moment the app chrome imports a new name from it.
 vi.mock('~/hooks/useIsMobile', async (importOriginal) => ({
@@ -172,6 +181,7 @@ beforeEach(() => {
   // A FRESH object each test: `useZodRouteParams` memoises on the `query`
   // reference, so mutating the previous object in place would be invisible.
   router.query = {};
+  flags.value = { appBlocks: true, appBlocksPages: false };
   vi.mocked(router.replace).mockClear();
   clearRecentlyOpenedApps();
 });
@@ -383,6 +393,33 @@ describe('AppListingsMarketplaceBody', () => {
     expect(page.getByText('Bravo App').elements()).toHaveLength(0);
   });
 
+  test("with pageSearch the header bar is the store's search: no box of its own, the query still filters", async () => {
+    const pathname = router.pathname;
+    router.pathname = '/apps/store';
+    flags.value = { ...flags.value, pageSearch: true };
+    router.query = { query: 'Alpha' };
+    try {
+      renderWithProviders(<StoreWithControls />);
+      await expect.element(page.getByText('Alpha App')).toBeInTheDocument();
+      expect(page.getByLabelText('Search').elements()).toHaveLength(0);
+      expect(page.getByText('Bravo App').elements()).toHaveLength(0);
+    } finally {
+      router.pathname = pathname;
+    }
+  });
+
+  test('a page sharing the store body that the header does not search keeps its box', async () => {
+    const pathname = router.pathname;
+    router.pathname = '/apps/store-preview';
+    flags.value = { ...flags.value, pageSearch: true };
+    try {
+      renderWithProviders(<StoreWithControls />);
+      await expect.element(page.getByLabelText('Search')).toBeInTheDocument();
+    } finally {
+      router.pathname = pathname;
+    }
+  });
+
   test('sorting writes the sort param', async () => {
     renderWithProviders(<StoreWithControls />);
     await userEvent.click(page.getByRole('button', { name: 'Most popular' }));
@@ -467,5 +504,60 @@ describe('AppListingsMarketplaceBody', () => {
     expect(page.getByTestId('apps-recent-rail').elements()).toHaveLength(0);
     expect(page.getByText('Recently opened').elements()).toHaveLength(0);
     expect(page.getByText('Gen Matrix').elements()).toHaveLength(0);
+  });
+});
+
+/**
+ * 🔴 `/apps/store` NAMES ITSELF ONCE ON A PHONE. The page passes "App Marketplace" as the layout's
+ * title, which is the section switcher ("App Marketplace ▾"), and the body carries no heading of
+ * its own, so no second label sits under it. Rendered as the page composes them (the layout with
+ * that title and the store's rail footer, around this body), under a signed-in session; the page
+ * module itself is not mounted (its server half does not load in a browser). Counted by what a
+ * viewer SEES: visible headings and visible switcher triggers that name the
+ * marketplace.
+ */
+describe('/apps/store at 390px', () => {
+  test('🔴 the marketplace label appears once, and it is the section switcher', async () => {
+    const { AppsPageLayout } = await import('~/components/Apps/AppsPageLayout');
+    const { AppsFeedbackNotice } = await import('~/components/Apps/AppsFeedbackNotice');
+    const { FixedSessionProvider } = await import(
+      '~/components/CivitaiWrapped/CivitaiSessionProvider'
+    );
+    const { IsClientProvider } = await import('~/providers/IsClientProvider');
+    await page.viewport(390, 844);
+    (useRouter() as unknown as { pathname: string }).pathname = '/apps/store';
+    renderWithProviders(
+      <FixedSessionProvider user={{ id: 7, username: 'viewer' }}>
+        <IsClientProvider>
+          <FiltersProvider>
+            <AppsPageLayout
+              title="App Marketplace"
+              railFooter={({ collapsed }) => <AppsFeedbackNotice collapsed={collapsed} />}
+            >
+              <AppListingsMarketplaceBody />
+            </AppsPageLayout>
+          </FiltersProvider>
+        </IsClientProvider>
+      </FixedSessionProvider>
+    );
+    // The layout's real section hook gave this viewer a rail (so the title IS a switcher).
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-apps-chrome="rail"]')).not.toBeNull()
+    );
+    // Positive control: the store body rendered its cards.
+    await expect.element(page.getByText('Alpha App')).toBeInTheDocument();
+    const visible = (el: Element) =>
+      (el as HTMLElement).offsetParent !== null && getComputedStyle(el).display !== 'none';
+    const labels = [
+      ...document.querySelectorAll('h1, h2, h3, [data-apps-chrome="sections-trigger"]'),
+    ].filter((el) => /Marketplace/.test(el.textContent ?? '') && visible(el));
+    // A heading wrapping its own trigger is one label, not two.
+    const distinct = labels.filter((el) => !labels.some((o) => o !== el && o.contains(el)));
+    expect(distinct.map((el) => el.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
+      'App Marketplace – App sections',
+    ]);
+    await expect
+      .element(page.getByRole('button', { name: 'App Marketplace – App sections' }))
+      .toBeInTheDocument();
   });
 });

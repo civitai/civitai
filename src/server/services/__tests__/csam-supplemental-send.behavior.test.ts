@@ -219,6 +219,10 @@ const sentTip = () => submitReport.mock.calls[0]?.[0];
 
 describe('a supplemental image report', () => {
   it('refers to every earlier report on the user', async () => {
+    dbMock.dbRead.csamReport.findMany.mockResolvedValue([
+      { reportId: 900 },
+      { reportId: 905 },
+    ] as never);
     await view(501);
     await view(502);
 
@@ -228,14 +232,17 @@ describe('a supplemental image report', () => {
   });
 
   it.each([
-    [0, 'A Civitai reviewer confirmed the attached image(s).'],
+    [
+      0,
+      "A Civitai reviewer confirmed the reported image(s). Where a file is reported as not viewed, Civitai can't confirm that it is identical to the copy the reviewer saw.",
+    ],
     [
       1,
-      'A Civitai reviewer confirmed the attached image(s). The account has 1 further image that was flagged for review and not individually reviewed. It is preserved and available in response to legal process.',
+      "A Civitai reviewer confirmed the reported image(s). Where a file is reported as not viewed, Civitai can't confirm that it is identical to the copy the reviewer saw. The account has 1 further image that was flagged for review and not individually reviewed. It is preserved and available in response to legal process.",
     ],
     [
       7,
-      'A Civitai reviewer confirmed the attached image(s). The account has 7 further images that were flagged for review and not individually reviewed. They are preserved and available in response to legal process.',
+      "A Civitai reviewer confirmed the reported image(s). Where a file is reported as not viewed, Civitai can't confirm that it is identical to the copy the reviewer saw. The account has 7 further images that were flagged for review and not individually reviewed. They are preserved and available in response to legal process.",
     ],
   ])('tells NCMEC about %i unreviewed image(s) in exactly the agreed words', async (n, text) => {
     await view(501);
@@ -259,7 +266,7 @@ describe('a supplemental image report', () => {
     await processCsamReport(supplementalReport([501, 502, 503], []));
 
     expect(sentTip().additionalInfo).toBe(
-      'A Civitai reviewer confirmed the attached image(s).\n1 file(s) named in this report are no longer stored and are not included.'
+      "A Civitai reviewer confirmed the reported image(s). Where a file is reported as not viewed, Civitai can't confirm that it is identical to the copy the reviewer saw.\n1 file(s) named in this report are no longer stored and are not included."
     );
   });
 
@@ -273,7 +280,8 @@ describe('a supplemental image report', () => {
     expect(lines('supplemental-unviewed')).toHaveLength(1);
   });
 
-  it('leaves an ordinary report as it was: no earlier reports and no added text', async () => {
+  it('leaves an ordinary report on a user with no earlier report as it was', async () => {
+    dbMock.dbRead.csamReport.findMany.mockResolvedValue([]);
     await view(501);
 
     await processCsamReport(imageReport([501, 502]));

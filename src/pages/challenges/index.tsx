@@ -3,6 +3,7 @@ import { Stack, Title, Group, Button, SegmentedControl } from '@mantine/core';
 import { IconTrophy, IconUsers, IconArrowLeft } from '@tabler/icons-react';
 import Link from 'next/link';
 import { useRouter } from 'next/router';
+import { Announcements } from '~/components/Announcements/Announcements';
 import { FeedLayout } from '~/components/AppLayout/FeedLayout';
 import { NotFound } from '~/components/AppLayout/NotFound';
 import { Page } from '~/components/AppLayout/Page';
@@ -24,6 +25,7 @@ import type { GetInfiniteChallengesInput } from '~/server/schema/challenge.schem
 import { ChallengeSource, ChallengeStatus } from '~/shared/utils/prisma/enums';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { useFeedSearchQuery } from '~/components/Filters/FeedSearchInput';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import styles from './index.module.css';
 
@@ -73,6 +75,7 @@ const myStatusFilters: Record<MyChallengeStatus, Partial<GetInfiniteChallengesIn
 
 function ChallengesPage() {
   const router = useRouter();
+  const searchQuery = useFeedSearchQuery();
   const currentUser = useCurrentUser();
   const features = useFeatureFlags();
   const canCreateChallenge =
@@ -233,6 +236,8 @@ function ChallengesPage() {
                   includeEnded,
                   excludeEventChallenges: true,
                   participation,
+                  // Off, the feed has no search box, so a stray ?query= must not filter it.
+                  query: features.semanticChallengeSearch ? searchQuery : undefined,
                 }}
               />
             </Stack>
@@ -243,4 +248,7 @@ function ChallengesPage() {
   );
 }
 
-export default Page(ChallengesPage, { InnerLayout: FeedLayout, announcements: true });
+export default Page(ChallengesPage, {
+  InnerLayout: FeedLayout,
+  announcements: <Announcements className="mb-3" />,
+});

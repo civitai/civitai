@@ -22,18 +22,17 @@ import { CurrencyBadge } from '~/components/Currency/CurrencyBadge';
 import { CurrencyIcon } from '~/components/Currency/CurrencyIcon';
 import { ModelVersionMultiSelect } from '~/components/Challenge/ModelVersionMultiSelect';
 import { ContentRatingSelect } from '~/components/Challenge/ContentRatingSelect';
-import {
-  Form,
-  InputDateTimePicker,
-  InputNumber,
-  InputRTE,
-  InputSegmentedControl,
-  InputSelect,
-  InputSimpleImageUpload,
-  InputText,
-  InputTextArea,
-  useForm,
-} from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputDateTimePicker } from '~/libs/form/inputs/InputDateTimePicker';
+import { InputNumber } from '~/libs/form/inputs/InputNumber';
+import { InputRTE } from '~/libs/form/inputs/InputRTE';
+import { InputSegmentedControl } from '~/libs/form/inputs/InputSegmentedControl';
+import { InputSelect } from '~/libs/form/inputs/InputSelect';
+import { InputSimpleImageUpload } from '~/libs/form/inputs/InputSimpleImageUpload';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { InputTextArea } from '~/libs/form/inputs/InputTextArea';
+import { useForm } from '~/libs/form/hooks/useForm';
+import { MatureRestrictedBadge } from '~/components/Image/MatureRestrictedBadge/MatureRestrictedBadge';
 import { withController } from '~/libs/form/hoc/withController';
 import { toDisplayUTC, fromDisplayUTC } from '~/utils/date-helpers';
 import { trpc } from '~/utils/trpc';
@@ -49,6 +48,7 @@ import {
 import {
   challengeJudgingCategoryInputSchema,
   challengeJudgingCategoriesInputSchema,
+  formAllowedNsfwLevel,
   upsertChallengeBaseSchema,
   type ChallengeJudgingCategoryInput,
   type Prize,
@@ -80,6 +80,23 @@ import {
 const InputModelVersionMultiSelect = withController(ModelVersionMultiSelect);
 const InputContentRatingSelect = withController(ContentRatingSelect);
 
+// The `{ error }` on the object (not just the refine) is what surfaces the message when the
+// field is `undefined`: an undefined object fails the object check before `.refine()` runs. A
+// cover the editor may not see comes with its id and no url; saving keeps it.
+export const challengeCoverImageSchema = z
+  .object(
+    {
+      id: z.number().optional(),
+      url: z.string(),
+      restricted: z.boolean().optional(),
+      hash: z.string().nullish(),
+      width: z.number().nullish(),
+      height: z.number().nullish(),
+    },
+    { error: 'Cover image is required' }
+  )
+  .refine((val) => !!val.url || val.id != null, { error: 'Cover image is required' });
+
 // Form schema - extends server schema with flattened prize fields for UI
 // judgeId is overridden to string|null because Mantine Select uses string values
 // Note: cannot use .refine() here because useForm casts schema to ZodObject to access .shape
@@ -96,20 +113,7 @@ const schema = upsertChallengeBaseSchema
     themeElements: z.string().optional(),
     judgeId: z.string().nullish().default('1'),
     eventId: z.string().nullish().default(null),
-    // The `{ error }` on the object (not just the refine) is what surfaces the message when the
-    // field is `undefined` — an undefined object fails the object check before `.refine()` runs.
-    coverImage: z
-      .object(
-        {
-          id: z.number().optional(),
-          url: z.string(),
-          hash: z.string().nullish(),
-          width: z.number().nullish(),
-          height: z.number().nullish(),
-        },
-        { error: 'Cover image is required' }
-      )
-      .refine((val) => !!val.url, { error: 'Cover image is required' }),
+    coverImage: challengeCoverImageSchema,
     prize1Buzz: z.number().min(0).default(5000),
     prize2Buzz: z.number().min(0).default(2500),
     prize3Buzz: z.number().min(0).default(1000),
@@ -126,7 +130,12 @@ const schema = upsertChallengeBaseSchema
     // `shouldUnregister` drops the unmounted field — a required z.date() would fail user submits.
     visibleAt: z.date().optional(),
     // User-variant-only fields (unused by the moderator submit path)
-    entryFee: z.number().int().min(CHALLENGE_MIN_ENTRY_FEE).max(CHALLENGE_MAX_ENTRY_FEE).default(CHALLENGE_MIN_ENTRY_FEE),
+    entryFee: z
+      .number()
+      .int()
+      .min(CHALLENGE_MIN_ENTRY_FEE)
+      .max(CHALLENGE_MAX_ENTRY_FEE)
+      .default(CHALLENGE_MIN_ENTRY_FEE),
     initialPrizeBuzz: z.number().int().min(0).max(CHALLENGE_MAX_INITIAL_PRIZE).default(0),
     maxParticipants: z.number().int().min(1).max(100_000).optional(),
     buzzType: z.enum(['green', 'yellow']).default('yellow'),
@@ -141,7 +150,7 @@ type ChallengeForEdit = {
   description: string | null;
   theme: string | null;
   invitation: string | null;
-  coverImage: { id: number; url: string } | null;
+  coverImage: { id: number; url: string; restricted?: boolean } | null;
   modelVersionIds: number[];
   nsfwLevel: number;
   allowedNsfwLevel: number;
@@ -206,7 +215,10 @@ export function resolveModJudgingCategoriesSubmission(
   if (!customizeCategories) return { success: true, data: null };
   const result = challengeJudgingCategoriesInputSchema.safeParse(categories);
   if (!result.success) {
-    return { success: false, message: result.error.issues[0]?.message ?? 'Invalid judging categories' };
+    return {
+      success: false,
+      message: result.error.issues[0]?.message ?? 'Invalid judging categories',
+    };
   }
   return { success: true, data: result.data };
 }
@@ -296,7 +308,10 @@ export function ChallengeUpsertForm({ challenge, variant = 'moderator' }: Props)
       coverImage: challenge?.coverImage ?? undefined,
       modelVersionIds: challenge?.modelVersionIds ?? [],
       nsfwLevel: challenge?.nsfwLevel ?? 1,
-      allowedNsfwLevel: challenge?.allowedNsfwLevel ?? sfwBrowsingLevelsFlag,
+      allowedNsfwLevel:
+        challenge?.allowedNsfwLevel != null
+          ? formAllowedNsfwLevel(challenge.allowedNsfwLevel, challenge.status)
+          : sfwBrowsingLevelsFlag,
       buzzType: challenge?.buzzType ?? (domainBuzzType === 'green' ? 'green' : 'yellow'),
       judgeId: challenge?.judgeId ? String(challenge.judgeId) : isUser ? '' : '1',
       eventId: challenge?.eventId ? String(challenge.eventId) : null,
@@ -363,7 +378,10 @@ export function ChallengeUpsertForm({ challenge, variant = 'moderator' }: Props)
       await router.push(`/challenges/${result.id}`);
     },
     onError: (error) => {
-      showErrorNotification({ title: 'Unable to create challenge', error: new Error(error.message) });
+      showErrorNotification({
+        title: 'Unable to create challenge',
+        error: new Error(error.message),
+      });
     },
   });
 
@@ -446,11 +464,15 @@ export function ChallengeUpsertForm({ challenge, variant = 'moderator' }: Props)
         return;
       }
 
-      const categoriesResult = challengeJudgingCategoriesInputSchema.safeParse(data.judgingCategories);
+      const categoriesResult = challengeJudgingCategoriesInputSchema.safeParse(
+        data.judgingCategories
+      );
       if (!categoriesResult.success) {
         showErrorNotification({
           title: 'Invalid judging categories',
-          error: new Error(categoriesResult.error.issues[0]?.message ?? 'Invalid judging categories'),
+          error: new Error(
+            categoriesResult.error.issues[0]?.message ?? 'Invalid judging categories'
+          ),
         });
         return;
       }
@@ -601,6 +623,7 @@ export function ChallengeUpsertForm({ challenge, variant = 'moderator' }: Props)
   // User-variant feed-visibility preview (start - 7d). The watched value is in the active schedule
   // tz, so resolve to the real instant for the future check and re-apply the tz for the label.
   const startsAtWatch = form.watch('startsAt');
+  const coverImageWatch = form.watch('coverImage');
   const visibleAtPreview =
     isUser && startsAtWatch ? getUserChallengeVisibleAt(fromScheduleDisplay(startsAtWatch)) : null;
   const visibleAtInFuture = !!visibleAtPreview && visibleAtPreview.getTime() > Date.now();
@@ -702,6 +725,7 @@ export function ChallengeUpsertForm({ challenge, variant = 'moderator' }: Props)
                   withNsfwLevel={false}
                   disabled={isReadOnly}
                 />
+                <MatureRestrictedBadge restricted={coverImageWatch?.restricted} mt="xs" />
               </div>
             </div>
 
@@ -723,7 +747,7 @@ export function ChallengeUpsertForm({ challenge, variant = 'moderator' }: Props)
           <InputModelVersionMultiSelect
             name="modelVersionIds"
             label="Eligible Models"
-            description="Specify which models are allowed for this challenge. Entries must use at least one of the selected models (OR condition, not all). Leave empty to allow any model."
+            description="Specify which models are allowed for this challenge. Entries must use at least one of the selected models (OR condition, not all), and the entry's checkpoint must be able to run it. Leave empty to allow any model."
             disabled={isActive || isReadOnly}
           />
         </Paper>
@@ -887,7 +911,7 @@ export function ChallengeUpsertForm({ challenge, variant = 'moderator' }: Props)
                 </SimpleGrid>
                 <Divider label="Prize split (must total 100%)" />
                 <SimpleGrid cols={3}>
-                  <InputNumber 
+                  <InputNumber
                     name="dist1"
                     label="1st Place %"
                     min={1}
@@ -927,167 +951,180 @@ export function ChallengeUpsertForm({ challenge, variant = 'moderator' }: Props)
 
             {!isUser && (
               <>
-            <Group justify="space-between" wrap="wrap">
-              <Title order={4}>Prizes</Title>
-              <CurrencyBadge
-                currency={Currency.BUZZ}
-                type={selectedBuzzType}
-                unitAmount={totalPrizePool}
-                size="lg"
-              />
-            </Group>
-
-            {/* Prize Mode Toggle */}
-            <InputSegmentedControl
-              name="prizeMode"
-              data={[
-                { label: 'Fixed Prizes', value: PrizeMode.Fixed },
-                { label: 'Dynamic Pool', value: PrizeMode.Dynamic },
-              ]}
-              disabled={isActive || isReadOnly}
-            />
-
-            <div className={prizeMode === PrizeMode.Fixed ? '' : 'hidden'}>
-              <SimpleGrid cols={{ base: 1, xs: 3 }}>
-                <InputNumber
-                  name="prize1Buzz"
-                  label="1st Place"
-                  leftSection={<CurrencyIcon currency="BUZZ" type={selectedBuzzType} size={16} />}
-                  currency={Currency.BUZZ}
-                  min={0}
-                  step={100}
-                  disabled={isReadOnly}
-                />
-                <InputNumber
-                  name="prize2Buzz"
-                  label="2nd Place"
-                  leftSection={<CurrencyIcon currency="BUZZ" type={selectedBuzzType} size={16} />}
-                  currency={Currency.BUZZ}
-                  min={0}
-                  step={100}
-                  disabled={isReadOnly}
-                />
-                <InputNumber
-                  name="prize3Buzz"
-                  label="3rd Place"
-                  leftSection={<CurrencyIcon currency="BUZZ" type={selectedBuzzType} size={16} />}
-                  currency={Currency.BUZZ}
-                  min={0}
-                  step={100}
-                  disabled={isReadOnly}
-                />
-              </SimpleGrid>
-            </div>
-
-            <div className={prizeMode === PrizeMode.Dynamic ? '' : 'hidden'}>
-              <Stack gap="md">
-                {/* Base Prize Pool */}
-                <InputNumber
-                  name="basePrizePool"
-                  label="Base Prize Pool"
-                  leftSection={<CurrencyIcon currency="BUZZ" type={selectedBuzzType} size={16} />}
-                  currency={Currency.BUZZ}
-                  min={0}
-                  step={100}
-                  disabled={isActive || isReadOnly}
-                />
-
-                {/* Growth Rule */}
-                <SimpleGrid cols={{ base: 1, sm: 2 }}>
-                  <InputNumber
-                    name="buzzPerAction"
-                    label="Buzz Per Trigger"
-                    leftSection={<CurrencyIcon currency="BUZZ" type={selectedBuzzType} size={16} />}
+                <Group justify="space-between" wrap="wrap">
+                  <Title order={4}>Prizes</Title>
+                  <CurrencyBadge
                     currency={Currency.BUZZ}
-                    min={0}
-                    step={1}
-                    disabled={isActive || isReadOnly}
+                    type={selectedBuzzType}
+                    unitAmount={totalPrizePool}
+                    size="lg"
                   />
-                  <InputSelect
-                    name="poolTrigger"
-                    label="Growth Trigger"
-                    data={[
-                      { value: PoolTrigger.Entry, label: 'Per Entry' },
-                      { value: PoolTrigger.User, label: 'Per Unique User' },
-                    ]}
-                    disabled={isActive || isReadOnly}
-                  />
-                </SimpleGrid>
+                </Group>
 
-                {/* Pool Cap */}
-                <InputNumber
-                  name="maxPrizePool"
-                  label="Max Prize Pool (optional)"
-                  description="Leave empty for unlimited growth"
-                  leftSection={<CurrencyIcon currency="BUZZ" type={selectedBuzzType} size={16} />}
-                  currency={Currency.BUZZ}
-                  min={0}
-                  step={100}
+                {/* Prize Mode Toggle */}
+                <InputSegmentedControl
+                  name="prizeMode"
+                  data={[
+                    { label: 'Fixed Prizes', value: PrizeMode.Fixed },
+                    { label: 'Dynamic Pool', value: PrizeMode.Dynamic },
+                  ]}
                   disabled={isActive || isReadOnly}
                 />
 
-                {/* Distribution */}
-                <SimpleGrid cols={3}>
-                  <InputNumber
-                    name="dist1"
-                    label="1st Place %"
-                    min={1}
-                    max={100}
-                    allowNegative={false}
-                    clampBehavior="blur"
-                    disabled={isActive || isReadOnly}
-                  />
-                  <InputNumber
-                    name="dist2"
-                    label="2nd Place %"
-                    min={1}
-                    max={100}
-                    allowNegative={false}
-                    clampBehavior="blur"
-                    disabled={isActive || isReadOnly}
-                  />
-                  <InputNumber
-                    name="dist3"
-                    label="3rd Place %"
-                    min={1}
-                    max={100}
-                    allowNegative={false}
-                    clampBehavior="blur"
-                    disabled={isActive || isReadOnly}
-                  />
-                </SimpleGrid>
-                <Group gap="md" wrap="wrap">
-                  <Text size="sm" c={totalPct === 100 ? 'teal' : 'red'}>
-                    {dist1 || 0} + {dist2 || 0} + {dist3 || 0} = {totalPct}%
-                    {totalPct === 100 ? ' \u2713' : ' (must equal 100%)'}
-                  </Text>
-                  {totalPct === 100 && dynamicDisplayPool > 0 && (
-                    <Text size="sm" c="dimmed">
-                      1st: {Math.floor((dynamicDisplayPool * (dist1 || 0)) / 100).toLocaleString()}
-                      {' / '}2nd:{' '}
-                      {Math.floor((dynamicDisplayPool * (dist2 || 0)) / 100).toLocaleString()}
-                      {' / '}3rd:{' '}
-                      {Math.floor((dynamicDisplayPool * (dist3 || 0)) / 100).toLocaleString()}
-                      {' buzz'}
-                    </Text>
-                  )}
-                </Group>
-              </Stack>
-            </div>
+                <div className={prizeMode === PrizeMode.Fixed ? '' : 'hidden'}>
+                  <SimpleGrid cols={{ base: 1, xs: 3 }}>
+                    <InputNumber
+                      name="prize1Buzz"
+                      label="1st Place"
+                      leftSection={
+                        <CurrencyIcon currency="BUZZ" type={selectedBuzzType} size={16} />
+                      }
+                      currency={Currency.BUZZ}
+                      min={0}
+                      step={100}
+                      disabled={isReadOnly}
+                    />
+                    <InputNumber
+                      name="prize2Buzz"
+                      label="2nd Place"
+                      leftSection={
+                        <CurrencyIcon currency="BUZZ" type={selectedBuzzType} size={16} />
+                      }
+                      currency={Currency.BUZZ}
+                      min={0}
+                      step={100}
+                      disabled={isReadOnly}
+                    />
+                    <InputNumber
+                      name="prize3Buzz"
+                      label="3rd Place"
+                      leftSection={
+                        <CurrencyIcon currency="BUZZ" type={selectedBuzzType} size={16} />
+                      }
+                      currency={Currency.BUZZ}
+                      min={0}
+                      step={100}
+                      disabled={isReadOnly}
+                    />
+                  </SimpleGrid>
+                </div>
 
-            <Divider />
+                <div className={prizeMode === PrizeMode.Dynamic ? '' : 'hidden'}>
+                  <Stack gap="md">
+                    {/* Base Prize Pool */}
+                    <InputNumber
+                      name="basePrizePool"
+                      label="Base Prize Pool"
+                      leftSection={
+                        <CurrencyIcon currency="BUZZ" type={selectedBuzzType} size={16} />
+                      }
+                      currency={Currency.BUZZ}
+                      min={0}
+                      step={100}
+                      disabled={isActive || isReadOnly}
+                    />
 
-            {/* Participation Prize - both modes */}
-            <InputNumber
-              name="entryPrizeBuzz"
-              label="Participation Prize (per valid entry)"
-              description="Optional buzz reward for all valid entries"
-              leftSection={<CurrencyIcon currency="BUZZ" type="blue" size={16} />}
-              currency={Currency.BUZZ}
-              min={0}
-              step={10}
-              disabled={isReadOnly}
-            />
+                    {/* Growth Rule */}
+                    <SimpleGrid cols={{ base: 1, sm: 2 }}>
+                      <InputNumber
+                        name="buzzPerAction"
+                        label="Buzz Per Trigger"
+                        leftSection={
+                          <CurrencyIcon currency="BUZZ" type={selectedBuzzType} size={16} />
+                        }
+                        currency={Currency.BUZZ}
+                        min={0}
+                        step={1}
+                        disabled={isActive || isReadOnly}
+                      />
+                      <InputSelect
+                        name="poolTrigger"
+                        label="Growth Trigger"
+                        data={[
+                          { value: PoolTrigger.Entry, label: 'Per Entry' },
+                          { value: PoolTrigger.User, label: 'Per Unique User' },
+                        ]}
+                        disabled={isActive || isReadOnly}
+                      />
+                    </SimpleGrid>
+
+                    {/* Pool Cap */}
+                    <InputNumber
+                      name="maxPrizePool"
+                      label="Max Prize Pool (optional)"
+                      description="Leave empty for unlimited growth"
+                      leftSection={
+                        <CurrencyIcon currency="BUZZ" type={selectedBuzzType} size={16} />
+                      }
+                      currency={Currency.BUZZ}
+                      min={0}
+                      step={100}
+                      disabled={isActive || isReadOnly}
+                    />
+
+                    {/* Distribution */}
+                    <SimpleGrid cols={3}>
+                      <InputNumber
+                        name="dist1"
+                        label="1st Place %"
+                        min={1}
+                        max={100}
+                        allowNegative={false}
+                        clampBehavior="blur"
+                        disabled={isActive || isReadOnly}
+                      />
+                      <InputNumber
+                        name="dist2"
+                        label="2nd Place %"
+                        min={1}
+                        max={100}
+                        allowNegative={false}
+                        clampBehavior="blur"
+                        disabled={isActive || isReadOnly}
+                      />
+                      <InputNumber
+                        name="dist3"
+                        label="3rd Place %"
+                        min={1}
+                        max={100}
+                        allowNegative={false}
+                        clampBehavior="blur"
+                        disabled={isActive || isReadOnly}
+                      />
+                    </SimpleGrid>
+                    <Group gap="md" wrap="wrap">
+                      <Text size="sm" c={totalPct === 100 ? 'teal' : 'red'}>
+                        {dist1 || 0} + {dist2 || 0} + {dist3 || 0} = {totalPct}%
+                        {totalPct === 100 ? ' \u2713' : ' (must equal 100%)'}
+                      </Text>
+                      {totalPct === 100 && dynamicDisplayPool > 0 && (
+                        <Text size="sm" c="dimmed">
+                          1st:{' '}
+                          {Math.floor((dynamicDisplayPool * (dist1 || 0)) / 100).toLocaleString()}
+                          {' / '}2nd:{' '}
+                          {Math.floor((dynamicDisplayPool * (dist2 || 0)) / 100).toLocaleString()}
+                          {' / '}3rd:{' '}
+                          {Math.floor((dynamicDisplayPool * (dist3 || 0)) / 100).toLocaleString()}
+                          {' buzz'}
+                        </Text>
+                      )}
+                    </Group>
+                  </Stack>
+                </div>
+
+                <Divider />
+
+                {/* Participation Prize - both modes */}
+                <InputNumber
+                  name="entryPrizeBuzz"
+                  label="Participation Prize (per valid entry)"
+                  description="Optional buzz reward for all valid entries"
+                  leftSection={<CurrencyIcon currency="BUZZ" type="blue" size={16} />}
+                  currency={Currency.BUZZ}
+                  min={0}
+                  step={10}
+                  disabled={isReadOnly}
+                />
               </>
             )}
           </Stack>
@@ -1238,9 +1275,7 @@ export function ChallengeUpsertForm({ challenge, variant = 'moderator' }: Props)
                   label="Customize judging categories"
                   description="Replace the default scoring rubric with your own weighted categories."
                   checked={customizeCategories}
-                  onChange={(event) =>
-                    handleCustomizeCategoriesChange(event.currentTarget.checked)
-                  }
+                  onChange={(event) => handleCustomizeCategoriesChange(event.currentTarget.checked)}
                   disabled={isActive || isReadOnly}
                 />
                 {customizeCategories ? (
@@ -1263,8 +1298,8 @@ export function ChallengeUpsertForm({ challenge, variant = 'moderator' }: Props)
                 <Divider label="Categories" />
                 <Text size="sm" c="dimmed">
                   These categories and how they&apos;re scored are shown publicly so entrants know
-                  exactly how they&apos;ll be judged. The defaults below are a sensible starting point
-                  — adjust or replace them however you like (weights must total 100%).
+                  exactly how they&apos;ll be judged. The defaults below are a sensible starting
+                  point — adjust or replace them however you like (weights must total 100%).
                 </Text>
                 <CategoryWeights disabled={isActive || isReadOnly} />
               </>
@@ -1325,7 +1360,11 @@ export function ChallengeUpsertForm({ challenge, variant = 'moderator' }: Props)
           </Button>
           <Button
             type="submit"
-            loading={form.formState.isSubmitting || upsertMutation.isPending || upsertUserMutation.isPending}
+            loading={
+              form.formState.isSubmitting ||
+              upsertMutation.isPending ||
+              upsertUserMutation.isPending
+            }
             disabled={isReadOnly}
             fullWidth
             className="sm:w-auto"

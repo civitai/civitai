@@ -5,11 +5,14 @@ import {
   takeDownCrucibleHandler,
   withdrawCrucibleEntryHandler,
   updateCrucibleHandler,
+  setCrucibleStartingImagesHandler,
+  getCrucibleStartingImagesHandler,
   checkEntryEligibilityHandler,
   getCreateEligibilityHandler,
   getJudgeEligibilityHandler,
   createCrucibleHandler,
   createEntryPostHandler,
+  dismissJudgingPairHandler,
   getCrucibleByIdHandler,
   getCrucibleEntriesHandler,
   getFeaturedCrucibleHandler,
@@ -39,6 +42,8 @@ import {
   takeDownCrucibleSchema,
   withdrawCrucibleEntrySchema,
   updateCrucibleSchema,
+  setCrucibleStartingImagesSchema,
+  getCrucibleStartingImagesSchema,
   createCrucibleInputSchema,
   getCrucibleByIdSchema,
   getCrucibleRequiredModelsSchema,
@@ -56,6 +61,7 @@ import {
   submitEntrySchema,
   submitVoteSchema,
   toggleCrucibleFollowSchema,
+  dismissJudgingPairSchema,
 } from '~/server/schema/crucible.schema';
 import { getFollowedCrucibleIds } from '~/server/services/crucible-engagement.service';
 import { getCrucibleEventTags, setCrucibleEventTags } from '~/server/services/crucible.service';
@@ -83,6 +89,11 @@ export const crucibleRouter = router({
     .use(isFlagProtected('crucible'))
     .input(getCrucibleEntriesSchema)
     .query(getCrucibleEntriesHandler),
+
+  getStartingImages: publicProcedure
+    .use(isFlagProtected('crucible'))
+    .input(getCrucibleStartingImagesSchema)
+    .query(getCrucibleStartingImagesHandler),
 
   getRequiredModels: publicProcedure
     .use(isFlagProtected('crucible'))
@@ -147,6 +158,12 @@ export const crucibleRouter = router({
     .input(submitVoteSchema)
     .mutation(submitVoteHandler),
 
+  dismissJudgingPair: guardedProcedure
+    .use(isFlagProtected('crucible'))
+    .use(rateLimit({ limit: 60, period: 60 }))
+    .input(dismissJudgingPairSchema)
+    .mutation(dismissJudgingPairHandler),
+
   cancel: guardedProcedure
     .use(isFlagProtected('crucible'))
     .input(cancelCrucibleSchema)
@@ -176,6 +193,12 @@ export const crucibleRouter = router({
     .use(isFlagProtected('crucible'))
     .input(updateCrucibleSchema)
     .mutation(updateCrucibleHandler),
+
+  setStartingImages: guardedProcedure
+    .use(isFlagProtected('crucible'))
+    .use(isFlagProtected('crucibleStartingImages'))
+    .input(setCrucibleStartingImagesSchema)
+    .mutation(setCrucibleStartingImagesHandler),
 
   getUserStats: guardedProcedure
     .use(isFlagProtected('crucible'))

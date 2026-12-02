@@ -24,8 +24,7 @@ import { MembershipGiftStatus, PaymentProvider } from '~/shared/utils/prisma/enu
 
 const baseUrl = getBaseUrl('green'); // Stripe lives in civitai green
 
-const log = (data: MixedObject) =>
-  logToAxiom({ name: 'membership-gift', ...data }, 'webhooks').catch(() => null);
+const log = (data: MixedObject) => logToAxiom({ name: 'membership-gift', ...data }, 'webhooks');
 
 // Stripe subscription statuses that mean the row is dead and a fresh gift sub can be created.
 const TERMINAL_STATUSES = ['canceled', 'incomplete_expired'];
@@ -479,6 +478,14 @@ export async function acceptMembershipGift({ giftId, userId }: { giftId: string;
   if (live && subscription.product.provider !== PaymentProvider.Stripe)
     throw throwBadRequestError('This membership is not managed by Stripe');
 
+  // Claimed before the tier switch: a moderator's revoke of a comp only matches an unclaimed gift,
+  // so the two cannot both win and leave the holder on a higher tier with no gift behind it.
+  const { count: claimed } = await dbWrite.membershipGift.updateMany({
+    where: { id: gift.id, status: MembershipGiftStatus.Fulfilled },
+    data: { acceptedAt: gift.acceptedAt ?? new Date() },
+  });
+  if (claimed === 0) throw throwBadRequestError('This gift is not available to accept');
+
   // Moving the holder UP to the gifted tier is the one thing acceptance itself does, and it
   // happens once rather than per month. proration_behavior 'none' means Stripe raises no
   // invoice for the change. The price they paid before is kept so they go back to it once the
@@ -514,7 +521,7 @@ export async function acceptMembershipGift({ giftId, userId }: { giftId: string;
 
   await dbWrite.membershipGift.update({
     where: { id: gift.id },
-    data: { status: MembershipGiftStatus.Active, acceptedAt: new Date() },
+    data: { status: MembershipGiftStatus.Active },
   });
 
   await armNextGiftMonth({ userId });
@@ -1100,6 +1107,7 @@ export async function revertGiftTierChange({ userId }: { userId: number }) {
   const stripe = await getServerStripe();
   if (!stripe) return { reverted: false as const, reason: 'stripe-unavailable' };
 
+  // primary: decides a Stripe price change; an acceptance that just set revertPriceId must count.
   const pending = await dbWrite.membershipGift.findMany({
     where: { holderId: userId, revertPriceId: { not: null } },
     orderBy: [{ acceptedAt: 'asc' }],
@@ -1127,6 +1135,7 @@ export async function revertGiftTierChange({ userId }: { userId: number }) {
   const holderTier = (subscription.product.metadata as SubscriptionProductMetadata).tier ?? 'free';
   if (holderTier !== pending[pending.length - 1].tier) return clearPending('plan-changed');
 
+  // primary: decides a Stripe price change; a month just consumed must not still count as owed.
   const owed = await dbWrite.membershipGift.findMany({
     where: { holderId: userId, status: MembershipGiftStatus.Active, monthsRemaining: { gt: 0 } },
     select: { id: true, tier: true },
@@ -1192,6 +1201,7 @@ export async function revertGiftTierChange({ userId }: { userId: number }) {
 // Stripe refuses an archived price on a subscription, so a price retired since the gift was
 // accepted falls back to that tier's current one.
 async function getRevertPrice({ priceId, currency }: { priceId: string; currency: string }) {
+  // primary: picks the price written to the Stripe subscription.
   const price = await dbWrite.price.findUnique({
     where: { id: priceId },
     select: { active: true, product: { select: { metadata: true } } },

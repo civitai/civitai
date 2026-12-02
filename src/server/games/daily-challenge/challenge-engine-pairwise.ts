@@ -1,5 +1,3 @@
-import { Prisma } from '@prisma/client';
-import { dbRead } from '~/server/db/client';
 import { incrementOperationSpent } from '~/server/games/daily-challenge/challenge-helpers';
 import {
   JUDGING_ENGINES,
@@ -31,6 +29,12 @@ import {
   type ComparisonPhase,
 } from '~/server/games/daily-challenge/challenge-pairwise';
 import * as store from '~/server/games/daily-challenge/challenge-pairwise-store';
+import {
+  loadComparisonImages,
+  refuseClose,
+  refuseIfWithheldDecides,
+} from '~/server/games/daily-challenge/challenge-sendable-field';
+import { SOLE_WINNER_REASON } from '~/server/games/daily-challenge/recent-winners';
 import { logToAxiom } from '~/server/logging/client';
 
 export { PODIUM_SIZE } from '~/server/games/daily-challenge/challenge-ladder';
@@ -69,24 +73,30 @@ export const pairwiseLadderEngine: ChallengeJudgingEngine = {
     const standings = await store.getStandings(ctx.challengeId);
     const ladder = standings.map((s) => s.imageId).filter((id) => id !== entry.imageId);
     const images = await loadComparisonImages([...ladder, entry.imageId]);
-    images.set(entry.imageId, {
-      imageId: entry.imageId,
-      url: entry.url,
-      nsfwLevel: entry.nsfwLevel,
-    });
+    // Unplaced for now; the close rerun places it if it may be sent by then.
+    if (!images.has(entry.imageId)) return;
+    // Incumbents that may not be sent sit out the search but keep their rungs.
+    const comparable = ladder.filter((id) => images.has(id));
 
     const session = createSession(ctx, images, 'arrive');
-    const { index, bouts } = await session.run(() => findSlot(entry.imageId, ladder, session.bout));
+    const { index, bouts } = await session.run(() =>
+      findSlot(entry.imageId, comparable, session.bout)
+    );
     await store.insertStanding({
       challengeId: ctx.challengeId,
       imageId: entry.imageId,
       userId: entry.userId,
-      rank: index + 1,
+      rank: ladderRankForSlot(ladder, comparable, index),
       comparisons: bouts,
     });
   },
 
-  async rankField<T extends RankableEntry>(ctx: JudgingEngineContext, eligible: T[]): Promise<T[]> {
+  async rankField<T extends RankableEntry>(ctx: JudgingEngineContext, field: T[]): Promise<T[]> {
+    if (!field.length) return field;
+    const images = await loadComparisonImages(field.map((entry) => entry.imageId));
+    // An entry that may not be sent is neither compared nor ranked.
+    const eligible = field.filter((entry) => images.has(entry.imageId));
+    refuseIfWithheldDecides('pairwise', ctx.challengeId, field, eligible);
     if (eligible.length < 2) return eligible;
 
     const byImageId = new Map(eligible.map((entry) => [entry.imageId, entry]));
@@ -97,7 +107,6 @@ export const pairwiseLadderEngine: ChallengeJudgingEngine = {
     const missing = eligible.map((e) => e.imageId).filter((id) => !placed.includes(id));
     const startingOrder = [...placed, ...missing];
 
-    const images = await loadComparisonImages(startingOrder);
     const session = createSession(ctx, images, 'rerun');
     session.seed(await store.getComparisons(ctx.challengeId, ['arrive', 'rerun']));
     // Bounding the rerun is only safe when the order it bounds came from ARRIVAL placement. When a
@@ -129,7 +138,7 @@ export const pairwiseLadderEngine: ChallengeJudgingEngine = {
       unresolvedGroups: rerun.unresolvedGroups,
       // Finishers that entered the rerun near the K boundary — the signal that K wants raising.
       nearBoundary: rerun.nearBoundary,
-    }).catch(() => undefined);
+    });
 
     const order = rerun.order;
     assertLadderCoverage(
@@ -153,8 +162,21 @@ export const pairwiseLadderEngine: ChallengeJudgingEngine = {
   ): Promise<EngineWinner[] | null> {
     if (ranked.length < 2) return null;
 
-    const contenders = ranked.slice(0, PODIUM_SIZE);
-    const images = await loadComparisonImages(contenders.map((entry) => entry.imageId));
+    const images = await loadComparisonImages(
+      ranked.slice(0, PODIUM_SIZE).map((entry) => entry.imageId)
+    );
+    const contenders = ranked.slice(0, PODIUM_SIZE).filter((entry) => images.has(entry.imageId));
+    // Withheld since ranking, leaving fewer than two to compare: the places follow the ranking, and
+    // the caller's sendable filter drops the withheld ones and moves the next sendable entrants up.
+    // Handing back null would let the recap's picks decide the podium instead.
+    if (contenders.length === 0)
+      refuseClose('pairwise', ctx.challengeId, ranked.length, 0, 'no podium contender may be sent');
+    if (contenders.length < 2)
+      return ranked.slice(0, places).map((entry) => ({
+        userId: entry.userId,
+        imageId: entry.imageId,
+        reason: SOLE_WINNER_REASON,
+      }));
     const session = createSession(ctx, images, 'podium');
 
     // Both seats, unlike placement: confirmation buys nothing during a binary search, but this
@@ -311,7 +333,7 @@ function createSession(
       comparisons,
       reroutes,
       buzz: spend,
-    }).catch(() => undefined);
+    });
   }
 
   return {
@@ -344,7 +366,7 @@ function createSession(
             challengeId: ctx.challengeId,
             phase,
             message: (error as Error).message,
-          }).catch(() => undefined);
+          });
         }
       }
     },
@@ -354,13 +376,12 @@ function createSession(
 const toResult = (winnerImageId: number | null, challengerId: number): BoutResult =>
   winnerImageId === null ? 'tie' : winnerImageId === challengerId ? 'challenger' : 'opponent';
 
-async function loadComparisonImages(imageIds: number[]): Promise<Map<number, ComparisonImage>> {
-  const unique = [...new Set(imageIds)];
-  if (!unique.length) return new Map();
-  const rows = await dbRead.$queryRaw<{ imageId: number; url: string; nsfwLevel: number }[]>`
-    SELECT id AS "imageId", url, "nsfwLevel"
-    FROM "Image"
-    WHERE id IN (${Prisma.join(unique)})
-  `;
-  return new Map(rows.map((row) => [row.imageId, row]));
+/**
+ * The 1-based standings rank for slot `index` of `comparable`, a subsequence of `ladder`: just
+ * above the comparable rung it was found above, or just below the last one.
+ */
+export function ladderRankForSlot(ladder: number[], comparable: number[], index: number) {
+  if (index < comparable.length) return ladder.indexOf(comparable[index]) + 1;
+  if (!comparable.length) return 1;
+  return ladder.indexOf(comparable[comparable.length - 1]) + 2;
 }

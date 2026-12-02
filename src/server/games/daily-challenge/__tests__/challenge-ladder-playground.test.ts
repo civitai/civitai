@@ -117,6 +117,45 @@ describe('runLadderDryRun — touches no challenge state', () => {
   });
 });
 
+describe('runLadderDryRun — sends only images that may leave the site', () => {
+  // Only a read that applies the may-leave-site rule drops them; a read without it sees every row.
+  const withholding = (withheld: number[]) =>
+    queryRaw.mockImplementation(async (...args: unknown[]) => {
+      const rows = Array.from({ length: 80 }, (_, i) => ({
+        imageId: i + 1,
+        url: `uuid-${i + 1}`,
+        nsfwLevel: 1,
+      }));
+      const appliesRule = JSON.stringify(args).includes('needsReview');
+      return appliesRule ? rows.filter((row) => !withheld.includes(row.imageId)) : rows;
+    });
+
+  it('never sends a withheld image to the comparison model, and says it left it out', async () => {
+    withholding([2]);
+
+    const result = await run(field(4));
+
+    const sent = comparePair.mock.calls.flatMap(([call]) => [
+      call.challenger.imageId,
+      call.opponent.imageId,
+    ]);
+    expect(sent.length).toBeGreaterThan(0);
+    expect(sent).not.toContain(2);
+    expect(result.standings.map((row) => row.imageId)).not.toContain(2);
+    expect(result.warnings.some((w) => /1 of 4 entries may not be sent/.test(w))).toBe(true);
+  });
+
+  it('refuses a run left with fewer than 2 sendable images, sending nothing', async () => {
+    withholding([1, 2, 3]);
+
+    await expect(run(field(4))).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: expect.stringMatching(/Only 1 of 4 entries may be sent/),
+    });
+    expect(comparePair).not.toHaveBeenCalled();
+  });
+});
+
 describe('runLadderDryRun — the answer', () => {
   it('returns the ladder order the engine would have produced', async () => {
     const result = await run(field(6));

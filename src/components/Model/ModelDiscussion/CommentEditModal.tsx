@@ -5,7 +5,9 @@ import { useEffect, useState } from 'react';
 import * as z from 'zod';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
 import { useCatchNavigation } from '~/hooks/useCatchNavigation';
-import { Form, InputRTE, useForm } from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputRTE } from '~/libs/form/inputs/InputRTE';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { commentContentSchema } from '~/server/schema/commentv3.schema';
 import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
@@ -76,7 +78,7 @@ export default function CommentEditModal() {
       onClose={!mutating ? dialog.onClose : () => ({})}
       title="Add a comment"
       closeOnClickOutside={!mutating}
-      closeOnEscape={!mutating}
+      closeOnEscape={dialog.closeOnEscape && !mutating}
     >
       <Form form={form} onSubmit={handleSaveComment}>
         <Stack gap="md">

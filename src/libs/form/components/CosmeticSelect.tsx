@@ -31,11 +31,14 @@ export function CosmeticSelect<TData extends CosmeticItem>({
   };
 
   const hasItems = data.length > 0;
+  // The "In use" label straddles the top edge of its tile; clear it so it can't cover the description.
+  const hasInUseLabel = data.some((item) => item.inUse);
 
   return (
     <Input.Wrapper {...props}>
       <SimpleGrid
         spacing="xs"
+        pt={hasInUseLabel ? 'xs' : undefined}
         cols={{
           base: 2,
           xs: 3,

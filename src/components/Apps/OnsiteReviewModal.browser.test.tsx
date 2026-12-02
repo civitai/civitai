@@ -169,6 +169,9 @@ vi.mock('~/utils/trpc', () => {
       useUtils: () => utils,
       blocks: {
         approveRequest: { useMutation: mutation('approve') },
+        listPublishRequestHolds: { useQuery: () => ({ data: [] }) },
+        // The approve bar's version re-rate notice (renders nothing without data).
+        getVersionListingRatingPreview: { useQuery: () => ({ data: undefined }) },
         rejectRequest: { useMutation: mutation('reject') },
         // Sub-panel queries the modal mounts (Review-preview / Screenshots / Code
         // diff) — kept network-free with empty/no-op state.
@@ -929,6 +932,38 @@ describe('OnsiteReviewModal — sensitive scopes are grouped + flagged for the m
   });
 });
 
+describe('OnsiteReviewModal — the per-job Buzz budget is shown to the mod', () => {
+  function renderWithPage(pageField: Record<string, unknown>) {
+    const request = {
+      ...ONSITE_PENDING,
+      id: 'onsite-req-budget',
+      manifest: { ...ONSITE_PENDING.manifest, scopes: ['ai:write:budgeted'], page: pageField },
+    };
+    renderWithProviders(
+      <OnsiteReviewModal selection={{ request, mode: 'pending' }} onClose={vi.fn()} />
+    );
+  }
+
+  test.each([
+    ['declared 1000', { buzzBudgetPerGen: 1000 }, 'Per-job Buzz budget: 1000', true],
+    ['declared 250', { buzzBudgetPerGen: 250 }, 'Per-job Buzz budget: 250', false],
+    ['undeclared', {}, 'Per-job Buzz budget: 1000 (default)', true],
+    [
+      'fractional (the mint ignores it)',
+      { buzzBudgetPerGen: 12.5 },
+      'Per-job Buzz budget: 1000 (default)',
+      true,
+    ],
+  ])('%s', async (_name, pageField, text, flagged) => {
+    renderWithPage(pageField);
+    const row = page.getByTestId('apps-review-per-job-budget');
+    await expect.element(row).toHaveTextContent(text);
+    expect(page.getByTestId('apps-review-per-job-budget-over').elements()).toHaveLength(
+      flagged ? 1 : 0
+    );
+  });
+});
+
 describe('OnsiteReviewModal — live preview links to the full-page route (not the raw host)', () => {
   test('a live preview renders the "Open full-page preview" link (internal same-origin route, new tab) and NOT the old raw-host button', async () => {
     // Flip the shared getReviewStatus poll into the live state. previewUrl carries
@@ -1172,5 +1207,54 @@ describe('OnsiteReviewModal — read-only (approved) posture', () => {
     expect(page.getByRole('button', { name: 'Approve + build' }).elements()).toHaveLength(0);
     expect(page.getByRole('button', { name: 'Reject…' }).elements()).toHaveLength(0);
     expect(page.getByText('Review preview').elements()).toHaveLength(0);
+  });
+});
+
+describe('OnsiteReviewModal — storage extensions are shown to the mod, beside their imports', () => {
+  test('each extension, its source collection, the access of its import and what changed', async () => {
+    const request = {
+      ...ONSITE_PENDING,
+      id: 'onsite-req-extends',
+      manifestDiffSummary: {
+        kind: 'first-version',
+        fields: ['storage'],
+        storageExtensions: {
+          extensions: [
+            { collection: 'notes', from: 'notes-app', base: 'records', access: 'read' },
+            { collection: 'tags', from: 'tag-app', base: 'labels', access: null },
+          ],
+          added: ['notes'],
+          removed: ['drafts'],
+        },
+      },
+    };
+    renderWithProviders(
+      <OnsiteReviewModal selection={{ request, mode: 'pending' }} onClose={vi.fn()} />
+    );
+    const rows = page.getByTestId('storage-extension');
+    await expect.element(rows.first()).toBeVisible();
+    expect(rows.elements().map((e) => e.textContent)).toEqual([
+      'notesextendsnotes-app / recordsimport: readnew in this version',
+      'tagsextendstag-app / labelsimport: missing',
+    ]);
+    expect(
+      page
+        .getByTestId('storage-extension-removed')
+        .elements()
+        .map((e) => e.textContent)
+    ).toEqual(['draftsno longer an extension']);
+  });
+
+  test('absent: no extensions notice', async () => {
+    renderWithProviders(
+      <OnsiteReviewModal
+        selection={{ request: ONSITE_PENDING, mode: 'pending' }}
+        onClose={vi.fn()}
+      />
+    );
+    await expect.element(page.getByText('Manifest diff')).toBeVisible();
+    expect(page.getByTestId('storage-extension').elements()).toHaveLength(0);
+    // Positive control for the zero: the notice's title is absent too.
+    expect(page.getByText("Extends other apps' data").elements()).toHaveLength(0);
   });
 });

@@ -9,7 +9,11 @@ vi.mock('~/utils/file-utils', async (importOriginal) => ({
 }));
 vi.mock('@grafana/faro-web-sdk', () => ({ faro: { api: { pushError: h.pushError } } }));
 
-import { orchestratorMediaTransmitter } from '~/store/post-image-transmitter.store';
+import {
+  mediaDropzoneData,
+  orchestratorMediaTransmitter,
+} from '~/store/post-image-transmitter.store';
+import { MEDIA_IDLE_TIMEOUT_MS } from '~/utils/file-utils';
 
 const OK_URL = 'https://orchestration.example.com/abc/ok.jpeg?token=secret-ok';
 const BAD_URL = 'https://cdn.example.com/def/bad.jpeg?token=secret-bad';
@@ -59,7 +63,59 @@ describe('orchestratorMediaTransmitter.getFiles', () => {
     const { files, failedCount } = await orchestratorMediaTransmitter.getFiles('k');
 
     expect([files.length, failedCount]).toEqual([0, 1]);
-    expect(h.fetchBlob).toHaveBeenCalledWith(OK_URL, undefined, { requireOk: true });
+    // The generator import reads with an idle timeout, not a total cap: long videos are large.
+    expect(h.fetchBlob).toHaveBeenCalledWith(OK_URL, undefined, {
+      requireOk: true,
+      idleTimeoutMs: MEDIA_IDLE_TIMEOUT_MS,
+    });
     expect(h.pushError.mock.calls[0][1].context.errorName).toBe('NoBlob');
+  });
+
+  it('carries a song flag and its details through, and types an unmapped audio blob by extension', async () => {
+    h.fetchBlob.mockResolvedValue(new Blob(['x'], { type: 'audio/x-wav' }));
+    const audioMetadata = { title: 'Night Drive', bpm: 128 };
+    orchestratorMediaTransmitter.setUrls('k', [
+      { url: 'https://orchestration.example.com/abc/song.wav', mediaType: 'audio', audioMetadata },
+    ]);
+
+    const { files } = await orchestratorMediaTransmitter.getFiles('k');
+
+    expect(files[0]).toMatchObject({ mediaType: 'audio', audioMetadata });
+    expect(files[0].file.type).toBe('audio/vnd.wave');
+  });
+
+  it('keeps the mime of an audio blob the preprocessor already knows, and retypes nothing else', async () => {
+    h.fetchBlob.mockResolvedValue(new Blob(['x'], { type: 'audio/mpeg' }));
+    orchestratorMediaTransmitter.setUrls('k', [
+      { url: 'https://orchestration.example.com/abc/song.wav', mediaType: 'audio' },
+    ]);
+    expect((await orchestratorMediaTransmitter.getFiles('k')).files[0].file.type).toBe(
+      'audio/mpeg'
+    );
+
+    h.fetchBlob.mockResolvedValue(new Blob(['x'], { type: 'image/gif' }));
+    orchestratorMediaTransmitter.setUrls('k', [
+      { url: 'https://orchestration.example.com/abc/a.wav' },
+    ]);
+    expect((await orchestratorMediaTransmitter.getFiles('k')).files[0].file.type).toBe('image/gif');
+  });
+});
+
+// Drag-and-drop calls getData without a catch, so a failed import must resolve, not reject.
+describe('mediaDropzoneData.getData', () => {
+  it('resolves undefined and reports when the fetch fails', async () => {
+    const fetchMock = vi.fn().mockRejectedValue(new TypeError('network'));
+    vi.stubGlobal('fetch', fetchMock);
+    h.pushError.mockReset();
+    try {
+      const url = 'https://orchestration.civitai.com/v2/blobs/a.mp4?sig=x';
+      mediaDropzoneData.setData(url, {});
+
+      await expect(mediaDropzoneData.getData(url)).resolves.toBeUndefined();
+      expect(fetchMock).toHaveBeenCalled();
+      expect(h.pushError.mock.calls[0][1].context.errorName).toBe('TypeError');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

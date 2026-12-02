@@ -1,8 +1,10 @@
 import type { InstantSearchProps } from 'react-instantsearch';
 import { IMAGES_SEARCH_INDEX } from '~/server/common/constants';
 import { baseModels } from '~/shared/constants/basemodel.constants';
+import { Flags } from '~/shared/utils/flags';
 import { MediaType } from '~/shared/utils/prisma/enums';
 import { trpcVanilla } from '~/utils/trpc';
+import { throwIfRefused } from '~/components/Search/search-refusal';
 
 /**
  * Image search answers from the semantic search (the cluster search service over Qdrant), not
@@ -25,6 +27,8 @@ export type RequestParams = {
   facetFilters?: string | (string | string[])[];
   numericFilters?: string | (string | string[])[];
   filters?: string;
+  /** Set by `useSimilarImage`: "more like this" for that image, while no query is typed. */
+  similarTo?: number;
 };
 
 const BROWSING_LEVEL_CLAUSE = /\bnsfwLevel=(\d+)/g;
@@ -135,11 +139,15 @@ type PagedResult<I> = {
  * InstantSearch pages by number; the semantic search pages by an offset into its ranking, because
  * hydration drops candidates. The offset each page starts at is remembered per query, and the
  * result is shaped as a Meilisearch page.
+ *
+ * Tied scores can reorder between requests, so a later page can repeat an id an earlier page showed;
+ * InstantSearch appends pages, so those repeats are dropped here.
  */
 export function createOffsetPager() {
   const pageCursors = new Map<string, number | undefined>();
+  const pageIds = new Map<string, number[]>();
 
-  return async function fetchPage<F extends object, I, H>({
+  return async function fetchPage<F extends object, I extends { id: number }, H>({
     query,
     filters,
     hitsPerPage,
@@ -161,12 +169,22 @@ export function createOffsetPager() {
     // A deep link to page N whose earlier pages were never fetched: approximate the offset.
     const offset = page === 0 ? undefined : cursor ?? page * hitsPerPage;
 
-    const result = await search({ ...filters, query, limit: hitsPerPage, cursor: offset });
+    const result = throwIfRefused(
+      await search({ ...filters, query, limit: hitsPerPage, cursor: offset })
+    );
     if (result.nextCursor !== undefined) pageCursors.set(`${key}:${page + 1}`, result.nextCursor);
-    const shown = page * hitsPerPage + result.items.length;
+    const earlier = new Set(
+      Array.from({ length: page }, (_, i) => pageIds.get(`${key}:${i}`) ?? []).flat()
+    );
+    const items = result.items.filter((item) => !earlier.has(item.id));
+    pageIds.set(
+      `${key}:${page}`,
+      items.map((item) => item.id)
+    );
+    const shown = page * hitsPerPage + items.length;
 
     return {
-      hits: result.items.map(toHit),
+      hits: items.map(toHit),
       nbHits: result.nextCursor !== undefined ? shown + hitsPerPage : shown,
       nbPages: result.nextCursor !== undefined ? page + 2 : page + 1,
       processingTimeMS: result.latencyMs,
@@ -176,13 +194,34 @@ export function createOffsetPager() {
   };
 }
 
+/**
+ * The image search page's "Search instead for": the query the viewer chose to search as typed, without
+ * the service's spelling correction. In memory, as the page's URL is InstantSearch's to write.
+ */
+let imageSearchAsTyped: string | undefined;
+export const setImageSearchAsTyped = (query: string | undefined) => {
+  imageSearchAsTyped = query;
+};
+
 export function createSemanticImageSearch({
   search = (input: SearchInput) => trpcVanilla.semanticImageSearch.search.query(input),
-}: { search?: (input: SearchInput) => Promise<SearchOutput> } = {}) {
+  asTyped = () => imageSearchAsTyped,
+}: {
+  search?: (input: SearchInput) => Promise<SearchOutput>;
+  asTyped?: () => string | undefined;
+} = {}) {
   const fetchPage = createOffsetPager();
+  // A search for any other query ends the choice, so retyping the query later is corrected again.
+  const searchedAsTyped = (query: string) => {
+    const chosen = asTyped();
+    if (chosen !== undefined && chosen !== query) setImageSearchAsTyped(undefined);
+    return chosen === query;
+  };
 
   return async function searchImages(indexName: string, params: RequestParams) {
     const query = params.query?.trim();
+    // A typed query replaces "more like this".
+    const imageId = query ? undefined : params.similarTo || undefined;
     const hitsPerPage = params.hitsPerPage ?? 0;
     // Disjunctive-facet requests ask for facets only.
     const refined = readFacetFilters(params.facetFilters);
@@ -193,19 +232,22 @@ export function createSemanticImageSearch({
     );
     const dates = { createdAtUnix: { min: OLDEST_POST, max: Date.now() } };
     const empty = { ...emptyResult(indexName, params), facets, facets_stats: dates };
-    if (!query || hitsPerPage === 0) return empty;
+    if ((!query && !imageId) || hitsPerPage === 0) return empty;
     if ([...refined.keys()].some((attribute) => UNSUPPORTED_FACETS.has(attribute))) return empty;
 
     const filters = {
+      imageId,
       browsingLevel: readBrowsingLevel(params.filters),
       tagNames: refined.get('tagNames'),
       usernames: refined.get('user.username'),
       baseModels: refined.get('baseModel'),
       types: refined.get('type') as MediaType[] | undefined,
       ...readPostedRange(params.numericFilters),
+      // Only for the query it was chosen for: a new search is corrected again.
+      ...(query && searchedAsTyped(query) ? { spellcheck: false as const } : {}),
     };
     const page = await fetchPage({
-      query,
+      query: query ?? '',
       filters,
       hitsPerPage,
       page: params.page,
@@ -232,10 +274,77 @@ async function searchFacetValues(facetName: string, facetQuery: string) {
   return [];
 }
 
+type MyImagesInput = Parameters<typeof trpcVanilla.image.getMyImages.query>[0];
+type MyImagesOutput = Awaited<ReturnType<typeof trpcVanilla.image.getMyImages.query>>;
+
+export type OwnerImageUser = {
+  id: number;
+  username?: string | null;
+  image?: string | null;
+  profilePicture?: unknown;
+};
+
+/** The owner's media per page of the picker. */
+export const OWNER_PAGE_SIZE = 100;
+
+/**
+ * The showcase picker's Images, offered with or without image search: the caller's own published
+ * images and videos at the viewer's browsing level, newest first, narrowed by a typed query (the
+ * server matches prompt, post title and post tags within the caller's newest 1,000 media). The caller is the session's, so no user is sent.
+ * Each InstantSearch page is one `getMyImages` page, reached through the cursor the page before returned.
+ */
+export function createOwnerImageSearch({
+  getMyImages = (input: MyImagesInput) => trpcVanilla.image.getMyImages.query(input),
+  getUser = () => undefined,
+}: {
+  getMyImages?: (input: MyImagesInput) => Promise<MyImagesOutput>;
+  /** The caller, whose images these are: that query's rows carry no `user`. */
+  getUser?: () => OwnerImageUser | undefined;
+} = {}) {
+  // Not createOffsetPager: its fallback for an unfetched page is an offset, and this cursor is an image id.
+  const cursors = new Map<string, number>();
+  return async function searchOwnerImages(indexName: string, params: RequestParams) {
+    const empty = emptyResult(indexName, params);
+    if (!params.hitsPerPage) return empty;
+    const query = params.query?.trim() || undefined;
+    const page = params.page ?? 0;
+    const pageKey = (n: number) => `${n}:${query ?? ''}`;
+    const cursor = page ? cursors.get(pageKey(page)) : undefined;
+    if (page && cursor === undefined) return empty;
+
+    const browsingLevel = readBrowsingLevel(params.filters);
+    const { items, nextCursor } = await getMyImages({
+      limit: OWNER_PAGE_SIZE,
+      cursor,
+      query,
+      mediaTypes: [MediaType.image, MediaType.video],
+      publishedOnly: true,
+    });
+    if (nextCursor !== undefined) cursors.set(pageKey(page + 1), nextCursor);
+    const user = getUser();
+    const hits = items
+      .filter((item) => !browsingLevel || Flags.intersects(browsingLevel, item.nsfwLevel))
+      .map((item) => {
+        // The row's blurred placeholder needs these, which this query keeps in `metadata`.
+        const { hash, width, height } = (item.metadata ?? {}) as {
+          hash?: string;
+          width?: number;
+          height?: number;
+        };
+        return { ...item, hash, width, height, objectID: String(item.id), ...(user && { user }) };
+      });
+    const nbPages = nextCursor === undefined ? page + 1 : page + 2;
+    return { ...empty, hits, page, nbHits: hits.length, nbPages };
+  };
+}
+
 /** Routes the images index to the semantic search; every other index goes to `client`. */
 export function withSemanticImageSearch(
   client: SearchClient,
-  searchImages = createSemanticImageSearch()
+  searchImages: (
+    indexName: string,
+    params: RequestParams
+  ) => Promise<unknown> = createSemanticImageSearch()
 ): SearchClient {
   return {
     ...client,

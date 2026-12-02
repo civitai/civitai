@@ -17,6 +17,10 @@ vi.mock('~/components/EdgeMedia/EdgeMedia', () => ({
 vi.mock('~/components/Crucible/CrucibleReportButton', () => ({ CrucibleReportButton: () => null }));
 
 const { CrucibleEntryMediaViewer } = await import('~/components/Crucible/CrucibleEntryMediaViewer');
+// The media sits behind the viewer's blur guard, which reads the session.
+const { SignedOutSessionProvider } = await import(
+  '~/components/CivitaiWrapped/CivitaiSessionProvider'
+);
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -27,6 +31,7 @@ const item = (entryId: number, type: 'image' | 'video' = 'image'): CrucibleEntry
   name: null,
   type,
   metadata: null,
+  nsfwLevel: 1,
 });
 const media = [item(1), item(2, 'video'), item(3)];
 
@@ -56,7 +61,11 @@ const renderViewer = (index: number | null, hasMore = false) =>
         MantineProvider,
         // No transitions or portals, so the modal renders synchronously.
         { env: 'test' },
-        createElement(CrucibleEntryMediaViewer, { media, index, hasMore, onIndexChange, onClose })
+        createElement(
+          SignedOutSessionProvider,
+          null,
+          createElement(CrucibleEntryMediaViewer, { media, index, hasMore, onIndexChange, onClose })
+        )
       )
     )
   );
