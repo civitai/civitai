@@ -95,8 +95,14 @@ func TestV1SpellingAnswersAsTheAppWritesThem(t *testing.T) {
 			if got := strings.Join(a.Ports, ","); got != c.ports {
 				t.Errorf("on: ports %q, want %q", got, c.ports)
 			}
-			if fallback.Reason(err) != c.offReason {
-				t.Errorf("on: the answer stands for %q, want the first issue's %q", fallback.Reason(err), c.offReason)
+			// The answer stands for its first issue's fallback: an accepted value is no issue, so the
+			// next key's.
+			onReason := map[string]string{"limit=2.5&period=x": "v1-input-period", "page=1e2&type=q": "v1-input-type"}[c.query]
+			if onReason == "" {
+				onReason = c.offReason
+			}
+			if fallback.Reason(err) != onReason {
+				t.Errorf("on: the answer stands for %q, want the first issue's %q", fallback.Reason(err), onReason)
 			}
 			_, err = ParseV1With(c.query, v1InputPortsOn)
 			if _, answered := nodeanswer.From(err); answered || fallback.Reason(err) != c.offReason {
