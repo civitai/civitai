@@ -78,7 +78,10 @@ import { AddToCollectionMenuItem } from '~/components/MenuItems/AddToCollectionM
 import { AddToHubMenuItem } from '~/components/MenuItems/AddToHubMenuItem';
 import { ToggleSearchableMenuItem } from '~/components/MenuItems/ToggleSearchableMenuItem';
 import { Gated } from '~/components/Gated/Gated';
-import { buildModelMetaDescription } from '~/components/Model/model-meta-description';
+import {
+  buildModelMetaDescription,
+  buildModelPageTitle,
+} from '~/components/Model/model-meta-description';
 import { buildBreadcrumbSchema } from '~/components/Meta/site-schema';
 import { modelOgEndpoint } from '~/components/Meta/og-image-url';
 import { isModelWithheld } from '~/shared/utils/model-withhold';
@@ -961,9 +964,13 @@ export default function ModelDetailsV2({
     bypassRating: isOwner,
     suppressAds: !published,
     meta: {
-      title: `${model.name}${
-        selectedVersion ? ' - ' + selectedVersion.name : ''
-      } | ${selectedEcosystemName} ${getDisplayName(model.type)} | Civitai`,
+      title: buildModelPageTitle({
+        name: model.name,
+        versionName: selectedVersion?.name,
+        ecosystemName: selectedEcosystemName,
+        typeName: getDisplayName(model.type),
+        neutral: model.servedFace === 'neutral',
+      }),
       description: buildModelMetaDescription({
         name: model.name,
         ecosystemName: selectedEcosystemName,
@@ -973,8 +980,29 @@ export default function ModelDetailsV2({
         likes: model.rank?.thumbsUpCountAllTime,
         description: plainDescription,
       }),
+      linkPreview: model.linkPreview
+        ? {
+            title: buildModelPageTitle({
+              name: model.linkPreview.name,
+              versionName: selectedVersion?.name,
+              ecosystemName: selectedEcosystemName,
+              typeName: getDisplayName(model.type),
+              neutral: model.linkPreview.face === 'neutral',
+            }),
+            description: buildModelMetaDescription({
+              name: model.linkPreview.name,
+              ecosystemName: selectedEcosystemName,
+              typeName: getDisplayName(model.type),
+              creator: !model.user.deletedAt ? model.user.username : undefined,
+              downloads: model.rank?.downloadCountAllTime,
+              likes: model.rank?.thumbsUpCountAllTime,
+              description: model.linkPreview.description,
+            }),
+          }
+        : undefined,
       images: withheld ? undefined : versionImages,
       ogEndpoint: withheld ? undefined : modelOgEndpoint(model),
+      ogOnViewedHost: true,
       canonical: `/models/${model.id}/${slugit(model.name)}`,
       alternate: `/models/${model.id}`,
       schema: metaSchema,
