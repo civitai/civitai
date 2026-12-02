@@ -18,7 +18,9 @@ beforeAll(async () => {
     -- Monthly badges open and close at a time of day, with a gap between one month's and the next.
     INSERT INTO "Cosmetic" VALUES
       (901, 'November', 'gold', 'Badge', '2026-11-01 07:00', '2026-11-30 08:00'),
-      (902, 'December', 'gold', 'Badge', '2026-12-01 08:00', '2026-12-31 08:00');
+      (902, 'December', 'gold', 'Badge', '2026-12-01 08:00', '2026-12-31 08:00'),
+      -- Opens at midnight the day after the 1st: not live on the 1st itself.
+      (903, 'Next day', 'gold', 'Badge', '2026-12-02 00:00', '2026-12-31 23:59');
   `);
 });
 
