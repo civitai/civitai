@@ -603,6 +603,10 @@ type Server struct {
 	// (feed.InfiniteRequest.KeyUser), a key without it gets the app's 403 FORBIDDEN
 	// (nodeanswer.InfiniteKeyScope); a moderator's key reads as its user without moderator rights.
 	InfiniteServeCredential bool
+	// InfiniteServeCredentialPaths is FEED_GO_INFINITE_SERVE_CREDENTIAL_PATHS (default off; inert without
+	// InfiniteServeCredential): the same decision on image.getInfinite's paths that resolve the key
+	// outside infiniteViewer.
+	InfiniteServeCredentialPaths bool
 	// SearchServeCredential is FEED_GO_SEARCH_SERVE_CREDENTIAL (default off): a public `/api/search/*`
 	// request carrying an API key in its Authorization header is decided as MixedAuthEndpoint decides
 	// it (searchCredential: the key's session, through Resolver) instead of the `bearer-token`
@@ -1684,7 +1688,7 @@ func (s *Server) ServeInfiniteHTTP(w http.ResponseWriter, r *http.Request) {
 // bearerOrigin is fn for a request whose Origin the app would refuse unless its API key resolves to a
 // session: the key is resolved first (inside the serve slot and the budget), the answer kept on the
 // context for fn's own Resolve, and anything but an API-key viewer is the `origin` fallback.
-func (s *Server) bearerOrigin(fn func(context.Context, *http.Request) (*computed, error)) func(context.Context, *http.Request) (*computed, error) {
+func (s *Server) bearerOrigin(endpoint string, fn func(context.Context, *http.Request) (*computed, error)) func(context.Context, *http.Request) (*computed, error) {
 	return func(ctx context.Context, r *http.Request) (*computed, error) {
 		user, err := s.Resolver.Resolve(ctx, r)
 		if err != nil {
@@ -1757,7 +1761,7 @@ func (s *Server) serveLabelled(w http.ResponseWriter, r *http.Request, endpoint,
 		case s.Resolver != nil && s.Resolver.APIKeys != nil && auth.CarriesBearer(r):
 			// createContext accepts any origin for a request whose API key resolved to a session
 			// (isBearerAuth); a key that resolves to none is held to the origin like a cookie caller.
-			c, err = s.computeServe(r, endpoint, s.bearerOrigin(fn))
+			c, err = s.computeServe(r, endpoint, s.bearerOrigin(endpoint, fn))
 		default:
 			// The app's answer differs by environment and credential (non-production and bearer callers
 			// are accepted, a cookie caller in production is refused): decided here only for a request
