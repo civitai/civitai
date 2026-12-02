@@ -129,6 +129,11 @@ describe('a scan result, which writes the minor flag', () => {
 });
 
 describe("a moderator's minor flag write", () => {
+  // Prisma's updateMany answers with the rows it matched; the write skips its follow-ups on none.
+  beforeEach(() => {
+    dbMock.dbWrite.image.updateMany.mockResolvedValue({ count: 1 } as never);
+  });
+
   it('queues the models and articles of the images', async () => {
     await updateImagesFlag({ ids: [IMAGE_ID, 89], flag: 'minor', value: true });
     expect(queueDocumentsForImageMinorChanges).toHaveBeenCalledTimes(1);

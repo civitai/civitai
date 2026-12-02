@@ -5,6 +5,7 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
 import { IMAGE_WRITE_TABLES_SQL, withholdImageSql } from '~/__tests__/pglite-image-writes';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
+import type * as Caches from '~/server/redis/caches';
 
 /**
  * Each loosening moderator write to an image checks that it is not withheld from the moderator, then
@@ -34,6 +35,13 @@ async function flagIfWrite(text: string) {
     await holder.db.exec(withholdImageSql(IMAGE));
   }
 }
+
+// What a caller notices after a flag toggle: the image's cached metadata is refreshed.
+const refresh = vi.hoisted(() => vi.fn());
+vi.mock('~/server/redis/caches', async (importOriginal) => {
+  const actual = await importOriginal<typeof Caches>();
+  return { ...actual, imageMetadataCache: { ...actual.imageMetadataCache, refresh } };
+});
 
 vi.mock('~/server/db/kyselyDb', () => {
   const db = pgliteKysely(
@@ -231,6 +239,19 @@ describe('toggleImageFlag, a moderator clearing minor', () => {
     await holder.db.exec(`DELETE FROM "Image"`);
     const error = await settle(clear(true));
     expect(error instanceof TRPCError && error.code).toBe('NOT_FOUND');
+  });
+
+  it('reports not found when setting a flag on an image gone before the write', async () => {
+    dbMock.dbWrite.image.findUnique.mockResolvedValue({ minor: false } as never);
+    dbMock.dbWrite.image.updateMany.mockResolvedValueOnce({ count: 0 } as never);
+    const error = await settle(clear(false));
+    expect(error instanceof TRPCError && error.code).toBe('NOT_FOUND');
+  });
+
+  it("on a clean image, refreshes the image's cached metadata", async () => {
+    refresh.mockClear();
+    await clear(false);
+    expect(refresh).toHaveBeenCalledWith([IMAGE]);
   });
 
   it('on a clean image, writes only the flag, as before', async () => {

@@ -9232,7 +9232,7 @@ export const toggleImageFlag = async ({
   });
   if (!written.length) {
     // Withheld after the check above, so the write left the flag as it was; or the image is gone.
-    await assertMayLoosenImages([id], { csamReview });
+    if (clearing) await assertMayLoosenImages([id], { csamReview });
     throw throwNotFoundError();
   }
 
@@ -9264,10 +9264,11 @@ export const updateImagesFlag = async ({
     written = rows.map((r) => r.id);
     if (!written.length) return written;
   } else {
-    await dbWrite.image.updateMany({
+    const { count } = await dbWrite.image.updateMany({
       where: { id: { in: ids } },
       data: { [flag]: value },
     });
+    if (!count) return [];
   }
   await imageMetadataCache.refresh(written);
   if (flag === 'minor') await queueDocumentsForImageMinorChanges({ minorImageIds: written });
