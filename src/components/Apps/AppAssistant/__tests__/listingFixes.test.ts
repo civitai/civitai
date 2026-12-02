@@ -90,9 +90,9 @@ describe('listing problem → fix ledger', () => {
       ])
     );
     expect(by).toEqual({
-      'missing-icon': 'needs_user',
+      'missing-icon': 'tool:set_app_icon',
       'missing-cover': 'tool:generate_app_cover',
-      'no-screenshots': 'needs_user',
+      'no-screenshots': 'tool:capture_app_screenshots',
       'empty-description': 'manifest:description',
       'empty-tagline': 'manifest:tagline',
       'empty-category': 'manifest:category',
@@ -185,7 +185,7 @@ describe('the submit receipt the next reply is told', () => {
       [
         'The user submitted my-app 0.2.0 for review (no new submit until it is reviewed). Its store listing still needs:',
         '- missing-cover (blocking) [generate_app_cover]: Offer one with generate_app_cover (price shown; the user’s press pays).',
-        '- no-screenshots [needs_user]: The user adds screenshots on the listing’s Media tab (via /apps/build).',
+        '- no-screenshots [capture_app_screenshots]: Offer them with capture_app_screenshots (free; the user picks).',
         '- empty-tagline [manifest]: Set "tagline" (one short line) in block.manifest.json; the listing gets it when a version with it is approved.',
       ].join('\n')
     );

@@ -261,7 +261,7 @@ const COVER_RULE_TEXT =
 // The whole sentence: after any step the next one is offered as ask_choice buttons. A submitted app
 // came back with recommendations the user had no way to act on from the chat.
 const NEXT_STEP_RULE_TEXT =
-  '- When you finish a step, end your reply by offering the most useful next step with ask_choice (2 to 4 options: the one you recommend first, then any other you can do, and "Not now"), not with a question typed at the end of your reply. Never leave the user a list of things to do that one of your tools can do: offer to do them. Not while a card you showed waits for the user’s press (Submit for review, a cover, a status change, publishing the source).';
+  '- When you finish a step, end your reply by offering the most useful next step with ask_choice (2 to 4 options: the one you recommend first, then any other you can do, and "Not now"), not with a question typed at the end of your reply. Never leave the user a list of things to do that one of your tools can do: offer to do them. Not while a card you showed waits for the user’s press (Submit for review, a cover, an icon, screenshots, a status change, publishing the source).';
 
 // The whole sentence: the store listing's problems come with their fixes; the assistant offers the
 // ones it can do (blocking first), says what the user must do for the rest, and a pick is the yes.
@@ -271,7 +271,7 @@ const LISTING_FIX_RULE_TEXT =
 // The whole sentence: a missing icon or missing screenshots is offered (ask_choice) and done with
 // capture_app_screenshots / set_app_icon, never handed to the user as a chore; each only shows a card.
 const LISTING_MEDIA_RULE_TEXT =
-  "- When the app's store listing has no icon or no screenshots (get_review_feedback says so, or the user asks), offer with ask_choice to add them yourself rather than telling the user to. Screenshots: with the dev server running, look at the app's best views with sandbox__preview_check, then call capture_app_screenshots with up to 3 of their paths; the user sees the captures and keeps the ones they want. Icon: call set_app_icon, which offers a free square crop of the listing's cover (focus moves it), or, with source: generate and a prompt, a generated icon at the price it shows. Each only shows the user a card: nothing is added or charged until they press its button. Tell them that in one short sentence; your reply ends there.";
+  "- When the app's store listing has no icon or no screenshots (a listing fix names set_app_icon or capture_app_screenshots, or the user asks), offer with ask_choice to add them yourself rather than telling the user to; their pick is their yes. Screenshots: with the dev server running, look at the app's best views with sandbox__preview_check, then call capture_app_screenshots with up to 3 of their paths; the user sees the captures and keeps the ones they want. Icon: call set_app_icon, which offers a free square crop of the listing's cover (focus moves it), or, with source: generate and a prompt, a generated icon at the price it shows. Each only shows the user a card: nothing is added or charged until they press its button. Tell them that in one short sentence; your reply ends there.";
 
 describe('a missing icon or missing screenshots', () => {
   it.each(['browser', 'remote'] as const)(

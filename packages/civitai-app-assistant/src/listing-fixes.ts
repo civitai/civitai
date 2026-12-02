@@ -1,4 +1,5 @@
 import { GENERATE_APP_COVER } from './cover';
+import { CAPTURE_APP_SCREENSHOTS, SET_APP_ICON } from './listing-media';
 import { PUBLISH_APP_SOURCE } from './source-publish';
 
 /**
@@ -56,8 +57,9 @@ const manifest = (key: string, what: string): ListingFix => ({
 
 export const LISTING_FIXES: Readonly<Record<ListingProblemCode, ListingFix>> = {
   'missing-icon': {
-    by: 'needs_user',
-    how: `The user uploads a square icon on ${LISTING_MEDIA_PLACE}.`,
+    by: 'tool',
+    tool: SET_APP_ICON,
+    how: `Offer one with ${SET_APP_ICON} (a free crop of the cover, or generated).`,
   },
   'missing-cover': {
     by: 'tool',
@@ -65,8 +67,9 @@ export const LISTING_FIXES: Readonly<Record<ListingProblemCode, ListingFix>> = {
     how: `Offer one with ${GENERATE_APP_COVER} (price shown; the user’s press pays).`,
   },
   'no-screenshots': {
-    by: 'needs_user',
-    how: `The user adds screenshots on ${LISTING_MEDIA_PLACE}.`,
+    by: 'tool',
+    tool: CAPTURE_APP_SCREENSHOTS,
+    how: `Offer them with ${CAPTURE_APP_SCREENSHOTS} (free; the user picks).`,
   },
   'empty-description': manifest('description', 'what the app does'),
   'empty-tagline': manifest('tagline', 'one short line'),

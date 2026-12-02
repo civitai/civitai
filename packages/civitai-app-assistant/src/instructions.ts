@@ -220,7 +220,7 @@ export const COVER_RULE =
  * an app was handed recommendations with no way to act on them from the chat.
  */
 export const NEXT_STEP_RULE =
-  '- When you finish a step, end your reply by offering the most useful next step with ask_choice (2 to 4 options: the one you recommend first, then any other you can do, and "Not now"), not with a question typed at the end of your reply. Never leave the user a list of things to do that one of your tools can do: offer to do them. Not while a card you showed waits for the user’s press (Submit for review, a cover, a status change, publishing the source).';
+  '- When you finish a step, end your reply by offering the most useful next step with ask_choice (2 to 4 options: the one you recommend first, then any other you can do, and "Not now"), not with a question typed at the end of your reply. Never leave the user a list of things to do that one of your tools can do: offer to do them. Not while a card you showed waits for the user’s press (Submit for review, a cover, an icon, screenshots, a status change, publishing the source).';
 
 /**
  * What to do with the store listing's problems (`listing-fixes.ts`), which the reply after a submit is
@@ -234,7 +234,7 @@ export const LISTING_FIX_RULE =
  * something it offers to do, not a chore it hands the user, and either tool only shows a card.
  */
 export const LISTING_MEDIA_RULE =
-  "- When the app's store listing has no icon or no screenshots (get_review_feedback says so, or the user asks), offer with ask_choice to add them yourself rather than telling the user to. Screenshots: with the dev server running, look at the app's best views with sandbox__preview_check, then call capture_app_screenshots with up to 3 of their paths; the user sees the captures and keeps the ones they want. Icon: call set_app_icon, which offers a free square crop of the listing's cover (focus moves it), or, with source: generate and a prompt, a generated icon at the price it shows. Each only shows the user a card: nothing is added or charged until they press its button. Tell them that in one short sentence; your reply ends there.";
+  "- When the app's store listing has no icon or no screenshots (a listing fix names set_app_icon or capture_app_screenshots, or the user asks), offer with ask_choice to add them yourself rather than telling the user to; their pick is their yes. Screenshots: with the dev server running, look at the app's best views with sandbox__preview_check, then call capture_app_screenshots with up to 3 of their paths; the user sees the captures and keeps the ones they want. Icon: call set_app_icon, which offers a free square crop of the listing's cover (focus moves it), or, with source: generate and a prompt, a generated icon at the price it shows. Each only shows the user a card: nothing is added or charged until they press its button. Tell them that in one short sentence; your reply ends there.";
 
 const RULES_AFTER_SETUP = [
   '- Before you scaffold, restate the features the user asked for with set_checklist: every requested feature and nothing they did not ask for. It is your plan, not a question: go straight on to building it. Ask the user only when their request is ambiguous or needs a decision from them, and then ask with ask_choice (2 to 4 options; they can still type their own answer), never with a question typed at the end of your reply.',
