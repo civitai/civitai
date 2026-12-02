@@ -125,6 +125,7 @@ export async function moderateImageTags({
   activity = 'moderateTag',
   onlyIfFlagged = false,
   settledAtMinimum = false,
+  withheldFor,
 }: {
   imageId: number;
   tagIds?: number[];
@@ -133,6 +134,8 @@ export async function moderateImageTags({
   activity?: string;
   onlyIfFlagged?: boolean;
   settledAtMinimum?: boolean;
+  /** The moderator's grant, re-checked in the tag write: see `upsertTagsOnImageNew`. */
+  withheldFor?: { csamReview: boolean };
 }): Promise<{ tagIds: number[] } & Partial<GuardedTagOutcome>> {
   if (onlyIfFlagged) {
     const [tagId] = tagIds ?? [];
@@ -167,7 +170,8 @@ export async function moderateImageTags({
       automated: false,
       disabled: disable,
       needsReview: false,
-    }))
+    })),
+    { withheldFor }
   );
 
   await recordModActivity({

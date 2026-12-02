@@ -4,6 +4,7 @@ import type { DB } from '@civitai/db-schema/kysely';
 import { REDIS_KEYS } from '@civitai/redis';
 import type { TagSource } from '@civitai/db-schema/enums';
 import { NsfwLevel } from '@civitai/shared';
+import { moderatorWithheldSql } from '@civitai/shared/retracted-media-tier';
 import { dbRead, dbWrite } from './db';
 import { getRedis } from './redis';
 import { syncSearchIndexBulk } from './search-index';
@@ -71,10 +72,17 @@ function applyTagRules(args: TagOnImageArgs[], rules: TagRule[]): TagOnImageArgs
   return [...seen.values()];
 }
 
-export async function upsertTagsOnImageNew(args: TagOnImageArgs[]): Promise<void> {
+/**
+ * With `withheldFor`, each row re-checks inside the write that its image is not withheld from that
+ * moderator, so an image withheld after the caller's check keeps its tags as they were.
+ */
+export async function upsertTagsOnImageNew(
+  args: TagOnImageArgs[],
+  { withheldFor }: { withheldFor?: { csamReview: boolean } } = {}
+): Promise<void> {
   if (!args.length) return;
   const items = await withTagRules(args);
-  await writeTagRows(dbWrite, items);
+  await writeTagRows(dbWrite, items, { withheldFor });
   await afterTagWrite(items);
 }
 
@@ -87,7 +95,8 @@ export async function withTagRules(args: TagOnImageArgs[]): Promise<TagOnImageAr
 // preserve existing bits. `db` may be a transaction; the side effects (`afterTagWrite`) run after it commits.
 export async function writeTagRows(
   db: Kysely<DB> | Transaction<DB>,
-  items: TagOnImageArgs[]
+  items: TagOnImageArgs[],
+  { withheldFor }: { withheldFor?: { csamReview: boolean } } = {}
 ): Promise<void> {
   if (!items.length) return;
   const values = sql.join(
@@ -105,6 +114,14 @@ export async function writeTagRows(
       t."imageId", t."tagId", t."source", t."confidence", t."automated", t."disabled", t."needsReview"
     )
     FROM (VALUES ${values}) AS t("imageId", "tagId", "source", "confidence", "automated", "disabled", "needsReview")
+    ${
+      withheldFor
+        ? sql`WHERE NOT EXISTS (
+            SELECT 1 FROM "Image" wi
+            WHERE wi.id = t."imageId" AND ${sql.raw(moderatorWithheldSql('wi', withheldFor))}
+          )`
+        : sql``
+    }
   `.execute(db);
 }
 
