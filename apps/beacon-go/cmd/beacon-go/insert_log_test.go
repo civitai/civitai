@@ -24,7 +24,7 @@ import (
 // retries once, and counts the retried insert as ok under beacon_go_track_batch_insert_retries_total
 // while its rows count ok. Red at the base (no retry, no log line, no counter).
 func TestInsertWriterLogsAndRetries(t *testing.T) {
-	const secretRow = `{"userId":4242,"sessionKey":"do-not-log-me"}`
+	const privateRow = `{"userId":4242,"sessionKey":"do-not-log-me"}`
 	calls := 0
 	ch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
@@ -39,7 +39,7 @@ func TestInsertWriterLogsAndRetries(t *testing.T) {
 	log := slog.New(slog.NewJSONHandler(&buf, nil))
 	metrics := server.NewMetrics(prometheus.NewRegistry())
 	w := insertWriter(&config.Config{ClickHouseHost: ch.URL, ClickHouseUsername: "u", ClickHousePassword: "p", ClickHouseWorkers: 1, ClickHouseQueue: 2}, metrics, log)
-	if !w.Enqueue(beacon.Write{Table: beacon.TableFeedEvents, Body: []byte(secretRow), Sink: beacon.SinkClickHouse, Rows: 1}) {
+	if !w.Enqueue(beacon.Write{Table: beacon.TableFeedEvents, Body: []byte(privateRow), Sink: beacon.SinkClickHouse, Rows: 1}) {
 		t.Fatal("insert refused")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

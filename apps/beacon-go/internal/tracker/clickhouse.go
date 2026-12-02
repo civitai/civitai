@@ -27,9 +27,13 @@ var ClickHouseSettings = [][2]string{
 //     inserts is the tables' replicated_deduplication_window_for_async_inserts (10000 per partition),
 //     far wider than the one retry's few seconds.
 //   - deduplicate_blocks_in_dependent_materialized_views=1: the same for the blocks the insert pushes
-//     into materialized views (impressions -> daily_impressions_mv -> daily_impressions), so an
-//     attempt applied to the view but reported failed does not count twice there either. (A block
-//     dropped as a duplicate at the source is not pushed to its views at all.)
+//     into materialized views (impressions -> daily_impressions_mv -> daily_impressions). A block
+//     dropped as a duplicate at the source is not pushed to its views at all, which is what keeps a
+//     retry from counting twice in daily_impressions; this setting only adds the view-side check for
+//     an insert applied to the table but not to the view, a failure a client of
+//     wait_for_async_insert=0 never sees and so never retries. Set anyway because it is the
+//     documented recipe for retried inserts and costs nothing when no duplicate arrives
+//     (operator-approved settings, 2026-12-02).
 //
 // The token is random, not a hash of the rows: two different inserts with identical rows are both
 // kept, exactly as Node keeps them.
@@ -39,7 +43,7 @@ var DedupSettings = [][2]string{
 }
 
 // DedupTokenParam is the per-insert setting that names the insert for deduplication.
-const DedupTokenParam = "insert_deduplication_token"
+const DedupTokenParam = "insert_deduplication_token" //nolint:gosec // G101: a ClickHouse setting name, not a credential
 
 // InsertAttempts is how many times one direct insert is sent: once, and once more after a 5xx or a
 // transport error (the request may not have been applied; DedupSettings make it safe to resend). A
