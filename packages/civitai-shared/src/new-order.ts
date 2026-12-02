@@ -13,8 +13,12 @@ export const KNIGHTS_WRITEBACK_REASONS = [
   'level-moved',
   'moderator-locked',
   'attempts-exhausted',
+  'held',
 ] as const;
 export type KnightsWritebackReason = (typeof KNIGHTS_WRITEBACK_REASONS)[number];
+
+/** `reason` of a rating item re-rated to its most-voted level because its last stage reached no consensus (`rerate`). */
+export const NO_CONSENSUS_RERATE_REASON = 'no-consensus-rerate';
 
 /** Ranks a queue item can wait at. Acolytes cannot judge and Inquisitors are the end of the path. */
 export const KNIGHTS_STAGE_RANKS = ['Knight', 'Templar', 'Paladin'] as const;

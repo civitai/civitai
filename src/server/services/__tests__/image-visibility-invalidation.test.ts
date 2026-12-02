@@ -1,7 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PGlite } from '@electric-sql/pglite';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { IMAGE_WRITE_TABLES_SQL } from '~/__tests__/pglite-image-writes';
+import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { envMock } from '~/__tests__/mocks/env.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
@@ -12,6 +15,15 @@ import { env } from '~/env/client';
  * dropped: every link-preview card that can draw it, the 404 gallery, its resources and the model
  * galleries it is in. Cloudflare is the boundary: its client records what would be purged.
  */
+
+vi.setConfig({ hookTimeout: 60_000 });
+
+// The acceptance write runs on PGlite.
+const holder = vi.hoisted(() => ({ db: null as unknown as PGlite }));
+vi.mock('~/server/db/kyselyDb', () => {
+  const db = pgliteKysely(() => holder.db);
+  return { kyselyRead: db, kyselyWrite: db };
+});
 
 const { cfPurge } = vi.hoisted(() => {
   // As in production: civitai.com and civitai.red, each in its own Cloudflare zone.
@@ -124,7 +136,14 @@ describe('the link-preview cards an image can be drawn on', () => {
 });
 
 describe('a moderator changing an image acceptable-minor flag', () => {
-  const flip = (from: boolean, to: boolean) => {
+  beforeAll(async () => {
+    holder.db = new PGlite();
+    await holder.db.exec(IMAGE_WRITE_TABLES_SQL);
+    await holder.db.exec(`INSERT INTO "Image" (id) VALUES (${IMAGE})`);
+  });
+
+  const flip = async (from: boolean, to: boolean) => {
+    await holder.db.query(`UPDATE "Image" SET "acceptableMinor" = $1 WHERE id = $2`, [from, IMAGE]);
     dbMock.dbWrite.image.findUnique.mockResolvedValue({ acceptableMinor: from } as never);
     dbMock.dbWrite.image.update.mockResolvedValue({ id: IMAGE, acceptableMinor: to } as never);
     return updateImageAcceptableMinor({

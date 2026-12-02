@@ -52,8 +52,9 @@ describe('manifestDeclaresReadHook', () => {
     const badValue = manifest({ board: { visibility: 'private', readHook: 'not-an-object' } });
     expect(manifestDeclaresReadHook(badValue, 'board')).toBe(true);
     const valid = manifest({ board: { visibility: 'private', readHook: READ_HOOK } });
-    expect(APP_STORAGE_ENABLED_FEATURES.readHooks).toBe(false);
-    expect(parseManifestStorage(valid).errors).not.toEqual([]);
+    expect(
+      parseManifestStorage(valid, { ...APP_STORAGE_ENABLED_FEATURES, readHooks: false }).errors
+    ).not.toEqual([]);
     expect(manifestDeclaresReadHook(valid, 'board')).toBe(true);
   });
 

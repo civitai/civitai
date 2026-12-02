@@ -94,7 +94,10 @@ spelling, and `_INPUT_FRACTION` / `_INPUT_SPELLING`, which widen the number and 
 decimal fraction and to Infinity, an exponent or a 0x / 0o / 0b literal;
 `feed_go_v1_images_input_port_total`),
 `FEED_GO_TRPC_ANSWER_ORIGIN`, and image.getInfinite's 400 to a GET with no input,
-`FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE`; outcome `fixed_answer`; DESIGN.md §6.3), and the tRPC routes'
+`FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE`; outcome `fixed_answer`; DESIGN.md §6.3), image.getInfinite's
+tRPC batch of one call computed as that call and, served, written as the app writes a batch (anything
+else about it handed back as it came), `FEED_GO_INFINITE_SERVE_BATCH` (default off: the `input-envelope`
+fallback; DESIGN.md §14.13), and the tRPC routes'
 answer to a request the app certainly refuses, `FEED_GO_TRPC_ANSWER_MALFORMED` (the app's status and
 code, this service's message; a malformed envelope 400, as the app, but for a primitive `json`, which the
 app answers 500 (measured); DESIGN.md §6.3.1).
@@ -243,7 +246,7 @@ them back (DESIGN.md §16.3). `FEED_GO_V1_MODELS_SERVE_FILTERS`,
 computes them instead of handing them back (DESIGN.md §16.3). `FEED_GO_V1_MODELS_SERVE_IDS_NUMBER` and
 `FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING` (default off) read an `ids` part spelled as Number() spells an
 int4 integer, and a `%` not followed by two hex digits, as the app reads them; on `[id]`,
-`FEED_GO_V1_MODELS_ID_ANSWER_ID` (default off) reads the path segment as its schema does and answers a
+`FEED_GO_V1_MODELS_ID_ANSWER_LAG_FLAGGED` (default off) answers the not-found 404 for a model whose lag flag is set too, as the app does; `FEED_GO_V1_MODELS_ID_ANSWER_ID` (default off) reads the path segment as its schema does and answers a
 refused one with the app's own 400 body (DESIGN.md §16.3). On `GET /api/v1/images`,
 `FEED_GO_V1_IMAGES_SERVE_BEARER` answers an Authorization key, and `FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN`
 (default off; needs `FEED_GO_V1_IMAGES_SERVE_BEARER` and `FEED_GO_BEARER_AUTH`) a `?token=` sent with
@@ -349,7 +352,11 @@ main feed carrying them while no turf event can be running only behind
 keys outside its schema production sends (`deleted`, `id`, `imageIds`, `includeMeta`, `nsfw`; any other
 still falls back), are computed only behind `FEED_GO_INFINITE_SERVE_INPUT_NOT_PUBLISHED`,
 `_SCHEDULED`, `_JUMP_TO`, `_INCLUDE_BASE_MODEL`, `_HIDDEN`, `_IMAGE_ID` and `_UNKNOWN_KEY` (each default
-off: the `input-<key>` / `input-unknown-key` fallback; DESIGN.md §14.2.7). On the model page's carousel
+off: the `input-<key>` / `input-unknown-key` fallback; DESIGN.md §14.2.7). A `nextCursor` key (outside
+the schema) is read as absent only behind `FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR` (default off: the
+`input-unknown-key` fallback), and `withTags` computed only behind
+`FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS` (default off: the `input-withTags` fallback; DESIGN.md §14.2.8).
+On the model page's carousel
 (`prioritizedUserIds` with a `modelVersionId`) a version-showcase miss that is a bust's debounce marker
 or a lag-flagged version is decided as the app's lookup decides it (the flagged version on the primary)
 only behind `FEED_GO_INFINITE_SERVE_SHOWCASE_MISS` (default off: the `prioritized-showcase-miss`

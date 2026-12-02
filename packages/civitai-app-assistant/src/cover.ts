@@ -219,7 +219,7 @@ export function createCoverArt(deps: CoverArtDeps): Record<string, AssistantTool
 
   const tool: AssistantTool = {
     description:
-      "Offer the user a store cover image for the open app's published listing. It spends nothing itself: it checks the listing and the price, and the user sees a card with the price and a button; only their press generates the cover (on their Buzz) and sets it as the listing's cover. Use it only when the user asks for a cover.",
+      "Offer the user a store cover image for the open app's published listing. It spends nothing itself: it checks the listing and the price, and the user sees a card with the price and a button; only their press generates the cover (on their Buzz) and sets it as the listing's cover. Use it when the user asks for a cover, or to offer one when the listing has no cover.",
     activity: 'Pricing your cover…',
     inputSchema: {
       properties: {

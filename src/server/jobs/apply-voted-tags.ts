@@ -118,7 +118,7 @@ async function applyDownvotes() {
     { csamReview: false }
   );
   const toDelete = toDeleteAny.filter(({ imageId }) => !withheldDelete.has(imageId));
-  await deleteTagsOnImageNew(toDelete);
+  await deleteTagsOnImageNew(toDelete, undefined, { withheld: { csamReview: false } });
 
   // Disable tags under the threshold (moderation) where voted by moderator
   // --------------------------------------------
@@ -184,21 +184,24 @@ async function applyDownvotes() {
   );
   const [heldDisable, disable] = partition(toDisable, ({ imageId }) => withheld.has(imageId));
 
-  await upsertTagsOnImageNew([
-    ...disable.map(({ imageId, tagId }) => ({
-      imageId,
-      tagId,
-      disabled: true,
-      needsReview: false,
-    })),
-    ...uniqBy([...heldDisable, ...toReview], ({ imageId, tagId }) => `${imageId}-${tagId}`).map(
-      ({ imageId, tagId }) => ({
+  await upsertTagsOnImageNew(
+    [
+      ...disable.map(({ imageId, tagId }) => ({
         imageId,
         tagId,
-        needsReview: true,
-      })
-    ),
-  ]);
+        disabled: true,
+        needsReview: false,
+      })),
+      ...uniqBy([...heldDisable, ...toReview], ({ imageId, tagId }) => `${imageId}-${tagId}`).map(
+        ({ imageId, tagId }) => ({
+          imageId,
+          tagId,
+          needsReview: true,
+        })
+      ),
+    ],
+    { withheld: { csamReview: false, then: 'review' } }
+  );
 
   const affectedImageTags = uniqBy(
     [...toDelete, ...disable],

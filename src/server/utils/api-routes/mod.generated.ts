@@ -78,6 +78,8 @@ export const routes: ApiRoutes = {
   'knights/enqueue': () => import('~/server/api-routes/mod/knights/enqueue'),
   'knights/notification-types': () => import('~/server/api-routes/mod/knights/notification-types'),
   'knights/reset-player': () => import('~/server/api-routes/mod/knights/reset-player'),
+  'knights/restricted-review-revert': () =>
+    import('~/server/api-routes/mod/knights/restricted-review-revert'),
   'knights/shop/cosmetics': () => import('~/server/api-routes/mod/knights/shop/cosmetics'),
   'knights/shop/membership': () => import('~/server/api-routes/mod/knights/shop/membership'),
   'label-store/predictions': () => import('~/server/api-routes/mod/label-store/predictions'),

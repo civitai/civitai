@@ -5,10 +5,12 @@ import { createAssistantGate } from '~/components/Apps/AppAssistant/assistantGat
 import type { PreparedSubmit, SubmitReceipt } from '~/components/Apps/AppAssistant/assistantSubmit';
 import { SAMPLE_NOT_AGREED, SUBMIT_NEEDS_READY, submitNotChosen } from '@civitai/app-assistant';
 import {
+  LISTING_FOLLOW_UP_BUTTON,
   SubmitError,
   listingNoticeOf,
   sendForReview,
   submitBundleFromExport,
+  submittedListingFrom,
 } from '~/components/Apps/AppAssistant/assistantSubmit';
 
 const SANDBOX = 'sbx-0123456789ab';
@@ -71,11 +73,15 @@ function setup({
   send = vi.fn<Send>(async () => ({ publishRequestId: 'pubreq_1', slug: APP, version: '0.1.0' })),
   files = APP_FILES,
   openApp,
+  sent,
+  followUp,
 }: {
   send?: Send;
   files?: Record<string, string>;
   /** The open app's key, for the chosen-app gate; unset, the gate is off. */
   openApp?: () => string | null;
+  sent?: (receipt: SubmitReceipt, app: string) => void;
+  followUp?: () => void;
 } = {}) {
   const prepare = vi.fn(async (sandbox: string) => {
     expect(sandbox).toBe(SANDBOX);
@@ -83,7 +89,7 @@ function setup({
   });
   const gate = createAssistantGate({
     currentApp: () => SANDBOX,
-    submit: { prepare, send },
+    submit: { prepare, send, ...(sent ? { sent } : {}), ...(followUp ? { followUp } : {}) },
     ...(openApp ? { openApp } : {}),
   });
   return { gate, prepare, send };
@@ -313,6 +319,7 @@ describe('Submit for review', () => {
       nextStep: null,
       required: ['Missing icon (required before publishing)'],
       recommended: [],
+      problems: [{ code: 'missing-icon', blocking: true }],
     });
     // Control: when the next step IS shown, the same problem is not repeated under it.
     expect(
@@ -346,7 +353,17 @@ describe('Submit for review', () => {
           },
         ],
       })
-    ).toEqual({ approvalBlocked: false, nextStep, required: [], recommended: [] });
+    ).toEqual({
+      approvalBlocked: false,
+      nextStep,
+      required: [],
+      recommended: [],
+      // The card leaves out what the next step words; the assistant is still told every problem.
+      problems: [
+        { code: 'missing-icon', blocking: true },
+        { code: 'missing-cover', blocking: true },
+      ],
+    });
   });
 
   test('🔴 the sent card for a not-blocked, art-less listing shows the missing icon as an alert', async () => {
@@ -394,6 +411,119 @@ describe('Submit for review', () => {
     }
   });
 
+  /**
+   * 🔴 The listing's problems reach the next reply. A sent card listed what the listing still
+   * needed, the model was never told, and the user had no way to act on it from the chat: the page
+   * now hands the receipt over (`sent`, codes only) and offers a press that asks App Assistant.
+   */
+  test('🔴 a sent submit hands its listing problems to the page, and offers to ask App Assistant', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          JSON.stringify({
+            publishRequestId: 'pubreq_1',
+            slug: APP,
+            version: '0.1.0',
+            listing: {
+              approvalBlocked: true,
+              missing: ['cover'],
+              nextStep:
+                "Add a cover on your listing's Media tab before a moderator can approve it.",
+              problems: [
+                { code: 'missing-cover', label: 'Missing cover image', severity: 'blocking' },
+                { code: 'empty-tagline', label: 'Missing tagline', severity: 'advisory' },
+                // A code a newer civitai might add: shown on the card, never told to the model.
+                { code: 'some-new-code', label: 'Something new', severity: 'advisory' },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+    );
+    const sent = vi.fn<(receipt: SubmitReceipt, app: string) => void>();
+    const followUp = vi.fn();
+    const { gate } = setup({
+      send: vi.fn((prepared: PreparedSubmit) => sendForReview(prepared, fetchImpl)),
+      sent,
+      followUp,
+    });
+    await passChecks(gate);
+    const { output } = await offer(gate);
+    const card = render(gate, output)!;
+    document.body.append(card);
+    try {
+      await expect.poll(() => submitButton(card)).not.toBeNull();
+      submitButton(card)!.click();
+      await expect.poll(() => sent.mock.calls.length).toBe(1);
+      const [receipt, app] = sent.mock.calls[0]!;
+      expect(app).toBe(APP);
+      expect(submittedListingFrom(receipt, app)).toEqual({
+        app: APP,
+        version: '0.1.0',
+        approvalBlocked: true,
+        problems: [
+          { code: 'missing-cover', blocking: true },
+          { code: 'empty-tagline', blocking: false },
+        ],
+      });
+      const help = card.querySelector<HTMLButtonElement>(
+        '[data-testid="app-assistant-submit-listing-follow-up"]'
+      );
+      expect(help?.textContent).toBe(LISTING_FOLLOW_UP_BUTTON);
+      help!.click();
+      help!.click();
+      expect(followUp).toHaveBeenCalledTimes(1);
+    } finally {
+      card.remove();
+    }
+  });
+
+  test('a listing whose only open item is a scan still running offers no follow-up', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          JSON.stringify({
+            publishRequestId: 'pubreq_1',
+            slug: APP,
+            version: '0.1.0',
+            listing: {
+              approvalBlocked: false,
+              missing: [],
+              nextStep: null,
+              problems: [
+                {
+                  code: 'scanning-media',
+                  label: 'Icon is still being scanned',
+                  severity: 'advisory',
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+    );
+    const { gate } = setup({
+      send: vi.fn((prepared: PreparedSubmit) => sendForReview(prepared, fetchImpl)),
+      followUp: vi.fn(),
+    });
+    await passChecks(gate);
+    const { output } = await offer(gate);
+    const card = render(gate, output)!;
+    document.body.append(card);
+    try {
+      await expect.poll(() => submitButton(card)).not.toBeNull();
+      submitButton(card)!.click();
+      await expect
+        .poll(() => card.querySelector('[data-testid="app-assistant-submit-listing-recommended"]'))
+        .not.toBeNull();
+      expect(
+        card.querySelector('[data-testid="app-assistant-submit-listing-follow-up"]')
+      ).toBeNull();
+    } finally {
+      card.remove();
+    }
+  });
+
   test('a listing ready for approval adds nothing to the sent card', async () => {
     const fetchImpl = vi.fn<typeof fetch>(
       async () =>
@@ -409,6 +539,7 @@ describe('Submit for review', () => {
     );
     const { gate } = setup({
       send: vi.fn((prepared: PreparedSubmit) => sendForReview(prepared, fetchImpl)),
+      followUp: vi.fn(),
     });
     await passChecks(gate);
     const { output } = await offer(gate);
@@ -423,6 +554,10 @@ describe('Submit for review', () => {
       ).toBeNull();
       expect(
         card.querySelector('[data-testid="app-assistant-submit-listing-recommended"]')
+      ).toBeNull();
+      // Nothing left to fix: no press asks App Assistant about it.
+      expect(
+        card.querySelector('[data-testid="app-assistant-submit-listing-follow-up"]')
       ).toBeNull();
     } finally {
       card.remove();

@@ -792,6 +792,8 @@ func run(log *slog.Logger) error {
 			Hidden:           cfg.InfiniteServeInputHidden,
 			ImageID:          cfg.InfiniteServeInputImageID,
 			UnknownKey:       cfg.InfiniteServeInputUnknownKey,
+			NextCursor:       cfg.InfiniteServeInputNextCursor,
+			WithTags:         cfg.InfiniteServeInputWithTags,
 		},
 		// A collection's Random seed: the system redis key, read-only.
 		RandomSeed: &feed.RandomSeed{Sys: sys},
@@ -1006,6 +1008,7 @@ func run(log *slog.Logger) error {
 				ServeIDsNumber:     mc.ServeIDsNumber,
 				ServeQueryEncoding: mc.ServeQueryEncoding,
 				AnswerID:           mc.AnswerID,
+				IDAnswerLagFlagged: mc.IDAnswerLagFlagged,
 				// FEED_GO_V1_MODELS_SERVE_OWN_USERNAME: a viewer's own username filter.
 				ServeOwnUsername: mc.ServeOwnUsername,
 				// FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT: a favorites list sorted Recently Added.
@@ -1150,6 +1153,7 @@ func run(log *slog.Logger) error {
 		TRPCAnswerOrigin:            cfg.TRPCAnswerOrigin,
 		TRPCAnswerMalformed:         cfg.TRPCAnswerMalformed,
 		InfiniteServeInputEnvelope:  cfg.InfiniteServeInputEnvelope,
+		InfiniteServeBatch:          cfg.InfiniteServeBatch,
 
 		// The Go-first probes get as many slots as the comparisons, in their own queue.
 		ProbeQueue:     make(chan struct{}, max(cfg.ShadowWorkers, 1)),
@@ -1208,6 +1212,9 @@ func run(log *slog.Logger) error {
 		InfiniteAnswerFeedRefused: cfg.InfiniteAnswerFeedRefused,
 		InfiniteServeUsernameMiss: cfg.InfiniteServeUsernameMiss,
 		InfiniteAnswerInputSort:   cfg.InfiniteAnswerInputSort,
+		// FEED_GO_INFINITE_SERVE_CREDENTIAL: image.getInfinite's narrow-scope API keys decided here, as
+		// createContext and enforceTokenScope decide them.
+		InfiniteServeCredential: cfg.InfiniteServeCredential,
 		// FEED_GO_SEARCH_SERVE_CREDENTIAL: an API key's site search decided here, as the wrapper decides it.
 		SearchServeCredential: sc.ServeCredential,
 		// FEED_GO_SEARCH_ANSWER_INVALID: the route's 400 / 404 / 403 to a request it refuses, written here.
@@ -1366,6 +1373,8 @@ func run(log *slog.Logger) error {
 		"FEED_GO_INFINITE_SERVE_INPUT_HIDDEN", cfg.InfiniteServeInputHidden,
 		"FEED_GO_INFINITE_SERVE_INPUT_IMAGE_ID", cfg.InfiniteServeInputImageID,
 		"FEED_GO_INFINITE_SERVE_INPUT_UNKNOWN_KEY", cfg.InfiniteServeInputUnknownKey,
+		"FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR", cfg.InfiniteServeInputNextCursor,
+		"FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS", cfg.InfiniteServeInputWithTags,
 		"FEED_GO_INFINITE_SERVE_SORT_RANDOM", cfg.InfiniteServeSortRandom,
 		"FEED_GO_INFINITE_SERVE_GALLERY_SETTINGS_MISS", cfg.InfiniteServeGallerySettingsMiss,
 		"FEED_GO_INFINITE_SERVE_JUDGE_SCORE", cfg.InfiniteServeJudgeScore,
@@ -1378,6 +1387,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_INFINITE_ANSWER_FEED_REFUSED", cfg.InfiniteAnswerFeedRefused,
 		"FEED_GO_INFINITE_SERVE_USERNAME_MISS", cfg.InfiniteServeUsernameMiss,
 		"FEED_GO_INFINITE_ANSWER_INPUT_SORT", cfg.InfiniteAnswerInputSort,
+		"FEED_GO_INFINITE_SERVE_CREDENTIAL", cfg.InfiniteServeCredential,
 		"FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT", cfg.InfiniteServeIncludeMetaSelect,
 		"FEED_GO_INFINITE_SERVE_INPUT_HUB_ID", cfg.InfiniteServeInputHubID, "user_hubs_flag_read", userHubs != nil)
 	log.Info("fixed answers", "FEED_GO_V1_MODELS_ANSWER_METHOD", cfg.V1ModelsAnswerMethod,
@@ -1393,7 +1403,8 @@ func run(log *slog.Logger) error {
 		"FEED_GO_V1_IMAGES_SERVE_FEED_HYDRATE_EMPTY", cfg.V1ImagesServeFeedHydrateEmpty,
 		"FEED_GO_TRPC_ANSWER_ORIGIN", cfg.TRPCAnswerOrigin,
 		"FEED_GO_TRPC_ANSWER_MALFORMED", cfg.TRPCAnswerMalformed,
-		"FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE", cfg.InfiniteServeInputEnvelope)
+		"FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE", cfg.InfiniteServeInputEnvelope,
+		"FEED_GO_INFINITE_SERVE_BATCH", cfg.InfiniteServeBatch)
 	log.Info("public /api/v1/models", "FEED_GO_SERVE_V1_MODELS", mc.Serve, "mounted", srv.V1Fallback != nil,
 		"FEED_GO_V1_BEARER_AUTH", mc.BearerAuth, "FEED_GO_V1_MODELS_ANSWER_NOT_FOUND", mc.AnswerNotFound,
 		"FEED_GO_V1_MODELS_SERVE_ORIGIN", mc.ServeOrigin, "FEED_GO_V1_MODELS_SERVE_CREDENTIAL", mc.ServeCredential,

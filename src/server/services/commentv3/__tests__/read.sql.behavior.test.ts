@@ -352,6 +352,99 @@ describe('getCommentSection', () => {
   });
 });
 
+// Stored createdAt carries microseconds; a JS Date holds milliseconds. Article 13, oldest first: 1301
+// and 1302 share one millisecond, 1303 carries two replies, 1304 sits on a whole second (.000000).
+describe('date cursors at microsecond precision', () => {
+  const ENTITY = { entityType: 'article', entityId: 13 };
+  beforeAll(async () => {
+    await pg.exec(`
+      INSERT INTO "Article" VALUES (13);
+      INSERT INTO "CommentTopic"("entityType", "entityId") VALUES ('article', 13);
+      INSERT INTO "CommentV3"(id, "entityType", "entityId", "parentId", "userId", content, "createdAt") VALUES
+        (1301, 'article', 13, NULL, 2, 'a', '2026-11-27 17:52:15.207500+00'),
+        (1302, 'article', 13, NULL, 3, 'b', '2026-11-27 17:52:15.207884+00'),
+        (1303, 'article', 13, NULL, 4, 'c', '2026-11-27 17:52:16.100001+00'),
+        (1304, 'article', 13, NULL, 5, 'd', '2026-11-27 17:52:17.000000+00'),
+        (1305, 'article', 13, NULL, 2, 'e', '2026-11-27 17:52:18.500000+00');
+      INSERT INTO "CommentV3"(id, "entityType", "entityId", "parentId", "userId", content, "createdAt") VALUES
+        (1311, 'article', 13, 1303, 2, 'c1', '2026-11-27 17:53:00.123456+00'),
+        (1312, 'article', 13, 1303, 3, 'c2', '2026-11-27 17:53:01.654321+00');
+    `);
+  });
+  const page = (sort: ThreadSort, budget: number, cursor?: string) =>
+    getCommentSection(db, ENTITY, reader, {
+      sort,
+      replyDepth: 1,
+      budget,
+      repliesPerRoot: 10,
+      repliesPerParent: 5,
+      cursor,
+    });
+  const pageAll = async (sort: ThreadSort, budget: number) => {
+    const seen: number[] = [];
+    let cursor: string | undefined;
+    // Bounded: a cursor that repeats would otherwise loop forever.
+    for (let i = 0; i < 10; i++) {
+      const next = await page(sort, budget, cursor);
+      seen.push(...next.rootIds);
+      cursor = next.nextCursor ?? undefined;
+      if (!cursor) return seen;
+    }
+    throw new Error(`still paging after 10 pages: ${seen.join(',')}`);
+  };
+
+  // Budget 3: the first page breaks before 1303 (itself and two replies). Resuming from 1302 must not
+  // fetch 1302 again, or the page breaks after it once more and hands back the same cursor.
+  it('pages Oldest past a big thread that follows a page break', async () => {
+    expect(await pageAll(ThreadSort.Oldest, 3)).toEqual([1301, 1302, 1303, 1304, 1305]);
+  });
+
+  it('pages Newest without skipping a comment from the cursor row’s millisecond', async () => {
+    expect(await pageAll(ThreadSort.Newest, 1)).toEqual([1305, 1304, 1303, 1302, 1301]);
+  });
+
+  it('keys cursors to the microsecond, a whole second included, for top-level comments and replies', async () => {
+    const first = await page(ThreadSort.Newest, 1);
+    expect(first.rootIds).toEqual([1305]);
+    expect(first.nextCursor).toMatch(/^2026-11-27T17:52:18\.500000Z_1305$/);
+    const second = await page(ThreadSort.Newest, 1, first.nextCursor!);
+    expect(second.nextCursor).toBe('2026-11-27T17:52:17.000000Z_1304');
+    expect((await page(ThreadSort.Newest, 1, second.nextCursor!)).rootIds).toEqual([1303]);
+
+    const replies = await getCommentReplies(db, 1303, reader, {
+      sort: ThreadSort.Oldest,
+      limit: 1,
+    });
+    const rest = await getCommentReplies(db, 1303, reader, {
+      sort: ThreadSort.Oldest,
+      limit: 1,
+      cursor: replies.children[1303].nextCursor!,
+    });
+    expect(ids(rest)).toEqual([1312]);
+  });
+
+  // Cursors issued before microsecond keys compare at millisecond precision for their one page. That
+  // page can skip or repeat a comment sharing the cursor's millisecond; accepted for that page.
+  it('continues from a millisecond cursor a client already holds without repeating its row', async () => {
+    const next = await page(ThreadSort.Oldest, 3, '2026-11-27T17:52:15.207Z_1302');
+    expect(next.rootIds).toEqual([1303]);
+    expect(next.nextCursor).toBe('2026-11-27T17:52:16.100001Z_1303');
+    const newest = await page(ThreadSort.Newest, 1, '2026-11-27T17:52:16.100Z_1303');
+    expect(newest.rootIds).toEqual([1302]);
+  });
+
+  it.each([
+    '2026-11-27T17:52:15.2078849Z_1',
+    '2026-11-27 17:52:15Z_1',
+    '2026-02-30T00:00:00.000000Z_1',
+    '0000-01-01T00:00:00.000Z_1',
+    'tomorrow_1',
+    '_1',
+  ])('refuses the malformed date cursor %s', async (cursor) => {
+    await expect(page(ThreadSort.Oldest, 3, cursor)).rejects.toThrow('bad cursor');
+  });
+});
+
 describe('getCommentReplies', () => {
   // A tombstone that was pinned when deleted: older rows still carry pinnedAt (the delete now clears it).
   it('treats a deleted comment as unpinned: no pin, no lead slot, no jump among replies', async () => {

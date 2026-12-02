@@ -17,9 +17,11 @@ const call = {
   fn: 'run-update' as const,
   input: { run: 'urn:data.civitai.com:recipe-runs/runs/abc', status: 'submitted' as const },
 };
-const fetchMock = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => {
-  throw new TypeError('fetch failed');
-});
+const fetchMock = vi.fn(
+  async (_url: string | URL | Request, _init?: RequestInit): Promise<Response> => {
+    throw new TypeError('fetch failed');
+  }
+);
 
 beforeEach(async () => {
   vi.stubEnv('AUTH_JWT_ISSUER', 'https://hub.test');
@@ -54,5 +56,31 @@ describe('callRecipeRuns', () => {
     env.RECIPE_RUNNER_DATA_CLIENT_SECRET = undefined;
     await expect(callRecipeRuns(call)).resolves.toEqual({ kind: 'skipped' });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('callRecipeRuns send path', () => {
+  it('sends the fn@1 envelope with the hub-minted Bearer token to RECIPE_RUNS_URL', async () => {
+    const hubToken = 'hub-minted-token';
+    fetchMock.mockImplementation(async (url: string | URL | Request) => {
+      if (String(url).startsWith('https://hub.test'))
+        return Response.json({ access_token: hubToken, token_type: 'Bearer', expires_in: 900 });
+      throw new TypeError('fetch failed');
+    });
+
+    // Only the recipe-runs call fails: the token mint itself succeeded.
+    await expect(callRecipeRuns(call)).resolves.toEqual({ kind: 'retry', status: 0, code: null });
+
+    const sent = fetchMock.mock.calls.find(
+      ([url]) => String(url) === 'http://recipe-runs.test/call'
+    );
+    expect(sent).toBeDefined();
+    const init = sent![1]!;
+    expect(init.method).toBe('POST');
+    expect(new Headers(init.headers).get('Authorization')).toBe(`Bearer ${hubToken}`);
+    expect(JSON.parse(String(init.body))).toEqual({
+      fn: 'urn:data.civitai.com:recipe-runs/functions/run-update@1',
+      input: call.input,
+    });
   });
 });

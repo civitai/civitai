@@ -284,6 +284,13 @@ const CREATE_IMAGE_CALLER_LEDGER: Record<
     spreads: [],
     serverColumns: [],
   },
+  // A cover video's row: every value measured from the stored object or the video probe.
+  'src/server/services/blocks/listing-cover-video.service.ts#persistListingCoverVideo': {
+    calls: 1,
+    spreads: [],
+    serverColumns: [],
+    clientUrl: ['true'],
+  },
   'src/server/services/blocks/listing-meta.service.ts#ingestListingAssetFromDataUri': {
     calls: 1,
     spreads: [],

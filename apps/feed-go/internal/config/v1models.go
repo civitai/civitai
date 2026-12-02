@@ -312,6 +312,11 @@ type V1Models struct {
 	// FEED_GO_V1_MODELS_ID_ANSWER_ID (default off), `[id]` only: the path segment read as its schema
 	// reads it, a refused one answered with the app's 400 (`v1-models-id`). They read nothing.
 	ServeIDsNumber, ServeQueryEncoding, AnswerID bool
+	// IDAnswerLagFlagged is FEED_GO_V1_MODELS_ID_ANSWER_LAG_FLAGGED (default off; needs
+	// FEED_GO_V1_MODELS_ANSWER_NOT_FOUND), `[id]` only: a model the statement finds no row for whose lag
+	// flag is set is answered with Node's 404 too (Node reads the same replica without the flag) instead
+	// of handed back (`v1-models-not-found`, detail `lag-flagged`). It reads nothing new.
+	IDAnswerLagFlagged bool
 }
 
 // LoadV1Models reads the V1Models settings from the environment.
@@ -396,6 +401,7 @@ func LoadV1Models() V1Models {
 		ServeIDsNumber:     boolEnv("FEED_GO_V1_MODELS_SERVE_IDS_NUMBER", false),
 		ServeQueryEncoding: boolEnv("FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING", false),
 		AnswerID:           boolEnv("FEED_GO_V1_MODELS_ID_ANSWER_ID", false),
+		IDAnswerLagFlagged: boolEnv("FEED_GO_V1_MODELS_ID_ANSWER_LAG_FLAGGED", false),
 
 		PrototypeKeysFallBack: boolEnv("FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK", false),
 	}

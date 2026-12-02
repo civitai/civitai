@@ -158,15 +158,16 @@ export const useCreatorProgramMutate = () => {
     },
   });
   const bankBuzzMutation = trpc.creatorProgram.bankBuzz.useMutation({
-    onSuccess(_, { amount }) {
+    onSuccess({ banked }) {
       utils.creatorProgram.getCompensationPool.setData({}, (old) => {
         if (!old) return old;
-        return { ...old, size: { ...old.size, current: old.size.current + amount } };
+        return { ...old, size: { ...old.size, current: old.size.current + banked } };
       });
       utils.creatorProgram.getBanked.invalidate();
     },
     onError(error) {
       handleTRPCError(error, 'Failed to bank your Buzz.');
+      utils.creatorProgram.getBanked.invalidate();
     },
   });
   const withdrawCashMutation = trpc.creatorProgram.withdrawCash.useMutation({

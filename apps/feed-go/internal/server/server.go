@@ -283,6 +283,11 @@ type Server struct {
 	// image.getInfinite route, the app's 400 (its ZodError) to an unbatched GET with no `input` that
 	// carries no credential (errNoInputFor). Off, it is the `input-envelope` fallback, as before.
 	InfiniteServeInputEnvelope bool
+	// InfiniteServeBatch is FEED_GO_INFINITE_SERVE_BATCH: on the public image.getInfinite route, a tRPC
+	// batch of one call (batchOfOneInput) is computed as the unbatched call and, served, written as the
+	// app writes a batch (writeBatchOfOne); anything but a served page is handed back as the request
+	// came. Off, every batch is the `input-envelope` fallback, as before.
+	InfiniteServeBatch bool
 	// AnswerInfiniteFeedUnavailable is FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE (default off): on the
 	// public image.getInfinite route, write the app's 503 here (writeFeedUnavailable, outcome
 	// `feed_unavailable`) for a feed-service failure the app answers with it whatever
@@ -591,6 +596,13 @@ type Server struct {
 	// InfiniteAnswerInputSort is FEED_GO_INFINITE_ANSWER_INPUT_SORT (default off): image.getInfinite's
 	// schema 400 to a sort outside ImageSort (inputSortAfterViewer); off, the `input-sort` hand-back.
 	InfiniteAnswerInputSort bool
+	// InfiniteServeCredential is FEED_GO_INFINITE_SERVE_CREDENTIAL (default off): on image.getInfinite
+	// only, an API key that is not a full-scope personal key (the `bearer-scoped-key` hand-back) is
+	// decided as createContext and enforceTokenScope decide it (infiniteViewer): a key holding
+	// MediaRead is answered as its user with neither the owner's nor the moderator's view
+	// (feed.InfiniteRequest.KeyUser), a key without it gets the app's 403 FORBIDDEN
+	// (nodeanswer.InfiniteKeyScope); a moderator's key reads as its user without moderator rights.
+	InfiniteServeCredential bool
 	// SearchServeCredential is FEED_GO_SEARCH_SERVE_CREDENTIAL (default off): a public `/api/search/*`
 	// request carrying an API key in its Authorization header is decided as MixedAuthEndpoint decides
 	// it (searchCredential: the key's session, through Resolver) instead of the `bearer-token`
@@ -906,7 +918,7 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 		return feed.InfiniteRequest{}, nil, false, err
 	}
 	crawler := verifiedCrawler(r)
-	user, err := s.Resolver.Resolve(ctx, r)
+	user, keyUser, err := s.infiniteViewer(ctx, r)
 	if err != nil {
 		return feed.InfiniteRequest{}, nil, false, err
 	}
@@ -927,8 +939,14 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 		BoardColor: s.Hosts.BoardColorOf(r.Host, s.HostPrimaries),
 	}
 	if authorized {
-		req.Viewer = &feed.Viewer{ID: user.ID, IsModerator: isModerator, CanSeeSongs: s.canSeeSongs(ctx, user, isModerator)}
-		req.ViewerUsername = user.Username
+		v := &feed.Viewer{ID: user.ID, IsModerator: isModerator, CanSeeSongs: s.canSeeSongs(ctx, user, isModerator)}
+		if keyUser {
+			// credentialViews: neither the owner's nor the moderator's view, but still the user.
+			req.KeyUser = v
+		} else {
+			req.Viewer = v
+			req.ViewerUsername = user.Username
+		}
 	}
 	return req, user, crawler, nil
 }
@@ -1634,6 +1652,17 @@ func (s *Server) ServeInfiniteHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.computeInfiniteFn != nil {
 		fn = s.computeInfiniteFn
 	}
+	if s.InfiniteServeBatch {
+		// A batch of one call is computed as that call (unbatched), the batch kept on the context for
+		// its own answer and its hand-back. A devalue-capable caller's batch keeps the hand-back: the
+		// app's batch write format for it is not measured.
+		if input, ok := batchOfOneInput(r); ok && (!s.WriteDevalue || !trpc.CanDecodeDevalueResponse(r.Header)) {
+			// No feed retry here: a failed feed call is handed back (the app calls the feed again), never
+			// answered with the 503 the retry stands in for.
+			s.serve(w, unbatched(r, input), EndpointInfinite, ProcedureInfinite, off, fn)
+			return
+		}
+	}
 	// NodeTimeoutParity: one feed call with the client's whole timeout (the computation runs under
 	// NodeParityBudget, so the request's budget never cuts it short), and a failed call the app answers
 	// with its 503 is that 503 here, as serveFromFeed answers it: the app's procedure never calls the
@@ -1745,7 +1774,11 @@ func (s *Server) serveLabelled(w http.ResponseWriter, r *http.Request, endpoint,
 			served = "served_empty"
 		}
 		w.Header().Set(ServedByHeader, ServedByGo)
-		trpc.WriteResult(w, c.payload, c.ttl)
+		if batchOriginal(r.Context()) != nil {
+			writeBatchOfOne(w, c.payload) // FEED_GO_INFINITE_SERVE_BATCH: the app's batch answer
+		} else {
+			trpc.WriteResult(w, c.payload, c.ttl)
+		}
 		s.noteWriteFormat(ctx, endpoint, c)
 		// The serve-side parity sample (off by default) copies what it compares before the release;
 		// its replay starts only after the answer is written and never touches w.
@@ -1758,15 +1791,19 @@ func (s *Server) serveLabelled(w http.ResponseWriter, r *http.Request, endpoint,
 		s.sampleServeCapture(r, endpoint, viewer, nil) //nolint:contextcheck // the capture finishes after the answer, on the server's background context
 		return
 	}
-	if s.answerRegionBlocked(ctx, span, start, w, endpoint, err) {
-		return
-	}
-	// r, not ctx, carries the devalue mark (set above, after the span).
-	if s.answerFeedUnavailable(ctx, span, start, w, endpoint, procedure, trpc.DevalueWrite(r.Context(), nil), err) {
-		return
-	}
-	if s.answerTRPCFixed(ctx, span, start, w, endpoint, procedure, trpc.DevalueWrite(r.Context(), nil), err) {
-		return
+	// A batch (FEED_GO_INFINITE_SERVE_BATCH) gets no fixed answer (each is an unbatched envelope): it is
+	// handed back as it came, under its own reason.
+	if batchOriginal(r.Context()) == nil {
+		if s.answerRegionBlocked(ctx, span, start, w, endpoint, err) {
+			return
+		}
+		// r, not ctx, carries the devalue mark (set above, after the span).
+		if s.answerFeedUnavailable(ctx, span, start, w, endpoint, procedure, trpc.DevalueWrite(r.Context(), nil), err) {
+			return
+		}
+		if s.answerTRPCFixed(ctx, span, start, w, endpoint, procedure, trpc.DevalueWrite(r.Context(), nil), err) {
+			return
+		}
 	}
 	if !s.serveFallback(ctx, span, start, endpoint, err) {
 		return
@@ -1776,8 +1813,9 @@ func (s *Server) serveLabelled(w http.ResponseWriter, r *http.Request, endpoint,
 		trpc.WriteError(w, procedure, &trpc.Error{Code: "INTERNAL_SERVER_ERROR", HTTPStatus: 503, Message: "unavailable"})
 		return
 	}
-	// The original request (and its context): the budget bounded only this service's own compute.
-	s.handBack(s.Fallback, w, r, endpoint, err)
+	// The original request (and its context): the budget bounded only this service's own compute. A
+	// batch is handed back as it came (asReceived).
+	s.handBack(s.Fallback, w, asReceived(r), endpoint, err)
 	s.sampleServeCapture(r, endpoint, viewer, err) //nolint:contextcheck // the capture finishes after the answer, on the server's background context
 }
 

@@ -2050,16 +2050,21 @@ async function submitListingReadiness(args: {
     const [
       { readListingProblemLinkMaps },
       { resolveListingIssueTracker, resolveListingSourceRepo },
+      { platformSourceRepoFor },
     ] = await Promise.all([
       import('./app-listing-issue-tracker.service'),
       import('./app-listing-mapper'),
+      import('./platform-source-link'),
     ]);
     const linkMaps = await readListingProblemLinkMaps([row.id], dbWrite);
     const links =
       kind === 'onsite'
         ? {
             sourceRepoUrl: linkMaps.sourceRepoUrls.has(row.id)
-              ? resolveListingSourceRepo(args.manifest)
+              ? resolveListingSourceRepo(args.manifest, {
+                  current: linkMaps.sourceRepoUrls.get(row.id) ?? null,
+                  repo: platformSourceRepoFor(args.slug),
+                })
               : undefined,
             issueTrackerUrl: linkMaps.issueTrackerUrls.has(row.id)
               ? resolveListingIssueTracker(args.manifest)
@@ -3048,8 +3053,8 @@ type JoinedListing = {
   kind: string;
   appBlockId: string | null;
   userId: number;
-  icon: { id: number; url: string | null; nsfwLevel: number } | null;
-  cover: { id: number; url: string | null; nsfwLevel: number } | null;
+  icon: { id: number; url: string | null; nsfwLevel: number; type: string } | null;
+  cover: { id: number; url: string | null; nsfwLevel: number; type: string } | null;
   metric: { openCount: number } | null;
 };
 
@@ -3405,8 +3410,8 @@ async function listingFactsForRequests(
       userId: true,
       // `id` + `nsfwLevel` beside the url: the review holds an above-SFW image behind a
       // click-to-reveal on civitai.com (moderator-only).
-      icon: { select: { id: true, url: true, nsfwLevel: true } },
-      cover: { select: { id: true, url: true, nsfwLevel: true } },
+      icon: { select: { id: true, url: true, nsfwLevel: true, type: true } },
+      cover: { select: { id: true, url: true, nsfwLevel: true, type: true } },
       metric: { select: { openCount: true } },
     },
   })) as JoinedListing[];
@@ -4780,6 +4785,7 @@ async function approveRequestUnderClaim(
   // first listing minted now on a subsequent-version approve.
   const { mapAppBlockToListing, buildListingScalarSync, buildListingIssueTrackerSync } =
     await import('./app-listing-mapper');
+  const { readPublishedSourceLink } = await import('./platform-source-link');
   // Is the manual-apply `app_listings.source_repo_url` column there yet? Probed ONCE
   // and threaded into all three write branches below. 🔴 It is deliberately probed
   // rather than assumed: naming a missing column in any of these payloads throws, and
@@ -4907,6 +4913,15 @@ async function approveRequestUnderClaim(
               blockId: abForTransition.blockId,
               category: abForTransition.category,
               sourceRepoAvailable,
+              ...(sourceRepoAvailable
+                ? {
+                    publishedSource: await readPublishedSourceLink(
+                      draftListing.id,
+                      abForTransition.blockId,
+                      dbWrite
+                    ),
+                  }
+                : {}),
             }),
           },
         });
@@ -5089,6 +5104,15 @@ async function approveRequestUnderClaim(
                 blockId: ab.blockId,
                 category: ab.category,
                 sourceRepoAvailable,
+                ...(sourceRepoAvailable
+                  ? {
+                      publishedSource: await readPublishedSourceLink(
+                        existingListing.id,
+                        ab.blockId,
+                        dbWrite
+                      ),
+                    }
+                  : {}),
               }),
               ...(ratingListing ? { contentRating: syncedRating } : {}),
             },

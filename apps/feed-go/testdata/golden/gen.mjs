@@ -2517,6 +2517,8 @@ function runInfinite(spec) {
     include: ['cosmetics'],
     ...raw,
   };
+  // getInfiniteImagesSchema's transform: a true `withTags` adds 'tags' to `include` (after its default).
+  if (input.withTags && !input.include.includes('tags')) input.include = [...input.include, 'tags'];
   const features = { imageIndexFeed: spec.nodeFlags.imageIndexFeed, userHubs: !!spec.nodeFlags.userHubs };
   // createContext's policy (cacheable without a session and without a verified crawler), lowered by
   // noEdgeCacheWhen when the answer depends on the viewer.
@@ -3970,6 +3972,31 @@ const INFINITE = [
     unknownKeys: ['deleted', 'nsfw'],
     replies: {
       'levels=1&excludedTags=9901&excludePoi=1&sort=newest&limit=2': { body: { items: [8007, 8006], ...fc('1717000000000', '8006') } },
+    },
+  },
+  // `nextCursor` (FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR): a client echoing the previous page's field.
+  {
+    name: 'next-cursor-ignored',
+    description: 'A `nextCursor` key (outside getInfiniteImagesSchema, a client echoing the previous page’s field): zod strips it, so the answer is the first page without it, whatever it holds.',
+    goConfig: { serveNextCursor: true },
+    viewer: null,
+    host: HOST.green,
+    input: { sort: 'Newest', browsingLevel: 1, limit: 2, nextCursor: 'feed:1717000000000:8006' },
+    unknownKeys: ['nextCursor'],
+    replies: {
+      'levels=1&excludedTags=9901&excludePoi=1&sort=newest&limit=2': { body: { items: [8007, 8006], ...fc('1717000000000', '8006') } },
+    },
+  },
+  // `withTags` (FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS): the schema's transform adds 'tags' to `include`.
+  {
+    name: 'with-tags-signed-out',
+    description: '`withTags: true` signed out: the schema’s transform adds `tags` to the default `include`, so each image’s votable tags, as `include-tags-signed-out` answers them.',
+    goConfig: { serveWithTags: true },
+    viewer: null,
+    host: HOST.green,
+    input: { withTags: true, sort: 'Most Reactions', period: 'AllTime', browsingLevel: 31, limit: 4 },
+    replies: {
+      'levels=1&excludedTags=9901&excludePoi=1&sort=reactions&limit=4': { body: { items: [8005, 8001, 8003, 8007], ...fc('1718000000000', '8007') } },
     },
   },
   // `publishedOnly` (FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY): the own-content submit pickers.

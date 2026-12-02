@@ -59,6 +59,7 @@ import {
 import {
   LISTING_SCREENSHOT_WIDTH,
   listingCoverUrl,
+  listingCoverVideoUrl,
   listingIconUrl,
   listingMediaEdgeUrl,
 } from '~/server/services/blocks/listing-media-url';
@@ -423,7 +424,16 @@ function cardKindData(row: HydratedListing): ListingCardKindData {
  * and level the review needs to hold an above-SFW image behind a click-to-reveal on civitai.com
  * (`ReviewMediaReveal`). Moderator-only — no public DTO carries a level.
  */
-export type ListingReviewImage = { imageId: number; url: string; nsfwLevel: number };
+export type ListingReviewImage = {
+  imageId: number;
+  url: string;
+  nsfwLevel: number;
+  /**
+   * A VIDEO cover's playable rendition (`url` is then its still), so the reviewer can see the
+   * motion they approve; `null` (or absent) for every image.
+   */
+  videoUrl?: string | null;
+};
 
 /** The listing's icon and cover, and its civitai.red icon / cover overrides, for review. */
 export type ListingReviewMedia = {
@@ -455,7 +465,10 @@ export type ListingQueueFacts = {
  * level is a type error rather than an image the click-to-reveal shows unblurred (a missing
  * level would read as "not rated yet", which the reveal does not hold back).
  */
-type QueueFactsImage = { id: number; url: string | null; nsfwLevel: number } | null | undefined;
+type QueueFactsImage =
+  | { id: number; url: string | null; nsfwLevel: number; type: string }
+  | null
+  | undefined;
 
 export type ListingQueueFactsSource = CardOpenCountSource & {
   icon?: QueueFactsImage;
@@ -477,11 +490,14 @@ export const NO_LISTING_QUEUE_FACTS: ListingQueueFacts = {
  */
 function reviewImage(
   image: QueueFactsImage,
-  toUrl: (image: { url: string | null }) => string | null
+  toUrl: (image: { url: string | null; type: string }) => string | null
 ): ListingReviewImage | null {
   if (image?.id == null) return null;
   const url = toUrl(image);
-  return url ? { imageId: image.id, url, nsfwLevel: image.nsfwLevel } : null;
+  if (!url) return null;
+  // `videoUrl` only for a video, so an image's review entry keeps its shape.
+  const videoUrl = listingCoverVideoUrl(image);
+  return { imageId: image.id, url, nsfwLevel: image.nsfwLevel, ...(videoUrl ? { videoUrl } : {}) };
 }
 
 /**
@@ -493,7 +509,7 @@ export function listingReviewMedia(
   listing: { icon?: QueueFactsImage; cover?: QueueFactsImage },
   red: ListingRedMediaImages | null | undefined
 ): ListingReviewMedia {
-  const cover = (image: { url: string | null }) => coverUrl(image, null);
+  const cover = (image: { url: string | null; type: string }) => coverUrl(image, null);
   return {
     icon: reviewImage(listing.icon, iconUrl),
     cover: reviewImage(listing.cover, cover),
@@ -558,9 +574,11 @@ export function projectListingCard(
   isOfficial = false
 ): ListingCard {
   const recommend = recommendRollup(row.metric);
-  const { iconUrl: cardIconUrl, coverUrl: cardCoverUrl } = projectListingMedia(row, media, {
-    gallery: false,
-  });
+  const {
+    iconUrl: cardIconUrl,
+    coverUrl: cardCoverUrl,
+    coverVideoUrl: cardCoverVideoUrl,
+  } = projectListingMedia(row, media, { gallery: false });
   return {
     // Author-declared beta label — resolved by the caller through the manual-apply guard,
     // never selected on `row`. `false` covers BOTH "not in beta" and "the columns are not
@@ -576,6 +594,7 @@ export function projectListingCard(
     contentRating: row.contentRating ?? null,
     iconUrl: cardIconUrl,
     coverUrl: cardCoverUrl,
+    coverVideoUrl: cardCoverVideoUrl,
     creator: creatorChip(row.user),
     recommend,
     reviewCount: listingReviewCount(recommend),
@@ -852,6 +871,7 @@ export function projectListingDetail(
     contentRating: row.contentRating ?? null,
     iconUrl: gallery.iconUrl,
     coverUrl: gallery.coverUrl,
+    coverVideoUrl: gallery.coverVideoUrl,
     creator: creatorChip(row.user),
     recommend,
     reviewCount: listingReviewCount(recommend),
@@ -2350,6 +2370,19 @@ export async function getListingHiddenByBrowsingLevel(
   if (!gated || !opts.redCapable) return null;
   const hidden = ratingHiddenByBrowsingLevel(gated.row.contentRating, opts.viewerBrowsingLevel);
   return hidden ? { contentRating: hidden } : null;
+}
+
+/**
+ * The listing a public read may serve under exactly the public detail's gates, as its id and slug,
+ * or null (missing and not-visible alike). For a surface that hangs off a listing's detail, such as
+ * its published source view (`app-source-view.service`).
+ */
+export async function resolveStoreVisibleListingRef(
+  input: GetAppListingDetailInput,
+  opts: Parameters<typeof loadStoreVisibleListingRow>[1]
+): Promise<{ id: string; slug: string } | null> {
+  const gated = await loadStoreVisibleListingRow(input, opts);
+  return gated ? { id: gated.row.id, slug: gated.row.slug } : null;
 }
 
 /**

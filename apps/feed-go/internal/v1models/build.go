@@ -102,6 +102,11 @@ type Config struct {
 	// 404 (Answer.Absent) instead of falling back (`v1-models-not-found`). Any other not-found answer
 	// still falls back.
 	AnswerNotFound bool
+	// IDAnswerLagFlagged is FEED_GO_V1_MODELS_ID_ANSWER_LAG_FLAGGED (default off; with AnswerNotFound):
+	// a model whose lag flag is set is answered with the same 404 (absentWhy) instead of handed back
+	// (`v1-models-not-found`, detail `lag-flagged`). Node's statement reads the replica without
+	// consulting the flag, so it answers that 404 from the same lagging replica.
+	IDAnswerLagFlagged bool
 	// ServeAllowCommercialUse is FEED_GO_V1_MODELS_SERVE_ALLOW_COMMERCIAL_USE (default off): a list
 	// request with `allowCommercialUse` is computed (getModelsRaw's `m."allowCommercialUse" && ARRAY[…]`
 	// clause) instead of falling back (`v1-models-allowCommercialUse`) on a

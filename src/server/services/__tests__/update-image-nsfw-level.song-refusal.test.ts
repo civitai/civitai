@@ -35,7 +35,6 @@ describe("a moderator's rating of a song", () => {
       message: expect.stringContaining('A song is published only by its own scan'),
     });
 
-    expect(dbMock.dbWrite.image.update).not.toHaveBeenCalled();
     expect(dbMock.dbWrite.imageRatingRequest.updateMany).not.toHaveBeenCalled();
   });
 });

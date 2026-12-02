@@ -226,14 +226,16 @@ export async function probeStoredImage(
 }
 
 /**
- * {@link probeStoredImage}, also returning the bytes the measurement was decoded from, for a
- * caller that must read something else out of the SAME object (e.g. embedded generation
- * metadata) without a second read that could see different bytes.
+ * The ranged read under {@link probeStoredImageWithBytes}, without the decode: up to the first
+ * `maxBytes + 1` bytes of the object at `key`, its true total size (`Content-Range`), and its
+ * entity tag. Does NOT reject an object over `maxBytes` — a caller that only needs a prefix (a
+ * container sniff) reads a small one and judges `sizeBytes` itself. Same timeout, same error
+ * mapping (`missing` / `unreadable` / `store-unavailable`) as the probe.
  */
-export async function probeStoredImageWithBytes(
+export async function readStoredObjectPrefix(
   key: string,
   { maxBytes, timeoutMs = STORED_IMAGE_READ_TIMEOUT_MS }: { maxBytes: number; timeoutMs?: number }
-): Promise<{ probe: StoredImageProbe; bytes: Buffer }> {
+): Promise<{ bytes: Buffer; sizeBytes: number; etag: string | null }> {
   let bytes: Buffer;
   let sizeBytes: number;
   let etag: string | null;
@@ -274,6 +276,20 @@ export async function probeStoredImageWithBytes(
     });
   }
 
+  return { bytes, sizeBytes, etag };
+}
+
+/**
+ * {@link probeStoredImage}, also returning the bytes the measurement was decoded from, for a
+ * caller that must read something else out of the SAME object (e.g. embedded generation
+ * metadata) without a second read that could see different bytes.
+ */
+export async function probeStoredImageWithBytes(
+  key: string,
+  { maxBytes, timeoutMs = STORED_IMAGE_READ_TIMEOUT_MS }: { maxBytes: number; timeoutMs?: number }
+): Promise<{ probe: StoredImageProbe; bytes: Buffer }> {
+  const { bytes, sizeBytes, etag } = await readStoredObjectPrefix(key, { maxBytes, timeoutMs });
+
   if (sizeBytes > maxBytes) {
     throw new StoredImageProbeError(
       'too-large',
@@ -283,7 +299,6 @@ export async function probeStoredImageWithBytes(
   }
   if (bytes.byteLength === 0)
     throw new StoredImageProbeError('unreadable', 'stored image is empty');
-
   const { default: sharp } = await import('sharp');
   let width: number | undefined;
   let height: number | undefined;

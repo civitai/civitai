@@ -174,3 +174,30 @@ export const hubRevocationDeniedCachedTotal = new Counter({
   labelNames: ['reason'] as const,
   registers: [register],
 });
+
+/** Outcomes of the recipe runner grant (`urn:civitai:grant:runner`, oauth/runner-grant.ts). */
+export const RUNNER_GRANT_OUTCOMES = [
+  'issued',
+  'invalid_request',
+  'client_auth_failed',
+  'not_enabled',
+  'miss',
+  'not_usable',
+  'rate_limited',
+  'unavailable',
+] as const;
+export type RunnerGrantOutcome = (typeof RUNNER_GRANT_OUTCOMES)[number];
+
+/**
+ * Recipe runner grant requests, by outcome. `miss` is a request from an enabled runner client whose
+ * authorization id and handle do not belong together; `not_usable` is a matching pair whose
+ * authorization, consent or user refuses it; a rise in it, or in `rate_limited`, is the signal to look
+ * at the `runner_grant.*` audit events (client, user and authorization per request).
+ */
+export const runnerGrantTotal = new Counter({
+  name: 'hub_runner_grant_total',
+  help: 'Recipe runner grant requests, labeled by outcome.',
+  labelNames: ['outcome'] as const,
+  registers: [register],
+});
+for (const outcome of RUNNER_GRANT_OUTCOMES) runnerGrantTotal.inc({ outcome }, 0);

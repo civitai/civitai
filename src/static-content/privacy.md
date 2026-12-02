@@ -77,9 +77,9 @@ User Content. Our Services are a social service in which you can find, enjoy, an
 **If you choose not to provide us with information we request, some features of our Services may not work as intended.**
 
 ## Third Parties
-We use third parties to provide advertising and monetization technologies on our site: Snigel, and Sparteo, a service of Actirise. They and their advertising partners may use cookies and similar technologies on our site to show ads, measure their performance, and prevent fraud. You can review their privacy policies here: [Snigel](https://www.snigel.com/privacy-policy/) and [Sparteo](https://corporate.sparteo.com/privacy-policy).
+We use Sparteo, a service of Actirise, to provide advertising and monetization technologies on our site. Sparteo and its advertising partners may use cookies and similar technologies on our site to show ads, measure their performance, and prevent fraud. You can review Sparteo's privacy notice [here](https://corporate.sparteo.com/services-privacy-notice).
 
-Civit AI, Inc. participates in the IAB Europe Transparency & Consent Framework and complies with its Specifications and Policies. Civit AI, Inc. uses the Consent Management Platform with the identification number 229.
+Civit AI, Inc. participates in the IAB Europe Transparency & Consent Framework and complies with its Specifications and Policies. Civit AI, Inc. uses the Consent Management Platform with the identification number 300.
 
 Our Services may contain links to other websites, products, or services that we do not own or operate. We are not responsible for the privacy practices of these third parties. Please be aware that this Privacy Policy does not apply to your activities on these third-party services or any information you disclose to these third parties. We encourage you to read their privacy policies before providing any information to them.
 

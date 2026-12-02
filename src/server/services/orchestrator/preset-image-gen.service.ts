@@ -89,18 +89,7 @@ export const PRESET_MODEL_CONFIG: Record<string, PresetModelConfig> = {
     sizes: PRESET_MODEL_GRAPH_SIZES.Seedream,
     resolution: '2K',
   },
-  OpenAI: {
-    engine: 'openai',
-    baseModel: 'OpenAI',
-    ecosystem: 'OpenAI',
-    versionId: 2512167,
-    maxReferenceImages: 7,
-    sizes: PRESET_MODEL_GRAPH_SIZES.OpenAI,
-  },
   OpenAI2: {
-    // gpt-image-2 — different API shape than v1/v1.5. Resolved by the openai
-    // graph (`image/openai.graph.ts` maps versionId 2880272 to the `gpt2` variant)
-    // and built by `openai.handler.ts`.
     engine: 'openai',
     baseModel: 'OpenAI',
     ecosystem: 'OpenAI',
