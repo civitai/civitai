@@ -131,8 +131,8 @@ func TestInfiniteCredentialPathsOrigin(t *testing.T) {
 	refused := pathsWant{status: 401, body: infiniteOriginBody}
 	scoped := pathsWant{status: 418, reason: "bearer-scoped-key"}
 	for _, c := range []struct {
-		name, auth         string
-		on, off, credOff   pathsWant // paths on; paths off; paths on with the credential switch off
+		name, auth       string
+		on, off, credOff pathsWant // paths on; paths off; paths on with the credential switch off
 	}{
 		// Unchanged by either switch: the full-scope personal key, and every key that is no session.
 		{"full-scope personal key", "Bearer k-full-user", full, full, full},
