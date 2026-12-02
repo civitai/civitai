@@ -3,7 +3,7 @@ import * as z from 'zod';
 import type * as CivitaiAuth from '@civitai/auth';
 import { dbMock, redisMock } from '~/__tests__/mocks';
 import { setEnv } from '~/__tests__/mocks/env.mock';
-import { REDIS_SYS_KEYS } from '~/server/redis/client';
+import { REDIS_KEYS, REDIS_SYS_KEYS } from '~/server/redis/client';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 // Minimal NextApiRequest/Response stand-in (avoids a node-mocks-http dependency).
@@ -477,7 +477,7 @@ describe('defineModeratorEndpoint with exchange', () => {
       deletedAt: null,
     });
     // The jti claim, answered like Redis's SET NX.
-    redisMock.sysRedis.set.mockImplementation(
+    redisMock.redis.set.mockImplementation(
       async (key: string, value: unknown, opts?: { NX?: boolean; EX?: number }) => {
         if (opts?.NX && claimed.has(key)) return null;
         claimed.set(key, { value, opts });
@@ -490,7 +490,7 @@ describe('defineModeratorEndpoint with exchange', () => {
     const res = await call(await exchanged({ jti: 'x-ok' }));
     expect(res).toEqual({ status: 200, body: { count: 1 } });
     expect(write).toHaveBeenCalledWith({ items: [{ imageId: 101 }] }, MOD_ID);
-    expect(claimed.get(`${REDIS_SYS_KEYS.RETOOL_ENDPOINT.EXCHANGE_JTI}:x-ok`)).toEqual({
+    expect(claimed.get(`${REDIS_KEYS.OAUTH.MODERATOR_EXCHANGE_JTI}:x-ok`)).toEqual({
       value: '1',
       opts: { NX: true, EX: 300 },
     });
@@ -511,7 +511,7 @@ describe('defineModeratorEndpoint with exchange', () => {
   });
 
   it('503s with exchange-unavailable and writes nothing when the jti claim fails', async () => {
-    redisMock.sysRedis.set.mockRejectedValue(new Error('sys redis down'));
+    redisMock.redis.set.mockRejectedValue(new Error('redis down'));
     expect(await call(await exchanged())).toEqual({
       status: 503,
       body: { error: 'exchange-unavailable' },

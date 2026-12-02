@@ -1,6 +1,6 @@
 import { createAccessTokenJwtVerifier } from '@civitai/auth';
 import { env } from '~/env/server';
-import { sysRedis, REDIS_SYS_KEYS } from '~/server/redis/client';
+import { redis, REDIS_KEYS } from '~/server/redis/client';
 import {
   blockBindingOf,
   DEFAULT_HUB_ISSUER,
@@ -95,11 +95,11 @@ export async function checkModeratorExchangeToken(
  * than one at the token's `exp`: an absolute expiry already past is accepted and expires the key at once.
  */
 export async function claimExchangeJti(jti: string): Promise<'claimed' | 'replay' | 'unavailable'> {
-  const key = `${REDIS_SYS_KEYS.RETOOL_ENDPOINT.EXCHANGE_JTI}:${jti}` as const;
+  const key = `${REDIS_KEYS.OAUTH.MODERATOR_EXCHANGE_JTI}:${jti}` as const;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const reply = await Promise.race([
-      sysRedis.set(key, '1', { NX: true, EX: EXCHANGE_JTI_TTL_S }),
+      redis.set(key, '1', { NX: true, EX: EXCHANGE_JTI_TTL_S }),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error('jti claim timed out')), JTI_CLAIM_TIMEOUT_MS);
       }),
