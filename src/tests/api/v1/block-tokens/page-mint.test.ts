@@ -46,6 +46,7 @@ const { mockRedis, mockSession, mockTokenService, mockBlockRegistry, mockFlags }
     const flags = {
       getFeatureFlags: vi.fn(({ user }: { user?: { isModerator?: boolean } }) => ({
         appBlocks: !!user?.isModerator,
+        appBlocksModelSlots: !!user?.isModerator,
         appBlocksPages: !!user?.isModerator,
       })),
     };
@@ -256,6 +257,7 @@ describe('POST /api/v1/block-tokens — W10 page mint', () => {
     (mockFlags.getFeatureFlags as any).mockImplementation(
       ({ user }: { user?: { isModerator?: boolean } }) => ({
         appBlocks: !!user?.isModerator,
+        appBlocksModelSlots: !!user?.isModerator,
         appBlocksPages: !!user?.isModerator,
       })
     );
@@ -293,6 +295,7 @@ describe('POST /api/v1/block-tokens — W10 page mint', () => {
     mockSession.value = NON_MOD;
     (mockFlags.getFeatureFlags as any).mockImplementation(() => ({
       appBlocks: true,
+      appBlocksModelSlots: true,
       appBlocksPages: true,
     }));
     mockBlockRegistry.resolvePageBlock.mockResolvedValue(
@@ -354,6 +357,7 @@ describe('POST /api/v1/block-tokens — W10 page mint', () => {
   it('is flag-gated on appBlocksPages (appBlocks alone is not enough → 403, no token)', async () => {
     (mockFlags.getFeatureFlags as any).mockImplementation(() => ({
       appBlocks: true,
+      appBlocksModelSlots: true,
       appBlocksPages: false,
     }));
     mockBlockRegistry.resolvePageBlock.mockResolvedValue(PAGE_BLOCK(['apps:storage:read']));
@@ -770,6 +774,7 @@ describe('POST /api/v1/block-tokens — W10 page mint', () => {
   it('anon page mint (flag public): ai:write:budgeted is STRIPPED, not signed', async () => {
     (mockFlags.getFeatureFlags as any).mockImplementation(() => ({
       appBlocks: true,
+      appBlocksModelSlots: true,
       appBlocksPages: true,
     }));
     mockSession.value = null; // anonymous — no grant ledger
@@ -794,6 +799,7 @@ describe('POST /api/v1/block-tokens — W10 page mint', () => {
     // hardcoded `scopes: []`.
     (mockFlags.getFeatureFlags as any).mockImplementation(() => ({
       appBlocks: true,
+      appBlocksModelSlots: true,
       appBlocksPages: true,
     }));
     mockSession.value = null;
@@ -1056,6 +1062,7 @@ describe('POST /api/v1/block-tokens — DEPLOY-GATE (never-deployed refusal)', (
     (mockFlags.getFeatureFlags as any).mockImplementation(
       ({ user }: { user?: { isModerator?: boolean } }) => ({
         appBlocks: !!user?.isModerator,
+        appBlocksModelSlots: !!user?.isModerator,
         appBlocksPages: !!user?.isModerator,
       })
     );
@@ -1166,6 +1173,7 @@ describe('POST /api/v1/block-tokens — approved-scope snapshot gate', () => {
     (mockFlags.getFeatureFlags as any).mockImplementation(
       ({ user }: { user?: { isModerator?: boolean } }) => ({
         appBlocks: !!user?.isModerator,
+        appBlocksModelSlots: !!user?.isModerator,
         appBlocksPages: !!user?.isModerator,
       })
     );
@@ -1317,6 +1325,7 @@ describe('POST /api/v1/block-tokens — approved page app previewed through the 
     (mockFlags.getFeatureFlags as any).mockImplementation(
       ({ user }: { user?: { isModerator?: boolean } }) => ({
         appBlocks: !!user?.isModerator,
+        appBlocksModelSlots: !!user?.isModerator,
         appBlocksPages: !!user?.isModerator,
       })
     );
@@ -1393,6 +1402,7 @@ describe("POST /api/v1/block-tokens — page mint, R/X apps follow the viewer's 
     mockTokenService.checkRateLimit.mockResolvedValue(true);
     (mockFlags.getFeatureFlags as any).mockImplementation(() => ({
       appBlocks: true,
+      appBlocksModelSlots: true,
       appBlocksPages: true,
       canViewNsfw: true,
     }));

@@ -437,7 +437,7 @@ import {
 } from '~/server/services/blocks/consent-revocation.service';
 import { getResourceGenerationSupport } from '~/shared/constants/basemodel.constants';
 import type { ModelType } from '~/shared/utils/prisma/enums';
-import { isAppReviewer } from '~/shared/utils/app-blocks-access';
+import { canMountModelSlot, isAppReviewer } from '~/shared/utils/app-blocks-access';
 import { redactDeployDetailForAuthor } from '~/shared/utils/review-boot-check';
 import { BuzzTypes, TransactionType } from '~/shared/constants/buzz.constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
@@ -2637,7 +2637,12 @@ export const blocksRouter = router({
       // the block-token mint gate (getFeatureFlags(...).appBlocks), keeping all
       // three consistent. In prod the flag is mod-only, so a direct tRPC call
       // from a non-mod still gets [] (nothing leaks pre-GA).
-      if (!ctx.features.appBlocks) return [];
+      //
+      // The model-page slot has its OWN flag on top (`canMountModelSlot` =
+      // `appBlocks && appBlocksModelSlots`, the same predicate `BlockSlot` and the
+      // mint's model branch read), so widening the block runtime does not add this
+      // lookup to every model-page view. Off → [] before any registry read.
+      if (!canMountModelSlot(ctx.features)) return [];
       return BlockRegistry.listForModel({
         ...input,
         viewerUserId: ctx.user?.id ?? null,
@@ -9848,7 +9853,9 @@ export const blocksRouter = router({
       // off (the block falls back to the platform per-ecosystem default).
       // getEffectiveCheckpoint already accepts userId: number | null, so anon
       // (no viewer override) resolves to the publisher/platform default.
-      if (!ctx.features.appBlocks) return { checkpoint: null };
+      // Model-slot only (it resolves a model-slot install), so it follows the
+      // model-slot gate `listForModel` uses, not `appBlocks` alone.
+      if (!canMountModelSlot(ctx.features)) return { checkpoint: null };
       const checkpoint = await BlockRegistry.getEffectiveCheckpoint({
         blockInstanceId: input.blockInstanceId,
         modelId: input.modelId,

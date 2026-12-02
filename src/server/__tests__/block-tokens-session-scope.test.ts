@@ -22,7 +22,11 @@ vi.mock('~/server/auth/session-client', () => ({
 }));
 vi.mock('~/server/services/feature-flags.service', async (importOriginal) => ({
   ...(await importOriginal<typeof FeatureFlagsService>()),
-  getFeatureFlags: vi.fn(() => ({ appBlocks: true, canViewNsfw: false })),
+  getFeatureFlags: vi.fn(() => ({
+    appBlocks: true,
+    appBlocksModelSlots: true,
+    canViewNsfw: false,
+  })),
 }));
 // The per-(subject, instance) limiter is the first step after the auth checks; refusing there
 // ends the request with a status no auth check produces, so reaching it proves the caller passed.

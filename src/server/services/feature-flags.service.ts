@@ -901,9 +901,10 @@ const featureFlags = createFeatureFlags({
   knightsEnqueue: ['granted'],
   textScanPromptPublish: ['granted'],
   textScanPromptPublishIntent: ['granted'],
-  // App Blocks (Phase 1) — gates the BlockSlot mount on model pages. Off by
-  // default until we ship publisher install UX + moderator approval workflow.
-  // When off, BlockSlot renders nothing and no token-issuance traffic fires.
+  // App Blocks — the block-runtime kill switch. Every App Blocks runtime surface
+  // requires it; the model-page BlockSlot additionally requires
+  // `appBlocksModelSlots` (see `canMountModelSlot`). When off, BlockSlot renders
+  // nothing and no token-issuance traffic fires.
   appBlocks: { availability: ['mod'], fliptKey: 'app-blocks-enabled' },
   // App Blocks W13 — dedicated App Store VISIBILITY flag, decoupled from
   // `app-blocks-enabled` (which doubles as the block-runtime kill-switch) so the
@@ -928,6 +929,18 @@ const featureFlags = createFeatureFlags({
   // access", which is the direction to fail once the store is wide. The flipt-state
   // key (`app-blocks-nav`) must exist before this ships, or non-moderators lose the link.
   appsNavLink: { availability: ['mod'], fliptKey: 'app-blocks-nav' },
+  // App Blocks — the MODEL-PAGE slot (`BlockSlot` on model pages, `blocks.listForModel`,
+  // `blocks.getEffectiveCheckpoint` and the model-slot branch of the block-token mint),
+  // split from `appBlocks` so the block runtime can widen (run pages, the store) while the
+  // model-page slot stays with a narrower cohort. Every reader ANDs it with `appBlocks`, so
+  // `app-blocks-enabled` stays the kill switch: this flag can only narrow the slot.
+  //
+  // `availability: ['mod']` is the Flipt-down / key-missing fallback, matching `appBlocks`:
+  // with Flipt down that resolves to moderators too, so the slot's audience during an outage
+  // is what it was before this flag existed. A missing key degrades to moderators-only, not to
+  // "everyone `appBlocks` reaches". The flipt-state key (`app-blocks-model-slots`) must exist
+  // before this ships, or non-moderators in the cohort lose the slot.
+  appBlocksModelSlots: { availability: ['mod'], fliptKey: 'app-blocks-model-slots' },
   // App Blocks — EXTERNAL-ONLY store scope. The CLIENT/SSR half of the server's
   // `isExternalListingsPublicEnabled()` (same Flipt key), so the `/apps` page gate
   // can admit a viewer whose ONLY qualification is this flag — without it the store
