@@ -124,7 +124,7 @@ export const updateCompensation = createManualHandler<FetchCompensationData>({
       modelEarnings[modelId] += comp.metricValue;
     }
 
-    // Insert Model earnings. Taken once so the primary and the secondary carry the same createdAt.
+    // Insert Model earnings. When teeing, every Model row of the event shares one timestamp.
     const teeCreatedAt = teeMetricRows ? new Date() : undefined;
     const modelEarningsEntries = Object.entries(modelEarnings).map(([modelId, metricValue]) => ({
       entityType: 'Model',
