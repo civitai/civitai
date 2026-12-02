@@ -2,6 +2,7 @@ package v1models
 
 import (
 	"context"
+	"errors"
 	"testing"
 )
 
@@ -59,7 +60,7 @@ func TestBlockOriginsIPv4List(t *testing.T) {
 		}
 	}
 	off := NewBlockOrigins(BlockOriginsConfig{AppsDomain: "civit.ai"}, read, nil)
-	if _, err := off.Allowed(context.Background(), []string{"https://app.example.test"}); err != errOriginList {
+	if _, err := off.Allowed(context.Background(), []string{"https://app.example.test"}); !errors.Is(err, errOriginList) {
 		t.Errorf("off: %v, want v1-models-origin-list", err)
 	}
 }

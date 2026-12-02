@@ -394,7 +394,7 @@ func normalizeOriginWhy(raw string, hosts bool) (string, originParse, string) {
 	if special {
 		labels := strings.Split(host, ".")
 		last := labels[len(labels)-1]
-		if (strings.HasPrefix(last, "0x") || strings.Trim(last, "0123456789") == "") && !(hosts && canonicalIPv4.MatchString(host)) {
+		if (strings.HasPrefix(last, "0x") || strings.Trim(last, "0123456789") == "") && (!hosts || !canonicalIPv4.MatchString(host)) {
 			if canonicalIPv4.MatchString(host) {
 				return "", originUnknown, "ipv4"
 			}
