@@ -106,6 +106,7 @@ import {
   createImageIngestionRequest,
   createModelFileScanRequest,
   ModelFileScanSubmissionError,
+  videoFrameSampling,
 } from '~/server/services/orchestrator/orchestrator.service';
 import { DeliveryWorkerError, StorageResolverError } from '~/utils/delivery-worker';
 import { constants } from '~/server/common/constants';
@@ -1178,5 +1179,21 @@ describe('createImageIngestionRequest video frame sampling', () => {
     expect(mockDbWrite.image.findUnique).not.toHaveBeenCalled();
     expect(durationLog()).toEqual([]);
     expect(extractions()).toEqual([]);
+  });
+});
+
+describe('videoFrameSampling scan floor', () => {
+  // The floor must stay put when the upload cap moves. Pinning the cap here keeps the floor and
+  // the cap different, so a floor read from the cap would change the spacing and fail.
+  const FLOOR_SPREAD_RATE = 99 / 245;
+
+  it('spreads an unmeasured video over the floor, not the upload cap', () => {
+    expect(constants.mediaUpload.maxVideoDurationSeconds).toBe(900);
+    expect(videoFrameSampling(undefined).spreadRates).toEqual([FLOOR_SPREAD_RATE]);
+  });
+
+  it('keeps the floor spread and adds coverage for an unmeasured video reported at the cap', () => {
+    const cap = constants.mediaUpload.maxVideoDurationSeconds;
+    expect(videoFrameSampling(undefined, cap).spreadRates).toEqual([FLOOR_SPREAD_RATE, 99 / cap]);
   });
 });
