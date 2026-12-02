@@ -1005,13 +1005,13 @@ const inputToCollectionType = {
 } as const;
 
 /** The collection type an image item belongs in: a song only in a playlist, a picture or video not. */
-async function imageCollectionType(imageId: number) {
+export async function imageCollectionType(imageId: number) {
   const image = await dbRead.image.findUnique({ where: { id: imageId }, select: { type: true } });
   return image?.type === MediaType.audio ? CollectionType.Music : CollectionType.Image;
 }
 
 /** Playlists and the songs in them are for `music` flag holders and moderators only. */
-function assertCanUseMusicCollections(
+export function assertCanUseMusicCollections(
   canUseMusic: boolean | undefined,
   isModerator: boolean | undefined
 ) {
