@@ -883,6 +883,16 @@ func run(log *slog.Logger) error {
 	if err := mc.Validate(cfg.BearerAuth); err != nil {
 		return err
 	}
+	// Eval mode opens no primary and wires no key-miss fill: turn off the V1Models switches that need
+	// either (Load did Config's) before the validators below would refuse them. After Validate, so a
+	// switch missing its own prerequisite still refuses.
+	forced, err := cfg.ForceEvalOffV1Models(&mc)
+	if err != nil {
+		return err
+	}
+	if len(forced) > 0 {
+		log.Warn(config.EvalForcedOffMessage(forced))
+	}
 	// The list's text search reads the search index the Node app reads (SEARCH_HOST): answered in the
 	// shadow whenever it is configured, served only with FEED_GO_V1_MODELS_SERVE_QUERY.
 	var search v1models.ModelSearcher

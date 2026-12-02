@@ -10,7 +10,6 @@
  * Renders the real `SubNav2` with the real filter components at an explicit viewport, against the
  * real cascade (see `test/geometry-setup.tsx` for why this is not a `component` test: Tailwind is
  * not loaded there, so every utility class would be inert and the assertions would pass vacuously).
- * Which filter bar each route gets is copied into `FEEDS` from the pages, not read from them.
  */
 import { MantineProvider } from '@mantine/core';
 import type { ReactNode } from 'react';
@@ -124,7 +123,9 @@ const PHONES = [
 ] as const;
 
 // Copies of the filter bar each feed page passes in its `subNav` page option; nothing checks
-// they stay in step, so change both together.
+// they stay in step, so change both together. The pages aren't imported here: most export
+// `getServerSideProps` through `createServerSideProps`, which pulls the tRPC router and server
+// clients into the browser bundle, and those don't load there.
 const FEEDS: [string, () => ReactNode][] = [
   ['/images', () => <ImageFeedFilters ml="auto" hideMediaTypes />],
   ['/models', () => <ModelFeedFilters ml="auto" />],
