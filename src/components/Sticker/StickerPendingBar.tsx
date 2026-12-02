@@ -105,7 +105,6 @@ export function StickerPendingBar({
             placementIds={[selected.id]}
             hasComment={selected.hasComment}
             free={selected.free}
-            // Stay on a sticker whose answer did not go through, so it can be retried.
             onDone={(failed) => {
               if (!failed) onAnswered();
             }}

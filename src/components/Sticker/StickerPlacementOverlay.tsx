@@ -399,27 +399,28 @@ export function StickerPlacementOverlay({
     ? visible.filter((placement) => placement.isPending && placement.ownerId === viewerId)
     : [];
   const crowded = ownerPending.length >= 2;
-  // Reading order, so stepping and auto-advance go top to bottom, left to right.
-  const queue = crowded
+  const readingOrder = crowded
     ? [...ownerPending].sort((a, b) => a.data.y - b.data.y || a.data.x - b.data.x)
     : [];
   const [selectedId, setSelectedId] = useState<number | null>(null);
   // Escape opts out of the preselection until the owner picks one again.
   const [cleared, setCleared] = useState(false);
-  const picked = queue.find((placement) => placement.id === selectedId);
-  const selected = picked ?? (cleared ? undefined : queue[0]);
-  const selectedIndex = selected ? queue.indexOf(selected) : -1;
+  const picked = readingOrder.find((placement) => placement.id === selectedId);
+  const selected = picked ?? (cleared ? undefined : readingOrder[0]);
+  const selectedIndex = selected ? readingOrder.indexOf(selected) : -1;
   const selectPending = (id: number) => {
     setSelectedId(id);
     setCleared(false);
   };
   const stepSelection = (delta: -1 | 1) => {
     if (selectedIndex < 0) return;
-    selectPending(queue[(selectedIndex + delta + queue.length) % queue.length].id);
+    selectPending(
+      readingOrder[(selectedIndex + delta + readingOrder.length) % readingOrder.length].id
+    );
   };
   // Moves on before the refetch drops the answered one, which would otherwise fall back to the first.
   const advanceSelection = () => {
-    const next = queue[selectedIndex + 1] ?? queue[selectedIndex - 1];
+    const next = readingOrder[selectedIndex + 1] ?? readingOrder[selectedIndex - 1];
     if (next) selectPending(next.id);
   };
   // If both strips are blocked the bar stays at the bottom; covered stickers stay
