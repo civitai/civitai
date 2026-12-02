@@ -114,8 +114,8 @@ export { REVIEW_RELATIVE_TICK_MS };
  */
 export const PLAYS_CAVEAT =
   "Store opens of this app's run page. NOT deduplicated — crawlers and link unfurlers are " +
-  'counted too, so read it as an upper bound rather than unique users. The run page is ' +
-  `still flag-limited, so this reflects internal opens rather than public traffic. A ` +
+  'counted too, so read it as an upper bound rather than unique users. Only viewers the ' +
+  `run page is rolled out to can open it, so it counts that audience only. A ` +
   `${STANDALONE_KIND_LABEL} listing can never record one: its CTA leaves the site, so an ` +
   'em dash there means unmeasurable, not zero.';
 

@@ -66,6 +66,7 @@ const {
   const flags = {
     getFeatureFlags: vi.fn(({ user }: { user?: { isModerator?: boolean } }) => ({
       appBlocks: !!user?.isModerator,
+      appBlocksModelSlots: !!user?.isModerator,
       appBlocksPages: !!user?.isModerator,
     })),
   };

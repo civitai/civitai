@@ -144,8 +144,10 @@ const STORE_GATE_SITES = [
   // fires only with store access. Pinned structurally only, like `RelatedListings.tsx`.
   'components/Apps/DeveloperTrackRecord.tsx',
   // The profile Apps tab's grid (`/user/<name>/apps`): its store read fires only with store
-  // access. The tab and the page gate on `canShowProfileAppsTab` (outside these roots), which
-  // `components/Profile/__tests__/profile-apps-tab.test.ts` covers behaviourally.
+  // access. The page gates on `canOpenProfileApps` and the tab on `canShowProfileAppsTab`
+  // (that AND a non-zero store-visible app count), both outside these roots and both routed
+  // through `hasAppsStoreAccess`; `components/Profile/__tests__/profile-apps-tab.test.ts`
+  // covers them behaviourally and pins their callers.
   'components/Apps/UserAppsGrid.tsx',
   'components/Apps/resolveAppsPageAccess.ts',
   // 🔴 THE EMPTY-STATE `/apps` ANCHOR ON `/apps/activity` — the sibling of the panel

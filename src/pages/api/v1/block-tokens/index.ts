@@ -50,6 +50,7 @@ import {
   validateBlockScopesAgainstOauthClient,
 } from '~/shared/constants/block-scope.constants';
 import { isLaunchSlot, isPageSlot, PAGE_FORBIDDEN_SCOPES } from '~/shared/constants/slot-registry';
+import { canMountModelSlot } from '~/shared/utils/app-blocks-access';
 import {
   getGrantedScopes,
   partitionByConsent,
@@ -1459,6 +1460,15 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
     // unknown install gets. Every in-repo page host sends `entityType: 'none'`.
     if (blockInstanceId.startsWith(PAGE_INSTANCE_PREFIX)) {
       res.status(404).json({ error: 'Block install not found' });
+      return;
+    }
+    // Gate: the model-page slot's own flag (`canMountModelSlot` = `appBlocks &&
+    // appBlocksModelSlots`, the predicate `BlockSlot` and `blocks.listForModel` read),
+    // checked BEFORE the resolveBlockInstance read so a caller outside the slot's cohort
+    // can neither mint a model-slot token nor probe install existence. Mirrors the page
+    // branch's `appBlocksPages` gate above.
+    if (!canMountModelSlot(getFeatureFlags({ user: session?.user, req }))) {
+      res.status(403).json({ error: 'Model-page apps are not available to this account' });
       return;
     }
     const install = await BlockRegistry.resolveBlockInstance({
