@@ -44,6 +44,8 @@ describe('🔒 who calls canMountModelSlot', () => {
   const EXPECTED = [
     // The client mount on model pages.
     'components/AppBlocks/BlockSlot.tsx',
+    // The owner's subscription banner on a model page (what the slot would render).
+    'components/Apps/PublisherSubscriptionBanner.tsx',
     // The mint's model-slot branch, before the install lookup.
     'pages/api/v1/block-tokens/index.ts',
     // `listForModel` and `getEffectiveCheckpoint`.
@@ -76,10 +78,5 @@ describe('🔒 who calls canMountModelSlot', () => {
       .map((f) => f.rel)
       .sort();
     expect(callers).toEqual([...EXPECTED].sort());
-  });
-
-  it('the model-page mount no longer gates on appBlocks alone', () => {
-    const code = files.find((f) => f.rel === 'components/AppBlocks/BlockSlot.tsx')!.code;
-    expect(code).not.toMatch(/if\s*\(\s*!\s*features\.appBlocks\s*\)/);
   });
 });

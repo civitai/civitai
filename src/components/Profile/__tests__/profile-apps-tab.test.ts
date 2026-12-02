@@ -80,11 +80,12 @@ describe('🔴 canShowProfileAppsTab (the tab): only on a profile that has apps'
 
 /**
  * 🔒 THE SEAM. The predicate above is only half the rule: the tab shows on a profile with apps
- * only if the profile navigation actually HANDS it the count. A navigation that kept calling it
- * with two arguments (or with a count from some other read) would type-check past a looser
- * signature and leave the tab on every profile. So this pins the relationship by source: the
- * exact set of callers of each predicate, and that the navigation's tab call takes its count from
- * the store track-record read. Structural only; the behaviour is the blocks above.
+ * only if the profile navigation hands it the RIGHT count. The type requires a third argument but
+ * not which one: a constant, another user's count, or a count from some other read all
+ * type-check. So this pins the relationship by source: the exact set of callers of each
+ * predicate, and that the navigation's tab call takes its count from the store track-record
+ * read for the PROFILE's user. Structural only (a reformat can break it); the behaviour is the
+ * blocks above.
  */
 describe('🔒 who calls the profile Apps predicates', () => {
   const SRC = path.resolve(__dirname, '../../..');
@@ -125,7 +126,7 @@ describe('🔒 who calls the profile Apps predicates', () => {
   it("🔴 the navigation passes the track-record read's appCount as the tab's count", () => {
     const code = files.find((f) => f.rel === NAV)!.code.replace(/\s+/g, ' ');
     const read = code.match(
-      /const \{ data: (\w+) \} = trpc\.appListings\.getDeveloperTrackRecord\.useQuery\(/
+      /const \{ data: (\w+) \} = trpc\.appListings\.getDeveloperTrackRecord\.useQuery\( \{ userId: user\?\.id \?\? 0 \}/
     );
     expect(read, 'no getDeveloperTrackRecord read in the navigation').toBeTruthy();
     expect(code).toMatch(

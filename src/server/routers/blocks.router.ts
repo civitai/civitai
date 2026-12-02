@@ -9845,16 +9845,14 @@ export const blocksRouter = router({
       })
     )
     .query(async ({ ctx, input }) => {
-      // Gated by the `appBlocks` feature flag (mirrors listForModel +
-      // getShowcaseImages + the block-token mint), NOT a hardcoded moderator
+      // Gated by the model-slot flags (`canMountModelSlot`, as listForModel and
+      // the block-token mint's model branch are), NOT a hardcoded moderator
       // check — otherwise anon / non-mod viewers' blocks FORBIDDEN on
       // checkpoint resolution even when the flag is public, breaking the
       // anonymous-conversion flow. Return a null checkpoint when the flag is
       // off (the block falls back to the platform per-ecosystem default).
       // getEffectiveCheckpoint already accepts userId: number | null, so anon
       // (no viewer override) resolves to the publisher/platform default.
-      // Model-slot only (it resolves a model-slot install), so it follows the
-      // model-slot gate `listForModel` uses, not `appBlocks` alone.
       if (!canMountModelSlot(ctx.features)) return { checkpoint: null };
       const checkpoint = await BlockRegistry.getEffectiveCheckpoint({
         blockInstanceId: input.blockInstanceId,
