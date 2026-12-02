@@ -177,7 +177,7 @@ describe('new-article webhook payload', () => {
     expect(payload[0].content).not.toContain(uuids.unlinkedRow);
     expect(payload[0].content).not.toContain(uuids.othersLinked);
     expect(payload[0].content).toContain(uuids.shown);
-    expect(payload[0].content).toContain(uuids.rowless);
+    expect(payload[0].content).not.toContain(uuids.rowless);
   });
 
   it('🔴 withholds a row from an article that only names it, not from the one it is linked to', async () => {

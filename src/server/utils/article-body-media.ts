@@ -79,25 +79,26 @@ function bodyMediaMatcher(uuids: readonly string[]) {
 
 /**
  * Drops every `img` and `edge-media` whose source names a `withheld` uuid and, given `keep`, every
- * one whose uuid is not in it, including one with no uuid. `keepEdgeMedia` does the same for
- * `edge-media` alone, which only ever holds site media; one with no uuid is always dropped. A link
- * naming a withheld uuid loses its href.
+ * one whose uuid is not in it, including one with no uuid. `keepSiteMedia` drops site media whose
+ * uuid is not in it: an `img` with a site uuid, and any `edge-media`, which only ever holds site
+ * media (one with no uuid is always dropped). An `img` from another host is left. A link naming a
+ * withheld uuid loses its href.
  */
 export function removeBodyMedia(
   html: string,
   {
     keep,
-    keepEdgeMedia = keep,
+    keepSiteMedia = keep,
     withheld,
   }: {
     keep?: ReadonlySet<string>;
-    keepEdgeMedia?: ReadonlySet<string>;
+    keepSiteMedia?: ReadonlySet<string>;
     withheld: readonly string[];
   }
 ) {
   const held = withheld.filter(Boolean).map((uuid) => uuid.toLowerCase());
   if (!html || !/<(img|edge-media|a)\b/i.test(html)) return html;
-  if (!keep && !held.length && edgeMediaAllKept(html, keepEdgeMedia)) return html;
+  if (!keep && !held.length && siteMediaAllKept(html, keepSiteMedia)) return html;
   const namesWithheld = bodyMediaMatcher(held);
   const kept = (uuid: string | null | undefined, set = keep) => !set || set.has(uuid ?? '');
   return sanitize(html, {
@@ -112,12 +113,13 @@ export function removeBodyMedia(
     exclusiveFilter: (frame) => {
       if (frame.tag === 'img') {
         const src = frame.attribs.src ?? '';
-        return !kept(extractCloudflareUuid(src)) || namesWithheld(src);
+        const uuid = extractCloudflareUuid(src);
+        return !kept(uuid) || (!!uuid && !kept(uuid, keepSiteMedia)) || namesWithheld(src);
       }
       if (frame.tag === 'edge-media') {
         const url = frame.attribs.url ?? '';
         const uuid = extractCloudflareUuid(url);
-        return !uuid || !kept(uuid, keepEdgeMedia) || namesWithheld(url);
+        return !uuid || !kept(uuid, keepSiteMedia) || namesWithheld(url);
       }
       return false;
     },
@@ -134,16 +136,28 @@ export function removeBodyMedia(
 const EDGE_MEDIA_TAG = /<edge-media\b[^>]*>/gi;
 const URL_ATTRIBUTE = /\burl\s*=/gi;
 const BARE_UUID_URL = /\surl="([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/i;
+const IMG_TAG = /<img\b[^>]*>/gi;
+const SRC_ATTRIBUTE = /\bsrc\s*=/gi;
+const PLAIN_SRC = /\ssrc="([^"<>&]*)"/i;
 
 /**
- * Whether every `edge-media` plainly names one bare uuid that `keepEdgeMedia` (if given) holds, so
- * the parse can be skipped. Anything it cannot read that way answers false and gets the full parse.
+ * Whether every `edge-media` plainly names one bare uuid that `keepSiteMedia` (if given) holds, and,
+ * given `keepSiteMedia`, every `img` plainly names one source whose site uuid it holds or that has
+ * none, so the parse can be skipped. Anything it cannot read that way answers false and gets the
+ * full parse.
  */
-function edgeMediaAllKept(html: string, keepEdgeMedia: ReadonlySet<string> | undefined) {
+function siteMediaAllKept(html: string, keepSiteMedia: ReadonlySet<string> | undefined) {
   for (const [tag] of html.matchAll(EDGE_MEDIA_TAG)) {
     const uuid = BARE_UUID_URL.exec(tag)?.[1];
     if (!uuid || tag.match(URL_ATTRIBUTE)?.length !== 1) return false;
-    if (keepEdgeMedia && !keepEdgeMedia.has(uuid)) return false;
+    if (keepSiteMedia && !keepSiteMedia.has(uuid)) return false;
+  }
+  if (!keepSiteMedia) return true;
+  for (const [tag] of html.matchAll(IMG_TAG)) {
+    const src = PLAIN_SRC.exec(tag)?.[1];
+    if (src === undefined || tag.match(SRC_ATTRIBUTE)?.length !== 1) return false;
+    const uuid = extractCloudflareUuid(src);
+    if (uuid && !keepSiteMedia.has(uuid)) return false;
   }
   return true;
 }
@@ -151,9 +165,9 @@ function edgeMediaAllKept(html: string, keepEdgeMedia: ReadonlySet<string> | und
 /**
  * The body a reader who is neither its owner nor a moderator is served, and the body images it
  * keeps: servable ones not in `hiddenIds` (the report-listed images this reader may not see).
- * Media naming a uuid in `rowUrls` (urls that have an `Image` row) that is not one of `bodyImages`
- * leaves the body too, and so does a body image not owned by `ownerId`; media whose uuid has no row
- * at all is left as stored.
+ * Site media whose uuid is not a kept body image leaves the body, with or without an `Image` row,
+ * and so does media naming a uuid in `rowUrls` (urls that have an `Image` row) that is not one of
+ * `bodyImages` however its source spells it, and a body image not owned by `ownerId`.
  */
 export function readerArticleBody<
   T extends ArticleBodyImageState & { id: number; userId?: number; minor: boolean | null }
@@ -178,7 +192,7 @@ export function readerArticleBody<
     kept,
     content: removeBodyMedia(content, {
       withheld,
-      keepEdgeMedia: new Set(kept.map((image) => image.url)),
+      keepSiteMedia: new Set(kept.map((image) => image.url)),
     }),
   };
 }

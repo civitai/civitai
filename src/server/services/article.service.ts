@@ -1061,9 +1061,12 @@ export const getArticleById = async ({
           rowUrls,
           ownerId: article.userId,
         }).content
-      : isModerator && !withheld.length
-      ? body
-      : removeBodyMedia(body, { withheld });
+      : removeBodyMedia(body, {
+          withheld,
+          // The owner's edit form keeps the body as stored, so a save keeps an upload not yet linked.
+          keepSiteMedia:
+            edit && isOwner ? undefined : new Set(bodyImages.map((image) => image.url)),
+        });
     // `content` is always sanitized HTML — the editor only ever emits `editor.getHTML()`.
     // Never parse it as JSON: sanitize-html passes a JSON body through untouched, so that
     // branch let any author store a doc with node types the renderer has no schema entry for
