@@ -1,3 +1,4 @@
+import { Writable } from 'stream';
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -505,6 +506,143 @@ describe('unpublishAppSource', () => {
   });
 });
 
+describe('a moderator takedown', () => {
+  it('a moderator’s unpublish stands: the owner cannot publish again until a moderator lifts it', async () => {
+    liveApp();
+    await svc.publishAppSource({ appListingId: LISTING, actor: owner });
+    await svc.unpublishAppSource({ appListingId: LISTING, actor: mod, reason: ' abuse report ' });
+    expect(await svc.readSourceTakedown(LISTING)).toMatchObject({
+      byUserId: MOD,
+      reason: 'abuse report',
+    });
+    git.calls = [];
+    const err = await refusal(svc.publishAppSource({ appListingId: LISTING, actor: owner }));
+    expect(err.message).toBe(svc.SOURCE_TAKEN_DOWN_MESSAGE);
+    expect(git.calls).toEqual([]);
+    expect(
+      await svc.getAppSourcePublishState({ appListingId: LISTING, actor: owner })
+    ).toMatchObject({
+      canPublish: false,
+      canLift: false,
+      takedown: { reason: 'abuse report' },
+    });
+
+    // Only a moderator lifts it; then the owner may publish again.
+    expect(
+      (await refusal(svc.liftSourceTakedown({ appListingId: LISTING, actor: owner }))).message
+    ).toBe(svc.SOURCE_LIFT_FORBIDDEN_MESSAGE);
+    expect(await svc.liftSourceTakedown({ appListingId: LISTING, actor: mod })).toEqual({
+      lifted: true,
+    });
+    expect((await svc.publishAppSource({ appListingId: LISTING, actor: owner })).public).toBe(true);
+  });
+
+  it('the owner’s own unpublish records no takedown', async () => {
+    liveApp();
+    await svc.publishAppSource({ appListingId: LISTING, actor: owner });
+    await svc.unpublishAppSource({ appListingId: LISTING, actor: owner });
+    expect(await svc.readSourceTakedown(LISTING)).toBeNull();
+    expect((await svc.publishAppSource({ appListingId: LISTING, actor: owner })).public).toBe(true);
+  });
+});
+
+describe('the zip download (streamSourceZip)', () => {
+  class FakeRes extends Writable {
+    statusCode = 0;
+    headers: Record<string, unknown> = {};
+    body: Buffer[] = [];
+    sentJson: unknown = undefined;
+    headersSent = false;
+    setHeader(k: string, v: unknown) {
+      this.headers[k.toLowerCase()] = v;
+      return this;
+    }
+    status(code: number) {
+      this.statusCode = code;
+      return this;
+    }
+    json(body: unknown) {
+      this.sentJson = body;
+      this.headersSent = true;
+      this.end();
+      return this;
+    }
+    _write(chunk: Buffer, _enc: string, done: () => void) {
+      this.headersSent = true;
+      this.body.push(chunk);
+      done();
+    }
+  }
+  const visible = async (slug: string) => (slug === SLUG ? { id: LISTING, slug: SLUG } : null);
+  async function ticket() {
+    const { url } = await view.createSourceZipTicket({ slug: SLUG, gate: visible });
+    return new URL(url, SITE).searchParams.get('ticket')!;
+  }
+  async function serve(t: string, maxBytes?: number) {
+    const res = new FakeRes();
+    await view.streamSourceZip(t, res as never, maxBytes === undefined ? {} : { maxBytes });
+    return res;
+  }
+
+  it('streams the published commit’s zip once; a reused or unknown ticket is 404', async () => {
+    liveApp();
+    const { sha } = await svc.publishAppSource({ appListingId: LISTING, actor: owner });
+    const t = await ticket();
+    const res = await serve(t);
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['content-type']).toBe('application/zip');
+    expect(res.headers['cache-control']).toBe('no-store');
+    const zip = await JSZip.loadAsync(Buffer.concat(res.body));
+    expect(Object.keys(zip.files)).toContain(`${SLUG}/src/App.tsx`);
+    expect(String(res.headers['content-disposition'])).toContain(sha!.slice(0, 10));
+    for (const again of [t, 'no-such-ticket-0000']) {
+      const gone = await serve(again);
+      expect(gone.statusCode).toBe(404);
+      expect(gone.sentJson).toEqual({ error: view.ZIP_EXPIRED_MESSAGE });
+    }
+  });
+
+  it('cuts off an archive over the size cap after the headers went out', async () => {
+    liveApp();
+    await svc.publishAppSource({ appListingId: LISTING, actor: owner });
+    const t = await ticket();
+    // The host sends the archive in 8-byte chunks: the first goes out, the cap stops the stream.
+    const handle = git.handle.bind(git);
+    git.handle = async (url, init) => {
+      const res = await handle(url, init);
+      if (!url.pathname.endsWith('.zip')) return res;
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      let at = 0;
+      return new Response(
+        new ReadableStream({
+          pull(controller) {
+            if (at >= bytes.length) return controller.close();
+            controller.enqueue(bytes.slice(at, at + 8));
+            at += 8;
+          },
+        }),
+        { status: 200 }
+      );
+    };
+    const res = await serve(t, 10);
+    expect(res.statusCode).toBe(200);
+    expect(res.destroyed).toBe(true);
+    expect(Buffer.concat(res.body).byteLength).toBeLessThanOrEqual(10);
+  });
+
+  it('a failure before anything was sent answers 503', async () => {
+    liveApp();
+    await svc.publishAppSource({ appListingId: LISTING, actor: owner });
+    const t = await ticket();
+    const handle = git.handle.bind(git);
+    git.handle = async (url, init) =>
+      url.pathname.endsWith('.zip') ? new Response('boom', { status: 500 }) : handle(url, init);
+    const res = await serve(t);
+    expect(res.statusCode).toBe(503);
+    expect(res.sentJson).toEqual({ error: 'Could not prepare the download' });
+  });
+});
+
 describe('a ban', () => {
   it('unpublishes every source the user published and clears the links', async () => {
     liveApp();
@@ -618,9 +756,9 @@ describe('scanFiles', () => {
     content: Buffer.from(content, 'latin1'),
   });
 
-  it('flags secret paths and token shapes anywhere in a file, and leaves templates and placeholders', () => {
+  it('flags secret paths and token shapes anywhere in a file, and leaves templates and placeholders', async () => {
     expect(
-      scan.scanFiles('c1', [
+      await scan.scanFiles('c1', [
         file('config/.env.production', 'A=1'),
         file('.env.example', 'API_KEY=your-key-here'),
         file('keys/id_ed25519.pub', 'ssh-ed25519 AAAA'),
@@ -635,5 +773,21 @@ describe('scanFiles', () => {
       { commit: 'c1', path: 'src/db.ts', rule: 'url-password' },
       { commit: 'c1', path: 'src/deep.ts', rule: 'aws-access-key' },
     ]);
+  });
+
+  it('finds a token deep inside one long minified line (scanned in overlapping windows)', async () => {
+    const line = `${'x'.repeat(scan.SCAN_WINDOW - 10)}"${AWS_KEY}"${'y'.repeat(20_000)}`;
+    expect(await scan.scanFiles('c3', [file('dist.min.js', line)])).toEqual([
+      { commit: 'c3', path: 'dist.min.js', rule: 'aws-access-key' },
+    ]);
+  });
+
+  it('a long adversarial line with no match finishes fast (no backtracking blow-up)', async () => {
+    // `a.a.a.…` is what the unbounded `scheme://` prefix backtracked on: every position starts a
+    // scheme candidate that runs to the end of the line before failing.
+    const adversarial = 'a.'.repeat(100_000) + ':' + 'b'.repeat(1000);
+    const started = performance.now();
+    expect(await scan.scanFiles('c4', [file('evil.txt', adversarial)])).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(1000);
   });
 });

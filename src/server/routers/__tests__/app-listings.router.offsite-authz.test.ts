@@ -38,7 +38,15 @@ const {
   mockSetIcon,
   mockIsAppBlocksEnabled,
   mockIsAppBlocksAuthorEnabled,
+  mockPublishSource,
+  mockUnpublishSource,
+  mockSourceState,
+  mockLiftTakedown,
 } = vi.hoisted(() => ({
+  mockPublishSource: vi.fn(async () => ({ public: true, url: 'u', sha: 's', changed: true })),
+  mockUnpublishSource: vi.fn(async () => ({ public: false, url: null, sha: null, changed: true })),
+  mockSourceState: vi.fn(async () => ({ hasSourceRepo: false })),
+  mockLiftTakedown: vi.fn(async () => ({ lifted: true })),
   mockSubmit: vi.fn(async () => ({ listingId: 'apl_1', publishRequestId: 'alpr_1', slug: 's' })),
   // Returns the real service shape: the close OUTCOME, which the router now passes
   // through so the UI can distinguish "a draft was discarded" from "your live listing is
@@ -78,6 +86,12 @@ vi.mock('~/server/services/blocks/offsite-listing.service', () => ({
 }));
 vi.mock('~/server/services/blocks/app-listing-assets.service', () => ({
   setListingIcon: mockSetIcon,
+}));
+vi.mock('~/server/services/blocks/app-source-publish.service', () => ({
+  publishAppSource: mockPublishSource,
+  unpublishAppSource: mockUnpublishSource,
+  getAppSourcePublishState: mockSourceState,
+  liftSourceTakedown: mockLiftTakedown,
 }));
 vi.mock('~/server/services/app-blocks-flag', () => ({
   isAppBlocksEnabled: mockIsAppBlocksEnabled,
@@ -464,6 +478,57 @@ describe('setIcon — widened author flag gate + service owner check', () => {
     const caller = appListingsRouter.createCaller(fakeCtx(mod) as never);
     await expect(caller.setIcon({ listingId: 'own-1', imageId: 5 })).resolves.toEqual({
       iconId: 5,
+    });
+  });
+});
+
+describe('source publishing procs — author flag gate, and the actor handed down', () => {
+  it('non-author → refused, no service called', async () => {
+    const caller = appListingsRouter.createCaller(fakeCtx(nonAuthor) as never);
+    await expect(
+      caller.setSourcePublic({ appListingId: 'apl_1', public: true })
+    ).rejects.toBeInstanceOf(TRPCError);
+    await expect(caller.getSourcePublishState({ appListingId: 'apl_1' })).rejects.toBeInstanceOf(
+      TRPCError
+    );
+    expect(mockPublishSource).not.toHaveBeenCalled();
+    expect(mockSourceState).not.toHaveBeenCalled();
+  });
+
+  it('public: true publishes and public: false unpublishes, as the caller (owner)', async () => {
+    const caller = appListingsRouter.createCaller(fakeCtx(tester) as never);
+    await caller.setSourcePublic({ appListingId: 'apl_1', public: true });
+    expect(mockPublishSource).toHaveBeenCalledExactlyOnceWith({
+      appListingId: 'apl_1',
+      actor: expect.objectContaining({ id: tester.id, isModerator: false }),
+    });
+    expect(mockUnpublishSource).not.toHaveBeenCalled();
+    await caller.setSourcePublic({ appListingId: 'apl_1', public: false });
+    expect(mockUnpublishSource).toHaveBeenCalledExactlyOnceWith({
+      appListingId: 'apl_1',
+      actor: expect.objectContaining({ id: tester.id, isModerator: false }),
+      reason: null,
+    });
+    expect(mockPublishSource).toHaveBeenCalledTimes(1);
+  });
+
+  it('a moderator’s unpublish carries the moderator flag and the reason; lift and state are theirs too', async () => {
+    const caller = appListingsRouter.createCaller(fakeCtx(mod) as never);
+    await caller.setSourcePublic({ appListingId: 'apl_1', public: false, reason: 'abuse' });
+    expect(mockUnpublishSource).toHaveBeenCalledExactlyOnceWith({
+      appListingId: 'apl_1',
+      actor: expect.objectContaining({ id: mod.id, isModerator: true }),
+      reason: 'abuse',
+    });
+    await caller.liftSourceTakedown({ appListingId: 'apl_1' });
+    expect(mockLiftTakedown).toHaveBeenCalledWith({
+      appListingId: 'apl_1',
+      actor: expect.objectContaining({ id: mod.id, isModerator: true }),
+    });
+    await caller.getSourcePublishState({ appListingId: 'apl_1' });
+    expect(mockSourceState).toHaveBeenCalledWith({
+      appListingId: 'apl_1',
+      actor: expect.objectContaining({ id: mod.id, isModerator: true }),
     });
   });
 });

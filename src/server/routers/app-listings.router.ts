@@ -1353,7 +1353,23 @@ export const appListingsRouter = router({
         appListingId: input.appListingId,
         actor: { ...ctx.user!, isModerator: actsAsModerator(ctx) },
       };
-      return input.public ? publishAppSource(args) : unpublishAppSource(args);
+      return input.public
+        ? publishAppSource(args)
+        : unpublishAppSource({ ...args, reason: input.reason ?? null });
+    }),
+
+  /** MODERATOR: lift a source takedown, so the app's owner may publish its source again. */
+  liftSourceTakedown: protectedProcedure
+    .use(enforceAppBlocksAuthorFlag)
+    .input(appListingAuthoringContextSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { liftSourceTakedown } = await import(
+        '~/server/services/blocks/app-source-publish.service'
+      );
+      return liftSourceTakedown({
+        appListingId: input.appListingId,
+        actor: { ...ctx.user!, isModerator: actsAsModerator(ctx) },
+      });
     }),
 
   /**

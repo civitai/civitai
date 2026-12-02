@@ -19,6 +19,10 @@ export function AppSourcePublishPanel({ appListingId }: { appListingId: string }
     },
   });
 
+  const lift = trpc.appListings.liftSourceTakedown.useMutation({
+    onSettled: () => void utils.appListings.getSourcePublishState.invalidate({ appListingId }),
+  });
+
   const data = state.data;
   if (!data?.hasSourceRepo) return null;
   const published = data.publishedSha !== null;
@@ -46,6 +50,30 @@ export function AppSourcePublishPanel({ appListingId }: { appListingId: string }
               : ''}
           </Text>
         )}
+
+        {data.takedown ? (
+          <Alert color="red" data-testid="app-source-takedown">
+            <Stack gap="xs">
+              <Text size="sm">
+                A moderator took this source down on{' '}
+                {new Date(data.takedown.at).toLocaleDateString()}
+                {data.takedown.reason ? `: ${data.takedown.reason}` : ''}. It cannot be made public
+                again until a moderator lifts that.
+              </Text>
+              {data.canLift ? (
+                <Group>
+                  <Button
+                    size="xs"
+                    loading={lift.isPending}
+                    onClick={() => lift.mutate({ appListingId })}
+                  >
+                    Lift takedown
+                  </Button>
+                </Group>
+              ) : null}
+            </Stack>
+          </Alert>
+        ) : null}
 
         {confirming !== null ? (
           <Alert color={confirming ? 'yellow' : 'gray'} data-testid="app-source-publish-confirm">

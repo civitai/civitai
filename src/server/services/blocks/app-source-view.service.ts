@@ -10,8 +10,14 @@
  */
 
 import { randomBytes } from 'crypto';
+import { Readable, Transform } from 'stream';
+import { pipeline } from 'stream/promises';
+import type { ReadableStream as NodeWebReadableStream } from 'stream/web';
+import type { NextApiResponse } from 'next';
 import { TRPCError } from '@trpc/server';
 import { CacheTTL } from '~/server/common/constants';
+import { logToAxiom, safeError } from '~/server/logging/client';
+import { SOURCE_MAX_TOTAL_BYTES } from '~/server/services/blocks/app-source-repo.plan';
 import { REDIS_KEYS, redis } from '~/server/redis/client';
 import { dbWrite } from '~/server/db/client';
 import { readSourcePublication } from '~/server/services/blocks/app-source-publish.service';
@@ -152,4 +158,68 @@ export async function redeemSourceZipTicket(ticket: string): Promise<ZipTicket |
   return publication && publication.sha === value.sha && publication.slug === value.slug
     ? value
     : null;
+}
+
+/** How long one download may take end to end, slow clients included. */
+const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
+export const ZIP_EXPIRED_MESSAGE = 'This download link has expired. Try again.';
+
+/**
+ * Answer `/api/apps/source-zip?ticket=<t>`: 404 for a ticket that is unknown, used, expired or no
+ * longer the published commit; otherwise the commit's archive, streamed with backpressure. Past
+ * `maxBytes` the response is cut off (destroyed). A failure before anything was sent answers 503;
+ * one after the headers went out can only destroy the response.
+ */
+export async function streamSourceZip(
+  ticket: string,
+  res: NextApiResponse,
+  opts: { maxBytes?: number } = {}
+): Promise<void> {
+  const maxBytes = opts.maxBytes ?? SOURCE_MAX_TOTAL_BYTES;
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const redeemed = await redeemSourceZipTicket(ticket);
+    if (!redeemed) {
+      res.status(404).json({ error: ZIP_EXPIRED_MESSAGE });
+      return;
+    }
+    const { getSourceRepoArchive } = await import('~/server/services/blocks/forgejo.service');
+    const archive = await getSourceRepoArchive(redeemed.slug, redeemed.sha, DOWNLOAD_TIMEOUT_MS);
+    if (!archive?.body) {
+      res.status(404).json({ error: SOURCE_NOT_PUBLISHED_MESSAGE });
+      return;
+    }
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${redeemed.slug}-${redeemed.sha.slice(0, 10)}.zip"`
+    );
+    res.status(200);
+    let sent = 0;
+    // `pipeline` reads the archive only as fast as the client takes it, so a slow download holds
+    // a small buffer rather than the whole zip.
+    await pipeline(
+      Readable.fromWeb(archive.body as unknown as NodeWebReadableStream<Uint8Array>),
+      new Transform({
+        transform(chunk: Buffer, _enc, done) {
+          sent += chunk.byteLength;
+          if (sent > maxBytes) done(new Error('source archive over the size cap'));
+          else done(null, chunk);
+        },
+      }),
+      res
+    );
+  } catch (err) {
+    logToAxiom({
+      type: 'error',
+      name: 'app-source-zip',
+      message: 'zip failed',
+      error: safeError(err),
+    });
+    if (!res.headersSent) {
+      res.status(503).json({ error: 'Could not prepare the download' });
+      return;
+    }
+    res.destroy();
+  }
 }

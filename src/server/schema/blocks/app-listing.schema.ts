@@ -472,6 +472,8 @@ export type AppListingAuthoringContextInput = z.infer<typeof appListingAuthoring
 export const setAppSourcePublicSchema = z.object({
   appListingId: z.string().min(1).max(64),
   public: z.boolean(),
+  /** A moderator's reason for taking the source down (unpublishing an app not theirs). */
+  reason: z.string().max(500).optional(),
 });
 export type SetAppSourcePublicInput = z.infer<typeof setAppSourcePublicSchema>;
 

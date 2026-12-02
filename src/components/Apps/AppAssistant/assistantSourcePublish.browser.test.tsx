@@ -37,7 +37,6 @@ const mount = (el: HTMLElement | undefined) => {
   return el!;
 };
 const button = (el: HTMLElement) => el.querySelector('button');
-const flush = () => new Promise((r) => setTimeout(r, 0));
 
 describe('publish_app_source card', () => {
   test('a live offer shows what publishing means, and only the press calls civitai', async () => {
@@ -52,7 +51,7 @@ describe('publish_app_source card', () => {
     expect(el.textContent).toContain(sourceWhatText('pixel-garden', true));
     expect(setPublic).not.toHaveBeenCalled();
     button(el)!.click();
-    await flush();
+    await expect.poll(() => el.textContent).toContain('The source is public on Civitai');
     expect(setPublic).toHaveBeenCalledExactlyOnceWith({ app: 'pixel-garden', public: true });
     expect(el.textContent).toContain(
       sourceDoneText({
@@ -76,10 +75,9 @@ describe('publish_app_source card', () => {
     cards.onToolResult(result);
     const el = mount(cards.render(call));
     button(el)!.click();
-    await flush();
-    expect(el.textContent).toContain(refusal.message);
+    await expect.poll(() => el.textContent).toContain(refusal.message);
     button(el)!.click();
-    await flush();
+    await expect.poll(() => el.textContent).toContain(SOURCE_FAILED_TEXT);
     // Anything else is not civitai's word: the generic retry note, never the raw error.
     expect(el.textContent).toContain(SOURCE_FAILED_TEXT);
     expect(el.textContent).not.toContain('socket hang up');

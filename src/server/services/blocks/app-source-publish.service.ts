@@ -27,10 +27,8 @@ import {
   readListingSourceRepoUrl,
 } from '~/server/services/blocks/app-listing-source-repo.service';
 import { isMissingTableError } from '~/server/services/blocks/app-access.service';
-import {
-  SOURCE_MAIN_BRANCH,
-  SOURCE_MAX_TOTAL_BYTES,
-} from '~/server/services/blocks/app-source-repo.plan';
+import { MAX_BUNDLE_SIZE_BYTES } from '~/server/schema/blocks/publish-request.schema';
+import { SOURCE_MAIN_BRANCH } from '~/server/services/blocks/app-source-repo.plan';
 import {
   readSourceRepo,
   sourceRepoGoverningBlockId,
@@ -56,8 +54,11 @@ export type SourcePublication = {
 
 /** Bounds on one scan. Past either the publish is refused, never partly scanned. */
 export const SOURCE_SCAN_LIMITS = {
-  /** The commit's archive, and its files unpacked, in bytes (the source repo's own cap). */
-  maxBytes: SOURCE_MAX_TOTAL_BYTES,
+  /**
+   * The commit's archive, and its files unpacked, in bytes: the most a submitted app's bundle may
+   * be, so any app that can be live fits.
+   */
+  maxBytes: MAX_BUNDLE_SIZE_BYTES,
   /** Files of the commit's tree the archive left out, each then read on its own. */
   maxSeparateFiles: 200,
 } as const;
@@ -71,6 +72,9 @@ export const SOURCE_UNPUBLISH_FORBIDDEN_MESSAGE =
   "Only the app's owner or a moderator can make its source private.";
 export const SOURCE_PUBLISH_EMPTY_MESSAGE =
   "This app's source repository has no commits on its main branch yet.";
+export const SOURCE_TAKEN_DOWN_MESSAGE =
+  "A moderator took this app's source down, so it cannot be made public again until a moderator lifts that.";
+export const SOURCE_LIFT_FORBIDDEN_MESSAGE = 'Only a moderator can lift a source takedown.';
 export const SOURCE_PUBLISH_BUSY_MESSAGE =
   "The app's source repository is being written right now. Try again in a moment.";
 export const sourcePublishOtherLinkMessage = (url: string) =>
@@ -109,6 +113,21 @@ async function writeSourcePublication(listingId: string, value: SourcePublicatio
 
 async function deleteSourcePublication(listingId: string) {
   await dbWrite.keyValue.deleteMany({ where: { key: publicationKey(listingId) } });
+}
+
+/** A moderator's unpublish: while it stands, the owner cannot publish the source again. */
+export type SourceTakedown = { byUserId: number; at: string; reason: string | null };
+
+const takedownKey = (listingId: string) => `app-source-takedown:${listingId}`;
+
+/** The takedown standing on the listing's source, or `null`. */
+export async function readSourceTakedown(
+  listingId: string,
+  db: Pick<typeof dbRead, 'keyValue'> = dbRead
+): Promise<SourceTakedown | null> {
+  const row = await db.keyValue.findUnique({ where: { key: takedownKey(listingId) } });
+  const value = row?.value as Partial<SourceTakedown> | null | undefined;
+  return value && typeof value.byUserId === 'number' ? (value as SourceTakedown) : null;
 }
 
 // ── The scan ──────────────────────────────────────────────────────────────────────────────────
@@ -184,7 +203,7 @@ export async function scanSourceAt(
   sha: string
 ): Promise<{ findings: SecretFinding[]; files: number }> {
   const files = await filesAt(slug, sha);
-  return { findings: scanFiles(sha, files), files: files.length };
+  return { findings: await scanFiles(sha, files), files: files.length };
 }
 
 // ── Who may act, on which app ─────────────────────────────────────────────────────────────────
@@ -295,6 +314,9 @@ export async function publishAppSource(args: {
   const t = await resolveTarget(args.appListingId, args.actor, false);
   if (t.status !== 'approved')
     throw new TRPCError({ code: 'PRECONDITION_FAILED', message: SOURCE_PUBLISH_NOT_LIVE_MESSAGE });
+  // primary: a takedown a moderator just wrote must hold.
+  if (await readSourceTakedown(t.listingId, dbWrite))
+    throw new TRPCError({ code: 'PRECONDITION_FAILED', message: SOURCE_TAKEN_DOWN_MESSAGE });
   const column = await readListingSourceRepoUrl(t.listingId, dbWrite);
   assertSourceRepoWritable(column.available);
   if (column.value && column.value !== t.url)
@@ -348,14 +370,31 @@ export async function publishAppSource(args: {
   return result;
 }
 
-/** Stop publishing the app's source and clear its Source link. Owner or moderator. Idempotent. */
+/**
+ * Stop publishing the app's source and clear its Source link. Owner or moderator. Idempotent. A
+ * moderator's unpublish (of an app that is not theirs) also records a takedown with `reason`, which
+ * keeps the owner from publishing again until a moderator lifts it ({@link liftSourceTakedown}).
+ */
 export async function unpublishAppSource(args: {
   appListingId: string;
   actor: SourcePublishActor;
+  reason?: string | null;
 }): Promise<SourcePublishResult> {
   const t = await resolveTarget(args.appListingId, args.actor, true);
   const result = await withSourceRepoLock(t.slug, async (): Promise<SourcePublishResult> => {
     const before = await readSourcePublication(t.listingId, dbWrite);
+    if (t.role === 'moderator') {
+      const takedown: SourceTakedown = {
+        byUserId: args.actor.id,
+        at: new Date().toISOString(),
+        reason: args.reason?.trim() || null,
+      };
+      await dbWrite.keyValue.upsert({
+        where: { key: takedownKey(t.listingId) },
+        create: { key: takedownKey(t.listingId), value: takedown },
+        update: { value: takedown },
+      });
+    }
     await deleteSourcePublication(t.listingId);
     if ((await readListingSourceRepoUrl(t.listingId, dbWrite)).available)
       await writeListingLink(t.listingId, t.url, null);
@@ -365,11 +404,30 @@ export async function unpublishAppSource(args: {
       actorUserId: args.actor.id,
       role: t.role,
       sha: before?.sha ?? null,
+      takedown: t.role === 'moderator',
     });
     return { public: false, url: null, sha: null, changed: !!before };
   });
   if (!result) throw new TRPCError({ code: 'CONFLICT', message: SOURCE_PUBLISH_BUSY_MESSAGE });
   return result;
+}
+
+/** A moderator lifts a takedown; the owner may then publish again. Idempotent. */
+export async function liftSourceTakedown(args: {
+  appListingId: string;
+  actor: SourcePublishActor;
+}): Promise<{ lifted: boolean }> {
+  if (!args.actor.isModerator)
+    throw new TRPCError({ code: 'FORBIDDEN', message: SOURCE_LIFT_FORBIDDEN_MESSAGE });
+  const { count } = await dbWrite.keyValue.deleteMany({
+    where: { key: takedownKey(args.appListingId) },
+  });
+  log('info', 'takedown lifted', {
+    appListingId: args.appListingId,
+    actorUserId: args.actor.id,
+    lifted: count > 0,
+  });
+  return { lifted: count > 0 };
 }
 
 export type SourcePublishState = {
@@ -382,8 +440,12 @@ export type SourcePublishState = {
   /** The listing's Source link is the source view. */
   linked: boolean;
   url: string | null;
-  /** The caller may publish (the owner, the listing live). */
+  /** The caller may publish (the owner, the listing live, no takedown standing). */
   canPublish: boolean;
+  /** A moderator's takedown standing on the source, or `null`. */
+  takedown: { at: string; reason: string | null } | null;
+  /** The caller is a moderator who may lift that takedown. */
+  canLift: boolean;
 };
 
 /** What the listing editor's Source panel shows. Owner or moderator. */
@@ -403,15 +465,18 @@ export async function getAppSourcePublishState(args: {
         linked: false,
         url: null,
         canPublish: false,
+        takedown: null,
+        canLift: false,
       };
     throw err;
   }
-  const [publication, column, headSha] = await Promise.all([
+  const [publication, column, headSha, takedown] = await Promise.all([
     readSourcePublication(t.listingId),
     readListingSourceRepoUrl(t.listingId, dbRead),
     forgejo()
       .then((fj) => fj.getBranchHead(FORGEJO_SOURCE_ORG, t.slug, SOURCE_MAIN_BRANCH))
       .catch(() => null),
+    readSourceTakedown(t.listingId),
   ]);
   return {
     hasSourceRepo: true,
@@ -419,7 +484,9 @@ export async function getAppSourcePublishState(args: {
     headSha,
     linked: column.value === t.url,
     url: t.url,
-    canPublish: t.role === 'owner' && t.status === 'approved',
+    canPublish: t.role === 'owner' && t.status === 'approved' && !takedown,
+    takedown: takedown ? { at: takedown.at, reason: takedown.reason } : null,
+    canLift: !!takedown && args.actor.isModerator,
   };
 }
 
