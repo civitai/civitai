@@ -152,7 +152,7 @@ export type ViewerFeedOptions = {
   /** {@link parseViewerStreamMaxRecords}; {@link DEFAULT_VIEWER_STREAM_RECORDS} when absent. */
   maxRecords?: number;
   /** Told each time a stream is ended `read_hooked` (`read-hooked.ts`). */
-  onReadHooked?: OnReadHooked;
+  onReadHooked: OnReadHooked;
 };
 
 export const VIEWER_PAGE = 500;
@@ -420,7 +420,7 @@ export function createViewerFeed(opts: ViewerFeedOptions) {
     // READ-HOOKED (`read-hooked.ts`): only the site runs a read hook; this stream is the gate of the
     // level streams, which can run none. Read on every poll, from the row the predicate read.
     if (manifestDeclaresReadHook(decision.source.manifest, s.collection)) {
-      opts.onReadHooked?.('viewer');
+      opts.onReadHooked('viewer');
       throw readHookedEnd();
     }
     const keyedBy = decl.keyedBy ?? null;

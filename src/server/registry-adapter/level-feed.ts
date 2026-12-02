@@ -251,7 +251,7 @@ export type LevelFeedOptions = {
   fill?: LevelStreamFill;
   onError?: (err: unknown) => void;
   /** Told each time a stream is ended `read_hooked` (`read-hooked.ts`). */
-  onReadHooked?: OnReadHooked;
+  onReadHooked: OnReadHooked;
 };
 
 export const LEVEL_PAGE = 500;
@@ -453,7 +453,7 @@ export function createLevelFeed(opts: LevelFeedOptions) {
     // READ-HOOKED: a level stream is every viewer's, so no hook could shape it; never served. Read
     // on every poll, so a live stream ends once an approval adds a hook.
     if (s.readHooked) {
-      opts.onReadHooked?.('level');
+      opts.onReadHooked('level');
       throw readHookedEnd();
     }
     if (level === 'none' && s.levelsOn) throw end('levels_on');
