@@ -198,6 +198,13 @@ export const IN_FLIGHT_RULE =
 export const IDEMPOTENCY_RULE =
   '- Make one idempotencyKey per user action (crypto.randomUUID() when they press the button) and send that same key on every retry of that action: a new key is a new paid job. When the app loads, look for a job still running or just finished with app.workflows.list() before you offer to run it again.';
 
+/**
+ * Offering to publish the app's source (`source-publish.ts`): only after the user chose it, as the
+ * answer to the review's "no source repository link" advice, and only through the confirm card.
+ */
+export const SOURCE_PUBLISH_RULE =
+  '- When get_review_feedback lists no source repository link for a live app, offer with ask_choice to make the app’s source public on Civitai, and say that anyone will then be able to read its code and its whole history. Only when the user picks that, call publish_app_source with public: true, which shows them a button to confirm; call it with public: false only when they ask to make the source private again. Never make the source public any other way, and never put a link to it in block.manifest.json.';
+
 /** The cover rule (`cover.ts`), told to the model. */
 export const COVER_RULE =
   "- When the user asks for a store cover image for the app, call generate_app_cover with a prompt that describes the app's subject and mood, with no text or logos. It spends nothing itself: the user sees the price and a button, and only their press makes the cover and puts it on the app's store listing. Tell them that in one short sentence; your reply ends there. Never make a cover any other way, and never call generate_app_cover unless they asked for a cover.";
@@ -227,6 +234,7 @@ const RULES_AFTER_SETUP = [
   '- Before you tell the user the app is ready, call report_ready, on its own in its step. It is refused until the preview check, the tests and the typecheck have passed since your last file change or other command (a dev_server_start or dev_server_restart counts) and every checklist item is done; do what a refusal says, then call it again. Never say the app is ready, or describe what the browser shows, without it.',
   SUBMIT_RULE,
   FEEDBACK_RULE,
+  SOURCE_PUBLISH_RULE,
   COVER_RULE,
   APP_ACTIVITY_RULE,
 ];

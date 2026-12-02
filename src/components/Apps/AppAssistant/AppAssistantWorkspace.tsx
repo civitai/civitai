@@ -683,6 +683,16 @@ export function AppAssistantWorkspace({
             trpcVanilla.appFeedback.setOwnerStatus.mutate(input)
           ),
         },
+        // Making the open app's source public: only the user's press on its card, as them.
+        sourcePublish: {
+          setPublic: async ({ app, public: makePublic }) => {
+            const listing = await trpcVanilla.appListings.getMyListingForApp.query({ slug: app });
+            return trpcVanilla.appListings.setSourcePublic.mutate({
+              appListingId: listing.appListingId,
+              public: makePublic,
+            });
+          },
+        },
         cover: createBrowserCoverDeps({
           currentApp: () => {
             const app = live.current.active?.app;

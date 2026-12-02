@@ -8,6 +8,7 @@ import {
   assetScanStatusesSchema,
   backfillListingAssetsSchema,
   listingAssetsQuerySchema,
+  setAppSourcePublicSchema,
   removeListingScreenshotSchema,
   reorderListingScreenshotsSchema,
   setListingCoverSchema,
@@ -1291,6 +1292,42 @@ export const appListingsRouter = router({
         userId: ctx.user.id,
         isModerator: actsAsModerator(ctx),
       });
+    }),
+
+  /**
+   * OWNER (or moderator): whether the on-site app's source repo is public and linked as its
+   * Source, for the listing editor's Source panel (`app-source-publish.service`).
+   */
+  getSourcePublishState: protectedProcedure
+    .use(enforceAppBlocksAuthorFlag)
+    .input(appListingAuthoringContextSchema)
+    .query(async ({ ctx, input }) => {
+      const { getAppSourcePublishState } = await import(
+        '~/server/services/blocks/app-source-publish.service'
+      );
+      return getAppSourcePublishState({
+        appListingId: input.appListingId,
+        actor: { ...ctx.user!, isModerator: actsAsModerator(ctx) },
+      });
+    }),
+
+  /**
+   * OWNER (or moderator): make the on-site app's source repo public and link it as the listing's
+   * Source (after a secret scan of its whole history), or private again. Pressed by the user on
+   * the listing editor or on App Assistant's confirm card; never called by the assistant itself.
+   */
+  setSourcePublic: protectedProcedure
+    .use(enforceAppBlocksAuthorFlag)
+    .input(setAppSourcePublicSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { publishAppSource, unpublishAppSource } = await import(
+        '~/server/services/blocks/app-source-publish.service'
+      );
+      const args = {
+        appListingId: input.appListingId,
+        actor: { ...ctx.user!, isModerator: actsAsModerator(ctx) },
+      };
+      return input.public ? publishAppSource(args) : unpublishAppSource(args);
     }),
 
   /**

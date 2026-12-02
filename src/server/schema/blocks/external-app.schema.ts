@@ -87,7 +87,8 @@ export function validateExternalUrl(raw: unknown): ExternalUrlValidation {
 export const MAX_REPOSITORY_URL_LENGTH = 200;
 
 /**
- * The ONLY hosts a source-repository link may point at.
+ * The ONLY hosts a source-repository link may point at, besides the app's own repo on the platform
+ * git host (`platformSource` of {@link validateRepositoryUrl}).
  *
  * 🔴 AN EXACT-HOST ALLOWLIST, NOT A SUFFIX MATCH. The link is rendered on a public
  * store page, so a suffix test (`endsWith('github.com')`) would admit
@@ -106,6 +107,24 @@ export const REPOSITORY_HOST_ALLOWLIST = ['github.com', 'gitlab.com', 'codeberg.
  * segment carrying anything else (a percent-escape, a `@`, a `:`) is not a repo root.
  */
 const REPO_PATH_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/**
+ * An app's own source repository on the platform git host (`<publicUrl>/<org>/<slug>`): the one
+ * repository on that host a source link may point at. Passed in rather than read from env, because
+ * this module is imported by client code.
+ */
+export type PlatformSourceRepo = { publicUrl: string; org: string; slug: string };
+
+/** The canonical link to {@link PlatformSourceRepo}, or `null` when its `publicUrl` does not parse. */
+export function platformSourceRepoUrl(repo: PlatformSourceRepo): string | null {
+  let host: string;
+  try {
+    host = new URL(repo.publicUrl).host.toLowerCase();
+  } catch {
+    return null;
+  }
+  return host ? `https://${host}/${repo.org}/${repo.slug}` : null;
+}
 
 /**
  * Validate + NORMALISE a public source-repository URL.
@@ -129,8 +148,17 @@ const REPO_PATH_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
  * fragment are all dropped, and the host is emitted lower-cased.
  *
  * Returns the same `{ok:true,url} | {ok:false,error}` shape as `validateExternalUrl`.
+ *
+ * `platformSource` additionally admits the platform git host, for exactly that one repository
+ * (org and repo name compared case-insensitively, returned in the canonical
+ * {@link platformSourceRepoUrl} form); any other path on that host is refused. Without it the
+ * platform host is refused like any host off the allowlist. The caller vouches that the
+ * repository is public and is this app's: only the source-publish service passes it.
  */
-export function validateRepositoryUrl(raw: unknown): ExternalUrlValidation {
+export function validateRepositoryUrl(
+  raw: unknown,
+  platformSource?: PlatformSourceRepo
+): ExternalUrlValidation {
   if (typeof raw !== 'string') return { ok: false, error: 'sourceRepoUrl must be a string' };
   const trimmed = raw.trim();
   if (trimmed.length === 0) return { ok: false, error: 'sourceRepoUrl must not be empty' };
@@ -153,6 +181,22 @@ export function validateRepositoryUrl(raw: unknown): ExternalUrlValidation {
     // Unreachable in practice (`base.url` came out of a successful parse); keeps the
     // function total rather than relying on that.
     return { ok: false, error: `sourceRepoUrl "${trimmed}" is not a valid absolute URL` };
+  }
+
+  const platformUrl = platformSource ? platformSourceRepoUrl(platformSource) : null;
+  if (platformUrl && parsed.host.toLowerCase() === new URL(platformUrl).host) {
+    const [owner, repo, ...rest] = parsed.pathname.split('/').filter((s) => s.length > 0);
+    const matches =
+      rest.length === 0 &&
+      owner?.toLowerCase() === platformSource!.org.toLowerCase() &&
+      repo?.replace(/\.git$/i, '').toLowerCase() === platformSource!.slug.toLowerCase();
+    if (!matches) {
+      return {
+        ok: false,
+        error: `sourceRepoUrl on ${parsed.host} must be this app's own source repository (${platformUrl})`,
+      };
+    }
+    return { ok: true, url: platformUrl };
   }
 
   if (parsed.port) {

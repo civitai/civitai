@@ -211,9 +211,12 @@ describe('buildListingScalarSync (approve-time copy re-sync)', () => {
 
   it('nulls a cleared description/tagline and falls back to the slug for a missing name', async () => {
     const { buildListingScalarSync } = await import('../app-listing-mapper');
-    expect(
-      buildListingScalarSync({ manifest: {}, blockId: 'cool-app', category: null })
-    ).toEqual({ name: 'cool-app', description: null, tagline: null, category: null });
+    expect(buildListingScalarSync({ manifest: {}, blockId: 'cool-app', category: null })).toEqual({
+      name: 'cool-app',
+      description: null,
+      tagline: null,
+      category: null,
+    });
   });
 });
 
@@ -258,6 +261,38 @@ describe('resolveListingSourceRepo', () => {
     expect(resolveListingSourceRepo({ repository: 'http://github.com/o/r' })).toBeNull();
     expect(resolveListingSourceRepo({ repository: 'https://gist.github.com/o/r' })).toBeNull();
     expect(resolveListingSourceRepo({ repository: 'https://github.com/o/r/tree/main' })).toBeNull();
+  });
+});
+
+describe('a published platform source link survives the next version’s sync', () => {
+  // The source-publish service links the app's own repo on the platform git host; the manifest
+  // never names it, so a sync that resolved only the manifest would clear it on every approve.
+  const repo = { publicUrl: 'https://git.example.test', org: 'civitai-apps-src', slug: 'cool-app' };
+  const link = 'https://git.example.test/civitai-apps-src/cool-app';
+
+  it('a manifest without `repository` keeps the stored link; one with it still wins', async () => {
+    const { buildListingScalarSync } = await import('../app-listing-mapper');
+    const sync = (manifest: unknown, current: string | null) =>
+      buildListingScalarSync({
+        manifest,
+        blockId: 'cool-app',
+        category: null,
+        sourceRepoAvailable: true,
+        publishedSource: { current, repo },
+      }).sourceRepoUrl;
+    expect(sync({}, link)).toBe(link);
+    expect(sync({ repository: 'https://github.com/o/r' }, link)).toBe('https://github.com/o/r');
+    expect(sync({}, null)).toBeNull();
+  });
+
+  it('keeps only this app’s own repo: any other stored link still clears with the manifest key', async () => {
+    const { resolveListingSourceRepo } = await import('../app-listing-mapper');
+    for (const current of [
+      'https://github.com/o/r',
+      'https://git.example.test/civitai-apps-src/other-app',
+      'https://git.example.test/civitai-apps/cool-app',
+    ])
+      expect(resolveListingSourceRepo({}, { current, repo })).toBeNull();
   });
 });
 

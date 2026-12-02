@@ -240,3 +240,51 @@ describe('validateRepositoryUrl — LENGTH and non-string input', () => {
     expect(expectRejected(input)).toMatch(/must be a string/);
   });
 });
+
+describe('validateRepositoryUrl — the app’s own source repo on the platform git host', () => {
+  // The repo the source-publish service links: one org, one slug, on a host set by env.
+  const platform = {
+    publicUrl: 'https://git.example.test',
+    org: 'civitai-apps-src',
+    slug: 'pixel-garden',
+  };
+
+  it('accepts exactly that repo, in its canonical form', () => {
+    for (const input of [
+      'https://git.example.test/civitai-apps-src/pixel-garden',
+      'https://GIT.example.test/Civitai-Apps-Src/Pixel-Garden.git/',
+    ])
+      expect(validateRepositoryUrl(input, platform)).toEqual({
+        ok: true,
+        url: 'https://git.example.test/civitai-apps-src/pixel-garden',
+      });
+  });
+
+  it.each([
+    ['the build org', 'https://git.example.test/civitai-apps/pixel-garden'],
+    ['the review org', 'https://git.example.test/civitai-apps-review/pixel-garden'],
+    ['a user’s own org', 'https://git.example.test/someone/pixel-garden'],
+    ['another app in the source org', 'https://git.example.test/civitai-apps-src/other-app'],
+    ['a deep link', 'https://git.example.test/civitai-apps-src/pixel-garden/src/branch/main'],
+    ['the host root', 'https://git.example.test/'],
+  ])('refuses %s on that host', (_label, input) => {
+    expect(validateRepositoryUrl(input, platform)).toEqual({
+      ok: false,
+      error:
+        "sourceRepoUrl on git.example.test must be this app's own source repository (https://git.example.test/civitai-apps-src/pixel-garden)",
+    });
+  });
+
+  it('refuses the platform host when no app repo is named, as it always did', () => {
+    expect(expectRejected('https://git.example.test/civitai-apps-src/pixel-garden')).toMatch(
+      /is not an accepted source host/
+    );
+  });
+
+  it('still accepts the allowlisted hosts alongside it', () => {
+    expect(validateRepositoryUrl('https://github.com/o/r', platform)).toEqual({
+      ok: true,
+      url: 'https://github.com/o/r',
+    });
+  });
+});

@@ -3324,6 +3324,18 @@ export const toggleBan = async ({
           })
         ),
 
+      // Source repos they made public (`app-source-publish.service`) go private again, and their
+      // listings' Source links are cleared. Isolated like every other leg.
+      import('~/server/services/blocks/app-source-publish.service')
+        .then(({ makeSourceReposPrivateForUser }) => makeSourceReposPrivateForUser(id))
+        .catch((error) =>
+          logToAxiom({
+            type: 'error',
+            name: 'ban-user-private-source-repos',
+            message: (error as Error).message,
+          })
+        ),
+
       // Their OAuth apps and app access: see ban-access-cleanup.service.ts.
       disableOauthForBannedUser(id)
         .then(({ disabled, flagged, consents }) =>
