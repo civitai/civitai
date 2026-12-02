@@ -76,19 +76,23 @@ export function ProfilePageCustomization({ userId }: { userId: number }) {
   const reactions =
     reactionsOpacity != null ? profileCardBackground(themePanel[scheme], reactionsOpacity) : null;
   if (!background && !card && !sidebarColor && !reactions) return null;
+  // Tab content that sits straight on the page (the shop) becomes a card only over a background.
+  const cards = background ? '[data-profile-card],[data-profile-panel]' : '[data-profile-card]';
+  const lightButtons = cards
+    .split(',')
+    .map((selector) => `${selector} .mantine-Button-root[data-variant="light"]`)
+    .join(',');
 
   const rules = [
-    card &&
-      `:root{--profile-card-bg:${card}}[data-profile-card]{background-color:${card}!important}`,
-    cardInk && `:root{${inkVars(cardInk)}}[data-profile-card]{${mantineInk}}`,
+    card && `:root{--profile-card-bg:${card}}${cards}{background-color:${card}!important}`,
+    cardInk && `:root{${inkVars(cardInk)}}${cards}{${mantineInk}}`,
     sidebarColor &&
       sidebarInk &&
       `[data-profile-sidebar]{background:${profileSidebarBackground(
         sidebarColor
       )}!important;${inkVars(sidebarInk)}${mantineInk}}`,
     // Light-variant buttons (Tip) are a tint of their own colour, which washes out on a light surface.
-    cardInk === 'dark' &&
-      '[data-profile-card] .mantine-Button-root[data-variant="light"]{background-color:rgba(26,27,30,.85)}',
+    cardInk === 'dark' && `${lightButtons}{background-color:rgba(26,27,30,.85)}`,
     sidebarInk === 'dark' &&
       '[data-profile-sidebar] .mantine-Button-root[data-variant="light"]{background-color:rgba(26,27,30,.85)}',
     bar &&
@@ -102,6 +106,8 @@ export function ProfilePageCustomization({ userId }: { userId: number }) {
     // Wider gutters so the background frames the content. Panels take no backdrop-filter: on a
     // composited panel, Chrome re-rasterises its cards half a pixel off, so they visibly shake.
     background && '[data-profile-content]{padding-left:24px;padding-right:24px}',
+    background &&
+      '[data-profile-panel]{padding:16px;border-radius:var(--mantine-radius-md)}[data-profile-panel]:empty{display:none}',
   ].filter(Boolean);
 
   return (
