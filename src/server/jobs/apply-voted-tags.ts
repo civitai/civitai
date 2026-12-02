@@ -110,7 +110,14 @@ async function applyDownvotes() {
 
   // Delete tags under the threshold (not moderation)
   // --------------------------------------------
-  const toDelete = await downvotedTagsToDelete(lastApplied);
+  // A rated tag of any type counts toward the image's level, so deleting one can lower it. The job
+  // holds no grant: on an image withheld from a moderator without one the tag stays.
+  const toDeleteAny = await downvotedTagsToDelete(lastApplied);
+  const withheldDelete = await withheldImageIds(
+    toDeleteAny.map(({ imageId }) => imageId),
+    { csamReview: false }
+  );
+  const toDelete = toDeleteAny.filter(({ imageId }) => !withheldDelete.has(imageId));
   await deleteTagsOnImageNew(toDelete);
 
   // Disable tags under the threshold (moderation) where voted by moderator
@@ -170,8 +177,7 @@ async function applyDownvotes() {
     WHERE t.type = 'Moderation';
   `;
 
-  // Disabling a moderation tag can lower the image's level. The job holds no grant, so on an image
-  // withheld from a moderator without one the tag goes to review instead.
+  // Disabling a moderation tag can lower the level too: on a withheld image it goes to review instead.
   const withheld = await withheldImageIds(
     toDisable.map(({ imageId }) => imageId),
     { csamReview: false }

@@ -36,6 +36,7 @@ vi.mock('~/server/services/tagsOnImageNew.service', async (importOriginal) => ({
 }));
 
 import { applyVotedTags } from '~/server/jobs/apply-voted-tags';
+import { deleteTagsOnImageNew } from '~/server/services/tagsOnImageNew.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 
 const WITHHELD = 101;
@@ -106,6 +107,27 @@ describe('applyVotedTags — a heavy downvote on a moderation tag', () => {
     // Only the disabled tag's upvotes are marked applied.
     const applied = JSON.stringify(vi.mocked(dbMock.dbWrite.$executeRaw).mock.calls);
     expect(applied).toContain(`"imageId\\":${CLEAN}`);
+    expect(applied).not.toContain(`"imageId\\":${WITHHELD}`);
+  });
+});
+
+describe('applyVotedTags — a downvoted rated tag', () => {
+  it('deletes it from a clean image, and leaves it on a withheld one', async () => {
+    vi.mocked(dbMock.dbWrite.$queryRaw)
+      .mockResolvedValueOnce([] as never) // upvotes: newly over threshold
+      .mockResolvedValueOnce([] as never) // upvotes: disabled, mod-upvoted
+      .mockResolvedValueOnce([] as never) // upvotes: mark applied
+      .mockResolvedValueOnce([
+        { imageId: WITHHELD, tagId: 8 },
+        { imageId: CLEAN, tagId: 8 },
+      ] as never) // downvotes: to delete
+      .mockResolvedValueOnce([] as never) // downvotes: to disable
+      .mockResolvedValueOnce([] as never); // downvotes: to review
+
+    await applyVotedTags.run({} as never);
+
+    expect(vi.mocked(deleteTagsOnImageNew)).toHaveBeenCalledWith([{ imageId: CLEAN, tagId: 8 }]);
+    const applied = JSON.stringify(vi.mocked(dbMock.dbWrite.$executeRaw).mock.calls);
     expect(applied).not.toContain(`"imageId\\":${WITHHELD}`);
   });
 });
