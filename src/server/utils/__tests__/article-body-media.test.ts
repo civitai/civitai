@@ -157,6 +157,13 @@ describe('removeBodyMedia', () => {
     ['on a sibling site domain', `https://image.civitai.red/${PATH}`],
     ['on a sibling site apex', `https://civitai.green/${PATH}`],
     ['served uuid with a kept uuid as the filename', `https://${HOST}/h/${HELD}/${KEPT}.jpeg`],
+    ['a kept uuid hiding an encoded path', `https://${HOST}/h/${KEPT}%2F..%2F..%2Fh%2F${HELD}/w`],
+    [
+      'a kept uuid hiding a double-encoded path',
+      `https://${HOST}/h/${KEPT}%252F..%252F..%252Fh%252F${HELD}/w`,
+    ],
+    ['a kept uuid that decodes to another', `https://${HOST}/h/${KEPT.slice(0, -1)}%32/w`],
+    ['a kept uuid after an empty segment', `https://${HOST}//${HELD}/${KEPT}/w`],
   ])('🔴 given keepSiteMedia, drops a site image spelled %s', (_, src) => {
     expect(
       removeBodyMedia(`<p>a</p><img src="${src}">`, {
@@ -172,6 +179,11 @@ describe('removeBodyMedia', () => {
       `<img src="https://example.com/${HELD}.png">`,
     ])
       expect(removeBodyMedia(img, { keepSiteMedia: new Set([KEPT]), withheld: [] })).toBe(img);
+  });
+
+  it('keeps a plain kept site image with a variant', () => {
+    const img = `<img src="https://image.civitai.com/h/${KEPT}/width=450">`;
+    expect(removeBodyMedia(img, { keepSiteMedia: new Set([KEPT]), withheld: [] })).toBe(img);
   });
 
   it('keeps a kept site image whose filename names another uuid', () => {

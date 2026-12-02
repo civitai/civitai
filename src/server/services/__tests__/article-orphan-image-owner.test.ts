@@ -710,6 +710,15 @@ describe('a save that leaves out a stored site image', () => {
     expect(savedContent()).toContain(LINKED.url);
   });
 
+  it("🔴 puts back a linked one the moderator's body names only in another host's image", async () => {
+    await saveAs(
+      MODERATOR,
+      true,
+      `<p>edited</p><img src="https://example.com/${LINKED.url}.png" />`
+    );
+    expect(savedContent()).toContain(img(LINKED.url));
+  });
+
   it("drops what the owner's own save leaves out (control)", async () => {
     await saveAs(AUTHOR, false, '<p>edited</p>');
     expect(savedContent()).toContain('<p>edited</p>');

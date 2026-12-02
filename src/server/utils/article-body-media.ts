@@ -182,27 +182,46 @@ function configuredImageHost() {
   }
 }
 
-/** The url's path, percent-decoded as many times as it reads differently (a bounded number). */
-function decodedPath(url: URL) {
-  let path = url.pathname;
+/** The url's path, then each percent-decoding of it that reads differently (a bounded number). */
+function pathForms(url: URL) {
+  const forms = [url.pathname];
   for (let pass = 0; pass < 8; pass++) {
     let next: string;
     try {
-      next = decodeURIComponent(path);
+      next = decodeURIComponent(forms[forms.length - 1]);
     } catch {
       break;
     }
-    if (next === path) break;
-    path = next;
+    if (next === forms[forms.length - 1]) break;
+    forms.push(next);
   }
-  return path;
+  return forms;
+}
+
+const ENCODED_SLASH = /%2f/i;
+/** The second segment of an absolute path, as the request names it: empty segments count. */
+const secondSegment = (path: string) => {
+  const [, first, second] = path.split('/');
+  return first ? second : undefined;
+};
+
+/**
+ * The uuid the CDN serves for `url` (`/<account>/<uuid>/...`), lower-cased: only when its path reads
+ * the same raw and decoded and holds no encoded slash at any depth, so no decoding can name another.
+ */
+function servedUuid(url: URL) {
+  const forms = pathForms(url);
+  if (forms.some((form) => ENCODED_SLASH.test(form))) return undefined;
+  const raw = secondSegment(forms[0]);
+  if (!raw || !isUUID(raw) || secondSegment(forms[forms.length - 1]) !== raw) return undefined;
+  return raw.toLowerCase();
 }
 
 /**
  * The uuids, lower-cased, an `img` source names when the browser would fetch it from a site host,
- * resolved against the site as a relative source is. A uuid as the second path segment is the
- * image served (`/<account>/<uuid>/...`), and the only one returned; otherwise every uuid the
- * source names, read as `keysIn` reads a key, however the url spells it. None for another host.
+ * resolved against the site as a relative source is: the uuid served (`servedUuid`) alone when it
+ * is plain, otherwise every uuid the source names, read as `keysIn` reads a key, however the url
+ * spells it. None for another host.
  */
 function siteImageUuids(src: string) {
   let url: URL;
@@ -214,8 +233,8 @@ function siteImageUuids(src: string) {
   // A host with a trailing dot names the same host.
   url.hostname = url.hostname.replace(/\.+$/, '');
   if (!isSiteImageHost(url)) return [];
-  const served = decodedPath(url).split('/').filter(Boolean)[1];
-  return served && isUUID(served) ? [served.toLowerCase()] : uuidKeysIn(src);
+  const served = servedUuid(url);
+  return served ? [served] : uuidKeysIn(src);
 }
 
 /** `keepSiteMedia` as `removeBodyMedia` matches it: each url, and the uuids it names, lower-cased. */

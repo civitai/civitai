@@ -3,6 +3,7 @@ import { ownerMediaAllowed, ownerVisibleBlockedFor } from '~/server/common/image
 import { sanitizeHtml } from '~/utils/html-sanitize-helpers';
 import { kyselyOver } from '~/server/db/prisma-kysely';
 import {
+  appendStoredMedia,
   keepWithheldMedia,
   restoreWithheldMedia,
   withheldMediaPlaceholders,
@@ -1271,12 +1272,13 @@ export const upsertArticle = async ({
         ? restored
         : keepWithheldMedia(restored, article?.content, hiddenUrls);
       // Anyone but the owner may not have read all of it (an unlinked medium, or one linked since
-      // their read), so their save keeps every stored site medium.
-      const storedSiteMedia =
-        article?.content && article.userId !== userId
-          ? siteMediaKeys(article.content)
-          : new Set<string>();
-      const kept = keepWithheldMedia(withheldKept, article?.content, storedSiteMedia);
+      // their read), so their save keeps every stored site medium it does not serve itself.
+      let kept = withheldKept;
+      if (article?.content && article.userId !== userId) {
+        const served = siteMediaKeys(withheldKept);
+        const gone = [...siteMediaKeys(article.content)].filter((key) => !served.has(key));
+        kept = appendStoredMedia(withheldKept, article.content, gone);
+      }
       // What was put back skipped the input sanitizer, so the whole body goes through it again.
       data.content = kept === sent ? sent : sanitizeHtml(kept, { allowBlurbs: true });
     }
