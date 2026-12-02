@@ -65,8 +65,9 @@ export type RecipeRunsCall =
 
 /**
  * What the runner does with a reply. `written` and `unchanged` are success. `conflict` is a 409: the
- * platform already holds a different answer, so read back and never resend. `retry` is a 5xx or no
- * answer. `refused` is any other 4xx: a bug or a misconfigured client, not worth retrying.
+ * platform already holds a different answer, so read back and never resend. `retry` is a 5xx, a 200
+ * that is not the success shape, or no answer. `refused` is any other status (in practice a 4xx): a
+ * bug or a misconfigured client, not worth retrying.
  */
 export type RecipeRunsResult =
   | { kind: 'written' | 'unchanged'; urn: string; record: Record<string, unknown> }
