@@ -69,8 +69,6 @@ const EXPECTED_VALUES = [
 ];
 
 // The same rows as the secondary gets them: createdAt as epoch seconds, the string read as UTC.
-// 2026-02-03T04:05:06Z = 1770091506 and 2026-05-06T07:08:09Z = 1778051289 (checked with both
-// `date -u -d @…` and Python's calendar.timegm).
 const EXPECTED_SECONDARY_VALUES = [
   { ...EXPECTED_VALUES[0], createdAt: 1770091506 },
   { ...EXPECTED_VALUES[1], createdAt: 1778051289 },
@@ -187,7 +185,7 @@ describe('repairReactionMetrics — secondary metrics store dual write', () => {
 
 describe('utcDateTimeToEpochSeconds', () => {
   it('reads the zone-less string as UTC', () => {
-    // 2026-11-30T13:05:07Z = 1796043907 (date -u -d @1796043907; calendar.timegm).
+    // 2026-11-30T13:05:07Z = 1796043907.
     expect(utcDateTimeToEpochSeconds('2026-11-30 13:05:07')).toBe(1796043907);
   });
 

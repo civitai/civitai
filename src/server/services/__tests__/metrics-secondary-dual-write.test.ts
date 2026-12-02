@@ -1,19 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
 
 // The dual-write gate and the bounded secondary insert, with only process boundaries mocked.
 
-const { secondaryInsert, isFlipt, logToAxiom, timeoutSignal, fetchTimeoutSignal } = vi.hoisted(
-  () => {
-    const timeoutSignal = new AbortController().signal;
-    return {
-      secondaryInsert: vi.fn<(args: unknown) => Promise<void>>(async () => undefined),
-      isFlipt: vi.fn<(flag: string) => Promise<boolean>>(async () => true),
-      logToAxiom: vi.fn(),
-      timeoutSignal,
-      fetchTimeoutSignal: vi.fn((_ms: number) => timeoutSignal),
-    };
-  }
-);
+const { secondaryInsert, isFlipt, timeoutSignal, fetchTimeoutSignal } = vi.hoisted(() => {
+  const timeoutSignal = new AbortController().signal;
+  return {
+    secondaryInsert: vi.fn<(args: unknown) => Promise<void>>(async () => undefined),
+    isFlipt: vi.fn<(flag: string) => Promise<boolean>>(async () => true),
+    timeoutSignal,
+    fetchTimeoutSignal: vi.fn((_ms: number) => timeoutSignal),
+  };
+});
 
 vi.mock('~/server/clickhouse/metrics-writer-client', () => ({
   clickhouseMetricsWriter: { insert: secondaryInsert },
@@ -23,17 +21,15 @@ vi.mock('~/server/flipt/client', () => ({
   FLIPT_FEATURE_FLAGS: { METRICS_SECONDARY_DUAL_WRITE: 'metrics-secondary-dual-write' },
   isFlipt,
 }));
-vi.mock('~/server/logging/client', () => ({
-  logToAxiom,
-  safeError: (err: unknown) => String(err),
-}));
 vi.mock('~/server/utils/fetch-timeout', () => ({ fetchTimeoutSignal }));
 
-const { getMetricsSecondaryWriter, insertMetricsSecondary, METRICS_SECONDARY_INSERT_TIMEOUT_MS } =
-  await import('~/server/services/metrics-secondary-dual-write');
+const { getMetricsSecondaryWriter, insertMetricsSecondary } = await import(
+  '~/server/services/metrics-secondary-dual-write'
+);
 
 beforeEach(() => {
   vi.clearAllMocks();
+  loggingMock.logToAxiom.mockClear();
   isFlipt.mockImplementation(async () => true);
   secondaryInsert.mockImplementation(async () => undefined);
 });
@@ -60,7 +56,6 @@ describe('insertMetricsSecondary', () => {
       values: [{ userId: 31 }],
       source: 'test',
     });
-    expect(METRICS_SECONDARY_INSERT_TIMEOUT_MS).toBe(5_000);
     expect(fetchTimeoutSignal).toHaveBeenCalledWith(5_000);
     expect(secondaryInsert).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -80,7 +75,7 @@ describe('insertMetricsSecondary', () => {
         source: 'test',
       })
     ).resolves.toBe(false);
-    expect(logToAxiom).toHaveBeenCalledWith(
+    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
       expect.objectContaining({
         name: 'metrics-secondary-dual-write',
         payload: { table: 'entityMetricEvents_month', rows: 3, source: 'test' },

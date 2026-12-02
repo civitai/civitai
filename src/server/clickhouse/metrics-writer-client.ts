@@ -1,6 +1,7 @@
 // A WRITE login on the secondary metrics ClickHouse (./metrics-client's login is read-only).
 // Every connection field is passed, so none of the shared client's credentials can reach this
-// server through the factory's env defaults.
+// server through the factory's env defaults. Not wrapped in withConnectionResetRetry like
+// ./metrics-client: that retry covers SELECT/WITH queries only, and this client only inserts.
 //
 // A malformed host makes the factory throw synchronously. That must not fail the import: this
 // module is loaded by primary write paths, so a bad optional setting logs once and leaves no
