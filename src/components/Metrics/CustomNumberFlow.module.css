@@ -48,7 +48,10 @@
   height: calc(var(--cnf-row) + 2 * var(--cnf-bleed));
   margin-block: calc(-1 * var(--cnf-bleed));
   line-height: var(--cnf-row);
+  /* clip, not just hidden: hidden is still a scroll container, which focus and find-in-page scroll
+     and nothing scrolls back, leaving the digits shifted until a refresh. */
   overflow: hidden;
+  overflow: clip;
   vertical-align: baseline;
   font-variant-numeric: inherit;
 }
