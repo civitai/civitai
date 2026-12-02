@@ -19,9 +19,10 @@ import { beforeAll, describe, expect, it } from 'vitest';
  *   - `writeBefore`: the permission hook's `readBefore` (`doc-store-hook.ts`): a write hook decides
  *     on the STORED body, never what a read hook would serve;
  *   - `readHookedEnd`: the registry adapter's stream sources (`doc-source.ts`,
- *     `private-feed.live.ts`). Covered by the `read_hooked` ends (#11259): the private, import,
- *     level and per-viewer feeds end a read-hooked collection's stream, and the registry export
- *     (the shared doc feed) resolves no read-hooked collection;
+ *     `private-feed.live.ts`), each refused by a `manifestDeclaresReadHook` check that runs in its
+ *     feed's `advance` on every poll, before any of these reads: the private, import, level and
+ *     per-viewer feeds end a read-hooked collection's stream `read_hooked`, and the registry
+ *     export (the shared doc feed) resolves no read-hooked collection (named per site below);
  *   - `notViewer`: moderator views, the rater, the export of a user's own records, the purge dump
  *     and the shared-key lookup: none serves a block's viewer (`doc-store-read-hook.ts`, WHAT IT
  *     DOES NOT RUN ON).
@@ -128,8 +129,10 @@ const SITES: Record<string, { n: number; kind: Kind }> = {
   [`${API} run DocStore.list`]: { n: 1, kind: 'viewerRead' },
   // The permission hook's `before`: the stored body.
   [`${HOOK} readBefore DocStore.get`]: { n: 2, kind: 'writeBefore' },
-  // Registry adapter streams: refused by the `read_hooked` ends / export guard (#11259).
-  // Shared doc feed (the registry export: `resolvers.exported`).
+  // Registry adapter streams.
+  // Shared doc feed (the registry export: `resolvers.exported`): refused by the export guard
+  // (`doc-streams.ts` export resolver: `manifestDeclaresReadHook` → null, so `doc-feed.ts`
+  // `advance` reads nothing).
   [`${DOC_SOURCE} docStoreDocSource.changes DocStoreFeed.feedChanges`]: {
     n: 2,
     kind: 'readHookedEnd',
@@ -142,7 +145,8 @@ const SITES: Record<string, { n: number; kind: Kind }> = {
     n: 1,
     kind: 'readHookedEnd',
   },
-  // Level streams.
+  // Level streams: ends `read_hooked` (`level-feed.ts` `advance`, `s.readHooked`, set by
+  // `resolveSharedLevelFromCatalog` from `manifestDeclaresReadHook`).
   [`${DOC_SOURCE} docStoreLevelSource.changes DocStoreFeed.levelChanges`]: {
     n: 1,
     kind: 'readHookedEnd',
@@ -155,7 +159,8 @@ const SITES: Record<string, { n: number; kind: Kind }> = {
     n: 1,
     kind: 'readHookedEnd',
   },
-  // Private and import streams.
+  // Private and import streams: ends `read_hooked` (`private-feed.ts` `advance`,
+  // `manifestDeclaresReadHook(decision.source.manifest, …)`).
   [`${PRIVATE_FEED} livePrivateDocSource.documents DocStorePrivateFeed.privateDocuments`]: {
     n: 1,
     kind: 'readHookedEnd',
@@ -164,7 +169,8 @@ const SITES: Record<string, { n: number; kind: Kind }> = {
     n: 1,
     kind: 'readHookedEnd',
   },
-  // Per-viewer streams.
+  // Per-viewer streams: ends `read_hooked` (`viewer-feed.ts` `advance`,
+  // `manifestDeclaresReadHook(decision.source.manifest, …)`).
   [`${PRIVATE_FEED} liveViewerDocSource.documents DocStorePrivateFeed.viewerDocuments`]: {
     n: 1,
     kind: 'readHookedEnd',

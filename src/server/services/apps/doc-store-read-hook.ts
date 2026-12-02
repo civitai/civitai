@@ -17,9 +17,11 @@
 // read-hooked collection: it would compare the transformed page against untransformed streams).
 // Nor on the readers that serve documents WITHOUT the site: the registry adapter's private,
 // import, level and per-viewer streams, the registry export, and app-data-go behind them. Those
-// are refused by the `read_hooked` ends (#11259): a stream of a read-hooked collection ends
-// `read_hooked` and carries none of its documents, the export resolves no such collection, and
-// the block-token mint stops pointing the SDK at app-data-go for an app with any `readHook`.
+// are refused by `manifestDeclaresReadHook` (`block-storage.constants.ts`, the raw approved
+// manifest): a stream of a read-hooked collection ends `read_hooked` and carries none of its
+// documents (`private-feed.ts`, `level-feed.ts`, `viewer-feed.ts`), the export resolves no such
+// collection (`doc-streams.ts`), and the block-token mint stops pointing the SDK at app-data-go
+// for an app with any `readHook` (`resolveAppDataInit`, `app-data-writes-routing.ts`).
 // `__tests__/doc-store-read-hook.ledger.test.ts` pins every call site of a document-store read,
 // each with which of these it is.
 //
@@ -60,10 +62,14 @@
 //
 // TURN-ON PRECONDITION: the `readHooks` storage switch must not be switched on before the read
 // runner is configured (`STORAGE_HOOK_READ_RUNNER_URL` + `STORAGE_HOOK_READ_RUNNER_SECRET`) on
-// every site pod: until then every read of a read-hooked collection answers 503. Each process
-// publishes `civitai_app_block_storage_read_hook_runner_configured` (1/0, evaluated on every
-// scrape by /api/metrics, `refreshReadHookRunnerConfigured` below); the switch waits for 1
-// everywhere.
+// every pod that serves the storage route: until then every read of a read-hooked collection there
+// answers 503. Each process publishes `civitai_app_block_storage_read_hook_runner_configured` (1/0,
+// evaluated on every scrape by /api/metrics, `refreshReadHookRunnerConfigured` below); the switch
+// waits for that gauge to read 1 on every pod that serves the storage route (civitai-dp-prod's
+// -api pool, its Flagger -primary, and -trpc). The SSR, -jobs and -resource-intent pools read 0
+// by design: they do not serve the route. One exception reaches a 0 pool anyway: a request routed
+// to the canary can land on the SSR canary, where a read of a read-hooked collection fails closed
+// (503).
 import type { Registry } from 'prom-client';
 import { logToAxiom } from '~/server/logging/client';
 import {
