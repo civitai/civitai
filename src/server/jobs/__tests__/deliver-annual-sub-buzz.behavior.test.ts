@@ -1,7 +1,7 @@
 import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { annualBuzzDueSql } from '~/server/jobs/deliver-annual-sub-buzz';
+import { annualBadgeGrantSql, annualBuzzDueSql } from '~/server/jobs/deliver-annual-sub-buzz';
 
 /**
  * Which annual members the monthly Buzz job pays on a given day, run in an in-process Postgres.
@@ -14,7 +14,9 @@ let db: PGlite;
 beforeAll(async () => {
   db = new PGlite();
   await db.exec(`
-    CREATE TABLE "Product" (id text PRIMARY KEY, metadata jsonb);
+    CREATE TABLE "Product" (
+      id text PRIMARY KEY, metadata jsonb, active boolean DEFAULT true, provider text DEFAULT 'Civitai'
+    );
     CREATE TABLE "Price" (id text PRIMARY KEY, "interval" text);
     CREATE TABLE "CustomerSubscription" (
       "userId" int, "productId" text, "priceId" text, status text,
@@ -23,6 +25,17 @@ beforeAll(async () => {
     INSERT INTO "Product" VALUES ('gold', '{"monthlyBuzz": "50000"}');
     INSERT INTO "Product" VALUES ('free', '{}');
     INSERT INTO "Price" VALUES ('gold-year', 'year'), ('gold-month', 'month');
+    CREATE TABLE "Cosmetic" (
+      id int PRIMARY KEY, "productId" text, "availableStart" timestamp, "availableEnd" timestamp
+    );
+    CREATE TABLE "UserCosmetic" (
+      "userId" int, "cosmeticId" int, "obtainedAt" timestamp, "claimKey" text,
+      PRIMARY KEY ("userId", "cosmeticId", "claimKey")
+    );
+    -- Monthly badges open and close at a time of day, with a gap between one month's and the next.
+    INSERT INTO "Cosmetic" VALUES
+      (901, 'gold', '2026-11-01 07:00', '2026-11-30 08:00'),
+      (902, 'gold', '2026-12-01 08:00', '2026-12-31 08:00');
   `);
 });
 
@@ -110,5 +123,36 @@ describe('annual membership Buzz', () => {
     `;
     const { rows } = await db.query<{ userId: number }>(sql.text, sql.values);
     expect(rows.map((r) => r.userId)).toEqual([1]);
+  });
+});
+
+describe('annual membership badge', () => {
+  /** The badges granted at `day runAt` to a member whose annual period started on `startDay`. */
+  async function badgesGranted(day: string, runAt: string, startDay: number) {
+    const start = `2025-01-${String(startDay).padStart(2, '0')} 10:00`;
+    await db.exec(`DELETE FROM "CustomerSubscription"; DELETE FROM "UserCosmetic";`);
+    await db.query(
+      `INSERT INTO "CustomerSubscription" VALUES (1, 'gold', 'gold-year', 'active', $1, $1::timestamp + interval '2 years', $1)`,
+      [start]
+    );
+    const sql = annualBadgeGrantSql(Prisma.sql`${`${day} ${runAt}`}::timestamp`);
+    await db.query(sql.text, sql.values);
+    const { rows } = await db.query<{ cosmeticId: number }>(
+      `SELECT "cosmeticId" FROM "UserCosmetic" ORDER BY 1`
+    );
+    return rows.map((r) => r.cosmeticId);
+  }
+
+  // The job runs hourly and each member has one due day, so every run on that day must grant.
+  it("grants the month's badge on the 1st before its window opens", async () => {
+    expect(await badgesGranted('2026-12-01', '01:00', 1)).toEqual([902]);
+  });
+
+  it("grants the month's badge on its last day after its window closes", async () => {
+    expect(await badgesGranted('2026-11-30', '10:00', 30)).toEqual([901]);
+  });
+
+  it("grants the month's badge mid-month", async () => {
+    expect(await badgesGranted('2026-11-15', '12:00', 15)).toEqual([901]);
   });
 });
