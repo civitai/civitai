@@ -6,6 +6,7 @@ import { dbMock, loggingMock } from '~/__tests__/mocks';
 
 const refundMultiAccountTransaction = vi.fn();
 const afterPostsPublish = vi.fn();
+const afterPostsUnpublish = vi.fn();
 const revokeCrucibleEntry = vi.fn();
 
 vi.mock('~/server/services/crucible-entry-accepted', async (importOriginal) => ({
@@ -16,6 +17,7 @@ vi.mock('~/server/services/crucible-entry-accepted', async (importOriginal) => (
 vi.mock('~/server/services/post.service', async (importOriginal) => ({
   ...(await importOriginal<typeof PostService>()),
   afterPostsPublish,
+  afterPostsUnpublish,
 }));
 
 const { syncReviewsOfMovedPosts } = vi.hoisted(() => ({ syncReviewsOfMovedPosts: vi.fn() }));
@@ -36,10 +38,9 @@ const withdraw = (userId = ENTRANT) => withdrawCrucibleEntry({ entryId: 5, userI
 
 const findEntry = dbMock.dbWrite.crucibleEntry.findUnique;
 // Its own client, so a statement that should run inside the transaction can't pass outside it.
-const tx = { $queryRaw: vi.fn(), $executeRaw: vi.fn(), crucibleEntry: { updateMany: vi.fn() } };
+const tx = { $queryRaw: vi.fn(), crucibleEntry: { updateMany: vi.fn() } };
 const lockCrucible = tx.$queryRaw;
 const updateEntries = tx.crucibleEntry.updateMany;
-const markPost = tx.$executeRaw;
 
 const lockSql = () => {
   const [strings] = lockCrucible.mock.calls[0] as [TemplateStringsArray, ...unknown[]];
@@ -55,19 +56,24 @@ beforeEach(() => {
   lockCrucible.mockResolvedValue([{ id: 7 }]);
   updateEntries.mockResolvedValue({ count: 1 });
   afterPostsPublish.mockResolvedValue(undefined);
-  markPost.mockResolvedValue(1);
+  afterPostsUnpublish.mockResolvedValue(undefined);
+  dbMock.dbWrite.$queryRaw.mockResolvedValue([{ id: 300, userId: ENTRANT }]);
 });
 
 describe('withdrawCrucibleEntry', () => {
-  it("leaves the entry's scheduled post for the crucible's end, marked so the end can find it", async () => {
+  it("returns the entry's scheduled post to the entrant's drafts once the image is detached", async () => {
     await withdraw();
 
-    // What the mark does is pinned against Postgres in crucible-takedown.sql.behavior.test.ts.
-    expect(markPost).toHaveBeenCalledTimes(1);
+    // The SQL itself runs against Postgres in crucible-takedown.sql.behavior.test.ts.
+    const [, imageFilter] = dbMock.dbWrite.$queryRaw.mock.calls[0] as [
+      unknown,
+      { values: unknown[] }
+    ];
+    expect(imageFilter.values).toEqual([70]);
     expect(updateEntries.mock.invocationCallOrder[0]).toBeLessThan(
-      markPost.mock.invocationCallOrder[0]
+      dbMock.dbWrite.$queryRaw.mock.invocationCallOrder[0]
     );
-    expect(dbMock.dbWrite.$queryRaw).not.toHaveBeenCalled();
+    expect(afterPostsUnpublish).toHaveBeenCalledWith([{ postId: 300, userId: ENTRANT }]);
     expect(afterPostsPublish).not.toHaveBeenCalled();
     expect(syncReviewsOfMovedPosts).not.toHaveBeenCalled();
   });
@@ -125,14 +131,14 @@ describe('withdrawCrucibleEntry', () => {
 
     await expect(withdraw()).rejects.toThrow(/only be removed while the crucible is running/);
     expect(updateEntries).not.toHaveBeenCalled();
-    expect(markPost).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.$queryRaw).not.toHaveBeenCalled();
   });
 
   it('reports not found when a concurrent withdraw got there first', async () => {
     updateEntries.mockResolvedValue({ count: 0 });
 
     await expect(withdraw()).rejects.toThrow('Entry not found');
-    expect(markPost).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.$queryRaw).not.toHaveBeenCalled();
     expect(loggingMock.logToAxiom).not.toHaveBeenCalledWith(
       expect.objectContaining({ name: 'crucible-entry-withdrawn' })
     );

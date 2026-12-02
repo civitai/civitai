@@ -110,7 +110,6 @@ import {
 } from '~/server/selectors/crucible.selector';
 import {
   CRUCIBLE_ENTRY_DRAFT_METADATA_KEY,
-  CRUCIBLE_WITHDRAWN_FROM_METADATA_KEY,
   draftImageWhere,
   enteredImageWhere,
   entryDraftImageWhere,
@@ -5509,45 +5508,27 @@ const NOT_RUNNING = 'Entries can only be removed while the crucible is running';
  * refund that fails leaves the entry, and its record of what was paid, in place to try again.
  */
 /**
- * Posts of the crucible's entries, plus posts of its withdrawn entries (image detached). The
- * withdrawn ones are matched only among those entrants' posts, so the metadata match never scans
- * every post.
- */
-const crucibleEntryPostIdsSql = (crucibleId: number) => Prisma.sql`
-  SELECT i."postId" FROM "CrucibleEntry" ce
-  JOIN "Image" i ON i.id = ce."imageId"
-  WHERE ce."crucibleId" = ${crucibleId}
-  UNION
-  SELECT wp.id FROM "Post" wp
-  WHERE wp."userId" IN (
-    SELECT ce."userId" FROM "CrucibleEntry" ce
-    WHERE ce."crucibleId" = ${crucibleId} AND ce."imageId" IS NULL
-  )
-    AND wp.metadata->>${CRUCIBLE_WITHDRAWN_FROM_METADATA_KEY} = ${String(crucibleId)}
-`;
-
-/**
  * Publishes the entry-modal posts `submitEntry` scheduled for the crucible's end, and reindexes all of
  * them: images_v6 refused them while future-dated, and the scheduled-publishing sweep neither picks up
  * a post created within its schedule minimum of the end nor refreshes post counts. Fail-soft: the
  * clock still reveals them at the original end.
  */
 async function revealCrucibleEntryPosts(entries: { crucibleId: number } | { imageId: number }) {
-  const postFilter =
+  const imageFilter =
     'crucibleId' in entries
-      ? Prisma.sql`p.id IN (${crucibleEntryPostIdsSql(entries.crucibleId)})
-          AND EXISTS (
-            SELECT 1 FROM "Crucible" c WHERE c.id = ${
-              entries.crucibleId
-            } AND c."takenDownAt" IS NULL
-          )`
-      : Prisma.sql`p.id IN (SELECT i."postId" FROM "Image" i WHERE i.id = ${entries.imageId})`;
+      ? Prisma.sql`i.id IN (
+          SELECT ce."imageId" FROM "CrucibleEntry" ce
+          JOIN "Crucible" c ON c.id = ce."crucibleId"
+          WHERE ce."crucibleId" = ${entries.crucibleId} AND c."takenDownAt" IS NULL
+        )`
+      : Prisma.sql`i.id = ${entries.imageId}`;
   try {
     const posts = await dbWrite.$queryRaw<{ id: number; userId: number; hidden: boolean }[]>`
       WITH entry_posts AS (
-        SELECT p.id, p."userId", p."publishedAt" > now() AS hidden
-        FROM "Post" p
-        WHERE ${postFilter}
+        SELECT DISTINCT p.id, p."userId", p."publishedAt" > now() AS hidden
+        FROM "Image" i
+        JOIN "Post" p ON p.id = i."postId"
+        WHERE ${imageFilter}
           AND p."publishedAt" IS NOT NULL
           AND (p.metadata->>${CRUCIBLE_ENTRY_DRAFT_METADATA_KEY})::boolean IS TRUE
       ), revealed AS (
@@ -5820,23 +5801,13 @@ export const withdrawCrucibleEntry = async ({
       where: { id: entryId, userId, imageId: { not: null } },
       data: { imageId: null },
     });
-    if (!count) return false;
-    // The post stays scheduled for the crucible's end; the mark is how it is found, its image
-    // being detached.
-    await tx.$executeRaw`
-      UPDATE "Post" p
-      SET metadata = COALESCE(p.metadata, '{}'::jsonb)
-        || jsonb_build_object(${CRUCIBLE_WITHDRAWN_FROM_METADATA_KEY}::text, ${crucibleId}::int)
-      FROM "Image" i
-      WHERE i.id = ${imageId}
-        AND p.id = i."postId"
-        AND p."publishedAt" > now()
-        AND (p.metadata->>${CRUCIBLE_ENTRY_DRAFT_METADATA_KEY})::boolean IS TRUE
-    `;
-    return true;
+    return count > 0;
   });
   if (!withdrawn) throw throwNotFoundError('Entry not found');
 
+  // Back to the entrant's drafts rather than public at the end: they took the entry back, and the
+  // image can be entered again at once.
+  await hideCrucibleEntryPosts({ imageId });
   await revokeCrucibleEntry({ entryId, crucibleId, userId });
 
   logToAxiom({
@@ -6218,7 +6189,7 @@ export const takeDownCrucible = async ({
     entityId: id,
   });
 
-  if (!completed) await hideCrucibleEntryPosts(id);
+  if (!completed) await hideCrucibleEntryPosts({ crucibleId: id });
   // A release whose refund failed sends nothing, so the retry that lands can still say so.
   if (!releaseCreatorFunds || creatorFunds === 'refunded')
     notifyOfTakedown(crucible, {
@@ -6249,14 +6220,24 @@ export const takeDownCrucible = async ({
  * Entry-modal posts `submitEntry` scheduled for the crucible's end go back to drafts instead of
  * publishing on their own when that end comes. Posts already public are left alone.
  */
-async function hideCrucibleEntryPosts(crucibleId: number) {
+async function hideCrucibleEntryPosts(entries: { crucibleId: number } | { imageId: number }) {
+  const imageFilter =
+    'crucibleId' in entries
+      ? Prisma.sql`i.id IN (
+          SELECT ce."imageId" FROM "CrucibleEntry" ce WHERE ce."crucibleId" = ${entries.crucibleId}
+        )`
+      : Prisma.sql`i.id = ${entries.imageId}`;
+  const source =
+    'crucibleId' in entries
+      ? `taken-down crucible ${entries.crucibleId}`
+      : `the entry withdrawn with image ${entries.imageId}`;
   let posts: { id: number; userId: number }[];
   try {
     posts = await dbWrite.$queryRaw<{ id: number; userId: number }[]>`
-      UPDATE "Post" p
-      -- Clears the mark so a repeat takedown doesn't re-draft a post since entered into another crucible.
-      SET "publishedAt" = NULL, metadata = p.metadata - ${CRUCIBLE_WITHDRAWN_FROM_METADATA_KEY}::text
-      WHERE p.id IN (${crucibleEntryPostIdsSql(crucibleId)})
+      UPDATE "Post" p SET "publishedAt" = NULL
+      FROM "Image" i
+      WHERE p.id = i."postId"
+        AND ${imageFilter}
         AND p."publishedAt" > now()
         AND (p.metadata->>${CRUCIBLE_ENTRY_DRAFT_METADATA_KEY})::boolean IS TRUE
       RETURNING p.id, p."userId"
@@ -6265,10 +6246,10 @@ async function hideCrucibleEntryPosts(crucibleId: number) {
     logToAxiom({
       type: 'error',
       name: 'crucible-entry-posts-hide-failed',
-      message: `Entry posts of taken-down crucible ${crucibleId} will publish at its old end: ${
+      message: `Entry posts of ${source} will publish at the crucible's end: ${
         error instanceof Error ? error.message : String(error)
       }`,
-      crucibleId,
+      ...entries,
     });
     return;
   }
@@ -6283,10 +6264,10 @@ async function hideCrucibleEntryPosts(crucibleId: number) {
     logToAxiom({
       type: 'error',
       name: 'crucible-entry-posts-unindex-failed',
-      message: `Entry posts of taken-down crucible ${crucibleId} are drafts but their images may still be in search; reindex them: ${
+      message: `Entry posts of ${source} are drafts but their images may still be in search; reindex them: ${
         error instanceof Error ? error.message : String(error)
       }`,
-      crucibleId,
+      ...entries,
       postIds,
     });
   }

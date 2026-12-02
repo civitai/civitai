@@ -21,7 +21,7 @@ Crucible is separate from the Challenges platform and its judging engine.
 
 ### Removing an entry
 
-A moderator can remove an entry while the crucible runs. The entry fee is refunded and the entrant is told. An entrant can remove their own entry from the crucible page while it runs; there is no refund. A post the dialog scheduled for that entry keeps its date: it goes public when the crucible ends, at once if the crucible is cancelled, and back to a draft if it is taken down. A moderator's removal publishes it at once. That entry, like one whose image is deleted, can no longer be seen or place, but its fee stays in the pool. Its slot opens again under the per-user limit and the total cap, and an entry made in it pays the fee even if the gone entry was free.
+A moderator can remove an entry while the crucible runs. The entry fee is refunded and the entrant is told. An entrant can remove their own entry from the crucible page while it runs; there is no refund. A post the dialog scheduled for that entry goes back to the entrant's drafts, so it stays private and the media can be entered again; a moderator's removal publishes it at once. That entry, like one whose image is deleted, can no longer be seen or place, but its fee stays in the pool. Its slot opens again under the per-user limit and the total cap, and an entry made in it pays the fee even if the gone entry was free.
 
 ## Setup options
 
@@ -79,7 +79,7 @@ Three boards rank crucible activity over the last 30 days, refreshed nightly:
 
 On the crucible page, other people's entries show no creator and open in a media-only viewer instead of the image detail (creator, prompt, resources) until the crucible is completed or cancelled. Entrants still see their own entries in full, and moderators see everything.
 
-Media entered from the submit dialog also stays off the entrant's profile, the public feeds and search while the crucible runs: its post is scheduled for the crucible's end, so only the entrant (under their scheduled posts) and moderators see it, and the crucible's own grid, judging and leaderboard still show the entry. It goes public at the end, or immediately when the crucible is cancelled or a moderator removes the entry. An entry the entrant withdraws keeps its post hidden until then. Media entered from the library was already public and stays public. While its post is hidden, the same media can't be entered into a second crucible.
+Media entered from the submit dialog also stays off the entrant's profile, the public feeds and search while the crucible runs: its post is scheduled for the crucible's end, so only the entrant (under their scheduled posts) and moderators see it, and the crucible's own grid, judging and leaderboard still show the entry. It goes public at the end, or immediately when the crucible is cancelled or a moderator removes the entry. An entry the entrant withdraws returns its post to their drafts instead. Media entered from the library was already public and stays public. While its post is hidden, the same media can't be entered into a second crucible.
 
 ## Rankings are hidden while a crucible runs
 

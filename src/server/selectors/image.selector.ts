@@ -134,9 +134,6 @@ export const draftImageWhere = (post: Prisma.PostWhereInput): Prisma.ImageWhereI
  */
 export const CRUCIBLE_ENTRY_DRAFT_METADATA_KEY = 'crucibleEntryDraft';
 
-/** Marks a withdrawn entry's still-scheduled post with its crucible id; its detached image no longer finds it. */
-export const CRUCIBLE_WITHDRAWN_FROM_METADATA_KEY = 'crucibleWithdrawnFrom';
-
 /** Unpublished media in a post the crucible entry modal created. */
 export const entryDraftImageWhere = (): Prisma.ImageWhereInput =>
   draftImageWhere({ metadata: { path: [CRUCIBLE_ENTRY_DRAFT_METADATA_KEY], equals: true } });

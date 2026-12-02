@@ -147,7 +147,6 @@ beforeEach(async () => {
   dbMock.dbWrite.$transaction.mockImplementation((async (fn: (tx: unknown) => unknown) =>
     fn({
       $queryRaw: async () => [{ id: 1 }],
-      $executeRaw: dbMock.dbWrite.$executeRaw,
       crucibleEntry: {
         updateMany: async ({ where }: { where: { id: number; userId: number } }) => ({
           count:
@@ -314,61 +313,30 @@ describe('a cancel racing a takedown', () => {
 });
 
 describe("a withdrawn entry's post", () => {
-  const postState = async (id: number) =>
+  const publishedAt = async (id: number) =>
     (
-      await db.query<{ publishedAt: Date | null; metadata: Record<string, unknown> }>(
-        `SELECT "publishedAt", metadata FROM "Post" WHERE id = $1`,
+      await db.query<{ publishedAt: Date | null }>(
+        `SELECT "publishedAt" FROM "Post" WHERE id = $1`,
         [id]
       )
-    ).rows[0];
+    ).rows[0].publishedAt;
 
-  it("stays scheduled for the crucible's end, marked with the crucible it left", async () => {
+  it("goes back to the entrant's drafts, out of search", async () => {
     await withdrawCrucibleEntry({ entryId: 5, userId: 2 });
 
-    const post = await postState(14);
-    expect(post.publishedAt!.getTime()).toBeGreaterThan(Date.now());
-    expect(post.metadata).toMatchObject({ crucibleWithdrawnFrom: 4 });
+    expect(await publishedAt(14)).toBeNull();
+    expect(queueImageSearchIndexUpdate).toHaveBeenCalledWith({ ids: [104], action: 'Delete' });
+    // The other entries' posts stay scheduled.
+    expect((await publishedAt(13))!.getTime()).toBeGreaterThan(Date.now());
   });
 
-  it('goes back to a draft with the scheduled entries when the crucible is taken down', async () => {
-    await withdrawCrucibleEntry({ entryId: 5, userId: 2 });
-    await db.exec(`UPDATE "Crucible" SET status = 'Active' WHERE id = 4`);
-
-    await takeDown(4);
-
-    expect((await postState(14)).publishedAt).toBeNull();
-    expect((await postState(13)).publishedAt).toBeNull();
-  });
-
-  it('is not drafted again by a repeat takedown once entered elsewhere', async () => {
-    await withdrawCrucibleEntry({ entryId: 5, userId: 2 });
-    await db.exec(`UPDATE "Crucible" SET status = 'Active' WHERE id = 4`);
-    await takeDown(4);
-    expect((await postState(14)).metadata).not.toHaveProperty('crucibleWithdrawnFrom');
-    // Entered into another crucible, which schedules it for that one's end.
-    await db.exec(`UPDATE "Post" SET "publishedAt" = now() + interval '2 days' WHERE id = 14`);
-
-    await takeDown(4);
-
-    expect((await postState(14)).publishedAt!.getTime()).toBeGreaterThan(Date.now());
-  });
-
-  it('is published with the entries when the crucible is cancelled', async () => {
+  it('stays a draft when the crucible is cancelled', async () => {
     await withdrawCrucibleEntry({ entryId: 5, userId: 2 });
     dbMock.dbWrite.crucible.updateMany.mockResolvedValue({ count: 1 } as never);
 
     await cancelCrucible({ id: 4, userId: 1, isModerator: true });
 
-    expect((await postState(14)).publishedAt!.getTime()).toBeLessThanOrEqual(Date.now());
-    expect((await postState(13)).publishedAt!.getTime()).toBeLessThanOrEqual(Date.now());
-  });
-
-  it("is left alone by another crucible's takedown", async () => {
-    await withdrawCrucibleEntry({ entryId: 5, userId: 2 });
-    await db.exec(`INSERT INTO "CrucibleEntry" VALUES (6, 1, NULL, 2)`);
-
-    await takeDown(1);
-
-    expect((await postState(14)).publishedAt!.getTime()).toBeGreaterThan(Date.now());
+    expect(await publishedAt(14)).toBeNull();
+    expect((await publishedAt(13))!.getTime()).toBeLessThanOrEqual(Date.now());
   });
 });
