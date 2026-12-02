@@ -136,7 +136,7 @@ export function AdsProvider({
               Sparteo loads that only once its CMP check settles, so the prompt must already be here. */}
           <Script
             id="google-cmp"
-            src="https://fundingchoicesmessages.google.com/i/pub-8459181330193198?ers=1"
+            src="https://fundingchoicesmessages.google.com/i/pub-9119132954787076?ers=1"
           />
           <Script
             id="google-cmp-present"
