@@ -645,10 +645,13 @@ export type AppStorageFeature =
  *                      rollout lever, and switching this back off is the rollback (submit refuses
  *                      every `extends` as not available, and info stops naming bases).
  *   - `readHooks`      — `readHook` (a read hook shaping what a viewer is served; see
- *                      {@link APP_STORAGE_READ_HOOK_TIMEOUT_DEFAULT_MS}). OFF: nothing calls a read
- *                      hook yet, so submit refuses every declared `readHook` as not available
- *                      (`storage-hooks.ts`, `not_available`, `kind: 'read'`). Once on, who may ADD or
- *                      CHANGE one is gated by the same `app-blocks-storage-hooks` cohort as `hook`.
+ *                      {@link APP_STORAGE_READ_HOOK_TIMEOUT_DEFAULT_MS}). OFF: submit refuses every
+ *                      declared `readHook` as not available (`storage-hooks.ts`, `not_available`,
+ *                      `kind: 'read'`). Once on, who may ADD or CHANGE one is gated by the same
+ *                      `app-blocks-storage-hooks` cohort as `hook`. The switch gates DECLARING only:
+ *                      the site applies a `readHook` already stored in an approved manifest
+ *                      regardless of it (`doc-store-read-hook.ts`), failing closed (503
+ *                      `hook_unavailable`) when no read runner is configured.
  *
  * Flip one only in the same change that ships the runtime behind it: an accepted
  * declaration with nothing behind it reads as a working feature to the author and the
