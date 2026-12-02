@@ -57,6 +57,14 @@ type Session struct {
 	ShowNsfw      bool
 	// CanViewNsfw is the request's `canViewNsfw` feature (browsing.CanViewNsfw).
 	CanViewNsfw bool
+	// KeyUser marks a signed-in user read through an API key that is not a full-scope personal key
+	// (FEED_GO_SEARCH_SERVE_OAUTH_KEY: an OAuth client's key, an `Access` token). The handler's
+	// restOwnerOrModeratorViewer reads no one for it and restModeratorViewer withholds the moderator
+	// flag (rest-viewer.ts, full-user-credential.ts), so the viewer has neither UserID nor IsModerator;
+	// the features and the browsing level (getFeatureFlagsLazy, getRequestBrowsingLevel,
+	// requestDomainBrowsingLevelCap) still read the session user as the wrapper resolved it, so
+	// IsModerator, BrowsingLevel and ShowNsfw above are that user's.
+	KeyUser bool
 }
 
 // ViewerLevel is getRequestBrowsingLevel for a session (browsing.RequestLevel, which model.getAll's

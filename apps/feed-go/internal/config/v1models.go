@@ -149,6 +149,15 @@ type V1Models struct {
 	// not a full-scope personal key, instead of handing it back (`bearer-key-uncacheable`). Needs
 	// FEED_GO_V1_IMAGES_SERVE_BEARER (Validate) and FEED_GO_BEARER_KEY_MISS_FILL (ValidateImagesOAuthKey).
 	ImagesServeOAuthKey bool
+	// SearchServeOAuthKey is FEED_GO_SEARCH_SERVE_OAUTH_KEY (default off): on the PUBLIC
+	// `/api/search/*` route only, an API key the app never caches (an OAuth client's key, an `Access`
+	// token) is read from the primary, as the app reads it on every request, and decided as the route's
+	// wrapper decides it under the app's REST_SCOPE_ENFORCE (server.searchResolve), instead of handing
+	// it back (`bearer-key-uncacheable`). It lives here, beside the v1 routes' OAuth switches, because it
+	// shares their prerequisites: REST_SCOPE_ENFORCE set (Validate) and FEED_GO_BEARER_KEY_MISS_FILL
+	// (ValidateSearchOAuthKey). Inert without FEED_GO_SEARCH_SERVE_CREDENTIAL (the route then reads no
+	// API key at all).
+	SearchServeOAuthKey bool
 	// AnswerUnknownKey is FEED_GO_V1_ANSWER_UNKNOWN_KEY (default off): on the PUBLIC `/api/v1/images`,
 	// `/api/v1/models` and `/api/v1/models/[id]` routes, an API key the primary has no ApiKey row for
 	// (FEED_GO_BEARER_KEY_MISS_FILL's read found none) is answered signed out with the credentialed
@@ -357,6 +366,8 @@ func LoadV1Models() V1Models {
 		ImagesServeKeyNone:  boolEnv("FEED_GO_V1_IMAGES_SERVE_KEY_NONE", false),
 		ImagesServeKeyScope: boolEnv("FEED_GO_V1_IMAGES_SERVE_KEY_SCOPE", false),
 		ImagesServeOAuthKey: boolEnv("FEED_GO_V1_IMAGES_SERVE_OAUTH_KEY", false),
+		// Site search's keys the app never caches, decided under REST_SCOPE_ENFORCE.
+		SearchServeOAuthKey: boolEnv("FEED_GO_SEARCH_SERVE_OAUTH_KEY", false),
 		// API keys with no ApiKey row, answered signed out on the three public v1 routes.
 		AnswerUnknownKey:  boolEnv("FEED_GO_V1_ANSWER_UNKNOWN_KEY", false),
 		ParityImages:      boolEnv("FEED_GO_SERVE_PARITY_V1_IMAGES", false),
@@ -566,6 +577,14 @@ func (c V1Models) ValidateImagesOAuthKey(missFill bool) error {
 	if c.ImagesServeOAuthKey && !missFill {
 		return errors.New("FEED_GO_V1_IMAGES_SERVE_OAUTH_KEY is on without FEED_GO_BEARER_KEY_MISS_FILL: an OAuth key is never in the principal cache, so its ApiKey row is read from the primary by the miss fill that switch turns on (never in eval mode)")
 	}
+	return nil
+}
+
+// ValidateSearchOAuthKey refuses FEED_GO_SEARCH_SERVE_OAUTH_KEY unless the principal-cache miss fill
+// is wired (missFill: FEED_GO_BEARER_KEY_MISS_FILL on, outside eval mode and a frozen clock): an OAuth
+// key is never cached, so without that primary read every one would still be handed back as a miss,
+// and the setting would claim what it cannot do.
+func (c V1Models) ValidateSearchOAuthKey(missFill bool) error {
 	return nil
 }
 

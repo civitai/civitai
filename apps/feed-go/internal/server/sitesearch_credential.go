@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
@@ -104,4 +105,11 @@ func (s *Server) searchRegionCredential(r *http.Request) error {
 		return errRegionBlocked
 	}
 	return handBack
+}
+
+// searchResolve is the compute's session (stub: the resolver's answer as it stands).
+func (s *Server) searchResolve(ctx context.Context, r *http.Request, serving bool) (user *auth.SessionUser, keyUser bool, err error) {
+	_ = serving
+	user, err = s.Resolver.Resolve(ctx, r)
+	return user, false, err
 }

@@ -12,6 +12,10 @@ type ScopedKey struct {
 	User *SessionUser
 	// Scope is the key's token scope (readApiKeyScope).
 	Scope int64
+	// Uncacheable marks a key the app never caches (an OAuth client's key, an `Access` token), read
+	// from the primary because the caller asked for it (ResolveOptions.Uncacheable). Its subject is
+	// `oauth` when it has a clientId and its type may be `Access`: never isFullScopeUserKey.
+	Uncacheable bool
 }
 
 // scopedKeyError is the `bearer-scoped-key` hand-back carrying the key it decided. Unwrap is the
