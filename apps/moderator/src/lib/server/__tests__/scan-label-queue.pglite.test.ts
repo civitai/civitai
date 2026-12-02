@@ -62,6 +62,7 @@ const MIGRATIONS = [
   '20261023130000_scan_label_reasons_copy',
   '20261128120000_scan_label_claim_token',
   '20271208120000_scan_label_claim_released',
+  '20271231210600_scan_label_claim_release_reason',
 ].map((name) =>
   readFileSync(
     join(
@@ -923,13 +924,21 @@ describe('a card its moderator cannot use', () => {
       )
     ).rows[0];
 
+  const reasonOf = async (itemId: number, userId: number) =>
+    (
+      await pg.query<{ releaseReason: string | null }>(
+        `SELECT "releaseReason" FROM "ScanLabelClaim" WHERE "itemId" = $1 AND "userId" = $2`,
+        [itemId, userId]
+      )
+    ).rows[0]?.releaseReason;
+
   it('skipped: records nothing, goes to another moderator next, and never back to the skipper', async () => {
     const skipped = await seedItem(1, { flaggedAt: '2026-10-13T09:00:00Z' });
     const other = await seedItem(2, { flaggedAt: '2026-10-13T07:00:00Z' });
     const card = (await claimNext(granted(1), {}, NOW))!;
     expect(card.itemId).toBe(skipped);
 
-    expect(await skipCard(card.token, 1, later(1000))).toBe(true);
+    expect(await skipCard(card.token, 1, 'skip', later(1000))).toBe(true);
     expect(await item(skipped)).toMatchObject({ votes: 0, blockVotes: 0, status: 'open' });
     const { rows: votes } = await pg.query(`SELECT 1 FROM "ScanLabelVote"`);
     expect(votes).toHaveLength(0);
@@ -947,7 +956,7 @@ describe('a card its moderator cannot use', () => {
     const skipped = await seedItem(1, { flaggedAt: '2026-10-13T09:00:00Z' });
     const other = await seedItem(2, { flaggedAt: '2026-10-13T07:00:00Z' });
     const card = (await claimNext(granted(1), {}, NOW))!;
-    await skipCard(card.token, 1, later(2000));
+    await skipCard(card.token, 1, 'skip', later(2000));
     expect((await claimNext(granted(1), {}, later(1000)))!.itemId).toBe(other);
     expect(await mediaForToken(card.token, granted(1), later(1000))).toBeNull();
     expect(
@@ -958,10 +967,21 @@ describe('a card its moderator cannot use', () => {
     ).toEqual({ ok: false, reason: 'released' });
   });
 
+  it('skipped: records why, the plain skip apart from one on media that failed to load', async () => {
+    await seedItem(1, { flaggedAt: '2026-10-13T09:00:00Z' });
+    await seedItem(2, { flaggedAt: '2026-10-13T07:00:00Z' });
+    const plain = (await claimNext(granted(1), {}, NOW))!;
+    await skipCard(plain.token, 1, 'skip', later(1000));
+    const failed = (await claimNext(granted(1), {}, later(2000)))!;
+    await skipCard(failed.token, 1, 'media-error', later(3000));
+    expect(await reasonOf(plain.itemId, 1)).toBe('skip');
+    expect(await reasonOf(failed.itemId, 1)).toBe('media-error');
+  });
+
   it('skip releases nothing for a token that is not the moderator’s own claim', async () => {
     await seedItem(1);
     const card = (await claimNext(granted(1), {}, NOW))!;
-    expect(await skipCard(card.token, 2, later(1000))).toBe(false);
+    expect(await skipCard(card.token, 2, 'skip', later(1000))).toBe(false);
     expect((await claimRow(card.itemId, 1)).releasedAt).toBeNull();
   });
 
@@ -1014,12 +1034,29 @@ describe('a card its moderator cannot use', () => {
       await pg.query(`INSERT INTO "Image" (id, url, "blockedFor") VALUES (99, 'key-1', 'CSAM')`);
       expect(await mediaForToken(card.token, WITHOUT_GRANT, later(2000))).toBeNull();
       expect(await claimRow(refused, 1)).toMatchObject({ releasedAt: later(2000) });
+      // A drop is the server's, never counted as the holder's skip.
+      expect(await reasonOf(refused, 1)).toBe('withheld');
       expect(await claimNext(granted(3), {}, later(3000))).toMatchObject({ itemId: refused });
 
       // Even once nothing withholds it and its slot is free again, the holder is not served it.
       await pg.query(`DELETE FROM "Image" WHERE id = 99`);
       expect((await claimNext(WITHOUT_GRANT, {}, later(4000 + LEASE_MS)))?.itemId).toBe(next);
     });
+
+    // The dropped card's media fails in the browser, which then offers a skip: that skip must not
+    // rewrite the server's drop as the moderator's own skip.
+    it.each(['skip', 'media-error'] as const)(
+      'is dropped: a %s afterwards leaves the drop as recorded, and the page moves on',
+      async (reason) => {
+        const dropped = await seedItem(1);
+        const card = (await claimNext(WITHOUT_GRANT, {}, NOW))!;
+        await pg.query(`INSERT INTO "Image" (id, url, "blockedFor") VALUES (99, 'key-1', 'CSAM')`);
+        expect(await mediaForToken(card.token, WITHOUT_GRANT, later(1000))).toBeNull();
+        expect(await skipCard(card.token, 1, reason, later(2000))).toBe(true);
+        expect(await reasonOf(dropped, 1)).toBe('withheld');
+        expect(await claimRow(dropped, 1)).toMatchObject({ releasedAt: later(1000) });
+      }
+    );
 
     // A failed read is likely transient: dropping on it would empty a moderator's queue in an outage.
     it('is not dropped when the withheld read fails', async () => {

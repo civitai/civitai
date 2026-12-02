@@ -110,12 +110,22 @@ export const BLOCK_POSTABLE_APP_ID_META_KEYS = [
 export const JUDGE_RATING_METADATA_KEY = 'judgeRating';
 
 /**
+ * A measuring persist path's reading of the stored object (`stored-object-integrity`): the
+ * entity tag it measured and whether it was animated. The listing attach gate TRUSTS both — a
+ * recorded `storedAnimated: false` skips its own measurement — so neither may come from a client:
+ * they reach a row only through `createImage`'s `storedObjectReading`.
+ */
+export const STORED_OBJECT_ETAG_META_KEY = 'storedEtag' as const;
+export const STORED_OBJECT_ANIMATED_META_KEY = 'storedAnimated' as const;
+
+/**
  * Other server-owned `Image.metadata` keys, dropped from client input the same way:
  *  - `feedbackCapture`: the report a page capture belongs to (`createImage`'s `feedbackCapture`).
  *  - `judgeRating`: see `JUDGE_RATING_METADATA_KEY`.
  *  - `ruleId` / `ruleReason`: the moderation rule that matched the image; whether a removal counts as
  *    a rule's or a moderator's is read from them.
  *  - the prior state an account-deletion grace block records, which an account restore writes back.
+ *  - `storedEtag` / `storedAnimated`: see `STORED_OBJECT_ETAG_META_KEY`.
  */
 export const OTHER_SERVER_OWNED_IMAGE_METADATA_KEYS = [
   FEEDBACK_CAPTURE_METADATA_KEY,
@@ -123,6 +133,8 @@ export const OTHER_SERVER_OWNED_IMAGE_METADATA_KEYS = [
   'ruleId',
   'ruleReason',
   ...GRACE_PRIOR_KEYS,
+  STORED_OBJECT_ETAG_META_KEY,
+  STORED_OBJECT_ANIMATED_META_KEY,
 ] as const;
 
 const isServerOwnedMetadataKey = (key: string) =>

@@ -155,6 +155,53 @@ func sameJSON(t *testing.T, name string, got []byte, want string) {
 	}
 }
 
+// clipBody is a PG listing whose own cover is a video: the stream's cover item carries its still
+// (url) and its playable rendition (videoUrl), and it has a PG screenshot for the cover fallback.
+const clipBody = `{"app":"urn:apps.civitai.com:app/clip","id":"apl_clip_4","slug":"clip","name":"Clip","kind":"onsite","contentRating":"pg","listingContentRating":"pg",
+"tagline":null,"category":"generation","description":null,"iconUrl":null,
+"media":[
+ {"slot":"cover","host":"any","url":"https://img.invalid/clip/cover-still","nsfwLevel":1,"rating":"pg","videoUrl":"https://img.invalid/clip/cover-play"},
+ {"slot":"screenshot","host":"any","url":"https://img.invalid/clip/s1","nsfwLevel":1,"rating":"pg","caption":null,"coverUrl":"https://img.invalid/clip/s1-cover"},
+ {"slot":"cover","host":"red","url":"https://img.invalid/clip/red-still","nsfwLevel":2,"rating":"pg13","videoUrl":"https://img.invalid/clip/red-play"}],
+"creator":null,"isBeta":false,"isOfficial":false,"hasPage":false,"liveUrl":"https://clip.apps.invalid",
+"stats":{"recommendedCount":0,"notRecommendedCount":0,"recommendPct":null,"reviewCount":0,"openCount":null,"installCount":0},
+"createdAt":"2026-03-04T00:00:00.000Z","updatedAt":null,"subListings":[]}`
+
+// A video cover reaches the card and the detail as coverVideoUrl beside its still, taken from the
+// cover item the projection chose: the own cover's off a red host, the red override's on one.
+// The image-cover cards in TestListingCardsAndDetail carry no coverVideoUrl key at all.
+func TestListingCardCoverVideo(t *testing.T) {
+	srv := newListingServer(t, readyStore(t), readyListings(t, clipBody, paintBody), viewerKey)
+	cardOf := func(v *listingread.Viewer) map[string]json.RawMessage {
+		t.Helper()
+		code, _, b := getAs(t, srv.URL+"/listings?sort=name", v)
+		var page struct{ Items []map[string]json.RawMessage }
+		if err := json.Unmarshal(b, &page); err != nil || code != http.StatusOK {
+			t.Fatalf("list: %d %s", code, b)
+		}
+		for _, it := range page.Items {
+			if string(it["slug"]) == `"clip"` {
+				return it
+			}
+		}
+		t.Fatalf("no clip card in %s", b)
+		return nil
+	}
+	sfw := cardOf(&sfwViewer)
+	if string(sfw["coverUrl"]) != `"https://img.invalid/clip/cover-still"` || string(sfw["coverVideoUrl"]) != `"https://img.invalid/clip/cover-play"` {
+		t.Errorf("SFW card cover %s video %s", sfw["coverUrl"], sfw["coverVideoUrl"])
+	}
+	red := cardOf(&redXViewer)
+	if string(red["coverUrl"]) != `"https://img.invalid/clip/red-still"` || string(red["coverVideoUrl"]) != `"https://img.invalid/clip/red-play"` {
+		t.Errorf("red card cover %s video %s", red["coverUrl"], red["coverVideoUrl"])
+	}
+	_, _, b := getAs(t, srv.URL+"/listings/clip", &sfwViewer)
+	var detail map[string]json.RawMessage
+	if err := json.Unmarshal(b, &detail); err != nil || string(detail["coverVideoUrl"]) != `"https://img.invalid/clip/cover-play"` {
+		t.Errorf("detail coverVideoUrl %s in %s", detail["coverVideoUrl"], b)
+	}
+}
+
 // While the listings read model is off the routes do not exist, and /search is unchanged.
 func TestListingRoutesOnlyWhenListingsOn(t *testing.T) {
 	srv := newListingServer(t, readyStore(t, app("a", "Apple", "onsite", "generation")), nil, viewerKey)

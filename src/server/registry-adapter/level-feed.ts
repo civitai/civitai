@@ -37,6 +37,8 @@ import { createClaimer, docRev, familyDigest } from '~/server/registry-adapter/d
 import { headMeta } from '~/server/registry-adapter/private-feed';
 import type { AdapterContext, Change, Entity, EventMeta } from '~/server/registry-adapter/protocol';
 import { ProtocolError, StreamEnd, cursorExpired } from '~/server/registry-adapter/protocol';
+import type { OnReadHooked } from '~/server/registry-adapter/read-hooked';
+import { readHookedEnd } from '~/server/registry-adapter/read-hooked';
 import { compareCodeUnits, sha256Hex, sortedKeyJson } from '~/server/registry-adapter/release';
 import { parseCollectionSchemaUrn, registryUrn } from '~/server/registry-adapter/urn';
 import type {
@@ -144,6 +146,11 @@ export type SharedLevelCollection = Pick<
   appBlockId: string;
   /** Content levels on for the app (`isSharedDocLevelsOn`: an unreadable flag counts as on). */
   levelsOn: boolean;
+  /**
+   * The approved manifest declares a `readHook` on the collection (`manifestDeclaresReadHook`): the
+   * stream ends `read_hooked` (`read-hooked.ts`).
+   */
+  readHooked: boolean;
 };
 
 export type ResolveLevelStream = (schema: string) => Promise<SharedLevelCollection | null>;
@@ -243,6 +250,8 @@ export type LevelFeedOptions = {
   maxRecords: number;
   fill?: LevelStreamFill;
   onError?: (err: unknown) => void;
+  /** Told each time a stream is ended `read_hooked` (`read-hooked.ts`). */
+  onReadHooked: OnReadHooked;
 };
 
 export const LEVEL_PAGE = 500;
@@ -424,7 +433,8 @@ export function createLevelFeed(opts: LevelFeedOptions) {
    * `levels_off` for a bit while they are off (a live stream is ended so when the mode flips), and
    * `not_resolved` when the collection does not resolve now (no approved app, not a shared
    * collection, the major not minted) or its content rating is one the token's audience does not
-   * admit. Never an empty stream that reads as an empty board.
+   * admit, and `read_hooked` when its approved manifest declares a read hook (`read-hooked.ts`).
+   * Never an empty stream that reads as an empty board.
    */
   async function advance(
     schema: string,
@@ -440,6 +450,12 @@ export function createLevelFeed(opts: LevelFeedOptions) {
   }> {
     const s = await opts.resolve(schema);
     if (!s || !audienceAdmits(audience, s.contentRating)) throw end('not_resolved');
+    // READ-HOOKED: a level stream is every viewer's, so no hook could shape it; never served. Read
+    // on every poll, so a live stream ends once an approval adds a hook.
+    if (s.readHooked) {
+      opts.onReadHooked('level');
+      throw readHookedEnd();
+    }
     if (level === 'none' && s.levelsOn) throw end('levels_on');
     if (level !== 'none' && !s.levelsOn) throw end('levels_off');
     if (prev && prev.appId !== s.appId) {

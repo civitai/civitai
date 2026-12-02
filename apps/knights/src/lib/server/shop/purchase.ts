@@ -17,6 +17,9 @@ import {
 import { holdingBlocksPurchase, stickerUses } from './cosmetics';
 import { MainAppRejectedError, type MainAppPort } from './main-app';
 import { hasActiveMembership } from './inventory';
+import { boughtShieldThisWeek, shieldWeekOf } from './shield';
+import { shieldCapFor } from '../daily/config';
+import { grantShield, lockShields } from '../daily/daily.service';
 import { isSellable, stockFor, utcDay, type ShopItem } from '@civitai/shared/knights-shop';
 
 type Purchase = Selectable<DB['KnightsShopPurchase']>;
@@ -54,6 +57,8 @@ export type Refusal =
   | 'not-approved'
   | 'insufficient'
   | 'has-membership'
+  | 'shields-full'
+  | 'shield-this-week'
   | 'bad-key';
 
 export type BuyResult =
@@ -172,6 +177,14 @@ export async function buyItem(
       return refuse('has-membership');
     }
 
+    // Before the gold check: at the cap a purchase would buy nothing.
+    const shieldHolder = { playerId, rank: player.rankType, now };
+    if (item.kind === 'shield') {
+      const { shields } = await lockShields(trx, shieldHolder);
+      if (shields >= shieldCapFor(player.rankType)) return refuse('shields-full');
+      if (await boughtShieldThisWeek(trx, playerId, now)) return refuse('shield-this-week');
+    }
+
     const spendable = spendableOf(player);
     if (entry.price > spendable) return refuse('insufficient', entry.price - spendable);
 
@@ -181,7 +194,10 @@ export async function buyItem(
         ? { buzz: item.buzz }
         : item.kind === 'cosmetic'
         ? { cosmeticId: item.cosmeticId }
+        : item.kind === 'shield'
+        ? { shields: 1, week: shieldWeekOf(now) }
         : { tier: item.tier, days: item.days };
+    const grantedNow = item.kind === 'cosmetic' || item.kind === 'shield';
 
     let conversionId: number | null = null;
     if (item.kind === 'buzz_pack') {
@@ -210,15 +226,14 @@ export async function buyItem(
         kind: item.kind,
         gold: entry.price,
         grant: JSON.stringify(grant),
-        status: item.kind === 'cosmetic' ? 'granted' : 'pending',
+        status: grantedNow ? 'granted' : 'pending',
         conversionId,
         dealDay: entry.deal ? sql<Date>`${day}::date` : null,
         createdAt: sql<Date>`clock_timestamp()`,
       })
       .returningAll()
       .executeTakeFirstOrThrow();
-    // One clock for both stamps: a cosmetic is granted in the instant it is bought.
-    if (item.kind === 'cosmetic') {
+    if (grantedNow) {
       purchase = await trx
         .updateTable('KnightsShopPurchase')
         .set({ grantedAt: sql<Date>`"createdAt"` })
@@ -244,6 +259,7 @@ export async function buyItem(
         })
         .execute();
     }
+    if (item.kind === 'shield') await grantShield(trx, shieldHolder);
     return { purchase, replayed: false, held: false };
   });
 

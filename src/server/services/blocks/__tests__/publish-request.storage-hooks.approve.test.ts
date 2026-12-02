@@ -344,6 +344,7 @@ describe('approveRequest — App Storage permission hooks', () => {
       {
         collection: 'cards',
         file: HOOK_FILE,
+        kind: 'write',
         reason: 'summary_mismatch',
         expected: OTHER_SHA,
         actual: HOOK_SHA,
@@ -364,6 +365,7 @@ describe('approveRequest — App Storage permission hooks', () => {
       {
         collection: 'cards',
         file: HOOK_FILE,
+        kind: 'write',
         reason: 'sha_mismatch',
         expected: HOOK_SHA,
         actual: sha256(shipped),
@@ -378,7 +380,7 @@ describe('approveRequest — App Storage permission hooks', () => {
     h.isFlipt.mockResolvedValue(false);
     const err = await rejection(approve());
     expect(err?.problems).toEqual([
-      { collection: 'cards', file: HOOK_FILE, reason: 'not_in_cohort' },
+      { collection: 'cards', file: HOOK_FILE, kind: 'write', reason: 'not_in_cohort' },
     ]);
     // The SUBMITTER is evaluated, not the approving moderator.
     expect(h.getSessionUserById).toHaveBeenCalledWith(SUBMITTER);
@@ -395,6 +397,7 @@ describe('approveRequest — App Storage permission hooks', () => {
       {
         collection: 'cards',
         file: HOOK_FILE,
+        kind: 'write',
         reason: 'sha_mismatch',
         expected: HOOK_SHA,
         actual: sha256(pushed),
@@ -443,7 +446,7 @@ describe('approveRequest — App Storage permission hooks', () => {
       h.isFlipt.mockResolvedValue(false);
       const err = await rejection(approve());
       expect(err?.problems).toEqual([
-        { collection: 'cards', file: HOOK_FILE, reason: 'not_in_cohort' },
+        { collection: 'cards', file: HOOK_FILE, kind: 'write', reason: 'not_in_cohort' },
       ]);
       expect(h.getSessionUserById).toHaveBeenCalledWith(SUBMITTER);
       expectNothingShipped();

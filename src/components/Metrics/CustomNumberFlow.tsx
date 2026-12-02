@@ -76,10 +76,7 @@ export interface CustomNumberFlowProps {
   gradient?: boolean;
 }
 
-// Newline-separated digit stack rendered as a single text node. With
-// `white-space: pre` and `line-height: 1em`, the browser lays this out as
-// 10 vertically stacked lines, one digit per line — no per-digit element.
-const DIGIT_STACK_TEXT = '0\n1\n2\n3\n4\n5\n6\n7\n8\n9';
+const STACK_DIGITS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
 
 /**
  * Animated number display that rolls digit columns via CSS transforms.
@@ -137,7 +134,11 @@ export function CustomNumberFlow({
                 className={classes.stack}
                 style={{ ['--cnf-n' as string]: item.n } as React.CSSProperties}
               >
-                {DIGIT_STACK_TEXT}
+                {STACK_DIGITS.map((d) => (
+                  <span key={d} className={classes.row}>
+                    {d}
+                  </span>
+                ))}
               </span>
             </span>
           );

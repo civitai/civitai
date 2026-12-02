@@ -44,6 +44,11 @@ out past 10, a budget that assumes the hub's 15-minute lifetime. Only a minted t
 mint caches nothing. When the resource answers 401, call `invalidate()` and the next `token()` mints a
 fresh one; `call` re-mints and resends itself, so prefer it wherever the request is yours to send. A hub refusal throws `ServiceTokenError` with the HTTP `status`.
 
-Another TypeScript app mints with `mintServiceToken` from `@civitai/auth`, which the helper wraps, and
-stops using a token well before it expires. Go can't import either: `apps/app-index-go/internal/token` is
+Another TypeScript app uses `createServiceTokenSource` from `@civitai/auth`: the same refresh rules, cached
+in the process instead of redis, with `invalidate()` for a 401 (at most one replacement mint per 30 s). Both
+helpers wrap `mintServiceToken`. For an app's own orchestrator calls, `systemOrchestratorCredential(env)`
+picks the hub token or the classical key from the same env vars as the main app (classical in
+`ORCHESTRATOR_MODE=dev`); `serviceTokenFetch` sends with it (apps/moderator). apps/auth also uses the
+credential.
+Go can't import either: `apps/app-index-go/internal/token` is
 its token source, and `apps/app-data-go/internal/token` started as a copy of it.

@@ -37,6 +37,10 @@ var InsertTables = []string{beacon.TableImpressions, beacon.TableFeedEvents}
 type Metrics struct {
 	// Requests counts served-path requests by outcome: served | fallback | error.
 	Requests *prometheus.CounterVec
+	// RequestDuration is, per request counted in Requests, the seconds from the handler's start to
+	// that count, by the same endpoint and outcome (Server.count does both, so per label pair its
+	// _count equals Requests). A fallback's excludes the proxied Node round trip.
+	RequestDuration *prometheus.HistogramVec
 	// Fallbacks counts fallbacks (served and shadow) by reason (internal/fallback reasons).
 	Fallbacks *prometheus.CounterVec
 	// ShadowCompare counts shadow comparisons by result (shadow.Results).
@@ -84,12 +88,22 @@ type Metrics struct {
 	TrackBatchRows *prometheus.CounterVec
 	// TrackBatchInsertRows counts the rows of the direct ClickHouse inserts (serve mode only), by
 	// table (InsertTables) and the insert's result (tracker.Results): each insert adds its row count
-	// once its result is known (ok; rejected, a 4xx; failed, a 5xx or a network error with its one
-	// attempt spent; dropped, the queue refused it, the writer had closed when its reservation
+	// once its result is known (ok; rejected, a 4xx; failed, a 5xx or a network error on both of
+	// its attempts (tracker.InsertAttempts); dropped, the queue refused it, the writer had closed when its reservation
 	// committed, or Close gave up on it queued or in flight). Only /api/track/batch writes these
 	// tables, so it balances beacon_go_track_batch_rows_total{path="serve"} (see TrackBatchRows).
 	TrackBatchInsertRows *prometheus.CounterVec
+	// TrackBatchInsertRetries counts the direct ClickHouse inserts that were sent a second time (after
+	// a 5xx or a transport error on the first attempt; tracker.InsertAttempts), by table and the
+	// insert's final result (ok: the retry went through; rejected; failed: the retry failed too). One
+	// count per insert, not per row. Its `failed` share is also in TrackBatchInsertRows{result="failed"}.
+	TrackBatchInsertRetries *prometheus.CounterVec
 }
+
+// RetryResults are the results Send can give a retried insert (TrackBatchInsertRetries). Send never
+// returns dropped; a retry cut short when Close gives up counts failed here, while the insert itself
+// is counted dropped in TrackBatchInsertRows.
+var RetryResults = []string{tracker.ResultOK, tracker.ResultRejected, tracker.ResultFailed}
 
 // TrackBatchAnsweredResults are TrackBatchAnswered's results per path.
 var TrackBatchAnsweredResults = map[string][]string{"serve": {"served"}, "shadow": {"match", "mismatch"}}
@@ -101,6 +115,11 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		Requests: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "beacon_go_requests_total",
 			Help: "Beacon requests on the public listener, by endpoint and outcome (served | fallback | error).",
+		}, []string{EndpointLabel, "outcome"}),
+		RequestDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "beacon_go_request_duration_seconds",
+			Help:    "Seconds from a public beacon request's start to its beacon_go_requests_total count, by endpoint and outcome (served | fallback | error); a fallback's excludes the proxied Node round trip.",
+			Buckets: RequestDurationBuckets,
 		}, []string{EndpointLabel, "outcome"}),
 		Fallbacks: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "beacon_go_fallback_total",
@@ -155,13 +174,20 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "beacon_go_track_batch_insert_rows_total",
 			Help: "Rows of the direct ClickHouse inserts (serve mode only), by table (impressions | feedEvents) and the insert's result (ok | rejected | failed | dropped), counted once the result is known. Per table it sums to beacon_go_track_batch_rows_total{path=\"serve\"} once the queue is drained.",
 		}, []string{"table", "result"}),
+		TrackBatchInsertRetries: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "beacon_go_track_batch_insert_retries_total",
+			Help: "Direct ClickHouse inserts (serve mode only) sent a second time after a 5xx or a transport error, by table (impressions | feedEvents) and the insert's final result (ok | rejected | failed). One per insert.",
+		}, []string{"table", "result"}),
 	}
-	reg.MustRegister(m.Requests, m.Fallbacks, m.ShadowCompare, m.ShadowDiffs, m.TrackerWrites, m.TrackerSendSeconds, m.Panics,
+	reg.MustRegister(m.Requests, m.RequestDuration, m.Fallbacks, m.ShadowCompare, m.ShadowDiffs, m.TrackerWrites, m.TrackerSendSeconds, m.Panics,
 		m.RevocationReadErrors, m.JWKSRefresh, m.JWKSStale, m.SessionCookieSlot, m.TrackBatchAnswered, m.TrackBatchRows,
-		m.TrackBatchInsertRows)
+		m.TrackBatchInsertRows, m.TrackBatchInsertRetries)
 	for _, table := range InsertTables {
 		for _, r := range tracker.Results {
 			m.TrackBatchInsertRows.WithLabelValues(table, r)
+		}
+		for _, r := range RetryResults {
+			m.TrackBatchInsertRetries.WithLabelValues(table, r)
 		}
 	}
 	for _, path := range TrackBatchRowPaths {
@@ -182,6 +208,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	for _, e := range Endpoints {
 		for _, o := range []string{"served", "fallback", "error"} {
 			m.Requests.WithLabelValues(e, o)
+			m.RequestDuration.WithLabelValues(e, o)
 		}
 		for _, r := range shadow.Results {
 			m.ShadowCompare.WithLabelValues(e, r)
@@ -201,6 +228,11 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	}
 	return m
 }
+
+// RequestDurationBuckets span a request answered in well under a millisecond to the compute budget
+// (DefaultComputeBudget, 2s): feed-go's feed_go_request_duration_seconds progression, with two
+// sub-5ms buckets, since a beacon is usually answered in under 100ms.
+var RequestDurationBuckets = []float64{0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5}
 
 // TrackerSendBuckets span one fast POST (milliseconds) to three attempts that each hit the per-attempt
 // timeout (tracker.AttemptTimeout) plus the retry waits.

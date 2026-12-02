@@ -1,5 +1,5 @@
 {
-  "$comment": "The listing media parity fixture, read by two tests that must both pass: apps/app-index-go/internal/listingread/parity_test.go (the read model) and src/server/services/blocks/__tests__/listing-media-parity.test.ts (the site's database path and the adapter). Each listing is a database row's media as the adapter publishes them (registryListingMedia order: own icon, own cover, screenshots, red icon, red cover), keyed by the image's stored url. `contentRating` is the listing's own rating (the column the store gates on); `appContentRating`, when present, is the app entity's rating the stream also carries as `contentRating` (`appContentRating`: the listing's if known, else its block's, `blockContentRating`), which must not be gated on. `expected` is, per viewer and listing, null when the store does not show the listing to that viewer, else the keys of the icon, the cover (a screenshot key: its cover rendition) and the gallery. `cards` is each listing's stats as the card shows them (checked on the read model side; the site side's stats come from the same card read the adapter publishes). Change a value here only together with the rule it pins, on both sides.",
+  "$comment": "The listing media parity fixture, read by two tests that must both pass: apps/app-index-go/internal/listingread/parity_test.go (the read model) and src/server/services/blocks/__tests__/listing-media-parity.test.ts (the site's database path and the adapter). Each listing is a database row's media as the adapter publishes them (registryListingMedia order: own icon, own cover, screenshots, red icon, red cover), keyed by the image's stored url. `contentRating` is the listing's own rating (the column the store gates on); `appContentRating`, when present, is the app entity's rating the stream also carries as `contentRating` (`appContentRating`: the listing's if known, else its block's, `blockContentRating`), which must not be gated on. `expected` is, per viewer and listing, null when the store does not show the listing to that viewer, else the keys of the icon, the cover (a screenshot key: its cover rendition) and the gallery. `cards` is each listing's stats as the card shows them (checked on the read model side; the site side's stats come from the same card read the adapter publishes). Change a value here only together with the rule it pins, on both sides. A cover item may carry `\"type\": \"video\"` (absent: an image): its stream item then also carries `videoUrl`, and `coverVideo` in `expected` is the key of the cover that plays, absent when none does (the chosen cover is an image, or the cover is a screenshot's rendition).",
   "viewers": [
     {
       "name": "anonymous SFW",
@@ -494,6 +494,159 @@
           "rating": "pg13"
         }
       ]
+    },
+    {
+      "slug": "pg-video-cover",
+      "id": "apl_04VID1",
+      "kind": "onsite",
+      "contentRating": "pg",
+      "stats": {
+        "recommendedCount": 0,
+        "notRecommendedCount": 0,
+        "recommendPct": null,
+        "reviewCount": 0,
+        "openCount": 1,
+        "installCount": 0
+      },
+      "media": [
+        {
+          "key": "img/pg-video-cover/icon-pg",
+          "slot": "icon",
+          "host": "any",
+          "nsfwLevel": 1,
+          "rating": "pg"
+        },
+        {
+          "key": "img/pg-video-cover/cover-pg13-video",
+          "slot": "cover",
+          "host": "any",
+          "nsfwLevel": 2,
+          "rating": "pg13",
+          "type": "video"
+        },
+        {
+          "key": "img/pg-video-cover/s1-pg",
+          "slot": "screenshot",
+          "host": "any",
+          "nsfwLevel": 1,
+          "rating": "pg",
+          "caption": null
+        }
+      ]
+    },
+    {
+      "slug": "pg13-red-video",
+      "id": "apl_04VID2",
+      "kind": "onsite",
+      "contentRating": "pg13",
+      "stats": {
+        "recommendedCount": 0,
+        "notRecommendedCount": 0,
+        "recommendPct": null,
+        "reviewCount": 0,
+        "openCount": 1,
+        "installCount": 0
+      },
+      "media": [
+        {
+          "key": "img/pg13-red-video/icon-pg",
+          "slot": "icon",
+          "host": "any",
+          "nsfwLevel": 1,
+          "rating": "pg"
+        },
+        {
+          "key": "img/pg13-red-video/cover-pg",
+          "slot": "cover",
+          "host": "any",
+          "nsfwLevel": 1,
+          "rating": "pg"
+        },
+        {
+          "key": "img/pg13-red-video/red-cover-pg13-video",
+          "slot": "cover",
+          "host": "red",
+          "nsfwLevel": 2,
+          "rating": "pg13",
+          "type": "video"
+        }
+      ]
+    },
+    {
+      "slug": "pg13-video-red-image",
+      "id": "apl_04VID3",
+      "kind": "onsite",
+      "contentRating": "pg13",
+      "stats": {
+        "recommendedCount": 0,
+        "notRecommendedCount": 0,
+        "recommendPct": null,
+        "reviewCount": 0,
+        "openCount": 1,
+        "installCount": 0
+      },
+      "media": [
+        {
+          "key": "img/pg13-video-red-image/icon-pg",
+          "slot": "icon",
+          "host": "any",
+          "nsfwLevel": 1,
+          "rating": "pg"
+        },
+        {
+          "key": "img/pg13-video-red-image/cover-pg-video",
+          "slot": "cover",
+          "host": "any",
+          "nsfwLevel": 1,
+          "rating": "pg",
+          "type": "video"
+        },
+        {
+          "key": "img/pg13-video-red-image/red-cover-pg13",
+          "slot": "cover",
+          "host": "red",
+          "nsfwLevel": 2,
+          "rating": "pg13"
+        }
+      ]
+    },
+    {
+      "slug": "pg13-red-video-hidden",
+      "id": "apl_04VID4",
+      "kind": "onsite",
+      "contentRating": "pg13",
+      "stats": {
+        "recommendedCount": 0,
+        "notRecommendedCount": 0,
+        "recommendPct": null,
+        "reviewCount": 0,
+        "openCount": 1,
+        "installCount": 0
+      },
+      "media": [
+        {
+          "key": "img/pg13-red-video-hidden/icon-pg",
+          "slot": "icon",
+          "host": "any",
+          "nsfwLevel": 1,
+          "rating": "pg"
+        },
+        {
+          "key": "img/pg13-red-video-hidden/cover-pg",
+          "slot": "cover",
+          "host": "any",
+          "nsfwLevel": 1,
+          "rating": "pg"
+        },
+        {
+          "key": "img/pg13-red-video-hidden/red-cover-x-video",
+          "slot": "cover",
+          "host": "red",
+          "nsfwLevel": 8,
+          "rating": "x",
+          "type": "video"
+        }
+      ]
     }
   ],
   "expected": {
@@ -540,6 +693,27 @@
         "icon": "img/null-listing-r-block/icon-pg",
         "cover": null,
         "screenshots": []
+      },
+      "pg-video-cover": {
+        "icon": "img/pg-video-cover/icon-pg",
+        "cover": "img/pg-video-cover/s1-pg",
+        "screenshots": ["img/pg-video-cover/s1-pg"]
+      },
+      "pg13-red-video": {
+        "icon": "img/pg13-red-video/icon-pg",
+        "cover": "img/pg13-red-video/cover-pg",
+        "screenshots": []
+      },
+      "pg13-video-red-image": {
+        "icon": "img/pg13-video-red-image/icon-pg",
+        "cover": "img/pg13-video-red-image/cover-pg-video",
+        "screenshots": [],
+        "coverVideo": "img/pg13-video-red-image/cover-pg-video"
+      },
+      "pg13-red-video-hidden": {
+        "icon": "img/pg13-red-video-hidden/icon-pg",
+        "cover": "img/pg13-red-video-hidden/cover-pg",
+        "screenshots": []
       }
     },
     "PG13 main": {
@@ -584,6 +758,27 @@
       "null-listing-r-block": {
         "icon": "img/null-listing-r-block/icon-pg",
         "cover": null,
+        "screenshots": []
+      },
+      "pg-video-cover": {
+        "icon": "img/pg-video-cover/icon-pg",
+        "cover": "img/pg-video-cover/s1-pg",
+        "screenshots": ["img/pg-video-cover/s1-pg"]
+      },
+      "pg13-red-video": {
+        "icon": "img/pg13-red-video/icon-pg",
+        "cover": "img/pg13-red-video/cover-pg",
+        "screenshots": []
+      },
+      "pg13-video-red-image": {
+        "icon": "img/pg13-video-red-image/icon-pg",
+        "cover": "img/pg13-video-red-image/cover-pg-video",
+        "screenshots": [],
+        "coverVideo": "img/pg13-video-red-image/cover-pg-video"
+      },
+      "pg13-red-video-hidden": {
+        "icon": "img/pg13-red-video-hidden/icon-pg",
+        "cover": "img/pg13-red-video-hidden/cover-pg",
         "screenshots": []
       }
     },
@@ -630,6 +825,27 @@
         "icon": "img/null-listing-r-block/icon-pg",
         "cover": null,
         "screenshots": []
+      },
+      "pg-video-cover": {
+        "icon": "img/pg-video-cover/icon-pg",
+        "cover": "img/pg-video-cover/s1-pg",
+        "screenshots": ["img/pg-video-cover/s1-pg"]
+      },
+      "pg13-red-video": {
+        "icon": "img/pg13-red-video/icon-pg",
+        "cover": "img/pg13-red-video/cover-pg",
+        "screenshots": []
+      },
+      "pg13-video-red-image": {
+        "icon": "img/pg13-video-red-image/icon-pg",
+        "cover": "img/pg13-video-red-image/cover-pg-video",
+        "screenshots": [],
+        "coverVideo": "img/pg13-video-red-image/cover-pg-video"
+      },
+      "pg13-red-video-hidden": {
+        "icon": "img/pg13-red-video-hidden/icon-pg",
+        "cover": "img/pg13-red-video-hidden/cover-pg",
+        "screenshots": []
       }
     },
     "anonymous red": {
@@ -674,6 +890,27 @@
       "null-listing-r-block": {
         "icon": "img/null-listing-r-block/icon-pg",
         "cover": null,
+        "screenshots": []
+      },
+      "pg-video-cover": {
+        "icon": "img/pg-video-cover/icon-pg",
+        "cover": "img/pg-video-cover/s1-pg",
+        "screenshots": ["img/pg-video-cover/s1-pg"]
+      },
+      "pg13-red-video": {
+        "icon": "img/pg13-red-video/icon-pg",
+        "cover": "img/pg13-red-video/red-cover-pg13-video",
+        "screenshots": [],
+        "coverVideo": "img/pg13-red-video/red-cover-pg13-video"
+      },
+      "pg13-video-red-image": {
+        "icon": "img/pg13-video-red-image/icon-pg",
+        "cover": "img/pg13-video-red-image/red-cover-pg13",
+        "screenshots": []
+      },
+      "pg13-red-video-hidden": {
+        "icon": "img/pg13-red-video-hidden/icon-pg",
+        "cover": "img/pg13-red-video-hidden/cover-pg",
         "screenshots": []
       }
     },
@@ -728,6 +965,29 @@
         "icon": "img/null-listing-r-block/icon-pg",
         "cover": "img/null-listing-r-block/cover-pg13",
         "screenshots": []
+      },
+      "pg-video-cover": {
+        "icon": "img/pg-video-cover/icon-pg",
+        "cover": "img/pg-video-cover/cover-pg13-video",
+        "screenshots": ["img/pg-video-cover/s1-pg"],
+        "coverVideo": "img/pg-video-cover/cover-pg13-video"
+      },
+      "pg13-red-video": {
+        "icon": "img/pg13-red-video/icon-pg",
+        "cover": "img/pg13-red-video/red-cover-pg13-video",
+        "screenshots": [],
+        "coverVideo": "img/pg13-red-video/red-cover-pg13-video"
+      },
+      "pg13-video-red-image": {
+        "icon": "img/pg13-video-red-image/icon-pg",
+        "cover": "img/pg13-video-red-image/red-cover-pg13",
+        "screenshots": []
+      },
+      "pg13-red-video-hidden": {
+        "icon": "img/pg13-red-video-hidden/icon-pg",
+        "cover": "img/pg13-red-video-hidden/red-cover-x-video",
+        "screenshots": [],
+        "coverVideo": "img/pg13-red-video-hidden/red-cover-x-video"
       }
     },
     "XXX red": {
@@ -785,6 +1045,29 @@
         "icon": "img/null-listing-r-block/icon-pg",
         "cover": "img/null-listing-r-block/cover-pg13",
         "screenshots": []
+      },
+      "pg-video-cover": {
+        "icon": "img/pg-video-cover/icon-pg",
+        "cover": "img/pg-video-cover/cover-pg13-video",
+        "screenshots": ["img/pg-video-cover/s1-pg"],
+        "coverVideo": "img/pg-video-cover/cover-pg13-video"
+      },
+      "pg13-red-video": {
+        "icon": "img/pg13-red-video/icon-pg",
+        "cover": "img/pg13-red-video/red-cover-pg13-video",
+        "screenshots": [],
+        "coverVideo": "img/pg13-red-video/red-cover-pg13-video"
+      },
+      "pg13-video-red-image": {
+        "icon": "img/pg13-video-red-image/icon-pg",
+        "cover": "img/pg13-video-red-image/red-cover-pg13",
+        "screenshots": []
+      },
+      "pg13-red-video-hidden": {
+        "icon": "img/pg13-red-video-hidden/icon-pg",
+        "cover": "img/pg13-red-video-hidden/red-cover-x-video",
+        "screenshots": [],
+        "coverVideo": "img/pg13-red-video-hidden/red-cover-x-video"
       }
     },
     "anonymous SFW, public-external": {
@@ -806,7 +1089,11 @@
       },
       "pg13-red-safe": null,
       "null-listing-pg13-block": null,
-      "null-listing-r-block": null
+      "null-listing-r-block": null,
+      "pg-video-cover": null,
+      "pg13-red-video": null,
+      "pg13-video-red-image": null,
+      "pg13-red-video-hidden": null
     }
   },
   "cards": {
@@ -908,6 +1195,42 @@
       },
       "reviewCount": 0,
       "openCount": 4
+    },
+    "pg-video-cover": {
+      "recommend": {
+        "recommendedCount": 0,
+        "notRecommendedCount": 0,
+        "recommendPct": null
+      },
+      "reviewCount": 0,
+      "openCount": 1
+    },
+    "pg13-red-video": {
+      "recommend": {
+        "recommendedCount": 0,
+        "notRecommendedCount": 0,
+        "recommendPct": null
+      },
+      "reviewCount": 0,
+      "openCount": 1
+    },
+    "pg13-video-red-image": {
+      "recommend": {
+        "recommendedCount": 0,
+        "notRecommendedCount": 0,
+        "recommendPct": null
+      },
+      "reviewCount": 0,
+      "openCount": 1
+    },
+    "pg13-red-video-hidden": {
+      "recommend": {
+        "recommendedCount": 0,
+        "notRecommendedCount": 0,
+        "recommendPct": null
+      },
+      "reviewCount": 0,
+      "openCount": 1
     }
   },
   "details": {

@@ -24,7 +24,7 @@ need to **scope** an announcement to the generator and render it as a modal.
 | Piece | Location |
 | --- | --- |
 | `Announcement` model | [prisma/schema.full.prisma:2518](../../prisma/schema.full.prisma#L2518) |
-| Metadata zod schema | [announcement.schema.ts:9](../../src/server/schema/announcement.schema.ts#L9) |
+| Metadata zod schema | [announcement.schema.ts](../../src/server/schema/announcement.schema.ts) (`announcementMetaSchema`) |
 | Service (filter/cache) | [announcement.service.ts:76](../../src/server/services/announcement.service.ts#L76) |
 | Router (public + mod) | [announcement.router.ts](../../src/server/routers/announcement.router.ts) |
 | Render component | [Announcement.tsx](../../src/components/Announcements/Announcement.tsx) |

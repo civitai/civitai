@@ -9,6 +9,7 @@ import { OnboardingSteps } from '~/server/common/enums';
 import { BANKABLE_CUTOVER, MIN_CREATOR_SCORE } from '~/shared/constants/creator-program.constants';
 import { TransactionType, buzzBankTypes } from '~/shared/constants/buzz.constants';
 import { CashWithdrawalStatus } from '~/shared/utils/prisma/enums';
+import type * as FliptClient from '~/server/flipt/client';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import {
   PEAK_EARNING_PREDICATE_SQL,
@@ -83,6 +84,17 @@ const { mockGetTransactionByExternalId } = vi.hoisted(() => ({
 }));
 
 vi.mock('~/server/clickhouse/client', () => ({ clickhouse: mockClickhouse }));
+const fliptFlags = vi.hoisted(() => ({ boughtBankable: false }));
+vi.mock('~/server/flipt/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof FliptClient>();
+  return {
+    ...actual,
+    isFliptSync: (flag: string) =>
+      flag === actual.FLIPT_FEATURE_FLAGS.CREATOR_PROGRAM_BOUGHT_BUZZ_BANKABLE
+        ? fliptFlags.boughtBankable
+        : null,
+  };
+});
 vi.mock('~/server/services/buzz.service', () => ({
   getTransactionByExternalId: mockGetTransactionByExternalId,
   createBuzzTransaction: mockCreateBuzzTransaction,
@@ -573,11 +585,20 @@ describe('bankBuzz', () => {
       vi.setSystemTime(new Date('2026-04-15T12:00:00Z'));
     });
 
-    function mockBankableLedger({ snapshot, earned }: { snapshot: number; earned: number }) {
+    function mockBankableLedger({
+      snapshot,
+      earned,
+      bought = 0,
+    }: {
+      snapshot: number;
+      earned: number;
+      bought?: number;
+    }) {
       mockClickhouse.$query.mockImplementation(async (parts: string[] | string) => {
         const sql = typeof parts === 'string' ? parts : parts.join('');
         if (sql.includes('AS balance')) return [{ balance: String(snapshot) }];
-        if (sql.includes('AS consumed')) return [{ earned: String(earned), consumed: '0' }];
+        if (sql.includes('AS consumed'))
+          return [{ earned: String(earned), bought: String(bought), consumed: '0' }];
         return [{ balance: 35000 }];
       });
     }
@@ -697,6 +718,34 @@ describe('bankBuzz', () => {
 
       await expect(bankBuzz(userId, 10000, 'yellow')).rejects.toThrow('clickhouse down');
       expect(mockCreateBuzzTransaction).not.toHaveBeenCalled();
+    });
+
+    describe('bought Buzz', () => {
+      afterEach(() => {
+        fliptFlags.boughtBankable = false;
+      });
+
+      it('banks bought Buzz only while the flag is on', async () => {
+        mockBankableLedger({ snapshot: 0, earned: 10000, bought: 30000 });
+
+        await bankBuzz(userId, 100000, 'yellow');
+        expect(mockCreateBuzzTransaction).toHaveBeenLastCalledWith(
+          expect.objectContaining({ amount: 10000, type: TransactionType.Bank })
+        );
+
+        fliptFlags.boughtBankable = true;
+        await bankBuzz(userId, 100000, 'yellow');
+        expect(mockCreateBuzzTransaction).toHaveBeenLastCalledWith(
+          expect.objectContaining({ amount: 40000, type: TransactionType.Bank })
+        );
+      });
+
+      it('refuses to bank bought Buzz while the flag is off', async () => {
+        mockBankableLedger({ snapshot: 0, earned: 0, bought: 30000 });
+
+        await expect(bankBuzz(userId, 10000, 'yellow')).rejects.toThrow(/no bankable Buzz left/);
+        expect(mockCreateBuzzTransaction).not.toHaveBeenCalled();
+      });
     });
 
     it('rejects with a clear message when nothing bankable is left', async () => {
@@ -826,13 +875,32 @@ describe('getBanked after the bankable-amount cutover', () => {
       earned: 10000,
       spent: 0,
       consumed: 0,
+      bought: 0,
       remaining: 35000,
+      boughtBankable: false,
     });
     expect(mockFetchThroughCache).toHaveBeenCalledWith(
       `${REDIS_KEYS.CREATOR_PROGRAM.BANKABLE}:${userId}`,
       expect.any(Function),
       { ttl: CacheTTL.sm }
     );
+  });
+
+  it('counts bought Buzz in remaining while the flag is on', async () => {
+    mockClickhouse.$query.mockImplementation(async (parts: string[] | string) => {
+      const sql = typeof parts === 'string' ? parts : parts.join('');
+      if (sql.includes('AS balance')) return [{ balance: '30000' }];
+      return [{ earned: '10000', bought: '20000', consumed: '0' }];
+    });
+    mockBankedAmounts(0, 5000);
+    fliptFlags.boughtBankable = true;
+    try {
+      const result = await getBanked(userId);
+      expect(result.bankable?.remaining).toBe(55000);
+      expect(result.bankable?.boughtBankable).toBe(true);
+    } finally {
+      fliptFlags.boughtBankable = false;
+    }
   });
 
   it('reads the ledger without waiting for the banked balance', async () => {

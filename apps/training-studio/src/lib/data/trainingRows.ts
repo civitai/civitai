@@ -97,6 +97,12 @@ export const RUN_STATE_BADGE: Record<RunState, { label: string; cls: string; dot
   failed: { label: 'Failed', cls: 'text-red-400 bg-red-500/15', dot: 'bg-red-400' },
 };
 
+/** A `training` run whose step no worker has picked up yet. Static dot: nothing is progressing. */
+const QUEUED_BADGE = { label: 'Queued', cls: 'text-dark-1 bg-dark-4', dot: 'bg-primary' };
+
+export const runStateBadge = (state: RunState, queued = false) =>
+  queued ? QUEUED_BADGE : RUN_STATE_BADGE[state];
+
 /** Runs that ended without training: no weights, nothing to cancel. */
 const ENDED_UNTRAINED: ReadonlySet<RunState> = new Set(['failed', 'rejected', 'unreviewed']);
 
@@ -115,6 +121,8 @@ export interface TrainingRow {
    * shows an indeterminate bar rather than a misleading percentage. */
   progressPct: number;
   progress: string;
+  /** A `training` run still waiting in the orchestrator's queue for a worker. */
+  queued?: boolean;
   /** Real sample URLs from a finished run's last epoch (the list shows these instead of the gradient
    * placeholders). Empty until a run produces samples. */
   sampleUrls: string[];
@@ -370,6 +378,7 @@ function resolveWorkflow(w: FetchedWorkflow) {
     output,
     progress,
     queue,
+    queued: !!queue,
     startedAt: (step as { startedAt?: string | null } | undefined)?.startedAt ?? undefined,
     completedAt: (step as { completedAt?: string | null } | undefined)?.completedAt ?? undefined,
     // The studio stamps the chosen media, so it wins over the card; the 'image' default is only for a
@@ -434,6 +443,7 @@ export function workflowToRow(w: FetchedWorkflow): TrainingRow | null {
     name,
     media,
     progress: progressRate,
+    queued,
   } = resolveWorkflow(w);
   if (!state) return null;
 
@@ -468,12 +478,14 @@ export function workflowToRow(w: FetchedWorkflow): TrainingRow | null {
     progressPct: overallProgressPct(completedEpochs, input.epochs ?? undefined, progressRate),
     // COMPLETED checkpoints, starting at 0/N — the main site's counter shape ("Progress: 0/10"),
     // and what the detail header shows; "epoch N+1" read as one already done.
-    progress:
-      state === 'training'
-        ? input.epochs
-          ? `checkpoint ${completedEpochs} / ${input.epochs}`
-          : w.status
-        : '',
+    progress: queued
+      ? 'waiting for a trainer'
+      : state === 'training'
+      ? input.epochs
+        ? `checkpoint ${completedEpochs} / ${input.epochs}`
+        : w.status
+      : '',
+    queued,
     sampleUrls,
     media,
     isVideo: media === 'video',
@@ -625,6 +637,8 @@ export interface TrainingDetail {
   base: string;
   code: string;
   state: RunState;
+  /** A `training` run still waiting in the orchestrator's queue for a worker. */
+  queued: boolean;
   createdAt: string;
   /** While held for review: when the hold began, the clock for offering a support ticket. */
   heldSince?: string;
@@ -638,6 +652,8 @@ export interface TrainingDetail {
   /** The training step's orchestrator ecosystem (e.g. `sdxl`) — what an epoch's blob AIR is scoped
    *  by. Absent on runs whose step carries none (older main-app runs). */
   ecosystem?: string;
+  /** The training engine (`kohya` / `ai-toolkit`) — picks the time-estimate rate. */
+  engine?: string;
   /** Sample media type — drives how samples render (image tiles, `<video>`, or a full-width `<audio>` card). */
   media: Media;
   /** Convenience: video-model samples are `<video>`. */
@@ -685,6 +701,7 @@ export function workflowToDetail(w: FetchedWorkflow): TrainingDetail | null {
     meta,
     input,
     state,
+    queued,
     output,
     media,
     base,
@@ -807,6 +824,7 @@ export function workflowToDetail(w: FetchedWorkflow): TrainingDetail | null {
     base,
     code,
     state,
+    queued,
     createdAt: w.createdAt,
     ...(state === 'review' && {
       heldSince: trainingHeldSince(startedAt, w.createdAt) ?? undefined,
@@ -814,6 +832,7 @@ export function workflowToDetail(w: FetchedWorkflow): TrainingDetail | null {
     startedAt,
     completedAt,
     ecosystem: typeof input.ecosystem === 'string' && input.ecosystem ? input.ecosystem : undefined,
+    engine: typeof input.engine === 'string' && input.engine ? input.engine : undefined,
     media,
     isVideo: media === 'video',
     prompts,
@@ -991,6 +1010,21 @@ export const SAMPLE_ROWS: TrainingRow[] = [
     hasModel: false,
   },
   {
+    name: 'watercolor_portraits',
+    base: 'Flux · Dev',
+    baseFamily: 'Flux',
+    code: 'FL',
+    state: 'training',
+    sub: `${mediaCount(20, 'image')} · style`,
+    progressPct: 0,
+    progress: 'waiting for a trainer',
+    queued: true,
+    sampleUrls: [],
+    media: 'image',
+    isVideo: false,
+    hasModel: false,
+  },
+  {
     name: 'chibi_pack',
     base: 'SDXL · Pony',
     baseFamily: 'SDXL',
@@ -1027,6 +1061,7 @@ export const SAMPLE_DETAIL: TrainingDetail = {
   base: 'SDXL · Standard',
   code: 'XL',
   state: 'ready',
+  queued: false,
   createdAt: '2026-08-21T16:48:19.000Z',
   startedAt: '2026-08-21T16:50:02.000Z',
   completedAt: '2026-08-21T17:34:40.000Z',

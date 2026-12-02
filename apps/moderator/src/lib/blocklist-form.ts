@@ -1,9 +1,8 @@
 /**
- * Parsing of the blocklist form's own fields.
+ * Parsing and checks for blocklist entries, used by the `/blocklists` page and `blocklist-edit.ts`.
  *
- * Its own module rather than living in `+page.server.ts`, because that file imports the service,
- * which imports the database client, which throws on a missing `DATABASE_URL` at import time — so
- * nothing in it can be unit-tested without standing up an environment.
+ * Kept free of the service, which imports the database client, which throws on a missing
+ * `DATABASE_URL` at import time — so these can be unit-tested without standing up an environment.
  */
 
 import { cleanWord, isUsableBlockedEntry } from '@civitai/mod-utils/profanity/word-rules';

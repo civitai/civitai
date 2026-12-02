@@ -743,7 +743,22 @@ const clearCache = async (userId: number, entityType: TagVotableEntityType) => {
   }
 };
 
-export const removeTagVotes = async ({ userId, type, id, tags }: TagVotingInput) => {
+/**
+ * Whether a moderator's image-tag vote can lower the tag's score: anything below a full upvote can
+ * replace a higher weighted vote, and a removal is a vote of 0. On a withheld image it needs the grant.
+ */
+const mayLowerTagScore = (vote: number) => vote < 1;
+
+export const removeTagVotes = async ({
+  userId,
+  type,
+  id,
+  tags,
+  isModerator,
+  csamReview = false,
+}: TagVotingInput & { csamReview?: boolean }) => {
+  if (isModerator && type === 'image' && mayLowerTagScore(0))
+    await assertMayLoosenImages([id], { csamReview });
   const voteTable = type === 'model' ? 'TagsOnModelsVote' : 'TagsOnImageVote';
   const isTagIds = typeof tags[0] === 'number';
   const tagCondition = isTagIds
@@ -778,7 +793,7 @@ export const addTagVotes = async ({
   vote,
   csamReview = false,
 }: TagVotingInput & { vote: number; csamReview?: boolean }) => {
-  if (isModerator && type === 'image' && vote < 0)
+  if (isModerator && type === 'image' && mayLowerTagScore(vote))
     await assertMayLoosenImages([id], { csamReview });
   // Determine vote weight
   let isCreator = false;
@@ -865,7 +880,7 @@ export async function voteImageTagsAsModerator({
   }
 
   await assertMayLoosenImages(
-    votes.filter((v) => v.vote < 0).map((v) => v.imageId),
+    votes.filter((v) => mayLowerTagScore(v.vote)).map((v) => v.imageId),
     { csamReview }
   );
 

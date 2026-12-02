@@ -8780,6 +8780,9 @@ model ScanLabelClaim {
   token     String?  @unique @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   /// Set when the moderator skipped the card or it was dropped from their queue; it never comes back to them.
   releasedAt DateTime? @db.Timestamptz(3)
+  /// Why it was released: 'skip' or 'media-error' (the moderator), 'image-missing' or 'withheld' (the
+  /// server). Null on claims released before the column existed.
+  releaseReason String?
 
   @@id([itemId, userId])
   @@index([userId])
@@ -12938,7 +12941,7 @@ model CreatorProgramPayoutReviewRun {
 /// One thing the Knights gold shop sells. `kind` decides which reference columns apply (see the migration's CHECK): a Buzz pack (`buzz`), a cosmetic (`cosmeticId`) or membership time (`tier` + `months`). Prices and the catalog live here, so changing them needs no deploy. `rotating` items take part in the daily rotation; the others are always on sale. `minRank` gates the purchase to that rank or above.
 model KnightsShopItem {
   id          Int      @id @default(autoincrement())
-  kind        String // buzz_pack | cosmetic | membership
+  kind        String // buzz_pack | cosmetic | membership | shield
   name        String
   description String   @default("")
   price       Int

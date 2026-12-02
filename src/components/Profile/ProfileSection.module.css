@@ -170,7 +170,10 @@
 }
 
 .panelCellHalf {
-  @container (min-width: theme('screens.md')) {
+  /* Two halves sit side by side only where each still fits two shelf cards of a feed card's size;
+     narrower, a half's single column stretched cards well past it. */
+  @container (min-width: theme('screens.lg')) {
     flex-basis: calc(50% - 8px);
+    --showcase-grid-min-width: 250px;
   }
 }

@@ -267,8 +267,11 @@ export const useMutateCosmeticShop = () => {
   // hold and report it, so the caller never offers to sell it again.
   const handlePurchaseShopItemMutation = async (data: PurchaseCosmeticShopItemInput) => {
     try {
-      return await withPurchaseIntentKey(data.shopItemId, data.idempotencyKey, (idempotencyKey) =>
-        purchaseShopItemMutation.mutateAsync({ ...data, idempotencyKey })
+      return await withPurchaseIntentKey(
+        data.shopItemId,
+        data.idempotencyKey,
+        (idempotencyKey) => purchaseShopItemMutation.mutateAsync({ ...data, idempotencyKey }),
+        data.payWith
       );
     } catch (error) {
       if (!isPurchaseAlreadyCompleted(error)) throw error;
