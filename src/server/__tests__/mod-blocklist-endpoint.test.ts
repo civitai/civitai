@@ -88,9 +88,7 @@ describe('/api/mod/blocklist', () => {
     ).rejects.toBe(ingress);
   });
 
-  // Deliberate: the /blocklists page splits its add and remove forms on commas, so an entry holding a
-  // comma that came in through the API could never be removed from the page. Keep the refusal unless
-  // the page stops splitting on commas.
+  // Deliberate (why: the refine in the shared schema). Keep it unless the page stops splitting on commas.
   it('refuses an entry containing a comma, which the page could never remove', () => {
     expect(
       blocklistEditRequest.safeParse({ type: 'EmailDomain', entries: ['a.com,b.com'] }).success
