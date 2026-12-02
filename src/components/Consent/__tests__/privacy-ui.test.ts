@@ -96,4 +96,19 @@ describe('detectPrivacyUi', () => {
     stop();
     expect(usePrivacyUiStore.getState()).toEqual({ gdpr: false, usStates: false });
   });
+
+  it("keeps the US opt-out hidden while Google's dialog is missing", async () => {
+    vi.useFakeTimers();
+    Object.assign(window, {
+      __tcfapi: (_c: string, _v: number, cb: (d: unknown) => void) =>
+        cb({ cmpLoaded: true, cmpId: GOOGLE_CMP_ID, gdprApplies: false }),
+      __gpp: (_c: string, cb: (d: unknown) => void) => cb({ applicableSections: [8] }),
+      googlefc: { callbackQueue: [] },
+    });
+
+    const stop = detectPrivacyUi();
+    await vi.runAllTimersAsync();
+    expect(usePrivacyUiStore.getState()).toEqual({ gdpr: false, usStates: false });
+    stop();
+  });
 });
