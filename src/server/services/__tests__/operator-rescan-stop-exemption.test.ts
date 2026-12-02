@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { submitWorkflow } from '@civitai/orchestration-client';
-import type * as FliptClient from '~/server/flipt/client';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { rescanImageById } from '~/server/services/image-rescan.service';
 import { ingestImageById } from '~/server/services/image.service';
@@ -8,13 +7,8 @@ import { ingestImageById } from '~/server/services/image.service';
 /**
  * A moderator's rescan reaches the orchestrator past the unmeasured-video resubmit stop: the
  * operator flag survives rescanImageById -> ingestImageById -> ingestImage ->
- * createImageIngestionRequest. Only the orchestrator submit (and its probe) is faked.
+ * createImageIngestionRequest. Only the orchestrator client is faked.
  */
-
-vi.mock('~/server/flipt/client', async (importOriginal) => ({
-  ...(await importOriginal<typeof FliptClient>()),
-  isFlipt: vi.fn(async (flag: string) => flag === 'video-scan-spread-frames'),
-}));
 
 const VIDEO_ID = 9101;
 
@@ -25,7 +19,6 @@ beforeEach(() => {
       data: { id: 'wf-1' },
       response: { status: 200, headers: new Headers() },
     } as never);
-  // The image row, then its tags.
   vi.mocked(dbMock.dbWrite.$queryRaw)
     .mockReset()
     .mockResolvedValueOnce([

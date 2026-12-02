@@ -334,11 +334,7 @@ export async function createImageIngestionRequest({
     String(imageId)
   );
   const mediaUrl = { $ref: '$arguments', path: 'mediaUrl' };
-  const durations =
-    type === 'video' &&
-    (await isFlipt(FLIPT_FEATURE_FLAGS.VIDEO_SCAN_SPREAD_FRAMES, String(imageId)))
-      ? await probedVideoDuration(imageId, url)
-      : undefined;
+  const durations = type === 'video' ? await probedVideoDuration(imageId, url) : undefined;
   if (
     durations &&
     !operatorInitiated &&

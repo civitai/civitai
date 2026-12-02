@@ -807,10 +807,7 @@ describe('createImageIngestionRequest', () => {
     ],
     [true, [['imageScanning', 'image']]],
   ])('repeats the per-frame steps over video frames (flag %s)', async (flagOn, templates) => {
-    // The spread step has its own suite below.
-    mockIsFlipt.mockImplementation(async (flag: string) =>
-      flag === 'video-scan-spread-frames' ? false : flagOn
-    );
+    mockIsFlipt.mockResolvedValue(flagOn);
     await createImageIngestionRequest({ imageId: 1, url: 'video-key', type: 'video' });
     const steps = submittedSteps() as Array<{
       $type: string;
@@ -830,8 +827,12 @@ describe('createImageIngestionRequest', () => {
         maxFrames: 50,
       },
     });
-    expect(steps.slice(1)).toHaveLength(templates.length);
-    steps.slice(1).forEach((step, i) => {
+    // The spread extractions have their own suite below.
+    const overFirst = steps.filter(
+      (step) => (step.input.for as { $ref?: string } | undefined)?.$ref === 'videoFrames'
+    );
+    expect(overFirst).toHaveLength(templates.length);
+    overFirst.forEach((step, i) => {
       const [type, urlField] = templates[i];
       expect(step.$type).toBe('repeat');
       expect(step.input.for).toEqual({ $ref: 'videoFrames', path: 'output.frames', as: 'frame' });
@@ -928,39 +929,11 @@ describe('createImageIngestionRequest video frame sampling', () => {
   beforeEach(() => {
     mockDbWrite.image.findUnique.mockReset().mockResolvedValue(null);
     mockInvokeVideoMetadata.mockReset();
-    mockIsFlipt
-      .mockReset()
-      .mockImplementation(async (flag: string) => flag === 'video-scan-spread-frames');
+    mockIsFlipt.mockReset().mockResolvedValue(false);
     mockSubmitWorkflow.mockResolvedValue({
       data: { id: 'workflow-1' },
       response: { status: 200, headers: new Headers() },
     });
-  });
-
-  it('submits exactly the single extraction, with no probe, when the flag is off', async () => {
-    mockIsFlipt.mockReset().mockResolvedValue(false);
-    probedDuration(240);
-    await submitVideo();
-
-    expect(submittedSteps()).toEqual([
-      todaysFirstExtraction,
-      {
-        $type: 'repeat',
-        input: {
-          for: { $ref: 'videoFrames', path: 'output.frames', as: 'frame' },
-          template: expect.objectContaining({ $type: 'wdTagging' }),
-        },
-      },
-      {
-        $type: 'repeat',
-        input: {
-          for: { $ref: 'videoFrames', path: 'output.frames', as: 'frame' },
-          template: expect.objectContaining({ $type: 'mediaRating' }),
-        },
-      },
-    ]);
-    expect(mockInvokeVideoMetadata).not.toHaveBeenCalled();
-    expect(mockDbWrite.image.findUnique).not.toHaveBeenCalled();
   });
 
   it.each([101, 240, 480, 3000])(
@@ -1069,6 +1042,23 @@ describe('createImageIngestionRequest video frame sampling', () => {
     expectEverySampleKeptWithinCap(coverage.input, cap);
     expect(lastSampleSeconds(coverage.input, cap)).toBeGreaterThanOrEqual(cap * 0.95);
     expect(repeatsOver(coverage.name as string)).toHaveLength(2);
+  });
+
+  // No flag gates the spread: with every flag answering off, a video at the upload cap is still
+  // covered to its end.
+  it('covers a video at the upload cap with every flag off', async () => {
+    const cap = constants.mediaUpload.maxVideoDurationSeconds;
+    reportedDuration(cap);
+    probedDuration(cap);
+    await submitVideo();
+
+    const [first, spread, ...rest] = extractions();
+    expect(rest).toEqual([]);
+    expect(first).toEqual(todaysFirstExtraction);
+    expect(spread.name).toBe('videoFramesSpread');
+    expectEverySampleKeptWithinCap(spread.input, cap);
+    expect(lastSampleSeconds(spread.input, cap)).toBeGreaterThanOrEqual(cap * 0.95);
+    expect(repeatsOver('videoFramesSpread')).toHaveLength(2);
   });
 
   describe('an unmeasured video the ingest cron keeps retrying', () => {
