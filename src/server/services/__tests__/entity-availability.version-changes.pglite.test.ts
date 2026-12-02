@@ -139,16 +139,17 @@ describe('entityAvailabilityUpdate on a Model reports the versions the change mo
     ]);
   });
 
-  // The trigger locks the Model row, then its versions; locking in the other order can deadlock
-  // against a concurrent model save.
-  it('locks the Model rows before its versions', async () => {
+  // The trigger locks the Model row, then its versions; the other order can deadlock against a
+  // concurrent model save. FOR UPDATE would also block inserts that reference these rows.
+  it('locks the Model rows before its versions, without blocking inserts that reference them', async () => {
     await seed({ 1: 'Private' }, [[10, 1, 'Private']]);
     await entityAvailabilityUpdate({ entityType: 'Model', entityIds: [1], availability: 'Public' });
-    const locks = sent.filter((sql) => /FOR UPDATE/.test(sql));
+    const locks = sent.filter((sql) => /FOR NO KEY UPDATE/.test(sql));
     expect(locks[0]).toMatch(/FROM "Model" WHERE/);
     expect(sent.indexOf(locks[0])).toBeLessThan(
       sent.findIndex((sql) => /FROM "ModelVersion"/.test(sql))
     );
+    expect(sent.filter((sql) => /FOR UPDATE/.test(sql))).toEqual([]);
   });
 
   it.each([

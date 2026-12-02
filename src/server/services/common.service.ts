@@ -375,15 +375,16 @@ export const entityAvailabilityUpdate = async ({
     '~/server/services/text-scan/actions/model-nsfw'
   );
   const { changed, applied } = await dbWrite.$transaction(async (tx) => {
-    // Locked so no other write moves a version between the two reads. The Model rows first, in
-    // the order the trigger takes them (Model, then its versions), so two writers cannot deadlock.
+    // Locked so no other write moves a version between the two reads: the Model rows first, the
+    // trigger's order. Writers that lock a version first (deleting one) can still deadlock with it.
+    // NO KEY, as the other writers lock, so inserts referencing these rows are not blocked.
     await tx.$queryRaw`
-      SELECT id FROM "Model" WHERE id IN (${Prisma.join(entityIds)}) ORDER BY id FOR UPDATE`;
+      SELECT id FROM "Model" WHERE id IN (${Prisma.join(entityIds)}) ORDER BY id FOR NO KEY UPDATE`;
     const versionsNow = () => tx.$queryRaw<VersionAvailabilityRow[]>`
       SELECT id, "modelId", name, availability FROM "ModelVersion"
       WHERE "modelId" IN (${Prisma.join(entityIds)})
       ORDER BY id
-      FOR UPDATE`;
+      FOR NO KEY UPDATE`;
     const before = new Map((await versionsNow()).map((v) => [v.id, v.availability]));
     await tx.$executeRawUnsafe(update);
     const changed = (await versionsNow()).flatMap(({ availability: to, ...version }) => {
