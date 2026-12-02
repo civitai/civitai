@@ -309,18 +309,18 @@ func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Con
 
 // v1ModelsDeps is the model port's deps, nil when not configured (v1models.Deps.ParseList then parses
 // with every list switch off).
-// v1ListLenient is FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING (v1models.Config.ServeQueryEncoding): every
-// reader of the list query decodes it as the port does.
-func (s *Server) v1ListLenient() bool {
-	d := s.v1ModelsDeps()
-	return d != nil && d.Config.ServeQueryEncoding
-}
-
 func (s *Server) v1ModelsDeps() *v1models.Deps {
 	if s.V1Models == nil {
 		return nil
 	}
 	return s.V1Models.Deps
+}
+
+// v1ListLenient is FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING (v1models.Config.ServeQueryEncoding): every
+// reader of the list query decodes it as the port does.
+func (s *Server) v1ListLenient() bool {
+	d := s.v1ModelsDeps()
+	return d != nil && d.Config.ServeQueryEncoding
 }
 
 // notModified is Next's `fresh(req.headers, { etag })` for the answer c (v1models.Fresh, over the

@@ -274,7 +274,10 @@ func formDecode(s string, lenient bool) (string, error) {
 			continue
 		}
 		if i+2 >= len(s) || !isHex(s[i+1]) || !isHex(s[i+2]) {
-			_ = lenient
+			if lenient {
+				b.WriteByte('%')
+				continue
+			}
 			return "", fallback.New("v1-query-encoding")
 		}
 		n, _ := strconv.ParseUint(s[i+1:i+3], 16, 8)

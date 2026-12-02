@@ -790,8 +790,10 @@ func RequestFallbackReasons() map[string][]string {
 		// The input ports' narrower reasons (each only with its switch on).
 		"v1-models-input-enum-array", "v1-models-ids-number", "v1-models-query-cursor",
 		"v1-models-sort-recently-added-query",
+		// What the numbers and encoding ports leave handed back (each only with its switch on).
+		"v1-models-ids-db-error", "v1-models-query-utf8",
 	}, prefixed("v1-models-", v1models.UnportedFallbackKeys()))
-	v1ModelsID := sortedUnion(policy, v1, []string{"v1-models-origin", "v1-models-path", "v1-models-id"})
+	v1ModelsID := sortedUnion(policy, v1, []string{"v1-models-origin", "v1-models-path", "v1-models-id", "v1-models-id-unread"})
 	// The REST images route: preflight's credential check, its serve-only checks, and feed.ParseV1 /
 	// feed.ServeV1's request-determined reasons (the query, the shapes not ported, nextPage's host, the
 	// paging guard, the cursors). Not `v1-path`: the route's pattern is the images path itself.

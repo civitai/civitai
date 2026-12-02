@@ -298,12 +298,22 @@ const int4Min = -2147483648
 
 // ParseSearch is the list query as Next's `req.query` holds it (feed.ParseSearch); lenient
 // (Config.ServeQueryEncoding) keeps a `%` not followed by two hex digits, as URLSearchParams does
-// (feed.ParseSearchLenient). Every reader of the list query reads it through here, so they agree.
+// (feed.ParseSearchLenient). Every reader of the list query reads it through here, so they agree. A
+// query not read is `v1-models-query-encoding`, or with lenient (where only bytes that decode to
+// invalid UTF-8 remain) `v1-models-query-utf8`.
 func ParseSearch(raw string, lenient bool) ([]feed.QueryParam, error) {
 	if lenient {
-		return feed.ParseSearchLenient(raw)
+		params, err := feed.ParseSearchLenient(raw)
+		if err != nil {
+			return nil, fallback.New("v1-models-query-utf8")
+		}
+		return params, nil
 	}
-	return feed.ParseSearch(raw)
+	params, err := feed.ParseSearch(raw)
+	if err != nil {
+		return nil, fallback.New("v1-models-query-encoding")
+	}
+	return params, nil
 }
 
 // ParseListWith is ParseList with the keys ports lifts read instead of falling back, and the input
@@ -312,7 +322,7 @@ func ParseSearch(raw string, lenient bool) ([]feed.QueryParam, error) {
 func ParseListWith(raw string, ports ListPorts) (*ListInput, error) {
 	params, err := ParseSearch(raw, ports.QueryEncoding)
 	if err != nil {
-		return nil, fallback.New("v1-models-query-encoding")
+		return nil, err
 	}
 	in, err := parseListParams(params, ports)
 	if err != nil && ports.AnswerMalformed {
@@ -610,12 +620,14 @@ func (c *listIssues) enumList(key string, v []string, enum map[string]bool) erro
 // idsParam reads `ids`: commaDelimitedNumberArray: one value is split on commas (each part trimmed),
 // several are taken as they are, and each is read by Number(). A part of decimal digits is an id. A
 // part Number() reads as NaN is the schema's issue at its index (`v1-models-ids`, answered with
-// AnswerIDs). With IDsNumber an ASCII part Number() reads as an integer within int4 is that id: getModelsRaw
+// AnswerIDs). With IDsNumber an ASCII part Number() reads as an integer within int4 is that id, and any other
+// finite number it reads (a fraction, an integer outside int4) is `v1-models-ids-db-error`: getModelsRaw
 // binds it into `mm."modelId" IN (…)` as it is (civitai.com 2026-12-01: `ids=0x10,%2B12` lists 16 and
-// 12, `ids=1e1&ids=%2012` 10 and 12, `ids=-2147483648` and `ids=-0` nothing). Any other part (a
-// fraction or an integer outside int4, which the database refuses with the app's 500, Infinity; or
-// non-ASCII text, which JS trims and reads its own way) is not ported: `v1-models-ids-number` with
-// AnswerIDs or IDsNumber, `v1-models-ids` otherwise.
+// 12, `ids=1e1&ids=%2012` 10 and 12, `ids=-2147483648` and `ids=-0` nothing; the rest the database
+// refuses with the app's 500: `ids=-2147483649`, `ids=1.5`). Any other part (non-ASCII text, which JS
+// trims and reads its own way; Infinity, the schema's own issue naming the value; a number ParseFloat
+// cannot read) is not ported: `v1-models-ids-number`
+// with AnswerIDs or IDsNumber, `v1-models-ids` otherwise.
 func (c *listIssues) idsParam(v []string) ([]int, error) {
 	parts := v
 	if len(v) == 1 {
@@ -636,7 +648,16 @@ func (c *listIssues) idsParam(v []string) ([]int, error) {
 			ids = append(ids, n)
 			continue
 		}
-		_ = math.Trunc
+		if c.ports.IDsNumber && ascii {
+			if n, ok := jsNumber(s); ok && !math.IsNaN(n) && !math.IsInf(n, 0) {
+				if n != math.Trunc(n) || n < int4Min || n > int4Max {
+					// Bound into the statement as it is, the database refuses it: the app's 500.
+					return nil, fallback.New("v1-models-ids-db-error")
+				}
+				ids = append(ids, int(n))
+				continue
+			}
+		}
 		fb := fallback.New("v1-models-ids")
 		if nan, ok := jsNaN(s); ok && nan {
 			if c.item(issueIDs, "ids", i, fb) {

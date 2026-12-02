@@ -213,6 +213,9 @@ type Answer struct {
 	// at Status. Empty for every other kind.
 	TRPCCode    string
 	TRPCMessage string
+	// BlockCORS: the request's Origin is on the block-app allow-list, so withBlockScope's setBlockCors
+	// ran before the handler and the answer carries its Access-Control-Expose-Headers (an `[id]` answer).
+	BlockCORS bool
 	// RetryAfter is the Retry-After header the answer carries ("" = none): SearchRateLimited's.
 	RetryAfter string
 	// Ports names the switches whose port this answer took, for their answered count (fixed strings,
@@ -233,6 +236,16 @@ func (e *Error) Unwrap() error { return e.Fallback }
 
 // Wrap marks fb with its Node answer a.
 func Wrap(fb error, a Answer) error { return &Error{Answer: a, Fallback: fb} }
+
+// WithBlockCORS marks the answer err carries, if any, as written to an allowed block-app origin
+// (Answer.BlockCORS); err is returned either way.
+func WithBlockCORS(err error) error {
+	var e *Error
+	if errors.As(err, &e) {
+		e.Answer.BlockCORS = true
+	}
+	return err
+}
 
 // From returns the answer err carries, if any.
 func From(err error) (Answer, bool) {

@@ -440,7 +440,7 @@ func listViewerFor(u *auth.SessionUser) (*v1models.ListViewer, error) {
 func (s *Server) namesOwnList(r *http.Request) (bool, error) {
 	params, err := v1models.ParseSearch(r.URL.RawQuery, s.v1ListLenient())
 	if err != nil {
-		return false, fallback.New("v1-models-query-encoding")
+		return false, err
 	}
 	for _, p := range params {
 		if slices.Contains(auth.ListOwnListKeys, p.Key) {
@@ -604,7 +604,7 @@ func listOwnList(ctx context.Context) bool {
 func (s *Server) ownListQuery(r *http.Request) (authed, truthy bool, err error) {
 	params, err := v1models.ParseSearch(r.URL.RawQuery, s.v1ListLenient())
 	if err != nil {
-		return false, false, fallback.New("v1-models-query-encoding")
+		return false, false, err
 	}
 	for _, p := range params {
 		if !slices.Contains(auth.ListOwnListKeys, p.Key) {

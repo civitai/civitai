@@ -50,12 +50,12 @@ func TestParseIDAnswered(t *testing.T) {
 			t.Errorf("%q: %d %v, want %d", seg, id, err, want)
 		}
 	}
-	// Not decided here: an empty segment (not this route's), non-ASCII text JS trims or reads its own
-	// way, an infinity ParseFloat refuses.
-	for _, seg := range []string{"", "12 ", "١", "1e400"} {
+	// Not decided here: non-ASCII text JS trims or reads its own way, an infinity ParseFloat refuses
+	// (`v1-models-id-unread`); an empty segment, not this route's (`v1-models-id`).
+	for seg, want := range map[string]string{"12\u00a0": "v1-models-id-unread", "\u0661": "v1-models-id-unread", "1e400": "v1-models-id-unread", "": "v1-models-id"} {
 		_, err := ParseIDAnswered(seg)
-		if _, ok := nodeanswer.From(err); ok || fallback.Reason(err) != "v1-models-id" {
-			t.Errorf("%q: %v, want the plain v1-models-id fallback", seg, err)
+		if _, ok := nodeanswer.From(err); ok || fallback.Reason(err) != want {
+			t.Errorf("%q: %v, want the plain %s fallback", seg, err, want)
 		}
 	}
 }

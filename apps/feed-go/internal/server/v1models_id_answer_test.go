@@ -7,6 +7,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 	"github.com/civitai/civitai/apps/feed-go/internal/v1models"
 )
 
@@ -62,6 +63,42 @@ func TestV1ModelsQueryEncodingEtagReader(t *testing.T) {
 		}
 		if !on && *computes != 1 {
 			t.Errorf("off: computes=%d, want 1 (no etag read)", *computes)
+		}
+	}
+}
+
+// `/api/v1/models/com-face` is the app's own route beside `[id]` (src/pages/api/v1/models/com-face.ts):
+// with FEED_GO_V1_MODELS_ID_ANSWER_ID on it is still handed back (`v1-models-path`), never answered as a
+// segment the schema refuses. Red before the change: answered with the NaN 400.
+func TestV1ModelsIDAnswerKeepsComFace(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	s, up, _ := serveV1Server(t, reg, true)
+	s.computeV1ModelsFn = nil
+	s.V1Models = &V1ModelsDeps{Deps: &v1models.Deps{Config: v1models.Config{BaseURL: "https://s.example", AnswerID: true}}}
+	s.ServeV1ModelsIDHTTP(httptest.NewRecorder(), methodRequest(http.MethodGet, "/api/v1/models/com-face", nil, nil))
+	if up.count() != 1 || routeFallbacks(t, reg, EndpointV1ModelsID, "v1-models-path") != 1 {
+		t.Errorf("com-face: proxied=%d, want 1 under v1-models-path", up.count())
+	}
+}
+
+// An answer written to an allowed block-app origin carries setBlockCors's Access-Control-Expose-Headers,
+// as Node's does (withBlockScope sets it before the handler's 400); one without the mark does not.
+func TestWriteV1FixedBlockCORS(t *testing.T) {
+	for _, mark := range []bool{true, false} {
+		w := httptest.NewRecorder()
+		a := nodeanswer.Answer{Kind: nodeanswer.V1ModelsIDInvalid, Status: 400, Body: []byte(`{"error":"x"}`)}
+		err := nodeanswer.Wrap(errMethod(), a)
+		if mark {
+			err = nodeanswer.WithBlockCORS(err)
+		}
+		got, _ := nodeanswer.From(err)
+		writeV1Fixed(w, methodRequest(http.MethodGet, "/api/v1/models/0", nil, nil), got)
+		want := ""
+		if mark {
+			want = "Retry-After, Deprecation, Link"
+		}
+		if h := w.Header().Get("Access-Control-Expose-Headers"); h != want {
+			t.Errorf("marked=%v: %q, want %q", mark, h, want)
 		}
 	}
 }
