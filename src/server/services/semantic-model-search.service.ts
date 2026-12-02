@@ -205,8 +205,7 @@ export async function searchSemanticModels({
     ? undefined
     : new Set(hidden.hiddenModels.filter((x) => x.hidden).map((x) => x.id));
 
-  // A pasted file hash lands on its model, as it did in the Meilisearch index, which searched
-  // `hashes`. A hash nobody can see falls through to the search by meaning.
+  // A hash whose model the viewer cannot see falls through to the search by meaning.
   if (!cursor) {
     const hashIds = await modelIdsByFileHash(query);
     const items = hashIds.length
@@ -247,7 +246,7 @@ export async function searchSemanticModels({
   return audit.done({ ...page, correctedQuery: search.state.correctedQuery }, browsingLevel);
 }
 
-/** The widths of the stored file hashes: CRC32 and AutoV1, AutoV2, AutoV3 and SHA256-12, SHA256 and BLAKE3. */
+/** Must cover the widths of every stored ModelHashType: 8, 10, 12 and 64 hex characters. */
 const FILE_HASH = /^(?:[0-9a-f]{8}|[0-9a-f]{10}|[0-9a-f]{12}|[0-9a-f]{64})$/i;
 const MAX_HASH_MODELS = 20;
 

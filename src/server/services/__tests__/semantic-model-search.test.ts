@@ -450,6 +450,15 @@ describe('a pasted file hash', () => {
     expect(result.items.map((m) => m.id)).toEqual([1]);
   });
 
+  it("pages on by meaning instead of repeating the hash's model", async () => {
+    hashRows(30);
+    h.visible = new Set([30, 1, 2]);
+    const result = await run([1, 2], { query: HASH, cursor: 1 });
+    expect(result.items.map((m) => m.id)).toEqual([2]);
+    expect(sent).not.toEqual([]);
+    expect(dbMock.dbRead.modelFileHash.findMany).not.toHaveBeenCalled();
+  });
+
   it('looks up only text shaped like a stored hash', async () => {
     h.visible = new Set([1]);
     await run([1], { query: 'A5F58EB1C' });
