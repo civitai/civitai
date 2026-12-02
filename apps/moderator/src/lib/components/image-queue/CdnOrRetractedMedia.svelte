@@ -12,8 +12,8 @@
   // The public CDN first. Media it will not serve (a blocked image or video) is tried once more,
   // unless `unprocessed`, from storage through `/api/retracted-media`, which decides on the server
   // whether this moderator may see it. Storage has the original only, so that copy is full size.
-  // When the route says it has no file because the CDN serves it again (an image restored since the
-  // CDN refused it), the CDN is tried once more, cache-busted, past a refusal the edge cached.
+  // A route answer of "unavailable" is read as an image restored since the CDN refused it, so the
+  // CDN is tried once more, cache-busted, past a refusal the edge cached.
   let {
     item,
     width = 450,
