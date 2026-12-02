@@ -177,8 +177,8 @@ name: Lint
 # `Typecheck test files`, `Package unit tests` and `Related unit tests + smoke (PR)`
 # (`related-tests`); the whole-repo typecheck is the `tekton / typecheck` status, and the app
 # typecheck is apps.yml's. The unit, component and geometry suites (and apps.yml's app suites) do
-# NOT run on a PR: they are verified in batches on `main` (above), and on a PR only with the
-# `full-ci` label, which runs the batch on the branch (below). A unit, component or app regression
+# NOT run on a PR: they are verified in batches on `main` (above), and for a PR only through the
+# `full-ci` label, which dispatches the batch's suites on the branch (below). A unit, component or app regression
 # the related selection misses is found by the next batch run, on `main`, and lands as a red
 # status on the commit that caused it.
 #
@@ -186,7 +186,7 @@ name: Lint
 #
 # Every job but `eslint` carries `github.event_name != 'pull_request' ||
 # !github.event.pull_request.draft || <the PR has the full-ci label>` in its `if`
-# (`unit`, `component` and `component-ledger` have a stricter gate that implies it, and
+# (`unit`, `component` and `component-ledger` never run on a pull_request event at all, and
 # `related-tests` skips drafts outright), so on a draft they skip and start
 # when the PR is marked ready, or when it gets the `full-ci` label (below). Measured over 24h (2026-10): 92 of 308 PR
 # Lint runs (30%), about 31% of PR job-minutes, ran while the PR was a draft,
@@ -203,27 +203,38 @@ name: Lint
 # typecheck, which a dispatch runs only as `only=typecheck`). The app suites live
 # in apps.yml: `gh workflow run apps.yml -R civitai/civitai --ref <branch>`.
 #
-# ── THE `full-ci` LABEL RUNS THE FULL SUITE ON A PR ─────────────────────────
+# ── THE `full-ci` LABEL RUNS THE FULL SUITE ONCE, AS A DISPATCH ─────────────
 #
-# With the `full-ci` label on a PR (draft or not), a PR run here includes the
-# six `Unit tests` shards and the component + geometry shards (the batch's suites, on the
-# branch), and the draft ESLint-only gate is lifted: the `if`s read
-# `github.event.pull_request.labels`, the label set in that run's event payload.
-# apps.yml honours the same label, behind its own `paths:` filter. The label stays
-# on until the full unit suite has passed once on the PR (on some commit, not
-# necessarily the head): the `full-ci-done` job removes it after a run whose six
-# shards all passed, so later pushes run without the shards; a cancelled or red unit run leaves it on. Re-add it to ask again. Add it
-# only when the change touches code the unit or component suites cover and the PR is
-# near merge-ready.
+# Adding the `full-ci` label to a PR (draft or not) runs the six `Unit tests` shards and the
+# component + geometry shards (the batch's suites) ONCE, on the branch head at the time it was
+# added. ADDING the label does not fire this workflow: `types` deliberately omits `labeled`.
+# full-ci.yml listens for it and DISPATCHES this workflow (`only: all`) on the PR branch, plus
+# the batch workflows whose paths the PR reaches; read its header for why (a run started by
+# any other label overlays the PR's real check results). That dispatch sets `skip_passed`, so
+# it skips the suites the PR run on the same commit passed (the `passed` job).
+#
+# 🔴 THE PR's OWN RUNS NEVER RUN THE UNIT OR COMPONENT SHARDS, LABEL OR NOT (since 2026-12).
+# Until then a PR run carrying the label ran all nine shards on EVERY push until a unit run
+# passed. Measured over 24h of Lint runs (2026-12-01/02: 896 runs, 572 of them pull_request;
+# jobs read for a sample of 43 of those): 15 of the 43 carried the label and ran the shards, at
+# ~1.6 runner-hours each (~1.4 of it the shards) against ~0.3 for an unlabeled PR run. 9 of the
+# 15 were CANCELLED part-way by the author's next push (no verdict, hours spent), 4 were red
+# (in this window `main`'s own batch was red on a unit shard 4 times in 11), which kept the
+# label on and re-ran the shards on the next push, and 2 passed. Scaled to the 572, that is
+# ~270 runner-hours a day, the largest single block of this workflow's. A labelled PR
+# run now runs what an unlabeled one does (`related-tests` included); the label's draft-gate
+# lift on `typecheck-tests` and `packages` is unchanged.
+#
+# THE TRADE, stated plainly: pushes made AFTER the label was added get no full-suite run of
+# their own. The verdict is for the commit the label was added on; to test a later commit, ask
+# again. The `full-ci-done` job removes the label once the dispatch's six unit shards pass, so
+# re-adding it asks again. A red or cancelled dispatch leaves it on (so "label gone" still means
+# "passed once"): to ask again after a red, remove it and add it back. The batch on `main`
+# still runs every unit and component file after the merge, as it does for every PR.
 #   gh pr edit <n> --add-label full-ci
-#
-# ADDING the label does not fire this workflow: `types` deliberately omits
-# `labeled`. full-ci.yml listens for it and DISPATCHES this workflow (`only: all`)
-# on the PR branch, and apps.yml too on a draft PR, so the full suite starts at once (not when the PR's own run on
-# that commit already started the shards, e.g. a PR opened with the label); read its header
-# for why (a run started by any other label overlays the PR's real check results). That
-# dispatch sets `skip_passed`, so it skips the suites the PR run on the same commit passed (the
-# `passed` job).
+#   gh pr edit <n> --remove-label full-ci && gh pr edit <n> --add-label full-ci   # after a red
+# Add it only when the change touches code the unit or component suites cover and the PR is
+# near merge-ready. apps.yml still reads the label on its own PR runs, behind its `paths:` filter.
 # scripts/__tests__/full-ci-label.test.ts pins this shape.
 on:
   pull_request:
@@ -243,7 +254,7 @@ on:
   # dispatches that care about a single suite. Every job's `if` reads it, and so
   # does every suite step in a job that hosts several (`component` hosts geometry). On pull_request and push `inputs.only` is empty, so
   # it narrows nothing: what runs there is decided by each job's or step's own
-  # event gate (`unit` skips pull requests without the `full-ci` label;
+  # event gate (`unit` and `component` never run on a pull request;
   # ESLint is PR-only; typecheck runs where
   # Tekton does not; drafts run ESLint only unless
   # labeled `full-ci`).
@@ -473,7 +484,7 @@ jobs:
       # manifest schema (public/schemas/app-block/v1.json) against the code that enforces it (the
       # manifest validator, the scope and category constants), and the files the Go feed service
       # embeds against the Node modules they are generated from. They live in the unit suite, which
-      # runs on a PR only with the `full-ci` label, so a schema or validator edit could otherwise
+      # runs for a PR only through the `full-ci` label's dispatch, so a schema or validator edit could otherwise
       # merge without them. Unfiltered on purpose: they read the schema with readFileSync, so no
       # import graph sees it, and a hand-kept list of the files they pin would go stale silently.
       #
@@ -775,13 +786,12 @@ jobs:
     # calls itself the canonical fix; 98-102 is a separate hookTimeout fix.
     # Don't cite a cold-cache flake as a reason to keep this job Chromium-free.
     #
-    # ── NOT RUN ON PULL REQUESTS UNLESS ASKED, NOT RUN ON PUSH; VERIFIED IN BATCHES ON `main` ──
+    # ── NOT RUN ON PULL REQUESTS, NOT RUN ON PUSH; VERIFIED IN BATCHES ON `main` ──
     #
-    # The `if` below skips this job on `pull_request` unless the PR carries the
-    # `full-ci` label (draft or not; the label comes off once all six shards have
-    # passed for the PR — `full-ci-done`, see the header), and skips it on every push to `main`. It runs on `workflow_dispatch`,
-    # where `only` still selects it — including the batch dispatch on `main` from
-    # unit-batched.yml, after which `unit-verify` posts the verdict as a commit status
+    # The `if` below skips this job on every `pull_request` run, labelled or not, and on every
+    # push to `main`. It runs on `workflow_dispatch`, where `only` still selects it — the
+    # `full-ci` label's dispatch (full-ci.yml; see the header), and the batch dispatch on `main`
+    # from unit-batched.yml, after which `unit-verify` posts the verdict as a commit status
     # (on the first bad commit when red). See "THE UNIT SUITE IS THE EXCEPTION" in the header.
     #
     # Why, measured over 24h (448 Lint runs, 2026-10): these four shards were 59% of
@@ -819,9 +829,8 @@ jobs:
     # disbelieved; scripts/__tests__/main-branch-ci-coverage.test.ts forbids an
     # unconditionally report-only job on the push path). With no PR runs that
     # expression is always false, and a dead PR clause only suggests PRs are still
-    # covered. The `full-ci` label brought PR runs back on request, and they are
-    # NOT report-only either: someone asked for a verdict, so a red suite renders
-    # red on the PR (it still blocks no merge; no required checks).
+    # covered. The `full-ci` label's dispatch is NOT report-only either: someone asked
+    # for a verdict, so a red suite renders red (it still blocks no merge; no required checks).
     #
     # Reading a run: with no `continue-on-error`, the job and run conclusions now
     # carry the suite's verdict. Before 2026-10 a PR run read `success` while the
@@ -832,9 +841,11 @@ jobs:
     # (the matrix below narrows to it). The job-level `if` cannot read `matrix`,
     # which is why the shard pick lives in the matrix expression instead.
     #
-    # The first clause is the PR gate (no draft clause: a labeled PR runs it as a
-    # draft too). Fork PRs don't run the gated unit job.
-    if: ${{ github.event_name != 'push' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'full-ci'))) && (!inputs.only || inputs.only == 'all' || inputs.only == 'unit' || startsWith(inputs.only, 'unit-')) }}
+    # The first two clauses leave only `workflow_dispatch` (the events here are push,
+    # pull_request and workflow_dispatch). Written as two `!=` rather than
+    # `== 'workflow_dispatch'` because main-branch-ci-coverage.test.ts reads an `if`
+    # containing `== 'pull_request'` as PR-only.
+    if: ${{ github.event_name != 'push' && github.event_name != 'pull_request' && (!inputs.only || inputs.only == 'all' || inputs.only == 'unit' || startsWith(inputs.only, 'unit-')) }}
     # ── SHARDED ACROSS 6 RUNNERS ────────────────────────────────────────────
     #
     # Vitest's `--shard` cuts a path-hash-ordered list into equal file COUNTS. Fixed
@@ -986,12 +997,11 @@ jobs:
       # optimize pass happens within a run; it does not carry anything between
       # runs.)
       #
-      # 🔴 RESTORE ALWAYS, SAVE ONLY ON `main`. This job runs on a pull request only
-      # when it carries the `full-ci` label and no longer runs on push, so on `main` it
-      # runs as the batch dispatch (unit-batched.yml), which is what saves; the readers
-      # are the next batch run, a `workflow_dispatch` on any branch (full-ci.yml
-      # dispatches one) and a labeled PR, all of which can read the default branch's scope.
-      # A dispatch on another branch or a PR must not save: an entry saved on a
+      # 🔴 RESTORE ALWAYS, SAVE ONLY ON `main`. This job runs on neither a pull request
+      # nor a push, so on `main` it runs as the batch dispatch (unit-batched.yml), which
+      # is what saves; the readers are the next batch run and a `workflow_dispatch` on any
+      # branch (full-ci.yml dispatches one), all of which can read the default branch's scope.
+      # A dispatch on another branch must not save: an entry saved on a
       # feature branch is scoped to that ref, readable by nothing else, and counts
       # against the same 10 GB repo budget as everything useful — the leak a
       # sibling change once cleaned up (20 orphans, 9.65 GB, 95.3% of the budget).
@@ -1172,8 +1182,9 @@ jobs:
   # its tests are scripts/__tests__/related-tests.test.ts.
   #
   # A FAST SIGNAL, NOT THE VERDICT: it never replaces the batch, which runs every unit file on
-  # `main` after the merge. Not on a PR carrying `full-ci` (the `unit` job runs the whole suite
-  # there), not on a draft. The selection diffs HEAD against its first parent: on a PR that is the merge
+  # `main` after the merge. Not on a draft. A PR carrying `full-ci` runs it too: the label's full
+  # run is a separate dispatch on one commit (header), so every later push still needs this tier.
+  # The selection diffs HEAD against its first parent: on a PR that is the merge
   # commit against the base. A dispatch with `only: related` runs it on a branch for the branch
   # head's last commit alone (`HEAD^1..HEAD`), to see what the PR tier would run for one change.
   #
@@ -1207,7 +1218,7 @@ jobs:
   related-tests:
     name: Related unit tests + smoke (PR) (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
-    if: ${{ (github.event_name == 'pull_request' && !github.event.pull_request.draft && !contains(github.event.pull_request.labels.*.name, 'full-ci')) || (github.event_name == 'workflow_dispatch' && inputs.only == 'related') }}
+    if: ${{ (github.event_name == 'pull_request' && !github.event.pull_request.draft) || (github.event_name == 'workflow_dispatch' && inputs.only == 'related') }}
     timeout-minutes: 30
     # `fail-fast: false`: a red shard must not cancel the other, or its files go unreported and
     # the ledger can only say "missing".
@@ -1311,7 +1322,7 @@ jobs:
     name: Related unit tests + smoke (PR)
     needs: related-tests
     runs-on: ubuntu-latest
-    if: ${{ !cancelled() && ((github.event_name == 'pull_request' && !github.event.pull_request.draft && !contains(github.event.pull_request.labels.*.name, 'full-ci')) || (github.event_name == 'workflow_dispatch' && inputs.only == 'related')) }}
+    if: ${{ !cancelled() && ((github.event_name == 'pull_request' && !github.event.pull_request.draft) || (github.event_name == 'workflow_dispatch' && inputs.only == 'related')) }}
     timeout-minutes: 10
     steps:
       # scripts/ci only: no install.
@@ -1552,10 +1563,10 @@ jobs:
     name: Component + geometry tests (${{ matrix.shard }}/3)
     # Pinned: Playwright 1.57 cannot install chromium deps on ubuntu-latest (26.04) yet.
     runs-on: ubuntu-24.04
-    # ── NOT RUN ON PULL REQUESTS UNLESS ASKED, NOT RUN ON PUSH; VERIFIED IN BATCHES ON `main` ──
+    # ── NOT RUN ON PULL REQUESTS, NOT RUN ON PUSH; VERIFIED IN BATCHES ON `main` ──
     #
-    # The same gate as the `unit` job (`github.event_name != 'push'` and the label clause): skipped
-    # on a push to `main` and on a pull request without the `full-ci` label (draft or not). It runs
+    # The same event gate as the `unit` job: skipped on a push to `main` and on every pull request,
+    # labelled or not (the `full-ci` label runs it through full-ci.yml's dispatch; header). It runs
     # on a dispatch, including the bot's `only: unit` batch dispatch (the first clause's last
     # alternative), after which `component-verify` posts the verdict as a `Component tests (main
     # batch)` commit status, on the first bad commit when red (scripts/ci/unit-batched.mjs). A
@@ -1564,9 +1575,14 @@ jobs:
     #
     # On a full-ci dispatch whose PR run passed the component suite (`passed`), only shard 1
     # runs, with geometry alone, exactly as `only: geometry` does. On `only: component` that
-    # leaves nothing to run, so the job skips.
+    # leaves nothing to run, so the job skips. (Since PR runs stopped running this job, that
+    # happens only for a PR run from before that change; the clause is kept because
+    # lint-dispatch-passed.mjs still reports it, and it is harmless when nothing matches.)
+    #
+    # The PR-only clauses on the geometry steps below (`continue-on-error` and `Report-only
+    # results`, both keyed on `pull_request`) are dormant while this job never runs on a PR.
     needs: passed
-    if: ${{ !cancelled() && (!inputs.only || inputs.only == 'all' || inputs.only == 'component' || inputs.only == 'geometry' || (inputs.only == 'unit' && github.actor == 'github-actions[bot]')) && github.event_name != 'push' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')) && (inputs.only != 'component' || needs.passed.outputs.component != 'true') }}
+    if: ${{ !cancelled() && (!inputs.only || inputs.only == 'all' || inputs.only == 'component' || inputs.only == 'geometry' || (inputs.only == 'unit' && github.actor == 'github-actions[bot]')) && github.event_name != 'push' && github.event_name != 'pull_request' && (inputs.only != 'component' || needs.passed.outputs.component != 'true') }}
     # ── `component` SHARDED ACROSS 3 RUNNERS; GEOMETRY ON SHARD 1 ──
     #
     # Only the component tests step shards; setup (checkout, install, Chromium) is paid again by
@@ -1612,7 +1628,7 @@ jobs:
     # a reason to keep this job Chromium-free") and points at vitest.config.mts's dedupe +
     # optimizeDeps pre-bundling as the canonical fix for it.
     #
-    # Blocking for `component` itself wherever it runs (a labelled PR, a dispatch, the batch).
+    # Blocking for `component` itself wherever it runs (the full-ci dispatch, any dispatch, the batch).
     # (`main` has no required checks; this cannot block a merge, only show red on it.) There is no
     # job-level `continue-on-error`: report-only is per step.
     #
@@ -2042,7 +2058,7 @@ jobs:
     name: Component + geometry tests
     needs: [passed, component]
     runs-on: ubuntu-latest
-    if: ${{ !cancelled() && (!inputs.only || inputs.only == 'all' || inputs.only == 'component' || (inputs.only == 'unit' && github.actor == 'github-actions[bot]')) && github.event_name != 'push' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')) && needs.passed.outputs.component != 'true' }}
+    if: ${{ !cancelled() && (!inputs.only || inputs.only == 'all' || inputs.only == 'component' || (inputs.only == 'unit' && github.actor == 'github-actions[bot]')) && github.event_name != 'push' && github.event_name != 'pull_request' && needs.passed.outputs.component != 'true' }}
     timeout-minutes: 10
     steps:
       # The ledger walks `src/` for `*.browser.test.tsx` and imports scripts/ci only, so no
@@ -2286,23 +2302,22 @@ jobs:
 
   # ── THE `full-ci` LABEL COMES OFF ONCE THE FULL UNIT SUITE HAS PASSED ───────────────────────
   #
-  # The label stays on a PR until one Lint run has passed all six unit shards for it (on some
-  # commit of the PR, not necessarily its head); this job then removes it, so later pushes run
-  # without the shards (re-add it to ask again). Which runs:
-  #   - a pull_request run whose payload carries the label, from a branch in this repo (a fork's
-  #     token cannot edit labels);
-  #   - a dispatch with the `pr` input, which only full-ci.yml passes. The batch verification
-  #     on `main` (`only: unit`, no `pr`) and a hand dispatch without `pr` remove nothing.
+  # The label stays on a PR until the label's dispatch has passed all six unit shards for it (on
+  # the commit the label was added on, not necessarily the PR's head); this job then removes it,
+  # so adding it again asks for a new full run. Only a dispatch with the `pr` input, which only
+  # full-ci.yml passes, reaches it: PR runs no longer run the unit shards (the header's `full-ci`
+  # section), and the batch verification on `main` (`only: unit`, no `pr`) and a hand dispatch
+  # without `pr` remove nothing.
   # And only after a FULL unit run: every shard (no `only: unit-<n>`) and `success` (a matrix
   # job is `success` only when every shard is). A cancelled, failed or skipped unit run keeps
-  # the label, so the next push runs the shards again: PR runs share a cancel-in-progress
-  # group, and removing the label before the shards finished could leave no full run at all.
+  # the label, so "the label is gone" keeps meaning "the full unit suite passed once on this
+  # PR". To ask again after a red, remove the label and add it back.
   # A failed removal warns and never fails the job; a 404 means the label is already gone.
   full-ci-done:
     name: Remove the full-ci label (unit suite passed)
     needs: unit
     runs-on: ubuntu-latest
-    if: ${{ needs.unit.result == 'success' && (github.event_name == 'pull_request' || inputs.only == 'all' || inputs.only == 'unit') && ((github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci') && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && inputs.pr != '')) }}
+    if: ${{ needs.unit.result == 'success' && (inputs.only == 'all' || inputs.only == 'unit') && (github.event_name == 'workflow_dispatch' && inputs.pr != '') }}
     permissions:
       pull-requests: write
     timeout-minutes: 5
@@ -2314,7 +2329,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
-          PR: ${{ github.event.pull_request.number || inputs.pr }}
+          PR: ${{ inputs.pr }}
           REPO: ${{ github.repository }}
         run: |
           say() { echo "$1" >> "$GITHUB_STEP_SUMMARY"; }
@@ -2332,14 +2347,14 @@ jobs:
             fi
           fi
           if out=$(gh api -X DELETE "repos/$REPO/issues/$PR/labels/full-ci" 2>&1); then
-            say "The full unit suite passed: removed the \`full-ci\` label from #$PR. Later pushes run the normal PR suites."
+            say "The full unit suite passed: removed the \`full-ci\` label from #$PR."
           elif grep -q 'HTTP 404' <<< "$out"; then
             say "The full unit suite passed; the \`full-ci\` label was already off #$PR."
           else
             echo "::warning title=full-ci label not removed::removing the label failed (see the job summary)"
-            say "**Could not remove the \`full-ci\` label** from #$PR (${out//[$'\r\n']/ }); remove it by hand, or later pushes keep running the unit shards."
+            say "**Could not remove the \`full-ci\` label** from #$PR (${out//[$'\r\n']/ }); remove it by hand, or adding it again will not start a new full run."
           fi
-          say "To run the full suite again, re-add it: \`gh pr edit $PR --add-label full-ci\`"
+          say "To run the full suite again on a later commit, re-add it: \`gh pr edit $PR --add-label full-ci\`"
 
   # ── THE MAIN BATCH'S OTHER SUITES, AS ONE COMMIT STATUS ──────────────────────────────────────
   #

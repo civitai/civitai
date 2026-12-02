@@ -443,12 +443,28 @@ describe('self-hosted runner gate', () => {
       event: { pull_request: { ...github.event.pull_request, labels: [{ name: 'full-ci' }] } },
     };
   };
+  // The unit shards never run on a pull_request event, labelled or not: the `full-ci` label runs
+  // them through full-ci.yml's dispatch, once (lint.yml header). The dispatch cases are the
+  // positive control: the same evaluation that reads false for every PR reads true there.
   it.each([
-    ['a same-repo', repo, true],
-    ['a fork', 'someone/civitai', false],
-    ['a deleted fork', null, false],
-  ] as const)('unit runs on %s pull_request labelled full-ci: %s', (_label, headRepo, expected) => {
-    expect(evaluate(String(unitJob.if), { github: labelled(headRepo), vars: {} })).toBe(expected);
+    ['a same-repo', repo],
+    ['a fork', 'someone/civitai'],
+    ['a deleted fork', null],
+  ] as const)('unit does not run on %s pull_request labelled full-ci', (_label, headRepo) => {
+    expect(evaluate(String(unitJob.if), { github: labelled(headRepo), vars: {} })).toBe(false);
+    expect(evaluate(String(unitJob.if), { github: pr(headRepo), vars: {} })).toBe(false);
+  });
+  it.each<[string, Record<string, string>]>([
+    ['the full-ci dispatch', { only: 'all', pr: '1' }],
+    ['the batch dispatch', { only: 'unit' }],
+    ['a one-shard dispatch', { only: 'unit-3' }],
+  ])('unit runs on %s', (_label, inputs) => {
+    const github = { repository: repo, event_name: 'workflow_dispatch', event: {} };
+    expect(evaluate(String(unitJob.if), { github, vars: {}, inputs })).toBe(true);
+  });
+  it('unit does not run on a push', () => {
+    const github = { repository: repo, event_name: 'push', event: {} };
+    expect(evaluate(String(unitJob.if), { github, vars: {} })).toBe(false);
   });
 
   const off = { CIVITAI_DC_OFF: 'true' };

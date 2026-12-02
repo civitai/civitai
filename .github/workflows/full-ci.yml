@@ -2,23 +2,22 @@ name: Full CI on label
 
 # Adding the `full-ci` label to a PR starts the full test suite on it, right away.
 #
-# lint.yml and apps.yml read the label themselves on every PR run (opened, synchronize,
-# reopened, ready_for_review): with it on, the six `Unit tests` shards run and the draft
-# ESLint-only gate is lifted. What they cannot do without help is react to the label being
-# ADDED, which is a `labeled` event. This file does that: it runs the main batch on the PR branch,
+# This file is the ONLY way the label starts lint.yml's unit and component shards for a PR: the
+# PR's own Lint runs never run them, labelled or not (lint.yml header, "THE `full-ci` LABEL").
+# lint.yml and apps.yml still read the label on their PR runs (opened, synchronize, reopened,
+# ready_for_review), lint.yml only to lift the draft ESLint-only gate. Reacting to the label
+# being ADDED, a `labeled` event, is this file's job: it runs the main batch on the PR branch,
 # Lint always and every BATCH_WORKFLOWS suite whose paths the PR reaches (see "THE MAIN BATCH'S
-# SUITES").
+# SUITES"), once, on the head commit at the time.
 #
 # ── THE LABEL STAYS ON UNTIL THE FULL UNIT SUITE HAS PASSED ONCE ON THE PR ───────────────────
 #
-# lint.yml's `full-ci-done` job removes the label after a Lint run whose six unit shards all
-# passed, on some commit of the PR, not necessarily its head: the PR's own run (it carries the
-# label), or the dispatch below (it passes `pr`). So
-# the label buys one PASSING full unit run; after that, pushes go back to the normal PR run (no
-# unit shards, ESLint only on a draft). To ask again, re-add it. A cancelled, failed or skipped
-# unit run leaves the label on, so the next push runs the shards again. (This job does not
-# remove it itself: a run it found running can still be cancelled by the next push, since PR
-# runs share a cancel-in-progress group, and then no full run would ever finish.)
+# lint.yml's `full-ci-done` job removes the label after the dispatch below (it passes `pr`)
+# passed all six unit shards. So the label buys one full run; pushes after it get the normal PR
+# run. To ask again on a later commit, re-add it. A cancelled, failed or skipped unit run leaves
+# the label on (so "the label is gone" still means "passed once"), and since no PR run reads it
+# for the shards any more, nothing re-runs by itself: remove it and add it back to ask again.
+# (This job does not remove it itself: the dispatched run can still fail or be cancelled.)
 #
 # ── WHY A DISPATCHER, AND NOT `labeled` IN lint.yml / apps.yml ────────────────────────────────
 #
@@ -45,13 +44,12 @@ name: Full CI on label
 # the head commit (the commit's check-runs API, the Actions tab), but `gh pr checks` and the PR's
 # status rollup list only pull_request-event runs, so they still show the draft run's skipped
 # `Unit tests` there. This job's summary links the two runs; open `Start full CI on label` to
-# reach them. Later PR runs (on push) test the merge commit as usual, with the unit shards
-# until a full unit run has passed (see the label section above).
+# reach them. Later PR runs (on push) test the merge commit as usual, without the unit shards.
 # The dispatched Lint run is `only: all`: every suite but ESLint, which is PR-only and already
 # ran on the PR, and the whole-repo typecheck, which `tekton / typecheck` runs on the PR (a
 # dispatch runs that job only as `only: typecheck`; lint.yml's `typecheck` job). Its concurrency
 # group is the dispatch one, so it does not cancel the PR's own run in flight. That run holds
-# the unit, component and geometry suites, which do not run on a PR without the label.
+# the unit, component and geometry suites, which no PR run runs.
 #
 # ── NO DRAFT-GATED WORKFLOW IS LEFT HERE ─────────────────────────────────────────────────────
 #
@@ -81,9 +79,11 @@ name: Full CI on label
 # ── NO DISPATCH WHEN THE PR'S OWN RUN ALREADY HAS THE SHARDS ─────────────────────────────────
 #
 # A PR opened WITH the label (`gh pr create --label full-ci`) gets `opened` and `labeled` at
-# once. The `opened` Lint run already reads the label and starts the six `Unit tests` shards,
+# once. The `opened` Lint run used to read the label and start the six `Unit tests` shards,
 # so dispatching here too ran the whole suite twice on the same commit, which was most of what
 # this job dispatched (measurement: docs/testing/reading-ci-results.md, "CI cost measurements").
+# Since PR runs stopped running the shards (2026-12) the check below finds the skipped plain
+# `Unit tests` job and dispatches; it still matters for a PR run whose lint.yml predates that.
 #
 # So before dispatching, this job looks for a pull_request Lint run on the PR's head commit with
 # a `Unit tests (<n>)` job that was not cancelled (scripts/ci/full-ci-unit-shards.mjs, which
@@ -181,7 +181,7 @@ jobs:
           # label once the dispatch's unit shards pass. A branch cut before an input existed is
           # rejected with "HTTP 422: Unexpected inputs provided: [...]"; only then is it
           # dispatched again without, newest input first, and the summary says the dispatch
-          # carries no `pr` (the label stays until a PR run's shards pass). Any other failure
+          # carries no `pr` (nothing removes the label then: remove it by hand). Any other failure
           # fails this step, as a failed dispatch always did.
           nopr=""
           if ! err=$(gh workflow run lint.yml -R "$REPO" --ref "$HEAD_REF" -f only=all -f skip_passed=true -f pr="$PR" 2>&1 >/dev/null); then
@@ -246,7 +246,7 @@ jobs:
           echo "### Full CI dispatched on \`$HEAD_REF\`" >> "$GITHUB_STEP_SUMMARY"
           echo "The \`full-ci\` label stays on until a full unit run passes on this PR (lint.yml, \`full-ci-done\`)." >> "$GITHUB_STEP_SUMMARY"
           if [ -n "$nopr" ]; then
-            echo "This branch's lint.yml has no \`pr\` input, so the Lint dispatch carries none: the label stays on until a PR run's unit shards pass." >> "$GITHUB_STEP_SUMMARY"
+            echo "This branch's lint.yml has no \`pr\` input, so the Lint dispatch carries none: nothing removes the label, so remove it by hand once the unit shards pass." >> "$GITHUB_STEP_SUMMARY"
           fi
           for wf in lint.yml "${batch[@]}"; do
             if [ "$wf" != lint.yml ] && [ "${verdict[$wf]}" = skip ]; then

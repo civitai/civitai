@@ -27,7 +27,9 @@ import { BATCH_WORKFLOWS, dispatchArgs } from '../ci/unit-batched.mjs';
 // the behaviour behind that shape was proven on a live throwaway PR when it shipped (see the PR
 // that added this file): another label started only the dispatcher's one skipped check and no
 // Lint or App suites run; `full-ci` dispatched both, with all four unit shards; a later push ran
-// the shards in the PR run; removing the label went back to ESLint only on a draft.
+// the shards in the PR run; removing the label went back to ESLint only on a draft. (Since
+// 2026-12 a PR run never runs the unit or component shards, labelled or not: the label's
+// dispatch is the one full run. Pinned below.)
 //
 // The shape matters because the obvious alternative was built first and was wrong: `labeled` in
 // lint.yml / apps.yml makes EVERY label start a run whose skipped jobs carry the same names as
@@ -44,8 +46,6 @@ const WORKFLOW_DIR = path.resolve(HERE, '../../.github/workflows');
 const FULL = "contains(github.event.pull_request.labels.*.name, 'full-ci')";
 const DRAFT_GATE = `(github.event_name != 'pull_request' || !github.event.pull_request.draft || ${FULL})`;
 const UNIT_PR_GATE = `(github.event_name != 'pull_request' || ${FULL})`;
-// `unit` takes its private ghcr images on civitai-dc, so a fork PR never runs it, labelled or not.
-const SAME_REPO_UNIT_PR_GATE = `(github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && ${FULL}))`;
 const DISPATCH_IF =
   "github.event.label.name == 'full-ci' && github.event.pull_request.head.repo.full_name == github.repository";
 
@@ -143,19 +143,25 @@ describe('the full-ci label', () => {
     }
   );
 
-  it('lint.yml runs the unit job on a same-repo PR only when it has the label', () => {
-    expect(conjuncts(load('lint.yml').jobs?.unit?.if ?? '')).toContain(SAME_REPO_UNIT_PR_GATE);
-  });
+  // lint.yml's batched suites never run on a pull_request event, labelled or not: a labelled PR
+  // run used to run all nine shards on every push until a unit run passed, which was the largest
+  // block of this workflow's runner-hours (lint.yml header). The label's one full run is
+  // full-ci.yml's dispatch. Both event conjuncts at the top level of the `if`, so neither can sit
+  // inside an `||`, and no clause may read the label (a label clause is how PR runs came back).
+  it.each(['unit', 'component', 'component-ledger'])(
+    'lint.yml:%s is a batch suite: no push, no pull_request, labelled or not',
+    (id) => {
+      const ifExpr = load('lint.yml').jobs?.[id]?.if ?? '';
+      const c = conjuncts(ifExpr);
+      expect(c).toContain("github.event_name != 'push'");
+      expect(c).toContain("github.event_name != 'pull_request'");
+      expect(norm(ifExpr)).not.toContain(FULL);
+    }
+  );
 
-  // The batched suites (unit above; component, its ledger and the app suites here) take the unit
-  // job's gate: never on a push (the batch covers `main`), on a PR only with the label, draft or
-  // not. Both conjuncts, at the top level of the `if`, so neither can sit inside an `||`.
-  it.each([
-    ['lint.yml', 'component'],
-    ['lint.yml', 'component-ledger'],
-    ['apps.yml', 'apps'],
-  ])('%s:%s is a batch suite: no push, PR only with the label', (file, id) => {
-    const c = conjuncts(load(file).jobs?.[id]?.if ?? '');
+  // apps.yml's app suites still read the label on their PR runs, behind apps.yml's `paths:`.
+  it('apps.yml:apps is a batch suite: no push, PR only with the label', () => {
+    const c = conjuncts(load('apps.yml').jobs?.apps?.if ?? '');
     expect(c).toContain("github.event_name != 'push'");
     expect(c).toContain(UNIT_PR_GATE);
     expect(c).not.toContain(DRAFT_GATE);
@@ -175,10 +181,11 @@ describe('the full-ci label', () => {
     }
   );
 
-  // Or on a dispatch that asks for it by name; never on a push.
-  it('lint.yml runs related-tests on a ready PR without the label, and nowhere else', () => {
+  // Or on a dispatch that asks for it by name; never on a push. Labelled PRs too: the label's
+  // full run is one dispatch on one commit, so every later push still needs this tier.
+  it('lint.yml runs related-tests on every ready PR, and nowhere else', () => {
     expect(norm(load('lint.yml').jobs?.['related-tests']?.if ?? '')).toBe(
-      `(github.event_name == 'pull_request' && !github.event.pull_request.draft && !${FULL}) || (github.event_name == 'workflow_dispatch' && inputs.only == 'related')`
+      "(github.event_name == 'pull_request' && !github.event.pull_request.draft) || (github.event_name == 'workflow_dispatch' && inputs.only == 'related')"
     );
   });
 
@@ -210,7 +217,7 @@ describe('the full-ci label', () => {
   });
 
   // The label lifts the draft gate on every job that has one. `eslint` has none (it runs on
-  // drafts already) and `unit` is gated by SAME_REPO_UNIT_PR_GATE, which implies it.
+  // drafts already), and `unit` / `component` never run on a pull_request event.
   it.each([
     ['lint.yml', 'typecheck'],
     ['lint.yml', 'typecheck-tests'],
@@ -300,7 +307,7 @@ describe('the full-ci label', () => {
       ]);
     });
 
-    it('is exactly the suites the PR run also runs', () => {
+    it("is exactly the suites a full-ci dispatch may skip on the PR run's verdict", () => {
       expect(needsPassed.map(([id]) => id).sort()).toEqual([
         'component',
         'component-ledger',
@@ -410,18 +417,15 @@ describe('the full-ci label', () => {
   });
 
   // The label stays on until the full unit suite has passed once on the PR. lint.yml's
-  // `full-ci-done` removes it after a run whose six shards all passed: a PR run carrying the
-  // label from this repo, or a dispatch that names the PR (`pr`, which only full-ci.yml passes).
+  // `full-ci-done` removes it after a run whose six shards all passed, which is now only the
+  // dispatch that names the PR (`pr`, which only full-ci.yml passes): no PR run runs the shards.
   describe('lint.yml, `full-ci-done` removes the label after a passing full unit run', () => {
     const doc = load('lint.yml');
     const job = doc.jobs?.['full-ci-done'] ?? {};
     const c = conjuncts(job.if ?? '');
     const SUCCESS = "needs.unit.result == 'success'";
-    const FULL_RUN =
-      "(github.event_name == 'pull_request' || inputs.only == 'all' || inputs.only == 'unit')";
-    const PR_ALT = `(github.event_name == 'pull_request' && ${FULL} && github.event.pull_request.head.repo.full_name == github.repository)`;
+    const FULL_RUN = "(inputs.only == 'all' || inputs.only == 'unit')";
     const DISPATCH_ALT = "(github.event_name == 'workflow_dispatch' && inputs.pr != '')";
-    const who = splitTop(unwrap(c[2] ?? ''), '||');
 
     it('needs unit and runs only when it succeeded', () => {
       expect(([] as string[]).concat(job.needs ?? [])).toEqual(['unit']);
@@ -472,15 +476,12 @@ describe('the full-ci label', () => {
       expect(c[1], 'the second conjunct must exclude single-shard dispatches').toBe(FULL_RUN);
     });
 
-    it('on a PR, only with the label and from a branch in this repo', () => {
-      expect(who[0], 'the pull_request alternative').toBe(PR_ALT);
-    });
-
     // The batch verification on `main` and a hand dispatch pass no `pr`, so they remove nothing.
-    it('on a dispatch, only when `pr` names the PR', () => {
-      expect(who[1], 'the workflow_dispatch alternative').toBe(DISPATCH_ALT);
-      expect(who).toHaveLength(2);
+    // No pull_request alternative: `unit` never succeeds on a PR run, so one would be dead.
+    it('only on a dispatch whose `pr` names the PR', () => {
+      expect(c[2], 'the workflow_dispatch conjunct').toBe(DISPATCH_ALT);
       expect(c).toHaveLength(3);
+      expect(norm(job.if ?? '')).not.toContain("'pull_request'");
       expect(dispatchArgs('main', 'o/r').some((a) => a.startsWith('pr='))).toBe(false);
     });
 
@@ -517,7 +518,7 @@ describe('the full-ci label', () => {
       expect(run).toMatch(/--add-label full-ci/);
       expect(step?.['continue-on-error']).toBeUndefined();
       expect(run).not.toContain('${{');
-      expect(step?.env?.PR).toBe('${{ github.event.pull_request.number || inputs.pr }}');
+      expect(step?.env?.PR).toBe('${{ inputs.pr }}');
     });
 
     // On a dispatch `pr` is free text: it must be a number naming an open PR whose head is the
@@ -783,7 +784,7 @@ describe('the full-ci label', () => {
       expect(run.indexOf(gate)).toBeLessThan(run.indexOf(retry));
       expect(run.slice(run.indexOf(gate), run.indexOf(retry))).toContain('exit 1');
       expect(run).toContain('if [ -n "$nopr" ]; then');
-      expect(run).toMatch(/carries none: the label stays on until a PR run's unit shards pass/);
+      expect(run).toMatch(/carries none: nothing removes the label, so remove it by hand/);
     });
 
     // A PR opened with the label gets `opened` and `labeled` at once, and the `opened` Lint run
