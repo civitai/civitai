@@ -1,5 +1,13 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -235,6 +243,62 @@ describe('the build check command, run for real', () => {
     });
   });
 
+  it('a pnpm app where neither pnpm nor corepack runs is skipped, not refused', async () => {
+    write({
+      'my-app/block.manifest.json': {
+        ...MANIFEST,
+        buildCommand: 'pnpm run build',
+        outputDir: 'dist',
+      },
+      'my-app/package.json': PKG,
+      'my-app/pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+    });
+    // A PATH with the tools the script needs and no pnpm or corepack.
+    const bin = join(root, 'bin');
+    mkdirSync(bin);
+    for (const tool of ['node', 'tar', 'find', 'mktemp', 'sed', 'tail', 'head', 'wc', 'cat', 'rm'])
+      try {
+        const real = execFileSync('sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).trim();
+        symlinkSync(real, join(bin, tool));
+      } catch {
+        /* a tool this host lacks is one the script lacks too */
+      }
+    const output = await new Promise<string>((resolve) =>
+      execFile(
+        // Absolute: execFile resolves a bare name through the restricted PATH.
+        '/bin/sh',
+        ['-c', buildCheckCommand('my-app', MARK)],
+        { cwd: root, env: { PATH: bin } },
+        (_err, stdout) => resolve(stdout)
+      )
+    );
+    expect(buildCheckOutcomeOf(output, MARK)).toEqual({
+      kind: 'skipped',
+      reason: 'pnpm did not run',
+    });
+  });
+
+  it('a copy a killed run left behind is swept by the next run', async () => {
+    write({ 'my-app/block.manifest.json': MANIFEST, 'my-app/package.json': PKG });
+    const tmp = mkdtempSync(join(tmpdir(), 'build-check-tmp-'));
+    const stale = join(tmp, 'civitai-build-check.stale1');
+    mkdirSync(stale);
+    execFileSync('touch', ['-d', '20 minutes ago', stale]);
+    const fresh = join(tmp, 'civitai-build-check.fresh1');
+    mkdirSync(fresh);
+    await new Promise<void>((resolve) =>
+      execFile(
+        'bash',
+        ['-c', buildCheckCommand('my-app', MARK)],
+        { cwd: root, env: { ...process.env, TMPDIR: tmp, npm_config_registry: DEAD_REGISTRY } },
+        () => resolve()
+      )
+    );
+    expect(existsSync(stale)).toBe(false);
+    expect(existsSync(fresh)).toBe(true);
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
   it('a static app (no package.json) installs and builds nothing', async () => {
     write({ 'my-app/block.manifest.json': MANIFEST, 'my-app/index.html': '<!doctype html>' });
     expect(buildCheckOutcomeOf(await runCheck(root), MARK)).toEqual({
@@ -262,6 +326,17 @@ describe('buildCheckOutcomeOf', () => {
     expect(buildCheckOutcomeOf(out, MARK)).toEqual({
       kind: 'skipped',
       reason: 'the package registry could not be reached from the sandbox',
+    });
+  });
+
+  it('a sandbox out of disk is skipped, not failed', () => {
+    const out = [
+      `${MARK} fail build npm run build`,
+      `${MARK} out Error: ENOSPC: no space left on device, write`,
+    ].join('\n');
+    expect(buildCheckOutcomeOf(out, MARK)).toEqual({
+      kind: 'skipped',
+      reason: 'the sandbox is out of disk space',
     });
   });
 

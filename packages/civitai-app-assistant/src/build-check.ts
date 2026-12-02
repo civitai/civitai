@@ -78,14 +78,19 @@ const STRIP_SRC_JS =
  */
 export function buildCheckCommand(app: string, mark: string): string {
   const say = (s: string) => `echo ${sq(`${mark} ${s}`)}`;
-  return [
+  const script = [
     `M=${sq(mark)}`,
     `cd ${sq(app)} 2>/dev/null || { ${say('skip the app directory is missing')}; exit 0; }`,
     `[ -f package.json ] || { ${say('static')}; exit 0; }`,
-    `D=$(mktemp -d) && L=$(mktemp) || { ${say('skip no temporary directory')}; exit 0; }`,
+    // A copy a killed run left (the sandbox's timeout kill skips the EXIT trap) is swept once it
+    // is older than any run can be.
+    `T="\${TMPDIR:-/tmp}"; find "$T" -maxdepth 1 -name 'civitai-build-check.*' -mmin +10 -exec rm -rf {} + 2>/dev/null`,
+    `D=$(mktemp -d "$T/civitai-build-check.XXXXXX") && L=$(mktemp "$T/civitai-build-check.XXXXXX") || { ${say(
+      'skip no temporary directory'
+    )}; exit 0; }`,
     `trap 'rm -rf "$D" "$L"' EXIT`,
     // The app as it would be submitted, without what the platform never receives from it.
-    `tar -cf - --exclude=./node_modules --exclude=./.git --exclude=./dist --exclude=./build . | tar -xf - -C "$D" || { ${say(
+    `tar -cf - --exclude=./node_modules --exclude=./.git --exclude=./dist --exclude=./build --exclude='.env*' . | tar -xf - -C "$D" || { ${say(
       'skip could not copy the app'
     )}; exit 0; }`,
     `cd "$D"`,
@@ -95,11 +100,13 @@ export function buildCheckCommand(app: string, mark: string): string {
       'skip the manifest buildCommand is not one the platform accepts'
     )}; exit 0; }`,
     `PM="\${B%% *}"`,
-    // pnpm and yarn: theirs when installed, else through corepack, as the platform provisions them.
-    `run() { case "$1" in pnpm|yarn) if command -v "$1" >/dev/null 2>&1; then "$@"; else corepack "$@"; fi ;; *) "$@" ;; esac; }`,
-    `lockfail() { echo "$M fail lockfile $1"; echo "$M out no $1 is committed: the platform build installs only from it."; exit 0; }`,
+    // pnpm and yarn through corepack, as the platform provisions them (it honours package.json's
+    // packageManager); the one on PATH only when there is no corepack.
+    `run() { case "$1" in pnpm|yarn) if command -v corepack >/dev/null 2>&1; then corepack "$@"; else "$@"; fi ;; *) "$@" ;; esac; }`,
+    `lockfail() { echo "$M fail lockfile $1"; echo "$M out no $1 is committed, and the platform build installs only from it."; exit 0; }`,
     `case "$PM" in`,
-    `  pnpm) [ -f pnpm-lock.yaml ] || lockfail pnpm-lock.yaml; I="pnpm install --frozen-lockfile --ignore-scripts" ;;`,
+    `  pnpm) [ -f pnpm-lock.yaml ] || lockfail pnpm-lock.yaml; PV=$(run pnpm --version 2>/dev/null | tail -n 1)`,
+    `        [ -n "$PV" ] || { echo "$M skip pnpm did not run"; exit 0; }; I="pnpm install --frozen-lockfile --ignore-scripts" ;;`,
     `  yarn) [ -f yarn.lock ] || lockfail yarn.lock; YV=$(run yarn --version 2>/dev/null | tail -n 1) || YV=""`,
     `        case "$YV" in 1.*) I="yarn install --frozen-lockfile --ignore-scripts" ;; "") echo "$M skip yarn did not run"; exit 0 ;; *) I="YARN_ENABLE_SCRIPTS=false yarn install --immutable" ;; esac ;;`,
     `  *) [ -f package-lock.json ] || lockfail package-lock.json; I="npm ci --ignore-scripts --no-audit --no-fund" ;;`,
@@ -110,7 +117,7 @@ export function buildCheckCommand(app: string, mark: string): string {
       LOG_EDGE * 2
     } ]; then head -n ${LOG_EDGE} "$L"; tail -n ${LOG_EDGE} "$L"; else cat "$L"; fi | sed "s/^/$M out /"; exit 0; }`,
     `case "$I" in`,
-    `  YARN_ENABLE_SCRIPTS=false*) step install "$I" env YARN_ENABLE_SCRIPTS=false sh -c 'if command -v yarn >/dev/null 2>&1; then yarn install --immutable; else corepack yarn install --immutable; fi' ;;`,
+    `  YARN_ENABLE_SCRIPTS=false*) step install "$I" env YARN_ENABLE_SCRIPTS=false sh -c 'if command -v corepack >/dev/null 2>&1; then corepack yarn install --immutable; else yarn install --immutable; fi' ;;`,
     `  *) step install "$I" run $I ;;`,
     `esac`,
     `[ -f block.manifest.json ] && node -e ${sq(STRIP_SRC_JS)}`,
@@ -119,6 +126,8 @@ export function buildCheckCommand(app: string, mark: string): string {
     `[ -f "$OUT/index.html" ] || { echo "$M fail output $B"; echo "$M out the build produced no $OUT/index.html."; exit 0; }`,
     say('passed'),
   ].join('\n');
+  // POSIX sh whatever shell run_command uses: the script relies on word splitting ($I, $B).
+  return `exec /bin/sh -c ${sq(script)}`;
 }
 
 // A failure that is about reaching a package registry, not about the app.
@@ -141,6 +150,8 @@ export function buildCheckOutcomeOf(output: string, mark: string): BuildCheckOut
   if (!fail) return { kind: 'skipped', reason: 'the check gave no answer' };
   const [, step = 'build', ...rest] = fail.split(' ');
   const raw = marked.filter((l) => l.startsWith('out ')).map((l) => l.slice('out '.length));
+  if (/\bENOSPC\b/.test(raw.join('\n')))
+    return { kind: 'skipped', reason: 'the sandbox is out of disk space' };
   if (step === 'install' && NETWORK.test(raw.join('\n')))
     return {
       kind: 'skipped',
