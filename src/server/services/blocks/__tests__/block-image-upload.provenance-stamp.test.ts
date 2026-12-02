@@ -26,7 +26,14 @@ const h = vi.hoisted(() => ({ storedBytes: Buffer.alloc(0) }));
 vi.mock('~/server/services/blocks/measure-uploaded-image', async (importOriginal) => ({
   ...(await importOriginal<typeof MeasureUploadedImage>()),
   measureUploadedImageWithBytes: vi.fn(async () => ({
-    measured: { width: 800, height: 450, mimeType: 'image/png', sizeBytes: 4321, etag: null },
+    measured: {
+      width: 800,
+      height: 450,
+      mimeType: 'image/png',
+      sizeBytes: 4321,
+      animated: false,
+      etag: null,
+    },
     bytes: h.storedBytes,
   })),
 }));

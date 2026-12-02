@@ -232,6 +232,13 @@ const GATE_LEDGER: Record<string, string> = {
     'deliberately rather than re-decided. The OWNER-BANNED refusal applies to owner and ' +
     'editor only; moderators keep access to a banned publisher app by design, because ' +
     'reviewing what a banned publisher shipped is the job.',
+  'src/server/services/blocks/page-run-visibility.service.ts':
+    'THE LISTING-LEVEL RUN GATE (pageAppRunVisibleTo), shared by the /apps/run SSR and the ' +
+    'page-token mint. It asks resolveAppAccess only after the viewer floor has refused a ' +
+    'restricted level, so the app OWNER and an ACCEPTED collaborator can run their own ' +
+    'private, moderators-only or testers-only app, the same audience blocks.getAppDetail ' +
+    'admits. It grants RUN of an already-APPROVED block only (both callers resolve ' +
+    'approved-only first), so it widens nothing the private-run predicate decides.',
   'src/server/services/blocks/offsite-moderation.service.ts':
     'loadOwnedListingInTx (unpublish/republish own listing) and ' +
     'listMyListingModerationEvents are NOT widened: unpublishing a live listing and ' +

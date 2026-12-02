@@ -292,6 +292,8 @@ export type EventPageCopy = {
   // (a still frame) for those who turned autoplay off.
   prizeBadge?: Record<string, { animated: string; static: string }>;
   faq?: { question: string; answer: string }[];
+  // A feedback survey the ended hero links to, opened in a new tab.
+  survey?: { text: string; cta: string; href: string };
 };
 
 // The strip this event shows in the nav announcement slot while the viewer can play it (see

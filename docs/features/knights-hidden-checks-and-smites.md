@@ -83,8 +83,10 @@ ordinary vote in every way a player can see.
   thresholds, counting only answers since the check entered the pool (`knights_skill_checks_retired_total{reason="failures"}`).
   A check whose answers were already graded at another level is never moved into the mod-confirmed pool.
   A check still pending when its reference is retired (by this rule or by hand) is graded `inconclusive`: no pay, no penalty.
-- A wrong answer can cost the player a warning or a smite, decided when the check is graded: the first failure (a `warning`
-  or `smite` consequence, never `close`) in `failureWindowHours` is a warning, each later one (or a severe under-rating) a smite, one check at a time. It is stored on the
+- A wrong answer can cost the player a warning or a smite, decided when the check is graded: the first failure (a `warning`,
+  `smite` or `shielded` consequence, never `close`) in `failureWindowHours` is a warning, each later one (or a severe under-rating) a smite, one check at a time,
+  unless the player holds a shield: then no smite is written, one shield is spent (`spendShield`) and the vote is stored as
+  `shielded`, which still counts as an earlier failure. A `shielded` or `close` notice is calm (`isCalmNotice` in `lib/chrome.ts`). It is stored on the
   vote (`consequence`) and shown as a notice that the player dismisses (only a notice from the current career, since `startAt`; a
   career reset leaves the old one behind) (`readHiddenNotices`, `dismissHiddenNotices`). There is one notice per check, newest
   first (at most 5), with the image's thumbnail (when still servable), the answer given and the answer the check wanted; reading

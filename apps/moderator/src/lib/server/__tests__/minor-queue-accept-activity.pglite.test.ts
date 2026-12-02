@@ -1,3 +1,4 @@
+import { TEXT_SCAN_HOLD_TABLE_SQL } from '../../../test/held-image-tables';
 import type { PGlite } from '@electric-sql/pglite';
 import { freshPglite } from '../../../test/pglite';
 import { Kysely } from 'kysely';
@@ -43,6 +44,7 @@ CREATE TYPE "EntityType" AS ENUM ('Image', 'Post', 'Model');
 CREATE TYPE "AppealStatus" AS ENUM ('Pending', 'Approved', 'Rejected');
 CREATE TABLE "User" ("id" INTEGER PRIMARY KEY, "deletedAt" TIMESTAMP(3));
 CREATE DOMAIN "ImageIngestionStatus" AS TEXT;
+${TEXT_SCAN_HOLD_TABLE_SQL}
 CREATE TABLE "Image" (
   "id" INTEGER PRIMARY KEY,
   "needsReview" TEXT,
@@ -56,7 +58,8 @@ CREATE TABLE "Image" (
   "poi" BOOLEAN NOT NULL DEFAULT FALSE,
   "scannedAt" TIMESTAMP(3),
   "nsfwLevel" INTEGER NOT NULL DEFAULT 0,
-  "nsfwLevelLocked" BOOLEAN NOT NULL DEFAULT FALSE
+  "nsfwLevelLocked" BOOLEAN NOT NULL DEFAULT FALSE,
+  type TEXT NOT NULL DEFAULT 'image'
 );
 CREATE TABLE "ImageTagForReview" ("imageId" INTEGER, "tagId" INTEGER);
 CREATE TABLE "JobQueue" ("type" TEXT, "entityType" TEXT, "entityId" INTEGER, "data" JSONB,

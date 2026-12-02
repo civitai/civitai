@@ -53,7 +53,7 @@ src/
     clients/
       redis.ts           getRedis / getSysRedis (lazy, memoized)
       db.ts              getDb (lazy dynamic import behind DATABASE_URL guard)
-      orchestrator.ts    createOrchestratorClient / getInternalOrchestratorClient
+      orchestrator.ts    createOrchestratorClient
   __tests__/
     health.test.ts       /health 200, /metrics served + XFF-guarded 404
     ping.test.ts         ping rejects unauthenticated (401), returns userId for a valid token (mocked verifier)

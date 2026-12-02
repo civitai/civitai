@@ -50,7 +50,7 @@ import type { UserMeta } from '~/server/schema/user.schema';
 import { getUserBanDetails } from '~/utils/user-helpers';
 import { publicMemorial } from '~/server/services/memorial.service';
 import { sanitizeProvenance } from '~/server/services/orchestrator/remix-provenance';
-import { pickClientImageColumns } from '~/server/utils/image-columns';
+import { pickClientStillImageColumns } from '~/server/utils/image-columns';
 import {
   assertClientImageUrlsUsable,
   assertClientKeysIssuedToCaller,
@@ -757,7 +757,7 @@ export const updateUserProfile = async ({
             connectOrCreate: {
               where: { id: image.id ?? -1 },
               create: {
-                ...pickClientImageColumns(image),
+                ...pickClientStillImageColumns(image),
                 meta:
                   (sanitizeProvenance(image?.meta as Record<string, unknown> | null | undefined) as
                     | Prisma.JsonObject

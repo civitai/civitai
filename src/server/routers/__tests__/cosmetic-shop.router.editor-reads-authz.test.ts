@@ -54,7 +54,10 @@ vi.mock('~/server/services/cosmetic-shop.service', () => ({
   deleteCosmeticShopItem: vi.fn(),
   deleteCosmeticShopSection: vi.fn(),
 }));
-vi.mock('~/server/utils/server-domain', () => ({ isHostForColor: () => false }));
+vi.mock('~/server/utils/server-domain', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  isHostForColor: () => false,
+}));
 
 import { cosmeticShopRouter } from '../cosmetic-shop.router';
 import { TokenScope } from '~/shared/constants/token-scope.constants';

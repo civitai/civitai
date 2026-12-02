@@ -33,12 +33,22 @@ const token = await source.token();
 const res = await source.call((token) => fetch(url, { headers: { Authorization: `Bearer ${token}` } }));
 ```
 
-Tokens are cached in redis and shared by every pod (while the cache is unreachable, each pod mints its
-own). A cached token is refreshed once it is 5 minutes old and is never handed out past 10, so it always
-has time left; that budget assumes the hub's 15-minute lifetime. `call` re-mints once and resends when the
-resource answers 401, so prefer it wherever the request is yours to send; use `token` only where a client
-library sets the header. A hub refusal throws `ServiceTokenError` with the HTTP `status`.
+The site's own orchestrator credential is one such caller: `getSystemOrchestratorToken`
+(`src/server/services/orchestrator/system-token.ts`) sends a hub token for the orchestration resource when
+`ORCHESTRATOR_CLIENT_ID` and `ORCHESTRATOR_CLIENT_SECRET` are set, and the static `ORCHESTRATOR_ACCESS_TOKEN`
+otherwise. Make those calls with `internalOrchestratorClient` (the wrappers take it as `client`), or
+`systemOrchestratorFetch` for a raw request; both invalidate the token on a 401.
 
-Another TypeScript app mints with `mintServiceToken` from `@civitai/auth`, which the helper wraps, and
-stops using a token well before it expires. Go can't import either: `apps/app-index-go/internal/token` is
+The token is cached in redis and shared by every pod: refreshed once it is 5 minutes old and never handed
+out past 10, a budget that assumes the hub's 15-minute lifetime. Only a minted token is cached; a failed
+mint caches nothing. When the resource answers 401, call `invalidate()` and the next `token()` mints a
+fresh one; `call` re-mints and resends itself, so prefer it wherever the request is yours to send. A hub refusal throws `ServiceTokenError` with the HTTP `status`.
+
+Another TypeScript app uses `createServiceTokenSource` from `@civitai/auth`: the same refresh rules, cached
+in the process instead of redis, with `invalidate()` for a 401 (at most one replacement mint per 30 s). Both
+helpers wrap `mintServiceToken`. For an app's own orchestrator calls, `systemOrchestratorCredential(env)`
+picks the hub token or the classical key from the same env vars as the main app (classical in
+`ORCHESTRATOR_MODE=dev`); `serviceTokenFetch` sends with it (apps/moderator). apps/auth also uses the
+credential.
+Go can't import either: `apps/app-index-go/internal/token` is
 its token source, and `apps/app-data-go/internal/token` started as a copy of it.

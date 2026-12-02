@@ -105,6 +105,7 @@ import type {
   TechniqueType,
   AppealStatus,
   AppealCategory,
+  TrackLyricsSource,
   AuctionType,
   ModerationRuleAction,
   ChangelogType,
@@ -2794,6 +2795,10 @@ export type CommentV3 = {
   pinnedAt: Timestamp | null;
   reactionCount: Generated<number>;
   legacyV1Id: number | null;
+  /**
+   * Server-built only. A song's timed comment holds `{ timestampSec }`.
+   */
+  metadata: unknown | null;
 };
 export type CommentV3Reaction = {
   id: Generated<number>;
@@ -4383,6 +4388,11 @@ export type ModActivity = {
    * Whether that batch was declared suspect at mint. NULL on every other row.
    */
   declaredSuspect: boolean | null;
+  /**
+   * What the action decided, per activity: `setNsfwLevel` stores `{ from, to }`, an Audio review Held
+   * decision `{ decision, flag, songId, coverId }`. NULL on rows written before it and on every other activity.
+   */
+  details: unknown | null;
 };
 export type Model = {
   id: Generated<number>;
@@ -5857,6 +5867,11 @@ export type ScanLabelClaim = {
    * Set when the moderator skipped the card or it was dropped from their queue; it never comes back to them.
    */
   releasedAt: Timestamp | null;
+  /**
+   * Why it was released: 'skip' or 'media-error' (the moderator), 'image-missing' or 'withheld' (the
+   * server). Null on claims released before the column existed.
+   */
+  releaseReason: string | null;
 };
 export type ScanLabelCopyObject = {
   key: string;
@@ -6790,6 +6805,29 @@ export type Tool = {
   metadata: Generated<unknown>;
   alias: string | null;
 };
+export type Track = {
+  imageId: number;
+  /**
+   * The song's cover: its owner's own image, outside any post.
+   */
+  coverImageId: number | null;
+  /**
+   * One of `SONG_GENRES` (src/shared/constants/song-genres.ts), checked in code.
+   */
+  genre: string | null;
+};
+export type TrackLyrics = {
+  imageId: number;
+  text: string;
+  /**
+   * `[{ t, text }]`: `t` is the line's offset in milliseconds, or null until a timed source exists.
+   */
+  lines: unknown;
+  source: TrackLyricsSource;
+  language: string | null;
+  createdAt: Generated<Timestamp>;
+  updatedAt: Timestamp;
+};
 export type TrustedSpokeDomain = {
   id: Generated<number>;
   domain: string;
@@ -7682,6 +7720,8 @@ export type DB = {
   TextScanPrompt: TextScanPrompt;
   TipConnection: TipConnection;
   Tool: Tool;
+  Track: Track;
+  TrackLyrics: TrackLyrics;
   TrustedSpokeDomain: TrustedSpokeDomain;
   User: User;
   UserAnnouncementMute: UserAnnouncementMute;

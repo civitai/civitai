@@ -69,6 +69,7 @@
     startInEdit = false,
     flowLabelMode = 'tag',
     datasetLabeled = false,
+    name = $bindable(''),
   }: {
     onContinue: (sel: Selection) => void;
     prices: Record<string, number>;
@@ -82,6 +83,8 @@
     startInEdit?: boolean;
     flowLabelMode?: LabelType;
     datasetLabeled?: boolean;
+    /** The LoRA's name — asked first so a character can be named up front; Review shows it again. */
+    name?: string;
   } = $props();
 
   // Derived so the seed and lists reflect the prop rather than a captured snapshot.
@@ -551,6 +554,15 @@
         </p>
       {/if}
     </div>
+
+    <civitai-text-input
+      class="max-w-md"
+      label="Name your LoRA"
+      description="Optional — leave blank to use your trigger word. You can change it on Review."
+      placeholder="e.g. the character's name"
+      value={name}
+      oninput={(e: Event) => (name = (e.currentTarget as CivitaiTextInput).value)}
+    ></civitai-text-input>
 
     <!-- Media + Type gate everything below (media always resets the model; type does until the user
          picks one), so they stay labeled rows rather than a dropdown. -->

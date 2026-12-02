@@ -56,6 +56,8 @@ vi.mock('~/server/utils/endpoint-helpers', () => ({
 vi.mock('~/server/db/db-lag-helpers', () => ({ preventModelVersionLag: vi.fn() }));
 vi.mock('~/server/redis/caches', () => ({ dataForModelsCache: { refresh: vi.fn() } }));
 vi.mock('~/server/redis/client', () => ({
+  redis: {},
+  REDIS_KEYS: { CACHES: {} },
   REDIS_SYS_KEYS: { TRAINING: {} },
   sysRedis: {},
   withSysReadDeadline: vi.fn((fn: () => unknown) => fn()),

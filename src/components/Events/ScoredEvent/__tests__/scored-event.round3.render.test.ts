@@ -202,7 +202,7 @@ describe('Your hats cards', () => {
     const move = [...card.querySelectorAll('button')].find((b) => b.textContent === 'Move')!;
     const picture = card.querySelector('[data-testid="thumb"]')!.parentElement!;
     expect(picture.contains(move)).toBe(true);
-    expect(move.className).toContain('absolute');
+    expect(move.closest('.absolute')).not.toBeNull();
     // No line saying what it's on: the picture shows it (2026-10-09).
     expect(card.textContent).toContain('Party Cap - Blue');
     expect(card.textContent).not.toMatch(/\bOn\b|Not on anything/);
@@ -220,20 +220,18 @@ describe('Your hats cards', () => {
 
   // Decided in #5626: hats are kept after the event, so they can still be moved and
   // placed; only buying another is gone.
-  it('still offers Move and Place it once the event has ended, but not another hat', () => {
+  it('still offers Move, Place it and Remove once the event has ended, but not another hat', () => {
     const el = cards([hat({ placedOn: placed }), hat({ cosmeticId: 32 })], true);
     expect(el.querySelectorAll('[data-testid="my-hat"]')).toHaveLength(2);
-    expect([...el.querySelectorAll('button')].map((b) => b.textContent)).toEqual([
-      'Move',
-      'Place it',
-    ]);
+    expect(
+      [...el.querySelectorAll('button')].map((b) => b.textContent || b.getAttribute('aria-label'))
+    ).toEqual(['Remove all hats', 'Move', 'Remove Party Cap - Blue', 'Place it']);
     expect(el.querySelector('[data-testid="get-another-hat"]')).toBeNull();
   });
 
   it('keeps the move cooldown once the event has ended', () => {
     const el = cards([hat({ placedOn: placed, moveCooldownLeftMs: 5 * 60 * 1000 })], true);
-    const move = el.querySelector<HTMLButtonElement>('button')!;
-    expect(move.textContent).toBe('Move');
+    const move = [...el.querySelectorAll('button')].find((b) => b.textContent === 'Move')!;
     expect(move.disabled).toBe(true);
     expect(el.textContent).toContain('Can move in 5 min');
   });

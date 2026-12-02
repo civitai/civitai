@@ -1,8 +1,11 @@
-import { isProd } from '~/env/other';
 import { env } from '~/env/server';
+import {
+  isSystemOrchestratorConfigured,
+  systemOrchestratorFetch,
+} from '~/server/services/orchestrator/system-token';
+import { isProd } from '~/env/other';
 import { extractUsage, type SimpleMessage, type TokenUsage } from '~/server/services/ai/openrouter';
 import { describeProviderError } from '~/server/services/ai/provider-error';
-import { outboundFetch } from '~/server/utils/fetch-timeout';
 
 export type { SimpleMessage } from '~/server/services/ai/openrouter';
 
@@ -105,9 +108,7 @@ export type CivitaiLLM = {
   ) => Promise<{ content: T; usage: TokenUsage }>;
 };
 
-function createCivitaiLLM(endpoint: string, token: string): CivitaiLLM {
-  const url = `${endpoint.replace(/\/+$/, '')}/v1/chat/completions`;
-
+function createCivitaiLLM(): CivitaiLLM {
   const getJsonCompletionWithUsage = async <T>({
     model,
     messages,
@@ -146,13 +147,10 @@ function createCivitaiLLM(endpoint: string, token: string): CivitaiLLM {
       });
     }
 
-    const res = await outboundFetch(url, {
+    const res = await systemOrchestratorFetch('/v1/chat/completions', {
       timeoutMs: 180_000,
       method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
 
@@ -227,16 +225,15 @@ function createCivitaiLLM(endpoint: string, token: string): CivitaiLLM {
 
 export let civitaiLLM: CivitaiLLM | undefined;
 const endpoint = env.ORCHESTRATOR_ENDPOINT;
-const token = env.ORCHESTRATOR_ACCESS_TOKEN;
-if (endpoint && token) {
+if (endpoint && isSystemOrchestratorConfigured()) {
   if (isProd) {
-    civitaiLLM = createCivitaiLLM(endpoint, token);
+    civitaiLLM = createCivitaiLLM();
   } else {
-    if (!global.globalCivitaiLLM) global.globalCivitaiLLM = createCivitaiLLM(endpoint, token);
+    if (!global.globalCivitaiLLM) global.globalCivitaiLLM = createCivitaiLLM();
     civitaiLLM = global.globalCivitaiLLM;
   }
 } else {
   console.warn(
-    '[civitai-llm] ORCHESTRATOR_ENDPOINT and/or ORCHESTRATOR_ACCESS_TOKEN missing — calls to urn:air:* models will throw "Civitai LLM not connected".'
+    '[civitai-llm] ORCHESTRATOR_ENDPOINT or the system orchestrator credential missing — calls to urn:air:* models will throw "Civitai LLM not connected".'
   );
 }

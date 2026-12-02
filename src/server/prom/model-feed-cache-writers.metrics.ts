@@ -23,6 +23,8 @@ export const MODEL_FEED_CACHE_WRITE_KEYS = [
   'personal-hot-lead-candidates',
   'new-creators:new_creators',
   'new-creators:new_creators-red',
+  'new-creators:images-new',
+  'new-creators:images-new-red',
 ] as const;
 export type ModelFeedCacheWriteKey = (typeof MODEL_FEED_CACHE_WRITE_KEYS)[number];
 

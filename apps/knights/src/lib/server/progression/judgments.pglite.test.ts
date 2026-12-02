@@ -331,6 +331,22 @@ describe('listJudgments', () => {
       });
     });
 
+    it('marks a failed skill check whose smite a shield blocked, outside the Smites filter', async () => {
+      await seedImage(pg, 42);
+      await pg.exec(
+        `INSERT INTO "KnightsReferenceImage" ("id","imageId","pool","answer","source","questionKey")
+         VALUES (9,42,'hiddenCheck','8','harvested','knights.image.nsfwLevel')`
+      );
+      await pg.exec(
+        `INSERT INTO "KnightsVote" ("itemId","playerId","createdAt","questionKey","imageId","stage","answer","weight","gold","xp","verdict","settledAt","consequence") VALUES
+         (-9,1,'2026-12-15T10:00:00Z','knights.image.nsfwLevel',42,'Knight','1',1,0,0,'failed',now(),'shielded')`
+      );
+
+      const all = (await listJudgments(db, 1, { page: 1 })).judgments;
+      expect(all).toMatchObject([{ shielded: true, smite: false, status: 'wrong' }]);
+      expect((await listJudgments(db, 1, { page: 1, filter: 'smites' })).judgments).toEqual([]);
+    });
+
     it('names the level a moderator ruled on a closed item', async () => {
       const id = await judge(13, new Date('2026-12-15T09:00:00Z'));
       await pg.exec(

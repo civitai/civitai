@@ -45,6 +45,7 @@ import {
   setShowcaseHat,
 } from '~/server/services/event.service';
 import { getNavBanners } from '~/server/services/nav-banner.service';
+import { unequipEventHats } from '~/server/services/cosmetic.service';
 import { middleware, protectedProcedure, publicProcedure, router } from '~/server/trpc';
 import { throwNotFoundError } from '~/server/utils/errorHandling';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
@@ -201,6 +202,11 @@ export const eventRouter = router({
     .query(({ ctx, input }) =>
       getMyEventHats({ user: eventUserOf(ctx), asOwner: isSessionOrFullUserKey(ctx), ...input })
     ),
+  removeMyHats: protectedProcedure
+    .meta({ requiredScope: TokenScope.CollectionsWrite })
+    .input(eventSchema)
+    .use(rateLimit({ limit: 10, period: 60 }))
+    .mutation(({ ctx, input }) => unequipEventHats({ userId: ctx.user.id, event: input.event })),
   getMyHatPlacementStats: protectedProcedure
     .meta({ requiredScope: TokenScope.MediaRead })
     .input(eventSchema)

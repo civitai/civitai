@@ -1,3 +1,4 @@
+import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
 import { TRPCError } from '@trpc/server';
 import type { CustomComfyStep, Workflow } from '@civitai/orchestration-client';
 import type { Kysely } from 'kysely';
@@ -20,7 +21,6 @@ import {
   TERMINAL_SNAPSHOT_STATUSES,
 } from '~/server/services/blocks/workflow.service';
 import { isWorkflowOwnedBy } from '~/server/services/orchestrator/assert-workflow-owner';
-import { systemOrchestratorToken } from '~/server/services/orchestrator/system-token';
 import { cancelWorkflow, getWorkflow } from '~/server/services/orchestrator/workflows';
 
 // The recipe runner's ledger jobs. Runner tokens cannot poll, and a runner submit writes no settle
@@ -53,14 +53,14 @@ export interface RunnerReconcileDeps {
 const liveDeps: RunnerReconcileDeps = {
   getWorkflow: async (workflowId) => {
     try {
-      return await getWorkflow({ token: systemOrchestratorToken(), path: { workflowId } });
+      return await getWorkflow({ client: internalOrchestratorClient, path: { workflowId } });
     } catch (error) {
       if (error instanceof TRPCError && error.code === 'NOT_FOUND') return null;
       throw error;
     }
   },
-  cancelWorkflow: (workflowId) =>
-    cancelWorkflow({ workflowId, token: systemOrchestratorToken(), throwOnError: true }),
+  cancelWorkflow: async (workflowId) =>
+    cancelWorkflow({ workflowId, client: internalOrchestratorClient, throwOnError: true }),
   markWorkflowStatus: async (workflowId, status) => {
     const { updateBlockWorkflowStatus } = await import(
       '~/server/services/blocks/block-workflows.service'

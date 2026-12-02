@@ -47,6 +47,7 @@ this table, not the nearby example.
 | Moderator REST route    | `defineModeratorEndpoint` (`utils/moderator-endpoint.ts`); the file goes in `src/server/api-routes/mod/`, then `pnpm run generate:api-routes` (`docs/dev/api-routes.md`) | `ModEndpoint`                                                                                    |
 | Client IP               | `resolveClientIp` (`utils/client-ip.ts`)                                                                                                                          | parsing forwarding headers yourself                                                              |
 | Auth-hub service token  | `hubServiceToken` (`auth/hub-service-token.ts`; `docs/auth/service-clients.md`)                                                                                   | a hand-written `/api/auth/oauth/token` request or token cache                                    |
+| Orchestrator as site    | `internalOrchestratorClient` (pass it as `client`); `systemOrchestratorFetch` for a raw request (`services/orchestrator/system-token.ts`)                         | reading `ORCHESTRATOR_ACCESS_TOKEN` or building the `Bearer` header yourself                     |
 
 `feature-flags.service.ts` stays the client-exposed availability layer, and it is in the client bundle:
 never import `flipt/client` there as a value (it pulls `~/env/server` into the client build, which typecheck

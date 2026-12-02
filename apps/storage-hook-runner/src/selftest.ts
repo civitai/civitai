@@ -1,3 +1,5 @@
+import { readHostAllowanceMs } from './limits.ts';
+import type { ReadArgs, ReadOutput, ReadPage } from './read.ts';
 import type { RemixArgs, RemixOutput } from './remix.ts';
 import type { EvaluateArgs, EvaluateOutput } from './sandbox.ts';
 import type { HookResult } from './result.ts';
@@ -109,6 +111,77 @@ export async function runRemixSelfTest(
     try {
       const { results } = await evaluate({ source: t.source, image: REMIX_IMAGE, logs: t.logs });
       checks[t.name] = t.ok(results);
+    } catch {
+      checks[t.name] = false;
+    }
+  }
+  return { ok: Object.values(checks).every(Boolean), checks };
+}
+
+const READ_PAGE: ReadPage = {
+  collection: 'selftest',
+  app: { blockId: 'selftest' },
+  from: null,
+  viewer: { userId: null },
+  docs: ['a', 'b'].map((key, i) => ({
+    key,
+    body: { n: i },
+    version: 1,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    author: { kind: 'app' as const },
+  })),
+};
+
+/** As the route sizes it, from the page's JSON in place of the request's bytes. */
+const READ_HOST_ALLOWANCE_MS = readHostAllowanceMs(
+  READ_PAGE.docs.length,
+  JSON.stringify(READ_PAGE).length
+);
+
+type ReadSelfTest = {
+  name: string;
+  source: string;
+  timeoutMs: number;
+  ok: (r: ReadOutput) => boolean;
+};
+
+/** The read-mode self-test: a transform and a hide on one page, and a loop that faults the page. */
+export const READ_SELF_TESTS: ReadSelfTest[] = [
+  {
+    name: 'transform',
+    source:
+      'export default function read(d) { return d.body.n === 0 ? { body: { seen: d.key } } : { hide: true }; }',
+    timeoutMs: 50,
+    ok: ({ result }) =>
+      JSON.stringify(result) ===
+      '{"kind":"docs","docs":[{"key":"a","body":{"seen":"a"}},{"key":"b","hide":true}]}',
+  },
+  {
+    name: 'interrupt',
+    source: 'export default function read() { for (;;) {} }',
+    timeoutMs: 5,
+    ok: ({ result }) =>
+      result.kind === 'fault' &&
+      result.cause === 'timeout' &&
+      result.detail === 'interrupted at the deadline',
+  },
+];
+
+export async function runReadSelfTest(
+  evaluate: (args: ReadArgs) => Promise<ReadOutput>
+): Promise<SelfTestReport> {
+  const checks: Record<string, boolean> = {};
+  for (const t of READ_SELF_TESTS) {
+    try {
+      checks[t.name] = t.ok(
+        await evaluate({
+          source: t.source,
+          timeoutMs: t.timeoutMs,
+          page: READ_PAGE,
+          hostAllowanceMs: READ_HOST_ALLOWANCE_MS,
+        })
+      );
     } catch {
       checks[t.name] = false;
     }

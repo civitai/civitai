@@ -2701,10 +2701,6 @@ export const REDIS_SYS_KEYS = {
     // process per TTL for all of them; `:<version>:lock` elects that process. See
     // src/server/prom/ingestion-gauge-store.ts.
     IMAGE_INGESTION_GAUGES: 'system:image-ingestion-gauges',
-    // Sorted set of imageIds whose upload prompt scan had no verdict, scored by when to scan them
-    // again; `:attempts` is a hash of imageId -> the attempt that entry is. See
-    // src/server/services/upload-prompt-retry.service.ts.
-    UPLOAD_PROMPT_SCAN_RETRY: 'system:upload-prompt-scan-retry',
   },
   INDEX_UPDATES: {
     IMAGE_METRIC: 'index-updates:image-metric',
@@ -3402,6 +3398,8 @@ const REDIS_KEYS_UNPREFIXED = {
     PROVIDER_DOWNLOAD_TOKENS: 'packed:caches:provider-download-tokens',
     // `<prefix>:<userId>` — the account's standing ({ muted, banned, exists }). See account-standing.service.ts.
     ACCOUNT_STANDING: 'packed:caches:account-standing',
+    // The song ids with the most plays in the last 7 days, for /music's "Rising this week". See song-rising.service.ts.
+    RISING_SONGS: 'packed:caches:rising-songs',
     // `<prefix>:<blobId>` — an App Block media blob's scan verdict. See blobRatings.ts `readBlobState`.
     BLOCK_MEDIA_BLOB_STATE: 'packed:caches:block-media-blob-state',
     // `<prefix>:<blobId>` — set after a failed, timed-out or pending verdict read (see `BLOB_STATE_BACKOFF_SECONDS`).
@@ -3433,6 +3431,9 @@ const REDIS_KEYS_UNPREFIXED = {
     COSMETICS_OLD: 'packed:caches:cosmetics',
     COSMETICS: 'packed:caches:cosmetics2',
     PROFILE_PICTURES: 'packed:caches:profile-pictures:v4',
+    // `<prefix>:<folderId>` — a profile folder's item counts and card items, as visitors see them.
+    // See profile-folder-reads.service.ts.
+    PROFILE_FOLDER_SUMMARIES: 'packed:caches:profile-folder-level-summaries',
     IMAGES_FOR_MODEL_VERSION: 'packed:caches:images-for-model-version-2',
     VERSION_SHOWCASE: 'packed:caches:version-showcase',
     EDGE_CACHED: 'packed:caches:edge-cache',
@@ -3790,11 +3791,12 @@ const REDIS_KEYS_UNPREFIXED = {
   },
   FEED_GO: {
     /*
-      Use: the Training Data listing rule sets (trainingDataListingRulesId) of the Node builds now
-      answering the public model API, read by feed-go before it serves a body listing a Training
-      Data file (src/server/services/feed-go-training-data-rules.ts).
+      Use: the Training Data listing rule set (trainingDataListingRulesId) of the build running the
+      `training-data-rules-live-writer` job (its only writer, every minute), read by feed-go before
+      it serves a public model API body listing a Training Data file
+      (src/server/services/feed-go-training-data-rules.ts).
       Structure: hash, field = rule set id, value '1'; each field expires
-      FEED_GO_TRAINING_DATA_RULES_TTL_MS after its last write (HPEXPIRE), so the hash holds only the builds still answering.
+      FEED_GO_TRAINING_DATA_RULES_TTL_MS after its last write (HPEXPIRE), so the hash holds only the builds whose job still runs.
      */
     TRAINING_DATA_RULES_LIVE: 'feed-go:training-data-rules-live',
   },

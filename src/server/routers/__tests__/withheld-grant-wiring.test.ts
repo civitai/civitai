@@ -105,3 +105,24 @@ describe('tag.addTagVotes, through the router', () => {
     expect(dbMock.dbWrite.$executeRaw).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('tag.removeTagVotes, through the router', () => {
+  const remove = (csamReports: boolean) =>
+    createTagCaller(moderatorCtx(csamReports)).removeTagVotes({
+      type: 'image',
+      id: WITHHELD,
+      tags: [5],
+    });
+
+  it("refuses a moderator's removal on a withheld image without the grant, as FORBIDDEN", async () => {
+    await expect(remove(false)).rejects.toSatisfy(
+      (e) => e instanceof TRPCError && e.code === 'FORBIDDEN'
+    );
+    expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it('removes it with the grant', async () => {
+    await expect(remove(true)).resolves.toBeUndefined();
+    expect(dbMock.dbWrite.$executeRaw).toHaveBeenCalledTimes(1);
+  });
+});

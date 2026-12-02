@@ -9,19 +9,30 @@ import { Currency } from '~/shared/utils/prisma/enums';
 import { formatDate } from '~/utils/date-helpers';
 import { numberWithCommas } from '~/utils/number-helpers';
 
+export type BankableSum = {
+  snapshot: number;
+  earned: number;
+  bought: number;
+  paid: number;
+  banked: number;
+  shortfall: number;
+};
+
 export function BankableBuzzMeter({
   balance,
   bankableRemaining,
   capRemaining,
-  paidToOthers = 0,
+  sum,
+  boughtBankable = false,
   onOpenInfo,
 }: {
   balance: number;
   bankableRemaining: number;
   /** `null` when nothing can be banked at all: no active membership, or no cap. */
   capRemaining: number | null;
-  /** Buzz paid to other users since the cutover, already taken off `bankableRemaining`. */
-  paidToOthers?: number;
+  /** The terms of `bankableRemaining`, since the cutover. */
+  sum?: BankableSum;
+  boughtBankable?: boolean;
   onOpenInfo: () => void;
 }) {
   const { bankableNow, overCap, notBankable, limitedBy } = getBankableBreakdown({
@@ -51,7 +62,9 @@ export function BankableBuzzMeter({
       label: 'Not bankable',
       value: notBankable,
       color: 'gray.6',
-      description: `Generation compensation, rewards, bought Buzz, and Buzz matched by what you paid other users since ${cutover}. Spending on generation or training comes out of this part first. It is still yours to spend.`,
+      description: `Generation compensation, rewards${
+        boughtBankable ? '' : ', bought Buzz'
+      }, and Buzz matched by what you paid other users since ${cutover}. Spending on generation or training comes out of this part first. It is still yours to spend.`,
     },
   ].filter((segment) => segment.value > 0);
   const held = bankableNow + overCap + notBankable;
@@ -109,15 +122,13 @@ export function BankableBuzzMeter({
         </>
       )}
 
-      {paidToOthers > 0 && (
-        <p className="text-xs">
-          You&apos;ve paid other users{' '}
-          <span className="inline-flex items-center font-bold">
-            <CurrencyIcon currency={Currency.BUZZ} size={12} />
-            {numberWithCommas(paidToOthers)}
-          </span>{' '}
-          since {cutover}. That much is taken off your bankable Buzz, whichever Buzz you paid with.
-        </p>
+      {sum && (
+        <BankableSumTable
+          sum={sum}
+          remaining={bankableRemaining}
+          boughtBankable={boughtBankable}
+          cutover={cutover}
+        />
       )}
 
       <p className="text-xs">
@@ -140,6 +151,61 @@ export function BankableBuzzMeter({
           'None of your Buzz is bankable right now.'
         )}
       </p>
+    </div>
+  );
+}
+
+function BankableSumTable({
+  sum,
+  remaining,
+  boughtBankable,
+  cutover,
+}: {
+  sum: BankableSum;
+  remaining: number;
+  boughtBankable: boolean;
+  cutover: string;
+}) {
+  const rows = [
+    { label: `Held on ${cutover}`, sign: '', value: sum.snapshot },
+    { label: 'Earned', sign: '+', value: sum.earned },
+    ...(boughtBankable ? [{ label: 'Bought', sign: '+', value: sum.bought }] : []),
+    { label: 'Paid to other users', sign: '−', value: sum.paid },
+    { label: 'Banked, net of extractions', sign: '−', value: sum.banked },
+  ];
+
+  return (
+    <div className="flex flex-col gap-1">
+      <dl
+        className="flex flex-col gap-0.5 text-xs"
+        aria-label="How your bankable Buzz is worked out"
+      >
+        {rows.map((row) => (
+          <div key={row.label} className="flex items-center justify-between gap-2">
+            <dt>
+              {row.sign && <span className="inline-block w-3">{row.sign}</span>}
+              {row.label}
+            </dt>
+            <dd className="tabular-nums">{numberWithCommas(row.value)}</dd>
+          </div>
+        ))}
+        <div className="flex items-center justify-between gap-2 border-t border-gray-3 pt-0.5 font-semibold dark:border-dark-4">
+          <dt>{sum.shortfall > 0 ? 'Shortfall to refill' : 'Bankable before your cap'}</dt>
+          <dd className="tabular-nums">
+            {numberWithCommas(sum.shortfall > 0 ? sum.shortfall : remaining)}
+          </dd>
+        </div>
+      </dl>
+      {sum.shortfall > 0 && (
+        <p className="text-xs">
+          Your next{' '}
+          <span className="inline-flex items-center font-bold">
+            <CurrencyIcon currency={Currency.BUZZ} size={12} />
+            {numberWithCommas(sum.shortfall)}
+          </span>{' '}
+          of bankable earnings refill this before any Buzz becomes bankable.
+        </p>
+      )}
     </div>
   );
 }

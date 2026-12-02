@@ -3,8 +3,8 @@ import {
   IconApps,
   IconBuildingStore,
   IconCode,
-  IconCurrencyDollar,
   IconGavel,
+  IconLayoutDashboard,
   IconMail,
   IconPlugConnected,
 } from '@tabler/icons-react';
@@ -64,7 +64,7 @@ export type AppsNavSummary = {
    * orphaned submission has.
    */
   hasSubmissions: boolean;
-  /** ≥1 owned app in the `approved` state → show "Revenue". */
+  /** ≥1 owned app in the `approved` state → show "Dashboard". */
   hasApprovedApps: boolean;
   /** app reviewer (mod) → show "Review". */
   isReviewer: boolean;
@@ -227,7 +227,7 @@ export type AppsSection = {
  *     row in the table becomes unconditionally visible.
  *   • `__tests__/appsBuildAccess.test.ts` and `__tests__/appsBuildGateCallSites.test.ts`
  *     cover the Build row behaviourally and structurally.
- * ⚠️ Invites, Revenue and Review are in NEITHER node-tier set. Their only per-row
+ * ⚠️ Invites, Dashboard and Review are in NEITHER node-tier set. Their only per-row
  * behavioural pin is `AppsRailNav.browser.test.tsx`, in the browser tier
  * (`Component tests`).
  * If one gains a flag term, add it to `appsSectionRowsMatchPageGates.test.ts` rather
@@ -339,7 +339,7 @@ export const appsSections: AppsSection[] = [
    * id as the target, nothing requires the invitee to be an author, so
    * `hasPendingInvites` goes true for a non-author whenever an owner invites them.
    *
-   * (The `Revenue` entry below deliberately does NOT do this — see its own comment. That
+   * (The `Dashboard` entry below deliberately does NOT do this — see its own comment. That
    * is a recorded decision about an OWNERSHIP affordance, not an oversight.)
    */
   {
@@ -358,8 +358,13 @@ export const appsSections: AppsSection[] = [
     // isn't a mod sees the entry but the page enforces access — don't "fix" this
     // by aligning them; the entry is an ownership affordance, the page is the
     // access boundary. (Pre-GA, ownership ⊆ mod, so both resolve the same.)
-    label: 'Revenue',
-    icon: IconCurrencyDollar,
+    //
+    // LABELLED "Dashboard", NOT "Revenue": the page holds both the Revenue and the
+    // Analytics tab, and a free app has analytics but no earnings, so a "Revenue" entry
+    // hid the analytics of every free app behind a money label. The id and path stay
+    // `revenue` so existing `/apps/revenue` links keep working.
+    label: 'Dashboard',
+    icon: IconLayoutDashboard,
     group: 'yours',
     visible: (s) => s.hasApprovedApps,
   },

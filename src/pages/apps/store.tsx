@@ -7,6 +7,8 @@ import { Meta } from '~/components/Meta/Meta';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { hasAppsStoreAccess } from '~/shared/utils/app-blocks-access';
+import { AppsStoreFeedFilters } from '~/components/Apps/AppsStoreFeedFilters';
+import { SubNav2 } from '~/components/AppLayout/SubNav';
 
 /**
  * `/apps/store` — the marketplace, "where you go to get new apps". It was `/apps` until the
@@ -81,3 +83,5 @@ export default function AppsStorePage() {
     </>
   );
 }
+
+AppsStorePage.subNav = <SubNav2 filters={<AppsStoreFeedFilters ml="auto" />} />;

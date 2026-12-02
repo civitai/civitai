@@ -32,6 +32,7 @@ import {
 import { getBrowsingSettingAddons } from '~/server/services/system-cache';
 import { getAllHiddenForUser } from '~/server/services/user-preferences.service';
 import { resolveBrowsingSettingsAddons } from '~/shared/constants/browsing-settings-addons';
+import { canonicalHashFileArgs } from '~/server/utils/canonical-hash-file';
 import { Flags } from '~/shared/utils/flags';
 import type { SessionUser } from '~/types/session';
 
@@ -205,6 +206,21 @@ export async function searchSemanticModels({
     ? undefined
     : new Set(hidden.hiddenModels.filter((x) => x.hidden).map((x) => x.id));
 
+  // A hash lands on one model: the first holder, in by-hash order, the viewer can see. Only when
+  // none is visible does it fall through to the search by meaning.
+  if (!cursor) {
+    const hashIds = await modelIdsByFileHash(query);
+    const visible = hashIds.length
+      ? (await hydrate(hashIds)).filter((m) => !excluded?.has(m.id))
+      : [];
+    const first = hashIds.map((id) => visible.find((m) => m.id === id)).find(Boolean);
+    if (first)
+      return audit.done(
+        { items: [first], nextCursor: undefined, correctedQuery: undefined },
+        browsingLevel
+      );
+  }
+
   const page = searchSort
     ? await (async () => {
         const pool = await topCandidates(search.candidates, excluded);
@@ -234,6 +250,22 @@ export async function searchSemanticModels({
       async () => search.state.first ?? { ids: [] }
     );
   return audit.done({ ...page, correctedQuery: search.state.correctedQuery }, browsingLevel);
+}
+
+/** Hex widths of the stored ModelHashTypes (8, 10, 12, 64). Verbatim 0x-prefixed SSHS_12 values are not matched. */
+const FILE_HASH = /^(?:[0-9a-f]{8}|[0-9a-f]{10}|[0-9a-f]{12}|[0-9a-f]{64})$/i;
+const MAX_HASH_FILES = 20;
+
+/** The models holding this hash's files, canonical first. */
+async function modelIdsByFileHash(query: string) {
+  const hash = query.trim();
+  if (!FILE_HASH.test(hash)) return [];
+  const files = await dbRead.modelFile.findMany({
+    ...canonicalHashFileArgs(hash),
+    select: { modelVersion: { select: { modelId: true } } },
+    take: MAX_HASH_FILES,
+  });
+  return [...new Set(files.map((f) => f.modelVersion.modelId))];
 }
 
 /**

@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,6 +24,7 @@ import (
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/feedsvc"
 	"github.com/civitai/civitai/apps/feed-go/internal/hydrate"
+	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 	"github.com/civitai/civitai/apps/feed-go/internal/tracing"
 )
@@ -35,6 +38,8 @@ import (
 // creator, post and tag scopes.
 type InfiniteInput struct {
 	Input
+	// MetaSelect is `include` holding 'metaSelect' (InfinitePorts.MetaSelect): each image's meta read.
+	MetaSelect bool
 	// UserID is the creator scope (`userId`); 0 = none.
 	UserID int
 	// Username is the creator scope by name (`username`, usernameSchema); resolved to an id when
@@ -99,6 +104,27 @@ type InfiniteInput struct {
 	// viewer switched off for the session, a subtraction from what HubID resolves to. Entries whose
 	// targetId is past int4 are dropped: no source row can carry one, so they subtract nothing.
 	HubExcludedSources []HubSourceRef
+	// NotPublished and Scheduled are `notPublished` / `scheduled` (z.coerce.boolean: any JS-truthy
+	// value is true; read only with InfinitePorts.NotPublished / .Scheduled, otherwise a truthy value
+	// falls back as `input-<key>`): the unpublished view (`p."publishedAt" IS NULL`, for a moderator or
+	// the creator's own scope) or the viewer's own scheduled posts beside the published feed, and on the
+	// feed path the mapper's `visibility`. Either makes the answer viewer-scoped.
+	NotPublished bool
+	Scheduled    bool
+	// JumpTo is `jumpTo` (jumpToMonthSchema, a `YYYY-MM` month; read only with InfinitePorts.JumpTo,
+	// otherwise a non-empty value falls back as `input-jumpTo`): with a creator and a chronological sort,
+	// where the feed starts (resolveJumpTo).
+	JumpTo string
+	// IncludeBaseModel is `includeBaseModel: true` (z.boolean(); read only with
+	// InfinitePorts.IncludeBaseModel): each image's `modelVersionIds`, `modelVersionIdsManual` and
+	// `baseModel` read from imageResourcesCache.
+	IncludeBaseModel bool
+	// Hidden is `hidden: true` (z.boolean(); read only with InfinitePorts.Hidden): only the images the
+	// signed-in viewer hid (their Hide engagements), always the Postgres path (requiresImageDbPath).
+	Hidden bool
+	// ImageID is `imageId` (z.number(), an int4 integer; 0 = none, Node's falsy check; read only with
+	// InfinitePorts.ImageID): one image by id, always the Postgres path, held by its own post's model.
+	ImageID int
 }
 
 // InfinitePorts are image.getInfinite's input shapes and fallback reasons ported behind their own
@@ -143,6 +169,40 @@ type InfinitePorts struct {
 	// read is granted only by the viewer's contributor row holding VIEW is answered with the page any
 	// reader gets (collectionReadable). Off, it is the `collection-contributor` fallback.
 	CollectionContributor bool
+	// MetaSelect is FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT: an `include` holding 'metaSelect' is
+	// answered with each image's `meta` as getAllImagesUncaptured sets it (imageMetaCache.fetch's
+	// value, `imageMetas[id] ?? null`). Off, it is the `input-include` fallback.
+	MetaSelect bool
+	// NotPublished is FEED_GO_INFINITE_SERVE_INPUT_NOT_PUBLISHED: compute a request with a truthy
+	// `notPublished`. Off, it is the `input-notPublished` fallback.
+	NotPublished bool
+	// Scheduled is FEED_GO_INFINITE_SERVE_INPUT_SCHEDULED: compute a request with a truthy `scheduled`.
+	// Off, it is the `input-scheduled` fallback.
+	Scheduled bool
+	// JumpTo is FEED_GO_INFINITE_SERVE_INPUT_JUMP_TO: compute a request with `jumpTo`. Off, it is the
+	// `input-jumpTo` fallback.
+	JumpTo bool
+	// IncludeBaseModel is FEED_GO_INFINITE_SERVE_INPUT_INCLUDE_BASE_MODEL: compute a request with
+	// `includeBaseModel: true`. Off, it is the `input-includeBaseModel` fallback.
+	IncludeBaseModel bool
+	// Hidden is FEED_GO_INFINITE_SERVE_INPUT_HIDDEN: compute a request with `hidden: true` for a
+	// signed-in viewer. Off, it is the `input-hidden` fallback.
+	Hidden bool
+	// ImageID is FEED_GO_INFINITE_SERVE_INPUT_IMAGE_ID: compute a request with `imageId`. Off, it is
+	// the `input-imageId` fallback.
+	ImageID bool
+	// UnknownKey is FEED_GO_INFINITE_SERVE_INPUT_UNKNOWN_KEY: the keys outside getInfiniteImagesSchema
+	// production sends (strippedUnknownKeys) are read as absent, as zod strips them. Off, and for any
+	// other key outside the schema, it is the `input-unknown-key` fallback.
+	UnknownKey bool
+	// NextCursor is FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR: a `nextCursor` key (outside
+	// getInfiniteImagesSchema; a client echoing the previous page's field) is read as absent, as zod
+	// strips it, whatever its value. Off, it is the `input-unknown-key` fallback, as before the port.
+	NextCursor bool
+	// WithTags is FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS: compute a request with `withTags`
+	// (z.boolean().optional(); the schema's transform adds 'tags' to `include` when it is true). Off,
+	// a truthy one is the `input-withTags` fallback, as before the port.
+	WithTags bool
 }
 
 // maxInputIDs is the `ids` schema's `.max(200)`: a longer list is Node's BAD_REQUEST.
@@ -284,6 +344,10 @@ func ParseInfiniteWith(m map[string]any, ports InfinitePorts) (*InfiniteInput, e
 		}
 	}
 	parsed := withoutUnreadIncludes(m)
+	metaSelect := false
+	if ports.MetaSelect {
+		parsed, metaSelect = withoutInclude(parsed, "metaSelect")
+	}
 	if collectionSort != "" {
 		parsed = without(parsed, "sort")
 	}
@@ -297,11 +361,33 @@ func ParseInfiniteWith(m map[string]any, ports InfinitePorts) (*InfiniteInput, e
 	if ports.HubID {
 		unsupported = withoutKey(withoutKey(unsupported, "hubId"), "hubExcludedSources")
 	}
-	base, err := parseInput(parsed, unsupported, infiniteAbsentKeys, true)
+	for _, p := range []struct {
+		key string
+		on  bool
+	}{
+		{"notPublished", ports.NotPublished}, {"scheduled", ports.Scheduled}, {"jumpTo", ports.JumpTo},
+		{"includeBaseModel", ports.IncludeBaseModel}, {"hidden", ports.Hidden}, {"imageId", ports.ImageID},
+		{"withTags", ports.WithTags},
+	} {
+		if p.on {
+			unsupported = withoutKey(unsupported, p.key)
+		}
+	}
+	absent := infiniteAbsentKeys
+	if ports.UnknownKey {
+		// zod strips every key outside the schema (z.object's default); only the ones production sends
+		// are read as absent here (strippedUnknownKeys).
+		absent = withStrippedUnknownKeys(absent)
+	}
+	if ports.NextCursor {
+		// zod strips it too, whatever its value; it alone is lifted (strippedNextCursor).
+		absent = withAbsentKeys(absent, strippedNextCursor)
+	}
+	base, err := parseInput(parsed, unsupported, absent, true)
 	if err != nil {
 		return nil, err
 	}
-	in := &InfiniteInput{Input: *base, Hat: hat}
+	in := &InfiniteInput{Input: *base, Hat: hat, MetaSelect: metaSelect}
 	if collectionSort != "" {
 		in.Sort = collectionSort
 	}
@@ -388,6 +474,9 @@ func ParseInfiniteWith(m map[string]any, ports InfinitePorts) (*InfiniteInput, e
 			return nil, err
 		}
 	}
+	if err := in.parseInputPorts(m, ports); err != nil {
+		return nil, err
+	}
 	if ports.HubID {
 		if err := in.parseHub(m); err != nil {
 			return nil, err
@@ -453,6 +542,112 @@ func (in *InfiniteInput) parseHub(m map[string]any) error {
 		return fallback.NewfSafe("input-invalid", "hubId", "hubId beside a Postgres-path input")
 	}
 	return nil
+}
+
+// parseInputPorts reads the inputs InfinitePorts lifts from the unsupported list (each only with its
+// switch on; off, a present value has already fallen back in parseInput), before the hub's superRefine
+// reads requiresImageDbPath. A value the schema rejects is its BAD_REQUEST (`input-invalid`):
+//   - `notPublished`, `scheduled`: z.coerce.boolean().optional(), so absent is none and any present
+//     value is Boolean(value) (jsTruthy);
+//   - `jumpTo`: jumpToMonthSchema.optional(), a string matching `^\d{4}-(0[1-9]|1[0-2])$` (a null is
+//     rejected too);
+//   - `includeBaseModel`, `hidden`: z.boolean().optional() (a null is rejected too);
+//   - `imageId`: z.number().optional() (a null is rejected too); a number that is not an int4 integer
+//     falls back (`input-imageId`, detail not-int4): Node binds it against the integer id column.
+func (in *InfiniteInput) parseInputPorts(m map[string]any, ports InfinitePorts) error {
+	if v, ok := m["notPublished"]; ok && ports.NotPublished {
+		in.NotPublished = jsTruthy(v)
+	}
+	if v, ok := m["scheduled"]; ok && ports.Scheduled {
+		in.Scheduled = jsTruthy(v)
+	}
+	if v, ok := m["jumpTo"]; ok && ports.JumpTo {
+		s, isStr := v.(string)
+		if !isStr || !feedsvc.ValidJumpTo(s) {
+			return fallback.NewfSafe("input-invalid", "jumpTo", "jumpTo: %T", v)
+		}
+		in.JumpTo = s
+	}
+	var err error
+	if ports.IncludeBaseModel {
+		if in.IncludeBaseModel, err = optionalBool(m, "includeBaseModel"); err != nil {
+			return err
+		}
+	}
+	if ports.Hidden {
+		if in.Hidden, err = optionalBool(m, "hidden"); err != nil {
+			return err
+		}
+	}
+	if ports.WithTags {
+		// The schema's transform: a true `withTags` adds 'tags' to `include` (after its default), so the
+		// page is the one an `include` holding 'tags' gets; false adds nothing.
+		withTags, err := optionalBool(m, "withTags")
+		if err != nil {
+			return err
+		}
+		if withTags {
+			in.IncludeTags = true
+		}
+	}
+	if v, ok := m["imageId"]; ok && ports.ImageID {
+		f, err := number(v)
+		if err != nil {
+			return fallback.NewfSafe("input-invalid", "imageId", "imageId: %T", v)
+		}
+		if f != math.Trunc(f) || f < math.MinInt32 || f > math.MaxInt32 {
+			return fallback.NewfSafe("input-imageId", "not-int4", "imageId: %v", v)
+		}
+		in.ImageID = int(f)
+	}
+	return nil
+}
+
+// optionalBool reads a z.boolean().optional() key: absent is false; a present value that is not a
+// boolean (a null included) is the schema's BAD_REQUEST (`input-invalid`).
+func optionalBool(m map[string]any, key string) (bool, error) {
+	v, ok := m[key]
+	if !ok {
+		return false, nil
+	}
+	b, isBool := v.(bool)
+	if !isBool {
+		return false, fallback.NewfSafe("input-invalid", key, "%s: %T", key, v)
+	}
+	return b, nil
+}
+
+// strippedUnknownKeys are the keys outside getInfiniteImagesSchema that production's image.getInfinite
+// requests carry (2026-11-29: `deleted`, `id`, `imageIds`, `includeMeta`, `nsfw`), which zod strips and
+// InfinitePorts.UnknownKey reads as absent. Only these, by the owner's decision: any other unknown key
+// stays the `input-unknown-key` hand-back, so a key the app adds to the schema before this service
+// knows it is never answered as though it were absent (DESIGN.md §5.1's deploy-gap guard). Matched
+// case-sensitively, as zod matches keys. TestStrippedUnknownKeysAreStrippedByZod fails when the schema
+// gains one.
+var strippedUnknownKeys = []string{"deleted", "id", "imageIds", "includeMeta", "nsfw"}
+
+// strippedNextCursor is the key InfinitePorts.NextCursor reads as absent: outside
+// getInfiniteImagesSchema, so zod strips it, and nothing ahead of the schema reads it
+// (applyDomainFeature reads the levels, noEdgeCacheWhen the viewer-scoped keys). Production's
+// image.getInfinite requests carry it (2026-12-02: every `input-unknown-key` hand-back over 6h was
+// this key). TestStrippedNextCursorIsStrippedByZod fails when the schema gains it.
+const strippedNextCursor = "nextCursor"
+
+// withStrippedUnknownKeys is absent plus strippedUnknownKeys (a copy).
+func withStrippedUnknownKeys(absent map[string]bool) map[string]bool {
+	return withAbsentKeys(absent, strippedUnknownKeys...)
+}
+
+// withAbsentKeys is absent plus keys (a copy).
+func withAbsentKeys(absent map[string]bool, keys ...string) map[string]bool {
+	out := make(map[string]bool, len(absent)+len(keys))
+	for k := range absent {
+		out[k] = true
+	}
+	for _, k := range keys {
+		out[k] = true
+	}
+	return out
 }
 
 // withoutKey is list without key (a copy).
@@ -609,9 +804,35 @@ func withoutUnreadIncludes(m map[string]any) map[string]any {
 	return out
 }
 
-// hydration is what the include list hydrates: 'profilePictures', 'cosmetics' and 'tags'.
+// withoutInclude is m with every `include` entry equal to name removed (a copy), and whether it held
+// one; m itself when it holds none. A non-list `include` is left for parseInput to judge.
+func withoutInclude(m map[string]any, name string) (map[string]any, bool) {
+	list, ok := m["include"].([]any)
+	if !ok {
+		return m, false
+	}
+	kept := make([]any, 0, len(list))
+	for _, e := range list {
+		if e != name {
+			kept = append(kept, e)
+		}
+	}
+	if len(kept) == len(list) {
+		return m, false
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	out["include"] = kept
+	return out, true
+}
+
+// hydration is what the include list hydrates: 'profilePictures', 'cosmetics', 'tags' and
+// 'metaSelect'.
 func (in *InfiniteInput) hydration() includes {
-	return includes{profilePictures: in.IncludeProfilePictures, cosmetics: in.IncludeCosmetics, tags: in.IncludeTags}
+	return includes{profilePictures: in.IncludeProfilePictures, cosmetics: in.IncludeCosmetics, tags: in.IncludeTags,
+		metaSelect: in.MetaSelect, baseModel: in.IncludeBaseModel}
 }
 
 // prioritized is getAllImages' prioritizeUser: a non-empty prioritizedUserIds.
@@ -628,14 +849,15 @@ func (in *InfiniteInput) prioritizedSystemUser() bool {
 // port answers; the rest of that list falls back to the app. The answer depends on the viewer, so it
 // is not edge-cached.
 func (in *InfiniteInput) ViewerScoped() bool {
-	return len(in.Reactions) > 0 || in.Followed || in.Pending || in.Hat
+	return len(in.Reactions) > 0 || in.Followed || in.Hidden || in.Pending || in.NotPublished || in.Scheduled || in.Hat
 }
 
 // scopedFeed is the handler's isScopedImageFeed (a model, hub, creator, collection or picked images,
-// not the main feed) for the inputs this port reads; `imageId` and `reviewId` fall back in parsing.
+// not the main feed) for the inputs this port reads (`imageId` with InfinitePorts.ImageID); `reviewId`
+// falls back in parsing.
 func (in *InfiniteInput) scopedFeed() bool {
 	return in.ModelID != 0 || in.ModelVersionID != 0 || in.Model3DID != 0 || in.HubID != 0 || in.CollectionID != 0 ||
-		in.PostID != 0 || len(in.PostIDs) > 0 || in.UserID != 0 || in.Username != "" || len(in.IDs) > 0 || in.HasRemixOfID
+		in.PostID != 0 || len(in.PostIDs) > 0 || in.UserID != 0 || in.Username != "" || len(in.IDs) > 0 || in.ImageID != 0 || in.HasRemixOfID
 }
 
 // ownScoped is applyAddonExclusions' isOwnScoped for this input (see ownScope).
@@ -658,10 +880,11 @@ func ownScope(viewerID int, viewerUsername string, userID int, username string) 
 // collection, reactions, ids, a model without a version (the feed has no model dimension),
 // prioritizedUserIds with a model or version scope, or `publishedOnly` beside a `userId` (the
 // own-content submit pickers; the handler reads it after its withdrawal, withPublishedOnlyScoped, the
-// schema's hub check before it). `hidden` and `imageId` fall back in parsing.
+// schema's hub check before it), `hidden` (InfinitePorts.Hidden) or `imageId` (InfinitePorts.ImageID).
 func (in *InfiniteInput) dbPath() bool {
-	return (in.RequiringMeta && in.UserID != 0) ||
-		in.PostID != 0 || len(in.PostIDs) > 0 || in.CollectionID != 0 || len(in.Reactions) > 0 || len(in.IDs) > 0 ||
+	return in.Hidden || (in.RequiringMeta && in.UserID != 0) ||
+		in.PostID != 0 || len(in.PostIDs) > 0 || in.CollectionID != 0 || len(in.Reactions) > 0 || in.ImageID != 0 ||
+		len(in.IDs) > 0 ||
 		(in.ModelID != 0 && in.ModelVersionID == 0) ||
 		(in.prioritized() && (in.ModelID != 0 || in.ModelVersionID != 0)) ||
 		(in.PublishedOnly && in.UserID != 0)
@@ -760,6 +983,13 @@ type blockedList struct {
 	namesErr error
 	// namesASCII: every name is ASCII, so its strings.ToLower is JS's toLowerCase.
 	namesASCII bool
+	// jsNames are the names JSLower decides, lowercased as JS lowercases them; jsSigma reports a name
+	// whose lowercase holds a sigma (σ or ς: a U+03A3 in it, left out of jsNames since JS lowercases it
+	// by its neighbours, or a lowercase sigma), jsUndecided a name JSLower does not decide at all.
+	jsNames              map[string]bool
+	jsSigma, jsUndecided bool
+	// jsSigmaUpper: a name holds a U+03A3 (its lowercase is not decided here, so left out of jsNames).
+	jsSigmaUpper bool
 }
 
 // IDs returns the blocked tag ids.
@@ -789,6 +1019,40 @@ func (b *BlockedTags) NamesASCII(ctx context.Context) (map[string]bool, bool, er
 		return nil, false, err
 	}
 	return l.names, l.namesASCII, l.namesErr
+}
+
+// BlockedNameMatch is isBlockedTagName (src/server/utils/blocked-browsing-tags.ts) for name: whether
+// `name.toLowerCase()` is one of the blocked tags' `t.name.toLowerCase()`, with JS's lowercasing
+// (JSLower). decided is false when that is not decided here: a blocked name or the name holds a code
+// point JSLower does not decide, or both lowercase to text holding a sigma (σ or ς) while one of them
+// holds a U+03A3, whose final form JS decides by its neighbours. A name whose lowercase holds a sigma
+// matches no blocked name whose lowercase holds none, so it is decided against a list without one.
+func (b *BlockedTags) BlockedNameMatch(ctx context.Context, name string) (blocked, decided bool, err error) {
+	l, err := b.list(ctx)
+	if err != nil {
+		return false, false, err
+	}
+	if l.namesErr != nil {
+		return false, false, l.namesErr
+	}
+	if l.jsUndecided {
+		return false, false, nil
+	}
+	lower, ok, sigma := JSLower(name)
+	if !ok {
+		return false, false, nil
+	}
+	if HasSigma(lower) {
+		if !l.jsSigma {
+			// No blocked name lowercases to a sigma: none can equal this one.
+			return false, true, nil
+		}
+		if sigma || l.jsSigmaUpper {
+			// One side's U+03A3 may lowercase to either form.
+			return false, false, nil
+		}
+	}
+	return l.jsNames[lower], true, nil
 }
 
 func (b *BlockedTags) list(ctx context.Context) (*blockedList, error) {
@@ -853,7 +1117,8 @@ func parseBlockedList(raw []byte) (*blockedList, error) {
 	if err := dec.Decode(&list); err != nil || list == nil {
 		return nil, fallback.New("blocked-tags-stale")
 	}
-	l := &blockedList{ids: make(map[int]bool, len(list)), names: make(map[string]bool, len(list)), namesASCII: true}
+	l := &blockedList{ids: make(map[int]bool, len(list)), names: make(map[string]bool, len(list)), namesASCII: true,
+		jsNames: make(map[string]bool, len(list))}
 	for _, t := range list {
 		n, _ := t["id"].(json.Number)
 		f, err := n.Float64()
@@ -869,6 +1134,15 @@ func parseBlockedList(raw []byte) (*blockedList, error) {
 		} else if l.names != nil {
 			l.names[strings.ToLower(name)] = true
 			l.namesASCII = l.namesASCII && IsASCII(name)
+			switch lower, ok, sigma := JSLower(name); {
+			case !ok:
+				l.jsUndecided = true
+			case sigma:
+				l.jsSigma, l.jsSigmaUpper = true, true
+			default:
+				l.jsNames[lower] = true
+				l.jsSigma = l.jsSigma || HasSigma(lower)
+			}
 		}
 	}
 	return l, nil
@@ -929,8 +1203,12 @@ func ImageTagGate(blocked *BlockedTags, addons func(context.Context) []browsing.
 // caches, hydration, addons, flag mirrors) plus the lookups it reads itself.
 type InfiniteDeps struct {
 	*Deps
-	Sources InfiniteSources
-	Blocked *BlockedTags
+	// ServeFeedHydrateEmpty is FEED_GO_INFINITE_SERVE_FEED_HYDRATE_EMPTY: a feed page whose ids the
+	// replica hydrates none of is Node's answer to it (answerWithoutFeed('website')'s hydrate:empty:
+	// `{ items: [], nextCursor, source: 'feed' }`) instead of the `feed-hydrate-empty` fallback.
+	ServeFeedHydrateEmpty bool
+	Sources               InfiniteSources
+	Blocked               *BlockedTags
 	// NewCreators reads the "new & upcoming" boards (`newCreators`); nil = not configured (a request
 	// with `newCreators: true` falls back).
 	NewCreators *NewCreatorBoards
@@ -945,6 +1223,11 @@ type InfiniteDeps struct {
 	GalleryHolds GalleryHoldSource
 	// Hubs reads the hub tables (Ports.HubID); nil = Gallery's replica.
 	Hubs HubReader
+	// Primary is the primary database (Node's dbWrite), read only by a `username` the replica misses
+	// (FEED_GO_INFINITE_SERVE_USERNAME_MISS sets it): a user there is the creator scope, none on the feed
+	// path getAllImagesIndex's 404 (userNotFound, written by the server behind the same switch); nil =
+	// that miss falls back (`username-miss`).
+	Primary hydrate.Querier
 }
 
 // hubDeps are the hub resolution's reads: Hubs (or the gallery store), the version→model cache and
@@ -1199,8 +1482,20 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 			return nil, err
 		}
 		if !found {
-			// The index path answers 404; the Postgres path reads the primary next.
-			return nil, fallback.New("username-miss")
+			// findUserIdByUsername reads the primary next (dbWrite); with no user there the index path
+			// answers 404, the Postgres path later, after its own steps (handed back).
+			if d.Primary == nil {
+				return nil, fallback.New("username-miss")
+			}
+			if id, found, err = hydrate.UserIDByUsername(ctx, d.Primary, in.Username); err != nil {
+				return nil, err
+			}
+			if !found {
+				if useIndex {
+					return nil, userNotFound()
+				}
+				return nil, fallback.New("username-miss")
+			}
 		}
 		userID = id
 	}
@@ -1260,6 +1555,7 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 		ExcludedUsers:  in.ExcludedUserIDs,
 		ViewerID:       viewer.ID,
 		IsModerator:    viewer.IsModerator,
+		CanSeeSongs:    viewer.CanSeeSongs,
 		PostID:         in.PostID,
 		PostIDs:        in.PostIDs,
 		TargetUserID:   userID,
@@ -1280,6 +1576,14 @@ func ServeInfinite(ctx context.Context, d *InfiniteDeps, req InfiniteRequest) (*
 		// before any hydrate, so only the Postgres page reads them.
 		RequiringMeta: in.RequiringMeta,
 		Domain:        req.BoardColor,
+		// getAllImagesUncaptured's publish clause (`notPublished`, `scheduled`, which reads
+		// `publishedOnly` too), its `imageId` and its `jumpTo` bound, read from the input the handler
+		// spreads.
+		NotPublished:  in.NotPublished,
+		Scheduled:     in.Scheduled,
+		PublishedOnly: in.PublishedOnly,
+		ImageID:       in.ImageID,
+		JumpTo:        in.JumpTo,
 	}
 	if viewer.ID != 0 {
 		// `userId && reactions?.length`: signed out, the input still routes to Postgres but adds no
@@ -1340,6 +1644,9 @@ func infiniteFromFeed(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q
 		NewCreators:           in.NewCreators,
 		NewCreatorUserIDs:     board,
 		Hub:                   hub,
+		NotPublished:          in.NotPublished,
+		Scheduled:             in.Scheduled,
+		JumpTo:                in.JumpTo,
 	}
 	if in.CursorText != "" {
 		fq.CursorText = in.CursorText
@@ -1364,7 +1671,8 @@ func infiniteFromFeed(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q
 	query, refusal := feedsvc.Map(fq)
 	if refusal != nil {
 		if refusal.Rejected {
-			return nil, fallback.New("feed-" + refusal.Reason) // answerWithoutFeed: a BAD_REQUEST
+			// answerWithoutFeed: a BAD_REQUEST (written with FEED_GO_INFINITE_ANSWER_FEED_REFUSED).
+			return nil, feedRefused(refusal.Reason)
 		}
 		return page([]any{}, "", true), nil // a shape the feed cannot express: an empty page
 	}
@@ -1387,11 +1695,11 @@ func infiniteFromFeed(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q
 	if len(ans.IDs) == 0 {
 		return page([]any{}, next, true), nil
 	}
-	// feedHydrateQuery: the request's filters (baseModels included) without its paging, period or
-	// model scope.
+	// feedHydrateQuery: the request's filters (baseModels, notPublished and scheduled included) without
+	// its paging, period, jump or model scope.
 	hq := q
 	hq.IDs, hq.Limit = ans.IDs, len(ans.IDs)
-	hq.Cursor, hq.ModelID, hq.ModelVersionID, hq.Period = 0, 0, 0, "AllTime"
+	hq.Cursor, hq.ModelID, hq.ModelVersionID, hq.Period, hq.JumpTo = 0, 0, 0, "AllTime", ""
 	hq.ThrowOnStatementTimeout = true
 	images, _, err := fetchInfiniteRows(ctx, d, hq, viewer, now, in.hydration())
 	if err != nil {
@@ -1404,7 +1712,13 @@ func infiniteFromFeed(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q
 		return nil, fallback.Wrap("feed-hydrate-error", err) // Node: hydrate:error, a 503
 	}
 	if len(images) == 0 {
-		// hydrateWithReadRescue retries an empty hydrate on a replica this service does not reach.
+		NoteEmptyHydrate(ctx, len(ans.IDs))
+		// hydrateWithReadRescue retries an empty hydrate on a replica this service does not reach,
+		// which has rescued none in production (0 of 116,145 in the 7 days to 2026-12-01); Node then
+		// answers hydrate:empty with the empty page that keeps the feed's cursor.
+		if d.ServeFeedHydrateEmpty {
+			return page([]any{}, next, true), nil
+		}
 		return nil, fallback.New("feed-hydrate-empty")
 	}
 	byID := make(map[int]superjson.Object, len(images))
@@ -1481,6 +1795,21 @@ func infiniteFromDB(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q I
 			}
 		}
 	}
+	if in.Hidden {
+		// getAllImagesUncaptured's `hidden`, ahead of its collection, prioritized and cursor branches:
+		// signed out it throws (a 401 left to Node); signed in, the viewer's Hide engagements, none being
+		// its own `{ items: [], nextCursor: undefined }` (stamped by the handler).
+		ids, err := hiddenImageIDs(ctx, d.Sources, viewer.ID)
+		if err != nil {
+			return nil, err
+		}
+		if len(ids) == 0 {
+			return &InfiniteAnswer{Value: superjson.Object{
+				{Key: "items", Val: []any{}}, {Key: "nextCursor", Val: superjson.Undefined{}}, {Key: "source", Val: "db"},
+			}, Trivial: true}, nil
+		}
+		q.HiddenImageIDs = ids
+	}
 	if in.CollectionID != 0 {
 		// `if (!prefetchedCollectionPermissions?.read)`: getAllImagesUncaptured's own empty page,
 		// stamped by the handler. Read after this service's own fallbacks above, so a request it
@@ -1530,8 +1859,8 @@ func infiniteFromDB(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q I
 	if err != nil {
 		return nil, err
 	}
-	if len(in.IDs) > 0 {
-		// Images picked by id name no model, so each is held by its own post's model.
+	if len(in.IDs) > 0 || in.ImageID != 0 {
+		// Images picked by id (`ids`, or `imageId`) name no model, so each is held by its own post's model.
 		if images, err = withoutHeldFromViewer(ctx, d, images, viewer); err != nil {
 			return nil, err
 		}
@@ -1543,6 +1872,36 @@ func infiniteFromDB(ctx context.Context, d *InfiniteDeps, in *InfiniteInput, q I
 	return &InfiniteAnswer{Value: superjson.Object{
 		{Key: "nextCursor", Val: next}, {Key: "items", Val: items}, {Key: "source", Val: "db"},
 	}, Trivial: len(images) == 0}, nil
+}
+
+// HiddenImagesSource reads a viewer's Hide engagements (implemented by *hydrate.Sources).
+type HiddenImagesSource interface {
+	HiddenImageIDs(ctx context.Context, userID int) ([]int, error)
+}
+
+// maxHiddenBinds bounds the hidden list the page binds (`i."id" IN (…)`, one Prisma parameter per id
+// in Node, against Postgres' 65535 per statement): a longer list falls back (`hidden-many`), whatever
+// Node then does with it.
+const maxHiddenBinds = 30_000
+
+// hiddenImageIDs is the `hidden` prefetch for viewerID (0: signed out, `throwAuthorizationError()`
+// in Node, left to it as `hidden-signed-out`).
+func hiddenImageIDs(ctx context.Context, sources InfiniteSources, viewerID int) ([]int, error) {
+	if viewerID == 0 {
+		return nil, fallback.New("hidden-signed-out")
+	}
+	hs, ok := sources.(HiddenImagesSource)
+	if !ok {
+		return nil, fallback.New("hidden-unconfigured")
+	}
+	ids, err := hs.HiddenImageIDs(ctx, viewerID)
+	if err != nil {
+		return nil, err
+	}
+	if len(ids) > maxHiddenBinds {
+		return nil, fallback.Safef("hidden-many", "%d", len(ids))
+	}
+	return ids, nil
 }
 
 // withoutHeldFromViewer is the handler's withoutHeldFromViewer for a page picked by id: an image on a
@@ -1637,8 +1996,9 @@ func fetchInfiniteRows(ctx context.Context, d *InfiniteDeps, q ImagesQuery, view
 
 // BuildInfiniteImages is getAllImagesUncaptured's per-image transform under stripImageForInfiniteWire
 // only (image.getInfinite does not apply the gallery's stripImageForAsPostsWire): the gallery wire
-// plus `availability`, `meta` (null: 'metaSelect' is not ported), `baseModel` (undefined:
-// includeBaseModel is not ported) and `judgeScore` (null outside a collection; in one,
+// plus `availability`, `meta` (the imageMetaCache value with 'metaSelect', else null), `baseModel`
+// (undefined without `includeBaseModel`; with it, its resources' and `modelVersionIds` /
+// `modelVersionIdsManual` too) and `judgeScore` (null outside a collection; in one,
 // parseJudgeScore(note), whose unmodelled scores fetchInfiniteRows has already handed back). A
 // collection page's row also carries `collectionItemStatus` and `collectionItemAddedById` (the
 // SELECT's columns, after `restricted`). The publish filter is BuildImages'.
@@ -1655,6 +2015,28 @@ func BuildInfiniteImages(rows []RawImage, hy *Hydrated, viewer Viewer, now time.
 		if r := byID[img.ID]; r != nil {
 			availability, item = r.Availability, r.Collection
 		}
+		// `includeBaseModel`: the detected and the uploader-asserted resources' version ids, in cached
+		// order, and getBaseModelFromResources (as image.service.ts imports it, from
+		// src/server/redis/caches.ts: the first Checkpoint's raw baseModel, else null; an image with no
+		// entry null too). Without it, `[]`, `[]` and undefined.
+		var baseModel any = superjson.Undefined{}
+		resourced := hy != nil && hy.Resources != nil
+		versionIDs := map[string][]any{"modelVersionIds": {}, "modelVersionIdsManual": {}}
+		if resourced {
+			baseModel = nil
+			checkpoint := false
+			for _, res := range hy.Resources[img.ID] {
+				key := "modelVersionIdsManual"
+				if res.Detected {
+					key = "modelVersionIds"
+				}
+				versionIDs[key] = append(versionIDs[key], int64(res.ModelVersionID))
+				if !checkpoint && res.ModelType == "Checkpoint" {
+					// `resources.find(Checkpoint)?.baseModel ?? null`: the first one only.
+					checkpoint, baseModel = true, res.BaseModel
+				}
+			}
+		}
 		// In the Node object's key order: `availability` is the SELECT's column before `minor`, `meta`
 		// follows `restricted` (and a collection row's two columns) and precedes `thumbnailUrl` (the
 		// key feedThumbnailFields adds after it), `baseModel` is set after `modelVersionIdsManual`, and
@@ -1665,9 +2047,18 @@ func BuildInfiniteImages(rows []RawImage, hy *Hydrated, viewer Viewer, now time.
 			case "minor":
 				wire = append(wire, superjson.Field{Key: "availability", Val: availability})
 			case "thumbnailUrl":
-				wire = append(wire, superjson.Field{Key: "meta", Val: nil})
+				// `imageMeta?.[i.id] ?? null`: the fetched value with 'metaSelect' (Hydrated.Meta), else null.
+				var meta any
+				if hy != nil && hy.Meta != nil {
+					meta = hy.Meta[img.ID]
+				}
+				wire = append(wire, superjson.Field{Key: "meta", Val: meta})
 			case "user":
-				wire = append(wire, superjson.Field{Key: "baseModel", Val: superjson.Undefined{}})
+				wire = append(wire, superjson.Field{Key: "baseModel", Val: baseModel})
+			case "modelVersionIds", "modelVersionIdsManual":
+				if resourced {
+					f.Val = versionIDs[f.Key]
+				}
 			}
 			wire = append(wire, f)
 			if item != nil && f.Key == "restricted" {
@@ -1696,4 +2087,39 @@ func IsASCII(s string) bool {
 		}
 	}
 	return true
+}
+
+// Node's messages for the feed queries the mapper rejects (answerWithoutFeed, image.service.ts):
+// DEEP_OFFSET and CURSOR_UNPARSED.
+const (
+	feedDeepOffsetMessage = "This feed cannot be paged this far; narrow the filters"
+	feedCursorMessage     = "Malformed cursor; pass the nextCursor from the previous page"
+)
+
+// feedRefused is a rejected feed query's `feed-<reason>` fallback, marked with answerWithoutFeed's
+// BAD_REQUEST (throwBadRequestError, rethrown by getInfiniteImagesHandler as the TRPCError it is) when
+// the reason is one Node names; any other is the plain fallback. The server writes the answer only
+// with FEED_GO_INFINITE_ANSWER_FEED_REFUSED (nodeanswer.InfiniteFeedRefused); off, it is handed back.
+func feedRefused(reason string) error {
+	fb := fallback.New("feed-" + reason)
+	// (`sort:` is not reached on this route: the parse admits only the sorts the mapper knows, and
+	// Random / Recently Added only beside a collection, on the Postgres path.)
+	msg := ""
+	switch {
+	case reason == fmt.Sprintf("offset>%d", feedsvc.MaxOffset):
+		msg = feedDeepOffsetMessage
+	case reason == "cursor:unparsed":
+		msg = feedCursorMessage
+	default:
+		return fb
+	}
+	return nodeanswer.Wrap(fb, nodeanswer.Answer{Kind: nodeanswer.InfiniteFeedRefused, Status: http.StatusBadRequest,
+		TRPCCode: "BAD_REQUEST", TRPCMessage: msg})
+}
+
+// userNotFound is getAllImagesIndex's 404 to a `username` neither database has a user for
+// (throwNotFoundError('User not found')), on the `username-miss` fallback.
+func userNotFound() error {
+	return nodeanswer.Wrap(fallback.New("username-miss"), nodeanswer.Answer{Kind: nodeanswer.InfiniteUserNotFound,
+		Status: http.StatusNotFound, TRPCCode: "NOT_FOUND", TRPCMessage: "User not found"})
 }

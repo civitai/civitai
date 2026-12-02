@@ -128,6 +128,7 @@ export const getVotableTagsHandler = async ({
       userId: ownerOrModeratorViewer(ctx)?.id,
       isModerator: ctx.user?.isModerator,
       ownerSeesHeld: isSessionOrFullUserKey(ctx),
+      music: !!ctx.features?.music,
     });
 
     return results;
@@ -163,7 +164,12 @@ export const removeTagVotesHandler = async ({
   ctx: ProtectedContext;
 }) => {
   try {
-    await removeTagVotes({ ...input, userId: ctx.user.id, isModerator: ctx.user.isModerator });
+    await removeTagVotes({
+      ...input,
+      userId: ctx.user.id,
+      isModerator: ctx.user.isModerator,
+      csamReview: !!ctx.features?.csamReports,
+    });
   } catch (error) {
     throw throwDbError(error);
   }

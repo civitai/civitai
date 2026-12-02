@@ -95,9 +95,9 @@ export type SelectorResult<T> =
 /**
  * The selector, inside the auto-feature run before picking. `flag` is the run's one read of the
  * exclusion flag:
- * Whenever it runs (null or true), non-image candidates are audited as `videoExcluded` and, unless
- * dry run, dropped from picks; no CurationExclusion row.
  * - false (the kill): does nothing.
+ * - null or true: non-image candidates are audited as `videoExcluded` and, unless dry run, dropped
+ *   from picks; no CurationExclusion row.
  * - null (unreadable): the gate only. Gate-failed candidates are dropped; no Qdrant read, no head,
  *   no new rows, so existing exclusions are all that pre-empts.
  * - true: gate, then vectors and the head. Gate-failed and no-vector candidates are dropped from
