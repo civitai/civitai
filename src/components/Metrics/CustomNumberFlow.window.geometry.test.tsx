@@ -4,10 +4,9 @@ import { CustomNumberFlow } from '~/components/Metrics/CustomNumberFlow';
 import { nextLayout, renderWithProviders } from '../../../test/geometry-setup';
 
 /**
- * A digit's window shows the whole of its own glyph. The window clips at the edge of the digit's
- * row, and some fonts paint a digit a pixel or two above its row, which cut off the top of the
- * visible digit. Each case compares the ink inside the window with the same glyph drawn with the
- * window clip off.
+ * A digit's window shows the whole of its own glyph. Some fonts paint a digit a pixel or two above
+ * its row, so a window that stops at the row edge cuts off the top of the digit. Each case compares
+ * the ink inside the window with the same glyph drawn with the window clip off.
  *
  * The font here is a local sans-serif with its ascent lowered so that its digit tops sit above the
  * row, in every engine, rather than any one real font: the ones that do this are platform fonts
@@ -141,7 +140,6 @@ describe('CustomNumberFlow digit window', () => {
     expect(await cutDigits()).toEqual({});
   });
 
-  // Control: a window that stops at the row edge does cut these digits, so the cases above test it.
   test('a window with no bleed cuts the top of the digits', async () => {
     await renderCounts(false, '0px');
 
