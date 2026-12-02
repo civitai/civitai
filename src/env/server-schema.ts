@@ -1217,6 +1217,11 @@ export const serverSchema = z
     FEATURE_PAGES_SIGNER_URL: z.url().optional(),
     FEATURE_PAGES_CLIENT_ID: z.string().optional(),
     FEATURE_PAGES_CLIENT_SECRET: z.string().optional(),
+    // The recipe runner's writes to data.civitai.com's recipe-runs app (runs, verdicts): the internal
+    // route's URL and the runner's own service client. Unset: the runner makes no data calls.
+    RECIPE_RUNS_URL: z.url().optional(),
+    RECIPE_RUNNER_DATA_CLIENT_ID: z.string().optional(),
+    RECIPE_RUNNER_DATA_CLIENT_SECRET: z.string().optional(),
 
     FLIPT_URL: z.string(),
     FLIPT_FETCHER_SECRET: z.string(),
