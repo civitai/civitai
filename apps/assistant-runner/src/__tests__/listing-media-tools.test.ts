@@ -102,6 +102,11 @@ function call(tools: ToolSet, name: string, input: Record<string, unknown> = {})
   );
 }
 
+/** The error a call answered (the gated tool set turns a throw into `{ error }`). */
+async function errorOf(tools: ToolSet, name: string, input: Record<string, unknown>) {
+  return ((await call(tools, name, input)) as { error?: string }).error;
+}
+
 const views = [{ path: '/', label: 'Home' }];
 const devServer = (running: boolean) =>
   fake.tools.set('dev_server_status', () => JSON.stringify({ running }));
@@ -151,7 +156,8 @@ describe('the listing media tools on the runner', () => {
     devServer(true);
     const f = fakes(listing({ screenshots: LISTING_SCREENSHOT_CAP }));
     const tools = await open(() => f);
-    await expect(call(tools.tools, CAPTURE_APP_SCREENSHOTS, { views })).rejects.toThrow(
+    // A throw reaches the assistant as the gated tool set's `{ error }`, as the cover's does.
+    expect(await errorOf(tools.tools, CAPTURE_APP_SCREENSHOTS, { views })).toBe(
       SCREENSHOTS_CAP_REACHED
     );
   });
@@ -176,13 +182,13 @@ describe('the listing media tools on the runner', () => {
   it('a listing read with no media (an older civitai) offers nothing', async () => {
     const f = fakes(listing(null));
     const tools = await open(() => f);
-    await expect(call(tools.tools, SET_APP_ICON, {})).rejects.toThrow(MEDIA_LISTING_UNREADABLE);
+    expect(await errorOf(tools.tools, SET_APP_ICON, {})).toBe(MEDIA_LISTING_UNREADABLE);
   });
 
   it('where listings are not set up, both say so', async () => {
     const tools = await open();
     for (const name of [CAPTURE_APP_SCREENSHOTS, SET_APP_ICON])
-      await expect(call(tools.tools, name, { views })).rejects.toThrow(LISTING_MEDIA_NOT_SET_UP);
+      expect(await errorOf(tools.tools, name, { views })).toBe(LISTING_MEDIA_NOT_SET_UP);
   });
 });
 

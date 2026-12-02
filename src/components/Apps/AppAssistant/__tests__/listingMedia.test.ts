@@ -319,7 +319,7 @@ describe('the listing read carries the media', () => {
       status: 'approved',
       media: { icon: true, coverImageId: COVER_ID, coverUrl: COVER_URL, screenshots: 3 },
     });
-    expect((await read()).media).toBeUndefined();
+    expect((await read())?.media).toBeUndefined();
   });
 
   it('as the runner reads it back, every field checked', () => {
@@ -727,7 +727,7 @@ describe('the icon card', () => {
   function cards() {
     const crop = vi.fn(async () => ({ file: new File(['x'], 'icon.png'), url: 'blob:crop' }));
     const setCropped = vi.fn(async () => 'icon set');
-    const make = vi.fn(async () => 'icon made');
+    const make = vi.fn(async (_o: IconOffer & { source: 'generate' }) => 'icon made');
     return { c: createIconCards({ crop, setCropped, make }), crop, setCropped, make };
   }
   const button = (el: HTMLElement, id: string) =>

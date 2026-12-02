@@ -218,7 +218,10 @@ export async function uploadListingImage(api: ListingUploadApi, file: File): Pro
 /** The listing editor's procedures the media cards go through, as the user. */
 export interface ListingMediaApi extends Pick<CoverListingApi, 'getMyListingForApp'> {
   addScreenshot(input: { listingId: string; imageId: number }): Promise<unknown>;
-  setIcon(input: { listingId: string; imageId: number }): Promise<{ scanPending?: boolean }>;
+  setIcon(input: {
+    listingId: string;
+    imageId: number;
+  }): Promise<{ status: string; scanPending?: boolean }>;
   ingestAssetFromUrl(input: { url: string; kind: 'icon' }): Promise<{ imageId: number }>;
 }
 
@@ -285,7 +288,8 @@ export function createBrowserListingMediaDeps({
       async setIcon(listingId, imageId) {
         const set = await api.setIcon({ listingId, imageId });
         onAttached?.();
-        return set;
+        // A `pending` answer is still being checked, as a scan that is.
+        return { scanPending: set.status === 'pending' || !!set.scanPending };
       },
       async generate(workflow, signal) {
         try {
@@ -299,7 +303,7 @@ export function createBrowserListingMediaDeps({
         }
       },
       async attachGenerated(listingId, url) {
-        let set: { scanPending?: boolean };
+        let set: { status: string; scanPending?: boolean };
         try {
           const { imageId } = await api.ingestAssetFromUrl({ url, kind: 'icon' });
           set = await api.setIcon({ listingId, imageId });
@@ -312,7 +316,7 @@ export function createBrowserListingMediaDeps({
           );
         }
         onAttached?.();
-        return set;
+        return { scanPending: set.status === 'pending' || !!set.scanPending };
       },
     },
   };
