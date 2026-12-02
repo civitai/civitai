@@ -430,6 +430,11 @@ export type DeclaredStorageHook = {
   timeoutMs: number;
 };
 
+/** Read-hook `timeoutMs` bounds and default (see {@link DeclaredStorageReadHook}). */
+export const APP_STORAGE_READ_HOOK_TIMEOUT_MIN_MS = 1;
+export const APP_STORAGE_READ_HOOK_TIMEOUT_MAX_MS = 500;
+export const APP_STORAGE_READ_HOOK_TIMEOUT_DEFAULT_MS = 50;
+
 /**
  * READ HOOKS (`readHook`) — a collection may name one author-written ES module whose default export
  * `read(input)` shapes what a viewer is served when they read the collection. A SEPARATE key from
@@ -448,20 +453,7 @@ export type DeclaredStorageHook = {
  *
  * Behind the `readHooks` switch ({@link APP_STORAGE_ENABLED_FEATURES}), which ships OFF.
  */
-export const APP_STORAGE_READ_HOOK_TIMEOUT_MIN_MS = 1;
-export const APP_STORAGE_READ_HOOK_TIMEOUT_MAX_MS = 500;
-export const APP_STORAGE_READ_HOOK_TIMEOUT_DEFAULT_MS = 50;
-
-/** One declared read hook, as validated by {@link parseManifestStorage}. */
-export type DeclaredStorageReadHook = {
-  file: string;
-  sha256: string;
-  /**
-   * The budget for the whole page of one read. Default-filled:
-   * {@link APP_STORAGE_READ_HOOK_TIMEOUT_DEFAULT_MS} when the manifest omits it.
-   */
-  timeoutMs: number;
-};
+export type DeclaredStorageReadHook = DeclaredStorageHook;
 
 /** Which of a collection's two hook keys a declaration is: `hook` (write) or `readHook` (read). */
 export type StorageHookKind = 'write' | 'read';
@@ -1231,9 +1223,7 @@ function parseCollection(
     }
   }
 
-  // READ HOOK: the same shape and file rules as `hook`, its own switch, and never on a collection
-  // exported to the public registry (that export reads with no viewer). Indexes and `keyedBy` are
-  // allowed (see APP_STORAGE_READ_HOOK_TIMEOUT_DEFAULT_MS).
+  // Refused with registry: the registry export is read with no viewer.
   let readHook: DeclaredStorageReadHook | null = null;
   if (raw.readHook !== undefined) {
     readHook = parseHook(`${at}.readHook`, raw.readHook, outputDir, errors, 'read');
