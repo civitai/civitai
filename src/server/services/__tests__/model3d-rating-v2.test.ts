@@ -876,6 +876,13 @@ describe('the v2 rater verdict log', () => {
     ['level-error', { matureLevel: async () => Promise.reject(new Error('flipt down')) }],
     ['global-bound', { claim: async () => 'global-bound' as const }],
     ['claim-error', { claim: async () => Promise.reject(new Error('redis down')) }],
+    [
+      'claim-error',
+      {
+        claim: async () =>
+          Promise.reject(new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'x' })),
+      },
+    ],
     ['rate-error', { rate: async () => Promise.reject(new Error('orchestrator down')) }],
   ];
 
@@ -975,14 +982,19 @@ describe('the v2 rater verdict log', () => {
       { outcome: 'clear', reason: 'rated', rendered: false, angles: 1 },
     ]);
     loggingMock.logToAxiom.mockClear();
-    const failed = deps([false], {
-      submitPreview: async () => Promise.reject(new Model3dPreviewRejectedError({})),
-    });
-    expect(await run(failed.deps, { primaryModel: mesh })).toBe('clear');
-    expect(events().map((e) => e.payload)).toMatchObject([
-      { outcome: 'preview-fallback', reason: 'preview-failed', rendered: false },
-      { outcome: 'clear', reason: 'rated', rendered: false },
-    ]);
+    const failures: Partial<Model3dRatingV2Deps>[] = [
+      { submitPreview: async () => Promise.reject(new Model3dPreviewRejectedError({})) },
+      // A window that cannot be read is a failure, not a refusal.
+      { claimPreview: async () => Promise.reject(new Error('redis down')) },
+    ];
+    for (const overrides of failures) {
+      loggingMock.logToAxiom.mockClear();
+      expect(await run(deps([false], overrides).deps, { primaryModel: mesh })).toBe('clear');
+      expect(events().map((e) => e.payload)).toMatchObject([
+        { outcome: 'preview-fallback', reason: 'preview-failed', rendered: false },
+        { outcome: 'clear', reason: 'rated', rendered: false },
+      ]);
+    }
   });
 
   it('a render that came back logs one verdict marked rendered, with the angles rated', async () => {
