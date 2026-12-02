@@ -3,6 +3,9 @@ import { env } from '~/env/server';
 import { logToAxiom } from '../logging/client';
 
 export enum FLIPT_FEATURE_FLAGS {
+  // Creator Program: Buzz bought from Civitai (purchases, membership Buzz, redeemed Buzz codes)
+  // counts as bankable for the buyer. Off, missing or unreadable: it does not, the earlier rule.
+  CREATOR_PROGRAM_BOUGHT_BUZZ_BANKABLE = 'creator-program-bought-buzz-bankable',
   // The Crucible starting-image check job. Off, or Flipt unreadable: the job pauses and entries
   // wait unchecked; an enforce crucible's entries are then not accepted until it resumes.
   CRUCIBLE_STARTING_IMAGES_JOB = 'crucible-starting-images-job',

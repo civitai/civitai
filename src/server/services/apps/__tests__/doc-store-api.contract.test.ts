@@ -5260,8 +5260,8 @@ describe('the app-data shadow read: handed each list after the response, never a
     };
   };
 
-  async function twoPrivateDocs() {
-    const { A } = freshApps();
+  async function twoPrivateDocs(manifest: unknown = MANIFEST) {
+    const { A } = freshApps('approved', manifest);
     const token = await mint({ app: A, uid: VIEWER_IDS.v1, scopes: contract.defaultScopes });
     for (const [key, n] of [
       ['k1', 'shadow-doc-3a1'],
@@ -5326,6 +5326,52 @@ describe('the app-data shadow read: handed each list after the response, never a
     const doc = await call({ token, claims, deps, method: 'GET', path: '/prefs/k1' });
     expect(doc.status).toBe(200);
     expect(seen).toHaveLength(3);
+  });
+
+  /** The contract manifest with a `readHook` declared on `collection`. */
+  const readHookedOn = (collection: string) => ({
+    ...MANIFEST,
+    storage: {
+      ...contract.storage,
+      collections: {
+        ...contract.storage.collections,
+        [collection]: {
+          ...(contract.storage.collections[collection] as Record<string, unknown>),
+          readHook: { file: 'hooks/prefs-view.js', sha256: '7d'.repeat(32) },
+        },
+      },
+    },
+  });
+
+  it('🔴 a list of a read-hooked collection is never handed to the shadow (the service never serves one)', async () => {
+    const { token, claims } = await twoPrivateDocs(readHookedOn('prefs'));
+    const seen: AppDataShadowInput[] = [];
+    const list = await call({
+      token,
+      claims,
+      deps: { store: () => h.store, shadow: (input) => seen.push(input) },
+      method: 'GET',
+      path: '/prefs',
+    });
+    expect(list.status).toBe(200);
+    expect((list.body as { items: unknown[] }).items).toHaveLength(2);
+    expect(seen).toHaveLength(0);
+  });
+
+  it('control: a readHook on ANOTHER collection still hands this list to the shadow', async () => {
+    const other = Object.keys(contract.storage.collections).find((c) => c !== 'prefs') as string;
+    const { token, claims } = await twoPrivateDocs(readHookedOn(other));
+    const seen: AppDataShadowInput[] = [];
+    const list = await call({
+      token,
+      claims,
+      deps: { store: () => h.store, shadow: (input) => seen.push(input) },
+      method: 'GET',
+      path: '/prefs',
+    });
+    expect(list.status).toBe(200);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ collection: 'prefs' });
   });
 
   it('🔴 a shadow that throws, or never settles, leaves the list exactly as it is without one', async () => {

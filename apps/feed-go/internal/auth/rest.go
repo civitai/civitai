@@ -183,6 +183,12 @@ type ListOptions struct {
 	// ListKey.Scope), for the route's own-list decision. Off, a scoped key reads nothing past its
 	// principal, as before.
 	ScopedUser bool
+	// NoSessionToken is FEED_GO_V1_MODELS_SERVE_KEY_PROVIDER: a token getSessionFromBearerToken answers
+	// with no session without a lookup (a per-provider download token holding `:`, the orchestrator
+	// service token) is decided as signed out (class ListKeyOther, nil error) instead of handed back
+	// (`v1-models-key-provider`, `v1-models-key-service`). resolveSession reads no cookie once there is
+	// a bearer, so the request is Node's signed-out one.
+	NoSessionToken bool
 }
 
 // ListKey is ListCredentialKey's reading of a list request's API credential.
@@ -275,7 +281,7 @@ func (r *Resolver) ListCredentialWith(ctx context.Context, req *http.Request, op
 // principal is still read exactly once). A failed user read (`session-cache-miss`,
 // `bearer-system-account`, ...) is returned as the error, with the class.
 func (r *Resolver) ListCredentialKey(ctx context.Context, req *http.Request, opts ListOptions) (ListKey, error) {
-	class, apiKey, err := r.listPrincipal(ctx, req, opts.Uncacheable)
+	class, apiKey, err := r.listPrincipal(ctx, req, opts.Uncacheable, opts.NoSessionToken)
 	if err != nil {
 		return ListKey{Class: class}, err
 	}
@@ -314,7 +320,7 @@ func (r *Resolver) ListCredentialKey(ctx context.Context, req *http.Request, opt
 // decided as signed out (ListKeyScoped, or ListKeyUncacheable with uncacheable) or a full-scope
 // personal key (ListKeyFull) or a scoped key (ListKeyScoped), each with its entry; otherwise the class
 // and the fallback.
-func (r *Resolver) listPrincipal(ctx context.Context, req *http.Request, uncacheable bool) (class string, apiKey *cachedAPIKey, err error) {
+func (r *Resolver) listPrincipal(ctx context.Context, req *http.Request, uncacheable, noSessionToken bool) (class string, apiKey *cachedAPIKey, err error) {
 	if r == nil || r.APIKeys == nil || credentialsRedacted(ctx) {
 		return ListKeyOther, nil, fallback.New("bearer-token")
 	}
@@ -331,9 +337,15 @@ func (r *Resolver) listPrincipal(ctx context.Context, req *http.Request, uncache
 	}
 	// getSessionFromBearerToken answers these two without a lookup: no session.
 	if strings.Contains(key, ":") {
+		if noSessionToken {
+			return ListKeyOther, nil, nil
+		}
 		return ListKeyOther, nil, fallback.New("v1-models-key-provider")
 	}
 	if k.isOrchestratorServiceToken(key) {
+		if noSessionToken {
+			return ListKeyOther, nil, nil
+		}
 		return ListKeyOther, nil, fallback.New("v1-models-key-service")
 	}
 	apiKey, err = k.readPrincipalWith(ctx, SecretHash(key, k.Secret), k.now(), uncacheable)
@@ -367,6 +379,14 @@ const (
 // CollectionsRead scope. A credentialed request naming one, whatever its value, is handed back unless
 // FEED_GO_V1_MODELS_SERVE_OWN_LIST answers it (the route's scopedOwnList).
 var ListOwnListKeys = []string{"favorites", "hidden", "followed"}
+
+// ListKeyNone reports whether readRequestBearerToken reads no token from a list request that carries
+// an Authorization header or a `?token=` (listBearer's `v1-models-key-none`): a header with no token
+// part, or no header and an empty first `token` value. resolveSession then reads the cookies.
+func ListKeyNone(req *http.Request) bool {
+	_, err := listBearer(req)
+	return fallback.Reason(err) == "v1-models-key-none"
+}
 
 // listBearer is readRequestBearerToken for the list: the Authorization header when it is set and not
 // empty (its second space-separated part, `header.split(' ')[1]`, whatever the scheme; a header with

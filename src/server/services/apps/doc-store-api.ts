@@ -162,6 +162,7 @@ import {
   APP_STORAGE_ENABLED_FEATURES,
   APP_STORAGE_PUBLISH_SCOPE,
   collectionNeedsPublishScope,
+  manifestDeclaresReadHook,
   type DeclaredStorageCollection,
 } from '~/shared/constants/block-storage.constants';
 
@@ -1717,7 +1718,14 @@ export function createStorageHandler(deps: StorageApiDeps = { store: getDocStore
       const gated = await withDocLevelGate(access, claims);
       const reply = await run(req, body, op, gated, getStore(), via, extensionsEnabled);
       res.status(reply.status).json(reply.body);
-      if (op.op === 'list' && reply.status === 200) {
+      // Never for a read-hooked collection (`manifestDeclaresReadHook`, of the app whose documents
+      // these are): the service it compares against never serves one (its streams end
+      // `read_hooked`), so the shadow would read nothing comparable.
+      if (
+        op.op === 'list' &&
+        reply.status === 200 &&
+        !manifestDeclaresReadHook(gated.enforcedManifest?.manifest, op.collection)
+      ) {
         // After the response: the shadow only compares, and nothing it does reaches the caller.
         try {
           shadow(appDataShadowInput(req, op.collection, from, gated, reply.body));

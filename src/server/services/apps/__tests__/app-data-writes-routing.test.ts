@@ -17,12 +17,41 @@ const URL_OK = 'https://records.example.test/v2';
 const APP_BLOCK_ID = 'apb_marigold_4410';
 const BLOCK_ID = 'kestrel-notes';
 
+/** An approved manifest with storage and a WRITE hook, but no read hook. */
+const UNHOOKED_MANIFEST = {
+  scopes: ['apps:storage'],
+  storage: {
+    collections: {
+      notes: { visibility: 'private' },
+      board: {
+        visibility: 'shared',
+        write: 'own',
+        hook: { file: 'hooks/board-write.js', sha256: 'e1'.repeat(32) },
+      },
+    },
+  },
+};
+/** The same manifest with a `readHook` on one collection (`board`, not the first declared). */
+const READ_HOOKED_MANIFEST = {
+  ...UNHOOKED_MANIFEST,
+  storage: {
+    collections: {
+      ...UNHOOKED_MANIFEST.storage.collections,
+      board: {
+        ...UNHOOKED_MANIFEST.storage.collections.board,
+        readHook: { file: 'hooks/board-read.js', sha256: 'f2'.repeat(32) },
+      },
+    },
+  },
+};
+
 const ALL_HOLD: AppDataInitInput = {
   entityType: 'none',
   devTunnel: false,
   tokenKind: 'block',
   appBlockId: APP_BLOCK_ID,
   blockId: BLOCK_ID,
+  manifest: UNHOOKED_MANIFEST,
 };
 
 function deps(over: { url?: string | undefined; flag?: boolean } = {}) {
@@ -57,6 +86,11 @@ describe('resolveAppDataInit', () => {
     ['a dev-tunnel token', { ...ALL_HOLD, devTunnel: true }, deps()],
     ['the model-slot path (not a page run)', { ...ALL_HOLD, entityType: 'model' }, deps()],
     ['an OAuth token', { ...ALL_HOLD, tokenKind: 'oauth' }, deps()],
+    [
+      '🔴 the approved manifest declares a readHook',
+      { ...ALL_HOLD, manifest: READ_HOOKED_MANIFEST },
+      deps(),
+    ],
   ];
   it.each(flippedAlone)('%s: the key is ABSENT', async (_name, input, d) => {
     const out = await resolveAppDataInit(input, d);
@@ -69,6 +103,7 @@ describe('resolveAppDataInit', () => {
       { ...ALL_HOLD, devTunnel: true },
       { ...ALL_HOLD, entityType: 'model' as const },
       { ...ALL_HOLD, tokenKind: 'oauth' as const },
+      { ...ALL_HOLD, manifest: READ_HOOKED_MANIFEST },
     ]) {
       const d = deps();
       await resolveAppDataInit(input, d);
