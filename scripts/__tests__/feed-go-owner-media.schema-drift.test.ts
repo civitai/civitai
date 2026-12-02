@@ -43,12 +43,11 @@ describe('apps/feed-go OwnerMediaAllowedSQL', () => {
   });
 
   it('reads the gen.mjs literals, and sees a different list', () => {
-    expect(genExemptBlocks(`x\nconst OWNER_MEDIA_EXEMPT_BLOCKS = ['AiNotVerified'];\ny`)).toEqual([
+    expect(genExemptBlocks(`x\nconst OWNER_MEDIA_EXEMPT_BLOCKS = ['AiNotVerified'];\ny`)).toEqual(['AiNotVerified']);
+    expect(genExemptBlocks(`const OWNER_MEDIA_EXEMPT_BLOCKS = ['AiNotVerified', 'Other'];`)).toEqual([
       'AiNotVerified',
+      'Other',
     ]);
-    expect(
-      genExemptBlocks(`const OWNER_MEDIA_EXEMPT_BLOCKS = ['AiNotVerified', 'Other'];`)
-    ).toEqual(['AiNotVerified', 'Other']);
     expect(genExemptBlocks('const SOMETHING_ELSE = [];')).toBeNull();
   });
 

@@ -33,9 +33,7 @@ export function chooseSource(input: {
   yesNo: boolean;
 }): Source | null {
   const { position } = input;
-  const imageSlot = input.yesNo
-    ? position - Math.floor(position / APPRENTICE.yesNoEvery)
-    : position;
+  const imageSlot = input.yesNo ? position - Math.floor(position / APPRENTICE.yesNoEvery) : position;
   const images: Source[] = imageSlot % 2 === 0 ? ['core', 'rating'] : ['rating', 'core'];
   const yesNoSlot = position % APPRENTICE.yesNoEvery === APPRENTICE.yesNoEvery - 1;
   const order: Source[] = yesNoSlot ? ['yesno', ...images] : [...images, 'yesno'];

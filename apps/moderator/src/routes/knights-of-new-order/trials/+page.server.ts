@@ -193,11 +193,7 @@ export const load: PageServerLoad = async ({ url, locals }) => {
       // Images still pulled after the question that pulled them was removed: listed under Reported to be returned.
       reportedFilter
         ? getOrphanImagePulls().then((items) =>
-            withholding(
-              { items, total: items.length, page: 1 },
-              locals.user,
-              'knights-trials-questions'
-            )
+            withholding({ items, total: items.length, page: 1 }, locals.user, 'knights-trials-questions')
           )
         : Promise.resolve(blank<Served<OrphanImagePull>>()),
     ]);

@@ -78,8 +78,7 @@ vi.mock('~/server/utils/pagination-helpers', () => ({
  * DOMAIN clamp reads the domain alone; the viewer-level cases set it.
  */
 function fakeClaims(over: Partial<BlockTokenClaims>): BlockTokenClaims {
-  const viewer =
-    'viewerBrowsingLevel' in over ? {} : { viewerBrowsingLevel: over.maxBrowsingLevel };
+  const viewer = 'viewerBrowsingLevel' in over ? {} : { viewerBrowsingLevel: over.maxBrowsingLevel };
   return {
     iss: 'civitai',
     aud: 'civitai-app-block',
@@ -249,10 +248,7 @@ describe('🔴 /api/v1/blocks/tools — the maturity clamp is applied IN THIS HA
   });
 
   it('🔴 RED domain + a PG-only viewer → the tool searches at PG, SFW-only', async () => {
-    claimsBox.claims = fakeClaims({
-      maxBrowsingLevel: allBrowsingLevelsFlag,
-      viewerBrowsingLevel: 1,
-    });
+    claimsBox.claims = fakeClaims({ maxBrowsingLevel: allBrowsingLevelsFlag, viewerBrowsingLevel: 1 });
     const res = await invoke('POST', { name: 'search_models', arguments: { query: 'x' } });
     const [, ctx] = mockRunModelSearch.mock.calls[0];
     expect(ctx.browsingLevel).toBe(1);

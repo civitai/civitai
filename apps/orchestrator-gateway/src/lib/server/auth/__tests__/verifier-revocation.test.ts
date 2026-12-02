@@ -90,17 +90,11 @@ describe('gateway verifier revocation check', () => {
   });
 
   it('an impersonation session is refused when the revocation read fails', async () => {
-    const impersonation = await mint('jti-imp', {
-      impersonatedBy: 99,
-      impExp: Date.now() + 600_000,
-    });
+    const impersonation = await mint('jti-imp', { impersonatedBy: 99, impExp: Date.now() + 600_000 });
     const plain = await mint('jti-plain');
 
     // The store answers: both are allowed.
-    await expect(verifier.verifyToken(impersonation)).resolves.toMatchObject({
-      jti: 'jti-imp',
-      impersonatedBy: 99,
-    });
+    await expect(verifier.verifyToken(impersonation)).resolves.toMatchObject({ jti: 'jti-imp', impersonatedBy: 99 });
     await expect(verifier.verifyToken(plain)).resolves.toMatchObject({ jti: 'jti-plain' });
 
     h.store.hGet = async () => {
@@ -115,10 +109,7 @@ describe('gateway verifier revocation check', () => {
   });
 
   it('an impersonation session without a jti is refused (nothing confirms it)', async () => {
-    const impersonation = await mintWithoutJti({
-      impersonatedBy: 99,
-      impExp: Date.now() + 600_000,
-    });
+    const impersonation = await mintWithoutJti({ impersonatedBy: 99, impExp: Date.now() + 600_000 });
     const plain = await mintWithoutJti({});
     await expect(verifier.verifyToken(impersonation)).resolves.toBeNull();
     // Control: the same jti-less shape without impersonation is accepted.
@@ -126,10 +117,7 @@ describe('gateway verifier revocation check', () => {
   });
 
   it('with no sys redis configured, an impersonation session is refused and a plain one accepted', async () => {
-    const impersonation = await mint('jti-imp-noredis', {
-      impersonatedBy: 99,
-      impExp: Date.now() + 600_000,
-    });
+    const impersonation = await mint('jti-imp-noredis', { impersonatedBy: 99, impExp: Date.now() + 600_000 });
     const plain = await mint('jti-plain-noredis');
     h.sysRedis = false;
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});

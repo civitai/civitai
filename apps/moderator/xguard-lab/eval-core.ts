@@ -132,9 +132,7 @@ export function resolveMode(sources: string[], override?: XGuardMode): XGuardMod
   // Two scanners averaged into one precision number is not a measurement of either.
   if (modes.size > 1)
     throw new Error(
-      `this ground truth mixes scanner modes (${[...modes].join(
-        ', '
-      )}) — evaluate one batch at a time, or pass an explicit mode`
+      `this ground truth mixes scanner modes (${[...modes].join(', ')}) — evaluate one batch at a time, or pass an explicit mode`
     );
   return [...modes][0];
 }

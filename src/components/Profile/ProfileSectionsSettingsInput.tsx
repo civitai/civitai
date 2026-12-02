@@ -1,5 +1,14 @@
 import type { InputWrapperProps } from '@mantine/core';
-import { ActionIcon, Button, Chip, Group, Input, Stack, Switch, Text } from '@mantine/core';
+import {
+  ActionIcon,
+  Button,
+  Chip,
+  Group,
+  Input,
+  Stack,
+  Switch,
+  Text,
+} from '@mantine/core';
 import React, { useState } from 'react';
 import { useDidUpdate } from '@mantine/hooks';
 import type {

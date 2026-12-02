@@ -76,9 +76,14 @@ function defaultVersionToday(
   ecosystemId: number,
   declared: DeclaredDefaults
 ): number | null {
+  const today =
+    ecosystemSettings.find((e) => e.ecosystemId === ecosystemId)?.defaults?.model?.id ?? null;
+  const members = baseModelRecords.filter((b) => b.ecosystemId === ecosystemId);
+  // A base model alone in its ecosystem takes today's default, so a change to it in the constants
+  // is never masked by the default carried over from the written file.
+  if (members.length === 1 && members[0]!.id === baseModelId) return today;
   if (declared.has(key)) return declared.get(key)!.defaultVersionId;
-  if (baseModelRecords.find((b) => b.ecosystemId === ecosystemId)?.id !== baseModelId) return null;
-  return ecosystemSettings.find((e) => e.ecosystemId === ecosystemId)?.defaults?.model?.id ?? null;
+  return members[0]?.id === baseModelId ? today : null;
 }
 
 function generationRowsToday(

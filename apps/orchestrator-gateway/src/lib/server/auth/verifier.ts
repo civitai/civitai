@@ -36,9 +36,7 @@ export const verifier = createAuthVerifier({
       if (!elevated) return false;
       if (!warnedNoSysRedis) {
         warnedNoSysRedis = true;
-        console.warn(
-          '[orchestrator-gateway] no sys redis configured: impersonation sessions are refused'
-        );
+        console.warn('[orchestrator-gateway] no sys redis configured: impersonation sessions are refused');
       }
       return true;
     }

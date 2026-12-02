@@ -1323,9 +1323,9 @@ describe('the imageGen handlers pin their payloads, not just their engine', () =
     });
   });
 
-  // OpenAI shut off gpt-image-1 and 1.5 on 2026-12-01.
-  it.each([1733399, 2512167])(
-    'a request carrying retired version %i is sent as gpt-image-2',
+  // Retired versions (gpt-image-1, 1.5 and 2) fall back to the default build.
+  it.each([1733399, 2512167, 2880272])(
+    'a request carrying retired version %i is sent as gpt-image-2.5-flare',
     async (model) => {
       const steps = await dispatch({
         workflow: 'txt2img',
@@ -1338,7 +1338,7 @@ describe('the imageGen handlers pin their payloads, not just their engine', () =
       const input = firstInput(steps);
       expect(input).toMatchObject({
         engine: 'openai',
-        model: 'gpt-image-2',
+        model: 'gpt-image-2.5-flare',
         operation: 'createImage',
       });
       expect(input).not.toHaveProperty('background');

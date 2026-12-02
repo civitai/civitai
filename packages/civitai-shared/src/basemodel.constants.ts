@@ -1798,7 +1798,7 @@ export const ecosystemSettings: EcosystemSettings[] = [
   {
     ecosystemId: ECO.OpenAI,
     defaults: {
-      model: { id: 2880272 },
+      model: { id: 3311434 },
       modelLocked: true,
     },
   },

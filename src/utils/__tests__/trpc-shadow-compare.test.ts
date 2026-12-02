@@ -201,7 +201,7 @@ const nodeRequests = () => sent.filter((s) => s.leg === 'node');
 
 type Push = [
   { type: string; values: Record<string, number> },
-  { skipDedupe: boolean; context: Record<string, string> }
+  { skipDedupe: boolean; context: Record<string, string> },
 ];
 const shadowPushes = () =>
   (h.pushMeasurement.mock.calls as unknown as Push[]).filter(
@@ -1077,7 +1077,7 @@ describe('a pluggable candidate', () => {
  * own path.
  */
 describe('edge-cache verdicts', () => {
-  it("beacons both legs' cache verdicts", async () => {
+  it('beacons both legs\' cache verdicts', async () => {
     shadowOn();
     replies.node = { status: 200, body: CONTROL_BODY, cache: 'HIT' };
     replies.go = { status: 200, body: CONTROL_BODY, cache: 'MISS' };

@@ -412,7 +412,7 @@ describe('checkPlatformUpdates', () => {
     });
   });
 
-  it("🔴 the refusal names each update's commits, so the owner's client can apply it and submit again", async () => {
+  it('🔴 the refusal names each update\'s commits, so the owner\'s client can apply it and submit again', async () => {
     // A `merged` update no version shipped: `listPending` no longer offers it, so the refusal is
     // the only place the owner's client learns which commits to apply.
     const sha = staffCommit({ 'src/a.ts': UPDATE_TEXT });

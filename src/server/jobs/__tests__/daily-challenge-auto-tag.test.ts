@@ -155,7 +155,7 @@ describe('daily challenge creation applies the challenge auto-tag', () => {
   });
 });
 
-describe("daily challenge creation applies the day's plan", () => {
+describe('daily challenge creation applies the day\'s plan', () => {
   const dec1 = new Date('2026-12-01T00:00:00Z');
 
   beforeEach(() => {

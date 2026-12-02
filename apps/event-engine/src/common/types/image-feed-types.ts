@@ -328,7 +328,15 @@ export type ImageQueryInput = {
   enableExistenceCheck?: boolean;
 
   // Population options (for conditional data fetching)
-  include?: Array<'tags' | 'count' | 'cosmetics' | 'report' | 'meta' | 'tagIds' | 'metaSelect'>;
+  include?: Array<
+    'tags' |
+    'count' |
+    'cosmetics' |
+    'report' |
+    'meta' |
+    'tagIds' |
+    'metaSelect'
+  >;
 };
 
 // ============================================================================

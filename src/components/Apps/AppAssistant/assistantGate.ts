@@ -9,6 +9,7 @@ import {
   WAKE_APP,
   GENERATE_APP_COVER,
   PUBLISH_APP_SOURCE,
+  UPDATE_LISTING_TEXT,
   REPORT_READY,
   SET_FEEDBACK_STATUS,
   SET_CHECKLIST,
@@ -18,6 +19,7 @@ import {
   createFeedbackTools,
   createGateCore,
   createSourcePublishTools,
+  createListingTextTools,
   makeOfferedCover,
   normalizeChecklist,
   type AppFeedbackSource,
@@ -29,6 +31,8 @@ import type { SetFeedbackStatus } from '~/components/Apps/AppAssistant/assistant
 import { createFeedbackStatusCards } from '~/components/Apps/AppAssistant/assistantFeedback';
 import type { SetSourcePublic } from '~/components/Apps/AppAssistant/assistantSourcePublish';
 import { createSourcePublishCards } from '~/components/Apps/AppAssistant/assistantSourcePublish';
+import type { ListingTextCardDeps } from '~/components/Apps/AppAssistant/assistantListingText';
+import { createListingTextCards } from '~/components/Apps/AppAssistant/assistantListingText';
 import type { SubmitCardsDeps } from '~/components/Apps/AppAssistant/assistantSubmit';
 import { createSubmitCards } from '~/components/Apps/AppAssistant/assistantSubmit';
 
@@ -83,6 +87,7 @@ export function createAssistantGate({
   feedback,
   cover,
   sourcePublish,
+  listingText,
   onAppChanged,
 }: {
   /** The page's own refusal for a call, if any; counted against the per-reply limit like any call. */
@@ -104,6 +109,11 @@ export function createAssistantGate({
   cover?: { offer: Omit<CoverArtDeps, 'nextId'>; press: CoverPressDeps };
   /** What a press on a "make the source public" card does. Without it, no `publish_app_source`. */
   sourcePublish?: { setPublic: SetSourcePublic };
+  /**
+   * What an "update the listing text" card reads and what its press writes (the open app's
+   * block.manifest.json). Without it, no `update_listing_text`.
+   */
+  listingText?: ListingTextCardDeps;
   /** Told after a call changed the open app's files (`createGateCore`): the source-repo save. */
   onAppChanged?: (app: string) => void;
 } = {}): AssistantGate {
@@ -138,6 +148,14 @@ export function createAssistantGate({
         nextId: () => `${feedbackPrefix}-source-${++sourceOffers}`,
       })[PUBLISH_APP_SOURCE]!
     : null;
+  let listingTextOffers = 0;
+  const listingTextCards = listingText ? createListingTextCards(listingText) : null;
+  const listingTextTool: ChatTool | null = listingText
+    ? createListingTextTools({
+        current: () => openApp?.() ?? null,
+        nextId: () => `${feedbackPrefix}-listing-text-${++listingTextOffers}`,
+      })[UPDATE_LISTING_TEXT]!
+    : null;
   const core = createGateCore({
     refuse,
     onReply: () => {
@@ -169,6 +187,7 @@ export function createAssistantGate({
       feedbackCards?.onToolResult(result);
       coverCards?.onToolResult(result);
       sourceCards?.onToolResult(result);
+      listingTextCards?.onToolResult(result);
     },
     tools: {
       [SET_CHECKLIST]: set_checklist,
@@ -188,6 +207,9 @@ export function createAssistantGate({
         : {}),
       ...(sourceTool && sourceCards
         ? { [PUBLISH_APP_SOURCE]: { ...sourceTool, render: sourceCards.render } }
+        : {}),
+      ...(listingTextTool && listingTextCards
+        ? { [UPDATE_LISTING_TEXT]: { ...listingTextTool, render: listingTextCards.render } }
         : {}),
     },
     restoringChoices: (tools, chatId) => {

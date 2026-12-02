@@ -100,10 +100,7 @@ describe('Knights of New Order question actions', () => {
     });
     expect(svc.keep).toHaveBeenCalledWith({ id: 12, by: 77 });
 
-    svc.remove.mockResolvedValueOnce({
-      ok: false,
-      error: 'Only a reported question can be kept or removed.',
-    });
+    svc.remove.mockResolvedValueOnce({ ok: false, error: 'Only a reported question can be kept or removed.' });
     expect(await actions.removeReported(formEvent({ id: '12' }))).toMatchObject({ status: 409 });
     expect(svc.remove).toHaveBeenCalledWith({ id: 12, by: 77 });
   });

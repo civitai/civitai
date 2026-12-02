@@ -194,13 +194,8 @@ describe('the auth/clamp mirror with generation-resources.ts', () => {
   });
 
   it('a PG-only viewer on a mature domain: the service is handed PG and the echo says SFW-only', async () => {
-    const { res } = await call({
-      __claims: { ...CLAIMS, maxBrowsingLevel: 31, viewerBrowsingLevel: 1 },
-    });
-    const [, ctx] = mockGetResourceIntent.mock.calls[0] as unknown as [
-      unknown,
-      { browsingLevel: number }
-    ];
+    const { res } = await call({ __claims: { ...CLAIMS, maxBrowsingLevel: 31, viewerBrowsingLevel: 1 } });
+    const [, ctx] = mockGetResourceIntent.mock.calls[0] as unknown as [unknown, { browsingLevel: number }];
     expect(ctx.browsingLevel).toBe(1);
     expect(res.statusCode).toBe(200);
     expect(res.body).toMatchObject({ maturity: { browsingLevel: 1, sfwOnly: true } });

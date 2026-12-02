@@ -43,7 +43,7 @@ export const SDK_UPGRADED_LINE = `Updated this app's Civitai SDK to ${FLOOR_MINO
  * upgrade: the storage calls @civitai/sdk 0.33.0 removed, and what replaces each one.
  */
 export const SDK_REMOVED_APIS =
-  'If the typecheck fails after this upgrade because the app calls something @civitai/sdk 0.33 removed, tell the user that Civitai has removed it, and offer to move the app to its replacement. The removed calls and their replacements: ' +
+  "If the typecheck fails after this upgrade because the app calls something @civitai/sdk 0.33 removed, tell the user that Civitai has removed it, and offer to move the app to its replacement. The removed calls and their replacements: " +
   "collection update, increment, mark and unmark, the markedBy and mark list options, the counter: and mark: sorts, and the counters, marks and viewer fields of a document: a vote, like or per-viewer entry is the viewer's own document in a viewer-keyed collection (keyedBy: 'viewer' or 'parent+viewer' in the manifest, with getMine, putMine and deleteMine), counted by listing with keyPrefix; " +
   'a report (a report mark): app.moderation.report({ collection, key }); ' +
   'collection publish and unpublish: put each shared copy, and delete it, one by one; ' +

@@ -34,7 +34,11 @@ export class SignalsService {
    * @param signalName The name of the signal event
    * @param payload The payload to send
    */
-  async sendSignal<T = any>(topic: string, signalName: string, payload: T): Promise<void> {
+  async sendSignal<T = any>(
+    topic: string,
+    signalName: string,
+    payload: T
+  ): Promise<void> {
     if (!this.enabled) return;
 
     const url = `${this.signalsApiUrl}/topics/${topic}/signals/${signalName}`;
@@ -49,10 +53,10 @@ export class SignalsService {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            Accept: 'application/json',
+            'Accept': 'application/json'
           },
           body,
-          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
         });
 
         if (!response.ok) {

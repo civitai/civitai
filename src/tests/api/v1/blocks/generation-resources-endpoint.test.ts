@@ -58,8 +58,7 @@ vi.mock('~/server/utils/endpoint-helpers', () => ({
  * DOMAIN clamp reads the domain alone; the viewer-level cases set it.
  */
 function fakeClaims(over: Partial<BlockTokenClaims>): BlockTokenClaims {
-  const viewer =
-    'viewerBrowsingLevel' in over ? {} : { viewerBrowsingLevel: over.maxBrowsingLevel };
+  const viewer = 'viewerBrowsingLevel' in over ? {} : { viewerBrowsingLevel: over.maxBrowsingLevel };
   return {
     iss: 'civitai',
     aud: 'civitai-app-block',
@@ -216,10 +215,7 @@ describe('/api/v1/blocks/generation-resources — projection + clamp + bounds', 
   });
 
   it('RED domain + a PG-only viewer: mature resources are dropped, SFW-only', async () => {
-    claimsBox.claims = fakeClaims({
-      maxBrowsingLevel: allBrowsingLevelsFlag,
-      viewerBrowsingLevel: 1,
-    });
+    claimsBox.claims = fakeClaims({ maxBrowsingLevel: allBrowsingLevelsFlag, viewerBrowsingLevel: 1 });
     mockGetResourceData.mockResolvedValue([
       row({ id: 100 }),
       row({ id: 200, image: { id: 2, url: 'x', nsfwLevel: NsfwLevel.R } }),

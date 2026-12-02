@@ -377,7 +377,9 @@ describe('purgeExpiredReviewSnapshots — the 30-day retention boundary', () => 
   it('purges that same 29-day-old request once the clock reaches day 31', async () => {
     const notYetDue = row('not-due-app', new Date('2026-07-02T00:00:00.000Z'));
     mockFindMany.mockImplementation(async (args: { where: PurgeWhere }) =>
-      [notYetDue].filter((r) => matchesUpdatedAt(micros(r.updatedAt), args.where.updatedAt))
+      [notYetDue].filter(
+        (r) => matchesUpdatedAt(micros(r.updatedAt), args.where.updatedAt)
+      )
     );
 
     const later = new Date('2026-08-02T00:00:00.000Z'); // 31d after the decision
@@ -436,15 +438,12 @@ describe('purgeExpiredReviewSnapshots — batching, resumability, resilience', (
   it('advances past a last row with a sub-millisecond updatedAt (ms cursor vs µs column)', async () => {
     // 2026-06-01T00:00:05.356842Z — 356 ms + 842 µs past the second.
     const subMsMicros = Date.parse('2026-06-01T00:00:05.356Z') * 1000 + 842;
-    const table = [
-      { id: 'pubreq_subms', slug: 'sub-ms-app', status: 'rejected', micros: subMsMicros },
-    ];
+    const table = [{ id: 'pubreq_subms', slug: 'sub-ms-app', status: 'rejected', micros: subMsMicros }];
     mockFindMany.mockImplementation(async (args: { where: PurgeWhere }) =>
       table
         .filter(
           (r) =>
-            args.where.status.in.includes(r.status) &&
-            matchesUpdatedAt(r.micros, args.where.updatedAt)
+            args.where.status.in.includes(r.status) && matchesUpdatedAt(r.micros, args.where.updatedAt)
         )
         // Prisma hands back a ms-truncated Date.
         .map((r) => ({ ...r, updatedAt: new Date(Math.floor(r.micros / 1000)) }))

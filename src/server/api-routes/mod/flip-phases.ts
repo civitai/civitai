@@ -6,9 +6,7 @@ import { bustCompensationPoolCache } from '~/server/services/creator-program.ser
 import { getPhases } from '~/server/utils/creator-program.utils';
 
 export default WebhookEndpoint(async (req: NextApiRequest, res: NextApiResponse) => {
-  const isFlipped = decodeRedisString(
-    await sysRedis.get(REDIS_SYS_KEYS.CREATOR_PROGRAM.FLIP_PHASES)
-  );
+  const isFlipped = decodeRedisString(await sysRedis.get(REDIS_SYS_KEYS.CREATOR_PROGRAM.FLIP_PHASES));
   const isFlippedBool = isFlipped === 'true';
   if (isFlippedBool) {
     await sysRedis.set(REDIS_SYS_KEYS.CREATOR_PROGRAM.FLIP_PHASES, 'false');

@@ -67,9 +67,7 @@ describe('buildApplyScript', () => {
     // …and the apply is the SOLE un-namespaced command (exactly one).
     expect(invocations.filter((inv) => !inv.startsWith(`-n ${NS} `))).toEqual([APPLY]);
     // Sanity: the namespaced commands really exist (run/wait/get/describe/logs/rollout).
-    expect(invocations.filter((inv) => inv.startsWith(`-n ${NS} `)).length).toBeGreaterThanOrEqual(
-      4
-    );
+    expect(invocations.filter((inv) => inv.startsWith(`-n ${NS} `)).length).toBeGreaterThanOrEqual(4);
   });
 
   it('without per-app objects, namespaces every kubectl command and applies no manifest', () => {

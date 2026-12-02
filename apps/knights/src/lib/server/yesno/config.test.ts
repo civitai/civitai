@@ -87,8 +87,7 @@ describe('the default for players who never set the questions switch', () => {
 
   it('takes the stored value over the environment, off included', () => {
     expect(
-      yesNoSettings({ KNIGHTS_YESNO_PLAYER_DEFAULT: 'on' }, { yesNoPlayerDefault: false })
-        .playerDefault
+      yesNoSettings({ KNIGHTS_YESNO_PLAYER_DEFAULT: 'on' }, { yesNoPlayerDefault: false }).playerDefault
     ).toBe(false);
     expect(yesNoSettings({}, { yesNoPlayerDefault: true }).playerDefault).toBe(true);
   });

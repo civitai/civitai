@@ -25,7 +25,8 @@ export function registerFliptSnapshotStore(): void {
   setFliptSnapshotStore(
     createKvSnapshotStore({
       kv: {
-        get: (key) => boundedClusterCall('fliptSnapshotGet', () => redis.get(key as SnapshotKey)),
+        get: (key) =>
+          boundedClusterCall('fliptSnapshotGet', () => redis.get(key as SnapshotKey)),
         set: (key, value, ttlMs) => redis.set(key as SnapshotKey, value, { PX: ttlMs }),
       },
       key: `${REDIS_KEYS.FLIPT.SNAPSHOT}:${tuning.environment}`,

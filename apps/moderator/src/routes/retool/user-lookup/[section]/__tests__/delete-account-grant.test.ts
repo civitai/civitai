@@ -8,18 +8,23 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('$lib/server/db', () => ({ dbRead: {}, dbWrite: {} }));
 vi.mock('$app/server', () => ({ getRequestEvent: vi.fn() }));
 
-const { deleteAccount, getMemorialPanelState, proposeMemorial, confirmMemorial, reverseMemorial } =
-  vi.hoisted(() => ({
-    proposeMemorial: vi.fn(async () => ({ ok: true as const })),
-    confirmMemorial: vi.fn(async () => ({ ok: true as const })),
-    reverseMemorial: vi.fn(async () => ({ ok: true as const })),
-    deleteAccount: vi.fn(async () => ({ ok: true as const })),
-    getMemorialPanelState: vi.fn(async () => ({
-      memorial: null,
-      proposedBy: null,
-      confirmedBy: null,
-    })),
-  }));
+const {
+  deleteAccount,
+  getMemorialPanelState,
+  proposeMemorial,
+  confirmMemorial,
+  reverseMemorial,
+} = vi.hoisted(() => ({
+  proposeMemorial: vi.fn(async () => ({ ok: true as const })),
+  confirmMemorial: vi.fn(async () => ({ ok: true as const })),
+  reverseMemorial: vi.fn(async () => ({ ok: true as const })),
+  deleteAccount: vi.fn(async () => ({ ok: true as const })),
+  getMemorialPanelState: vi.fn(async () => ({
+    memorial: null,
+    proposedBy: null,
+    confirmedBy: null,
+  })),
+}));
 const { addUserNote } = vi.hoisted(() => ({ addUserNote: vi.fn(async () => undefined) }));
 vi.mock('$lib/server/moderation-memory.service', async (importOriginal) => ({
   ...(await importOriginal<typeof import('$lib/server/moderation-memory.service')>()),

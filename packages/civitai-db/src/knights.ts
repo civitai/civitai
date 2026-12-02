@@ -486,12 +486,7 @@ export function tallyByAnswer(
 }
 
 /** Closes items with no outcome: no label and nothing written back. Their pending votes are set aside (`setVotesAside`). */
-export async function closeItems(
-  trx: Transaction<DB>,
-  itemIds: number[],
-  now: Date,
-  reason?: string
-) {
+export async function closeItems(trx: Transaction<DB>, itemIds: number[], now: Date, reason?: string) {
   await trx
     .updateTable('KnightsQueueItem')
     .set({ status: 'Closed', updatedAt: utc(now), ...(reason ? { reason } : {}) })

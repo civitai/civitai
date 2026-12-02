@@ -2515,6 +2515,7 @@ describe('AppAssistantWorkspace tool gate', () => {
       'start_preview',
       'stop_preview',
       'submit_for_review',
+      'update_listing_text',
       'use_open_app',
     ]);
     expect(m.chat!.beforeToolCall!('report_ready', {}, conv)).toHaveProperty('refuse');
@@ -3175,6 +3176,7 @@ describe('AppAssistantWorkspace preview on the server runner', () => {
       'start_preview',
       'stop_preview',
       'submit_for_review',
+      'update_listing_text',
       'use_open_app',
     ]);
   });

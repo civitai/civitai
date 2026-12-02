@@ -245,9 +245,14 @@ describe('no-unmoderated-blob-retraction', () => {
   // as `!apps`, contributes no files, and takes the breadth control red on any PR that adds one.
   it('does not read a negated packages entry as a workspace root', () => {
     const roots = parseWorkspaceRoots(
-      ['packages:', "  - '.'", "  - 'packages/*'", "  - 'apps/*'", "  - '!apps/feed-go'", ''].join(
-        '\n'
-      )
+      [
+        'packages:',
+        "  - '.'",
+        "  - 'packages/*'",
+        "  - 'apps/*'",
+        "  - '!apps/feed-go'",
+        '',
+      ].join('\n')
     );
     expect(roots).toEqual(['packages', 'apps']);
   });

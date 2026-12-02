@@ -3523,7 +3523,7 @@ export const data: Tables = {
       enabled: true,
       modelTypes: ['Checkpoint'],
       settings: {
-        defaultVersionId: 2880272,
+        defaultVersionId: 3311434,
         modelLocked: true,
         apiOnly: true,
         experimental: false,

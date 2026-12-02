@@ -465,9 +465,7 @@ describe('POST /api/blocks/submit-version', () => {
     expect(res._body).toEqual({
       message:
         'Invalid manifest: storage.collections.notes.extends: at most 4 collections may declare extends',
-      manifestErrors: [
-        'storage.collections.notes.extends: at most 4 collections may declare extends',
-      ],
+      manifestErrors: ['storage.collections.notes.extends: at most 4 collections may declare extends'],
       storageExtendsErrors: [{ collection: 'notes', reason: 'extends_limit' }],
     });
   });

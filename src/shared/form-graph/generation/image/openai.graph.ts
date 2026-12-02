@@ -5,18 +5,16 @@ import { optionFallback, img2imgImages, SEED, aspectRatioDef } from '../defs';
 import { familyScope, promptOnlyTextBlock, type FamilyExt } from '../shared';
 
 export const openaiVersionIds = {
-  v2: 2880272,
   'v2.5-flare': 3311434,
   'v2.5-sunburst': 3311436,
 } as const;
 
 const openaiModeVersionOptions = [
-  { label: 'v2', value: openaiVersionIds.v2 },
   { label: 'v2.5 Flare', value: openaiVersionIds['v2.5-flare'] },
   { label: 'v2.5 Sunburst', value: openaiVersionIds['v2.5-sunburst'] },
 ];
 
-const defaultOpenaiVersionId = openaiVersionIds.v2;
+const defaultOpenaiVersionId = openaiVersionIds['v2.5-flare'];
 
 export const openaiGpt2AspectRatios = [
   { label: '21:9', value: '21:9', width: 1680, height: 720 },

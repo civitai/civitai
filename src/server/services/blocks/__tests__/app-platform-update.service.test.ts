@@ -1223,10 +1223,7 @@ describe('resolve: merged outside git (no merge commit)', () => {
     expect(await caller(OWNER).listPending({ slug: SLUG })).toEqual({ updates: [] });
     // Reported again the same way: a no-op.
     await caller(OWNER).resolve({ id: pushed.id, outcome: 'merged' });
-    expect((await updateRows())[0]).toMatchObject({
-      merge_commit_sha: null,
-      resolved_by_user_id: EDITOR,
-    });
+    expect((await updateRows())[0]).toMatchObject({ merge_commit_sha: null, resolved_by_user_id: EDITOR });
   });
 });
 

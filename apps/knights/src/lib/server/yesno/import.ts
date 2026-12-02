@@ -73,9 +73,7 @@ const utcNow = sql<Date>`(now() AT TIME ZONE 'utc')`;
 const retired = sql<SqlBool>`("KnightsQueueItem"."status" = 'Closed' AND "KnightsQueueItem"."reason" = 'retired')`;
 
 /** Withdrawn while players' reports waited for a moderator: listed again, it goes back to waiting, not to players. */
-const reopenStatus = sql<string>`CASE WHEN "KnightsQueueItem"."meta" ->> ${sql.lit(
-  RETIRED_WHILE_REPORTED_META_KEY
-)} = 'true' THEN ${YESNO_REPORTED} ELSE 'Open' END`;
+const reopenStatus = sql<string>`CASE WHEN "KnightsQueueItem"."meta" ->> ${sql.lit(RETIRED_WHILE_REPORTED_META_KEY)} = 'true' THEN ${YESNO_REPORTED} ELSE 'Open' END`;
 
 /** Players reported it past the threshold: it waits for a moderator, so the file does not rewrite it. */
 const reported = sql<SqlBool>`("KnightsQueueItem"."status" = ${YESNO_REPORTED})`;
@@ -317,9 +315,7 @@ export async function importYesNo(
             yesEffect: eb.ref('excluded.yesEffect'),
             noEffect: eb.ref('excluded.noEffect'),
             // Merged, so reopening a moderated item keeps its moderation record.
-            meta: sql`(COALESCE("KnightsQueueItem"."meta", '{}'::jsonb) || excluded."meta") - ${sql.lit(
-              RETIRED_WHILE_REPORTED_META_KEY
-            )}`,
+            meta: sql`(COALESCE("KnightsQueueItem"."meta", '{}'::jsonb) || excluded."meta") - ${sql.lit(RETIRED_WHILE_REPORTED_META_KEY)}`,
             updatedAt: eb.ref('excluded.updatedAt'),
             // A question the file withdrew and now lists again, with no answers, is open again (or reported, if it was).
             status: sql<string>`CASE WHEN ${retired} THEN ${reopenStatus} ELSE "KnightsQueueItem"."status" END`,

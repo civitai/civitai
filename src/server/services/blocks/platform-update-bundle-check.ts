@@ -280,9 +280,9 @@ export function ownerFacingUpdate(update: MissingPlatformUpdate): MissingPlatfor
 function describeUpdate(missing: MissingPlatformUpdate): string {
   const update = ownerFacingUpdate(missing);
   const changes = update.changes?.length ? ` [${update.changes.join('; ')}]` : '';
-  return `${update.id} by ${update.by} ("${update.reason}"): ${update.paths.join(', ')}${changes}${
-    update.unreadable ? UNREADABLE_NOTE : ''
-  }`;
+  return `${update.id} by ${update.by} ("${update.reason}"): ${update.paths.join(
+    ', '
+  )}${changes}${update.unreadable ? UNREADABLE_NOTE : ''}`;
 }
 
 const truncatedNote = (truncated: boolean | undefined) =>

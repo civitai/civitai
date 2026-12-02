@@ -13,7 +13,9 @@ vi.mock('~/server/db/kyselyDb', async () => ({
     const { JIT_OFF_STATEMENT } = await import('@civitai/db/knights');
     return (await import('~/test-utils/kysely-raw-fake')).fakeKysely(
       (strings: readonly string[], ...values: unknown[]) =>
-        strings.join('') === JIT_OFF_STATEMENT ? Promise.resolve([]) : openCount(strings, ...values)
+        strings.join('') === JIT_OFF_STATEMENT
+          ? Promise.resolve([])
+          : openCount(strings, ...values)
     );
   })(),
 }));

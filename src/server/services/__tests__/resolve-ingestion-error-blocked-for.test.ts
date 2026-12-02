@@ -37,14 +37,7 @@ async function armImage(columns: Columns, row: Columns = columns) {
   await holder.db.query(
     `INSERT INTO "Image" (id, url, ingestion, "userId", "blockedFor", "needsReview", "scannedAt", "createdAt")
      VALUES ($1, $2, 'Error', 99, $3, $4, $5, $6)`,
-    [
-      IMAGE_ID,
-      UNPROBEABLE_URL,
-      primary.blockedFor,
-      primary.needsReview,
-      primary.scannedAt,
-      UPLOADED,
-    ]
+    [IMAGE_ID, UNPROBEABLE_URL, primary.blockedFor, primary.needsReview, primary.scannedAt, UPLOADED]
   );
   await holder.db.query(`UPDATE "User" SET "bannedAt" = $1, "deletedAt" = $2 WHERE id = 99`, [
     row.user?.bannedAt ?? null,

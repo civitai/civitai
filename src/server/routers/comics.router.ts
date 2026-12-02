@@ -451,7 +451,6 @@ const comicModelEnum = z.enum([
   'Flux2',
   'Seedream',
   'SeedreamLite',
-  'OpenAI2',
   'OpenAI25Flare',
   'OpenAI25Sunburst',
   'Qwen',

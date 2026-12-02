@@ -105,9 +105,7 @@ export function rubricFor(label: LabName, domain: DomainKey): string {
       `label "${label}" is not defined for domain "${domain}" — add it to that label's \`domains\` if it should be`
     );
   const note = def.domainNotes?.[domain];
-  return [DOMAINS[domain].preamble, `LABEL: ${label}`, def.rubric, note]
-    .filter(Boolean)
-    .join('\n\n');
+  return [DOMAINS[domain].preamble, `LABEL: ${label}`, def.rubric, note].filter(Boolean).join('\n\n');
 }
 
 export const LABELS = {

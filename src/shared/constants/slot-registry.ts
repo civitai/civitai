@@ -208,9 +208,9 @@ export interface InstallSlotManifest {
  * Install CTA — it is STATELESS (installModel `'none'`), so Install/Manage
  * (openAppSettingsModal → slot subscription) is a dead/forbidden action.
  */
-export function getPrimaryInstallSlot(
-  manifest: InstallSlotManifest | null | undefined
-): string | undefined {
+export function getPrimaryInstallSlot(manifest: InstallSlotManifest | null | undefined):
+  | string
+  | undefined {
   const targets = manifest?.targets ?? [];
   for (const target of targets) {
     const slotId = target?.slotId;

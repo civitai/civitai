@@ -161,9 +161,7 @@ describe('buildFallbackMessages — default-rubric fallback for the sentinel (Ta
       const injected = `Judge the image below.\n\n${defaultBlock}\n\nBe strict.`;
       expect(
         text.startsWith(
-          `${config.prompts.systemMessage}\n\n${stripLeadingWhitespace(
-            injected
-          )}\n\nReply with json\n\n`
+          `${config.prompts.systemMessage}\n\n${stripLeadingWhitespace(injected)}\n\nReply with json\n\n`
         )
       ).toBe(true);
 

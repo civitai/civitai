@@ -17,6 +17,7 @@ import {
   createFeedbackTools,
   createGateCore,
   createSourcePublishTools,
+  createListingTextTools,
   createSourceSaveScheduler,
   chosenAppOf,
   createSandboxClient,
@@ -24,6 +25,7 @@ import {
   GENERATE_APP_COVER,
   LIST_APPS,
   PUBLISH_APP_SOURCE,
+  UPDATE_LISTING_TEXT,
   READ_DOCS,
   WAKE_APP,
   sleepingNotLive,
@@ -148,7 +150,7 @@ export function reportOf(result: ChatToolResult): ChatToolResult {
  * same run mid-reply (`reopenTools`), and a recovered run opens them in another process, so a
  * counter would name a later offer as an earlier one and the page would show that one's card.
  */
-function offerId(runId: string, kind: 'cover' | 'feedback' | 'source'): string {
+function offerId(runId: string, kind: 'cover' | 'feedback' | 'source' | 'listing-text'): string {
   return `${runId}-${kind}-${randomUUID()}`;
 }
 
@@ -175,6 +177,8 @@ const RUNNER_PAGE_TOOLS = [
   GENERATE_APP_COVER,
   // Offers to make the open app's source public (or private); the page's card, as the user, does it.
   PUBLISH_APP_SOURCE,
+  // Offers new listing text; the page's card reads block.manifest.json and, on the press, writes it.
+  UPDATE_LISTING_TEXT,
   // What the open app did while it ran (`app_activity`), read by civitai as the run's user.
   ...RUNNER_ACTIVITY_TOOLS,
   // App hibernate: offered only while civitai lists the user's sleeping apps (the flag on).
@@ -503,6 +507,10 @@ export class AppAssistantTools implements ToolProvider {
         ...createSourcePublishTools({
           current: () => sandbox.active?.app ?? null,
           nextId: () => offerId(runId, 'source'),
+        }),
+        ...createListingTextTools({
+          current: () => sandbox.active?.app ?? null,
+          nextId: () => offerId(runId, 'listing-text'),
         }),
         ...core.tools,
         [SUBMIT_FOR_REVIEW]: upgradeBeforeSubmit(

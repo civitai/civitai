@@ -92,14 +92,43 @@ describe('resolveAppsHomeAccess', () => {
     ).toEqual({ props: {} });
   });
 
-  it('🔴 the store gate comes FIRST: no store access → notFound, never a redirect', () => {
-    for (const user of [null, SIGNED_IN]) {
-      expect(
-        resolveAppsHomeAccess({ features: {}, user, query: { category: 'generation' } })
-      ).toEqual({ notFound: true });
-    }
-    expect(resolveAppsHomeAccess({ features: undefined, user: SIGNED_IN })).toEqual({
-      notFound: true,
+  /**
+   * The store gate comes FIRST, before the old-store-link redirect: a viewer without store
+   * access goes to Request access (returning here after an instant approval), a signed-out one
+   * to sign-in and back, a banned one to a 404. Until the request-access redirect this was a
+   * 404 for all three.
+   */
+  it('🔴 the store gate comes FIRST: no store access → Request access with returnTo=/apps…', () => {
+    expect(
+      resolveAppsHomeAccess({
+        features: {},
+        user: SIGNED_IN,
+        query: { category: 'generation' },
+        resolvedUrl: '/apps?category=generation',
+      })
+    ).toEqual({
+      redirect: {
+        destination: '/apps/build?request-access=1&returnTo=%2Fapps%3Fcategory%3Dgeneration',
+        permanent: false,
+      },
     });
+    expect(
+      resolveAppsHomeAccess({ features: undefined, user: SIGNED_IN, resolvedUrl: '/apps' })
+    ).toEqual({
+      redirect: { destination: '/apps/build?request-access=1&returnTo=%2Fapps', permanent: false },
+    });
+  });
+
+  it('🔴 no store access, signed out → sign-in returning to /apps; banned → notFound', () => {
+    expect(resolveAppsHomeAccess({ features: {}, user: null, resolvedUrl: '/apps' })).toEqual({
+      redirect: { destination: '/login?returnUrl=%2Fapps&reason=perform-action', permanent: false },
+    });
+    expect(
+      resolveAppsHomeAccess({
+        features: {},
+        user: { id: 9, bannedAt: new Date('2026-09-01T00:00:00Z') },
+        resolvedUrl: '/apps',
+      })
+    ).toEqual({ notFound: true });
   });
 });
