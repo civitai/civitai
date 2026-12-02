@@ -264,6 +264,16 @@ type Config struct {
 	// (deleted, id, imageIds, includeMeta, nsfw), read as absent as zod strips it (any other unknown key still falls back) (feed.InfinitePorts.UnknownKey). Off, such a request is the
 	// `input-unknown-key` fallback, as before the port.
 	InfiniteServeInputUnknownKey bool
+	// InfiniteServeInputNextCursor is FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR (default off): compute an
+	// `image.getInfinite` request carrying `nextCursor` (outside getInfiniteImagesSchema), read as absent
+	// as zod strips it, whatever its value (feed.InfinitePorts.NextCursor). Off, such a request is the
+	// `input-unknown-key` fallback, as before the port.
+	InfiniteServeInputNextCursor bool
+	// InfiniteServeInputWithTags is FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS (default off): compute an
+	// `image.getInfinite` request with `withTags` (true: 'tags' added to `include`, the schema's
+	// transform; a non-boolean the schema's 400, handed back as `input-invalid`)
+	// (feed.InfinitePorts.WithTags). Off, a truthy one is the `input-withTags` fallback, as before the port.
+	InfiniteServeInputWithTags bool
 	// InfiniteServeSortRandom is FEED_GO_INFINITE_SERVE_SORT_RANDOM (default off): compute an
 	// image.getInfinite request for a collection's `sort: 'Random'` (feed.InfinitePorts.SortRandom). Off,
 	// it is the `input-sort` fallback, as before the port. It changes nothing while ServeInfinite is
@@ -820,6 +830,8 @@ func Load() (*Config, error) {
 		InfiniteServeInputHidden:           boolEnv("FEED_GO_INFINITE_SERVE_INPUT_HIDDEN", false),
 		InfiniteServeInputImageID:          boolEnv("FEED_GO_INFINITE_SERVE_INPUT_IMAGE_ID", false),
 		InfiniteServeInputUnknownKey:       boolEnv("FEED_GO_INFINITE_SERVE_INPUT_UNKNOWN_KEY", false),
+		InfiniteServeInputNextCursor:       boolEnv("FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR", false),
+		InfiniteServeInputWithTags:         boolEnv("FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS", false),
 
 		InfiniteServeJudgeScore:     boolEnv("FEED_GO_INFINITE_SERVE_JUDGE_SCORE", false),
 		InfiniteServeHatTurfIgnored: boolEnv("FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED", false),

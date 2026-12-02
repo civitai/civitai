@@ -808,9 +808,11 @@ func TestLoadInfiniteInputPortsDefaultOff(t *testing.T) {
 		"FEED_GO_INFINITE_SERVE_INPUT_HIDDEN":             func(c *Config) bool { return c.InfiniteServeInputHidden },
 		"FEED_GO_INFINITE_SERVE_INPUT_IMAGE_ID":           func(c *Config) bool { return c.InfiniteServeInputImageID },
 		"FEED_GO_INFINITE_SERVE_INPUT_UNKNOWN_KEY":        func(c *Config) bool { return c.InfiniteServeInputUnknownKey },
+		"FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR":        func(c *Config) bool { return c.InfiniteServeInputNextCursor },
+		"FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS":          func(c *Config) bool { return c.InfiniteServeInputWithTags },
 	}
-	if len(ports) != 7 {
-		t.Fatalf("%d ports, want 7", len(ports))
+	if len(ports) != 9 {
+		t.Fatalf("%d ports, want 9", len(ports))
 	}
 	for name, get := range ports {
 		for in, want := range map[string]bool{"": false, "false": false, "junk": false, "true": true, "1": true} {

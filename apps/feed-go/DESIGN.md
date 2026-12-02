@@ -2815,6 +2815,28 @@ changes nothing while `FEED_GO_SERVE_INFINITE` is off, except what the shadow co
   unknown key stays the `input-unknown-key` hand-back, the owner's choice, so §5.1's deploy-gap guard
   holds: a key the app adds to the schema before this build knows it is handed back, never ignored.
 
+### 14.2.8 `nextCursor` and `withTags` (each behind its own switch, default off)
+
+Two switches (`feed.InfinitePorts.NextCursor`, `.WithTags`); off, each is the hand-back it always was
+(`input-unknown-key`, `input-withTags`), checked in the same order. Each changes nothing while
+`FEED_GO_SERVE_INFINITE` is off, except what the shadow computes.
+
+- **`nextCursor` (`FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR`).** Not a `getInfiniteImagesSchema` key,
+  so zod strips it whatever its value, and nothing ahead of the schema reads it (applyDomainFeature
+  reads the levels, noEdgeCacheWhen the viewer-scoped keys). On 2026-12-02 every `input-unknown-key`
+  hand-back on the public route over 6h named it. Read as absent, matched case-sensitively; any other
+  key outside the schema beside it is still the `input-unknown-key` hand-back (§5.1's deploy-gap
+  guard), and the `_UNKNOWN_KEY` allowlist (§14.2.7) is its own switch. Measured: Node's page for
+  `{limit: 1, nextCursor: "abc"}` is its page for `{limit: 1}`.
+  `TestStrippedNextCursorIsStrippedByZod` fails when the schema gains the key.
+- **`withTags` (`FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS`).** `z.boolean().optional()`, then the
+  schema's transform: `true` adds `'tags'` to `include` (after its `['cosmetics']` default), so the
+  request is computed exactly as the same input with `'tags'` in `include` (each image's votable
+  `tags`); `false` adds nothing. Any other value, a null included, is the schema's 400, handed back
+  as `input-invalid` (off, a null or `""` is read as no filter, a pre-existing gap the switch closes).
+  Measured: Node's page for `{limit: 2, withTags: true}` equals its page for `{limit: 2, include:
+  ['cosmetics', 'tags']}`, and it answers `{withTags: null}` and `{withTags: "true"}` with its 400.
+
 ### 14.3 Flags
 
 | Flag | Node effect | Here |
