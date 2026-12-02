@@ -41,7 +41,7 @@ export type StorePageGateResult = { props: Record<string, never> } | StoreRefusa
 
 type GateViewer = { bannedAt?: Date | string | null } | null | undefined;
 
-/** Where `/apps/build` Request access sends a viewer after an instant approval. */
+/** The Request access URL a refused viewer is sent to, carrying `returnTo` when there is one. */
 export function requestAccessHref(returnTo: string | null): string {
   if (!returnTo) return APPS_REQUEST_ACCESS_HREF;
   return `${APPS_REQUEST_ACCESS_HREF}&${REQUEST_ACCESS_RETURN_TO_PARAM}=${encodeURIComponent(
