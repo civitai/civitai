@@ -1,4 +1,5 @@
 import { Title } from '@mantine/core';
+import { Announcements } from '~/components/Announcements/Announcements';
 import { FeedLayout } from '~/components/AppLayout/FeedLayout';
 import { Page } from '~/components/AppLayout/Page';
 import { CategoryTags } from '~/components/CategoryTags/CategoryTags';
@@ -49,6 +50,6 @@ function ModelsPage() {
 
 export default Page(ModelsPage, {
   InnerLayout: FeedLayout,
-  announcements: true,
+  announcements: <Announcements className="mb-3" />,
   subNav: <SubNav2 filters={<ModelFeedFilters ml="auto" />} />,
 });

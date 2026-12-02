@@ -357,14 +357,7 @@ export function appDataEntity(endpoint: string): Entity {
   });
 }
 
-/*
- * The site's own app APIs, at `{baseUrl}/api/v1/...`: the store catalog, the document store, the
- * generation workflows and the CLI's submit. Like the services above, each body describes what
- * its routes really do, and every route a body names (a `METHOD /path` of its description, under
- * its endpoint) is a Next.js API route of this repo: `entities.routes.test.ts` resolves each one to
- * its file under `src/pages`, so a moved or removed route fails that test rather than being
- * advertised.
- */
+// The site's app APIs at {baseUrl}/api/v1; entities.routes.test.ts pins every route a body names to a route file.
 
 /**
  * The store catalog: `src/pages/api/v1/apps/index.ts` (list) and `[slug].ts` (detail), the public
@@ -496,15 +489,34 @@ export function blockTokenExchangeEntity(endpoint: string): Entity {
  */
 export function blockTokenExchangeEndpoint(issuer: string | undefined): string | undefined {
   if (issuer === undefined || issuer.trim() === '') return undefined;
+  const checked = checkServiceUrl(issuer.trim());
+  if (!checked.ok) return undefined;
+  const { url } = checked;
+  return `${url.origin}${url.pathname.replace(/\/+$/, '')}/api/auth/oauth/token`;
+}
+
+/**
+ * The one rule for a published service endpoint ({@link parseServiceUrl} throws on a refusal,
+ * {@link blockTokenExchangeEndpoint} publishes nothing): an absolute `https:` URL with no
+ * credentials, query or fragment. A refusal's `reason` follows the variable's name in a message.
+ */
+function checkServiceUrl(raw: string): { ok: true; url: URL } | { ok: false; reason: string } {
   let url: URL;
   try {
-    url = new URL(issuer.trim());
+    url = new URL(raw);
   } catch {
-    return undefined;
+    return { ok: false, reason: `is not a URL: ${JSON.stringify(raw)}` };
   }
-  if (url.protocol !== 'https:' || url.username !== '' || url.password !== '') return undefined;
-  if (url.search !== '' || url.hash !== '' || /[?#]/.test(url.href)) return undefined;
-  return `${url.origin}${url.pathname.replace(/\/+$/, '')}/api/auth/oauth/token`;
+  if (url.protocol !== 'https:') {
+    return { ok: false, reason: `must be an https: URL, got ${url.protocol}` };
+  }
+  if (url.username !== '' || url.password !== '') {
+    return { ok: false, reason: 'must not carry credentials' };
+  }
+  if (url.search !== '' || url.hash !== '' || /[?#]/.test(url.href)) {
+    return { ok: false, reason: 'must not carry a query string or fragment' };
+  }
+  return { ok: true, url };
 }
 
 /**
@@ -517,22 +529,9 @@ export function blockTokenExchangeEndpoint(issuer: string | undefined): string |
  */
 export function parseServiceUrl(variable: string, raw: string | undefined): string | undefined {
   if (raw === undefined || raw === '') return undefined;
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    throw new Error(`${variable} is not a URL: ${JSON.stringify(raw)}`);
-  }
-  if (url.protocol !== 'https:') {
-    throw new Error(`${variable} must be an https: URL, got ${url.protocol}`);
-  }
-  if (url.username !== '' || url.password !== '') {
-    throw new Error(`${variable} must not carry credentials`);
-  }
-  if (url.search !== '' || url.hash !== '' || /[?#]/.test(url.href)) {
-    throw new Error(`${variable} must not carry a query string or fragment`);
-  }
-  return url.href;
+  const checked = checkServiceUrl(raw);
+  if (!checked.ok) throw new Error(`${variable} ${checked.reason}`);
+  return checked.url.href;
 }
 
 /** `REGISTRY_ADAPTER_APP_SEARCH_URL`, the app search endpoint ({@link parseServiceUrl}). */
@@ -542,6 +541,25 @@ export const parseAppSearchUrl = (raw: string | undefined): string | undefined =
 /** `REGISTRY_ADAPTER_APP_DATA_URL`, the app data endpoint ({@link parseServiceUrl}). */
 export const parseAppDataUrl = (raw: string | undefined): string | undefined =>
   parseServiceUrl('REGISTRY_ADAPTER_APP_DATA_URL', raw);
+
+/**
+ * The service endpoint options of {@link buildEntities}, from the adapter's environment: the site
+ * origin (`NEXT_PUBLIC_BASE_URL`), the app search and app data endpoints (which throw when
+ * unusable) and the hub's block token exchange (from `AUTH_JWT_ISSUER`, never throwing).
+ */
+export function entityOptionsFromEnv(env: Readonly<Record<string, string | undefined>>): {
+  baseUrl: string;
+  appSearchUrl?: string;
+  appDataUrl?: string;
+  blockTokenExchangeUrl?: string;
+} {
+  return {
+    baseUrl: (env.NEXT_PUBLIC_BASE_URL || 'https://civitai.com').replace(/\/$/, ''),
+    appSearchUrl: parseAppSearchUrl(env.REGISTRY_ADAPTER_APP_SEARCH_URL),
+    appDataUrl: parseAppDataUrl(env.REGISTRY_ADAPTER_APP_DATA_URL),
+    blockTokenExchangeUrl: blockTokenExchangeEndpoint(env.AUTH_JWT_ISSUER),
+  };
+}
 
 /**
  * The URN, or null when a segment is out of bounds (the store does not bound every name the

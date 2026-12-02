@@ -3,6 +3,7 @@ import type { CatalogApp } from '~/server/registry-adapter/entities';
 import {
   blockTokenExchangeEndpoint,
   buildEntities,
+  entityOptionsFromEnv,
   parseAppDataUrl,
   parseAppSearchUrl,
   parseServiceUrl,
@@ -700,5 +701,46 @@ describe('blockTokenExchangeEndpoint (from AUTH_JWT_ISSUER)', () => {
     ['fragment', 'https://hub.invalid#x'],
   ])('%s: nothing is published, and nothing throws', (_name, issuer) => {
     expect(blockTokenExchangeEndpoint(issuer)).toBeUndefined();
+  });
+});
+
+// main() passes exactly these options to buildEntitiesPerRead.
+describe('entityOptionsFromEnv (the adapter environment to buildEntities options)', () => {
+  it('every endpoint set: each is passed on', () => {
+    expect(
+      entityOptionsFromEnv({
+        NEXT_PUBLIC_BASE_URL: 'https://site.example/',
+        REGISTRY_ADAPTER_APP_SEARCH_URL: 'https://search.example/s',
+        REGISTRY_ADAPTER_APP_DATA_URL: 'https://data.example/v1',
+        AUTH_JWT_ISSUER: 'https://auth.example',
+      })
+    ).toEqual({
+      baseUrl: 'https://site.example',
+      appSearchUrl: 'https://search.example/s',
+      appDataUrl: 'https://data.example/v1',
+      blockTokenExchangeUrl: 'https://auth.example/api/auth/oauth/token',
+    });
+  });
+
+  it('the exchange is published from AUTH_JWT_ISSUER and builds its service entity', () => {
+    const opts = entityOptionsFromEnv({ AUTH_JWT_ISSUER: 'https://auth.example' });
+    expect(opts.blockTokenExchangeUrl).toBe('https://auth.example/api/auth/oauth/token');
+    expect(urns(buildEntities([], opts), SERVICE)).toContain(EXCHANGE_URN);
+  });
+
+  // The verifier defaults an unset issuer to the hub's own; the exchange is still not published.
+  it('nothing set: the default site origin, and no optional service', () => {
+    const opts = entityOptionsFromEnv({});
+    expect(opts).toEqual({ baseUrl: 'https://civitai.com' });
+    expect(urns(buildEntities([], opts), SERVICE)).not.toContain(EXCHANGE_URN);
+  });
+
+  it('an unusable issuer publishes nothing and never throws; an unusable *_URL throws', () => {
+    expect(entityOptionsFromEnv({ AUTH_JWT_ISSUER: 'http://auth.example' })).toEqual({
+      baseUrl: 'https://civitai.com',
+    });
+    expect(() =>
+      entityOptionsFromEnv({ REGISTRY_ADAPTER_APP_DATA_URL: 'http://data.example/v1' })
+    ).toThrow(new Error('REGISTRY_ADAPTER_APP_DATA_URL must be an https: URL, got http:'));
   });
 });
