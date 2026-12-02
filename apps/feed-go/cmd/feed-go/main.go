@@ -991,6 +991,9 @@ func run(log *slog.Logger) error {
 				AnswerQuery:             mc.AnswerQuery,
 				ServeQueryCursor:        mc.ServeQueryCursor,
 				ServeUsernameMiss:       mc.ServeUsernameMiss,
+				// The answers to a query or cursor the app certainly refuses (off: the old fallback).
+				AnswerMalformed: mc.AnswerMalformed,
+				AnswerCursor:    mc.AnswerCursor,
 				// The list filters served behind their own switches (off: the old fallback).
 				ServeFilters:      mc.ServeFilters,
 				ServeAvailability: mc.ServeAvailability,

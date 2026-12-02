@@ -178,6 +178,16 @@ type Config struct {
 	// (`v1-models-signed-in-own-username`). A non-ASCII viewer username is compared as JS lowercases it
 	// (ownUsername).
 	ServeOwnUsername bool
+	// AnswerMalformed is FEED_GO_V1_MODELS_ANSWER_MALFORMED: a list query modelsEndpointSchema refuses,
+	// every issue of which is decided here (malformed.go), is answered with the handler's 400 and the
+	// app's own body instead of handed back under the reason it had (`v1-models-browsingLevel`,
+	// `v1-models-input-duplicate`, `v1-models-limit`, ...).
+	AnswerMalformed bool
+	// AnswerCursor is FEED_GO_V1_MODELS_ANSWER_CURSOR: a database-path cursor parseCursor certainly
+	// refuses (cursorRefusedMessage) is answered with its 400 under noStore and the app's message instead
+	// of handed back (`v1-models-cursor`). A cursor an earlier date token decides is handed back as
+	// before.
+	AnswerCursor bool
 	// ServeFilters is FEED_GO_V1_MODELS_SERVE_FILTERS: a list request with `hidePaid`, `onSale`,
 	// `checkpointType`, `fileFormats` (repeated), `modelVersionIds` or `rating` is computed as
 	// getModelsRaw computes it (filters.go) instead of falling back (`v1-models-<key>`) on a public
@@ -210,7 +220,7 @@ func (c Config) answerPorts() ListPorts {
 		PrototypeKeys:   c.PrototypeKeysFallBack,
 		AnswerInputEnum: c.AnswerInputEnum, AnswerSort: c.AnswerSort, AnswerSortRecentlyAdded: c.AnswerSortRecentlyAdded,
 		AnswerInputBool: c.AnswerInputBool, AnswerIDs: c.AnswerIDs, AnswerQuery: c.AnswerQuery,
-		ServeQueryCursor: c.ServeQueryCursor,
+		ServeQueryCursor: c.ServeQueryCursor, AnswerMalformed: c.AnswerMalformed,
 	}
 }
 
