@@ -84,12 +84,9 @@
 }
 
 .gradient .row {
-  /* No repeat: a tile wrapped into the bleed would paint the gradient's far end (the bottom band's
-     colour) along the top of a glyph that reaches above its row. The bleed gets the gradient's own
-     edge colours instead, the first and last stop, which UserBuzz sets beside --buzz-gradient. The
-     tile sits on the line itself; background-clip: text paints only inside the row's box, hence
-     the padding. The tile must be an image: a lone colour (a single account) makes every layer
-     invalid, so UserBuzz sets --buzz-gradient-image for it. */
+  /* no-repeat: a wrapped tile would paint the far end's colour along the top of a glyph that reaches
+     above its row; the bleed uses the gradient's first and last colour instead. The tile must be an
+     image (a lone colour makes every layer invalid), so UserBuzz sets --buzz-gradient-image. */
   background-image:
     linear-gradient(var(--buzz-gradient-top, transparent), var(--buzz-gradient-top, transparent)),
     linear-gradient(
