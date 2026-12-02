@@ -71,7 +71,7 @@ func (d *Deps) readOwnLists(ctx context.Context, in *ListInput, v *ListViewer) (
 	}
 	o := ownLists{viewerID: v.ID}
 	if in.Favorites {
-		if in.Sort == SortRecentlyAdded { // STUB: the switch is not read yet
+		if in.Sort == SortRecentlyAdded && !d.Config.ServeOwnListRecent {
 			return ownLists{}, fallback.New("v1-models-own-list-favorites-recently-added")
 		}
 		id, err := d.favoritesCollection(ctx, v.ID)

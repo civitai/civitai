@@ -625,8 +625,14 @@ var ownListHandBackReasonSet = func() map[string]bool {
 
 // ownListReason is the `reason` label of an own list handed back with err.
 func ownListReason(err error) string {
-	_ = ownListHandBackReasonSet
-	return OwnListReasonOther // STUB: every hand-back reads other
+	r := fallback.Reason(err)
+	switch {
+	case r == "":
+		return OwnListReasonError
+	case ownListHandBackReasonSet[r]:
+		return r
+	}
+	return OwnListReasonOther
 }
 
 // ownListObs records the caller of a public list request naming an own list, once the route decided it

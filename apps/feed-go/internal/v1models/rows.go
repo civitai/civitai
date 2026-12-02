@@ -113,7 +113,14 @@ func modelRowFrom(m map[string]any) (ModelRow, error) {
 // Added, the bare int column `ci."id"`, kept as its decimal text (nextCursorValue writes it back as a
 // number). NULL, or any other type, is no cursor.
 func cursorIDOf(v any) *string {
-	return strPtr(v) // STUB: an int cursor column is not read yet
+	if s := strPtr(v); s != nil {
+		return s
+	}
+	if n := intPtr(v); n != nil {
+		s := strconv.Itoa(*n)
+		return &s
+	}
+	return nil
 }
 
 // intOf reads an integer column or cached number (hydrate.Int; a string is not a number here).

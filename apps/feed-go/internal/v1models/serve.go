@@ -549,7 +549,12 @@ func listAnswer(in *ListInput, items []any, cursor, origin, path string) *Answer
 // so res.json writes it bare); every other sort's is a CONCAT, a string. cursor is that value's decimal
 // text (modelRowFrom), so it reads back as the same integer.
 func nextCursorValue(sort, cursor string) any {
-	return cursor // STUB: always the string
+	if sort == SortRecentlyAdded {
+		if n, err := strconv.ParseInt(cursor, 10, 64); err == nil {
+			return n
+		}
+	}
+	return cursor
 }
 
 // tagBlocked is isBlockedTagName(tagname ?? tag, blocked names lowercased): the name, lowercased, is
