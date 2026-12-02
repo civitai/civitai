@@ -113,6 +113,11 @@ import {
   fetchSandboxTunnelStatus,
 } from '~/components/Apps/AppAssistant/previewTunnelStatus';
 import {
+  LISTING_TEXT_SAVED_MESSAGE,
+  sandboxManifestFiles,
+  type ManifestFiles,
+} from '~/components/Apps/AppAssistant/assistantListingText';
+import {
   RESTART_PREVIEW_FAILED,
   appAssistantRemoteRunnerFor,
   createRunnerCredentials,
@@ -652,6 +657,9 @@ export function AppAssistantWorkspace({
     },
     [sourceSaves]
   );
+  // The open app's block.manifest.json through its sandbox, as the user: what a listing-text card
+  // reads and what its press writes. Null while no app runs (set below, once `mcpUrl` is known).
+  const manifestFilesRef = useRef<ManifestFiles | null>(null);
   const gate = useMemo(
     () =>
       createAssistantGate({
@@ -691,6 +699,25 @@ export function AppAssistantWorkspace({
               appListingId: listing.appListingId,
               public: makePublic,
             });
+          },
+        },
+        // The listing text: only the user's press on its card writes block.manifest.json; then the
+        // chat tells the assistant, as the user, which offers submit for review.
+        listingText: {
+          openApp: () => live.current.active?.app ?? null,
+          files: {
+            read: (app) =>
+              manifestFilesRef.current
+                ? manifestFilesRef.current.read(app)
+                : Promise.reject(new Error('the app is not running')),
+            write: (app, text) =>
+              manifestFilesRef.current
+                ? manifestFilesRef.current.write(app, text)
+                : Promise.reject(new Error('the app is not running')),
+          },
+          onSaved: (app) => {
+            if (!remoteRunnerRef.current) sourceSaves.changed(app);
+            void chatRef.current?.send(LISTING_TEXT_SAVED_MESSAGE);
           },
         },
         cover: createBrowserCoverDeps({
@@ -864,6 +891,9 @@ export function AppAssistantWorkspace({
     [mcpUrl, tokens]
   );
   usePreviewKeepAlive(previewPane, keepAwake);
+  manifestFilesRef.current = mcpUrl
+    ? sandboxManifestFiles(mcpUrl, (opts) => tokens.getToken({ ...opts, purpose: 'sandbox' }))
+    : null;
   // The open app's sandbox says whether the app is built (server runner): read by the look for a preview.
   const appBuiltRef = useRef<((app: string) => Promise<boolean | null>) | null>(null);
   appBuiltRef.current =

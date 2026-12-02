@@ -310,6 +310,7 @@ describe('runnerPageTools', () => {
         'set_feedback_status',
         'generate_app_cover',
         'publish_app_source',
+        'update_listing_text',
         'app_activity',
         'list_apps',
         'wake_app',
