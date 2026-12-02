@@ -1,9 +1,10 @@
 import { Prisma } from '@prisma/client';
-import { uniqBy } from 'lodash-es';
+import { partition, uniqBy } from 'lodash-es';
 import { constants } from '~/server/common/constants';
 import { dbWrite } from '~/server/db/client';
 import { isScannerRatingRow } from './appeal-decision-records';
 import { createJob, getJobDate } from './job';
+import { withheldImageIds } from '~/server/services/moderator-withheld.service';
 import {
   deleteTagsOnImageNew,
   insertTagsOnImageNew,
@@ -169,18 +170,32 @@ async function applyDownvotes() {
     WHERE t.type = 'Moderation';
   `;
 
+  // Disabling a moderation tag can lower the image's level. The job holds no grant, so on an image
+  // withheld from a moderator without one the tag goes to review instead.
+  const withheld = await withheldImageIds(
+    toDisable.map(({ imageId }) => imageId),
+    { csamReview: false }
+  );
+  const [heldDisable, disable] = partition(toDisable, ({ imageId }) => withheld.has(imageId));
+
   await upsertTagsOnImageNew([
-    ...toDisable.map(({ imageId, tagId }) => ({
+    ...disable.map(({ imageId, tagId }) => ({
       imageId,
       tagId,
       disabled: true,
       needsReview: false,
     })),
-    ...toReview.map(({ imageId, tagId }) => ({ imageId, tagId, needsReview: true })),
+    ...uniqBy([...heldDisable, ...toReview], ({ imageId, tagId }) => `${imageId}-${tagId}`).map(
+      ({ imageId, tagId }) => ({
+        imageId,
+        tagId,
+        needsReview: true,
+      })
+    ),
   ]);
 
   const affectedImageTags = uniqBy(
-    [...toDelete, ...toDisable],
+    [...toDelete, ...disable],
     ({ imageId, tagId }) => `${imageId}-${tagId}`
   );
 

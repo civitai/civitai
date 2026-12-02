@@ -743,7 +743,16 @@ const clearCache = async (userId: number, entityType: TagVotableEntityType) => {
   }
 };
 
-export const removeTagVotes = async ({ userId, type, id, tags }: TagVotingInput) => {
+/** A moderator's removal lowers a tag's score when the vote was an upvote, so it is gated like a downvote. */
+export const removeTagVotes = async ({
+  userId,
+  type,
+  id,
+  tags,
+  isModerator,
+  csamReview = false,
+}: TagVotingInput & { csamReview?: boolean }) => {
+  if (isModerator && type === 'image') await assertMayLoosenImages([id], { csamReview });
   const voteTable = type === 'model' ? 'TagsOnModelsVote' : 'TagsOnImageVote';
   const isTagIds = typeof tags[0] === 'number';
   const tagCondition = isTagIds
@@ -865,7 +874,7 @@ export async function voteImageTagsAsModerator({
   }
 
   await assertMayLoosenImages(
-    votes.filter((v) => v.vote < 0).map((v) => v.imageId),
+    votes.filter((v) => v.vote <= 0).map((v) => v.imageId),
     { csamReview }
   );
 

@@ -48,7 +48,10 @@ const FORWARDED_GRANT_HOME = 'src/server/services/moderator-withheld.service.ts'
 // What may follow an allowed value: the end of the argument, the object or the statement.
 const TERMINATOR = /^\s*(?:[,;)}]|$)/;
 
-const SETTING = /\bcsamReview(\??)\s*([:=])(?!=)\s*/g;
+// Bare, quoted (`'csamReview':`) or computed (`['csamReview']`). A quoted key must open an entry, so a
+// string value (`case 'csamReview':`, `? 'csamReview' :`) is not read as one.
+const SETTING =
+  /(?:\bcsamReview|(?<=(?:^|[{,(])\s*)(['"`])csamReview\1|\[\s*(['"`])csamReview\2\s*\])(?<optional>\??)\s*[:=](?!=)\s*/g;
 
 function walk(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir)) {
@@ -65,7 +68,7 @@ function walk(dir: string, out: string[] = []): string[] {
 /** The setting's value if it is not a type annotation; `null` when it is one. */
 function settingValue(line: string, match: RegExpMatchArray) {
   const rest = line.slice((match.index ?? 0) + match[0].length);
-  if (match[1] === '?' || /^boolean\b/.test(rest)) return null;
+  if (match.groups?.optional === '?' || /^boolean\b/.test(rest)) return null;
   return rest;
 }
 
@@ -75,31 +78,40 @@ function isAllowedValue(rest: string, allowed = ALLOWED_VALUES) {
   );
 }
 
-function settingViolations(files: string[], allowed: string[]) {
+/** Each line of `source` that sets `csamReview` to a value not in `allowed`, as `<line>: <text>`. */
+function sourceSettingViolations(source: string, allowed = ALLOWED_VALUES) {
   const found: string[] = [];
-  for (const file of files) {
-    const lines = readFileSync(file, 'utf8').split('\n');
-    lines.forEach((line, i) => {
-      for (const match of line.matchAll(SETTING)) {
-        const rest = settingValue(line, match);
-        if (rest !== null && !isAllowedValue(rest, allowed))
-          found.push(`${path.relative(REPO, file)}:${i + 1}: ${line.trim()}`);
-      }
-    });
-  }
+  source.split('\n').forEach((line, i) => {
+    for (const match of line.matchAll(SETTING)) {
+      const rest = settingValue(line, match);
+      if (rest !== null && !isAllowedValue(rest, allowed)) found.push(`${i + 1}: ${line.trim()}`);
+    }
+  });
   return found;
 }
 
+function settingViolations(files: string[], allowed: string[]) {
+  return files.flatMap((file) =>
+    sourceSettingViolations(readFileSync(file, 'utf8'), allowed).map(
+      (found) => `${path.relative(REPO, file)}:${found}`
+    )
+  );
+}
+
 /**
- * A destructure binding `csamReview` by shorthand, with what it reads from: `{ csamReview } = req.query`
- * hands a request's own claim to a writer and has no `csamReview:` or `csamReview =` to check.
+ * A destructure binding `csamReview` by shorthand, by a rename into it or with a default, with what it
+ * reads from: `{ csamReview } = req.query` or `{ isModerator: csamReview } = ctx.user` hands a value
+ * nobody checked to a writer and has no `csamReview:` or `csamReview =` setting it.
  */
 const SHORTHAND_DESTRUCTURE = /\{([^{}]*)\}(?:\s*:\s*\{[^{}]*\})?\s*=(?![=>])\s*([^;\n]*)/g;
-const SHORTHAND = /(?:^|[{,])\s*(?:\.\.\.)?csamReview\s*(?:[,}]|$)/;
+const SHORTHAND = /(?:^|[{,])\s*(?:\.\.\.|[\w$]+\s*:\s*)?csamReview\s*(?:=[^,}]*)?(?:[,}]|$)/;
 
-/** A default `{}` for a parameter, or a token route's schema parse (the forwarded-grant rule decides it). */
+/**
+ * A default `{}` for a parameter, a service's own `input` (as `input.csamReview` is), or a token route's
+ * schema parse (the forwarded-grant rule decides it).
+ */
 function shorthandSourceAllowed(rhs: string, source: string) {
-  if (/^\{\s*\}/.test(rhs)) return true;
+  if (/^(?:\{\s*\}|input\s*;?\s*$)/.test(rhs)) return true;
   return (
     /^\w+\.parse\(req\.(?:body|query)\)/.test(rhs) &&
     FORWARDED_GRANT.test(source) &&
@@ -107,11 +119,17 @@ function shorthandSourceAllowed(rhs: string, source: string) {
   );
 }
 
+/** A rest binding is an object, so truthy whatever it reads from. */
+const REST = /\.\.\.\s*csamReview\b/;
+
 /** The shorthand destructures in `source` that read `csamReview` from anything else. */
 function shorthandViolations(source: string) {
   const found: string[] = [];
   for (const match of source.matchAll(SHORTHAND_DESTRUCTURE)) {
-    if (SHORTHAND.test(match[1]) && !shorthandSourceAllowed(match[2].trim(), source))
+    if (
+      SHORTHAND.test(match[1]) &&
+      (REST.test(match[1]) || !shorthandSourceAllowed(match[2].trim(), source))
+    )
       found.push(match[0].replace(/\s+/g, ' ').trim());
   }
   return found;
@@ -207,6 +225,9 @@ describe('no-hardcoded-withheld-grant', () => {
     ['a request body over lines', `const {\n  ids,\n  csamReview,\n} = req.body;`],
     ['a parse outside a token route', `const { csamReview } = schema.parse(req.query);`],
     ['a spread', `const { ...csamReview } = input;`],
+    ['a rename into it', `const { isModerator: csamReview } = ctx.user;`],
+    ['a default', `const { csamReview = true } = req.query;`],
+    ['a member of input', `const { csamReview } = input.user;`],
   ])('control: refuses a shorthand destructure from %s', (_, source) => {
     expect(shorthandViolations(source)).toHaveLength(1);
   });
@@ -218,6 +239,7 @@ describe('no-hardcoded-withheld-grant', () => {
       `const s = z.object({ csamReview: forwardedCsamGrantInQuery });\nconst { csamReview } = s.parse(req.query);\nexport default WebhookEndpoint(async function h() {});`,
     ],
     ['an object built from a checked value', `const csamReview = false;\nf({ csamReview });`],
+    ['a service input', `const { ids, csamReview = false } = input;`],
   ])('control: accepts %s', (_, source) => {
     expect(shorthandViolations(source)).toEqual([]);
   });
@@ -230,11 +252,27 @@ describe('no-hardcoded-withheld-grant', () => {
   );
 
   it('scans the entry points that set it', () => {
-    const source = readFileSync(
-      path.join(REPO, 'src/server/controllers/image.controller.ts'),
-      'utf8'
-    );
-    expect([...source.matchAll(SETTING)].length).toBeGreaterThan(0);
+    const setter = new RegExp(SETTING.source);
+    const setters = walk(ROOT).filter((file) => setter.test(readFileSync(file, 'utf8')));
+    expect(setters).toContain(path.join(REPO, 'src/server/controllers/image.controller.ts'));
+  });
+
+  it.each([
+    ['a quoted key', `f({ 'csamReview': true });`],
+    ['a double-quoted key', `const o = { "csamReview": isModerator };`],
+    ['a computed key', `const o = { ['csamReview']: true };`],
+    ['a computed assignment', `opts['csamReview'] = true;`],
+    ['a property assignment', `opts.csamReview = ctx.user.isModerator;`],
+  ])('control: refuses %s', (_, line) => {
+    expect(sourceSettingViolations(line)).toHaveLength(1);
+  });
+
+  it.each([
+    ['a case label', `case 'csamReview':`],
+    ['a ternary', `const kind = held ? 'csamReview' : 'other';`],
+    ['a quoted type member', `type T = { 'csamReview'?: boolean };`],
+  ])('control: accepts %s', (_, line) => {
+    expect(sourceSettingViolations(line)).toEqual([]);
   });
 
   it.each(['true })', '!!ctx.features?.csamReports || true', 'isModerator,', 'true'])(

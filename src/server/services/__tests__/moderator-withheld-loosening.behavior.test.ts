@@ -74,7 +74,7 @@ const { rescanChallenge, playgroundReviewImage } = await import(
   '~/server/services/challenge.service'
 );
 const { rescanArticleImage } = await import('~/server/services/article.service');
-const { addTagVotes, disableTags, voteImageTagsAsModerator } = await import(
+const { addTagVotes, disableTags, removeTagVotes, voteImageTagsAsModerator } = await import(
   '~/server/services/tag.service'
 );
 const {
@@ -694,6 +694,22 @@ describe('addTagVotes', () => {
   });
 });
 
+describe('removeTagVotes', () => {
+  const remove = (who: { isModerator?: boolean; csamReview?: boolean }) =>
+    removeTagVotes({ userId: 1, type: 'image', id: WITHHELD, tags: [5], ...who });
+
+  it("refuses a moderator's removal on a withheld image, and deletes nothing", async () => {
+    await forbidden(remove({ isModerator: true }));
+    expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it('deletes it with the grant, and for a user whose vote carries no moderator weight', async () => {
+    await settle(remove({ isModerator: true, csamReview: true }));
+    await settle(remove({}));
+    expect(dbMock.dbWrite.$executeRaw).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('a moderator adding an image to a collection as accepted', () => {
   const COLLECTION = 901;
   const collectionRow = {
@@ -887,6 +903,16 @@ describe('voteImageTagsAsModerator (the mod image.tagVote route)', () => {
       batch([
         { imageId: CLEAN, vote: -1 },
         { imageId: WITHHELD, vote: -1 },
+      ])
+    );
+    expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it('refuses a batch removing a vote on a withheld image, and writes no vote', async () => {
+    await forbidden(
+      batch([
+        { imageId: CLEAN, vote: 1 },
+        { imageId: WITHHELD, vote: 0 },
       ])
     );
     expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
