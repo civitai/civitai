@@ -469,6 +469,23 @@ describe('publishAppSource', () => {
     expect(listings.get(LISTING)!.sourceRepoUrl).toBeNull();
   });
 
+  it('a ban landing between the under-lock check and the write ends with nothing published', async () => {
+    liveApp();
+    const find = dbMock.dbWrite.user.findUnique.getMockImplementation()!;
+    let reads = 0;
+    dbMock.dbWrite.user.findUnique.mockImplementation(async (a: { where: { id: number } }) => {
+      const row = await find(a);
+      // The ban lands right after the publish's check under the lock, while there is no pin yet
+      // for its own cleanup to clear.
+      if (++reads === 1) banned.add(OWNER);
+      return row;
+    });
+    const err = await refusal(svc.publishAppSource({ appListingId: LISTING, actor: owner }));
+    expect(err.code).toBe('FORBIDDEN');
+    expect(kv.has(`app-source-publish:${LISTING}`)).toBe(false);
+    expect(listings.get(LISTING)!.sourceRepoUrl).toBeNull();
+  });
+
   it('a secret behind a NUL byte (a "binary" file) is still found', async () => {
     const repo = liveApp();
     repo.branches.main = git.commit(

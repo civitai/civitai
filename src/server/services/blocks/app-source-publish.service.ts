@@ -327,14 +327,8 @@ export async function publishAppSource(args: {
   const result = await withSourceRepoLock(t.slug, async (): Promise<SourcePublishResult> => {
     // Under the lock, right before the write: a moderator's takedown or a ban of the owner that
     // landed while the scan ran (a ban's cleanup takes this lock too) must hold.
-    if (await readSourceTakedown(t.listingId, dbWrite))
-      throw new TRPCError({ code: 'PRECONDITION_FAILED', message: SOURCE_TAKEN_DOWN_MESSAGE });
-    const owner = await dbWrite.user.findUnique({
-      where: { id: args.actor.id },
-      select: { bannedAt: true },
-    });
-    if (!owner || owner.bannedAt)
-      throw new TRPCError({ code: 'FORBIDDEN', message: SOURCE_PUBLISH_FORBIDDEN_MESSAGE });
+    const refused = await takedownOrBanRefusal(t.listingId, args.actor.id);
+    if (refused) throw refused;
     // What was published is what this call read before it scanned, or another call changed it
     // meanwhile (an unpublish, or a publish of another commit): never write over that.
     const now = await readSourcePublication(t.listingId, dbWrite);
@@ -353,6 +347,15 @@ export async function publishAppSource(args: {
       publishedByUserId: args.actor.id,
     });
     await writeListingLink(t.listingId, t.url, t.url);
+    // After the write: a ban whose cleanup could not get this lock cleared nothing (there was
+    // nothing yet), so a ban or takedown that landed since the reads above takes the pin back.
+    const after = await takedownOrBanRefusal(t.listingId, args.actor.id);
+    if (after) {
+      await deleteSourcePublication(t.listingId);
+      await writeListingLink(t.listingId, t.url, null);
+      log('warning', 'pin taken back: banned or taken down meanwhile', { ...audit, sha: head });
+      throw after;
+    }
     log('info', current ? 'republished' : 'published', {
       ...audit,
       sha: head,
@@ -405,6 +408,19 @@ export async function unpublishAppSource(args: {
   });
   if (!result) throw new TRPCError({ code: 'CONFLICT', message: SOURCE_PUBLISH_BUSY_MESSAGE });
   return result;
+}
+
+/** The refusal a takedown or the owner's ban now calls for, read on the primary; else `null`. */
+async function takedownOrBanRefusal(listingId: string, ownerId: number): Promise<TRPCError | null> {
+  if (await readSourceTakedown(listingId, dbWrite))
+    return new TRPCError({ code: 'PRECONDITION_FAILED', message: SOURCE_TAKEN_DOWN_MESSAGE });
+  const owner = await dbWrite.user.findUnique({
+    where: { id: ownerId },
+    select: { bannedAt: true },
+  });
+  return !owner || owner.bannedAt
+    ? new TRPCError({ code: 'FORBIDDEN', message: SOURCE_PUBLISH_FORBIDDEN_MESSAGE })
+    : null;
 }
 
 /** A moderator lifts a takedown; the owner may then publish again. Idempotent. */
@@ -514,8 +530,10 @@ export async function unpublishSourcesForUser(userId: number): Promise<number> {
         return true;
       };
       // Under the slug's lock, as a publish writes: one already past its checks finishes first.
-      // When the lock stays held (an App Assistant save, say), clear it anyway: a publish still in
-      // flight re-reads the ban under that lock before it writes, so it cannot pin afterwards.
+      // When the lock stays held (an App Assistant save, or that publish), clear without it. The
+      // ban is written before this cleanup runs, and a publish reads it again AFTER writing its
+      // pin, still under the lock, and takes the pin back: so either this clear removes the pin,
+      // or the publish does.
       if ((await withSourceRepoLock(slug, clear)) ?? (await clear())) changed += 1;
     } catch (err) {
       log('error', 'ban: unpublishing a source failed', {

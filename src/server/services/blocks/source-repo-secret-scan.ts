@@ -18,9 +18,7 @@
  * so the scan is linear in the size of the files; it yields to the event loop between files and
  * after every {@link SCAN_YIELD_CHARS} characters of one.
  *
- * ⚠ A DENYLIST, NOT A GUARANTEE: a credential in a shape none of the patterns knows (a bare
- * password, a provider not listed, a key split across lines, an encoded or compressed value) is
- * not found.
+ * ⚠ A DENYLIST, NOT A GUARANTEE: a credential in a shape none of the patterns knows is not found.
  */
 
 import { forkSeedExclusionReason } from '~/server/services/blocks/fork-seed-exclusions';
