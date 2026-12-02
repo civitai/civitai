@@ -58,8 +58,9 @@ export function visibilityLevelLabel(level: AppListingVisibility): string {
  * 🔴 `private` MEANS DIFFERENT THINGS FOR THE TWO KINDS, SO THE COPY TAKES THE KIND. An ON-SITE
  * app's run page and page-token mint refuse a viewer the level excludes
  * (`pageAppRunVisibleTo`), admitting only the owner, accepted collaborators and moderators, so
- * for on-site the level IS an access control and the copy says who can still open it. An
- * OFF-SITE listing's destination is an external URL that stays open to anyone who has it, so
+ * for on-site the level IS an access control on the app's PAGE and the copy says who can still
+ * open it. It names the page, not "the app", because that is all the gate covers: a model-slot
+ * app's renders do not read the level. An OFF-SITE listing's destination is an external URL that stays open to anyone who has it, so
  * for off-site `private` is a DISCOVERABILITY claim only, and the copy must promise nothing
  * about access ("nobody else can see it" would be a promise the off-site kind cannot keep).
  * The other levels are store-visibility claims for both kinds and read the same.
@@ -68,7 +69,7 @@ export function visibilityLevelDescription(level: AppListingVisibility, kind: Li
   switch (level) {
     case 'private':
       return kind === 'onsite'
-        ? 'Not listed in the store or search. Only you, your collaborators and moderators can open it.'
+        ? 'Not listed in the store or search. Its app page opens only for you, your collaborators and moderators.'
         : 'Not listed in the store or search. Anyone who already has the link can still open it.';
     case 'moderators':
       return 'Visible in the store to moderators only.';
@@ -83,13 +84,13 @@ export function visibilityLevelDescription(level: AppListingVisibility, kind: Li
  * The moderator picker's note on what setting a level does, for a listing of `kind`.
  *
  * Same split as {@link visibilityLevelDescription}: for an ON-SITE app the level also decides who
- * can open it (`pageAppRunVisibleTo`), so a level that leaves a viewer out stops them opening
- * the app too; for an OFF-SITE listing it changes discoverability only, and its link stays open.
+ * can open its page (`pageAppRunVisibleTo`), so a level that leaves a viewer out stops them
+ * opening the page too (model-slot renders do not read it); for an OFF-SITE listing it changes discoverability only, and its link stays open.
  * Neither takes the app down for its owner, which is what Hide is for.
  */
 export function modVisibilityNote(kind: ListingKind): string {
   return kind === 'onsite'
-    ? 'This changes who can find the listing in the store and who can open the app: a viewer the level leaves out cannot open it either. Its owner, collaborators and moderators always can — use Hide to take it down.'
+    ? 'This changes who can find the listing in the store and who can open the app’s page: a viewer the level leaves out cannot open the page either. Its owner, collaborators and moderators always can — use Hide to take it down.'
     : 'This changes who can DISCOVER the listing in the store. It does not take the app offline and does not revoke access for anyone holding its link — use Hide for that.';
 }
 

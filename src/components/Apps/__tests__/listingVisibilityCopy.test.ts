@@ -30,7 +30,7 @@ const KINDS = ['onsite', 'offsite'] as const;
 
 /** The two `private` descriptions, spelled out so a mutant cannot agree with itself. */
 const PRIVATE_ONSITE =
-  'Not listed in the store or search. Only you, your collaborators and moderators can open it.';
+  'Not listed in the store or search. Its app page opens only for you, your collaborators and moderators.';
 const PRIVATE_OFFSITE =
   'Not listed in the store or search. Anyone who already has the link can still open it.';
 const INELIGIBLE = ['rejected', 'removed'];
@@ -158,7 +158,7 @@ describe('modVisibilityNote — what the moderator picker says a level does', ()
   it.each([
     [
       'onsite',
-      'This changes who can find the listing in the store and who can open the app: a viewer the level leaves out cannot open it either. Its owner, collaborators and moderators always can — use Hide to take it down.',
+      'This changes who can find the listing in the store and who can open the app’s page: a viewer the level leaves out cannot open the page either. Its owner, collaborators and moderators always can — use Hide to take it down.',
     ],
     [
       'offsite',
