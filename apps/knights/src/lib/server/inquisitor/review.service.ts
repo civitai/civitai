@@ -681,7 +681,7 @@ export async function castReviewVote(
       type: landed ? 'info' : 'error',
       name: 'knights-inquisitor-override-failed',
       message: "The moderators' level could not be confirmed as written",
-      details: {
+      payload: {
         reviewId: input.reviewId,
         imageId: first.review.imageId,
         moderatorId: input.moderatorId,

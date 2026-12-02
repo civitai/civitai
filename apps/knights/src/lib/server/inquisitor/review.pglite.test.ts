@@ -512,7 +512,7 @@ describe('overriding the image level', () => {
       expect.objectContaining({
         type: 'error',
         name: 'knights-inquisitor-override-failed',
-        details: {
+        payload: {
           reviewId: id,
           imageId: 1,
           moderatorId: MOD_B,
@@ -556,7 +556,7 @@ describe('overriding the image level', () => {
       throw new OverrideWriteError('main app did not answer the rating (TimeoutError)', true);
     });
     expect(await voteWith(id, MOD_B, '8', landedSilently)).toEqual({ status: 'confirmed' });
-    expect(vi.mocked(logToAxiom).mock.calls.map(([event]) => [event.type, event.details])).toEqual([
+    expect(vi.mocked(logToAxiom).mock.calls.map(([event]) => [event.type, event.payload])).toEqual([
       ['info', expect.objectContaining({ status: null, ambiguous: true, landed: true })],
     ]);
     expect(await pool()).toEqual([
