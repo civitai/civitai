@@ -6,7 +6,7 @@ import { tagIdsForImagesCache, refreshThumbnailCache, imageTagsCache } from '~/s
 import type { TagSource } from '~/shared/utils/prisma/enums';
 import { pgDbWrite } from '~/server/db/pgDb';
 import { Limiter } from '~/server/utils/concurrency-helpers';
-import { notWithheldImageSql } from '~/server/services/moderator-withheld.service';
+import { notWithheldImageSql } from '@civitai/shared/retracted-media-tier';
 import type { TagRule } from '~/server/services/system-cache';
 import { getModeratedTags, getTagRules } from '~/server/services/system-cache';
 import { createImageTagsForReview } from '~/server/services/image-review.service';

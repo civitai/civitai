@@ -53,10 +53,8 @@ import { removeEmpty } from '~/utils/object-helpers';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
 import { canViewerOpenModel } from '~/server/services/model-visibility.service';
-import {
-  assertMayLoosenImages,
-  notWithheldImageSql,
-} from '~/server/services/moderator-withheld.service';
+import { notWithheldImageSql } from '@civitai/shared/retracted-media-tier';
+import { assertMayLoosenImages } from '~/server/services/moderator-withheld.service';
 
 const alwaysIncludeTags = [...styleTags, ...subjectTags];
 
