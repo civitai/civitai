@@ -40,12 +40,19 @@ func TestBlockOriginsIPv4List(t *testing.T) {
 	read := func(context.Context) ([]string, error) {
 		return []string{"http://127.0.0.1:5173", "https://app.example.test", "http://192.168.1.20:3000"}, nil
 	}
-	on := NewBlockOrigins(BlockOriginsConfig{AppsDomain: "civit.ai", IPv4: true}, read, nil)
+	on := NewBlockOrigins(BlockOriginsConfig{AppsDomain: "civit.ai", IPv4: true, AllowedOrigins: "http://10.1.2.3:8080, https://env.example.test"}, read, nil)
+	if n := on.EnvUnknown(); n != 0 {
+		t.Errorf("BLOCK_ALLOWED_ORIGINS with an IPv4 entry: %d unknown, want 0", n)
+	}
+	if n := NewBlockOrigins(BlockOriginsConfig{AppsDomain: "civit.ai", AllowedOrigins: "http://10.1.2.3:8080"}, read, nil).EnvUnknown(); n != 1 {
+		t.Errorf("off, BLOCK_ALLOWED_ORIGINS with an IPv4 entry: %d unknown, want 1", n)
+	}
 	for origin, want := range map[string]bool{
 		"http://127.0.0.1:5173":    true,
 		"http://192.168.1.20:3000": true,
 		"http://127.0.0.1:5174":    false,
 		"https://app.example.test": true,
+		"http://10.1.2.3:8080":     true,
 	} {
 		if got, err := on.Allowed(context.Background(), []string{origin}); err != nil || got != want {
 			t.Errorf("on %q: %v %v, want %v", origin, got, err, want)
@@ -54,5 +61,26 @@ func TestBlockOriginsIPv4List(t *testing.T) {
 	off := NewBlockOrigins(BlockOriginsConfig{AppsDomain: "civit.ai"}, read, nil)
 	if _, err := off.Allowed(context.Background(), []string{"https://app.example.test"}); err != errOriginList {
 		t.Errorf("off: %v, want v1-models-origin-list", err)
+	}
+}
+
+// The allow-list warning counts unknown entries by the check that left each unknown (a fixed word).
+func TestNormalizeOriginWhy(t *testing.T) {
+	for in, want := range map[string]string{
+		"http://127.0.0.1:5173":      "ipv4",
+		"http://192.168.1":           "numeric-host",
+		"http://app.0xbeef":          "numeric-host",
+		"http://a\tb.example.test":   "tab-newline",
+		"https://\u00e9xample.test":  "non-ascii",
+		"https://xn--xmple-rqa.test": "xn--",
+		"https://bad~host.test":      "shape",
+		"file:///tmp/x":              "shape",
+	} {
+		if _, p, why := normalizeOriginWhy(in, false); p != originUnknown || why != want {
+			t.Errorf("%q: %v %q, want unknown %q", in, p, why, want)
+		}
+	}
+	if _, p, why := normalizeOriginWhy("http://127.0.0.1:5173", true); p != originParsed || why != "" {
+		t.Errorf("ipv4 on: %v %q, want parsed", p, why)
 	}
 }

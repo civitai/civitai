@@ -259,17 +259,21 @@ func (b *BlockOrigins) readList(ctx context.Context) (map[string]bool, time.Dura
 	}
 	set := maps.Clone(b.env)
 	unknown := 0
+	why := map[string]int{}
 	for _, o := range entries {
-		switch norm, p := normalizeOriginWith(o, b.ipv4); p {
+		switch norm, p, w := normalizeOriginWhy(o, b.ipv4); p {
 		case originParsed:
 			set[norm] = true
 		case originUnknown:
 			unknown++
+			why[w]++
 		}
 	}
 	if unknown > 0 {
 		if b.Log != nil {
-			b.Log.Warn("OauthClient allowedOrigins holds entries not normalized here: [id] requests with an Origin fall back (v1-models-origin-list)", "entries", unknown)
+			// Counted per check, never an entry's value.
+			b.Log.Warn("OauthClient allowedOrigins holds entries not normalized here: [id] requests with an Origin fall back (v1-models-origin-list)",
+				"entries", unknown, "by_check", why)
 		}
 		return nil, BlockOriginCacheTTL, errOriginList
 	}
@@ -318,40 +322,50 @@ var canonicalIPv4 = regexp.MustCompile(`^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[
 // normalizeOriginWith is normalizeOrigin, with ipv4 also deciding a special scheme's canonical
 // dotted-decimal IPv4 host (canonicalIPv4), which WHATWG leaves unchanged.
 func normalizeOriginWith(raw string, ipv4 bool) (string, originParse) {
+	norm, p, _ := normalizeOriginWhy(raw, ipv4)
+	return norm, p
+}
+
+// normalizeOriginWhy is normalizeOriginWith, naming the check that left an unknown value unknown (a
+// fixed word, never the value: the allow-list warning counts entries by it).
+func normalizeOriginWhy(raw string, ipv4 bool) (string, originParse, string) {
 	// The parser strips leading and trailing C0 controls and spaces, and every tab and newline.
 	s := strings.TrimFunc(raw, func(r rune) bool { return r <= 0x20 })
 	if strings.ContainsAny(s, "\t\n\r") {
-		return "", originUnknown
+		return "", originUnknown, "tab-newline"
 	}
 	// Any byte outside ASCII: WHATWG maps a non-ASCII host through IDNA (and the app reads a header's
 	// bytes as latin1), while strings.ToLower below folds some runes to ASCII (U+0130 to `i`, U+212A to
 	// `k`), so such a value would be read as an ASCII origin the app does not see.
 	for i := 0; i < len(s); i++ {
 		if s[i] >= 0x80 {
-			return "", originUnknown
+			return "", originUnknown, "non-ascii"
 		}
 	}
 	if !originSchemeRe.MatchString(s) {
-		return "", originInvalid
+		return "", originInvalid, ""
 	}
 	m := originRe.FindStringSubmatch(strings.ToLower(s))
 	if m == nil {
-		return "", originUnknown
+		return "", originUnknown, "shape"
 	}
 	scheme, host, port := m[1], m[2], m[3]
 	if scheme == "file" {
-		return "", originUnknown
+		return "", originUnknown, "file"
 	}
 	def, special := specialPorts[scheme]
 	if special {
 		labels := strings.Split(host, ".")
 		last := labels[len(labels)-1]
-		if (strings.HasPrefix(last, "0x") || strings.Trim(last, "0123456789") == "") && !(false && ipv4 && canonicalIPv4.MatchString(host)) { // STUB (red-first commit)
-			return "", originUnknown
+		if (strings.HasPrefix(last, "0x") || strings.Trim(last, "0123456789") == "") && !(ipv4 && canonicalIPv4.MatchString(host)) {
+			if canonicalIPv4.MatchString(host) {
+				return "", originUnknown, "ipv4"
+			}
+			return "", originUnknown, "numeric-host"
 		}
 		for _, l := range labels {
 			if strings.HasPrefix(l, "xn--") {
-				return "", originUnknown
+				return "", originUnknown, "xn--"
 			}
 		}
 	}
@@ -359,18 +373,18 @@ func normalizeOriginWith(raw string, ipv4 bool) (string, originParse) {
 	if port != "" {
 		digits := strings.TrimLeft(port, "0")
 		if len(digits) > 5 {
-			return "", originInvalid
+			return "", originInvalid, ""
 		}
 		n := 0
 		if digits != "" {
 			n, _ = strconv.Atoi(digits)
 		}
 		if n > 65535 {
-			return "", originInvalid
+			return "", originInvalid, ""
 		}
 		if !special || n != def {
 			norm += ":" + strconv.Itoa(n)
 		}
 	}
-	return norm, originParsed
+	return norm, originParsed, ""
 }
