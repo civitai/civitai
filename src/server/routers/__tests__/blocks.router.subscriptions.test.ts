@@ -646,22 +646,16 @@ describe('Layer 1 — install procs widened to protectedProcedure (owner-scoped,
     });
 
     /**
-     * 🔴 CHARACTERISATION TEST — pins what the gate ACTUALLY does, which is not
-     * what its comment used to claim. `assertLaunchAppForCaller` reduces to
-     * `if (declaresPage) return`, because `app.page` is in `LAUNCH_SLOT_IDS` and
-     * so `isLaunchSlot(PAGE_SLOT_ID)` is a constant `true`. Every approved app
-     * in production declares `page.path`, so a non-mod is ADMITTED for all of
-     * them — and `BlockRegistry.upsertSubscription` applies no slot check of its
-     * own, so a `block_user_subscriptions` row is written against an app that is
-     * STATELESS by decision and has no UI for managing one.
-     *
-     * This is currently unreachable in production only because
-     * `enforceAppBlocksFlag` is mod-only. Widening `app-blocks-enabled` past
-     * moderators would make it reachable. The behaviour is deliberately left
-     * ALONE here; this test exists so a later change to it is a visible,
-     * intentional edit rather than a silent one.
+     * CHARACTERISATION TEST — pins what the ROUTER gate does.
+     * `assertLaunchAppForCaller` reduces to `if (declaresPage) return`, because
+     * `app.page` is in `LAUNCH_SLOT_IDS` and so `isLaunchSlot(PAGE_SLOT_ID)` is a
+     * constant `true`. So a non-mod is admitted through to the service for a
+     * page app. The service is mocked here; the refusal that keeps a
+     * `block_user_subscriptions` row from being written against a page-only
+     * (stateless, no install slot) app lives in `BlockRegistry.upsertSubscription`
+     * and is pinned in `block-registry.subscriptions.write.test.ts`.
      */
-    it('(a-page) non-mod + flag ON + PAGE app → ADMITTED and UPSERTS (the latent write hole)', async () => {
+    it('(a-page) non-mod + flag ON + PAGE app → router ADMITS and forwards to the service', async () => {
       mockDbReadAppBlockFindUnique.mockResolvedValue({
         blockId: 'g',
         status: 'approved',
