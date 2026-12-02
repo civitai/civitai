@@ -153,7 +153,7 @@ func (d *Deps) absentWhy(ctx context.Context, id int) (bool, string) {
 	switch {
 	case err != nil:
 		return false, "lag-unread"
-	case flagged && (true || !d.Config.IDAnswerLagFlagged):
+	case flagged && !d.Config.IDAnswerLagFlagged:
 		return false, "lag-flagged"
 	}
 	return true, ""

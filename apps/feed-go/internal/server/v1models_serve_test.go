@@ -690,6 +690,17 @@ func TestServeV1ModelsNotFoundLagFlagged(t *testing.T) {
 			t.Errorf("off: code=%d proxied=%d, want a v1-models-not-found hand-back", w.Code, up.count())
 		}
 	}
+	// A lag flag this service cannot read is still handed back with the switch on (`lag-unread`).
+	reg0 := prometheus.NewRegistry()
+	s0, up0, _ := notFoundV1Server(t, reg0, true)
+	s0.V1Models.Deps.Config.IDAnswerLagFlagged = true
+	s0.V1Models.Deps.Sources.Packed = nil
+	var buf bytes.Buffer
+	s0.Events = &EventLog{Log: slog.New(slog.NewJSONHandler(&buf, nil)), FallbackPerMinute: 1000}
+	s0.ServeV1ModelsIDHTTP(httptest.NewRecorder(), v1Request("/api/v1/models/42", nil))
+	if up0.count() != 1 || !strings.Contains(buf.String(), `"reason":"v1-models-not-found","detail":"lag-unread"`) {
+		t.Errorf("flag unread: proxied=%d log=%s, want the lag-unread hand-back", up0.count(), buf.String())
+	}
 	// The switch without ANSWER_NOT_FOUND answers nothing.
 	reg := prometheus.NewRegistry()
 	s, up, cache := notFoundV1Server(t, reg, false)
