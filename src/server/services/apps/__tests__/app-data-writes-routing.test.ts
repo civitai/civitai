@@ -225,9 +225,7 @@ describe('resolveAppDataInit: imported source collections', () => {
 
   it('an import entry whose collections are not a list: any readHook of that source counts', async () => {
     const d = depsWith({ [SOURCE]: READ_HOOKED_MANIFEST });
-    expect(await resolveAppDataInit(importing([{ from: SOURCE, access: 'read' }]), d)).toEqual(
-      {}
-    );
+    expect(await resolveAppDataInit(importing([{ from: SOURCE, access: 'read' }]), d)).toEqual({});
   });
 
   it('no imports: the source lookup is never made', async () => {
@@ -239,7 +237,10 @@ describe('resolveAppDataInit: imported source collections', () => {
   });
 
   it('flag off: the source lookup is never made (the database is read only for a flagged app)', async () => {
-    const d = { ...depsWith({ [SOURCE]: READ_HOOKED_MANIFEST }), enabled: vi.fn(async () => false) };
+    const d = {
+      ...depsWith({ [SOURCE]: READ_HOOKED_MANIFEST }),
+      enabled: vi.fn(async () => false),
+    };
     expect(
       await resolveAppDataInit(
         importing([{ from: SOURCE, collections: ['board'], access: 'read' }]),

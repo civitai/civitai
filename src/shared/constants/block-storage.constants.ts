@@ -505,9 +505,7 @@ export function manifestDeclaresImportedCollections(
     if (!isPlainObject(entry) || typeof entry.from !== 'string') continue;
     const names = entry.collections;
     const collections =
-      Array.isArray(names) && names.every((n): n is string => typeof n === 'string')
-        ? names
-        : null;
+      Array.isArray(names) && names.every((n): n is string => typeof n === 'string') ? names : null;
     out.push({ from: entry.from, collections });
   }
   return out;
