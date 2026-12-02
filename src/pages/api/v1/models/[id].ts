@@ -3,6 +3,7 @@ import * as z from 'zod';
 
 import { serveFeedGoForwardRest } from '~/server/trpc/feed-go-forwarder';
 import { PublicEndpoint } from '~/server/utils/endpoint-helpers';
+import type { BlockScopedNextApiRequest } from '~/server/middleware/block-scope.middleware';
 import { withBlockScope } from '~/server/middleware/block-scope.middleware';
 
 // Bound the coerced id to Postgres int4 (the `Model.id` column type, max
@@ -34,6 +35,16 @@ export const schema = z.object({ id: z.coerce.number().int().gt(0).lte(214748364
  * `/api/v1/*` (the region policy's 451, the cache headers), `withBlockScope` (the block-app CORS, a
  * block token's 401/403s), `PublicEndpoint` (the route's request metrics, the CORS preflight, Vary)
  * and the id's 400 (this schema), which reads no database.
+ *
+ * A block-scoped call (`withBlockScope` verified a block JWT or a block's hub OAuth token and bound
+ * its claims: approval, scope and rate limits are Node's, as before) is forwarded as the anonymous
+ * public request (operator decision 2026-12-01, "Node checks, Go serves"): no Authorization header,
+ * no `token` query pair, no Origin. Its body was always the public one: the deleted handler built
+ * both with the same `buildPublicModelResponse(id, browsingLevel)`, the level read from the region
+ * alone; the block branch only skipped the origin cache. So the Go service never sees the block's
+ * credential and never needs it. The headers the block path set win over the Go answer's
+ * (BLOCK_KEPT_HEADERS; `withBlockScope` also drops any later write of the CORS, Vary and
+ * Cache-Control headers it owns).
  */
 async function forwardModel(req: NextApiRequest, res: NextApiResponse) {
   const parsedParams = schema.safeParse(req.query);
@@ -41,8 +52,28 @@ async function forwardModel(req: NextApiRequest, res: NextApiResponse) {
     return res.status(400).json({
       error: z.prettifyError(parsedParams.error) ?? `Invalid id`,
     });
-  await serveFeedGoForwardRest({ route: 'v1-models-id', req, res });
+  const blockScoped = !!(req as BlockScopedNextApiRequest).blockClaims;
+  await serveFeedGoForwardRest({
+    route: 'v1-models-id',
+    req,
+    res,
+    ...(blockScoped ? { anonymous: true, keepResponseHeaders: BLOCK_KEPT_HEADERS } : {}),
+  });
 }
+
+/**
+ * The response headers a block-scoped call keeps from the app when the Go answer carries them too:
+ * `withBlockScope`'s Cache-Control and block-app CORS (`setBlockCors`, the Expose-Headers included),
+ * and the Vary it fixed.
+ */
+export const BLOCK_KEPT_HEADERS = [
+  'cache-control',
+  'vary',
+  'access-control-allow-origin',
+  'access-control-allow-headers',
+  'access-control-allow-methods',
+  'access-control-expose-headers',
+] as const;
 
 const baseHandler = PublicEndpoint(forwardModel);
 

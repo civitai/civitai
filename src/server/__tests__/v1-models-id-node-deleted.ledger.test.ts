@@ -124,7 +124,13 @@ describe('the deleted Node implementation of GET /api/v1/models/[id]', () => {
     );
     expect(route).toMatch(/onApprovalLookupFailure: 'serve',/);
     expect(route).toMatch(/const parsedParams = schema\.safeParse\(req\.query\);/);
-    expect(route).toMatch(/await serveFeedGoForwardRest\(\{ route: 'v1-models-id', req, res \}\);/);
+    expect(route).toMatch(
+      /await serveFeedGoForwardRest\(\{\n {4}route: 'v1-models-id',\n {4}req,\n {4}res,\n {4}\.\.\.\(blockScoped \? \{ anonymous: true, keepResponseHeaders: BLOCK_KEPT_HEADERS \} : \{\}\),\n {2}\}\);/
+    );
+    // A block-scoped call (withBlockScope bound its claims) is the one forwarded anonymously.
+    expect(route).toMatch(
+      /const blockScoped = !!\(req as BlockScopedNextApiRequest\)\.blockClaims;/
+    );
     // Its port marker is held by `node scripts/ports/generate.mjs --check` (CI's ports job).
     expect(route).not.toMatch(
       /getModelsWithVersions|trainingDataListing|feed-go-shadow|publishTrainingDataRulesLive|fetchThroughCache|redis/
