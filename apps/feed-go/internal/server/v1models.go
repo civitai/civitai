@@ -130,7 +130,7 @@ func v1ModelsAnswer(ans *v1models.Answer) (*computed, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &computed{payload: buf.Bytes(), buf: buf, trivial: ans.Trivial, notFound: ans.NotFound, absent: ans.NotFound && ans.Absent}, nil
+	return &computed{payload: buf.Bytes(), buf: buf, trivial: ans.Trivial, notFound: ans.NotFound, absent: ans.NotFound && ans.Absent, notFoundWhy: ans.NotFoundWhy}, nil
 }
 
 // sampledRequest reports whether r was rebuilt from a Node sample (withSampled): `[id]` then reads the
@@ -315,7 +315,7 @@ func (s *Server) v1DetailCredential(ctx context.Context, r *http.Request) (conte
 		}
 		return ctx, apiKey, fallback.New("v1-models-unconfigured")
 	}
-	if err := s.answerUnknownKey(EndpointV1ModelsID, r, s.Resolver.DetailCredential(ctx, r)); err != nil {
+	if err := s.answerUnknownKey(EndpointV1ModelsID, r, s.Resolver.DetailCredentialWith(ctx, r, auth.DetailOptions{InnerSpace: s.V1ModelsIDServeBearerSpace})); err != nil {
 		return ctx, apiKey, err
 	}
 	return context.WithValue(ctx, credentialDecidedKey{}, true), apiKey, nil

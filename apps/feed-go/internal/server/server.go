@@ -228,6 +228,10 @@ type Server struct {
 	// a POST with no body computed as a GET (PublicEndpoint has no method gate), and OPTIONS without
 	// an Origin or an Authorization answered with the CORS preflight's 200.
 	V1ModelsIDServeMethods bool
+	// V1ModelsIDServeBearerSpace is FEED_GO_V1_MODELS_ID_SERVE_BEARER_SPACE: on `/api/v1/models/{id}`,
+	// a bearer with a space or tab inside it is looked up as any bearer (auth.DetailOptions.InnerSpace)
+	// instead of handed back (`bearer-malformed`).
+	V1ModelsIDServeBearerSpace bool
 	// V1ModelsIDServeOtherMethods is FEED_GO_V1_MODELS_ID_SERVE_OTHER_METHODS (default off; with
 	// V1ModelsIDServeMethods): `/api/v1/models/{id}` to a bodyless PUT, PATCH or DELETE is computed as a
 	// GET, as PublicEndpoint (no method gate) answers it (civitai.com 2026-12-01: each the GET's 200).
@@ -753,6 +757,8 @@ type computed struct {
 	// FEED_GO_V1_MODELS_ANSWER_NOT_FOUND on, no statement row, the lag flag clean). Recorded as outcome
 	// not_found (OutcomeNotFound).
 	absent bool
+	// notFoundWhy: v1models.Answer.NotFoundWhy, the `v1-models-not-found` hand-back's logged detail.
+	notFoundWhy string
 	// headers are a REST answer's response headers (v1models.ResponseHeaders): what the public route
 	// writes and what the shadow compares. nil for the tRPC answers and for /api/v1/images.
 	headers []v1models.Header
