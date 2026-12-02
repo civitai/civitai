@@ -46,9 +46,7 @@ func batchOriginal(ctx context.Context) *http.Request {
 //     here), whose value is the call's input, handed to the unbatched parser as it is.
 //
 // The path is the route's own (one procedure: the route is mounted by exact path).
-func batchOfOneInput(*http.Request) (string, bool) { return "", false } // RED: stubbed
-
-func batchOfOneInputReal(r *http.Request) (string, bool) {
+func batchOfOneInput(r *http.Request) (string, bool) {
 	if r.Method != http.MethodGet || !bodyless(r) || !jsonHandlerRequest(r.Header) ||
 		!queryReadAsNode(r.URL.RawQuery) || batchStreamed(r.Header) {
 		return "", false

@@ -115,13 +115,10 @@ func TestBatchOfOneServed(t *testing.T) {
 	}
 }
 
-// Off (the default), every batch is the `input-envelope` hand-back, proxied as it came, and nothing is
-// computed.
+// Off (the default), every batch is the `input-envelope` hand-back of the real compute (its envelope
+// parse refuses a batch), proxied as it came.
 func TestBatchOffHandedBackAsBefore(t *testing.T) {
-	s, reg, up := batchServer(false, func(context.Context, *http.Request) (*computed, error) {
-		t.Error("computed with the switch off")
-		return nil, fallback.New("x")
-	})
+	s, reg, up := batchServer(false, nil)
 	target := batchTarget("batch", "1", "input", `{"0":`+batchCall+`}`)
 	w := httptest.NewRecorder()
 	s.ServeInfiniteHTTP(w, methodRequest(http.MethodGet, target, nil, siteOrigin))

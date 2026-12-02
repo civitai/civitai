@@ -1643,7 +1643,7 @@ func (s *Server) ServeInfiniteHTTP(w http.ResponseWriter, r *http.Request) {
 		// A batch of one call is computed as that call (unbatched), the batch kept on the context for
 		// its own answer and its hand-back. A devalue-capable caller's batch keeps the hand-back: the
 		// app's batch write format for it is not measured.
-		if input, ok := batchOfOneInput(r); ok && !(s.WriteDevalue && trpc.CanDecodeDevalueResponse(r.Header)) {
+		if input, ok := batchOfOneInput(r); ok && (!s.WriteDevalue || !trpc.CanDecodeDevalueResponse(r.Header)) {
 			// No feed retry here: a failed feed call is handed back (the app calls the feed again), never
 			// answered with the 503 the retry stands in for.
 			s.serve(w, unbatched(r, input), EndpointInfinite, ProcedureInfinite, off, fn)
