@@ -437,8 +437,9 @@ export class RunnerPreview {
    * `openAfterDevServer` does (`#warmUp`), before `reopen` opens the frame. A resumed dev server
    * serves its first page and pre-bundled modules slowly, and the frame was seen to time out on it.
    * `by` (epoch ms): the latest its call may end, besides `tunnelStartBy`; the Restart passes one
-   * that keeps its whole request inside the time an edge proxy waits for its answer. Never throws
-   * but for an abort of the call itself.
+   * that keeps the warm-up itself from pushing its request past the time an edge proxy waits for
+   * the answer (`RESTART_WARM_UP_BY_MS`). The steps before and after it are not bounded by it.
+   * Never throws but for an abort of the call itself.
    */
   warmUp(signal?: AbortSignal, { by }: { by?: number } = {}): Promise<void> {
     return this.#serial(async () => {
@@ -469,7 +470,11 @@ export class RunnerPreview {
       : DEV_SERVER_WARM_UP_MS;
     if (budgetMs < WARM_UP_MIN_MS) {
       this.#deps.log.info(
-        { runId: this.#deps.runId },
+        {
+          runId: this.#deps.runId,
+          budgetMs,
+          byGrant: by === undefined || (this.#deps.tunnelStartBy ?? Infinity) <= by,
+        },
         'no time left to warm the dev server; opening the preview'
       );
       return;
