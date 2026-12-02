@@ -408,9 +408,9 @@ export const constants = {
     coverImageWidth: 1600,
     // The desktop profile sidebar (ProfileLayout2's w-[320px]).
     sidebarWidth: 320,
-    // Its background art's height, and the avatar's size and top offset (without a showcase hat).
+    // Its background art's height, and the redesign's avatar size and top offset (without a hat).
     sidebarArtHeight: 240,
-    sidebarAvatarSize: 144,
+    sidebarAvatarSize: 170,
     sidebarAvatarTop: 16,
     showcaseItemsLimit: 32,
     bioMaxLength: 400,
