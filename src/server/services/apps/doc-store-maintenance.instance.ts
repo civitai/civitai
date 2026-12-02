@@ -3,9 +3,12 @@
 // separate object, so nothing holding the block-token store can reach it. Imported only by the
 // publish-request decision path (`publish-request.service.ts`), the sweep job
 // (`jobs/sweep-review-storage.ts`), the account/app erasure module (`doc-store-purge.ts`, which
-// `removeAllContent` and the two erasure jobs go through) and the schema-migration run
+// `removeAllContent` and the two erasure jobs go through), the schema-migration run
 // (`storage-migration-run.service.ts`, which the approve path and `jobs/run-storage-migrations.ts`
-// go through); pinned by `__tests__/doc-store-maintenance.ledger.test.ts`.
+// go through), the erase purge (`storage-erase-run.service.ts`, driven by
+// `jobs/run-storage-erasures.ts`) and the stamp backfill (`storage-stamp-backfill.service.ts`,
+// which also holds the serve-time approve guard, driven by `jobs/run-storage-stamp-backfill.ts`);
+// pinned by `__tests__/doc-store-maintenance.ledger.test.ts`.
 import { appdataDb } from '~/server/db/appdataDb';
 import { logToAxiom } from '~/server/logging/client';
 import type { DocStoreMaintenance } from '~/server/services/apps/doc-store';
@@ -31,7 +34,7 @@ export function getDocStoreMaintenance(): DocStoreMaintenance {
           bypassRls: role.bypassRls,
         },
         'app-blocks'
-      ).catch(() => undefined);
+      );
     },
   }));
 }

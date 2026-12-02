@@ -2,10 +2,16 @@ import type { Transaction } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { REDIS_KEYS, type RedisKeyTemplateCache } from '@civitai/redis';
 import { bustKeyBestEffort } from './cache';
-import { dbWrite } from './db';
+import { dbRead, dbWrite } from './db';
+import { IMAGE_TAGGER_SOURCES, normalizeScanTagName } from '@civitai/shared/scan-tag-names';
 import { recordModActivity } from './mod-activity';
 import { logToAxiom } from './axiom';
+import { logListChange } from './blocklist-log';
 import { getRedis } from './redis';
+import {
+  managedProfanityEntries,
+  MIN_MANAGED_PROFANITY_ENTRIES,
+} from '@civitai/mod-utils/profanity/word-rules';
 
 // Owns the Blocklist table AND the shared Redis key the main app reads. Writers BUST that key rather
 // than rewriting it, so a main-app validator repopulates from the table on its next read.
@@ -127,13 +133,94 @@ export class BlocklistRowMismatchError extends Error {
   }
 }
 
+/** Types whose row is created only by a hand-applied seed, never by a moderator's first add. */
+const SEEDED_TYPES: readonly string[] = ['ProfanityWord', 'ScanMinorReviewTag'];
+
+/**
+ * The names the image tagger has never applied to an image. `names` are compared as the scan
+ * stores tag names: lowercase, spaces for underscores.
+ */
+export async function unknownTagNames(names: string[]): Promise<string[]> {
+  if (names.length === 0) return [];
+  const known = await dbRead
+    .selectFrom('Tag as t')
+    .select('t.name')
+    .where('t.name', 'in', names)
+    .where(({ exists, selectFrom }) =>
+      exists(
+        selectFrom('TagsOnImageDetails as toi')
+          .select('toi.tagId')
+          .whereRef('toi.tagId', '=', 't.id')
+          .where('toi.automated', '=', true)
+          .where('toi.source', 'in', [...IMAGE_TAGGER_SOURCES])
+      )
+    )
+    .execute();
+  const found = new Set(known.map((tag) => tag.name.toLowerCase()));
+  return names.filter((name) => !found.has(name));
+}
+
+export class BlocklistNotSeededError extends Error {
+  constructor() {
+    super('This list has not been seeded yet.');
+    this.name = 'BlocklistNotSeededError';
+  }
+}
+
+/** A removal that would leave the profanity list below the floor the main app enforces. */
+export class BlocklistBelowFloorError extends Error {
+  constructor() {
+    super(`The list must keep at least ${MIN_MANAGED_PROFANITY_ENTRIES} usable entries.`);
+    this.name = 'BlocklistBelowFloorError';
+  }
+}
+
+/**
+ * Entries of `ScanMinorReviewTag` that no removal may take out. Seeded by hand like the list itself,
+ * and deliberately not a tab: nothing in this app writes it.
+ */
+export const SCAN_MINOR_REVIEW_LOCKED_TYPE = 'ScanMinorReviewTagLocked';
+
+/**
+ * A removal that names a protected entry. `entries` is null when the protected row has not been
+ * seeded, in which case every removal from the list is refused.
+ */
+export class BlocklistProtectedEntryError extends Error {
+  constructor(readonly entries: string[] | null) {
+    super(
+      entries
+        ? `These entries are protected and cannot be removed: ${entries.join(', ')}.`
+        : 'Removals from this list are refused until its protected entries are set up.'
+    );
+    this.name = 'BlocklistProtectedEntryError';
+  }
+}
+
+/**
+ * The submitted entries the protected rows name; null when there are none, so a missing or empty
+ * protected set refuses every removal. Every row of the type counts, in case it has more than one.
+ */
+async function protectedEntries(trx: Transaction<DB>, items: string[]): Promise<string[] | null> {
+  const rows = await trx
+    .selectFrom('Blocklist')
+    .select('data')
+    .where('type', '=', SCAN_MINOR_REVIEW_LOCKED_TYPE)
+    .execute();
+  const names = new Set(
+    rows.flatMap((row) => row.data.map((name) => normalizeScanTagName(name.trim())))
+  );
+  names.delete('');
+  if (names.size === 0) return null;
+  return items.filter((item) => names.has(normalizeScanTagName(item)));
+}
+
 /** What a write did, and whether readers will see it before the cache TTL expires. */
 export type BlocklistWriteResult = { count: number; cacheStale: boolean };
 
 /** What the transaction changed, and which row it changed — `recordModActivity` needs the row id.
  *  Absent when a submitted id matched no row of the type: the id names no row there, so it must not
  *  be reached for as a stand-in. */
-type Written = { count: number; rowId: number };
+type Written = { count: number; rowId: number; entries?: string[] };
 
 /**
  * Adds entries, returning how many the row actually GAINED — not how many were submitted. Since
@@ -170,6 +257,9 @@ export async function upsertBlocklist({
       // An `id` that names no row of this type is a stale tab or a hand-crafted post. Refuse; do
       // NOT fall through to an insert, which would add a second row for the type.
       if (id !== undefined) return undefined;
+      // A first add would create a row holding only that entry, which the seed then skips and
+      // which replaces the whole shipped list.
+      if (SEEDED_TYPES.includes(type)) throw new BlocklistNotSeededError();
       const inserted = await trx
         .insertInto('Blocklist')
         .values({ type, data: items, updatedAt: new Date() })
@@ -190,7 +280,8 @@ export async function upsertBlocklist({
       .where('id', '=', existing.id)
       .where('type', '=', type)
       .executeTakeFirstOrThrow();
-    return { count: gained, rowId: existing.id };
+    const entries = items.filter((item) => !existing.data.includes(item));
+    return { count: gained, rowId: existing.id, entries };
   });
 
   if (added === undefined) throw new BlocklistRowMismatchError();
@@ -202,6 +293,13 @@ export async function upsertBlocklist({
     entityType: 'blocklist',
     entityId: added.rowId,
     activity: 'add',
+  });
+  logListChange(type, {
+    userId,
+    rowId: added.rowId,
+    activity: 'add',
+    entries: added.entries,
+    countDelta: added.count,
   });
   return { count: added.count, cacheStale };
 }
@@ -219,7 +317,8 @@ export async function removeBlocklistItems({
   items,
   userId,
 }: {
-  id: number;
+  /** Absent removes from the row the type enforces, as `upsertBlocklist` adds to it. */
+  id?: number;
   type: string;
   items: string[];
   userId: number;
@@ -236,9 +335,31 @@ export async function removeBlocklistItems({
     // that message into a 500.
     if (!row) return undefined;
 
+    if (type === 'ScanMinorReviewTag') {
+      const blocked = await protectedEntries(trx, items);
+      if (blocked === null || blocked.length > 0) {
+        logListChange(type, {
+          userId,
+          rowId: row.id,
+          activity: 'remove',
+          entries: items,
+          refused: 'protected',
+        });
+        throw new BlocklistProtectedEntryError(blocked);
+      }
+    }
+
     const filtered = row.data.filter((item) => !lower.includes(item));
     const count = row.data.length - filtered.length;
     if (count === 0) return { count: 0, rowId: row.id };
+    // Inside the lock, so two removals cannot each pass a check made against the same pre-state.
+    // Below the floor the main app ignores the row and enforces the shipped list. Removing an
+    // unusable entry changes nothing the filter uses, so it is allowed even on a short list.
+    if (type === 'ProfanityWord') {
+      const before = managedProfanityEntries(row.data);
+      const after = managedProfanityEntries(filtered);
+      if (!after.enforced && after.distinct < before.distinct) throw new BlocklistBelowFloorError();
+    }
 
     await trx
       .updateTable('Blocklist')
@@ -246,7 +367,7 @@ export async function removeBlocklistItems({
       .where('id', '=', row.id)
       .where('type', '=', type)
       .executeTakeFirstOrThrow();
-    return { count, rowId: row.id };
+    return { count, rowId: row.id, entries: row.data.filter((item) => lower.includes(item)) };
   });
 
   if (!removed || removed.count === 0) return { count: 0, cacheStale: false };
@@ -257,6 +378,13 @@ export async function removeBlocklistItems({
     entityType: 'blocklist',
     entityId: removed.rowId,
     activity: 'remove',
+  });
+  logListChange(type, {
+    userId,
+    rowId: removed.rowId,
+    activity: 'remove',
+    entries: removed.entries,
+    countDelta: -removed.count,
   });
   return { count: removed.count, cacheStale };
 }

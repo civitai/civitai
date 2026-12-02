@@ -38,7 +38,7 @@ vi.mock('~/components/Notifications/NotificationBell', () => ({ NotificationBell
 vi.mock('~/components/ResourceLoad/resource-load.utils', () => ({ ResourceLoadDrain: () => null }));
 vi.mock('~/components/Resource/UploadTracker', () => ({ UploadTracker: () => null }));
 vi.mock('~/components/SupportButton/SupportButton', () => ({ SupportButton: () => null }));
-vi.mock('~/components/AppLayout/AppHeader/UserMenu', () => ({ UserMenu: () => null }));
+vi.mock('~/components/AppLayout/AppHeader/UserMenuSwitch', () => ({ UserMenu: () => null }));
 vi.mock('~/components/AppLayout/AppHeader/CreateMenu', () => ({ CreateMenu: () => null }));
 vi.mock('~/components/Alerts/YellowBuzzMigrationNotice', () => ({
   YellowBuzzMigrationNotice: ({ children }: { children: React.ReactNode }) => <>{children}</>,
@@ -108,6 +108,19 @@ describe.each([
     expect(input.width, 'input takes the row the button leaves').toBeGreaterThanOrEqual(
       viewport.width - close.width - 16
     );
+  });
+
+  // The real search shows its category select before the search box at this width.
+  test('opening the search focuses the search box, not the category select before it', async () => {
+    const withCategory = ({ isMobile }: RenderSearchComponentProps) => (
+      <div style={{ display: 'flex' }}>
+        <input aria-label={`Search category${isMobile ? ' (mobile)' : ''}`} readOnly />
+        <input type="search" data-testid={isMobile ? 'search-mobile' : 'search-desktop'} />
+      </div>
+    );
+    await renderAtViewport(<AppHeader renderSearchComponent={withCategory} />, viewport);
+    await searchButton().click();
+    await expect.element(page.getByTestId('search-mobile')).toHaveFocus();
   });
 
   test('opening the search focuses the visible input (best effort; not what closes it)', async () => {

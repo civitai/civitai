@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { sanitizeAppChromeName } from '~/components/AppBlocks/appChromeName';
+import { redactPrivateMediaText } from '~/server/services/apps/shared-private-media-urls';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { delIfValue } from '~/server/redis/atomic';
@@ -139,7 +140,7 @@ export async function resolveIntentItem(
     return (
       row && {
         id: row.id,
-        title: sanitizeAppChromeName(row.title) ?? '',
+        title: sanitizeAppChromeName(redactPrivateMediaText(row.title)) ?? '',
         rating: effectiveSubListingRating(row.parentListing.contentRating, row.contentRating),
       }
     );
@@ -149,7 +150,7 @@ export async function resolveIntentItem(
       type: 'error',
       message: 'failed to resolve item',
       error: err instanceof Error ? err.message : String(err),
-    }).catch(() => null);
+    });
     return null;
   }
 }
@@ -224,7 +225,7 @@ async function deleteStagedObjects(staged: Pick<StagedIntentMedia, 'key'>[]): Pr
       type: 'error',
       message: 'failed to delete staged objects',
       error: err instanceof Error ? err.message : String(err),
-    }).catch(() => null);
+    });
     return false;
   }
 }
@@ -514,7 +515,7 @@ export async function publishIntent({
     : [];
 
   const detail = description ? plainTextToPostHtml(description) : null;
-  const { createImage } = await import('~/server/services/image.service');
+  const { createImage, deleteImages } = await import('~/server/services/image.service');
   const imageIds: number[] = [];
   let post: { id: number };
   try {
@@ -579,10 +580,12 @@ export async function publishIntent({
       return created;
     });
   } catch (err) {
-    if (imageIds.length)
-      await dbWrite.image
-        .deleteMany({ where: { id: { in: imageIds }, userId, postId: null } })
-        .catch(() => null);
+    // The files stay: the share is retried with the same upload keys.
+    await deleteImages(imageIds, {
+      actor: { id: userId },
+      onlyWhere: Prisma.sql`"postId" IS NULL`,
+      keepStoredFiles: true,
+    }).catch(() => null);
     throw err;
   }
 
@@ -604,7 +607,7 @@ export async function publishIntent({
         message: 'publish effects failed',
         postId: post.id,
         error: err instanceof Error ? err.message : String(err),
-      }).catch(() => null)
+      })
     );
   }
 

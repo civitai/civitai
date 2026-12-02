@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
 import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import type { GenerationCtx } from '~/shared/generation/context';
@@ -6,12 +6,12 @@ import { SONILO_MAX_PROMPT_LENGTH } from '~/shared/constants/sonilo.constants';
 import { MAX_PROMPT_LENGTH } from '~/shared/form-graph/generation/defs';
 import { applyGenerationData } from '../ingestion';
 
-const { openModal } = vi.hoisted(() => ({ openModal: vi.fn() }));
-vi.mock('~/components/generation_v2/CompatibilityConfirmModal', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  openCompatibilityConfirmModal: openModal,
-}));
-beforeEach(() => openModal.mockClear());
+import { useDialogStore } from '~/components/Dialog/dialogStore';
+
+/** The compatibility dialogs ingestion opened. */
+const compatibilityDialogs = () =>
+  useDialogStore.getState().dialogs.filter((d) => d.id === 'compatibility-confirm');
+beforeEach(() => useDialogStore.setState({ dialogs: [], closing: [] }));
 
 const EXT: GenerationCtx = {
   limits: { maxQuantity: 8, maxResources: 9, vidQuantity: 4 },
@@ -100,6 +100,33 @@ describe('applyGenerationData (v1 GenerationFormProvider parity)', () => {
       )}`
     ).toBe(true);
   });
+  // Hunyuan3D was retired from the generator (#10233), but its stored jobs still carry
+  // `ecosystem: 'Hunyuan3D'` and QueueItem's Remix pins that value. The fallback is here,
+  // not in QueueItem: a key outside MODEL3D_ECOSYSTEM_KEYS lands on PolyGen (Meshy). Keep
+  // it here so every replay entry point gets it, not only the queue card.
+  it('replay: a retired 3D ecosystem opens Image to 3D on Meshy', () => {
+    const store = makeStore();
+    store.set(normalizeSelection({ workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'a cat' }));
+
+    // The params QueueItem.handleGenerate sends for a stored Hunyuan3D image-to-3D job.
+    applyGenerationData(store, {
+      runType: 'replay',
+      params: {
+        workflow: 'img2model3d',
+        ecosystem: 'Hunyuan3D',
+        seed: null,
+        images: [{ url: 'https://image.civitai.com/a.png', width: 512, height: 512 }],
+      },
+      resources: [],
+    } satisfies Payload);
+
+    const s = state(store);
+    expect({ surface: s.surface, workflow: s.workflow }).toEqual({
+      surface: 'PolyGen',
+      workflow: 'img2model3d',
+    });
+  });
+
   // Append crosses output types, so the cap belongs to the TARGET workflow's resolved
   // ecosystem, not the one on screen. img2model3d resolves to PolyGen, max 1.
   it('append: a cross-output target keeps the NEWEST image, not the first', () => {
@@ -168,8 +195,12 @@ describe('applyGenerationData (v1 GenerationFormProvider parity)', () => {
       params: { workflow: 'txt2vid', ecosystem: 'Haiper', prompt: 'p' },
       resources: [],
     } satisfies Payload);
-    expect(openModal).toHaveBeenCalledOnce();
-    expect(openModal.mock.calls[0][0].pendingChange.currentBaseModel).toBe('Haiper');
+    const [dialog] = compatibilityDialogs();
+    expect(compatibilityDialogs()).toHaveLength(1);
+    expect(
+      (dialog.props as { pendingChange: { currentBaseModel: string } }).pendingChange
+        .currentBaseModel
+    ).toBe('Haiper');
   });
 
   it('remix of a resolvable ecosystem applies without asking', () => {
@@ -179,7 +210,7 @@ describe('applyGenerationData (v1 GenerationFormProvider parity)', () => {
       params: { workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'p' },
       resources: [],
     } satisfies Payload);
-    expect(openModal).not.toHaveBeenCalled();
+    expect(compatibilityDialogs()).toEqual([]);
     expect(state(store).baseModel).toBe('SDXL 1.0');
   });
 
@@ -425,5 +456,18 @@ describe('applyGenerationData: MOSS Image accelerator LoRA remix', () => {
     };
     expect(meta.accelerator).toMatchObject({ active: { id: 3418353 }, withoutAccelerator: [] });
     expect(state(store)).toMatchObject({ steps: 8, cfgScale: 1 });
+  });
+});
+
+// `Heun` is no family's default, so a fall-back-to-default cannot satisfy this.
+describe('applyGenerationData: SD sampler names on Comfy-named families', () => {
+  it.each(['MossImage', 'Anima', 'ZImageBase'])('%s keeps a remixed SD sampler', (ecosystem) => {
+    const store = makeStore();
+    applyGenerationData(store, {
+      runType: 'remix',
+      params: { workflow: 'txt2img', ecosystem, prompt: 'p', sampler: 'Heun' },
+      resources: [],
+    } satisfies Payload);
+    expect(store.getField('sampler')?.value).toBe('heun');
   });
 });

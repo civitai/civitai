@@ -3,6 +3,9 @@ import { useEffect, useRef, useState } from 'react';
 import { IconPhotoPlus } from '@tabler/icons-react';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import { MediaDropzone } from '~/components/Image/ImageDropzone/MediaDropzone';
+import { getEdgeUrl } from '~/client-utils/edge-url';
+import type { PreparingMedia } from '~/components/Post/EditV2/InFlightUploadTiles';
+import { InFlightUploadTiles } from '~/components/Post/EditV2/InFlightUploadTiles';
 import { usePostEditParams, usePostEditStore } from '~/components/Post/EditV2/PostEditProvider';
 import { useShowCreatePostError } from '~/components/Post/showCreatePostError';
 import ImageSelectModal from '~/components/Training/Form/ImageSelectModal';
@@ -10,6 +13,7 @@ import type { SelectedImage } from '~/components/Training/Form/ImageSelectModal'
 import { UploadNotice } from '~/components/UploadNotice/UploadNotice';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useMediaUploadSettingsContext } from '~/components/MediaUploadSettings/MediaUploadSettingsProvider';
+import type { MediaUploadFile } from '~/hooks/useMediaUpload';
 import { useMediaUpload } from '~/hooks/useMediaUpload';
 import { IMAGE_MIME_TYPE, VIDEO_MIME_TYPE } from '~/shared/constants/mime-types';
 import { addPostImageSchema } from '~/server/schema/post.schema';
@@ -77,7 +81,7 @@ export function PostImageDropzone({
   // picks: an import, or an in-memory copy taken at the pick, fails only on its own content.
   const pickedFilesRef = useRef(new WeakSet<File>());
   const [unreadablePicks, setUnreadablePicks] = useState(0);
-  const { files, canAdd, remaining, error, upload, progress, loading } = useMediaUpload<{
+  const { files, canAdd, remaining, reserved, error, upload, progress, loading } = useMediaUpload<{
     postId: number;
   }>({
     count: images.length,
@@ -128,13 +132,49 @@ export function PostImageDropzone({
   });
   // #endregion
 
+  // #region [preparing]
+  const [preparing, setPreparing] = useState<{ id: number; items: PreparingMedia[] }[]>([]);
+  const preparingIdRef = useRef(0);
+  async function whilePreparing(items: PreparingMedia[], work: () => Promise<unknown>) {
+    const id = preparingIdRef.current++;
+    if (items.length) setPreparing((batches) => [...batches, { id, items }]);
+    try {
+      await work();
+    } finally {
+      setPreparing((batches) => batches.filter((batch) => batch.id !== id));
+    }
+  }
+  // #endregion
+
+  // #region [unanswered creates]
+  // react-query runs a `mutate` call's own callbacks only for the latest call, and only while
+  // mounted. A create those callbacks will never answer is settled here instead, so what waits on
+  // it (preparing tiles, the import notification) does not wait forever.
+  const unansweredCreatesRef = useRef(new Set<() => void>());
+  useEffect(() => {
+    const unanswered = unansweredCreatesRef.current;
+    return () => {
+      for (const settle of unanswered) settle();
+    };
+  }, []);
+  // #endregion
+
   // #region [handlers]
-  function handleUpload(
-    fileData: { file: File; meta?: Record<string, unknown>; generationWorkflowId?: string }[]
-  ) {
-    if (currentUser?.muted) return;
-    if (post) upload(fileData);
-    else {
+  /**
+   * Settles once the files are queued for upload, or the post they need could not be made, or its
+   * create will go unanswered (a newer create replaced it, or the dropzone unmounted).
+   */
+  function handleUpload(fileData: MediaUploadFile[]): Promise<unknown> {
+    if (currentUser?.muted) return Promise.resolve();
+    if (post) return upload(fileData);
+    return new Promise<void>((resolve) => {
+      const unanswered = unansweredCreatesRef.current;
+      for (const superseded of unanswered) superseded();
+      const settle = () => {
+        unanswered.delete(settle);
+        resolve();
+      };
+      unanswered.add(settle);
       createPostMutation.mutate(
         {
           modelVersionId,
@@ -146,24 +186,29 @@ export function PostImageDropzone({
         },
         {
           onSuccess: async (data) => {
-            queryUtils.post.getEdit.setData({ id: data.id }, () => data);
-            // Refresh the version's post list so re-entering the post step (e.g. via
-            // the wizard's back/next) reuses this post instead of creating a new one.
-            if (modelVersionId) {
-              await queryUtils.modelVersion.getById.invalidate({
-                id: modelVersionId,
-                withFiles: true,
-              });
+            try {
+              queryUtils.post.getEdit.setData({ id: data.id }, () => data);
+              // Refresh the version's post list so re-entering the post step (e.g. via
+              // the wizard's back/next) reuses this post instead of creating a new one.
+              if (modelVersionId) {
+                await queryUtils.modelVersion.getById.invalidate({
+                  id: modelVersionId,
+                  withFiles: true,
+                });
+              }
+              await onCreatePost?.(data);
+              await upload(fileData, { postId: data.id });
+            } finally {
+              settle();
             }
-            await onCreatePost?.(data);
-            upload(fileData, { postId: data.id });
           },
           onError(error) {
             showCreatePostError(error);
+            settle();
           },
         }
       );
-    }
+    });
   }
 
   const handleDrop = (args: { file: File; meta?: Record<string, unknown> }[]) => {
@@ -186,13 +231,17 @@ export function PostImageDropzone({
       } from generator...`,
     });
 
-    const goodFiles = await downloadGeneratorImages(assets);
+    await whilePreparing(
+      assets.map((asset) => ({
+        url: getEdgeUrl(asset.url),
+        type: asset.type === 'video' ? 'video' : 'image',
+      })),
+      async () => {
+        const goodFiles = await downloadGeneratorImages(assets);
+        if (goodFiles.length > 0) await handleUpload(goodFiles);
+      }
+    );
 
-    if (goodFiles.length > 0) {
-      handleUpload(goodFiles);
-    }
-
-    // Hide notification after a short delay to allow upload to start
     setTimeout(() => {
       hideNotification(importNotifId);
     }, 500);
@@ -222,8 +271,17 @@ export function PostImageDropzone({
   useEffect(() => {
     async function handleSrc() {
       if (!src) return;
-      const { files, failedCount } = await orchestratorMediaTransmitter.getFiles(src);
-      if (files.length) handleUpload([...files]);
+      // getFiles empties the slot, so read the urls first.
+      const sources = useOrchestratorUrlStore.getState().data[src] ?? [];
+      let failedCount = 0;
+      await whilePreparing(
+        sources.map(({ url }) => ({ url })),
+        async () => {
+          const result = await orchestratorMediaTransmitter.getFiles(src);
+          failedCount = result.failedCount;
+          if (result.files.length) await handleUpload([...result.files]);
+        }
+      );
       if (failedCount)
         showErrorNotification({
           title: `${failedCount} file${
@@ -261,9 +319,14 @@ export function PostImageDropzone({
         Import from Generator
       </Button>
       <Text size="sm" c={remaining === 0 ? 'orange' : 'dimmed'} ta="center" aria-live="polite">
-        {images.length} / {maxItems} files
+        {images.length + reserved} / {maxItems} files
       </Text>
       {!!files.length && showProgress && <Progress value={progress} animated size="lg" />}
+      <InFlightUploadTiles
+        // The upload tiles carry upload progress, so they follow showProgress; preparing tiles do not.
+        files={showProgress ? files : []}
+        preparing={preparing.flatMap((batch) => batch.items)}
+      />
       {!files.length && <UploadNotice />}
     </div>
   );

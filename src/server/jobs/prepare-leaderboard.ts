@@ -22,6 +22,12 @@ import { createLogger } from '~/utils/logging';
 import type { JobContext } from './job';
 import { createJob, getJobDate } from './job';
 
+import {
+  intArrayLiteral,
+  leaderboardExcludedSql,
+  withMetricExcludedUsers,
+} from '~/server/jobs/leaderboard-board-query';
+
 const log = createLogger('leaderboard', 'blue');
 
 // Accounts that must never appear on any leaderboard, regardless of the board's query.
@@ -31,16 +37,6 @@ const log = createLogger('leaderboard', 'blue');
 const eligibleAccountSql = (excludedUserIds: number[], alias = 'u') =>
   `${alias}."deletedAt" IS NULL AND ${alias}."bannedAt" IS NULL AND ${alias}."mutedAt" IS NULL
     AND ${alias}.id <> ALL(${intArrayLiteral(excludedUserIds)})`;
-
-// Moderators are excluded by role, not the flag: the flag also bars event earnings, which moderators keep.
-// `isModerator` is nullable: `IS TRUE` keeps a NULL from excluding the account.
-const leaderboardExcludedSql = (alias = 'u') =>
-  `(${alias}."excludeFromLeaderboards" OR ${alias}."isModerator" IS TRUE)`;
-
-function intArrayLiteral(ids: number[]) {
-  if (!ids.every(Number.isSafeInteger)) throw new Error('excluded user ids must be integers');
-  return `'{${ids.join(',')}}'::int[]`;
-}
 
 /** Must run before the board is sliced, or an excluded account costs the board a slot. */
 function withoutExcluded<T extends { userId: number }>(rows: T[], excludedUserIds: number[]) {
@@ -62,7 +58,7 @@ async function getExcludedUserIdsOrUnfiltered() {
       type: 'error',
       name: 'leaderboard-metric-exclusion-unavailable',
       message: (e as Error).message,
-    }).catch();
+    });
     return [];
   }
 }
@@ -116,7 +112,7 @@ const prepareLeaderboard = createJob('prepare-leaderboard', '0 23 * * *', async 
           logToAxiom({
             type: 'leaderboard-start',
             id,
-          }).catch();
+          });
 
           const populated = await populateLeaderboard(context, async () => {
             if (!imageRange) imageRange = await getImageRange();
@@ -129,7 +125,7 @@ const prepareLeaderboard = createJob('prepare-leaderboard', '0 23 * * *', async 
             type: 'leaderboard-done',
             id,
             duration: Date.now() - start,
-          }).catch();
+          });
         }, 3)
   );
   try {
@@ -143,7 +139,7 @@ const prepareLeaderboard = createJob('prepare-leaderboard', '0 23 * * *', async 
     await redis.purgeTags('leaderboard');
   } catch (e) {
     const error = e as Error;
-    logToAxiom({ type: 'leaderboard-error', message: error.message }).catch();
+    logToAxiom({ type: 'leaderboard-error', message: error.message });
     throw error;
   }
 });
@@ -170,7 +166,7 @@ export async function populateLeaderboard(
     }
   } catch (e) {
     const error = e as Error;
-    logToAxiom({ type: 'leaderboard-error', id, message: error.message }).catch();
+    logToAxiom({ type: 'leaderboard-error', id, message: error.message });
     throw e;
   }
 
@@ -178,11 +174,12 @@ export async function populateLeaderboard(
   // cosmetic revocation strip every holder.
   if (skipped) {
     log(`Leaderboard ${id} - Skipped, ClickHouse unavailable`);
-    logToAxiom({ type: 'leaderboard-skipped', id }).catch();
+    logToAxiom({ type: 'leaderboard-skipped', id });
     return false;
   }
 
-  await markLeaderboardPopulated(id, addDays);
+  const date = await markLeaderboardPopulated(id, addDays);
+  await warnIfLeaderboardShrank(id, date);
   return true;
 }
 
@@ -208,7 +205,7 @@ export async function populateLeaderboard(
  * leaving ~58 minutes of margin — fixing it properly means threading one date through
  * every population path, which is a change to shared cron behavior for all 34 boards.
  */
-export async function markLeaderboardPopulated(id: string, addDays: number) {
+export async function markLeaderboardPopulated(id: string, addDays: number): Promise<string> {
   const { rows } = await pgDbWrite.query<{ date: string }>(
     `SELECT (current_date + interval '${addDays} days')::date::text as date`
   );
@@ -217,6 +214,48 @@ export async function markLeaderboardPopulated(id: string, addDays: number) {
     create: { key: leaderboardPopulatedKey(id), value: rows[0].date },
     update: { value: rows[0].date },
   });
+  return rows[0].date;
+}
+
+const LEADERBOARD_SHRINK_RATIO = 0.5;
+/** Keeps small boards' routine churn (3 rows to 1) out of the signal. */
+const LEADERBOARD_SHRINK_MIN_ROWS = 50;
+
+/**
+ * Board queries that filter on hard-coded upstream values (orchestrator `jobType`s, for one)
+ * return almost nothing once those values are renamed, and nothing else fails.
+ * Compares against the board's last earlier date, not strictly yesterday, so a skipped run still compares.
+ * Never throws: a failed check must not fail or retry a board that populated.
+ */
+export async function warnIfLeaderboardShrank(id: string, date: string) {
+  try {
+    // Primary: the replica may lag the rows this run just inserted.
+    const { rows } = await pgDbWrite.query<{ current: number; previous: number }>(
+      `
+      WITH previous AS (
+        SELECT MAX(r.date) AS date FROM "LeaderboardResult" r
+        WHERE r."leaderboardId" = $1 AND r.date < $2::date
+      )
+      SELECT
+        (SELECT COUNT(*) FROM "LeaderboardResult" r
+          WHERE r."leaderboardId" = $1 AND r.date = $2::date)::int AS current,
+        (SELECT COUNT(*) FROM "LeaderboardResult" r, previous p
+          WHERE r."leaderboardId" = $1 AND r.date = p.date)::int AS previous
+      `,
+      [id, date]
+    );
+    const { current, previous } = rows[0] ?? {};
+    if (!previous || current >= previous * LEADERBOARD_SHRINK_RATIO) return;
+    if (previous - current < LEADERBOARD_SHRINK_MIN_ROWS) return;
+    logToAxiom({ type: 'warning', name: 'leaderboard-shrank', id, count: current, previous });
+  } catch (e) {
+    logToAxiom({
+      type: 'error',
+      name: 'leaderboard-shrink-check-failed',
+      id,
+      message: (e as Error).message,
+    });
+  }
 }
 
 type LegendsBoardResult = {
@@ -315,7 +354,7 @@ export async function rebuildUserRanks() {
       name: 'user-rank-partially-populated',
       // civitai-prod is at its column cap, so `error` is the only top-level container new fields can go in.
       error: { unpopulated: unmarked },
-    }).catch();
+    });
 
   await updateLeaderboardRank({
     carriedBoardIds: unmarked,
@@ -356,8 +395,9 @@ type LeaderboardResult = {
   position: number;
 };
 async function defaultLeadboardPopulation(ctx: LeaderboardContext) {
+  const query = withMetricExcludedUsers(ctx.query, ctx.excludedUserIds);
   const leaderboardScoreQuery = await pgDbReadLong.cancellableQuery<LeaderboardResult>(`
-    ${ctx.includesCTE ? ctx.query : `WITH scores AS (${ctx.query})`}
+    ${ctx.includesCTE ? query : `WITH scores AS (${query})`}
     SELECT
       s."userId",
       ROUND(s.score)::int as score,
@@ -558,7 +598,7 @@ export async function setCoverImageNsfwLevelOrLog() {
       type: 'error',
       name: 'leaderboard-cover-nsfw-level-failed',
       message: (e as Error).message,
-    }).catch();
+    });
   }
 }
 
@@ -576,7 +616,7 @@ function withoutMalformedMeta(rows: NsfwLevelRow[], table: 'Model' | 'ModelVersi
       name: 'leaderboard-malformed-meta',
       // civitai-prod is at its column cap, so `error` is the only top-level container new fields can go in.
       error: { table, count: malformed.length, ids: malformed.slice(0, 100).map((row) => row.id) },
-    }).catch();
+    });
   return rows.filter(isWritable);
 }
 

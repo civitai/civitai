@@ -1,3 +1,6 @@
+import { useTreeFarmMine } from '~/components/Events/TreeFarm/tree-farm.data';
+import { useIsTreeFarmImage } from '~/components/Events/TreeFarm/tree-farm.store';
+import { ornamentTray } from '~/components/Events/TreeFarm/tree-farm.utils';
 import {
   Button,
   CloseButton,
@@ -82,13 +85,18 @@ export function StickerPlacementTray({
   imageNsfwLevel: number;
 }) {
   const currentUser = useCurrentUser();
-  const { sticker: owned, isLoading } = useOwnedSticker();
+  const isTree = useIsTreeFarmImage(imageId);
+  const { sticker: owned, isLoading } = useOwnedSticker({ includeOrnaments: isTree });
+  const { data: mine } = useTreeFarmMine(isTree);
+  const ornaments = useMemo(() => (isTree ? ornamentTray(mine) : null), [isTree, mine]);
   const sticker = useMemo(
     () =>
       owned.filter(
-        (option) => !isStickerKeptOffImage({ cosmeticFlags: option.flags ?? 0, imageNsfwLevel })
+        (option) =>
+          !isStickerKeptOffImage({ cosmeticFlags: option.flags ?? 0, imageNsfwLevel }) &&
+          (!ornaments || ornaments.ids.has(option.id))
       ),
-    [owned, imageNsfwLevel]
+    [owned, imageNsfwLevel, ornaments]
   );
   const [shopping, setShopping] = useState(false);
   const [search, setSearch] = useState('');
@@ -474,7 +482,8 @@ export function StickerPlacementTray({
               )}
               {visible.map((option) => {
                 const remaining = balanceFor(option.id);
-                const exhausted = remaining === 0;
+                const spentToday = !!ornaments?.hungToday.has(option.id);
+                const exhausted = remaining === 0 || spentToday;
                 return (
                   <button
                     key={option.id}
@@ -485,7 +494,8 @@ export function StickerPlacementTray({
                     // drafts come and go: freezing "you must buy this" onto the
                     // draft is what left a sticker asking to be bought for a use
                     // another draft had just handed back.
-                    onPointerDown={grab(option.id)}
+                    onPointerDown={spentToday ? undefined : grab(option.id)}
+                    aria-disabled={spentToday || undefined}
                     style={{ ...SHELF_TILE_STYLE, height: STICKER_TILE_HEIGHT }}
                     className={clsx(
                       'flex shrink-0 cursor-grab flex-col items-center justify-center gap-1 rounded border p-2',
@@ -503,7 +513,9 @@ export function StickerPlacementTray({
                       style={{ height: 48, width: 'auto', pointerEvents: 'none' }}
                       draggable={false}
                     />
-                    <Text size="10px">{remaining === null ? '∞' : remaining ?? '…'}</Text>
+                    <Text size="10px">
+                      {spentToday ? 'Used today' : remaining === null ? '∞' : remaining ?? '…'}
+                    </Text>
                   </button>
                 );
               })}

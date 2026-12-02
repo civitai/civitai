@@ -191,6 +191,7 @@ export function SettingsCard() {
 
         <Divider label="Features" />
         <FitPostImagesToggle />
+        {flags.mysteryBox && <ShowMysteryBoxesToggle />}
         <EarlyAdopterToggle />
         {normalizedToggleableFeatures.length > 0 && (
           <ToggleableFeatures data={normalizedToggleableFeatures} />
@@ -301,6 +302,30 @@ export function HideBlueBuzzToggle() {
   );
 }
 
+export function ShowMysteryBoxesToggle() {
+  const { hideMysteryBoxes } = useCurrentUserSettings();
+  const { mutate, isPending } = useMutateUserSettings();
+  const utils = trpc.useUtils();
+
+  return (
+    <Switch
+      name="hideMysteryBoxes"
+      label="Show Mystery Boxes"
+      description="Off hides Mystery Boxes in the shop and on event pages, and stops you buying them. Boxes you already have stay in your inventory."
+      checked={hideMysteryBoxes !== true}
+      disabled={isPending}
+      onChange={(e) =>
+        mutate(
+          { hideMysteryBoxes: !e.target.checked },
+          // Box reads already cached on this page would otherwise still show listings.
+          { onSuccess: () => utils.mysteryBox.invalidate() }
+        )
+      }
+      styles={{ track: { flex: '0 0 1em' } }}
+    />
+  );
+}
+
 export function FitPostImagesToggle() {
   const { fitPostImagesToScreen } = useCurrentUserSettings();
   const { mutate, isPending } = useMutateUserSettings();
@@ -358,7 +383,9 @@ export function ToggleableFeatures({ data }: { data: typeof toggleableFeatures }
       (!fliptGatedToggleableKeys.has(feature.key) ||
         (userFeatures && feature.key in userFeatures)) &&
       // A non-member who opted in would get a button that only leads to the supporter pitch.
-      (feature.key !== 'civitaiLinkNav' || flags.civitaiLink)
+      (feature.key !== 'civitaiLinkNav' || flags.civitaiLink) &&
+      // Pinned on while the classic trainer is off, so there is nothing to switch back to.
+      (feature.key !== 'trainingStudioUi' || !flags.classicTrainerOff)
   );
   const toggleFlag = useToggleFeatureFlag();
 

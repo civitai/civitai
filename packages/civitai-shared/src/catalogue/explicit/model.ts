@@ -124,6 +124,8 @@ export type BaseModelRow = {
   /** Display text; nothing reads it yet (see docs/basemodel-descriptions.md). */
   description?: string;
   settings: BaseModelSettings;
+  /** Where mature content is refused for it; absent where it is refused nowhere. */
+  matureRestricted?: ('generation' | 'models' | 'images')[];
   hidden: boolean;
   disabled: boolean;
 };
@@ -137,7 +139,6 @@ export type LicenceRow = {
   poweredBy: string | null;
   /** The exact string a licence obliges the product to show, where it obliges one. */
   attribution: string | null;
-  disableMature: boolean;
   nonCommercial: boolean;
   /** Derivatives must carry the same licence, so the creator's `allowDifferentLicense` cannot apply. */
   requiresSameLicense: boolean;
@@ -165,6 +166,8 @@ export type AcceleratorRow = {
   kind: AcceleratorKind;
   fromBaseModelId: number;
   toBaseModelId: number;
+  /** The band with it on, where it is not the target's own (a real build that samples otherwise). */
+  sampling?: Sampling;
 };
 
 /** A picker entry; it starts on its default base model's default checkpoint. */

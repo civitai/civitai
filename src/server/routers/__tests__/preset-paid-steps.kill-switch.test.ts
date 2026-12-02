@@ -7,6 +7,7 @@ import type * as GenerationService from '~/server/services/generation/generation
  *   - comics smart create, before the chapter or any panel is written (it queues panels for the
  *     background job, which would otherwise fail them one by one);
  *   - comics planChapterPanels, before the paid story plan;
+ *   - comics enhancePromptText, before the paid prompt enhancement;
  *   - orchestrator iterateGenerate, before the paid prompt enhancement.
  */
 
@@ -43,6 +44,8 @@ vi.mock('~/server/services/comics/prompt-enhance', () => ({
 
 import { comicsRouter, getOrchestratorErrorMessage } from '../comics.router';
 import { GenerationStatusRefusedError } from '~/server/services/generation/generation-kill-switch';
+import { TRPCError } from '@trpc/server';
+import { API_KEY_BUZZ_LIMIT_REACHED } from '~/server/orchestrator/api-key-buzz-limit-refusal';
 import { orchestratorRouter } from '../orchestrator.router';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { OnboardingSteps } from '~/server/common/enums';
@@ -83,6 +86,10 @@ const planPanels = (user: { isModerator: boolean; tier?: string }) =>
   comicsRouter
     .createCaller(ctxFor(user))
     .planChapterPanels({ projectId: 11, storyDescription: 'a story' });
+const enhancePromptText = (user: { isModerator: boolean; tier?: string }) =>
+  comicsRouter
+    .createCaller(ctxFor(user))
+    .enhancePromptText({ projectId: 11, chapterPosition: 0, prompt: 'a cat' });
 const iterate = (user: { isModerator: boolean; tier?: string }) =>
   orchestratorRouter.createCaller(ctxFor(user)).iterateGenerate({ prompt: 'a cat' });
 
@@ -101,6 +108,10 @@ beforeEach(() => {
   resetEnv();
   dbMock.dbWrite.user.findUnique.mockResolvedValue({ muted: false, bannedAt: null } as never);
   dbMock.dbRead.comicProject.findUnique.mockResolvedValue({ userId: USER_ID } as never);
+  dbMock.dbRead.comicChapter.findUnique.mockResolvedValue({
+    project: { userId: USER_ID },
+  } as never);
+  dbMock.dbRead.comicReference.findMany.mockResolvedValue([] as never);
 });
 
 describe('comics smart create obeys the generation kill switch', () => {
@@ -146,6 +157,7 @@ describe('comics smart create obeys the generation kill switch', () => {
 
 describe.each([
   ['comics planChapterPanels', planPanels, () => h.planChapterPanels],
+  ['comics enhancePromptText', enhancePromptText, () => h.enhanceComicPrompt],
   ['orchestrator iterateGenerate', iterate, () => h.enhanceComicPrompt],
 ])('%s obeys the generation kill switch', (_, call, paidStep) => {
   it.each([
@@ -181,6 +193,11 @@ describe("comics show the kill switch's refusal verbatim", () => {
     'Members only while we add Buzz capacity',
   ])('%j', (message) => {
     expect(getOrchestratorErrorMessage(new GenerationStatusRefusedError(message))).toBe(message);
+  });
+
+  it("shows a key's Buzz limit refusal as written, not as a low balance", () => {
+    const refusal = new TRPCError({ code: 'FORBIDDEN', message: API_KEY_BUZZ_LIMIT_REACHED });
+    expect(getOrchestratorErrorMessage(refusal)).toBe(API_KEY_BUZZ_LIMIT_REACHED);
   });
 
   it('CONTROL: an orchestrator error with the same words is still rewritten', () => {

@@ -136,7 +136,7 @@ import '@civitai/components/styles.css';
 
 import React from 'react';
 import { afterEach, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { cdp, page } from 'vitest/browser';
 import { render, cleanup } from 'vitest-browser-react';
 import { MantineProvider } from '@mantine/core';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -229,9 +229,68 @@ function Providers({ children }: { children: React.ReactNode }) {
   );
 }
 
+type Cdp = { send: (method: string, params?: object) => Promise<unknown> };
+const client = () => cdp() as unknown as Cdp;
+
+/**
+ * Runs `fn` with the browser emulating `prefers-reduced-motion: reduce`, and clears the emulation
+ * afterwards even when `fn` throws. Throws if the media query does not match, so a reduced-motion
+ * assertion cannot pass on a browser that ignored the emulation.
+ */
+export async function withReducedMotion<T>(fn: () => Promise<T>): Promise<T> {
+  await client().send('Emulation.setEmulatedMedia', {
+    features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
+  });
+  try {
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      throw new Error('geometry harness: the reduced-motion emulation did not take effect');
+    }
+    return await fn();
+  } finally {
+    await client().send('Emulation.setEmulatedMedia', { features: [] });
+  }
+}
+
 /** Two frames, so style application and layout have both settled. */
 export function nextLayout(): Promise<void> {
   return new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(() => res())));
+}
+
+/**
+ * Per device-pixel row of `box`, how many of its pixels match `hit`, from a screenshot of `host`.
+ * `box` is in viewport coordinates and should lie inside `host`.
+ */
+export async function pixelRows(
+  host: Element,
+  box: DOMRect,
+  hit: (r: number, g: number, b: number) => boolean
+): Promise<number[]> {
+  const base64 = await page.elementLocator(host).screenshot({ save: false });
+  const img = new Image();
+  img.src = `data:image/png;base64,${base64}`;
+  await img.decode();
+  const canvas = document.createElement('canvas');
+  canvas.width = img.width;
+  canvas.height = img.height;
+  const ctx = canvas.getContext('2d')!;
+  ctx.drawImage(img, 0, 0);
+  const { data } = ctx.getImageData(0, 0, img.width, img.height);
+  const hostBox = host.getBoundingClientRect();
+  const scale = img.width / hostBox.width;
+  const x0 = Math.floor((box.left - hostBox.left) * scale);
+  const x1 = Math.ceil((box.right - hostBox.left) * scale);
+  const y0 = Math.floor((box.top - hostBox.top) * scale);
+  const y1 = Math.ceil((box.bottom - hostBox.top) * scale);
+  const rows: number[] = [];
+  for (let y = y0; y < y1; y++) {
+    let n = 0;
+    for (let x = x0; x < x1; x++) {
+      const i = (y * img.width + x) * 4;
+      if (hit(data[i], data[i + 1], data[i + 2])) n++;
+    }
+    rows.push(n);
+  }
+  return rows;
 }
 
 /** What the WINDOW says its size is — never what the config asked for. */

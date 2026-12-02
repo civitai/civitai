@@ -30,6 +30,8 @@ import {
   CRUCIBLE_MAX_ALLOWED_BASE_MODELS,
   CRUCIBLE_JUDGING_SUGGESTION_CANDIDATES,
   CRUCIBLE_MAX_ALLOWED_RESOURCES,
+  CRUCIBLE_MAX_STARTING_IMAGES,
+  CRUCIBLE_STARTING_IMAGE_MODES,
   CRUCIBLE_MAX_START_LEAD_DAYS,
   CRUCIBLE_NAME_MAX_LENGTH,
   CRUCIBLE_PRIZE_CUSTOMIZATION_COST,
@@ -83,6 +85,28 @@ export const crucibleImageSchema = z.object({
   hash: z.string().optional(),
 });
 export type CrucibleImageSchema = z.infer<typeof crucibleImageSchema>;
+
+/** A starting image: one already on the site (`id`), or a new upload. */
+export const startingImageInputSchema = crucibleImageSchema.extend({
+  id: z.number().int().positive().optional(),
+});
+export type StartingImageInput = z.infer<typeof startingImageInputSchema>;
+const startingImagesSchema = z.array(startingImageInputSchema).max(CRUCIBLE_MAX_STARTING_IMAGES);
+const startingImageModeSchema = z.enum(CRUCIBLE_STARTING_IMAGE_MODES);
+
+export const setCrucibleStartingImagesSchema = z.object({
+  id: z.number().int(),
+  // Empty clears them, and the check with them.
+  images: startingImagesSchema,
+  mode: startingImageModeSchema.default('flag'),
+});
+export type SetCrucibleStartingImagesSchema = z.infer<typeof setCrucibleStartingImagesSchema>;
+
+export const getCrucibleStartingImagesSchema = z.object({
+  crucibleId: z.number().int(),
+  browsingLevel: z.number().int().min(0).optional(),
+});
+export type GetCrucibleStartingImagesSchema = z.infer<typeof getCrucibleStartingImagesSchema>;
 
 // Re-export crucible constants for backward compatibility
 export {
@@ -149,6 +173,7 @@ export const createCrucibleInputBaseSchema = z.object({
   description: crucibleDescriptionSchema,
   coverImage: crucibleImageSchema,
   heroImage: crucibleImageSchema.optional(),
+  bannerAbove: z.boolean().default(false),
   nsfwLevel: z.number().int().positive().max(allBrowsingLevelsFlag),
   contentType: z.enum(CRUCIBLE_CONTENT_TYPES).default(MediaType.image),
   entryFee: z.number().int().min(CRUCIBLE_MIN_ENTRY_FEE).max(CRUCIBLE_MAX_ENTRY_FEE),
@@ -176,6 +201,8 @@ export const createCrucibleInputBaseSchema = z.object({
   prizePositions: prizePositionsSchema,
   allowedResources: z.array(z.number().int()).max(CRUCIBLE_MAX_ALLOWED_RESOURCES).optional(),
   allowedBaseModels: allowedBaseModelsSchema.optional(),
+  startingImages: startingImagesSchema.optional(),
+  startingImageMode: startingImageModeSchema.default('flag'),
   duration: z.number().refine((hours) => hours in CRUCIBLE_DURATION_COSTS, {
     message: 'Unsupported crucible duration',
   }), // duration in hours
@@ -199,6 +226,10 @@ export const createCrucibleInputBaseSchema = z.object({
       message: 'Unsupported maximum clip length',
     })
     .nullish(),
+  // Minted by the client once per creation and resent on its retries: the setup fee's and the
+  // seed's ledger ids derive from it, so a retry after an unanswered request charges each once.
+  // Optional for clients from before keys, which get new ids per call as before.
+  idempotencyKey: z.string().uuid().optional(),
 });
 
 type CrucibleSettings = {
@@ -278,6 +309,10 @@ export type SubmitEntrySchema = z.infer<typeof submitEntrySchema>;
 export const submitEntrySchema = z.object({
   crucibleId: z.number(),
   imageId: z.number(),
+  // Minted by the client once per entry and resent on its retries: the entry fee's ledger ids
+  // derive from it, so a retry after an unanswered submit cannot charge the fee again. Optional
+  // for clients from before keys, which get a new id per call as before.
+  idempotencyKey: z.string().uuid().optional(),
 });
 
 export type CheckCrucibleEntryEligibilitySchema = z.infer<
@@ -289,13 +324,6 @@ export const checkCrucibleEntryEligibilitySchema = z.object({
 });
 
 // Schema for submitting a vote
-// Minted by the judge page on entry. Absent (an older client) means no session, so every clip
-// needs the full watch. Charset-limited because it becomes part of a Redis key.
-const judgingSessionIdSchema = z
-  .string()
-  .regex(/^[A-Za-z0-9-]{8,64}$/)
-  .optional();
-
 export type SubmitVoteSchema = z.infer<typeof submitVoteSchema>;
 export const submitVoteSchema = z
   .object({
@@ -311,7 +339,6 @@ export const submitVoteSchema = z
     // test that passed a round number passed.
     winnerWatchedMs: z.number().min(0).finite().optional(),
     loserWatchedMs: z.number().min(0).finite().optional(),
-    judgingSessionId: judgingSessionIdSchema,
   })
   .refine(({ winnerEntryId, loserEntryId }) => winnerEntryId !== loserEntryId, {
     message: 'A vote needs two different entries',
@@ -320,6 +347,16 @@ export const submitVoteSchema = z
 
 // Schema for getting a judging pair
 export type GetJudgingPairSchema = z.infer<typeof getJudgingPairSchema>;
+export type DismissJudgingPairSchema = z.infer<typeof dismissJudgingPairSchema>;
+export const dismissJudgingPairSchema = z
+  .object({
+    crucibleId: z.number(),
+    entryIds: z.tuple([z.number().int(), z.number().int()]),
+  })
+  .refine(({ entryIds: [a, b] }) => a !== b, {
+    message: 'A pair needs two different entries',
+    path: ['entryIds'],
+  });
 export type GetJudgingProgressSchema = z.infer<typeof getJudgingProgressSchema>;
 export const getJudgingProgressSchema = z.object({
   crucibleId: z.number(),
@@ -350,7 +387,6 @@ export const getJudgingPairSchema = z.object({
     .max(25)
     .optional(),
   browsingLevel: z.number().int().min(0).optional(),
-  judgingSessionId: judgingSessionIdSchema,
 });
 
 export const crucibleEventTagSchema = eventTagSchema;
@@ -370,6 +406,7 @@ export const updateCrucibleSchema = z.object({
   description: crucibleDescriptionSchema,
   coverImage: crucibleImageSchema.optional(),
   heroImage: crucibleImageSchema.nullish(),
+  bannerAbove: z.boolean().optional(),
   nsfwLevel: z.number().int().positive().max(allBrowsingLevelsFlag).optional(),
   contentType: z.enum(CRUCIBLE_CONTENT_TYPES).optional(),
   entryFee: z.number().int().min(CRUCIBLE_MIN_ENTRY_FEE).max(CRUCIBLE_MAX_ENTRY_FEE).optional(),

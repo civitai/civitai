@@ -29,6 +29,7 @@ describe('the self-hosted toggle', () => {
     const states = getSurfaceStates('txt2img', {
       selfHostedDisabledEcosystems: ['Flux2Klein_9B'],
       gateRules: [hide(['Flux.2 Klein 9B'])],
+      flags: { seedAudioGenerator: true },
     });
     expect(states.hiddenBaseModels).toEqual(['Flux.2 Klein 9B']);
     expect(states.disabledBaseModels).toEqual([]);
@@ -58,5 +59,17 @@ describe('the 2-for-1 bonus', () => {
 
   it('never applies to Flux Ultra, even on a supported surface', () => {
     expect(supportsSdcpp('SDXL', fluxUltraAirId)).toBe(false);
+  });
+});
+
+describe('a feature-flagged surface', () => {
+  it('stays hidden until its flag is on for the user', () => {
+    const off = getSurfaceStates('txt2music', {});
+    expect(off.hiddenBaseModels).toContain('Seed Audio');
+    expect(off.compatibleSurfaces).not.toContain('SeedAudio');
+
+    const on = getSurfaceStates('txt2music', { flags: { seedAudioGenerator: true } });
+    expect(on.hiddenBaseModels).not.toContain('Seed Audio');
+    expect(on.compatibleSurfaces).toContain('SeedAudio');
   });
 });

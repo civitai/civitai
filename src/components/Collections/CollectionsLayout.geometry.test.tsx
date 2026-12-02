@@ -15,14 +15,14 @@ import { CollectionsLayout } from '~/components/Collections/CollectionsLayout';
 const ROW_HEIGHT = 48;
 const INVITE_HEIGHT = 64;
 
-const fixture = vi.hoisted(() => ({ rows: 30, invites: 0 }));
+const fixture = vi.hoisted(() => ({ rows: 30, invites: 0, phone: false }));
 
 vi.mock('~/hooks/useCurrentUser', () => ({
   useCurrentUser: () => ({ id: 1, username: 'author', isModerator: false }),
 }));
 vi.mock('~/hooks/useSubnavBottom', () => ({ SUBNAV_STICKY_GAP: 16, useSubnavBottom: () => 0 }));
 vi.mock('~/components/ContainerProvider/useContainerSmallerThan', () => ({
-  useContainerSmallerThan: () => false,
+  useContainerSmallerThan: () => fixture.phone,
 }));
 vi.mock('~/components/Collections/CollectionCollaborators/CollectionInvitesButton', () => ({
   CollectionInvitesButton: () => null,
@@ -91,6 +91,7 @@ afterEach(() => {
   cleanup();
   fixture.rows = 30;
   fixture.invites = 0;
+  fixture.phone = false;
 });
 
 describe.each(VIEWPORTS)('collections sidebar at $width x $height', (viewport) => {
@@ -149,5 +150,20 @@ describe.each(VIEWPORTS)('collections sidebar at $width x $height', (viewport) =
     toggle().click();
     await expect.poll(() => box(card()).left, { timeout: 3000 }).toBeGreaterThanOrEqual(0);
     expect(box(card()).width).toBe(300);
+  });
+});
+
+describe('collections drawer at phone width', () => {
+  test('offers Create, as the desktop card does', async () => {
+    fixture.phone = true;
+    await renderAtViewport(<CollectionsLayout autoOpenDrawer>{null}</CollectionsLayout>, {
+      width: 390,
+      height: 844,
+    });
+
+    await expect.poll(() => document.querySelector('[role="dialog"]')).toBeTruthy();
+    const drawer = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    const buttons = [...drawer.querySelectorAll('button')].map((b) => b.textContent?.trim());
+    expect(buttons).toContain('Create');
   });
 });

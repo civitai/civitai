@@ -28,9 +28,10 @@ import {
 import { updateComicNsfwLevels } from '~/server/services/nsfwLevels.service';
 import { markComicProjectsChapterPublished } from '~/server/services/comics/chapter-publish.service';
 import { scanEntitiesInBackground } from '~/server/services/text-scan/submit';
+import { queueLeftPrivateForKnights } from '~/server/services/knights/sources';
+import { Availability } from '~/shared/utils/prisma/enums';
 import { isDefined } from '~/utils/type-guards';
 import { createJob, getJobDate } from './job';
-import { notRemovedWithOwnerSql } from '~/server/utils/legal-hold';
 
 type ScheduledEntity = {
   id: number;
@@ -42,9 +43,6 @@ type ScheduledEntity = {
 // Blast-radius guard on the reward sweep: any bulk write that stamps "publishedAt"
 // across a large batch would otherwise be reward-applied row by row in one run.
 const REWARD_SWEEP_LIMIT = 5000;
-
-// The due selects skip a model a content wipe kept as the go-live statements do, or its side effects
-// (cache busts, index updates) fire again every run on a model that never goes live.
 
 // Backstop for when the scan webhook did not unpublish a failed-scan version first.
 const noFailedScanFileSql = (versionId: string) => Prisma.sql`
@@ -62,7 +60,6 @@ export const scheduledModelsDueSql = (now: Date) => Prisma.sql`
   WHERE status = 'Scheduled'
     AND "publishedAt" <= ${now}
     AND (meta IS NULL OR (meta->>'cannotPublish')::boolean IS NOT TRUE)
-    AND ${notRemovedWithOwnerSql('meta')}
 `;
 
 /** Scheduled versions due by `now` that have a file, with their early access. */
@@ -88,7 +85,6 @@ export const scheduledVersionsDueSql = (now: Date) => Prisma.sql`
   WHERE mv.status = 'Scheduled'
     AND mv."publishedAt" <= ${now}
     AND (m.meta IS NULL OR (m.meta->>'cannotPublish')::boolean IS NOT TRUE)
-    AND ${notRemovedWithOwnerSql('m.meta')}
     AND EXISTS (SELECT 1 FROM "ModelFile" mf WHERE mf."modelVersionId" = mv.id)
     AND ${noFailedScanFileSql('mv.id')}
 `;
@@ -103,7 +99,6 @@ export const scheduledPostsDueSql = (now: Date) => Prisma.sql`
     AND mv.status = 'Scheduled' AND mv."publishedAt" <= ${now}
     AND m."userId" = p."userId"
     AND (m.meta IS NULL OR (m.meta->>'cannotPublish')::boolean IS NOT TRUE)
-    AND ${notRemovedWithOwnerSql('m.meta')}
     AND ${noFailedScanFileSql('mv.id')}
 `;
 
@@ -116,7 +111,6 @@ export const lastVersionAtSql = (modelIds: number[]) => Prisma.sql`
   SET "lastVersionAt" = date_trunc('milliseconds', NOW())
   WHERE id IN (${Prisma.join(modelIds)})
     AND (meta IS NULL OR (meta->>'cannotPublish')::boolean IS NOT TRUE)
-    AND ${notRemovedWithOwnerSql('meta')}
 `;
 
 /**
@@ -127,6 +121,7 @@ export const scheduledPostsGoLiveSql = (
   locked: { postId: number; versionId: number }[],
   now: Date
 ) => Prisma.sql`
+  WITH live AS (
   UPDATE "Post" p
   SET
     "publishedAt" = CASE
@@ -145,14 +140,16 @@ export const scheduledPostsGoLiveSql = (
     AND mv.status = 'Scheduled' AND mv."publishedAt" <= ${now}
     AND (m.meta IS NULL OR (m.meta->>'cannotPublish')::boolean IS NOT TRUE)
     AND m.status::text NOT IN (${Prisma.join(constants.modPublishOnlyStatuses)})
-    AND ${notRemovedWithOwnerSql('m.meta')}
     AND ${noFailedScanFileSql('mv.id')}
-  RETURNING p.id, p."userId"
+  RETURNING p.id, p."userId", p."publishedAt"
+  )
+  -- A post the publish guard kept unpublished (trg_post_pending_delete_keep_unpublished) did not go live.
+  SELECT id, "userId" FROM live WHERE "publishedAt" IS NOT NULL
 `;
 
 /**
- * Scheduled versions due by `now` go live, unless their model's moderation rule, a take-down or a
- * content wipe's record stops them.
+ * Scheduled versions due by `now` go live, unless their model's moderation rule or a take-down stops
+ * them.
  */
 export const scheduledVersionsGoLiveSql = (ids: number[], now: Date) => Prisma.sql`
   UPDATE "ModelVersion" mv
@@ -164,8 +161,6 @@ export const scheduledVersionsGoLiveSql = (ids: number[], now: Date) => Prisma.s
     AND mv."publishedAt" <= ${now}
     AND (m.meta IS NULL OR (m.meta->>'cannotPublish')::boolean IS NOT TRUE)
     AND m.status::text NOT IN (${Prisma.join(constants.modPublishOnlyStatuses)})
-    -- A model a content wipe kept goes live only by a moderator's hand.
-    AND ${notRemovedWithOwnerSql('m.meta')}
     AND ${noFailedScanFileSql('mv.id')}
   RETURNING mv.id
 `;
@@ -196,7 +191,6 @@ export const scheduledModelsGoLiveSql = (
       }
     )
     AND (meta IS NULL OR (meta->>'cannotPublish')::boolean IS NOT TRUE)
-    AND ${notRemovedWithOwnerSql('meta')}
     -- After the version UPDATE, so a version it just published counts. A model whose versions all
     -- wait on their files stays Scheduled with them.
     AND EXISTS (
@@ -332,11 +326,12 @@ export const processScheduledPublishing = createJob(
     // What the UPDATEs below actually published, with each post's owner as of the write: they
     // re-check every row, so one taken down or moved since the selects drops out, and must get none
     // of the side effects. Returned rather than assigned out, so a rollback yields none.
-    const { flippedPosts, publishedModelIds, publishedVersionIds } = await dbWrite.$transaction(
+    const committed = await dbWrite.$transaction(
       async (tx) => {
         let flipped: ScheduledEntity[] = [];
         let publishedModels = new Set<number>();
         let publishedVersions = new Set<number>();
+        let privateVersionIds: number[] = [];
         const modelsToUpdate = uniq(versionModels.map(({ modelId }) => modelId));
 
         // Models, then versions, each by id: the order the model publish and takedown paths take
@@ -349,11 +344,17 @@ export const processScheduledPublishing = createJob(
             ORDER BY id FOR NO KEY UPDATE
           `;
         const scheduledVersionIds = scheduledModelVersions.map(({ id }) => id);
-        if (scheduledVersionIds.length)
-          await tx.$queryRaw`
-            SELECT id FROM "ModelVersion" WHERE id IN (${Prisma.join(scheduledVersionIds)})
+        if (scheduledVersionIds.length) {
+          // Read under the lock: the go-live below writes availability = 'Public' over it.
+          const versionRows = await tx.$queryRaw<{ id: number; availability: Availability }[]>`
+            SELECT id, availability FROM "ModelVersion"
+            WHERE id IN (${Prisma.join(scheduledVersionIds)})
             ORDER BY id FOR NO KEY UPDATE
           `;
+          privateVersionIds = versionRows
+            .filter((v) => v.availability === Availability.Private)
+            .map((v) => v.id);
+        }
 
         if (modelsToUpdate.length) await tx.$executeRaw(lastVersionAtSql(modelsToUpdate));
 
@@ -434,10 +435,16 @@ export const processScheduledPublishing = createJob(
           flippedPosts: flipped,
           publishedModelIds: publishedModels,
           publishedVersionIds: publishedVersions,
+          leftPrivate: privateVersionIds.filter((id) => publishedVersions.has(id)),
         };
       },
       { timeout: 30000 }
     );
+    const { flippedPosts, publishedModelIds, publishedVersionIds, leftPrivate } = committed;
+
+    // The publish sweep reads posts by publishedAt, so it misses a post that was live before its
+    // version left Private.
+    if (leftPrivate.length) void queueLeftPrivateForKnights({ modelVersionIds: leftPrivate });
 
     // Undated until now, so never scanned. First after the commit: the steps below are unguarded, and
     // these posts are live now, so the next run never selects them again — a scan skipped is lost.
@@ -458,7 +465,7 @@ export const processScheduledPublishing = createJob(
           message: 'model version cache bust failed',
           modelVersionId: modelVersion.id,
           error: (error as Error)?.message,
-        }).catch(() => undefined)
+        })
       );
     }
 
@@ -473,7 +480,7 @@ export const processScheduledPublishing = createJob(
           type: 'error',
           message: 'Failed to release pending resource reviews',
           error: (error as Error)?.message,
-        }).catch(() => undefined)
+        })
       );
 
     // Process event engagements
@@ -518,12 +525,12 @@ export const processScheduledPublishing = createJob(
     }
 
     if (newlyLivePosts.length === REWARD_SWEEP_LIMIT) {
-      await logToAxiom({
+      logToAxiom({
         name: 'process-scheduled-publishing',
         type: 'warning',
         message: 'Reward sweep hit its row limit; the remainder of this window is dropped',
-        windowStart: rewardWindowStart.toISOString(),
-      }).catch(() => undefined);
+        payload: { windowStart: rewardWindowStart.toISOString() },
+      });
     }
     // A post can reach this sweep already paid for: anything scheduled before the
     // reward moved to publish time was granted at schedule time, and an
@@ -536,7 +543,7 @@ export const processScheduledPublishing = createJob(
         type: 'error',
         message: 'Failed to read prior first daily post rewards; granting unfiltered',
         error: (error as Error)?.message,
-      }).catch(() => undefined);
+      });
       return new Set<number>();
     });
 
@@ -553,7 +560,7 @@ export const processScheduledPublishing = createJob(
           message: 'Failed to apply first daily post reward',
           postId: post.id,
           error: (error as Error)?.message,
-        }).catch(() => undefined)
+        })
       );
     }
 
@@ -599,7 +606,7 @@ export const processScheduledPublishing = createJob(
         type: 'error',
         message: 'scheduled article go-live failed',
         error: (error as Error)?.message,
-      }).catch(() => undefined)
+      })
     );
     // Scanned when scheduled; this re-arms a scan that ran out of retries, and is a no-op otherwise.
     const liveArticleIds = goLive ? [...goLive.published, ...goLive.processing] : [];

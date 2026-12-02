@@ -36,7 +36,11 @@ export function useMysteryBoxViews(source: MysteryBoxSource) {
     { enabled: 'event' in source }
   );
   const held = trpc.mysteryBox.getHeld.useQuery(undefined, { enabled: 'inventory' in source });
-  const query = 'event' in source ? forEvent : held;
+  const forSeller = trpc.mysteryBox.getForSeller.useQuery(
+    { sellerId: 'seller' in source ? source.seller : 1 },
+    { enabled: 'seller' in source }
+  );
+  const query = 'event' in source ? forEvent : 'seller' in source ? forSeller : held;
   return { views: query.data as MysteryBoxView[] | undefined, isLoading: query.isLoading };
 }
 
@@ -62,17 +66,28 @@ export function useMysteryBoxOpen(source: MysteryBoxSource) {
       undefined,
       (counts) => counts && { ...counts, unopenedBoxes: Math.max(0, counts.unopenedBoxes + change) }
     );
-  const recordPurchase = (boxDefinitionId: number, boxItemIds: string[]) => {
-    if ('event' in source)
-      utils.mysteryBox.getForEvent.setData({ event: source.event }, (views) =>
-        views?.map((view) => {
-          if (view.boxDefinitionId !== boxDefinitionId) return view;
-          const added = boxItemIds.filter((id) => !view.heldBoxItemIds.includes(id));
-          return added.length
-            ? { ...view, heldBoxItemIds: [...view.heldBoxItemIds, ...added] }
-            : view;
-        })
-      );
+  const patchViews = (
+    patch: (views: MysteryBoxView[] | undefined) => MysteryBoxView[] | undefined
+  ) => {
+    if ('event' in source) utils.mysteryBox.getForEvent.setData({ event: source.event }, patch);
+    else if ('seller' in source)
+      utils.mysteryBox.getForSeller.setData({ sellerId: source.seller }, patch);
+  };
+  const recordPurchase = (boxDefinitionId: number, boxItemIds: string[], blue: boolean) => {
+    patchViews((views) =>
+      views?.map((current) => {
+        // The Blue allowance is the buyer's for the day, across boxes.
+        const view =
+          blue && current.listing?.dailyBlue
+            ? { ...current, listing: { ...current.listing, dailyBlue: { usedToday: true } } }
+            : current;
+        if (view.boxDefinitionId !== boxDefinitionId) return view;
+        const added = boxItemIds.filter((id) => !view.heldBoxItemIds.includes(id));
+        return added.length
+          ? { ...view, heldBoxItemIds: [...view.heldBoxItemIds, ...added] }
+          : view;
+      })
+    );
     addToUnopenedCount(boxItemIds.length);
     void utils.mysteryBox.getHeld.invalidate();
   };
@@ -81,8 +96,8 @@ export function useMysteryBoxOpen(source: MysteryBoxSource) {
   const recordOpen = (view: MysteryBoxView, opened: MysteryBoxOpenResult) => {
     const event = boxEventOf(source, view);
     const isThisBox = (other: MysteryBoxView) => other.boxDefinitionId === view.boxDefinitionId;
-    if ('event' in source) {
-      utils.mysteryBox.getForEvent.setData({ event: source.event }, (views) =>
+    if ('event' in source || 'seller' in source) {
+      patchViews((views) =>
         views?.map((other) => (isThisBox(other) ? afterOpen(other, opened) : other))
       );
       void utils.mysteryBox.getHeld.invalidate();
@@ -102,6 +117,8 @@ export function useMysteryBoxOpen(source: MysteryBoxSource) {
   const refresh = () =>
     'event' in source
       ? utils.mysteryBox.getForEvent.invalidate({ event: source.event })
+      : 'seller' in source
+      ? utils.mysteryBox.getForSeller.invalidate({ sellerId: source.seller })
       : utils.mysteryBox.getHeld.invalidate();
 
   const playShow = () => {
@@ -140,16 +157,22 @@ export function useMysteryBoxOpen(source: MysteryBoxSource) {
               title: 'Your box is safe',
               error: error as Error,
               reason:
-                'event' in source
-                  ? 'It stays with you, unopened. Open it again from your Inventory.'
-                  : 'It stays with you, unopened. Try opening it again.',
+                'inventory' in source
+                  ? 'It stays with you, unopened. Try opening it again.'
+                  : 'It stays with you, unopened. Open it again from your Inventory.',
             }
       );
     }
   };
 
-  /** Buys one box, or with `pack` the view's pack, and opens the first: a pack's guaranteed box. */
-  const buyAndOpen = async (view: MysteryBoxView, { pack = false }: { pack?: boolean } = {}) => {
+  /**
+   * Buys one box, or with `pack` the view's pack, and opens the first: a pack's guaranteed box. With
+   * `blue`, the one box all in Blue, under the daily allowance.
+   */
+  const buyAndOpen = async (
+    view: MysteryBoxView,
+    { pack = false, blue = false }: { pack?: boolean; blue?: boolean } = {}
+  ) => {
     const listing = pack ? view.packListing : view.listing;
     if (!listing || busy) return;
     setResult(undefined);
@@ -160,6 +183,7 @@ export function useMysteryBoxOpen(source: MysteryBoxSource) {
         shopItemId: listing.shopItemId,
         expectedUnitAmount: listing.unitAmount,
         expectedVersion: view.version,
+        ...(blue ? { payWith: 'blue' as const } : {}),
       });
     } catch {
       // The shop's hook shows why. A changed box or price shows its new odds.
@@ -174,7 +198,7 @@ export function useMysteryBoxOpen(source: MysteryBoxSource) {
       return;
     }
     const { boxItemId, boxItemIds } = bought;
-    recordPurchase(view.boxDefinitionId, boxItemIds);
+    recordPurchase(view.boxDefinitionId, boxItemIds, blue);
     return open(view, boxItemId);
   };
 

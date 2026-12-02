@@ -1,3 +1,4 @@
+import { fallbackUserImageColumn } from '~/server/services/profile-picture-fallback.sql';
 import { sql } from 'kysely';
 import type { RawBuilder } from 'kysely';
 import { constants } from '~/server/common/constants';
@@ -5,6 +6,7 @@ import { ThreadSort } from '~/server/common/enums';
 import type { kyselyV3Read } from '~/server/db/kyselyDb';
 import { emptyReactionCounts } from '~/shared/utils/comment-reactions';
 import type { ReviewReactions } from '~/shared/utils/prisma/enums';
+import { maskProfanityInHtml, type MaskedText } from '~/server/services/profanity-mask.service';
 
 /**
  * Comment reads on CommentV3 for the v3 comment suite (`docs/plans/comments-v3-article-flip.md`).
@@ -42,6 +44,11 @@ export type CommentV3Item = {
   replyToId: number | null;
   depth: number;
   content: string;
+  /**
+   * `content` with profanity masked, or null when it is clean. See `MaskedText`. Absent only when
+   * masking failed after a write was saved.
+   */
+  maskedContent?: MaskedText;
   createdAt: Date;
   updatedAt: Date;
   pinnedAt: Date | null;
@@ -56,6 +63,8 @@ export type CommentV3Item = {
   /** This viewer's reactions; empty when signed out. */
   myReactions: ReviewReactions[];
   replyCount: number;
+  /** Where in the song a timed comment sits; null on any other comment. */
+  timestampSec: number | null;
 };
 
 /** A parent's opened replies: their ids in order, and where the next page starts, if any. */
@@ -76,6 +85,7 @@ type Row = {
   depth: number;
   content: string;
   createdAt: Date;
+  createdAtKey: string;
   updatedAt: Date;
   pinnedAt: Date | null;
   hidden: boolean;
@@ -87,6 +97,7 @@ type Row = {
   username: string | null;
   userDeletedAt: Date | null;
   userImage: string | null;
+  timestampSec: number | null;
 };
 
 // Arrays travel as one comma-joined string: pg and PGlite send array parameters differently.
@@ -95,9 +106,17 @@ const intArray = (ids: number[]) => sql`string_to_array(${ids.join(',')}, ',')::
 // A tombstone is never pinned, whatever pinnedAt it kept from before the delete cleared it.
 const PINNED_AT = sql`(CASE WHEN c."deletedAt" IS NULL THEN c."pinnedAt" END)`;
 
+const TIMESTAMP_SEC = sql`(c.metadata->>'timestampSec')::float8`;
+
+// createdAt to the microsecond it is stored at; a JS Date keeps only milliseconds.
+const CREATED_AT_KEY = sql`to_char(c."createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+
 const COLUMNS = sql`c.id, c."parentId", c."replyToId", c.depth, c.content, c."createdAt", c."updatedAt",
+  ${CREATED_AT_KEY} AS "createdAtKey",
   ${PINNED_AT} AS "pinnedAt", c.hidden, c."tosViolation", c.locked, c."reactionCount", c."deletedAt", c."userId",
-  u.username, u."deletedAt" AS "userDeletedAt", u.image AS "userImage"`;
+  u.username, u."deletedAt" AS "userDeletedAt", ${sql.raw(
+    fallbackUserImageColumn
+  )} AS "userImage", ${TIMESTAMP_SEC} AS "timestampSec"`;
 
 /** Whether a row's ToS state and author let this viewer see it. `alias` names the CommentV3 row. */
 const allowedTo = (v: CommentV3Viewer, alias: string) => {
@@ -134,7 +153,7 @@ const visibleTo = (v: CommentV3Viewer, alias = 'c') => {
             AND m.path @> d.path AND NOT ${allowedTo(v, 'm')}))))`;
 };
 
-type SortKey = { id: number; createdAt: Date; reactionCount: number };
+type SortKey = { id: number; createdAtKey: string; reactionCount: number };
 type SortSpec = {
   order: RawBuilder<unknown>;
   /** The keyset condition for rows after the cursor. */
@@ -154,11 +173,6 @@ const cursorAfter = (sort: SortSpec, rows: (SortKey & { pinnedAt: Date | null })
 const afterCursor = (sort: SortSpec, cursor: string) =>
   cursor === FROM_START ? sql`true` : sort.after(cursor);
 
-const toDate = (value: string) => {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) throw new Error('bad cursor');
-  return date;
-};
 const splitCursor = (cursor: string) => {
   const at = cursor.lastIndexOf('_');
   const id = Number(cursor.slice(at + 1));
@@ -166,23 +180,34 @@ const splitCursor = (cursor: string) => {
   return { key: cursor.slice(0, at), id };
 };
 
+const MICROSECOND_KEY = /^[1-9]\d{3}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
+// Cursors issued before microsecond keys. Compared at their own precision, so the cursor row is not
+// fetched again; a comment sharing its millisecond can be skipped or repeated on that one page.
+const MILLISECOND_KEY = /^[1-9]\d{3}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const createdAtAfter = (cursor: string, op: '>' | '<') => {
+  const { key, id } = splitCursor(cursor);
+  const legacy = MILLISECOND_KEY.test(key);
+  // A date JS rolls over (Feb 30) would reach Postgres and fail there instead.
+  const date = new Date(key);
+  const real =
+    !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 23) === key.slice(0, 23);
+  if ((!legacy && !MICROSECOND_KEY.test(key)) || !real) throw new Error('bad cursor');
+  const createdAt = legacy ? sql`date_trunc('milliseconds', c."createdAt")` : sql`c."createdAt"`;
+  return sql`(${createdAt}, c.id) ${sql.raw(op)} (${key}::timestamptz, ${id}::int)`;
+};
+const createdAtCursor = (r: SortKey) => `${r.createdAtKey}_${r.id}`;
+
 /** Newest and Oldest order on (createdAt, id): ids are identities, not creation order. */
 const SORTS: Record<ThreadSort, SortSpec> = {
   [ThreadSort.Oldest]: {
     order: sql`c."createdAt" ASC, c.id ASC`,
-    after: (cursor) => {
-      const { key, id } = splitCursor(cursor);
-      return sql`(c."createdAt", c.id) > (${toDate(key)}::timestamptz, ${id}::int)`;
-    },
-    cursorOf: (r) => `${r.createdAt.toISOString()}_${r.id}`,
+    after: (cursor) => createdAtAfter(cursor, '>'),
+    cursorOf: createdAtCursor,
   },
   [ThreadSort.Newest]: {
     order: sql`c."createdAt" DESC, c.id DESC`,
-    after: (cursor) => {
-      const { key, id } = splitCursor(cursor);
-      return sql`(c."createdAt", c.id) < (${toDate(key)}::timestamptz, ${id}::int)`;
-    },
-    cursorOf: (r) => `${r.createdAt.toISOString()}_${r.id}`,
+    after: (cursor) => createdAtAfter(cursor, '<'),
+    cursorOf: createdAtCursor,
   },
   [ThreadSort.MostReactions]: {
     order: sql`c."reactionCount" DESC, c.id DESC`,
@@ -230,14 +255,18 @@ async function decorate(
   const myReactions = new Map<number, ReviewReactions[]>();
   for (const r of mine.rows)
     myReactions.set(r.commentId, [...(myReactions.get(r.commentId) ?? []), r.reaction]);
+  const masked = await maskProfanityInHtml(
+    rows.map((r) => (r.deletedAt === null ? r.content : ''))
+  );
 
-  return rows.map((r) => ({
+  return rows.map((r, i) => ({
     id: r.id,
     deleted: r.deletedAt !== null,
     parentId: r.parentId,
     replyToId: r.replyToId,
     depth: r.depth,
     content: r.deletedAt === null ? r.content : '',
+    maskedContent: masked[i],
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
     pinnedAt: r.pinnedAt,
@@ -252,6 +281,7 @@ async function decorate(
     reactions: (r.deletedAt === null && reactions.get(r.id)) || emptyReactionCounts(),
     myReactions: (r.deletedAt === null && myReactions.get(r.id)) || [],
     replyCount: replies.get(r.id) ?? 0,
+    timestampSec: r.deletedAt === null ? r.timestampSec : null,
   }));
 }
 
@@ -354,7 +384,7 @@ export async function getCommentSection(
   return {
     comments: items,
     rootIds: taken.map((r) => r.id),
-    children: childrenOf(items, sort),
+    children: childrenOf(items, [...taken, ...opened], sort),
     nextCursor,
   };
 }
@@ -395,8 +425,13 @@ function pickTree(rootId: number, rows: Row[], cap: number) {
 }
 
 /** Each opened parent's children in order, with a cursor when more remain than were opened. */
-function childrenOf(items: CommentV3Item[], sort: SortSpec): Record<number, CommentV3Children> {
+function childrenOf(
+  items: CommentV3Item[],
+  rows: Row[],
+  sort: SortSpec
+): Record<number, CommentV3Children> {
   const byId = new Map(items.map((i) => [i.id, i]));
+  const rowById = new Map(rows.map((r) => [r.id, r]));
   const children: Record<number, CommentV3Children> = {};
   for (const item of items) {
     if (item.parentId === null || !byId.has(item.parentId)) continue;
@@ -407,7 +442,7 @@ function childrenOf(items: CommentV3Item[], sort: SortSpec): Record<number, Comm
     if (parent.replyCount > entry.ids.length)
       entry.nextCursor = cursorAfter(
         sort,
-        entry.ids.map((id) => byId.get(id)!)
+        entry.ids.map((id) => rowById.get(id)!)
       );
   }
   return children;
@@ -553,4 +588,49 @@ export async function getCommentLock(
                : sql`false`
            } AS comment`.execute(db);
   return { locked: !!rows[0]?.topic || !!rows[0]?.comment };
+}
+
+export type TimedComment = {
+  id: number;
+  timestampSec: number;
+  /** The comment's HTML; the caller turns it into the label's text. */
+  content: string;
+  user: { id: number; username: string | null; image: string | null };
+};
+
+export const TIMED_COMMENTS_LIMIT = 200;
+
+/**
+ * A song's timed comments for the player's waveform, by time: live top-level comments this viewer
+ * may see, hidden ones left out, at most `limit`.
+ */
+export async function getTimedComments(
+  db: CommentV3Db,
+  entity: { entityType: string; entityId: number },
+  viewer: CommentV3Viewer,
+  { limit = TIMED_COMMENTS_LIMIT }: { limit?: number } = {}
+): Promise<TimedComment[]> {
+  const { rows } = await sql<{
+    id: number;
+    timestampSec: number;
+    content: string;
+    userId: number;
+    username: string | null;
+    userImage: string | null;
+  }>`
+    SELECT c.id, ${TIMESTAMP_SEC} AS "timestampSec", c.content, c."userId", u.username,
+           ${sql.raw(fallbackUserImageColumn)} AS "userImage"
+      FROM "CommentV3" c JOIN "User" u ON u.id = c."userId"
+     WHERE c."entityType" = ${entity.entityType}::"CommentEntityType" AND c."entityId" = ${
+    entity.entityId
+  }
+       AND c."parentId" IS NULL AND NOT c.hidden AND ${liveTo(viewer, 'c')}
+       AND c.metadata ? 'timestampSec'
+     ORDER BY 2, c.id LIMIT ${limit}`.execute(db);
+  return rows.map((r) => ({
+    id: r.id,
+    timestampSec: r.timestampSec,
+    content: r.content,
+    user: { id: r.userId, username: r.username, image: r.userImage },
+  }));
 }

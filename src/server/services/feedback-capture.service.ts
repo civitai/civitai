@@ -7,6 +7,7 @@ import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { logToAxiom } from '~/server/logging/client';
 import { createImage } from '~/server/services/image.service';
 import { keyIssuers, keysIn } from '~/server/services/image-url-ownership';
+import { startUploadBytesCheck } from '~/server/services/upload-bytes-check';
 import { MediaType } from '~/shared/utils/prisma/enums';
 
 /** What became of a report's page capture: its image row, or why there is none. */
@@ -23,6 +24,7 @@ async function screenshotOwnership(
   const issuers = await keyIssuers({ urls: [screenshotId], userId: reporterId });
   if (issuers.issuedToOthers.length) return 'not-owner';
   if (issuers.tooMany || issuers.unrecorded.length) return 'unverified';
+  startUploadBytesCheck({ keys: keysIn(screenshotId), site: 'feedback-capture' });
   return 'owner';
 }
 
@@ -76,7 +78,7 @@ export async function captureFeedbackScreenshot({
       message: 'Failed to store a feedback page capture',
       feedbackId,
       error: (error as Error).message,
-    }).catch(() => undefined);
+    });
     result = { screenshotCheck: 'unverified' };
   }
 
@@ -93,7 +95,7 @@ export async function captureFeedbackScreenshot({
       message: 'Failed to record a feedback page capture',
       feedbackId,
       error: (error as Error).message,
-    }).catch(() => undefined);
+    });
   }
   return result;
 }

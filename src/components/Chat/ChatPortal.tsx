@@ -2,10 +2,7 @@ import clsx from 'clsx';
 import dynamic from 'next/dynamic';
 import { useRouter } from 'next/router';
 import { useEffect } from 'react';
-import { AdUnitOutstreamWithCloseButton } from '~/components/Ads/AdUnitOutstream';
 import { useChatStore } from '~/components/Chat/ChatProvider';
-import { useIsMobile } from '~/hooks/useIsMobile';
-import { useIsClient } from '~/providers/IsClientProvider';
 
 const ChatWindow = dynamic(() => import('~/components/Chat/ChatWindow').then((m) => m.ChatWindow));
 
@@ -24,26 +21,7 @@ function useOpenChatFromQuery() {
 export function ChatPortal({ showFooter }: { showFooter: boolean }) {
   useOpenChatFromQuery();
   const open = useChatStore((state) => state.open);
-  const isMobile = useIsMobile();
-  const isClient = useIsClient();
-
-  // if (!state.open) return null;
-
-  if (!open)
-    return isClient && !isMobile ? (
-      // Same idiom, same correction, same reason as `AppFooter`'s floating
-      // cluster: `bottom: var(--footer-height)` is an offset chosen to clear
-      // the footer BAR, and the bar is now `--footer-height` plus whatever
-      // inset it pays. Left at 45px it lands inside the bar. `…-unpaid`
-      // rather than the raw inset so the two agree in both arms — when
-      // `AdhesiveAd` is below, the bar pays nothing and this stays put.
-      //
-      // Reached only on `!isMobile`, which is exactly where this was easy to
-      // miss: a Face-ID iPad is not "mobile" here and does have insets.
-      <div className="absolute bottom-[calc(var(--footer-height)+var(--safe-area-inset-bottom-unpaid))] left-2 mb-2">
-        <AdUnitOutstreamWithCloseButton />
-      </div>
-    ) : null;
+  if (!open) return null;
 
   return (
     <div

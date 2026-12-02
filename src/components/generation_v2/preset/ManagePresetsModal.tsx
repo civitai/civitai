@@ -132,6 +132,7 @@ export function ManagePresetsModal() {
   return (
     <Modal
       opened={dialog.opened}
+      closeOnEscape={dialog.closeOnEscape}
       onClose={dialog.onClose}
       title="Manage presets"
       size="md"

@@ -11,7 +11,7 @@ import { trpc } from '~/utils/trpc';
 export function useHatTurfDetail(): { event: string } | null {
   const features = useFeatureFlags();
   const user = useCurrentUser();
-  const definition = usePlayableEventDecoration('Image');
+  const definition = usePlayableEventDecoration('Image', true, 'play');
   const event = features.hatTurfImageDetail && definition ? definition.event : undefined;
   const { data: stock } = trpc.hatTurf.getStock.useQuery(
     { event: event ?? '' },

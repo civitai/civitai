@@ -114,6 +114,7 @@ const baseModelBlock = byEcosystem(
     surfaceId: b.surfaceId,
     ...(b.legacyEcosystemKey !== undefined && { legacyEcosystemKey: b.legacyEcosystemKey }),
     settings: b.settings,
+    ...(b.matureRestricted !== undefined && { matureRestricted: b.matureRestricted }),
     hidden: b.hidden,
     disabled: b.disabled,
   })
@@ -200,6 +201,7 @@ ${rows(
     kind: a.kind,
     fromBaseModelId: B(a.fromBaseModelId),
     toBaseModelId: B(a.toBaseModelId),
+    ...(a.sampling && { sampling: a.sampling }),
   }))
 )}
   ],

@@ -4,6 +4,7 @@ import { renderToString } from 'react-dom/server';
 import type { Root } from 'react-dom/client';
 import { hydrateRoot } from 'react-dom/client';
 import { DEFAULT_THEME, MantineProvider } from '@mantine/core';
+import { SignedOutSessionProvider } from '~/components/CivitaiWrapped/CivitaiSessionProvider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type * as TrpcModule from '~/utils/trpc';
@@ -62,6 +63,7 @@ vi.mock('~/components/Image/Detail/ImageDetailProvider', async (importOriginal) 
   ...(await importOriginal<typeof ImageDetailProviderModule>()),
   useImageDetailContext: () => ({
     images: [image],
+    items: [{ type: 'image', key: `img:${image.id}`, image }],
     index: 0,
     active: false,
     close: () => undefined,
@@ -84,10 +86,6 @@ vi.mock('~/components/HatTurf/detail/HatTurfDetailControls', async (importOrigin
   ...(await importOriginal<typeof HatTurfDetailControlsModule>()),
   HatTurfDetailControls: () => null,
   HatTurfDetailBadge: () => null,
-}));
-vi.mock('~/hooks/useCurrentUser', async (o) => ({
-  ...(await o<object>()),
-  useCurrentUser: () => null,
 }));
 vi.mock('~/providers/FeatureFlagsProvider', async (o) => ({
   ...(await o<object>()),
@@ -118,14 +116,9 @@ vi.mock('~/components/Storyline/StorylineChapterRail', async (o) => ({
   StorylineChapterRail: stub,
 }));
 vi.mock('~/components/Ads/AdhesiveAd', async (o) => ({ ...(await o<object>()), AdhesiveAd: stub }));
-vi.mock('~/components/Ads/AdUnit', async (o) => ({
+vi.mock('~/components/Ads/AdPlacements', async (o) => ({
   ...(await o<object>()),
-  AdUnitSide_2: () => <div data-testid="ad-side" />,
-  AdUnitSide_3: stub,
-}));
-vi.mock('~/components/Ads/AdUnitOutstream', async (o) => ({
-  ...(await o<object>()),
-  AdUnitOutstream: stub,
+  AdSide: () => <div data-testid="ad-side" />,
 }));
 vi.mock('~/components/Buzz/InteractiveTipBuzzButton', async (o) => ({
   ...(await o<object>()),
@@ -289,17 +282,19 @@ const hydrationErrors = () => [
 
 function Tree({ client, enabled }: { client: QueryClient; enabled: boolean }) {
   return (
-    <QueryClientProvider client={client}>
-      <MantineProvider theme={{ colors: { accent: DEFAULT_THEME.colors.orange } }}>
-        <div style={{ width: 1280, height: 900 }}>
-          <ContainerProvider containerName="main">
-            <ClientOnlySectionsProvider enabled={enabled}>
-              <ImageDetail2 />
-            </ClientOnlySectionsProvider>
-          </ContainerProvider>
-        </div>
-      </MantineProvider>
-    </QueryClientProvider>
+    <SignedOutSessionProvider>
+      <QueryClientProvider client={client}>
+        <MantineProvider theme={{ colors: { accent: DEFAULT_THEME.colors.orange } }}>
+          <div style={{ width: 1280, height: 900 }}>
+            <ContainerProvider containerName="main">
+              <ClientOnlySectionsProvider enabled={enabled}>
+                <ImageDetail2 />
+              </ClientOnlySectionsProvider>
+            </ContainerProvider>
+          </div>
+        </MantineProvider>
+      </QueryClientProvider>
+    </SignedOutSessionProvider>
   );
 }
 

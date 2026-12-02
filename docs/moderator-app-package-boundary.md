@@ -185,7 +185,7 @@ Minimal refactor (medium, a few hours):
 
 Verified closures, with two corrections to the sub-analyses:
 
-- **PURE — share freely:** `string-helpers`, `number-helpers`, `type-guards`, `normalize-text`, `file-utils`, `lazy`, `qs`, `date-helpers` (→ pure `shared/utils/dayjs`), all `shared/constants/*`, `moderator.util`, `report-helpers`, `AspectRatio`, `libs/form/useForm`. `login-helpers` rides along with `qs`.
+- **PURE — share freely:** `string-helpers`, `number-helpers`, `type-guards`, `normalize-text`, `file-utils`, `lazy`, `qs`, `date-helpers` (→ pure `shared/utils/dayjs`), all `shared/constants/*`, `moderator.util`, `report-helpers`, `AspectRatio`, `libs/form/hooks/useForm`. `login-helpers` rides along with `qs`.
 - **`utils/notifications` is SHAREABLE** (correcting one sub-analysis that flagged it "coupled"): its only deps are `@mantine/notifications` + `@tabler/icons-react` — **external**, allowed in a package. Used by 30 pages; put it in `@civitai/ui-common`.
 - **PER-APP, not shared** (each app authors its own — these are *glue*, not shared code): `utils/trpc` (binds to `~/server/routers` AppRouter — the moderator app has its **own** router type), `types/router`, `env/client`, `server/utils/server-side-helpers` (binds to `appRouter` + `getServerAuthSession` + feature-flags), `useCurrentUser` (binds to `CivitaiSessionProvider`), `FeatureFlagsProvider`, `BrowsingLevelProvider`. The moderator app re-creates thin versions against its own session — cheap, and intentionally *not* shared so the two apps' auth surfaces stay independent.
 - **`cf-images-utils`:** refactor to take `isModerator` as an arg (drops the `useCurrentUser` import), then it's pure.

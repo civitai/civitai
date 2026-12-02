@@ -12,6 +12,7 @@ import {
 } from '@mantine/core';
 import {
   IconAlertTriangle,
+  IconHandStop,
   IconCheck,
   IconChevronRight,
   IconClock,
@@ -113,8 +114,8 @@ export { REVIEW_RELATIVE_TICK_MS };
  */
 export const PLAYS_CAVEAT =
   "Store opens of this app's run page. NOT deduplicated — crawlers and link unfurlers are " +
-  'counted too, so read it as an upper bound rather than unique users. The run page is ' +
-  `still flag-limited, so this reflects internal opens rather than public traffic. A ` +
+  'counted too, so read it as an upper bound rather than unique users. Only viewers the ' +
+  `run page is rolled out to can open it, so it counts that audience only. A ` +
   `${STANDALONE_KIND_LABEL} listing can never record one: its CTA leaves the site, so an ` +
   'em dash there means unmeasurable, not zero.';
 
@@ -421,14 +422,54 @@ function ListingEditCheckBadge({ row }: { row: UnifiedReviewRow }) {
   );
 }
 
+function HoldBadge({ row }: { row: UnifiedReviewRow }) {
+  if (row.openHoldCount === null) {
+    return (
+      <Badge
+        size="sm"
+        variant="light"
+        color="yellow"
+        styles={FULL_LABEL_BADGE_STYLES}
+        leftSection={<IconHandStop size={11} />}
+        data-signal="hold"
+        data-state="unknown"
+        title="This app's review holds could not be read. Open it before approving."
+      >
+        Holds unknown
+      </Badge>
+    );
+  }
+  const n = row.openHoldCount ?? 0;
+  if (n === 0) return null;
+  return (
+    <Badge
+      size="sm"
+      variant="filled"
+      color="orange"
+      styles={FULL_LABEL_BADGE_STYLES}
+      leftSection={<IconHandStop size={11} />}
+      data-signal="hold"
+      data-state={String(n)}
+      title="Approving needs an override reason while a review hold is open"
+    >
+      On hold · {n}
+    </Badge>
+  );
+}
+
 function RowSignals({ row }: { row: UnifiedReviewRow }) {
   const signals = row.signals;
   if (!signals) {
     // A listing-only row: no code signals, but an approved app's listing edit may carry an
     // impersonation-check badge. Nothing to show → the dash, exactly as before.
-    if (listingEditCheckBadge(row.listingEditCheck)) {
+    if (
+      listingEditCheckBadge(row.listingEditCheck) ||
+      row.openHoldCount === null ||
+      (row.openHoldCount ?? 0) > 0
+    ) {
       return (
         <Group gap={4} wrap="wrap" data-testid={`apps-unified-review-signals-${row.key}`}>
+          <HoldBadge row={row} />
           <ListingEditCheckBadge row={row} />
         </Group>
       );
@@ -447,6 +488,7 @@ function RowSignals({ row }: { row: UnifiedReviewRow }) {
   const laneBadge = lane.lane === 'waiting' ? null : AGENT_REVIEW_LANE_BADGES[lane.lane];
   return (
     <Group gap={4} wrap="wrap" data-testid={`apps-unified-review-signals-${row.key}`}>
+      <HoldBadge row={row} />
       {laneBadge && (
         <Badge
           size="sm"

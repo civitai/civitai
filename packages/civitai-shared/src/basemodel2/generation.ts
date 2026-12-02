@@ -149,6 +149,6 @@ export function getAccelerators(
     .map((a) => ({
       kind: a.kind,
       target: catalogue.baseModel(a.toBaseModelId).key,
-      sampling: catalogue.sampling(a.toBaseModelId),
+      sampling: a.sampling ?? catalogue.sampling(a.toBaseModelId),
     }));
 }

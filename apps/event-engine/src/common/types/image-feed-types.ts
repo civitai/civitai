@@ -218,7 +218,6 @@ export type PopulatedImage = Omit<ImageDocument, 'postedToId'> & {
     image: string | null;
     deletedAt: Date | null;
     cosmetics: any[];
-    profilePicture: any | null;
   };
 
   // Reactions (user-specific)
@@ -329,16 +328,7 @@ export type ImageQueryInput = {
   enableExistenceCheck?: boolean;
 
   // Population options (for conditional data fetching)
-  include?: Array<
-    'tags' |
-    'count' |
-    'cosmetics' |
-    'report' |
-    'meta' |
-    'tagIds' |
-    'profilePictures' |
-    'metaSelect'
-  >;
+  include?: Array<'tags' | 'count' | 'cosmetics' | 'report' | 'meta' | 'tagIds' | 'metaSelect'>;
 };
 
 // ============================================================================

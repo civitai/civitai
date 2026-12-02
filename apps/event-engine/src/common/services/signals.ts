@@ -25,7 +25,7 @@ export class SignalsService {
    * Send a signal to a specific topic.
    *
    * Best-effort telemetry: bounded by a short timeout and retried once on a
-   * transient connection-level error (see the undici keep-alive race above).
+   * transient connection-level error (see connection-errors).
    * On final failure it logs and rethrows so the caller
    * (`MetricSignals.sendDelta`) records the failure metric and swallows it —
    * the fire-and-forget contract is unchanged.
@@ -34,11 +34,7 @@ export class SignalsService {
    * @param signalName The name of the signal event
    * @param payload The payload to send
    */
-  async sendSignal<T = any>(
-    topic: string,
-    signalName: string,
-    payload: T
-  ): Promise<void> {
+  async sendSignal<T = any>(topic: string, signalName: string, payload: T): Promise<void> {
     if (!this.enabled) return;
 
     const url = `${this.signalsApiUrl}/topics/${topic}/signals/${signalName}`;
@@ -53,10 +49,10 @@ export class SignalsService {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'Accept': 'application/json'
+            Accept: 'application/json',
           },
           body,
-          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         });
 
         if (!response.ok) {

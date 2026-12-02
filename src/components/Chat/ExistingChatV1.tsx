@@ -53,7 +53,7 @@ import { useContainerSmallerThan } from '~/components/ContainerProvider/useConta
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { InViewLoader } from '~/components/InView/InViewLoader';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
-import { CustomMarkdown } from '~/components/Markdown/CustomMarkdown';
+import { ChatSystemNoteText } from '~/components/Chat/ChatSystemNoteText';
 import { useCurrentDomainHosts } from '~/hooks/useCurrentDomainHref';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { useSignalContext } from '~/components/Signals/SignalsProvider';
@@ -62,7 +62,7 @@ import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { SignalMessages } from '~/server/common/enums';
 import type { isTypingOutput } from '~/server/schema/chat.schema';
 import { ChatMemberMenu } from '~/components/Chat/ChatMemberMenu';
-import { activeMemberStatuses, formatChatSystemMessage } from '~/shared/utils/chat';
+import { activeMemberStatuses } from '~/shared/utils/chat';
 import { ChatMemberStatus, ChatMessageType } from '~/shared/utils/prisma/enums';
 import type { ChatAllMessages } from '~/types/router';
 import { formatDate } from '~/utils/date-helpers';
@@ -86,7 +86,6 @@ import {
 import { openReportModal } from '~/components/Dialog/triggers/report';
 import { ReportEntity } from '~/shared/utils/report-helpers';
 import { DismissibleAlert } from '~/components/DismissibleAlert/DismissibleAlert';
-import { useDomainColor } from '~/hooks/useDomainColor';
 
 type TypingStatus = {
   [key: string]: boolean;
@@ -909,7 +908,6 @@ function DisplayMessages({
   const currentUser = useCurrentUser();
   const existingChatId = useChatStore((state) => state.existingChatId);
   const { data: userSettings } = trpc.chat.getUserSettings.useQuery();
-  const domainColor = useDomainColor();
   const replaceBadWords = userSettings?.replaceBadWords ?? false;
 
   const { data: allChatData } = trpc.chat.getAllByUser.useQuery();
@@ -988,12 +986,7 @@ function DisplayMessages({
                     border: '1px solid gray',
                   }}
                 >
-                  <CustomMarkdown allowedElements={['a', 'p', 'strong']} unwrapDisallowed>
-                    {formatChatSystemMessage({
-                      content: c.content,
-                      username: currentUser?.username,
-                    })}
-                  </CustomMarkdown>
+                  <ChatSystemNoteText content={c.content} username={currentUser?.username} />
                 </Text>
               ) : (
                 <>
@@ -1030,7 +1023,8 @@ function DisplayMessages({
                         ) : (
                           <ChatMessageContent
                             content={tReplyData.data?.content ?? ''}
-                            blur={replaceBadWords || domainColor === 'green'}
+                            masked={tReplyData.data?.maskedContent}
+                            blur={replaceBadWords}
                             stickerSize={STICKER_SIZE.preview}
                             fallback={<em>Could not load message.</em>}
                           />
@@ -1079,7 +1073,8 @@ function DisplayMessages({
                       >
                         <ChatMessageContent
                           content={c.content}
-                          blur={replaceBadWords || domainColor === 'green'}
+                          masked={c.maskedContent}
+                          blur={replaceBadWords}
                         />
                       </div>
                     </Tooltip>
@@ -1103,14 +1098,22 @@ function ChatMessageContent({
   blur,
   stickerSize,
   fallback,
+  masked,
 }: {
   content: string;
   blur: boolean;
   stickerSize?: number;
   fallback?: React.ReactNode;
+  /** The server's masked copy (`maskedContent`); `undefined` leaves masking to the browser. */
+  masked?: string | null;
 }) {
+  const serverMasked = blur && masked !== undefined;
   const scannable = stripStickerTokens(content);
-  const cleaned = useCleanText(scannable, { enabled: blur, replacementStyle: 'asterisk' });
+  const browserCleaned = useCleanText(scannable, {
+    enabled: blur && !serverMasked,
+    replacementStyle: 'asterisk',
+  });
+  const cleaned = serverMasked ? masked ?? scannable : browserCleaned;
   const { ownHosts } = useCurrentDomainHosts();
 
   if (!content.length) return <>{fallback ?? null}</>;

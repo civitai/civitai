@@ -9,6 +9,7 @@ import {
   isModelComment,
   modelPageId,
   notOnHiddenModel,
+  notOnHiddenPostText,
   notOnUnpublishedArticle,
   threadTypeLabel,
   threadUrlMap,
@@ -17,15 +18,62 @@ import {
   v3ThreadDetails,
   withIndefiniteArticle,
 } from '~/server/notifications/comment.notifications';
+import { csamQueueHeldText } from '@civitai/shared/held-url';
+import { postModelVisibleToColumnSql } from '~/server/utils/poi-model-visibility';
+
+/**
+ * How far behind its cursor each mention read looks, as for new articles from followed creators: a
+ * row is stamped before it commits and the job takes its cursor before reading the replica, so a row
+ * stamped just before a run can first be visible after it. Re-reading tells nobody twice:
+ * UserNotification is unique per (notification, user).
+ */
+const MENTION_LOOKBACK = '5 minutes';
+const since = (lastSent: string) => `'${lastSent}'::timestamp - interval '${MENTION_LOOKBACK}'`;
 
 // Edits re-emit the comment's key, relying on UserNotification's unique (notificationId, userId) to
 // skip people already told. Those rows are cleaned up, so don't widen the window to old comments.
 // An author can still edit a comment moderation removed, hence the visibility filters.
-const liveCommentCreatedOrEditedSince = (lastSent: string) =>
+export const liveCommentCreatedOrEditedSince = (lastSent: string) =>
   `c."createdAt" > '${lastSent}'::timestamp - interval '1 day'
-          AND (c."createdAt" > '${lastSent}' OR c."updatedAt" > '${lastSent}')
+          AND (c."createdAt" > ${since(lastSent)} OR c."updatedAt" > ${since(lastSent)})
           AND c."tosViolation" = false
           AND c.hidden IS NOT TRUE`;
+
+export const modelDescriptionPublishedOrEditedSince = (lastSent: string) =>
+  `(m."publishedAt" > ${since(lastSent)} OR m."updatedAt" > ${since(lastSent)})`;
+
+/**
+ * The people a document names who may be told, each once: the first `cap` in document order.
+ * Recipient filters run before the cap, so names that can't be told don't use it up.
+ */
+const mentionRecipients = ({
+  text,
+  authorId,
+  nsfwLevel,
+  cap,
+  andWhere = '',
+}: {
+  text: string;
+  authorId: string;
+  nsfwLevel: string;
+  cap: number;
+  andWhere?: string;
+}) => `
+          SELECT x.id "ownerId"
+          FROM (
+            SELECT CAST(r.m[1] AS INT) id, MIN(r.ord) first_at
+            FROM regexp_matches(${text}, '"mention:(\\d+)"', 'g') WITH ORDINALITY r(m, ord)
+            GROUP BY 1
+          ) x
+          JOIN "User" ru ON ru.id = x.id
+          WHERE x.id <> ${authorId}
+            AND ru."bannedAt" IS NULL
+            AND ru."deletedAt" IS NULL
+            AND (${nsfwLevel} & ru."browsingLevel") <> 0
+            AND NOT EXISTS (SELECT 1 FROM "UserNotificationSettings" WHERE "userId" = ru.id AND type = 'new-mention')
+            AND ${notBlockedBetween('ru.id', authorId)}${andWhere}
+          ORDER BY x.first_at
+          LIMIT ${cap}`;
 
 export const ARTICLE_MENTION_CAP = 10;
 export const ARTICLE_MENTION_EDIT_WINDOW = '30 days';
@@ -34,9 +82,8 @@ const ARTICLE_TOUCHED_AT = `GREATEST(a."publishedAt", a."updatedAt", a."contentS
 
 /**
  * People named in a live article, each once: the first `ARTICLE_MENTION_CAP` who would be notified,
- * in document order. Recipient filters run before the cap, so names that can't be told don't use it
- * up. The cap is per run, not per article lifetime: nothing outside the notification rows records who
- * was told.
+ * in document order (`mentionRecipients`). The cap is per run, not per article lifetime: nothing
+ * outside the notification rows records who was told.
  *
  * Re-read when the article goes live or is edited since the last run. Like comment edits, it
  * re-emits the article's key and relies on UserNotification's unique (notificationId, userId) to
@@ -60,26 +107,16 @@ export const articleMentionsSql = (lastSent: string) => `
           ) "details"
         FROM "Article" a
         JOIN "User" u ON u.id = a."userId"
-        CROSS JOIN LATERAL (
-          SELECT x.id "ownerId"
-          FROM (
-            SELECT CAST(r.m[1] AS INT) id, MIN(r.ord) first_at
-            FROM regexp_matches(a.content, '"mention:(\\d+)"', 'g') WITH ORDINALITY r(m, ord)
-            GROUP BY 1
-          ) x
-          JOIN "User" ru ON ru.id = x.id
-          WHERE x.id <> a."userId"
-            AND ru."bannedAt" IS NULL
-            AND ru."deletedAt" IS NULL
-            AND (a."nsfwLevel" & ru."browsingLevel") <> 0
-            AND NOT EXISTS (SELECT 1 FROM "UserNotificationSettings" WHERE "userId" = ru.id AND type = 'new-mention')
-            AND ${notBlockedBetween('ru.id', 'a."userId"')}
-          ORDER BY x.first_at
-          LIMIT ${ARTICLE_MENTION_CAP}
+        CROSS JOIN LATERAL (${mentionRecipients({
+          text: 'a.content',
+          authorId: 'a."userId"',
+          nsfwLevel: 'a."nsfwLevel"',
+          cap: ARTICLE_MENTION_CAP,
+        })}
         ) am
         -- Matches "Article_mention_scan_idx" exactly (expression and partial predicate), or this is
         -- a seq scan of every article each run.
-        WHERE ${ARTICLE_TOUCHED_AT} > '${lastSent}'
+        WHERE ${ARTICLE_TOUCHED_AT} > ${since(lastSent)}
           AND a.status = 'Published'
           AND a.ingestion = 'Scanned'
           AND a."publishedAt" > now() - interval '${ARTICLE_MENTION_EDIT_WINDOW}'
@@ -88,6 +125,70 @@ export const articleMentionsSql = (lastSent: string) => `
           AND NOT a.unlisted
           AND a.availability <> 'Private'
           AND a.content LIKE '%"mention:%'
+          AND u."bannedAt" IS NULL
+          AND NOT u.muted`;
+
+// The callback writes the verdict before any csam hold; a verdict counts once it is this old.
+const POST_VERDICT_SETTLE = '1 minute';
+
+/**
+ * A text-scan verdict exists and the post is not held for the csam queue (`csamQueueHeldText`); the
+ * article reader waits on `ingestion = 'Scanned'` instead.
+ */
+const postTextScannedAndNotHeld = (p: string) => `EXISTS (
+            SELECT 1 FROM "EntityModeration" pem
+            WHERE pem."entityType" = 'Post' AND pem."entityId" = ${p}.id AND pem.status = 'Succeeded'
+              AND pem."updatedAt" <= now() - interval '${POST_VERDICT_SETTLE}'
+          )
+          AND NOT ${csamQueueHeldText('Post', `${p}."id"`)}`;
+
+export const POST_MENTION_CAP = 10;
+export const POST_MENTION_EDIT_WINDOW = '30 days';
+const POST_TOUCHED_AT = `GREATEST(p."publishedAt", p."updatedAt")`;
+
+/**
+ * People named in a live post's description, as `articleMentionsSql` does for articles: each once,
+ * the first `POST_MENTION_CAP` who would be notified, in document order, re-read on publish or edit.
+ *
+ * Re-read when `publishedAt` or `updatedAt` moves: an edit or a republish stamps `updatedAt`, and so
+ * do the post's text-scan verdict and its first rating (`updatePostNsfwLevels`), the two things a
+ * new post waits on. The notification key keeps a re-read from telling anyone twice.
+ *
+ * A post on a `poi` model is visible only to the model's owner and moderators. Moderator status is
+ * not looked up here, so only the owner is told.
+ */
+export const postMentionsSql = (lastSent: string) => `
+        SELECT
+          pm."ownerId",
+          p."userId" "actorId",
+          JSONB_BUILD_OBJECT(
+            'mentionedIn', 'post',
+            'postId', p.id,
+            'postTitle', p.title,
+            'username', u.username
+          ) "details"
+        FROM "Post" p
+        JOIN "User" u ON u.id = p."userId"
+        CROSS JOIN LATERAL (${mentionRecipients({
+          text: 'p.detail',
+          authorId: 'p."userId"',
+          nsfwLevel: 'p."nsfwLevel"',
+          cap: POST_MENTION_CAP,
+          andWhere: `
+            AND ${postModelVisibleToColumnSql('p', 'ru.id')}`,
+        })}
+        ) pm
+        -- Expression and predicate must match "Post_mention_scan_idx" exactly, or the planner skips it.
+        WHERE ${POST_TOUCHED_AT} > ${since(lastSent)}
+          AND p."publishedAt" IS NOT NULL
+          AND p.detail LIKE '%"mention:%'
+          AND p."publishedAt" <= now()
+          AND p."publishedAt" > now() - interval '${POST_MENTION_EDIT_WINDOW}'
+          AND p."nsfwLevel" <> 0
+          AND NOT p."tosViolation"
+          AND NOT p.unlisted
+          AND p.availability <> 'Private'
+          AND ${postTextScannedAndNotHeld('p')}
           AND u."bannedAt" IS NULL
           AND NOT u.muted`;
 
@@ -131,6 +232,13 @@ export const mentionNotifications = createNotificationProcessor({
           message: `${details.username} mentioned you in the article "${details.articleTitle}"`,
           url: `/articles/${details.articleId}`,
         };
+      } else if (details.mentionedIn === 'post') {
+        return {
+          message: details.postTitle
+            ? `${details.username} mentioned you in the post "${details.postTitle}"`
+            : `${details.username} mentioned you in a post`,
+          url: `/posts/${details.postId}`,
+        };
       }
       return {
         message: `${details.username} mentioned you in the description of ${details.modelName}`,
@@ -162,6 +270,7 @@ export const mentionNotifications = createNotificationProcessor({
         ${v3EntityJoins('c')}
         WHERE ${liveCommentCreatedOrEditedSince(lastSent)}
           AND c."deletedAt" IS NULL
+          AND c."entityType"::text <> 'featurePage'
           AND c.content LIKE '%"mention:%'
           AND (NOT ${isModelComment('c')} OR m."userId" > 0)
           -- Same slug-resolution guard the reply processors carry: those threads are addressed by
@@ -169,6 +278,7 @@ export const mentionNotifications = createNotificationProcessor({
           AND ${v3AppListingResolved('c')}
           AND ${notOnUnpublishedArticle('c')}
           AND ${notOnHiddenModel('c')}
+          AND ${notOnHiddenPostText('c')}
 
         UNION
 
@@ -184,15 +294,18 @@ export const mentionNotifications = createNotificationProcessor({
         FROM "Model" m
         JOIN "User" u ON m."userId" = u.id
         WHERE m."userId" > 0
-          AND (m."publishedAt" > '${lastSent}' OR m."updatedAt" > '${lastSent}')
+          AND ${modelDescriptionPublishedOrEditedSince(lastSent)}
           AND m.description LIKE '%"mention:%'
           AND m.status = 'Published'
 
         UNION
 ${articleMentionsSql(lastSent)}
+
+        UNION
+${postMentionsSql(lastSent)}
       )
       SELECT
-        concat('new-mention:user:', case when details->>'mentionedIn' = 'model' then 'model:' when details->>'mentionedIn' = 'article' then 'article:' when details->>'threadType' is not null then 'v2:' else 'v1:' end, coalesce(details->>'commentId', details->>'modelId', details->>'articleId')) "key",
+        concat('new-mention:user:', case when details->>'mentionedIn' = 'model' then 'model:' when details->>'mentionedIn' = 'article' then 'article:' when details->>'mentionedIn' = 'post' then 'post:' when details->>'threadType' is not null then 'v2:' else 'v1:' end, coalesce(details->>'commentId', details->>'modelId', details->>'articleId', details->>'postId')) "key",
         -- Claiming the dedupe key SUPPRESSES every other notification for this comment, so only claim it
         -- when this mention is a worthy replacement — i.e. prepareMessage above yields a message AND a
         -- working URL. Three ways it doesn't:

@@ -81,6 +81,26 @@ export const cosmeticShopNotifications = createNotificationProcessor({
       url: `/user/transactions`,
     }),
   },
+  // A takedown took back what a moderator's grant gave: nothing was paid, so nothing is refunded.
+  'cosmetic-shop-item-removed': {
+    displayName: 'Shop: A cosmetic you were given was removed',
+    category: NotificationCategory.System,
+    prepareMessage: ({ details }) => ({
+      message: `"${
+        details.title as string
+      }" had to be removed from the shop and was taken off your account.`,
+      url: '/user/account',
+    }),
+  },
+  'mystery-box-refunded-unopenable': {
+    displayName: 'Shop: A mystery box you held was refunded',
+    category: NotificationCategory.System,
+    prepareMessage: () => ({
+      message:
+        "A mystery box you held can't be opened any more: everything left in it is already yours. It's been taken off your account and your Buzz was refunded.",
+      url: '/user/transactions',
+    }),
+  },
   // Event-driven (created in runWithdrawnRefund).
   'cosmetic-shop-item-refunded': {
     displayName: 'Shop: A cosmetic you bought was withdrawn',
@@ -117,10 +137,11 @@ export const cosmeticShopNotifications = createNotificationProcessor({
         SELECT * FROM "CosmeticShopSectionItem" ssi
         JOIN "CosmeticShopItem" si ON si.id = ssi."shopItemId"
         JOIN "CosmeticShopSection" ss ON ss.id = ssi."shopSectionId"
+        LEFT JOIN "Cosmetic" c ON c.id = si."cosmeticId"
         WHERE (
           (
             ssi."createdAt" > '${lastSent}'::timestamp
-            AND si."availableFrom" IS NULL
+            AND (si."availableFrom" IS NULL OR si."availableFrom" <= now())
           )
           OR
           (
@@ -130,6 +151,15 @@ export const cosmeticShopNotifications = createNotificationProcessor({
         )
         AND (si."availableTo" >= NOW() OR si."availableTo" IS NULL)
         AND ss."published" = TRUE
+        -- What a shopper without the creatorShop or stickers flag sees (getShopSectionsWithItems):
+        -- a broadcast can't check flags per user.
+        AND si."status" = 'Published'
+        AND si."listed" = TRUE
+        AND si."archivedAt" IS NULL
+        AND si."itemDefinitionId" IS NULL
+        AND (c.id IS NULL OR (c."createdById" IS NULL AND c.type <> 'Sticker'))
+        -- Event items (team hats) sit in a published section but are sold only on the event page.
+        AND jsonb_typeof(c."data"->'event') IS DISTINCT FROM 'string'
         ORDER BY si."availableFrom" DESC, ssi."createdAt" DESC
         LIMIT 1
       )

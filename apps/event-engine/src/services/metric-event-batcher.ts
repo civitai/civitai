@@ -1,14 +1,15 @@
-import { ClickHouseClient } from '@clickhouse/client'
-import { MetricEvent, KafkaOffsetMeta } from '../types/events'
-import { logger } from '../utils/logger'
-import { config } from '../config'
-import { metricBatcherMetrics } from '@/metrics'
+import { ClickHouseClient } from '@clickhouse/client';
+import { MetricEvent, KafkaOffsetMeta } from '../types/events';
+import { logger } from '../utils/logger';
+import { config } from '../config';
+import { metricBatcherMetrics } from '@/metrics';
+import type { MetricEventRow, MetricRowSink } from './secondary-metric-tee';
 
-export type OffsetSnapshot = Map<string, string>
+export type OffsetSnapshot = Map<string, string>;
 
-type FlushSubscriber = (snapshot: OffsetSnapshot) => void | Promise<void>
+type FlushSubscriber = (snapshot: OffsetSnapshot) => void | Promise<void>;
 
-const partitionKey = (topic: string, partition: number) => `${topic}:${partition}`
+const partitionKey = (topic: string, partition: number) => `${topic}:${partition}`;
 
 /**
  * Batches metric events for efficient insertion into ClickHouse.
@@ -28,17 +29,17 @@ const partitionKey = (topic: string, partition: number) => `${topic}:${partition
  */
 export class BatcherBackpressureError extends Error {
   constructor(queueSize: number, limit: number) {
-    super(`MetricEventBatcher queue is full (${queueSize} >= ${limit})`)
-    this.name = 'BatcherBackpressureError'
+    super(`MetricEventBatcher queue is full (${queueSize} >= ${limit})`);
+    this.name = 'BatcherBackpressureError';
   }
 }
 
 export class MetricEventBatcher {
-  private queue: MetricEvent[] = []
-  private highWater: Map<string, string> = new Map()
-  private flushSubscribers: FlushSubscriber[] = []
-  private interval: NodeJS.Timeout | null = null
-  private flushPromise: Promise<void> | null = null
+  private queue: MetricEvent[] = [];
+  private highWater: Map<string, string> = new Map();
+  private flushSubscribers: FlushSubscriber[] = [];
+  private interval: NodeJS.Timeout | null = null;
+  private flushPromise: Promise<void> | null = null;
 
   constructor(
     private chClient: ClickHouseClient,
@@ -48,28 +49,30 @@ export class MetricEventBatcher {
     // ClickHouse blip but low enough to fail before OOM. ~50× the normal
     // flush size.
     private maxQueueSize: number = 500_000,
+    // Optional copy of every inserted batch to a second destination: must never block or fail the flush.
+    private secondary: MetricRowSink | null = null
   ) {}
 
   isUnderPressure(): boolean {
-    return this.queue.length >= this.maxQueueSize
+    return this.queue.length >= this.maxQueueSize;
   }
 
   async start(): Promise<void> {
-    if (this.interval) return
+    if (this.interval) return;
 
     this.interval = setInterval(() => {
-      this.flush().catch(err => {
-        logger.error({ err }, 'Failed to flush metric events')
-      })
-    }, this.batchIntervalMs)
+      this.flush().catch((err) => {
+        logger.error({ err }, 'Failed to flush metric events');
+      });
+    }, this.batchIntervalMs);
 
-    logger.info(`Metric event batcher started (interval: ${this.batchIntervalMs}ms)`)
+    logger.info(`Metric event batcher started (interval: ${this.batchIntervalMs}ms)`);
   }
 
   async stop(): Promise<void> {
     if (this.interval) {
-      clearInterval(this.interval)
-      this.interval = null
+      clearInterval(this.interval);
+      this.interval = null;
     }
 
     // Drain the queue completely. A single flush() may only handle the
@@ -77,26 +80,29 @@ export class MetricEventBatcher {
     // accumulated for empty-handler messages) require another pass.
     // Bounded by attempts so a permanent ClickHouse outage doesn't hang
     // shutdown forever.
-    const maxAttempts = 10
+    const maxAttempts = 10;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      if (this.queue.length === 0 && this.highWater.size === 0) break
+      if (this.queue.length === 0 && this.highWater.size === 0) break;
       try {
-        await this.flush()
+        await this.flush();
       } catch (err) {
-        logger.error({ err, attempt }, 'Final flush failed; bailing out')
+        logger.error({ err, attempt }, 'Final flush failed; bailing out');
+        await this.stopSecondary();
         // Rethrow so the caller knows offsets aren't durable.
-        throw err
+        throw err;
       }
     }
+
+    await this.stopSecondary();
 
     if (this.queue.length > 0 || this.highWater.size > 0) {
       logger.warn(
         { queue: this.queue.length, marks: this.highWater.size },
-        'Batcher stopped with residual queue/marks after max drain attempts',
-      )
+        'Batcher stopped with residual queue/marks after max drain attempts'
+      );
     }
 
-    logger.info('Metric event batcher stopped')
+    logger.info('Metric event batcher stopped');
   }
 
   /**
@@ -111,16 +117,16 @@ export class MetricEventBatcher {
    */
   add(event: MetricEvent): void {
     if (this.queue.length >= this.maxQueueSize) {
-      throw new BatcherBackpressureError(this.queue.length, this.maxQueueSize)
+      throw new BatcherBackpressureError(this.queue.length, this.maxQueueSize);
     }
 
-    this.queue.push(event)
-    metricBatcherMetrics.queueSize.set(this.queue.length)
+    this.queue.push(event);
+    metricBatcherMetrics.queueSize.set(this.queue.length);
 
     if (this.queue.length >= this.maxBatchSize) {
-      this.flush().catch(err => {
-        logger.error({ err }, 'Failed to flush at max batch size')
-      })
+      this.flush().catch((err) => {
+        logger.error({ err }, 'Failed to flush at max batch size');
+      });
     }
   }
 
@@ -130,14 +136,14 @@ export class MetricEventBatcher {
    * resolved. This is the only path that advances the commit cursor.
    */
   markOffset(meta: KafkaOffsetMeta): void {
-    this.recordOffset(meta)
+    this.recordOffset(meta);
   }
 
   private recordOffset(meta: KafkaOffsetMeta): void {
-    const key = partitionKey(meta.topic, meta.partition)
-    const prev = this.highWater.get(key)
+    const key = partitionKey(meta.topic, meta.partition);
+    const prev = this.highWater.get(key);
     if (!prev || BigInt(meta.offset) > BigInt(prev)) {
-      this.highWater.set(key, meta.offset)
+      this.highWater.set(key, meta.offset);
     }
   }
 
@@ -147,7 +153,7 @@ export class MetricEventBatcher {
    * offsets only for events that are now durable in ClickHouse.
    */
   onFlushed(cb: FlushSubscriber): void {
-    this.flushSubscribers.push(cb)
+    this.flushSubscribers.push(cb);
   }
 
   /**
@@ -156,46 +162,48 @@ export class MetricEventBatcher {
    */
   async flush(): Promise<void> {
     if (this.flushPromise) {
-      await this.flushPromise
-      return
+      await this.flushPromise;
+      return;
     }
 
-    if (this.queue.length === 0 && this.highWater.size === 0) return
+    if (this.queue.length === 0 && this.highWater.size === 0) return;
 
-    const batch = this.queue.splice(0)
-    const snapshot: OffsetSnapshot = new Map(this.highWater)
-    this.highWater.clear()
+    const batch = this.queue.splice(0);
+    const snapshot: OffsetSnapshot = new Map(this.highWater);
+    this.highWater.clear();
 
-    this.flushPromise = this.processBatch(batch, snapshot)
+    this.flushPromise = this.processBatch(batch, snapshot);
     try {
-      await this.flushPromise
+      await this.flushPromise;
     } finally {
-      this.flushPromise = null
+      this.flushPromise = null;
     }
   }
 
   private async processBatch(batch: MetricEvent[], snapshot: OffsetSnapshot): Promise<void> {
-    const endTimer = metricBatcherMetrics.batchFlushDuration.startTimer()
+    const endTimer = metricBatcherMetrics.batchFlushDuration.startTimer();
 
     try {
       if (batch.length > 0) {
-        const rows = batch.map(event => ({
+        const rows: MetricEventRow[] = batch.map((event) => ({
           entityId: event.entityId,
           entityType: event.entityType,
           metricType: event.metricType,
           metricValue: event.metricValue,
           userId: event.userId ?? 0,
           createdAt: event.timestamp ?? new Date(),
-        }))
+        }));
 
         await this.chClient.insert({
           table: config.clickhouse.metricEventsTable,
           values: rows,
           format: 'JSONEachRow',
-        })
+        });
+
+        this.teeToSecondary(rows);
       }
 
-      endTimer()
+      endTimer();
 
       // Commit offsets AFTER the insert succeeds, so a committed offset always
       // implies durability in ClickHouse. A commit failure simply leaves the
@@ -206,43 +214,66 @@ export class MetricEventBatcher {
       // independent of this commit and needs no gating here.
       for (const cb of this.flushSubscribers) {
         try {
-          await cb(snapshot)
+          await cb(snapshot);
         } catch (err) {
-          logger.error({ err }, 'onFlushed subscriber threw; offsets stay uncommitted, batch will redeliver')
+          logger.error(
+            { err },
+            'onFlushed subscriber threw; offsets stay uncommitted, batch will redeliver'
+          );
         }
       }
 
-      metricBatcherMetrics.batchesFlushed.inc()
-      metricBatcherMetrics.eventsInBatches.inc(batch.length)
-      metricBatcherMetrics.queueSize.set(this.queue.length)
+      metricBatcherMetrics.batchesFlushed.inc();
+      metricBatcherMetrics.eventsInBatches.inc(batch.length);
+      metricBatcherMetrics.queueSize.set(this.queue.length);
 
-      logger.debug(`Flushed ${batch.length} metric events to ClickHouse`)
+      logger.debug(`Flushed ${batch.length} metric events to ClickHouse`);
     } catch (err) {
-      endTimer()
-      metricBatcherMetrics.batchesFailed.inc()
+      endTimer();
+      metricBatcherMetrics.batchesFailed.inc();
 
       // Re-queue events and restore the high-water marks so the next flush
       // retries the same range. We always re-queue: dropping a batch is
       // exactly the silent-loss bug we're fixing.
-      this.queue.unshift(...batch)
+      this.queue.unshift(...batch);
       for (const [key, offset] of snapshot) {
-        const cur = this.highWater.get(key)
+        const cur = this.highWater.get(key);
         if (!cur || BigInt(offset) > BigInt(cur)) {
-          this.highWater.set(key, offset)
+          this.highWater.set(key, offset);
         }
       }
-      metricBatcherMetrics.queueSize.set(this.queue.length)
+      metricBatcherMetrics.queueSize.set(this.queue.length);
 
-      logger.error({ err, batchSize: batch.length }, 'Failed to insert metric batch')
-      throw err
+      logger.error({ err, batchSize: batch.length }, 'Failed to insert metric batch');
+      throw err;
+    }
+  }
+
+  /** Hand rows to the secondary destination. Synchronous and never throws. */
+  private teeToSecondary(rows: MetricEventRow[]): void {
+    if (!this.secondary) return;
+    try {
+      this.secondary.enqueue(rows);
+    } catch (err) {
+      logger.error({ err }, 'Secondary metric tee threw on enqueue; primary flush unaffected');
+    }
+  }
+
+  /** Best-effort, time-bounded drain of the secondary destination. Never throws. */
+  private async stopSecondary(): Promise<void> {
+    if (!this.secondary) return;
+    try {
+      await this.secondary.stop();
+    } catch (err) {
+      logger.warn({ err }, 'Secondary metric tee stop failed');
     }
   }
 
   getStats() {
-    metricBatcherMetrics.queueSize.set(this.queue.length)
+    metricBatcherMetrics.queueSize.set(this.queue.length);
     return {
       currentQueueSize: this.queue.length,
       partitionsTracked: this.highWater.size,
-    }
+    };
   }
 }

@@ -1,8 +1,9 @@
 import { Alert, Anchor, Button, Group, Stack, Text } from '@mantine/core';
 import { IconPlugConnected, IconX } from '@tabler/icons-react';
 import Link from 'next/link';
-import { openConfirmModal } from '@mantine/modals';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
+import { canMountModelSlot } from '~/shared/utils/app-blocks-access';
 import { trpc } from '~/utils/trpc';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 
@@ -21,8 +22,10 @@ interface Props {
 export function PublisherSubscriptionBanner({ modelId, modelType }: Props) {
   const features = useFeatureFlags();
   const utils = trpc.useUtils();
+  // Model-slot surface: it describes what the model-page slot would render, so it follows the
+  // slot's own gate, not `appBlocks` alone (else it promises a block the slot never mounts).
   const { data: subs } = trpc.blocks.listMySubscriptions.useQuery(undefined, {
-    enabled: !!features.appBlocks,
+    enabled: canMountModelSlot(features),
   });
 
   // Filter to subscriptions that would actually affect this model.
@@ -50,7 +53,7 @@ export function PublisherSubscriptionBanner({ modelId, modelType }: Props) {
       await utils.blocks.listForModel.invalidate();
       showSuccessNotification({
         title: 'Disabled',
-        message: 'The block won\'t show on this model anymore.',
+        message: "The block won't show on this model anymore.",
       });
     },
     onError: (e) =>
@@ -111,12 +114,12 @@ export function PublisherSubscriptionBanner({ modelId, modelType }: Props) {
                 leftSection={<IconX size={12} />}
                 loading={installMutation.isPending || toggleMutation.isPending}
                 onClick={() =>
-                  openConfirmModal({
+                  openConfirm({
                     title: `Disable "${sub.manifest.name ?? sub.blockId}" for this model only?`,
-                    children: (
+                    message: (
                       <Text size="sm">
-                        The block will still show on your other models. You can re-enable it
-                        anytime by removing the per-model opt-out.
+                        The block will still show on your other models. You can re-enable it anytime
+                        by removing the per-model opt-out.
                       </Text>
                     ),
                     labels: { confirm: 'Disable for this model', cancel: 'Cancel' },

@@ -42,7 +42,8 @@ const rules: GateRule[] = [
     availableTo: 'moderators',
     presentation: 'hidden',
     message: 'MESSAGE-MOD-HIDDEN',
-    ecosystems: ['EcoHidden'],
+    baseModels: ['Pony'],
+    ecosystems: [],
     workflows: [],
     modelVersionIds: [101],
   },
@@ -52,7 +53,8 @@ const rules: GateRule[] = [
     availableTo: 'moderators',
     presentation: 'disabled',
     message: 'Back soon.',
-    ecosystems: ['EcoModDisabled'],
+    baseModels: ['Illustrious'],
+    ecosystems: [],
     workflows: [],
     modelVersionIds: [],
   },
@@ -62,7 +64,8 @@ const rules: GateRule[] = [
     availableTo: 'nobody',
     presentation: 'disabled',
     message: 'Provider outage.',
-    ecosystems: ['EcoDown'],
+    baseModels: ['SDXL 1.0'],
+    ecosystems: [],
     workflows: [],
     modelVersionIds: [202],
   },
@@ -72,7 +75,8 @@ const rules: GateRule[] = [
     availableTo: 'moderators',
     presentation: 'experimental',
     message: 'Early build.',
-    ecosystems: ['EcoNew'],
+    baseModels: ['Flux.1 D'],
+    ecosystems: [],
     workflows: [],
     modelVersionIds: [],
   },
@@ -125,31 +129,31 @@ describe('getGenerationConfig gate rules', () => {
 
     expect(allStrings(config)).not.toContain('MESSAGE-MOD-HIDDEN');
     const states = rulesToStates(config.gateRules);
-    expect(states.ecosystems.get('EcoHidden')?.state).toBe('hidden');
+    expect(states.baseModels.get('Pony')?.state).toBe('hidden');
     expect(states.modelVersionIds.get(101)?.state).toBe('hidden');
   });
 
   it('a rule meant for everyone still arrives, gates its target and shows its message', async () => {
     const config = await getGenerationConfig({});
 
-    const [gate] = selectionGates(config.gateRules, { ecosystem: 'EcoDown' });
-    expect(gate).toEqual({ subject: 'ecosystem', state: 'disabled', message: 'Provider outage.' });
+    const [gate] = selectionGates(config.gateRules, { baseModel: 'SDXL 1.0' });
+    expect(gate).toEqual({ subject: 'baseModel', state: 'disabled', message: 'Provider outage.' });
     expect(gateMessage(gate)).toBe('This base model is currently unavailable. Provider outage.');
     expect(selectionGates(config.gateRules, { versionIds: [202] })).toHaveLength(1);
-    expect(experimentalTargets(config.gateRules).ecosystems.get('EcoNew')).toBe('Early build.');
+    expect(experimentalTargets(config.gateRules).baseModels.get('Flux.1 D')).toBe('Early build.');
   });
 
   it("a moderator keeps access to moderator rules and still sees the everyone rule's gate", async () => {
     const config = await getGenerationConfig({ id: 1, isModerator: true });
     const states = rulesToStates(config.gateRules);
 
-    expect(states.ecosystems.has('EcoHidden')).toBe(false);
-    expect(states.ecosystems.has('EcoModDisabled')).toBe(false);
-    expect(states.ecosystems.get('EcoDown')).toEqual({
+    expect(states.baseModels.has('Pony')).toBe(false);
+    expect(states.baseModels.has('Illustrious')).toBe(false);
+    expect(states.baseModels.get('SDXL 1.0')).toEqual({
       state: 'disabled',
       message: 'Provider outage.',
     });
-    expect(experimentalTargets(config.gateRules).ecosystems.get('EcoNew')).toBe('Early build.');
+    expect(experimentalTargets(config.gateRules).baseModels.get('Flux.1 D')).toBe('Early build.');
     expect(allStrings(config).filter((s) => s.startsWith('NAME-'))).toEqual([]);
   });
 });

@@ -98,6 +98,63 @@ describe('BankableBuzzMeter', () => {
     expect(text(el)).not.toContain('You can bank up to');
   });
 
+  function sumRows(el: Element) {
+    return [...el.querySelectorAll('dl > div')].map((row) => text(row));
+  }
+
+  const sum = {
+    snapshot: 40_000,
+    earned: 20_000,
+    bought: 50_000,
+    paid: 60_000,
+    banked: 0,
+    shortfall: 0,
+  };
+
+  it('shows the sum behind the bankable amount, with bought Buzz only once it is bankable', () => {
+    const off = render({ balance: 100_000, bankableRemaining: 0, capRemaining: 100_000, sum });
+    expect(sumRows(off)).toEqual([
+      'Held on Nov 140,000',
+      '+Earned20,000',
+      '−Paid to other users60,000',
+      '−Banked, net of extractions0',
+      'Bankable before your cap0',
+    ]);
+    act(() => root?.unmount());
+    off.remove();
+
+    const on = render({
+      balance: 100_000,
+      bankableRemaining: 50_000,
+      capRemaining: 100_000,
+      boughtBankable: true,
+      sum,
+    });
+    expect(sumRows(on)).toContain('+Bought50,000');
+    expect(sumRows(on).at(-1)).toBe('Bankable before your cap50,000');
+  });
+
+  it('shows the shortfall still to refill when more was paid out than the sum covers', () => {
+    const el = render({
+      balance: 15,
+      bankableRemaining: 0,
+      capRemaining: 100_000,
+      boughtBankable: true,
+      sum: { snapshot: 0, earned: 50_000, bought: 0, paid: 110, banked: 50_000, shortfall: 110 },
+    });
+
+    expect(sumRows(el).at(-1)).toBe('Shortfall to refill110');
+    expect(text(el)).toMatch(
+      /Your next 110 of bankable earnings refill this before any Buzz becomes bankable\./
+    );
+  });
+
+  it('shows no sum when the ledger is unavailable', () => {
+    const el = render({ balance: 100_000, bankableRemaining: 20_000, capRemaining: 100_000 });
+
+    expect(el.querySelector('dl')).toBeNull();
+  });
+
   it('opens the explanation from the info button', () => {
     const onOpenInfo = vi.fn();
     const el = render({

@@ -5,6 +5,7 @@ import { ace } from './ace.graph';
 import { minimaxMusic } from './minimax-music.graph';
 import { yue2 } from './yue2.graph';
 import { sonilo } from './sonilo.graph';
+import { seedAudio } from './seed-audio.graph';
 
 /**
  * The AUDIO hub: base model selection scoped to audio output, then the family
@@ -23,6 +24,7 @@ export const audioHub = defineGraph<RootCtx>()
       [['MiniMaxMusic3'], minimaxMusic],
       [['YuE2'], yue2],
       [['Sonilo'], sonilo],
+      [['SeedAudio'], seedAudio],
     ] as const)
   );
 

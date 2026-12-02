@@ -6,7 +6,7 @@ import { useMemo } from 'react';
 import type { AdFeedItem } from '~/components/Ads/ads.utils';
 import { useCreateAdFeed } from '~/components/Ads/ads.utils';
 import { useAdsContext } from '~/components/Ads/AdsProvider';
-import { AdUnitIncontent_1 } from '~/components/Ads/AdUnit';
+import { AdFeed } from '~/components/Ads/AdPlacements';
 import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { getIsSafeBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
 
@@ -55,7 +55,9 @@ export function useMasonryColumns<TData>(
   adjustDimensions?: MasonryAdjustHeightFn<TData>,
   maxItemHeight?: number,
   withAds?: boolean,
-  span?: MasonrySpanOptions
+  span?: MasonrySpanOptions,
+  /** A change lays the items out again, for sizing that reads something besides these inputs. */
+  relayoutKey?: string | number
 ) {
   const { adsEnabled } = useAdsContext();
   const browsingLevel = useBrowsingLevelDebounced();
@@ -78,7 +80,7 @@ export function useMasonryColumns<TData>(
             {
               width: 300,
               height: 250,
-              AdUnit: AdUnitIncontent_1,
+              AdUnit: AdFeed,
             },
           ]
         : undefined,
@@ -228,6 +230,7 @@ export function useMasonryColumns<TData>(
     spanMinRatio,
     spanMaxHeight,
     holdTail,
+    relayoutKey,
   ]);
 }
 

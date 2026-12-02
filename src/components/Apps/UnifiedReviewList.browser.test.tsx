@@ -272,13 +272,17 @@ describe('🔴 UnifiedReviewList — the Plays header carries its caveats', () =
     );
     expect(th, 'no Plays header rendered').toBeTruthy();
     const caveat = th!.getAttribute('title') ?? '';
-    // (1) what it counts, (2) not deduped, (3) flag-limited, (4) off-site is unmeasurable.
+    // (1) what it counts, (2) not deduped, (3) limited to the run page's rollout,
+    // (4) off-site is unmeasurable.
     expect(caveat).toMatch(/run page/i);
     expect(caveat).toMatch(/not deduplicated/i);
-    expect(caveat).toMatch(/flag-limited/i);
+    expect(caveat).toMatch(/rolled out to/i);
     expect(caveat).toMatch(/unmeasurable, not zero/i);
     // …and it does NOT describe an audience, which is the half that would go stale.
     expect(caveat).not.toMatch(/moderator|dev.?tester|internal team|staff/i);
+    // …nor a rollout STATE: "still flag-limited … internal opens rather than public traffic"
+    // went false the day the run page widened, with nothing to tell anyone.
+    expect(caveat).not.toMatch(/still|internal opens|public traffic/i);
   });
 });
 

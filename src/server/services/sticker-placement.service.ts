@@ -20,6 +20,8 @@ import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import { onPlacementsTakenDown } from '~/server/events/points/hooks';
 import { resolvePlacementSpaceFor } from '~/server/services/placement-space.service';
 import { spendStickerUsesFor } from '~/server/services/sticker.service';
+import { findEventTreeByImage, placeOrnament } from '~/server/events/tree-farm/tree-farm.service';
+import { isOrnamentData } from '~/shared/utils/ornament';
 import {
   placementImageSelect,
   publishedPlacementImageWhere,
@@ -161,9 +163,10 @@ async function loadPlaceableSticker({
       owned: boolean;
       flags: number;
       imageNsfwLevel: number;
+      data: unknown;
     }[]
   >`
-    SELECT c.id, c."createdById",
+    SELECT c.id, c."createdById", c.data,
            EXISTS (
              SELECT 1 FROM "UserCosmetic" uc
              WHERE uc."cosmeticId" = c.id AND uc."userId" = ${placerId}
@@ -175,6 +178,7 @@ async function loadPlaceableSticker({
 
   if (!cosmetic) throw throwBadRequestError('placement: that sticker no longer exists');
   if (!cosmetic.owned) throw throwAuthorizationError('placement: you do not own that sticker');
+  if (isOrnamentData(cosmetic.data)) throw throwBadRequestError('placement: ornaments go on trees');
   if (isKeptOffRow(cosmetic)) throw throwBadRequestError(stickerPlacementRefusal(cosmetic.flags));
 
   return cosmetic;
@@ -207,6 +211,8 @@ export type CreateStickerPlacement = {
    * place under their name with nothing raising.
    */
   placerId: number;
+  /** From the session too. Event access lets moderators play a flagged event's preview. */
+  placerIsModerator?: boolean;
   imageId: number;
   data: Omit<StickerPlacementInput, 'cosmeticId'> & { cosmeticId: number };
   /** Movement over a video. Its pose at time zero replaces the one in `data`. */
@@ -266,12 +272,24 @@ const commentFrom = (data: { comment?: string | null }) => normalizeStickerComme
  */
 export async function createStickerPlacement({
   placerId,
+  placerIsModerator,
   imageId,
   data: requested,
   track,
   free = false,
   spendType,
 }: CreateStickerPlacement) {
+  // A tree takes ornaments by its own rule only; its post space is `off`, so the paths below would refuse it.
+  const tree = await findEventTreeByImage(imageId);
+  if (tree)
+    return placeOrnament({
+      placerId,
+      placerIsModerator,
+      imageId,
+      data: requested,
+      hasTrack: !!track,
+    });
+
   // `data` stays the pose every reader draws, so a moving sticker is drawn where it starts by
   // anything that does not know about tracks, and the size check below sees the real start.
   const data = track ? { ...requested, ...trackStartPose(track) } : requested;
@@ -402,7 +420,7 @@ export async function createStickerPlacement({
         message: 'could not unwind a placement whose escrow failed',
         placementId: placement.id,
         error: (settleError as Error).message,
-      }).catch(() => null)
+      })
     );
     throw error;
   }
@@ -527,7 +545,7 @@ async function discardFreePlacement(placementId: number) {
       message: 'could not discard a free placement whose use spend failed',
       placementId,
       error: (error as Error).message,
-    }).catch(() => null);
+    });
   }
 }
 
@@ -741,7 +759,7 @@ export async function getStickerPlacementDetail({
  * re-rating the image brings them back. Only flagged stickers cost an image
  * read, so a page with none makes no database call here.
  */
-async function keptOffPlacementIds(
+export async function keptOffPlacementIds(
   rows: { id: number; targetId: number; cosmeticId: number | null }[]
 ) {
   const cosmeticIds = [...new Set(rows.map((row) => row.cosmeticId).filter(isDefined))];
@@ -1158,6 +1176,7 @@ export async function actOnStickerPlacement({
     placementId,
     action: action === 'approve' ? 'approve' : keptOff ? 'declineUnshowableHost' : 'decline',
     actorId: userId,
+    payout: 'background',
   });
 
   return { settled };
@@ -1352,6 +1371,7 @@ export async function getPendingStickerPlacements({
       // kinds, so the caller needs it per row rather than per page.
       free: true,
       data: true,
+      track: true,
       createdAt: true,
       expiresAt: true,
       placer: { select: { id: true, username: true, image: true } },
@@ -1385,7 +1405,7 @@ export async function getPendingStickerPlacements({
   });
   const byId = new Map(images.map((image) => [image.id, image]));
 
-  const items = page.flatMap((row) => {
+  const items = page.flatMap(({ track, ...row }) => {
     const data = parseStickerPlacementData(row.data);
     if (!data) return [];
 
@@ -1393,6 +1413,7 @@ export async function getPendingStickerPlacements({
       {
         ...row,
         data,
+        moving: isPlayableTrack(track),
         // The image is the owner's own upload, so nothing is filtered out here.
         // Dropping the row would take the approve/decline with it and the escrow
         // would expire unanswered — withheld, not hidden.
@@ -1441,6 +1462,7 @@ export async function getMyStickerPlacements({
       // instead of reporting the zero its `amount` carries.
       free: true,
       data: true,
+      track: true,
       createdAt: true,
       expiresAt: true,
       owner: { select: { id: true, username: true, image: true } },
@@ -1462,7 +1484,7 @@ export async function getMyStickerPlacements({
     : [];
   const byId = new Map(images.map((image) => [image.id, image]));
 
-  return rows.flatMap((row) => {
+  return rows.flatMap(({ track, ...row }) => {
     const data = parseStickerPlacementData(row.data);
     if (!data) return [];
 
@@ -1470,6 +1492,7 @@ export async function getMyStickerPlacements({
       {
         ...row,
         data,
+        moving: isPlayableTrack(track),
         image: toQueueImage(byId.get(row.targetId), domainLevels, viewerLevels),
       },
     ];
@@ -1504,6 +1527,7 @@ export async function actOnStickerPlacements({
 }) {
   const failed: number[] = [];
   let settled = 0;
+  const startedAt = Date.now();
 
   for (const placementId of placementIds) {
     try {
@@ -1524,9 +1548,20 @@ export async function actOnStickerPlacements({
         placementId,
         action,
         error: (error as Error).message,
-      }).catch(() => null);
+      });
     }
   }
+
+  logToAxiom({
+    name: 'sticker-placement',
+    type: 'info',
+    message: 'owner action on placements',
+    action,
+    count: placementIds.length,
+    failed: failed.length,
+    payload: { settled },
+    durationMs: Date.now() - startedAt,
+  });
 
   return { considered: placementIds.length, settled, failed };
 }

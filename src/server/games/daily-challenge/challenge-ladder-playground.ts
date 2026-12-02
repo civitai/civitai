@@ -1,5 +1,4 @@
-import { Prisma } from '@prisma/client';
-import { dbRead } from '~/server/db/client';
+import { TRPCError } from '@trpc/server';
 import type { JudgingCategory } from '~/server/games/daily-challenge/daily-challenge-scoring';
 import {
   buildComparisonPrompt,
@@ -19,6 +18,7 @@ import {
   type BoutResult,
   type Seat,
 } from '~/server/games/daily-challenge/challenge-ladder';
+import { loadComparisonImages } from '~/server/games/daily-challenge/challenge-sendable-field';
 
 export type PlaygroundEntry = { imageId: number; userId: number; username: string };
 
@@ -63,7 +63,7 @@ export type PlaygroundLadderResult = {
  *
  * ⚠️ Not free. Every comparison is a real LLM call against a real model, and the Buzz is really
  * spent even though nothing records it against the challenge. `buzz` in the result is what this run
- * cost; treat it as a floor for the permissive route (see #3815).
+ * cost.
  */
 export async function runLadderDryRun(input: {
   challengeId: number;
@@ -79,9 +79,16 @@ export async function runLadderDryRun(input: {
   includePodium?: boolean;
 }): Promise<PlaygroundLadderResult> {
   const startedAt = Date.now();
-  const { entries } = input;
+  // Only images that may leave the site are sent to the comparison model; the rest sit out.
+  const images = await loadComparisonImages(input.entries.map((entry) => entry.imageId));
+  const entries = input.entries.filter((entry) => images.has(entry.imageId));
+  const withheld = input.entries.length - entries.length;
+  if (entries.length < 2)
+    throw new TRPCError({
+      code: 'PRECONDITION_FAILED',
+      message: `Only ${entries.length} of ${input.entries.length} entries may be sent to the comparison model; a ladder needs at least 2.`,
+    });
   const byImageId = new Map(entries.map((entry) => [entry.imageId, entry]));
-  const images = await loadImages(entries.map((entry) => entry.imageId));
 
   const systemPrompt = buildComparisonPrompt({
     theme: input.theme,
@@ -146,6 +153,10 @@ export async function runLadderDryRun(input: {
   // hidden. Measured on challenge 424 at topK=6: ranks 7-64 were never compared, and two of five
   // entries tied at 8.85 reached the re-inserted set on a Math.random() tiebreak.
   const warnings: string[] = [];
+  if (withheld > 0)
+    warnings.push(
+      `${withheld} of ${input.entries.length} entries may not be sent to the comparison model and were left out of this run.`
+    );
   if (unmeasured > 0) {
     warnings.push(
       `PARTIAL RANKING: topK=${topK} measured only the first ${measured} of ${inputOrder.length} entries. ` +
@@ -218,15 +229,4 @@ export async function runLadderDryRun(input: {
     reroutes,
     durationMs: Date.now() - startedAt,
   };
-}
-
-async function loadImages(imageIds: number[]): Promise<Map<number, ComparisonImage>> {
-  const unique = [...new Set(imageIds)];
-  if (!unique.length) return new Map();
-  const rows = await dbRead.$queryRaw<{ imageId: number; url: string; nsfwLevel: number }[]>`
-    SELECT id AS "imageId", url, "nsfwLevel"
-    FROM "Image"
-    WHERE id IN (${Prisma.join(unique)})
-  `;
-  return new Map(rows.map((row) => [row.imageId, row]));
 }

@@ -63,9 +63,9 @@ import {
  * cannot hide one.
  *
  * ── WHY THIS FILE LIVES HERE ────────────────────────────────────────────────
- * `no-lint-rules-script-drift` scans only `src/server/services/__tests__` for
- * only this `no-*.test.ts` name shape. A guard of this class parked beside the
- * module it protects is invisible to that ratchet and is not run by the fast
+ * `docs/dev/convention-guards.md` lists only `src/server/services/__tests__` guards
+ * of this `no-*.test.ts` name shape. A guard of this class parked beside the
+ * module it protects is missing from that list and is not run by the fast
  * `pnpm run test:lint-rules` selector — it would surface only in a full unit
  * suite, minutes later, in a file nobody was looking at.
  */
@@ -183,11 +183,13 @@ function walk(dir: string, out: string[] = []): string[] {
 
 const rel = (f: string) => path.relative(SRC, f).split(path.sep).join('/');
 const sourceFiles = walk(SRC);
+const corpus = sourceFiles.map((f) => ({
+  file: rel(f),
+  code: blankComments(readFileSync(f, 'utf8')),
+}));
 
 /** `<file, comment-blanked source>` for every file that names the claim at all. */
-const scanned = sourceFiles
-  .map((f) => ({ file: rel(f), code: blankComments(readFileSync(f, 'utf8')) }))
-  .filter((f) => f.code.includes(CLAIM));
+const scanned = corpus.filter((f) => f.code.includes(CLAIM));
 
 /**
  * Remove every ALLOWED occurrence from a file, preserving offsets, and return
@@ -235,8 +237,8 @@ function perCallBudgetSites(code: string): string[] {
   return sites;
 }
 
-const callSitesByFile = sourceFiles
-  .map((f) => ({ file: rel(f), sites: perCallBudgetSites(blankComments(readFileSync(f, 'utf8'))) }))
+const callSitesByFile = corpus
+  .map((f) => ({ file: f.file, sites: perCallBudgetSites(f.code) }))
   .filter((f) => f.sites.length > 0);
 
 describe('the instrument itself', () => {
@@ -364,11 +366,15 @@ describe('every submit gate is routed through one helper', () => {
     // (`blockTrainingRunCeiling`, `blockConfirmedStepCeiling`) grants anything. Both are
     // pinned to their owners in the tests below.
     //
-    // `kind:'workflow'` adds one fee-pricing site, its submit gate. Its estimate
-    // reads no budget: with no quote it shows no price.
-    expect(pricing).toHaveLength(3);
-    expect(feeFree).toHaveLength(4);
-    expect(sites).toHaveLength(7);
+    // `kind:'workflow'` adds one fee-pricing site, its submit gate.
+    //
+    // Two ESTIMATES read the budget too, to flag a price their submit is certain to
+    // refuse (`overBudget`): the pass-through step (fee-free) and `kind:'workflow'`
+    // (fee-pricing). They gate nothing; each must classify itself exactly as its
+    // submit twin's gate does, which the next test pins by name.
+    expect(pricing).toHaveLength(4);
+    expect(feeFree).toHaveLength(5);
+    expect(sites).toHaveLength(9);
   });
 
   it('the fee-pricing population agrees with the RESERVING fee call sites', () => {
@@ -496,8 +502,26 @@ describe('every submit gate is routed through one helper', () => {
     for (const { owner } of feePricingGates) {
       expect(owner, 'a pricesAuthorFee gate sits at module scope').not.toBe('<module scope>');
     }
+    // An ESTIMATE's budget read gates nothing and reserves nothing: it discloses whether
+    // its submit's gate would refuse the price (`overBudget`). So it is not a gate of the
+    // relationship below; it must instead carry the SAME classification as the gate of
+    // the submit it predicts, or it compares the price against a different number.
+    const estimateReads = feePricingGates.filter((g) => g.owner.startsWith('estimate'));
     expect(
-      feePricingGates
+      Object.fromEntries(estimateReads.map((g) => [g.owner, g.prices])),
+      'an estimate reads the budget that is not one of the two known over-budget flags'
+    ).toEqual({ estimateMultiStepWorkflow: true, estimatePassThroughStepWorkflow: false });
+    for (const read of estimateReads) {
+      const twin = `submit${read.owner.slice('estimate'.length)}`;
+      const twinGates = feePricingGates.filter((g) => g.owner === twin);
+      expect(twinGates, `${read.owner} has no submit twin named ${twin}`).toHaveLength(1);
+      expect(read.prices, `${read.owner} classifies its budget read unlike ${twin}'s gate`).toBe(
+        twinGates[0].prices
+      );
+    }
+    const gates = feePricingGates.filter((g) => !g.owner.startsWith('estimate'));
+    expect(
+      gates
         .filter((g) => g.prices)
         .map((g) => g.owner)
         .sort(),
@@ -509,7 +533,7 @@ describe('every submit gate is routed through one helper', () => {
     // red rather than silently leaving the true-set correct. None of these can
     // price a fee into the number it compares or shows.
     expect(
-      feePricingGates
+      gates
         .filter((g) => !g.prices)
         .map((g) => g.owner)
         .sort(),
@@ -563,8 +587,7 @@ describe('every submit gate is routed through one helper', () => {
     }
 
     // Every OTHER production file is free of them — the grants have no second reader.
-    const readers = sourceFiles
-      .map((f) => ({ file: rel(f), code: blankComments(readFileSync(f, 'utf8')) }))
+    const readers = corpus
       .filter((f) =>
         /blockTrainingRunCeiling\(|blockConfirmedStepCeiling\(|blockQuoteGrantRefusal\(/.test(
           f.code

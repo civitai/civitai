@@ -23,7 +23,6 @@ import {
   useComputedColorScheme,
 } from '@mantine/core';
 import { Menu, Popover, Tooltip } from '~/components/MantineOverlays';
-import { closeAllModals, openConfirmModal } from '@mantine/modals';
 import type { InferGetServerSidePropsType } from 'next';
 import type { MouseEvent } from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -40,8 +39,8 @@ import { CreatorCardSimple } from '~/components/CreatorCard/CreatorCardSimple';
 import { ChallengeNotifyToggle } from '~/components/Challenge/ChallengeNotifyToggle';
 import { UserAvatar } from '~/components/UserAvatar/UserAvatar';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { CONTEST_BANNED_MESSAGE } from '~/shared/constants/contest-ban.constants';
-import { useIsContestBanned } from '~/hooks/useIsContestBanned';
+import { PARTICIPATION_BANNED_MESSAGE } from '~/shared/constants/participation-ban.constants';
+import { useIsParticipationBanned } from '~/hooks/useIsParticipationBanned';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { formatDate } from '~/utils/date-helpers';
@@ -115,7 +114,7 @@ import type { ChallengeDetail } from '~/server/schema/challenge.schema';
 import { generationGraphPanel } from '~/store/generation-graph.store';
 import { generationFormStore } from '~/store/generation-form.store';
 import { trpc } from '~/utils/trpc';
-import ConfirmDialog from '~/components/Dialog/Common/ConfirmDialog';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import { showSuccessNotification, showErrorNotification } from '~/utils/notifications';
 import { ChallengeSubmitModal } from '~/components/Challenge/ChallengeSubmitModal';
@@ -258,10 +257,12 @@ const DEEP_LINK_TARGETS: Record<string, string[]> = {
   winners: ['winners', 'entries'],
 };
 
+const DELETE_OWN_CHALLENGE_DIALOG_ID = 'delete-own-challenge';
+
 function ChallengeDetailsPage({ id }: InferGetServerSidePropsType<typeof getServerSideProps>) {
   const { data: challenge, isLoading } = useQueryChallenge(id);
   const currentUser = useCurrentUser();
-  const isContestBanned = useIsContestBanned();
+  const isParticipationBanned = useIsParticipationBanned();
   const features = useFeatureFlags();
   const router = useRouter();
   const queryUtils = trpc.useUtils();
@@ -320,48 +321,42 @@ function ChallengeDetailsPage({ id }: InferGetServerSidePropsType<typeof getServ
 
   const handleEndAndPickWinners = () => {
     if (!challenge) return;
-    dialogStore.trigger({
-      component: ConfirmDialog,
-      props: {
-        title: 'End & Pick Winners',
-        message: (
-          <Stack gap="xs">
-            <Text>
-              Are you sure you want to end <strong>&ldquo;{challenge.title}&rdquo;</strong> and pick
-              winners now?
-            </Text>
-            <Text size="sm" c="dimmed">
-              This will close the collection, run the winner selection process, and award prizes.
-            </Text>
-          </Stack>
-        ),
-        labels: { cancel: 'Cancel', confirm: 'End & Pick Winners' },
-        onConfirm: () => endAndPickWinnersMutation.mutateAsync({ id }),
-      },
+    openConfirm({
+      title: 'End & Pick Winners',
+      message: (
+        <Stack gap="xs">
+          <Text>
+            Are you sure you want to end <strong>&ldquo;{challenge.title}&rdquo;</strong> and pick
+            winners now?
+          </Text>
+          <Text size="sm" c="dimmed">
+            This will close the collection, run the winner selection process, and award prizes.
+          </Text>
+        </Stack>
+      ),
+      labels: { cancel: 'Cancel', confirm: 'End & Pick Winners' },
+      onConfirm: () => endAndPickWinnersMutation.mutateAsync({ id }),
     });
   };
 
   const handleVoidChallenge = () => {
     if (!challenge) return;
-    dialogStore.trigger({
-      component: ConfirmDialog,
-      props: {
-        title: 'Void Challenge',
-        message: (
-          <Stack gap="xs">
-            <Text>
-              Are you sure you want to void <strong>&ldquo;{challenge.title}&rdquo;</strong>?
-            </Text>
-            <Text size="sm" c="dimmed">
-              This will cancel the challenge without picking winners. Users will keep their entry
-              prizes (if any were awarded).
-            </Text>
-          </Stack>
-        ),
-        labels: { cancel: 'Cancel', confirm: 'Void Challenge' },
-        confirmProps: { color: 'red' },
-        onConfirm: () => voidChallengeMutation.mutateAsync({ id }),
-      },
+    openConfirm({
+      title: 'Void Challenge',
+      message: (
+        <Stack gap="xs">
+          <Text>
+            Are you sure you want to void <strong>&ldquo;{challenge.title}&rdquo;</strong>?
+          </Text>
+          <Text size="sm" c="dimmed">
+            This will cancel the challenge without picking winners. Users will keep their entry
+            prizes (if any were awarded).
+          </Text>
+        </Stack>
+      ),
+      labels: { cancel: 'Cancel', confirm: 'Void Challenge' },
+      confirmProps: { color: 'red' },
+      onConfirm: () => voidChallengeMutation.mutateAsync({ id }),
     });
   };
 
@@ -373,71 +368,62 @@ function ChallengeDetailsPage({ id }: InferGetServerSidePropsType<typeof getServ
       challenge.status === ChallengeStatus.Active &&
       challenge.source === ChallengeSource.User &&
       challenge.buzzType === 'green';
-    dialogStore.trigger({
-      component: ConfirmDialog,
-      props: {
-        title: 'Rescan Content',
-        message: (
-          <Stack gap="xs">
-            <Text>
-              Re-run the content scan for <strong>&ldquo;{challenge.title}&rdquo;</strong>?
+    openConfirm({
+      title: 'Rescan Content',
+      message: (
+        <Stack gap="xs">
+          <Text>
+            Re-run the content scan for <strong>&ldquo;{challenge.title}&rdquo;</strong>?
+          </Text>
+          <Text size="sm" c="dimmed">
+            Resubmits the challenge text and re-queues the cover image, ignoring the previous
+            verdict. The challenge stays visible while the scan runs.
+          </Text>
+          {warnOnNsfw && (
+            <Text size="sm" c="yellow.6">
+              This challenge is live. If the rescan comes back NSFW, it will be cancelled and hidden
+              — entrants are refunded their prize-pool contribution and notified, and the
+              creator&apos;s escrowed prize is returned.
             </Text>
-            <Text size="sm" c="dimmed">
-              Resubmits the challenge text and re-queues the cover image, ignoring the previous
-              verdict. The challenge stays visible while the scan runs.
-            </Text>
-            {warnOnNsfw && (
-              <Text size="sm" c="yellow.6">
-                This challenge is live. If the rescan comes back NSFW, it will be cancelled and
-                hidden — entrants are refunded their prize-pool contribution and notified, and the
-                creator&apos;s escrowed prize is returned.
-              </Text>
-            )}
-          </Stack>
-        ),
-        labels: { cancel: 'Cancel', confirm: 'Rescan' },
-        onConfirm: () => rescanMutation.mutateAsync({ id }),
-      },
+          )}
+        </Stack>
+      ),
+      labels: { cancel: 'Cancel', confirm: 'Rescan' },
+      onConfirm: () => rescanMutation.mutateAsync({ id }),
     });
   };
 
   const handleRejudge = () => {
     if (!challenge) return;
-    dialogStore.trigger({
-      component: ConfirmDialog,
-      props: {
-        title: 'Re-judge Entries',
-        message: (
-          <Stack gap="xs">
-            <Text>
-              Have the judge review every judged entry in{' '}
-              <strong>&ldquo;{challenge.title}&rdquo;</strong> again?
-            </Text>
-            <Text size="sm" c="dimmed">
-              Deletes the judge&apos;s comments, reactions and scores on those entries and resets
-              the rankings. The review job then judges each entry again over its next runs (about
-              one judge call per entry, plus ranking comparisons), and entrants get new comments. An
-              entry whose review keeps failing is dropped after 3 attempts.
-            </Text>
-          </Stack>
-        ),
-        labels: { cancel: 'Cancel', confirm: 'Re-judge' },
-        confirmProps: { color: 'red' },
-        onConfirm: () => rejudgeMutation.mutateAsync({ id }),
-      },
+    openConfirm({
+      title: 'Re-judge Entries',
+      message: (
+        <Stack gap="xs">
+          <Text>
+            Have the judge review every judged entry in{' '}
+            <strong>&ldquo;{challenge.title}&rdquo;</strong> again?
+          </Text>
+          <Text size="sm" c="dimmed">
+            Deletes the judge&apos;s comments, reactions and scores on those entries and resets the
+            rankings. The review job then judges each entry again over its next runs (about one
+            judge call per entry, plus ranking comparisons), and entrants get new comments. An entry
+            whose review keeps failing is dropped after 3 attempts.
+          </Text>
+        </Stack>
+      ),
+      labels: { cancel: 'Cancel', confirm: 'Re-judge' },
+      confirmProps: { color: 'red' },
+      onConfirm: () => rejudgeMutation.mutateAsync({ id }),
     });
   };
 
   const handleDelete = () => {
-    dialogStore.trigger({
-      component: ConfirmDialog,
-      props: {
-        title: 'Delete Challenge',
-        message: <Text>Are you sure you want to delete this challenge?</Text>,
-        labels: { cancel: 'Cancel', confirm: 'Delete' },
-        confirmProps: { color: 'red' },
-        onConfirm: () => deleteMutation.mutateAsync({ id }),
-      },
+    openConfirm({
+      title: 'Delete Challenge',
+      message: <Text>Are you sure you want to delete this challenge?</Text>,
+      labels: { cancel: 'Cancel', confirm: 'Delete' },
+      confirmProps: { color: 'red' },
+      onConfirm: () => deleteMutation.mutateAsync({ id }),
     });
   };
 
@@ -465,7 +451,7 @@ function ChallengeDetailsPage({ id }: InferGetServerSidePropsType<typeof getServ
       challenge.status === ChallengeStatus.Active &&
       !!challenge.collectionId &&
       !currentUser?.muted &&
-      !isContestBanned;
+      !isParticipationBanned;
     if (wantsSubmit && canSubmit && challenge.collectionId)
       dialogStore.trigger({
         component: ChallengeSubmitModal,
@@ -473,7 +459,7 @@ function ChallengeDetailsPage({ id }: InferGetServerSidePropsType<typeof getServ
       });
 
     return abortScroll;
-  }, [challenge, router, currentUser?.muted, isContestBanned]);
+  }, [challenge, router, currentUser?.muted, isParticipationBanned]);
 
   if (isLoading) return <PageLoader />;
   if (!challenge) return <NotFound />;
@@ -493,13 +479,13 @@ function ChallengeDetailsPage({ id }: InferGetServerSidePropsType<typeof getServ
     features.userChallenges && isOwner && !currentUser?.isModerator && (isScheduled || isCancelled);
 
   const handleOwnerDelete = () => {
-    openConfirmModal({
+    openConfirm({
+      id: DELETE_OWN_CHALLENGE_DIALOG_ID,
       title: 'Delete challenge',
       // A Cancelled challenge was already refunded by the void, so don't promise another refund.
-      children: isCancelled
+      message: isCancelled
         ? 'Delete this cancelled challenge? This cannot be undone.'
         : 'Delete this challenge? Your escrowed prize Buzz will be refunded. This cannot be undone.',
-      centered: true,
       closeOnConfirm: false,
       labels: { cancel: 'No, keep it', confirm: 'Delete challenge' },
       confirmProps: { color: 'red' },
@@ -508,7 +494,7 @@ function ChallengeDetailsPage({ id }: InferGetServerSidePropsType<typeof getServ
         deletingOwnRef.current = true;
         try {
           await deleteOwnChallenge(challenge.id);
-          closeAllModals();
+          dialogStore.closeById(DELETE_OWN_CHALLENGE_DIALOG_ID);
           await router.push('/challenges');
         } catch {
           // notification surfaced by the mutation
@@ -1932,8 +1918,8 @@ function SubmitEntryButton({
   size?: MantineSize;
   fullWidth?: boolean;
 }) {
-  const isContestBanned = useIsContestBanned();
-  const blocked = isOwner || isContestBanned;
+  const isParticipationBanned = useIsParticipationBanned();
+  const blocked = isOwner || isParticipationBanned;
   const button = (
     <Button
       // `data-disabled` instead of `disabled` so the tooltip still receives hover events.
@@ -1953,7 +1939,9 @@ function SubmitEntryButton({
   if (blocked)
     return (
       <Tooltip
-        label={isOwner ? "You can't submit entries to your own challenge" : CONTEST_BANNED_MESSAGE}
+        label={
+          isOwner ? "You can't submit entries to your own challenge" : PARTICIPATION_BANNED_MESSAGE
+        }
         withArrow
       >
         {button}

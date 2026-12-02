@@ -36,6 +36,7 @@ import type {
 } from '~/shared/utils/prisma/enums';
 import { createLogger } from '~/utils/logging';
 import { getServerAuthSession } from '~/server/auth/get-server-auth-session';
+import type { SessionScope } from '~/server/auth/session-scope';
 import type { ChatAuditRow } from '~/server/common/chat-audit.constants';
 import { CHAT_AUDIT_FLAG } from '~/server/common/chat-audit.constants';
 import type { EntityChangeRow } from '~/server/common/entity-change.constants';
@@ -352,8 +353,9 @@ export const ActionType = [
 ] as const;
 
 // Written without ip and userAgent, whoever calls: `actions` has no TTL, and these feed per-user
-// experiment readouts that need only the user id.
-const ACTOR_META_FREE_ACTION_TYPES: ReadonlySet<ActionType> = new Set([
+// experiment readouts that need only the user id. Exported for the beacon-go copy's pin
+// (src/server/beacon/__tests__/beacon-go-track-batch-vectors.test.ts).
+export const ACTOR_META_FREE_ACTION_TYPES: ReadonlySet<ActionType> = new Set([
   'Experiment_Exposure',
   'HatTurf_Action',
   // Store funnel rows (impressions are high-volume) need only the user id. NOT `App_Open` /
@@ -388,6 +390,16 @@ export async function trackWebhookEvent(type: string, payload: string) {
   } catch (error: any) {
     console.error(`Failed to track ${type} webhook to ClickHouse:`, error.message);
   }
+}
+
+/**
+ * Whether `Tracker.send` dispatches at all: a tracker is configured, and a local origin has opted in
+ * (a tunnel on loopback can hide a real one). The one statement of that precondition — the beacon-go
+ * shadow sampler reads it too, since a request whose rows are never sent has nothing to compare.
+ */
+export function trackerSends(): boolean {
+  if (!env.CLICKHOUSE_TRACKER_URL) return false;
+  return outwardTrafficAllowed(env.NEXT_PUBLIC_CIVITAI_LINK, env.NEXT_PUBLIC_LOCAL_TRACKER_ENABLED);
 }
 
 export class Tracker {
@@ -441,12 +453,14 @@ export class Tracker {
   private async fetchSession() {
     if (this.req && this.res) {
       try {
-        await getServerAuthSession({ req: this.req, res: this.res }).then((session) => {
-          this.session = session;
-          this.sessionResolved = true;
-          this.actor.userId = session?.user?.id ?? this.actor.userId;
-          return session;
-        });
+        await getServerAuthSession({ req: this.req, res: this.res, scope: 'defer' }).then(
+          (session) => {
+            this.session = session;
+            this.sessionResolved = true;
+            this.actor.userId = session?.user?.id ?? this.actor.userId;
+            return session;
+          }
+        );
       } catch (e) {
         const error = e as Error;
         logToAxiom(
@@ -463,10 +477,16 @@ export class Tracker {
     }
   }
 
+  /** True once the session is known (looked up or passed in), signed out included; false after a failed lookup. */
+  public get isSessionResolved() {
+    return this.sessionResolved;
+  }
+
   // The request's session, resolved once and shared with every track() call on this Tracker.
-  public async getSession() {
+  public async getSession(scope?: SessionScope) {
     await this.resolveSession();
-    return this.session;
+    if (scope === undefined || !this.session || !this.req || !this.res) return this.session;
+    return getServerAuthSession({ req: this.req, res: this.res, scope });
   }
 
   constructor(
@@ -511,6 +531,14 @@ export class Tracker {
     }
   }
 
+  /**
+   * Called with every row `send` dispatches, as it is about to be POSTed, and every row `sendMany`
+   * inserts, as it is about to be inserted. Set only by the beacon-go
+   * shadow sampler on a sampled beacon request (`~/server/beacon/beacon-go-shadow`), so the rows Node
+   * wrote can be compared with beacon-go's. Must not throw; the sampler's capture never does.
+   */
+  public onSend?: (table: string, row: object) => void;
+
   private async send(
     table: string,
     data: object | ((args: { session: Session | null; actor: TrackRequest }) => object),
@@ -521,14 +549,12 @@ export class Tracker {
     // same channel rather than raised. `awaitDelivery` callers must still not
     // read it as delivered: `send` returns false, `updateEntityMetric` passes
     // that on, and the row stays queued instead of being stamped counted.
-    if (!env.CLICKHOUSE_TRACKER_URL) return false;
-    // A local origin never reaches a tracker unless opted in: a tunnel on loopback can hide a real one.
-    if (!outwardTrafficAllowed(env.NEXT_PUBLIC_CIVITAI_LINK, env.NEXT_PUBLIC_LOCAL_TRACKER_ENABLED))
-      return false;
+    if (!trackerSends()) return false;
     await this.resolveSession();
 
     const body =
       typeof data === 'function' ? data({ session: this.session, actor: this.actor }) : data;
+    this.onSend?.(table, body);
     const url = `${env.CLICKHOUSE_TRACKER_URL}/track/${table}`;
 
     // Fire-and-forget at the call site, but the inner attempt loop checks
@@ -599,7 +625,7 @@ export class Tracker {
               message: `Tracker returned ${res.status}`,
             },
             'clickhouse'
-          ).catch(() => undefined);
+          );
           failure = new Error(`tracker: ${table} rejected with ${res.status}`);
           break;
         }
@@ -622,7 +648,7 @@ export class Tracker {
             message: `Tracker returned ${res.status} after ${attempt} attempts`,
           },
           'clickhouse'
-        ).catch(() => undefined);
+        );
       } catch (e) {
         const error = e as Error;
         failure = error;
@@ -639,7 +665,7 @@ export class Tracker {
             cause: error.cause,
           },
           'clickhouse'
-        ).catch(() => undefined);
+        );
       }
     }
 
@@ -654,6 +680,8 @@ export class Tracker {
     await this.resolveSession();
     const values =
       typeof data === 'function' ? data({ session: this.session, actor: this.actor }) : data;
+    // The beacon-go shadow sampler compares these rows too (Tracker.impressions), one by one.
+    if (this.onSend) for (const row of values) this.onSend(table, row);
 
     try {
       await clickhouse.insert({
@@ -673,7 +701,7 @@ export class Tracker {
           cause: error.cause,
         },
         'clickhouse'
-      ).catch();
+      );
     }
   }
 
@@ -1197,6 +1225,15 @@ export class Tracker {
     return this.track(
       'collectionAiReviewEvents',
       { ...values, applied: values.applied ? 1 : 0, createdAt: new Date() },
+      { skipActorMeta: true }
+    );
+  }
+
+  public collectionAiReviewMany(rows: Parameters<Tracker['collectionAiReview']>[0][]) {
+    const createdAt = new Date();
+    return this.trackMany(
+      'collectionAiReviewEvents',
+      rows.map((values) => ({ ...values, applied: values.applied ? 1 : 0, createdAt })),
       { skipActorMeta: true }
     );
   }

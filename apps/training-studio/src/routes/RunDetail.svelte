@@ -11,8 +11,11 @@
     navigate,
     portalProps,
     publishUrl,
+    publishVersionUrl,
   } from '$lib/host';
   import { loraBlobAir } from '$lib/train-core';
+  import { etaRangeLabel, trainingEtaRange } from '$lib/eta';
+  import { UNPUBLISHED_EPOCH_RATING_NOTE } from '$lib/nsfw-rating';
   import { publishShareChoice } from '$lib/publish-url-core';
   import { debouncedQuote } from '$lib/debounced-quote.svelte';
   import { locationHref } from '$lib/actions/locationHref';
@@ -35,17 +38,21 @@
     IconBoltFilled,
     IconSparkles,
     IconUpload,
+    IconVersions,
     IconExternalLink,
   } from '@tabler/icons-svelte';
   import { Input } from '@civitai/ui/components/ui/input/index.js';
   import { ToggleGroup, ToggleGroupItem } from '@civitai/ui/components/ui/toggle-group/index.js';
   import { Toggle } from '@civitai/ui/components/ui/toggle/index.js';
+  import TrainingQueueStatus from '$lib/components/TrainingQueueStatus.svelte';
   import TrainingTrace from '$lib/components/TrainingTrace.svelte';
   import LossGraph from '$lib/components/LossGraph.svelte';
   import RunLog from '$lib/components/RunLog.svelte';
   import BlueFirstNote from '$lib/components/BlueFirstNote.svelte';
+  import RatingBadge from '$lib/components/RatingBadge.svelte';
   import RunStateBadge from '$lib/components/RunStateBadge.svelte';
   import ReviewStatusPanel from '$lib/components/ReviewStatusPanel.svelte';
+  import HelpTip from '$lib/components/HelpTip.svelte';
   import SampleImage from '$lib/components/SampleImage.svelte';
   import SampleViewer from '$lib/components/SampleViewer.svelte';
   import {
@@ -61,14 +68,14 @@
   import { mediaCount } from '$lib/data/trainingModels';
   import { directDatasetUrl, handoffReuse, isPairDataset, toReuseItems } from '$lib/reuse';
   import { extOfAir } from '$lib/media';
-  import { buildDatasetZip, saveBlob } from '$lib/dataset-zip';
+  import { buildDatasetZip, runZipTrigger, saveBlob } from '$lib/dataset-zip';
+  import { plural } from './trainingFlow';
   import { slugify } from '$lib/slug';
   import { RETENTION_DAYS, type EpochArchive } from '$lib/orchestrator-core';
   import { nonBlueSpend } from '$lib/buzz-balance.svelte';
-  import { MatureAckRequiredError, matureAckKey, matureAckMissing } from '$lib/mature-charge';
+  import { MatureRepriceError } from '$lib/mature-charge';
   import { Checkbox } from '@civitai/ui/components/ui/checkbox/index.js';
   import { buzzMode } from '$lib/buzz-mode.svelte';
-  import * as Tooltip from '@civitai/ui/components/ui/tooltip/index.js';
   import * as Popover from '@civitai/ui/components/ui/popover/index.js';
 
   let {
@@ -259,6 +266,7 @@
   // revoked on unmount. A failed fetch clears its slot so the next poll retries it.
   const datasetObjectUrls = new Map<string, string>();
   let datasetSrcs = $state<Record<string, string>>({});
+  let datasetRatings = $state<Record<string, string>>({});
   let destroyed = false;
   $effect(() => {
     if (!browser) return;
@@ -269,11 +277,12 @@
       datasetObjectUrls.set(air, '');
       backend()
         .datasetBlob(air, workflowId)
-        .then((blob) => {
+        .then(({ blob, nsfwLevel }) => {
           if (destroyed) return;
           const url = URL.createObjectURL(blob);
           datasetObjectUrls.set(air, url);
           datasetSrcs = { ...datasetSrcs, [air]: url };
+          if (nsfwLevel) datasetRatings = { ...datasetRatings, [air]: nsfwLevel };
         })
         .catch(() => {
           datasetObjectUrls.delete(air);
@@ -297,7 +306,7 @@
   }
   async function fetchDatasetBlob(air: string): Promise<Blob> {
     const direct = directDatasetUrl(air);
-    if (!direct) return backend().datasetBlob(air, d.workflowId);
+    if (!direct) return (await backend().datasetBlob(air, d.workflowId)).blob;
     const res = await fetch(direct);
     if (!res.ok) throw new Error(String(res.status));
     return res.blob();
@@ -314,20 +323,23 @@
     downloadError = '';
     try {
       const pad = Math.max(2, String(d.dataset.length).length);
-      const { blob } = await buildDatasetZip(
+      const { blob, failed } = await buildDatasetZip(
         d.dataset.map((item, i) => ({
           // An edit run keeps its control_1/ + main/ layout, which the edit Data step imports as pairs.
           base: item.path?.replace(/\.[^./]+$/, '') ?? String(i + 1).padStart(pad, '0'),
           ext: (item.path && extOfAir(item.path)) || airExt(item.air),
           caption: item.caption,
           load: () => fetchDatasetBlob(item.air),
-        }))
+        })),
+        runZipTrigger(d.settings.training)
       );
       if (!blob) {
         downloadError = "Couldn't fetch the dataset images — nothing to download.";
         return;
       }
       saveBlob(blob, `${slugify(d.name, 'dataset')}-dataset.zip`);
+      if (failed > 0)
+        downloadError = `${plural(failed, 'file')} couldn't be fetched — left out of the zip.`;
     } finally {
       downloading = false;
     }
@@ -482,7 +494,7 @@
         quoteError = '';
         return {
           cost: q.cost,
-          eta: q.steps ? Math.max(1, Math.round((q.steps / 2000) * 18)) : null,
+          eta: q.steps ? etaRangeLabel([trainingEtaRange(d.engine ?? '', d.ecosystem ?? '', q.steps)]) : null,
           matureCount: q.matureCount ?? 0,
         };
       } catch (err) {
@@ -493,9 +505,7 @@
   );
   const quote = $derived(continueQuoteState.value ?? null);
 
-  // A mature dataset's continuation is charged in Yellow (beyond a member's Blue) only once the user
-  // ticks this; the server refuses the submit without it. Changing the price or epochs un-ticks it.
-  // The submit's own check can find mature images the quote's missed; its refusal sets this.
+  // The submit's own rating can find mature images the quote missed; its refusal raises this.
   let refusedFurther = $state<{ run: string; count: number } | null>(null);
   const furtherMature = $derived(
     Math.max(
@@ -505,23 +515,13 @@
   );
   const furtherSpend = $derived(
     quote?.cost != null
-      ? nonBlueSpend(quote.cost, buzzMode.value, {
-          mature: furtherMature > 0,
-          member: hostConfig().isPaidMember === true,
-        })
+      ? nonBlueSpend(quote.cost, buzzMode.value, { mature: furtherMature > 0 })
       : null
   );
-  // The run id is in the key so a tick never carries over to another run with the same price.
-  const furtherAckKey = $derived.by(() => {
-    const key = matureAckKey(quote?.cost, furtherSpend?.amount, furtherMature);
-    return key && `${workflowIdKey}:${key}`;
-  });
-  let furtherAckedFor = $state<string | null>(null);
-  const furtherAckMissing = $derived(matureAckMissing(furtherAckedFor, furtherAckKey));
 
   async function doTrainFurther() {
     // Never submit without a shown price — the confirm cost the user sees must be the one that gets charged.
-    if (!publishTarget || continuing || quote?.cost == null || furtherAckMissing) return;
+    if (!publishTarget || continuing || quote?.cost == null) return;
     continuing = true;
     continueError = '';
     try {
@@ -530,13 +530,12 @@
         publishTarget.number,
         Number(furtherEpochs) || 5,
         buzzMode.currencies,
-        furtherAckKey !== null
+        furtherMature
       );
       await navigate({ view: 'run', workflowId: id });
     } catch (err) {
       continueError = err instanceof Error ? err.message : 'Could not start training';
-      if (err instanceof MatureAckRequiredError)
-        refusedFurther = { run: workflowIdKey, count: err.matureCount };
+      if (err instanceof MatureRepriceError) refusedFurther = { run: workflowIdKey, count: err.matureCount };
       else confirming = false;
     } finally {
       continuing = false;
@@ -554,16 +553,23 @@
   let ownRights = $state(false);
   let shareDataset = $state(false);
   let shareTouched = $state(false);
+  const publishRequest = $derived(
+    publishEpoch
+      ? {
+          workflowId: d.workflowId,
+          epoch: publishEpoch.number,
+          ...publishShareChoice(shareTouched, ownRights, shareDataset),
+        }
+      : null
+  );
   const publishLink = $derived.by(() => {
     const toUrl = publishUrl();
-    if (!toUrl || !publishEpoch) return null;
-    return hostLink(
-      toUrl({
-        workflowId: d.workflowId,
-        epoch: publishEpoch.number,
-        ...publishShareChoice(shareTouched, ownRights, shareDataset),
-      })
-    );
+    return toUrl && publishRequest ? hostLink(toUrl(publishRequest)) : null;
+  });
+  // The main app asks which of the owner's models the run goes on.
+  const publishVersionLink = $derived.by(() => {
+    const toUrl = publishVersionUrl();
+    return toUrl && publishRequest ? hostLink(toUrl(publishRequest)) : null;
   });
   const dataPolicyUrl = $derived(hostConfig().dataPolicyUrl);
   function setOwnRights(next: boolean) {
@@ -580,17 +586,18 @@
   const modelLink = $derived.by(() => {
     const toUrl = modelPageUrl();
     if (!toUrl || d.modelId == null) return null;
-    return hostLink(toUrl({ modelId: d.modelId }));
+    return hostLink(toUrl({ modelId: d.modelId, modelVersionId: d.modelVersionId }));
   });
   // The run keeps its modelId after the owner deletes the model, so ask once per id (a primitive,
   // so the training poll's fresh `d` doesn't re-ask), and only when there's a link to drop. Never
   // settles on the server: SSR and hydration both render the pending branch.
   const runModelId = $derived(modelLink ? d.modelId : undefined);
+  const runModelVersionId = $derived(modelLink ? d.modelVersionId : undefined);
   const modelLive = $derived(
     runModelId == null
       ? null
       : browser
-        ? backend().modelLive(runModelId)
+        ? backend().modelLive(runModelId, runModelVersionId)
         : new Promise<boolean>(() => {})
   );
 
@@ -624,7 +631,6 @@
     archiveError = '';
     archiveParts = [];
     showLineage = false;
-    furtherAckedFor = null;
     ownRights = false;
     shareDataset = false;
     shareTouched = false;
@@ -661,6 +667,7 @@
       </Popover.Trigger>
       <Popover.Content class="max-w-[260px] text-xs" portalProps={portalProps()}>
         Generating with unpublished training results requires a Civitai membership.
+        {UNPUBLISHED_EPOCH_RATING_NOTE}
         {#if pricing}
           <a {...hostLink(pricing)} class="font-semibold text-primary hover:underline">View plans</a>
         {/if}
@@ -736,7 +743,7 @@
         {/if}
       </div>
       <!-- Below sm the badge sits above the title so the name gets the full row. -->
-      <RunStateBadge state={d.state} class="max-sm:order-first" />
+      <RunStateBadge state={d.state} waiting={d.waiting} class="max-sm:order-first" />
     </div>
 
     <dl class="mt-4 flex flex-wrap gap-x-8 gap-y-2 border-t border-dark-4 pt-4 font-mono text-xs">
@@ -760,14 +767,10 @@
         <div class="flex items-center gap-1.5">
           <dt class="text-dark-2">Expires</dt>
           <dd class="m-0 {expiresSoon ? 'text-buzz' : 'text-dark-0'}">
-            <Tooltip.Provider>
-              <Tooltip.Root>
-                <Tooltip.Trigger class="cursor-default">{expiresLabel}</Tooltip.Trigger>
-                <Tooltip.Content class="max-w-[240px] text-xs" portalProps={portalProps()}>
-                  Download or publish anything you want to keep.
-                </Tooltip.Content>
-              </Tooltip.Root>
-            </Tooltip.Provider>
+            <HelpTip class="cursor-default">
+              {expiresLabel}
+              {#snippet content()}Download or publish anything you want to keep.{/snippet}
+            </HelpTip>
           </dd>
         </div>
       {/if}
@@ -831,7 +834,7 @@
     </div>
   </header>
 
-  {#if d.state === 'training'}
+  {#if d.state === 'training' && !d.queue}
     <div class="rounded-xl border border-dark-4 bg-dark-6 p-4">
       <div class="mb-2 flex items-center justify-between text-sm">
         <span class="flex items-center gap-2 font-semibold text-dark-0">
@@ -854,11 +857,18 @@
     </div>
   {/if}
 
-  {#if d.state === 'training' && d.liveTraceUrl}
+  {#if d.state === 'training' && d.queue}
+    <TrainingQueueStatus queue={d.queue} />
+  {:else if d.state === 'training' && d.liveTraceUrl}
     <!-- Key on the run, not the epoch: the panel persists across epoch switches (holding its last view) but
          resets cleanly when navigating to a different training. -->
     {#key d.workflowId}
-      <TrainingTrace traceUrl={d.liveTraceUrl} plannedEpochs={d.plannedEpochs ?? null} {currentEpoch} />
+      <TrainingTrace
+        traceUrl={d.liveTraceUrl}
+        plannedEpochs={d.plannedEpochs ?? null}
+        {currentEpoch}
+        startedAt={d.startedAt ?? null}
+      />
     {/key}
   {/if}
 
@@ -905,7 +915,7 @@
       {#if d.state === 'training'}
         <div class="flex items-center justify-center gap-2 text-sm font-medium text-primary">
           <span class="h-2.5 w-2.5 animate-pulse rounded-full bg-primary"></span>
-          Training in progress
+          {d.queue ? 'Waiting to start' : 'Training in progress'}
         </div>
         <p class="mx-auto mt-2 max-w-md text-sm text-dark-2">
           {#if d.plannedEpochs}0 of {d.plannedEpochs} checkpoints so far — {/if}sample images and
@@ -1061,25 +1071,22 @@
           <div class="flex items-baseline gap-2">
             <h2 class="m-0 text-lg font-semibold text-white">Epoch {featured.number}</h2>
             {#if featured === recommended}
-              <Tooltip.Provider>
-                <Tooltip.Root>
-                  <Tooltip.Trigger
-                    class="cursor-default rounded bg-buzz/15 px-2 py-0.5 text-xs font-semibold text-buzz"
-                  >
-                    <IconStarFilled size={10} class="mr-0.5 inline" />Recommended
-                  </Tooltip.Trigger>
-                  <Tooltip.Content class="max-w-[280px] text-xs" portalProps={portalProps()}>
-                    This epoch has had the most training time applied to it and, in most cases, is
-                    the best choice. Models made with smaller datasets may overbake at high training
-                    time, so a lower epoch can be better.
-                  </Tooltip.Content>
-                </Tooltip.Root>
-              </Tooltip.Provider>
+              <HelpTip
+                class="cursor-default rounded bg-buzz/15 px-2 py-0.5 text-xs font-semibold text-buzz"
+                contentClass="max-w-[280px] text-xs"
+              >
+                <IconStarFilled size={10} class="mr-0.5 inline" />Recommended
+                {#snippet content()}
+                  This epoch has had the most training time applied to it and, in most cases, is
+                  the best choice. Models made with smaller datasets may overbake at high training
+                  time, so a lower epoch can be better.
+                {/snippet}
+              </HelpTip>
             {/if}
           </div>
           {#if featured.modelUrl}
             {@const gen = epochGenerateLink(featured)}
-            <div class="flex flex-wrap items-center gap-2 sm:ml-auto">
+            <div class="flex flex-wrap items-center gap-2 sm:ml-auto sm:justify-end">
               {#if gen}
                 {@render epochGenerate(
                   gen,
@@ -1095,6 +1102,11 @@
               >
 <IconDownload size={14} stroke={2} class="mr-1 inline" />Download weights
               </a>
+              {#if gen}
+                <p class="m-0 basis-full text-xs text-dark-2 sm:text-right">
+                  {UNPUBLISHED_EPOCH_RATING_NOTE}
+                </p>
+              {/if}
             </div>
           {:else}
             <span
@@ -1163,6 +1175,11 @@
               pick one to preview and download
             </span>
           </h3>
+          <!-- The featured epoch states the limit next to its Generate; when it has no weights, a card's
+               Generate is the only one on the page and a tooltip never shows on touch. -->
+          {#if !(featured?.modelUrl && epochGenerateLink(featured)) && newestFirst.some((e) => epochGenerateLink(e))}
+            <p class="-mt-1 mb-3 text-xs text-dark-2">{UNPUBLISHED_EPOCH_RATING_NOTE}</p>
+          {/if}
           <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {#each newestFirst as epoch (epoch.id)}
               {@const isSelected = epoch === featured}
@@ -1216,7 +1233,7 @@
                       'inline-flex items-center gap-1 rounded px-1.5 py-1 text-xs font-medium text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
                       'inline-flex items-center gap-1 rounded px-1.5 py-1 text-xs font-medium',
                       12,
-                      `Generate with epoch ${epoch.number}`
+                      `Generate with epoch ${epoch.number}. ${UNPUBLISHED_EPOCH_RATING_NOTE}`
                     )}
                   </span>
                 {/if}
@@ -1256,7 +1273,7 @@
               {#if confirming}
                 <Button
                   onclick={doTrainFurther}
-                  disabled={continuing || quote?.cost == null || furtherAckMissing}
+                  disabled={continuing || quote?.cost == null}
                 >
                   {#if continuing}Starting…{:else}Confirm{#if quote?.cost != null}
                       <span class="ml-1 inline-flex items-center"
@@ -1278,7 +1295,7 @@
                 {@const spend = furtherSpend}
                 Costs <span class="text-buzz"
                   ><IconBoltFilled size={10} stroke={2} class="mb-px inline" />{quote.cost.toLocaleString()}</span
-                >{#if quote.eta} · ~{quote.eta} min{/if} · spends Buzz on confirm{#if spend}
+                >{#if quote.eta} · {quote.eta}{/if} · spends Buzz on confirm{#if spend}
                   · <span class="text-buzz"
                     >{spend.amount.toLocaleString()}
                     {spend.uncertain ? 'may come' : ''} from {spend.currency === 'green'
@@ -1291,34 +1308,12 @@
                 pricing…
               {/if}
             </div>
-            {#if furtherAckKey}
-              <div
-                class="flex max-w-sm items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-xs leading-snug text-dark-1"
-              >
-                <Checkbox
-                  id="ack-further-mature"
-                  bind:checked={
-                    () => furtherAckedFor === furtherAckKey,
-                    (v) => (furtherAckedFor = v ? furtherAckKey : null)
-                  }
-                  class="mt-0.5 shrink-0"
-                />
-                <label for="ack-further-mature" class="cursor-pointer">
-                  {furtherMature}
-                  {furtherMature === 1 ? 'image in this dataset is' : 'images in this dataset are'} rated
-                  <strong>mature</strong>.
-                  {#if furtherSpend}
-                    I understand {furtherSpend.uncertain ? 'up to ' : ''}<strong
-                      >{furtherSpend.amount.toLocaleString()} Yellow Buzz</strong
-                    > will be charged.
-                  {:else if buzzMode.blueFirst}
-                    I understand anything beyond my <span class="text-blue-400">Blue</span> Buzz is
-                    charged in <span class="text-yellow-400">Yellow</span> Buzz.
-                  {:else}
-                    I understand it is charged in <span class="text-yellow-400">Yellow</span> Buzz.
-                  {/if}
-                </label>
-              </div>
+            {#if furtherMature > 0 && hostConfig().isPaidMember !== true && buzzMode.blueFirst}
+              <p class="max-w-sm text-xs leading-snug text-dark-2">
+                Without a membership, mature sample images from runs paid with
+                <span class="text-blue-400">Blue</span> Buzz are blurred. Turn off Spend Blue first to
+                pay in <span class="text-yellow-400">Yellow</span> and see them.
+              </p>
             {/if}
           </div>
         </div>
@@ -1369,6 +1364,11 @@
             <Button size="sm" {...publishLink}>
               <IconUpload size={14} stroke={2} />Publish a model page
             </Button>
+            {#if publishVersionLink && !link}
+              <Button size="sm" variant="outline" {...publishVersionLink}>
+                <IconVersions size={14} stroke={2} />Add as a new version
+              </Button>
+            {/if}
             {#if link}
               <Button size="sm" variant="outline" {...link}>
                 <IconExternalLink size={14} stroke={2} />View draft
@@ -1382,6 +1382,8 @@
                 Creates a draft model page on Civitai from epoch {publishEpoch.number}{publishEpoch ===
                 recommended
                   ? ' (recommended)'
+                  : ''}{publishVersionLink
+                  ? ', or a draft version on one of your existing models'
                   : ''} — you review, finish, and publish it there. Nothing goes public until you do.
               </p>
             {/if}
@@ -1464,15 +1466,18 @@
         {#each d.dataset as item, i (item.air + i)}
           {@const src = datasetSrc(item.air)}
           <figure class="m-0 flex flex-col gap-1">
-            {#if src}
-              <img
-                src={src}
-                alt={item.caption || `dataset image ${i + 1}`}
-                class="aspect-square w-full rounded bg-dark-7 object-cover ring-1 ring-inset ring-dark-4/60"
-              />
-            {:else}
-              <div class="aspect-square w-full rounded bg-dark-7 ring-1 ring-inset ring-dark-4/60"></div>
-            {/if}
+            <div class="relative">
+              {#if src}
+                <img
+                  src={src}
+                  alt={item.caption || `dataset image ${i + 1}`}
+                  class="aspect-square w-full rounded bg-dark-7 object-cover ring-1 ring-inset ring-dark-4/60"
+                />
+              {:else}
+                <div class="aspect-square w-full rounded bg-dark-7 ring-1 ring-inset ring-dark-4/60"></div>
+              {/if}
+              <RatingBadge level={datasetRatings[item.air]} class="absolute bottom-1.5 left-1.5" />
+            </div>
             {#if item.caption}
               <figcaption
                 class="line-clamp-2 font-mono text-xs leading-snug text-dark-2"

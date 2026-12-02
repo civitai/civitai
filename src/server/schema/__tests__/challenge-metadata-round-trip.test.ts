@@ -41,6 +41,9 @@ describe('parseChallengeMetadata round-trip', () => {
       pendingReview: { '7': 0, '8': 2 },
       completingClaimedAt: '2026-07-30T00:03:00.000Z',
       migratedAt: '2026-05-01T00:00:00.000Z',
+      // Written by raw SQL during completion; losing either lets a later run settle the other way.
+      closeRefusals: 24,
+      settlement: 'refund',
     };
 
     const afterRewrite = parseChallengeMetadata(parseChallengeMetadata(stored));

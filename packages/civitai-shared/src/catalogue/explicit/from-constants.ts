@@ -196,6 +196,7 @@ export function tablesFromConstants(
       clipSkip: baseModelSupportsClipSkip(b.name),
       seoName: seoNameToday(b.name),
     }),
+    ...(b.matureRestricted?.length && { matureRestricted: [...b.matureRestricted] }),
     hidden: !!b.hidden,
     disabled: !!b.disabled,
   }));
@@ -284,6 +285,20 @@ export function tablesFromConstants(
     const preset = s.defaults?.turbo?.settings;
     const source = baseModelRecords.find((b) => b.ecosystemId === s.ecosystemId);
     if (!preset || !source) continue;
+    const sampling = { cfgScale: { ...preset.cfgScale }, steps: { ...preset.steps } };
+    // A real base model of the target's name (Fibo 2.0 Turbo, an edit build) is the target itself.
+    // It keeps its own band, and the accelerator carries the preset the toggle applied.
+    const existing = baseModel.find((b) => b.key === `${source.name} Turbo`);
+    if (existing) {
+      accelerator.push({
+        id: accelerator.length + 1,
+        kind: 'turbo',
+        fromBaseModelId: source.id,
+        toBaseModelId: existing.id,
+        sampling,
+      });
+      continue;
+    }
     const id = nextBaseModelId++;
     baseModel.push({
       id,
@@ -293,7 +308,7 @@ export function tablesFromConstants(
       licenceId: source.licenseId ?? null,
       surfaceId: null,
       settings: settingsOf({
-        sampling: { cfgScale: { ...preset.cfgScale }, steps: { ...preset.steps } },
+        sampling,
         prunedFiles: baseModelHasFileSize(source.name),
         clipSkip: baseModelSupportsClipSkip(source.name),
         seoName: getBaseModelSeoName(source.name),
@@ -368,14 +383,18 @@ export function tablesFromConstants(
     builds.push({ id: row.id, sourceId: source.id });
   }
 
-  // Each entry opens on the base model in its default ecosystem that names a default checkpoint,
-  // else on the ecosystem's first base model.
+  // Each entry opens on the base model in its default ecosystem holding today's default checkpoint,
+  // else on the first that names one, else on the ecosystem's first base model.
   const openingBaseModel = (ecosystemId: number) => {
     const ids = baseModelRecords.filter((b) => b.ecosystemId === ecosystemId).map((b) => b.id);
-    const withDefault = baseModelSupport.find(
+    const today = ecosystemSettings.find((e) => e.ecosystemId === ecosystemId)?.defaults?.model?.id;
+    const rows = baseModelSupport.filter(
       (r) =>
         ids.includes(r.baseModelId) && r.support === 'generation' && r.settings.defaultVersionId
     );
+    const withDefault =
+      rows.find((r) => r.support === 'generation' && r.settings.defaultVersionId === today) ??
+      rows[0];
     return baseModelRecords.find((b) => b.id === (withDefault?.baseModelId ?? ids[0]));
   };
   const entries: { id: number; key: string; name: string }[] = [];
@@ -443,7 +462,6 @@ export function tablesFromConstants(
     notice: l.notice ?? null,
     poweredBy: l.poweredBy ?? null,
     attribution: l.attribution ?? null,
-    disableMature: !!l.disableMature,
     nonCommercial: !!l.nonCommercial,
     requiresSameLicense: !!l.requiresSameLicense,
   }));

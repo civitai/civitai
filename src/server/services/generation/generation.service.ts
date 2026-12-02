@@ -1,5 +1,6 @@
 import { isGenerationEligible } from '@civitai/shared/generation-eligibility';
 import { getLoraAccelerator } from '~/shared/utils/lora-accelerator';
+import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import {
   GENERATION_CONFIG_UNAVAILABLE_MESSAGE,
   GenerationConfigUnavailableError,
@@ -46,6 +47,7 @@ import type {
 import { generationStatusSchema } from '~/server/schema/generation.schema';
 import type { ImageMetaProps } from '~/server/schema/image.schema';
 import { assertImageVisibleToViewer } from '~/server/services/image-visibility.service';
+import { canSeeSongs } from '~/server/services/song-visibility-sql';
 import {
   type MediaViewer,
   viewerCanSeeImageMedia,
@@ -70,6 +72,10 @@ import {
 import { getTrainingFileEpochNumberDetails } from '~/server/utils/model-helpers';
 import { getGenerationFile } from '~/server/utils/resource-air';
 import { withSpan } from '~/server/utils/otel-helpers';
+import {
+  canAccessGenerationResource,
+  isRestrictedGenerationResource,
+} from '~/server/utils/resource-access';
 import type { MediaType, ModelType } from '~/shared/utils/prisma/enums';
 import type { GenerationResource, GenerationResourceValue } from '~/shared/types/generation.types';
 
@@ -78,9 +84,12 @@ import {
   toGateRuleViews,
   canGenerateBlockedTargets,
   gateRuleSchema,
+  gatingTargets,
+  isTargetedBy,
   type CanGenerateBlockedTargets,
   type GateRule,
   type GateRuleView,
+  type GateUserCtx,
 } from '~/shared/generation/gates';
 import {
   applicableMessagesFor,
@@ -536,8 +545,9 @@ async function getMediaGenerationData({
 }): Promise<GenerationData> {
   const visible = await assertImageVisibleToViewer({
     id,
-    userId: user?.id,
+    userId: ownerOrModeratorViewer(mediaViewer)?.id,
     isModerator: user?.isModerator,
+    music: canSeeSongs(user),
   });
   const showMedia = await viewerCanSeeImageMedia(mediaViewer, visible);
 
@@ -572,7 +582,9 @@ async function getMediaGenerationData({
     showMedia &&
     (await viewerCanSeeSourceMedia(mediaViewer, { id, userId: visible.userId }, rawMeta));
   const storedMeta = showSourceMedia ? rawMeta : withoutMediaReferences(rawMeta);
-  const canSeeHiddenPrompt = !!user && (user.isModerator || user.id === media.userId);
+  const promptViewer = ownerOrModeratorViewer(mediaViewer);
+  const canSeeHiddenPrompt =
+    !!promptViewer && (!!promptViewer.isModerator || promptViewer.id === media.userId);
   const initialMeta =
     media.hideMeta && !canSeeHiddenPrompt ? stripHiddenPrompt(storedMeta) : storedMeta;
   const imageResources = getMetaResources(initialMeta);
@@ -1251,7 +1263,6 @@ export function getResourceCanGenerate({
   hiddenGates: CanGenerateBlockedTargets;
 }): boolean {
   const isUnavailable = isGenerationDisabled(resource.flags);
-  const isOwnedByUser = !!user.id && user.id === resource.modelUserId;
   const covered =
     (resource.covered || explicitCoveredModelVersionIds.includes(resource.id)) && !isUnavailable;
 
@@ -1262,23 +1273,12 @@ export function getResourceCanGenerate({
   const hasValidStatus =
     validGenerationStatuses.includes(resource.status) ||
     (resource.status === 'Scheduled' && !!user.isModerator);
-  const isPrivate =
-    resource.availability === 'Private' || ['Draft', 'Training'].includes(resource.status);
 
-  let canGenerate = !!(
-    covered &&
-    hasValidStatus &&
-    (!isPrivate || isOwnedByUser || user.isModerator)
-  );
-
-  if (resource.usageControl === 'InternalGeneration' && !user.isModerator) {
-    canGenerate = false;
-  }
+  let canGenerate = !!(covered && hasValidStatus && canAccessGenerationResource(resource, user));
 
   if (isBaseModelGenerationDisabled(resource.baseModel)) canGenerate = false;
 
-  if (hiddenGates.versionIds.has(resource.id) || hiddenGates.baseModels.has(resource.baseModel))
-    canGenerate = false;
+  if (canGenerate && isTargetedBy(resource, hiddenGates)) canGenerate = false;
 
   return canGenerate;
 }
@@ -1326,6 +1326,11 @@ export type ResolveCanGenerateContext = {
   user: { id?: number; isModerator?: boolean };
   sfwOnly: boolean;
   wildcardsEnabled: boolean;
+  /**
+   * Leave gate rules out of `canGenerate`. For the orchestrator's read (mini), where gated versions
+   * carry `checkPermission` instead and the permission check decides per generating user.
+   */
+  ignoreGateRules?: boolean;
 };
 
 export type VersionGenerationState = {
@@ -1344,7 +1349,7 @@ export async function resolveCanGenerateForVersions(
   const needsStandardGate = versions.some((v) => v.modelType !== 'Wildcards');
   const [visibleWildcardSetIdByVersionId, hiddenGates] = await Promise.all([
     getVisibleSystemWildcardSetIdsByVersionId(wildcardVersionIds, { sfwOnly: ctx.sfwOnly }),
-    needsStandardGate
+    needsStandardGate && !ctx.ignoreGateRules
       ? getCanGenerateHiddenGates(ctx.user)
       : Promise.resolve<CanGenerateBlockedTargets>({
           baseModels: new Set(),
@@ -1402,6 +1407,75 @@ export async function resolveCanGenerateForVersions(
   return result;
 }
 
+export type GateSubjectVersion = {
+  id: number;
+  baseModel: string;
+  generationAlias?: GenerationAlias | null;
+};
+type GateSubject = { id: number; baseModel: string };
+
+/**
+ * What a gate rule can name for each version: the version itself, and its generation-alias target
+ * matched under the target's own base model (an alias generates with its target).
+ */
+export async function getGateSubjects(
+  versions: GateSubjectVersion[]
+): Promise<Map<number, GateSubject[]>> {
+  const aliasTarget = (v: GateSubjectVersion) => {
+    const id = v.generationAlias?.versionId;
+    return id && id !== v.id ? id : undefined;
+  };
+  const targetIds = [...new Set(versions.map(aliasTarget).filter(isDefined))];
+  const targets = targetIds.length
+    ? await dbRead.modelVersion.findMany({
+        where: { id: { in: targetIds } },
+        select: { id: true, baseModel: true },
+      })
+    : [];
+  const targetById = new Map(targets.map((t) => [t.id, t]));
+  return new Map(
+    versions.map((v) => {
+      const subjects: GateSubject[] = [{ id: v.id, baseModel: v.baseModel }];
+      const targetId = aliasTarget(v);
+      if (targetId)
+        subjects.push(targetById.get(targetId) ?? { id: targetId, baseModel: v.baseModel });
+      return [v.id, subjects];
+    })
+  );
+}
+
+/**
+ * The versions a gating rule (hidden or disabled) holds back. With an `audience`, only the rules
+ * that gate that user count; without one, every gating rule does, which is what the orchestrator
+ * must ask the permission check about. Every version counts while the rules have never been read.
+ */
+export function gatedVersionIds(
+  subjects: Map<number, GateSubject[]>,
+  ruleState: LastKnownRead<GateRule[]>,
+  audience?: GateUserCtx
+): Set<number> {
+  if (!ruleState.known) return new Set(subjects.keys());
+  const rules = audience ? applicableRulesFor(ruleState.value, audience) : ruleState.value;
+  const targets = gatingTargets(rules);
+  return new Set(
+    [...subjects].filter(([, s]) => s.some((r) => isTargetedBy(r, targets))).map(([id]) => id)
+  );
+}
+
+/** Who a user is to the gate rules; no user is a free, non-tester visitor. */
+export async function getGateAudience(user?: {
+  id?: number;
+  isModerator?: boolean;
+  tier?: string | null;
+}): Promise<GateUserCtx> {
+  if (!user?.id) return { isModerator: false, isMember: false, hasTestingAccess: false };
+  return {
+    isModerator: !!user.isModerator,
+    isMember: (user.tier ?? 'free') !== 'free',
+    hasTestingAccess: await resolveTestingAccess(user),
+  };
+}
+
 export async function getResourceData(
   versionIds: { id: number; epoch?: number }[] | number[],
   {
@@ -1441,8 +1515,7 @@ export async function getResourceData(
   ) {
     const isOwnedByUser = !!user.id && user.id === item.model.userId;
     const hasAccess = !!(item.hasAccess || isOwnedByUser || user.isModerator);
-    const isPrivate =
-      item.availability === 'Private' || ['Draft', 'Training'].includes(item.status);
+    const isPrivate = isRestrictedGenerationResource(item);
     const accelerator = getLoraAccelerator(settings);
 
     const coverageAudienceFor = {

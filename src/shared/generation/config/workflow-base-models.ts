@@ -54,6 +54,7 @@ export const workflowBaseModelIds: Record<string, readonly number[]> = {
     BM.Ernie,
     BM.ErnieTurbo,
     BM.Ideogram45,
+    BM.Ideogram46,
     BM.Lens,
     BM.LensTurbo,
     BM.Krea2,
@@ -68,6 +69,8 @@ export const workflowBaseModelIds: Record<string, readonly number[]> = {
     BM.MageFlowTurbo,
     BM.Ming,
     BM.MiniMaxH3Image,
+    BM.Fibo2,
+    BM.Fibo2Turbo,
   ],
   'txt2img:draft': [
     BM.SD14,
@@ -152,6 +155,7 @@ export const workflowBaseModelIds: Record<string, readonly number[]> = {
     BM.BooguTurbo,
     BM.Reve,
     BM.Ideogram45,
+    BM.Ideogram46,
     BM.MuseImage,
     BM.MageFlow,
     BM.MageFlowTurbo,
@@ -160,6 +164,8 @@ export const workflowBaseModelIds: Record<string, readonly number[]> = {
     BM.Krea3,
     BM.Ming,
     BM.MiniMaxH3Image,
+    BM.Fibo2,
+    BM.Fibo2Turbo,
   ],
   'img2img:face-fix': [
     BM.SD14,
@@ -267,7 +273,7 @@ export const workflowBaseModelIds: Record<string, readonly number[]> = {
   ],
   'img2vid:keyframes': [BM.Flux3Video],
   'vid2vid:edit': [BM.Grok, BM.WanVideo27, BM.HappyHorse, BM.Kling],
-  txt2music: [BM.AceAudio, BM.MiniMaxMusic3, BM.YuE2, BM.Sonilo],
+  txt2music: [BM.AceAudio, BM.MiniMaxMusic3, BM.YuE2, BM.Sonilo, BM.SeedAudio],
   txt2model3d: [BM.PolyGen, BM.Tripo],
-  img2model3d: [BM.PolyGen, BM.Tripo, BM.Hunyuan3D, BM.Pixal3D, BM.Trellis2],
+  img2model3d: [BM.PolyGen, BM.Tripo, BM.Pixal3D, BM.Trellis2],
 };

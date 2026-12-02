@@ -1,3 +1,4 @@
+import { postModelTablesSql, serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { PGlite } from '@electric-sql/pglite';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -63,11 +64,14 @@ beforeAll(async () => {
     CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
     CREATE TYPE "Availability" AS ENUM ('Public', 'Unsearchable', 'Private', 'EarlyAccess');
     CREATE TYPE "CollectionContributorPermission" AS ENUM ('VIEW', 'ADD', 'ADD_REVIEW', 'MANAGE');
+    CREATE TABLE "ServiceDealReviewImage" ("reviewId" int NOT NULL, "imageId" int NOT NULL);
     CREATE TABLE "Image" (
-      id int PRIMARY KEY, "userId" int NOT NULL, "postId" int, "nsfwLevel" int DEFAULT 1,
+      minor boolean DEFAULT false,
+      id int PRIMARY KEY, type text NOT NULL DEFAULT \'image\', "userId" int NOT NULL, "postId" int, "nsfwLevel" int DEFAULT 1,
       "needsReview" text, "blockedFor" text, ingestion "ImageIngestionStatus" DEFAULT 'Scanned',
       "nsfwLevelLocked" boolean DEFAULT false, metadata jsonb NOT NULL DEFAULT '{}', "scanJobs" jsonb,
-      "acceptableMinor" boolean NOT NULL DEFAULT false
+      "acceptableMinor" boolean NOT NULL DEFAULT false,
+      "modelRestricted" boolean NOT NULL DEFAULT false
     );
     CREATE TABLE "Post" (
       id int PRIMARY KEY, "userId" int NOT NULL, "publishedAt" timestamp,
@@ -75,7 +79,7 @@ beforeAll(async () => {
     );
     CREATE TABLE "Article" (
       id int PRIMARY KEY, "coverId" int, status text, "publishedAt" timestamp, ingestion text,
-      "bannerId" int
+      "bannerId" int, availability "Availability" DEFAULT 'Public', "userId" int
     );
     CREATE TABLE "CollectionContributor" (
       "collectionId" int, "userId" int, permissions "CollectionContributorPermission"[]
@@ -90,6 +94,9 @@ beforeAll(async () => {
       id serial PRIMARY KEY, "collectionId" int NOT NULL, "imageId" int, "addedById" int,
       status text NOT NULL
     );
+    ${serverCopyTablesSql};
+    ${postModelTablesSql};
+    ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text;
   `);
   const raw = pgliteRaw(db);
   (dbMock.dbRead.$queryRaw as unknown as ReturnType<typeof vi.fn>).mockImplementation(
@@ -102,7 +109,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await db.exec(
-    `TRUNCATE "Image", "Post", "CollectionContributor", "Article", "Bounty", "BountyEntry", "ImageConnection";`
+    `TRUNCATE "Image", "Post", "CollectionContributor", "Article", "Bounty", "BountyEntry", "ImageConnection", "CsamReport";`
   );
   dbMock.dbRead.image.findUnique.mockResolvedValue({
     id: 1,
@@ -133,7 +140,11 @@ const PRIVATE = `now() - interval '1 day', 'Private'`;
 
 function fetchAs(userId: number | undefined, canViewNsfw: boolean) {
   const user = userId ? ({ id: userId, isModerator: false } as SessionUser) : undefined;
-  const mediaViewer = { user, features: { canViewNsfw }, req: { headers: {} } } as MediaViewer;
+  const mediaViewer = {
+    user,
+    features: { canViewNsfw },
+    req: { headers: { host: 'example.test' } },
+  } as MediaViewer;
   return getGenerationData({
     query: { type: 'image', id: 1, generation: false },
     user,
@@ -152,6 +163,13 @@ describe('generation.getGenerationData for an image', () => {
     await seed(PRIVATE);
     const data = await fetchAs(OWNER, false);
     expect(data.params.prompt).toBe('a prompt');
+  });
+
+  it('is not found for the owner once their image is listed on a report', async () => {
+    await seed(PUBLISHED);
+    expect((await fetchAs(OWNER, true)).params.prompt).toBe('a prompt');
+    await db.exec(`INSERT INTO "CsamReport" (images) VALUES ('[1]')`);
+    await expect(fetchAs(OWNER, true)).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 
   it('withholds source and own media from a signed-out viewer of an R image', async () => {

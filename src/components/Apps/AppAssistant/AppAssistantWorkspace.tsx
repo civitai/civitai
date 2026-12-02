@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Alert,
   Button,
   Center,
+  Divider,
   Group,
   Loader,
   Paper,
@@ -13,9 +15,11 @@ import {
   UnstyledButton,
 } from '@mantine/core';
 import { Popover } from '~/components/MantineOverlays';
-import { IconSelector } from '@tabler/icons-react';
+import { IconLayoutList, IconSelector } from '@tabler/icons-react';
 import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMediaQuery } from '@mantine/hooks';
 import clsx from 'clsx';
+import Link from 'next/link';
 import type {
   BeforeSendDetail,
   ChatMcpServer,
@@ -26,7 +30,7 @@ import type {
 } from '@civitai/components-chat/civitai-chat';
 import { AppAssistantChat } from '~/components/Apps/AppAssistant/AppAssistantChat';
 import { AppAssistantPreview } from '~/components/Apps/AppAssistant/AppAssistantPreview';
-import { AppActivityStrip } from '~/components/Apps/AppAssistant/AppActivityStrip';
+import { AppActivityBadge } from '~/components/Apps/AppAssistant/AppActivityBadge';
 import { createPageActivityTools } from '~/components/Apps/AppAssistant/appActivity';
 import { fetchSandboxAppBuilt } from '~/components/Apps/AppAssistant/sandboxAppBuilt';
 import {
@@ -47,9 +51,16 @@ import { setFeedbackStatusVia } from '~/components/Apps/AppAssistant/assistantFe
 import {
   SANDBOX_RESULT_LIMIT,
   SANDBOX_SERVER_LABEL,
+  WAKE_APP,
+  WakeSeedError,
   chosenAppOf,
   createAppFeedbackSource,
   createSourceSaveScheduler,
+  limitCardOf,
+  safeOldest,
+  sleepingNotLive,
+  startOrWakeApp,
+  type WakeResult,
 } from '@civitai/app-assistant';
 import { saveAppSource } from '~/components/Apps/AppAssistant/appSourceSave';
 import { appChatOf, appOfChat, rememberAppChat } from '~/components/Apps/AppAssistant/appChats';
@@ -67,6 +78,10 @@ import {
   createAssistantGate,
 } from '~/components/Apps/AppAssistant/assistantGate';
 import { useFillScrollParent } from '~/components/Apps/AppAssistant/useFillScrollParent';
+import { useChatDock } from '~/components/Apps/AppAssistant/useChatDock';
+import { useLatestReply } from '~/components/Apps/AppAssistant/useLatestReply';
+import { DockedChatBar } from '~/components/Apps/AppAssistant/DockedChatBar';
+import { useAppsHeaderSlot } from '~/components/Apps/appsHeaderSlot';
 import { buildAssistantInstructions } from '~/components/Apps/AppAssistant/assistantInstructions';
 import { APP_ASSISTANT_SUBAGENTS } from '~/components/Apps/AppAssistant/assistantSubagents';
 import {
@@ -78,6 +93,12 @@ import {
   createBrowserCoverDeps,
 } from '~/components/Apps/AppAssistant/coverArt';
 import { FreeUpSlotCard } from '~/components/Apps/AppAssistant/FreeUpSlotCard';
+import { lineageOf, rememberLineage } from '~/components/Apps/AppAssistant/sleepLineage';
+import {
+  AppActionError,
+  SleepingAppRow,
+  SleepingLimitCard,
+} from '~/components/Apps/AppAssistant/SleepingApps';
 import { PausedAppNotice } from '~/components/Apps/AppAssistant/PausedAppNotice';
 import type { PreviewSession } from '~/components/Apps/AppAssistant/previewTools';
 import {
@@ -87,7 +108,10 @@ import {
 } from '~/components/Apps/AppAssistant/previewTools';
 import { fetchPreviewFrame } from '~/components/Apps/AppAssistant/previewFrame';
 import { pingSandbox, usePreviewKeepAlive } from '~/components/Apps/AppAssistant/previewKeepAlive';
-import { fetchSandboxTunnelStatus } from '~/components/Apps/AppAssistant/previewTunnelStatus';
+import {
+  fetchSandboxDevServerStatus,
+  fetchSandboxTunnelStatus,
+} from '~/components/Apps/AppAssistant/previewTunnelStatus';
 import {
   RESTART_PREVIEW_FAILED,
   appAssistantRemoteRunnerFor,
@@ -120,6 +144,7 @@ import { showErrorNotification, showSuccessNotification } from '~/utils/notifica
 import { FORK_SETUP_MESSAGE } from '~/shared/constants/app-fork.constants';
 import { numberWithCommas } from '~/utils/number-helpers';
 import { trpc, trpcVanilla } from '~/utils/trpc';
+import { breakpoints } from '~/utils/tailwind';
 import classes from './AppAssistant.module.scss';
 
 const NO_MCP_SERVERS: ChatMcpServer[] = [];
@@ -182,6 +207,10 @@ export const RESUME_ASK_TIMEOUT_MS = 3 * 60_000;
  * polling does (a stalled poll once left the page on "Starting…" long after the app ran).
  */
 export const APP_START_POLL_MS = 3_000;
+/** How often the lists are read while an app the user put to sleep is being archived. */
+const GOING_TO_SLEEP_POLL_MS = 5_000;
+/** How long after the page starts a new chat its own focus of the message box is undone (docked). */
+const NEW_CHAT_FOCUS_MS = 1_000;
 /** How long the page keeps asking before it says the start is taking long and offers Check again. */
 export const APP_START_TIMEOUT_MS = 5 * 60_000;
 
@@ -227,12 +256,38 @@ export async function retryWhenReady(
   }
 }
 
+/**
+ * App hibernate: civitai's seed for waking one of the signed-in user's sleeping apps, its one-time
+ * wake ticket included. A refusal becomes a `WakeSeedError` the wake can tell apart.
+ */
+async function fetchWakeSeed(app: string) {
+  try {
+    return await trpcVanilla.appHibernation.getWakeSeed.mutate({ app });
+  } catch (error) {
+    const code = (error as { data?: { code?: unknown } } | null)?.data?.code;
+    throw new WakeSeedError(
+      error instanceof Error ? error.message : 'No wake seed',
+      code === 'NOT_FOUND' ? 'not_found' : code === 'CONFLICT' ? 'changed' : 'unavailable'
+    );
+  }
+}
+
+/** The app switcher chip's status dot, per state, beside `APP_STATUS`'s words for it. */
+const STATUS_DOT: Record<Sandbox['state'], string> = {
+  running: 'bg-green-6',
+  starting: 'bg-yellow-6',
+  suspended: 'bg-gray-6',
+  seed_lost: 'bg-red-6',
+};
+
 export function AppAssistantWorkspace({
   canPreview,
   sandboxUrl,
   subagents = false,
   remoteRunner = false,
   userId = null,
+  hibernate = false,
+  allBuildsHref,
 }: {
   canPreview: boolean;
   /** The hosted sandbox service's base URL, from the server; null when not configured. */
@@ -245,6 +300,17 @@ export function AppAssistantWorkspace({
    */
   remoteRunner?: boolean;
   userId?: number | null;
+  /**
+   * App hibernate (the `app-hibernate` flag): sleeping apps in the list with Wake, Put to sleep in
+   * an app's menu, and the assistant's `list_apps` and `wake_app`. Off, none of it is read or shown.
+   */
+  hibernate?: boolean;
+  /**
+   * Where the viewer's full app list lives (the build page's `?view=apps`), for an author. Set, the
+   * app switcher always shows and its list ends with an "All builds" link there; it is the only
+   * route to that list from the assistant view.
+   */
+  allBuildsHref?: string;
 }) {
   // A revoke surfaces as `consent_required` on the next mint, for any purpose; show the turn-on card
   // rather than leaving every call failing.
@@ -280,12 +346,21 @@ export function AppAssistantWorkspace({
   );
   const sandboxes = useSandboxes(sandboxClient);
   const apps = sandboxes.list.data ?? [];
+  const sleepingList = trpc.appHibernation.listMine.useQuery(undefined, {
+    enabled: hibernate && !!sandboxClient,
+    refetchInterval: 60_000,
+  });
+  const sleeping = useMemo(
+    () => (hibernate ? sleepingNotLive(sandboxes.list.data ?? [], sleepingList.data ?? []) : []),
+    [hibernate, sandboxes.list.data, sleepingList.data]
+  );
+  // Apps the user woke on this page: their dependencies need installing again (the instructions).
+  const wokenApps = useRef(new Set<string>());
 
   const [activeName, setActiveName] = useState<string | null>(null);
   const active = apps.find((s) => s.name === activeName) ?? null;
   const [session, setSession] = useState<PreviewSession | null>(null);
   const [tab, setTab] = useState<'chat' | 'preview'>('chat');
-  const shownTab = session ? tab : 'chat';
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const switcherTitleId = useId();
   const chatRef = useRef<CivitaiChat | null>(null);
@@ -304,7 +379,16 @@ export function AppAssistantWorkspace({
   const pickedOnLoad = useRef(false);
   // The message the user sent last in this chat: the one a kept-apps refusal answered.
   const lastSent = useRef<string | null>(null);
-  type Slot = { message: string | null; deleting: boolean; error: unknown };
+  /**
+   * `sleepingLimit` (app hibernate): the sleeping-app limit, offering to delete `oldest` (`null`:
+   * none safe to offer; the user deletes a sleeping app themselves).
+   */
+  type Slot = {
+    message: string | null;
+    deleting: boolean;
+    error: unknown;
+    sleepingLimit?: { oldest: string | null };
+  };
   const [slot, setSlot] = useState<Slot | null>(null);
   const slotRef = useRef(slot);
   slotRef.current = slot;
@@ -320,6 +404,29 @@ export function AppAssistantWorkspace({
   // FORKABLE APPS — `?fork=<slug>`: the fork's app is created with its files (or, if it exists,
   // opened), and a fresh one gets a new chat once the chat has started. See `AppAssistantFork`.
   const [chatReady, setChatReady] = useState(false);
+  // The latest reply (running, its first line, each one that lands), for the chat docked on the
+  // Preview tab (`DockedChatBar`).
+  const replies = useLatestReply();
+  // The chat is docked on the Preview tab (set below, where the layout is known).
+  const dockedRef = useRef(false);
+  const dockPaneRef = useRef<HTMLDivElement | null>(null);
+  /**
+   * A new chat the PAGE starts (not the user): the chat then puts the cursor in its message box. Docked
+   * on the Preview tab that box is on screen, and on a phone the focus opens the keyboard over the
+   * preview the user is looking at, so that one focus is undone (the hidden box of the Chat tab never
+   * took it).
+   */
+  const newChatQuietly = useCallback(() => {
+    const chat = chatRef.current;
+    if (!chat) return;
+    const pane = dockPaneRef.current;
+    const quiet = dockedRef.current && pane && !pane.contains(document.activeElement);
+    chat.newChat();
+    if (!quiet) return;
+    const blur = (event: FocusEvent) => (event.target as HTMLElement | null)?.blur?.();
+    pane.addEventListener('focusin', blur, { once: true });
+    setTimeout(() => pane.removeEventListener('focusin', blur), NEW_CHAT_FOCUS_MS);
+  }, []);
   const newChatFor = useRef<string | null>(null);
   const fork = useAppFork({
     sandboxes,
@@ -332,8 +439,8 @@ export function AppAssistantWorkspace({
   useEffect(() => {
     if (!chatReady || !newChatFor.current || newChatFor.current !== activeName) return;
     newChatFor.current = null;
-    chatRef.current?.newChat();
-  }, [chatReady, activeName]);
+    newChatQuietly();
+  }, [chatReady, activeName, newChatQuietly]);
   const dismissForkSetup = fork.dismissSetup;
 
   // On a visit the chat has already opened the chat used last before the app is picked, so the app's
@@ -342,22 +449,28 @@ export function AppAssistantWorkspace({
   userIdRef.current = userId;
   const chatOnReady = useRef<string | null>(null);
   const chatCheckFor = useRef<string | null>(null);
-  const followChat = useCallback((app: string, leavingApp: boolean) => {
-    chatOnReady.current = null;
-    chatCheckFor.current = null;
-    const chat = chatRef.current;
-    if (!chat) return;
-    const own = appChatOf(userIdRef.current, app);
-    if (own) chat.conversationId = own;
-    else if (leavingApp || appOfChat(userIdRef.current, chat.chatId) !== null) chat.newChat();
-  }, []);
-  const checkOpenedChat = useCallback((id: string | null) => {
-    const app = chatCheckFor.current;
-    if (!app || !id) return;
-    chatCheckFor.current = null;
-    const owner = appOfChat(userIdRef.current, id);
-    if (owner !== null && owner !== app) chatRef.current?.newChat();
-  }, []);
+  const followChat = useCallback(
+    (app: string, leavingApp: boolean) => {
+      chatOnReady.current = null;
+      chatCheckFor.current = null;
+      const chat = chatRef.current;
+      if (!chat) return;
+      const own = appChatOf(userIdRef.current, app);
+      if (own) chat.conversationId = own;
+      else if (leavingApp || appOfChat(userIdRef.current, chat.chatId) !== null) newChatQuietly();
+    },
+    [newChatQuietly]
+  );
+  const checkOpenedChat = useCallback(
+    (id: string | null) => {
+      const app = chatCheckFor.current;
+      if (!app || !id) return;
+      chatCheckFor.current = null;
+      const owner = appOfChat(userIdRef.current, id);
+      if (owner !== null && owner !== app) newChatQuietly();
+    },
+    [newChatQuietly]
+  );
   useEffect(() => {
     const own = chatOnReady.current;
     if (!chatReady || !own || !chatRef.current) return;
@@ -369,14 +482,59 @@ export function AppAssistantWorkspace({
   const stopDevTunnel = trpc.blocks.stopDevTunnel.useMutation();
 
   // The chat reads tools and instructions through these on every call, so neither has to be rebuilt.
-  const live = useRef({ active, session, canPreview, apps: sandboxes.list.data });
-  live.current = { active, session, canPreview, apps: sandboxes.list.data };
+  const live = useRef({
+    active,
+    session,
+    canPreview,
+    apps: sandboxes.list.data,
+    sleeping: sleepingList.data,
+  });
+  live.current = {
+    active,
+    session,
+    canPreview,
+    apps: sandboxes.list.data,
+    sleeping: hibernate ? sleepingList.data : undefined,
+  };
+  const sandboxesRef = useRef(sandboxes);
+  sandboxesRef.current = sandboxes;
   const stopRef = useRef(stopDevTunnel.mutateAsync);
   stopRef.current = stopDevTunnel.mutateAsync;
   const startRef = useRef(startDevTunnel.mutateAsync);
   startRef.current = startDevTunnel.mutateAsync;
-  const openRef = useRef(sandboxes.open.mutateAsync);
-  openRef.current = sandboxes.open.mutateAsync;
+  /**
+   * EVERY start of an app on this page (the menu's Start, a pick, an export, a submit, a message
+   * sent to a paused app, a reply asked for again, the assistant's create_app): one function, so
+   * none of them can start an app that sleeps NEW and EMPTY. With app hibernate on it is
+   * `startOrWakeApp`: a listed app resumes with a plain open (its sleeping record, kept after a
+   * wake, or not); one put to sleep since it was listed is woken, the empty sandbox the open made
+   * deleted first. That delete is never `onRemoved`'s, so it never touches a sleeping record.
+   */
+  const openRef = useRef((app: string) => sandboxesRef.current.open.mutateAsync(app));
+  openRef.current = (app: string) => {
+    const plain = (key: string) => sandboxesRef.current.open.mutateAsync(key);
+    if (!hibernate) return plain(app);
+    const cached = (key: string) => !!live.current.sleeping?.some((s) => s.app === key);
+    return startOrWakeApp(app, !!live.current.apps?.some((s) => s.app === app), {
+      open: plain,
+      remove: (name) => sandboxesRef.current.remove.mutateAsync(name),
+      wake: (key) => wakeRef.current(key),
+      // Right after an open had to create: the records as civitai has them NOW (the list here can
+      // be as stale as the app list was). Unreadable, the last list answers.
+      hasRecord: async (key, { fresh }) => {
+        if (!fresh) return cached(key);
+        try {
+          const records = await trpcVanilla.appHibernation.listMine.query();
+          return records.some((s) => s.app === key);
+        } catch {
+          return cached(key);
+        }
+      },
+    });
+  };
+  const wakeRef = useRef<(app: string) => Promise<WakeResult>>(() =>
+    Promise.reject(new WakeSeedError('Not ready', 'unavailable'))
+  );
 
   // On the server runner, a reload (or opening an app) shows no preview until a reply starts one, so
   // the page looks for a live one itself (`probedApp`) and, finding none, offers the runner's Restart
@@ -390,6 +548,13 @@ export function AppAssistantWorkspace({
   // The app (its key) whose restart is in flight: one at a time per app, so another app's is not held up.
   const restarting = useRef<string | null>(null);
   const probedApp = useRef<string | null>(null);
+  // The open app was seen paused on this page (its name): when it runs again it is looked at afresh,
+  // and a preview found then leaves the user on the tab they are on (they pressed Start in the chat).
+  const resumedApp = useRef<string | null>(null);
+  // The app (its key) the user last pressed Start for (`startByHand`): once it runs with no live
+  // preview, its preview is started too. Not for any other start (a message, export, submit), whose
+  // reply or task may start its own dev server.
+  const startedByHand = useRef<string | null>(null);
   // A preview the server runner started has no id here: it is hidden, and civitai lets it idle out.
   const stopPreview = useCallback(() => {
     const current = live.current.session;
@@ -398,8 +563,11 @@ export function AppAssistantWorkspace({
     setSession(null);
     if (current.sessionId) stopRef.current({ sessionId: current.sessionId }).catch(() => undefined);
   }, []);
-  /** Shows a preview that (re)started: the first one of an app moves a phone to the Preview tab. */
-  const showPreview = useCallback((next: PreviewSession | null) => {
+  /**
+   * Shows a preview that (re)started: the first one of an app moves a phone to the Preview tab,
+   * unless `stay` (one found after the user started the app from the chat: they stay on the chat).
+   */
+  const showPreview = useCallback((next: PreviewSession | null, { stay = false } = {}) => {
     live.current.session = next;
     setSession(next);
     if (next) {
@@ -407,10 +575,19 @@ export function AppAssistantWorkspace({
       setPreviewable(true);
     }
     // A reconnect (the tunnel dropped) leaves the user on the tab they chose.
-    if (next && !previewShown.current) {
+    if (next && !previewShown.current && !stay) {
       previewShown.current = true;
       setTab('preview');
     }
+  }, []);
+  // The pane found the preview a direct one: its session host is a bearer credential, so the
+  // session keeps none (the runner sends none either; this holds if one ever did). Only for the
+  // session the pane fetched it for, not one shown since.
+  const forgetDirectHost = useCallback((shown: PreviewSession) => {
+    if (live.current.session !== shown || !shown.host) return;
+    const next = { ...shown, host: '' };
+    live.current.session = next;
+    setSession(next);
   }, []);
   // Each preview the server runner starts gets its own frame, even on the same host.
   const runnerViews = useRef(0);
@@ -432,14 +609,37 @@ export function AppAssistantWorkspace({
           setActiveName(opened.sandbox.name);
           return opened;
         },
+        ...(hibernate
+          ? {
+              sleeping: () => live.current.sleeping,
+              wake: async (app: string) => {
+                const woken = await wakeRef.current(app);
+                live.current.active = woken.sandbox;
+                setActiveName(woken.sandbox.name);
+                return woken;
+              },
+            }
+          : {}),
       }),
-    []
+    [hibernate]
   );
   // The store cover's listing refresh after a press attaches one. Read through a ref, so a new utils
   // object never rebuilds the gate (and with it, its state).
   const utils = trpc.useUtils();
   const trpcUtils = useRef(utils);
   trpcUtils.current = utils;
+  // Read only when a wake runs: with the flag off nothing here touches the wake at all.
+  wakeRef.current = async (app: string) => {
+    try {
+      const woken = await sandboxesRef.current.wake.mutateAsync({ app, getSeed: fetchWakeSeed });
+      if (!woken.alreadyAwake) wokenApps.current.add(app);
+      // Lineage: this sandbox came from that archive (see sleepLineage.ts).
+      if (woken.sha256) rememberLineage(userIdRef.current, woken.sandbox.name, woken.sha256);
+      return woken;
+    } finally {
+      void trpcUtils.current.appHibernation.listMine.invalidate();
+    }
+  };
   // Each change the assistant makes to the open app's files is committed to the app's source repo
   // (its git history) once the reply pauses. On the server runner the runner saves; the page only
   // hears of the calls, so it saves nothing then.
@@ -541,8 +741,16 @@ export function AppAssistantWorkspace({
         canPreview: live.current.canPreview,
         previewHost: live.current.session?.host ?? null,
         ...(remoteRunner ? { runner: 'remote' as const } : {}),
+        ...(hibernate
+          ? {
+              sleeping: sleepingNotLive(live.current.apps ?? [], live.current.sleeping ?? []).map(
+                (s) => s.app
+              ),
+              woken: !!live.current.active && wokenApps.current.has(live.current.active.app),
+            }
+          : {}),
       }),
-    [remoteRunner]
+    [remoteRunner, hibernate]
   );
 
   // The server runner holds the tools and the gate; the page tells it which app is open, and signs
@@ -552,10 +760,13 @@ export function AppAssistantWorkspace({
     () =>
       appAssistantRemoteRunnerFor(
         remoteRunner,
-        () => ({ app: live.current.active?.app ?? null }),
+        () => {
+          const app = live.current.active?.app ?? null;
+          return hibernate && app && wokenApps.current.has(app) ? { app, woken: true } : { app };
+        },
         () => runnerCredentials
       ),
-    [remoteRunner, runnerCredentials]
+    [remoteRunner, runnerCredentials, hibernate]
   );
   // On the runner, create_app opens an app the page did not: it follows, once its list has it. And
   // the runner's start_preview says only which block it shows and where (never the tunnel's id):
@@ -569,6 +780,19 @@ export function AppAssistantWorkspace({
       // In the browser and from the runner alike: the card offering to free a slot.
       if (isKeepLimitResult(result))
         setSlot((shown) => shown ?? { message: lastSent.current, deleting: false, error: null });
+      else if (hibernate) {
+        const card = limitCardOf(result);
+        if (card)
+          setSlot(
+            (shown) =>
+              shown ?? {
+                message: lastSent.current,
+                deleting: false,
+                error: null,
+                ...(card.kind === 'sleeping' ? { sleepingLimit: { oldest: card.oldest } } : {}),
+              }
+          );
+      }
       if (!remoteRunner || result.isError) return;
       const preview = runnerPreviewAction(result);
       if (preview && 'show' in preview)
@@ -579,18 +803,24 @@ export function AppAssistantWorkspace({
         if (live.current.session) setDevServerUp((n) => n + 1);
         return;
       }
-      if (result.name !== CREATE_APP) return;
-      const app = (result.output as { app?: unknown } | null)?.app;
+      // On the runner, a wake_app (app hibernate) opens the woken app as create_app opens a new one.
+      if (result.name !== CREATE_APP && result.name !== WAKE_APP) return;
+      const output = result.output as { app?: unknown; sha256?: unknown } | null;
+      const app = output?.app;
       if (typeof app !== 'string') return;
       void refetchRef.current().then(({ data }) => {
         const opened = data?.find((s) => s.app === app);
         if (!opened) return;
+        // Lineage (sleepLineage.ts): the runner woke this sandbox FROM that archive, so deleting it
+        // here takes its record with it, as for a wake on this page. No sha (already awake): none.
+        if (result.name === WAKE_APP && typeof output?.sha256 === 'string' && output.sha256)
+          rememberLineage(userIdRef.current, opened.name, output.sha256);
         // Being built now: its preview opens with its dev server, so there is none to look for.
         probedApp.current = opened.name;
         setActiveName(opened.name);
       });
     },
-    [gate, remoteRunner, showPreview, stopPreview]
+    [gate, remoteRunner, showPreview, stopPreview, hibernate]
   );
 
   // The token goes only to the configured sandbox service, whatever URL a response names.
@@ -646,6 +876,17 @@ export function AppAssistantWorkspace({
         : undefined,
     [mcpUrl, remoteRunner, tokens]
   );
+  // …and, for a direct preview (no tunnel), whether its dev server is still up.
+  const devServerStatus = useMemo(
+    () =>
+      mcpUrl && remoteRunner
+        ? () =>
+            fetchSandboxDevServerStatus(mcpUrl, (opts) =>
+              tokens.getToken({ ...opts, purpose: 'sandbox' })
+            )
+        : undefined,
+    [mcpUrl, remoteRunner, tokens]
+  );
 
   // A failed reply the chat asks for again (Retry, or by itself as the page wakes) fires no before-send,
   // so a paused app would not be woken and the reply would go on without its tools. The ask is held
@@ -683,15 +924,16 @@ export function AppAssistantWorkspace({
   const endResumeAsk = useCallback(() => finishResumeAsk(false), [finishResumeAsk]);
   const refetchRef = useRef(sandboxes.list.refetch);
   refetchRef.current = sandboxes.list.refetch;
+  // The page's one start (`openRef`): an app put to sleep since it was listed is woken, not made empty.
   const wakeForAsk = useCallback(
     (app: string) =>
-      resumeRef.current(app, {
+      void openRef.current(app).then(
         // Unless the user moved on meanwhile.
-        onSuccess: ({ sandbox }: { sandbox: Sandbox }) => {
+        ({ sandbox }) => {
           if (resumeAskRef.current?.app === sandbox.app) setActiveName(sandbox.name);
         },
-        onError: endResumeAsk,
-      }),
+        endResumeAsk
+      ),
     [endResumeAsk]
   );
   /** The chat asked by itself: decide on the app list as it is now, not as it was before the page slept. */
@@ -827,22 +1069,73 @@ export function AppAssistantWorkspace({
     if (activeName && sandboxes.list.isSuccess && !active) setActiveName(null);
   }, [activeName, active, sandboxes.list.isSuccess]);
   // The Restart preview offer and its progress belong to the open app; a paused app has no preview.
+  // Another app opens on the Chat tab: the last app's Preview tab is not carried onto its pane.
   useEffect(() => {
     setNoLivePreview(false);
     setPreviewable(false);
     setRestart(IDLE_RESTART);
+    setTab('chat');
   }, [activeName]);
   useEffect(() => {
     if (active?.state === 'suspended' || revoked) setNoLivePreview(false);
-  }, [active?.state, revoked]);
-  // On the server runner, once per app opened (on a visit, or from the switcher) and seen running: a
-  // live preview of it is shown at once; none (or no answer) offers Restart preview. civitai lists a
-  // tunnel until its idle window ends even when its sandbox side is gone, so a listed one can still
-  // fail to load: the pane then offers Restart preview too (`AppAssistantPreview`).
+    // Paused, its preview is gone: once it runs again (Start, or any other start) it is looked for
+    // again, rather than the page keeping what it found before the pause.
+    if (active?.state === 'suspended') {
+      // Its preview is gone and the user is on the chat, where Start is: they stay there once it runs.
+      setTab('chat');
+      resumedApp.current = active.name;
+      if (probedApp.current === active.name) probedApp.current = null;
+    }
+  }, [active?.state, active?.name, revoked]);
+  /**
+   * The runner opens the open app's preview again, with no reply: the pane's Restart preview, and
+   * the start of a built app's preview once it runs after a pause (`stay`: the user started it from
+   * the chat, and stays there).
+   */
+  const restartPreview = useCallback(
+    async ({ stay = false } = {}) => {
+      const app = live.current.active;
+      // One restart at a time: a second click (or a click during the start after a pause) joins
+      // nothing and sends nothing.
+      if (!app || restarting.current === app.app) return;
+      restarting.current = app.app;
+      setRestart({ pending: true, error: null });
+      try {
+        // A paused app is started first, by the page's own start; the runner waits for it to run.
+        if (app.state === 'suspended') await openRef.current(app.app);
+        const shown = await restartRunnerPreview(app.app, { credentials: runnerCredentials });
+        if (live.current.active?.app !== app.app) return;
+        setRestart(IDLE_RESTART);
+        // The start after Start does not replace a preview a reply showed meanwhile.
+        if (stay && live.current.session) return;
+        showPreview({ ...shown, sessionId: null, view: ++runnerViews.current }, { stay });
+      } catch (error) {
+        if (live.current.active?.app === app.app)
+          setRestart({
+            pending: false,
+            error: error instanceof Error && error.message ? error.message : RESTART_PREVIEW_FAILED,
+          });
+      } finally {
+        if (restarting.current === app.app) restarting.current = null;
+      }
+    },
+    [runnerCredentials, showPreview]
+  );
+  // On the server runner, once per app opened (on a visit, or from the switcher) and seen running, and
+  // again each time it runs after a pause: a live preview of it is shown at once; none (or no answer)
+  // offers Restart preview, except after the user pressed Start for it, where the preview is started
+  // at once for any app that offer is for (built, or not known not to be). A visit, or a start by a
+  // message, export or submit, does not start one: that would start dev servers unasked.
+  // civitai lists a tunnel until its idle window ends even when its sandbox side is gone, so a listed
+  // one can still fail to load: the pane then offers Restart preview too (`AppAssistantPreview`).
   const runningApp = remoteRunner && canPreview && active?.state === 'running' ? active : null;
   useEffect(() => {
     if (!runningApp || probedApp.current === runningApp.name) return;
     probedApp.current = runningApp.name;
+    const stay = resumedApp.current === runningApp.name;
+    resumedApp.current = null;
+    const pressedStart = stay && startedByHand.current === runningApp.app;
+    if (startedByHand.current === runningApp.app) startedByHand.current = null;
     if (live.current.session) return;
     const { name, app } = runningApp;
     const blockId = isAppBlockId(app) ? app : null;
@@ -856,44 +1149,28 @@ export function AppAssistantWorkspace({
       // Unless the user moved on, or a reply showed one meanwhile.
       if (live.current.active?.name !== name || live.current.session) return;
       if (frame && blockId)
-        return showPreview({
-          blockId,
-          host: 'host' in frame ? frame.host ?? '' : '',
-          sessionId: null,
-          view: ++runnerViews.current,
-        });
+        return showPreview(
+          {
+            blockId,
+            // A direct preview's session host is a bearer credential: framed, never kept here (the
+            // assistant's instructions read this session).
+            host: 'host' in frame && frame.transport !== 'direct' ? frame.host ?? '' : '',
+            sessionId: null,
+            view: ++runnerViews.current,
+          },
+          { stay }
+        );
       // None live: Restart preview only for an app built far enough to have had one. No clear
       // answer (`null`) offers it, as before this check.
       const built = await (appBuiltRef.current?.(app) ?? Promise.resolve(null)).catch(() => null);
       if (live.current.active?.name !== name || live.current.session) return;
       if (built !== false) setPreviewable(true);
       setNoLivePreview(true);
+      // Started by the user's Start after a pause: its preview starts too, with the pane showing
+      // that, and a failure leaves the Restart preview offer with why.
+      if (pressedStart && built !== false) void restartPreview({ stay });
     })();
-  }, [runningApp, showPreview]);
-  /** The pane's Restart preview: the runner opens the open app's preview again, with no reply. */
-  const restartPreview = useCallback(async () => {
-    const app = live.current.active;
-    // One restart at a time: a second click joins nothing and sends nothing.
-    if (!app || restarting.current === app.app) return;
-    restarting.current = app.app;
-    setRestart({ pending: true, error: null });
-    try {
-      // A paused app is started first, by the page's own start; the runner waits for it to run.
-      if (app.state === 'suspended') await openRef.current(app.app);
-      const shown = await restartRunnerPreview(app.app, { credentials: runnerCredentials });
-      if (live.current.active?.app !== app.app) return;
-      setRestart(IDLE_RESTART);
-      showPreview({ ...shown, sessionId: null, view: ++runnerViews.current });
-    } catch (error) {
-      if (live.current.active?.app === app.app)
-        setRestart({
-          pending: false,
-          error: error instanceof Error && error.message ? error.message : RESTART_PREVIEW_FAILED,
-        });
-    } finally {
-      if (restarting.current === app.app) restarting.current = null;
-    }
-  }, [runnerCredentials, showPreview]);
+  }, [runningApp, showPreview, restartPreview]);
   const previewRestart = useMemo(
     () =>
       remoteRunner && canPreview && previewable
@@ -901,10 +1178,11 @@ export function AppAssistantWorkspace({
         : undefined,
     [remoteRunner, canPreview, previewable, restartPreview, restart]
   );
-  // Beside the chat on a wide screen; a phone's Chat/Preview switch still waits for a preview. With
-  // no live preview it shows only to offer Restart preview, for an app that had one: an app never
-  // built has no pane, and the chat takes the full width.
+  // Beside the chat on a wide screen, behind the Chat/Preview switch on a phone. With no live preview
+  // it shows only to offer Restart preview, for an app that had one: an app never built has no pane,
+  // and the chat takes the full width.
   const paneShown = !!session || (!!previewRestart && noLivePreview);
+  const shownTab = paneShown ? tab : 'chat';
   // A visit opens the app worked on last, once, without starting it: starting pauses the running one.
   // Not on a visit for a fork: the fork opens its own app, and this effect, running in the same
   // commit with the pre-fork `activeName`, would otherwise open the recent app over it.
@@ -924,8 +1202,6 @@ export function AppAssistantWorkspace({
     }
   }, [sandboxes.list.data, activeName, forkClaimsActiveApp, checkOpenedChat]);
 
-  const resumeRef = useRef(sandboxes.open.mutate);
-  resumeRef.current = sandboxes.open.mutate;
   const heldRef = useRef(held);
   heldRef.current = held;
   const prepareSubmitRef = useRef<(name: string) => Promise<PreparedSubmit>>(() =>
@@ -952,13 +1228,14 @@ export function AppAssistantWorkspace({
         started: false,
       };
       setHeld(heldRef.current);
-      resumeRef.current(app.app, {
+      // The page's one start (`openRef`), as every other: never an empty app in place of a sleeping one.
+      void openRef.current(app.app).then(
         // Unless the user moved on meanwhile.
-        onSuccess: ({ sandbox }: { sandbox: Sandbox }) => {
+        ({ sandbox }) => {
           if (heldRef.current?.app === sandbox.app) setActiveName(sandbox.name);
         },
-        onError: giveBackHeld,
-      });
+        giveBackHeld
+      );
     },
     [gate, giveBackHeld]
   );
@@ -1099,6 +1376,8 @@ export function AppAssistantWorkspace({
     (sandboxes.open.isPending && sandboxes.open.variables === active?.app) ||
     (!!active && startingApp === active.app);
   const status = active && (starting ? APP_STATUS.starting : APP_STATUS[active.state]);
+  /** The switcher chip's status dot (phones show the dot; the name says the status in words). */
+  const statusDot = active && (starting ? STATUS_DOT.starting : STATUS_DOT[active.state]);
   /**
    * Starts a paused app (the paused notice, the app menu's Start, a switcher pick, an export): finds,
    * creates or resumes it, pausing the one that runs. The one start a user asks for by hand.
@@ -1120,7 +1399,12 @@ export function AppAssistantWorkspace({
     }
   }, []);
   const startByHand = useCallback(
-    (target: Sandbox) => void startApp(target).catch(() => undefined),
+    (target: Sandbox) => {
+      if (target.state === 'suspended') startedByHand.current = target.app;
+      void startApp(target).catch(() => {
+        if (startedByHand.current === target.app) startedByHand.current = null;
+      });
+    },
     [startApp]
   );
   // Picking a paused app starts it, which pauses the one that runs.
@@ -1198,6 +1482,7 @@ export function AppAssistantWorkspace({
         return;
       }
       onRemoved(target.name);
+      forgetSleepingOf(target);
       // Unless the card went meanwhile (the user sent something else).
       const message = slotRef.current?.message ?? null;
       const chat = chatRef.current;
@@ -1206,6 +1491,121 @@ export function AppAssistantWorkspace({
       // A chat that cannot ask it again now gives it back to the user to send instead.
       if (!(chat.canSend && (await chat.askAgain()))) chat.giveBack(message);
     });
+  type AppIssue = {
+    app: string;
+    action: 'wake' | 'sleep' | 'delete';
+    name?: string;
+    error: unknown;
+  };
+  const [appIssue, setAppIssue] = useState<AppIssue | null>(null);
+  const [deletingSleeping, setDeletingSleeping] = useState<string | null>(null);
+  const [goingToSleep, setGoingToSleep] = useState<string[]>([]);
+  const waking =
+    hibernate && sandboxes.wake.isPending ? sandboxes.wake.variables?.app ?? null : null;
+  /** The keys of every app awake now: never offered or deleted as "the oldest sleeping app". */
+  const liveAppKeys = () => (live.current.apps ?? []).map((s) => s.app);
+  const deleteSleepingApp = async (app: string, why: 'user' | 'limit') => {
+    setDeletingSleeping(app);
+    try {
+      await trpcVanilla.appHibernation.deleteMine.mutate({ app, why });
+    } finally {
+      setDeletingSleeping(null);
+      void utils.appHibernation.listMine.invalidate();
+    }
+  };
+  /**
+   * 🔴 ONLY after the user confirmed deleting `deleted` (its menu's Delete app, or the free-a-slot
+   * card), and ONLY when this browser woke `deleted` FROM that record (lineage: sleepLineage.ts):
+   * a woken app's record is kept while it is awake, so deleting the app deletes the record too,
+   * or it would come back as Sleeping. NEVER from `onRemoved`, which internal cleanup also calls
+   * (an export or submit discarding the empty app a start made in place of one put to sleep
+   * meanwhile). Any sandbox without that lineage leaves the record alone (it may be the app's only
+   * copy); the Sleeping row's own Delete removes it. civitai deletes only a record still holding
+   * that archive (`sha256`).
+   */
+  function forgetSleepingOf(deleted: Sandbox) {
+    if (!hibernate) return;
+    const record = live.current.sleeping?.find((s) => s.app === deleted.app);
+    const lineage = lineageOf(userIdRef.current, deleted.name);
+    if (!record || !lineage || lineage !== record.sha256) return;
+    void trpcVanilla.appHibernation.deleteMine
+      .mutate({ app: deleted.app, sha256: lineage })
+      .catch(() => undefined)
+      .finally(() => void trpcUtils.current.appHibernation.listMine.invalidate());
+  }
+  const wakeByHand = async (app: string) => {
+    setAppIssue(null);
+    try {
+      const woken = await wakeRef.current(app);
+      // The same app key: its chat on this browser comes back with it.
+      followChat(app, !!live.current.active);
+      setActiveName(woken.sandbox.name);
+      setSwitcherOpen(false);
+    } catch (error) {
+      setAppIssue({ app, action: 'wake', error });
+    }
+  };
+  const sleepByHand = (target: Sandbox) => {
+    setAppIssue(null);
+    sandboxes.sleep.mutate(target.name, {
+      onSuccess: () => setGoingToSleep((names) => [...names, target.name]),
+      onError: (error) =>
+        setAppIssue({ app: target.app, action: 'sleep', name: target.name, error }),
+    });
+  };
+  const deleteSleepingByHand = (app: string) => {
+    setAppIssue(null);
+    deleteSleepingApp(app, 'user').catch((error) => setAppIssue({ app, action: 'delete', error }));
+  };
+  const deleteOldestThenRetry = async (oldest: string) => {
+    const issue = appIssue;
+    // 🔴 Never the app being woken, nor any app awake now (checked again as it runs).
+    if (!safeOldest(oldest, { app: issue?.app, live: liveAppKeys() })) return;
+    try {
+      await deleteSleepingApp(oldest, 'limit');
+    } catch (error) {
+      if (issue) setAppIssue({ ...issue, error });
+      return;
+    }
+    if (issue?.action === 'wake') return wakeByHand(issue.app);
+    const target = issue?.name ? live.current.apps?.find((s) => s.name === issue.name) : null;
+    if (target) sleepByHand(target);
+    else setAppIssue(null);
+  };
+  const freeSleepingSlot = async (oldest: string) => {
+    // 🔴 Never an app awake now (checked again as it runs).
+    if (!safeOldest(oldest, { live: liveAppKeys() })) return;
+    setSlot((shown) => shown && { ...shown, deleting: true, error: null });
+    try {
+      await deleteSleepingApp(oldest, 'limit');
+    } catch (error) {
+      setSlot((shown) => shown && { ...shown, deleting: false, error });
+      return;
+    }
+    const message = slotRef.current?.message ?? null;
+    const chat = chatRef.current;
+    setSlot(null);
+    if (!message || !chat) return;
+    if (!(chat.canSend && (await chat.askAgain()))) chat.giveBack(message);
+  };
+  // An app going to sleep leaves the list once it is archived: both lists are read again until then.
+  useEffect(() => {
+    if (goingToSleep.length === 0) return;
+    const poll = setInterval(() => {
+      void refetchRef.current({ cancelRefetch: false });
+      void trpcUtils.current.appHibernation.listMine.invalidate();
+    }, GOING_TO_SLEEP_POLL_MS);
+    return () => clearInterval(poll);
+  }, [goingToSleep.length]);
+  useEffect(() => {
+    const listed = sandboxes.list.data;
+    if (!listed) return;
+    setGoingToSleep((names) => {
+      const still = names.filter((name) => listed.some((s) => s.name === name));
+      return still.length === names.length ? names : still;
+    });
+  }, [sandboxes.list.data]);
+
   // A failed start is told on its app's notice, until another app is opened.
   useEffect(() => setStartError(null), [activeName]);
   // The paused notice stays with an app it showed paused while that app starts.
@@ -1271,98 +1671,250 @@ export function AppAssistantWorkspace({
   };
 
   const fillRef = useFillScrollParent<HTMLDivElement>();
+  /**
+   * On the narrow layout the Preview tab keeps the chat at its bottom: the SAME chat pane (one
+   * `<civitai-chat>`, never a second one or a copy), docked over the preview's foot (`.dock`).
+   * Collapsed, it shows its bar and message box (dictation, send, the paused-app notice); open, about
+   * half the screen of it, over the preview. Wide, the chat is beside the preview anyway.
+   */
+  const wide = useMediaQuery(`(min-width: ${breakpoints.md})`, false, {
+    getInitialValueInEffect: false,
+  });
+  const docked = paneShown && shownTab === 'preview' && !wide;
+  dockedRef.current = docked;
+  const [dockOpen, setDockOpen] = useState(false);
+  const [unread, setUnread] = useState(false);
+  const dock = useChatDock(docked, dockPaneRef);
+  const seenLanded = useRef(replies.landed);
+  useEffect(() => {
+    if (replies.landed === seenLanded.current) return;
+    seenLanded.current = replies.landed;
+    // A reply landed that the user could not see: only its bar showed.
+    if (docked && !dockOpen) setUnread(true);
+  }, [replies.landed, docked, dockOpen]);
+  useEffect(() => {
+    // Seen once the chat is open, here or on the Chat tab (or beside the preview, wide).
+    if (!docked || dockOpen) setUnread(false);
+    // Back on Preview, the chat starts collapsed again.
+    if (!docked) setDockOpen(false);
+  }, [docked, dockOpen]);
+  // Inside `AppsPageLayout` with `workspace`, the switcher sits on the page title's row.
+  const headerSlot = useAppsHeaderSlot();
+  const inHeader = (node: ReactNode) => (headerSlot ? createPortal(node, headerSlot) : node);
+  const allBuildsLink = allBuildsHref ? (
+    <Button
+      component={Link}
+      href={allBuildsHref}
+      variant="subtle"
+      color="gray"
+      leftSection={<IconLayoutList size={16} />}
+      className="min-h-11"
+      data-testid="app-assistant-all-builds"
+    >
+      All builds
+    </Button>
+  ) : null;
+  // Before the workspace is ready, an author's route to their list still shows in the header.
+  const allBuildsWhileNotReady = headerSlot && allBuildsLink ? inHeader(allBuildsLink) : null;
 
   if (!sandboxUrl)
     return (
-      <Alert color="yellow" variant="light">
-        App Assistant can’t build apps on this deployment yet.
-      </Alert>
+      <>
+        {allBuildsWhileNotReady}
+        <Alert color="yellow" variant="light">
+          App Assistant can’t build apps on this deployment yet.
+        </Alert>
+      </>
     );
   if (access.isPending)
     return (
-      <Center className="py-10">
-        <Loader size="sm" />
-      </Center>
+      <>
+        {allBuildsWhileNotReady}
+        <Center className="py-10">
+          <Loader size="sm" />
+        </Center>
+      </>
     );
   if (
     revoked ||
     (access.error instanceof AssistantTokenError && access.error.code === 'consent_required')
   )
     return (
-      <EnableCard
-        onEnable={() => enable.mutate()}
-        pending={enable.isPending}
-        error={enable.error}
-      />
+      <>
+        {allBuildsWhileNotReady}
+        <EnableCard
+          onEnable={() => enable.mutate()}
+          pending={enable.isPending}
+          error={enable.error}
+        />
+      </>
     );
   if (access.error)
     return (
-      <Alert color="red" variant="light">
-        <Group justify="space-between" wrap="nowrap" gap="sm">
-          <Text size="sm">
-            {access.error instanceof Error ? access.error.message : 'App Assistant is unavailable.'}
-          </Text>
-          <Button
-            size="compact-sm"
-            variant="light"
-            color="red"
-            className="min-h-11"
-            loading={access.isFetching}
-            onClick={() => void access.refetch()}
-          >
-            Retry
-          </Button>
-        </Group>
-      </Alert>
+      <>
+        {allBuildsWhileNotReady}
+        <Alert color="red" variant="light">
+          <Group justify="space-between" wrap="nowrap" gap="sm">
+            <Text size="sm">
+              {access.error instanceof Error
+                ? access.error.message
+                : 'App Assistant is unavailable.'}
+            </Text>
+            <Button
+              size="compact-sm"
+              variant="light"
+              color="red"
+              className="min-h-11"
+              loading={access.isFetching}
+              onClick={() => void access.refetch()}
+            >
+              Retry
+            </Button>
+          </Group>
+        </Alert>
+      </>
     );
+
+  const showSwitcher = !!active || apps.length > 0 || sleeping.length > 0 || !!allBuildsLink;
+  const switcher = showSwitcher ? (
+    <Popover
+      opened={switcherOpen}
+      onChange={setSwitcherOpen}
+      position={headerSlot ? 'bottom-end' : 'bottom-start'}
+      width="min(360px, calc(100vw - 32px))"
+      trapFocus
+      returnFocus
+      shadow="md"
+    >
+      <Popover.Target>
+        <UnstyledButton
+          className={clsx(
+            'flex min-h-11 min-w-0 max-w-full items-center gap-1.5 rounded-md px-1 md:gap-2 md:px-2',
+            // On the title row it gives way to the title; in place it keeps its size.
+            headerSlot ? 'shrink' : 'shrink-0 self-start'
+          )}
+          aria-label={`Switch app: ${active ? `${active.app}, ${status}` : 'no app open'}`}
+          onClick={() => setSwitcherOpen((open) => !open)}
+        >
+          {/* On a phone the switcher is a chip on the one header row: a status dot and the name.
+            The status in words stays in its accessible name (and in the list it opens). */}
+          {statusDot && (
+            <span
+              aria-hidden
+              className={clsx('size-2 shrink-0 rounded-full', headerSlot && 'md:hidden', statusDot)}
+              data-testid="app-switcher-status-dot"
+            />
+          )}
+          <div className="min-w-0">
+            <Text fw={600} truncate>
+              {active ? active.app : 'No app open'}
+            </Text>
+            <Text
+              size="xs"
+              c="dimmed"
+              truncate
+              className={headerSlot ? 'hidden md:block' : undefined}
+            >
+              {active ? status : 'Open one of yours, or describe a new one'}
+            </Text>
+          </div>
+          <IconSelector size={16} className="shrink-0" />
+        </UnstyledButton>
+      </Popover.Target>
+      <Popover.Dropdown aria-labelledby={switcherTitleId}>
+        <Text id={switcherTitleId} size="xs" fw={600} c="dimmed" tt="uppercase" mb="xs">
+          Apps
+        </Text>
+        <YourAppsList
+          sandboxes={sandboxes}
+          activeName={activeName}
+          onOpen={selectApp}
+          onRemoved={onRemoved}
+          onNewApp={startNewApp}
+          onStart={startByHand}
+          onExport={(sandbox) => void exportApp(sandbox)}
+          starting={startingApp}
+          exporting={exporting}
+          {...(hibernate
+            ? {
+                onSleep: sleepByHand,
+                onDeleted: forgetSleepingOf,
+                goingToSleep,
+                sleepingRows: (
+                  <>
+                    {sleeping.map((app) => (
+                      <SleepingAppRow
+                        key={`sleeping:${app.app}`}
+                        app={app}
+                        waking={waking === app.app}
+                        busy={deletingSleeping === app.app}
+                        onWake={(key) => void wakeByHand(key)}
+                        onDelete={deleteSleepingByHand}
+                      />
+                    ))}
+                    {appIssue && (
+                      <li className="list-none">
+                        <AppActionError
+                          action={appIssue.action}
+                          app={appIssue.app}
+                          error={appIssue.error}
+                          deleting={deletingSleeping !== null}
+                          liveApps={apps.map((s) => s.app)}
+                          sleepingApps={sleeping.map((s) => s.app)}
+                          onDeleteOldest={(oldest) => void deleteOldestThenRetry(oldest)}
+                        />
+                      </li>
+                    )}
+                  </>
+                ),
+              }
+            : {})}
+        />
+        {allBuildsLink && (
+          <>
+            <Divider my="xs" />
+            {/* Closes the list as it navigates, so it does not reopen over the list view. */}
+            <div onClickCapture={() => setSwitcherOpen(false)} className="flex flex-col">
+              {allBuildsLink}
+            </div>
+          </>
+        )}
+      </Popover.Dropdown>
+    </Popover>
+  ) : null;
+  /**
+   * Chat | Preview, on the narrow layout whenever there is a preview pane: a live preview, or the
+   * pane offering Restart preview (on a phone it is reachable only through this). In the page's
+   * title row it is a small control (the header is one row on a phone: title, this, the app
+   * switcher); in place, a full-width one. Its labels stay 44px targets either way.
+   */
+  const tabs = paneShown ? (
+    <SegmentedControl
+      className={clsx('shrink-0 md:hidden', headerSlot && 'p-0.5')}
+      fullWidth={!headerSlot}
+      size={headerSlot ? 'xs' : 'md'}
+      classNames={{ label: 'min-h-11 flex items-center justify-center' }}
+      value={shownTab}
+      onChange={(value) => setTab(value as 'chat' | 'preview')}
+      data={[
+        { value: 'chat', label: 'Chat' },
+        { value: 'preview', label: 'Preview' },
+      ]}
+    />
+  ) : null;
 
   return (
     <div ref={fillRef} className={clsx('flex flex-col gap-3', classes.workspace)}>
-      {(active || apps.length > 0) && (
-        <Popover
-          opened={switcherOpen}
-          onChange={setSwitcherOpen}
-          position="bottom-start"
-          width="min(360px, calc(100vw - 32px))"
-          trapFocus
-          returnFocus
-          shadow="md"
-        >
-          <Popover.Target>
-            <UnstyledButton
-              className="flex min-h-11 min-w-0 max-w-full shrink-0 items-center gap-2 self-start rounded-md px-2"
-              aria-label={`Switch app: ${active ? `${active.app}, ${status}` : 'no app open'}`}
-              onClick={() => setSwitcherOpen((open) => !open)}
-            >
-              <div className="min-w-0">
-                <Text fw={600} truncate>
-                  {active ? active.app : 'No app open'}
-                </Text>
-                <Text size="xs" c="dimmed" truncate>
-                  {active ? status : 'Open one of yours, or describe a new one'}
-                </Text>
-              </div>
-              <IconSelector size={16} className="shrink-0" />
-            </UnstyledButton>
-          </Popover.Target>
-          <Popover.Dropdown aria-labelledby={switcherTitleId}>
-            <Text id={switcherTitleId} size="xs" fw={600} c="dimmed" tt="uppercase" mb="xs">
-              Apps
-            </Text>
-            <YourAppsList
-              sandboxes={sandboxes}
-              activeName={activeName}
-              onOpen={selectApp}
-              onRemoved={onRemoved}
-              onNewApp={startNewApp}
-              onStart={startByHand}
-              onExport={(sandbox) => void exportApp(sandbox)}
-              starting={startingApp}
-              exporting={exporting}
-            />
-          </Popover.Dropdown>
-        </Popover>
-      )}
+      {/* One portal, so the two keep their order in the title row whichever mounted first. */}
+      {headerSlot
+        ? createPortal(
+            <>
+              {tabs}
+              {switcher}
+            </>,
+            headerSlot
+          )
+        : switcher}
       {!switcherOpen && !shownBelow && <AppError error={pageError} />}
       <ForkStatus
         creating={fork.creating}
@@ -1377,30 +1929,20 @@ export function AppAssistantWorkspace({
           onSetUp={forkSetUp}
         />
       )}
-      {session && (
-        <SegmentedControl
-          className="shrink-0 md:hidden"
-          fullWidth
-          size="md"
-          classNames={{ label: 'min-h-11 flex items-center justify-center' }}
-          value={shownTab}
-          onChange={(value) => setTab(value as 'chat' | 'preview')}
-          data={[
-            { value: 'chat', label: 'Chat' },
-            { value: 'preview', label: 'Preview' },
-          ]}
-        />
-      )}
+      {!headerSlot && tabs}
 
-      <div className="flex min-h-0 flex-1 gap-3">
+      <div className="relative flex min-h-0 flex-1 gap-3">
         <Paper
           withBorder
           radius="md"
+          ref={dock.paneRef}
           data-testid="app-assistant-chat-pane"
+          data-docked={docked ? (dockOpen ? 'expanded' : 'collapsed') : undefined}
           className={clsx(
             'min-h-0 flex-col overflow-hidden',
             paneShown ? 'md:flex md:w-5/12 md:shrink-0' : 'w-full',
-            shownTab === 'chat' ? 'flex w-full' : 'hidden'
+            shownTab === 'chat' || docked ? 'flex w-full' : 'hidden',
+            docked && classes.dock
           )}
         >
           <AppAssistantChat
@@ -1415,27 +1957,50 @@ export function AppAssistantWorkspace({
             onBeforeSend={onSend}
             onReplyResume={onReplyResume}
             onChatChange={onChatOpened}
+            onReplyChange={replies.onReplyChange}
             subagents={subagents ? APP_ASSISTANT_SUBAGENTS : undefined}
             remoteRunner={runner}
             composerTop={
-              showNotice && active ? (
-                <PausedAppNotice
-                  app={active.app}
-                  starting={starting || active.state === 'starting'}
-                  canStart={
-                    active.state === 'suspended' && (!starting || startingApp === active.app)
-                  }
-                  pending={startingApp === active.app}
-                  pauses={runningOtherApp(apps, active)?.app ?? null}
-                  error={noticeError}
-                  slow={slow}
-                  onCheckAgain={checkAgain}
-                  onStart={() => startByHand(active)}
-                />
+              docked || (showNotice && active) ? (
+                <>
+                  {docked && (
+                    <DockedChatBar
+                      ref={dock.barRef}
+                      expanded={dockOpen}
+                      replying={replies.replying}
+                      latest={replies.line}
+                      unread={unread}
+                      onToggle={() => setDockOpen((open) => !open)}
+                    />
+                  )}
+                  {showNotice && active ? (
+                    <PausedAppNotice
+                      app={active.app}
+                      starting={starting || active.state === 'starting'}
+                      canStart={
+                        active.state === 'suspended' && (!starting || startingApp === active.app)
+                      }
+                      pending={startingApp === active.app}
+                      pauses={runningOtherApp(apps, active)?.app ?? null}
+                      error={noticeError}
+                      slow={slow}
+                      onCheckAgain={checkAgain}
+                      onStart={() => startByHand(active)}
+                    />
+                  ) : null}
+                </>
               ) : null
             }
             threadEnd={
-              slot ? (
+              slot?.sleepingLimit ? (
+                <SleepingLimitCard
+                  oldest={safeOldest(slot.sleepingLimit.oldest, { live: apps.map((s) => s.app) })}
+                  sleepingApps={sleeping.map((s) => s.app)}
+                  deleting={slot.deleting}
+                  error={slot.error}
+                  onDelete={(oldest) => void freeSleepingSlot(oldest)}
+                />
+              ) : slot ? (
                 <FreeUpSlotCard
                   apps={apps}
                   deleting={slot.deleting}
@@ -1457,25 +2022,31 @@ export function AppAssistantWorkspace({
             data-testid="app-assistant-preview-pane"
             className={clsx(
               'min-h-0 flex-1 flex-col overflow-hidden md:flex',
-              shownTab === 'preview' ? 'flex' : 'hidden'
+              shownTab === 'preview' ? 'flex' : 'hidden',
+              docked && classes.dockedPreview
             )}
           >
-            {/* The preview takes what the activity strip under it leaves. */}
-            <div className="flex min-h-0 flex-1 flex-col">
-              <AppAssistantPreview
-                canPreview={canPreview}
-                session={session}
-                restart={previewRestart}
-                tunnelStatus={tunnelStatus}
-                devServerUp={devServerUp}
-              />
-            </div>
-            {session && (
-              <AppActivityStrip
-                blockId={session.blockId}
-                onTellAssistant={(text) => void chatRef.current?.compose(text)}
-              />
-            )}
+            <AppAssistantPreview
+              canPreview={canPreview}
+              session={session}
+              restart={previewRestart}
+              tunnelStatus={tunnelStatus}
+              devServerStatus={devServerStatus}
+              devServerUp={devServerUp}
+              onDirectFrame={forgetDirectHost}
+              toolbarExtra={
+                session ? (
+                  <AppActivityBadge
+                    blockId={session.blockId}
+                    onTellAssistant={(text) => {
+                      // The message box is on screen with the preview: docked under it on a phone,
+                      // beside it when wide. So the user stays on the preview.
+                      void chatRef.current?.compose(text);
+                    }}
+                  />
+                ) : null
+              }
+            />
           </Paper>
         )}
       </div>

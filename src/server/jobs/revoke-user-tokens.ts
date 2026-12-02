@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import pLimit from 'p-limit';
-import { env } from '~/env/server';
+import { isSystemOrchestratorConfigured } from '~/server/services/orchestrator/system-token';
 import { dbWrite } from '~/server/db/client';
 import { createJob } from '~/server/jobs/job';
 import { logToAxiom } from '~/server/logging/client';
@@ -31,7 +31,7 @@ type Row = {
  */
 export async function revokeRecentlyBannedUserTokens() {
   // Nothing could ever confirm, and every account would alert.
-  if (!env.ORCHESTRATOR_ACCESS_TOKEN) return { accounts: 0, unconfirmed: 0, skipped: true };
+  if (!isSystemOrchestratorConfigured()) return { accounts: 0, unconfirmed: 0, skipped: true };
 
   const rows = await dbWrite.$queryRaw<Row[]>`
     SELECT
@@ -58,12 +58,12 @@ export async function revokeRecentlyBannedUserTokens() {
 
           if (await revokeUserTokens(row.id, { retryDelaysMs: [] })) return 'confirmed';
           if (row.ageHours >= ALERT_HOURS && !row.revocation?.alertedAt) {
-            await logToAxiom({
+            logToAxiom({
               type: 'error',
               name: 'user-token-revocation-unconfirmed',
               userId: row.id,
               message: `orchestrator token revocation for user ${row.id} still unconfirmed after ${ALERT_HOURS}h`,
-            }).catch(() => null);
+            });
             await markTokenRevocation(row.id, 'alertedAt', row.since);
           }
           return 'unconfirmed';
@@ -73,7 +73,7 @@ export async function revokeRecentlyBannedUserTokens() {
             name: NAME,
             userId: row.id,
             message: (error as Error).message,
-          }).catch(() => null);
+          });
           return 'unconfirmed';
         }
       })

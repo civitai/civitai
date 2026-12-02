@@ -39,6 +39,7 @@ const { PG, PG13, R, XXX, Blocked } = NsfwLevel;
 function img(url: string, nsfwLevel: number, over: Partial<ListingMediaImage> = {}) {
   return {
     url,
+    type: 'image',
     nsfwLevel,
     ingestion: 'Scanned',
     needsReview: null,
@@ -47,6 +48,7 @@ function img(url: string, nsfwLevel: number, over: Partial<ListingMediaImage> = 
     tosViolation: false,
     acceptableMinor: false,
     blockedFor: null,
+    modelRestricted: false,
     ...over,
   } satisfies ListingMediaImage;
 }
@@ -127,6 +129,7 @@ describe('isListingImageVisible — fail-closed on every uncertain state', () =>
     ['flagged for review', img('e.png', PG, { needsReview: 'minor' })],
     ['hard-blocked', img('f.png', PG, { blockedFor: 'tos' })],
     ['a ToS violation', img('g.png', PG, { tosViolation: true })],
+    ['mature and made with a restricted base model', img('h.png', R, { modelRestricted: true })],
   ])('hides an image that is %s', (_label, image) => {
     expect(isListingImageVisible(image, ceiling)).toBe(false);
   });
@@ -152,6 +155,7 @@ describe('projectListingMedia', () => {
     expect(projectListingMedia(row, SFW_PUBLIC_MEDIA)).toEqual({
       iconUrl: null,
       coverUrl: 'edge:shot-pg.png@1200',
+      coverVideoUrl: null,
       screenshots: [{ url: 'edge:shot-pg.png@1200', caption: 'three' }],
     });
   });
@@ -165,6 +169,7 @@ describe('projectListingMedia', () => {
       iconUrl: 'edge:icon-r.png@256',
       // The cover is still scanning, so it is not shown even here.
       coverUrl: 'edge:shot-r.png@1200',
+      coverVideoUrl: null,
       screenshots: [
         { url: 'edge:shot-r.png@1200', caption: 'one' },
         { url: 'edge:shot-pg.png@1200', caption: 'three' },
@@ -177,6 +182,7 @@ describe('projectListingMedia', () => {
     expect(projectListingMedia(row, MODERATOR_REVIEW_MEDIA)).toEqual({
       iconUrl: 'edge:icon-r.png@256',
       coverUrl: 'edge:cover-pending.png@1200',
+      coverVideoUrl: null,
       screenshots: [
         { url: 'edge:shot-r.png@1200', caption: 'one' },
         { url: 'edge:shot-pg.png@1200', caption: 'three' },

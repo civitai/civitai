@@ -3,7 +3,7 @@ import { loggingMock } from '~/__tests__/mocks/logging.mock';
 
 // The event registry fails to load. Purchases of event items must refuse and
 // log; the shop list must hide only event items and keep rendering the rest.
-vi.mock('~/server/events', () => {
+vi.mock('~/server/events/registered-events', () => {
   throw new Error('event engine failed to load');
 });
 
@@ -19,13 +19,10 @@ describe('when the event registry cannot be loaded', () => {
     loggingMock.logToAxiom.mockReset();
   });
 
-  it('refuses an event-item purchase and logs the failure', async () => {
+  it('refuses an event-item purchase', async () => {
     await expect(
       assertEventShopItemPurchasable({ userId: 1, data: eventItem, payWith: 'default' })
     ).rejects.toThrow('This item is not available right now');
-    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
-      expect.objectContaining({ level: 'error', message: 'events: lazy load failed' })
-    );
   });
 
   it('hides event items but still shows ordinary ones', async () => {

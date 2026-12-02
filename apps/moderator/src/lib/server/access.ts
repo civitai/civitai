@@ -12,10 +12,12 @@ import {
   MODEL_FLAGS_PATH,
 } from '$lib/minor-flags/paths';
 import { MODEL_RULE_MATCHES_PATH } from '$lib/model-rule-holds';
+import { MERGE_ANALYSIS_PATH } from '$lib/model-merge-analysis';
 import { TICKET_COUNT_KEYS } from '$lib/tickets/counts';
+import { PRESERVED_VIEW_PAGE } from '$lib/preserved-view';
 import { feedbackAreaLabel } from '$lib/feedback';
 import { needsReviewCountKey, needsReviewSources } from '$lib/minor-flags/needs-review';
-import { reportCountKey, reportEntities, reportEntityLabels, reportPath } from '$lib/reports';
+import { reportCountKey, reportEntityLabels, reportPath, reportQueueEntities } from '$lib/reports';
 import { SITE_APPEAL_QUEUES, siteAppealCountKey, siteAppealQueuePath } from '$lib/site-appeals';
 
 export const APP = 'moderator';
@@ -65,6 +67,8 @@ export type NavLink = {
   // sections. Reached and granted by the page's own entry, and kept out of this section's badge and the
   // dashboard so its count is not summed twice.
   shortcut?: true;
+  // Reached by link only.
+  hidden?: true;
   children?: NavLink[];
 };
 
@@ -89,12 +93,13 @@ export const NAVIGATION: NavLink[] = [
     label: 'Reports',
     path: '/reports',
     sharedAccess: true,
-    children: reportEntities.map((entity) => ({
+    children: reportQueueEntities.map((entity) => ({
       path: reportPath(entity),
       label: reportEntityLabels[entity],
       countKey: reportCountKey(entity),
     })),
   },
+  { path: '/cases', label: 'Takedown Cases' },
   {
     label: 'Images',
     path: '/images',
@@ -120,8 +125,6 @@ export const NAVIGATION: NavLink[] = [
         countKey: reportCountKey('image'),
         shortcut: true,
       },
-      // Linked from the expiry alert email, which never names the policy: keep it out of /csam.
-      { path: '/evidence-holds', label: 'Evidence Holds', countKey: 'evidenceHoldsEnding' },
       { path: '/images/scan-labels', label: 'Scan Labels', noPreload: true },
       { path: '/images/scan-label-metrics', label: 'Scan Label Metrics' },
       { path: '/images/scan-probe', label: 'Scan Probe' },
@@ -137,6 +140,16 @@ export const NAVIGATION: NavLink[] = [
         informational: true,
       },
       { path: '/images/ingestion-errors', label: 'Ingestion Errors', countKey: 'ingestionErrors' },
+    ],
+  },
+  // Audio items (songs now, sound effects next) are their own section, not image queues: a song is
+  // decided with its cover, lyrics and rating together. The path is the group's grant key only.
+  {
+    label: 'Audio',
+    path: '/audio',
+    children: [
+      // Songs and their covers: reports, appeals and holds. The song reports Image Reports no longer lists.
+      { path: '/audio-review', label: 'Audio review', countKey: 'audioReview' },
     ],
   },
   // Models gets its own group beside Images and Articles rather than a single top-level entry — the
@@ -161,6 +174,8 @@ export const NAVIGATION: NavLink[] = [
         ],
       },
       { path: MODEL_RULE_MATCHES_PATH, label: 'Model rule matches' },
+      { path: MERGE_ANALYSIS_PATH, label: 'Model merge analysis' },
+      { path: '/models/version-showcases', label: 'Featured community images' },
     ],
   },
   {
@@ -204,6 +219,7 @@ export const NAVIGATION: NavLink[] = [
     ],
   },
   { path: '/creator-services/disputes', label: 'Service Disputes' },
+  { path: '/creator-program/payout-reviews', label: 'Payout Reviews' },
   { path: '/messages', label: 'Civitai Messages', countKey: 'civitaiMessages' },
   {
     label: 'Audit',
@@ -219,6 +235,7 @@ export const NAVIGATION: NavLink[] = [
         label: 'Training Data Review',
         countKey: 'trainingDataReview',
       },
+      { path: '/audit/app-upload-batches', label: 'App Upload Batches' },
       { path: '/audit/relabel', label: 'Removal Label Relabel' },
       { path: '/audit/text-relabel', label: 'Automated Text Relabel' },
     ],
@@ -233,6 +250,7 @@ export const NAVIGATION: NavLink[] = [
       { path: '/text-scan/shadow-sexual-prompt', label: 'Shadow sexual prompt' },
     ],
   },
+  { path: PRESERVED_VIEW_PAGE, label: 'Preserved-file review', hidden: true },
   {
     label: 'Retool',
     path: '/retool',
@@ -353,6 +371,21 @@ export const NAVIGATION: NavLink[] = [
       countKey: siteAppealCountKey(q.category),
     })),
   },
+  // /knights-of-new-order must keep this path: existing stored grants are keyed on it.
+  {
+    label: 'Knights of New Order',
+    children: [
+      {
+        path: '/knights-of-new-order/inquisitor',
+        label: 'Inquisitor',
+        countKey: 'knightsInquisitor',
+      },
+      { path: '/knights-of-new-order/trials', label: 'Trials' },
+      { path: '/knights-of-new-order/shop', label: 'Shop' },
+      { path: '/knights-of-new-order', label: 'Linked accounts', countKey: 'knightsLinkReviews' },
+      { path: '/knights-of-new-order/config', label: 'Config' },
+    ],
+  },
   { path: '/admin', label: 'Permissions' },
   { path: '/page-visits', label: 'Page Usage' },
 ];
@@ -419,7 +452,7 @@ export function grantsSnapshot(): Record<string, Role[]> {
   return Object.fromEntries(grants.map((g) => [g.path, [...g.roles]]));
 }
 
-type RoleUser = Pick<SessionUser, 'roles'> | null | undefined;
+export type RoleUser = Pick<SessionUser, 'roles'> | null | undefined;
 
 /** The admin check: holds `moderator:admin`, which reaches everything and grants everything. */
 export const isSuper = (user: RoleUser) => (user?.roles ?? []).includes(SUPER_ROLE);
@@ -442,6 +475,7 @@ function withViewerCountKey(link: NavLink, user: RoleUser): NavLink {
 function pruneNav(links: NavLink[], user: RoleUser): NavLink[] {
   const out: NavLink[] = [];
   for (const link of links) {
+    if (link.hidden) continue;
     if (link.shortcut ? !canAccess(user, link.path!) : link.path && !allows(link.path, user))
       continue;
     if (link.sharedAccess) {

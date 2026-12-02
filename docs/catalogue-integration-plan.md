@@ -310,7 +310,6 @@ functions or go with the export. The file is deleted with its re-export shim,
 
 - the licence a version page shows (`getDisplayedBaseModelLicense`, plus the licence slug in `model-version.controller.ts`);
 - the commercial-use override (`getEffectiveCommercialUse`, `nonCommercialBaseModels`);
-- the mature restriction (`nsfwRestrictedBaseModels`);
 - same-licence enforcement (`getEffectiveDifferentLicense`, `sameLicenseBaseModels`).
 
 The package's licences (`getBaseModelLicense`) have two readers: the generator footer (`FormFooter.tsx`) and creator-studio's licensing-fee check (`apps/creator-studio/src/lib/server/monetization/licensing-fee.ts`), which refuses a fee on any base model whose licence is `nonCommercial`. The app copy decides commercial use everywhere else, so the two can answer differently for the same base model.
@@ -318,7 +317,6 @@ The package's licences (`getBaseModelLicense`) have two readers: the generator f
 Both copies move to the catalogue's `licence` table with the per-base-model group, and the app copy is deleted. #7785 checked every licence row against its source and made the two copies agree: every base model except the ODOR, Other and Upscaler catch-alls has a licence, and `src/server/__tests__/base-model-license-parity.test.ts` fails on any field the copies disagree on. Left for the move:
 
 - **Turbo builds:** the Anima, Ernie, MOSS Image, Boogu, Lens and MageFlow Turbo base models exist only in the catalogue, on their original's licence row. The app copy needs no entry for them, since it is deleted at the move.
-- **Mature:** the app lists the mature levels (`restrictedNsfwLevels`) where the package sets `disableMature`. Both restrict the same levels, so `restrictedNsfwLevels` goes.
 - **Agreements:** `civitaiLicenseAgreements` (MiniMax H3's agreement with Civitai) has no catalogue home yet. It moves to the base model's settings, with attribution (below).
 
 Non-commercial flags stay exactly as main has them (decided 2026-11-04). Some licences named non-commercial leave the flag off on purpose: CircleStone (Anima), FLUX.1 [dev] (Flux.1 D) and CC BY-NC 4.0 (YuE2).
@@ -328,26 +326,15 @@ Decided 2026-11-04:
 - **A licence is optional.** A base model can have none: today only the catch-alls (ODOR, Other, and the Upscaler for upscale models) do.
 - **Selling generation means Civitai holds an agreement.** Every base model the generator offers is covered by one, whatever its public licence says about hosting, revenue caps or commercial use; the catalogue does not track the agreements themselves. It records an agreement only where the product shows it (MiniMax H3's notice).
 - **Attribution is set per base model, not on the licence.** The string a base model must show ("Built on NVIDIA Cosmos" for Anima, "Powered by PurpleSmartAI, INC" for Pony V7) depends on that model's lineage or agreement, not on the licence text another model could share. It moves to the base model's settings, beside Civitai's own agreements, and the licence keeps name, link, notice and its restriction flags. Not built yet: `LicenceRow` still carries `poweredBy` and `attribution`, and `baseModelSettingsSchema` has no key for either.
-- **The catalogue gets no mature-generation flag.** API-only models do not allow mature generation, so neither vendor use policies nor a generation-support setting add one. The licence's `disableMature` stays for what it does today: restricting the content posted on that base model's versions (`nsfwRestrictedBaseModels`).
+**The mature restriction is set per base model, not on the licence.** Main replaced the licence's `disableMature`, `nsfwRestrictedBaseModels` and the `RestrictedBaseModels` table with one list on the base model record, `matureRestricted?: ('generation' | 'models' | 'images')[]`, read through `isMatureRestricted(baseModel, surface)`. The catalogue's `base_model` row carries it, rendered from the record; nothing reads it from the catalogue yet, so `isMatureRestricted` gets a reader in `base-models.ts` when its callers move. `capsGenerationOutput` caps a submit on its selected `baseModel`; the ecosystem rule ("every base in it restricts") stays only for callers that send an ecosystem key (App Blocks).
 
-**Pending on main: `matureRestricted`** (branch `feat/mature-restricted-base-models`, not merged). It replaces the licence's `disableMature`, `nsfwRestrictedBaseModels` and the `RestrictedBaseModels` table with one per-base-model list, `matureRestricted?: ('generation' | 'models' | 'images')[]`, read through `isMatureRestricted(baseModel, surface)`, and adds a generation cap (`capsGenerationOutput`). When it merges, it supersedes the decision above:
-
-- `base_model` gains `matureRestricted`, rendered from the record, and `licence.disableMature` goes from `model.ts` and `from-constants.ts`. `isMatureRestricted` gets a catalogue reader in `base-models.ts`.
-- `capsGenerationOutput` decides a submit with no resources by its ecosystem's base models ("every one restricts"). On the generator it reads the selected `baseModel` instead; the ecosystem rule stays only for callers that still send an ecosystem key (App Blocks).
-- `RestrictedBaseModels` leaves step 8 and closing condition 5: there is no table to derive.
-- The SFW badge then takes base models on both sides (this branch already passes `baseModels` to `SfwOnlyBadge`).
-
-**Database tables that copy base model facts.** Three tables hold base model lists today, kept
+**Database tables that copy base model facts.** Two tables hold base model lists today, kept
 by hand at onboarding. They are derived from the catalogue once it is in the database (step 8,
 decided 2026-11-04); until then onboarding keeps writing them:
 
 - `GenerationBaseModel`: the base models whose community checkpoints and LoRAs the coverage view
   counts as generatable. Derived from the enabled generation rows that are not API-only. The step
   4 relabel inserts its rows first.
-- `RestrictedBaseModels`: the mature-restricted list the hourly `reconcile-restricted-images` job
-  and the image feeds read, with copies in `apps/event-engine`'s feed constants and the
-  `event-engine-common` submodule. Derived from `licence.disableMature`.
-  `restricted-base-models-parity.test.ts` keeps them in line until then.
 - `EcosystemCheckpoints`: per-version coverage overrides. A new base model's `defaultVersionId`
   generates only once covered, which the catalogue does not check (design doc, decision 2a).
 
@@ -454,16 +441,20 @@ be fixed in today's constants first:
   callers: the sampler catalog for blocks (`src/shared/generation/sampler-options.ts`, keyed by
   ecosystem key and probing the hub with it as the base model pin) and the popular-checkpoint
   cache (`REDIS_KEYS.BLOCKS.POPULAR_CHECKPOINT:<ecosystemKey>`, `blocks/checkpoint.service.ts`).
-  The generation licence terms (`generation-license.constants.ts`) are keyed by base model since
-  step 7, and still accept an older client's ecosystem key.
+  Since then: Creator Studio's market overview (`apps/creator-studio/src/lib/analytics/market-overview.ts`)
+  groups sales by ecosystem key through `getBaseModelGroup`, and the App Blocks output cap
+  (`ecosystemFieldsCapOutput`, `blocks/app-step-resources.ts`) reads orchestrator ecosystem
+  spellings, which stay. The generation licence terms (`@civitai/shared/generation-license`) are
+  keyed by base model since step 7; the app's `getGenerationLicenseTerms` still accepts an older
+  client's ecosystem key.
 - **Onboarding skills.** `add-ecosystem`, `add-generation-support`, `add-training-support`,
   `add-trainer-model`, `onboard-generator-model`, `official-model-admin`,
   `add-prompt-enhancement-guide`, `ecosystem-seo-page` and `generation-gate-rules` write or read
   `basemodel.constants` or ecosystem keys. They are rewritten before the constants are deleted to
   add every row a base model needs: base model (with its id, today's `BM`), licence or none,
   support (with `defaultFor` and `trainingAirs` where they apply), fit, accelerator, surface, the
-  `workflow-base-models.ts` entry, and, until step 8, the `GenerationBaseModel`,
-  `RestrictedBaseModels` and `EcosystemCheckpoints` rows.
+  `workflow-base-models.ts` entry, and, until step 8, the `GenerationBaseModel` and
+  `EcosystemCheckpoints` rows.
 
 ### 7. Generation routing
 
@@ -646,9 +637,8 @@ After the constants are deleted and every caller reads the catalogue (decided 20
 tables are created by a migration under `packages/civitai-db-schema/prisma/migrations/`, applied
 by hand, and seeded from `data.ts`, which is the source by then. In the same step:
 
-- `GenerationBaseModel` and `RestrictedBaseModels` are derived from the catalogue (generation rows,
-  `licence.disableMature`), not kept by hand, and the event engine's feed copies read the same
-  source. `EcosystemCheckpoints` either becomes a check that each `defaultVersionId` is covered,
+- `GenerationBaseModel` is derived from the catalogue's generation rows, not kept by hand, and the
+  event engine's feed copies read the same source. `EcosystemCheckpoints` either becomes a check that each `defaultVersionId` is covered,
   or the coverage view reads the defaults.
 - Readers that import `data.ts` statically read through a cached service instead.
 - The admin UI ships, with `addLike` and `supportLike`.
@@ -683,7 +673,6 @@ Done when all of these hold, and the catalogue's data rules (`rules.test.ts`) pa
 3. The step 1 and 4 SQL has run: on prod no `ModelVersion.settings` has a `turbo` key. Step 5's
    migration has run, and no `GenerationPreset` has a null `surface`.
 4. No stored gate rule has an `ecosystems` target, and `AuctionBase.ecosystem` is dropped.
-5. Step 8 is done: the catalogue is in Postgres, and `GenerationBaseModel` and
-   `RestrictedBaseModels` are derived from it.
+5. Step 8 is done: the catalogue is in Postgres, and `GenerationBaseModel` is derived from it.
 
 Delete this file then.

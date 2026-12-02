@@ -27,7 +27,9 @@ import { ResourceCover } from '~/components/Post/EditV2/PostResourceReviews/Reso
 import { usePostResourceReviews } from '~/components/Post/EditV2/PostResourceReviews/usePostResourceReviews';
 import { ThumbsDownIcon, ThumbsUpIcon } from '~/components/ThumbsIcon/ThumbsIcon';
 import { useIsMobile } from '~/hooks/useIsMobile';
-import { Form, InputRTE, useForm } from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputRTE } from '~/libs/form/inputs/InputRTE';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { getDisplayName } from '~/utils/string-helpers';
 import { trpc } from '~/utils/trpc';
 
@@ -353,6 +355,7 @@ export function ResourceReviewStepper({
     return (
       <Drawer
         opened={dialog.opened}
+        closeOnEscape={dialog.closeOnEscape}
         onClose={dialog.onClose}
         zIndex={dialog.zIndex}
         position="bottom"
@@ -375,6 +378,7 @@ export function ResourceReviewStepper({
   return (
     <Modal
       opened={dialog.opened}
+      closeOnEscape={dialog.closeOnEscape}
       onClose={dialog.onClose}
       zIndex={dialog.zIndex}
       size={900}

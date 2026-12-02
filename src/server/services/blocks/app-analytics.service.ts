@@ -3,6 +3,7 @@ import { dbRead } from '~/server/db/client';
 import {
   OWNER_VISIBLE_INVOCATION_FILTER,
   PRIVATE_RUN_INVOCATION_SOURCE,
+  VIEWER_CONSENT_INVOCATION_SOURCE,
 } from '~/server/services/blocks/scope-activity-predicate';
 import { hasInstallSlot, type InstallSlotManifest } from '~/shared/constants/slot-registry';
 import { type AppViews, emptyViews, getAppViews, unavailableViews } from './app-views.service';
@@ -224,12 +225,11 @@ export type AppAnalytics = {
      * purpose — `views.unavailable` means "we could not ask"; this means "we
      * asked, and the question is meaningless for this app".
      *
-     * 🔴 NEVER set when a counter is non-zero. A `block_user_subscriptions` row
-     * for a page app is not merely hypothetical: `upsertSubscription` applies no
-     * slot check, and `assertLaunchAppForCaller` (blocks.router.ts) admits ANY
-     * page-declaring app — so if `app-blocks-enabled` is ever widened past mods,
-     * rows can appear against a stateless app. If that happens the author must
-     * SEE the number, not an "n/a" that hides it. See `installsNotApplicable`.
+     * 🔴 NEVER set when a counter is non-zero. `BlockRegistry.upsertSubscription`
+     * now refuses an app with no install slot, but rows written before that
+     * check, or by a writer that bypasses it, can still exist against a
+     * stateless app. If one does, the author must SEE the number, not an "n/a"
+     * that hides it. See `installsNotApplicable`.
      *
      * MIXED OWNERSHIP: on the "All my apps" (no `appBlockId`) read the flag is
      * set only when EVERY owned app is page-only. One installable app in the set
@@ -637,7 +637,7 @@ export async function getMyAppAnalytics({
       WHERE "app_block_id" IN (${Prisma.join(ownedIds)})
         AND "invoked_at" >= ${range.from}
         AND "invoked_at" <= ${range.to}
-        AND "source" <> ${PRIVATE_RUN_INVOCATION_SOURCE}
+        AND "source" NOT IN (${PRIVATE_RUN_INVOCATION_SOURCE}, ${VIEWER_CONSENT_INVOCATION_SOURCE})
     `),
     dbRead.blockScopeInvocation.count({
       where: {

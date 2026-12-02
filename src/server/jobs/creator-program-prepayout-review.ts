@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { clickhouse } from '~/server/clickhouse/client';
 import { OnboardingSteps } from '~/server/common/enums';
 import { dbRead, dbWrite } from '~/server/db/client';
@@ -8,7 +9,10 @@ import {
   runPrepayoutReview,
   type AccountState,
 } from '~/server/services/creator-program-prepayout-review/run';
-import { parseLimits } from '~/server/services/creator-program-prepayout-review/signals';
+import {
+  parseLimits,
+  REFUNDED_PAYMENT_SQL,
+} from '~/server/services/creator-program-prepayout-review/signals';
 import { createPayoutReviewStore } from '~/server/services/creator-program-prepayout-review/store';
 import { moderatorApp } from '~/server/services/moderator-app.service';
 import { createJob } from './job';
@@ -29,7 +33,8 @@ async function loadAccounts(userIds: number[]) {
         (u.onboarding & ${OnboardingSteps.BannedCreatorProgram}) != 0 AS "programBanned",
         EXISTS (
           SELECT 1 FROM "UserRestriction" r WHERE r."userId" = u.id AND r.status = 'Pending'
-        ) AS "pendingRestriction"
+        ) AS "pendingRestriction",
+        ${Prisma.raw(REFUNDED_PAYMENT_SQL)} AS "refundedPayment"
       FROM "User" u
       WHERE u.id = ANY(${chunk}::int[])
     `;
@@ -53,9 +58,7 @@ export const creatorProgramPrepayoutReview = createJob(
       sendReport: (report) => moderatorApp.abuseReport(report),
       now: () => new Date(),
       log: (name, data) =>
-        void logToAxiom({ type: name.endsWith('-failed') ? 'error' : 'info', name, ...data }).catch(
-          () => undefined
-        ),
+        void logToAxiom({ type: name.endsWith('-failed') ? 'error' : 'info', name, ...data }),
     }),
   { lockExpiration: 30 * 60 }
 );

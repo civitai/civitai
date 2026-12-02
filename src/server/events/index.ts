@@ -1,6 +1,8 @@
 import dayjs from '~/shared/utils/dayjs';
+import { throwBadRequestError } from '~/server/utils/errorHandling';
 import { clickhouse } from '~/server/clickhouse/client';
 import { dbRead, dbWrite } from '~/server/db/client';
+import { hasBlockMarkerSql, imageNotRestrictedSql } from '~/server/common/image-visibility';
 import type { DonationCosmeticData, EngagementEvent, TeamScore } from '~/server/events/base.event';
 import type { EventAccess, EventViewer } from '~/server/events/event-access';
 import {
@@ -9,10 +11,11 @@ import {
   getEventAccess,
   getEventScoringPhase,
 } from '~/server/events/event-access';
-import { birthday2026 } from '~/server/events/birthday2026.event';
-import { holiday2024 } from '~/server/events/holiday2024.event';
+import { events } from '~/server/events/registered-events';
 import { eventPointSeason, eventPointsWindow } from '~/server/events/points/keys';
 import { isEventPointsEnabled } from '~/server/events/points/enabled';
+import { readFlagRaceJson } from '~/server/events/scoring/award-results';
+import { awardEventPrizes } from '~/server/events/scoring/event-prizes';
 import { REFEREE_CLICKHOUSE_BUDGET_S, runEventPointsReferee } from '~/server/events/points/referee';
 import { syncEventHats } from '~/server/events/points/sync';
 import { pointTypesFor } from '~/server/events/points/types';
@@ -46,7 +49,7 @@ import { cosmeticCache, refreshUserCosmeticCache } from '~/server/redis/caches';
 import { queueWornCosmeticsUpdate } from '~/server/search-index/users.search-index';
 import { getEventDecorationDefinition } from '~/shared/constants/event-decoration.constants';
 
-export const events = [holiday2024, birthday2026];
+export { events };
 
 // How long after its end an event still gets its end-of-event cleanup. Evaluated per call, never at
 // module load: a list frozen at boot drops the event on the first deploy after it ends, and cleanup
@@ -127,76 +130,96 @@ export const eventEngine = {
       }
     }
   },
+  // Runs once a day, for events still running. Ended events are cleanUpEndedEvents'.
   async dailyReset(now = new Date()) {
     for (const eventDef of getActiveEvents(now)) {
-      // Ignore events that aren't active yet
-      if (eventDef.startDate > now) continue;
+      if (eventDef.endDate < now) continue;
+
+      const scores = await this.getTeamScores(eventDef.name);
+      if (eventDef.onDailyReset) {
+        if (!scores) continue;
+
+        await eventDef.onDailyReset({ scores, db: dbWrite });
+      }
+
+      await eventDef.clearKeys();
+    }
+  },
+  // Runs hourly, so an ended event's prizes are granted within the hour of everything they wait on
+  // (the named winner, the prizes going live) being in place. Each event is cleaned up once.
+  async cleanUpEndedEvents(now = new Date()) {
+    for (const eventDef of getActiveEvents(now)) {
+      if (eventDef.endDate >= now) continue;
+
+      const cleanupKey = `${REDIS_KEYS.EVENT.EVENT_CLEANUP}:${eventDef.name}` as const;
+      const alreadyCleanedUp = await redis.get(cleanupKey);
+      if (alreadyCleanedUp) continue;
+
+      // A scored event's cosmetics stay on content: owners keep them after the event (see
+      // canWearEventDecorations). Its winner is named by the hourly scoring, on the first run that
+      // settles the whole finalize window (updateLeaderboard), so its cleanup waits for that. While
+      // the engine is switched off it waits too.
+      const scoredWinner = eventDef.scoring ? await sysRedis.get(winnerKey(eventDef.name)) : null;
+      if (eventDef.scoring && (!scoredWinner || !(await isEventPointsEnabled()))) continue;
 
       const scores = await this.getTeamScores(eventDef.name);
 
-      // If the event is over, clean it up once
-      if (eventDef.endDate < now) {
-        // Check to see if we've already cleaned up this event
-        const cleanupKey = `${REDIS_KEYS.EVENT.EVENT_CLEANUP}:${eventDef.name}` as const;
-        const alreadyCleanedUp = await redis.get(cleanupKey);
-        if (alreadyCleanedUp) continue;
+      // Get 1st place team
+      const winner = scoredWinner
+        ? scoredWinner === NO_WINNER
+          ? undefined
+          : scoredWinner
+        : scores.find(({ rank }) => rank === 1)?.team;
+      if (!winner) continue;
 
-        // A scored event's cosmetics stay on content: owners keep them after the event (see
-        // canWearEventDecorations). Its winner is named by the hourly scoring, on the first run that
-        // settles the whole finalize window (updateLeaderboard), so its cleanup waits for that. While
-        // the engine is switched off it waits too.
-        const scoredWinner = eventDef.scoring ? await sysRedis.get(winnerKey(eventDef.name)) : null;
-        if (eventDef.scoring && (!scoredWinner || !(await isEventPointsEnabled()))) continue;
+      // Update first place cosmetic and set to winner (a scored event's is already flagged)
+      const winnerCosmeticId = scoredWinner
+        ? await eventDef.getTeamCosmetic(winner)
+        : await flagWinnerCosmetic(eventDef, winner);
 
-        // Get 1st place team
-        const winner = scoredWinner
-          ? scoredWinner === NO_WINNER
-            ? undefined
-            : scoredWinner
-          : scores.find(({ rank }) => rank === 1)?.team;
-        if (!winner) continue;
-
-        // Update first place cosmetic and set to winner (a scored event's is already flagged)
-        const winnerCosmeticId = scoredWinner
-          ? await eventDef.getTeamCosmetic(winner)
-          : await flagWinnerCosmetic(eventDef, winner);
-
-        if (!eventDef.scoring) {
-          // Unequip all event cosmetics
-          const cosmeticIds = [];
-          for (const team of eventDef.teams) {
-            const cosmeticId = await eventDef.getTeamCosmetic(team);
-            if (!cosmeticId) continue;
-            cosmeticIds.push(cosmeticId);
-          }
-          const wearers = await dbWrite.userCosmetic.findMany({
-            where: {
-              cosmeticId: { in: cosmeticIds },
-              equippedAt: { not: null },
-              equippedToId: null,
-            },
-            select: { userId: true },
-          });
-          await dbWrite.userCosmetic.updateMany({
-            where: { cosmeticId: { in: cosmeticIds } },
-            data: { equippedAt: null },
-          });
-          await refreshUserCosmeticCache(wearers.map((x) => x.userId));
-          await queueWornCosmeticsUpdate(wearers.map((x) => x.userId));
+      if (!eventDef.scoring) {
+        // Unequip all event cosmetics
+        const cosmeticIds = [];
+        for (const team of eventDef.teams) {
+          const cosmeticId = await eventDef.getTeamCosmetic(team);
+          if (!cosmeticId) continue;
+          cosmeticIds.push(cosmeticId);
         }
-
-        await eventDef.onCleanup?.({ scores, db: dbWrite, winner, winnerCosmeticId });
-
-        // Mark cleanup as complete, only after every step succeeded so a failure retries tomorrow.
-        await redis.set(cleanupKey, `true`, { EX: CLEANUP_MARKER_TTL_S });
-      } else {
-        // If the event isn't over, run the daily reset
-        if (eventDef.onDailyReset) {
-          if (!scores) continue;
-
-          await eventDef.onDailyReset({ scores, db: dbWrite });
-        }
+        const wearers = await dbWrite.userCosmetic.findMany({
+          where: {
+            cosmeticId: { in: cosmeticIds },
+            equippedAt: { not: null },
+            equippedToId: null,
+          },
+          select: { userId: true },
+        });
+        await dbWrite.userCosmetic.updateMany({
+          where: { cosmeticId: { in: cosmeticIds } },
+          data: { equippedAt: null },
+        });
+        await refreshUserCosmeticCache(wearers.map((x) => x.userId));
+        await queueWornCosmeticsUpdate(wearers.map((x) => x.userId));
       }
+
+      await eventDef.onCleanup?.({ scores, db: dbWrite, winner, winnerCosmeticId });
+
+      if (eventDef.scoring) {
+        const prizes = await readFlagRaceJson(eventDef.name)
+          .then((json) => awardEventPrizes(eventDef, winner, json))
+          .catch((error) => {
+            logToAxiom({
+              type: 'error',
+              name: 'event-prizes',
+              event: eventDef.name,
+              message: (error as Error).message,
+            });
+            return { pending: true };
+          });
+        if (prizes.pending) continue;
+      }
+
+      // Mark cleanup as complete, only after every step succeeded so a failure retries next hour.
+      await redis.set(cleanupKey, `true`, { EX: CLEANUP_MARKER_TTL_S });
 
       await eventDef.clearKeys();
     }
@@ -240,14 +263,14 @@ export const eventEngine = {
               name: 'event-points-referee',
               event: eventDef.name,
               ...result,
-            }).catch(() => undefined);
+            });
           } catch (error) {
             logToAxiom({
               type: 'error',
               name: 'event-points-referee',
               event: eventDef.name,
               message: (error as Error).message,
-            }).catch(() => undefined);
+            });
           }
         }
         const standings = await refreshStandings(standingsEvent, dbWrite);
@@ -265,6 +288,10 @@ export const eventEngine = {
 
       // Ignore events that aren't active yet
       if (eventDef.startDate > now) continue;
+
+      // The donor leaderboards below are per team; an event with no teams (the Tree Farm) has
+      // none, and building them from an empty contributor list is a SQL error every hour.
+      if (!eventDef.teams.length) continue;
 
       // If the event is over, don't update the leaderboard
       if (eventDef.endDate < now) continue;
@@ -412,6 +439,9 @@ export const eventEngine = {
         JOIN "Image" i ON i.id = ci."imageId"
         JOIN "User" u ON u.id = i."userId"
         WHERE c."userId" = -1 AND c.name = ${eventDef.coverImageCollection}
+          AND ${imageNotRestrictedSql()}
+          AND NOT ${hasBlockMarkerSql()}
+          AND i."needsReview" IS NULL
         ORDER BY ci."createdAt" DESC
         LIMIT 1
       `;
@@ -619,9 +649,18 @@ export const eventEngine = {
 
     return eventDef.getRewards();
   },
-  async donate(event: string, { userId, amount }: { userId: number; amount: number }) {
+  async donate(
+    event: string,
+    { userId, amount }: { userId: number; amount: number },
+    now = new Date()
+  ) {
     const eventDef = getEventDef(event);
-    if (eventDef.bankIndex === undefined) throw new Error('This event does not take donations');
+    // Refused before any Buzz moves, as a 400 the client shows as is. A finished event's page no
+    // longer offers donating, but the route stays callable, and a donation charged after the end
+    // counts toward no result.
+    if (eventDef.bankIndex === undefined)
+      throw throwBadRequestError('This event does not take donations');
+    if (now >= eventDef.endDate) throw throwBadRequestError('This event has ended');
 
     const { team, accountId } = await this.getUserData({ event, userId });
     if (!team || !accountId) throw new Error("You don't have a team for this event");

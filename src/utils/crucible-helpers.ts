@@ -1,7 +1,10 @@
 import type { CrucibleJudgingStatus } from '~/server/schema/crucible.schema';
-import type { MediaType } from '~/shared/utils/prisma/enums';
-import { CrucibleIngestionStatus, CrucibleStatus } from '~/shared/utils/prisma/enums';
-import { getBaseModelConfig } from '~/shared/constants/basemodel.constants';
+import { CrucibleIngestionStatus, CrucibleStatus, MediaType } from '~/shared/utils/prisma/enums';
+import { getBaseModelConfig, getEcosystem } from '~/shared/constants/basemodel.constants';
+import { getWorkflowsForEcosystem } from '~/shared/generation/config/workflows';
+import type { RemixEngine } from '~/shared/constants/remix.constants';
+import type { RemixSourceImage } from '~/shared/utils/remix-tier';
+import { getRemixTier } from '~/shared/utils/remix-tier';
 import {
   CRUCIBLE_ENTRY_WARNING_PERCENT,
   crucibleRankingsAreFinal,
@@ -77,6 +80,52 @@ export function baseModelMakesMediaType(baseModel: string, mediaType: MediaType)
   if (name === 'Other') return true;
   return Array.isArray(type) ? type.includes(mediaType) : type === mediaType;
 }
+
+/**
+ * The engine to edit a starting image with: the first required model that can run an edit, so the
+ * edit is made on the model the entry must use. Undefined when none can, or when the image is rated
+ * above PG-13: a required model may be an external provider that refuses mature input and still
+ * charges for the run, so the caller's rating-based engine (self-hosted for mature) takes it.
+ */
+export function getCrucibleEditEngine(
+  models: { baseModel: string; modelVersionId: number }[],
+  image: RemixSourceImage
+): RemixEngine | undefined {
+  if (getRemixTier(image) === 'mature') return undefined;
+  for (const { baseModel, modelVersionId } of models) {
+    const ecosystem = getEcosystem(baseModel);
+    if (!ecosystem) continue;
+    const edits = getWorkflowsForEcosystem(ecosystem.id, modelVersionId).some(
+      (workflow) => workflow.graphKey === 'img2img:edit'
+    );
+    if (edits) return { workflow: 'img2img:edit', ecosystemKey: ecosystem.key, modelVersionId };
+  }
+}
+
+/** Music crucibles are video crucibles: entrants post a video of their track. */
+export const getCrucibleModelMediaTypes = (contentType: MediaType): MediaType[] =>
+  contentType === MediaType.video ? [MediaType.video, MediaType.audio] : [contentType];
+
+/** A music crucible's model: makes audio but not video. "Other" passes both checks, so it is not one. */
+export const isCrucibleTrackModel = (contentType: MediaType, baseModel?: string) =>
+  contentType === MediaType.video &&
+  baseModel !== undefined &&
+  baseModelMakesMediaType(baseModel, MediaType.audio) &&
+  !baseModelMakesMediaType(baseModel, MediaType.video);
+
+/** "images", "videos or audio": audio has no plural. */
+export const formatMediaTypesNoun = (mediaTypes: MediaType[]) =>
+  mediaTypes
+    .map((mediaType) => (mediaType === MediaType.audio ? mediaType : `${mediaType}s`))
+    .join(' or ');
+
+export const crucibleModelMediaNoun = (contentType: MediaType) =>
+  formatMediaTypesNoun(getCrucibleModelMediaTypes(contentType));
+
+export const baseModelFitsCrucible = (baseModel: string, contentType: MediaType) =>
+  getCrucibleModelMediaTypes(contentType).some((mediaType) =>
+    baseModelMakesMediaType(baseModel, mediaType)
+  );
 
 // `buzzTransactionSchema` caps a description at 100 characters, and a crucible name alone can be 100.
 const BUZZ_DESCRIPTION_MAX_LENGTH = 100;

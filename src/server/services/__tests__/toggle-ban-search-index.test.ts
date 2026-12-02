@@ -1,7 +1,14 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as ClientS3 from '@aws-sdk/client-s3';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { showcaseQueries } from '~/__tests__/mocks/showcase-queries';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
+import { setEnv } from '~/__tests__/mocks/env.mock';
 import type * as HatSync from '~/server/events/points/sync';
+
+vi.mock('~/server/db/kyselyDb', async () =>
+  (await import('~/__tests__/mocks/no-ledger-kysely')).noLedgerKyselyDb()
+);
 
 /**
  * BANNING REMOVES AN ACCOUNT FROM USER SEARCH — SO LIFTING A BAN HAS TO PUT IT BACK.
@@ -19,6 +26,7 @@ const {
   mockCacheRefresh,
   mockSettingsBust,
   mockSendModerationEmail,
+  mockRefreshSession,
 } = vi.hoisted(() => ({
   mockQueueUpdate: vi.fn(async () => undefined),
   mockRemoveContent: vi.fn(async () => undefined),
@@ -26,6 +34,7 @@ const {
   mockCacheRefresh: vi.fn(async () => undefined),
   mockSettingsBust: vi.fn(async () => undefined),
   mockSendModerationEmail: vi.fn(async (..._a: unknown[]) => undefined),
+  mockRefreshSession: vi.fn(async (..._a: unknown[]) => undefined),
 }));
 const v3Tos = vi.hoisted(() => vi.fn(async (_userId: number) => undefined));
 vi.mock('~/server/services/commentv3/moderation.service', async (importOriginal) => ({
@@ -48,6 +57,7 @@ vi.mock('~/server/meilisearch/util', async (importOriginal) => {
 });
 vi.mock('~/server/auth/session-invalidation', () => ({
   invalidateSession: mockInvalidateSession,
+  refreshSession: mockRefreshSession,
 }));
 vi.mock('~/server/redis/caches', async (importOriginal) => {
   const actual = (await importOriginal()) as Record<string, unknown>;
@@ -81,22 +91,69 @@ vi.mock('~/server/services/resourceReview.visibility', async (importOriginal) =>
   syncReviewsOfMovedPosts,
 }));
 
+const { refreshShowcases, postServiceLoad } = vi.hoisted(() => ({
+  refreshShowcases: vi.fn(async (_userId: number) => undefined),
+  postServiceLoad: { fail: false },
+}));
+vi.mock('~/server/services/post.service', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  // A getter so a test can make loading the export throw, as a failed lazy import would.
+  get refreshShowcasesForUserModels() {
+    if (postServiceLoad.fail) throw new Error('post.service failed to load');
+    return refreshShowcases;
+  },
+}));
+
+// The CSAM bucket: what the default archive writes when the caller passes none.
+const upload = vi.hoisted(() => ({ fail: undefined as Error | undefined, done: [] as string[] }));
+// Both carry `default`: the package is pre-bundled for CJS interop, so consumers resolve through it.
+vi.mock('@aws-sdk/client-s3', async (importOriginal) => {
+  const real = await importOriginal<typeof ClientS3>();
+  const objects = new Map<string, { body: Uint8Array; Metadata?: Record<string, string> }>();
+  const S3Client = class {
+    async send(command: unknown) {
+      if (command instanceof real.PutObjectCommand) {
+        if (upload.fail) throw upload.fail;
+        const { Key, Body, Metadata } = command.input;
+        objects.set(Key!, { body: Body as Uint8Array, Metadata });
+        upload.done.push(Key!);
+        return {};
+      }
+      if (command instanceof real.GetObjectCommand) {
+        const found = objects.get(command.input.Key!)!;
+        return { Metadata: found.Metadata, Body: { transformToByteArray: async () => found.body } };
+      }
+      return {};
+    }
+    destroy() {
+      return undefined;
+    }
+  };
+  const mocked = { ...real, S3Client };
+  return { ...mocked, default: mocked };
+});
+
 const { toggleBan, AlreadyBannedError } = await import('~/server/services/user.service');
 const { BanReasonCode } = await import('~/server/common/enums');
+const { toggleBanHandler } = await import('~/server/controllers/user.controller');
 
 const USER_ID = 5501;
 const ACTOR_ID = 5502;
 const ALREADY_BANNED_AT = new Date('2026-01-02T03:04:05.000Z');
 
-// `getUserById` reads the REPLICA; `updateUserById` writes the PRIMARY. Named separately so a
-// write cannot satisfy a read assertion.
-const userFindUnique = dbMock.dbRead.user.findUnique;
+// The direction read and `updateUserById` both use the PRIMARY. Named separately so a write cannot
+// satisfy a read assertion.
+const userFindUnique = dbMock.dbWrite.user.findUnique;
 const userUpdate = dbMock.dbWrite.user.update;
 const userFindFirst = dbMock.dbWrite.user.findFirst;
 // The ban branch fans out to these and chains `.catch` on each; the canonical mock has no
 // default for a write verb, so an undeclared one returns `undefined` and the fan-out throws.
 const userLinkDeleteMany = dbMock.dbWrite.userLink.deleteMany;
 const imageUpdateMany = dbMock.dbWrite.image.updateMany;
+/** Whether the CSAM report lookup names the user. */
+const reportNames = (named: boolean) =>
+  dbMock.dbWrite.$queryRaw.mockImplementation((async (s: readonly string[]) =>
+    s.join('?').includes('"CsamReport"') ? [{ named }] : []) as never);
 const oldCommentTableWrites = () =>
   dbMock.dbWrite.$executeRaw.mock.calls
     .map(([strings]) => (strings as unknown as string[]).join('?'))
@@ -112,6 +169,7 @@ const call = () =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  reportNames(false);
   userUpdate.mockResolvedValue({ id: USER_ID, paddleCustomerId: null });
   userFindFirst.mockResolvedValue(null);
   userLinkDeleteMany.mockResolvedValue({ count: 0 });
@@ -152,7 +210,7 @@ describe('toggleBan -> user search index', () => {
     });
     mockQueueUpdate.mockRejectedValueOnce(new Error('redis is down'));
 
-    await expect(call()).resolves.toEqual({ id: USER_ID, paddleCustomerId: null });
+    await expect(call()).resolves.toEqual({ id: USER_ID, paddleCustomerId: null, changed: true });
 
     expect(mockSendModerationEmail).toHaveBeenCalledTimes(1);
     expect(mockSendModerationEmail.mock.calls[0]?.[0]).toMatchObject({
@@ -292,14 +350,18 @@ describe('toggleBan -> removeMedia', () => {
       removeMedia,
     } as Parameters<typeof toggleBan>[0]);
 
-  // The Moderated block's own shape, so the CSAM block in `softDeleteUser` cannot satisfy it.
+  // `blockBannedUserImages`' own shape, so the CSAM block in `softDeleteUser` cannot satisfy it.
   const moderatedBlocks = () =>
-    imageUpdateMany.mock.calls.filter(
-      ([args]) =>
-        JSON.stringify(args?.where) ===
-          JSON.stringify({ userId: USER_ID, ingestion: { not: 'Blocked' } }) &&
-        args?.data?.blockedFor === 'moderated'
-    ).length;
+    dbMock.dbWrite.$executeRaw.mock.calls.filter(([strings, ...values]) => {
+      const text = (strings as unknown as string[]).join('?');
+      return (
+        text.includes('UPDATE "Image"') &&
+        text.includes('WHERE "userId" = ?') &&
+        text.includes('AND (ingestion <>') &&
+        values.includes('moderated') &&
+        values.includes(USER_ID)
+      );
+    }).length;
 
   beforeEach(() => {
     userFindUnique.mockResolvedValue({
@@ -327,6 +389,35 @@ describe('toggleBan -> removeMedia', () => {
     expect(moderatedBlocks()).toBe(n);
   });
 
+  it("requeues the account's own models after the media block, and not without one", async () => {
+    await ban('Harassment', true);
+    expect(refreshShowcases).toHaveBeenCalledWith(USER_ID);
+
+    refreshShowcases.mockClear();
+    await ban('Harassment', false);
+    expect(refreshShowcases).not.toHaveBeenCalled();
+  });
+
+  it('finishes the ban when the model requeue fails', async () => {
+    refreshShowcases.mockRejectedValueOnce(new Error('redis down'));
+    await expect(ban('Harassment', true)).resolves.toBeDefined();
+    expect(moderatedBlocks()).toBe(1);
+  });
+
+  it('finishes the ban when loading the model requeue fails', async () => {
+    postServiceLoad.fail = true;
+    try {
+      await expect(ban('Harassment', true)).resolves.toBeDefined();
+    } finally {
+      postServiceLoad.fail = false;
+    }
+    expect(moderatedBlocks()).toBe(1);
+    // A throw here would abort the rest of the content removal (marker clear, avatar refresh).
+    expect(loggingMock.logToAxiom).not.toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'ban-user-remove-content' })
+    );
+  });
+
   // 🔴 Do not delete as redundant with the cases above: `softDeleteUser` applies its own CSAM
   // block right after `toggleBan`, so a Moderated block first is a wasted write over the whole
   // library. It skips it with `mediaBlockedByCaller`, which no request input can set.
@@ -339,11 +430,19 @@ describe('toggleBan -> removeMedia', () => {
       imageUpdateMany.mock.calls.some(([args]) => args?.data?.blockedFor === 'CSAM'),
       'positive control: softDeleteUser never reached its own CSAM block'
     ).toBe(true);
+    expect(refreshShowcases).toHaveBeenCalledWith(USER_ID);
+    // The block's home-block refresh (`evictHomeBlocksForImages`), looked up by this user.
+    const homeBlockLookups = dbMock.dbRead.$queryRaw.mock.calls.filter(([query]) => {
+      const { sql, values } = query as unknown as { sql?: string; values?: unknown[] };
+      return !!sql?.includes('"CollectionItem"') && !!values?.includes(USER_ID);
+    });
+    expect(homeBlockLookups, 'softDeleteUser did not refresh the home blocks').toHaveLength(1);
   });
 });
 
 describe('toggleBan -> profile links', () => {
   beforeEach(() => {
+    reportNames(false);
     userFindUnique.mockResolvedValue({
       bannedAt: null,
       meta: {},
@@ -368,6 +467,133 @@ describe('toggleBan -> profile links', () => {
 
     expect(userUpdate).toHaveBeenCalled();
     expect(userLinkDeleteMany).not.toHaveBeenCalled();
+  });
+
+  const LINKS = [{ id: 1, url: 'https://example.com/me', type: 'Social' }];
+  const banWithArchive = (archive: () => Promise<unknown>, extra: object = {}) =>
+    toggleBan({
+      id: USER_ID,
+      reasonCode: BanReasonCode.Other,
+      userId: ACTOR_ID,
+      isModerator: true,
+      archiveProfile: archive,
+      ...extra,
+    } as Parameters<typeof toggleBan>[0]);
+  const reported = () => {
+    reportNames(true);
+    dbMock.dbWrite.userProfile.findUnique.mockResolvedValue(null);
+    dbMock.dbWrite.userLink.findMany.mockResolvedValue(LINKS);
+  };
+
+  it('archives a reported user’s links before deleting them', async () => {
+    reported();
+    const archive = vi.fn(async () => undefined);
+
+    await banWithArchive(archive);
+
+    expect(archive).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: USER_ID, actorId: ACTOR_ID, links: LINKS })
+    );
+    expect(userLinkDeleteMany).toHaveBeenCalledWith({ where: { userId: USER_ID } });
+    expect(archive.mock.invocationCallOrder[0]).toBeLessThan(
+      userLinkDeleteMany.mock.invocationCallOrder[0]
+    );
+  });
+
+  it('alerts the moderators when the archive fails on a ban', async () => {
+    reported();
+    const fetchMock = vi.fn(
+      async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(null, { status: 204 })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    setEnv({ DISCORD_WEBHOOK_MOD_ALERTS: 'https://example.invalid/mod-alerts' });
+    try {
+      await banWithArchive(async () => {
+        throw new Error('bucket down');
+      });
+    } finally {
+      vi.unstubAllGlobals();
+      setEnv({ DISCORD_WEBHOOK_MOD_ALERTS: undefined });
+    }
+
+    expect(userLinkDeleteMany).not.toHaveBeenCalled();
+    const alerts = fetchMock.mock.calls.filter(
+      ([url]) => String(url) === 'https://example.invalid/mod-alerts'
+    );
+    expect(alerts).toHaveLength(1);
+    expect(JSON.stringify((alerts[0] as unknown[])[1])).toContain(String(USER_ID));
+  });
+
+  it('keeps the links and still bans when the archive fails', async () => {
+    reported();
+    const archive = vi.fn(async () => {
+      throw new Error('bucket down');
+    });
+
+    await banWithArchive(archive);
+
+    expect(userUpdate).toHaveBeenCalled();
+    expect(userLinkDeleteMany).not.toHaveBeenCalled();
+    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'ban-user-archive-profile', userId: USER_ID })
+    );
+  });
+
+  it('archives without a report when the caller asks to', async () => {
+    dbMock.dbWrite.userProfile.findUnique.mockResolvedValue(null);
+    dbMock.dbWrite.userLink.findMany.mockResolvedValue(LINKS);
+    const archive = vi.fn(async () => undefined);
+
+    await banWithArchive(archive, { alwaysArchiveProfile: true });
+
+    expect(archive).toHaveBeenCalledWith(expect.objectContaining({ links: LINKS }));
+    expect(userLinkDeleteMany).toHaveBeenCalled();
+  });
+
+  describe('with no archive passed', () => {
+    beforeEach(() => {
+      setEnv({
+        CSAM_UPLOAD_KEY: 'test-key',
+        CSAM_UPLOAD_SECRET: 'test-secret',
+        CSAM_UPLOAD_REGION: 'test-region',
+        CSAM_UPLOAD_ENDPOINT: 'https://example.invalid',
+        CSAM_BUCKET_NAME: 'test-bucket',
+      });
+      upload.fail = undefined;
+      upload.done = [];
+      reported();
+    });
+
+    it('writes profile.json to the CSAM bucket before deleting a reported user’s links', async () => {
+      let archivedBeforeDelete: boolean | undefined;
+      userLinkDeleteMany.mockImplementationOnce(async () => {
+        archivedBeforeDelete = upload.done.some((k) => k.endsWith('_profile.json'));
+        return { count: 1 };
+      });
+
+      await call();
+
+      expect(userLinkDeleteMany).toHaveBeenCalledTimes(1);
+      expect(archivedBeforeDelete).toBe(true);
+    });
+
+    it('keeps the links when the bucket upload fails', async () => {
+      upload.fail = new Error('s3 down');
+
+      await call();
+
+      expect(userUpdate).toHaveBeenCalled();
+      expect(userLinkDeleteMany).not.toHaveBeenCalled();
+    });
+  });
+
+  it('does not archive an unreported user’s links, and deletes them', async () => {
+    const archive = vi.fn(async () => undefined);
+
+    await banWithArchive(archive);
+
+    expect(archive).not.toHaveBeenCalled();
+    expect(userLinkDeleteMany).toHaveBeenCalledWith({ where: { userId: USER_ID } });
   });
 });
 
@@ -416,7 +642,7 @@ describe('toggleBan onlyBan', () => {
   });
 
   it('bans from the primary even while the replica still shows a lifted ban', async () => {
-    userFindUnique.mockResolvedValue({ ...unbanned, bannedAt: ALREADY_BANNED_AT });
+    dbMock.dbRead.user.findUnique.mockResolvedValue({ ...unbanned, bannedAt: ALREADY_BANNED_AT });
 
     await banOnly('chargeback:dp_1:banned');
 
@@ -490,5 +716,319 @@ describe('toggleBan -> reviews written from the posts its model unpublish takes 
         expect.objectContaining({ change: 'unpublish', postIds: [9] })
       )
     );
+  });
+});
+
+describe('toggleBan -> version showcases', () => {
+  it("takes a banned author's featured images out of every showcase, and back on an unban", async () => {
+    userFindUnique.mockResolvedValue({
+      bannedAt: null,
+      meta: {},
+      username: 'someone',
+      email: null,
+    });
+    const showcaseReads = () =>
+      showcaseQueries(dbMock.dbWrite.$queryRaw).map((read) => read.values);
+    await call();
+    expect(showcaseReads()).toEqual([[USER_ID]]);
+
+    dbMock.dbWrite.$queryRaw.mockClear();
+    userFindUnique.mockResolvedValue({
+      bannedAt: ALREADY_BANNED_AT,
+      meta: {},
+      username: 'someone',
+      email: null,
+    });
+    await call();
+    expect(showcaseReads()).toEqual([[USER_ID]]);
+  });
+});
+
+describe('toggleBan when the replica lags the primary', () => {
+  const row = (bannedAt: Date | null) => ({ bannedAt, meta: {}, username: 'someone', email: null });
+  const writtenBannedAt = () =>
+    (userUpdate.mock.calls.at(-1)?.[0] as { data: { bannedAt: Date | null } } | undefined)?.data
+      .bannedAt;
+
+  it('bans an account the primary shows unbanned, though the replica still shows it banned', async () => {
+    dbMock.dbRead.user.findUnique.mockResolvedValue(row(ALREADY_BANNED_AT));
+    dbMock.dbWrite.user.findUnique.mockResolvedValue(row(null));
+
+    await call();
+
+    expect(writtenBannedAt()).toBeInstanceOf(Date);
+  });
+
+  it('unbans an account the primary shows banned, though the replica shows it unbanned', async () => {
+    dbMock.dbRead.user.findUnique.mockResolvedValue(row(null));
+    dbMock.dbWrite.user.findUnique.mockResolvedValue(row(ALREADY_BANNED_AT));
+
+    await call();
+
+    expect(writtenBannedAt()).toBeNull();
+  });
+});
+
+describe('toggleBan with an explicit setTo', () => {
+  const row = (bannedAt: Date | null) => ({ bannedAt, meta: {}, username: 'someone', email: null });
+  const banTo = (setTo?: boolean) =>
+    toggleBan({
+      id: USER_ID,
+      reasonCode: BanReasonCode.Other,
+      userId: ACTOR_ID,
+      isModerator: true,
+      setTo,
+    } as Parameters<typeof toggleBan>[0]);
+  const writtenBannedAt = () =>
+    (userUpdate.mock.calls.at(-1)?.[0] as { data: { bannedAt: Date | null } } | undefined)?.data
+      .bannedAt;
+
+  beforeEach(() => {
+    dbMock.dbWrite.user.findUniqueOrThrow.mockResolvedValue({ id: USER_ID, bannedAt: null });
+  });
+
+  it.each([
+    ['no setTo, unbanned', undefined, null, 'ban'],
+    ['no setTo, banned', undefined, ALREADY_BANNED_AT, 'unban'],
+    ['setTo true, unbanned', true, null, 'ban'],
+    ['setTo false, banned', false, ALREADY_BANNED_AT, 'unban'],
+  ] as const)('%s: %ss', async (_, setTo, bannedAt, direction) => {
+    userFindUnique.mockResolvedValue(row(bannedAt));
+
+    const result = await banTo(setTo);
+
+    expect(result.changed).toBe(true);
+    if (direction === 'ban') expect(writtenBannedAt()).toBeInstanceOf(Date);
+    else expect(writtenBannedAt()).toBeNull();
+  });
+
+  it.each([
+    ['setTo true on a banned account', true, ALREADY_BANNED_AT],
+    ['setTo false on an unbanned account', false, null],
+  ] as const)('%s writes nothing and runs no ban side effect', async (_, setTo, bannedAt) => {
+    // With an address, so a ban or unban that ran would send its email.
+    userFindUnique.mockResolvedValue({ ...row(bannedAt), email: 'someone@example.com' });
+
+    const result = await banTo(setTo);
+
+    expect(result).toMatchObject({ changed: false });
+    expect(userUpdate).not.toHaveBeenCalled();
+    expect(mockRemoveContent).not.toHaveBeenCalled();
+    expect(mockQueueUpdate).not.toHaveBeenCalled();
+    expect(mockInvalidateSession).not.toHaveBeenCalled();
+    expect(mockSendModerationEmail).not.toHaveBeenCalled();
+  });
+});
+
+describe('toggleBanHandler audit', () => {
+  const row = (bannedAt: Date | null) => ({ bannedAt, meta: {}, username: 'someone', email: null });
+  const handle = (input: { setTo?: boolean; type?: 'contest' }) => {
+    const userActivity = vi.fn(async () => undefined);
+    const ctx = { user: { id: ACTOR_ID, isModerator: true }, track: { userActivity } } as never;
+    const run = toggleBanHandler({
+      input: { id: USER_ID, reasonCode: BanReasonCode.Other, ...input } as never,
+      ctx,
+    });
+    return { run, userActivity };
+  };
+
+  beforeEach(() => {
+    dbMock.dbWrite.user.findUniqueOrThrow.mockResolvedValue({ id: USER_ID, bannedAt: null });
+  });
+
+  it('records one Banned activity for a ban that lands', async () => {
+    userFindUnique.mockResolvedValue(row(null));
+    userUpdate.mockResolvedValue({ id: USER_ID, paddleCustomerId: null, bannedAt: new Date() });
+
+    const { run, userActivity } = handle({ setTo: true });
+    await run;
+
+    expect(userActivity).toHaveBeenCalledTimes(1);
+    expect(userActivity).toHaveBeenCalledWith({ type: 'Banned', targetUserId: USER_ID });
+  });
+
+  it('records one Unbanned activity for an unban that lands', async () => {
+    userFindUnique.mockResolvedValue(row(ALREADY_BANNED_AT));
+    userUpdate.mockResolvedValue({ id: USER_ID, paddleCustomerId: null, bannedAt: null });
+
+    const { run, userActivity } = handle({ setTo: false });
+    await run;
+
+    expect(userActivity).toHaveBeenCalledTimes(1);
+    expect(userActivity).toHaveBeenCalledWith({ type: 'Unbanned', targetUserId: USER_ID });
+  });
+
+  it.each([
+    ['setTo true on a banned account', true, ALREADY_BANNED_AT],
+    ['setTo false on an unbanned account', false, null],
+  ] as const)('%s records no activity', async (_, setTo, bannedAt) => {
+    userFindUnique.mockResolvedValue(row(bannedAt));
+
+    const { run, userActivity } = handle({ setTo });
+    await run;
+
+    expect(userActivity).not.toHaveBeenCalled();
+  });
+
+  it('refuses a participation ban from a moderator without its grant, and writes nothing', async () => {
+    const { run, userActivity } = handle({ type: 'contest' });
+    await expect(run).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    expect(userUpdate).not.toHaveBeenCalled();
+    expect(userActivity).not.toHaveBeenCalled();
+  });
+});
+
+// The contest-ban page posts toggleBan type 'contest'; it must decide from the primary, as the replica
+// can lag a fresh ban.
+describe('toggleBanHandler: a participation ban, with the grant held', () => {
+  const BANNED_META = { contestBanDetails: { bannedAt: ALREADY_BANNED_AT.toISOString() } };
+  const updates: string[] = [];
+  const updateParams: unknown[][] = [];
+  const contestBan = (input: { setTo?: boolean }, primaryMeta: object) => {
+    const tx = {
+      $queryRawUnsafe: vi.fn(async (sql: string, ...params: unknown[]) => {
+        if (sql.startsWith('SELECT')) return [{ meta: primaryMeta }];
+        updates.push(sql);
+        updateParams.push(params);
+        return [];
+      }),
+      $executeRaw: vi.fn(async () => 1),
+    };
+    dbMock.dbWrite.$transaction.mockImplementation((async (fn: (t: typeof tx) => unknown) =>
+      fn(tx)) as never);
+    userFindUnique.mockResolvedValue({ meta: primaryMeta } as never);
+    const ctx = {
+      user: { id: ACTOR_ID, isModerator: true, roles: ['moderator:admin'] },
+      track: { userActivity: vi.fn() },
+    } as never;
+    return toggleBanHandler({
+      input: { id: USER_ID, type: 'contest', detailsInternal: '<p>Rule violation</p>', ...input },
+      ctx,
+    } as never);
+  };
+
+  beforeEach(() => {
+    updates.length = 0;
+    updateParams.length = 0;
+  });
+
+  it('lifts the ban when the primary has it, even while the replica shows none', async () => {
+    dbMock.dbRead.user.findUnique.mockResolvedValue({ meta: {} } as never);
+    const result = await contestBan({}, BANNED_META);
+    expect(result).toMatchObject({ action: 'clear', changed: true });
+    expect(updates).toEqual([expect.stringContaining("meta - 'contestBanDetails'")]);
+  });
+
+  it.each([
+    ['setTo true on a banned account', true, BANNED_META],
+    ['setTo false on an account without the ban', false, {}],
+  ] as const)('%s changes nothing', async (_label, setTo, meta) => {
+    const result = await contestBan({ setTo }, meta);
+    expect(result).toMatchObject({ action: setTo ? 'set' : 'clear', changed: false });
+    expect(updates).toEqual([]);
+  });
+
+  it("sets the ban with the page's rich-text reason stored as plain text", async () => {
+    const result = await contestBan({ setTo: true }, {});
+    expect(result).toMatchObject({ action: 'set', changed: true });
+    expect(updates).toEqual([expect.stringContaining('jsonb_set')]);
+    expect(updateParams[0]).toEqual([USER_ID, expect.any(String), 'Rule violation']);
+  });
+
+  it('refuses a ban with no reason, and writes nothing', async () => {
+    await expect(
+      contestBan({ setTo: true, detailsInternal: '<p></p>' } as never, {})
+    ).rejects.toThrow('A reason is required.');
+    expect(updates).toEqual([]);
+  });
+});
+
+/**
+ * A participation ban that commits while the ban waits for the account row. A read taken before the
+ * row lock, or outside the transaction that writes, sees the meta as it was; a read after it sees
+ * the change. The ban writes the meta back whole, so it must be built from the second.
+ */
+describe('toggleBan -> meta written while it waited for the row', () => {
+  const CONTEST_BAN = { bannedAt: '2026-11-01T00:00:00.000Z', detailsInternal: 'reason' };
+  const touched = [
+    dbMock.dbWrite.$transaction,
+    dbMock.dbWrite.$queryRawUnsafe,
+    userFindUnique,
+    dbMock.dbWrite.user.updateMany,
+    dbMock.dbWrite.user.findUniqueOrThrow,
+  ];
+  const defaults = touched.map((fn) => fn.getMockImplementation());
+  afterEach(() => touched.forEach((fn, i) => fn.mockImplementation(defaults[i] as never)));
+  const transaction = dbMock.dbWrite.$transaction;
+
+  function rowChangesUnderLock(bannedAt: Date | null, before: object, after: object) {
+    let inTx = false;
+    let locked = false;
+    transaction.mockImplementation((async (fn: (tx: unknown) => unknown) => {
+      inTx = true;
+      try {
+        return await fn(dbMock.dbWrite);
+      } finally {
+        inTx = false;
+        locked = false;
+      }
+    }) as never);
+    dbMock.dbWrite.$queryRawUnsafe.mockImplementation((async (sql: string, id: unknown) => {
+      if (inTx && /FROM "User" WHERE id = \$1 FOR NO KEY UPDATE/.test(sql) && id === USER_ID)
+        locked = true;
+      return [];
+    }) as never);
+    userFindUnique.mockImplementation((async () => ({
+      bannedAt,
+      username: 'someone',
+      email: null,
+      meta: locked ? after : before,
+    })) as never);
+    dbMock.dbWrite.user.updateMany.mockResolvedValue({ count: 1 });
+    dbMock.dbWrite.user.findUniqueOrThrow.mockResolvedValue({ id: USER_ID });
+  }
+  const writtenMeta = (spy: { mock: { calls: unknown[][] } }) =>
+    (
+      spy.mock.calls.find(([a]) => 'bannedAt' in (a as { data: object }).data)![0] as {
+        data: { meta: object };
+      }
+    ).data.meta;
+
+  it('a ban keeps a participation ban set meanwhile', async () => {
+    rowChangesUnderLock(null, {}, { contestBanDetails: CONTEST_BAN });
+    await call();
+    expect(writtenMeta(userUpdate)).toMatchObject({
+      contestBanDetails: CONTEST_BAN,
+      banDetails: { reasonCode: BanReasonCode.Other },
+    });
+  });
+
+  it('a chargeback ban (onlyBan) keeps a participation ban set meanwhile', async () => {
+    rowChangesUnderLock(null, {}, { contestBanDetails: CONTEST_BAN });
+    await toggleBan({
+      id: USER_ID,
+      reasonCode: BanReasonCode.Chargeback,
+      userId: ACTOR_ID,
+      onlyBan: true,
+    } as Parameters<typeof toggleBan>[0]);
+    expect(writtenMeta(dbMock.dbWrite.user.updateMany)).toMatchObject({
+      contestBanDetails: CONTEST_BAN,
+    });
+  });
+
+  it('an unban does not bring back a participation ban lifted meanwhile', async () => {
+    const banDetails = { reasonCode: BanReasonCode.Other };
+    rowChangesUnderLock(
+      ALREADY_BANNED_AT,
+      { banDetails, contestBanDetails: CONTEST_BAN },
+      {
+        banDetails,
+      }
+    );
+    await call();
+    const meta = writtenMeta(userUpdate);
+    expect(meta).not.toHaveProperty('contestBanDetails');
+    expect((meta as { banDetails?: unknown }).banDetails).toBeUndefined();
   });
 });

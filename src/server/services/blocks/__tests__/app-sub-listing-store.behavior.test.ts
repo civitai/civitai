@@ -2,8 +2,19 @@ import { PGlite } from '@electric-sql/pglite';
 import type { Prisma } from '@prisma/client';
 import { readFileSync } from 'fs';
 import path from 'path';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { resetEnv, setEnv } from '~/__tests__/mocks/env.mock';
 
 // Booting PGlite (WASM Postgres) can exceed the default 10s hook timeout on a contended runner.
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
@@ -18,7 +29,10 @@ vi.mock('~/server/utils/cache-helpers', async (importOriginal) => ({
   bustCacheTag: vi.fn(async () => undefined),
 }));
 import type * as CacheHelpers from '~/server/utils/cache-helpers';
-import type { ListingSort } from '~/server/schema/blocks/app-listing-read.schema';
+import type {
+  ListAppListingsInput,
+  ListingSort,
+} from '~/server/schema/blocks/app-listing-read.schema';
 // The beta columns are a separate manual-apply concern; these stand-in tables do not carry them.
 vi.mock('~/server/services/blocks/app-listing-beta.service', async (importOriginal) => ({
   ...(await importOriginal<typeof BetaService>()),
@@ -152,14 +166,17 @@ dbMock.dbWrite.appSubListing.updateMany.mockImplementation(
   }
 );
 
-const { listAvailableListings } = await import('~/server/services/blocks/app-listing.service');
+const { decodeListingCursor, listAvailableListings, listStoreSubListingsByIds } = await import(
+  '~/server/services/blocks/app-listing.service'
+);
 const { listAppListingsSchema, getAppListingsListQuery } = await import(
   '~/server/schema/blocks/app-listing-read.schema'
 );
 const { moderateSubListing } = await import('~/server/services/blocks/app-sub-listing.service');
-const { hydrateSubListingCards } = await import(
+const { hydrateSubListingCards, readStoreSubListingsOfParents } = await import(
   '~/server/services/blocks/app-sub-listing-store.service'
 );
+const { registrySubListing } = await import('~/server/registry-adapter/catalog-media');
 
 const OWNER = 7001;
 const AUTHOR = 7002;
@@ -194,14 +211,14 @@ beforeAll(async () => {
   await holder.db.exec(`
     CREATE TABLE "User" (
       "id" integer PRIMARY KEY, "username" text, "image" text,
-      "bannedAt" timestamptz, "deletedAt" timestamptz
-    );
+      "bannedAt" timestamptz, "deletedAt" timestamptz, "profilePictureId" int);
     CREATE TABLE "Image" (
       "id" integer PRIMARY KEY, "url" text NOT NULL, "userId" integer NOT NULL,
+      "type" text NOT NULL DEFAULT 'image',
       "nsfwLevel" integer NOT NULL DEFAULT 0, "ingestion" text NOT NULL DEFAULT 'Scanned',
       "needsReview" text, "poi" boolean NOT NULL DEFAULT false, "minor" boolean NOT NULL DEFAULT false,
       "tosViolation" boolean NOT NULL DEFAULT false, "acceptableMinor" boolean NOT NULL DEFAULT false,
-      "blockedFor" text, "postId" integer
+      "blockedFor" text, "postId" integer, "modelRestricted" boolean NOT NULL DEFAULT false
     );
     CREATE TABLE "Post" (
       "id" integer PRIMARY KEY, "publishedAt" timestamptz, "availability" text NOT NULL DEFAULT 'Public'
@@ -675,6 +692,57 @@ describe('store catalog with sub-listings, executed', () => {
     }
   );
 
+  it('a name cursor never carries a title naming orchestrator media, and paging still reaches every card', async () => {
+    setEnv({ NEXTAUTH_SECRET: 'x'.repeat(48) });
+    onTestFinished(() => resetEnv());
+    const blob = 'https://orchestration.civitai.com/v2/consumer/blobs/abc123.jpeg';
+    const { rows } = await holder.db.query<{ title: string }>(
+      `SELECT title FROM app_sub_listings WHERE id = $1`,
+      [CHILD_A]
+    );
+    await holder.db.query(`UPDATE app_sub_listings SET title = $1 WHERE id = $2`, [blob, CHILD_A]);
+    try {
+      const all = ids(await page({}, 'name'));
+      expect(all).toHaveLength(5);
+      const seen: string[] = [];
+      const cursors: string[] = [];
+      let cursor: string | undefined;
+      for (let i = 0; i < 10; i++) {
+        // One card a page, so the media-titled card ends a page.
+        const res = await listAvailableListings(
+          { kind: 'all', sort: 'name', limit: 1, cursor },
+          BASE_OPTS
+        );
+        seen.push(...ids(res.items));
+        cursor = res.nextCursor;
+        if (!cursor) break;
+        cursors.push(cursor);
+      }
+      expect(seen).toEqual(all);
+      // Positive control: the page that ended on it issued a sealed cursor.
+      expect(cursors.filter((c) => c.startsWith('lsc.'))).toHaveLength(1);
+      for (const c of cursors) {
+        expect(c).not.toContain('orchestration');
+        expect(Buffer.from(c, 'base64url').toString('utf8')).not.toContain('orchestration');
+      }
+      // A hand-made cursor naming it pages from the start.
+      const forged = Buffer.from(['v2', blob.slice(0, 60), CHILD_A].join('\x1f'), 'utf8').toString(
+        'base64url'
+      );
+      expect(decodeListingCursor(forged).cursorSortKey).toBeNull();
+      const loose = Buffer.from(
+        ['v2', 'orchestrationcivitaicomv2consumerblobsa', CHILD_A].join('\x1f'),
+        'utf8'
+      ).toString('base64url');
+      expect(decodeListingCursor(loose).cursorSortKey).toBeNull();
+    } finally {
+      await holder.db.query(`UPDATE app_sub_listings SET title = $1 WHERE id = $2`, [
+        rows[0].title,
+        CHILD_A,
+      ]);
+    }
+  });
+
   // A cursor taken on a child row carries an `asl_` id. If the next page runs the parents-only
   // statement (the flag turned off, or the tables went missing, between two pages), every parent
   // on that sort key was already served, so none may come back.
@@ -845,6 +913,62 @@ describe('store catalog with sub-listings, executed', () => {
       })
     ).resolves.toMatchObject({ status: 'approved' });
     expect(childIds(await page()).sort()).toEqual([CHILD_A, CHILD_B]);
+  });
+});
+
+/**
+ * A store search the app index answers, with sub-listing cards on the page: the apps come from
+ * the index, the sub-listing cards from the real catalog read above, so every gate that read
+ * applies to a child still applies. The index is the only stand-in.
+ */
+describe('a store search answered by the app index, executed', () => {
+  const SEARCH = { kind: 'all', sort: 'name', limit: 48, query: 'gen' } as const;
+  const SFW_VIEWER = { ...BASE_OPTS, viewerBrowsingLevel: 1 };
+
+  beforeEach(() => {
+    setEnv({ APP_INDEX_URL: 'http://app-index.invalid/', APP_INDEX_SEARCH_COMPARE_SAMPLE: 0 });
+    vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    // The index answers both on-site apps, in its own order.
+    vi.stubGlobal('fetch', async () =>
+      Response.json({
+        results: ['other-app', 'custom-generators'].map((slug) => ({
+          slug,
+          name: slug,
+          tagline: '',
+          iconUrl: '',
+          rating: 'g',
+        })),
+      })
+    );
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('merges the children the viewer may see, after the index apps', async () => {
+    const { listStoreGrid } = await import('~/server/services/blocks/app-index-search.service');
+    const res = await listStoreGrid(SEARCH, SFW_VIEWER, { indexSearch: true });
+    expect(res.search).toBe('index');
+    expect(ids(res.items).slice(0, 2)).toEqual([OTHER, PARENT]);
+    expect(childIds(res.items).sort()).toEqual([CHILD_A, CHILD_B]);
+  });
+
+  it('a child too mature for the viewer stays out of the merged page', async () => {
+    await holder.db.exec(
+      `UPDATE app_sub_listings SET content_rating = 'x' WHERE id = '${CHILD_A}'`
+    );
+    const { listStoreGrid } = await import('~/server/services/blocks/app-index-search.service');
+    const res = await listStoreGrid(SEARCH, SFW_VIEWER, { indexSearch: true });
+    expect(res.search).toBe('index');
+    expect(ids(res.items)).toEqual([OTHER, PARENT, CHILD_B]);
+  });
+
+  it('a child that does not match the search stays out of the merged page', async () => {
+    await holder.db.exec(`UPDATE app_sub_listings SET title = 'Moon Shot' WHERE id = '${CHILD_B}'`);
+    const { listStoreGrid } = await import('~/server/services/blocks/app-index-search.service');
+    const res = await listStoreGrid(SEARCH, SFW_VIEWER, { indexSearch: true });
+    expect(ids(res.items)).toEqual([OTHER, PARENT, CHILD_A]);
   });
 });
 
@@ -1035,5 +1159,176 @@ describe("store catalog — R/X apps follow the viewer's browsing level, execute
     expect(
       childIds(await page({ redCapable: true, viewerBrowsingLevel: PG_PG13_R })).sort()
     ).toEqual([CHILD_A, CHILD_B]);
+  });
+});
+
+/**
+ * The seam between the listing stream and the store grid (LISTINGS-READ-MODEL.md, slice 6): the
+ * stream's read (`readStoreSubListingsOfParents`), asked for the public catalog's listings, must
+ * carry exactly the items the grid's child arm shows a viewer who may see every rating, in every
+ * item state the arm checks, and each item's card fields must be the grid card's. Executed on the
+ * same rows, so a condition one side applies and the other does not shows up as a different set.
+ * Runs after the link_template migration (applied above), so off-site items are in play.
+ */
+describe('the listing stream read is the grid’s child arm, executed', () => {
+  // The shared mock's dbRead, as the raw-query client the read takes; its `$queryRaw` runs on PGlite.
+  const rawDb = dbMock.dbRead as unknown as Parameters<typeof readStoreSubListingsOfParents>[0];
+  const EVERY_RATING = { redCapable: true, viewerBrowsingLevel: 31 } as const;
+  const streamed = async () =>
+    (await readStoreSubListingsOfParents(rawDb, [PARENT, OTHER, OFFSITE])).map((r) => r.id).sort();
+  const shown = async () => childIds(await page(EVERY_RATING)).sort();
+  const withTemplate = async () => {
+    await seedOffsiteChild();
+    await holder.db.query(
+      'UPDATE app_sub_listing_parents SET link_template = $1 WHERE parent_listing_id = $2',
+      [TEMPLATE, OFFSITE]
+    );
+  };
+
+  it.each<[string, string | null, string[]]>([
+    ['every item shown', null, [CHILD_A, CHILD_B, GAME]],
+    [
+      'an item pending',
+      `UPDATE app_sub_listings SET status = 'pending' WHERE id = '${CHILD_A}'`,
+      [CHILD_B, GAME],
+    ],
+    [
+      'an item hidden',
+      `UPDATE app_sub_listings SET status = 'hidden' WHERE id = '${CHILD_A}'`,
+      [CHILD_B, GAME],
+    ],
+    [
+      'an item withdrawn',
+      `UPDATE app_sub_listings SET status = 'withdrawn' WHERE id = '${GAME}'`,
+      [CHILD_A, CHILD_B],
+    ],
+    ['its author banned', `UPDATE "User" SET "bannedAt" = now() WHERE id = ${AUTHOR}`, []],
+    ['its author deleted', `UPDATE "User" SET "deletedAt" = now() WHERE id = ${AUTHOR}`, []],
+    [
+      'the parent switch off',
+      `UPDATE app_sub_listing_parents SET enabled = false WHERE parent_listing_id = '${PARENT}'`,
+      [GAME],
+    ],
+    [
+      'the on-site parent block suspended',
+      `UPDATE app_blocks SET status = 'suspended' WHERE id = 'ab_PARENT'`,
+      [GAME],
+    ],
+    [
+      'the off-site parent template cleared',
+      `UPDATE app_sub_listing_parents SET link_template = NULL WHERE parent_listing_id = '${OFFSITE}'`,
+      [CHILD_A, CHILD_B],
+    ],
+    // Rated X: the grid shows it to a viewer who may see X, so the stream carries it; the read
+    // model gates it per request.
+    [
+      'an item rated x',
+      `UPDATE app_sub_listings SET content_rating = 'x' WHERE id = '${CHILD_B}'`,
+      [CHILD_A, CHILD_B, GAME],
+    ],
+  ])('%s: the stream carries what the grid shows', async (_name, sql, want) => {
+    await withTemplate();
+    if (sql) await holder.db.exec(sql);
+    expect(await shown()).toEqual(want.slice().sort());
+    expect(await streamed()).toEqual(want.slice().sort());
+  });
+
+  it("each streamed item's card fields are the grid card's", async () => {
+    await withTemplate();
+    await holder.db.exec(
+      `UPDATE app_sub_listings SET content_rating = 'r' WHERE id = '${CHILD_A}';
+       UPDATE app_sub_listings SET image_id = 2 WHERE id = '${GAME}';`
+    );
+    const cards = new Map((await page(EVERY_RATING)).map((c) => [c.id, c] as const));
+    const rows = await readStoreSubListingsOfParents(rawDb, [PARENT, OFFSITE]);
+    expect(rows.map((r) => r.id).sort()).toEqual([CHILD_A, CHILD_B, GAME].sort());
+    for (const row of rows) {
+      const item = registrySubListing(row);
+      const card = cards.get(row.id) as Record<string, unknown> | undefined;
+      expect(card, row.id).toBeDefined();
+      expect(
+        {
+          name: item?.title,
+          tagline: item?.tagline,
+          contentRating: item?.cardContentRating,
+          creatorId: item?.author.id,
+          creatorUsername: item?.author.username,
+          runHref: item?.runHref,
+          external: item?.external,
+        },
+        row.id
+      ).toEqual({
+        name: card?.name,
+        tagline: card?.tagline,
+        contentRating: card?.contentRating,
+        creatorId: (card?.creator as { id: number }).id,
+        creatorUsername: (card?.creator as { username: string | null }).username,
+        runHref: card?.runHref,
+        external: card?.external === true,
+      });
+    }
+    // The newest key, to the microsecond, as the grid sorts on it.
+    const a = rows.find((r) => r.id === CHILD_A);
+    expect(a?.sort_time).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/);
+  });
+});
+
+/**
+ * `listStoreSubListingsByIds`, the shadow's by-id check of a sub-listing card one page shows and the
+ * other does not: exactly the items this viewer could find in the grid with sub-listings on and the
+ * same filters, in the order asked.
+ */
+describe('listStoreSubListingsByIds, executed', () => {
+  const INPUT: Pick<ListAppListingsInput, 'kind' | 'category' | 'userId'> = { kind: 'all' };
+  const byIds = async (
+    want: string[],
+    input: Partial<Pick<ListAppListingsInput, 'kind' | 'category' | 'userId'>> = {},
+    opts: Partial<NonNullable<ListOpts>> = {}
+  ) =>
+    ids(await listStoreSubListingsByIds(want, { ...INPUT, ...input }, { ...BASE_OPTS, ...opts }));
+
+  it('the items asked for that the grid shows, in the order asked, each once; never a listing', async () => {
+    expect(
+      await byIds([CHILD_B, 'asl_01J9ZK3Q4R5S6T7V8W9X0Y1Z9Z', CHILD_A, CHILD_B, PARENT])
+    ).toEqual([CHILD_B, CHILD_A]);
+  });
+
+  it('the cards are the grid page’s', async () => {
+    const [card] = await listStoreSubListingsByIds([CHILD_A], INPUT, BASE_OPTS);
+    expect(card).toEqual((await page()).find((c) => c.id === CHILD_A));
+  });
+
+  it.each<[string, string | null, Parameters<typeof byIds>[1], Parameters<typeof byIds>[2]]>([
+    [
+      'a removed parent',
+      `UPDATE app_listings SET status = 'removed' WHERE id = '${PARENT}'`,
+      {},
+      {},
+    ],
+    [
+      'a pending item',
+      `UPDATE app_sub_listings SET status = 'pending' WHERE id = '${CHILD_A}'`,
+      {},
+      {},
+    ],
+    [
+      'an X item on a SFW host',
+      `UPDATE app_sub_listings SET content_rating = 'x' WHERE id = '${CHILD_A}'`,
+      {},
+      {},
+    ],
+    ['the off-site kind filter', null, { kind: 'offsite' }, {}],
+    ['another category', null, { category: 'games' }, {}],
+    ['another developer', null, { userId: AUTHOR }, {}],
+    ['the external-only scope', null, {}, { scope: 'public-external' }],
+  ])('🔴 hidden by %s', async (_name, sql, input, opts) => {
+    // Positive control: found before the one change.
+    expect(await byIds([CHILD_A])).toEqual([CHILD_A]);
+    if (sql) await holder.db.exec(sql);
+    expect(await byIds([CHILD_A], input, opts)).toEqual([]);
+  });
+
+  it('the developer filter names the parent owner, not the item author', async () => {
+    expect(await byIds([CHILD_A], { userId: OWNER })).toEqual([CHILD_A]);
   });
 });

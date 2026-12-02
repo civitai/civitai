@@ -122,6 +122,7 @@ vi.mock('~/server/services/orchestrator/orchestrator.service', () => ({
 }));
 
 import {
+  createWorkflowStepsFromGraph,
   generateFromGraph,
   whatIfFromGraph,
 } from '~/server/services/orchestrator/orchestration-new.service';
@@ -275,6 +276,53 @@ describe('gate rules — a base model/workflow refusal says why', () => {
   // No hidden-base-model case here: a hidden base model falls back to the default
   // at the input boundary, so this path never refuses it. Its refusal and the
   // stripped message are pinned at the unit level in `gate-refusal-reason.test.ts`.
+});
+
+// A sibling selection (Anima Turbo) must not carry a checkpoint whose own base model is gated.
+describe("gate rules — a gate on a checkpoint's own base model", () => {
+  const DOWN = {
+    id: 'anima-down',
+    name: '',
+    availableTo: 'moderators',
+    presentation: 'disabled',
+    message: 'Anima is down.',
+    baseModels: ['Anima'],
+    ecosystems: [],
+    workflows: [],
+    modelVersionIds: [],
+  };
+  /** The error message this submission produced, or `''` when it produced none. */
+  const submit = async (gateRules: unknown[]) => {
+    vi.mocked(getResourceData).mockResolvedValueOnce([
+      {
+        id: 1,
+        name: 'Anima',
+        baseModel: 'Anima',
+        canGenerate: true,
+        availability: 'Public',
+        model: { type: 'Checkpoint', poi: false },
+      },
+    ] as never);
+    const error = await createWorkflowStepsFromGraph({
+      data: { baseModel: 'Anima Turbo', model: { id: 1 }, prompt: 'a cat' } as never,
+      user: { id: 5, isModerator: false },
+      gateRules: gateRules as never,
+    }).then(
+      () => undefined,
+      (e: unknown) => e
+    );
+    if (error === undefined) return '';
+    return error instanceof Error ? error.message : String(error);
+  };
+
+  it('refuses the checkpoint under a sibling selection', async () => {
+    expect(await submit([DOWN])).toMatch(/Anima is down/);
+  });
+
+  // The fixture may still fail further down; what must not appear without the rule is the gate.
+  it('CONTROL: does not refuse it without the rule', async () => {
+    expect(await submit([])).not.toMatch(/currently unavailable/);
+  });
 });
 
 describe('whatIfFromGraph — reply carries the substitution (mutant F)', () => {

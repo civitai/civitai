@@ -9,7 +9,6 @@ vi.mock('~/env/server', () => ({
       DELIVERY_WORKER_ENDPOINT: 'https://delivery.example.com/',
       DELIVERY_WORKER_TOKEN: 'tok',
       STORAGE_RESOLVER_ENDPOINT: 'https://resolver.example.com',
-      STORAGE_RESOLVER_AUTH: '',
       STORAGE_RESOLVER_INTERNAL_TOKEN: 'internal-tok',
       S3_UPLOAD_ENDPOINT: 'https://storage.example.com',
       LOGGING: [],

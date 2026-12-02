@@ -4,10 +4,14 @@ import type { Readable } from 'node:stream';
 import { env } from '~/env/server';
 import { trackWebhookEvent } from '~/server/clickhouse/client';
 import { dbWrite } from '~/server/db/client';
-import tipaltiCaller from '~/server/http/tipalti/tipalti.caller';
+import tipaltiCaller, { TipaltiCaller } from '~/server/http/tipalti/tipalti.caller';
 import { Tipalti } from '~/server/http/tipalti/tipalti.schema';
 import { TipaltiStatus } from '~/server/common/enums';
 import { logToAxiom } from '~/server/logging/client';
+import {
+  claimIdempotencyKey,
+  type IdempotencyClaim,
+} from '~/server/services/idempotency-key.service';
 import { updateBuzzWithdrawalRequest } from '~/server/services/buzz-withdrawal-request.service';
 import {
   findCashWithdrawalByRefCode,
@@ -47,7 +51,7 @@ function parsePayeeStatus(status: unknown) {
         details: { status },
       },
       'webhooks'
-    ).catch(() => null);
+    );
   }
 
   return parsed;
@@ -81,6 +85,7 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     // Track to ClickHouse (fire and forget, never throws)
     trackWebhookEvent('tipalti', rawPayload).catch(() => null);
 
+    let claim: IdempotencyClaim | undefined;
     try {
       if (!sig || !webhookSecret) {
         // only way this is false is if we forgot to include our secret or paddle decides to suddenly not include their signature
@@ -89,10 +94,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
         });
       }
 
-      const client = await tipaltiCaller();
-      const { isValid } = client.validateWebhookEvent(sig as string, rawPayload);
-      const { isValid: isValid2 } = client.validateWebhookEvent(sig as string, req.body as string);
-      if (!isValid && !isValid2) {
+      const { isValid } = TipaltiCaller.validateWebhookEvent(sig as string, rawPayload);
+      if (!isValid) {
         console.log('❌ Invalid signature');
         return res.status(400).send({
           error: 'Invalid Request. Could not validate Webhook signature',
@@ -100,6 +103,30 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       }
 
       event = JSON.parse(rawPayload) as TipaltiWebhookEventData;
+
+      // Claimed only after the signature verifies, so an unsigned request cannot take an id.
+      if (event.id) {
+        const eventId = String(event.id);
+        // Unguarded when the claim store is down: the payout writes below refuse a second refund
+        // on their own, so a repeat costs a duplicate history row, not money.
+        const result = await claimIdempotencyKey('tipalti-event', eventId).catch((error: Error) => {
+          logToAxiom(
+            {
+              type: 'error',
+              name: 'tipalti-webhook-dedupe-unavailable',
+              message: error.message,
+              payload: { eventId },
+            },
+            'webhooks'
+          );
+          return undefined;
+        });
+        if (result?.status === 'done')
+          return res.status(200).json({ received: true, duplicate: true });
+        if (result?.status === 'pending')
+          return res.status(409).send({ error: 'Event is already being processed' });
+        if (result?.status === 'claimed') claim = result;
+      }
 
       switch (event.type) {
         case 'payeeDetailsChanged':
@@ -154,9 +181,29 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
       }
     } catch (error: any) {
       console.log(`❌ Error message: ${error.message}`);
+      if (claim)
+        await claim.release().catch((releaseError: Error) =>
+          logToAxiom(
+            {
+              type: 'error',
+              name: 'tipalti-webhook-dedupe-release-failed',
+              message: releaseError.message,
+            },
+            'webhooks'
+          )
+        );
       return res.status(400).send('Webhook Error');
     }
 
+    if (claim)
+      await claim
+        .store(JSON.stringify({ received: true }))
+        .catch((error: Error) =>
+          logToAxiom(
+            { type: 'error', name: 'tipalti-webhook-dedupe-mark-failed', message: error.message },
+            'webhooks'
+          )
+        );
     return res.status(200).json({ received: true });
   } else {
     res.setHeader('Allow', 'POST');
@@ -165,8 +212,6 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
 }
 
 const processBuzzWithdrawalRequest = async (event: TipaltiWebhookEventData) => {
-  const client = await tipaltiCaller();
-
   switch (event.type) {
     case 'paymentGroupApproved':
     case 'paymentGroupDeclined': {
@@ -274,7 +319,7 @@ const processBuzzWithdrawalRequest = async (event: TipaltiWebhookEventData) => {
         throw new Error(`Withdrawal request not found for transferId: ${payment.refCode}`);
       }
 
-      const paymentRecord = await client.getPaymentByRefCode(payment.refCode);
+      const paymentRecord = await (await tipaltiCaller()).getPaymentByRefCode(payment.refCode);
 
       if (!paymentRecord) {
         throw new Error('Could not fetch payment record');
@@ -305,8 +350,6 @@ const processBuzzWithdrawalRequest = async (event: TipaltiWebhookEventData) => {
 };
 
 const processCashWithdrawalEvent = async (event: TipaltiWebhookEventData) => {
-  const client = await tipaltiCaller();
-
   switch (event.type) {
     case 'paymentGroupApproved':
     case 'paymentGroupDeclined': {
@@ -317,23 +360,23 @@ const processCashWithdrawalEvent = async (event: TipaltiWebhookEventData) => {
       if (
         event.type === 'paymentGroupApproved' &&
         (await hasPayoutHold(cashWithdrawal.userId).catch(async (e: unknown) => {
-          await logToAxiom({
+          logToAxiom({
             name: 'creator-program-payout-hold-unchecked',
             type: 'error',
             userId: cashWithdrawal.userId,
             withdrawalId: cashWithdrawal.id,
             refCode: payment.refCode,
             message: e instanceof Error ? e.message : String(e),
-          }).catch(() => undefined);
+          });
           return false;
         }))
       )
-        await logToAxiom({
+        logToAxiom({
           name: 'creator-program-payout-approved-while-held',
           type: 'error',
           userId: cashWithdrawal.userId,
           withdrawalId: cashWithdrawal.id,
-          refCode: payment.refCode,
+          payload: { refCode: payment.refCode },
         });
 
       // Update the status of the withdrawal request:
@@ -416,7 +459,7 @@ const processCashWithdrawalEvent = async (event: TipaltiWebhookEventData) => {
       const payment = event.eventData as { refCode: string; paymentStatus: string };
       const cashWithdrawal = await findCashWithdrawalByRefCode(payment.refCode);
 
-      const paymentRecord = await client.getPaymentByRefCode(payment.refCode);
+      const paymentRecord = await (await tipaltiCaller()).getPaymentByRefCode(payment.refCode);
 
       if (!paymentRecord) {
         throw new Error('Could not fetch payment record');

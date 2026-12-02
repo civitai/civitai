@@ -18,11 +18,7 @@ import {
   snapToInterval,
 } from '../types/image-feed-types';
 import { chunk } from '../utils/basic';
-import {
-  NSFW_RESTRICTED_BASE_MODELS,
-  NSFW_RESTRICTED_LEVELS,
-  FEED_REDIS_KEYS,
-} from '../constants/feed.constants';
+import { FEED_REDIS_KEYS } from '../constants/feed.constants';
 
 // ============================================================================
 // Schema Definition
@@ -101,9 +97,7 @@ function strArray(arr: string[]): string {
  * Remove empty/undefined values from object
  */
 function removeEmpty<T extends Record<string, unknown>>(obj: T): Partial<T> {
-  return Object.fromEntries(
-    Object.entries(obj).filter(([_, v]) => v != null)
-  ) as Partial<T>;
+  return Object.fromEntries(Object.entries(obj).filter(([_, v]) => v != null)) as Partial<T>;
 }
 
 // ============================================================================
@@ -162,7 +156,8 @@ async function createDocuments(
 
   for (const batch of batches) {
     // Step 1: Fetch base image data from PostgreSQL
-    const images = await ctx.pg.query<SearchBaseImage>(`
+    const images = await ctx.pg.query<SearchBaseImage>(
+      `
       SELECT
         i."id",
         i."index",
@@ -175,7 +170,7 @@ async function createDocuments(
         i."height",
         i."hash",
         i."hideMeta",
-        GREATEST(p."publishedAt", i."scannedAt", i."createdAt") as "sortAt",
+        image_sort_at(p."publishedAt", i."scannedAt", i."createdAt", i."firstVisibleAt") as "sortAt",
         i."type",
         i."userId",
         i."needsReview",
@@ -214,7 +209,9 @@ async function createDocuments(
       FROM "Image" i
       JOIN "Post" p ON p."id" = i."postId"
       WHERE i.id = ANY($1)
-    `, [batch]);
+    `,
+      [batch]
+    );
 
     if (images.length === 0) continue;
 
@@ -227,20 +224,27 @@ async function createDocuments(
     const imageTagIdsData = await ctx.cache.fetch('imageTagIds', imageIds);
 
     // Step 4: Fetch tools and techniques from PostgreSQL
-    const tools = await ctx.pg.query<ImageToolData>(`
+    const tools = await ctx.pg.query<ImageToolData>(
+      `
       SELECT "imageId", "toolId"
       FROM "ImageTool"
       WHERE "imageId" = ANY($1)
-    `, [imageIds]);
+    `,
+      [imageIds]
+    );
 
-    const techniques = await ctx.pg.query<ImageTechniqueData>(`
+    const techniques = await ctx.pg.query<ImageTechniqueData>(
+      `
       SELECT "imageId", "techniqueId"
       FROM "ImageTechnique"
       WHERE "imageId" = ANY($1)
-    `, [imageIds]);
+    `,
+      [imageIds]
+    );
 
     // Step 5: Fetch model versions from PostgreSQL
-    const modelVersions = await ctx.pg.query<ModelVersionData>(`
+    const modelVersions = await ctx.pg.query<ModelVersionData>(
+      `
       SELECT
         ir."imageId" as id,
         string_agg(CASE WHEN m.type = 'Checkpoint' THEN mv."baseModel" ELSE NULL END, '') as "baseModel",
@@ -252,90 +256,94 @@ async function createDocuments(
       JOIN "Model" m ON mv."modelId" = m."id"
       WHERE ir."imageId" = ANY($1)
       GROUP BY ir."imageId"
-    `, [imageIds]);
+    `,
+      [imageIds]
+    );
 
     // Step 6: Transform and combine all data
-    const docs: ImageDocument[] = images.map(({ publishedAt, nsfwLevelLocked, promptNsfw, ...imageRecord }) => {
-      const imageTools = tools.filter((t) => t.imageId === imageRecord.id);
-      const imageTechniques = techniques.filter((t) => t.imageId === imageRecord.id);
+    const docs: ImageDocument[] = images.map(
+      ({ publishedAt, nsfwLevelLocked, promptNsfw, ...imageRecord }) => {
+        const imageTools = tools.filter((t) => t.imageId === imageRecord.id);
+        const imageTechniques = techniques.filter((t) => t.imageId === imageRecord.id);
 
-      const versionInfo = modelVersions.find((mv) => mv.id === imageRecord.id) || {
-        modelVersionIdsAuto: [] as number[],
-        modelVersionIdsManual: [] as number[],
-        baseModel: '',
-        poi: false,
-      };
+        const versionInfo = modelVersions.find((mv) => mv.id === imageRecord.id) || {
+          modelVersionIdsAuto: [] as number[],
+          modelVersionIdsManual: [] as number[],
+          baseModel: '',
+          poi: false,
+        };
 
-      const metrics = metricsData[imageRecord.id];
-      const reactionCount =
-        (metrics?.ReactionHeart ?? 0) +
-        (metrics?.ReactionLike ?? 0) +
-        (metrics?.ReactionLaugh ?? 0) +
-        (metrics?.ReactionCry ?? 0);
+        const metrics = metricsData[imageRecord.id];
+        const reactionCount =
+          (metrics?.ReactionHeart ?? 0) +
+          (metrics?.ReactionLike ?? 0) +
+          (metrics?.ReactionLaugh ?? 0) +
+          (metrics?.ReactionCry ?? 0);
 
-      const flags: ImageFlags = removeEmpty({ promptNsfw });
+        const flags: ImageFlags = removeEmpty({ promptNsfw });
 
-      return {
-        // Base fields
-        id: imageRecord.id,
-        index: imageRecord.index,
-        postId: imageRecord.postId,
-        url: imageRecord.url,
-        width: imageRecord.width,
-        height: imageRecord.height,
-        hash: imageRecord.hash,
-        hideMeta: imageRecord.hideMeta,
-        sortAt: imageRecord.sortAt,
-        type: imageRecord.type,
-        userId: imageRecord.userId,
-        needsReview: imageRecord.needsReview,
-        blockedFor: imageRecord.blockedFor,
-        minor: imageRecord.minor,
-        acceptableMinor: imageRecord.acceptableMinor,
-        availability: imageRecord.availability,
-        hasMeta: imageRecord.hasMeta,
-        hasPositivePrompt: imageRecord.hasPositivePrompt,
-        onSite: imageRecord.onSite,
-        postedToId: imageRecord.postedToId,
-        remixOfId: imageRecord.remixOfId,
+        return {
+          // Base fields
+          id: imageRecord.id,
+          index: imageRecord.index,
+          postId: imageRecord.postId,
+          url: imageRecord.url,
+          width: imageRecord.width,
+          height: imageRecord.height,
+          hash: imageRecord.hash,
+          hideMeta: imageRecord.hideMeta,
+          sortAt: imageRecord.sortAt,
+          type: imageRecord.type,
+          userId: imageRecord.userId,
+          needsReview: imageRecord.needsReview,
+          blockedFor: imageRecord.blockedFor,
+          minor: imageRecord.minor,
+          acceptableMinor: imageRecord.acceptableMinor,
+          availability: imageRecord.availability,
+          hasMeta: imageRecord.hasMeta,
+          hasPositivePrompt: imageRecord.hasPositivePrompt,
+          onSite: imageRecord.onSite,
+          postedToId: imageRecord.postedToId,
+          remixOfId: imageRecord.remixOfId,
 
-        // NSFW levels
-        nsfwLevel: imageRecord.nsfwLevel,
-        aiNsfwLevel: imageRecord.aiNsfwLevel,
-        combinedNsfwLevel: nsfwLevelLocked
-          ? imageRecord.nsfwLevel
-          : Math.max(imageRecord.nsfwLevel, imageRecord.aiNsfwLevel),
+          // NSFW levels
+          nsfwLevel: imageRecord.nsfwLevel,
+          aiNsfwLevel: imageRecord.aiNsfwLevel,
+          combinedNsfwLevel: nsfwLevelLocked
+            ? imageRecord.nsfwLevel
+            : Math.max(imageRecord.nsfwLevel, imageRecord.aiNsfwLevel),
 
-        // POI - best detection from processed images or resource
-        poi: imageRecord.poi ?? versionInfo.poi,
+          // POI - best detection from processed images or resource
+          poi: imageRecord.poi ?? versionInfo.poi,
 
-        // Model version data
-        baseModel: versionInfo.baseModel,
-        modelVersionIds: versionInfo.modelVersionIdsAuto,
-        modelVersionIdsManual: versionInfo.modelVersionIdsManual,
+          // Model version data
+          baseModel: versionInfo.baseModel,
+          modelVersionIds: versionInfo.modelVersionIdsAuto,
+          modelVersionIdsManual: versionInfo.modelVersionIdsManual,
 
-        // Tools and techniques
-        toolIds: imageTools.map((t) => t.toolId),
-        techniqueIds: imageTechniques.map((t) => t.techniqueId),
+          // Tools and techniques
+          toolIds: imageTools.map((t) => t.toolId),
+          techniqueIds: imageTechniques.map((t) => t.techniqueId),
 
-        // Timestamps
-        publishedAt,
-        publishedAtUnix: publishedAt?.getTime(),
-        existedAtUnix: Date.now(),
-        sortAtUnix: imageRecord.sortAt.getTime(),
+          // Timestamps
+          publishedAt,
+          publishedAtUnix: publishedAt?.getTime(),
+          existedAtUnix: Date.now(),
+          sortAtUnix: imageRecord.sortAt.getTime(),
 
-        // Tags
-        tagIds: imageTagIdsData[imageRecord.id]?.tags ?? [],
+          // Tags
+          tagIds: imageTagIdsData[imageRecord.id]?.tags ?? [],
 
-        // Flags
-        flags: Object.keys(flags).length > 0 ? flags : undefined,
+          // Flags
+          flags: Object.keys(flags).length > 0 ? flags : undefined,
 
-        // Metrics
-        reactionCount,
-        commentCount: metrics?.Comment ?? 0,
-        collectedCount: metrics?.Collection ?? 0,
-      };
-    });
+          // Metrics
+          reactionCount,
+          commentCount: metrics?.Comment ?? 0,
+          collectedCount: metrics?.Collection ?? 0,
+        };
+      }
+    );
 
     allDocs.push(...docs);
   }
@@ -374,369 +382,408 @@ async function queryDocuments(
     currentUserId: input.currentUserId,
     isModerator: input.isModerator,
     limit: ctx.pagination.limit,
-    filters: Object.keys(input).filter(k => input[k as keyof ImageQueryInput] !== undefined && k !== 'sort'),
+    filters: Object.keys(input).filter(
+      (k) => input[k as keyof ImageQueryInput] !== undefined && k !== 'sort'
+    ),
   });
   const queryStart = Date.now();
 
   try {
+    const {
+      sort = 'Newest' as ImageSort,
+      modelVersionId,
+      types,
+      withMeta,
+      fromPlatform,
+      notPublished,
+      scheduled,
+      username,
+      tags,
+      tools,
+      techniques,
+      baseModels,
+      period,
+      isModerator,
+      currentUserId,
+      excludedUserIds,
+      hideAutoResources,
+      hideManualResources,
+      hidden,
+      followed,
+      postId,
+      useCombinedNsfwLevel,
+      remixOfId,
+      remixesOnly,
+      nonRemixesOnly,
+      excludedTagIds,
+      disablePoi,
+      disableMinor,
+      requiringMeta,
+      poiOnly,
+      minorOnly,
+      blockedFor,
+    } = input;
+    let { browsingLevel, userId } = input;
+    let { postIds = [] } = input;
 
-  const {
-    sort = 'Newest' as ImageSort,
-    modelVersionId,
-    types,
-    withMeta,
-    fromPlatform,
-    notPublished,
-    scheduled,
-    username,
-    tags,
-    tools,
-    techniques,
-    baseModels,
-    period,
-    isModerator,
-    currentUserId,
-    excludedUserIds,
-    hideAutoResources,
-    hideManualResources,
-    hidden,
-    followed,
-    postId,
-    useCombinedNsfwLevel,
-    remixOfId,
-    remixesOnly,
-    nonRemixesOnly,
-    excludedTagIds,
-    disablePoi,
-    disableMinor,
-    requiringMeta,
-    poiOnly,
-    minorOnly,
-    blockedFor,
-  } = input;
-  let { browsingLevel, userId } = input;
-  let { postIds = [] } = input;
+    const sorts: string[] = [];
+    const filters: string[] = [];
 
-  const sorts: string[] = [];
-  const filters: string[] = [];
+    console.log('[ImageFeed:queryDocuments] Step 1: Building basic filters...');
 
-  console.log('[ImageFeed:queryDocuments] Step 1: Building basic filters...');
-
-  // Combine postId into postIds array
-  if (postId) {
-    postIds = [...postIds, postId];
-  }
-
-  // POI and Minor filtering
-  if (disablePoi) {
-    filters.push(makeFilter('poi', '!= true'));
-  }
-  if (disableMinor) {
-    filters.push(makeFilter('minor', '!= true'));
-  }
-
-  // Moderator-only filters
-  if (isModerator) {
-    if (poiOnly) {
-      filters.push(makeFilter('poi', '= true'));
+    // Combine postId into postIds array
+    if (postId) {
+      postIds = [...postIds, postId];
     }
-    if (minorOnly) {
-      filters.push(makeFilter('minor', '= true'));
-    }
-    if (blockedFor?.length) {
-      filters.push(makeFilter('blockedFor', `IN [${strArray(blockedFor)}]`));
-    }
-  }
 
-  console.log('[ImageFeed:queryDocuments] Step 2: Processing special filters (hidden/followed/username)...');
-
-  // Handle "hidden" filter - fetch hidden images for current user
-  if (hidden) {
-    console.log('[ImageFeed:queryDocuments] Fetching hidden images for user:', currentUserId);
-    const dbStart = Date.now();
-    if (!currentUserId) {
-      console.log('[ImageFeed:queryDocuments] No currentUserId, returning empty');
-      return []; // No auth, can't get hidden images
+    // POI and Minor filtering
+    if (disablePoi) {
+      filters.push(makeFilter('poi', '!= true'));
     }
-    const hiddenImages = await ctx.pg.query<HiddenImageData>(`
+    if (disableMinor) {
+      filters.push(makeFilter('minor', '!= true'));
+    }
+
+    // Moderator-only filters
+    if (isModerator) {
+      if (poiOnly) {
+        filters.push(makeFilter('poi', '= true'));
+      }
+      if (minorOnly) {
+        filters.push(makeFilter('minor', '= true'));
+      }
+      if (blockedFor?.length) {
+        filters.push(makeFilter('blockedFor', `IN [${strArray(blockedFor)}]`));
+      }
+    }
+
+    console.log(
+      '[ImageFeed:queryDocuments] Step 2: Processing special filters (hidden/followed/username)...'
+    );
+
+    // Handle "hidden" filter - fetch hidden images for current user
+    if (hidden) {
+      console.log('[ImageFeed:queryDocuments] Fetching hidden images for user:', currentUserId);
+      const dbStart = Date.now();
+      if (!currentUserId) {
+        console.log('[ImageFeed:queryDocuments] No currentUserId, returning empty');
+        return []; // No auth, can't get hidden images
+      }
+      const hiddenImages = await ctx.pg.query<HiddenImageData>(
+        `
       SELECT "imageId"
       FROM "ImageEngagement"
       WHERE "userId" = $1 AND type = 'Hide'
-    `, [currentUserId]);
+    `,
+        [currentUserId]
+      );
 
-    console.log(`[ImageFeed:queryDocuments] Found ${hiddenImages.length} hidden images in ${Date.now() - dbStart}ms`);
+      console.log(
+        `[ImageFeed:queryDocuments] Found ${hiddenImages.length} hidden images in ${
+          Date.now() - dbStart
+        }ms`
+      );
 
-    const imageIds = hiddenImages.map((x) => x.imageId);
-    if (imageIds.length) {
-      filters.push(makeFilter('id', `IN [${imageIds.join(',')}]`));
-    } else {
-      console.log('[ImageFeed:queryDocuments] No hidden images found, returning empty');
-      return []; // No hidden images
+      const imageIds = hiddenImages.map((x) => x.imageId);
+      if (imageIds.length) {
+        filters.push(makeFilter('id', `IN [${imageIds.join(',')}]`));
+      } else {
+        console.log('[ImageFeed:queryDocuments] No hidden images found, returning empty');
+        return []; // No hidden images
+      }
     }
-  }
 
-  // Handle "followed" filter - fetch followed users
-  if (followed && currentUserId) {
-    console.log('[ImageFeed:queryDocuments] Fetching followed users for user:', currentUserId);
-    const dbStart = Date.now();
-    const followedUsers = await ctx.pg.query<FollowedUserData>(`
+    // Handle "followed" filter - fetch followed users
+    if (followed && currentUserId) {
+      console.log('[ImageFeed:queryDocuments] Fetching followed users for user:', currentUserId);
+      const dbStart = Date.now();
+      const followedUsers = await ctx.pg.query<FollowedUserData>(
+        `
       SELECT "targetUserId"
       FROM "UserEngagement"
       WHERE "userId" = $1 AND type = 'Follow'
-    `, [currentUserId]);
+    `,
+        [currentUserId]
+      );
 
-    console.log(`[ImageFeed:queryDocuments] Found ${followedUsers.length} followed users in ${Date.now() - dbStart}ms`);
+      console.log(
+        `[ImageFeed:queryDocuments] Found ${followedUsers.length} followed users in ${
+          Date.now() - dbStart
+        }ms`
+      );
 
-    const userIds = followedUsers.map((x) => x.targetUserId);
-    if (userIds.length) {
-      filters.push(makeFilter('userId', `IN [${userIds.join(',')}]`));
-    } else {
-      console.log('[ImageFeed:queryDocuments] No followed users found, returning empty');
-      return []; // No followed users
-    }
-  }
-
-  // Username to userId conversion
-  if (username && !userId) {
-    console.log('[ImageFeed:queryDocuments] Converting username to userId:', username);
-    const dbStart = Date.now();
-    const users = await ctx.pg.query<UserIdData>(`
-      SELECT id FROM "User" WHERE username = $1
-    `, [username]);
-    console.log(`[ImageFeed:queryDocuments] Username lookup took ${Date.now() - dbStart}ms`);
-    if (users.length === 0) {
-      console.log('[ImageFeed:queryDocuments] User not found, returning empty');
-      return []; // User not found
-    }
-    userId = users[0].id;
-    console.log('[ImageFeed:queryDocuments] Resolved userId:', userId);
-  }
-
-  console.log('[ImageFeed:queryDocuments] Step 3: NSFW filtering...', { browsingLevel, useCombinedNsfwLevel });
-
-  // NSFW Level Filtering
-  if (!browsingLevel) browsingLevel = 1; // NsfwLevel.PG
-  else browsingLevel = onlySelectableLevels(browsingLevel);
-
-  const browsingLevels = browsingLevelToArray(browsingLevel);
-  const includesNsfw = includesNsfwContent(browsingLevel);
-
-  console.log('[ImageFeed:queryDocuments] NSFW levels:', { browsingLevels, includesNsfw });
-
-  // Allow moderators to see unscanned content (nsfwLevel = 0)
-  if (isModerator && includesNsfw) {
-    browsingLevels.push(0);
-  }
-
-  const nsfwLevelField = useCombinedNsfwLevel ? 'combinedNsfwLevel' : 'nsfwLevel';
-  const nsfwFilters = [makeFilter(nsfwLevelField, `IN [${browsingLevels.join(',')}]`)];
-
-  // Allow users to see their own unscanned content
-  if (currentUserId && userId === currentUserId) {
-    nsfwFilters.push(makeFilter(nsfwLevelField, '= 0'));
-  }
-
-  filters.push(`(${nsfwFilters.join(' OR ')})`);
-  console.log('[ImageFeed:queryDocuments] NSFW filter added');
-
-  // NSFW License Restrictions Filter
-  // Filter out images with R/X/XXX NSFW levels that use restricted base models
-  if (NSFW_RESTRICTED_BASE_MODELS.length > 0) {
-    const restrictedBaseModelsQuoted = NSFW_RESTRICTED_BASE_MODELS.map((bm: string) => `'${bm}'`);
-
-    // Exclude images that have BOTH restricted NSFW levels AND restricted base models
-    filters.push(
-      `NOT (${nsfwLevelField} IN [${NSFW_RESTRICTED_LEVELS.join(',')}] AND baseModel IN [${restrictedBaseModelsQuoted.join(',')}])`
-    );
-    console.log('[ImageFeed:queryDocuments] NSFW restricted base models filter added');
-  }
-
-  console.log('[ImageFeed:queryDocuments] Step 4: Content filters (model versions, remixes, tags, etc.)...');
-
-  // Model Version Filtering
-  if (modelVersionId) {
-    const versionFilters = [makeFilter('postedToId', `= ${modelVersionId}`)];
-
-    if (!hideAutoResources) {
-      versionFilters.push(makeFilter('modelVersionIds', `IN [${modelVersionId}]`));
-    }
-    if (!hideManualResources) {
-      versionFilters.push(makeFilter('modelVersionIdsManual', `IN [${modelVersionId}]`));
-    }
-
-    filters.push(`(${versionFilters.join(' OR ')})`);
-  }
-
-  // Remix Filtering
-  if (remixOfId) {
-    filters.push(makeFilter('remixOfId', `= ${remixOfId}`));
-  }
-  if (remixesOnly && !nonRemixesOnly) {
-    filters.push(makeFilter('remixOfId', '>= 0'));
-  }
-  if (nonRemixesOnly) {
-    filters.push(makeFilter('remixOfId', 'NOT EXISTS'));
-  }
-
-  // Excluded Tags
-  if (excludedTagIds?.length) {
-    filters.push(makeFilter('tagIds', `NOT IN [${excludedTagIds.join(',')}]`));
-  }
-
-  // Metadata Filters
-  if (withMeta) {
-    filters.push(makeFilter('hasMeta', '= true'));
-  }
-  if (requiringMeta) {
-    filters.push(`("blockedFor" = 'AiNotVerified')`);
-  }
-  if (fromPlatform) {
-    filters.push(makeFilter('onSite', '= true'));
-  }
-
-  // Publishing Status Filtering
-  const snappedNow = snapToInterval(Date.now());
-  const currentTime = Date.now();
-  if (isModerator) {
-    if (notPublished) {
-      const filter = makeFilter('publishedAtUnix', 'NOT EXISTS');
-      filters.push(filter);
-      console.log('[ImageFeed:queryDocuments] NOT PUBLISHED filter:', filter);
-    } else if (scheduled) {
-      const filter = makeFilter('publishedAtUnix', `> ${currentTime}`);
-      filters.push(filter);
-      console.log('[ImageFeed:queryDocuments] SCHEDULED filter:', filter, 'currentTime:', currentTime, new Date(currentTime).toISOString());
-    } else {
-      const publishedFilters = [makeFilter('publishedAtUnix', `<= ${currentTime}`)];
-      if (currentUserId) {
-        publishedFilters.push(makeFilter('userId', `= ${currentUserId}`));
+      const userIds = followedUsers.map((x) => x.targetUserId);
+      if (userIds.length) {
+        filters.push(makeFilter('userId', `IN [${userIds.join(',')}]`));
+      } else {
+        console.log('[ImageFeed:queryDocuments] No followed users found, returning empty');
+        return []; // No followed users
       }
-      const filter = `(${publishedFilters.join(' OR ')})`;
+    }
+
+    // Username to userId conversion
+    if (username && !userId) {
+      console.log('[ImageFeed:queryDocuments] Converting username to userId:', username);
+      const dbStart = Date.now();
+      const users = await ctx.pg.query<UserIdData>(
+        `
+      SELECT id FROM "User" WHERE username = $1
+    `,
+        [username]
+      );
+      console.log(`[ImageFeed:queryDocuments] Username lookup took ${Date.now() - dbStart}ms`);
+      if (users.length === 0) {
+        console.log('[ImageFeed:queryDocuments] User not found, returning empty');
+        return []; // User not found
+      }
+      userId = users[0].id;
+      console.log('[ImageFeed:queryDocuments] Resolved userId:', userId);
+    }
+
+    console.log('[ImageFeed:queryDocuments] Step 3: NSFW filtering...', {
+      browsingLevel,
+      useCombinedNsfwLevel,
+    });
+
+    // NSFW Level Filtering
+    if (!browsingLevel) browsingLevel = 1; // NsfwLevel.PG
+    else browsingLevel = onlySelectableLevels(browsingLevel);
+
+    const browsingLevels = browsingLevelToArray(browsingLevel);
+    const includesNsfw = includesNsfwContent(browsingLevel);
+
+    console.log('[ImageFeed:queryDocuments] NSFW levels:', { browsingLevels, includesNsfw });
+
+    // Allow moderators to see unscanned content (nsfwLevel = 0)
+    if (isModerator && includesNsfw) {
+      browsingLevels.push(0);
+    }
+
+    const nsfwLevelField = useCombinedNsfwLevel ? 'combinedNsfwLevel' : 'nsfwLevel';
+    const nsfwFilters = [makeFilter(nsfwLevelField, `IN [${browsingLevels.join(',')}]`)];
+
+    // Allow users to see their own unscanned content
+    if (currentUserId && userId === currentUserId) {
+      nsfwFilters.push(makeFilter(nsfwLevelField, '= 0'));
+    }
+
+    filters.push(`(${nsfwFilters.join(' OR ')})`);
+    console.log('[ImageFeed:queryDocuments] NSFW filter added');
+
+    console.log(
+      '[ImageFeed:queryDocuments] Step 4: Content filters (model versions, remixes, tags, etc.)...'
+    );
+
+    // Model Version Filtering
+    if (modelVersionId) {
+      const versionFilters = [makeFilter('postedToId', `= ${modelVersionId}`)];
+
+      if (!hideAutoResources) {
+        versionFilters.push(makeFilter('modelVersionIds', `IN [${modelVersionId}]`));
+      }
+      if (!hideManualResources) {
+        versionFilters.push(makeFilter('modelVersionIdsManual', `IN [${modelVersionId}]`));
+      }
+
+      filters.push(`(${versionFilters.join(' OR ')})`);
+    }
+
+    // Remix Filtering
+    if (remixOfId) {
+      filters.push(makeFilter('remixOfId', `= ${remixOfId}`));
+    }
+    if (remixesOnly && !nonRemixesOnly) {
+      filters.push(makeFilter('remixOfId', '>= 0'));
+    }
+    if (nonRemixesOnly) {
+      filters.push(makeFilter('remixOfId', 'NOT EXISTS'));
+    }
+
+    // Excluded Tags
+    if (excludedTagIds?.length) {
+      filters.push(makeFilter('tagIds', `NOT IN [${excludedTagIds.join(',')}]`));
+    }
+
+    // Metadata Filters
+    if (withMeta) {
+      filters.push(makeFilter('hasMeta', '= true'));
+    }
+    if (requiringMeta) {
+      filters.push(`("blockedFor" = 'AiNotVerified')`);
+    }
+    if (fromPlatform) {
+      filters.push(makeFilter('onSite', '= true'));
+    }
+
+    // Publishing Status Filtering
+    const snappedNow = snapToInterval(Date.now());
+    const currentTime = Date.now();
+    if (isModerator) {
+      if (notPublished) {
+        const filter = makeFilter('publishedAtUnix', 'NOT EXISTS');
+        filters.push(filter);
+        console.log('[ImageFeed:queryDocuments] NOT PUBLISHED filter:', filter);
+      } else if (scheduled) {
+        const filter = makeFilter('publishedAtUnix', `> ${currentTime}`);
+        filters.push(filter);
+        console.log(
+          '[ImageFeed:queryDocuments] SCHEDULED filter:',
+          filter,
+          'currentTime:',
+          currentTime,
+          new Date(currentTime).toISOString()
+        );
+      } else {
+        const publishedFilters = [makeFilter('publishedAtUnix', `<= ${currentTime}`)];
+        if (currentUserId) {
+          publishedFilters.push(makeFilter('userId', `= ${currentUserId}`));
+        }
+        const filter = `(${publishedFilters.join(' OR ')})`;
+        filters.push(filter);
+        console.log('[ImageFeed:queryDocuments] DEFAULT PUBLISHED filter:', filter);
+      }
+    } else if (!userId) {
+      // General feed - apply published filter for caching
+      const filter = makeFilter('publishedAtUnix', `<= ${snappedNow}`);
       filters.push(filter);
-      console.log('[ImageFeed:queryDocuments] DEFAULT PUBLISHED filter:', filter);
+      console.log(
+        '[ImageFeed:queryDocuments] GENERAL PUBLISHED filter:',
+        filter,
+        'snappedNow:',
+        snappedNow
+      );
     }
-  } else if (!userId) {
-    // General feed - apply published filter for caching
-    const filter = makeFilter('publishedAtUnix', `<= ${snappedNow}`);
-    filters.push(filter);
-    console.log('[ImageFeed:queryDocuments] GENERAL PUBLISHED filter:', filter, 'snappedNow:', snappedNow);
-  }
 
-  // Type Filtering
-  if (types?.length) {
-    filters.push(makeFilter('type', `IN [${types.join(',')}]`));
-  }
+    // Type Filtering
+    if (types?.length) {
+      filters.push(makeFilter('type', `IN [${types.join(',')}]`));
+    }
 
-  // Tag/Tool/Technique Filtering
-  if (tags?.length) {
-    filters.push(makeFilter('tagIds', `IN [${tags.join(',')}]`));
-  }
-  if (tools?.length) {
-    filters.push(makeFilter('toolIds', `IN [${tools.join(',')}]`));
-  }
-  if (techniques?.length) {
-    filters.push(makeFilter('techniqueIds', `IN [${techniques.join(',')}]`));
-  }
+    // Tag/Tool/Technique Filtering
+    if (tags?.length) {
+      filters.push(makeFilter('tagIds', `IN [${tags.join(',')}]`));
+    }
+    if (tools?.length) {
+      filters.push(makeFilter('toolIds', `IN [${tools.join(',')}]`));
+    }
+    if (techniques?.length) {
+      filters.push(makeFilter('techniqueIds', `IN [${techniques.join(',')}]`));
+    }
 
-  // Post ID Filtering
-  if (postIds?.length) {
-    filters.push(makeFilter('postId', `IN [${postIds.join(',')}]`));
-  }
+    // Post ID Filtering
+    if (postIds?.length) {
+      filters.push(makeFilter('postId', `IN [${postIds.join(',')}]`));
+    }
 
-  // Base Model Filtering
-  if (baseModels?.length) {
-    filters.push(makeFilter('baseModel', `IN [${strArray(baseModels)}]`));
-  }
+    // Base Model Filtering
+    if (baseModels?.length) {
+      filters.push(makeFilter('baseModel', `IN [${strArray(baseModels)}]`));
+    }
 
-  // User Filtering
-  if (userId) {
-    filters.push(makeFilter('userId', `= ${userId}`));
-  } else if (excludedUserIds?.length) {
-    filters.push(makeFilter('userId', `NOT IN [${excludedUserIds.join(',')}]`));
-  }
+    // User Filtering
+    if (userId) {
+      filters.push(makeFilter('userId', `= ${userId}`));
+    } else if (excludedUserIds?.length) {
+      filters.push(makeFilter('userId', `NOT IN [${excludedUserIds.join(',')}]`));
+    }
 
-  // Period Filtering
-  if (period && period !== 'AllTime') {
-    const periodMs: Record<string, number> = {
-      Day: 24 * 60 * 60 * 1000,
-      Week: 7 * 24 * 60 * 60 * 1000,
-      Month: 30 * 24 * 60 * 60 * 1000,
-      Year: 365 * 24 * 60 * 60 * 1000,
-    };
-    const afterDate = Date.now() - periodMs[period];
-    filters.push(makeFilter('sortAtUnix', `> ${snapToInterval(afterDate)}`));
-  }
+    // Period Filtering
+    if (period && period !== 'AllTime') {
+      const periodMs: Record<string, number> = {
+        Day: 24 * 60 * 60 * 1000,
+        Week: 7 * 24 * 60 * 60 * 1000,
+        Month: 30 * 24 * 60 * 60 * 1000,
+        Year: 365 * 24 * 60 * 60 * 1000,
+      };
+      const afterDate = Date.now() - periodMs[period];
+      filters.push(makeFilter('sortAtUnix', `> ${snapToInterval(afterDate)}`));
+    }
 
-  console.log('[ImageFeed:queryDocuments] Step 5: Building sort order...', { sort });
+    console.log('[ImageFeed:queryDocuments] Step 5: Building sort order...', { sort });
 
-  // Sort Order
-  let searchSort: string;
-  if (sort === 'Most Comments' as ImageSort) {
-    searchSort = 'commentCount:desc';
-  } else if (sort === 'Most Reactions' as ImageSort) {
-    searchSort = 'reactionCount:desc';
-  } else if (sort === 'Most Collected' as ImageSort) {
-    searchSort = 'collectedCount:desc';
-  } else if (sort === 'Oldest' as ImageSort) {
-    searchSort = 'sortAt:asc';
-  } else {
-    searchSort = 'sortAt:desc';
-  }
-  sorts.push(searchSort);
-  // Note: NOT adding secondary sort by ID to match current getAllImagesIndex behavior
-  // sorts.push('id:desc'); // Secondary sort for consistency
+    // Sort Order
+    let searchSort: string;
+    if (sort === ('Most Comments' as ImageSort)) {
+      searchSort = 'commentCount:desc';
+    } else if (sort === ('Most Reactions' as ImageSort)) {
+      searchSort = 'reactionCount:desc';
+    } else if (sort === ('Most Collected' as ImageSort)) {
+      searchSort = 'collectedCount:desc';
+    } else if (sort === ('Oldest' as ImageSort)) {
+      searchSort = 'sortAt:asc';
+    } else {
+      searchSort = 'sortAt:desc';
+    }
+    sorts.push(searchSort);
+    // Note: NOT adding secondary sort by ID to match current getAllImagesIndex behavior
+    // sorts.push('id:desc'); // Secondary sort for consistency
 
-  // Execute search with offset-based pagination from context
-  const { limit, offset = 0 } = ctx.pagination;
-  console.log('[ImageFeed:queryDocuments] Using offset-based pagination:', { limit, offset });
+    // Execute search with offset-based pagination from context
+    const { limit, offset = 0 } = ctx.pagination;
+    console.log('[ImageFeed:queryDocuments] Using offset-based pagination:', { limit, offset });
 
-  const finalFilter = filters.length ? filters.join(' AND ') : undefined;
+    const finalFilter = filters.length ? filters.join(' AND ') : undefined;
 
-  console.log('[ImageFeed:queryDocuments] Final search params:', {
-    filterCount: filters.length,
-    filter: finalFilter,
-    sorts,
-    limit: limit + 1,
-  });
+    console.log('[ImageFeed:queryDocuments] Final search params:', {
+      filterCount: filters.length,
+      filter: finalFilter,
+      sorts,
+      limit: limit + 1,
+    });
 
-  if (finalFilter) {
-    console.log('[ImageFeed:queryDocuments] Filter details:', finalFilter.substring(0, 500) + (finalFilter.length > 500 ? '...' : ''));
-  }
+    if (finalFilter) {
+      console.log(
+        '[ImageFeed:queryDocuments] Filter details:',
+        finalFilter.substring(0, 500) + (finalFilter.length > 500 ? '...' : '')
+      );
+    }
 
-  const searchStart = Date.now();
-  const result = await ctx.index.search<ImageDocument>(null, {
-    filter: finalFilter,
-    sort: sorts,
-    limit: limit + 1, // Get one extra to determine if there's a next page
-    offset, // Use offset from pagination context
-  });
+    const searchStart = Date.now();
+    const result = await ctx.index.search<ImageDocument>(null, {
+      filter: finalFilter,
+      sort: sorts,
+      limit: limit + 1, // Get one extra to determine if there's a next page
+      offset, // Use offset from pagination context
+    });
 
-  console.log(`[ImageFeed:queryDocuments] Meilisearch query completed in ${Date.now() - searchStart}ms, returned ${result.hits.length} hits`);
-  console.log(`[ImageFeed:queryDocuments] Total query time: ${Date.now() - queryStart}ms`);
+    console.log(
+      `[ImageFeed:queryDocuments] Meilisearch query completed in ${
+        Date.now() - searchStart
+      }ms, returned ${result.hits.length} hits`
+    );
+    console.log(`[ImageFeed:queryDocuments] Total query time: ${Date.now() - queryStart}ms`);
 
-  // Log first and last hit for debugging pagination
-  if (result.hits.length > 0) {
-    const firstHit = result.hits[0];
-    const lastHit = result.hits[result.hits.length - 1];
-    console.log('[ImageFeed:queryDocuments] First hit:', { id: firstHit.id, sortAtUnix: firstHit.sortAtUnix });
-    console.log('[ImageFeed:queryDocuments] Last hit:', { id: lastHit.id, sortAtUnix: lastHit.sortAtUnix });
-
-    if (result.hits.length > limit) {
-      const willReturnLast = result.hits[limit - 1];
-      console.log('[ImageFeed:queryDocuments] Last item to be returned (before cursor):', {
-        id: willReturnLast.id,
-        sortAtUnix: willReturnLast.sortAtUnix,
-        nextCursor: `${willReturnLast.sortAtUnix}:${willReturnLast.id}`
+    // Log first and last hit for debugging pagination
+    if (result.hits.length > 0) {
+      const firstHit = result.hits[0];
+      const lastHit = result.hits[result.hits.length - 1];
+      console.log('[ImageFeed:queryDocuments] First hit:', {
+        id: firstHit.id,
+        sortAtUnix: firstHit.sortAtUnix,
       });
+      console.log('[ImageFeed:queryDocuments] Last hit:', {
+        id: lastHit.id,
+        sortAtUnix: lastHit.sortAtUnix,
+      });
+
+      if (result.hits.length > limit) {
+        const willReturnLast = result.hits[limit - 1];
+        console.log('[ImageFeed:queryDocuments] Last item to be returned (before cursor):', {
+          id: willReturnLast.id,
+          sortAtUnix: willReturnLast.sortAtUnix,
+          nextCursor: `${willReturnLast.sortAtUnix}:${willReturnLast.id}`,
+        });
+      }
     }
-  }
 
-  // Return all hits including the extra one - base query() will handle slicing and cursor extraction
-  return result.hits;
-
+    // Return all hits including the extra one - base query() will handle slicing and cursor extraction
+    return result.hits;
   } catch (error) {
     console.error('[ImageFeed:queryDocuments] ERROR occurred:', error);
-    console.error('[ImageFeed:queryDocuments] Error stack:', error instanceof Error ? error.stack : 'No stack trace');
+    console.error(
+      '[ImageFeed:queryDocuments] Error stack:',
+      error instanceof Error ? error.stack : 'No stack trace'
+    );
     console.error('[ImageFeed:queryDocuments] Query failed after', Date.now() - queryStart, 'ms');
     throw error;
   }
@@ -754,11 +801,14 @@ async function fetchUserReactions(
   imageIds: number[],
   userId: number
 ): Promise<Record<number, string[]>> {
-  const results = await ctx.pg.query<{ imageId: number; reaction: string }>(`
+  const results = await ctx.pg.query<{ imageId: number; reaction: string }>(
+    `
     SELECT "imageId", reaction
     FROM "ImageReaction"
     WHERE "imageId" = ANY($1) AND "userId" = $2
-  `, [imageIds, userId]);
+  `,
+    [imageIds, userId]
+  );
 
   return results.reduce((acc, { imageId, reaction }) => {
     acc[imageId] ??= [];
@@ -774,11 +824,14 @@ async function fetchImageMeta(
   ctx: FeedContext<'Image'>,
   imageIds: number[]
 ): Promise<Record<number, { meta: any }>> {
-  const results = await ctx.pg.query<{ id: number; meta: any }>(`
+  const results = await ctx.pg.query<{ id: number; meta: any }>(
+    `
     SELECT id, meta
     FROM "Image"
     WHERE id = ANY($1) AND meta IS NOT NULL
-  `, [imageIds]);
+  `,
+    [imageIds]
+  );
 
   return results.reduce((acc, row) => {
     acc[row.id] = { meta: row.meta };
@@ -795,11 +848,14 @@ async function fetchVideoMetadata(
 ): Promise<Record<number, { metadata: any }>> {
   if (videoIds.length === 0) return {};
 
-  const results = await ctx.pg.query<{ id: number; metadata: any }>(`
+  const results = await ctx.pg.query<{ id: number; metadata: any }>(
+    `
     SELECT id, metadata
     FROM "Image"
     WHERE id = ANY($1) AND type = 'video'
-  `, [videoIds]);
+  `,
+    [videoIds]
+  );
 
   return results.reduce((acc, row) => {
     acc[row.id] = { metadata: row.metadata };
@@ -818,17 +874,18 @@ async function fetchVideoThumbnails(
   if (videoIds.length === 0) return {};
 
   // First, get thumbnail IDs from video metadata
-  const targets = await ctx.pg.query<{ imageId: number; thumbnailId: number }>(`
+  const targets = await ctx.pg.query<{ imageId: number; thumbnailId: number }>(
+    `
     SELECT
       id as "imageId",
       cast(metadata->'thumbnailId' as int) as "thumbnailId"
     FROM "Image"
     WHERE id = ANY($1) AND type = 'video'
-  `, [videoIds]);
+  `,
+    [videoIds]
+  );
 
-  const thumbnailIds = targets
-    .map((x) => x.thumbnailId)
-    .filter((id): id is number => id != null);
+  const thumbnailIds = targets.map((x) => x.thumbnailId).filter((id): id is number => id != null);
 
   if (thumbnailIds.length === 0) return {};
 
@@ -838,7 +895,8 @@ async function fetchVideoThumbnails(
     url: string;
     nsfwLevel: number;
     parentId: number;
-  }>(`
+  }>(
+    `
     SELECT
       id,
       url,
@@ -846,7 +904,9 @@ async function fetchVideoThumbnails(
       cast(metadata->'parentId' as int) as "parentId"
     FROM "Image"
     WHERE id = ANY($1)
-  `, [thumbnailIds]);
+  `,
+    [thumbnailIds]
+  );
 
   // Map by parentId (which is the video ID)
   return thumbnails.reduce((acc, row) => {
@@ -872,7 +932,8 @@ async function fetchImageCosmetics(
     cosmeticId: number;
     claimKey: string;
     userData: any;
-  }>(`
+  }>(
+    `
     SELECT
       "equippedToId",
       "cosmeticId",
@@ -880,12 +941,14 @@ async function fetchImageCosmetics(
       data as "userData"
     FROM "UserCosmetic"
     WHERE "equippedToId" = ANY($1) AND "equippedToType" = 'Image'::"CosmeticEntity"
-  `, [imageIds]);
+  `,
+    [imageIds]
+  );
 
   if (results.length === 0) return {};
 
   // Fetch cosmetic details
-  const cosmeticIds = results.map(r => r.cosmeticId);
+  const cosmeticIds = results.map((r) => r.cosmeticId);
   const cosmeticsData = await ctx.cache.fetch('cosmeticData', cosmeticIds);
 
   return results.reduce((acc, row) => {
@@ -936,8 +999,7 @@ async function populateDocuments(
     if (doc.blockedFor && !isOwnContent) return false;
 
     // Scheduled/unpublished check
-    if ((!doc.publishedAtUnix || doc.publishedAtUnix > snappedNow) && !isOwnContent)
-      return false;
+    if ((!doc.publishedAtUnix || doc.publishedAtUnix > snappedNow) && !isOwnContent) return false;
 
     // Unscanned content check (nsfwLevel === 0)
     if (doc.nsfwLevel === 0 && !isOwnContent) return false;
@@ -951,7 +1013,11 @@ async function populateDocuments(
     return isOwnContent || (isModerator && includesNsfwContent(input.browsingLevel || 1));
   });
 
-  console.log('[ImageFeed:populateDocuments] After filtering:', filteredDocs.length, 'documents remain');
+  console.log(
+    '[ImageFeed:populateDocuments] After filtering:',
+    filteredDocs.length,
+    'documents remain'
+  );
 
   if (filteredDocs.length === 0) return [];
 
@@ -969,14 +1035,21 @@ async function populateDocuments(
   if (!cacheExistenceEnabled) {
     // BASIC DB CHECK (default)
     console.log('[ImageFeed:populateDocuments] Using basic DB check');
-    const dbIdResp = await ctx.pg.query<{ id: number }>(`
+    const dbIdResp = await ctx.pg.query<{ id: number }>(
+      `
       SELECT id FROM "Image" WHERE id = ANY($1)
-    `, [imageIdsForExistence]);
+    `,
+      [imageIdsForExistence]
+    );
 
     const idSet = new Set(dbIdResp.map((r) => r.id));
     existenceFilteredDocs = filteredDocs.filter((d) => idSet.has(d.id));
 
-    console.log('[ImageFeed:populateDocuments] Basic DB check: dropped', filteredDocs.length - existenceFilteredDocs.length, 'images');
+    console.log(
+      '[ImageFeed:populateDocuments] Basic DB check: dropped',
+      filteredDocs.length - existenceFilteredDocs.length,
+      'images'
+    );
   } else {
     // SMART CACHE EXISTENCE CHECK (feature-flagged)
     console.log('[ImageFeed:populateDocuments] Using smart cache check');
@@ -1004,13 +1077,21 @@ async function populateDocuments(
       }
     }
 
-    console.log('[ImageFeed:populateDocuments] Cache stats: cached=', uniqueIds.length - uncachedIds.length, 'uncached=', uncachedIds.length);
+    console.log(
+      '[ImageFeed:populateDocuments] Cache stats: cached=',
+      uniqueIds.length - uncachedIds.length,
+      'uncached=',
+      uncachedIds.length
+    );
 
     // Query DB for uncached IDs
     if (uncachedIds.length > 0) {
-      const dbResults = await ctx.pg.query<{ id: number }>(`
+      const dbResults = await ctx.pg.query<{ id: number }>(
+        `
         SELECT id FROM "Image" WHERE id = ANY($1)
-      `, [uncachedIds]);
+      `,
+        [uncachedIds]
+      );
 
       const dbIdSet = new Set(dbResults.map((r) => r.id));
 
@@ -1023,9 +1104,7 @@ async function populateDocuments(
       }
 
       await Promise.all(
-        Object.entries(cacheUpdates).map(([key, value]) =>
-          ctx.cache.set(key, value, { EX: 600 })
-        )
+        Object.entries(cacheUpdates).map(([key, value]) => ctx.cache.set(key, value, { EX: 600 }))
       );
     }
 
@@ -1035,7 +1114,11 @@ async function populateDocuments(
       return exists !== false; // treat undefined as exists=true
     });
 
-    console.log('[ImageFeed:populateDocuments] Smart cache check: dropped', filteredDocs.length - existenceFilteredDocs.length, 'images');
+    console.log(
+      '[ImageFeed:populateDocuments] Smart cache check: dropped',
+      filteredDocs.length - existenceFilteredDocs.length,
+      'images'
+    );
   }
 
   if (existenceFilteredDocs.length === 0) return [];
@@ -1045,7 +1128,15 @@ async function populateDocuments(
   const videoIds = existenceFilteredDocs.filter((d) => d.type === 'video').map((d) => d.id);
   const userIds = [...new Set(existenceFilteredDocs.map((d) => d.userId))];
 
-  console.log('[ImageFeed:populateDocuments] Fetching data for', imageIds.length, 'images,', videoIds.length, 'videos,', userIds.length, 'users');
+  console.log(
+    '[ImageFeed:populateDocuments] Fetching data for',
+    imageIds.length,
+    'images,',
+    videoIds.length,
+    'videos,',
+    userIds.length,
+    'users'
+  );
 
   // Step 4: Fetch user reactions (if authenticated)
   let userReactions: Record<number, string[]> = {};
@@ -1061,7 +1152,6 @@ async function populateDocuments(
   const shouldFetchTags = includeTags || includeTagIds;
 
   // Fetch data in parallel with proper typing for conditional fetches
-  type ProfilePictureData = Awaited<ReturnType<typeof ctx.cache.fetch<'profilePictures'>>>;
   type UserCosmeticData = Awaited<ReturnType<typeof ctx.cache.fetch<'userCosmetics'>>>;
   type ImageTagIdsData = Awaited<ReturnType<typeof ctx.cache.fetch<'imageTagIds'>>>;
   type TagDataType = Awaited<ReturnType<typeof ctx.cache.fetch<'tagData'>>>;
@@ -1072,7 +1162,6 @@ async function populateDocuments(
   const [
     metricsData,
     usersData,
-    profilePicturesData,
     userCosmeticsData,
     imageCosmeticsData,
     imageMetaData,
@@ -1082,9 +1171,6 @@ async function populateDocuments(
   ] = await Promise.all([
     ctx.metric.fetch(imageIds),
     ctx.cache.fetch('userData', userIds),
-    include.includes('profilePictures')
-      ? ctx.cache.fetch('profilePictures', userIds)
-      : (Promise.resolve({}) as Promise<ProfilePictureData>),
     include.includes('cosmetics')
       ? ctx.cache.fetch('userCosmetics', userIds)
       : (Promise.resolve({}) as Promise<UserCosmeticData>),
@@ -1102,24 +1188,28 @@ async function populateDocuments(
   ]);
 
   // Step 5: Fetch tag data (only if tags or tagIds requested)
-  const allTagIds = shouldFetchTags ? [...new Set(
-    Object.values(imageTagIdsData).flatMap((img) =>
-      Array.isArray(img?.tags) ? img.tags : []
-    )
-  )] : [];
-  const tagsData: TagDataType = allTagIds.length > 0
-    ? await ctx.cache.fetch('tagData', allTagIds)
-    : {};
+  const allTagIds = shouldFetchTags
+    ? [
+        ...new Set(
+          Object.values(imageTagIdsData).flatMap((img) =>
+            Array.isArray(img?.tags) ? img.tags : []
+          )
+        ),
+      ]
+    : [];
+  const tagsData: TagDataType =
+    allTagIds.length > 0 ? await ctx.cache.fetch('tagData', allTagIds) : {};
 
   // Step 6: Fetch cosmetic details for user cosmetics
-  const cosmeticIds = [...new Set(
-    Object.values(userCosmeticsData).flatMap((uc) =>
-      Array.isArray(uc?.cosmetics) ? uc.cosmetics.map((c) => c.cosmeticId) : []
-    )
-  )];
-  const cosmeticsData: CosmeticDataType = cosmeticIds.length > 0
-    ? await ctx.cache.fetch('cosmeticData', cosmeticIds)
-    : {};
+  const cosmeticIds = [
+    ...new Set(
+      Object.values(userCosmeticsData).flatMap((uc) =>
+        Array.isArray(uc?.cosmetics) ? uc.cosmetics.map((c) => c.cosmeticId) : []
+      )
+    ),
+  ];
+  const cosmeticsData: CosmeticDataType =
+    cosmeticIds.length > 0 ? await ctx.cache.fetch('cosmeticData', cosmeticIds) : {};
 
   console.log('[ImageFeed:populateDocuments] Building populated images...');
 
@@ -1142,21 +1232,24 @@ async function populateDocuments(
     // User data
     const userData = usersData[doc.userId] ?? {};
     const userCosmetics = userCosmeticsData[doc.userId];
-    const userCosmeticsArray = userCosmetics && Array.isArray(userCosmetics.cosmetics)
-      ? userCosmetics.cosmetics.map((uc) => {
-          const cosmetic = cosmeticsData[uc.cosmeticId];
-          return cosmetic
-            ? {
-                id: cosmetic.id,
-                name: cosmetic.name,
-                type: cosmetic.type,
-                data: cosmetic.data,
-                source: cosmetic.source,
-                userData: uc.data,
-              }
-            : null;
-        }).filter((c): c is NonNullable<typeof c> => c !== null)
-      : [];
+    const userCosmeticsArray =
+      userCosmetics && Array.isArray(userCosmetics.cosmetics)
+        ? userCosmetics.cosmetics
+            .map((uc) => {
+              const cosmetic = cosmeticsData[uc.cosmeticId];
+              return cosmetic
+                ? {
+                    id: cosmetic.id,
+                    name: cosmetic.name,
+                    type: cosmetic.type,
+                    data: cosmetic.data,
+                    source: cosmetic.source,
+                    userData: uc.data,
+                  }
+                : null;
+            })
+            .filter((c): c is NonNullable<typeof c> => c !== null)
+        : [];
 
     const user = {
       id: doc.userId,
@@ -1164,30 +1257,33 @@ async function populateDocuments(
       image: userData.image ?? null,
       deletedAt: userData.deletedAt ?? null,
       cosmetics: userCosmeticsArray,
-      profilePicture: profilePicturesData[doc.userId] ?? null,
     };
 
     // Reactions
-    const reactions = userReactions[doc.id]?.map((r) => ({
-      userId: currentUserId!,
-      reaction: r,
-    })) ?? [];
+    const reactions =
+      userReactions[doc.id]?.map((r) => ({
+        userId: currentUserId!,
+        reaction: r,
+      })) ?? [];
 
     // Tags (only if 'tags' in include, otherwise empty array like getAllImagesIndex)
     const imageTags = includeTags ? imageTagIdsData[doc.id] : null;
-    const tags = includeTags && imageTags && Array.isArray(imageTags.tags)
-      ? imageTags.tags.map((tagId) => {
-          const tag = tagsData[tagId];
-          return tag
-            ? {
-                id: tag.id,
-                name: tag.name,
-                type: tag.type,
-                nsfwLevel: tag.nsfwLevel as NsfwLevel,
-              }
-            : null;
-        }).filter((t): t is NonNullable<typeof t> => t !== null)
-      : [];
+    const tags =
+      includeTags && imageTags && Array.isArray(imageTags.tags)
+        ? imageTags.tags
+            .map((tagId) => {
+              const tag = tagsData[tagId];
+              return tag
+                ? {
+                    id: tag.id,
+                    name: tag.name,
+                    type: tag.type,
+                    nsfwLevel: tag.nsfwLevel as NsfwLevel,
+                  }
+                : null;
+            })
+            .filter((t): t is NonNullable<typeof t> => t !== null)
+        : [];
 
     // Video data
     const meta = imageMetaData[doc.id]?.meta ?? null;
@@ -1237,11 +1333,12 @@ async function populateDocuments(
       name: null,
       scannedAt: null,
       mimeType: null,
-      ingestion: finalNsfwLevel === NsfwLevel.Blocked
-        ? 'Blocked' as const
-        : finalNsfwLevel === 0
-        ? 'NotFound' as const
-        : 'Scanned' as const,
+      ingestion:
+        finalNsfwLevel === NsfwLevel.Blocked
+          ? ('Blocked' as const)
+          : finalNsfwLevel === 0
+          ? ('NotFound' as const)
+          : ('Scanned' as const),
       postTitle: null,
       meta,
       nsfwLevel: finalNsfwLevel,
@@ -1262,7 +1359,11 @@ async function populateDocuments(
     }
   }
 
-  console.log('[ImageFeed:populateDocuments] Completed, returning', populated.length, 'populated images');
+  console.log(
+    '[ImageFeed:populateDocuments] Completed, returning',
+    populated.length,
+    'populated images'
+  );
   return populated;
 }
 

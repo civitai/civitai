@@ -25,7 +25,10 @@ export function parseTimeSpanSeconds(value: unknown): number | undefined {
 }
 
 /** Width, height and duration of a stored video, or null when they can't be read. */
-export async function probeVideoDimensions(url: string): Promise<VideoDimensions | null> {
+export async function probeVideoDimensions(
+  url: string,
+  { deadlineMs = PROBE_DEADLINE_MS }: { deadlineMs?: number } = {}
+): Promise<VideoDimensions | null> {
   if (!isAllowedImageScanUrl(url)) return null;
   // The step runs on the system orchestrator token, so like the metadata route an absolute url is
   // probed only when it is Civitai-hosted media. A relative key is built into a CDN url below.
@@ -35,12 +38,16 @@ export async function probeVideoDimensions(url: string): Promise<VideoDimensions
   }
   const videoUrl = getEdgeUrl(normalizeImageScanUrl(url), { type: MediaType.video });
 
+  let deadline: ReturnType<typeof setTimeout> | undefined;
   try {
     const metadata = await Promise.race([
       getVideoMetadata({ videoUrl }),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('video metadata probe timed out')), PROBE_DEADLINE_MS)
-      ),
+      new Promise<never>((_, reject) => {
+        deadline = setTimeout(
+          () => reject(new Error('video metadata probe timed out')),
+          deadlineMs
+        );
+      }),
     ]);
     const { width, height } = metadata;
     if (!(width > 0) || !(height > 0)) return null;
@@ -52,7 +59,9 @@ export async function probeVideoDimensions(url: string): Promise<VideoDimensions
       name: 'video-dimensions-probe',
       message: (e as Error).message,
       url,
-    }).catch(() => null);
+    });
     return null;
+  } finally {
+    clearTimeout(deadline);
   }
 }

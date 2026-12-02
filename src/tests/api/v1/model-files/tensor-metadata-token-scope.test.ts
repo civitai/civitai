@@ -74,7 +74,7 @@ async function call(user: Record<string, unknown>, context?: Record<string, unkn
   return res.statusCode;
 }
 
-const key = (tokenScope: number) => ({
+const key = (tokenScope: bigint) => ({
   apiKeyId: 5,
   apiKeyType: 'User',
   subject: { type: 'apiKey', id: 5 },
@@ -131,4 +131,18 @@ describe('/api/v1/model-files/[id]/tensor-metadata, the system account', () => {
       expect(await call(system, key(TokenScope.UserRead))).toBe(403);
     }
   );
+});
+
+// civitai/civitai#11015
+describe('/api/v1/model-files/[id]/tensor-metadata, the POI owner view', () => {
+  it.each([
+    ['a ModelsRead key', key(TokenScope.ModelsRead), false],
+    ['a full-scope key', key(TokenScope.Full), true],
+    ['a cookie session', undefined, true],
+  ])('%s: poiOwnerView is set from the credential', async (_label, context, expected) => {
+    await call({ id: 3, isModerator: false }, context);
+    expect(h.getFileForModelVersion.mock.calls.at(-1)?.[0]).toMatchObject({
+      poiOwnerView: expected,
+    });
+  });
 });

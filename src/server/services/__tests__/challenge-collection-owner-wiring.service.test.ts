@@ -151,6 +151,17 @@ describe('upsertChallenge (create) — collection ownership', () => {
     );
     expect(mockDbWrite.$transaction).not.toHaveBeenCalled();
   });
+
+  it('refuses a participation-banned moderator before anything is written', async () => {
+    mockDbWrite.user.findUnique.mockResolvedValueOnce({
+      meta: { contestBanDetails: { bannedAt: '2026-11-28T00:00:00.000Z' } },
+    } as never);
+
+    await expect(upsertChallenge({ ...baseInput, judgeId: 3 } as never)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(mockDbWrite.$transaction).not.toHaveBeenCalled();
+  });
 });
 
 describe('upsertUserChallenge (create) — collection ownership', () => {
@@ -184,6 +195,7 @@ describe('upsertUserChallenge (create) — collection ownership', () => {
     const callArg = mockTx.collection.create.mock.calls[0][0];
     expect(callArg.data.userId).toBe(JUDGE_USER_ID);
     expect(callArg.data.userId).not.toBe(CREATOR_USER_ID);
+    expect(callArg.data.mode).toBe('Contest');
 
     // Creator auto-tracks their own challenge (see challenge.service.ts upsertUserChallenge).
     expect(mockTx.challengeEngagement.create).toHaveBeenCalledWith({

@@ -76,7 +76,9 @@ export const getServerSideProps = createServerSideProps({
     if (!session?.user) {
       return {
         redirect: {
-          destination: `/login?returnUrl=${encodeURIComponent(`/3d-models/${result.data.id}/edit`)}`,
+          destination: `/login?returnUrl=${encodeURIComponent(
+            `/3d-models/${result.data.id}/edit`
+          )}`,
           permanent: false,
         },
       };
@@ -176,15 +178,19 @@ function Model3DEditPage({ id }: InferGetServerSidePropsType<typeof getServerSid
   const trimmedName = name.trim();
   const canSave = trimmedName.length > 0 && !mutate.isPending;
   const selectedLicense =
-    (licenses as Array<{
-      id: number;
-      name: string;
-      description: string | null;
-      allowCommercialUse: boolean;
-      allowDerivatives: boolean;
-      allowRedistribution: boolean;
-      requireAttribution: boolean;
-    }> | undefined)?.find((l) => l.id === licenseId) ?? null;
+    (
+      licenses as
+        | Array<{
+            id: number;
+            name: string;
+            description: string | null;
+            allowCommercialUse: boolean;
+            allowDerivatives: boolean;
+            allowRedistribution: boolean;
+            requireAttribution: boolean;
+          }>
+        | undefined
+    )?.find((l) => l.id === licenseId) ?? null;
 
   // RichTextEditor returns HTML. Empty content commonly serializes to `<p></p>`
   // — strip tags and treat as null so the DB doesn't see noisy "empty" markup.
@@ -198,9 +204,7 @@ function Model3DEditPage({ id }: InferGetServerSidePropsType<typeof getServerSid
     // Split TagsInput output into ids (existing tags) + names (freshly typed
     // tags). The service creates missing ones under TagTarget.Model3D, so
     // forwarding both fields covers the full attach set in one call.
-    const tagIdsToSave = tags
-      .map((t) => t.id)
-      .filter((id): id is number => typeof id === 'number');
+    const tagIdsToSave = tags.map((t) => t.id).filter((id): id is number => typeof id === 'number');
     const tagNamesToSave = tags.filter((t) => t.id === undefined).map((t) => t.name);
     mutate.mutate({
       id: model3d.id,
@@ -395,6 +399,7 @@ function Model3DEditPage({ id }: InferGetServerSidePropsType<typeof getServerSid
                 value={description}
                 onChange={(value) => setDescription(value ?? '')}
                 includeControls={[
+                  'markdown',
                   'heading',
                   'formatting',
                   'list',
@@ -410,9 +415,7 @@ function Model3DEditPage({ id }: InferGetServerSidePropsType<typeof getServerSid
                 <Select
                   label="License"
                   description="The license governs how others can use this 3D model."
-                  data={
-                    licenses?.map((l) => ({ value: String(l.id), label: l.name })) ?? []
-                  }
+                  data={licenses?.map((l) => ({ value: String(l.id), label: l.name })) ?? []}
                   value={licenseId != null ? String(licenseId) : null}
                   onChange={(v) => setLicenseId(v ? Number(v) : null)}
                   searchable
@@ -453,8 +456,8 @@ function Model3DEditPage({ id }: InferGetServerSidePropsType<typeof getServerSid
 
               {model3d.status === Model3DStatus.Deleted && (
                 <Text size="xs" c="dimmed">
-                  This model is deleted. Restore from the moderator tools to manage
-                  visibility again.
+                  This model is deleted. Restore from the moderator tools to manage visibility
+                  again.
                 </Text>
               )}
             </Stack>

@@ -8,6 +8,7 @@ import { MediaHash } from '~/components/ImageHash/ImageHash';
 import { CreatorAnnouncementsCarousel } from '~/components/Announcements/CreatorAnnouncementsCarousel';
 import { CreatorAnnouncementsEntry } from '~/components/Announcements/CreatorAnnouncementsEntry';
 import { useQueryCreatorAnnouncements } from '~/components/Announcements/creator-announcements.utils';
+import { ProfileNavigation } from '~/components/Profile/ProfileNavigation';
 import { ProfileSidebar } from '~/components/Profile/ProfileSidebar';
 import { shouldShowProfileMessage } from '~/components/Profile/profile.utils';
 import { DaysFromNow } from '~/components/Dates/DaysFromNow';
@@ -20,7 +21,9 @@ import { ImageGuard2 } from '~/components/ImageGuard/ImageGuard2';
 import { ImageContextMenu } from '~/components/Image/ContextMenu/ImageContextMenu';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import classes from './ProfileHeader.module.scss';
+import sidebarSurface from './ProfileSidebarSurface.module.scss';
 import clsx from 'clsx';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { constants } from '~/server/common/constants';
 
 export function ProfileHeader({ username }: { username: string }) {
@@ -28,6 +31,7 @@ export function ProfileHeader({ username }: { username: string }) {
     username,
   });
   const isMobile = useContainerSmallerThan('sm');
+  const features = useFeatureFlags();
   const {
     announcements,
     isLoading: announcementsLoading,
@@ -66,7 +70,11 @@ export function ProfileHeader({ username }: { username: string }) {
         style={
           {
             '--cover-image-size-desktop': `${constants.profile.coverImageAspectRatio * 100}%`,
-            '--cover-image-size-mobile': `${constants.profile.mobileCoverImageAspectRatio * 100}%`,
+            '--cover-image-size-mobile': `${
+              (features.profileRedesign
+                ? constants.profile.redesignMobileCoverImageAspectRatio
+                : constants.profile.mobileCoverImageAspectRatio) * 100
+            }%`,
           } as React.CSSProperties
         }
       >
@@ -76,6 +84,21 @@ export function ProfileHeader({ username }: { username: string }) {
               <>
                 {!safe ? (
                   <MediaHash {...image} style={{ width: '100%', height: '100%' }} />
+                ) : features.profileRedesign ? (
+                  // Fill the box so a cover wider than it doesn't leave bands above and below.
+                  // EdgeVideo ignores className, so the fill goes through style and wrapperProps.
+                  // transform-none undoes the `.coverImage > div` centring translate.
+                  <div className="absolute inset-0 transform-none">
+                    <EdgeMedia
+                      src={image.url}
+                      name={image.name ?? image.id.toString()}
+                      alt={image.name ?? undefined}
+                      type={image.type}
+                      width={Math.min(image.width ?? 1920, 1920)}
+                      style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                      wrapperProps={{ className: 'size-full' }}
+                    />
+                  </div>
                 ) : (
                   <EdgeMedia
                     src={image.url}
@@ -137,19 +160,49 @@ export function ProfileHeader({ username }: { username: string }) {
     );
   };
 
+  const renderAnnouncements = () => (
+    <>
+      {!user.muted && <CreatorAnnouncementsCarousel userId={user.id} className="container" />}
+      <CreatorAnnouncementsEntry
+        userId={user.id}
+        userMuted={user.muted}
+        announcementCount={announcements.length}
+        announcementsLoading={announcementsLoading}
+        announcementsErrored={announcementsErrored}
+        className="container"
+      />
+      {renderMessage()}
+    </>
+  );
+
+  const renderTabs = () => (
+    <>
+      {/* The site's sub-navigation has nothing left in it on a redesigned profile. */}
+      <style>{'[data-subnav]:empty{display:none}'}</style>
+      <div data-profile-bar className="rounded-xl bg-gray-1 p-1 dark:bg-dark-6">
+        <ProfileNavigation username={username} />
+      </div>
+    </>
+  );
+
+  if (isMobile && features.profileRedesign) {
+    return (
+      <div className="flex flex-col gap-3">
+        {/* `data-profile-sidebar` takes the member's sidebar colour (ProfilePageCustomization). */}
+        <div data-profile-sidebar className={clsx(classes.profileSection, sidebarSurface.mobile)}>
+          <ProfileSidebar username={username} />
+        </div>
+        {renderCoverImage()}
+        {renderTabs()}
+        {renderAnnouncements()}
+      </div>
+    );
+  }
+
   if (isMobile) {
     return (
       <div className="flex flex-col gap-3">
-        {!user.muted && <CreatorAnnouncementsCarousel userId={user.id} className="container" />}
-        <CreatorAnnouncementsEntry
-          userId={user.id}
-          userMuted={user.muted}
-          announcementCount={announcements.length}
-          announcementsLoading={announcementsLoading}
-          announcementsErrored={announcementsErrored}
-          className="container"
-        />
-        {renderMessage()}
+        {renderAnnouncements()}
         <div className="flex flex-col">
           {renderCoverImage()}
           <div
@@ -167,16 +220,8 @@ export function ProfileHeader({ username }: { username: string }) {
   return (
     <Stack>
       {renderCoverImage()}
-      {!user.muted && <CreatorAnnouncementsCarousel userId={user.id} className="container" />}
-      <CreatorAnnouncementsEntry
-        userId={user.id}
-        userMuted={user.muted}
-        announcementCount={announcements.length}
-        announcementsLoading={announcementsLoading}
-        announcementsErrored={announcementsErrored}
-        className="container"
-      />
-      {renderMessage()}
+      {features.profileRedesign && renderTabs()}
+      {renderAnnouncements()}
     </Stack>
   );
 }

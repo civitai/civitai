@@ -300,6 +300,26 @@ export function canGenerateBlockedTargets(rules: GateRuleView[]): CanGenerateBlo
 }
 
 /**
+ * Every target a gating rule names (hidden or disabled; `experimental` never gates), from
+ * already-applicable rules. What the orchestrator must ask the permission check about.
+ */
+export function gatingTargets(rules: GateRuleView[]): CanGenerateBlockedTargets {
+  const states = rulesToStates(rules);
+  return {
+    baseModels: new Set(states.baseModels.keys()),
+    versionIds: new Set(states.modelVersionIds.keys()),
+  };
+}
+
+/** Whether gate targets name this version by id or by its base model. */
+export function isTargetedBy(
+  resource: { id: number; baseModel: string },
+  targets: CanGenerateBlockedTargets
+): boolean {
+  return targets.versionIds.has(resource.id) || targets.baseModels.has(resource.baseModel);
+}
+
+/**
  * Version ids no picker offers. `disabled` is the exception: it stays
  * selectable so the form can say why generation is blocked, which is the whole
  * point of the state.

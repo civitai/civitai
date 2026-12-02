@@ -1,3 +1,4 @@
+import { fallbackUserImageColumn } from '~/server/services/profile-picture-fallback.sql';
 import { REMIX_STATUSES } from '~/shared/remix-apps/row.schema';
 import { Prisma } from '@prisma/client';
 import { env } from '~/env/server';
@@ -12,8 +13,14 @@ import {
   validateBlockCheckpoint,
 } from '~/server/services/blocks/checkpoint.service';
 import { validateBlockSettings } from '~/server/services/blocks/settings-validator.service';
-import { clampTunnelDeclaredScopes } from '~/server/services/blocks/dev-scoped-mint.service';
+import {
+  clampTunnelDeclaredScopes,
+  parseBuzzBudgetPerGen,
+  parseManifestBuzzBudget,
+  withoutSpendScope,
+} from '~/server/services/blocks/dev-scoped-mint.service';
 import { newBlockInstanceId, newBlockUserSubscriptionId } from '~/server/utils/app-block-ids';
+import { manifestDeclaresPage } from '~/shared/utils/app-manifest-page';
 import {
   throwAuthorizationError,
   throwBadRequestError,
@@ -44,7 +51,12 @@ import {
   toPublicBlockManifest,
   toPublicScreenshots,
 } from '~/server/schema/blocks/subscription.schema';
-import { isLaunchSlot, PAGE_SLOT_ID } from '~/shared/constants/slot-registry';
+import {
+  hasInstallSlot,
+  isLaunchSlot,
+  PAGE_SLOT_ID,
+  type InstallSlotManifest,
+} from '~/shared/constants/slot-registry';
 import { effectiveBlockScopes } from '~/shared/constants/block-effective-scopes';
 import {
   matureRatingAllowed,
@@ -300,7 +312,7 @@ export interface ResolvedBlockInstance {
     status: string;
     manifest: Record<string, unknown>;
     approvedScopes: string[];
-    app: { allowedScopes: number } | null;
+    app: { allowedScopes: bigint } | null;
     // DEPLOY-GATE: NULL ⇔ this app has NEVER successfully deployed its
     // `<slug>.<APPS_DOMAIN>` origin (set to now() ONLY on a successful apply in
     // build-callback.ts; left UNCHANGED on build failure/timeout AND while a
@@ -387,6 +399,12 @@ export interface PageBlockSsr {
    *  exists, so a declaration over an empty `#root` reaches production. A
    *  platform-build check is planned (talos-infra). */
   bootSkeleton: boolean;
+  /** `app_blocks.current_version_sha`: the current approved version's commit sha, or
+   *  NULL (never approved through the git pipeline). The run host frames
+   *  `<iframeSrc>v/<sha>/` with it when the viewer's `appBlocksVersionedFramePath` flag
+   *  is on (`~/components/AppBlocks/versionedFrameSrc`). Not a secret: it is the path
+   *  segment the frame loads. */
+  currentVersionSha: string | null;
 }
 
 /**
@@ -433,6 +451,12 @@ export interface PrivateRunPageBlockResolution {
   contentRating: string | null;
   bootSkeleton: boolean;
   currentVersionDeployedAt: Date | null;
+  /** `app_blocks.current_version_sha`: the current approved version's commit sha, or
+   *  NULL. For a non-approved app it is the LAST APPROVED version, the bundle a private run serves. The run host frames
+   *  `<iframeSrc>v/<sha>/` with it when the viewer's `appBlocksVersionedFramePath` flag
+   *  is on (`~/components/AppBlocks/versionedFrameSrc`). Not a secret: it is the path
+   *  segment the frame loads. */
+  currentVersionSha: string | null;
   ownerUserId: number | null;
   listingStatus: string | null;
 }
@@ -501,6 +525,11 @@ export interface DevPageBlockResolution {
   ephemeralSource?: 'pending' | 'brand-new';
   /** The manifest's `auth`; the CLI-declared local value wins over it in the tunnel. */
   auth?: 'block-token' | 'oauth';
+  /** For an `ephemeral` resolution only: the app's declared `page.buzzBudgetPerGen`, from
+   *  the SAME source as `scopes` — the caller's own pending manifest (pending), or the
+   *  dev-tunnel session's `declaredBuzzBudget` (brand-new). A positive integer or
+   *  undefined; NOT clamped here (`resolveDevBuzzBudget` clamps it at the mint). */
+  manifestBuzzBudget?: number;
 }
 
 function manifestAuth(manifest: { auth?: unknown }): 'block-token' | 'oauth' | undefined {
@@ -600,19 +629,6 @@ function manifestTargetsSlot(manifest: unknown, slotId: string): boolean {
     const cand = (t as { slotId?: unknown }).slotId;
     return typeof cand === 'string' && cand === slotId;
   });
-}
-
-/**
- * W10 — does the manifest declare a full-page surface? A page app carries a
- * `page: { path, title, icon? }` object (validated at registration time). Used
- * to gate the page-mint + SSR resolve so a region/model-only app can't be
- * opened as a full page.
- */
-function manifestDeclaresPage(manifest: unknown): boolean {
-  const m = (manifest ?? {}) as { page?: unknown };
-  if (!m.page || typeof m.page !== 'object') return false;
-  const page = m.page as { path?: unknown };
-  return typeof page.path === 'string' && page.path.length > 0;
 }
 
 /**
@@ -1382,8 +1398,11 @@ export class BlockRegistry {
     // NOTE: this resolver path is read-only re-derivation for attribution. The
     // TOKEN MINT page path (block-tokens/index.ts) deliberately does NOT route
     // through here — it builds its own `resolved` from resolvePageBlock with
-    // the page-specific budget/scope gates. Both call resolvePageBlock, so they
-    // agree on which page apps exist.
+    // the page-specific budget/scope gates and the listing-level run gate
+    // (`pageAppRunVisibleTo`). Both call resolvePageBlock, so they agree on which
+    // APPROVED page apps exist — but only the mint's page branch decides who may
+    // RUN one, which is why the mint's model branch refuses a `page_` id rather
+    // than resolving it here. Do not use this branch to authorise a run.
     if (blockInstanceId.startsWith('page_')) {
       const appBlockId = blockInstanceId.slice('page_'.length);
       if (!appBlockId) return null;
@@ -1947,6 +1966,8 @@ export class BlockRegistry {
         // NSFW-APP-RED-ONLY: authoritative content rating (set on approve). The
         // SSR run-page gate uses it to 404 a mature page app off a red host.
         contentRating: true,
+        // The versioned frame path (`PageBlockSsr.currentVersionSha`).
+        currentVersionSha: true,
       },
     });
     if (!ab) return null;
@@ -1992,6 +2013,7 @@ export class BlockRegistry {
       // NSFW-APP-RED-ONLY: NULL-safe (column is non-null on approve, but defend
       // against a pre-feature / partial row → treated as SFW by the gate).
       contentRating: typeof ab.contentRating === 'string' ? ab.contentRating : null,
+      currentVersionSha: ab.currentVersionSha ?? null,
     };
   }
 
@@ -2054,6 +2076,8 @@ export class BlockRegistry {
         trustTier: true,
         contentRating: true,
         currentVersionDeployedAt: true,
+        // The versioned frame path (`PrivateRunPageBlockResolution.currentVersionSha`).
+        currentVersionSha: true,
         // The publisher-ban input. `app` is the OauthClient; `userId` on it is the
         // canonical owner — the same value `resolveAppAccess` derives.
         app: { select: { userId: true } },
@@ -2105,6 +2129,7 @@ export class BlockRegistry {
         // truthy-but-not-boolean value.
         bootSkeleton: (manifest as { bootSkeleton?: unknown }).bootSkeleton === true,
         currentVersionDeployedAt: ab.currentVersionDeployedAt ?? null,
+        currentVersionSha: ab.currentVersionSha ?? null,
         ownerUserId: ab.app?.userId ?? null,
         listingStatus: ab.appListing?.status ?? null,
       },
@@ -2145,6 +2170,10 @@ export class BlockRegistry {
        *  CLI at tunnel start). Ignored for the pending (own submission → server-read
        *  manifest) and owned-approved paths. Absent → brand-new resolves read-only. */
       sessionGrantedScopes?: string[];
+      /** BRAND-NEW budget source, beside `sessionGrantedScopes`: the session's
+       *  `declaredBuzzBudget` (the local manifest's `page.buzzBudgetPerGen`). Ignored
+       *  for pending (its own manifest is read) and owned apps. */
+      sessionDeclaredBuzzBudget?: number;
       /** Whether the dedicated `app-blocks-dev-tunnel-unsubmitted-spend` flag is ON
        *  for the caller. When false, the BRAND-NEW branch strips `ai:write:budgeted`
        *  (renders read-only). Fail-closed default (false). No effect on pending. */
@@ -2174,6 +2203,7 @@ export class BlockRegistry {
     if (!ab)
       return this.resolveEphemeralDevPageBlock(blockId, userId, db, {
         sessionGrantedScopes: opts?.sessionGrantedScopes,
+        sessionDeclaredBuzzBudget: opts?.sessionDeclaredBuzzBudget,
         unsubmittedSpendAllowed: opts?.unsubmittedSpendAllowed,
       });
     const manifest = (ab.manifest ?? {}) as Record<string, unknown>;
@@ -2261,7 +2291,11 @@ export class BlockRegistry {
     blockId: string,
     userId: number,
     db: typeof dbRead | typeof dbWrite,
-    opts?: { sessionGrantedScopes?: string[]; unsubmittedSpendAllowed?: boolean }
+    opts?: {
+      sessionGrantedScopes?: string[];
+      sessionDeclaredBuzzBudget?: number;
+      unsubmittedSpendAllowed?: boolean;
+    }
   ): Promise<DevPageBlockResolution | null> {
     // Guard (C): reject a non-CANONICAL slug BEFORE any DB read (same bare null,
     // no oracle). Canonical = the exact constraint submit enforces on
@@ -2317,24 +2351,31 @@ export class BlockRegistry {
     // to fetch.
     let ephemeralBootSkeleton = false;
     let ephemeralAuth: 'block-token' | 'oauth' | undefined;
+    // The declared per-generation budget, from the SAME source as the scopes, so the
+    // dev token's default budget is the app's own declaration on every ephemeral path
+    // (the approved, owned and private-run mints already read it from their manifest).
+    let manifestBuzzBudget: number | undefined;
     const ephemeralSource: 'pending' | 'brand-new' = pending ? 'pending' : 'brand-new';
     if (pending) {
       const pendingManifest = (pending.manifest ?? {}) as {
         scopes?: unknown;
         bootSkeleton?: unknown;
         auth?: unknown;
+        page?: unknown;
       };
       // Same strict `=== true` as every other read of this field.
       ephemeralBootSkeleton = pendingManifest.bootSkeleton === true;
       ephemeralAuth = manifestAuth(pendingManifest);
+      manifestBuzzBudget = parseManifestBuzzBudget(pendingManifest.page);
       const declared = Array.isArray(pendingManifest.scopes)
         ? pendingManifest.scopes.filter((s): s is string => typeof s === 'string')
         : [];
       ephemeralScopes = clampTunnelDeclaredScopes(declared);
     } else {
       ephemeralScopes = clampTunnelDeclaredScopes(opts?.sessionGrantedScopes ?? []);
+      manifestBuzzBudget = parseBuzzBudgetPerGen(opts?.sessionDeclaredBuzzBudget);
       if (!opts?.unsubmittedSpendAllowed) {
-        ephemeralScopes = ephemeralScopes.filter((s) => s !== 'ai:write:budgeted');
+        ephemeralScopes = withoutSpendScope(ephemeralScopes);
       }
     }
     // ALLOWED — truly-unclaimed slug, or the caller owns the pending request.
@@ -2365,6 +2406,7 @@ export class BlockRegistry {
       scopes: ephemeralScopes,
       ephemeralSource,
       auth: ephemeralAuth,
+      manifestBuzzBudget,
       // SFW default — no reviewed content rating exists pre-submit.
       contentRating: null,
     };
@@ -3047,6 +3089,20 @@ export class BlockRegistry {
     if (block.status !== 'approved') {
       throw throwBadRequestError('App block is not approved') as never;
     }
+    // INSTALL-SLOT GATE. A blanket row only takes effect through slot rendering
+    // (`listForModel`, `resolveBlockInstance`), and both require the manifest to target
+    // the slot (`manifest @> {"targets":[{"slotId": <model slot>}]}` /
+    // `manifestTargetsSlot`). An app with no non-page target (a page-only app,
+    // stateless by decision) can never match, so a row written for it renders nowhere,
+    // and the card/detail page offer no Install/Manage for it. `hasInstallSlot` is the
+    // same shared predicate those surfaces use, so "can install" and "may hold a
+    // subscription row" cannot disagree. Applies to every caller, moderators included.
+    // It admits ANY non-empty, non-page slot id, registered or not; manifest validation
+    // now refuses unknown ids, but an app approved before that validation existed can
+    // still carry one, and this check does not catch it.
+    if (!hasInstallSlot(block.manifest as InstallSlotManifest | null)) {
+      throw throwBadRequestError('This app has no install slot to subscribe to') as never;
+    }
     // Empty arrays normalised to an empty TEXT[] in Postgres — the SQL
     // `array_length(... , 1) IS NULL` predicate treats that as "no filter."
     const targetModelTypes = opts.targetModelTypes ?? [];
@@ -3462,7 +3518,7 @@ export class BlockRegistry {
         oc.name AS app_name,
         u.id AS owner_user_id,
         u.username AS owner_username,
-        u.image AS owner_image,
+        ${Prisma.raw(fallbackUserImageColumn)} AS owner_image,
         ab.manifest,
         ab.status,
         ab.content_rating,

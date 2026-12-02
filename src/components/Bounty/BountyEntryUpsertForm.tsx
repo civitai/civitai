@@ -29,7 +29,11 @@ import { ImageDropzone } from '~/components/Image/ImageDropzone/ImageDropzone';
 import { MediaHash } from '~/components/ImageHash/ImageHash';
 import { ImageMetaPopover } from '~/components/ImageMeta/ImageMeta';
 import { useCFImageUpload } from '~/hooks/useCFImageUpload';
-import { Form, InputCheckbox, InputMultiFileUpload, InputRTE, useForm } from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputCheckbox } from '~/libs/form/inputs/InputCheckbox';
+import { InputMultiFileUpload } from '~/libs/form/inputs/InputMultiFileUpload';
+import { InputRTE } from '~/libs/form/inputs/InputRTE';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { NumberInputWrapper } from '~/libs/form/components/NumberInputWrapper';
 import { IMAGE_MIME_TYPE, VIDEO_MIME_TYPE, ZIP_MIME_TYPE } from '~/shared/constants/mime-types';
 import type { BountyEntryFileMeta } from '~/server/schema/bounty-entry.schema';
@@ -159,6 +163,7 @@ export function BountyEntryUpsertForm({ bountyEntry, bounty }: Props) {
         ...data,
         bountyId: bounty.id,
         images: [...bountyEntryImages.map((i, index) => ({ ...i, index })), ...filteredImages],
+        shownImageIds: bountyEntry?.images.map((image) => image.id),
         files,
       },
       {

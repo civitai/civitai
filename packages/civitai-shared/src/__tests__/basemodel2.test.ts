@@ -164,7 +164,12 @@ describe('support', () => {
 // No old export to compare with: training AIRs are new data.
 describe('training AIRs', () => {
   it('a trained LoRA AIR finds every base model that trains under it', () => {
-    expect(next.getBaseModelsByTrainingAir('sdxl')).toEqual(['Illustrious', 'Pony', 'SDXL 1.0']);
+    expect(next.getBaseModelsByTrainingAir('sdxl')).toEqual([
+      'Illustrious',
+      'NoobAI',
+      'Pony',
+      'SDXL 1.0',
+    ]);
     expect(next.getBaseModelsByTrainingAir('flux2klein')).toEqual([
       'Flux.2 Klein 9B-base',
       'Flux.2 Klein 4B-base',
@@ -342,8 +347,12 @@ describe('add-on options and defaults', () => {
 
   // Anima differs by decision: its turbo LoRAs sample as the Anima Turbo checkpoint does, not as
   // today's turbo preset; a LoRA whose owner set a band keeps it (design doc, decision 5).
+  // A base model that is itself an accelerator's target (Fibo 2.0 Turbo, an edit build) takes none.
   it('the turbo accelerator samples as today’s turbo preset', () => {
-    for (const b of records) {
+    const targets = new Set(
+      records.flatMap((b) => next.getAccelerators(b.name).map((a) => a.target))
+    );
+    for (const b of records.filter((r) => !targets.has(r.name))) {
       const today = old.getEcosystemTurboSettings(b.ecosystemId);
       const derived = next.getAccelerators(b.name).find((a) => a.kind === 'turbo');
       if (!today) {
