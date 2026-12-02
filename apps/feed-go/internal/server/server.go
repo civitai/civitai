@@ -283,6 +283,11 @@ type Server struct {
 	// image.getInfinite route, the app's 400 (its ZodError) to an unbatched GET with no `input` that
 	// carries no credential (errNoInputFor). Off, it is the `input-envelope` fallback, as before.
 	InfiniteServeInputEnvelope bool
+	// InfiniteServeBatch is FEED_GO_INFINITE_SERVE_BATCH: on the public image.getInfinite route, a tRPC
+	// batch of one call (batchOfOneInput) is computed as the unbatched call and, served, written as the
+	// app writes a batch (writeBatchOfOne); anything but a served page is handed back as the request
+	// came. Off, every batch is the `input-envelope` fallback, as before.
+	InfiniteServeBatch bool
 	// AnswerInfiniteFeedUnavailable is FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE (default off): on the
 	// public image.getInfinite route, write the app's 503 here (writeFeedUnavailable, outcome
 	// `feed_unavailable`) for a feed-service failure the app answers with it whatever
@@ -1634,6 +1639,17 @@ func (s *Server) ServeInfiniteHTTP(w http.ResponseWriter, r *http.Request) {
 	if s.computeInfiniteFn != nil {
 		fn = s.computeInfiniteFn
 	}
+	if s.InfiniteServeBatch {
+		// A batch of one call is computed as that call (unbatched), the batch kept on the context for
+		// its own answer and its hand-back. A devalue-capable caller's batch keeps the hand-back: the
+		// app's batch write format for it is not measured.
+		if input, ok := batchOfOneInput(r); ok && (!s.WriteDevalue || !trpc.CanDecodeDevalueResponse(r.Header)) {
+			// No feed retry here: a failed feed call is handed back (the app calls the feed again), never
+			// answered with the 503 the retry stands in for.
+			s.serve(w, unbatched(r, input), EndpointInfinite, ProcedureInfinite, off, fn)
+			return
+		}
+	}
 	// NodeTimeoutParity: one feed call with the client's whole timeout (the computation runs under
 	// NodeParityBudget, so the request's budget never cuts it short), and a failed call the app answers
 	// with its 503 is that 503 here, as serveFromFeed answers it: the app's procedure never calls the
@@ -1745,7 +1761,11 @@ func (s *Server) serveLabelled(w http.ResponseWriter, r *http.Request, endpoint,
 			served = "served_empty"
 		}
 		w.Header().Set(ServedByHeader, ServedByGo)
-		trpc.WriteResult(w, c.payload, c.ttl)
+		if batchOriginal(r.Context()) != nil {
+			writeBatchOfOne(w, c.payload) // FEED_GO_INFINITE_SERVE_BATCH: the app's batch answer
+		} else {
+			trpc.WriteResult(w, c.payload, c.ttl)
+		}
 		s.noteWriteFormat(ctx, endpoint, c)
 		// The serve-side parity sample (off by default) copies what it compares before the release;
 		// its replay starts only after the answer is written and never touches w.
@@ -1758,15 +1778,19 @@ func (s *Server) serveLabelled(w http.ResponseWriter, r *http.Request, endpoint,
 		s.sampleServeCapture(r, endpoint, viewer, nil) //nolint:contextcheck // the capture finishes after the answer, on the server's background context
 		return
 	}
-	if s.answerRegionBlocked(ctx, span, start, w, endpoint, err) {
-		return
-	}
-	// r, not ctx, carries the devalue mark (set above, after the span).
-	if s.answerFeedUnavailable(ctx, span, start, w, endpoint, procedure, trpc.DevalueWrite(r.Context(), nil), err) {
-		return
-	}
-	if s.answerTRPCFixed(ctx, span, start, w, endpoint, procedure, trpc.DevalueWrite(r.Context(), nil), err) {
-		return
+	// A batch (FEED_GO_INFINITE_SERVE_BATCH) gets no fixed answer (each is an unbatched envelope): it is
+	// handed back as it came, under its own reason.
+	if batchOriginal(r.Context()) == nil {
+		if s.answerRegionBlocked(ctx, span, start, w, endpoint, err) {
+			return
+		}
+		// r, not ctx, carries the devalue mark (set above, after the span).
+		if s.answerFeedUnavailable(ctx, span, start, w, endpoint, procedure, trpc.DevalueWrite(r.Context(), nil), err) {
+			return
+		}
+		if s.answerTRPCFixed(ctx, span, start, w, endpoint, procedure, trpc.DevalueWrite(r.Context(), nil), err) {
+			return
+		}
 	}
 	if !s.serveFallback(ctx, span, start, endpoint, err) {
 		return
@@ -1776,8 +1800,9 @@ func (s *Server) serveLabelled(w http.ResponseWriter, r *http.Request, endpoint,
 		trpc.WriteError(w, procedure, &trpc.Error{Code: "INTERNAL_SERVER_ERROR", HTTPStatus: 503, Message: "unavailable"})
 		return
 	}
-	// The original request (and its context): the budget bounded only this service's own compute.
-	s.handBack(s.Fallback, w, r, endpoint, err)
+	// The original request (and its context): the budget bounded only this service's own compute. A
+	// batch is handed back as it came (asReceived).
+	s.handBack(s.Fallback, w, asReceived(r), endpoint, err)
 	s.sampleServeCapture(r, endpoint, viewer, err) //nolint:contextcheck // the capture finishes after the answer, on the server's background context
 }
 
