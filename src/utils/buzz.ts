@@ -215,6 +215,17 @@ export const getBuzzTypeDistribution = ({
   return data;
 };
 
+// The colours at the two ends of the distribution gradient: the first and last account type.
+export const getBuzzDistributionEdgeColors = (typeDistribution?: BuzzTypeDistribution) => {
+  const types = Object.entries(typeDistribution?.pct ?? {})
+    .filter(([, pct]) => (pct || 0) > 0)
+    .map(([type]) => type as BuzzSpendType);
+  if (types.length === 0) return undefined;
+  const colorOf = (type: BuzzSpendType) =>
+    getCurrencyThemeConfig({ currency: Currency.BUZZ, type }).color;
+  return { top: colorOf(types[0]), bottom: colorOf(types[types.length - 1]) };
+};
+
 // Create gradient from distribution
 export const createBuzzDistributionGradient = ({
   typeDistribution,

@@ -81,10 +81,28 @@
 }
 
 .gradient .row {
-  background-size: 100% var(--cnf-row);
-  /* The tile sits on the line itself; the padding is there so background-clip: text, which paints
-     only inside the row's box, also paints the part of a glyph that reaches into the bleed. */
-  background-origin: content-box;
+  /* No repeat: a tile wrapped into the bleed would paint the gradient's far end (the bottom band's
+     colour) along the top of a glyph that reaches above its row. The bleed gets the gradient's own
+     edge colours instead, the first and last stop, which UserBuzz sets beside --buzz-gradient. The
+     tile sits on the line itself; background-clip: text paints only inside the row's box, hence
+     the padding. The tile must be an image: a lone colour (a single account) makes every layer
+     invalid, so UserBuzz sets --buzz-gradient-image for it. */
+  background-image:
+    linear-gradient(var(--buzz-gradient-top, transparent), var(--buzz-gradient-top, transparent)),
+    linear-gradient(
+      var(--buzz-gradient-bottom, transparent),
+      var(--buzz-gradient-bottom, transparent)
+    ),
+    var(--buzz-gradient-image, var(--buzz-gradient));
+  background-size:
+    100% var(--cnf-bleed),
+    100% var(--cnf-bleed),
+    100% var(--cnf-row);
+  background-position:
+    0 0,
+    0 100%,
+    0 var(--cnf-bleed);
+  background-repeat: no-repeat;
 }
 
 .row {
