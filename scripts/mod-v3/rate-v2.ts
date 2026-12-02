@@ -14,6 +14,8 @@
  *
  * Prints each submitted workflow id to stderr. The first workflow of a run is read back once by id and its stored
  * currencies, transactions and callbacks printed; if any is non-empty it stops (exit 4) before polling.
+ * Refuses to submit (exit 1) a batch with any media url that is not absolute https: with NEXT_PUBLIC_IMAGE_LOCATION
+ * unset the edge url is relative, and the orchestrator reads it as Base64.
  * Stops (exit 1) on any non-2xx submit or read, or a workflow still running at its timeout. Writes v2.csv
  * (imageId, status, sexual, violence, restricted: the rater's raw axes, no site-level mapping) and manifest.json.
  * Mapping axes to site levels happens in rating-head (--v2-map), from a file kept off the repo.
@@ -153,7 +155,16 @@ async function main() {
       }));
       const missing = slice.filter((id) => !items.some((it) => it.imageId === id));
       const body = workflowBody(items.filter((it) => it.mediaUrl));
+      const relative = items.filter((it) => it.mediaUrl && !it.mediaUrl.startsWith('https://'));
+      if (relative.length && !dryRun) {
+        console.error(
+          `${relative.length} media urls are not absolute https (NEXT_PUBLIC_IMAGE_LOCATION unset?); not submitting`
+        );
+        process.exitCode = 1;
+        return;
+      }
       if (dryRun) {
+        console.error(`absolute https urls: ${items.length - relative.length} of ${items.length}`);
         const redacted = JSON.parse(JSON.stringify(body));
         for (const s of redacted.steps) s.input.image = '<redacted>';
         console.log(JSON.stringify({ keys: Object.keys(body), body: redacted }, null, 2));
