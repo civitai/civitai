@@ -277,8 +277,9 @@ export const purchaseCosmeticShopItemInput = z.object({
   viaShopUserId: z.number().optional(),
   // Buyer's payment choice for items that accept Blue Buzz: the domain color
   // only (default), or blue first with the remainder in the domain color.
-  // Rejected server-side if the item doesn't accept blue.
-  payWith: z.enum(['default', 'blue-first']).optional(),
+  // Rejected server-side if the item doesn't accept blue. 'blue' (all in Blue)
+  // is the event's daily mystery box only.
+  payWith: z.enum(['default', 'blue-first', 'blue']).optional(),
   // One buying intent, so a retry or a double-click cannot be charged twice.
   // Only stickers can be bought more than once, which is what makes a second
   // charge for one intent reachable at all — every other type is still refused

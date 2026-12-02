@@ -74,6 +74,14 @@ type BlockOriginsConfig struct {
 	// PreviewDomain is APP_ASSISTANT_PREVIEW_DOMAIN ("" = direct preview off): a direct-preview session
 	// host is a session label under it.
 	PreviewDomain string
+	// Hosts is FEED_GO_V1_MODELS_ID_ORIGIN_HOSTS: two more host shapes are decided as WHATWG decides them
+	// instead of left unknown (`v1-models-origin-list` for an allow-list entry, `v1-models-origin-unparsed`
+	// for a request's Origin): a special scheme's host already in canonical dotted-decimal IPv4 form
+	// (four decimal octets 0-255, no leading zeros), which the host parser leaves as it is; and a host
+	// holding a `,` (not a forbidden domain code point, so kept as written, lowercased), which is where
+	// two origins pasted into one allow-list entry put it. A port that is not decimal digits up to the
+	// path makes `new URL()` throw: such a value is invalid (normalizeOrigin's null, skipped).
+	Hosts bool
 }
 
 // BlockOrigins decides setBlockCors's originAllowed for `[id]` (Allowed).
@@ -88,6 +96,7 @@ type BlockOrigins struct {
 
 	env        map[string]bool
 	envUnknown int
+	hosts      bool
 	tunnel     *regexp.Regexp
 	preview    string
 
@@ -105,14 +114,14 @@ func NewBlockOrigins(c BlockOriginsConfig, read func(context.Context) ([]string,
 	if now == nil {
 		now = time.Now
 	}
-	b := &BlockOrigins{read: read, now: now, env: map[string]bool{}}
+	b := &BlockOrigins{read: read, now: now, env: map[string]bool{}, hosts: c.Hosts}
 	// envOrigins: split on commas, each part trimmed, empty parts skipped, then normalized.
 	for _, part := range strings.Split(c.AllowedOrigins, ",") {
 		part = strings.TrimSpace(part)
 		if part == "" {
 			continue
 		}
-		switch norm, p := normalizeOrigin(part); p {
+		switch norm, p := normalizeOriginWith(part, b.hosts); p {
 		case originParsed:
 			b.env[norm] = true
 		case originUnknown:
@@ -165,7 +174,7 @@ func (b *BlockOrigins) Allowed(ctx context.Context, values []string) (bool, erro
 		// `if (!origin) return false`.
 		return false, nil
 	}
-	norm, p := normalizeOrigin(values[0])
+	norm, p := normalizeOriginWith(values[0], b.hosts)
 	switch p {
 	case originInvalid:
 		return false, nil
@@ -253,17 +262,21 @@ func (b *BlockOrigins) readList(ctx context.Context) (map[string]bool, time.Dura
 	}
 	set := maps.Clone(b.env)
 	unknown := 0
+	why := map[string]int{}
 	for _, o := range entries {
-		switch norm, p := normalizeOrigin(o); p {
+		switch norm, p, w := normalizeOriginWhy(o, b.hosts); p {
 		case originParsed:
 			set[norm] = true
 		case originUnknown:
 			unknown++
+			why[w]++
 		}
 	}
 	if unknown > 0 {
 		if b.Log != nil {
-			b.Log.Warn("OauthClient allowedOrigins holds entries not normalized here: [id] requests with an Origin fall back (v1-models-origin-list)", "entries", unknown)
+			// Counted per check, never an entry's value.
+			b.Log.Warn("OauthClient allowedOrigins holds entries not normalized here: [id] requests with an Origin fall back (v1-models-origin-list)",
+				"entries", unknown, "by_check", why)
 		}
 		return nil, BlockOriginCacheTTL, errOriginList
 	}
@@ -291,6 +304,27 @@ var originSchemeRe = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.\-]*:`)
 // path, query or fragment.
 var originRe = regexp.MustCompile(`^([a-z][a-z0-9+.\-]*)://([a-z0-9_\-]+(?:\.[a-z0-9_\-]+)*)(?::([0-9]*))?(?:[/?#].*)?$`)
 
+// originCommaRe is originRe with `,` also allowed in a host label (FEED_GO_V1_MODELS_ID_ORIGIN_HOSTS).
+var originCommaRe = regexp.MustCompile(`^([a-z][a-z0-9+.\-]*)://([a-z0-9_,\-]+(?:\.[a-z0-9_,\-]+)*)(?::([0-9]*))?(?:[/?#].*)?$`)
+
+// originBadPortRe is a host originCommaRe reads followed by a port holding a code point that is not a
+// digit before the path, query or fragment (or a `\`, which ends a special scheme's port too): WHATWG's
+// port state fails there, so `new URL()` throws.
+var originBadPortRe = regexp.MustCompile(`^(?:https?|wss?|ftp)://[a-z0-9_,\-]+(?:\.[a-z0-9_,\-]+)*:[0-9]*[^0-9/?#\\]`)
+
+// originUserinfo reports whether a value's authority (after `://`, up to the first `/`, `?`, `#` or
+// `\\`) holds an `@`: WHATWG then reads what comes before it as userinfo, so a `:` there is no port.
+func originUserinfo(lower string) bool {
+	_, rest, ok := strings.Cut(lower, "://")
+	if !ok {
+		return false
+	}
+	if i := strings.IndexAny(rest, "/?#\\"); i >= 0 {
+		rest = rest[:i]
+	}
+	return strings.Contains(rest, "@")
+}
+
 // specialPorts are the WHATWG special schemes' default ports (file, the other special scheme, is not
 // normalized here).
 var specialPorts = map[string]int{"http": 80, "https": 443, "ws": 80, "wss": 443, "ftp": 21}
@@ -302,40 +336,73 @@ var specialPorts = map[string]int{"http": 80, "https": 443, "ws": 80, "wss": 443
 // punycode), a userinfo, a percent-escape, a backslash, a tab or newline, any other byte, or a missing
 // `//` are originUnknown.
 func normalizeOrigin(raw string) (string, originParse) {
+	return normalizeOriginWith(raw, false)
+}
+
+// canonicalIPv4 is a host WHATWG's IPv4 parser reads and serializes back unchanged: four decimal octets,
+// each 0-255 with no leading zero.
+var canonicalIPv4 = regexp.MustCompile(`^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$`)
+
+// normalizeOriginWith is normalizeOrigin, with hosts also deciding the host shapes
+// BlockOriginsConfig.Hosts names (a canonical IPv4 host, a comma in a special scheme's host, a port
+// `new URL()` refuses).
+func normalizeOriginWith(raw string, hosts bool) (string, originParse) {
+	norm, p, _ := normalizeOriginWhy(raw, hosts)
+	return norm, p
+}
+
+// normalizeOriginWhy is normalizeOriginWith, naming the check that left an unknown value unknown (a
+// fixed word, never the value: the allow-list warning counts entries by it).
+func normalizeOriginWhy(raw string, hosts bool) (string, originParse, string) {
 	// The parser strips leading and trailing C0 controls and spaces, and every tab and newline.
 	s := strings.TrimFunc(raw, func(r rune) bool { return r <= 0x20 })
 	if strings.ContainsAny(s, "\t\n\r") {
-		return "", originUnknown
+		return "", originUnknown, "tab-newline"
 	}
 	// Any byte outside ASCII: WHATWG maps a non-ASCII host through IDNA (and the app reads a header's
 	// bytes as latin1), while strings.ToLower below folds some runes to ASCII (U+0130 to `i`, U+212A to
 	// `k`), so such a value would be read as an ASCII origin the app does not see.
 	for i := 0; i < len(s); i++ {
 		if s[i] >= 0x80 {
-			return "", originUnknown
+			return "", originUnknown, "non-ascii"
 		}
 	}
 	if !originSchemeRe.MatchString(s) {
-		return "", originInvalid
+		return "", originInvalid, ""
 	}
-	m := originRe.FindStringSubmatch(strings.ToLower(s))
+	lower := strings.ToLower(s)
+	m := originRe.FindStringSubmatch(lower)
+	if m == nil && hosts {
+		if originBadPortRe.MatchString(lower) && !originUserinfo(lower) {
+			// The port state meets a code point that is neither a digit nor the path's start: failure.
+			return "", originInvalid, ""
+		}
+		m = originCommaRe.FindStringSubmatch(lower)
+	}
 	if m == nil {
-		return "", originUnknown
+		return "", originUnknown, "shape"
 	}
 	scheme, host, port := m[1], m[2], m[3]
 	if scheme == "file" {
-		return "", originUnknown
+		return "", originUnknown, "file"
 	}
 	def, special := specialPorts[scheme]
+	if !special && strings.Contains(host, ",") {
+		// An opaque host: not decided here.
+		return "", originUnknown, "shape"
+	}
 	if special {
 		labels := strings.Split(host, ".")
 		last := labels[len(labels)-1]
-		if strings.HasPrefix(last, "0x") || strings.Trim(last, "0123456789") == "" {
-			return "", originUnknown
+		if (strings.HasPrefix(last, "0x") || strings.Trim(last, "0123456789") == "") && (!hosts || !canonicalIPv4.MatchString(host)) {
+			if canonicalIPv4.MatchString(host) {
+				return "", originUnknown, "ipv4"
+			}
+			return "", originUnknown, "numeric-host"
 		}
 		for _, l := range labels {
 			if strings.HasPrefix(l, "xn--") {
-				return "", originUnknown
+				return "", originUnknown, "xn--"
 			}
 		}
 	}
@@ -343,18 +410,18 @@ func normalizeOrigin(raw string) (string, originParse) {
 	if port != "" {
 		digits := strings.TrimLeft(port, "0")
 		if len(digits) > 5 {
-			return "", originInvalid
+			return "", originInvalid, ""
 		}
 		n := 0
 		if digits != "" {
 			n, _ = strconv.Atoi(digits)
 		}
 		if n > 65535 {
-			return "", originInvalid
+			return "", originInvalid, ""
 		}
 		if !special || n != def {
 			norm += ":" + strconv.Itoa(n)
 		}
 	}
-	return norm, originParsed
+	return norm, originParsed, ""
 }

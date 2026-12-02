@@ -27,10 +27,15 @@ type Answer struct {
 	NotFound bool
 	// Absent: a NotFound answer the public route may write as Node's 404 (Config.AnswerNotFound): the
 	// request is a public one (DetailRequest.Serving), the model statement returned no row, and the
-	// model's lag flag read clean (absentConfirmed). Every other NotFound answer (a statement row that
+	// model's lag flag read clean (absentWhy). Every other NotFound answer (a statement row that
 	// getModelsWithVersions then dropped, a set or unreadable lag flag, the switch off, a shadow
 	// sample) leaves it false, and the public route falls back.
 	Absent bool
+	// NotFoundWhy is why a NotFound answer is not Absent, a fixed word logged as the
+	// `v1-models-not-found` hand-back's detail: `rows-dropped` (the statement returned a row the
+	// transform dropped), `lag-flagged` / `lag-unread` (the model's lag flag set, or not read),
+	// `not-serving` (a shadow sample, or the switch off). "" for an Absent answer.
+	NotFoundWhy string
 	// OwnUsername: a list answer for a viewer whose `username` filter is their own
 	// (Config.ServeOwnUsername), the addons' excluded tags left out (counted by the server).
 	OwnUsername bool
@@ -60,15 +65,19 @@ type DetailRequest struct {
 	// TrainingDataSQL is the Node Training Data rule-set id a sample carried (TrainingDataSQLHeader);
 	// "" = none (always so on a public request, whose header is never read).
 	TrainingDataSQL string
-	// Rules, on a public request, vouches for this build's rules when the Node builds now answering
-	// published exactly them; read only when the body has a Training Data candidate. With neither
+	// Rules, on a public request, vouches for this build's rules when the Node app published exactly
+	// them; read only when the body has a Training Data candidate. With neither
 	// vouching, a Training Data candidate falls back as drift.
 	Rules *TrainingDataRules
 }
 
 // ServeDetail answers `GET /api/v1/models/[id]` (the PublicEndpoint path: no session is read).
 func ServeDetail(ctx context.Context, d *Deps, req DetailRequest) (*Answer, error) {
-	id, err := ParseID(req.ID)
+	parse := ParseID
+	if d.Config.AnswerID {
+		parse = ParseIDAnswered
+	}
+	id, err := parse(req.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -103,8 +112,13 @@ func ServeDetail(ctx context.Context, d *Deps, req DetailRequest) (*Answer, erro
 	}
 	if len(res.items) == 0 {
 		ans := &Answer{Body: superjson.Object{{Key: "error", Val: "No model with id " + strconv.Itoa(id)}}, Trivial: true, NotFound: true}
-		if req.Serving && d.Config.AnswerNotFound && res.statementRows == 0 {
-			ans.Absent = d.absentConfirmed(ctx, id)
+		switch {
+		case !req.Serving || !d.Config.AnswerNotFound:
+			ans.NotFoundWhy = "not-serving"
+		case res.statementRows != 0:
+			ans.NotFoundWhy = "rows-dropped"
+		default:
+			ans.Absent, ans.NotFoundWhy = d.absentWhy(ctx, id)
 		}
 		return ans, nil
 	}
@@ -124,17 +138,24 @@ func ServeDetail(ctx context.Context, d *Deps, req DetailRequest) (*Answer, erro
 	return &Answer{Body: out}, nil
 }
 
-// absentConfirmed reports whether a model the statement found no row for may be answered not found
+// absentWhy reports whether a model the statement found no row for may be answered not found
 // here: its lag flag (`lag-helper:model:<id>`, hydrate.Sources.ModelLagFlagged) reads clean. Node's
 // statement reads the replica without consulting the flag, so this is stricter than Node: a model a
 // recent write flagged (a replica that may not show it yet) is handed to Node, as is one whose flag
-// cannot be read (no cache client, a failed read).
-func (d *Deps) absentConfirmed(ctx context.Context, id int) bool {
+// cannot be read (no cache client, a failed read). A refusal carries its word (Answer.NotFoundWhy):
+// `lag-unread` when the flag was not read, `lag-flagged` when it is set.
+func (d *Deps) absentWhy(ctx context.Context, id int) (bool, string) {
 	if d.Sources == nil || d.Sources.Packed == nil || d.Sources.Packed.Redis == nil {
-		return false
+		return false, "lag-unread"
 	}
 	flagged, err := d.Sources.ModelLagFlagged(ctx, []int{id})
-	return err == nil && !flagged
+	switch {
+	case err != nil:
+		return false, "lag-unread"
+	case flagged:
+		return false, "lag-flagged"
+	}
+	return true, ""
 }
 
 // cachedDetail is fetchModelResponseCached's read: the packed `{ data, cachedAt }` entry, served when
@@ -263,9 +284,10 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 	if err != nil {
 		return nil, err
 	}
-	if in.Sort == SortRecentlyAdded {
+	if in.Sort == SortRecentlyAdded && own.collectionID == 0 {
 		// getModelsRaw's first statement, ahead of every lookup (ParseList read it only with
-		// AnswerSortRecentlyAdded, and only without a text query).
+		// AnswerSortRecentlyAdded, and only without a text query): `sort === RecentlyAdded &&
+		// !collectionId`. A favorites list read here (Config.ServeOwnListRecent) has its collection.
 		return nil, ErrSortRecentlyAdded()
 	}
 	level := browsing.PublicLevels
@@ -521,14 +543,16 @@ func inSearchOrder(ids []int, items []*item) []*item {
 }
 
 // listAnswer is the handler's body: `{ items, metadata: { nextCursor, nextPage, currentPage?,
-// pageSize? } }`, the undefined members left out. cursor is the next cursor ("" = none).
+// pageSize? } }`, the undefined members left out. cursor is the next cursor ("" = none): a string, the
+// statement's CONCAT, except for Recently Added, whose cursor is the bare int column `ci."id"`, which
+// node-postgres reads as a number (nextCursorValue).
 func listAnswer(in *ListInput, items []any, cursor, origin, path string) *Answer {
 	if items == nil {
 		items = []any{}
 	}
 	meta := superjson.Object{}
 	if cursor != "" {
-		meta = append(meta, superjson.Field{Key: "nextCursor", Val: cursor})
+		meta = append(meta, superjson.Field{Key: "nextCursor", Val: nextCursorValue(in.Sort, cursor)})
 		params := feed.WithParam(in.Query, "cursor", cursor)
 		meta = append(meta, superjson.Field{Key: "nextPage", Val: origin + path + "?" + feed.QSStringify(params)})
 	}
@@ -539,6 +563,19 @@ func listAnswer(in *ListInput, items []any, cursor, origin, path string) *Answer
 		Body:    superjson.Object{{Key: "items", Val: items}, {Key: "metadata", Val: meta}},
 		Trivial: len(items) == 0,
 	}
+}
+
+// nextCursorValue is metadata.nextCursor as Node writes it: getModelsRaw's `cursorId` column, the
+// lookahead row's. For Recently Added that is `ci."id"` (an int4 node-postgres hands over as a number,
+// so res.json writes it bare); every other sort's is a CONCAT, a string. cursor is that value's decimal
+// text (modelRowFrom), so it reads back as the same integer.
+func nextCursorValue(sort, cursor string) any {
+	if sort == SortRecentlyAdded {
+		if n, err := strconv.ParseInt(cursor, 10, 64); err == nil {
+			return n
+		}
+	}
+	return cursor
 }
 
 // tagBlocked is isBlockedTagName(tagname ?? tag, blocked names lowercased): the name, lowercased, is

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -665,6 +666,37 @@ func TestServeV1ModelsAnswersNotFound(t *testing.T) {
 	}
 }
 
+// A `v1-models-not-found` hand-back logs why the 404 was not answered here, a fixed word (its detail):
+// `not-serving` with FEED_GO_V1_MODELS_ANSWER_NOT_FOUND off, `lag-flagged` with the model's lag flag set.
+// The reason and its count are unchanged. Red before the change: no detail was logged.
+func TestServeV1ModelsNotFoundDetail(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		on     bool
+		flag   bool
+		detail string
+	}{
+		{"switch off", false, false, "not-serving"},
+		{"lag flag set", true, true, "lag-flagged"},
+	} {
+		reg := prometheus.NewRegistry()
+		s, up, cache := notFoundV1Server(t, reg, c.on)
+		var buf bytes.Buffer
+		s.Events = &EventLog{Log: slog.New(slog.NewJSONHandler(&buf, nil)), FallbackPerMinute: 1000}
+		if c.flag {
+			cache.SetString("lag-helper:model:42", []byte("1"))
+		}
+		s.ServeV1ModelsIDHTTP(httptest.NewRecorder(), v1Request("/api/v1/models/42", nil))
+		if up.count() != 1 || v1Count(t, reg, EndpointV1ModelsID, "feed_go_fallback_total", map[string]string{"reason": "v1-models-not-found"}) != 1 {
+			t.Fatalf("%s: proxied=%d, want one v1-models-not-found hand-back", c.name, up.count())
+		}
+		want := `"reason":"v1-models-not-found","detail":"` + c.detail + `"`
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("%s: log %s, want %s", c.name, buf.String(), want)
+		}
+	}
+}
+
 // Inputs the port does not answer fall back through the real compute (no test hook): the text
 // search, a limit Node answers 400, an `[id]` that is not one.
 func TestServeV1ModelsUnsupportedInputs(t *testing.T) {
@@ -998,7 +1030,7 @@ func TestComputeV1ModelsIDCacheWindowByMode(t *testing.T) {
 
 // Go never serves a Training Data file by its own rules unless the Node app vouched for them. On a
 // public request the statement-hash header is a client's, so it is not read: the vouch is the rule
-// sets the Node builds now answering published (V1ModelsDeps.Rules), and only exactly this build's
+// set the Node app published (V1ModelsDeps.Rules), and only exactly this build's
 // lets the listing go on; none, another build's, or a client's header falls back
 // (`v1-models-training-data-drift`). A sample's header is Node's: with this build's hash the listing
 // goes on. Going on reads the replica (here one with no rows route: `v1-models-training-data-unread`).

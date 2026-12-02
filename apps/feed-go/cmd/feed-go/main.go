@@ -946,6 +946,8 @@ func run(log *slog.Logger) error {
 	if mc.ServeOrigin {
 		blockOrigins = v1models.NewBlockOrigins(v1models.BlockOriginsConfig{
 			AllowedOrigins: mc.BlockAllowedOrigins, AppsDomain: mc.AppsDomain, PreviewDomain: mc.PreviewDomain,
+			// FEED_GO_V1_MODELS_ID_ORIGIN_HOSTS: canonical IPv4 and comma hosts decided as WHATWG does.
+			Hosts: mc.OriginHosts,
 		}, v1models.ReadOauthClientOrigins(pool), nil)
 		blockOrigins.Log = log
 		if n := blockOrigins.EnvUnknown(); n > 0 {
@@ -1000,11 +1002,17 @@ func run(log *slog.Logger) error {
 				ServeFilters:      mc.ServeFilters,
 				ServeAvailability: mc.ServeAvailability,
 				ServeUser:         mc.ServeUser,
+				// Number()-spelled ids, lenient percent-decoding, the `[id]` segment's schema (off: the old fallback).
+				ServeIDsNumber:     mc.ServeIDsNumber,
+				ServeQueryEncoding: mc.ServeQueryEncoding,
+				AnswerID:           mc.AnswerID,
 				// FEED_GO_V1_MODELS_SERVE_OWN_USERNAME: a viewer's own username filter.
 				ServeOwnUsername: mc.ServeOwnUsername,
-				ResponseCacheTTL: mc.ResponseCacheTTL,
-				Production:       true,
-				RedHosts:         v1models.RedHosts(cfg.HostPrimaries["red"], cfg.Hosts["red"]),
+				// FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT: a favorites list sorted Recently Added.
+				ServeOwnListRecent: mc.ServeOwnListRecent,
+				ResponseCacheTTL:   mc.ResponseCacheTTL,
+				Production:         true,
+				RedHosts:           v1models.RedHosts(cfg.HostPrimaries["red"], cfg.Hosts["red"]),
 
 				PrototypeKeysFallBack: mc.PrototypeKeysFallBack,
 			},
@@ -1127,18 +1135,21 @@ func run(log *slog.Logger) error {
 		// The fixed answers (each default off): a request-decided Node answer written here.
 		V1ModelsAnswerMethod:       cfg.V1ModelsAnswerMethod,
 		V1ModelsIDServeMethods:     cfg.V1ModelsIDServeMethods,
-		V1ImagesServeMethods:       cfg.V1ImagesServeMethods,
-		V1ImagesServeOtherMethods:  cfg.V1ImagesServeOtherMethods,
-		V1ImagesServeCrawlers:      cfg.V1ImagesServeCrawlers,
-		V1ModelsAnswerAuthOnly:     cfg.V1ModelsAnswerAuthOnly,
-		V1ModelsAnswerPageLimit:    cfg.V1ModelsAnswerPageLimit,
-		V1ImagesAnswerPageLimit:    cfg.V1ImagesAnswerPageLimit,
-		V1ImagesAnswerFeedRefused:  cfg.V1ImagesAnswerFeedRefused,
-		V1ImagesAnswerCursor:       cfg.V1ImagesAnswerCursor,
-		V1ImagesServeUsernameMiss:  cfg.V1ImagesServeUsernameMiss,
-		TRPCAnswerOrigin:           cfg.TRPCAnswerOrigin,
-		TRPCAnswerMalformed:        cfg.TRPCAnswerMalformed,
-		InfiniteServeInputEnvelope: cfg.InfiniteServeInputEnvelope,
+		V1ModelsIDServeBearerSpace: cfg.V1ModelsIDServeBearerSpace,
+		// FEED_GO_V1_MODELS_ID_SERVE_OTHER_METHODS: a bodyless PUT, PATCH or DELETE computed as a GET.
+		V1ModelsIDServeOtherMethods: mc.IDServeOtherMethods,
+		V1ImagesServeMethods:        cfg.V1ImagesServeMethods,
+		V1ImagesServeOtherMethods:   cfg.V1ImagesServeOtherMethods,
+		V1ImagesServeCrawlers:       cfg.V1ImagesServeCrawlers,
+		V1ModelsAnswerAuthOnly:      cfg.V1ModelsAnswerAuthOnly,
+		V1ModelsAnswerPageLimit:     cfg.V1ModelsAnswerPageLimit,
+		V1ImagesAnswerPageLimit:     cfg.V1ImagesAnswerPageLimit,
+		V1ImagesAnswerFeedRefused:   cfg.V1ImagesAnswerFeedRefused,
+		V1ImagesAnswerCursor:        cfg.V1ImagesAnswerCursor,
+		V1ImagesServeUsernameMiss:   cfg.V1ImagesServeUsernameMiss,
+		TRPCAnswerOrigin:            cfg.TRPCAnswerOrigin,
+		TRPCAnswerMalformed:         cfg.TRPCAnswerMalformed,
+		InfiniteServeInputEnvelope:  cfg.InfiniteServeInputEnvelope,
 
 		// The Go-first probes get as many slots as the comparisons, in their own queue.
 		ProbeQueue:     make(chan struct{}, max(cfg.ShadowWorkers, 1)),
@@ -1371,6 +1382,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_INFINITE_SERVE_INPUT_HUB_ID", cfg.InfiniteServeInputHubID, "user_hubs_flag_read", userHubs != nil)
 	log.Info("fixed answers", "FEED_GO_V1_MODELS_ANSWER_METHOD", cfg.V1ModelsAnswerMethod,
 		"FEED_GO_V1_MODELS_ID_SERVE_METHODS", cfg.V1ModelsIDServeMethods,
+		"FEED_GO_V1_MODELS_ID_SERVE_BEARER_SPACE", cfg.V1ModelsIDServeBearerSpace,
 		"FEED_GO_V1_IMAGES_SERVE_METHODS", cfg.V1ImagesServeMethods,
 		"FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY", cfg.V1ModelsAnswerAuthOnly,
 		"FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT", cfg.V1ModelsAnswerPageLimit,
@@ -1388,7 +1400,8 @@ func run(log *slog.Logger) error {
 		"FEED_GO_V1_MODELS_SERVE_SESSION_ANON", mc.ServeSessionAnon,
 		"FEED_GO_V1_MODELS_SERVE_SIGNED_IN", mc.ServeSignedIn, "FEED_GO_V1_MODELS_SERVE_OWN_USERNAME", mc.ServeOwnUsername, "FEED_GO_V1_MODELS_SERVE_OAUTH_KEY", mc.ServeOAuthKey,
 		"FEED_GO_V1_MODELS_SERVE_KEY_PROVIDER", mc.ServeKeyProvider, "FEED_GO_V1_MODELS_SERVE_KEY_NONE", mc.ServeKeyNone,
-		"FEED_GO_V1_MODELS_SERVE_OWN_LIST", mc.ServeOwnList, "REST_SCOPE_ENFORCE", mc.RestScopeEnforce)
+		"FEED_GO_V1_MODELS_SERVE_OWN_LIST", mc.ServeOwnList, "FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT", mc.ServeOwnListRecent,
+		"REST_SCOPE_ENFORCE", mc.RestScopeEnforce)
 	log.Info("public /api/v1/images", "FEED_GO_SERVE_V1_IMAGES", mc.ServeImages,
 		"mounted", srv.V1ImagesFallback != nil,
 		"FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS", cfg.V1ImagesServeGallerySettingsMiss,

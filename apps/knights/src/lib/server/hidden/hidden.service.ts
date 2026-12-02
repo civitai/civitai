@@ -24,7 +24,7 @@ import { answeredImageServable, failClosed } from '../skill-check/eligible';
 import { activeSmiteCount, resetNow, type ResetDeps } from '../smites/smites.service';
 import type { HiddenCheckSettings } from './config';
 import { gradeHiddenVotes, type CheckOutcome } from './settle';
-import { closeNotice, SMITE_NOTICE, warningNotice, type Notice } from './notices';
+import { closeNotice, SHIELD_NOTICE, SMITE_NOTICE, warningNotice, type Notice } from './notices';
 
 type Executor = Kysely<DB> | Transaction<DB>;
 
@@ -467,7 +467,7 @@ async function settleUngraded(
 export type CheckNotice = Notice & {
   /** Unique per check: the vote's item id and time. */
   key: string;
-  consequence: 'warning' | 'smite' | 'close';
+  consequence: 'warning' | 'smite' | 'shielded' | 'close';
   /** Null when the image is no longer one the public feeds would show. */
   imageKey: string | null;
   answerLabel: string;
@@ -515,12 +515,16 @@ export async function readHiddenNotices(db: Executor, playerId: number): Promise
     const options = (row.options ?? []) as QuestionOption[];
     const labelOf = (value: string) => options.find((o) => o.value === value)?.label ?? value;
     const consequence =
-      row.consequence === 'smite' ? 'smite' : row.consequence === 'close' ? 'close' : 'warning';
+      row.consequence === 'smite' || row.consequence === 'shielded' || row.consequence === 'close'
+        ? row.consequence
+        : 'warning';
     const answerLabel = labelOf(row.answer);
     const correctLabel = row.correct ? labelOf(row.correct) : null;
     return {
       ...(consequence === 'smite'
         ? SMITE_NOTICE
+        : consequence === 'shielded'
+        ? SHIELD_NOTICE
         : consequence === 'close'
         ? closeNotice(correctLabel)
         : warningNotice(correctLabel, answerLabel)),
