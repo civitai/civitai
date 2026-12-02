@@ -121,7 +121,7 @@ function ManageShopPage() {
   );
 
   return (
-    <Stack gap="lg" mt="md" pb="xl">
+    <Stack gap="lg" mt="md" pb="xl" data-profile-panel>
       <ManageHeader
         canAddItems={isOwner}
         showCosmeticActions={tab === 'cosmetics'}

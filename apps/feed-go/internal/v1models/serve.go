@@ -68,7 +68,11 @@ type DetailRequest struct {
 
 // ServeDetail answers `GET /api/v1/models/[id]` (the PublicEndpoint path: no session is read).
 func ServeDetail(ctx context.Context, d *Deps, req DetailRequest) (*Answer, error) {
-	id, err := ParseID(req.ID)
+	parse := ParseID
+	if d.Config.AnswerID {
+		parse = ParseIDAnswered
+	}
+	id, err := parse(req.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -219,6 +223,13 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 	if err != nil {
 		return nil, err
 	}
+	if in.Availability == "Private" && in.ownList() {
+		// searchViewer's privateListing: a narrower credential's own list with availability Private is
+		// searched as signed out (src/pages/api/v1/models/index.ts): not ported. `user` needs no such
+		// carve-out: applyAddonExclusions own-scopes on `username` alone, and the Private check below
+		// compares the listed user's id with the viewer's, as getModelsRaw does.
+		return nil, fallback.New("v1-models-availability-own-list")
+	}
 	if ownScoped(req.Viewer, in.Username) {
 		if !d.Config.ServeOwnUsername {
 			return nil, errSignedInOwnUsername()
@@ -296,11 +307,11 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 		return listAnswer(in, nil, "", origin, path), nil
 	}
 	target, userMissing := 0, false
-	if in.Username != "" {
+	if listed := listedUsername(in); listed != "" {
 		if users == nil {
 			return nil, fallback.New("v1-models-username-miss")
 		}
-		id, ok, err := users.UserIDByUsername(ctx, in.Username)
+		id, ok, err := users.UserIDByUsername(ctx, listed)
 		if err != nil {
 			return nil, err
 		}
@@ -310,7 +321,7 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 			if !d.Config.ServeUsernameMiss || d.Primary == nil {
 				return nil, fallback.New("v1-models-username-miss")
 			}
-			if id, ok, err = hydrate.UserIDByUsername(ctx, d.Primary, in.Username); err != nil {
+			if id, ok, err = hydrate.UserIDByUsername(ctx, d.Primary, listed); err != nil {
 				return nil, err
 			}
 			if !ok {
@@ -341,11 +352,18 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 		// getModelsRaw's throwNotFoundError, after its tag lookup.
 		return nil, ErrUserNotFound()
 	}
+	if in.Availability == "Private" && (req.Viewer == nil || target != req.Viewer.ID) {
+		// getModelsRaw's throwAuthorizationError: Private models are listed only to their owner (the
+		// listed user is the viewer) and moderators (never answered here). After its user lookup.
+		return nil, ErrAvailabilityPrivate()
+	}
 	raw := RawInput{
 		Take: in.Limit, Cursor: in.Cursor, Archived: in.Archived, DisablePoi: true, TargetUserID: target, TagID: tagID,
 		Types: in.Types, BaseModels: in.BaseModels, Sort: in.Sort, Period: in.Period, PeriodMode: in.PeriodMode,
 		IDs: in.IDs, EarlyAccess: in.EarlyAccess, BrowsingLevel: level,
 		AllowCommercialUse: in.AllowCommercialUse, PaidAccess: in.PaidAccess, SupportsGeneration: in.SupportsGeneration,
+		HidePaid: in.HidePaid, OnSale: in.OnSale, CheckpointType: in.CheckpointType, FileFormats: in.FileFormats,
+		ModelVersionIDs: in.ModelVersionIDs, Availability: in.Availability,
 		misses: d.misses(req.Serving),
 	}
 	if req.Viewer != nil {
@@ -432,10 +450,10 @@ func (d *Deps) listPage(ctx context.Context, req ListRequest, in *ListInput, raw
 }
 
 // hidePrivateModels is getModelsRaw's `!ids && !username && !user && !followed && !collectionId`
-// (model.service.ts:849): the search's ids are an array, even empty; `user` is an unported key; followed
-// is the parsed value, collectionId the favorites list's collection.
+// (model.service.ts): the search's ids are an array, even empty; followed is the parsed value,
+// collectionId the favorites list's collection.
 func hidePrivateModels(in *ListInput, raw *RawInput) bool {
-	return raw.IDs == nil && in.Username == "" && !in.Followed && raw.CollectionID == 0
+	return raw.IDs == nil && in.Username == "" && in.User == "" && !in.Followed && raw.CollectionID == 0
 }
 
 // textSearchRounds is the most searches one text-search page makes: the handler's TEXT_SEARCH_ROUNDS.
@@ -528,14 +546,26 @@ func listAnswer(in *ListInput, items []any, cursor, origin, path string) *Answer
 }
 
 // tagBlocked is isBlockedTagName(tagname ?? tag, blocked names lowercased): the name, lowercased, is
-// one of the blocked tags' names. An empty name is never blocked. The name is ASCII (ParseList); a
-// blocked name that is not falls back, since Go's lowercasing of it is not always JS's.
+// one of the blocked tags' names. An empty name is never blocked. With Config.ServeTagUnicode the test
+// is JS's own lowercasing (feed.BlockedTags.BlockedNameMatch), any name it does not decide falling
+// back; otherwise the name is ASCII (ParseList), and a blocked name that is not falls back, since Go's
+// lowercasing of it is not always JS's.
 func (d *Deps) tagBlocked(ctx context.Context, tag string) (bool, error) {
 	if tag == "" {
 		return false, nil
 	}
 	if d.Blocked == nil {
 		return false, fallback.New("blocked-tags-unconfigured")
+	}
+	if d.Config.ServeTagUnicode {
+		blocked, decided, err := d.Blocked.BlockedNameMatch(ctx, tag)
+		if err != nil {
+			return false, err
+		}
+		if !decided {
+			return false, fallback.New("v1-models-tag")
+		}
+		return blocked, nil
 	}
 	names, ascii, err := d.Blocked.NamesASCII(ctx)
 	if err != nil {

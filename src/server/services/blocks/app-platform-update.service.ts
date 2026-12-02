@@ -587,7 +587,8 @@ async function commitParent(slug: string, sha: string): Promise<string | null> {
 }
 
 /**
- * The storage hook files `manifest` declares (`storage.collections.<name>.hook.file`), as repo
+ * The storage hook files `manifest` declares (`storage.collections.<name>.hook.file` and
+ * `.readHook.file`), as repo
  * paths. Read from the RAW declaration, valid or not, as the push path's hook pin does.
  */
 async function declaredHookFiles(manifest: unknown): Promise<Set<string>> {

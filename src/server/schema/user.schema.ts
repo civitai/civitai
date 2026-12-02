@@ -455,6 +455,9 @@ export const userSettingsSchema = z.object({
   // stickers the creator owns; the rules are in `shared/utils/sticker-book.ts`.
   hideStickerBook: z.boolean().optional(),
   hidePurchasedStickers: z.boolean().optional(),
+  // Opt-out: no mystery box listings and no box purchases for this user. Boxes already held still
+  // show and open. Read through `mysteryBoxesShownTo` (server) and `useMysteryBoxesShown` (client).
+  hideMysteryBoxes: z.boolean().optional(),
   // Creator Controls defaults: baseline metric-privacy for all of this user's
   // models. Effective only while the user holds a valid Creator Program
   // membership (see server/utils/model-metric-privacy.ts).
@@ -528,6 +531,7 @@ export const setUserSettingsInput = z.object({
   hideDonationGoals: z.boolean().optional(),
   hideStickerBook: z.boolean().optional(),
   hidePurchasedStickers: z.boolean().optional(),
+  hideMysteryBoxes: z.boolean().optional(),
   hideModelBuzz: z.boolean().optional(),
   hideModelDownloads: z.boolean().optional(),
   hideModelGenerations: z.boolean().optional(),

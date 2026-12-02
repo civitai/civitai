@@ -11829,7 +11829,9 @@ async function submitCustomComfyWorkflow(opts: {
     undefined,
     true
   );
-  // Every resource the graph loads must be a Civitai version; their base models decide the cap.
+  // Every resource the graph loads must be a Civitai version; their base models, and any
+  // `ecosystem` field in the graph, decide the cap. @stopgap: app-step-ecosystem-cap (the
+  // `ecosystem` clause)
   const { capOutput } = await checkAppStepResources(stepInput, userId);
 
   const token = await getOrchestratorToken(userId, ctx);

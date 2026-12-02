@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { inertEntries } from '../form';
+import { inertEntries } from '../../../lib/blocklist-form';
 
 describe('inertEntries', () => {
   it('rejects a multi-word Profanity Benign Word entry, which the filter can never match', () => {
