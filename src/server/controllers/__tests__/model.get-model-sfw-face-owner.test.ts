@@ -87,7 +87,10 @@ const SCOPED_KEY = {
 };
 
 const get = (user: object | undefined, features: object, forEditor?: boolean, credential = {}) =>
-  getModelHandler({ input: { id: 1, forEditor }, ctx: { user, features, ...credential } } as never);
+  getModelHandler({
+    input: { id: 1, forEditor },
+    ctx: { user, features, req: { headers: { host: 'example.test' } }, ...credential },
+  } as never);
 
 describe('model.getById .com face', () => {
   it.each([

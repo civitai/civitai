@@ -47,7 +47,7 @@ export default PublicEndpoint(
       const queryResult = await getGenerationData({
         query: queryInput.data,
         user: session?.user,
-        browsingLevel: getRequestBrowsingLevel({ features, user: session?.user }),
+        browsingLevel: getRequestBrowsingLevel({ features, user: session?.user, req }),
         // The media viewer carries the credential, because a token is not a session whatever owner or
         // moderator presents it. Of the request headers it carries only the host, which the domain cap
         // needs: the verified-crawler header is only stripped on proxied paths, and this route's
