@@ -145,6 +145,10 @@ describe('checkNotifications', () => {
 
     await check(site);
 
-    expect(countReviews).toHaveBeenCalledWith({ userId: 7, levels });
+    expect(countReviews).toHaveBeenCalledWith({
+      userId: 7,
+      levels,
+      views: { asOwner: expect.any(Boolean), asModerator: expect.any(Boolean) },
+    });
   });
 });
