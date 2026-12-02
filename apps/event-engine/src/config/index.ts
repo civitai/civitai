@@ -93,6 +93,15 @@ export function secondaryClickhouseConfig(
   };
 }
 
+/**
+ * Whether rows that handlers write to the metric events table themselves (rather than through
+ * the metric batcher) are also handed to the secondary tee. Off unless exactly 'true', and has
+ * no effect while the tee itself is off.
+ */
+export function teeHandlerInsertsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.METRICS_TEE_HANDLER_INSERTS === 'true';
+}
+
 export const config = {
   postgres: {
     connectionString: process.env.DATABASE_URL!,
@@ -108,6 +117,7 @@ export const config = {
     url: process.env.CLICKHOUSE_URL!,
     metricEventsTable: process.env.CLICKHOUSE_METRIC_EVENTS_TABLE ?? 'entityMetricEvents_month',
     secondary: secondaryClickhouseConfig(),
+    teeHandlerInserts: teeHandlerInsertsEnabled(),
   },
   redis: {
     url: process.env.REDIS_URL!,
