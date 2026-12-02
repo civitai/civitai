@@ -33,6 +33,8 @@ class FakeGit {
   commits = new Map<string, Record<string, string>>();
   calls: Array<{ method: string; path: string }> = [];
   exportIgnore = new Set<string>();
+  /** A size the tree reports for a path instead of its real one (a huge file, cheaply). */
+  reportedSize = new Map<string, number>();
   seq = 0;
 
   repo(slug: string, branches: Record<string, string> = {}): FakeRepo {
@@ -83,6 +85,7 @@ class FakeGit {
               path: p,
               type: 'blob',
               sha: blobSha(content),
+              size: this.reportedSize.get(p) ?? Buffer.byteLength(content, 'latin1'),
             }))
           : [];
       return json(200, { tree: entries, truncated: false, total_count: entries.length });
@@ -338,7 +341,7 @@ function expectReadOnlySourceOrg() {
 // ---------------------------------------------------------------------------
 
 describe('publishAppSource', () => {
-  it('the owner publishes: the history is scanned, the head is pinned, the listing links the view', async () => {
+  it('the owner publishes: its files are scanned, the head is pinned, the listing links the view', async () => {
     const repo = liveApp();
     shadow();
     const result = await svc.publishAppSource({ appListingId: LISTING, actor: owner });
@@ -351,7 +354,9 @@ describe('publishAppSource', () => {
     expect(listings.get(LISTING)!.sourceRepoUrl).toBe(LINK);
     // An open revision carries it too, or approving the revision would clear it.
     expect(listings.get('apl_shadow')!.sourceRepoUrl).toBe(LINK);
-    expect(git.archiveReads()).toBe(1);
+    // Both files' raw blobs, the bytes the view serves; never the archive.
+    expect(git.calls.filter((c) => c.path.includes('/git/blobs/'))).toHaveLength(2);
+    expect(git.archiveReads()).toBe(0);
     expectReadOnlySourceOrg();
   });
 
@@ -369,6 +374,35 @@ describe('publishAppSource', () => {
       ])
     );
     expect(kv.size).toBe(0);
+  });
+
+  it('a source the tree reports as too large is refused before any blob is read', async () => {
+    const repo = liveApp();
+    repo.branches.main = git.commit({ 'zeros.bin': 'tiny stand-in' }, repo.branches.main);
+    git.reportedSize.set('zeros.bin', svc.SOURCE_SCAN_LIMITS.maxBytes + 1);
+    const err = await refusal(svc.publishAppSource({ appListingId: LISTING, actor: owner }));
+    expect(err.message).toBe(
+      svc.sourceScanTooLargeMessage(`more than ${svc.SOURCE_SCAN_LIMITS.maxBytes} bytes`)
+    );
+    expect(git.calls.some((c) => c.path.includes('/git/blobs/'))).toBe(false);
+    expect(kv.size).toBe(0);
+  });
+
+  it('a takedown written while the publish waited for the lock still stops it', async () => {
+    liveApp();
+    const key = `app-source-takedown:${LISTING}`;
+    const find = dbMock.dbWrite.keyValue.findUnique.getMockImplementation()!;
+    let takedownReads = 0;
+    dbMock.dbWrite.keyValue.findUnique.mockImplementation(async (a: { where: { key: string } }) => {
+      const row = await find(a);
+      // The moderator's unpublish lands right after the publish's first look.
+      if (a.where.key === key && ++takedownReads === 1)
+        kv.set(key, { byUserId: MOD, at: new Date().toISOString(), reason: null });
+      return row;
+    });
+    const err = await refusal(svc.publishAppSource({ appListingId: LISTING, actor: owner }));
+    expect(err.message).toBe(svc.SOURCE_TAKEN_DOWN_MESSAGE);
+    expect(kv.has(`app-source-publish:${LISTING}`)).toBe(false);
   });
 
   it('a secret behind a NUL byte (a "binary" file) is still found', async () => {
@@ -405,7 +439,7 @@ describe('publishAppSource', () => {
     git.calls = [];
     const again = await svc.publishAppSource({ appListingId: LISTING, actor: owner });
     expect(again.changed).toBe(false);
-    expect(git.archiveReads()).toBe(0);
+    expect(git.calls.some((c) => c.path.includes('/git/blobs/'))).toBe(false);
     expect(listings.get(LISTING)!.sourceRepoUrl).toBe(LINK);
   });
 
@@ -696,7 +730,11 @@ describe('the source view', () => {
       content: '# Pixel garden',
     });
     expect(await read('assets/logo.png')).toMatchObject({ kind: 'binary' });
+    const blobReads = () => git.calls.filter((c) => c.path.includes('/git/blobs/')).length;
+    const before = blobReads();
     expect(await read('big.txt')).toMatchObject({ kind: 'too-large' });
+    // Sized by the tree, so never read.
+    expect(blobReads()).toBe(before);
     const err = await refusal(read('.env'));
     expect(err.message).toBe(view.SOURCE_FILE_NOT_FOUND_MESSAGE);
     expectReadOnlySourceOrg();

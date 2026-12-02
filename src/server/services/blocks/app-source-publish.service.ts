@@ -27,8 +27,10 @@ import {
   readListingSourceRepoUrl,
 } from '~/server/services/blocks/app-listing-source-repo.service';
 import { isMissingTableError } from '~/server/services/blocks/app-access.service';
-import { MAX_BUNDLE_SIZE_BYTES } from '~/server/schema/blocks/publish-request.schema';
-import { SOURCE_MAIN_BRANCH } from '~/server/services/blocks/app-source-repo.plan';
+import {
+  SOURCE_MAIN_BRANCH,
+  SOURCE_MAX_TOTAL_BYTES,
+} from '~/server/services/blocks/app-source-repo.plan';
 import {
   readSourceRepo,
   sourceRepoGoverningBlockId,
@@ -52,15 +54,12 @@ export type SourcePublication = {
   publishedByUserId: number;
 };
 
-/** Bounds on one scan. Past either the publish is refused, never partly scanned. */
+/** Bounds on one scan. Past the size the publish is refused, never partly scanned. */
 export const SOURCE_SCAN_LIMITS = {
-  /**
-   * The commit's archive, and its files unpacked, in bytes: the most a submitted app's bundle may
-   * be, so any app that can be live fits.
-   */
-  maxBytes: MAX_BUNDLE_SIZE_BYTES,
-  /** Files of the commit's tree the archive left out, each then read on its own. */
-  maxSeparateFiles: 200,
+  /** The commit's files, in bytes, as its tree reports them: the most a source repo commit holds. */
+  maxBytes: SOURCE_MAX_TOTAL_BYTES,
+  /** Blobs read at once. */
+  concurrency: 8,
 } as const;
 
 export const NO_SOURCE_REPO_MESSAGE =
@@ -136,74 +135,42 @@ function tooLarge(what: string): TRPCError {
   return new TRPCError({ code: 'PRECONDITION_FAILED', message: sourceScanTooLargeMessage(what) });
 }
 
-/** Read a response body into memory, refusing past `max` bytes. */
-async function readCapped(res: Response, max: number): Promise<Buffer> {
-  const reader = res.body?.getReader();
-  if (!reader) return Buffer.alloc(0);
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > max) {
-      await reader.cancel();
-      throw tooLarge(`more than ${max} bytes`);
-    }
-    chunks.push(value);
-  }
-  return Buffer.concat(chunks);
-}
-
 /**
- * Every file of `civitai-apps-src/<slug>` at commit `sha`, exactly as the source view serves them:
- * the commit's archive in one request, plus, blob by blob, any file of the commit's tree the archive
- * left out (the host honours `export-ignore`, the view does not). Throws PRECONDITION_FAILED past
- * {@link SOURCE_SCAN_LIMITS}.
- */
-async function filesAt(
-  slug: string,
-  sha: string
-): Promise<Array<{ path: string; content: Buffer }>> {
-  const fj = await forgejo();
-  const tree = await fj.listRepoTreeAtRef(slug, sha, FORGEJO_SOURCE_ORG);
-  const archive = await fj.getSourceRepoArchive(slug, sha);
-  const byPath = new Map<string, Buffer>();
-  if (archive) {
-    const { default: JSZip } = await import('jszip');
-    const zip = await JSZip.loadAsync(await readCapped(archive, SOURCE_SCAN_LIMITS.maxBytes));
-    const entries = Object.values(zip.files).filter((e) => !e.dir);
-    // The host puts every file under one top-level folder named for the repo.
-    const roots = new Set(entries.map((e) => e.name.split('/')[0]));
-    const strip = roots.size === 1 && entries.every((e) => e.name.includes('/'));
-    let total = 0;
-    for (const entry of entries) {
-      const content = await entry.async('nodebuffer');
-      total += content.byteLength;
-      if (total > SOURCE_SCAN_LIMITS.maxBytes)
-        throw tooLarge(`more than ${SOURCE_SCAN_LIMITS.maxBytes} bytes`);
-      byPath.set(strip ? entry.name.slice(entry.name.indexOf('/') + 1) : entry.name, content);
-    }
-  }
-  const missing = [...tree.entries()].filter(([path]) => !byPath.has(path));
-  if (missing.length > SOURCE_SCAN_LIMITS.maxSeparateFiles)
-    throw tooLarge(`more than ${SOURCE_SCAN_LIMITS.maxSeparateFiles} files outside its archive`);
-  for (const [path, blob] of missing)
-    byPath.set(path, await fj.getBlobContent(slug, blob, FORGEJO_SOURCE_ORG));
-  // Only the commit's own files: what the view lists is its tree.
-  return [...tree.keys()].map((path) => ({ path, content: byPath.get(path)! }));
-}
-
-/**
- * Scan every file of `civitai-apps-src/<slug>` at `sha` (`scanFiles`): what publishing that commit
- * would make readable.
+ * Scan every file of `civitai-apps-src/<slug>` at `sha` (`scanFiles`): the raw blobs, exactly what
+ * the source view serves. The sizes the tree reports are checked against
+ * {@link SOURCE_SCAN_LIMITS} BEFORE any blob is read, so an oversized source (a tiny push of a
+ * huge zero-filled file included) is refused without being loaded; each blob is scanned as it
+ * arrives and dropped. Throws PRECONDITION_FAILED past the limits.
  */
 export async function scanSourceAt(
   slug: string,
   sha: string
 ): Promise<{ findings: SecretFinding[]; files: number }> {
-  const files = await filesAt(slug, sha);
-  return { findings: await scanFiles(sha, files), files: files.length };
+  const fj = await forgejo();
+  const tree = [...(await fj.listRepoTreeEntriesAtRef(slug, sha, FORGEJO_SOURCE_ORG))];
+  let total = 0;
+  for (const [, entry] of tree) {
+    // A size the host did not report cannot be bounded, so it is refused like an oversized one.
+    total += entry.size ?? Number.POSITIVE_INFINITY;
+    if (total > SOURCE_SCAN_LIMITS.maxBytes)
+      throw tooLarge(`more than ${SOURCE_SCAN_LIMITS.maxBytes} bytes`);
+  }
+  const perFile: SecretFinding[][] = [];
+  let next = 0;
+  const worker = async () => {
+    while (next < tree.length) {
+      const index = next++;
+      const [path, entry] = tree[index];
+      const content = await fj.getBlobContent(slug, entry.sha, FORGEJO_SOURCE_ORG);
+      if (content.byteLength !== entry.size)
+        throw new Error(`blob ${entry.sha} of ${slug} is not the size its tree reported`);
+      perFile[index] = await scanFiles(sha, [{ path, content }]);
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(SOURCE_SCAN_LIMITS.concurrency, tree.length) }, worker)
+  );
+  return { findings: perFile.flat(), files: tree.length };
 }
 
 // ── Who may act, on which app ─────────────────────────────────────────────────────────────────
@@ -328,6 +295,9 @@ export async function publishAppSource(args: {
   const audit = { slug: t.slug, appListingId: t.listingId, actorUserId: args.actor.id };
   const result = await withSourceRepoLock(t.slug, async (): Promise<SourcePublishResult> => {
     const fj = await forgejo();
+    // Again under the lock: a moderator's unpublish that held it may have written one meanwhile.
+    if (await readSourceTakedown(t.listingId, dbWrite))
+      throw new TRPCError({ code: 'PRECONDITION_FAILED', message: SOURCE_TAKEN_DOWN_MESSAGE });
     const head = await fj.getBranchHead(FORGEJO_SOURCE_ORG, t.slug, SOURCE_MAIN_BRANCH);
     if (!head)
       throw new TRPCError({ code: 'PRECONDITION_FAILED', message: SOURCE_PUBLISH_EMPTY_MESSAGE });

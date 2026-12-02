@@ -60,23 +60,32 @@ function isBinary(content: Buffer): boolean {
   return content.subarray(0, 8000).includes(0);
 }
 
-async function publishedTree(slug: string, sha: string): Promise<Record<string, string>> {
+type TreeEntry = { sha: string; size: number | null };
+
+async function publishedTree(slug: string, sha: string): Promise<Record<string, TreeEntry>> {
   return fetchThroughCache(
     `${REDIS_KEYS.BLOCKS.SOURCE_VIEW}:tree:${slug}:${sha}`,
     async () => {
-      const { listRepoTreeAtRef } = await import('~/server/services/blocks/forgejo.service');
-      return Object.fromEntries(await listRepoTreeAtRef(slug, sha, FORGEJO_SOURCE_ORG));
+      const { listRepoTreeEntriesAtRef } = await import('~/server/services/blocks/forgejo.service');
+      return Object.fromEntries(await listRepoTreeEntriesAtRef(slug, sha, FORGEJO_SOURCE_ORG));
     },
     { ttl: CacheTTL.hour }
   );
 }
 
-async function publishedFile(slug: string, path: string, blobSha: string): Promise<SourceViewFile> {
+async function publishedFile(
+  slug: string,
+  path: string,
+  entry: TreeEntry
+): Promise<SourceViewFile> {
+  // Never read a blob the tree says is too large to show (or does not size).
+  if (entry.size === null || entry.size > SOURCE_VIEW_TEXT_MAX_BYTES)
+    return { path, kind: 'too-large', size: entry.size ?? 0 };
   return fetchThroughCache(
-    `${REDIS_KEYS.BLOCKS.SOURCE_VIEW}:blob:${blobSha}`,
+    `${REDIS_KEYS.BLOCKS.SOURCE_VIEW}:blob:${entry.sha}`,
     async (): Promise<SourceViewFile> => {
       const { getBlobContent } = await import('~/server/services/blocks/forgejo.service');
-      const content = await getBlobContent(slug, blobSha, FORGEJO_SOURCE_ORG);
+      const content = await getBlobContent(slug, entry.sha, FORGEJO_SOURCE_ORG);
       const size = content.byteLength;
       if (size > SOURCE_VIEW_TEXT_MAX_BYTES) return { path, kind: 'too-large', size };
       if (isBinary(content)) return { path, kind: 'binary', size };
@@ -100,12 +109,11 @@ export async function getPublishedSourceView(args: {
   const tree = await publishedTree(publication.slug, publication.sha);
   let file: SourceViewFile | null = null;
   if (args.path) {
-    const blobSha = Object.prototype.hasOwnProperty.call(tree, args.path)
+    const entry = Object.prototype.hasOwnProperty.call(tree, args.path)
       ? tree[args.path]
       : undefined;
-    if (!blobSha)
-      throw new TRPCError({ code: 'NOT_FOUND', message: SOURCE_FILE_NOT_FOUND_MESSAGE });
-    file = await publishedFile(publication.slug, args.path, blobSha);
+    if (!entry) throw new TRPCError({ code: 'NOT_FOUND', message: SOURCE_FILE_NOT_FOUND_MESSAGE });
+    file = await publishedFile(publication.slug, args.path, entry);
   }
   return {
     slug: publication.slug,

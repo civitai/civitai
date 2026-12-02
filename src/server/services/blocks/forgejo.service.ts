@@ -679,7 +679,20 @@ export async function listRepoTreeAtRef(
   ref: string,
   org: string = FORGEJO_ORG
 ): Promise<Map<string, string>> {
-  const result = new Map<string, string>();
+  const entries = await listRepoTreeEntriesAtRef(slug, ref, org);
+  return new Map([...entries].map(([path, entry]) => [path, entry.sha]));
+}
+
+/**
+ * {@link listRepoTreeAtRef} with each blob's size as the host reports it (`null` when it reports
+ * none), so a caller can refuse an oversized tree before reading any blob.
+ */
+export async function listRepoTreeEntriesAtRef(
+  slug: string,
+  ref: string,
+  org: string = FORGEJO_ORG
+): Promise<Map<string, { sha: string; size: number | null }>> {
+  const result = new Map<string, { sha: string; size: number | null }>();
   let seen = 0;
   let complete = false;
 
@@ -692,7 +705,7 @@ export async function listRepoTreeAtRef(
     const tree = await unwrap<{
       // Past the end of the tree the API answers with a null/absent list, so
       // this is not guaranteed to be an array.
-      tree?: Array<{ path: string; type: string; sha: string }> | null;
+      tree?: Array<{ path: string; type: string; sha: string; size?: number }> | null;
       truncated?: boolean;
       total_count?: number;
     } | null>(treeRes);
@@ -707,7 +720,11 @@ export async function listRepoTreeAtRef(
 
     const entries = tree.tree ?? [];
     for (const item of entries) {
-      if (item.type === 'blob') result.set(item.path, item.sha);
+      if (item.type === 'blob')
+        result.set(item.path, {
+          sha: item.sha,
+          size: typeof item.size === 'number' ? item.size : null,
+        });
     }
     seen += entries.length;
 
