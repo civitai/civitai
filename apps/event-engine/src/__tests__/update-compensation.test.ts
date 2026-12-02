@@ -72,9 +72,30 @@ const PRE_TEE_INSERT_SQL = `
 
 // Two ModelVersions of one Model plus one of another, ids and values pairwise distinct.
 const SELECT_ROWS = [
-  { entity: 'ModelVersion', entityId: 11, userId: 0, metricType: 'earnedAmount', metricValue: 5, createdAt: DAY },
-  { entity: 'ModelVersion', entityId: 12, userId: 0, metricType: 'earnedAmount', metricValue: 7, createdAt: DAY },
-  { entity: 'ModelVersion', entityId: 13, userId: 0, metricType: 'earnedAmount', metricValue: 40, createdAt: DAY },
+  {
+    entity: 'ModelVersion',
+    entityId: 11,
+    userId: 0,
+    metricType: 'earnedAmount',
+    metricValue: 5,
+    createdAt: DAY,
+  },
+  {
+    entity: 'ModelVersion',
+    entityId: 12,
+    userId: 0,
+    metricType: 'earnedAmount',
+    metricValue: 7,
+    createdAt: DAY,
+  },
+  {
+    entity: 'ModelVersion',
+    entityId: 13,
+    userId: 0,
+    metricType: 'earnedAmount',
+    metricValue: 40,
+    createdAt: DAY,
+  },
 ];
 
 function harness(opts: { tee?: (rows: unknown[]) => void; insertFails?: boolean } = {}) {
@@ -129,6 +150,7 @@ test('without the tee, the primary write is the unchanged INSERT ... SELECT', as
   expect(h.inserts).toHaveLength(1);
   expect(h.inserts[0].rows.map((r) => r.entityType)).toEqual(['Model', 'Model']);
   expect(h.teed).toEqual([]);
+  expect(h.cache[0]).toEqual(SELECT_ROWS);
 });
 
 test('with the tee, the primary and the secondary get the very same rows', async () => {
@@ -152,9 +174,30 @@ test('with the tee, the primary and the secondary get the very same rows', async
 
   const midnight = Date.UTC(2026, 10, 2);
   expect(h.inserts[0].rows).toEqual([
-    { entityType: 'ModelVersion', entityId: 11, userId: 0, metricType: 'earnedAmount', metricValue: 5, createdAt: new Date(midnight) },
-    { entityType: 'ModelVersion', entityId: 12, userId: 0, metricType: 'earnedAmount', metricValue: 7, createdAt: new Date(midnight) },
-    { entityType: 'ModelVersion', entityId: 13, userId: 0, metricType: 'earnedAmount', metricValue: 40, createdAt: new Date(midnight) },
+    {
+      entityType: 'ModelVersion',
+      entityId: 11,
+      userId: 0,
+      metricType: 'earnedAmount',
+      metricValue: 5,
+      createdAt: new Date(midnight),
+    },
+    {
+      entityType: 'ModelVersion',
+      entityId: 12,
+      userId: 0,
+      metricType: 'earnedAmount',
+      metricValue: 7,
+      createdAt: new Date(midnight),
+    },
+    {
+      entityType: 'ModelVersion',
+      entityId: 13,
+      userId: 0,
+      metricType: 'earnedAmount',
+      metricValue: 40,
+      createdAt: new Date(midnight),
+    },
   ]);
   for (const r of h.inserts[0].rows) expect(r).not.toHaveProperty('entity');
 
@@ -166,6 +209,10 @@ test('with the tee, the primary and the secondary get the very same rows', async
   // One timestamp for every Model row of the event.
   expect(models[0].createdAt).toBeInstanceOf(Date);
   expect(models[1].createdAt).toBe(models[0].createdAt);
+
+  // The cache gets the SELECT rows exactly as before teeing existed (still keyed `entity`), not
+  // the mapped rows: a change here would change what the metric cache is incremented with.
+  expect(h.cache[0]).toEqual(SELECT_ROWS);
 });
 
 test('a throwing tee does not fail the handler', async () => {

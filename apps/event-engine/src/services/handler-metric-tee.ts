@@ -18,7 +18,10 @@ export function createHandlerMetricTee(
     try {
       sink.enqueue(rows);
     } catch (err) {
-      logger.error({ err }, 'Secondary metric tee threw on handler rows; primary insert unaffected');
+      logger.error(
+        { err },
+        'Secondary metric tee threw on handler rows; primary insert unaffected'
+      );
     }
   };
 }
