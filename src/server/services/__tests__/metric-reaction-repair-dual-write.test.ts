@@ -16,7 +16,11 @@ const { pgQuery, chQuery, primaryInsert, secondaryInsert, dual } = vi.hoisted(()
   dual: { writerConfigured: false, dualFlagOn: false },
 }));
 
-vi.mock('~/server/db/pgDb', () => ({ pgDbRead: { query: pgQuery } }));
+vi.mock('~/server/db/pgDb', () => ({
+  pgDbRead: { query: pgQuery },
+  pgDbReadLong: {},
+  pgDbWrite: {},
+}));
 vi.mock('~/server/clickhouse/client', () => ({
   clickhouse: { insert: primaryInsert, $query: chQuery },
 }));
