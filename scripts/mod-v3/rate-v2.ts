@@ -36,6 +36,11 @@ const num = (name: string, fallback: number) => {
   return v;
 };
 const TERMINAL = new Set(['succeeded', 'failed', 'expired', 'canceled']);
+/** An error response body for stderr, with every url replaced: urls carry signed media paths. */
+export const redactError = (error: unknown) =>
+  (JSON.stringify(error) ?? String(error))
+    .replace(/https?:\/\/[^\s"'\\]+/g, '<url>')
+    .slice(0, 4000);
 
 /** The workflow for one batch. No `callbacks`: a callback would reach the webhook that writes nsfwAxes. */
 export function workflowBody(items: { imageId: number; mediaUrl: string }[]): WorkflowTemplate {
@@ -155,7 +160,9 @@ async function main() {
       const started = Date.now();
       const submitted = await submitWorkflow({ client, body });
       if (!submitted.data?.id) {
-        console.error(`submit failed: HTTP ${submitted.response?.status}`);
+        console.error(
+          `submit failed: HTTP ${submitted.response?.status} ${redactError(submitted.error)}`
+        );
         process.exitCode = 1;
         return;
       }
@@ -170,7 +177,7 @@ async function main() {
         await new Promise((r) => setTimeout(r, pollMs));
         const read = await getWorkflow({ client, path: { workflowId: wf.id! } });
         if (!read.data) {
-          console.error(`read failed: HTTP ${read.response?.status}`);
+          console.error(`read failed: HTTP ${read.response?.status} ${redactError(read.error)}`);
           process.exitCode = 1;
           return;
         }
