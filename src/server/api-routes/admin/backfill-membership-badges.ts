@@ -2,6 +2,7 @@ import type { NextApiRequest, NextApiResponse } from 'next';
 import { Prisma } from '@prisma/client';
 import { WebhookEndpoint } from '~/server/utils/endpoint-helpers';
 import { dbRead, dbWrite } from '~/server/db/client';
+import { liveDay } from '~/server/services/product-badge.service';
 
 type EligibleUser = {
   userId: number;
@@ -19,6 +20,34 @@ type MembershipCosmetic = {
   availableStart: Date | null;
   availableEnd: Date | null;
 };
+
+/**
+ * The membership cosmetics to backfill: the given ids regardless of date, or else those live on
+ * `now`'s day by date (the rule `isBadgeLive` applies). Covers all payment providers (Stripe,
+ * Paddle, Civitai); each has its own product/cosmetic per tier per month.
+ */
+export function membershipCosmeticsForBackfillSql(cosmeticIds: number[], now: Date) {
+  const { today, tomorrow } = liveDay(now);
+  return Prisma.sql`
+    SELECT DISTINCT
+      c.id,
+      c.name,
+      c."productId",
+      c.type,
+      c."availableStart",
+      c."availableEnd"
+    FROM "Cosmetic" c
+    JOIN "Product" pr ON pr.id = c."productId"
+    WHERE pr.metadata->>'monthlyBuzz' IS NOT NULL
+      AND (c."availableStart" IS NULL OR c."availableStart" < ${tomorrow}::timestamp)
+      ${
+        cosmeticIds.length > 0
+          ? Prisma.sql`AND c.id IN (${Prisma.join(cosmeticIds)})`
+          : Prisma.sql`AND (c."availableEnd" IS NULL OR c."availableEnd" >= ${today}::timestamp)`
+      }
+    ORDER BY c.id DESC
+  `;
+}
 
 /**
  * Backfill membership badges for subscribers who are missing them.
@@ -60,29 +89,9 @@ export default WebhookEndpoint(async function (req: NextApiRequest, res: NextApi
     : [];
   const specificUserId = userId ? parseInt(String(userId), 10) : null;
 
-  // When a specific cosmeticId is provided, look it up regardless of date range.
-  // Otherwise, only find cosmetics that are currently active.
-  // Covers all payment providers (Stripe, Paddle, Civitai) — each provider has
-  // its own product/cosmetic per tier per month.
-  const cosmetics = await dbRead.$queryRaw<MembershipCosmetic[]>`
-    SELECT DISTINCT
-      c.id,
-      c.name,
-      c."productId",
-      c.type,
-      c."availableStart",
-      c."availableEnd"
-    FROM "Cosmetic" c
-    JOIN "Product" pr ON pr.id = c."productId"
-    WHERE pr.metadata->>'monthlyBuzz' IS NOT NULL
-      AND (c."availableStart" IS NULL OR c."availableStart" <= NOW())
-      ${
-        cosmeticIds.length > 0
-          ? Prisma.sql`AND c.id IN (${Prisma.join(cosmeticIds)})`
-          : Prisma.sql`AND (c."availableEnd" IS NULL OR c."availableEnd" >= NOW())`
-      }
-    ORDER BY c.id DESC
-  `;
+  const cosmetics = await dbRead.$queryRaw<MembershipCosmetic[]>(
+    membershipCosmeticsForBackfillSql(cosmeticIds, new Date())
+  );
 
   if (cosmetics.length === 0) {
     return res.status(404).json({

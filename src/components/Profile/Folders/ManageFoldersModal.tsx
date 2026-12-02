@@ -16,8 +16,9 @@ import { DndContext, PointerSensor, closestCenter, useSensor, useSensors } from 
 import { SortableContext, arrayMove, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { IconGripVertical, IconPlus, IconX } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
+import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
-import { SortableItem } from '~/components/ImageUpload/SortableItem';
+import { SortableItem, SortableItemHandle } from '~/components/ImageUpload/SortableItem';
 import type { FolderRowSchema } from '~/server/schema/profile-folders.schema';
 import { profileFolderLimits } from '~/server/schema/profile-folders.schema';
 import { showErrorNotification } from '~/utils/notifications';
@@ -39,7 +40,8 @@ const newRowId = () => `r${Date.now().toString(36)}${Math.random().toString(36).
 export default function ManageFoldersModal({ userId }: ManageFoldersModalProps) {
   const dialog = useDialogContext();
   const utils = trpc.useUtils();
-  const { data, isLoading } = trpc.profileFolders.getAll.useQuery({ userId });
+  const browsingLevel = useBrowsingLevelDebounced();
+  const { data, isLoading } = trpc.profileFolders.getAll.useQuery({ userId, browsingLevel });
   const [entries, setEntries] = useState<Entry[] | null>(null);
   const [newName, setNewName] = useState('');
 
@@ -203,11 +205,16 @@ export default function ManageFoldersModal({ userId }: ManageFoldersModalProps) 
               >
                 <Stack gap={6}>
                   {entries.map((entry) => (
-                    <SortableItem key={entry.key} id={entry.key} cursor="grab">
+                    <SortableItem key={entry.key} id={entry.key} withHandle>
                       {entry.kind === 'row' ? (
                         <Paper radius="md" p={6} className="bg-blue-0 dark:bg-dark-5">
                           <Group gap="xs" wrap="nowrap">
-                            <IconGripVertical size={16} className="shrink-0 text-gray-6" />
+                            <SortableItemHandle
+                              label={`Reorder row ${entry.name}`}
+                              className="-m-1.5 p-1.5"
+                            >
+                              <IconGripVertical size={16} className="text-gray-6" />
+                            </SortableItemHandle>
                             <TextInput
                               className="flex-1"
                               size="xs"
@@ -236,7 +243,12 @@ export default function ManageFoldersModal({ userId }: ManageFoldersModalProps) 
                       ) : (
                         <Paper withBorder radius="md" p="xs">
                           <Group gap="xs" wrap="nowrap">
-                            <IconGripVertical size={16} className="shrink-0 text-gray-6" />
+                            <SortableItemHandle
+                              label={`Reorder ${entry.name}`}
+                              className="-m-1.5 p-1.5"
+                            >
+                              <IconGripVertical size={16} className="text-gray-6" />
+                            </SortableItemHandle>
                             <Text size="sm" fw={600} lineClamp={1} className="min-w-0 flex-1">
                               {entry.name}{' '}
                               <Text span size="xs" c="dimmed" fw={400}>

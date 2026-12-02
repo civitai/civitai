@@ -22,6 +22,7 @@ import {
   getWorkflow,
   invokeBlobArchiveStepTemplate,
   queryWorkflows,
+  refreshBlob,
   submitWorkflow,
   type BlobArchiveEntry,
   type BuzzClientAccount,
@@ -163,6 +164,19 @@ export function consumerBlobUrl(endpoint: string, air: string, workflowId?: stri
   return `${base}/v2/consumer/blobs/${blobId}${
     workflowId ? `?workflowId=${encodeURIComponent(workflowId)}` : ''
   }`;
+}
+
+/** A fresh signed URL for a dataset blob, read outside any run. `consumerBlobUrl` with the run's id
+ *  serves the blocked placeholder for a mature blob when the run's mature content is restricted (a
+ *  non-member's Blue paid for it), so a download would be blurred; this URL serves the blob itself. */
+export async function signedBlobUrl(
+  client: OrchestratorClient,
+  air: string
+): Promise<{ url: string; nsfwLevel?: string }> {
+  const { data, response } = await refreshBlob({ client, path: { blobId: blobIdFromAir(air) } });
+  if (!data?.url)
+    throw new Error(`Dataset image unavailable (${response?.status ?? 'no response'})`);
+  return { url: data.url, nsfwLevel: data.nsfwLevel ?? undefined };
 }
 
 /** The caller's training runs from the orchestrator, newest first, mapped to list rows. */

@@ -164,7 +164,12 @@ export const removeTagVotesHandler = async ({
   ctx: ProtectedContext;
 }) => {
   try {
-    await removeTagVotes({ ...input, userId: ctx.user.id, isModerator: ctx.user.isModerator });
+    await removeTagVotes({
+      ...input,
+      userId: ctx.user.id,
+      isModerator: ctx.user.isModerator,
+      csamReview: !!ctx.features?.csamReports,
+    });
   } catch (error) {
     throw throwDbError(error);
   }

@@ -39,6 +39,7 @@ const { PG, PG13, R, XXX, Blocked } = NsfwLevel;
 function img(url: string, nsfwLevel: number, over: Partial<ListingMediaImage> = {}) {
   return {
     url,
+    type: 'image',
     nsfwLevel,
     ingestion: 'Scanned',
     needsReview: null,
@@ -154,6 +155,7 @@ describe('projectListingMedia', () => {
     expect(projectListingMedia(row, SFW_PUBLIC_MEDIA)).toEqual({
       iconUrl: null,
       coverUrl: 'edge:shot-pg.png@1200',
+      coverVideoUrl: null,
       screenshots: [{ url: 'edge:shot-pg.png@1200', caption: 'three' }],
     });
   });
@@ -167,6 +169,7 @@ describe('projectListingMedia', () => {
       iconUrl: 'edge:icon-r.png@256',
       // The cover is still scanning, so it is not shown even here.
       coverUrl: 'edge:shot-r.png@1200',
+      coverVideoUrl: null,
       screenshots: [
         { url: 'edge:shot-r.png@1200', caption: 'one' },
         { url: 'edge:shot-pg.png@1200', caption: 'three' },
@@ -179,6 +182,7 @@ describe('projectListingMedia', () => {
     expect(projectListingMedia(row, MODERATOR_REVIEW_MEDIA)).toEqual({
       iconUrl: 'edge:icon-r.png@256',
       coverUrl: 'edge:cover-pending.png@1200',
+      coverVideoUrl: null,
       screenshots: [
         { url: 'edge:shot-r.png@1200', caption: 'one' },
         { url: 'edge:shot-pg.png@1200', caption: 'three' },

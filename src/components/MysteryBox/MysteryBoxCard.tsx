@@ -31,7 +31,7 @@ export function MysteryBoxCard({
   const { collected, total } = collectedCount(view);
   const actions = boxActions(view);
   const held = view.heldBoxItemIds.length;
-  const show = (start?: 'buy' | 'open') =>
+  const show = (start?: 'buy' | 'buyBlue' | 'open') =>
     dialogStore.trigger({
       component: MysteryBoxModal,
       props: { source, boxDefinitionId: view.boxDefinitionId, color, start },
@@ -104,13 +104,30 @@ export function MysteryBoxCard({
         ) : (
           actions.canBuy &&
           view.listing && (
-            <BuzzTransactionButton
-              buzzAmount={view.listing.unitAmount}
-              accountTypes={[buzzType]}
-              label="Buy and open"
-              onPerformTransaction={() => show('buy')}
-              data-testid="box-card-buy"
-            />
+            <>
+              <BuzzTransactionButton
+                buzzAmount={view.listing.unitAmount}
+                accountTypes={[buzzType]}
+                label="Buy and open"
+                onPerformTransaction={() => show('buy')}
+                data-testid="box-card-buy"
+              />
+              {view.listing.dailyBlue &&
+                (view.listing.dailyBlue.usedToday ? (
+                  <Button variant="default" disabled data-testid="box-card-blue-used">
+                    Come back tomorrow
+                  </Button>
+                ) : (
+                  <BuzzTransactionButton
+                    buzzAmount={view.listing.unitAmount}
+                    exactAccountTypes={['blue']}
+                    colorType="blue"
+                    label="Buy with Blue (1/day)"
+                    onPerformTransaction={() => show('buyBlue')}
+                    data-testid="box-card-buy-blue"
+                  />
+                ))}
+            </>
           )
         )}
       </Stack>

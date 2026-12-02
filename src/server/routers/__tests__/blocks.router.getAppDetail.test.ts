@@ -103,7 +103,7 @@ function fakeCtx(user: unknown) {
     user,
     apiKeyId: null,
     tokenScope: TokenScope.Full,
-    req: { headers: {} } as never,
+    req: { headers: { host: 'example.test' } } as never,
     res: { setHeader: () => undefined } as never,
     cache: { edgeTTL: 0 },
     features: { appBlocks: !!(user as { isModerator?: boolean })?.isModerator } as never,
@@ -192,7 +192,7 @@ describe('blocks.getAppDetail — anon-capable, dark behind the flag (F-E E2)', 
     // covered in block-registry.page-only-launch.test.ts — here the service is
     // mocked, so we only assert the forwarded arg).
     // NSFW-APP-RED-ONLY: the 3rd arg is redCapable, derived from the request
-    // host. The fake ctx carries no host header → not red-capable → false.
+    // host. The fake ctx's example.test host is not red-capable → false.
     // 🔴 4th arg: the viewer's browsing level — signed out → PG (1), so an R/X app on a
     // mature-capable site returns no details to them.
     expect(mockGetAppDetail).toHaveBeenCalledWith('ab_1', true, false, 1);
@@ -203,7 +203,7 @@ describe('blocks.getAppDetail — anon-capable, dark behind the flag (F-E E2)', 
     const result = await caller.getAppDetail(input);
     expect(result).toEqual(PUBLIC_DETAIL);
     expect(mockGetAppDetail).toHaveBeenCalledTimes(1);
-    // A moderator sees everything → launchOnly=false. redCapable=false (no host).
+    // A moderator sees everything → launchOnly=false. redCapable=false (example.test).
     // …and a signed-in viewer's own level (no mature opt-in in this context → PG|PG13 = 3).
     expect(mockGetAppDetail).toHaveBeenCalledWith('ab_1', false, false, 3);
   });

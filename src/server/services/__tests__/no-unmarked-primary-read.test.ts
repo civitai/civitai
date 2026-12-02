@@ -205,7 +205,7 @@ const BASELINE: Counts = {
   'src/server/services/huggingface-import.service.ts': 9,
   'src/server/services/image-appeal-flag.ts': 1,
   'src/server/services/image-scan-pipeline.ts': 2,
-  'src/server/services/image.service.ts': 8,
+  'src/server/services/image.service.ts': 7,
   'src/server/services/knights/shop.service.ts': 1,
   'src/server/services/membership-cancel.service.ts': 4,
   'src/server/services/membership-extend.service.ts': 3,

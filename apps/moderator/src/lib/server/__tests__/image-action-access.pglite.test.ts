@@ -1412,6 +1412,9 @@ describe('delegated image.moderate', () => {
       -- Read by the kept-for-deleted-owner check after an accept.
       CREATE DOMAIN "ImageIngestionStatus" AS TEXT;
       INSERT INTO "UserRole" ("userId", "role") VALUES (${GRANT_HOLDER}, 'moderator:csam-review');
+      -- moderatorById refuses an id that is not a moderator now.
+      INSERT INTO "User" (id, username, "isModerator") VALUES
+        (${WITHOUT_GRANT.id}, 'mod', true), (${GRANT_HOLDER}, 'csam-mod', true);
     `);
   });
 

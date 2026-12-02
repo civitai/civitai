@@ -27,8 +27,9 @@ type CollectionRow = { id: number; mode: CollectionMode | null; userId: number }
  * untouched, so collections behave as before. A caller that passes no `access` cannot write
  * folders at all: only the collection procedures, which pass it, reach them.
  *
- * Pass `collections` when the caller already holds the rows; a collection's mode never changes
- * after it is created, so a replica row answers this as well as the primary.
+ * Pass `collections` when the caller already holds the rows; whether a collection is a folder never
+ * changes after it is created (`upsertCollection` keeps a folder's mode and refuses to make one), so
+ * a replica row answers this as well as the primary.
  */
 export async function assertFolderWriteAllowed({
   collectionIds,

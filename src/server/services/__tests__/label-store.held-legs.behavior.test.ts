@@ -2,6 +2,11 @@ import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { childBrowsingTagIds, NsfwLevel } from '@civitai/shared';
 import { GRACE_PRIOR_NEEDS_REVIEW_KEY } from '@civitai/shared/account-deletion-grace';
+import {
+  BAN_REASONS_ALWAYS_REMOVING_MEDIA,
+  CSAM_HOLD_POST_UNPUBLISH_REASON,
+  MATURE_UNDERAGE_REASON,
+} from '@civitai/shared/held-url';
 import { bootLabelStore } from './label-store.fixture';
 
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
@@ -35,7 +40,7 @@ beforeEach(async () => {
   await db.pg.exec(`
     TRUNCATE label_store.subject, label_store.change, label_store.record_failure RESTART IDENTITY CASCADE;
     TRUNCATE "Image", "CsamReport", "BlockedImage", "ImageCdnModeratorDelete", "ImageResourceNew",
-      "ModelVersion", "Model", "TagsOnImageDetails" RESTART IDENTITY CASCADE;
+      "ModelVersion", "Model", "TagsOnImageDetails", "Post", "PostText", "User", "TextScanHold" RESTART IDENTITY CASCADE;
   `);
   await db.pg.query(`INSERT INTO "Image" ("id", "userId", "url") VALUES ($1, $2, 'u-501')`, [
     IMAGE,
@@ -331,5 +336,192 @@ describe('the pHash of a held image at another url', () => {
     await otherImage(`(${OTHER}, 12, 'u-601', 88, 'csam', NULL, 'Scanned')`);
 
     expect(await trainable()).toEqual(IN);
+  });
+});
+
+describe('a hold on its post, model or owner', () => {
+  const POST = 31;
+  beforeEach(async () => {
+    await run(`INSERT INTO "Model" ("id") VALUES (5); INSERT INTO "ModelVersion" ("id", "modelId") VALUES (6, 5);
+      INSERT INTO "Post" ("id", "modelVersionId") VALUES (${POST}, 6);
+      INSERT INTO "User" ("id") VALUES (${OWNER});
+      UPDATE "Image" SET "postId" = ${POST} WHERE "id" = ${IMAGE};`);
+  });
+
+  it('a post, model and owner with none holds nothing (the control)', async () => {
+    expect(await trainable()).toEqual(IN);
+  });
+
+  describe('its post removed by a CSAM text hold', () => {
+    it('leaves training, and returns when the post is restored', async () => {
+      await run(
+        `UPDATE "Post" SET "metadata" = '{"unpublishedReason": "${CSAM_HOLD_POST_UNPUBLISH_REASON}"}'`
+      );
+      await expectHeldAtReadTime();
+
+      await run(`UPDATE "Post" SET "metadata" = '{}'`);
+      expect(await trainable()).toEqual(IN);
+    });
+
+    it('holds on a post with no model version too', async () => {
+      await run(`UPDATE "Post" SET "modelVersionId" = NULL,
+        "metadata" = '{"unpublishedReason": "${CSAM_HOLD_POST_UNPUBLISH_REASON}"}'`);
+      await expectHeldAtReadTime();
+    });
+
+    it('a post unpublished for another reason holds nothing (the control)', async () => {
+      await run(`UPDATE "Post" SET "metadata" = '{"unpublishedReason": "other"}'`);
+      expect(await trainable()).toEqual(IN);
+    });
+  });
+
+  describe('its model or version unpublished for a minor reason', () => {
+    it.each([
+      ['Model', MATURE_UNDERAGE_REASON],
+      ['ModelVersion', MATURE_UNDERAGE_REASON],
+      ['Model', 'photo-real-underage'],
+      ['ModelVersion', 'photo-real-underage'],
+    ])('%s %s: leaves training, and returns when republished', async (table, reason) => {
+      await run(`UPDATE "${table}" SET "meta" = '{"unpublishedReason": "${reason}"}'`);
+      await expectHeldAtReadTime();
+
+      await run(`UPDATE "${table}" SET "meta" = NULL`);
+      expect(await trainable()).toEqual(IN);
+    });
+
+    it('a model unpublished for another reason holds nothing (the control)', async () => {
+      await run(`UPDATE "Model" SET "meta" = '{"unpublishedReason": "other"}'`);
+      expect(await trainable()).toEqual(IN);
+    });
+  });
+
+  describe('a pending text-scan hold', () => {
+    const hold = (entityType: string, entityId: number) =>
+      run(`INSERT INTO "TextScanHold" ("entityType", "entityId", "label", "textHash", "text", "reason", "updatedAt")
+           VALUES ('${entityType}', ${entityId}, 'csam', 'h', 't', 'r', now())`);
+
+    it.each([
+      ['on the image', 'Image', IMAGE],
+      ['on its post', 'Post', POST],
+    ])('%s: leaves training, and returns when dismissed', async (_name, entityType, entityId) => {
+      await hold(entityType, entityId);
+      await expectHeldAtReadTime();
+
+      await run(`UPDATE "TextScanHold" SET "status" = 'Dismissed'`);
+      expect(await trainable()).toEqual(IN);
+    });
+
+    it('a hold on another post holds nothing (the control)', async () => {
+      await hold('Post', POST + 1);
+      expect(await trainable()).toEqual(IN);
+    });
+  });
+
+  // A confirmed hold on a draft post, or on a post its owner republished, leaves no unpublish reason to read.
+  describe('a live CSAM hold on its post or model, with no unpublish reason', () => {
+    const hold = (entityType: string, entityId: number, label: string, status: string) =>
+      run(`INSERT INTO "TextScanHold" ("entityType", "entityId", "label", "status", "textHash", "text", "reason", "updatedAt")
+           VALUES ('${entityType}', ${entityId}, '${label}', '${status}', 'h', 't', 'r', now())`);
+
+    it.each([
+      ['TrackLyrics', IMAGE, 'Confirmed'],
+      ['Post', POST, 'Confirmed'],
+      ['Model', 5, 'Pending'],
+      ['Model', 5, 'Confirmed'],
+    ])('%s %s %s: leaves training, and returns when dismissed', async (entityType, id, status) => {
+      await hold(entityType, id, 'csam', status);
+      await expectHeldAtReadTime();
+
+      await run(`UPDATE "TextScanHold" SET "status" = 'Dismissed'`);
+      expect(await trainable()).toEqual(IN);
+    });
+
+    it('a lyrics hold on a song with no post still holds', async () => {
+      await run(`UPDATE "Image" SET "postId" = NULL WHERE "id" = ${IMAGE}`);
+      await hold('TrackLyrics', IMAGE, 'csam', 'Pending');
+      await expectHeldAtReadTime();
+    });
+
+    it('a confirmed post hold whose removal stamp the owner cleared by republishing still holds', async () => {
+      await run(
+        `UPDATE "Post" SET "metadata" = '{"unpublishedReason": "${CSAM_HOLD_POST_UNPUBLISH_REASON}"}'`
+      );
+      await hold('Post', POST, 'csam', 'Confirmed');
+      await run(`UPDATE "Post" SET "metadata" = '{}'`);
+      await expectHeldAtReadTime();
+    });
+
+    it('a hold on another model holds nothing (the control)', async () => {
+      await hold('Model', 6, 'csam', 'Confirmed');
+      expect(await trainable()).toEqual(IN);
+    });
+
+    it('a model hold for another label holds nothing (the control)', async () => {
+      await hold('Model', 5, 'modelRules', 'Pending');
+      expect(await trainable()).toEqual(IN);
+    });
+  });
+
+  describe('a CSAM hold on its post text', () => {
+    const TEXT = 41;
+    const textHold = (label: string, status: string) =>
+      run(`INSERT INTO "PostText" ("id", "postId") VALUES (${TEXT}, ${POST});
+        INSERT INTO "TextScanHold" ("entityType", "entityId", "label", "status", "textHash", "text", "reason", "updatedAt")
+        VALUES ('PostText', ${TEXT}, '${label}', '${status}', 'h', 't', 'r', now())`);
+
+    it.each(['Pending', 'Confirmed'])(
+      '%s: leaves training, and returns when dismissed',
+      async (status) => {
+        await textHold('csam', status);
+        await expectHeldAtReadTime();
+
+        await run(`UPDATE "TextScanHold" SET "status" = 'Dismissed'`);
+        expect(await trainable()).toEqual(IN);
+      }
+    );
+
+    it('a text flagged CSAM-held leaves training', async () => {
+      await run(
+        `INSERT INTO "PostText" ("id", "postId", "csamHeld") VALUES (${TEXT}, ${POST}, true)`
+      );
+      await expectHeldAtReadTime();
+    });
+
+    it('a hold for another label holds nothing (the control)', async () => {
+      await textHold('modelRules', 'Pending');
+      expect(await trainable()).toEqual(IN);
+    });
+  });
+
+  describe('its owner banned for minor safety', () => {
+    const ban = (reasonCode: string | null) =>
+      run(
+        `UPDATE "User" SET "bannedAt" = now(), "meta" = ${
+          reasonCode === null ? 'NULL' : `'{"banDetails": {"reasonCode": "${reasonCode}"}}'`
+        }`
+      );
+
+    it.each(BAN_REASONS_ALWAYS_REMOVING_MEDIA)(
+      '%s: leaves training, and returns when unbanned',
+      async (reasonCode) => {
+        await ban(reasonCode);
+        await expectHeldAtReadTime();
+
+        await run(`UPDATE "User" SET "bannedAt" = NULL`);
+        expect(await trainable()).toEqual(IN);
+      }
+    );
+
+    // Fail-closed on purpose (civitai/civitai#11184): a ban whose reason cannot be read counts as a minor-safety ban.
+    // Do not narrow this to the listed reasons without a new decision.
+    it('a ban with no recorded reason leaves training too', async () => {
+      await ban(null);
+      await expectHeldAtReadTime();
+    });
+
+    it('a ban for another reason holds nothing (the control)', async () => {
+      await ban('Harassment');
+      expect(await trainable()).toEqual(IN);
+    });
   });
 });

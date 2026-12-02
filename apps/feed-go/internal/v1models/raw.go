@@ -56,6 +56,28 @@ type RawInput struct {
 	CoverageNext       bool
 	BrowsingLevel      int
 	Now                time.Time
+	// HiddenBy is `hidden && sessionUser?.id`: the viewer whose Hide engagements the list keeps (0 =
+	// no clause).
+	HiddenBy int
+	// Followed is `followed && sessionUser?.id`; FollowedUserIDs are the users the viewer follows (none:
+	// the `1 = 0` clause, Node's "Return no results").
+	Followed        bool
+	FollowedUserIDs []int
+	// CollectionID is `collectionId` (the favorites list's bookmark collection; 0 = none), read for
+	// CollectionViewerID with getAvailableCollectionItemsFilterForUser's `userId` arm.
+	CollectionID       int
+	CollectionViewerID int
+	// HidePaid, OnSale, CheckpointType, FileFormats, ModelVersionIDs and Availability are the list's
+	// filters of those names (filters.go; "" / nil = none). Availability "" is the default
+	// `!= 'Private'` clause.
+	HidePaid, OnSale bool
+	CheckpointType   string
+	FileFormats      []string
+	ModelVersionIDs  []int
+	Availability     string
+	// hidePrivate is hidePrivateModels, which HidePaid's free-version arm reads (publicOnly); set by
+	// Deps.getModelsRaw.
+	hidePrivate bool
 	// misses: the cache misses computed instead of falling back (Deps.misses).
 	misses missServe
 }
@@ -88,6 +110,10 @@ func orderBy(sort, pAlias string) string {
 		return pAlias + `."imageCount" DESC, ` + pAlias + `."thumbsUpCount" DESC, ` + pAlias + `."modelId"`
 	case SortOldest:
 		return `mm."lastVersionAt" ASC, ` + pAlias + `."modelId"`
+	case SortRecentlyAdded:
+		// :1254, over the CollectionItem join (RawQuery): the item id alone, the table's primary key,
+		// so no two rows tie.
+		return `ci."id" DESC`
 	}
 	// Newest, and any sort without its own branch.
 	return `mm."lastVersionAt" DESC NULLS LAST, ` + pAlias + `."modelId" DESC`
@@ -165,10 +191,19 @@ var (
 
 const int4Max = 2147483647
 
+// paidAccessLiveSQL is paidAccessLiveSql (src/server/services/paid-access-sql.ts).
+const paidAccessLiveSQL = `pa."entityType" = 'ModelVersion'
+      AND (pa."endsAt" IS NULL OR pa."endsAt" > NOW())
+      AND mv.status = 'Published'::"ModelStatus"`
+
 // cursorValues is parseCursor for a string cursor over fields: one value per `|`-separated token,
 // a date (dayjs.utc) for a token with a `-` that is not an integer, else parseInt. Every input Node
 // answers with a 400 falls back, as does a token whose reading JS's Date parser would decide.
 func cursorValues(fields []sortField, cursor string) (map[string]any, error) {
+	if msg := cursorRefusedMessage(fields, cursor); msg != "" {
+		// parseCursor's 400, whatever the rest of the request (malformed.go).
+		return nil, errCursorRefused(fallback.New("v1-models-cursor"), msg)
+	}
 	if isoStrictCursor.MatchString(cursor) {
 		return nil, fallback.New("v1-models-cursor")
 	}
@@ -375,6 +410,19 @@ func RawQuery(in *RawInput) (string, []any, error) {
 	if len(in.Types) > 0 {
 		and = append(and, sqlRaw(`m.type = ANY(ARRAY[`).sub(sqlJoinArgs(in.Types, ",")).raw(`]::"ModelType"[])`))
 	}
+	if in.HiddenBy != 0 {
+		and = append(and, sqlRaw(`EXISTS (
+          SELECT 1 FROM "ModelEngagement" e
+          WHERE e."modelId" = mm."modelId" AND e."userId" = `).arg(in.HiddenBy).raw(` AND e."type" = 'Hide'::"ModelEngagementType")
+        `))
+	}
+	if in.Followed {
+		if len(in.FollowedUserIDs) == 0 {
+			and = append(and, sqlRaw(`1 = 0`))
+		} else {
+			and = append(and, sqlRaw(`mm."userId" IN (`).sub(sqlJoinArgs(in.FollowedUserIDs, ",")).raw(")"))
+		}
+	}
 	switch {
 	case len(in.BaseModels) > 0 && !useBM:
 		and = append(and, sqlRaw(`EXISTS (
@@ -401,6 +449,30 @@ func RawQuery(in *RawInput) (string, []any, error) {
 	if len(in.IDs) > 0 {
 		and = append(and, sqlRaw(`mm."modelId" IN (`).sub(sqlJoinArgs(in.IDs, ",")).raw(")"))
 	}
+	if len(in.ModelVersionIDs) > 0 {
+		and = append(and, sqlRaw(`EXISTS (
+      SELECT 1 FROM "ModelVersion" mv
+      WHERE mv."id" IN (`).sub(sqlJoinArgs(in.ModelVersionIDs, ",")).raw(`)
+        AND mv."modelId" = mm."modelId"
+    )`))
+	}
+	if in.CheckpointType != "" && (len(in.Types) == 0 || containsString(in.Types, "Checkpoint")) {
+		// The other types are written as literals (Prisma.raw), as Node writes them; each is a ModelType
+		// value (ParseList admits no other).
+		typeOr := sqlRaw(`m."checkpointType" = `).arg(in.CheckpointType).raw(`::"CheckpointType"`)
+		var other []string
+		for _, t := range in.Types {
+			if t != "Checkpoint" {
+				other = append(other, `'`+t+`'::"ModelType"`)
+			}
+		}
+		if len(other) > 0 {
+			typeOr = typeOr.raw(` OR m."type" IN (` + strings.Join(other, ",") + `)`)
+		} else {
+			typeOr = typeOr.raw(` OR m."type" != 'Checkpoint'`)
+		}
+		and = append(and, sqlRaw("(").sub(typeOr).raw(")"))
+	}
 	if in.EarlyAccess {
 		and = append(and, sqlRaw(`EXISTS (
         SELECT 1 FROM "PaidAccess" pa
@@ -417,7 +489,48 @@ func RawQuery(in *RawInput) (string, []any, error) {
           AND pamv.status = 'Published'::"ModelStatus" AND pa."timeframeDays" IS NULL
       )`))
 	}
-	and = append(and, sqlRaw(pAlias+`."availability" != 'Private'::"Availability"`))
+	if in.HidePaid {
+		public := ""
+		if in.hidePrivate {
+			public = `AND fv.availability = 'Public'::"Availability"`
+		}
+		and = append(and, sqlRaw(`(NOT EXISTS (
+        SELECT 1 FROM "PaidAccess" pa
+        JOIN "ModelVersion" mv ON mv.id = pa."entityId"
+        WHERE `+paidAccessLiveSQL+`
+          AND mv."modelId" = m.id
+      ) OR EXISTS (
+      SELECT 1 FROM "ModelVersion" fv
+      WHERE fv."modelId" = m.id
+        AND fv.status = 'Published'::"ModelStatus"
+        `+public+`
+        AND NOT EXISTS (
+          SELECT 1 FROM "PaidAccess" pa
+          JOIN "ModelVersion" mv ON mv.id = pa."entityId"
+          WHERE `+paidAccessLiveSQL+`
+            AND mv.id = fv.id
+        )
+    ))`))
+	}
+	if in.OnSale {
+		and = append(and, sqlRaw(`EXISTS (
+        SELECT 1 FROM "ModelVersionSaleItem" si
+        JOIN "ModelVersionSale" s ON s.id = si."saleId"
+        JOIN "ModelVersion" smv ON smv.id = si."modelVersionId"
+        JOIN "PaidAccess" spa ON spa."entityType" = 'ModelVersion' AND spa."entityId" = smv.id
+        WHERE smv."modelId" = m.id
+          AND smv.status = 'Published'::"ModelStatus"
+          AND spa."timeframeDays" IS NULL
+          AND s."userId" = m."userId"
+          AND s."startsAt" <= NOW() AND s."endsAt" > NOW()
+          AND (s."canceledAt" IS NULL OR s."canceledAt" > NOW())
+      )`))
+	}
+	if in.Availability != "" {
+		and = append(and, sqlRaw(pAlias+`."availability" = `).arg(in.Availability).raw(`::"Availability"`))
+	} else {
+		and = append(and, sqlRaw(pAlias+`."availability" != 'Private'::"Availability"`))
+	}
 	if in.SupportsGeneration {
 		// coveredForUserSql for runModelSearch's audience `{ next: nextCoverageEnabled(), member: true }`:
 		// a member reads the one coverage column.
@@ -427,14 +540,53 @@ func RawQuery(in *RawInput) (string, []any, error) {
 		}
 		and = append(and, sqlRaw(`EXISTS (SELECT 1 FROM "GenerationCoverage" gc WHERE gc."modelId" = m."id" AND gc."`+col+`")`))
 	}
+	// collectionJoin is getModelsRaw's (model.service.ts:1211-1215): a Recently Added collection is joined,
+	// so its ORDER BY can read ci."id" (CollectionItem is unique on ("collectionId", "modelId"): the join
+	// multiplies no row); every other sort keeps the EXISTS. No collectionTagId (an unported key).
+	var collectionJoin *sqlFrag
+	if in.CollectionID != 0 && in.Sort == SortRecentlyAdded {
+		collectionJoin = sqlRaw(`JOIN "CollectionItem" ci ON ci."modelId" = mm."modelId"
+        AND ci."collectionId" = `).arg(in.CollectionID).raw(`
+        AND `).sub(collectionItemsFilter(in.CollectionViewerID)).raw(`
+        `)
+	} else if in.CollectionID != 0 {
+		// The `sort !== RecentlyAdded` arm.
+		and = append(and, sqlRaw(`EXISTS (
+        SELECT 1 FROM "CollectionItem" ci
+        WHERE ci."modelId" = mm."modelId"
+        AND ci."collectionId" = `).arg(in.CollectionID).raw(`
+        AND `).sub(collectionItemsFilter(in.CollectionViewerID)).raw(`
+        
+      )`))
+	}
 
 	order := orderBy(in.Sort, pAlias)
 	cc, err := getCursorClauses(order, in.Cursor)
 	if err != nil {
 		return "", nil, err
 	}
+	if collectionJoin != nil && cc.strict != nil && cursorIsDate(order, in.Cursor) {
+		// parseCursor's date branch (a token with a `-` that is not an integer) bound against the int
+		// item id: Postgres refuses it, Node's 500. Not ported.
+		return "", nil, fallback.New("v1-models-cursor")
+	}
 	if !cc.splittable && cc.strict != nil {
 		and = append(and, cc.strict)
+	}
+	if len(in.FileFormats) > 0 {
+		// Interpolated as Node interpolates them (Prisma.raw); each is a constants.modelFileFormats value
+		// (ParseList admits no other).
+		ors := make([]string, len(in.FileFormats))
+		for i, f := range in.FileFormats {
+			ors[i] = `mf."metadata" @> '{"format": "` + f + `"}'`
+		}
+		and = append(and, sqlRaw(`EXISTS (
+      SELECT 1 FROM "ModelFile" mf
+      JOIN "ModelVersion" mv ON mf."modelVersionId" = mv."id" AND mv."modelId" = mm."modelId"
+      WHERE mf."modelVersionId" = mv."id"
+        AND mf."type" = 'Model'
+        AND (`+strings.Join(ors, " OR ")+`)
+    )`))
 	}
 	and = append(and, sqlRaw("("+pAlias+`."nsfwLevel" & `).arg(in.BrowsingLevel).raw(") != 0"))
 
@@ -526,7 +678,11 @@ func RawQuery(in *RawInput) (string, []any, error) {
       ) as "rank",
       mm."userId",
       ` + cursorProp + ` as "cursorId"`)
+	// `${fromClause}\n      ${rangedJoin}\n      ${collectionJoin}`: no ranged join on these shapes.
 	fromAndJoin := (&sqlFrag{}).sub(from).raw("\n      \n      ")
+	if collectionJoin != nil {
+		fromAndJoin = fromAndJoin.sub(collectionJoin)
+	}
 	limit := in.Take
 	if limit == 0 {
 		limit = 100
@@ -552,6 +708,20 @@ func RawQuery(in *RawInput) (string, []any, error) {
 	return text, args, nil
 }
 
+// cursorIsDate reports whether cursorValues reads any of cursor's tokens for sort as a date.
+func cursorIsDate(sort, cursor string) bool {
+	values, err := cursorValues(parseSortString(sort), cursor)
+	if err != nil {
+		return false
+	}
+	for _, v := range values {
+		if _, ok := v.(time.Time); ok {
+			return true
+		}
+	}
+	return false
+}
+
 func uniqueInts(ids []int) []int {
 	seen := make(map[int]bool, len(ids))
 	out := make([]int, 0, len(ids))
@@ -562,4 +732,11 @@ func uniqueInts(ids []int) []int {
 		}
 	}
 	return out
+}
+
+// collectionItemsFilter is getAvailableCollectionItemsFilterForUser's rawAND with no `statuses` and a
+// signed-in `userId` (a single fragment): accepted items, and the user's own items still in review.
+func collectionItemsFilter(userID int) *sqlFrag {
+	return sqlRaw(`(ci."status" = `).arg("ACCEPTED").raw(`::"CollectionItemStatus" OR (ci."status" = `).
+		arg("REVIEW").raw(`::"CollectionItemStatus" AND ci."addedById" = `).arg(userID).raw(`))`)
 }

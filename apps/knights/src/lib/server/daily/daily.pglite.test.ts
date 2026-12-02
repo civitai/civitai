@@ -280,6 +280,44 @@ describe('a judgment on an item that settled while it waited in the buffer', () 
     expect((await dayRow(1, D1)).votes).toBe(1);
   });
 
+  it('is refused while the player is paced, and counts once the limits leave room', async () => {
+    await seedPlayer(pg, 1);
+    await voteOnFreshItem(1, NOON(D1));
+    const itemId = await settledItem(NOON(D1));
+    const paced = (max: number) =>
+      creditLateJudgment(db, {
+        userId: 1,
+        itemId,
+        answer: '4',
+        now: NOON(D1),
+        voteLimits: Promise.resolve([{ windowSeconds: 3600, max }]),
+      });
+
+    expect(await paced(1)).toBe(false);
+    expect(await ledger(itemId)).toEqual([]);
+    expect((await dayRow(1, D1)).votes).toBe(1);
+
+    expect(await paced(2)).toBe(true);
+    expect((await dayRow(1, D1)).votes).toBe(2);
+  });
+
+  it('is not paced for a moderator', async () => {
+    await seedPlayer(pg, 1);
+    await voteOnFreshItem(1, NOON(D1));
+    const itemId = await settledItem(NOON(D1));
+
+    expect(
+      await creditLateJudgment(db, {
+        userId: 1,
+        itemId,
+        answer: '4',
+        now: NOON(D1),
+        isModerator: true,
+        voteLimits: [{ windowSeconds: 3600, max: 1 }],
+      })
+    ).toBe(true);
+  });
+
   it('refuses an image the player already judged, so a paid vote resent after its item settled earns nothing more', async () => {
     await seedPlayer(pg, 1);
     const id = ++imageId;
@@ -397,7 +435,7 @@ describe('streaks and shields', () => {
   it('lets a shield cover one missed day, and spends it', async () => {
     await seedPlayer(pg, 1);
     await completeWatchOn(1, D1);
-    expect((await keeper(1)).shields).toBe(DAILY.maxShields);
+    expect((await keeper(1)).shields).toBe(1);
 
     await completeWatchOn(1, D3);
 
@@ -413,7 +451,7 @@ describe('streaks and shields', () => {
     await completeWatchOn(1, '2026-12-21'); // Monday: Saturday and Sunday missed
 
     expect((await keeper(1)).streak).toBe(1);
-    expect((await keeper(1)).shields).toBe(DAILY.maxShields);
+    expect((await keeper(1)).shields).toBe(1);
 
     await completeWatchOn(1, '2026-12-23'); // Tuesday missed, the week's shield covers it
     expect(await keeper(1)).toMatchObject({ streak: 2, shields: 0 });
@@ -660,9 +698,24 @@ describe('getDailyStatus', () => {
       goldCap: cap,
       capReached: false,
       streak: 0,
-      shields: DAILY.maxShields,
-      maxShields: DAILY.maxShields,
+      shields: 1,
+      maxShields: 1,
     });
+  });
+
+  it("reports the shield cap of the player's rank, with unused shields stacking to it", async () => {
+    await seedPlayer(pg, 1);
+    await pg.query(
+      `INSERT INTO "KnightsPlayer" ("playerId", shields, "shieldWeek") VALUES (1, 1, '2026-12-07')
+       ON CONFLICT ("playerId") DO UPDATE SET shields = 1, "shieldWeek" = '2026-12-07'`
+    );
+    const at = (rank: string) =>
+      getDailyStatus(db, { playerId: 1, rank, level: 1, now: NOON('2026-12-21') });
+
+    expect(await at('Templar')).toMatchObject({ shields: 2, maxShields: 2 });
+    expect(await at('Paladin')).toMatchObject({ shields: 3, maxShields: 3 });
+    expect(await at('Knight')).toMatchObject({ shields: 1, maxShields: 1 });
+    expect(await at('Inquisitor')).toMatchObject({ shields: 0, maxShields: 0 });
   });
 
   it('flags the cap as reached', async () => {
@@ -688,6 +741,21 @@ describe('getDailyStatus', () => {
     expect((await at(D3)).shieldCoversToday).toBe(false); // the shield is already spoken for
   });
 
+  it("says when a shield kept the streak through yesterday, once today's Watch is done", async () => {
+    await seedPlayer(pg, 1);
+    await completeWatchOn(1, D1);
+    const at = (day: string) =>
+      getDailyStatus(db, { playerId: 1, rank: 'Knight', level: 1, now: NOON(day) });
+    expect((await at(D1)).shieldKeptStreak).toBe(false);
+    expect((await at(D3)).shieldKeptStreak).toBe(false); // D2 missed, today's Watch not done yet
+
+    await completeWatchOn(1, D3);
+
+    expect(await at(D3)).toMatchObject({ streak: 2, shieldKeptStreak: true });
+    await completeWatchOn(1, D4);
+    expect((await at(D4)).shieldKeptStreak).toBe(false);
+  });
+
   it('works for a player who has not voted yet', async () => {
     await seedPlayer(pg, 1);
     expect(
@@ -695,7 +763,7 @@ describe('getDailyStatus', () => {
     ).toMatchObject({
       votes: 0,
       streak: 0,
-      shields: DAILY.maxShields,
+      shields: 1,
       watchDone: false,
     });
   });

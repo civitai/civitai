@@ -2255,21 +2255,16 @@ function isRedCapableRequest(ctx: { req?: { headers?: { host?: string } } }): bo
  * approved app in production declares `page.path`, so this gate ADMITS all of
  * them for a non-mod caller.
  *
- * That is currently harmless only because `enforceAppBlocksFlag` is mod-only —
- * the flag, not this function, is what keeps non-mods off the path. Neither
- * this gate nor `BlockRegistry.upsertSubscription` (which applies no slot check
- * at all) stops a `block_user_subscriptions` row being written against a PAGE
- * app, which is stateless by decision (`src/pages/apps/run/[slug]/
- * [[...path]].tsx` — "STATELESS (Decision 2): no `block_user_subscriptions`
- * row, no migration") and has no UI for managing one. So widening
- * `app-blocks-enabled` past moderators would start writing invisible
- * subscription rows for stateless apps unless a slot check is added first.
- *
- * Behaviour is deliberately UNCHANGED here — this is a comment correction plus
- * the test that pins what actually happens (`blocks.router.subscriptions.test.
- * ts`, "non-mod + PAGE app → ADMITTED"). If you intend to close the hole, the
- * fix is a `hasInstallSlot(manifest)` check on the subscription path, not an
- * edit to this doc block.
+ * This gate is therefore NOT what stops a `block_user_subscriptions` row being
+ * written against a PAGE-only app, which is stateless by decision
+ * (`src/pages/apps/run/[slug]/[[...path]].tsx` — "STATELESS (Decision 2): no
+ * `block_user_subscriptions` row, no migration"). That refusal lives in
+ * `BlockRegistry.upsertSubscription`, which rejects (BAD_REQUEST) any app with
+ * no install slot (`hasInstallSlot(manifest)`, the predicate the card and the
+ * detail page use for their Install CTA), for every caller including mods. It
+ * is pinned in `block-registry.subscriptions.write.test.ts`. The router test
+ * "non-mod + PAGE app → ADMITTED" pins only that THIS gate lets the call
+ * through to the service.
  */
 function assertLaunchAppForCaller(
   ctx: { user?: { id: number; isModerator?: boolean } },
@@ -5684,10 +5679,9 @@ export const blocksRouter = router({
       // manifest (declares a page) since the slot isn't an input here.
       // Moderators are grandfathered; a non-mod is rejected for a MODEL-slot
       // app. It does NOT reject a non-mod for a page app — see the 🔴 note on
-      // assertLaunchAppForCaller, and note that nothing below applies a slot
-      // check either, so a page app CAN take a subscription row today. What
-      // keeps non-mods off this path is `enforceAppBlocksFlag` (mod-only), not
-      // this call.
+      // assertLaunchAppForCaller. A page-only app (no install slot) is refused
+      // by `BlockRegistry.upsertSubscription` itself, so no row is written for
+      // a stateless app whoever the caller is.
       assertLaunchAppForCaller(ctx, block.manifest);
       // Manifest-driven settings validation. The 4KB cap from the router-
       // level settingsSchema has already fired; this pass enforces the
@@ -11829,7 +11823,9 @@ async function submitCustomComfyWorkflow(opts: {
     undefined,
     true
   );
-  // Every resource the graph loads must be a Civitai version; their base models decide the cap.
+  // Every resource the graph loads must be a Civitai version; their base models, and any
+  // `ecosystem` field in the graph, decide the cap. @stopgap: app-step-ecosystem-cap (the
+  // `ecosystem` clause)
   const { capOutput } = await checkAppStepResources(stepInput, userId);
 
   const token = await getOrchestratorToken(userId, ctx);

@@ -288,7 +288,13 @@ function checkDecision(decision: Decision, site: Site): string | null {
   const { region, body } = site;
   switch (decision) {
     case 'createImage-strip':
-      if (!/const metadata = stripBlockProvenanceMetadata\(image\.metadata\)/.test(body))
+      // The stripped copy, optionally plus `storedObjectReading` — the measuring persist paths'
+      // server-owned stamp (`storedEtag` / `storedAnimated`), which only that argument writes.
+      if (
+        !/const metadata = (?:withStoredObjectReading\(\s*)?stripBlockProvenanceMetadata\(image\.metadata\)(?:,\s*storedObjectReading\s*\))?;/.test(
+          body
+        )
+      )
         return 'createImage no longer strips image.metadata';
       if (
         // The row's only spread is the client-column helper; `metadata` follows it (after any
@@ -630,6 +636,10 @@ const UPDATE_SITE_LEDGER: Record<string, { decision: UpdateDecision; sites: numb
     decision: 'stored-merge-server-keys',
     sites: 1,
   },
+  'src/server/api-routes/admin/temp/backfill-announcement-cover-blurhash.ts#backfillOne': {
+    decision: 'stored-merge-server-keys',
+    sites: 1,
+  },
   'src/server/api-routes/admin/temp/backfill-block-image-blurhash.ts#backfillOne': {
     decision: 'stored-merge-server-keys',
     sites: 1,
@@ -650,11 +660,7 @@ const UPDATE_SITE_LEDGER: Record<string, { decision: UpdateDecision; sites: numb
     decision: 'raw-server-keys',
     sites: 1,
   },
-  'src/server/services/image.service.ts#setImageNsfwLevelFromKnights': {
-    decision: 'raw-server-keys',
-    sites: 1,
-  },
-  'src/server/services/image.service.ts#writeKnightsConsensusLevel': {
+  'src/server/services/image.service.ts#writeKnightsLevel': {
     decision: 'raw-server-keys',
     sites: 1,
   },

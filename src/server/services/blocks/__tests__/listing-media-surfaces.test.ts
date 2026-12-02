@@ -34,6 +34,7 @@ function img(
 ): ListingMediaImage {
   return {
     url,
+    type: 'image',
     nsfwLevel,
     ingestion: 'Scanned',
     needsReview: null,
