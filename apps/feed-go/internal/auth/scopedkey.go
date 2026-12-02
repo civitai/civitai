@@ -30,5 +30,5 @@ func ScopedKeyOf(err error) (ScopedKey, bool) {
 	if !errors.As(err, &e) {
 		return ScopedKey{}, false
 	}
-	return e.key, false
+	return e.key, true
 }

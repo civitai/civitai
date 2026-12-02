@@ -1,15 +1,62 @@
 package server
 
+// API keys on image.getInfinite that are not a full-scope personal key (FEED_GO_INFINITE_SERVE_CREDENTIAL,
+// default off). The app decides such a key in three steps (src/server/createContext.ts,
+// src/server/trpc.ts, src/server/services/oauth/enforce-token-scope.ts,
+// src/server/auth/full-user-credential.ts):
+//
+//  1. createContext resolves the session with getServerAuthSession({ scope: 'defer' }): the key's user,
+//     with no REST scope applied (REST_SCOPE_ENFORCE is not read on this path). A key that stands for no
+//     session (a banned or memorialized user, the moderation account, a client-credentials or runner
+//     key) records no token scope, so the request reads as signed out with TokenScope.Full.
+//     withModeratorRightsFor then withholds a moderator's rights on any key but a full-scope personal
+//     one (keeping them for the internal system account's apiKey-subject keys).
+//  2. enforceTokenScope, before the input is validated: TokenScope.Full passes; any other scope must
+//     hold the procedure's requiredScope, MediaRead, or the call is refused with a FORBIDDEN, "Your API
+//     key does not have the required scope for this action".
+//  3. getInfiniteImagesHandler reads `ctx.user` (`user?.id`: reactions, hidden, follows, the feed's
+//     viewerId, collection permission, the hydrate's reactions and tag votes) and credentialViews:
+//     neither the owner's nor the moderator's view for such a key (feedViewer, galleryOwnerId,
+//     actsAsModerator, eventViewerOf).
+//
+// resolveBearer has already done step 1 up to the hand-back (`bearer-scoped-key`, which carries the key:
+// auth.ScopedKeyOf); infiniteViewer does steps 2 and 3's split. A moderator's key holding MediaRead stays
+// handed back (`infinite-key-moderator`): the system account's exception is not modelled. An OAuth
+// client's key never reaches this (`bearer-key-uncacheable`): enforceTokenScope also writes the external
+// OAuth scope-usage audit row for it, which this service does not.
+
 import (
 	"context"
 	"net/http"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/auth"
+	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
+	"github.com/civitai/civitai/apps/feed-go/internal/nodeanswer"
 )
 
-// infiniteViewer is image.getInfinite's viewer (FEED_GO_INFINITE_SERVE_CREDENTIAL). Skeleton: the
-// resolver's answer, unchanged.
+// InfiniteKeyScopeMessage is enforceTokenScope's FORBIDDEN message.
+const InfiniteKeyScopeMessage = "Your API key does not have the required scope for this action"
+
+// infiniteViewer is image.getInfinite's viewer: the resolver's answer, and with
+// InfiniteServeCredential on, a `bearer-scoped-key` hand-back decided as the app decides it. keyUser
+// reports a user read with neither the owner's nor the moderator's view (feed.InfiniteRequest.KeyUser).
 func (s *Server) infiniteViewer(ctx context.Context, r *http.Request) (user *auth.SessionUser, keyUser bool, err error) {
 	user, err = s.Resolver.Resolve(ctx, r)
-	return user, false, err
+	if err == nil || !s.InfiniteServeCredential {
+		return user, false, err
+	}
+	k, ok := auth.ScopedKeyOf(err)
+	if !ok || k.User == nil {
+		return user, false, err
+	}
+	// enforceTokenScope: TokenScope.Full passes whatever the key's type; any other scope needs MediaRead.
+	if k.Scope != auth.ScopeFull && k.Scope&auth.ScopeMediaRead != auth.ScopeMediaRead {
+		return nil, false, nodeanswer.Wrap(fallback.New("infinite-key-scope"), nodeanswer.Answer{
+			Kind: nodeanswer.InfiniteKeyScope, Status: http.StatusForbidden, TRPCCode: "FORBIDDEN", TRPCMessage: InfiniteKeyScopeMessage,
+		})
+	}
+	if k.User.IsModerator {
+		return nil, false, fallback.New("infinite-key-moderator")
+	}
+	return k.User, true, nil
 }
