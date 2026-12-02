@@ -182,6 +182,20 @@ type Config struct {
 	// sorted `Recently Added` is answered with getModelsRaw's CollectionItem join, ordered and paged by the
 	// item id (RawQuery), instead of handed back (`v1-models-own-list-favorites-recently-added`).
 	ServeOwnListRecent bool
+	// ServeFilters is FEED_GO_V1_MODELS_SERVE_FILTERS: a list request with `hidePaid`, `onSale`,
+	// `checkpointType`, `fileFormats` (repeated), `modelVersionIds` or `rating` is computed as
+	// getModelsRaw computes it (filters.go) instead of falling back (`v1-models-<key>`) on a public
+	// request; a shadow sample always computes them (Deps.ParseList).
+	ServeFilters bool
+	// ServeAvailability is FEED_GO_V1_MODELS_SERVE_AVAILABILITY: a list request with `availability` is
+	// computed (the clause in place of `!= 'Private'`), and a Private listing that is not the viewer's
+	// own is answered with getModelsRaw's 401 (nodeanswer.V1ModelsAvailabilityPrivate), instead of
+	// falling back (`v1-models-availability`); a shadow sample always computes it.
+	ServeAvailability bool
+	// ServeUser is FEED_GO_V1_MODELS_SERVE_USER: a list request with `user` is computed (the
+	// user lookup of `username || user`, its 404 as the username's) instead of falling back
+	// (`v1-models-user`); a shadow sample always computes it.
+	ServeUser bool
 }
 
 // listPorts are the list filters Config turns on for a public request (Deps.ParseList; a shadow sample
@@ -189,6 +203,7 @@ type Config struct {
 func (c Config) listPorts() ListPorts {
 	p := c.answerPorts()
 	p.AllowCommercialUse, p.PaidAccess, p.SupportsGeneration = c.ServeAllowCommercialUse, c.ServePaidAccess, c.ServeSupportsGeneration
+	p.Filters, p.Availability, p.User = c.ServeFilters, c.ServeAvailability, c.ServeUser
 	return p
 }
 
@@ -426,6 +441,7 @@ func (d *Deps) getModelsWithVersions(ctx context.Context, in withVersionsInput) 
 // filtered as getModelsRaw filters them), creator and paid-access gate. statementRows is how many
 // rows the statement returned (the lookahead row included), before the transform dropped any.
 func (d *Deps) getModelsRaw(ctx context.Context, in *RawInput, hidePrivate bool) ([]*rawItem, string, int, error) {
+	in.hidePrivate = hidePrivate
 	text, args, err := RawQuery(in)
 	if err != nil {
 		return nil, "", 0, err
@@ -465,7 +481,7 @@ func (d *Deps) getModelsRaw(ctx context.Context, in *RawInput, hidePrivate bool)
 		users    map[int]hydrate.BasicUser
 		pictures map[int]superjson.Object
 		data     map[int]*modelData
-		gated    map[int]bool
+		gated    map[int][]int
 	)
 	g := d.group(ctx)
 	g.Go(func(ctx context.Context) (err error) { users, pictures, err = d.Sources.Users(ctx, userIDs); return })
@@ -510,6 +526,12 @@ func (d *Deps) getModelsRaw(ctx context.Context, in *RawInput, hidePrivate bool)
 					continue
 				}
 			}
+			if in.HidePaid {
+				// Hide Paid: the card shows only the model's versions behind no live gate.
+				if id, _ := intOf(getVal(nv, "id")); containsInt(gated[r.ID], id) {
+					continue
+				}
+			}
 			versions = append(versions, nv)
 		}
 		allBaseModels := []any{}
@@ -525,6 +547,15 @@ func (d *Deps) getModelsRaw(ctx context.Context, in *RawInput, hidePrivate bool)
 			kept := versions[:0:0]
 			for _, v := range versions {
 				if bm, _ := getVal(v, "baseModel").(string); containsString(in.BaseModels, bm) {
+					kept = append(kept, v)
+				}
+			}
+			versions = kept
+		}
+		if len(in.ModelVersionIDs) > 0 {
+			kept := versions[:0:0]
+			for _, v := range versions {
+				if id, _ := intOf(getVal(v, "id")); containsInt(in.ModelVersionIDs, id) {
 					kept = append(kept, v)
 				}
 			}
@@ -551,7 +582,8 @@ func (d *Deps) getModelsRaw(ctx context.Context, in *RawInput, hidePrivate bool)
 			c.hidden = true
 		}
 		items = append(items, &rawItem{
-			row: r, versions: versions, allBaseModels: allBaseModels, tags: md.tags, gated: gated[r.ID], creator: c,
+			// Under Hide Paid the model-level chip is never set (the card shows free versions only).
+			row: r, versions: versions, allBaseModels: allBaseModels, tags: md.tags, gated: !in.HidePaid && gated[r.ID] != nil, creator: c,
 			sfwFace: showSfwFace,
 		})
 	}

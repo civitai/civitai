@@ -271,6 +271,11 @@ type V1Models struct {
 	// (`v1-models-username-miss`). It reads the primary the miss computation opens, so it needs
 	// FEED_GO_COMPUTE_MISSES and a FEED_GO_CACHE_WRITEBACK that opens the primary (ValidateUsernameMiss).
 	ServeUsernameMiss bool
+	// ServeFilters, ServeAvailability and ServeUser are FEED_GO_V1_MODELS_SERVE_FILTERS (`hidePaid`,
+	// `onSale`, `checkpointType`, `fileFormats`, `modelVersionIds`, `rating`), _SERVE_AVAILABILITY and
+	// _SERVE_USER (default off each): the list filters computed as getModelsRaw computes them instead of
+	// handed back (`v1-models-<key>`). They read nothing a list request does not already read.
+	ServeFilters, ServeAvailability, ServeUser bool
 }
 
 // LoadV1Models reads the V1Models settings from the environment.
@@ -338,6 +343,10 @@ func LoadV1Models() V1Models {
 		AnswerQuery:             boolEnv("FEED_GO_V1_MODELS_ANSWER_QUERY", false),
 		ServeQueryCursor:        boolEnv("FEED_GO_V1_MODELS_SERVE_QUERY_CURSOR", false),
 		ServeUsernameMiss:       boolEnv("FEED_GO_V1_MODELS_SERVE_USERNAME_MISS", false),
+		// The list filters served behind their own switches.
+		ServeFilters:      boolEnv("FEED_GO_V1_MODELS_SERVE_FILTERS", false),
+		ServeAvailability: boolEnv("FEED_GO_V1_MODELS_SERVE_AVAILABILITY", false),
+		ServeUser:         boolEnv("FEED_GO_V1_MODELS_SERVE_USER", false),
 
 		PrototypeKeysFallBack: boolEnv("FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK", false),
 	}

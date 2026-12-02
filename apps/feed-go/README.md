@@ -231,7 +231,10 @@ collection the app would create first is handed back `v1-models-own-list-favorit
 fallback reason). `FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT` (default off; needs
 `FEED_GO_V1_MODELS_SERVE_OWN_LIST` and `FEED_GO_V1_MODELS_ANSWER_SORT_RECENTLY_ADDED`) also answers a
 favorites list sorted Recently Added (the CollectionItem join, ordered and paged by the item id) instead
-of handing it back `v1-models-own-list-favorites-recently-added`. On `GET /api/v1/images`,
+of handing it back `v1-models-own-list-favorites-recently-added`. `FEED_GO_V1_MODELS_SERVE_FILTERS`,
+`_SERVE_AVAILABILITY` and `_SERVE_USER` (default off) compute the list's `hidePaid`, `onSale`,
+`checkpointType`, `fileFormats`, `modelVersionIds`, `rating`, `availability` and `user` filters as the app
+computes them instead of handing them back (DESIGN.md §16.3). On `GET /api/v1/images`,
 `FEED_GO_V1_IMAGES_SERVE_BEARER` answers an Authorization key, and `FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN`
 (default off; needs `FEED_GO_V1_IMAGES_SERVE_BEARER` and `FEED_GO_BEARER_AUTH`) a `?token=` sent with
 no Authorization header: a principal-cache hit is decided as the same key in the header, a provider
