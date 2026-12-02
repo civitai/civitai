@@ -228,6 +228,11 @@ type Server struct {
 	// a POST with no body computed as a GET (PublicEndpoint has no method gate), and OPTIONS without
 	// an Origin or an Authorization answered with the CORS preflight's 200.
 	V1ModelsIDServeMethods bool
+	// V1ModelsIDServeOtherMethods is FEED_GO_V1_MODELS_ID_SERVE_OTHER_METHODS (default off; with
+	// V1ModelsIDServeMethods): `/api/v1/models/{id}` to a bodyless PUT, PATCH or DELETE is computed as a
+	// GET, as PublicEndpoint (no method gate) answers it (civitai.com 2026-12-01: each the GET's 200).
+	// Off, each is the `method` fallback.
+	V1ModelsIDServeOtherMethods bool
 	// V1ImagesServeMethods is FEED_GO_V1_IMAGES_SERVE_METHODS: the same on `/api/v1/images` (no
 	// block-scope middleware, so every OPTIONS is the preflight's 200).
 	V1ImagesServeMethods bool

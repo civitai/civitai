@@ -946,6 +946,8 @@ func run(log *slog.Logger) error {
 	if mc.ServeOrigin {
 		blockOrigins = v1models.NewBlockOrigins(v1models.BlockOriginsConfig{
 			AllowedOrigins: mc.BlockAllowedOrigins, AppsDomain: mc.AppsDomain, PreviewDomain: mc.PreviewDomain,
+			// FEED_GO_V1_MODELS_ID_ORIGIN_HOSTS: canonical IPv4 and comma hosts decided as WHATWG does.
+			Hosts: mc.OriginHosts,
 		}, v1models.ReadOauthClientOrigins(pool), nil)
 		blockOrigins.Log = log
 		if n := blockOrigins.EnvUnknown(); n > 0 {
@@ -1131,20 +1133,22 @@ func run(log *slog.Logger) error {
 		AsPostsHydrateEmptyRetry: cfg.AsPostsFeedHydrateRetry,
 
 		// The fixed answers (each default off): a request-decided Node answer written here.
-		V1ModelsAnswerMethod:       cfg.V1ModelsAnswerMethod,
-		V1ModelsIDServeMethods:     cfg.V1ModelsIDServeMethods,
-		V1ImagesServeMethods:       cfg.V1ImagesServeMethods,
-		V1ImagesServeOtherMethods:  cfg.V1ImagesServeOtherMethods,
-		V1ImagesServeCrawlers:      cfg.V1ImagesServeCrawlers,
-		V1ModelsAnswerAuthOnly:     cfg.V1ModelsAnswerAuthOnly,
-		V1ModelsAnswerPageLimit:    cfg.V1ModelsAnswerPageLimit,
-		V1ImagesAnswerPageLimit:    cfg.V1ImagesAnswerPageLimit,
-		V1ImagesAnswerFeedRefused:  cfg.V1ImagesAnswerFeedRefused,
-		V1ImagesAnswerCursor:       cfg.V1ImagesAnswerCursor,
-		V1ImagesServeUsernameMiss:  cfg.V1ImagesServeUsernameMiss,
-		TRPCAnswerOrigin:           cfg.TRPCAnswerOrigin,
-		TRPCAnswerMalformed:        cfg.TRPCAnswerMalformed,
-		InfiniteServeInputEnvelope: cfg.InfiniteServeInputEnvelope,
+		V1ModelsAnswerMethod:   cfg.V1ModelsAnswerMethod,
+		V1ModelsIDServeMethods: cfg.V1ModelsIDServeMethods,
+		// FEED_GO_V1_MODELS_ID_SERVE_OTHER_METHODS: a bodyless PUT, PATCH or DELETE computed as a GET.
+		V1ModelsIDServeOtherMethods: mc.IDServeOtherMethods,
+		V1ImagesServeMethods:        cfg.V1ImagesServeMethods,
+		V1ImagesServeOtherMethods:   cfg.V1ImagesServeOtherMethods,
+		V1ImagesServeCrawlers:       cfg.V1ImagesServeCrawlers,
+		V1ModelsAnswerAuthOnly:      cfg.V1ModelsAnswerAuthOnly,
+		V1ModelsAnswerPageLimit:     cfg.V1ModelsAnswerPageLimit,
+		V1ImagesAnswerPageLimit:     cfg.V1ImagesAnswerPageLimit,
+		V1ImagesAnswerFeedRefused:   cfg.V1ImagesAnswerFeedRefused,
+		V1ImagesAnswerCursor:        cfg.V1ImagesAnswerCursor,
+		V1ImagesServeUsernameMiss:   cfg.V1ImagesServeUsernameMiss,
+		TRPCAnswerOrigin:            cfg.TRPCAnswerOrigin,
+		TRPCAnswerMalformed:         cfg.TRPCAnswerMalformed,
+		InfiniteServeInputEnvelope:  cfg.InfiniteServeInputEnvelope,
 
 		// The Go-first probes get as many slots as the comparisons, in their own queue.
 		ProbeQueue:     make(chan struct{}, max(cfg.ShadowWorkers, 1)),
