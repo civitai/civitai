@@ -600,6 +600,17 @@ describe('getMysteryBoxesForEvent', () => {
     expect(view.heldBoxItemIds).toEqual(['501']);
   });
 
+  // "Show Mystery Boxes" off hides what is on sale, never what the viewer bought.
+  it('for a viewer who hid boxes, shows only the boxes they hold, not for sale', async () => {
+    expect(await read({ listingsShown: false })).toEqual([]);
+
+    world.items.push(held(501n));
+    const [view] = await read({ listingsShown: false });
+    expect(view.listing).toBeNull();
+    expect(view.packListing).toBeNull();
+    expect(view.heldBoxItemIds).toEqual(['501']);
+  });
+
   it('shows nothing when the event is closed to the viewer or their team cannot be read', async () => {
     world.items.push(held(501n));
     mocks.boxViewer.mockResolvedValue(null);

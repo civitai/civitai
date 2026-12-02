@@ -66,6 +66,10 @@ const (
 	// V1ImagesCursor: the 400 `/api/v1/images` answers a cursor that is neither the feed's own nor an
 	// offset in range (runImageSearch's assertFeedOffsetCursor). FEED_GO_V1_IMAGES_ANSWER_CURSOR.
 	V1ImagesCursor Kind = "v1-images-cursor"
+	// V1ImagesUserNotFound: the 404 `/api/v1/images` answers on the legacy path for a `username` neither
+	// the replica nor the primary has a user for (getAllImagesUncaptured), as handleEndpointError writes
+	// it. Not decided by the request alone (both databases are read). FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS.
+	V1ImagesUserNotFound Kind = "v1-images-user-not-found"
 	// TRPCOrigin: the 401 a public tRPC procedure answers a request from an origin the app does not
 	// accept (isAcceptableOrigin). FEED_GO_TRPC_ANSWER_ORIGIN.
 	TRPCOrigin Kind = "trpc-origin"
@@ -193,6 +197,9 @@ type Answer struct {
 	TRPCMessage string
 	// RetryAfter is the Retry-After header the answer carries ("" = none): SearchRateLimited's.
 	RetryAfter string
+	// Ports names the switches whose port this answer took, for their answered count (fixed strings,
+	// safe as metric labels; nil = none counted): `/api/v1/images`' input ports (feed.V1InputPorts).
+	Ports []string
 }
 
 // Error is a fallback (Fallback) whose Node answer is Answer.

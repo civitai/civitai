@@ -630,6 +630,10 @@ const UPDATE_SITE_LEDGER: Record<string, { decision: UpdateDecision; sites: numb
     decision: 'stored-merge-server-keys',
     sites: 1,
   },
+  'src/server/api-routes/admin/temp/backfill-announcement-cover-blurhash.ts#backfillOne': {
+    decision: 'stored-merge-server-keys',
+    sites: 1,
+  },
   'src/server/api-routes/admin/temp/backfill-block-image-blurhash.ts#backfillOne': {
     decision: 'stored-merge-server-keys',
     sites: 1,

@@ -6,7 +6,7 @@ import { IconGripVertical } from '@tabler/icons-react';
 import { isEqual } from 'lodash-es';
 import { useEffect, useState } from 'react';
 
-import { SortableItem } from '~/components/ImageUpload/SortableItem';
+import { SortableItem, SortableItemHandle } from '~/components/ImageUpload/SortableItem';
 import type { ModelGetVersions } from '~/types/router';
 import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
@@ -17,10 +17,7 @@ export function ReorderVersionsModal({ modelId, opened, onClose }: Props) {
 
   const [versions, setVersions] = useState<ModelGetVersions>([]);
 
-  const { data, isLoading } = trpc.model.getVersions.useQuery(
-    { id: modelId },
-    { enabled: opened }
-  );
+  const { data, isLoading } = trpc.model.getVersions.useQuery({ id: modelId }, { enabled: opened });
   // v5: query onSuccess removed — sync local state when versions load.
   useEffect(() => {
     if (data) setVersions(data);
@@ -102,10 +99,12 @@ export function ReorderVersionsModal({ modelId, opened, onClose }: Props) {
           <SortableContext items={versions.map((v) => v.id)} strategy={verticalListSortingStrategy}>
             <Stack>
               {versions.map((version) => (
-                <SortableItem key={version.id} id={version.id}>
+                <SortableItem key={version.id} id={version.id} withHandle>
                   <Card withBorder>
                     <Group align="start">
-                      <IconGripVertical />
+                      <SortableItemHandle label={`Reorder ${version.name}`} className="-m-1 p-1">
+                        <IconGripVertical />
+                      </SortableItemHandle>
                       <Text size="md" lineClamp={2}>
                         {version.name}
                       </Text>
