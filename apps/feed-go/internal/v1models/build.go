@@ -178,6 +178,10 @@ type Config struct {
 	// (`v1-models-signed-in-own-username`). A non-ASCII viewer username is compared as JS lowercases it
 	// (ownUsername).
 	ServeOwnUsername bool
+	// ServeOwnListRecent is FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT: a `favorites` list (ListRequest.OwnList)
+	// sorted `Recently Added` is answered with getModelsRaw's CollectionItem join, ordered and paged by the
+	// item id (RawQuery), instead of handed back (`v1-models-own-list-favorites-recently-added`).
+	ServeOwnListRecent bool
 }
 
 // listPorts are the list filters Config turns on for a public request (Deps.ParseList; a shadow sample

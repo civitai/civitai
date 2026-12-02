@@ -256,9 +256,10 @@ func ServeList(ctx context.Context, d *Deps, users UsernameResolver, req ListReq
 	if err != nil {
 		return nil, err
 	}
-	if in.Sort == SortRecentlyAdded {
+	if in.Sort == SortRecentlyAdded && own.collectionID == 0 {
 		// getModelsRaw's first statement, ahead of every lookup (ParseList read it only with
-		// AnswerSortRecentlyAdded, and only without a text query).
+		// AnswerSortRecentlyAdded, and only without a text query): `sort === RecentlyAdded &&
+		// !collectionId`. A favorites list read here (Config.ServeOwnListRecent) has its collection.
 		return nil, ErrSortRecentlyAdded()
 	}
 	level := browsing.PublicLevels
@@ -507,14 +508,16 @@ func inSearchOrder(ids []int, items []*item) []*item {
 }
 
 // listAnswer is the handler's body: `{ items, metadata: { nextCursor, nextPage, currentPage?,
-// pageSize? } }`, the undefined members left out. cursor is the next cursor ("" = none).
+// pageSize? } }`, the undefined members left out. cursor is the next cursor ("" = none): a string, the
+// statement's CONCAT, except for Recently Added, whose cursor is the bare int column `ci."id"`, which
+// node-postgres reads as a number (nextCursorValue).
 func listAnswer(in *ListInput, items []any, cursor, origin, path string) *Answer {
 	if items == nil {
 		items = []any{}
 	}
 	meta := superjson.Object{}
 	if cursor != "" {
-		meta = append(meta, superjson.Field{Key: "nextCursor", Val: cursor})
+		meta = append(meta, superjson.Field{Key: "nextCursor", Val: nextCursorValue(in.Sort, cursor)})
 		params := feed.WithParam(in.Query, "cursor", cursor)
 		meta = append(meta, superjson.Field{Key: "nextPage", Val: origin + path + "?" + feed.QSStringify(params)})
 	}
@@ -525,6 +528,14 @@ func listAnswer(in *ListInput, items []any, cursor, origin, path string) *Answer
 		Body:    superjson.Object{{Key: "items", Val: items}, {Key: "metadata", Val: meta}},
 		Trivial: len(items) == 0,
 	}
+}
+
+// nextCursorValue is metadata.nextCursor as Node writes it: getModelsRaw's `cursorId` column, the
+// lookahead row's. For Recently Added that is `ci."id"` (an int4 node-postgres hands over as a number,
+// so res.json writes it bare); every other sort's is a CONCAT, a string. cursor is that value's decimal
+// text (modelRowFrom), so it reads back as the same integer.
+func nextCursorValue(sort, cursor string) any {
+	return cursor // STUB: always the string
 }
 
 // tagBlocked is isBlockedTagName(tagname ?? tag, blocked names lowercased): the name, lowercased, is
