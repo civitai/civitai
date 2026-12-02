@@ -4,8 +4,10 @@
 -- sync requires "publishedAt", so these models are missing from the semantic index, though they
 -- are public and the Meilisearch index holds them.
 --
--- Private models and versions are left alone on purpose: privateModelFromTraining leaves
--- "publishedAt" NULL, and going public stamps it, dating them from then.
+-- Private models are left alone on purpose: privateModelFromTraining leaves the model's
+-- "publishedAt" NULL, and publishPrivateModel stamps it when it publishes the versions, dating
+-- the model from then. Private versions are skipped for the same reason: a date written here
+-- would survive their go-public.
 --
 -- Dates:
 --   Model:        earliest Published version's "publishedAt", else earliest version "createdAt",
