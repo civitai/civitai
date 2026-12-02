@@ -159,7 +159,6 @@ test('with the tee, the primary and the secondary get the very same rows', async
 
   await handler.process(h.ctx as never);
 
-  // One SELECT, no INSERT ... SELECT.
   expect(h.queries).toHaveLength(1);
   expect(h.queries[0]).not.toContain('INSERT');
 

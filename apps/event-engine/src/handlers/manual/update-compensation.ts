@@ -93,14 +93,12 @@ export const updateCompensation = createManualHandler<FetchCompensationData>({
       logger.info(`Fetching compensation data for cache update`);
       compensation = await ch.query<CacheUpdate>(metricEventQuery);
     } else {
-      // Teeing: SELECT once, then write the SAME row objects to the primary and the secondary.
       logger.info(`Fetching compensation metrics for date ${data.date}`);
       const selected = await ch.query<CompensationRow>(metricEventQuery);
       const rows = selected.map(toMetricEventRow);
       logger.info(`Inserting compensation metrics for date ${data.date}`);
       await ch.insert(config.clickhouse.metricEventsTable, rows);
       teeQuietly(teeMetricRows, rows);
-      // The cache gets the SELECT's rows, exactly as on the non-teeing path.
       compensation = selected as unknown as CacheUpdate[];
     }
     logger.info(`Compensation data fetched: ${compensation.length} records`);
@@ -126,8 +124,7 @@ export const updateCompensation = createManualHandler<FetchCompensationData>({
       modelEarnings[modelId] += comp.metricValue;
     }
 
-    // Insert Model earnings. When teeing, one timestamp is taken once and shared by every row,
-    // and the secondary gets these exact objects, so both sides carry the same createdAt.
+    // Insert Model earnings. Taken once so the primary and the secondary carry the same createdAt.
     const teeCreatedAt = teeMetricRows ? new Date() : undefined;
     const modelEarningsEntries = Object.entries(modelEarnings).map(([modelId, metricValue]) => ({
       entityType: 'Model',
