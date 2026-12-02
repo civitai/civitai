@@ -476,7 +476,9 @@ export function DumbModelFiltersDropdown({
         <Divider label="License" className="text-sm font-bold" mb={4} />
         <Chip.Group
           value={commercialUseFilterOf(mergedFilters.allowCommercialUse) ?? 'any'}
-          onChange={(value) => patchPending({ allowCommercialUse: commercialUsesOf(value) })}
+          onChange={(value) =>
+            patchPending({ allowCommercialUse: commercialUsesOf(value as string) })
+          }
         >
           <Group gap={8} mb={4}>
             <FilterChip value="any">
