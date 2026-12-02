@@ -7526,6 +7526,7 @@ export function revertRestrictedReviewUnhides(
   input: Parameters<typeof revertRestrictedReviewLifts>[1],
   { actorId, csamReview }: { actorId: number; csamReview: boolean }
 ) {
+  // primary: each level is compared with the logged one right before it is overwritten.
   return revertRestrictedReviewLifts(kyselyWrite, input, (id, nsfwLevel) =>
     updateImageNsfwLevel({
       id,

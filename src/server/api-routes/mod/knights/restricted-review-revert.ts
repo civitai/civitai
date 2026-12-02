@@ -34,7 +34,6 @@ export default defineModeratorEndpoint('knights.restrictedReviewRevert', {
     'Each image is re-rated to `details.from` as a moderator rating, one at a time: it is then moderator-locked, so Knights never reviews it again, and gets its own `setNsfwLevel` activity row. A refusal (a blocked image) is listed in `skipped` with its message and does not stop the rest.',
   ],
   async handler(input, ctx) {
-    // primary: revertRestrictedReviewLifts compares each level with the logged one before re-rating.
     const result = await revertRestrictedReviewUnhides(input, {
       actorId: ctx.actor.id,
       csamReview: !!getFeatureFlags({ user: ctx.actor, req: ctx.req }).csamReports,
