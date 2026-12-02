@@ -115,6 +115,24 @@ type V1Models struct {
 	// may be the webhook token, included) is handed back under its own `v1-images-query-token-*` reason. Needs FEED_GO_V1_IMAGES_SERVE_BEARER, the header path it reuses
 	// (and through it FEED_GO_BEARER_AUTH and FEED_GO_SERVE_V1_IMAGES) (Validate).
 	ImagesServeQueryToken bool
+	// ImagesServeKeyNone is FEED_GO_V1_IMAGES_SERVE_KEY_NONE (default off): the PUBLIC `/api/v1/images`
+	// route reads an Authorization header with no token part as resolveSession does, as no API
+	// credential (the cookies decide the session), instead of handing it back (`v1-images-key-none`).
+	// Needs FEED_GO_V1_IMAGES_SERVE_BEARER (Validate).
+	ImagesServeKeyNone bool
+	// ImagesServeKeyScope is FEED_GO_V1_IMAGES_SERVE_KEY_SCOPE (default off): the PUBLIC
+	// `/api/v1/images` route decides an API key holding neither MediaRead nor AIServicesRead as
+	// applySessionScope does under the app's REST_SCOPE_ENFORCE (RestScopeEnforce: signed out under
+	// `enforce`, the key's user with neither view otherwise) instead of handing it back
+	// (`v1-images-key-scope`). Needs FEED_GO_V1_IMAGES_SERVE_BEARER and REST_SCOPE_ENFORCE set
+	// (Validate).
+	ImagesServeKeyScope bool
+	// ImagesServeOAuthKey is FEED_GO_V1_IMAGES_SERVE_OAUTH_KEY (default off): the PUBLIC
+	// `/api/v1/images` route reads an API key the app never caches (an OAuth client's key, an `Access`
+	// token) from the primary, as the app reads it on every request, and decides it as any key that is
+	// not a full-scope personal key, instead of handing it back (`bearer-key-uncacheable`). Needs
+	// FEED_GO_V1_IMAGES_SERVE_BEARER (Validate) and FEED_GO_BEARER_KEY_MISS_FILL (ValidateImagesOAuthKey).
+	ImagesServeOAuthKey bool
 	// AnswerUnknownKey is FEED_GO_V1_ANSWER_UNKNOWN_KEY (default off): on the PUBLIC `/api/v1/images`,
 	// `/api/v1/models` and `/api/v1/models/[id]` routes, an API key the primary has no ApiKey row for
 	// (FEED_GO_BEARER_KEY_MISS_FILL's read found none) is answered signed out with the credentialed
@@ -282,6 +300,11 @@ func LoadV1Models() V1Models {
 		ImagesServeSession: boolEnv("FEED_GO_V1_IMAGES_SERVE_SESSION", false),
 		// The images route's `?token=` API keys (no Authorization header).
 		ImagesServeQueryToken: boolEnv("FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN", false),
+		// The images route's Authorization header with no token part, keys short of its scope, and
+		// keys the app never caches.
+		ImagesServeKeyNone:  boolEnv("FEED_GO_V1_IMAGES_SERVE_KEY_NONE", false),
+		ImagesServeKeyScope: boolEnv("FEED_GO_V1_IMAGES_SERVE_KEY_SCOPE", false),
+		ImagesServeOAuthKey: boolEnv("FEED_GO_V1_IMAGES_SERVE_OAUTH_KEY", false),
 		// API keys with no ApiKey row, answered signed out on the three public v1 routes.
 		AnswerUnknownKey:  boolEnv("FEED_GO_V1_ANSWER_UNKNOWN_KEY", false),
 		ParityImages:      boolEnv("FEED_GO_SERVE_PARITY_V1_IMAGES", false),
@@ -411,6 +434,21 @@ func (c V1Models) Validate(bearerAuth bool) error {
 	if c.ImagesServeQueryToken && !c.ImagesServeBearer {
 		return errors.New("FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN is on without FEED_GO_V1_IMAGES_SERVE_BEARER: a ?token= API key is decided on the public images route's key path, which that switch turns on")
 	}
+	for _, sw := range []struct {
+		on   bool
+		name string
+	}{
+		{c.ImagesServeKeyNone, "FEED_GO_V1_IMAGES_SERVE_KEY_NONE"},
+		{c.ImagesServeKeyScope, "FEED_GO_V1_IMAGES_SERVE_KEY_SCOPE"},
+		{c.ImagesServeOAuthKey, "FEED_GO_V1_IMAGES_SERVE_OAUTH_KEY"},
+	} {
+		if sw.on && !c.ImagesServeBearer {
+			return errors.New(sw.name + " is on without FEED_GO_V1_IMAGES_SERVE_BEARER: GET /api/v1/images decides an API credential only with that switch, so it would decide none")
+		}
+	}
+	if c.ImagesServeKeyScope && !c.RestScopeEnforceSet {
+		return errors.New("FEED_GO_V1_IMAGES_SERVE_KEY_SCOPE is on without REST_SCOPE_ENFORCE: a key short of the images route's scope is answered as the app's REST_SCOPE_ENFORCE decides it, so set it as the app's pods have it")
+	}
 	if c.ImagesServeSession && !c.ServeImages {
 		return errors.New("FEED_GO_V1_IMAGES_SERVE_SESSION is on without FEED_GO_SERVE_V1_IMAGES: the public images route computes nothing, so it would answer no session")
 	}
@@ -449,6 +487,17 @@ func RestScopeEnforcement(v string) string {
 		return v
 	}
 	return "off"
+}
+
+// ValidateImagesOAuthKey refuses FEED_GO_V1_IMAGES_SERVE_OAUTH_KEY unless the principal-cache miss
+// fill is wired (missFill: FEED_GO_BEARER_KEY_MISS_FILL on, outside eval mode and a frozen clock): an
+// OAuth key is never cached, so without that primary read every one would still be handed back as a
+// miss, and the setting would claim what it cannot do.
+func (c V1Models) ValidateImagesOAuthKey(missFill bool) error {
+	if c.ImagesServeOAuthKey && !missFill {
+		return errors.New("FEED_GO_V1_IMAGES_SERVE_OAUTH_KEY is on without FEED_GO_BEARER_KEY_MISS_FILL: an OAuth key is never in the principal cache, so its ApiKey row is read from the primary by the miss fill that switch turns on (never in eval mode)")
+	}
+	return nil
 }
 
 // ValidateOwnList refuses FEED_GO_V1_MODELS_SERVE_OWN_LIST without FEED_GO_V1_MODELS_SERVE_SIGNED_IN

@@ -62,6 +62,8 @@ whose ids the replica hydrates none of is the `feed-hydrate-empty` fallback unle
 `FEED_GO_AS_POSTS_FEED_HYDRATE_RETRY=true` (default off): then the same replica is read once more after
 a 150 ms pause, and a second empty read is the empty page with the feed's cursor Node answers after its
 own rescue read (`feed_go_feed_hydrate_retry_total`: `rescued`, `still_empty`, `error`). With
+`FEED_GO_V1_IMAGES_SERVE_CRAWLERS=true` (default off) `GET /api/v1/images` makes the decision described
+next, where it changes only the private Cache-Control (DESIGN.md §6.2). With
 `FEED_GO_SERVE_CRAWLERS=true` (default off) the three tRPC feed routes decide a crawler user agent's
 verified-crawler header as the app does (the user agent, the client address, the crawlers' published
 ranges) and compute a verified crawler's answer, instead of handing it to the app
@@ -85,11 +87,19 @@ each behind its own default-off switch (`FEED_GO_V1_MODELS_ANSWER_METHOD`,
 `FEED_GO_V1_MODELS_ID_SERVE_METHODS`, `FEED_GO_V1_IMAGES_SERVE_METHODS`,
 `FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY`, `FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT`,
 `FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT`, `FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED`,
+`FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS` (a bodyless PUT, PATCH or DELETE as a GET), the images route's
+schema 400s per kind of issue (`FEED_GO_V1_IMAGES_ANSWER_INPUT_NUMBER`, `_INPUT_USERNAME`,
+`_INPUT_PERIOD`, `_INPUT_TYPE`, `_INPUT_IDS`, `_TAGS`, and `_DATE_CURSOR` for a cursor in the Date
+spelling; `feed_go_v1_images_input_port_total`),
 `FEED_GO_TRPC_ANSWER_ORIGIN`, and image.getInfinite's 400 to a GET with no input,
 `FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE`; outcome `fixed_answer`; DESIGN.md §6.3), and the tRPC routes'
 answer to a request the app certainly refuses, `FEED_GO_TRPC_ANSWER_MALFORMED` (the app's status and
 code, this service's message; a malformed envelope 400, as the app, but for a primitive `json`, which the
 app answers 500 (measured); DESIGN.md §6.3.1).
+`FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS` (default off; needs the primary open) reads a
+`GET /api/v1/images` `username` the replica misses on the primary, as Node reads dbWrite next: a user
+there is the creator scope, none is the feed path's empty page and the legacy path's 404 `User not
+found`, instead of the `v1-username-miss` hand-back (DESIGN.md §6.3; `feed_go_v1_images_username_miss_total`).
 
 Every answer on the public routes carries `X-Feed-Go-Served`: `go` when this service computed it
 (or answered the error itself), `node` when it was proxied to the Node app, including the proxy's own 502. The browser's shadow compare (`src/utils/faro/shadowCompare.ts`) reads it, so a proxied answer,
@@ -227,6 +237,14 @@ or service token is answered signed out, a miss is filled from the primary as th
 this service does not hold), a failed read and every other shape are handed back under a
 `v1-images-query-token-*` reason
 (DESIGN.md §13.8.1; `feed_go_v1_images_query_token_total` counts the classes).
+Three more images key ports, each default off and needing `FEED_GO_V1_IMAGES_SERVE_BEARER`:
+`FEED_GO_V1_IMAGES_SERVE_KEY_NONE` reads an Authorization header with no token part as no credential
+(the cookies decide, as Node's `resolveSession`), `FEED_GO_V1_IMAGES_SERVE_KEY_SCOPE` (needs
+`REST_SCOPE_ENFORCE` mirrored from the app) answers a key short of MediaRead and AIServicesRead as
+`applySessionScope` does (signed out under `enforce`, the key's user with neither view otherwise), and
+`FEED_GO_V1_IMAGES_SERVE_OAUTH_KEY` (needs `FEED_GO_BEARER_KEY_MISS_FILL`) reads a key the app never
+caches from the primary and decides it as any non-full key (DESIGN.md §13.8.1, "Key ports";
+`feed_go_v1_images_key_port_total`).
 `FEED_GO_V1_ANSWER_UNKNOWN_KEY` (default off; needs `FEED_GO_BEARER_AUTH`, and acts only with
 `FEED_GO_BEARER_KEY_MISS_FILL`) answers an API key the primary has no ApiKey row for on all three v1
 routes as Node does, with the signed-out body and the credentialed headers, instead of handing it back

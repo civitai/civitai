@@ -716,7 +716,9 @@ describe('git-push webhook — no-trust-on-push gate', () => {
     expect(res._status).toBe(400);
     expect(res._body).toEqual({
       error: 'Storage hook refused',
-      storageHookErrors: [{ collection: 'cards', file: 'hooks/cards.js', reason: 'not_in_cohort' }],
+      storageHookErrors: [
+        { collection: 'cards', file: 'hooks/cards.js', kind: 'write', reason: 'not_in_cohort' },
+      ],
     });
     expect(mockSetCommitStatus).toHaveBeenCalledWith(
       expect.objectContaining({ state: 'failure', context: 'civitai/manifest-validation' })
@@ -758,7 +760,9 @@ describe('git-push webhook — no-trust-on-push gate', () => {
     expect(res._status).toBe(400);
     expect(res._body).toEqual({
       error: 'Storage hook refused',
-      storageHookErrors: [{ collection: 'cards', file: 'hooks/cards.js', reason: 'not_in_cohort' }],
+      storageHookErrors: [
+        { collection: 'cards', file: 'hooks/cards.js', kind: 'write', reason: 'not_in_cohort' },
+      ],
     });
     expect(mockPubReqCreate).not.toHaveBeenCalled();
   });

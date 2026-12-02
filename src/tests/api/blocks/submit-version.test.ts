@@ -421,6 +421,7 @@ describe('POST /api/blocks/submit-version', () => {
     const problems = [
       {
         collection: 'cards',
+        kind: 'write' as const,
         file: 'hooks/cards.js',
         reason: 'sha_mismatch' as const,
         expected: 'a'.repeat(64),

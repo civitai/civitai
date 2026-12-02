@@ -147,9 +147,9 @@ import { isSharedDocLevelsOn } from '~/server/services/apps/doc-levels';
 import {
   APP_DATA_URN,
   APP_SEARCH_URN,
+  BLOCK_TOKEN_EXCHANGE_URN,
   buildEntitiesPerRead,
-  parseAppDataUrl,
-  parseAppSearchUrl,
+  entityOptionsFromEnv,
   servedSchemas,
 } from '~/server/registry-adapter/entities';
 import {
@@ -192,15 +192,14 @@ function main() {
   const port = positiveNumber('REGISTRY_ADAPTER_PORT', 7130);
   const grpcPort = positiveNumber('REGISTRY_ADAPTER_GRPC_PORT', 7131);
   const pollMs = positiveNumber('REGISTRY_ADAPTER_POLL_SECONDS', 60) * 1000;
-  const baseUrl = (process.env.NEXT_PUBLIC_BASE_URL || 'https://civitai.com').replace(/\/$/, '');
   const onError = (err: unknown) => console.error('registry-adapter:', err);
-  const appSearchUrl = parseAppSearchUrl(process.env.REGISTRY_ADAPTER_APP_SEARCH_URL);
+  const entityOptions = entityOptionsFromEnv(process.env);
+  const { appSearchUrl, appDataUrl, blockTokenExchangeUrl } = entityOptions;
   console.log(
     appSearchUrl
       ? `registry-adapter: service ${APP_SEARCH_URN} at ${appSearchUrl}`
       : 'registry-adapter: app search not published (REGISTRY_ADAPTER_APP_SEARCH_URL unset)'
   );
-  const appDataUrl = parseAppDataUrl(process.env.REGISTRY_ADAPTER_APP_DATA_URL);
   console.log(
     appDataUrl
       ? `registry-adapter: service ${APP_DATA_URN} at ${appDataUrl}`
@@ -208,6 +207,13 @@ function main() {
   );
   const resourceUrl = process.env.REGISTRY_ADAPTER_RESOURCE_URL;
   const issuer = process.env.AUTH_JWT_ISSUER;
+  // An unusable issuer skips the entity instead of refusing to start (unlike the *_URL vars); unset
+  // publishes nothing even though the verifier defaults the issuer.
+  console.log(
+    blockTokenExchangeUrl
+      ? `registry-adapter: service ${BLOCK_TOKEN_EXCHANGE_URN} at ${blockTokenExchangeUrl}`
+      : 'registry-adapter: block token exchange not published (AUTH_JWT_ISSUER unset or not an https: URL)'
+  );
   const resource: ResourceConfig | undefined =
     resourceUrl && issuer
       ? { resource: resourceUrl, issuers: [issuer.replace(/\/+$/, '')] }
@@ -325,9 +331,7 @@ function main() {
     namespace: REGISTRY_NAMESPACE,
     serves: served,
     read: buildEntitiesPerRead(readApps, {
-      baseUrl,
-      appSearchUrl,
-      appDataUrl,
+      ...entityOptions,
       listings,
       onSkip: (reason) => console.warn('registry-adapter:', reason),
     }),

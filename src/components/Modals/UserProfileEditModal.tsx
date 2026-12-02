@@ -13,6 +13,7 @@ import {
   Input,
   Loader,
   Paper,
+  Slider,
   Stack,
   Switch,
   Text,
@@ -41,7 +42,7 @@ import remarkGfm from 'remark-gfm';
 import { CardColorPicker } from '~/components/Profile/CardColorPicker';
 import { SidebarColorPicker } from '~/components/Profile/SidebarColorPicker';
 import { CREATOR_STUDIO_URL } from '~/shared/constants/creator-studio.constants';
-import { profileAboutMaxLength } from '~/server/schema/user-profile.schema';
+import { pageThemeOrNull, profileReactionsOpacityMin } from '~/server/schema/user-profile.schema';
 import type { ProfilePageTheme } from '~/server/schema/user-profile.schema';
 import type {
   ProfileSectionSchema,
@@ -1299,7 +1300,44 @@ function PageCustomizationFields() {
         background={background as { hash?: string | null } | null}
         onChange={(next) => form.setValue('pageTheme', next, { shouldDirty: true })}
       />
+      <ReactionsOpacityField />
     </Stack>
+  );
+}
+
+/** The reaction boxes under the images in the profile's feeds, see-through over the page background. */
+function ReactionsOpacityField() {
+  const form = useFormContext<FormDataSchema>();
+  const pageTheme = form.watch('pageTheme');
+  const opacity = pageTheme?.reactions?.opacity ?? 100;
+  return (
+    <div>
+      <Group justify="space-between" mb={4}>
+        <Text size="sm">Reactions box opacity</Text>
+        <Text size="sm" c="dimmed">
+          {opacity}%
+        </Text>
+      </Group>
+      <Slider
+        min={profileReactionsOpacityMin}
+        max={100}
+        step={5}
+        value={opacity}
+        onChange={(next) => {
+          const { reactions: _reactions, ...rest } = pageTheme ?? {};
+          // Fully opaque is the default, so it is stored as nothing.
+          const theme: ProfilePageTheme =
+            next < 100 ? { ...rest, reactions: { opacity: next } } : rest;
+          form.setValue('pageTheme', pageThemeOrNull(theme), { shouldDirty: true });
+        }}
+        marks={[{ value: profileReactionsOpacityMin }, { value: 70 }, { value: 100 }]}
+        label={null}
+        aria-label="Reactions box opacity"
+      />
+      <Text size="xs" c="dimmed" mt={4}>
+        The box with the reactions under each image on your Images and Videos tabs.
+      </Text>
+    </div>
   );
 }
 
@@ -1323,9 +1361,7 @@ function SidebarColorField() {
       onChange={(color) => {
         const { sidebar: _sidebar, ...rest } = pageTheme ?? {};
         const next: ProfilePageTheme = color ? { ...rest, sidebar: { color } } : rest;
-        form.setValue('pageTheme', next.dark || next.light || next.sidebar ? next : null, {
-          shouldDirty: true,
-        });
+        form.setValue('pageTheme', pageThemeOrNull(next), { shouldDirty: true });
       }}
     />
   );
