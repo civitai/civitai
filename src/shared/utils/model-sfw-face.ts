@@ -205,8 +205,8 @@ export type ModelFaceAudience =
 /**
  * Which title and description a host serves a model with. On .com a mature model never shows its
  * .red text: it shows its .com pair only while that pair lists it there, else a neutral name. On
- * .red a viewer with no mature levels (anyone signed out included) gets the .com pair, or the
- * neutral name when there is none, while a link preview of a mature model shows its .red pair. A
+ * .red a viewer with no mature levels (anyone signed out included) gets a mature model's .com pair,
+ * or the neutral name when it has none or the re-check took it off .com, while a link preview of a mature model shows its .red pair. A
  * link preview is otherwise drawn as for a signed-out viewer. The owner's or a moderator's editor
  * read keeps the stored .red pair on either host.
  */
@@ -225,11 +225,11 @@ export function servedModelFace(
   const showSfwFace = audience.kind === 'linkPreview' || audience.showSfwFace;
   const viewer = audience.kind === 'viewer';
   if (!model.nsfw) return showSfwFace && model.sfwName != null ? 'face' : 'own';
+  const removed = !!(model.meta as { comFaceRemoved?: unknown } | null)?.comFaceRemoved;
   if (site === 'red') {
     if (!viewer || !showSfwFace) return 'own';
-    return model.sfwName != null ? 'face' : 'neutral';
+    return model.sfwName != null && !removed ? 'face' : 'neutral';
   }
-  const removed = !!(model.meta as { comFaceRemoved?: unknown } | null)?.comFaceRemoved;
   return showSfwFace && !removed && hasCompleteSfwFace(model) ? 'face' : 'neutral';
 }
 
@@ -250,7 +250,7 @@ export function servedModelText(
   return { name: model.name, description: model.description ?? null };
 }
 
-/** A file name that keeps only the extension, e.g. `LoRA.safetensors` or `LoRA VAE.safetensors`. */
+/** e.g. `LoRA.safetensors`, or `LoRA VAE.safetensors` for a non-Model file type. */
 export function neutralFileName(
   fileName: string,
   fileType: string | null | undefined,
@@ -262,15 +262,21 @@ export function neutralFileName(
 }
 
 /**
- * The versions a neutral face serves: no stored text that names the model. Versions are read
- * newest first, so the oldest is `V1`. Linked components point at other models too, whose own face
- * is unknown here, so every one is named neutrally.
+ * Numbers versions in display order (the last shown is `V1`), drops trigger words and training
+ * prompt text, and names files and linked components by type. The version description is
+ * cleared by the caller. Linked components point at other models whose face is unknown here, so
+ * every one is renamed.
  */
 export function neutralVersionText<
   V extends {
     name: string;
     trainedWords?: string[] | null;
-    files: { name: string; type?: string | null }[];
+    trainingDetails?: {
+      samplePrompts?: string[];
+      negativePrompt?: string;
+      continueFromEpoch?: { sourceVersionName?: string };
+    } | null;
+    files: { name: string; type?: string | null; overrideName?: string | null }[];
     linkedComponents?: {
       modelName?: string | null;
       versionName?: string | null;
@@ -284,9 +290,21 @@ export function neutralVersionText<
       ...version,
       name: `V${versions.length - i}`,
       trainedWords: [],
+      trainingDetails: version.trainingDetails
+        ? {
+            ...version.trainingDetails,
+            samplePrompts: [],
+            negativePrompt: undefined,
+            continueFromEpoch: version.trainingDetails.continueFromEpoch && {
+              ...version.trainingDetails.continueFromEpoch,
+              sourceVersionName: undefined,
+            },
+          }
+        : version.trainingDetails,
       files: version.files.map((file) => ({
         ...file,
         name: neutralFileName(file.name, file.type, typeName),
+        overrideName: null,
       })),
       linkedComponents: version.linkedComponents?.map((component) => ({
         ...component,

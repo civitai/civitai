@@ -635,8 +635,9 @@ export const getModelHandler = async ({
       ...resolveModelFace(model, withSfwFace),
       ...servedModelText(model, servedFace, getDisplayName(model.type)),
       servedFace,
-      // Only meta text: a viewer whose own face differs must not get the preview pair's raw HTML.
-      linkPreview: previewFace === servedFace ? null : linkPreviewText(model, previewFace),
+      // Only meta text, and only signed out: a signed-in viewer's page and shares carry their own face.
+      linkPreview:
+        ctx.user || previewFace === servedFace ? null : linkPreviewText(model, previewFace),
       hasSfwFace: hasCompleteSfwFace(model),
       sfwName: isOwner ? model.sfwName : null,
       sfwDescription: isOwner ? model.sfwDescription : null,

@@ -190,8 +190,9 @@ describe('model.getById .com face', () => {
 /**
  * The model page's title and description by host (docs/features/model-com-face.md). On .com a
  * mature model shows only its .com pair while that pair lists it there, else a neutral name, never
- * the .red text. On .red a viewer with no mature levels (signed out included) gets the .com pair,
- * or the neutral name when there is none, while the page's link-preview tags keep the .red pair.
+ * the .red text. On .red a viewer with no mature levels (signed out included) gets a mature model's
+ * .com pair, or the neutral name when it has none. Only a signed-out page keeps the .red pair in its
+ * link-preview tags.
  */
 
 const RED_TITLE = 'Red title';
@@ -250,7 +251,6 @@ describe('model.getById face by host, signed out', () => {
   it.each([
     ['without a .com cover', matureNoCover],
     ['with a .com cover', matureListed],
-    ['taken off .com by the re-check', matureRemoved],
   ])(
     'civitai.red shows a mature model %s its .com pair, and its .red pair to link previews',
     async (_, model) => {
@@ -274,12 +274,32 @@ describe('model.getById face by host, signed out', () => {
     expect(JSON.stringify(shown)).not.toContain('<b>word</b>');
   });
 
-  it('civitai.red gives a signed-in viewer with mature content off the .com pair', async () => {
+  it('civitai.red gives a signed-in viewer with mature content off the .com pair, with no .red preview', async () => {
     const sfwViewer = { ...stranger, showNsfw: false, browsingLevel: 1 };
     const shown = await getByHost(matureListed, 'civitai.red', RED, sfwViewer);
     expect(shown.name).toBe(COM_TITLE);
     expect(shown.description).toBe('<p>Com description</p>');
-    expect(shown.linkPreview?.name).toBe(RED_TITLE);
+    expect(shown.linkPreview).toBeNull();
+    expect(JSON.stringify(shown)).not.toContain(RED_TITLE);
+  });
+
+  it.each([
+    ['signed out', undefined],
+    ['signed in with mature content off', { ...stranger, showNsfw: false, browsingLevel: 1 }],
+  ])(
+    'civitai.red names a mature model the re-check took off .com neutrally to a viewer %s',
+    async (_, user) => {
+      const shown = await getByHost(matureRemoved, 'civitai.red', RED, user);
+      expect(shown.name).toBe(NEUTRAL);
+      expect(shown.description).toBeNull();
+      expect(shown.servedFace).toBe('neutral');
+    }
+  );
+
+  it('civitai.red shows a mature model the re-check took off .com its .red pair to a viewer browsing mature content', async () => {
+    const shown = await getByHost(matureRemoved, 'civitai.red', RED, matureViewer);
+    expect(shown.name).toBe(RED_TITLE);
+    expect(shown.servedFace).toBe('own');
   });
 
   it('civitai.red shows a mature model its .red pair to a viewer browsing mature content', async () => {
@@ -289,23 +309,26 @@ describe('model.getById face by host, signed out', () => {
     expect(shown.linkPreview).toBeNull();
   });
 
-  it.each([
-    ['signed out', undefined],
-    ['signed in with mature content off', { ...stranger, showNsfw: false, browsingLevel: 1 }],
-  ])(
-    'civitai.red names a mature model without .com text neutrally to a viewer %s, and its link previews keep the .red pair',
-    async (_, user) => {
-      const shown = await getByHost(matureNoComText, 'civitai.red', RED, user);
-      expect(shown.name).toBe(NEUTRAL);
-      expect(shown.description).toBeNull();
-      expect(shown.linkPreview).toEqual({
-        face: 'own',
-        name: RED_TITLE,
-        description: 'Red description',
-      });
-      expect(JSON.stringify(shown)).not.toContain(RED_DESCRIPTION);
-    }
-  );
+  it('civitai.red names a mature model without .com text neutrally to a signed-out viewer, and its link previews keep the .red pair', async () => {
+    const shown = await getByHost(matureNoComText, 'civitai.red', RED);
+    expect(shown.name).toBe(NEUTRAL);
+    expect(shown.description).toBeNull();
+    expect(shown.linkPreview).toEqual({
+      face: 'own',
+      name: RED_TITLE,
+      description: 'Red description',
+    });
+    expect(JSON.stringify(shown)).not.toContain(RED_DESCRIPTION);
+  });
+
+  it('civitai.red names a mature model without .com text neutrally to a signed-in viewer with mature content off, with no .red text anywhere', async () => {
+    const sfwViewer = { ...stranger, showNsfw: false, browsingLevel: 1 };
+    const shown = await getByHost(matureNoComText, 'civitai.red', RED, sfwViewer);
+    expect(shown.name).toBe(NEUTRAL);
+    expect(shown.linkPreview).toBeNull();
+    expect(JSON.stringify(shown)).not.toContain(RED_TITLE);
+    expect(JSON.stringify(shown)).not.toContain('Red description');
+  });
 
   it('civitai.red shows a mature model without .com text its .red pair to a viewer browsing mature content', async () => {
     const shown = await getByHost(matureNoComText, 'civitai.red', RED, matureViewer);
@@ -413,6 +436,17 @@ describe('model.getById face by host, signed out', () => {
       name,
       description: null,
       trainedWords: ['red trigger word'],
+      trainingDetails: {
+        type: 'Character',
+        samplePrompts: ['red sample prompt'],
+        negativePrompt: 'red negative prompt',
+        continueFromEpoch: {
+          air: 'urn:air:x',
+          epochNumber: 2,
+          sourceModelVersionId: 1,
+          sourceVersionName: 'red source version',
+        },
+      },
       status: ModelStatus.Published,
       availability: 'Public',
       usageControl: 'Download',
@@ -421,7 +455,26 @@ describe('model.getById face by host, signed out', () => {
         {
           id: id * 10,
           name: 'red-file-name.safetensors',
+          overrideName: 'red-override-name.safetensors',
           type: 'Model',
+          visibility: 'Public',
+          metadata: {},
+          hashes: [],
+        },
+        {
+          id: id * 10 + 1,
+          name: 'red-vae-file.pt',
+          overrideName: null,
+          type: 'VAE',
+          visibility: 'Public',
+          metadata: {},
+          hashes: [],
+        },
+        {
+          id: id * 10 + 2,
+          name: 'red-config-file',
+          overrideName: null,
+          type: 'Config',
           visibility: 'Public',
           metadata: {},
           hashes: [],
@@ -446,7 +499,7 @@ describe('model.getById face by host, signed out', () => {
       metrics: [],
       meta: null,
     });
-    // Read newest first, as the model select orders them.
+    // In display order, as the model select orders them.
     const withVersions = (model: typeof base) => ({
       ...model,
       modelVersions: [version(3, 'Red newest version'), version(2, 'Red oldest version')],
@@ -454,7 +507,7 @@ describe('model.getById face by host, signed out', () => {
     const versionsOf = async (model: typeof base, host: string, features: object, user?: object) =>
       (await getByHost(withVersions(model), host, features, user)).modelVersions;
 
-    it('numbers the versions from the oldest, keeping their ids and order', async () => {
+    it('numbers the versions from the last shown, keeping their ids and order', async () => {
       const versions = await versionsOf(matureNoCover, 'civitai.com', COM);
       expect(versions.map((v) => [v.id, v.name])).toEqual([
         [3, 'V2'],
@@ -470,9 +523,27 @@ describe('model.getById face by host, signed out', () => {
     it('names files by type and extension only, keeping what a download resolves by', async () => {
       const [neutral] = await versionsOf(matureNoCover, 'civitai.com', COM);
       const [own] = await versionsOf(matureNoCover, 'civitai.red', RED, matureViewer);
-      expect(neutral.files[0].name).toBe('LoRA.safetensors');
-      // Downloads resolve by version and file id; everything but the name is as stored.
-      expect({ ...neutral.files[0], name: own.files[0].name }).toEqual(own.files[0]);
+      expect(neutral.files.map((file) => [file.id, file.name, file.overrideName])).toEqual(
+        own.files.map((file) => [
+          file.id,
+          { Model: 'LoRA.safetensors', VAE: 'LoRA VAE.pt', Config: 'LoRA Config' }[file.type],
+          null,
+        ])
+      );
+      // Downloads resolve by version and file id; everything but the names is as stored.
+      neutral.files.forEach((file, i) =>
+        expect({
+          ...file,
+          name: own.files[i].name,
+          overrideName: own.files[i].overrideName,
+        }).toEqual(own.files[i])
+      );
+    });
+
+    it('drops the sample prompts', async () => {
+      const [neutral] = await versionsOf(matureNoCover, 'civitai.com', COM);
+      expect(neutral.trainingDetails).toMatchObject({ type: 'Character', samplePrompts: [] });
+      expect(neutral.trainingDetails?.negativePrompt).toBeUndefined();
     });
 
     it('names every linked component neutrally, whichever model it points at', async () => {
@@ -499,6 +570,12 @@ describe('model.getById face by host, signed out', () => {
           'Red oldest version',
           'red trigger word',
           'red-file-name',
+          'red-override-name',
+          'red-vae-file',
+          'red-config-file',
+          'red sample prompt',
+          'red negative prompt',
+          'red source version',
           'Red other model',
           'Red other version',
           'red-linked-file',
@@ -519,6 +596,11 @@ describe('model.getById face by host, signed out', () => {
         expect(versions.map((v) => v.name)).toEqual(['Red newest version', 'Red oldest version']);
         expect(versions[0].trainedWords).toEqual(['red trigger word']);
         expect(versions[0].files[0].name).toBe('red-file-name.safetensors');
+        expect(versions[0].files[0].overrideName).toBe('red-override-name.safetensors');
+        expect(versions[0].trainingDetails).toMatchObject({
+          samplePrompts: ['red sample prompt'],
+          negativePrompt: 'red negative prompt',
+        });
         expect(versions[0].linkedComponents[0]).toMatchObject({
           modelName: 'Red other model',
           versionName: 'Red other version',
