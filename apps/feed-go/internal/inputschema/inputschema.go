@@ -153,6 +153,12 @@ type Issues struct {
 	Invalid map[string]json.RawMessage `json:"invalid"`
 	// Item is, per array key, its issue for an element it rejects, at index 0.
 	Item map[string]json.RawMessage `json:"item"`
+	// Bounds are named issues for a number outside the schema's bounds (modelsEndpointIssues only:
+	// limitTooBig, limitTooSmall, pageTooSmall).
+	Bounds map[string]json.RawMessage `json:"bounds"`
+	// EnumArray is, per union of an enum and its array (`types`, `status`; modelsEndpointIssues only),
+	// its issue for an array holding one element outside the enum, at index 0.
+	EnumArray map[string]json.RawMessage `json:"enumArray"`
 	// NaN is, per numeric key, its issue for a string Number() reads as NaN (sent 'feed-go-invalid':
 	// numericString's custom issue names that value; browsingLevel's names none). Images only.
 	NaN map[string]json.RawMessage `json:"nan"`

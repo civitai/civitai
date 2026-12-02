@@ -993,6 +993,9 @@ func run(log *slog.Logger) error {
 				ServeUsernameMiss:       mc.ServeUsernameMiss,
 				// FEED_GO_V1_MODELS_SERVE_TAG_UNICODE: the tag's blocked-name test with JS's lowercasing.
 				ServeTagUnicode: mc.ServeTagUnicode,
+				// The answers to a query or cursor the app certainly refuses (off: the old fallback).
+				AnswerMalformed: mc.AnswerMalformed,
+				AnswerCursor:    mc.AnswerCursor,
 				// The list filters served behind their own switches (off: the old fallback).
 				ServeFilters:      mc.ServeFilters,
 				ServeAvailability: mc.ServeAvailability,
