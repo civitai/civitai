@@ -1,3 +1,4 @@
+import { Anchor } from '@mantine/core';
 import { Menu } from '~/components/MantineOverlays';
 import { IconSearch, IconSearchOff } from '@tabler/icons-react';
 import { useCurrentUser } from '../../hooks/useCurrentUser';
@@ -31,7 +32,10 @@ export function ToggleSearchableMenuItem({ entityType, entityId }: Props) {
             <ul className="m-0 pl-4">
               {changedVersions.map((v) => (
                 <li key={v.id}>
-                  {v.name} (#{v.id}): {v.from} to {v.to}
+                  <Anchor href={`/models/${v.modelId}?modelVersionId=${v.id}`} target="_blank">
+                    {v.name}
+                  </Anchor>{' '}
+                  (#{v.id}): {v.from} to {v.to}
                 </li>
               ))}
             </ul>

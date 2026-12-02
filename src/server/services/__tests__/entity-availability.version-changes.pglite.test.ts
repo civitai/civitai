@@ -3,7 +3,6 @@ import { readFileSync } from 'fs';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
-import type * as ModelNsfw from '~/server/services/text-scan/actions/model-nsfw';
 
 vi.setConfig({ hookTimeout: 60_000 });
 
@@ -14,12 +13,6 @@ const CASCADE_SQL = readFileSync(
   'utf8'
 );
 
-vi.mock('~/server/services/text-scan/actions/model-nsfw', async (importOriginal) => ({
-  ...(await importOriginal<typeof ModelNsfw>()),
-  applyHeldVerdictLeavingPrivate: vi.fn(async () => false),
-  finishHeldVerdictApply: vi.fn(async () => undefined),
-}));
-
 const { entityAvailabilityUpdate } = await import('~/server/services/common.service');
 
 let db: PGlite;
@@ -29,7 +22,8 @@ beforeAll(async () => {
   await db.exec(`
     CREATE TYPE "Availability" AS ENUM ('Public', 'Unsearchable', 'Private', 'EarlyAccess');
     CREATE TABLE "Model" (
-      id int PRIMARY KEY, availability "Availability" NOT NULL, "updatedAt" timestamp(3)
+      id int PRIMARY KEY, availability "Availability" NOT NULL, "updatedAt" timestamp(3),
+      meta jsonb, minor boolean NOT NULL DEFAULT false, poi boolean NOT NULL DEFAULT false
     );
     CREATE TABLE "ModelVersion" (
       id int PRIMARY KEY, "modelId" int NOT NULL, name text NOT NULL,
@@ -72,6 +66,10 @@ beforeEach(() => {
     $queryRaw: (strings: TemplateStringsArray, ...values: unknown[]) => {
       sent.push(strings.join('?'));
       return raw.queryRaw(strings, ...values);
+    },
+    $executeRaw: (strings: TemplateStringsArray, ...values: unknown[]) => {
+      sent.push(strings.join('?'));
+      return raw.executeRaw(strings, ...values);
     },
   };
   dbMock.dbWrite.$executeRawUnsafe.mockImplementation(client.$executeRawUnsafe as never);
