@@ -125,11 +125,15 @@ describe('the deleted Node implementation of GET /api/v1/models/[id]', () => {
     expect(route).toMatch(/onApprovalLookupFailure: 'serve',/);
     expect(route).toMatch(/const parsedParams = schema\.safeParse\(req\.query\);/);
     expect(route).toMatch(
-      /await serveFeedGoForwardRest\(\{\n {4}route: 'v1-models-id',\n {4}req,\n {4}res,\n {4}\.\.\.\(blockScoped \? \{ anonymous: true, keepResponseHeaders: BLOCK_KEPT_HEADERS \} : \{\}\),\n {2}\}\);/
+      /await serveFeedGoForwardRest\(\{\n {4}route: 'v1-models-id',\n {4}req,\n {4}res,\n {4}\.\.\.\(blockScoped\n {6}\? \{ anonymous: true, keepResponseHeaders: BLOCK_KEPT_HEADERS \}\n {6}: credentialed\n {6}\? \{ anonymous: true, keepResponseHeaders: CREDENTIALED_KEPT_HEADERS \}\n {6}: \{\}\),\n {2}\}\);/
     );
-    // A block-scoped call (withBlockScope bound its claims) is the one forwarded anonymously.
+    // A block-scoped call (withBlockScope bound its claims) and any other call carrying a credential
+    // are the ones forwarded anonymously.
     expect(route).toMatch(
       /const blockScoped = !!\(req as BlockScopedNextApiRequest\)\.blockClaims;/
+    );
+    expect(route).toMatch(
+      /const credentialed = req\.headers\.authorization !== undefined \|\| requestCarriesQueryToken\(req\);/
     );
     // Its port marker is held by `node scripts/ports/generate.mjs --check` (CI's ports job).
     expect(route).not.toMatch(

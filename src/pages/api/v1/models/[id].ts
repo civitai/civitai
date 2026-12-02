@@ -5,6 +5,7 @@ import { serveFeedGoForwardRest } from '~/server/trpc/feed-go-forwarder';
 import { PublicEndpoint } from '~/server/utils/endpoint-helpers';
 import type { BlockScopedNextApiRequest } from '~/server/middleware/block-scope.middleware';
 import { withBlockScope } from '~/server/middleware/block-scope.middleware';
+import { requestCarriesQueryToken } from '~/server/utils/request-query-token';
 
 // Bound the coerced id to Postgres int4 (the `Model.id` column type, max
 // 2147483647). `z.coerce.number()` alone accepts arbitrarily large numeric
@@ -29,7 +30,8 @@ export const schema = z.object({ id: z.coerce.number().int().gt(0).lte(214748364
  * did), and the Go route decides it the same way with `FEED_GO_V1_BEARER_AUTH` on, so this route is
  * not in FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES. The Go service's status, headers and body are
  * written back as they are. A Go service that cannot be reached, a timeout, an answer that is not
- * the route's, or `FEED_GO_PUBLIC_URL` unset is a 503, never a 404.
+ * the route's, or `FEED_GO_PUBLIC_URL` unset is a 503, never a 404. (A request carrying a credential
+ * is forwarded without it: below.)
  *
  * Node still answers, before forwarding, what runs ahead of the forward: the app's middleware for
  * `/api/v1/*` (the region policy's 451, the cache headers), `withBlockScope` (the block-app CORS, a
@@ -45,6 +47,17 @@ export const schema = z.object({ id: z.coerce.number().int().gt(0).lte(214748364
  * credential and never needs it. The headers the block path set win over the Go answer's
  * (BLOCK_KEPT_HEADERS; `withBlockScope` also drops any later write of the CORS, Vary and
  * Cache-Control headers it owns).
+ *
+ * Every other call carrying a credential (an Authorization header of any value, or a non-empty
+ * `token` query value: a personal, system, revoked or uncacheable key, a non-block hub OAuth token,
+ * a malformed bearer) is forwarded anonymously too, as the coordinator extended the same decision.
+ * The deleted handler never used such a credential: `PublicEndpoint` reads no session, and the body
+ * was the anonymous one. Only `Vary` followed the credential (`requestCarriesCallerCredentials`), and
+ * `PublicEndpoint` has already written it from the original request, so that value is kept over the
+ * Go answer's (CREDENTIALED_KEPT_HEADERS). `Cache-Control` is the Go answer's `private, no-store`,
+ * which the deleted handler wrote over `PublicEndpoint`'s on every request. Whatever Node does with the
+ * credential still runs before the forward: `withBlockScope`'s hub-token read (its `lastUsedAt` write,
+ * a suspended app's 401). The route has no per-key rate limit.
  */
 async function forwardModel(req: NextApiRequest, res: NextApiResponse) {
   const parsedParams = schema.safeParse(req.query);
@@ -53,13 +66,21 @@ async function forwardModel(req: NextApiRequest, res: NextApiResponse) {
       error: z.prettifyError(parsedParams.error) ?? `Invalid id`,
     });
   const blockScoped = !!(req as BlockScopedNextApiRequest).blockClaims;
+  const credentialed = req.headers.authorization !== undefined || requestCarriesQueryToken(req);
   await serveFeedGoForwardRest({
     route: 'v1-models-id',
     req,
     res,
-    ...(blockScoped ? { anonymous: true, keepResponseHeaders: BLOCK_KEPT_HEADERS } : {}),
+    ...(blockScoped
+      ? { anonymous: true, keepResponseHeaders: BLOCK_KEPT_HEADERS }
+      : credentialed
+      ? { anonymous: true, keepResponseHeaders: CREDENTIALED_KEPT_HEADERS }
+      : {}),
   });
 }
+
+/** What a credentialed, non-block call keeps from the app: the Vary `PublicEndpoint` wrote. */
+export const CREDENTIALED_KEPT_HEADERS = ['vary'] as const;
 
 /**
  * The response headers a block-scoped call keeps from the app when the Go answer carries them too:

@@ -157,18 +157,59 @@ describe('GET /api/v1/models/[id] through the forwarder', () => {
     expect(got.header('vary')).toBe('Authorization, Cookie');
   });
 
-  it('forwards an Authorization header as sent (the Go route decides the key)', async () => {
-    go.answer = goServed();
+  /** What the Go service was asked, but the per-connection header. */
+  const asked = (x: Seen) => {
+    const { connection: _c, ...headers } = x.headers;
+    return { method: x.method, url: x.url, headers };
+  };
+
+  // Every call carrying a credential is forwarded without it ("Node checks, Go serves", extended to
+  // non-block credentials): the deleted handler never used one, and the body was the anonymous one.
+  it.each([
+    ['an API key', { authorization: 'Bearer k-models-read' }, ''],
+    ['a malformed bearer', { authorization: 'Bearer a b c' }, ''],
+    ['a scheme other than Bearer', { authorization: 'Basic eDp5' }, ''],
+    ['an empty Authorization line', { authorization: '' }, ''],
+    ['a ?token= key', {}, 'token=k-query'],
+    ['a key in both forms', { authorization: 'Bearer k-models-read' }, 'token=k-query'],
+  ] as const)(
+    '%s: forwarded with no credential, byte-identical to the anonymous request',
+    async (_name, headers, token) => {
+      go.answer = goServed();
+      const credentialed = await call({
+        headers: { ...headers, origin: 'https://site.example' },
+        query: token ? `nsfw=true&${token}` : 'nsfw=true',
+      });
+      const anonymous = await call({ query: 'nsfw=true' });
+      expect(credentialed.status).toBe(200);
+      expect(go.seen).toHaveLength(2);
+      expect(go.seen[0].url).toBe('/api/v1/models/42?nsfw=true');
+      expect(go.seen[0].headers.authorization).toBeUndefined();
+      expect(go.seen[0].headers.origin).toBeUndefined();
+      expect(asked(go.seen[0])).toEqual(asked(go.seen[1]));
+      expect(anonymous.status).toBe(200);
+    }
+  );
+
+  it("a credentialed call keeps PublicEndpoint's credentialed Vary over the Go answer's; Cache-Control is the Go answer's", async () => {
+    go.answer = goServed(); // Vary: Authorization, Cache-Control: private, no-store
     const got = await call({ headers: { authorization: 'Bearer k-models-read' } });
-    expect(got.status).toBe(200);
-    expect(go.seen[0].headers.authorization).toBe('Bearer k-models-read');
+    expect(got.header('vary')).toBe('Authorization, Cookie');
+    expect(got.header('cache-control')).toBe('private, no-store');
   });
 
-  it('forwards a ?token= in the query as received, adding no Authorization header', async () => {
+  it('control: an anonymous call gets the public arm, the Go answer as it came', async () => {
     go.answer = goServed();
-    await call({ query: 'token=k-query&nsfw=true' });
-    expect(go.seen[0].url).toBe('/api/v1/models/42?token=k-query&nsfw=true');
-    expect(go.seen[0].headers.authorization).toBeUndefined();
+    const got = await call();
+    expect(got.header('vary')).toBe('Authorization');
+    expect(got.header('cache-control')).toBe('private, no-store');
+    expect(go.seen[0].url).toBe('/api/v1/models/42');
+  });
+
+  it('control: an Origin on an uncredentialed call is forwarded (the Go route decides its CORS)', async () => {
+    go.answer = goServed();
+    await call({ headers: { origin: 'https://site.example' } });
+    expect(go.seen[0].headers.origin).toBe('https://site.example');
   });
 
   it("keeps the Go service's own not-found 404 (answered under its own conditions)", async () => {

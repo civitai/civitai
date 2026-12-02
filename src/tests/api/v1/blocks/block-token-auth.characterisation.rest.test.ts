@@ -7570,12 +7570,30 @@ describe('GET /api/v1/models/[id]: a block-scoped call is forwarded as the anony
     expect(seen).toEqual([]);
   });
 
-  it('control: a bearer that is not a block token is forwarded unchanged', async () => {
-    const got = await get('nsfw=true&token=k-query', { authorization: 'Bearer opaque-api-key' });
+  it('a bearer that is not a block token is not admitted, and is forwarded without its credential too', async () => {
+    const plain = await get('nsfw=true&token=k-query', { authorization: 'Bearer opaque-api-key' });
+    const anonymous = await get('nsfw=true');
+    expect(plain.admitted).toBe(false);
+    expect(plain.status).toBe(200);
+    expect(seen).toHaveLength(2);
+    expect(seen[0].url).toBe('/api/v1/models/7?nsfw=true');
+    expect(seen[0].headers.authorization).toBeUndefined();
+    expect(asked(seen[0])).toEqual(asked(seen[1]));
+    // Not the block path: PublicEndpoint's credentialed Vary is kept, Cache-Control is the Go answer's.
+    expect(plain.header('vary')).toBe('Authorization, Cookie');
+    expect(plain.header('cache-control')).toBe('private, no-store');
+    expect(anonymous.admitted).toBe(false);
+  });
+
+  // Node's own work with a non-block credential still runs before the forward: with hub OAuth
+  // tokens on, withBlockScope reads the bearer's session (getSessionFromBearerToken, whose read
+  // claims the hourly lastUsedAt write) before the handler forwards without it.
+  it("a hub-token read runs first: the bearer's session is read, then the request is forwarded without it", async () => {
+    env.APP_BLOCK_OAUTH_TOKENS_ENABLED = true;
+    const got = await get('nsfw=true', { authorization: 'Bearer opaque-api-key' });
+    expect(h.getSessionFromBearerToken).toHaveBeenCalledWith('opaque-api-key');
     expect(got.admitted).toBe(false);
-    expect(got.status).toBe(200);
     expect(seen).toHaveLength(1);
-    expect(seen[0].url).toBe('/api/v1/models/7?nsfw=true&token=k-query');
-    expect(seen[0].headers.authorization).toBe('Bearer opaque-api-key');
+    expect(seen[0].headers.authorization).toBeUndefined();
   });
 });

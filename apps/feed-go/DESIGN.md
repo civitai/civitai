@@ -6077,7 +6077,13 @@ app's own answers) and then forwarded as the anonymous public request: no Author
 `token` pair, no Origin (operator decision 2026-12-01, "Node checks, Go serves"). Its body was always
 the public one, so this route never sees a block credential and never needs to verify one
 (`v1-models-block-token` is not reached from the app), and the block path's own response headers
-(Cache-Control, its CORS) win over this service's (`keepResponseHeaders`).
+(Cache-Control, its CORS) win over this service's (`keepResponseHeaders`). Every other call that
+reaches the app carrying a credential (an Authorization header of any value, or a non-empty `token`)
+is forwarded the same anonymous way: the deleted handler never used such a credential (`PublicEndpoint`
+reads no session), so the body is the anonymous one; the app keeps the credentialed `Vary` it wrote,
+and the Cache-Control is this service's `private, no-store`. A credential this route still decides
+itself is one sent straight to this service's public route, never one forwarded by the app. The
+no-hand-back header grants nothing here: it only turns a would-be hand-back into this service's 503.
 
 The deploy lists `v1-models-id` in `FEED_GO_HANDBACK_OFF` (keeping `FEED_GO_V1_FALLBACK_URL` set: the list
 shares it, and `/api/v1/models/com-face` is still handed back through it, `nodeKeptPath`). The keys the
