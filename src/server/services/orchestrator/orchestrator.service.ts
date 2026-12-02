@@ -30,7 +30,12 @@ import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { videoDurationSeconds } from '~/server/services/blocks/block-collection-item-fields';
 import { probeVideoDimensions } from '~/server/services/video-dimensions';
 import type { MediaType, ModelType } from '~/shared/utils/prisma/enums';
-import { EntityModerationStatus, ModelHashType, ScanResultCode } from '~/shared/utils/prisma/enums';
+import {
+  EntityModerationStatus,
+  ImageIngestionStatus,
+  ModelHashType,
+  ScanResultCode,
+} from '~/shared/utils/prisma/enums';
 import { modelFileScanAir } from '~/shared/utils/model-file-scan-air';
 import {
   DeliveryWorkerError,
@@ -103,6 +108,7 @@ const SCAN_PROBE_DEADLINE_MS = 3_000;
 const SPREAD_MAX_DURATION_SECONDS = 60 * 60;
 // A video with neither a probed nor a reported duration stops being resubmitted once its scan has
 // been retried this many times: each attempt scans it at full coverage, so this bounds the cost.
+// The ingest cron's own ceilings are getImageScanRetryLimit (image-scan-failure.ts).
 const UNMEASURED_SCAN_RETRY_LIMIT = 3;
 
 type FrameExtraction = { frameRate: number; uniqueThreshold: number; maxFrames: number };
@@ -150,15 +156,16 @@ export function videoFrameSampling(
 }
 
 /**
- * The stored (uploader-reported) duration of a video, undefined when it can't be read, and how many
- * times its scan has been retried (0 when unknown, so an unread row is still scanned).
+ * The stored (uploader-reported) duration of a video, undefined when it can't be read, how many
+ * times its scan has been retried (0 when unknown, so an unread row is still scanned), and whether
+ * the row is queued for a Rescan.
  */
 async function storedVideoScanState(imageId: number) {
   try {
     // primary: the scan is submitted right after upload, before the replica may have the row.
     const image = await dbWrite.image.findUnique({
       where: { id: imageId },
-      select: { metadata: true, scanJobs: true },
+      select: { metadata: true, scanJobs: true, ingestion: true },
     });
     const retryCount = Number(
       (image?.scanJobs as { retryCount?: unknown } | null)?.retryCount ?? 0
@@ -166,9 +173,10 @@ async function storedVideoScanState(imageId: number) {
     return {
       reportedSeconds: videoDurationSeconds('video', image?.metadata),
       retryCount: Number.isFinite(retryCount) ? retryCount : 0,
+      rescan: image?.ingestion === ImageIngestionStatus.Rescan,
     };
   } catch {
-    return { reportedSeconds: undefined, retryCount: 0 };
+    return { reportedSeconds: undefined, retryCount: 0, rescan: false };
   }
 }
 
@@ -178,7 +186,7 @@ async function storedVideoScanState(imageId: number) {
  */
 async function probedVideoDuration(imageId: number, url: string) {
   const startedAt = Date.now();
-  const [probed, { reportedSeconds, retryCount }] = await Promise.all([
+  const [probed, { reportedSeconds, retryCount, rescan }] = await Promise.all([
     // A probe error leaves the spread at its fallback spacing; it never fails the scan submit.
     probeVideoDimensions(url, { deadlineMs: SCAN_PROBE_DEADLINE_MS }).catch(() => null),
     storedVideoScanState(imageId),
@@ -191,7 +199,7 @@ async function probedVideoDuration(imageId: number, url: string) {
     durationMs: Date.now() - startedAt,
     payload: { probedSeconds: probedSeconds ?? null, reportedSeconds: reportedSeconds ?? null },
   });
-  return { probedSeconds, reportedSeconds, retryCount };
+  return { probedSeconds, reportedSeconds, retryCount, rescan };
 }
 
 function imageScanSteps({
@@ -267,6 +275,7 @@ export async function createImageIngestionRequest({
   wait,
   priority = 'normal',
   type = 'image',
+  operatorInitiated = false,
 }: {
   imageId: number;
   url: string;
@@ -274,6 +283,8 @@ export async function createImageIngestionRequest({
   wait?: number;
   priority?: Priority;
   type?: MediaType;
+  /** Set by server code only: a moderator's rescan or manual ingest, never resubmission by the cron. */
+  operatorInitiated?: boolean;
 }) {
   // 🔴 This is the funnel for the image-scan INGESTION path. `getEdgeUrl` forwards
   // absolute http(s)/blob: URLs through unmodified, so without this guard every path that
@@ -337,6 +348,8 @@ export async function createImageIngestionRequest({
       : undefined;
   if (
     durations &&
+    !operatorInitiated &&
+    !durations.rescan &&
     durations.probedSeconds === undefined &&
     durations.reportedSeconds === undefined &&
     durations.retryCount >= UNMEASURED_SCAN_RETRY_LIMIT

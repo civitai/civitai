@@ -1072,10 +1072,11 @@ describe('createImageIngestionRequest video frame sampling', () => {
   });
 
   describe('an unmeasured video the ingest cron keeps retrying', () => {
-    const retried = (retryCount: number, duration?: number) =>
+    const retried = (retryCount: number, duration?: number, ingestion = 'Error') =>
       mockDbWrite.image.findUnique.mockResolvedValue({
         metadata: duration === undefined ? {} : { duration },
         scanJobs: { retryCount },
+        ingestion,
       });
 
     // An attempt never thins coverage: every scan that runs reaches the reported length.
@@ -1118,6 +1119,27 @@ describe('createImageIngestionRequest video frame sampling', () => {
         );
       }
     );
+
+    it('scans a Rescan with neither length at retry 3 at full coverage', async () => {
+      retried(3, undefined, 'Rescan');
+      probedDuration(undefined);
+      await submitVideo();
+
+      expectFallbackSpread();
+    });
+
+    it("scans a moderator's submit with neither length at retry 3 at full coverage", async () => {
+      retried(3);
+      probedDuration(undefined);
+      await createImageIngestionRequest({
+        imageId: 7,
+        url: 'video-key',
+        type: 'video',
+        operatorInitiated: true,
+      });
+
+      expectFallbackSpread();
+    });
 
     it('scans to the upload cap when the row cannot be read', async () => {
       mockDbWrite.image.findUnique.mockRejectedValue(new Error('db down'));
