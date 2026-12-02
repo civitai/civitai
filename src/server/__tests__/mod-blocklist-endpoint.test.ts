@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ModeratorClientError } from '@civitai/moderation';
+import { blocklistEditRequest, ModeratorClientError } from '@civitai/moderation';
 import { BlocklistType } from '~/server/common/enums';
 import {
   addBlocklistEntriesAs,
@@ -86,6 +86,18 @@ describe('/api/mod/blocklist', () => {
     await expect(
       removeBlocklistEntriesAs(MOD, { type: 'ProfanityWord', entries: ['zqvx'] }, deps)
     ).rejects.toBe(ingress);
+  });
+
+  // Deliberate: the /blocklists page splits its add and remove forms on commas, so an entry holding a
+  // comma that came in through the API could never be removed from the page. Keep the refusal unless
+  // the page stops splitting on commas.
+  it('refuses an entry containing a comma, which the page could never remove', () => {
+    expect(
+      blocklistEditRequest.safeParse({ type: 'EmailDomain', entries: ['a.com,b.com'] }).success
+    ).toBe(false);
+    expect(
+      blocklistEditRequest.safeParse({ type: 'EmailDomain', entries: ['a.com', 'b.com'] }).success
+    ).toBe(true);
   });
 
   it('lists entries, matching `contains` without case or boundary marks', async () => {

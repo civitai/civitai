@@ -1,13 +1,6 @@
 #!/usr/bin/env node
 
-/**
- * Moderator blocklists (the moderator app's /blocklists page) over /api/mod/blocklist/*.
- *
- * Commands:
- *   list <type> [--contains <text>]             Entries of one list
- *   add <type> <entry...> [--confirm-impact]    Add entries (dry run unless --writable)
- *   remove <type> <entry...>                    Remove entries (dry run unless --writable)
- */
+/** Moderator blocklists (the moderator app's /blocklists page) over /api/mod/blocklist/*. */
 
 import { API_KEY, API_URL, createCli } from './lib.mjs';
 

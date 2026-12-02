@@ -418,7 +418,16 @@ export const blocklistEditRequest = z.object({
     .optional()
     .describe('The row id you read. Absent acts on the row the list enforces.'),
   entries: z
-    .array(z.string().trim().min(1).max(500))
+    .array(
+      z
+        .string()
+        .trim()
+        .min(1)
+        .max(500)
+        // The /blocklists page reads entries comma-separated, so an entry holding one could never
+        // be removed there.
+        .refine((entry) => !entry.includes(','), 'An entry cannot contain a comma.')
+    )
     .min(1)
     .max(1000)
     .describe('Entries exactly as stored; a removal matches them case-insensitively.'),

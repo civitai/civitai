@@ -113,9 +113,8 @@ export async function addBlocklistEntries(
     throw error;
   }
 
-  // The count the row GAINED, not the count submitted. Re-adding entries already on the list is
-  // a no-op, and reporting the submission as if it landed is the defect the removal count was
-  // fixed for.
+  // The count the row GAINED, not the count submitted: re-adding entries already on the list is
+  // a no-op.
   if (result.count === 0)
     return refuse(409, 'Nothing was added — every one of those entries is already on this list.');
   return { ok: true, ...result };
