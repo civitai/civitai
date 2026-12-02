@@ -659,9 +659,11 @@ describe('getUserBuzzTransactionsMulti — the bankable mark', () => {
   // The mark itself names both account columns, so a direction is read from the WHERE alone.
   const where = (sql: string) => squash(sql.slice(sql.indexOf('WHERE')));
   const list = () =>
-    getUserBuzzTransactionsMulti({ accountId: ACCOUNT_ID, ...WINDOW } as Parameters<
-      typeof getUserBuzzTransactionsMulti
-    >[0]);
+    getUserBuzzTransactionsMulti({
+      accountId: ACCOUNT_ID,
+      ...WINDOW,
+      accountTypes: [...WINDOW.accountTypes],
+    } as Parameters<typeof getUserBuzzTransactionsMulti>[0]);
 
   it('selects the shared bankable mark on both direction queries', async () => {
     await list();
@@ -700,6 +702,7 @@ describe('getUserBuzzTransactionsMulti — the bankable mark', () => {
     for await (const chunk of streamUserBuzzTransactionsCsv({
       accountId: ACCOUNT_ID,
       ...WINDOW,
+      accountTypes: [...WINDOW.accountTypes],
     } as Parameters<typeof streamUserBuzzTransactionsCsv>[0]))
       csv.push(chunk);
 
