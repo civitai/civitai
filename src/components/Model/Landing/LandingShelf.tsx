@@ -15,7 +15,9 @@ export function LandingHeading({ icon, title, subtitle, action }: LandingHeading
   return (
     <div className="flex flex-wrap items-center gap-2.5 max-sm:gap-2">
       <span className="flex shrink-0 items-center text-black dark:text-white">{icon}</span>
-      <h2 className="text-2xl font-bold leading-tight text-black max-sm:text-xl max-sm:leading-6 dark:text-white">{title}</h2>
+      <h2 className="text-2xl font-bold leading-tight text-black max-sm:text-xl max-sm:leading-6 dark:text-white">
+        {title}
+      </h2>
       {subtitle && (
         <span className="text-sm text-gray-6 max-sm:hidden dark:text-dark-2">{subtitle}</span>
       )}
@@ -24,7 +26,8 @@ export function LandingHeading({ icon, title, subtitle, action }: LandingHeading
   );
 }
 
-const cardWidth = 'w-[220px] shrink-0 max-sm:w-[150px]';
+// The feed's ModelCard needs about 220px for its chips, stats and title; narrower crowds them.
+const cardWidth = 'w-[220px] shrink-0';
 
 /** A row of model cards that scrolls sideways, with next/previous buttons on desktop. */
 function ShelfRow({ children }: { children: React.ReactNode }) {
@@ -117,7 +120,7 @@ export function LandingShelf({ models, ...heading }: LandingShelfProps) {
       <ShelfRow>
         {models.map((model) => (
           <div key={model.id} className={cardWidth} role="listitem">
-            <ModelCard data={model} forceInView />
+            <ModelCard data={model} forceInView compact />
           </div>
         ))}
       </ShelfRow>
