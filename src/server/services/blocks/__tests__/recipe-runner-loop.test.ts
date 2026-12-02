@@ -276,6 +276,14 @@ describe('runRecipeRunnerLoop: picking up', () => {
 
     const both = deps(store, { pipeAuthorizations: { spam: 'auth_1', scam: 'auth_2' } });
     expect(await runRecipeRunnerLoop(both.d)).toMatchObject({ submitted: 10 });
+
+    // A submit that makes no attempt (an orchestrator timing out) still spends the budget.
+    const failing = deps(store, {
+      pipeAuthorizations: { spam: 'auth_1', scam: 'auth_2' },
+      submit: vi.fn(async (): Promise<SubmitResult> => ({ kind: 'ambiguous' })),
+    });
+    await runRecipeRunnerLoop(failing.d);
+    expect(failing.d.submit).toHaveBeenCalledTimes(10);
   });
 
   it.each([

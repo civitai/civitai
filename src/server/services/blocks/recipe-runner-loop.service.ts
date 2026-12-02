@@ -199,12 +199,13 @@ export async function runRecipeRunnerLoop(deps: RecipeRunnerLoopDeps) {
         counts.skipped++;
         continue;
       }
-      // Only a submit spends the tick's budget: a pipe whose runs stay requested (its mint refuses,
-      // no token) cannot starve the pipes after it.
-      if (await submitRun(deps, pipe, runUrn, run)) {
-        counts.submitted++;
-        left--;
-      } else counts.skipped++;
+      // Only a submit call spends the tick's budget: a pipe whose runs never reach it (its mint
+      // refuses, no token) cannot starve the pipes after it, and an orchestrator that answers every
+      // submit ambiguously still gets no more than the budget per tick.
+      const outcome = await submitRun(deps, pipe, runUrn, run);
+      if (outcome !== 'none') left--;
+      if (outcome === 'attempt') counts.submitted++;
+      else counts.skipped++;
     }
   }
   return counts;
@@ -260,13 +261,16 @@ async function requestRuns(deps: RecipeRunnerLoopDeps, pipe: Pipe, userId: numbe
   return requested;
 }
 
-/** Submits one requested run. True when an attempt now exists for it. */
+/**
+ * Submits one requested run: `attempt` when an attempt now exists for it, `sent` when submit was
+ * called but made none (refused, or ambiguous), `none` when it never got as far as submit.
+ */
 async function submitRun(
   deps: RecipeRunnerLoopDeps,
   pipe: Pipe,
   runUrn: string,
   run: Record<string, unknown>
-): Promise<boolean> {
+): Promise<'attempt' | 'sent' | 'none'> {
   const recipe = run.recipe as { urn?: unknown; digest?: unknown } | undefined;
   // Only the recipe the pipe pins. A run requested under another one (the pipe was re-pinned) will
   // never be submitted, so it is closed rather than left to hold its place at the head of the queue.
@@ -278,7 +282,7 @@ async function submitRun(
       : null;
     if (!now || (recipe?.urn === now.recipe.urn && recipe?.digest === now.recipe.digest)) {
       log('info', 'run left requested: pipe recipe changed this tick', { run: runUrn });
-      return false;
+      return 'none';
     }
     const closed = await deps.call({
       fn: 'run-update',
@@ -290,7 +294,7 @@ async function submitRun(
       kind: closed.kind,
       code: codeOf(closed),
     });
-    return false;
+    return 'none';
   }
   const workflow = await deps.resolveRecipeWorkflow(pipe.recipe);
   if (!workflow) {
@@ -298,12 +302,12 @@ async function submitRun(
       run: runUrn,
       recipe: pipe.recipe.urn,
     });
-    return false;
+    return 'none';
   }
   const accessToken = await deps.runnerAccessToken(pipe.authorizationId);
   if (!accessToken) {
     log('info', 'run left requested: no runner access token', { run: runUrn, pipe: pipe.slug });
-    return false;
+    return 'none';
   }
   // The mint first: it changes nothing, and a refusal leaves the run requested for the next tick.
   // run-update cannot move a run back to requested, so nothing may fail between `submitting` and submit.
@@ -314,7 +318,7 @@ async function submitRun(
   });
   if (!minted) {
     log('warning', 'run left requested: mint refused', { run: runUrn, pipe: pipe.slug });
-    return false;
+    return 'none';
   }
 
   const claimed = await deps.call({
@@ -325,7 +329,7 @@ async function submitRun(
   // writer moved it. Either way, never resend and never submit.
   if (claimed.kind !== 'written') {
     log('warning', 'run not claimed', { run: runUrn, kind: claimed.kind, code: codeOf(claimed) });
-    return false;
+    return 'none';
   }
 
   const result = await deps.submit(minted.token, workflow, minted.runId);
@@ -356,7 +360,7 @@ async function submitRun(
       kind: mirrored.kind,
       code: codeOf(mirrored),
     });
-  return result.kind === 'attempt';
+  return result.kind === 'attempt' ? 'attempt' : 'sent';
 }
 
 async function link(deps: RecipeRunnerLoopDeps, runId: string, runUrn: string) {
