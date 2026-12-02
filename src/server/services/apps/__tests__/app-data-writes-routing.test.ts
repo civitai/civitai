@@ -61,7 +61,8 @@ function deps(over: { url?: string | undefined; flag?: boolean } = {}) {
     async (appBlockId: string, blockId: string) =>
       flagOn && appBlockId === APP_BLOCK_ID && blockId === BLOCK_ID
   );
-  return { url: () => url, enabled };
+  const sourceManifests = vi.fn(async (): Promise<ReadonlyMap<string, unknown>> => new Map());
+  return { url: () => url, enabled, sourceManifests };
 }
 
 describe('resolveAppDataInit', () => {
@@ -129,10 +130,125 @@ describe('resolveAppDataInit', () => {
   it.each(['Kestrel-Notes', '-kestrel', 'kestrel-', 'a'.repeat(65), 'kestrel_notes'])(
     'a blockId outside the service slug grammar (%s): the key is absent',
     async (blockId) => {
-      const d = { url: () => URL_OK, enabled: async () => true };
+      const d = { ...deps(), enabled: async () => true };
       expect(await resolveAppDataInit({ ...ALL_HOLD, blockId }, d)).toEqual({});
     }
   );
+});
+
+/**
+ * Imports: an app that IMPORTS a read-hooked collection must stay on the site's path too, since
+ * the service refuses every keyed and shared read of it (`503 read_hooked`). The gate reads each
+ * imported source's APPROVED manifest, by blockId, for a `readHook` on an imported collection.
+ */
+describe('resolveAppDataInit: imported source collections', () => {
+  const SOURCE = 'osprey-ledger';
+  const OTHER_SOURCE = 'plover-cards';
+  const importing = (imports: unknown): AppDataInitInput => ({
+    ...ALL_HOLD,
+    manifest: {
+      ...UNHOOKED_MANIFEST,
+      scopes: ['apps:storage', 'apps:storage:import'],
+      storage: { ...UNHOOKED_MANIFEST.storage, imports },
+    },
+  });
+  /** Each source's approved manifest, keyed by blockId; a source not in the map has no row. */
+  function depsWith(sources: Record<string, unknown>) {
+    const d = deps();
+    const sourceManifests = vi.fn(async (blockIds: readonly string[]) => {
+      const out = new Map<string, unknown>();
+      for (const id of blockIds) if (id in sources) out.set(id, sources[id]);
+      return out;
+    });
+    return { ...d, sourceManifests };
+  }
+
+  it('🔴 an imported collection whose source declares a readHook: the key is ABSENT', async () => {
+    const d = depsWith({ [SOURCE]: READ_HOOKED_MANIFEST });
+    const out = await resolveAppDataInit(
+      importing([{ from: SOURCE, collections: ['board'], access: 'read' }]),
+      d
+    );
+    expect(out).toEqual({});
+    expect(d.sourceManifests).toHaveBeenCalledWith([SOURCE]);
+  });
+
+  it('🔴 the hooked source is the SECOND import: the key is ABSENT', async () => {
+    const d = depsWith({ [OTHER_SOURCE]: UNHOOKED_MANIFEST, [SOURCE]: READ_HOOKED_MANIFEST });
+    const out = await resolveAppDataInit(
+      importing([
+        { from: OTHER_SOURCE, collections: ['notes'], access: 'read' },
+        { from: SOURCE, collections: ['notes', 'board'], access: 'readwrite' },
+      ]),
+      d
+    );
+    expect(out).toEqual({});
+  });
+
+  it('a hooked source whose hooked collection is NOT imported: { url, slug }', async () => {
+    const d = depsWith({ [SOURCE]: READ_HOOKED_MANIFEST });
+    expect(
+      await resolveAppDataInit(
+        importing([{ from: SOURCE, collections: ['notes'], access: 'read' }]),
+        d
+      )
+    ).toEqual({ appData: { url: URL_OK, slug: BLOCK_ID } });
+  });
+
+  it('imports of unhooked sources, or of a source with no row: { url, slug }', async () => {
+    const d = depsWith({ [SOURCE]: UNHOOKED_MANIFEST });
+    expect(
+      await resolveAppDataInit(
+        importing([
+          { from: SOURCE, collections: ['board'], access: 'read' },
+          { from: OTHER_SOURCE, collections: ['board'], access: 'read' },
+        ]),
+        d
+      )
+    ).toEqual({ appData: { url: URL_OK, slug: BLOCK_ID } });
+  });
+
+  it('the source lookup fails: the key is ABSENT (fail closed: the site path serves everything)', async () => {
+    const d = {
+      ...deps(),
+      sourceManifests: vi.fn(async () => {
+        throw new Error('database unavailable');
+      }),
+    };
+    expect(
+      await resolveAppDataInit(
+        importing([{ from: SOURCE, collections: ['board'], access: 'read' }]),
+        d
+      )
+    ).toEqual({});
+  });
+
+  it('an import entry whose collections are not a list: any readHook of that source counts', async () => {
+    const d = depsWith({ [SOURCE]: READ_HOOKED_MANIFEST });
+    expect(await resolveAppDataInit(importing([{ from: SOURCE, access: 'read' }]), d)).toEqual({});
+  });
+
+  it('no imports: the source lookup is never made', async () => {
+    const d = depsWith({});
+    expect(await resolveAppDataInit(ALL_HOLD, d)).toEqual({
+      appData: { url: URL_OK, slug: BLOCK_ID },
+    });
+    expect(d.sourceManifests).not.toHaveBeenCalled();
+  });
+
+  it('flag off: the source lookup is never made (the database is read only for a flagged app)', async () => {
+    const d = {
+      ...depsWith({ [SOURCE]: READ_HOOKED_MANIFEST }),
+      enabled: vi.fn(async () => false),
+    };
+    expect(
+      await resolveAppDataInit(
+        importing([{ from: SOURCE, collections: ['board'], access: 'read' }]),
+        d
+      )
+    ).toEqual({});
+    expect(d.sourceManifests).not.toHaveBeenCalled();
+  });
 });
 
 describe('isAppDataWritesViaServiceOn: fail-closed and silent', () => {

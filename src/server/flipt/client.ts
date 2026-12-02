@@ -559,7 +559,8 @@ export enum FLIPT_FEATURE_FLAGS {
   // (app block id = SOURCE app through an import, context { collection }) per migration target.
   // Absent or unreachable reads as closed.
   APP_BLOCKS_STORAGE_VIEWER_KEYED_OPEN = 'app-blocks-storage-viewer-keyed-open',
-  // Who may DECLARE an App Storage permission hook (`storage.collections.<c>.hook`): checked at
+  // Who may DECLARE an App Storage permission hook (`storage.collections.<c>.hook`) or read hook
+  // (`.readHook`, once the `readHooks` storage switch is on): checked at
   // submit, on the git-push path and at approve, for a hook that is new or changed against the
   // approved manifest, on the actor who introduced it (the submitter, or the pusher on the git-push
   // path). EVALUATED PER AUTHOR — entityId = the user id, context = `buildFliptContext(user)` — so
