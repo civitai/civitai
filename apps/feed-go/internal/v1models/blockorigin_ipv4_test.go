@@ -106,6 +106,13 @@ func TestNormalizeOriginCommaHost(t *testing.T) {
 			t.Errorf("on %q: %v, want invalid (new URL throws)", in, p)
 		}
 	}
+	// Userinfo (node: `http://user:pass@host.com` and `http://a.com:8080@b.com` are their host's origin):
+	// the `:` is not a port, so not refused here; the value stays unknown.
+	for _, in := range []string{"http://user:pass@host.com", "http://a.com:8080@b.com", "https://a.com:@b.com"} {
+		if _, p := normalizeOriginWith(in, true); p != originUnknown {
+			t.Errorf("userinfo %q: %v, want unknown", in, p)
+		}
+	}
 	// A comma in a non-special scheme's (opaque) host is not decided here.
 	if _, p := normalizeOriginWith("foo://a,b", true); p != originUnknown {
 		t.Errorf("opaque comma host: %v, want unknown", p)

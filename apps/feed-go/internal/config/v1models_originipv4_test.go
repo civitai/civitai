@@ -11,7 +11,7 @@ func TestLoadV1ModelsOriginHosts(t *testing.T) {
 			t.Errorf("FEED_GO_V1_MODELS_ID_ORIGIN_HOSTS=%q -> %v, want %v", in, got, want)
 		}
 	}
-	const refused = "FEED_GO_V1_MODELS_ID_ORIGIN_HOSTS is on without FEED_GO_V1_MODELS_SERVE_ORIGIN: GET /api/v1/models/[id] decides an Origin only with that switch, so it would decide no IPv4 origin"
+	const refused = "FEED_GO_V1_MODELS_ID_ORIGIN_HOSTS is on without FEED_GO_V1_MODELS_SERVE_ORIGIN: GET /api/v1/models/[id] decides an Origin only with that switch, so it would decide no origin host"
 	if err := (V1Models{OriginHosts: true}).Validate(false); err == nil || err.Error() != refused {
 		t.Errorf("without SERVE_ORIGIN: %v, want %q", err, refused)
 	}

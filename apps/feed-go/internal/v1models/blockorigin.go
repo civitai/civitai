@@ -312,6 +312,19 @@ var originCommaRe = regexp.MustCompile(`^([a-z][a-z0-9+.\-]*)://([a-z0-9_,\-]+(?
 // port state fails there, so `new URL()` throws.
 var originBadPortRe = regexp.MustCompile(`^(?:https?|wss?|ftp)://[a-z0-9_,\-]+(?:\.[a-z0-9_,\-]+)*:[0-9]*[^0-9/?#\\]`)
 
+// originUserinfo reports whether a value's authority (after `://`, up to the first `/`, `?`, `#` or
+// `\\`) holds an `@`: WHATWG then reads what comes before it as userinfo, so a `:` there is no port.
+func originUserinfo(lower string) bool {
+	_, rest, ok := strings.Cut(lower, "://")
+	if !ok {
+		return false
+	}
+	if i := strings.IndexAny(rest, "/?#\\"); i >= 0 {
+		rest = rest[:i]
+	}
+	return strings.Contains(rest, "@")
+}
+
 // specialPorts are the WHATWG special schemes' default ports (file, the other special scheme, is not
 // normalized here).
 var specialPorts = map[string]int{"http": 80, "https": 443, "ws": 80, "wss": 443, "ftp": 21}
@@ -360,7 +373,7 @@ func normalizeOriginWhy(raw string, hosts bool) (string, originParse, string) {
 	lower := strings.ToLower(s)
 	m := originRe.FindStringSubmatch(lower)
 	if m == nil && hosts {
-		if originBadPortRe.MatchString(lower) {
+		if originBadPortRe.MatchString(lower) && !originUserinfo(lower) {
 			// The port state meets a code point that is neither a digit nor the path's start: failure.
 			return "", originInvalid, ""
 		}

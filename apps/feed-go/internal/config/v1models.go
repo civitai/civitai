@@ -384,7 +384,7 @@ func LoadV1Models() V1Models {
 // whose signed-in callers it answers: with neither, it would answer nobody).
 func (c V1Models) Validate(bearerAuth bool) error {
 	if c.OriginHosts && !c.ServeOrigin {
-		return errors.New("FEED_GO_V1_MODELS_ID_ORIGIN_HOSTS is on without FEED_GO_V1_MODELS_SERVE_ORIGIN: GET /api/v1/models/[id] decides an Origin only with that switch, so it would decide no IPv4 origin")
+		return errors.New("FEED_GO_V1_MODELS_ID_ORIGIN_HOSTS is on without FEED_GO_V1_MODELS_SERVE_ORIGIN: GET /api/v1/models/[id] decides an Origin only with that switch, so it would decide no origin host")
 	}
 	if c.Serve && c.FallbackURL == "" {
 		return errors.New("FEED_GO_SERVE_V1_MODELS is on without FEED_GO_V1_FALLBACK_URL: the public model routes need the Node app that serves /api/v1 for their fallbacks")

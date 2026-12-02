@@ -935,7 +935,7 @@ func run(log *slog.Logger) error {
 	if mc.ServeOrigin {
 		blockOrigins = v1models.NewBlockOrigins(v1models.BlockOriginsConfig{
 			AllowedOrigins: mc.BlockAllowedOrigins, AppsDomain: mc.AppsDomain, PreviewDomain: mc.PreviewDomain,
-			// FEED_GO_V1_MODELS_ID_ORIGIN_HOSTS: canonical IPv4 hosts normalized as WHATWG does.
+			// FEED_GO_V1_MODELS_ID_ORIGIN_HOSTS: canonical IPv4 and comma hosts decided as WHATWG does.
 			Hosts: mc.OriginHosts,
 		}, v1models.ReadOauthClientOrigins(pool), nil)
 		blockOrigins.Log = log
