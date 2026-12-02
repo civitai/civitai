@@ -12,7 +12,7 @@ export type PrivacySignals = {
   usStatesDialog: boolean;
 };
 
-/** GPP section ids: 2 TCF EU, 5 TCF Canada, 6 US Privacy, 7 US National, 8+ US states. Below 6 is not US. */
+/** GPP sections below 6 are TCF (EU, Canada) and headers, none of them US. */
 const FIRST_US_GPP_SECTION = 6;
 
 export type PrivacyUi = {
@@ -95,7 +95,7 @@ export function detectPrivacyUi({ intervalMs = 500, attempts = 60 } = {}) {
     }
   })();
 
-  // Google's script outlives the consent tag until a full reload, so its links must be hidden here.
+  // Google's CMP keeps running after this detector unmounts, so the footer links would otherwise stay.
   return () => {
     cancelled = true;
     usePrivacyUiStore.setState(HIDDEN);

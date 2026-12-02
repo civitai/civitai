@@ -69,6 +69,7 @@ describe('privacy footer links', () => {
     expect(calls.showRevocationMessage).not.toHaveBeenCalled();
   });
 
+  // Policy: docs/features/ad-placements.md (California's one footer privacy item is "Manage cookies").
   it('leaves the opt-out out where our consent banner is required', async () => {
     expect(await renderLinks({ gdpr: false, usStates: true }, { california: true })).toHaveLength(
       0
