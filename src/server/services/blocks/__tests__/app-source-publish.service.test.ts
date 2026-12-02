@@ -160,6 +160,7 @@ const cache = new Map<string, string>();
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
 import { setEnv } from '~/__tests__/mocks/env.mock';
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
 
 const svc = await import('~/server/services/blocks/app-source-publish.service');
 const view = await import('~/server/services/blocks/app-source-view.service');
@@ -511,6 +512,18 @@ describe('publishAppSource', () => {
     expect(err.message).toBe(svc.SOURCE_PUBLISH_FORBIDDEN_MESSAGE);
     expect(git.calls).toEqual([]);
     expect(kv.size).toBe(0);
+    // The refusal is logged with who tried what.
+    expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'app-source-publish',
+        message: 'refused',
+        action: 'publish',
+        appListingId: LISTING,
+        actorUserId: actor.id,
+        code: 'FORBIDDEN',
+      }),
+      'webhooks'
+    );
   });
 
   it('is idempotent: the head already published is linked again with no scan', async () => {
@@ -919,11 +932,13 @@ describe('scanFiles', () => {
   });
 
   it('a long adversarial line with no match finishes fast (no backtracking blow-up)', async () => {
-    // `a.a.a.…` is what the unbounded `scheme://` prefix backtracked on: every position starts a
-    // scheme candidate that runs to the end of the line before failing.
-    const adversarial = 'a.'.repeat(100_000) + ':' + 'b'.repeat(1000);
+    // `a.a.a.…` is what an unbounded `scheme://` prefix backtracks on: every position starts a
+    // scheme candidate that runs to the end of the line before failing. Sized so that even a
+    // quadratic regression (about 0.8 s here, measured with the old pattern) finishes long
+    // before the test timeout and fails the bound outright; the linear scan takes milliseconds.
+    const adversarial = 'a.'.repeat(30_000) + ':' + 'b'.repeat(1000);
     const started = performance.now();
     expect(await scan.scanFiles('c4', [file('evil.txt', adversarial)])).toEqual([]);
-    expect(performance.now() - started).toBeLessThan(1000);
+    expect(performance.now() - started).toBeLessThan(250);
   });
 });

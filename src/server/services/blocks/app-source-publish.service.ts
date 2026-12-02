@@ -11,7 +11,8 @@
  * file of that commit, all of what the view would serve, and refuses on a finding.
  *
  * The record lives in `KeyValue` (`app-source-publish:<listingId>`), so the feature needs no
- * migration. Each outcome is logged (`app-source-publish`), with the actor and their role.
+ * migration. Every publish, unpublish and takedown lift is logged (`app-source-publish`) with the
+ * listing and the actor, refusals included (`refused`, with the refusal's code and message).
  */
 
 import { TRPCError } from '@trpc/server';
@@ -282,7 +283,7 @@ export type SourcePublishResult = {
  * else happens; a newer head is scanned and re-pinned. Refused for a listing that is not live, one
  * that links another source, an empty repo, and files the secret scan flags.
  */
-export async function publishAppSource(args: {
+async function publishAppSourceUnlogged(args: {
   appListingId: string;
   actor: SourcePublishActor;
 }): Promise<SourcePublishResult> {
@@ -373,7 +374,7 @@ export async function publishAppSource(args: {
  * moderator's unpublish (of an app that is not theirs) also records a takedown with `reason`, which
  * keeps the owner from publishing again until a moderator lifts it ({@link liftSourceTakedown}).
  */
-export async function unpublishAppSource(args: {
+async function unpublishAppSourceUnlogged(args: {
   appListingId: string;
   actor: SourcePublishActor;
   reason?: string | null;
@@ -424,7 +425,7 @@ async function takedownOrBanRefusal(listingId: string, ownerId: number): Promise
 }
 
 /** A moderator lifts a takedown; the owner may then publish again. Idempotent. */
-export async function liftSourceTakedown(args: {
+async function liftSourceTakedownUnlogged(args: {
   appListingId: string;
   actor: SourcePublishActor;
 }): Promise<{ lifted: boolean }> {
@@ -545,4 +546,46 @@ export async function unpublishSourcesForUser(userId: number): Promise<number> {
   }
   log('info', 'ban: sources unpublished', { userId, listings: rows.length, changed });
   return changed;
+}
+
+/** Log a refusal (a TRPCError) of `action` with its listing and actor, and rethrow it. */
+function logRefusal(
+  action: string,
+  args: { appListingId: string; actor: SourcePublishActor }
+): (err: unknown) => never {
+  return (err) => {
+    if (err instanceof TRPCError)
+      log('info', 'refused', {
+        action,
+        appListingId: args.appListingId,
+        actorUserId: args.actor.id,
+        code: err.code,
+        reason: err.message.slice(0, 300),
+      });
+    throw err;
+  };
+}
+
+/**
+ * Publish the app's source at the current head of `main` ({@link publishAppSourceUnlogged}),
+ * logging a refusal.
+ */
+export function publishAppSource(
+  args: Parameters<typeof publishAppSourceUnlogged>[0]
+): Promise<SourcePublishResult> {
+  return publishAppSourceUnlogged(args).catch(logRefusal('publish', args));
+}
+
+/** Unpublish the app's source ({@link unpublishAppSourceUnlogged}), logging a refusal. */
+export function unpublishAppSource(
+  args: Parameters<typeof unpublishAppSourceUnlogged>[0]
+): Promise<SourcePublishResult> {
+  return unpublishAppSourceUnlogged(args).catch(logRefusal('unpublish', args));
+}
+
+/** Lift a source takedown ({@link liftSourceTakedownUnlogged}), logging a refusal. */
+export function liftSourceTakedown(
+  args: Parameters<typeof liftSourceTakedownUnlogged>[0]
+): Promise<{ lifted: boolean }> {
+  return liftSourceTakedownUnlogged(args).catch(logRefusal('lift', args));
 }

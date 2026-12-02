@@ -1480,10 +1480,7 @@ export async function syncForkBranch(opts: {
   return 'synced';
 }
 
-// ── Source repo reads for publishing and the source view (`app-source-publish.service`,
-// `app-source-view.service`). Every path below names FORGEJO_SOURCE_ORG itself and takes no org,
-// and none writes: the source repo stays private, and the build and review repos are out of reach.
-
+/** `civitai-apps-src/<slug>`: the `*SourceRepo*` read helpers below take no org and never write. */
 const sourceRepoPath = (slug: string) =>
   `/api/v1/repos/${FORGEJO_SOURCE_ORG}/${encodeURIComponent(slug)}`;
 
