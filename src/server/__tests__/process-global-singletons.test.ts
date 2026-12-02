@@ -67,6 +67,7 @@ const GLOBALS = [
   'globalClickhouseLongQueries',
   'globalClickhouseMetrics',
   'globalClickhouseDownloads',
+  'globalClickhouseMetricsWriter',
   'globalPgWrite',
   'globalPgRead',
   'globalPgReadLong',
@@ -202,6 +203,43 @@ describe('process-global server singletons (production)', () => {
       () => import('~/server/clickhouse/metrics-client')
     ).then(([a]) => a);
     expect(clickhouseMetrics).toBeUndefined();
+    expect(factories.createClickhouseClient).not.toHaveBeenCalled();
+  });
+
+  it('secondary metrics writer client: one per process, its own login and every field passed', async () => {
+    setEnv({
+      CLICKHOUSE_METRICS_WRITER_HOST: 'http://clickhouse-metrics-writer.test',
+      CLICKHOUSE_METRICS_WRITER_USERNAME: 'metrics-writer',
+      CLICKHOUSE_METRICS_WRITER_PASSWORD: 'metrics-writer-pass',
+    });
+    const [a, b] = await evaluateTwice(() => import('~/server/clickhouse/metrics-writer-client'));
+    expect(factories.createClickhouseClient).toHaveBeenCalledTimes(1);
+    expect(a.clickhouseMetricsWriter).toBeDefined();
+    expect(b.clickhouseMetricsWriter).toBe(a.clickhouseMetricsWriter);
+    expect(factories.createClickhouseClient).toHaveBeenCalledWith(
+      expect.objectContaining({
+        host: 'http://clickhouse-metrics-writer.test',
+        username: 'metrics-writer',
+        password: 'metrics-writer-pass',
+        requestTimeoutMs: 10_000,
+      })
+    );
+  });
+
+  // Any one unset leaves no writer, so every dual write is a no-op.
+  it.each([
+    'CLICKHOUSE_METRICS_WRITER_HOST',
+    'CLICKHOUSE_METRICS_WRITER_USERNAME',
+    'CLICKHOUSE_METRICS_WRITER_PASSWORD',
+  ] as const)('secondary metrics writer client: not built when %s is unset', async (missing) => {
+    const all = {
+      CLICKHOUSE_METRICS_WRITER_HOST: 'http://clickhouse-metrics-writer.test',
+      CLICKHOUSE_METRICS_WRITER_USERNAME: 'metrics-writer',
+      CLICKHOUSE_METRICS_WRITER_PASSWORD: 'metrics-writer-pass',
+    };
+    setEnv({ ...all, [missing]: undefined });
+    const [a] = await evaluateTwice(() => import('~/server/clickhouse/metrics-writer-client'));
+    expect(a.clickhouseMetricsWriter).toBeUndefined();
     expect(factories.createClickhouseClient).not.toHaveBeenCalled();
   });
 

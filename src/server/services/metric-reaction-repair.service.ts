@@ -1,6 +1,10 @@
 import { pgDbRead } from '~/server/db/pgDb';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { REACTION_METRICS } from '~/server/services/metric-reconciliation.service';
+import {
+  getMetricsSecondaryWriter,
+  insertMetricsSecondary,
+} from '~/server/services/metrics-secondary-dual-write';
 
 /**
  * Compensating-event repair for image reaction metrics.
@@ -109,6 +113,8 @@ export async function repairReactionMetrics(
 
   const { clickhouse } = await import('~/server/clickhouse/client');
   if (!clickhouse) throw new Error('clickhouse client unavailable');
+  // Read once per run, so every batch of one run takes the same path. A dry run writes nowhere.
+  const secondary = dryRun ? null : await getMetricsSecondaryWriter();
 
   const targets = imageIds.slice(0, MAX_IMAGES_PER_RUN);
   const imagesSkippedOverCap = imageIds.length - targets.length;
@@ -246,6 +252,14 @@ export async function repairReactionMetrics(
         clickhouse_settings: { max_memory_usage: String(CH_MEMORY_LIMIT) },
       });
       inserted = true;
+      // Only after the primary insert landed, and never fails the repair: a dropped batch reaches
+      // the secondary store through its catch-up job instead.
+      if (secondary)
+        await insertMetricsSecondary(secondary, {
+          table: 'entityMetricEvents_month',
+          values,
+          source: 'metric-reaction-repair',
+        });
     }
   }
 

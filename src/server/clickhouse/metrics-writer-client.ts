@@ -1,0 +1,40 @@
+// A WRITE login on the secondary metrics ClickHouse: the same server ./metrics-client reads, whose
+// login is read-only and so cannot insert. Used only by the dual writes in
+// `~/server/services/metrics-secondary-dual-write`, and only while the
+// `metrics-secondary-dual-write` flag is on.
+//
+// Built only when CLICKHOUSE_METRICS_WRITER_HOST, _USERNAME and _PASSWORD are all set; otherwise it
+// is undefined and every dual write is a no-op. Every connection field is passed, so none of the
+// shared client's credentials can reach this server through the factory's env defaults.
+//
+// Its own module rather than another export of ./client or ./metrics-client: a test that mocks one
+// of those with a fixed export list would otherwise throw on the first read of this one.
+import { createClickhouseClient, type CustomClickHouseClient } from '@civitai/clickhouse/client';
+import { env } from '~/env/server';
+import { createLogger } from '~/utils/logging';
+
+declare global {
+  // eslint-disable-next-line no-var, vars-on-top
+  var globalClickhouseMetricsWriter: CustomClickHouseClient | undefined;
+}
+
+// The socket idle timeout. Far below the factory's 300s: every write through this client is
+// best-effort and also carries its own abort signal, so a hung server must not hold a socket long.
+export const METRICS_WRITER_REQUEST_TIMEOUT_MS = 10_000;
+
+const shouldConnect =
+  !env.IS_BUILD &&
+  env.CLICKHOUSE_METRICS_WRITER_HOST &&
+  env.CLICKHOUSE_METRICS_WRITER_USERNAME &&
+  env.CLICKHOUSE_METRICS_WRITER_PASSWORD;
+
+// Process-global, as in ./client: one client per process however many module graphs load this.
+export const clickhouseMetricsWriter: CustomClickHouseClient | undefined = !shouldConnect
+  ? undefined
+  : (globalThis.globalClickhouseMetricsWriter ??= createClickhouseClient({
+      log: createLogger('clickhouse', 'blue'),
+      host: env.CLICKHOUSE_METRICS_WRITER_HOST,
+      username: env.CLICKHOUSE_METRICS_WRITER_USERNAME,
+      password: env.CLICKHOUSE_METRICS_WRITER_PASSWORD,
+      requestTimeoutMs: METRICS_WRITER_REQUEST_TIMEOUT_MS,
+    }));
