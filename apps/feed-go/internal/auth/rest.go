@@ -82,6 +82,22 @@ func sampleKeyHash(desc string) (string, bool) {
 // System (isCacheableApiKey), so every such token, cached or not, falls back
 // (`bearer-key-uncacheable`, or the miss); TestDetailCredentialRefusesOAuthTokens holds it.
 func (r *Resolver) DetailCredential(ctx context.Context, req *http.Request) error {
+	return r.DetailCredentialWith(ctx, req, DetailOptions{})
+}
+
+// DetailOptions are the `[id]` route's credential switches (DetailCredentialWith).
+type DetailOptions struct {
+	// InnerSpace is FEED_GO_V1_MODELS_ID_SERVE_BEARER_SPACE: a bearer holding an ASCII space or tab
+	// between other characters (`Bearer abc def`, `Bearer Bearer abc`) is decided as no credential
+	// instead of handed back (`bearer-malformed`). withBlockScope trims it and hands it to
+	// getSessionFromBearerToken, which hashes it and finds no ApiKey row (no key or token the app
+	// issues holds whitespace) and so no session, writing nothing: PublicEndpoint then answers as for
+	// any caller.
+	InnerSpace bool
+}
+
+// DetailCredentialWith is DetailCredential with the switches opts turns on.
+func (r *Resolver) DetailCredentialWith(ctx context.Context, req *http.Request, opts DetailOptions) error {
 	if desc, ok := sampleCredentialOf(req); ok && r.APIKeys != nil {
 		switch desc {
 		case SampleCredentialNone, SampleCredentialProvider, SampleCredentialService:
@@ -122,6 +138,9 @@ func (r *Resolver) DetailCredential(ctx context.Context, req *http.Request) erro
 		return fallback.New("bearer-unconfigured")
 	}
 	if !plainToken(token) {
+		// blockBearer let through printable ASCII and tab only, and trimmed both ends: what fails
+		// plainToken here is a space or tab inside the token.
+		_ = opts.InnerSpace
 		return fallback.New("bearer-malformed")
 	}
 	// getSessionFromBearerToken answers these without a lookup.

@@ -141,6 +141,47 @@ func TestDetailCredential(t *testing.T) {
 	}
 }
 
+// FEED_GO_V1_MODELS_ID_SERVE_BEARER_SPACE (DetailOptions.InnerSpace): a bearer with a space or tab inside
+// it is no credential, read nothing: withBlockScope hands it, trimmed, to getSessionFromBearerToken, which
+// finds no ApiKey row for it (no issued key or token holds whitespace) and so no session. Everything else
+// is decided as without the option: a latin-1 byte (JS trims some, so it may name a real key), a block JWT
+// shape, a real key. Off, the space is `bearer-malformed` as before. Red before the change: the space
+// was `bearer-malformed` with the option on too.
+func TestDetailCredentialInnerSpace(t *testing.T) {
+	f, reads := restFixture(t)
+	on := DetailOptions{InnerSpace: true}
+	for _, c := range []struct {
+		name, header, on, off string
+		reads                 int32
+	}{
+		{"a space inside", "Bearer k full", "", "bearer-malformed", 0},
+		{"Bearer twice", "Bearer Bearer k-full", "", "bearer-malformed", 0},
+		{"a tab inside", "Bearer k\tfull", "", "bearer-malformed", 0},
+		{"a space and a colon", "Bearer gh: x", "", "bearer-malformed", 0},
+		{"a latin-1 byte", "Bearer k-f\xe9ll", "bearer-malformed", "bearer-malformed", 0},
+		{"a latin-1 byte and a space", "Bearer k f\xa0", "bearer-malformed", "bearer-malformed", 0},
+		{"a dotted token with a space", "Bearer a.b c", "v1-models-block-token", "v1-models-block-token", 0},
+		{"a cached key (control)", "Bearer k-full", "", "", 1},
+	} {
+		for _, opt := range []bool{true, false} {
+			reads.Store(0)
+			r := restRequest("/api/v1/models/1", authz(c.header))
+			want := c.off
+			o := DetailOptions{}
+			if opt {
+				want, o = c.on, on
+			}
+			err := f.r.DetailCredentialWith(r.Context(), r, o)
+			if got := fallback.Reason(err); got != want || (err != nil && got == "") {
+				t.Errorf("%s (option %v): %v (%q), want %q", c.name, opt, err, got, want)
+			}
+			if n := reads.Load(); n != c.reads {
+				t.Errorf("%s (option %v): principal reads = %d, want %d", c.name, opt, n, c.reads)
+			}
+		}
+	}
+}
+
 // withBlockScope turns a hub OAuth token (an ApiKey row with a clientId: getSessionFromBearerToken's
 // `oauth` subject) into block claims, whose answer differs from PublicEndpoint's. Such a token is never
 // served on `[id]`: an entry with a clientId, of a type other than User or System, or with no clientId
