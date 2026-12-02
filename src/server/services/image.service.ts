@@ -7097,7 +7097,7 @@ async function afterImageNsfwLevelSet({
 }
 
 type KnightsLevelWrite =
-  | { written: true; postId: number | null; lifted: boolean }
+  | { written: true; postId: number | null; lifted: boolean; rehidden: boolean }
   | {
       written: false;
       reason: 'missing' | 'blocked' | 'locked' | 'held';
@@ -7142,6 +7142,10 @@ async function writeKnightsLevel({
   const isLift = sql<boolean>`(img."modelRestricted"
     AND (img."nsfwLevel" & ${nsfwBrowsingLevelsFlag}::int) <> 0
     AND (${nsfwLevel}::int & ${nsfwBrowsingLevelsFlag}::int) = 0)`;
+  // The inverse: a restricted image going back to R or above, which hides it again.
+  const isRehide = sql<boolean>`(img."modelRestricted"
+    AND (img."nsfwLevel" & ${nsfwBrowsingLevelsFlag}::int) = 0
+    AND (${nsfwLevel}::int & ${nsfwBrowsingLevelsFlag}::int) <> 0)`;
   const othersPass = sql<boolean>`(
     (${reblock} OR NOT ${fromPrismaSql(hasBlockMarkerSql('img'))})
     AND img."type" <> 'audio'
@@ -7205,10 +7209,11 @@ async function writeKnightsLevel({
       ingestion: string;
       blockedFor: string | null;
       lift: boolean;
+      rehide: boolean;
       othersPass: boolean;
     }>`
       SELECT img."nsfwLevel", img."ingestion", img."blockedFor",
-        ${isLift} AS "lift", ${othersPass} AS "othersPass"
+        ${isLift} AS "lift", ${isRehide} AS "rehide", ${othersPass} AS "othersPass"
       FROM "Image" img WHERE img.id = ${id}
       FOR UPDATE OF img
     `
@@ -7261,7 +7266,13 @@ async function writeKnightsLevel({
     `
       .execute(trx)
       .then((r) => r.rows[0]);
-    if (updated) return { written: true, postId: updated.postId, lifted: current.lift };
+    if (updated)
+      return {
+        written: true,
+        postId: updated.postId,
+        lifted: current.lift,
+        rehidden: current.rehide,
+      };
     return {
       written: false,
       // Only the lift test can refuse a row every other guard passes.
@@ -7311,6 +7322,7 @@ export async function updateImageNsfwLevel({
         nsfwLevel: true,
         ingestion: true,
         blockedFor: true,
+        modelRestricted: true,
       },
     });
     if (!image) throw throwNotFoundError('Image not found');
@@ -7338,7 +7350,11 @@ export async function updateImageNsfwLevel({
       });
       return image.nsfwLevel;
     };
-    let lifted = false;
+    // Unhidden or hidden again by its base model's restriction: the documents showing it change.
+    let restrictionFlipped =
+      image.modelRestricted &&
+      (image.nsfwLevel & nsfwBrowsingLevelsFlag) === 0 &&
+      (nsfwLevel & nsfwBrowsingLevelsFlag) !== 0;
     if (kono) {
       const written = await writeKnightsLevel({
         id,
@@ -7352,7 +7368,7 @@ export async function updateImageNsfwLevel({
         if (!reblock && hasBlockMarker(image)) skippedBlocked();
         return undefined;
       }
-      lifted = written.lifted;
+      restrictionFlipped = written.lifted || written.rehidden;
     } else {
       try {
         await dbWrite.image.update({
@@ -7381,7 +7397,7 @@ export async function updateImageNsfwLevel({
       activity: activity ?? 'setNsfwLevel',
       skipActivity: kono,
     });
-    if (lifted) await queueDocumentsForBlockedImages([id]);
+    if (restrictionFlipped) await queueDocumentsForBlockedImages([id]);
     // Knights consensus locks through this branch too, but it is a vote, not a moderator's
     // decision, so it does not move a store listing's rating. The new level still takes effect
     // in the store: listing media is gated per image on every render (`listing-media-audience`).
@@ -7546,8 +7562,8 @@ export async function setImageNsfwLevelFromKnights({
     activity: 'setNsfwLevelKono',
     skipActivity: true,
   });
-  // Unhidden: the model, collection and bounty documents showing it are rebuilt.
-  if (written.lifted) await queueDocumentsForBlockedImages([id]);
+  // Unhidden or hidden again: the model, collection and bounty documents showing it are rebuilt.
+  if (written.lifted || written.rehidden) await queueDocumentsForBlockedImages([id]);
   return { applied: true };
 }
 

@@ -458,6 +458,55 @@ describe('a lift of a restricted image below R', () => {
     }
   });
 
+  // The inverse of a lift: a restricted image going back to R or above hides again, so the documents the lift
+  // rebuilt must drop it too.
+  describe('hiding a restricted image again', () => {
+    const queuedDocuments = async (rerate: () => Promise<unknown>) => {
+      await holder.pg.exec(`
+        UPDATE "Post" SET "modelVersionId" = 70 WHERE id = ${POST};
+        INSERT INTO "ModelVersion" (id, "modelId") VALUES (70, 80);
+        INSERT INTO "Model" (id) VALUES (80);
+        INSERT INTO "CollectionItem" ("collectionId", "imageId") VALUES (90, ${IMAGE});
+        INSERT INTO "ImageConnection" ("imageId", "entityId", "entityType") VALUES (${IMAGE}, 100, 'Bounty');
+      `);
+      const spies = [modelsSearchIndex, collectionsSearchIndex, bountiesSearchIndex].map((index) =>
+        vi.spyOn(index, 'queueUpdate').mockResolvedValue(undefined as never)
+      );
+      try {
+        await rerate();
+        return spies.map((spy) =>
+          spy.mock.calls.flatMap(([items]) => (items as { id: number }[]).map((x) => x.id))
+        );
+      } finally {
+        spies.forEach((spy) => spy.mockRestore());
+        await holder.pg.exec(
+          `DELETE FROM "ModelVersion"; DELETE FROM "Model"; DELETE FROM "CollectionItem"; DELETE FROM "ImageConnection";`
+        );
+      }
+    };
+    const lifted = { modelRestricted: true, nsfwLevel: PG13, nsfwLevelLocked: true };
+    const moderatorRerate = (nsfwLevel: number) =>
+      updateImageNsfwLevel({ id: IMAGE, nsfwLevel, userId: 77, isModerator: true });
+
+    it('queues the documents when a Knights consensus puts a lifted image back to R', async () => {
+      await seed({ ...lifted, metadata: { nsfwLevelReason: 'Knights Vote' } });
+      expect(await queuedDocuments(() => write(R))).toEqual([[80], [90], [100]]);
+    });
+
+    it('queues the documents when a moderator puts a lifted image back to R, as the revert does', async () => {
+      await seed(lifted);
+      expect(await queuedDocuments(() => moderatorRerate(R))).toEqual([[80], [90], [100]]);
+    });
+
+    it.each([
+      ['an unrestricted image goes to R', { nsfwLevel: PG13 }, R],
+      ['a restricted image stays hidden from R to X', { modelRestricted: true, nsfwLevel: R }, 8],
+    ])('queues nothing when %s', async (_label, row, to) => {
+      await seed(row);
+      expect(await queuedDocuments(() => moderatorRerate(to))).toEqual([[], [], []]);
+    });
+  });
+
   const refusedAsHeld = async (expected: { reason: string } = { reason: 'held' }) => {
     expect(await write(PG13, ITEM)).toEqual({ applied: false, currentLevel: R, ...expected });
     expect(await stored()).toMatchObject({ nsfwLevel: R, nsfwLevelLocked: false });
