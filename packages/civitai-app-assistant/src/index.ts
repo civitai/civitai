@@ -14,6 +14,7 @@ export * from './cover';
 export * from './app-feedback';
 export * from './listing-fixes';
 export * from './source-publish';
+export * from './listing-text';
 export * from './sandbox-tools';
 export * from './docs';
 export * from './source-save';
