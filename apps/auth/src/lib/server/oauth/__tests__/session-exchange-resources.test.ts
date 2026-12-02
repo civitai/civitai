@@ -133,6 +133,23 @@ describe('the access-token registry and the session registry stay apart', () => 
     ]);
   });
 
+  it('refuses the session registry when one of its URLs is also in the access-token registry', async () => {
+    process.env.OAUTH_SESSION_EXCHANGE_RESOURCES = JSON.stringify([entry()]);
+    process.env.OAUTH_EXCHANGE_RESOURCES = JSON.stringify([
+      { resource: 'https://orchestration.test', scopes: ['AIServicesRead'], apps: ['some-app'] },
+    ]);
+    expect((await getSessionExchangeResources()).map((r) => r.resource)).toEqual([RESOURCE]);
+
+    process.env.OAUTH_EXCHANGE_RESOURCES = JSON.stringify([
+      { resource: RESOURCE, scopes: ['AIServicesRead'], apps: ['some-app'] },
+    ]);
+    expect(await getSessionExchangeResources()).toEqual([]);
+    expect(h.logs.at(-1)).toMatchObject({
+      name: 'oauth-session-exchange-resources-invalid',
+      message: `resource ${RESOURCE} is also in OAUTH_EXCHANGE_RESOURCES`,
+    });
+  });
+
   it('a session entry put in the access-token var is refused there, as it always was', async () => {
     process.env.OAUTH_EXCHANGE_RESOURCES = JSON.stringify([entry()]);
     expect(await getExchangeResources()).toEqual([]);

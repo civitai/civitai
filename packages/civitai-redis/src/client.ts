@@ -3004,6 +3004,9 @@ export const REDIS_SYS_KEYS = {
   },
   RETOOL_ENDPOINT: {
     RATE_LIMIT: 'retool-endpoint:rate-limit',
+    // `moderator-endpoint:exchange-jti:${jti}` → set once when an exchanged token is used; a replay
+    // finds it. Outlives every such token (they live at most 60 s).
+    EXCHANGE_JTI: 'moderator-endpoint:exchange-jti',
   },
   HEADLESS_POST: {
     IDEMPOTENCY: 'headless-post:idempotency',
@@ -3296,10 +3299,6 @@ const REDIS_KEYS_UNPREFIXED = {
     REFRESH_TOMBSTONES: 'packed:oauth:refresh-tombstone',
     // A ban's mark on a self-only client it disabled: see src/server/services/oauth-ban-marker.ts.
     BAN_DISABLED: 'oauth:ban-disabled',
-    // `oauth:moderator-exchange-jti:<jti>` → set once when a moderator endpoint accepts an exchanged
-    // token; a replay finds it. Outlives every such token (they live at most 60 s). See
-    // src/server/auth/moderator-exchange-token.ts.
-    MODERATOR_EXCHANGE_JTI: 'oauth:moderator-exchange-jti',
   },
   SYSTEM: {
     MODERATED_TAGS: 'packed:system:moderated_tags',

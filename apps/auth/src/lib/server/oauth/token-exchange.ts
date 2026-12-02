@@ -109,7 +109,9 @@ export async function subjectTokenRefusal(subject: SubjectToken): Promise<string
 export async function userRefusal(
   userId: number,
   scope: bigint,
-  app: ExchangeClient
+  app: ExchangeClient,
+  /** The session exchange mints only for moderator endpoints: refuse anyone who is not a moderator. */
+  { requireModerator = false }: { requireModerator?: boolean } = {}
 ): Promise<{ reason: string; refusal: 'unauthorized_client' | 'invalid_grant' } | null> {
   const access = await checkClientAccess(app.accessMode, userId);
   if (!access.allowed) {
@@ -119,7 +121,7 @@ export async function userRefusal(
   }
   const user = await db
     .selectFrom('User')
-    .select(['id', 'username', 'deletedAt', 'bannedAt', 'muted', 'flags'])
+    .select(['id', 'username', 'deletedAt', 'bannedAt', 'muted', 'flags', 'isModerator'])
     .where('id', '=', userId)
     .executeTakeFirst();
   if (!user) return { reason: 'user not found', refusal: 'invalid_grant' };
@@ -132,6 +134,9 @@ export async function userRefusal(
   }
   if (accountRefusesScope(user, scope))
     return { reason: 'user restricted', refusal: 'invalid_grant' };
+  if (requireModerator && !user.isModerator) {
+    return { reason: 'not a moderator', refusal: 'invalid_grant' };
+  }
   return null;
 }
 

@@ -180,7 +180,16 @@ beforeEach(() => {
       client(OTHER),
       client(WORKER, { grants: ['urn:ietf:params:oauth:grant-type:token-exchange'] }),
     ],
-    User: [{ id: USER_ID, username: 'mod', deletedAt: null, bannedAt: null, muted: false }],
+    User: [
+      {
+        id: USER_ID,
+        username: 'mod',
+        deletedAt: null,
+        bannedAt: null,
+        muted: false,
+        isModerator: true,
+      },
+    ],
     UserRole: [],
   };
   h.sysHash.clear();
@@ -411,13 +420,21 @@ describe('session token exchange — the subject session', () => {
     expect(res.status).toBe(400);
     expect(lastReason()).toBe('user banned');
   });
+
+  it('refuses a live session of a user who is not a moderator', async () => {
+    h.tables.User[0].isModerator = false;
+    const res = await exchange(await sessionToken());
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe('invalid_grant');
+    expect(lastReason()).toBe('not a moderator');
+  });
 });
 
 describe('session token exchange — the caller and the resource', () => {
   it('refuses a confidential client other than Knights presenting a session', async () => {
     const res = await exchange(await sessionToken(), { caller: OTHER });
     expect(res.status).toBe(400);
-    expect(res.body.error).toBe('unauthorized_client');
+    expect(res.body.error).toBe('invalid_target');
     expect(lastReason()).toBe('caller not listed for resource');
   });
 
@@ -456,9 +473,21 @@ describe('session token exchange — the caller and the resource', () => {
   it('answers a session exchange sent with worker credentials itself, never with the worker grant', async () => {
     const res = await exchange(await sessionToken(), { caller: WORKER });
     expect(res.status).toBe(400);
-    expect(res.body.error).toBe('unauthorized_client');
+    expect(res.body.error).toBe('invalid_target');
     expect(lastReason()).toBe('caller not listed for resource');
     expect(res.body.scope).toBeUndefined();
+  });
+
+  it('answers an unlisted caller exactly as an unregistered resource', async () => {
+    const unlisted = await exchange(await sessionToken(), { caller: OTHER });
+    const unregistered = await exchange(await sessionToken(), {
+      params: { resource: 'https://unregistered.test/x' },
+    });
+    expect(lastReason()).toBe('resource not registered');
+    expect({ status: unlisted.status, body: unlisted.body }).toEqual({
+      status: unregistered.status,
+      body: unregistered.body,
+    });
   });
 
   it('refuses a requested scope outside the ceiling', async () => {
@@ -486,13 +515,13 @@ describe('session token exchange — the caller and the resource', () => {
 
 describe('a minted session-exchange token is inert elsewhere at the hub', () => {
   it('reads as inactive at introspection, at the record check (everything before it passes)', async () => {
-    // The resource in the access-token registry too, with Knights an app and an introspector listed,
-    // so introspection gets as far as the record.
+    const minted = await exchange(await sessionToken());
+    expect(minted.status).toBe(200);
+    // Then the URL added to the access-token registry (which empties the session registry), with Knights
+    // an app and an introspector listed, so introspection gets as far as the record.
     process.env.OAUTH_EXCHANGE_RESOURCES = JSON.stringify([
       { resource: RESOURCE, scopes: ['AIServicesRead'], apps: [KNIGHTS], introspectors: [OTHER] },
     ]);
-    const minted = await exchange(await sessionToken());
-    expect(minted.status).toBe(200);
     const request = new Request('https://auth.test/api/auth/oauth/introspect', {
       method: 'POST',
       body: new URLSearchParams({ token: String(minted.body.access_token) }),

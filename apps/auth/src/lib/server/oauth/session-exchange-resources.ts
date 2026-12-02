@@ -2,7 +2,7 @@ import { env } from '$env/dynamic/private';
 import { TokenScope } from '@civitai/auth/token-scope';
 import { db } from '$lib/server/db/db';
 import { logToAxiom } from '$lib/server/axiom';
-import { CLIENT_ID, resourceError } from './exchange-resources';
+import { CLIENT_ID, getExchangeResources, resourceError } from './exchange-resources';
 
 // The resources a hub session token can be exchanged for (session-exchange.ts), from
 // OAUTH_SESSION_EXCHANGE_RESOURCES. A registry of its own, never read by the access-token exchange, so an
@@ -106,6 +106,18 @@ async function load(raw: string | undefined): Promise<SessionExchangeResource[]>
     return [];
   }
   if (parsed.resources.length === 0) return [];
+  // One URL is one kind of resource: a session resource also in the access-token registry would be
+  // reachable by both exchanges under different rules.
+  const accessResources = new Set((await getExchangeResources()).map((r) => r.resource));
+  const shared = parsed.resources.find((r) => accessResources.has(r.resource));
+  if (shared) {
+    void logToAxiom({
+      type: 'error',
+      name: 'oauth-session-exchange-resources-invalid',
+      message: `resource ${shared.resource} is also in OAUTH_EXCHANGE_RESOURCES`,
+    });
+    return [];
+  }
   // A resource string must never also be a client id: an `aud` names one or the other.
   const collisions = await db
     .selectFrom('OauthClient')
@@ -127,13 +139,17 @@ async function load(raw: string | undefined): Promise<SessionExchangeResource[]>
   return parsed.resources;
 }
 
-let cache: { raw: string | undefined; resources: Promise<SessionExchangeResource[]> } | undefined;
+// Keyed on both variables: the overlap check above reads the access-token registry too.
+let cache: { raw: string; resources: Promise<SessionExchangeResource[]> } | undefined;
 
 /** The registered session resources, parsed once per distinct env value; a failed lookup is retried. */
 export async function getSessionExchangeResources(): Promise<SessionExchangeResource[]> {
-  const raw = env.OAUTH_SESSION_EXCHANGE_RESOURCES;
+  const raw = JSON.stringify([
+    env.OAUTH_SESSION_EXCHANGE_RESOURCES ?? null,
+    env.OAUTH_EXCHANGE_RESOURCES ?? null,
+  ]);
   if (cache && cache.raw === raw) return cache.resources;
-  const resources = load(raw);
+  const resources = load(env.OAUTH_SESSION_EXCHANGE_RESOURCES);
   cache = { raw, resources };
   resources.catch(() => {
     if (cache?.resources === resources) cache = undefined;

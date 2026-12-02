@@ -162,9 +162,10 @@ export async function handleSessionTokenExchange(input: SessionExchangeInput): P
     const resource = await findSessionExchangeResource(resourceId);
     if (!resource) return refuse('invalid_target', 'resource not registered');
 
-    // 3. The caller is listed for it.
+    // 3. The caller is listed for it. Answered as an unregistered resource, so a caller cannot list the
+    // session resources by probing; only the log tells the two apart.
     if (!resource.sessionApps.includes(authenticated.id)) {
-      return refuse('unauthorized_client', 'caller not listed for resource');
+      return refuse('invalid_target', 'caller not listed for resource');
     }
 
     // 4. The subject session. A session that does not verify, or that is refused below, is a miss:
@@ -218,7 +219,7 @@ export async function handleSessionTokenExchange(input: SessionExchangeInput): P
     ctx.scope = scopeNames(scope);
 
     // 6. The user, against the final scope.
-    const userProblem = await userRefusal(userId, scope, caller);
+    const userProblem = await userRefusal(userId, scope, caller, { requireModerator: true });
     if (userProblem) return refuse(userProblem.refusal, userProblem.reason);
 
     // 7. Issuer, key and lifetime: never past the session, never more than the resource's maxTtl.
