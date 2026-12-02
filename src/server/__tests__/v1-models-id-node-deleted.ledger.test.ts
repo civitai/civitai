@@ -244,9 +244,11 @@ describe('the keys whose writer the deletion changes keep a writer', () => {
     expect(read(site.file), site.file).toMatch(site.pattern);
   });
 
-  it('the deleted [id] handler no longer writes the rule set, and no route does per request', () => {
+  // Invariant guard, not regression coverage: on this PR's base (#11238 merged) neither route calls the
+  // publisher any more, so this was green before the deletion too. It keeps a per-request call from
+  // coming back beside the job.
+  it('invariant guard: no route publishes the rule set per request (the job is the only writer)', () => {
     expect(read(ROUTE)).not.toMatch(/publishTrainingDataRulesLive/);
-    // #11238 made the job the key's only writer: the list's per-request call is gone too.
     expect(read('src/pages/api/v1/models/index.ts')).not.toMatch(
       /publishTrainingDataRulesLive\(\)/
     );

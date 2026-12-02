@@ -91,6 +91,43 @@ func nodeKeptPath(endpoint string, u *url.URL) bool {
 	return slices.Contains(kept, p)
 }
 
+// nodeOwnedReason reports whether a fallback on endpoint is one the Node app still decides itself
+// although its route is in FEED_GO_HANDBACK_OFF, so it is handed back rather than answered with the
+// 503: on `/api/v1/models/[id]`, a fallback this service ended in only because of the request's
+// credential (nodeOwnedReasons). The app keeps that decision (withBlockScope verifies a block token,
+// its approval and scope, and reads a hub token) and then forwards the anonymous request, which
+// carries no credential and so never ends in one of these. NoHandbackHeader still wins: the app's own
+// forward carries it with no credential, so a request carrying both is a client's, and gets the 503
+// as before. No loop, and the header grants nothing new.
+func nodeOwnedReason(r *http.Request, endpoint, reason string) bool {
+	if r.Header.Get(NoHandbackHeader) != "" {
+		return false
+	}
+	return slices.Contains(nodeOwnedReasons[endpoint], reason)
+}
+
+// nodeOwnedReasons are, per public route, the fallback reasons nodeOwnedReason hands back: only
+// `/api/v1/models/[id]`, and only its credential reasons (auth.Resolver.DetailCredential and the
+// principal read it makes).
+var nodeOwnedReasons = map[string][]string{
+	EndpointV1ModelsID: {
+		"v1-models-block-token",
+		"bearer-token",
+		"bearer-multiple-headers",
+		"bearer-malformed",
+		"bearer-unconfigured",
+		"bearer-key-cache-miss",
+		"bearer-key-unknown",
+		"bearer-key-miss-failed",
+		"bearer-key-revoked",
+		"bearer-key-expiry",
+		"bearer-key-uncacheable",
+		"bearer-key-cache-shape",
+		"bearer-last-used",
+		"bearer-last-used-busy",
+	},
+}
+
 // nodeKeptPaths are the routes nodeKeptPath keeps, by the public route's endpoint label.
 var nodeKeptPaths = map[string][]string{
 	EndpointSearch:     {SearchPath + "/token"},

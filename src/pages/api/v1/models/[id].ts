@@ -17,21 +17,20 @@ export const schema = z.object({ id: z.coerce.number().int().gt(0).lte(214748364
 
 /**
  * One public model. The Go feed service computes it (apps/feed-go DESIGN.md §16): the model
- * statement, the per-model caches, the shaping, the Training Data listing, the origin response
- * cache read, the not-found 404 it can decide, the API credential reading (§16.10), the block-app
- * Origin's CORS header (§16.8), the conditional 304 and the response headers. Node's implementation
- * is deleted (§20.7).
+ * statement, the per-model caches, the shaping, the Training Data listing, the not-found 404 it
+ * can decide, the block-app Origin's CORS header for an uncredentialed request (§16.8), the
+ * conditional 304 and the response headers. Node's implementation is deleted (§20.7), and with it the
+ * origin response cache (neither side reads or writes it now).
  *
  * What reaches this app (a caller that reaches it directly, or a request the Go service hands back
  * before `v1-models-id` is in its `FEED_GO_HANDBACK_OFF`) is forwarded to the Go service's public
  * route with the no-hand-back header (feed-go-forwarder.ts): the same method, path, query and
- * headers, the credential included. An Authorization header goes as sent; a `?token=` stays in the
- * query, as received: Node's handler never read it as a credential (only `PublicEndpoint`'s Vary
- * did), and the Go route decides it the same way with `FEED_GO_V1_BEARER_AUTH` on, so this route is
- * not in FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES. The Go service's status, headers and body are
- * written back as they are. A Go service that cannot be reached, a timeout, an answer that is not
- * the route's, or `FEED_GO_PUBLIC_URL` unset is a 503, never a 404. (A request carrying a credential
- * is forwarded without it: below.)
+ * headers. A request carrying a credential is forwarded WITHOUT it (below): no Authorization header,
+ * no non-empty `token` pair, no Origin; only an empty `token=` (no credential to the app) passes
+ * through as received. So this route is not in FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES: no `?token=`
+ * is ever converted to a bearer. The Go service's status, headers and body are written back as they
+ * are, but for the headers the app keeps (below). A Go service that cannot be reached, a timeout, an
+ * answer that is not the route's, or `FEED_GO_PUBLIC_URL` unset is a 503, never a 404.
  *
  * Node still answers, before forwarding, what runs ahead of the forward: the app's middleware for
  * `/api/v1/*` (the region policy's 451, the cache headers), `withBlockScope` (the block-app CORS, a
@@ -109,9 +108,9 @@ const baseHandler = PublicEndpoint(forwardModel);
 export default withBlockScope(baseHandler, {
   endpoint: 'model_detail',
   requiredScope: 'models:read:self',
-  // DUAL-AUTH: with no block JWT this is a plain PublicEndpoint. A block-scoped call is forwarded
-  // exactly as an anonymous one (the same request, its bearer included), so the body a block
-  // receives is the Go service's answer to that request, whatever the approval row says: refusing
-  // on an unreachable replica would turn that answer into a 503 while removing no exposure at all.
+  // DUAL-AUTH: with no block JWT this is a plain PublicEndpoint. A block-scoped call is forwarded as
+  // the anonymous request (its bearer, any `token` and its Origin removed), so the body a block
+  // receives is the public one any caller gets, whatever the approval row says: refusing on an
+  // unreachable replica would turn that answer into a 503 while removing no exposure at all.
   onApprovalLookupFailure: 'serve',
 });

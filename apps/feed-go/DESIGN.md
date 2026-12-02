@@ -6163,25 +6163,36 @@ its own deletion change. With `[id]` went:
   now runs the list's only). This service's golden tests still run every fixture, which for `[id]` are
   now a frozen record of Node's answers.
 
-A `?token=` is forwarded as received, not as `Authorization: Bearer`
-(`FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES` does not list `v1-models-id`): Node's handler never read it as
-a credential (only `PublicEndpoint`'s Vary did), and this route answers it as any caller's while
-`FEED_GO_V1_BEARER_AUTH` is on (§16.10, row 3), which must stay on; converting it would make this route
-look the token up as an API key. A block-scoped call (a block JWT, or a block's hub OAuth token) is
-checked by the app's `withBlockScope` (claims, approval, scope, rate limits; its refusals are the
-app's own answers) and then forwarded as the anonymous public request: no Authorization header, no
-`token` pair, no Origin (operator decision 2026-12-01, "Node checks, Go serves"). Its body was always
-the public one, so this route never sees a block credential and never needs to verify one
-(`v1-models-block-token` is not reached from the app), and the block path's own response headers
-(Cache-Control, its CORS) win over this service's (`keepResponseHeaders`). Every other call that
-reaches the app carrying a credential (an Authorization header of any value, or a non-empty `token`)
-is forwarded the same anonymous way: the deleted handler never used such a credential (`PublicEndpoint`
-reads no session), so the body is the anonymous one; the app keeps the credentialed `Vary` it wrote,
-and the Cache-Control is this service's `private, no-store`. A credential this route still decides
-itself is one sent straight to this service's public route, never one forwarded by the app. The
-no-hand-back header grants nothing here: it only turns a would-be hand-back into this service's 503.
+Every call that reaches the app carrying a credential (an Authorization header of any value, or a
+non-empty `token`) is forwarded WITHOUT it, as the anonymous public request: no Authorization header, no
+`token` pair, no Origin. Only an empty `token=`, which is no credential to the app, passes through as
+received; no `?token=` is ever converted to a bearer (`FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES` does not
+list `v1-models-id`). A block-scoped call (a block JWT, or a block's hub OAuth token) is first checked by
+the app's `withBlockScope` (claims, approval, scope, rate limits; its refusals are the app's own
+answers): operator decision 2026-12-01, "Node checks, Go serves". For every other credential the
+deleted handler never used it (`PublicEndpoint` reads no session), so the body is the anonymous one
+either way. The app keeps the response headers its wrappers wrote over this service's
+(`keepResponseHeaders`): the block path's Cache-Control and CORS, or `PublicEndpoint`'s credentialed
+`Vary`; Cache-Control is otherwise this service's `private, no-store`.
 
-The deploy lists `v1-models-id` in `FEED_GO_HANDBACK_OFF` (keeping `FEED_GO_V1_FALLBACK_URL` set: the list
+**Credential fallbacks are always handed back on this route** (`nodeOwnedReason`, beside
+`nodeKeptPath`). A public request that reaches this service directly with a credential (the deployment
+routes credentialed `[id]` requests here) and ends in a credential reason is handed back to the app even
+with `v1-models-id` in `FEED_GO_HANDBACK_OFF`, because the app still owns the credential decision there:
+`withBlockScope` verifies a block token and reads a hub token, then forwards the anonymous request. The
+reasons, a literal list scoped to `v1-models-id` alone (`nodeOwnedReasons`): `v1-models-block-token`,
+`bearer-token`, `bearer-multiple-headers`, `bearer-malformed`, `bearer-unconfigured`,
+`bearer-key-cache-miss`, `bearer-key-unknown`, `bearer-key-miss-failed`, `bearer-key-revoked`,
+`bearer-key-expiry`, `bearer-key-uncacheable`, `bearer-key-cache-shape`, `bearer-last-used`,
+`bearer-last-used-busy`. `X-Feed-Go-No-Handback` still wins and gets the 503: the app's own forward
+carries that header and no credential, so it can never end in one of these reasons, and there is no
+loop; the header grants nothing new. Every other fallback on `[id]`, and these reasons on any other
+route, still get the 503. 🔴 A release of this service containing the exemption must be live before
+`v1-models-id` goes into `FEED_GO_HANDBACK_OFF`; before that, every block-token request on `[id]` would
+get the 503 instead of the app's check.
+
+The deploy lists `v1-models-id` in `FEED_GO_HANDBACK_OFF`, only once this service's release with the
+credential exemption above is live (keeping `FEED_GO_V1_FALLBACK_URL` set: the list
 shares it, and `/api/v1/models/com-face` is still handed back through it, `nodeKeptPath`). The keys the
 deleted implementation wrote or rebuilt on a miss keep a Node writer on a surviving path
 (`getModelsWithVersions`, through `runModelSearch` for the list, `/api/v1/blocks/models` and
@@ -6191,8 +6202,10 @@ deleted implementation wrote or rebuilt on a miss keep a Node writer on a surviv
 longer reads it (`cachedDetail`, `FEED_GO_MODEL_RESPONSE_CACHE` and its TTL are gone, with the three
 origin-cache golden fixtures) and builds every request, and the app's bust of it is gone with its
 callers. `served_cached` and `match_cached` stay seeded for `v1-models-id` but no longer occur. The
-Training Data rule-set hash (`feed-go:training-data-rules-live`, §16.8) is written by the list
-on every request, and by the scheduled rule-set writer once that ships; `[id]`'s deletion must not merge
-before that writer is live, since the list's deletion removes its call. The keys whose writer this
+Training Data rule-set hash (`feed-go:training-data-rules-live`, §16.8) is written only by the
+scheduled rule-set writer (`training-data-rules-live-writer`, every minute; civitai#11238), which
+removed the handlers' per-request publisher calls. A release of this service that drops the origin
+cache read ships before the app's release that drops the bust, so no stale cached `[id]` body is read
+after its bust stops. The keys whose writer this
 deletion changes are pinned in `src/server/__tests__/v1-models-id-node-deleted.ledger.test.ts`. Every
 fallback of §16.2 and §16.10 on `[id]` is a 503 with hand-back off.

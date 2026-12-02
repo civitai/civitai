@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
@@ -99,5 +100,12 @@ func TestHandBackOffHandsBackModelIDCredentialReasons(t *testing.T) {
 		w := httptest.NewRecorder()
 		s.handBack(s.V1Fallback, w, handBackRequest(c, nil), EndpointV1ModelsID, fallback.New(reason))
 		checkHandBackOff503(t, reason+" on [id]", c, w, up.n.Load())
+	}
+}
+
+// The reason set, as a literal: only `[id]`, exactly these reasons.
+func TestNodeOwnedReasonsLedger(t *testing.T) {
+	if len(nodeOwnedReasons) != 1 || !slices.Equal(nodeOwnedReasons[EndpointV1ModelsID], idCredentialReasonsWant) {
+		t.Fatalf("nodeOwnedReasons = %v, want only %s: %v", nodeOwnedReasons, EndpointV1ModelsID, idCredentialReasonsWant)
 	}
 }

@@ -1811,7 +1811,7 @@ func (s *Server) handBack(upstream http.Handler, w http.ResponseWriter, r *http.
 		w.WriteHeader(HandbackStatus)
 		return
 	}
-	if s.handBackOff(r, endpoint) {
+	if s.handBackOff(r, endpoint) && !nodeOwnedReason(r, endpoint, reason) {
 		writeHandBackOff(w, r, endpoint, reason)
 		return
 	}
