@@ -22,6 +22,7 @@
   const rest = $derived(cards.filter((card) => !card.deal));
   const packs = $derived(rest.filter((card) => card.kind === 'buzz_pack'));
   const memberships = $derived(rest.filter((card) => card.kind === 'membership'));
+  const shields = $derived(rest.filter((card) => card.kind === 'shield'));
   const cosmetics = $derived(rest.filter((card) => card.kind === 'cosmetic'));
   const shelves = $derived(groupCosmetics(cosmetics));
   // Buzz packs close together (conversion off, or no Buzz endpoint): said once for the shelf, not on every card.
@@ -105,6 +106,8 @@
       ? `${card.name} is yours. Equip it from your inventory.`
       : card.kind === 'membership'
       ? 'One week of membership perks added to your Civitai account.'
+      : card.kind === 'shield'
+      ? 'A shield is added. It is used up automatically to keep your streak through one missed day, or to block the smite of a failed skill check.'
       : `${count(card.buzz ?? 0)} Buzz sent to your Civitai wallet.`;
     if (!reducedMotion() && from !== to) floater = { amount: from - to, key: Date.now() };
     skipped = false;
@@ -148,7 +151,7 @@
       <p class="eyebrow">The Armory</p>
       <h1 class="page-title">Shop</h1>
       <p class="lede">
-        Spend the gold your judgments earn on Buzz, membership and cosmetics that only Knights can wear.
+        Spend the gold your judgments earn on Buzz, shields, membership and cosmetics that only Knights can wear.
       </p>
     </div>
     <div class="purse" role="group" aria-label="Your gold">
@@ -237,6 +240,27 @@
       </div>
     {/if}
 
+    {#if shields.length > 0}
+      <div class="section-head">
+        <h2 class="eyebrow">Shields</h2>
+        <p class="refresh">Kept until used, up to your rank's limit</p>
+      </div>
+      <div class="shields">
+        {#each shields as card, i (card.id)}
+          <ShopCard
+            {card}
+            variant="row"
+            index={deals.length + packs.length + i}
+            shortBy={short?.id === card.id ? short.by : 0}
+            shakeKey={short?.id === card.id ? short.key : 0}
+            refusal={short?.id === card.id ? short.refusal : null}
+            stamped={stamped === card.id}
+            onbuy={openConfirm}
+          />
+        {/each}
+      </div>
+    {/if}
+
     {#if memberships.length > 0}
       <div class="section-head">
         <h2 class="eyebrow">Membership · 7 days</h2>
@@ -247,7 +271,7 @@
           <MembershipCard
             {card}
             {balance}
-            index={deals.length + packs.length + i}
+            index={deals.length + packs.length + shields.length + i}
             shortBy={short?.id === card.id ? short.by : 0}
             shakeKey={short?.id === card.id ? short.key : 0}
             refusal={short?.id === card.id ? short.refusal : null}
@@ -274,7 +298,7 @@
                 {card}
                 {username}
                 {balance}
-                index={deals.length + packs.length + memberships.length + s * 4 + i}
+                index={deals.length + packs.length + shields.length + memberships.length + s * 4 + i}
                 shortBy={short?.id === card.id ? short.by : 0}
                 shakeKey={short?.id === card.id ? short.key : 0}
                 refusal={short?.id === card.id ? short.refusal : null}
@@ -431,6 +455,10 @@
   .packs {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 1rem;
+  }
+  .shields {
+    display: grid;
     gap: 1rem;
   }
   .tiers {

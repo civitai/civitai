@@ -68,7 +68,11 @@ type DetailRequest struct {
 
 // ServeDetail answers `GET /api/v1/models/[id]` (the PublicEndpoint path: no session is read).
 func ServeDetail(ctx context.Context, d *Deps, req DetailRequest) (*Answer, error) {
-	id, err := ParseID(req.ID)
+	parse := ParseID
+	if d.Config.AnswerID {
+		parse = ParseIDAnswered
+	}
+	id, err := parse(req.ID)
 	if err != nil {
 		return nil, err
 	}
