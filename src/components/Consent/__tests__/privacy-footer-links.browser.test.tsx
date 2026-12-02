@@ -69,7 +69,6 @@ describe('privacy footer links', () => {
     expect(calls.showRevocationMessage).not.toHaveBeenCalled();
   });
 
-  // Our banner's "Manage cookies" is California's one privacy item.
   it('leaves the opt-out out where our consent banner is required', async () => {
     expect(await renderLinks({ gdpr: false, usStates: true }, { california: true })).toHaveLength(
       0

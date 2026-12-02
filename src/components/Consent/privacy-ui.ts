@@ -95,8 +95,7 @@ export function detectPrivacyUi({ intervalMs = 500, attempts = 60 } = {}) {
     }
   })();
 
-  // Runs when the consent tag stops rendering (a rejection, an ad-free route, ads turned off). Google's
-  // tag stays loaded until the next full page load, but the links go with the tag now.
+  // Google's script outlives the consent tag until a full reload, so its links must be hidden here.
   return () => {
     cancelled = true;
     usePrivacyUiStore.setState(HIDDEN);
