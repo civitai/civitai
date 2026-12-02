@@ -275,7 +275,8 @@ function HeroCover({
   // prefers reduced motion, in which case it is its still, exactly like an image cover.
   const motion = useListingCoverMotion();
   const PlaceholderIcon = category ? categoryIcon(category) : IconApps;
-  const art = showsCoverVideo({ coverUrl, coverVideoUrl, broken, motion }) ? (
+  // The app's own page loops its cover, so it is armed from the start.
+  const art = showsCoverVideo({ coverUrl, coverVideoUrl, broken, motion, armed: true }) ? (
     <Box
       h={COVER_HEIGHT}
       style={{

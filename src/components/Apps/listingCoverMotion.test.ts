@@ -24,7 +24,13 @@ describe('coverMotionAllowed — autoplay setting AND prefers-reduced-motion', (
 });
 
 describe('showsCoverVideo — the video only when there is one, it has a poster, and motion is allowed', () => {
-  const base = { coverUrl: 'still-a1', coverVideoUrl: 'video-b2', broken: false, motion: true };
+  const base = {
+    coverUrl: 'still-a1',
+    coverVideoUrl: 'video-b2',
+    broken: false,
+    motion: true,
+    armed: true,
+  };
   test.each([
     ['all present, motion allowed', base, true],
     ['motion not allowed', { ...base, motion: false }, false],
@@ -36,6 +42,8 @@ describe('showsCoverVideo — the video only when there is one, it has a poster,
     ],
     ['no still to poster it', { ...base, coverUrl: null }, false],
     ['the still failed to load', { ...base, broken: true }, false],
+    // A store card before its first hover/focus: the still, and no <video> to download.
+    ['not yet armed (a card never engaged)', { ...base, armed: false }, false],
   ])('%s', (_name, input, expected) => {
     expect(showsCoverVideo(input)).toBe(expected);
   });

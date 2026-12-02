@@ -178,6 +178,10 @@ export function ListingCover({
   // A video cover stays its still poster unless the viewer allows motion (autoplay setting AND
   // no `prefers-reduced-motion`); then it plays only while the card is hovered or focused.
   const motion = useListingCoverMotion();
+  // Armed on the card's FIRST hover/focus and kept armed: no `<video>` (so no video download,
+  // Safari preloads eagerly) until then, and an instant re-hover after.
+  const [armed, setArmed] = useState(false);
+  if (active && !armed) setArmed(true);
   // A non-null coverUrl can still 404 (the server derives it from a first-
   // screenshot fallback, whose Image can dangle) — fall back to the category
   // glyph placeholder on load error instead of a broken <img>.
@@ -203,7 +207,7 @@ export function ListingCover({
           overflow: 'hidden',
         }}
       >
-        {showsCoverVideo({ coverUrl, coverVideoUrl, broken, motion }) ? (
+        {showsCoverVideo({ coverUrl, coverVideoUrl, broken, motion, armed }) ? (
           <ListingCoverVideo
             videoUrl={coverVideoUrl as string}
             posterUrl={coverUrl}

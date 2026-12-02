@@ -17,15 +17,21 @@ export function coverMotionAllowed(viewer: {
 }
 
 /**
- * Does a cover render as its playing video (vs. its still image)? Only when there IS a playable
- * rendition, a still to poster it, the still has not failed to load, and motion is allowed. The
- * one decision the store card and the app page share.
+ * Does a cover render as its video (vs. its still image)? Only when there IS a playable
+ * rendition, a still to poster it, the still has not failed to load, motion is allowed, and the
+ * surface has ARMED it. The one decision the store card and the app page share.
+ *
+ * `armed`: the app page's looping cover is armed from the start. A store card arms on its FIRST
+ * hover or focus and stays armed, so a grid of video-cover cards mounts no `<video>` — and so
+ * downloads no video, whatever the browser's preload policy — until a card is engaged, while a
+ * re-hover is instant.
  */
 export function showsCoverVideo(cover: {
   coverUrl: string | null;
   coverVideoUrl: string | null | undefined;
   broken: boolean;
   motion: boolean;
+  armed: boolean;
 }): boolean {
-  return !!cover.coverUrl && !!cover.coverVideoUrl && !cover.broken && cover.motion;
+  return !!cover.coverUrl && !!cover.coverVideoUrl && !cover.broken && cover.motion && cover.armed;
 }

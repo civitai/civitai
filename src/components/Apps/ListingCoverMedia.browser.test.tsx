@@ -8,7 +8,8 @@ import { LOADABLE_IMAGE_DATA_URI, renderWithProviders } from '../../../test/comp
 /**
  * A listing's VIDEO cover on the store card and the app page.
  *
- *   - store card: a still until the card is hovered or holds focus, then it plays (muted);
+ *   - store card: the still IMAGE, with no `<video>` mounted, until the card is first hovered or
+ *     focused; then the video mounts and plays (muted), and stays mounted (paused) afterwards;
  *   - either surface: a viewer with "autoplay" turned off, or `prefers-reduced-motion`, gets the
  *     still IMAGE and no `<video>` at all — not a paused video, not one that plays on hover.
  *
@@ -110,31 +111,39 @@ const video = () =>
   document.querySelector<HTMLVideoElement>('[data-testid="apps-listing-cover-video"]');
 
 describe('store card — a still until hovered or focused', () => {
-  test('renders the video with the still as its poster, and does not play it', async () => {
+  test('an un-engaged card shows the still IMAGE and mounts no <video> (nothing to download)', async () => {
     renderWithProviders(<StoreCard coverVideoUrl={VIDEO_URL} />);
+    await expect.poll(() => document.querySelector('img')).not.toBeNull();
+    expect(document.querySelector('img')!.getAttribute('src')).toBe(posterUrl);
+    // Give any effect a chance to (wrongly) mount or start a video.
+    await new Promise((r) => setTimeout(r, 150));
+    expect(document.querySelector('video')).toBeNull();
+    expect(play).not.toHaveBeenCalled();
+  });
+
+  test('the first hover mounts the video (still as poster) and plays it; it stays mounted, paused, after', async () => {
+    renderWithProviders(<StoreCard coverVideoUrl={VIDEO_URL} />);
+    await expect.poll(() => document.querySelector('img')).not.toBeNull();
+    expect(video()).toBeNull();
+    await userEvent.hover(document.querySelector('[data-testid="card"]')!);
     await expect.poll(() => video()).not.toBeNull();
     expect(video()!.getAttribute('poster')).toBe(posterUrl);
     expect(video()!.muted).toBe(true);
     expect(video()!.querySelector('source')?.getAttribute('src')).toBe(VIDEO_URL);
-    // Give EdgeVideo's in-view effect a chance to (wrongly) start it.
-    await new Promise((r) => setTimeout(r, 150));
-    expect(play).not.toHaveBeenCalled();
-  });
-
-  test('plays on hover and pauses when the pointer leaves', async () => {
-    renderWithProviders(<StoreCard coverVideoUrl={VIDEO_URL} />);
-    await expect.poll(() => video()).not.toBeNull();
-    await userEvent.hover(document.querySelector('[data-testid="card"]')!);
     await expect.poll(() => play.mock.calls.length).toBeGreaterThan(0);
     pause.mockClear();
     await userEvent.unhover(document.querySelector('[data-testid="card"]')!);
     await expect.poll(() => pause.mock.calls.length).toBeGreaterThan(0);
+    // Kept mounted, so a re-hover is instant.
+    expect(video()).not.toBeNull();
   });
 
-  test('plays when keyboard focus enters the card, and stays playing while it moves inside', async () => {
+  test('keyboard focus mounts and plays it, and it stays playing while focus moves inside', async () => {
     renderWithProviders(<StoreCard coverVideoUrl={VIDEO_URL} />);
-    await expect.poll(() => video()).not.toBeNull();
+    await expect.poll(() => document.querySelector('img')).not.toBeNull();
+    expect(video()).toBeNull();
     document.querySelector<HTMLButtonElement>('[data-testid="card-open"]')!.focus();
+    await expect.poll(() => video()).not.toBeNull();
     await expect.poll(() => play.mock.calls.length).toBeGreaterThan(0);
     pause.mockClear();
     document.querySelector<HTMLButtonElement>('[data-testid="card-menu"]')!.focus();
