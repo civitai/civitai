@@ -23,6 +23,7 @@ import { useRouter } from 'next/router';
 import { useProfileAchievements } from '~/components/CreatorJourney/useProfileAchievements';
 import { openDialog } from '~/components/Dialog/openDialog';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
+import { useProfileRedesignLayout } from '~/components/Profile/useProfileRedesignLayout';
 import { canOpenProfileApps, canShowProfileAppsTab } from '~/components/Profile/profile-apps-tab';
 import {
   applyHiddenProfileTabs,
@@ -254,8 +255,8 @@ export const ProfileNavigation = ({ username }: ProfileNavigationProps) => {
   );
 };
 
-/** The tabs in the site's sub-navigation; with the redesign they render under the banner instead. */
+/** The tabs in the site's sub-navigation; the redesign moves them under the banner except on phones. */
 export const SubnavProfileNavigation = ({ username }: ProfileNavigationProps) => {
-  const features = useFeatureFlags();
-  return features.profileRedesign ? null : <ProfileNavigation username={username} />;
+  const { wideRedesign } = useProfileRedesignLayout();
+  return wideRedesign ? null : <ProfileNavigation username={username} />;
 };

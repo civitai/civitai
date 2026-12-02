@@ -10,12 +10,12 @@ import { CreatorAnnouncementsEntry } from '~/components/Announcements/CreatorAnn
 import { useQueryCreatorAnnouncements } from '~/components/Announcements/creator-announcements.utils';
 import { ProfileNavigation } from '~/components/Profile/ProfileNavigation';
 import { ProfileSidebar } from '~/components/Profile/ProfileSidebar';
+import { useProfileRedesignLayout } from '~/components/Profile/useProfileRedesignLayout';
 import { shouldShowProfileMessage } from '~/components/Profile/profile.utils';
 import { DaysFromNow } from '~/components/Dates/DaysFromNow';
 import { CustomMarkdown } from '~/components/Markdown/CustomMarkdown';
 import rehypeRaw from 'rehype-raw';
 import remarkGfm from 'remark-gfm';
-import { useContainerSmallerThan } from '~/components/ContainerProvider/useContainerSmallerThan';
 import { useApplyHiddenPreferences } from '~/components/HiddenPreferences/useApplyHiddenPreferences';
 import { ImageGuard2 } from '~/components/ImageGuard/ImageGuard2';
 import { ImageContextMenu } from '~/components/Image/ContextMenu/ImageContextMenu';
@@ -23,15 +23,13 @@ import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import classes from './ProfileHeader.module.scss';
 import sidebarSurface from './ProfileSidebarSurface.module.scss';
 import clsx from 'clsx';
-import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { constants } from '~/server/common/constants';
 
 export function ProfileHeader({ username }: { username: string }) {
   const { data: user } = trpc.userProfile.get.useQuery({
     username,
   });
-  const isMobile = useContainerSmallerThan('sm');
-  const features = useFeatureFlags();
+  const { isMobile, redesign } = useProfileRedesignLayout();
   const {
     announcements,
     isLoading: announcementsLoading,
@@ -71,7 +69,7 @@ export function ProfileHeader({ username }: { username: string }) {
           {
             '--cover-image-size-desktop': `${constants.profile.coverImageAspectRatio * 100}%`,
             '--cover-image-size-mobile': `${
-              (features.profileRedesign
+              (redesign
                 ? constants.profile.redesignMobileCoverImageAspectRatio
                 : constants.profile.mobileCoverImageAspectRatio) * 100
             }%`,
@@ -84,7 +82,7 @@ export function ProfileHeader({ username }: { username: string }) {
               <>
                 {!safe ? (
                   <MediaHash {...image} style={{ width: '100%', height: '100%' }} />
-                ) : features.profileRedesign ? (
+                ) : redesign ? (
                   // Fill the box so a cover wider than it doesn't leave bands above and below.
                   // EdgeVideo ignores className, so the fill goes through style and wrapperProps.
                   // transform-none undoes the `.coverImage > div` centring translate.
@@ -185,15 +183,15 @@ export function ProfileHeader({ username }: { username: string }) {
     </>
   );
 
-  if (isMobile && features.profileRedesign) {
+  // Phones keep the tabs in the site sub-navigation (`SubnavProfileNavigation`).
+  if (isMobile && redesign) {
     return (
-      <div className="flex flex-col gap-3">
+      <div data-profile-redesign-header className="flex flex-col gap-3">
         {/* `data-profile-sidebar` takes the member's sidebar colour (ProfilePageCustomization). */}
         <div data-profile-sidebar className={clsx(classes.profileSection, sidebarSurface.mobile)}>
           <ProfileSidebar username={username} />
         </div>
         {renderCoverImage()}
-        {renderTabs()}
         {renderAnnouncements()}
       </div>
     );
@@ -218,9 +216,9 @@ export function ProfileHeader({ username }: { username: string }) {
   }
 
   return (
-    <Stack>
+    <Stack data-profile-redesign-header={redesign || undefined}>
       {renderCoverImage()}
-      {features.profileRedesign && renderTabs()}
+      {redesign && renderTabs()}
       {renderAnnouncements()}
     </Stack>
   );

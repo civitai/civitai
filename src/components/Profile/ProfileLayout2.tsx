@@ -207,8 +207,8 @@ export function ProfileLayout2({
         announcements={false}
       >
         <div
-          // Redesign only, keyed on its tab bar: its own stacking context, at least a screen tall.
-          className="px-3 [&:has([data-profile-bar])]:isolate [&:has([data-profile-bar])]:min-h-full"
+          // Redesign only, keyed on its header: its own stacking context, at least a screen tall.
+          className="px-3 [&:has([data-profile-redesign-header])]:isolate [&:has([data-profile-redesign-header])]:min-h-full"
           data-profile-content
         >
           {blockedByThem && user ? (
