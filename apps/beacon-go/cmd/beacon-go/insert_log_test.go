@@ -95,8 +95,9 @@ func TestInsertFailureLoggerThrottles(t *testing.T) {
 	logf("impressions", 2, 502, nil)
 	now = now.Add(insertFailureEvery)
 	logf("impressions", 1, 503, nil)
-	var got []string
-	for _, l := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	got := make([]string, 0, len(lines))
+	for _, l := range lines {
 		var rec map[string]any
 		if err := json.Unmarshal([]byte(l), &rec); err != nil {
 			t.Fatal(err)
