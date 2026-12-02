@@ -145,8 +145,8 @@ export function AdsProvider({
   // derived value from browsingMode and nsfwOverride
   const isMember = currentUser?.isMember ?? false;
   const allowAds = useBrowsingSettings((x) => x.allowAds);
-  // .com (isGreen) → Snigel programmatic ads. .red (isRed) → CivitaiAdUnit direct ads only.
-  // adsEnabled is domain-agnostic; useDirectAds chooses which ad system to render.
+  // .red (isRed) → CivitaiAdUnit direct ads only. .com has no ads until the Sparteo swap ships:
+  // Snigel no longer fills its slots.
   const useDirectAds = features.isRed;
   // Some browsers (e.g. Brave) cosmetic-filter our ad elements even when the
   // Snigel loader succeeds, so `onError` never fires and we can't rely on
@@ -156,7 +156,8 @@ export function AdsProvider({
   // loader (and the prebid/ad-tech cascade behind it) cannot fire until accepted.
   const adsEnabled = isDev
     ? false
-    : outwardTrafficAllowed(env.NEXT_PUBLIC_CIVITAI_LINK, env.NEXT_PUBLIC_LOCAL_ADS_ENABLED) &&
+    : useDirectAds &&
+      outwardTrafficAllowed(env.NEXT_PUBLIC_CIVITAI_LINK, env.NEXT_PUBLIC_LOCAL_ADS_ENABLED) &&
       !browserBlocked &&
       consentAllowed &&
       (allowAds || !isMember) &&
