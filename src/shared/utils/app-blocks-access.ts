@@ -283,8 +283,9 @@ export type AppsActivityFeatureFlags =
  * WILL drift (#3899, PR #4668).
  *
  * 🔴 THE SECOND DISJUNCT IS THE WHOLE POINT OF THE `/apps/installed` → `/apps/activity`
- * RENAME. The page used to gate on `appBlocks` alone, which is the SLOT flag — it
- * governs the `BlockSlot` mount on model pages. Someone who has only ever run a
+ * RENAME. The page used to gate on `appBlocks` alone, which was then the SLOT flag — it
+ * governed the `BlockSlot` mount on model pages (which now also needs
+ * `appBlocksModelSlots`, see {@link canMountModelSlot}). Someone who has only ever run a
  * FULL-PAGE app (`/apps/run/<slug>`, gated on `appBlocksPages`) has app activity —
  * generations, scope-gated API calls, Buzz spends — and no slot install at all.
  * Calling the page "Activity" while refusing them is the dishonest half of the rename.
@@ -320,6 +321,29 @@ export function canAccessAppsActivity(features: AppsActivityFeatureFlags): boole
  */
 export function canOpenAppRunPages(features: AppsActivityFeatureFlags): boolean {
   return !!features?.appBlocks && !!features?.appBlocksPages;
+}
+
+export type ModelSlotFeatureFlags =
+  | Partial<Pick<FeatureAccess, 'appBlocks' | 'appBlocksModelSlots'>>
+  | null
+  | undefined;
+
+/**
+ * Whether the MODEL-PAGE app slot is on for this viewer: `appBlocks && appBlocksModelSlots`.
+ *
+ * 🔒 ONE RULE FOR EVERY MODEL-SLOT GATE: the `BlockSlot` mount (client), `blocks.listForModel`
+ * and `blocks.getEffectiveCheckpoint` (`ctx.features`), and the model-slot branch of the
+ * block-token mint (`getFeatureFlags(...)`). The client and the server evaluate the same two
+ * flags through this function, so the slot cannot render for a viewer whose installs the server
+ * refuses, and a direct call to the procedures or the mint cannot reach what the slot hides.
+ *
+ * `appBlocks` stays the kill switch; `appBlocksModelSlots` only narrows, so the block runtime
+ * (run pages, the store) can widen without putting a slot lookup on every model-page view.
+ *
+ * Fails CLOSED: absent / null features, or either flag missing, → `false`.
+ */
+export function canMountModelSlot(features: ModelSlotFeatureFlags): boolean {
+  return !!features?.appBlocks && !!features?.appBlocksModelSlots;
 }
 
 export type AppAssistantFeatureFlags =

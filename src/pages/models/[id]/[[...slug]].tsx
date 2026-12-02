@@ -396,7 +396,7 @@ export const getServerSideProps = createServerSideProps({
           // The input MUST match useBlockSlot's exactly (slotId, modelId,
           // modelType, modelNsfwLevel) or the React Query cache keys won't
           // line up and hydration won't apply. Cheap: the blocks router gates
-          // on the appBlocks flag and returns [] when dark, and listForModel
+          // on the model-slot flags (`canMountModelSlot`) and returns [] when dark, and listForModel
           // itself is the 60s-cached, indexed path. Fail-soft — a prefetch
           // miss just falls back to the (now reserved-height) loading path.
           model

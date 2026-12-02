@@ -50,6 +50,7 @@ import {
   validateBlockScopesAgainstOauthClient,
 } from '~/shared/constants/block-scope.constants';
 import { isLaunchSlot, isPageSlot, PAGE_FORBIDDEN_SCOPES } from '~/shared/constants/slot-registry';
+import { canMountModelSlot } from '~/shared/utils/app-blocks-access';
 import {
   getGrantedScopes,
   partitionByConsent,
@@ -1430,6 +1431,16 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
     // `bus_pub_*`, viewer subscription `bus_view_*`) and re-validates the
     // caller's (modelId, slotId) claim against the source row — for synthetic
     // ids that's the only cross-check, since the row itself isn't per-model.
+    //
+    // Gate: the model-page slot's own flag (`canMountModelSlot` = `appBlocks &&
+    // appBlocksModelSlots`, the predicate `BlockSlot` and `blocks.listForModel` read),
+    // checked BEFORE the resolveBlockInstance read so a caller outside the slot's cohort
+    // can neither mint a model-slot token nor probe install existence. Mirrors the page
+    // branch's `appBlocksPages` gate above.
+    if (!canMountModelSlot(getFeatureFlags({ user: session?.user, req }))) {
+      res.status(403).json({ error: 'Model-page apps are not available to this account' });
+      return;
+    }
     const install = await BlockRegistry.resolveBlockInstance({
       blockInstanceId,
       modelId: slotContext.modelId,
