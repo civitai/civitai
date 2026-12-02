@@ -12,3 +12,9 @@ introspection answers with it. A uid names one service everywhere, so every allo
 | -1001 | image cacher                                                     | 2026-11-15 |
 | -1101 | app-index-go service identity on the registry-exp resource       | 2026-11-22 |
 | -1102 | app-data-go service client (shared-level streams, apps resource) | 2026-11-25 |
+| -1103 | salad-autoscaler on the orchestration resource                   | by 2026-11-30 |
+| -1104 | dev-agent on the orchestration resource                          | by 2026-11-30 |
+| -1105 | runner-dispatcher on the orchestration resource                  | by 2026-11-30 |
+| -1106 | image-cacher on the orchestration resource                       | by 2026-11-30 |
+| -1107 | civitai-site on the orchestration resource                       | by 2026-11-30 |
+| -1108 | recipe runner service client on the data.civitai.com resource    | 2026-12-02 |
