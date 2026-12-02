@@ -82,6 +82,7 @@ import {
   verifyEmailChangeSchema,
   validateEmailTokenSchema,
   getUserSearchHydrationSchema,
+  toggleBookmarkedSongSchema,
 } from '~/server/schema/user.schema';
 import {
   cosmeticStatus,
@@ -400,10 +401,11 @@ export const userRouter = router({
     ),
   toggleBookmarkedSong: verifiedProcedure
     .meta({ requiredScope: TokenScope.SocialWrite })
-    .input(getByIdSchema)
+    .input(toggleBookmarkedSongSchema)
     .mutation(({ ctx, input }) =>
       toggleBookmarkedSong({
         songId: input.id,
+        setTo: input.setTo,
         userId: ctx.user.id,
         isModerator: ctx.user.isModerator,
         canUseMusic: ctx.features.music,

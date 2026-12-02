@@ -164,6 +164,16 @@ describe('user.toggleBookmarkedSong', () => {
     expect(await caller(LISTENER).getBookmarkedSongs()).toEqual([]);
   });
 
+  it('sets the state it is given instead of flipping, so a stale heart cannot undo a save', async () => {
+    await caller(LISTENER).toggleBookmarkedSong({ id: SONG, setTo: true });
+    await caller(LISTENER).toggleBookmarkedSong({ id: SONG, setTo: true });
+    expect(await likedSongIds(LISTENER)).toEqual([SONG]);
+
+    await caller(LISTENER).toggleBookmarkedSong({ id: SONG, setTo: false });
+    await caller(LISTENER).toggleBookmarkedSong({ id: SONG, setTo: false });
+    expect(await likedSongIds(LISTENER)).toEqual([]);
+  });
+
   it('refuses a caller without music and writes nothing', async () => {
     await expect(
       caller(LISTENER, { music: false }).toggleBookmarkedSong({ id: SONG })

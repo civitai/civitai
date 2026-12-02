@@ -40,12 +40,11 @@ export function SaveSongToggle({
   });
 
   const { mutate, isPending } = trpc.user.toggleBookmarkedSong.useMutation({
-    onMutate: async ({ id }) => {
+    onMutate: async ({ id, setTo }) => {
       await queryUtils.user.getBookmarkedSongs.cancel();
       const previous = queryUtils.user.getBookmarkedSongs.getData() ?? [];
-      queryUtils.user.getBookmarkedSongs.setData(undefined, () =>
-        previous.includes(id) ? previous.filter((x) => x !== id) : [id, ...previous]
-      );
+      const rest = previous.filter((x) => x !== id);
+      queryUtils.user.getBookmarkedSongs.setData(undefined, () => (setTo ? [id, ...rest] : rest));
       return { previous };
     },
     onError: (error, _input, context) => {
@@ -55,12 +54,10 @@ export function SaveSongToggle({
         error: new Error(error.message),
       });
     },
-    onSuccess: (_data, { id }, context) => {
+    onSuccess: (_data, { setTo }) => {
       if (!notify) return;
       showSuccessNotification({
-        message: context?.previous.includes(id)
-          ? 'Removed from Liked Songs'
-          : 'Added to Liked Songs',
+        message: setTo ? 'Added to Liked Songs' : 'Removed from Liked Songs',
       });
     },
     onSettled: async () => {
@@ -74,12 +71,13 @@ export function SaveSongToggle({
   if (!canSave) return null;
   // The server flips whatever is stored, so a click before the list arrives would undo a saved song.
   const isLoading = isPending || savedIds === undefined;
+  const saved = !!savedIds?.includes(songId);
   return (
     <>
       {children({
-        saved: !!savedIds?.includes(songId),
+        saved,
         toggle: () => {
-          if (!isLoading) mutate({ id: songId });
+          if (!isLoading) mutate({ id: songId, setTo: !saved });
         },
         isLoading,
       })}

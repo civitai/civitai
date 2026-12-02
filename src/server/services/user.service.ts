@@ -3599,12 +3599,14 @@ export const toggleBookmarkedArticle = async ({
 
 export const toggleBookmarkedSong = ({
   songId,
+  setTo,
   userId,
   isModerator,
   canUseMusic,
   ownerView,
 }: {
   songId: number;
+  setTo?: boolean;
   userId: number;
   isModerator?: boolean;
   canUseMusic?: boolean;
@@ -3615,6 +3617,7 @@ export const toggleBookmarkedSong = ({
     type: CollectionType.Music,
     userId,
     isModerator,
+    setTo,
     canUseMusic,
     ownerView,
   });
