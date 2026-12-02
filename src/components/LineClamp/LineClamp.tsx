@@ -52,7 +52,7 @@ function useClamped<T extends HTMLElement>(
   showMore: boolean,
   lineClamp: number
 ) {
-  // Unknown until the first measure. The server and the first paint keep the clamp style, so long text never shows in full.
+  // Unknown until the first measure. The server render keeps the clamp style, so long text never shows in full before hydration.
   const [clamped, setClamped] = useState<boolean>();
   // Expanded text is never taller than its box, so measuring then would hide "Show less".
   const measure = (element: HTMLElement | null) => {

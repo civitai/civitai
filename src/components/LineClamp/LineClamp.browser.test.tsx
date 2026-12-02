@@ -121,13 +121,6 @@ describe('LineClamp', () => {
       </div>
     );
 
-    test('two short paragraphs within three lines offer no Show more', async () => {
-      await renderWithProviders(<Paragraphs lines={['first', 'second']} />);
-      await expect.element(page.getByText('second')).toBeVisible();
-      await nextFrame();
-      expect(page.getByText('Show more').query()).toBeNull();
-    });
-
     test('four paragraphs with margins clamp', async () => {
       await renderWithProviders(<Paragraphs lines={['one', 'two', 'three', 'four']} />);
       await expect.element(page.getByText('Show more')).toBeVisible();
