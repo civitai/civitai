@@ -253,7 +253,8 @@ const COVER_HEIGHT = { base: 220, sm: 340 };
  * diverge the banner from the button it is meant to mirror. Pinned, against a
  * positive control, in `AppListingDetailBody.browser.test.tsx`.
  */
-function HeroCover({
+/** Exported for its component test (the motion gating); the page renders it inside `AppListingDetailBody`. */
+export function HeroCover({
   coverUrl,
   coverVideoUrl = null,
   category,

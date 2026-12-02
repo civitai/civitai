@@ -175,7 +175,8 @@ describe('a video row attaches as the COVER only', () => {
   function videoRow(
     width: number,
     height: number,
-    metadata: Record<string, unknown> = { size: 3 * MiB, duration: 5, storedAnimated: true }
+    metadata: Record<string, unknown> = { size: 3 * MiB, duration: 5, storedAnimated: true },
+    mimeType = 'video/mp4'
   ) {
     dbMock.dbRead.appListing.findUnique.mockResolvedValue(LISTING);
     dbMock.dbWrite.appListing.findUnique.mockResolvedValue(LISTING);
@@ -186,7 +187,7 @@ describe('a video row attaches as the COVER only', () => {
       type: 'video',
       width,
       height,
-      mimeType: 'video/mp4',
+      mimeType,
       metadata,
       ingestion: 'Scanned',
       nsfwLevel: 1,
@@ -223,6 +224,46 @@ describe('a video row attaches as the COVER only', () => {
       message: 'screenshot must be an image — only the cover can be a video',
     });
     expect(dbMock.dbWrite.appListingScreenshot.create).not.toHaveBeenCalled();
+  });
+
+  /**
+   * The attach gate is the ONLY check a video row from elsewhere (attached by id) meets, so each of
+   * its rules is pinned here, not only through the persist path (which stops at its own caps
+   * first). Fixture values overshoot each boundary; the accepted case sits exactly on one.
+   */
+  it('a video row over the 8 MiB cover-video cap is refused at attach', async () => {
+    videoRow(1280, 720, { size: 9 * MiB, duration: 5, storedAnimated: true });
+    await expect(
+      setListingCover({ listingId: 'apl_v1', imageId: 600 }, owner)
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'cover video is 9437184 bytes (max 8388608)',
+    });
+  });
+
+  it('a video row of a container outside MP4/WebM is refused at attach', async () => {
+    videoRow(1280, 720, undefined, 'video/quicktime');
+    await expect(
+      setListingCover({ listingId: 'apl_v1', imageId: 600 }, owner)
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'unsupported cover video type "video/quicktime" (allowed: video/mp4, video/webm)',
+    });
+  });
+
+  it('a video row running exactly 10 s attaches; 10.1 s is refused', async () => {
+    videoRow(1280, 720, { size: 3 * MiB, duration: 10, storedAnimated: true });
+    await expect(
+      setListingCover({ listingId: 'apl_v1', imageId: 600 }, owner)
+    ).resolves.toMatchObject({ status: 'attached', coverId: 600 });
+
+    videoRow(1280, 720, { size: 3 * MiB, duration: 10.1, storedAnimated: true });
+    await expect(
+      setListingCover({ listingId: 'apl_v1', imageId: 600 }, owner)
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'cover video is 10.1s long (max 10s)',
+    });
   });
 
   it('a video row nothing measured the length of is refused at attach', async () => {

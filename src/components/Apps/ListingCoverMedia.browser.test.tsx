@@ -1,3 +1,8 @@
+// The app's real stylesheet cascade (as `_app.tsx` loads it): Mantine's responsive style props
+// (the app page cover's `h={{ base, sm }}`) compile to `calc(… * var(--mantine-scale))`, which is
+// only defined by these sheets — without them the cover box measures 0px tall and never plays.
+import '~/styles/globals.css';
+import '@mantine/core/styles.layer.css';
 import { Card } from '@mantine/core';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
@@ -28,6 +33,7 @@ vi.mock('@mantine/hooks', async (importOriginal) => {
 });
 
 import { ListingCover } from '~/components/Apps/AppListingCard';
+import { HeroCover } from '~/components/Apps/AppListingDetailBody';
 import {
   Context as BrowserSettingsContext,
   createContentSettingsStore,
@@ -198,6 +204,54 @@ describe('motion preferences — the still image, and no <video> at all', () => 
     await renderStoreCard(VIDEO_URL);
     await expect.poll(() => document.querySelector('img')).not.toBeNull();
     await userEvent.hover(document.querySelector('[data-testid="card"]')!);
+    await new Promise((r) => setTimeout(r, 150));
+    expect(document.querySelector('video')).toBeNull();
+    expect(play).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * The app page's own cover (`HeroCover`, rendered by `AppListingDetailBody`), not the video
+ * primitive: it is armed from the start, so motion preferences are its ONLY gate.
+ */
+describe('app page cover — the same motion preferences, and a video only when allowed', () => {
+  async function renderHero() {
+    await renderWithProviders(
+      <ViewerSettings>
+        <div style={{ width: 600 }}>
+          <HeroCover
+            coverUrl={posterUrl}
+            coverVideoUrl={VIDEO_URL}
+            category={null}
+            name="Loop Demo"
+            slug="loop-demo"
+          />
+        </div>
+      </ViewerSettings>
+    );
+  }
+  const heroVideo = () => document.querySelector('[data-testid="apps-listing-hero-cover-video"]');
+
+  test('control: motion allowed, the page mounts and plays the video with no interaction', async () => {
+    await renderHero();
+    await expect.poll(() => heroVideo()).not.toBeNull();
+    await expect.poll(() => play.mock.calls.length).toBeGreaterThan(0);
+  });
+
+  test('autoplay turned off: the still image, and no <video>', async () => {
+    mocks.autoplayGifs = false;
+    await renderHero();
+    await expect.poll(() => document.querySelector('img')).not.toBeNull();
+    expect(document.querySelector('img')!.getAttribute('src')).toBe(posterUrl);
+    await new Promise((r) => setTimeout(r, 150));
+    expect(document.querySelector('video')).toBeNull();
+    expect(play).not.toHaveBeenCalled();
+  });
+
+  test('prefers-reduced-motion: the still image, and no <video>', async () => {
+    mocks.reduceMotion = true;
+    await renderHero();
+    await expect.poll(() => document.querySelector('img')).not.toBeNull();
     await new Promise((r) => setTimeout(r, 150));
     expect(document.querySelector('video')).toBeNull();
     expect(play).not.toHaveBeenCalled();
