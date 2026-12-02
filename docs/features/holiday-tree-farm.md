@@ -62,8 +62,12 @@ CivitaiOfficial "Fresh Trees" collection, and the next tree takes its slot.
 A ladder of claimable cosmetics (`TREE_FARM_MILESTONES` in `boards.service.ts`), unlocked in order as
 trees ship. Players see only the opened rungs and the next one. Later rungs, including their targets
 and rewards, never leave the server. Each target after the first is picked when the rung before it
-unlocks, and lives in the `KeyValue` row `treefarm2026:milestone-targets`. The first rung defaults to
-50. The `tree-farm-boards` job opens a reached rung every 2 minutes once `treeFarm2026` is public.
+unlocks, and lives in the `KeyValue` row `treefarm2026:milestone-targets`. The first rung defaults
+to 50. The `tree-farm-boards` job opens a reached rung every 2 minutes once `treeFarm2026` is public.
+
+Each rung's cosmetic is found by its exact name, `source = 'Claim'` and
+`data.treeFarmMilestone = 'treefarm2026'`. The row must not have `data.event`: a string `data.event`
+makes a cosmetic an event decoration, which profiles hide and frames skip.
 
 To set the next target, a moderator calls `treeFarm.setMilestoneTarget` with
 `{ "rung": "<rung id>", "at": <trees> }`, for example through `/api/trpc` with a full-scope token. It

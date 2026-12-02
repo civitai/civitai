@@ -155,7 +155,7 @@ func (w *testWorld) deps(t *testing.T) *Deps {
 			return rows(cols, vals), nil
 		}},
 		{Match: `AS deadline`, Rows: func([]any) (*testkit.Rows, error) {
-			return rows([]string{"modelId"}, []any{int32(5001)}), nil
+			return rows([]string{"modelId", "versionIds"}, []any{int32(5001), []any{}}), nil
 		}},
 		{Match: `FROM "RecommendedResource"`, Rows: func([]any) (*testkit.Rows, error) {
 			return rows([]string{"sourceId", "resourceId", "settings"},

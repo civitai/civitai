@@ -1,6 +1,7 @@
 import type { TextProps } from '@mantine/core';
 import { Text } from '@mantine/core';
 import clsx from 'clsx';
+import { pick } from 'lodash-es';
 import type { CSSProperties, ReactNode } from 'react';
 import { useEffect, useRef } from 'react';
 import { useAutoplayGifs } from '~/providers/BrowserSettingsProvider';
@@ -32,13 +33,15 @@ function useSweepOnlyInView(active: boolean) {
 }
 
 /**
- * Mantine Text props for a nameplate. `animated` is not a Text prop, so it is never passed through.
+ * Mantine Text props for a nameplate. Only the styling keys pass through: a cosmetic's data can carry
+ * others (`animated`, a milestone's `eventOnly`) that would otherwise land on the DOM.
  * An animated gradient repeats its first colour at the end and is drawn twice as wide as the text,
  * so sliding it by one tile loops without a seam.
  */
 export function getNamePlateTextProps(data: NamePlateData, { animate }: { animate: boolean }) {
   if (!data) return {};
-  const { animated, ...textProps } = data;
+  const { animated } = data;
+  const textProps = pick(data, ['variant', 'color', 'gradient']);
   if (!animated || !animate || textProps.variant !== 'gradient' || !textProps.gradient)
     return textProps;
 
