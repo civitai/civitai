@@ -28,6 +28,7 @@ export default PublicEndpoint(
 
     const { modelVersion } = (await dbRead.modelFile.findFirst({
       ...canonicalHashFileArgs(hash),
+      take: 1,
       select: {
         modelVersion: {
           select: getModelVersionApiSelect,

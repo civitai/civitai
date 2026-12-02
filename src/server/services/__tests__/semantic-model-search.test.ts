@@ -420,9 +420,10 @@ describe('the query audit', () => {
 
 describe('a pasted file hash', () => {
   const HASH = 'A5F58EB1C3';
-  const findFile = dbMock.dbRead.modelFile.findFirst;
-  const hashRows = (modelId?: number) =>
-    findFile.mockResolvedValue((modelId ? { modelVersion: { modelId } } : null) as never);
+  const findFile = dbMock.dbRead.modelFile.findMany;
+  /** The files' models in the order the canonical query returns them. */
+  const hashRows = (...modelIds: number[]) =>
+    findFile.mockResolvedValue(modelIds.map((modelId) => ({ modelVersion: { modelId } })) as never);
   beforeEach(() => findFile.mockReset());
 
   it("lands on the hash's model without asking the index", async () => {
@@ -436,11 +437,20 @@ describe('a pasted file hash', () => {
     );
   });
 
-  it('resolves a hash on several models as the by-hash API does: the oldest version wins', async () => {
-    hashRows(30);
+  it('shows one model for a hash on several, the first in by-hash order', async () => {
+    hashRows(31, 30);
     h.visible = new Set([30, 31, 1]);
-    await run([1], { query: HASH });
+    const result = await run([1], { query: HASH });
+    expect(result.items.map((m) => m.id)).toEqual([31]);
     expect(findFile).toHaveBeenCalledWith(expect.objectContaining(canonicalHashFileArgs(HASH)));
+  });
+
+  it('skips a canonical holder the viewer cannot see for the next one they can', async () => {
+    hashRows(30, 31);
+    h.visible = new Set([31, 1]);
+    const result = await run([1], { query: HASH });
+    expect(result.items.map((m) => m.id)).toEqual([31]);
+    expect(sent).toEqual([]);
   });
 
   it('searches by meaning when the hash belongs to a model the feed would not show', async () => {

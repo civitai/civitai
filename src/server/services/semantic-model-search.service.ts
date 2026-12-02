@@ -206,15 +206,19 @@ export async function searchSemanticModels({
     ? undefined
     : new Set(hidden.hiddenModels.filter((x) => x.hidden).map((x) => x.id));
 
-  // A hash lands on the one model the by-hash API resolves it to; if the viewer cannot see that
-  // model, the query falls through to the search by meaning, as the API answers 404.
+  // A hash lands on one model: the first holder, in by-hash order, the viewer can see. Only when
+  // none is visible does it fall through to the search by meaning.
   if (!cursor) {
     const hashIds = await modelIdsByFileHash(query);
-    const items = hashIds.length
+    const visible = hashIds.length
       ? (await hydrate(hashIds)).filter((m) => !excluded?.has(m.id))
       : [];
-    if (items.length)
-      return audit.done({ items, nextCursor: undefined, correctedQuery: undefined }, browsingLevel);
+    const first = hashIds.map((id) => visible.find((m) => m.id === id)).find(Boolean);
+    if (first)
+      return audit.done(
+        { items: [first], nextCursor: undefined, correctedQuery: undefined },
+        browsingLevel
+      );
   }
 
   const page = searchSort
@@ -250,15 +254,18 @@ export async function searchSemanticModels({
 
 /** Hex widths of the stored ModelHashTypes (8, 10, 12, 64). Verbatim 0x-prefixed SSHS_12 values are not matched. */
 const FILE_HASH = /^(?:[0-9a-f]{8}|[0-9a-f]{10}|[0-9a-f]{12}|[0-9a-f]{64})$/i;
+const MAX_HASH_FILES = 20;
 
+/** The models holding this hash's files, canonical first. */
 async function modelIdsByFileHash(query: string) {
   const hash = query.trim();
   if (!FILE_HASH.test(hash)) return [];
-  const file = await dbRead.modelFile.findFirst({
+  const files = await dbRead.modelFile.findMany({
     ...canonicalHashFileArgs(hash),
     select: { modelVersion: { select: { modelId: true } } },
+    take: MAX_HASH_FILES,
   });
-  return file ? [file.modelVersion.modelId] : [];
+  return [...new Set(files.map((f) => f.modelVersion.modelId))];
 }
 
 /**
