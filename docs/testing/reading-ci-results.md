@@ -61,11 +61,11 @@ the branch: adding it dispatches Lint (`only: all`, every job but ESLint, so the
 and geometry suites) on the branch head straight away, and every main batch suite (the
 `BATCH_WORKFLOWS` list in `scripts/ci/unit-batched.mjs`, `apps.yml` among them) whose paths the PR
 reaches, ready or draft (`.github/workflows/full-ci.yml`). The `Start full CI on label` summary says, per workflow, whether it was
-dispatched and why. Later pushes do not re-run it. The label stays on
-until that dispatched run's unit shards pass:
-lint.yml's `full-ci-done` job then removes it; re-add it to
-ask again on a later commit. A cancelled or red unit run leaves it on: remove it and add it back
-to ask again. Same-repo PRs only; it does not lift the draft
+dispatched and why. Later pushes do not re-run it. The label is a trigger: `full-ci.yml` removes it
+as soon as it has dispatched, so its presence says nothing about a verdict (read the dispatched
+run); add it again to ask again, for a later commit or after a red. The dispatched unit and
+component shards run at most half at a time (`max-parallel`), so the full run takes roughly two
+shard durations. Same-repo PRs only; it does not lift the draft
 gate on schema drift or tRPC parity. Or dispatch one on the branch, which
 runs against the branch head rather than the merge with `main` — only a suite the PR's own run on
 that commit did not run (read `gh pr checks <pr>`; with the label on, the full run may be a dispatched one that `gh pr checks` does not list, linked from the `Start full CI on label` check's summary):
@@ -186,7 +186,9 @@ head SHA and check whether one has a `Unit tests (<n>)` job that was not skipped
 
 Over 2026-10-30..11-13 the dispatcher started 1,388 Lint runs. A skipped `unit` job is listed as
 plain `Unit tests`, and a run one as `Unit tests (<n>)`: no exception among the 1,931 `unit` jobs
-(78 of them skipped) of the 552 Lint runs read for those two days.
+(78 of them skipped) of the 552 Lint runs read for those two days. (That check was removed in
+2026-12, when PR runs stopped running the unit and component shards: it could only answer
+"dispatch". See `.github/workflows/full-ci.yml`.)
 
 **Suites a `full-ci` Lint dispatch ran that the PR run had passed** (`skip_passed`, the `passed`
 job in lint.yml). The dispatcher's 19 Lint dispatches in the 24 h after the change above

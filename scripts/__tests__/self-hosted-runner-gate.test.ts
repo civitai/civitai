@@ -455,7 +455,7 @@ describe('self-hosted runner gate', () => {
     expect(evaluate(String(unitJob.if), { github: pr(headRepo), vars: {} })).toBe(false);
   });
   it.each<[string, Record<string, string>]>([
-    ['the full-ci dispatch', { only: 'all', pr: '1' }],
+    ['the full-ci dispatch', { only: 'all', skip_passed: 'true' }],
     ['the batch dispatch', { only: 'unit' }],
     ['a one-shard dispatch', { only: 'unit-3' }],
   ])('unit runs on %s', (_label, inputs) => {
