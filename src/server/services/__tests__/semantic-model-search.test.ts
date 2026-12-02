@@ -417,6 +417,47 @@ describe('the query audit', () => {
   });
 });
 
+describe('a pasted file hash', () => {
+  const HASH = 'A5F58EB1C3';
+  const hashRows = (...modelIds: number[]) =>
+    dbMock.dbRead.modelFileHash.findMany.mockResolvedValue(
+      modelIds.map((modelId) => ({ file: { modelVersion: { modelId } } })) as never
+    );
+  beforeEach(() => dbMock.dbRead.modelFileHash.findMany.mockClear());
+
+  it("lands on the hash's model without asking the index", async () => {
+    hashRows(30);
+    h.visible = new Set([30, 1]);
+    const result = await run([1], { query: HASH });
+    expect(result.items.map((m) => m.id)).toEqual([30]);
+    expect(sent).toEqual([]);
+    expect(dbMock.dbRead.modelFileHash.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { hash: HASH } })
+    );
+  });
+
+  it('searches by meaning when the hash belongs to a model the feed would not show', async () => {
+    hashRows(30);
+    h.visible = new Set([1]);
+    const result = await run([1], { query: HASH });
+    expect(result.items.map((m) => m.id)).toEqual([1]);
+  });
+
+  it("never shows a hash's model the viewer hid", async () => {
+    hashRows(7);
+    h.visible = new Set([7, 1]);
+    const result = await run([1], { query: HASH });
+    expect(result.items.map((m) => m.id)).toEqual([1]);
+  });
+
+  it('looks up only text shaped like a stored hash', async () => {
+    h.visible = new Set([1]);
+    await run([1], { query: 'A5F58EB1C' });
+    await run([1], { query: 'cafe babe' });
+    expect(dbMock.dbRead.modelFileHash.findMany).not.toHaveBeenCalled();
+  });
+});
+
 describe('the input', () => {
   it('never accepts ids, which would relax the private-model rule', () => {
     const parsed = semanticModelSearchSchema.parse({ query: 'x', ids: '1,2' } as object);

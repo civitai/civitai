@@ -205,6 +205,17 @@ export async function searchSemanticModels({
     ? undefined
     : new Set(hidden.hiddenModels.filter((x) => x.hidden).map((x) => x.id));
 
+  // A pasted file hash lands on its model, as it did in the Meilisearch index, which searched
+  // `hashes`. A hash nobody can see falls through to the search by meaning.
+  if (!cursor) {
+    const hashIds = await modelIdsByFileHash(query);
+    const items = hashIds.length
+      ? (await hydrate(hashIds)).filter((m) => !excluded?.has(m.id))
+      : [];
+    if (items.length)
+      return audit.done({ items, nextCursor: undefined, correctedQuery: undefined }, browsingLevel);
+  }
+
   const page = searchSort
     ? await (async () => {
         const pool = await topCandidates(search.candidates, excluded);
@@ -234,6 +245,22 @@ export async function searchSemanticModels({
       async () => search.state.first ?? { ids: [] }
     );
   return audit.done({ ...page, correctedQuery: search.state.correctedQuery }, browsingLevel);
+}
+
+/** The widths of the stored file hashes: CRC32 and AutoV1, AutoV2, AutoV3 and SHA256-12, SHA256 and BLAKE3. */
+const FILE_HASH = /^(?:[0-9a-f]{8}|[0-9a-f]{10}|[0-9a-f]{12}|[0-9a-f]{64})$/i;
+const MAX_HASH_MODELS = 20;
+
+async function modelIdsByFileHash(query: string) {
+  const hash = query.trim();
+  if (!FILE_HASH.test(hash)) return [];
+  // `hash` is citext, so the match ignores case.
+  const rows = await dbRead.modelFileHash.findMany({
+    where: { hash },
+    select: { file: { select: { modelVersion: { select: { modelId: true } } } } },
+    take: MAX_HASH_MODELS,
+  });
+  return [...new Set(rows.map((r) => r.file.modelVersion.modelId))];
 }
 
 /**
