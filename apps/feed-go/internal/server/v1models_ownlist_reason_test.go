@@ -114,6 +114,7 @@ func TestOwnListHandBackReasonLedger(t *testing.T) {
 		"v1-models-own-list-key-no-session":    "the 401, answered here: outcome unauthorized",
 		"v1-models-own-list-key-scope":         "the 401, answered here: outcome unauthorized",
 		"v1-models-signed-in-own-list":         "the switch off: no caller is decided",
+		"v1-models-key-own-list":               "the switch off, or a key with no user (unknown, uncacheable): no caller is decided",
 		"v1-models-signed-in-moderator":        "before the caller is decided",
 	}
 	// `own-list` anywhere in the name (v1-models-availability-own-list ends in it), and every signed-in reason.
