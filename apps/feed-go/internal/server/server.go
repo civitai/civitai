@@ -446,6 +446,20 @@ type Server struct {
 	// FEED_GO_BEARER_LAST_USED_WRITE and an expiring key are still handed back. Off, the route behaves
 	// exactly as before it existed.
 	V1ModelsServeOAuthKey bool
+	// V1ModelsServeKeyProvider is FEED_GO_V1_MODELS_SERVE_KEY_PROVIDER (default off; needs
+	// FEED_GO_V1_MODELS_SERVE_CREDENTIAL): on the PUBLIC `GET /api/v1/models` route, a bearer
+	// getSessionFromBearerToken answers with no session without a lookup (a token holding `:`, the
+	// orchestrator service token) is answered with the signed-out body (auth.ListOptions.NoSessionToken)
+	// instead of handed back (`v1-models-key-provider`, `v1-models-key-service`). An own list is still
+	// handed back (`v1-models-key-own-list`).
+	V1ModelsServeKeyProvider bool
+	// V1ModelsServeKeyNone is FEED_GO_V1_MODELS_SERVE_KEY_NONE (default off): on the PUBLIC
+	// `GET /api/v1/models` route, a credential readRequestBearerToken reads no token from (auth.ListKeyNone:
+	// an Authorization header with no token part, or an empty first `?token=` with no header) is decided
+	// as resolveSession decides it, by the cookies: none is the signed-out body; a session cookie goes the session
+	// cookie's way (FEED_GO_V1_MODELS_SERVE_SESSION_ANON, read without the Authorization header), and is
+	// handed back `v1-models-key-none` without that switch. The headers stay the credentialed arm.
+	V1ModelsServeKeyNone bool
 	// V1ModelsServeOwnList is FEED_GO_V1_MODELS_SERVE_OWN_LIST (default off; needs
 	// FEED_GO_V1_MODELS_SERVE_SIGNED_IN and REST_SCOPE_ENFORCE set): on the PUBLIC `GET /api/v1/models`
 	// route, a query naming the caller's own `hidden`, `followed` or `favorites` list is answered for

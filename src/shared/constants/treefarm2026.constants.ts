@@ -3,6 +3,13 @@
 
 export const TREE_FARM_2026_EVENT = 'treefarm2026';
 
+/**
+ * Milestone cosmetics carry `data[TREE_FARM_2026_MILESTONE_KEY] = TREE_FARM_2026_EVENT`, never
+ * `data.event`: any string `data.event` makes a cosmetic an event decoration (a hat), which profiles
+ * hide and frames skip.
+ */
+export const TREE_FARM_2026_MILESTONE_KEY = 'treeFarmMilestone';
+
 // UTC. ENDS_AT is exclusive. Play before STARTS_AT needs the `treeFarm2026` flag (PREVIEW_FROM).
 // 9 AM North Pole time (America/Boise, MST) on Wednesday, December 9.
 export const TREE_FARM_2026_STARTS_AT = new Date('2026-12-09T16:00:00.000Z');

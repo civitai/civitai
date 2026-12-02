@@ -243,8 +243,9 @@ answer. As in check mode, a body key named `__proto__` in the request is dropped
 page (its deadline, its heap or its stack) or a module that does not load (a syntax error, a throw
 at module level, an `import`, top-level await, no default export function) is a page fault, so no
 document of a page that faulted is ever served. Fail closed: the caller hides the whole page on
-any page fault and on any non-2xx answer, and pairs results with its documents by position (the
-runner answers 500 `worker_crashed` rather than return a page whose keys do not echo in order).
+any page fault, refuses the whole read (503 `hook_unavailable`, retryable) on any non-2xx answer
+or an answer it cannot verify, and pairs results with its documents by position (the runner
+answers 500 `worker_crashed` rather than return a page whose keys do not echo in order).
 
 **One runtime per page, one deadline per page.** Each page gets a fresh QuickJS runtime and
 context: the module is compiled once, and every document is called in that context, so module

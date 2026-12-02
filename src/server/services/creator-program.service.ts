@@ -84,6 +84,7 @@ import { Prisma } from '@prisma/client';
 import { logToAxiom } from '~/server/logging/client';
 import { formatToLeastDecimals } from '~/utils/number-helpers';
 import { userUpdateCounter } from '~/server/prom/client';
+import { FLIPT_FEATURE_FLAGS, isFliptSync } from '~/server/flipt/client';
 import { refundExternalTransactionId } from '~/server/services/buzz-refund-id';
 import { TRPCError } from '@trpc/server';
 
@@ -268,6 +269,10 @@ export async function getBankedBalance(userId: number, { fresh = false } = {}) {
   };
 }
 
+/** Read by both the meter and `bankBuzz`, so what is shown is what can be banked. */
+const isBoughtBuzzBankable = () =>
+  isFliptSync(FLIPT_FEATURE_FLAGS.CREATOR_PROGRAM_BOUGHT_BUZZ_BANKABLE) === true;
+
 /** For display. `bankBuzz` reads the bankable amount itself so a ClickHouse failure blocks it. */
 export async function getBanked(userId: number) {
   const [balance, ledger] = await Promise.all([
@@ -281,7 +286,9 @@ export async function getBanked(userId: number) {
       return null;
     }),
   ]);
-  const bankable = ledger && withBankedThisMonth(ledger, balance.total);
+  const bankable =
+    ledger &&
+    withBankedThisMonth(ledger, balance.total, { boughtBankable: isBoughtBuzzBankable() });
 
   return { ...balance, bankable };
 }
@@ -638,7 +645,9 @@ export async function bankBuzz(
 
       const banked = await getBankedBalance(userId, { fresh: true });
       if (banked.cap.cap < banked.total + amount) amount = banked.cap.cap - banked.total;
-      const bankable = await getBankableAmount(userId, banked.total);
+      const bankable = await getBankableAmount(userId, banked.total, new Date(), {
+        boughtBankable: isBoughtBuzzBankable(),
+      });
       if (bankable) {
         if (bankable.remaining <= 0)
           throw throwBadRequestError(

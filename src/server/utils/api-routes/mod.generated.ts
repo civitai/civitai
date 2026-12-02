@@ -19,6 +19,9 @@ export const routes: ApiRoutes = {
   'apps/workflow-charges': () => import('~/server/api-routes/mod/apps/workflow-charges'),
   'audit/change-history': () => import('~/server/api-routes/mod/audit/change-history'),
   'ban-user': () => import('~/server/api-routes/mod/ban-user'),
+  'blocklist/add': () => import('~/server/api-routes/mod/blocklist/add'),
+  'blocklist/list': () => import('~/server/api-routes/mod/blocklist/list'),
+  'blocklist/remove': () => import('~/server/api-routes/mod/blocklist/remove'),
   'bounty-entry-file/clear-check': () =>
     import('~/server/api-routes/mod/bounty-entry-file/clear-check'),
   'bounty-entry-file/reblock-check': () =>
