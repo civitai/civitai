@@ -78,17 +78,18 @@ describe('setImageLevelAsModerator', () => {
   });
 
   it.each([
-    ['a refusal', () => Promise.resolve(new Response('no', { status: 403 })), false],
-    ['a server error', () => Promise.resolve(new Response('no', { status: 502 })), true],
-    ['a timeout', () => Promise.reject(new DOMException('timed out', 'TimeoutError')), true],
-    ['a redirect', () => Promise.reject(new TypeError('redirect')), true],
+    ['a refusal', () => Promise.resolve(new Response('no', { status: 403 })), false, 403],
+    ['a server error', () => Promise.resolve(new Response('no', { status: 502 })), true, 502],
+    ['a timeout', () => Promise.reject(new DOMException('timed out', 'TimeoutError')), true, null],
+    ['a redirect', () => Promise.reject(new TypeError('redirect')), true, null],
   ])(
-    'throws on %s, saying whether the level may have landed, without the cookie in the message',
-    async (_label, reply, ambiguous) => {
+    'throws on %s, saying whether the level may have landed and the status, without the cookie in the message',
+    async (_label, reply, ambiguous, status) => {
       fetchMock.mockImplementation(reply);
       const error = await write().catch((e: unknown) => e);
       expect(error).toBeInstanceOf(OverrideWriteError);
       expect((error as OverrideWriteError).ambiguous).toBe(ambiguous);
+      expect((error as OverrideWriteError).status).toBe(status);
       expect(String((error as Error).message)).not.toContain('very-secret-session');
     }
   );
@@ -142,16 +143,17 @@ describe('setImageLevelAsModerator through the in-cluster address', () => {
   });
 
   it.each([
-    ['a refusal', 403, false],
-    ['a server error', 502, true],
-    ['a redirect', 302, true],
+    ['a refusal', 403, false, 403],
+    ['a server error', 502, true, 502],
+    ['a redirect', 302, true, null],
   ])(
-    'throws on %s, saying whether the level may have landed, without the cookie in the message',
-    async (_label, status, ambiguous) => {
+    'throws on %s, saying whether the level may have landed and the status, without the cookie in the message',
+    async (_label, status, ambiguous, recorded) => {
       reply = (res) => res.writeHead(status, { location: 'https://civitai.com/login' }).end();
       const error = await write().catch((e: unknown) => e);
       expect(error).toBeInstanceOf(OverrideWriteError);
       expect((error as OverrideWriteError).ambiguous).toBe(ambiguous);
+      expect((error as OverrideWriteError).status).toBe(recorded);
       expect(String((error as Error).message)).not.toContain('very-secret-session');
       expect(seen).toHaveLength(1);
     }
