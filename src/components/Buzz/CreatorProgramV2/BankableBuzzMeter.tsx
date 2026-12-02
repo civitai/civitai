@@ -198,7 +198,7 @@ function BankableSumTable({
       </dl>
       {sum.shortfall > 0 && (
         <p className="text-xs">
-          You paid other users more than the rest of this sum covers. Your next{' '}
+          Your next{' '}
           <span className="inline-flex items-center font-bold">
             <CurrencyIcon currency={Currency.BUZZ} size={12} />
             {numberWithCommas(sum.shortfall)}

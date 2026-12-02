@@ -218,7 +218,7 @@ export type BankableAmount = BankableLedger & {
   remaining: number;
   /** Banked since the cutover, this month included, net of extractions and their fees. */
   banked: number;
-  /** How far paid-out exceeds the sum; later bankable earnings fill this before `remaining` grows. */
+  /** How far paid to other users plus banked exceeds snapshot + earned (+ bought); later bankable earnings fill this before `remaining` grows. */
   shortfall: number;
   /** Whether `bought` counted towards `remaining`. */
   boughtBankable: boolean;
