@@ -66,7 +66,7 @@ beforeAll(async () => {
     CREATE TABLE "Post" (id int PRIMARY KEY, "publishedAt" timestamptz, availability text);
     CREATE TABLE "Image" (
       id int PRIMARY KEY, "postId" int, url text, "nsfwLevel" int, ingestion text DEFAULT 'Scanned',
-      "tosViolation" boolean DEFAULT false, "needsReview" text, "blockedFor" text
+      "tosViolation" boolean DEFAULT false, "acceptableMinor" boolean DEFAULT false, "needsReview" text, "blockedFor" text
     );
     INSERT INTO "Post" VALUES (1, '2026-10-01', 'Public');
   `);

@@ -82,7 +82,7 @@ beforeAll(async () => {
     CREATE TABLE "Post" (id int PRIMARY KEY, "publishedAt" timestamptz, availability text);
     CREATE TABLE "Image" (
       id int PRIMARY KEY, "userId" int, "postId" int, ingestion text DEFAULT 'Scanned',
-      "tosViolation" boolean DEFAULT false, "needsReview" text, "blockedFor" text
+      "tosViolation" boolean DEFAULT false, "acceptableMinor" boolean DEFAULT false, "needsReview" text, "blockedFor" text
     );
     CREATE TABLE "Collection" (id int PRIMARY KEY, mode text);
     CREATE TABLE "CollectionItem" (id serial PRIMARY KEY, "collectionId" int, "imageId" int);

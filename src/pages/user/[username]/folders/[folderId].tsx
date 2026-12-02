@@ -5,9 +5,11 @@ import { useRouter } from 'next/router';
 import { NotFound } from '~/components/AppLayout/NotFound';
 import { Page } from '~/components/AppLayout/Page';
 import { useQueryArticles } from '~/components/Article/article.utils';
+import { useBrowsingLevelDebounced } from '~/components/BrowsingLevel/BrowsingLevelProvider';
 import { ArticlesInfinite } from '~/components/Article/Infinite/ArticlesInfinite';
 import { ArticleCard } from '~/components/Cards/ArticleCard';
 import { ImageCard } from '~/components/Cards/ImageCard';
+import { ImpressionSentinel } from '~/components/TrackView/ImpressionSentinel';
 import { ModelCard } from '~/components/Cards/ModelCard';
 import { useQueryImages } from '~/components/Image/image.utils';
 import ImagesInfinite from '~/components/Image/Infinite/ImagesInfinite';
@@ -20,6 +22,8 @@ import { useQueryModels } from '~/components/Model/model.utils';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { openFolderEditModal } from '~/components/Dialog/triggers/folder-edit';
 import { folderUrl } from '~/components/Profile/Folders/folder.utils';
+import { folderPreviewLimit } from '~/components/Profile/Folders/folder-preview';
+import { FolderPreviewGroup } from '~/components/Profile/Folders/FolderPreviewGroup';
 import { UserProfileLayout } from '~/components/Profile/ProfileLayout2';
 import { constants } from '~/server/common/constants';
 import { ArticleSort, ImageSort, ModelSort } from '~/server/common/enums';
@@ -51,8 +55,6 @@ const views: { value: View; label: string; count: 'Model' | 'Image' | 'Article' 
   { value: 'images', label: 'Images & videos', count: 'Image' },
   { value: 'articles', label: 'Articles', count: 'Article' },
 ];
-const PREVIEW = 12;
-const grid = 'grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-4';
 
 function UserFolderPage() {
   const router = useRouter();
@@ -70,12 +72,13 @@ function UserFolderPage() {
     { username },
     { enabled: !!username }
   );
+  const browsingLevel = useBrowsingLevelDebounced();
   const {
     data: folder,
     isLoading: folderLoading,
     error,
   } = trpc.profileFolders.get.useQuery(
-    { userId: user?.id ?? 0, folderId },
+    { userId: user?.id ?? 0, folderId, browsingLevel },
     { enabled: !!user && Number.isInteger(folderId) && folderId > 0, retry: false }
   );
 
@@ -209,7 +212,7 @@ function AllView({
       collectionId: folderId,
       sort: ModelSort.Newest,
       period: MetricTimeframe.AllTime,
-      limit: PREVIEW,
+      limit: folderPreviewLimit,
     },
     { enabled: counts.Model > 0 }
   );
@@ -218,7 +221,7 @@ function AllView({
       collectionId: folderId,
       sort: ImageSort.Newest,
       period: MetricTimeframe.AllTime,
-      limit: PREVIEW,
+      limit: folderPreviewLimit,
       withMeta: false,
       include: ['cosmetics'],
     },
@@ -229,7 +232,7 @@ function AllView({
       collectionId: folderId,
       sort: ArticleSort.Newest,
       period: MetricTimeframe.AllTime,
-      limit: PREVIEW,
+      limit: folderPreviewLimit,
     },
     { enabled: counts.Article > 0 }
   );
@@ -237,88 +240,47 @@ function AllView({
   return (
     <Stack gap="xl">
       {counts.Model > 0 && (
-        <TypeGroup
+        <FolderPreviewGroup
           title="Models"
           count={counts.Model}
-          shown={models.models.length}
+          items={models.models}
           loading={models.isLoading}
           onSeeAll={() => onSeeAll('models')}
-        >
-          {models.models.map((model) => (
-            <ModelCard key={model.id} data={model} />
-          ))}
-        </TypeGroup>
+          render={(shown) => shown.map((model) => <ModelCard key={model.id} data={model} />)}
+        />
       )}
       {counts.Image > 0 && (
-        <TypeGroup
+        <FolderPreviewGroup
           title="Images & videos"
           count={counts.Image}
-          shown={images.images.length}
+          items={images.images}
           loading={images.isLoading}
           onSeeAll={() => onSeeAll('images')}
-        >
-          <ImagesProvider images={images.images}>
-            {images.images.map((image) => (
-              <ImageCard key={image.id} data={image} hideCreator />
-            ))}
-          </ImagesProvider>
-        </TypeGroup>
+          render={(shown) => (
+            <ImagesProvider images={shown}>
+              {shown.map((image) => (
+                <div key={image.id} className="relative">
+                  <ImpressionSentinel impressions={[{ entityType: 'Image', entityId: image.id }]} />
+                  <ImageCard data={image} hideCreator />
+                </div>
+              ))}
+            </ImagesProvider>
+          )}
+        />
       )}
       {counts.Article > 0 && (
-        <TypeGroup
+        <FolderPreviewGroup
           title="Articles"
           count={counts.Article}
-          shown={articles.articles.length}
+          items={articles.articles}
           loading={articles.isLoading}
           onSeeAll={() => onSeeAll('articles')}
-        >
-          {articles.articles.map((article) => (
-            <ArticleCard key={article.id} data={article} aspectRatio="portrait" />
-          ))}
-        </TypeGroup>
-      )}
-    </Stack>
-  );
-}
-
-function TypeGroup({
-  title,
-  count,
-  shown,
-  loading,
-  onSeeAll,
-  children,
-}: {
-  title: string;
-  count: number;
-  shown: number;
-  loading: boolean;
-  onSeeAll: () => void;
-  children: React.ReactNode;
-}) {
-  return (
-    <Stack gap="xs">
-      <Group justify="space-between">
-        <Text fw={700} size="lg" c="var(--mantine-color-bright)">
-          {title}
-        </Text>
-        {count > PREVIEW && (
-          <Button variant="subtle" size="compact-sm" onClick={onSeeAll}>
-            See all {count}
-          </Button>
-        )}
-      </Group>
-      {loading ? (
-        <Center py="md">
-          <Loader size="sm" />
-        </Center>
-      ) : shown === 0 ? (
-        // The feeds leave out what this viewer's browsing level or hidden preferences hide.
-        <Text size="sm" c="dimmed">
-          None of these are available to you with your current browsing settings.
-        </Text>
-      ) : (
-        <div className={grid}>{children}</div>
+          render={(shown) =>
+            shown.map((article) => (
+              <ArticleCard key={article.id} data={article} aspectRatio="portrait" />
+            ))
+          }
+        />
       )}
     </Stack>
   );

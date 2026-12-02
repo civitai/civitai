@@ -1,6 +1,7 @@
 import { Button, Group, Stack, Text, Title } from '@mantine/core';
 import { IconPlus } from '@tabler/icons-react';
 import Link from 'next/link';
+import { Announcements } from '~/components/Announcements/Announcements';
 import { FeedLayout } from '~/components/AppLayout/FeedLayout';
 import { Page } from '~/components/AppLayout/Page';
 import { CrucibleFiltersDropdown } from '~/components/Crucible/CrucibleFiltersDropdown';
@@ -85,4 +86,7 @@ export const getServerSideProps = createServerSideProps({
   },
 });
 
-export default Page(CruciblesPage, { InnerLayout: FeedLayout, announcements: true });
+export default Page(CruciblesPage, {
+  InnerLayout: FeedLayout,
+  announcements: <Announcements className="mb-3" />,
+});
