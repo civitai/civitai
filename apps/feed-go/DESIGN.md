@@ -2837,6 +2837,10 @@ Two switches (`feed.InfinitePorts.NextCursor`, `.WithTags`); off, each is the ha
   Measured: Node's page for `{limit: 2, withTags: true}` equals its page for `{limit: 2, include:
   ['cosmetics', 'tags']}`, and it answers `{withTags: null}` and `{withTags: "true"}` with its 400.
 
+Tests: `internal/feed/infinite_nextcursor_withtags_test.go`, and the golden fixtures
+`infinite/next-cursor-ignored` and `infinite/with-tags-signed-out` (rows of `goldenInfinitePorts`: on,
+Node's answer; off, the port's hand-back).
+
 ### 14.3 Flags
 
 | Flag | Node effect | Here |

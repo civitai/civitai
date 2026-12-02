@@ -367,6 +367,7 @@ func ParseInfiniteWith(m map[string]any, ports InfinitePorts) (*InfiniteInput, e
 	}{
 		{"notPublished", ports.NotPublished}, {"scheduled", ports.Scheduled}, {"jumpTo", ports.JumpTo},
 		{"includeBaseModel", ports.IncludeBaseModel}, {"hidden", ports.Hidden}, {"imageId", ports.ImageID},
+		{"withTags", ports.WithTags},
 	} {
 		if p.on {
 			unsupported = withoutKey(unsupported, p.key)
@@ -377,6 +378,10 @@ func ParseInfiniteWith(m map[string]any, ports InfinitePorts) (*InfiniteInput, e
 		// zod strips every key outside the schema (z.object's default); only the ones production sends
 		// are read as absent here (strippedUnknownKeys).
 		absent = withStrippedUnknownKeys(absent)
+	}
+	if ports.NextCursor {
+		// zod strips it too, whatever its value; it alone is lifted (strippedNextCursor).
+		absent = withAbsentKeys(absent, strippedNextCursor)
 	}
 	base, err := parseInput(parsed, unsupported, absent, true)
 	if err != nil {
@@ -572,6 +577,17 @@ func (in *InfiniteInput) parseInputPorts(m map[string]any, ports InfinitePorts) 
 	if ports.Hidden {
 		if in.Hidden, err = optionalBool(m, "hidden"); err != nil {
 			return err
+		}
+	}
+	if ports.WithTags {
+		// The schema's transform: a true `withTags` adds 'tags' to `include` (after its default), so the
+		// page is the one an `include` holding 'tags' gets; false adds nothing.
+		withTags, err := optionalBool(m, "withTags")
+		if err != nil {
+			return err
+		}
+		if withTags {
+			in.IncludeTags = true
 		}
 	}
 	if v, ok := m["imageId"]; ok && ports.ImageID {
