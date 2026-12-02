@@ -99,6 +99,7 @@ export const ICON_NO_COVER =
   'Your listing has no cover to crop an icon from. Offer to generate an icon instead, or a cover first.';
 export const ICON_NO_PROMPT = 'Describe what the icon should show.';
 export const SCREENSHOTS_NONE_KEPT = 'Pick at least one screenshot to add.';
+export const SCREENSHOTS_LEFT_NOTHING_ADDED = 'You left the page, so nothing was added.';
 export const screenshotsOverRoom = (room: number) =>
   room <= 0
     ? SCREENSHOTS_CAP_REACHED
@@ -600,7 +601,6 @@ export async function addKeptScreenshots(
   if (!listing.media) throw new Error(MEDIA_LISTING_UNREADABLE);
   const room = LISTING_SCREENSHOT_CAP - listing.media.screenshots;
   if (kept.length > room) throw new Error(screenshotsOverRoom(room));
-  signal?.throwIfAborted();
   let added = 0;
   for (const [index, shot] of kept.entries()) {
     // Left mid-press (the page hid): nothing more is uploaded.
@@ -608,7 +608,7 @@ export async function addKeptScreenshots(
       throw new Error(
         added > 0
           ? screenshotsPartlyAdded(added, kept.length, 'you left the page')
-          : 'You left the page, so nothing was added.'
+          : SCREENSHOTS_LEFT_NOTHING_ADDED
       );
     try {
       const imageId = await deps.upload(shot, index);

@@ -14,6 +14,7 @@ import {
   SCREENSHOTS_CAP_REACHED,
   SCREENSHOTS_NO_PREVIEW,
   SCREENSHOTS_NO_VIEWS,
+  SCREENSHOTS_LEFT_NOTHING_ADDED,
   SCREENSHOTS_NONE_KEPT,
   SCREENSHOT_VIEWPORTS,
   SET_APP_ICON,
@@ -54,6 +55,7 @@ import {
   SCREENSHOTS_DECLINED,
   SCREENSHOTS_OFFER_NOT_LIVE,
 } from '~/components/Apps/AppAssistant/assistantListingMedia';
+import { createAssistantGate } from '~/components/Apps/AppAssistant/assistantGate';
 import { ICON_MAX_BYTES, previewCaptureOf } from '~/components/Apps/AppAssistant/listingMedia';
 import {
   MAX_LISTING_ICON_SIZE_BYTES,
@@ -515,6 +517,31 @@ describe('addKeptScreenshots (the press)', () => {
     for (const p of [none, full, capped, moved]) expect(p.upload).not.toHaveBeenCalled();
   });
 
+  it('leaving the page mid-press stops before the next upload, and says how many went', async () => {
+    const p = press();
+    const left = new AbortController();
+    p.upload.mockImplementationOnce(async () => {
+      left.abort();
+      return 700;
+    });
+    await expect(
+      addKeptScreenshots(p.deps, offer(), [shot('A'), shot('B'), shot('C')], left.signal)
+    ).rejects.toThrow(screenshotsPartlyAdded(1, 3, 'you left the page'));
+    expect(p.upload).toHaveBeenCalledTimes(1);
+    expect(p.addScreenshot).toHaveBeenCalledTimes(1);
+  });
+
+  it('left before the first upload: nothing is uploaded', async () => {
+    const p = press();
+    const left = new AbortController();
+    left.abort();
+    await expect(addKeptScreenshots(p.deps, offer(), [shot('A')], left.signal)).rejects.toThrow(
+      SCREENSHOTS_LEFT_NOTHING_ADDED
+    );
+    expect(p.upload).not.toHaveBeenCalled();
+    expect(p.addScreenshot).not.toHaveBeenCalled();
+  });
+
   it('a failure part way says exactly how many were added', async () => {
     const p = press();
     p.addScreenshot.mockResolvedValueOnce({ status: 'attached' });
@@ -753,6 +780,33 @@ describe('the icon card', () => {
     expect(el.textContent).toContain('icon set');
   });
 
+  it('frees the crop’s preview URL once the card is done (Use or Not now), not before', async () => {
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    try {
+      const used = cards();
+      used.c.onToolResult(live(SET_APP_ICON, cropOffer()));
+      const el = used.c.render(call(SET_APP_ICON, cropOffer()))!;
+      await flush();
+      expect(revoke).not.toHaveBeenCalled();
+      button(el, 'app-assistant-icon-use')!.click();
+      await flush();
+      expect(revoke.mock.calls).toEqual([['blob:crop']]);
+
+      revoke.mockClear();
+      const declined = cards();
+      declined.c.onToolResult(live(SET_APP_ICON, cropOffer({ iconOffer: 'offer-i9' })));
+      const el2 = declined.c.render(call(SET_APP_ICON, cropOffer({ iconOffer: 'offer-i9' })))!;
+      await flush();
+      expect(revoke).not.toHaveBeenCalled();
+      (
+        [...el2.querySelectorAll('button')].find((b) => b.textContent === 'Not now') as HTMLElement
+      ).click();
+      expect(revoke.mock.calls).toEqual([['blob:crop']]);
+    } finally {
+      revoke.mockRestore();
+    }
+  });
+
   it('a generated icon is paid only on the press; Not now pays nothing', async () => {
     const paid = cards();
     paid.c.onToolResult(live(SET_APP_ICON, generateOffer()));
@@ -790,5 +844,61 @@ describe('the icon card', () => {
     await flush();
     expect(make).toHaveBeenCalledTimes(2);
     expect(make.mock.calls[1]![0]).toMatchObject({ buzz: PRICE + 6 });
+  });
+});
+
+describe('the screenshots offer through the page’s gate', () => {
+  it('drops a capture once another app is open, and says why', async () => {
+    let open = APP;
+    const listing = listingWith();
+    const check = vi.fn(async (): Promise<PreviewCapture> => {
+      // The user opens another app while this view is captured.
+      open = 'another-app';
+      return okCapture(1280, 800);
+    });
+    const upload = vi.fn(async () => 1);
+    const gate = createAssistantGate({
+      openApp: () => open,
+      listingMedia: {
+        offer: {
+          currentApp: () => APP,
+          listing: async () => listing,
+          price: async () => PRICE,
+          devServerRunning: async () => true,
+        },
+        capture: { check, responsive: async () => false },
+        screenshots: { listing: async () => listing, upload, addScreenshot: async () => ({}) },
+        icon: {
+          listing: async () => listing,
+          upload: async () => 1,
+          setIcon: async () => ({}),
+          price: async () => PRICE,
+          generate: async () => '',
+          attachGenerated: async () => ({}),
+        },
+        cropCover: async () => new File(['x'], 'icon.png'),
+      },
+    });
+    const input = {
+      views: [
+        { path: '/', label: 'Home' },
+        { path: '/#/stats', label: 'Stats' },
+      ],
+    };
+    const ctx = { signal: new AbortController().signal, conversationId: 'c', files: [] };
+    const output = await gate.tools[CAPTURE_APP_SCREENSHOTS]!.execute(input, ctx);
+    gate.onToolResult({ name: CAPTURE_APP_SCREENSHOTS, input, output, isError: false });
+    const el = gate.tools[CAPTURE_APP_SCREENSHOTS]!.render!(
+      call(CAPTURE_APP_SCREENSHOTS, output)
+    ) as HTMLElement;
+    await flush();
+    await flush();
+    expect(el.querySelectorAll('img')).toHaveLength(0);
+    expect(el.textContent).toContain(
+      nothingCaptured([`Home: ${openAppToCapture(APP)}`, `Stats: ${openAppToCapture(APP)}`])
+    );
+    // The second view was never captured: the switch was seen before it.
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(upload).not.toHaveBeenCalled();
   });
 });
