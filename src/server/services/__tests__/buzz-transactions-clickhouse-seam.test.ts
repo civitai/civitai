@@ -44,6 +44,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // trips `consistent-type-imports`, which is an eslint ERROR in this repo.
 import type * as ClickhouseClient from '~/server/clickhouse/client';
 import type * as UserService from '~/server/services/user.service';
+import type * as FliptClient from '~/server/flipt/client';
 
 const { mockQuery, mockGetUsers } = vi.hoisted(() => ({
   mockQuery: vi.fn(),
@@ -59,6 +60,17 @@ vi.mock('~/server/clickhouse/client', async (importOriginal) => ({
   ...(await importOriginal<typeof ClickhouseClient>()),
   clickhouse: { $query: (sql: string) => mockQuery(sql) },
 }));
+const fliptFlags = vi.hoisted(() => ({ boughtBankable: false }));
+vi.mock('~/server/flipt/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof FliptClient>();
+  return {
+    ...actual,
+    isFliptSync: (flag: string) =>
+      flag === actual.FLIPT_FEATURE_FLAGS.CREATOR_PROGRAM_BOUGHT_BUZZ_BANKABLE
+        ? fliptFlags.boughtBankable
+        : null,
+  };
+});
 vi.mock('~/server/services/user.service', async (importOriginal) => ({
   ...(await importOriginal<typeof UserService>()),
   getUsers: (...args: unknown[]) => mockGetUsers(...args),
@@ -71,6 +83,7 @@ import {
 import { TransactionType } from '~/shared/constants/buzz.constants';
 import { bankableMarkSql } from '~/server/services/creator-program-bankable';
 import { getUserBuzzTransactionsMultiSchema } from '~/server/schema/buzz.schema';
+import { getUserTransactionsMultiHandler } from '~/server/controllers/buzz.controller';
 import {
   TRANSACTION_TYPE_FILTER_OPTIONS,
   getServerTransactionType,
@@ -692,6 +705,32 @@ describe('getUserBuzzTransactionsMulti — the bankable mark', () => {
     expect(sentSql()).toHaveLength(2);
     for (const q of sentSql()) expect(squash(q)).toContain(withBought);
   });
+
+  // The meter and `bankBuzz` read the same flag (`isBoughtBuzzBankable`), so the marks flip with them.
+  it.each([true, false])(
+    'marks bought Buzz bankable from the list endpoint exactly when the flag is %s',
+    async (on) => {
+      fliptFlags.boughtBankable = on;
+      try {
+        await getUserTransactionsMultiHandler({
+          input: getUserBuzzTransactionsMultiSchema.parse({
+            start: WINDOW.start,
+            end: WINDOW.end,
+            accountTypes: [...WINDOW.accountTypes],
+          }),
+          ctx: { user: { id: ACCOUNT_ID } } as Parameters<
+            typeof getUserTransactionsMultiHandler
+          >[0]['ctx'],
+        });
+      } finally {
+        fliptFlags.boughtBankable = false;
+      }
+
+      const mark = squash(`${bankableMarkSql(ACCOUNT_ID, { boughtBankable: on })} AS bankable`);
+      expect(sentSql()).toHaveLength(2);
+      for (const q of sentSql()) expect(squash(q)).toContain(mark);
+    }
+  );
 
   it('returns each row with its mark, and no mark where ClickHouse gives none', async () => {
     mockQuery.mockImplementation(async (sql: string) =>

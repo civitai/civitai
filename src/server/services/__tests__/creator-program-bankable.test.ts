@@ -792,6 +792,8 @@ describe('peak-earning predicates', () => {
 });
 
 // The transaction-history marks (docs/features/creator-program.md, "Transaction history marks").
+// docs/features/creator-program.md, "Transaction history marks"; bought Buzz is bankable only behind
+// the Flipt flag creator-program-bought-buzz-bankable.
 describe('bankableMarkConditions', () => {
   const marks = bankableMarkConditions(userId);
   const cutoverLiteral = clickhouseDateTime(BANKABLE_CUTOVER);
@@ -810,17 +812,12 @@ describe('bankableMarkConditions', () => {
   const inlined = (condition: string) =>
     squash(condition.replace(cutoverLiteral, String(BANKABLE_CUTOVER)));
 
-  it('marks as bankable exactly the rows the ledger sums as earned', async () => {
-    const { earned, rows } = await ledgerReceived();
+  // The ledger sums bought Buzz too, and `withBankedThisMonth` counts it only when it is bankable.
+  it('marks as bankable exactly the rows the ledger sums as earned, not bought, by default', async () => {
+    const { earned, bought, rows } = await ledgerReceived();
+    expect(bought).toBe(squash(PLATFORM_PURCHASE_SQL));
     // The ledger passes the cutover as a query parameter; the list inlines it.
     expect(inlined(marks.bankable)).toBe(`${rows} AND ${earned}`);
-  });
-
-  // The ledger sums bought Buzz too, and `withBankedThisMonth` counts it only when it is bankable.
-  it('does not mark bought Buzz as bankable when bought Buzz is not bankable', async () => {
-    const { bought } = await ledgerReceived();
-    expect(bought).toBe(squash(PLATFORM_PURCHASE_SQL));
-    expect(inlined(marks.bankable)).not.toContain(bought);
   });
 
   it('marks as bankable the rows the ledger sums as earned or bought when bought Buzz is bankable', async () => {
