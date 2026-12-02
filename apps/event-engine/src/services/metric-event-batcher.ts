@@ -1,4 +1,4 @@
-import { ClickHouseClient } from '@clickhouse/client'
+import { ClickHouseClient, ClickHouseSettings } from '@clickhouse/client'
 import { MetricEvent, KafkaOffsetMeta } from '../types/events'
 import { logger } from '../utils/logger'
 import { config } from '../config'
@@ -8,6 +8,15 @@ import type { MetricEventRow, MetricRowSink } from './secondary-metric-tee'
 export type OffsetSnapshot = Map<string, string>
 
 type FlushSubscriber = (snapshot: OffsetSnapshot) => void | Promise<void>
+
+/**
+ * Where the primary insert goes when it is not the default store: a fully qualified table plus
+ * the settings sent with it. Absent, the batcher inserts exactly as it always has.
+ */
+export type PrimaryInsertTarget = {
+  table: string
+  clickhouse_settings: ClickHouseSettings
+}
 
 const partitionKey = (topic: string, partition: number) => `${topic}:${partition}`
 
@@ -51,6 +60,8 @@ export class MetricEventBatcher {
     private maxQueueSize: number = 500_000,
     // Optional copy of every inserted batch to a second destination: must never block or fail the flush.
     private secondary: MetricRowSink | null = null,
+    // Set only when the primary is swapped to another store (see metric-write-routing.ts).
+    private primaryInsert: PrimaryInsertTarget | undefined = undefined,
   ) {}
 
   isUnderPressure(): boolean {
@@ -194,11 +205,20 @@ export class MetricEventBatcher {
           createdAt: event.timestamp ?? new Date(),
         }))
 
-        await this.chClient.insert({
-          table: config.clickhouse.metricEventsTable,
-          values: rows,
-          format: 'JSONEachRow',
-        })
+        await this.chClient.insert(
+          this.primaryInsert
+            ? {
+                table: this.primaryInsert.table,
+                values: rows,
+                format: 'JSONEachRow',
+                clickhouse_settings: this.primaryInsert.clickhouse_settings,
+              }
+            : {
+                table: config.clickhouse.metricEventsTable,
+                values: rows,
+                format: 'JSONEachRow',
+              },
+        )
 
         this.teeToSecondary(rows)
       }
