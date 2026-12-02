@@ -18,6 +18,14 @@ export function profileCardBackground(color: string | null, opacity: number | nu
   return `${color}${alpha.toString(16).padStart(2, '0')}`;
 }
 
+/** The redesign sidebar's default dark (ProfileSidebarSurface.module.scss has it in CSS). */
+export const defaultSidebarColor = '#1c1d20';
+
+/** The redesign sidebar over a colour: it fades darker downwards. */
+export function profileSidebarBackground(color: string) {
+  return `linear-gradient(180deg,rgba(0,0,0,0),rgba(0,0,0,.45)),${color}`;
+}
+
 /** The profile tab bar's tint: the card colour, nearly opaque so the tabs stay readable. */
 export function profileBarBackground(color: string | null) {
   return color ? `${color}ed` : undefined;
@@ -70,3 +78,19 @@ export function darkenHex(hex: string, amount: number) {
 
 /** The theme's own panel colour, used at the chosen opacity when no colour is picked. */
 export const themePanel = { dark: '#25262b', light: '#ffffff' } as const;
+
+/**
+ * The profile's card background. Without a colour, an opacity (or a page background, which needs
+ * panels to sit on) uses the theme's own panel colour; with neither, the theme is left alone.
+ */
+export function profilePageCardBackground(
+  color: string | null,
+  opacity: number | null,
+  hasBackground: boolean,
+  scheme: keyof typeof themePanel
+) {
+  return profileCardBackground(
+    color ?? (opacity != null || hasBackground ? themePanel[scheme] : null),
+    opacity
+  );
+}

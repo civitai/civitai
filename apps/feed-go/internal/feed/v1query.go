@@ -100,12 +100,39 @@ type V1Ports struct {
 	AnswerInputBool   bool
 	AnswerSort        bool
 	AnswerBaseModels  bool
+	// AnswerInputNumber is FEED_GO_V1_IMAGES_ANSWER_INPUT_NUMBER: mark the route's 400 for a number key
+	// Number() reads as NaN (numericString's custom issue, browsingLevel's invalid_type) and for a
+	// plain integer outside limit's or browsingLevel's range, instead of `v1-input-number`. Any other
+	// spelling Number() reads (a fraction, an exponent, a sign) is not decided here: handed back
+	// (`v1-input-number-other` when no issue is recorded).
+	AnswerInputNumber bool
+	// AnswerInputUsername, AnswerInputPeriod and AnswerInputType are
+	// FEED_GO_V1_IMAGES_ANSWER_INPUT_USERNAME, _PERIOD and _TYPE: mark the route's 400 for a username
+	// outside its pattern, a period outside MetricTimeframe and a type outside MediaType, instead of
+	// `v1-input-username`, `v1-input-period`, `v1-input-type`.
+	AnswerInputUsername bool
+	AnswerInputPeriod   bool
+	AnswerInputType     bool
+	// AnswerInputIDs is FEED_GO_V1_IMAGES_ANSWER_INPUT_IDS: mark the route's 400 for `ids` parts Number()
+	// reads as NaN or as an integer below 1, and for more than IMAGE_IDS_BATCH_MAX parts, instead of
+	// `v1-input-ids`. Any other spelling is handed back.
+	AnswerInputIDs bool
+	// AnswerTags is FEED_GO_V1_IMAGES_ANSWER_TAGS (with Tags): mark the route's 400 for `tags` parts
+	// Number() reads as NaN, instead of `v1-tags`. A part the schema takes that this service does not
+	// serve (0, a negative, a sign) is handed back.
+	AnswerTags bool
+	// AnswerDateCursor is FEED_GO_V1_IMAGES_ANSWER_DATE_CURSOR (with FEED_GO_V1_IMAGES_ANSWER_CURSOR):
+	// a feed-path cursor in keysetCursorSchema's Date spelling carries the app's 400 too
+	// (AssertFeedOffsetCursorWith): toISOString of the Date it parses to is the cursor as sent.
+	AnswerDateCursor bool
 }
 
 // AnswersInput reports whether any schema-issue answer is on (nodeanswer.V1ImagesInputInvalid is
 // marked only then).
 func (p V1Ports) AnswersInput() bool {
-	return p.AnswerRepeatedKey || p.AnswerInputBool || p.AnswerSort || p.AnswerBaseModels
+	return p.AnswerRepeatedKey || p.AnswerInputBool || p.AnswerSort || p.AnswerBaseModels ||
+		p.AnswerInputNumber || p.AnswerInputUsername || p.AnswerInputPeriod || p.AnswerInputType ||
+		p.AnswerInputIDs || p.AnswerTags
 }
 
 // Legacy is runImageSearch's useLegacyMethod on this route (`postOrder` is the posts route's only):
@@ -334,21 +361,31 @@ func ParseV1With(raw string, ports V1Ports) (*V1Input, error) {
 		}
 		n, err := v1Int(v)
 		if err != nil {
+			if ports.AnswerInputNumber && iss.numberIssue(k, v, err) {
+				return nil
+			}
 			return err
 		}
 		*dst = n
 		return nil
 	}
-	for k, dst := range map[string]*int{
-		"limit": &in.Limit, "page": &in.Page, "postId": &in.PostID, "modelId": &in.ModelID,
-		"modelVersionId": &in.ModelVersionID, "userId": &in.UserID, "imageId": &in.ImageID,
+	// In the schema's key order, so the first issue's reason is the first key's.
+	for _, k := range []struct {
+		key string
+		dst *int
+	}{
+		{"limit", &in.Limit}, {"page", &in.Page}, {"postId", &in.PostID}, {"modelId", &in.ModelID},
+		{"modelVersionId", &in.ModelVersionID}, {"imageId", &in.ImageID}, {"userId", &in.UserID},
 	} {
-		if err := num(k, dst); err != nil {
+		if err := num(k.key, k.dst); err != nil {
 			return iss.fail(err)
 		}
 	}
 	if in.Limit > 200 {
-		return iss.fail(fallback.New("v1-input-number"))
+		fb := fallback.New("v1-input-number")
+		if !ports.AnswerInputNumber || !iss.rangeIssue("limit", true, fb) {
+			return iss.fail(fb)
+		}
 	}
 	if has("userId") && in.UserID == 0 {
 		// `userId=0` is not nullish, so no username is looked up for the feed, while getAllImages
@@ -366,16 +403,22 @@ func ParseV1With(raw string, ports V1Ports) (*V1Input, error) {
 		return iss.fail(fallback.New("v1-model-only"))
 	}
 	if v, ok := vals["username"]; ok {
-		if !usernameRE.MatchString(v) {
-			return iss.fail(fallback.New("v1-input-username"))
+		if fb := fallback.New("v1-input-username"); !usernameRE.MatchString(v) {
+			if !iss.invalid(v1IssueUsername, "username", fb) {
+				return iss.fail(fb)
+			}
+		} else {
+			in.Username = v
 		}
-		in.Username = v
 	}
 	if v, ok := vals["period"]; ok {
-		if !v1Periods[v] {
-			return iss.fail(fallback.New("v1-input-period"))
+		if fb := fallback.New("v1-input-period"); !v1Periods[v] {
+			if !iss.invalid(v1IssuePeriod, "period", fb) {
+				return iss.fail(fb)
+			}
+		} else {
+			in.Period = v
 		}
-		in.Period = v
 	}
 	if v, ok := vals["sort"]; ok {
 		switch fb := fallback.New("v1-sort"); {
@@ -416,26 +459,29 @@ func ParseV1With(raw string, ports V1Ports) (*V1Input, error) {
 	}
 	if v, ok := vals["browsingLevel"]; ok {
 		n, err := v1Int(v)
-		if err != nil {
+		switch {
+		case err == nil:
+			in.BrowsingLevel = &n
+		case ports.AnswerInputNumber && iss.numberIssue("browsingLevel", v, err):
+		default:
 			return iss.fail(err)
 		}
-		in.BrowsingLevel = &n
 	}
 	if vs, ok := arrays["ids"]; ok {
-		if in.IDs, err = v1IDParts(vs); err != nil {
+		if in.IDs, err = v1IDPartsWith(vs, iss); err != nil {
 			return iss.fail(err)
 		}
 	} else if v, ok := vals["ids"]; ok {
-		if in.IDs, err = v1IDs(v); err != nil {
+		if in.IDs, err = v1IDPartsWith(strings.Split(v, ","), iss); err != nil {
 			return iss.fail(err)
 		}
 	}
 	if vs, ok := arrays["tags"]; ok {
-		if in.Tags, err = v1TagParts(vs); err != nil {
+		if in.Tags, err = v1TagPartsWith(vs, iss); err != nil {
 			return iss.fail(err)
 		}
 	} else if v, ok := vals["tags"]; ok {
-		if in.Tags, err = v1Tags(v); err != nil {
+		if in.Tags, err = v1TagPartsWith(strings.Split(v, ","), iss); err != nil {
 			return iss.fail(err)
 		}
 	}
@@ -450,10 +496,13 @@ func ParseV1With(raw string, ports V1Ports) (*V1Input, error) {
 	}
 	in.Cursor = vals["cursor"]
 	if v, ok := vals["type"]; ok {
-		if !v1Types[v] {
-			return iss.fail(fallback.New("v1-input-type"))
+		if fb := fallback.New("v1-input-type"); !v1Types[v] {
+			if !iss.invalid(v1IssueType, "type", fb) {
+				return iss.fail(fb)
+			}
+		} else {
+			in.Type = v
 		}
-		in.Type = v
 	}
 	var withTags, flatMeta bool
 	// In the schema's order (the reason is the same for each; the order only decides which key an
@@ -491,6 +540,9 @@ func ParseV1With(raw string, ports V1Ports) (*V1Input, error) {
 	if len(iss.issues) > 0 {
 		return nil, iss.answer()
 	}
+	if iss.unserved != nil {
+		return nil, iss.unserved
+	}
 	return in, nil
 }
 
@@ -515,15 +567,13 @@ func v1Int(v string) (int, error) {
 	return n, nil
 }
 
-// v1IDs is commaDelimitedNumberArray(z.number().int().positive().array().min(1).max(100)) for the
-// spellings that read the same in Go: split on `,`, each part trimmed, every part a plain decimal
-// integer from 1 to 2^31-1. Number() reads more (hex, exponents, a fraction of .0, `+1`) and the
-// schema takes those too, so they fall back rather than being refused; so do ids past int4, which
-// zod accepts and Postgres then rejects.
-func v1IDs(v string) ([]int, error) { return v1IDParts(strings.Split(v, ",")) }
-
-// v1IDParts is v1IDs over its parts: the comma list's, or a repeated `ids`' elements (the schema maps
-// Number over req.query's array as over the split list, so each element reads as one part).
+// v1IDParts is commaDelimitedNumberArray(z.number().int().positive().array().min(1).max(100)) for
+// the spellings that read the same in Go, over its parts: the comma list's (split on `,`), or a
+// repeated `ids`' elements (the schema maps Number over req.query's array as over the split list, so
+// each element reads as one part). Each part trimmed, every part a plain decimal integer from 1 to
+// 2^31-1. Number() reads more (hex, exponents, a fraction of .0, `+1`) and the schema takes those
+// too, so they fall back rather than being refused; so do ids past int4, which zod accepts and
+// Postgres then rejects.
 func v1IDParts(parts []string) ([]int, error) {
 	if len(parts) > imageIDsBatchMax {
 		return nil, fallback.New("v1-input-ids")
@@ -541,16 +591,145 @@ func v1IDParts(parts []string) ([]int, error) {
 	return ids, nil
 }
 
-// v1Tags is commaDelimitedNumberArray() (z.number().array(), no bounds) for the spellings that read
-// the same in Go: split on `,`, each part trimmed, every part a plain decimal integer from 1 to
-// 2^31-1, order and repeats kept. Number() reads more (an empty part as 0, fractions, negatives, hex,
+// v1IDPartsWith is v1IDParts with AnswerInputIDs (iss.ports): more than IMAGE_IDS_BATCH_MAX parts is
+// the array's one too_big issue (zod reports no element's then); a part Number() reads as NaN, or as
+// an integer below 1, its element issue at its index; a part the schema takes that v1IDParts refuses
+// (a sign, past int4) is unservable. Any other part is not decided here (`v1-input-ids`). Off, it is
+// v1IDParts.
+func v1IDPartsWith(parts []string, iss *v1Issues) ([]int, error) {
+	if !iss.ports.AnswerInputIDs {
+		return v1IDParts(parts)
+	}
+	fb := fallback.New("v1-input-ids")
+	if len(parts) > imageIDsBatchMax {
+		if !iss.tooManyIDs(fb) {
+			return nil, fb
+		}
+		return nil, nil
+	}
+	ids := make([]int, 0, len(parts))
+	for i, p := range parts {
+		if n, err := v1Int(strings.Trim(p, " \t\n\v\f\r")); err == nil && n >= 1 {
+			ids = append(ids, n)
+			continue
+		}
+		var ok bool
+		switch n, class := jsNumber(p); {
+		case class == jsNaN:
+			ok = iss.elementIssue(v1IssueIDs, "ids.nan", i, fb)
+		case class == jsInt && n < 1:
+			ok = iss.elementIssue(v1IssueIDs, "ids.min", i, fb)
+		case class == jsInt:
+			// A positive integer v1Int does not read (a sign, a run past int4): no issue, not served.
+			iss.unservable(fallback.New("v1-input-ids-other"))
+			ok = true
+		}
+		if !ok {
+			return nil, fb
+		}
+	}
+	return ids, nil
+}
+
+// v1TagPartsWith is v1TagParts with AnswerTags (iss.ports): a part Number() reads as NaN is its
+// element issue at its index (z.number() takes every other finite number), and a part the schema
+// takes that v1TagParts refuses (0, a negative, a sign) is unservable. Any other part is not decided
+// here (`v1-tags`). Off, it is v1TagParts.
+func v1TagPartsWith(parts []string, iss *v1Issues) ([]int, error) {
+	if !iss.ports.AnswerTags {
+		return v1TagParts(parts)
+	}
+	fb := fallback.New("v1-tags")
+	tags := make([]int, 0, len(parts))
+	for i, p := range parts {
+		if n, err := v1Int(strings.Trim(p, " \t\n\v\f\r")); err == nil && n >= 1 {
+			tags = append(tags, n)
+			continue
+		}
+		var ok bool
+		switch _, class := jsNumber(p); class {
+		case jsNaN:
+			ok = iss.elementIssue(v1IssueTags, "tags.nan", i, fb)
+		case jsInt:
+			iss.unservable(fallback.New("v1-tags-other"))
+			ok = true
+		}
+		if !ok {
+			return nil, fb
+		}
+	}
+	return tags, nil
+}
+
+// numberIssue records the issue a number key's value v earns, v1Int having refused it (err, the
+// key's fallback), with AnswerInputNumber: NaN is the key's NaN issue; a plain integer is limit's or
+// browsingLevel's range issue when outside it, and otherwise no issue, though not served (unservable,
+// `v1-input-number-other`). false (nothing recorded) for any other spelling: not decided here.
+func (c *v1Issues) numberIssue(key, v string, err error) bool {
+	n, class := jsNumber(v)
+	switch class {
+	case jsNaN:
+		return c.nanIssue(key, v, err)
+	case jsInt:
+		switch {
+		case (key == "limit" || key == "browsingLevel") && n < 0:
+			return c.rangeIssue(key, false, err)
+		case key == "limit" && n > 200, key == "browsingLevel" && n > 1<<31-1:
+			return c.rangeIssue(key, true, err)
+		}
+		c.unservable(fallback.New("v1-input-number-other"))
+		return true
+	}
+	return false
+}
+
+// The classes jsNumber sorts a string into.
+const (
+	jsUndecided = iota // a value this service does not read as Number() does
+	jsNaN              // Number(v) is NaN
+	jsInt              // Number(v) is the integer n, |n| < 2^53
+)
+
+var (
+	jsDecimalRE = regexp.MustCompile(`^[+-]?(Infinity|([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?)$`)
+	jsRadixRE   = regexp.MustCompile(`^0([xX][0-9a-fA-F]+|[oO][0-7]+|[bB][01]+)$`)
+	jsIntRE     = regexp.MustCompile(`^[+-]?[0-9]{1,15}$`)
+)
+
+// jsNumber is Number(v)'s reading of a string, for ASCII: v is trimmed of JS's ASCII white space (a
+// value with any other byte is jsUndecided: String.prototype.trim also strips Unicode spaces); the
+// empty string is 0; a StringNumericLiteral (a decimal with an optional sign, fraction and exponent,
+// Infinity, or an unsigned 0x / 0o / 0b literal) is a number, an integer of at most 15 digits jsInt
+// and any other jsUndecided; anything else is NaN.
+func jsNumber(v string) (n int, class int) {
+	for i := 0; i < len(v); i++ {
+		if v[i] >= 0x80 {
+			return 0, jsUndecided
+		}
+	}
+	t := strings.Trim(v, " \t\n\v\f\r")
+	switch {
+	case t == "":
+		return 0, jsInt
+	case jsIntRE.MatchString(t):
+		n, err := strconv.Atoi(t)
+		if err != nil {
+			return 0, jsUndecided
+		}
+		return n, jsInt
+	case jsDecimalRE.MatchString(t), jsRadixRE.MatchString(t):
+		return 0, jsUndecided
+	}
+	return 0, jsNaN
+}
+
+// v1TagParts is commaDelimitedNumberArray() (z.number().array(), no bounds) for the spellings that
+// read the same in Go, over its parts: the comma list's (split on `,`), or a repeated `tags`' elements
+// (Number over each element, as over each split part; Number trims as String.prototype.trim does, so
+// the same ASCII trim holds). Each part trimmed, every part a plain decimal integer from 1 to 2^31-1,
+// order and repeats kept. Number() reads more (an empty part as 0, fractions, negatives, hex,
 // exponents) and the schema takes those (NaN is its 400), so they stay the shape's own `v1-tags`
 // fallback, as do ids past int4.
-func v1Tags(v string) ([]int, error) { return v1TagParts(strings.Split(v, ",")) }
-
-// v1TagParts is v1Tags over its parts: the comma list's, or a repeated `tags`' elements (Number over
-// each element, as over each split part; Number trims as String.prototype.trim does, so the same
-// ASCII trim holds).
 func v1TagParts(parts []string) ([]int, error) {
 	tags := make([]int, 0, len(parts))
 	for _, p := range parts {
@@ -615,7 +794,16 @@ func stringbool(v string) (bool, error) {
 // AssertFeedOffsetCursor is runImageSearch's assertFeedOffsetCursor: a cursor that is neither the feed's
 // own nor an `<offset>[|<anything>]` in range is a 400 (the `v1-cursor` fallback), which carries the
 // app's answer (v1CursorAnswer) when its text is known.
-func AssertFeedOffsetCursor(cursor string) error {
+func AssertFeedOffsetCursor(cursor string) error { return AssertFeedOffsetCursorWith(cursor, false) }
+
+// AssertFeedOffsetCursorWith is AssertFeedOffsetCursor; with answerDate (V1Ports.AnswerDateCursor) a
+// cursor in keysetCursorSchema's Date spelling carries the app's answer too. keysetCursorSchema turns
+// a string dayjs reads strictly as `YYYY-MM-DDTHH:mm:ss.SSS[Z]` into `new Date(val)`, and
+// assertFeedOffsetCursor prints it back with toISOString: `new Date` reads the trailing Z as UTC, so a
+// date dayjs found valid prints back as the cursor as sent, and one it refused stays the string as
+// sent. Either way the message names the cursor as sent (measured: 8 cursors, a DST gap and an
+// out-of-range day among them, under TZ=UTC, America/New_York and Asia/Kolkata, 2026-12-01).
+func AssertFeedOffsetCursorWith(cursor string, answerDate bool) error {
 	if cursor == "" {
 		return nil
 	}
@@ -624,12 +812,12 @@ func AssertFeedOffsetCursor(cursor string) error {
 	}
 	m := feedOffsetCursorRE.FindStringSubmatch(cursor)
 	if m == nil {
-		return v1CursorError("not a feed offset", cursor)
+		return v1CursorError("not a feed offset", cursor, answerDate)
 	}
 	// A digit run past int64 is past int4 either way (Number reads it as a large finite number).
 	n, err := strconv.ParseInt(m[1], 10, 64)
 	if err != nil || n < 0 || n > 1<<31-1 {
-		return v1CursorError("out of range", cursor)
+		return v1CursorError("out of range", cursor, answerDate)
 	}
 	return nil
 }
@@ -640,18 +828,23 @@ func AssertFeedOffsetCursor(cursor string) error {
 // The value is String(cursor), the request's string, unless keysetCursorSchema turned it into a Date
 // (its strict `YYYY-MM-DDTHH:mm:ss.SSSZ` spelling), whose toISOString this service does not compute:
 // such a cursor, and one whose text is not printable ASCII (plainJSONMessage), carry no answer.
-func v1CursorError(what, cursor string) error {
+// With answerDate (AssertFeedOffsetCursorWith) the Date spelling carries the answer too, counted on the
+// date-cursor port (Answer.Ports).
+func v1CursorError(what, cursor string, answerDate bool) error {
 	fb := fallback.New("v1-cursor")
-	if dateCursorRE.MatchString(cursor) {
+	date := dateCursorRE.MatchString(cursor)
+	if date && !answerDate {
 		return fb
 	}
 	body, ok := plainJSONMessage("Invalid cursor: " + what + ` "` + cursor + `"`)
 	if !ok {
 		return fb
 	}
-	return nodeanswer.Wrap(fb, nodeanswer.Answer{
-		Kind: nodeanswer.V1ImagesCursor, Status: 400, Body: body, CacheControl: "no-store, max-age=0",
-	})
+	a := nodeanswer.Answer{Kind: nodeanswer.V1ImagesCursor, Status: 400, Body: body, CacheControl: "no-store, max-age=0"}
+	if date {
+		a.Ports = []string{V1PortDateCursor}
+	}
+	return nodeanswer.Wrap(fb, a)
 }
 
 // dateCursorRE is the spelling keysetCursorSchema's transform may read as a Date (dayjs strict

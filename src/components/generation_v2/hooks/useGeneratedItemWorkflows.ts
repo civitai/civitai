@@ -28,10 +28,12 @@ import {
 } from '~/components/generation_v2/CompatibilityConfirmModal';
 import { generationGraphPanel, generationGraphStore } from '~/store/generation-graph.store';
 import { workflowPreferences } from '~/store/workflow-preferences.store';
+import { useActiveGenerationForm } from '~/store/active-generation-form.store';
 import { dialogStore } from '~/components/Dialog/dialogStore';
 import type { BlobData } from '~/shared/orchestrator/workflow-data';
 import { sourceMetadataStore } from '~/store/source-metadata.store';
 import { recordSourceRating } from '~/components/form-graph/generation/useFlux3MatureSource';
+import { getStoreImages } from '~/components/form-graph/generation/store';
 import { resolveSourceDimensions } from '~/components/generation_v2/utils/resolve-source-dimensions';
 import { getImageDimensions } from '~/utils/image-utils';
 import { showErrorNotification, showWarningNotification } from '~/utils/notifications';
@@ -417,19 +419,10 @@ export async function applyWorkflowWithCheck({
 // Bulk Workflow Actions
 // =============================================================================
 
-/** Read existing image URLs for a workflow from localStorage (persisted graph state). */
 function getExistingImageUrls(workflowId: string): Set<string> {
-  try {
-    const stored = localStorage.getItem(`generation-graph.workflow.${workflowId}`);
-    if (stored) {
-      const parsed = JSON.parse(stored);
-      const images = parsed.images as Array<{ url: string }> | undefined;
-      return new Set(images?.map((img) => img.url) ?? []);
-    }
-  } catch {
-    // Invalid JSON
-  }
-  return new Set();
+  const store = useActiveGenerationForm.getState().store;
+  if (!store) return new Set();
+  return new Set(getStoreImages(store, workflowId).map((img) => img.url));
 }
 
 /**

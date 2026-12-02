@@ -749,6 +749,10 @@ func run(log *slog.Logger) error {
 			RepeatedFilters: cfg.V1ImagesServeRepeatedFilters, UnmappedSorts: cfg.V1ImagesServeUnmappedSorts,
 			AnswerRepeatedKey: cfg.V1ImagesAnswerRepeatedKey, AnswerInputBool: cfg.V1ImagesAnswerInputBool,
 			AnswerSort: cfg.V1ImagesAnswerSort, AnswerBaseModels: cfg.V1ImagesAnswerBaseModels,
+			AnswerInputNumber: cfg.V1ImagesAnswerInputNumber, AnswerInputUsername: cfg.V1ImagesAnswerInputUsername,
+			AnswerInputPeriod: cfg.V1ImagesAnswerInputPeriod, AnswerInputType: cfg.V1ImagesAnswerInputType,
+			AnswerInputIDs: cfg.V1ImagesAnswerInputIDs, AnswerTags: cfg.V1ImagesAnswerTags,
+			AnswerDateCursor: cfg.V1ImagesAnswerDateCursor,
 		},
 	}
 	if cfg.V1ImagesServeGallerySettingsMiss {
@@ -793,6 +797,14 @@ func run(log *slog.Logger) error {
 		// A gallery-settings miss's hold, from the replica (lag-aware; FEED_GO_COMPUTE_MISSES off: nil
 		// Compute, so it falls back).
 		GalleryHolds: sources,
+	}
+	if cfg.V1ImagesServeUsernameMiss && primary != nil {
+		// A replica `username` miss on GET /api/v1/images (FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS), read as
+		// findUserIdByUsername and getAllImagesUncaptured read their dbWrite fallback; each read counted.
+		v1.Primary = primary
+		v1.ObserveUsernameMiss = func(outcome string) {
+			metrics.V1ImagesUsernameMiss.WithLabelValues(server.EndpointV1Images, outcome).Inc()
+		}
 	}
 	if cfg.InfiniteServeUsernameMiss && primary != nil {
 		// A replica `username` miss (FEED_GO_INFINITE_SERVE_USERNAME_MISS), read as findUserIdByUsername
@@ -870,6 +882,16 @@ func run(log *slog.Logger) error {
 	if err := mc.Validate(cfg.BearerAuth); err != nil {
 		return err
 	}
+	// Eval mode opens no primary and wires no key-miss fill: turn off the V1Models switches that need
+	// either (Load did Config's) before the validators below would refuse them. After Validate, so a
+	// switch missing its own prerequisite still refuses.
+	forced, err := cfg.ForceEvalOffV1Models(&mc)
+	if err != nil {
+		return err
+	}
+	if len(forced) > 0 {
+		log.Warn(config.EvalForcedOffMessage(forced))
+	}
 	// The list's text search reads the search index the Node app reads (SEARCH_HOST): answered in the
 	// shadow whenever it is configured, served only with FEED_GO_V1_MODELS_SERVE_QUERY.
 	var search v1models.ModelSearcher
@@ -899,10 +921,22 @@ func run(log *slog.Logger) error {
 	if err := cfg.ValidateInfiniteUsernameMiss(opensPrimary(cfg)); err != nil {
 		return err
 	}
+	if err := cfg.ValidateV1ImagesInput(); err != nil {
+		return err
+	}
+	if err := cfg.ValidateV1ImagesUsernameMiss(opensPrimary(cfg)); err != nil {
+		return err
+	}
 	if err := mc.ValidateUsernameMiss(opensPrimary(cfg)); err != nil {
 		return err
 	}
 	if err := mc.ValidateOAuthKey(keyMissFillOn(cfg)); err != nil {
+		return err
+	}
+	if err := mc.ValidateImagesOAuthKey(keyMissFillOn(cfg)); err != nil {
+		return err
+	}
+	if err := mc.ValidateOwnList(); err != nil {
 		return err
 	}
 	// The block-app origin allow-list `[id]` reads with FEED_GO_V1_MODELS_SERVE_ORIGIN (the replica, as
@@ -956,9 +990,11 @@ func run(log *slog.Logger) error {
 				AnswerQuery:             mc.AnswerQuery,
 				ServeQueryCursor:        mc.ServeQueryCursor,
 				ServeUsernameMiss:       mc.ServeUsernameMiss,
-				ResponseCacheTTL:        mc.ResponseCacheTTL,
-				Production:              true,
-				RedHosts:                v1models.RedHosts(cfg.HostPrimaries["red"], cfg.Hosts["red"]),
+				// FEED_GO_V1_MODELS_SERVE_OWN_USERNAME: a viewer's own username filter.
+				ServeOwnUsername: mc.ServeOwnUsername,
+				ResponseCacheTTL: mc.ResponseCacheTTL,
+				Production:       true,
+				RedHosts:         v1models.RedHosts(cfg.HostPrimaries["red"], cfg.Hosts["red"]),
 
 				PrototypeKeysFallBack: mc.PrototypeKeysFallBack,
 			},
@@ -1082,11 +1118,14 @@ func run(log *slog.Logger) error {
 		V1ModelsAnswerMethod:       cfg.V1ModelsAnswerMethod,
 		V1ModelsIDServeMethods:     cfg.V1ModelsIDServeMethods,
 		V1ImagesServeMethods:       cfg.V1ImagesServeMethods,
+		V1ImagesServeOtherMethods:  cfg.V1ImagesServeOtherMethods,
+		V1ImagesServeCrawlers:      cfg.V1ImagesServeCrawlers,
 		V1ModelsAnswerAuthOnly:     cfg.V1ModelsAnswerAuthOnly,
 		V1ModelsAnswerPageLimit:    cfg.V1ModelsAnswerPageLimit,
 		V1ImagesAnswerPageLimit:    cfg.V1ImagesAnswerPageLimit,
 		V1ImagesAnswerFeedRefused:  cfg.V1ImagesAnswerFeedRefused,
 		V1ImagesAnswerCursor:       cfg.V1ImagesAnswerCursor,
+		V1ImagesServeUsernameMiss:  cfg.V1ImagesServeUsernameMiss,
 		TRPCAnswerOrigin:           cfg.TRPCAnswerOrigin,
 		TRPCAnswerMalformed:        cfg.TRPCAnswerMalformed,
 		InfiniteServeInputEnvelope: cfg.InfiniteServeInputEnvelope,
@@ -1111,12 +1150,20 @@ func run(log *slog.Logger) error {
 		V1ListSignedIn: mc.ServeSignedIn,
 		// FEED_GO_V1_MODELS_SERVE_OAUTH_KEY: the list's keys the app never caches, read from the primary.
 		V1ModelsServeOAuthKey: mc.ServeOAuthKey,
+		// FEED_GO_V1_MODELS_SERVE_OWN_LIST: the list's own lists, with the app's REST_SCOPE_ENFORCE.
+		V1ModelsServeOwnList: mc.ServeOwnList,
+		RestScopeEnforce:     mc.RestScopeEnforce,
 		// The images route's API keys: the shadow's and the public route's switches, apart.
 		V1ImagesBearerAuth:   mc.ImagesBearerAuth,
 		ServeV1ImagesBearer:  mc.ImagesServeBearer,
 		ServeV1ImagesSession: mc.ImagesServeSession,
 		// FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN: the images route's `?token=` API keys.
 		ServeV1ImagesQueryToken: mc.ImagesServeQueryToken,
+		// FEED_GO_V1_IMAGES_SERVE_KEY_NONE / _KEY_SCOPE / _OAUTH_KEY: the images route's header with no
+		// token part, keys short of its scope (under REST_SCOPE_ENFORCE), keys the app never caches.
+		ServeV1ImagesKeyNone:  mc.ImagesServeKeyNone,
+		ServeV1ImagesKeyScope: mc.ImagesServeKeyScope,
+		ServeV1ImagesOAuthKey: mc.ImagesServeOAuthKey,
 		// FEED_GO_V1_ANSWER_UNKNOWN_KEY: an API key with no ApiKey row, signed out on the three v1 routes.
 		V1AnswerUnknownKey: mc.AnswerUnknownKey,
 		Associated:         associated,
@@ -1316,6 +1363,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT", cfg.V1ImagesAnswerPageLimit,
 		"FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED", cfg.V1ImagesAnswerFeedRefused,
 		"FEED_GO_V1_IMAGES_ANSWER_CURSOR", cfg.V1ImagesAnswerCursor,
+		"FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS", cfg.V1ImagesServeUsernameMiss,
 		"FEED_GO_V1_IMAGES_SERVE_FEED_HYDRATE_EMPTY", cfg.V1ImagesServeFeedHydrateEmpty,
 		"FEED_GO_TRPC_ANSWER_ORIGIN", cfg.TRPCAnswerOrigin,
 		"FEED_GO_TRPC_ANSWER_MALFORMED", cfg.TRPCAnswerMalformed,
@@ -1324,13 +1372,16 @@ func run(log *slog.Logger) error {
 		"FEED_GO_V1_BEARER_AUTH", mc.BearerAuth, "FEED_GO_V1_MODELS_ANSWER_NOT_FOUND", mc.AnswerNotFound,
 		"FEED_GO_V1_MODELS_SERVE_ORIGIN", mc.ServeOrigin, "FEED_GO_V1_MODELS_SERVE_CREDENTIAL", mc.ServeCredential,
 		"FEED_GO_V1_MODELS_SERVE_SESSION_ANON", mc.ServeSessionAnon,
-		"FEED_GO_V1_MODELS_SERVE_SIGNED_IN", mc.ServeSignedIn, "FEED_GO_V1_MODELS_SERVE_OAUTH_KEY", mc.ServeOAuthKey)
+		"FEED_GO_V1_MODELS_SERVE_SIGNED_IN", mc.ServeSignedIn, "FEED_GO_V1_MODELS_SERVE_OWN_USERNAME", mc.ServeOwnUsername, "FEED_GO_V1_MODELS_SERVE_OAUTH_KEY", mc.ServeOAuthKey,
+		"FEED_GO_V1_MODELS_SERVE_OWN_LIST", mc.ServeOwnList, "REST_SCOPE_ENFORCE", mc.RestScopeEnforce)
 	log.Info("public /api/v1/images", "FEED_GO_SERVE_V1_IMAGES", mc.ServeImages,
 		"mounted", srv.V1ImagesFallback != nil,
 		"FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS", cfg.V1ImagesServeGallerySettingsMiss,
 		"FEED_GO_V1_IMAGES_BEARER_AUTH", mc.ImagesBearerAuth, "FEED_GO_V1_IMAGES_SERVE_BEARER", mc.ImagesServeBearer,
 		"FEED_GO_V1_IMAGES_SERVE_SESSION", mc.ImagesServeSession,
-		"FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN", mc.ImagesServeQueryToken, "FEED_GO_V1_ANSWER_UNKNOWN_KEY", mc.AnswerUnknownKey)
+		"FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN", mc.ImagesServeQueryToken, "FEED_GO_V1_ANSWER_UNKNOWN_KEY", mc.AnswerUnknownKey,
+		"FEED_GO_V1_IMAGES_SERVE_KEY_NONE", mc.ImagesServeKeyNone, "FEED_GO_V1_IMAGES_SERVE_KEY_SCOPE", mc.ImagesServeKeyScope,
+		"FEED_GO_V1_IMAGES_SERVE_OAUTH_KEY", mc.ImagesServeOAuthKey, "REST_SCOPE_ENFORCE", mc.RestScopeEnforce)
 	log.Info("GET /api/v1/images legacy-path shapes", "FEED_GO_V1_IMAGES_SERVE_IMAGE_ID", cfg.V1ImagesServeImageID,
 		"FEED_GO_V1_IMAGES_SERVE_MODEL_ONLY", cfg.V1ImagesServeModelOnly,
 		"FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS", cfg.V1ImagesIgnoreUnknownKeys)
@@ -1339,7 +1390,16 @@ func run(log *slog.Logger) error {
 		"FEED_GO_V1_IMAGES_ANSWER_REPEATED_KEY", cfg.V1ImagesAnswerRepeatedKey,
 		"FEED_GO_V1_IMAGES_ANSWER_INPUT_BOOL", cfg.V1ImagesAnswerInputBool,
 		"FEED_GO_V1_IMAGES_ANSWER_SORT", cfg.V1ImagesAnswerSort,
-		"FEED_GO_V1_IMAGES_ANSWER_BASE_MODELS", cfg.V1ImagesAnswerBaseModels)
+		"FEED_GO_V1_IMAGES_ANSWER_BASE_MODELS", cfg.V1ImagesAnswerBaseModels,
+		"FEED_GO_V1_IMAGES_ANSWER_INPUT_NUMBER", cfg.V1ImagesAnswerInputNumber,
+		"FEED_GO_V1_IMAGES_ANSWER_INPUT_USERNAME", cfg.V1ImagesAnswerInputUsername,
+		"FEED_GO_V1_IMAGES_ANSWER_INPUT_PERIOD", cfg.V1ImagesAnswerInputPeriod,
+		"FEED_GO_V1_IMAGES_ANSWER_INPUT_TYPE", cfg.V1ImagesAnswerInputType,
+		"FEED_GO_V1_IMAGES_ANSWER_INPUT_IDS", cfg.V1ImagesAnswerInputIDs,
+		"FEED_GO_V1_IMAGES_ANSWER_TAGS", cfg.V1ImagesAnswerTags,
+		"FEED_GO_V1_IMAGES_ANSWER_DATE_CURSOR", cfg.V1ImagesAnswerDateCursor,
+		"FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS", cfg.V1ImagesServeOtherMethods,
+		"FEED_GO_V1_IMAGES_SERVE_CRAWLERS", cfg.V1ImagesServeCrawlers)
 	log.Info("public /api/search", "FEED_GO_SERVE_SEARCH", sc.Serve, "mounted", srv.SearchFallback != nil,
 		"search_backend_configured", searchDeps.Upstream != nil, "FEED_GO_SEARCH_SERVE_PROFANITY", sc.ServeProfanity,
 		"FEED_GO_SEARCH_PROFANITY_UNICODE", sc.ProfanityUnicode, "FEED_GO_SEARCH_ANSWER_METHOD", sc.AnswerMethod,

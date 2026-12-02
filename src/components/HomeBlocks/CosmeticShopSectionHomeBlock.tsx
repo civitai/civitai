@@ -11,6 +11,7 @@ import type { HomeBlockMetaSchema } from '~/server/schema/home-block.schema';
 import {
   SHOP_BLOCK_ROWS,
   shopBlockMaxItems,
+  shopItemCredit,
   visibleShopBlockItems,
 } from '~/shared/utils/cosmetic-shop-rotation';
 import { trpc } from '~/utils/trpc';
@@ -77,7 +78,7 @@ function CosmeticShopSectionHomeBlockContent({ metadata, homeBlockId }: Props) {
               <ShopItem
                 item={shopItem}
                 sectionItemCreatedAt={item.createdAt}
-                creator={shopItem.cosmetic?.creator ?? shopItem.addedBy}
+                creator={shopItemCredit(shopItem)}
                 viaShopUserId={CIVITAI_SHOP_ATTRIBUTION}
               />
             </div>

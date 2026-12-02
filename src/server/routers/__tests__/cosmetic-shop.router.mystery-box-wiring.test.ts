@@ -27,11 +27,15 @@ vi.mock('~/server/services/cosmetic-shop.service', () => ({
   deleteCosmeticShopItem: vi.fn(),
   deleteCosmeticShopSection: vi.fn(),
 }));
-vi.mock('~/server/utils/server-domain', () => ({ isHostForColor: () => false }));
+vi.mock('~/server/utils/server-domain', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  isHostForColor: () => false,
+}));
 
 import { cosmeticShopRouter } from '../cosmetic-shop.router';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { getAllowedAccountTypes } from '~/server/utils/buzz-helpers';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 
 const buyer = {
   id: 2,
@@ -63,6 +67,33 @@ const purchase = (features: Record<string, boolean>, headers: Record<string, str
 
 describe('purchaseShopItem hands the service the mystery box flag and the buyer country', () => {
   beforeEach(() => mockPurchase.mockClear());
+
+  // "Show Mystery Boxes" off is an opt-out from buying boxes too, not only from seeing them.
+  it('refuses boxes to a buyer who hid them in settings', async () => {
+    dbMock.dbWrite.$queryRaw.mockResolvedValue([
+      { id: buyer.id, settings: { hideMysteryBoxes: true }, showNsfw: false, blurNsfw: true },
+    ] as never);
+    await purchase({ mysteryBox: true });
+    dbMock.dbWrite.$queryRaw.mockResolvedValue([] as never);
+    expect((mockPurchase.mock.calls as unknown[][])[0]?.[0]).toMatchObject({
+      mysteryBoxEnabled: true,
+      mysteryBoxesHidden: true,
+    });
+  });
+
+  it('refuses nobody who left boxes shown, and nobody with the flag off', async () => {
+    dbMock.dbWrite.$queryRaw.mockResolvedValue([
+      { id: buyer.id, settings: {}, showNsfw: false, blurNsfw: true },
+    ] as never);
+    await purchase({ mysteryBox: true });
+    await purchase({ mysteryBox: false });
+    dbMock.dbWrite.$queryRaw.mockResolvedValue([] as never);
+    expect(
+      (mockPurchase.mock.calls as unknown[][]).map(
+        ([arg]) => (arg as { mysteryBoxesHidden?: boolean }).mysteryBoxesHidden
+      )
+    ).toEqual([false, false]);
+  });
 
   it('passes the mysteryBox flag through, on and off', async () => {
     await purchase({ mysteryBox: true });

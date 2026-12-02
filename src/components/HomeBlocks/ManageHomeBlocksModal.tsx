@@ -1,12 +1,7 @@
-import type { CSSProperties } from 'react';
 import { useEffect, useMemo, useState } from 'react';
 import { DndContext, PointerSensor, useSensor, useSensors, rectIntersection } from '@dnd-kit/core';
-import {
-  SortableContext,
-  arrayMove,
-  verticalListSortingStrategy,
-  useSortable,
-} from '@dnd-kit/sortable';
+import { SortableContext, arrayMove, verticalListSortingStrategy } from '@dnd-kit/sortable';
+import { SortableItem, SortableItemHandle } from '~/components/ImageUpload/SortableItem';
 import { trpc } from '~/utils/trpc';
 import type { HomeBlockGetAll } from '~/types/router';
 import type { HomeBlockMetaSchema } from '~/server/schema/home-block.schema';
@@ -26,7 +21,6 @@ import {
   useMantineTheme,
 } from '@mantine/core';
 import { IconGripVertical, IconInfoCircle, IconPlus, IconTrash } from '@tabler/icons-react';
-import { CSS } from '@dnd-kit/utilities';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { AlertWithIcon } from '~/components/AlertWithIcon/AlertWithIcon';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
@@ -274,33 +268,27 @@ function SortableHomeBlock({
   homeBlock: HomeBlockGetAll[number];
   onRemove?: (id: number) => void;
 }) {
-  const sortable = useSortable({ id: homeBlock.id });
-  const { attributes, listeners, isDragging, setNodeRef, transform, transition } = sortable;
-
-  const style: CSSProperties = {
-    transform: CSS.Transform.toString(transform),
-    transition,
-    cursor: isDragging ? 'grabbing' : 'grab',
-    zIndex: isDragging ? 1 : undefined,
-    touchAction: 'none',
-  };
   const metadata = homeBlock.metadata as HomeBlockMetaSchema;
   const homeBlockName = metadata?.title || homeBlock.collection?.name;
 
   return (
-    <Card px="md" py={8} withBorder style={style} {...attributes} {...listeners} ref={setNodeRef}>
-      <Group wrap="nowrap" align="center">
-        <IconGripVertical />
-        <Text size="md" lineClamp={1}>
-          {homeBlockName}
-        </Text>
-        {onRemove && (
-          <LegacyActionIcon ml="auto" color="red" onClick={() => onRemove(homeBlock.id)}>
-            <IconTrash size={16} />
-          </LegacyActionIcon>
-        )}
-      </Group>
-    </Card>
+    <SortableItem id={homeBlock.id} withHandle>
+      <Card px="md" py={8} withBorder>
+        <Group wrap="nowrap" align="center">
+          <SortableItemHandle label={`Reorder ${homeBlockName}`} className="-m-1 p-1">
+            <IconGripVertical />
+          </SortableItemHandle>
+          <Text size="md" lineClamp={1}>
+            {homeBlockName}
+          </Text>
+          {onRemove && (
+            <LegacyActionIcon ml="auto" color="red" onClick={() => onRemove(homeBlock.id)}>
+              <IconTrash size={16} />
+            </LegacyActionIcon>
+          )}
+        </Group>
+      </Card>
+    </SortableItem>
   );
 }
 

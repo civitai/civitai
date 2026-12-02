@@ -14,7 +14,7 @@ type PageOptions = {
   scrollable?: boolean;
   header?: React.ReactNode | null;
   footer?: React.ReactNode | null;
-  announcements?: boolean;
+  announcements?: React.ReactNode;
   browsingLevel?: number;
 };
 

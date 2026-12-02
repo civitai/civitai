@@ -3,6 +3,7 @@ import type {
   AiToolkitTrainingInput,
   Workflow,
   WorkflowStatus,
+  WorkflowStepQueuePosition,
 } from '@civitai/orchestration-client';
 import {
   TRAINING_REVIEW_COPY,
@@ -96,6 +97,12 @@ export const RUN_STATE_BADGE: Record<RunState, { label: string; cls: string; dot
   failed: { label: 'Failed', cls: 'text-red-400 bg-red-500/15', dot: 'bg-red-400' },
 };
 
+/** A `training` run whose step no worker has picked up yet. Static dot: nothing is progressing. */
+const QUEUED_BADGE = { label: 'Queued', cls: 'text-dark-1 bg-dark-4', dot: 'bg-primary' };
+
+export const runStateBadge = (state: RunState, queued = false) =>
+  queued ? QUEUED_BADGE : RUN_STATE_BADGE[state];
+
 /** Runs that ended without training: no weights, nothing to cancel. */
 const ENDED_UNTRAINED: ReadonlySet<RunState> = new Set(['failed', 'rejected', 'unreviewed']);
 
@@ -114,6 +121,8 @@ export interface TrainingRow {
    * shows an indeterminate bar rather than a misleading percentage. */
   progressPct: number;
   progress: string;
+  /** A `training` run still waiting in the orchestrator's queue for a worker. */
+  queued?: boolean;
   /** Real sample URLs from a finished run's last epoch (the list shows these instead of the gradient
    * placeholders). Empty until a run produces samples. */
   sampleUrls: string[];
@@ -332,6 +341,13 @@ function resolveWorkflow(w: FetchedWorkflow) {
   const rate = (step as { estimatedProgressRate?: number | null } | undefined)
     ?.estimatedProgressRate;
   const progress = typeof rate === 'number' ? Math.max(0, Math.min(1, rate)) : undefined;
+  const queueStep = step as
+    | { status?: WorkflowStatus; queuePosition?: WorkflowStepQueuePosition | null }
+    | undefined;
+  const queue =
+    state === 'training'
+      ? trainingQueue(queueStep?.status ?? w.status, queueStep?.queuePosition)
+      : undefined;
 
   // Base model: the exact `air` the run trained on, else the card the user picked (metadata), else
   // the step's ecosystem. cardType must beat the ecosystem fallback: several cards share an
@@ -361,6 +377,8 @@ function resolveWorkflow(w: FetchedWorkflow) {
     input,
     output,
     progress,
+    queue,
+    queued: !!queue,
     startedAt: (step as { startedAt?: string | null } | undefined)?.startedAt ?? undefined,
     completedAt: (step as { completedAt?: string | null } | undefined)?.completedAt ?? undefined,
     // The studio stamps the chosen media, so it wins over the card; the 'image' default is only for a
@@ -425,6 +443,7 @@ export function workflowToRow(w: FetchedWorkflow): TrainingRow | null {
     name,
     media,
     progress: progressRate,
+    queued,
   } = resolveWorkflow(w);
   if (!state) return null;
 
@@ -459,12 +478,14 @@ export function workflowToRow(w: FetchedWorkflow): TrainingRow | null {
     progressPct: overallProgressPct(completedEpochs, input.epochs ?? undefined, progressRate),
     // COMPLETED checkpoints, starting at 0/N — the main site's counter shape ("Progress: 0/10"),
     // and what the detail header shows; "epoch N+1" read as one already done.
-    progress:
-      state === 'training'
-        ? input.epochs
-          ? `checkpoint ${completedEpochs} / ${input.epochs}`
-          : w.status
-        : '',
+    progress: queued
+      ? 'waiting for a trainer'
+      : state === 'training'
+      ? input.epochs
+        ? `checkpoint ${completedEpochs} / ${input.epochs}`
+        : w.status
+      : '',
+    queued,
     sampleUrls,
     media,
     isVideo: media === 'video',
@@ -559,6 +580,56 @@ export interface EpochTrace {
  *  without finished weights. Later epochs' traces aren't written until their turn. */
 export const liveTraceIndex = (traces: EpochTrace[]) => traces.findIndex((t) => !t.done);
 
+/** A training step no worker has started yet. The workflow is already `training` then, but the trace
+ *  stays empty until a worker picks the job up, which can take hours when the trainers are busy. */
+export interface TrainingQueue {
+  /** The worker's resources (the base model) are downloading, rather than the job waiting its turn. */
+  preparing: boolean;
+  /** Jobs ahead of this one. */
+  precedingJobs?: number;
+  estimatedStartAt?: string;
+  /** No worker can take the job right now (`queuePosition.support === 'unavailable'`). */
+  noWorker: boolean;
+}
+
+const WAITING_STATUSES = new Set<WorkflowStatus>(['unassigned', 'preparing', 'scheduled']);
+
+function trainingQueue(
+  status: WorkflowStatus | undefined,
+  position: WorkflowStepQueuePosition | null | undefined
+): TrainingQueue | undefined {
+  if (!status || !WAITING_STATUSES.has(status)) return undefined;
+  return {
+    preparing: status === 'preparing',
+    ...(typeof position?.precedingJobs === 'number' && { precedingJobs: position.precedingJobs }),
+    ...(position?.estimatedStartAt && { estimatedStartAt: position.estimatedStartAt }),
+    noWorker: position?.support === 'unavailable',
+  };
+}
+
+/** The queued run's panel copy. An estimated start already in the past is dropped: it reads as a
+ *  promise the queue has broken, and the orchestrator re-estimates on the next poll. */
+export function queueLines(queue: TrainingQueue, now: Date): { title: string; details: string[] } {
+  const details: string[] = [];
+  if (queue.noWorker) details.push('Every trainer that can run this model is busy right now.');
+  const ahead = queue.precedingJobs ?? 0;
+  if (ahead > 0) details.push(`${ahead} training${ahead === 1 ? '' : 's'} ahead of yours.`);
+  const start = queue.estimatedStartAt ? new Date(queue.estimatedStartAt) : null;
+  if (start && start.getTime() > now.getTime()) {
+    const sameDay = start.toDateString() === now.toDateString();
+    const at = start.toLocaleString(undefined, {
+      ...(!sameDay && { weekday: 'short' }),
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+    details.push(`Estimated start: ${at}.`);
+  }
+  return {
+    title: queue.preparing ? 'Getting the base model ready' : 'Queued — waiting for a free trainer',
+    details,
+  };
+}
+
 /** A single training run's detail, for the Open screen. */
 export interface TrainingDetail {
   workflowId: string;
@@ -566,6 +637,8 @@ export interface TrainingDetail {
   base: string;
   code: string;
   state: RunState;
+  /** A `training` run still waiting in the orchestrator's queue for a worker. */
+  queued: boolean;
   createdAt: string;
   /** While held for review: when the hold began, the clock for offering a support ticket. */
   heldSince?: string;
@@ -579,6 +652,8 @@ export interface TrainingDetail {
   /** The training step's orchestrator ecosystem (e.g. `sdxl`) — what an epoch's blob AIR is scoped
    *  by. Absent on runs whose step carries none (older main-app runs). */
   ecosystem?: string;
+  /** The training engine (`kohya` / `ai-toolkit`) — picks the time-estimate rate. */
+  engine?: string;
   /** Sample media type — drives how samples render (image tiles, `<video>`, or a full-width `<audio>` card). */
   media: Media;
   /** Convenience: video-model samples are `<video>`. */
@@ -595,6 +670,8 @@ export interface TrainingDetail {
   /** The currently-training epoch's tail-able trace stream (step progress + logs), when tracing is on.
    *  Absent unless a run is mid-epoch. */
   liveTraceUrl?: string;
+  /** Set while the training step waits for a worker; absent once it runs. */
+  queue?: TrainingQueue;
   /** Every epoch's trace, in epoch order. Empty when the run didn't request tracing. */
   traces: EpochTrace[];
   /** Only epochs that have actually produced content (a sample or downloadable weights). A still-training
@@ -620,8 +697,21 @@ export const editPairCount = (dataset: DatasetItem[]): number =>
 /** Map one workflow (fetched by id) to the detail screen's shape. Null if we can't place it. */
 export function workflowToDetail(w: FetchedWorkflow): TrainingDetail | null {
   if (!w.id || w.tags?.includes(AUTO_LABEL_TAG)) return null;
-  const { meta, input, state, output, media, base, code, name, progress, startedAt, completedAt } =
-    resolveWorkflow(w);
+  const {
+    meta,
+    input,
+    state,
+    queued,
+    output,
+    media,
+    base,
+    code,
+    name,
+    progress,
+    queue,
+    startedAt,
+    completedAt,
+  } = resolveWorkflow(w);
   if (!state) return null;
 
   const prompts =
@@ -734,6 +824,7 @@ export function workflowToDetail(w: FetchedWorkflow): TrainingDetail | null {
     base,
     code,
     state,
+    queued,
     createdAt: w.createdAt,
     ...(state === 'review' && {
       heldSince: trainingHeldSince(startedAt, w.createdAt) ?? undefined,
@@ -741,12 +832,14 @@ export function workflowToDetail(w: FetchedWorkflow): TrainingDetail | null {
     startedAt,
     completedAt,
     ecosystem: typeof input.ecosystem === 'string' && input.ecosystem ? input.ecosystem : undefined,
+    engine: typeof input.engine === 'string' && input.engine ? input.engine : undefined,
     media,
     isVideo: media === 'video',
     prompts,
     ...(input.samples?.sourceImages?.length ? { sourceImages: input.samples.sourceImages } : {}),
     plannedEpochs: input.epochs ?? undefined,
     progress,
+    ...(queue && { queue }),
     liveTraceUrl,
     traces,
     epochs,
@@ -917,6 +1010,21 @@ export const SAMPLE_ROWS: TrainingRow[] = [
     hasModel: false,
   },
   {
+    name: 'watercolor_portraits',
+    base: 'Flux · Dev',
+    baseFamily: 'Flux',
+    code: 'FL',
+    state: 'training',
+    sub: `${mediaCount(20, 'image')} · style`,
+    progressPct: 0,
+    progress: 'waiting for a trainer',
+    queued: true,
+    sampleUrls: [],
+    media: 'image',
+    isVideo: false,
+    hasModel: false,
+  },
+  {
     name: 'chibi_pack',
     base: 'SDXL · Pony',
     baseFamily: 'SDXL',
@@ -953,6 +1061,7 @@ export const SAMPLE_DETAIL: TrainingDetail = {
   base: 'SDXL · Standard',
   code: 'XL',
   state: 'ready',
+  queued: false,
   createdAt: '2026-08-21T16:48:19.000Z',
   startedAt: '2026-08-21T16:50:02.000Z',
   completedAt: '2026-08-21T17:34:40.000Z',

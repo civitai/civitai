@@ -14,7 +14,7 @@ import {
   ProfileSectionNoResults,
   ProfileSectionPreview,
 } from '~/components/Profile/ProfileSection';
-import { ShowcaseGrid } from '~/components/Profile/Sections/ShowcaseGrid';
+import { ShowcaseGrid, useShowcaseViewAll } from '~/components/Profile/Sections/ShowcaseGrid';
 import { ImageSort } from '~/server/common/enums';
 import classes from '~/components/Profile/ProfileSection.module.css';
 import clsx from 'clsx';
@@ -51,6 +51,7 @@ export const MyImagesSection = ({ user }: ProfileSectionProps) => {
   const images = useMemo(() => _images.slice(0, MAX_IMAGES_DISPLAY), [_images]);
 
   const isNullState = !isLoading && !images.length;
+  const viewAll = useShowcaseViewAll({ rows: 2, itemCount: images.length });
 
   if (isNullState && inView) {
     return null;
@@ -96,7 +97,7 @@ export const MyImagesSection = ({ user }: ProfileSectionProps) => {
           >
             <ShowcaseGrid
               itemCount={images.length}
-              rows={2}
+              {...viewAll.gridProps}
               className={clsx({
                 [classes.nullState]: !images.length,
                 [classes.loading]: isRefetching,
@@ -111,6 +112,7 @@ export const MyImagesSection = ({ user }: ProfileSectionProps) => {
               </ImagesProvider>
               {isRefetching && <Loader className={classes.loader} />}
             </ShowcaseGrid>
+            {viewAll.toggle}
           </ProfileSection>
         ))}
     </div>

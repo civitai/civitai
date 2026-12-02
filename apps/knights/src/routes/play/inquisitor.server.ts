@@ -62,21 +62,26 @@ async function assertModerator(locals: App.Locals) {
   if (!(await skillChecks()).enabled) error(404, 'The inquisitor queue is switched off.');
 }
 
-/** What `/play` shows a moderator: the next review with its sidebar, and their stats. */
-export async function inquisitorView(moderatorId: number) {
+/** A `?level` the page can filter by: one of `LEVELS`, else none. */
+export const inquisitorLevel = (value: string | null) =>
+  LEVELS.find((level) => level.value === value)?.value ?? null;
+
+/** What `/play` shows a moderator: the next review (at `level`, when they picked one) with its sidebar, and their stats. */
+export async function inquisitorView(moderatorId: number, level: string | null = null) {
   const now = queueDeps.now();
   const [{ poolCap }, { review: skipped }] = await Promise.all([
     skillChecks(),
     skippedFor(skipStore, moderatorId),
   ]);
   const [review, stats] = await Promise.all([
-    nextReview(db, { moderatorId, now, poolCap, skipped }),
+    nextReview(db, { moderatorId, now, poolCap, skipped, level }),
     moderatorStats(db, { moderatorId, now, poolCap, skipped }),
   ]);
   return {
     mode: 'inquisitor' as const,
     stats,
     levels: LEVELS,
+    level,
     /** The rating guide's words for each level, shown on hover and focus as in the player game. */
     hints: Object.fromEntries(
       ratingGuide().map((entry) => [String(entry.level), `${entry.label}: ${entry.description}`])
