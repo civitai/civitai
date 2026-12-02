@@ -105,9 +105,9 @@ describe('applyVotedTags — a heavy downvote on a moderation tag', () => {
       { imageId: WITHHELD, tagId: 9, needsReview: true },
     ]);
     // The fence re-checks inside the upsert; withheld-tag-write-fence.pglite.test.ts runs it.
-    expect(mockUpsert.mock.calls.at(-1)?.[1]).toEqual({
-      withheld: { csamReview: false, then: 'review' },
-    });
+    expect(mockUpsert.mock.calls.filter(([rows]) => rows.length).map(([, opts]) => opts)).toEqual([
+      { withheld: { csamReview: false, then: 'review' } },
+    ]);
     // Only the disabled tag's upvotes are marked applied.
     const applied = JSON.stringify(vi.mocked(dbMock.dbWrite.$executeRaw).mock.calls);
     expect(applied).toContain(`"imageId\\":${CLEAN}`);
@@ -133,7 +133,7 @@ describe('applyVotedTags — a downvoted rated tag', () => {
     // The fence re-checks inside the DELETE; withheld-tag-write-fence.pglite.test.ts runs it.
     expect(vi.mocked(deleteTagsOnImageNew)).toHaveBeenCalledWith(
       [{ imageId: CLEAN, tagId: 8 }],
-      undefined,
+      undefined, // no transaction
       { withheld: { csamReview: false } }
     );
     const applied = JSON.stringify(vi.mocked(dbMock.dbWrite.$executeRaw).mock.calls);

@@ -774,7 +774,9 @@ export const removeTagVotes = async ({
       AND "${Prisma.raw(type)}Id" = ${id}
       AND ${tagCondition}
       ${
-        gated ? Prisma.raw(`AND ${notWithheldImageSql('"imageId"', { csamReview })}`) : Prisma.empty
+        gated
+          ? Prisma.raw(`AND ${notWithheldImageSql('"TagsOnImageVote"."imageId"', { csamReview })}`)
+          : Prisma.empty
       }
   `);
 

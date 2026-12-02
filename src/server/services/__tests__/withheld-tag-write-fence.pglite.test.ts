@@ -180,6 +180,16 @@ describe('a moderator vote that lowers a tag score', () => {
     });
     expect(await vote()).toBe(10);
   });
+
+  it('voteImageTagsAsModerator removes it for a moderator with the grant', async () => {
+    holder.flagBefore = VOTE_DELETE;
+    await voteImageTagsAsModerator({
+      votes: [{ imageId: IMAGE, tagId: TAG, vote: 0 }],
+      userId: MOD,
+      csamReview: true,
+    });
+    expect(await vote()).toBeNull();
+  });
 });
 
 describe('a tag write that can lower the level', () => {
@@ -204,6 +214,15 @@ describe('a tag write that can lower the level', () => {
       { withheld: { csamReview: false, then: 'review' } }
     );
     expect(await tag()).toEqual({ disabled: false, needsReview: true });
+  });
+
+  it("the job's disable disables the tag for a caller with the grant", async () => {
+    holder.flagBefore = TAG_UPSERT;
+    await upsertTagsOnImageNew(
+      [{ imageId: IMAGE, tagId: TAG, disabled: true, needsReview: false }],
+      { withheld: { csamReview: true, then: 'review' } }
+    );
+    expect(await tag()).toEqual({ disabled: true, needsReview: false });
   });
 
   it("the job's disable disables the tag on an image that stays clean", async () => {
