@@ -105,8 +105,7 @@ const reviewImageExclusionsSql = ({
  * NOT mirrored: drops made after the SQL in hydration (a model with no published version or no
  * images, a post with no images), the browsing-settings exclusions for models, posts and
  * articles, the song gate for a viewer without music access, and the hidden-content filters the
- * client sends. Those are rare states; the queue can still show slightly fewer items than the
- * count for them.
+ * client sends. The queue can show fewer items than the count for these.
  */
 export const reviewQueueVisibleTargetSql = (
   levels: number,
