@@ -245,7 +245,7 @@ worth distinguishing whenever a load CTA appears on a model page.
 `Training Data`, format `Other`, scanned, with `usageControl = 'Generation'`.
 
 They are FLUX, Flux.1 Kontext, Flux.2, Grok Imagine, Google Imagen 4, Kling Video, Nano Banana,
-ChatGPT Images / GPT-image-1 and 1.5 (no longer offered in the generator since 2026-12-02), Qwen Image (API), Seedance, Seedream, Sora 2, Vidu Video and
+ChatGPT Images / GPT-image-1, 1.5 and 2 (no longer offered in the generator since 2026-12-02), Qwen Image (API), Seedance, Seedream, Sora 2, Vidu Video and
 Wan 2.2 / 2.5 / 2.7 — several carrying "(API)" in the model name. **17 are ecosystem defaults.**
 
 All 36 are `Published`, none is POI, none is private, and **all 36 are covered and in use in the
