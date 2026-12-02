@@ -1120,12 +1120,17 @@ describe('createImageIngestionRequest video frame sampling', () => {
       }
     );
 
-    it('scans a Rescan with neither length at retry 3 at full coverage', async () => {
+    // An owner's article-image rescan, a system rescan and the cron all resubmit a Rescan row
+    // without the operator flag.
+    it('stops resubmitting a Rescan row with neither length at retry 3', async () => {
       retried(3, undefined, 'Rescan');
       probedDuration(undefined);
-      await submitVideo();
+      const result = await submitVideo();
 
-      expectFallbackSpread();
+      expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+      expect(classifyImageScanFailure({ reason: (result.error as Error).message })).toBe(
+        ImageScanFailureClass.Permanent
+      );
     });
 
     it("scans a moderator's submit with neither length at retry 3 at full coverage", async () => {
