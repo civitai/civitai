@@ -1,7 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PGlite } from '@electric-sql/pglite';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { SearchIndexUpdateQueueAction } from '~/server/common/enums';
+import { pgliteKysely } from '~/__tests__/pglite-kysely';
+import type * as KyselyDb from '~/server/db/kyselyDb';
 import type * as SessionInvalidation from '~/server/auth/session-invalidation';
 import type * as HatSync from '~/server/events/points/sync';
 import type * as PaddleService from '~/server/services/paddle.service';
@@ -42,6 +45,29 @@ vi.mock('~/server/auth/session-invalidation', async (importOriginal) => ({
   invalidateSession,
 }));
 
+// The run-authorization revoke goes through kyselyWrite to this PGlite's runner table. Each statement
+// on that table is recorded as the 'runnerAuthorizations' step, and fails when `fail` is set.
+const runnerDb = vi.hoisted(() => ({
+  pg: undefined as unknown as PGlite,
+  fail: false,
+  onRunnerSql: (): void => undefined,
+}));
+vi.mock('~/server/db/kyselyDb', async (importOriginal) => ({
+  ...(await importOriginal<typeof KyselyDb>()),
+  kyselyWrite: pgliteKysely(
+    () =>
+      ({
+        query: async (sql: string, params: unknown[]) => {
+          if (sql.includes('runner_run_authorizations')) {
+            runnerDb.onRunnerSql();
+            if (runnerDb.fail) throw new Error('db down');
+          }
+          return runnerDb.pg.query(sql, params);
+        },
+      } as unknown as PGlite)
+  ),
+}));
+
 const hatSync = vi.hoisted(() => ({ owner: vi.fn() }));
 vi.mock('~/server/events/points/sync', async (importOriginal) => ({
   ...(await importOriginal<typeof HatSync>()),
@@ -61,10 +87,6 @@ const deleteUser = () =>
 let ran: string[] = [];
 const record = (step: string) => async () => void ran.push(step);
 
-/** The run-authorization revoke: the one tagged-template write to the runner table. */
-const isRunnerSql = (sql: unknown) =>
-  Array.isArray(sql) && sql.join('?').includes('runner_run_authorizations');
-
 const ALL_STEPS = [
   'session',
   'runnerAuthorizations',
@@ -76,10 +98,30 @@ const ALL_STEPS = [
   'paddle',
 ];
 
-beforeEach(() => {
+beforeAll(async () => {
+  runnerDb.pg = await PGlite.create();
+});
+afterAll(async () => {
+  await runnerDb.pg.close();
+});
+
+beforeEach(async () => {
   vi.clearAllMocks();
   vi.restoreAllMocks();
   ran = [];
+  runnerDb.fail = false;
+  runnerDb.onRunnerSql = () => void ran.push('runnerAuthorizations');
+  await runnerDb.pg.exec(`DROP TABLE IF EXISTS runner_run_authorizations;
+    CREATE TABLE runner_run_authorizations (
+      id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, runner_client_id TEXT NOT NULL,
+      revoked_at TIMESTAMPTZ, revoked_reason TEXT
+    )`);
+  await runnerDb.pg.query(
+    `INSERT INTO runner_run_authorizations (id, user_id, runner_client_id, revoked_at, revoked_reason)
+     VALUES ('a1', $1, 'runner-a', NULL, NULL), ('a2', $1, 'runner-b', NULL, NULL),
+            ('o1', $2, 'runner-a', NULL, NULL)`,
+    [USER_ID, USER_ID + 1]
+  );
   dbMock.dbWrite.user.findFirst.mockResolvedValue({ id: USER_ID, meta: {} });
   dbMock.dbWrite.user.update.mockResolvedValue({});
   dbMock.dbWrite.model.updateMany.mockResolvedValue({ count: 0 });
@@ -92,10 +134,6 @@ beforeEach(() => {
   cancelSubscription.mockImplementation(record('stripe'));
   cancelSubscriptionPlan.mockImplementation(record('paddle'));
   closeRestrictions.mockImplementation(record('restrictions'));
-  dbMock.dbWrite.$executeRaw.mockImplementation((async (sql: TemplateStringsArray) => {
-    if (isRunnerSql(sql)) ran.push('runnerAuthorizations');
-    return 0;
-  }) as never);
   vi.spyOn(userFollowsCache, 'bust').mockImplementation(record('follows'));
   vi.spyOn(usersSearchIndex, 'queueUpdate').mockImplementation(record('search') as never);
   vi.spyOn(userBasicCache, 'refresh').mockImplementation(record('basicData') as never);
@@ -147,16 +185,18 @@ describe('deleteUser — the post-commit tail is unskippable', () => {
   it("revokes the account's run authorizations for every runner", async () => {
     await deleteUser();
 
-    const call = dbMock.dbWrite.$executeRaw.mock.calls.find(([sql]) => isRunnerSql(sql));
-    expect(call?.slice(1)).toEqual(['deleted', USER_ID]);
+    const { rows } = await runnerDb.pg.query<{ id: string; revoked_reason: string | null }>(
+      'SELECT id, revoked_reason FROM runner_run_authorizations ORDER BY id'
+    );
+    expect(rows).toEqual([
+      { id: 'a1', revoked_reason: 'deleted' },
+      { id: 'a2', revoked_reason: 'deleted' },
+      { id: 'o1', revoked_reason: null },
+    ]);
   });
 
   it('a failing run-authorization revoke still runs every other step', async () => {
-    dbMock.dbWrite.$executeRaw.mockImplementation((async (sql: TemplateStringsArray) => {
-      if (!isRunnerSql(sql)) return 0;
-      ran.push('runnerAuthorizations');
-      throw new Error('db down');
-    }) as never);
+    runnerDb.fail = true;
 
     await expect(deleteUser()).resolves.toBeDefined();
 

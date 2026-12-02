@@ -75,12 +75,9 @@ import { raceTimeout } from './timeout';
 //   - app-token: per-(userId, clientId) (60/min) — internal-only app-block mint; a block refreshes at most
 //                once per token TTL, so this only catches a runaway host loop.
 //   - runner-grant-*: the recipe runner grant (runner-grant.ts), every one keyed after client auth, so only a
-//                holder of the client's secret moves them. Limits in RUNNER_GRANT_LIMITS. `-miss` counts a
-//                client's authorization/handle pairs that did not check out: each request reserves a slot
-//                before its lookup and gives it back unless it was one, so concurrent requests are counted
-//                too. Once full, every grant for that client is refused until the window ends, and unlike
-//                every other bucket here it fails CLOSED (no Redis, or an error, refuses). `-client`, `-authorization` and `-user` bound issued
-//                tokens per client, per (client, authorization) and per (client, user), and fail open.
+//                holder of the client's secret moves them. Limits in RUNNER_GRANT_LIMITS. `-miss` fails
+//                CLOSED (no Redis or an error refuses), unlike every other bucket here; see
+//                reserveRunnerGrantMiss. `-client`/`-authorization`/`-user` cap issued tokens and fail open.
 
 /** The recipe runner grant's limits, per 60-second window. */
 export const RUNNER_GRANT_LIMITS = {
@@ -277,7 +274,7 @@ const RUNNER_MISS_TIMEOUT_MS = 2000;
 
 const runnerMissKey = (clientId: string) => `auth:rate-limit:oauth:runner-grant-miss:${clientId}`;
 
-// INCR, and set the window on the first hit or on a key that lost its expiry. Returns the count.
+// CONSUME_SCRIPT of ../auth/rate-limit.ts (INCR, then repair a missing expiry), replying the count alone.
 const RUNNER_MISS_RESERVE_SCRIPT = `local count = redis.call('INCR', KEYS[1])
 local ttl = redis.call('TTL', KEYS[1])
 if count == 1 or ttl == -1 then

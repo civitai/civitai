@@ -10,6 +10,13 @@ import {
   fakeStore,
   NOW,
 } from '~/server/services/app-hibernation/__tests__/hibernation.fakes';
+import type * as RecipeRunner from '@civitai/db-queries/recipe-runner';
+
+// The account path revokes run authorizations through Kysely; this suite has no runner table.
+vi.mock('@civitai/db-queries/recipe-runner', async (importOriginal) => ({
+  ...(await importOriginal<typeof RecipeRunner>()),
+  revokeRunnerAuthorizations: vi.fn(async () => 0),
+}));
 
 /**
  * Account deletion takes the user's sleeping apps with it: `deleteUser` (the one path both the

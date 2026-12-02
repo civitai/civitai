@@ -138,7 +138,11 @@ const PRELUDE = `
 
 let pg: PGlite;
 
-function pgliteDialect(db: PGlite): Dialect {
+/**
+ * `poolSize`: at most that many connections out at once, like the app's pg pool; an acquire past it waits,
+ * then fails after 500ms. Unset: unlimited.
+ */
+function pgliteDialect(db: PGlite, poolSize?: number): Dialect {
   const connection: DatabaseConnection = {
     async executeQuery(compiled) {
       const result = await db.query(compiled.sql, compiled.parameters as unknown[]);
@@ -159,15 +163,38 @@ function pgliteDialect(db: PGlite): Dialect {
     },
   };
   const noop = async () => undefined;
+  let out = 0;
+  const waiting: (() => void)[] = [];
+  const acquireConnection = async () => {
+    if (poolSize !== undefined && out >= poolSize) {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          waiting.splice(waiting.indexOf(grant), 1);
+          reject(new Error('pool exhausted: timed out acquiring a connection'));
+        }, 500);
+        const grant = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        waiting.push(grant);
+      });
+    }
+    out++;
+    return connection;
+  };
+  const releaseConnection = async () => {
+    out--;
+    waiting.shift()?.();
+  };
   return {
     createAdapter: () => new PostgresAdapter(),
     createDriver: () => ({
       init: noop,
-      acquireConnection: async () => connection,
+      acquireConnection,
       beginTransaction: noop,
       commitTransaction: noop,
       rollbackTransaction: noop,
-      releaseConnection: noop,
+      releaseConnection,
       destroy: noop,
     }),
     createIntrospector: (kysely) => new PostgresIntrospector(kysely),
@@ -303,6 +330,15 @@ describe('the runner grant', () => {
     const ttl = row.expiresAt.getTime() - before;
     expect(ttl).toBeGreaterThan(14 * 60 * 1000);
     expect(ttl).toBeLessThanOrEqual(15 * 60 * 1000 + 5000);
+  });
+
+  it('mints with the pool at its limit: nothing inside the mint transaction takes a second connection', async () => {
+    // A pool of one is N-1 connections held by other requests plus this grant: the transaction holds the
+    // only connection, so any query inside it that went to the global pool would time out.
+    h.db.current = new Kysely({ dialect: pgliteDialect(pg, 1) });
+    const res = await post();
+    expect(res.status).toBe(200);
+    expect(await rows()).toHaveLength(1);
   });
 
   it("deletes only that user's expired runner tokens for that client", async () => {

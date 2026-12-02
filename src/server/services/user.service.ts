@@ -87,7 +87,7 @@ import {
 } from '~/server/events/points/hooks';
 import { syncEventRosterMember } from '~/server/events/points/roster-sync';
 import { syncOwnerEventHats } from '~/server/events/points/sync';
-import { kyselyRead } from '~/server/db/kyselyDb';
+import { kyselyRead, kyselyWrite } from '~/server/db/kyselyDb';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { readModelVersionEngagementsViaKysely } from '~/server/services/hot-reads-6.reads';
 import {
@@ -204,7 +204,7 @@ import { lockUserRow } from '~/server/services/user-row-lock';
 import { createCachedObject, fetchThroughCache } from '~/server/utils/cache-helpers';
 import { bustRatingTotalsCache } from '~/server/services/resourceReview.cache';
 import { syncReviewsOfMovedPosts } from '~/server/services/resourceReview.visibility';
-import type { RunnerAuthorizationRevokeReason } from '@civitai/db-queries/recipe-runner';
+import { revokeRunnerAuthorizations } from '@civitai/db-queries/recipe-runner';
 import {
   handleLogError,
   isPrismaUniqueViolation,
@@ -1429,16 +1429,6 @@ END
 $guard$`);
 }
 
-/** Revokes every live recipe runner authorization the account gave, for every runner. */
-function revokeRunnerAuthorizationsOf(userId: number, reason: RunnerAuthorizationRevokeReason) {
-  // Raw: the runner tables are `@no-type`. The same write as `revokeRunnerAuthorizations`.
-  return dbWrite.$executeRaw`
-    UPDATE runner_run_authorizations
-    SET revoked_at = now(), revoked_reason = ${reason}
-    WHERE user_id = ${userId} AND revoked_at IS NULL
-  `;
-}
-
 /** `deleteUser`'s sleeping-app step; imported lazily so the account path loads no S3 client. */
 async function deleteSleepingAppsOfDeletedAccount(userId: number) {
   const [{ deleteSleepingAppsForAccount }, { hibernationRepo }, { isMissingTableError }, s3] =
@@ -1614,7 +1604,7 @@ export const deleteUser = async ({
   await runStep('revoke-user-tokens', () => revokeUserTokens(user.id));
   // A restored account must not get its run authorizations back (restoreUser revokes them again).
   await runStep('revoke-runner-authorizations', () =>
-    revokeRunnerAuthorizationsOf(user.id, 'deleted')
+    revokeRunnerAuthorizations(kyselyWrite, { userId: user.id, clientId: null, reason: 'deleted' })
   );
   await runStep('story-spark-points', () => onStorySparkPostsHidden({ authorId: user.id }));
   await runStep('cancel-stripe-subscription', () =>
@@ -1761,7 +1751,11 @@ export const restoreUser = async ({ id, username, email, restoreModels }: Restor
   // the runner tables has none to revoke.
   const { isMissingTableError } = await import('~/server/services/blocks/missing-table-error');
   try {
-    await revokeRunnerAuthorizationsOf(id, 'deleted');
+    await revokeRunnerAuthorizations(kyselyWrite, {
+      userId: id,
+      clientId: null,
+      reason: 'deleted',
+    });
   } catch (error) {
     if (!isMissingTableError(error))
       throwInternalServerError(
