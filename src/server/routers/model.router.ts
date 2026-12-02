@@ -20,6 +20,9 @@ import {
   getModelOwnerHandler,
   getModelReportDetailsHandler,
   getModelsInfiniteHandler,
+  getModelsLandingHandler,
+  getForYouShelfHandler,
+  getRecentShelfHandler,
   getModelsPagedSimpleHandler,
   getModelTemplateFieldsHandler,
   getModelTemplateFromBountyHandler,
@@ -95,6 +98,8 @@ import {
   upsertCreatorGalleryHiddenUserSchema,
   removeCreatorGalleryHiddenUserSchema,
   getAllModelsInputSchema,
+  modelsLandingShelfSchema,
+  recentModelsShelfSchema,
 } from '~/server/schema/model.schema';
 import {
   addCreatorGalleryHiddenUser,
@@ -245,6 +250,13 @@ const skipEdgeCache = middleware(async ({ input, ctx, next }) => {
   });
 });
 
+// Edge-caches signed-out callers only. Mutates the root `ctx.cache` in place, upstream of
+// `edgeCacheIt`, so the TTL `edgeCacheIt` writes reaches the header (unlike `skipEdgeCache`'s copy).
+const edgeCacheSignedOutOnly = middleware(async ({ ctx, next }) => {
+  if (ctx.cache) Object.assign(ctx.cache, { skip: !!ctx.user });
+  return next();
+});
+
 // Add and remove share one quota: each busts the gallery cache of every model the creator owns.
 const creatorGalleryHiddenUsersRateLimit = rateLimit(usageLimits('models.gallery-hidden-users'));
 
@@ -329,6 +341,20 @@ export const modelRouter = router({
     .use(skipEdgeCache)
     .use(edgeCacheIt({ ttl: 60 }))
     .query(getModelsInfiniteHandler),
+  getLanding: publicProcedure
+    .meta({ requiredScope: TokenScope.ModelsRead })
+    .input(modelsLandingShelfSchema)
+    .use(edgeCacheSignedOutOnly)
+    .use(edgeCacheIt({ ttl: CacheTTL.sm }))
+    .query(getModelsLandingHandler),
+  getForYouShelf: protectedProcedure
+    .meta({ requiredScope: TokenScope.ModelsRead })
+    .input(modelsLandingShelfSchema)
+    .query(getForYouShelfHandler),
+  getRecentShelf: publicProcedure
+    .meta({ requiredScope: TokenScope.ModelsRead })
+    .input(recentModelsShelfSchema)
+    .query(getRecentShelfHandler),
   getAllPagedSimple: publicProcedure
     .meta({ requiredScope: TokenScope.ModelsRead })
     .input(getAllModelsSchema.extend({ cursor: z.never().optional() }))
