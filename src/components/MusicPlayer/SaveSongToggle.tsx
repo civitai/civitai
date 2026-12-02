@@ -75,11 +75,13 @@ export function SaveSongToggle({
   });
 
   if (!canSave) return null;
+  // The server flips whatever is stored, so a click before the list arrives would undo a saved song.
+  const isLoading = isPending || savedIds === undefined;
   return children({
     saved: !!savedIds?.includes(songId),
     toggle: () => {
-      if (!isPending) mutate({ id: songId });
+      if (!isLoading) mutate({ id: songId });
     },
-    isLoading: isPending,
+    isLoading,
   });
 }

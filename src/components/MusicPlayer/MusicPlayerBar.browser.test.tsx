@@ -837,6 +837,15 @@ describe('the Liked Songs heart', () => {
     expect(savedSongs.toggles).toEqual([SONG_ID]);
   });
 
+  test('ignores a click before the saved list arrives, so a saved song is not removed', async () => {
+    await renderWithProviders(<MusicPlayerBar />, moderator);
+    await heart('Add to Liked Songs').click();
+    expect(savedSongs.toggles).toEqual([]);
+
+    savedSongs.set([SONG_ID]);
+    await expect.element(heart('Remove from Liked Songs')).toHaveAttribute('aria-pressed', 'true');
+  });
+
   test('is not offered without music', async () => {
     savedSongs.set([]);
     await renderWithProviders(<MusicPlayerBar />, { user: { id: 5, username: 'listener' } });
