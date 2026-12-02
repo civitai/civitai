@@ -1284,7 +1284,9 @@ export const upsertArticle = async ({
           );
       }
       // What was put back skipped the input sanitizer, so the whole body goes through it again.
-      data.content = kept === sent ? sent : sanitizeHtml(kept, { allowBlurbs: true });
+      // The same options as `articleContentSchema`, so a re-sanitize keeps what the input allowed.
+      data.content =
+        kept === sent ? sent : sanitizeHtml(kept, { allowBlurbs: true, allowTables: true });
     }
 
     if (data.content) {

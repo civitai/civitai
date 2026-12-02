@@ -773,6 +773,17 @@ describe('a save that leaves out a stored site image', () => {
     expect(savedContent()?.split(LINKED.url)).toHaveLength(2);
   });
 
+  it("🔴 keeps a table on a moderator's save that puts an image back", async () => {
+    const table = '<table><tbody><tr><td><p>cell</p></td></tr></tbody></table>';
+    dbMock.dbWrite.article.findUnique.mockResolvedValue({
+      ...storedArticle,
+      content: `${table}${stored}`,
+    } as never);
+    await saveAs(MODERATOR, true, `${table}<p>edited</p>${img(LINKED.url)}`);
+    expect(savedContent()).toContain(UNLINKED);
+    expect(savedContent()).toContain('<td>');
+  });
+
   it("drops what the owner's own save leaves out (control)", async () => {
     await saveAs(AUTHOR, false, '<p>edited</p>');
     expect(savedContent()).toContain('<p>edited</p>');
