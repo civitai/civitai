@@ -1,8 +1,8 @@
 import { TRPCError } from '@trpc/server';
 
 import type { PersistListingAssetImageInput } from '~/server/schema/blocks/offsite-listing.schema';
+import type { LISTING_COVER_VIDEO_ALLOWED_MIME } from '~/server/schema/blocks/app-listing.schema';
 import {
-  LISTING_COVER_VIDEO_ALLOWED_MIME,
   listingAssetTooLargeReason,
   listingCoverVideoReason,
   MAX_LISTING_COVER_VIDEO_SIZE_BYTES,

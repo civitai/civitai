@@ -456,8 +456,6 @@ export type ListingQueueFacts = {
   playCount: number | null;
   iconUrl: string | null;
   coverUrl: string | null;
-  /** A video cover's playable rendition (`coverUrl` is its still); `null` for an image cover. */
-  coverVideoUrl: string | null;
   /** The same icon and cover with their levels, plus the civitai.red overrides. */
   reviewMedia: ListingReviewMedia;
 };
@@ -482,7 +480,6 @@ export const NO_LISTING_QUEUE_FACTS: ListingQueueFacts = {
   playCount: null,
   iconUrl: null,
   coverUrl: null,
-  coverVideoUrl: null,
   reviewMedia: NO_LISTING_REVIEW_MEDIA,
 };
 
@@ -541,7 +538,6 @@ export function listingQueueFacts(
     playCount: cardOpenCount(listing),
     iconUrl: iconUrl(listing.icon),
     coverUrl: coverUrl(listing.cover, null),
-    coverVideoUrl: listingCoverVideoUrl(listing.cover),
     reviewMedia: listingReviewMedia(listing, red),
   };
 }
