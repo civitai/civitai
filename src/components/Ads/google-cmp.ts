@@ -3,7 +3,8 @@ export const GOOGLE_CMP_ID = 300;
 
 type GoogleFc = {
   callbackQueue: unknown[];
-  showRevocationMessage: () => void;
+  /** Set by Google's tag once it loads. */
+  showRevocationMessage?: () => void;
   usstatesoptout?: {
     overrideDnsLink?: boolean;
     openConfirmationDialog?: (callback: (optedOut: boolean) => void) => void;
@@ -17,7 +18,7 @@ declare global {
 }
 
 function googlefc() {
-  window.googlefc = window.googlefc || ({ callbackQueue: [] } as unknown as GoogleFc);
+  window.googlefc = window.googlefc || { callbackQueue: [] };
   return window.googlefc;
 }
 
@@ -39,12 +40,12 @@ export function googleUsStatesOptOutReady() {
 
 /** Reopens Google's European consent message from the footer link. */
 export function openGoogleCmpSettings() {
-  googlefc().callbackQueue.push(() => window.googlefc!.showRevocationMessage());
+  googlefc().callbackQueue.push(() => window.googlefc?.showRevocationMessage?.());
 }
 
 /** Opens Google's US-state opt-out dialog ("Do Not Sell or Share") from the footer link. */
 export function openGoogleUsStatesOptOut() {
   googlefc().callbackQueue.push(() =>
-    window.googlefc!.usstatesoptout?.openConfirmationDialog?.(() => undefined)
+    window.googlefc?.usstatesoptout?.openConfirmationDialog?.(() => undefined)
   );
 }
