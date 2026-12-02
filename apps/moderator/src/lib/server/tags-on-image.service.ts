@@ -76,9 +76,12 @@ function applyTagRules(args: TagOnImageArgs[], rules: TagRule[]): TagOnImageArgs
  * With `withheldFor`, each row re-checks inside the write that its image is not withheld from that
  * moderator, so an image withheld after the caller's check keeps its tags as they were.
  */
+/** The moderator's grant, for a write that leaves an image withheld from them as it is. */
+export type WithheldFor = { csamReview: boolean };
+
 export async function upsertTagsOnImageNew(
   args: TagOnImageArgs[],
-  { withheldFor }: { withheldFor?: { csamReview: boolean } } = {}
+  { withheldFor }: { withheldFor?: WithheldFor } = {}
 ): Promise<void> {
   if (!args.length) return;
   const items = await withTagRules(args);
@@ -96,7 +99,7 @@ export async function withTagRules(args: TagOnImageArgs[]): Promise<TagOnImageAr
 export async function writeTagRows(
   db: Kysely<DB> | Transaction<DB>,
   items: TagOnImageArgs[],
-  { withheldFor }: { withheldFor?: { csamReview: boolean } } = {}
+  { withheldFor }: { withheldFor?: WithheldFor } = {}
 ): Promise<void> {
   if (!items.length) return;
   const values = sql.join(

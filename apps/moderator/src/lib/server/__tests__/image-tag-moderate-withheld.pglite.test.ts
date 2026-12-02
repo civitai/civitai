@@ -15,6 +15,7 @@ import {
  * The tag review's `moderate` and `bulkModerate` refuse an image withheld from the moderator, then
  * write its tags in another statement. Here the image is clean at that check and withheld just
  * before the tag write runs, so only the write's own re-check can leave the tag as it was.
+ * civitai/civitai#11326.
  */
 
 vi.setConfig({ hookTimeout: 60_000 });
@@ -45,6 +46,7 @@ vi.mock('$env/dynamic/private', () => ({ env: {} }));
 vi.mock('$app/server', () => ({ getRequestEvent: vi.fn() }));
 
 const page = await import('../../../routes/images/tags/+page.server');
+const { moderateImageTags } = await import('../image-tags.service');
 
 const migration = (name: string) =>
   readFileSync(
@@ -157,4 +159,18 @@ describe.each(['moderate', 'bulkModerate'] as const)('images/tags %s', (action) 
     await act(action, WITHOUT_GRANT);
     expect(await tagRow()).toEqual({ disabled: true, needsReview: false });
   });
+});
+
+it('refuses withheldFor on a guarded write, which does not take it', async () => {
+  await expect(
+    moderateImageTags({
+      imageId: IMAGE,
+      tagIds: [TAG],
+      disable: true,
+      userId: WITHOUT_GRANT.id,
+      onlyIfFlagged: true,
+      withheldFor: { csamReview: false },
+    })
+  ).rejects.toThrow('does not take withheldFor');
+  expect(await tagRow()).toEqual({ disabled: false, needsReview: true });
 });
