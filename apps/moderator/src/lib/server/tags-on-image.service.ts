@@ -72,13 +72,12 @@ function applyTagRules(args: TagOnImageArgs[], rules: TagRule[]): TagOnImageArgs
   return [...seen.values()];
 }
 
+export type WithheldFor = { csamReview: boolean };
+
 /**
  * With `withheldFor`, each row re-checks inside the write that its image is not withheld from that
  * moderator, so an image withheld after the caller's check keeps its tags as they were.
  */
-/** The moderator's grant, for a write that leaves an image withheld from them as it is. */
-export type WithheldFor = { csamReview: boolean };
-
 export async function upsertTagsOnImageNew(
   args: TagOnImageArgs[],
   { withheldFor }: { withheldFor?: WithheldFor } = {}
