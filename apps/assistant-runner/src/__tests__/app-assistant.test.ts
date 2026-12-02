@@ -1244,8 +1244,8 @@ describe('a submit the page reports', () => {
     expect(tools.instructions).toContain(note);
     expect(note).toContain(`[generate_app_cover]: ${LISTING_FIXES['missing-cover'].how}`);
     expect(note).toContain(`[manifest]: ${LISTING_FIXES['no-source-repo'].how}`);
-    // Within what the chat keeps of the instructions (it cuts them at 4,000 characters).
-    expect(tools.instructions!.indexOf(note) + note.length).toBeLessThan(4_000);
+    // Last: the chat keeps the first 4,000 characters, so it never pushes out what comes before it.
+    expect(tools.instructions!.endsWith(`\n\n${note}`)).toBe(true);
   });
 
   it('a reply with no submit to tell, or one for another app, is told nothing of it', async () => {

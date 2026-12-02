@@ -368,7 +368,8 @@ export function AppAssistantWorkspace({
   // Apps the user woke on this page: their dependencies need installing again (the instructions).
   const wokenApps = useRef(new Set<string>());
   // The last submit the user's press sent, for the reply to the next message they send (the one
-  // after that no longer hears of it: `onSend`), and only while it is the open app's.
+  // after that no longer hears of it: `onSend`), and only while it is the open app's (in whichever
+  // of its chats that message is sent).
   const submittedRef = useRef<{ listing: SubmittedListing; seen: boolean } | null>(null);
 
   const [activeName, setActiveName] = useState<string | null>(null);
@@ -1366,7 +1367,7 @@ export function AppAssistantWorkspace({
   // A failed reply waiting on its app is not asked for after a message of the user's, nor in another
   // chat: at once, as the chat can say it can send before the next render.
   const onSend = useCallback(
-    (text: string, queue: BeforeSendDetail['queue']) => {
+    (text: string, queue: BeforeSendDetail['queue'], edit = false) => {
       // Before the message may be kept back: a resume ask and a waiting message never both act.
       endResumeAsk();
       lastSent.current = text;
@@ -1374,9 +1375,12 @@ export function AppAssistantWorkspace({
       setSlot(null);
       // A message of the user's (or Set up itself) answers the fork's Set up card.
       dismissForkSetup();
-      // A sent submit is told to the reply to this message, and not to the one after it.
-      if (submittedRef.current?.seen) submittedRef.current = null;
-      else if (submittedRef.current) submittedRef.current.seen = true;
+      // A sent submit is told to the reply to this message, and not to the one after it. An edit
+      // of that message asks its reply again, so it is told again.
+      if (!edit) {
+        if (submittedRef.current?.seen) submittedRef.current = null;
+        else if (submittedRef.current) submittedRef.current.seen = true;
+      }
       // A new turn: the chat's own asks for a reply after it start afresh.
       const chat = `\n${chatIdRef.current}`;
       for (const keys of [autoGaveUp.current, autoWoke.current])

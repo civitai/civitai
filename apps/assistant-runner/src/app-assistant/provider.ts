@@ -26,6 +26,7 @@ import {
   WAKE_APP,
   sleepingNotLive,
   startOrWakeApp,
+  submittedListingNote,
   submittedListingOf,
   wakeSleepingApp,
   type CoverEstimator,
@@ -609,8 +610,6 @@ export class AppAssistantTools implements ToolProvider {
             canPreview: true,
             previewHost: null,
             runner: 'remote',
-            // Told only for the app this reply opened (`buildAssistantInstructions` checks the key).
-            submitted: pageState.submitted ?? null,
             ...(sleeping
               ? {
                   sleeping: sleepingNotLive(apps ?? [], sleeping).map((s) => s.app),
@@ -620,6 +619,11 @@ export class AppAssistantTools implements ToolProvider {
           }),
           ...(platformUpdate.instructions ? [platformUpdate.instructions] : []),
           ...(sdkUpgrade.kind === 'upgraded' ? [sdkUpgrade.instructions] : []),
+          // Last, after what this reply must act on (the chat keeps the first 4,000 characters),
+          // and only for the app this reply opened.
+          ...(pageState.submitted && pageState.submitted.app === sandbox.active?.app
+            ? [submittedListingNote(pageState.submitted)]
+            : []),
         ].join('\n\n'),
         hostTools: Object.keys(page),
       };

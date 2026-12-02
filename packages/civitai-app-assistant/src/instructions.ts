@@ -340,10 +340,6 @@ export function buildAssistantInstructions({
       : 'You are App Assistant on civitai.com. You build a Civitai App Block for the user inside their own hosted sandbox. While the sandbox runs you have its tools, all named sandbox__<tool> (sandbox__run_command, sandbox__read_file, sandbox__write_file, sandbox__list_dir, sandbox__delete_path, sandbox__dev_server_*, sandbox__tunnel_*). Files live under /workspace; the user sees only what you show them and the live preview.',
   ];
 
-  // Second, right after who it is: the chat cuts these instructions at 4,000 characters, from the end.
-  if (submitted && sandbox && submitted.app === sandbox.app)
-    lines.push(submittedListingNote(submitted));
-
   const others = apps.filter((app) => app !== sandbox?.app);
   const yourApps = others.length
     ? ` The user's other apps are ${others.join(
@@ -388,6 +384,11 @@ export function buildAssistantInstructions({
         ', '
       )}. A sleeping app keeps its files but has no sandbox; when the user asks to work on one, call wake_app with its key rather than creating a copy. list_apps lists every app with its state.`
     );
+
+  // LAST: the chat keeps only the first 4,000 characters of these, so the note never pushes out what
+  // every reply needs; when it is cut, get_review_feedback still reads the same problems and fixes.
+  if (submitted && sandbox && submitted.app === sandbox.app)
+    lines.push(submittedListingNote(submitted));
 
   return lines.join('\n\n');
 }

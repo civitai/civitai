@@ -11,11 +11,11 @@ import type {
  */
 export function listenBeforeSend(
   el: HTMLElement,
-  hold: (text: string, queue: BeforeSendDetail['queue']) => void
+  hold: (text: string, queue: BeforeSendDetail['queue'], edit: boolean) => void
 ): () => void {
   const listener = (event: Event) => {
-    const { text, queue } = (event as CustomEvent<BeforeSendDetail>).detail;
-    hold(text, queue);
+    const { text, queue, edit } = (event as CustomEvent<BeforeSendDetail>).detail;
+    hold(text, queue, edit === true);
   };
   el.addEventListener('before-send', listener);
   return () => el.removeEventListener('before-send', listener);

@@ -191,7 +191,7 @@ describe('the submit receipt the next reply is told', () => {
     );
   });
 
-  it('🔴 stays short: even every problem at once leaves the chat room for the rest of the instructions', () => {
+  it('stays short: every problem at once is under 1,800 characters', () => {
     const note = submittedListingNote({
       ...SUBMITTED,
       problems: LISTING_PROBLEM_CODES.map((code) => ({ code, blocking: false })),
@@ -223,14 +223,15 @@ describe('the submit receipt the next reply is told', () => {
     });
 
   it.each(['browser', 'remote'] as const)(
-    '🔴 the %s reply after the submit is told, within the 4,000 characters the chat keeps',
+    '🔴 the %s reply after the submit is told, after everything else it is told',
     (runner) => {
       const text = instructions({ runner });
       const note = submittedListingNote(SUBMITTED);
       expect(text).toContain(note);
-      // The chat cuts these from the end (HOST_INSTRUCTIONS_MAX): the note sits right after line one.
-      expect(text.indexOf(note) + note.length).toBeLessThan(4_000);
-      expect(text.split('\n\n')[1]).toBe(note);
+      // The chat keeps the first 4,000 characters (HOST_INSTRUCTIONS_MAX): the note goes LAST, so it
+      // never pushes out what every reply is told (a user with many apps once lost the preview steps).
+      expect(text).toBe(`${instructions({ runner, submitted: null })}\n\n${note}`);
+      expect(text.length).toBeLessThan(4_000);
     }
   );
 
