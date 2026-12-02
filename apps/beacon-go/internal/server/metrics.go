@@ -37,6 +37,10 @@ var InsertTables = []string{beacon.TableImpressions, beacon.TableFeedEvents}
 type Metrics struct {
 	// Requests counts served-path requests by outcome: served | fallback | error.
 	Requests *prometheus.CounterVec
+	// RequestDuration is, per request counted in Requests, the seconds from the handler's start to
+	// that count, by the same endpoint and outcome (Server.count does both, so per label pair its
+	// _count equals Requests). A fallback's excludes the proxied Node round trip.
+	RequestDuration *prometheus.HistogramVec
 	// Fallbacks counts fallbacks (served and shadow) by reason (internal/fallback reasons).
 	Fallbacks *prometheus.CounterVec
 	// ShadowCompare counts shadow comparisons by result (shadow.Results).
@@ -112,6 +116,11 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "beacon_go_requests_total",
 			Help: "Beacon requests on the public listener, by endpoint and outcome (served | fallback | error).",
 		}, []string{EndpointLabel, "outcome"}),
+		RequestDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "beacon_go_request_duration_seconds",
+			Help:    "Seconds from a public beacon request's start to its beacon_go_requests_total count, by endpoint and outcome (served | fallback | error); a fallback's excludes the proxied Node round trip.",
+			Buckets: RequestDurationBuckets,
+		}, []string{EndpointLabel, "outcome"}),
 		Fallbacks: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "beacon_go_fallback_total",
 			Help: "Requests this service would not answer itself (served: proxied to the Node app; shadow: counted), by endpoint, path (serve | shadow) and reason.",
@@ -170,7 +179,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Help: "Direct ClickHouse inserts (serve mode only) sent a second time after a 5xx or a transport error, by table (impressions | feedEvents) and the insert's final result (ok | rejected | failed). One per insert.",
 		}, []string{"table", "result"}),
 	}
-	reg.MustRegister(m.Requests, m.Fallbacks, m.ShadowCompare, m.ShadowDiffs, m.TrackerWrites, m.TrackerSendSeconds, m.Panics,
+	reg.MustRegister(m.Requests, m.RequestDuration, m.Fallbacks, m.ShadowCompare, m.ShadowDiffs, m.TrackerWrites, m.TrackerSendSeconds, m.Panics,
 		m.RevocationReadErrors, m.JWKSRefresh, m.JWKSStale, m.SessionCookieSlot, m.TrackBatchAnswered, m.TrackBatchRows,
 		m.TrackBatchInsertRows, m.TrackBatchInsertRetries)
 	for _, table := range InsertTables {
@@ -199,6 +208,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	for _, e := range Endpoints {
 		for _, o := range []string{"served", "fallback", "error"} {
 			m.Requests.WithLabelValues(e, o)
+			m.RequestDuration.WithLabelValues(e, o)
 		}
 		for _, r := range shadow.Results {
 			m.ShadowCompare.WithLabelValues(e, r)
@@ -218,6 +228,11 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	}
 	return m
 }
+
+// RequestDurationBuckets span a request answered in well under a millisecond to the compute budget
+// (DefaultComputeBudget, 2s): feed-go's feed_go_request_duration_seconds progression, with two
+// sub-5ms buckets, since a beacon is usually answered in under 100ms.
+var RequestDurationBuckets = []float64{0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5}
 
 // TrackerSendBuckets span one fast POST (milliseconds) to three attempts that each hit the per-attempt
 // timeout (tracker.AttemptTimeout) plus the retry waits.

@@ -319,6 +319,12 @@ Deliberately not reproduced, because beacons never send them: the `OPTIONS` pref
 requests (the 304 rule) and urlencoded bodies. Each falls back under its own reason, so serve mode
 hands them to Node and the counter shows whether they ever occur.
 
+Each public request is counted once in `beacon_go_requests_total{beacon_endpoint, outcome}`
+(`served`, `fallback`, `error`), and at the same point its seconds since the handler started go into
+`beacon_go_request_duration_seconds{beacon_endpoint, outcome}`, so per label pair the histogram's
+`_count` equals the counter. A fallback's duration stops at the decision to proxy and excludes the Node
+round trip, as feed-go's `feed_go_request_duration_seconds` does.
+
 Fallback reasons (`beacon_go_fallback_total{reason}`):
 
 | reason | when |
