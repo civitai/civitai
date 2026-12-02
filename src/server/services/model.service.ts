@@ -1164,7 +1164,8 @@ export const getModelsRaw = async ({
   if (priceMin || priceMax != null) {
     // Any live gate, timed or permanent, on a published version priced in range (the paidAccess
     // filter takes permanent gates only). List price: a sale is not applied. Without a minimum a free
-    // published version is a price of 0.
+    // published version is a price of 0. Both arms see the versions the feed shows (publicOnly).
+    const publicOnly = hidePrivateModels || !!publicVersionsOnly;
     const bounds = [
       priceMin ? Prisma.sql`${paidAccessPriceSql} >= ${priceMin}` : undefined,
       priceMax != null ? Prisma.sql`${paidAccessPriceSql} <= ${priceMax}` : undefined,
@@ -1174,13 +1175,14 @@ export const getModelsRaw = async ({
         JOIN "ModelVersion" mv ON mv.id = pa."entityId"
         WHERE ${paidAccessLiveSql}
           AND mv."modelId" = m.id
+          ${publicOnly ? Prisma.sql`AND mv.availability = 'Public'::"Availability"` : Prisma.empty}
           AND ${Prisma.join(bounds, ' AND ')}
       )`;
     AND.push(
       priceMin
         ? gatedInRange
         : Prisma.sql`(${freePublishedVersionExistsSql(Prisma.sql`m.id`, {
-            publicOnly: hidePrivateModels || !!publicVersionsOnly,
+            publicOnly,
           })} OR ${gatedInRange})`
     );
   }

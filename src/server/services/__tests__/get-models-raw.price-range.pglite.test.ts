@@ -41,6 +41,7 @@ const FREE_AND_2000 = 6; // a free version beside one priced 2000
 const EXPIRED_500 = 7; // its only gate, priced 500, ended yesterday
 const DRAFT_500 = 8; // the version priced 500 is a Draft; its Published one is 5000
 const PRIVATE_FREE = 9; // its only free version is Private; its Public one is priced 5000
+const PRIVATE_PRICED = 10; // its version priced 500 is Private; its Public one is priced 5000
 
 let db: PGlite;
 beforeAll(async () => {
@@ -73,8 +74,8 @@ beforeAll(async () => {
     );
     CREATE TABLE "TagsOnModels" ("modelId" int, "tagId" int);
     INSERT INTO "Model" (id, name)
-      SELECT i, 'm' || i FROM generate_series(1, 9) i;
-    INSERT INTO "ModelMetric" ("modelId") SELECT i FROM generate_series(1, 9) i;
+      SELECT i, 'm' || i FROM generate_series(1, 10) i;
+    INSERT INTO "ModelMetric" ("modelId") SELECT i FROM generate_series(1, 10) i;
     INSERT INTO "ModelVersion" (id, "modelId", status) VALUES
       (10, ${FREE}, 'Published'),
       (20, ${DOWNLOAD_500}, 'Published'),
@@ -86,7 +87,9 @@ beforeAll(async () => {
       (80, ${DRAFT_500}, 'Draft'), (81, ${DRAFT_500}, 'Published'),
       (90, ${PRIVATE_FREE}, 'Published');
     INSERT INTO "ModelVersion" (id, "modelId", status, availability) VALUES
-      (91, ${PRIVATE_FREE}, 'Published', 'Private');
+      (91, ${PRIVATE_FREE}, 'Published', 'Private'),
+      (100, ${PRIVATE_PRICED}, 'Published', 'Private'),
+      (101, ${PRIVATE_PRICED}, 'Published', 'Public');
     INSERT INTO "PaidAccess" ("entityType", "entityId", "endsAt", "timeframeDays", terms) VALUES
       ('ModelVersion', 20, NULL, NULL, '{"download": {"price": 500}}'),
       ('ModelVersion', 30, NULL, NULL, '{"download": {"price": 1500}}'),
@@ -96,7 +99,9 @@ beforeAll(async () => {
       ('ModelVersion', 70, now() - interval '1 day', 7, '{"download": {"price": 500}}'),
       ('ModelVersion', 80, NULL, NULL, '{"download": {"price": 500}}'),
       ('ModelVersion', 81, NULL, NULL, '{"download": {"price": 5000}}'),
-      ('ModelVersion', 90, NULL, NULL, '{"download": {"price": 5000}}');
+      ('ModelVersion', 90, NULL, NULL, '{"download": {"price": 5000}}'),
+      ('ModelVersion', 100, NULL, NULL, '{"download": {"price": 500}}'),
+      ('ModelVersion', 101, NULL, NULL, '{"download": {"price": 5000}}');
   `);
 });
 afterAll(() => db.close());
@@ -125,6 +130,7 @@ describe('getModelsRaw with a price range', () => {
       FREE_AND_2000,
       DRAFT_500,
       PRIVATE_FREE,
+      PRIVATE_PRICED,
     ]);
   });
 
@@ -153,8 +159,20 @@ describe('getModelsRaw with a price range', () => {
     expect(await feedIds({ priceMax: 600, ids: [PRIVATE_FREE] }, true)).toEqual([]);
   });
 
+  // The same for a priced version: a Private one priced in range does not match where the feed
+  // shows Public versions only, so the card never lists only out-of-range prices.
+  it('counts a Private priced version only where the feed shows Private versions', async () => {
+    expect(await feedIds({ priceMin: 1, priceMax: 1000 })).not.toContain(PRIVATE_PRICED);
+    capturedQueries.length = 0;
+    expect(await feedIds({ priceMin: 1, priceMax: 1000, ids: [PRIVATE_PRICED] })).toEqual([
+      PRIVATE_PRICED,
+    ]);
+    capturedQueries.length = 0;
+    expect(await feedIds({ priceMin: 1, priceMax: 1000, ids: [PRIVATE_PRICED] }, true)).toEqual([]);
+  });
+
   it('applies no price filter when neither bound is set', async () => {
-    expect(await feedIds({})).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(await feedIds({})).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
   });
 });
 
