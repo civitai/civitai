@@ -274,29 +274,38 @@ async function modelIdsByFileHash(query: string) {
  */
 const NAME_MATCH_WINDOW = 500;
 
+/** Double quotes, straight or typographic: a quoted query asks for the same exact name. */
+const QUOTES = /["\u201c\u201d]/g;
+
 const normalizeName = (value: string) =>
-  value.normalize('NFKC').toLowerCase().split(/\s+/).filter(Boolean).join(' ');
+  value.normalize('NFKC').replace(QUOTES, ' ').toLowerCase().split(/\s+/).filter(Boolean).join(' ');
 
 /**
- * The model named exactly the query first, then models whose name has a word starting with each
- * query word (ahead of tag-only matches), each tier most liked, then most downloaded.
+ * Tiers, each most liked, then most downloaded: named exactly the query; every query word a whole
+ * word of the name ("Kuro Style" for `kuro`); every query word starting a word of the name
+ * ("Kuroinu"); tagged exactly the query (ahead of a tag on one of its words); the rest.
  */
 async function byExactNameThenPopularity(ids: number[], text: string) {
+  const query = normalizeName(text);
   const rows = await dbRead.$queryRaw<
-    { id: number; name: string; thumbsUpCount: number; downloadCount: number }[]
+    { id: number; name: string; thumbsUpCount: number; downloadCount: number; exactTag: boolean }[]
   >`
     SELECT m.id, m.name, COALESCE(mm."thumbsUpCount", 0) AS "thumbsUpCount",
-      COALESCE(mm."downloadCount", 0) AS "downloadCount"
+      COALESCE(mm."downloadCount", 0) AS "downloadCount",
+      -- Tag names are stored lowercase, so this probes Tag_name_key once.
+      EXISTS (SELECT 1 FROM "TagsOnModels" tm WHERE tm."modelId" = m.id
+        AND tm."tagId" = ANY(SELECT t.id FROM "Tag" t WHERE t.name = ${query})) AS "exactTag"
     FROM "Model" m LEFT JOIN "ModelMetric" mm ON mm."modelId" = m.id
     WHERE m.id = ANY(${ids}::int[])`;
-  const query = normalizeName(text);
   const queryWords = nameWords(text);
   const tier = new Map(
     rows.map((r) => {
-      if (normalizeName(r.name) === query) return [r.id, 2];
+      if (normalizeName(r.name) === query) return [r.id, 4];
       const words = nameWords(r.name);
       // A tag match on one common word ("style") must not outrank the model named for the query.
-      return [r.id, queryWords.every((q) => words.some((w) => w.startsWith(q))) ? 1 : 0];
+      if (queryWords.every((q) => words.includes(q))) return [r.id, 3];
+      if (queryWords.every((q) => words.some((w) => w.startsWith(q)))) return [r.id, 2];
+      return [r.id, r.exactTag ? 1 : 0];
     })
   );
   const byId = new Map(rows.map((r) => [r.id, r]));
