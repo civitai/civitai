@@ -647,6 +647,11 @@ func (c *listIssues) idsParam(v []string) ([]int, error) {
 		}
 		if digits.MatchString(s) {
 			n, _ := strconv.Atoi(s)
+			if n > int4Max {
+				// Bound into the statement as it is, the database refuses it: the app's 500
+				// (civitai.com 2026-12-01, `ids=2147483648`), never an empty list.
+				return nil, fallback.New("v1-models-ids-db-error")
+			}
 			ids = append(ids, n)
 			continue
 		}

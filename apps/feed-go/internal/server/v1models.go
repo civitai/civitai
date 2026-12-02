@@ -253,6 +253,10 @@ func (s *Server) computeV1ModelsID(ctx context.Context, r *http.Request) (*compu
 	if !ok || strings.Contains(id, "/") {
 		return nil, fallback.New("v1-models-path")
 	}
+	if nodeKeptPath(EndpointV1ModelsID, r.URL) {
+		// The app's own route beside `[id]` (`com-face`): never `[id]`'s answer, whatever reads the segment.
+		return nil, fallback.New("v1-models-path")
+	}
 	host, err := v1ModelsHost(r)
 	if err != nil {
 		return nil, err

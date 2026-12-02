@@ -186,6 +186,10 @@ func writeV1Fixed(w http.ResponseWriter, r *http.Request, a nodeanswer.Answer) {
 			etag = x.Value
 		}
 	}
+	if a.BlockCORS {
+		// setBlockCors's one header PublicEndpoint does not set again (v1models.BlockOrigins).
+		h.Set("Access-Control-Expose-Headers", v1models.BlockCORSExposeHeaders)
+	}
 	h.Set(ServedByHeader, ServedByGo)
 	if a.Preflight {
 		h.Set("Content-Length", "0")

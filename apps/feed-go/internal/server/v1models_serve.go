@@ -273,6 +273,10 @@ func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Con
 		}
 		c, err := inner(ctx, r)
 		if err != nil {
+			if blockCORS {
+				// An answer the port marked is written after setBlockCors too (writeV1Fixed).
+				err = nodeanswer.WithBlockCORS(err)
+			}
 			return nil, err
 		}
 		if apiKey {
