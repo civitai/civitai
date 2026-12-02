@@ -57,6 +57,14 @@ vi.mock('~/server/services/generation/generation.service', async (importOriginal
   getResourceData: vi.fn(async () => []),
   resolveCanGenerateForVersions: vi.fn(async () => new Map()),
 }));
+vi.mock('~/server/services/linked-file-data.service', () => ({
+  getLinkedFileData: vi.fn(
+    async () =>
+      new Map([
+        [77, { name: 'red-linked-file.safetensors', sizeKB: 1, type: 'VAE', metadata: null }],
+      ])
+  ),
+}));
 
 const { getModelHandler } = await import('~/server/controllers/model.controller');
 
@@ -400,5 +408,126 @@ describe('model.getById face by host, signed out', () => {
     it('are dropped on civitai.com for a mature model named neutrally', async () => {
       expect(await notes(matureNoCover, 'civitai.com', COM)).toBeNull();
     });
+  });
+
+  describe('version text under a neutral name', () => {
+    const version = (id: number, name: string) => ({
+      id,
+      name,
+      description: null,
+      trainedWords: ['red trigger word'],
+      status: ModelStatus.Published,
+      availability: 'Public',
+      usageControl: 'Download',
+      publishedAt: new Date('2026-01-01'),
+      files: [
+        {
+          id: id * 10,
+          name: 'red-file-name.safetensors',
+          type: 'Model',
+          visibility: 'Public',
+          metadata: {},
+          hashes: [],
+        },
+      ],
+      recommendedResources: [
+        {
+          id: id * 100,
+          resource: { id: 900 },
+          settings: {
+            isLinkedComponent: true,
+            componentType: 'VAE',
+            modelId: 900,
+            modelName: 'Red other model',
+            versionName: 'Red other version',
+            fileId: 77,
+            fileName: 'red-settings-file.safetensors',
+            isRequired: false,
+          },
+        },
+      ],
+      metrics: [],
+      meta: null,
+    });
+    // Read newest first, as the model select orders them.
+    const withVersions = (model: typeof base) => ({
+      ...model,
+      modelVersions: [version(3, 'Red newest version'), version(2, 'Red oldest version')],
+    });
+    const versionsOf = async (model: typeof base, host: string, features: object, user?: object) =>
+      (await getByHost(withVersions(model), host, features, user)).modelVersions;
+
+    it('numbers the versions from the oldest, keeping their ids and order', async () => {
+      const versions = await versionsOf(matureNoCover, 'civitai.com', COM);
+      expect(versions.map((v) => [v.id, v.name])).toEqual([
+        [3, 'V2'],
+        [2, 'V1'],
+      ]);
+    });
+
+    it('drops the trigger words', async () => {
+      const versions = await versionsOf(matureNoCover, 'civitai.com', COM);
+      expect(versions.map((v) => v.trainedWords)).toEqual([[], []]);
+    });
+
+    it('names files by type and extension only, keeping what a download resolves by', async () => {
+      const [neutral] = await versionsOf(matureNoCover, 'civitai.com', COM);
+      const [own] = await versionsOf(matureNoCover, 'civitai.red', RED, matureViewer);
+      expect(neutral.files[0].name).toBe('LoRA.safetensors');
+      // Downloads resolve by version and file id; everything but the name is as stored.
+      expect({ ...neutral.files[0], name: own.files[0].name }).toEqual(own.files[0]);
+    });
+
+    it('names every linked component neutrally, whichever model it points at', async () => {
+      const [neutral] = await versionsOf(matureNoCover, 'civitai.com', COM);
+      expect(neutral.linkedComponents).toEqual([
+        expect.objectContaining({
+          modelId: 900,
+          modelName: 'VAE',
+          versionName: 'VAE',
+          fileId: 77,
+          fileName: 'VAE.safetensors',
+        }),
+      ]);
+    });
+
+    it('leaves no stored version text anywhere in the payload', async () => {
+      for (const [model, host, features, user] of [
+        [matureNoCover, 'civitai.com', COM, undefined],
+        [matureNoComText, 'civitai.red', RED, undefined],
+      ] as const) {
+        const shown = JSON.stringify(await getByHost(withVersions(model), host, features, user));
+        for (const stored of [
+          'Red newest version',
+          'Red oldest version',
+          'red trigger word',
+          'red-file-name',
+          'Red other model',
+          'Red other version',
+          'red-linked-file',
+          'red-settings-file',
+        ])
+          expect(shown).not.toContain(stored);
+      }
+    });
+
+    it.each([
+      ['the .com pair on civitai.com', matureListed, 'civitai.com', COM, undefined],
+      ['the .com pair on civitai.red', matureNoCover, 'civitai.red', RED, undefined],
+      ['the .red pair', matureNoCover, 'civitai.red', RED, matureViewer],
+    ])(
+      'keeps every stored version field for a viewer shown %s',
+      async (_, model, host, features, user) => {
+        const versions = await versionsOf(model, host, features, user);
+        expect(versions.map((v) => v.name)).toEqual(['Red newest version', 'Red oldest version']);
+        expect(versions[0].trainedWords).toEqual(['red trigger word']);
+        expect(versions[0].files[0].name).toBe('red-file-name.safetensors');
+        expect(versions[0].linkedComponents[0]).toMatchObject({
+          modelName: 'Red other model',
+          versionName: 'Red other version',
+          fileName: 'red-linked-file.safetensors',
+        });
+      }
+    );
   });
 });

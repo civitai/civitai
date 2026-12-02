@@ -250,6 +250,56 @@ export function servedModelText(
   return { name: model.name, description: model.description ?? null };
 }
 
+/** A file name that keeps only the extension, e.g. `LoRA.safetensors` or `LoRA VAE.safetensors`. */
+export function neutralFileName(
+  fileName: string,
+  fileType: string | null | undefined,
+  typeName: string
+) {
+  const dot = fileName.lastIndexOf('.');
+  const ext = dot > 0 ? fileName.slice(dot) : '';
+  return `${!fileType || fileType === 'Model' ? typeName : `${typeName} ${fileType}`}${ext}`;
+}
+
+/**
+ * The versions a neutral face serves: no stored text that names the model. Versions are read
+ * newest first, so the oldest is `V1`. Linked components point at other models too, whose own face
+ * is unknown here, so every one is named neutrally.
+ */
+export function neutralVersionText<
+  V extends {
+    name: string;
+    trainedWords?: string[] | null;
+    files: { name: string; type?: string | null }[];
+    linkedComponents?: {
+      modelName?: string | null;
+      versionName?: string | null;
+      fileName?: string | null;
+      componentType?: string | null;
+    }[];
+  }
+>(versions: V[], typeName: string): V[] {
+  return versions.map(
+    (version, i): V => ({
+      ...version,
+      name: `V${versions.length - i}`,
+      trainedWords: [],
+      files: version.files.map((file) => ({
+        ...file,
+        name: neutralFileName(file.name, file.type, typeName),
+      })),
+      linkedComponents: version.linkedComponents?.map((component) => ({
+        ...component,
+        modelName: component.componentType ?? 'Component',
+        versionName: component.componentType ?? 'Component',
+        fileName: component.fileName
+          ? neutralFileName(component.fileName, null, component.componentType ?? 'Component')
+          : component.fileName,
+      })),
+    })
+  );
+}
+
 /** The title a mature model gets on .com when it has no .com pair to show there. */
 export function neutralModelName(typeName: string) {
   return `${typeName} on Civitai`;

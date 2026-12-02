@@ -212,6 +212,7 @@ import {
   hasCompleteSfwFace,
   modelFaceSite,
   resolveModelFace,
+  neutralVersionText,
   servedModelFace,
   servedModelText,
   showsSfwFace,
@@ -694,7 +695,10 @@ export const getModelHandler = async ({
               isCategory: modelCategories.some((c) => c.id === id),
             },
           })) ?? [],
-      modelVersions: mappedVersions,
+      modelVersions:
+        servedFace === 'neutral'
+          ? neutralVersionText(mappedVersions, getDisplayName(model.type))
+          : mappedVersions,
     };
   } catch (error) {
     if (error instanceof TRPCError) throw error;
