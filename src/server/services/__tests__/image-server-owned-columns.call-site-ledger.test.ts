@@ -287,7 +287,7 @@ const CREATE_IMAGE_CALLER_LEDGER: Record<
   // A cover video's row: every value measured from the stored object or the video probe.
   'src/server/services/blocks/listing-cover-video.service.ts#persistListingCoverVideo': {
     calls: 1,
-    spreads: ['storedObjectEtagMetadata(prefix.etag)'],
+    spreads: [],
     serverColumns: [],
     clientUrl: ['true'],
   },

@@ -1,9 +1,8 @@
 import { Card } from '@mantine/core';
+import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import type * as MantineHooks from '@mantine/hooks';
-import type * as BrowserSettings from '~/providers/BrowserSettingsProvider';
-import type * as TrpcModule from '~/utils/trpc';
 import { LOADABLE_IMAGE_DATA_URI, renderWithProviders } from '../../../test/component-setup';
 
 /**
@@ -15,7 +14,8 @@ import { LOADABLE_IMAGE_DATA_URI, renderWithProviders } from '../../../test/comp
  *
  * Driven through the REAL `ListingCover` (the card's cover), the REAL `useCoverEngagement` (the
  * card's hover/focus state, spread on the card root exactly as `AppListingCard` does) and the
- * REAL `EdgeVideo`. Only the two motion switches are stubbed, and `play`/`pause` are spied
+ * REAL `EdgeVideo`. The viewer's autoplay setting comes through the real settings store; only
+ * `prefers-reduced-motion` (a browser media query) is stubbed, and `play`/`pause` are spied
  * because the fixture URL serves no video.
  */
 
@@ -25,17 +25,12 @@ vi.mock('@mantine/hooks', async (importOriginal) => {
   const actual = await importOriginal<typeof MantineHooks>();
   return { ...actual, useReducedMotion: () => mocks.reduceMotion };
 });
-vi.mock('~/providers/BrowserSettingsProvider', async (importOriginal) => ({
-  ...(await importOriginal<typeof BrowserSettings>()),
-  useBrowsingSettings: (select: (s: { autoplayGifs: boolean }) => unknown) =>
-    select({ autoplayGifs: mocks.autoplayGifs }),
-}));
-vi.mock('~/utils/trpc', async (importOriginal) => {
-  const { makeTrpcProxy } = await import('../../../test/trpcProxyStub');
-  return { ...(await importOriginal<typeof TrpcModule>()), trpc: makeTrpcProxy() };
-});
 
 import { ListingCover } from '~/components/Apps/AppListingCard';
+import {
+  Context as BrowserSettingsContext,
+  createContentSettingsStore,
+} from '~/providers/BrowserSettingsProvider';
 import { ListingCoverVideo, useCoverEngagement } from '~/components/Apps/ListingCoverMedia';
 
 const VIDEO_URL = 'https://media.test/cover-loop-z1/transcode=true,width=1200/cover-loop-z1.mp4';
@@ -47,7 +42,33 @@ async function loadablePoster() {
   return URL.createObjectURL(blob);
 }
 
+/** The viewer's real settings store, with their "autoplay animated media" choice. */
+function ViewerSettings({ children }: { children: React.ReactNode }) {
+  const [store] = useState(() =>
+    createContentSettingsStore({
+      showNsfw: false,
+      blurNsfw: true,
+      browsingLevel: 1,
+      disableHidden: false,
+      allowAds: false,
+      showEventCosmetics: false,
+      autoplayGifs: mocks.autoplayGifs,
+    } as Parameters<typeof createContentSettingsStore>[0])
+  );
+  return (
+    <BrowserSettingsContext.Provider value={store}>{children}</BrowserSettingsContext.Provider>
+  );
+}
+
 function StoreCard({ coverVideoUrl }: { coverVideoUrl: string | null }) {
+  return (
+    <ViewerSettings>
+      <EngagedCard coverVideoUrl={coverVideoUrl} />
+    </ViewerSettings>
+  );
+}
+
+function EngagedCard({ coverVideoUrl }: { coverVideoUrl: string | null }) {
   const { engaged, handlers } = useCoverEngagement();
   return (
     <Card data-testid="card" w={400} {...handlers}>

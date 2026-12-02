@@ -106,6 +106,7 @@ import {
 import { persistBlockUploadImage } from '../block-image-upload.service';
 import { persistListingAssetImage } from '../offsite-listing.service';
 import { ANIMATED, STILLS } from './animated-image.fixtures';
+import { MiB, mp4Head, videoOfSize, webmHead } from './cover-video.fixtures';
 import {
   readRecordedEtag,
   withStoredObjectReading,
@@ -658,7 +659,7 @@ describe('listing media — the pre-existing attach rules are unchanged', () => 
 
 /** Pinned literally, not imported: the wording is the contract under test. */
 const ANIMATED_REFUSAL =
-  "animated images can't be used as listing media — upload a still PNG, JPEG or WebP";
+  "animated images can't be used as listing media — upload a still PNG, JPEG or WebP, or an MP4 or WebM video for an animated cover";
 
 /** The `Image.metadata` createImage would write for its last call: metadata + the server-owned reading. */
 function writtenMetadata() {
@@ -749,5 +750,98 @@ describe('a block-uploaded animated image cannot be attached as a listing cover'
     const { metadata, attach } = await blockPersistThenAttachAsCover(await STILLS.webp());
     expect(metadata.storedAnimated).toBe(false);
     await expect(attach()).resolves.toMatchObject({ status: 'attached', coverId: 500 });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Cover VIDEOS: the accepted persists, and the persist→attach seam. The refusals are pinned in
+// listing-cover-video.test.ts. The site's video probe is passed in.
+// ---------------------------------------------------------------------------
+
+describe('a declared cover video is stored as a VIDEO row, every value measured server-side', () => {
+  const probeVideo = vi.fn();
+
+  async function persistVideo(
+    bytes: Buffer,
+    dims: { width: number; height: number; duration?: number }
+  ) {
+    putObject(KEY, bytes);
+    probeVideo.mockReset().mockResolvedValue(dims);
+    mockCreateImage.mockClear();
+    return persistListingAssetImage({
+      input: { url: KEY, name: 'cover.mp4', mimeType: 'video/mp4', width: 1, height: 1 },
+      userId: OWNER,
+      probeVideo,
+    } as never);
+  }
+
+  it('stores a short MP4 with its measured size, running time and reading', async () => {
+    const bytes = videoOfSize(mp4Head(), Math.round(3.5 * MiB));
+    await expect(
+      persistVideo(bytes, { width: 1280, height: 720, duration: 6.25 })
+    ).resolves.toEqual({
+      imageId: 777,
+    });
+    expect(probeVideo).toHaveBeenCalledWith(KEY);
+    const arg = mockCreateImage.mock.calls[0][0] as Record<string, unknown>;
+    expect(arg).toMatchObject({
+      url: KEY,
+      type: 'video',
+      width: 1280,
+      height: 720,
+      mimeType: 'video/mp4',
+      userId: OWNER,
+    });
+    expect(arg.metadata).toEqual({ size: 3670016, duration: 6.25 });
+    // Server-owned, through createImage's own argument: never `metadata`.
+    expect(arg.storedObjectReading).toEqual({ etag: etagOf(bytes), animated: true });
+  });
+
+  it('identifies a WebM from its bytes even when the client called it an MP4', async () => {
+    await persistVideo(videoOfSize(webmHead(), 2 * MiB), { width: 1600, height: 900, duration: 4 });
+    expect(mockCreateImage.mock.calls[0][0]).toMatchObject({
+      type: 'video',
+      mimeType: 'video/webm',
+    });
+  });
+
+  it('accepts one of exactly 8 MiB (the cap is not off by a unit)', async () => {
+    await expect(
+      persistVideo(videoOfSize(mp4Head(), 8 * MiB), { width: 1280, height: 720, duration: 3 })
+    ).resolves.toEqual({ imageId: 777 });
+  });
+
+  /**
+   * SEAM: the row the persist writes is the row the attach gate loads. The recorded reading
+   * (`storedAnimated: true`) is what keeps attach from measuring these bytes as an IMAGE — without
+   * it the attach-time probe would decode the MP4 with sharp, fail, and refuse the cover.
+   */
+  it('the persisted row attaches as the cover, without its bytes being decoded as an image', async () => {
+    await persistVideo(videoOfSize(mp4Head(), 3 * MiB), { width: 1280, height: 720, duration: 5 });
+    const arg = mockCreateImage.mock.calls[0][0] as Record<string, unknown>;
+    mockRead.appListing.findUnique.mockResolvedValue(LISTING);
+    mockRead.image.findUnique.mockResolvedValue({
+      id: 600,
+      userId: OWNER,
+      url: KEY,
+      type: arg.type,
+      width: arg.width,
+      height: arg.height,
+      mimeType: arg.mimeType,
+      metadata: writtenMetadata(),
+      ingestion: 'Scanned',
+      nsfwLevel: 1,
+    });
+    mockS3Send.mockClear();
+    await expect(
+      setListingCover({ listingId: 'apl_1', imageId: 600 }, owner)
+    ).resolves.toMatchObject({
+      status: 'attached',
+      coverId: 600,
+    });
+    // Only the entity-tag HEAD: no ranged GET, i.e. no attach-time decode of the video.
+    expect(
+      mockS3Send.mock.calls.filter(([command]) => command instanceof GetObjectCommand)
+    ).toHaveLength(0);
   });
 });

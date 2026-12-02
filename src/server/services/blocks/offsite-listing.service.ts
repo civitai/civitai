@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import type { VideoDimensions } from '~/server/services/video-dimensions';
 // Value import (not `import type`) — `Prisma.sql`/`Prisma.join` are runtime helpers
 // used by the raw `DISTINCT ON` in `listMySubmissions`. The namespace still supplies
 // every `Prisma.*` TYPE this module references.
@@ -4327,14 +4328,16 @@ const measureListingAssetUpload = async (key: string) => {
 export async function persistListingAssetImage(opts: {
   input: PersistListingAssetImageInput;
   userId: number;
+  /** Passed to the cover-video path (`persistListingCoverVideo`); callers pass nothing. */
+  probeVideo?: (key: string) => Promise<VideoDimensions | null>;
 }): Promise<{ imageId: number }> {
-  const { input, userId } = opts;
+  const { input, userId, probeVideo } = opts;
   // A declared video takes the cover-video path, which re-identifies the container from the
   // stored bytes; anything else is decoded as an image below. The declaration only routes.
   const { declaresVideo, persistListingCoverVideo } = await import(
     '~/server/services/blocks/listing-cover-video.service'
   );
-  if (declaresVideo(input)) return persistListingCoverVideo({ input, userId });
+  if (declaresVideo(input)) return persistListingCoverVideo({ input, userId, probeVideo });
   const measured = await measureListingAssetUpload(input.url);
   const { createImage } = await import('~/server/services/image.service');
   const image = await createImage({

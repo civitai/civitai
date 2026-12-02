@@ -3,7 +3,7 @@ import { useState } from 'react';
 import type { CSSProperties, FocusEvent } from 'react';
 import { EdgeVideo } from '~/components/EdgeMedia/EdgeVideo';
 import { coverMotionAllowed, showsCoverVideo } from '~/components/Apps/listingCoverMotion';
-import { useBrowsingSettings } from '~/providers/BrowserSettingsProvider';
+import { useAutoplayGifs } from '~/providers/BrowserSettingsProvider';
 
 /**
  * May a listing's VIDEO cover move for this viewer?
@@ -17,7 +17,7 @@ import { useBrowsingSettings } from '~/providers/BrowserSettingsProvider';
  * render never starts a video it would then have to stop.
  */
 export function useListingCoverMotion(): boolean {
-  const autoplayGifs = useBrowsingSettings((x) => x.autoplayGifs);
+  const autoplayGifs = useAutoplayGifs();
   const reducedMotion = useReducedMotion(true);
   return coverMotionAllowed({ autoplayGifs, reducedMotion });
 }

@@ -7,7 +7,7 @@ import {
   listingCoverVideoReason,
   MAX_LISTING_COVER_VIDEO_SIZE_BYTES,
 } from '~/server/schema/blocks/app-listing.schema';
-import { storedObjectEtagMetadata } from '~/server/services/blocks/stored-object-integrity';
+import type { VideoDimensions } from '~/server/services/video-dimensions';
 import { sniffImageFormat } from '~/shared/utils/image-magic-bytes';
 
 /**
@@ -52,6 +52,8 @@ export function declaresVideo(input: Pick<PersistListingAssetImageInput, 'mimeTy
 export async function persistListingCoverVideo(opts: {
   input: PersistListingAssetImageInput;
   userId: number;
+  /** The site's video probe. A parameter so a test can answer for it; callers pass nothing. */
+  probeVideo?: (key: string) => Promise<VideoDimensions | null>;
 }): Promise<{ imageId: number }> {
   const { input, userId } = opts;
   const { readStoredObjectPrefix, StoredImageProbeError } = await import(
@@ -90,8 +92,9 @@ export async function persistListingCoverVideo(opts: {
   if (!format) throw new TRPCError({ code: 'BAD_REQUEST', message: UNREADABLE });
   const mimeType = VIDEO_FORMAT_TO_MIME[format];
 
-  const { probeVideoDimensions } = await import('~/server/services/video-dimensions');
-  const dims = await probeVideoDimensions(input.url);
+  const probeVideo =
+    opts.probeVideo ?? (await import('~/server/services/video-dimensions')).probeVideoDimensions;
+  const dims = await probeVideo(input.url);
   if (!dims) {
     throw new TRPCError({
       code: 'BAD_REQUEST',
@@ -117,11 +120,11 @@ export async function persistListingCoverVideo(opts: {
     width: dims.width,
     height: dims.height,
     mimeType,
-    metadata: {
-      size: prefix.sizeBytes,
-      duration: dims.duration,
-      ...storedObjectEtagMetadata(prefix.etag),
-    },
+    metadata: { size: prefix.sizeBytes, duration: dims.duration },
+    // The stored object's reading (server-owned keys, written only through this argument):
+    // its entity tag, and `animated: true` — a cover video is motion by design. The recorded
+    // reading is what keeps the attach gate from measuring these bytes as an IMAGE.
+    storedObjectReading: { etag: prefix.etag, animated: true },
     userId,
   });
   return { imageId: image.id };
