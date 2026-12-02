@@ -20,8 +20,9 @@ vi.mock('$lib/server/db', () => ({ db: {}, dbRead: {} }));
 const guard = vi.hoisted(() => vi.fn());
 vi.mock('$lib/server/vote-limits/runtime', () => ({ voteGate: { guard }, pauseFor: vi.fn() }));
 vi.mock('$lib/server/image-url', () => ({ imageUrl: (key: string) => key }));
+const liveLimits = vi.hoisted(() => Promise.resolve([{ windowSeconds: 60, max: 2 }]));
 vi.mock('$lib/server/queue/runtime', () => ({
-  queueDeps: { now: () => new Date('2026-12-15T12:00:00Z') },
+  queueDeps: { now: () => new Date('2026-12-15T12:00:00Z'), voteLimits: liveLimits },
 }));
 vi.mock('$lib/server/daily/daily.service', () => ({}));
 vi.mock('$lib/server/smites/runtime', () => ({ feedSecret: feedSecretMock, resetDeps: {} }));
@@ -420,6 +421,8 @@ describe('a judgment on an item that settled before it arrived', () => {
       itemId: 501,
       answer: '4',
       now: expect.any(Date),
+      isModerator: undefined,
+      voteLimits: liveLimits,
     });
   });
 

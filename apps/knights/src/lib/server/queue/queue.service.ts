@@ -15,7 +15,7 @@ import { mirrorXp, type XpDelta, type XpMirror } from '../progression/legacy-exp
 import { settleAndMirror, settleItemVotes } from '../progression/progression';
 import { ESCALATED_FROM_LEVEL_META_KEY, postShownToKnights } from '@civitai/db/knights';
 import { servableImage, servableImageContent } from '../image-gate';
-import { voteLockUntil, type VoteLimit } from './vote-rate';
+import { voteLockUntil, type VoteLimits } from './vote-rate';
 import { votePartitionName } from './vote-partition';
 import { RANKS, rankIndex, type Rank } from '../ranks';
 import { heldSql } from '../conversion/held';
@@ -75,7 +75,7 @@ export type QueueDeps = {
   /** Keeps the original game's exp counter in step; called after the Postgres commit, a failure is only logged. */
   mirrorXp?: XpMirror;
   /** Pacing for non-moderators; absent means unpaced. */
-  voteLimits?: readonly VoteLimit[];
+  voteLimits?: VoteLimits;
   /** Whether the in-game inquisitor queue is on (`inquisitorQueue`); absent means off, so no review opens. */
   inquisitorQueue?: () => boolean | Promise<boolean>;
 };
@@ -668,9 +668,11 @@ export async function pacingGate(
   now: Date,
   deps: Pick<QueueDeps, 'voteLimits'>
 ): Promise<Date | null> {
-  if (!deps.voteLimits || input.isModerator) return null;
+  const pending = deps.voteLimits;
+  if (!pending || input.isModerator) return null;
+  const limits = await pending;
   await lockPlayerVoting(trx, input.userId);
-  return voteLockUntil(trx, input.userId, now, deps.voteLimits);
+  return voteLockUntil(trx, input.userId, now, limits);
 }
 
 export async function castVote(
