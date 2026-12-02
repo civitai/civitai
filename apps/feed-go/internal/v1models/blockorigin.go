@@ -359,7 +359,7 @@ func normalizeOriginWhy(raw string, hosts bool) (string, originParse, string) {
 	}
 	lower := strings.ToLower(s)
 	m := originRe.FindStringSubmatch(lower)
-	if m == nil && hosts && false { // STUB (red-first commit)
+	if m == nil && hosts {
 		if originBadPortRe.MatchString(lower) {
 			// The port state meets a code point that is neither a digit nor the path's start: failure.
 			return "", originInvalid, ""

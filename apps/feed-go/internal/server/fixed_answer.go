@@ -248,7 +248,7 @@ func (s *Server) v1Method(r *http.Request, endpoint string) (*http.Request, erro
 	// answer first (a 400 for JSON it cannot parse or a charset it cannot decode, a 413 past its size
 	// limit), so only a request it cannot refuse is decided here (bodyless).
 	images := endpoint == EndpointV1Images
-	other := (images && s.V1ImagesServeOtherMethods) || (false && endpoint == EndpointV1ModelsID && s.V1ModelsIDServeOtherMethods) // STUB (red-first commit)
+	other := (images && s.V1ImagesServeOtherMethods) || (endpoint == EndpointV1ModelsID && s.V1ModelsIDServeOtherMethods)
 	if !on || !bodyless(r) {
 		if on && other && images {
 			// FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS: a body Next's parser reads before the handler.
