@@ -222,7 +222,6 @@ const getActiveBuzzShares = (typeDistribution: BuzzTypeDistribution) =>
     number
   ][];
 
-// The colours at the two ends of the distribution gradient: the first and last account type.
 export const getBuzzDistributionEdgeColors = (typeDistribution?: BuzzTypeDistribution) => {
   const shares = typeDistribution ? getActiveBuzzShares(typeDistribution) : [];
   if (shares.length === 0) return undefined;
