@@ -82,9 +82,10 @@ var (
 )
 
 // goldenMinSigned is, per directory, how many fixtures at least must get a signature (the counts on
-// the day this test was written: a fixture removed by mistake shows up here).
+// the day this test was written: a fixture removed by mistake shows up here). v1-models lost the three
+// origin-cache fixtures and their header case on purpose (the cache is removed; DESIGN.md §20.7).
 var goldenMinSigned = map[string]int{
-	"as-posts": 35, "infinite": 150, "model-getall": 70, "v1-models": 13, "v1-models-headers": 5,
+	"as-posts": 35, "infinite": 150, "model-getall": 70, "v1-models": 10, "v1-models-headers": 4,
 }
 
 var sigRE = regexp.MustCompile(`^[0-9a-f]{16}$`)
