@@ -48,6 +48,18 @@ beforeAll(async () => {
       "updatedAt" timestamp
     );
     ${WITHHELD_TABLES_SQL}
+    -- What a Knights consensus write reads for its lift guard and writes for its log.
+    ALTER TABLE "Image" ADD COLUMN "modelRestricted" boolean NOT NULL DEFAULT false,
+      ADD COLUMN poi boolean NOT NULL DEFAULT false, ADD COLUMN "tosViolation" boolean NOT NULL DEFAULT false;
+    ALTER TABLE "User" ADD COLUMN "deletedAt" timestamp;
+    ALTER TABLE "Model" ADD COLUMN status text, ADD COLUMN "deletedAt" timestamp;
+    ALTER TABLE "ModelVersion" ADD COLUMN status text;
+    CREATE TABLE "KnightsQueueItem" (id int PRIMARY KEY, "imageId" int, status text, "minRank" text,
+      "resolvedValue" text, reason text,
+        "questionKey" text NOT NULL DEFAULT 'knights.image.nsfwLevel');
+    CREATE TABLE "KnightsVote" ("itemId" int, stage text, answer text, weight float, "blockReason" text);
+    CREATE TABLE "ModActivity" (id serial PRIMARY KEY, "userId" int, activity text, "entityType" text,
+      "entityId" int, details jsonb);
     INSERT INTO "Image" (id, url, "needsReview", "userId") VALUES (${WITHHELD}, 'key-a', 'csam', ${OWNER});
     INSERT INTO "Image" (id, url, "userId") VALUES (${SIBLING}, 'key-b', ${OWNER});
     INSERT INTO "Image" (id, url, ingestion, "blockedFor", "userId") VALUES (104, 'key-b', 'Blocked', 'CSAM', 8);
