@@ -14,6 +14,12 @@ export default defineModeratorEndpoint('image.setNsfwLevel', {
     'The deprecated `research_ratings` insert the original Retool query did is deliberately not carried over — Knights of New Order replaced that data source.',
   ],
   rateLimit: { max: 30, windowSeconds: 60 },
+  // Knights writes an agreed Inquisitor rating as the moderator, one image per token.
+  exchange: {
+    path: '/api/mod/image/set-nsfw-level',
+    clientId: 'knights',
+    oneItem: (input) => input.items.length === 1,
+  },
   input: z.object({
     items: z
       .array(z.object({ imageId, nsfwLevel }))

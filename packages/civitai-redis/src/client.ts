@@ -3004,6 +3004,9 @@ export const REDIS_SYS_KEYS = {
   },
   RETOOL_ENDPOINT: {
     RATE_LIMIT: 'retool-endpoint:rate-limit',
+    // `moderator-endpoint:exchange-jti:${jti}` → set once when an exchanged token is used; a replay
+    // finds it. Outlives every such token (they live at most 60 s).
+    EXCHANGE_JTI: 'moderator-endpoint:exchange-jti',
   },
   HEADLESS_POST: {
     IDEMPOTENCY: 'headless-post:idempotency',
