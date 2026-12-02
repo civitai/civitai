@@ -92,7 +92,7 @@ function UserShopPage() {
   return (
     <div className="mt-4 w-full pb-12">
       <Stack gap="xl">
-        <div className={constrained}>
+        <div className={constrained} data-profile-panel>
           <Stack gap="xl">
             <ShopHeader
               displayName={displayName}
@@ -124,13 +124,13 @@ function UserShopPage() {
         </div>
 
         {isLoading || servicesLoading ? (
-          <div className={constrained}>
+          <div className={constrained} data-profile-panel>
             <Center py="xl">
               <Loader />
             </Center>
           </div>
         ) : !shop || isEmpty ? (
-          <div className={constrained}>
+          <div className={constrained} data-profile-panel>
             <EmptyShopState isOwner={isOwner} displayName={displayName} baseUrl={baseUrl} />
           </div>
         ) : (

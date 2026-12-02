@@ -1874,6 +1874,7 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
     tokenKind,
     appBlockId: block.id,
     blockId: block.blockId,
+    manifest: block.manifest,
   });
 
   // A6: surface the consent signal alongside the token. The token carries only

@@ -3,6 +3,7 @@ package v1models
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"time"
 
@@ -325,13 +326,14 @@ func (d *Deps) lookupTagNames(ctx context.Context, ids []int, into map[int]any) 
 	return nil
 }
 
-// paidAccessGates is getModelPaidAccessGates: the models with a live gate.
-func (d *Deps) paidAccessGates(ctx context.Context, modelIDs []int) (map[int]bool, error) {
-	out := map[int]bool{}
+// paidAccessGates is getModelPaidAccessGates: the models with a live gate, each with its gated
+// versions (`versionIds`, which Hide Paid drops from the card).
+func (d *Deps) paidAccessGates(ctx context.Context, modelIDs []int) (map[int][]int, error) {
+	out := map[int][]int{}
 	if len(modelIDs) == 0 {
 		return out, nil
 	}
-	rows, err := queryRows(ctx, d.DB, `SELECT mv."modelId", MAX(pa."endsAt") AS deadline
+	rows, err := queryRows(ctx, d.DB, `SELECT mv."modelId", MAX(pa."endsAt") AS deadline, array_agg(pa."entityId") AS "versionIds"
     FROM "PaidAccess" pa
     JOIN "ModelVersion" mv ON mv.id = pa."entityId"
     WHERE pa."entityType" = 'ModelVersion'
@@ -343,9 +345,23 @@ func (d *Deps) paidAccessGates(ctx context.Context, modelIDs []int) (map[int]boo
 		return nil, err
 	}
 	for _, r := range rows {
-		if id, ok := intOf(r["modelId"]); ok {
-			out[id] = true
+		id, ok := intOf(r["modelId"])
+		if !ok {
+			continue
 		}
+		list, ok := r["versionIds"].([]any)
+		if !ok {
+			return nil, fmt.Errorf("v1models: paid access gate of model %d without versionIds (%T)", id, r["versionIds"])
+		}
+		versions := make([]int, 0, len(list))
+		for _, v := range list {
+			n, ok := intOf(v)
+			if !ok {
+				return nil, fmt.Errorf("v1models: paid access gate of model %d holds a version id %T", id, v)
+			}
+			versions = append(versions, n)
+		}
+		out[id] = versions
 	}
 	return out, nil
 }
