@@ -49,7 +49,10 @@
   flex: 0 1 auto;
   min-width: 0;
   height: 22px;
+  // clip, not just hidden: hidden is a scroll container, so focusing a reaction cut off by the edge
+  // scrolls the bar, and it stays scrolled.
   overflow: hidden;
+  overflow: clip;
   justify-content: flex-start !important; // beats the bar's justify-center utility
 
   & > * {

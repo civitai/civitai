@@ -241,6 +241,18 @@ export const samplersToSchedulers = {
 
 export const generationSamplers = Object.keys(samplersToSchedulers) as Sampler[];
 
+/** stable-diffusion.cpp sampler names the ZImage and Flux.2 Klein forms send as-is. */
+export const sdCppSampleMethods = [
+  'euler',
+  'heun',
+  'dpm++2s_a',
+  'dpm++2m',
+  'dpm++2mv2',
+  'ipndm',
+  'ipndm_v',
+  'lcm',
+] as const satisfies SdCppSampleMethod[];
+
 // !important - undefined maps to the same values as 'DPM++ 2M Karras'
 export const samplersToComfySamplers: Record<
   Sampler | 'undefined',

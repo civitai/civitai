@@ -148,7 +148,6 @@ function ProjectWorkspace() {
     | 'Flux2'
     | 'Seedream'
     | 'SeedreamLite'
-    | 'OpenAI'
     | 'OpenAI2'
     | 'OpenAI25Flare'
     | 'OpenAI25Sunburst'

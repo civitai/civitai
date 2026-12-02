@@ -467,3 +467,18 @@ export const appListingAuthoringContextSchema = z.object({
   appListingId: z.string().min(1).max(64),
 });
 export type AppListingAuthoringContextInput = z.infer<typeof appListingAuthoringContextSchema>;
+
+/** Make an on-site app's source repo public (linked as its listing's Source) or private again. */
+export const setAppSourcePublicSchema = z.object({
+  appListingId: z.string().min(1).max(64),
+  public: z.boolean(),
+  /** A moderator's reason for taking the source down (unpublishing an app not theirs). */
+  reason: z.string().max(500).optional(),
+});
+export type SetAppSourcePublicInput = z.infer<typeof setAppSourcePublicSchema>;
+
+/** An app's published source view: the tree, and one file with `path`. */
+export const getPublishedSourceSchema = z.object({
+  slug: z.string().min(1).max(64),
+  path: z.string().min(1).max(1024).optional(),
+});

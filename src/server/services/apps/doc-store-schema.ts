@@ -27,7 +27,8 @@ import {
 export type Failure = { pointer: string; keyword: string; reason: string };
 type Check = (value: unknown, pointer: string) => Failure | null;
 
-const isObject = (v: unknown): v is Record<string, unknown> =>
+/** A plain JSON object: not null, not an array. */
+export const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
 function typeName(v: unknown): string {

@@ -12,6 +12,8 @@ export * from './sdk-floor';
 export * from './models';
 export * from './cover';
 export * from './app-feedback';
+export * from './listing-fixes';
+export * from './source-publish';
 export * from './sandbox-tools';
 export * from './docs';
 export * from './source-save';
