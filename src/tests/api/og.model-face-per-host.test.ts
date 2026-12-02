@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NextApiRequest, NextApiResponse } from 'next';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { envMock } from '~/__tests__/mocks/env.mock';
 import type * as LagHelpers from '~/server/db/db-lag-helpers';
 
 // As in production: civitai.red is both the blue and the red domain.
@@ -32,6 +33,8 @@ vi.mock('~/server/db/db-lag-helpers', async (importOriginal) => ({
   getDbWithoutLag: vi.fn(async () => ({ model: { findFirst } })),
 }));
 
+// Only civitai.com has a Cloudflare zone here, as when CF_ZONE_IDS omits a served host.
+envMock.set({ CF_ZONE_ID: 'zone', CF_ZONE_IDS: '' });
 const { default: handler } = await import('~/pages/api/og');
 
 const RED_TITLE = 'Red title';
@@ -65,12 +68,17 @@ const matureRemoved = {
 };
 const matureNoComText = { ...matureNoCover, sfwName: null, sfwDescription: null };
 
+let cacheControl: string | undefined;
 const card = async (model: object, host?: string) => {
   findFirst.mockResolvedValue(model);
   drawn.length = 0;
+  cacheControl = undefined;
   const res = {
     status: vi.fn(() => res),
-    setHeader: vi.fn(() => res),
+    setHeader: vi.fn((name: string, value: string) => {
+      if (name.toLowerCase() === 'cache-control') cacheControl = value;
+      return res;
+    }),
     send: vi.fn(() => res),
     json: vi.fn(() => res),
     end: vi.fn(() => res),
@@ -130,4 +138,18 @@ describe('/api/og?type=model face by host', () => {
       expect((await card(base, host)).title).toBe(COM_TITLE);
     }
   );
+});
+
+// A takedown purges a card only where Cloudflare has a zone for the host; anywhere else the card
+// must expire on its own rather than sit at the edge for a week.
+describe('/api/og?type=model edge cache by host', () => {
+  it('is long on civitai.com, whose zone a takedown purges', async () => {
+    await card(matureListed, 'civitai.com');
+    expect(cacheControl).toContain('s-maxage=604800');
+  });
+
+  it.each(['civitai.red', undefined])('is short on %s, with no zone to purge', async (host) => {
+    await card(matureListed, host);
+    expect(cacheControl).toBe('public, max-age=300, s-maxage=300');
+  });
 });

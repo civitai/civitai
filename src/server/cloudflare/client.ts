@@ -57,6 +57,11 @@ function tagPurgeTargets(paths: string[], hosts: string[], zones: Map<string, st
 }
 
 const zoneIds = parseZoneIds(env.CF_ZONE_IDS, env.CF_ZONE_ID);
+/** Whether a purge can reach this host's edge cache: false when no zone is configured for it. */
+export function hasPurgeZone(host: string | undefined) {
+  return !!host && zoneIds.has(host.toLowerCase());
+}
+
 const servedHosts = () => new Set(getAllServerHosts().map((host) => host.toLowerCase()));
 const hostOf = (url: string) => {
   try {

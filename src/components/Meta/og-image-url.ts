@@ -25,7 +25,6 @@ export function modelOgEndpoint(model: {
   id: number;
   modelVersions: { id: number; status: ModelStatus }[];
   updatedAt?: Date | string | null;
-  /** Required so the image purge builds the same URL the page emits. */
   nsfw: boolean;
 }) {
   const version = model.modelVersions.find((v) => v.status === ModelStatus.Published);

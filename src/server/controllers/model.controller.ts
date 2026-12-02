@@ -524,7 +524,7 @@ export const getModelHandler = async ({
 
       return {
         ...version,
-        // A .com face has no per-version description; the .red one is not shown in its place.
+        // Only the stored .red pair shows version notes; a .com face or a neutral name must not carry them.
         description: servedFace === 'own' ? version.description : null,
         licensingFee,
         metrics: undefined,

@@ -32,6 +32,7 @@ import { MediaType } from '~/shared/utils/prisma/enums';
 import { abbreviateNumber } from '~/utils/number-helpers';
 import { getDisplayName, removeTags } from '~/utils/string-helpers';
 import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
+import { hasPurgeZone } from '~/server/cloudflare/client';
 import { modelFaceSite, neutralModelName, servedModelFace } from '~/shared/utils/model-sfw-face';
 import { removeSpoilers } from '~/utils/html-sanitize-helpers';
 import { buildOgCoverEdgeUrl, fetchImageAsDataUri } from '~/server/utils/og-image-helpers';
@@ -1289,7 +1290,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     const buffer = Buffer.from(await imageResponse.arrayBuffer());
 
     res.setHeader('Content-Type', 'image/png');
-    if (data && !coverFetchFailed && REVOCABLE_TYPES.has(type)) {
+    // A takedown purges a card only on hosts with a Cloudflare zone; elsewhere it must expire.
+    const purgeable = hasPurgeZone(req.headers.host);
+    if (data && !coverFetchFailed && (REVOCABLE_TYPES.has(type) || !purgeable)) {
       // A hub's sharing can be switched back off, and the share dialog tells the
       // owner every link they handed out stops working. The long branch below would
       // keep serving that hub's name, description and owner from the CDN edge for a
