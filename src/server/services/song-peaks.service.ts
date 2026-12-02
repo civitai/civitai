@@ -1,11 +1,10 @@
 import { getWorkflow } from '@civitai/orchestration-client';
 import type { WorkflowTemplate } from '@civitai/orchestration-client';
-import { prefixCacheKey } from '@civitai/redis';
 import { randomUUID } from 'crypto';
 import { getEdgeUrl } from '~/client-utils/edge-url';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
-import { redis } from '~/server/redis/client';
+import { redis, REDIS_KEYS, type RedisKeyTemplateCache } from '~/server/redis/client';
 import type { MeasuredPeaks } from '~/server/services/audio-scan/song-peaks';
 import {
   buildAudioPeaksStep,
@@ -27,11 +26,15 @@ const WAIT_SECONDS = 5;
 const SUBMIT_TIMEOUT_MS = 15_000;
 // A measurement still running is read again by later requests for this long.
 const RUNNING_TTL_SECONDS = 10 * 60;
-// A song that could not be measured is not tried again for this long.
+// A song the orchestrator could not measure is not tried again for this long; after an error
+// (an outage, a timeout), only for the shorter time.
 const FAILED_TTL_SECONDS = 60 * 60;
+const ERROR_TTL_SECONDS = 5 * 60;
 
-const runningKey = (id: number) => prefixCacheKey(`song-peaks:running:${id}`);
-const failedKey = (id: number) => prefixCacheKey(`song-peaks:failed:${id}`);
+const runningKey = (id: number) =>
+  `${REDIS_KEYS.CACHES.SONG_PEAKS_RUNNING}:${id}` as RedisKeyTemplateCache;
+const failedKey = (id: number) =>
+  `${REDIS_KEYS.CACHES.SONG_PEAKS_FAILED}:${id}` as RedisKeyTemplateCache;
 
 type SongPeaksViewer = Parameters<typeof getVisibleSongIds>[0]['viewer'];
 
@@ -104,7 +107,7 @@ async function measureSongPeaks(imageId: number, url: string) {
 /** Stores the outcome where the next request finds it, and returns the peaks to draw now. */
 async function settle(
   imageId: number,
-  outcome: { workflowId?: string; measured: MeasuredPeaks } | Error
+  outcome: { workflowId?: string | null; measured: MeasuredPeaks } | Error
 ): Promise<number[]> {
   try {
     if (outcome instanceof Error) throw outcome;
@@ -119,7 +122,7 @@ async function settle(
       return measured.peaks;
     }
     if (measured.state === 'running' && workflowId) {
-      await redis.set(runningKey(imageId) as never, workflowId, { EX: RUNNING_TTL_SECONDS });
+      await redis.set(runningKey(imageId), workflowId, { EX: RUNNING_TTL_SECONDS });
       return [];
     }
     logToAxiom({
@@ -129,12 +132,17 @@ async function settle(
       imageId,
       workflowId,
     });
+    await holdOff(imageId, FAILED_TTL_SECONDS);
   } catch (error) {
     logToAxiom({ type: 'error', name: LOG_NAME, imageId, error: safeError(error) });
+    await holdOff(imageId, ERROR_TTL_SECONDS);
   }
+  return [];
+}
+
+async function holdOff(imageId: number, seconds: number) {
   await Promise.all([
-    redis.set(failedKey(imageId) as never, '1', { EX: FAILED_TTL_SECONDS }),
+    redis.set(failedKey(imageId), '1', { EX: seconds }),
     redis.del(runningKey(imageId)),
   ]).catch(() => undefined);
-  return [];
 }

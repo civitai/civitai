@@ -65,6 +65,13 @@ describe('nextSongPeaksStep', () => {
     expect(ask({ visible: false, song: song([1, 2, 3]) })).toEqual({ action: 'return', peaks: [] });
   });
 
+  it('answers with the stored peaks even while a failure is remembered', () => {
+    expect(ask({ failed: true, song: song([1, 2, 3]) })).toEqual({
+      action: 'return',
+      peaks: [1, 2, 3],
+    });
+  });
+
   it('reads the measurement already running instead of starting another', () => {
     expect(ask({ runningWorkflowId: 'wf-1' })).toEqual({ action: 'read', workflowId: 'wf-1' });
   });

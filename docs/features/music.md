@@ -201,7 +201,7 @@ the flag on, so no playlist row exists before every reader can decode the value.
 - **Waveform peaks** (`useSongPeaks`): read from `Track.peaks` (`image.getSongPeaks`). A song with
   none is measured by the orchestrator's `audioPeaks` step the first time a viewer asks (one viewer
   at a time per song), and the peaks are stored. A measurement still running is read by later
-  requests rather than started again, and one that fails is not retried for an hour. Until a song has
+  requests rather than started again, and one that fails is not retried for a while (`FAILED_TTL_SECONDS`). Until a song has
   peaks, the browser downloads and decodes the audio, as the player bar does only after a second of
   listening.
 - **Generation data** (the (i) popover and the detail view, `SongMeta`): the style prompt, the model

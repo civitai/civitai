@@ -132,6 +132,22 @@ describe('stored waveform peaks', () => {
     expect(fetches.requests).toHaveLength(0);
   });
 
+  test("draws the new song's peaks when the old song's stored read lands late", async () => {
+    let finishOld: (levels: number[]) => void = () => undefined;
+    const oldRead = new Promise<number[]>((resolve) => (finishOld = resolve));
+    const { rerender, getByText } = await renderWithProviders(
+      <Waveform src={source('a')} enabled={false} loadStored={() => oldRead} />
+    );
+    await rerender(
+      <Waveform src={source('b')} enabled={false} loadStored={async () => new Array(10).fill(5)} />
+    );
+    await expect.element(getByText('peaks 1,1,1,1,1,1,1,1,1,1')).toBeInTheDocument();
+
+    finishOld(stored);
+    await wait(100);
+    await expect.element(getByText('peaks 1,1,1,1,1,1,1,1,1,1')).toBeInTheDocument();
+  });
+
   test('decodes the audio when the stored read fails', async () => {
     await renderWithProviders(
       <Waveform src={source('a')} loadStored={() => Promise.reject(new Error('offline'))} />
