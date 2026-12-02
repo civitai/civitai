@@ -9,12 +9,12 @@ import {
 import clsx from 'clsx';
 import { useRef } from 'react';
 import { useEdgeUrl } from '~/client-utils/cf-images-utils';
-import { useAudioPeaks } from '~/components/Audio/useAudioPeaks';
 import { Menu, Tooltip } from '~/components/MantineOverlays';
 import { ACCENT_FILL } from '~/components/MusicPlayer/music-accent';
 import { seekMusicPlayer } from '~/components/MusicPlayer/MusicPlayerAudio';
 import { accentAt, dimmed, SongArt } from '~/components/MusicPlayer/MusicPlayerParts';
-import { SONG_WAVEFORM_PEAKS, SongWaveform } from '~/components/MusicPlayer/SongWaveform';
+import { SongWaveform } from '~/components/MusicPlayer/SongWaveform';
+import { useSongPeaks } from '~/components/MusicPlayer/useSongPeaks';
 import { RoutedDialogLink } from '~/components/Dialog/RoutedDialogLink';
 import { useSongListPlays } from '~/components/Music/useSongPlays';
 import { useMusicPlayerCovers } from '~/components/MusicPlayer/useMusicPlayerCover';
@@ -208,7 +208,7 @@ function PostSongWaveform({
 }) {
   const sliderRef = useRef<HTMLDivElement>(null);
   const { url } = useEdgeUrl(song.url, { type: 'audio' });
-  const peaks = useAudioPeaks(url, SONG_WAVEFORM_PEAKS, sliderRef);
+  const peaks = useSongPeaks(song.id, url, sliderRef);
   const currentTime = useMusicPlayheadStore((s) => (isCurrent ? s.currentTime : 0));
   const progress = playbackProgress(currentTime, durationSec);
 

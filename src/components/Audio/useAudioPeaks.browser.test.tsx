@@ -22,12 +22,20 @@ function stallingFetch() {
   return { requests, restore: () => spy.mockRestore() };
 }
 
-function Waveform({ src, enabled }: { src: string; enabled?: boolean }) {
+function Waveform({
+  src,
+  enabled,
+  loadStored,
+}: {
+  src: string;
+  enabled?: boolean;
+  loadStored?: () => Promise<number[]>;
+}) {
   const ref = useRef<HTMLDivElement>(null);
-  const peaks = useAudioPeaks(src, 10, ref, enabled === undefined ? undefined : { enabled });
+  const peaks = useAudioPeaks(src, 10, ref, { enabled, loadStored });
   return (
     <div ref={ref} style={{ width: 100, height: 20 }}>
-      {peaks ? 'peaks' : 'no peaks'}
+      {peaks ? `peaks ${peaks.join(',')}` : 'no peaks'}
     </div>
   );
 }
@@ -84,5 +92,37 @@ describe('decoding waveform peaks', () => {
 
     await renderWithProviders(<Waveform src={source('a')} />);
     await expect.poll(() => fetches.requests).toHaveLength(2);
+  });
+});
+
+describe('stored waveform peaks', () => {
+  const stored = [0, 51, 102, 204, 102, 51, 0, 0, 0, 0];
+
+  test('draws the stored peaks, scaled to the loudest, without downloading the audio', async () => {
+    const screen = await renderWithProviders(
+      <Waveform src={source('a')} enabled={false} loadStored={async () => stored} />
+    );
+    await expect
+      .element(screen.getByText('peaks 0,0.25,0.5,1,0.5,0.25,0,0,0,0'))
+      .toBeInTheDocument();
+    expect(fetches.requests).toHaveLength(0);
+  });
+
+  test('decodes the audio once enabled when the song has none stored', async () => {
+    const { rerender } = await renderWithProviders(
+      <Waveform src={source('a')} enabled={false} loadStored={async () => []} />
+    );
+    await wait(200);
+    expect(fetches.requests).toHaveLength(0);
+
+    await rerender(<Waveform src={source('a')} enabled loadStored={async () => []} />);
+    await expect.poll(() => fetches.requests.map((r) => r.url)).toEqual([source('a')]);
+  });
+
+  test('decodes the audio when the stored read fails', async () => {
+    await renderWithProviders(
+      <Waveform src={source('a')} loadStored={() => Promise.reject(new Error('offline'))} />
+    );
+    await expect.poll(() => fetches.requests.map((r) => r.url)).toEqual([source('a')]);
   });
 });
