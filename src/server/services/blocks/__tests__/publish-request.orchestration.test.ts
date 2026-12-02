@@ -24,6 +24,11 @@ import JSZip from 'jszip';
 
 import { NsfwLevel } from '~/server/common/enums';
 import type * as AppDeveloperTermsService from '~/server/services/blocks/app-developer-terms.service';
+import { VERIFIED_REVIEW_BUILD } from './review-build-gate.fixture';
+import {
+  MODERATOR_HIDDEN_PENDING_WHERE,
+  MODERATOR_VISIBLE_PENDING_WHERE,
+} from '~/shared/constants/app-review-build-gate';
 // Publish paths here run as a developer who accepted the App Developer Terms; a test that needs the
 // refusal overrides the stub.
 vi.mock('~/server/services/blocks/app-developer-terms.service', async (importOriginal) => ({
@@ -1784,7 +1789,33 @@ describe('listPendingRequests', () => {
     // findMany should have been called with orderBy submittedAt asc.
     const arg = mockDbRead.appBlockPublishRequest.findMany.mock.calls[0][0];
     expect(arg.orderBy).toEqual({ submittedAt: 'asc' });
-    expect(arg.where).toEqual({ status: 'pending' });
+    // Pending, AND what the build gate lets moderators see (its own suite pins which rows).
+    expect(arg.where).toEqual({ status: 'pending', ...MODERATOR_VISIBLE_PENDING_WHERE });
+  });
+
+  it("the 'unverified' view lists what the build gate keeps out of the queue", async () => {
+    const { listPendingRequests } = await import('../publish-request.service');
+    mockDbRead.appBlockPublishRequest.findMany.mockResolvedValue([]);
+    await listPendingRequests({ view: 'unverified' });
+    const arg = mockDbRead.appBlockPublishRequest.findMany.mock.calls[0][0];
+    expect(arg.where).toEqual({ status: 'pending', ...MODERATOR_HIDDEN_PENDING_WHERE });
+  });
+
+  it('each row carries its build gate, from the stored preview columns', async () => {
+    const { listPendingRequests } = await import('../publish-request.service');
+    mockDbRead.appBlockPublishRequest.findMany.mockResolvedValue([
+      row({ id: 'pubreq_live', deployState: 'preview-live', deployDetail: null }),
+      row({ id: 'pubreq_none', deployState: null, deployDetail: null }),
+      row({ id: 'pubreq_old', deployState: 'preview-failed', deployDetail: '{}' }),
+    ]);
+    const result = await listPendingRequests({});
+    expect(result.items.map((r: { id: string; buildGate: string }) => [r.id, r.buildGate])).toEqual(
+      [
+        ['pubreq_live', 'verified'],
+        ['pubreq_none', 'awaiting-build'],
+        ['pubreq_old', 'needs-attention'],
+      ]
+    );
   });
 
   it('paginates using cursor', async () => {
@@ -2096,6 +2127,8 @@ describe('approveRequest', () => {
       bundleKey: 'bundles/sha.zip',
       submittedByUserId: 42,
       appBlockId: null,
+      // The build gate: its review build passed (approveRequest refuses otherwise).
+      ...VERIFIED_REVIEW_BUILD,
       ...over,
     };
   }
@@ -3638,7 +3671,8 @@ describe('approveRequest', () => {
     const approveFixture = async () => {
       // The replica row carries nothing: the gate must read the primary.
       mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(
-        pendingRequest({ deployState: null, deployDetail: null })
+        // A verified build, no preview: the boot check's own gate is what these cases exercise.
+        pendingRequest({ deployState: null })
       );
       mockDbRead.appBlock.findFirst.mockResolvedValue(null);
       mockBundleBuffer.current = await makeValidBundle();
@@ -5220,6 +5254,7 @@ describe('approveRequest — provenance trailers and version tag (Forgejo over H
       sourceDirty: false,
       submittedByUserId: 42,
       appBlockId: null,
+      ...VERIFIED_REVIEW_BUILD,
       ...over,
     };
   }

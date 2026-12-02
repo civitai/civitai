@@ -10,6 +10,10 @@ import { reviewUserChipSelect } from '~/server/selectors/review-user-chip.select
 import { latestBuildAttemptSignals } from '~/server/services/blocks/build-attempts.service';
 import type { BuildAttemptSignals } from '~/shared/constants/app-block-build.constants';
 import { redactDeployDetailForAuthor } from '~/shared/utils/review-boot-check';
+import {
+  reviewBuildAuthorView,
+  type ReviewBuildAuthorView,
+} from '~/shared/utils/review-build-author-view';
 import { staffSubmissionOf, type StaffSubmission } from '~/shared/utils/publish-request-on-behalf';
 import { isDecidedReviewStatus } from '~/shared/utils/app-review-thread';
 import {
@@ -108,6 +112,12 @@ export type ListingHistoryEntry = {
    * is unavailable. Structured values the server derived, not build output.
    */
   buildSignals: BuildAttemptSignals | null;
+  /**
+   * A PENDING `version` entry's build check (the build gate), as its author is told it
+   * (`reviewBuildAuthorView`): checking, passed, or the app's own build failure with the
+   * redacted excerpt. `null` on every other entry. Same audience as `deployDetail` above.
+   */
+  reviewBuild: ReviewBuildAuthorView | null;
   /**
    * May THIS caller withdraw this request?
    *
@@ -380,6 +390,7 @@ export async function listListingHistory(opts: {
         deployState: null,
         deployDetail: null,
         buildSignals: null,
+        reviewBuild: null,
         deployUpdatedAt: null,
         canWithdraw: canWithdrawRequest(r.status, r.submittedByUserId, opts.userId),
         staffSubmission: null,
@@ -415,6 +426,7 @@ export async function listListingHistory(opts: {
         deployState: r.deployState,
         deployDetail: authorFailureDetail(r),
         buildSignals: isAuthorFailure(r) ? signalsById.get(r.id) ?? null : null,
+        reviewBuild: reviewBuildAuthorView(r),
         deployUpdatedAt: r.deployUpdatedAt,
         canWithdraw: canWithdrawRequest(r.status, r.submittedByUserId, opts.userId),
         staffSubmission: staffSubmissionOf(r.fileSummary),
