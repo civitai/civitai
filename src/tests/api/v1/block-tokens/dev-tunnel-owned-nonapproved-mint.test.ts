@@ -42,6 +42,9 @@ const {
       })),
     },
     appUserScopeGrant: { findUnique: vi.fn<(...args: any[]) => Promise<any>>(async () => null) },
+    // The page mint's listing-level read (`readAppBlockListingVisibility`): no row ⇒ no level,
+    // so an approved app is admitted as before.
+    $queryRaw: vi.fn<(...args: any[]) => Promise<any>>(async () => []),
   };
   const redis = {
     incrBy: vi.fn(async () => 1),
