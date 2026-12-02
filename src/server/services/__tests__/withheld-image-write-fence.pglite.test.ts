@@ -190,6 +190,30 @@ describe('updateImageNsfwLevel, a moderator lowering the level', () => {
     expect((await row()).nsfwLevel).toBe(16);
   });
 
+  it('refuses a raise as blocked, not withheld, when the image is withheld and blocked before it lands', async () => {
+    holder.flagBefore = WRITE;
+    holder.moveTo = NsfwLevel.Blocked;
+    const error = await settle(raise(false));
+    expect(error instanceof TRPCError && error.code).toBe('BAD_REQUEST');
+    expect(holder.flagBefore).toBeNull();
+    expect((await row()).nsfwLevel).toBe(NsfwLevel.Blocked);
+  });
+
+  it('skips that raise for a caller that skips blocked images', async () => {
+    holder.flagBefore = WRITE;
+    holder.moveTo = NsfwLevel.Blocked;
+    const result = await updateImageNsfwLevel({
+      id: IMAGE,
+      nsfwLevel: 16,
+      userId: 5,
+      isModerator: true,
+      csamReview: false,
+      skipBlocked: true,
+    });
+    expect(result).toBe(8);
+    expect((await row()).nsfwLevel).toBe(NsfwLevel.Blocked);
+  });
+
   it('on a clean image, writes the raise, the lock and the reason, as before', async () => {
     const before = await row();
     await raise(false);

@@ -7407,11 +7407,12 @@ export async function updateImageNsfwLevel({
           ? undefined
           : await kyselyWrite
               .selectFrom('Image')
-              .select('nsfwLevel')
+              .select(['nsfwLevel', 'ingestion', 'blockedFor'])
               .where('id', '=', id)
               .executeTakeFirst();
-        if (loosens || (now && loosensImageLevel(now.nsfwLevel, nsfwLevel)))
-          await assertMayLoosenImages([id], { csamReview });
+        const nowLowers =
+          now && !(!reblock && hasBlockMarker(now)) && loosensImageLevel(now.nsfwLevel, nsfwLevel);
+        if (loosens || nowLowers) await assertMayLoosenImages([id], { csamReview });
       }
       if (!written) {
         if (skipBlocked) return skippedBlocked();
