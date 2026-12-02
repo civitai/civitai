@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { GOOGLE_CMP_ID } from '~/components/Ads/google-cmp';
+import { GOOGLE_CMP_ID, googleUsStatesOptOutReady } from '~/components/Ads/google-cmp';
 
 export type PrivacySignals = {
   cmpId: number | null;
@@ -8,21 +8,37 @@ export type PrivacySignals = {
   uspString: string | null;
   /** GPP section ids; `[-1]` or `[0]` means none apply. */
   gppSections: number[] | null;
+  /** Google's tag has set up its US-state opt-out dialog. */
+  usStatesDialog: boolean;
 };
 
-export function privacyLawApplies({ gdprApplies, uspString, gppSections }: PrivacySignals) {
-  if (gdprApplies) return true;
-  if (uspString && uspString.length >= 2 && uspString[1] !== '-') return true;
-  return !!gppSections?.some((section) => section > 0);
+/** GPP section ids: 2 TCF EU, 5 TCF Canada, 6 US Privacy, 7 US National, 8+ US states. Below 6 is not US. */
+const FIRST_US_GPP_SECTION = 6;
+
+export type PrivacyUi = {
+  /** Google's European consent message can be reopened. */
+  gdpr: boolean;
+  /** Google's US-state opt-out ("Do Not Sell or Share") applies. */
+  usStates: boolean;
+};
+
+const HIDDEN: PrivacyUi = { gdpr: false, usStates: false };
+
+/** The footer links work only while Google's CMP is active, and each matters only where its law applies. */
+export function resolvePrivacyUi(signals: PrivacySignals): PrivacyUi {
+  if (signals.cmpId !== GOOGLE_CMP_ID) return HIDDEN;
+  const { uspString, gppSections } = signals;
+  return {
+    gdpr: !!signals.gdprApplies,
+    // A link that opens nothing is worse than none, so it also waits for Google's dialog.
+    usStates:
+      signals.usStatesDialog &&
+      ((!!uspString && uspString.length >= 2 && uspString[1] !== '-') ||
+        !!gppSections?.some((section) => section >= FIRST_US_GPP_SECTION)),
+  };
 }
 
-/** The footer link only works while Google's CMP is active, and only matters where a privacy law
- *  applies. */
-export function shouldShowPrivacyUi(signals: PrivacySignals) {
-  return signals.cmpId === GOOGLE_CMP_ID && privacyLawApplies(signals);
-}
-
-export const usePrivacyUiStore = create<{ visible: boolean }>(() => ({ visible: false }));
+export const usePrivacyUiStore = create<PrivacyUi>(() => HIDDEN);
 
 type CmpWindow = Window & {
   __tcfapi?: (command: string, version: number, callback: (data: any) => void) => void;
@@ -64,20 +80,25 @@ export function detectPrivacyUi({ intervalMs = 500, attempts = 60 } = {}) {
           ? await ask<{ applicableSections?: number[] }>((cb) => win.__gpp?.('ping', cb))
           : null;
         if (cancelled) return;
-        const visible = shouldShowPrivacyUi({
-          cmpId: ping.cmpId ?? null,
-          gdprApplies: ping.gdprApplies ?? null,
-          uspString: usp?.uspString ?? null,
-          gppSections: gpp?.applicableSections ?? null,
-        });
-        usePrivacyUiStore.setState({ visible });
+        usePrivacyUiStore.setState(
+          resolvePrivacyUi({
+            cmpId: ping.cmpId ?? null,
+            gdprApplies: ping.gdprApplies ?? null,
+            uspString: usp?.uspString ?? null,
+            gppSections: gpp?.applicableSections ?? null,
+            usStatesDialog: googleUsStatesOptOutReady(),
+          })
+        );
         return;
       }
       await new Promise((resolve) => setTimeout(resolve, intervalMs));
     }
   })();
 
+  // Runs when the consent tag stops rendering (a rejection, an ad-free route, ads turned off). Google's
+  // tag stays loaded until the next full page load, but the links go with the tag now.
   return () => {
     cancelled = true;
+    usePrivacyUiStore.setState(HIDDEN);
   };
 }
