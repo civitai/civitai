@@ -394,7 +394,7 @@ function ReactionBadge({
       pr={3}
       color={color}
       size="compact-xs"
-      // An emoji font can draw well past the line box; Mantine's button and label clipped it.
+      // An emoji font can draw past the line box, and Mantine's button and label are overflow:hidden.
       classNames={{ label: 'flex gap-1 overflow-visible' }}
       aria-label={`${reaction} reaction`}
       {...buttonStyling?.(reaction, hasReacted)}
