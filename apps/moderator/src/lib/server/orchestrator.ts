@@ -1,6 +1,36 @@
+import { serviceTokenFetch, systemOrchestratorCredential } from '@civitai/auth';
 import { createCivitaiClient } from '@civitai/orchestration-client';
 import { env } from '$env/dynamic/private';
-import { logAxiomError } from './axiom';
+import { logAxiomError, logToAxiom } from './axiom';
+
+let credentialLogged = false;
+/** The app's own orchestrator credential. Read it through here, not from ORCHESTRATOR_ACCESS_TOKEN directly. */
+export function orchestratorCredential() {
+  const found = systemOrchestratorCredential(env, {
+    onMisconfigured: (detail) =>
+      void logToAxiom({
+        type: 'error',
+        name: 'orchestrator-credential-misconfigured',
+        payload: { endpointOrigin: detail.endpointOrigin, resourceOrigin: detail.resourceOrigin },
+      }),
+  });
+  if (found && !credentialLogged) {
+    credentialLogged = true;
+    void logToAxiom({
+      type: 'info',
+      name: 'orchestrator-credential',
+      payload: { kind: found.kind },
+    });
+  }
+  return found;
+}
+
+export const isOrchestratorConfigured = () =>
+  !!env.ORCHESTRATOR_ENDPOINT && !!orchestratorCredential();
+
+// In the SDK client's `fetch` rather than a request interceptor: the client lets an interceptor's throw escape to the caller, but
+// reports a fetch failure as a missing response, which every caller already handles.
+const authorizedFetch = serviceTokenFetch(orchestratorCredential);
 
 // The orchestrator is an external service (NOT the main app), so calling it directly isn't a main-app
 // callback. Lazy so an unconfigured dev env doesn't crash at import.
@@ -14,22 +44,24 @@ export function getOrchestratorClient(): OrchestratorClient {
       // Default 'prod' (the dev orchestrator is effectively unused); the token's env must match this mode
       // or the orchestrator 401s.
       env: (env.ORCHESTRATOR_MODE ?? 'prod') === 'dev' ? 'dev' : 'prod',
-      auth: env.ORCHESTRATOR_ACCESS_TOKEN ?? '',
+      auth: '',
     });
+    client.setConfig({ fetch: authorizedFetch });
   }
   return client;
 }
 
-/**
- * The base URL and service token, read here and nowhere else: a second reader of
- * `ORCHESTRATOR_ACCESS_TOKEN` is how the app ended up with two different answers about which env var
- * counts (see `xguard-api.ts`, which also falls back to `ORCHESTRATOR_TOKEN`).
- */
-function orchestratorConfig(): { base: string; token: string } | null {
+/** A fetch to the orchestrator as the app itself. Throws when the credential cannot be had. */
+export async function orchestratorFetch(url: string, init?: RequestInit): Promise<Response> {
+  if (!orchestratorCredential()) throw new Error('Orchestrator is not configured.');
+  return authorizedFetch(url, init);
+}
+
+/** The orchestrator's base URL, or null when it or the credential is not configured. */
+export function orchestratorBase(): string | null {
   const endpoint = env.ORCHESTRATOR_ENDPOINT;
-  const token = env.ORCHESTRATOR_ACCESS_TOKEN;
-  if (!endpoint || !token) return null;
-  return { base: endpoint.endsWith('/') ? endpoint.slice(0, -1) : endpoint, token };
+  if (!endpoint || !orchestratorCredential()) return null;
+  return endpoint.endsWith('/') ? endpoint.slice(0, -1) : endpoint;
 }
 
 /** 404 and 410 are the orchestrator saying the workflow does not exist; every other failure (status 0
@@ -44,15 +76,15 @@ export async function releaseModerationGate(
   /** Shown to the submitter with the ruling. Omitted from the body when empty. */
   message?: string
 ): Promise<{ ok: true } | { ok: false; error: string; status?: number }> {
-  const config = orchestratorConfig();
-  if (!config) return { ok: false, error: 'Orchestrator is not configured.' };
+  const base = orchestratorBase();
+  if (!base) return { ok: false, error: 'Orchestrator is not configured.' };
 
   try {
-    const res = await fetch(
-      `${config.base}/v1/manager/workflows/${encodeURIComponent(workflowId)}/moderation-gate`,
+    const res = await orchestratorFetch(
+      `${base}/v1/manager/workflows/${encodeURIComponent(workflowId)}/moderation-gate`,
       {
         method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${config.token}` },
+        headers: { 'content-type': 'application/json' },
         body: JSON.stringify(message ? { approved, message } : { approved }),
         signal: AbortSignal.timeout(30_000),
       }
@@ -86,15 +118,14 @@ export async function getManagerWorkflow(
 ): Promise<
   { ok: true; workflow: unknown } | { ok: false; status: number; gone: boolean; error: string }
 > {
-  const config = orchestratorConfig();
-  if (!config)
-    return { ok: false, status: 0, gone: false, error: 'Orchestrator is not configured.' };
+  const base = orchestratorBase();
+  if (!base) return { ok: false, status: 0, gone: false, error: 'Orchestrator is not configured.' };
 
   try {
-    const res = await fetch(
-      `${config.base}/v1/manager/workflows/${encodeURIComponent(workflowId)}`,
+    const res = await orchestratorFetch(
+      `${base}/v1/manager/workflows/${encodeURIComponent(workflowId)}`,
       {
-        headers: { authorization: `Bearer ${config.token}`, accept: 'application/json' },
+        headers: { accept: 'application/json' },
         signal: AbortSignal.timeout(30_000),
       }
     );
@@ -141,19 +172,17 @@ export async function probeOrchestratorBlob(
   blobKey: string,
   timeoutMs = 15_000
 ): Promise<BlobProbe> {
-  const config = orchestratorConfig();
-  if (!config) return { kind: 'unavailable', status: 0 };
-  const res = await fetch(`${config.base}/v2/consumer/blobs/${encodeURIComponent(blobKey)}`, {
-    headers: { authorization: `Bearer ${config.token}` },
+  const base = orchestratorBase();
+  if (!base) return { kind: 'unavailable', status: 0 };
+  const res = await orchestratorFetch(`${base}/v2/consumer/blobs/${encodeURIComponent(blobKey)}`, {
     redirect: 'manual',
     signal: AbortSignal.timeout(timeoutMs),
   });
   void res.body?.cancel();
   const location = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
   if (!location) return { kind: 'unavailable', status: res.status };
-  const target = new URL(location, `${config.base}/`);
-  if (target.origin !== new URL(config.base).origin)
-    return { kind: 'unavailable', status: res.status };
+  const target = new URL(location, `${base}/`);
+  if (target.origin !== new URL(base).origin) return { kind: 'unavailable', status: res.status };
   if (target.pathname.startsWith(BLOCKED_PATH)) return { kind: 'blocked' };
   if (target.pathname.startsWith(CONTENT_PATH)) return { kind: 'content', url: target.href };
   return { kind: 'unavailable', status: res.status };
@@ -166,14 +195,13 @@ export async function probeOrchestratorBlob(
  * browser, and a long dataset video must not be cut off partway with no error.
  */
 export async function fetchOrchestratorBlobContent(url: string): Promise<Response> {
-  const config = orchestratorConfig();
-  if (!config || new URL(url).origin !== new URL(config.base).origin)
+  const base = orchestratorBase();
+  if (!base || new URL(url).origin !== new URL(base).origin)
     throw new Error('Refusing to fetch a blob from outside the orchestrator.');
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 60_000);
   try {
-    return await fetch(url, {
-      headers: { authorization: `Bearer ${config.token}` },
+    return await orchestratorFetch(url, {
       signal: controller.signal,
     });
   } finally {
@@ -186,12 +214,11 @@ export async function fetchOrchestratorBlobContent(url: string): Promise<Respons
  * app's `revokeCivitaiUserTokens` does. Never throws: the account change has already committed.
  */
 export async function revokeOrchestratorUserTokens(userId: number): Promise<boolean> {
-  const config = orchestratorConfig();
-  if (!config) return false;
+  const base = orchestratorBase();
+  if (!base) return false;
   try {
-    const res = await fetch(`${config.base}/v2/consumer/civitai/${userId}/tokens`, {
+    const res = await orchestratorFetch(`${base}/v2/consumer/civitai/${userId}/tokens`, {
       method: 'DELETE',
-      headers: { authorization: `Bearer ${config.token}` },
       signal: AbortSignal.timeout(5_000),
     });
     if (res.ok) return true;

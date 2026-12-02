@@ -73,7 +73,7 @@ export default function MysteryBoxModal({
   boxDefinitionId: number;
   color: string;
   /** Start buying (one box or the pack) or opening as soon as it shows. */
-  start?: 'buy' | 'buyPack' | 'open';
+  start?: 'buy' | 'buyBlue' | 'buyPack' | 'open';
   boxItemId?: string;
 }) {
   const dialog = useDialogContext();
@@ -96,6 +96,7 @@ export default function MysteryBoxModal({
     if (started.current || !view || !start) return;
     started.current = true;
     if (start === 'buy') void opener.buyAndOpen(view);
+    else if (start === 'buyBlue') void opener.buyAndOpen(view, { blue: true });
     else if (start === 'buyPack') void opener.buyAndOpen(view, { pack: true });
     else void opener.openHeld(view, boxItemId);
   }, [view, start, opener, boxItemId]);

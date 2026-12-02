@@ -1343,6 +1343,7 @@ export const purchaseCosmeticShopItem = async ({
       creatorMysteryPacksEnabled,
       countryCode,
     });
+  if (payWith === 'blue') throw throwBadRequestError('This item does not accept Blue Buzz');
 
   const isPack = shopItem.cosmeticId == null || !shopItem.cosmetic;
   // Random, not a timestamp, without a key. This id is both the purchase row's

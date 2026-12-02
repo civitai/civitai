@@ -225,7 +225,8 @@ type Metrics struct {
 	V1ModelsListSession *prometheus.CounterVec
 	// V1ModelsOwnList counts the public `GET /api/v1/models` requests naming an own list (`hidden`,
 	// `followed`, `favorites`) whose caller V1ModelsServeOwnList decided (feed_go_v1_models_own_list_total:
-	// endpoint, caller: OwnListCallers, outcome: OwnListOutcomes). Seeded on the list for every pair; 0
+	// endpoint, caller: OwnListCallers, outcome: OwnListOutcomes, reason: "" but on handed-back,
+	// OwnListHandBackReasons there). Seeded on the list for every caller with each outcome's reasons; 0
 	// with the switch off.
 	V1ModelsOwnList *prometheus.CounterVec
 	// V1ModelsListOwnUsername counts the public `GET /api/v1/models` requests answered for a signed-in
@@ -507,8 +508,8 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		}, []string{EndpointLabel, "class"}),
 		V1ModelsOwnList: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_v1_models_own_list_total",
-			Help: "Public GET /api/v1/models requests naming the caller's own hidden, followed or favorites list, decided with FEED_GO_V1_MODELS_SERVE_OWN_LIST on, by caller (session: a session cookie's user; full-key: a full-scope personal key's user; scoped-key: any other cached key) and outcome: answered (answered here for that caller), unauthorized (the app's 401, answered here: a key with no session for the list, or no CollectionsRead under REST_SCOPE_ENFORCE=enforce), fixed (another answer the app gives the request alone: a 400 or 429), favorites-missing (a favorites request whose bookmark collections the app creates first: handed back), handed-back (any other reason). A moderator's session or full key is handed back before its caller is decided, and not counted here.",
-		}, []string{EndpointLabel, "caller", "outcome"}),
+			Help: "Public GET /api/v1/models requests naming the caller's own hidden, followed or favorites list, decided with FEED_GO_V1_MODELS_SERVE_OWN_LIST on, by caller (session: a session cookie's user; full-key: a full-scope personal key's user; scoped-key: any other cached key) and outcome: answered (answered here for that caller), unauthorized (the app's 401, answered here: a key with no session for the list, or no CollectionsRead under REST_SCOPE_ENFORCE=enforce), fixed (another answer the app gives the request alone: a 400 or 429), favorites-missing (a favorites request whose bookmark collections the app creates first: handed back), handed-back (any other reason), and reason: on handed-back, the request's fallback reason (feed_go_fallback_total's) when it is one the list route knows, error for a failure that is no fallback, other for any other reason; empty on every other outcome. A moderator's session or full key is handed back before its caller is decided, and not counted here.",
+		}, []string{EndpointLabel, "caller", "outcome", "reason"}),
 		V1ModelsListOwnUsername: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_v1_models_list_own_username_total",
 			Help: "Public GET /api/v1/models requests for a signed-in viewer (FEED_GO_V1_MODELS_SERVE_SIGNED_IN) whose username filter may name the viewer, by outcome: answered (FEED_GO_V1_MODELS_SERVE_OWN_USERNAME on: answered with the browsing-settings addon tag exclusions left out, as Node's own scope leaves them), off (the switch off: handed back v1-models-signed-in-own-username). Counted whatever the outcome.",
@@ -699,9 +700,16 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	for _, c := range V1ModelsListSessionClasses {
 		m.V1ModelsListSession.WithLabelValues(EndpointV1Models, c)
 	}
+	handBackReasons := OwnListHandBackReasons()
 	for _, c := range OwnListCallers {
 		for _, o := range OwnListOutcomes {
-			m.V1ModelsOwnList.WithLabelValues(EndpointV1Models, c, o)
+			if o != OwnListHandedBack {
+				m.V1ModelsOwnList.WithLabelValues(EndpointV1Models, c, o, "")
+				continue
+			}
+			for _, r := range handBackReasons {
+				m.V1ModelsOwnList.WithLabelValues(EndpointV1Models, c, o, r)
+			}
 		}
 	}
 	for _, o := range V1ModelsOwnUsernameOutcomes {
@@ -790,8 +798,10 @@ func RequestFallbackReasons() map[string][]string {
 		// The input ports' narrower reasons (each only with its switch on).
 		"v1-models-input-enum-array", "v1-models-ids-number", "v1-models-query-cursor",
 		"v1-models-sort-recently-added-query",
+		// What the numbers and encoding ports leave handed back (each only with its switch on).
+		"v1-models-ids-db-error", "v1-models-query-utf8",
 	}, prefixed("v1-models-", v1models.UnportedFallbackKeys()))
-	v1ModelsID := sortedUnion(policy, v1, []string{"v1-models-origin", "v1-models-path", "v1-models-id"})
+	v1ModelsID := sortedUnion(policy, v1, []string{"v1-models-origin", "v1-models-path", "v1-models-id", "v1-models-id-unread"})
 	// The REST images route: preflight's credential check, its serve-only checks, and feed.ParseV1 /
 	// feed.ServeV1's request-determined reasons (the query, the shapes not ported, nextPage's host, the
 	// paging guard, the cursors). Not `v1-path`: the route's pattern is the images path itself.

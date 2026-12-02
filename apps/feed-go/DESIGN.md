@@ -4014,6 +4014,9 @@ The public model API: `src/pages/api/v1/models/index.ts` (a `MixedAuthEndpoint`)
 | `FEED_GO_V1_MODELS_ANSWER_MALFORMED` (feed-go only, default off) | the list's 400 to a query `modelsEndpointSchema` refuses (`{ error: ZodError }`, right after the authedOnly 401): a key no query-string value passes (`browsingLevel`, `collectionId`, `collectionTagId`, the licensing booleans, `pending`, `disablePoi`, `disableMinor`, `isFeatured`, `poiOnly`, `minorOnly`, the `excluded*` lists), a repeated scalar key, `limit`/`page`/`rating` that Number() reads outside the schema, an enum value outside its enum (a repeated `types`/`status` included), a lone `fileFormats` or `collectionItemStatus` or a bad element of one, a NaN `ids`/`modelVersionIds` part, a booleanString word stringbool refuses | written here (fixed answer `v1-models-malformed`, `internal/v1models/malformed.go`) with the app's own body, byte for byte (operator decision 2026-12-01: Node's exact error body): every issue the query raises is the schema's own object projected into `schemas.json` (`modelsEndpointIssues`: `invalid`, `repeated`, `item`, `bounds`, `enumArray`), in shape order, so the request is answered only when every key it names is decided here, and only when it would otherwise be handed back (under the reason it had). An answer that already stands (the authedOnly 401, `issues.go`'s 400s) stands; a key named after an Object.prototype member, a non-ASCII number, Number()'s `Infinity` (its issue names the value) and a boolean with whitespace keep the fallback. Pinned against the app's own stack: `testdata/golden/v1-models-malformed/status.json` |
 | `FEED_GO_V1_MODELS_ANSWER_CURSOR` (feed-go only, default off) | getModelsRaw's parseCursor 400 (`handleEndpointError`: `{"message":…}`, `no-store, max-age=0`) to a database-path cursor: a token count other than the sort's, a Date cursor (a scalar for a multi-field sort), a token on parseInt's branch that is NaN or outside 0 .. INT4_MAX | written here (fixed answer `v1-models-cursor-refused`) with the app's message, byte for byte, the first throwing token quoted (printable ASCII only); a cursor whose earlier date token `dayjsUTC` does not read is `v1-models-cursor` as before. Same golden |
 | `FEED_GO_V1_MODELS_SERVE_FILTERS`, `_SERVE_AVAILABILITY`, `_SERVE_USER` (feed-go only, default off each) | the list's `hidePaid`, `onSale`, `checkpointType`, `fileFormats` (a repeated key; one value is the schema's 400), `modelVersionIds` and `rating` (parsed, never read by getModelsRaw); `availability` (its clause in place of `!= 'Private'`, and getModelsRaw's throwAuthorizationError 401 to a Private listing that is not the viewer's own); `user` (z.string(), not slugified: the lookup of `username \|\| user`, and hidePrivateModels' `!user`) | computed as getModelsRaw computes them (`internal/v1models/filters.go`): the clauses in Node's order and text, Hide Paid's free-version arm held to Public while hidePrivateModels, the gated versions (getModelPaidAccessGates' `versionIds`) dropped from the card and its paid chip unset, `modelVersionIds` narrowing the card's versions; the Private 401 as `handleEndpointError` writes it (fixed answer `v1-models-availability-private`, `no-store, max-age=0`, after the user lookup's 404). A shadow sample always computes them. Still handed back: `availability=Private` on a caller's own list (`v1-models-availability-own-list`: searchViewer's privateListing searches a narrower credential's own list signed out), and a value this port does not read as the app does (its `v1-models-<key>`). Pinned against the Node handler: the `list-filter-*` golden fixtures |
+| `FEED_GO_V1_MODELS_SERVE_IDS_NUMBER` (feed-go only, default off) | an `ids` part Number() reads as an integer within int4 in another spelling than plain digits (`+5`, `5.0`, `1e3`, `0x10`, `-5`, an empty part's 0): getModelsRaw binds it into `mm."modelId" IN (…)` as it is | read as that id here (`idsParam`); a fraction or an integer outside int4 (the app's 500 from the database) is handed back as `v1-models-ids-db-error`; Infinity (the schema's 400 naming it) and non-ASCII text stay `v1-models-ids-number` |
+| `FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING` (feed-go only, default off) | a list query with a `%` not followed by two hex digits: Next's `req.query` (URLSearchParams) keeps the `%` | every reader of the list query decodes it so (`v1models.ParseSearch`, `feed.ParseSearchLenient`: the port, the own-list keys, the `etag` check); bytes that decode to invalid UTF-8 are handed back as `v1-models-query-utf8` (the decoders replace them differently) |
+| `FEED_GO_V1_MODELS_ID_ANSWER_ID` (feed-go only, default off; `[id]` only) | the `[id]` handler's `z.coerce.number().int().gt(0).lte(2147483647)` over the path segment and its 400 (`{ error: z.prettifyError(err) }`, before it sets `private, no-store`: PublicEndpoint's Cache-Control) | read as the schema reads it (`v1models.ParseIDAnswered`): an integer in 1 .. INT4_MAX in any spelling Number() takes is served, a refused segment is answered with zod's own text, byte for byte (fixed answer `v1-models-id-invalid`: NaN, ±Infinity, a fraction, below 1, above INT4_MAX, past Number.MAX_SAFE_INTEGER either way); a non-ASCII segment and one ParseFloat cannot read are handed back as `v1-models-id-unread` |
 | `FEED_GO_V1_MODELS_SERVE_USERNAME_MISS` (feed-go only, default off; needs the primary open: `FEED_GO_COMPUTE_MISSES` and a `FEED_GO_CACHE_WRITEBACK` cache that reads it) | getModelsRaw reads the username on dbRead, then dbWrite, and throws its 404 when neither has it | the primary is read after a replica miss: a user found there is listed, none found is the 404 (fixed answer `v1-models-user-not-found`); with a text query that 404 is `v1-models-username-miss-query` |
 
 ### 16.4 The Node sampler (flag `feed-go-shadow-v1-models`, default OFF)
@@ -4934,8 +4937,8 @@ collection is missing (`v1-models-own-list-favorites-missing`: Node writes first
 `favorites-missing`, to measure before deciding whether to accept the case or give this service a write
 path); several Model bookmark collections (`-favorites-multiple`: `collections.find` picks from an
 unordered read); the collection gone between the two reads (`-favorites-gone`) or not the viewer's
-(`-favorites-permission`); Recently Added favorites (`-favorites-recently-added`: the join and its
-ordering are not ported); a favorites text query with `page` (`-favorites-query-page`: row 4 runs before
+(`-favorites-permission`); Recently Added favorites without `FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT`
+(`-favorites-recently-added`; with it, answered: below); a favorites text query with `page` (`-favorites-query-page`: row 4 runs before
 that 400); a value the schema rejects (`v1-models-own-list-input`); and, unchanged, `availability` (an
 unported key), a moderator's session or full key, an OAuth client's key or Access token, a banned user's
 full key and an unknown key (`v1-models-key-own-list`).
@@ -4945,10 +4948,36 @@ service's pod environment today: the release owner adds it, with the same value 
 before the switch is turned on. Startup refuses the switch without it, so an unset value can never read
 as `off` here while the app enforces.
 
-**Measurement.** `feed_go_v1_models_own_list_total{feed_endpoint, caller, outcome}`: caller `session`,
-`full-key`, `scoped-key`; outcome `answered`, `unauthorized`, `fixed` (another answer the request alone
-decides: a 400, a 429), `favorites-missing`, `handed-back`. Seeded at 0. The new reasons are not seeded:
-they cannot fire with the switch off.
+**Recently Added favorites (`FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT`, default off).** With
+`FEED_GO_V1_MODELS_SERVE_OWN_LIST` and `FEED_GO_V1_MODELS_ANSWER_SORT_RECENTLY_ADDED` on (startup refuses
+it without either), a favorites list sorted `Recently Added` is answered instead of handed back. Node,
+read from the source:
+
+| # | Node (file:line) | Behaviour |
+|---|---|---|
+| 1 | `index.ts:104-109`, `model.service.ts:657-659` | the favorites read gives the list its `collectionId`, so getModelsRaw's `Recently Added sort requires a collectionId` 400 does not fire (without favorites it still does: §16.8's answer). |
+| 2 | `model.service.ts:1211-1215`, `:802`, `:1420-1422` | `JOIN "CollectionItem" ci ON ci."modelId" = mm."modelId" AND ci."collectionId" = <id> AND <the item filter of row 9>` in the FROM (`${fromClause}\n      ${rangedJoin}\n      ${collectionJoin}`), in place of the EXISTS: its values bind before the WHERE's. CollectionItem is unique on (`collectionId`, `modelId`), so no row repeats. |
+| 3 | `model.service.ts:1254` | `ORDER BY ci."id" DESC`: the item id alone (not its `createdAt`), CollectionItem's primary key, so no two rows tie and no tie-breaker is needed. |
+| 4 | `model.service.ts:1262-1268`; `src/server/utils/pagination-helpers.ts` `getCursorClauses`, `parseCursor` | one sort field: never split; a truthy cursor is `((ci."id" <= <cursor>))` pushed into the AND list after the collection's place, before the browsing level. The REST cursor is a string: parseInt of its leading digits, in `[0, 2147483647]` (`CURSOR_MIN` is 0), else a 400; a token with a `-` that is not an integer takes the date branch and binds a Date against the int column (Postgres refuses it: a 500), as does a strict ISO string (`keysetCursorSchema`'s Date). |
+| 5 | `model.service.ts:1418`, `:1424`, `:1524-1530` | `ci."id" as "cursorId"`; `LIMIT take + 1`; the popped lookahead row's `cursorId \|\| undefined` is `nextCursor`. node-postgres reads the int4 as a number, so `metadata.nextCursor` is a bare number and `nextPage` carries `cursor=<id>` (`index.ts:217-218`, `getNextPage`). `getModelsWithVersions` keeps the statement's order. |
+
+Here (`internal/v1models/raw.go` `RawQuery`, `orderBy`; `rows.go` `cursorIDOf`; `serve.go`
+`nextCursorValue`): the same join text, bound values and order; the cursor as §16.8 reads it, a date
+or ISO token falling back `v1-models-cursor`; the int cursor column kept as its decimal text and written
+back as a number on this sort only. Every other sort over the favorites collection keeps the EXISTS. A
+favorites text query sorted Recently Added is still `v1-models-sort-recently-added-query` (the search
+runs first).
+
+**Measurement.** `feed_go_v1_models_own_list_total{feed_endpoint, caller, outcome, reason}`: caller
+`session`, `full-key`, `scoped-key`; outcome `answered`, `unauthorized`, `fixed` (another answer the
+request alone decides: a 400, a 429), `favorites-missing`, `handed-back`; `reason` is `""` on every
+outcome but `handed-back`, where it is the request's fallback reason (the `reason` of
+`feed_go_fallback_total`) when `OwnListHandBackReasons` holds it (the list route's request-determined
+reasons, the compute's `deadline`, `canceled` and `panic`, and the own-list, signed-in, cache and store
+reasons the list compute can end in), `error` for a failure that is no fallback, and `other` for anything
+else, so the label stays bounded. Seeded at 0: every caller's other outcomes under `""`, `handed-back`
+under every reason of the set. A ledger test fails when the code grows an own-list or signed-in reason
+the set lacks.
 
 **Parity.** A session's own list is replayed by the serve-side parity sampler with the request's cookie, a
 full key's with its key (`full-key-user`), and a scoped key's own list answered for its user with its key
