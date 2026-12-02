@@ -8455,6 +8455,8 @@ export const privateModelFromTraining = async ({
                 ...(restoreCannotPromote && { [RESTORE_CANNOT_PROMOTE_KEY]: true }),
               },
               availability: Availability.Private,
+              // Model publishedAt stays NULL until publishPrivateModel publishes its versions;
+              // dated from then.
               status: ModelStatus.Published,
               sfwOnly: true, // Private models only allow sfw generation
             },
