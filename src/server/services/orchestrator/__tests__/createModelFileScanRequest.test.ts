@@ -1067,6 +1067,57 @@ describe('createImageIngestionRequest video frame sampling', () => {
     expect(repeatsOver(coverage.name as string)).toHaveLength(2);
   });
 
+  describe('an unmeasured video the ingest cron keeps retrying', () => {
+    const retried = (retryCount: number) =>
+      mockDbWrite.image.findUnique.mockResolvedValue({
+        metadata: { duration: 200 },
+        scanJobs: { retryCount },
+      });
+
+    it('still covers the upload cap on its second retry', async () => {
+      retried(2);
+      probedDuration(undefined);
+      await submitVideo();
+
+      expectFallbackSpread();
+    });
+
+    it('drops the upload-cap coverage from its third retry and keeps the floor spread', async () => {
+      retried(3);
+      probedDuration(undefined);
+      await submitVideo();
+
+      const [first, spread, ...rest] = extractions();
+      expect(rest).toEqual([]);
+      expect(first).toEqual(todaysFirstExtraction);
+      // CONTROL: the base spread is unchanged on every attempt.
+      expect(spread.name).toBe('videoFramesSpread');
+      expectEverySampleKeptWithinCap(spread.input, SCAN_FLOOR_SECONDS);
+      expect(lastSampleSeconds(spread.input, SCAN_FLOOR_SECONDS)).toBeGreaterThanOrEqual(
+        SCAN_FLOOR_SECONDS * 0.95
+      );
+      expect(repeatsOver('videoFramesSpread')).toHaveLength(2);
+    });
+
+    it('stays bounded when the row cannot be read: floor spread only', async () => {
+      mockDbWrite.image.findUnique.mockRejectedValue(new Error('db down'));
+      probedDuration(undefined);
+      await submitVideo();
+
+      expect(extractions().map((step) => step.name)).toEqual(['videoFrames', 'videoFramesSpread']);
+    });
+
+    it('keeps the spread by the probed duration on a retry once the probe answers', async () => {
+      retried(5);
+      probedDuration(400);
+      await submitVideo();
+
+      const [, spread, ...rest] = extractions();
+      expect(rest).toEqual([]);
+      expect(spread.input.frameRate).toBeCloseTo(99 / 400, 10);
+    });
+  });
+
   it('covers the upload cap when the probe has no answer and the report is shorter', async () => {
     reportedDuration(200);
     probedDuration(undefined);

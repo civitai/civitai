@@ -101,6 +101,9 @@ const REPORTED_LONGER_TOLERANCE_SECONDS = 1;
 const SCAN_PROBE_DEADLINE_MS = 3_000;
 // Bounds the spread for an implausible duration.
 const SPREAD_MAX_DURATION_SECONDS = 60 * 60;
+// An unmeasured video is retried by the ingest cron indefinitely; its upload-cap coverage runs on
+// the attempts before this many retries only, so it costs at most this many extra spreads per video.
+const UNMEASURED_COVERAGE_RETRY_LIMIT = 3;
 
 type FrameExtraction = { frameRate: number; uniqueThreshold: number; maxFrames: number };
 
@@ -113,7 +116,8 @@ const spreadRateOver = (seconds: number) =>
  */
 export function videoFrameSampling(
   durationSeconds: number | undefined,
-  reportedSeconds?: number
+  reportedSeconds?: number,
+  retryCount = 0
 ): { first: FrameExtraction; spreadRates: number[] } {
   // Coverage out to a reported length past what is already sampled, added beside that sampling so
   // an inflated report cannot thin it.
@@ -128,9 +132,13 @@ export function videoFrameSampling(
         spreadRateOver(SCAN_FLOOR_SECONDS),
         // Unmeasured, the report alone can't bound the length: cover out to the longest video an
         // upload may be, or the report if it is longer.
-        spreadRateOver(
-          Math.max(constants.mediaUpload.maxVideoDurationSeconds, reportedSeconds ?? 0)
-        ),
+        ...(retryCount < UNMEASURED_COVERAGE_RETRY_LIMIT
+          ? [
+              spreadRateOver(
+                Math.max(constants.mediaUpload.maxVideoDurationSeconds, reportedSeconds ?? 0)
+              ),
+            ]
+          : []),
       ],
     };
   const coverage = coverageBeyond(
@@ -146,17 +154,26 @@ export function videoFrameSampling(
   };
 }
 
-/** The stored (uploader-reported) duration of a video, or undefined when it can't be read. */
-async function storedVideoDuration(imageId: number) {
+/**
+ * The stored (uploader-reported) duration of a video, undefined when it can't be read, and how many
+ * times its scan has been retried (unknown counts as past the limit, so an unread row stays bounded).
+ */
+async function storedVideoScanState(imageId: number) {
   try {
     // primary: the scan is submitted right after upload, before the replica may have the row.
     const image = await dbWrite.image.findUnique({
       where: { id: imageId },
-      select: { metadata: true },
+      select: { metadata: true, scanJobs: true },
     });
-    return videoDurationSeconds('video', image?.metadata);
+    const retryCount = Number(
+      (image?.scanJobs as { retryCount?: unknown } | null)?.retryCount ?? 0
+    );
+    return {
+      reportedSeconds: videoDurationSeconds('video', image?.metadata),
+      retryCount: Number.isFinite(retryCount) ? retryCount : UNMEASURED_COVERAGE_RETRY_LIMIT,
+    };
   } catch {
-    return undefined;
+    return { reportedSeconds: undefined, retryCount: UNMEASURED_COVERAGE_RETRY_LIMIT };
   }
 }
 
@@ -166,10 +183,10 @@ async function storedVideoDuration(imageId: number) {
  */
 async function probedVideoDuration(imageId: number, url: string) {
   const startedAt = Date.now();
-  const [probed, reportedSeconds] = await Promise.all([
+  const [probed, { reportedSeconds, retryCount }] = await Promise.all([
     // A probe error leaves the spread at its fallback spacing; it never fails the scan submit.
     probeVideoDimensions(url, { deadlineMs: SCAN_PROBE_DEADLINE_MS }).catch(() => null),
-    storedVideoDuration(imageId),
+    storedVideoScanState(imageId),
   ]);
   const probedSeconds = probed?.duration;
   void logToAxiom({
@@ -179,7 +196,7 @@ async function probedVideoDuration(imageId: number, url: string) {
     durationMs: Date.now() - startedAt,
     payload: { probedSeconds: probedSeconds ?? null, reportedSeconds: reportedSeconds ?? null },
   });
-  return { probedSeconds, reportedSeconds };
+  return { probedSeconds, reportedSeconds, retryCount };
 }
 
 function imageScanSteps({
@@ -321,8 +338,9 @@ export async function createImageIngestionRequest({
   const sampling =
     type === 'video' &&
     (await isFlipt(FLIPT_FEATURE_FLAGS.VIDEO_SCAN_SPREAD_FRAMES, String(imageId)))
-      ? await probedVideoDuration(imageId, url).then(({ probedSeconds, reportedSeconds }) =>
-          videoFrameSampling(probedSeconds, reportedSeconds)
+      ? await probedVideoDuration(imageId, url).then(
+          ({ probedSeconds, reportedSeconds, retryCount }) =>
+            videoFrameSampling(probedSeconds, reportedSeconds, retryCount)
         )
       : undefined;
   const spreadSteps = (sampling?.spreadRates ?? []).map((frameRate, i) => ({
