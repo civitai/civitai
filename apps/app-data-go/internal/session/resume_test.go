@@ -215,11 +215,11 @@ var (
 	r3 = note("urn:apps.civitai.com:todo-app/notes/r3", "k3", 13)
 )
 
-// readWithin is a read that waits at most d.
-func readWithin(m *Manager, token string, d time.Duration) ([]registry.Entity, error) {
+// readWithin is tok-a's read that waits at most d.
+func readWithin(m *Manager, d time.Duration) ([]registry.Entity, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), d)
 	defer cancel()
-	return m.ReadAt(ctx, token, schemaA, 0)
+	return m.ReadAt(ctx, "tok-a", schemaA, 0)
 }
 
 // liveA opens tok-a's stream at cursorC0 holding r1 and r2, its cursors known to the origin.
@@ -289,7 +289,7 @@ func TestAResumedStreamDeliversTheMissedDeleteBeforeItIsRead(t *testing.T) {
 	}
 	done := make(chan answer, 1)
 	go func() {
-		ents, err := readWithin(r.m, "tok-a", 2*time.Second)
+		ents, err := readWithin(r.m, 2*time.Second)
 		done <- answer{ents, err}
 	}()
 	eventually(t, "the resume", func() bool { return len(r.o.resumed()) == 1 })
@@ -378,7 +378,7 @@ func TestACursorRefusedBeforeTheSyncStartsOver(t *testing.T) {
 	r.restart()
 	r.o.records["tok-a"] = []registry.Entity{r3}
 	done := make(chan []registry.Entity, 1)
-	go func() { got, _ := readWithin(r.m, "tok-a", 2*time.Second); done <- got }()
+	go func() { got, _ := readWithin(r.m, 2*time.Second); done <- got }()
 	eventually(t, "the resume", func() bool { return len(r.o.resumed()) == 1 })
 	r.o.last(t, "tok-a").push(t, step{err: &registry.Error{Code: registry.CursorExpired}})
 	if got := <-done; urns(got) != r3.URN {
@@ -464,7 +464,7 @@ func TestAResumedStreamIsRecheckedFromTheHubsLastCheck(t *testing.T) {
 	// The cached exchange was checked 1m50s ago.
 	checked = r.c.now().Add(-110 * time.Second)
 	done := make(chan error, 1)
-	go func() { _, err := readWithin(r.m, "tok-a", 2*time.Second); done <- err }()
+	go func() { _, err := readWithin(r.m, 2*time.Second); done <- err }()
 	eventually(t, "the resume", func() bool { return len(r.o.resumed()) == 1 })
 	st := r.o.last(t, "tok-a")
 	st.push(t, step{ev: registry.Event{Type: registry.Progress, Cursor: cursorC0, Meta: json.RawMessage(`{"sync":"done"}`)}})
@@ -588,7 +588,7 @@ func TestAReadHookedEndDropsTheCacheAndServesNothing(t *testing.T) {
 	}
 	done := make(chan answer, 1)
 	go func() {
-		ents, err := readWithin(rb.m, "tok-a", 2*time.Second)
+		ents, err := readWithin(rb.m, 2*time.Second)
 		done <- answer{ents, err}
 	}()
 	eventually(t, "the resume", func() bool { return len(rb.o.resumed()) == 1 })
