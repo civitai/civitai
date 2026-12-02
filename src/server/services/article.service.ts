@@ -43,8 +43,7 @@ import {
   isServableBodyImage,
   readerArticleBody,
   removeBodyMedia,
-  siteMediaKeys,
-  siteMediumKeys,
+  siteMediumKept,
 } from '~/server/utils/article-body-media';
 import { eventEngine } from '~/server/events';
 import { userArticleCountCache, articleStatCache } from '~/server/redis/caches';
@@ -1272,16 +1271,12 @@ export const upsertArticle = async ({
       const withheldKept = editForm
         ? restored
         : keepWithheldMedia(restored, article?.content, hiddenUrls);
-      // Anyone but the owner may not have read all of it (an unlinked medium, or one linked since
-      // their read), so their save keeps every stored site medium it does not serve itself.
+      // Anyone but the owner was not shown the site media the article has no link to
+      // (`getArticleById`), so their save puts back what that same rule withholds.
       let kept = withheldKept;
       if (article?.content && article.userId !== userId) {
-        const served = siteMediaKeys(withheldKept, { servedOnly: true });
-        const gone = new Set([...siteMediaKeys(article.content)].filter((key) => !served.has(key)));
-        if (gone.size)
-          kept = appendStoredMedia(withheldKept, article.content, (src, tag) =>
-            siteMediumKeys(tag, src).some((key) => gone.has(key))
-          );
+        const shown = siteMediumKept(new Set(connected.map((c) => c.image.url)));
+        kept = appendStoredMedia(withheldKept, article.content, (src, tag) => !shown(tag, src));
       }
       // What was put back skipped the input sanitizer, so the whole body goes through it again.
       // The same options as `articleContentSchema`, so a re-sanitize keeps what the input allowed.

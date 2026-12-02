@@ -638,6 +638,7 @@ describe('getArticleByShareToken: body images', () => {
 
     expect(sent).not.toContain(OTHERS_ROW);
     expect(sent).not.toContain(OTHERS_LINKED);
+    // Changed in civitai/civitai#11366.
     expect(sent).not.toContain(ROWLESS);
     expect(sent).toContain('example.com/pic.png');
   });

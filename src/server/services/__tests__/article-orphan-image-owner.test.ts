@@ -663,7 +663,6 @@ describe('a save that leaves out a stored site image', () => {
     `<img src="https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/${url}/w" />`;
   const stored = `<p>a</p>${img(LINKED.url)}${img(UNLINKED)}`;
 
-  // The article's links when the save runs.
   const linkedAtSave = (images: { id: number; url: string }[]) =>
     dbMock.dbWrite.imageConnection.findMany.mockImplementation((async (args: any) =>
       args.select?.image
@@ -698,34 +697,11 @@ describe('a save that leaves out a stored site image', () => {
     expect(savedContent()).toContain(UNLINKED);
   });
 
-  it("🔴 keeps one linked between the moderator's read and their save", async () => {
-    linkedAtSave([LINKED, { id: 51, url: UNLINKED }]);
-    await saveAs(MODERATOR, true, `<p>edited</p>${img(LINKED.url)}`);
-    expect(savedContent()).toContain(UNLINKED);
-  });
-
-  it("🔴 puts back a linked one the moderator's body leaves out", async () => {
-    await saveAs(MODERATOR, true, `<p>edited</p>${img(UNLINKED)}`);
+  it('🔴 leaves out a linked one the moderator was shown and deleted', async () => {
+    await saveAs(MODERATOR, true, `<p>edited</p>`);
     expect(savedContent()).toContain('<p>edited</p>');
-    expect(savedContent()).toContain(LINKED.url);
-  });
-
-  it("🔴 puts back a linked one the moderator's body names only in another host's image", async () => {
-    await saveAs(
-      MODERATOR,
-      true,
-      `<p>edited</p><img src="https://example.com/${LINKED.url}.png" />`
-    );
-    expect(savedContent()).toContain(img(LINKED.url));
-  });
-
-  it("🔴 puts back a linked one the moderator's body names only in a site image that serves another", async () => {
-    await saveAs(
-      MODERATOR,
-      true,
-      `<p>edited</p><img src="https://image.civitai.com/h/not-an-id/x.jpeg?ref=${LINKED.url}" />`
-    );
-    expect(savedContent()).toContain(img(LINKED.url));
+    expect(savedContent()).toContain(UNLINKED);
+    expect(savedContent()).not.toContain(LINKED.url);
   });
 
   it("🔴 puts back only the stored site image, not another host's image naming it", async () => {
@@ -764,13 +740,13 @@ describe('a save that leaves out a stored site image', () => {
   });
 
   it("🔴 does not repeat a stored site image the moderator's body already holds", async () => {
-    const bare = `<img src="${LINKED.url}" />`;
+    const bare = `<img src="${UNLINKED}" />`;
     dbMock.dbWrite.article.findUnique.mockResolvedValue({
       ...storedArticle,
       content: `<p>a</p>${bare}`,
     } as never);
     await saveAs(MODERATOR, true, `<p>edited</p>${bare}`);
-    expect(savedContent()?.split(LINKED.url)).toHaveLength(2);
+    expect(savedContent()?.split(UNLINKED)).toHaveLength(2);
   });
 
   it("🔴 keeps a table on a moderator's save that puts an image back", async () => {

@@ -179,6 +179,7 @@ describe('article.getById body media', () => {
     async (_, user) => {
       const sent = await getById(user);
 
+      // Changed in civitai/civitai#11366.
       for (const id of [OTHERS_ROW, OTHERS_LINKED, OTHERS_SPLIT.slice(20), ROWLESS])
         expect(sent(id)).toBe(false);
     }
@@ -191,6 +192,7 @@ describe('article.getById body media', () => {
     // A block refuses its owner the media (`ownerMediaAllowed`).
     expect(sent(BLOCKED)).toBe(false);
     expect(sent(CSAM_HELD)).toBe(false);
+    // Changed in civitai/civitai#11366.
     for (const id of [UNLINKED, OTHERS_ROW, ROWLESS]) expect(sent(id)).toBe(false);
   });
 
@@ -198,6 +200,7 @@ describe('article.getById body media', () => {
     const sent = await getById(moderator);
 
     for (const id of ALL) expect(sent(id)).toBe(true);
+    // Changed in civitai/civitai#11366.
     for (const id of [UNLINKED, 'legacy-key', OTHERS_ROW, ROWLESS]) expect(sent(id)).toBe(false);
   });
 });

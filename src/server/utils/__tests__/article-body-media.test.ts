@@ -297,6 +297,7 @@ describe('a reader is served only the site images linked to the article', () => 
     expect(serve(`<p>a</p>${img(LINKED)}`)).toBe(`<p>a</p>${img(LINKED)}`);
   });
 
+  // Changed in civitai/civitai#11366.
   it('🔴 drops a site image with no row at all', () => {
     expect(serve(`<p>a</p>${img(ROWLESS)}<p>b</p>`)).toBe('<p>a</p><p>b</p>');
     expect(serve(`<img src="${ROWLESS}">`)).toBe('');

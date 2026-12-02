@@ -178,6 +178,7 @@ describe('new-article webhook payload', () => {
     expect(payload[0].content).not.toContain(uuids.unlinkedRow);
     expect(payload[0].content).not.toContain(uuids.othersLinked);
     expect(payload[0].content).toContain(uuids.shown);
+    // Changed in civitai/civitai#11366.
     expect(payload[0].content).not.toContain(uuids.rowless);
     expect(payload[0].content).toContain('example.com/pic.png');
   });

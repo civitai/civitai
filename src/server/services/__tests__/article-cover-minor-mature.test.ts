@@ -344,6 +344,7 @@ describe('getArticleById body images', () => {
   });
 });
 
+// Changed in civitai/civitai#11366.
 describe('getArticleById and a body site image linked to nothing', () => {
   const LINKED = '0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b';
   const ROWLESS = '7a7a7a7a-1b3d-4e5f-8a9b-0c1d2e3f4a5b';

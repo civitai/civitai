@@ -3,7 +3,7 @@ import type { Selectable } from 'kysely';
 import sanitize from 'sanitize-html';
 import { env as clientEnv } from '~/env/client';
 import { isMinorMatureImage } from '~/server/common/image-visibility';
-import { CIVITAI_IMAGE_HOSTS } from '~/server/schema/blocks/civitai-image-url';
+import { isCivitaiImageHost } from '~/server/schema/blocks/civitai-image-url';
 import { keysIn, uuidsIn } from '~/server/services/image-url-ownership';
 import { servableArticleImage } from '~/shared/utils/article-card-image';
 import { isRatingWithinCap } from '~/shared/utils/rating-cap';
@@ -104,8 +104,7 @@ export function removeBodyMedia(
   if (!keep && !held.length && siteMediaAllKept(html, siteKeep)) return html;
   const namesWithheld = bodyMediaMatcher(held);
   const kept = (uuid: string | null | undefined, set = keep) => !set || set.has(uuid ?? '');
-  const siteKept = (uuid: string) => !siteKeep || siteKeep.has(uuid.toLowerCase());
-  const siteImageKept = (src: string) => !siteKeep || siteImageUuids(src).every(siteKept);
+  const siteMediumShown = siteMediumKeptIn(siteKeep);
   return sanitize(html, {
     allowedTags: false,
     allowedAttributes: false,
@@ -118,12 +117,13 @@ export function removeBodyMedia(
     exclusiveFilter: (frame) => {
       if (frame.tag === 'img') {
         const src = frame.attribs.src ?? '';
-        return !kept(extractCloudflareUuid(src)) || !siteImageKept(src) || namesWithheld(src);
+        return (
+          !kept(extractCloudflareUuid(src)) || !siteMediumShown('img', src) || namesWithheld(src)
+        );
       }
       if (frame.tag === 'edge-media') {
         const url = frame.attribs.url ?? '';
-        const uuid = extractCloudflareUuid(url);
-        return !uuid || !siteKept(uuid) || namesWithheld(url);
+        return !siteMediumShown('edge-media', url) || namesWithheld(url);
       }
       return false;
     },
@@ -168,9 +168,7 @@ function siteMediaAllKept(html: string, siteKeep: ReadonlySet<string> | undefine
 function isSiteImageHost(url: URL) {
   const host = url.hostname;
   return (
-    isValidCivitaiImageUrl(url.href) ||
-    CIVITAI_IMAGE_HOSTS.some((site) => host === site || host.endsWith(`.${site}`)) ||
-    host === configuredImageHost()
+    isValidCivitaiImageUrl(url.href) || isCivitaiImageHost(host) || host === configuredImageHost()
   );
 }
 
@@ -237,13 +235,6 @@ export function siteImageUuids(src: string) {
   return served ? [served] : uuidKeysIn(src);
 }
 
-/** The uuid a site image source plainly serves (`servedUuid`), if any. */
-function siteImageServedUuids(src: string) {
-  const url = siteImageUrl(src);
-  const served = url && servedUuid(url);
-  return served ? [served] : [];
-}
-
 /** `src` resolved as the browser resolves it, when that is on a site image host. */
 function siteImageUrl(src: string) {
   let url: URL;
@@ -263,32 +254,22 @@ function siteKeepSet(keepSiteMedia: ReadonlySet<string>) {
 }
 
 /**
- * The keys of one stored medium, for telling which a save left out: an `img`'s site uuids (given
- * `servedOnly`, only the uuid it plainly serves); an `edge-media`'s uuid, or its url when it has
- * none, since no reader is served one without a uuid.
+ * Whether `removeBodyMedia` keeps one `img` or `edge-media` for a viewer whose kept site media is
+ * `keepSiteMedia` (urls): an `img` on another host, or whose site uuids are all kept; an
+ * `edge-media` whose uuid is kept. Anything else is left.
  */
-export function siteMediumKeys(tag: string, src: string, { servedOnly = false } = {}) {
-  if (tag === 'img') return servedOnly ? siteImageServedUuids(src) : siteImageUuids(src);
-  if (tag !== 'edge-media') return [];
-  return [extractCloudflareUuid(src)?.toLowerCase() ?? `edge-media:${src}`];
+export function siteMediumKept(keepSiteMedia: ReadonlySet<string>) {
+  return siteMediumKeptIn(siteKeepSet(keepSiteMedia));
 }
 
-/** `siteMediumKeys` over every `img` and `edge-media` in `html`, as `removeBodyMedia` parses it. */
-export function siteMediaKeys(html: string, options: { servedOnly?: boolean } = {}) {
-  const keys = new Set<string>();
-  if (!/<(img|edge-media)\b/i.test(html)) return keys;
-  // Walks the body as `removeBodyMedia` parses it; the output is discarded.
-  sanitize(html, {
-    allowedTags: false,
-    allowedAttributes: false,
-    allowVulnerableTags: true,
-    exclusiveFilter: (frame) => {
-      const src = (frame.tag === 'img' ? frame.attribs.src : frame.attribs.url) ?? '';
-      for (const key of siteMediumKeys(frame.tag, src, options)) keys.add(key);
-      return false;
-    },
-  });
-  return keys;
+function siteMediumKeptIn(siteKeep: ReadonlySet<string> | undefined) {
+  const siteKept = (uuid: string) => !siteKeep || siteKeep.has(uuid.toLowerCase());
+  return (tag: string, src: string) => {
+    if (tag === 'img') return !siteKeep || siteImageUuids(src).every(siteKept);
+    if (tag !== 'edge-media') return true;
+    const uuid = extractCloudflareUuid(src);
+    return !!uuid && siteKept(uuid);
+  };
 }
 
 /** The uuid-shaped keys a url names, lower-cased, read as `keysIn` reads them. */
