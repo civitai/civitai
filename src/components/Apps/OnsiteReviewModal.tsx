@@ -53,7 +53,6 @@ import {
 } from '~/components/Apps/reviewRelativeTime';
 import { useReviewPreview } from '~/components/Apps/useReviewPreview';
 import type { ReviewBuildGate } from '~/shared/constants/app-review-build-gate';
-import { BuildExcerpt } from '~/components/Apps/DeployFailureDetail';
 import { reviewProvenanceLines } from '~/components/Apps/reviewSourceProvenance';
 import { reviewOnBehalfLine } from '~/components/Apps/reviewOnBehalf';
 import { reviewSdkFloorLines } from '~/components/Apps/reviewSdkFloor';
@@ -1188,12 +1187,13 @@ function ReviewPreviewPanel({
         >
           <Stack gap={6}>
             <Text size="sm">{detail?.error ?? 'Review preview failed.'}</Text>
-            {/* The failing step's build output (the app's own, redacted on the server). */}
-            {detail?.buildFailure?.excerpt && (
-              <BuildExcerpt
-                excerpt={detail.buildFailure.excerpt}
-                testId="apps-review-preview-failure-excerpt"
-              />
+            {/* Structured fields only: the build-log excerpt is the author's, never returned here. */}
+            {detail?.buildFailure && (
+              <Text size="xs" c="dimmed" data-testid="apps-review-preview-failure-cause">
+                Cause: {detail.buildFailure.cause}
+                {detail.buildFailure.failedStep ? ` · step: ${detail.buildFailure.failedStep}` : ''}
+                {` · attempt ${detail.buildFailure.attempt}`}
+              </Text>
             )}
           </Stack>
         </Alert>

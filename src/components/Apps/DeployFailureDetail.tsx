@@ -55,8 +55,8 @@ export function DeployFailureDetail({
 /**
  * A build-log excerpt as text. The excerpt is the app's own build output, sanitized and redacted
  * on the server; it is rendered only through React text interpolation (which escapes), never as
- * markup. Shared by the approved-version failure above, a pending version's failed build check
- * (`ReviewBuildCheckNotice`) and the moderator's review preview panel.
+ * markup. Shared by the approved-version failure above and a pending version's failed build check
+ * (`ReviewBuildCheckNotice`). Author surfaces only: moderators never receive the excerpt.
  */
 export function BuildExcerpt({ excerpt, testId }: { excerpt: string; testId: string }) {
   return (

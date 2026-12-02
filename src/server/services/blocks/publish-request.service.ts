@@ -7090,11 +7090,38 @@ export async function startClaimedReviewBuild(
   };
 }
 
+/**
+ * A review build failure as a MODERATOR may read it: the structured fields (cause, step, rule,
+ * attempt), never the build-log `excerpt`. Operator decision: the redacted excerpt is the
+ * AUTHOR's (their history, the CLI status, App Assistant); the app-caused failures it explains never
+ * reach moderators, and platform ones are diagnosed from the platform's own logs.
+ */
+export type ModeratorBuildFailure = Omit<ReviewBuildFailureRecord, 'excerpt'>;
+export type ModeratorReviewPreviewDetail = Omit<ReviewPreviewDetail, 'buildFailure'> & {
+  buildFailure?: ModeratorBuildFailure;
+};
+
+/**
+ * THE ONE moderator projection of a preview detail: drops the build-log excerpt. Every read that
+ * returns a pending request's preview detail to a moderator goes through it (today
+ * `getReviewStatus`; the queue and review-page reads return derived fields only, never the detail).
+ */
+export function reviewDetailForModerator(
+  detail: ReviewPreviewDetail
+): ModeratorReviewPreviewDetail {
+  const { buildFailure, ...rest } = detail;
+  if (!buildFailure) return rest;
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- dropped on purpose (author-only)
+  const { excerpt, ...structured } = buildFailure;
+  return { ...rest, buildFailure: structured };
+}
+
 export type ReviewStatusResult = {
   publishRequestId: string;
   status: string;
   state: ReviewPreviewState | null;
-  detail: ReviewPreviewDetail;
+  /** The MODERATOR's view of the detail: never the build-log excerpt (reviewDetailForModerator). */
+  detail: ModeratorReviewPreviewDetail;
   updatedAt: Date | null;
   /**
    * A FRESH, mod-bound, short-TTL tokened URL to embed in the review iframe,
@@ -7194,7 +7221,8 @@ export async function getReviewStatus(opts: {
     publishRequestId: row.id,
     status: row.status,
     state,
-    detail,
+    // Never the build-log excerpt: that is the author's (operator decision).
+    detail: reviewDetailForModerator(detail),
     updatedAt: row.deployUpdatedAt ?? null,
     previewUrl,
   };

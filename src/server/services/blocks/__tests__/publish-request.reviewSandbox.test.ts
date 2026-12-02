@@ -690,6 +690,48 @@ describe('getReviewStatus', () => {
 // getReviewStatus mint surface (#2847 auth bridge): a live preview + a calling
 // mod id → a FRESH mod-bound, host-bound, short-TTL `previewUrl` (?mr=<token>).
 // ---------------------------------------------------------------------------
+// Operator decision: the build-log excerpt is the AUTHOR's. The moderator read of a failed review
+// build returns its structured fields only; the author's view of the same row carries the excerpt.
+describe('getReviewStatus: the moderator never receives the build-log excerpt', () => {
+  const MARKER = 'zq-excerpt-marker-4d81';
+  const row = {
+    id: PUBREQ,
+    status: 'pending',
+    deployState: 'preview-build-failed',
+    deployDetail: JSON.stringify({
+      sha: SHA,
+      error: 'Review build failed at build: a problem in the app.',
+      buildFailure: {
+        cause: 'app',
+        rule: 'build-app-pattern',
+        failedStep: 'build',
+        excerpt: `npm error Missing: ${MARKER} from lock file`,
+        attempt: 1,
+        at: '2026-12-02T00:00:00.000Z',
+      },
+    }),
+    deployUpdatedAt: new Date(),
+  };
+
+  it('the moderator read: structured fields, no excerpt anywhere in it', async () => {
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(row);
+    const res = await getReviewStatus({ publishRequestId: PUBREQ, modUserId: 7 });
+    expect(JSON.stringify(res)).not.toContain(MARKER);
+    expect(res.detail.buildFailure).toEqual({
+      cause: 'app',
+      rule: 'build-app-pattern',
+      failedStep: 'build',
+      attempt: 1,
+      at: '2026-12-02T00:00:00.000Z',
+    });
+  });
+
+  it("POSITIVE CONTROL: the author's view of the same row carries it", async () => {
+    const { reviewBuildAuthorView } = await import('~/shared/utils/review-build-author-view');
+    expect(reviewBuildAuthorView(row)?.excerpt).toContain(MARKER);
+  });
+});
+
 describe('getReviewStatus previewUrl mint surface', () => {
   const SECRET = 'test-nextauth-secret-cccccccccccccccccccc';
   const HOST = 'review-aaaaaaaaaaaaaaaa.civit.ai';
