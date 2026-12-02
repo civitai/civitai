@@ -430,10 +430,13 @@ export type DeclaredStorageHook = {
   timeoutMs: number;
 };
 
-/** Read-hook `timeoutMs` bounds and default (see {@link DeclaredStorageReadHook}). */
-export const APP_STORAGE_READ_HOOK_TIMEOUT_MIN_MS = 1;
-export const APP_STORAGE_READ_HOOK_TIMEOUT_MAX_MS = 500;
-export const APP_STORAGE_READ_HOOK_TIMEOUT_DEFAULT_MS = 50;
+/**
+ * Read-hook `timeoutMs` bounds and default (see {@link DeclaredStorageReadHook}): the write-hook
+ * values today, but a read hook's budget covers a whole page, so these may diverge.
+ */
+export const APP_STORAGE_READ_HOOK_TIMEOUT_MIN_MS = APP_STORAGE_HOOK_TIMEOUT_MIN_MS;
+export const APP_STORAGE_READ_HOOK_TIMEOUT_MAX_MS = APP_STORAGE_HOOK_TIMEOUT_MAX_MS;
+export const APP_STORAGE_READ_HOOK_TIMEOUT_DEFAULT_MS = APP_STORAGE_HOOK_TIMEOUT_DEFAULT_MS;
 
 /**
  * READ HOOKS (`readHook`) — a collection may name one author-written ES module whose default export
@@ -1223,7 +1226,6 @@ function parseCollection(
     }
   }
 
-  // Refused with registry: the registry export is read with no viewer.
   let readHook: DeclaredStorageReadHook | null = null;
   if (raw.readHook !== undefined) {
     readHook = parseHook(`${at}.readHook`, raw.readHook, outputDir, errors, 'read');
