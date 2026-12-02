@@ -12,6 +12,8 @@
  *     [--poll-ms 5000] [--workflow-timeout-ms 600000]
  *     [--dry-run]                  print the first workflow body with urls redacted and exit; submits nothing
  *
+ * Prints each submitted workflow id to stderr. The first workflow of a run is read back once by id and its stored
+ * currencies, transactions and callbacks printed; if any is non-empty it stops (exit 4) before polling.
  * Stops (exit 1) on any non-2xx submit or read, or a workflow still running at its timeout. Writes v2.csv
  * (imageId, status, sexual, violence, restricted: the rater's raw axes, no site-level mapping) and manifest.json.
  * Mapping axes to site levels happens in rating-head (--v2-map), from a file kept off the repo.
@@ -167,7 +169,32 @@ async function main() {
         return;
       }
       workflows++;
+      console.error(`submitted workflow ${submitted.data.id}`);
       let wf = submitted.data;
+      if (workflows === 1) {
+        const read = await getWorkflow({ client, path: { workflowId: wf.id! } });
+        if (!read.data) {
+          console.error(
+            `readback failed: HTTP ${read.response?.status} ${redactError(read.error)}`
+          );
+          process.exitCode = 1;
+          return;
+        }
+        const stored = {
+          currencies: read.data.currencies ?? [],
+          transactions: read.data.transactions?.list ?? [],
+          callbacks: read.data.callbacks ?? [],
+        };
+        console.error(`workflow ${wf.id} stored: ${redactError(stored)}`);
+        if (stored.currencies.length || stored.transactions.length || stored.callbacks.length) {
+          console.error(
+            `workflow ${wf.id} carries currencies, transactions or callbacks: stopping`
+          );
+          process.exitCode = 4;
+          return;
+        }
+        wf = read.data;
+      }
       while (!TERMINAL.has(String(wf.status))) {
         if (Date.now() - started > workflowTimeoutMs) {
           console.error(`workflow ${wf.id} still ${wf.status} at timeout`);
