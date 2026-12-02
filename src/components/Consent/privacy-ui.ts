@@ -1,7 +1,5 @@
 import { create } from 'zustand';
-
-/** IAB CMP ids, as reported by `__tcfapi('ping')`. */
-export const ADMIRAL_CMP_ID = 9;
+import { GOOGLE_CMP_ID } from '~/components/Ads/google-cmp';
 
 export type PrivacySignals = {
   cmpId: number | null;
@@ -18,10 +16,10 @@ export function privacyLawApplies({ gdprApplies, uspString, gppSections }: Priva
   return !!gppSections?.some((section) => section > 0);
 }
 
-/** Admiral's footer link and floating button only work while Admiral is the active CMP, and only
- *  matter where a privacy law applies. */
+/** The footer link only works while Google's CMP is active, and only matters where a privacy law
+ *  applies. */
 export function shouldShowPrivacyUi(signals: PrivacySignals) {
-  return signals.cmpId === ADMIRAL_CMP_ID && privacyLawApplies(signals);
+  return signals.cmpId === GOOGLE_CMP_ID && privacyLawApplies(signals);
 }
 
 export const usePrivacyUiStore = create<{ visible: boolean }>(() => ({ visible: false }));
@@ -73,8 +71,6 @@ export function detectPrivacyUi({ intervalMs = 500, attempts = 60 } = {}) {
           gppSections: gpp?.applicableSections ?? null,
         });
         usePrivacyUiStore.setState({ visible });
-        // Read by globals.css, which hides Admiral's own injected link and button.
-        document.documentElement.dataset.privacyUi = visible ? 'visible' : 'hidden';
         return;
       }
       await new Promise((resolve) => setTimeout(resolve, intervalMs));

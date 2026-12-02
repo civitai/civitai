@@ -242,7 +242,6 @@ var pageRoutes = []string{
 	"/subscribe/[plan]",
 	"/support",
 	"/tag/[tagname]",
-	"/testing/ads",
 	"/testing/buzz-spend-pop",
 	"/testing/canvas-utils-test",
 	"/testing/demo",
