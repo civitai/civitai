@@ -44,9 +44,10 @@ export const freePublishedVersionExistsSql = (
 /**
  * `accessPrice` from @civitai/buzz in SQL: the download price, else the generation price unless the
  * grant is a free one (`'free' in terms.generation`). Assumes the query joins `PaidAccess pa`.
- * `jsonb_typeof` guards each cast, as saleEligibleSqlText does: `->>'price'` on a string is still
- * text, and casting it would hard-error the whole query instead of skipping the row. `::numeric`,
- * never `::int`, because the write path has never rejected a fractional price.
+ * `jsonb_typeof` guards each cast, as saleEligibleSqlText (apps/creator-studio, sale-eligibility.ts)
+ * does: `->>'price'` on a string is still text, and casting it would hard-error the whole query
+ * instead of skipping the row. `::numeric`, never `::int`, because the write path has never rejected
+ * a fractional price.
  */
 export const paidAccessPriceSql = Prisma.sql`COALESCE(
       CASE WHEN jsonb_typeof(pa.terms->'download'->'price') = 'number'

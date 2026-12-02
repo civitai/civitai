@@ -40,6 +40,7 @@ const FREE_GENERATION = 5; // only a free generation grant: no list price
 const FREE_AND_2000 = 6; // a free version beside one priced 2000
 const EXPIRED_500 = 7; // its only gate, priced 500, ended yesterday
 const DRAFT_500 = 8; // the version priced 500 is a Draft; its Published one is 5000
+const PRIVATE_FREE = 9; // its only free version is Private; its Public one is priced 5000
 
 let db: PGlite;
 beforeAll(async () => {
@@ -72,8 +73,8 @@ beforeAll(async () => {
     );
     CREATE TABLE "TagsOnModels" ("modelId" int, "tagId" int);
     INSERT INTO "Model" (id, name)
-      SELECT i, 'm' || i FROM generate_series(1, 8) i;
-    INSERT INTO "ModelMetric" ("modelId") SELECT i FROM generate_series(1, 8) i;
+      SELECT i, 'm' || i FROM generate_series(1, 9) i;
+    INSERT INTO "ModelMetric" ("modelId") SELECT i FROM generate_series(1, 9) i;
     INSERT INTO "ModelVersion" (id, "modelId", status) VALUES
       (10, ${FREE}, 'Published'),
       (20, ${DOWNLOAD_500}, 'Published'),
@@ -82,7 +83,10 @@ beforeAll(async () => {
       (50, ${FREE_GENERATION}, 'Published'),
       (60, ${FREE_AND_2000}, 'Published'), (61, ${FREE_AND_2000}, 'Published'),
       (70, ${EXPIRED_500}, 'Published'),
-      (80, ${DRAFT_500}, 'Draft'), (81, ${DRAFT_500}, 'Published');
+      (80, ${DRAFT_500}, 'Draft'), (81, ${DRAFT_500}, 'Published'),
+      (90, ${PRIVATE_FREE}, 'Published');
+    INSERT INTO "ModelVersion" (id, "modelId", status, availability) VALUES
+      (91, ${PRIVATE_FREE}, 'Published', 'Private');
     INSERT INTO "PaidAccess" ("entityType", "entityId", "endsAt", "timeframeDays", terms) VALUES
       ('ModelVersion', 20, NULL, NULL, '{"download": {"price": 500}}'),
       ('ModelVersion', 30, NULL, NULL, '{"download": {"price": 1500}}'),
@@ -91,7 +95,8 @@ beforeAll(async () => {
       ('ModelVersion', 61, NULL, NULL, '{"download": {"price": 2000}}'),
       ('ModelVersion', 70, now() - interval '1 day', 7, '{"download": {"price": 500}}'),
       ('ModelVersion', 80, NULL, NULL, '{"download": {"price": 500}}'),
-      ('ModelVersion', 81, NULL, NULL, '{"download": {"price": 5000}}');
+      ('ModelVersion', 81, NULL, NULL, '{"download": {"price": 5000}}'),
+      ('ModelVersion', 90, NULL, NULL, '{"download": {"price": 5000}}');
   `);
 });
 afterAll(() => db.close());
@@ -99,9 +104,10 @@ beforeEach(() => {
   capturedQueries.length = 0;
 });
 
-async function feedIds(input: Record<string, unknown>) {
+async function feedIds(input: Record<string, unknown>, publicVersionsOnly?: boolean) {
   await getModelsRaw({
     input: { browsingLevel: 1, take: 20, sort: 'Newest', period: 'AllTime', ...input } as never,
+    publicVersionsOnly,
   });
   const q = capturedQueries[0];
   const { rows } = await db.query<{ id: number }>(q.text, q.values as never[]);
@@ -114,7 +120,12 @@ describe('getModelsRaw with a price range', () => {
   });
 
   it('with only a minimum, keeps a model if any of its versions reaches it', async () => {
-    expect(await feedIds({ priceMin: 1000 })).toEqual([DOWNLOAD_1500, FREE_AND_2000, DRAFT_500]);
+    expect(await feedIds({ priceMin: 1000 })).toEqual([
+      DOWNLOAD_1500,
+      FREE_AND_2000,
+      DRAFT_500,
+      PRIVATE_FREE,
+    ]);
   });
 
   // An expired gate leaves its version free, so it counts as 0 too. A free generation grant is a
@@ -128,8 +139,22 @@ describe('getModelsRaw with a price range', () => {
     ]);
   });
 
+  it('with a maximum of 0, keeps the free models only', async () => {
+    expect(await feedIds({ priceMax: 0 })).toEqual([FREE, FREE_AND_2000, EXPIRED_500]);
+  });
+
+  // Signed out the feed shows Public versions only, so a Private free version is not a price of 0
+  // there; a feed pinned to ids shows Private versions unless it asks for Public ones only.
+  it('counts a Private free version only where the feed shows Private versions', async () => {
+    expect(await feedIds({ priceMax: 600 })).not.toContain(PRIVATE_FREE);
+    capturedQueries.length = 0;
+    expect(await feedIds({ priceMax: 600, ids: [PRIVATE_FREE] })).toEqual([PRIVATE_FREE]);
+    capturedQueries.length = 0;
+    expect(await feedIds({ priceMax: 600, ids: [PRIVATE_FREE] }, true)).toEqual([]);
+  });
+
   it('applies no price filter when neither bound is set', async () => {
-    expect(await feedIds({})).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(await feedIds({})).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
   });
 });
 
