@@ -1043,6 +1043,24 @@ describe('createImageIngestionRequest video frame sampling', () => {
     }
   );
 
+  // With no length from either source, the scan still covers the longest video an upload may be.
+  it('keeps the floor spread and covers the upload cap when neither length is known', async () => {
+    probedDuration(undefined);
+    await submitVideo();
+
+    const cap = constants.mediaUpload.maxVideoDurationSeconds;
+    const [first, floor, coverage, ...rest] = extractions();
+    expect(rest).toEqual([]);
+    expect(first).toEqual(todaysFirstExtraction);
+    expectEverySampleKeptWithinCap(floor.input, SCAN_FLOOR_SECONDS);
+    expect(lastSampleSeconds(floor.input, SCAN_FLOOR_SECONDS)).toBeGreaterThanOrEqual(
+      SCAN_FLOOR_SECONDS * 0.95
+    );
+    expectEverySampleKeptWithinCap(coverage.input, cap);
+    expect(lastSampleSeconds(coverage.input, cap)).toBeGreaterThanOrEqual(cap * 0.95);
+    expect(repeatsOver(coverage.name as string)).toHaveLength(2);
+  });
+
   it('spreads once at the floor spacing when the probe has no answer and the report is shorter', async () => {
     reportedDuration(200);
     probedDuration(undefined);
@@ -1183,17 +1201,21 @@ describe('createImageIngestionRequest video frame sampling', () => {
 });
 
 describe('videoFrameSampling scan floor', () => {
-  // The floor must stay put when the upload cap moves. Pinning the cap here keeps the floor and
-  // the cap different, so a floor read from the cap would change the spacing and fail.
+  // The floor stays put when the upload cap moves. Pinning the cap keeps the two different, so a
+  // floor read from the cap would change the spacing and fail.
   const FLOOR_SPREAD_RATE = 99 / 245;
 
-  it('spreads an unmeasured video over the floor, not the upload cap', () => {
+  it('spreads a video with no length over the floor and out to the upload cap', () => {
     expect(constants.mediaUpload.maxVideoDurationSeconds).toBe(900);
-    expect(videoFrameSampling(undefined).spreadRates).toEqual([FLOOR_SPREAD_RATE]);
+    expect(videoFrameSampling(undefined).spreadRates).toEqual([FLOOR_SPREAD_RATE, 99 / 900]);
   });
 
   it('keeps the floor spread and adds coverage for an unmeasured video reported at the cap', () => {
     const cap = constants.mediaUpload.maxVideoDurationSeconds;
     expect(videoFrameSampling(undefined, cap).spreadRates).toEqual([FLOOR_SPREAD_RATE, 99 / cap]);
+  });
+
+  it('spreads once at the floor for an unmeasured video reported within it', () => {
+    expect(videoFrameSampling(undefined, 200).spreadRates).toEqual([FLOOR_SPREAD_RATE]);
   });
 });

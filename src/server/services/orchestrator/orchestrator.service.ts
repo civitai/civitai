@@ -17,6 +17,7 @@ import { env } from '~/env/server';
 import { isSystemOrchestratorConfigured } from '~/server/services/orchestrator/system-token';
 import type { SCAN_ONLY_RESCAN_OP } from '~/server/services/orchestrator/model-scan-ops';
 import { isProd } from '~/env/other';
+import { constants } from '~/server/common/constants';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
 import { isTrustedOrchestratorUrl } from '~/server/services/orchestrator/trusted-blob-url';
@@ -123,7 +124,13 @@ export function videoFrameSampling(
   if (durationSeconds === undefined || !Number.isFinite(durationSeconds) || durationSeconds <= 0)
     return {
       first: VIDEO_FRAME_EXTRACTION,
-      spreadRates: [spreadRateOver(SCAN_FLOOR_SECONDS), ...coverageBeyond(SCAN_FLOOR_SECONDS)],
+      spreadRates: [
+        spreadRateOver(SCAN_FLOOR_SECONDS),
+        // With no length at all, cover out to the longest video an upload may be.
+        ...(reportedSeconds === undefined
+          ? [spreadRateOver(constants.mediaUpload.maxVideoDurationSeconds)]
+          : coverageBeyond(SCAN_FLOOR_SECONDS)),
+      ],
     };
   const coverage = coverageBeyond(
     Math.max(durationSeconds + REPORTED_LONGER_TOLERANCE_SECONDS, SPREAD_MIN_DURATION_SECONDS)

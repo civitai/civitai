@@ -11,6 +11,7 @@ const video = (duration: number) => ({
   metadata: { width: 1280, height: 720, duration },
 });
 
+// The 60 s autoplay limit is a product decision (civitai/civitai#11148).
 describe('video autoplay length', () => {
   it('autoplays a 60-second video like a short clip', () => {
     expect(shouldAnimateByDefault(video(60))).toBe(true);
