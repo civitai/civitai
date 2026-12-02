@@ -1,7 +1,7 @@
 import type { PGlite } from '@electric-sql/pglite';
 import type { Kysely } from 'kysely';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { sessionCookieName } from '@civitai/auth';
+import { hostSessionCookieName, sessionCookieName } from '@civitai/auth';
 import type { DB } from '@civitai/db-schema/kysely';
 import { KNIGHTS_VOTE_NSFW_LEVEL_REASON } from '@civitai/shared/new-order';
 import {
@@ -44,7 +44,10 @@ const { inquisitorActions, inquisitorLevel, inquisitorView } = await import('./i
 let pg: PGlite;
 let db: Kysely<DB>;
 const fetchMock = vi.fn<typeof fetch>();
+// An https issuer, as in production, so the shared (`__Secure-`) and host-only (`__Host-`) slots have different names.
+process.env.AUTH_JWT_ISSUER = 'https://auth.example';
 const SESSION = `${sessionCookieName()}=mod-session`;
+const RELAYED = `${hostSessionCookieName()}=mod-session`;
 
 beforeAll(async () => {
   // The view runs the review read and the stats read at once, each in its own transaction; in prod each has its own
@@ -91,7 +94,8 @@ async function review(votes: { moderatorId: number; answer: string }[] = []) {
 const call = (
   action: keyof typeof inquisitorActions,
   fields: Record<string, string>,
-  user: Record<string, unknown> = { id: MOD, isModerator: true }
+  user: Record<string, unknown> = { id: MOD, isModerator: true },
+  session: { cookie?: string; sessionSlot?: 'host' | 'shared' } = {}
 ) => {
   const body = new FormData();
   for (const [key, value] of Object.entries(fields)) body.set(key, value);
@@ -99,9 +103,9 @@ const call = (
     request: new Request('http://knights.test/play', {
       method: 'POST',
       body,
-      headers: { cookie: `theme=dark; ${SESSION}` },
+      headers: { cookie: session.cookie ?? `theme=dark; ${SESSION}` },
     }),
-    locals: { user },
+    locals: { user, sessionSlot: session.sessionSlot },
   } as never);
 };
 const counts = async () => ({
@@ -164,10 +168,25 @@ describe('inquisitor actions', () => {
     });
     const [url, init] = fetchMock.mock.calls[0];
     expect(String(url)).toBe('https://main.example/api/mod/image/set-nsfw-level');
-    expect(new Headers(init?.headers).get('cookie')).toBe(SESSION);
+    expect(new Headers(init?.headers).get('cookie')).toBe(RELAYED);
     expect((await pg.query(`SELECT pool,source,answer FROM "KnightsReferenceImage"`)).rows).toEqual(
       [{ pool: 'skillCheck', source: 'inquisitor', answer: '8' }]
     );
+  });
+
+  it('relays the session that signed the moderator in, not a dead shared cookie beside it', async () => {
+    const id = await review([{ moderatorId: OTHER, answer: '8' }]);
+    fetchMock.mockResolvedValue(new Response('{}', { status: 403 }));
+    await call(
+      'inquisitorVote',
+      { token: sealReview('secret', MOD, id), answer: '8' },
+      { id: MOD, isModerator: true },
+      {
+        cookie: `${sessionCookieName()}=dead; ${hostSessionCookieName()}=mod-session`,
+        sessionSlot: 'host',
+      }
+    );
+    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('cookie')).toBe(RELAYED);
   });
 
   it("writes an agreed level that keeps the image out of the pool, and says it won't be a skill check", async () => {

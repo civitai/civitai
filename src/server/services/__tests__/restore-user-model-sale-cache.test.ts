@@ -8,6 +8,13 @@ import { recordedOwnership } from './model-ownership-db';
 import type * as AccountDeletionImages from '~/server/services/account-deletion-images';
 import type * as PaidAccessService from '~/server/services/paid-access.service';
 import type * as UserRestrictionService from '~/server/services/user-restriction.service';
+import type * as RecipeRunner from '@civitai/db-queries/recipe-runner';
+
+// The account path revokes run authorizations through Kysely; this suite has no runner table.
+vi.mock('@civitai/db-queries/recipe-runner', async (importOriginal) => ({
+  ...(await importOriginal<typeof RecipeRunner>()),
+  revokeRunnerAuthorizations: vi.fn(async () => 0),
+}));
 
 const { bustForModels, auditRows } = vi.hoisted(() => ({
   bustForModels: vi.fn(),

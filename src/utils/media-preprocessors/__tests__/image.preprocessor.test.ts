@@ -13,7 +13,10 @@ vi.mock('~/utils/image-utils', async (orig) => ({
   ...(await orig<typeof ImageUtils>()),
   createImageElement: mocks.createImageElement,
 }));
-vi.mock('~/utils/metadata', () => ({ getMetadata: mocks.getMetadata }));
+vi.mock('~/utils/metadata', () => ({
+  getMetadata: mocks.getMetadata,
+  dropOversizedComfy: <T>(meta: T) => meta,
+}));
 vi.mock('~/utils/blurhash', () => ({ createBlurHash: () => 'LKO2' }));
 
 import { preprocessFile } from '~/utils/media-preprocessors';

@@ -201,7 +201,86 @@ export async function readRunnerBindingStatus(
   return row?.status ?? null;
 }
 
-export type RunnerAuthorizationRevokeReason = 'offline_declined' | 'disconnected' | 'banned';
+type RunnerGrantTables = {
+  runner_run_authorizations: {
+    id: string;
+    user_id: number;
+    runner_client_id: string;
+    created_at: Date;
+    expires_at: Date;
+    revoked_at: Date | null;
+    handle_hash: string | null;
+  };
+};
+
+export interface RunnerAuthorizationForGrant {
+  id: string;
+  userId: number;
+  runnerClientId: string;
+  createdAt: Date;
+  expiresAt: Date;
+  revokedAt: Date | null;
+  /** Lowercase hex SHA-256 of the handle, or null until the runner sets it. */
+  handleHash: string | null;
+}
+
+/** The run authorization the auth hub's runner grant reads, by id. Pass a primary client. */
+export async function readRunnerAuthorizationForGrant(
+  db: Kysely<DB>,
+  id: string
+): Promise<RunnerAuthorizationForGrant | null> {
+  const row = await db
+    .withTables<RunnerGrantTables>()
+    .selectFrom('runner_run_authorizations')
+    .select([
+      'id',
+      'user_id',
+      'runner_client_id',
+      'created_at',
+      'expires_at',
+      'revoked_at',
+      'handle_hash',
+    ])
+    .where('id', '=', id)
+    .executeTakeFirst();
+  if (!row) return null;
+  return {
+    id: row.id,
+    userId: row.user_id,
+    runnerClientId: row.runner_client_id,
+    createdAt: row.created_at,
+    expiresAt: row.expires_at,
+    revokedAt: row.revoked_at,
+    handleHash: row.handle_hash,
+  };
+}
+
+/**
+ * Lock a run authorization's row for share inside the caller's transaction and read whether it is still
+ * live: a revoke (an UPDATE) waits for the transaction, and one that committed first is seen. Null when
+ * the row is gone.
+ */
+export async function lockRunnerAuthorizationForMint(
+  trx: Kysely<DB>,
+  id: string
+): Promise<{ revokedAt: Date | null; expiresAt: Date } | null> {
+  const row = await trx
+    .withTables<RunnerGrantTables>()
+    .selectFrom('runner_run_authorizations')
+    .select(['revoked_at', 'expires_at'])
+    .where('id', '=', id)
+    .forShare()
+    .executeTakeFirst();
+  return row ? { revokedAt: row.revoked_at, expiresAt: row.expires_at } : null;
+}
+
+export type RunnerAuthorizationRevokeReason =
+  | 'offline_declined'
+  | 'disconnected'
+  | 'banned'
+  | 'deleted'
+  | 'memorialized'
+  | 'handle_mismatch';
 
 /**
  * Revoke every live run authorization the user gave the runner client, or every runner client

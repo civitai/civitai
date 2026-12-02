@@ -10,7 +10,7 @@ export default defineModeratorEndpoint('user.memorialConfirm', {
   summary:
     'Confirm a pending memorialization. Signs the account out everywhere and expires its API keys.',
   returns:
-    '{ status: "active", sessionsRevoked, keysRevoked, orchestratorConfirmed, auditRecorded }',
+    '{ status: "active", sessionsRevoked, keysRevoked, runnerAuthorizationsRevoked, orchestratorConfirmed, auditRecorded }',
   notes: [
     'Requires the moderator app permission `user.memorialize`, and refuses an impersonation session.',
     'The confirming moderator must not be the one who proposed it, and `proposedAt` must match the proposal still waiting; the write itself refuses either.',

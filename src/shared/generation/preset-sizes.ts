@@ -20,7 +20,6 @@ export const PRESET_MODEL_GRAPH_SIZES = {
   Flux2: sdxlFullAspectRatioBuckets,
   Seedream: seedreamAspectRatios2K,
   SeedreamLite: seedreamAspectRatios2K,
-  OpenAI2: openaiGpt2AspectRatios,
   OpenAI25Flare: openaiGpt2AspectRatios,
   OpenAI25Sunburst: openaiGpt2AspectRatios,
   Qwen: qwenAspectRatios,

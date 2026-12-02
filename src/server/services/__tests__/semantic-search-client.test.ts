@@ -502,6 +502,30 @@ describe('withWordMatchesFirst', () => {
     expect((await page(ranked, 0, 5, 'Lucyon Style')).ids).toEqual([9, 1, 2, 3, 4]);
   });
 
+  it('keeps a whole-query tag match when one of its words tags more points than the window holds', async () => {
+    // "syrup village": 9 is tagged "syrup village" but least similar; 1-6 are only tagged "village".
+    const semantic = [1, 2, 3, 4, 5, 6, 9];
+    const source: CandidateSource = async (args) => {
+      const excluded = new Set(args.filter.excludedIds ?? []);
+      const tags = args.filter.allWords?.orAnyOf?.values;
+      const pool = semantic.filter(
+        (id) =>
+          !excluded.has(id) &&
+          (!args.filter.allWords ||
+            (!!tags && (id === 9 ? tags.includes('syrup village') : tags.includes('village'))))
+      );
+      return { ids: pool.slice(args.offset, args.offset + args.limit) };
+    };
+    const ranked = withWordMatchesFirst(source, 'name', 'tags', { window: 3 });
+    expect((await page(ranked, 0, 5, 'Syrup Village')).ids).toEqual([9, 1, 2, 3, 4]);
+  });
+
+  it('reads no separate whole-query pass for a one-word query', async () => {
+    const { source, calls } = index([], [1, 2, 3]);
+    await page(withWordMatchesFirst(source, 'name', 'tags'), 0, 3, 'village');
+    expect(calls.filter((call) => call.filter.allWords)).toHaveLength(2);
+  });
+
   it('fills only the rest of the window from tag matches, without repeating a name match', async () => {
     // 9 is named and also the closest tag match, so the tag pass would return it again.
     const named = new Set([9]);
@@ -524,6 +548,7 @@ describe('withWordMatchesFirst', () => {
   it('offers the whole query and each word as keywords, lowercased', () => {
     expect(queryKeywords('  Anime  Style ')).toEqual(['anime style', 'anime', 'style']);
     expect(queryKeywords('Anime')).toEqual(['anime']);
+    expect(queryKeywords('"Syrup Village"')).toEqual(['syrup village', 'syrup', 'village']);
   });
 
   it('sends the words as a full-text match in the Qdrant filter', () => {

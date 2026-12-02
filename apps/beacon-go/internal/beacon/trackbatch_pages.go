@@ -31,6 +31,7 @@ var pageRoutes = []string{
 	"/apps/review/[publishRequestId]",
 	"/apps/review/preview/[publishRequestId]",
 	"/apps/run/[slug]/[[...path]]",
+	"/apps/source/[slug]",
 	"/apps/store",
 	"/apps/store-preview",
 	"/apps/store-preview/[slug]",

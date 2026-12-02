@@ -3175,6 +3175,14 @@ const REDIS_KEYS_UNPREFIXED = {
      * (`app-source-repo.service.ts`). Released by its holder; the TTL frees a dead holder's lock.
      */
     SOURCE_REPO_LOCK: 'system:blocks:source-repo-lock',
+    /**
+     * PUBLISHED SOURCE VIEW (`app-source-view.service.ts`), all with a TTL: the file tree of a
+     * published commit (`...:tree:${slug}:${sha}`) and a file's text by blob sha
+     * (`...:blob:${sha}`), both immutable for their key; and a one-minute, single-use zip download
+     * ticket (`SOURCE_ZIP_TICKET`).
+     */
+    SOURCE_VIEW: 'system:blocks:source-view',
+    SOURCE_ZIP_TICKET: 'system:blocks:source-zip-ticket',
     // Per app slug (`...:${slug}`): LOCK (SET NX EX) serialises the live pointer Jobs of one app;
     // DIRTY asks the lock holder to look at the app again before it lets go. The takedown mark
     // beside them is durable and stays in REDIS_SYS_KEYS.

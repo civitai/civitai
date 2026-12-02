@@ -41,7 +41,10 @@ const h = vi.hoisted(() => ({
   },
   users: new Map<string, number>([['someone', 42]]),
   // Name and counts per model, as the name-match ordering reads them from Postgres.
-  models: new Map<number, { name: string; thumbsUpCount: number; downloadCount: number }>(),
+  models: new Map<
+    number,
+    { name: string; thumbsUpCount: number; downloadCount: number; exactTag?: boolean }
+  >(),
 }));
 
 vi.mock('~/server/services/semantic-search-audit.service', async (importOriginal) => ({
@@ -111,9 +114,7 @@ const ranking =
   async ({ filter, offset, limit }) => {
     sent.push(filter);
     const excluded = new Set(filter.excludedIds ?? []);
-    const pool = filter.allWords
-      ? ids.filter((id) => words.includes(id))
-      : ids.filter((id) => !excluded.has(id));
+    const pool = ids.filter((id) => !excluded.has(id) && (!filter.allWords || words.includes(id)));
     return { ids: pool.slice(offset, offset + limit), correctedQuery };
   };
 
@@ -138,8 +139,8 @@ beforeEach(() => {
   h.outOfPeriod = new Set();
   h.nextCursor = undefined;
   h.models = new Map();
-  dbMock.dbRead.$queryRaw.mockImplementation(async (_sql: TemplateStringsArray, ids: number[]) =>
-    ids.flatMap((id) => {
+  dbMock.dbRead.$queryRaw.mockImplementation(async (_sql: TemplateStringsArray, ...values) =>
+    (values.find(Array.isArray) as number[]).flatMap((id) => {
       const model = h.models.get(id);
       return model ? [{ id, ...model }] : [];
     })
@@ -260,7 +261,7 @@ describe('name and keyword matches', () => {
     ]);
   });
 
-  it('order the matches: exact name, then named for every word, then most liked', async () => {
+  it('order the matches: exact name, whole words, word prefixes, then most liked', async () => {
     h.visible = new Set([1, 2, 3, 4, 5, 6]);
     h.models = new Map([
       // Tagged "style" and far more liked: a tag match on one word.
@@ -277,7 +278,63 @@ describe('name and keyword matches', () => {
       // In similarity order; 6 is a word match the database no longer has.
       candidateSource: ranking([1, 6, 2, 3, 4, 5], undefined, [1, 6, 2, 3, 4, 5]),
     });
-    expect(result.items.map((m) => m.id)).toEqual([4, 3, 5, 2, 1, 6]);
+    // 3 only starts a word with "style" ("Styled"), so the whole-word names 5 and 2 come first.
+    expect(result.items.map((m) => m.id)).toEqual([4, 5, 2, 3, 1, 6]);
+  });
+
+  it('rank whole-word name matches above longer words that start with the query', async () => {
+    h.visible = new Set([1, 2, 3, 4]);
+    h.models = new Map([
+      [1, { name: 'Kuroinu', thumbsUpCount: 9_000, downloadCount: 1 }],
+      [2, { name: 'Kuro Style', thumbsUpCount: 20, downloadCount: 1 }],
+      [3, { name: 'outfit of Kuro Matsumi', thumbsUpCount: 30, downloadCount: 1 }],
+      [4, { name: 'Kuro', thumbsUpCount: 0, downloadCount: 0 }],
+    ]);
+    const result = await searchSemanticModels({
+      input: input({ query: 'kuro' }),
+      user: VIEWER,
+      queryOptions: OPTIONS,
+      candidateSource: ranking([1, 2, 3, 4], undefined, [1, 2, 3, 4]),
+    });
+    expect(result.items.map((m) => m.id)).toEqual([4, 3, 2, 1]);
+  });
+
+  it('keep the exact name first for a quoted query', async () => {
+    h.visible = new Set([1, 2, 3]);
+    h.models = new Map([
+      [1, { name: 'Kuroinu', thumbsUpCount: 9_000, downloadCount: 1 }],
+      [2, { name: 'Kuro Style', thumbsUpCount: 20, downloadCount: 1 }],
+      [3, { name: 'Kuro', thumbsUpCount: 0, downloadCount: 0 }],
+    ]);
+    const result = await searchSemanticModels({
+      input: input({ query: '\u201ckuro\u201d' }),
+      user: VIEWER,
+      queryOptions: OPTIONS,
+      candidateSource: ranking([1, 2, 3], undefined, [1, 2, 3]),
+    });
+    expect(result.items.map((m) => m.id)).toEqual([3, 2, 1]);
+  });
+
+  it('rank a model tagged exactly the query above one tagged with one of its words', async () => {
+    h.visible = new Set([1, 2, 3]);
+    h.models = new Map([
+      // Tagged "village", and more liked.
+      [1, { name: 'Alcina Dimitrescu', thumbsUpCount: 325, downloadCount: 1 }],
+      [2, { name: 'Nami (One Piece)', thumbsUpCount: 116, downloadCount: 1, exactTag: true }],
+      [3, { name: 'Syrup Village Scenery', thumbsUpCount: 0, downloadCount: 0 }],
+    ]);
+    const result = await searchSemanticModels({
+      input: input({ query: 'Syrup Village' }),
+      user: VIEWER,
+      queryOptions: OPTIONS,
+      candidateSource: ranking([1, 2, 3], undefined, [1, 2, 3]),
+    });
+    expect(result.items.map((m) => m.id)).toEqual([3, 2, 1]);
+    // The whole query as a tag is read before any one of its words.
+    expect(sent.map((filter) => filter.allWords?.orAnyOf?.values).filter(Boolean)).toEqual([
+      ['syrup village'],
+      ['syrup village', 'syrup', 'village'],
+    ]);
   });
 
   it('order 500 matches, in blocks of at most 100', async () => {

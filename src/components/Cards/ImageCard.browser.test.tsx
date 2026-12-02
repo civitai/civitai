@@ -83,6 +83,7 @@ import { renderWithProviders, LOADABLE_IMAGE_DATA_URI } from '../../../test/comp
 import { cleanup } from 'vitest-browser-react';
 import { MediaType } from '~/shared/utils/prisma/enums';
 import { page, userEvent } from 'vitest/browser';
+import mantineLayerCss from '@mantine/core/styles.layer.css?raw';
 
 // The two column widths the featured/home grid lays out (HomeBlock.module.scss:
 // 336px, and 296px in the three narrower rules).
@@ -496,6 +497,101 @@ describe('ImageCard embedded in an article body', () => {
       return [style.marginTop, style.marginBottom, style.maxWidth];
     };
     expect(badgeBox('embed')).toEqual(badgeBox('feed'));
+  });
+});
+
+// getEdgeUrl rewrites a data: URL into an edge path that never loads; a blob: URL passes through.
+async function blobUrl(width: number, height: number) {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  canvas.getContext('2d')!.fillRect(0, 0, width, height);
+  const blob = await new Promise<Blob>((resolve) => canvas.toBlob((b) => resolve(b!)));
+  return URL.createObjectURL(blob);
+}
+
+describe('ImageCard creator line', () => {
+  test('a name with a badge sits level with one without', async () => {
+    const badge = await blobUrl(32, 32);
+    const badged = {
+      ...imageData(10),
+      id: 51,
+      user: {
+        id: 2,
+        username: 'badged',
+        cosmetics: [
+          { cosmetic: { id: 5, type: 'Badge', name: 'Gold badge', data: { url: badge } } },
+        ],
+      },
+    };
+    const plain = { ...imageData(10), id: 52, user: { id: 3, username: 'plain' } };
+    renderWithProviders(
+      <IntersectionObserverProvider>
+        <EmbedRow count={3}>
+          {[badged, plain].map((data) => (
+            <div key={data.id} data-testid={data.user.username} className="w-full min-w-0">
+              <ImageCard data={data} />
+            </div>
+          ))}
+        </EmbedRow>
+      </IntersectionObserverProvider>
+    );
+    const badgeImg = () =>
+      document.querySelector<HTMLImageElement>('[data-testid="badged"] img[alt="Gold badge"]');
+    await vi.waitFor(() => expect(badgeImg()?.complete && badgeImg()!.naturalWidth).toBe(32));
+    const nameFromBottom = (username: string) => {
+      const cell = document.querySelector(`[data-testid="${username}"]`)!;
+      const name = [...cell.querySelectorAll('p')].find((p) => p.textContent === username)!;
+      return cell.getBoundingClientRect().bottom - name.getBoundingClientRect().bottom;
+    };
+    // CONTROL: the badge is drawn at full size, taller than the name pill.
+    expect(badgeImg()!.getBoundingClientRect().height).toBe(28);
+    expect(nameFromBottom('badged')).toBe(nameFromBottom('plain'));
+  });
+});
+
+// A local font with an inflated ascent stands in for an emoji font that draws past its line box.
+describe('ImageCard reaction emoji', () => {
+  test('a glyph taller than its line box is not clipped inside the card', async () => {
+    // This tier loads no Mantine CSS, and the clip is Mantine's: Button and its label are
+    // overflow:hidden there. The layered sheet is the one the app ships (_app.tsx).
+    const style = document.createElement('style');
+    style.textContent = `${mantineLayerCss}
+      @font-face { font-family: 'TallAscent'; src: local('DejaVu Sans'), local('Liberation Sans'), local('Noto Sans'), local('Arial'), local('Helvetica'); ascent-override: 180%; descent-override: 20%; }`;
+    document.head.append(style);
+    try {
+      renderWithProviders(
+        <IntersectionObserverProvider>
+          <div data-testid="card" style={{ width: CARD_WIDTH, fontFamily: 'TallAscent' }}>
+            <ImageCard data={imageData(10)} />
+          </div>
+        </IntersectionObserverProvider>
+      );
+      await vi.waitFor(() =>
+        expect(document.querySelectorAll('[aria-label$="reaction"]').length).toBeGreaterThan(0)
+      );
+      await document.fonts.ready;
+      const button = document.querySelector('[aria-label="Like reaction"]')!;
+      const emoji = button.querySelector('p')!;
+      const range = document.createRange();
+      range.selectNodeContents(emoji);
+      const glyph = range.getBoundingClientRect();
+      // CONTROLS: Mantine's sheet applied (its label rule sets nowrap), and the stand-in font does
+      // overflow the emoji's line box.
+      expect(getComputedStyle(emoji.parentElement!).whiteSpace).toBe('nowrap');
+      expect(glyph.top).toBeLessThan(emoji.getBoundingClientRect().top - 2);
+      // Every clipping box between the glyph and the card: the button, its label, the reactions row.
+      const card = document.querySelector('[data-testid="card"]')!;
+      for (let el = emoji.parentElement; el && el !== card; el = el.parentElement) {
+        if (getComputedStyle(el).overflowY !== 'visible') {
+          const clip = el.getBoundingClientRect();
+          expect.soft(glyph.top, el.className).toBeGreaterThanOrEqual(clip.top - 0.5);
+          expect.soft(glyph.bottom, el.className).toBeLessThanOrEqual(clip.bottom + 0.5);
+        }
+      }
+    } finally {
+      style.remove();
+    }
   });
 });
 
