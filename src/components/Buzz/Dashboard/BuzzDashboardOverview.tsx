@@ -55,7 +55,7 @@ const getAccountTypeDescription = (accountType: BuzzSpendType): string => {
     case 'yellow':
       return 'Yellow Buzz can be used for NSFW content and all other site features.';
     case 'blue':
-      return 'Free Buzz earned from viewing ads or completing daily challenges.';
+      return 'Free Buzz earned from daily rewards, challenges and other site activity.';
     case 'green':
       return 'Green Buzz purchased with credit cards. Can only be used for safe-for-work content.';
     // case 'red': // temporarily disabled

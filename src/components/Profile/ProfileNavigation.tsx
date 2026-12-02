@@ -24,7 +24,7 @@ import { useProfileAchievements } from '~/components/CreatorJourney/useProfileAc
 import { openDialog } from '~/components/Dialog/openDialog';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { useProfileRedesignLayout } from '~/components/Profile/useProfileRedesignLayout';
-import { canShowProfileAppsTab } from '~/components/Profile/profile-apps-tab';
+import { canOpenProfileApps, canShowProfileAppsTab } from '~/components/Profile/profile-apps-tab';
 import {
   applyHiddenProfileTabs,
   isProfileHideableTab,
@@ -65,6 +65,13 @@ export const ProfileNavigation = ({ username }: ProfileNavigationProps) => {
   } = trpc.userProfile.overview.useQuery({ username });
   const { data: user, isLoading: userLoading } = trpc.userProfile.get.useQuery({ username });
   const { count: achievementCount } = useProfileAchievements(user?.id);
+  // The Apps tab shows only on a profile with an app this viewer could find in the store. The
+  // count is the listing page's track-record read (cached server-side, shared React Query key),
+  // and it is asked only when the tab could show at all: store access and an unbanned profile.
+  const { data: appsTrackRecord } = trpc.appListings.getDeveloperTrackRecord.useQuery(
+    { userId: user?.id ?? 0 },
+    { enabled: !!user?.id && canOpenProfileApps(features, user) }
+  );
 
   // A folder's own page sits under the Folders tab.
   const activePath = router.pathname.includes('/folders')
@@ -148,8 +155,9 @@ export const ProfileNavigation = ({ username }: ProfileNavigationProps) => {
       url: `${baseUrl}/apps`,
       icon: (props) => <IconApps {...props} />,
       label: 'Apps',
-      // No count: the store-visible set depends on the viewer, so there is no one number.
-      disabled: !canShowProfileAppsTab(features, user),
+      // Only on a profile with an app this viewer could find in the store. No count is rendered:
+      // the store-visible set depends on the viewer.
+      disabled: !canShowProfileAppsTab(features, user, appsTrackRecord?.appCount),
     },
     achievements: {
       url: `${baseUrl}/achievements`,
