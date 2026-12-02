@@ -31,6 +31,7 @@ import { LoginRedirect } from '~/components/LoginRedirect/LoginRedirect';
 import { ToggleSearchableMenuItem } from '~/components/MenuItems/ToggleSearchableMenuItem';
 import { AddToShowcaseMenuItem } from '~/components/Profile/AddToShowcaseMenuItem';
 import { SetAsBackgroundMenuItem } from '~/components/Profile/SetAsBackground';
+import { AddToFolderMenuItem } from '~/components/Profile/Folders/AddToFolderMenuItem';
 import { PinToProfileMenuItem } from '~/components/Profile/PinToProfileMenuItem';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { ReportEntity } from '~/shared/utils/report-helpers';
@@ -53,6 +54,8 @@ export type ImageContextMenuProps = {
   image: Omit<ImageProps, 'tags'> & { ingestion?: ImageIngestionStatus };
   context?: 'image' | 'post';
   additionalMenuItems?: React.ReactNode;
+  /** Items at the top of the menu, before the general ones. */
+  leadingMenuItems?: React.ReactNode;
   noDelete?: boolean;
   /** Images in the post a `context="post"` card stands for; shown in the delete confirmation. */
   postImageCount?: number;
@@ -60,7 +63,14 @@ export type ImageContextMenuProps = {
 };
 
 export function ImageMenuItems(props: ImageContextMenuProps & { disableDelete?: boolean }) {
-  const { image, context = 'image', additionalMenuItems, disableDelete, postImageCount } = props;
+  const {
+    image,
+    context = 'image',
+    additionalMenuItems,
+    leadingMenuItems,
+    disableDelete,
+    postImageCount,
+  } = props;
   const { isOwner, isModerator } = useImageContext();
   const features = useFeatureFlags();
   const { id: imageId, postId, user, userId } = image;
@@ -101,6 +111,7 @@ export function ImageMenuItems(props: ImageContextMenuProps & { disableDelete?: 
   return (
     <>
       {additionalMenuItemsBefore?.(image)}
+      {leadingMenuItems}
       {/* GENERAL */}
       {isOwner && (
         <>
@@ -109,6 +120,7 @@ export function ImageMenuItems(props: ImageContextMenuProps & { disableDelete?: 
           {isImage && (
             <>
               <PinToProfileMenuItem entityType="Image" entityId={imageId} />
+              <AddToFolderMenuItem type="Image" id={imageId} />
               <SetAsBackgroundMenuItem imageId={imageId} />
               <AddArtFrameMenuItem
                 entityType={CosmeticEntity.Image}

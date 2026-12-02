@@ -3,6 +3,15 @@ import { env } from '~/env/server';
 import { logToAxiom } from '../logging/client';
 
 export enum FLIPT_FEATURE_FLAGS {
+  // Creator Program: Buzz bought from Civitai (purchases, membership Buzz, redeemed Buzz codes)
+  // counts as bankable for the buyer. Off, missing or unreadable: it does not, the earlier rule.
+  CREATOR_PROGRAM_BOUGHT_BUZZ_BANKABLE = 'creator-program-bought-buzz-bankable',
+  // The Crucible starting-image check job. Off, or Flipt unreadable: the job pauses and entries
+  // wait unchecked; an enforce crucible's entries are then not accepted until it resumes.
+  CRUCIBLE_STARTING_IMAGES_JOB = 'crucible-starting-images-job',
+  // Variant: which judges the starting-image check runs (STARTING_IMAGE_JUDGE_PRESETS). Unknown,
+  // missing or unreadable: `qwen`, the self-hosted judge alone.
+  CRUCIBLE_STARTING_IMAGES_JUDGE = 'crucible-starting-images-judge',
   // Mirrors the `knightsApp` fliptKey (KNIGHTS_APP_FLIPT_FLAG) and the Knights app's own access flag.
   // Read here with no user for the server-side cutover from the old in-app game.
   KNIGHTS_APP = 'knights-of-new-order-app',
@@ -276,6 +285,9 @@ export enum FLIPT_FEATURE_FLAGS {
   // Replaces the retired opt-in `hot-path-fetch-timeouts`, whose value no longer
   // has any effect.
   OUTBOUND_FETCH_TIMEOUTS_OFF = 'outbound-fetch-timeouts-off',
+  // Upload bytes check OFF switch; unknown flag or unreachable Flipt keeps the check on. Create the
+  // key (enabled: false) first, or every check logs an eval error.
+  UPLOAD_BYTES_CHECK_OFF = 'upload-bytes-check-off',
   // getAvailableOAuthProviders: serve an expired provider list at once and refresh it in the
   // background, and skip the hub for 30s after a failed fetch. DEFAULT-OFF: null (absent flag,
   // uninitialised client) keeps the plain behaviour, a bounded refetch that falls back to the last
@@ -612,6 +624,11 @@ export enum FLIPT_FEATURE_FLAGS {
   // collections pool. Default-off, and the job's config carries its own `dryRun` on top,
   // so the homepage cannot change until both are deliberately turned on.
   AUTO_FEATURE_IMAGES = 'auto-feature-images',
+  // Keeps images with an active "CurationExclusion" row out of the auto-feature candidate pool.
+  // Kill = read false: a boolean answers with its first matching rollout, else `enabled`, so delete
+  // the rollouts AND disable. Unreadable keeps filtering. Create the key disabled with no rollouts,
+  // and apply migration `20271231184217_curation_exclusion`, before the release.
+  CURATION_EXCLUSION_AUTO_FEATURE = 'curation-exclusion-auto-feature',
   // Arms the placement Buzz reconcile sweep. Default-off, and it must STAY off
   // until the migration's backfill has been re-run against the deployed code —
   // everything approved between the ALTER and that re-run carries no
@@ -714,6 +731,12 @@ export enum FLIPT_FEATURE_FLAGS {
   // Evaluated with the imageId, so ramp by percentage or boolean. Never changes the visual verdict.
   VIDEO_AUDIO_SCAN = 'video-audio-scan',
 
+  // Adds a second frame extraction to each ingested video, spread across its whole length, on top
+  // of the unchanged first one. DEFAULT-OFF: an unknown flag or unreachable Flipt sends only the
+  // first. Evaluated with the imageId and no context, so ramp by percentage or boolean; a segment
+  // matches nothing, and a boolean enabled with a segment rollout is on for everyone.
+  VIDEO_SCAN_SPREAD_FRAMES = 'video-scan-spread-frames',
+
   // Records image-scan flags in the moderator label queue. DEFAULT-OFF: leave it off until the queue's
   // tables exist. Labels only; it never changes an image's visibility. Evaluated with the imageId.
   SCAN_LABEL_QUEUE_WRITER = 'scan-label-queue-writer',
@@ -722,6 +745,11 @@ export enum FLIPT_FEATURE_FLAGS {
   // apply the nsfwAxes migration first. Shadow only: never changes the verdict. Evaluated with the
   // imageId, so ramp by percentage or boolean.
   IMAGE_AXIS_SHADOW_WRITE = 'image-axis-shadow-write',
+
+  // Submits a second, shadow-only scan of an ingested image on the v2 rater and stores its axes in
+  // Image.nsfwAxes. DEFAULT-OFF: apply the nsfwAxes migration first. Never changes the verdict.
+  // Evaluated with the imageId, so ramp by percentage.
+  IMAGE_AXIS_SHADOW_SCAN = 'image-axis-shadow-scan',
 
   // Runs sync-generator-loaded-resources. DEFAULT-OFF: while off, ModelVersion.generatorLoaded
   // freezes at its last value — once a UI reads it, clear it if this stays off. Boolean only.

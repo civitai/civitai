@@ -34,6 +34,7 @@ scripts touch it; its CI is `.github/workflows/feed-go.yml`.
 |                                   | `POST /internal/shadow/model.getAll`                   | shadow comparison of `model.getAll` (DESIGN.md §15)                                                                                             |
 |                                   | `POST /internal/shadow/api/v1/models`, `…/models/id`   | shadow comparison of the REST model endpoints, body and response headers (DESIGN.md §16)                                                        |
 |                                   | `GET /debug/pprof/…`                                   | `net/http/pprof`, only with `FEED_GO_PPROF=true` (default off; DESIGN.md §10.2)                                                                 |
+|                                   | `GET /debug/heapdump/latest[/goroutine]`               | the heap-threshold dump's last heap (or goroutine) profile, only with `FEED_GO_HEAP_DUMP=true` (default off; 404 until a dump; "Heap-threshold dump" below, DESIGN.md §10.2) |
 
 A public route named in `FEED_GO_HANDBACK_OFF` (comma-separated endpoint labels: `as-posts`,
 `model-getall`, `infinite`, `v1-images`, `v1-models`, `v1-models-id`, `site-search`; default empty; set
@@ -42,7 +43,8 @@ never hands back: a request it does not compute is answered here with an explici
 envelope, or a REST JSON body) carrying `X-Feed-Go-Served: go` and the reason in
 `X-Feed-Go-Handback-Reason`; the fallback is counted as before (DESIGN.md §20). A listed route still
 needs its `FEED_GO_*_FALLBACK_URL` set (startup refuses it otherwise): the URL decides that the route
-is mounted, and it is never dialled once the route is listed.
+is mounted, and it is still dialled for the routes the Node app keeps under that prefix
+(`/api/search/token`, `/api/v1/models/com-face`), so it must point at the live Node app.
 
 A request from a blocked region (`REGION_BLOCK_CONFIG`) is handed to the Node app, which answers its
 451, unless `FEED_GO_ANSWER_REGION_BLOCKED=true` (default off): then every public route writes that
@@ -55,7 +57,13 @@ the second call the app would have made after a hand-back (`feed_go_feed_retry_t
 request budget leaves no time for that retry, the request is still handed back (`handed_back`) unless
 `FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME=true` too (default off): then a short second call
 is made first with the time left, when at least 500 ms is (`short_recovered`), and a failure of it is
-handed back as before (`short_handed_back`; DESIGN.md §14.11). With
+handed back as before (`short_handed_back`; DESIGN.md §14.11). On the gallery route a feed page
+whose ids the replica hydrates none of is the `feed-hydrate-empty` fallback unless
+`FEED_GO_AS_POSTS_FEED_HYDRATE_RETRY=true` (default off): then the same replica is read once more after
+a 150 ms pause, and a second empty read is the empty page with the feed's cursor Node answers after its
+own rescue read (`feed_go_feed_hydrate_retry_total`: `rescued`, `still_empty`, `error`). With
+`FEED_GO_V1_IMAGES_SERVE_CRAWLERS=true` (default off) `GET /api/v1/images` makes the decision described
+next, where it changes only the private Cache-Control (DESIGN.md §6.2). With
 `FEED_GO_SERVE_CRAWLERS=true` (default off) the three tRPC feed routes decide a crawler user agent's
 verified-crawler header as the app does (the user agent, the client address, the crawlers' published
 ranges) and compute a verified crawler's answer, instead of handing it to the app
@@ -79,8 +87,21 @@ each behind its own default-off switch (`FEED_GO_V1_MODELS_ANSWER_METHOD`,
 `FEED_GO_V1_MODELS_ID_SERVE_METHODS`, `FEED_GO_V1_IMAGES_SERVE_METHODS`,
 `FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY`, `FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT`,
 `FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT`, `FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED`,
+`FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS` (a bodyless PUT, PATCH or DELETE as a GET), the images route's
+schema 400s per kind of issue (`FEED_GO_V1_IMAGES_ANSWER_INPUT_NUMBER`, `_INPUT_USERNAME`,
+`_INPUT_PERIOD`, `_INPUT_TYPE`, `_INPUT_IDS`, `_TAGS`, `_DATE_CURSOR` for a cursor in the Date
+spelling, and `_INPUT_FRACTION` / `_INPUT_SPELLING`, which widen the number and ids answers to a
+decimal fraction and to Infinity, an exponent or a 0x / 0o / 0b literal;
+`feed_go_v1_images_input_port_total`),
 `FEED_GO_TRPC_ANSWER_ORIGIN`, and image.getInfinite's 400 to a GET with no input,
-`FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE`; outcome `fixed_answer`; DESIGN.md §6.3).
+`FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE`; outcome `fixed_answer`; DESIGN.md §6.3), and the tRPC routes'
+answer to a request the app certainly refuses, `FEED_GO_TRPC_ANSWER_MALFORMED` (the app's status and
+code, this service's message; a malformed envelope 400, as the app, but for a primitive `json`, which the
+app answers 500 (measured); DESIGN.md §6.3.1).
+`FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS` (default off; needs the primary open) reads a
+`GET /api/v1/images` `username` the replica misses on the primary, as Node reads dbWrite next: a user
+there is the creator scope, none is the feed path's empty page and the legacy path's 404 `User not
+found`, instead of the `v1-username-miss` hand-back (DESIGN.md §6.3; `feed_go_v1_images_username_miss_total`).
 
 Every answer on the public routes carries `X-Feed-Go-Served`: `go` when this service computed it
 (or answered the error itself), `node` when it was proxied to the Node app, including the proxy's own 502. The browser's shadow compare (`src/utils/faro/shadowCompare.ts`) reads it, so a proxied answer,
@@ -194,7 +215,58 @@ body, and a user (`v1-models-session`) or a banned user (`v1-models-session-bann
 `FEED_GO_V1_MODELS_SERVE_SESSION_ANON` or `FEED_GO_V1_MODELS_SERVE_CREDENTIAL`), a session user and a
 full-scope personal key's user are answered here as the viewer; a moderator, an own list, a `username`
 filter that may name the viewer and file preferences not read here are handed back under their own
-`v1-models-signed-in-*` reasons (DESIGN.md §16.14). A list request
+`v1-models-signed-in-*` reasons (DESIGN.md §16.14). `FEED_GO_V1_MODELS_SERVE_OWN_USERNAME` (default off;
+needs `FEED_GO_V1_MODELS_SERVE_SIGNED_IN`) answers a viewer whose `username` filter is their own, with
+the addons' tag exclusions left out as Node leaves them out, instead of handing it back
+(`v1-models-signed-in-own-username`). `FEED_GO_V1_MODELS_SERVE_KEY_PROVIDER` and `_SERVE_KEY_NONE`
+(default off) answer a list bearer that stands for no session, and a credential with no token, as the
+app does (DESIGN.md §16.12); `FEED_GO_V1_MODELS_SERVE_TAG_UNICODE` makes the `tag` filter's blocked-name
+test with JS's lowercasing. `FEED_GO_V1_MODELS_SERVE_OAUTH_KEY` (default
+off; needs `FEED_GO_V1_MODELS_SERVE_CREDENTIAL` and `FEED_GO_BEARER_KEY_MISS_FILL`) answers a list key
+the app never caches (an OAuth client's key, an `Access` token) with the signed-out body, its row read
+from the primary as the app reads it, instead of handing it back `bearer-key-uncacheable` (DESIGN.md
+§16.12, "OAuth keys"; class `uncacheable`). `FEED_GO_V1_MODELS_SERVE_OWN_LIST` (default off; needs
+`FEED_GO_V1_MODELS_SERVE_SIGNED_IN` and the app's `REST_SCOPE_ENFORCE` set) answers the caller's own
+`hidden`, `followed` and `favorites` lists for a session, a full-scope key and a scoped key, the scoped
+key's 401 following `REST_SCOPE_ENFORCE` as the app's does; a favorites request whose bookmark
+collection the app would create first is handed back `v1-models-own-list-favorites-missing`
+(DESIGN.md §16.16; `feed_go_v1_models_own_list_total`, whose `reason` label names each hand-back's
+fallback reason). `FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT` (default off; needs
+`FEED_GO_V1_MODELS_SERVE_OWN_LIST` and `FEED_GO_V1_MODELS_ANSWER_SORT_RECENTLY_ADDED`) also answers a
+favorites list sorted Recently Added (the CollectionItem join, ordered and paged by the item id) instead
+of handing it back `v1-models-own-list-favorites-recently-added`. `FEED_GO_V1_MODELS_ANSWER_MALFORMED` and
+`FEED_GO_V1_MODELS_ANSWER_CURSOR` (default off) answer a list query the schema certainly refuses, and a
+cursor parseCursor certainly refuses, with the app's own 400 body, byte for byte, instead of handing
+them back (DESIGN.md §16.3). `FEED_GO_V1_MODELS_SERVE_FILTERS`,
+`_SERVE_AVAILABILITY` and `_SERVE_USER` (default off) compute the list's `hidePaid`, `onSale`,
+`checkpointType`, `fileFormats`, `modelVersionIds`, `rating`, `availability` and `user` filters as the app
+computes them instead of handing them back (DESIGN.md §16.3). `FEED_GO_V1_MODELS_SERVE_IDS_NUMBER` and
+`FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING` (default off) read an `ids` part spelled as Number() spells an
+int4 integer, and a `%` not followed by two hex digits, as the app reads them; on `[id]`,
+`FEED_GO_V1_MODELS_ID_ANSWER_ID` (default off) reads the path segment as its schema does and answers a
+refused one with the app's own 400 body (DESIGN.md §16.3). On `GET /api/v1/images`,
+`FEED_GO_V1_IMAGES_SERVE_BEARER` answers an Authorization key, and `FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN`
+(default off; needs `FEED_GO_V1_IMAGES_SERVE_BEARER` and `FEED_GO_BEARER_AUTH`) a `?token=` sent with
+no Authorization header: a principal-cache hit is decided as the same key in the header, a provider
+or service token is answered signed out, a miss is filled from the primary as the header key's miss is
+(`FEED_GO_BEARER_KEY_MISS_FILL`), and a value with no ApiKey row (it may be the webhook token, a secret
+this service does not hold), a failed read and every other shape are handed back under a
+`v1-images-query-token-*` reason
+(DESIGN.md §13.8.1; `feed_go_v1_images_query_token_total` counts the classes).
+Three more images key ports, each default off and needing `FEED_GO_V1_IMAGES_SERVE_BEARER`:
+`FEED_GO_V1_IMAGES_SERVE_KEY_NONE` reads an Authorization header with no token part as no credential
+(the cookies decide, as Node's `resolveSession`), `FEED_GO_V1_IMAGES_SERVE_KEY_SCOPE` (needs
+`REST_SCOPE_ENFORCE` mirrored from the app) answers a key short of MediaRead and AIServicesRead as
+`applySessionScope` does (signed out under `enforce`, the key's user with neither view otherwise), and
+`FEED_GO_V1_IMAGES_SERVE_OAUTH_KEY` (needs `FEED_GO_BEARER_KEY_MISS_FILL`) reads a key the app never
+caches from the primary and decides it as any non-full key (DESIGN.md §13.8.1, "Key ports";
+`feed_go_v1_images_key_port_total`).
+`FEED_GO_V1_ANSWER_UNKNOWN_KEY` (default off; needs `FEED_GO_BEARER_AUTH`, and acts only with
+`FEED_GO_BEARER_KEY_MISS_FILL`) answers an API key the primary has no ApiKey row for on all three v1
+routes as Node does, with the signed-out body and the credentialed headers, instead of handing it back
+(`bearer-key-unknown`); a `?token=` sent with a session cookie is still handed back
+(`v1-unknown-key-cookie`, it may be the webhook token) (DESIGN.md §16.15;
+`feed_go_v1_unknown_key_total`). A list request
 with a text `query` is answered from the search index the Node app reads (`SEARCH_HOST`,
 `SEARCH_API_KEY`, `MEILI_CALL_TIMEOUT_MS` capped at 2.5 s, the `MEILI_CIRCUIT_*` breaker settings)
 only with `FEED_GO_V1_MODELS_SERVE_QUERY` on (default off: `v1-models-query`; DESIGN.md §16.11); a
@@ -256,7 +328,12 @@ input key outside the schema is read as zod strips it only behind
 `FEED_GO_GETALL_SERVE_INPUT_UNKNOWN_KEY` (default off: the `input-unknown-key` fallback; DESIGN.md
 §15.2.18). `pending` is computed only behind `FEED_GO_GETALL_SERVE_INPUT_PENDING` (default off: the
 `input-pending` fallback; DESIGN.md §15.2.19). A JSON null is read as the app's schema reads it only
-behind `FEED_GO_GETALL_NULL_PARITY` (default off: a null reads as an absent key; DESIGN.md §15.2.20). `image.getInfinite`'s
+behind `FEED_GO_GETALL_NULL_PARITY` (default off: a null reads as an absent key; DESIGN.md §15.2.20).
+`poiOnly` / `minorOnly` (a moderator's filter) are computed only behind
+`FEED_GO_GETALL_SERVE_INPUT_POI_MINOR_ONLY` (default off: the `input-poiOnly` / `input-minorOnly`
+fallbacks; DESIGN.md §15.2.21), and a signed-in request with no `browsingLevel` is read at the
+viewer's saved level only behind `FEED_GO_GETALL_SERVE_LEVEL_ABSENT` (default off: the
+`model-level-absent` fallback; DESIGN.md §15.2.22). `image.getInfinite`'s
 `publishedOnly` input is computed only behind `FEED_GO_INFINITE_SERVE_INPUT_PUBLISHED_ONLY` (default
 off: the `input-publishedOnly` fallback; DESIGN.md §14.2.1), and its `postIds` input only behind `FEED_GO_INFINITE_SERVE_INPUT_POST_IDS`
 (default off: the `input-postIds` fallback; DESIGN.md §14.2.2), and its `hubId` input (a
@@ -267,7 +344,12 @@ off: the `collection-judge-score` fallback; DESIGN.md §14.2.4), and the Hat Tur
 ignores them (no session user, or a scoped feed) only behind `FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED`
 (default off: the `infinite-hat-turf` fallback; DESIGN.md §14.2.5), and with it a signed-in viewer's
 main feed carrying them while no turf event can be running only behind
-`FEED_GO_INFINITE_SERVE_HAT_TURF` (default off: the `infinite-hat-turf` fallback; DESIGN.md §14.2.6). On the model page's carousel
+`FEED_GO_INFINITE_SERVE_HAT_TURF` (default off: the `infinite-hat-turf` fallback; DESIGN.md §14.2.6). Its
+`notPublished`, `scheduled`, `jumpTo`, `includeBaseModel`, `hidden` and `imageId` inputs, and the five
+keys outside its schema production sends (`deleted`, `id`, `imageIds`, `includeMeta`, `nsfw`; any other
+still falls back), are computed only behind `FEED_GO_INFINITE_SERVE_INPUT_NOT_PUBLISHED`,
+`_SCHEDULED`, `_JUMP_TO`, `_INCLUDE_BASE_MODEL`, `_HIDDEN`, `_IMAGE_ID` and `_UNKNOWN_KEY` (each default
+off: the `input-<key>` / `input-unknown-key` fallback; DESIGN.md §14.2.7). On the model page's carousel
 (`prioritizedUserIds` with a `modelVersionId`) a version-showcase miss that is a bust's debounce marker
 or a lag-flagged version is decided as the app's lookup decides it (the flagged version on the primary)
 only behind `FEED_GO_INFINITE_SERVE_SHOWCASE_MISS` (default off: the `prioritized-showcase-miss`
@@ -320,6 +402,45 @@ I/O waits included (`decode hydrate` covers its Redis and Postgres round trips),
 `/metrics` carries, next to `process_cpu_seconds_total` and the default Go series, the runtime's CPU
 classes and GC families (`go_cpu_classes_*`: GC, scavenger, idle and user CPU seconds; `go_gc_*`), a
 fixed set the runtime defines.
+
+### Heap-threshold dump
+
+A transient live-heap spike is gone before anyone can pull `/debug/pprof/heap` by hand.
+`FEED_GO_HEAP_DUMP=true` (default off) starts a watcher that samples the live heap once a second
+(runtime/metrics `/gc/heap/live:bytes`, the series behind `go_gc_heap_live_bytes`, and the GC cycle
+count; no stop-the-world). The first time the live heap is above `FEED_GO_HEAP_DUMP_THRESHOLD_MIB`
+(default 250; with the switch on it must be an integer from 1 to 1048576 or startup refuses it), it
+arms a dump on that GC cycle and captures the heap profile and the goroutine profile (`debug=0`) in
+memory as soon as the NEXT cycle completes: the runtime publishes a cycle's heap profile one cycle
+late, so a capture on the triggering sample would show the heap from before the spike. With no GC
+within a minute it forces one and captures the heap at that moment. At most one dump per process per
+hour; a later dump replaces the earlier one (`internal/heapdump`). Off, no goroutine, no series and no
+route exist.
+
+Each dump is read two ways, neither needing an exec into the pod nor any credential:
+
+- **Endpoint** (internal listener only; the public listener never routes it, `internal/server/heapdump_mux_test.go`):
+
+  ```bash
+  kubectl -n <ns> port-forward pod/<pod> 9090:9090
+  curl -sSfo heap.pb.gz http://localhost:9090/debug/heapdump/latest            # 404 until a dump
+  curl -sSfo goroutine.pb.gz http://localhost:9090/debug/heapdump/latest/goroutine
+  go tool pprof -sample_index=inuse_space -top heap.pb.gz
+  go tool pprof -http=:0 heap.pb.gz
+  ```
+
+  The response headers `X-Heap-Dump-At` and `X-Heap-Dump-Live-Bytes` say when and at what live heap
+  it fired. The dump lives in process memory: a restart loses it, so read it before the pod goes.
+- **Log line**: one `heap dump taken` line (level WARN) per dump, with `at` (the trigger),
+  `live_heap_bytes`, `gc_cycle`, `profile_gc_cycle_lag` (0: the profile is the triggering cycle's own
+  heap; more: a later one), `forced_gc`, `threshold_bytes`, `heap_profile_bytes`, `goroutine_profile_bytes` and, when the base64 is at most
+  192 KiB, `heap_profile_b64` (decode with `base64 -d > heap.pb.gz`); over that cap it carries
+  `heap_profile_b64_omitted` instead and the profile is on the endpoint only.
+
+Metrics: `feed_go_heap_dumps_total{result=taken|skipped_rate_limited|error}` (pre-initialised at 0
+with the switch on; `skipped_rate_limited` counts a crossing of the threshold inside the hour, once per
+crossing, not once per sample) and `feed_go_heap_dump_last_live_bytes`. The heap profile's
+`inuse_space` is the triggering GC cycle's live heap when `profile_gc_cycle_lag` is 0.
 
 Benchmarks (run by the `feed-go benchmarks (allocs/op gate)` job of `.github/workflows/feed-go.yml`,
 on a dispatch): `BenchmarkRoute/{as-posts,infinite,model-getall}` is one served signed-in request per

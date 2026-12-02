@@ -1,3 +1,4 @@
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import {
   Alert,
   Button,
@@ -98,6 +99,7 @@ function CollectionEditForm({ collectionId }: { collectionId?: number }) {
   const dialog = useDialogContext();
   const queryUtils = trpc.useUtils();
   const currentUser = useCurrentUser();
+  const features = useFeatureFlags();
   const isMember = isMemberSessionTier(currentUser?.tier);
 
   const {
@@ -232,10 +234,13 @@ function CollectionEditForm({ collectionId }: { collectionId?: number }) {
                 name="type"
                 label="Collection Type"
                 data={[
-                  ...Object.values(CollectionType).map((value) => ({
-                    value,
-                    label: collectionTypeData[value].label,
-                  })),
+                  // Playlists exist once the music flag is on (the enum migration is applied first).
+                  ...Object.values(CollectionType)
+                    .filter((value) => value !== CollectionType.Music || features.music)
+                    .map((value) => ({
+                      value,
+                      label: collectionTypeData[value].label,
+                    })),
                 ]}
                 clearable
               />
@@ -259,7 +264,8 @@ function CollectionEditForm({ collectionId }: { collectionId?: number }) {
                   data={[
                     ...Object.values(CollectionMode)
                       .map((value) =>
-                        [CollectionMode.Bookmark].some((v) => v === value)
+                        // Folders are created from the profile, never here.
+                        [CollectionMode.Bookmark, CollectionMode.Folder].some((v) => v === value)
                           ? undefined
                           : {
                               value,

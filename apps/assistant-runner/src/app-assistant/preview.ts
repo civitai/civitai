@@ -11,7 +11,7 @@ import type { ChatTool } from '@civitai/components-chat/core';
 
 import type { Logger } from '../core/interfaces';
 import { DevTunnelError, type DevTunnels, type PreviewOpenAnswer } from './dev-tunnel';
-import { npmInstallRunningProbe, runNpmInstall } from './npm-install';
+import { CALL_SLACK_MS, npmInstallRunningProbe, runNpmInstall } from './npm-install';
 
 /**
  * How often a live run stamps its app's tunnel's idle clock. civitai reaps a tunnel 30 minutes
@@ -47,6 +47,84 @@ const LISTEN_PROBE =
   `const d=(v)=>{s.destroy();r(v)};s.setTimeout(1000,()=>d(false));` +
   `s.once("connect",()=>d(true));s.once("error",()=>d(false))});` +
   `Promise.all([p("127.0.0.1"),p("::1")]).then((a)=>process.exit(a.includes(true)?0:3))'`;
+
+/**
+ * The warm-up's whole bound (`devServerWarmUp`), and how much of it may go to waiting for the port.
+ * The warm-up loads the app's page and its whole module graph from inside the sandbox, as the
+ * frame would, so the dev server does its first pre-bundle and compile before the frame asks. A
+ * dev server listens before that compile, and a new app's first frame was seen to time out until
+ * something reloaded it. Past its bound the preview opens as it did before.
+ */
+export const DEV_SERVER_WARM_UP_MS = 45_000;
+export const DEV_SERVER_WARM_UP_LISTEN_MS = DEV_SERVER_WAIT_MS;
+/** The most modules one warm-up asks for, and how many it asks for at once. */
+export const DEV_SERVER_WARM_UP_MODULES = 400;
+export const DEV_SERVER_WARM_UP_CONCURRENCY = 6;
+/** The sandbox's bound on the warm-up command: the script's own, plus a little to exit. */
+const WARM_UP_EXIT_MS = 2_000;
+export const WARM_UP_COMMAND_MS = DEV_SERVER_WARM_UP_MS + WARM_UP_EXIT_MS;
+/** How much past the script's own bound the warm-up's answer may take: to exit, then to answer. */
+const WARM_UP_ANSWER_SLACK_MS = WARM_UP_EXIT_MS + CALL_SLACK_MS;
+/** A warm-up shorter than this is not tried: the preview opens at once. */
+const WARM_UP_MIN_MS = 1_000;
+
+/**
+ * A `sandbox__run_command` command that waits up to `listenMs` for something to listen on `port`
+ * (IPv4, then IPv6, as `LISTEN_PROBE`), GETs `/`, then crawls the page's module graph breadth-first
+ * as a browser would: from each same-origin `type="module"` script of the page, every static or
+ * dynamic import specifier the dev server answers with (absolute paths such as `/src/…`,
+ * `/node_modules/.vite/deps/…`, `/@fs/…`, and relative ones resolved against the module), each
+ * asked for once, at most `maxModules` of them, `concurrency` at a time. The dev server's own
+ * client and HMR runtime (`/@vite/…`, `/@react-refresh`) are never asked for. Exits 0 printing the
+ * page's status and how many modules it asked for; 4 when nothing listened in `listenMs` or the
+ * whole took `budgetMs`. Every input is one of these numbers: nothing else is put into the
+ * command, and nothing it reads leaves the sandbox but the status line it prints. The parameters
+ * other than their defaults are for tests only (`preview.test.ts` runs it against a real server).
+ */
+export function devServerWarmUp(
+  port: number = DEV_SERVER_PORT,
+  budgetMs: number = DEV_SERVER_WARM_UP_MS,
+  listenMs: number = DEV_SERVER_WARM_UP_LISTEN_MS,
+  maxModules: number = DEV_SERVER_WARM_UP_MODULES,
+  concurrency: number = DEV_SERVER_WARM_UP_CONCURRENCY
+): string {
+  // No single quote anywhere in it (`\x27` in the regexes): it runs inside one.
+  const script =
+    String.raw`const http=require("http");` +
+    String.raw`const [port,budget,listen,cap,par]=process.argv.slice(1).map(Number);` +
+    String.raw`const t0=Date.now();let asked=0,failed=0,capped=false;` +
+    String.raw`setTimeout(()=>{console.log("out of time, "+asked+" modules");process.exit(4)},budget);` +
+    String.raw`const get=(h,p,accept)=>new Promise((r)=>{const q=http.get({host:h,port,path:p,headers:{accept}},(s)=>{let b="";` +
+    String.raw`s.setEncoding("utf8");s.on("data",(c)=>{if(b.length<4194304)b+=c});` +
+    String.raw`s.on("end",()=>r({code:s.statusCode,body:b}));s.on("error",()=>r(null))});` +
+    String.raw`q.on("error",()=>r(null))});` +
+    String.raw`const sleep=(ms)=>new Promise((r)=>setTimeout(r,ms));` +
+    // A same-origin path to ask for, resolved against the module that names it; null otherwise.
+    String.raw`const resolve=(spec,from)=>{if(!/^(\/(?!\/)|\.\.?\/)/.test(spec))return null;` +
+    String.raw`const u=new URL(spec,"http://dev"+from);if(u.host!=="dev")return null;` +
+    String.raw`const p=u.pathname+u.search;` +
+    String.raw`return p.startsWith("/@vite/")||p.startsWith("/@react-refresh")?null:p};` +
+    String.raw`const entries=(html)=>{const out=[];for(const m of html.matchAll(/<script\b[^>]*>/g)){` +
+    String.raw`const t=m[0];const src=/\bsrc=["\x27]([^"\x27]+)["\x27]/.exec(t);` +
+    String.raw`if(src&&/\btype=["\x27]?module\b/.test(t)){const p=resolve(src[1],"/");if(p)out.push(p)}}return out};` +
+    String.raw`const imports=(js,from)=>{const out=[];` +
+    String.raw`for(const m of js.matchAll(/(?:\bfrom|\bimport)\s*\(?\s*["\x27]([^"\x27\s]+)["\x27]/g)){` +
+    String.raw`const p=resolve(m[1],from);if(p)out.push(p)}return out};` +
+    String.raw`const crawl=async(h,seeds)=>{const seen=new Set(),queue=[];let active=0;` +
+    String.raw`const add=(p)=>{if(seen.has(p))return;if(seen.size>=cap){capped=true;return}seen.add(p);queue.push(p)};` +
+    String.raw`seeds.forEach(add);` +
+    String.raw`const work=async()=>{for(;;){if(!queue.length){if(!active)return;await sleep(5);continue}` +
+    String.raw`const p=queue.shift();active++;const r=await get(h,p,"*/*");active--;asked++;` +
+    String.raw`if(!r||r.code>=400){failed++;continue}imports(r.body,p).forEach(add)}};` +
+    String.raw`await Promise.all(Array.from({length:par},work))};` +
+    String.raw`(async()=>{for(;;){for(const h of ["127.0.0.1","::1"]){const page=await get(h,"/","text/html");` +
+    String.raw`if(!page)continue;await crawl(h,entries(page.body));` +
+    String.raw`console.log("/ "+page.code+", "+asked+" modules"+(failed?", "+failed+" failed":"")+(capped?", capped":""));` +
+    String.raw`process.exit(0)}` +
+    String.raw`if(Date.now()-t0>=listen){console.log("not listening");process.exit(4)}` +
+    String.raw`await sleep(250)}})()`;
+  return `node -e '${script}' ${port} ${budgetMs} ${listenMs} ${maxModules} ${concurrency}`;
+}
 
 export interface RunnerPreviewDeps {
   /** The reply's sandbox: the app open now, and the runner's own calls to its tools. */
@@ -264,9 +342,11 @@ export class RunnerPreview {
    * once per app in this run, with no decision of the assistant's (it was seen building, checking
    * and reporting ready without ever opening it). The block id, scopes and auth come from the
    * project's `block.manifest.json` (the directory the start command `cd`s into, else the app's
-   * own key), as the assistant would pass them. `null` when there is nothing to say: this run
-   * already tried for this app, or a preview of it is already open. A refusal is reported, never
-   * thrown: the dev server did start.
+   * own key), as the assistant would pass them. Before it opens, the new dev server's page and
+   * module graph are loaded (`#warmUp`, bounded: whatever it answers is logged and the open goes
+   * on; only an abort of the call itself propagates). `null` when there is nothing to say: this
+   * run already tried for this app, or a preview of it is already open. A refusal is reported,
+   * never thrown: the dev server did start.
    */
   openAfterDevServer(input: unknown, signal?: AbortSignal): Promise<AutoPreview | null> {
     return this.#serial(async () => {
@@ -276,6 +356,8 @@ export class RunnerPreview {
       this.#autoTried.add(app.name);
       if (this.#open?.app === app.name) return null;
       try {
+        // The dev server was only just started: its first page is compiled before the frame asks.
+        await this.#warmUp(signal);
         const manifest = await this.#manifest(projectDirOf(input) ?? app.app, signal);
         return { shown: await this.#start(manifest, signal) };
       } catch (error) {
@@ -347,6 +429,85 @@ export class RunnerPreview {
       }
       await this.#listening(signal);
     });
+  }
+
+  /**
+   * The page's Restart preview (and Start on a paused app, which runs it) after `startDevServer`
+   * started the dev server a resumed sandbox did not run: the same bounded warm-up
+   * `openAfterDevServer` does (`#warmUp`), before `reopen` opens the frame. A resumed dev server
+   * serves its first page and pre-bundled modules slowly, and the frame was seen to time out on it.
+   * `by` (epoch ms): the latest its call may end, besides `tunnelStartBy`; the Restart passes one
+   * that keeps the warm-up itself from pushing its request past the time an edge proxy waits for
+   * the answer (`RESTART_WARM_UP_BY_MS`). The steps before and after it are not bounded by it.
+   * Never throws but for an abort of the call itself.
+   */
+  warmUp(signal?: AbortSignal, { by }: { by?: number } = {}): Promise<void> {
+    return this.#serial(async () => {
+      const app = this.#deps.sandbox.active;
+      if (this.#closed || !app || app.state !== 'running') return;
+      await this.#warmUp(signal, by);
+    });
+  }
+
+  /**
+   * Loads the app's page and its module graph from inside the sandbox (`devServerWarmUp`), so the
+   * dev server's first pre-bundle and compile are done before the preview frame loads. Bounded by
+   * `DEV_SERVER_WARM_UP_MS` in the sandbox and by the call's own timeout past that. With a
+   * `tunnelStartBy` (a Restart's grant) or a `by`, its own call ends by the earlier of them, its
+   * answer included, and none is made when too little is left. The steps of the start after it (the status, the manifest,
+   * the key) are not reserved for: a sandbox slow on those as well can still reach `tunnelStartBy`
+   * late and answer `unavailable`, which the next click's fresh grant fixes. Whatever it answers
+   * (nothing listening, out of time, a tool error, no answer) is logged and the start goes on;
+   * only an abort of the call itself propagates.
+   */
+  async #warmUp(signal?: AbortSignal, by?: number): Promise<void> {
+    const deadlines = [this.#deps.tunnelStartBy, by].filter((d): d is number => d !== undefined);
+    const budgetMs = deadlines.length
+      ? Math.min(
+          DEV_SERVER_WARM_UP_MS,
+          Math.min(...deadlines) - Date.now() - WARM_UP_ANSWER_SLACK_MS
+        )
+      : DEV_SERVER_WARM_UP_MS;
+    if (budgetMs < WARM_UP_MIN_MS) {
+      this.#deps.log.info(
+        {
+          runId: this.#deps.runId,
+          budgetMs,
+          byGrant: by === undefined || (this.#deps.tunnelStartBy ?? Infinity) <= by,
+        },
+        'no time left to warm the dev server; opening the preview'
+      );
+      return;
+    }
+    const commandMs = budgetMs + WARM_UP_EXIT_MS;
+    let answer: { text: string; isError: boolean };
+    try {
+      answer = await this.#deps.sandbox.call(
+        'run_command',
+        {
+          command: devServerWarmUp(DEV_SERVER_PORT, budgetMs),
+          timeout_ms: commandMs,
+        },
+        signal,
+        { timeoutMs: commandMs + CALL_SLACK_MS }
+      );
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      this.#deps.log.warn(
+        { runId: this.#deps.runId, err: (error as Error)?.name },
+        'dev server warm-up did not answer; opening the preview anyway'
+      );
+      return;
+    }
+    const exitCode = answer.isError ? null : exitCodeOf(answer.text);
+    const said = answer.isError ? '' : outputOf(answer.text).trim().slice(0, 80);
+    if (exitCode === 0)
+      this.#deps.log.info({ runId: this.#deps.runId, said }, 'dev server warmed up');
+    else
+      this.#deps.log.warn(
+        { runId: this.#deps.runId, exitCode, said, toolError: answer.isError },
+        'dev server warm-up did not finish; opening the preview anyway'
+      );
   }
 
   async #devServerStatus(signal?: AbortSignal): Promise<DevServerStatus | null> {

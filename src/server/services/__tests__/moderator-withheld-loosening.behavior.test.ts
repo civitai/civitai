@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
+import { KNIGHTS_VOTE_NSFW_LEVEL_REASON } from '@civitai/shared/new-order';
 import {
   CSAM_LINK_TABLES_SQL,
   WITHHELD_TABLES_SQL,
@@ -73,7 +74,7 @@ const { rescanChallenge, playgroundReviewImage } = await import(
   '~/server/services/challenge.service'
 );
 const { rescanArticleImage } = await import('~/server/services/article.service');
-const { addTagVotes, disableTags, voteImageTagsAsModerator } = await import(
+const { addTagVotes, disableTags, removeTagVotes, voteImageTagsAsModerator } = await import(
   '~/server/services/tag.service'
 );
 const {
@@ -187,16 +188,101 @@ describe('updateImageNsfwLevel', () => {
         )
       ).rows[0].nsfwLevel;
     try {
-      expect(await consensus(WITHHELD, 1)).toBe(8);
+      expect(await consensus(WITHHELD, 1)).toBeUndefined();
       expect(await level(WITHHELD)).toBe(8);
       await settle(consensus(CLEAN, 1));
       expect(await level(CLEAN)).toBe(1);
+      // The reason is written with the lock, in the same statement.
+      expect(
+        (
+          await holder.db.query<{ reason: string | null }>(
+            `SELECT metadata->>'nsfwLevelReason' AS reason FROM "Image" WHERE id = ${CLEAN}`
+          )
+        ).rows[0].reason
+      ).toBe(KNIGHTS_VOTE_NSFW_LEVEL_REASON);
       await settle(consensus(WITHHELD, 16));
       expect(await level(WITHHELD)).toBe(16);
     } finally {
       dbMock.dbWrite.$executeRaw.mockReset();
       await holder.db.exec(
-        `UPDATE "Image" SET "nsfwLevel" = 4 WHERE id IN (${WITHHELD}, ${CLEAN})`
+        `UPDATE "Image" SET "nsfwLevel" = 4, metadata = NULL WHERE id IN (${WITHHELD}, ${CLEAN})`
+      );
+    }
+  });
+
+  it("a Knights consensus leaves a moderator's locked rating alone, and rewrites one a vote locked", async () => {
+    const raw = pgliteRaw(holder.db);
+    dbMock.dbWrite.$executeRaw.mockImplementation(raw.executeRaw as never);
+    const consensus = () => {
+      current(CLEAN);
+      return updateImageNsfwLevel({
+        id: CLEAN,
+        nsfwLevel: 16,
+        userId: 1,
+        isModerator: true,
+        activity: 'setNsfwLevelKono',
+      });
+    };
+    const level = async () =>
+      (
+        await holder.db.query<{ nsfwLevel: number }>(
+          `SELECT "nsfwLevel" FROM "Image" WHERE id = ${CLEAN}`
+        )
+      ).rows[0].nsfwLevel;
+    await holder.db.exec(
+      `UPDATE "Image" SET "nsfwLevel" = 8, "nsfwLevelLocked" = TRUE, metadata = NULL WHERE id = ${CLEAN}`
+    );
+    try {
+      expect(await consensus()).toBeUndefined();
+      expect(await level()).toBe(8);
+      await holder.db.exec(
+        `UPDATE "Image" SET metadata = jsonb_build_object('nsfwLevelReason', '${KNIGHTS_VOTE_NSFW_LEVEL_REASON}') WHERE id = ${CLEAN}`
+      );
+      await settle(consensus());
+      expect(await level()).toBe(16);
+    } finally {
+      dbMock.dbWrite.$executeRaw.mockReset();
+      await holder.db.exec(
+        `UPDATE "Image" SET "nsfwLevel" = 4, "nsfwLevelLocked" = FALSE, metadata = NULL WHERE id = ${CLEAN}`
+      );
+    }
+  });
+
+  it('a Knights consensus records its level as the grace rating only on a grace-marked row', async () => {
+    const raw = pgliteRaw(holder.db);
+    dbMock.dbWrite.$executeRaw.mockImplementation(raw.executeRaw as never);
+    const graceKeys = async () =>
+      (
+        await holder.db.query<{ level: number | null; locked: boolean | null }>(
+          `SELECT metadata->'accountDeletionPriorNsfwLevel' AS level,
+                  metadata->'accountDeletionPriorNsfwLevelLocked' AS locked
+           FROM "Image" WHERE id = ${CLEAN}`
+        )
+      ).rows[0];
+    const consensus = () => {
+      current(CLEAN);
+      return settle(
+        updateImageNsfwLevel({
+          id: CLEAN,
+          nsfwLevel: 16,
+          userId: 1,
+          isModerator: true,
+          activity: 'setNsfwLevelKono',
+        })
+      );
+    };
+    try {
+      await consensus();
+      expect(await graceKeys()).toEqual({ level: null, locked: null });
+      await holder.db.exec(
+        `UPDATE "Image" SET "nsfwLevelLocked" = FALSE, metadata = '{"accountDeletionPriorIngestion": "Scanned"}' WHERE id = ${CLEAN}`
+      );
+      await consensus();
+      expect(await graceKeys()).toEqual({ level: 16, locked: true });
+    } finally {
+      dbMock.dbWrite.$executeRaw.mockReset();
+      await holder.db.exec(
+        `UPDATE "Image" SET "nsfwLevel" = 4, "nsfwLevelLocked" = FALSE, metadata = NULL WHERE id = ${CLEAN}`
       );
     }
   });
@@ -594,17 +680,37 @@ describe('addTagVotes', () => {
   const vote = (v: number, who: { isModerator?: boolean; csamReview?: boolean }) =>
     addTagVotes({ userId: 1, type: 'image', id: WITHHELD, tags: [5], vote: v, ...who });
 
-  it("refuses a moderator's downvote on a withheld image, and records nothing", async () => {
-    await forbidden(vote(-1, { isModerator: true }));
-    expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
-  });
+  it.each([-1, 0, 0.5])(
+    "refuses a moderator's vote of %s on a withheld image, and records nothing",
+    async (v) => {
+      await forbidden(vote(v, { isModerator: true }));
+      expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+    }
+  );
 
   it('records it with the grant, an upvote, and a downvote that carries no moderator weight', async () => {
     dbMock.dbRead.$queryRaw.mockResolvedValue([{ count: 0 }]);
     await settle(vote(-1, { isModerator: true, csamReview: true }));
+    await settle(vote(0, { isModerator: true, csamReview: true }));
     await settle(vote(1, { isModerator: true }));
     await settle(vote(-1, {}));
-    expect(dbMock.dbWrite.$executeRaw).toHaveBeenCalledTimes(3);
+    expect(dbMock.dbWrite.$executeRaw).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe('removeTagVotes', () => {
+  const remove = (who: { isModerator?: boolean; csamReview?: boolean }) =>
+    removeTagVotes({ userId: 1, type: 'image', id: WITHHELD, tags: [5], ...who });
+
+  it("refuses a moderator's removal on a withheld image, and deletes nothing", async () => {
+    await forbidden(remove({ isModerator: true }));
+    expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it('deletes it with the grant, and for a user whose vote carries no moderator weight', async () => {
+    await settle(remove({ isModerator: true, csamReview: true }));
+    await settle(remove({}));
+    expect(dbMock.dbWrite.$executeRaw).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -801,6 +907,16 @@ describe('voteImageTagsAsModerator (the mod image.tagVote route)', () => {
       batch([
         { imageId: CLEAN, vote: -1 },
         { imageId: WITHHELD, vote: -1 },
+      ])
+    );
+    expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it('refuses a batch removing a vote on a withheld image, and writes no vote', async () => {
+    await forbidden(
+      batch([
+        { imageId: CLEAN, vote: 1 },
+        { imageId: WITHHELD, vote: 0 },
       ])
     );
     expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();

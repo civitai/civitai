@@ -1,6 +1,7 @@
 import type { ChipProps } from '@mantine/core';
 import {
   Badge,
+  SegmentedControl,
   Box,
   Button,
   Center,
@@ -12,6 +13,7 @@ import {
   Input,
   Loader,
   Paper,
+  Slider,
   Stack,
   Switch,
   Text,
@@ -40,7 +42,7 @@ import remarkGfm from 'remark-gfm';
 import { CardColorPicker } from '~/components/Profile/CardColorPicker';
 import { SidebarColorPicker } from '~/components/Profile/SidebarColorPicker';
 import { CREATOR_STUDIO_URL } from '~/shared/constants/creator-studio.constants';
-import { profileAboutMaxLength } from '~/server/schema/user-profile.schema';
+import { pageThemeOrNull, profileReactionsOpacityMin } from '~/server/schema/user-profile.schema';
 import type { ProfilePageTheme } from '~/server/schema/user-profile.schema';
 import type {
   ProfileSectionSchema,
@@ -169,6 +171,7 @@ const chipProps: Partial<ChipProps> = {
 
 type FormDataSchema = z.infer<typeof schema>;
 
+const comFields = ['sfwBio', 'sfwCoverImage', 'sfwMessage', 'sfwBackgroundImage', 'sfwPageTheme'];
 export default function UserProfileEditModal() {
   const dialog = useDialogContext();
 
@@ -176,6 +179,7 @@ export default function UserProfileEditModal() {
   const currentUser = useCurrentUser();
   const featureFlags = useFeatureFlags();
   const [customizerTab, setCustomizerTab] = useState('profile');
+  const [pageSite, setPageSite] = useState<'all' | 'com'>('all');
 
   const { data: leaderboards = [], isLoading: loadingLeaderboards } =
     trpc.leaderboard.getLeaderboards.useQuery(undefined, {
@@ -471,6 +475,7 @@ export default function UserProfileEditModal() {
         sfwBackgroundImage: (customization?.stored?.sfwBackgroundImage ??
           null) as unknown as FormDataSchema['sfwBackgroundImage'],
         pageTheme: customization?.stored?.pageTheme ?? null,
+        sfwPageTheme: customization?.stored?.sfwPageTheme ?? null,
         about: aboutData?.about ?? null,
       }),
     };
@@ -812,7 +817,13 @@ export default function UserProfileEditModal() {
       <InputSimpleImageUpload
         name="coverImage"
         label="Cover Image"
-        description={`Suggested resolution: ${constants.profile.coverImageWidth}x${constants.profile.coverImageHeight}px`}
+        description={`Suggested resolution: ${constants.profile.coverImageWidth}x${
+          constants.profile.coverImageHeight
+        }px${
+          redesign
+            ? '. Phones show a taller crop from the centre, so keep the subject in the middle.'
+            : ''
+        }`}
         aspectRatio={constants.profile.coverImageAspectRatio}
         // Im aware ideally this should ideally be 450, but images will look better on a higher res here
         previewWidth={constants.profile.coverImageWidth}
@@ -940,6 +951,7 @@ export default function UserProfileEditModal() {
           previewWidth={constants.profile.coverImageWidth}
         />
       )}
+      {redesign && <SfwColorFields />}
       {!redesign && (
         <Stack gap="xs">
           <Switch
@@ -1070,8 +1082,29 @@ export default function UserProfileEditModal() {
     {
       value: 'page',
       label: 'Profile page',
-      fields: ['bio', 'coverImage', 'location', 'message', 'about', 'backgroundImage', 'pageTheme'],
-      content: profilePageGroup,
+      fields: [
+        'bio',
+        'coverImage',
+        'location',
+        'message',
+        'about',
+        'backgroundImage',
+        'pageTheme',
+        ...comFields,
+      ],
+      content: (
+        <>
+          <SegmentedControl
+            value={pageSite}
+            onChange={(value) => setPageSite(value as 'all' | 'com')}
+            data={[
+              { value: 'all', label: 'Every site' },
+              { value: 'com', label: 'civitai.com' },
+            ]}
+          />
+          {pageSite === 'com' ? civitaiComGroup : profilePageGroup}
+        </>
+      ),
     },
     ...(redesign
       ? [
@@ -1083,12 +1116,6 @@ export default function UserProfileEditModal() {
           },
         ]
       : []),
-    {
-      value: 'com',
-      label: 'Civitai.com',
-      fields: ['sfwBio', 'sfwCoverImage', 'sfwMessage', 'sfwBackgroundImage'],
-      content: civitaiComGroup,
-    },
     ...(!!user?.profile
       ? [
           {
@@ -1146,6 +1173,7 @@ export default function UserProfileEditModal() {
           const field = Object.keys(errors)[0];
           const panel = customizerPanels.find((p) => p.fields.includes(field));
           if (panel) setCustomizerTab(panel.value);
+          if (panel?.value === 'page') setPageSite(comFields.includes(field) ? 'com' : 'all');
         }}
       >
         <Stack>
@@ -1272,7 +1300,44 @@ function PageCustomizationFields() {
         background={background as { hash?: string | null } | null}
         onChange={(next) => form.setValue('pageTheme', next, { shouldDirty: true })}
       />
+      <ReactionsOpacityField />
     </Stack>
+  );
+}
+
+/** The reaction boxes under the images in the profile's feeds, see-through over the page background. */
+function ReactionsOpacityField() {
+  const form = useFormContext<FormDataSchema>();
+  const pageTheme = form.watch('pageTheme');
+  const opacity = pageTheme?.reactions?.opacity ?? 100;
+  return (
+    <div>
+      <Group justify="space-between" mb={4}>
+        <Text size="sm">Reactions box opacity</Text>
+        <Text size="sm" c="dimmed">
+          {opacity}%
+        </Text>
+      </Group>
+      <Slider
+        min={profileReactionsOpacityMin}
+        max={100}
+        step={5}
+        value={opacity}
+        onChange={(next) => {
+          const { reactions: _reactions, ...rest } = pageTheme ?? {};
+          // Fully opaque is the default, so it is stored as nothing.
+          const theme: ProfilePageTheme =
+            next < 100 ? { ...rest, reactions: { opacity: next } } : rest;
+          form.setValue('pageTheme', pageThemeOrNull(theme), { shouldDirty: true });
+        }}
+        marks={[{ value: profileReactionsOpacityMin }, { value: 70 }, { value: 100 }]}
+        label={null}
+        aria-label="Reactions box opacity"
+      />
+      <Text size="xs" c="dimmed" mt={4}>
+        The box with the reactions under each image on your Images and Videos tabs.
+      </Text>
+    </div>
   );
 }
 
@@ -1296,10 +1361,58 @@ function SidebarColorField() {
       onChange={(color) => {
         const { sidebar: _sidebar, ...rest } = pageTheme ?? {};
         const next: ProfilePageTheme = color ? { ...rest, sidebar: { color } } : rest;
-        form.setValue('pageTheme', next.dark || next.light || next.sidebar ? next : null, {
-          shouldDirty: true,
-        });
+        form.setValue('pageTheme', pageThemeOrNull(next), { shouldDirty: true });
       }}
     />
+  );
+}
+
+/**
+ * civitai.com's own card and sidebar colours, members only. Off, civitai.com shows the colours
+ * set for every site.
+ */
+function SfwColorFields() {
+  const currentUser = useCurrentUser();
+  const form = useFormContext<FormDataSchema>();
+  const [cover, background, sfwPageTheme] = form.watch([
+    'sfwCoverImage',
+    'sfwBackgroundImage',
+    'sfwPageTheme',
+  ]);
+  if (!currentUser?.isPaidMember) return null;
+  const set = (next: ProfilePageTheme | null) =>
+    form.setValue('sfwPageTheme', next && (next.dark || next.light || next.sidebar) ? next : null, {
+      shouldDirty: true,
+    });
+  const images = {
+    cover: cover as { hash?: string | null } | null,
+    background: background as { hash?: string | null } | null,
+  };
+
+  return (
+    <Stack gap="xs">
+      <Switch
+        label="Different colours on civitai.com"
+        checked={sfwPageTheme != null}
+        onChange={(e) => set(e.currentTarget.checked ? form.getValues('pageTheme') ?? {} : null)}
+      />
+      {sfwPageTheme != null && (
+        <>
+          <CardColorPicker
+            value={sfwPageTheme}
+            {...images}
+            onChange={(next) => set({ ...next, sidebar: sfwPageTheme.sidebar })}
+          />
+          <SidebarColorPicker
+            value={sfwPageTheme.sidebar?.color ?? null}
+            {...images}
+            onChange={(color) => {
+              const { sidebar: _sidebar, ...rest } = sfwPageTheme;
+              set(color ? { ...rest, sidebar: { color } } : rest);
+            }}
+          />
+        </>
+      )}
+    </Stack>
   );
 }

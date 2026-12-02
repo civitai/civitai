@@ -165,18 +165,12 @@ describe('getCsamReportsPaged', () => {
 
 describe('getReportedUserAdditionalInfo', () => {
   it('explains the upload IPs when the report carries an upload-request event', () => {
-    expect(
-      csamNew.getReportedUserAdditionalInfo('user@example.invalid', [uploadRequest as never])
-    ).toBe(`Email: user@example.invalid\n${UPLOAD_REQUEST_IP_NOTE}`);
-    expect(csamNew.getReportedUserAdditionalInfo(null, [uploadRequest as never])).toBe(
+    expect(csamNew.getReportedUserAdditionalInfo([uploadRequest as never])).toBe(
       UPLOAD_REQUEST_IP_NOTE
     );
   });
 
   it('adds no note without an upload-request event', () => {
-    expect(csamNew.getReportedUserAdditionalInfo('user@example.invalid', [login as never])).toBe(
-      'Email: user@example.invalid'
-    );
-    expect(csamNew.getReportedUserAdditionalInfo(null, [login as never])).toBeUndefined();
+    expect(csamNew.getReportedUserAdditionalInfo([login as never])).toBeUndefined();
   });
 });

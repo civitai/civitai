@@ -2,6 +2,7 @@ import { useQueryWishlistedShopItems } from '~/components/CosmeticShop/cosmetic-
 import type { CreatorShopItem } from '~/components/CreatorShop/creator-shop.util';
 import { ShopItem } from '~/components/Shop/ShopItem';
 import type { CosmeticShopItemGetById } from '~/types/router';
+import { shopItemCredit } from '~/shared/utils/cosmetic-shop-rotation';
 
 // Both the Featured and Cosmetics sections render the same card; they differ
 // only in their data. The cast bridges the storefront's item shape to
@@ -31,7 +32,7 @@ export function ShopItemGrid({
   return (
     <div className="grid gap-4 [grid-template-columns:repeat(auto-fill,minmax(280px,1fr))]">
       {items.map((item) => {
-        const creator = item.cosmetic?.creator ?? item.addedBy;
+        const creator = shopItemCredit(item);
         return (
           <ShopItem
             key={item.id}

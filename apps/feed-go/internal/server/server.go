@@ -192,6 +192,9 @@ type Server struct {
 	// Version is this binary's release (main.version), sent as VersionHeader on every public answer
 	// (PublicMux). Empty, the header is not sent.
 	Version string
+	// HeapDump serves the heap-threshold dump (heapdump.Dumper.Handler) on the internal listener only;
+	// nil (FEED_GO_HEAP_DUMP off) mounts nothing.
+	HeapDump http.Handler
 	// Readiness answers the internal /readyz (the zero value is ready); Drain fails it at shutdown.
 	Readiness Readiness
 	Resolver  *auth.Resolver
@@ -225,9 +228,28 @@ type Server struct {
 	// a POST with no body computed as a GET (PublicEndpoint has no method gate), and OPTIONS without
 	// an Origin or an Authorization answered with the CORS preflight's 200.
 	V1ModelsIDServeMethods bool
+	// V1ModelsIDServeBearerSpace is FEED_GO_V1_MODELS_ID_SERVE_BEARER_SPACE: on `/api/v1/models/{id}`,
+	// a bearer with a space or tab inside it is looked up as any bearer (auth.DetailOptions.InnerSpace)
+	// instead of handed back (`bearer-malformed`).
+	V1ModelsIDServeBearerSpace bool
+	// V1ModelsIDServeOtherMethods is FEED_GO_V1_MODELS_ID_SERVE_OTHER_METHODS (default off; with
+	// V1ModelsIDServeMethods): `/api/v1/models/{id}` to a bodyless PUT, PATCH or DELETE is computed as a
+	// GET, as PublicEndpoint (no method gate) answers it (civitai.com 2026-12-01: each the GET's 200).
+	// Off, each is the `method` fallback.
+	V1ModelsIDServeOtherMethods bool
 	// V1ImagesServeMethods is FEED_GO_V1_IMAGES_SERVE_METHODS: the same on `/api/v1/images` (no
 	// block-scope middleware, so every OPTIONS is the preflight's 200).
 	V1ImagesServeMethods bool
+	// V1ImagesServeOtherMethods is FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS (default off; with
+	// V1ImagesServeMethods): a bodyless PUT, PATCH or DELETE on `/api/v1/images` is computed as a GET
+	// (PublicEndpoint has no method gate), instead of `method`; with it on, a request Next's body parser
+	// reads first is `method-body` and any other method `method-other`.
+	V1ImagesServeOtherMethods bool
+	// V1ImagesServeCrawlers is FEED_GO_V1_IMAGES_SERVE_CRAWLERS (default off): the public
+	// `/api/v1/images` route decides the verified-crawler header as the app's API request policy does
+	// (v1ImagesRequestPolicy, the tRPC routes' trpcRequestPolicy) instead of the `crawler-user-agent`
+	// hand-back; a request only the app reads exactly is `crawler-unreadable`.
+	V1ImagesServeCrawlers bool
 	// V1ModelsAnswerAuthOnly is FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY: `/api/v1/models`' 401 to a
 	// signed-out caller naming `favorites` or `hidden`.
 	V1ModelsAnswerAuthOnly bool
@@ -241,11 +263,22 @@ type Server struct {
 	// V1ImagesAnswerCursor is FEED_GO_V1_IMAGES_ANSWER_CURSOR: `/api/v1/images`' 400 to a cursor that
 	// is neither the feed's own nor an offset in range (`v1-cursor`).
 	V1ImagesAnswerCursor bool
+	// V1ImagesServeUsernameMiss is FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS (default off): with the primary
+	// read wired (feed.V1Deps.Primary), `/api/v1/images`' legacy-path 404 to a username neither database
+	// has (nodeanswer.V1ImagesUserNotFound), written here; the feed path's empty page and a user found on
+	// the primary are computed by the port. Off, the `v1-username-miss` hand-back.
+	V1ImagesServeUsernameMiss bool
 	// TRPCAnswerOrigin is FEED_GO_TRPC_ANSWER_ORIGIN: on the public tRPC routes, the app's 401 to a
 	// request from an origin it does not accept that carries no credential (errOriginFor). Only for a
 	// deployment in front of a production build of the app (a non-production build accepts every
 	// origin).
 	TRPCAnswerOrigin bool
+	// TRPCAnswerMalformed is FEED_GO_TRPC_ANSWER_MALFORMED: on the public tRPC routes, an answer at the
+	// app's status and tRPC code, with this service's own message, to a request the app certainly
+	// refuses (nodeanswer.TRPCMalformed: malformedAnswer's callers). A malformed envelope is answered
+	// 400, as the app answers it, except a primitive `json` (the app's 500, measured). Off, each is its fallback,
+	// handed back as before.
+	TRPCAnswerMalformed bool
 	// InfiniteServeInputEnvelope is FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE: on the public
 	// image.getInfinite route, the app's 400 (its ZodError) to an unbatched GET with no `input` that
 	// carries no credential (errNoInputFor). Off, it is the `input-envelope` fallback, as before.
@@ -297,6 +330,11 @@ type Server struct {
 	// by hydrate.MissCompute.MetricsFullWait). Off, it is the `metrics-miss-failed` fallback, as
 	// before. Never in the shadow or the Go-first probe.
 	AsPostsMetricsFullWait bool
+	// AsPostsHydrateEmptyRetry is FEED_GO_AS_POSTS_FEED_HYDRATE_RETRY (default off): on the public
+	// gallery route, a feed page whose ids the replica hydrates none of is read once more after a pause
+	// (feed.WithHydrateRetry, counted in feed_go_feed_hydrate_retry_total), and a second empty read is
+	// Node's empty page with the feed's cursor. Off, it is the `feed-hydrate-empty` fallback.
+	AsPostsHydrateEmptyRetry bool
 	// Fallback serves what this service does not (a reverse proxy to the Node app). Required to serve
 	// public traffic; nil only in shadow-only deployments, where the public route is not exposed.
 	Fallback http.Handler
@@ -352,6 +390,9 @@ type Server struct {
 	// UserHubs reads the `user-hubs` flag per viewer (hubs.go) for an image.getInfinite `hubId`; nil =
 	// every such request is the infinite-hub-flag-unknown fallback.
 	UserHubs UserFlagReader
+	// Music reads the `music` flag per viewer (music.go): which viewers the image reads serve other
+	// users' songs to. nil = only moderators, as Node answers when Flipt cannot.
+	Music UserFlagReader
 	// FliptDeploymentID is FLIPT_DEPLOYMENT_ID: the `deploymentId` targeting property Node's
 	// buildFliptContext adds when it is set.
 	FliptDeploymentID string
@@ -405,6 +446,40 @@ type Server struct {
 	// are still handed back, each under its own `v1-models-signed-in-*` reason. The shadow is
 	// unaffected. Off, the route behaves exactly as before it existed.
 	V1ListSignedIn bool
+	// V1ModelsServeOAuthKey is FEED_GO_V1_MODELS_SERVE_OAUTH_KEY (default off; needs
+	// FEED_GO_V1_MODELS_SERVE_CREDENTIAL and FEED_GO_BEARER_KEY_MISS_FILL): on the PUBLIC
+	// `GET /api/v1/models` route, an API key whose ApiKey row exists but which the app never caches (an
+	// OAuth client's key, an `Access` token) is read from the primary as getSessionFromBearerToken reads
+	// it and answered with the signed-out body (auth.ListOptions.Uncacheable; DESIGN.md §16.12),
+	// instead of handed back `bearer-key-uncacheable`. An own list, a due lastUsedAt write without
+	// FEED_GO_BEARER_LAST_USED_WRITE and an expiring key are still handed back. Off, the route behaves
+	// exactly as before it existed.
+	V1ModelsServeOAuthKey bool
+	// V1ModelsServeKeyProvider is FEED_GO_V1_MODELS_SERVE_KEY_PROVIDER (default off; needs
+	// FEED_GO_V1_MODELS_SERVE_CREDENTIAL): on the PUBLIC `GET /api/v1/models` route, a bearer
+	// getSessionFromBearerToken answers with no session without a lookup (a token holding `:`, the
+	// orchestrator service token) is answered with the signed-out body (auth.ListOptions.NoSessionToken)
+	// instead of handed back (`v1-models-key-provider`, `v1-models-key-service`). An own list is still
+	// handed back (`v1-models-key-own-list`).
+	V1ModelsServeKeyProvider bool
+	// V1ModelsServeKeyNone is FEED_GO_V1_MODELS_SERVE_KEY_NONE (default off): on the PUBLIC
+	// `GET /api/v1/models` route, a credential readRequestBearerToken reads no token from (auth.ListKeyNone:
+	// an Authorization header with no token part, or an empty first `?token=` with no header) is decided
+	// as resolveSession decides it, by the cookies: none is the signed-out body; a session cookie goes the session
+	// cookie's way (FEED_GO_V1_MODELS_SERVE_SESSION_ANON, read without the Authorization header), and is
+	// handed back `v1-models-key-none` without that switch. The headers stay the credentialed arm.
+	V1ModelsServeKeyNone bool
+	// V1ModelsServeOwnList is FEED_GO_V1_MODELS_SERVE_OWN_LIST (default off; needs
+	// FEED_GO_V1_MODELS_SERVE_SIGNED_IN and REST_SCOPE_ENFORCE set): on the PUBLIC `GET /api/v1/models`
+	// route, a query naming the caller's own `hidden`, `followed` or `favorites` list is answered for
+	// that caller (signedInViewer, scopedOwnList; DESIGN.md §16.16) instead of handed back
+	// (`v1-models-signed-in-own-list`, `v1-models-key-own-list`): a session's or a full-scope key's
+	// user, and a scoped key's user, whose 401 follows RestScopeEnforce. Off, the route behaves exactly
+	// as before it existed.
+	V1ModelsServeOwnList bool
+	// RestScopeEnforce is the app's REST_SCOPE_ENFORCE (`off`, `report` or `enforce`), read only by
+	// V1ModelsServeOwnList's scoped-key decision and ServeV1ImagesKeyScope's.
+	RestScopeEnforce string
 	// V1ImagesBearerAuth is FEED_GO_V1_IMAGES_BEARER_AUTH (default off; needs FEED_GO_BEARER_AUTH): a
 	// `/api/v1/images` SHADOW sample carrying an API credential (its description, never the key) is
 	// computed for the viewer the key stands for (auth.Resolver.ImagesCredential; DESIGN.md §13.8.1)
@@ -424,6 +499,48 @@ type Server struct {
 	// handed back (`v1-images-session-moderator`). Off, the public route behaves as before it existed;
 	// the shadow, which computes every cookie sample, is the same either way.
 	ServeV1ImagesSession bool
+	// ServeV1ImagesQueryToken is FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN (default off; needs
+	// FEED_GO_V1_IMAGES_SERVE_BEARER): on the PUBLIC `/api/v1/images` route, a `?token=` with no
+	// Authorization header is read (auth.ImagesOptions.QueryToken): a principal-cache hit is decided as
+	// the same key in the header (a miss filled from the primary first, as the header key's miss is), a
+	// token that stands for no session is answered signed out, and everything else (a value with no
+	// ApiKey row, which may be the webhook token, included) is handed back under a
+	// `v1-images-query-token-*` reason, counted by class
+	// (feed_go_v1_images_query_token_total). Off, such a request is `bearer-query-token`, as before it
+	// existed. The shadow never sees one (the Node sampler does not sample a `?token=` request).
+	ServeV1ImagesQueryToken bool
+	// ServeV1ImagesKeyNone is FEED_GO_V1_IMAGES_SERVE_KEY_NONE (default off; needs
+	// FEED_GO_V1_IMAGES_SERVE_BEARER): on the PUBLIC `/api/v1/images` route, an Authorization header
+	// with no token part (auth.HeaderKeyNone: `Bearer`, `Bearer `) is read as resolveSession reads it,
+	// as no API credential: the cookies decide the session (signed out with none; a session cookie
+	// needs ServeV1ImagesSession, as without the header), instead of `v1-images-key-none`. The answer
+	// keeps the credentialed headers (the header is there). Off, the route behaves as before.
+	ServeV1ImagesKeyNone bool
+	// ServeV1ImagesKeyScope is FEED_GO_V1_IMAGES_SERVE_KEY_SCOPE (default off; needs
+	// FEED_GO_V1_IMAGES_SERVE_BEARER and REST_SCOPE_ENFORCE set): on the PUBLIC `/api/v1/images`
+	// route, an API key holding neither MediaRead nor AIServicesRead is decided as applySessionScope
+	// decides it under RestScopeEnforce (auth.ImagesOptions.KeyScope): signed out under `enforce`, the
+	// key's user with neither view under `off` and `report` (a moderator handed back
+	// `v1-images-key-scope-moderator`), instead of `v1-images-key-scope`. Off, as before.
+	ServeV1ImagesKeyScope bool
+	// ServeV1ImagesOAuthKey is FEED_GO_V1_IMAGES_SERVE_OAUTH_KEY (default off; needs
+	// FEED_GO_V1_IMAGES_SERVE_BEARER and FEED_GO_BEARER_KEY_MISS_FILL): on the PUBLIC `/api/v1/images`
+	// route, an API key whose ApiKey row the app never caches (an OAuth client's key, an `Access`
+	// token) is read from the primary as getSessionFromBearerToken reads it on every request and
+	// decided as any key that is not a full-scope personal key (auth.ImagesOptions.Uncacheable): its
+	// user with neither view, held to the route's scope, instead of `bearer-key-uncacheable`. Off, as
+	// before.
+	ServeV1ImagesOAuthKey bool
+	// V1AnswerUnknownKey is FEED_GO_V1_ANSWER_UNKNOWN_KEY (default off; needs FEED_GO_BEARER_AUTH, and
+	// does anything only with FEED_GO_BEARER_KEY_MISS_FILL, the only read that finds a key has no row):
+	// on the PUBLIC `/api/v1/images`, `/api/v1/models` and `/api/v1/models/[id]` routes, an API key the
+	// primary has no ApiKey row for (auth.UnknownKey) is answered signed out with the credentialed
+	// headers, as Node answers it, instead of handed back `bearer-key-unknown` (answerUnknownKey;
+	// DESIGN.md §16.15). Each route still needs its own key switch (ServeV1ImagesBearer and, for a
+	// `?token=`, ServeV1ImagesQueryToken; V1ModelsServeCredential; V1BearerAuth). A `?token=` sent with a
+	// session cookie is handed back (`v1-unknown-key-cookie`): it may be the webhook token. Counted
+	// (feed_go_v1_unknown_key_total) on or off. Off, every route behaves exactly as before it existed.
+	V1AnswerUnknownKey bool
 	// V1Fallback serves what the public `/api/v1/models` routes do not (a reverse proxy to the Node app
 	// that answers `/api/v1`, FEED_GO_V1_FALLBACK_URL: a different upstream from Fallback). The routes
 	// are mounted only when it is set.
@@ -453,6 +570,56 @@ type Server struct {
 	// the preflight's 200, the 405) when the request is one Next answers it to; off, it is the `method`
 	// hand-back.
 	SearchAnswerMethod bool
+	// SearchAnswerRegionBlocked is FEED_GO_SEARCH_ANSWER_REGION_BLOCKED (default off): a public
+	// `/api/search/*` request from a blocked region gets the handler's 451 here, with
+	// MixedAuthEndpoint's headers, when the wrapper passes it to the handler unchanged
+	// (searchRegionDecided); off, and for any other, it is the `region-blocked` hand-back.
+	SearchAnswerRegionBlocked bool
+	// SearchAnswerMethodEscapedPath is FEED_GO_SEARCH_ANSWER_METHOD_ESCAPED_PATH (default off): with
+	// SearchAnswerMethod, a non-POST request to an escaped path Next still routes to the handler
+	// (searchRoutedEscaped: `GET /api/search/My%20Video%20(1).mp4`) gets the wrapper's answer too,
+	// instead of the `search-method-path` hand-back.
+	SearchAnswerMethodEscapedPath bool
+	// InfiniteAnswerFeedRefused is FEED_GO_INFINITE_ANSWER_FEED_REFUSED (default off): image.getInfinite's
+	// BAD_REQUEST to a feed query the mapper rejects (nodeanswer.InfiniteFeedRefused), written here; off,
+	// the `feed-<reason>` hand-back.
+	InfiniteAnswerFeedRefused bool
+	// InfiniteServeUsernameMiss is FEED_GO_INFINITE_SERVE_USERNAME_MISS (default off): with the primary
+	// read wired (feed.InfiniteDeps.Primary), image.getInfinite's 404 to a username neither database has
+	// (nodeanswer.InfiniteUserNotFound), written here; off, the `username-miss` hand-back.
+	InfiniteServeUsernameMiss bool
+	// InfiniteAnswerInputSort is FEED_GO_INFINITE_ANSWER_INPUT_SORT (default off): image.getInfinite's
+	// schema 400 to a sort outside ImageSort (inputSortAfterViewer); off, the `input-sort` hand-back.
+	InfiniteAnswerInputSort bool
+	// SearchServeCredential is FEED_GO_SEARCH_SERVE_CREDENTIAL (default off): a public `/api/search/*`
+	// request carrying an API key in its Authorization header is decided as MixedAuthEndpoint decides
+	// it (searchCredential: the key's session, through Resolver) instead of the `bearer-token`
+	// hand-back; with SearchAnswerRegionBlocked a blocked region's request with such a key gets the
+	// handler's 451 (searchRegionCredential). A `?token=` with no Authorization line is still handed back.
+	SearchServeCredential bool
+	// SearchAnswerInvalid is FEED_GO_SEARCH_ANSWER_INVALID (default off): the route's 400 to a body its
+	// schema certainly refuses, its 404 to a path its catch-all does not answer and its 403 to an index
+	// it does not search, written here (nodeanswer.SearchInvalid) after the rate limit and the
+	// profanity refusal; off, the `search-input-invalid`, `search-path` and `search-index` hand-backs.
+	SearchAnswerInvalid bool
+	// SearchAnswerUpstreamRejection is FEED_GO_SEARCH_ANSWER_UPSTREAM_REJECTION (default off): the
+	// backend's 4xx (but 401 and 403) passed through as Node passes it (nodeanswer.SearchUpstreamRejection);
+	// off, the `search-upstream-status` hand-back.
+	SearchAnswerUpstreamRejection bool
+	// SearchAnswerRateLimited is FEED_GO_SEARCH_ANSWER_RATE_LIMITED (default off): the route's 429 past
+	// its rate limit, with Retry-After, written here (nodeanswer.SearchRateLimited); off, the
+	// `search-rate-limited` hand-back.
+	SearchAnswerRateLimited bool
+	// SearchAnswerBodyParser is FEED_GO_SEARCH_ANSWER_BODY_PARSER (default off): Next's body-parser
+	// refusals (413 past the limit, 400 `Invalid JSON`) written here (nodeanswer.SearchBodyParser) for a
+	// request Next routes to the handler; off, the `search-body-size` and `search-input` hand-backs.
+	SearchAnswerBodyParser bool
+	// SearchStripUnknownKeys is FEED_GO_SEARCH_STRIP_UNKNOWN_KEYS (default off): a body key outside the
+	// schema is dropped as zod strips it (sitesearch.ParseBodyWith); off, `input-unknown-key`.
+	SearchStripUnknownKeys bool
+	// SearchAnswerBanned is FEED_GO_SEARCH_ANSWER_BANNED (default off): a banned session's request gets
+	// MixedAuthEndpoint's 403 here (nodeanswer.SearchBanned); off, the `search-banned` hand-back.
+	SearchAnswerBanned bool
 	// SearchFallback serves what the public `/api/search/*` route does not (FEED_GO_SEARCH_FALLBACK_URL:
 	// the Node app answering it). The route is mounted only when it is set.
 	SearchFallback http.Handler
@@ -590,6 +757,8 @@ type computed struct {
 	// FEED_GO_V1_MODELS_ANSWER_NOT_FOUND on, no statement row, the lag flag clean). Recorded as outcome
 	// not_found (OutcomeNotFound).
 	absent bool
+	// notFoundWhy: v1models.Answer.NotFoundWhy, the `v1-models-not-found` hand-back's logged detail.
+	notFoundWhy string
 	// headers are a REST answer's response headers (v1models.ResponseHeaders): what the public route
 	// writes and what the shadow compares. nil for the tRPC answers and for /api/v1/images.
 	headers []v1models.Header
@@ -610,15 +779,28 @@ func (s *Server) compute(ctx context.Context, r *http.Request) (*computed, error
 		return nil, err
 	}
 	out := &computed{value: res.Value(), viewerClass: feedViewerClass(user, crawler)}
-	if user == nil && !crawler {
-		// createContext: cacheable only without a session user (a banned user still has one) and
-		// without a verified crawler.
+	if galleryCacheable(user, crawler, req.Input) {
 		out.ttl = &trpc.SignedOutTTL
 	}
 	if err := out.encode(ctx); err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+// galleryPorts are the gallery's switched input ports (feed.Config.Gallery); none without Deps.
+func (s *Server) galleryPorts() feed.GalleryPorts {
+	if s.Deps == nil {
+		return feed.GalleryPorts{}
+	}
+	return s.Deps.Config.Gallery
+}
+
+// galleryCacheable is createContext's policy for the gallery's answer: the public TTL only without a
+// session user (a banned user still has one) and without a verified crawler, unless
+// noEdgeCacheWhen(isViewerScopedImageFeed) lowers it for a viewer-scoped input.
+func galleryCacheable(user *auth.SessionUser, crawler bool, in *feed.Input) bool {
+	return user == nil && !crawler && !in.ViewerScopedGallery()
 }
 
 // prepare is compute up to the handler call: the request's input, viewer and domain cap as
@@ -639,9 +821,9 @@ func (s *Server) prepareViewer(ctx context.Context, r *http.Request) (feed.Reque
 	}
 	raw, err := trpc.ParseInput(r)
 	if err != nil {
-		return feed.Request{}, nil, fallback.Wrap("input-envelope", err)
+		return feed.Request{}, nil, s.inputEnvelopeError(ctx, r, err)
 	}
-	in, err := feed.Parse(raw)
+	in, err := feed.ParseGallery(raw, s.galleryPorts())
 	if err != nil {
 		return feed.Request{}, nil, err
 	}
@@ -662,7 +844,8 @@ func (s *Server) prepareViewer(ctx context.Context, r *http.Request) (feed.Reque
 
 	req := feed.Request{Input: in, Cap: cap, BannedSession: user != nil && user.Banned, BoardColor: s.Hosts.BoardColorOf(r.Host, s.HostPrimaries)}
 	if authorized {
-		req.Viewer = &feed.Viewer{ID: user.ID, IsModerator: isModerator}
+		req.Viewer = &feed.Viewer{ID: user.ID, IsModerator: isModerator, CanSeeSongs: s.canSeeSongs(ctx, user, isModerator)}
+		req.ViewerUsername = user.Username
 	}
 	return req, user, nil
 }
@@ -708,11 +891,18 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 	}
 	raw, err := trpc.ParseInput(r)
 	if err != nil {
-		// A GET with no input is the app's 400 (errNoInputFor), answered with InfiniteServeInputEnvelope.
-		return feed.InfiniteRequest{}, nil, false, errNoInputFor(r, err)
+		// A GET with no input and no credential is the app's own 400 (errNoInputFor), answered with
+		// InfiniteServeInputEnvelope; any other refusal is inputEnvelopeError's (TRPCAnswerMalformed).
+		if fb := errNoInputFor(r, err); isKind(fb, nodeanswer.InfiniteNoInput) {
+			return feed.InfiniteRequest{}, nil, false, fb
+		}
+		return feed.InfiniteRequest{}, nil, false, s.inputEnvelopeError(ctx, r, err)
 	}
 	in, err := feed.ParseInfiniteWith(raw, s.Infinite.Ports)
 	if err != nil {
+		if s.InfiniteAnswerInputSort && feed.SortOutsideSchema(err) {
+			return feed.InfiniteRequest{}, nil, false, s.inputSortAfterViewer(ctx, r, err)
+		}
 		return feed.InfiniteRequest{}, nil, false, err
 	}
 	crawler := verifiedCrawler(r)
@@ -737,7 +927,7 @@ func (s *Server) prepareInfiniteViewer(ctx context.Context, r *http.Request) (fe
 		BoardColor: s.Hosts.BoardColorOf(r.Host, s.HostPrimaries),
 	}
 	if authorized {
-		req.Viewer = &feed.Viewer{ID: user.ID, IsModerator: isModerator}
+		req.Viewer = &feed.Viewer{ID: user.ID, IsModerator: isModerator, CanSeeSongs: s.canSeeSongs(ctx, user, isModerator)}
 		req.ViewerUsername = user.Username
 	}
 	return req, user, crawler, nil
@@ -792,7 +982,7 @@ func (s *Server) prepareModelGetAllViewer(ctx context.Context, r *http.Request) 
 	}
 	raw, err := trpc.ParseInput(r)
 	if err != nil {
-		return modelfeed.Request{}, nil, fallback.Wrap("input-envelope", err)
+		return modelfeed.Request{}, nil, s.inputEnvelopeError(ctx, r, err)
 	}
 	in, err := modelfeed.ParseWith(raw, s.Models.Config.Ports)
 	// The schema's 400 for `page` (FEED_GO_GETALL_SERVE_INPUT_PAGE) or a null
@@ -802,7 +992,10 @@ func (s *Server) prepareModelGetAllViewer(ctx context.Context, r *http.Request) 
 	// a step that does not pass is the plain hand-back of the same reason.
 	var pageAnswer error
 	var plain error // the hand-back when a step below does not pass
-	if a, ok := nodeanswer.From(err); ok && (a.Kind == nodeanswer.GetAllInputPage || a.Kind == nodeanswer.GetAllInputNull) {
+	// So does a schema refusal TRPCAnswerMalformed answers (modelfeed.schemaRefused); off, it is
+	// returned at once, as before.
+	if a, ok := nodeanswer.From(err); ok && (a.Kind == nodeanswer.GetAllInputPage || a.Kind == nodeanswer.GetAllInputNull ||
+		(a.Kind == nodeanswer.TRPCMalformed && s.TRPCAnswerMalformed)) {
 		pageAnswer, plain, err = err, fallback.New(fallback.Reason(err)), nil
 	}
 	if err != nil {
@@ -836,7 +1029,19 @@ func (s *Server) prepareModelGetAllViewer(ctx context.Context, r *http.Request) 
 		BoardColor: s.Hosts.BoardColorOf(r.Host, s.HostPrimaries),
 	}
 	if authorized {
-		req.Viewer = &modelfeed.Viewer{ID: user.ID, Username: user.Username, IsModerator: isModerator}
+		req.Viewer = &modelfeed.Viewer{ID: user.ID, Username: user.Username, IsModerator: isModerator,
+			CanSeeSongs: s.canSeeSongs(ctx, user, isModerator)}
+		// resolveRequestBrowsingLevels: no `browsingLevel` is the viewer's getRequestBrowsingLevel, read
+		// off the session user (FEED_GO_GETALL_SERVE_LEVEL_ABSENT). A saved preference of another kind
+		// is not read (its JavaScript truthiness is not reproduced): left 0 and marked, it falls back
+		// as model-level-prefs-unread.
+		if in.BrowsingLevel == nil && s.Models.Config.ServeLevelAbsent {
+			if user.BrowsingPrefsUnread {
+				req.ViewerLevelUnread = true
+			} else {
+				req.ViewerLevel = browsing.RequestLevel(true, isModerator, user.BrowsingLevel, user.ShowNsfw, canViewNsfw)
+			}
+		}
 	}
 	return req, user, nil
 }
@@ -859,7 +1064,8 @@ func (s *Server) computeV1(ctx context.Context, r *http.Request) (*computed, err
 // A request carrying an API credential (any Authorization line, any non-empty `token` value: the
 // looser reading of v1ModelsPreflight) falls back `bearer-token` unless the images bearer switch of
 // this path is on (v1ImagesBearer); then the credential is decided as getApiAuthSession decides it
-// (auth.Resolver.ImagesCredential) and the page is read with runImageSearch's credentialViews: a
+// (auth.Resolver.ImagesCredentialWith, a `?token=` read only when serving with
+// ServeV1ImagesQueryToken: v1ImagesCredential) and the page is read with runImageSearch's credentialViews: a
 // full-scope personal key as its user's cookie session reads it, any other key with neither the
 // owner's nor the moderator's view but its user's id as the feed query's viewer (V1Request.Viewer and
 // SessionUserID).
@@ -879,27 +1085,29 @@ func (s *Server) computeV1For(ctx context.Context, r *http.Request, serving bool
 		user   *auth.SessionUser
 		full   = true
 		apiKey = v1APICredential(r)
+		// keyNone: an Authorization header with no token part, read as no API credential
+		// (ServeV1ImagesKeyNone): resolveSession reads the cookies instead.
+		keyNone = apiKey && s.v1ImagesBearer(serving) && s.Resolver != nil && s.v1ImagesKeyNone(r, serving)
 	)
+	if keyNone {
+		apiKey = false
+	}
 	if apiKey {
 		if !s.v1ImagesBearer(serving) || s.Resolver == nil {
 			return nil, fallback.New("bearer-token")
 		}
-		kv, err := s.Resolver.ImagesCredential(ctx, r)
+		kv, err := s.v1ImagesCredential(ctx, r, serving)
 		if err != nil {
 			return nil, err
 		}
 		user, full = kv.User, kv.Full
 	} else {
-		if user, err = s.Resolver.Resolve(ctx, r); err != nil {
-			return nil, err
+		user, err = s.v1ImagesSessionUser(ctx, r, serving)
+		if keyNone {
+			s.countV1ImagesKeyPort(V1ImagesKeyPortNone, err)
 		}
-		if serving && user != nil {
-			if !s.ServeV1ImagesSession {
-				return nil, fallback.New("v1-images-session")
-			}
-			if user.IsModerator && !user.Banned {
-				return nil, fallback.New("v1-images-session-moderator")
-			}
+		if err != nil {
+			return nil, err
 		}
 	}
 	if serving && r.URL != nil && r.URL.Host != "" {
@@ -913,7 +1121,7 @@ func (s *Server) computeV1For(ctx context.Context, r *http.Request, serving bool
 	if user != nil && !user.Banned {
 		sessionUserID = user.ID
 		if full {
-			viewer = &feed.Viewer{ID: user.ID, IsModerator: user.IsModerator}
+			viewer = &feed.Viewer{ID: user.ID, IsModerator: user.IsModerator, CanSeeSongs: s.canSeeSongs(ctx, user, user.IsModerator)}
 			viewerUsername = user.Username
 		}
 	}
@@ -929,8 +1137,30 @@ func (s *Server) computeV1For(ctx context.Context, r *http.Request, serving bool
 	if err != nil {
 		return nil, err
 	}
+	// A header with no token part that reads as nobody is classed as a credential with no session
+	// (its answer carries the credentialed headers); a cookie's user is classed as that session.
 	return &computed{payload: buf.Bytes(), buf: buf, trivial: ans.Trivial,
-		viewerClass: v1ImagesViewerClass(user, apiKey, full, verifiedCrawler(r))}, nil
+		viewerClass: v1ImagesViewerClass(user, apiKey || (keyNone && user == nil), full, verifiedCrawler(r))}, nil
+}
+
+// v1ImagesSessionUser is the images route's session read for a request with no API credential (or,
+// with ServeV1ImagesKeyNone, an Authorization header with no token part): the cookie session, as
+// resolveSession reads it. Serving, a user is handed back without ServeV1ImagesSession
+// (`v1-images-session`), and a moderator's session always (`v1-images-session-moderator`).
+func (s *Server) v1ImagesSessionUser(ctx context.Context, r *http.Request, serving bool) (*auth.SessionUser, error) {
+	user, err := s.Resolver.Resolve(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	if serving && user != nil {
+		if !s.ServeV1ImagesSession {
+			return nil, fallback.New("v1-images-session")
+		}
+		if user.IsModerator && !user.Banned {
+			return nil, fallback.New("v1-images-session-moderator")
+		}
+	}
+	return user, nil
 }
 
 // release hands a pooled payload back to its pool and drops payload, so a use after it reads nothing
@@ -1031,6 +1261,13 @@ func (s *Server) trpcRequestPolicy(r *http.Request) (*http.Request, error) {
 	if !s.ServeCrawlers {
 		return r, s.apiRequestPolicy(r)
 	}
+	return s.crawlerRequestPolicy(r)
+}
+
+// crawlerRequestPolicy is the API request policy with the verified-crawler header decided here: the
+// region block first, as the app's policy runs it, then apipolicy.VerifiedBot (resolveVerifiedBotHeader:
+// a tRPC and an `/api/v1` path are both bot-aware), carried on the returned request's context.
+func (s *Server) crawlerRequestPolicy(r *http.Request) (*http.Request, error) {
 	if regionMatches(s.RegionBlockRules, r) {
 		return r, errRegionBlocked
 	}
@@ -1135,6 +1372,14 @@ func (s *Server) computeServe(r *http.Request, endpoint string, fn func(context.
 func (s *Server) computeInSlot(r *http.Request, endpoint, where string, budget time.Duration, fn func(context.Context, *http.Request) (*computed, error)) (*computed, error) {
 	if !s.acquireServe() {
 		return nil, errBulkhead
+	}
+	if emptyHydrateEndpoints[endpoint] {
+		// The empty-hydrate log line (withEmptyHydrateNote), on every serving compute: the public
+		// routes' and the SSR serve's.
+		inner := fn
+		fn = func(ctx context.Context, r *http.Request) (*computed, error) {
+			return inner(s.withEmptyHydrateNote(ctx, endpoint, r), r)
+		}
 	}
 	g := s.Metrics.ServeInFlight[endpoint]
 	g.Inc()
@@ -1338,7 +1583,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return inner(hydrate.WithMetricsFullWait(ctx), r)
 		}
 	}
+	if s.AsPostsHydrateEmptyRetry {
+		inner := fn
+		fn = func(ctx context.Context, r *http.Request) (*computed, error) {
+			return inner(feed.WithHydrateRetry(ctx, s.countHydrateRetry), r)
+		}
+	}
 	s.serve(w, r, EndpointAsPosts, Procedure, nil, fn)
+}
+
+// countHydrateRetry counts one gallery empty-hydrate retry's outcome.
+func (s *Server) countHydrateRetry(outcome string) {
+	if s.Metrics != nil {
+		s.Metrics.HydrateRetry.WithLabelValues(EndpointAsPosts, outcome).Inc()
+	}
 }
 
 // errModelGetAllOff is the `model-getall-off` fallback: the public model.getAll route with
@@ -1404,7 +1662,13 @@ func (s *Server) bearerOrigin(fn func(context.Context, *http.Request) (*computed
 			return nil, err
 		}
 		if user == nil || !user.APIKey {
-			return nil, fallback.New("origin")
+			// resolveBearer answers no session or an API-key one, so `!user.APIKey` is defensive. A key
+			// that resolved to no session is not isBearerAuth: the app refuses the origin (401).
+			fb := fallback.Safef("origin", "%s", "bearer-no-session")
+			if originRefusedCertain(s.AllowedOrigins, r, false) {
+				return nil, originMalformed(fb)
+			}
+			return nil, fb
 		}
 		return fn(auth.WithResolved(ctx, user, nil), r)
 	}

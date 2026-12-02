@@ -175,6 +175,23 @@ const catalog = (): CatalogApp[] => [
     approved: [],
   },
 ];
+/** The manifest the predicate reads from the app's row: `manifest` unless a case approves another. */
+let approvedManifest: unknown;
+/** Every `read_hooked` end the per-viewer feed reported. */
+let readHookedEnds: string[];
+/** `manifest` with a `readHook` declared on `collection`. */
+const hookedOn = (collection: 'votes' | 'records') => ({
+  ...manifest,
+  storage: {
+    collections: {
+      ...manifest.storage.collections,
+      [collection]: {
+        ...manifest.storage.collections[collection],
+        readHook: { file: 'hooks/vote-view.js', sha256: '5b'.repeat(32) },
+      },
+    },
+  },
+});
 const decide = async (): Promise<CollectionReadDecision> =>
   refusal
     ? { ok: false, reason: refusal }
@@ -184,9 +201,10 @@ const decide = async (): Promise<CollectionReadDecision> =>
         source: {
           id: APP_ID,
           appId: CLIENT,
-          manifest,
+          manifest: approvedManifest,
           updatedAt: null,
-          collections: parseManifestStorage(manifest, APP_STORAGE_ALL_FEATURES_ON).collections,
+          collections: parseManifestStorage(approvedManifest, APP_STORAGE_ALL_FEATURES_ON)
+            .collections,
         },
       };
 
@@ -216,6 +234,7 @@ const viewerFeed = (relays = parsePrivateRelays(RELAY), maxRecords?: number) =>
     store,
     pollMs: 60_000,
     sleep,
+    onReadHooked: (feed) => void readHookedEnds.push(feed),
   });
 
 const publicFeed = () =>
@@ -343,6 +362,8 @@ const cursorOf = (events: StreamEvent[]) =>
   [...events].reverse().find((e) => 'cursor' in e && e.cursor !== '') as { cursor: string };
 
 beforeEach(() => {
+  approvedManifest = manifest;
+  readHookedEnds = [];
   docs = [];
   head = 0;
   levelsOn = true;
@@ -499,6 +520,7 @@ describe('an explicit refusal: no mask, nothing held, never an empty stream with
       let flagReads = 0;
       const feed = createViewerFeed({
         relays: parsePrivateRelays(RELAY),
+        onReadHooked: () => undefined,
         source,
         resolve: resolveViewerFromCatalog(
           async () => {
@@ -750,5 +772,50 @@ describe('bindings: a per-viewer cursor binds its schema, subject, audience and 
       const err = await resumed.done;
       expect((err as ProtocolError).code).toBe('cursor_expired');
     }
+  });
+});
+
+describe('🔴 READ-HOOKED: a per-viewer stream of a read-hooked collection is never served', () => {
+  const READ_HOOKED_END = { type: 'end', meta: { reason: 'read_hooked' } };
+
+  it('a snapshot is an end naming read_hooked, with none of the viewer’s documents', async () => {
+    seedVotes();
+    approvedManifest = hookedOn('votes');
+    const run = subscribe(composed(), await principalOf('hub'));
+    await run.done;
+    expect(run.events).toEqual([READ_HOOKED_END]);
+    expect(reads).toEqual(['head']);
+    expect(readHookedEnds).toEqual(['viewer']);
+  });
+
+  it('control: a readHook on another collection leaves this stream served', async () => {
+    seedVotes();
+    approvedManifest = hookedOn('records');
+    const run = await open('hub');
+    expect(keysOf(run.events).length).toBe(4);
+    expect(readHookedEnds).toEqual([]);
+    await close(run);
+  });
+
+  it('a refused viewer is refused as before (no mask), never told read_hooked', async () => {
+    seedVotes();
+    approvedManifest = hookedOn('votes');
+    refusal = 'import_not_granted';
+    const run = await open('hub');
+    expect(run.events.map((e) => e.type)).toEqual(['live']);
+    expect(metaOf(run.events, 'live')[0]).not.toHaveProperty('mask');
+    await close(run);
+  });
+
+  it('🔴 a LIVE stream ends read_hooked on the first poll after an approval adds a hook, with no write of that poll sent', async () => {
+    seedVotes();
+    const run = await open('hub');
+    expect(keysOf(run.events).length).toBe(4);
+    put('votes', 'rec10:mine-after-hook', VIEWER, 1, { t: 'vote-after-hook' });
+    approvedManifest = hookedOn('votes');
+    const batch = await poll(run);
+    await run.done;
+    expect(batch).toEqual([READ_HOOKED_END]);
+    expect(JSON.stringify(run.events)).not.toContain('vote-after-hook');
   });
 });

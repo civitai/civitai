@@ -29,7 +29,11 @@ import type {
   workflowIdSchema,
   workflowQuerySchema,
 } from '~/server/schema/orchestrator/workflows.schema';
-import { createOrchestratorClient } from '~/server/services/orchestrator/client';
+import type { OrchestratorCredential } from '~/server/services/orchestrator/client';
+import {
+  createOrchestratorClient,
+  orchestratorClientFor,
+} from '~/server/services/orchestrator/client';
 import { throwIfApiKeyBuzzLimitRefusal } from '~/server/orchestrator/api-key-buzz-limit-refusal';
 import { observeOrchestratorRead } from '~/server/services/orchestrator/orchestrator-read-metrics';
 import {
@@ -270,11 +274,11 @@ export async function queryWorkflows({
 }
 
 export async function getWorkflow({
-  token,
   path,
   query,
-}: Options<GetWorkflowData> & { token: string }) {
-  const client = createOrchestratorClient(token);
+  ...credential
+}: Omit<Options<GetWorkflowData>, 'client'> & OrchestratorCredential) {
+  const client = orchestratorClientFor(credential);
   // Additive read instrumentation: time ONLY the orchestrator client network call and record exactly one
   // observation (in the `.catch` on a reject, else on the resolve path below). This is the statusUpdate poll
   // hot path — the read the #2883 backstop targets. Purely observational; does NOT change control flow.
@@ -312,7 +316,11 @@ export async function getWorkflow({
     (performance.now() - readStart) / 1000
   );
   if (!data) {
-    throwIfApiKeyBuzzLimitRefusal(error.status, error, token);
+    throwIfApiKeyBuzzLimitRefusal(
+      error.status,
+      error,
+      'token' in credential ? credential.token : ''
+    );
     switch (error.status) {
       case 400:
         throw throwBadRequestError(error.detail);
@@ -806,17 +814,17 @@ function timeoutSignal(ms: number) {
 
 export async function cancelWorkflow({
   workflowId,
-  token,
   throwOnError,
-}: z.infer<typeof workflowIdSchema> & {
-  token: string;
-  /**
-   * Surface a non-2xx cancel as a throw carrying the HTTP `status`, as `deleteWorkflow`; OFF keeps
-   * every existing caller.
-   */
-  throwOnError?: boolean;
-}): Promise<number | undefined> {
-  const client = createOrchestratorClient(token);
+  ...credential
+}: z.infer<typeof workflowIdSchema> &
+  OrchestratorCredential & {
+    /**
+     * Surface a non-2xx cancel as a throw carrying the HTTP `status`, as `deleteWorkflow`; OFF keeps
+     * every existing caller.
+     */
+    throwOnError?: boolean;
+  }): Promise<number | undefined> {
+  const client = orchestratorClientFor(credential);
 
   const result = await clientUpdateWorkflow({
     client,

@@ -14,6 +14,7 @@ export function BankableBuzzMeter({
   bankableRemaining,
   capRemaining,
   paidToOthers = 0,
+  boughtBankable = false,
   onOpenInfo,
 }: {
   balance: number;
@@ -22,6 +23,7 @@ export function BankableBuzzMeter({
   capRemaining: number | null;
   /** Buzz paid to other users since the cutover, already taken off `bankableRemaining`. */
   paidToOthers?: number;
+  boughtBankable?: boolean;
   onOpenInfo: () => void;
 }) {
   const { bankableNow, overCap, notBankable, limitedBy } = getBankableBreakdown({
@@ -51,7 +53,9 @@ export function BankableBuzzMeter({
       label: 'Not bankable',
       value: notBankable,
       color: 'gray.6',
-      description: `Generation compensation, rewards, bought Buzz, and Buzz matched by what you paid other users since ${cutover}. Spending on generation or training comes out of this part first. It is still yours to spend.`,
+      description: `Generation compensation, rewards${
+        boughtBankable ? '' : ', bought Buzz'
+      }, and Buzz matched by what you paid other users since ${cutover}. Spending on generation or training comes out of this part first. It is still yours to spend.`,
     },
   ].filter((segment) => segment.value > 0);
   const held = bankableNow + overCap + notBankable;

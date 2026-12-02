@@ -4,7 +4,7 @@ import { SEED_AUDIO_MAX_PROMPT_LENGTH } from '~/shared/constants/seed-audio.cons
 import { imagesDef, textDef } from '../defs';
 import { familyScope, type FamilyExt } from '../shared';
 
-/** Seed Audio (BytePlus): API-only, so no model field; no duration either, the model picks it. */
+/** Seed Audio (BytePlus): API-only, so no model field; no duration field either, the prompt asks for a length. */
 export const seedAudio = defineGraph<FamilyExt>({ scope: familyScope })
   .field('images', imagesDef({ min: 0, max: 1 }))
   .field('prompt', {
@@ -16,7 +16,7 @@ export const seedAudio = defineGraph<FamilyExt>({ scope: familyScope })
       targetKey: 'prompt',
       snippets: undefined,
       triggerWords: [] as string[],
-      info: 'Put each spoken line in quotes, then describe the voice, language, emotion and pace, plus any music or ambience. The model picks the length, usually 5–10 seconds.',
+      info: 'Put each spoken line in quotes, then describe the voice, language, emotion and pace, plus any music or ambience. Ask for a length in your prompt, up to 6 minutes.',
       placeholder:
         'A calm narrator says "Welcome back to the show." Soft piano and ocean waves underneath.',
     },

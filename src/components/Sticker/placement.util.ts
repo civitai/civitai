@@ -1,6 +1,8 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { getQueryKey } from '@trpc/react-query';
 import { useCallback, useMemo } from 'react';
+import { useIsTreeFarmImage } from '~/components/Events/TreeFarm/tree-farm.store';
+import { TREE_PLACEMENT_SPACE } from '~/components/Events/TreeFarm/tree-farm.utils';
 import { freeRefusalMessage, freeRefusalOutcome } from '~/components/Sticker/free-offer';
 import { useStickerPlacementDraftStore } from '~/store/sticker-placement-draft.store';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
@@ -290,6 +292,14 @@ export function useForgetStickerPlacement() {
   );
 }
 
+/** A Tree Farm tree answers the placement reads locally instead of asking the server. */
+export const placementReadsServer = (imageId: number | undefined, isTree: boolean) =>
+  !!imageId && !isTree;
+
+export function placementSpaceFor<T>(isTree: boolean, serverSpace: T | undefined) {
+  return isTree ? (TREE_PLACEMENT_SPACE as unknown as T) : serverSpace;
+}
+
 /**
  * Where the viewer stands against the free tier on one image.
  *
@@ -301,21 +311,23 @@ export function useForgetStickerPlacement() {
  * so this only ever chooses which offer to show — never whether one is allowed.
  */
 export function useFreePlacementStanding(imageId?: number, enabled = true) {
+  const isTree = useIsTreeFarmImage(imageId);
   const { data, isLoading } = trpc.placement.getFreeStanding.useQuery(
     { surface: 'sticker', targetType: 'image', targetId: imageId as number },
-    { enabled: enabled && !!imageId, staleTime: 60_000 }
+    { enabled: enabled && placementReadsServer(imageId, isTree), staleTime: 60_000 }
   );
 
   return { standing: data, isLoading };
 }
 
 export function useImagePlacementSpace(imageId?: number) {
+  const isTree = useIsTreeFarmImage(imageId);
   const { data, isLoading } = trpc.placement.getSpace.useQuery(
     { surface: 'sticker', targetType: 'image', targetId: imageId as number },
-    { enabled: !!imageId, staleTime: 60_000 }
+    { enabled: placementReadsServer(imageId, isTree), staleTime: 60_000 }
   );
 
-  return { space: data, isLoading };
+  return { space: placementSpaceFor(isTree, data), isLoading: isTree ? false : isLoading };
 }
 
 /**

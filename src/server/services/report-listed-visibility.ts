@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { CSAM_REPORT_LISTED_IMAGE_IDS_SQL } from '@civitai/shared/held-media';
+import { notCsamReportListedImageSql } from '@civitai/shared/held-media';
 import { dbRead } from '~/server/db/client';
 
 /** Who may see images listed on a CsamReport: `seesReportListed(ctx)`, and the uploader on a
@@ -15,7 +15,7 @@ export type ReportListedViewer = {
  * `ownerSeesReportListed`.
  */
 const notListedFor = ({ userId, ownerSeesReportListed }: ReportListedViewer) =>
-  Prisma.sql`((i.id)::text NOT IN (${Prisma.raw(CSAM_REPORT_LISTED_IMAGE_IDS_SQL)})${
+  Prisma.sql`(${Prisma.raw(notCsamReportListedImageSql('i'))}${
     ownerSeesReportListed && userId ? Prisma.sql` OR i."userId" = ${userId}` : Prisma.empty
   })`;
 

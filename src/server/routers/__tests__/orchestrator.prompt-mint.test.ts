@@ -92,7 +92,7 @@ beforeAll(async () => {
     CREATE TABLE "ServiceDealReviewImage" ("reviewId" int NOT NULL, "imageId" int NOT NULL);
     CREATE TABLE "Image" (
       minor boolean DEFAULT false,
-      id int PRIMARY KEY, "userId" int NOT NULL, "postId" int, "nsfwLevel" int DEFAULT 1,
+      id int PRIMARY KEY, type text NOT NULL DEFAULT \'image\', "userId" int NOT NULL, "postId" int, "nsfwLevel" int DEFAULT 1,
       "needsReview" text, "blockedFor" text, ingestion "ImageIngestionStatus" DEFAULT 'Scanned',
       "nsfwLevelLocked" boolean DEFAULT false, metadata jsonb NOT NULL DEFAULT '{}',
       "scanJobs" jsonb, "acceptableMinor" boolean NOT NULL DEFAULT false,
@@ -134,7 +134,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await db.exec(
-    `TRUNCATE "Image", "Post", "CollectionContributor", "Article", "Bounty", "BountyEntry", "ImageConnection";`
+    `TRUNCATE "Image", "Post", "CollectionContributor", "Article", "Bounty", "BountyEntry", "ImageConnection", "CsamReport";`
   );
   vi.mocked(amIBlockedByUser).mockReset().mockResolvedValue(false);
 });
@@ -186,6 +186,13 @@ describe('orchestrator.mintPromptProvenance', () => {
     await seed({ post: { '"publishedAt"': 'NULL' } });
 
     expect((await mint(OWNER)).ok).toBe(true);
+  });
+
+  it("refuses the owner's image listed on a report, and mints for their unlisted one", async () => {
+    await seed();
+    expect((await mint(OWNER)).ok).toBe(true);
+    await db.exec(`INSERT INTO "CsamReport" (images) VALUES ('[1]')`);
+    expect(await mint(OWNER)).toEqual({ ok: false, code: 'NOT_FOUND' });
   });
 
   it("refuses the owner's unpublished image on a scoped AI-services key", async () => {

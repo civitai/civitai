@@ -7,6 +7,8 @@ import type {
 import * as z from 'zod';
 import type { ShowcaseItemSchema } from '~/server/schema/user-profile.schema';
 import {
+  pageThemeOrNull,
+  pageThemeSetsChange,
   profilePageThemeSchema,
   profilePinnedItemsLimit,
   showcaseItemSchema,
@@ -51,15 +53,16 @@ export async function assertPageCustomizationAllowed({
   backgroundImage,
   sfwBackgroundImage,
   pageTheme,
+  sfwPageTheme,
   about,
 }: Pick<
   UserProfileUpdateSchema,
-  'backgroundImage' | 'sfwBackgroundImage' | 'pageTheme' | 'about'
+  'backgroundImage' | 'sfwBackgroundImage' | 'pageTheme' | 'sfwPageTheme' | 'about'
 > & {
   userId: number;
   profileRedesign: boolean;
 }) {
-  const touched = [backgroundImage, sfwBackgroundImage, pageTheme, about].some(
+  const touched = [backgroundImage, sfwBackgroundImage, pageTheme, sfwPageTheme, about].some(
     (value) => value !== undefined
   );
   if (!touched) return;
@@ -72,6 +75,7 @@ export async function assertPageCustomizationAllowed({
       backgroundImageId: true,
       sfwBackgroundImageId: true,
       pageTheme: true,
+      sfwPageTheme: true,
     },
   });
   const setsImage = (
@@ -79,19 +83,14 @@ export async function assertPageCustomizationAllowed({
     storedId: number | null | undefined
   ) => !!image && image.id !== storedId;
   // A theme colour counts as set only where it differs from what is stored for that theme.
-  const storedTheme = parsePageTheme(stored?.pageTheme);
-  const setsTheme =
-    (['dark', 'light'] as const).some((mode) => {
-      const next = pageTheme?.[mode];
-      const prev = storedTheme?.[mode];
-      return !!next && (next.color !== prev?.color || next.opacity !== prev?.opacity);
-    }) ||
-    (!!pageTheme?.sidebar && pageTheme.sidebar.color !== storedTheme?.sidebar?.color);
+  const setsTheme = (next: UserProfileUpdateSchema['pageTheme'], storedRaw: unknown) =>
+    pageThemeSetsChange(next, parsePageTheme(storedRaw));
 
   const raises =
     setsImage(backgroundImage, stored?.backgroundImageId) ||
     setsImage(sfwBackgroundImage, stored?.sfwBackgroundImageId) ||
-    setsTheme;
+    setsTheme(pageTheme, stored?.pageTheme) ||
+    setsTheme(sfwPageTheme, stored?.sfwPageTheme);
   if (raises && !(await isMemberTier(userId))) throw throwAuthorizationError(MEMBERS_ONLY);
 }
 
@@ -150,6 +149,7 @@ export async function getProfileCustomization({
       backgroundImageId: true,
       sfwBackgroundImageId: true,
       pageTheme: true,
+      sfwPageTheme: true,
       backgroundImage: { select: backgroundImageSelect },
       sfwBackgroundImage: { select: backgroundImageSelect },
     },
@@ -162,9 +162,13 @@ export async function getProfileCustomization({
   };
   if (!profile) return empty;
   const pageTheme = parsePageTheme(profile.pageTheme);
+  const sfwPageTheme = parsePageTheme(profile.sfwPageTheme);
 
   const isSet =
-    profile.backgroundImageId != null || profile.sfwBackgroundImageId != null || !!pageTheme;
+    profile.backgroundImageId != null ||
+    profile.sfwBackgroundImageId != null ||
+    !!pageTheme ||
+    !!sfwPageTheme;
   if (!isSet) return empty;
 
   const canEdit = sameUser || !!isModerator;
@@ -187,6 +191,7 @@ export async function getProfileCustomization({
         backgroundImage: editable(profile.backgroundImage),
         sfwBackgroundImage: editable(profile.sfwBackgroundImage),
         pageTheme,
+        sfwPageTheme,
       }
     : null;
 
@@ -212,7 +217,7 @@ export async function getProfileCustomization({
 
   return {
     background: visible,
-    pageTheme,
+    pageTheme: green && sfwPageTheme ? sfwPageTheme : pageTheme,
     stored,
   };
 }
@@ -257,8 +262,7 @@ export async function imagesHiddenFromModerator(userId: number) {
 /** A stored theme, or null when it is missing or not the shape the schema allows. */
 function parsePageTheme(value: unknown): ProfilePageTheme | null {
   const parsed = profilePageThemeSchema.safeParse(value);
-  const { dark, light, sidebar } = parsed.success ? parsed.data : {};
-  return parsed.success && (dark || light || sidebar) ? parsed.data : null;
+  return parsed.success ? pageThemeOrNull(parsed.data) : null;
 }
 
 /** A stored pinned list, keeping only entries of the allowed shape, at most the limit. */

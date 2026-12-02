@@ -1,7 +1,11 @@
 import { isEqual } from 'lodash-es';
 import * as z from 'zod';
 import { NsfwLevel } from '~/server/common/enums';
-import { crucibleImageSchema, type CrucibleImageSchema } from '~/server/schema/crucible.schema';
+import {
+  crucibleImageSchema,
+  startingImageInputSchema,
+  type CrucibleImageSchema,
+} from '~/server/schema/crucible.schema';
 import {
   nsfwBrowsingLevelsFlag,
   sfwBrowsingLevelsFlag,
@@ -13,6 +17,8 @@ import {
   CRUCIBLE_DESCRIPTION_MAX_LENGTH,
   CRUCIBLE_DURATION_COSTS,
   CRUCIBLE_MAX_ENTRIES,
+  CRUCIBLE_MAX_STARTING_IMAGES,
+  CRUCIBLE_STARTING_IMAGE_MODES,
   CRUCIBLE_ENTRY_CUTOFF_PERCENT,
   CRUCIBLE_ENTRY_WARNING_PERCENT,
   CRUCIBLE_MAX_ENTRY_FEE,
@@ -94,6 +100,8 @@ export const crucibleCreateFormSchema = z.object({
   coverImage: crucibleImageSchema.nullish(),
   heroImage: crucibleImageSchema.nullish(),
   bannerAbove: z.boolean(),
+  startingImages: z.array(startingImageInputSchema).max(CRUCIBLE_MAX_STARTING_IMAGES),
+  startingImageMode: z.enum(CRUCIBLE_STARTING_IMAGE_MODES),
   step: z.number().int().min(1).max(CRUCIBLE_CREATE_STEP_COUNT),
 });
 export type CrucibleCreateFormValues = z.infer<typeof crucibleCreateFormSchema>;
@@ -116,6 +124,8 @@ export const crucibleCreateDefaultValues: CrucibleCreateFormValues = {
   coverImage: null,
   heroImage: null,
   bannerAbove: false,
+  startingImages: [],
+  startingImageMode: 'flag',
   step: 1,
 };
 
@@ -143,6 +153,8 @@ export const crucibleCreateDraftSchema = crucibleCreateFormSchema.extend({
   coverImage: shape.coverImage.catch(null),
   heroImage: shape.heroImage.catch(null),
   bannerAbove: shape.bannerAbove.catch(false),
+  startingImages: shape.startingImages.catch([]),
+  startingImageMode: shape.startingImageMode.catch(defaults.startingImageMode),
   step: shape.step.catch(1),
 });
 
@@ -251,6 +263,8 @@ export function toCrucibleSubmitValues(values: CrucibleCreateFormValues) {
     coverImage: values.coverImage ?? undefined,
     heroImage: values.heroImage ?? undefined,
     bannerAbove: values.bannerAbove,
+    startingImages: values.startingImages.length ? values.startingImages : undefined,
+    startingImageMode: values.startingImageMode,
     nsfwLevel: values.nsfwLevel,
     contentType: values.contentType,
     entryFee: values.entryFee,
@@ -341,6 +355,8 @@ export function crucibleToFormValues(crucible: CrucibleEditSource): CrucibleCrea
     coverImage: toFormImage(crucible.image),
     heroImage: toFormImage(crucible.heroImage),
     bannerAbove: crucible.bannerAbove,
+    startingImages: [],
+    startingImageMode: 'flag',
     step: 1,
   };
 }

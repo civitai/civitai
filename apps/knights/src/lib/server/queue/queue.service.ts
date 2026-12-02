@@ -15,7 +15,7 @@ import { mirrorXp, type XpDelta, type XpMirror } from '../progression/legacy-exp
 import { settleAndMirror, settleItemVotes } from '../progression/progression';
 import { ESCALATED_FROM_LEVEL_META_KEY, postShownToKnights } from '@civitai/db/knights';
 import { servableImage, servableImageContent } from '../image-gate';
-import { voteLockUntil, type VoteLimit } from './vote-rate';
+import { paceLimits, voteLockUntil, type VoteLimit, type VoteLimits } from './vote-rate';
 import { votePartitionName } from './vote-partition';
 import { RANKS, rankIndex, type Rank } from '../ranks';
 import { heldSql } from '../conversion/held';
@@ -31,6 +31,7 @@ import {
   stagesWorkedBy,
 } from './ranks';
 import { SMITES } from '../smites/config';
+import { NO_CONSENSUS_RERATE_REASON } from './reasons';
 import {
   BUCKET_LEVELS,
   FEED,
@@ -54,7 +55,7 @@ import {
   type WritebackDecision,
 } from './resolution';
 
-export { lockPlayerVoting, servedTo };
+export { lockPlayerVoting, paceLimits, servedTo };
 
 export type ConsensusApplication = {
   questionKey: string;
@@ -74,7 +75,7 @@ export type QueueDeps = {
   /** Keeps the original game's exp counter in step; called after the Postgres commit, a failure is only logged. */
   mirrorXp?: XpMirror;
   /** Pacing for non-moderators; absent means unpaced. */
-  voteLimits?: readonly VoteLimit[];
+  voteLimits?: VoteLimits;
   /** Whether the in-game inquisitor queue is on (`inquisitorQueue`); absent means off, so no review opens. */
   inquisitorQueue?: () => boolean | Promise<boolean>;
 };
@@ -512,9 +513,6 @@ export async function staffedRanks(db: Executor, now: Date): Promise<Set<string>
   return new Set();
 }
 
-/** `reason` of a rating item re-rated to its most-voted level because its last stage reached no consensus (`rerate`). */
-export const NO_CONSENSUS_RERATE_REASON = 'no-consensus-rerate';
-
 type SplitItem = { id: number; minRank: string; questionKey: string; imageId: number };
 
 /** Only the rating question is re-rated at the end of the path; any other choice question still goes to the Inquisitors. */
@@ -662,17 +660,17 @@ const rankOrder = sql`CASE "i"."minRank" ${sql.join(
 /**
  * When a paced player may answer again, or null. Pacing must hold across parallel requests, so one player's answers queue on an
  * advisory lock before they count the ledger. Take it ahead of every row lock; nothing else waits on it while holding a lock of
- * its own, so it cannot join a deadlock cycle.
+ * its own, so it cannot join a deadlock cycle. `limits` come from `paceLimits`; none means unpaced.
  */
 export async function pacingGate(
   trx: Transaction<DB>,
-  input: { userId: number; isModerator?: boolean },
+  userId: number,
   now: Date,
-  deps: Pick<QueueDeps, 'voteLimits'>
+  limits: readonly VoteLimit[] | undefined
 ): Promise<Date | null> {
-  if (!deps.voteLimits || input.isModerator) return null;
-  await lockPlayerVoting(trx, input.userId);
-  return voteLockUntil(trx, input.userId, now, deps.voteLimits);
+  if (!limits) return null;
+  await lockPlayerVoting(trx, userId);
+  return voteLockUntil(trx, userId, now, limits);
 }
 
 export async function castVote(
@@ -688,6 +686,7 @@ export async function castVote(
 ): Promise<CastVoteResult> {
   const now = deps.now();
   await ensureMonthPartition(db, { year: now.getUTCFullYear(), month: now.getUTCMonth() + 1 });
+  const limits = await paceLimits(input, deps);
 
   const { result, settledItemId, xp } = await db
     .transaction()
@@ -699,7 +698,7 @@ export async function castVote(
 
         // Ahead of every row lock, so a player's votes always queue in one order (see `insertVote`).
         await lockPlayerVoting(trx, input.userId);
-        const until = await pacingGate(trx, input, now, deps);
+        const until = await pacingGate(trx, input.userId, now, limits);
         if (until) return { result: { status: 'limited', until } as const };
 
         // The item row lock serialises every vote on one item: it is what keeps one vote per player

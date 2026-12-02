@@ -433,8 +433,24 @@ async function getReportingUser(id: number) {
 async function getReportedUser(id: number) {
   return await dbRead.user.findUnique({
     where: { id },
-    select: { id: true, name: true, email: true, username: true },
+    select: { id: true, name: true, email: true, emailVerified: true, username: true },
   });
+}
+
+/** NCMEC's ids for the reports already sent on this user, so NCMEC can link them to this one. */
+async function getPriorCyberTips(userId: number, csamReportId: number) {
+  const prior = await dbRead.csamReport.findMany({
+    where: {
+      userId,
+      id: { not: csamReportId },
+      reportSentAt: { not: null },
+      reportId: { not: null },
+    },
+    select: { reportId: true },
+    distinct: ['reportId'],
+    orderBy: { reportId: 'asc' },
+  });
+  return prior.map(({ reportId }) => reportId).filter(isDefined);
 }
 
 async function getModelVersions(versionIds?: number[]) {
@@ -638,13 +654,9 @@ export const VIEWED_COPY_UNCONFIRMED_FILE_NOTE =
 export const FEEDBACK_CAPTURE_FILE_NOTE =
   'Page capture submitted by a reporter: this file is a screenshot of a Civitai page that a user attached to a feedback report sent to Civitai. It may show content posted by an account other than the one who submitted it.';
 
-export function getReportedUserAdditionalInfo(
-  email: string | null,
-  userActivity: CsamReportUserActivity[]
-) {
+export function getReportedUserAdditionalInfo(userActivity: CsamReportUserActivity[]) {
   return (
     [
-      email ? `Email: ${email}` : null,
       userActivity.some((a) => a.details?.type === 'image-upload-request')
         ? UPLOAD_REQUEST_IP_NOTE
         : null,
@@ -693,9 +705,11 @@ async function getInitialReportData(claim: SendClaim) {
 
   const userActivity = await snapshotUserActivity(claim);
   if (!userActivity) return;
-  const reportedUserInfo = getReportedUserAdditionalInfo(reportedUser.email, userActivity);
+  const reportedUserInfo = getReportedUserAdditionalInfo(userActivity);
+  const priorCTReports = await getPriorCyberTips(reportedUser.id, report.id);
+  const { email, emailVerified, name, username } = reportedUser;
 
-  return {
+  const cyberTip = {
     incidentSummary: {
       incidentType: IncidentType.ChildPornography,
       incidentDateTime: report.createdAt,
@@ -710,19 +724,48 @@ async function getInitialReportData(claim: SendClaim) {
       },
     },
     personOrUserReported: {
-      espIdentifier: reportedUser.id.toString(),
-      screenName: reportedUser.username ? xmlText(reportedUser.username) : undefined,
-      ipCaptureEvent: userActivity?.map((activity) => {
-        const [year, month, day, hour, minute, second] = activity.time.split(/[-: ]/).map(Number);
-        return {
-          ipAddress: activity.ip,
-          eventName: IPEventName[activity.type],
-          dateTime: new Date(Date.UTC(year, month - 1, day, hour, minute, second)),
-        };
+      ...(email && {
+        personOrUserReportedPerson: {
+          email: [
+            {
+              email: xmlText(email),
+              verified: !!emailVerified,
+              ...(emailVerified && { verificationDate: emailVerified }),
+            },
+          ],
+        },
       }),
+      espIdentifier: reportedUser.id.toString(),
+      espService: 'Civitai',
+      screenName: username ? xmlText(username) : undefined,
+      ...(name && name !== username && { displayName: [xmlText(name)] }),
+      ipCaptureEvent: userActivity.map(ipCapture),
+      ...(priorCTReports.length && { priorCTReports }),
       additionalInfo: reportedUserInfo && xmlText(reportedUserInfo),
     },
   } satisfies Report;
+  return { cyberTip, userActivity };
+}
+
+function ipCapture(activity: CsamReportUserActivity) {
+  const [year, month, day, hour, minute, second] = activity.time.split(/[-: ]/).map(Number);
+  return {
+    ipAddress: activity.ip,
+    eventName: IPEventName[activity.type],
+    dateTime: new Date(Date.UTC(year, month - 1, day, hour, minute, second)),
+  };
+}
+
+/** The image's own upload request: the IP its file came from. The earliest, when there are several. */
+function imageUploadIp(userActivity: CsamReportUserActivity[], imageId: number) {
+  const upload = userActivity
+    .filter(
+      ({ details }) =>
+        details?.id === imageId &&
+        (details.type === 'image-upload-request' || details.type === 'feedback-capture-upload')
+    )
+    .sort((a, b) => a.time.localeCompare(b.time))[0];
+  return upload && ipCapture(upload);
 }
 
 export const CSAM_SEND_BLOCKED_AFTER_HOURS = 6;
@@ -1295,8 +1338,9 @@ type FileCheck = { readable: true } | { absent: string } | { failed: true };
 
 async function reportImages(claim: SendClaim) {
   const { report } = claim;
-  const initialReport = await getInitialReportData(claim);
-  if (!initialReport) return;
+  const initial = await getInitialReportData(claim);
+  if (!initial) return;
+  const { cyberTip: initialReport, userActivity } = initial;
 
   const images = await getImages(report.images.map((x) => x.id));
   if (!images.length)
@@ -1440,10 +1484,12 @@ async function reportImages(claim: SendClaim) {
     });
     if (isFeedbackCaptureOwner(image.userId))
       prompts.additionalInfo.unshift(xmlText(FEEDBACK_CAPTURE_FILE_NOTE));
+    const uploadIp = imageUploadIp(userActivity, image.id);
     const details: FileDetailsXml = {
       originalFileName: originalFileName ? xmlText(originalFileName) : undefined,
       locationOfFile: xmlText(getEdgeUrl(image.url, { type: image.type })),
       fileViewedByEsp: viewedAsSent.has(image.id),
+      ...(uploadIp && { ipCaptureEvent: uploadIp }),
       fileAnnotations,
       ...(prompts.details && { details: prompts.details }),
       ...(prompts.additionalInfo.length && { additionalInfo: prompts.additionalInfo }),
@@ -1565,12 +1611,6 @@ async function reportImages(claim: SendClaim) {
     {
       ...initialReport,
       ...(webPageIncidents.length && { incidentDetails: { webPageIncidents } }),
-      ...(supplemental && {
-        personOrUserReported: {
-          ...initialReport.personOrUserReported,
-          priorCTReports: supplemental.priorReportNumbers,
-        },
-      }),
       ...((supplemental || omitted.length > 0) && {
         additionalInfo: [
           supplemental && supplementalReportText(supplemental.unreviewedImageIds.length),
@@ -1669,8 +1709,9 @@ const GENERATED_FILE_DETAILS = {
 async function reportGenerationData(claim: SendClaim) {
   const { report } = claim;
   if (isGeneratorEvidenceDetails(report.details)) return reportPreservedEvidence(claim);
-  const initialReport = await getInitialReportData(claim);
-  if (!initialReport) return;
+  const initial = await getInitialReportData(claim);
+  if (!initial) return;
+  const initialReport = initial.cyberTip;
 
   const generatedImages = report.details.generatedImages?.filter((x) => x.blobs.length > 0);
   // A moderator's filing is the record that it was reported, so a report with nothing to send is kept.
@@ -1810,8 +1851,9 @@ async function reportPreservedEvidence(claim: SendClaim) {
     return logSendLine(claim, 'send-awaiting-approval', {
       message: `report ${report.id} waits for a moderator to approve its evidence`,
     });
-  const initialReport = await getInitialReportData(claim);
-  if (!initialReport) return;
+  const initial = await getInitialReportData(claim);
+  if (!initial) return;
+  const initialReport = initial.cyberTip;
 
   const files = evidenceFilesToSend(details);
   if (!files.length)
@@ -1857,7 +1899,12 @@ async function reportPreservedEvidence(claim: SendClaim) {
     return logSendFailure(report, e, 'send-view-check');
   }
 
-  const priorCTReports = details.generatorEvidence.priorCTReports;
+  const priorCTReports = [
+    ...new Set([
+      ...(initialReport.personOrUserReported.priorCTReports ?? []),
+      ...(details.generatorEvidence.priorCTReports ?? []),
+    ]),
+  ];
   const notCarried = evidenceReportInfo(details);
   const toSend = reads.flatMap(({ file, read }) => {
     if (!read.ok) return [];
@@ -1866,7 +1913,7 @@ async function reportPreservedEvidence(claim: SendClaim) {
   });
   const cyberTip = {
     ...initialReport,
-    ...(priorCTReports?.length && {
+    ...(priorCTReports.length && {
       personOrUserReported: { ...initialReport.personOrUserReported, priorCTReports },
     }),
     ...(notCarried.length && { additionalInfo: xmlText(notCarried.join('\n')) }),
@@ -1901,8 +1948,9 @@ async function readEvidenceFile(blob: StoredEvidenceBlob) {
 
 async function reportTrainingData(claim: SendClaim) {
   const { report } = claim;
-  const initialReport = await getInitialReportData(claim);
-  if (!initialReport) return;
+  const initial = await getInitialReportData(claim);
+  if (!initial) return;
+  const initialReport = initial.cyberTip;
 
   const modelVersions = await getModelVersions([
     ...new Set([...(report.details.modelVersionIds ?? [])]),
@@ -1986,14 +2034,7 @@ async function reportExternalLink(claim: SendClaim) {
   const details = report.details as unknown as ExternalCsamReportDetails;
   const userActivity = await getUserIpInfo(report);
 
-  const ipCaptureEvent = userActivity?.map((activity) => {
-    const [year, month, day, hour, minute, second] = activity.time.split(/[-: ]/).map(Number);
-    return {
-      ipAddress: activity.ip,
-      eventName: IPEventName[activity.type],
-      dateTime: new Date(Date.UTC(year, month - 1, day, hour, minute, second)),
-    };
-  });
+  const ipCaptureEvent = userActivity.map(ipCapture);
 
   // Details displayed under the reported suspect.
   const reportedInfo: string[] = [`Email: ${details.email}`];

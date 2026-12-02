@@ -656,6 +656,40 @@ describe("a seller's own offerings", () => {
     for (const item of items) expect(item).not.toHaveProperty('sellerAffirmation');
   });
 
+  it('sends a held cover with only that it is held', async () => {
+    dbMock.dbRead.serviceOffering.findMany.mockResolvedValue([
+      {
+        id: 1,
+        sellerAffirmation: null,
+        maxNsfwLevel: NsfwLevel.PG13,
+        coverImage: {
+          id: 2,
+          url: 'cover',
+          userId: SELLER,
+          nsfwLevel: NsfwLevel.PG,
+          ingestion: 'Scanned',
+          needsReview: 'csam',
+          tosViolation: false,
+          metadata: {
+            width: 1,
+            ruleId: 'rule-csam-1',
+            ruleReason: 'csam hold',
+            blockPublishedAppId: 7,
+          },
+        },
+      },
+    ] as never);
+    const { items } = await getMyServiceOfferings({
+      sellerId: SELLER,
+      servable: allBrowsingLevelsFlag,
+    });
+
+    expect(items[0].coverImage).toMatchObject({ needsReview: 'review', metadata: { width: 1 } });
+    expect(JSON.stringify(items[0].coverImage)).not.toMatch(
+      /csam|ruleId|ruleReason|blockPublishedAppId/i
+    );
+  });
+
   const ratingsIn = (call: unknown) =>
     (call as { where: { maxNsfwLevel: { in?: number[]; notIn?: number[] } } }).where.maxNsfwLevel;
 

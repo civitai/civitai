@@ -36,7 +36,6 @@ import {
   finishFeedGoShadow,
 } from '~/server/trpc/feed-go-shadow';
 import { blockCredentialDescriptor } from '~/server/trpc/feed-go-shadow-credential';
-import { publishTrainingDataRulesLive } from '~/server/services/feed-go-training-data-rules';
 
 const hashesAsObject = (hashes: { type: ModelHashType; hash: string }[]) =>
   hashes.reduce((acc, { type, hash }) => ({ ...acc, [type]: hash }), {});
@@ -232,7 +231,6 @@ const baseHandler = PublicEndpoint(async function handler(
   const shadow = beginFeedGoShadowV1Models(req, 'id', {
     credential: () => blockCredentialDescriptor(req),
   });
-  publishTrainingDataRulesLive();
   try {
     // Cache only when enabled (IS_DATAPACKET) AND this is the pure-public path.
     const shouldCache = PUBLIC_MODEL_RESPONSE_TTL > 0 && !isBlockScoped;

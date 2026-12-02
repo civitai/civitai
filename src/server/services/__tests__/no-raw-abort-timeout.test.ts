@@ -67,7 +67,6 @@ const BASELINE: Counts = {
   'src/server/services/orchestrator/blobRatings.ts': 2,
   'src/server/services/orchestrator/cancel-pending-workflows.ts': 1,
   'src/server/services/orchestrator/civitai.ts': 1,
-  'src/server/services/orchestrator/consumer-blob-scan.ts': 1,
   'src/server/services/orchestrator/orchestrator.service.ts': 2,
   'src/server/services/orchestrator/training/studio-dataset-archive.service.ts': 1,
   'src/server/services/orchestrator/workflows.ts': 2,

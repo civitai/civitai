@@ -227,6 +227,8 @@ type Page struct {
 type Viewer struct {
 	ID          int
 	IsModerator bool // moderatorView: a moderator on a cookie session
+	// CanSeeSongs is Node's canSeeSongs: a moderator, or the `music` flag is on for the viewer.
+	CanSeeSongs bool
 }
 
 // Hydrator is the hydration surface FetchImages needs (implemented by *hydrate.Sources).
@@ -251,6 +253,16 @@ type Hydrated struct {
 	// `tags: undefined`.
 	Tags           map[int][]any
 	VisibleModel3D map[int]bool
+	// Meta is each image's imageMetaCache value with 'metaSelect' (nil without it: every `meta` null).
+	Meta map[int]any
+	// Resources is imageResourcesCache.fetch over the page (`includeBaseModel`, image.getInfinite
+	// only); nil when not asked for, and then no image carries resources (`imageResources` undefined).
+	Resources map[int][]hydrate.ImageResource
+}
+
+// ImageResourcer reads imageResourcesCache for a page (implemented by *hydrate.Sources).
+type ImageResourcer interface {
+	ImageResources(ctx context.Context, imageIDs []int) (map[int][]hydrate.ImageResource, error)
 }
 
 // Hydrate runs the hydration of getAllImagesUncaptured for include = [cosmetics, tagIds,
@@ -264,6 +276,10 @@ func Hydrate(ctx context.Context, h Hydrator, rows []RawImage, viewer Viewer, vi
 // creators' profile pictures, the cosmetics (user cosmetics and image frames) and the votable tags.
 type includes struct {
 	profilePictures, cosmetics, tags bool
+	// metaSelect: 'metaSelect' (image.getInfinite only): imageMetaCache read, Hydrated.Meta set.
+	metaSelect bool
+	// baseModel is the input's `includeBaseModel` (image.getInfinite only).
+	baseModel bool
 }
 
 // hydrateRows is Hydrate for the include list inc: without 'profilePictures' every creator's
@@ -279,6 +295,7 @@ func hydrateRows(ctx context.Context, h Hydrator, rows []RawImage, viewer Viewer
 		NoProfilePictures: !inc.profilePictures,
 		NoCosmetics:       !inc.cosmetics,
 		Tags:              inc.tags,
+		MetaSelect:        inc.metaSelect,
 	}
 	var model3dIDs []int
 	for _, r := range rows {
@@ -304,6 +321,26 @@ func hydrateRows(ctx context.Context, h Hydrator, rows []RawImage, viewer Viewer
 	}
 	if inc.tags {
 		out.Tags = p.Tags
+	}
+	if inc.metaSelect {
+		out.Meta = p.Meta
+		if out.Meta == nil {
+			out.Meta = map[int]any{}
+		}
+	}
+	if inc.baseModel {
+		// `includeBaseModel ? imageResourcesCache.fetch(imageIds) : undefined`, beside the page's other
+		// lookups in Node.
+		r, ok := h.(ImageResourcer)
+		if !ok {
+			return nil, fallback.New("include-base-model-unconfigured")
+		}
+		if out.Resources, err = r.ImageResources(ctx, req.ImageIDs); err != nil {
+			return nil, err
+		}
+		if out.Resources == nil {
+			out.Resources = map[int][]hydrate.ImageResource{}
+		}
 	}
 	if len(model3dIDs) > 0 {
 		vis, err := h.VisibleModel3DIDs(ctx, model3dIDs, viewer.ID, viewer.IsModerator)
@@ -430,6 +467,16 @@ func buildImage(r RawImage, hy *Hydrated, viewer Viewer) Image {
 		thumbURL = thumb.URL // `thumbnail?.url`: a thumbnail without a url is null, not undefined
 	}
 
+	// `needsReview` and `metadata` override in place: raw for a moderator, else what a non-moderator may
+	// see of them (#11009). `blockedFor` as well: Node spreads it raw, but the list query leaves a
+	// non-moderator only rows where the two agree (ownerVisibleBlockedFor).
+	needsReview, metadata, blockedFor := strOrNil(r.NeedsReview), rawOrNil(r.Metadata), strOrNil(r.BlockedFor)
+	if !viewer.IsModerator {
+		needsReview = ownerVisibleNeedsReview(r.NeedsReview)
+		metadata = rawOrNil(stripServerOwnedMetadata(r.Metadata))
+		blockedFor = ownerVisibleBlockedFor(r.BlockedFor)
+	}
+
 	// Key order follows the JS object: the SELECT's columns (spread), with in-place overrides keeping
 	// their position, then the added keys. `...feedThumbnailFields(...)` follows `meta`: its
 	// `nsfwLevel` overrides in place and its `thumbnailUrl` is added there, before `modelVersionIds`.
@@ -450,10 +497,10 @@ func buildImage(r RawImage, hy *Hydrated, viewer Viewer) Image {
 		{Key: "createdAt", Val: r.CreatedAt},
 		{Key: "sortAt", Val: sortAt},
 		{Key: "type", Val: r.Type},
-		{Key: "metadata", Val: rawOrNil(r.Metadata)},
+		{Key: "metadata", Val: metadata},
 		{Key: "ingestion", Val: r.Ingestion},
-		{Key: "blockedFor", Val: strOrNil(r.BlockedFor)},
-		{Key: "needsReview", Val: strOrNil(r.NeedsReview)},
+		{Key: "blockedFor", Val: blockedFor},
+		{Key: "needsReview", Val: needsReview},
 		{Key: "postId", Val: int64(r.PostID)},
 		{Key: "index", Val: intOrNil(r.Index)},
 		{Key: "publishedAt", Val: publishedAt},

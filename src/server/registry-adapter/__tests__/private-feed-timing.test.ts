@@ -83,6 +83,7 @@ function harness(opts: {
 
   const privateDocs = createPrivateDocFeed({
     relays: parsePrivateRelays(RELAY),
+    onReadHooked: () => undefined,
     source: {
       head: async () => {
         t += COST.head;

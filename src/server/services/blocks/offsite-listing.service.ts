@@ -18,6 +18,7 @@ import {
 } from '~/server/services/blocks/app-listing.service';
 import {
   listingAssetTooLargeReason,
+  LISTING_ANIMATED_IMAGE_REASON,
   MAX_LISTING_ASSET_SIZE_BYTES,
 } from '~/server/schema/blocks/app-listing.schema';
 import {
@@ -131,7 +132,6 @@ import {
   type ListingProblemKind,
 } from '~/server/services/blocks/listing-problems';
 import { measureUploadedImage } from '~/server/services/blocks/measure-uploaded-image';
-import { storedObjectEtagMetadata } from '~/server/services/blocks/stored-object-integrity';
 import { notifyAppListingOwner } from '~/server/services/blocks/app-listing-notify';
 import {
   deriveContentRatingFromAssets,
@@ -4281,6 +4281,12 @@ const measureListingAssetUpload = async (key: string) => {
   });
   const tooLarge = listingAssetTooLargeReason('That image', measured.width, measured.height);
   if (tooLarge) throw new TRPCError({ code: 'BAD_REQUEST', message: `${tooLarge}.` });
+  // Refused here, on the stored bytes, whatever the client checked: the browser
+  // preprocessor's animated-WebP refusal is skipped for moderators and never runs for
+  // the CLI, and an APNG decodes as a plain PNG to every format check.
+  if (measured.animated) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: LISTING_ANIMATED_IMAGE_REASON });
+  }
   return measured;
 };
 
@@ -4317,7 +4323,10 @@ export async function persistListingAssetImage(opts: {
     // entity tag alongside it records WHICH stored object those measurements came
     // from, so the attach gate can re-check that the object still is that one
     // instead of trusting a reading taken before the upload grant expired.
-    metadata: { size: measured.sizeBytes, ...storedObjectEtagMetadata(measured.etag) },
+    metadata: { size: measured.sizeBytes },
+    // The reading taken above (`animated` is false: an animated upload was refused), so the
+    // attach gate need not measure these bytes again. Server-owned: only this argument writes it.
+    storedObjectReading: { etag: measured.etag, animated: measured.animated },
     userId,
   });
   return { imageId: image.id };

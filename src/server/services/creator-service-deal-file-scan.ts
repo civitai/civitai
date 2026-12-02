@@ -2,7 +2,7 @@ import { GetObjectCommand } from '@aws-sdk/client-s3';
 import type { WorkflowStepTemplate } from '@civitai/orchestration-client';
 import { getWorkflow, submitWorkflow } from '@civitai/orchestration-client';
 import { isProd } from '~/env/other';
-import { env } from '~/env/server';
+import { isSystemOrchestratorConfigured } from '~/server/services/orchestrator/system-token';
 import { dbWrite } from '~/server/db/client';
 import {
   ensureFliptInitialized,
@@ -62,7 +62,7 @@ async function uploadBlob(target: FinalScanTarget) {
  * Final stays Pending: a scan is never faked.
  */
 export async function submitFinalScan(target: FinalScanTarget): Promise<'Pending'> {
-  if (!isProd && !env.ORCHESTRATOR_ACCESS_TOKEN) return 'Pending';
+  if (!isProd && !isSystemOrchestratorConfigured()) return 'Pending';
 
   const [claimed] = await dbWrite.$queryRaw<{ attempt: number }[]>`
     UPDATE "ServiceDealFile"

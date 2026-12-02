@@ -5,6 +5,7 @@ import type * as FeatureFlagsService from '~/server/services/feature-flags.servi
 import type * as ImageVisibilityService from '~/server/services/image-visibility.service';
 import type * as ImageService from '~/server/services/image.service';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { envMock } from '~/__tests__/mocks/env.mock';
 
 /**
  * Each card shows only what its own page shows an anonymous viewer. A hidden entity renders
@@ -41,7 +42,9 @@ vi.mock('~/server/services/feature-flags.service', async (importOriginal) => ({
   getFeatureFlagsAsync,
 }));
 
-import handler from '~/pages/api/og';
+// civitai.com has a Cloudflare zone, so its cards can be purged and take the long cache.
+envMock.set({ CF_ZONE_ID: 'zone' });
+const { default: handler } = await import('~/pages/api/og');
 
 const FALLBACK_CACHE = 'public, max-age=3600, s-maxage=3600';
 const CARD_CACHE = 'public, max-age=86400, s-maxage=604800, stale-while-revalidate=86400';
@@ -59,7 +62,11 @@ const render = async (type: string, id = 7) => {
     end: vi.fn(() => res),
   } as unknown as NextApiResponse;
   await handler(
-    { method: 'GET', query: { type, id: String(id) }, headers: {} } as unknown as NextApiRequest,
+    {
+      method: 'GET',
+      query: { type, id: String(id) },
+      headers: { host: 'civitai.com' },
+    } as unknown as NextApiRequest,
     res
   );
   return headers['cache-control'];
@@ -124,6 +131,29 @@ describe('/api/og?type=post', () => {
   ])('hides a post that is %s', async (_, over) => {
     dbMock.dbRead.post.findFirst.mockImplementation(fakeFindFirst(post(over), card));
     expect(await render('post')).toBe(FALLBACK_CACHE);
+  });
+});
+
+describe('/api/og?type=post with a song in it', () => {
+  it('picks no song as the card image and counts only pictures and videos', async () => {
+    dbMock.dbRead.post.findFirst.mockResolvedValue({
+      id: 7,
+      title: 'P',
+      detail: '',
+      user: { username: 'u' },
+      _count: { images: 1 },
+    } as never);
+    await render('post');
+
+    const pick = dbMock.dbRead.image.findFirst.mock.calls[0]?.[0] as { where: Where };
+    expect(matches({ type: 'audio' }, { type: pick.where.type })).toBe(false);
+    expect(matches({ type: 'image' }, { type: pick.where.type })).toBe(true);
+    const count = (
+      dbMock.dbRead.post.findFirst.mock.calls[0]?.[0] as never as {
+        select: { _count: { select: { images: { where?: Where } } } };
+      }
+    ).select._count.select.images;
+    expect(count.where?.type).toEqual({ not: 'audio' });
   });
 });
 

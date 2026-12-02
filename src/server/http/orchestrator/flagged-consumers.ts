@@ -1,24 +1,14 @@
-import { env } from '~/env/server';
-import { outboundFetch } from '~/server/utils/fetch-timeout';
-
-const baseUrl = `${env.ORCHESTRATOR_ENDPOINT ?? ''}/v1/manager/consumers/flagged`;
-
 export class FlaggedConsumerFetchError extends Error {
   constructor(readonly status: number, statusText: string) {
     super(`Orchestrator fetch failed: ${status} ${statusText}`);
   }
 }
 
-async function orchestratorFetch(path: string, opts?: RequestInit) {
-  const url = `${baseUrl}${path}`;
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${env.ORCHESTRATOR_ACCESS_TOKEN}`,
-  };
-  const response = await outboundFetch(url, {
-    timeoutMs: 30_000,
-    ...opts,
-    headers: { ...headers, ...opts?.headers },
-  });
+async function orchestratorFetch(
+  path: string,
+  opts?: Parameters<typeof systemOrchestratorFetch>[1]
+) {
+  const response = await systemOrchestratorFetch(`/v1/manager/consumers/flagged${path}`, opts);
   if (!response.ok) throw new FlaggedConsumerFetchError(response.status, response.statusText);
   return response;
 }
@@ -63,3 +53,4 @@ export type ConsumerStikesGroup = {
   status: string;
   strikes: ConsumerStrike[];
 };
+import { systemOrchestratorFetch } from '~/server/services/orchestrator/system-token';

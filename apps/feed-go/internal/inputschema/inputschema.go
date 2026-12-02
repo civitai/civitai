@@ -153,6 +153,29 @@ type Issues struct {
 	Invalid map[string]json.RawMessage `json:"invalid"`
 	// Item is, per array key, its issue for an element it rejects, at index 0.
 	Item map[string]json.RawMessage `json:"item"`
+	// Bounds are named issues for a number outside the schema's bounds (modelsEndpointIssues only:
+	// limitTooBig, limitTooSmall, pageTooSmall).
+	Bounds map[string]json.RawMessage `json:"bounds"`
+	// EnumArray is, per union of an enum and its array (`types`, `status`; modelsEndpointIssues only),
+	// its issue for an array holding one element outside the enum, at index 0.
+	EnumArray map[string]json.RawMessage `json:"enumArray"`
+	// NaN is, per numeric key, its issue for a string Number() reads as NaN (sent 'feed-go-invalid':
+	// numericString's custom issue names that value; browsingLevel's names none). Images only.
+	NaN map[string]json.RawMessage `json:"nan"`
+	// Range is, per `<key>.min` / `<key>.max`, a bounded number's issue below / above its bound
+	// (limit, browsingLevel). Images only.
+	Range map[string]json.RawMessage `json:"range"`
+	// Element is, per `<key>.<kind>` (ids.nan, ids.min, ids.int, ids.infinity, ids.negInfinity,
+	// tags.nan), an array key's issue for an element of that kind at index 0. Images only.
+	Element map[string]json.RawMessage `json:"element"`
+	// TooMany is, per array key, its issue for more elements than it allows (ids). Images only.
+	TooMany map[string]json.RawMessage `json:"tooMany"`
+	// Infinite is, per `<key>.infinity` / `<key>.negInfinity`, a numeric key's issue for a string
+	// Number() reads as Infinity / -Infinity (z.number() refuses a non-finite number). Images only.
+	Infinite map[string]json.RawMessage `json:"infinite"`
+	// Fraction is, per integer key (browsingLevel), its issue for a finite number that is no integer.
+	// Images only.
+	Fraction map[string]json.RawMessage `json:"fraction"`
 }
 
 // ImagesIssues are imagesEndpointSchema's Issues (`GET /api/v1/images`).

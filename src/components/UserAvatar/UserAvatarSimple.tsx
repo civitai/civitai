@@ -24,7 +24,6 @@ import { getInitials } from '~/utils/string-helpers';
 import classes from './UserAvatarSimple.module.scss';
 import { decorationFrameStyle } from '~/components/UserAvatar/decoration-frame.util';
 import { UserHoverCard } from '~/components/UserAvatar/UserHoverCard';
-import { useBrowsingSettings } from '~/providers/BrowserSettingsProvider';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 
 export function UserAvatarSimple({
@@ -62,7 +61,6 @@ export function UserAvatarSimple({
   const displayProfilePicture =
     !deletedAt && profilePicture && profilePicture.ingestion !== 'Blocked';
   const router = useRouter();
-  const autoplayGifs = useBrowsingSettings((x) => x.autoplayGifs);
 
   if (id === -1) return null;
 
@@ -90,7 +88,7 @@ export function UserAvatarSimple({
     </NamePlateText>
   );
 
-  const anim = !autoplayGifs || autoplayAnimations === false ? false : undefined;
+  const anim = autoplayAnimations === false ? false : undefined;
 
   return (
     <UserHoverCard user={{ id, deletedAt }} disabled={!withHoverCard}>

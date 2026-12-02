@@ -1,3 +1,5 @@
+import { createServer, type Server, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sessionCookieName } from '@civitai/auth';
 import { setImageLevelAsModerator } from './main-app';
@@ -79,4 +81,92 @@ describe('setImageLevelAsModerator', () => {
       expect(String((error as Error).message)).not.toContain('very-secret-session');
     }
   );
+});
+
+describe('setImageLevelAsModerator through the in-cluster address', () => {
+  type Seen = { method?: string; url?: string; host?: string; cookie?: string; body: string };
+  let server: Server;
+  let seen: Seen[];
+  let reply: (res: ServerResponse) => void;
+
+  beforeEach(async () => {
+    seen = [];
+    reply = (res) => res.writeHead(200, { 'content-type': 'application/json' }).end('{"count":1}');
+    server = createServer((req, res) => {
+      let body = '';
+      req.on('data', (chunk) => (body += chunk));
+      req.on('end', () => {
+        seen.push({
+          method: req.method,
+          url: req.url,
+          host: req.headers.host,
+          cookie: req.headers.cookie,
+          body,
+        });
+        reply(res);
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    process.env.CIVITAI_INTERNAL_URL = `http://127.0.0.1:${port}`;
+    process.env.CIVITAI_APP_URL = 'https://civitai.com';
+  });
+  afterEach(async () => {
+    delete process.env.CIVITAI_INTERNAL_URL;
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  it("posts there with the public Host, so the main app reads the moderator's session, and only that cookie", async () => {
+    expect(await write()).toEqual({ ok: true });
+    expect(seen).toEqual([
+      {
+        method: 'POST',
+        url: '/api/mod/image/set-nsfw-level',
+        host: 'civitai.com',
+        cookie: `${NAME}=very-secret-session`,
+        body: JSON.stringify({ items: [{ imageId: 12, nsfwLevel: 8 }], status: 'Actioned' }),
+      },
+    ]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a refusal', 403, false],
+    ['a server error', 502, true],
+    ['a redirect', 302, true],
+  ])(
+    'throws on %s, saying whether the level may have landed, without the cookie in the message',
+    async (_label, status, ambiguous) => {
+      reply = (res) => res.writeHead(status, { location: 'https://civitai.com/login' }).end();
+      const error = await write().catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(OverrideWriteError);
+      expect((error as OverrideWriteError).ambiguous).toBe(ambiguous);
+      expect(String((error as Error).message)).not.toContain('very-secret-session');
+      expect(seen).toHaveLength(1);
+    }
+  );
+
+  it('takes a plain-http in-cluster address on a non-local name, which a public CIVITAI_APP_URL may not be', async () => {
+    // `.invalid` never resolves: the call is attempted (no answer) rather than refused as not https.
+    process.env.CIVITAI_INTERNAL_URL = 'http://main-app.invalid';
+    const error = await write().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(OverrideWriteError);
+    expect((error as OverrideWriteError).ambiguous).toBe(true);
+    expect((error as Error).message).not.toContain('https');
+  });
+
+  it('throws an ambiguous error when the main app gives no answer in time', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    reply = () => undefined;
+    try {
+      const pending = write().catch((e: unknown) => e);
+      await vi.waitFor(() => expect(seen).toHaveLength(1), { timeout: 2000, interval: 5 });
+      await vi.advanceTimersByTimeAsync(10_000);
+      const error = await pending;
+      expect(error).toBeInstanceOf(OverrideWriteError);
+      expect((error as OverrideWriteError).ambiguous).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

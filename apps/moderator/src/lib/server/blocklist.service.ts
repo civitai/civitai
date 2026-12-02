@@ -2,9 +2,11 @@ import type { Transaction } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { REDIS_KEYS, type RedisKeyTemplateCache } from '@civitai/redis';
 import { bustKeyBestEffort } from './cache';
-import { dbWrite } from './db';
+import { dbRead, dbWrite } from './db';
+import { IMAGE_TAGGER_SOURCES, normalizeScanTagName } from '@civitai/shared/scan-tag-names';
 import { recordModActivity } from './mod-activity';
 import { logToAxiom } from './axiom';
+import { logListChange } from './blocklist-log';
 import { getRedis } from './redis';
 import {
   managedProfanityEntries,
@@ -132,7 +134,31 @@ export class BlocklistRowMismatchError extends Error {
 }
 
 /** Types whose row is created only by a hand-applied seed, never by a moderator's first add. */
-const SEEDED_TYPES: readonly string[] = ['ProfanityWord'];
+const SEEDED_TYPES: readonly string[] = ['ProfanityWord', 'ScanMinorReviewTag'];
+
+/**
+ * The names the image tagger has never applied to an image. `names` are compared as the scan
+ * stores tag names: lowercase, spaces for underscores.
+ */
+export async function unknownTagNames(names: string[]): Promise<string[]> {
+  if (names.length === 0) return [];
+  const known = await dbRead
+    .selectFrom('Tag as t')
+    .select('t.name')
+    .where('t.name', 'in', names)
+    .where(({ exists, selectFrom }) =>
+      exists(
+        selectFrom('TagsOnImageDetails as toi')
+          .select('toi.tagId')
+          .whereRef('toi.tagId', '=', 't.id')
+          .where('toi.automated', '=', true)
+          .where('toi.source', 'in', [...IMAGE_TAGGER_SOURCES])
+      )
+    )
+    .execute();
+  const found = new Set(known.map((tag) => tag.name.toLowerCase()));
+  return names.filter((name) => !found.has(name));
+}
 
 export class BlocklistNotSeededError extends Error {
   constructor() {
@@ -149,10 +175,43 @@ export class BlocklistBelowFloorError extends Error {
   }
 }
 
-// The list replaces a shipped one site-wide, so each edit is logged with its entries.
-function logListChange(type: string, change: Record<string, unknown>) {
-  if (type !== 'ProfanityWord') return;
-  void logToAxiom({ name: 'profanity-word-list-change', type: 'info', payload: change });
+/**
+ * Entries of `ScanMinorReviewTag` that no removal may take out. Seeded by hand like the list itself,
+ * and deliberately not a tab: nothing in this app writes it.
+ */
+export const SCAN_MINOR_REVIEW_LOCKED_TYPE = 'ScanMinorReviewTagLocked';
+
+/**
+ * A removal that names a protected entry. `entries` is null when the protected row has not been
+ * seeded, in which case every removal from the list is refused.
+ */
+export class BlocklistProtectedEntryError extends Error {
+  constructor(readonly entries: string[] | null) {
+    super(
+      entries
+        ? `These entries are protected and cannot be removed: ${entries.join(', ')}.`
+        : 'Removals from this list are refused until its protected entries are set up.'
+    );
+    this.name = 'BlocklistProtectedEntryError';
+  }
+}
+
+/**
+ * The submitted entries the protected rows name; null when there are none, so a missing or empty
+ * protected set refuses every removal. Every row of the type counts, in case it has more than one.
+ */
+async function protectedEntries(trx: Transaction<DB>, items: string[]): Promise<string[] | null> {
+  const rows = await trx
+    .selectFrom('Blocklist')
+    .select('data')
+    .where('type', '=', SCAN_MINOR_REVIEW_LOCKED_TYPE)
+    .execute();
+  const names = new Set(
+    rows.flatMap((row) => row.data.map((name) => normalizeScanTagName(name.trim())))
+  );
+  names.delete('');
+  if (names.size === 0) return null;
+  return items.filter((item) => names.has(normalizeScanTagName(item)));
 }
 
 /** What a write did, and whether readers will see it before the cache TTL expires. */
@@ -258,7 +317,8 @@ export async function removeBlocklistItems({
   items,
   userId,
 }: {
-  id: number;
+  /** Absent removes from the row the type enforces, as `upsertBlocklist` adds to it. */
+  id?: number;
   type: string;
   items: string[];
   userId: number;
@@ -274,6 +334,20 @@ export async function removeBlocklistItems({
     // zero into its own 409, and has no try/catch, so copying upsert's `throw` guard across turns
     // that message into a 500.
     if (!row) return undefined;
+
+    if (type === 'ScanMinorReviewTag') {
+      const blocked = await protectedEntries(trx, items);
+      if (blocked === null || blocked.length > 0) {
+        logListChange(type, {
+          userId,
+          rowId: row.id,
+          activity: 'remove',
+          entries: items,
+          refused: 'protected',
+        });
+        throw new BlocklistProtectedEntryError(blocked);
+      }
+    }
 
     const filtered = row.data.filter((item) => !lower.includes(item));
     const count = row.data.length - filtered.length;

@@ -6,6 +6,7 @@ import { dealCopyCheckFor } from '~/server/services/__tests__/deal-file-copy.fak
 /**
  * The redesign's members-only page customisation: who may set it, what a visitor is shown, and
  * "Set as background". Membership is the owner's hub session tier, so these answer from it.
+ * Members-only is the profile redesign's decision (#9693).
  */
 
 // The hub's by-id read, per user, so a check against the viewer instead of the owner reads the wrong tier.
@@ -60,8 +61,30 @@ describe('assertPageCustomizationAllowed', () => {
     await expect(save({ backgroundImage: { url: 'new.jpg' } })).rejects.toThrow(/for members/);
   });
 
+  it("treats civitai.com's own colours as members-only too", async () => {
+    await expect(save({ sfwPageTheme: { dark: { color: '#112233' } } })).rejects.toThrow(
+      /for members/
+    );
+    await expect(save({ sfwPageTheme: null })).resolves.toBeUndefined();
+  });
+
   it('treats the sidebar colour as members-only too', async () => {
     await expect(save({ pageTheme: { sidebar: { color: '#1b2a4a' } } })).rejects.toThrow(
+      /for members/
+    );
+  });
+
+  it('treats the reaction boxes opacity as members-only too, but lets a lapsed member keep theirs', async () => {
+    await expect(save({ pageTheme: { reactions: { opacity: 70 } } })).rejects.toThrow(
+      /for members/
+    );
+    dbMock.dbWrite.userProfile.findUnique.mockResolvedValue({
+      backgroundImageId: null,
+      sfwBackgroundImageId: null,
+      pageTheme: { reactions: { opacity: 70 } },
+    } as never);
+    await expect(save({ pageTheme: { reactions: { opacity: 70 } } })).resolves.toBeUndefined();
+    await expect(save({ pageTheme: { reactions: { opacity: 50 } } })).rejects.toThrow(
       /for members/
     );
   });
@@ -177,6 +200,19 @@ describe('getProfileCustomization', () => {
     expect(owner.stored?.pageTheme).toEqual({ sidebar: { color: '#1b2a4a' } });
   });
 
+  it('returns a reaction boxes opacity set on its own, to visitors and to the owner to edit', async () => {
+    tier = 'gold';
+    stored({
+      backgroundImageId: null,
+      backgroundImage: null,
+      pageTheme: { reactions: { opacity: 60 } },
+    });
+    const visitor = await getProfileCustomization({ userId: OWNER, viewerId: VISITOR });
+    expect(visitor.pageTheme).toEqual({ reactions: { opacity: 60 } });
+    const owner = await getProfileCustomization({ userId: OWNER, viewerId: OWNER });
+    expect(owner.stored?.pageTheme).toEqual({ reactions: { opacity: 60 } });
+  });
+
   it('ignores a stored theme that is not the allowed shape', async () => {
     tier = 'gold';
     stored({
@@ -249,6 +285,28 @@ describe('getProfileCustomization', () => {
     });
     const result = await getProfileCustomization({ userId: OWNER, domain: 'green' });
     expect(result.background).toMatchObject({ id: 71 });
+  });
+
+  it("uses civitai.com's own colours there and the main ones elsewhere, falling back when unset", async () => {
+    tier = 'gold';
+    stored({ sfwPageTheme: { dark: { color: '#445566' }, sidebar: { color: '#1b2a4a' } } });
+    expect((await getProfileCustomization({ userId: OWNER, domain: 'green' })).pageTheme).toEqual({
+      dark: { color: '#445566' },
+      sidebar: { color: '#1b2a4a' },
+    });
+    expect((await getProfileCustomization({ userId: OWNER, domain: 'red' })).pageTheme).toEqual({
+      dark: { color: '#112233', opacity: 70 },
+    });
+    const owner = await getProfileCustomization({ userId: OWNER, viewerId: OWNER, domain: 'red' });
+    expect(owner.stored?.sfwPageTheme).toEqual({
+      dark: { color: '#445566' },
+      sidebar: { color: '#1b2a4a' },
+    });
+
+    stored();
+    expect((await getProfileCustomization({ userId: OWNER, domain: 'green' })).pageTheme).toEqual({
+      dark: { color: '#112233', opacity: 70 },
+    });
   });
 
   it('does not serve its owner a background under a safety block, on the page or in the editor', async () => {

@@ -78,7 +78,10 @@ import { AddToCollectionMenuItem } from '~/components/MenuItems/AddToCollectionM
 import { AddToHubMenuItem } from '~/components/MenuItems/AddToHubMenuItem';
 import { ToggleSearchableMenuItem } from '~/components/MenuItems/ToggleSearchableMenuItem';
 import { Gated } from '~/components/Gated/Gated';
-import { buildModelMetaDescription } from '~/components/Model/model-meta-description';
+import {
+  buildModelMetaDescription,
+  buildModelPageTitle,
+} from '~/components/Model/model-meta-description';
 import { buildBreadcrumbSchema } from '~/components/Meta/site-schema';
 import { modelOgEndpoint } from '~/components/Meta/og-image-url';
 import { isModelWithheld } from '~/shared/utils/model-withhold';
@@ -126,6 +129,7 @@ import { FirstPublishCard } from '~/components/CreatorJourney/FirstPublishCard';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { PageLoader } from '~/components/PageLoader/PageLoader';
 import { AddToShowcaseMenuItem } from '~/components/Profile/AddToShowcaseMenuItem';
+import { AddToFolderMenuItem } from '~/components/Profile/Folders/AddToFolderMenuItem';
 import { AddEventDecorationMenuItem } from '~/components/Decorations/AddEventDecorationMenuItem';
 import { useToggleFavoriteMutation } from '~/components/ResourceReview/resourceReview.utils';
 import { GenerateButton } from '~/components/RunStrategy/GenerateButton';
@@ -960,9 +964,13 @@ export default function ModelDetailsV2({
     bypassRating: isOwner,
     suppressAds: !published,
     meta: {
-      title: `${model.name}${
-        selectedVersion ? ' - ' + selectedVersion.name : ''
-      } | ${selectedEcosystemName} ${getDisplayName(model.type)} | Civitai`,
+      title: buildModelPageTitle({
+        name: model.name,
+        versionName: selectedVersion?.name,
+        ecosystemName: selectedEcosystemName,
+        typeName: getDisplayName(model.type),
+        neutral: model.servedFace === 'neutral',
+      }),
       description: buildModelMetaDescription({
         name: model.name,
         ecosystemName: selectedEcosystemName,
@@ -972,8 +980,29 @@ export default function ModelDetailsV2({
         likes: model.rank?.thumbsUpCountAllTime,
         description: plainDescription,
       }),
+      linkPreview: model.linkPreview
+        ? {
+            title: buildModelPageTitle({
+              name: model.linkPreview.name,
+              versionName: selectedVersion?.name,
+              ecosystemName: selectedEcosystemName,
+              typeName: getDisplayName(model.type),
+              neutral: model.linkPreview.face === 'neutral',
+            }),
+            description: buildModelMetaDescription({
+              name: model.linkPreview.name,
+              ecosystemName: selectedEcosystemName,
+              typeName: getDisplayName(model.type),
+              creator: !model.user.deletedAt ? model.user.username : undefined,
+              downloads: model.rank?.downloadCountAllTime,
+              likes: model.rank?.thumbsUpCountAllTime,
+              description: model.linkPreview.description,
+            }),
+          }
+        : undefined,
       images: withheld ? undefined : versionImages,
       ogEndpoint: withheld ? undefined : modelOgEndpoint(model),
+      ogOnViewedHost: true,
       canonical: `/models/${model.id}/${slugit(model.name)}`,
       alternate: `/models/${model.id}`,
       schema: metaSchema,
@@ -1285,6 +1314,7 @@ export default function ModelDetailsV2({
                               }
                             />
                           )}
+                          {isOwner && <AddToFolderMenuItem type="Model" id={model.id} />}
                           {/* The model itself, so its showcase images are not the nearest thing to hat. */}
                           {isCreator && versionImages[0] && (
                             <AddEventDecorationMenuItem
@@ -1691,7 +1721,7 @@ export default function ModelDetailsV2({
           {showRail && <div className={classes.rail}>{canShowRail && <AdUnitSide_1 />}</div>}
         </div>
         {canLoadBelowTheFold && (
-          <>
+          <div className="flex flex-col gap-8">
             {/* A sponsored card can run on a page with no suggestions of its own. */}
             {(isOwner || model.hasSuggestedResources || features.creatorPromotions) && (
               <>
@@ -1731,7 +1761,7 @@ export default function ModelDetailsV2({
               />
             )}
             <AdUnitTopSection />
-            <Container size="xl" my="xl">
+            <Container size="xl" className="w-full">
               <ModelDiscussion
                 canDiscuss={canDiscuss}
                 onlyEarlyAccess={onlyEarlyAccess}
@@ -1740,19 +1770,21 @@ export default function ModelDetailsV2({
                 locked={model.locked || model.meta?.commentsLocked}
               />
             </Container>
-          </>
-        )}
-        {canLoadBelowTheFold && !model.locked && model.mode !== ModelModifier.TakenDown && (
-          <Box id="gallery" mt="md">
-            <ModelGallery
-              model={model}
-              selectedVersionId={selectedVersion?.id}
-              modelVersions={model.modelVersions}
-              showModerationOptions={isOwner}
-              showPOIWarning={model.poi}
-              canReview={!versionIsEarlyAccess || currentUser?.isMember || currentUser?.isModerator}
-            />
-          </Box>
+            {!model.locked && model.mode !== ModelModifier.TakenDown && (
+              <Box id="gallery">
+                <ModelGallery
+                  model={model}
+                  selectedVersionId={selectedVersion?.id}
+                  modelVersions={model.modelVersions}
+                  showModerationOptions={isOwner}
+                  showPOIWarning={model.poi}
+                  canReview={
+                    !versionIsEarlyAccess || currentUser?.isMember || currentUser?.isModerator
+                  }
+                />
+              </Box>
+            )}
+          </div>
         )}
       </ComCardPreviewScope>
     </Gated>
@@ -1760,5 +1792,5 @@ export default function ModelDetailsV2({
 }
 
 function AdUnitTopSection() {
-  return <AdUnitTop className="bg-gray-1 py-3 dark:bg-dark-6" preserveLayout />;
+  return <AdUnitTop className="bg-gray-1 dark:bg-dark-6" preserveLayout />;
 }
