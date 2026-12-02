@@ -79,6 +79,9 @@ type ListPorts struct {
 	// issues.go): off, the input falls back with the reason it had before.
 	AnswerInputEnum, AnswerSort, AnswerSortRecentlyAdded, AnswerInputBool, AnswerIDs, AnswerQuery bool
 	ServeQueryCursor                                                                              bool
+	// AnswerMalformed is Config.AnswerMalformed: a query the schema certainly refuses that would
+	// otherwise be handed back is marked with the schema's 400, the app's own body (malformed.go).
+	AnswerMalformed bool
 	// Filters, Availability and User are Config.ServeFilters, ServeAvailability and ServeUser
 	// (filters.go): `hidePaid`, `onSale`, `checkpointType`, `fileFormats`, `modelVersionIds` and
 	// `rating`; `availability`; `user`. Off, each key falls back with its `v1-models-<key>` reason.
@@ -289,6 +292,16 @@ func ParseListWith(raw string, ports ListPorts) (*ListInput, error) {
 	if err != nil {
 		return nil, fallback.New("v1-models-query-encoding")
 	}
+	in, err := parseListParams(params, ports)
+	if err != nil && ports.AnswerMalformed {
+		// The schema's 400, when the query is one it certainly refuses (malformed.go).
+		err = malformedAnswer(params, ports, err)
+	}
+	return in, err
+}
+
+// parseListParams is ParseListWith over the query's parsed pairs.
+func parseListParams(params []feed.QueryParam, ports ListPorts) (*ListInput, error) {
 	if ports.PrototypeKeys {
 		// First, so no answer built here (the 401, the 429) wins over the app's own reading of it.
 		if err := prototypeKey(params); err != nil {

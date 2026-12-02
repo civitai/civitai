@@ -200,6 +200,10 @@ const paidAccessLiveSQL = `pa."entityType" = 'ModelVersion'
 // a date (dayjs.utc) for a token with a `-` that is not an integer, else parseInt. Every input Node
 // answers with a 400 falls back, as does a token whose reading JS's Date parser would decide.
 func cursorValues(fields []sortField, cursor string) (map[string]any, error) {
+	if msg := cursorRefusedMessage(fields, cursor); msg != "" {
+		// parseCursor's 400, whatever the rest of the request (malformed.go).
+		return nil, errCursorRefused(fallback.New("v1-models-cursor"), msg)
+	}
 	if isoStrictCursor.MatchString(cursor) {
 		return nil, fallback.New("v1-models-cursor")
 	}

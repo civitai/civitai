@@ -52,6 +52,16 @@ const (
 	// primary has a user for, as handleEndpointError writes it. Not decided by the request alone (both
 	// databases are read). FEED_GO_V1_MODELS_SERVE_USERNAME_MISS.
 	V1ModelsUserNotFound Kind = "v1-models-user-not-found"
+	// V1ModelsMalformed: the 400 `/api/v1/models` answers a query its schema refuses (`{ error: ZodError
+	// }`), written from the schema's projected issues when every issue the query raises is decided
+	// (v1models malformed.go): a key no query-string value passes, a repeated scalar, a number or enum
+	// value outside the schema. FEED_GO_V1_MODELS_ANSWER_MALFORMED.
+	V1ModelsMalformed Kind = "v1-models-malformed"
+	// V1ModelsCursorRefused: the 400 getModelsRaw's parseCursor throws for a cursor it certainly refuses
+	// (a token count other than the sort's, a numeric token that is NaN or out of range, a Date cursor),
+	// as handleEndpointError writes it (`{"message":…}` under noStore).
+	// FEED_GO_V1_MODELS_ANSWER_CURSOR.
+	V1ModelsCursorRefused Kind = "v1-models-cursor-refused"
 	// V1ModelsAvailabilityPrivate: the 401 getModelsRaw throws (throwAuthorizationError) for
 	// `availability=Private` when the listed user is not the viewer, as handleEndpointError writes it.
 	// FEED_GO_V1_MODELS_SERVE_AVAILABILITY.
