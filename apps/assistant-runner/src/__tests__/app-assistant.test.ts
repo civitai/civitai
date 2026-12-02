@@ -1250,9 +1250,9 @@ describe('a submit the page reports', () => {
   it('a reply with no submit to tell, or one for another app, is told nothing of it', async () => {
     fake.add('my-app');
     const none = await open({ page: { app: 'my-app' } });
-    expect(none.tools.instructions).not.toContain('The user pressed Submit for review');
+    expect(none.tools.instructions).not.toContain('The user submitted my-app');
     const other = await open({ page: { app: 'my-app', submitted: { ...SUBMITTED, app: 'x' } } });
-    expect(other.tools.instructions).not.toContain('The user pressed Submit for review');
+    expect(other.tools.instructions).not.toContain('The user submitted my-app');
   });
 });
 

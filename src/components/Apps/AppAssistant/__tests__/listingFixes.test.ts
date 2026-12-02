@@ -183,8 +183,8 @@ describe('the submit receipt the next reply is told', () => {
   it('🔴 names each open problem with its fix, blocking first, and that a new submit is refused for now', () => {
     expect(submittedListingNote(SUBMITTED)).toBe(
       [
-        'The user pressed Submit for review: my-app 0.2.0 awaits moderator review (a new submit is refused until then). Its store listing still needs:',
-        '- missing-cover (blocking) [generate_app_cover]: Offer one with generate_app_cover (it shows the price; only the user’s press pays).',
+        'The user submitted my-app 0.2.0 for review (no new submit until it is reviewed). Its store listing still needs:',
+        '- missing-cover (blocking) [generate_app_cover]: Offer one with generate_app_cover (price shown; the user’s press pays).',
         '- no-screenshots [needs_user]: The user adds screenshots on the listing’s Media tab (via /apps/build).',
         '- empty-tagline [manifest]: Set "tagline" (one short line) in block.manifest.json; the listing gets it when a version with it is approved.',
       ].join('\n')
@@ -207,7 +207,7 @@ describe('the submit receipt the next reply is told', () => {
         problems: [{ code: 'scanning-media', blocking: false }],
       })
     ).toBe(
-      'The user pressed Submit for review: my-app 0.2.0 awaits moderator review (a new submit is refused until then). Its store listing has nothing left to fix.'
+      'The user submitted my-app 0.2.0 for review (no new submit until it is reviewed). Its store listing has nothing left to fix.'
     );
   });
 
@@ -287,7 +287,7 @@ describe('the submit receipt the next reply is told', () => {
     const note = submittedListingNote(SUBMITTED);
     expect(instructions({ sandbox: { ...running, app: 'other-app' } })).not.toContain(note);
     expect(instructions({ sandbox: null })).not.toContain(note);
-    expect(instructions({ submitted: null })).not.toContain('The user pressed Submit for review');
+    expect(instructions({ submitted: null })).not.toContain('The user submitted');
   });
 
   it('🔴 reaches the server runner: the page state keeps it (and woken), and the runner reads it back', () => {

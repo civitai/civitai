@@ -62,7 +62,7 @@ export const LISTING_FIXES: Readonly<Record<ListingProblemCode, ListingFix>> = {
   'missing-cover': {
     by: 'tool',
     tool: GENERATE_APP_COVER,
-    how: `Offer one with ${GENERATE_APP_COVER} (it shows the price; only the user’s press pays).`,
+    how: `Offer one with ${GENERATE_APP_COVER} (price shown; the user’s press pays).`,
   },
   'no-screenshots': {
     by: 'needs_user',
@@ -91,7 +91,7 @@ export const LISTING_FIXES: Readonly<Record<ListingProblemCode, ListingFix>> = {
   'no-source-repo': {
     by: 'tool',
     tool: PUBLISH_APP_SOURCE,
-    how: `Once the app is live, offer to make its source public on Civitai; if picked, ${PUBLISH_APP_SOURCE} public: true (a confirm button).`,
+    how: `Only once the listing is approved (check get_review_feedback): offer to publish its source; if picked, ${PUBLISH_APP_SOURCE} public: true.`,
   },
   'no-issue-tracker': manifest('bugs', 'where people report problems'),
 };
@@ -174,7 +174,7 @@ export function submittedListingNote(submitted: SubmittedListing): string {
     ...submitted.problems.filter((p) => p.blocking),
     ...submitted.problems.filter((p) => !p.blocking),
   ].filter((p) => LISTING_FIXES[p.code].by !== 'wait');
-  const head = `The user pressed Submit for review: ${submitted.app} ${submitted.version} awaits moderator review (a new submit is refused until then).`;
+  const head = `The user submitted ${submitted.app} ${submitted.version} for review (no new submit until it is reviewed).`;
   if (!open.length) return `${head} Its store listing has nothing left to fix.`;
   // What to do with these is the system prompt's (LISTING_FIX_RULE): here, only the data.
   const lines = open.map((p) => {
