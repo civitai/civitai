@@ -377,6 +377,14 @@ type Config struct {
 	V1ImagesAnswerInputIDs      bool
 	V1ImagesAnswerTags          bool
 	V1ImagesAnswerDateCursor    bool
+	// V1ImagesAnswerInputFraction and V1ImagesAnswerInputSpelling are
+	// FEED_GO_V1_IMAGES_ANSWER_INPUT_FRACTION and _ANSWER_INPUT_SPELLING (each default off): they widen
+	// _ANSWER_INPUT_NUMBER and _ANSWER_INPUT_IDS (each for its own keys, only while on) to a value
+	// spelled as a decimal fraction (`1.5`) and to `Infinity`, an exponent or a 0x / 0o / 0b literal,
+	// answering the issue the schema reports for the number Number() reads (feed.V1Ports). Each needs
+	// one of the two (ValidateV1ImagesInput).
+	V1ImagesAnswerInputFraction bool
+	V1ImagesAnswerInputSpelling bool
 	// V1ImagesServeOtherMethods is FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS (default off; needs
 	// FEED_GO_V1_IMAGES_SERVE_METHODS): a bodyless PUT, PATCH or DELETE on `/api/v1/images` is computed as
 	// a GET, as PublicEndpoint (no method gate) runs the handler for it, instead of `method`; a request
@@ -833,6 +841,8 @@ func Load() (*Config, error) {
 		V1ImagesAnswerInputIDs:       boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_IDS", false),
 		V1ImagesAnswerTags:           boolEnv("FEED_GO_V1_IMAGES_ANSWER_TAGS", false),
 		V1ImagesAnswerDateCursor:     boolEnv("FEED_GO_V1_IMAGES_ANSWER_DATE_CURSOR", false),
+		V1ImagesAnswerInputFraction:  boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_FRACTION", false),
+		V1ImagesAnswerInputSpelling:  boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_SPELLING", false),
 		V1ImagesServeOtherMethods:    boolEnv("FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS", false),
 		V1ImagesServeCrawlers:        boolEnv("FEED_GO_V1_IMAGES_SERVE_CRAWLERS", false),
 
@@ -1411,8 +1421,11 @@ func (c *Config) ValidateInfiniteUsernameMiss(primaryOpen bool) error {
 // ValidateV1ImagesInput refuses an images input switch whose answer needs another switch that is off:
 // FEED_GO_V1_IMAGES_ANSWER_TAGS without FEED_GO_V1_IMAGES_SERVE_TAGS (`tags` is the v1-tags fallback
 // before it is read), FEED_GO_V1_IMAGES_ANSWER_DATE_CURSOR without FEED_GO_V1_IMAGES_ANSWER_CURSOR (the
-// cursor answer it widens), and FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS without
-// FEED_GO_V1_IMAGES_SERVE_METHODS (the method decision it widens): each would claim what it cannot do.
+// cursor answer it widens), FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS without
+// FEED_GO_V1_IMAGES_SERVE_METHODS (the method decision it widens), and
+// FEED_GO_V1_IMAGES_ANSWER_INPUT_FRACTION or _ANSWER_INPUT_SPELLING with neither
+// FEED_GO_V1_IMAGES_ANSWER_INPUT_NUMBER nor _ANSWER_INPUT_IDS (the answers they widen): each would claim
+// what it cannot do.
 func (c *Config) ValidateV1ImagesInput() error {
 	switch {
 	case c.V1ImagesAnswerTags && !c.V1ImagesServeTags:
@@ -1421,6 +1434,10 @@ func (c *Config) ValidateV1ImagesInput() error {
 		return errors.New("FEED_GO_V1_IMAGES_ANSWER_DATE_CURSOR is on without FEED_GO_V1_IMAGES_ANSWER_CURSOR: the date cursor's 400 is written with the cursor answer that switch turns on")
 	case c.V1ImagesServeOtherMethods && !c.V1ImagesServeMethods:
 		return errors.New("FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS is on without FEED_GO_V1_IMAGES_SERVE_METHODS: the images route decides a method other than GET only with that switch")
+	case c.V1ImagesAnswerInputFraction && !c.V1ImagesAnswerInputNumber && !c.V1ImagesAnswerInputIDs:
+		return errors.New("FEED_GO_V1_IMAGES_ANSWER_INPUT_FRACTION is on without FEED_GO_V1_IMAGES_ANSWER_INPUT_NUMBER or FEED_GO_V1_IMAGES_ANSWER_INPUT_IDS: it widens their answers, so alone it would answer none")
+	case c.V1ImagesAnswerInputSpelling && !c.V1ImagesAnswerInputNumber && !c.V1ImagesAnswerInputIDs:
+		return errors.New("FEED_GO_V1_IMAGES_ANSWER_INPUT_SPELLING is on without FEED_GO_V1_IMAGES_ANSWER_INPUT_NUMBER or FEED_GO_V1_IMAGES_ANSWER_INPUT_IDS: it widens their answers, so alone it would answer none")
 	}
 	return nil
 }

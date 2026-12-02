@@ -431,6 +431,14 @@ export type DeclaredStorageHook = {
 };
 
 /**
+ * Read-hook `timeoutMs` bounds and default (see {@link DeclaredStorageReadHook}): the write-hook
+ * values today, but a read hook's budget covers a whole page, so these may diverge.
+ */
+export const APP_STORAGE_READ_HOOK_TIMEOUT_MIN_MS = APP_STORAGE_HOOK_TIMEOUT_MIN_MS;
+export const APP_STORAGE_READ_HOOK_TIMEOUT_MAX_MS = APP_STORAGE_HOOK_TIMEOUT_MAX_MS;
+export const APP_STORAGE_READ_HOOK_TIMEOUT_DEFAULT_MS = APP_STORAGE_HOOK_TIMEOUT_DEFAULT_MS;
+
+/**
  * READ HOOKS (`readHook`) — a collection may name one author-written ES module whose default export
  * `read(input)` shapes what a viewer is served when they read the collection. A SEPARATE key from
  * the write `hook`, with the same shape `{ file, sha256, timeoutMs? }` and the same file rules
@@ -448,26 +456,37 @@ export type DeclaredStorageHook = {
  *
  * Behind the `readHooks` switch ({@link APP_STORAGE_ENABLED_FEATURES}), which ships OFF.
  */
-export const APP_STORAGE_READ_HOOK_TIMEOUT_MIN_MS = 1;
-export const APP_STORAGE_READ_HOOK_TIMEOUT_MAX_MS = 500;
-export const APP_STORAGE_READ_HOOK_TIMEOUT_DEFAULT_MS = 50;
-
-/** One declared read hook, as validated by {@link parseManifestStorage}. */
-export type DeclaredStorageReadHook = {
-  file: string;
-  sha256: string;
-  /**
-   * The budget for the whole page of one read. Default-filled:
-   * {@link APP_STORAGE_READ_HOOK_TIMEOUT_DEFAULT_MS} when the manifest omits it.
-   */
-  timeoutMs: number;
-};
+export type DeclaredStorageReadHook = DeclaredStorageHook;
 
 /** Which of a collection's two hook keys a declaration is: `hook` (write) or `readHook` (read). */
 export type StorageHookKind = 'write' | 'read';
 /** The manifest key of each hook kind. */
 export const STORAGE_HOOK_KEY_OF: Readonly<Record<StorageHookKind, 'hook' | 'readHook'>> =
   Object.freeze({ write: 'hook', read: 'readHook' });
+
+/**
+ * THE READ-HOOKED RULE for every reader that serves an app's documents WITHOUT the site (the
+ * registry adapter's private, import, level and per-viewer feeds and its registry export; the
+ * app-data mint gate; the site's app-data shadow): whether `manifest` names a `readHook` key on
+ * `collection`, or on ANY collection when `collection` is omitted. Only the site's REST read runs a
+ * read hook, so a collection this answers true for must never be served by any of them.
+ *
+ * Read from the RAW manifest, by the key alone, never from {@link parseManifestStorage}: the parser
+ * drops a `readHook` it refuses (the `readHooks` switch off, beside `registry`, a bad file) and is
+ * all-or-nothing, so a parsed declaration can read as unhooked while the author declared a hook.
+ * Fails closed: any `readHook` value, valid or not, counts.
+ */
+export function manifestDeclaresReadHook(manifest: unknown, collection?: string): boolean {
+  if (!isPlainObject(manifest) || !isPlainObject(manifest.storage)) return false;
+  const collections = manifest.storage.collections;
+  if (!isPlainObject(collections)) return false;
+  const hooked = (name: string) => {
+    if (!Object.prototype.hasOwnProperty.call(collections, name)) return false;
+    const decl = collections[name];
+    return isPlainObject(decl) && decl[STORAGE_HOOK_KEY_OF.read] !== undefined;
+  };
+  return collection === undefined ? Object.keys(collections).some(hooked) : hooked(collection);
+}
 
 /**
  * The manifest's `outputDir` as a bundle-path prefix: `""` when it names the project root (every
@@ -1231,9 +1250,6 @@ function parseCollection(
     }
   }
 
-  // READ HOOK: the same shape and file rules as `hook`, its own switch, and never on a collection
-  // exported to the public registry (that export reads with no viewer). Indexes and `keyedBy` are
-  // allowed (see APP_STORAGE_READ_HOOK_TIMEOUT_DEFAULT_MS).
   let readHook: DeclaredStorageReadHook | null = null;
   if (raw.readHook !== undefined) {
     readHook = parseHook(`${at}.readHook`, raw.readHook, outputDir, errors, 'read');

@@ -279,6 +279,11 @@ type V1Models struct {
 	// blocked-name test is made with JS's lowercasing, so a non-ASCII tag or blocked name is answered
 	// instead of handed back (`v1-models-tag`). It reads nothing new.
 	ServeTagUnicode bool
+	// ServeFilters, ServeAvailability and ServeUser are FEED_GO_V1_MODELS_SERVE_FILTERS (`hidePaid`,
+	// `onSale`, `checkpointType`, `fileFormats`, `modelVersionIds`, `rating`), _SERVE_AVAILABILITY and
+	// _SERVE_USER (default off each): the list filters computed as getModelsRaw computes them instead of
+	// handed back (`v1-models-<key>`). They read nothing a list request does not already read.
+	ServeFilters, ServeAvailability, ServeUser bool
 }
 
 // LoadV1Models reads the V1Models settings from the environment.
@@ -348,6 +353,10 @@ func LoadV1Models() V1Models {
 		ServeQueryCursor:        boolEnv("FEED_GO_V1_MODELS_SERVE_QUERY_CURSOR", false),
 		ServeUsernameMiss:       boolEnv("FEED_GO_V1_MODELS_SERVE_USERNAME_MISS", false),
 		ServeTagUnicode:         boolEnv("FEED_GO_V1_MODELS_SERVE_TAG_UNICODE", false),
+		// The list filters served behind their own switches.
+		ServeFilters:      boolEnv("FEED_GO_V1_MODELS_SERVE_FILTERS", false),
+		ServeAvailability: boolEnv("FEED_GO_V1_MODELS_SERVE_AVAILABILITY", false),
+		ServeUser:         boolEnv("FEED_GO_V1_MODELS_SERVE_USER", false),
 
 		PrototypeKeysFallBack: boolEnv("FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK", false),
 	}
