@@ -550,8 +550,7 @@ describe('ImageCard creator line', () => {
   });
 });
 
-// In a tester's Firefox the button cut off the top half of each reaction emoji. A local font with an
-// inflated ascent stands in for an emoji font that draws past its line box.
+// A local font with an inflated ascent stands in for an emoji font that draws past its line box.
 describe('ImageCard reaction emoji', () => {
   test('a glyph taller than its line box is not clipped inside the card', async () => {
     // This tier loads no Mantine CSS, and the clip is Mantine's: Button and its label are
