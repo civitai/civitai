@@ -13,7 +13,14 @@ vi.mock('@clickhouse/client', async (importOriginal) => {
 });
 
 import { createClient } from '@clickhouse/client';
-import { config, primarySwapConfig, PrimarySwapConfig, SecondaryClickhouseConfig } from '@/config';
+import {
+  config,
+  primarySwapConfig,
+  PrimarySwapConfig,
+  secondaryClickhouseConfig,
+  SecondaryClickhouseConfig,
+} from '@/config';
+import { secondaryTeeMetrics } from '@/metrics';
 import { EventProcessor } from '@/services/event-processor';
 import { BatcherBackpressureError, MetricEventBatcher } from '@/services/metric-event-batcher';
 import { createMetricWriteRouting } from '@/services/metric-write-routing';
@@ -59,7 +66,7 @@ function rows(n: number, seed: number) {
   }));
 }
 
-// Distinct from every default: database 'metrics', table 'entityMetricEvents_month', timeout 180s.
+// Distinct from every default: database 'metrics', table 'entityMetricEvents_month'.
 const secondaryCfg: SecondaryClickhouseConfig = {
   enabled: false,
   url: 'http://selfhosted.example:8123',
@@ -68,16 +75,20 @@ const secondaryCfg: SecondaryClickhouseConfig = {
   database: 'swap_db',
   maxQueueRows: 1000,
 };
-const SWAP_ON: PrimarySwapConfig = { enabled: true, requestTimeoutMs: 240_000 };
-const SWAP_OFF: PrimarySwapConfig = { enabled: false, requestTimeoutMs: 240_000 };
+const SWAP_ON: PrimarySwapConfig = { enabled: true };
+const SWAP_OFF: PrimarySwapConfig = { enabled: false };
 const TABLE = 'swap_events_table';
 const DEFAULT_URL = 'http://default.example:8123';
 
-/** A routing whose created clients are fakes: [0] the swapped primary, [1] the default-store copy. */
+/** A routing whose created clients are fakes, in creation order: when swapped, [0] the primary, [1] the copy. */
 function routed(swap: PrimarySwapConfig, cfg: SecondaryClickhouseConfig = secondaryCfg) {
   const shared = fakeClient();
-  const made = [fakeClient(), fakeClient()];
-  const make = vi.fn((_opts: Record<string, unknown>) => made[make.mock.calls.length - 1].client);
+  const made: ReturnType<typeof fakeClient>[] = [];
+  const make = vi.fn((_opts: Record<string, unknown>) => {
+    const c = fakeClient();
+    made.push(c);
+    return c.client;
+  });
   const routing = createMetricWriteRouting(
     shared.client as never,
     swap,
@@ -113,17 +124,6 @@ describe('config', () => {
     expect(primarySwapConfig({ METRICS_PRIMARY_SWAP_ENABLED: '1' }).enabled).toBe(false);
     expect(primarySwapConfig({ METRICS_PRIMARY_SWAP_ENABLED: 'TRUE' }).enabled).toBe(false);
     expect(primarySwapConfig({ METRICS_PRIMARY_SWAP_ENABLED: 'true' }).enabled).toBe(true);
-  });
-
-  test('the request timeout defaults to 180s and is always above the 120s quorum timeout', () => {
-    expect(primarySwapConfig({}).requestTimeoutMs).toBe(180_000);
-    const t = (v: string) =>
-      primarySwapConfig({ METRICS_PRIMARY_SWAP_REQUEST_TIMEOUT_MS: v }).requestTimeoutMs;
-    expect(t('300000')).toBe(300_000);
-    expect(t('120001')).toBe(120_001);
-    expect(t('120000')).toBe(180_000);
-    expect(t('30000')).toBe(180_000);
-    expect(t('abc')).toBe(180_000);
   });
 
   test('the process default (no env) is off', async () => {
@@ -212,7 +212,7 @@ describe('swap off: inserts exactly as before', () => {
 });
 
 describe('swap on', () => {
-  test('a new write client from the secondary settings, request_timeout above 120s', () => {
+  test('a new write client from the secondary settings, request_timeout 180s', () => {
     const r = routed(SWAP_ON);
     expect(r.routing.swapped).toBe(true);
     expect(r.make).toHaveBeenCalledTimes(2);
@@ -221,9 +221,8 @@ describe('swap on', () => {
       username: 'writer_user',
       password: 'writer_pass',
       database: 'swap_db',
-      request_timeout: 240_000,
+      request_timeout: 180_000,
     });
-    expect(r.make.mock.calls[0][0].request_timeout).toBeGreaterThan(120_000);
     // The copy to the default store: its own small client, the shared one is never closed by it.
     expect(r.make.mock.calls[1][0]).toStrictEqual({
       url: DEFAULT_URL,
@@ -232,11 +231,9 @@ describe('swap on', () => {
     });
     expect(r.routing.primary).toBe(r.made[0].client);
     expect(r.routing.primary).not.toBe(r.shared.client);
-  });
-
-  test('the default request timeout reaches the write client as 180s', () => {
-    const r = routed(primarySwapConfig({ METRICS_PRIMARY_SWAP_ENABLED: 'true' }));
-    expect(r.make.mock.calls[0][0].request_timeout).toBe(180_000);
+    // The copy's bound: twice the batcher's 500k queue cap, whatever the configured tee bound.
+    const copyOpts = (r.routing.secondary as unknown as { opts: { maxQueueRows: number } }).opts;
+    expect(copyOpts.maxQueueRows).toBe(1_000_000);
   });
 
   test('primary rows go to the new client; the same rows are copied to the default store', async () => {
@@ -364,4 +361,103 @@ describe('swap on', () => {
       `swap_db.${config.clickhouse.metricEventsTable}`
     );
   });
+
+  test('with the forward tee ALSO enabled, no forward tee is built and nothing is double-written', async () => {
+    const r = routed(SWAP_ON, { ...secondaryCfg, enabled: true });
+    // Exactly the swapped primary and the copy to the default store.
+    expect(r.make).toHaveBeenCalledTimes(2);
+    expect(r.make.mock.calls.filter(([o]) => o.url === secondaryCfg.url)).toHaveLength(1);
+    expect(r.routing.secondary).toBeInstanceOf(SecondaryMetricTee);
+
+    for (const e of events(3, 8)) r.batcher.add(e);
+    await r.batcher.flush();
+    await (r.routing.secondary as SecondaryMetricTee).idle();
+
+    const all = [r.shared, ...r.made].flatMap((c) => c.inserts);
+    expect(all.filter((i) => i.table === 'swap_db.swap_events_table')).toHaveLength(1);
+    expect(r.made[0].inserts.map((i) => i.values)).toEqual([rows(3, 8)]);
+    expect(r.made[1].inserts.map((i) => [i.table, i.values])).toEqual([[TABLE, rows(3, 8)]]);
+    expect(r.shared.inserts).toHaveLength(0);
+  });
+
+  test('a recovered backlog above the configured copy bound reaches the default store whole', async () => {
+    // The production default bound, which the backlog below overshoots.
+    const cfg = { ...secondaryCfg, maxQueueRows: secondaryClickhouseConfig({}).maxQueueRows };
+    expect(cfg.maxQueueRows).toBe(200_000);
+
+    let down = true;
+    const shared = fakeClient();
+    const primary = fakeClient(async () => {
+      if (down) throw new Error('self-hosted down');
+    });
+    const copy = fakeClient();
+    const created = [primary, copy];
+    const make = vi.fn(() => created.shift()!.client);
+    const routing = createMetricWriteRouting(
+      shared.client as never,
+      SWAP_ON,
+      cfg,
+      TABLE,
+      DEFAULT_URL,
+      make as never
+    );
+    // maxBatchSize above the backlog, so add() never starts a flush of its own; default queue cap.
+    const batcher = new MetricEventBatcher(
+      routing.primary,
+      60_000,
+      1_000_000,
+      undefined,
+      routing.secondary,
+      routing.primaryInsert
+    );
+    const droppedBefore = await counter(secondaryTeeMetrics.rowsDropped, { reason: 'overflow' });
+
+    for (const e of events(130_003, 11)) batcher.add(e);
+    await expect(batcher.flush()).rejects.toThrow('self-hosted down');
+    for (const e of events(110_011, 12)) batcher.add(e);
+    down = false;
+    await batcher.flush();
+    await (routing.secondary as SecondaryMetricTee).idle();
+
+    const landed = primary.inserts[primary.inserts.length - 1].values;
+    expect(landed).toHaveLength(240_014);
+    const copied = copy.inserts.flatMap((i) => i.values);
+    expect(copied).toHaveLength(240_014);
+    expect(copied.every((row, k) => row === landed[k])).toBe(true);
+    expect(
+      (await counter(secondaryTeeMetrics.rowsDropped, { reason: 'overflow' })) - droppedBefore
+    ).toBe(0);
+  });
+
+  test('EventProcessor.stop() closes the swapped write client and the shared client', async () => {
+    config.clickhouse.secondary = { ...secondaryCfg, enabled: false };
+    config.clickhouse.primarySwap = SWAP_ON;
+    const p = new EventProcessor(1);
+    const internals = p as unknown as {
+      chClient: { close(): Promise<void> };
+      metricBatcher: { chClient: { close(): Promise<void> } };
+      pgPool: unknown;
+      redisCache: unknown;
+      excludedUsers: unknown;
+    };
+    // Nothing was started; stub the parts that would need a live connection to stop.
+    internals.pgPool = { end: vi.fn(async () => undefined) };
+    internals.redisCache = { disconnect: vi.fn(async () => undefined) };
+    internals.excludedUsers = { stop: vi.fn() };
+    const writeClose = vi.spyOn(internals.metricBatcher.chClient, 'close');
+    const sharedClose = vi.spyOn(internals.chClient, 'close');
+    expect(internals.metricBatcher.chClient).not.toBe(internals.chClient);
+
+    await p.stop();
+    expect(writeClose).toHaveBeenCalledTimes(1);
+    expect(sharedClose).toHaveBeenCalledTimes(1);
+  });
 });
+
+async function counter(
+  c: { get(): Promise<{ values: { value: number; labels: object }[] }> },
+  labels: object = {}
+) {
+  const { values } = await c.get();
+  return values.find((v) => JSON.stringify(v.labels) === JSON.stringify(labels))?.value ?? 0;
+}

@@ -1,7 +1,10 @@
 import { ClickHouseClient, createClient } from '@clickhouse/client';
 import { config, PrimarySwapConfig, SecondaryClickhouseConfig } from '@/config';
 import { logger } from '@/utils/logger';
-import type { PrimaryInsertTarget } from '@/services/metric-event-batcher';
+import {
+  METRIC_BATCHER_MAX_QUEUE_SIZE,
+  type PrimaryInsertTarget,
+} from '@/services/metric-event-batcher';
 import {
   createSecondaryMetricTee,
   MetricRowSink,
@@ -26,6 +29,23 @@ export type MetricWriteRouting = {
 type ClientFactory = typeof createClient;
 
 /**
+ * Request timeout of the swapped primary write client. It MUST stay above the self-hosted
+ * store's 120 s server-side insert quorum timeout: a client that gives up first can see an insert
+ * fail that still commits, and then send it again.
+ */
+export const PRIMARY_SWAP_REQUEST_TIMEOUT_MS = 180_000;
+
+/**
+ * Rows the copy to the default store may hold. After a primary outage the batcher hands its whole
+ * re-queued backlog to the copy in one flush: the queued events (up to the batcher cap) plus the
+ * failed batch put back in front of them, so up to twice the cap after one failed flush. The copy
+ * must take all of it while the default store is healthy, so this is derived from the batcher's
+ * own cap. Several consecutive failed flushes, each slow enough for the queue to refill, can build
+ * a bigger backlog still; the copy then drops its oldest rows, counted as overflow.
+ */
+export const REVERSE_COPY_MIN_QUEUE_ROWS = 2 * METRIC_BATCHER_MAX_QUEUE_SIZE;
+
+/**
  * Routes the batcher's writes.
  *
  * Off (the default): the primary is the shared default client, inserting exactly as before, and
@@ -36,7 +56,8 @@ type ClientFactory = typeof createClient;
  * not repointed: handler reads, the excluded-users refresh and the drift monitor still use it, and
  * the secondary login is not assumed to be able to read. The default store becomes the
  * best-effort copy, through a tee with its own client and no insert_quorum setting. A primary
- * failure keeps the batcher's existing re-queue / no-commit / backpressure path.
+ * failure keeps the batcher's existing re-queue / no-commit / backpressure path. The forward tee
+ * (METRICS_SECONDARY_TEE_ENABLED) is never built while swapped: the swap flag is the only switch.
  *
  * Any problem building the swapped primary leaves the routing exactly as it is when off.
  */
@@ -72,7 +93,7 @@ export function createMetricWriteRouting(
       username: secondaryCfg.username,
       password: secondaryCfg.password,
       database: secondaryCfg.database,
-      request_timeout: swap.requestTimeoutMs,
+      request_timeout: PRIMARY_SWAP_REQUEST_TIMEOUT_MS,
     });
   } catch (err) {
     logger.error(
@@ -94,7 +115,7 @@ export function createMetricWriteRouting(
       {
         // Unqualified, exactly as the default store was written to as the primary.
         table,
-        maxQueueRows: secondaryCfg.maxQueueRows,
+        maxQueueRows: Math.max(secondaryCfg.maxQueueRows, REVERSE_COPY_MIN_QUEUE_ROWS),
         insertQuorum: null,
       }
     );
@@ -109,7 +130,7 @@ export function createMetricWriteRouting(
     {
       database: secondaryCfg.database,
       table,
-      requestTimeoutMs: swap.requestTimeoutMs,
+      requestTimeoutMs: PRIMARY_SWAP_REQUEST_TIMEOUT_MS,
       copyToDefault: secondary !== null,
     },
     'Metric batcher primary SWAPPED to the secondary destination'

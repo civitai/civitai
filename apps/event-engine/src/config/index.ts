@@ -93,36 +93,17 @@ export function secondaryClickhouseConfig(
   };
 }
 
-/**
- * The self-hosted store applies its insert quorum with a 120 s server-side timeout. A client
- * that gives up first can see an insert fail that still commits, and then re-send it, so the
- * swapped primary's request timeout must be longer than this.
- */
-export const PRIMARY_SWAP_QUORUM_TIMEOUT_MS = 120_000;
-export const PRIMARY_SWAP_DEFAULT_REQUEST_TIMEOUT_MS = 180_000;
-
 export type PrimarySwapConfig = {
   /** True only when METRICS_PRIMARY_SWAP_ENABLED is exactly 'true'. */
   enabled: boolean;
-  /** Request timeout of the swapped primary's write client; always above the quorum timeout. */
-  requestTimeoutMs: number;
 };
 
 /**
  * Whether the metric batcher writes to the secondary destination (CLICKHOUSE_SECONDARY_*) as its
  * primary, with the default ClickHouse demoted to a best-effort copy. Off unless exactly 'true'.
- * A request timeout at or below the quorum timeout is refused in favour of the default.
  */
 export function primarySwapConfig(env: NodeJS.ProcessEnv = process.env): PrimarySwapConfig {
-  const timeout = positiveInt(
-    env.METRICS_PRIMARY_SWAP_REQUEST_TIMEOUT_MS,
-    PRIMARY_SWAP_DEFAULT_REQUEST_TIMEOUT_MS
-  );
-  return {
-    enabled: env.METRICS_PRIMARY_SWAP_ENABLED === 'true',
-    requestTimeoutMs:
-      timeout > PRIMARY_SWAP_QUORUM_TIMEOUT_MS ? timeout : PRIMARY_SWAP_DEFAULT_REQUEST_TIMEOUT_MS,
-  };
+  return { enabled: env.METRICS_PRIMARY_SWAP_ENABLED === 'true' };
 }
 
 export const config = {
