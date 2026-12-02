@@ -960,6 +960,7 @@ describe('submitVersion', () => {
       const result = await submitVersion({
         bundleBuffer: await makeValidBundle(),
         submittedByUserId: 42,
+        submitterIsModerator: false,
       });
       expect(result.publishRequestId).toBeDefined();
       expect(retired()).toHaveLength(1);
@@ -983,7 +984,11 @@ describe('submitVersion', () => {
       mockDbWrite.appBlockPublishRequest.updateMany.mockResolvedValue({ count: 1 });
       mockS3Send.mockRejectedValue(new Error('bundle store unavailable'));
       await expect(
-        submitVersion({ bundleBuffer: await makeValidBundle(), submittedByUserId: 42 })
+        submitVersion({
+          bundleBuffer: await makeValidBundle(),
+          submittedByUserId: 42,
+          submitterIsModerator: false,
+        })
       ).rejects.toThrow();
       expect(retired()).toHaveLength(0);
       expect(mockDbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
@@ -995,7 +1000,11 @@ describe('submitVersion', () => {
       mockDbWrite.appBlockPublishRequest.updateMany.mockResolvedValue({ count: 0 });
       mockDbWrite.appBlockPublishRequest.findUnique.mockResolvedValue({ status: 'pending' });
       await expect(
-        submitVersion({ bundleBuffer: await makeValidBundle(), submittedByUserId: 42 })
+        submitVersion({
+          bundleBuffer: await makeValidBundle(),
+          submittedByUserId: 42,
+          submitterIsModerator: false,
+        })
       ).rejects.toThrow(/you already have a pending submission for slug .* \(pubreq_failed\)/);
       expect(mockDbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
       // The slug's review source still holds the pending version's code.
@@ -1010,6 +1019,7 @@ describe('submitVersion', () => {
       const result = await submitVersion({
         bundleBuffer: await makeValidBundle(),
         submittedByUserId: 42,
+        submitterIsModerator: false,
       });
       expect(result.publishRequestId).toBeDefined();
       expect(mockDbWrite.appBlockPublishRequest.create).toHaveBeenCalledTimes(1);
@@ -1022,7 +1032,11 @@ describe('submitVersion', () => {
         submittedByUserId: 7,
       });
       await expect(
-        submitVersion({ bundleBuffer: await makeValidBundle(), submittedByUserId: 42 })
+        submitVersion({
+          bundleBuffer: await makeValidBundle(),
+          submittedByUserId: 42,
+          submitterIsModerator: false,
+        })
       ).rejects.toThrow(/already has a pending submission from another user/);
       expect(retired()).toHaveLength(0);
     });
