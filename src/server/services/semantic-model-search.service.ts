@@ -292,7 +292,7 @@ async function byExactNameThenPopularity(ids: number[], text: string) {
   >`
     SELECT m.id, m.name, COALESCE(mm."thumbsUpCount", 0) AS "thumbsUpCount",
       COALESCE(mm."downloadCount", 0) AS "downloadCount",
-      -- Tag names are stored lowercase, so this probes Tag_name_key once.
+      -- Tag.name is citext with a unique index (Tag_name_key): an index probe per model.
       EXISTS (SELECT 1 FROM "TagsOnModels" tm WHERE tm."modelId" = m.id
         AND tm."tagId" = ANY(SELECT t.id FROM "Tag" t WHERE t.name = ${query})) AS "exactTag"
     FROM "Model" m LEFT JOIN "ModelMetric" mm ON mm."modelId" = m.id
