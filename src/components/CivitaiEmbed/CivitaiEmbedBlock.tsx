@@ -133,6 +133,7 @@ function EmbedCard({ item, full }: { item: CivitaiEmbedItem; full?: boolean }) {
 
 const FULL_WIDTH = 1200;
 const MAX_HEIGHT = '80vh';
+const MAX_COLUMN_RATIO = 4 / 3;
 
 /**
  * One image or video at the article's column width. Gated by the same ImageGuard2 the image card
@@ -145,12 +146,12 @@ export function FullWidthMedia({ data }: EntityProps) {
   const ref = useTrackImpression([{ entityType: 'Image', entityId: image.id }]);
   const isVideo = image.type === 'video';
   const sized = !!image.width && !!image.height;
-  // Column width, unless that would run taller than the screen: a portrait video would put its
-  // controls below the fold.
+  // Column width, unless that would run taller than the screen (a portrait video would put its
+  // controls below the fold) or taller than 4/3 of the column (on a tall screen it towers over the text).
   const box = sized
     ? {
         aspectRatio: `${image.width} / ${image.height}`,
-        width: `min(100%, calc(${MAX_HEIGHT} * ${image.width} / ${image.height}))`,
+        width: `min(100%, calc(${MAX_HEIGHT} * ${image.width} / ${image.height}), calc(100% * ${MAX_COLUMN_RATIO} * ${image.width} / ${image.height}))`,
       }
     : undefined;
   const routedDialog = {
