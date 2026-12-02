@@ -75,7 +75,8 @@ vi.mock('~/server/games/new-order/utils', async (importOriginal) => {
   };
 });
 
-const { setImageNsfwLevelFromKnights, updateImageNsfwLevel } = await import('../image.service');
+const { revertRestrictedReviewUnhides, setImageNsfwLevelFromKnights, updateImageNsfwLevel } =
+  await import('../image.service');
 const { refreshThumbnailCache } = await import('~/server/redis/caches');
 const { bustCachesForPosts } = await import('~/server/services/post.service');
 const { clearKnightsSourcesConfigCache } = await import('~/server/services/knights/sources');
@@ -445,9 +446,7 @@ describe('a lift of a restricted image below R', () => {
 
       const ids = (spy: { mock: { calls: unknown[][] } }) =>
         spy.mock.calls.flatMap(([items]) => (items as { id: number }[]).map((x) => x.id));
-      expect(ids(models)).toContain(80);
-      expect(ids(collections)).toContain(90);
-      expect(ids(bounties)).toContain(100);
+      expect([ids(models), ids(collections), ids(bounties)]).toEqual([[80], [90], [100]]);
     } finally {
       models.mockRestore();
       collections.mockRestore();
@@ -496,6 +495,46 @@ describe('a lift of a restricted image below R', () => {
     it('queues the documents when a moderator puts a lifted image back to R, as the revert does', async () => {
       await seed(lifted);
       expect(await queuedDocuments(() => moderatorRerate(R))).toEqual([[80], [90], [100]]);
+    });
+
+    it('a live revert puts a logged lift back to R as a moderator rating and queues its documents', async () => {
+      await seed({ ...lifted, metadata: { nsfwLevelReason: 'Knights Vote' } });
+      await holder.pg.exec(`
+        INSERT INTO "ModActivity" (activity, "entityType", "entityId", "createdAt", details)
+          VALUES ('setNsfwLevelKono', 'image', ${IMAGE}, '2026-11-30 12:00:00',
+            '{"from": ${R}, "to": ${PG13}, "itemId": ${ITEM}, "lifted": true}');
+      `);
+      // The moderator rating is a Prisma update; this image carries no block marker, so its guard is not in play.
+      dbMock.dbWrite.image.update.mockImplementation((async ({ where, data }: never) => {
+        const { id } = where as { id: number };
+        const { nsfwLevel, nsfwLevelLocked, metadata } = data as Record<string, unknown>;
+        await holder.pg.query(
+          `UPDATE "Image" SET "nsfwLevel" = $2, "nsfwLevelLocked" = $3, metadata = $4 WHERE id = $1`,
+          [id, nsfwLevel, nsfwLevelLocked, JSON.stringify(metadata)]
+        );
+        return {};
+      }) as never);
+      let result: unknown;
+      const queued = await queuedDocuments(async () => {
+        result = await revertRestrictedReviewUnhides(
+          { since: new Date('2026-11-30T00:00:00Z'), dryRun: false },
+          { actorId: 77, csamReview: false }
+        );
+      });
+
+      expect(result).toEqual({
+        reverted: [{ imageId: IMAGE, from: R, to: PG13 }],
+        wouldRevert: [],
+        skipped: [],
+      });
+      expect(await stored()).toMatchObject({ nsfwLevel: R, nsfwLevelLocked: true });
+      expect((await stored()).metadata).not.toMatchObject({ nsfwLevelReason: 'Knights Vote' });
+      expect(queued).toEqual([[80], [90], [100]]);
+    });
+
+    it('queues the documents when a moderator unhides a restricted image below R', async () => {
+      await seed({ modelRestricted: true, nsfwLevel: R });
+      expect(await queuedDocuments(() => moderatorRerate(PG13))).toEqual([[80], [90], [100]]);
     });
 
     it.each([
