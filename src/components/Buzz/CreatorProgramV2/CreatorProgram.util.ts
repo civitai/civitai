@@ -167,7 +167,6 @@ export const useCreatorProgramMutate = () => {
     },
     onError(error) {
       handleTRPCError(error, 'Failed to bank your Buzz.');
-      // Refetch so Max matches the limit the refusal named.
       utils.creatorProgram.getBanked.invalidate();
     },
   });

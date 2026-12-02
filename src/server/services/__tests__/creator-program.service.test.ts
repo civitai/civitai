@@ -603,6 +603,8 @@ describe('bankBuzz', () => {
       });
     }
 
+    // bankBuzz refuses an amount outside the limits instead of lowering it: the user confirmed
+    // that exact amount (civitai/civitai#11333).
     // Bankable remaining 40,000 (snapshot 30,000 + earned 10,000), cap 625,000: the bankable
     // amount is the limit, and it is the same for either account.
     describe.each(['yellow', 'green'] as const)('%s Buzz', (buzzType) => {

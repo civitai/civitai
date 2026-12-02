@@ -178,7 +178,6 @@ describe('getBankCardLimits', () => {
     ).toBe(60_000);
   });
 
-  // The server takes a deposit under the minimum only when it is the whole remainder.
   it('lowers the minimum to the whole remainder when less than the minimum is left', () => {
     expect(getBankCardLimits({ ...member, bankedThisMonth: 494_000 })).toMatchObject({
       maxBankable: 6_000,
