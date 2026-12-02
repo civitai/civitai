@@ -139,8 +139,7 @@ func (r *Resolver) DetailCredentialWith(ctx context.Context, req *http.Request, 
 	}
 	// blockBearer let through printable ASCII and tab only, and trimmed both ends: what fails plainToken
 	// here is a space or tab inside the token, which InnerSpace reads on as Node does.
-	if !plainToken(token) {
-		_ = opts.InnerSpace
+	if !plainToken(token) && !opts.InnerSpace {
 		return fallback.New("bearer-malformed")
 	}
 	// getSessionFromBearerToken answers these without a lookup.

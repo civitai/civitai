@@ -29,8 +29,8 @@ func TestLoadFixedAnswerSwitches(t *testing.T) {
 		t.Fatal(err)
 	}
 	names := read(c)
-	if len(names) != 11 {
-		t.Fatalf("%d switches, want 11", len(names))
+	if len(names) != 12 {
+		t.Fatalf("%d switches, want 12", len(names))
 	}
 	for name, on := range names {
 		if on {
