@@ -981,13 +981,12 @@ describe('the v2 rater verdict log', () => {
       { outcome: 'preview-fallback', reason: 'preview-global-bound', rendered: false, angles: 1 },
       { outcome: 'clear', reason: 'rated', rendered: false, angles: 1 },
     ]);
-    loggingMock.logToAxiom.mockClear();
-    const failures: Partial<Model3dRatingV2Deps>[] = [
+    const renderFailures: Partial<Model3dRatingV2Deps>[] = [
       { submitPreview: async () => Promise.reject(new Model3dPreviewRejectedError({})) },
       // A window that cannot be read is a failure, not a refusal.
       { claimPreview: async () => Promise.reject(new Error('redis down')) },
     ];
-    for (const overrides of failures) {
+    for (const overrides of renderFailures) {
       loggingMock.logToAxiom.mockClear();
       expect(await run(deps([false], overrides).deps, { primaryModel: mesh })).toBe('clear');
       expect(events().map((e) => e.payload)).toMatchObject([
