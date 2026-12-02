@@ -186,6 +186,30 @@ describe('(1) disabled by default: no secondary client, primary unchanged', () =
     expect(p.metricBatcher.secondary).toBeInstanceOf(SecondaryMetricTee);
   });
 
+  test("EventProcessor hands handlers the batcher's own tee only when the handler switch is on", () => {
+    config.clickhouse.secondary = enabledCfg;
+    const original = config.clickhouse.teeHandlerInserts;
+    try {
+      config.clickhouse.teeHandlerInserts = false;
+      const off = new EventProcessor(1) as unknown as { teeMetricRows: unknown };
+      expect(off.teeMetricRows).toBeUndefined();
+
+      config.clickhouse.teeHandlerInserts = true;
+      const on = new EventProcessor(1) as unknown as {
+        teeMetricRows: (r: MetricEventRow[]) => void;
+        metricBatcher: { secondary: SecondaryMetricTee };
+      };
+      const enqueue = vi
+        .spyOn(on.metricBatcher.secondary, 'enqueue')
+        .mockImplementation(() => undefined);
+      const handlerRows = rows(2, 41);
+      on.teeMetricRows(handlerRows);
+      expect(enqueue).toHaveBeenCalledWith(handlerRows);
+    } finally {
+      config.clickhouse.teeHandlerInserts = original;
+    }
+  });
+
   test('with no tee the batcher inserts and commits exactly as before', async () => {
     const primary = fakeClient(async () => undefined);
     const batcher = new MetricEventBatcher(primary.client as never, 60_000);

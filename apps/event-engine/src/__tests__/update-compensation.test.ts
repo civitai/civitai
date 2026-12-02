@@ -38,8 +38,6 @@ test('update-compensation writes to the configured metric events table', async (
   expect(insertTables).toEqual(['entityMetricEvents_month']);
 });
 
-// ---- Teeing handler rows to the secondary store (METRICS_TEE_HANDLER_INSERTS) ----
-
 const DAY = '2026-11-02';
 
 // The primary write when not teeing: byte-for-byte what this handler issued before the tee
