@@ -122,9 +122,10 @@ describe('recipeRunsReader().listIndex', () => {
   });
 
   it('stops at the cap as incomplete, and asks each page only for what is left', async () => {
+    // The cursor runs out after 50 pages, so a loop that ignored the cap ends (and fails) instead of hanging.
     let n = 0;
     fetchMock.mockImplementation(async () =>
-      Response.json({ urns: [`${RUN}${n++}`, `${RUN}${n++}`], cursor: 'more' })
+      Response.json({ urns: [`${RUN}${n++}`, `${RUN}${n++}`], cursor: n < 100 ? 'more' : null })
     );
     const got = await read.recipeRunsReader()!.listIndex('runs', { dir: 'asc', cap: 3 });
     expect(got.complete).toBe(false);

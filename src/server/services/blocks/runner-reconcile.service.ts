@@ -193,7 +193,10 @@ async function reconcileAttempt(
     type: 'info',
     payload: { attemptId: row.attemptId, runId: row.runId, state: to, charged: actual },
   });
-  await deps.mirrorFinal?.(row.attemptId, to, workflow);
+  // After the settle has committed: a failed mirror must not fail the batch (the loop retries it).
+  await deps
+    .mirrorFinal?.(row.attemptId, to, workflow)
+    .catch((error) => alarm('runner-reconcile-mirror', { attemptId: row.attemptId }, error));
   return 'settled';
 }
 

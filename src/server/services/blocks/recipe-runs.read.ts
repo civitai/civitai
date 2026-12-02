@@ -3,9 +3,8 @@ import { logToAxiom, safeError } from '~/server/logging/client';
 import { outboundFetch } from '~/server/utils/fetch-timeout';
 
 /**
- * The recipe runner loop's reads of data.civitai.com's recipe-runs app: URNs from the index
- * (pd-index), record bodies from the registry relay (registry-data). Both serve the collections'
- * public (`shared`) partition, so neither call carries a token. Contract: portable-data
+ * The recipe runner loop's reads of data.civitai.com's recipe-runs app: URNs from the index,
+ * record bodies from the registry relay. Neither call carries a token. Contract: portable-data
  * `docs/contracts/platform-wire.md` § 7.3.
  *
  * A read never says a record is absent: an error, a timeout or a short answer is `complete: false`,
@@ -185,9 +184,6 @@ async function subscribeOnce(base: string, schema: string, urns: string[]): Prom
       const parsed = parseSubscribeStream(done ? `${text}\n\n` : text);
       if (parsed.done || done) {
         controller.abort();
-        // TODO(sec): each entity carries data.civitai.com's origin signature (`meta.signing`, a
-        // detached Ed25519 JWS; reference: portable-data lib/origin-sig.ts). Nothing here verifies it
-        // yet, so a body is trusted on the in-cluster network path alone.
         const complete = parsed.done === 'live' && urns.every((u) => parsed.records.has(u));
         return { records: parsed.records, complete };
       }

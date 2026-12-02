@@ -17,9 +17,11 @@ const call = {
   fn: 'run-update' as const,
   input: { run: 'urn:data.civitai.com:recipe-runs/runs/abc', status: 'submitted' as const },
 };
-const fetchMock = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => {
-  throw new TypeError('fetch failed');
-});
+const fetchMock = vi.fn(
+  async (_url: string | URL | Request, _init?: RequestInit): Promise<Response> => {
+    throw new TypeError('fetch failed');
+  }
+);
 
 beforeEach(async () => {
   vi.stubEnv('AUTH_JWT_ISSUER', 'https://hub.test');

@@ -20,6 +20,7 @@ import {
 } from '~/server/services/blocks/recipe-runs.read';
 import type { RunnerAttemptState } from '~/server/services/blocks/runner-ledger.service';
 import { standingRunId } from '~/server/services/blocks/runner-mint.service';
+import { runnerMintReads } from '@civitai/db-queries/recipe-runner';
 import { outboundFetch } from '~/server/utils/fetch-timeout';
 import { getBaseUrl } from '~/server/utils/url-helpers';
 
@@ -27,7 +28,7 @@ import { getBaseUrl } from '~/server/utils/url-helpers';
  * The recipe runner loop: requests a data.civitai.com recipe-run for each new report a shadow pipe
  * serves, then submits each requested run through the runner's own mint and submit (the same HTTP
  * path an outside runner uses, so every gate on it applies). Settling stays with
- * `recipe-runner-reconcile`, which mirrors the final state back (`mirrorSettledAttempt`).
+ * `recipe-runner-reconcile`, which mirrors the final state back (`mirrorFinalAttempt`).
  *
  * Shadow only: it reads and writes data.civitai.com and the runner's own ledger, and nothing in
  * civitai.com's moderation state (reports, queues, actions, notifications). A pipe whose mode is not
@@ -44,7 +45,7 @@ const REQUEST_LIMIT = 10;
 // when a pipe gets more reports between ticks than REPORT_SCAN.
 const REPORT_SCAN = 200;
 const RUN_SCAN = 1000;
-/** In-flight runs checked for an unlinked attempt per status per tick. */
+/** In-flight runs checked per status per tick, newest first. */
 const RELINK_SCAN = 50;
 const HTTP_TIMEOUT_MS = 30_000;
 
@@ -90,6 +91,15 @@ export interface RecipeRunnerLoopDeps {
   submit(blockToken: string, workflow: RecipeWorkflow, runId: string): Promise<SubmitResult>;
   /** Ties the attempt of ledger run `runId` to the recipe-run it mirrors. */
   linkAttempt(runId: string, runUrn: string): Promise<void>;
+  /** The latest attempt of ledger run `runId`, if it is final. */
+  finalAttempt(
+    runId: string
+  ): Promise<{ attemptId: string; state: RunnerAttemptState; workflowId: string | null } | null>;
+  mirrorFinal(
+    attemptId: string,
+    state: RunnerAttemptState,
+    workflowId: string | null
+  ): Promise<void>;
 }
 
 const log = (
@@ -169,25 +179,29 @@ export async function runRecipeRunnerLoop(deps: RecipeRunnerLoopDeps) {
 
   for (const { pipe, userId } of pipes.values())
     counts.requested += await requestRuns(deps, pipe, userId);
-  await relinkInFlight(deps, pipes);
+  await reconcileInFlight(deps, pipes);
 
-  const requested = await deps.reader.listIndex('runs', {
-    filter: { status: 'requested' },
-    dir: 'asc',
-    cap: PICKUP_LIMIT,
-  });
-  if (!requested.urns.length) return counts;
-  const runs = await deps.reader.getRecords(RECIPE_RUNS_SCHEMAS.run, requested.urns);
-  for (const runUrn of requested.urns) {
-    const run = runs.records.get(runUrn);
-    const served = run && pipes.get(String(run.pipe));
-    // Not read this tick, or a pipe this loop does not serve (not listed, not shadow): left as is.
-    if (!run || !served || run.status !== 'requested') {
-      counts.skipped++;
-      continue;
+  let left = PICKUP_LIMIT;
+  for (const { pipe } of pipes.values()) {
+    if (left <= 0) break;
+    // Per served pipe, so runs this loop never submits (an unserved pipe's) cannot fill the window.
+    const requested = await deps.reader.listIndex('runs', {
+      filter: { status: 'requested', pipe: pipe.urn },
+      dir: 'asc',
+      cap: left,
+    });
+    if (!requested.urns.length) continue;
+    const runs = await deps.reader.getRecords(RECIPE_RUNS_SCHEMAS.run, requested.urns);
+    for (const runUrn of requested.urns) {
+      left--;
+      const run = runs.records.get(runUrn);
+      if (!run || run.status !== 'requested' || String(run.pipe) !== pipe.urn) {
+        counts.skipped++;
+        continue;
+      }
+      if (await submitRun(deps, pipe, runUrn, run)) counts.submitted++;
+      else counts.skipped++;
     }
-    if (await submitRun(deps, served.pipe, runUrn, run)) counts.submitted++;
-    else counts.skipped++;
   }
   return counts;
 }
@@ -250,9 +264,19 @@ async function submitRun(
   run: Record<string, unknown>
 ): Promise<boolean> {
   const recipe = run.recipe as { urn?: unknown; digest?: unknown } | undefined;
-  // Only the recipe the pipe pins: a run record naming another one is not this pipe's to submit.
+  // Only the recipe the pipe pins. A run requested under another one (the pipe was re-pinned) will
+  // never be submitted, so it is closed rather than left to hold its place at the head of the queue.
   if (recipe?.urn !== pipe.recipe.urn || recipe?.digest !== pipe.recipe.digest) {
-    log('warning', "run skipped: recipe is not the pipe's", { run: runUrn, pipe: pipe.slug });
+    const closed = await deps.call({
+      fn: 'run-update',
+      input: { run: runUrn, status: 'failed', error: 'recipe_not_pinned' },
+    });
+    log('warning', "run failed: recipe is not the pipe's", {
+      run: runUrn,
+      pipe: pipe.slug,
+      kind: closed.kind,
+      code: codeOf(closed),
+    });
     return false;
   }
   const workflow = await deps.resolveRecipeWorkflow(pipe.recipe);
@@ -292,7 +316,7 @@ async function submitRun(
   }
 
   const result = await deps.submit(minted.token, workflow, minted.runId);
-  // An ambiguous submit may not have reserved yet; relinkInFlight retries on later ticks.
+  // An ambiguous submit may not have reserved yet; reconcileInFlight retries on later ticks.
   if (result.kind !== 'refused') await link(deps, minted.runId, runUrn);
   const mirror: RecipeRunsCall =
     result.kind === 'attempt'
@@ -335,18 +359,20 @@ async function link(deps: RecipeRunnerLoopDeps, runId: string, runUrn: string) {
 }
 
 /**
- * Links the attempts of runs still in flight (`submitting`, `unknown`) to their recipe-run, for an
- * attempt whose submit was ambiguous or whose tick died before the link. The ledger run id is the
- * mint's own derivation, so it needs no answer from the mint. Idempotent.
+ * Runs still in flight on the platform, newest first. Links each one's attempt (a submit that was
+ * ambiguous, a link that failed, a tick that died), then mirrors an attempt that is already final:
+ * the reconciler mirrors once, and finds nothing to mirror when it settles an attempt before its
+ * link, or loses the mirror to a failed call. The ledger run id is the mint's own derivation, so it
+ * needs no answer from the mint. Idempotent; a run leaves the scan once its final state is mirrored.
  */
-async function relinkInFlight(
+async function reconcileInFlight(
   deps: RecipeRunnerLoopDeps,
   pipes: Map<string, { pipe: Pipe; userId: number }>
 ) {
-  for (const status of ['submitting', 'unknown']) {
+  for (const status of ['submitting', 'unknown', 'submitted']) {
     const listed = await deps.reader.listIndex('runs', {
       filter: { status },
-      dir: 'asc',
+      dir: 'desc',
       cap: RELINK_SCAN,
     });
     if (!listed.urns.length) continue;
@@ -354,7 +380,19 @@ async function relinkInFlight(
     for (const [runUrn, run] of runs.records) {
       const served = pipes.get(String(run.pipe));
       if (!served || run.status !== status) continue;
-      await link(deps, standingRunId(served.pipe.authorizationId, runKeyFor(runUrn)), runUrn);
+      const runId = standingRunId(served.pipe.authorizationId, runKeyFor(runUrn));
+      await link(deps, runId, runUrn);
+      const final = await deps.finalAttempt(runId).catch((error) => {
+        logToAxiom({
+          name: 'recipe-runner-loop',
+          type: 'error',
+          message: 'attempt not read',
+          payload: { run: runUrn, runId },
+          error: safeError(error),
+        });
+        return null;
+      });
+      if (final) await deps.mirrorFinal(final.attemptId, final.state, final.workflowId);
     }
   }
 }
@@ -394,11 +432,14 @@ export function verdictFromOutput(output: unknown): RecipeVerdict | null {
 export const isRecipeRunnerLoopOn = () => isFlipt(FLIPT_FEATURE_FLAGS.RECIPE_RUNNER_LOOP);
 
 /** Its own query, so a reconciler running before the column's migration only fails this mirror. */
-async function readAttemptLink(attemptId: string) {
-  const { kyselyWrite } = await import('~/server/db/kyselyDb');
+export async function readAttemptLink(
+  attemptId: string,
+  db?: Kysely<DB>
+): Promise<{ urn: string | null; charged: number | null } | null> {
+  const reader = db ?? (await import('~/server/db/kyselyDb')).kyselyWrite;
   const { rows } = await sql<{ urn: string | null; charged: number | null }>`
     SELECT pd_run_urn AS urn, charged_amount AS charged
-    FROM runner_run_attempts WHERE attempt_id = ${attemptId}`.execute(kyselyWrite);
+    FROM runner_run_attempts WHERE attempt_id = ${attemptId}`.execute(reader);
   return rows[0] ?? null;
 }
 
@@ -447,7 +488,7 @@ export function pipeAuthorizationsFromEnv(
 
 /** The verdict step's output: the last step's, until the recipe workflow shape is decided. */
 const verdictOutput = (workflow: Workflow) =>
-  (workflow.steps.at(-1) as { output?: unknown } | undefined)?.output;
+  (workflow.steps?.at(-1) as { output?: unknown } | undefined)?.output;
 
 /**
  * Called by the reconciler once an attempt is final: mirrors its state, cost and duration to the
@@ -559,7 +600,7 @@ async function mint(
       reason?: unknown;
     } | null;
     const minted = res.ok && typeof body?.token === 'string' && typeof body.runId === 'string';
-    // Status and reason only, never the token: auth reads this line to confirm the pod's mint path.
+    // Never log the token: status and reason only.
     log(minted ? 'info' : 'warning', minted ? 'runner mint ok' : 'runner mint refused', {
       status: res.status,
       reason: typeof body?.reason === 'string' ? body.reason : null,
@@ -623,16 +664,45 @@ async function submit(
   };
 }
 
+/** A pre-check only: the mint decides, and refuses an authorization this lets through. */
 async function authorizationUser(db: Kysely<DB>, authorizationId: string) {
-  const { rows } = await sql<{ userId: number }>`
-    SELECT user_id AS "userId" FROM runner_run_authorizations
-    WHERE id = ${authorizationId} AND kind = 'standing' AND revoked_at IS NULL AND expires_at > now()`.execute(
-    db
-  );
-  return rows[0]?.userId ?? null;
+  const row = await runnerMintReads(db).authorization(authorizationId);
+  const live = row?.kind === 'standing' && !row.revokedAt && row.expiresAt > new Date();
+  return live ? row.userId : null;
 }
 
-async function linkAttempt(db: Kysely<DB>, runId: string, runUrn: string) {
+const FINAL_STATES = new Set<string>(['settled', 'failed', 'refunded']);
+
+export async function finalAttempt(db: Kysely<DB>, runId: string) {
+  const { rows } = await sql<{ attemptId: string; state: string; workflowId: string | null }>`
+    SELECT attempt_id AS "attemptId", state, workflow_id AS "workflowId"
+    FROM runner_run_attempts WHERE run_id = ${runId}
+    ORDER BY attempt_no DESC LIMIT 1`.execute(db);
+  const row = rows[0];
+  return row && FINAL_STATES.has(row.state)
+    ? { ...row, state: row.state as RunnerAttemptState }
+    : null;
+}
+
+/** The workflow is read again for its output and timings; without it the state still mirrors. */
+async function mirrorFinalFromLedger(
+  attemptId: string,
+  state: RunnerAttemptState,
+  workflowId: string | null
+) {
+  let workflow: Workflow | null = null;
+  if (workflowId) {
+    const { getWorkflow } = await import('~/server/services/orchestrator/workflows');
+    const { internalOrchestratorClient } = await import('~/server/services/orchestrator/client');
+    workflow = await getWorkflow({
+      client: internalOrchestratorClient,
+      path: { workflowId },
+    }).catch(() => null);
+  }
+  await mirrorFinalAttempt(attemptId, state, workflow ?? ({ id: workflowId } as Workflow));
+}
+
+export async function linkAttempt(db: Kysely<DB>, runId: string, runUrn: string) {
   await sql`
     UPDATE runner_run_attempts SET pd_run_urn = ${runUrn}
     WHERE run_id = ${runId} AND pd_run_urn IS NULL`.execute(db);
@@ -652,5 +722,7 @@ export function liveRecipeRunnerLoopDeps(db: Kysely<DB>): RecipeRunnerLoopDeps |
     mint,
     submit,
     linkAttempt: (runId, runUrn) => linkAttempt(db, runId, runUrn),
+    finalAttempt: (runId) => finalAttempt(db, runId),
+    mirrorFinal: mirrorFinalFromLedger,
   };
 }

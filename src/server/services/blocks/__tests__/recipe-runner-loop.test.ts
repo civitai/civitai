@@ -95,6 +95,10 @@ function deps(store: Store, over: Partial<RecipeRunnerLoopDeps> = {}, opts: Fake
     linkAttempt: vi.fn(async () => {
       order.push('link');
     }),
+    finalAttempt: vi.fn(async () => null),
+    mirrorFinal: vi.fn(async () => {
+      order.push('mirror-final');
+    }),
     ...over,
     call: vi.fn(async (c: RecipeRunsCall): Promise<RecipeRunsResult> => {
       calls.push(c);
@@ -174,8 +178,24 @@ describe('runRecipeRunnerLoop: requesting runs', () => {
   });
 });
 
-// Shadow only (the Moderation Lead's condition for recipe runs; design: portable-data
-// platform-wire § 7, pipe.mode). Whatever the env map lists, a pipe that is not enabled and in shadow
+describe('runRecipeRunnerLoop: a pipe with more runs than one read takes', () => {
+  it('still requests new reports when the runs read stops at its window', async () => {
+    const store: Store = { [`${P}spam`]: pipe() };
+    // One run past the window, so the read is cut short (incomplete) at exactly the window.
+    for (let i = 0; i <= 1000; i++) {
+      store[`${R}old${i}`] = report();
+      store[`${RUN}old${i}`] = run('spam', `old${i}`, 'settled');
+    }
+    store[`${R}new`] = report();
+    const { d, calls } = deps(store);
+    await runRecipeRunnerLoop(d);
+    expect(calls.filter((c) => c.fn === 'run-request').map((c) => c.input.report)).toEqual([
+      `${R}new`,
+    ]);
+  });
+});
+
+// Shadow only (design: portable-data platform-wire § 7, pipe.mode). Whatever the env map lists, a pipe that is not enabled and in shadow
 // mode, or that cannot be run as configured, gets no run requested and none submitted.
 describe('runRecipeRunnerLoop: only served shadow pipes', () => {
   it.each([
@@ -196,11 +216,13 @@ describe('runRecipeRunnerLoop: only served shadow pipes', () => {
     expect(d.submit).not.toHaveBeenCalled();
   });
 
-  it('leaves alone a requested run of a pipe the env map does not list', async () => {
-    const store: Store = { [`${P}spam`]: pipe(), [`${RUN}a`]: run('other', 'r0') };
+  it('submits a served run queued behind more requested runs of unserved pipes than one tick takes', async () => {
+    const store: Store = { [`${P}spam`]: pipe() };
+    for (let i = 0; i < 12; i++) store[`${RUN}o${i}`] = run('other', `o${i}`);
+    store[`${RUN}z`] = run('spam', 'r0');
     const { d } = deps(store);
-    expect((await runRecipeRunnerLoop(d)).skipped).toBe(1);
-    expect(d.mint).not.toHaveBeenCalled();
+    expect(await runRecipeRunnerLoop(d)).toMatchObject({ submitted: 1 });
+    expect(d.mint).toHaveBeenCalledTimes(1);
   });
 
   it('submits nothing for a run naming a recipe other than the one its pipe pins', async () => {
@@ -211,9 +233,13 @@ describe('runRecipeRunnerLoop: only served shadow pipes', () => {
         recipe: { ...recipe, digest: 'sha256:other99' },
       }),
     };
-    const { d } = deps(store);
+    const { d, calls } = deps(store);
     await runRecipeRunnerLoop(d);
     expect(d.mint).not.toHaveBeenCalled();
+    // Closed, so it does not hold its place at the head of the pipe's queue.
+    expect(calls).toEqual([
+      { fn: 'run-update', input: { run: `${RUN}a`, status: 'failed', error: 'recipe_not_pinned' } },
+    ]);
   });
 });
 
@@ -306,15 +332,56 @@ describe('runRecipeRunnerLoop: submitting a requested run', () => {
     await runRecipeRunnerLoop(d);
     expect(order.at(-1)).toBe('run-update:submitted');
   });
+});
 
-  it('links an in-flight run left unlinked, with the ledger run id the mint derives', async () => {
-    const s: Store = { [`${P}spam`]: pipe(), [`${RUN}u`]: run('spam', 'r0', 'unknown') };
+describe('runRecipeRunnerLoop: runs in flight', () => {
+  const ledgerId = standingRunId('auth_1', runKeyFor(`${RUN}u`));
+
+  it.each(['submitting', 'unknown', 'submitted'])(
+    'links a %s run, with the ledger run id the mint derives',
+    async (status) => {
+      const s: Store = { [`${P}spam`]: pipe(), [`${RUN}u`]: run('spam', 'r0', status) };
+      const { d } = deps(s);
+      await runRecipeRunnerLoop(d);
+      expect(d.linkAttempt).toHaveBeenCalledWith(ledgerId, `${RUN}u`);
+    }
+  );
+
+  it('leaves a run of a pipe it does not serve alone', async () => {
+    const s: Store = { [`${P}spam`]: pipe(), [`${RUN}u`]: run('other', 'r0', 'unknown') };
     const { d } = deps(s);
     await runRecipeRunnerLoop(d);
-    expect(d.linkAttempt).toHaveBeenCalledWith(
-      standingRunId('auth_1', runKeyFor(`${RUN}u`)),
-      `${RUN}u`
-    );
+    expect(d.linkAttempt).not.toHaveBeenCalled();
+    expect(d.finalAttempt).not.toHaveBeenCalled();
+  });
+
+  it('mirrors an attempt the ledger already holds final, which the reconciler missed', async () => {
+    const s: Store = { [`${P}spam`]: pipe(), [`${RUN}u`]: run('spam', 'r0', 'submitted') };
+    const { d, order } = deps(s, {
+      finalAttempt: vi.fn(async () => ({
+        attemptId: 'rat_1',
+        state: 'settled' as const,
+        workflowId: 'wf-1',
+      })),
+    });
+    await runRecipeRunnerLoop(d);
+    expect(d.finalAttempt).toHaveBeenCalledWith(ledgerId);
+    expect(d.mirrorFinal).toHaveBeenCalledWith('rat_1', 'settled', 'wf-1');
+    expect(order.indexOf('link')).toBeLessThan(order.indexOf('mirror-final'));
+  });
+
+  it('mirrors nothing while the attempt is not final, or cannot be read', async () => {
+    const s: Store = { [`${P}spam`]: pipe(), [`${RUN}u`]: run('spam', 'r0', 'submitted') };
+    const { d } = deps(s);
+    await runRecipeRunnerLoop(d);
+    const failing = deps(s, {
+      finalAttempt: vi.fn(async () => {
+        throw new Error('db down');
+      }),
+    });
+    await expect(runRecipeRunnerLoop(failing.d)).resolves.toBeDefined();
+    expect(d.mirrorFinal).not.toHaveBeenCalled();
+    expect(failing.d.mirrorFinal).not.toHaveBeenCalled();
   });
 });
 
@@ -350,6 +417,16 @@ describe('pipeAuthorizationsFromEnv', () => {
 describe('verdictFromOutput', () => {
   const good = { outcome: 'hidden', priority: 'high', evidence: ['link.shortener', 'dup'] };
 
+  it('keeps severeClass and drops repeated evidence codes', () => {
+    expect(
+      verdictFromOutput({ ...good, evidence: ['a.b', 'a.b', 'c'], severeClass: true })
+    ).toEqual({
+      ...good,
+      evidence: ['a.b', 'c'],
+      severeClass: true,
+    });
+  });
+
   it('reads a verdict and drops everything else in the output', () => {
     expect(verdictFromOutput({ ...good, reason: 'free text', score: 0.9 })).toEqual({
       ...good,
@@ -377,7 +454,8 @@ describe('mirrorFinalAttempt', () => {
       id: 'wf-1',
       startedAt: '2026-12-02T10:00:00.000Z',
       completedAt: '2026-12-02T10:00:02.500Z',
-      steps: [{ output }],
+      // The verdict is the last step's: an earlier step's output is not read.
+      steps: [{ output: { outcome: 'removed', priority: 'high' } }, { output }],
     } as unknown as Workflow);
   const setup = (
     attempt: { urn: string | null; charged: number | null } | null,
@@ -440,6 +518,21 @@ describe('mirrorFinalAttempt', () => {
   ])('writes nothing when %s', async (_name, attempt, opts) => {
     const { calls, deps } = setup(attempt, opts);
     await mirrorFinalAttempt('att', 'settled', workflow(verdict), deps);
+    expect(calls).toEqual([]);
+  });
+
+  it('mirrors a null charge as 0 Buzz and leaves out a duration it cannot compute', async () => {
+    const { calls, deps } = setup({ urn, charged: null });
+    const wf = { ...workflow(verdict), completedAt: '2026-12-02T09:00:00.000Z' } as Workflow;
+    await mirrorFinalAttempt('att', 'failed', wf, deps);
+    expect(calls).toEqual([
+      { fn: 'run-update', input: { run: urn, status: 'failed', workflowId: 'wf-1', buzz: 0 } },
+    ]);
+  });
+
+  it('writes nothing for an attempt that is not final', async () => {
+    const { calls, deps } = setup({ urn, charged: 1 });
+    await mirrorFinalAttempt('att', 'submitted', workflow(verdict), deps);
     expect(calls).toEqual([]);
   });
 

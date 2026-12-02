@@ -2,14 +2,14 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 /**
- * The recipe runner loop is shadow only (the Moderation Lead's condition for recipe runs): it writes
+ * The recipe runner loop is shadow only (pipe `mode: shadow`, platform-wire § 7): it writes
  * data.civitai.com and the runner's own ledger, never civitai.com's moderation state (a Report, the
  * mod queue, ModActivity, an enforcement action, a notification). Its database access is raw SQL on
  * the Kysely client, so every table its SQL names and every server module it imports is listed here.
  * Letting a recipe run act is a design change: make it there first, then update these lists.
  */
 const FILE = 'src/server/services/blocks/recipe-runner-loop.service.ts';
-const TABLES = ['runner_run_attempts', 'runner_run_authorizations'];
+const TABLES = ['runner_run_attempts'];
 const SERVER_IMPORTS = [
   '~/server/db/kyselyDb',
   '~/server/flipt/client',
@@ -18,6 +18,8 @@ const SERVER_IMPORTS = [
   '~/server/services/blocks/recipe-runs.read',
   '~/server/services/blocks/runner-ledger.service',
   '~/server/services/blocks/runner-mint.service',
+  '~/server/services/orchestrator/client',
+  '~/server/services/orchestrator/workflows',
   '~/server/utils/fetch-timeout',
   '~/server/utils/url-helpers',
 ];
