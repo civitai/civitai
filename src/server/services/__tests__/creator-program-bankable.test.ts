@@ -746,6 +746,7 @@ describe('peak-earning predicates', () => {
   });
 });
 
+// The transaction-history marks (docs/features/creator-program.md, "Transaction history marks").
 describe('bankableMarkConditions', () => {
   const marks = bankableMarkConditions(userId);
   const cutoverLiteral = clickhouseDateTime(BANKABLE_CUTOVER);
@@ -778,9 +779,18 @@ describe('bankableMarkConditions', () => {
     );
   });
 
-  it("marks as not bankable only other users' credits that are not extractions", () => {
-    expect(marks.notBankable).toContain(`fromAccountId != ${userId}`);
-    expect(marks.notBankable).toContain(`type != 'extract'`);
+  it("marks as not bankable the other users' credits the earned query reads, but no extractions", async () => {
+    mockLedger({ snapshot: 0, earned: 0, consumed: 0 });
+    await getBankableAmount(userId, 0, afterSettle);
+
+    const earnedWhere = issuedSql('AS consumed').match(
+      /\( SELECT sum\(amount\) FROM buzzTransactions WHERE (.*?) \) AS earned/
+    )?.[1];
+    const earnedRows = earnedWhere?.replace(` AND ${squash(BANKABLE_EARNING_PREDICATE_SQL)}`, '');
+    expect(earnedRows).not.toBe(earnedWhere);
+    expect(squash(marks.notBankable.replace(cutoverLiteral, String(BANKABLE_CUTOVER)))).toBe(
+      `${earnedRows} AND fromAccountId != ${userId} AND type != 'extract'`
+    );
   });
 
   it('tries the marks in precedence order, earnings before the not-bankable catch-all', () => {

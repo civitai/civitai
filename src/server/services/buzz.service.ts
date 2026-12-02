@@ -355,7 +355,6 @@ type TransactionQueryParams = {
   // projections — measured at 13M rows read versus 92K for the same slice. Paths
   // that already bound the row count sort in-process instead.
   ordered?: boolean;
-  /** Transaction list only; the CSV export omits the mark. */
   withBankable?: boolean;
 };
 
