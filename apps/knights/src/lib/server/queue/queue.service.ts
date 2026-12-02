@@ -1,6 +1,6 @@
 import { sql, type ExpressionBuilder, type Kysely, type SqlBool, type Transaction } from 'kysely';
 import { utc } from '@civitai/db/kysely';
-import { gradeKnightsVotes, readWithoutJit } from '@civitai/db/knights';
+import { closeItems, gradeKnightsVotes, readWithoutJit, setVotesAside } from '@civitai/db/knights';
 import type { DB } from '@civitai/db-schema/kysely';
 import { NsfwLevel } from '@civitai/shared';
 import {
@@ -8,6 +8,7 @@ import {
   KNIGHTS_STAGE_MAX_HOURS,
   KNIGHTS_STAGE_TTL_HOURS,
   KNIGHTS_VOTE_NSFW_LEVEL_REASON,
+  NO_CONSENSUS_RERATE_REASON,
   type KnightsEscalationReason,
 } from '@civitai/shared/new-order';
 import { PROGRESSION } from '../progression/config';
@@ -31,13 +32,13 @@ import {
   stagesWorkedBy,
 } from './ranks';
 import { SMITES } from '../smites/config';
-import { NO_CONSENSUS_RERATE_REASON } from './reasons';
 import {
   BUCKET_LEVELS,
   FEED,
   itemBucket,
   lowestTierPerItem,
   orderFeed,
+  PRIORITY_SERVED_FIRST,
   TIER_ESCALATED,
   TIER_NORMAL,
   type LevelBucket,
@@ -59,6 +60,8 @@ export { lockPlayerVoting, paceLimits, servedTo };
 
 export type ConsensusApplication = {
   questionKey: string;
+  /** The settled item the value comes from; the main app checks it before a write that would unhide a restricted image. */
+  itemId: number;
   imageId: number;
   value: string;
   actorId: number;
@@ -66,7 +69,11 @@ export type ConsensusApplication = {
 
 export type ApplyOutcome =
   | { outcome: 'applied' }
-  | { outcome: 'skipped'; reason: 'missing' | 'blocked' | 'locked'; currentLevel: number | null };
+  | {
+      outcome: 'skipped';
+      reason: 'missing' | 'blocked' | 'locked' | 'held';
+      currentLevel: number | null;
+    };
 
 export type QueueDeps = {
   /** A throw is transient: the item stays settled and unapplied and is retried with backoff. A returned skip is final. */
@@ -183,8 +190,10 @@ export const STAGE_SCAN_PER_ROW_PROBE_MAX = STAGE_SCAN_FIRST_ROUND * 4;
  */
 export const STAGE_SCAN_ROW_BUDGET = STAGE_SCAN_FIRST_ROUND * 31;
 
-/** The most priorities one stage's scan reads (producers enqueue at 1 to 3), which bounds a pick at this many row budgets. */
-export const STAGE_SCAN_MAX_PRIORITIES = 3;
+/**
+ * The most priorities one stage's scan reads (producers enqueue at 0 to 3), so a pick reads at most this many row budgets.
+ */
+export const STAGE_SCAN_MAX_PRIORITIES = 4;
 
 /**
  * One stage's candidates: one read of the items escalated within the priority window (skipped at the entry stage, where
@@ -297,6 +306,8 @@ async function stageWindow(
         kept.push(row.id);
       }
       if (rows.length < limit || filled === BUCKET_LEVELS.length) break;
+      // Priority 0 is served on every pick (`orderFeed`), so reading past its first full bucket only skips rows.
+      if (priority === PRIORITY_SERVED_FIRST && filled > 0) break;
       // Annotated so the cursor's type does not depend on the rows its own round read.
       const last: { id: number; createdAtKey: string } = rows[rows.length - 1];
       after = { createdAt: last.createdAtKey, id: last.id };
@@ -986,6 +997,8 @@ function rerouteForSkip(
 ): Exclude<WritebackDecision, { kind: 'apply' }> {
   if (outcome.reason === 'missing') return { kind: 'missing' };
   if (outcome.reason === 'blocked') return { kind: 'inquisitor', reason: 'blocked' };
+  // The main app refused to unhide a restricted image it holds for another reason: a moderator decides.
+  if (outcome.reason === 'held') return { kind: 'inquisitor', reason: 'held' };
   return outcome.currentLevel && outcome.currentLevel > 0
     ? { kind: 'moderator', level: outcome.currentLevel }
     : { kind: 'inquisitor', reason: 'moderator-locked' };
@@ -1070,6 +1083,7 @@ async function settleResolved(
   try {
     const outcome = await deps.applyConsensus({
       questionKey: claimed.questionKey,
+      itemId,
       imageId: claimed.imageId,
       value: claimed.resolvedValue as string,
       actorId: claimed.resolvedBy as number,
@@ -1487,26 +1501,6 @@ export async function closeUnservableItems(
   for (let i = 0; i < result.imageUnservable; i++) metrics.escalation(IMAGE_UNSERVABLE_REASON);
   moved?.(closedOpen);
   return result;
-}
-
-/** Closes items with no outcome: no label and nothing written back. Pending votes become `inconclusive`; settling them is the caller's. */
-async function closeItems(trx: Transaction<DB>, itemIds: number[], now: Date, reason?: string) {
-  await trx
-    .updateTable('KnightsQueueItem')
-    .set({ status: 'Closed', updatedAt: utc(now), ...(reason ? { reason } : {}) })
-    .where('id', 'in', itemIds)
-    .execute();
-  await setVotesAside(trx, itemIds);
-}
-
-/** Pending votes on the items become `inconclusive`: they never grade or pay beyond their XP at cast. */
-async function setVotesAside(trx: Transaction<DB>, itemIds: number[]) {
-  await trx
-    .updateTable('KnightsVote')
-    .set({ verdict: 'inconclusive' })
-    .where('itemId', 'in', itemIds)
-    .where('verdict', '=', 'pending')
-    .execute();
 }
 
 export async function closeWithoutOutcome(db: Kysely<DB>, itemId: number, now: Date) {

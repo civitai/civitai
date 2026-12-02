@@ -7,6 +7,7 @@ import type { SemanticModelSearchInput } from '~/server/schema/semantic-model-se
 import { semanticModelSearchSchema } from '~/server/schema/semantic-model-search.schema';
 import type * as SearchClient from '~/server/services/semantic-search-client';
 import type { CandidateFilter, CandidateSource } from '~/server/services/semantic-search-client';
+import { canonicalHashFileArgs } from '~/server/utils/canonical-hash-file';
 import { MetricTimeframe, ModelType } from '~/shared/utils/prisma/enums';
 import type { SessionUser } from '~/types/session';
 import { describeSemanticAuditContract } from './semantic-audit.harness';
@@ -419,11 +420,11 @@ describe('the query audit', () => {
 
 describe('a pasted file hash', () => {
   const HASH = 'A5F58EB1C3';
+  const findFile = dbMock.dbRead.modelFile.findMany;
+  /** The files' models in the order the canonical query returns them. */
   const hashRows = (...modelIds: number[]) =>
-    dbMock.dbRead.modelFileHash.findMany.mockResolvedValue(
-      modelIds.map((modelId) => ({ file: { modelVersion: { modelId } } })) as never
-    );
-  beforeEach(() => dbMock.dbRead.modelFileHash.findMany.mockClear());
+    findFile.mockResolvedValue(modelIds.map((modelId) => ({ modelVersion: { modelId } })) as never);
+  beforeEach(() => findFile.mockReset());
 
   it("lands on the hash's model without asking the index", async () => {
     hashRows(30);
@@ -431,9 +432,25 @@ describe('a pasted file hash', () => {
     const result = await run([1], { query: HASH });
     expect(result.items.map((m) => m.id)).toEqual([30]);
     expect(sent).toEqual([]);
-    expect(dbMock.dbRead.modelFileHash.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { hash: HASH } })
+    expect(findFile).toHaveBeenCalledWith(
+      expect.objectContaining({ where: canonicalHashFileArgs(HASH).where })
     );
+  });
+
+  it('shows one model for a hash on several, the first in by-hash order', async () => {
+    hashRows(31, 30);
+    h.visible = new Set([30, 31, 1]);
+    const result = await run([1], { query: HASH });
+    expect(result.items.map((m) => m.id)).toEqual([31]);
+    expect(findFile).toHaveBeenCalledWith(expect.objectContaining(canonicalHashFileArgs(HASH)));
+  });
+
+  it('skips a canonical holder the viewer cannot see for the next one they can', async () => {
+    hashRows(30, 31);
+    h.visible = new Set([31, 1]);
+    const result = await run([1], { query: HASH });
+    expect(result.items.map((m) => m.id)).toEqual([31]);
+    expect(sent).toEqual([]);
   });
 
   it('searches by meaning when the hash belongs to a model the feed would not show', async () => {
@@ -456,7 +473,7 @@ describe('a pasted file hash', () => {
     const result = await run([1, 2], { query: HASH, cursor: 1 });
     expect(result.items.map((m) => m.id)).toEqual([2]);
     expect(sent).not.toEqual([]);
-    expect(dbMock.dbRead.modelFileHash.findMany).not.toHaveBeenCalled();
+    expect(findFile).not.toHaveBeenCalled();
   });
 
   it.each([8, 10, 12, 64])('looks up a %i-character hex hash', async (width) => {
@@ -464,8 +481,8 @@ describe('a pasted file hash', () => {
     h.visible = new Set([1]);
     const hash = 'a5f58eb1c3'.repeat(7).slice(0, width);
     await run([1], { query: hash });
-    expect(dbMock.dbRead.modelFileHash.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { hash } })
+    expect(findFile).toHaveBeenCalledWith(
+      expect.objectContaining({ where: canonicalHashFileArgs(hash).where })
     );
   });
 
@@ -475,7 +492,7 @@ describe('a pasted file hash', () => {
     await run([1], { query: 'cafe babe' });
     await run([1], { query: 'zzzzzzzz' });
     await run([1], { query: 'photorealism' });
-    expect(dbMock.dbRead.modelFileHash.findMany).not.toHaveBeenCalled();
+    expect(findFile).not.toHaveBeenCalled();
   });
 });
 
