@@ -88,7 +88,7 @@ describe('applyVotedTags — a heavy downvote on a moderation tag', () => {
         { imageId: WITHHELD, tagId: 9 },
         { imageId: CLEAN, tagId: 9 },
       ] as never) // downvotes: to disable
-      .mockResolvedValueOnce([] as never); // downvotes: to review
+      .mockResolvedValueOnce([{ imageId: WITHHELD, tagId: 9 }] as never); // downvotes: to review
 
     await applyVotedTags.run({} as never);
 
@@ -100,6 +100,12 @@ describe('applyVotedTags — a heavy downvote on a moderation tag', () => {
       needsReview: false,
     });
     expect(written).toContainEqual({ imageId: WITHHELD, tagId: 9, needsReview: true });
-    expect(written.filter((r) => r.imageId === WITHHELD && r.disabled)).toEqual([]);
+    expect(written.filter((r) => r.imageId === WITHHELD)).toEqual([
+      { imageId: WITHHELD, tagId: 9, needsReview: true },
+    ]);
+    // Only the disabled tag's upvotes are marked applied.
+    const applied = JSON.stringify(vi.mocked(dbMock.dbWrite.$executeRaw).mock.calls);
+    expect(applied).toContain(`"imageId\\":${CLEAN}`);
+    expect(applied).not.toContain(`"imageId\\":${WITHHELD}`);
   });
 });

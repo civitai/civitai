@@ -51,7 +51,7 @@ const TERMINATOR = /^\s*(?:[,;)}]|$)/;
 // Bare, quoted (`'csamReview':`) or computed (`['csamReview']`). A quoted key must open an entry, so a
 // string value (`case 'csamReview':`, `? 'csamReview' :`) is not read as one.
 const SETTING =
-  /(?:\bcsamReview|(?<=(?:^|[{,(])\s*)(['"`])csamReview\1|\[\s*(['"`])csamReview\2\s*\])(?<optional>\??)\s*[:=](?!=)\s*/g;
+  /(?:\bcsamReview|(?<=(?:^|[{,(])\s*)(['"`])csamReview\1|\[\s*(['"`])csamReview\2\s*\])(?<optional>\??)\s*(?:[:=]|\|\|=|\?\?=)(?!=)\s*/g;
 
 function walk(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir)) {
@@ -106,12 +106,17 @@ function settingViolations(files: string[], allowed: string[]) {
 const SHORTHAND_DESTRUCTURE = /\{([^{}]*)\}(?:\s*:\s*\{[^{}]*\})?\s*=(?![=>])\s*([^;\n]*)/g;
 const SHORTHAND = /(?:^|[{,])\s*(?:\.\.\.|[\w$]+\s*:\s*)?csamReview\s*(?:=[^,}]*)?(?:[,}]|$)/;
 
+/** A service file that does not bind `input` itself, so `input` is its caller's argument. */
+const isServiceInput = (source: string, file: string) =>
+  /\.service\.ts$/.test(file) && !/\b(?:const|let|var)\s+input\b|\binput\s*=(?![=>])/.test(source);
+
 /**
  * A default `{}` for a parameter, a service's own `input` (as `input.csamReview` is), or a token route's
- * schema parse (the forwarded-grant rule decides it).
+ * schema parse (the forwarded-grant rule decides it). A route's `input` is its request, never allowed.
  */
-function shorthandSourceAllowed(rhs: string, source: string) {
-  if (/^(?:\{\s*\}|input\s*;?\s*$)/.test(rhs)) return true;
+function shorthandSourceAllowed(rhs: string, source: string, file: string) {
+  if (/^\{\s*\}/.test(rhs)) return true;
+  if (/^input\s*;?\s*$/.test(rhs)) return isServiceInput(source, file);
   return (
     /^\w+\.parse\(req\.(?:body|query)\)/.test(rhs) &&
     FORWARDED_GRANT.test(source) &&
@@ -123,12 +128,12 @@ function shorthandSourceAllowed(rhs: string, source: string) {
 const REST = /\.\.\.\s*csamReview\b/;
 
 /** The shorthand destructures in `source` that read `csamReview` from anything else. */
-function shorthandViolations(source: string) {
+function shorthandViolations(source: string, file = '') {
   const found: string[] = [];
   for (const match of source.matchAll(SHORTHAND_DESTRUCTURE)) {
     if (
       SHORTHAND.test(match[1]) &&
-      (REST.test(match[1]) || !shorthandSourceAllowed(match[2].trim(), source))
+      (REST.test(match[1]) || !shorthandSourceAllowed(match[2].trim(), source, file))
     )
       found.push(match[0].replace(/\s+/g, ' ').trim());
   }
@@ -140,7 +145,7 @@ const violations = () => {
   return [
     ...settingViolations(files, ALLOWED_VALUES),
     ...[...files, ...walk(MODERATOR_APP)].flatMap((file) =>
-      shorthandViolations(readFileSync(file, 'utf8')).map(
+      shorthandViolations(readFileSync(file, 'utf8'), file).map(
         (found) => `${path.relative(REPO, file)}: ${found}`
       )
     ),
@@ -233,15 +238,30 @@ describe('no-hardcoded-withheld-grant', () => {
   });
 
   it.each([
+    ['in an API route', `const { csamReview } = input;`, 'src/pages/api/x.ts'],
+    [
+      'bound from the request in a service',
+      `const input = req.body;\nconst { csamReview } = input;`,
+      'src/server/services/x.service.ts',
+    ],
+  ])('control: refuses a destructure from `input` %s', (_, source, file) => {
+    expect(shorthandViolations(source, file)).toHaveLength(1);
+  });
+
+  it.each([
     ['a parameter default', `function f({ csamReview }: { csamReview: boolean } = {}) {}`],
     [
       'a token route parse',
       `const s = z.object({ csamReview: forwardedCsamGrantInQuery });\nconst { csamReview } = s.parse(req.query);\nexport default WebhookEndpoint(async function h() {});`,
     ],
     ['an object built from a checked value', `const csamReview = false;\nf({ csamReview });`],
-    ['a service input', `const { ids, csamReview = false } = input;`],
   ])('control: accepts %s', (_, source) => {
     expect(shorthandViolations(source)).toEqual([]);
+  });
+
+  it("control: accepts a destructure from a service's own input", () => {
+    const source = `export function f(input: I) {\n  const { ids, csamReview = false } = input;\n}`;
+    expect(shorthandViolations(source, 'apps/moderator/src/lib/server/x.service.ts')).toEqual([]);
   });
 
   it.each(['true', 'locals.user.isModerator', "url.searchParams.get('csamReview') === 'true'"])(
@@ -263,6 +283,8 @@ describe('no-hardcoded-withheld-grant', () => {
     ['a computed key', `const o = { ['csamReview']: true };`],
     ['a computed assignment', `opts['csamReview'] = true;`],
     ['a property assignment', `opts.csamReview = ctx.user.isModerator;`],
+    ['a logical-or assignment', `opts.csamReview ||= true;`],
+    ['a nullish assignment', `opts.csamReview ??= true;`],
   ])('control: refuses %s', (_, line) => {
     expect(sourceSettingViolations(line)).toHaveLength(1);
   });
