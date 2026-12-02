@@ -2017,7 +2017,8 @@ function ModelVersionDetailsContent({
             </AlertWithIcon>
           )}
           {model.poi && <PoiAlert />}
-          {!model.poi && <AdSide />}
+          {/* .com has the tall ad under the download section instead. */}
+          {!model.poi && features.isRed && <AdSide />}
         </Stack>
       </VersionDetailsCol>
 

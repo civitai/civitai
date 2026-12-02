@@ -105,7 +105,7 @@ content area beside the generation sidebar); the reserved height uses the width 
 | Top banner      | `AdBanner`          | In the suggested resources section                                                                                      |
 | Rail            | `AdSideTall`        | When the rail shows                                                                                                     |
 | Version sidebar | `AdSideTallComOnly` | Under the download section (the review or publish controls on an unpublished version), .com only, hidden for POI models |
-| Version sidebar | `AdSide`            | In version details, hidden for POI models                                                                               |
+| Version sidebar | `AdSide`            | In version details, .red only, hidden for POI models                                                                    |
 
 ### Post Detail
 

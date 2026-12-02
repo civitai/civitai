@@ -277,6 +277,7 @@ function useSparteoPageVars(enabled: boolean, pageType: string, path: string, no
   useEffect(() => {
     if (!enabled) return;
     window._hbdbrk = window._hbdbrk || [];
-    window._hbdbrk.push(['_vars', { page_type: pageType, no_ad: noAdPage }]);
+    // Sparteo's docs set `no_ad` only to true; other pages leave it out.
+    window._hbdbrk.push(['_vars', { page_type: pageType, ...(noAdPage && { no_ad: true }) }]);
   }, [enabled, pageType, path, noAdPage]);
 }
