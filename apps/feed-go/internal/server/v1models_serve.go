@@ -104,7 +104,7 @@ func (s *Server) serveV1ModelsLabelled(w http.ResponseWriter, r *http.Request, e
 			replay = s.sampleParity(r, endpoint, c, viewer)
 		}
 		c.release()
-		s.countOwnList(own, OwnListAnswered)
+		s.countOwnList(own, OwnListAnswered, "")
 		setOutcome(span, served)
 		s.Metrics.Requests.WithLabelValues(endpoint, "serve", served).Inc()
 		tracing.Observe(ctx, s.Metrics.Duration.WithLabelValues(endpoint, "serve", served), time.Since(start).Seconds())
@@ -120,13 +120,13 @@ func (s *Server) serveV1ModelsLabelled(w http.ResponseWriter, r *http.Request, e
 		if a, _ := nodeanswer.From(err); a.Kind == nodeanswer.V1ModelsOwnListUnauthorized {
 			outcome = OwnListUnauthorized
 		}
-		s.countOwnList(own, outcome)
+		s.countOwnList(own, outcome, "")
 		return
 	}
 	if fallback.Reason(err) == v1models.ErrFavoritesMissing {
-		s.countOwnList(own, OwnListFavoritesMissing)
+		s.countOwnList(own, OwnListFavoritesMissing, "")
 	} else {
-		s.countOwnList(own, OwnListHandedBack)
+		s.countOwnList(own, OwnListHandedBack, ownListReason(err))
 	}
 	if !s.serveFallback(ctx, span, start, endpoint, err) {
 		return
@@ -136,12 +136,13 @@ func (s *Server) serveV1ModelsLabelled(w http.ResponseWriter, r *http.Request, e
 }
 
 // countOwnList counts a public list request whose own-list caller was decided (o.caller set) under
-// outcome (feed_go_v1_models_own_list_total); nothing for any other request.
-func (s *Server) countOwnList(o *ownListObs, outcome string) {
+// outcome and reason (feed_go_v1_models_own_list_total: "" but on handed-back, ownListReason); nothing
+// for any other request.
+func (s *Server) countOwnList(o *ownListObs, outcome, reason string) {
 	if o == nil || o.caller == "" {
 		return
 	}
-	s.Metrics.V1ModelsOwnList.WithLabelValues(EndpointV1Models, o.caller, outcome).Inc()
+	s.Metrics.V1ModelsOwnList.WithLabelValues(EndpointV1Models, o.caller, outcome, reason).Inc()
 }
 
 // writeV1Models writes a computed answer as Node's res.json does: c.headers (v1models.ResponseHeaders),

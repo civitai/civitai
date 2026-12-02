@@ -200,18 +200,19 @@ const CACHE_WRITERS: CacheRow[] = [
   {
     // The Training Data listing rule set the Node builds list by (feed-go-training-data-rules.ts):
     // the Go service lists a Training Data file on this route only while the hash's live fields are
-    // exactly its own rule set. Each field lives 5 minutes after its last write. `[id]`'s per-request
-    // call goes with its handler (pinned below). The surviving writer is the scheduled job of #11238
-    // (`training-data-rules-live-writer`, every minute, registered in run-jobs), which becomes the
-    // key's only writer and removes the handlers' per-request calls; this deletion merges only once
-    // it is live. Until #11238 is on main the list's per-request call is the writer on this base and
-    // is pinned here; #11238 removes it, so this row fails then and is re-pinned to the job's file
-    // and its run-jobs registration.
+    // exactly its own rule set. Each field lives 5 minutes after its last write. Its one writer is the
+    // scheduled job of #11238 (every minute, registered in run-jobs), which removed the handlers'
+    // per-request publisher calls; `[id]`'s goes with its handler here, and nothing adds one back.
     key: 'feed-go:training-data-rules-live',
     writers: [
       {
-        file: 'src/pages/api/v1/models/index.ts',
-        pattern: /\n {2}publishTrainingDataRulesLive\(\);\n/,
+        file: 'src/server/jobs/training-data-rules-live-writer.ts',
+        pattern:
+          /export const trainingDataRulesLiveWriterJob = createJob\(\n {2}'training-data-rules-live-writer',\n {2}'\* \* \* \* \*',/,
+      },
+      {
+        file: 'src/pages/api/webhooks/run-jobs/[[...run]].ts',
+        pattern: /\n {2}trainingDataRulesLiveWriterJob,\n/,
       },
       {
         file: 'src/server/services/feed-go-training-data-rules.ts',
@@ -243,8 +244,12 @@ describe('the keys whose writer the deletion changes keep a writer', () => {
     expect(read(site.file), site.file).toMatch(site.pattern);
   });
 
-  it('the deleted [id] handler no longer writes the rule set (the row above names its surviving writer)', () => {
+  it('the deleted [id] handler no longer writes the rule set, and no route does per request', () => {
     expect(read(ROUTE)).not.toMatch(/publishTrainingDataRulesLive/);
+    // #11238 made the job the key's only writer: the list's per-request call is gone too.
+    expect(read('src/pages/api/v1/models/index.ts')).not.toMatch(
+      /publishTrainingDataRulesLive\(\)/
+    );
   });
 });
 

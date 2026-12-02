@@ -175,6 +175,10 @@ type Config struct {
 	// (`v1-models-signed-in-own-username`). A non-ASCII viewer username is compared as JS lowercases it
 	// (ownUsername).
 	ServeOwnUsername bool
+	// ServeOwnListRecent is FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT: a `favorites` list (ListRequest.OwnList)
+	// sorted `Recently Added` is answered with getModelsRaw's CollectionItem join, ordered and paged by the
+	// item id (RawQuery), instead of handed back (`v1-models-own-list-favorites-recently-added`).
+	ServeOwnListRecent bool
 	// ServeTagUnicode is FEED_GO_V1_MODELS_SERVE_TAG_UNICODE: the `tag` filter's blocked-name test is
 	// made with JS's own lowercasing (feed.BlockedTags.BlockedNameMatch), so a non-ASCII tag, or a
 	// blocked list holding a non-ASCII name, is answered instead of handed back (`v1-models-tag`). A tag
