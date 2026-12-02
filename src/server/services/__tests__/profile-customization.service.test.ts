@@ -213,6 +213,26 @@ describe('getProfileCustomization', () => {
     expect(owner.stored?.pageTheme).toEqual({ reactions: { opacity: 60 } });
   });
 
+  it("keeps the every-site reaction boxes opacity under civitai.com's own colours", async () => {
+    tier = 'gold';
+    stored({
+      pageTheme: { dark: { color: '#112233' }, reactions: { opacity: 60 } },
+      sfwPageTheme: { dark: { color: '#445566' }, reactions: { opacity: 90 } },
+    });
+    expect((await getProfileCustomization({ userId: OWNER, domain: 'green' })).pageTheme).toEqual({
+      dark: { color: '#445566' },
+      reactions: { opacity: 60 },
+    });
+
+    stored({
+      pageTheme: { dark: { color: '#112233' } },
+      sfwPageTheme: { dark: { color: '#445566' }, reactions: { opacity: 90 } },
+    });
+    expect((await getProfileCustomization({ userId: OWNER, domain: 'green' })).pageTheme).toEqual({
+      dark: { color: '#445566' },
+    });
+  });
+
   it('ignores a stored theme that is not the allowed shape', async () => {
     tier = 'gold';
     stored({

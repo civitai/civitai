@@ -184,6 +184,11 @@ const profilePageThemeKeys = Object.keys(
 export function pageThemeOrNull(theme: ProfilePageTheme) {
   return profilePageThemeKeys.some((key) => theme[key]) ? theme : null;
 }
+/** civitai.com's override holds colours only; the reaction boxes opacity is set for every site. */
+export function pageThemeColors(theme: ProfilePageTheme): Omit<ProfilePageTheme, 'reactions'> {
+  const { reactions: _reactions, ...colors } = theme;
+  return colors;
+}
 /** Whether `next` sets any theme key to something other than what `prev` stores for it. */
 export function pageThemeSetsChange(
   next: ProfilePageTheme | null | undefined,
