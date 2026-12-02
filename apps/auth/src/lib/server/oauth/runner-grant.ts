@@ -3,7 +3,10 @@ import { createHash, timingSafeEqual } from 'crypto';
 import type { Kysely } from 'kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { isSystemAccountMeta } from '@civitai/auth';
-import { readRunnerAuthorizationForGrant } from '@civitai/db-queries/recipe-runner';
+import {
+  lockRunnerAuthorizationForMint,
+  readRunnerAuthorizationForGrant,
+} from '@civitai/db-queries/recipe-runner';
 import { MemorializedAccountError } from '$lib/server/auth/account-refusal';
 import { db } from '$lib/server/db/db';
 import { runnerGrantTotal, type RunnerGrantOutcome } from '$lib/server/metrics';
@@ -14,13 +17,13 @@ import { basicCredentials } from './http';
 import { offlineDb } from './offline-columns';
 import { isOfflineGrantOn } from './offline-grant';
 import {
-  chargeRunnerGrantMiss,
   chargeTokenExchangeFailure,
   checkOAuthRateLimit,
   oauthRateLimitRef,
   oauthRetryAfter,
   rateLimitedResponse,
-  runnerGrantMissState,
+  releaseRunnerGrantMiss,
+  reserveRunnerGrantMiss,
   type OAuthRateLimitBucket,
 } from './rate-limit';
 import { readRunnerAdmission, RUNNER_TOKEN_SCOPE } from './runner-client';
@@ -163,12 +166,17 @@ export async function handleRunnerGrant(input: RunnerGrantInput): Promise<Respon
     );
   };
 
-  // A miss: a request from an enabled runner client whose authorization or handle did not check out.
-  // Counted against the client, then answered with the one uniform refusal.
-  const miss = async (clientId: string, reason: string) => {
-    await chargeRunnerGrantMiss(clientId).catch(() => undefined);
+  // The client whose miss slot this request holds (reserveRunnerGrantMiss), given back in `finally`
+  // unless the request is a miss.
+  let missSlot: string | undefined;
+  // A miss: an authorization id and handle that do not belong together for this client. It keeps its
+  // slot, so it counts against the client, and gets the one uniform refusal.
+  const miss = (reason: string) => {
+    missSlot = undefined;
     return refuse('miss', 'invalid_grant', reason);
   };
+  // Any other refusal about the authorization, consent or user: the same answer, and not a miss.
+  const notUsable = (reason: string) => refuse('not_usable', 'invalid_grant', reason);
 
   try {
     const authorizationId = body.authorization_id;
@@ -212,13 +220,14 @@ export async function handleRunnerGrant(input: RunnerGrantInput): Promise<Respon
       return refuse('not_enabled', 'unauthorized_client', 'runner not active');
     }
 
-    const misses = await runnerGrantMissState(client.id);
+    const misses = await reserveRunnerGrantMiss(client.id);
     if (misses === 'unavailable') {
-      return refuse('unavailable', 'temporarily_unavailable', 'miss limit unreadable', {
+      return refuse('unavailable', 'temporarily_unavailable', 'miss limit unavailable', {
         'Retry-After': '5',
       });
     }
     if (misses === 'full') return limited('runner-grant-miss', 'miss limit reached');
+    missSlot = client.id;
     if (!(await checkOAuthRateLimit('runner-grant-client', client.id))) {
       return limited('runner-grant-client', 'client limit reached');
     }
@@ -228,52 +237,48 @@ export async function handleRunnerGrant(input: RunnerGrantInput): Promise<Respon
       db as unknown as Kysely<DB>,
       authorizationId
     );
-    if (!authorization) return miss(client.id, 'authorization not found');
-    if (authorization.runnerClientId !== client.id) {
-      return miss(client.id, 'authorization of another client');
-    }
+    if (!authorization) return miss('authorization not found');
+    if (authorization.runnerClientId !== client.id) return miss('authorization of another client');
     ctx.userId = authorization.userId;
-    if (authorization.revokedAt !== null) return miss(client.id, 'authorization revoked');
-    if (!(authorization.expiresAt.getTime() > now.getTime())) {
-      return miss(client.id, 'authorization expired');
-    }
-    if (authorization.handleHash === null) return miss(client.id, 'authorization has no handle');
-    if (!handleMatches(handle, authorization.handleHash)) {
-      return miss(client.id, 'handle does not match');
-    }
+    if (authorization.handleHash === null) return miss('authorization has no handle');
+    if (!handleMatches(handle, authorization.handleHash)) return miss('handle does not match');
 
+    if (authorization.revokedAt !== null) return notUsable('authorization revoked');
+    if (!(authorization.expiresAt.getTime() > now.getTime())) {
+      return notUsable('authorization expired');
+    }
     const consent = await offlineDb()
       .selectFrom('OauthConsent')
       .select(['offlineGrantedAt', 'offlineBuzzLimit', 'offlineBuzzPeriod'])
       .where('userId', '=', authorization.userId)
       .where('clientId', '=', client.id)
       .executeTakeFirst();
-    if (!consent || consent.offlineGrantedAt == null) return miss(client.id, 'no offline grant');
+    if (!consent || consent.offlineGrantedAt == null) return notUsable('no offline grant');
     if (
       typeof consent.offlineBuzzLimit !== 'number' ||
       !(consent.offlineBuzzLimit > 0) ||
       !CAP_PERIODS.includes(consent.offlineBuzzPeriod)
     ) {
-      return miss(client.id, 'no offline cap');
+      return notUsable('no offline cap');
     }
     // Made under an earlier offline grant: a withdrawn and re-given grant starts clean.
     if (authorization.createdAt.getTime() < consent.offlineGrantedAt.getTime()) {
-      return miss(client.id, 'authorization predates offline grant');
+      return notUsable('authorization predates offline grant');
     }
 
     const app = await findExchangeClient(client.id);
-    if (!app) return miss(client.id, 'client not found');
+    if (!app) return notUsable('client not found');
     const userProblem = await userRefusal(authorization.userId, RUNNER_TOKEN_SCOPE, app);
-    if (userProblem) return miss(client.id, userProblem.reason);
+    if (userProblem) return notUsable(userProblem.reason);
     const user = await db
       .selectFrom('User')
       .select(['muted', 'meta'])
       .where('id', '=', authorization.userId)
       .executeTakeFirst();
-    if (!user) return miss(client.id, 'user not found');
-    if (user.muted) return miss(client.id, 'user muted');
+    if (!user) return notUsable('user not found');
+    if (user.muted) return notUsable('user muted');
     if (authorization.userId === SYSTEM_USER_ID || isSystemAccountMeta(user.meta)) {
-      return miss(client.id, 'system account');
+      return notUsable('system account');
     }
 
     if (
@@ -287,6 +292,12 @@ export async function handleRunnerGrant(input: RunnerGrantInput): Promise<Respon
 
     const minted = await db.transaction().execute(async (trx) => {
       const executor = trx as unknown as Kysely<DB>;
+      // Held until the token row commits: a revoke that lands first is seen here, and one that lands
+      // after waits, so whatever deletes the client's tokens after revoking also deletes this one.
+      const live = await lockRunnerAuthorizationForMint(executor, authorization.id);
+      if (!live || live.revokedAt !== null || !(live.expiresAt.getTime() > Date.now())) {
+        throw new AuthorizationEndedError();
+      }
       const token = await createAppAccessToken(
         authorization.userId,
         client.id,
@@ -323,14 +334,27 @@ export async function handleRunnerGrant(input: RunnerGrantInput): Promise<Respon
       { headers: NO_STORE }
     );
   } catch (err) {
+    if (err instanceof AuthorizationEndedError) return notUsable('authorization ended at mint');
     // The mint's own account check (moderation account, memorialized) refused after userRefusal passed.
     if (err instanceof MemorializedAccountError || isHttpError(err)) {
-      return refuse('miss', 'invalid_grant', 'account refused at mint');
+      return notUsable('account refused at mint');
     }
     // The error's name only: a message can quote a request value.
     return refuse('unavailable', 'temporarily_unavailable', `lookup failed: ${errorName(err)}`, {
       'Retry-After': '5',
     });
+  } finally {
+    // A request that was not a miss gives its slot back. Failing to is left counted: it errs toward
+    // refusing the client, never toward more misses.
+    if (missSlot !== undefined) await releaseRunnerGrantMiss(missSlot).catch(() => undefined);
+  }
+}
+
+/** The authorization was revoked or expired between the checks and the mint. */
+class AuthorizationEndedError extends Error {
+  constructor() {
+    super('authorization ended');
+    this.name = 'AuthorizationEndedError';
   }
 }
 

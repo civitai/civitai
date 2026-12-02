@@ -204,11 +204,13 @@ import { lockUserRow } from '~/server/services/user-row-lock';
 import { createCachedObject, fetchThroughCache } from '~/server/utils/cache-helpers';
 import { bustRatingTotalsCache } from '~/server/services/resourceReview.cache';
 import { syncReviewsOfMovedPosts } from '~/server/services/resourceReview.visibility';
+import type { RunnerAuthorizationRevokeReason } from '@civitai/db-queries/recipe-runner';
 import {
   handleLogError,
   isPrismaUniqueViolation,
   throwBadRequestError,
   throwConflictError,
+  throwInternalServerError,
   throwNotFoundError,
 } from '~/server/utils/errorHandling';
 import { imageRemovalMode, PRIOR_INGESTION_KEY } from '~/server/utils/image-removal-mode';
@@ -1427,6 +1429,16 @@ END
 $guard$`);
 }
 
+/** Revokes every live recipe runner authorization the account gave, for every runner. */
+function revokeRunnerAuthorizationsOf(userId: number, reason: RunnerAuthorizationRevokeReason) {
+  // Raw: the runner tables are `@no-type`. The same write as `revokeRunnerAuthorizations`.
+  return dbWrite.$executeRaw`
+    UPDATE runner_run_authorizations
+    SET revoked_at = now(), revoked_reason = ${reason}
+    WHERE user_id = ${userId} AND revoked_at IS NULL
+  `;
+}
+
 /** `deleteUser`'s sleeping-app step; imported lazily so the account path loads no S3 client. */
 async function deleteSleepingAppsOfDeletedAccount(userId: number) {
   const [{ deleteSleepingAppsForAccount }, { hibernationRepo }, { isMissingTableError }, s3] =
@@ -1600,18 +1612,10 @@ export const deleteUser = async ({
 
   await runStep('invalidate-session', () => invalidateSession(id, 'moderation'));
   await runStep('revoke-user-tokens', () => revokeUserTokens(user.id));
-  // A restored account must not get its run authorizations back.
-  await runStep('revoke-runner-authorizations', async () => {
-    const [{ kyselyWrite }, { revokeRunnerAuthorizations }] = await Promise.all([
-      import('~/server/db/kyselyDb'),
-      import('@civitai/db-queries/recipe-runner'),
-    ]);
-    await revokeRunnerAuthorizations(kyselyWrite, {
-      userId: user.id,
-      clientId: null,
-      reason: 'deleted',
-    });
-  });
+  // A restored account must not get its run authorizations back (restoreUser revokes them again).
+  await runStep('revoke-runner-authorizations', () =>
+    revokeRunnerAuthorizationsOf(user.id, 'deleted')
+  );
   await runStep('story-spark-points', () => onStorySparkPostsHidden({ authorId: user.id }));
   await runStep('cancel-stripe-subscription', () =>
     cancelSubscription({ userId: user.id, removeRecord: true })
@@ -1751,6 +1755,21 @@ export const restoreUser = async ({ id, username, email, restoreModels }: Restor
       );
     throw error;
   };
+
+  // Run authorizations stay revoked across a restore. Deletion revokes them, but only best-effort, so
+  // revoke again here and refuse the restore if that fails (it is re-runnable). An environment without
+  // the runner tables has none to revoke.
+  const { isMissingTableError } = await import('~/server/services/blocks/missing-table-error');
+  try {
+    await revokeRunnerAuthorizationsOf(id, 'deleted');
+  } catch (error) {
+    if (!isMissingTableError(error))
+      throwInternalServerError(
+        new Error(
+          `Could not revoke the recipe runner authorizations of user ${id}; retry the restore`
+        )
+      );
+  }
 
   // Make sure the username and email aren't claimed by some other user since the closure.
   const conflict = await dbWrite.user.findFirst({

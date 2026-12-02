@@ -255,6 +255,25 @@ export async function readRunnerAuthorizationForGrant(
   };
 }
 
+/**
+ * Lock a run authorization's row for share inside the caller's transaction and read whether it is still
+ * live: a revoke (an UPDATE) waits for the transaction, and one that committed first is seen. Null when
+ * the row is gone.
+ */
+export async function lockRunnerAuthorizationForMint(
+  trx: Kysely<DB>,
+  id: string
+): Promise<{ revokedAt: Date | null; expiresAt: Date } | null> {
+  const row = await trx
+    .withTables<RunnerGrantTables>()
+    .selectFrom('runner_run_authorizations')
+    .select(['revoked_at', 'expires_at'])
+    .where('id', '=', id)
+    .forShare()
+    .executeTakeFirst();
+  return row ? { revokedAt: row.revoked_at, expiresAt: row.expires_at } : null;
+}
+
 export type RunnerAuthorizationRevokeReason =
   | 'offline_declined'
   | 'disconnected'

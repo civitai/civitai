@@ -76,9 +76,10 @@ import { raceTimeout } from './timeout';
 //                once per token TTL, so this only catches a runaway host loop.
 //   - runner-grant-*: the recipe runner grant (runner-grant.ts), every one keyed after client auth, so only a
 //                holder of the client's secret moves them. Limits in RUNNER_GRANT_LIMITS. `-miss` counts a
-//                client's authorization/handle pairs that did not check out; once full, every grant for that
-//                client is refused until the window ends, and unlike every other bucket here it fails CLOSED
-//                (no Redis, or a read error, refuses). `-client`, `-authorization` and `-user` bound issued
+//                client's authorization/handle pairs that did not check out: each request reserves a slot
+//                before its lookup and gives it back unless it was one, so concurrent requests are counted
+//                too. Once full, every grant for that client is refused until the window ends, and unlike
+//                every other bucket here it fails CLOSED (no Redis, or an error, refuses). `-client`, `-authorization` and `-user` bound issued
 //                tokens per client, per (client, authorization) and per (client, user), and fail open.
 
 /** The recipe runner grant's limits, per 60-second window. */
@@ -272,30 +273,65 @@ export async function chargeTokenExchangeFailure(ip: string | null): Promise<boo
   return checkOAuthRateLimit('token-exchange-ip', ip ?? 'no-ip');
 }
 
-const RUNNER_MISS_READ_TIMEOUT_MS = 2000;
+const RUNNER_MISS_TIMEOUT_MS = 2000;
+
+const runnerMissKey = (clientId: string) => `auth:rate-limit:oauth:runner-grant-miss:${clientId}`;
+
+// INCR, and set the window on the first hit or on a key that lost its expiry. Returns the count.
+const RUNNER_MISS_RESERVE_SCRIPT = `local count = redis.call('INCR', KEYS[1])
+local ttl = redis.call('TTL', KEYS[1])
+if count == 1 or ttl == -1 then
+  redis.call('EXPIRE', KEYS[1], ARGV[1])
+end
+return count`;
+
+// Give one reserved slot back: DECR only while the key holds a positive count, so a window that
+// expired meanwhile is not restarted below zero or without an expiry.
+const RUNNER_MISS_RELEASE_SCRIPT = `local count = tonumber(redis.call('GET', KEYS[1]) or '0')
+if count > 0 then
+  return redis.call('DECR', KEYS[1])
+end
+return 0`;
+
+type ScriptRedis = {
+  eval(script: string, options: { keys: string[]; arguments: string[] }): Promise<unknown>;
+};
 
 /**
- * Whether the runner grant's client has used up its `runner-grant-miss` budget (counts nothing). Fails
- * closed: no Redis, a read error or a slow read is `unavailable`, which the grant refuses.
+ * Reserve one slot of the client's `runner-grant-miss` budget before its request is looked up: one
+ * atomic increment-and-check, so concurrent requests cannot all pass before any is counted. `ok` holds a
+ * slot, which the caller gives back with {@link releaseRunnerGrantMiss} unless the request turns out to
+ * be a miss. Fails closed: no Redis, an error or a slow reply is `unavailable`.
  */
-export async function runnerGrantMissState(
+export async function reserveRunnerGrantMiss(
   clientId: string
 ): Promise<'ok' | 'full' | 'unavailable'> {
-  const redis = getRedis() as unknown as { get(k: string): Promise<string | null> } | null;
+  const redis = getRedis() as unknown as ScriptRedis | null;
   if (!redis) return 'unavailable';
   try {
     const count = await raceTimeout(
-      redis.get(`auth:rate-limit:oauth:runner-grant-miss:${clientId}`),
-      RUNNER_MISS_READ_TIMEOUT_MS,
-      'rate limit read timed out'
+      redis.eval(RUNNER_MISS_RESERVE_SCRIPT, {
+        keys: [runnerMissKey(clientId)],
+        arguments: [String(OAUTH_RATE_LIMITS['runner-grant-miss'].windowSeconds)],
+      }),
+      RUNNER_MISS_TIMEOUT_MS,
+      'rate limit timed out'
     );
-    return Number(count ?? 0) >= OAUTH_RATE_LIMITS['runner-grant-miss'].limit ? 'full' : 'ok';
+    const n = Number(count);
+    if (!Number.isFinite(n)) return 'unavailable';
+    return n > OAUTH_RATE_LIMITS['runner-grant-miss'].limit ? 'full' : 'ok';
   } catch {
     return 'unavailable';
   }
 }
 
-/** Count one runner-grant miss against its client. */
-export async function chargeRunnerGrantMiss(clientId: string): Promise<void> {
-  await checkOAuthRateLimit('runner-grant-miss', clientId);
+/** Give back a slot {@link reserveRunnerGrantMiss} reserved for a request that was not a miss. */
+export async function releaseRunnerGrantMiss(clientId: string): Promise<void> {
+  const redis = getRedis() as unknown as ScriptRedis | null;
+  if (!redis) return;
+  await raceTimeout(
+    redis.eval(RUNNER_MISS_RELEASE_SCRIPT, { keys: [runnerMissKey(clientId)], arguments: [] }),
+    RUNNER_MISS_TIMEOUT_MS,
+    'rate limit timed out'
+  );
 }

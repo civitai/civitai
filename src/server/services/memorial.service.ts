@@ -199,11 +199,13 @@ export async function confirmMemorial(
     logMemorialError('memorial-expire-api-keys', input.userId, error);
     return null;
   });
-  await effects
+  const runnerAuthorizationsRevoked = await effects
     .revokeRunnerAuthorizations(input.userId)
-    .catch((error) =>
-      logMemorialError('memorial-revoke-runner-authorizations', input.userId, error)
-    );
+    .then(() => true)
+    .catch((error) => {
+      logMemorialError('memorial-revoke-runner-authorizations', input.userId, error);
+      return false;
+    });
   if (keys && !keys.orchestratorConfirmed)
     logMemorialError(
       'memorial-orchestrator-token-revoke',
@@ -214,6 +216,7 @@ export async function confirmMemorial(
   return {
     sessionsRevoked,
     keysRevoked: keys !== null,
+    runnerAuthorizationsRevoked,
     orchestratorConfirmed: keys?.orchestratorConfirmed ?? false,
   };
 }

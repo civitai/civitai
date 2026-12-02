@@ -182,6 +182,7 @@ export const RUNNER_GRANT_OUTCOMES = [
   'client_auth_failed',
   'not_enabled',
   'miss',
+  'not_usable',
   'rate_limited',
   'unavailable',
 ] as const;
@@ -189,7 +190,8 @@ export type RunnerGrantOutcome = (typeof RUNNER_GRANT_OUTCOMES)[number];
 
 /**
  * Recipe runner grant requests, by outcome. `miss` is a request from an enabled runner client whose
- * authorization and handle did not check out; a rise in it, or in `rate_limited`, is the signal to look
+ * authorization id and handle do not belong together; `not_usable` is a matching pair whose
+ * authorization, consent or user refuses it; a rise in it, or in `rate_limited`, is the signal to look
  * at the `runner_grant.*` audit events (client, user and authorization per request).
  */
 export const runnerGrantTotal = new Counter({

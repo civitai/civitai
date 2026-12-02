@@ -23,8 +23,13 @@ const h = vi.hoisted(() => {
   return {
     db: { current: null as unknown },
     flagOn: true,
-    /** 'up': the in-memory store; 'down': no client; 'throws': every call rejects. */
-    redisMode: 'up' as 'up' | 'down' | 'throws',
+    /**
+     * 'up': the in-memory store; 'down': no client; 'throws': every call rejects; 'miss-throws': only the
+     * miss limit's scripts reject; 'limits-throw': only the shared limiter's script rejects.
+     */
+    redisMode: 'up' as 'up' | 'down' | 'throws' | 'miss-throws' | 'limits-throw',
+    /** Run once, right after the grant first reads the authorization row. */
+    afterAuthorizationRead: null as null | (() => Promise<unknown>),
     counters: new Map<string, number>(),
     axiom: [] as unknown[],
   };
@@ -38,16 +43,31 @@ vi.mock('$lib/server/db/db', () => ({
 }));
 // The rate-limit store: a fixed-window counter per key, as the limiter's script keeps it.
 vi.mock('$lib/server/redis', () => {
-  const consume = async (_: string, options: { keys: string[] }) => {
-    if (h.redisMode === 'throws') throw new Error('redis down');
-    const key = options.keys[0];
+  const incr = (key: string) => {
     const count = (h.counters.get(key) ?? 0) + 1;
     h.counters.set(key, count);
-    return [count, 60];
+    return count;
+  };
+  // The shared limiter: EVALSHA of its consume script, which replies {count, ttl}.
+  const consume = async (_: string, options: { keys: string[] }) => {
+    if (h.redisMode === 'throws' || h.redisMode === 'limits-throw') throw new Error('redis down');
+    return [incr(options.keys[0]), 60];
+  };
+  // The miss limit's scripts: reserve (INCR, replies the count) and release (DECR while positive).
+  const evalScript = async (script: string, options: { keys: string[] }) => {
+    if (script.includes('{count, ttl}')) return consume(script, options);
+    if (h.redisMode === 'throws' || h.redisMode === 'miss-throws') throw new Error('redis down');
+    const key = options.keys[0];
+    if (script.includes('DECR')) {
+      const count = h.counters.get(key) ?? 0;
+      if (count > 0) h.counters.set(key, count - 1);
+      return Math.max(0, count - 1);
+    }
+    return incr(key);
   };
   const store = {
     evalSha: consume,
-    eval: consume,
+    eval: evalScript,
     get: async (key: string) => {
       if (h.redisMode === 'throws') throw new Error('redis down');
       const count = h.counters.get(key);
@@ -122,6 +142,15 @@ function pgliteDialect(db: PGlite): Dialect {
   const connection: DatabaseConnection = {
     async executeQuery(compiled) {
       const result = await db.query(compiled.sql, compiled.parameters as unknown[]);
+      const hook = h.afterAuthorizationRead;
+      if (
+        hook &&
+        compiled.sql.includes('from "runner_run_authorizations"') &&
+        !compiled.sql.includes('for share')
+      ) {
+        h.afterAuthorizationRead = null;
+        await hook();
+      }
       return { rows: result.rows as never[], numAffectedRows: BigInt(result.affectedRows ?? 0) };
     },
     // eslint-disable-next-line require-yield
@@ -149,7 +178,7 @@ function pgliteDialect(db: PGlite): Dialect {
 type Body = Record<string, string | undefined>;
 
 /** The accepted request, with `override` applied (undefined drops a field). */
-async function post(override: Body = {}) {
+async function post(override: Body = {}, headers: Record<string, string> = {}) {
   const fields: Body = {
     grant_type: RUNNER_GRANT,
     client_id: RUNNER,
@@ -163,7 +192,7 @@ async function post(override: Body = {}) {
   const res = await POST({
     request: new Request('https://auth.civitai.com/api/auth/oauth/token', {
       method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      headers: { 'content-type': 'application/x-www-form-urlencoded', ...headers },
       body: form.toString(),
     }),
   } as never);
@@ -194,6 +223,15 @@ const rows = async () =>
     )
   ).rows;
 
+const MISS_KEY = `auth:rate-limit:oauth:runner-grant-miss:${RUNNER}`;
+/** The refusals that count against the client's miss limit. */
+const MISS_REASONS = new Set([
+  'authorization not found',
+  'authorization of another client',
+  'authorization has no handle',
+  'handle does not match',
+]);
+
 const INVALID_GRANT = {
   status: 400,
   body: { error: 'invalid_grant', error_description: 'The authorization cannot be used' },
@@ -206,6 +244,7 @@ const UNAUTHORIZED_CLIENT = {
 beforeEach(async () => {
   h.flagOn = true;
   h.redisMode = 'up';
+  h.afterAuthorizationRead = null;
   h.counters.clear();
   h.axiom.length = 0;
   pg = await PGlite.create();
@@ -362,6 +401,15 @@ describe('the runner grant', () => {
       ['a memorialized user', 'user memorialized', () => pg.query(`UPDATE "User" SET "flags" = 4`)],
       ['a muted user', 'user muted', () => pg.query(`UPDATE "User" SET "muted" = true`)],
       [
+        'the system user (-1)',
+        'system account',
+        async () => {
+          await pg.query(`INSERT INTO "User" ("id", "username") VALUES (-1, 'civitai')`);
+          await pg.query(`UPDATE runner_run_authorizations SET user_id = -1`);
+          await pg.query(`UPDATE "OauthConsent" SET "userId" = -1`);
+        },
+      ],
+      [
         'a system account',
         'system account',
         () => pg.query(`UPDATE "User" SET "meta" = '{"systemAccount": true}'`),
@@ -371,7 +419,12 @@ describe('the runner grant', () => {
     it.each(cases)('refuses %s', async (_, reason, arrange, override) => {
       await arrange();
       expect(await post(override)).toEqual(INVALID_GRANT);
-      expect(lastRefusal()).toMatchObject({ reason, outcome: 'miss' });
+      expect(lastRefusal()).toMatchObject({
+        reason,
+        outcome: MISS_REASONS.has(reason) ? 'miss' : 'not_usable',
+      });
+      // Only an id and handle that do not belong together count against the client.
+      expect(h.counters.get(MISS_KEY) ?? 0).toBe(MISS_REASONS.has(reason) ? 1 : 0);
       expect(await rows()).toEqual([]);
     });
   });
@@ -401,6 +454,16 @@ describe('the runner grant', () => {
         'runner not active',
         () => pg.query(`DELETE FROM runner_client_bindings`),
       ],
+      [
+        'the client is disabled',
+        'runner not active',
+        () => pg.query(`UPDATE "OauthClient" SET "accessMode" = 'disabled'`),
+      ],
+      [
+        'the client is open to testers only',
+        'runner not active',
+        () => pg.query(`UPDATE "OauthClient" SET "accessMode" = 'testers'`),
+      ],
     ])('refuses when %s', async (_, reason, arrange) => {
       await arrange();
       expect(await post()).toEqual(UNAUTHORIZED_CLIENT);
@@ -415,6 +478,20 @@ describe('the runner grant', () => {
     expect(res.body.error).toBe('invalid_client');
     expect(h.counters.get('auth:rate-limit:oauth:token-exchange-ip:203.0.113.9')).toBe(1);
     expect(await rows()).toEqual([]);
+  });
+
+  it('refuses a body client_id that disagrees with the authenticated client', async () => {
+    const basic = {
+      authorization: `Basic ${Buffer.from(`${RUNNER}:${SECRET}`).toString('base64')}`,
+    };
+    const res = await post({ client_id: 'other-client', client_secret: undefined }, basic);
+    expect(res.status).toBe(401);
+    expect(res.body.error).toBe('invalid_client');
+    expect(lastRefusal()).toMatchObject({ reason: 'client_id mismatch' });
+    // Control: the same Basic credentials without the disagreeing client_id are accepted.
+    expect((await post({ client_id: undefined, client_secret: undefined }, basic)).status).toBe(
+      200
+    );
   });
 
   it.each([
@@ -437,9 +514,24 @@ describe('the runner grant', () => {
       expect(await rows()).toEqual([]);
     });
 
+    it('never trips on refusals of a matching pair, however many', async () => {
+      await pg.query(`UPDATE runner_run_authorizations SET revoked_at = now()`);
+      for (let i = 0; i < 31; i++) expect(await post()).toEqual(INVALID_GRANT);
+      expect(h.counters.get(MISS_KEY) ?? 0).toBe(0);
+      await pg.query(`UPDATE runner_run_authorizations SET revoked_at = NULL`);
+      expect((await post()).status).toBe(200);
+    });
+
+    it('counts a wrong handle on a revoked authorization', async () => {
+      await pg.query(`UPDATE runner_run_authorizations SET revoked_at = now()`);
+      expect(await post({ authorization_handle: WRONG_HANDLE })).toEqual(INVALID_GRANT);
+      expect(h.counters.get(MISS_KEY)).toBe(1);
+    });
+
     it.each([
       ['there is no Redis', 'down'],
       ['Redis errors', 'throws'],
+      ['only the miss count errors', 'miss-throws'],
     ] as const)('refuses a valid pair when %s', async (_, mode) => {
       h.redisMode = mode;
       const res = await post();
@@ -449,11 +541,41 @@ describe('the runner grant', () => {
     });
   });
 
+  describe('the token limits', () => {
+    const userKey = `auth:rate-limit:oauth:runner-grant-user:${RUNNER}:${USER}`;
+    const clientKey = `auth:rate-limit:oauth:runner-grant-client:${RUNNER}`;
+    it.each([
+      ['per (client, user)', userKey, 30, 'user limit reached'],
+      ['per client', clientKey, 600, 'client limit reached'],
+    ])('refuses past the %s limit, and fails open', async (_, key, limit, reason) => {
+      h.counters.set(key, limit);
+      const res = await post();
+      expect(res.status).toBe(429);
+      expect(lastRefusal()).toMatchObject({ reason });
+      expect(await rows()).toEqual([]);
+      // The shared limiter fails open: a store error lets the grant through.
+      h.redisMode = 'limits-throw';
+      expect((await post()).status).toBe(200);
+    });
+  });
+
   it('refuses past the per-authorization token limit', async () => {
     for (let i = 0; i < 10; i++) expect((await post()).status).toBe(200);
     const res = await post();
     expect(res.status).toBe(429);
     expect(lastRefusal()).toMatchObject({ reason: 'authorization limit reached' });
+  });
+
+  it('refuses, without counting a miss, an authorization revoked between the checks and the mint', async () => {
+    h.afterAuthorizationRead = () =>
+      pg.query(`UPDATE runner_run_authorizations SET revoked_at = now()`);
+    expect(await post()).toEqual(INVALID_GRANT);
+    expect(lastRefusal()).toMatchObject({
+      reason: 'authorization ended at mint',
+      outcome: 'not_usable',
+    });
+    expect(await rows()).toEqual([]);
+    expect(h.counters.get(MISS_KEY) ?? 0).toBe(0);
   });
 
   it('never logs the handle or its hash', async () => {

@@ -42,12 +42,6 @@ vi.mock('~/server/auth/session-invalidation', async (importOriginal) => ({
   invalidateSession,
 }));
 
-const runner = vi.hoisted(() => ({ revoke: vi.fn() }));
-vi.mock('@civitai/db-queries/recipe-runner', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  revokeRunnerAuthorizations: runner.revoke,
-}));
-
 const hatSync = vi.hoisted(() => ({ owner: vi.fn() }));
 vi.mock('~/server/events/points/sync', async (importOriginal) => ({
   ...(await importOriginal<typeof HatSync>()),
@@ -66,6 +60,10 @@ const deleteUser = () =>
 /** Every post-commit step, in the order it ran. A step that rejects is still recorded. */
 let ran: string[] = [];
 const record = (step: string) => async () => void ran.push(step);
+
+/** The run-authorization revoke: the one tagged-template write to the runner table. */
+const isRunnerSql = (sql: unknown) =>
+  Array.isArray(sql) && sql.join('?').includes('runner_run_authorizations');
 
 const ALL_STEPS = [
   'session',
@@ -94,7 +92,10 @@ beforeEach(() => {
   cancelSubscription.mockImplementation(record('stripe'));
   cancelSubscriptionPlan.mockImplementation(record('paddle'));
   closeRestrictions.mockImplementation(record('restrictions'));
-  runner.revoke.mockImplementation(record('runnerAuthorizations'));
+  dbMock.dbWrite.$executeRaw.mockImplementation((async (sql: TemplateStringsArray) => {
+    if (isRunnerSql(sql)) ran.push('runnerAuthorizations');
+    return 0;
+  }) as never);
   vi.spyOn(userFollowsCache, 'bust').mockImplementation(record('follows'));
   vi.spyOn(usersSearchIndex, 'queueUpdate').mockImplementation(record('search') as never);
   vi.spyOn(userBasicCache, 'refresh').mockImplementation(record('basicData') as never);
@@ -146,18 +147,16 @@ describe('deleteUser — the post-commit tail is unskippable', () => {
   it("revokes the account's run authorizations for every runner", async () => {
     await deleteUser();
 
-    expect(runner.revoke).toHaveBeenCalledWith(expect.anything(), {
-      userId: USER_ID,
-      clientId: null,
-      reason: 'deleted',
-    });
+    const call = dbMock.dbWrite.$executeRaw.mock.calls.find(([sql]) => isRunnerSql(sql));
+    expect(call?.slice(1)).toEqual(['deleted', USER_ID]);
   });
 
   it('a failing run-authorization revoke still runs every other step', async () => {
-    runner.revoke.mockImplementation(async () => {
+    dbMock.dbWrite.$executeRaw.mockImplementation((async (sql: TemplateStringsArray) => {
+      if (!isRunnerSql(sql)) return 0;
       ran.push('runnerAuthorizations');
       throw new Error('db down');
-    });
+    }) as never);
 
     await expect(deleteUser()).resolves.toBeDefined();
 
