@@ -16,6 +16,7 @@ import { withPostScheduleLock } from '~/server/services/post-schedule-lock';
 import { logToAxiom } from '~/server/logging/client';
 import { trpcSlowLogThresholdMs } from '~/server/logging/trpc-slow-log';
 import { ImageIngestionStatus, ModelStatus } from '~/shared/utils/prisma/enums';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import { sysRedis, type RedisKeyTemplateSys } from '~/server/redis/client';
 import { getDailyPostLimit } from '~/server/services/usage-limit-config.service';
 import type {
@@ -181,7 +182,9 @@ export async function getBatchMediaStatus({
     },
   });
   const images: BatchMediaStatusResult['images'] = {};
-  for (const { id, ...status } of rows) images[id] = status;
+  // The uploader is not a moderator here: the review and block reasons go out as the post editor
+  // shows them.
+  for (const { id, ...status } of rows) images[id] = imageForViewer(status, false);
   return { images };
 }
 

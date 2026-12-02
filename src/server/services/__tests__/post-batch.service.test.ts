@@ -961,6 +961,18 @@ describe('getBatchMediaStatus', () => {
     );
     expect(dbMock.dbRead.image.findMany).not.toHaveBeenCalled();
   });
+
+  it('sends the review and block reasons only as far as the post editor shows them', async () => {
+    dbMock.dbWrite.image.findMany.mockResolvedValueOnce([
+      { id: 1, ingestion: 'Blocked', nsfwLevel: 0, blockedFor: 'moderated', needsReview: 'minor' },
+      { id: 2, ingestion: 'Scanned', nsfwLevel: 1, blockedFor: null, needsReview: 'appeal' },
+    ]);
+
+    const { images } = await getBatchMediaStatus({ input: { ids: [1, 2] }, user: OWNER });
+
+    expect(images[1]).toMatchObject({ blockedFor: null, needsReview: 'review' });
+    expect(images[2]).toMatchObject({ blockedFor: null, needsReview: 'appeal' });
+  });
 });
 
 describe('removeBatchMedia', () => {

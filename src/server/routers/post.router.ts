@@ -391,6 +391,7 @@ export const postRouter = router({
     .meta({ requiredScope: TokenScope.MediaDelete })
     .input(removeBatchMediaSchema)
     .use(isFlagProtected('batchPostScheduling'))
+    .use(rateLimit({ limit: 600, period: CacheTTL.hour }))
     .mutation(({ ctx, input }) => removeBatchMedia({ input, user: ctx.user })),
   enqueueNsfwLevelUpdate: moderatorProcedure.input(getByIdSchema).mutation(({ input }) =>
     enqueueJobs([
