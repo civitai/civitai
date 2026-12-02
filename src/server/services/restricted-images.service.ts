@@ -16,6 +16,8 @@ type FlagResult = {
 };
 
 const IMAGES_PER_REINDEX = 500;
+/** Flagged images a resource write offers to Knights restricted review: one page of the selector. */
+const RESTRICTED_REVIEW_FLAG_OFFER = 1000;
 
 /**
  * After images are newly restricted: for the mature ones, which the restriction hides, queue every
@@ -157,8 +159,8 @@ export async function flagRestrictedImages(
  * `modelVersionIds` are written for `imageIds` (all of the versions' images when omitted).
  * Logged, not thrown: the resources are already written, and the reconcile job applies the same
  * rule, so a failure here must not fail the write. Not for use inside a transaction, where a
- * failed statement aborts it anyway. Offers the newest flagged images to Knights restricted review
- * (`queueRestrictedReviewForKnights`); a version merge can flag thousands, left to its backlog mode.
+ * failed statement aborts it anyway. Offers the newest `RESTRICTED_REVIEW_FLAG_OFFER` flagged images to Knights
+ * restricted review (`queueRestrictedReviewForKnights`); the rest of a large version merge is left to its backlog mode.
  */
 export async function flagImagesOnRestrictedVersions({
   modelVersionIds,
@@ -175,7 +177,11 @@ export async function flagImagesOnRestrictedVersions({
     if (result.imageIds.length) {
       // Dynamic: the Knights sources load the Kysely clients, which post.service's importers need not open.
       const { queueRestrictedReviewForKnights } = await import('~/server/services/knights/sources');
-      await queueRestrictedReviewForKnights(result.imageIds);
+      // The request waits on this, so it reads one page of the newest ids; the backlog mode takes the rest.
+      const newest = [...new Set(result.imageIds)]
+        .sort((a, b) => b - a)
+        .slice(0, RESTRICTED_REVIEW_FLAG_OFFER);
+      await queueRestrictedReviewForKnights(newest);
     }
     return result;
   } catch (error) {

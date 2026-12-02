@@ -498,7 +498,7 @@ describe('a lift of a restricted image below R', () => {
     await refusedAsHeld();
   });
 
-  // Decision 7: a player's minors block holds the lift whatever the consensus.
+  // A player's minors block holds the lift whatever the consensus.
   it.each(['InappropriateMinors', 'RealisticMinors'])(
     'refuses a lift when a player blocked it for %s, at any stage and weight',
     async (blockReason) => {
@@ -527,6 +527,14 @@ describe('a lift of a restricted image below R', () => {
   it('refuses a lift without a consensus item', async () => {
     await restricted();
     await refusedAsHeld();
+  });
+
+  it('refuses a lift sent without an itemId as held, not paused, while the sources are off', async () => {
+    await restricted();
+    redisMock.sysRedis.get.mockResolvedValue(JSON.stringify({ enabled: false }));
+    expect(await write(PG13)).toEqual({ applied: false, currentLevel: R, reason: 'held' });
+    expect(await stored()).toMatchObject({ nsfwLevel: R, nsfwLevelLocked: false });
+    expect(await activity()).toEqual([]);
   });
 
   it.each([
@@ -592,6 +600,21 @@ describe('the legacy consensus write', () => {
     expect(await stored()).toMatchObject({ nsfwLevel: R, nsfwLevelLocked: false });
     expect(await activity()).toEqual([]);
   });
+
+  // The game escalates an undefined answer to the Inquisitors; a throw would fail the deciding vote and void the round.
+  it.each([
+    ['off', () => redisMock.sysRedis.get.mockResolvedValue(JSON.stringify({ enabled: false }))],
+    ['unreadable', () => redisMock.sysRedis.get.mockRejectedValue(new Error('redis down'))],
+  ])(
+    'refuses a lift of a restricted image without throwing while the sources are %s',
+    async (_label, set) => {
+      await seed({ modelRestricted: true });
+      set();
+      expect(await consensus(PG13)).toBeUndefined();
+      expect(await stored()).toMatchObject({ nsfwLevel: R, nsfwLevelLocked: false });
+      expect(await activity()).toEqual([]);
+    }
+  );
 
   it('records its level as the grace rating of a grace-marked row', async () => {
     await seed({ metadata: { accountDeletionPriorIngestion: 'Scanned' } });

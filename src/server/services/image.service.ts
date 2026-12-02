@@ -7179,7 +7179,9 @@ async function writeKnightsLevel({
     .select(isLift.as('lift'))
     .where('img.id', '=', id)
     .executeTakeFirst();
-  const liftsEnabled = before?.lift ? await knightsLiftsEnabled() : false;
+  // Without an item the lift is refused (`held`) whatever the switch says, so it is not read: the legacy game
+  // escalates a refusal, while a throw would fail its deciding vote.
+  const liftsEnabled = before?.lift && itemId !== null ? await knightsLiftsEnabled() : false;
 
   return readWithoutJit(kyselyWrite, async (trx) => {
     // Locked, so `from` and the lift test below are the row this write replaces.

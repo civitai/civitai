@@ -519,7 +519,7 @@ describe('enqueueKnightsItems', () => {
     expect((await items()).map((i) => i.imageId)).toEqual([4]);
   });
 
-  // Priority 0 is the restricted-review tier, served before 1-3 (odd/tasks/knights-restricted-review.md S1).
+  // Priority 0 is the restricted-review tier, served before 1-3 (docs/features/knights-sources.md).
   it('stores priority 0, which only the restricted-review intake sends', async () => {
     const outcomes = await enqueueKnightsItems(
       db,

@@ -1,5 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PGlite } from '@electric-sql/pglite';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
+import { pgliteKysely } from '~/__tests__/pglite-kysely';
 
 const { mockEnqueue, session } = vi.hoisted(() => ({
   mockEnqueue: vi.fn(),
@@ -24,7 +26,9 @@ vi.mock('~/server/clickhouse/client', () => ({
   },
 }));
 vi.mock('@civitai/next-axiom', () => ({ withAxiom: (fn: unknown) => fn }));
-vi.mock('~/server/db/kyselyDb', () => ({ kyselyWrite: { tag: 'write' } }));
+// The revert reads its logged lifts and their images from here.
+const holder = vi.hoisted(() => ({ pg: null as unknown as PGlite }));
+vi.mock('~/server/db/kyselyDb', () => ({ kyselyWrite: pgliteKysely(() => holder.pg) }));
 vi.mock('~/server/services/knights/enqueue.service', () => ({ enqueueKnightsItems: mockEnqueue }));
 
 import handler from '~/server/api-routes/mod/knights/enqueue';
@@ -55,6 +59,20 @@ const valid = {
   questionKey: 'knights.image.nsfwLevel',
   items: [{ imageId: 5, priority: 2 }],
 };
+
+beforeAll(async () => {
+  holder.pg = await PGlite.create();
+  await holder.pg.exec(`
+    CREATE TABLE "Image" (
+      id int PRIMARY KEY, "nsfwLevel" int NOT NULL, "nsfwLevelLocked" boolean NOT NULL, metadata jsonb
+    );
+    CREATE TABLE "ModActivity" (
+      id serial PRIMARY KEY, activity text NOT NULL, "entityType" text, "entityId" int,
+      "createdAt" timestamp NOT NULL, details jsonb
+    );
+  `);
+});
+afterAll(() => holder.pg.close());
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -166,7 +184,7 @@ describe('knights.enqueue', () => {
     expect((await call(body)).status).toBe(403);
   });
 
-  // odd/tasks/knights-restricted-review.md Decision 4: R only.
+  // Restricted review takes R only (docs/features/knights-sources.md).
   it('refuses X and XXX for restricted review, saying R only, and a batch over 2,000', async () => {
     for (const level of [8, 16]) {
       const res = await call({ mode: 'restrictedReview', level, limit: 5 });
@@ -200,5 +218,27 @@ describe('knights.restrictedReviewRevert', () => {
   it('takes a moderator without the knightsEnqueue grant as far as its input, which needs `since`', async () => {
     session.user.permissions = [];
     expect((await revert({})).status).toBe(400);
+  });
+
+  it('only lists the logged lifts on a call that does not say dryRun', async () => {
+    await holder.pg.exec(`
+      INSERT INTO "Image" (id, "nsfwLevel", "nsfwLevelLocked", metadata)
+        VALUES (21, 2, true, '{"nsfwLevelReason": "Knights Vote"}');
+      INSERT INTO "ModActivity" (activity, "entityType", "entityId", "createdAt", details)
+        VALUES ('setNsfwLevelKono', 'image', 21, '2026-11-30 12:00:00',
+          '{"from": 4, "to": 2, "itemId": 1, "lifted": true}');
+    `);
+
+    const res = await revert({ since: '2026-11-30T00:00:00.000Z' });
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      dryRun: true,
+      reverted: [],
+      wouldRevert: [{ imageId: 21, from: 4, to: 2 }],
+      skipped: [],
+    });
+    const { rows } = await holder.pg.query(`SELECT "nsfwLevel" FROM "Image" WHERE id = 21`);
+    expect(rows).toEqual([{ nsfwLevel: 2 }]);
   });
 });

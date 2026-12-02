@@ -26,10 +26,7 @@ export const FEED = {
  */
 export const PRIORITY_SERVED_FIRST = 0;
 
-/**
- * Source priority, best first: escalated items while their priority lasts, then the item's own priority
- * (`PRIORITY_SERVED_FIRST`, then 1 to 3 by `FEED.priorityOneShare`).
- */
+/** Source priority, best first: escalated items while their priority lasts, then the item's own priority. */
 export const TIER_ESCALATED = 0;
 export const TIER_NORMAL = 1;
 

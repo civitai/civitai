@@ -10,7 +10,7 @@ import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import { matureRestrictedBaseModels } from '~/shared/constants/basemodel.constants';
 
 /**
- * Restricted review (odd/tasks/knights-restricted-review.md S1, S4): the selector, the arrival hooks, the backlog and
+ * Restricted review (docs/features/knights-sources.md): the selector, the arrival hooks, the backlog and
  * close modes of `knights.enqueue`, and the revert, against real tables. Only the process boundaries are stood in:
  * the database clients point at this PGlite and the sources switch is the sys Redis value.
  */
@@ -263,7 +263,7 @@ describe('arrivals', () => {
     ]);
   });
 
-  // Restricted review is served first (Decision 3), so its half runs before the owner-rating half.
+  // Restricted review is served first, so its half runs before the owner-rating half.
   it('queues a restricted R image its owner asked to rate once, as restricted review at priority 0', async () => {
     await post(1);
     await restricted([10]);
@@ -370,6 +370,27 @@ describe('arrivals', () => {
     await flagImagesOnRestrictedVersions({ modelVersionIds: [1] });
 
     expect(await queuedIds()).toEqual(range(1051, 100));
+  });
+
+  // The resource write waits on the offer, so it reads one page of the newest flagged ids; older R images are left
+  // to the backlog mode.
+  it('offers only the newest 1,000 images a version merge flags, leaving older R images to the backlog', async () => {
+    sources();
+    await post(1);
+    await h.pg.query(`INSERT INTO "ModelVersion" (id, "baseModel") VALUES (1, $1)`, [
+      RESTRICTED_BASE,
+    ]);
+    await h.pg.query(
+      `INSERT INTO "Image" (id, "postId", "nsfwLevel")
+       SELECT id, 1, CASE WHEN id <= 1050 THEN ${R} ELSE 8 END FROM generate_series(1001, 2050) id`
+    );
+    await h.pg.query(
+      `INSERT INTO "ImageResourceNew" SELECT id, 1 FROM generate_series(1001, 2050) id`
+    );
+
+    await flagImagesOnRestrictedVersions({ modelVersionIds: [1] });
+
+    expect(await queuedIds()).toEqual([]);
   });
 
   it('queues only the newest 100 of 150 live R images the hourly reconcile flags across its chunks', async () => {
@@ -576,6 +597,38 @@ describe('revertRestrictedReviewLifts', () => {
       { id: 13, nsfwLevel: R },
       { id: 14, nsfwLevel: PG13 },
     ]);
+  });
+
+  it('leaves out a lift logged after `until`, which an open window takes', async () => {
+    await knightsLocked([17]);
+    await lift(17, '2026-12-01 12:00:00');
+    const listed = async (until?: Date) =>
+      (
+        await revertRestrictedReviewLifts(
+          db,
+          { since: SINCE, until, imageIds: [17], dryRun: true },
+          rerate
+        )
+      ).wouldRevert.map((r) => r.imageId);
+
+    expect(await listed(new Date('2026-12-01T00:00:00.000Z'))).toEqual([]);
+    expect(await listed()).toEqual([17]);
+  });
+
+  it('restores the level before the latest lift of an image lifted twice', async () => {
+    rerated.length = 0;
+    await knightsLocked([18]);
+    await lift(18, '2026-11-30 10:00:00', { from: 8 });
+    await lift(18, '2026-11-30 14:00:00', { from: R });
+
+    const result = await revertRestrictedReviewLifts(
+      db,
+      { since: SINCE, imageIds: [18], dryRun: false },
+      rerate
+    );
+
+    expect(result.reverted).toEqual([{ imageId: 18, from: R, to: PG13 }]);
+    expect(rerated).toEqual([[18, R]]);
   });
 
   it('reverts only the images it is given', async () => {
