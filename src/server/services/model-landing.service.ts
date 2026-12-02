@@ -14,7 +14,7 @@ import type { DomainColor } from '~/shared/utils/prisma/enums';
 import type { SessionUser } from '~/types/session';
 
 export const LANDING_HOT_LIMIT = 12;
-// @ai: open call 2 (Justin): 6 items, hidden signed out, until decided.
+// @ai: open product decision: 6 items, hidden signed out, until decided.
 export const FOR_YOU_SHELF_LIMIT = 6;
 export const FOR_YOU_SHELF_MIN = 4;
 export const RECENT_SHELF_LIMIT = 12;
@@ -38,7 +38,6 @@ export function getLandingHot(
   return fetchThroughCache(
     `${REDIS_KEYS.CACHES.MODELS_LANDING_HOT}:${domain ?? 'none'}:${browsingLevel}`,
     async () => {
-      // Keyed by domain + level only: any viewer input here would leak into the shared key.
       const { items } = await hydrate({
         input: hotInput(browsingLevel, LANDING_HOT_LIMIT),
         user: undefined,

@@ -47,7 +47,7 @@ function ModelsPage() {
 
       <MasonryContainer className="flex flex-col gap-2">
         {username && typeof username === 'string' && <Title>Models by {username}</Title>}
-        {/* @ai: open call 1 (Justin): feed controls stay in SubNav2 until decided. */}
+        {/* @ai: open product decision: feed controls stay in SubNav2 until decided. */}
         {showLanding && <ModelsLanding feedLoaded={feedLoaded} />}
         <div
           className={showLanding ? 'mt-11 flex flex-col gap-4 max-sm:mt-8 max-sm:gap-3' : undefined}

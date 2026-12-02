@@ -42,9 +42,15 @@ function callerFor(user: User | undefined, features: Record<string, boolean> = {
 const signedIn = { id: 5, showNsfw: true };
 
 describe('model landing procedures with modelsLanding off', () => {
-  it('answer empty', async () => {
+  it('getLanding answers empty', async () => {
     expect(await callerFor(undefined).getLanding({ browsingLevel: 1 })).toEqual({ hot: [] });
+  });
+
+  it('getForYouShelf answers empty', async () => {
     expect(await callerFor(signedIn).getForYouShelf({ browsingLevel: 1 })).toEqual([]);
+  });
+
+  it('getRecentShelf answers empty', async () => {
     expect(await callerFor(undefined).getRecentShelf({ ids: [1, 2], browsingLevel: 1 })).toEqual(
       []
     );
