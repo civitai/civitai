@@ -129,7 +129,7 @@ func TestOwnListHandBackReasonLedger(t *testing.T) {
 			if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 				continue
 			}
-			b, err := os.ReadFile(filepath.Join(dir, name))
+			b, err := os.ReadFile(filepath.Join(dir, name)) //nolint:gosec // G304: this module's own Go sources
 			if err != nil {
 				t.Fatal(err)
 			}
