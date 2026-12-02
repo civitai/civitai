@@ -1,12 +1,15 @@
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { sessionCookieName } from '@civitai/auth';
+import { hostSessionCookieName, sessionCookieName } from '@civitai/auth';
 import { setImageLevelAsModerator } from './main-app';
 import { OverrideWriteError } from './override-error';
 
+// An https issuer, as in production, so the shared (`__Secure-`) and host-only (`__Host-`) slots have different names.
+process.env.AUTH_JWT_ISSUER = 'https://auth.example';
 const fetchMock = vi.fn<typeof fetch>();
 const NAME = sessionCookieName();
+const HOST_NAME = hostSessionCookieName();
 const COOKIE = `other=1; ${NAME}=very-secret-session; theme=dark`;
 
 beforeEach(() => {
@@ -31,7 +34,7 @@ describe('setImageLevelAsModerator', () => {
     const [url, init] = fetchMock.mock.calls[0];
     expect(String(url)).toBe('https://main.example/api/mod/image/set-nsfw-level');
     expect(init?.method).toBe('POST');
-    expect(new Headers(init?.headers).get('cookie')).toBe(`${NAME}=very-secret-session`);
+    expect(new Headers(init?.headers).get('cookie')).toBe(`${HOST_NAME}=very-secret-session`);
     expect(init?.redirect).toBe('error');
     expect(JSON.parse(String(init?.body))).toEqual({
       items: [{ imageId: 12, nsfwLevel: 8 }],
@@ -44,7 +47,15 @@ describe('setImageLevelAsModerator', () => {
     fetchMock.mockResolvedValue(new Response('{}', { status: 200 }));
     await write(`a=1; ${NAME}=tok%2Ben%3D; b=2`);
     expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('cookie')).toBe(
-      `${NAME}=tok%2Ben%3D`
+      `${HOST_NAME}=tok%2Ben%3D`
+    );
+  });
+
+  it("forwards Knights' own host-only session, which the main app reads in every cookie mode", async () => {
+    fetchMock.mockResolvedValue(new Response('{}', { status: 200 }));
+    expect(await write(`other=1; ${HOST_NAME}=host-session; theme=dark`)).toEqual({ ok: true });
+    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('cookie')).toBe(
+      `${HOST_NAME}=host-session`
     );
   });
 
@@ -123,7 +134,7 @@ describe('setImageLevelAsModerator through the in-cluster address', () => {
         method: 'POST',
         url: '/api/mod/image/set-nsfw-level',
         host: 'civitai.com',
-        cookie: `${NAME}=very-secret-session`,
+        cookie: `${HOST_NAME}=very-secret-session`,
         body: JSON.stringify({ items: [{ imageId: 12, nsfwLevel: 8 }], status: 'Actioned' }),
       },
     ]);

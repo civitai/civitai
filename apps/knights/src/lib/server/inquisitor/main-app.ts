@@ -1,7 +1,7 @@
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { mainAppBase, mainAppIsInternal, mainAppPublicHost } from '../main-app-base';
-import { sessionCookieName } from '@civitai/auth';
+import { hostSessionCookieName, parseCookieHeader, readSessionToken } from '@civitai/auth';
 import { OverrideWriteError } from './override-error';
 
 const TIMEOUT_MS = 8000;
@@ -34,16 +34,26 @@ export async function setImageLevelAsModerator({
   imageId: number;
   level: number;
 }): Promise<{ ok: true } | { ok: false; reason: 'no-session' }> {
-  const name = sessionCookieName();
+  // The slot Knights' own guard reads: a host-mode Knights holds its session in the host-only cookie alone.
+  const name = cookie
+    ? readSessionToken(parseCookieHeader(cookie), { host: null })?.name
+    : undefined;
   // The segment as the browser sent it, never decoded and re-encoded.
-  const session = cookie
-    ?.split(';')
-    .map((part) => part.trim())
-    .find((part) => part.startsWith(`${name}=`))
-    ?.slice(name.length + 1);
+  const session = name
+    ? cookie
+        ?.split(';')
+        .map((part) => part.trim())
+        .find((part) => part.startsWith(`${name}=`))
+        ?.slice(name.length + 1)
+    : undefined;
   if (!session || /[;\r\n]/.test(session)) return { ok: false, reason: 'no-session' };
   const url = `${httpsMainAppBase()}/api/mod/image/set-nsfw-level`;
-  const headers = { 'content-type': 'application/json', cookie: `${name}=${session}` };
+  // Sent as the host-only slot, which the main app reads whatever its cookie mode; it skips the shared slot on a
+  // host-mode site.
+  const headers = {
+    'content-type': 'application/json',
+    cookie: `${hostSessionCookieName()}=${session}`,
+  };
   // Settles the image's rating requests, so they stop counting toward the moderators' rating queue.
   const body = JSON.stringify({ items: [{ imageId, nsfwLevel: level }], status: 'Actioned' });
   const noAnswer = (error: unknown) => {

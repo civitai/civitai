@@ -71,7 +71,8 @@ taken and to check the image before voting again. If the level was written but t
 is told so and it is counted (`knights_inquisitor_overrides_unclosed_total`). Every failed or unanswered write leaves a
 `knights-inquisitor-override-failed` Axiom event with the review, image, level and the main app's HTTP status (null when
 it never answered, or when Knights found no session cookie to forward). Only the moderator's session cookie is
-forwarded, never following a redirect, and only to an https main app (or a local one). A confirmation the pool cannot take
+forwarded (whichever slot Knights signed them in with, sent as the host-only slot, which the main app reads in
+every cookie mode), never following a redirect, and only to an https main app (or a local one). A confirmation the pool cannot take
 (the image held, or its checks unreadable) rolls back and can be retried; a core trial image, or a check already graded at
 another level, keeps its row and the review still confirms.
 
