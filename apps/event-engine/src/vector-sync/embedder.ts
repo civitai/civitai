@@ -22,8 +22,39 @@ type StepOutput = {
 type Workflow = {
   id: string;
   status: string;
-  steps?: Array<{ name?: string; status?: string; output?: StepOutput }>;
+  steps?: Array<WorkflowStep>;
 };
+type WorkflowStep = {
+  name?: string;
+  status?: string;
+  output?: StepOutput;
+  [field: string]: unknown;
+};
+
+const MAX_DETAIL_CHARS = 600;
+// An outage fails a whole batch alike: a few of its steps say what the rest would.
+const MAX_DETAILED_STEPS = 10;
+/**
+ * What a failed step says about itself, for the log: everything but its input (the media URL) and
+ * the embedding. The step schema documents no error field, so nothing is picked by name.
+ */
+export function failedStepDetail(step: WorkflowStep | undefined): string {
+  if (!step) return 'no step in the workflow';
+  const without = (o: object, drop: string[]) =>
+    Object.fromEntries(Object.entries(o).filter(([key]) => !drop.includes(key)));
+  const { output } = step;
+  const kept = {
+    ...without(step, ['input', 'name', 'output']),
+    ...(output && { output: without(output, ['embedding']) }),
+  };
+  const detail = JSON.stringify(kept).replace(/https?:\/\/[^"\s]*/g, '<url>');
+  return detail.length > MAX_DETAIL_CHARS ? `${detail.slice(0, MAX_DETAIL_CHARS)}…` : detail;
+}
+
+const stepDetails = (ids: string[], steps: Map<string | undefined, WorkflowStep>) =>
+  ids
+    .slice(0, MAX_DETAILED_STEPS)
+    .map((id) => ({ id, detail: failedStepDetail(steps.get(stepName(id))) }));
 
 export const MAX_INPUTS_PER_WORKFLOW = 128;
 export const MAX_VIDEOS_PER_WORKFLOW = 8;
@@ -69,29 +100,40 @@ function edgeUrl(base: string, key: string, params: string, ext: string) {
   return `${base}/${key}/${params}/${name}${ext}`;
 }
 
+/** The image variant every image embed is made from. */
+const imageEdgeUrl = (base: string, key: string) => edgeUrl(base, key, EMBED_IMAGE_PARAMS, '.jpeg');
+
 /** One builder per media type; a type without one is skipped, not failed. */
 const builders: Partial<Record<ImageRow['type'], (row: ImageRow, opts: BuildOptions) => Built>> = {
   image: (row, { imageLocation }) => ({
     input: {
       id: String(row.id),
-      imageUrl: edgeUrl(imageLocation, row.url, EMBED_IMAGE_PARAMS, '.jpeg'),
+      imageUrl: imageEdgeUrl(imageLocation, row.url),
     },
   }),
   video: (row, { imageLocation, embedVideo }) => {
     if (!embedVideo) return { skip: 'video-disabled' };
-    if (row.duration != null && row.duration > MAX_VIDEO_SECONDS) return { skip: 'video-too-long' };
-    if (row.sizeKB != null && row.sizeKB > MAX_VIDEO_KB) return { skip: 'video-too-large' };
-    if ((row.width ?? 0) > MAX_VIDEO_SIDE || (row.height ?? 0) > MAX_VIDEO_SIDE) {
-      return { skip: 'video-too-large-dimensions' };
-    }
-    return {
-      input: {
-        id: String(row.id),
-        videoUrl: edgeUrl(imageLocation, row.url, 'original=true', '.mp4'),
-      },
-    };
+    const skip = videoLimitSkip(row);
+    if (skip) return { skip };
+    return { input: { id: String(row.id), videoUrl: videoEmbedUrl(row.url, imageLocation) } };
   },
 };
+
+/** The worker refuses clips past these limits outright, so they are never sent. */
+export function videoLimitSkip(
+  row: Pick<ImageRow, 'duration' | 'sizeKB' | 'width' | 'height'>
+): SkipReason | null {
+  if (row.duration != null && row.duration > MAX_VIDEO_SECONDS) return 'video-too-long';
+  if (row.sizeKB != null && row.sizeKB > MAX_VIDEO_KB) return 'video-too-large';
+  if ((row.width ?? 0) > MAX_VIDEO_SIDE || (row.height ?? 0) > MAX_VIDEO_SIDE)
+    return 'video-too-large-dimensions';
+  return null;
+}
+
+/** The original clip, the only form the worker embeds video from. */
+export function videoEmbedUrl(key: string, imageLocation = config.vectorSync.imageLocation) {
+  return edgeUrl(imageLocation, key, 'original=true', '.mp4');
+}
 
 export function buildEmbedInput(
   row: ImageRow,
@@ -104,6 +146,15 @@ export function buildEmbedInput(
   if (/^[a-z]+:/i.test(row.url)) return { skip: 'external-url' };
   const build = builders[row.type];
   return build ? build(row, opts) : { skip: 'unsupported-type' };
+}
+
+/**
+ * The edge URL an image stored as `key` is embedded from, the same variant the image sync sends;
+ * null for an absolute URL, which is not on our CDN.
+ */
+export function imageEmbedUrl(key: string, imageLocation = config.vectorSync.imageLocation) {
+  if (/^[a-z]+:/i.test(key)) return null;
+  return imageEdgeUrl(imageLocation, key);
 }
 
 /** Step names are how results map back to images. */
@@ -173,6 +224,12 @@ export type EmbedResult = {
   vectors: Map<number, number[]>;
   /** Ids whose step failed, or that a rejected workflow could not be split away from. */
   failed: number[];
+  /**
+   * The subset of `failed` the orchestrator refused on its own (a lone input rejected, or a step
+   * failing in a workflow that otherwise ran): the media is at fault, so resending it pays again for
+   * the same failure. Outage failures are not in it.
+   */
+  rejected?: number[];
   stamp: ModelStamp | null;
   /**
    * Set when a workflow failed in a way that is not the inputs' fault (retries exhausted, auth,
@@ -180,6 +237,11 @@ export type EmbedResult = {
    * store what it paid for before surfacing the error.
    */
   error?: unknown;
+  /**
+   * With `requeueOutages`: ids whose workflow expired or was canceled. Neither embedded nor
+   * failed; the caller sends them again later.
+   */
+  unfinished?: number[];
 };
 
 export class MixedStampError extends Error {
@@ -202,6 +264,13 @@ const PACE_CREDIT_MS = 100;
  */
 const RATE_LIMITED_FOR_MS = 2 * 60 * 60_000;
 const DEFAULT_OUTAGE_RETRY_FOR_MS = 15 * 60_000;
+const DEFAULT_STEP_TIMEOUT_SECONDS = 30 * 60;
+
+/** Seconds as the orchestrator's `hh:mm:ss` step timeout. */
+export function stepTimeout(seconds: number) {
+  const pad = (n: number) => String(Math.floor(n)).padStart(2, '0');
+  return `${pad(seconds / 3600)}:${pad((seconds % 3600) / 60)}:${pad(seconds % 60)}`;
+}
 /** Longer than a workflow's steps usually take, so a re-send finds them cached. */
 const DEFAULT_RESUBMIT_DELAY_MS = 2 * 60_000;
 /** Retries of a poll after a network error or 5xx; the workflow keeps running meanwhile. */
@@ -271,6 +340,13 @@ export type EmbedderOptions = {
   maxStepsPerSecond?: number;
   /** No outage re-submit starts this long after a batch's first attempt (see looksLikeOutage). */
   outageRetryForMs?: number;
+  /** Each step's orchestrator timeout; 30 minutes when unset. */
+  stepTimeoutSeconds?: number;
+  /**
+   * An expired or canceled workflow's inputs are returned in `unfinished` at once, with no outage
+   * re-submit, so a short step timeout bounds the call (the image consumer re-queues them).
+   */
+  requeueOutages?: boolean;
 };
 
 type EmbedCall = {
@@ -326,7 +402,10 @@ export class Embedder {
     );
   }
 
-  static fromConfig(priority: 'low' | 'normal') {
+  static fromConfig(
+    priority: 'low' | 'normal',
+    extra: Pick<EmbedderOptions, 'stepTimeoutSeconds' | 'requeueOutages'> = {}
+  ) {
     assertVectorSyncConfig();
     const { orchestratorEndpoint, embedToken, embedMaxInFlight, embedMaxRetries, imageLocation } =
       config.vectorSync;
@@ -357,6 +436,7 @@ export class Embedder {
       // event rate rather than a walk over existing images.
       maxStepsPerSecond: priority === 'low' ? config.vectorSync.embedMaxStepsPerSecond : 0,
       priority,
+      ...extra,
     });
   }
 
@@ -365,7 +445,7 @@ export class Embedder {
     { acceptStamp, onVectors }: Pick<EmbedCall, 'acceptStamp' | 'onVectors'> = {}
   ): Promise<EmbedResult> {
     const call: EmbedCall = {
-      result: { vectors: new Map(), failed: [], stamp: null },
+      result: { vectors: new Map(), failed: [], rejected: [], stamp: null },
       stamps: new Map(),
       acceptStamp,
       onVectors,
@@ -442,6 +522,7 @@ export class Embedder {
           'vector-sync: workflow rejected; inputs failed'
         );
         call.result.failed.push(...batch.map((b) => Number(b.id)));
+        if (batch.length === 1) call.result.rejected?.push(Number(batch[0].id));
         return;
       }
       const mid = Math.ceil(batch.length / 2);
@@ -455,6 +536,8 @@ export class Embedder {
     const steps = new Map((workflow.steps ?? []).map((step) => [step.name, step]));
     const accepted: Array<[number, number[], ModelStamp, InputKind]> = [];
     const failed: string[] = [];
+    // A step that reports success with an unusable output is the orchestrator's fault, not the media's.
+    const malformed = new Set<string>();
     for (const input of batch) {
       const out = steps.get(stepName(input.id));
       const output = out?.output;
@@ -468,6 +551,7 @@ export class Embedder {
         (output.precision && output.precision !== 'float32')
       ) {
         failed.push(input.id);
+        if (out?.status === 'succeeded') malformed.add(input.id);
         continue;
       }
       const kind = kindOf(input);
@@ -492,20 +576,33 @@ export class Embedder {
     // (reconcile retries them) rather than a flush that never moves on. Only the unfinished
     // inputs go again; the steps that succeeded are kept below.
     const outage = failed.length > 0 && looksLikeOutage(workflow);
+    const requeue = outage && !!this.opts.requeueOutages;
     const backoff = Math.min(60_000, 1000 * 2 ** outageRetries) * (0.5 + Math.random() / 2);
     // Bounded by time as well as attempts: one expiry can take the whole 30-minute step timeout.
     const retryOutage =
       outage &&
+      !requeue &&
       outageRetries < this.opts.maxRetries &&
       this.now() + backoff - started < (this.opts.outageRetryForMs ?? DEFAULT_OUTAGE_RETRY_FOR_MS);
-    if (retryOutage) {
+    if (requeue) {
+      logger.warn(
+        { workflow: workflow.id, status: workflow.status, ids: failed },
+        'vector-sync: workflow ended unfinished; its inputs go again in a later flush'
+      );
+      (call.result.unfinished ??= []).push(...failed.map(Number));
+    } else if (retryOutage) {
       logger.warn(
         { workflow: workflow.id, status: workflow.status, ids: failed, attempt: outageRetries },
         'vector-sync: workflow ended without its inputs being at fault; re-submitting'
       );
     } else if (outage) {
       logger.error(
-        { workflow: workflow.id, status: workflow.status, ids: failed },
+        {
+          workflow: workflow.id,
+          status: workflow.status,
+          ids: failed,
+          steps: stepDetails(failed, steps),
+        },
         'vector-sync: workflow kept failing after retries; inputs failed'
       );
       call.result.failed.push(...failed.map(Number));
@@ -517,10 +614,12 @@ export class Embedder {
           workflow: workflow.id,
           ids: failed,
           ...(batch.length === 1 && { reason: 'media-unavailable' }),
+          steps: stepDetails(failed, steps),
         },
         'vector-sync: steps failed to embed'
       );
       call.result.failed.push(...failed.map(Number));
+      call.result.rejected?.push(...failed.filter((id) => !malformed.has(id)).map(Number));
     }
 
     // Every distinct stamp in this workflow is checked before any of its vectors is kept.
@@ -628,7 +727,7 @@ export class Embedder {
         name: stepName(input.id),
         priority: this.opts.priority,
         // Bounds the poll loop below; the default is a day.
-        timeout: '00:30:00',
+        timeout: stepTimeout(this.opts.stepTimeoutSeconds ?? DEFAULT_STEP_TIMEOUT_SECONDS),
         input: {
           model: EMBED_MODEL,
           dimensions: VECTOR_DIMENSIONS,

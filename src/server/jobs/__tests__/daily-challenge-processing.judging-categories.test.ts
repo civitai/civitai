@@ -92,6 +92,7 @@ vi.mock('~/server/games/daily-challenge/daily-challenge.utils', async () => {
 vi.mock('~/server/games/daily-challenge/challenge-helpers', async (importOriginal) => ({
   ...(await importOriginal<typeof ChallengeHelpers>()),
   challengeClaimStillHeld: vi.fn().mockResolvedValue(true),
+  claimChallengeSettlement: vi.fn().mockResolvedValue(true),
   completeChallengeIfClaimHeld: vi.fn().mockResolvedValue(true),
   claimChallengeForCompletion: mockClaimChallengeForCompletion,
   computeDynamicPool: vi.fn(),
@@ -447,7 +448,8 @@ describe('reviewEntriesForChallenge (via reviewEntries) — judging-category gat
     mockDbReadChallengeFindUnique.mockResolvedValue({ reviewCostType: 'None', reviewCost: 0 });
 
     // dbWrite.$queryRaw call order: userScoredCounts, recentEntries (1 entry to review),
-    // requestReview (forced review, none), alreadyReviewed-guard (false), earnedPrizes (none).
+    // requestReview (forced review, none), alreadyReviewed-guard (false), the image check before
+    // the model and again before posting (may leave), earnedPrizes (none).
     mockDbWriteQueryRaw
       .mockResolvedValueOnce([]) // userScoredCounts
       .mockResolvedValueOnce([
@@ -455,6 +457,8 @@ describe('reviewEntriesForChallenge (via reviewEntries) — judging-category gat
       ]) // recentEntries
       .mockResolvedValueOnce([]) // requestReview (forced)
       .mockResolvedValueOnce([{ exists: false }]) // alreadyReviewed guard
+      .mockResolvedValueOnce([{ id: 1 }]) // image check before the model
+      .mockResolvedValueOnce([{ id: 1 }]) // image check before posting
       .mockResolvedValueOnce([]); // earnedPrizes
 
     mockGenerateReview.mockResolvedValue({

@@ -6,10 +6,12 @@ import {
   buildGenerationContext,
   generateFromGraph,
   whatIfFromGraph,
+  type GenerateOptions,
 } from '~/server/services/orchestrator/orchestration-new.service';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
 import { env } from '~/env/server';
 import { assertGenerationStatusAllows } from '~/server/services/generation/generation-kill-switch';
+import { assertGenerationAllowedNow } from '~/server/services/generation/generation-status-gate';
 
 /**
  * Preset image generation
@@ -291,10 +293,7 @@ export async function assertPresetGenerationAllowed(
   user: Pick<SessionUser, 'isModerator' | 'tier'>
 ): Promise<void> {
   if (!env.PRESET_ENFORCE_GENERATION_STATUS) return;
-  const generation = await import('~/server/services/generation/generation.service');
-  const { status, known } = await generation.getGenerationStatusState();
-  if (!known) throw generation.generationConfigUnavailableError();
-  assertGenerationStatusAllows(status, { isModerator: user.isModerator, tier: user.tier });
+  await assertGenerationAllowedNow(user);
 }
 
 /**
@@ -317,6 +316,7 @@ export async function submitPresetImageGen(
     externalId?: string;
     sourceProvenance?: string[];
     remixRun?: Record<string, unknown>;
+    classified?: GenerateOptions['classified'];
   }
 ) {
   const {
@@ -332,6 +332,7 @@ export async function submitPresetImageGen(
     externalId,
     sourceProvenance,
     remixRun,
+    classified,
   } = args;
   const input = graphInputOf(args, false);
 
@@ -367,6 +368,7 @@ export async function submitPresetImageGen(
     externalId,
     sourceProvenance,
     remixRun,
+    classified,
     inputGate: 'checked-by-caller',
   });
 }

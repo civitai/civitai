@@ -9,6 +9,7 @@ import { OnboardingSteps } from '~/server/common/enums';
 import { BANKABLE_CUTOVER, MIN_CREATOR_SCORE } from '~/shared/constants/creator-program.constants';
 import { TransactionType, buzzBankTypes } from '~/shared/constants/buzz.constants';
 import { CashWithdrawalStatus } from '~/shared/utils/prisma/enums';
+import type * as FliptClient from '~/server/flipt/client';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
 import {
   PEAK_EARNING_PREDICATE_SQL,
@@ -83,6 +84,17 @@ const { mockGetTransactionByExternalId } = vi.hoisted(() => ({
 }));
 
 vi.mock('~/server/clickhouse/client', () => ({ clickhouse: mockClickhouse }));
+const fliptFlags = vi.hoisted(() => ({ boughtBankable: false }));
+vi.mock('~/server/flipt/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof FliptClient>();
+  return {
+    ...actual,
+    isFliptSync: (flag: string) =>
+      flag === actual.FLIPT_FEATURE_FLAGS.CREATOR_PROGRAM_BOUGHT_BUZZ_BANKABLE
+        ? fliptFlags.boughtBankable
+        : null,
+  };
+});
 vi.mock('~/server/services/buzz.service', () => ({
   getTransactionByExternalId: mockGetTransactionByExternalId,
   createBuzzTransaction: mockCreateBuzzTransaction,
@@ -573,11 +585,20 @@ describe('bankBuzz', () => {
       vi.setSystemTime(new Date('2026-04-15T12:00:00Z'));
     });
 
-    function mockBankableLedger({ snapshot, earned }: { snapshot: number; earned: number }) {
+    function mockBankableLedger({
+      snapshot,
+      earned,
+      bought = 0,
+    }: {
+      snapshot: number;
+      earned: number;
+      bought?: number;
+    }) {
       mockClickhouse.$query.mockImplementation(async (parts: string[] | string) => {
         const sql = typeof parts === 'string' ? parts : parts.join('');
         if (sql.includes('AS balance')) return [{ balance: String(snapshot) }];
-        if (sql.includes('AS consumed')) return [{ earned: String(earned), consumed: '0' }];
+        if (sql.includes('AS consumed'))
+          return [{ earned: String(earned), bought: String(bought), consumed: '0' }];
         return [{ balance: 35000 }];
       });
     }
@@ -697,6 +718,34 @@ describe('bankBuzz', () => {
 
       await expect(bankBuzz(userId, 10000, 'yellow')).rejects.toThrow('clickhouse down');
       expect(mockCreateBuzzTransaction).not.toHaveBeenCalled();
+    });
+
+    describe('bought Buzz', () => {
+      afterEach(() => {
+        fliptFlags.boughtBankable = false;
+      });
+
+      it('banks bought Buzz only while the flag is on', async () => {
+        mockBankableLedger({ snapshot: 0, earned: 10000, bought: 30000 });
+
+        await bankBuzz(userId, 100000, 'yellow');
+        expect(mockCreateBuzzTransaction).toHaveBeenLastCalledWith(
+          expect.objectContaining({ amount: 10000, type: TransactionType.Bank })
+        );
+
+        fliptFlags.boughtBankable = true;
+        await bankBuzz(userId, 100000, 'yellow');
+        expect(mockCreateBuzzTransaction).toHaveBeenLastCalledWith(
+          expect.objectContaining({ amount: 40000, type: TransactionType.Bank })
+        );
+      });
+
+      it('refuses to bank bought Buzz while the flag is off', async () => {
+        mockBankableLedger({ snapshot: 0, earned: 0, bought: 30000 });
+
+        await expect(bankBuzz(userId, 10000, 'yellow')).rejects.toThrow(/no bankable Buzz left/);
+        expect(mockCreateBuzzTransaction).not.toHaveBeenCalled();
+      });
     });
 
     it('rejects with a clear message when nothing bankable is left', async () => {
@@ -826,13 +875,34 @@ describe('getBanked after the bankable-amount cutover', () => {
       earned: 10000,
       spent: 0,
       consumed: 0,
+      bought: 0,
       remaining: 35000,
+      banked: 5000,
+      shortfall: 0,
+      boughtBankable: false,
     });
     expect(mockFetchThroughCache).toHaveBeenCalledWith(
       `${REDIS_KEYS.CREATOR_PROGRAM.BANKABLE}:${userId}`,
       expect.any(Function),
       { ttl: CacheTTL.sm }
     );
+  });
+
+  it('counts bought Buzz in remaining while the flag is on', async () => {
+    mockClickhouse.$query.mockImplementation(async (parts: string[] | string) => {
+      const sql = typeof parts === 'string' ? parts : parts.join('');
+      if (sql.includes('AS balance')) return [{ balance: '30000' }];
+      return [{ earned: '10000', bought: '20000', consumed: '0' }];
+    });
+    mockBankedAmounts(0, 5000);
+    fliptFlags.boughtBankable = true;
+    try {
+      const result = await getBanked(userId);
+      expect(result.bankable?.remaining).toBe(55000);
+      expect(result.bankable?.boughtBankable).toBe(true);
+    } finally {
+      fliptFlags.boughtBankable = false;
+    }
   });
 
   it('reads the ledger without waiting for the banked balance', async () => {
@@ -1067,13 +1137,13 @@ describe('getCompensationPool', () => {
 
   it('clamps forecasted size to current once the banking deadline has passed', async () => {
     // System time is pinned to 2026-04-15; the 2025-04 cycle's banking phase is long closed.
-    // getPoolForecast halves the raw balance (CREATOR_POOL_FORECAST_PORTION=50): 4M -> 2M > 1M current.
+    // getPoolForecast is last month's net banked total: 2M > 1M current.
     // Pool value is kept small (5k -> $400 after taxes/portion) so the per-buzz value stays under the
     // $1/1000 cap — otherwise both projections pin to the cap and the closing-condition assertion below
     // can't tell clamped from unclamped.
     mockClickhouse.$query
       .mockResolvedValueOnce([{ balance: 5000 }]) // pool value -> $400, below the cap at this size
-      .mockResolvedValueOnce([{ balance: 4000000 }]); // pool forecast -> 2M, above current
+      .mockResolvedValueOnce([{ balance: 2000000 }]); // last month banked 2M, above current
     mockGetUserBuzzAccount.mockResolvedValueOnce([{ balance: 1000000 }]); // pool size (current)
 
     const pool = await getCompensationPool({ month: new Date('2025-04-01') });
@@ -1090,7 +1160,7 @@ describe('getCompensationPool', () => {
     // 2026-04 cycle: banking runs 1st–27th and the pinned clock is the 15th, so it's still open.
     mockClickhouse.$query
       .mockResolvedValueOnce([{ balance: 50000 }]) // pool value
-      .mockResolvedValueOnce([{ balance: 4000000 }]); // pool forecast -> 2M, above current
+      .mockResolvedValueOnce([{ balance: 2000000 }]); // last month banked 2M, above current
     mockGetUserBuzzAccount.mockResolvedValueOnce([{ balance: 1000000 }]); // pool size (current)
 
     const pool = await getCompensationPool({ month: new Date('2026-04-01') });
@@ -1102,13 +1172,51 @@ describe('getCompensationPool', () => {
     // No month -> cached current-month path; the April 2026 banking window is still open on the pinned clock.
     mockClickhouse.$query
       .mockResolvedValueOnce([{ balance: 50000 }]) // pool value
-      .mockResolvedValueOnce([{ balance: 4000000 }]); // pool forecast -> 2M, above current
+      .mockResolvedValueOnce([{ balance: 2000000 }]); // last month banked 2M, above current
     mockGetUserBuzzAccount.mockResolvedValueOnce([{ balance: 1000000 }]); // pool size (current)
 
     const pool = await getCompensationPool({});
 
     expect(pool.size.current).toBe(1000000);
     expect(pool.size.forecasted).toBe(2000000);
+  });
+
+  it("forecasts from last month's net banked pool account (#9981, docs/features/creator-program.md)", async () => {
+    mockClickhouse.$query
+      .mockResolvedValueOnce([{ balance: 50000 }]) // pool value
+      .mockResolvedValueOnce([{ balance: 2000000 }]); // last month banked
+    mockGetUserBuzzAccount.mockResolvedValueOnce([{ balance: 1000000 }]);
+
+    await getCompensationPool({ month: new Date('2026-04-01') });
+
+    const forecastSql = mockClickhouse.$query.mock.calls
+      .map(([sql]) => String(sql))
+      .find((sql) => sql.includes('creatorProgramBank'));
+    expect(forecastSql).toContain('toAccountId = 202603');
+    expect(forecastSql).toContain('fromAccountId = 202603');
+  });
+
+  it('never forecasts a smaller pool than is already banked (#9981)', async () => {
+    // Banking still open (pinned clock 2026-04-15); this month has outgrown last month's 500k.
+    mockClickhouse.$query
+      .mockResolvedValueOnce([{ balance: 50000 }]) // pool value
+      .mockResolvedValueOnce([{ balance: 500000 }]); // last month banked
+    mockGetUserBuzzAccount.mockResolvedValueOnce([{ balance: 1000000 }]); // current
+
+    const pool = await getCompensationPool({ month: new Date('2026-04-01') });
+
+    expect(pool.size.forecasted).toBe(1000000);
+  });
+
+  it('floors the forecast at current on the cached (no-month) path too (#9981)', async () => {
+    mockClickhouse.$query
+      .mockResolvedValueOnce([{ balance: 50000 }]) // pool value
+      .mockResolvedValueOnce([{ balance: 500000 }]); // last month banked
+    mockGetUserBuzzAccount.mockResolvedValueOnce([{ balance: 1000000 }]); // current
+
+    const pool = await getCompensationPool({});
+
+    expect(pool.size.forecasted).toBe(1000000);
   });
 
   it('uses cache for current month queries', async () => {

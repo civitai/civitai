@@ -12,7 +12,7 @@ import type * as TrpcModule from '~/utils/trpc';
 
 /**
  * The "Add a hat" item in a content menu shows while the server says this viewer may wear the
- * event's hats. Justin and Ellie, 2026-10-09: hats are kept after the event, so the item stays once
+ * event's hats. Decided in #5626: hats are kept after the event, so the item stays once
  * the event has ended; if you are about to hide it again at the end, that reverses a product
  * decision.
  */
@@ -51,11 +51,11 @@ beforeEach(() => {
   askedWith = undefined;
 });
 
-function eventShown(at: Date, enabled?: boolean) {
+function eventShown(at: Date, enabled?: boolean, use?: 'wear' | 'play') {
   vi.setSystemTime(at);
   let result: ReturnType<typeof usePlayableEventDecoration>;
   function Probe() {
-    result = usePlayableEventDecoration('Image', enabled);
+    result = usePlayableEventDecoration('Image', enabled, use);
     return null;
   }
   root = createRoot(document.createElement('div'));
@@ -87,5 +87,15 @@ describe('usePlayableEventDecoration', () => {
     access = 'open';
     expect(eventShown(DURING_PREVIEW, false)).toBeUndefined();
     expect(askedWith?.enabled).toBe(false);
+  });
+
+  // Hat Turf asks for 'play': it scores and takes stickers, so it ends with the event while the hats stay.
+  it.each([
+    ['preview', DURING_PREVIEW, BIRTHDAY_2026_EVENT],
+    ['open', DURING_PREVIEW, BIRTHDAY_2026_EVENT],
+    ['ended', AFTER_END, undefined],
+  ])('offers play at %s: %s', (level, at, expected) => {
+    access = level;
+    expect(eventShown(at, true, 'play')).toBe(expected);
   });
 });

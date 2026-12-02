@@ -49,15 +49,26 @@ export const teamWaivedWhere = <W extends object>(where: W) => ({
   data: { path: ['waiver'], equals: TEAM_WAIVER },
 });
 
+/** Not the team waiver: its daily cap counts `team` rows, which ornaments must stay out of. */
+export const EVENT_WAIVER = 'event';
+
+export const eventWaivedWhere = <W extends object>(where: W) => ({
+  ...where,
+  data: { path: ['waiver'], equals: EVENT_WAIVER },
+});
+
 /**
- * A free-tier count, net of team-waived rows. Two counts in sequence, so a transaction client can
- * run it under its lock; waived rows are a subset of the base, so the difference is exact.
+ * A free-tier count, net of team- and event-waived rows. Counts in sequence, so a transaction client
+ * can run it under its lock; each waived set is a disjoint subset of the base (one `waiver` value per
+ * row), so the difference is exact.
  */
 export async function countFreeTier<W extends object>(
-  count: (where: W | ReturnType<typeof teamWaivedWhere<W>>) => Promise<number>,
+  count: (
+    where: W | ReturnType<typeof teamWaivedWhere<W>> | ReturnType<typeof eventWaivedWhere<W>>
+  ) => Promise<number>,
   where: W
 ) {
   const all = await count(where);
   if (!all) return 0;
-  return all - (await count(teamWaivedWhere(where)));
+  return all - (await count(teamWaivedWhere(where))) - (await count(eventWaivedWhere(where)));
 }

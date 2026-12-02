@@ -1,3 +1,5 @@
+import type { DB } from '@civitai/db-schema/kysely';
+import type { Selectable } from 'kysely';
 import { uniqBy } from 'lodash-es';
 import {
   onStorySparked,
@@ -10,6 +12,7 @@ import {
   COVER_IMAGE_UNAVAILABLE_MESSAGE,
   resolveCoverImageId,
 } from '~/server/services/cover-image.service';
+import { semanticImageHeldText } from '~/server/services/semantic-image-flags.sql';
 import { Prisma } from '@prisma/client';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { env } from '~/env/server';
@@ -35,11 +38,6 @@ import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import type { StorylineModActivity } from '~/server/services/moderator.service';
 import { trackModActivity } from '~/server/services/moderator.service';
 import { placementMoneyInFlightSql } from '~/server/services/placement-escrow.service';
-import {
-  accountHoldSql,
-  holdMarkerViewExists,
-  ownerHeldSql,
-} from '~/server/services/legal-hold.service';
 import { isPlacementBlocked } from '~/server/services/placement-moderation.service';
 import { enforceBlockedBrowsingTags } from '~/server/services/blocked-browsing-tags.service';
 import { placementPriceRanges } from '~/server/services/placement.service';
@@ -56,6 +54,7 @@ import {
   notifyStorylineTitleModerated,
 } from '~/server/services/text-scan/actions/storyline';
 import { scanEntityInBackground } from '~/server/services/text-scan/submit';
+import { getStorylineTextStubs } from '~/server/services/post-text.service';
 import { getStorylineImageCaptions } from '~/server/services/storyline-caption.service';
 import { getLatestAppeal, resolveEntityAppeal } from '~/server/services/report.service';
 import { clearTombstoneTips } from '~/server/services/storyline-chapter-removal.service';
@@ -118,7 +117,7 @@ import {
 } from '~/shared/constants/browsingLevel.constants';
 import type { PlacementSpaceMode } from '~/shared/utils/placement';
 import { effectivePlacementPrice, resolvePlacementSpace } from '~/shared/utils/placement';
-import type { MediaType } from '~/shared/utils/prisma/enums';
+import { imageNotRestrictedSql } from '~/server/common/image-visibility';
 
 type Db = Prisma.TransactionClient | typeof dbWrite;
 export type Viewer = { id: number; isModerator?: boolean } | undefined;
@@ -257,7 +256,7 @@ async function trackStorylineModEdit({
       storylineId,
       activity,
       error: error instanceof Error ? error.message : String(error),
-    }).catch(() => undefined);
+    });
   }
 }
 
@@ -883,21 +882,29 @@ export const createRootChapter = (
   });
 
 /**
- * The user's own storyline from this spark that has no chapter 1 yet and is not taken down.
+ * Advisory-lock class (`pg_advisory_xact_lock(int4, int4)`) serialising one user's starts from one
+ * spark image, so two at once cannot both miss the unwritten storyline and each create one.
  */
-export async function findUnwrittenSparkStoryline({
-  userId,
-  sparkImageId,
-}: {
-  userId: number;
-  sparkImageId: number;
-}) {
-  const [row] = await dbWrite.$queryRaw<{ id: number; title: string }[]>`
+export const STORYLINE_SPARK_START_LOCK_CLASS = 0x53544c31;
+
+/**
+ * The user's own storyline from this spark that has no chapter 1, nor a draft of one, and is not
+ * taken down.
+ */
+export async function findUnwrittenSparkStoryline(
+  { userId, sparkImageId }: { userId: number; sparkImageId: number },
+  db: Db = dbWrite
+) {
+  const [row] = await db.$queryRaw<{ id: number; title: string }[]>`
     SELECT s.id, s.title FROM "Storyline" s
     WHERE s."userId" = ${userId} AND s."sparkImageId" = ${sparkImageId}
       AND s."tosViolation" = false
       AND NOT EXISTS (
         SELECT 1 FROM "StorylineChapter" c WHERE c."storylineId" = s.id AND c.depth = 0
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM "StorylinePendingChapter" d
+        WHERE d."storylineId" = s.id AND d."parentChapterId" IS NULL
       )
     ORDER BY s.id DESC
     LIMIT 1
@@ -935,23 +942,29 @@ export async function createStoryline({
   if (!isStorylineCeilingLevel(maxNsfwLevel)) throw throwBadRequestError('Invalid maximum rating');
   await throwOnBlockedUserContent(title, { isModerator, surface: 'storyline' });
   if (sparkImageId) await assertStorylineSpark({ imageId: sparkImageId, userId, maxNsfwLevel });
-  if (sparkImageId && !postId) {
-    const unwritten = await findUnwrittenSparkStoryline({ userId, sparkImageId });
-    if (unwritten) {
-      // With no chapter yet, nothing depends on the old terms, so the ones just chosen win.
-      await dbWrite.storyline.update({
-        where: { id: unwritten.id },
-        data: { title, maxNsfwLevel, whoCanContinue: whoCanContinue ?? 'Anyone' },
-      });
-      if (title !== unwritten.title)
-        scanEntityInBackground({ entityType: 'Storyline', entityId: unwritten.id });
-      return { id: unwritten.id, rootChapterId: null };
-    }
-  }
-
-  let created: { id: number; rootChapterId: number | null };
+  let created: { id: number; rootChapterId: number | null; reusedTitle?: string };
   try {
     created = await dbWrite.$transaction(async (tx) => {
+      if (sparkImageId && !postId) {
+        // Relies on READ COMMITTED: the lookup's snapshot is taken after the lock, so a waiter sees
+        // the row the holder committed.
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${STORYLINE_SPARK_START_LOCK_CLASS}::int, hashtext(${userId}::text || ':' || ${sparkImageId}::text)::int)`;
+        const found = await findUnwrittenSparkStoryline({ userId, sparkImageId }, tx);
+        if (found)
+          // Waits out a `setFirstChapter` or `linkPendingChapter` on it, and blocks later ones until
+          // this commits. The second lookup's fresh snapshot then sees a chapter 1 or draft they wrote.
+          await tx.$queryRaw`SELECT id FROM "Storyline" WHERE id = ${found.id} FOR NO KEY UPDATE`;
+        const unwritten =
+          found && (await findUnwrittenSparkStoryline({ userId, sparkImageId }, tx));
+        if (unwritten && unwritten.id === found?.id) {
+          // With no chapter yet, nothing depends on the old terms, so the ones just chosen win.
+          await tx.storyline.update({
+            where: { id: unwritten.id },
+            data: { title, maxNsfwLevel, whoCanContinue: whoCanContinue ?? 'Anyone' },
+          });
+          return { id: unwritten.id, rootChapterId: null, reusedTitle: unwritten.title };
+        }
+      }
       if (postId) await assertPostCanBeChapter(tx, { postId, authorId: userId, maxNsfwLevel });
       const storyline = await tx.storyline.create({
         data: { userId, title, maxNsfwLevel, whoCanContinue, sparkImageId },
@@ -983,9 +996,11 @@ export async function createStoryline({
     if (isUniqueViolation(error)) throw throwBadRequestError('This post is already in a storyline');
     throw error;
   }
-  scanEntityInBackground({ entityType: 'Storyline', entityId: created.id });
-  if (created.rootChapterId && sparkImageId) void onStorySparked(created.id);
-  return created;
+  const { reusedTitle, ...result } = created;
+  if (reusedTitle !== title)
+    scanEntityInBackground({ entityType: 'Storyline', entityId: result.id });
+  if (result.rootChapterId && sparkImageId) void onStorySparked(result.id);
+  return result;
 }
 
 export const STORYLINE_SPARK_REFUSALS = {
@@ -1171,7 +1186,7 @@ function storylineCommentersSql(id: number) {
 }
 
 /**
- * The delete of storyline `id`, as ONE statement, so a hold placed while it runs cannot leave a
+ * The delete of storyline `id`, as ONE statement, so a report filed while it runs cannot leave a
  * partial copy, and its reports are stamped before their link is set NULL. Returns how many it
  * deleted.
  */
@@ -1182,8 +1197,7 @@ function deleteStorylineStatement(
     ownerId,
     deletedById,
     asModerator,
-    markerView,
-  }: { id: number; ownerId: number; deletedById: number; asModerator: boolean; markerView: boolean }
+  }: { id: number; ownerId: number; deletedById: number; asModerator: boolean }
 ) {
   const owner = Prisma.sql`${ownerId}::int`;
   return tx.$executeRaw`
@@ -1198,28 +1212,15 @@ function deleteStorylineStatement(
     facts AS MATERIALIZED (
       SELECT
         EXISTS (SELECT 1 FROM open_reports) AS reported,
-        ${ownerHeldSql(owner)} AS owner_held,
-        EXISTS (
-          SELECT 1 FROM "StorylineChapter" c
-          WHERE c."storylineId" = ${id} AND ${ownerHeldSql(Prisma.raw('c."userId"'))}
-        ) AS author_held,
-        EXISTS (
-          SELECT 1 FROM pending p WHERE ${accountHoldSql(Prisma.raw('p."userId"'), markerView)}
-        ) AS pending_author_held,
         EXISTS (
           SELECT 1 FROM "StorylineChapter" c
           WHERE c."storylineId" = ${id} AND c."removedAt" IS NOT NULL
         ) AS tombstoned
     ),
     keep AS MATERIALIZED (
-      SELECT (
-          reported OR owner_held OR author_held OR pending_author_held OR tombstoned
-        ) IS NOT FALSE AS keep,
+      SELECT (reported OR tombstoned) IS NOT FALSE AS keep,
         array_remove(ARRAY[
           CASE WHEN reported THEN 'open-report' END,
-          CASE WHEN owner_held THEN 'owner' END,
-          CASE WHEN author_held THEN 'chapter-author' END,
-          CASE WHEN pending_author_held THEN 'pending-author' END,
           CASE WHEN tombstoned THEN 'tombstone' END
         ], NULL) AS reasons
       FROM facts
@@ -1324,8 +1325,6 @@ export async function deleteStoryline({
   userId: number;
   isModerator?: boolean;
 }) {
-  // Read outside the transaction: what `accountHoldSql` needs.
-  const markerView = await holdMarkerViewExists();
   let spark: { actorId: number; imageId: number | null } | undefined;
   await dbWrite.$transaction(async (tx) => {
     // Ownership first, unlocked (the owner never changes), so no one else's call takes a lock.
@@ -1395,7 +1394,6 @@ export async function deleteStoryline({
         ownerId: owned.userId,
         deletedById: userId,
         asModerator,
-        markerView,
       });
     } catch (error) {
       // One answer for any failure, so a failed copy cannot be told from any other.
@@ -1404,7 +1402,7 @@ export async function deleteStoryline({
         name: 'storyline-delete',
         message: (error as Error)?.message,
         storylineId: id,
-      }).catch(() => undefined);
+      });
       throw new TRPCError({
         code: 'INTERNAL_SERVER_ERROR',
         message: STORYLINE_DELETE_REFUSALS.failed,
@@ -1569,48 +1567,7 @@ export async function removeStorylineChapter({
     `;
     if (role === 'moderator')
       await tx.$executeRaw`UPDATE "StorylineChapter" SET "removedAt" = now() WHERE id = ${chapterId}`;
-    else {
-      // Every owner's or author's removal is the same hard delete. When either must be kept for
-      // records, this same statement copies the chapter and the rows its delete cascades to, so the
-      // decision is made at the write. The row is locked, so no child row can join it meanwhile.
-      const kept = Prisma.sql`(${ownerHeldSql(Prisma.sql`${ownerId}::int`)} OR ${ownerHeldSql(
-        Prisma.sql`${chapter.userId}::int`
-      )})`;
-      const ids = Prisma.sql`${ownerId}::int, ${chapter.userId}::int`;
-      await tx.$executeRaw`
-        WITH kept AS (SELECT ${kept} AS kept),
-        chapter AS (
-          -- Its columns change together with the chapter copy in deleteStorylineStatement.
-          INSERT INTO "HeldStorylineChapter" (id, "storylineId", "postId", "userId", depth,
-            "placementId", "createdAt", "removedAt", "ownerId", "authorId")
-          SELECT id, "storylineId", "postId", "userId", depth, "placementId", "createdAt",
-            "removedAt", ${ids}
-          FROM "StorylineChapter" WHERE id = ${chapterId} AND (SELECT kept FROM kept) IS NOT FALSE
-        ),
-        edges AS (
-          INSERT INTO "HeldStorylineChapterEdge" ("storylineId", "chapterId", "parentChapterId",
-            canon, "createdAt", "ownerId", "authorId")
-          SELECT "storylineId", "chapterId", "parentChapterId", canon, "createdAt", ${ids}
-          FROM "StorylineChapterEdge"
-          WHERE "chapterId" = ${chapterId} AND (SELECT kept FROM kept) IS NOT FALSE
-        ),
-        choices AS (
-          INSERT INTO "HeldStorylineBranchChoice" ("userId", "parentChapterId", "chapterId",
-            "createdAt", "updatedAt", "ownerId", "authorId")
-          SELECT "userId", "parentChapterId", "chapterId", "createdAt", "updatedAt", ${ids}
-          FROM "StorylineBranchChoice"
-          WHERE ("chapterId" = ${chapterId} OR "parentChapterId" = ${chapterId}) AND (SELECT kept FROM kept) IS NOT FALSE
-        ),
-        clicks AS (
-          INSERT INTO "HeldStorylineCreateClick" ("userId", "parentChapterId", "createdAt",
-            "ownerId", "authorId")
-          SELECT "userId", "parentChapterId", "createdAt", ${ids}
-          FROM "StorylineCreateClick"
-          WHERE "parentChapterId" = ${chapterId} AND (SELECT kept FROM kept) IS NOT FALSE
-        )
-        DELETE FROM "StorylineChapter" WHERE id = ${chapterId}
-      `;
-    }
+    else await tx.$executeRaw`DELETE FROM "StorylineChapter" WHERE id = ${chapterId}`;
     // A tombstone, or a leaf deleted from under one, can leave the main route ending where
     // nothing can be added.
     await clearTombstoneTips(
@@ -2985,6 +2942,27 @@ export async function removeStorylineCollaborator({
 }
 
 /**
+ * The post the storyline's owner is writing chapter 1 in, for the owner alone (not moderators):
+ * the server refuses a second chapter-1 draft, so a way back to this one is the only way on.
+ */
+export async function getFirstChapterDraftPostId({
+  storylineId,
+  viewer,
+}: {
+  storylineId: number;
+  viewer: Viewer;
+}) {
+  if (!viewer) return null;
+  const [row] = await dbRead.$queryRaw<{ postId: number }[]>`
+    SELECT d."postId" FROM "StorylinePendingChapter" d
+    JOIN "Storyline" s ON s.id = d."storylineId"
+    WHERE d."storylineId" = ${storylineId} AND d."parentChapterId" IS NULL
+      AND s."userId" = ${viewer.id} AND d."userId" = ${viewer.id}
+  `;
+  return row?.postId ?? null;
+}
+
+/**
  * A storyline's header. Not found when it is hidden from this viewer or outside their browsing
  * level (see `isStorylineOutsideLevel`): the title and cast belong to a story they could not
  * open.
@@ -3050,8 +3028,9 @@ export async function getStoryline({
     AND (p."nsfwLevel" & ${browsingLevel}::int) <> 0
     AND (p."nsfwLevel" & ~${ceilingMask}::int) = 0`;
   const castIds = [storyline.userId, ...collaboratorIds];
-  const [counts, authors, castCounts, mainPath, chosen, spark] = await Promise.all([
-    dbRead.$queryRaw<{ chapters: number; contributors: number }[]>`
+  const [counts, authors, castCounts, mainPath, chosen, spark, firstChapterDraftPostId] =
+    await Promise.all([
+      dbRead.$queryRaw<{ chapters: number; contributors: number }[]>`
       SELECT COUNT(*)::int AS chapters,
         COUNT(DISTINCT c."userId") FILTER (WHERE p.id IS NOT NULL AND ${visibleChapter})::int
           AS contributors
@@ -3059,36 +3038,39 @@ export async function getStoryline({
       LEFT JOIN "Post" p ON p.id = c."postId"
       WHERE c."storylineId" = ${id}
     `,
-    dbRead.$queryRaw<{ userId: number; chapterCount: number }[]>`
+      dbRead.$queryRaw<{ userId: number; chapterCount: number }[]>`
       SELECT c."userId", COUNT(*)::int AS "chapterCount" FROM "StorylineChapter" c
       JOIN "Post" p ON p.id = c."postId"
       WHERE c."storylineId" = ${id} AND c."userId" <> ${storyline.userId} AND ${visibleChapter}
       GROUP BY c."userId" ORDER BY COUNT(*) DESC, c."userId"
       LIMIT ${STORYLINE_MAX_CONTRIBUTORS}
     `,
-    // The owner's and collaborators' own counts, which the list above may not reach.
-    dbRead.$queryRaw<{ userId: number; chapterCount: number }[]>`
+      // The owner's and collaborators' own counts, which the list above may not reach.
+      dbRead.$queryRaw<{ userId: number; chapterCount: number }[]>`
       SELECT c."userId", COUNT(*)::int AS "chapterCount" FROM "StorylineChapter" c
       JOIN "Post" p ON p.id = c."postId"
       WHERE c."storylineId" = ${id} AND c."userId" = ANY(${castIds}::int[]) AND ${visibleChapter}
       GROUP BY c."userId"
     `,
-    root
-      ? getStorylineMainPath({
-          rootChapterId: root.id,
-          ceiling: storylineCeiling(storyline),
-          viewer,
-          browsingLevel,
-          blockedUserIds,
-          gate,
-        }).then((route) => withOwnerPaid(route, storyline.userId, viewer))
-      : [],
-    getChosenStorylineImages(gate, [
-      { storylineId: id, imageId: storyline.heroImageId },
-      { storylineId: id, imageId: storyline.coverImageId },
-    ]),
-    getStorylineSpark(gate, id, storyline.sparkImageId),
-  ]);
+      root
+        ? getStorylineMainPath({
+            rootChapterId: root.id,
+            ceiling: storylineCeiling(storyline),
+            viewer,
+            browsingLevel,
+            blockedUserIds,
+            gate,
+          }).then((route) => withOwnerPaid(route, storyline.userId, viewer))
+        : [],
+      getChosenStorylineImages(gate, [
+        { storylineId: id, imageId: storyline.heroImageId },
+        { storylineId: id, imageId: storyline.coverImageId },
+      ]),
+      getStorylineSpark(gate, id, storyline.sparkImageId),
+      !root && viewer?.id === storyline.userId
+        ? getFirstChapterDraftPostId({ storylineId: id, viewer })
+        : null,
+    ]);
   const contributorUsers = authors.length
     ? await dbRead.user.findMany({
         where: {
@@ -3155,6 +3137,7 @@ export async function getStoryline({
     // Chapter 1's post id, whatever this reader may see of it: for the discussion thread, not a
     // cover. Take a cover from the reading path, which tombstones chapter 1 where it must.
     rootPostId: root?.postId ?? null,
+    firstChapterDraftPostId,
     chapterCount: counts[0]?.chapters ?? 0,
     contributorCount: counts[0]?.contributors ?? 0,
     viewerRole: !viewer
@@ -3684,11 +3667,14 @@ export async function getStorylinePath({
   via = [],
   viewer,
   browsingLevel,
+  withTexts = false,
 }: {
   chapterId: number;
   via?: number[];
   viewer: Viewer;
   browsingLevel: number;
+  /** The viewer has the `storylineText` flag: return the chapters' text item stubs. */
+  withTexts?: boolean;
 }) {
   const target = await dbRead.storylineChapter.findUnique({
     where: { id: chapterId },
@@ -3769,7 +3755,7 @@ export async function getStorylinePath({
 
   const gate = getStorylineImageGate(viewer, browsingLevel, blockedUserIds);
   const captionPostIds = chapters.flatMap((chapter) => (chapter.post ? [chapter.post.id] : []));
-  const [routeChapters, captions] = await Promise.all([
+  const [routeChapters, captions, texts] = await Promise.all([
     withOwnerPaid(onRoute(rows, chapters), storyline.userId, viewer).then((route) =>
       withFirstImages(gate, route)
     ),
@@ -3785,12 +3771,21 @@ export async function getStorylinePath({
         hiddenTagIds,
       });
     })(),
+    withTexts
+      ? getStorylineTextStubs({
+          postIds: captionPostIds,
+          browsingLevel,
+          maxNsfwLevel: storyline.maxNsfwLevel,
+        })
+      : [],
   ]);
   return {
     storyline,
     chapters: routeChapters,
     /** Caption text by image id. */
     captions: Object.fromEntries(captions) as Record<number, string>,
+    /** The chapters' text items, without content (`post.get` carries it). */
+    texts,
     hasEarlier: (rows[0]?.depth ?? 0) > 0,
   };
 }
@@ -4013,7 +4008,7 @@ export async function recordStorylineBranchChoice({
       message: 'fork counts not written through after a choice; marked stale',
       chapterId: fromChapterId,
       error: error instanceof Error ? error.message : String(error),
-    }).catch(() => undefined);
+    });
     await bustFetchThroughCache(key).catch(() => undefined);
   }
 }
@@ -4075,18 +4070,10 @@ export async function getStorylineEarlyAccessStats() {
   return { signups, createClickReaders: clicks?.readers ?? 0, createClicks: clicks?.clicks ?? 0 };
 }
 
-export type StorylineFeedCover = {
-  id: number;
-  url: string;
-  type: MediaType;
-  nsfwLevel: number;
-  hash: string | null;
-  width: number | null;
-  height: number | null;
-  userId: number;
-  minor: boolean;
-  poi: boolean;
-};
+export type StorylineFeedCover = Pick<
+  Selectable<DB['Image']>,
+  'id' | 'url' | 'type' | 'nsfwLevel' | 'hash' | 'width' | 'height' | 'userId' | 'minor' | 'poi'
+>;
 
 export type StorylineImageGate = {
   viewer: Viewer;
@@ -4143,8 +4130,10 @@ function storylineImageVisible(gate: StorylineImageGate) {
   const viewerId = gate.viewer?.id ?? -1;
   return Prisma.sql`i.ingestion = 'Scanned' AND i."tosViolation" = false AND i."needsReview" IS NULL
       AND i."acceptableMinor" = false
-      -- Shown to everyone who sees the card or page, so no minor or real-person image.
-      AND i.minor = false AND i.poi = false
+      -- Shown to everyone who sees the card or page, so no minor, real-person, blocked, held or
+      -- restricted image.
+      AND i.minor = false AND i.poi = false AND i."blockedFor" IS NULL
+      AND NOT ${Prisma.raw(semanticImageHeldText('i'))} AND ${imageNotRestrictedSql()}
       AND (p.id IS NULL OR p.availability <> 'Private' OR p."userId" = ${viewerId})
       AND i."nsfwLevel" <> 0
       AND (i."nsfwLevel" & ${gate.browsingLevel}::int) <> 0
@@ -4389,6 +4378,7 @@ export async function getStorylinesInfinite({
   viewer,
   browsingLevel,
   userId,
+  ids,
 }: {
   filter: StorylineFeedFilter;
   sort: StorylineFeedSort;
@@ -4399,6 +4389,8 @@ export async function getStorylinesInfinite({
   browsingLevel: number;
   /** Only this owner's storylines (their profile), under the same gates as the feed. */
   userId?: number;
+  /** Only these storylines (a search's candidates), under the same gates as the feed. */
+  ids?: number[];
 }) {
   const excluded = [...(await getViewerExcludedIds(viewer))];
   const viewerId = viewer?.id ?? -1;
@@ -4427,6 +4419,7 @@ export async function getStorylinesInfinite({
       SELECT 1 FROM "StorylineFollow" sf WHERE sf."storylineId" = st.id AND sf."userId" = ${viewerId}
     )`);
   if (userId) where.push(Prisma.sql`st."userId" = ${userId}`);
+  if (ids) where.push(Prisma.sql`st.id = ANY(${ids}::int[])`);
   if (filter === 'open') {
     // A Complete storyline takes no continuations, whatever its space says.
     where.push(Prisma.sql`st.status <> 'Complete'`);
@@ -4562,7 +4555,7 @@ export async function getStorylinesInfinite({
         type: 'warning',
         message: 'continue prices unavailable for a feed page',
         error: error instanceof Error ? error.message : String(error),
-      }).catch(() => undefined);
+      });
       return new Map<number, { max: number }>();
     }),
   ]);

@@ -78,6 +78,23 @@ describe('feed baseModels filter', () => {
     ).toMatchObject({ baseModels: ['MiniMax H3'] });
   });
 
+  // civitai/civitai#11015
+  it.each([
+    ['a session or full-access key', true],
+    ['a scoped key', false],
+  ])("reads the models feed with the owner's view only on %s", async (_n, asOwner) => {
+    await getHomeBlockData({
+      input: {},
+      homeBlock: feedBlock({ entity: 'models' }),
+      asOwner,
+    } as Parameters<typeof getHomeBlockData>[0]);
+
+    const [args] = getModelsWithImagesAndModelVersionsMock.mock.calls[0] as unknown[];
+    expect(args).toMatchObject({
+      ownerView: asOwner,
+    });
+  });
+
   it('sends no baseModels to the models feed when the block configures none', async () => {
     await getHomeBlockData({ input: {}, homeBlock: feedBlock({ entity: 'models' }) });
 
@@ -191,5 +208,26 @@ describe('new & upcoming pool caps', () => {
     await shipped({ entity: 'images', newCreators: true, limit: 42 });
 
     expect(imagesArg().limit).toBe(42);
+  });
+});
+
+// The home-block editor reads blocks with the moderator's user; its views come from the credential.
+describe('feed views', () => {
+  it.each<[string, { asModerator?: boolean; asOwner?: boolean }]>([
+    ['a scoped key', { asModerator: false, asOwner: false }],
+    ['a session (control)', { asModerator: true, asOwner: true }],
+    ['a caller naming no view (fail closed)', {}],
+  ])("reads a moderator's images feed on %s", async (_, views) => {
+    await getHomeBlockData({
+      input: {},
+      homeBlock: feedBlock({ entity: 'images' }) as never,
+      user: { id: 5, isModerator: true } as never,
+      ...views,
+    });
+
+    expect((getAllImagesIndexMock.mock.calls[0] as unknown[] | undefined)?.[0]).toMatchObject({
+      asModerator: views.asModerator ?? false,
+      asOwner: views.asOwner ?? false,
+    });
   });
 });

@@ -1,5 +1,6 @@
 import { TRPCError } from '@trpc/server';
 
+import { assertNotImpersonating } from '~/server/auth/refuse-while-impersonating';
 import {
   getAppEarningsSchema,
   getPendingAppTransferSchema,
@@ -13,10 +14,11 @@ import {
   setCollaboratorDisplayedSchema,
   transferIdSchema,
 } from '~/server/schema/blocks/app-collaborator.schema';
-import { isAppBlocksAuthorEnabled } from '~/server/services/app-blocks-flag';
+import { enforceAppBlocksAuthorFlag } from '~/server/trpc/app-blocks-author.middleware';
 import { rateLimit } from '~/server/middleware.trpc';
 import { appDeveloperProcedure, middleware, protectedProcedure, router } from '~/server/trpc';
 import type { SessionUser } from '~/types/session';
+import { usageLimits } from '~/shared/constants/usage-limits';
 
 /**
  * App Listing COLLABORATORS — seat management, ownership transfer, and the APP-SCOPED
@@ -63,20 +65,6 @@ import type { SessionUser } from '~/types/session';
  * Annotate the day a CLI command needs one.
  */
 
-const enforceAppBlocksAuthorFlag = middleware(async ({ ctx, next }) => {
-  // Every attachment below is `protectedProcedure.use(...)`, so `isAuthed` has already
-  // run and `ctx.user` is non-null at runtime — but this is a bare `middleware`, whose
-  // ctx type does not carry that narrowing. `isAppBlocksAuthorEnabled` REQUIRES a
-  // subject (a capability has nothing to authorize without one), so the compiler makes
-  // this refusal mandatory rather than optional. Keep it: it is also what makes the
-  // middleware safe if it is ever attached to a `publicProcedure`.
-  if (!ctx.user) {
-    throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Apps authoring is not enabled' });
-  }
-  if (await isAppBlocksAuthorEnabled({ user: ctx.user })) return next();
-  throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Apps authoring is not enabled' });
-});
-
 /** Map the service's typed errors onto tRPC codes; pass anything else through. */
 async function run<T>(fn: () => Promise<T>): Promise<T> {
   const { mapCollaboratorError } = await import(
@@ -114,6 +102,16 @@ function assertNotBanned(user: SessionUser | undefined): void {
   }
 }
 
+const COLLABORATORS_REFUSED = "App collaborators can't be changed while impersonating";
+const TRANSFER_REFUSED = "App ownership can't be transferred while impersonating";
+
+/** Ahead of the rate limit, so a refused impersonated call is not counted against the user. */
+const rejectImpersonation = (message: string) =>
+  middleware(({ ctx, next }) => {
+    assertNotImpersonating(ctx, message);
+    return next();
+  });
+
 export const appCollaboratorsRouter = router({
   // -------------------------------------------------------------------------
   // OWNER: seat management.
@@ -124,13 +122,8 @@ export const appCollaboratorsRouter = router({
    * (notification only). Rate-limited so an owner cannot spray invitations.
    */
   invite: appDeveloperProcedure
-    .use(
-      rateLimit({
-        limit: 30,
-        period: 3600,
-        errorMessage: 'Too many collaborator invitations — slow down.',
-      })
-    )
+    .use(rejectImpersonation(COLLABORATORS_REFUSED))
+    .use(rateLimit(usageLimits('apps.collaborator-invites')))
     .input(inviteAppCollaboratorSchema)
     .mutation(async ({ ctx, input }) => {
       assertNotBanned(ctx.user as SessionUser);
@@ -161,13 +154,7 @@ export const appCollaboratorsRouter = router({
    * when the accumulated id set actually changes, not per keystroke.
    */
   ineligibleTargets: appDeveloperProcedure
-    .use(
-      rateLimit({
-        limit: 600,
-        period: 3600,
-        errorMessage: 'Too many collaborator lookups — slow down.',
-      })
-    )
+    .use(rateLimit(usageLimits('apps.collaborator-lookups')))
     .input(screenAppCollaboratorTargetsSchema)
     .query(async ({ ctx, input }) => {
       assertNotBanned(ctx.user as SessionUser);
@@ -213,6 +200,7 @@ export const appCollaboratorsRouter = router({
     .use(enforceAppBlocksAuthorFlag)
     .input(respondToAppInviteSchema)
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, COLLABORATORS_REFUSED);
       if (input.accept) assertNotBanned(ctx.user as SessionUser);
       const { respondToInvite } = await import('~/server/services/blocks/app-collaborator.service');
       return run(() =>
@@ -383,13 +371,8 @@ export const appCollaboratorsRouter = router({
    * pending offer confers ZERO capability on the recipient.
    */
   initiateTransfer: appDeveloperProcedure
-    .use(
-      rateLimit({
-        limit: 10,
-        period: 3600,
-        errorMessage: 'Too many ownership transfer attempts — slow down.',
-      })
-    )
+    .use(rejectImpersonation(TRANSFER_REFUSED))
+    .use(rateLimit(usageLimits('apps.ownership-transfers')))
     .input(initiateAppTransferSchema)
     .mutation(async ({ ctx, input }) => {
       assertNotBanned(ctx.user as SessionUser);
@@ -413,6 +396,7 @@ export const appCollaboratorsRouter = router({
     .use(enforceAppBlocksAuthorFlag)
     .input(transferIdSchema)
     .mutation(async ({ ctx, input }) => {
+      assertNotImpersonating(ctx, TRANSFER_REFUSED);
       assertNotBanned(ctx.user as SessionUser);
       const { acceptTransfer } = await import(
         '~/server/services/blocks/app-ownership-transfer.service'

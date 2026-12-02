@@ -1,3 +1,7 @@
+import {
+  NOT_RESERVED_LOOKALIKES,
+  RESERVED_LOOKALIKES,
+} from '@civitai/shared/username-lookalike.fixtures';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { setEnv } from '~/__tests__/mocks/env.mock';
@@ -11,6 +15,7 @@ import { redisMock } from '~/__tests__/mocks/redis.mock';
 const SHARED = 900;
 const OTHER = 501;
 const SQUATTER = 502;
+const LOOKALIKE_HOLDER = 503;
 
 const h = vi.hoisted(() => ({
   session: vi.fn(),
@@ -27,7 +32,7 @@ vi.mock('~/server/clickhouse/client', () => ({
 vi.mock('@civitai/next-axiom', () => ({ withAxiom: (fn: unknown) => fn }));
 vi.mock('~/server/services/user.service', () => ({ forceUpdateUserIdentity: h.update }));
 
-const handler = (await import('~/pages/api/mod/user/update-identity')).default;
+const handler = (await import('~/server/api-routes/mod/user/update-identity')).default;
 
 function call(body: Record<string, unknown>) {
   const req = { method: 'POST', headers: {}, body, query: {} };
@@ -44,17 +49,13 @@ function call(body: Record<string, unknown>) {
   return (handler as (req: unknown, res: unknown) => Promise<unknown>)(req, res).then(() => status);
 }
 
-const LOOKALIKES = [
-  'Civ1taiModeration',
-  'Civitai_Moderation',
-  'CivitaiModerat\u0456on',
-  'Civitai\u200bModeration',
-];
+const LOOKALIKES = RESERVED_LOOKALIKES;
 
 const usernames: Record<number, string> = {
   [SHARED]: 'CivitaiModeration',
   [OTHER]: 'someone',
   [SQUATTER]: 'civitaimoderation',
+  [LOOKALIKE_HOLDER]: 'CivitaiModerati0n',
 };
 
 beforeEach(() => {
@@ -85,6 +86,24 @@ describe('POST /api/mod/user/update-identity and the reserved username', () => {
   it.each(LOOKALIKES)('refuses giving another account the lookalike %j', async (username) => {
     expect(await call({ userId: OTHER, username })).toBe(400);
     expect(h.update).not.toHaveBeenCalled();
+  });
+
+  it.each(NOT_RESERVED_LOOKALIKES)(
+    'lets another account take %j, which holds only part of the reserved name',
+    async (username) => {
+      expect(await call({ userId: OTHER, username })).toBe(200);
+    }
+  );
+
+  it('lets an account keep a lookalike it already holds through an email edit', async () => {
+    expect(
+      await call({
+        userId: LOOKALIKE_HOLDER,
+        username: 'CivitaiModerati0n',
+        email: 'a@example.com',
+      })
+    ).toBe(200);
+    expect(h.update).toHaveBeenCalledOnce();
   });
 
   it('refuses renaming the shared account to a lookalike of its name', async () => {

@@ -1,6 +1,7 @@
 import { Stack, Title } from '@mantine/core';
 import { useRouter } from 'next/router';
 import { z } from 'zod';
+import { Announcements } from '~/components/Announcements/Announcements';
 import { FeedLayout } from '~/components/AppLayout/FeedLayout';
 import { NotFound } from '~/components/AppLayout/NotFound';
 import { Page } from '~/components/AppLayout/Page';
@@ -82,4 +83,7 @@ function ChallengeEventPage() {
   );
 }
 
-export default Page(ChallengeEventPage, { InnerLayout: FeedLayout, announcements: true });
+export default Page(ChallengeEventPage, {
+  InnerLayout: FeedLayout,
+  announcements: <Announcements className="mb-3" />,
+});

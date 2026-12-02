@@ -1,3 +1,4 @@
+import { withoutCallbacks } from '~/server/services/orchestrator/workflow-redaction';
 import type {
   GetWorkflowData,
   Options,
@@ -28,7 +29,12 @@ import type {
   workflowIdSchema,
   workflowQuerySchema,
 } from '~/server/schema/orchestrator/workflows.schema';
-import { createOrchestratorClient } from '~/server/services/orchestrator/client';
+import type { OrchestratorCredential } from '~/server/services/orchestrator/client';
+import {
+  createOrchestratorClient,
+  orchestratorClientFor,
+} from '~/server/services/orchestrator/client';
+import { throwIfApiKeyBuzzLimitRefusal } from '~/server/orchestrator/api-key-buzz-limit-refusal';
 import { observeOrchestratorRead } from '~/server/services/orchestrator/orchestrator-read-metrics';
 import {
   clampSubmitSource,
@@ -91,7 +97,7 @@ const ORCHESTRATOR_QUERY_TIMEOUT_MS = 20_000;
 // tighten later once the healthy-tail p99 is confirmed via the latency dashboard. A fired
 // AbortSignal.timeout() surfaces a `TimeoutError`, which the existing getWorkflow catch /
 // default branch classifies via isUpstreamNetworkError → retry-able 503 (no new handling).
-const ORCHESTRATOR_GET_TIMEOUT_MS = 20_000;
+export const ORCHESTRATOR_GET_TIMEOUT_MS = 20_000;
 
 // Per-attempt backstop for the whatIf cost-estimate SUBMIT only (not generate). whatIf
 // (orchestrator.whatIfFromGraph) is a side-effect-free estimate that, on img2img inputs,
@@ -230,6 +236,7 @@ export async function queryWorkflows({
     (performance.now() - readStart) / 1000
   );
   if (!data) {
+    throwIfApiKeyBuzzLimitRefusal(error.status, error, token);
     switch (error.status) {
       case 400:
         throw throwBadRequestError(error.detail);
@@ -263,15 +270,15 @@ export async function queryWorkflows({
   }
   const { next, items = [] } = data;
 
-  return { nextCursor: next, items };
+  return { nextCursor: next, items: items.map(withoutCallbacks) };
 }
 
 export async function getWorkflow({
-  token,
   path,
   query,
-}: Options<GetWorkflowData> & { token: string }) {
-  const client = createOrchestratorClient(token);
+  ...credential
+}: Omit<Options<GetWorkflowData>, 'client'> & OrchestratorCredential) {
+  const client = orchestratorClientFor(credential);
   // Additive read instrumentation: time ONLY the orchestrator client network call and record exactly one
   // observation (in the `.catch` on a reject, else on the resolve path below). This is the statusUpdate poll
   // hot path — the read the #2883 backstop targets. Purely observational; does NOT change control flow.
@@ -309,6 +316,11 @@ export async function getWorkflow({
     (performance.now() - readStart) / 1000
   );
   if (!data) {
+    throwIfApiKeyBuzzLimitRefusal(
+      error.status,
+      error,
+      'token' in credential ? credential.token : ''
+    );
     switch (error.status) {
       case 400:
         throw throwBadRequestError(error.detail);
@@ -343,7 +355,7 @@ export async function getWorkflow({
     }
   }
 
-  return data;
+  return withoutCallbacks(data);
 }
 
 export async function submitWorkflow({
@@ -478,7 +490,7 @@ export async function submitWorkflow({
       console.log('----Workflow End Error Request Body----');
     }
     try {
-      throwOrchestratorFailure({ error, response, message, unavailableMessage });
+      throwOrchestratorFailure({ error, response, message, unavailableMessage, token });
     } catch (e) {
       // Additive: record which attempt received this response and its status, as a
       // non-enumerable property (see `submit-failure.ts`). The thrown error is
@@ -489,7 +501,7 @@ export async function submitWorkflow({
     }
   }
 
-  return result.data;
+  return withoutCallbacks(result.data);
 }
 
 type SubmitOptions = Options<SubmitWorkflowData, false>;
@@ -636,6 +648,7 @@ export async function submitWorkflowWithRetry(
       // park that is `3 x 30s` from one that is a single 95s attempt; a counter alone cannot make that
       // join. Cardinality-free (a span attribute, not a label).
       setActiveSpanAttributes({ 'orchestrator.submit.attempts': result.attempts });
+      if (result.data) result.data = withoutCallbacks(result.data);
       return result;
     }
   );
@@ -801,11 +814,31 @@ function timeoutSignal(ms: number) {
 
 export async function cancelWorkflow({
   workflowId,
-  token,
-}: z.infer<typeof workflowIdSchema> & { token: string }) {
-  const client = createOrchestratorClient(token);
+  throwOnError,
+  ...credential
+}: z.infer<typeof workflowIdSchema> &
+  OrchestratorCredential & {
+    /**
+     * Surface a non-2xx cancel as a throw carrying the HTTP `status`, as `deleteWorkflow`; OFF keeps
+     * every existing caller.
+     */
+    throwOnError?: boolean;
+  }): Promise<number | undefined> {
+  const client = orchestratorClientFor(credential);
 
-  await clientUpdateWorkflow({ client, path: { workflowId }, body: { status: 'canceled' } });
+  const result = await clientUpdateWorkflow({
+    client,
+    path: { workflowId },
+    body: { status: 'canceled' },
+  });
+  const status = result?.response?.status;
+  if (throwOnError && result?.error) {
+    throw Object.assign(
+      new Error(`cancelWorkflow failed for ${workflowId}: ${JSON.stringify(result.error)}`),
+      { status }
+    );
+  }
+  return status;
 }
 
 export async function deleteWorkflow({
@@ -851,10 +884,13 @@ export async function updateWorkflow({
   workflowId,
   token,
   throwOnError,
+  signal,
   ...body
 }: UpdateWorkflowRequest & {
   token: string;
   workflowId: string;
+  /** Bounds the write; the read-back after it is not. */
+  signal?: AbortSignal;
   /**
    * Surface a refused update (the orchestrator's 400 for an unlock it won't charge, a 403 for
    * insufficient Buzz) as a throw. Off by default, as for `deleteWorkflow`: the generated client
@@ -864,10 +900,48 @@ export async function updateWorkflow({
 }) {
   const client = createOrchestratorClient(token);
 
-  const { error, response } = await clientUpdateWorkflow({ client, path: { workflowId }, body });
+  const { error, response } = await clientUpdateWorkflow({
+    client,
+    path: { workflowId },
+    body,
+    ...(signal ? { signal } : {}),
+  });
   if (throwOnError && !response?.ok)
-    throwOrchestratorFailure({ error, response, message: orchestratorErrorMessage(error) });
+    throwOrchestratorFailure({ error, response, message: orchestratorErrorMessage(error), token });
   return await getWorkflow({ token, path: { workflowId } });
+}
+
+/**
+ * The App Blocks output unlock's write: `allowMatureContent: true`, bounded by `signal`, with no
+ * read-back. Two failures are REPORTED rather than thrown, because the caller answers them
+ * differently from an error:
+ *   - `insufficient-funds`: the orchestrator's 403, it could not take the yellow charge;
+ *   - `no-response`: no HTTP response at all (the client resolves with `response: undefined` when
+ *     the fetch throws, our `signal` firing included), or a 5xx. Either way the write may have
+ *     landed or still be in flight, so the caller must not treat it as failed.
+ * Every other failure throws as `throwOrchestratorFailure` maps it.
+ */
+export async function liftWorkflowMatureRestriction({
+  token,
+  workflowId,
+  signal,
+}: {
+  token: string;
+  workflowId: string;
+  signal?: AbortSignal;
+}): Promise<{ outcome: 'lifted' | 'insufficient-funds' | 'no-response' }> {
+  const client = createOrchestratorClient(token);
+  const { error, response } = await clientUpdateWorkflow({
+    client,
+    path: { workflowId },
+    body: { allowMatureContent: true },
+    ...(signal ? { signal } : {}),
+  });
+  if (!response || response.status >= 500) return { outcome: 'no-response' };
+  if (response.status === 403) return { outcome: 'insufficient-funds' };
+  if (!response.ok)
+    throwOrchestratorFailure({ error, response, message: orchestratorErrorMessage(error), token });
+  return { outcome: 'lifted' };
 }
 
 /**
@@ -893,10 +967,12 @@ export async function setWorkflowDownloadPriority({
   });
 
   if (!response?.ok)
-    throwOrchestratorFailure({ error, response, message: orchestratorErrorMessage(error) });
+    throwOrchestratorFailure({ error, response, message: orchestratorErrorMessage(error), token });
 
   // The 200 body is the updated workflow — with `whatif`, the priced one it would become.
-  return data as (Workflow & { cost?: { fixed?: Record<string, number> | null } }) | undefined;
+  return withoutCallbacks(data) as
+    | (Workflow & { cost?: { fixed?: Record<string, number> | null } })
+    | undefined;
 }
 
 function orchestratorErrorMessage(error: unknown) {
@@ -921,10 +997,13 @@ export function throwOrchestratorFailure({
   response,
   message,
   unavailableMessage = ORCHESTRATOR_UNAVAILABLE_MESSAGE,
+  token,
 }: {
   error: unknown;
   response: Response | undefined;
   message: string | undefined;
+  /** The token the call was sent with: it names whose Buzz limit an over-limit refusal is. */
+  token: string;
   /** The 503's copy for a status-less failure or an upstream 5xx. */
   unavailableMessage?: string;
 }): never {
@@ -939,6 +1018,7 @@ export function throwOrchestratorFailure({
   if (!response) {
     throw throwServiceUnavailableError(unavailableMessage, error);
   }
+  throwIfApiKeyBuzzLimitRefusal(response.status, error, token);
   switch (response.status) {
     case 400:
       throw throwBadRequestError(message);

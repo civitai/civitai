@@ -3,6 +3,7 @@ import { Tracker } from '~/server/clickhouse/tracker';
 import { constants } from '~/server/common/constants';
 import { NotificationCategory } from '~/server/common/enums';
 import { dbWrite } from '~/server/db/client';
+import { preventReplicationLag } from '~/server/db/db-lag-helpers';
 import { logToAxiom } from '~/server/logging/client';
 import { bustPublicModelResponseCache } from '~/server/services/model-version.service';
 import { createNotification } from '~/server/services/notification.service';
@@ -262,7 +263,7 @@ async function recordHold({
       entityType: 'Model',
       entityId: modelId,
       workflowId,
-    }).catch(() => null);
+    });
   return written > 0;
 }
 
@@ -431,6 +432,7 @@ export async function flagModelPoi({
               m.status, m."gallerySettings", m."lockedProperties"
   `;
   if (!after) return NOT_FLAGGED;
+  await preventReplicationLag('model', modelId).catch(() => null);
 
   const { applyModelFlagSideEffects } = await loadModelService();
   await applyModelFlagSideEffects({ before: prior, after });
@@ -484,7 +486,7 @@ export async function flagModelPoi({
     entityType: 'Model',
     entityId: modelId,
     workflowId,
-  }).catch(() => null);
+  });
   return { written: true, notified };
 }
 
@@ -574,7 +576,7 @@ export async function flagModelMinor({
     entityType: 'Model',
     entityId: modelId,
     workflowId,
-  }).catch(() => null);
+  });
   return { written: true, notified };
 }
 
@@ -735,7 +737,7 @@ export async function grantModelTextScanPoi({
     entityType: 'Model',
     entityId: modelId,
     moderatorId: userId,
-  }).catch(() => null);
+  });
   return true;
 }
 
@@ -834,6 +836,7 @@ export async function reassertModelPoiRestrictions(modelId: number) {
               m.status, m."gallerySettings", m."lockedProperties"
   `;
   if (!after) return false;
+  await preventReplicationLag('model', modelId).catch(() => null);
 
   const { applyModelFlagSideEffects } = await loadModelService();
   await applyModelFlagSideEffects({ before, after });

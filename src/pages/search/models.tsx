@@ -18,11 +18,14 @@ import { TimeoutLoader } from '~/components/Search/TimeoutLoader';
 import { IconCloudOff } from '@tabler/icons-react';
 import { SearchLayout } from '~/components/Search/SearchLayout';
 import { MODELS_SEARCH_INDEX } from '~/server/common/constants';
+import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { modelFeedUrlFromLegacySearch } from '~/components/Model/Infinite/model-feed-search';
+import { feedSearchPathname } from '~/components/Search/search-target';
 import { matureRestrictedBaseModels } from '~/shared/constants/basemodel.constants';
 import { ModelSearchIndexSortBy } from '~/components/Search/parsers/model.parser';
 import { useRouter } from 'next/router';
 import { InViewLoader } from '~/components/InView/InViewLoader';
-import { useInfiniteHitsTransformed } from '~/components/Search/search.utils2';
+import { useInfiniteHitsTransformed, useSearchFeedHits } from '~/components/Search/search.utils2';
 import { useApplyHiddenPreferences } from '~/components/HiddenPreferences/useApplyHiddenPreferences';
 import { MasonryGrid } from '~/components/MasonryColumns/MasonryGrid';
 import { NoContent } from '~/components/NoContent/NoContent';
@@ -142,6 +145,7 @@ const RenderFilters = () => {
 
 export function ModelsHitList() {
   const { hits, showMore, isLastPage } = useInfiniteHitsTransformed<'models'>();
+  useSearchFeedHits(MODELS_SEARCH_INDEX, 'Model', hits);
   const { status, uiState } = useInstantSearch();
   const activeBaseModels =
     uiState[MODELS_SEARCH_INDEX]?.refinementList?.['versions.baseModel'] ?? [];
@@ -287,3 +291,13 @@ ModelsSearch.getLayout = function getLayout(page: React.ReactNode) {
     </SearchLayout>
   );
 };
+
+export const getServerSideProps = createServerSideProps({
+  useSession: true,
+  resolver: async ({ features, ctx }) => {
+    if (features && feedSearchPathname(features, 'models'))
+      return {
+        redirect: { destination: modelFeedUrlFromLegacySearch(ctx.query), permanent: false },
+      };
+  },
+});

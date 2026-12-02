@@ -47,6 +47,7 @@ import {
   getFeatureFlagsLazyProto,
 } from '~/server/services/feature-flags.service';
 import { canAccessAppAssistant, resolveAppsBuildPageMode } from '~/shared/utils/app-blocks-access';
+import { appsNavVisibility } from '~/components/AppLayout/AppHeader/appsNavVisibility';
 import type { SessionUser } from '~/types/session';
 
 let nextUserId = 52_000;
@@ -107,6 +108,8 @@ const BUILDER_FLAGS = new Set([
   'app-blocks-author',
   'app-assistant',
   'app-blocks-dev-tunnel',
+  // The header Apps links' own flag: approval is what grants the link.
+  'app-blocks-nav',
 ]);
 
 beforeEach(() => {
@@ -165,6 +168,18 @@ describe.each([
     expect(features.appBlocksGetStarted).toBe(true);
     expect(canAccessAppAssistant(features)).toBe(true);
     expect(resolveAppsBuildPageMode(user, features)).toBe('assistant');
+  });
+
+  it('🔴 approved: the header Apps link appears (approval = link)', async () => {
+    const features = await flagsFor(sessionUser(freshId(), true));
+    expect(features.appsNavLink).toBe(true);
+    expect(appsNavVisibility(features).marketplace).toBe(true);
+  });
+
+  it('not approved: no header Apps link', async () => {
+    const features = await flagsFor(sessionUser(freshId(), false));
+    expect(features.appsNavLink).toBeFalsy();
+    expect(appsNavVisibility(features).marketplace).toBe(false);
   });
 
   it('🔴 not approved: none of the builder flags, and no assistant', async () => {

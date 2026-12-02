@@ -9,11 +9,27 @@ import { describe, expect, it } from 'vitest';
 const APP_EXECUTABLE = new Set([
   'attach_bytes',
   'exclude',
+  // Knights records why a label write failed. Granted to the Knights role with its table rights.
+  'note_failure',
   'person_hash',
   'record_label',
   'submit_predictions',
   'text_hash',
 ]);
+
+/**
+ * Print-only files: SQL an operator runs by hand under a role that holds the routine; the file imports no database
+ * client and executes nothing. Pinned to file and routine, so an app call to the same routine elsewhere still fails.
+ */
+const HAND_RUN_SQL = [
+  // The verdict batch undo (`--print-undo`), docs/features/label-store.md.
+  {
+    file: 'apps/knights/src/lib/server/conversion/verdict-batch-undo.ts',
+    routine: 'refresh_consensus',
+  },
+];
+const isHandRun = (c: { file: string; routine: string }) =>
+  HAND_RUN_SQL.some((h) => h.file === c.file && h.routine === c.routine);
 
 const ROOT = path.resolve(__dirname, '../../../..');
 const SCANNED = ['src', 'apps', 'packages'];
@@ -33,8 +49,13 @@ function walk(dir: string, extensions: Set<string>, out: string[] = []): string[
   return out;
 }
 
+// `INSERT INTO label_store.rule (cols)` names a table and its columns, not a routine call.
+const TABLE_REFERENCE = /\b(?:into|from|join|update|table)\s+$/i;
+
 const routinesCalled = (source: string) =>
-  [...source.matchAll(ROUTINE_CALL)].map((m) => m[1].toLowerCase());
+  [...source.matchAll(ROUTINE_CALL)]
+    .filter((m) => !TABLE_REFERENCE.test(source.slice(Math.max(0, m.index - 20), m.index)))
+    .map((m) => m[1].toLowerCase());
 
 const calls = SCANNED.flatMap((dir) => walk(path.join(ROOT, dir), CODE_EXTENSIONS))
   .map((file) => path.relative(ROOT, file).split(path.sep).join('/'))
@@ -70,11 +91,25 @@ describe('🔴 app code calls only the allowlisted label_store routines', () => 
     expect(routinesCalled(source)).toEqual([routine]);
   });
 
+  it.each([
+    'INSERT INTO label_store.rule ("question", "minHuman")',
+    'SELECT * FROM label_store.label (x)',
+    'UPDATE "label_store"."rule" (',
+  ])('does not read a table reference as a routine call: %j', (source) => {
+    expect(routinesCalled(source)).toEqual([]);
+  });
+
   it('allowlists only routines the migrations define', () => {
     expect([...APP_EXECUTABLE].filter((name) => !definedRoutines.has(name))).toEqual([]);
   });
 
   it('calls no routine outside the allowlist', () => {
-    expect(calls.filter((c) => !APP_EXECUTABLE.has(c.routine))).toEqual([]);
+    expect(calls.filter((c) => !APP_EXECUTABLE.has(c.routine) && !isHandRun(c))).toEqual([]);
+  });
+
+  it('exempts only hand-run SQL that is still there', () => {
+    expect(
+      HAND_RUN_SQL.filter((h) => !calls.some((c) => c.file === h.file && c.routine === h.routine))
+    ).toEqual([]);
   });
 });

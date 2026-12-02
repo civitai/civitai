@@ -116,6 +116,7 @@ describe('collectPassThroughAuditText', () => {
         'liveTextToSpeech',
         'miniMaxMusic3',
         'polyGen',
+        'seedAudioGen',
         'soniloAudioGen',
         'textToImage',
         'textToSpeech',
@@ -244,6 +245,13 @@ describe('collectPassThroughAuditText on a training step', () => {
     expect(got.auditedTypes).toEqual(['imageresourcetraining']);
     expect(got.prompt).toBe('a lake');
     expect(got.negativePrompt).toBe('blurry');
+  });
+
+  it('🔴 reads a key spelled with ſ the way the step-type checks fold it', () => {
+    const got = collectPassThroughAuditText([
+      { $type: 'training', input: { ſamplePrompts: ['a lake'] } },
+    ]);
+    expect(got.prompt).toBe('a lake');
   });
 
   it('records a reference in the sample prompts as an unreadable prompt', () => {

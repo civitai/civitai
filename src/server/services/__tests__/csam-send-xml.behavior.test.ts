@@ -190,7 +190,9 @@ function expectSentDetailsChecked() {
   const sent = fileDetailsSent().map(({ reportId, fileId, ...details }) => details);
   expect(sent.length).toBeGreaterThan(0);
   expect(checked).toEqual(expect.arrayContaining(sent));
-  expect(checked).toHaveLength(sent.length);
+  // A file with a view record is checked in both variants it may be sent with.
+  expect(checked.length).toBeGreaterThanOrEqual(sent.length);
+  expect(checked.length).toBeLessThanOrEqual(sent.length * 2);
 }
 
 async function zipOf(names: string[]) {
@@ -387,6 +389,23 @@ describe('a file name and location holding markup', () => {
     expectSentDetailsChecked();
   });
 
+  it('is sent, with a view record, in a variant checked before the CyberTip opens', async () => {
+    dbMock.dbRead.image.findMany.mockResolvedValue([
+      imageRow(501, {
+        name: `photo ${markup}.png`,
+        url: 'https://image.civitai.com/fixture/501.png',
+      }),
+    ]);
+    await db.pg.query(
+      `INSERT INTO "ModActivity" ("userId", "entityType", activity, "entityId", "createdAt")
+       VALUES (10, 'image', 'reportMedia:select:original', 501, CURRENT_TIMESTAMP - interval '1 second')`
+    );
+    await processCsamReport(report('Image', {}, [{ id: 501 }]));
+
+    expect(fileDetailsSent()[0]?.fileViewedByEsp).toBe(false);
+    expectSentDetailsChecked();
+  });
+
   it('is sent escaped on a training data report', async () => {
     serveTrainingData(await zipOf([`td ${markup}.png`]));
 
@@ -434,13 +453,17 @@ describe('XML NCMEC would refuse', () => {
     expect(uploadFile).not.toHaveBeenCalled();
     expect(markedSent()).toBe(false);
     expect(lines('send-xml')).toEqual([
-      expect.objectContaining({ type: 'error', reportId: 1, hoursPending: 1 }),
+      expect.objectContaining({ type: 'error', reportId: 1, payload: { hoursPending: 1 } }),
     ]);
+    // Axiom monitors match top-level name + subType on csam-report lines: keep both out of payload.
     expect(lines('send-decision-needed')).toEqual([
       expect.objectContaining({
+        name: 'csam-report',
+        subType: 'send-decision-needed',
         type: 'error',
         reportId: 1,
         message: expect.stringContaining('would not be well-formed XML'),
+        payload: { hoursPending: 1 },
       }),
     ]);
   });
@@ -966,5 +989,51 @@ describe('prompts sent with each file', () => {
     // The cut leaves 'a' and a run of symbols, which the trim removes.
     expect(file.pairs.prompt).toBe('a… [truncated]');
     expect(file.additionalInfo[0].endsWith('… [truncated]')).toBe(true);
+  });
+});
+
+describe('the reported user, in the CyberTip XML', () => {
+  const reportedUser = (overrides: Record<string, unknown>) =>
+    dbMock.dbRead.user.findUnique.mockImplementation(async ({ where }: { where: { id: number } }) =>
+      where.id === 10
+        ? { id: 10, email: 'mod@example.invalid', name: 'Mod', isModerator: true }
+        : { id: 20, email: 'user@example.invalid', name: 'User', username: 'user', ...overrides }
+    );
+  const sentXml = () => buildReport(submitReport.mock.calls[0][0]);
+
+  beforeEach(() => {
+    dbMock.dbRead.csamReport.findMany.mockReset().mockResolvedValue([]);
+  });
+
+  it('carries the email as a field, the display name, the service and the earlier CyberTips', async () => {
+    reportedUser({ name: 'Shown Name', emailVerified: new Date('2026-01-02T00:00:00Z') });
+    dbMock.dbRead.csamReport.findMany.mockResolvedValue([
+      { reportId: 900 },
+      { reportId: 905 },
+    ] as never);
+
+    await processCsamReport(report('Image', {}, [{ id: 501 }]));
+
+    const xml = sentXml();
+    expect(xml).toMatch(
+      /<personOrUserReportedPerson>\s*<email verified="true"[^>]*>user@example\.invalid<\/email>/
+    );
+    expect(xml).toContain('<espService>Civitai</espService>');
+    expect(xml).toContain('<displayName>Shown Name</displayName>');
+    expect(xml).toMatch(
+      /<priorCTReports>900<\/priorCTReports>\s*<priorCTReports>905<\/priorCTReports>/
+    );
+    expect(xml).not.toContain('Email: user@example.invalid');
+  });
+
+  it('marks an unconfirmed email unverified, and sends no display name that repeats the username', async () => {
+    reportedUser({ name: 'user', emailVerified: null });
+
+    await processCsamReport(report('Image', {}, [{ id: 501 }]));
+
+    const xml = sentXml();
+    expect(xml).toMatch(/<email verified="false"[^>]*>user@example\.invalid<\/email>/);
+    expect(xml).not.toContain('<displayName>');
+    expect(xml).not.toContain('<priorCTReports>');
   });
 });

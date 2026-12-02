@@ -1,4 +1,5 @@
 import { clickhouse } from '~/server/clickhouse/client';
+import { dbRead } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
 import { sysRedis } from '~/server/redis/client';
 import { CRUCIBLE_DEFAULT_ELO } from '~/server/redis/crucible-elo.redis';
@@ -8,6 +9,7 @@ import {
   getJudgesKey,
   getVotedPairsKey,
 } from '~/server/services/crucible-redis-keys';
+import { getParticipationBannedUserIds } from '~/server/services/participation-ban';
 
 /**
  * Votes from one winner over one loser. `frozen` names a side these votes do not move, as in the
@@ -139,7 +141,10 @@ export function usesBradleyTerryRanking(
  * CRUCIBLE_MAX_VOTES_PER_JUDGE_PER_ENTRY votes per entry, so this is bounded by judges times
  * entries; store the tallies per crucible if large crucibles make it slow.
  */
-async function fetchJudgeVotes(crucibleId: number): Promise<JudgeVote[]> {
+async function fetchJudgeVotes(
+  crucibleId: number,
+  excludedJudges: Set<number>
+): Promise<JudgeVote[]> {
   if (!clickhouse) throw new Error('ClickHouse is not configured');
   const rows = await clickhouse.$query<JudgeVote>`
     SELECT judge AS userId, p.1 AS winnerEntryId, p.2 AS loserEntryId
@@ -150,19 +155,28 @@ async function fetchJudgeVotes(crucibleId: number): Promise<JudgeVote[]> {
       GROUP BY userId, least(winnerEntryId, loserEntryId), greatest(winnerEntryId, loserEntryId)
     )
   `;
-  return rows.map((row) => ({
-    userId: Number(row.userId),
-    winnerEntryId: Number(row.winnerEntryId),
-    loserEntryId: Number(row.loserEntryId),
-  }));
+  return rows
+    .map((row) => ({
+      userId: Number(row.userId),
+      winnerEntryId: Number(row.winnerEntryId),
+      loserEntryId: Number(row.loserEntryId),
+    }))
+    .filter((vote) => !excludedJudges.has(vote.userId));
 }
 
-/** For display: the fit over whatever ClickHouse holds now, lag and all. */
-export async function fitCrucibleScores(crucibleId: number) {
-  const [{ anchors }, votes] = await Promise.all([
-    readRedisJudging(crucibleId),
-    fetchJudgeVotes(crucibleId),
-  ]);
+/** Judges whose votes no fit counts: the participation-banned. Injectable for tests. */
+export type ExcludedJudgesReader = (judgeIds: number[]) => Promise<Set<number>>;
+
+/**
+ * For display: the fit over whatever ClickHouse holds now, lag and all. Banned judges come from
+ * the replica here; the prize fit reads them from the primary.
+ */
+export async function fitCrucibleScores(
+  crucibleId: number,
+  excludedJudgesOf: ExcludedJudgesReader = (ids) => getParticipationBannedUserIds(ids, dbRead)
+) {
+  const { anchors, excludedJudges } = await readRedisJudging(crucibleId, excludedJudgesOf);
+  const votes = await fetchJudgeVotes(crucibleId, excludedJudges);
   return fitBradleyTerry(tallyJudgeVotes(votes, anchors));
 }
 
@@ -172,8 +186,10 @@ const JUDGE_BATCH = 100;
  * Per judge, in bounded batches: the pairs Redis counts as judged (the sum of every judge's
  * voted-pairs set, which the prize guard compares) and the anchors Elo recorded.
  */
-async function readRedisJudging(crucibleId: number) {
-  const judges = ((await sysRedis.sMembers(getJudgesKey(crucibleId))) ?? []).map(Number);
+async function readRedisJudging(crucibleId: number, excludedJudgesOf: ExcludedJudgesReader) {
+  const allJudges = ((await sysRedis.sMembers(getJudgesKey(crucibleId))) ?? []).map(Number);
+  const excludedJudges = await excludedJudgesOf(allJudges);
+  const judges = allJudges.filter((userId) => !excludedJudges.has(userId));
   let judgedPairs = 0;
   const anchors: JudgeAnchors = new Map();
   for (let i = 0; i < judges.length; i += JUDGE_BATCH) {
@@ -188,7 +204,7 @@ async function readRedisJudging(crucibleId: number) {
       if (hash.length) anchors.set(userId, new Map(hash.map(([pair, id]) => [pair, Number(id)])));
     });
   }
-  return { judgedPairs, anchors };
+  return { judgedPairs, anchors, excludedJudges };
 }
 
 /** How long after a crucible ends finalize waits for ClickHouse to catch up before paying by Elo. */
@@ -207,14 +223,21 @@ export class CrucibleRankingDeferredError extends Error {}
  */
 export async function fitCrucibleScoresForPrizes(
   crucibleId: number,
-  { endedAt, now = new Date() }: { endedAt: Date | null; now?: Date }
+  {
+    endedAt,
+    now = new Date(),
+    excludedJudgesOf = getParticipationBannedUserIds,
+  }: { endedAt: Date | null; now?: Date; excludedJudgesOf?: ExcludedJudgesReader }
 ): Promise<Map<number, number> | null> {
   let clickhouseVotes = 0;
   let redisVotes = 0;
   try {
-    const { judgedPairs, anchors } = await readRedisJudging(crucibleId);
+    const { judgedPairs, anchors, excludedJudges } = await readRedisJudging(
+      crucibleId,
+      excludedJudgesOf
+    );
     redisVotes = judgedPairs;
-    const votes = await fetchJudgeVotes(crucibleId);
+    const votes = await fetchJudgeVotes(crucibleId, excludedJudges);
     clickhouseVotes = votes.length;
     if (clickhouseVotes === redisVotes) return fitBradleyTerry(tallyJudgeVotes(votes, anchors));
   } catch (error) {
@@ -224,7 +247,7 @@ export async function fitCrucibleScoresForPrizes(
       message: `Crucible ${crucibleId} ranks by Elo: could not read its votes`,
       crucibleId,
       error: error instanceof Error ? error.message : String(error),
-    }).catch();
+    });
     return null;
   }
   const lagging =
@@ -241,6 +264,6 @@ export async function fitCrucibleScoresForPrizes(
     crucibleId,
     clickhouseVotes,
     redisVotes,
-  }).catch();
+  });
   return null;
 }

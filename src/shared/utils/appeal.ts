@@ -5,6 +5,7 @@ export const APPEAL_ALREADY_PENDING = 'Your appeal of this removal is already un
 export const APPEAL_ALREADY_DECIDED =
   'Your appeal of this removal was reviewed and the decision stands.';
 export const IMAGE_NOT_APPEALABLE = "This image can't be appealed.";
+export const APPEAL_REFUSED_WHILE_IMPERSONATING = 'Appeals cannot be filed while impersonating';
 
 // One appeal per block (product decision, 2026-10-02). An approved image appeal lifted the block, so a later
 // block is a new decision to contest; a rejected one upheld the block that is still in place. An

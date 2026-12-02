@@ -3,6 +3,7 @@ import { Tooltip } from '~/components/MantineOverlays';
 import { readLocalStorageValue, useHotkeys, useReducedMotion } from '@mantine/hooks';
 import type { HotkeyItem } from '@mantine/hooks';
 import {
+  IconEyeOff,
   IconMaximize,
   IconPlayerSkipForward,
   IconPhotoOff,
@@ -27,6 +28,11 @@ import { useHasCoarsePointer } from '~/hooks/useIsMobile';
 import { trpc } from '~/utils/trpc';
 import type { RouterOutput } from '~/types/router';
 import { MediaType } from '~/shared/utils/prisma/enums';
+import {
+  browserStorage,
+  readWatchedMs,
+  rememberWatchedMs,
+} from '~/components/Crucible/judge-watch-memory';
 import {
   accumulatePlaybackMs,
   CRUCIBLE_PLAYBACK_SAMPLE_CEILING_MS,
@@ -84,12 +90,14 @@ export type CrucibleJudgingUIProps = {
   disabled?: boolean;
   /**
    * Playback each clip needs before either vote unlocks. Null or absent means no rule. Overridden
-   * per side by `pair.watchSeconds`, which shortens a clip already judged this session.
+   * per side by `pair.watchSeconds`, which shortens a clip this judge already voted on in the crucible.
    */
   minViewSeconds?: number | null;
   onVote: (winnerId: number, loserId: number, watched: WatchedMs) => void;
   /** `unavailable`: an entry in the pair didn't load, so skipping wasn't the judge's choice. */
   onSkip: (skip: { unavailable: boolean }) => void;
+  /** "Don't show again": the judge never wants this pair served again. No button without it. */
+  onDismiss?: () => void;
   /** Fires the moment a side is chosen, before the feedback delay that precedes `onVote`. */
   onVoteCast?: (side: Side) => void;
   /** Bottom-row content either side of the vote controls. */
@@ -100,6 +108,11 @@ export type CrucibleJudgingUIProps = {
    * playing clip paused, and no playback counted. The sequence starts once this turns false.
    */
   paused?: boolean;
+  /**
+   * Where this judge's watch progress in the crucible is kept, so a clip watched before a reload
+   * or a break is not owed again. Absent: progress lasts only while the pair is on screen.
+   */
+  watchMemoryKey?: string;
   className?: string;
 };
 
@@ -110,10 +123,12 @@ export function CrucibleJudgingUI({
   minViewSeconds,
   onVote,
   onSkip,
+  onDismiss,
   onVoteCast,
   footerStart,
   footerEnd,
   paused = false,
+  watchMemoryKey,
   className,
 }: CrucibleJudgingUIProps) {
   // The tree's shape never depends on this, only the animation values: a structural switch would
@@ -123,7 +138,10 @@ export function CrucibleJudgingUI({
   const [plusOne, setPlusOne] = useState<{ side: Side; id: number } | null>(null);
   const plusOneTimer = useRef<ReturnType<typeof setTimeout>>();
   useEffect(() => () => clearTimeout(plusOneTimer.current), []);
-  const [watchedMs, setWatchedMs] = useState<Record<Side, number>>(emptyWatched);
+  // Tagged with its pair, so a new pair never reads (or remembers) the last pair's playback.
+  const [watchedState, setWatchedState] = useState<
+    { pairKey: string | null } & Record<Side, number>
+  >({ pairKey: null, ...emptyWatched });
   const [playedThrough, setPlayedThrough] = useState<Record<Side, boolean>>(notPlayedThrough);
   const [reachedEnd, setReachedEnd] = useState<Record<Side, boolean>>(notPlayedThrough);
   const [durations, setDurations] = useState<Record<Side, number | null>>(noDurations);
@@ -144,8 +162,20 @@ export function CrucibleJudgingUI({
     if (on) setSoundBlockedPairKey(null);
   }, []);
   const handleSoundBlocked = useCallback(() => setSoundBlockedPairKey(pairKey), [pairKey]);
+  const leftId = pair?.left.id;
+  const rightId = pair?.right.id;
+  // Read in render, not an effect, so playback reported before an effect runs adds to it.
+  const remembered = useMemo<Record<Side, number>>(() => {
+    if (!watchMemoryKey || leftId == null || rightId == null) return emptyWatched;
+    const storage = browserStorage();
+    return {
+      left: readWatchedMs(storage, watchMemoryKey, leftId),
+      right: readWatchedMs(storage, watchMemoryKey, rightId),
+    };
+  }, [watchMemoryKey, leftId, rightId]);
+  const watchedMs: Record<Side, number> =
+    watchedState.pairKey === pairKey ? watchedState : remembered;
   useEffect(() => {
-    setWatchedMs(emptyWatched);
     setPlayedThrough(notPlayedThrough);
     setReachedEnd(notPlayedThrough);
     setDurations(noDurations);
@@ -185,20 +215,45 @@ export function CrucibleJudgingUI({
   // totals so a judge who plays a clip by hand is counted rather than fought.
   const isVideoPair =
     pair?.left.image.type === MediaType.video && pair?.right.image.type === MediaType.video;
-  // The gate opens at the rule, but a clip only a little longer still plays on to its end.
+  // The gate opens at the rule, but a clip only a little longer still plays on to its end, unless
+  // the judge watched some of it on an earlier visit and is only topping it up.
   const playbackDone = (side: Side) =>
-    sideDone(side) && (reachedEnd[side] || !playsToEnd(durations[side], ruleSeconds(side)));
+    sideDone(side) &&
+    (reachedEnd[side] || remembered[side] > 0 || !playsToEnd(durations[side], ruleSeconds(side)));
   const sequencing = isVideoPair && mediaReady && !(playbackDone('left') && playbackDone('right'));
   const autoplaySide: Side | null =
     paused || !sequencing ? null : !playbackDone('left') ? 'left' : 'right';
   const voteLocked = isDisabled || !mediaReady || !watchGateOpen;
 
-  const handleWatched = useCallback((side: Side, ms: number, durationSeconds: number) => {
-    setWatchedMs((prev) => (ms > prev[side] ? { ...prev, [side]: ms } : prev));
-    setDurations((prev) =>
-      prev[side] === durationSeconds ? prev : { ...prev, [side]: durationSeconds }
-    );
-  }, []);
+  const handleWatched = useCallback(
+    (side: Side, ms: number, durationSeconds: number) => {
+      setWatchedState((prev) => {
+        const current = prev.pairKey === pairKey ? prev : { pairKey, ...remembered };
+        const total = remembered[side] + ms;
+        return total > current[side] ? { ...current, [side]: total } : current;
+      });
+      setDurations((prev) =>
+        prev[side] === durationSeconds ? prev : { ...prev, [side]: durationSeconds }
+      );
+    },
+    [pairKey, remembered]
+  );
+
+  // Whole seconds until the rule is met, so frequent playback updates write rarely and a partial
+  // watch is never rounded up.
+  const memoryMs = (side: Side) =>
+    sideDone(side) ? reportedMs(side) : Math.floor(watchedMs[side] / 1000) * 1000;
+  const leftMemoryMs = memoryMs('left');
+  const rightMemoryMs = memoryMs('right');
+  // Only once this pair has reported playback: until then `playedThrough` can still be the last
+  // pair's, which would remember a clip nobody watched as done.
+  const playbackOnThisPair = watchedState.pairKey === pairKey;
+  useEffect(() => {
+    if (!watchMemoryKey || !playbackOnThisPair || leftId == null || rightId == null) return;
+    const storage = browserStorage();
+    rememberWatchedMs(storage, watchMemoryKey, leftId, leftMemoryMs);
+    rememberWatchedMs(storage, watchMemoryKey, rightId, rightMemoryMs);
+  }, [watchMemoryKey, playbackOnThisPair, leftId, rightId, leftMemoryMs, rightMemoryMs]);
 
   const handleReachedEnd = useCallback((side: Side) => {
     setReachedEnd((prev) => (prev[side] ? prev : { ...prev, [side]: true }));
@@ -255,6 +310,13 @@ export function CrucibleJudgingUI({
     setSelectedSide(null);
     onSkip({ unavailable: anyUnavailable });
   }, [isDisabled, onSkip, anyUnavailable]);
+
+  const handleDismiss = useCallback(() => {
+    // A side already chosen is a vote on its way; the dismissal would only race it.
+    if (isDisabled || !onDismiss || voteQueued.current) return;
+    setSelectedSide(null);
+    onDismiss();
+  }, [isDisabled, onDismiss]);
 
   // Mantine would preventDefault before the handler runs, which also cancels a focused button's own
   // Space activation, so this one prevents only when it acts.
@@ -420,6 +482,29 @@ export function CrucibleJudgingUI({
                   </span>
                 </Button>
               </Tooltip>
+              {onDismiss && (
+                <Tooltip
+                  label="Never shows you this pair again. It doesn't count as a vote."
+                  position="top"
+                  withArrow
+                >
+                  <Button
+                    variant="default"
+                    radius="xl"
+                    h={40}
+                    data-testid="judge-dismiss"
+                    onClick={handleDismiss}
+                    disabled={isDisabled}
+                    aria-label="Don't show again"
+                    className="shrink-0 border-[#495057] bg-[#373a40] font-semibold text-[#c1c2c5] hover:border-[#5c636e] hover:bg-[#495057] max-md:px-3"
+                  >
+                    <span className="flex items-center gap-2">
+                      <IconEyeOff size={16} />
+                      <span className="max-md:hidden">Don&apos;t show again</span>
+                    </span>
+                  </Button>
+                </Tooltip>
+              )}
               {voteButton('right')}
             </div>
           </div>

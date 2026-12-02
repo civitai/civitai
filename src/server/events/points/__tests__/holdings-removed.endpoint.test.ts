@@ -65,7 +65,7 @@ type Handler = {
   input: z.ZodType;
   handler: (input: { removed: Removed[] }) => Promise<unknown>;
 };
-const endpoint = (await import('~/pages/api/mod/cosmetic/holdings-removed'))
+const endpoint = (await import('~/server/api-routes/mod/cosmetic/holdings-removed'))
   .default as unknown as Handler;
 const { syncOwnerEventHats } = await import('~/server/events/points/sync');
 const { eventPointKeys } = await import('~/server/events/points/keys');
@@ -100,7 +100,7 @@ beforeAll(async () => {
     CREATE TABLE "Article" ("id" integer PRIMARY KEY, "userId" integer NOT NULL);
     CREATE TABLE "User" (
       "id" integer PRIMARY KEY, "bannedAt" timestamp(3), "deletedAt" timestamp(3),
-      "excludeFromLeaderboards" boolean NOT NULL DEFAULT false, "flags" integer NOT NULL DEFAULT 0
+      "excludeFromLeaderboards" boolean NOT NULL DEFAULT false, "flags" integer NOT NULL DEFAULT 0, meta jsonb
     );
     INSERT INTO "User" ("id") VALUES (${OWNER});
     INSERT INTO "Image" ("id", "userId") VALUES (${IMAGE}, ${OWNER});

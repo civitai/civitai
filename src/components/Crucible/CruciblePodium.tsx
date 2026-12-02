@@ -1,5 +1,10 @@
 import { Container, Group, Stack, Title } from '@mantine/core';
 import { IconTrophy } from '@tabler/icons-react';
+import { useState } from 'react';
+import {
+  CrucibleEntryMediaViewer,
+  toCrucibleEntryMedia,
+} from '~/components/Crucible/CrucibleEntryMediaViewer';
 import { WinnerPodiumCard, type WinnerPodiumData } from '~/components/Challenge/WinnerPodiumCard';
 import type { RouterOutput } from '~/types/router';
 import type { CrucibleDisplayPrize } from '~/utils/crucible-helpers';
@@ -9,24 +14,38 @@ export function CruciblePodium({
   entries,
   prizeWinners,
   buzzType,
+  blockRelations,
 }: {
   entries: RouterOutput['crucible']['getEntries']['podium'];
   prizeWinners: CrucibleDisplayPrize[];
   buzzType: 'green' | 'yellow';
+  /** As on `CrucibleEntryGrid`: these winners open in the media-only viewer. */
+  blockRelations?: Map<number, boolean>;
 }) {
+  const [viewerEntryId, setViewerEntryId] = useState<number | null>(null);
+  const viewerMedia = entries.flatMap(({ id, userId, image }) =>
+    image?.url && blockRelations?.has(userId)
+      ? [toCrucibleEntryMedia(id, { ...image, url: image.url })]
+      : []
+  );
+  const viewerIndex = viewerMedia.findIndex(({ entryId }) => entryId === viewerEntryId);
+
   const prizeByEntryId = new Map(prizeWinners.map((w) => [w.entryId, w.prizeAmount]));
-  const winners: WinnerPodiumData[] = entries.map((entry) => ({
-    place: entry.prizePlace,
-    userId: entry.userId,
-    username: entry.user.username ?? '',
-    imageId: entry.image?.id ?? null,
-    imageUrl: entry.image?.url ?? null,
-    imageNsfwLevel: entry.image?.nsfwLevel,
-    imageHash: entry.image?.hash,
-    imageType: entry.image?.type,
-    imageMetadata: entry.image?.metadata as MixedObject | null | undefined,
-    buzzAwarded: prizeByEntryId.get(entry.id) ?? 0,
-    profilePicture: entry.user.profilePicture,
+  const winners = entries.map((entry) => ({
+    data: {
+      place: entry.prizePlace,
+      userId: entry.userId,
+      username: entry.user.username ?? '',
+      imageId: entry.image?.id ?? null,
+      imageUrl: entry.image?.url ?? null,
+      imageNsfwLevel: entry.image?.nsfwLevel,
+      imageHash: entry.image?.hash,
+      imageType: entry.image?.type,
+      imageMetadata: entry.image?.metadata as MixedObject | null | undefined,
+      buzzAwarded: prizeByEntryId.get(entry.id) ?? 0,
+      profilePicture: entry.user.profilePicture,
+    } satisfies WinnerPodiumData,
+    onImageClick: blockRelations?.has(entry.userId) ? () => setViewerEntryId(entry.id) : undefined,
   }));
 
   if (!winners.length) return null;
@@ -55,30 +74,39 @@ export function CruciblePodium({
           </Group>
 
           <div className="hidden items-end justify-center gap-4 md:flex">
-            {podiumOrder.map((winner) => (
+            {podiumOrder.map(({ data: winner, onImageClick }) => (
               <WinnerPodiumCard
                 key={winner.place}
                 winner={winner}
                 isFirst={winner.place === 1}
                 className={winner.place === 1 ? 'z-10' : ''}
                 buzzType={buzzType}
+                onImageClick={onImageClick}
               />
             ))}
           </div>
 
           <Stack gap="md" className="md:hidden">
-            {winners.map((winner) => (
+            {winners.map(({ data: winner, onImageClick }) => (
               <WinnerPodiumCard
                 key={winner.place}
                 winner={winner}
                 isFirst={winner.place === 1}
                 isMobile
                 buzzType={buzzType}
+                onImageClick={onImageClick}
               />
             ))}
           </Stack>
         </Stack>
       </Container>
+
+      <CrucibleEntryMediaViewer
+        media={viewerMedia}
+        index={viewerIndex === -1 ? null : viewerIndex}
+        onIndexChange={(index) => setViewerEntryId(viewerMedia[index]?.entryId ?? null)}
+        onClose={() => setViewerEntryId(null)}
+      />
     </section>
   );
 }

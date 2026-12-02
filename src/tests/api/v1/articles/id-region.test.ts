@@ -6,7 +6,9 @@ const { mockGetArticleById, mockIsRegionRestricted } = vi.hoisted(() => ({
   mockIsRegionRestricted: vi.fn(),
 }));
 
-vi.mock('~/server/services/article.service', () => ({ getArticleById: mockGetArticleById }));
+vi.mock('~/server/services/article.service', () => ({
+  getArticleById: mockGetArticleById,
+}));
 vi.mock('~/server/utils/public-api-rate-limit', () => ({
   checkPublicApiRateLimit: async () => ({ allowed: true }),
 }));
@@ -116,6 +118,35 @@ describe('GET /api/v1/articles/[id] by region', () => {
 
     expect(aboveSfw.statusCode).toBe(missing.statusCode);
     expect(aboveSfw.body).toEqual(missing.body);
+  });
+});
+
+describe('GET /api/v1/articles/[id] cover', () => {
+  beforeEach(() => {
+    mockGetArticleById.mockReset();
+    mockIsRegionRestricted.mockReset();
+  });
+
+  const withCover = (nsfwLevel: number) =>
+    mockGetArticleById.mockResolvedValue({
+      ...article(PG),
+      cover: 'cover-key',
+      coverImage: { id: 9, url: 'cover-key', nsfwLevel },
+    });
+
+  it('🔴 drops the legacy cover key with a cover above the served level', async () => {
+    withCover(R);
+    const { elsewhere, restricted } = await bothRegions();
+    for (const answer of [elsewhere, restricted]) {
+      expect(answer.body).not.toHaveProperty('coverImage.id');
+      expect(answer.body?.cover).toBeNull();
+    }
+  });
+
+  it('keeps the key with a PG cover (control)', async () => {
+    withCover(PG);
+    const { elsewhere, restricted } = await bothRegions();
+    for (const answer of [elsewhere, restricted]) expect(answer.body?.cover).toBe('cover-key');
   });
 });
 

@@ -18,7 +18,7 @@ import {
 } from '@mantine/core';
 import { Tooltip } from '~/components/MantineOverlays';
 import { useDebouncedValue } from '@mantine/hooks';
-import { openConfirmModal } from '@mantine/modals';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import {
   IconAlertTriangle,
   IconArrowBack,
@@ -97,7 +97,6 @@ import { BASE_EMOJI, isJumboEmojiText } from '~/shared/constants/base-emoji';
 import { openReportModal } from '~/components/Dialog/triggers/report';
 import { ReportEntity } from '~/shared/utils/report-helpers';
 import { DismissibleAlert } from '~/components/DismissibleAlert/DismissibleAlert';
-import { useDomainColor } from '~/hooks/useDomainColor';
 
 type TypingStatus = {
   [key: string]: boolean;
@@ -843,6 +842,8 @@ function ChatInputBox({
             const msg = page.items.find((m) => m.id === messageId);
             if (msg) {
               msg.content = content;
+              // Never the old copy; the editor's own text is masked by the browser.
+              msg.maskedContent = undefined;
               msg.editedAt = new Date();
             }
           }
@@ -1258,7 +1259,6 @@ function DisplayMessages({
   });
   const existingChatId = useChatStore((state) => state.existingChatId);
   const { data: userSettings } = trpc.chat.getUserSettings.useQuery();
-  const domainColor = useDomainColor();
   const replaceBadWords = userSettings?.replaceBadWords ?? false;
 
   const { data: allChatData } = trpc.chat.getAllByUser.useQuery();
@@ -1284,7 +1284,7 @@ function DisplayMessages({
     [visibleChats]
   );
 
-  const blur = replaceBadWords || domainColor === 'green';
+  const blur = replaceBadWords;
 
   const rowFlags = useMemo(() => getMessageRowFlags(visibleChats), [visibleChats]);
   const bubbles = useChatLayout() === 'bubbles';
@@ -1370,6 +1370,7 @@ function DisplayMessages({
                             <div className={classes.replyQuoteText}>
                               <ChatMessageContent
                                 content={c.referenceMessage.content}
+                                masked={c.referenceMessage.maskedContent}
                                 blur={blur}
                                 stickerSize={STICKER_SIZE.preview}
                                 fallback={<em>Could not load message.</em>}
@@ -1391,7 +1392,11 @@ function DisplayMessages({
                               isStickerOnlyContent(c.content) || isJumboEmojiText(c.content),
                           })}
                         >
-                          <ChatMessageContent content={c.content} blur={blur} />
+                          <ChatMessageContent
+                            content={c.content}
+                            masked={c.maskedContent}
+                            blur={blur}
+                          />
                           {!!c.editedAt && <span className={classes.editedTag}>edited</span>}
                         </div>
                       </Tooltip>
@@ -1431,14 +1436,13 @@ function DisplayMessages({
                             color="red"
                             aria-label="Delete message"
                             onClick={() =>
-                              openConfirmModal({
+                              openConfirm({
                                 title: 'Delete this message?',
-                                children: (
+                                message: (
                                   <Text size="sm">
                                     It disappears for everyone in this conversation.
                                   </Text>
                                 ),
-                                centered: true,
                                 labels: { confirm: 'Delete', cancel: 'Cancel' },
                                 confirmProps: { color: 'red' },
                                 onConfirm: () => deleteMessage({ messageId: c.id }),
@@ -1481,14 +1485,22 @@ function ChatMessageContent({
   blur,
   stickerSize,
   fallback,
+  masked,
 }: {
   content: string;
   blur: boolean;
   stickerSize?: number;
   fallback?: React.ReactNode;
+  /** The server's masked copy (`maskedContent`); `undefined` leaves masking to the browser. */
+  masked?: string | null;
 }) {
+  const serverMasked = blur && masked !== undefined;
   const scannable = stripStickerTokens(content);
-  const cleaned = useCleanText(scannable, { enabled: blur, replacementStyle: 'asterisk' });
+  const browserCleaned = useCleanText(scannable, {
+    enabled: blur && !serverMasked,
+    replacementStyle: 'asterisk',
+  });
+  const cleaned = serverMasked ? masked ?? scannable : browserCleaned;
   const { ownHosts } = useCurrentDomainHosts();
 
   if (!content.length) return <>{fallback ?? null}</>;

@@ -38,6 +38,7 @@
   import TriageDecisionBar from '$lib/components/triage/TriageDecisionBar.svelte';
   import TriageKeyButton from '$lib/components/triage/TriageKeyButton.svelte';
   import { waiting } from '$lib/minor-flags/appeal-row';
+  import { MOOT_LEAD_LISTED_NOTE } from '$lib/minor-flags/moot-lead';
   import { modelFlagDetail } from '$lib/minor-flags/model-detail-request';
   import { MODEL_FLAGS_APPEALS_PATH } from '$lib/minor-flags/paths';
   import type { MinorFlagAppealRow } from '$lib/server/minor-hash.service';
@@ -89,12 +90,11 @@
     key === 'Approved' && flagged
       ? 'Flagged as a real person or a minor since the request; its locks stay.'
       : null;
-  const reasonsFor = (key: Verdict) => resolutionReasonsFor('lockReview', key);
+  const reasonsFor = (key: Verdict) => resolutionReasonsFor('lockReview', key, asked);
 
   const reasonOptions = $derived(
     decisionReasonOptions(RULINGS.map((r) => ({ label: r.label, reasons: reasonsFor(r.verdict) })))
   );
-  // Rejecting takes one key: it has a single specific reason.
   const reason = $derived(draft.reason || suggestedReason(reasonsFor('Rejected')));
   $effect(() => () => resetReasonPicker());
   $effect(() => closeReasonPickerBeyond(RULINGS.length));
@@ -109,7 +109,7 @@
     const refusal = !ruling
       ? 'Pick a decision.'
       : (unavailable ??
-        decisionReasonProblem('lockReview', ruling.verdict, ruling.label, reason, draft.note));
+        decisionReasonProblem('lockReview', ruling.verdict, ruling.label, reason, draft.note, asked));
     if (!ruling || refusal) {
       input.cancel();
       problem = refusal;
@@ -121,7 +121,7 @@
   };
 </script>
 
-{#snippet buttons()}
+{#snippet buttons(reasonId: string)}
   {#each RULINGS as ruling, i (ruling.verdict)}
     {@const unavailable = unavailableFor(ruling.verdict)}
     <TriageKeyButton
@@ -133,7 +133,7 @@
       value={ruling.verdict}
       formaction={actionHref(ruling.action)}
       disabled={!!unavailable}
-      title={unavailable ?? undefined}
+      aria-describedby={unavailable ? reasonId : undefined}
     >
       {ruling.label}
     </TriageKeyButton>
@@ -195,10 +195,15 @@
         class="flex items-start gap-2 rounded-md border border-amber-500/50 bg-amber-500/10 p-2.5 text-xs leading-[1.45] text-amber-200"
       >
         <IconAlertTriangle class="mt-px size-3.5 shrink-0" aria-hidden="true" />
-        <p class="m-0">
-          Needs review also lists this model, for a held detection or a file match. Rule on that
-          first: a real person or minor flag it confirms keeps these settings locked.
-        </p>
+        <div class="space-y-1">
+          <p class="m-0">
+            Needs review also lists this model, for a held detection or a file match. Rule on that
+            first: a real person or minor flag it confirms keeps these settings locked.
+          </p>
+          {#if row.needsReviewMootLead}
+            <p class="m-0" data-testid="moot-lead">{MOOT_LEAD_LISTED_NOTE}</p>
+          {/if}
+        </div>
       </div>
     {/if}
     <OwnerSaysCard
@@ -207,6 +212,33 @@
       nthThisYear={row.appealNthThisYear}
     />
     <ComFaceCard face={row.comFace} />
+    {#if row.comFaceLaterVerdict && row.comFaceDispute !== 'later-verdict'}
+      <section class="rounded-md border border-amber-500/50 bg-amber-500/10 p-3 text-xs text-amber-200">
+        <p class="m-0">
+          A system rating verdict ({row.comFaceLaterVerdict}) landed while the listing check's lock
+          was on. Approving lifts the lock and that verdict with it.
+        </p>
+      </section>
+    {/if}
+    {#if row.comFaceDispute}
+      <section class="rounded-md border border-dark-4 p-3 text-xs leading-[1.45] text-dark-1">
+        <p class="m-0">
+          The owner disputes the civitai.com listing check, which read the model's listing as made
+          for sexual content and locked its rating.
+          {#if row.comFaceDispute === 'upheld'}
+            An automatic second check read it the same way.
+          {:else if row.comFaceDispute === 'later-verdict'}
+            The second check allowed it, but a system rating verdict landed while the lock was on;
+            approving lifts the lock and that verdict with it.
+          {:else if row.comFaceDispute === 'pending'}
+            An automatic second check runs first; this may close on its own.
+          {:else}
+            The automatic second check could not settle it.
+          {/if}
+          Approving lifts the lock and lets the owner add a civitai.com version.
+        </p>
+      </section>
+    {/if}
     <section class="rounded-md border border-dark-4 p-3 text-sm">
       <h3 class="m-0 mb-2 text-xs font-semibold uppercase text-dark-2">Settings asked about</h3>
       <ul class="m-0 flex list-none flex-col gap-1 p-0">
@@ -234,6 +266,7 @@
       <TriageDecisionBar
         compact
         {buttons}
+        unavailable={RULINGS.map((r) => unavailableFor(r.verdict))}
         picker={reasonPicker.open !== null ? picker : undefined}
         {fields}
         {problem}

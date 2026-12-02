@@ -156,6 +156,18 @@ describe('requestReview', () => {
     expect(mockDbWrite.$executeRaw).toHaveBeenCalled();
   });
 
+  it('refuses a participation-banned buyer before any Buzz is charged', async () => {
+    mockGetChallengeById.mockResolvedValue(makeMockChallenge());
+    mockDbRead.$queryRaw.mockResolvedValue([{ imageId: 10 }]);
+    mockDbWrite.user.findUnique.mockResolvedValueOnce({
+      meta: { contestBanDetails: { bannedAt: '2026-11-28T00:00:00.000Z' } },
+    } as never);
+
+    await expect(requestReview(1, [10], 42)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockCreateBuzzTransaction).not.toHaveBeenCalled();
+    expect(mockCreateBuzzTransactionMany).not.toHaveBeenCalled();
+  });
+
   it('should throw if challenge not found', async () => {
     mockGetChallengeById.mockResolvedValue(null);
 

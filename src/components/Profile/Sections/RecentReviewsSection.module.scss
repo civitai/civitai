@@ -1,11 +1,9 @@
-.title {
-  @container (max-width: theme('screens.sm')) {
-    font-size: 24px;
-  }
-}
+/* The redesign panel is already the card, so its (or the member's) colour shows through. */
+.panelReview {
+  background: transparent;
 
-.ContainerGrid {
-  @container (max-width: theme('screens.sm')) {
-    flex-direction: column-reverse;
+  & + & {
+    border-top: 1px solid color-mix(in srgb, var(--mantine-color-text) 15%, transparent);
+    padding-top: var(--mantine-spacing-md);
   }
 }

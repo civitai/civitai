@@ -133,7 +133,7 @@ This catches cases where the model wraps JSON in prose despite the instruction.
 
 ### 5. Retries
 
-Same retry semantics as `openrouter.getJsonCompletion`: on "no content" or "all JSON candidates failed", recurse with `retries - 1` until exhausted. `debug` is forwarded through recursive calls.
+Same retry semantics as `openrouter.getJsonCompletion`: on "no content" or "all JSON candidates failed", recurse with `retries - 1` until exhausted. An HTTP 5xx is retried the same way; other HTTP errors throw at once. `debug` is forwarded through recursive calls.
 
 ## Daily-Challenge Defaults
 
@@ -185,12 +185,13 @@ Measured 2026-09-21 against the abliterated Qwen3.6-35B model (since retired fro
 
 ## Env Vars
 
-| Var                         | Used For                                 |
-| --------------------------- | ---------------------------------------- |
-| `ORCHESTRATOR_ENDPOINT`     | Base URL. Trailing slashes are stripped. |
-| `ORCHESTRATOR_ACCESS_TOKEN` | Bearer token.                            |
+| Var                                                     | Used For                                           |
+| ------------------------------------------------------- | -------------------------------------------------- |
+| `ORCHESTRATOR_ENDPOINT`                                 | Base URL. Trailing slashes are stripped.           |
+| `ORCHESTRATOR_CLIENT_ID` + `ORCHESTRATOR_CLIENT_SECRET` | Auth-hub service client whose token is the bearer. |
+| `ORCHESTRATOR_ACCESS_TOKEN`                             | Bearer token when no service client is set.        |
 
-If either is missing, `civitaiLLM` exports as `undefined`. The dispatcher then throws `'Civitai LLM not connected'` if a `urn:air:*` or `civitai/*` model is requested, surfacing a clear setup error instead of an opaque network failure.
+If the endpoint is unset, or neither a service client nor `ORCHESTRATOR_ACCESS_TOKEN` is set, `civitaiLLM` exports as `undefined`. The dispatcher then throws `'Civitai LLM not connected'` if a `urn:air:*` or `civitai/*` model is requested, surfacing a clear setup error instead of an opaque network failure.
 
 ## Debugging
 
@@ -214,7 +215,7 @@ For richer per-message dumps (full prompt content, image URLs, content tails), c
 - **Streaming**: not implemented. The endpoint supports SSE (`stream: true`); add a `streamChatCompletion` method when a consumer needs it.
 - **Tool calls**: not implemented. Add `runAgentLoop` parity with `openrouter.ts` if/when the Orchestrator supports OpenAI-format tool calls through Qwen.
 - **Vision**: works. Image-bearing content arrays are forwarded unchanged and the model tokenises them — a 512px image took `prompt_tokens` from 34 to 292 on the abliterated Qwen3.6-35B model (since retired), which described detail present only in the pixels, at every nsfwLevel.
-- **Token usage**: discarded. The Orchestrator returns a `usage` object on every response, including for `urn:air:*`, but `ChatCompletionResponse` in `civitai-llm.ts` does not declare the field, so callers see nothing. `getCompletionWithUsage` in the daily-challenge pipeline therefore hardcodes zeros. Add the field before pricing any Civitai-hosted model.
+- **Token usage**: `getJsonCompletionWithUsage` returns the answering attempt's `usage` (tries that failed before it are not counted), and `getCompletionWithUsage` in the daily-challenge pipeline passes it on. No Civitai-hosted model has a rate in `MODEL_BUZZ_RATES`, so their estimated Buzz cost is still 0.
 
 ## See Also
 

@@ -11,7 +11,10 @@ import {
   useUpdateResourceReview,
 } from '~/components/ResourceReview/resourceReview.utils';
 import type { EditorCommandsRef } from '~/components/RichTextEditor/RichTextEditorComponent';
-import { Form, InputRTE, InputTextArea, useForm } from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputRTE } from '~/libs/form/inputs/InputRTE';
+import { InputTextArea } from '~/libs/form/inputs/InputTextArea';
+import { useForm } from '~/libs/form/hooks/useForm';
 import type {
   ResourceReviewModel,
   ResourceReviewSimpleModel,

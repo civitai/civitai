@@ -2,6 +2,10 @@
   import { onMount, untrack } from 'svelte';
   import { IconAlertTriangle, IconCheck } from '@tabler/icons-svelte';
   import { Spinner } from '@civitai/ui/components/ui/spinner/index.js';
+  import * as Dialog from '@civitai/ui/components/ui/dialog/index.js';
+  import { portalProps } from '$lib/host';
+  import '$lib/civitai-elements';
+  import { useElementsUi } from '$lib/elements-ui';
   import type { TrainingDetailEpoch } from '$lib/data/trainingRows';
 
   let {
@@ -124,11 +128,17 @@
   $effect(() => () => clearTimeout(copyTimer));
 
   // Move focus into the fullscreen dialog on open (so Tab/Escape act on it, not the obscured page) and
-  // restore it to the thumbnail that launched it on close.
+  // restore it to the thumbnail that launched it on close. The portal mounts the dialog in its own
+  // effect, so focus follows `dialogEl` rather than assuming it exists at mount.
   onMount(() => {
     const previouslyFocused = document.activeElement as HTMLElement | null;
-    dialogEl?.focus();
     return () => previouslyFocused?.focus?.();
+  });
+  let focusedOnOpen = false;
+  $effect(() => {
+    if (!dialogEl || focusedOnOpen) return;
+    focusedOnOpen = true;
+    dialogEl.focus();
   });
 
   async function copyPrompt() {
@@ -212,33 +222,61 @@
   const zoomStyle = $derived(
     zoomActive ? `width:${natural!.width * ZOOM_FACTOR}px;height:${natural!.height * ZOOM_FACTOR}px` : ''
   );
+  const elementsUi = useElementsUi();
 </script>
 
 <svelte:window onkeydown={onKeydown} />
 
+<!-- Portalled like the Studio's other overlays: embedded on the main site, an ancestor `container-type`
+     makes `fixed inset-0` cover that container — header included — where this `z-50` paints under the
+     site header's `z-[199]`. The element's portal root sits above it. -->
 {#if epoch && url}
-  <div
-    bind:this={dialogEl}
-    class="fixed inset-0 z-50 flex flex-col bg-dark-9/95 p-4 backdrop-blur-md"
-    role="dialog"
-    aria-modal="true"
-    aria-label="Sample viewer"
-    tabindex="-1"
-  >
-    <div class="mb-3 flex items-center gap-3">
-      <span class="rounded bg-primary px-2.5 py-1 text-xs font-semibold text-primary-foreground">
-        Epoch {epoch.number}
-      </span>
-      <span class="font-mono text-xs text-dark-2">
-        sample {navigablePosition} of {navigableCount}
-      </span>
-      <div class="ml-auto flex items-center gap-1.5">
-        {#if canZoom}
+  <Dialog.Portal {...portalProps()}>
+    <div
+      bind:this={dialogEl}
+      class="fixed inset-0 z-50 flex flex-col bg-dark-9/95 p-4 backdrop-blur-md"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Sample viewer"
+      tabindex="-1"
+    >
+      <div class="mb-3 flex items-center gap-3">
+        <span class="rounded bg-primary px-2.5 py-1 text-xs font-semibold text-primary-foreground">
+          Epoch {epoch.number}
+        </span>
+        <span class="font-mono text-xs text-dark-2">
+          sample {navigablePosition} of {navigableCount}
+        </span>
+        <div class="ml-auto flex items-center gap-1.5">
+          {#if canZoom}
+            <button
+              type="button"
+              onclick={toggleZoom}
+              aria-label={zoomed ? 'Fit to screen' : `Magnify ${ZOOM_FACTOR}×`}
+              title={zoomed ? 'Fit to screen' : `Magnify ${ZOOM_FACTOR}×`}
+              class="grid h-9 w-9 place-items-center rounded-md text-dark-0 transition-colors hover:bg-dark-5"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                class="h-5 w-5"
+              >
+                <circle cx="11" cy="11" r="7" />
+                <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                <line x1="8" y1="11" x2="14" y2="11" />
+                {#if !zoomed}<line x1="11" y1="8" x2="11" y2="14" />{/if}
+              </svg>
+            </button>
+          {/if}
           <button
             type="button"
-            onclick={toggleZoom}
-            aria-label={zoomed ? 'Fit to screen' : `Magnify ${ZOOM_FACTOR}×`}
-            title={zoomed ? 'Fit to screen' : `Magnify ${ZOOM_FACTOR}×`}
+            onclick={onClose}
+            aria-label="Close sample viewer"
+            title="Close (Esc)"
             class="grid h-9 w-9 place-items-center rounded-md text-dark-0 transition-colors hover:bg-dark-5"
           >
             <svg
@@ -250,121 +288,103 @@
               stroke-linejoin="round"
               class="h-5 w-5"
             >
-              <circle cx="11" cy="11" r="7" />
-              <line x1="21" y1="21" x2="16.65" y2="16.65" />
-              <line x1="8" y1="11" x2="14" y2="11" />
-              {#if !zoomed}<line x1="11" y1="8" x2="11" y2="14" />{/if}
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
             </svg>
           </button>
-        {/if}
-        <button
-          type="button"
-          onclick={onClose}
-          aria-label="Close sample viewer"
-          title="Close (Esc)"
-          class="grid h-9 w-9 place-items-center rounded-md text-dark-0 transition-colors hover:bg-dark-5"
-        >
-          <svg
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            class="h-5 w-5"
-          >
-            <line x1="18" y1="6" x2="6" y2="18" />
-            <line x1="6" y1="6" x2="18" y2="18" />
-          </svg>
-        </button>
+        </div>
       </div>
-    </div>
 
-    <div class="relative flex min-h-0 flex-1">
-      <div
-        bind:this={paneEl}
-        class="flex flex-1 {zoomActive
-          ? 'overflow-auto'
-          : 'items-center justify-center overflow-hidden'}"
-      >
-        {#if status === 'loading'}
-          <div class="absolute inset-0 grid place-items-center">
-            <Spinner class="size-8 text-dark-2" />
-          </div>
-        {:else if status === 'error'}
-          <div class="absolute inset-0 grid place-items-center px-6 text-center">
-            <div>
-              <IconAlertTriangle size={30} stroke={2} class="mx-auto text-dark-2" />
-              <p class="mt-2 text-sm text-white">This sample could not be loaded.</p>
-              <p class="mt-1 text-xs text-dark-2">
-                Sample media is removed 30 days after training completes.
-              </p>
+      <div class="relative flex min-h-0 flex-1">
+        <div
+          bind:this={paneEl}
+          class="flex flex-1 {zoomActive
+            ? 'overflow-auto'
+            : 'items-center justify-center overflow-hidden'}"
+        >
+          {#if status === 'loading'}
+            <div class="absolute inset-0 grid place-items-center">
+              {#if elementsUi()}
+                <civitai-loader label="Loading sample"></civitai-loader>
+              {:else}
+                <Spinner class="size-8 text-dark-2" />
+              {/if}
             </div>
-          </div>
-        {/if}
-
-        {#key url}
-          {#if isVideo}
-            <video
-              src={url}
-              loop
-              playsinline
-              muted
-              autoplay
-              controls
-              class={mediaClass}
-              style={zoomStyle}
-              onloadeddata={(e) => {
-                const el = e.currentTarget as HTMLVideoElement;
-                if (el.videoWidth && el.videoHeight)
-                  loaded = { url, width: el.videoWidth, height: el.videoHeight };
-              }}
-              onerror={() => (erroredUrl = url)}
-            ></video>
-          {:else}
-            <!-- svelte-ignore a11y_click_events_have_key_events -->
-            <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-            <img
-              src={url}
-              alt="Epoch {epoch.number} sample {navigablePosition}"
-              class="{mediaClass} {canZoom ? (zoomed ? 'cursor-zoom-out' : 'cursor-zoom-in') : ''}"
-              style={zoomStyle}
-              onclick={toggleZoom}
-              onload={(e) => {
-                const el = e.currentTarget as HTMLImageElement;
-                if (el.naturalWidth && el.naturalHeight)
-                  loaded = { url, width: el.naturalWidth, height: el.naturalHeight };
-              }}
-              onerror={() => (erroredUrl = url)}
-            />
+          {:else if status === 'error'}
+            <div class="absolute inset-0 grid place-items-center px-6 text-center">
+              <div>
+                <IconAlertTriangle size={30} stroke={2} class="mx-auto text-dark-2" />
+                <p class="mt-2 text-sm text-white">This sample could not be loaded.</p>
+                <p class="mt-1 text-xs text-dark-2">
+                  Sample media is removed 30 days after training completes.
+                </p>
+              </div>
+            </div>
           {/if}
-        {/key}
+
+          {#key url}
+            {#if isVideo}
+              <video
+                src={url}
+                loop
+                playsinline
+                muted
+                autoplay
+                controls
+                class={mediaClass}
+                style={zoomStyle}
+                onloadeddata={(e) => {
+                  const el = e.currentTarget as HTMLVideoElement;
+                  if (el.videoWidth && el.videoHeight)
+                    loaded = { url, width: el.videoWidth, height: el.videoHeight };
+                }}
+                onerror={() => (erroredUrl = url)}
+              ></video>
+            {:else}
+              <!-- svelte-ignore a11y_click_events_have_key_events -->
+              <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+              <img
+                src={url}
+                alt="Epoch {epoch.number} sample {navigablePosition}"
+                class="{mediaClass} {canZoom ? (zoomed ? 'cursor-zoom-out' : 'cursor-zoom-in') : ''}"
+                style={zoomStyle}
+                onclick={toggleZoom}
+                onload={(e) => {
+                  const el = e.currentTarget as HTMLImageElement;
+                  if (el.naturalWidth && el.naturalHeight)
+                    loaded = { url, width: el.naturalWidth, height: el.naturalHeight };
+                }}
+                onerror={() => (erroredUrl = url)}
+              />
+            {/if}
+          {/key}
+        </div>
+
+        {@render navBtn('left', 'left-2 top-1/2 -translate-y-1/2', prevSampleIndex === undefined, prevSampleIndex !== undefined ? 'Previous sample (←)' : 'No earlier sample in this epoch', () => goSample(prevSampleIndex))}
+        {@render navBtn('right', 'right-2 top-1/2 -translate-y-1/2', nextSampleIndex === undefined, nextSampleIndex !== undefined ? 'Next sample (→)' : 'No later sample in this epoch', () => goSample(nextSampleIndex))}
+        {@render navBtn('up', 'left-1/2 top-2 -translate-x-1/2', prevEpochIndex === undefined, prevEpochIndex !== undefined ? `Same sample in epoch ${epochs[prevEpochIndex].number} (↑)` : 'No later epoch with this sample', () => goEpoch(prevEpochIndex))}
+        {@render navBtn('down', 'bottom-2 left-1/2 -translate-x-1/2', nextEpochIndex === undefined, nextEpochIndex !== undefined ? `Same sample in epoch ${epochs[nextEpochIndex].number} (↓)` : 'No earlier epoch with this sample', () => goEpoch(nextEpochIndex))}
       </div>
 
-      {@render navBtn('left', 'left-2 top-1/2 -translate-y-1/2', prevSampleIndex === undefined, prevSampleIndex !== undefined ? 'Previous sample (←)' : 'No earlier sample in this epoch', () => goSample(prevSampleIndex))}
-      {@render navBtn('right', 'right-2 top-1/2 -translate-y-1/2', nextSampleIndex === undefined, nextSampleIndex !== undefined ? 'Next sample (→)' : 'No later sample in this epoch', () => goSample(nextSampleIndex))}
-      {@render navBtn('up', 'left-1/2 top-2 -translate-x-1/2', prevEpochIndex === undefined, prevEpochIndex !== undefined ? `Same sample in epoch ${epochs[prevEpochIndex].number} (↑)` : 'No later epoch with this sample', () => goEpoch(prevEpochIndex))}
-      {@render navBtn('down', 'bottom-2 left-1/2 -translate-x-1/2', nextEpochIndex === undefined, nextEpochIndex !== undefined ? `Same sample in epoch ${epochs[nextEpochIndex].number} (↓)` : 'No earlier epoch with this sample', () => goEpoch(nextEpochIndex))}
+      <div class="mt-3 flex items-start gap-2">
+        <span class="shrink-0 font-mono text-xs text-dark-2">Prompt</span>
+        <p class="m-0 flex-1 whitespace-pre-wrap break-words text-sm text-dark-0">
+          {prompt.trim().length ? prompt : '(no prompt provided)'}
+        </p>
+        {#if prompt.trim().length}
+          <button
+            type="button"
+            onclick={copyPrompt}
+            aria-label={copied ? 'Copied' : 'Copy prompt'}
+            title={copied ? 'Copied' : 'Copy prompt'}
+            class="inline-flex shrink-0 items-center gap-1 rounded px-2 py-1 font-mono text-xs text-dark-2 transition-colors hover:bg-dark-5 hover:text-white"
+          >
+            {#if copied}<IconCheck size={12} stroke={2.5} />Copied{:else}Copy{/if}
+          </button>
+        {/if}
+      </div>
     </div>
-
-    <div class="mt-3 flex items-start gap-2">
-      <span class="shrink-0 font-mono text-xs text-dark-2">Prompt</span>
-      <p class="m-0 flex-1 whitespace-pre-wrap break-words text-sm text-dark-0">
-        {prompt.trim().length ? prompt : '(no prompt provided)'}
-      </p>
-      {#if prompt.trim().length}
-        <button
-          type="button"
-          onclick={copyPrompt}
-          aria-label={copied ? 'Copied' : 'Copy prompt'}
-          title={copied ? 'Copied' : 'Copy prompt'}
-          class="inline-flex shrink-0 items-center gap-1 rounded px-2 py-1 font-mono text-xs text-dark-2 transition-colors hover:bg-dark-5 hover:text-white"
-        >
-          {#if copied}<IconCheck size={12} stroke={2.5} />Copied{:else}Copy{/if}
-        </button>
-      {/if}
-    </div>
-  </div>
+  </Dialog.Portal>
 {/if}
 
 {#snippet navBtn(

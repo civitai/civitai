@@ -366,6 +366,16 @@ const HEIGHT_MAX_CEILING = 4000;
 // is rejected even if HTML's iframe sandbox accepts it. This stops the
 // well-known boundary-escape combos (allow-same-origin + allow-scripts;
 // allow-popups-to-escape-sandbox; allow-top-navigation) by default.
+//
+// A manifest still cannot DECLARE allow-same-origin below `internal`. The host adds it
+// itself (`mayGrantSameOrigin`, src/components/AppBlocks/sandbox.ts) for a trusted tier,
+// or for an unverified frame with the viewer's `appBlocksSameOriginFrames` flag on, and
+// only when `iframe.src` is https, portless and the app's OWN frame host: `<its blockId>`
+// or a dev tunnel label under the apps domain, or a preview session label under the App
+// Assistant preview domain (never a review host, never a root on the embedding site).
+// That host check is what keeps the grant off a JOB_TOKEN manifest's src: that path binds
+// `iframe.src` to the client's `allowedOrigins` below rather than stamping the canonical
+// one, so such a src can name another app's host, which gets no grant.
 const SANDBOX_ALLOWLIST: Record<'unverified' | 'verified' | 'internal', Set<string>> = {
   // M-POPUPS (audit medium / app-exploits-user): `allow-popups` is dropped from
   // the unverified tier. With it, any approved-but-unverified block could
@@ -437,7 +447,7 @@ function validateSandbox(
  */
 export interface AppContext {
   /** OauthClient.allowedScopes bitmask — used for scope-subset validation. */
-  allowedScopes: number;
+  allowedScopes: bigint;
   /**
    * OauthClient.allowedOrigins normalized to lowercase scheme://host. H8:
    * iframe.src and assetBundleUrl must be hosted on an origin the registrant
@@ -488,16 +498,18 @@ function urlOriginIfPublic(raw: string): string | null {
 }
 
 export class BlockManifestValidator {
-  // Back-compat overload: the existing test suite passes a bitmask number.
+  // Back-compat overload: the existing test suite passes a bare bitmask (a number or a bigint).
   // Real callers pass the AppContext shape (with allowedOrigins) so the
   // H8 binding check actually runs.
   static validate(
     manifest: unknown,
-    app: AppContext | number,
+    app: AppContext | bigint | number,
     opts?: ManifestValidationOptions
   ): ValidationResult {
     const ctx: AppContext =
-      typeof app === 'number' ? { allowedScopes: app, allowedOrigins: [] } : app;
+      typeof app === 'number' || typeof app === 'bigint'
+        ? { allowedScopes: BigInt(app), allowedOrigins: [] }
+        : app;
     const errors: string[] = [];
     const oauthClientAllowedScopes = ctx.allowedScopes;
 
@@ -1029,7 +1041,7 @@ export class BlockManifestValidator {
    */
   static async validateSubmission(
     manifest: unknown,
-    app: AppContext | number,
+    app: AppContext | bigint | number,
     opts?: ManifestValidationOptions
   ): Promise<ValidationResult> {
     const base = this.validate(manifest, app, opts);

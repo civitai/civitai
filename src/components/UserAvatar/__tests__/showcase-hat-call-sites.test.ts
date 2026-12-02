@@ -24,7 +24,7 @@ describe('showcase hat call sites', () => {
       .filter((d) => d.isFile() && d.name.endsWith('.tsx') && !d.name.includes('.test.'))
       .map((d) => join(d.parentPath, d.name).split('\\').join('/'))
       .filter((f) => /\bwithShowcaseHat\b/.test(readFileSync(f, 'utf8')))
-      .filter((f) => f !== 'src/components/UserAvatar/UserAvatar.tsx')
+      .filter((f) => f !== 'src/components/UserAvatar/UserAvatarBase.tsx')
       .sort();
     expect(files).toEqual(ALLOWED);
   });

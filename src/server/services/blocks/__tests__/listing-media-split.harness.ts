@@ -106,13 +106,16 @@ export async function createSplitDb(): Promise<SplitDb> {
       id INT PRIMARY KEY,
       "nsfwLevel" INT NOT NULL DEFAULT 0,
       url TEXT NOT NULL DEFAULT '',
+      -- "MediaType" NOT NULL DEFAULT 'image' in the real table; a cover may be 'video'.
+      type TEXT NOT NULL DEFAULT 'image',
       ingestion TEXT NOT NULL DEFAULT 'Scanned',
       "needsReview" TEXT,
       poi BOOLEAN NOT NULL DEFAULT false,
       minor BOOLEAN NOT NULL DEFAULT false,
       "tosViolation" BOOLEAN NOT NULL DEFAULT false,
       "acceptableMinor" BOOLEAN NOT NULL DEFAULT false,
-      "blockedFor" TEXT
+      "blockedFor" TEXT,
+      "modelRestricted" BOOLEAN NOT NULL DEFAULT false
     );
     CREATE TABLE "app_listings" (id TEXT PRIMARY KEY, content_rating TEXT);
   `);

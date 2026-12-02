@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import type * as PrismaSqlKysely from '~/server/db/prisma-sql-kysely';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type { ProtectedContext } from '~/server/createContext';
@@ -46,6 +47,32 @@ vi.mock('~/server/services/storyline.service', async (importOriginal) => ({
   ...(await importOriginal<typeof StorylineService>()),
   assertStorylineVisible: storylineGate,
 }));
+// The post read behind `post.get`'s visibility: one published post, whose author row (the same
+// row) is found. Its unpublished case is in reaction-scheduled-post.behavior.test.ts.
+vi.mock('~/server/db/kyselyDb', async () => {
+  const { fakeKysely } = await import('~/test-utils/kysely-raw-fake');
+  const publishedPost = {
+    id: 1,
+    userId: 77,
+    nsfw: false,
+    nsfwLevel: 1,
+    title: null,
+    detail: null,
+    modelVersionId: null,
+    publishedModelVersionId: null,
+    publishedAt: new Date(0),
+    availability: 'Public',
+    tags: [],
+    collectionId: null,
+    username: 'author',
+    deletedAt: null,
+    image: null,
+    profilePictureId: null,
+    cosmetics: [],
+  };
+  const kysely = fakeKysely(() => [publishedPost]);
+  return { kyselyRead: kysely, kyselyWrite: kysely };
+});
 vi.mock('~/server/utils/metric-helpers', () => ({
   updateEntityMetric: vi.fn(async () => undefined),
 }));
@@ -67,6 +94,14 @@ vi.mock('~/server/services/notification.service', () => ({
 }));
 vi.mock('~/server/services/metric-excluded-users.service', () => ({
   getMetricExcludedUserIds: vi.fn(async () => []),
+}));
+// The image visibility check admits every image here; its rule is pinned in
+// image-thread-visibility.behavior.test.ts.
+vi.mock('~/server/db/prisma-sql-kysely', async (importOriginal) => ({
+  ...(await importOriginal<typeof PrismaSqlKysely>()),
+  queryPrismaSql: vi.fn(async () => [
+    { id: 1, userId: 1, nsfwLevel: 1, postId: 1, visibleSignedOut: null },
+  ]),
 }));
 
 import { toggleReactionHandler } from '~/server/controllers/reaction.controller';

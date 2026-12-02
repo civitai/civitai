@@ -1,18 +1,14 @@
-import { Text, ThemeIcon } from '@mantine/core';
+import { Text } from '@mantine/core';
 import { Menu } from '~/components/MantineOverlays';
-import {
-  IconCamera,
-  IconCube,
-  IconLayoutGrid,
-  IconGridDots,
-  IconHorseToy,
-  IconPalette,
-  IconPencil,
-  IconSparkles,
-} from '@tabler/icons-react';
 import { useOptionalCivitaiSessionContext } from '~/components/CivitaiWrapped/CivitaiSessionProvider';
 import { CurrencyBadge } from '~/components/Currency/CurrencyBadge';
-import { openRemixAppModal, openRemixAppPicker } from '~/components/Dialog/triggers/remix-app';
+import { openRemixAppPicker } from '~/components/Dialog/triggers/remix-app-picker';
+import {
+  openRemixApp,
+  RemixAppIcon,
+  type RemixAppPrice,
+  useRemixAppPrices,
+} from '~/components/Image/Remix/remix-app-parts';
 import { isPinKey, PinGlyph } from '~/components/AppLayout/AppHeader/UserMenuV2/UserMenuParts';
 import { useRemixAppPins } from '~/components/Image/Remix/useRemixAppPins';
 import { useRemixWorkflows } from '~/components/Image/Remix/useRemixRuns';
@@ -22,21 +18,6 @@ import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { type RemixListedApp, useRemixAppList } from '~/components/Image/Remix/useRemixAppList';
 import { resolveRemixAppEngine } from '~/shared/utils/remix-apps';
 import type { RemixSourceImage } from '~/shared/utils/remix-tier';
-import { trpc } from '~/utils/trpc';
-
-/** A failed or rate-limited quote; the menu re-quotes when it opens again. */
-const PRICE_UNAVAILABLE = 'Price unavailable. Reopen the menu to try again.';
-
-const icons: Record<string, typeof IconSparkles> = {
-  sparkles: IconSparkles,
-  camera: IconCamera,
-  toy: IconHorseToy,
-  grid: IconGridDots,
-  pencil: IconPencil,
-  clay: IconCube,
-  pick: IconLayoutGrid,
-  palette: IconPalette,
-};
 
 export type RemixMenuApp = RemixListedApp;
 
@@ -50,39 +31,10 @@ export function useRemixApps(image: RemixSourceImage): RemixMenuApp[] {
   const viewer = { isGreen: !!features.isGreen, showNsfw: !!session.showNsfw };
   return apps.filter(
     (app) =>
-      app.enabled &&
+      (app.enabled || app.inReview) &&
       app.target === 'image.remix' &&
       !('refusal' in resolveRemixAppEngine(app, image, viewer))
   );
-}
-
-/** The section's quote, shared by the menu and the See more picker (same query, one fetch). */
-export function useRemixAppPrices(imageId: number, enabled: boolean) {
-  const quote = trpc.remixApp.quote.useQuery(
-    { imageId },
-    { enabled, staleTime: 3 * 60 * 1000, retry: false }
-  );
-  const prices = new Map(quote.data?.prices.map((p) => [p.slug, p]));
-  return {
-    loading: quote.isLoading,
-    priceOf: (slug: string): RemixAppPrice | undefined =>
-      quote.isError ? { refusal: PRICE_UNAVAILABLE } : prices.get(slug),
-  };
-}
-
-export type RemixAppPrice = { cost: number } | { refusal: string };
-
-export function RemixAppIcon({ icon }: { icon: string }) {
-  const Icon = icons[icon] ?? IconSparkles;
-  return (
-    <ThemeIcon size={36} radius="md" variant="light" color="grape">
-      <Icon size={20} stroke={1.7} />
-    </ThemeIcon>
-  );
-}
-
-export function openRemixApp(app: Pick<RemixMenuApp, 'slug' | 'name'>, imageId: number) {
-  openRemixAppModal({ app: { slug: app.slug, name: app.name, runtime: true }, imageId });
 }
 
 function RemixAppItem({
@@ -144,6 +96,11 @@ function RemixAppItem({
       <Text size="sm" fw={600} lh={1.2}>
         {app.name}
       </Text>
+      {app.inReview && (
+        <Text size="xs" c="yellow" lh={1.2}>
+          In review: only you can run it
+        </Text>
+      )}
       {refusal && (
         <Text size="xs" c="dimmed" lh={1.2}>
           {refusal}

@@ -2,6 +2,7 @@ import type { Prisma } from '@prisma/client';
 import { constants } from '~/server/common/constants';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom } from '~/server/logging/client';
+import { lockUserRow } from '~/server/services/user-row-lock';
 import { restoreScamCase, type ScamCleanupRecord } from '~/server/services/scam-cleanup.service';
 import { REVIEW_MUTE_POINTS } from '~/shared/constants/strike.constants';
 import { StrikeReason, StrikeStatus, UserRestrictionStatus } from '~/shared/utils/prisma/enums';
@@ -11,7 +12,10 @@ const SYSTEM_ACTOR_ID = constants.system.user.id;
 const SCAM_CASE_CLOSED_VOID_REASON = 'The account was unmuted, which closed its scam review.';
 const SCAM_CASE_OVERTURNED_FIRST_REASON = 'The scam case was overturned before this strike landed.';
 
-type LedgerClient = Pick<Prisma.TransactionClient, '$queryRaw' | '$executeRaw' | 'userRestriction'>;
+type LedgerClient = Pick<
+  Prisma.TransactionClient,
+  '$queryRaw' | '$queryRawUnsafe' | '$executeRaw' | 'userRestriction'
+>;
 
 export type ScamTriggerEntry = {
   category: 'scam';
@@ -118,6 +122,12 @@ export async function voidScamCaseStrikes(
   client: LedgerClient = dbWrite
 ) {
   if (!userRestrictionIds.length) return [];
+  // The accounts first, then their strikes: the order escalation and the unmute lock in.
+  const accounts = await client.$queryRaw<{ userId: number }[]>`
+    SELECT DISTINCT "userId" FROM "UserRestriction" WHERE id = ANY(${userRestrictionIds}::int[])
+    ORDER BY "userId"
+  `;
+  for (const { userId } of accounts) await lockUserRow(client, userId);
   const rows = await client.$queryRaw<{ id: number; userId: number }[]>`
     UPDATE "UserStrike" s
     SET status = ${StrikeStatus.Voided}::"StrikeStatus", "voidedAt" = now(),
@@ -169,12 +179,12 @@ export async function restoreScamCases(userId: number, userRestrictionIds: numbe
     try {
       await restoreScamCase(id);
     } catch (error) {
-      await logToAxiom({
+      logToAxiom({
         name: 'scam-restore-failed',
         type: 'error',
         message: (error as Error).message,
         details: { userRestrictionId: id, userId },
-      }).catch(() => undefined);
+      });
     }
   }
 }

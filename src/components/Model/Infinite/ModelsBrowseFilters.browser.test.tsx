@@ -14,6 +14,7 @@ import type * as FeatureFlagsProvider from '~/providers/FeatureFlagsProvider';
 import { ModelFiltersDropdown } from '~/components/Model/Infinite/ModelFiltersDropdown';
 import { ModelFeedFilters } from '~/components/Filters/FeedFilters/ModelFeedFilters';
 import ModelsPage from '~/pages/models/index';
+import { ModelsInfinite } from '~/components/Model/Infinite/ModelsInfinite';
 import { FiltersProvider } from '~/providers/FiltersProvider';
 import { IsClientProvider } from '~/providers/IsClientProvider';
 
@@ -25,16 +26,19 @@ import { IsClientProvider } from '~/providers/IsClientProvider';
  * request.
  */
 
-const mocks = vi.hoisted(() => ({ requested: [] as Record<string, unknown>[] }));
+const mocks = vi.hoisted(() => ({
+  requested: [] as Record<string, unknown>[],
+  versionRedirect: [] as (boolean | undefined)[],
+  features: {} as Record<string, boolean>,
+}));
 
-vi.mock('~/hooks/useCurrentUser', () => ({ useCurrentUser: () => null }));
 vi.mock('~/hooks/useIsMobile', async (importOriginal) => ({
   ...(await importOriginal<typeof UseIsMobile>()),
   useIsMobile: () => false,
 }));
 vi.mock('~/providers/FeatureFlagsProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof FeatureFlagsProvider>()),
-  useFeatureFlags: () => ({ imageGeneration: true, canViewNsfw: true }),
+  useFeatureFlags: () => mocks.features,
 }));
 vi.mock('~/providers/BrowserSettingsProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof BrowserSettingsProvider>()),
@@ -47,7 +51,16 @@ vi.mock('~/components/BrowsingLevel/BrowsingLevelProvider', async (importOrigina
 }));
 vi.mock('~/components/Cards/ModelCardContext', async (importOriginal) => ({
   ...(await importOriginal<typeof ModelCardContext>()),
-  ModelCardContextProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  ModelCardContextProvider: ({
+    children,
+    useModelVersionRedirect,
+  }: {
+    children: React.ReactNode;
+    useModelVersionRedirect?: boolean;
+  }) => {
+    mocks.versionRedirect.push(useModelVersionRedirect);
+    return <>{children}</>;
+  },
   useModelSaleBadges: () => ({}),
 }));
 vi.mock('~/hooks/useEngagedModelMembership', async (importOriginal) => ({
@@ -114,6 +127,8 @@ const lastRequest = () => mocks.requested.at(-1) ?? {};
 beforeEach(() => {
   localStorage.clear();
   mocks.requested.length = 0;
+  mocks.versionRedirect.length = 0;
+  mocks.features = { imageGeneration: true, canViewNsfw: true };
   router.query = {};
   router.isReady = true;
   router.pathname = '/models';
@@ -380,5 +395,106 @@ describe('model filters menu outside the /models toolbar', () => {
     await expect.element(page.getByText('Featured', { exact: true })).toBeVisible();
     await expect.element(page.getByText('Early Access', { exact: true })).not.toBeInTheDocument();
     await expect.element(page.getByText('On Sale', { exact: true })).not.toBeInTheDocument();
+  });
+});
+
+describe('the Hide Paid notice', () => {
+  const notice = () =>
+    page.getByText('Hiding paid models. Models with a free version show that version.');
+
+  test('shows when Hide Paid was saved, and Show all turns it off', async () => {
+    localStorage.setItem('model-filters', JSON.stringify({ hidePaid: true }));
+    await mount();
+    await expect.poll(() => lastRequest().hidePaid).toBe(true);
+    await expect.element(notice()).toBeVisible();
+    // Cards link to the free version they show.
+    expect(mocks.versionRedirect.at(-1)).toBe(true);
+
+    await userEvent.click(page.getByRole('button', { name: 'Show all' }));
+    await expect.poll(() => lastRequest().hidePaid).toBeUndefined();
+    await expect.element(notice()).not.toBeInTheDocument();
+    expect(mocks.versionRedirect.at(-1)).toBe(false);
+  });
+
+  test('Show all also clears Hide Paid from the URL', async () => {
+    router.query = { hidePaid: 'true' };
+    await mount();
+    await expect.element(notice()).toBeVisible();
+
+    await userEvent.click(page.getByRole('button', { name: 'Show all' }));
+    await expect.poll(() => router.query.hidePaid).toBeUndefined();
+    await expect.poll(() => lastRequest().hidePaid).toBeUndefined();
+    await expect.element(notice()).not.toBeInTheDocument();
+  });
+
+  test('is absent from an embedded feed whose filters are not the saved ones', async () => {
+    renderWithProviders(
+      <IsClientProvider>
+        <FiltersProvider>
+          <ModelsInfinite disableStoreFilters filters={{ hidePaid: true }} />
+        </FiltersProvider>
+      </IsClientProvider>
+    );
+    await expect.poll(() => lastRequest().hidePaid).toBe(true);
+    await expect.element(notice()).not.toBeInTheDocument();
+  });
+
+  test('is absent when Hide Paid is off', async () => {
+    await mount();
+    await expect.poll(() => mocks.requested.length).toBeGreaterThan(0);
+    await expect.element(notice()).not.toBeInTheDocument();
+  });
+});
+
+describe('the models toolbar while the semantic search answers a query', () => {
+  // The toolbar alone: the page would run the search itself.
+  const mountToolbar = () =>
+    renderWithProviders(
+      <IsClientProvider>
+        <FiltersProvider>
+          <ModelFeedFilters />
+        </FiltersProvider>
+      </IsClientProvider>
+    );
+  const periodNotice = () => page.getByRole('button', { name: 'Period filter disabled' });
+
+  beforeEach(() => {
+    mocks.features = { modelFeedSearch: true, canViewNsfw: true };
+    router.query = { query: 'anime' };
+  });
+
+  test('sorts by Best match until another sort is picked, which goes to its own URL param', async () => {
+    await mountToolbar();
+    await userEvent.click(page.getByRole('button', { name: 'Best match' }));
+    await userEvent.click(page.getByRole('menuitem', { name: 'Most Liked' }));
+
+    const written = router.replace.mock.calls.at(-1)?.[0];
+    expect(written.query).toMatchObject({ query: 'anime', searchSort: 'Most Liked' });
+    // The saved feed sort is not the search's.
+    expect(written.query).not.toHaveProperty('sort');
+  });
+
+  test('shows the sort the URL holds', async () => {
+    router.query = { query: 'anime', searchSort: 'Most Downloaded' };
+    await mountToolbar();
+    await expect.element(page.getByRole('button', { name: 'Most Downloaded' })).toBeVisible();
+  });
+
+  test('shows Best match for a sort it does not offer', async () => {
+    router.query = { query: 'anime', searchSort: 'Bogus' };
+    await mountToolbar();
+    await expect.element(page.getByRole('button', { name: 'Best match' })).toBeVisible();
+  });
+
+  test('drops the period-disabled notice, which the keyword search keeps', async () => {
+    await mountToolbar();
+    await expect.element(page.getByRole('button', { name: 'Best match' })).toBeVisible();
+    expect(periodNotice().query()).toBeNull();
+  });
+
+  test('control: without the flag the keyword search shows the period-disabled notice', async () => {
+    mocks.features = { canViewNsfw: true };
+    await mountToolbar();
+    await expect.element(periodNotice()).toBeVisible();
   });
 });
