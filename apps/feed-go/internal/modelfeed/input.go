@@ -285,7 +285,9 @@ func ParseWith(m map[string]any, p Ports) (*Input, error) {
 			(k == "pending" && p.Pending) || ((k == "poiOnly" || k == "minorOnly") && p.PoiMinorOnly) {
 			continue
 		}
-		if v, ok := m[k]; ok && !isEmpty(v) {
+		// priceMax: 0 is a filter (free models only), and "" coerces to it, so any non-null priceMax
+		// falls back; priceMin: 0 filters nothing in getModelsRaw.
+		if v, ok := m[k]; ok && (!isEmpty(v) || (k == "priceMax" && v != nil)) {
 			if k == "page" {
 				// `page: z.never()`: any value is the validator's 400.
 				return nil, schemaRefused(fallback.New("input-page"), "page")

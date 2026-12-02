@@ -2,7 +2,9 @@ import { CommercialUse } from '~/shared/utils/prisma/enums';
 
 /**
  * The Commercial use filter's choices. Each sends `allowCommercialUse`, which matches a model
- * allowing ANY of its values, so a pair stands for one meaning (the groups PermissionIndicator badges).
+ * allowing ANY of its values, so a pair stands for one meaning. Generation services is
+ * PermissionIndicator's badge group; its commercial badge is split into images and model resale,
+ * following its explanation rows.
  */
 export const COMMERCIAL_USE_FILTERS = [
   { value: 'images', label: 'Sell generated images', uses: [CommercialUse.Image] },
