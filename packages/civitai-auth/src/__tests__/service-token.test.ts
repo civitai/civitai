@@ -122,15 +122,116 @@ describe('createServiceTokenSource', () => {
     expect(await t.source.token()).toBe('tok-3');
   });
 
-  it('does not keep a failed mint: the next call tries again', async () => {
+  it('does not keep a failed mint: a call after the backoff tries again', async () => {
+    let clock = 0;
     const mint = vi
       .fn()
       .mockRejectedValueOnce(new ServiceTokenError(503))
       .mockResolvedValueOnce({ accessToken: 'tok', expiresIn: 900 });
-    const source = createServiceTokenSource(input, { mint, now: () => 0 });
+    const source = createServiceTokenSource(input, { mint, now: () => clock });
 
     await expect(source.token()).rejects.toBeInstanceOf(ServiceTokenError);
+    clock = 5_000;
     expect(await source.token()).toBe('tok');
+  });
+
+  it('backs off after a failed mint: rethrows without minting, doubling to 60 s, reset by a success', async () => {
+    let clock = 0;
+    const refused = new ServiceTokenError(503);
+    let fail = true;
+    const mint = vi.fn(async () => {
+      if (fail) throw refused;
+      return { accessToken: 'tok', expiresIn: 900 };
+    });
+    const source = createServiceTokenSource(input, { mint, now: () => clock });
+    const failsAt = async (at: number) => {
+      clock = at;
+      await expect(source.token()).rejects.toBe(refused);
+    };
+
+    await failsAt(0); // mint 1 fails: 5 s
+    await failsAt(4_999);
+    await failsAt(5_000); // mint 2: 10 s
+    await failsAt(14_999);
+    await failsAt(15_000); // mint 3: 20 s
+    await failsAt(35_000); // mint 4: 40 s
+    await failsAt(75_000); // mint 5: 60 s (capped)
+    await failsAt(134_999);
+    expect(mint).toHaveBeenCalledTimes(5);
+    await failsAt(135_000); // mint 6: still 60 s
+    await failsAt(194_999);
+    expect(mint).toHaveBeenCalledTimes(6);
+
+    fail = false;
+    clock = 195_000;
+    expect(await source.token()).toBe('tok');
+    fail = true;
+    clock = 195_000 + 600_001; // past two thirds: must mint, fails, back to 5 s
+    await expect(source.token()).rejects.toBe(refused);
+    await failsAt(195_000 + 600_001 + 4_999);
+    expect(mint).toHaveBeenCalledTimes(8);
+    await failsAt(195_000 + 600_001 + 5_000);
+    expect(mint).toHaveBeenCalledTimes(9);
+  });
+
+  it('does not spend the forced-mint window on a mint the backoff refuses', async () => {
+    let clock = 0;
+    let fail = false;
+    let minted = 0;
+    const mint = vi.fn(async () => {
+      if (fail) throw new ServiceTokenError(503);
+      return { accessToken: `tok-${++minted}`, expiresIn: 900 };
+    });
+    const source = createServiceTokenSource(input, {
+      mint,
+      now: () => clock,
+      onRefreshError: () => {},
+    });
+
+    expect(await source.token()).toBe('tok-1');
+    fail = true;
+    clock = 300_000; // background refresh fails: backoff until 305 s
+    await source.token();
+    await new Promise((resolve) => setImmediate(resolve));
+    source.invalidate();
+    clock = 301_000;
+    await expect(source.token()).rejects.toBeInstanceOf(ServiceTokenError);
+    fail = false;
+    clock = 305_000; // backoff over, well inside 30 s of the refused attempt
+    expect(await source.token()).toBe('tok-2');
+  });
+
+  it('reports a failing background refresh once per failure streak, and keeps serving', async () => {
+    let clock = 0;
+    let fail = false;
+    let minted = 0;
+    const mint = vi.fn(async () => {
+      if (fail) throw new ServiceTokenError(503);
+      return { accessToken: `tok-${++minted}`, expiresIn: 900 };
+    });
+    const onRefreshError = vi.fn();
+    const source = createServiceTokenSource(input, { mint, now: () => clock, onRefreshError });
+    const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+    expect(await source.token()).toBe('tok-1');
+    fail = true;
+    for (const at of [300_000, 306_000, 400_000]) {
+      clock = at; // inside the refresh window: served, refreshed in the background
+      expect(await source.token()).toBe('tok-1');
+      await settle();
+    }
+    expect(onRefreshError).toHaveBeenCalledTimes(1);
+
+    fail = false;
+    clock = 500_000;
+    await source.token();
+    await settle();
+    expect(await source.token()).toBe('tok-2');
+    fail = true;
+    clock = 500_000 + 300_000;
+    await source.token();
+    await settle();
+    expect(onRefreshError).toHaveBeenCalledTimes(2);
   });
 
   it('bounds every mint with its own timeout', async () => {
