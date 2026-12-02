@@ -121,7 +121,7 @@ export async function userRefusal(
   }
   const user = await db
     .selectFrom('User')
-    .select(['id', 'username', 'deletedAt', 'bannedAt', 'muted', 'flags', 'isModerator'])
+    .select(['id', 'username', 'deletedAt', 'bannedAt', 'muted', 'flags'])
     .where('id', '=', userId)
     .executeTakeFirst();
   if (!user) return { reason: 'user not found', refusal: 'invalid_grant' };
@@ -134,8 +134,13 @@ export async function userRefusal(
   }
   if (accountRefusesScope(user, scope))
     return { reason: 'user restricted', refusal: 'invalid_grant' };
-  if (requireModerator && !user.isModerator) {
-    return { reason: 'not a moderator', refusal: 'invalid_grant' };
+  if (requireModerator) {
+    const role = await db
+      .selectFrom('User')
+      .select('isModerator')
+      .where('id', '=', userId)
+      .executeTakeFirst();
+    if (!role?.isModerator) return { reason: 'not a moderator', refusal: 'invalid_grant' };
   }
   return null;
 }
