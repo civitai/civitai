@@ -3242,9 +3242,11 @@ computed as the unbatched request (`unbatched`: its input the only query pair), 
   `input-envelope` hand-back, as before.
 
 Counted as the unbatched requests are (`feed_go_requests_total{feed_endpoint="infinite",mode="serve"}`),
-so after a flip the batch share shows only as the `input-envelope` count falling. Never eval-captured
-(§19): a corpus request holds one unbatched input, which replays as neither the batch nor what
-production answered it. Like every answer this service writes, it carries none of the web client's
+so after a flip the batch share shows only as the `input-envelope` count falling. Not taken by the
+serve capture (§19, `sampleServeCapture`): a corpus request holds one unbatched input, which replays as
+neither the batch nor what production answered it. A served batch the serve-side parity samples (§7.2)
+is replayed and recorded as its unbatched call against the app's answer to that same call, which is
+self-consistent. Like every answer this service writes, it carries none of the web client's
 response headers (`x-update-required`, the site-alerts version); the web client never batches this
 procedure. Tests: `infinite_batch_test.go`. Rollback: the switch off.
 
