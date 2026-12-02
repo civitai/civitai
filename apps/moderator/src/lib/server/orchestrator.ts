@@ -28,8 +28,7 @@ export function orchestratorCredential() {
 export const isOrchestratorConfigured = () =>
   !!env.ORCHESTRATOR_ENDPOINT && !!orchestratorCredential();
 
-// Reads the credential per request, so a hub token is refreshed as it ages. In the SDK client's `fetch`
-// rather than a request interceptor: the client lets an interceptor's throw escape to the caller, but
+// In the SDK client's `fetch` rather than a request interceptor: the client lets an interceptor's throw escape to the caller, but
 // reports a fetch failure as a missing response, which every caller already handles.
 const authorizedFetch = serviceTokenFetch(orchestratorCredential);
 

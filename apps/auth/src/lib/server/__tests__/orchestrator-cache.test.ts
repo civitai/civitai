@@ -13,7 +13,8 @@ import { expireOrchestratorUserTokens } from '../orchestrator-cache';
 const HUB_TOKEN_URL = 'https://auth.test/api/auth/oauth/token';
 let mintStatus = 200;
 let mints = 0;
-let orchestratorStatus = 204;
+// Each orchestrator call takes the next status; 204 once they run out.
+let orchestratorStatuses: number[] = [];
 let calls: { url: string; authorization: string | null }[] = [];
 
 beforeEach(() => {
@@ -21,7 +22,7 @@ beforeEach(() => {
   h.logs.length = 0;
   mintStatus = 200;
   mints = 0;
-  orchestratorStatus = 204;
+  orchestratorStatuses = [];
   process.env.AUTH_JWT_ISSUER = 'https://auth.test';
   process.env.ORCHESTRATOR_ENDPOINT = 'https://orchestration.civitai.com';
   process.env.ORCHESTRATOR_ACCESS_TOKEN = 'classic-key';
@@ -41,7 +42,7 @@ beforeEach(() => {
             })
           : new Response('', { status: mintStatus });
       }
-      return new Response(null, { status: orchestratorStatus });
+      return new Response(null, { status: orchestratorStatuses.shift() ?? 204 });
     })
   );
 });
@@ -111,17 +112,27 @@ describe('orchestrator cache calls from the hub', () => {
     expect(h.logs.map((l) => l.name)).toContain('orchestrator-cache-invalidate-failed');
   });
 
-  it('drop a hub token the orchestrator answers 401 to, so the next call mints a fresh one', async () => {
+  const orchestratorAuths = () =>
+    calls
+      .filter((c) => c.url.startsWith('https://orchestration.civitai.com'))
+      .map((c) => c.authorization);
+
+  it('resend once with a fresh hub token after a 401, since nothing else retries the bust', async () => {
     process.env.ORCHESTRATOR_CLIENT_ID = 'hub-cache-client-401';
     process.env.ORCHESTRATOR_CLIENT_SECRET = 'secret';
-    orchestratorStatus = 401;
-    expect(await expireOrchestratorUserTokens(7)).toBe(false);
-    orchestratorStatus = 204;
+    orchestratorStatuses = [401, 204];
+
     expect(await expireOrchestratorUserTokens(7)).toBe(true);
-    expect(
-      calls
-        .filter((c) => c.url.startsWith('https://orchestration.civitai.com'))
-        .map((c) => c.authorization)
-    ).toEqual(['Bearer hub-token', 'Bearer hub-token-2']);
+    expect(orchestratorAuths()).toEqual(['Bearer hub-token', 'Bearer hub-token-2']);
+  });
+
+  it('fail after a second 401 without trying a third time', async () => {
+    process.env.ORCHESTRATOR_CLIENT_ID = 'hub-cache-client-401-twice';
+    process.env.ORCHESTRATOR_CLIENT_SECRET = 'secret';
+    orchestratorStatuses = [401, 401];
+
+    expect(await expireOrchestratorUserTokens(7)).toBe(false);
+    expect(orchestratorAuths()).toEqual(['Bearer hub-token', 'Bearer hub-token-2']);
+    expect(h.logs.map((l) => l.name)).toContain('orchestrator-cache-invalidate-failed');
   });
 });

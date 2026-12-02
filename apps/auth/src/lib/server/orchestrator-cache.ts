@@ -1,13 +1,11 @@
-import { systemOrchestratorCredential } from '@civitai/auth';
+import { serviceTokenFetch, systemOrchestratorCredential } from '@civitai/auth';
 import { env } from '$env/dynamic/private';
 import { logToAxiom } from '$lib/server/axiom';
 
 // The two orchestrator cache invalidations the hub makes, the same calls the main app makes when a
 // user disconnects an app or changes its Buzz limit (src/server/services/orchestrator/civitai.ts and
 // src/server/http/orchestrator/api-key-spend.ts). Best-effort: never throws, and a failure is logged.
-// With no credential (see systemOrchestratorCredential, which also refuses a service client whose
-// ORCHESTRATOR_ENDPOINT is not the orchestration origin), each is a logged no-op and the orchestrator's
-// caches simply age out.
+// With no credential, each is a logged no-op and the orchestrator's caches simply age out.
 
 const TIMEOUT_MS = 5_000;
 
@@ -39,12 +37,17 @@ async function orchestratorDelete(path: string, what: string): Promise<boolean> 
     void logToAxiom({ type: 'info', name: 'orchestrator-cache-skipped', message: what });
     return false;
   }
-  try {
-    const res = await fetch(`${base}${path}`, {
+  const authorizedFetch = serviceTokenFetch(() => source);
+  const send = () =>
+    authorizedFetch(`${base}${path}`, {
       method: 'DELETE',
-      headers: { Authorization: `Bearer ${await source.token()}` },
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
+  try {
+    let res = await send();
+    // A 401 has already dropped the token; these are one-shot (nothing else re-sends a revocation's
+    // bust), so retry once with a fresh one.
+    if (res.status === 401) res = await send();
     // 404: nothing cached, which is what we wanted.
     if (res.ok || res.status === 404) {
       void logToAxiom({
@@ -55,7 +58,6 @@ async function orchestratorDelete(path: string, what: string): Promise<boolean> 
       });
       return true;
     }
-    if (res.status === 401) source.invalidate();
     throw new Error(`status ${res.status}`);
   } catch (err) {
     void logToAxiom({
