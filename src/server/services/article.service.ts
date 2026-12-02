@@ -42,7 +42,7 @@ import {
   isServableBodyImage,
   readerArticleBody,
   removeBodyMedia,
-  unkeptSiteMediaKeys,
+  siteMediaKeys,
 } from '~/server/utils/article-body-media';
 import { eventEngine } from '~/server/events';
 import { userArticleCountCache, articleStatCache } from '~/server/redis/caches';
@@ -1270,12 +1270,13 @@ export const upsertArticle = async ({
       const withheldKept = editForm
         ? restored
         : keepWithheldMedia(restored, article?.content, hiddenUrls);
-      // Site media the article has no link to is never read by a moderator, so their save keeps it.
-      const unlinked =
-        article?.content && isModerator && article.userId !== userId
-          ? unkeptSiteMediaKeys(article.content, new Set(connected.map((c) => c.image.url)))
+      // Anyone but the owner may not have read all of it (an unlinked medium, or one linked since
+      // their read), so their save keeps every stored site medium.
+      const storedSiteMedia =
+        article?.content && article.userId !== userId
+          ? siteMediaKeys(article.content)
           : new Set<string>();
-      const kept = keepWithheldMedia(withheldKept, article?.content, unlinked);
+      const kept = keepWithheldMedia(withheldKept, article?.content, storedSiteMedia);
       // What was put back skipped the input sanitizer, so the whole body goes through it again.
       data.content = kept === sent ? sent : sanitizeHtml(kept, { allowBlurbs: true });
     }

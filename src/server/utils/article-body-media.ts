@@ -1,7 +1,9 @@
 import type { DB } from '@civitai/db-schema/kysely';
 import type { Selectable } from 'kysely';
 import sanitize from 'sanitize-html';
+import { env as clientEnv } from '~/env/client';
 import { isMinorMatureImage } from '~/server/common/image-visibility';
+import { CIVITAI_IMAGE_HOSTS } from '~/server/schema/blocks/civitai-image-url';
 import { keysIn, uuidsIn } from '~/server/services/image-url-ownership';
 import { servableArticleImage } from '~/shared/utils/article-card-image';
 import { isRatingWithinCap } from '~/shared/utils/rating-cap';
@@ -162,10 +164,45 @@ function siteMediaAllKept(html: string, siteKeep: ReadonlySet<string> | undefine
   return true;
 }
 
+/** The hosts serving site images: those `isValidCivitaiImageUrl` names, and each site domain's. */
+function isSiteImageHost(url: URL) {
+  const host = url.hostname;
+  return (
+    isValidCivitaiImageUrl(url.href) ||
+    CIVITAI_IMAGE_HOSTS.some((site) => host === site || host.endsWith(`.${site}`)) ||
+    host === configuredImageHost()
+  );
+}
+
+function configuredImageHost() {
+  try {
+    return new URL(clientEnv.NEXT_PUBLIC_IMAGE_LOCATION).hostname.toLowerCase();
+  } catch {
+    return undefined;
+  }
+}
+
+/** The url's path, percent-decoded as many times as it reads differently (a bounded number). */
+function decodedPath(url: URL) {
+  let path = url.pathname;
+  for (let pass = 0; pass < 8; pass++) {
+    let next: string;
+    try {
+      next = decodeURIComponent(path);
+    } catch {
+      break;
+    }
+    if (next === path) break;
+    path = next;
+  }
+  return path;
+}
+
 /**
- * The uuids, lower-cased, an `img` source names when the browser would fetch it from a site host:
- * resolved against the site as a relative source is, and read as `keysIn` reads a key, however the
- * url spells it. None for a source on another host.
+ * The uuids, lower-cased, an `img` source names when the browser would fetch it from a site host,
+ * resolved against the site as a relative source is. A uuid as the second path segment is the
+ * image served (`/<account>/<uuid>/...`), and the only one returned; otherwise every uuid the
+ * source names, read as `keysIn` reads a key, however the url spells it. None for another host.
  */
 function siteImageUuids(src: string) {
   let url: URL;
@@ -176,7 +213,9 @@ function siteImageUuids(src: string) {
   }
   // A host with a trailing dot names the same host.
   url.hostname = url.hostname.replace(/\.+$/, '');
-  return isValidCivitaiImageUrl(url.href) ? uuidKeysIn(src) : [];
+  if (!isSiteImageHost(url)) return [];
+  const served = decodedPath(url).split('/').filter(Boolean)[1];
+  return served && isUUID(served) ? [served.toLowerCase()] : uuidKeysIn(src);
 }
 
 /** `keepSiteMedia` as `removeBodyMedia` matches it: each url, and the uuids it names, lower-cased. */
@@ -184,9 +223,8 @@ function siteKeepSet(keepSiteMedia: ReadonlySet<string>) {
   return new Set([...keepSiteMedia].flatMap((url) => [url.toLowerCase(), ...uuidKeysIn(url)]));
 }
 
-/** The uuids, lower-cased, of the site media in `html` that `keepSiteMedia` would remove. */
-export function unkeptSiteMediaKeys(html: string, keepSiteMedia: ReadonlySet<string>) {
-  const siteKeep = siteKeepSet(keepSiteMedia);
+/** The uuids, lower-cased, of the site media in `html`, read as `removeBodyMedia` reads them. */
+export function siteMediaKeys(html: string) {
   const keys = new Set<string>();
   if (!/<(img|edge-media)\b/i.test(html)) return keys;
   // Walks the body as `removeBodyMedia` parses it; the output is discarded.
@@ -201,7 +239,7 @@ export function unkeptSiteMediaKeys(html: string, keepSiteMedia: ReadonlySet<str
           : frame.tag === 'edge-media'
           ? [extractCloudflareUuid(frame.attribs.url ?? '')?.toLowerCase() ?? '']
           : [];
-      for (const key of named) if (key && !siteKeep.has(key)) keys.add(key);
+      for (const key of named) if (key) keys.add(key);
       return false;
     },
   });

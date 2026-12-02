@@ -656,31 +656,35 @@ describe('a save from the edit form with a body image listed on a report', () =>
   });
 });
 
-describe('a save of a body naming a site image the article has no link to', () => {
+describe('a save that leaves out a stored site image', () => {
   const LINKED = { id: 50, url: '66666666-aaaa-4bbb-8ccc-666666666666' };
   const UNLINKED = '77777777-aaaa-4bbb-8ccc-777777777777';
   const img = (url: string) =>
     `<img src="https://image.civitai.com/xG1nkqKTMzGDvpLrqFT7WA/${url}/w" />`;
   const stored = `<p>a</p>${img(LINKED.url)}${img(UNLINKED)}`;
-  // As the edit form read gives the body to anyone but its owner: without the unlinked image.
-  const edited = `<p>edited</p>${img(LINKED.url)}`;
+
+  // The article's links when the save runs.
+  const linkedAtSave = (images: { id: number; url: string }[]) =>
+    dbMock.dbWrite.imageConnection.findMany.mockImplementation((async (args: any) =>
+      args.select?.image
+        ? images.map((image) => ({ image }))
+        : images.map((image) => ({ imageId: image.id }))) as never);
 
   beforeEach(() => {
     dbMock.dbWrite.article.findUnique.mockResolvedValue({
       ...storedArticle,
       content: stored,
     } as never);
-    dbMock.dbWrite.imageConnection.findMany.mockImplementation((async (args: any) =>
-      args.select?.image ? [{ image: LINKED }] : [{ imageId: LINKED.id }]) as never);
+    linkedAtSave([LINKED]);
   });
 
-  const saveAs = (userId: number, isModerator: boolean) =>
+  const saveAs = (userId: number, isModerator: boolean, content: string) =>
     upsertArticle({
       id: ARTICLE_ID,
       userId,
       isModerator,
       title: 'A title',
-      content: edited,
+      content,
       status: 'Draft',
       editForm: true,
     } as never);
@@ -688,16 +692,29 @@ describe('a save of a body naming a site image the article has no link to', () =
     (dbMock.dbWrite.article.update.mock.calls.at(-1) as [{ data: { content?: string } }])[0].data
       .content;
 
-  it("🔴 keeps it on a moderator's save, which never had it", async () => {
-    await saveAs(MODERATOR, true);
+  it("🔴 keeps an unlinked one on a moderator's save, whose form never had it", async () => {
+    await saveAs(MODERATOR, true, `<p>edited</p>${img(LINKED.url)}`);
     expect(savedContent()).toContain('<p>edited</p>');
     expect(savedContent()).toContain(UNLINKED);
   });
 
-  it("drops it on the owner's save, whose form had it (control)", async () => {
-    await saveAs(AUTHOR, false);
+  it("🔴 keeps one linked between the moderator's read and their save", async () => {
+    linkedAtSave([LINKED, { id: 51, url: UNLINKED }]);
+    await saveAs(MODERATOR, true, `<p>edited</p>${img(LINKED.url)}`);
+    expect(savedContent()).toContain(UNLINKED);
+  });
+
+  it("🔴 puts back a linked one the moderator's body leaves out", async () => {
+    await saveAs(MODERATOR, true, `<p>edited</p>${img(UNLINKED)}`);
+    expect(savedContent()).toContain('<p>edited</p>');
+    expect(savedContent()).toContain(LINKED.url);
+  });
+
+  it("drops what the owner's own save leaves out (control)", async () => {
+    await saveAs(AUTHOR, false, '<p>edited</p>');
     expect(savedContent()).toContain('<p>edited</p>');
     expect(savedContent()).not.toContain(UNLINKED);
+    expect(savedContent()).not.toContain(LINKED.url);
   });
 });
 

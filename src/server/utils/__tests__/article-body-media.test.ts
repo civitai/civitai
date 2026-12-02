@@ -154,6 +154,9 @@ describe('removeBodyMedia', () => {
     ['uuid then an encoded slash', `https://${HOST}/xG1nkqKTMzGDvpLrqFT7WA/${HELD}%2Fx.jpeg`],
     ['a percent-encoded uuid character', `https://${HOST}/a/${HELD.replace('-', '%2D')}/x.jpeg`],
     ['bare uuid', HELD],
+    ['on a sibling site domain', `https://image.civitai.red/${PATH}`],
+    ['on a sibling site apex', `https://civitai.green/${PATH}`],
+    ['served uuid with a kept uuid as the filename', `https://${HOST}/h/${HELD}/${KEPT}.jpeg`],
   ])('🔴 given keepSiteMedia, drops a site image spelled %s', (_, src) => {
     expect(
       removeBodyMedia(`<p>a</p><img src="${src}">`, {
@@ -169,6 +172,11 @@ describe('removeBodyMedia', () => {
       `<img src="https://example.com/${HELD}.png">`,
     ])
       expect(removeBodyMedia(img, { keepSiteMedia: new Set([KEPT]), withheld: [] })).toBe(img);
+  });
+
+  it('keeps a kept site image whose filename names another uuid', () => {
+    const img = `<img src="${cdn(`${KEPT}/width=450/${HELD}.jpeg`)}">`;
+    expect(removeBodyMedia(img, { keepSiteMedia: new Set([KEPT]), withheld: [] })).toBe(img);
   });
 
   it('keeps a site image whose uuid differs from the kept url only in case', () => {
