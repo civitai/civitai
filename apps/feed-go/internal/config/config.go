@@ -469,6 +469,12 @@ type Config struct {
 	// ImageSort gets the input schema's 400 BAD_REQUEST, this service's message, once the viewer resolves
 	// (server.Server.InfiniteAnswerInputSort). Off, the `input-sort` fallback.
 	InfiniteAnswerInputSort bool
+	// InfiniteServeCredential is FEED_GO_INFINITE_SERVE_CREDENTIAL (default off): on image.getInfinite,
+	// an API key that is not a full-scope personal key is decided as createContext and enforceTokenScope
+	// decide it (server.Server.InfiniteServeCredential) instead of the `bearer-scoped-key` hand-back: a
+	// key holding MediaRead is answered as its user with neither the owner's nor the moderator's view,
+	// a key without it gets the app's 403 FORBIDDEN. Inert without FEED_GO_BEARER_AUTH (no key is read).
+	InfiniteServeCredential bool
 	// InfiniteServeIncludeMetaSelect is FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT (default off): an
 	// image.getInfinite `include` holding 'metaSelect' is answered with each image's imageMetaCache
 	// value as its `meta` (feed.InfinitePorts.MetaSelect). Off, it is the `input-include` fallback.
@@ -878,6 +884,7 @@ func Load() (*Config, error) {
 		InfiniteAnswerFeedRefused:           boolEnv("FEED_GO_INFINITE_ANSWER_FEED_REFUSED", false),
 		InfiniteServeUsernameMiss:           boolEnv("FEED_GO_INFINITE_SERVE_USERNAME_MISS", false),
 		InfiniteAnswerInputSort:             boolEnv("FEED_GO_INFINITE_ANSWER_INPUT_SORT", false),
+		InfiniteServeCredential:             boolEnv("FEED_GO_INFINITE_SERVE_CREDENTIAL", false),
 		InfiniteServeIncludeMetaSelect:      boolEnv("FEED_GO_INFINITE_SERVE_INCLUDE_META_SELECT", false),
 		V1ImagesIgnoreUnknownKeys:           boolEnv("FEED_GO_V1_IMAGES_IGNORE_UNKNOWN_KEYS", false),
 

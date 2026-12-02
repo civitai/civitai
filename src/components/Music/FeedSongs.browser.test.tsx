@@ -252,6 +252,21 @@ describe('the Song Card', () => {
     expect(page.getByLabelText(/plays$/).elements()).toHaveLength(2);
     expect(songPlays.requests).toEqual([[1, 2, 3]]);
   });
+
+  test('counts every reaction, as post cards do', async () => {
+    const reacted = {
+      ...songs[0],
+      stats: {
+        likeCountAllTime: 3,
+        heartCountAllTime: 2,
+        laughCountAllTime: 1,
+        cryCountAllTime: 4,
+        commentCountAllTime: 1,
+      },
+    } as ImagesInfiniteModel;
+    await renderWithProviders(<SongCard data={reacted} height={360} />);
+    await expect.element(page.getByLabelText('10 reactions')).toHaveTextContent('10');
+  });
 });
 
 describe('the Song Row', () => {

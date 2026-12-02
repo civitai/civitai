@@ -406,6 +406,12 @@ const ImageCollection = ({
                 collectionId={collection.id}
                 songListName={collection.name}
                 hideHatTurf={collectionHidesHatTurf(collection)}
+                emptyMessage={
+                  collection.type === CollectionType.Music &&
+                  collection.mode === CollectionMode.Bookmark
+                    ? 'Songs you like will appear here. Tap the heart on a song to add it.'
+                    : undefined
+                }
               />
             </FlagRowProviders>
           </ReactionSettingsProvider>

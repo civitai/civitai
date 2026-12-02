@@ -7380,8 +7380,7 @@ export async function updateImageNsfwLevel({
         nsfwLevelReason: reason ?? null,
         ...ratingRecordedUnderGrace(metadata, nsfwLevel),
       };
-      // A lower level is checked as withheld in the write; any other level only if, by the time it
-      // lands, the row has moved so that it would now lower it.
+      // A non-loosening rating can still lower a row that moved since the read.
       const fence = loosens
         ? notWithheldRowSql({ csamReview })
         : sql<boolean>`NOT (${sql.raw(loosensImageLevelSql(nsfwLevel, 'i."nsfwLevel"'))}
@@ -7389,8 +7388,7 @@ export async function updateImageNsfwLevel({
       // A blocked image keeps its level unless this rates it Blocked again.
       const noBlockMarker = reblock
         ? sql<boolean>`true`
-        : sql<boolean>`i.ingestion <> ${ImageIngestionStatus.Blocked}
-            AND i."nsfwLevel" <> ${NsfwLevel.Blocked} AND i."blockedFor" IS NULL`;
+        : sql<boolean>`NOT ${fromPrismaSql<boolean>(hasBlockMarkerSql('i'))}`;
       const {
         rows: [row],
       } = await sql<{ id: number }>`
@@ -7402,8 +7400,7 @@ export async function updateImageNsfwLevel({
       `.execute(kyselyWrite);
       const written = !!row;
       if (!written) {
-        // Withheld since the check above, or since the read for a level that now lowers it (both
-        // throw); otherwise a block landed or the image is gone (handled below).
+        // No row: withheld (the assert throws), blocked, or gone.
         const now = loosens
           ? undefined
           : await kyselyWrite

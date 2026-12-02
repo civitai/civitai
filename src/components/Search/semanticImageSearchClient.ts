@@ -5,6 +5,7 @@ import { Flags } from '~/shared/utils/flags';
 import { MediaType } from '~/shared/utils/prisma/enums';
 import { trpcVanilla } from '~/utils/trpc';
 import { throwIfRefused } from '~/components/Search/search-refusal';
+import { totalReactionCount } from '~/components/Reaction/image-reaction-metrics';
 
 /**
  * Image search answers from the semantic search (the cluster search service over Qdrant), not
@@ -119,11 +120,7 @@ function toHit(item: SearchOutput['items'][number]) {
     objectID: String(item.id),
     stats: stats && {
       ...stats,
-      reactionCountAllTime:
-        stats.likeCountAllTime +
-        stats.heartCountAllTime +
-        stats.laughCountAllTime +
-        stats.cryCountAllTime,
+      reactionCountAllTime: totalReactionCount(stats),
     },
   };
 }
