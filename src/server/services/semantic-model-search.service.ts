@@ -246,7 +246,7 @@ export async function searchSemanticModels({
   return audit.done({ ...page, correctedQuery: search.state.correctedQuery }, browsingLevel);
 }
 
-/** Must cover the widths of every stored ModelHashType: 8, 10, 12 and 64 hex characters. */
+/** Hex widths of the stored ModelHashTypes (8, 10, 12, 64). Verbatim 0x-prefixed SSHS_12 values are not matched. */
 const FILE_HASH = /^(?:[0-9a-f]{8}|[0-9a-f]{10}|[0-9a-f]{12}|[0-9a-f]{64})$/i;
 const MAX_HASH_MODELS = 20;
 

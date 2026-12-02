@@ -459,6 +459,16 @@ describe('a pasted file hash', () => {
     expect(dbMock.dbRead.modelFileHash.findMany).not.toHaveBeenCalled();
   });
 
+  it.each([8, 10, 12, 64])('looks up a %i-character hex hash', async (width) => {
+    hashRows();
+    h.visible = new Set([1]);
+    const hash = 'a5f58eb1c3'.repeat(7).slice(0, width);
+    await run([1], { query: hash });
+    expect(dbMock.dbRead.modelFileHash.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { hash } })
+    );
+  });
+
   it('looks up only text shaped like a stored hash', async () => {
     h.visible = new Set([1]);
     await run([1], { query: 'A5F58EB1C' });
