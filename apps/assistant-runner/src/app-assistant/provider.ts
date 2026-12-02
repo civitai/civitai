@@ -28,12 +28,15 @@ import {
   WAKE_APP,
   sleepingNotLive,
   startOrWakeApp,
+  submittedListingNote,
+  submittedListingOf,
   wakeSleepingApp,
   type CoverEstimator,
   unconfiguredFeedbackSource,
   type AppFeedbackSource,
   type Sandbox,
   type SleepingApp,
+  type SubmittedListing,
   type ToolResult,
 } from '@civitai/app-assistant';
 import {
@@ -93,13 +96,26 @@ export interface AppAssistantPageState {
    * installing again. A hint for the instructions only; the page sends it only with the flag on.
    */
   woken?: true;
+  /**
+   * The user's press on Submit for review sent the open app since the last message, and what its
+   * store listing still needs (codes only, `submittedListingOf`): told to the reply. A hint, as
+   * `woken` is: it names only the page's open app, and the instructions tell it only for the app
+   * this reply opened.
+   */
+  submitted?: SubmittedListing;
 }
 
 /** The page's state as the runner reads it; anything but a string is no app open. */
 export function readPageState(page: RunPageState | undefined): AppAssistantPageState {
   const app = page?.app;
   const open = typeof app === 'string' && app.length > 0 && app.length <= 200 ? app : null;
-  return open && page?.woken === true ? { app: open, woken: true } : { app: open };
+  if (!open) return { app: null };
+  const submitted = submittedListingOf(page?.submitted);
+  return {
+    app: open,
+    ...(page?.woken === true ? { woken: true as const } : {}),
+    ...(submitted && submitted.app === open ? { submitted } : {}),
+  };
 }
 
 /**
@@ -611,6 +627,11 @@ export class AppAssistantTools implements ToolProvider {
           }),
           ...(platformUpdate.instructions ? [platformUpdate.instructions] : []),
           ...(sdkUpgrade.kind === 'upgraded' ? [sdkUpgrade.instructions] : []),
+          // Last, after what this reply must act on (the chat keeps the first 4,000 characters),
+          // and only for the app this reply opened.
+          ...(pageState.submitted && pageState.submitted.app === sandbox.active?.app
+            ? [submittedListingNote(pageState.submitted)]
+            : []),
         ].join('\n\n'),
         hostTools: Object.keys(page),
       };
