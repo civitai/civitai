@@ -101,9 +101,9 @@ const REPORTED_LONGER_TOLERANCE_SECONDS = 1;
 const SCAN_PROBE_DEADLINE_MS = 3_000;
 // Bounds the spread for an implausible duration.
 const SPREAD_MAX_DURATION_SECONDS = 60 * 60;
-// An unmeasured video is retried by the ingest cron indefinitely; its upload-cap coverage runs on
-// the attempts before this many retries only, so it costs at most this many extra spreads per video.
-const UNMEASURED_COVERAGE_RETRY_LIMIT = 3;
+// A video with neither a probed nor a reported duration stops being resubmitted once its scan has
+// been retried this many times: each attempt scans it at full coverage, so this bounds the cost.
+const UNMEASURED_SCAN_RETRY_LIMIT = 3;
 
 type FrameExtraction = { frameRate: number; uniqueThreshold: number; maxFrames: number };
 
@@ -116,8 +116,7 @@ const spreadRateOver = (seconds: number) =>
  */
 export function videoFrameSampling(
   durationSeconds: number | undefined,
-  reportedSeconds?: number,
-  retryCount = 0
+  reportedSeconds?: number
 ): { first: FrameExtraction; spreadRates: number[] } {
   // Coverage out to a reported length past what is already sampled, added beside that sampling so
   // an inflated report cannot thin it.
@@ -132,13 +131,9 @@ export function videoFrameSampling(
         spreadRateOver(SCAN_FLOOR_SECONDS),
         // Unmeasured, the report alone can't bound the length: cover out to the longest video an
         // upload may be, or the report if it is longer.
-        ...(retryCount < UNMEASURED_COVERAGE_RETRY_LIMIT
-          ? [
-              spreadRateOver(
-                Math.max(constants.mediaUpload.maxVideoDurationSeconds, reportedSeconds ?? 0)
-              ),
-            ]
-          : []),
+        spreadRateOver(
+          Math.max(constants.mediaUpload.maxVideoDurationSeconds, reportedSeconds ?? 0)
+        ),
       ],
     };
   const coverage = coverageBeyond(
@@ -156,7 +151,7 @@ export function videoFrameSampling(
 
 /**
  * The stored (uploader-reported) duration of a video, undefined when it can't be read, and how many
- * times its scan has been retried (unknown counts as past the limit, so an unread row stays bounded).
+ * times its scan has been retried (0 when unknown, so an unread row is still scanned).
  */
 async function storedVideoScanState(imageId: number) {
   try {
@@ -170,10 +165,10 @@ async function storedVideoScanState(imageId: number) {
     );
     return {
       reportedSeconds: videoDurationSeconds('video', image?.metadata),
-      retryCount: Number.isFinite(retryCount) ? retryCount : UNMEASURED_COVERAGE_RETRY_LIMIT,
+      retryCount: Number.isFinite(retryCount) ? retryCount : 0,
     };
   } catch {
-    return { reportedSeconds: undefined, retryCount: UNMEASURED_COVERAGE_RETRY_LIMIT };
+    return { reportedSeconds: undefined, retryCount: 0 };
   }
 }
 
@@ -335,14 +330,32 @@ export async function createImageIngestionRequest({
     String(imageId)
   );
   const mediaUrl = { $ref: '$arguments', path: 'mediaUrl' };
-  const sampling =
+  const durations =
     type === 'video' &&
     (await isFlipt(FLIPT_FEATURE_FLAGS.VIDEO_SCAN_SPREAD_FRAMES, String(imageId)))
-      ? await probedVideoDuration(imageId, url).then(
-          ({ probedSeconds, reportedSeconds, retryCount }) =>
-            videoFrameSampling(probedSeconds, reportedSeconds, retryCount)
-        )
+      ? await probedVideoDuration(imageId, url)
       : undefined;
+  if (
+    durations &&
+    durations.probedSeconds === undefined &&
+    durations.reportedSeconds === undefined &&
+    durations.retryCount >= UNMEASURED_SCAN_RETRY_LIMIT
+  )
+    // The reason classifies permanent, so the ingest cron stops resubmitting. The video stays
+    // unscanned, which leaves it unrated and hidden from everyone but its owner and moderators.
+    return {
+      data: undefined,
+      body: undefined,
+      error: new Error(
+        `unscannable: no measurable duration after ${durations.retryCount} scan attempts`
+      ),
+      status: undefined,
+      retryAfter: undefined,
+      useImageScanning,
+    };
+  const sampling = durations
+    ? videoFrameSampling(durations.probedSeconds, durations.reportedSeconds)
+    : undefined;
   const spreadSteps = (sampling?.spreadRates ?? []).map((frameRate, i) => ({
     name: i === 0 ? 'videoFramesSpread' : 'videoFramesCoverage',
     frameRate,

@@ -110,6 +110,10 @@ import {
 } from '~/server/services/orchestrator/orchestrator.service';
 import { DeliveryWorkerError, StorageResolverError } from '~/utils/delivery-worker';
 import { constants } from '~/server/common/constants';
+import {
+  classifyImageScanFailure,
+  ImageScanFailureClass,
+} from '~/server/services/image-scan-failure';
 
 const baseInput = {
   fileId: 1,
@@ -1068,13 +1072,30 @@ describe('createImageIngestionRequest video frame sampling', () => {
   });
 
   describe('an unmeasured video the ingest cron keeps retrying', () => {
-    const retried = (retryCount: number) =>
+    const retried = (retryCount: number, duration?: number) =>
       mockDbWrite.image.findUnique.mockResolvedValue({
-        metadata: { duration: 200 },
+        metadata: duration === undefined ? {} : { duration },
         scanJobs: { retryCount },
       });
 
-    it('still covers the upload cap on its second retry', async () => {
+    // An attempt never thins coverage: every scan that runs reaches the reported length.
+    it.each([0, 3, 9])(
+      'covers a reported 3600s on retry %s when the probe has no answer',
+      async (retryCount) => {
+        retried(retryCount, 3600);
+        probedDuration(undefined);
+        await submitVideo();
+
+        const [, floor, coverage, ...rest] = extractions();
+        expect(rest).toEqual([]);
+        expect(lastSampleSeconds(floor.input, SCAN_FLOOR_SECONDS)).toBeGreaterThanOrEqual(
+          SCAN_FLOOR_SECONDS * 0.95
+        );
+        expect(lastSampleSeconds(coverage.input, 3600)).toBeGreaterThanOrEqual(3600 * 0.9);
+      }
+    );
+
+    it('still scans a video with neither length at full coverage on its second retry', async () => {
       retried(2);
       probedDuration(undefined);
       await submitVideo();
@@ -1082,31 +1103,31 @@ describe('createImageIngestionRequest video frame sampling', () => {
       expectFallbackSpread();
     });
 
-    it('drops the upload-cap coverage from its third retry and keeps the floor spread', async () => {
-      retried(3);
-      probedDuration(undefined);
-      await submitVideo();
+    it.each([3, 4])(
+      'stops resubmitting a video with neither length at retry %s, as a permanent failure',
+      async (retryCount) => {
+        retried(retryCount);
+        probedDuration(undefined);
+        const result = await submitVideo();
 
-      const [first, spread, ...rest] = extractions();
-      expect(rest).toEqual([]);
-      expect(first).toEqual(todaysFirstExtraction);
-      // CONTROL: the base spread is unchanged on every attempt.
-      expect(spread.name).toBe('videoFramesSpread');
-      expectEverySampleKeptWithinCap(spread.input, SCAN_FLOOR_SECONDS);
-      expect(lastSampleSeconds(spread.input, SCAN_FLOOR_SECONDS)).toBeGreaterThanOrEqual(
-        SCAN_FLOOR_SECONDS * 0.95
-      );
-      expect(repeatsOver('videoFramesSpread')).toHaveLength(2);
-    });
+        expect(mockSubmitWorkflow).not.toHaveBeenCalled();
+        expect(result.data).toBeUndefined();
+        // The ingest cron's retry ceiling for this class is one attempt, so it never resends.
+        expect(classifyImageScanFailure({ reason: (result.error as Error).message })).toBe(
+          ImageScanFailureClass.Permanent
+        );
+      }
+    );
 
-    it('stays bounded when the row cannot be read: floor spread only', async () => {
+    it('scans to the upload cap when the row cannot be read', async () => {
       mockDbWrite.image.findUnique.mockRejectedValue(new Error('db down'));
       probedDuration(undefined);
       await submitVideo();
 
-      expect(extractions().map((step) => step.name)).toEqual(['videoFrames', 'videoFramesSpread']);
+      expectFallbackSpread();
     });
 
+    // CONTROL: a measured retry is sampled exactly as a first attempt.
     it('keeps the spread by the probed duration on a retry once the probe answers', async () => {
       retried(5);
       probedDuration(400);
