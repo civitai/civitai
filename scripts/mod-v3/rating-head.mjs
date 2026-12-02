@@ -19,7 +19,8 @@
  *    resolvedFromLevel on knights rows at PROXY_MIN_AGREEMENT or better; below that keepHeadOnLocked is "inconclusive".
  *    --v2-levels <v2.csv> (from rate-v2.ts) --v2-map <map.json> --v2-map-sha256 <hex> adds the v2 rater on mod_locked
  *    (mod_locked_v2) and a coarse mature/not comparison at the map's matureCut. The map is kept off the repo; a hash
- *    mismatch exits 1 before any v2 score is read.
+ *    mismatch exits 1 before any v2 score is read. mod_locked_v2_posthoc_no_restricted repeats it without the ids the
+ *    rater flagged restricted, with their count: a post-hoc reading, labelled so in the report.
  *
  * Writes report.json, head.json (weights) and manifest.json to --out (an absolute path). All stay on the desk.
  */
@@ -132,7 +133,10 @@ if (v2LevelsPath) {
       restricted === 'true' ? Number(v2Map.restricted) : 0
     );
     const image = images.get(Number(r.imageId));
-    if (image && Number.isFinite(level)) image.scanner.v2 = String(level);
+    if (image && Number.isFinite(level)) {
+      image.scanner.v2 = String(level);
+      if (restricted === 'true') image.v2Restricted = true;
+    }
   }
 }
 
@@ -322,6 +326,16 @@ const sets = {
       scanner: 'v2',
       ids: heldOut.filter((id) => has(id, 'mod_locked')),
     },
+    // POST-HOC, chosen after the pilot: mod_locked_v2 without the ids the rater flagged restricted.
+    mod_locked_v2_posthoc_no_restricted: {
+      truth: 'mod_locked',
+      scanner: 'v2',
+      posthoc: true,
+      ids: heldOut.filter((id) => has(id, 'mod_locked') && !images.get(id).v2Restricted),
+      excludedRestricted: heldOut.filter(
+        (id) => has(id, 'mod_locked') && images.get(id).v2Restricted
+      ).length,
+    },
   }),
   // Moderator images Knights also settled: the same ids scored against both label sets.
   mod_confirmed_vs_knights: {
@@ -354,7 +368,7 @@ const report = {
   offClass,
   sets: {},
 };
-for (const [name, { truth, scanner, ids }] of Object.entries(sets)) {
+for (const [name, { truth, scanner, ids, posthoc, excludedRestricted }] of Object.entries(sets)) {
   const truthOf = (id) => images.get(id)[truth];
   const scannerOf = (id) => (scanner ? images.get(id).scanner[scanner] : undefined);
   // A v2 level off the classes (the strictest) still counts, as a wrong answer below it.
@@ -371,6 +385,7 @@ for (const [name, { truth, scanner, ids }] of Object.entries(sets)) {
   }
   report.sets[name] = {
     truth,
+    ...(posthoc && { posthoc: true, excludedRestricted }),
     probe: score(ids, truthOf, predict),
     probeOnScannerIds: score(scannerIds, truthOf, predict),
     scanner: scanner
