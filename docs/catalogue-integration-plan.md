@@ -654,6 +654,30 @@ from the base model. Not branching on `baseModel` itself: every base model would
 literal, most arms would repeat their surface, and the inferred types would grow with the
 catalogue. `legacyEcosystemKey` stays on the base model row while stored data carries old keys.
 
+### 10. A checkpoint's recommended settings drive the sliders (after the release)
+
+Not needed for the generator release; each item waits on a product decision. A checkpoint's
+`settings.sampling` (or `recommendedSettings`) becomes its slider default and recommended zone,
+read as an adopted default and never stored as the user's value, and what the user sets is kept at
+that checkpoint's scope. Three pieces are missing:
+
+- **Per-checkpoint slider scope everywhere.** Steps and CFG are kept per checkpoint
+  (`perModelSlider`, `acceleratorSlider`, `comfyResourceBlock`) only in the comfy families
+  (Anima, Boogu, Ernie, Fibo 2.0, Flux.3 Klein, Ideogram, Krea 2, Lens, MageFlow, MOSS Image,
+  ZImage). The SD graph (SD 1.x and SDXL, with Pony and Illustrious checkpoints), Flux.1,
+  Flux.2, Flux Kontext, Chroma, HiDream, HiDream O1, Ming, Pony V7, Qwen and YuE2 keep one value
+  per surface, so a value set on one checkpoint follows the user to the next; Flux.2 Klein keys
+  its steps by variant. Moving them to `perModelSlider` changes what users see, so it is decided
+  per graph.
+- **A version's sampling is read.** `VersionSettings.sampling` is in the schema (`model.ts`), but
+  `data.ts` has no version rows and nothing reads one. The only per-resource band the generator
+  reads is an accelerator LoRA's own `recommendedSettings` (`acceleratorSlider`).
+- **The checkpoint's own band with no accelerator on.** Built on the unmerged
+  `feat/base-model-turbo-variant` branch, in the `turbo.ts` this branch replaced with
+  `accelerator.ts`, so it is ported, not merged. The rest of that branch is superseded: few-step
+  builds are catalogue base models, their bands are the base model's `settings.sampling`, and
+  accelerator rows carry the turbo band.
+
 ## The day-one rule
 
 Compatibility answers are preserved exactly; the evidence-backed differences recorded in

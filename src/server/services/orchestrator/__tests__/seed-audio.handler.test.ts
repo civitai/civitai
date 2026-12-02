@@ -46,10 +46,13 @@ describe('Seed Audio', () => {
   });
 
   it('refuses Seed Audio when its flag is off', () => {
-    const parsed = generationHub.parse(base, { ...ext, flags: {} });
-    expect(parsed.success && 'ecosystem' in parsed.data && parsed.data.ecosystem).not.toBe(
-      'SeedAudio'
-    );
+    const surfaceOf = (flags: GenerationCtx['flags']) => {
+      const parsed = generationHub.parse(base, { ...ext, flags });
+      return parsed.success ? (parsed.data as { surface?: string }).surface : undefined;
+    };
+    // Control: with the flag on, the same input reaches Seed Audio.
+    expect(surfaceOf({ seedAudioGenerator: true })).toBe('SeedAudio');
+    expect(surfaceOf({})).not.toBe('SeedAudio');
   });
 
   // BytePlus refuses a prompt with no speech itself; the form must not refuse it first.

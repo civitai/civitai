@@ -6,13 +6,14 @@ import React, { useMemo } from 'react';
 import { LineClamp } from '~/components/LineClamp/LineClamp';
 import { CopyButton } from '~/components/CopyButton/CopyButton';
 import { useMetadataCopy } from '~/hooks/useMetadataCopy';
-import { getSurface, getSurfaceKeyFor } from '@civitai/shared/basemodel2';
+import { getSurface } from '@civitai/shared/basemodel2';
+import { surfaceOfParams } from '~/shared/form-graph/generation/base-model';
 import { trpc } from '~/utils/trpc';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 
-/** The picker name of the surface a saved base model or ecosystem key is listed under. */
-function surfaceNameOf(value: unknown): string | undefined {
-  const key = typeof value === 'string' ? getSurfaceKeyFor(value) : undefined;
+/** The picker name of the surface a song's saved base model (an older one's ecosystem key) is under. */
+function surfaceNameOf(params: Record<string, unknown>): string | undefined {
+  const key = surfaceOfParams(params);
   return key ? getSurface(key)?.name : undefined;
 }
 
@@ -202,8 +203,7 @@ export function SongMeta({
       // A song made on-site often has no resource row; its base model (an older one's ecosystem
       // key) names the model.
       value:
-        [model?.modelName, model?.versionName].filter(Boolean).join(' ') ||
-        surfaceNameOf(meta.baseModel ?? meta.ecosystem),
+        [model?.modelName, model?.versionName].filter(Boolean).join(' ') || surfaceNameOf(meta),
     },
     {
       label: 'Seed',
