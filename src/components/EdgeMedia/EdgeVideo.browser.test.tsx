@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../test/component-setup';
-import { EdgeVideo } from '~/components/EdgeMedia/EdgeVideo';
+import { EdgeVideo, PREVIEW_PLAY_DWELL_MS } from '~/components/EdgeMedia/EdgeVideo';
 import { DialogProvider } from '~/components/Dialog/DialogProvider';
 import { dialogStore, useDialogStore } from '~/components/Dialog/dialogStore';
 import { ScrollAreaContext } from '~/components/ScrollArea/ScrollAreaContext';
@@ -339,6 +339,68 @@ describe('EdgeVideo — autoplay', () => {
 
     await vi.waitFor(() => expect(play).toHaveBeenCalled());
     expect(document.querySelector('video')).toBeTruthy();
+  });
+});
+
+describe('EdgeVideo — scrolled past in a feed', () => {
+  const observers: Array<(entries: Array<{ intersectionRatio: number }>) => void> = [];
+  beforeEach(() => {
+    observers.length = 0;
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(cb: (entries: Array<{ intersectionRatio: number }>) => void) {
+          observers.push(cb);
+        }
+        observe = () => undefined;
+        unobserve = () => undefined;
+        disconnect = () => undefined;
+      }
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  // Lets React commit pending updates (frames, not the faked timers).
+  const nextFrames = async () => {
+    for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame);
+  };
+  const scrollTo = async (intersectionRatio: number) => {
+    observers.forEach((cb) => cb([{ intersectionRatio }]));
+    await nextFrames();
+  };
+
+  async function mount(props: Partial<React.ComponentProps<typeof EdgeVideo>> = {}) {
+    await renderWithProviders(<EdgeVideo src={SRC} options={{ anim: true }} {...props} />);
+    await vi.waitFor(() => expect(observers.length).toBeGreaterThan(0));
+  }
+
+  test('a preview the viewer scrolls straight past never starts', async () => {
+    await mount();
+
+    await scrollTo(1);
+    vi.advanceTimersByTime(PREVIEW_PLAY_DWELL_MS - 50);
+    await scrollTo(0);
+    vi.advanceTimersByTime(PREVIEW_PLAY_DWELL_MS);
+    await nextFrames();
+
+    expect(play).not.toHaveBeenCalled();
+  });
+
+  test('a preview the viewer stops on plays', async () => {
+    await mount();
+
+    await scrollTo(1);
+    vi.advanceTimersByTime(PREVIEW_PLAY_DWELL_MS);
+
+    await vi.waitFor(() => expect(play).toHaveBeenCalledTimes(1));
+  });
+
+  test('a player with controls starts as soon as it is in view', async () => {
+    await mount({ controls: true });
+
+    await scrollTo(1);
+
+    expect(play).toHaveBeenCalledTimes(1);
   });
 });
 

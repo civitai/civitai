@@ -82,6 +82,9 @@ const IN_SAFARI =
 
 export const GLOBAL_VOLUME_KEY = 'global-volume';
 
+/** How long a silent preview has to stay in view before it starts. */
+export const PREVIEW_PLAY_DWELL_MS = 300;
+
 export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
   (
     {
@@ -348,21 +351,29 @@ export const EdgeVideo = forwardRef<EdgeVideoRef, VideoProps>(
     });
 
     const [canPlay, setCanPlay] = useState(false);
+    const isPreview = !controls && !html5Controls;
     useEffect(() => {
       const videoElem = ref.current;
       if (!videoElem || !options?.anim || autoPlay) return;
+      let dwell: ReturnType<typeof setTimeout> | undefined;
       const observer = new IntersectionObserver(
         ([{ intersectionRatio }]) => {
-          setCanPlay(intersectionRatio >= threshold);
+          clearTimeout(dwell);
+          const inView = intersectionRatio >= threshold;
+          if (!inView || !isPreview) return setCanPlay(inView);
+          // Every play() fetches the file and opens a decoder; a fast scroll through a feed of
+          // video covers would start each one it passes, so only one the viewer stops on plays.
+          dwell = setTimeout(() => setCanPlay(true), PREVIEW_PLAY_DWELL_MS);
         },
         { root: node?.current, threshold: [threshold, 1 - threshold] }
       );
       observer.observe(videoElem);
       return () => {
+        clearTimeout(dwell);
         observer.unobserve(videoElem);
         observer.disconnect();
       };
-    }, [threshold, options?.anim, loaded, autoPlay]);
+    }, [threshold, options?.anim, loaded, autoPlay, isPreview]);
 
     useEffect(() => {
       const videoElem = ref.current;
