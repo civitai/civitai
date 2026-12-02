@@ -43,7 +43,6 @@ export async function setImageLevelAsModerator({
   imageId: number;
   level: number;
 }): Promise<{ ok: true } | { ok: false; reason: 'no-session' }> {
-  // A host-mode Knights holds its session in the host-only cookie alone.
   const name = slot
     ? sessionCookieNameForSlot(slot)
     : cookie

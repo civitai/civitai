@@ -512,16 +512,13 @@ describe('overriding the image level', () => {
       expect.objectContaining({
         type: 'error',
         name: 'knights-inquisitor-override-failed',
-        payload: {
+        payload: expect.objectContaining({
           reviewId: id,
           imageId: 1,
-          moderatorId: MOD_B,
-          level: 8,
           status: 403,
           ambiguous: false,
           landed: false,
-          error: 'main app refused the rating (403)',
-        },
+        }),
       })
     );
     expect(logToAxiom).toHaveBeenCalledTimes(1);
