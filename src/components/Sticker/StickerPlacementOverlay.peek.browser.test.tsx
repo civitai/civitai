@@ -455,7 +455,7 @@ describe('many pending stickers on one image', () => {
     await expect.element(page.getByTestId('acting-on')).toHaveTextContent('1');
   });
 
-  test('Escape with nothing selected still reaches the page, so a dialog can close', async () => {
+  test('once Escape has cleared the selection, the next Escape reaches the page, so a dialog can close', async () => {
     const reached = vi.fn();
     document.addEventListener('keydown', reached);
     try {
