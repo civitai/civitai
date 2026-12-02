@@ -450,12 +450,8 @@ export function createSubmitCards({ prepare, send, sent, followUp }: SubmitCards
         if (help.disabled) return;
         help.disabled = true;
         new Promise<boolean>((resolve) => resolve(followUp())).then(
-          (went) => {
-            if (!went) help.disabled = false;
-          },
-          () => {
-            help.disabled = false;
-          }
+          () => undefined,
+          () => undefined
         );
       });
       out.push(help);
