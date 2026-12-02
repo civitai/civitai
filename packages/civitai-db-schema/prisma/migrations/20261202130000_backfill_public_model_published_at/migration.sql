@@ -2,20 +2,18 @@
 --
 -- Published, non-Private models and versions with a NULL "publishedAt". Model search's vector
 -- sync requires "publishedAt", so these models are missing from the semantic index, though they
--- are public and the Meilisearch index holds them. They come from the republish path that skipped
--- "publishedAt" before #2441 (2026-06-09) made it write-once.
+-- are public and the Meilisearch index holds them.
 --
 -- Private models are left alone on purpose: privateModelFromTraining leaves Model."publishedAt"
--- NULL, and publishPrivateModel stamps it only while NULL, which is what dates a private model
--- from the day it goes public.
+-- NULL, and publishPrivateModel stamps it on go-public, dating the model from then.
 --
 -- Dates:
 --   Model:        earliest Published version's "publishedAt", else earliest version "createdAt",
 --                 else the model's "createdAt".
 --   ModelVersion: its own "createdAt".
 --
--- The guard aborts the whole transaction if the set is much larger than sized on 2026-12-02
--- (324 models, 892 versions), so a wrong predicate cannot rewrite the table.
+-- The guard aborts the transaction if the matched set is far larger than expected, so a wrong
+-- predicate cannot rewrite the table.
 
 BEGIN;
 
@@ -37,7 +35,7 @@ BEGIN
 
   RAISE NOTICE 'backfill publishedAt: % models, % versions', model_count, version_count;
   IF model_count > 400 OR version_count > 1100 THEN
-    RAISE EXCEPTION 'refusing: % models / % versions is more than sized (324 / 892)',
+    RAISE EXCEPTION 'refusing: % models / % versions is more than expected (max 400 / 1100)',
       model_count, version_count;
   END IF;
 END $$;
