@@ -375,7 +375,10 @@ export const entityAvailabilityUpdate = async ({
     '~/server/services/text-scan/actions/model-nsfw'
   );
   const { changed, applied } = await dbWrite.$transaction(async (tx) => {
-    // Locked so no other write moves a version between the two reads.
+    // Locked so no other write moves a version between the two reads. The Model rows first, in
+    // the order the trigger takes them (Model, then its versions), so two writers cannot deadlock.
+    await tx.$queryRaw`
+      SELECT id FROM "Model" WHERE id IN (${Prisma.join(entityIds)}) ORDER BY id FOR UPDATE`;
     const versionsNow = () => tx.$queryRaw<VersionAvailabilityRow[]>`
       SELECT id, "modelId", name, availability FROM "ModelVersion"
       WHERE "modelId" IN (${Prisma.join(entityIds)})

@@ -143,6 +143,7 @@ describe('updateEntityAvailabilityHandler on a Model or ModelVersion', () => {
   it('returns the versions the model change moved', async () => {
     const version = { id: 7, modelId: 3, name: 'v1' };
     dbMock.dbWrite.$queryRaw
+      .mockResolvedValueOnce([{ id: 3 }] as never) // the Model row lock
       .mockResolvedValueOnce([{ ...version, availability: Availability.Private }] as never)
       .mockResolvedValueOnce([{ ...version, availability: Availability.Public }] as never);
 

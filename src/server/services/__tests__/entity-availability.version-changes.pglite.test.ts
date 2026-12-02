@@ -19,11 +19,6 @@ vi.mock('~/server/services/text-scan/actions/model-nsfw', async (importOriginal)
   applyHeldVerdictLeavingPrivate: vi.fn(async () => false),
   finishHeldVerdictApply: vi.fn(async () => undefined),
 }));
-vi.mock('~/server/services/paid-access.service', () => ({ getPaidAccess: vi.fn() }));
-vi.mock('~/server/redis/caches', () => ({
-  lookupModelVersionAccess: vi.fn(),
-  modelVersionAccessCache: { fetch: vi.fn(), bust: vi.fn() },
-}));
 
 const { entityAvailabilityUpdate } = await import('~/server/services/common.service');
 
@@ -62,12 +57,22 @@ async function seed(models: Record<number, string>, versions: [number, number, s
     ]);
 }
 
+// Each statement the service sends, in order.
+const sent: string[] = [];
+
 beforeEach(() => {
   vi.clearAllMocks();
+  sent.length = 0;
   const raw = pgliteRaw(db);
   const client = {
-    $executeRawUnsafe: async (sql: string) => (await db.query(sql)).affectedRows ?? 0,
-    $queryRaw: raw.queryRaw,
+    $executeRawUnsafe: async (sql: string) => {
+      sent.push(sql);
+      return (await db.query(sql)).affectedRows ?? 0;
+    },
+    $queryRaw: (strings: TemplateStringsArray, ...values: unknown[]) => {
+      sent.push(strings.join('?'));
+      return raw.queryRaw(strings, ...values);
+    },
   };
   dbMock.dbWrite.$executeRawUnsafe.mockImplementation(client.$executeRawUnsafe as never);
   dbMock.dbWrite.$queryRaw.mockImplementation(client.$queryRaw as never);
@@ -134,6 +139,18 @@ describe('entityAvailabilityUpdate on a Model reports the versions the change mo
       change(10, 1, 'Private', 'Public'),
       change(20, 2, 'Private', 'Public'),
     ]);
+  });
+
+  // The trigger locks the Model row, then its versions; locking in the other order can deadlock
+  // against a concurrent model save.
+  it('locks the Model rows before its versions', async () => {
+    await seed({ 1: 'Private' }, [[10, 1, 'Private']]);
+    await entityAvailabilityUpdate({ entityType: 'Model', entityIds: [1], availability: 'Public' });
+    const locks = sent.filter((sql) => /FOR UPDATE/.test(sql));
+    expect(locks[0]).toMatch(/FROM "Model" WHERE/);
+    expect(sent.indexOf(locks[0])).toBeLessThan(
+      sent.findIndex((sql) => /FROM "ModelVersion"/.test(sql))
+    );
   });
 
   it.each([
