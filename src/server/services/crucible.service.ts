@@ -110,8 +110,10 @@ import {
 } from '~/server/selectors/crucible.selector';
 import {
   CRUCIBLE_ENTRY_DRAFT_METADATA_KEY,
+  CRUCIBLE_WITHDRAWN_FROM_METADATA_KEY,
   draftImageWhere,
   enteredImageWhere,
+  entryDraftImageWhere,
   publishedImageWhere,
 } from '~/server/selectors/image.selector';
 import {
@@ -2612,6 +2614,7 @@ export type CrucibleEntryIneligibleReason =
   | 'required-model-level'
   | 'restricted-model'
   | 'contest-banned'
+  | 'shares-draft-post'
   | 'not-found';
 
 const entryIneligibleMessages: Record<CrucibleEntryIneligibleReason, string> = {
@@ -2626,6 +2629,8 @@ const entryIneligibleMessages: Record<CrucibleEntryIneligibleReason, string> = {
     'A model this crucible requires can only be used for PG and PG-13 content, so this entry can only be PG or PG-13.',
   'restricted-model': `This image can't be entered: ${RESTRICTED_IMAGE_REASON}.`,
   'contest-banned': PARTICIPATION_BANNED_MESSAGE,
+  'shares-draft-post':
+    "This image's draft post holds other media, and entering it would publish them too. Upload this one again on its own to enter it.",
   'not-found': 'Image not found',
 };
 
@@ -2655,6 +2660,24 @@ type EntryEligibilityCrucible = {
 const getAllowedResources = (crucible: EntryEligibilityCrucible) =>
   Array.isArray(crucible.allowedResources) ? (crucible.allowedResources as number[]) : [];
 
+/** Counted from the image side: a relation `_count` over several posts aggregates the whole Image table. */
+const getSharedEntryDraftImageIds = async (imageIds: number[]) => {
+  if (!imageIds.length) return new Set<number>();
+  const drafts = await dbRead.image.findMany({
+    where: { id: { in: imageIds }, ...entryDraftImageWhere() },
+    select: { id: true, postId: true },
+  });
+  const postIds = [...new Set(drafts.flatMap((draft) => (draft.postId ? [draft.postId] : [])))];
+  if (!postIds.length) return new Set<number>();
+  const counts = await dbRead.image.groupBy({
+    by: ['postId'],
+    where: { postId: { in: postIds } },
+    _count: { _all: true },
+  });
+  const shared = new Set(counts.filter((c) => c._count._all > 1).map((c) => c.postId));
+  return new Set(drafts.filter((draft) => shared.has(draft.postId)).map((draft) => draft.id));
+};
+
 /**
  * Shared by `submitEntry` and `checkCrucibleEntryEligibility` so the submit modal cannot disagree
  * with submission — add server-checked entry rules here, not inline.
@@ -2679,6 +2702,8 @@ const getEntryIneligibleReasons = async (
   const requiredModelHeldToSfw =
     images.some(isMature) &&
     (await requiredModelRefusesLevel(allowedResources, matureBrowsingLevelsFlag));
+  // The picker offers every entry-draft image, but `submitEntry` schedules a whole post.
+  const sharedDraftImageIds = await getSharedEntryDraftImageIds(images.map((image) => image.id));
 
   return new Map(
     images.map((image) => {
@@ -2708,6 +2733,7 @@ const getEntryIneligibleReasons = async (
       }
       if (requiredModelHeldToSfw && isMature(image)) reasons.push('required-model-level');
       if (isRestrictedImage(image)) reasons.push('restricted-model');
+      if (sharedDraftImageIds.has(image.id)) reasons.push('shares-draft-post');
 
       return [image.id, reasons];
     })
@@ -3019,7 +3045,12 @@ export const submitEntry = async ({
         ? draft.postId
         : null;
     if (!isPublished && !draftPostId) {
-      return throwBadRequestError('Only published images can be entered');
+      return throwBadRequestError(
+        draftMetadata?.[CRUCIBLE_ENTRY_DRAFT_METADATA_KEY] === true &&
+          (draft?.post?._count.images ?? 0) > 1
+          ? entryIneligibleMessages['shares-draft-post']
+          : 'Only published images can be entered'
+      );
     }
 
     if (image.ingestion === ImageIngestionStatus.Error) {
@@ -5478,27 +5509,45 @@ const NOT_RUNNING = 'Entries can only be removed while the crucible is running';
  * refund that fails leaves the entry, and its record of what was paid, in place to try again.
  */
 /**
+ * Posts of the crucible's entries, plus posts of its withdrawn entries (image detached). The
+ * withdrawn ones are matched only among those entrants' posts, so the metadata match never scans
+ * every post.
+ */
+const crucibleEntryPostIdsSql = (crucibleId: number) => Prisma.sql`
+  SELECT i."postId" FROM "CrucibleEntry" ce
+  JOIN "Image" i ON i.id = ce."imageId"
+  WHERE ce."crucibleId" = ${crucibleId}
+  UNION
+  SELECT wp.id FROM "Post" wp
+  WHERE wp."userId" IN (
+    SELECT ce."userId" FROM "CrucibleEntry" ce
+    WHERE ce."crucibleId" = ${crucibleId} AND ce."imageId" IS NULL
+  )
+    AND wp.metadata->>${CRUCIBLE_WITHDRAWN_FROM_METADATA_KEY} = ${String(crucibleId)}
+`;
+
+/**
  * Publishes the entry-modal posts `submitEntry` scheduled for the crucible's end, and reindexes all of
  * them: images_v6 refused them while future-dated, and the scheduled-publishing sweep neither picks up
  * a post created within its schedule minimum of the end nor refreshes post counts. Fail-soft: the
  * clock still reveals them at the original end.
  */
 async function revealCrucibleEntryPosts(entries: { crucibleId: number } | { imageId: number }) {
-  const imageFilter =
+  const postFilter =
     'crucibleId' in entries
-      ? Prisma.sql`i.id IN (
-          SELECT ce."imageId" FROM "CrucibleEntry" ce
-          JOIN "Crucible" c ON c.id = ce."crucibleId"
-          WHERE ce."crucibleId" = ${entries.crucibleId} AND c."takenDownAt" IS NULL
-        )`
-      : Prisma.sql`i.id = ${entries.imageId}`;
+      ? Prisma.sql`p.id IN (${crucibleEntryPostIdsSql(entries.crucibleId)})
+          AND EXISTS (
+            SELECT 1 FROM "Crucible" c WHERE c.id = ${
+              entries.crucibleId
+            } AND c."takenDownAt" IS NULL
+          )`
+      : Prisma.sql`p.id IN (SELECT i."postId" FROM "Image" i WHERE i.id = ${entries.imageId})`;
   try {
     const posts = await dbWrite.$queryRaw<{ id: number; userId: number; hidden: boolean }[]>`
       WITH entry_posts AS (
-        SELECT DISTINCT p.id, p."userId", p."publishedAt" > now() AS hidden
-        FROM "Image" i
-        JOIN "Post" p ON p.id = i."postId"
-        WHERE ${imageFilter}
+        SELECT p.id, p."userId", p."publishedAt" > now() AS hidden
+        FROM "Post" p
+        WHERE ${postFilter}
           AND p."publishedAt" IS NOT NULL
           AND (p.metadata->>${CRUCIBLE_ENTRY_DRAFT_METADATA_KEY})::boolean IS TRUE
       ), revealed AS (
@@ -5771,11 +5820,23 @@ export const withdrawCrucibleEntry = async ({
       where: { id: entryId, userId, imageId: { not: null } },
       data: { imageId: null },
     });
-    return count > 0;
+    if (!count) return false;
+    // The post stays scheduled for the crucible's end; the mark is how it is found, its image
+    // being detached.
+    await tx.$executeRaw`
+      UPDATE "Post" p
+      SET metadata = COALESCE(p.metadata, '{}'::jsonb)
+        || jsonb_build_object(${CRUCIBLE_WITHDRAWN_FROM_METADATA_KEY}::text, ${crucibleId}::int)
+      FROM "Image" i
+      WHERE i.id = ${imageId}
+        AND p.id = i."postId"
+        AND p."publishedAt" > now()
+        AND (p.metadata->>${CRUCIBLE_ENTRY_DRAFT_METADATA_KEY})::boolean IS TRUE
+    `;
+    return true;
   });
   if (!withdrawn) throw throwNotFoundError('Entry not found');
 
-  await revealCrucibleEntryPosts({ imageId });
   await revokeCrucibleEntry({ entryId, crucibleId, userId });
 
   logToAxiom({
@@ -6192,11 +6253,10 @@ async function hideCrucibleEntryPosts(crucibleId: number) {
   let posts: { id: number; userId: number }[];
   try {
     posts = await dbWrite.$queryRaw<{ id: number; userId: number }[]>`
-      UPDATE "Post" p SET "publishedAt" = NULL
-      FROM "Image" i
-      JOIN "CrucibleEntry" ce ON ce."imageId" = i.id
-      WHERE p.id = i."postId"
-        AND ce."crucibleId" = ${crucibleId}
+      UPDATE "Post" p
+      -- Clears the mark so a repeat takedown doesn't re-draft a post since entered into another crucible.
+      SET "publishedAt" = NULL, metadata = p.metadata - ${CRUCIBLE_WITHDRAWN_FROM_METADATA_KEY}::text
+      WHERE p.id IN (${crucibleEntryPostIdsSql(crucibleId)})
         AND p."publishedAt" > now()
         AND (p.metadata->>${CRUCIBLE_ENTRY_DRAFT_METADATA_KEY})::boolean IS TRUE
       RETURNING p.id, p."userId"

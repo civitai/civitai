@@ -397,7 +397,9 @@ function CrucibleDetailPage({ id }: InferGetServerSidePropsType<typeof getServer
       message: (
         <Stack gap="sm">
           <Text size="sm">
-            Remove this entry from the crucible? It leaves judging and its slot opens up again.
+            Remove this entry from the crucible? It leaves judging and its slot opens up again. If
+            its post is waiting for the crucible to end, it stays hidden until then (or until the
+            crucible is cancelled), and the image cannot be entered again until it is public.
           </Text>
           <Text size="sm" fw={600}>
             {crucible.entryFee > 0

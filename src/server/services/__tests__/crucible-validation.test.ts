@@ -749,8 +749,15 @@ describe('submitEntry — content type', () => {
     expect(afterPostPublish).not.toHaveBeenCalled();
   });
 
+  it('refuses an entry-draft image whose post holds other media, and says why', async () => {
+    draftOf({ images: 2 });
+
+    await expect(submit()).rejects.toThrow(/holds other media, and entering it would publish/);
+    expect(dbMock.dbWrite.crucibleEntry.create).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.post.updateMany).not.toHaveBeenCalled();
+  });
+
   it.each([
-    ['holds other images, which entering one would publish', { images: 2 }],
     [
       'was unpublished with its model, so it keeps its original date',
       { metadata: { crucibleEntryDraft: true, prevPublishedAt: '2026-01-01' } },
@@ -1759,6 +1766,44 @@ describe('checkCrucibleEntryEligibility', () => {
       { imageId: 3, eligible: false, reasons: ['missing-required-resource'] },
       { imageId: 4, eligible: false, reasons: ['no-resources'] },
     ]);
+  });
+
+  it('refuses an entry-draft image whose post holds other media, as submission does', async () => {
+    const images = [
+      { id: 1, createdAt: after },
+      { id: 6, createdAt: after },
+    ];
+    fetchImageResources.mockResolvedValue({
+      1: { resources: [{ modelVersionId: 500 }] },
+      6: { resources: [{ modelVersionId: 500 }] },
+    });
+    dbMock.dbRead.image.findMany.mockImplementation((async (args: {
+      where: Record<string, unknown>;
+    }) =>
+      'post' in args.where
+        ? [
+            { id: 1, postId: 10 },
+            { id: 6, postId: 11 },
+          ]
+        : images) as never);
+    dbMock.dbRead.image.groupBy.mockResolvedValue([
+      { postId: 10, _count: { _all: 1 } },
+      { postId: 11, _count: { _all: 2 } },
+    ] as never);
+
+    await expect(check([1, 6])).resolves.toEqual([
+      { imageId: 1, eligible: true, reasons: [] },
+      { imageId: 6, eligible: false, reasons: ['shares-draft-post'] },
+    ]);
+    // Only unpublished posts the entry modal made: a published post is entered by itself.
+    expect(dbMock.dbRead.image.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: { in: [1, 6] },
+          post: { metadata: { path: ['crucibleEntryDraft'], equals: true }, publishedAt: null },
+        }),
+      })
+    );
   });
 
   describe('once a required model is held to PG and PG-13', () => {
