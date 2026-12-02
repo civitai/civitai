@@ -673,7 +673,6 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
                 })
               );
             }
-            // Recorded on the payer for the Creator Program's pre-payout review.
             if (reason === 'refund' && paymentIntentLoaded)
               await attempt('payer-refund-record', () =>
                 recordPayerRefund({ customerId, paymentIntentId })

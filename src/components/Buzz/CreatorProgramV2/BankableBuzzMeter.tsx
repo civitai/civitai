@@ -23,7 +23,6 @@ export function BankableBuzzMeter({
   capRemaining: number | null;
   /** Buzz paid to other users since the cutover, already taken off `bankableRemaining`. */
   paidToOthers?: number;
-  /** Buzz bought from Civitai counts as bankable. */
   boughtBankable?: boolean;
   onOpenInfo: () => void;
 }) {
