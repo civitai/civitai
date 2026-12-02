@@ -610,8 +610,9 @@ export enum FLIPT_FEATURE_FLAGS {
   // is the safe failure. Off, the hourly path does nothing at all and the nightly
   // one runs its diff as a dry run for visibility.
   METRIC_REACTION_REPAIR = 'metric-reaction-repair',
-  // On, with CLICKHOUSE_METRICS_WRITER_HOST, _USERNAME and _PASSWORD all set: the reaction repair's
-  // compensating events and the reaction-abuse exclusion list are also written to the secondary
+  // On, with CLICKHOUSE_METRICS_WRITER_HOST, _USERNAME, _PASSWORD and _DATABASE all set: the
+  // reaction repair's compensating events and the reaction-abuse exclusion list are also written
+  // to the secondary
   // metrics ClickHouse right after the primary write lands, and exclusion rows carry an explicit
   // `updatedAt` so both copies are identical (`~/server/services/metrics-secondary-dual-write`).
   // Best-effort: a failed secondary write is logged, never fails the caller. Off (and unknown,

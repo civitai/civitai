@@ -43,6 +43,9 @@ vi.mock('~/server/clickhouse/metrics-writer-client', () => ({
   get clickhouseMetricsWriter() {
     return dual.writerConfigured ? { insert: secondaryInsert } : undefined;
   },
+  get clickhouseMetricsWriterDatabase() {
+    return dual.writerConfigured ? 'test_db_7' : undefined;
+  },
 }));
 vi.mock('~/server/flipt/client', async (importOriginal) => ({
   ...(await importOriginal<typeof FliptClient>()),
@@ -343,7 +346,12 @@ describe('POST /api/admin/reaction-abuse — secondary metrics store dual write'
 
   const primaryValues = () => (insert.mock.calls[0][0] as { values: unknown[] }).values;
   const secondaryArgs = () =>
-    secondaryInsert.mock.calls[0][0] as { table: string; values: unknown[]; format: string };
+    secondaryInsert.mock.calls[0][0] as {
+      table: string;
+      values: unknown[];
+      format: string;
+      clickhouse_settings: unknown;
+    };
 
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'] });
@@ -396,10 +404,11 @@ describe('POST /api/admin/reaction-abuse — secondary metrics store dual write'
       expect(primaryValues()).toEqual(expected);
       expect(secondaryInsert).toHaveBeenCalledTimes(1);
       expect(secondaryArgs()).toMatchObject({
-        table: 'metricExcludedUsers',
+        table: 'test_db_7.metricExcludedUsers',
         format: 'JSONEachRow',
         values: expected,
       });
+      expect(secondaryArgs().clickhouse_settings).toEqual({ wait_for_async_insert: 1 });
       expect(secondaryArgs().values).toEqual(primaryValues());
     }
   );

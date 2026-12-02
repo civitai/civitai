@@ -24,6 +24,9 @@ vi.mock('~/server/clickhouse/metrics-writer-client', () => ({
   get clickhouseMetricsWriter() {
     return dual.writerConfigured ? { insert: secondaryInsert } : undefined;
   },
+  get clickhouseMetricsWriterDatabase() {
+    return dual.writerConfigured ? 'test_db_7' : undefined;
+  },
 }));
 vi.mock('~/server/flipt/client', () => ({
   FLIPT_FEATURE_FLAGS: {
@@ -38,7 +41,9 @@ vi.mock('~/server/flipt/client', () => ({
   ),
 }));
 
-const { repairReactionMetrics } = await import('~/server/services/metric-reaction-repair.service');
+const { repairReactionMetrics, utcDateTimeToEpochSeconds } = await import(
+  '~/server/services/metric-reaction-repair.service'
+);
 
 const EXPECTED_VALUES = [
   {
@@ -57,6 +62,14 @@ const EXPECTED_VALUES = [
     metricValue: -1,
     createdAt: '2026-05-06 07:08:09',
   },
+];
+
+// The same rows as the secondary gets them: createdAt as epoch seconds, the string read as UTC.
+// 2026-02-03T04:05:06Z = 1770091506 and 2026-05-06T07:08:09Z = 1778051289 (checked with both
+// `date -u -d @…` and Python's calendar.timegm).
+const EXPECTED_SECONDARY_VALUES = [
+  { ...EXPECTED_VALUES[0], createdAt: 1770091506 },
+  { ...EXPECTED_VALUES[1], createdAt: 1778051289 },
 ];
 
 beforeEach(() => {
@@ -116,11 +129,20 @@ describe('repairReactionMetrics — secondary metrics store dual write', () => {
 
     expect(result).toMatchObject({ additions: 1, removals: 1, inserted: true });
     expect(order).toEqual(['primary', 'secondary']);
+    // The primary write is exactly what it was before the dual write existed.
+    expect(primaryInsert).toHaveBeenCalledWith({
+      table: 'entityMetricEvents_month',
+      values: EXPECTED_VALUES,
+      format: 'JSONEachRow',
+      clickhouse_settings: { max_memory_usage: '4000000000' },
+    });
+    expect(secondaryInsert).toHaveBeenCalledTimes(1);
     expect(secondaryInsert).toHaveBeenCalledWith(
       expect.objectContaining({
-        table: 'entityMetricEvents_month',
-        values: EXPECTED_VALUES,
+        table: 'test_db_7.entityMetricEvents_month',
+        values: EXPECTED_SECONDARY_VALUES,
         format: 'JSONEachRow',
+        clickhouse_settings: { wait_for_async_insert: 1 },
       })
     );
   });
@@ -156,5 +178,16 @@ describe('repairReactionMetrics — secondary metrics store dual write', () => {
 
     await expect(repairReactionMetrics([10])).rejects.toThrow('primary down');
     expect(secondaryInsert).not.toHaveBeenCalled();
+  });
+});
+
+describe('utcDateTimeToEpochSeconds', () => {
+  it('reads the zone-less string as UTC', () => {
+    // 2026-11-30T13:05:07Z = 1796043907 (date -u -d @1796043907; calendar.timegm).
+    expect(utcDateTimeToEpochSeconds('2026-11-30 13:05:07')).toBe(1796043907);
+  });
+
+  it('a string in another format gives NaN, which the secondary refuses, rather than throwing', () => {
+    expect(utcDateTimeToEpochSeconds('not a date')).toBeNaN();
   });
 });

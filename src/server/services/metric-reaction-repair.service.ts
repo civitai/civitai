@@ -69,6 +69,18 @@ type EventRow = {
   createdAt: string;
 };
 
+/**
+ * `createdAt` as the secondary store gets it: epoch seconds, not the zone-less
+ * `'YYYY-MM-DD HH:MM:SS'` string the primary gets. ClickHouse reads a DateTime string in the
+ * server's own time zone and a number as an absolute instant. The string holds UTC (it is
+ * formatted from UTC in SQL, and the primary store's timezone is UTC), so it is read as UTC here
+ * and the secondary row is the same instant whatever that server's zone. A string not in that
+ * format becomes NaN, which the secondary refuses: logged and dropped, never thrown.
+ */
+export function utcDateTimeToEpochSeconds(value: string): number {
+  return Math.floor(Date.parse(`${value.replace(' ', 'T')}Z`) / 1000);
+}
+
 const key = (imageId: number, userId: number, reaction: string) =>
   `${imageId}|${userId}|${reaction}`;
 
@@ -257,7 +269,7 @@ export async function repairReactionMetrics(
       if (secondary)
         await insertMetricsSecondary(secondary, {
           table: 'entityMetricEvents_month',
-          values,
+          values: values.map((v) => ({ ...v, createdAt: utcDateTimeToEpochSeconds(v.createdAt) })),
           source: 'metric-reaction-repair',
         });
     }
