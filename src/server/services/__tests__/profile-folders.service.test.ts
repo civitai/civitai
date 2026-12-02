@@ -202,7 +202,7 @@ describe('getProfileFolders', () => {
       ids.map((id) => [
         id,
         {
-          counts: { Model: 1, Image: 0, Article: 0, total: 1 },
+          counts: { Model: 1, Image: 0, Article: 0, Post: 0, total: 1 },
           preview: [{ type: 'Model' as const, id: seesAll ? 2 : 1 }],
         },
       ])
