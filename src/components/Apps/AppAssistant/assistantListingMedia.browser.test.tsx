@@ -151,6 +151,9 @@ const LISTING: CoverListing = {
   media: {
     icon: false,
     coverImageId: COVER_ID,
+    // Never loaded: the crop is a fake here, and the card shows the crop's own object URL. It is
+    // https only because an icon offer accepts nothing else.
+    // eslint-disable-next-line local-rules/no-unloadable-image-fixture -- never rendered or fetched
     coverUrl: 'https://image.example/c.webp',
     screenshots: 0,
   },

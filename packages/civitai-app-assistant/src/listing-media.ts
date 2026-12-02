@@ -603,6 +603,13 @@ export async function addKeptScreenshots(
   signal?.throwIfAborted();
   let added = 0;
   for (const [index, shot] of kept.entries()) {
+    // Left mid-press (the page hid): nothing more is uploaded.
+    if (signal?.aborted)
+      throw new Error(
+        added > 0
+          ? screenshotsPartlyAdded(added, kept.length, 'you left the page')
+          : 'You left the page, so nothing was added.'
+      );
     try {
       const imageId = await deps.upload(shot, index);
       await deps.addScreenshot(listing.listingId, imageId);

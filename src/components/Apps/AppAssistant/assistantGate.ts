@@ -39,6 +39,7 @@ import { createCoverCards } from '~/components/Apps/AppAssistant/assistantCover'
 import {
   createIconCards,
   createScreenshotCards,
+  openAppToCapture,
 } from '~/components/Apps/AppAssistant/assistantListingMedia';
 import type { SetFeedbackStatus } from '~/components/Apps/AppAssistant/assistantFeedback';
 import { createFeedbackStatusCards } from '~/components/Apps/AppAssistant/assistantFeedback';
@@ -163,7 +164,32 @@ export function createAssistantGate({
   const screenshotCards = listingMedia
     ? createScreenshotCards({
         currentApp: () => openApp?.() ?? null,
-        capture: (offer, signal) => captureOfferedScreenshots(listingMedia.capture, offer, signal),
+        // Each capture reads the open app's sandbox: one that changed app before or during a
+        // capture is not this offer's app, so what it gave is dropped (a failure line, no image).
+        capture: (offer, signal) => {
+          const stillOpen = () => {
+            if ((openApp?.() ?? null) !== offer.app) throw new Error(openAppToCapture(offer.app));
+          };
+          const { check, responsive } = listingMedia.capture;
+          return captureOfferedScreenshots(
+            {
+              check: async (args, s) => {
+                stillOpen();
+                const got = await check(args, s);
+                stillOpen();
+                return got;
+              },
+              responsive: async (s) => {
+                stillOpen();
+                const yes = await responsive(s);
+                stillOpen();
+                return yes;
+              },
+            },
+            offer,
+            signal
+          );
+        },
         keep: (offer, kept, signal) =>
           addKeptScreenshots(listingMedia.screenshots, offer, kept, signal),
       })

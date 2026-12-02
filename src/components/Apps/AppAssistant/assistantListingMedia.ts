@@ -329,6 +329,8 @@ export function createIconCards({
     card.el.replaceChildren(title(ICON_CARD_TITLE), ...children);
   const done = (card: IconCard, text: string, role: 'status' | 'alert') => {
     card.phase = 'done';
+    // The crop's preview is no longer shown: its object URL goes.
+    if (card.crop?.url.startsWith('blob:')) URL.revokeObjectURL(card.crop.url);
     show(card, line(text, role));
   };
   const decline = (card: IconCard) => {

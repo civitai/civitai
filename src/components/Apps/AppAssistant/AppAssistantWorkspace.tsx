@@ -665,9 +665,9 @@ export function AppAssistantWorkspace({
   remoteRunnerRef.current = remoteRunner;
   const sourceSaves = useMemo(() => createSourceSaveScheduler({ save: saveAppSource }), []);
   // The listing editor's own upload (store screenshots and icons from the App Assistant's cards).
-  const { uploadToCF } = useCFImageUpload();
-  const uploadToCFRef = useRef(uploadToCF);
-  uploadToCFRef.current = uploadToCF;
+  const { uploadToCF, resetFiles } = useCFImageUpload();
+  const uploadRef = useRef({ uploadToCF, resetFiles });
+  uploadRef.current = { uploadToCF, resetFiles };
   // The open app's sandbox endpoint, read by the media cards when they capture (set below).
   const mcpUrlRef = useRef<string | null>(null);
   useEffect(
@@ -755,7 +755,14 @@ export function AppAssistantWorkspace({
             ingestAssetFromUrl: (input) => trpcVanilla.appListings.ingestAssetFromUrl.mutate(input),
           },
           upload: {
-            uploadToCF: (file) => uploadToCFRef.current(file),
+            // The hook keeps each upload's file until reset: the cards show their own previews.
+            uploadToCF: async (file) => {
+              try {
+                return await uploadRef.current.uploadToCF(file);
+              } finally {
+                uploadRef.current.resetFiles();
+              }
+            },
             persistAssetImage: (input) => trpcVanilla.appListings.persistAssetImage.mutate(input),
           },
           orchestration,
