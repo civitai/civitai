@@ -742,7 +742,9 @@ export function AppAssistantWorkspace({
         // A version waiting for review means no submit now (the card and the message say so).
         versionInReview: async (app) => versionInReviewOf(await feedbackSource.review(app)),
         onSaved: (app, { versionInReview }) => {
-          if (!remoteRunnerRef.current) sourceSaves.changed(app);
+          // Saved from the page in both modes: the runner saves only after its own tool calls, so it
+          // never hears of this write. A save commits the whole app as the sandbox holds it.
+          sourceSaves.changed(app);
           void chatRef.current?.send(listingTextSavedMessage(versionInReview));
         },
       },

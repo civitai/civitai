@@ -365,6 +365,9 @@ export function createListingTextCards(deps: ListingTextCardDeps): ListingTextCa
       return offerSave(card, line(LISTING_TEXT_FAILED, 'alert'));
     }
     card.phase = 'done';
+    // Read again: a submit may have been sent since the card loaded.
+    if (deps.versionInReview)
+      card.inReview = await deps.versionInReview(card.offer.app).catch(() => card.inReview);
     show(card, line(card.inReview ? LISTING_TEXT_DONE_IN_REVIEW : LISTING_TEXT_DONE, 'status'));
     try {
       deps.onSaved?.(card.offer.app, { versionInReview: card.inReview });

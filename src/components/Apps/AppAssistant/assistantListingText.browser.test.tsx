@@ -155,6 +155,21 @@ describe('update_listing_text card', () => {
     expect(onSaved).toHaveBeenCalledExactlyOnceWith(APP, { versionInReview: true });
   });
 
+  test('a submit sent after the card loaded is heard at the press', async () => {
+    const onSaved = vi.fn();
+    let inReview = false;
+    const el = liveCard({ tagline: 'Grow pixel plants' }, sandboxFiles(), {
+      onSaved,
+      versionInReview: async () => inReview,
+    });
+    await expect.poll(() => button(el)).toBeDefined();
+    expect(el.textContent).toContain(LISTING_TEXT_REVIEW_NOTE);
+    inReview = true;
+    button(el)!.click();
+    await expect.poll(() => el.textContent).toContain(LISTING_TEXT_DONE_IN_REVIEW);
+    expect(onSaved).toHaveBeenCalledExactlyOnceWith(APP, { versionInReview: true });
+  });
+
   test('with no version waiting, or when that cannot be read, the card says so', async () => {
     const none = liveCard({ tagline: 'Grow pixel plants' }, sandboxFiles(), {
       versionInReview: async () => false,
