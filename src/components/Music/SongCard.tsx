@@ -119,8 +119,13 @@ export function SongCard({ data, height }: { data: ImagesInfiniteModel; height: 
           )}
           <SongStat
             icon={<IconThumbUp size={12} />}
-            count={data.stats?.likeCountAllTime ?? 0}
-            label="likes"
+            count={
+              (data.stats?.likeCountAllTime ?? 0) +
+              (data.stats?.heartCountAllTime ?? 0) +
+              (data.stats?.laughCountAllTime ?? 0) +
+              (data.stats?.cryCountAllTime ?? 0)
+            }
+            label="reactions"
           />
           <SongStat
             icon={<IconMessage size={12} />}

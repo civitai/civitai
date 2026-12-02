@@ -40,6 +40,11 @@ import {
   Transport,
 } from '~/components/MusicPlayer/MusicPlayerTransport';
 import { MusicUpNextPanel } from '~/components/MusicPlayer/MusicUpNextPanel';
+import {
+  SaveSongToggle,
+  saveSongLabel,
+  SongHeartIcon,
+} from '~/components/MusicPlayer/SaveSongToggle';
 import { useMusicPlayerCover } from '~/components/MusicPlayer/useMusicPlayerCover';
 import { useIsMobile } from '~/hooks/useIsMobile';
 import type { MusicTrack } from '~/store/music-player.store';
@@ -68,7 +73,7 @@ export function MusicPlayerBar() {
 }
 
 /**
- * The mini bar on a phone (Pencil `b7MfU`): cover, song, comments and play/pause over the cover's
+ * The mini bar on a phone (Pencil `b7MfU`): cover, song, comments, the Liked Songs heart and play/pause over the cover's
  * colours. Tapping the song opens the now-playing sheet, where shuffle, repeat, Up next, the timed
  * comments and closing the player are; the bar shows no timed comments of its own.
  */
@@ -143,6 +148,23 @@ function CompactBar({ track }: { track: MusicTrack }) {
         >
           <IconMessage size={20} />
         </RoutedDialogLink>
+        <SaveSongToggle songId={track.id}>
+          {({ saved, toggle }) => (
+            <button
+              type="button"
+              aria-label={saveSongLabel(saved)}
+              aria-pressed={saved}
+              onClick={toggle}
+              className={clsx(
+                'flex size-9 shrink-0 items-center justify-center rounded-lg',
+                onColour ? 'text-white' : 'text-gray-9 dark:text-dark-0'
+              )}
+              style={saved && !onColour ? { color: ACCENT_TEXT } : undefined}
+            >
+              <SongHeartIcon saved={saved} size={20} />
+            </button>
+          )}
+        </SaveSongToggle>
         <button
           type="button"
           aria-label={playing ? 'Pause' : 'Play'}
@@ -231,6 +253,18 @@ function Bar({ track }: { track: MusicTrack }) {
         </SongDetailLink>
         <CreatorLine track={track} error={error} className={clsx('text-xs', dimmed)} />
       </div>
+      <SaveSongToggle songId={track.id}>
+        {({ saved, toggle }) => (
+          <IconButton
+            label={saveSongLabel(saved)}
+            aria-pressed={saved}
+            onClick={toggle}
+            style={saved ? { color: ACCENT_TEXT } : undefined}
+          >
+            <SongHeartIcon saved={saved} size={18} />
+          </IconButton>
+        )}
+      </SaveSongToggle>
       <Transport playing={playing} />
       <Timeline track={track} playing={playing} accent={accent} />
       <Controls track={track} accent={accent} />
