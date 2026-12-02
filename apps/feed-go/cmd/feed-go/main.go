@@ -1006,6 +1006,7 @@ func run(log *slog.Logger) error {
 				ServeIDsNumber:     mc.ServeIDsNumber,
 				ServeQueryEncoding: mc.ServeQueryEncoding,
 				AnswerID:           mc.AnswerID,
+				IDAnswerLagFlagged: mc.IDAnswerLagFlagged,
 				// FEED_GO_V1_MODELS_SERVE_OWN_USERNAME: a viewer's own username filter.
 				ServeOwnUsername: mc.ServeOwnUsername,
 				// FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT: a favorites list sorted Recently Added.
