@@ -229,8 +229,12 @@ name: Lint
 #
 # THE LABEL IS A TRIGGER: full-ci.yml removes it as soon as it has dispatched, so each add is
 # one full run on the head at that moment, whatever the last run's verdict. Its presence or
-# absence says nothing about a verdict; the dispatched runs (linked from the `Start full CI on
-# label` check's summary) do.
+# absence says nothing about a verdict, and neither does the green `Start full CI on label`
+# check (it only dispatched). THE VERDICT IS THE `full-ci / unit` COMMIT STATUS the dispatched
+# run posts on that commit (`pending`, then `success` / `failure` / `error`; the
+# `full-ci-status` jobs), which the PR's checks list shows. A re-add while the dispatcher is
+# still running (the ~15-40 s before it removes the label) is a no-op: GitHub fires no `labeled`
+# event for a label the PR already has. Add it again after the label is gone.
 #
 # THE TRADE, stated plainly: pushes made AFTER the label was added get no full-suite run of
 # their own. The verdict is for the commit the label was added on; to test a later commit, or
@@ -312,6 +316,14 @@ on:
           (Typecheck test files, Package unit tests).
         type: boolean
         default: false
+      # Set by full-ci.yml. See the `full-ci-status` jobs. Not part of the concurrency group.
+      pr:
+        description: >-
+          PR number this full-ci dispatch reports for: it posts the `full-ci / unit` commit
+          status on the commit it tests. Leave empty.
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -2254,6 +2266,88 @@ jobs:
             -f "description=Batch verification crashed at step: $step. The next batch run re-verifies." \
             -f "target_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           echo "::error title=Unit batch verification crashed::step $step failed; posted error on ${GITHUB_SHA:0:10}"
+
+  # ── A full-ci DISPATCH POSTS ITS UNIT VERDICT ON THE COMMIT: `full-ci / unit` ─────────────────
+  #
+  # A dispatched run's check-runs are not in the PR's checks list (full-ci.yml's header), and the
+  # label is removed seconds after it is added, so without this a red full run would be visible
+  # nowhere on the PR. So a dispatch that carries `pr` (only full-ci.yml passes it) posts a commit
+  # status on the commit it tests (`github.sha`, the PR's head when the label was added):
+  # `pending` when it starts, then `success` or `failure` from the unit and component jobs, or
+  # `error` when the run was cancelled. A commit status IS listed in the PR's checks. Main-batch
+  # and hand dispatches carry no `pr` and post nothing. scripts/ci/full-ci-status.mjs decides the
+  # state; scripts/__tests__/full-ci-label.test.ts pins both jobs. (Same job names, context and
+  # script as the status step first drafted in civitai#11082, which can drop its copy.)
+  full-ci-status-pending:
+    name: full-ci / unit pending (full-ci dispatch)
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.pr != '' }}
+    permissions:
+      statuses: write
+    timeout-minutes: 2
+    steps:
+      - name: Post pending
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          if ! [[ "$PR" =~ ^[0-9]+$ ]]; then echo "::warning::the pr input is not a PR number; no status posted"; exit 0; fi
+          gh api -X POST "repos/$REPO/statuses/$SHA" -f state=pending -f "context=full-ci / unit" \
+            -f "description=Full unit suite running (full-ci for #$PR)" -f "target_url=$RUN_URL" >/dev/null \
+            || echo "::warning::could not post the pending full-ci / unit status"
+
+  # always(): it must also run when the run is cancelled or a shard fails, to replace `pending`.
+  # It needs `full-ci-status-pending` too, so it never posts BEFORE `pending` (with the hosted
+  # queue backed up, the pending job can start after a shard has finished), which would leave a
+  # stale `pending` over the verdict.
+  full-ci-status:
+    name: full-ci / unit verdict (full-ci dispatch)
+    needs: [full-ci-status-pending, unit, component, component-ledger]
+    runs-on: ubuntu-latest
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.pr != '' }}
+    permissions:
+      statuses: write
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/ci/full-ci-status.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Post the verdict
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          UNIT: ${{ needs.unit.result }}
+          COMPONENT: ${{ needs.component.result }}
+          COMPONENT_LEDGER: ${{ needs.component-ledger.result }}
+        run: |
+          set -uo pipefail
+          if ! [[ "$PR" =~ ^[0-9]+$ ]]; then echo "::warning::the pr input is not a PR number; no status posted"; exit 0; fi
+          read -r state description < <(node scripts/ci/full-ci-status.mjs "$UNIT" "$COMPONENT" "$COMPONENT_LEDGER")
+          # A cancelled run was usually replaced by a newer dispatch: post `error` only while the
+          # newest `full-ci / unit` status on this commit is still this run's, so it never
+          # overwrites the newer run's `pending`.
+          if [ "$state" = error ]; then
+            latest=$(gh api "repos/$REPO/commits/$SHA/statuses?per_page=100" \
+              --jq '[.[] | select(.context == "full-ci / unit")][0].target_url // ""' || echo "$RUN_URL")
+            if [ -n "$latest" ] && [ "$latest" != "$RUN_URL" ]; then
+              echo "A newer run owns full-ci / unit on this commit ($latest); not posting error."
+              exit 0
+            fi
+          fi
+          gh api -X POST "repos/$REPO/statuses/$SHA" -f "state=$state" -f "context=full-ci / unit" \
+            -f "description=$description (full-ci for #$PR)" -f "target_url=$RUN_URL" >/dev/null \
+            || { echo "::warning::could not post the full-ci / unit status ($state)"; exit 0; }
+          echo "Posted full-ci / unit: $state ($description) on $SHA"
 
   # ── THE MAIN BATCH'S OTHER SUITES, AS ONE COMMIT STATUS ──────────────────────────────────────
   #

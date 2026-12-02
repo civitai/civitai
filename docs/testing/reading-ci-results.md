@@ -62,8 +62,12 @@ and geometry suites) on the branch head straight away, and every main batch suit
 `BATCH_WORKFLOWS` list in `scripts/ci/unit-batched.mjs`, `apps.yml` among them) whose paths the PR
 reaches, ready or draft (`.github/workflows/full-ci.yml`). The `Start full CI on label` summary says, per workflow, whether it was
 dispatched and why. Later pushes do not re-run it. The label is a trigger: `full-ci.yml` removes it
-as soon as it has dispatched, so its presence says nothing about a verdict (read the dispatched
-run); add it again to ask again, for a later commit or after a red. The dispatched unit and
+as soon as it has dispatched, so its presence says nothing about a verdict; add it again to ask
+again, for a later commit or after a red (a re-add in the ~15-40 s before the removal is a no-op:
+GitHub fires no `labeled` event for a label already on the PR). **The verdict is the
+`full-ci / unit` commit status** the dispatched Lint run posts on the commit it tests (`pending`,
+then `success`, `failure`, or `error` when cancelled), which `gh pr checks` does list; the green
+`Start full CI on label` check only says it dispatched. The dispatched unit and
 component shards run at most half at a time (`max-parallel`), so the full run takes roughly two
 shard durations. Same-repo PRs only; it does not lift the draft
 gate on schema drift or tRPC parity. Or dispatch one on the branch, which

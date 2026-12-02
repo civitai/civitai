@@ -10,13 +10,21 @@ name: Full CI on label
 #
 # ── THE LABEL IS A TRIGGER: THIS JOB REMOVES IT ──────────────────────────────────────────────
 #
-# Once it has dispatched, this job removes the label again (its own step, after the dispatch;
-# a failed removal warns and never fails the job). So adding the label is a button: every add
-# starts one full run on the head at that moment, whatever the last run's verdict, and pushes
-# after it get the normal PR run. To test a later commit, or again after a red, add it again.
-# The label's presence or absence says nothing about any verdict: read the dispatched runs,
-# which this job's summary links. The removal uses this job's GITHUB_TOKEN, whose `unlabeled`
-# event starts no workflow (and no workflow listens for `unlabeled`; full-ci-label.test.ts).
+# Once the dispatch job has run, a second job (`remove-label`) removes the label again, whatever
+# the dispatch's outcome (`always()`; a failed removal warns and never fails the job). So adding
+# the label is a button: every add starts one full run on the head at that moment, whatever the
+# last run's verdict, and pushes after it get the normal PR run. To test a later commit, or again
+# after a red, add it again. A re-add while the dispatch job is still running (the ~15-40 s
+# before the removal) is a no-op: GitHub fires no `labeled` event for a label the PR already
+# has, so add it again once it is gone. The removal uses GITHUB_TOKEN, whose `unlabeled` event
+# starts no workflow (and no workflow listens for `unlabeled`; full-ci-label.test.ts). It is its
+# own job, holding only `pull-requests: write` and checking out nothing, so the job that runs
+# the PR's own scripts (the dispatch job) never holds PR-write.
+#
+# THE VERDICT IS THE `full-ci / unit` COMMIT STATUS, not this workflow's check: `Start full CI on
+# label` is green once it has dispatched, whatever the suites then do. The dispatched Lint run
+# (it carries `pr`) posts `full-ci / unit` on the commit it tests, pending then success / failure
+# / error (lint.yml, the `full-ci-status` jobs), and the PR's checks list shows it.
 #
 # ── WHY A DISPATCHER, AND NOT `labeled` IN lint.yml / apps.yml ────────────────────────────────
 #
@@ -100,11 +108,10 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event.label.name == 'full-ci' && github.event.pull_request.head.repo.full_name == github.repository
     # `actions: write` is what workflow_dispatch needs. A dispatch is the one event a
-    # GITHUB_TOKEN may start another workflow with. `pull-requests: write` removes the label.
+    # GITHUB_TOKEN may start another workflow with. (The label removal is `remove-label`'s.)
     permissions:
       actions: write
       contents: read
-      pull-requests: write
     timeout-minutes: 5
     steps:
       # Only what the step below reads: the path matcher, the batch list and the workflow files
@@ -131,15 +138,20 @@ jobs:
         run: |
           set -euo pipefail
           # skip_passed: the dispatch skips the suites the PR run on this commit already passed
-          # (lint.yml, the `passed` job). A branch cut before that input existed is rejected with
-          # "HTTP 422: Unexpected inputs provided: [...]"; only then is it dispatched again
-          # without it. Any other failure fails this step, as a failed dispatch always did.
-          if ! err=$(gh workflow run lint.yml -R "$REPO" --ref "$HEAD_REF" -f only=all -f skip_passed=true 2>&1 >/dev/null); then
+          # (lint.yml, the `passed` job). pr: the dispatched run posts the `full-ci / unit`
+          # status for this PR (lint.yml, `full-ci-status`). A branch cut before an input existed
+          # is rejected with "HTTP 422: Unexpected inputs provided: [...]"; only then is it
+          # dispatched again without, newest input first, and the summary says no status will be
+          # posted. Any other failure fails this step, as a failed dispatch always did.
+          nopr=""
+          if ! err=$(gh workflow run lint.yml -R "$REPO" --ref "$HEAD_REF" -f only=all -f skip_passed=true -f pr="$PR" 2>&1 >/dev/null); then
             if ! grep -q 'Unexpected inputs provided' <<< "$err"; then
               echo "$err" >&2
               exit 1
             fi
-            gh workflow run lint.yml -R "$REPO" --ref "$HEAD_REF" -f only=all
+            nopr=1
+            gh workflow run lint.yml -R "$REPO" --ref "$HEAD_REF" -f only=all -f skip_passed=true \
+              || gh workflow run lint.yml -R "$REPO" --ref "$HEAD_REF" -f only=all
           fi
           # The main batch's suites (BATCH_WORKFLOWS, scripts/ci/unit-batched.mjs) left pull requests
           # and pushes, so no PR run covers them, ready or draft: each is dispatched whenever its own
@@ -192,6 +204,11 @@ jobs:
           # them (see the header). A dispatch's run appears a few seconds after the call returns.
           sleep 10
           echo "### Full CI dispatched on \`$HEAD_REF\`" >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$nopr" ]; then
+            echo "**This branch's lint.yml predates the \`pr\` input, so no \`full-ci / unit\` status will be posted: read the Lint run below for the verdict.**" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "**The verdict is the \`full-ci / unit\` commit status in the PR's checks (pending until the run finishes), not this check:** this check is green once it has dispatched." >> "$GITHUB_STEP_SUMMARY"
+          fi
           echo "The \`full-ci\` label is removed now; add it again to run the full suite on a later commit, or again after a red." >> "$GITHUB_STEP_SUMMARY"
           for wf in lint.yml "${batch[@]}"; do
             if [ "$wf" != lint.yml ] && [ "${verdict[$wf]}" = skip ]; then
@@ -206,12 +223,23 @@ jobs:
             echo "- $wf: ${url:-not found yet, see the Actions tab}$why" >> "$GITHUB_STEP_SUMMARY"
           done
 
-      # The label is a trigger (see the header): remove it once the dispatch step has run, so the
-      # next add starts the next full run. `!cancelled()`: after a failed dispatch too, or the label
-      # would sit on the PR and a re-add could never fire `labeled`. A failed removal only warns;
-      # a 404 means it is already gone. No `${{ }}` in the script: values come through env.
+  # The label is a trigger (see the header): removed once the dispatch job has run, so the next
+  # add starts the next full run. `always()`: after a failed, cancelled or timed-out dispatch too,
+  # or the label would sit on the PR and a re-add could never fire `labeled` (nothing else
+  # removes it). Its own `if` repeats the dispatch job's label and same-repo gate, which
+  # `always()` would otherwise bypass. Only `pull-requests: write`, no checkout, nothing from the
+  # PR's tree runs here. A failed removal only warns; a 404 means it is already gone. No `${{ }}`
+  # in the script: values come through env.
+  remove-label:
+    name: Remove the full-ci label
+    needs: dispatch
+    runs-on: ubuntu-latest
+    if: always() && github.event.label.name == 'full-ci' && github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      pull-requests: write
+    timeout-minutes: 3
+    steps:
       - name: Remove the full-ci label
-        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
