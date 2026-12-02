@@ -8,6 +8,7 @@ import {
   traceLogText,
   traceLossPoints,
   tracePath,
+  startupOverdue,
 } from './trace';
 import { metricKeys, recordReadings, metricSeries, type Reading } from './loss';
 
@@ -224,5 +225,19 @@ describe('traceLogText', () => {
         { epoch: 2, lines: ['plain text'] },
       ])
     ).toBe(`=== Epoch 1 ===\nloading\nstep 3: loss: 0.12000\n\n=== Epoch 2 ===\nplain text\n`);
+  });
+});
+
+describe('startupOverdue', () => {
+  const now = Date.parse('2026-12-01T12:00:00Z');
+
+  it('is overdue only past half an hour of silence', () => {
+    expect(startupOverdue('2026-12-01T11:20:00Z', now)).toBe(true);
+    expect(startupOverdue('2026-12-01T11:45:00Z', now)).toBe(false);
+  });
+
+  it('is never overdue without a start time', () => {
+    expect(startupOverdue(null, now)).toBe(false);
+    expect(startupOverdue('not a date', now)).toBe(false);
   });
 });

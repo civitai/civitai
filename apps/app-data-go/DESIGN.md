@@ -46,7 +46,8 @@ Authorization: Bearer <the app's hub access token for the user>
 3. Otherwise, or when the stream cannot answer (the fallback reasons in `internal/metrics`), the
    service reads the site's document-store REST list with the same token (`internal/rest`):
    `GET /api/v1/blocks/storage/<collection>?from=<slug>`. A site refusal is passed on as the site
-   sent it.
+   sent it. A stream the adapter ended `read_hooked` (the collection's approved manifest declares a
+   read hook, which only the site runs) always goes there, with `APP_DATA_WRITES` on too.
 
 The whole read is bounded by `REQUEST_DEADLINE_MS`. `LIVE_WAIT_MS < REQUEST_DEADLINE_MS` is
 enforced at start, so the fallback always has time.

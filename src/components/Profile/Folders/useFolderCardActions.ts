@@ -1,5 +1,5 @@
 import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
-import { openFolderEditModal } from '~/components/Profile/Folders/folder-dialogs';
+import { openFolderEditModal } from '~/components/Dialog/triggers/folder-edit';
 import { rowsWithFolderToggled } from '~/components/Profile/Folders/folder-rows';
 import type { FolderCardActions } from '~/components/Profile/Folders/FolderCard';
 import type { FolderRowSchema } from '~/server/schema/profile-folders.schema';

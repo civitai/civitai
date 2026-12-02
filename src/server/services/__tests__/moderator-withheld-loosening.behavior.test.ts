@@ -48,6 +48,18 @@ beforeAll(async () => {
       "updatedAt" timestamp
     );
     ${WITHHELD_TABLES_SQL}
+    -- What a Knights consensus write reads for its lift guard and writes for its log.
+    ALTER TABLE "Image" ADD COLUMN "modelRestricted" boolean NOT NULL DEFAULT false,
+      ADD COLUMN poi boolean NOT NULL DEFAULT false, ADD COLUMN "tosViolation" boolean NOT NULL DEFAULT false;
+    ALTER TABLE "User" ADD COLUMN "deletedAt" timestamp;
+    ALTER TABLE "Model" ADD COLUMN status text, ADD COLUMN "deletedAt" timestamp;
+    ALTER TABLE "ModelVersion" ADD COLUMN status text;
+    CREATE TABLE "KnightsQueueItem" (id int PRIMARY KEY, "imageId" int, status text, "minRank" text,
+      "resolvedValue" text, reason text,
+        "questionKey" text NOT NULL DEFAULT 'knights.image.nsfwLevel');
+    CREATE TABLE "KnightsVote" ("itemId" int, stage text, answer text, weight float, "blockReason" text);
+    CREATE TABLE "ModActivity" (id serial PRIMARY KEY, "userId" int, activity text, "entityType" text,
+      "entityId" int, details jsonb);
     INSERT INTO "Image" (id, url, "needsReview", "userId") VALUES (${WITHHELD}, 'key-a', 'csam', ${OWNER});
     INSERT INTO "Image" (id, url, "userId") VALUES (${SIBLING}, 'key-b', ${OWNER});
     INSERT INTO "Image" (id, url, ingestion, "blockedFor", "userId") VALUES (104, 'key-b', 'Blocked', 'CSAM', 8);
@@ -74,7 +86,7 @@ const { rescanChallenge, playgroundReviewImage } = await import(
   '~/server/services/challenge.service'
 );
 const { rescanArticleImage } = await import('~/server/services/article.service');
-const { addTagVotes, disableTags, voteImageTagsAsModerator } = await import(
+const { addTagVotes, disableTags, removeTagVotes, voteImageTagsAsModerator } = await import(
   '~/server/services/tag.service'
 );
 const {
@@ -680,17 +692,37 @@ describe('addTagVotes', () => {
   const vote = (v: number, who: { isModerator?: boolean; csamReview?: boolean }) =>
     addTagVotes({ userId: 1, type: 'image', id: WITHHELD, tags: [5], vote: v, ...who });
 
-  it("refuses a moderator's downvote on a withheld image, and records nothing", async () => {
-    await forbidden(vote(-1, { isModerator: true }));
-    expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
-  });
+  it.each([-1, 0, 0.5])(
+    "refuses a moderator's vote of %s on a withheld image, and records nothing",
+    async (v) => {
+      await forbidden(vote(v, { isModerator: true }));
+      expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+    }
+  );
 
   it('records it with the grant, an upvote, and a downvote that carries no moderator weight', async () => {
     dbMock.dbRead.$queryRaw.mockResolvedValue([{ count: 0 }]);
     await settle(vote(-1, { isModerator: true, csamReview: true }));
+    await settle(vote(0, { isModerator: true, csamReview: true }));
     await settle(vote(1, { isModerator: true }));
     await settle(vote(-1, {}));
-    expect(dbMock.dbWrite.$executeRaw).toHaveBeenCalledTimes(3);
+    expect(dbMock.dbWrite.$executeRaw).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe('removeTagVotes', () => {
+  const remove = (who: { isModerator?: boolean; csamReview?: boolean }) =>
+    removeTagVotes({ userId: 1, type: 'image', id: WITHHELD, tags: [5], ...who });
+
+  it("refuses a moderator's removal on a withheld image, and deletes nothing", async () => {
+    await forbidden(remove({ isModerator: true }));
+    expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it('deletes it with the grant, and for a user whose vote carries no moderator weight', async () => {
+    await settle(remove({ isModerator: true, csamReview: true }));
+    await settle(remove({}));
+    expect(dbMock.dbWrite.$executeRaw).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -887,6 +919,16 @@ describe('voteImageTagsAsModerator (the mod image.tagVote route)', () => {
       batch([
         { imageId: CLEAN, vote: -1 },
         { imageId: WITHHELD, vote: -1 },
+      ])
+    );
+    expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it('refuses a batch removing a vote on a withheld image, and writes no vote', async () => {
+    await forbidden(
+      batch([
+        { imageId: CLEAN, vote: 1 },
+        { imageId: WITHHELD, vote: 0 },
       ])
     );
     expect(dbMock.dbWrite.$executeRaw).not.toHaveBeenCalled();

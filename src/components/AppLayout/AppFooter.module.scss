@@ -1,0 +1,11 @@
+// Mantine's `processing` ring loops forever and repaints the whole footer while it does: pulse a
+// few times, then leave the dot still.
+.finitePulse::before {
+  animation-iteration-count: 3;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .finitePulse::before {
+    animation: none;
+  }
+}

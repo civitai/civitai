@@ -4,6 +4,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { pgliteRaw } from '~/server/events/__tests__/pglite-prisma';
+import { pgliteKysely } from '~/__tests__/pglite-kysely';
 import {
   CSAM_LINK_TABLES_SQL,
   WITHHELD_TABLES_SQL,
@@ -18,6 +19,13 @@ import { NsfwLevel } from '~/server/common/enums';
 // own decision does; a user's vote and a Knights consensus do not.
 
 const reDerive = vi.fn<typeof ReDerive.reDeriveListingRatingsForModeratedImage>(async () => []);
+
+// A Knights consensus is written by Kysely SQL (`writeKnightsLevel`), run here on PGlite.
+const holder = vi.hoisted(() => ({ pg: null as unknown as PGlite }));
+vi.mock('~/server/db/kyselyDb', () => {
+  const db = pgliteKysely(() => holder.pg);
+  return { kyselyRead: db, kyselyWrite: db };
+});
 
 vi.mock('~/server/services/blocks/app-listing-rating-rederive.service', async (importOriginal) => ({
   ...(await importOriginal<typeof ReDerive>()),
@@ -81,6 +89,45 @@ vi.mock('~/server/games/new-order/utils', async (importOriginal) => {
 });
 
 const { updateImageNsfwLevel, setImagesNsfwLevel } = await import('../image.service');
+
+beforeAll(async () => {
+  holder.pg = new PGlite();
+  await holder.pg.exec(CSAM_LINK_TABLES_SQL);
+  await holder.pg.exec(`
+    CREATE TYPE "ImageIngestionStatus" AS ENUM
+      ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
+    CREATE TYPE "MediaType" AS ENUM ('image', 'video', 'audio');
+    CREATE TABLE "Image" (
+      id int PRIMARY KEY, url text NOT NULL DEFAULT 'key', type "MediaType" NOT NULL DEFAULT 'image',
+      "mimeType" text, ingestion "ImageIngestionStatus" NOT NULL, "needsReview" text,
+      "blockedFor" text, minor boolean NOT NULL DEFAULT false, "nsfwLevel" int NOT NULL,
+      "userId" int NOT NULL DEFAULT 7, "acceptableMinor" boolean NOT NULL DEFAULT false,
+      "pHash" bigint, "postId" int, metadata jsonb, "nsfwLevelLocked" boolean NOT NULL DEFAULT false,
+      "updatedAt" timestamp, "modelRestricted" boolean NOT NULL DEFAULT false,
+      poi boolean NOT NULL DEFAULT false, "tosViolation" boolean NOT NULL DEFAULT false
+    );
+    ${WITHHELD_TABLES_SQL}
+    ALTER TABLE "User" ADD COLUMN "deletedAt" timestamp;
+    ALTER TABLE "Model" ADD COLUMN status text, ADD COLUMN "deletedAt" timestamp;
+    ALTER TABLE "ModelVersion" ADD COLUMN status text;
+    CREATE TABLE "KnightsQueueItem" (id int PRIMARY KEY, "imageId" int, status text, "minRank" text,
+      "resolvedValue" text, reason text,
+        "questionKey" text NOT NULL DEFAULT 'knights.image.nsfwLevel');
+    CREATE TABLE "KnightsVote" ("itemId" int, stage text, answer text, weight float, "blockReason" text);
+    CREATE TABLE "ModActivity" (id serial PRIMARY KEY, "userId" int, "entityType" text, activity text,
+      "entityId" int, details jsonb);
+  `);
+});
+afterAll(() => holder.pg.close());
+
+/** An unmarked, unlocked R image on no post: what a Knights consensus may write. */
+const seedKnightsRow = async () => {
+  await holder.pg.exec(`TRUNCATE "Image"; TRUNCATE "ModActivity";`);
+  await holder.pg.query(
+    `INSERT INTO "Image" (id, ingestion, "nsfwLevel") VALUES ($1, 'Scanned', ${NsfwLevel.R})`,
+    [IMAGE_ID]
+  );
+};
 const { setSongReRater } = await import('../audio-scan/song-rating');
 
 const IMAGE_ID = 7301;
@@ -127,7 +174,7 @@ describe('updateImageNsfwLevel → listing rating re-derive', () => {
   });
 
   it('a Knights consensus locks through the moderator branch but does not reach the hook', async () => {
-    dbMock.dbWrite.$executeRaw.mockResolvedValue(1);
+    await seedKnightsRow();
     await updateImageNsfwLevel({
       csamReview: true,
       id: IMAGE_ID,
@@ -137,11 +184,12 @@ describe('updateImageNsfwLevel → listing rating re-derive', () => {
       activity: 'setNsfwLevelKono',
     } as never);
 
-    expect(
-      dbMock.dbWrite.$executeRaw.mock.calls.filter((call) =>
-        (call[0] as unknown as string[]).join('?').includes('UPDATE "Image" i')
-      )
-    ).toHaveLength(1);
+    const written = await holder.pg.query<{ nsfwLevel: number; nsfwLevelLocked: boolean }>(
+      `SELECT "nsfwLevel", "nsfwLevelLocked" FROM "Image" WHERE id = $1`,
+      [IMAGE_ID]
+    );
+    expect(written.rows).toEqual([{ nsfwLevel: NsfwLevel.PG13, nsfwLevelLocked: true }]);
+    expect((await holder.pg.query(`SELECT 1 FROM "ModActivity"`)).rows).toHaveLength(1);
     expect(reDerive).not.toHaveBeenCalled();
   });
 
@@ -204,7 +252,8 @@ describe('updateImageNsfwLevel → the song a cover belongs to', () => {
   const rerate = vi.fn<(songId: number) => Promise<void>>(async () => undefined);
   const SONG = 7302;
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    await seedKnightsRow();
     setSongReRater(rerate);
     dbMock.dbWrite.track.findUnique.mockResolvedValue({ imageId: SONG } as never);
   });
@@ -390,35 +439,14 @@ describe("policy: a rating write doesn't move a blocked row's level; re-blocking
 
   // The consensus guard is raw SQL, run here on PGlite.
   describe('a Knights consensus', () => {
-    let pg: PGlite;
-    beforeAll(async () => {
-      pg = new PGlite();
-      await pg.exec(CSAM_LINK_TABLES_SQL);
-      await pg.exec(`
-        CREATE TYPE "ImageIngestionStatus" AS ENUM
-          ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
-        CREATE TYPE "MediaType" AS ENUM ('image', 'video', 'audio');
-        CREATE TABLE "Image" (
-          id int PRIMARY KEY, url text NOT NULL DEFAULT 'key', type "MediaType" NOT NULL DEFAULT 'image',
-          "mimeType" text, ingestion "ImageIngestionStatus" NOT NULL, "needsReview" text,
-          "blockedFor" text, minor boolean NOT NULL DEFAULT false, "nsfwLevel" int NOT NULL,
-          "userId" int NOT NULL DEFAULT 7, "acceptableMinor" boolean NOT NULL DEFAULT false,
-          "pHash" bigint, "postId" int, metadata jsonb, "nsfwLevelLocked" boolean NOT NULL DEFAULT false,
-          "updatedAt" timestamp
-        );
-        ${WITHHELD_TABLES_SQL}
-        CREATE TABLE "ModActivity" ("userId" int, "entityType" text, activity text, "entityId" int);
-      `);
-    });
-    afterAll(() => pg.close());
     beforeEach(async () => {
-      await pg.exec(`TRUNCATE "Image"`);
-      const raw = pgliteRaw(pg);
+      await holder.pg.exec(`TRUNCATE "Image"`);
+      const raw = pgliteRaw(holder.pg);
       dbMock.dbWrite.$executeRaw.mockImplementation(raw.executeRaw as never);
       dbMock.dbWrite.$queryRaw.mockImplementation(raw.queryRaw as never);
     });
     const seed = async (row: Row) => {
-      await pg.query(
+      await holder.pg.query(
         `INSERT INTO "Image" (id, ingestion, "nsfwLevel", "blockedFor") VALUES ($1, $2, $3, $4)`,
         [IMAGE_ID, row.ingestion, row.nsfwLevel, row.blockedFor]
       );
@@ -430,9 +458,10 @@ describe("policy: a rating write doesn't move a blocked row's level; re-blocking
     };
     const level = async () =>
       (
-        await pg.query<{ nsfwLevel: number }>(`SELECT "nsfwLevel" FROM "Image" WHERE id = $1`, [
-          IMAGE_ID,
-        ])
+        await holder.pg.query<{ nsfwLevel: number }>(
+          `SELECT "nsfwLevel" FROM "Image" WHERE id = $1`,
+          [IMAGE_ID]
+        )
       ).rows[0].nsfwLevel;
     const consensus = (nsfwLevel: number) =>
       updateImageNsfwLevel({
@@ -444,11 +473,11 @@ describe("policy: a rating write doesn't move a blocked row's level; re-blocking
       } as never);
 
     it.each(MARKED)(
-      'is skipped without throwing when the row carries %s, and returns the level it kept',
+      'is skipped without throwing when the row carries %s, and reports the refusal',
       async (_, row) => {
         await seed(row);
 
-        await expect(consensus(NsfwLevel.PG13)).resolves.toBe(row.nsfwLevel);
+        await expect(consensus(NsfwLevel.PG13)).resolves.toBeUndefined();
         expect(await level()).toBe(row.nsfwLevel);
         expect(
           loggingMock.logToAxiom.mock.calls.filter(

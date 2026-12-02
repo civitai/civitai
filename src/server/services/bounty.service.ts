@@ -1290,6 +1290,8 @@ export const getBountyImages = async ({
   const connections = await dbRead.imageConnection.findMany({
     // image-connection-orphan-safe: imageIds were read from Image just above.
     where: { entityId: id, entityType: 'Bounty', imageId: { in: imageIds } },
+    // The share card (og.tsx) picks the first image the signed-out page shows, in this order.
+    orderBy: { imageId: 'asc' },
     select: { image: { select: { ...imageSelect, poi: true, minor: true } } },
   });
 

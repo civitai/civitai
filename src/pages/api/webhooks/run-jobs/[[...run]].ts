@@ -35,6 +35,7 @@ import { applyVotedTags } from '~/server/jobs/apply-voted-tags';
 import { cacheCleanup } from '~/server/jobs/cache-cleanup';
 import { modelFeedCacheWritersJob } from '~/server/jobs/model-feed-cache-writers';
 import { profanityBlocklistCacheWriterJob } from '~/server/jobs/profanity-blocklist-cache-writer';
+import { trainingDataRulesLiveWriterJob } from '~/server/jobs/training-data-rules-live-writer';
 import { checkProcessingResourceTrainingV2 } from '~/server/jobs/check-processing-resource-training-v2';
 import { trainingCanaryJob } from '~/server/jobs/training-canary';
 import { cleanImageResources } from '~/server/jobs/clean-image-resources';
@@ -210,7 +211,6 @@ import { removeReplacedImages } from '~/server/jobs/remove-replaced-images';
 import { purgeFeedbackCaptures } from '~/server/jobs/purge-feedback-captures';
 import { imageStorageDeletes } from '~/server/jobs/image-storage-deletes';
 import { pendingDeletes } from '~/server/jobs/pending-deletes';
-import { retryUploadPromptScansJob } from '~/server/jobs/retry-upload-prompt-scans';
 import { restoreUserImages } from '~/server/jobs/restore-user-images';
 import { expireStrikesJob, processTimedUnmutesJob } from '~/server/jobs/process-strikes';
 import { processEnqueuedComicPanelsJob } from '~/server/jobs/process-enqueued-comic-panels';
@@ -265,7 +265,6 @@ export const jobs: Job[] = [
   purgeFeedbackCaptures,
   imageStorageDeletes,
   pendingDeletes,
-  retryUploadPromptScansJob,
   processScheduledPublishing,
   knightsPublishSampling,
   // refreshImageGenerationCoverage,
@@ -301,6 +300,7 @@ export const jobs: Job[] = [
   cacheCleanup,
   modelFeedCacheWritersJob,
   profanityBlocklistCacheWriterJob,
+  trainingDataRulesLiveWriterJob,
   nextauthCleanup,
   syncEmailBlocklist,
   applyTagRules,

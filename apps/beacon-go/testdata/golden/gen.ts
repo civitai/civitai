@@ -24,21 +24,23 @@ import * as z from 'zod';
 import { getMatchingPathname } from '~/shared/constants/pathname.constants';
 import {
   addViewSchema,
-  IMPRESSION_ENTITIES_MAX,
   IMPRESSION_ENTITY_TYPES,
-  IMPRESSION_SURFACES,
   pageViewBeaconSchema,
   parseTrackBatch,
   PUSH_PROMPT_ACTIONS,
   PUSH_PROMPT_SURFACES,
   PUSH_PROMPT_VARIANTS,
-  TRACK_BATCH_MAX,
   TRACK_FREEFORM_MAX_CHARS,
   trackActionSchema,
   trackFeedSchema,
   trackImpressionSchema,
   trackSearchSchema,
 } from '~/server/schema/track.schema';
+import {
+  IMPRESSION_ENTITIES_MAX,
+  IMPRESSION_SURFACES,
+  TRACK_BATCH_MAX,
+} from '~/shared/constants/track.constants';
 import {
   FEED_EVENT_FEEDS,
   FEED_EVENT_FILTER_KEYS,

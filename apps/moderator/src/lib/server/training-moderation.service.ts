@@ -3,6 +3,7 @@ import { sql } from '@civitai/db/kysely';
 import { dbRead, dbWrite } from './db';
 import {
   getManagerWorkflow,
+  isOrchestratorConfigured,
   probeOrchestratorBlob,
   type BlobProbe,
   releaseModerationGate,
@@ -634,9 +635,7 @@ export async function moderateTrainingData(input: {
   approve: boolean;
   moderatorId: number;
 }): Promise<ActionResult> {
-  const endpoint = env.ORCHESTRATOR_ENDPOINT;
-  const token = env.ORCHESTRATOR_ACCESS_TOKEN;
-  if (!endpoint || !token) return { ok: false, error: 'Orchestrator is not configured.' };
+  if (!isOrchestratorConfigured()) return { ok: false, error: 'Orchestrator is not configured.' };
 
   const trainingResults = await getGateTrainingResults(input.modelVersionId);
   const workflowId = trainingResults?.workflowId;

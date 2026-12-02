@@ -314,6 +314,8 @@ describe('projectListingCard — public allowlist (no internal leaks)', () => {
         'category',
         'contentRating',
         'coverUrl',
+        // A video cover's playable rendition; null for an image cover (the still is `coverUrl`).
+        'coverVideoUrl',
         'creator',
         'iconUrl',
         'id',
@@ -554,6 +556,7 @@ describe('projectListingDetail — public allowlist + gallery', () => {
         'connectScopes',
         'contentRating',
         'coverUrl',
+        'coverVideoUrl',
         'creator',
         'description',
         // Fork opt-in + provenance. `forkOf` is viewer-scoped: the parent's name/slug are

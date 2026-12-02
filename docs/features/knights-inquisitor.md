@@ -94,7 +94,9 @@ and the image's current level, how the Order voted (per answer, by the stage the
 the prompt (clamped, with "Show full prompt"), the image's tags, and links to the image, its post and its creator on
 civitai.red, where resources are listed. The image and its answer row always fit the screen (the sidebar scrolls on its
 own); the levels are the player game's answer pills (`$lib/AnswerPill.svelte`), and the number keys vote them in order.
-Skip sits under the levels (Space skips too). "Not a skill check" and "Should be Blocked" sit last in the sidebar, and each
+Level chips under the header (All, PG … XXX, each with what waits for the moderator there) narrow the queue to one level
+(`?level=<flag>`, kept across votes and skips); the same shares apply, so a level that already has its share of the pool
+serves nothing. Skip sits under the levels (Space skips too). "Not a skill check" and "Should be Blocked" sit last in the sidebar, and each
 asks to confirm before it fires. The
 moderator's own stats sit on top: votes this week, reviews waiting for them (counted up to 1,000), and how often they agreed with the other
 moderator. Reviews are addressed by a sealed token bound to the moderator, under a key of its own, so a review token never

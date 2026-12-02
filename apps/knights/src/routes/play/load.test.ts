@@ -33,8 +33,10 @@ vi.mock('$lib/server/skill-check/runtime', () => ({
     serveJudged: inquisitorQueue.serveJudged,
   }),
 }));
-vi.mock('./inquisitor.server', () => ({
-  inquisitorView: async () => ({ mode: 'inquisitor' }),
+const inquisitorView = vi.hoisted(() => vi.fn(async () => ({ mode: 'inquisitor' })));
+vi.mock('./inquisitor.server', async (original) => ({
+  inquisitorView,
+  inquisitorLevel: (await original<typeof import('./inquisitor.server')>()).inquisitorLevel,
   inquisitorActions: {},
 }));
 // Consent has its own tests (membership.test.ts); these cover what /play does once it is given.
@@ -100,7 +102,7 @@ vi.mock('$lib/server/standing', async (original) => ({
 
 const { load, actions } = await import('./+page.server');
 
-const run = (user: Record<string, unknown> = {}) => {
+const run = (user: Record<string, unknown> = {}, path = '/play') => {
   // The load reads the player's rating for the gold a vote records; each test gives only the status fields it checks.
   const given = getPlayerStatus.getMockImplementation();
   if (given)
@@ -108,9 +110,11 @@ const run = (user: Record<string, unknown> = {}) => {
       const status = await given(...args);
       return status && { rating: { belowBar: false }, ...status };
     });
-  return load({ locals: { user: { id: 7, ...user } }, depends: vi.fn() } as never) as Promise<
-    Record<string, any>
-  >;
+  return load({
+    locals: { user: { id: 7, ...user } },
+    depends: vi.fn(),
+    url: new URL(`http://knights.test${path}`),
+  } as never) as Promise<Record<string, any>>;
 };
 
 beforeEach(() => {
@@ -319,6 +323,7 @@ describe('play load', () => {
       voteWeight: 1.5,
       goldMultiplier: 1.25,
       dailyGoldCap: { from: 140_000, to: 180_000 },
+      shieldCap: 2,
     });
     expect(page.progress).not.toHaveProperty('previous');
   });
@@ -428,8 +433,19 @@ describe('play load vote pacing', () => {
   it('serves a moderator the inquisitor queue instead of the feed, unpaced', async () => {
     const data = await run({ isModerator: true });
     expect(data).toMatchObject({ mode: 'inquisitor' });
+    expect(inquisitorView).toHaveBeenLastCalledWith(7, null);
     expect(pauseFor).not.toHaveBeenCalled();
     expect(getFeed).not.toHaveBeenCalled();
+  });
+});
+
+describe('play load: the inquisitor level filter', () => {
+  it.each([
+    ['/play?level=16', '16'],
+    ['/play?level=32', null],
+  ])('passes %s to the queue as level %s', async (path, level) => {
+    await run({ isModerator: true }, path);
+    expect(inquisitorView).toHaveBeenLastCalledWith(7, level);
   });
 });
 

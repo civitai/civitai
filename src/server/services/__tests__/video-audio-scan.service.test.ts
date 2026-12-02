@@ -22,7 +22,10 @@ vi.mock('~/server/services/orchestrator/workflows', () => ({
 }));
 vi.mock('~/server/services/orchestrator/client', () => ({ internalOrchestratorClient: {} }));
 vi.mock('~/server/flipt/client', () => ({
-  FLIPT_FEATURE_FLAGS: { VIDEO_AUDIO_SCAN: 'video-audio-scan' },
+  FLIPT_FEATURE_FLAGS: {
+    VIDEO_AUDIO_SCAN: 'video-audio-scan',
+    IMAGE_AXIS_SHADOW_SCAN: 'image-axis-shadow-scan',
+  },
   isFlipt: mockIsFlipt,
 }));
 vi.mock('~/env/client', () => ({ env: { NEXT_PUBLIC_IMAGE_LOCATION: 'https://image.test' } }));
@@ -229,7 +232,10 @@ describe('createImageIngestionRequest with the audio scan on', () => {
     type: 'video' as const,
     callbackUrl: 'https://civitai.test/api/webhooks/image-scan-result?token=t',
   };
-  beforeEach(() => mockIsFlipt.mockReset().mockResolvedValue(true));
+  // Shadow scan off: it would add a second submit to the call counts asserted here.
+  beforeEach(() =>
+    mockIsFlipt.mockReset().mockImplementation(async (flag) => flag !== 'image-axis-shadow-scan')
+  );
 
   it('returns the visual workflow without waiting on the audio submit', async () => {
     mockSubmit

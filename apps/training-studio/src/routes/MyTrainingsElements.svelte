@@ -315,7 +315,7 @@
                 <td class="whitespace-nowrap">
                   <span class="font-mono text-xs text-dark-2">{r.base}</span>
                 </td>
-                <td><RunStateBadge state={r.state} /></td>
+                <td><RunStateBadge state={r.state} waiting={r.waiting} /></td>
                 <td class="max-w-[32ch] whitespace-normal font-mono text-xs text-dark-2">
                   {#if r.state === 'training'}
                     {r.progressPct > 0 ? `${r.progressPct}% · ` : ''}{r.progress}
@@ -352,7 +352,7 @@
             <div slot="media" class="size-full overflow-hidden">{@render cardCover(r)}</div>
           {/if}
 
-          <span slot="top-start" class="pointer-events-none"><RunStateBadge state={r.state} /></span>
+          <span slot="top-start" class="pointer-events-none"><RunStateBadge state={r.state} waiting={r.waiting} /></span>
 
           {#if r.workflowId}
             <civitai-menu
@@ -403,15 +403,17 @@
               </div>
             {/if}
             {#if r.state === 'training'}
-              <civitai-progress
-                class="mt-1"
-                aria-label="Training progress"
-                size="sm"
-                color="warning"
-                value={r.progressPct}
-                max={100}
-                indeterminate={r.progressPct <= 0}
-              ></civitai-progress>
+              {#if !r.waiting}
+                <civitai-progress
+                  class="mt-1"
+                  aria-label="Training progress"
+                  size="sm"
+                  color="warning"
+                  value={r.progressPct}
+                  max={100}
+                  indeterminate={r.progressPct <= 0}
+                ></civitai-progress>
+              {/if}
               <div class="font-mono text-[11px] text-white/80">{r.progress}</div>
             {/if}
             {#if remixingId === r.workflowId}

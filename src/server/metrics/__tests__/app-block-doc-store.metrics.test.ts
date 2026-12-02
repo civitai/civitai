@@ -275,9 +275,9 @@ describe('seeded series', () => {
     expect(has('storage_write', 'consent_unavailable')).toBe(true);
     expect(has('storage_read', 'consent_unavailable')).toBe(false);
     expect(has('storage_info', 'consent_unavailable')).toBe(false);
-    // The permission hook gates document writes only.
+    // The permission hook gates document writes; a read hook, reads of a read-hooked collection.
     expect(has('storage_write', 'hook_unavailable')).toBe(true);
-    expect(has('storage_read', 'hook_unavailable')).toBe(false);
+    expect(has('storage_read', 'hook_unavailable')).toBe(true);
     expect(has('storage_info', 'hook_unavailable')).toBe(false);
   });
 
@@ -302,6 +302,24 @@ describe('seeded series', () => {
       ].sort()
     );
     expect(calls.every((v) => v.value === 0)).toBe(true);
+  });
+
+  it('publishes every read-hook call and document outcome at 0', async () => {
+    const { seedAppBlockDocStoreMetrics } = await import(
+      '~/server/metrics/app-block-runtime.metrics'
+    );
+    const reg = new Registry();
+    seedAppBlockDocStoreMetrics(reg);
+    const calls = await values('civitai_app_block_storage_read_hook_calls_total', reg);
+    expect(calls.map((v) => v.labels.outcome).sort()).toEqual(
+      ['ok', 'timeout', 'oom', 'stack_overflow', 'load', 'unavailable', 'offline'].sort()
+    );
+    expect(calls.every((v) => v.value === 0)).toBe(true);
+    const docs = await values('civitai_app_block_storage_read_hook_docs_total', reg);
+    expect(docs.map((v) => v.labels.outcome).sort()).toEqual(
+      ['served', 'hidden_by_hook', 'hidden_fault', 'hidden_invalid_output'].sort()
+    );
+    expect(docs.every((v) => v.value === 0)).toBe(true);
   });
 
   it('no longer publishes the removed storage tally series', async () => {

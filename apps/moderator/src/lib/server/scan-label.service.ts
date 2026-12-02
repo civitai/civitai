@@ -21,6 +21,8 @@ import {
   VOTES_PER_ITEM,
   type ScanLabelCard,
   type ScanLabelFilters,
+  type ReleaseReason,
+  type SkipReason,
 } from '$lib/scan-labels';
 
 export type VoteResult =
@@ -220,28 +222,43 @@ export async function itemWithheld(itemId: number, csamReview: boolean): Promise
 /**
  * Releases this moderator's claim on an item they have not voted on: the slot frees at once, and
  * `releasedAt` keeps the item out of their own queue for good. Other moderators are unaffected, and
- * nothing is recorded against the item. True when a claim was released.
+ * nothing is recorded against the item. A claim already released keeps its first reason and time.
+ * True when a claim was released.
  */
-async function releaseClaim(itemId: number, userId: number, now: Date): Promise<boolean> {
+async function releaseClaim(
+  itemId: number,
+  userId: number,
+  reason: ReleaseReason,
+  now: Date
+): Promise<boolean> {
   const released = await dbWrite
     .updateTable('ScanLabelClaim')
-    .set({ expiresAt: now, releasedAt: now })
+    .set({ expiresAt: now, releasedAt: now, releaseReason: reason })
     .where('itemId', '=', itemId)
     .where('userId', '=', userId)
+    .where('releasedAt', 'is', null)
     .executeTakeFirst();
   return released.numUpdatedRows > 0n;
 }
 
 /** Skip: release the claim the card's token holds, so the next load serves another card. A token
- *  with no claim of this moderator's (another's, or voted with) releases nothing. */
-export async function skipCard(token: string, userId: number, now = new Date()): Promise<boolean> {
+ *  with no claim of this moderator's (another's, or voted with) releases nothing. A claim the server
+ *  already dropped counts as skipped, and its drop stays recorded as the server's. */
+export async function skipCard(
+  token: string,
+  userId: number,
+  reason: SkipReason = 'skip',
+  now = new Date()
+): Promise<boolean> {
   const claim = await dbWrite
     .selectFrom('ScanLabelClaim')
-    .select('itemId')
+    .select(['itemId', 'releasedAt'])
     .where('token', '=', token)
     .where('userId', '=', userId)
     .executeTakeFirst();
-  return !!claim && releaseClaim(claim.itemId, userId, now);
+  if (!claim) return false;
+  if (claim.releasedAt) return true;
+  return releaseClaim(claim.itemId, userId, reason, now);
 }
 
 type MediaRefusal =
@@ -253,7 +270,9 @@ type MediaRefusal =
 
 /** Refusals that drop the card from this moderator's queue for good rather than serve it again on
  *  the next load. A failed read is likely transient, so it only refuses. */
-const DROPPED: ReadonlySet<MediaRefusal> = new Set(['image-missing', 'withheld']);
+const DROPPED = new Set(['image-missing', 'withheld'] as const);
+const isDropped = (r: MediaRefusal): r is 'image-missing' | 'withheld' =>
+  (DROPPED as ReadonlySet<MediaRefusal>).has(r);
 
 async function cardMedia(
   token: string,
@@ -308,7 +327,7 @@ export async function mediaForToken(
   const { itemId, refused } = result;
   // A token that is not theirs names no item: nothing to drop or log.
   if (itemId === null) return null;
-  const dropped = DROPPED.has(refused) && (await releaseClaim(itemId, claimer.userId, now));
+  const dropped = isDropped(refused) && (await releaseClaim(itemId, claimer.userId, refused, now));
   void logToAxiom({
     name: 'scan-label-media-refused',
     type: 'info',
@@ -319,21 +338,20 @@ export async function mediaForToken(
 
 const MAX_CLAIM_ATTEMPTS = 20;
 
-/** The three sources partition the open items; a new source must keep that. */
+/** Open items flagged only by 'xguard-prompt' are in neither source: the mix never serves them. */
 function inSource(source: QueueSource) {
   return (eb: ExpressionBuilder<DB & { i: DB['ScanLabelItem'] }, 'i'>) => {
     // A literal, so the planner can use the control lane's partial index.
     if (source === 'control') return sql<boolean>`i.lane = 'control'`;
-    const uploadScanned = eb.exists(
-      eb
-        .selectFrom('ScanLabelFlag as f')
-        .select(sql`1`.as('one'))
-        .whereRef('f.itemId', '=', 'i.id')
-        .where('f.source', '=', 'orchestrator-scan')
-    );
     return eb.and([
       sql<boolean>`i.lane <> 'control'`,
-      source === 'upload' ? uploadScanned : eb.not(uploadScanned),
+      eb.exists(
+        eb
+          .selectFrom('ScanLabelFlag as f')
+          .select(sql`1`.as('one'))
+          .whereRef('f.itemId', '=', 'i.id')
+          .where('f.source', '=', 'orchestrator-scan')
+      ),
     ]);
   };
 }
@@ -564,9 +582,14 @@ export async function castVote(
       .executeTakeFirst();
     if (!updated.numUpdatedRows) throw new Error(`scan label item ${itemId} vanished mid-vote`);
 
-    // A held item is shown to nobody else: every lease on it goes, not only the voter's.
+    // A held item is shown to nobody else: every live lease on it goes, not only the voter's. Other
+    // moderators' released claims hold no lease and stay, so their skips are still counted.
     let releaseClaims = trx.deleteFrom('ScanLabelClaim').where('itemId', '=', itemId);
-    if (!csamHold) releaseClaims = releaseClaims.where('userId', '=', userId);
+    releaseClaims = csamHold
+      ? releaseClaims.where((eb) =>
+          eb.or([eb('userId', '=', userId), eb('releasedAt', 'is', null)])
+        )
+      : releaseClaims.where('userId', '=', userId);
     await releaseClaims.execute();
 
     return {

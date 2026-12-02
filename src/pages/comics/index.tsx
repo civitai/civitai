@@ -7,6 +7,8 @@ import { ComicsInfinite } from '~/components/Comics/ComicsInfinite';
 import { MasonryContainer } from '~/components/MasonryColumns/MasonryContainer';
 import { Meta } from '~/components/Meta/Meta';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { ComicFeedFilters } from '~/components/Filters/FeedFilters/ComicFeedFilters';
+import { SubNav2 } from '~/components/AppLayout/SubNav';
 
 export const getServerSideProps = createServerSideProps({
   resolver: async ({ features }) => {
@@ -55,4 +57,7 @@ function ComicsBrowse() {
   );
 }
 
-export default Page(ComicsBrowse, { InnerLayout: FeedLayout });
+export default Page(ComicsBrowse, {
+  InnerLayout: FeedLayout,
+  subNav: <SubNav2 filters={<ComicFeedFilters ml="auto" />} />,
+});

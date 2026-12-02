@@ -43,7 +43,8 @@ never hands back: a request it does not compute is answered here with an explici
 envelope, or a REST JSON body) carrying `X-Feed-Go-Served: go` and the reason in
 `X-Feed-Go-Handback-Reason`; the fallback is counted as before (DESIGN.md §20). A listed route still
 needs its `FEED_GO_*_FALLBACK_URL` set (startup refuses it otherwise): the URL decides that the route
-is mounted, and it is never dialled once the route is listed.
+is mounted, and it is still dialled for the routes the Node app keeps under that prefix
+(`/api/search/token`, `/api/v1/models/com-face`), so it must point at the live Node app.
 
 A request from a blocked region (`REGION_BLOCK_CONFIG`) is handed to the Node app, which answers its
 451, unless `FEED_GO_ANSWER_REGION_BLOCKED=true` (default off): then every public route writes that
@@ -61,6 +62,8 @@ whose ids the replica hydrates none of is the `feed-hydrate-empty` fallback unle
 `FEED_GO_AS_POSTS_FEED_HYDRATE_RETRY=true` (default off): then the same replica is read once more after
 a 150 ms pause, and a second empty read is the empty page with the feed's cursor Node answers after its
 own rescue read (`feed_go_feed_hydrate_retry_total`: `rescued`, `still_empty`, `error`). With
+`FEED_GO_V1_IMAGES_SERVE_CRAWLERS=true` (default off) `GET /api/v1/images` makes the decision described
+next, where it changes only the private Cache-Control (DESIGN.md §6.2). With
 `FEED_GO_SERVE_CRAWLERS=true` (default off) the three tRPC feed routes decide a crawler user agent's
 verified-crawler header as the app does (the user agent, the client address, the crawlers' published
 ranges) and compute a verified crawler's answer, instead of handing it to the app
@@ -84,11 +87,24 @@ each behind its own default-off switch (`FEED_GO_V1_MODELS_ANSWER_METHOD`,
 `FEED_GO_V1_MODELS_ID_SERVE_METHODS`, `FEED_GO_V1_IMAGES_SERVE_METHODS`,
 `FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY`, `FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT`,
 `FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT`, `FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED`,
+`FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS` (a bodyless PUT, PATCH or DELETE as a GET), the images route's
+schema 400s per kind of issue (`FEED_GO_V1_IMAGES_ANSWER_INPUT_NUMBER`, `_INPUT_USERNAME`,
+`_INPUT_PERIOD`, `_INPUT_TYPE`, `_INPUT_IDS`, `_TAGS`, `_DATE_CURSOR` for a cursor in the Date
+spelling, and `_INPUT_FRACTION` / `_INPUT_SPELLING`, which widen the number and ids answers to a
+decimal fraction and to Infinity, an exponent or a 0x / 0o / 0b literal;
+`feed_go_v1_images_input_port_total`),
 `FEED_GO_TRPC_ANSWER_ORIGIN`, and image.getInfinite's 400 to a GET with no input,
-`FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE`; outcome `fixed_answer`; DESIGN.md §6.3), and the tRPC routes'
+`FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE`; outcome `fixed_answer`; DESIGN.md §6.3), image.getInfinite's
+tRPC batch of one call computed as that call and, served, written as the app writes a batch (anything
+else about it handed back as it came), `FEED_GO_INFINITE_SERVE_BATCH` (default off: the `input-envelope`
+fallback; DESIGN.md §14.13), and the tRPC routes'
 answer to a request the app certainly refuses, `FEED_GO_TRPC_ANSWER_MALFORMED` (the app's status and
 code, this service's message; a malformed envelope 400, as the app, but for a primitive `json`, which the
 app answers 500 (measured); DESIGN.md §6.3.1).
+`FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS` (default off; needs the primary open) reads a
+`GET /api/v1/images` `username` the replica misses on the primary, as Node reads dbWrite next: a user
+there is the creator scope, none is the feed path's empty page and the legacy path's 404 `User not
+found`, instead of the `v1-username-miss` hand-back (DESIGN.md §6.3; `feed_go_v1_images_username_miss_total`).
 
 Every answer on the public routes carries `X-Feed-Go-Served`: `go` when this service computed it
 (or answered the error itself), `node` when it was proxied to the Node app, including the proxy's own 502. The browser's shadow compare (`src/utils/faro/shadowCompare.ts`) reads it, so a proxied answer,
@@ -202,7 +218,36 @@ body, and a user (`v1-models-session`) or a banned user (`v1-models-session-bann
 `FEED_GO_V1_MODELS_SERVE_SESSION_ANON` or `FEED_GO_V1_MODELS_SERVE_CREDENTIAL`), a session user and a
 full-scope personal key's user are answered here as the viewer; a moderator, an own list, a `username`
 filter that may name the viewer and file preferences not read here are handed back under their own
-`v1-models-signed-in-*` reasons (DESIGN.md §16.14). On `GET /api/v1/images`,
+`v1-models-signed-in-*` reasons (DESIGN.md §16.14). `FEED_GO_V1_MODELS_SERVE_OWN_USERNAME` (default off;
+needs `FEED_GO_V1_MODELS_SERVE_SIGNED_IN`) answers a viewer whose `username` filter is their own, with
+the addons' tag exclusions left out as Node leaves them out, instead of handing it back
+(`v1-models-signed-in-own-username`). `FEED_GO_V1_MODELS_SERVE_KEY_PROVIDER` and `_SERVE_KEY_NONE`
+(default off) answer a list bearer that stands for no session, and a credential with no token, as the
+app does (DESIGN.md §16.12); `FEED_GO_V1_MODELS_SERVE_TAG_UNICODE` makes the `tag` filter's blocked-name
+test with JS's lowercasing. `FEED_GO_V1_MODELS_SERVE_OAUTH_KEY` (default
+off; needs `FEED_GO_V1_MODELS_SERVE_CREDENTIAL` and `FEED_GO_BEARER_KEY_MISS_FILL`) answers a list key
+the app never caches (an OAuth client's key, an `Access` token) with the signed-out body, its row read
+from the primary as the app reads it, instead of handing it back `bearer-key-uncacheable` (DESIGN.md
+§16.12, "OAuth keys"; class `uncacheable`). `FEED_GO_V1_MODELS_SERVE_OWN_LIST` (default off; needs
+`FEED_GO_V1_MODELS_SERVE_SIGNED_IN` and the app's `REST_SCOPE_ENFORCE` set) answers the caller's own
+`hidden`, `followed` and `favorites` lists for a session, a full-scope key and a scoped key, the scoped
+key's 401 following `REST_SCOPE_ENFORCE` as the app's does; a favorites request whose bookmark
+collection the app would create first is handed back `v1-models-own-list-favorites-missing`
+(DESIGN.md §16.16; `feed_go_v1_models_own_list_total`, whose `reason` label names each hand-back's
+fallback reason). `FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT` (default off; needs
+`FEED_GO_V1_MODELS_SERVE_OWN_LIST` and `FEED_GO_V1_MODELS_ANSWER_SORT_RECENTLY_ADDED`) also answers a
+favorites list sorted Recently Added (the CollectionItem join, ordered and paged by the item id) instead
+of handing it back `v1-models-own-list-favorites-recently-added`. `FEED_GO_V1_MODELS_ANSWER_MALFORMED` and
+`FEED_GO_V1_MODELS_ANSWER_CURSOR` (default off) answer a list query the schema certainly refuses, and a
+cursor parseCursor certainly refuses, with the app's own 400 body, byte for byte, instead of handing
+them back (DESIGN.md §16.3). `FEED_GO_V1_MODELS_SERVE_FILTERS`,
+`_SERVE_AVAILABILITY` and `_SERVE_USER` (default off) compute the list's `hidePaid`, `onSale`,
+`checkpointType`, `fileFormats`, `modelVersionIds`, `rating`, `availability` and `user` filters as the app
+computes them instead of handing them back (DESIGN.md §16.3). `FEED_GO_V1_MODELS_SERVE_IDS_NUMBER` and
+`FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING` (default off) read an `ids` part spelled as Number() spells an
+int4 integer, and a `%` not followed by two hex digits, as the app reads them; on `[id]`,
+`FEED_GO_V1_MODELS_ID_ANSWER_LAG_FLAGGED` (default off) answers the not-found 404 for a model whose lag flag is set too, as the app does; `FEED_GO_V1_MODELS_ID_ANSWER_ID` (default off) reads the path segment as its schema does and answers a
+refused one with the app's own 400 body (DESIGN.md §16.3). On `GET /api/v1/images`,
 `FEED_GO_V1_IMAGES_SERVE_BEARER` answers an Authorization key, and `FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN`
 (default off; needs `FEED_GO_V1_IMAGES_SERVE_BEARER` and `FEED_GO_BEARER_AUTH`) a `?token=` sent with
 no Authorization header: a principal-cache hit is decided as the same key in the header, a provider
@@ -211,6 +256,14 @@ or service token is answered signed out, a miss is filled from the primary as th
 this service does not hold), a failed read and every other shape are handed back under a
 `v1-images-query-token-*` reason
 (DESIGN.md §13.8.1; `feed_go_v1_images_query_token_total` counts the classes).
+Three more images key ports, each default off and needing `FEED_GO_V1_IMAGES_SERVE_BEARER`:
+`FEED_GO_V1_IMAGES_SERVE_KEY_NONE` reads an Authorization header with no token part as no credential
+(the cookies decide, as Node's `resolveSession`), `FEED_GO_V1_IMAGES_SERVE_KEY_SCOPE` (needs
+`REST_SCOPE_ENFORCE` mirrored from the app) answers a key short of MediaRead and AIServicesRead as
+`applySessionScope` does (signed out under `enforce`, the key's user with neither view otherwise), and
+`FEED_GO_V1_IMAGES_SERVE_OAUTH_KEY` (needs `FEED_GO_BEARER_KEY_MISS_FILL`) reads a key the app never
+caches from the primary and decides it as any non-full key (DESIGN.md §13.8.1, "Key ports";
+`feed_go_v1_images_key_port_total`).
 `FEED_GO_V1_ANSWER_UNKNOWN_KEY` (default off; needs `FEED_GO_BEARER_AUTH`, and acts only with
 `FEED_GO_BEARER_KEY_MISS_FILL`) answers an API key the primary has no ApiKey row for on all three v1
 routes as Node does, with the signed-out body and the credentialed headers, instead of handing it back
@@ -294,7 +347,16 @@ off: the `collection-judge-score` fallback; DESIGN.md §14.2.4), and the Hat Tur
 ignores them (no session user, or a scoped feed) only behind `FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED`
 (default off: the `infinite-hat-turf` fallback; DESIGN.md §14.2.5), and with it a signed-in viewer's
 main feed carrying them while no turf event can be running only behind
-`FEED_GO_INFINITE_SERVE_HAT_TURF` (default off: the `infinite-hat-turf` fallback; DESIGN.md §14.2.6). On the model page's carousel
+`FEED_GO_INFINITE_SERVE_HAT_TURF` (default off: the `infinite-hat-turf` fallback; DESIGN.md §14.2.6). Its
+`notPublished`, `scheduled`, `jumpTo`, `includeBaseModel`, `hidden` and `imageId` inputs, and the five
+keys outside its schema production sends (`deleted`, `id`, `imageIds`, `includeMeta`, `nsfw`; any other
+still falls back), are computed only behind `FEED_GO_INFINITE_SERVE_INPUT_NOT_PUBLISHED`,
+`_SCHEDULED`, `_JUMP_TO`, `_INCLUDE_BASE_MODEL`, `_HIDDEN`, `_IMAGE_ID` and `_UNKNOWN_KEY` (each default
+off: the `input-<key>` / `input-unknown-key` fallback; DESIGN.md §14.2.7). A `nextCursor` key (outside
+the schema) is read as absent only behind `FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR` (default off: the
+`input-unknown-key` fallback), and `withTags` computed only behind
+`FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS` (default off: the `input-withTags` fallback; DESIGN.md §14.2.8).
+On the model page's carousel
 (`prioritizedUserIds` with a `modelVersionId`) a version-showcase miss that is a bust's debounce marker
 or a lag-flagged version is decided as the app's lookup decides it (the flagged version on the primary)
 only behind `FEED_GO_INFINITE_SERVE_SHOWCASE_MISS` (default off: the `prioritized-showcase-miss`
