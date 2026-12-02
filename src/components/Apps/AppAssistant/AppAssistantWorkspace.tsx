@@ -44,8 +44,10 @@ import {
 } from '~/components/Apps/AppAssistant/appExport';
 import type { PreparedSubmit } from '~/components/Apps/AppAssistant/assistantSubmit';
 import {
+  LISTING_FOLLOW_UP_MESSAGE,
   sendForReview,
   submitBundleFromExport,
+  submittedListingFrom,
 } from '~/components/Apps/AppAssistant/assistantSubmit';
 import { setFeedbackStatusVia } from '~/components/Apps/AppAssistant/assistantFeedback';
 import {
@@ -60,6 +62,7 @@ import {
   safeOldest,
   sleepingNotLive,
   startOrWakeApp,
+  type SubmittedListing,
   type WakeResult,
 } from '@civitai/app-assistant';
 import { saveAppSource } from '~/components/Apps/AppAssistant/appSourceSave';
@@ -156,6 +159,14 @@ export const HELD_RECORD_MS = 3 * 60_000;
 
 /** No Restart preview in progress, and none failed. */
 const IDLE_RESTART = { pending: false, error: null } as const;
+
+/** The held submit (`submittedRef`), while it is `app`'s: a submit of another app is told to no reply. */
+function openAppSubmit(
+  held: { listing: SubmittedListing } | null,
+  app: string | null | undefined
+): SubmittedListing | null {
+  return held && held.listing.app === app ? held.listing : null;
+}
 
 function EnableCard({
   onEnable,
@@ -356,6 +367,9 @@ export function AppAssistantWorkspace({
   );
   // Apps the user woke on this page: their dependencies need installing again (the instructions).
   const wokenApps = useRef(new Set<string>());
+  // The last submit the user's press sent, for the reply to the next message they send (the one
+  // after that no longer hears of it: `onSend`), and only while it is the open app's.
+  const submittedRef = useRef<{ listing: SubmittedListing; seen: boolean } | null>(null);
 
   const [activeName, setActiveName] = useState<string | null>(null);
   const active = apps.find((s) => s.name === activeName) ?? null;
@@ -664,6 +678,12 @@ export function AppAssistantWorkspace({
         submit: {
           prepare: (name) => prepareSubmitRef.current(name),
           send: (prepared) => sendForReview(prepared),
+          // The next reply is told what the store listing still needs, and offers to fix it.
+          sent: (receipt, app) => {
+            const listing = submittedListingFrom(receipt, app);
+            submittedRef.current = listing ? { listing, seen: false } : null;
+          },
+          followUp: () => void chatRef.current?.send(LISTING_FOLLOW_UP_MESSAGE),
         },
         // A chat changes only the app it made or chose: a new chat never builds over the open one.
         openApp: () => live.current.active?.app ?? null,
@@ -741,6 +761,7 @@ export function AppAssistantWorkspace({
         canPreview: live.current.canPreview,
         previewHost: live.current.session?.host ?? null,
         ...(remoteRunner ? { runner: 'remote' as const } : {}),
+        submitted: openAppSubmit(submittedRef.current, live.current.active?.app),
         ...(hibernate
           ? {
               sleeping: sleepingNotLive(live.current.apps ?? [], live.current.sleeping ?? []).map(
@@ -762,7 +783,12 @@ export function AppAssistantWorkspace({
         remoteRunner,
         () => {
           const app = live.current.active?.app ?? null;
-          return hibernate && app && wokenApps.current.has(app) ? { app, woken: true } : { app };
+          const submitted = openAppSubmit(submittedRef.current, app);
+          return {
+            app,
+            ...(hibernate && app && wokenApps.current.has(app) ? { woken: true as const } : {}),
+            ...(submitted ? { submitted } : {}),
+          };
         },
         () => runnerCredentials
       ),
@@ -1348,6 +1374,9 @@ export function AppAssistantWorkspace({
       setSlot(null);
       // A message of the user's (or Set up itself) answers the fork's Set up card.
       dismissForkSetup();
+      // A sent submit is told to the reply to this message, and not to the one after it.
+      if (submittedRef.current?.seen) submittedRef.current = null;
+      else if (submittedRef.current) submittedRef.current.seen = true;
       // A new turn: the chat's own asks for a reply after it start afresh.
       const chat = `\n${chatIdRef.current}`;
       for (const keys of [autoGaveUp.current, autoWoke.current])

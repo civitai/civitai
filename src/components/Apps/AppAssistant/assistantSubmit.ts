@@ -1,5 +1,10 @@
 import type { ChatToolCall, ChatToolResult } from '@civitai/components-chat/civitai-chat';
-import { submitOfferOf } from '@civitai/app-assistant';
+import {
+  listingProblemCodeOf,
+  submitOfferOf,
+  type ListingProblemCode as AssistantListingProblemCode,
+  type SubmittedListing,
+} from '@civitai/app-assistant';
 import { APPS_RESTRICTED_MESSAGE } from '~/shared/constants/app-submit.constants';
 import {
   unjustifiedSensitiveScopes,
@@ -7,6 +12,7 @@ import {
 } from '~/shared/constants/block-scope.constants';
 import { getBase64 } from '~/utils/file-utils';
 import type { SubmitListingReadiness } from '~/server/services/blocks/publish-request.service';
+import type { ListingProblemCode } from '~/server/services/blocks/listing-problems';
 import { FLOOR_PROBLEM_CODES } from '~/shared/utils/listing-publish-floor';
 import { cliLeavesOut } from '~/shared/utils/app-bundle-paths';
 import { BUTTON_STYLE, CARD_STYLE, line } from '~/components/Apps/AppAssistant/assistantCards';
@@ -51,7 +57,21 @@ export type SubmitListingNotice = Pick<SubmitListingReadiness, 'approvalBlocked'
   required: string[];
   /** Labels of the recommended-but-optional problems. */
   recommended: string[];
+  /** Every problem the route named, by code (codes this build does not know are left out). */
+  problems: SubmittedListing['problems'];
 };
+
+/**
+ * The listing-problem codes the assistant names fixes for (`LISTING_FIXES`) are exactly civitai's: a
+ * code added on either side alone fails the typecheck here (this file is in the root typecheck).
+ */
+type SameCodes = [ListingProblemCode] extends [AssistantListingProblemCode]
+  ? [AssistantListingProblemCode] extends [ListingProblemCode]
+    ? true
+    : false
+  : false;
+const LISTING_CODES_MATCH: SameCodes = true;
+void LISTING_CODES_MATCH;
 
 /** `value` (the route's `listing`) as a notice, or `undefined` when it is absent or malformed. */
 export function listingNoticeOf(value: unknown): SubmitListingNotice | undefined {
@@ -75,6 +95,24 @@ export function listingNoticeOf(value: unknown): SubmitListingNotice | undefined
       .filter((p) => p.severity === 'blocking' && !(nextStep && FLOOR_PROBLEM_CODES.has(p.code)))
       .map((p) => p.label),
     recommended: problems.filter((p) => p.severity !== 'blocking').map((p) => p.label),
+    problems: problems.flatMap((p) => {
+      const code = listingProblemCodeOf(p.code);
+      return code ? [{ code, blocking: p.severity === 'blocking' }] : [];
+    }),
+  };
+}
+
+/** What the next reply is told of a sent submit (`submittedListingNote`), or null when the route said nothing. */
+export function submittedListingFrom(
+  receipt: SubmitReceipt | undefined,
+  app: string
+): SubmittedListing | null {
+  if (!receipt?.listing) return null;
+  return {
+    app,
+    version: receipt.version,
+    approvalBlocked: receipt.listing.approvalBlocked,
+    problems: receipt.listing.problems,
   };
 }
 
@@ -252,7 +290,19 @@ export interface SubmitCardsDeps {
   /** The app (by sandbox name) as the bundle a press would send. */
   prepare(sandbox: string): Promise<PreparedSubmit>;
   send(prepared: PreparedSubmit): Promise<SubmitReceipt>;
+  /**
+   * The press sent app `app` (by key): the receipt, for the next reply to be told. With `followUp`,
+   * a sent card whose listing still needs something has a button that asks App Assistant to help.
+   */
+  sent?(receipt: SubmitReceipt, app: string): void;
+  /** Sends {@link LISTING_FOLLOW_UP_MESSAGE} as the user's message. */
+  followUp?(): void;
 }
+
+/** The sent card's button, and the message it sends as the user's. */
+export const LISTING_FOLLOW_UP_BUTTON = 'Help me finish the listing';
+export const LISTING_FOLLOW_UP_MESSAGE =
+  'I sent my app for review. Help me finish its store listing.';
 
 /** The heading over the recommended listing items on a sent card. */
 export const LISTING_RECOMMENDED_HEADING = 'Recommended for your store listing:';
@@ -283,7 +333,7 @@ interface Card {
  * only until anything else happens in the conversation: the checks it passed were of the app as it
  * was then. An offer from an earlier visit has an id this page never issued, so it shows no button.
  */
-export function createSubmitCards({ prepare, send }: SubmitCardsDeps): SubmitCards {
+export function createSubmitCards({ prepare, send, sent, followUp }: SubmitCardsDeps): SubmitCards {
   const cards = new Map<string, Card>();
   let open: { id: string; sandbox: string } | null = null;
 
@@ -328,6 +378,19 @@ export function createSubmitCards({ prepare, send }: SubmitCardsDeps): SubmitCar
       box.append(line(LISTING_RECOMMENDED_HEADING), list);
       out.push(box);
     }
+    // Something App Assistant can help with: one press asks it to (a message, as the user's).
+    if (followUp && (notice.nextStep || notice.required.length || notice.recommended.length)) {
+      const help = document.createElement('button');
+      help.type = 'button';
+      help.textContent = LISTING_FOLLOW_UP_BUTTON;
+      help.style.cssText = BUTTON_STYLE;
+      help.setAttribute('data-testid', 'app-assistant-submit-listing-follow-up');
+      help.addEventListener('click', () => {
+        help.disabled = true;
+        followUp();
+      });
+      out.push(help);
+    }
     return out;
   };
 
@@ -352,6 +415,8 @@ export function createSubmitCards({ prepare, send }: SubmitCardsDeps): SubmitCar
     try {
       const receipt = await send(prepared);
       card.phase = 'sent';
+      // The bundle's blockId is the app's key (`submitBundleFromExport` refuses any other).
+      sent?.(receipt, prepared.manifest.blockId);
       show(
         card,
         line(submittedText(prepared.manifest), 'status'),
