@@ -99,8 +99,8 @@ export async function restrictedReviewCandidates(
 
 /**
  * The backlog: restricted, unlocked ids at `level` read newest first from the restricted-image index, a page at a
- * time, each page then scoped through the selector. Unscoped, the selector's filters lead production's planner to
- * combine the restricted index with whole-table indexes, which does not finish.
+ * time, each page then scoped through the selector. Never run the selector unscoped: its filters let the planner
+ * combine the restricted index with whole-table indexes.
  */
 async function backlogCandidates(db: Kysely<DB>, level: number, limit: number): Promise<number[]> {
   const found: number[] = [];
