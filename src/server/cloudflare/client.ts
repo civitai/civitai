@@ -57,12 +57,23 @@ function tagPurgeTargets(paths: string[], hosts: string[], zones: Map<string, st
 }
 
 const zoneIds = parseZoneIds(env.CF_ZONE_IDS, env.CF_ZONE_ID);
+const hostOf = (url: string) => {
+  try {
+    return new URL(url).host.toLowerCase();
+  } catch {
+    return '';
+  }
+};
 const loggedSkippedHosts = new Set<string>();
 
 export async function purgeCache({ urls, tags }: { urls?: string[]; tags?: string[] }) {
   if (!env.CF_ZONE_ID || !client) return;
   const byZone = new Map<string, string[]>();
-  if (urls?.length) byZone.set(env.CF_ZONE_ID, [...urls]);
+  // A URL goes to its host's zone; a host without one listed stays on CF_ZONE_ID.
+  for (const url of urls ?? []) {
+    const zone = zoneIds.get(hostOf(url)) ?? env.CF_ZONE_ID;
+    byZone.set(zone, [...(byZone.get(zone) ?? []), url]);
+  }
   if (tags) {
     // `edgeCacheIt` records each tag slugged, so read it the same way.
     const paths = (

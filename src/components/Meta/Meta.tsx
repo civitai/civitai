@@ -5,6 +5,7 @@ import { getEdgeUrl } from '~/client-utils/cf-images-utils';
 import { getIsSafeBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
 import { resolveMetaHref } from '~/components/Meta/canonical';
 import { ogImageUrl } from '~/components/Meta/og-image-url';
+import { useCurrentDomainHref } from '~/hooks/useCurrentDomainHref';
 import { useAppContext } from '~/providers/AppProvider';
 import { useBrowserRouter } from '~/components/BrowserRouter/BrowserRouterProvider';
 import { create } from 'zustand';
@@ -55,6 +56,8 @@ type MetaBaseProps<TImage> = {
   breadcrumb?: object;
   images?: TImage | TImage[] | null;
   ogEndpoint?: string;
+  /** Serve the og card from the host being viewed: for cards that /api/og draws by host. */
+  ogOnViewedHost?: boolean;
   keywords?: string | string[];
   ogType?: 'website' | 'article' | 'profile' | 'video.other';
 } & MetaImageUrlProps;
@@ -83,9 +86,11 @@ export function Meta<TImage extends { nsfwLevel: number; url: string; type?: Med
   imageUrl,
   imageNsfwLevel,
   ogEndpoint,
+  ogOnViewedHost,
   keywords,
   ogType = 'website',
 }: MetaProps<TImage>) {
+  const toViewedHost = useCurrentDomainHref();
   const _images = images ? ([] as TImage[]).concat(images) : undefined;
   const _image = _images?.find((image) => getIsSafeBrowsingLevel(image.nsfwLevel));
   const _imageProps =
@@ -95,7 +100,11 @@ export function Meta<TImage extends { nsfwLevel: number; url: string; type?: Med
     : Number.isInteger(imageNsfwLevel) && getIsSafeBrowsingLevel(imageNsfwLevel as number)
     ? imageUrl
     : undefined;
-  const _ogImageUrl = ogEndpoint ? ogImageUrl(ogEndpoint) : _fallbackImageUrl;
+  const _ogImageUrl = ogEndpoint
+    ? ogOnViewedHost
+      ? toViewedHost(ogImageUrl(ogEndpoint))
+      : ogImageUrl(ogEndpoint)
+    : _fallbackImageUrl;
   const { query } = useBrowserRouter();
   const hasDialogParam = !!(query as Record<string, unknown>)?.dialog;
   const { canIndex } = useAppContext();

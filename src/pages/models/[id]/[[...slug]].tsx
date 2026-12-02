@@ -982,6 +982,7 @@ export default function ModelDetailsV2({
       }),
       images: withheld ? undefined : versionImages,
       ogEndpoint: withheld ? undefined : modelOgEndpoint(model),
+      ogOnViewedHost: true,
       canonical: `/models/${model.id}/${slugit(model.name)}`,
       alternate: `/models/${model.id}`,
       schema: metaSchema,

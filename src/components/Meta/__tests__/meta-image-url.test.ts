@@ -10,7 +10,18 @@ import { modelOgEndpoint } from '~/components/Meta/og-image-url';
 vi.mock('next/head', () => ({
   default: ({ children }: { children: ReactNode }) => createElement(Fragment, null, children),
 }));
-vi.mock('~/providers/AppProvider', () => ({ useAppContext: () => ({ canIndex: true }) }));
+// The host the page is served on, as AppProvider has it from the request.
+const { viewed } = vi.hoisted(() => ({ viewed: { host: 'civitai.com' as string | undefined } }));
+vi.mock('~/providers/AppProvider', () => ({
+  useAppContext: () => ({ canIndex: true }),
+  useMaybeAppContext: () => ({
+    host: viewed.host,
+    serverDomains: {
+      blue: { primary: 'civitai.com', aliases: [] },
+      red: { primary: 'civitai.red', aliases: ['civitaired.test'] },
+    },
+  }),
+}));
 vi.mock('~/components/BrowserRouter/BrowserRouterProvider', () => ({
   useBrowserRouter: () => ({ query: {} }),
 }));
@@ -139,5 +150,34 @@ describe('Meta og:image for a model card', () => {
       }).og[0];
     expect(card(true)).not.toBe(card(false));
     expect(card(false)).toBe(cardFor([v(10, ModelStatus.Published)]));
+  });
+});
+
+// /api/og draws a model's card by the host it is asked on, so the page links the card on its own.
+describe('Meta og:image for a card drawn by host', () => {
+  const ogOn = (host: string | undefined, ogOnViewedHost?: boolean) => {
+    viewed.host = host;
+    try {
+      return ogImages({ ogEndpoint: '/api/og?type=model&id=1', ogOnViewedHost }).og[0];
+    } finally {
+      viewed.host = 'civitai.com';
+    }
+  };
+
+  it.each(['civitai.red', 'civitaired.test'])('is linked on %s when viewed there', (host) => {
+    expect(ogOn(host, true)).toBe(`https://${host}/api/og?type=model&id=1&v=2`);
+  });
+
+  it('is linked on civitai.com when viewed there', () => {
+    expect(ogOn('civitai.com', true)).toBe('https://civitai.com/api/og?type=model&id=1&v=2');
+  });
+
+  it('stays on the base URL for an unknown or missing host', () => {
+    expect(ogOn('evil.test', true)).toBe('https://civitai.com/api/og?type=model&id=1&v=2');
+    expect(ogOn(undefined, true)).toBe('https://civitai.com/api/og?type=model&id=1&v=2');
+  });
+
+  it('leaves other cards on the base URL', () => {
+    expect(ogOn('civitai.red')).toBe('https://civitai.com/api/og?type=model&id=1&v=2');
   });
 });

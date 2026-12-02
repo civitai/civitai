@@ -10,7 +10,11 @@ export const OG_CARD_VERSION = 2;
 
 /** `v` goes last so one card keeps one CDN key. */
 export function ogImageUrl(ogEndpoint: string) {
-  return `${env.NEXT_PUBLIC_BASE_URL}${ogEndpoint}&v=${OG_CARD_VERSION}`;
+  return ogImageUrlOn(env.NEXT_PUBLIC_BASE_URL, ogEndpoint);
+}
+
+export function ogImageUrlOn(origin: string | undefined, ogEndpoint: string) {
+  return `${origin}${ogEndpoint}&v=${OG_CARD_VERSION}`;
 }
 
 /**

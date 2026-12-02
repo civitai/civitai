@@ -35,6 +35,14 @@ vi.mock('~/server/services/model.service', async (importOriginal) => ({
 vi.mock('~/server/redis/caches', async (importOriginal) => ({
   ...(await importOriginal<typeof Caches>()),
   modelTagCache: { fetch: vi.fn(async () => ({})) },
+  // Every version is public, so no access read reaches the database.
+  modelVersionAccessCache: {
+    fetch: vi.fn(async (ids: number[]) =>
+      Object.fromEntries(
+        ids.map((id) => [id, { entityId: id, userId: 10, availability: 'Public' }])
+      )
+    ),
+  },
 }));
 vi.mock('~/server/services/system-cache', async (importOriginal) => ({
   ...(await importOriginal<typeof SystemCache>()),
@@ -281,5 +289,35 @@ describe('model.getById face by host, signed out', () => {
     const shown = await getByHost(matureNoCover, 'civitai.com', COM, owner, true);
     expect(shown.name).toBe(RED_TITLE);
     expect(shown.sfwName).toBe(COM_TITLE);
+  });
+
+  describe('version notes', () => {
+    const VERSION_NOTES = '<p>Red version notes</p>';
+    const withVersion = (model: typeof base) => ({
+      ...model,
+      modelVersions: [
+        {
+          id: 2,
+          name: 'v1',
+          description: VERSION_NOTES,
+          status: ModelStatus.Published,
+          availability: 'Public',
+          files: [],
+          recommendedResources: [],
+          metrics: [],
+          meta: null,
+        },
+      ],
+    });
+    const notes = async (model: typeof base, host: string, features: object) =>
+      (await getByHost(withVersion(model), host, features)).modelVersions[0]?.description;
+
+    it('are kept on civitai.red for a mature model', async () => {
+      expect(await notes(matureNoCover, 'civitai.red', RED)).toBe(VERSION_NOTES);
+    });
+
+    it('are dropped on civitai.com for a mature model named neutrally', async () => {
+      expect(await notes(matureNoCover, 'civitai.com', COM)).toBeNull();
+    });
   });
 });

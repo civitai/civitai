@@ -13,13 +13,22 @@ import { env } from '~/env/client';
  * galleries it is in. Cloudflare is the boundary: its client records what would be purged.
  */
 
-const { cfPurge } = vi.hoisted(() => ({ cfPurge: vi.fn() }));
+const { cfPurge } = vi.hoisted(() => {
+  // As in production: civitai.com and civitai.red, each in its own Cloudflare zone.
+  process.env.SERVER_DOMAIN_BLUE = 'civitai.com';
+  process.env.SERVER_DOMAIN_RED = 'civitai.red';
+  return { cfPurge: vi.fn() };
+});
 vi.mock('cloudflare', () => ({
   default: class {
     zones = { purgeCache: cfPurge };
   },
 }));
-envMock.set({ CF_API_TOKEN: 'test-token', CF_ZONE_ID: 'test-zone' });
+envMock.set({
+  CF_API_TOKEN: 'test-token',
+  CF_ZONE_ID: 'test-zone',
+  CF_ZONE_IDS: 'civitai.red=red-zone',
+});
 
 const { getImageOgCardUrls, VISIBILITY_REPURGE_DELAY_MS } = await import(
   '~/server/services/image-visibility-invalidation.service'
@@ -34,7 +43,11 @@ const card = (q: string) => `${env.NEXT_PUBLIC_BASE_URL}/api/og?${q}&v=2`;
 const CARDS = [
   card(`type=image&id=${IMAGE}`),
   card('type=post&id=11'),
-  card('type=model&id=21&mv=31&u=1000'),
+  ...new Set([
+    card('type=model&id=21&mv=31&u=1000'),
+    'https://civitai.com/api/og?type=model&id=21&mv=31&u=1000&v=2',
+    'https://civitai.red/api/og?type=model&id=21&mv=31&u=1000&v=2',
+  ]),
   card('type=article&id=41'),
   card('type=challenge&id=61'),
   card('type=bounty&id=51'),
@@ -83,6 +96,7 @@ describe('the link-preview cards an image can be drawn on', () => {
     const urls = await getImageOgCardUrls(IMAGE);
     expect(dbMock.dbRead.model.findMany.mock.calls[0][0]?.select).toMatchObject({ nsfw: true });
     expect(urls).toContain(card('type=model&id=21&mv=31&u=1000&m=1'));
+    expect(urls).toContain('https://civitai.red/api/og?type=model&id=21&mv=31&u=1000&m=1&v=2');
   });
 
   it('look for models that use it as either cover, or own its post', async () => {
@@ -136,7 +150,20 @@ describe('a moderator changing an image acceptable-minor flag', () => {
     async (from, to) => {
       await flip(from, to);
       expect(purgedFiles().sort()).toEqual(
-        [...CARDS, `https://civitai.com${RESOURCES_PATH}`].sort()
+        [
+          ...CARDS,
+          `https://civitai.com${RESOURCES_PATH}`,
+          `https://civitai.red${RESOURCES_PATH}`,
+        ].sort()
+      );
+      // Each card is purged in its own host's zone.
+      const zoneOf = (file: string) =>
+        cfPurge.mock.calls.find(([, { files }]) => (files as string[]).includes(file))?.[0];
+      expect(zoneOf('https://civitai.red/api/og?type=model&id=21&mv=31&u=1000&v=2')).toBe(
+        'red-zone'
+      );
+      expect(zoneOf('https://civitai.com/api/og?type=model&id=21&mv=31&u=1000&v=2')).toBe(
+        'test-zone'
       );
       expect(redisMock.redis.sMembers).toHaveBeenCalledWith(expect.stringMatching(/:image-404$/));
       expect(redisMock.redis.purgeTags).toHaveBeenCalledWith(['image-404']);
@@ -173,7 +200,9 @@ describe('a moderator changing an image acceptable-minor flag', () => {
   it('still purges the rest, and logs, when the card lookup fails', async () => {
     dbMock.dbRead.article.findMany.mockRejectedValue(new Error('replica timeout'));
     await expect(flip(false, true)).resolves.toEqual({ id: IMAGE, acceptableMinor: true });
-    expect(purgedFiles()).toEqual([`https://civitai.com${RESOURCES_PATH}`]);
+    expect(purgedFiles().sort()).toEqual(
+      [`https://civitai.com${RESOURCES_PATH}`, `https://civitai.red${RESOURCES_PATH}`].sort()
+    );
     expect(redisMock.redis.purgeTags).toHaveBeenCalledWith(['image-404']);
     expect(deleted()).toContainEqual(expect.stringMatching(/images-modelVersion:31$/));
     expect(loggingMock.logToAxiom).toHaveBeenCalledWith(
