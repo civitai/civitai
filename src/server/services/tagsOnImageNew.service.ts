@@ -100,9 +100,8 @@ export async function insertTagsOnImageNew(args: TagsOnImageNewArgs[], tx?: TagW
 }
 
 /**
- * A loosening tag write re-checks, per row and inside its own statement, that the image is not
- * withheld from a moderator without the grant. On one that is, `skip` leaves the tag as it is and
- * `review` only marks it for review.
+ * For an image withheld from the moderator: `skip` leaves the tag as it is; `review` keeps its
+ * disabled state and only marks it for review.
  */
 type WithheldFence = { csamReview: boolean; then: 'skip' | 'review' };
 

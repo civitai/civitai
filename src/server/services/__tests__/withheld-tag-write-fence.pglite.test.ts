@@ -148,6 +148,7 @@ describe('a moderator vote that lowers a tag score', () => {
     holder.flagBefore = VOTE_DELETE;
     await removeTagVotes({ ...asMod, csamReview: true });
     expect(await vote()).toBeNull();
+    expect(holder.flagBefore).toBeNull();
   });
 
   it('addTagVotes leaves the vote when the image is withheld before the INSERT', async () => {
@@ -160,6 +161,7 @@ describe('a moderator vote that lowers a tag score', () => {
     holder.flagBefore = VOTE_INSERT;
     await addTagVotes({ ...asMod, vote: -1, csamReview: true });
     expect(await vote()).toBe(-10);
+    expect(holder.flagBefore).toBeNull();
   });
 
   it('control: the same race lets an upvote through, which loosens nothing', async () => {
@@ -189,6 +191,7 @@ describe('a moderator vote that lowers a tag score', () => {
       csamReview: true,
     });
     expect(await vote()).toBeNull();
+    expect(holder.flagBefore).toBeNull();
   });
 });
 
@@ -205,6 +208,7 @@ describe('a tag write that can lower the level', () => {
     dbMock.dbWrite.$queryRaw.mockResolvedValueOnce([{ imageId: IMAGE, tagId: TAG }] as never);
     await disableTags({ tags: [TAG], entityIds: [IMAGE], entityType: 'image', csamReview: true });
     expect(await tag()).toEqual({ disabled: true, needsReview: false });
+    expect(holder.flagBefore).toBeNull();
   });
 
   it("the job's disable only sends the tag to review when the image is withheld before the upsert", async () => {
@@ -223,6 +227,7 @@ describe('a tag write that can lower the level', () => {
       { withheld: { csamReview: true, then: 'review' } }
     );
     expect(await tag()).toEqual({ disabled: true, needsReview: false });
+    expect(holder.flagBefore).toBeNull();
   });
 
   it("the job's disable disables the tag on an image that stays clean", async () => {

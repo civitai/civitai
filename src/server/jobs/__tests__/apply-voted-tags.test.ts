@@ -104,7 +104,6 @@ describe('applyVotedTags — a heavy downvote on a moderation tag', () => {
     expect(written.filter((r) => r.imageId === WITHHELD)).toEqual([
       { imageId: WITHHELD, tagId: 9, needsReview: true },
     ]);
-    // The fence re-checks inside the upsert; withheld-tag-write-fence.pglite.test.ts runs it.
     expect(mockUpsert.mock.calls.filter(([rows]) => rows.length).map(([, opts]) => opts)).toEqual([
       { withheld: { csamReview: false, then: 'review' } },
     ]);
@@ -130,7 +129,6 @@ describe('applyVotedTags — a downvoted rated tag', () => {
 
     await applyVotedTags.run({} as never);
 
-    // The fence re-checks inside the DELETE; withheld-tag-write-fence.pglite.test.ts runs it.
     expect(vi.mocked(deleteTagsOnImageNew)).toHaveBeenCalledWith(
       [{ imageId: CLEAN, tagId: 8 }],
       undefined, // no transaction
