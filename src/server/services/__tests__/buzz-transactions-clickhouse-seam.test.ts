@@ -706,7 +706,6 @@ describe('getUserBuzzTransactionsMulti — the bankable mark', () => {
     for (const q of sentSql()) expect(squash(q)).toContain(withBought);
   });
 
-  // The meter and `bankBuzz` read the same flag (`isBoughtBuzzBankable`), so the marks flip with them.
   it.each([true, false])(
     'marks bought Buzz bankable from the list endpoint exactly when the flag is %s',
     async (on) => {

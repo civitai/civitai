@@ -792,8 +792,6 @@ describe('peak-earning predicates', () => {
 });
 
 // The transaction-history marks (docs/features/creator-program.md, "Transaction history marks").
-// docs/features/creator-program.md, "Transaction history marks"; bought Buzz is bankable only behind
-// the Flipt flag creator-program-bought-buzz-bankable.
 describe('bankableMarkConditions', () => {
   const marks = bankableMarkConditions(userId);
   const cutoverLiteral = clickhouseDateTime(BANKABLE_CUTOVER);
