@@ -182,7 +182,10 @@ function configuredImageHost() {
   }
 }
 
-/** The url's path, then each percent-decoding of it that reads differently (a bounded number). */
+/**
+ * The url's path, then each percent-decoding of it that reads differently (a bounded number);
+ * undefined when a decoding fails, as a lenient decoder could read the rest another way.
+ */
 function pathForms(url: URL) {
   const forms = [url.pathname];
   for (let pass = 0; pass < 8; pass++) {
@@ -190,7 +193,7 @@ function pathForms(url: URL) {
     try {
       next = decodeURIComponent(forms[forms.length - 1]);
     } catch {
-      break;
+      return undefined;
     }
     if (next === forms[forms.length - 1]) break;
     forms.push(next);
@@ -214,6 +217,7 @@ const secondSegment = (path: string) => {
  */
 function servedUuid(url: URL) {
   const forms = pathForms(url);
+  if (!forms) return undefined;
   if (forms.some((form) => SEPARATOR_HIDDEN.test(form) || DOT_SEGMENT.test(form))) return undefined;
   const raw = secondSegment(forms[0]);
   if (!raw || !isUUID(raw) || secondSegment(forms[forms.length - 1]) !== raw) return undefined;
@@ -259,10 +263,18 @@ function siteKeepSet(keepSiteMedia: ReadonlySet<string>) {
 }
 
 /**
- * The uuids, lower-cased, of the site media in `html`, read as `removeBodyMedia` reads them; given
- * `servedOnly`, only the uuid each one plainly serves (`servedUuid`).
+ * The keys of one stored medium, for telling which a save left out: an `img`'s site uuids (given
+ * `servedOnly`, only the uuid it plainly serves); an `edge-media`'s uuid, or its url when it has
+ * none, since no reader is served one without a uuid.
  */
-export function siteMediaKeys(html: string, { servedOnly = false } = {}) {
+export function siteMediumKeys(tag: string, src: string, { servedOnly = false } = {}) {
+  if (tag === 'img') return servedOnly ? siteImageServedUuids(src) : siteImageUuids(src);
+  if (tag !== 'edge-media') return [];
+  return [extractCloudflareUuid(src)?.toLowerCase() ?? `edge-media:${src}`];
+}
+
+/** `siteMediumKeys` over every `img` and `edge-media` in `html`, as `removeBodyMedia` parses it. */
+export function siteMediaKeys(html: string, options: { servedOnly?: boolean } = {}) {
   const keys = new Set<string>();
   if (!/<(img|edge-media)\b/i.test(html)) return keys;
   // Walks the body as `removeBodyMedia` parses it; the output is discarded.
@@ -271,15 +283,8 @@ export function siteMediaKeys(html: string, { servedOnly = false } = {}) {
     allowedAttributes: false,
     allowVulnerableTags: true,
     exclusiveFilter: (frame) => {
-      const named =
-        frame.tag === 'img'
-          ? servedOnly
-            ? siteImageServedUuids(frame.attribs.src ?? '')
-            : siteImageUuids(frame.attribs.src ?? '')
-          : frame.tag === 'edge-media'
-          ? [extractCloudflareUuid(frame.attribs.url ?? '')?.toLowerCase() ?? '']
-          : [];
-      for (const key of named) if (key) keys.add(key);
+      const src = (frame.tag === 'img' ? frame.attribs.src : frame.attribs.url) ?? '';
+      for (const key of siteMediumKeys(frame.tag, src, options)) keys.add(key);
       return false;
     },
   });

@@ -739,6 +739,40 @@ describe('a save that leaves out a stored site image', () => {
     expect(savedContent()).not.toContain('example.com');
   });
 
+  it.each([
+    ['on a host the site image check rejects', 'https://example.com/clip.mp4'],
+    [
+      'whose uuid is not its second path segment',
+      'https://image.civitai.com/a/b/88888888-aaaa-4bbb-8ccc-888888888888/clip.mp4',
+    ],
+    [
+      'whose uuid sits after a dot segment',
+      'https://image.civitai.com/h/88888888-aaaa-4bbb-8ccc-888888888888/%2e%2e/clip.mp4',
+    ],
+    [
+      'with a uuid suffixed in its last segment',
+      'https://image.civitai.com/h/x/88888888-aaaa-4bbb-8ccc-888888888888.mp4',
+    ],
+  ])("🔴 keeps a stored edge-media url %s on a moderator's save", async (_, url) => {
+    const media = `<edge-media url="${url}" type="video"></edge-media>`;
+    dbMock.dbWrite.article.findUnique.mockResolvedValue({
+      ...storedArticle,
+      content: stored + media,
+    } as never);
+    await saveAs(MODERATOR, true, `<p>edited</p>${img(LINKED.url)}${img(UNLINKED)}`);
+    expect(savedContent()).toContain(url);
+  });
+
+  it("🔴 does not repeat a stored site image the moderator's body already holds", async () => {
+    const bare = `<img src="${LINKED.url}" />`;
+    dbMock.dbWrite.article.findUnique.mockResolvedValue({
+      ...storedArticle,
+      content: `<p>a</p>${bare}`,
+    } as never);
+    await saveAs(MODERATOR, true, `<p>edited</p>${bare}`);
+    expect(savedContent()?.split(LINKED.url)).toHaveLength(2);
+  });
+
   it("drops what the owner's own save leaves out (control)", async () => {
     await saveAs(AUTHOR, false, '<p>edited</p>');
     expect(savedContent()).toContain('<p>edited</p>');

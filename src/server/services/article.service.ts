@@ -43,8 +43,8 @@ import {
   isServableBodyImage,
   readerArticleBody,
   removeBodyMedia,
-  siteImageUuids,
   siteMediaKeys,
+  siteMediumKeys,
 } from '~/server/utils/article-body-media';
 import { eventEngine } from '~/server/events';
 import { userArticleCountCache, articleStatCache } from '~/server/redis/caches';
@@ -1279,8 +1279,8 @@ export const upsertArticle = async ({
         const served = siteMediaKeys(withheldKept, { servedOnly: true });
         const gone = new Set([...siteMediaKeys(article.content)].filter((key) => !served.has(key)));
         if (gone.size)
-          kept = appendStoredMedia(withheldKept, article.content, (src) =>
-            siteImageUuids(src).some((key) => gone.has(key))
+          kept = appendStoredMedia(withheldKept, article.content, (src, tag) =>
+            siteMediumKeys(tag, src).some((key) => gone.has(key))
           );
       }
       // What was put back skipped the input sanitizer, so the whole body goes through it again.

@@ -166,6 +166,7 @@ describe('removeBodyMedia', () => {
       'a kept uuid before a dot segment only decoding shows',
       `https://${HOST}/h/${KEPT}/%252e%252e/${HELD}/w`,
     ],
+    ['a kept uuid before a malformed escape', `https://${HOST}/h/${KEPT}/%zz/%252e%252e/${HELD}/w`],
     [
       'a kept uuid before a backslash only decoding shows',
       `https://${HOST}/h/${KEPT}/..%255C${HELD}/w`,
