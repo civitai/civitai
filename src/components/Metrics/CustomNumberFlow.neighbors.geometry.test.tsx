@@ -85,7 +85,10 @@ async function windowBands(shiftPx: number, gap?: string) {
   for (const n of DIGITS) {
     const row = document.querySelector(`[data-testid="row${n}"]`)!;
     const digit = row.querySelector<HTMLElement>('[data-testid="cnf-digit"]')!;
-    if (gap) digit.parentElement!.style.setProperty('--cnf-gap', gap);
+    if (gap) {
+      digit.parentElement!.style.setProperty('--cnf-gap', gap);
+      digit.parentElement!.style.setProperty('--cnf-bleed', '0px');
+    }
     (digit.firstElementChild as HTMLElement).style.translate = `0 ${shiftPx}px`;
     await nextLayout();
     out[n] = bands(await inkRows(row, digit.getBoundingClientRect()));
@@ -102,7 +105,7 @@ describe('CustomNumberFlow digit window', () => {
     }
   });
 
-  // Control: with the rows touching, the same shift shows a neighbour, so the cases above test it.
+  // Control: with the rows touching (no gap, no bleed), the same shift shows a neighbour, so the cases above test it.
   test('shows a neighbour with the stack 3px off when the rows touch', async () => {
     const perDigit = await windowBands(-3, '0px');
 
