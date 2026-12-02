@@ -199,16 +199,17 @@ export function keepWithheldMedia(
   if (!storedHtml || !keys.length) return html;
   const saved = mediaSlices(html);
   const gone = keys.filter((key) => !saved.some((medium) => namesBodyMedia(medium.src, [key])));
-  return appendStoredMedia(html, storedHtml, gone);
+  if (!gone.length) return html;
+  return appendStoredMedia(html, storedHtml, (src) => namesBodyMedia(src, gone));
 }
 
-/** The saved body with each stored medium that names one of `keys` put back at the end. */
+/** The saved body with each stored medium whose source `put` picks put back at the end. */
 export function appendStoredMedia(
   html: string,
   storedHtml: string | null | undefined,
-  keys: readonly string[]
+  put: (src: string) => boolean
 ) {
-  if (!storedHtml || !keys.length) return html;
-  const missing = mediaSlices(storedHtml).filter((medium) => namesBodyMedia(medium.src, keys));
+  if (!storedHtml) return html;
+  const missing = mediaSlices(storedHtml).filter((medium) => put(medium.src));
   return html + missing.map((medium) => storedHtml.slice(medium.start, medium.end)).join('');
 }

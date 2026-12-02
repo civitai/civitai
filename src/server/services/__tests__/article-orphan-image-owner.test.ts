@@ -719,6 +719,26 @@ describe('a save that leaves out a stored site image', () => {
     expect(savedContent()).toContain(img(LINKED.url));
   });
 
+  it("🔴 puts back a linked one the moderator's body names only in a site image that serves another", async () => {
+    await saveAs(
+      MODERATOR,
+      true,
+      `<p>edited</p><img src="https://image.civitai.com/h/not-an-id/x.jpeg?ref=${LINKED.url}" />`
+    );
+    expect(savedContent()).toContain(img(LINKED.url));
+  });
+
+  it("🔴 puts back only the stored site image, not another host's image naming it", async () => {
+    const external = `<img src="https://example.com/${UNLINKED}.png" />`;
+    dbMock.dbWrite.article.findUnique.mockResolvedValue({
+      ...storedArticle,
+      content: stored + external,
+    } as never);
+    await saveAs(MODERATOR, true, `<p>edited</p>${img(LINKED.url)}`);
+    expect(savedContent()).toContain(img(UNLINKED));
+    expect(savedContent()).not.toContain('example.com');
+  });
+
   it("drops what the owner's own save leaves out (control)", async () => {
     await saveAs(AUTHOR, false, '<p>edited</p>');
     expect(savedContent()).toContain('<p>edited</p>');

@@ -43,6 +43,7 @@ import {
   isServableBodyImage,
   readerArticleBody,
   removeBodyMedia,
+  siteImageUuids,
   siteMediaKeys,
 } from '~/server/utils/article-body-media';
 import { eventEngine } from '~/server/events';
@@ -1275,9 +1276,12 @@ export const upsertArticle = async ({
       // their read), so their save keeps every stored site medium it does not serve itself.
       let kept = withheldKept;
       if (article?.content && article.userId !== userId) {
-        const served = siteMediaKeys(withheldKept);
-        const gone = [...siteMediaKeys(article.content)].filter((key) => !served.has(key));
-        kept = appendStoredMedia(withheldKept, article.content, gone);
+        const served = siteMediaKeys(withheldKept, { servedOnly: true });
+        const gone = new Set([...siteMediaKeys(article.content)].filter((key) => !served.has(key)));
+        if (gone.size)
+          kept = appendStoredMedia(withheldKept, article.content, (src) =>
+            siteImageUuids(src).some((key) => gone.has(key))
+          );
       }
       // What was put back skipped the input sanitizer, so the whole body goes through it again.
       data.content = kept === sent ? sent : sanitizeHtml(kept, { allowBlurbs: true });

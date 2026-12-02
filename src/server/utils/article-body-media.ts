@@ -198,7 +198,9 @@ function pathForms(url: URL) {
   return forms;
 }
 
-const ENCODED_SLASH = /%2f/i;
+/** A separator a decoding hop could read: an encoded slash, or a backslash in any form. */
+const SEPARATOR_HIDDEN = /%2f|%5c|\\/i;
+const DOT_SEGMENT = /(^|\/)\.{1,2}(\/|$)/;
 /** The second segment of an absolute path, as the request names it: empty segments count. */
 const secondSegment = (path: string) => {
   const [, first, second] = path.split('/');
@@ -207,11 +209,12 @@ const secondSegment = (path: string) => {
 
 /**
  * The uuid the CDN serves for `url` (`/<account>/<uuid>/...`), lower-cased: only when its path reads
- * the same raw and decoded and holds no encoded slash at any depth, so no decoding can name another.
+ * the same raw and decoded, and no form of it hides a separator or gains a dot segment by decoding,
+ * so no decoding hop can name another.
  */
 function servedUuid(url: URL) {
   const forms = pathForms(url);
-  if (forms.some((form) => ENCODED_SLASH.test(form))) return undefined;
+  if (forms.some((form) => SEPARATOR_HIDDEN.test(form) || DOT_SEGMENT.test(form))) return undefined;
   const raw = secondSegment(forms[0]);
   if (!raw || !isUUID(raw) || secondSegment(forms[forms.length - 1]) !== raw) return undefined;
   return raw.toLowerCase();
@@ -223,18 +226,31 @@ function servedUuid(url: URL) {
  * is plain, otherwise every uuid the source names, read as `keysIn` reads a key, however the url
  * spells it. None for another host.
  */
-function siteImageUuids(src: string) {
+export function siteImageUuids(src: string) {
+  const url = siteImageUrl(src);
+  if (!url) return [];
+  const served = servedUuid(url);
+  return served ? [served] : uuidKeysIn(src);
+}
+
+/** The uuid a site image source plainly serves (`servedUuid`), if any. */
+function siteImageServedUuids(src: string) {
+  const url = siteImageUrl(src);
+  const served = url && servedUuid(url);
+  return served ? [served] : [];
+}
+
+/** `src` resolved as the browser resolves it, when that is on a site image host. */
+function siteImageUrl(src: string) {
   let url: URL;
   try {
     url = new URL(src, 'https://civitai.com');
   } catch {
-    return [];
+    return undefined;
   }
   // A host with a trailing dot names the same host.
   url.hostname = url.hostname.replace(/\.+$/, '');
-  if (!isSiteImageHost(url)) return [];
-  const served = servedUuid(url);
-  return served ? [served] : uuidKeysIn(src);
+  return isSiteImageHost(url) ? url : undefined;
 }
 
 /** `keepSiteMedia` as `removeBodyMedia` matches it: each url, and the uuids it names, lower-cased. */
@@ -242,8 +258,11 @@ function siteKeepSet(keepSiteMedia: ReadonlySet<string>) {
   return new Set([...keepSiteMedia].flatMap((url) => [url.toLowerCase(), ...uuidKeysIn(url)]));
 }
 
-/** The uuids, lower-cased, of the site media in `html`, read as `removeBodyMedia` reads them. */
-export function siteMediaKeys(html: string) {
+/**
+ * The uuids, lower-cased, of the site media in `html`, read as `removeBodyMedia` reads them; given
+ * `servedOnly`, only the uuid each one plainly serves (`servedUuid`).
+ */
+export function siteMediaKeys(html: string, { servedOnly = false } = {}) {
   const keys = new Set<string>();
   if (!/<(img|edge-media)\b/i.test(html)) return keys;
   // Walks the body as `removeBodyMedia` parses it; the output is discarded.
@@ -254,7 +273,9 @@ export function siteMediaKeys(html: string) {
     exclusiveFilter: (frame) => {
       const named =
         frame.tag === 'img'
-          ? siteImageUuids(frame.attribs.src ?? '')
+          ? servedOnly
+            ? siteImageServedUuids(frame.attribs.src ?? '')
+            : siteImageUuids(frame.attribs.src ?? '')
           : frame.tag === 'edge-media'
           ? [extractCloudflareUuid(frame.attribs.url ?? '')?.toLowerCase() ?? '']
           : [];

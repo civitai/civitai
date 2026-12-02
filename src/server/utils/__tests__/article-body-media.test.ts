@@ -162,7 +162,14 @@ describe('removeBodyMedia', () => {
       'a kept uuid hiding a double-encoded path',
       `https://${HOST}/h/${KEPT}%252F..%252F..%252Fh%252F${HELD}/w`,
     ],
-    ['a kept uuid that decodes to another', `https://${HOST}/h/${KEPT.slice(0, -1)}%32/w`],
+    [
+      'a kept uuid before a dot segment only decoding shows',
+      `https://${HOST}/h/${KEPT}/%252e%252e/${HELD}/w`,
+    ],
+    [
+      'a kept uuid before a backslash only decoding shows',
+      `https://${HOST}/h/${KEPT}/..%255C${HELD}/w`,
+    ],
     ['a kept uuid after an empty segment', `https://${HOST}//${HELD}/${KEPT}/w`],
   ])('🔴 given keepSiteMedia, drops a site image spelled %s', (_, src) => {
     expect(
