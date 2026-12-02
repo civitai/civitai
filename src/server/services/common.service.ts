@@ -347,8 +347,8 @@ type VersionAvailabilityRow = Omit<AvailabilityVersionChange, 'from' | 'to'> & {
 };
 
 /**
- * Sets the availability of each entity. On a Model, the Model trigger carries a real change on to its
- * versions; the versions it moved are returned so the moderator sees what the change lifted or hid.
+ * On a Model, the Model trigger carries a real change of availability on to its versions; returns
+ * the versions it moved.
  */
 export const entityAvailabilityUpdate = async ({
   entityType,
