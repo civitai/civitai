@@ -1,6 +1,8 @@
 // The harness loads no Mantine CSS, and without it `lineClamp` truncates nothing.
 import '@mantine/core/styles.layer.css';
+import { MantineProvider } from '@mantine/core';
 import { useState } from 'react';
+import { renderToString } from 'react-dom/server';
 import { describe, expect, test } from 'vitest';
 import { page } from 'vitest/browser';
 import { renderWithProviders } from '../../../test/component-setup';
@@ -158,6 +160,17 @@ describe('LineClamp', () => {
       expect(await settled()).toBe(false);
       expect(stickerEdgesShow()).toEqual([true, true]);
     });
+  });
+
+  test('server-rendered text arrives clamped, before any measure', () => {
+    for (const variant of ['inline', 'block'] as const) {
+      const html = renderToString(
+        <MantineProvider>
+          <LineClamp variant={variant}>{LONG}</LineClamp>
+        </MantineProvider>
+      );
+      expect(html).toContain('data-line-clamp');
+    }
   });
 
   test('the block variant offers Show more once its text grows', async () => {

@@ -52,7 +52,8 @@ function useClamped<T extends HTMLElement>(
   showMore: boolean,
   lineClamp: number
 ) {
-  const [clamped, setClamped] = useState(false);
+  // Unknown until the first measure. The server and the first paint keep the clamp style, so long text never shows in full.
+  const [clamped, setClamped] = useState<boolean>();
   // Expanded text is never taller than its box, so measuring then would hide "Show less".
   const measure = (element: HTMLElement | null) => {
     if (!element || showMore) return;
@@ -66,18 +67,18 @@ function useClamped<T extends HTMLElement>(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [children, lineClamp]);
 
-  return { ref, clamped };
+  return { ref, clamped: clamped === true, clampStyle: clamped !== false };
 }
 
 const LineClampInline = forwardRef<HTMLDivElement, LineClampProps>(
   ({ children, lineClamp = 3, className, id, variant, ...props }, ref) => {
     const [showMore, setShowMore] = useState(false);
     const backgroundColorRef = useRef<string | null>(null);
-    const { ref: resizeObserverRef, clamped } = useClamped<HTMLDivElement>(
-      children,
-      showMore,
-      lineClamp
-    );
+    const {
+      ref: resizeObserverRef,
+      clamped,
+      clampStyle,
+    } = useClamped<HTMLDivElement>(children, showMore, lineClamp);
 
     const mergedRef = useMergedRef(resizeObserverRef, ref);
 
@@ -100,7 +101,7 @@ const LineClampInline = forwardRef<HTMLDivElement, LineClampProps>(
         id={id}
         ref={mergedRef}
         component="div"
-        lineClamp={clamped && !showMore ? lineClamp : undefined}
+        lineClamp={clampStyle && !showMore ? lineClamp : undefined}
         {...props}
         className={clsx('relative break-words', className)}
       >
@@ -144,14 +145,14 @@ export function LineClampBlock({
   ...props
 }: Omit<LineClampProps, 'variant'>) {
   const [showMore, setShowMore] = useState(false);
-  const { ref, clamped } = useClamped<HTMLDivElement>(children, showMore, lineClamp);
+  const { ref, clamped, clampStyle } = useClamped<HTMLDivElement>(children, showMore, lineClamp);
 
   return (
     <>
       <Text
         component="div"
         ref={ref}
-        lineClamp={clamped && !showMore ? lineClamp : undefined}
+        lineClamp={clampStyle && !showMore ? lineClamp : undefined}
         {...props}
       >
         {children}
