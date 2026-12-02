@@ -1,0 +1,456 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { Workflow } from '@civitai/orchestration-client';
+import type { RecipeRunsCall, RecipeRunsResult } from '~/server/services/blocks/recipe-runs.client';
+import type { RecipeRunsReader } from '~/server/services/blocks/recipe-runs.read';
+import {
+  mirrorFinalAttempt,
+  pipeAuthorizationsFromEnv,
+  runKeyFor,
+  runRecipeRunnerLoop,
+  verdictFromOutput,
+  type RecipeRunnerLoopDeps,
+  type SubmitResult,
+} from '~/server/services/blocks/recipe-runner-loop.service';
+import { runnerRequestSchema } from '~/server/services/blocks/runner-mint-handler';
+import { standingRunId } from '~/server/services/blocks/runner-mint.service';
+
+vi.mock('~/env/server', () => ({ env: { LOGGING: [] } }));
+
+const P = 'urn:data.civitai.com:recipe-runs/pipes/';
+const R = 'urn:data.civitai.com:recipe-runs/reports/';
+const RUN = 'urn:data.civitai.com:recipe-runs/runs/';
+const recipe = { urn: 'urn:air:recipe:spam', digest: 'sha256:abcdef12' };
+const pipe = (over: Record<string, unknown> = {}) => ({
+  reportType: 'Spam',
+  recipe,
+  mode: 'shadow',
+  owner: `h1:${'0'.repeat(64)}`,
+  enabled: true,
+  ...over,
+});
+const report = (reason = 'Spam') => ({ subject: 'urn:civitai:comment/1', reason, at: 't' });
+const run = (pipeSlug: string, reportKey: string, status = 'requested', over = {}) => ({
+  pipe: `${P}${pipeSlug}`,
+  report: `${R}${reportKey}`,
+  recipe,
+  status,
+  at: 't',
+  ...over,
+});
+
+type Store = Record<string, Record<string, unknown>>;
+type FakeOpts = {
+  /** The runs index fails. */
+  incompleteRunIndex?: boolean;
+  /** Run bodies come back short. */
+  incompleteRunBodies?: boolean;
+  /** What the runs index lists for a status, when it lags the bodies. */
+  statusIndex?: Record<string, string[]>;
+};
+
+/** An in-memory recipe-runs app: indexes derived from the records unless overridden, bodies by URN. */
+function fakeReader(store: Store, opts: FakeOpts = {}): RecipeRunsReader {
+  return {
+    async listIndex(index, { filter, dir, cap }) {
+      if (index === 'runs' && opts.incompleteRunIndex) return { urns: [], complete: false };
+      const status = filter?.status;
+      if (index === 'runs' && status && opts.statusIndex?.[status])
+        return { urns: opts.statusIndex[status], complete: true };
+      const prefix = index === 'runs' ? RUN : R;
+      let urns = Object.keys(store).filter((u) => u.startsWith(prefix));
+      for (const [k, v] of Object.entries(filter ?? {}))
+        urns = urns.filter((u) => store[u][k] === v);
+      if (dir === 'desc') urns.reverse();
+      return { urns: urns.slice(0, cap), complete: urns.length <= cap };
+    },
+    async getRecords(schema, urns) {
+      const records = new Map(urns.filter((u) => store[u]).map((u) => [u, store[u]]));
+      if (schema.includes('recipe-run@') && opts.incompleteRunBodies)
+        return { records: new Map(), complete: false };
+      return { records, complete: records.size === urns.length };
+    },
+  };
+}
+
+const written: RecipeRunsResult = { kind: 'written', urn: 'urn:x', record: {} };
+
+function deps(store: Store, over: Partial<RecipeRunnerLoopDeps> = {}, opts: FakeOpts = {}) {
+  const calls: RecipeRunsCall[] = [];
+  const order: string[] = [];
+  const answer = over.call;
+  const d: RecipeRunnerLoopDeps = {
+    reader: fakeReader(store, opts),
+    pipeAuthorizations: { spam: 'auth_1' },
+    authorizationUser: async () => 990000001,
+    resolveRecipeWorkflow: async () => ({ body: { kind: 'customComfy' }, amount: 25 }),
+    runnerAccessToken: async () => 'access',
+    mint: vi.fn(async () => {
+      order.push('mint');
+      return { token: 'block-token', runId: 'run_ledger' };
+    }),
+    submit: vi.fn(async (): Promise<SubmitResult> => {
+      order.push('submit');
+      return { kind: 'attempt', state: 'submitted', workflowId: 'wf-1' };
+    }),
+    linkAttempt: vi.fn(async () => {
+      order.push('link');
+    }),
+    ...over,
+    call: vi.fn(async (c: RecipeRunsCall): Promise<RecipeRunsResult> => {
+      calls.push(c);
+      order.push(c.fn === 'run-update' ? `run-update:${c.input.status}` : c.fn);
+      return answer ? answer(c) : written;
+    }),
+  };
+  return { d, calls, order };
+}
+
+describe('runRecipeRunnerLoop: requesting runs', () => {
+  it('requests a run for each new report of the pipe, keyed by pipe slug and report key', async () => {
+    const store: Store = {
+      [`${P}spam`]: pipe(),
+      [`${R}r1`]: report(),
+      [`${R}r2`]: report(),
+      [`${RUN}x`]: run('spam', 'r1', 'settled'),
+    };
+    const { d, calls } = deps(store);
+    expect(await runRecipeRunnerLoop(d)).toEqual({
+      pipes: 1,
+      requested: 1,
+      submitted: 0,
+      skipped: 0,
+    });
+    expect(calls).toEqual([
+      {
+        fn: 'run-request',
+        input: {
+          ref: 'spam:r2',
+          pipe: `${P}spam`,
+          report: `${R}r2`,
+          callerUid: 990000001,
+          ownerUid: 990000001,
+        },
+      },
+    ]);
+  });
+
+  it('reaches a matching report behind more than a tick of reports of another reason', async () => {
+    const store: Store = { [`${P}spam`]: pipe(), [`${R}old`]: report() };
+    for (let i = 0; i < 12; i++) store[`${R}other${i}`] = report('Harassment');
+    const { d, calls } = deps(store);
+    await runRecipeRunnerLoop(d);
+    expect(calls.map((c) => (c.fn === 'run-request' ? c.input.report : c.fn))).toEqual([`${R}old`]);
+  });
+
+  it.each([
+    ['the runs index fails', { incompleteRunIndex: true }],
+    ['the run bodies come back short', { incompleteRunBodies: true }],
+  ])('requests nothing when %s', async (_name, opts) => {
+    const store: Store = { [`${P}spam`]: pipe(), [`${R}r1`]: report() };
+    const { d, calls } = deps(store, {}, opts);
+    await runRecipeRunnerLoop(d);
+    expect(calls).toEqual([]);
+  });
+
+  it('stops requesting for a pipe the platform says is disabled', async () => {
+    const store: Store = { [`${P}spam`]: pipe(), [`${R}r1`]: report(), [`${R}r2`]: report() };
+    const { d, calls } = deps(store, {
+      call: async () => ({ kind: 'conflict', status: 409, code: 'pipe_disabled' }),
+    });
+    expect((await runRecipeRunnerLoop(d)).requested).toBe(0);
+    expect(calls).toHaveLength(1);
+  });
+
+  it('goes on to the next report after a ref_taken conflict', async () => {
+    const store: Store = { [`${P}spam`]: pipe(), [`${R}r1`]: report(), [`${R}r2`]: report() };
+    const { d, calls } = deps(store, {
+      call: async (c) =>
+        c.fn === 'run-request' && c.input.report === `${R}r2`
+          ? { kind: 'conflict', status: 409, code: 'ref_taken' }
+          : written,
+    });
+    expect((await runRecipeRunnerLoop(d)).requested).toBe(1);
+    expect(calls).toHaveLength(2);
+  });
+});
+
+// Shadow only (the Moderation Lead's condition for recipe runs; design: portable-data
+// platform-wire § 7, pipe.mode). Whatever the env map lists, a pipe that is not enabled and in shadow
+// mode, or that cannot be run as configured, gets no run requested and none submitted.
+describe('runRecipeRunnerLoop: only served shadow pipes', () => {
+  it.each([
+    ['a live pipe', pipe({ mode: 'live' }), {}],
+    ['a disabled pipe', pipe({ enabled: false }), {}],
+    ['a pipe whose recipe is not pinned', pipe({ recipe: { ...recipe, digest: 'latest' } }), {}],
+    ['a pipe whose authorization is not usable', pipe(), { authorizationUser: async () => null }],
+  ])('neither requests nor submits for %s', async (_name, pipeRecord, over) => {
+    const store: Store = {
+      [`${P}spam`]: pipeRecord,
+      [`${R}r1`]: report(),
+      [`${RUN}a`]: run('spam', 'r0'),
+    };
+    const { d, calls } = deps(store, over);
+    expect((await runRecipeRunnerLoop(d)).pipes).toBe(0);
+    expect(calls).toEqual([]);
+    expect(d.mint).not.toHaveBeenCalled();
+    expect(d.submit).not.toHaveBeenCalled();
+  });
+
+  it('leaves alone a requested run of a pipe the env map does not list', async () => {
+    const store: Store = { [`${P}spam`]: pipe(), [`${RUN}a`]: run('other', 'r0') };
+    const { d } = deps(store);
+    expect((await runRecipeRunnerLoop(d)).skipped).toBe(1);
+    expect(d.mint).not.toHaveBeenCalled();
+  });
+
+  it('submits nothing for a run naming a recipe other than the one its pipe pins', async () => {
+    const store: Store = {
+      [`${P}spam`]: pipe(),
+      [`${R}r0`]: report(),
+      [`${RUN}a`]: run('spam', 'r0', 'requested', {
+        recipe: { ...recipe, digest: 'sha256:other99' },
+      }),
+    };
+    const { d } = deps(store);
+    await runRecipeRunnerLoop(d);
+    expect(d.mint).not.toHaveBeenCalled();
+  });
+});
+
+describe('runRecipeRunnerLoop: submitting a requested run', () => {
+  const store = (): Store => ({
+    [`${P}spam`]: pipe(),
+    [`${R}r0`]: report(),
+    [`${RUN}a`]: run('spam', 'r0'),
+  });
+
+  it('mints, claims the run, submits, links the attempt and mirrors its state, in that order', async () => {
+    const { d, calls, order } = deps(store());
+    expect((await runRecipeRunnerLoop(d)).submitted).toBe(1);
+    expect(order).toEqual([
+      'mint',
+      'run-update:submitting',
+      'submit',
+      'link',
+      'run-update:submitted',
+    ]);
+    expect(d.mint).toHaveBeenCalledWith('access', {
+      authorizationId: 'auth_1',
+      runKey: runKeyFor(`${RUN}a`),
+      amount: 25,
+    });
+    expect(d.linkAttempt).toHaveBeenCalledWith('run_ledger', `${RUN}a`);
+    expect(calls.at(-1)).toEqual({
+      fn: 'run-update',
+      input: { run: `${RUN}a`, status: 'submitted', workflowId: 'wf-1' },
+    });
+  });
+
+  it.each([
+    ['no workflow for the recipe', { resolveRecipeWorkflow: async () => null }],
+    ['no runner access token', { runnerAccessToken: async () => null }],
+    ['a refused mint', { mint: vi.fn(async () => null) }],
+  ])('touches nothing with %s, so the run stays requested', async (_name, over) => {
+    const { d, calls } = deps(store(), over);
+    await runRecipeRunnerLoop(d);
+    expect(calls).toEqual([]);
+    expect(d.submit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['another writer moved it', { kind: 'conflict', status: 409, code: 'run_final' }],
+    ['another tick already claimed it', { kind: 'unchanged', urn: 'u', record: {} }],
+  ] as [string, RecipeRunsResult][])('never submits a run when %s', async (_name, reply) => {
+    const { d } = deps(store(), { call: async (c) => (c.fn === 'run-update' ? reply : written) });
+    await runRecipeRunnerLoop(d);
+    expect(d.submit).not.toHaveBeenCalled();
+  });
+
+  it('submits nothing for a run the index still lists as requested but whose body moved on', async () => {
+    const s = store();
+    s[`${RUN}a`] = run('spam', 'r0', 'submitting');
+    const { d } = deps(s, {}, { statusIndex: { requested: [`${RUN}a`] } });
+    await runRecipeRunnerLoop(d);
+    expect(d.mint).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ kind: 'ambiguous' } as SubmitResult, { run: `${RUN}a`, status: 'unknown' }, true],
+    [
+      { kind: 'refused', status: 403 } as SubmitResult,
+      { run: `${RUN}a`, status: 'failed', error: 'submit_refused_403' },
+      false,
+    ],
+    [
+      { kind: 'attempt', state: 'refunded', workflowId: null } as SubmitResult,
+      { run: `${RUN}a`, status: 'refunded' },
+      true,
+    ],
+  ])(
+    'mirrors a %o submit as %o, linking the attempt only if one may exist',
+    async (result, input, linked) => {
+      const { d, calls } = deps(store(), { submit: async () => result });
+      await runRecipeRunnerLoop(d);
+      expect(calls.at(-1)).toEqual({ fn: 'run-update', input });
+      if (linked) expect(d.linkAttempt).toHaveBeenCalledWith('run_ledger', `${RUN}a`);
+      else expect(d.linkAttempt).not.toHaveBeenCalled();
+    }
+  );
+
+  it('still mirrors the submit when the link write fails', async () => {
+    const { d, order } = deps(store(), {
+      linkAttempt: async () => {
+        throw new Error('column "pd_run_urn" does not exist');
+      },
+    });
+    await runRecipeRunnerLoop(d);
+    expect(order.at(-1)).toBe('run-update:submitted');
+  });
+
+  it('links an in-flight run left unlinked, with the ledger run id the mint derives', async () => {
+    const s: Store = { [`${P}spam`]: pipe(), [`${RUN}u`]: run('spam', 'r0', 'unknown') };
+    const { d } = deps(s);
+    await runRecipeRunnerLoop(d);
+    expect(d.linkAttempt).toHaveBeenCalledWith(
+      standingRunId('auth_1', runKeyFor(`${RUN}u`)),
+      `${RUN}u`
+    );
+  });
+});
+
+describe('runKeyFor', () => {
+  it('gives one recipe-run one key, which the runner mint accepts', () => {
+    const urn = `${RUN}h1_abc.def@2`;
+    expect(runKeyFor(urn)).toBe(runKeyFor(urn));
+    expect(runKeyFor(urn)).not.toBe(runKeyFor(`${urn}x`));
+    const parsed = runnerRequestSchema.safeParse({
+      runner: { authorizationId: 'auth_1', runKey: runKeyFor(urn), amount: 1 },
+    });
+    expect(parsed.success).toBe(true);
+    // The URN itself is what the mint would refuse.
+    expect(
+      runnerRequestSchema.safeParse({ runner: { authorizationId: 'a', runKey: urn, amount: 1 } })
+        .success
+    ).toBe(false);
+  });
+});
+
+describe('pipeAuthorizationsFromEnv', () => {
+  it('reads a JSON object of slug to authorization id', () => {
+    expect(pipeAuthorizationsFromEnv('{"spam":"auth_1"}')).toEqual({ spam: 'auth_1' });
+  });
+  it.each([['not json'], ['null'], ['["spam"]'], ['{"Spam":"auth_1"}']])(
+    'serves no pipe for %s, rather than failing',
+    (raw) => {
+      expect(pipeAuthorizationsFromEnv(raw)).toEqual({});
+    }
+  );
+});
+
+describe('verdictFromOutput', () => {
+  const good = { outcome: 'hidden', priority: 'high', evidence: ['link.shortener', 'dup'] };
+
+  it('reads a verdict and drops everything else in the output', () => {
+    expect(verdictFromOutput({ ...good, reason: 'free text', score: 0.9 })).toEqual({
+      ...good,
+      severeClass: false,
+    });
+  });
+
+  it.each([
+    ['free text evidence', { ...good, evidence: ['Looks like spam'] }],
+    ['more than 16 codes', { ...good, evidence: Array.from({ length: 17 }, (_, i) => `c${i}`) }],
+    ['an unknown outcome', { ...good, outcome: 'banned' }],
+    ['an unknown priority', { ...good, priority: 'urgent' }],
+    ['a non-boolean severeClass', { ...good, severeClass: 'yes' }],
+    ['no output', undefined],
+  ])('refuses %s', (_name, output) => {
+    expect(verdictFromOutput(output)).toBeNull();
+  });
+});
+
+describe('mirrorFinalAttempt', () => {
+  const urn = `${RUN}a`;
+  const verdict = { outcome: 'visible', priority: 'low' };
+  const workflow = (output: unknown) =>
+    ({
+      id: 'wf-1',
+      startedAt: '2026-12-02T10:00:00.000Z',
+      completedAt: '2026-12-02T10:00:02.500Z',
+      steps: [{ output }],
+    } as unknown as Workflow);
+  const setup = (
+    attempt: { urn: string | null; charged: number | null } | null,
+    opts: { on?: boolean; shadow?: boolean; reply?: (c: RecipeRunsCall) => RecipeRunsResult } = {}
+  ) => {
+    const calls: RecipeRunsCall[] = [];
+    const deps = {
+      readAttempt: async () => attempt,
+      call: async (c: RecipeRunsCall): Promise<RecipeRunsResult> => {
+        calls.push(c);
+        return opts.reply ? opts.reply(c) : written;
+      },
+      on: async () => opts.on ?? true,
+      stillShadow: async () => opts.shadow ?? true,
+    };
+    return { calls, deps };
+  };
+
+  it('mirrors a settled attempt, then posts its verdict', async () => {
+    const { calls, deps } = setup({ urn, charged: 12 });
+    await mirrorFinalAttempt('att', 'settled', workflow(verdict), deps);
+    expect(calls).toEqual([
+      {
+        fn: 'run-update',
+        input: { run: urn, status: 'settled', workflowId: 'wf-1', buzz: 12, durationMs: 2500 },
+      },
+      {
+        fn: 'verdict-post',
+        input: { run: urn, outcome: 'visible', priority: 'low', evidence: [], severeClass: false },
+      },
+    ]);
+  });
+
+  it.each(['failed', 'refunded'] as const)(
+    'posts no verdict for a %s attempt, even with a verdict in its output',
+    async (state) => {
+      const { calls, deps } = setup({ urn, charged: 3 });
+      await mirrorFinalAttempt('att', state, workflow(verdict), deps);
+      expect(calls.map((c) => c.fn)).toEqual(['run-update']);
+    }
+  );
+
+  it.each([
+    ['the output is not a verdict', workflow({ text: 'spam' }), {}],
+    ['the pipe is no longer served in shadow', workflow(verdict), { shadow: false }],
+    [
+      'the platform holds another final state',
+      workflow(verdict),
+      { reply: () => ({ kind: 'conflict', status: 409, code: 'run_final' } as RecipeRunsResult) },
+    ],
+  ])('posts no verdict when %s', async (_name, wf, opts) => {
+    const { calls, deps } = setup({ urn, charged: 3 }, opts);
+    await mirrorFinalAttempt('att', 'settled', wf, deps);
+    expect(calls.map((c) => c.fn)).toEqual(['run-update']);
+  });
+
+  it.each([
+    ['the flag is off', { urn, charged: 1 }, { on: false }],
+    ['the attempt has no recipe-run', { urn: null, charged: 1 }, {}],
+  ])('writes nothing when %s', async (_name, attempt, opts) => {
+    const { calls, deps } = setup(attempt, opts);
+    await mirrorFinalAttempt('att', 'settled', workflow(verdict), deps);
+    expect(calls).toEqual([]);
+  });
+
+  it('never throws, so a failed mirror cannot fail the settle', async () => {
+    await expect(
+      mirrorFinalAttempt('att', 'settled', workflow(null), {
+        readAttempt: async () => {
+          throw new Error('column "pd_run_urn" does not exist');
+        },
+        on: async () => true,
+      })
+    ).resolves.toBeUndefined();
+  });
+});

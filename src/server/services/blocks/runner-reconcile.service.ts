@@ -48,6 +48,8 @@ export interface RunnerReconcileDeps {
   /** The `block_workflows` read model. */
   markWorkflowStatus(workflowId: string, status: string): Promise<unknown>;
   reverseAuthorFee(workflowId: string, terminalStatus: string): Promise<unknown>;
+  /** Mirrors a final attempt to the recipe-run it serves, if any. Never throws. */
+  mirrorFinal?(attemptId: string, state: RunnerAttemptState, workflow: Workflow): Promise<void>;
 }
 
 const liveDeps: RunnerReconcileDeps = {
@@ -72,6 +74,12 @@ const liveDeps: RunnerReconcileDeps = {
       '~/server/services/blocks/author-fee-charge.service'
     );
     return reverseBlockAuthorFee({ workflowId, terminalStatus });
+  },
+  mirrorFinal: async (attemptId, state, workflow) => {
+    const { mirrorFinalAttempt } = await import(
+      '~/server/services/blocks/recipe-runner-loop.service'
+    );
+    return mirrorFinalAttempt(attemptId, state, workflow);
   },
 };
 
@@ -185,6 +193,7 @@ async function reconcileAttempt(
     type: 'info',
     payload: { attemptId: row.attemptId, runId: row.runId, state: to, charged: actual },
   });
+  await deps.mirrorFinal?.(row.attemptId, to, workflow);
   return 'settled';
 }
 

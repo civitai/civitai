@@ -1218,10 +1218,17 @@ export const serverSchema = z
     FEATURE_PAGES_CLIENT_ID: z.string().optional(),
     FEATURE_PAGES_CLIENT_SECRET: z.string().optional(),
     // The recipe runner's writes to data.civitai.com's recipe-runs app (runs, verdicts): the internal
-    // route's URL and the runner's own service client. Unset: the runner makes no data calls.
+    // route's URL and the runner's own service client, whose token the hub at AUTH_JWT_ISSUER mints.
+    // Any of the four unset: the runner makes no data calls.
     RECIPE_RUNS_URL: z.url().optional(),
     RECIPE_RUNNER_DATA_CLIENT_ID: z.string().optional(),
     RECIPE_RUNNER_DATA_CLIENT_SECRET: z.string().optional(),
+    // The recipe runner loop's reads: the recipe-runs index and the registry relay. Unset: no reads.
+    RECIPE_RUNS_INDEX_URL: z.url().optional(),
+    RECIPE_RUNS_REGISTRY_URL: z.url().optional(),
+    // V0 only, until pipes carry a mappable owner: pipe slug -> standing run authorization id, JSON.
+    // Parsed by the loop (pipeAuthorizationsFromEnv), so a bad value cannot fail the site's boot.
+    RECIPE_RUNNER_PIPE_AUTHORIZATIONS: z.string().optional(),
 
     FLIPT_URL: z.string(),
     FLIPT_FETCHER_SECRET: z.string(),
