@@ -72,7 +72,7 @@ describe('a remix keeps the other families settings', () => {
     );
     store.set({ ecosystem: 'OpenAI' });
 
-    // On a revert this reports 2880272 (OpenAI default) and high.
+    // On a revert this reports the OpenAI default (2.5 Flare) and high.
     expect(read(store).model).toBe(openaiVersionIds['v2.5-sunburst']);
     expect(read(store).quality).toBe('medium');
   });

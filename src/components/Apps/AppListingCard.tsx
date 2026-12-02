@@ -366,7 +366,7 @@ export function AppListingCard({
     card.coverUrl == null ? 'cover' : null,
   ].filter((v): v is string => v != null);
   const showOwnerIncomplete = isOwner && missingFloorAssets.length > 0;
-  const visibilityBadge = visibilityBadgeFor(card.restrictedAudience);
+  const visibilityBadge = visibilityBadgeFor(card.restrictedAudience, card.kind);
   // META LINE. The category's display label (never the stored key), linked to the store
   // filtered by it when the store can filter by that value — not in `preview`, where a link
   // would take the moderator away from the review (the detail rail's rule).

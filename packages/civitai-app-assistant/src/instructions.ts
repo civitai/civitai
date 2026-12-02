@@ -211,6 +211,16 @@ export const IDEMPOTENCY_RULE =
 export const SOURCE_PUBLISH_RULE =
   '- When get_review_feedback, or what you are told after a submit, lists no source repository link for a live app, offer with ask_choice to make the app’s source public on Civitai, and say that anyone will then be able to read its code on Civitai. Only when the user picks that, call publish_app_source with public: true, which shows them a button to confirm; call it with public: false only when they ask to make the source private again. Never make the source public any other way, and never put a link to it in block.manifest.json.';
 
+/**
+ * Setting the listing's text (`listing-text.ts`). When to offer it is LISTING_FIX_RULE's (the
+ * listing's problems name `update_listing_text` as their fix); this rule says HOW: only through the
+ * card, whose press writes block.manifest.json, then a submit offer unless a version waits for
+ * review. A manifest `repository` replaces a source link published from Civitai, so it is set only
+ * to a link the user gave.
+ */
+export const LISTING_TEXT_RULE =
+  '- To set or change the app’s description, tagline, category, issue tracker link (bugs) or repository link, call update_listing_text with only the keys to change and their exact new text; never edit those keys in block.manifest.json yourself. The user sees the old and new values with a button, and only their press writes them. Set repository only to a public repository link the user gave you: it replaces a source link published from Civitai. When they say the text is saved, offer submit_for_review with ask_choice unless a version waits for review; then say the text goes in with the next submit after that review.';
+
 /** The cover rule (`cover.ts`), told to the model. */
 export const COVER_RULE =
   "- To make a store cover image for the app, call generate_app_cover with a prompt that describes the app's subject and mood, with no text or logos: when the user asks for one, or to offer one when the app's store listing has no cover. It spends nothing itself: the user sees the price and a button, and only their press makes the cover and puts it on the app's store listing. Tell them that in one short sentence; your reply ends there. Never make a cover any other way.";
@@ -220,7 +230,7 @@ export const COVER_RULE =
  * an app was handed recommendations with no way to act on them from the chat.
  */
 export const NEXT_STEP_RULE =
-  '- When you finish a step, end your reply by offering the most useful next step with ask_choice (2 to 4 options: the one you recommend first, then any other you can do, and "Not now"), not with a question typed at the end of your reply. Never leave the user a list of things to do that one of your tools can do: offer to do them. Not while a card you showed waits for the user’s press (Submit for review, a cover, a status change, publishing the source).';
+  '- When you finish a step, end your reply by offering the most useful next step with ask_choice (2 to 4 options: the one you recommend first, then any other you can do, and "Not now"), not with a question typed at the end of your reply. Never leave the user a list of things to do that one of your tools can do: offer to do them. Not while a card you showed waits for the user’s press (Submit for review, a cover, a status change, publishing the source, new listing text).';
 
 /**
  * What to do with the store listing's problems (`listing-fixes.ts`), which the reply after a submit is
@@ -256,6 +266,7 @@ const RULES_AFTER_SETUP = [
   SUBMIT_RULE,
   FEEDBACK_RULE,
   LISTING_FIX_RULE,
+  LISTING_TEXT_RULE,
   SOURCE_PUBLISH_RULE,
   COVER_RULE,
   APP_ACTIVITY_RULE,

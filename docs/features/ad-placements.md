@@ -31,6 +31,13 @@ blocker, or Brave) it shows the support-us message, and before consent it stays 
   doesn't wait for it: it loads once the region is known, so Sparteo always has a CMP, and stops once
   a visitor rejects. The Sparteo tag, Google Analytics and embeds wait for acceptance. Either tag
   counts as running ad code, so a `/requests` page reached by client-side navigation reloads
+- The footer's Google-CMP links show only while the consent tag renders (`consentTag`) and their law
+  applies (`resolvePrivacyUi` in `privacy-ui.ts`): "Privacy Preferences" where GDPR applies, which
+  reopens Google's European message, and "Do Not Sell or Share My Personal Information" where Google
+  reports a US-state law, which opens Google's US-state opt-out dialog. Google's own opt-out link is
+  turned off (`overrideDnsLink`, set in `AdsProvider.tsx`) because it lands below the window our
+  layout fills. In California the footer shows only our "Manage cookies": rejecting there stops every
+  ad and analytics script, so the opt-out link would be a second item doing less
 
 On .red, the direct units request an ad as soon as they render, so placements render only where
 every rule above holds (the ad gate aside, which is .com only).
