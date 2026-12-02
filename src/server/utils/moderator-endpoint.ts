@@ -155,7 +155,7 @@ async function resolveExchangeActor(
     actor: {
       ...(user as SessionUser),
       isModerator: current.isModerator ?? false,
-      bannedAt: current.bannedAt,
+      bannedAt: current.bannedAt ?? undefined,
     },
     fullCredential: true,
     apiKeyId: null,

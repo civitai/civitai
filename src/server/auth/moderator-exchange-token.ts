@@ -104,7 +104,8 @@ export async function claimExchangeJti(jti: string): Promise<'claimed' | 'replay
         timer = setTimeout(() => reject(new Error('jti claim timed out')), JTI_CLAIM_TIMEOUT_MS);
       }),
     ]);
-    return reply === 'OK' ? 'claimed' : 'replay';
+    // SET NX answers null when the key was already there.
+    return reply !== null ? 'claimed' : 'replay';
   } catch {
     return 'unavailable';
   } finally {
