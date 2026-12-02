@@ -1133,8 +1133,9 @@ func run(log *slog.Logger) error {
 		AsPostsHydrateEmptyRetry: cfg.AsPostsFeedHydrateRetry,
 
 		// The fixed answers (each default off): a request-decided Node answer written here.
-		V1ModelsAnswerMethod:   cfg.V1ModelsAnswerMethod,
-		V1ModelsIDServeMethods: cfg.V1ModelsIDServeMethods,
+		V1ModelsAnswerMethod:       cfg.V1ModelsAnswerMethod,
+		V1ModelsIDServeMethods:     cfg.V1ModelsIDServeMethods,
+		V1ModelsIDServeBearerSpace: cfg.V1ModelsIDServeBearerSpace,
 		// FEED_GO_V1_MODELS_ID_SERVE_OTHER_METHODS: a bodyless PUT, PATCH or DELETE computed as a GET.
 		V1ModelsIDServeOtherMethods: mc.IDServeOtherMethods,
 		V1ImagesServeMethods:        cfg.V1ImagesServeMethods,
@@ -1381,6 +1382,7 @@ func run(log *slog.Logger) error {
 		"FEED_GO_INFINITE_SERVE_INPUT_HUB_ID", cfg.InfiniteServeInputHubID, "user_hubs_flag_read", userHubs != nil)
 	log.Info("fixed answers", "FEED_GO_V1_MODELS_ANSWER_METHOD", cfg.V1ModelsAnswerMethod,
 		"FEED_GO_V1_MODELS_ID_SERVE_METHODS", cfg.V1ModelsIDServeMethods,
+		"FEED_GO_V1_MODELS_ID_SERVE_BEARER_SPACE", cfg.V1ModelsIDServeBearerSpace,
 		"FEED_GO_V1_IMAGES_SERVE_METHODS", cfg.V1ImagesServeMethods,
 		"FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY", cfg.V1ModelsAnswerAuthOnly,
 		"FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT", cfg.V1ModelsAnswerPageLimit,

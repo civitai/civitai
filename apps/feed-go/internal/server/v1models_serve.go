@@ -298,7 +298,7 @@ func (s *Server) v1ModelsCompute(endpoint string, serving bool) func(context.Con
 		}
 		if serving && c.notFound && !c.absent {
 			c.release()
-			return nil, fallback.New("v1-models-not-found")
+			return nil, fallback.Safef("v1-models-not-found", "%s", c.notFoundWhy)
 		}
 		in := v1models.HeaderInput{
 			Detail:          detail,
