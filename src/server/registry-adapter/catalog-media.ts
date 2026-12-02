@@ -11,6 +11,7 @@ import {
   LISTING_COVER_WIDTH,
   LISTING_SCREENSHOT_WIDTH,
   listingCoverUrl,
+  listingCoverVideoUrl,
   listingIconUrl,
   listingMediaEdgeUrl,
 } from '~/server/services/blocks/listing-media-url';
@@ -49,7 +50,9 @@ export type MediaRating = ImageRating;
  *   - `host: 'red'` is a civitai.red override (`app_listing_red_media`), shown only on a
  *     red-capable host, preferred there over the own image of its slot and falling back to it;
  *   - `nsfwLevel` / `rating` are the image's own, which the ceiling is compared with;
- *   - a screenshot also carries `coverUrl`, its rendition as the cover fallback.
+ *   - a screenshot also carries `coverUrl`, its rendition as the cover fallback;
+ *   - a VIDEO cover also carries `videoUrl`, its playable rendition (`listingCoverVideoUrl`); its
+ *     `url` is then the still. Absent on every other item, an image cover included.
  * A subscription is sent the items whose own `rating` its audience admits under the app-rating
  * rule (`readableBy`), coarser than the store's ceiling, which the read model applies per request.
  */
@@ -61,6 +64,7 @@ export type ListingMediaItem = {
   rating: MediaRating;
   caption?: string | null;
   coverUrl?: string;
+  videoUrl?: string;
 };
 
 /**
@@ -101,13 +105,18 @@ export function registryListingMedia(row: {
     host,
     url: listingIconUrl({ url }) as string,
   });
-  // A video cover is published as its STILL frame: the read model and every registry consumer
-  // render this url as an image (no field carries a playable rendition yet).
-  const cover = (host: 'any' | 'red') => (url: string, image: ListingMediaImage) => ({
-    slot: 'cover' as const,
-    host,
-    url: listingCoverUrl({ url, type: image.type }, null) as string,
-  });
+  // A video cover's `url` is its STILL frame, which every consumer can render as an image; its
+  // playable rendition rides in `videoUrl`, set on a video cover only, so an image cover's item is
+  // exactly what it was before the field existed.
+  const cover = (host: 'any' | 'red') => (url: string, image: ListingMediaImage) => {
+    const videoUrl = listingCoverVideoUrl({ url, type: image.type });
+    return {
+      slot: 'cover' as const,
+      host,
+      url: listingCoverUrl({ url, type: image.type }, null) as string,
+      ...(videoUrl ? { videoUrl } : {}),
+    };
+  };
   push(row.icon, icon('any'));
   push(row.cover, cover('any'));
   for (const s of row.screenshots) {
