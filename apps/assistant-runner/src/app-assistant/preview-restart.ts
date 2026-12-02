@@ -250,7 +250,8 @@ export class PreviewRestarter implements PreviewRestarts {
         await preview.startDevServer();
         // A dev server just started in a resumed sandbox answers its first page and pre-bundled
         // modules slowly; they are loaded once from inside the sandbox before the frame asks
-        // (bounded, and only with time the grant leaves before its tunnel start: never a failure).
+        // (bounded, and only with time the grant leaves before its tunnel start; its own failure is
+        // logged, never answered).
         await preview.warmUp();
         try {
           shown = await preview.reopen();
