@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as HotReads3 from '@civitai/db-queries/hot-reads-3';
 import type * as Caches from '~/server/redis/caches';
 import type * as CoverageSource from '~/server/services/generation/coverage-source';
@@ -57,14 +58,6 @@ vi.mock('~/server/services/generation/generation.service', async (importOriginal
   getResourceData: vi.fn(async () => []),
   resolveCanGenerateForVersions: vi.fn(async () => new Map()),
 }));
-vi.mock('~/server/services/linked-file-data.service', () => ({
-  getLinkedFileData: vi.fn(
-    async () =>
-      new Map([
-        [77, { name: 'red-linked-file.safetensors', sizeKB: 1, type: 'VAE', metadata: null }],
-      ])
-  ),
-}));
 
 const { getModelHandler } = await import('~/server/controllers/model.controller');
 
@@ -84,6 +77,17 @@ const RED = { canViewNsfw: true };
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // The linked component's own file row, as the linked-file read finds it.
+  dbMock.dbRead.modelFile.findMany.mockResolvedValue([
+    {
+      id: 77,
+      modelVersionId: 900,
+      name: 'red-linked-file.safetensors',
+      sizeKB: 1,
+      type: 'VAE',
+      metadata: null,
+    },
+  ] as never);
   installUserCosmeticCacheFake({ userCosmetics: [], cosmetics: [], profilePictures: [] });
   getModel.mockResolvedValue({
     id: 1,
@@ -501,7 +505,7 @@ describe('model.getById face by host, signed out', () => {
       meta: null,
     });
     // In display order, as the model select orders them.
-    const withVersions = (model: typeof base) => ({
+    const withVersions = (model: typeof base | typeof matureNoComText) => ({
       ...model,
       modelVersions: [version(3, 'Red newest version'), version(2, 'Red oldest version')],
     });
