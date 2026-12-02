@@ -14,16 +14,16 @@ import { describe, expect, it } from 'vitest';
  *
  * Copying files one by one has its own failure mode, which this file also pins: a workspace
  * package added under packages/ without a matching `COPY .../package.json` line would be
- * missing from the install (its dependencies never installed), and a new script that
- * `postinstall` runs would be missing when the install runs it.
+ * missing from the install (its dependencies never installed). A missing postinstall input is
+ * not pinned here: it already fails `pnpm install` loudly in every image build.
  *
  * What is deliberately NOT checked: apps/*. They are workspace projects too, but the deps
  * stage has never copied them before the main install (only Training Studio is installed,
  * by a separate filtered install after it); that is unchanged.
  *
  * On origin/main before this change, `deps stage copies no directory tree...` fails naming
- * `packages` and `scripts`, and the per-package and postinstall-input checks fail because no
- * individual `packages/<name>/package.json` or `scripts/<file>` COPY lines exist. The
+ * `packages` and `scripts`, and the per-package check fails because no individual
+ * `packages/<name>/package.json` COPY lines exist. The
  * CONTROL tests run the same readers on that origin/main shape, inline, so the guard is shown
  * to go red without needing the old file.
  */
@@ -142,40 +142,12 @@ function packageDirsOnDisk(): string[] {
     .sort();
 }
 
-/** `node <path>` scripts that `postinstall` runs, through `pnpm run <script>` indirection. */
-function postinstallNodeScripts(scripts: Record<string, string>): string[] {
-  const seen = new Set<string>();
-  const files = new Set<string>();
-  const visit = (name: string) => {
-    if (seen.has(name) || !(name in scripts)) return;
-    seen.add(name);
-    const cmd = scripts[name];
-    for (const m of cmd.matchAll(/\bnode[ \t]+(?:--\S+[ \t]+)*(\S+\.[cm]?js)\b/g)) {
-      files.add(m[1].replace(/^\.\//, ''));
-    }
-    for (const m of cmd.matchAll(/\b(?:pnpm|npm)[ \t]+(?:run[ \t]+)?([\w:-]+)/g)) visit(m[1]);
-  };
-  visit('preinstall');
-  visit('install');
-  visit('postinstall');
-  visit('prepare');
-  return [...files].sort();
-}
-
-/** `provider = "node <path>"` generators in a Prisma schema. */
-function prismaLocalGenerators(schema: string): string[] {
-  return [...schema.matchAll(/^\s*provider\s*=\s*"node\s+([^"\s]+)"/gm)]
-    .map((m) => m[1].replace(/^\.\//, ''))
-    .sort();
-}
-
 function read(rel: string): string {
   return fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
 }
 
 const instructions = parseInstructions(read(DOCKERFILE));
 const depsSources = sourcesBeforeInstall(instructions, 'deps');
-const rootPackageJson = JSON.parse(read('package.json'));
 
 /** The deps stage of origin/main before this change, verbatim in the lines that matter. */
 const ORIGIN_MAIN_DEPS = [
@@ -263,24 +235,6 @@ describe('root Dockerfile: the deps install layer depends only on install inputs
     ).toEqual(onDiskPkgs);
   });
 
-  it('every file postinstall reads is copied before the install', () => {
-    const scripts = postinstallNodeScripts(rootPackageJson.scripts ?? {});
-    const prismaSchemaPath: string = rootPackageJson.prisma?.schema;
-    const fullSchema = prismaSchemaPath.replace(/schema\.prisma$/, 'schema.full.prisma');
-    const generators = prismaLocalGenerators(read(fullSchema));
-    // Positive controls: today postinstall runs the slim-schema script, and the schema names
-    // two local generators. A reader that found nothing would make the check below vacuous.
-    expect(scripts).toContain('scripts/generate-slim-schema.js');
-    expect(generators.length).toBeGreaterThan(0);
-
-    const required = [...scripts, ...generators, fullSchema];
-    const missing = required.filter((f) => !depsSources.includes(f));
-    expect(
-      missing,
-      `${DOCKERFILE}'s deps stage runs \`pnpm install\` (whose postinstall runs db:generate) ` +
-        `without these files. Copy each one explicitly before the install.`
-    ).toEqual([]);
-  });
 });
 
 describe('root Dockerfile: the bundle-budget report is off the builder chain', () => {
