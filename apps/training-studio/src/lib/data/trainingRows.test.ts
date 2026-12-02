@@ -565,24 +565,31 @@ describe('a run waiting in the queue', () => {
       ],
     });
 
-  it('is flagged queued on the list until a worker picks it up', () => {
-    expect(workflowToRow(run('unassigned'))).toMatchObject({ state: 'training', queued: true });
-    expect(workflowToRow(run('scheduled'))?.queued).toBe(true);
-    expect(workflowToRow(run('processing', 'scheduled'))?.queued).toBe(true);
-    expect(workflowToRow(run('processing', 'processing'))?.queued).toBe(false);
-    // Preparing means a trainer has the job but is still fetching the base model: not started yet.
-    expect(workflowToRow(run('preparing'))?.queued).toBe(true);
+  it('is flagged waiting on the list until training starts', () => {
+    expect(workflowToRow(run('unassigned'))).toMatchObject({
+      state: 'training',
+      waiting: 'queued',
+    });
+    expect(workflowToRow(run('scheduled'))?.waiting).toBe('queued');
+    expect(workflowToRow(run('processing', 'scheduled'))?.waiting).toBe('queued');
+    expect(workflowToRow(run('processing', 'processing'))?.waiting).toBeUndefined();
+    // A trainer has the job but is still fetching the base model: not queued, not training yet.
+    expect(workflowToRow(run('preparing'))?.waiting).toBe('preparing');
   });
 
   it('reads as waiting rather than at checkpoint 0, on the list and the detail', () => {
     expect(workflowToRow(run('scheduled'))?.progress).toBe('waiting for a trainer');
+    expect(workflowToRow(run('preparing'))?.progress).toBe('preparing the base model');
     expect(workflowToRow(run('processing', 'processing'))?.progress).toBe('checkpoint 0 / 10');
-    expect(workflowToDetail({ ...run('unassigned'), id: 'wf' })?.queued).toBe(true);
-    expect(workflowToDetail({ ...run('processing', 'processing'), id: 'wf' })?.queued).toBe(false);
+    expect(workflowToDetail({ ...run('unassigned'), id: 'wf' })?.waiting).toBe('queued');
+    expect(workflowToDetail({ ...run('preparing'), id: 'wf' })?.waiting).toBe('preparing');
+    expect(
+      workflowToDetail({ ...run('processing', 'processing'), id: 'wf' })?.waiting
+    ).toBeUndefined();
   });
 
   it('is not flagged once the run is no longer training', () => {
-    expect(workflowToRow(run('succeeded', 'unassigned'))?.queued).toBe(false);
+    expect(workflowToRow(run('succeeded', 'unassigned'))?.waiting).toBeUndefined();
   });
 });
 
@@ -656,7 +663,12 @@ describe('a run waiting for a trainer', () => {
       '1 training ahead of yours.',
     ]);
     const future = queueLines(
-      { preparing: true, noWorker: false, estimatedStartAt: '2026-12-01T13:00:00Z' },
+      {
+        preparing: true,
+        noWorker: true,
+        precedingJobs: 2,
+        estimatedStartAt: '2026-12-01T13:00:00Z',
+      },
       now
     );
     expect(future.title).toBe('Getting the base model ready');

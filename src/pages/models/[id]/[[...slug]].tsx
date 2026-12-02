@@ -45,7 +45,6 @@ import { useEffect, useMemo, useState } from 'react';
 import { getEdgeUrl } from '~/client-utils/cf-images-utils';
 import { notifyIfPublishHeld } from '~/utils/model-publish-toast';
 import { OwnerRatingControls } from '~/components/RatingReview/OwnerRatingControls';
-import { RenderAdUnitOutstream } from '~/components/Ads/AdUnitOutstream';
 import { AlertWithIcon } from '~/components/AlertWithIcon/AlertWithIcon';
 import { NotFound } from '~/components/AppLayout/NotFound';
 import { AssociatedModels } from '~/components/AssociatedModels/AssociatedModels';
@@ -78,7 +77,10 @@ import { AddToCollectionMenuItem } from '~/components/MenuItems/AddToCollectionM
 import { AddToHubMenuItem } from '~/components/MenuItems/AddToHubMenuItem';
 import { ToggleSearchableMenuItem } from '~/components/MenuItems/ToggleSearchableMenuItem';
 import { Gated } from '~/components/Gated/Gated';
-import { buildModelMetaDescription } from '~/components/Model/model-meta-description';
+import {
+  buildModelMetaDescription,
+  buildModelPageTitle,
+} from '~/components/Model/model-meta-description';
 import { buildBreadcrumbSchema } from '~/components/Meta/site-schema';
 import { modelOgEndpoint } from '~/components/Meta/og-image-url';
 import { isModelWithheld } from '~/shared/utils/model-withhold';
@@ -193,7 +195,7 @@ import { ModelDiscussion } from '~/components/Model/Discussion/ModelDiscussion';
 import { ModelVersionWrittenReviews } from '~/components/Model/ModelVersions/ModelVersionWrittenReviews';
 import { ModelGallery } from '~/components/Model/Gallery/ModelGallery';
 import { getBaseModelSeoName } from '~/shared/constants/basemodel.constants';
-import { AdUnitSide_1, AdUnitTop } from '~/components/Ads/AdUnit';
+import { AdBanner, AdSideTall } from '~/components/Ads/AdPlacements';
 import { Meta } from '~/components/Meta/Meta';
 import { ModeratorLookupMenuItem } from '~/components/Moderation/ModeratorLookupMenuItem';
 import { TrainingAuditMenuItem } from '~/components/Moderation/TrainingAuditMenuItem';
@@ -393,7 +395,7 @@ export const getServerSideProps = createServerSideProps({
           // The input MUST match useBlockSlot's exactly (slotId, modelId,
           // modelType, modelNsfwLevel) or the React Query cache keys won't
           // line up and hydration won't apply. Cheap: the blocks router gates
-          // on the appBlocks flag and returns [] when dark, and listForModel
+          // on the model-slot flags (`canMountModelSlot`) and returns [] when dark, and listForModel
           // itself is the 60s-cached, indexed path. Fail-soft — a prefetch
           // miss just falls back to the (now reserved-height) loading path.
           model
@@ -961,9 +963,13 @@ export default function ModelDetailsV2({
     bypassRating: isOwner,
     suppressAds: !published,
     meta: {
-      title: `${model.name}${
-        selectedVersion ? ' - ' + selectedVersion.name : ''
-      } | ${selectedEcosystemName} ${getDisplayName(model.type)} | Civitai`,
+      title: buildModelPageTitle({
+        name: model.name,
+        versionName: selectedVersion?.name,
+        ecosystemName: selectedEcosystemName,
+        typeName: getDisplayName(model.type),
+        neutral: model.servedFace === 'neutral',
+      }),
       description: buildModelMetaDescription({
         name: model.name,
         ecosystemName: selectedEcosystemName,
@@ -973,8 +979,29 @@ export default function ModelDetailsV2({
         likes: model.rank?.thumbsUpCountAllTime,
         description: plainDescription,
       }),
+      linkPreview: model.linkPreview
+        ? {
+            title: buildModelPageTitle({
+              name: model.linkPreview.name,
+              versionName: selectedVersion?.name,
+              ecosystemName: selectedEcosystemName,
+              typeName: getDisplayName(model.type),
+              neutral: model.linkPreview.face === 'neutral',
+            }),
+            description: buildModelMetaDescription({
+              name: model.linkPreview.name,
+              ecosystemName: selectedEcosystemName,
+              typeName: getDisplayName(model.type),
+              creator: !model.user.deletedAt ? model.user.username : undefined,
+              downloads: model.rank?.downloadCountAllTime,
+              likes: model.rank?.thumbsUpCountAllTime,
+              description: model.linkPreview.description,
+            }),
+          }
+        : undefined,
       images: withheld ? undefined : versionImages,
       ogEndpoint: withheld ? undefined : modelOgEndpoint(model),
+      ogOnViewedHost: true,
       canonical: `/models/${model.id}/${slugit(model.name)}`,
       alternate: `/models/${model.id}`,
       schema: metaSchema,
@@ -1007,7 +1034,6 @@ export default function ModelDetailsV2({
     <Gated {...gatedProps}>
       <ComCardPreviewScope previewing={previewingComCard}>
         <TrackView entityId={model.id} entityType="Model" type="ModelView" />
-        <RenderAdUnitOutstream minContainerWidth={2800} />
         <div
           className={showRail ? `${classes.mainRegion} ${classes.withRail}` : classes.mainRegion}
         >
@@ -1690,7 +1716,7 @@ export default function ModelDetailsV2({
               <ReorderVersionsModal modelId={model.id} opened={opened} onClose={toggle} />
             ) : null}
           </Container>
-          {showRail && <div className={classes.rail}>{canShowRail && <AdUnitSide_1 />}</div>}
+          {showRail && <div className={classes.rail}>{canShowRail && <AdSideTall />}</div>}
         </div>
         {canLoadBelowTheFold && (
           <div className="flex flex-col gap-8">
@@ -1764,5 +1790,5 @@ export default function ModelDetailsV2({
 }
 
 function AdUnitTopSection() {
-  return <AdUnitTop className="bg-gray-1 dark:bg-dark-6" preserveLayout />;
+  return <AdBanner className="bg-gray-1 dark:bg-dark-6" preserveLayout />;
 }

@@ -116,6 +116,7 @@ export const handle: Handle = async ({ event, resolve }) => {
   }
 
   event.locals.user = result.user;
+  event.locals.sessionSlot = result.slot;
   return withSetCookies(await resolve(event), result.setCookies);
 };
 

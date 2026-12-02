@@ -1,3 +1,4 @@
+import { withListingFixes } from './listing-fixes';
 import type { AssistantTool, ToolResult } from './tool';
 
 /**
@@ -76,8 +77,11 @@ export const feedbackNotRead = (ids: readonly number[]) =>
 export interface ReviewListing {
   /** `draft | pending | approved | rejected | removed`. */
   status: string;
-  /** What My builds lists under "cannot be published yet" (`blocking`) or recommends (the rest). */
-  problems: { label: string; blocking: boolean }[];
+  /**
+   * What My builds lists under "cannot be published yet" (`blocking`) or recommends (the rest), with
+   * civitai's problem `code` (`listing-fixes.ts` names each one's fix; absent from an older civitai).
+   */
+  problems: { code?: string; label: string; blocking: boolean }[];
 }
 
 /** One moderator review of the app: a version of its code, or a change to its store listing. */
@@ -142,7 +146,7 @@ export interface MyListingRow {
   status: string;
   /** `owner | editor | …`: the feedback inbox is the owner's and an editor's only. */
   role: string;
-  problems: { label: string; severity: string }[];
+  problems: { code?: string; label: string; severity: string }[];
 }
 
 /** An entry of civitai's `appListings.listingHistory` (`ListingHistoryEntry`), as far as this reads it. */
@@ -210,6 +214,7 @@ export function createAppFeedbackSource(reads: AuthorReads): AppFeedbackSource {
         listing: {
           status: listing.status,
           problems: listing.problems.map((p) => ({
+            ...(typeof p.code === 'string' ? { code: p.code } : {}),
             label: p.label,
             blocking: p.severity === 'blocking',
           })),
@@ -370,13 +375,19 @@ export function createFeedbackTools({
 
   const get_review_feedback: AssistantTool = {
     description:
-      'Read the moderator review of the open app, as the user sees it on My builds: each submission (newest first) with its status (pending, approved, rejected, withdrawn), dates and the moderator’s rejection reason or approval notes, whether an approved version is live or failed to build, and the store-listing problems that keep it from being published (cannot publish yet) or are recommended. Call it when the user asks why the app was rejected, what the review said, whether it is live, or before sending it for review again.',
+      'Read the moderator review of the open app, as the user sees it on My builds: each submission (newest first) with its status (pending, approved, rejected, withdrawn), dates and the moderator’s rejection reason or approval notes, whether an approved version is live or failed to build, and the store-listing problems that keep it from being published (cannot publish yet) or are recommended, each with its fix (a tool of yours, a block.manifest.json key, or needs_user: what the user must do). Call it when the user asks why the app was rejected, what the review said, whether it is live, or before sending it for review again.',
     activity: 'Reading your app’s review…',
     inputSchema: { properties: {} },
     async execute() {
       const app = openApp();
       const review = await guarded(() => source.review(app));
       const latest = review.submissions[0];
+      // Each with what fixes it (`listing-fixes.ts`): a tool of the assistant's, the manifest, or the user.
+      const problems = withListingFixes(review.listing.problems);
+      const shown = (blocking: boolean) =>
+        problems
+          .filter((p) => p.blocking === blocking)
+          .map(({ code, label, fix }) => ({ ...(code ? { code } : {}), label, fix }));
       const clip = clipTo(
         feedbackTextCap(
           review.submissions.reduce(
@@ -392,8 +403,8 @@ export function createFeedbackTools({
       return {
         app,
         listingStatus: review.listing.status,
-        cannotPublishYet: review.listing.problems.filter((p) => p.blocking).map((p) => p.label),
-        recommended: review.listing.problems.filter((p) => !p.blocking).map((p) => p.label),
+        cannotPublishYet: shown(true),
+        recommended: shown(false),
         submissions: review.submissions.map((s) => ({
           kind: s.kind,
           ...(s.version ? { version: s.version } : {}),
@@ -411,6 +422,8 @@ export function createFeedbackTools({
             ? 'No submission has been reviewed for this app yet.'
             : latest?.status === 'rejected'
             ? 'The latest submission was rejected. Explain the reason to the user in plain words and tell them exactly what you would change for it (and for any cannotPublishYet item); change the app only once they agree, and once the fix passes report_ready, offer to send it for review again with submit_for_review.'
+            : review.listing.problems.length
+            ? 'Explain what this means for the user in plain words, then offer with ask_choice to fix the listing problems whose fix you can do (cannotPublishYet first), and say exactly what the user must do for the needs_user ones.'
             : 'Explain what this means for the user in plain words.',
       };
     },

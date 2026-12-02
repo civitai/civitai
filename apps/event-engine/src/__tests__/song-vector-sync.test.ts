@@ -3,6 +3,7 @@ import { getSongDocs } from '@/vector-sync/songs/source';
 import { contentRoute, OUTBOX_TOPIC, selectDomains } from '@/vector-sync/content/consumer';
 
 const SCHEMA = `
+  CREATE EXTENSION citext;
   CREATE TABLE "User" (id int PRIMARY KEY, username text, "bannedAt" timestamp,
     "deletedAt" timestamp);
   CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, details jsonb NOT NULL
@@ -18,7 +19,7 @@ const SCHEMA = `
   CREATE TABLE "TrackLyrics" ("imageId" int PRIMARY KEY, text text);
   CREATE TABLE "EntityModeration" ("entityType" text, "entityId" int, status text,
     blocked boolean);
-  CREATE TABLE "Tag" (id int PRIMARY KEY, name text, type text DEFAULT 'UserGenerated',
+  CREATE TABLE "Tag" (id int PRIMARY KEY, name citext, type text DEFAULT 'UserGenerated',
     "nsfwLevel" int DEFAULT 1, "adminOnly" boolean DEFAULT false,
     unlisted boolean DEFAULT false, "isCategory" boolean DEFAULT false);
   CREATE TABLE "TagsOnImageDetails" ("imageId" int, "tagId" int, source text DEFAULT 'User',
@@ -33,7 +34,13 @@ type Pg = Parameters<typeof getSongDocs>[0];
 
 async function withDb(seed: string, run: (pg: Pg) => Promise<void>) {
   const { PGlite } = await import('@electric-sql/pglite');
-  const pg = new PGlite();
+  // event-engine's node10 resolution can't see pglite's exports map, so the subpath is untyped.
+  const citextPath = '@electric-sql/pglite/contrib/citext';
+  const { citext } = (await import(citextPath)) as {
+    citext: import('@electric-sql/pglite').Extension;
+  };
+  // Tag.name is citext in prod; node-pg-style clients return a citext[] unparsed.
+  const pg = new PGlite({ extensions: { citext } });
   await pg.exec(SCHEMA + seed);
   try {
     await run(pg as unknown as Pg);
@@ -42,8 +49,7 @@ async function withDb(seed: string, run: (pg: Pg) => Promise<void>) {
   }
 }
 
-// Pins SONG_ELIGIBLE_SQL (a superset of the text index's songSearchEligibleWhere) and the clean
-// lyrics rule getSongLyrics reads.
+// Pins SONG_ELIGIBLE_SQL and the clean lyrics rule getSongLyrics reads.
 describe('song documents, against the real query', () => {
   test('carry title, creator, genre, owner tags and clean lyrics, in that order', async () => {
     await withDb(

@@ -74,7 +74,7 @@ vi.mock('~/server/services/user-preferences.service', () => ({
 }));
 
 import { toggleBookmarked } from '~/server/services/user.service';
-import { CollectionType } from '~/shared/utils/prisma/enums';
+import { CollectionMode, CollectionType } from '~/shared/utils/prisma/enums';
 
 const p2002 = (target: string[]) =>
   new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
@@ -225,5 +225,36 @@ describe('toggleBookmarked — only what the user may see', () => {
     mockDb.collectionItem.findFirst.mockResolvedValueOnce({ id: 555 });
     await expect(toggleBookmarked({ ...args, entityId: 66 })).resolves.toBe(false);
     expect(mockDb.collectionItem.deleteMany).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('toggleBookmarked — Liked Songs', () => {
+  const song = { entityId: 10, type: CollectionType.Music, userId: 42, canUseMusic: true };
+
+  it('saves a song to a new Liked Songs collection by its imageId', async () => {
+    dbMock.dbRead.image.findUnique.mockResolvedValueOnce({ type: 'audio' } as never);
+    mockDb.collection.findFirst.mockResolvedValueOnce(null);
+    mockDb.collection.create.mockResolvedValueOnce({ id: 321 });
+
+    await expect(toggleBookmarked(song)).resolves.toBe(true);
+    expect(mockDb.collection.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        userId: 42,
+        type: CollectionType.Music,
+        mode: CollectionMode.Bookmark,
+        name: 'Liked Songs',
+      }),
+    });
+    expect(mockDb.collectionItem.createMany).toHaveBeenCalledWith({
+      data: [{ collectionId: 321, imageId: 10, addedById: 42 }],
+      skipDuplicates: true,
+    });
+  });
+
+  it('refuses a picture, adding no item', async () => {
+    dbMock.dbRead.image.findUnique.mockResolvedValueOnce({ type: 'image' } as never);
+
+    await expect(toggleBookmarked(song)).rejects.toThrow('Only songs can be saved to Liked Songs');
+    expect(mockDb.collectionItem.createMany).not.toHaveBeenCalled();
   });
 });

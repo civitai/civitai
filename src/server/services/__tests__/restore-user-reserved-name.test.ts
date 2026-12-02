@@ -2,10 +2,13 @@ import {
   NOT_RESERVED_LOOKALIKES,
   RESERVED_LOOKALIKES,
 } from '@civitai/shared/username-lookalike.fixtures';
+import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { setEnv } from '~/__tests__/mocks/env.mock';
+import { pgliteKysely } from '~/__tests__/pglite-kysely';
+import type * as KyselyDb from '~/server/db/kyselyDb';
 import type * as AccountDeletionImages from '~/server/services/account-deletion-images';
 import type * as HatSync from '~/server/events/points/sync';
 import type * as UserRestrictionService from '~/server/services/user-restriction.service';
@@ -35,6 +38,19 @@ vi.mock('~/server/search-index', async (importOriginal) => ({
   ...((await importOriginal()) as Record<string, unknown>),
   usersSearchIndex: { queueUpdate: vi.fn(async () => undefined) },
 }));
+// The runner revoke goes through kyselyWrite; this PGlite has no runner table outside the runner tests.
+const runnerDb = vi.hoisted(() => ({ pg: undefined as unknown as PGlite }));
+vi.mock('~/server/db/kyselyDb', async (importOriginal) => ({
+  ...(await importOriginal<typeof KyselyDb>()),
+  kyselyWrite: pgliteKysely(() => runnerDb.pg),
+}));
+beforeAll(async () => {
+  runnerDb.pg = await PGlite.create();
+});
+afterAll(async () => {
+  await runnerDb.pg.close();
+});
+
 vi.mock('~/server/events/points/sync', async (importOriginal) => ({
   ...(await importOriginal<typeof HatSync>()),
   syncOwnerEventHats: vi.fn(),
@@ -186,5 +202,54 @@ describe('restoreUser and a banned account', () => {
     expect(dbMock.dbWrite.user.update).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ deletedAt: null }) })
     );
+  });
+});
+
+// Deletion revokes them best-effort, so a restore revokes again, against the runner table.
+describe('restoreUser and recipe runner authorizations', () => {
+  beforeEach(async () => {
+    await runnerDb.pg.exec(`DROP TABLE IF EXISTS runner_run_authorizations;
+      CREATE TABLE runner_run_authorizations (
+        id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, runner_client_id TEXT NOT NULL,
+        revoked_at TIMESTAMPTZ, revoked_reason TEXT
+      )`);
+    await runnerDb.pg.query(
+      `INSERT INTO runner_run_authorizations (id, user_id, runner_client_id, revoked_at, revoked_reason)
+       VALUES ('a1', $1, 'runner-a', NULL, NULL), ('a2', $1, 'runner-b', NULL, NULL),
+              ('o1', $2, 'runner-a', NULL, NULL)`,
+      [USER_ID, USER_ID + 1]
+    );
+  });
+  afterEach(async () => {
+    await runnerDb.pg.exec('DROP TABLE IF EXISTS runner_run_authorizations');
+  });
+  const authorizations = async () =>
+    (
+      await runnerDb.pg.query<{ id: string; revoked_reason: string | null }>(
+        'SELECT id, revoked_reason FROM runner_run_authorizations ORDER BY id'
+      )
+    ).rows;
+
+  it("revokes every runner's authorizations of the account before it comes back", async () => {
+    await restore('back');
+    expect(await authorizations()).toEqual([
+      { id: 'a1', revoked_reason: 'deleted' },
+      { id: 'a2', revoked_reason: 'deleted' },
+      { id: 'o1', revoked_reason: null },
+    ]);
+    expect(dbMock.dbWrite.$transaction).toHaveBeenCalled();
+  });
+
+  it('refuses the restore when they cannot be revoked', async () => {
+    await runnerDb.pg.exec(
+      'ALTER TABLE runner_run_authorizations RENAME COLUMN revoked_reason TO old'
+    );
+    await expect(restore('back')).rejects.toThrow(/retry the restore/);
+    expect(dbMock.dbWrite.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('restores where the runner tables do not exist', async () => {
+    await runnerDb.pg.exec('DROP TABLE runner_run_authorizations');
+    await expect(restore('back')).resolves.toEqual(expect.objectContaining({ id: USER_ID }));
   });
 });

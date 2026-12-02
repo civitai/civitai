@@ -495,7 +495,8 @@ describe('submitVersion — App Storage permission hooks', () => {
 
 /**
  * App Storage READ HOOKS (`readHook`, `kind: 'read'`) through the same pin. The `readHooks` switch
- * ships OFF; these cases turn it on (and back off) through the same replaced switch object.
+ * ships ON; the off cases turn it off through the same replaced switch object, and every case
+ * restores it.
  */
 describe('submitVersion — App Storage read hooks', () => {
   const READ_FILE = 'hooks/read.js';
@@ -517,10 +518,10 @@ describe('submitVersion — App Storage read hooks', () => {
     h.features.readHooks = true;
   });
   afterEach(() => {
-    h.features.readHooks = false;
+    h.features.readHooks = true;
   });
 
-  it('🔴 refuses a declared readHook while the readHooks switch is off (as shipped), as not available', async () => {
+  it('🔴 refuses a declared readHook while the readHooks switch is off, as not available', async () => {
     h.features.readHooks = false;
     const err = await rejection(
       submit(readHooked({ file: READ_FILE, sha256: READ_SHA }), { [READ_FILE]: READ_SRC })

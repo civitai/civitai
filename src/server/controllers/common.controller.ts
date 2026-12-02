@@ -61,7 +61,7 @@ export const updateEntityAvailabilityHandler = async ({
       availability !== Availability.Private &&
       (await priorAvailability(entityType, entityId)) === Availability.Private;
 
-    await entityAvailabilityUpdate({
+    const changedVersions = await entityAvailabilityUpdate({
       availability,
       entityIds: [entityId],
       entityType,
@@ -154,6 +154,8 @@ export const updateEntityAvailabilityHandler = async ({
         ]);
         break;
     }
+
+    return { changedVersions };
   } catch (error) {
     throw throwDbError(error);
   }

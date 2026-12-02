@@ -19,6 +19,7 @@ export const USER_MENU_ITEM_IDS = [
   'collections',
   'liked-models',
   'bookmarked-articles',
+  'liked-songs',
   'bounties',
   'challenges',
   'browse-challenges',

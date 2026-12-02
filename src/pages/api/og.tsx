@@ -30,7 +30,10 @@ import {
 } from '~/server/services/report-listed-visibility';
 import { MediaType } from '~/shared/utils/prisma/enums';
 import { abbreviateNumber } from '~/utils/number-helpers';
-import { removeTags } from '~/utils/string-helpers';
+import { getDisplayName, removeTags } from '~/utils/string-helpers';
+import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
+import { hasPurgeZone } from '~/server/cloudflare/client';
+import { modelFaceSite, servedModelFace, servedModelText } from '~/shared/utils/model-sfw-face';
 import { removeSpoilers } from '~/utils/html-sanitize-helpers';
 import { buildOgCoverEdgeUrl, fetchImageAsDataUri } from '~/server/utils/og-image-helpers';
 import { hasValidCreatorMembershipCached } from '~/server/services/creator-program.service';
@@ -228,7 +231,7 @@ function sumReactions(metric: {
 
 // --- Data fetchers ---
 
-async function fetchModelData(id: number): Promise<EntityData | null> {
+async function fetchModelData(id: number, req: NextApiRequest): Promise<EntityData | null> {
   // The primary while a just-written minor or sfwOnly hold may not have reached the replica.
   const db = await getDbWithoutLag('model', id);
   const model = await db.model.findFirst({
@@ -241,6 +244,8 @@ async function fetchModelData(id: number): Promise<EntityData | null> {
       coverImageId: true,
       sfwCoverImageId: true,
       nsfw: true,
+      nsfwLevel: true,
+      type: true,
       meta: true,
       mode: true,
       userId: true,
@@ -370,15 +375,19 @@ async function fetchModelData(id: number): Promise<EntityData | null> {
       ].filter(isDefined)
     : [];
 
-  // Link previews have no signed-in viewer, so they always get the .com face when one is set.
-  const { sfwName } = model;
+  const served = servedModelFace(model, modelFaceSite(getRequestBoardDomainColor(req)), {
+    kind: 'linkPreview',
+  });
   const description =
-    sfwName != null
+    served === 'face'
       ? model.sfwDescription ?? ''
-      : publishedVersion.description || model.description || '';
+      : served === 'own'
+      ? publishedVersion.description || model.description || ''
+      : '';
+  const { name: title } = servedModelText(model, served, getDisplayName(model.type));
 
   return {
-    title: sfwName ?? model.name,
+    title,
     description: cleanDescription(
       communityCover?.authorUsername
         ? `Cover image by @${communityCover.authorUsername}. ${description}`
@@ -1274,7 +1283,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
     const buffer = Buffer.from(await imageResponse.arrayBuffer());
 
     res.setHeader('Content-Type', 'image/png');
-    if (data && !coverFetchFailed && REVOCABLE_TYPES.has(type)) {
+    // A takedown purges a card only on hosts with a Cloudflare zone; elsewhere it must expire.
+    const purgeable = hasPurgeZone(req.headers.host);
+    if (data && !coverFetchFailed && (REVOCABLE_TYPES.has(type) || !purgeable)) {
       // A hub's sharing can be switched back off, and the share dialog tells the
       // owner every link they handed out stops working. The long branch below would
       // keep serving that hub's name, description and owner from the CDN edge for a

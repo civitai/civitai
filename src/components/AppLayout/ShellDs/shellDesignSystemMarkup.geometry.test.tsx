@@ -86,7 +86,7 @@ vi.mock('~/components/Consent/consent.context', async (importOriginal) => ({
 }));
 vi.mock('~/components/Consent/privacy-ui', async (importOriginal) => {
   const actual = await importOriginal<typeof PrivacyUiModule>();
-  actual.usePrivacyUiStore.setState({ visible: true });
+  actual.usePrivacyUiStore.setState({ gdpr: true, usStates: false });
   return actual;
 });
 vi.mock('~/utils/trpc', async (importOriginal) => {

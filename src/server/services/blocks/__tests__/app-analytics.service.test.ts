@@ -505,10 +505,10 @@ describe('installsNotApplicable (the three-state predicate)', () => {
     ).toBe(false);
   });
 
-  // The state-(1) guard. Not hypothetical: upsertSubscription applies no slot
-  // check and assertLaunchAppForCaller admits any page-declaring app, so a row
-  // CAN exist against a stateless app. If one does, the author must see the
-  // number rather than an "n/a" that hides it.
+  // The state-(1) guard. upsertSubscription now refuses an app with no install
+  // slot, but a row written before that check can still exist against a
+  // stateless app. If one does, the author must see the number rather than an
+  // "n/a" that hides it.
   it('(1) NEVER hides a non-zero count behind "not applicable", even for a page app', () => {
     expect(
       installsNotApplicable({ ownedApps: [{ manifest: PAGE_MANIFEST }], total: 2, active: 0 })

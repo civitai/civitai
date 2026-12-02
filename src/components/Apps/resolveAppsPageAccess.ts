@@ -11,10 +11,10 @@
  *     that every store surface calls, so the SSR gate and the client-side gates
  *     cannot drift apart. Access =
  *     `features.appListings || features.appBlocks || features.appListingsPublicExternal`.
- *     A logged-out / non-mod user satisfies NONE of them today (the first two are
- *     mod-segmented, the third does not exist in Flipt), so access is false for them
- *     → notFound. The store stays dark for real anon/non-mod users until a segment
- *     is widened at launch.
+ *     A viewer outside the cohort satisfies none of them, so access is false for them
+ *     → notFound HERE. What the PAGES do with that refusal is `resolveStorePageGate`:
+ *     Request access for a signed-in viewer, sign-in first for a signed-out one,
+ *     `notFound` only for a banned one. This function stays the who-passes decision.
  *   - The THIRD term is the EXTERNAL-ONLY cohort, and it exists so that cohort can
  *     REACH the store at all. Without it a viewer whose only qualification is
  *     `app-listings-public-external` gets `notFound` here while the SERVER
@@ -29,8 +29,8 @@
  *     verbatim (ZERO behavior change today). A future true-public flip widens
  *     ONLY `app-listings` (this store gate) without flipping the held
  *     block-runtime `app-blocks-enabled` gate.
- *   - There is intentionally NO separate `session→login` redirect: behind the
- *     flag gate, a session-less request RENDERS the marketplace read-only
+ *   - There is intentionally NO `session→login` redirect for an ADMITTED viewer: behind
+ *     the flag gate, a session-less request RENDERS the marketplace read-only
  *     instead of bouncing to /login. This is the "anon-capable but dark" read
  *     path — reachable by a real anon user ONLY once a flag grants access
  *     (mods-only today). (`deIndex` is kept ON in the page <Meta> so the page is

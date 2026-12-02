@@ -1,7 +1,13 @@
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { mainAppBase, mainAppIsInternal, mainAppPublicHost } from '../main-app-base';
-import { sessionCookieName } from '@civitai/auth';
+import {
+  hostSessionCookieName,
+  parseCookieHeader,
+  readSessionToken,
+  sessionCookieNameForSlot,
+  type CookieSlot,
+} from '@civitai/auth';
 import { OverrideWriteError } from './override-error';
 
 const TIMEOUT_MS = 8000;
@@ -27,23 +33,36 @@ function httpsMainAppBase(): string {
  */
 export async function setImageLevelAsModerator({
   cookie,
+  slot,
   imageId,
   level,
 }: {
   cookie: string | null;
+  /** The slot whose session signed the moderator in; without it, the slot a cookie read picks. */
+  slot?: CookieSlot;
   imageId: number;
   level: number;
 }): Promise<{ ok: true } | { ok: false; reason: 'no-session' }> {
-  const name = sessionCookieName();
+  const name = slot
+    ? sessionCookieNameForSlot(slot)
+    : cookie
+    ? readSessionToken(parseCookieHeader(cookie), { host: null })?.name
+    : undefined;
   // The segment as the browser sent it, never decoded and re-encoded.
-  const session = cookie
-    ?.split(';')
-    .map((part) => part.trim())
-    .find((part) => part.startsWith(`${name}=`))
-    ?.slice(name.length + 1);
+  const session = name
+    ? cookie
+        ?.split(';')
+        .map((part) => part.trim())
+        .find((part) => part.startsWith(`${name}=`))
+        ?.slice(name.length + 1)
+    : undefined;
   if (!session || /[;\r\n]/.test(session)) return { ok: false, reason: 'no-session' };
   const url = `${httpsMainAppBase()}/api/mod/image/set-nsfw-level`;
-  const headers = { 'content-type': 'application/json', cookie: `${name}=${session}` };
+  // Sent as the host-only slot: the main app reads it in every cookie mode.
+  const headers = {
+    'content-type': 'application/json',
+    cookie: `${hostSessionCookieName()}=${session}`,
+  };
   // Settles the image's rating requests, so they stop counting toward the moderators' rating queue.
   const body = JSON.stringify({ items: [{ imageId, nsfwLevel: level }], status: 'Actioned' });
   const noAnswer = (error: unknown) => {
@@ -66,7 +85,7 @@ export async function setImageLevelAsModerator({
   // A redirect is not followed: the next hop would not get the session.
   if (status >= 300 && status < 400) noAnswer(new Error('redirect'));
   if (status < 200 || status >= 300) {
-    throw new OverrideWriteError(`main app refused the rating (${status})`, status >= 500);
+    throw new OverrideWriteError(`main app refused the rating (${status})`, status >= 500, status);
   }
   return { ok: true };
 }

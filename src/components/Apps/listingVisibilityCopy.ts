@@ -54,13 +54,12 @@ export function visibilityLevelLabel(level: AppListingVisibility): string {
 /**
  * What a level DOES, phrased for the owner.
  *
- * 🔴 `private` IS A DISCOVERABILITY CLAIM, NEVER AN ACCESS-CONTROL ONE — the single most
- * important sentence on this surface, and an explicit requirement carried over from the
- * design round. The column is consulted by the STORE READ only; the run route never looks
- * at it. So an approved listing set to `private` disappears from the store and from search,
- * and anyone who already holds its URL can still open and run it. Copy that said "nobody
- * else can see it" or "only you can access it" would be a security promise the system does
- * not make, and an owner relying on it could expose something they believed was shut.
+ * 🔴 `private` IS A DISCOVERABILITY CLAIM IN THIS COPY, NEVER AN ACCESS-CONTROL ONE. The
+ * copy serves both listing kinds. An ON-SITE app's run page and token mint now refuse a
+ * viewer the level excludes (`pageAppRunVisibleTo`), but an OFF-SITE listing's destination
+ * is an external URL that stays open to anyone who has it. So "anyone who already has the
+ * link can still open it" stays true of the widest case, and copy that said "nobody else can
+ * see it" or "only you can access it" would promise something the off-site kind cannot keep.
  */
 export function visibilityLevelDescription(level: AppListingVisibility): string {
   switch (level) {
@@ -183,9 +182,9 @@ export type VisibilityBadge = { label: string; tooltip: string };
  *
  * 🔴 `private` IS LABELLED "Unlisted", NOT {@link visibilityLevelLabel}'s "Private". The
  * owner's selector names the setting; this badge describes the listing to someone looking
- * at it, and "Private" would claim an access control the system does not enforce — anyone
- * with the URL can still open it. See {@link visibilityLevelDescription}, which is reused
- * as the tooltip so the copy is spelled once.
+ * at it, and "Private" would claim an access control the system does not enforce for an
+ * off-site listing, whose URL stays open. See {@link visibilityLevelDescription}, which is
+ * reused as the tooltip so the copy is spelled once.
  */
 export function visibilityBadgeFor(
   restrictedAudience: AppListingVisibility | null

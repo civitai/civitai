@@ -316,9 +316,21 @@ function refused(
 }
 
 /** A rating judgment on an item that settled while it waited in the buffer still counts toward the Daily Watch. */
-async function creditLate(userId: number, itemId: number, answer: string): Promise<boolean> {
+async function creditLate(
+  userId: number,
+  itemId: number,
+  answer: string,
+  isModerator?: boolean
+): Promise<boolean> {
   try {
-    return await creditLateJudgment(db, { userId, itemId, answer, now: queueDeps.now() });
+    return await creditLateJudgment(db, {
+      userId,
+      itemId,
+      answer,
+      now: queueDeps.now(),
+      isModerator,
+      voteLimits: queueDeps.voteLimits,
+    });
   } catch (error) {
     console.error('knights: could not count a late judgment toward the Watch', {
       userId,
@@ -385,7 +397,7 @@ async function recordVote(
       const watchCounted =
         ref.kind === 'queue' &&
         STALE_REASONS.has(result.reason) &&
-        (await creditLate(locals.user.id, itemId, answer));
+        (await creditLate(locals.user.id, itemId, answer, locals.user.isModerator));
       return fail(result.reason === 'bad-block-reason' ? 400 : 409, {
         message: REJECTION_TEXT[result.reason],
         reason: result.reason,

@@ -40,6 +40,7 @@ export default PublicEndpoint(
         browsingLevel: getRequestBrowsingLevel({
           features: getFeatureFlagsLazy({ user, req }),
           user,
+          req,
         }),
       });
       return res

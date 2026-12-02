@@ -280,6 +280,44 @@ describe('a judgment on an item that settled while it waited in the buffer', () 
     expect((await dayRow(1, D1)).votes).toBe(1);
   });
 
+  it('is refused while the player is paced, and counts once the limits leave room', async () => {
+    await seedPlayer(pg, 1);
+    await voteOnFreshItem(1, NOON(D1));
+    const itemId = await settledItem(NOON(D1));
+    const paced = (max: number) =>
+      creditLateJudgment(db, {
+        userId: 1,
+        itemId,
+        answer: '4',
+        now: NOON(D1),
+        voteLimits: Promise.resolve([{ windowSeconds: 3600, max }]),
+      });
+
+    expect(await paced(1)).toBe(false);
+    expect(await ledger(itemId)).toEqual([]);
+    expect((await dayRow(1, D1)).votes).toBe(1);
+
+    expect(await paced(2)).toBe(true);
+    expect((await dayRow(1, D1)).votes).toBe(2);
+  });
+
+  it('is not paced for a moderator', async () => {
+    await seedPlayer(pg, 1);
+    await voteOnFreshItem(1, NOON(D1));
+    const itemId = await settledItem(NOON(D1));
+
+    expect(
+      await creditLateJudgment(db, {
+        userId: 1,
+        itemId,
+        answer: '4',
+        now: NOON(D1),
+        isModerator: true,
+        voteLimits: [{ windowSeconds: 3600, max: 1 }],
+      })
+    ).toBe(true);
+  });
+
   it('refuses an image the player already judged, so a paid vote resent after its item settled earns nothing more', async () => {
     await seedPlayer(pg, 1);
     const id = ++imageId;

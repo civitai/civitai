@@ -215,6 +215,37 @@ describe('createImage', () => {
     expect(createdMetadata()).toEqual(UNRELATED);
   });
 
+  it('drops a client stored-object reading, which the listing attach gate trusts', async () => {
+    const forged = { storedAnimated: false, storedEtag: 'forged-tag' };
+    const parsed = imageSchema.parse({ url: KEY, metadata: { size: 1, ...forged } });
+    expect(parsed.metadata).toEqual({ size: 1 });
+
+    await createImage({
+      url: KEY,
+      userId: 1,
+      type: 'image',
+      skipIngestion: true,
+      metadata: { ...CLIENT_METADATA, ...forged },
+    } as never);
+    expect(createdMetadata()).toEqual(UNRELATED);
+  });
+
+  it('writes the stored-object reading only from storedObjectReading', async () => {
+    await createImage({
+      url: KEY,
+      userId: 1,
+      type: 'image',
+      skipIngestion: true,
+      metadata: { ...CLIENT_METADATA, storedAnimated: false },
+      storedObjectReading: { etag: '"measured-tag"', animated: true },
+    } as never);
+    expect(createdMetadata()).toEqual({
+      ...UNRELATED,
+      storedEtag: 'measured-tag',
+      storedAnimated: true,
+    });
+  });
+
   it('drops a client account-deletion prior state, which an account restore writes back', async () => {
     const forged = {
       accountDeletionPriorIngestion: 'Scanned',

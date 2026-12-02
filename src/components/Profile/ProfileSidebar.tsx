@@ -101,7 +101,8 @@ const mapSize: Record<
     badgeCount: 7,
   },
   desktop: {
-    avatar: constants.profile.sidebarAvatarSize,
+    // The legacy sidebar; the redesign uses constants.profile.sidebarAvatarSize.
+    avatar: 144,
     icons: 24,
     username: 'xl',
     text: 'md',
@@ -132,6 +133,7 @@ export function ProfileSidebar({ username, className }: { username: string; clas
   const sizeOpts = mapSize[isMobile ? 'mobile' : 'desktop'];
   // Mobile renders this inside ProfileHeader with its own action row, so only desktop changes.
   const redesign = !!features.profileRedesign && !isMobile;
+  const avatarSize = redesign ? constants.profile.sidebarAvatarSize : sizeOpts.avatar;
   const [mainBuzzColor] = useAvailableBuzz();
   const buzzColorConfig = useBuzzCurrencyConfig(mainBuzzColor);
 
@@ -315,7 +317,7 @@ export function ProfileSidebar({ username, className }: { username: string; clas
   // The sidebar scrolls, so it clips a showcase hat reaching above the avatar unless it makes room.
   const hatRoom =
     showEventCosmetics && isShowcaseHatShowing(user.showcaseHat)
-      ? avatarHatOverhang(user.showcaseHat, sizeOpts.avatar)
+      ? avatarHatOverhang(user.showcaseHat, avatarSize)
       : 0;
   // Redesign: a hat gets just enough room for itself and its drop shadow, never less than the
   // no-hat padding. Never undefined: dropping the inline padding-top beside a `var()` padding
@@ -328,7 +330,7 @@ export function ProfileSidebar({ username, className }: { username: string; clas
 
   const avatar = (
     <UserAvatar
-      avatarSize={sizeOpts.avatar}
+      avatarSize={avatarSize}
       user={{ ...user, cosmetics: equippedCosmetics }}
       size={sizeOpts.username}
       // Oversized radius to make it always a circle

@@ -24,6 +24,16 @@ export const MAX_LISTING_ICON_SIZE_BYTES = 1 * 1024 * 1024; // 1 MiB
 export const MAX_LISTING_COVER_SIZE_BYTES = 4 * 1024 * 1024; // 4 MiB
 
 /**
+ * A COVER may instead be a short muted loop: an MP4 or WebM, stored and scanned as a
+ * `video` Image (the scan pipeline extracts and checks its frames). Icons and
+ * screenshots stay still images. Its own byte cap, and a running-time cap, both
+ * checked on the stored object at upload and again at attach.
+ */
+export const LISTING_COVER_VIDEO_ALLOWED_MIME = ['video/mp4', 'video/webm'] as const;
+export const MAX_LISTING_COVER_VIDEO_SIZE_BYTES = 8 * 1024 * 1024; // 8 MiB
+export const MAX_LISTING_COVER_VIDEO_DURATION_SECONDS = 10;
+
+/**
  * The loosest per-kind byte cap. Bytes above this satisfy NO asset kind, so an
  * upload-time path that does not yet know the kind can reject there — and bound
  * how much it reads back out of the store to measure an upload.
@@ -127,6 +137,16 @@ export const LISTING_ASSET_FORMAT_TO_MIME: Partial<
   webp: 'image/webp',
 };
 
+/**
+ * The refusal for an animated listing image (animated WebP / GIF, or an APNG). Every
+ * surface that shows listing media renders a still frame, so motion would reach a
+ * reviewer and a viewer only as whatever its first frame happens to be — refused at
+ * every ingest that reads the bytes, and at attach: on a recorded animated reading,
+ * or, for a row with no reading, on a measurement of its stored bytes.
+ */
+export const LISTING_ANIMATED_IMAGE_REASON =
+  "animated images can't be used as listing media — upload a still PNG, JPEG or WebP, or an MP4 or WebM video for an animated cover";
+
 /** Max caption length (a one-line gallery caption, not markdown). */
 export const LISTING_SCREENSHOT_CAPTION_MAX = 280;
 
@@ -142,6 +162,17 @@ export type ListingImageMeta = {
   sizeBytes?: number | null;
   /** MIME type (from `Image.mimeType`) when known; unconstrained when absent. */
   mimeType?: string | null;
+  /**
+   * A `video` row's running time in seconds (`Image.metadata.duration`). Required for
+   * a video cover: a video whose length nothing measured is refused, not assumed short.
+   */
+  durationSeconds?: number | null;
+  /**
+   * A recorded measurement found more than one frame in the stored bytes. Only `true`
+   * refuses HERE; this validator never reads bytes. The attach gate measures a row that
+   * recorded no reading itself (`loadValidatedImage`), and refuses it if it cannot.
+   */
+  animated?: boolean | null;
 };
 
 export type ValidateListingImageResult = { ok: true } | { ok: false; reason: string };
@@ -180,6 +211,19 @@ export type ValidateListingImageOptions = {
   skipOrientationSensitive?: boolean;
 };
 
+/**
+ * The per-kind byte-cap refusal, or `null` within the cap (or when the size is unknown). The one
+ * statement of that rule and its wording: the validator and the attach gate's own measurement
+ * both use it.
+ */
+export function listingAssetSizeReason(
+  kind: ListingAssetKind,
+  sizeBytes: number | null | undefined
+): string | null {
+  const cap = KIND_SIZE_CAP[kind];
+  return sizeBytes != null && sizeBytes > cap ? `${kind} is ${sizeBytes} bytes (max ${cap})` : null;
+}
+
 const KIND_SIZE_CAP: Record<ListingAssetKind, number> = {
   icon: MAX_LISTING_ICON_SIZE_BYTES,
   cover: MAX_LISTING_COVER_SIZE_BYTES,
@@ -203,19 +247,69 @@ export function validateListingImage(
   kind: ListingAssetKind,
   opts?: ValidateListingImageOptions
 ): ValidateListingImageResult {
+  if (meta.type === 'video' && kind === 'cover') {
+    const videoReason = listingCoverVideoReason(meta);
+    if (videoReason) return { ok: false, reason: videoReason };
+    return validateListingGeometry(meta, kind, opts);
+  }
   if (meta.type !== 'image') {
-    return { ok: false, reason: `asset must be an image (got type "${meta.type}")` };
+    return {
+      ok: false,
+      reason:
+        meta.type === 'video'
+          ? `${kind} must be an image — only the cover can be a video`
+          : `asset must be an image (got type "${meta.type}")`,
+    };
   }
   if (meta.mimeType != null && !LISTING_ASSET_ALLOWED_MIME.includes(meta.mimeType as never)) {
     return {
       ok: false,
-      reason: `unsupported image type "${meta.mimeType}" (allowed: ${LISTING_ASSET_ALLOWED_MIME.join(', ')})`,
+      reason: `unsupported image type "${
+        meta.mimeType
+      }" (allowed: ${LISTING_ASSET_ALLOWED_MIME.join(', ')})`,
     };
   }
-  const cap = KIND_SIZE_CAP[kind];
-  if (meta.sizeBytes != null && meta.sizeBytes > cap) {
-    return { ok: false, reason: `${kind} is ${meta.sizeBytes} bytes (max ${cap})` };
+  if (meta.animated === true) return { ok: false, reason: LISTING_ANIMATED_IMAGE_REASON };
+  const sizeReason = listingAssetSizeReason(kind, meta.sizeBytes);
+  if (sizeReason) return { ok: false, reason: sizeReason };
+  return validateListingGeometry(meta, kind, opts);
+}
+
+/**
+ * Why a `video` row cannot be a cover, before its geometry is checked — or `null`.
+ * Container, byte size and running time; the geometry rules are the image cover's.
+ */
+export function listingCoverVideoReason(meta: {
+  mimeType?: string | null;
+  sizeBytes?: number | null;
+  durationSeconds?: number | null;
+}): string | null {
+  if (meta.mimeType != null && !LISTING_COVER_VIDEO_ALLOWED_MIME.includes(meta.mimeType as never)) {
+    return `unsupported cover video type "${
+      meta.mimeType
+    }" (allowed: ${LISTING_COVER_VIDEO_ALLOWED_MIME.join(', ')})`;
   }
+  if (meta.sizeBytes != null && meta.sizeBytes > MAX_LISTING_COVER_VIDEO_SIZE_BYTES) {
+    return `cover video is ${meta.sizeBytes} bytes (max ${MAX_LISTING_COVER_VIDEO_SIZE_BYTES})`;
+  }
+  const duration = meta.durationSeconds;
+  if (duration == null || !Number.isFinite(duration) || duration <= 0) {
+    return "cover video's length could not be read — upload it again";
+  }
+  if (duration > MAX_LISTING_COVER_VIDEO_DURATION_SECONDS) {
+    return `cover video is ${duration.toFixed(
+      1
+    )}s long (max ${MAX_LISTING_COVER_VIDEO_DURATION_SECONDS}s)`;
+  }
+  return null;
+}
+
+/** The dimension rules shared by every kind, and by an image or video cover alike. */
+function validateListingGeometry(
+  meta: ListingImageMeta,
+  kind: ListingAssetKind,
+  opts?: ValidateListingImageOptions
+): ValidateListingImageResult {
   const { width, height } = meta;
   if (!width || !height || width <= 0 || height <= 0) {
     return { ok: false, reason: `${kind} has unknown or non-positive dimensions` };
@@ -235,33 +329,60 @@ export function validateListingImage(
     const minSide = Math.min(width, height);
     const maxSide = Math.max(width, height);
     if (axisAware && (aspect < LISTING_ICON_ASPECT_MIN || aspect > LISTING_ICON_ASPECT_MAX)) {
-      return { ok: false, reason: `icon must be square-ish (aspect ${aspect.toFixed(2)} outside ${LISTING_ICON_ASPECT_MIN}–${LISTING_ICON_ASPECT_MAX})` };
+      return {
+        ok: false,
+        reason: `icon must be square-ish (aspect ${aspect.toFixed(
+          2
+        )} outside ${LISTING_ICON_ASPECT_MIN}–${LISTING_ICON_ASPECT_MAX})`,
+      };
     }
     if (minSide < LISTING_ICON_MIN_PX) {
-      return { ok: false, reason: `icon must be at least ${LISTING_ICON_MIN_PX}px on its shorter side (got ${minSide}px)` };
+      return {
+        ok: false,
+        reason: `icon must be at least ${LISTING_ICON_MIN_PX}px on its shorter side (got ${minSide}px)`,
+      };
     }
     if (maxSide > LISTING_ICON_MAX_PX) {
-      return { ok: false, reason: `icon must be at most ${LISTING_ICON_MAX_PX}px on its longer side (got ${maxSide}px)` };
+      return {
+        ok: false,
+        reason: `icon must be at most ${LISTING_ICON_MAX_PX}px on its longer side (got ${maxSide}px)`,
+      };
     }
   } else if (kind === 'cover') {
     if (axisAware && (aspect < LISTING_COVER_ASPECT_MIN || aspect > LISTING_COVER_ASPECT_MAX)) {
-      return { ok: false, reason: `cover must be landscape (aspect ${aspect.toFixed(2)} outside ${LISTING_COVER_ASPECT_MIN}–${LISTING_COVER_ASPECT_MAX})` };
+      return {
+        ok: false,
+        reason: `cover must be landscape (aspect ${aspect.toFixed(
+          2
+        )} outside ${LISTING_COVER_ASPECT_MIN}–${LISTING_COVER_ASPECT_MAX})`,
+      };
     }
     // Stated over the WIDTH specifically, not the shorter side, so a transposed
     // reading can flip it either way — orientation-sensitive despite not being an
     // aspect band.
     if (axisAware && width < LISTING_COVER_MIN_WIDTH_PX) {
-      return { ok: false, reason: `cover must be at least ${LISTING_COVER_MIN_WIDTH_PX}px wide (got ${width}px)` };
+      return {
+        ok: false,
+        reason: `cover must be at least ${LISTING_COVER_MIN_WIDTH_PX}px wide (got ${width}px)`,
+      };
     }
   } else {
     if (
       axisAware &&
       (aspect < LISTING_SCREENSHOT_ASPECT_MIN || aspect > LISTING_SCREENSHOT_ASPECT_MAX)
     ) {
-      return { ok: false, reason: `screenshot aspect ${aspect.toFixed(2)} is outside ${LISTING_SCREENSHOT_ASPECT_MIN}–${LISTING_SCREENSHOT_ASPECT_MAX}` };
+      return {
+        ok: false,
+        reason: `screenshot aspect ${aspect.toFixed(
+          2
+        )} is outside ${LISTING_SCREENSHOT_ASPECT_MIN}–${LISTING_SCREENSHOT_ASPECT_MAX}`,
+      };
     }
     if (Math.min(width, height) < LISTING_SCREENSHOT_MIN_PX) {
-      return { ok: false, reason: `screenshot must be at least ${LISTING_SCREENSHOT_MIN_PX}px on its shorter side` };
+      return {
+        ok: false,
+        reason: `screenshot must be at least ${LISTING_SCREENSHOT_MIN_PX}px on its shorter side`,
+      };
     }
   }
   return { ok: true };
@@ -281,7 +402,10 @@ export type ListingAssetsQueryInput = z.infer<typeof listingAssetsQuerySchema>;
 /** Poll the scan status of freshly-attached asset images (icon/cover/screenshots).
  *  Bounded to the icon + cover + the ≤8 screenshot cap. */
 export const assetScanStatusesSchema = z.object({
-  imageIds: z.array(imageId).min(1).max(MAX_LISTING_SCREENSHOTS + 2),
+  imageIds: z
+    .array(imageId)
+    .min(1)
+    .max(MAX_LISTING_SCREENSHOTS + 2),
 });
 export type AssetScanStatusesInput = z.infer<typeof assetScanStatusesSchema>;
 
@@ -343,3 +467,18 @@ export const appListingAuthoringContextSchema = z.object({
   appListingId: z.string().min(1).max(64),
 });
 export type AppListingAuthoringContextInput = z.infer<typeof appListingAuthoringContextSchema>;
+
+/** Make an on-site app's source repo public (linked as its listing's Source) or private again. */
+export const setAppSourcePublicSchema = z.object({
+  appListingId: z.string().min(1).max(64),
+  public: z.boolean(),
+  /** A moderator's reason for taking the source down (unpublishing an app not theirs). */
+  reason: z.string().max(500).optional(),
+});
+export type SetAppSourcePublicInput = z.infer<typeof setAppSourcePublicSchema>;
+
+/** An app's published source view: the tree, and one file with `path`. */
+export const getPublishedSourceSchema = z.object({
+  slug: z.string().min(1).max(64),
+  path: z.string().min(1).max(1024).optional(),
+});

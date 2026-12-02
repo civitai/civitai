@@ -111,6 +111,7 @@ export default MixedAuthEndpoint(async function handler(req, res, user) {
         viewerBrowsingLevel: getRequestBrowsingLevel({
           features: getFeatureFlagsLazy({ user, req }),
           user,
+          req,
         }),
       }
     );

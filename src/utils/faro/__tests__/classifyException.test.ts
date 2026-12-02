@@ -128,8 +128,6 @@ describe('classifyException — DROP: request aborts', () => {
 describe('classifyException — DROP: ad-blocker / 3p script blocks', () => {
   const hosts = [
     'Failed to load script: //securepubads.g.doubleclick.net/tag/js/gpt.js',
-    'Failed to load script: //cdn.snigelweb.com/adengine/loader.js',
-    'Failed to load script: //adengine.snigelw.com/loader.js',
     'Failed to load script: //www.flashb.id/universal/f812656a.js',
     'Failed to load script: googletag',
     'Failed to load script: //doubleclick.net/x',
@@ -1662,7 +1660,7 @@ describe('classifyException — rule 6b: TAG a bare network failure an ad networ
   it.each([
     ['https://securepubads.g.doubleclick.net/pagead/managed/js/gpt/m202609250101/pubads_impl.js'],
     ['https://www.googletagmanager.com/gtag/js?id=G-TESTID001'],
-    ['https://cdn.snigelweb.com/prebid/11.29.0-snpbjs/prebid.js?v=20389'],
+    ['https://www.flashb.id/assets/js/hbdbrk_69ad3c2c93c87a2ae0f2_m.js'],
   ])('tags a `Failed to fetch` whose outermost frame is %s', (filename) => {
     const r = classifyException(exc('TypeError', 'Failed to fetch', prodStack({ filename })));
     expect(r.drop).toBe(false);
