@@ -3,6 +3,7 @@ import JSZip from 'jszip';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as AppListingRating from '~/server/services/blocks/app-listing-rating';
 import type * as AppDeveloperTermsService from '~/server/services/blocks/app-developer-terms.service';
+import { VERIFIED_REVIEW_BUILD } from './review-build-gate.fixture';
 // Publish paths here run as a developer who accepted the App Developer Terms; a test that needs the
 // refusal overrides the stub.
 vi.mock('~/server/services/blocks/app-developer-terms.service', async (importOriginal) => ({
@@ -213,6 +214,7 @@ function pendingRow() {
     submittedByUserId: 4242,
     appBlockId: 'apb_1',
     deployState: null,
+    ...VERIFIED_REVIEW_BUILD,
   };
 }
 
@@ -1132,6 +1134,7 @@ function vkPendingRow(manifest: unknown = VK_NEW_MANIFEST) {
     submittedByUserId: 4243,
     appBlockId: 'apb_vk',
     deployState: null,
+    ...VERIFIED_REVIEW_BUILD,
   };
 }
 

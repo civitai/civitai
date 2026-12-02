@@ -185,7 +185,7 @@ describe('the submit receipt the next reply is told', () => {
   it('🔴 names each open problem with its fix, blocking first, and that a new submit is refused for now', () => {
     expect(submittedListingNote(SUBMITTED)).toBe(
       [
-        'The user submitted my-app 0.2.0 for review (no new submit until it is reviewed). Its store listing still needs:',
+        'The user submitted my-app 0.2.0 for review (no new submit until it is reviewed, unless its build check fails: get_review_feedback shows the result and the error). Its store listing still needs:',
         '- missing-cover (blocking) [generate_app_cover]: Offer one with generate_app_cover (price shown; the user’s press pays).',
         '- no-screenshots [needs_user]: The user adds screenshots on the listing’s Media tab (via /apps/build).',
         '- empty-tagline [update_listing_text]: Offer a tagline with update_listing_text; the listing gets it when a version with it is approved.',
@@ -209,7 +209,7 @@ describe('the submit receipt the next reply is told', () => {
         problems: [{ code: 'scanning-media', blocking: false }],
       })
     ).toBe(
-      'The user submitted my-app 0.2.0 for review (no new submit until it is reviewed). Its store listing has nothing left to fix.'
+      'The user submitted my-app 0.2.0 for review (no new submit until it is reviewed, unless its build check fails: get_review_feedback shows the result and the error). Its store listing has nothing left to fix.'
     );
   });
 

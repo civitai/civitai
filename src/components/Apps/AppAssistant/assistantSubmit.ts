@@ -285,7 +285,7 @@ export const SUBMIT_BUTTON_TEXT = 'Submit for review';
 export const OFFER_CLOSED =
   'This offer closed because the conversation moved on. Ask App Assistant to submit the app again.';
 export const submittedText = ({ name, version }: SubmitManifest) =>
-  `Submitted ${name} ${version} for review. A moderator reviews it before it goes live in the App Store.`;
+  `Submitted ${name} ${version} for review. It is built first; once the build passes, a moderator reviews it before it goes live in the App Store.`;
 
 export interface SubmitCardsDeps {
   /** The app (by sandbox name) as the bundle a press would send. */

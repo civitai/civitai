@@ -37,6 +37,8 @@ export function useReviewPreview(publishRequestId: string) {
         if (isReviewPreviewBuilding(s)) return 3000;
         // Queued for a platform build slot: poll until the build starts.
         if (s === 'preview-queued') return 10000;
+        // A platform failure waiting for its automatic retry: poll until it is queued again.
+        if (s === 'preview-retrying') return 30000;
         // Keep a SLOW poll alive while the preview is live — it detects
         // approve/reject/teardown state changes. getReviewStatus mints a fresh
         // `?mr=<token>` previewUrl (120s TTL) on every poll, but the IFRAME src is
@@ -62,7 +64,8 @@ export function useReviewPreview(publishRequestId: string) {
   const url = statusQuery.data?.previewUrl ?? detail?.url;
   const inProgress = isReviewPreviewBuilding(state);
   const isLive = state === 'preview-live';
-  const isFailed = state === 'preview-failed';
+  // The app's own build failure is a failed preview too (Rebuild / Dismiss stay offered).
+  const isFailed = state === 'preview-failed' || state === 'preview-build-failed';
 
   // Stabilize the IFRAME src so it does NOT change on every poll. getReviewStatus
   // mints a fresh `?mr=<token>` previewUrl every 60s poll; binding the iframe

@@ -13,6 +13,15 @@ import {
   type ReviewPreviewState,
   type StoredReviewPreviewState,
 } from '~/shared/constants/app-review-preview.constants';
+import {
+  isReviewBuildVerified,
+  MODERATOR_HIDDEN_PENDING_WHERE,
+  MODERATOR_VISIBLE_PENDING_WHERE,
+  REVIEW_BUILD_VERIFIED_DETAIL_MARK,
+  reviewBuildApproveRefusal,
+  reviewBuildGateOfRow,
+  type ReviewBuildGate,
+} from '~/shared/constants/app-review-build-gate';
 import type { RateLimitMeta } from '~/shared/utils/rate-limit-meta';
 import type {
   NewPendingSubmission,
@@ -1379,9 +1388,26 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
   const conflicting = await dbRead.appBlockPublishRequest.findFirst({
     where: { slug, status: 'pending' },
     // fileSummary: a staff submit on the owner's behalf is named as one in the refusal.
-    select: { id: true, submittedByUserId: true, fileSummary: true },
+    // deployState/deployDetail: the build gate (a failed own build is replaced, below).
+    select: {
+      id: true,
+      submittedByUserId: true,
+      fileSummary: true,
+      deployState: true,
+      deployDetail: true,
+    },
   });
-  if (conflicting) {
+  // THE BUILD GATE: the submitter's own pending version whose APP build failed is never reviewed,
+  // so a new version REPLACES it rather than asking them to withdraw first (which would also
+  // delete a first version's draft listing). Superseded the way a git push supersedes.
+  if (
+    conflicting &&
+    conflicting.submittedByUserId === submittedByUserId &&
+    reviewBuildGateOfRow(conflicting) === 'build-failed' &&
+    (await supersedeBuildFailedRequest(conflicting.id))
+  ) {
+    // Replaced: no conflict left.
+  } else if (conflicting) {
     if (conflicting.submittedByUserId === submittedByUserId) {
       throw new Error(
         `you already have a pending submission for slug ${slug} (${conflicting.id}); withdraw it first with \`civitai app withdraw ${conflicting.id}\` before resubmitting`
@@ -2132,6 +2158,27 @@ export async function getMyPendingForSlug(opts: {
  *   - NOT_PENDING — the caller owns the row but it is no longer `pending`
  *                   (approved / rejected), so it cannot be withdrawn.
  */
+/**
+ * Retire a pending request whose app build failed (the build gate's `build-failed`), because its
+ * submitter is sending a new version. Status-guarded on the row still being pending AND still
+ * `preview-build-failed`, so a moderator's rebuild that passed meanwhile is never thrown away.
+ * Its preview, agent review and review data go with it, as on a git-push supersede; its draft
+ * listing stays (the new version's submit reuses it). Returns whether it was retired.
+ */
+async function supersedeBuildFailedRequest(publishRequestId: string): Promise<boolean> {
+  const { dbWrite } = await import('~/server/db/client');
+  const { count } = await dbWrite.appBlockPublishRequest.updateMany({
+    where: { id: publishRequestId, status: 'pending', deployState: 'preview-build-failed' },
+    data: { status: 'withdrawn' },
+  });
+  if (count === 0) return false;
+  void teardownReviewForRequest(publishRequestId);
+  void teardownAgentReviewForRequest(publishRequestId);
+  void teardownReviewStorageForRequest(publishRequestId);
+  closeStorageMigrationRunsOf(publishRequestId);
+  return true;
+}
+
 export type WithdrawRequestErrorCode = 'NOT_FOUND' | 'NOT_OWNED' | 'NOT_PENDING';
 
 export class WithdrawRequestError extends Error {
@@ -3635,13 +3682,26 @@ async function currentBootCheckMode(): Promise<ReviewBootCheckMode> {
   }
 }
 
-/** The `where` for the on-site PENDING queue — shared by the list and its count. */
-const PENDING_REQUEST_WHERE = { status: 'pending' } as const;
+/**
+ * The `where` for the on-site PENDING queue — shared by the list and its count. 🔴 THE BUILD GATE:
+ * only requests a moderator can act on (`MODERATOR_VISIBLE_PENDING_WHERE`, the query spelling of
+ * `reviewBuildGateOf`): a request whose build is still being checked, or whose own build failed,
+ * is not in it and is never counted.
+ */
+const PENDING_REQUEST_WHERE = { status: 'pending', ...MODERATOR_VISIBLE_PENDING_WHERE };
+
+/** The rest of the pending requests: the queue's deliberate "still checking or failed" view. */
+const UNVERIFIED_PENDING_REQUEST_WHERE = { status: 'pending', ...MODERATOR_HIDDEN_PENDING_WHERE };
+
+/** Which part of the pending requests a queue read lists. */
+export type PendingQueueView = 'reviewable' | 'unverified';
 
 /** How many on-site publish requests are waiting for review (the Pending tab's badge). */
-export async function countPendingRequests(): Promise<number> {
+export async function countPendingRequests(view: PendingQueueView = 'reviewable'): Promise<number> {
   const { dbRead } = await import('~/server/db/client');
-  return dbRead.appBlockPublishRequest.count({ where: PENDING_REQUEST_WHERE });
+  return dbRead.appBlockPublishRequest.count({
+    where: view === 'unverified' ? UNVERIFIED_PENDING_REQUEST_WHERE : PENDING_REQUEST_WHERE,
+  });
 }
 
 /**
@@ -3657,6 +3717,12 @@ export async function listPendingRequests(
      * surface never receives the field and the queue shows no AI chip for them.
      */
     includeAgentReview?: boolean;
+    /**
+     * `reviewable` (the default): what a moderator can act on. `unverified`: the requests the
+     * build gate keeps out of it (still being checked, or the app's own build failed), for a
+     * moderator who looks for one deliberately. Approve stays refused for those.
+     */
+    view?: PendingQueueView;
   } = {}
 ) {
   const [{ dbRead }, { reviewRepoUrl, repoCommitUrl }] = await Promise.all([
@@ -3665,7 +3731,7 @@ export async function listPendingRequests(
   ]);
   const limit = Math.min(opts.limit ?? 25, 100);
   const rows = await dbRead.appBlockPublishRequest.findMany({
-    where: PENDING_REQUEST_WHERE,
+    where: opts.view === 'unverified' ? UNVERIFIED_PENDING_REQUEST_WHERE : PENDING_REQUEST_WHERE,
     orderBy: { submittedAt: 'asc' },
     take: limit + 1,
     ...(opts.cursor ? { cursor: { id: opts.cursor }, skip: 1 } : {}),
@@ -3751,6 +3817,9 @@ export async function listPendingRequests(
         // The SAME reported state `getReviewStatus` gives the review page (one rule, including
         // #8240's expiry from the build's start), so the queue chip and the page agree.
         previewState: reportedReviewPreviewState(deployState, deployDetail, deployUpdatedAt, now),
+        // THE BUILD GATE, from the one rule (`reviewBuildGateOf`): Approve is offered only when
+        // `verified`, and the server refuses it otherwise.
+        buildGate: reviewBuildGateOfRow({ deployState, deployDetail }),
         // The review boot check's result + mode (never the rest of the detail), for the action
         // bar's notices and the fast lane. Approve itself is refused by the boot-check HOLD.
         previewBootCheck: reviewBootCheckSummary(deployState, parseReviewDetail(deployDetail)),
@@ -3956,6 +4025,29 @@ export async function listVersionHistory(opts: { slug: string }) {
   return { items: truncated ? rows.slice(0, VERSION_HISTORY_LIMIT) : rows, truncated };
 }
 
+/** Approve refused: the version's review build has not passed (the build gate). */
+export class ReviewBuildNotVerifiedError extends Error {
+  readonly gate: ReviewBuildGate;
+  constructor(gate: ReviewBuildGate) {
+    super(reviewBuildApproveRefusal(gate));
+    this.name = 'ReviewBuildNotVerifiedError';
+    this.gate = gate;
+  }
+}
+
+/**
+ * Throw {@link ReviewBuildNotVerifiedError} unless the pending request's review build passed.
+ * The approve-side half of the build gate, exported so its refusal is tested on its own.
+ */
+export function assertReviewBuildVerified(request: {
+  deployState: string | null | undefined;
+  deployDetail: string | null | undefined;
+}): void {
+  if (!isReviewBuildVerified(request)) {
+    throw new ReviewBuildNotVerifiedError(reviewBuildGateOfRow(request));
+  }
+}
+
 export type ApproveRequestParams = {
   publishRequestId: string;
   reviewerUserId: number;
@@ -4073,6 +4165,11 @@ async function approveRequestUnderClaim(
   if (request.status !== 'pending') {
     throw new Error(`cannot approve a request in status ${request.status}`);
   }
+  // 🔴 THE BUILD GATE. A version is approvable only once a review build of it has PASSED
+  // (`~/shared/constants/app-review-build-gate`): every approve path (the review page, Approve &
+  // next, the queue, any API caller) comes through here, so this is the one place it is enforced.
+  // Before any other check or write, so a refused approve changes nothing.
+  assertReviewBuildVerified(request);
   // 🔴 THE STORAGE SDK FLOOR, again on the bytes this approve ships: a request queued before the
   // submit check existed, or through the git-push path (which never runs it), may still install an
   // `@civitai/sdk` that cannot parse a document reply. Reads the bundle only for a storage app.
@@ -6466,7 +6563,65 @@ export type ReviewPreviewDetail = {
    * `preview-building` write replaces the detail, so a rebuild never inherits an old result.
    */
   bootCheck?: ReviewBootCheckRecord;
+  /**
+   * THE BUILD GATE (`~/shared/constants/app-review-build-gate`): the commit a review build of this
+   * request built successfully, and when. Written by the build callback on the first pass and
+   * carried by every later writer of this detail (see {@link carriedVerification}), so a rebuild,
+   * a teardown or a failed deploy never takes it away.
+   */
+  verifiedSha?: string;
+  verifiedAt?: string;
+  /** Which build of this request this is (1 = the first; automatic retries count up). */
+  attempt?: number;
+  /** `preview-retrying`: when the automatic retry is due (ISO). */
+  retryAt?: string;
+  /**
+   * No preview yet (`deploy_state` null): the automatic build waits for the author's daily
+   * automatic-build allowance (`daily-limit`) or a readable counter (`counter-unreadable`) until
+   * this time (ISO). See `review-autodeploy.service`.
+   */
+  deferredUntil?: string;
+  deferReason?: 'daily-limit' | 'counter-unreadable';
+  /** The classified failure of the latest failed review build (`review-build-failure`). */
+  buildFailure?: ReviewBuildFailureRecord;
 };
+
+/** The failure of a review build, as stored on the preview detail. */
+export type ReviewBuildFailureRecord = {
+  cause: 'app' | 'platform' | 'unknown';
+  /** The classifier row that decided it. */
+  rule: string;
+  /** The pipeline step that failed, when the build reported one. */
+  failedStep?: string;
+  /**
+   * The redacted build-log excerpt (`redactBuildFailureExcerpt`): the failing step's last lines.
+   * App-produced text: shown as text, never as markup.
+   */
+  excerpt?: string;
+  /** Which build of the request failed. */
+  attempt: number;
+  at: string;
+};
+
+/**
+ * The parts of a preview detail that outlive the build they came from: a passed build
+ * (`verifiedSha` / `verifiedAt`). Every writer that REPLACES a pending request's detail spreads
+ * this from the detail it replaces.
+ */
+export function carriedVerification(
+  previous: ReviewPreviewDetail | string | null | undefined
+): Pick<ReviewPreviewDetail, 'verifiedSha' | 'verifiedAt'> {
+  const prev =
+    typeof previous === 'string' || previous == null ? parseReviewDetail(previous) : previous;
+  if (typeof prev.verifiedSha !== 'string' || !/^[0-9a-f]{40}$/.test(prev.verifiedSha)) return {};
+  return {
+    verifiedSha: prev.verifiedSha,
+    ...(typeof prev.verifiedAt === 'string' ? { verifiedAt: prev.verifiedAt } : {}),
+  };
+}
+
+/** What a build-slot claim carries into the new build's detail. */
+export type ReviewBuildCarry = Pick<ReviewPreviewDetail, 'verifiedSha' | 'verifiedAt' | 'attempt'>;
 
 /** Pack a ReviewPreviewDetail into the deploy_detail string column. */
 function packReviewDetail(detail: ReviewPreviewDetail): string {
@@ -6520,7 +6675,12 @@ export async function markReviewPreviewState(
   publishRequestId: string,
   state: StoredReviewPreviewState,
   detail: ReviewPreviewDetail,
-  opts?: { requireActivePreview?: boolean; expectedSha?: string }
+  opts?: {
+    requireActivePreview?: boolean;
+    expectedSha?: string;
+    /** Only write a row still in exactly this state (the stalled-build sweep's guard). */
+    expectedState?: StoredReviewPreviewState;
+  }
 ): Promise<number> {
   try {
     const { dbWrite } = await import('~/server/db/client');
@@ -6531,6 +6691,8 @@ export async function markReviewPreviewState(
         // Only advance a row that is STILL an active preview (torn-down rows have
         // deployState=null → excluded → no resurrection).
         ...(opts?.requireActivePreview ? { deployState: { startsWith: 'preview-' } } : {}),
+        // Narrower than requireActivePreview, so it wins when both are given.
+        ...(opts?.expectedState ? { deployState: opts.expectedState } : {}),
         // Stale-watcher guard: only advance if the row's current detail still
         // belongs to this build's sha (the serialized `"sha":"<sha>"` fragment).
         ...(opts?.expectedSha ? { deployDetail: { contains: `"sha":"${opts.expectedSha}"` } } : {}),
@@ -6794,7 +6956,14 @@ async function unpublishReplacedSharedPreview(
  * Any failure flips the row to `preview-failed` (freeing the slot) and throws.
  */
 export async function startClaimedReviewBuild(
-  request: { id: string; slug: string; bundleKey: string; forgejoCommitSha: string | null },
+  request: {
+    id: string;
+    slug: string;
+    bundleKey: string;
+    forgejoCommitSha: string | null;
+    /** What the claim carried from the detail it replaced (a passed build, the attempt number). */
+    carry?: ReviewBuildCarry;
+  },
   actor: ReviewPreviewActor,
   /** A rebuild's claim: the deploy detail it replaced (see unpublishReplacedSharedPreview). */
   opts: { replacedDeployDetail?: string | null } = {}
@@ -6804,10 +6973,26 @@ export async function startClaimedReviewBuild(
     import('./apps-pipeline.service'),
     import('./review-autodeploy.service'),
   ]);
-  const actorDetail = { ...reviewActorDetail(actor), buildStartedAt: new Date().toISOString() };
+  const actorDetail = {
+    ...reviewActorDetail(actor),
+    buildStartedAt: new Date().toISOString(),
+    // A passed build of this request stays passed; the attempt number drives the retry bound.
+    ...(request.carry ?? {}),
+  };
   // Every write after the claim requires the row to still be an active preview, so a moderator's
   // teardown mid-start is not resurrected.
   const guard = { requireActivePreview: true };
+  // A build that could not even be started is a platform failure: retried when automatic, shown
+  // to moderators when not (review-build-verification.service).
+  const startFailed = async (detail: ReviewPreviewDetail) => {
+    const { settleFailedReviewBuild } = await import('./review-build-verification.service');
+    await settleFailedReviewBuild({
+      publishRequestId: request.id,
+      baseDetail: detail,
+      source: { kind: 'start' },
+      guard,
+    });
+  };
 
   // Resolve the pending version's source tree. ZIP submissions read the
   // in-review repo HEAD (submitVersion pushed it there; one pending per slug);
@@ -6818,15 +7003,10 @@ export async function startClaimedReviewBuild(
     sha = await resolveReviewSourceSha(request);
   } catch (err) {
     await unpublishReplacedSharedPreview(request, opts.replacedDeployDetail, undefined);
-    await markReviewPreviewState(
-      request.id,
-      'preview-failed',
-      {
-        ...actorDetail,
-        error: `could not resolve the review source: ${(err as Error).message}`.slice(0, 240),
-      },
-      guard
-    );
+    await startFailed({
+      ...actorDetail,
+      error: `could not resolve the review source: ${(err as Error).message}`.slice(0, 240),
+    });
     throw err;
   }
   await unpublishReplacedSharedPreview(request, opts.replacedDeployDetail, sha);
@@ -6857,18 +7037,13 @@ export async function startClaimedReviewBuild(
       callbackUrl,
     });
   } catch (err) {
-    await markReviewPreviewState(
-      request.id,
-      'preview-failed',
-      {
-        sha,
-        host,
-        url,
-        ...actorDetail,
-        error: `review build trigger failed: ${(err as Error).message}`.slice(0, 240),
-      },
-      guard
-    );
+    await startFailed({
+      sha,
+      host,
+      url,
+      ...actorDetail,
+      error: `review build trigger failed: ${(err as Error).message}`.slice(0, 240),
+    });
     throw new Error(`could not start review build: ${(err as Error).message}`);
   }
   await recordRunTriggered('review', request.id, request.slug, sha, run.name);
@@ -7158,6 +7333,8 @@ export async function getReviewRequestById(publishRequestId: string): Promise<{
         await currentBootCheckMode(),
         reviewBootCheckSummary(deployState, parseReviewDetail(deployDetail))
       ),
+    // The build gate (same rule as the queue and approveRequest); only a pending row has one.
+    buildGate: mode === 'pending' ? reviewBuildGateOfRow({ deployState, deployDetail }) : null,
     bundleSizeBytes: r.bundleSizeBytes.toString(),
     reviewRepoUrl: reviewRepoUrl(r.slug),
     pushCommitUrl:
@@ -7587,21 +7764,47 @@ export async function releaseSettledBuildSlot(
   try {
     if (!/^[0-9a-f]{40}$/.test(build.sha)) return;
     const { dbWrite } = await import('~/server/db/client');
-    await dbWrite.appBlockPublishRequest.updateMany({
+    const where = {
+      id: publishRequestId,
+      OR: [
+        { deployState: { in: [...BUILDING_REVIEW_PREVIEW_STATES] }, status: { not: 'pending' } },
+        { deployState: null, deployDetail: { contains: STARTED_REVIEW_BUILD_DETAIL_MARK } },
+      ],
+      AND: [
+        { deployDetail: { contains: `"sha":"${build.sha}"` } },
+        ...(build.buildStartedAt
+          ? [{ deployDetail: { contains: `"buildStartedAt":"${build.buildStartedAt}"` } }]
+          : []),
+      ],
+    };
+    // The common case: nothing to keep. (Every matching detail carries this build's sha, so it
+    // is never NULL here and the NOT reads plainly.)
+    const { count } = await dbWrite.appBlockPublishRequest.updateMany({
       where: {
-        id: publishRequestId,
-        OR: [
-          { deployState: { in: [...BUILDING_REVIEW_PREVIEW_STATES] }, status: { not: 'pending' } },
-          { deployState: null, deployDetail: { contains: STARTED_REVIEW_BUILD_DETAIL_MARK } },
-        ],
+        ...where,
         AND: [
-          { deployDetail: { contains: `"sha":"${build.sha}"` } },
-          ...(build.buildStartedAt
-            ? [{ deployDetail: { contains: `"buildStartedAt":"${build.buildStartedAt}"` } }]
-            : []),
+          ...where.AND,
+          { NOT: { deployDetail: { contains: REVIEW_BUILD_VERIFIED_DETAIL_MARK } } },
         ],
       },
       data: { deployState: null, deployDetail: null, deployUpdatedAt: new Date() },
+    });
+    if (count > 0) return;
+    // A request torn down mid-REBUILD may already have a passed build (the build gate): release
+    // the slot and keep only that.
+    const row = await dbWrite.appBlockPublishRequest.findFirst({
+      where,
+      select: { deployDetail: true },
+    });
+    if (!row) return;
+    const kept = carriedVerification(row.deployDetail);
+    await dbWrite.appBlockPublishRequest.updateMany({
+      where: { ...where, AND: [...where.AND, { deployDetail: row.deployDetail }] },
+      data: {
+        deployState: null,
+        deployDetail: kept.verifiedSha ? packReviewDetail(kept) : null,
+        deployUpdatedAt: new Date(),
+      },
     });
   } catch (err) {
     // eslint-disable-next-line no-console
@@ -7698,9 +7901,16 @@ export async function teardownPreview(opts: {
       data: { deployState: null },
     });
   } else {
+    // A passed build outlives its preview (the build gate): a torn-down verified request stays
+    // reviewable and approvable, so only the verification is kept.
+    const kept = carriedVerification(row.deployDetail);
     await dbWrite.appBlockPublishRequest.update({
       where: { id: opts.publishRequestId },
-      data: { deployState: null, deployDetail: null, deployUpdatedAt: new Date() },
+      data: {
+        deployState: null,
+        deployDetail: kept.verifiedSha ? packReviewDetail(kept) : null,
+        deployUpdatedAt: new Date(),
+      },
     });
     // A torn-down queued or live preview held no running build; the queue may move on.
     void drainReviewQueueSoon();

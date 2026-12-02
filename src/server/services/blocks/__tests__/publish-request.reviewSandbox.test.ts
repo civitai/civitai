@@ -269,6 +269,7 @@ describe('previewRequest', () => {
     expect(mockTriggerReviewBuild).not.toHaveBeenCalled();
   });
 
+  // A moderator's own start: not retried automatically (the moderator is looking at it).
   it('flips to preview-failed and re-throws when the trigger fails', async () => {
     mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue({
       id: PUBREQ,
@@ -1174,6 +1175,23 @@ describe('teardownPreview', () => {
   it('throws when the request is not found', async () => {
     mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue(null);
     await expect(teardownPreview({ publishRequestId: PUBREQ })).rejects.toThrow(/not found/);
+  });
+
+  // THE BUILD GATE: a passed build outlives its preview, so tearing the preview down never takes
+  // a request out of the moderator queue or makes it unapprovable again.
+  it('a VERIFIED request torn down keeps only its verification (still reviewable)', async () => {
+    const verifiedAt = '2026-11-30T00:00:00.000Z';
+    mockDbRead.appBlockPublishRequest.findUnique.mockResolvedValue({
+      id: PUBREQ,
+      status: 'pending',
+      deployState: 'preview-live',
+      deployDetail: JSON.stringify({ sha: SHA, host: 'h', verifiedSha: SHA, verifiedAt }),
+      slug: 'my-app',
+    });
+    await teardownPreview({ publishRequestId: PUBREQ });
+    const updateArg = mockDbWrite.appBlockPublishRequest.update.mock.calls[0][0];
+    expect(updateArg.data.deployState).toBeNull();
+    expect(JSON.parse(updateArg.data.deployDetail)).toEqual({ verifiedSha: SHA, verifiedAt });
   });
 });
 
