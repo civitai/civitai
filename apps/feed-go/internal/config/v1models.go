@@ -98,6 +98,12 @@ type V1Models struct {
 	// create first is handed back (`v1-models-own-list-favorites-missing`). Needs
 	// FEED_GO_V1_MODELS_SERVE_SIGNED_IN and REST_SCOPE_ENFORCE set (ValidateOwnList).
 	ServeOwnList bool
+	// ServeOwnListRecent is FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT (default off): with ServeOwnList, a
+	// `favorites` list sorted `Recently Added` is answered with getModelsRaw's CollectionItem join,
+	// ordered and paged by the item id (DESIGN.md §16.16), instead of handed back
+	// (`v1-models-own-list-favorites-recently-added`). Needs FEED_GO_V1_MODELS_SERVE_OWN_LIST and
+	// FEED_GO_V1_MODELS_ANSWER_SORT_RECENTLY_ADDED, which reads that sort at all (ValidateOwnList).
+	ServeOwnListRecent bool
 	// RestScopeEnforce is the app's REST_SCOPE_ENFORCE as its env schema reads it (`off`, `report` or
 	// `enforce`; unset, empty or any other value is `off`); RestScopeEnforceSet reports whether the
 	// variable is set at all, which ServeOwnList requires.
@@ -322,9 +328,11 @@ func LoadV1Models() V1Models {
 		ServeKeyProvider: boolEnv("FEED_GO_V1_MODELS_SERVE_KEY_PROVIDER", false),
 		ServeKeyNone:     boolEnv("FEED_GO_V1_MODELS_SERVE_KEY_NONE", false),
 		// The list's own lists (hidden, followed, favorites), for the caller they belong to.
-		ServeOwnList:      boolEnv("FEED_GO_V1_MODELS_SERVE_OWN_LIST", false),
-		ImagesBearerAuth:  boolEnv("FEED_GO_V1_IMAGES_BEARER_AUTH", false),
-		ImagesServeBearer: boolEnv("FEED_GO_V1_IMAGES_SERVE_BEARER", false),
+		ServeOwnList: boolEnv("FEED_GO_V1_MODELS_SERVE_OWN_LIST", false),
+		// The favorites list sorted Recently Added (the CollectionItem join), with ServeOwnList.
+		ServeOwnListRecent: boolEnv("FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT", false),
+		ImagesBearerAuth:   boolEnv("FEED_GO_V1_IMAGES_BEARER_AUTH", false),
+		ImagesServeBearer:  boolEnv("FEED_GO_V1_IMAGES_SERVE_BEARER", false),
 		// The images route's session cookies.
 		ImagesServeSession: boolEnv("FEED_GO_V1_IMAGES_SERVE_SESSION", false),
 		// The images route's `?token=` API keys (no Authorization header).
@@ -544,8 +552,17 @@ func (c V1Models) ValidateImagesOAuthKey(missFill bool) error {
 // (the session and full-key viewers it answers own lists for are that switch's) or without
 // REST_SCOPE_ENFORCE set: a scoped key's 401 follows the app's value, and an unset one here where the
 // app sets it would answer a key the app refuses, so it must be mirrored explicitly from the app's own
-// setting.
+// setting. It also refuses FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT without
+// FEED_GO_V1_MODELS_SERVE_OWN_LIST (no favorites list is read without it) or without
+// FEED_GO_V1_MODELS_ANSWER_SORT_RECENTLY_ADDED (without it the list falls back on that sort before
+// any own list is read): either way the setting would claim what it cannot do.
 func (c V1Models) ValidateOwnList() error {
+	if c.ServeOwnListRecent && !c.ServeOwnList {
+		return errors.New("FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT is on without FEED_GO_V1_MODELS_SERVE_OWN_LIST: GET /api/v1/models reads a favorites list only with that switch")
+	}
+	if c.ServeOwnListRecent && !c.AnswerSortRecentlyAdded {
+		return errors.New("FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT is on without FEED_GO_V1_MODELS_ANSWER_SORT_RECENTLY_ADDED: GET /api/v1/models reads sort=Recently Added only with that switch")
+	}
 	if !c.ServeOwnList {
 		return nil
 	}

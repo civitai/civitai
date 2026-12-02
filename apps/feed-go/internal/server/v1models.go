@@ -572,6 +572,76 @@ const (
 // OwnListOutcomes are the own-list outcomes, in the order the counter is seeded.
 var OwnListOutcomes = []string{OwnListAnswered, OwnListUnauthorized, OwnListFixed, OwnListFavoritesMissing, OwnListHandedBack}
 
+// The `reason` label of feed_go_v1_models_own_list_total: "" on every outcome but handed-back; on
+// handed-back the request's fallback reason (fallback.Reason) when OwnListHandBackReasons holds it,
+// OwnListReasonError for an error that is no fallback (feed_go_fallback_total's `error`), and
+// OwnListReasonOther for any other reason, so the label stays bounded.
+const (
+	OwnListReasonError = "error"
+	OwnListReasonOther = "other"
+)
+
+// ownListStoreReasons are the list route's hand-back reasons past the request alone (the own lists'
+// reads, the signed-in viewer, the caches and stores the list compute reads, its configuration), the
+// part of OwnListHandBackReasons that RequestFallbackReasons does not hold.
+var ownListStoreReasons = []string{
+	// The own lists (v1models.readOwnLists, scopedOwnList, ParseList). favorites-missing is its own
+	// outcome and never reaches handed-back.
+	"v1-models-own-list-favorites-gone", "v1-models-own-list-favorites-multiple",
+	"v1-models-own-list-favorites-permission", "v1-models-own-list-favorites-query-page",
+	"v1-models-own-list-favorites-recently-added", "v1-models-own-list-input",
+	"v1-models-own-list-signed-out", "v1-models-own-list-unconfigured",
+	// The signed-in viewer (signedInViewer, listViewerFor, ServeList's own username).
+	"v1-models-signed-in-file-preferences", "v1-models-signed-in-own-username",
+	// The list compute: the search, its configuration, the username and tag lookups, the caches.
+	"v1-models-query-search-failed", "v1-models-unconfigured", "v1-models-unconfigured-urls",
+	"v1-models-username-miss", "v1-models-username-miss-query", "v1-models-tag",
+	"v1-models-data-miss", "v1-models-data-read-failed", "v1-models-tags-miss", "v1-models-tags-read-failed",
+	"v1-models-tag-name-miss", "v1-models-tag-name-read-failed", "v1-models-tag-name-stale",
+	"v1-models-files-miss", "v1-models-files-read-failed", "v1-models-files-stale",
+	"v1-models-showcase-miss", "v1-models-showcase-miss-failed", "v1-models-showcase-stale",
+	// Audit round 1 on #11277: reached after the caller is recorded (an own list beside
+	// availability=Private, a curated version showcase on a listed model).
+	"v1-models-availability-own-list", "v1-models-curated-showcase",
+	"v1-models-membership-miss", "v1-models-membership-read-failed", "v1-models-filename",
+	"v1-models-training-data", "v1-models-training-data-drift", "v1-models-training-data-unread",
+	"v1-models-held-level-unset", "v1-models-lag-flag-failed", "v1-models-gallery-unconfigured",
+	"v1-models-invalid-utf8",
+	"blocked-tags-miss", "blocked-tags-read-failed", "blocked-tags-stale", "blocked-tags-unconfigured",
+	"gallery-settings-miss", "gallery-settings-miss-failed", "gallery-settings-read-failed", "gallery-settings-stale",
+	"statement-timeout", "bulkhead",
+}
+
+// OwnListHandBackReasons is the closed `reason` set of an own list's handed-back outcome, sorted: the
+// list route's request-determined fallbacks (RequestFallbackReasons[EndpointV1Models]), the reasons every
+// compute can end in (computeFallbackReasons), ownListStoreReasons, OwnListReasonError and
+// OwnListReasonOther. feed_go_v1_models_own_list_total is seeded with each, per caller.
+func OwnListHandBackReasons() []string {
+	return sortedUnion(RequestFallbackReasons()[EndpointV1Models], computeFallbackReasons, ownListStoreReasons,
+		[]string{OwnListReasonError, OwnListReasonOther})
+}
+
+// ownListHandBackReasonSet is OwnListHandBackReasons as a set (built once).
+var ownListHandBackReasonSet = func() map[string]bool {
+	m := map[string]bool{}
+	for _, r := range OwnListHandBackReasons() {
+		m[r] = true
+	}
+	return m
+}()
+
+// ownListReason is the `reason` label of an own list handed back with err.
+func ownListReason(err error) string {
+	r := fallback.Reason(err)
+	switch {
+	case r == "":
+		return OwnListReasonError
+	case ownListHandBackReasonSet[r]:
+		return r
+	}
+	return OwnListReasonOther
+}
+
 // ownListObs records the caller of a public list request naming an own list, once the route decided it
 // (noteOwnList); serveV1ModelsLabelled counts it under the request's outcome.
 type ownListObs struct{ caller string }

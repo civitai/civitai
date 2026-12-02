@@ -4936,8 +4936,8 @@ collection is missing (`v1-models-own-list-favorites-missing`: Node writes first
 `favorites-missing`, to measure before deciding whether to accept the case or give this service a write
 path); several Model bookmark collections (`-favorites-multiple`: `collections.find` picks from an
 unordered read); the collection gone between the two reads (`-favorites-gone`) or not the viewer's
-(`-favorites-permission`); Recently Added favorites (`-favorites-recently-added`: the join and its
-ordering are not ported); a favorites text query with `page` (`-favorites-query-page`: row 4 runs before
+(`-favorites-permission`); Recently Added favorites without `FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT`
+(`-favorites-recently-added`; with it, answered: below); a favorites text query with `page` (`-favorites-query-page`: row 4 runs before
 that 400); a value the schema rejects (`v1-models-own-list-input`); and, unchanged, `availability` (an
 unported key), a moderator's session or full key, an OAuth client's key or Access token, a banned user's
 full key and an unknown key (`v1-models-key-own-list`).
@@ -4947,10 +4947,36 @@ service's pod environment today: the release owner adds it, with the same value 
 before the switch is turned on. Startup refuses the switch without it, so an unset value can never read
 as `off` here while the app enforces.
 
-**Measurement.** `feed_go_v1_models_own_list_total{feed_endpoint, caller, outcome}`: caller `session`,
-`full-key`, `scoped-key`; outcome `answered`, `unauthorized`, `fixed` (another answer the request alone
-decides: a 400, a 429), `favorites-missing`, `handed-back`. Seeded at 0. The new reasons are not seeded:
-they cannot fire with the switch off.
+**Recently Added favorites (`FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT`, default off).** With
+`FEED_GO_V1_MODELS_SERVE_OWN_LIST` and `FEED_GO_V1_MODELS_ANSWER_SORT_RECENTLY_ADDED` on (startup refuses
+it without either), a favorites list sorted `Recently Added` is answered instead of handed back. Node,
+read from the source:
+
+| # | Node (file:line) | Behaviour |
+|---|---|---|
+| 1 | `index.ts:104-109`, `model.service.ts:657-659` | the favorites read gives the list its `collectionId`, so getModelsRaw's `Recently Added sort requires a collectionId` 400 does not fire (without favorites it still does: §16.8's answer). |
+| 2 | `model.service.ts:1211-1215`, `:802`, `:1420-1422` | `JOIN "CollectionItem" ci ON ci."modelId" = mm."modelId" AND ci."collectionId" = <id> AND <the item filter of row 9>` in the FROM (`${fromClause}\n      ${rangedJoin}\n      ${collectionJoin}`), in place of the EXISTS: its values bind before the WHERE's. CollectionItem is unique on (`collectionId`, `modelId`), so no row repeats. |
+| 3 | `model.service.ts:1254` | `ORDER BY ci."id" DESC`: the item id alone (not its `createdAt`), CollectionItem's primary key, so no two rows tie and no tie-breaker is needed. |
+| 4 | `model.service.ts:1262-1268`; `src/server/utils/pagination-helpers.ts` `getCursorClauses`, `parseCursor` | one sort field: never split; a truthy cursor is `((ci."id" <= <cursor>))` pushed into the AND list after the collection's place, before the browsing level. The REST cursor is a string: parseInt of its leading digits, in `[0, 2147483647]` (`CURSOR_MIN` is 0), else a 400; a token with a `-` that is not an integer takes the date branch and binds a Date against the int column (Postgres refuses it: a 500), as does a strict ISO string (`keysetCursorSchema`'s Date). |
+| 5 | `model.service.ts:1418`, `:1424`, `:1524-1530` | `ci."id" as "cursorId"`; `LIMIT take + 1`; the popped lookahead row's `cursorId \|\| undefined` is `nextCursor`. node-postgres reads the int4 as a number, so `metadata.nextCursor` is a bare number and `nextPage` carries `cursor=<id>` (`index.ts:217-218`, `getNextPage`). `getModelsWithVersions` keeps the statement's order. |
+
+Here (`internal/v1models/raw.go` `RawQuery`, `orderBy`; `rows.go` `cursorIDOf`; `serve.go`
+`nextCursorValue`): the same join text, bound values and order; the cursor as §16.8 reads it, a date
+or ISO token falling back `v1-models-cursor`; the int cursor column kept as its decimal text and written
+back as a number on this sort only. Every other sort over the favorites collection keeps the EXISTS. A
+favorites text query sorted Recently Added is still `v1-models-sort-recently-added-query` (the search
+runs first).
+
+**Measurement.** `feed_go_v1_models_own_list_total{feed_endpoint, caller, outcome, reason}`: caller
+`session`, `full-key`, `scoped-key`; outcome `answered`, `unauthorized`, `fixed` (another answer the
+request alone decides: a 400, a 429), `favorites-missing`, `handed-back`; `reason` is `""` on every
+outcome but `handed-back`, where it is the request's fallback reason (the `reason` of
+`feed_go_fallback_total`) when `OwnListHandBackReasons` holds it (the list route's request-determined
+reasons, the compute's `deadline`, `canceled` and `panic`, and the own-list, signed-in, cache and store
+reasons the list compute can end in), `error` for a failure that is no fallback, and `other` for anything
+else, so the label stays bounded. Seeded at 0: every caller's other outcomes under `""`, `handed-back`
+under every reason of the set. A ledger test fails when the code grows an own-list or signed-in reason
+the set lacks.
 
 **Parity.** A session's own list is replayed by the serve-side parity sampler with the request's cookie, a
 full key's with its key (`full-key-user`), and a scoped key's own list answered for its user with its key
