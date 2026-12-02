@@ -373,7 +373,8 @@ describe('toggleImageFlag', () => {
 
   it('sets it on a withheld image, and clears it with the grant', async () => {
     dbMock.dbWrite.image.findUnique.mockResolvedValue({ minor: false } as never);
-    await settle(toggleImageFlag({ id: WITHHELD, flag: 'minor', csamReview: false }));
+    dbMock.dbWrite.image.updateMany.mockResolvedValueOnce({ count: 1 } as never);
+    expect(await toggleImageFlag({ id: WITHHELD, flag: 'minor', csamReview: false })).toBe(true);
     expect(dbMock.dbWrite.image.updateMany).toHaveBeenCalledWith({
       where: { id: { in: [WITHHELD] } },
       data: { minor: true },
