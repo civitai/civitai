@@ -72,9 +72,13 @@ async function inkRows(host: Element, box: DOMRect) {
   return { first, last };
 }
 
-async function renderCounts(gradient: boolean) {
+async function renderCounts(gradient: boolean, bleed?: string) {
   document.documentElement.style.fontSize = '16px';
   await document.fonts.load(`20px ${FONT}`);
+  // A missing local font falls back silently to one with no lowered ascent, where no digit
+  // reaches past its row and every case below would pass for nothing.
+  const face = [...document.fonts].find((f) => f.family.replace(/"/g, '') === FONT);
+  expect(face?.status, `${FONT} loaded from a local font`).toBe('loaded');
   await renderWithProviders(
     <div
       style={{
@@ -92,8 +96,39 @@ async function renderCounts(gradient: boolean) {
       ))}
     </div>
   );
+  if (bleed)
+    document.querySelectorAll('[data-testid="cnf-digit"]').forEach((d) => {
+      (d.parentElement as HTMLElement).style.setProperty('--cnf-bleed', bleed);
+    });
   await nextLayout();
   await Promise.all(document.getAnimations().map((a) => a.finished));
+}
+
+/** Per digit whose window cuts its glyph, the ink rows shown and the glyph's own rows. */
+async function cutDigits() {
+  const cut: Record<number, string> = {};
+  for (const n of DIGITS) {
+    const row = document.querySelector(`[data-testid="row${n}"]`)!;
+    const digit = row.querySelector<HTMLElement>('[data-testid="cnf-digit"]')!;
+    const box = digit.getBoundingClientRect();
+    const shown = await inkRows(row, box);
+
+    // The same glyph with nothing clipping it: window overflow visible, the other rows hidden,
+    // and the digit painted in plain text colour, since the gradient paints only inside its row.
+    digit.style.overflow = 'visible';
+    [...digit.firstElementChild!.children].forEach((r, i) => {
+      const el = r as HTMLElement;
+      if (i !== n) el.style.visibility = 'hidden';
+      el.style.background = 'none';
+      el.style.setProperty('-webkit-text-fill-color', '#000');
+    });
+    await nextLayout();
+    const whole = await inkRows(row, box);
+
+    if (shown.first !== whole.first || shown.last !== whole.last)
+      cut[n] = `shown rows ${shown.first}..${shown.last}, glyph rows ${whole.first}..${whole.last}`;
+  }
+  return cut;
 }
 
 describe('CustomNumberFlow digit window', () => {
@@ -103,32 +138,14 @@ describe('CustomNumberFlow digit window', () => {
   ])('%s shows the whole of each digit', async (_, gradient) => {
     await renderCounts(gradient);
 
-    const cut: Record<number, string> = {};
-    for (const n of DIGITS) {
-      const row = document.querySelector(`[data-testid="row${n}"]`)!;
-      const digit = row.querySelector<HTMLElement>('[data-testid="cnf-digit"]')!;
-      const box = digit.getBoundingClientRect();
-      const shown = await inkRows(row, box);
+    expect(await cutDigits()).toEqual({});
+  });
 
-      // The same glyph with nothing clipping it: window overflow visible, the other rows hidden,
-      // and the digit painted in plain text colour, since the gradient paints only inside its row.
-      digit.style.overflow = 'visible';
-      [...digit.firstElementChild!.children].forEach((r, i) => {
-        const el = r as HTMLElement;
-        if (i !== n) el.style.visibility = 'hidden';
-        el.style.background = 'none';
-        el.style.setProperty('-webkit-text-fill-color', '#000');
-      });
-      await nextLayout();
-      const whole = await inkRows(row, box);
+  // Control: a window that stops at the row edge does cut these digits, so the cases above test it.
+  test('a window with no bleed cuts the top of the digits', async () => {
+    await renderCounts(false, '0px');
 
-      if (shown.first !== whole.first || shown.last !== whole.last)
-        cut[
-          n
-        ] = `shown rows ${shown.first}..${shown.last}, glyph rows ${whole.first}..${whole.last}`;
-    }
-
-    expect(cut).toEqual({});
+    expect(Object.keys(await cutDigits()).length).toBeGreaterThan(0);
   });
 
   // Nothing around a count moves: the count's box and baseline are the same as with no bleed.

@@ -162,7 +162,7 @@ describe('AnimatedCount digit rows', () => {
       expect(Math.abs(m.centre)).toBeLessThan(0.05);
     });
 
-    test(`${structure}: window and row pitch are the same whole px at an 18px root`, async () => {
+    test(`${structure}: row pitch is a whole px and the window is that plus the bleed at an 18px root`, async () => {
       const m = await measure(structure, 280389, 18, 0);
       expect(Number.isInteger(parseFloat(m.rowPitch))).toBe(true);
       expect(m.digitWindow).toBe(`${parseFloat(m.rowPitch) + 2 * m.bleed}px`);
