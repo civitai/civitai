@@ -473,6 +473,8 @@ describe('a pasted file hash', () => {
     h.visible = new Set([1]);
     await run([1], { query: 'A5F58EB1C' });
     await run([1], { query: 'cafe babe' });
+    await run([1], { query: 'zzzzzzzz' });
+    await run([1], { query: 'photorealism' });
     expect(dbMock.dbRead.modelFileHash.findMany).not.toHaveBeenCalled();
   });
 });
