@@ -1,6 +1,7 @@
 import type { SessionUser } from '~/types/session';
 import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import { isSessionOrFullUserKey } from '~/server/services/oauth/enforce-token-scope';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { readCollectionForViewer } from '~/server/services/collection-viewer';
 import { queueModelCollectionsReindex } from '~/server/services/collection-index-sync';
 import { queueModelArticlesReindex } from '~/server/services/article-cover-reindex';
@@ -50,7 +51,7 @@ import { readModelAssociationTargetsViaKysely } from '~/server/services/hot-read
 import { findHashOwnership } from '~/server/services/model-file-hash-owner.service';
 import {
   assertTrainingSourcePublishable,
-  stampWorkflowPublished,
+  stampPublishedTrainingRuns,
 } from '~/server/services/orchestrator/training/publish-from-workflow';
 import { getTrainingWorkflowOverlay } from '~/server/services/orchestrator/training/training-state';
 import { assertNotCrossOwnerDuplicate } from '~/server/services/duplicate-model-hash.service';
@@ -126,6 +127,7 @@ import {
 } from '~/server/selectors/model.selector';
 import { userWithCosmeticsSelect } from '~/server/selectors/user.selector';
 import { getArticles } from '~/server/services/article.service';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import { getCollectionItemCount } from '~/server/services/collection.service';
 import { hasEntityAccess } from '~/server/services/common.service';
 import { getDownloadFilename, getFilesByEntity } from '~/server/services/file.service';
@@ -147,6 +149,7 @@ import {
   getModelsRaw,
   getModelsWithImagesAndModelVersions,
   getModelVersionsMicro,
+  getPersonalLeadModelIds,
   getPrivateModelCount,
   getTrainingModelsByUserId,
   getVaeFiles,
@@ -161,14 +164,17 @@ import {
   toggleCheckpointCoverage,
   toggleLockModel,
   unpublishModelById,
-  removedWithOwnerEditError,
   updateModelById,
   purgeHeldShowcase,
   queueModelEarlyAccessReindex,
   upsertModel,
   holdShowcaseImages,
+  shownAssociatedArticleIds,
 } from '~/server/services/model.service';
+import { associatedResourcesReadersOf } from '~/server/utils/article-region';
+import { keepAnswerOutOfEdgeCache } from '~/server/utils/image-media-visibility';
 import { getOfficialModelIds } from '~/server/services/resource-select.service';
+import { isPersonalHotLeadViewer } from '~/server/services/personal-hot-lead.service';
 import {
   closeAppealsDeletedByOwner,
   closeAppealsOnDeletedModel,
@@ -202,7 +208,17 @@ import {
   relatedPostsBrowsingLevel,
   resolveRequestBrowsingLevels,
 } from '~/server/utils/browsing-level';
-import { hasCompleteSfwFace, resolveModelFace, showsSfwFace } from '~/shared/utils/model-sfw-face';
+import {
+  hasCompleteSfwFace,
+  modelFaceSite,
+  resolveModelFace,
+  servedModelFace,
+  servedModelText,
+  showsSfwFace,
+  type ServedModelFace,
+} from '~/shared/utils/model-sfw-face';
+import { getDisplayName, removeTags } from '~/utils/string-helpers';
+import { metaDescriptionText } from '~/components/Model/model-meta-description';
 import { getPrimaryFile, selectLiveLinkedComponents } from '~/server/utils/model-helpers';
 import {
   GET_ALL_IMAGES_PER_MODEL,
@@ -238,7 +254,11 @@ import {
   ModelUsageControl,
 } from '~/shared/utils/prisma/enums';
 import { isModelWithheld } from '~/shared/utils/model-withhold';
-import { isModelDeleted, isModelTakenDown } from '~/server/utils/model-version-gates';
+import {
+  isModelDeleted,
+  isModelTakenDown,
+  isVersionPublished,
+} from '~/server/utils/model-version-gates';
 import { resolveDownloadUrl } from '~/utils/delivery-worker';
 import { failedScanFileWhere } from '~/server/utils/failed-scan';
 import { countsAsPublicDownload, resolveActorFor } from '~/utils/resolve-attribution';
@@ -248,8 +268,6 @@ import { bustModelGallerySettings } from '~/server/services/creator-gallery-hidd
 import { notifyNewlyPinnedPosts } from '~/server/services/model-gallery-pin-notify.service';
 import { logToAxiom } from '~/server/logging/client';
 import type { BountyDetailsSchema } from '../schema/bounty.schema';
-import { withoutRemovedWithOwner } from '~/server/services/model-removed-with-owner.service';
-import { isRemovedWithOwner } from '~/server/utils/legal-hold';
 import {
   trainingDataOwnerView,
   withoutEpochUrls,
@@ -270,6 +288,14 @@ import {
   6. get suggested resources in another api call
 */
 export type GetModelReturnType = AsyncReturnType<typeof getModelHandler>;
+function linkPreviewText(
+  model: Parameters<typeof servedModelText>[0] & { type: string },
+  face: ServedModelFace
+) {
+  const { name, description } = servedModelText(model, face, getDisplayName(model.type));
+  return { face, name: removeTags(name), description: metaDescriptionText(description) };
+}
+
 export const getModelHandler = async ({
   input: { excludeTrainingData, forEditor, ...input },
   ctx,
@@ -296,8 +322,15 @@ export const getModelHandler = async ({
     const isOwner = ownerViewer?.id === model.user.id || !!ownerViewer?.isModerator;
     // The editor needs the stored .red pair; the page shows owners and mods the same face as everyone.
     const editorRead = isOwner && !!forEditor;
-    const withSfwFace =
-      !editorRead && model.sfwName != null && showsSfwFace(getRequestBrowsingLevel(ctx));
+    const site = modelFaceSite(getRequestBoardDomainColor(ctx.req));
+    const servedFace = servedModelFace(model, site, {
+      kind: 'viewer',
+      showSfwFace: showsSfwFace(getRequestBrowsingLevel(ctx)),
+      editorRead,
+    });
+    const withSfwFace = servedFace === 'face';
+    // The page's og:/twitter: tags are read by link previews, which get their own answer.
+    const previewFace = servedModelFace(model, site, { kind: 'linkPreview' });
 
     // Prevent non-owners from viewing scheduled/draft/unpublished models
     if (!isOwner && model.status !== ModelStatus.Published) {
@@ -392,17 +425,17 @@ export const getModelHandler = async ({
     });
 
     // Batch-fetch file data for linked components to enrich sizeKB/fileName at read time
-    const allLinkedFileIds = [
-      ...new Set(
-        model.modelVersions.flatMap((version) =>
-          version.recommendedResources
-            .filter((r) => isLinkedComponent(r.settings))
-            .map((r) => (r.settings as LinkedComponentSettings).fileId)
-            .filter(isDefined)
-        )
-      ),
-    ];
-    const linkedFileDataMap = await getLinkedFileData(allLinkedFileIds);
+    const linkedFileDataMap = await getLinkedFileData(
+      model.modelVersions.flatMap((version) =>
+        version.recommendedResources
+          .filter((r) => isLinkedComponent(r.settings))
+          .map((r) => ({
+            fileId: (r.settings as LinkedComponentSettings).fileId,
+            modelVersionId: r.resource.id,
+          }))
+          .filter((l) => isDefined(l.fileId))
+      )
+    );
 
     // Creator Controls metric privacy: resolve once per request. Owners/mods bypass;
     // otherwise flags apply only while the owner holds a valid CP membership.
@@ -502,8 +535,8 @@ export const getModelHandler = async ({
 
       return {
         ...version,
-        // A .com face has no per-version description; the .red one is not shown in its place.
-        description: withSfwFace ? null : version.description,
+        // Only the stored .red pair shows version notes; a .com face or a neutral name must not carry them.
+        description: servedFace === 'own' ? version.description : null,
         licensingFee,
         metrics: undefined,
         hiddenMetrics: versionHidden,
@@ -599,6 +632,10 @@ export const getModelHandler = async ({
 
     return {
       ...resolveModelFace(model, withSfwFace),
+      ...servedModelText(model, servedFace, getDisplayName(model.type)),
+      servedFace,
+      // Only meta text: a viewer whose own face differs must not get the preview pair's raw HTML.
+      linkPreview: previewFace === servedFace ? null : linkPreviewText(model, previewFace),
       hasSfwFace: hasCompleteSfwFace(model),
       sfwName: isOwner ? model.sfwName : null,
       sfwDescription: isOwner ? model.sfwDescription : null,
@@ -705,6 +742,36 @@ export async function modelFeedQueryOptions(ctx: Context) {
   };
 }
 
+/**
+ * The personal Hot lead applies to the default browse only: Hot, a session viewer (scoped API tokens
+ * get plain Hot), and none of the inputs that turn the feed into a search, a profile, a collection or
+ * a list. The flag is evaluated per viewer with their context, before any cache is read.
+ */
+async function getPersonalLeadIdsForFeed(input: GetAllModelsOutput, ctx: Context) {
+  const user = ctx.user;
+  const browsingLevel = input.browsingLevel;
+  if (input.sort !== ModelSort.Hot || !user || !browsingLevel || !isSessionOrFullUserKey(ctx))
+    return [];
+  if (
+    input.query ||
+    input.username ||
+    input.user ||
+    input.collectionId ||
+    input.followed ||
+    input.favorites ||
+    input.hidden ||
+    input.ids?.length ||
+    input.archived
+  )
+    return [];
+  if (!(await isPersonalHotLeadViewer(user))) return [];
+  return getPersonalLeadModelIds({
+    userId: user.id,
+    browsingLevel,
+    firstPage: !input.cursor,
+  });
+}
+
 /** model.getAll's query, at whatever levels `input` already carries. */
 export async function getModelsFeed(input: GetAllModelsOutput, ctx: Context) {
   try {
@@ -713,24 +780,37 @@ export async function getModelsFeed(input: GetAllModelsOutput, ctx: Context) {
     let nextCursor: string | bigint | undefined;
     const queryOptions = await modelFeedQueryOptions(ctx);
 
-    // Hot with a base-model filter leads with the official checkpoints for that base. They are
-    // dropped from the main stream on every page, so the cursor never re-emits them, and fetched on
-    // the first page through the same query, so every other filter still applies to them.
-    const pinnedIds =
+    // Hot with a base-model filter leads with the official checkpoints for that base, and a viewer in
+    // the personal-hot-lead flag gets their own lead ahead of those. Both are excluded from the main
+    // stream on every page so the cursor never re-emits them (the lead only while its cached entry
+    // lives), and fetched on the first page through the same query so every other filter still applies.
+    const [officialIds, leadIds] = await Promise.all([
       input.sort === ModelSort.Hot && input.baseModels?.length && !input.query
-        ? ((await getOfficialModelIds()) ?? [])
-            .filter((m) => m.type === ModelType.Checkpoint)
-            .map((m) => m.id)
-        : [];
-    const pinned =
-      pinnedIds.length && !input.cursor
-        ? await getModelsWithImagesAndModelVersions({
+        ? getOfficialModelIds().then((models) =>
+            (models ?? []).filter((m) => m.type === ModelType.Checkpoint).map((m) => m.id)
+          )
+        : [],
+      getPersonalLeadIdsForFeed(input, ctx),
+    ]);
+    const pinnedIds = [...new Set([...leadIds, ...officialIds])];
+    const fetchPinned = (onlyModelIds: number[]) =>
+      onlyModelIds.length && !input.cursor
+        ? getModelsWithImagesAndModelVersions({
             ...queryOptions,
-            input: { ...input, limit: pinnedIds.length },
-            onlyModelIds: pinnedIds,
+            input: { ...input, limit: onlyModelIds.length },
+            onlyModelIds,
           })
         : undefined;
-    if (pinned?.isPrivate) isPrivate = true;
+    const [lead, pinned] = await Promise.all([
+      fetchPinned(leadIds),
+      fetchPinned(officialIds.filter((id) => !leadIds.includes(id))),
+    ]);
+    // A lead is per viewer: never let a shared cache hold this page.
+    if (leadIds.length || lead?.isPrivate || pinned?.isPrivate) isPrivate = true;
+    // The query returns Hot order; the lead keeps its own (stake arm first).
+    const leadItems = (lead?.items ?? []).sort(
+      (a, b) => leadIds.indexOf(a.id) - leadIds.indexOf(b.id)
+    );
 
     const results: Awaited<ReturnType<typeof getModelsWithImagesAndModelVersions>>['items'] = [];
     while (results.length < (input.limit ?? 100) && loopCount < 3) {
@@ -749,7 +829,7 @@ export async function getModelsFeed(input: GetAllModelsOutput, ctx: Context) {
     }
 
     if (isPrivate) ctx.cache.canCache = false;
-    return { items: [...(pinned?.items ?? []), ...results], nextCursor };
+    return { items: [...leadItems, ...(pinned?.items ?? []), ...results], nextCursor };
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     else throw throwDbError(error);
@@ -935,11 +1015,7 @@ export const publishModelHandler = async ({
       throw throwBadRequestError('Model is already published');
 
     const { isModerator } = ctx.user;
-    // A model a content wipe kept is publishable by a moderator only, whatever its status.
-    if (
-      !isModerator &&
-      (constants.modPublishOnlyStatuses.includes(model.status) || isRemovedWithOwner(model.meta))
-    )
+    if (!isModerator && constants.modPublishOnlyStatuses.includes(model.status))
       throw throwAuthorizationError('You are not authorized to publish this model');
     // The model's status says nothing about its versions: one a moderator took down while the
     // model stayed public must not come back because its id was in this list. Refused here, before
@@ -959,11 +1035,12 @@ export const publishModelHandler = async ({
     const modelMeta = model.meta as ModelMeta | null;
     const republishing =
       model.status !== ModelStatus.Draft && model.status !== ModelStatus.Scheduled;
-    await assertTrainingSourcePublishable({
+    const publishingVersions = await assertTrainingSourcePublishable({
       modelId: input.id,
       meta: modelMeta,
       ownerId: model.userId,
       callerId: ctx.user.id,
+      versionIds: input.versionIds,
     });
     await assertNotCrossOwnerDuplicate({ modelId: input.id, ownerId: model.userId, isModerator });
 
@@ -978,12 +1055,10 @@ export const publishModelHandler = async ({
           customMessage,
           ...rest
         } = stored || {};
-        // A moderator publishing a model a content wipe hid ends that removal: its record goes too.
-        return withModelRulesClearance(withoutRemovedWithOwner(rest), stored, isModerator);
+        return withModelRulesClearance(rest, stored, isModerator);
       },
       republishing,
       enforceModelRules: !isModerator,
-      refuseRemovedWithOwner: !isModerator,
     });
     // Held for review: not published, so no publish side effects below.
     if (updatedModel.status === ModelStatus.UnpublishedViolation) return updatedModel;
@@ -1013,13 +1088,13 @@ export const publishModelHandler = async ({
 
     // A scheduled publish skips this (status isn't Published yet) and the scheduled-publishing job
     // doesn't stamp either — the studio then just keeps offering its idempotent publish entry.
-    if (modelMeta?.trainingStudioWorkflowId && updatedModel.status === ModelStatus.Published) {
-      await stampWorkflowPublished({
+    if (updatedModel.status === ModelStatus.Published) {
+      await stampPublishedTrainingRuns({
         ownerId: updatedModel.userId,
         callerId: ctx.user.id,
-        workflowId: modelMeta.trainingStudioWorkflowId,
         modelId: updatedModel.id,
-        modelVersionId: updatedModel.modelVersions[0]?.id,
+        modelMeta,
+        versions: publishingVersions,
       });
     }
 
@@ -1281,6 +1356,7 @@ export const getDownloadCommandHandler = async ({
             userId: true,
             mode: true,
             nsfw: true,
+            poi: true,
           },
         },
         usageControl: true,
@@ -1304,6 +1380,8 @@ export const getDownloadCommandHandler = async ({
             name: true,
             type: true,
             metadata: true,
+            visibility: true,
+            replacedAt: true,
             hashes: { select: { hash: true }, where: { type: 'SHA256' } },
           },
         },
@@ -1314,6 +1392,15 @@ export const getDownloadCommandHandler = async ({
     // Matches the download route: a deleted or taken-down model is moderators-only, and that is
     // decided before any other refusal.
     if ((isModelDeleted(modelVersion) || isModelTakenDown(modelVersion)) && !ctx.user?.isModerator)
+      throw throwNotFoundError();
+    // As the download route: a POI model's files go only to its owner and moderators.
+    if (
+      !canViewPoiModel(
+        modelVersion.model.poi,
+        modelVersion.model.userId,
+        ownerOrModeratorViewer(ctx)
+      )
+    )
       throw throwNotFoundError();
 
     const isOwner = ctx.user?.id === modelVersion.model.userId;
@@ -1338,8 +1425,14 @@ export const getDownloadCommandHandler = async ({
     }
 
     const { model } = modelVersion;
-    // The command hands out model files only, to everyone.
-    const files = modelVersion.files.filter((f) => f.type !== 'Training Data');
+    // The files the download route offers: model files only, never a replaced one, and only Public
+    // ones to anyone but the owner and moderators.
+    const files = modelVersion.files.filter(
+      (f) =>
+        f.type !== 'Training Data' &&
+        !f.replacedAt &&
+        (isOwner || ctx.user?.isModerator || f.visibility === 'Public')
+    );
     const castedFiles = files as Array<
       Omit<(typeof files)[number], 'metadata'> & { metadata: FileMetadata }
     >;
@@ -1356,9 +1449,7 @@ export const getDownloadCommandHandler = async ({
     const userId = ctx.user?.id;
     const canDownload =
       modelVersion.model.mode !== ModelModifier.Archived &&
-      (isMod ||
-        modelVersion?.model?.status === 'Published' ||
-        modelVersion.model.userId === userId);
+      (isMod || isVersionPublished(modelVersion) || modelVersion.model.userId === userId);
 
     if (!canDownload) throw throwNotFoundError();
 
@@ -1503,6 +1594,7 @@ export const getMyDraftModelsHandler = async ({
     const results = await getDraftModelsByUserId({
       ...input,
       userId,
+      ownerView: isSessionOrFullUserKey(ctx),
       // NOTE: `_count: { select: { modelVersions: true } }` is intentionally NOT
       // selected here. Prisma compiles that per-row aggregate into a LEFT JOIN
       // against a subquery that GROUPs the ENTIRE ModelVersion table (Postgres
@@ -1803,7 +1895,6 @@ export const requestReviewHandler = async ({
       data: {},
       meta: (stored, row) => {
         assertReviewable(row?.status);
-        if (!ctx.user.isModerator && isRemovedWithOwner(stored)) throw removedWithOwnerEditError();
         return { ...stored, needsReview: true };
       },
     });
@@ -1902,7 +1993,6 @@ export const changeModelModifierHandler = async ({
       data: { mode },
       meta: (stored, row) => {
         assertModeChange(row?.mode);
-        if (!ctx.user.isModerator && isRemovedWithOwner(stored)) throw removedWithOwnerEditError();
         const { archivedAt, takenDownAt, archivedBy, takenDownBy, ...restMeta } = stored || {};
         if (mode === ModelModifier.Archived)
           return { ...restMeta, archivedAt: new Date().toISOString(), archivedBy: ctx.user.id };
@@ -1943,7 +2033,7 @@ export const findResourcesToAssociateHandler = async ({
         input: { ...modelInput, take: modelInput.limit },
         select: associatedResourceSelect,
       }),
-      getArticles({ ...articleInput }),
+      getArticles({ ...articleInput, asModerator: false }),
     ]);
 
     return { models, articles };
@@ -2079,9 +2169,16 @@ export const getAssociatedResourcesCardDataHandler = async ({
     const modelResources = resourcesIds
       .filter(({ resourceType }) => resourceType === 'model')
       .map(({ id }) => id);
-    const articleResources = resourcesIds
-      .filter(({ resourceType }) => resourceType === 'article')
-      .map(({ id }) => id);
+    const articleShown = await shownAssociatedArticleIds(
+      resourcesIds
+        .filter(({ resourceType }) => resourceType === 'article')
+        .map(({ id }) => id)
+        .filter(isDefined),
+      ...associatedResourcesReadersOf(ctx),
+      input.browsingLevel
+    );
+    if (articleShown.regionDependent) keepAnswerOutOfEdgeCache(ctx);
+    const articleResources = [...articleShown.shown];
 
     const period = MetricTimeframe.AllTime;
     const { cursor, ...modelInput } = getAllModelsSchema.parse({
@@ -2099,13 +2196,18 @@ export const getAssociatedResourcesCardDataHandler = async ({
       modelResources?.length > 0
         ? await getModelsRaw({
             user,
+            ownerView: isSessionOrFullUserKey(ctx),
             input: modelInput,
           })
         : { items: [] };
 
     const { items: articles } =
       articleResources?.length > 0
-        ? await getArticles({ ...articleInput, sessionUser: user })
+        ? await getArticles({
+            ...articleInput,
+            sessionUser: user,
+            asModerator: actsAsModerator(ctx),
+          })
         : { items: [] };
 
     const modelVersionIds = models.flatMap((m) => m.modelVersions).map((m) => m.id);
@@ -2598,7 +2700,10 @@ export async function getModelCollectionShowcaseHandler({
       !!found.image &&
       isCoverWithinBrowsingLevel(found.image, relatedPostsBrowsingLevel(ctx, undefined)) &&
       (await isCoverShownByBrowsingRules(found.image, ctx));
-    const collection = { ...found, image: coverShown ? found.image : null };
+    const collection = {
+      ...found,
+      image: coverShown && found.image ? imageForViewer(found.image, false) : null,
+    };
     if (!canReadCollectionItems(permissions)) return { ...collection, itemCount: null };
     const [itemCount] = await getCollectionItemCount({
       collectionIds: [collection.id],
@@ -2697,7 +2802,7 @@ export const privateModelFromTrainingHandler = async ({
     // Publishes the model (privately), so the training-source check applies like any publish.
     const stored = await dbRead.model.findUnique({
       where: { id: input.id },
-      select: { userId: true, meta: true },
+      select: { userId: true, meta: true, modelVersions: { select: { id: true } } },
     });
     if (stored && (stored.userId === ctx.user.id || ctx.user.isModerator))
       await assertTrainingSourcePublishable({
@@ -2705,6 +2810,8 @@ export const privateModelFromTrainingHandler = async ({
         meta: stored.meta as ModelMeta | null,
         ownerId: stored.userId,
         callerId: ctx.user.id,
+        // privateModelFromTraining publishes these, or every version when none are named.
+        versionIds: input.modelVersionIds ?? stored.modelVersions.map((version) => version.id),
       });
 
     const model = await privateModelFromTraining({
@@ -2769,11 +2876,17 @@ export const publishPrivateModelHandler = async ({
       throw throwAuthorizationError();
     }
 
+    // primary: guards the publish below, which makes the model's Published versions public.
+    const publishedVersions = await dbWrite.modelVersion.findMany({
+      where: { modelId: model.id, status: ModelStatus.Published },
+      select: { id: true },
+    });
     await assertTrainingSourcePublishable({
       modelId: model.id,
       meta: model.meta as ModelMeta | null,
       ownerId: model.userId,
       callerId: userId,
+      versionIds: publishedVersions.map((version) => version.id),
     });
     await assertNotCrossOwnerDuplicate({
       modelId: model.id,

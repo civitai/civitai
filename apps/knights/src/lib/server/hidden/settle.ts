@@ -1,5 +1,6 @@
 import { sql, type Kysely, type SqlBool, type Transaction } from 'kysely';
-import { REFERENCE_SOURCE, REFERENCE_STATUS, servableImage } from '@civitai/db/knights';
+import { readWithoutJit, REFERENCE_SOURCE, REFERENCE_STATUS } from '@civitai/db/knights';
+import { servableImage } from '../image-gate';
 import { utc } from '@civitai/db/kysely';
 import type { DB } from '@civitai/db-schema/kysely';
 import { mirrorXp, type XpDelta, type XpMirror } from '../progression/legacy-exp';
@@ -9,6 +10,7 @@ import { SMITES } from '../smites/config';
 import { activeSmiteCount, issueSmite, resetNow, type ResetDeps } from '../smites/smites.service';
 import type { HiddenCheckSettings } from './config';
 import { isCloseAnswer, isSevereUnderRating } from './hidden.service';
+import { spendShield } from '../daily/daily.service';
 import { SMITE_REASON } from './notices';
 
 type Executor = Kysely<DB> | Transaction<DB>;
@@ -19,7 +21,7 @@ export type CheckOutcome = {
   playerId: number;
   verdict: 'correct' | 'failed' | 'inconclusive';
   /** `close`: one level off the known answer, graded inconclusive (`isCloseAnswer`). */
-  consequence: 'warning' | 'smite' | 'close' | null;
+  consequence: 'warning' | 'smite' | 'shielded' | 'close' | null;
   smites: number;
 };
 
@@ -45,19 +47,21 @@ export async function gradeHiddenVotes(
     .forUpdate()
     .execute();
 
-  // A check whose image has since gone (removed, blocked, unpublished) is not graded: nothing is paid or penalised.
+  // A check whose image has since gone (removed, blocked, unpublished, on a post Knights does not show) is not graded: nothing is paid or penalised.
   const known = new Map(
     (
-      await trx
-        .selectFrom('KnightsReferenceImage as r')
-        .innerJoin('Image as img', 'img.id', 'r.imageId')
-        .innerJoin('Post as p', 'p.id', 'img.postId')
-        .select(['r.id', 'r.answer'])
-        .where('r.id', 'in', [...new Set(due.map((v) => -v.itemId))])
-        // A reference retired after the answer (e.g. a bad ruling pulled) no longer grades anyone.
-        .where('r.status', '=', REFERENCE_STATUS.active)
-        .where(servableImage)
-        .execute()
+      await readWithoutJit(trx, (trx) =>
+        trx
+          .selectFrom('KnightsReferenceImage as r')
+          .innerJoin('Image as img', 'img.id', 'r.imageId')
+          .innerJoin('Post as p', 'p.id', 'img.postId')
+          .select(['r.id', 'r.answer'])
+          .where('r.id', 'in', [...new Set(due.map((v) => -v.itemId))])
+          // A reference retired after the answer (e.g. a bad ruling pulled) no longer grades anyone.
+          .where('r.status', '=', REFERENCE_STATUS.active)
+          .where(servableImage)
+          .execute()
+      )
     ).map((r) => [r.id, r.answer])
   );
   const gradedVotes = due.map((v) => {
@@ -106,23 +110,41 @@ export async function gradeHiddenVotes(
       .set({ status: REFERENCE_STATUS.retired, updatedAt: utc(now) })
       .where('id', 'in', counted)
       .where('status', '=', REFERENCE_STATUS.active)
-      .where('source', '!=', REFERENCE_SOURCE.core)
+      .where('source', 'not in', [REFERENCE_SOURCE.core, REFERENCE_SOURCE.inquisitor])
       .where('answers', '>=', settings.retireMinAnswers)
       .where(sql<SqlBool>`"failures" > "answers" * ${settings.retireFailureRate}::float8`)
       .execute();
+    // Acolytes answer mod-confirmed checks too, by exact match, so the shared counters would let them retire a check two
+    // moderators agreed on. These retire on Knights' own hard failures in the ledger instead (close answers are inconclusive),
+    // counted from when the row entered the pool (`harvestedAt`), so votes on its earlier life do not count.
+    const failedByKnights = await trx
+      .updateTable('KnightsReferenceImage as r')
+      .set({ status: REFERENCE_STATUS.retired, updatedAt: utc(now) })
+      .where('r.id', 'in', counted)
+      .where('r.status', '=', REFERENCE_STATUS.active)
+      .where('r.source', '=', REFERENCE_SOURCE.inquisitor)
+      .where(
+        sql<SqlBool>`(
+          SELECT count(*) FILTER (WHERE v."verdict" IN ('correct', 'failed')) >= ${settings.retireMinAnswers}
+             AND count(*) FILTER (WHERE v."verdict" = 'failed')
+               > count(*) FILTER (WHERE v."verdict" IN ('correct', 'failed')) * ${settings.retireFailureRate}::float8
+          FROM "KnightsVote" v
+          WHERE v."itemId" = -"r"."id" AND v."createdAt" >= "r"."harvestedAt"
+        )`
+      )
+      .executeTakeFirst();
+    metrics.skillChecksRetired('failures', Number(failedByKnights.numUpdatedRows));
   }
 
   const paid = await payOutVotes(trx, gradedVotes, now);
 
-  const startAt = new Map(
-    (
-      await trx
-        .selectFrom('NewOrderPlayer')
-        .select(['userId', 'startAt'])
-        .where('userId', 'in', [...new Set(gradedVotes.map((v) => v.playerId))])
-        .execute()
-    ).map((p) => [p.userId, p.startAt])
-  );
+  const players = await trx
+    .selectFrom('NewOrderPlayer')
+    .select(['userId', 'startAt', 'rankType'])
+    .where('userId', 'in', [...new Set(gradedVotes.map((v) => v.playerId))])
+    .execute();
+  const startAt = new Map(players.map((p) => [p.userId, p.startAt]));
+  const rankOf = new Map(players.map((p) => [p.userId, p.rankType]));
   const resetFor = new Set<number>();
   const outcomes: CheckOutcome[] = [];
   for (const v of gradedVotes) {
@@ -163,28 +185,34 @@ export async function gradeHiddenVotes(
       .select((eb) => eb.fn.countAll<string>().as('n'))
       .where('playerId', '=', v.playerId)
       .where('itemId', '<', 0)
-      .where('consequence', 'in', ['warning', 'smite'])
+      .where('consequence', 'in', ['warning', 'smite', 'shielded'])
       .where('settledAt', '>=', utc(windowStart))
       .executeTakeFirstOrThrow();
     const known_ = known.get(-v.itemId) as string;
     const smites = Number(n) >= 1 || isSevereUnderRating(v.answer, known_, settings.severeDistance);
+    // Only a failed skill check's smite can be blocked: an Acolyte's wrong-answer smite and every smite the main app
+    // writes (a moderator's, the abuse scan's) never pass through here.
+    const shielded =
+      smites &&
+      (await spendShield(trx, { playerId: v.playerId, rank: rankOf.get(v.playerId) ?? '', now }));
+    const consequence = shielded ? 'shielded' : smites ? 'smite' : 'warning';
 
     await trx
       .updateTable('KnightsVote')
-      .set({ consequence: smites ? 'smite' : 'warning' })
+      .set({ consequence })
       .where('itemId', '=', v.itemId)
       .where('playerId', '=', v.playerId)
       .where('createdAt', '=', utc(v.createdAt))
       .execute();
     let active = await activeSmiteCount(trx, v.playerId);
-    if (smites) {
+    if (smites && !shielded) {
       active = await issueSmite(trx, { playerId: v.playerId, reason: SMITE_REASON, now });
       if (active >= SMITES.max) resetFor.add(v.playerId);
     }
     outcomes.push({
       playerId: v.playerId,
       verdict: v.verdict,
-      consequence: smites ? 'smite' : 'warning',
+      consequence,
       smites: active,
     });
   }

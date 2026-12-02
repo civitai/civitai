@@ -444,6 +444,9 @@ describe('the resources a pass-through step names', () => {
     }) =>
       args.where.id.in.map((id) => ({
         id,
+        status: 'Published',
+        availability: 'Public',
+        model: { userId: 1 },
         baseModel: id === 11 ? 'SDXL Turbo' : 'SDXL 1.0',
       }))) as never);
   });
@@ -492,6 +495,38 @@ describe('the resources a pass-through step names', () => {
     await expect(run()).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(h.submitWorkflow).not.toHaveBeenCalled();
   });
+
+  // The check runs as the viewer: version 30 is Private, owned by `ownerId`.
+  const privateTo = (ownerId: number) =>
+    dbMock.dbRead.modelVersion.findMany.mockImplementation((async () => [
+      {
+        id: 30,
+        status: 'Published',
+        availability: 'Private',
+        model: { userId: ownerId },
+        baseModel: 'SDXL 1.0',
+      },
+    ]) as never);
+  const PRIVATE = { ...NAMED, model: 'urn:air:sdxl:checkpoint:civitai:1@30' };
+
+  it.each([
+    ['estimate', () => estimate(body({ input: PRIVATE }))],
+    ['submit', () => submit(body({ input: PRIVATE }))],
+    ['confirmed submit', () => submit(body({ input: PRIVATE, quoteId: SEEDED }))],
+  ])("%s refuses another user's Private version", async (_, run) => {
+    privateTo(VIEWER + 1);
+    await expect(run()).rejects.toThrow('model version 30 is not available for generation');
+    expect(h.submitWorkflow).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an unconfirmed', unconfirmed],
+    ['a confirmed', confirmed],
+  ])("lets %s submit use the viewer's own Private version", async (_, run) => {
+    privateTo(VIEWER);
+    await run(PRIVATE);
+    expect(realSubmits()).toHaveLength(1);
+  });
 });
 
 describe('ESTIMATE — grants a confirmable quote only for a fixed price above the budget', () => {
@@ -500,6 +535,8 @@ describe('ESTIMATE — grants a confirmable quote only for a fixed price above t
     expect(snapshot.cost.total).toBe(PRICE);
     expect(snapshot.stepQuote).toMatchObject({ total: PRICE, stepType: 'polyGen' });
     expect(snapshot.stepQuote!.quoteId).toMatch(/^sq_[a-f0-9]{32}$/);
+    // A confirmable quote is the path that runs this job above the budget: not over budget.
+    expect(snapshot).not.toHaveProperty('overBudget');
     const stored = JSON.parse(
       store.get(`system:blocks:step-quote:${snapshot.stepQuote!.quoteId}`) as string
     );
@@ -610,6 +647,20 @@ describe("a TRAINING step type is never a confirmed step — use kind:'training'
     }
   );
 
+  it('refuses a reference at a model input on the confirmed path (app-step-positions)', async () => {
+    const refBody = body({
+      input: { engine: 'meshy', prompt: 'a teapot', model: { $ref: 'x', path: 'y' } },
+    });
+    seedQuote(SEEDED, {
+      bodyHash: hashPassThroughStepBody(blockPassThroughStepBodySchema.parse(refBody)),
+    });
+    await expect(submit({ ...refBody, quoteId: SEEDED })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: expect.stringContaining("'model'"),
+    });
+    expect(h.submitWorkflow).not.toHaveBeenCalled();
+  });
+
   // Step types are matched case-insensitively, consistent with the denylist.
   const CASED = [
     'Training',
@@ -653,7 +704,9 @@ describe("a TRAINING step type is never a confirmed step — use kind:'training'
     );
   });
 
-  it('control: with the flag off the training-type estimate is exactly what it was', async () => {
+  // With no confirmable quote, a price above the budget is one its submit refuses, so the
+  // estimate says so (`overBudget`) rather than offering it as spendable.
+  it('control: with the flag off the training-type estimate carries no quote, and is flagged over budget', async () => {
     h.confirmedStepFlag.mockImplementation(async () => false);
     whatifPrice = { total: 4000 };
     const { snapshot } = await estimate(body({ $type: 'training' }));
@@ -661,6 +714,8 @@ describe("a TRAINING step type is never a confirmed step — use kind:'training'
       workflowId: 'wf_estimate',
       status: 'pending',
       cost: { total: 4000 },
+      overBudget: true,
+      budget: BUDGET,
     });
   });
 });
@@ -1807,5 +1862,36 @@ describe('STANDING consent — an opted-in viewer, within their daily limit', ()
     });
     expect(realSubmits()).toHaveLength(0);
     expect(counter('system:blocks:buzz-cap:')).toBe(0);
+  });
+});
+
+describe('CONSENT while impersonating', () => {
+  const as = (impersonatedBy?: number) =>
+    blocksRouter.createCaller({ ...ctx(VIEWER), impersonatedBy } as never);
+
+  describe.each([
+    {
+      name: 'consentQuoteGrant',
+      call: (c: ReturnType<typeof as>) =>
+        c.consentQuoteGrant({ kind: 'step', blockToken: 't', quoteId: SEEDED }),
+    },
+    {
+      name: 'consentQuoteGrantStanding',
+      call: (c: ReturnType<typeof as>) =>
+        c.consentQuoteGrantStanding({ blockToken: 't', quoteId: SEEDED }),
+    },
+  ])('$name', ({ call }) => {
+    it('refuses before it reads the token, granting nothing', async () => {
+      await expect(call(as(5))).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: "Buzz can't be spent while impersonating",
+      });
+      expect(h.authorize).not.toHaveBeenCalled();
+    });
+
+    it('control: the user’s own session reads the token', async () => {
+      await call(as()).catch(() => undefined);
+      expect(h.authorize).toHaveBeenCalled();
+    });
   });
 });

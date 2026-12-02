@@ -105,8 +105,22 @@ func modelRowFrom(m map[string]any) (ModelRow, error) {
 	r.Availability = enumText(m["availability"])
 	r.Meta = jsonObject(m["meta"])
 	r.UserID, _ = intOf(m["userId"])
-	r.CursorID = strPtr(m["cursorId"])
+	r.CursorID = cursorIDOf(m["cursorId"])
 	return r, nil
+}
+
+// cursorIDOf reads the `cursorId` column: a CONCAT's text for a multi-field sort, or, for Recently
+// Added, the bare int column `ci."id"`, kept as its decimal text (nextCursorValue writes it back as a
+// number). NULL, or any other type, is no cursor.
+func cursorIDOf(v any) *string {
+	if s := strPtr(v); s != nil {
+		return s
+	}
+	if n := intPtr(v); n != nil {
+		s := strconv.Itoa(*n)
+		return &s
+	}
+	return nil
 }
 
 // intOf reads an integer column or cached number (hydrate.Int; a string is not a number here).

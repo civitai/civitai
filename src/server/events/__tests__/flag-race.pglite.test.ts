@@ -30,9 +30,8 @@ vi.mock('~/server/events/turf/turf.service', () => ({
 const { swapFlagDay, pickCutAt, flagPot, flagSummaryKey } = await import(
   '~/server/events/turf/flag-day'
 );
-const { freezeEventAwards, flagRaceConfigKey } = await import(
-  '~/server/events/scoring/award-results'
-);
+const { flagRaceConfigKey } = await import('~/server/events/scoring/award-results');
+const { freezeEventAwards } = await import('~/server/events/scoring/freeze-event-awards');
 const { loadTeamAwards } = await import('~/server/events/scoring/team-awards');
 const { freezeFlagDays } = await import('~/server/events/turf/flag-freeze');
 
@@ -123,7 +122,7 @@ beforeAll(async () => {
     CREATE TABLE "Post" (id int PRIMARY KEY, "publishedAt" timestamptz, availability text);
     CREATE TABLE "Image" (
       id int PRIMARY KEY, "postId" int DEFAULT 1, "userId" int DEFAULT 1, "nsfwLevel" int,
-      ingestion text DEFAULT 'Scanned', "tosViolation" boolean DEFAULT false, "needsReview" text,
+      ingestion text DEFAULT 'Scanned', "tosViolation" boolean DEFAULT false, "acceptableMinor" boolean DEFAULT false, "needsReview" text,
       "blockedFor" text
     );
     CREATE TABLE "Crucible" (id int PRIMARY KEY, status "CrucibleStatus", "endAt" timestamptz, "eventTags" text[]);

@@ -1,15 +1,15 @@
 import { useController } from 'react-hook-form';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
-import type * as FormModule from '~/libs/form';
+import type * as InputRTEModule from '~/libs/form/inputs/InputRTE';
 import type * as TrpcModule from '~/utils/trpc';
 import { renderWithProviders } from '../../../../test/component-setup';
 import { makeTrpcProxy } from '../../../../test/trpcProxyStub';
 
 const upsert = vi.hoisted(() => vi.fn());
 
-vi.mock('~/libs/form', async (importOriginal) => ({
-  ...(await importOriginal<typeof FormModule>()),
+vi.mock('~/libs/form/inputs/InputRTE', async (importOriginal) => ({
+  ...(await importOriginal<typeof InputRTEModule>()),
   InputRTE: ({ name }: { name: string }) => {
     const { field } = useController({ name });
     return (

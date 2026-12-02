@@ -18,6 +18,7 @@ import { EdgeMedia2 } from '~/components/EdgeMedia/EdgeMedia';
 import { useImagesContext } from '~/components/Image/Providers/ImagesProvider';
 import { ImageGuard2 } from '~/components/ImageGuard/ImageGuard2';
 import { MediaHash } from '~/components/ImageHash/ImageHash';
+import { OpenInViewerLink } from '~/components/CardTemplates/OpenInViewerLink';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { useTrackImpression } from '~/components/TrackView/useTrackImpression';
 import { useInView } from '~/hooks/useInView';
@@ -35,7 +36,7 @@ function EntityCard({ item, data }: EntityProps) {
   return item.type === 'model' ? (
     <ModelCard data={data as EmbedModel} linkVersionId={item.versionId} />
   ) : (
-    <ImageCard data={data as EmbedImage} />
+    <ImageCard data={data as EmbedImage} playInPlace />
   );
 }
 
@@ -184,7 +185,11 @@ export function FullWidthMedia({ data }: EntityProps) {
               sourceWidth={image.width}
               hiDpi={features.hiDpiPreviews}
               html5Controls={isVideo}
-              muted={isVideo || undefined}
+              // A player, not a preview: it waits for a click and then plays with sound. A muted
+              // autoplay is all a browser allows without that click.
+              anim={isVideo ? false : undefined}
+              muted={isVideo ? false : undefined}
+              videoProps={isVideo ? { keepPlaying: true, hoverPlay: false } : undefined}
               placeholder="empty"
               // Overrides the article body's img max-height (80vh); the box above sizes this one.
               style={{
@@ -215,12 +220,7 @@ export function FullWidthMedia({ data }: EntityProps) {
                 <ImageGuard2.BlurToggle />
               </div>
               {isVideo && safe && (
-                <RoutedDialogLink
-                  {...routedDialog}
-                  className="absolute right-2 top-2 rounded bg-black/60 px-2 py-1 text-xs font-semibold text-white"
-                >
-                  Open
-                </RoutedDialogLink>
+                <OpenInViewerLink routedDialog={routedDialog} className="absolute right-2 top-2" />
               )}
             </>
           );

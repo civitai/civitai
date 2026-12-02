@@ -1,3 +1,8 @@
+import { constants } from '~/server/common/constants';
+import {
+  SERVICE_FINAL_VIDEO_NOT_MP4_OR_WEBM,
+  SERVICE_FINAL_VIDEO_TOO_LARGE,
+} from '~/shared/constants/creator-services.constants';
 import { describe, expect, it } from 'vitest';
 import {
   acceptDeliveryBlocked,
@@ -72,10 +77,18 @@ describe('upload checks before sending', () => {
     ).toBeNull();
     expect(uploadRefusal('Final', { name: 'clip.mp4', type: 'video/mp4', size: MB })).toBeNull();
     expect(uploadRefusal('Final', { name: 'clip.webm', type: 'video/webm', size: MB })).toBeNull();
-    expect(uploadRefusal('Final', { name: 'clip.mp4', type: 'video/mp4', size: 201 * MB })).toMatch(
-      /video cannot be more than 200 MB/
-    );
+    const videoMax = constants.mediaUpload.maxVideoFileSize;
+    expect(
+      uploadRefusal('Final', { name: 'clip.mp4', type: 'video/mp4', size: videoMax })
+    ).toBeNull();
+    expect(
+      uploadRefusal('Final', { name: 'clip.mp4', type: 'video/mp4', size: videoMax + 1 })
+    ).toBe(SERVICE_FINAL_VIDEO_TOO_LARGE);
     expect(uploadRefusal('Final', { name: 'README', type: '', size: 10 })).toMatch(/\(none\)/);
+    // Not "use a .zip": a PDF inside one is refused too (civitai/civitai#10571).
+    expect(
+      uploadRefusal('Final', { name: 'Brief.PDF', type: 'application/pdf', size: MB })
+    ).toMatch(/PDF files can't be delivered/);
     expect(
       uploadRefusal('Final', { name: 'big.zip', type: 'application/zip', size: 2 * 1024 * MB })
     ).toMatch(/too large/);
@@ -159,6 +172,14 @@ describe('the buyer and the final files', () => {
         { owned: true }
       )
     ).toBe('checkingOwned');
+  });
+
+  it('does not say "being checked" of an owned file only another domain serves', () => {
+    const offDomain = file({ scanStatus: 'Passed', downloadOffDomain: true });
+    expect(buyerFinalsState([offDomain], { owned: true })).toBe('available');
+    expect(buyerFinalsState([file({ scanStatus: 'Passed' })], { owned: true })).toBe(
+      'checkingOwned'
+    );
   });
 
   it('before accepting: checking while any file is unchecked, sealed once all have passed', () => {
@@ -279,6 +300,9 @@ describe('buyer attachments', () => {
     expect(
       uploadRefusal('Attachment', { name: 'set.zip', type: 'application/zip', size: MB })
     ).toBeNull();
+    expect(
+      uploadRefusal('Attachment', { name: 'brief.pdf', type: 'application/pdf', size: MB })
+    ).toMatch(/PDF files can't be delivered or attached/);
   });
 });
 
@@ -291,7 +315,7 @@ describe('video copy', () => {
     ['clip.bin', 'video/mp4'],
   ])('never tells a seller to zip a video (%s)', (name, type) => {
     const refusal = uploadRefusal('Final', { name, type, size: MB2 });
-    expect(refusal).toMatch(/\.mp4 or \.webm, up to 50 seconds/);
+    expect(refusal).toBe(SERVICE_FINAL_VIDEO_NOT_MP4_OR_WEBM);
     expect(refusal).not.toMatch(/zip/i);
   });
 

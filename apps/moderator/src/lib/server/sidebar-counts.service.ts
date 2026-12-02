@@ -12,6 +12,14 @@ import { dbRead } from './db';
 import { bounded } from './bounded';
 import { getRedis } from './redis';
 import { getImageReviewCounts } from './image-review.service';
+import {
+  countHeldSongs,
+  countReportedSongs,
+  countSongAppeals,
+  countSongDisputes,
+  songAppealImages,
+  withSongBadges,
+} from './audio-review-count';
 import { countStuckIngestion, countIngestionErrorImages } from './ingestion.service';
 import { countImageTagsNeedingReview, IMAGE_TAGS_COUNT_TIMEOUT_MS } from './image-tags-count';
 import { getImageRatingReviewCount } from './image-rating-review.service';
@@ -28,10 +36,10 @@ import { countRemovedAppeals } from './removed-appeals.service';
 import { countSiteAppeals } from './site-appeals.service';
 import { siteAppealCountKey } from '$lib/site-appeals';
 import { SITE_APPEAL_CATEGORIES } from '@civitai/shared/site-appeal';
+import { countRepeatInfringerReview } from './repeat-infringer.service';
 import { countStrikeReview } from './strike-review.service';
 import { countPendingScamRestrictions } from './user-restriction.service';
 import { countPendingCsamHolds } from './csam-holds.queries';
-import { countEvidenceHoldsEnding } from '@civitai/db-queries/evidence-hold';
 import { countPendingRemovalConfirmations } from './image-removal-confirmation.service';
 import { countOpenUnpaidAwards } from './bounty-unpaid-award.service';
 import { countTrainingDataReview } from './training-moderation.service';
@@ -183,12 +191,15 @@ async function fetchCounts(): Promise<SidebarCountsResult> {
     scamRestrictions,
     csamTextHolds,
     siteAppeals,
-    evidenceHoldsEnding,
     knightsInquisitor,
     knightsLinkReviews,
     ticketCounts,
     bountyUnpaidAwards,
     trainingDataReview,
+    reportedSongs,
+    songAppeals,
+    heldSongs,
+    songDisputes,
   ] = await Promise.all([
     getImageReviewCounts(),
     // Waited on for 3 seconds at most, and at most one scan runs across all servers: it can take
@@ -201,6 +212,8 @@ async function fetchCounts(): Promise<SidebarCountsResult> {
       .selectFrom('Image')
       .select((eb) => eb.fn.countAll<number>().as('count'))
       .where('needsReview', '=', 'appeal')
+      // Pending song and cover appeals are decided on Audio review, as the Appeals queue leaves them out.
+      .where('id', 'not in', songAppealImages().select('i.id'))
       .executeTakeFirst(),
     countModeratorArticles(),
     getRatingReviewCounts(),
@@ -237,15 +250,21 @@ async function fetchCounts(): Promise<SidebarCountsResult> {
       },
       3_000
     ),
-    // Bounded until `User_strikeReview_idx` exists: without it this scans every muted account.
-    bounded(countStrikeReview),
+    // Bounded until `User_strikeReview_idx` exists: without it this scans every muted account. The page
+    // holds both queues, so the badge counts both.
+    bounded(async () => {
+      // A failed repeat-infringer count must not drop the muted-account badge.
+      const [review, repeat] = await Promise.all([
+        countStrikeReview(),
+        countRepeatInfringerReview().catch(() => 0),
+      ]);
+      return review + repeat;
+    }),
     bounded(countPendingScamRestrictions),
     bounded(countPendingCsamHolds),
     // One grouped count over the partial queue index for all four queues; bounded so a failure drops
     // only these badges.
     bounded(countSiteAppeals),
-    // Bounded: the view aggregates every hold row, so no index serves it.
-    bounded(() => countEvidenceHoldsEnding(dbRead)),
     bounded(countInquisitorQueue),
     bounded(countPendingLinkReviews),
     // Bounded so a slow Redis read cannot hold up the sidebar; these keys are not in `maybe`, so a timeout shows no badge rather than `unavailable`.
@@ -254,6 +273,12 @@ async function fetchCounts(): Promise<SidebarCountsResult> {
     bounded(countOpenUnpaidAwards),
     // A build reads every Paused version's workflow and the gate ledger, well past a sidebar wait.
     withLastGood('training-data-review', countTrainingDataReview, 3_000),
+    // Bounded: it reads every Pending image report to find the songs among them.
+    bounded(countReportedSongs),
+    bounded(countSongAppeals),
+    // The Held tab's songs and covers decided there; lyrics holds are CSAM holds' badge.
+    bounded(countHeldSongs),
+    bounded(countSongDisputes),
   ]);
   // Null where a bounded count did not answer.
   const maybe: Record<string, number | null> = {
@@ -265,7 +290,6 @@ async function fetchCounts(): Promise<SidebarCountsResult> {
     strikeReview,
     scamRestrictions,
     csamTextHolds,
-    evidenceHoldsEnding: evidenceHoldsEnding?.owners ?? null,
     stuckIngestion,
     ingestionErrors,
     knightsInquisitor,
@@ -273,13 +297,17 @@ async function fetchCounts(): Promise<SidebarCountsResult> {
     bountyUnpaidAwards,
     imageTags,
     trainingDataReview,
+    audioReview:
+      reportedSongs && songAppeals != null && heldSongs && songDisputes != null
+        ? reportedSongs.songs + songAppeals + heldSongs.actionable + songDisputes
+        : null,
   };
   const unavailable = Object.keys(maybe).filter((key) => maybe[key] == null);
   const known = Object.entries(maybe).filter((e): e is [string, number] => e[1] != null);
   return {
     counts: {
       ...modes,
-      ...reports,
+      ...withSongBadges(reports, reportedSongs),
       imageRatings,
       appeals: Number(appeals?.count ?? 0),
       articles,

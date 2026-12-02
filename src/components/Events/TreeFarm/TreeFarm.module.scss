@@ -1,0 +1,51 @@
+.surface {
+  position: relative;
+  overflow: hidden;
+  color: var(--mantine-color-gray-0);
+  background: radial-gradient(
+    120% 160% at 85% 30%,
+    var(--mantine-color-indigo-8) 0%,
+    var(--mantine-color-indigo-9) 45%,
+    var(--mantine-color-dark-9) 100%
+  );
+  border: 1px solid color-mix(in srgb, var(--mantine-color-white) 10%, transparent);
+  box-shadow: 0 1px 0 color-mix(in srgb, var(--mantine-color-white) 8%, transparent) inset,
+    0 20px 40px -16px color-mix(in srgb, var(--mantine-color-black) 55%, transparent);
+}
+
+.tile {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--mantine-color-white) 8%, transparent),
+    color-mix(in srgb, var(--mantine-color-white) 2%, transparent)
+  );
+  border: 1px solid color-mix(in srgb, var(--mantine-color-white) 10%, transparent);
+}
+
+.meterTrack {
+  background: color-mix(in srgb, var(--mantine-color-black) 35%, transparent);
+}
+
+.meterFill {
+  background: linear-gradient(90deg, var(--mantine-color-green-7), var(--mantine-color-green-3));
+  transition: width 0.6s ease;
+}
+
+.loading {
+  animation: pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .meterFill {
+    transition: none;
+  }
+  .loading {
+    animation: none;
+  }
+}

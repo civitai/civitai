@@ -1,6 +1,6 @@
 import type { InputWrapperProps, MantineSize } from '@mantine/core';
 import { Group, Input, Text } from '@mantine/core';
-import { openModal } from '@mantine/modals';
+import { openContentDialog } from '~/components/Dialog/Common/ContentDialog';
 import type { RichTextEditorProps } from '@mantine/tiptap';
 import { Link, RichTextEditor as RTE } from '@mantine/tiptap';
 import { IconAlertTriangle, IconUnlink } from '@tabler/icons-react';
@@ -10,6 +10,7 @@ import type { Editor, Extensions } from '@tiptap/react';
 import { Extension, nodePasteRule, useEditor } from '@tiptap/react';
 import { BubbleMenu } from '@tiptap/react/menus';
 import StarterKit from '@tiptap/starter-kit';
+import dynamic from 'next/dynamic';
 import React, { useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { InsertEmbedControl } from '~/components/RichTextEditor/InsertEmbedControl';
@@ -32,13 +33,17 @@ import type { MediaType } from '~/shared/utils/prisma/enums';
 import { CustomImage } from '~/libs/tiptap/extensions/CustomImage';
 import { CustomYoutubeNode } from '~/shared/tiptap/custom-youtube-node';
 import { EmbedNode } from '~/shared/tiptap/embed.node';
-import { SizedImage } from '~/shared/tiptap/sized-image.node';
+import { SizedImageEditNode } from './SizedImageEditNode';
 import { TimestampEditNode } from '~/components/TipTap/TimestampNode';
+import { WithheldMediaEditNode } from '~/components/TipTap/WithheldMediaNode';
+import { withWithheldHref } from '~/shared/tiptap/withheld-link';
 import { StickerEditNode } from '~/components/TipTap/StickerNode';
 import { useOwnedSticker } from '~/components/Sticker/sticker.util';
 import { InsertStickerControl } from '~/components/RichTextEditor/InsertStickerControl';
 import { InsertTimestampControl } from '~/components/RichTextEditor/InsertTimestampControl';
+import { TextColorControl } from './TextColorControl';
 import { TextAlignControl } from '~/components/RichTextEditor/TextAlignControl';
+import { markdownTableExtensions } from '~/shared/tiptap/markdown-table';
 import { TextAlignExtension } from '~/shared/tiptap/text-align';
 import { InsertBlurbControl } from '~/components/RichTextEditor/InsertBlurbControl';
 import { openBlurbManager } from '~/components/Dialog/triggers/blurb-manager';
@@ -50,6 +55,10 @@ import {
   SpoilerBlockControl,
   SpoilerTextControl,
 } from '~/components/RichTextEditor/InsertSpoilerControl';
+
+const InsertMarkdownControl = dynamic(() =>
+  import('./InsertMarkdownControl').then((m) => m.InsertMarkdownControl)
+);
 
 // const mapEditorSizeHeight: Omit<Record<MantineSize, string>, 'xs'> = {
 //   sm: '30px',
@@ -74,7 +83,7 @@ const mapEditorSize: Omit<Record<MantineSize, CSSProperties>, 'xs'> = {
 };
 
 function openLinkWhitelistRequestModal() {
-  return openModal({
+  return openContentDialog({
     title: (
       <Group gap="xs">
         <IconAlertTriangle color="gold" />
@@ -164,6 +173,7 @@ export function RichTextEditor({
   // Needs the addVideo branch: only it registers the image nodes that carry `size`.
   const addImageSize = addVideo && includeControls.includes('imageSize');
   const addAlign = includeControls.includes('align');
+  const addMarkdown = includeControls.includes('markdown');
   const addSpoilers = includeControls.includes('spoiler');
   const civitaiCardPaste =
     !!useFeatureFlags().articleCivitaiCards && includeControls.includes('civitaiEmbed');
@@ -233,7 +243,7 @@ export function RichTextEditor({
     if (addColors) arr.push(TextStyleKit);
     if (addLink) {
       const linkExtension = withLinkValidation ? LinkWithValidation : Link;
-      arr.push(linkExtension);
+      arr.push(withWithheldHref(linkExtension));
     }
     if (addHeading) arr.push(CustomHeading.configure({ levels: headingLevels }));
     if (onSuperEnter)
@@ -250,8 +260,8 @@ export function RichTextEditor({
       );
     if (addVideo) {
       arr.push(
-        EdgeMediaEditNode.configure({ accepts, inline: true }),
-        SizedImage.configure({ inline: true })
+        EdgeMediaEditNode.configure({ accepts, inline: true, resizable: addImageSize }),
+        SizedImageEditNode.configure({ inline: true, resizable: addImageSize })
       );
     } else if (addImages) {
       arr.push(CustomImage.configure({ inline: true }));
@@ -278,7 +288,7 @@ export function RichTextEditor({
     if (addPolls) arr.push(StrawPollNode);
     // Always register the timestamp node so pasting/typing `<t:...>` converts
     // anywhere; the toolbar insert button is gated by the `timestamp` control.
-    arr.push(TimestampEditNode);
+    arr.push(TimestampEditNode, WithheldMediaEditNode);
     // Comment editors only. Verified rather than assumed: the four surfaces
     // passing `includeControls: ['sticker']` are exactly the four comment
     // editors, and nothing else loads comment content — so no editor that could
@@ -288,6 +298,7 @@ export function RichTextEditor({
     if (addStickers) arr.push(StickerEditNode);
     if (addBlurbs) arr.push(BlurbEditNode);
     if (addAlign) arr.push(TextAlignExtension);
+    if (addMarkdown) arr.push(...markdownTableExtensions);
     if (addSpoilers) arr.push(SpoilerMark, SpoilerBlockNode);
     // Registered everywhere, like the timestamp node, so content holding cards survives a save.
     arr.push(CivitaiEmbedEditNode.configure({ pasteToCard: civitaiCardPaste }));
@@ -298,6 +309,7 @@ export function RichTextEditor({
     addStickers,
     addBlurbs,
     addAlign,
+    addMarkdown,
     addSpoilers,
     addList,
     addFormatting,
@@ -493,9 +505,7 @@ export function RichTextEditor({
                       {!withoutBlockContainers && <RTE.CodeBlock />}
                     </>
                   )}
-                  {addColors && (
-                    <RTE.ColorPicker colors={[...constants.richTextEditor.presetColors]} />
-                  )}
+                  {addColors && <TextColorControl colors={constants.richTextEditor.presetColors} />}
                 </RTE.ControlsGroup>
               )}
 
@@ -503,6 +513,12 @@ export function RichTextEditor({
                 <RTE.ControlsGroup>
                   <RTE.BulletList />
                   <RTE.OrderedList />
+                </RTE.ControlsGroup>
+              )}
+
+              {addMarkdown && (
+                <RTE.ControlsGroup>
+                  <InsertMarkdownControl />
                 </RTE.ControlsGroup>
               )}
 
@@ -635,6 +651,7 @@ type ControlType =
   | 'blurb'
   | 'imageSize'
   | 'align'
+  | 'markdown'
   | 'civitaiEmbed'
   | 'spoiler';
 export type Props = Omit<RichTextEditorProps, 'editor' | 'children' | 'onChange'> &

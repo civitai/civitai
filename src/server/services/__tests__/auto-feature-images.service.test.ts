@@ -8,6 +8,7 @@ const NOW = new Date('2026-08-12T12:00:00Z');
 const config = (overrides: Partial<AutoFeatureSchema> = {}): AutoFeatureSchema => ({
   collectionId: 107,
   dryRun: false,
+  selectorDryRun: true,
   perRun: 5,
   intervalHours: 6,
   windowDays: 7,

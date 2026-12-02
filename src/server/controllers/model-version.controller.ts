@@ -1,11 +1,18 @@
+import { internalOrchestratorClient } from '~/server/services/orchestrator/client';
 import { TRPCError } from '@trpc/server';
+import { FLIPT_FEATURE_FLAGS, readFliptBoolean } from '~/server/flipt/client';
 import { toPublicApiVersionFlags } from '~/shared/constants/model-version-flags.constants';
 import {
   coverageAudience,
   coveragePairForUser,
 } from '~/server/services/generation/coverage-source';
 
-import { licensingFeeBlockedFor, paidAccessBlockedFor } from '@civitai/buzz';
+import {
+  licensingFeeBlockedFor,
+  lockedLicensingFeeRefusal,
+  paidAccessBlockedFor,
+  percentOfComputeFeeRefusal,
+} from '@civitai/buzz';
 import { recordPricingSlot, releasePricingSlot } from '~/server/services/pricing-slot.service';
 import {
   assertMonetizationWrite,
@@ -32,6 +39,7 @@ import {
   baseModelLicenses,
   constants,
   hasAdditionalLicensePermissions,
+  isNonCommercialBaseModel,
 } from '~/server/common/constants';
 import type { Context, ProtectedContext } from '~/server/createContext';
 import { eventEngine } from '~/server/events';
@@ -103,11 +111,21 @@ import {
 } from '~/server/utils/errorHandling';
 import { assertNoFailedScanFiles } from '~/server/utils/failed-scan';
 import { canViewPoiModel } from '~/server/utils/poi-model-visibility';
-import { canViewModelVersionStatus } from '~/server/common/model-version-visibility';
 import { ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
-import { getViewableModelVersionIds } from '~/server/services/model-version-visibility.service';
+import {
+  canViewModelVersion,
+  getViewableModelVersionIds,
+} from '~/server/services/model-version-visibility.service';
 import { getRequestBrowsingLevel } from '~/server/utils/browsing-level';
-import { resolveModelFace, showsSfwFace } from '~/shared/utils/model-sfw-face';
+import {
+  modelFaceSite,
+  resolveModelFace,
+  servedModelFace,
+  servedModelText,
+  showsSfwFace,
+} from '~/shared/utils/model-sfw-face';
+import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
+import { getDisplayName } from '~/utils/string-helpers';
 import {
   Availability,
   LicensingFeeSettlementCurrency,
@@ -120,15 +138,17 @@ import { dbRead, dbWrite } from '../db/client';
 import { getOwnerMetricPrivacyDefaultsForEditor } from '~/server/services/creator-membership.service';
 import { getMetaMetricVisibility } from '~/server/utils/model-metric-privacy';
 import { modelFileSelect } from '../selectors/modelFile.selector';
-import { getFilesByEntity } from '../services/file.service';
+import { getDownloadFilename, getFilesByEntity } from '../services/file.service';
 import { createFile } from '../services/model-file.service';
 import { getLinkedFileData } from '~/server/services/linked-file-data.service';
 import { assertBountyEntryFileUrlAllowed } from '~/server/utils/model-file-url-bound';
 import { getResourceData } from './../services/generation/generation.service';
-import { env } from '~/env/server';
 import { getWorkflow } from '~/server/services/orchestrator/workflows';
 import { assertBaseModelAttestations } from '~/server/services/base-model-attestation.service';
-import { assertTrainingSourcePublishable } from '~/server/services/orchestrator/training/publish-from-workflow';
+import {
+  assertTrainingSourcePublishable,
+  stampPublishedTrainingRuns,
+} from '~/server/services/orchestrator/training/publish-from-workflow';
 import { assertNotCrossOwnerDuplicate } from '~/server/services/duplicate-model-hash.service';
 import { updateTrainingWorkflowRecords } from '~/server/services/training.service';
 import { unpublishLiveModelForLiteralRules } from '~/server/services/text-scan/actions/model-rules';
@@ -136,7 +156,6 @@ import { checkModelRulesLiteralHold } from '~/server/services/text-scan/model-ru
 import { scanModelAndRules } from '~/server/services/text-scan/submit';
 import { getAllowedAccountTypes } from '~/server/utils/buzz-helpers';
 import { isDefined } from '~/utils/type-guards';
-import { isRemovedWithOwner } from '~/server/utils/legal-hold';
 
 // A version the viewer may not see reads as one that does not exist: no rows, or NOT_FOUND.
 const canViewVersion = async (id: number, ctx: Context) =>
@@ -227,6 +246,7 @@ const loadModelVersion = async ({
         licensingFee: true,
         licensingFeeType: true,
         licensingFeeSettlementCurrency: true,
+        licensingFeeLocked: true,
         licensingSourceVersionId: true,
         flags: true,
         meta: true,
@@ -235,6 +255,8 @@ const loadModelVersion = async ({
             id: true,
             name: true,
             sfwName: true,
+            sfwCoverImageId: true,
+            nsfwLevel: true,
             type: true,
             status: true,
             mode: true,
@@ -275,21 +297,26 @@ const loadModelVersion = async ({
       },
     });
     const ownerViewer = ownerOrModeratorViewer(ctx);
-    const hiddenByStatus =
-      publicRead &&
+    const hidden =
       !!version &&
-      !canViewModelVersionStatus({
-        viewer: ownerViewer,
-        ownerId: version.model.user.id,
-        modelStatus: version.model.status as ModelStatus,
-        versionStatus: version.status as ModelStatus,
-        publishedAt: version.publishedAt,
-      });
-    if (
-      hiddenByStatus ||
-      (version && !canViewPoiModel(version.model.poi, version.model.user.id, ownerViewer))
-    )
-      throw throwNotFoundError(`No version with id ${input.id}`);
+      (publicRead
+        ? !(await canViewModelVersion(
+            {
+              id: version.id,
+              status: version.status as ModelStatus,
+              publishedAt: version.publishedAt,
+              availability: version.availability,
+              model: {
+                userId: version.model.user.id,
+                status: version.model.status as ModelStatus,
+                availability: version.model.availability,
+                poi: version.model.poi,
+              },
+            },
+            ownerViewer
+          ))
+        : !canViewPoiModel(version.model.poi, version.model.user.id, ownerViewer));
+    if (hidden) throw throwNotFoundError(`No version with id ${input.id}`);
 
     // Separate linked components from regular recommended resources
     const isLinkedComponent = (settings: unknown): settings is LinkedComponentSettings =>
@@ -300,12 +327,14 @@ const loadModelVersion = async ({
     const regularResources = allResources.filter((r) => !isLinkedComponent(r.settings));
 
     // Batch-fetch file data for linked components to enrich sizeKB/fileName at read time
-    const linkedFileIds = [
-      ...new Set(
-        linkedComponentResources.map((r) => (r.settings as LinkedComponentSettings).fileId)
-      ),
-    ].filter(Boolean);
-    const linkedFileDataMap = await getLinkedFileData(linkedFileIds);
+    const linkedFileDataMap = await getLinkedFileData(
+      linkedComponentResources
+        .map((r) => ({
+          fileId: (r.settings as LinkedComponentSettings).fileId,
+          modelVersionId: r.resource.id,
+        }))
+        .filter((l) => !!l.fileId)
+    );
 
     const linkedComponents = selectLiveLinkedComponents(
       linkedComponentResources.map((r) => {
@@ -404,20 +433,25 @@ const loadModelVersion = async ({
 
     // The version editor shows what the model's hide/show settings make each metric. Only those
     // settings leave here, and only to the owner or a moderator: the rest of the meta is internal.
-    const { meta: modelMeta, ...model } = version.model;
+    const { meta: modelMeta, nsfwLevel, sfwCoverImageId, ...model } = version.model;
     const editorModelMeta: ModelMeta | null = isOwnerOrMod
       ? { metricVisibility: getMetaMetricVisibility(modelMeta) }
       : null;
-    // As on the model page: owners and moderators keep the .red listing, since this seeds the editor.
-    const withSfwFace = !isOwnerOrMod && model.sfwName != null && showsSfwFace(browsingLevel);
+    // Owners and moderators keep the .red listing, since this seeds the editor.
+    const servedFace = servedModelFace(
+      { ...model, nsfwLevel, sfwCoverImageId, meta: modelMeta },
+      modelFaceSite(getRequestBoardDomainColor(ctx.req)),
+      { kind: 'viewer', showSfwFace: showsSfwFace(browsingLevel), editorRead: isOwnerOrMod }
+    );
 
     return {
       ...version,
       flags: ctx?.user?.isModerator ? version.flags : toPublicApiVersionFlags(version.flags),
-      // A .com face has no per-version description; the .red one is not shown in its place.
-      description: withSfwFace ? null : version.description,
+      // Only the stored .red pair shows version notes.
+      description: servedFace === 'own' ? version.description : null,
       model: {
-        ...resolveModelFace(model, withSfwFace),
+        ...resolveModelFace(model, servedFace === 'face'),
+        name: servedModelText(model, servedFace, getDisplayName(model.type)).name,
         meta: editorModelMeta,
         ownerMetricPrivacyDefaults,
       },
@@ -430,12 +464,23 @@ const loadModelVersion = async ({
       baseModelType: version.baseModelType as BaseModelType,
       trainingDetails: version.trainingDetails as TrainingDetailsObj | undefined,
       // Training data keeps its own public view (the router's strip); other non-Public files are the
-      // owner's and moderators'.
-      files: (isOwnerOrMod || !version.files
-        ? version.files
-        : version.files.filter(
+      // owner's and moderators'. Only they get downloadName, which the editor shows in place of a
+      // trainer blob id: it is built from the real model name, which a .com face hides.
+      files: (isOwnerOrMod
+        ? version.files?.map((file) => ({
+            ...file,
+            downloadName: getDownloadFilename({
+              model,
+              modelVersion: version,
+              file,
+              versionFiles: version.files,
+            }),
+          }))
+        : version.files?.filter(
             (file) => file.visibility === 'Public' || file.type === 'Training Data'
-          )) as unknown as Array<Omit<ModelFileModel, 'metadata'> & { metadata: FileMetadata }>,
+          )) as unknown as Array<
+        Omit<ModelFileModel, 'metadata'> & { metadata: FileMetadata; downloadName?: string }
+      >,
       settings: version.settings as RecommendedSettingsSchema | undefined,
       recommendedResources: generationResources,
       linkedComponents,
@@ -546,7 +591,9 @@ export const upsertModelVersionHandler = async ({
           select: {
             usageControl: true,
             licensingFee: true,
+            licensingFeeType: true,
             licensingFeeSettlementCurrency: true,
+            licensingFeeLocked: true,
             licensingSourceVersionId: true,
             baseModel: true,
           },
@@ -684,6 +731,25 @@ export const upsertModelVersionHandler = async ({
 
     // The service migrates the price onto the surviving tier; nothing to reject here.
 
+    // A null type means "keep the stored one", as an omitted one does: written through, it would turn a
+    // staff-set percent into Buzz per image.
+    if (input.licensingFeeType === null) input.licensingFeeType = undefined;
+    // Fails closed: an unreadable flag refuses, since a percent charged early is charged as Buzz per image.
+    if (
+      input.licensingFeeType === LicensingFeeType.PercentOfCompute &&
+      storedVersion?.licensingFeeType !== LicensingFeeType.PercentOfCompute &&
+      (await readFliptBoolean(FLIPT_FEATURE_FLAGS.LICENSING_FEE_PERCENT_OF_COMPUTE)) !== true
+    )
+      throw throwBadRequestError('Percentage license fees are not available yet.');
+    const percentRefusal = percentOfComputeFeeRefusal({
+      isModerator: !!ctx.user.isModerator,
+      requestedType: input.licensingFeeType,
+      storedType: storedVersion?.licensingFeeType,
+      fee: input.licensingFee !== undefined ? input.licensingFee : storedFee,
+      storedFee,
+    });
+    if (percentRefusal) throw throwBadRequestError(percentRefusal);
+
     if (input.licensingFee != null && input.licensingFee > 0) {
       const hadExistingFee = storedFee > 0;
       if (!ctx.features.licensingFee && !ctx.user.isModerator && !hadExistingFee) {
@@ -696,9 +762,32 @@ export const upsertModelVersionHandler = async ({
       ) {
         throw throwBadRequestError('Cash settlement is restricted; please contact support.');
       }
-      if (!input.licensingFeeType) input.licensingFeeType = LicensingFeeType.PerImageBuzz;
+      if (!input.licensingFeeType)
+        input.licensingFeeType = storedVersion?.licensingFeeType ?? LicensingFeeType.PerImageBuzz;
       if (!input.licensingFeeSettlementCurrency)
         input.licensingFeeSettlementCurrency = LicensingFeeSettlementCurrency.Buzz;
+    }
+
+    // Skipped when a policy clear (POI/private owner, a version already on a non-commercial base model)
+    // strips the fee: refusing it would strand the owner's save. Keyed on the STORED base model, so an
+    // owner cannot clear a locked fee by choosing a non-commercial one.
+    if (policyKeepsFee && !isNonCommercialBaseModel(storedVersion?.baseModel)) {
+      const lockRefusal = lockedLicensingFeeRefusal({
+        isModerator: !!ctx.user.isModerator,
+        locked: storedVersion?.licensingFeeLocked,
+        stored: {
+          fee: storedFee,
+          type: storedVersion?.licensingFeeType ?? null,
+          currency: storedVersion?.licensingFeeSettlementCurrency ?? null,
+        },
+        next: {
+          // The service clears the fee on a non-commercial base model even when the write omits it.
+          fee: isNonCommercialBaseModel(input.baseModel) ? 0 : input.licensingFee,
+          type: input.licensingFeeType,
+          currency: input.licensingFeeSettlementCurrency,
+        },
+      });
+      if (lockRefusal) throw throwBadRequestError(lockRefusal);
     }
 
     // Set when the block below repairs the payload, so the audit can attribute the change to the rule
@@ -755,7 +844,7 @@ export const upsertModelVersionHandler = async ({
         // `'not-a-root'`, which silently clears a legitimate source with no error to the creator.
         dbWrite.licensingRoot.findUnique({
           where: { modelVersionId: input.licensingSourceVersionId },
-          select: { baseModel: true, modelType: true },
+          select: { baseModel: true, modelType: true, restricted: true },
         }),
         // 🔴 The model this save LANDS the version on, which is `input.modelId` — always, on a create
         // and on an update alike. `modelId` is not destructured in `upsertModelVersion`, so it rides
@@ -795,6 +884,10 @@ export const upsertModelVersionHandler = async ({
         ? 'model-not-found'
         : destinationModel.type !== source.modelType
         ? 'model-type-mismatch'
+        : source.restricted &&
+          !ctx.user.isModerator &&
+          input.licensingSourceVersionId !== storedVersion?.licensingSourceVersionId
+        ? 'restricted-root'
         : null;
       if (rejectedReason) {
         // A coercion leaves no trace in the row it corrected, so emit the deciding branch. This is
@@ -974,8 +1067,7 @@ export const publishModelVersionHandler = async ({
     if (
       !ctx.user.isModerator &&
       (constants.modPublishOnlyStatuses.includes(version.status) ||
-        constants.modPublishOnlyStatuses.includes(version.model.status) ||
-        isRemovedWithOwner(version.model.meta))
+        constants.modPublishOnlyStatuses.includes(version.model.status))
     ) {
       throw throwAuthorizationError('You are not authorized to publish this model version');
     }
@@ -985,6 +1077,7 @@ export const publishModelVersionHandler = async ({
       meta: version.model.meta as ModelMeta | null,
       ownerId: version.model.userId,
       callerId: ctx.user.id,
+      versionIds: [input.id],
     });
     await assertNotCrossOwnerDuplicate({
       versionId: input.id,
@@ -1060,6 +1153,16 @@ export const publishModelVersionHandler = async ({
         type: 'published',
         entityType: 'modelVersion',
         entityId: updatedVersion.id,
+      });
+      // A version added from a Training Studio run names the run itself; the model's own run (if
+      // any) was back-linked when the model was published. A scheduled publish is not stamped, as
+      // on the model path.
+      await stampPublishedTrainingRuns({
+        ownerId: version.model.userId,
+        callerId: ctx.user.id,
+        modelId: version.modelId,
+        modelMeta: undefined,
+        versions: [{ id: updatedVersion.id, meta: version.meta }],
       });
     }
 
@@ -1471,7 +1574,7 @@ export async function recheckModelVersionTrainingStatusHandler({
   if (!workflowId) throw throwBadRequestError('No workflowId found for this model version');
 
   const workflow = await getWorkflow({
-    token: env.ORCHESTRATOR_ACCESS_TOKEN,
+    client: internalOrchestratorClient,
     path: { workflowId },
   });
 
@@ -1550,8 +1653,7 @@ export async function publishPrivateModelVersionHandler({
   if (
     !ctx.user.isModerator &&
     (constants.modPublishOnlyStatuses.includes(version.status) ||
-      constants.modPublishOnlyStatuses.includes(version.model.status) ||
-      isRemovedWithOwner(version.model.meta))
+      constants.modPublishOnlyStatuses.includes(version.model.status))
   ) {
     throw throwAuthorizationError('You are not authorized to publish this model version');
   }
@@ -1561,6 +1663,7 @@ export async function publishPrivateModelVersionHandler({
     meta: version.model.meta as ModelMeta | null,
     ownerId: version.model.userId,
     callerId: ctx.user.id,
+    versionIds: [version.id],
   });
   assertBaseModelAttestations({ versions: [version] });
 

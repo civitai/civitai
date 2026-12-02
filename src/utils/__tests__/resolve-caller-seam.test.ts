@@ -83,7 +83,8 @@ function argsAt(src: string, open: number): string {
 }
 
 function describeCall(args: string): string {
-  if (/\.\.\.attribution\b/.test(args)) return 'threaded';
+  // Spread into the options, or handed on whole as the `attribution` argument.
+  if (/\.\.\.attribution\b/.test(args) || /[{,]\s*attribution\s*[,}]/.test(args)) return 'threaded';
   // `resolveDownloadUrl` hands its own `options` straight to `getDownloadUrlByFileId`.
   if (/,\s*options\s*$/.test(args)) return 'forwarded';
   const callers = [...args.matchAll(/\bcaller:\s*'([^']+)'/g)].map((m) => m[1]);
@@ -217,7 +218,7 @@ describe('storage-resolver attribution call-site ledger', () => {
     expect(scan('resolveDownloadUrl')).toEqual({
       'pages/api/download/vault/[vaultItemId].ts': ['vault|derived'],
       'pages/api/internal/get-presigned-url.ts': ['internal-presigned|internal'],
-      'pages/api/mod/training-data/resolve.ts': ['training-data|derived'],
+      'server/api-routes/mod/training-data/resolve.ts': ['training-data|derived'],
       'server/controllers/model.controller.ts': ['link|derived', 'link|derived'],
       'server/services/download-link/download-link.service.ts': ['other|internal'],
       'server/services/file.service.ts': ['threaded'],
@@ -238,6 +239,8 @@ describe('storage-resolver attribution call-site ledger', () => {
       'pages/api/v1/model-files/[id]/tensor-metadata.ts': ['other|derived'],
       'server/services/csam.service-new.ts': ['other|internal'],
       'server/services/csam.service.ts': ['other|internal'],
+      // The linked-component fallback resolves the linked version for the same caller.
+      'server/services/file.service.ts': ['threaded'],
       'server/services/resource-file.service.ts': ['other|derived'],
       'server/services/wildcard-pack.service.ts': ['wildcard|derived'],
     });
@@ -262,6 +265,7 @@ describe('storage-resolver attribution call-site ledger', () => {
       'wildcard|internal'
     );
     expect(describeCall(`1, u, n, { direct, ...attribution }`)).toBe('threaded');
+    expect(describeCall(`{ modelVersionId: 1, user, attribution, redCapable }`)).toBe('threaded');
     expect(describeCall(`1, u, n`)).toBe('MISSING(0)|MISSING');
     expect(describeCall(`fileId, fileName, options`)).toBe('forwarded');
   });

@@ -517,6 +517,26 @@ describe('startDevTunnel', () => {
     expect(readSession()).not.toHaveProperty('declaredAuth');
   });
 
+  // The unsubmitted app's dev-token default budget (the mint reads it off the session). Stored
+  // as declared when a positive integer — the mint clamps — and dropped otherwise. 3210 and 8765
+  // are no constant of the dev-budget rule (default 1000, cap 5000).
+  it.each([
+    [3210, 3210],
+    [8765, 8765],
+    [12.5, undefined],
+    [0, undefined],
+    [-3210, undefined],
+  ])('stores the declared buzz budget %j as %j', async (given, stored) => {
+    await startDevTunnel({
+      userId: 555,
+      blockId: 'my-app',
+      sshPublicKey: PUBKEY,
+      declaredBuzzBudget: given,
+    });
+    if (stored === undefined) expect(readSession()).not.toHaveProperty('declaredBuzzBudget');
+    else expect(readSession().declaredBuzzBudget).toBe(stored);
+  });
+
   it('#3703 step 1: startDevTunnel STILL PERSISTS ai:write:budgeted into the stored grantedScopes', async () => {
     // The tunnel wrapper hardcodes spendEntitled/spendRequested = true/true, and it
     // MUST stay that way: `startDevTunnel` clamps ONCE at WRITE and the result is

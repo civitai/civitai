@@ -1,11 +1,16 @@
+import { Prisma } from '@prisma/client';
 import { TRPCError } from '@trpc/server';
 import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
+import { NsfwLevel } from '~/server/common/enums';
 import type { SemanticImageSearchInput } from '~/server/schema/semantic-image-search.schema';
 import { getInfiniteImagesSchema } from '~/server/schema/image.schema';
+import { dbRead } from '~/server/db/client';
 import { getAllImages } from '~/server/services/image.service';
+import { semanticImageCsamFlaggedText } from '~/server/services/semantic-image-flags.sql';
 import { getAllHiddenForUser } from '~/server/services/user-preferences.service';
 import { getBlockedBrowsingTags, getBrowsingSettingAddons } from '~/server/services/system-cache';
 import { stripBlockedTagIds } from '~/server/utils/blocked-browsing-tags';
+import { isMoreLikeThisRefused } from '~/shared/utils/more-like-this';
 import { ImageSort } from '~/server/common/enums';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import {
@@ -27,6 +32,7 @@ import type {
 import { semanticSearchStage } from '~/server/metrics/semantic-search.metrics';
 import { resolveBrowsingSettingsAddons } from '~/shared/constants/browsing-settings-addons';
 import { Flags } from '~/shared/utils/flags';
+import { MediaType } from '~/shared/utils/prisma/enums';
 import type { DomainColor } from '~/shared/utils/prisma/enums';
 import type { SessionUser } from '~/types/session';
 import {
@@ -35,6 +41,7 @@ import {
   resolveTags,
   resolveUserIds,
   searchServiceSource,
+  withPreferredTagFirst,
   withTagMatchesFirst,
   type CandidateFilter,
   type CandidateSource,
@@ -43,16 +50,36 @@ import {
   viewerExcludedUserIds,
 } from '~/server/services/semantic-search-client';
 
-// The search service's collection name for the image vectors.
-const IMAGE_COLLECTION = 'images';
+/** The search service's collections of Image rows: stills and clips are embedded apart. */
+type MediaCollection = 'images' | 'videos';
+// A song is an Image row (`audio`); image search serves none, even to a viewer who may see songs.
+const IMAGE_SEARCH_TYPES = [MediaType.image, MediaType.video];
 
 type HydratedImage = Awaited<ReturnType<typeof getAllImages>>['items'][number];
 
-const searchServiceCandidates = searchServiceSource(IMAGE_COLLECTION, {
-  notFoundMessage: 'Image not found',
-});
+const searchServiceCandidates: Record<MediaCollection, CandidateSource> = {
+  images: searchServiceSource('images', { notFoundMessage: 'Image not found' }),
+  videos: searchServiceSource('videos', { notFoundMessage: 'Video not found' }),
+};
 
-const emptyPage = () => ({ items: [], nextCursor: undefined, correctedQuery: undefined });
+/** `items` without images under CSAM review or blocked as CSAM, for every viewer, moderators included. */
+async function withoutCsamFlaggedImages<T extends { id: number }>(items: T[]) {
+  if (!items.length) return items;
+  const flagged = await dbRead.$queryRaw<{ id: number }[]>`
+    SELECT i.id FROM "Image" i
+    WHERE i.id = ANY(${items.map((item) => item.id)}::int[])
+      AND ${Prisma.raw(semanticImageCsamFlaggedText('i'))}`;
+  if (!flagged.length) return items;
+  const flaggedIds = new Set(flagged.map((row) => row.id));
+  return items.filter((item) => !flaggedIds.has(item.id));
+}
+
+const emptyPage = () => ({
+  items: [],
+  nextCursor: undefined,
+  correctedQuery: undefined,
+  refused: false as boolean,
+});
 
 export async function searchSemanticImages({
   input,
@@ -61,7 +88,8 @@ export async function searchSemanticImages({
   asOwner = false,
   domain,
   track,
-  candidateSource = searchServiceCandidates,
+  collection = 'images',
+  candidateSource = searchServiceCandidates[collection],
   refuseNarrowing = false,
   tagMatchesFirst = false,
   uploadAnchor,
@@ -74,6 +102,8 @@ export async function searchSemanticImages({
   asOwner?: boolean;
   domain?: DomainColor;
   track?: QueryTracker;
+  /** `videos`: the clip index; hydration then returns videos only. */
+  collection?: MediaCollection;
   candidateSource?: CandidateSource;
   /** A verdict that would narrow the level refuses instead (the showcase picker's own images). */
   refuseNarrowing?: boolean;
@@ -95,6 +125,10 @@ export async function searchSemanticImages({
     user,
     await isNonModClampOn(user)
   );
+  if (collection === 'videos' && !user?.isModerator) {
+    browsingLevel = Flags.removeFlag(browsingLevel, NsfwLevel.Blocked);
+    if (!browsingLevel) return emptyPage();
+  }
 
   const [hidden, addonData, blockedTags, namedUserIds, namedTagIds] = await Promise.all([
     getAllHiddenForUser({ userId: user?.id }),
@@ -111,26 +145,25 @@ export async function searchSemanticImages({
   if (userIds && !userIds.length) return emptyPage();
   // As the image feed: a tag that cannot be browsed is dropped, and a filter of only such tags is empty.
   // A named tag that does not exist can match nothing.
-  if (namedTagIds && namedTagIds.length < new Set(input.tagNames).size)
-    return { items: [], nextCursor: undefined, correctedQuery: undefined };
+  if (namedTagIds && namedTagIds.length < new Set(input.tagNames).size) return emptyPage();
   const strip = stripBlockedTagIds(
     [...new Set([...(input.tagIds ?? []), ...(namedTagIds ?? [])])],
     blockedTags.map((t) => t.id)
   );
-  if (strip.emptyResult) return { items: [], nextCursor: undefined, correctedQuery: undefined };
+  if (strip.emptyResult) return emptyPage();
   const tagIds = strip.tagIds;
   // The feed applies these in the browser; here they are applied server-side.
   const addonsFor = (level: number) =>
     resolveBrowsingSettingsAddons(addonData, level, { isModerator: user?.isModerator });
   let addons = addonsFor(browsingLevel);
   const audit = beginSemanticAudit({
-    index: IMAGE_COLLECTION,
+    index: collection,
     viewer: user,
     query: input.query,
     firstPage: !input.cursor,
   });
   const refusalOf = makeRefusalOf({
-    index: 'images_semantic',
+    index: `${collection}_semantic`,
     track,
     context: () => ({
       // With refuseNarrowing the verdict is taken at one level, whatever level is asked for.
@@ -180,6 +213,7 @@ export async function searchSemanticImages({
         sort: ImageSort.Newest,
         browsingLevel: level,
         ...feedFilters,
+        types: collection === 'videos' ? [MediaType.video] : IMAGE_SEARCH_TYPES,
         excludedUserIds: [...excludedUserIds, ...alsoExcludedUserIds],
         disablePoi: addons.disablePoi,
         disableMinor: addons.disableMinor,
@@ -191,7 +225,7 @@ export async function searchSemanticImages({
       domain,
       headers: { src: 'semanticImageSearch' },
     });
-    return items;
+    return withoutCsamFlaggedImages(items);
   };
 
   // "More like this" from an image the viewer cannot see would reveal what it resembles.
@@ -200,20 +234,25 @@ export async function searchSemanticImages({
     const [anchor] = await fetchVisible([input.imageId], browsingLevel, {
       excludedTagIds: viewerExcludedTagIds,
     });
-    if (!anchor) throw new TRPCError({ code: 'NOT_FOUND', message: 'Image not found' });
+    // Refused the same way as an image the viewer cannot see, whatever their level.
+    if (!anchor || isMoreLikeThisRefused(anchor))
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'Image not found' });
     if (!user?.isModerator && !(await isFlipt(FLIPT_FEATURE_FLAGS.SEMANTIC_SIMILAR_ANCHOR_CAP_OFF)))
       level = anchorBrowsingLevel(browsingLevel, anchor.nsfwLevel);
   }
+  // An upload is embedded as a still, which is not comparable with clip vectors.
+  if (uploadAnchor && collection === 'videos')
+    throw new TRPCError({ code: 'BAD_REQUEST', message: 'Search by upload covers images only' });
   if (uploadAnchor) {
     // An upload is never served, so no visibility check refuses it: refuse a level the viewer
     // (already capped to the domain) may not see here.
     if (!Flags.intersects(browsingLevel, uploadAnchor.nsfwLevel))
-      return audit.done(emptyPage(), browsingLevel);
+      return audit.done(emptyPage(), browsingLevel, 'refused_upload_level');
     if (!user?.isModerator && !(await isFlipt(FLIPT_FEATURE_FLAGS.SEMANTIC_SIMILAR_ANCHOR_CAP_OFF)))
       level = anchorBrowsingLevel(browsingLevel, uploadAnchor.nsfwLevel);
   }
   const timed = <T>(stage: 'candidates' | 'hydrate', work: Promise<T>) => {
-    const end = semanticSearchStage().startTimer({ index: IMAGE_COLLECTION, stage });
+    const end = semanticSearchStage().startTimer({ index: collection, stage });
     return work.finally(() => end());
   };
   // Made On-site and Metadata only are judged from the image's meta, so only hydration applies them.
@@ -232,7 +271,7 @@ export async function searchSemanticImages({
   // The candidate cache holds nothing per user, and an upload is one user's.
   const cachedSource = uploadAnchor
     ? candidateSource
-    : withCandidateCache(IMAGE_COLLECTION, candidateSource, user?.isModerator ? 'mod' : 'user');
+    : withCandidateCache(collection, candidateSource, user?.isModerator ? 'mod' : 'user');
 
   // Hidden tags, users and images are left to hydration and `excluded` below: as Qdrant must_nots
   // they cost over a second per search on the on-disk payload, and hydration enforces them anyway.
@@ -243,7 +282,12 @@ export async function searchSemanticImages({
       nsfwLevels: Flags.instanceToArray(refuseNarrowing ? allBrowsingLevelsFlag : level),
     },
     tagIds,
-    anyOf: { baseModels: input.baseModels, type: input.types },
+    // Every point of the video index is a video.
+    anyOf: {
+      baseModels: input.baseModels,
+      type: collection === 'videos' ? undefined : input.types,
+      modelVersionIds: input.modelVersionIds,
+    },
     userIds,
     range: {
       key: 'sortAt',
@@ -267,6 +311,8 @@ export async function searchSemanticImages({
     ? { imageUrl: uploadAnchor.imageUrl }
     : input.imageId
     ? { similarTo: input.imageId }
+    : input.spellcheck === false
+    ? { text: input.query ?? '', spellcheck: false }
     : { text: input.query ?? '' };
 
   const queryTag =
@@ -275,7 +321,18 @@ export async function searchSemanticImages({
           (t) => !blockedTags.some((b) => b.id === t.id)
         )
       : undefined;
-  const ranked = queryTag ? withTagMatchesFirst(cachedSource, queryTag.id) : cachedSource;
+  // A blocked or viewer-hidden tag is not boosted: hydration would drop every image it ranks first.
+  const preferTagId =
+    'similarTo' in query && collection === 'images'
+      ? input.preferTagIds?.find(
+          (id) => !blockedTags.some((b) => b.id === id) && !viewerExcludedTagIds.includes(id)
+        )
+      : undefined;
+  const ranked = queryTag
+    ? withTagMatchesFirst(cachedSource, queryTag.id)
+    : preferTagId
+    ? withPreferredTagFirst(cachedSource, preferTagId)
+    : cachedSource;
 
   let correctedQuery: string | undefined;
   // Every correction is audited, not only the first: rounds of one page can come from cached blocks

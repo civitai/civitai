@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
+import {
+  CSAM_LINK_TABLES_SQL,
+  WITHHELD_TABLES_SQL,
+} from '../../../../packages/civitai-shared/src/__tests__/csam-restriction-cases';
 
 // Unit tests for applyModelFlagSideEffects — the post-update flag fan-out
 // extracted from upsertModel (model tag/search-index refresh, gallery cache
@@ -37,6 +41,7 @@ vi.mock('~/server/db/db-lag-helpers', () => ({
   preventModelVersionLagBatch: vi.fn(),
 }));
 vi.mock('~/server/db/pgDb', () => ({ pgDbRead: {}, pgDbWrite: {}, pgDbReadLong: {} }));
+// Showcase busts query on their own; they are covered by version-showcase tests.
 vi.mock('~/server/clickhouse/client', () => ({ clickhouse: null, Tracker: class {} }));
 vi.mock('~/server/flipt/client', () => ({ isFlipt: vi.fn(() => false), FLIPT_FEATURE_FLAGS: {} }));
 vi.mock('~/server/metrics', () => ({ modelMetrics: {} }));
@@ -95,7 +100,7 @@ vi.mock('~/server/services/image.service', () => ({
   queueImageSearchIndexUpdate: mockQueueImageSearchIndexUpdate,
 }));
 vi.mock('~/server/services/image-models-reindex.service', () => ({
-  queueModelsForImageChildTagChanges: mockQueueImageDocuments,
+  queueDocumentsForImageMinorChanges: mockQueueImageDocuments,
 }));
 vi.mock('~/server/services/model-file.service', () => ({ getFilesForModelVersionCache: {} }));
 vi.mock('~/server/services/model-version.service', () => ({
@@ -125,6 +130,7 @@ import {
 } from '~/server/services/model.service';
 import { getHighestTierSubscription } from '~/server/services/subscriptions.service';
 import { SearchIndexUpdateQueueAction } from '~/server/common/enums';
+import { withoutShowcaseQueries } from '~/__tests__/mocks/showcase-queries';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { logToAxiom } from '~/server/logging/client';
 import { redisMock } from '~/__tests__/mocks/redis.mock';
@@ -152,9 +158,12 @@ const baseAfter = {
   gallerySettings: { level: 1 },
 };
 
+// The showcase refresh after a flag change reads too; these tests are about the image sync.
+const imageSyncCalls = () => withoutShowcaseQueries(mockDbWrite.$queryRaw);
+
 // $queryRaw is called as a template tag: [strings, ...values].
 function imageUpdateCall() {
-  const [strings, ...values] = mockDbWrite.$queryRaw.mock.calls[0];
+  const [strings, ...values] = imageSyncCalls()[0];
   const query = Prisma.sql(strings as TemplateStringsArray, ...values);
   return { sql: query.sql, text: query.text, values: query.values };
 }
@@ -183,6 +192,50 @@ async function imageAfterUpdate(image: { minor: boolean; poi: boolean }) {
   }
 }
 
+const QUEUED = 900; // in the CSAM queue: withheld
+const ON_BLOCKED_FILE = 901; // shares its file with a row blocked for a list naming CSAM: withheld
+const CLEAN = 902;
+
+/** Runs the image UPDATE the call made against a gallery on version 100, with the withheld rule's tables. */
+async function galleryAfterUpdate(minor: boolean) {
+  const db = new PGlite();
+  try {
+    await db.exec(CSAM_LINK_TABLES_SQL);
+    await db.exec(`
+      CREATE TYPE "MediaType" AS ENUM ('image', 'video', 'audio');
+      CREATE TABLE "Image" (
+        id int PRIMARY KEY, url text NOT NULL, type "MediaType" NOT NULL DEFAULT 'image',
+        ingestion text NOT NULL DEFAULT 'Scanned', "needsReview" text, "blockedFor" text,
+        minor boolean NOT NULL, poi boolean NOT NULL DEFAULT false, "userId" int NOT NULL DEFAULT 7,
+        "pHash" bigint, "postId" int
+      );
+      ${WITHHELD_TABLES_SQL}
+      INSERT INTO "Post" (id, "modelVersionId") VALUES (1, 100), (2, 200);
+    `);
+    await db.query(
+      `INSERT INTO "Image" (id, url, "needsReview", minor, "postId") VALUES
+        (${QUEUED}, 'key-a', 'csam', $1, 1), (${ON_BLOCKED_FILE}, 'key-b', NULL, $1, 1),
+        (${CLEAN}, 'key-c', NULL, $1, 1)`,
+      [minor]
+    );
+    // Off the gallery, on another post.
+    await db.exec(
+      `INSERT INTO "Image" (id, url, "blockedFor", ingestion, minor, "postId") VALUES (950, 'key-b', 'tos,CSAM', 'Blocked', false, 2)`
+    );
+    const { text, values } = imageUpdateCall();
+    const INT4_OID = 23;
+    await db.query(text, values, {
+      paramTypes: values.map((v) => (Number.isInteger(v) ? INT4_OID : 0)),
+    });
+    const { rows } = await db.query<{ id: number; minor: boolean }>(
+      `SELECT id, minor FROM "Image" WHERE "postId" = 1 ORDER BY id`
+    );
+    return Object.fromEntries(rows.map((row) => [row.id, row.minor]));
+  } finally {
+    await db.close();
+  }
+}
+
 afterEach(() => {
   vi.useRealTimers();
 });
@@ -206,7 +259,7 @@ describe('applyModelFlagSideEffects — image propagation', () => {
       where: { modelId: 42 },
       select: { id: true },
     });
-    expect(mockDbWrite.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(imageSyncCalls()).toHaveLength(1);
     expect(mockQueueImageSearchIndexUpdate).toHaveBeenCalledWith({
       ids: [900],
       action: SearchIndexUpdateQueueAction.Update,
@@ -313,7 +366,7 @@ describe('applyModelFlagSideEffects — image propagation', () => {
     });
 
     expect(mockDbWrite.modelVersion.findMany).not.toHaveBeenCalled();
-    expect(mockDbWrite.$queryRaw).not.toHaveBeenCalled();
+    expect(imageSyncCalls()).toHaveLength(0);
     expect(mockQueueImageSearchIndexUpdate).not.toHaveBeenCalled();
     expect(mockBustMvCache).not.toHaveBeenCalled();
   });
@@ -326,7 +379,7 @@ describe('applyModelFlagSideEffects — image propagation', () => {
       after: { ...baseAfter, poi: true },
     });
 
-    expect(mockDbWrite.$queryRaw).not.toHaveBeenCalled();
+    expect(imageSyncCalls()).toHaveLength(0);
     expect(mockQueueImageSearchIndexUpdate).not.toHaveBeenCalled();
     expect(mockBustMvCache).not.toHaveBeenCalled();
   });
@@ -341,6 +394,31 @@ describe('applyModelFlagSideEffects — image propagation', () => {
 
     expect(mockQueueImageSearchIndexUpdate).not.toHaveBeenCalled();
     expect(mockBustMvCache).toHaveBeenCalledWith([100], 42);
+  });
+});
+
+describe('applyModelFlagSideEffects — a gallery image withheld from moderators', () => {
+  // Mutants this catches: the lift writing minor: false on every row (no guard), and the guard also
+  // stopping the set.
+  it('🔴 keeps minor on a withheld image when the model is lifted, and clears it on a clean one', async () => {
+    await applyModelFlagSideEffects({
+      before: { ...baseBefore, minor: true },
+      after: { ...baseAfter, minor: false },
+    });
+    expect(await galleryAfterUpdate(true)).toEqual({
+      [QUEUED]: true,
+      [ON_BLOCKED_FILE]: true,
+      [CLEAN]: false,
+    });
+  });
+
+  it('marks every image minor, withheld or not, when the model is flagged (control)', async () => {
+    await applyModelFlagSideEffects({ before: baseBefore, after: { ...baseAfter, minor: true } });
+    expect(await galleryAfterUpdate(false)).toEqual({
+      [QUEUED]: true,
+      [ON_BLOCKED_FILE]: true,
+      [CLEAN]: true,
+    });
   });
 });
 
@@ -432,6 +510,18 @@ describe('applyModelFlagSideEffects — gallery browsing-level cache bust', () =
 
     expect(mockRedisDel).toHaveBeenCalledWith(['model:gallery-settings:42']);
   });
+
+  it.each([
+    ['tag refresh', mockModelTagRefresh],
+    ['search enqueue', mockModelsQueueUpdate],
+  ])('drops a new hold from the cache even when the %s throws', async (_step, step) => {
+    step.mockRejectedValueOnce(new Error('down'));
+    await expect(
+      applyModelFlagSideEffects({ before: baseBefore, after: { ...baseAfter, minor: true } })
+    ).rejects.toThrow('down');
+
+    expect(mockRedisDel).toHaveBeenCalledWith(['model:gallery-settings:42']);
+  });
 });
 
 describe('applyModelFlagSideEffects — public API edge cache', () => {
@@ -454,7 +544,7 @@ describe('applyModelFlagSideEffects — public API edge cache', () => {
     });
     expect(mockPurgeShowcaseEdge).toHaveBeenCalledWith(42, [100]);
     expect(mockPurgeShowcaseEdge).toHaveBeenCalledTimes(1);
-    expect(mockDbWrite.$queryRaw).not.toHaveBeenCalled();
+    expect(imageSyncCalls()).toHaveLength(0);
     // The search document carries the showcase, so it is rebuilt at the new level.
     expect(mockModelsQueueUpdate).toHaveBeenCalledTimes(1);
     expect(mockModelsQueueUpdate).toHaveBeenCalledWith([{ id: 42, action: 'Update' }]);
@@ -556,7 +646,7 @@ describe('applyModelFlagSideEffects — sfwOnly alone', () => {
       before: { ...baseBefore, minor: true },
       after: { ...baseAfter, minor: true, sfwOnly: true },
     });
-    expect(mockDbWrite.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(imageSyncCalls()).toHaveLength(1);
   });
 
   it("leaves each image's own minor and poi flags as they are", async () => {
@@ -564,7 +654,7 @@ describe('applyModelFlagSideEffects — sfwOnly alone', () => {
       before: baseBefore,
       after: { ...baseAfter, sfwOnly: true },
     });
-    expect(mockDbWrite.$queryRaw).not.toHaveBeenCalled();
+    expect(imageSyncCalls()).toHaveLength(0);
     expect(mockCollectionsReindex).toHaveBeenCalledWith([42]);
   });
 });

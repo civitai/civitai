@@ -1,3 +1,4 @@
+import { postModelTablesSql, serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { PGlite } from '@electric-sql/pglite';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -25,7 +26,9 @@ vi.mock('~/server/services/cosmetic.service', () => ({
   getEventDecorationsForEntity: vi.fn().mockResolvedValue({}),
 }));
 
+import { Prisma } from '@prisma/client';
 import { getEntityCoverImage } from '../image.service';
+import { imageVisibilityConditions } from '../image-visibility.service';
 
 const OWNER = 10;
 const viewers = {
@@ -44,6 +47,7 @@ beforeAll(async () => {
     CREATE TYPE "Availability" AS ENUM ('Public', 'Unsearchable', 'Private', 'EarlyAccess');
     CREATE TYPE "CollectionContributorPermission" AS ENUM ('VIEW', 'ADD', 'ADD_REVIEW', 'MANAGE');
     CREATE TYPE "ModelModifier" AS ENUM ('Archived', 'TakenDown');
+    CREATE TABLE "ServiceDealReviewImage" ("reviewId" int NOT NULL, "imageId" int NOT NULL);
     CREATE TABLE "Image" (
       id int PRIMARY KEY, name text, url text, "nsfwLevel" int DEFAULT 1, width int, height int,
       hash text, "hideMeta" boolean DEFAULT false, meta jsonb, "createdAt" timestamp DEFAULT now(),
@@ -60,7 +64,8 @@ beforeAll(async () => {
     );
     CREATE TABLE "Article" (
       id int PRIMARY KEY, "coverId" int, "userId" int DEFAULT ${OWNER}, status text,
-      "publishedAt" timestamp, ingestion text DEFAULT 'Scanned', "bannerId" int
+      "publishedAt" timestamp, ingestion text DEFAULT 'Scanned', "bannerId" int,
+      availability "Availability" DEFAULT 'Public'
     );
     CREATE TABLE "Model" (
       id int PRIMARY KEY, "userId" int DEFAULT ${OWNER}, status text,
@@ -77,6 +82,7 @@ beforeAll(async () => {
     );
     CREATE TABLE "BountyEntry" (id int PRIMARY KEY, "bountyId" int NOT NULL, "userId" int);
     CREATE TABLE "ImageConnection" ("imageId" int, "entityId" int, "entityType" text);
+    CREATE TABLE "CsamReport" (id serial PRIMARY KEY, "userId" int, images jsonb NOT NULL DEFAULT '[]');
     CREATE TABLE "Collection" (id int PRIMARY KEY, "userId" int NOT NULL);
     CREATE TABLE "CollectionItem" (
       id serial PRIMARY KEY, "collectionId" int NOT NULL, "imageId" int, "addedById" int,
@@ -106,6 +112,11 @@ beforeAll(async () => {
     INSERT INTO "Article" (id, "coverId", status, "publishedAt") VALUES
       (301, 311, 'Published', now()), (302, 312, 'Draft', null), (303, null, 'Draft', null);
     INSERT INTO "ImageConnection" VALUES (313, 303, 'Article');
+    -- 308 and 309 follow the article availability rule: one by its cover, one by a content image.
+    INSERT INTO "Image" (id) VALUES (318), (319);
+    INSERT INTO "Article" (id, "coverId", status, "publishedAt", availability) VALUES
+      (308, 318, 'Published', now(), 'Private'), (309, null, 'Published', now(), 'Private');
+    INSERT INTO "ImageConnection" VALUES (319, 309, 'Article');
 
     -- Models: 401 public, 402 Private, 403 draft. One version and owner post each.
     INSERT INTO "Model" (id, status, availability) VALUES
@@ -262,6 +273,12 @@ beforeAll(async () => {
     INSERT INTO "Post" (id, "modelVersionId", "publishedAt") VALUES
       (1621, 1611, now() - interval '1 day'), (1622, 1612, now() - interval '1 day');
     INSERT INTO "Image" (id, "postId") VALUES (1631, 1621), (1632, 1622);
+
+    -- Songs: post 3901's song is held for csam review (by its lyrics or cover), post 3902's is not.
+    INSERT INTO "Post" (id, "publishedAt") VALUES
+      (3901, now() - interval '1 day'), (3902, now() - interval '1 day');
+    INSERT INTO "Image" (id, "postId", type, "needsReview") VALUES
+      (3911, 3901, 'audio', 'csam'), (3912, 3902, 'audio', NULL);
     -- Held models, each leading its owner post with an image above its gallery level:
     -- 2001 minor (PG stored), 2101 SFW-only with PG stored, so its PG-13 lead is above it too.
     INSERT INTO "Model" (id, status, minor, "sfwOnly", "gallerySettings") VALUES
@@ -328,14 +345,21 @@ beforeAll(async () => {
     INSERT INTO "Article" (id, "coverId", status, "publishedAt") VALUES (1141, 1133, 'Published', now());
     INSERT INTO "Bounty" VALUES (13, ${OWNER}, 'Public');
     INSERT INTO "ImageConnection" VALUES (1134, 13, 'Bounty'), (1135, 13, 'Bounty');
+    ${serverCopyTablesSql};
+    ${postModelTablesSql};
+    ALTER TABLE "Image" ADD COLUMN IF NOT EXISTS url text;
   `);
   const raw = pgliteRaw(db);
   (dbMock.dbRead.$queryRaw as unknown as ReturnType<typeof vi.fn>).mockImplementation(raw.queryRaw);
 });
 
 type Viewer = (typeof viewers)[keyof typeof viewers];
-const coverOf = async (entityType: string, entityId: number, viewer: Viewer) => {
-  const covers = await getEntityCoverImage({ entities: [{ entityType, entityId }], viewer });
+const coverOf = async (entityType: string, entityId: number, viewer: Viewer, music = false) => {
+  const covers = await getEntityCoverImage({
+    entities: [{ entityType, entityId }],
+    viewer,
+    music,
+  });
   return covers[0]?.id ?? null;
 };
 
@@ -346,7 +370,6 @@ const hidden: [string, string, number, number][] = [
   ["a taken-down model's image", 'Image', 1631, 1631],
   ["a post on a taken-down model's version", 'Post', 1621, 1631],
   ["an article whose cover is a taken-down model's image", 'Article', 2903, 1631],
-  ['an article whose cover is blocked', 'Article', 2904, 2914],
   ['an article whose cover violates the ToS', 'Article', 2905, 2915],
   ['a flagged image', 'Image', 1211, 1211],
   ['a post whose only image is flagged', 'Post', 1201, 1211],
@@ -362,6 +385,8 @@ const hidden: [string, string, number, number][] = [
   ['a Private post', 'Post', 204, 214],
   ['a draft article', 'Article', 302, 312],
   ['a draft article with content images only', 'Article', 303, 313],
+  ['an article following the availability rule, by its cover', 'Article', 308, 318],
+  ['an article following the availability rule, by a content image', 'Article', 309, 319],
   ['a Private model', 'Model', 402, 432],
   ['a draft model', 'Model', 403, 433],
   ['a version of a Private model', 'ModelVersion', 412, 432],
@@ -430,6 +455,27 @@ const placeholderOwned: [string, string, number, number, number][] = [
 ];
 
 describe('getEntityCoverImage respects the parent entity visibility', () => {
+  describe('an article whose cover is blocked', () => {
+    it.each(['anonymous', 'stranger', 'owner'] as const)('has no cover for the %s', async (who) => {
+      expect(await coverOf('Article', 2904, viewers[who])).toBeNull();
+    });
+    it('keeps its cover for a moderator', async () => {
+      expect(await coverOf('Article', 2904, viewers.moderator)).toBe(2914);
+    });
+  });
+
+  describe('a blocked image as its own cover', () => {
+    it.each(['anonymous', 'stranger', 'owner'] as const)('has no cover for the %s', async (who) => {
+      expect(await coverOf('Image', 2914, viewers[who])).toBeNull();
+    });
+    it('keeps its cover for a moderator', async () => {
+      expect(await coverOf('Image', 2914, viewers.moderator)).toBe(2914);
+    });
+    it("CONTROL: an unblocked image of the owner's is its own cover for them", async () => {
+      expect(await coverOf('Image', 1135, viewers.owner)).toBe(1135);
+    });
+  });
+
   describe.each(hidden)('%s', (_, entityType, entityId, imageId) => {
     it.each(['anonymous', 'stranger'] as const)('has no cover for a %s viewer', async (who) => {
       expect(await coverOf(entityType, entityId, viewers[who])).toBeNull();
@@ -499,6 +545,27 @@ describe('getEntityCoverImage respects the parent entity visibility', () => {
       expect(await coverOf('ModelVersion', 1612, viewers[who])).toBe(1632);
       expect(await coverOf('Image', 1632, viewers[who])).toBe(1632);
       expect(await coverOf('Post', 1622, viewers[who])).toBe(1632);
+    }
+  );
+
+  it.each(Object.keys(viewers) as (keyof typeof viewers)[])(
+    'gives a post no cover from a song held for csam review, for a %s viewer with the music flag',
+    async (who) => {
+      expect(await coverOf('Post', 3901, viewers[who], true)).toBeNull();
+      expect(await coverOf('Post', 3902, viewers[who], true)).toBe(3912);
+    }
+  );
+
+  it.each([
+    ['anonymous', null],
+    ['stranger', null],
+    ['owner', 3912],
+    ['moderator', 3912],
+  ] as const)(
+    'gives a post a song cover without the music flag only for its owner and moderators: %s',
+    async (who, cover) => {
+      expect(await coverOf('Post', 3902, viewers[who])).toBe(cover);
+      expect(await coverOf('Image', 3912, viewers[who])).toBe(cover);
     }
   );
 
@@ -681,5 +748,275 @@ describe('a minor-flagged cover rated R or above', () => {
     it.each(['owner', 'moderator'] as const)('is kept for the %s', async (who) => {
       expect(await coverOf(entityType, entityId, viewers[who])).toBe(ownerSees);
     });
+  });
+});
+
+describe('a blocked or ToS-violating bounty image', () => {
+  beforeAll(async () => {
+    // Bounty 3001 leads with a blocked image, then a clean one; bounty 3002's only image violates
+    // the ToS. Entry 3003, on public bounty 2, leads with a blocked image, then a clean one. Bounty
+    // 3004 leads with an image held for its metadata, then a clean one.
+    await db.exec(`
+      INSERT INTO "Image" (id, "blockedFor", "tosViolation") VALUES
+        (3011, 'tos', false), (3012, NULL, false), (3013, NULL, true),
+        (3014, 'tos', false), (3015, NULL, false), (3016, 'AiNotVerified', false),
+        (3017, NULL, false);
+      INSERT INTO "Bounty" VALUES (3001, ${OWNER}, 'Public'), (3002, ${OWNER}, 'Public'),
+        (3004, ${OWNER}, 'Public');
+      INSERT INTO "BountyEntry" VALUES (3003, 2, ${OWNER});
+      INSERT INTO "ImageConnection" VALUES
+        (3011, 3001, 'Bounty'), (3012, 3001, 'Bounty'), (3013, 3002, 'Bounty'),
+        (3014, 3003, 'BountyEntry'), (3015, 3003, 'BountyEntry'), (3016, 3004, 'Bounty'),
+        (3017, 3004, 'Bounty');
+    `);
+  });
+
+  // [label, entityType, entityId, cover for anonymous/stranger, for the owner, for a moderator]
+  // The owner column split from the moderator one in civitai/civitai#10505: a block refuses the owner too.
+  const cases: [string, string, number, number | null, number, number][] = [
+    ["a bounty's first connected image, blocked", 'Bounty', 3001, 3012, 3012, 3011],
+    ["a bounty's only image, violating the ToS", 'Bounty', 3002, null, 3013, 3013],
+    ["an entry's first connected image, blocked", 'BountyEntry', 3003, 3015, 3015, 3014],
+    ["a bounty's first connected image, held for its metadata", 'Bounty', 3004, 3017, 3016, 3016],
+  ];
+
+  describe.each(cases)('as %s', (_, entityType, entityId, othersSee, ownerSees, modSees) => {
+    it.each(['anonymous', 'stranger'] as const)('is passed over for a %s viewer', async (who) => {
+      expect(await coverOf(entityType, entityId, viewers[who])).toBe(othersSee);
+    });
+
+    it('is kept for the owner only where the block leaves them the media', async () => {
+      expect(await coverOf(entityType, entityId, viewers.owner)).toBe(ownerSees);
+    });
+
+    it('is kept for a moderator', async () => {
+      expect(await coverOf(entityType, entityId, viewers.moderator)).toBe(modSees);
+    });
+  });
+});
+
+describe('a ToS-violating first image on a model, version or post', () => {
+  beforeAll(async () => {
+    // Public model 3501's only post leads with a scanned ToS-violating image, then a clean one.
+    await db.exec(`
+      INSERT INTO "Model" (id, status) VALUES (3501, 'Published');
+      INSERT INTO "ModelVersion" (id, "modelId", status) VALUES (3511, 3501, 'Published');
+      INSERT INTO "Post" (id, "modelVersionId", "publishedAt") VALUES (3521, 3511, now() - interval '1 day');
+      INSERT INTO "Image" (id, "postId", index, "tosViolation") VALUES
+        (3531, 3521, 0, true), (3532, 3521, 1, false);
+    `);
+  });
+
+  const cases: [string, number][] = [
+    ['Model', 3501],
+    ['ModelVersion', 3511],
+    ['Post', 3521],
+  ];
+
+  describe.each(cases)('as a %s cover', (entityType, entityId) => {
+    it.each(['anonymous', 'stranger'] as const)('is passed over for a %s viewer', async (who) => {
+      expect(await coverOf(entityType, entityId, viewers[who])).toBe(3532);
+    });
+
+    it.each(['owner', 'moderator'] as const)('is kept for the %s', async (who) => {
+      expect(await coverOf(entityType, entityId, viewers[who])).toBe(3531);
+    });
+  });
+
+  describe('named as an Image cover itself', () => {
+    it.each(['anonymous', 'stranger'] as const)('is not served to a %s viewer', async (who) => {
+      expect(await coverOf('Image', 3531, viewers[who])).toBeNull();
+    });
+
+    it.each(['owner', 'moderator'] as const)('is kept for the %s', async (who) => {
+      expect(await coverOf('Image', 3531, viewers[who])).toBe(3531);
+    });
+
+    it('CONTROL: its clean sibling is served to a stranger', async () => {
+      expect(await coverOf('Image', 3532, viewers.stranger)).toBe(3532);
+    });
+  });
+});
+
+describe('a cover at the Blocked level with no block recorded', () => {
+  beforeAll(async () => {
+    await db.exec(`
+      INSERT INTO "Image" (id, "blockedFor", "nsfwLevel") VALUES (3022, NULL, ${NsfwLevel.Blocked});
+      INSERT INTO "Article" (id, "coverId", status, "publishedAt") VALUES (3032, 3022, 'Published', now());
+    `);
+  });
+
+  it.each(['anonymous', 'stranger', 'owner'] as const)('is no cover for the %s', async (who) => {
+    expect(await coverOf('Article', 3032, viewers[who])).toBeNull();
+  });
+});
+
+describe("a bounty's image listed on a report", () => {
+  // Bounty 3101's images: 3111 listed (as an object entry) and owned by OWNER, 3112 unlisted.
+  // Entry 3102's images: 3113 listed (as a string entry) and owned by OWNER, 3114 unlisted.
+  beforeAll(async () => {
+    await db.exec(`
+      INSERT INTO "Bounty" VALUES (3101, ${OWNER}, 'Public');
+      INSERT INTO "BountyEntry" VALUES (3102, 3101, 50);
+      INSERT INTO "Image" (id) VALUES (3111), (3112), (3113), (3114);
+      INSERT INTO "ImageConnection" VALUES
+        (3111, 3101, 'Bounty'), (3112, 3101, 'Bounty'),
+        (3113, 3102, 'BountyEntry'), (3114, 3102, 'BountyEntry');
+      INSERT INTO "CsamReport" ("userId", images) VALUES (${OWNER}, '[{"id": 3111}, "3113"]');
+    `);
+  });
+
+  const coverFor = async (
+    viewer: Viewer,
+    seesReportListed?: boolean,
+    entity: { entityType: 'Bounty' | 'BountyEntry'; entityId: number } = {
+      entityType: 'Bounty',
+      entityId: 3101,
+    }
+  ) => {
+    const covers = await getEntityCoverImage({
+      // BountyEntry is outside the request schema's entity types; the query serves it all the same.
+      entities: [entity] as Parameters<typeof getEntityCoverImage>[0]['entities'],
+      viewer,
+      seesReportListed,
+    });
+    return covers[0]?.id ?? null;
+  };
+
+  // The bounty search index drops these images; a moderator needs the held-media grant too.
+  it.each(['anonymous', 'stranger', 'moderator'] as const)(
+    'is passed over for the %s',
+    async (who) => {
+      expect(await coverFor(viewers[who])).toBe(3112);
+    }
+  );
+
+  it('is kept for its uploader', async () => {
+    expect(await coverFor(viewers.owner)).toBe(3111);
+  });
+
+  it('is kept for a viewer who sees report-listed images', async () => {
+    expect(await coverFor(viewers.moderator, true)).toBe(3111);
+  });
+
+  // Entries follow their bounty's rule (#10483), so an entry's listed image is passed over too.
+  const entry = { entityType: 'BountyEntry', entityId: 3102 } as const;
+
+  it.each(['anonymous', 'stranger', 'moderator'] as const)(
+    "passes over an entry's listed image for the %s",
+    async (who) => {
+      expect(await coverFor(viewers[who], undefined, entry)).toBe(3114);
+    }
+  );
+
+  it("keeps an entry's listed image for its uploader", async () => {
+    expect(await coverFor(viewers.owner, undefined, entry)).toBe(3113);
+  });
+
+  it("keeps an entry's listed image for a viewer who sees report-listed images", async () => {
+    expect(await coverFor(viewers.moderator, true, entry)).toBe(3113);
+  });
+});
+
+describe("an article's cover listed on a report", () => {
+  // Article 3201's cover 3211 is listed and owned by OWNER; 3212, a content image, is not.
+  beforeAll(async () => {
+    await db.exec(`
+      INSERT INTO "Image" (id) VALUES (3211), (3212);
+      INSERT INTO "Article" (id, "coverId", status, "publishedAt") VALUES (3201, 3211, 'Published', now());
+      INSERT INTO "ImageConnection" VALUES (3212, 3201, 'Article');
+      INSERT INTO "CsamReport" ("userId", images) VALUES (${OWNER}, '[{"id": 3211}]');
+    `);
+  });
+
+  const articleCover = async (viewer: Viewer, seesReportListed?: boolean) => {
+    const covers = await getEntityCoverImage({
+      entities: [{ entityType: 'Article', entityId: 3201 }],
+      viewer,
+      seesReportListed,
+    });
+    return covers[0]?.id ?? null;
+  };
+
+  // Articles follow the bounty rule (#10485): the next image stands in for the listed cover.
+  it.each(['anonymous', 'stranger', 'moderator'] as const)(
+    'is passed over for the %s',
+    async (who) => {
+      expect(await articleCover(viewers[who])).toBe(3212);
+    }
+  );
+
+  it('is kept for its uploader', async () => {
+    expect(await articleCover(viewers.owner)).toBe(3211);
+  });
+
+  it('is kept for a viewer who sees report-listed images', async () => {
+    expect(await articleCover(viewers.moderator, true)).toBe(3211);
+  });
+});
+
+// The bounty rule (#10190, #10483) on by-id reads: the uploader sees their own listed image where the
+// read shows it to them (ownerSeesHeld), and cannot use it as an input anywhere else.
+describe('an image listed on a report, read by id', () => {
+  // 3311 is listed and owned by OWNER; 3312, on the same published post, is not.
+  beforeAll(async () => {
+    await db.exec(`
+      INSERT INTO "Image" (id, "postId") VALUES (3311, 201), (3312, 201);
+      INSERT INTO "CsamReport" ("userId", images) VALUES (${OWNER}, '[{"id": 3311}]');
+    `);
+  });
+
+  const imageCover = async (id: number, viewer: Viewer, seesReportListed?: boolean) => {
+    const covers = await getEntityCoverImage({
+      entities: [{ entityType: 'Image', entityId: id }],
+      viewer,
+      seesReportListed,
+    });
+    return covers[0]?.id ?? null;
+  };
+
+  it.each(['anonymous', 'stranger', 'moderator'] as const)(
+    'is not served as an Image cover to the %s',
+    async (who) => {
+      expect(await imageCover(3311, viewers[who])).toBeNull();
+      expect(await imageCover(3312, viewers[who])).toBe(3312);
+    }
+  );
+
+  it('is served as an Image cover to its uploader', async () => {
+    expect(await imageCover(3311, viewers.owner)).toBe(3311);
+  });
+
+  it('is served as an Image cover to a viewer who sees report-listed images', async () => {
+    expect(await imageCover(3311, viewers.moderator, true)).toBe(3311);
+  });
+
+  const visibleIds = async (args: Parameters<typeof imageVisibilityConditions>[0]) => {
+    const rows = await pgliteRaw(db).queryRaw`
+      SELECT i.id FROM "Image" i LEFT JOIN "Post" p ON p.id = i."postId"
+      WHERE i.id IN (3311, 3312) AND ${Prisma.join(
+        [Prisma.sql`TRUE`, ...imageVisibilityConditions(args)],
+        ' AND '
+      )}
+      ORDER BY i.id`;
+    return (rows as { id: number }[]).map((r) => r.id);
+  };
+
+  it('is closed to a signed-out viewer, a stranger and a moderator without the grant', async () => {
+    expect(await visibleIds({})).toEqual([3312]);
+    expect(await visibleIds({ userId: 20 })).toEqual([3312]);
+    expect(await visibleIds({ userId: 30, isModerator: true })).toEqual([3312]);
+  });
+
+  it('is closed to its uploader on a read that uses it rather than shows it to them', async () => {
+    expect(await visibleIds({ userId: OWNER })).toEqual([3312]);
+  });
+
+  it('opens to its uploader and to a viewer who sees report-listed images', async () => {
+    expect(await visibleIds({ userId: OWNER, ownerSeesHeld: true })).toEqual([3311, 3312]);
+    expect(await visibleIds({ userId: OWNER, ownerSeesReportListed: true })).toEqual([3311, 3312]);
+    expect(await visibleIds({ userId: 30, isModerator: true, seesReportListed: true })).toEqual([
+      3311, 3312,
+    ]);
   });
 });

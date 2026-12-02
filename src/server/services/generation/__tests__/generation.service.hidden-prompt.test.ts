@@ -1,3 +1,4 @@
+import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
@@ -131,6 +132,41 @@ describe('getGenerationData - hidden prompt', () => {
     expect(params.negativePrompt).toBeUndefined();
   });
 
+  it.each([
+    ['its owner on a session', owner, {}, true],
+    [
+      'its owner on a full-access key',
+      owner,
+      {
+        apiKeyId: 7,
+        apiKeyType: 'User',
+        subject: { type: 'apiKey', id: 7 },
+        tokenScope: TokenScope.Full,
+      },
+      true,
+    ],
+    [
+      'its owner on a scoped AI-services key',
+      owner,
+      {
+        apiKeyId: 7,
+        apiKeyType: 'User',
+        subject: { type: 'apiKey', id: 7 },
+        tokenScope: TokenScope.AIServicesRead,
+      },
+      false,
+    ],
+    ['a moderator', { id: 999, isModerator: true }, {}, true],
+  ] as const)('a hideMeta prompt reaches %s', async (_, user, credential, sees) => {
+    mockImage(baseMeta, true);
+    const data = await getGenerationData({
+      query: { type: 'image', id: 1, generation: false, withPreview: false },
+      user: user as SessionUser,
+      mediaViewer: { user, features: {}, req: { headers: {} }, ...credential } as never,
+    });
+    expect(data.params.prompt).toBe(sees ? PROMPT : undefined);
+  });
+
   it('keeps the non-prompt params so the remix is still seeded', async () => {
     mockImage(baseMeta, true);
 
@@ -204,13 +240,14 @@ describe('getGenerationData - image visibility', () => {
     await getGenerationData({
       query: { type, id: 1, generation: false },
       user: otherUser as SessionUser,
-      mediaViewer: {} as never,
+      mediaViewer: { user: otherUser } as never,
     });
     expect(assertImageVisibleToViewer).toHaveBeenCalledTimes(1);
     expect(assertImageVisibleToViewer).toHaveBeenCalledWith({
       id: 1,
       userId: otherUser.id,
       isModerator: false,
+      music: false,
     });
   });
 
@@ -221,6 +258,7 @@ describe('getGenerationData - image visibility', () => {
       id: 1,
       userId: undefined,
       isModerator: undefined,
+      music: false,
     });
   });
 

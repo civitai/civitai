@@ -124,6 +124,10 @@ import handler from '~/pages/api/webhooks/stripe';
 import { trackWebhookEvent } from '~/server/clickhouse/client';
 import { getServerStripe } from '~/server/utils/get-server-stripe';
 
+vi.mock('~/server/db/kyselyDb', async () =>
+  (await import('~/__tests__/mocks/no-ledger-kysely')).noLedgerKyselyDb()
+);
+
 type Reward = {
   id: number;
   userId: number;
@@ -539,6 +543,31 @@ describe('stripe webhook: charge.refunded', () => {
     ]);
     expect(buzzAttributions.find((a) => a.id === 'bba_1')?.status).toBe('voided');
     expect(clawbacks().map((c) => c.appOwnerShareCents)).toEqual([-300]);
+  });
+
+  // The Creator Program's pre-payout review reads this row from the payer's history.
+  it('records a full refund on the payer once, however often Stripe delivers it', async () => {
+    seedGift('pi_gift');
+
+    await deliver('charge.refunded', charge('pi_gift', 5000, 5000));
+    await deliver('charge.refunded', charge('pi_gift', 5000, 5000));
+
+    expect(modActivities).toEqual([
+      {
+        userId: -1,
+        entityType: 'user',
+        entityId: GIFTER,
+        activity: 'payment-refund:pi_gift:refund',
+      },
+    ]);
+  });
+
+  it('records nothing on a partial refund', async () => {
+    seedGift('pi_gift');
+
+    await deliver('charge.refunded', charge('pi_gift', 5000, 1000));
+
+    expect(modActivities).toEqual([]);
   });
 
   it('marks a gift Refunded on a full refund', async () => {

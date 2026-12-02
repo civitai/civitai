@@ -11,7 +11,7 @@ import '~/__tests__/mocks/db.mock';
 const { mockGetLiveProviderTokens } = vi.hoisted(() => ({ mockGetLiveProviderTokens: vi.fn() }));
 
 vi.mock('~/server/utils/endpoint-helpers', () => ({
-  WebhookEndpoint: (handler: unknown) => handler,
+  ProbeEndpoint: (handler: unknown) => handler,
 }));
 vi.mock('~/server/services/provider-download/provider-token.store', () => ({
   getLiveProviderTokens: mockGetLiveProviderTokens,
@@ -61,6 +61,21 @@ describe('/api/metrics seeds civitai_provider_download_total', () => {
     expect(await series()).toEqual({
       ...reachable('acme'),
       ...reachable('beta'),
+      'unknown/refused_401/unknown': 0,
+    });
+  });
+
+  it('a provider minted later is seeded on the next scrape, without resetting counts', async () => {
+    const { countProviderDownload } = await import('~/server/prom/provider-download.metrics');
+    mockGetLiveProviderTokens.mockResolvedValue([token('acme')]);
+    await scrape();
+    countProviderDownload('acme', 'granted', 'nonpublic');
+    mockGetLiveProviderTokens.mockResolvedValue([token('acme'), token('gamma')]);
+    await scrape();
+    expect(await series()).toEqual({
+      ...reachable('acme'),
+      'acme/granted/nonpublic': 1,
+      ...reachable('gamma'),
       'unknown/refused_401/unknown': 0,
     });
   });

@@ -1,8 +1,17 @@
 import { pickAiToolkitOptions } from '@civitai/shared/training-options';
 import { findTrigger, withTrigger } from '$lib/training-trigger';
+import {
+  asNsfwRating,
+  isMatureNsfwLevel,
+  nsfwLevelLabel,
+  ratingBreakdown,
+  type NsfwRating,
+  type RatingCount,
+} from '$lib/nsfw-rating';
 export { findTrigger, promptHasTrigger, withTrigger } from '$lib/training-trigger';
 import {
   KOHYA_PARAM_FIELDS,
+  kohyaClipSkip,
   kohyaDefaults,
   kohyaFieldSupported,
   kohyaFamily,
@@ -23,11 +32,14 @@ import {
   cardsForMedia,
   findByAir,
   isCardVisible,
+  mediaCount,
   visibleVersions,
+  versionTrainsOn,
   versionPriceKey,
   ecosystemTakesSampleImages,
   versionStepDefault,
   versionSuffix,
+  seenFor,
   type ExtraParamField,
   type LabelType,
   type Media,
@@ -46,7 +58,7 @@ import {
 import type { TagExcluder } from '$lib/autolabel-exclude';
 
 export const CUSTOM_VERSION_KEY = 'custom';
-export const MAX_RUNS = 5;
+export { MAX_RUNS } from '$lib/submit-limits';
 
 let runSeq = 0;
 /** Stable client id for a run — keeps `{#each}` keyed by identity, not index (duplicate
@@ -148,7 +160,10 @@ export function runVersion(run: Run): ModelVersionInfo {
   return card.versions.find((v) => v.key === run.versionKey) ?? card.versions[0]!;
 }
 
-export const runEngine = (run: Run): string => run.engine ?? runVersion(run).engine ?? 'ai-toolkit';
+export const runEngine = (run: Run): string => {
+  const v = runVersion(run);
+  return run.engine ?? v.engine ?? v.engines?.[0] ?? 'ai-toolkit';
+};
 export const runSupportsKohya = (run: Run): boolean => !!kohyaFamily(runVersion(run).ecosystem);
 /** A card's versions share one ecosystem, so its first decides whether the card trains on Kohya. */
 export const cardSupportsKohya = (card: ModelCard): boolean =>
@@ -219,7 +234,9 @@ export function versionOptions(
   engine?: string
 ): { key: string; label: string }[] {
   return [
-    ...visibleVersions(card, enabledFlags).map((v) => ({ key: v.key, label: v.label })),
+    ...visibleVersions(card, enabledFlags)
+      .filter((v) => !engine || versionTrainsOn(v, engine))
+      .map((v) => ({ key: v.key, label: v.label })),
     ...(allowsCustomBase(card) || (engine === 'kohya' && cardSupportsKohya(card))
       ? [{ key: CUSTOM_VERSION_KEY, label: 'Custom' }]
       : []),
@@ -275,7 +292,86 @@ export function kohyaSeedCard(
 
 export type ImgStatus = 'uploading' | 'uploaded' | 'blocked' | 'error';
 
-export type DatasetFilter = 'all' | 'labeled' | 'unlabeled' | 'mature' | 'failed';
+const STATUS_FILTERS = [
+  'all',
+  'labeled',
+  'unlabeled',
+  'mature',
+  'not-mature',
+  'not-rated',
+  'failed',
+] as const;
+/** `rating:<level>` shows the images the upload scan gave that one rating. `not-mature` and `not-rated`
+ *  are by the v2 verdict. */
+export type DatasetFilter = (typeof STATUS_FILTERS)[number] | `rating:${NsfwRating}`;
+
+export function asDatasetFilter(value: string): DatasetFilter | undefined {
+  if ((STATUS_FILTERS as readonly string[]).includes(value)) return value as DatasetFilter;
+  const rating = value.startsWith('rating:')
+    ? asNsfwRating(value.slice('rating:'.length))
+    : undefined;
+  return rating && `rating:${rating}`;
+}
+
+const ratingOfFilter = (filter: DatasetFilter) =>
+  filter.startsWith('rating:') ? asNsfwRating(filter.slice('rating:'.length)) : undefined;
+
+/** Under a `rating:` filter, whether a trainable image has that rating; undefined for any other filter. */
+export function matchesRatingFilter(img: Img, filter: DatasetFilter): boolean | undefined {
+  const rating = ratingOfFilter(filter);
+  if (!rating) return undefined;
+  return isTrainable(img) && asNsfwRating(img.nsfwLevel) === rating;
+}
+
+/** Mature by the v2 verdict when the image has one, else by its upload rating. */
+export function isImgMature(img: Img): boolean {
+  return isTrainable(img) && (img.v2Mature ?? isMatureNsfwLevel(img.nsfwLevel));
+}
+
+/** A tile's rating label: the v2 verdict when the image has one, else its upload rating. */
+export function imgRatingLabel(img: Img): string | undefined {
+  if (img.v2Mature !== undefined) return img.v2Mature ? 'Mature' : 'Not mature';
+  return nsfwLevelLabel(img.nsfwLevel);
+}
+
+/** Under a v2 filter, whether a trainable image matches it; undefined for any other filter. */
+export function matchesVerdictFilter(img: Img, filter: DatasetFilter): boolean | undefined {
+  if (filter === 'not-mature') return isTrainable(img) && img.v2Mature === false;
+  if (filter === 'not-rated') return isTrainable(img) && img.v2Mature === undefined;
+  return undefined;
+}
+
+/** Set each verdict on the image it names, in place: the Data step's label passes hold these same
+ *  objects, so a copy would orphan their results. Whether any image changed. */
+export function setVerdicts(images: Img[], verdicts: Record<string, boolean> | undefined): boolean {
+  let changed = false;
+  for (const img of images) {
+    const verdict = img.blobId !== undefined ? verdicts?.[img.blobId] : undefined;
+    if (typeof verdict !== 'boolean' || verdict === img.v2Mature) continue;
+    img.v2Mature = verdict;
+    changed = true;
+  }
+  return changed;
+}
+
+/** Apply a v2 rating answer: set its verdicts on `images` in place, and return Review's count unless
+ *  the answer says Review should keep its own (null). */
+export function applyRatingAnswer(
+  images: Img[],
+  answer: { matureCount: number | null; verdicts?: Record<string, boolean> }
+): number | undefined {
+  setVerdicts(images, answer.verdicts);
+  return answer.matureCount ?? undefined;
+}
+
+/** The rating filters to offer: each rating among the trainable images, plus the selected one at 0
+ *  once the dataset no longer has it, so the selection stays visible. */
+export function ratingChoices(images: Img[], filter: DatasetFilter): RatingCount[] {
+  const totals = ratingBreakdown(images.filter(isTrainable).map((i) => i.nsfwLevel));
+  const selected = ratingOfFilter(filter);
+  if (!selected || totals.some((r) => r.rating === selected)) return totals;
+  return [...totals, ...ratingBreakdown([selected]).map((r) => ({ ...r, count: 0 }))];
+}
 
 /** File-browser order — natural (`clip2` before `clip10`) and case-insensitive. A zip's entry order is
  *  whatever the archiver wrote (a tester reported theirs arriving sorted by video duration; their zip
@@ -310,6 +406,8 @@ export interface Img {
   blobUrl?: string;
   /** The scan's rating, when known — a mature one means Blue Buzz can't pay for a non-member's run. */
   nsfwLevel?: string;
+  /** The v2 verdict, once the server has one: it decides mature over `nsfwLevel`. */
+  v2Mature?: boolean;
   /** A block reason or upload error, shown on the tile. */
   message?: string;
   /** True while an auto-label workflow step for this image is in flight. */
@@ -332,7 +430,71 @@ export interface Img {
   caption: string;
   /** Per-image repeats: how many times this image goes into the dataset. Absent means once. */
   repeats?: number;
+  /** The add this image came in with, so Manage tags can scope an edit to it. */
+  batch?: ImgBatch;
 }
+
+export type BatchSource = 'upload' | 'zip' | 'reuse' | 'generations';
+
+/** One add to the dataset: a drop or pick, one zip, one reused dataset, one generations pick. */
+export interface ImgBatch {
+  /** Unique and increasing, also across page loads: seeded from the clock rather than a counter, so
+   *  a batch kept in a saved draft can't share an id with one added later. */
+  id: number;
+  source: BatchSource;
+  addedAt: number;
+}
+
+let lastBatchId = 0;
+export function newBatch(source: BatchSource, now = Date.now()): ImgBatch {
+  lastBatchId = Math.max(now, lastBatchId + 1);
+  return { id: lastBatchId, source, addedAt: now };
+}
+
+const BATCH_SOURCE_NAMES: Record<BatchSource, string> = {
+  upload: 'Upload',
+  zip: 'Zip import',
+  reuse: 'Reused dataset',
+  generations: 'Generations',
+};
+
+export interface BatchOption {
+  id: number;
+  label: string;
+}
+
+/** The batches still in the dataset, oldest first, each named "Upload 2 · 14 images · 3:41 PM": the
+ *  number counts that source's batches, and the time tells same-source batches apart. */
+export function datasetBatches(images: Pick<Img, 'batch'>[], media: Media): BatchOption[] {
+  const byId = new Map<number, { batch: ImgBatch; count: number }>();
+  for (const img of images) {
+    if (!img.batch) continue;
+    const entry = byId.get(img.batch.id);
+    if (entry) entry.count++;
+    else byId.set(img.batch.id, { batch: img.batch, count: 1 });
+  }
+  const perSource = new Map<BatchSource, number>();
+  return [...byId.values()]
+    .sort((a, b) => a.batch.id - b.batch.id)
+    .map(({ batch, count }) => {
+      const n = (perSource.get(batch.source) ?? 0) + 1;
+      perSource.set(batch.source, n);
+      const time = new Date(batch.addedAt).toLocaleTimeString([], {
+        hour: 'numeric',
+        minute: '2-digit',
+      });
+      return {
+        id: batch.id,
+        label: `${BATCH_SOURCE_NAMES[batch.source]} ${n} · ${mediaCount(count, media)} · ${time}`,
+      };
+    });
+}
+
+/** The images a Manage-tags edit applies to: one batch's, or the whole dataset's when `batchId` is null. */
+export const imagesInScope = <T extends Pick<Img, 'batch'>>(
+  images: T[],
+  batchId: number | null
+): T[] => (batchId === null ? images : images.filter((i) => i.batch?.id === batchId));
 
 /** Start one auto-label pass over `targets`. Each step is charged, so every target is marked tried
  *  here, at submit, rather than when its result lands — a tile whose result never maps back can't be
@@ -525,7 +687,7 @@ export const PARAM_HELP: Record<keyof RunParams, string> = {
     'Repeats each image within a dataset epoch. The Steps field still sets the total training budget.',
   enableBucket: 'Groups images with similar aspect ratios to reduce cropping.',
   clipSkip:
-    'Text encoder layer skip for SD 1.5. Anime defaults to 2; other SD 1.5 models default to 1.',
+    'Text encoder layer skip. SD 1.5 defaults to 1 (anime 2); SDXL-family models default to 2, where 1 trains on the last layer and usually looks wrong.',
   lrSchedulerNumCycles:
     'Number of cycles for cosine_with_restarts. Other schedulers ignore this value.',
   seed: 'Random seed for training and preview samples.',
@@ -581,6 +743,7 @@ export const PARAM_HELP: Record<keyof RunParams, string> = {
 const LORA_MB_PER_DIM: Partial<Record<string, number>> = {
   sdxl: 6.8,
   illustrious: 6.8,
+  noobai: 6.8,
   pony: 6.8,
   flux: 10.25,
   sd15: 1.125,
@@ -613,12 +776,12 @@ export interface LaunchedRun {
   params: RunParams;
 }
 
-// Pony / Illustrious are SDXL-ecosystem checkpoints split into their own cards; they train at the same cost,
-// so fall back to the SDXL "from" quote when the orchestrator hasn't priced them directly.
-const PRICE_ALIAS: Record<string, string> = { pony: 'sdxl', illustrious: 'sdxl' };
+// Pony / Illustrious / NoobAI are SDXL-ecosystem checkpoints split into their own cards; they train at the
+// same cost, so fall back to the SDXL "from" quote when the orchestrator hasn't priced them directly.
+const PRICE_ALIAS: Record<string, string> = { pony: 'sdxl', illustrious: 'sdxl', noobai: 'sdxl' };
 
-/** The orchestrator's "from" quote for a card at the default step budget (Pony/Illustrious fall back to
- *  SDXL). `undefined` when unpriced. */
+/** The orchestrator's "from" quote for a card at the default step budget (a `PRICE_ALIAS` card falls back
+ *  to its alias). `undefined` when unpriced. */
 function cardBaseQuote(prices: Record<string, number>, cardType: string): number | undefined {
   const alias = PRICE_ALIAS[cardType];
   return prices[cardType] ?? (alias ? prices[alias] : undefined);
@@ -665,15 +828,74 @@ export function selectionFromTotal(prices: Record<string, number>, runs: Run[]):
   return sum;
 }
 
-/** The default step budget for a run — the main app's fixed per-base default (`aiToolkitStepDefault`
- *  parity). Dataset size does NOT scale it: repeats absorb the image count, so a big dataset lowers
- *  per-image "seen" rather than inflating steps (and price). */
-export function defaultStepsForRun(run: Run): number {
-  return versionStepDefault(runVersion(run).key);
+/** Seeded steps target this multiple of the type's exposure target (`seenFor`). */
+export const SEED_EXPOSURE_FACTOR = 2;
+
+/** What the seed needs beyond the run: the trainable item count (repeat copies included, as the exposure
+ *  check counts) and the media the type's target is read for. */
+export interface StepSeed {
+  imageCount: number;
+  media: Media;
+}
+
+/** The default step budget for a run: `SEED_EXPOSURE_FACTOR` x the type's exposure target x items / batch,
+ *  capped at the model's fixed per-base default (`aiToolkitStepDefault` parity). Without a `seed` (the
+ *  pre-Review price estimates, where no dataset exists yet) it is that fixed default. */
+export function defaultStepsForRun(run: Run, loraType = '', seed?: StepSeed): number {
+  const cap = versionStepDefault(runVersion(run).key);
+  if (!seed || seed.imageCount <= 0) return cap;
+  const batch = runEngine(run) === 'kohya' ? kohyaDefaults(runVersion(run)).batchSize : 1;
+  const want = Math.round(
+    (SEED_EXPOSURE_FACTOR * seenFor(loraType, seed.media) * seed.imageCount) / batch
+  );
+  return Math.min(cap, Math.max(1, want));
+}
+
+export interface ParamsSeed {
+  trigger: string;
+  loraType: string;
+  seed?: StepSeed;
+}
+
+/** A run's params on entering Review again. Params still entirely at the previous seed's defaults follow
+ *  the new seed. Otherwise hand edits are kept, except Steps still at the previous seed's value, which follow
+ *  the new image count; edited Steps stay (the exposure check flags drift). */
+export function reseedRunParams(
+  run: Run,
+  existing: RunParams | undefined,
+  prev: ParamsSeed,
+  next: ParamsSeed
+): RunParams {
+  const fresh = defaultRunParams(run, next.trigger, next.loraType, next.seed);
+  if (!existing) return fresh;
+  const before = defaultRunParams(run, prev.trigger, prev.loraType, prev.seed);
+  if (JSON.stringify(existing) === JSON.stringify(before)) return fresh;
+  return {
+    ...fresh,
+    ...existing,
+    steps: existing.steps === before.steps ? fresh.steps : existing.steps,
+  };
+}
+
+/** Exposure (times each item is seen) against the type's target: below 0.6x is low, 3x and up is high
+ *  (amber: may overtrain), 6x and up very high (red). */
+export const HIGH_EXPOSURE_FACTOR = 3;
+export const VERY_HIGH_EXPOSURE_FACTOR = 6;
+export type ExposureLevel = 'low' | 'ok' | 'high' | 'very-high';
+export function exposureLevel(seen: number, target: number): ExposureLevel {
+  if (seen < Math.round(target * 0.6)) return 'low';
+  if (seen >= target * VERY_HIGH_EXPOSURE_FACTOR) return 'very-high';
+  if (seen >= target * HIGH_EXPOSURE_FACTOR) return 'high';
+  return 'ok';
 }
 
 /** A run's Review-step params from its chosen model's defaults — per run, since a sweep can mix models. */
-export function defaultRunParams(run: Run, trigger = '', loraType = ''): RunParams {
+export function defaultRunParams(
+  run: Run,
+  trigger = '',
+  loraType = '',
+  seed?: StepSeed
+): RunParams {
   const kohya = runEngine(run) === 'kohya';
   const version = runVersion(run);
   const d = kohya
@@ -684,18 +906,18 @@ export function defaultRunParams(run: Run, trigger = '', loraType = ''): RunPara
     negativePrompt: '',
     numRepeats: '1',
     enableBucket: true,
-    clipSkip: version.key === 'anime' ? '2' : '1',
+    clipSkip: String(version.key === 'anime' ? 2 : kohyaClipSkip(version.ecosystem)?.default ?? 1),
     lrSchedulerNumCycles: '3',
     seed: '42',
     fp8Base: true,
     blocksToSwap: '18',
-    vParameterization: 'auto',
-    zeroTerminalSnr: 'auto',
+    vParameterization: version.vPrediction ? 'true' : 'auto',
+    zeroTerminalSnr: version.vPrediction ? 'true' : 'auto',
     lrWarmupSteps: '',
     captionDropoutRate: '',
     rankDropout: '',
     trainConv: false,
-    steps: defaultStepsForRun(run),
+    steps: defaultStepsForRun(run, loraType, seed),
     epochs: d.epochs,
     unetLr: String(d.unetLr),
     textEncoderLr: String(d.textEncoderLr),
@@ -727,7 +949,10 @@ export function runExtraCapabilities(
     steps: params.steps,
   });
   if (runEngine(run) === 'kohya' && isKohyaFlow(runVersion(run).ecosystem))
-    caps.noiseOffset = { supported: false, reason: 'Flux and Chroma do not use noise offset.' };
+    caps.noiseOffset = {
+      supported: false,
+      reason: 'Flux, Chroma and Anima do not use noise offset.',
+    };
   return caps;
 }
 
@@ -813,9 +1038,10 @@ export function paramDeviations(
   params: RunParams,
   labelMode: LabelType,
   trigger = '',
-  loraType = ''
+  loraType = '',
+  seed?: StepSeed
 ): ParamDeviation[] {
-  const defaults = defaultRunParams(run, trigger, loraType);
+  const defaults = defaultRunParams(run, trigger, loraType, seed);
   const caps = runExtraCapabilities(run, labelMode, params);
   const out: ParamDeviation[] = [];
   for (const field of Object.keys(defaults) as (keyof RunParams)[]) {
@@ -1021,15 +1247,16 @@ export function withTags(tags: string[], text: string): string[] {
 }
 
 /** What a key does in the tag-entry box: Enter adds the typed tags, Shift+Enter keeps a newline (it splits
- *  like a comma), and Backspace in an empty box removes the last tag. */
+ *  like a comma), and a fresh Backspace press in an empty box removes the last tag. Auto-repeat is ignored so
+ *  holding Backspace to clear the draft stops at the empty box instead of eating the assigned tags. */
 export function tagEntryKey(
-  e: Pick<KeyboardEvent, 'key' | 'shiftKey' | 'isComposing' | 'keyCode'>,
+  e: Pick<KeyboardEvent, 'key' | 'shiftKey' | 'isComposing' | 'keyCode' | 'repeat'>,
   draft: string,
   tagCount: number
 ): 'commit' | 'removeLast' | null {
   // keyCode 229: Safari reports the Enter that confirms an IME conversion with isComposing false.
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) return 'commit';
-  if (e.key === 'Backspace' && draft === '' && tagCount > 0) return 'removeLast';
+  if (e.key === 'Backspace' && !e.repeat && draft === '' && tagCount > 0) return 'removeLast';
   return null;
 }
 

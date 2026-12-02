@@ -1,4 +1,5 @@
 import client from 'prom-client';
+import { loggingMock } from '~/__tests__/mocks/logging.mock';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as BridgeAuthModule from '~/server/services/blocks/block-bridge-auth.service';
 import type * as TokenAccessModule from '~/server/services/blocks/block-token-access.service';
@@ -24,6 +25,7 @@ const h = vi.hoisted(() => ({
   authorize: vi.fn(),
   assertEnabled: vi.fn(async () => undefined),
   getOrchestratorToken: vi.fn(async () => 'orch-token'),
+  assertCanSpendOnRunningWork: vi.fn(async (..._a: unknown[]) => undefined),
   getWorkflow: vi.fn(),
   updateWorkflow: vi.fn(),
   assertUnlockReleasesOutput: vi.fn(async () => undefined),
@@ -44,6 +46,7 @@ vi.mock('~/server/services/blocks/block-token-access.service', async (importOrig
 }));
 vi.mock('~/server/orchestrator/get-orchestrator-token', () => ({
   getOrchestratorToken: () => h.getOrchestratorToken(),
+  assertCallerCanSpendOnRunningWork: (...a: unknown[]) => h.assertCanSpendOnRunningWork(...a),
 }));
 vi.mock('~/server/services/orchestrator/workflows', () => ({
   getWorkflow: (...a: unknown[]) => h.getWorkflow(...a),
@@ -96,6 +99,8 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { appBlockTag } from '~/server/services/blocks/workflow.service';
 import { buzzCapRedisKey, consentBudgetRedisKey } from '~/server/services/blocks/block-buzz-cap';
 import { REDIS_SYS_KEYS } from '~/server/redis/client';
+import { TRPCError } from '@trpc/server';
+import { OFFLINE_BUZZ_CAP_REACHED } from '~/server/orchestrator/api-key-buzz-limit-refusal';
 
 /** Spelled out, not imported: a missing constant must not make the assertion vacuous. */
 const NOT_RELEASED_MESSAGE =
@@ -357,6 +362,22 @@ describe('blocks.unlockOutput — the seam', () => {
     expectNoAuthorFee();
   });
 
+  it('an app at its offline Buzz cap is refused before the lift, counting nothing', async () => {
+    // The real check is covered by orchestrator.offline-cap-running-work.test.ts; here, that the
+    // unlock asks it with the request, before the lift.
+    h.assertCanSpendOnRunningWork.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: OFFLINE_BUZZ_CAP_REACHED })
+    );
+    await expect(unlock()).rejects.toMatchObject({ message: OFFLINE_BUZZ_CAP_REACHED });
+    expect(h.assertCanSpendOnRunningWork).toHaveBeenCalledWith(
+      expect.any(Number),
+      expect.objectContaining({ headers: expect.anything() })
+    );
+    expect(h.lift).not.toHaveBeenCalled();
+    expect(store.get(consentKey())).toBe('400');
+    expect(keysWith(LOCK_PREFIX)).toEqual([]);
+  });
+
   it('🔴 not-released: the swap stands, the viewer is told why, no cap or fee is counted', async () => {
     // The orchestrator accepts the unlock, but its read-back still withholds the output.
     h.lift.mockImplementation(async () => ({ outcome: 'lifted' }));
@@ -404,5 +425,82 @@ describe('blocks.unlockOutput — the seam', () => {
     await expect(unlock()).rejects.toThrow('This output is already being unlocked.');
     expect(orchestratorWrites()).toBe(1);
     expect(store.get(consentKey())).toBe('400');
+  });
+
+  // Decision (civitai/civitai#10435): a comic panel's workflow unlocks only from the comic editor, which holds the panel's
+  // claim (the refusal itself is pinned in updateWorkflow.unlock-cap.test.ts). Keep the flag here.
+  it("🔴 the unlock check runs as outside the comic editor, so a comic panel's workflow is refused", async () => {
+    await unlock();
+    expect(h.assertUnlockReleasesOutput).toHaveBeenCalledWith({
+      token: 'orch-token',
+      workflowId: WF,
+      outsideComicEditor: true,
+    });
+  });
+});
+
+async function outcomeUnknown(): Promise<number> {
+  const metric = client.register.getSingleMetric('civitai_app_block_unlock_outcome_unknown_total');
+  const values = metric ? (await metric.get()).values : [];
+  return values[0]?.value ?? 0;
+}
+
+describe('blocks.unlockOutput — an unlock whose outcome is unknown', () => {
+  it('🔴 a write with no answer is counted once and logged for support', async () => {
+    h.lift.mockImplementation(async () => ({ outcome: 'no-response' }));
+    loggingMock.logToAxiom.mockClear();
+    const before = await outcomeUnknown();
+    const result = await unlock();
+    expect(result.outcome).toBe('unavailable');
+    expect(await outcomeUnknown()).toBe(before + 1);
+    const warns = loggingMock.logToAxiom.mock.calls.filter(
+      ([row]) => (row as { name?: string })?.name === 'app-block-unlock-outcome-unknown'
+    );
+    expect(warns).toEqual([
+      [
+        {
+          type: 'warning',
+          name: 'app-block-unlock-outcome-unknown',
+          details: {
+            userId: expect.any(Number),
+            workflowId: WF,
+            position: 1,
+            unlockBuzz: UNLOCK_PRICE,
+            plannedLevel: expect.anything(),
+          },
+        },
+      ],
+    ]);
+  });
+
+  it('CONTROL: a confirmed unlock counts nothing', async () => {
+    const before = await outcomeUnknown();
+    const result = await unlock();
+    expect(result.outcome).toBe('unlocked');
+    expect(await outcomeUnknown()).toBe(before);
+  });
+});
+
+describe('blocks.unlockOutput while impersonating', () => {
+  const unlockAs = (impersonatedBy?: number) =>
+    blocksRouter.createCaller({ ...ctx(), impersonatedBy } as never).unlockOutput({
+      blockToken: 't',
+      workflowId: WF,
+      position: 1,
+      expectedTotal: UNLOCK_PRICE,
+    });
+
+  it('refuses before it reads the token, so nothing is lifted or charged', async () => {
+    await expect(unlockAs(5)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: "Buzz can't be spent while impersonating",
+    });
+    expect(h.authorize).not.toHaveBeenCalled();
+    expect(h.lift).not.toHaveBeenCalled();
+  });
+
+  it('control: the user’s own session reads the token', async () => {
+    await unlockAs(undefined);
+    expect(h.authorize).toHaveBeenCalled();
   });
 });

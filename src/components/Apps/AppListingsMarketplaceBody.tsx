@@ -1,4 +1,4 @@
-import { Button, Center, Group, Stack, Text, TextInput, Title } from '@mantine/core';
+import { Button, Center, Group, Stack, Text, TextInput } from '@mantine/core';
 import { useDebouncedValue } from '@mantine/hooks';
 import { IconSearch } from '@tabler/icons-react';
 import { keepPreviousData } from '@tanstack/react-query';
@@ -16,6 +16,7 @@ import { pageSearchFor } from '~/components/Search/search-target';
 import type { StoreGridItem } from '~/server/schema/blocks/app-listing-read.schema';
 import { isSubListingCard } from '~/shared/constants/app-sub-listing.constants';
 import { hasAppsStoreAccess } from '~/shared/utils/app-blocks-access';
+import { storeGridCardMatches } from '~/shared/utils/store-grid-search';
 import { trpc } from '~/utils/trpc';
 
 /**
@@ -271,11 +272,7 @@ export function AppListingsMarketplaceBody() {
   const filteredItems = useMemo(() => {
     const q = debouncedSearch.trim().toLowerCase();
     if (!q || indexAnswered) return gridItems;
-    return gridItems.filter(
-      (c) =>
-        c.name.toLowerCase().includes(q) ||
-        (c.tagline ? c.tagline.toLowerCase().includes(q) : false)
-    );
+    return gridItems.filter((c) => storeGridCardMatches(c, q));
   }, [gridItems, debouncedSearch, indexAnswered]);
 
   // The BROAD predicate — includes search, because a viewer looking at an empty
@@ -323,15 +320,13 @@ export function AppListingsMarketplaceBody() {
     <Stack gap="md">
       {/* No "Recently opened" strip here any more: the store is pure discovery. Recents
           live on the viewer's "My apps" home (`/apps`, `AppsHomeBody`), merged with the
-          server's list of their apps. The card CTAs below still RECORD opens. */}
-      <Title order={2} data-testid="apps-store-heading">
-        App Marketplace
-      </Title>
+          server's list of their apps. The card CTAs below still RECORD opens.
+          No heading either: `/apps/store` passes "App Marketplace" as the layout's title. */}
 
       {/*
-        Search only. Sort and Filters live in the site sub-nav (`AppsStoreFeedFilters`,
-        mounted by `SubNav2`), the way the images feed does it; all three write the same
-        URL params this body reads.
+        Search only. Sort and Filters live in the site sub-nav (`AppsStoreFeedFilters`, which
+        the store page passes to `SubNav2` through its `subNav` page option), the way the
+        images feed does it; all three write the same URL params this body reads.
 
         🔴 `aria-label` carries the accessible name; an icon and a placeholder are not one.
       */}

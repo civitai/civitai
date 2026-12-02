@@ -101,15 +101,23 @@ const searchServiceCandidates = searchServiceSource('articles', {
 export async function searchSemanticArticles({
   input,
   user,
+  asModerator,
   track,
   candidateSource = searchServiceCandidates,
 }: {
   input: SemanticArticleSearchInput;
   user?: SessionUser;
+  /** `actsAsModerator(ctx)`: a moderator on a scoped key gets no blocked cover. */
+  asModerator: boolean;
   track?: QueryTracker;
   candidateSource?: CandidateSource;
 }) {
-  const none = { items: [] as HydratedArticle[], nextCursor: undefined, correctedQuery: undefined };
+  const none = {
+    items: [] as HydratedArticle[],
+    nextCursor: undefined,
+    correctedQuery: undefined,
+    refused: false as boolean,
+  };
   let browsingLevel = resolveSemanticBrowsingLevel(
     input.browsingLevel,
     user,
@@ -235,6 +243,7 @@ export async function searchSemanticArticles({
         collectionId: input.collectionId,
       }),
       sessionUser: user,
+      asModerator,
       include: ['cosmetics'],
     });
     const byId = new Map(items.map((a) => [a.id, a]));
@@ -257,6 +266,7 @@ export async function searchSemanticArticles({
     source: candidateSource,
     viewer: { isModerator: !!user?.isModerator },
     text: input.query,
+    spellcheck: input.spellcheck,
     filter,
     audit: (correction) => refusalOf(correction, 'correction'),
   });

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/propagation"
+
+	"github.com/civitai/civitai/apps/feed-go/internal/server"
 )
 
 // fallbackIdleTimeout is how long the fallback proxy keeps an idle connection to the Node app. It must
@@ -44,14 +46,17 @@ var forwardingHeaders = []string{"Forwarded", "X-Forwarded-Host", "X-Forwarded-P
 //   - the inbound forwarding headers are passed through, except one the inbound Connection header
 //     names (it is hop-by-hop);
 //   - the client address is appended to the inbound X-Forwarded-For chain (not SetXForwarded, which
-//     would also overwrite X-Forwarded-Host/-Proto with this hop's own values).
+//     would also overwrite X-Forwarded-Host/-Proto with this hop's own values);
+//   - server.NoHandbackHeader is never forwarded.
 //
 // ReverseProxy itself sends an empty User-Agent when the inbound request has none.
 //
 // The proxy has its own transport, keeping idle connections for idle (fallbackIdleTimeout in
 // production; a test passes a shorter one), not DefaultTransport's 90 s. With prop (tracing on) the
 // outbound request carries the trace context of its own context (prop.Inject), replacing an inbound
-// traceparent. A request that fails before
+// traceparent when that context holds a span (server.proxy starts one). A context without one
+// injects nothing, so the inbound trace headers would pass through: the serve-side parity replay
+// (no span, server/serveparity.go) strips them itself. A request that fails before
 // the Node app's response starts is answered 502 and reported to onError (if non-nil) with
 // proxyErrorCanceled or proxyErrorUpstream; one that fails mid-body is aborted by ReverseProxy
 // (http.ErrAbortHandler) and not reported.
@@ -61,6 +66,9 @@ func fallbackProxy(target *url.URL, idle time.Duration, onError func(r *http.Req
 		// The target has no query of its own; a target query would be dropped.
 		pr.Out.URL.RawQuery = pr.In.URL.RawQuery
 		pr.Out.Host = pr.In.Host
+		// Never sent upstream: it marks a request as never to be handed back, which only this service
+		// reads, and a request carrying it is never handed back at all (server.handBackOff).
+		pr.Out.Header.Del(server.NoHandbackHeader)
 		hop := connectionTokens(pr.In.Header)
 		for _, h := range forwardingHeaders {
 			if v, ok := pr.In.Header[h]; ok && !hop[h] {

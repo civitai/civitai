@@ -3,6 +3,7 @@ import { freshPglite } from '../../../test/pglite';
 import { Kysely } from 'kysely';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { pgliteDialect } from './abuse-detection-pglite.harness';
+import { HELD_TAB_TABLE_SQL } from '../../../test/held-image-tables';
 import { walkPages } from './keyset-walk.harness';
 
 const { dbHandle } = vi.hoisted(() => ({ dbHandle: { current: null as unknown } }));
@@ -20,11 +21,14 @@ vi.mock('../db', () => ({
 
 const { getImageReviewQueue, getReportedImageQueue } = await import('../image-review.service');
 const { getComicReviewQueue } = await import('../comic-review.service');
-const { getImagesPendingIngestion, getIngestionErrorImages } = await import('../ingestion.service');
+const { getImagesPendingIngestion, getIngestionErrorImages, countIngestionErrorImages } =
+  await import('../ingestion.service');
 const { getImageTagReviewQueue } = await import('../image-tags.service');
 const { getImageRatingRequests } = await import('../image-rating-review.service');
 
 const SCHEMA = `
+CREATE TYPE "EntityType" AS ENUM ('Image', 'Post');
+CREATE TABLE "JobQueue" ("entityId" INTEGER, "entityType" "EntityType", "type" TEXT, data JSONB);
 CREATE TYPE "ImageIngestionStatus" AS ENUM ('Pending', 'Scanned', 'Error', 'Blocked', 'PendingManualAssignment');
 CREATE TABLE "User" (
   "id" INTEGER PRIMARY KEY, "username" TEXT, "image" TEXT,
@@ -55,6 +59,8 @@ CREATE TABLE "Image" (
   "postId" INTEGER,
   "userId" INTEGER NOT NULL DEFAULT 7
 );
+CREATE TABLE "ModerationRule" ("id" INTEGER PRIMARY KEY, "action" TEXT NOT NULL);
+CREATE TABLE "ModerationRuleVersion" ("id" SERIAL PRIMARY KEY, "ruleId" INTEGER NOT NULL, "action" TEXT NOT NULL);
 CREATE TABLE "ImageConnection" ("imageId" INTEGER, "entityType" TEXT, "entityId" INTEGER);
 CREATE TABLE "Report" (
   "id" INTEGER PRIMARY KEY, "userId" INTEGER NOT NULL DEFAULT 7, "reason" TEXT NOT NULL DEFAULT 'TOSViolation',
@@ -83,6 +89,7 @@ CREATE TABLE "ImageRatingRequest" (
   "imageId" INTEGER, "weight" INTEGER, "nsfwLevel" INTEGER, "status" TEXT,
   "createdAt" TIMESTAMP(3) NOT NULL DEFAULT now()
 );
+${HELD_TAB_TABLE_SQL}
 `;
 
 const IMAGE_IDS = [101, 102, 103, 104, 105];
@@ -130,6 +137,18 @@ describe('keyset queues reach every item exactly once', () => {
     expect(seen).toEqual(NEWEST_FIRST);
   });
 
+  it("never sends the uploader's legacy profile image on the image review queue", async () => {
+    await db.exec(`UPDATE "User" SET image = 'legacy-key' WHERE id = 7`);
+    await insertImages(`"needsReview"`, () => `'minor'`);
+    const { items } = await getImageReviewQueue({
+      needsReview: 'minor',
+      browsingLevel: 1,
+      limit: 4,
+    });
+    expect(items.length).toBeGreaterThan(0);
+    for (const item of items) expect(item).not.toHaveProperty('userImage');
+  });
+
   it.each(LIMITS)('reported image queue at %i per page', async (limit) => {
     await insertImages(`"nsfwLevel"`, () => `1`);
     // Report ids run opposite to image ids, so the walk follows the report cursor, not the image id.
@@ -144,6 +163,36 @@ describe('keyset queues reach every item exactly once', () => {
 
     expect(seen).toEqual(NEWEST_FIRST);
   });
+
+  it.each(LIMITS)(
+    'reported image queue at %i per page, an image its owner deleted first',
+    async (limit) => {
+      await insertImages(`"nsfwLevel"`, () => `1`);
+      for (const [n, imageId] of NEWEST_FIRST.entries()) {
+        await db.exec(`INSERT INTO "Report" ("id") VALUES (${501 + n})`);
+        await db.exec(`INSERT INTO "ImageReport" VALUES (${imageId}, ${501 + n})`);
+      }
+      const requested = NEWEST_FIRST.at(-1)!;
+      await db.exec(
+        `INSERT INTO "JobQueue" VALUES (${requested}, 'Image', 'PendingDelete', '{"ownerId": 1}')`
+      );
+      // Not a parent's cleanup, another queue's row, or a post's request with an image's id.
+      await db.exec(`INSERT INTO "JobQueue" VALUES
+        (${NEWEST_FIRST[0]}, 'Image', 'PendingDelete', '{"cleanup": true}'),
+        (${NEWEST_FIRST[1]}, 'Image', 'ImageStorageDelete', NULL),
+        (${NEWEST_FIRST[2]}, 'Post', 'PendingDelete', '{"ownerId": 1}')`);
+
+      const seen = await walkPages<number>((cursor) =>
+        getReportedImageQueue({ browsingLevel: 1, cursor, limit })
+      );
+
+      expect(seen).toEqual([requested, ...NEWEST_FIRST.slice(0, -1)]);
+      const { items } = await getReportedImageQueue({ browsingLevel: 1, limit });
+      expect(items.map((item) => item.deleteRequested)).toEqual(
+        items.map((item) => item.id === requested)
+      );
+    }
+  );
 
   it.each(LIMITS)('comic panel queue at %i per page', async (limit) => {
     await insertImages(`"needsReview"`, () => `'minor'`);
@@ -180,6 +229,18 @@ describe('keyset queues reach every item exactly once', () => {
     const seen = await walkPages<number>((cursor) => getIngestionErrorImages({ cursor, limit }));
 
     expect(seen).toEqual(NEWEST_FIRST);
+  });
+
+  it('keeps a song in Error out of the ingestion error queue and its badge: the cron retries it', async () => {
+    await db.exec(`TRUNCATE "Image"`);
+    await db.exec(`INSERT INTO "Image" ("id", "type", "ingestion", "nsfwLevel", "createdAt") VALUES
+      (1, 'image', 'Error', 0, now() - interval '1 day'),
+      (2, 'audio', 'Error', 0, now() - interval '1 day')`);
+
+    const { items } = await getIngestionErrorImages({ limit: 10 });
+
+    expect(items.map((i) => i.id)).toEqual([1]);
+    expect(await countIngestionErrorImages()).toBe(1);
   });
 
   it.each(LIMITS)('image tag review queue at %i per page', async (limit) => {

@@ -28,6 +28,9 @@ vi.mock('~/server/services/model.service', () => ({
   getGallerySettingsByModelId: async () => ({ pinnedPosts: { 10: [100] }, hiddenImages: {} }),
   getHeldGalleryLevel: async () => undefined,
   isModelGalleryWithheld: async () => false,
+  getGalleryPostIds: async (selector: { postIds?: number[] | null }) => ({
+    postIds: selector.postIds,
+  }),
 }));
 vi.mock('~/server/services/promotion.service', () => ({
   getSponsoredGalleryPost: async () => ({ postId: 200, imageIds: [], servingLevel: 1 }),
@@ -133,6 +136,7 @@ describe('image.getImagesAsPostsInfinite stays per-viewer', () => {
     expect(end).toBeGreaterThan(start);
     const route = router.slice(start, end);
     expect(route).not.toMatch(/edgeCacheIt|cacheIt/);
-    expect(route).not.toMatch(/\.use\(/);
+    // noEdgeCacheWhen only ever lowers the edge TTL; any other middleware here needs a look.
+    expect(route.replace(/\.use\(noEdgeCacheWhen\(\w+\)\)/, '')).not.toMatch(/\.use\(/);
   });
 });

@@ -1,13 +1,12 @@
+import { blockedForNamesCsam } from '@civitai/shared/csam-blocked-for';
 import type { PromptHighlightCategory } from '@civitai/mod-utils/prompt-audit';
+import {
+  CSAM_REVIEW_FLAG,
+  type ImageReviewType as AnyImageReviewType,
+} from '@civitai/shared/image-review-types';
 
-export type ImageReviewType =
-  | 'minor'
-  | 'poi'
-  | 'tag'
-  | 'newUser'
-  | 'modRule'
-  | 'remixSource'
-  | 'csam';
+/** The review queues; appeals have their own. */
+export type ImageReviewType = Exclude<AnyImageReviewType, 'appeal'>;
 
 export const IMAGE_REVIEW_SLUGS = [
   'minor',
@@ -23,7 +22,7 @@ export type ImageReviewSlug = (typeof IMAGE_REVIEW_SLUGS)[number];
 export const IMAGE_VIEW_SLUGS = [...IMAGE_REVIEW_SLUGS, 'csam', 'reported', 'appeals'] as const;
 export type ImageViewSlug = (typeof IMAGE_VIEW_SLUGS)[number];
 
-const IMAGE_REVIEW_REASONS: Record<ImageReviewType | 'appeal', string> = {
+const IMAGE_REVIEW_REASONS: Record<AnyImageReviewType, string> = {
   minor: 'The scan, the prompt, an attached resource or a collection AI review suggested a minor.',
   poi: 'The scan, the prompt, an attached resource, or a bounty it belongs to or was entered into suggested a real person.',
   tag: 'An applied tag sends images to review.',
@@ -50,9 +49,8 @@ export function reviewHighlightCategories(
   return ['minor', 'young', 'age', 'poi', 'blocked'];
 }
 
-/** The one review flag a block keeps: only its own queue, a filed report or an explicit unblock
- *  clears it. */
-export const FLAG_KEPT_THROUGH_BLOCK = 'csam' satisfies ImageReviewType;
+/** The one review flag a block keeps: only its own queue's accept or a filed report clears it. */
+export const FLAG_KEPT_THROUGH_BLOCK = CSAM_REVIEW_FLAG;
 
 /**
  * Removed, with only that flag left to rule on. Accepting would put the image back live and
@@ -61,4 +59,41 @@ export const FLAG_KEPT_THROUGH_BLOCK = 'csam' satisfies ImageReviewType;
  */
 export function isFlagOnlyRemaining(image: { needsReview: string | null; ingestion: string }) {
   return image.needsReview === FLAG_KEPT_THROUGH_BLOCK && image.ingestion === 'Blocked';
+}
+
+/** What a removed image's report verdicts can still do, from how it was removed. */
+export type RemovedKind = 'csamReview' | 'csam' | 'rule' | 'moderator' | 'other';
+
+export type RemovedState = {
+  needsReview: string | null;
+  blockedFor: string | null;
+  /** Blocked by an automated moderation rule, which a report verdict may still lift. */
+  ruleBlocked: boolean;
+};
+
+export function removedKind(item: RemovedState): RemovedKind {
+  if (item.needsReview === FLAG_KEPT_THROUGH_BLOCK) return 'csamReview';
+  if (blockedForNamesCsam(item.blockedFor)) return 'csam';
+  if (item.blockedFor === 'moderated') return item.ruleBlocked ? 'rule' : 'moderator';
+  return 'other';
+}
+
+/** The Removed badge's tooltip on a reported item: what each verdict does to it. `restore` and
+ *  `remove` name the page's own two verdicts (Image reports: Unaction and Remove). */
+export function removedTitle(
+  item: RemovedState,
+  verbs: { restore: string; remove: string } = { restore: 'Unaction', remove: 'Remove' }
+): string {
+  switch (removedKind(item)) {
+    case 'csamReview':
+      return 'Under CSAM review: that queue decides it, and neither verdict acts on it here.';
+    case 'csam':
+      return `Removed for CSAM: ${verbs.restore} is refused.`;
+    case 'rule':
+      return `Blocked by an automated rule: ${verbs.restore} restores it, ${verbs.remove} makes it a moderator removal.`;
+    case 'moderator':
+      return `Already removed: ${verbs.restore} will not restore it, and either verdict closes this report.`;
+    default:
+      return `Removed (${item.blockedFor ?? 'blocked'}): ${verbs.restore} restores it.`;
+  }
 }

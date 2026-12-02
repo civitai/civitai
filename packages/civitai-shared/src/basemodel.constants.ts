@@ -257,6 +257,7 @@ export const ECO = {
   MiniMaxMusic3: 85,
   YuE2: 87,
   Sonilo: 91,
+  SeedAudio: 103,
 
   // Root ecosystems - 3D Model providers
   // PolyGen has been displaced twice on main merges:
@@ -1015,6 +1016,13 @@ export const ecosystems: EcosystemRecord[] = [
     familyId: 28,
     sortOrder: 308,
   },
+  {
+    id: ECO.SeedAudio,
+    key: 'SeedAudio',
+    displayName: 'Seed Audio',
+    familyId: 12,
+    sortOrder: 309,
+  },
 
   // 3D Model ecosystems
   {
@@ -1062,7 +1070,6 @@ export const ecosystemByKey = new Map(ecosystems.map((e) => [e.key, e]));
 export const MODEL3D_ECOSYSTEM_IDS = new Set<number>([
   ECO.PolyGen,
   ECO.Tripo,
-  ECO.Hunyuan3D,
   ECO.Pixal3D,
   ECO.Trellis2,
 ]);
@@ -1126,8 +1133,6 @@ export const SELF_HOSTED_ECOSYSTEM_KEYS = [
   // MiniMaxMusic3Input
   'MiniMaxMusic3',
   'YuE2',
-  // Hunyuan3dComfyPolyGenInput (3D; Meshy/Tripo are FAL and stay external)
-  'Hunyuan3D',
   // Trellis2ImageTo3dComfyPolyGenInput (3D; Pixal3D + Trellis.2 are modelVersions of trellis2)
   'Pixal3D',
   'Trellis2',
@@ -1429,17 +1434,18 @@ export const ecosystemSupport: EcosystemSupport[] = [
   { ecosystemId: ECO.YuE2, supportType: 'generation', modelTypes: checkpointOnly },
   { ecosystemId: ECO.YuE2, supportType: 'training', modelTypes: loraOnly },
   { ecosystemId: ECO.Sonilo, supportType: 'generation', modelTypes: checkpointOnly },
+  // Seed Audio - remote (BytePlus API). No Civitai checkpoint, like the 3D providers.
+  { ecosystemId: ECO.SeedAudio, supportType: 'generation', modelTypes: [] },
 
   // PolyGen - remote 3D generator (Meshy via Fal). No Civitai checkpoint/LoRA;
   // entry exists so the unified generator picker can route 3D-Models workflows
   // and the dev-time `getEcosystemSupport` audit in workflows.ts stays clean.
   { ecosystemId: ECO.PolyGen, supportType: 'generation', modelTypes: [] },
 
-  // Tripo / Hunyuan3D - remote 3D generators (Fal / Comfy). Like PolyGen, no
-  // Civitai checkpoint/LoRA; entries exist so the unified generator picker can
-  // route the img2model3d workflow to these ecosystems.
+  // Tripo / Pixal3D / Trellis.2 - remote 3D generators (Fal / Comfy). Like
+  // PolyGen, no Civitai checkpoint/LoRA; entries exist so the unified generator
+  // picker can route the img2model3d workflow to these ecosystems.
   { ecosystemId: ECO.Tripo, supportType: 'generation', modelTypes: [] },
-  { ecosystemId: ECO.Hunyuan3D, supportType: 'generation', modelTypes: [] },
   { ecosystemId: ECO.Pixal3D, supportType: 'generation', modelTypes: [] },
   { ecosystemId: ECO.Trellis2, supportType: 'generation', modelTypes: [] },
 
@@ -1559,7 +1565,7 @@ export const ecosystemSettings: EcosystemSettings[] = [
   {
     ecosystemId: ECO.Ideogram,
     defaults: {
-      model: { id: 3375798 },
+      model: { id: 3480351 },
       modelLocked: true,
     },
   },
@@ -2506,6 +2512,7 @@ export const BM = {
   Ming: 108,
   MingLayer: 109,
   Sonilo: 110,
+  SeedAudio: 123,
   Ideogram45: 111,
   Flux3: 112,
   Krea2Turbo: 113,
@@ -2517,6 +2524,7 @@ export const BM = {
   GeminiOmni: 119,
   Fibo2: 120,
   Fibo2Turbo: 121,
+  Ideogram46: 122,
 } as const;
 
 // Guard against duplicate ids — `baseModelById` is keyed by id, so collisions
@@ -2538,11 +2546,12 @@ export const supportOverrides: SupportOverride[] = [
   // SD3 group - no training (redundant since all SD3 models are disabled, but kept for documentation)
   // { ecosystemId: ECO.SD3, supportType: 'training', enabled: false },
   // { ecosystemId: ECO.SD35M, supportType: 'training', enabled: false },
-  // Not licensed for on-site generation. Ideogram 4.5 shares the ecosystem but is licensed
-  // separately, so this is per base model, never per ecosystem.
+  // Not licensed for on-site generation. Ideogram 4.5 and 4.6 share the ecosystem but are
+  // licensed separately, so this is per base model, never per ecosystem.
   { baseModelId: BM.Ideogram, supportType: 'generation', disabled: true },
-  // An API model with no LoRA input; the ecosystem's LoRA support is Ideogram 4.0's.
+  // API models with no LoRA input; the ecosystem's LoRA support is Ideogram 4.0's.
   { baseModelId: BM.Ideogram45, supportType: 'generation', modelTypes: ['Checkpoint'] },
+  { baseModelId: BM.Ideogram46, supportType: 'generation', modelTypes: ['Checkpoint'] },
 ];
 
 // =============================================================================
@@ -3378,6 +3387,16 @@ export const baseModelRecords: BaseModelRecord[] = [
   {
     id: BM.Ideogram45,
     name: 'Ideogram 4.5',
+    description: "Ideogram, Inc.'s text-to-image and image editing model with strong typography",
+    type: 'image',
+    ecosystemId: ECO.Ideogram,
+    hidden: true,
+    licenseId: 47,
+    matureRestricted: ['generation', 'models', 'images'],
+  },
+  {
+    id: BM.Ideogram46,
+    name: 'Ideogram 4.6',
     description: "Ideogram, Inc.'s text-to-image and image editing model with strong typography",
     type: 'image',
     ecosystemId: ECO.Ideogram,
@@ -4232,6 +4251,17 @@ export const baseModelRecords: BaseModelRecord[] = [
     matureRestricted: ['generation'],
   },
 
+  // Seed Audio (BytePlus) — resource-less, so hidden from the base-model picker like the 3D providers.
+  {
+    id: BM.SeedAudio,
+    name: 'Seed Audio',
+    description: "ByteDance's speech, music and ambience generation model",
+    type: 'audio',
+    ecosystemId: ECO.SeedAudio,
+    licenseId: 23,
+    hidden: true,
+  },
+
   // PolyGen (Meshy via Fal) — remote 3D model generator. Type='image' matches
   // the Upscaler base-model convention for "no Civitai checkpoint" ecosystems
   // (Prisma's MediaType enum has no 'model3d' variant). Hidden from the
@@ -4244,10 +4274,9 @@ export const baseModelRecords: BaseModelRecord[] = [
     ecosystemId: ECO.PolyGen,
     licenseId: 52,
     hidden: true,
-    matureRestricted: ['generation'],
   },
-  // Tripo / Hunyuan3D — remote image-to-3D generators. Same `type: 'image'`,
-  // resource-less, hidden-from-picker convention as PolyGen above.
+  // Tripo — remote image-to-3D generator. Same `type: 'image'`, resource-less,
+  // hidden-from-picker convention as PolyGen above.
   {
     id: BM.Tripo,
     name: 'Tripo',
@@ -4256,7 +4285,6 @@ export const baseModelRecords: BaseModelRecord[] = [
     ecosystemId: ECO.Tripo,
     licenseId: 53,
     hidden: true,
-    matureRestricted: ['generation'],
   },
   {
     id: BM.Hunyuan3D,
@@ -4266,6 +4294,8 @@ export const baseModelRecords: BaseModelRecord[] = [
     ecosystemId: ECO.Hunyuan3D,
     licenseId: 54,
     hidden: true,
+    // Retired from the generator; the record stays so past Hunyuan3D images keep their base model and license.
+    disabled: true,
   },
   {
     id: BM.Pixal3D,
@@ -4290,12 +4320,10 @@ export const baseModelRecords: BaseModelRecord[] = [
 export const baseModelById = new Map(baseModelRecords.map((m) => [m.id, m]));
 export const baseModelByName = new Map(baseModelRecords.map((m) => [m.name, m]));
 
-/** Grouped select data for base model multi-select inputs, grouped by ecosystem family */
-export const baseModelSelectData = (() => {
-  const activeModels = baseModelRecords.filter((m) => !m.hidden);
+function groupBaseModelSelectData(records: BaseModelRecord[]) {
   const groupMap = new Map<string, { value: string; label: string }[]>();
 
-  for (const model of activeModels) {
+  for (const model of records) {
     const ecosystem = ecosystemById.get(model.ecosystemId);
     const family = ecosystem?.familyId ? ecosystemFamilyById.get(ecosystem.familyId) : undefined;
     const groupName = family?.name ?? ecosystem?.displayName ?? model.name;
@@ -4305,7 +4333,18 @@ export const baseModelSelectData = (() => {
   }
 
   return Array.from(groupMap.entries()).map(([group, items]) => ({ group, items }));
-})();
+}
+
+/** Grouped select data for base model multi-select inputs, grouped by ecosystem family */
+export const baseModelSelectData = groupBaseModelSelectData(
+  baseModelRecords.filter((m) => !m.hidden)
+);
+
+/**
+ * `baseModelSelectData` plus the hidden bases, for filtering images: a hidden base has no uploads,
+ * but images made with it (generation-only bases such as Nano Banana, or retired ones) still exist.
+ */
+export const imageBaseModelSelectData = groupBaseModelSelectData(baseModelRecords);
 
 export function getEcosystem(baseModel: string) {
   const model = baseModelByName.get(baseModel);

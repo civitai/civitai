@@ -57,6 +57,37 @@ describe('ingestion results', () => {
   });
 });
 
+// The owner is named only a block reason they can act on (OWNER_MEDIA_EXEMPT_BLOCKS), as on the
+// live ingestion signal; a moderator gets the stored reason.
+describe('the block reason', () => {
+  const reasonOf = async (
+    blockedFor: string,
+    user: { id: number; isModerator: boolean },
+    credential = SESSION
+  ) => {
+    dbMock.dbRead.image.findMany.mockResolvedValue([
+      { id: 3, userId: OWNER.id, ingestion: 'Blocked', blockedFor, tagComposites: [] },
+    ] as never);
+    return (await getIngestionResults({ ids: [3], user, credential }))[3]?.blockedFor;
+  };
+
+  it('withholds a reason the owner cannot act on', async () => {
+    expect(await reasonOf('moderated', OWNER)).toBeUndefined();
+  });
+
+  it('keeps a reason the owner can act on', async () => {
+    expect(await reasonOf('AiNotVerified', OWNER)).toBe('AiNotVerified');
+  });
+
+  it('gives a moderator on a session the stored reason', async () => {
+    expect(await reasonOf('moderated', MODERATOR)).toBe('moderated');
+  });
+
+  it('gives a moderator on a reduced-scope key only what an owner sees', async () => {
+    expect(await reasonOf('moderated', MODERATOR, reducedKey)).toBeUndefined();
+  });
+});
+
 describe('the filtered-request log line', () => {
   it('carries counts and the credential kind, never ids or the user', async () => {
     await idsSeen(OWNER, reducedKey);

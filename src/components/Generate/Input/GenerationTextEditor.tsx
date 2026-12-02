@@ -10,7 +10,7 @@ import { IconEye, IconX } from '@tabler/icons-react';
 import clsx from 'clsx';
 import type { CSSProperties } from 'react';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
-import { openWildcardPreview } from '~/components/Dialog/triggers/wildcard-preview';
+import { openDialog } from '~/components/Dialog/openDialog';
 import { editPromptAttentionRange } from '~/components/ImageGeneration/GenerationForm/generation.utils';
 import type { SnippetReference, SnippetsNodeValue } from '~/shared/generation/values';
 import { parsePromptSnippetReferences } from '~/utils/prompt-helpers';
@@ -174,7 +174,7 @@ function SnippetsAwareEditor(props: GenerationTextEditorProps) {
       // signal). Targets with at least one `#category` make the cut.
       .filter((t) => parsePromptSnippetReferences(t.text).length > 0);
     if (targets.length === 0) return;
-    openWildcardPreview({
+    openDialog(() => import('~/components/Generate/Input/WildcardPreviewModal'), {
       wildcardSetIds: snippets.wildcardSetIds,
       targets,
       // Reopening the modal after a previous OK should show the same
@@ -712,14 +712,8 @@ function serializeEditorToText(editor: Editor): string {
 }
 
 /**
- * Tiptap-aware port of `keyupEditAttention`. The shared text-only algorithm
- * lives in `editPromptAttentionRange`; this wrapper handles the editor's
- * own coordinate system: collapse the doc to a plain-text view, run the
- * algorithm, then write the result back via `setContent` and map the
- * post-edit selection back to ProseMirror positions so the caret lands
- * inside the bumped weight ready for repeated nudges.
- *
- * Returns `true` when the keystroke produced an edit, `false` otherwise.
+ * Tiptap wrapper around `editPromptAttentionRange`. The selection is mapped back to
+ * ProseMirror positions so the weighted token stays selected for repeated nudges.
  */
 function applyAttentionEdit(editor: Editor, isPlus: boolean, snippetsEnabled: boolean): boolean {
   const leafText = (node: PMNode): string => {

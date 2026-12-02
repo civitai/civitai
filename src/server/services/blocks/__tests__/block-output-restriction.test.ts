@@ -10,6 +10,8 @@ import {
   blockOutputCeilingFromClaims,
   classifyBlockOutput,
 } from '~/server/services/blocks/block-output-restriction';
+import { orchestratorBlobType } from '~/server/services/blocks/steps/output';
+import { isUnratedOutput } from '~/shared/orchestrator/workflow-data';
 
 /**
  * Restricted outputs: an output the orchestrator will not serve to this app (mature
@@ -420,8 +422,9 @@ describe('🔴 F1 — unrated outputs are held, at every level', () => {
     expect(snap.outputs).toStrictEqual([{ restricted: true, reason: 'unrated' }]);
     expect(snap).not.toHaveProperty('ratingPending');
     expect(JSON.stringify(snap)).not.toContain('sample.png');
+    // A mature token too: no rating will ever come, and nothing is left to judge it later.
     expect(snapshotFromWorkflow(training, MATURE).outputs).toStrictEqual([
-      { url: 'https://cdn/sample.png' },
+      { restricted: true, reason: 'unrated' },
     ]);
   });
 });
@@ -501,21 +504,35 @@ describe('🔴 F2 — a 3D mesh takes its thumbnail / preview rating', () => {
     });
   });
 
-  it('no rating source yet: every mesh is held on an SFW token', () => {
+  it('no rating source yet on an SFW token: each GLB is delivered unrated (the site rule), each FBX and the thumbnail are held', () => {
     const snap = snapshotFromWorkflow(polyGen(null), SFW);
-    expect(snap.outputs!.every((o) => 'pending' in o)).toBe(true);
+    expect(snap.outputs).toStrictEqual([
+      { url: 'https://cdn/m-model.glb' },
+      { pending: true },
+      { url: 'https://cdn/m-rigged.glb' },
+      { pending: true },
+      { url: 'https://cdn/m-anim.glb' },
+      { url: 'https://cdn/m-walk.glb' },
+      { url: 'https://cdn/m-run.glb' },
+      { pending: true },
+    ]);
     expect(snap.ratingPending).toBe(true);
-    for (const url of MESH_URLS) expect(JSON.stringify(snap)).not.toContain(url);
+    for (const url of ['m-fbx.fbx', 'm-rigged-fbx.fbx', 'thumb.png']) {
+      expect(JSON.stringify(snap)).not.toContain(url);
+    }
   });
 });
 
-describe('🔴 round 2 — a mesh is rated only when EVERY rating source has rated', () => {
+// A non-GLB mesh: the site's `isUnratedOutput` holds it for its rating, so this strict
+// rule still applies to it. A GLB is not held (see "a polyGen mesh as the orchestrator sends
+// it: a GLB takes the site rule" below).
+describe('🔴 round 2 — a non-GLB mesh is rated only when EVERY rating source has rated', () => {
   const mesh = (id: string) => ({
     id,
     type: 'model3d',
-    url: `https://cdn/${id}.glb`,
+    url: `https://cdn/${id}.fbx`,
     available: true,
-    format: 'glb',
+    format: 'fbx',
     nsfwLevel: null,
   });
   /** One mesh, a pg13 thumbnail (or none), and an optional model3DPreview step. */
@@ -577,7 +594,7 @@ describe('🔴 round 2 — a mesh is rated only when EVERY rating source has rat
   it('every source rated (pg13 thumbnail, pg preview) hands out the url at the max rating', () => {
     expect(
       meshOutput(withPreview({ preview: { status: 'succeeded', images: ['pg'] } }))
-    ).toStrictEqual({ url: 'https://cdn/rm.glb', nsfwLevel: 'pg13' });
+    ).toStrictEqual({ url: 'https://cdn/rm.fbx', nsfwLevel: 'pg13' });
   });
 
   it('a declared thumbnail with no rating yet is pending, even with the preview rated', () => {
@@ -590,7 +607,7 @@ describe('🔴 round 2 — a mesh is rated only when EVERY rating source has rat
     const snap = snapshotFromWorkflow(withPreview({ thumbnail: 'absent' }), SFW);
     expect(snap.outputs).toStrictEqual([{ restricted: true, reason: 'unrated' }]);
     expect(snap).not.toHaveProperty('ratingPending');
-    expect(JSON.stringify(snap)).not.toContain('rm.glb');
+    expect(JSON.stringify(snap)).not.toContain('rm.fbx');
   });
 
   it('no source yet while the step is still running is pending', () => {
@@ -604,17 +621,17 @@ describe('🔴 round 2 — a mesh is rated only when EVERY rating source has rat
   it('no source on a mature token with nothing restricting it keeps the url', () => {
     expect(
       snapshotFromWorkflow(withPreview({ thumbnail: 'absent' }), MATURE).outputs
-    ).toStrictEqual([{ url: 'https://cdn/rm.glb' }]);
+    ).toStrictEqual([{ url: 'https://cdn/rm.fbx' }]);
   });
 
   it('the listing applies the same rule', () => {
     const running = withPreview({ preview: { status: 'processing', images: [] } });
     expect(projectAppWorkflow(running, SFW).outputs![0]).toStrictEqual({ pending: true });
-    expect(JSON.stringify(projectAppWorkflow(running, SFW))).not.toContain('rm.glb');
+    expect(JSON.stringify(projectAppWorkflow(running, SFW))).not.toContain('rm.fbx');
   });
 });
 
-describe('🔴 round 3 — a never-rated video engine is DELIVERED, as on the site', () => {
+describe('🔴 round 3 — a never-rated video engine is never delivered unscanned', () => {
   /** A pass-through `{ kind:'step', $type:'videoGen', input }` as the orchestrator echoes it. */
   const videoGen = (engine: string, nsfwLevel?: string) =>
     wf([], {
@@ -638,14 +655,13 @@ describe('🔴 round 3 — a never-rated video engine is DELIVERED, as on the si
     });
 
   it.each(['kling', 'kling-v3', 'veo3', 'vidu-q4', 'grok', 'gemini-omni'])(
-    '%s: an UNRATED video gets its url on an SFW token — not held, not locked',
+    '%s: an UNRATED video is restricted as unrated on an SFW token, with no url',
     (engine) => {
       const snap = snapshotFromWorkflow(videoGen(engine), SFW);
-      expect(snap.outputs).toStrictEqual([{ url: 'https://cdn/v.mp4' }]);
-      expect(snap.imageUrls).toStrictEqual(['https://cdn/v.mp4']);
-      expect(snap).not.toHaveProperty('ratingPending');
+      expect(snap.outputs).toStrictEqual([{ restricted: true, reason: 'unrated' }]);
+      expect(JSON.stringify(snap)).not.toContain('v.mp4');
       expect(projectAppWorkflow(videoGen(engine), SFW).outputs).toStrictEqual([
-        { url: 'https://cdn/v.mp4' },
+        { restricted: true, reason: 'unrated' },
       ]);
     }
   );
@@ -708,7 +724,7 @@ describe('🔴 round 4 — never-rated delivery is gated on exactly what it clai
     expect(snap.outputs).toStrictEqual([{ pending: true }]);
   });
 
-  it('the site ecosystem rule alone delivers: a rated engine (wan) under ecosystem Kling', () => {
+  it('the site ecosystem rule alone restricts: a rated engine (wan) under ecosystem Kling', () => {
     const snap = snapshotFromWorkflow(
       step(
         'videoGen',
@@ -718,7 +734,7 @@ describe('🔴 round 4 — never-rated delivery is gated on exactly what it clai
       ),
       SFW
     );
-    expect(snap.outputs).toStrictEqual([{ url: 'https://cdn/tv.mp4' }]);
+    expect(snap.outputs).toStrictEqual([{ restricted: true, reason: 'unrated' }]);
     // CONTROL: the same step without the ecosystem is held.
     expect(
       snapshotFromWorkflow(step('videoGen', { engine: 'wan' }, { video }), SFW).outputs
@@ -1106,5 +1122,307 @@ describe('🔴 a signed-in viewer is never below PG-13', () => {
     expect(
       ceilingOf({ sub: SIGNED_IN, maxBrowsingLevel: 1, viewerBrowsingLevel: 1 })
     ).toStrictEqual({ maxBrowsingLevel: 1 });
+  });
+});
+
+describe('🔴 a polyGen mesh as the orchestrator sends it: a GLB takes the site rule', () => {
+  // The live shape: `model` / `fbxModel` carry NO `type` and NO `nsfwLevel` (measured on a
+  // real polyGen GET), the thumbnail is the only rating source, the viewer is signed in
+  // on the SFW domain (PG | PG-13 after the floor) and the workflow refused mature.
+  const SFW_SIGNED_IN = {
+    ...blockOutputCeilingFromClaims({
+      sub: 'user:42',
+      maxBrowsingLevel: 1 | 2,
+      viewerBrowsingLevel: ANY_VIEWER,
+    }),
+    serving: false,
+    mint: null,
+  };
+  const COMPLETED = '2026-12-01T02:39:46.000Z';
+  const INSIDE_HOLD = Date.parse(COMPLETED) + 60_000;
+  const LONG_AFTER = Date.parse(COMPLETED) + 7_200_000;
+  const meshBlob = (id: string, format: string) => ({
+    format,
+    id,
+    available: true,
+    url: `https://cdn/${id}.${format}`,
+    urlExpiresAt: null,
+    jobId: 'job_1',
+  });
+  const meshy = (thumbnail: string | null, extraSteps: unknown[] = []) =>
+    wf([], {
+      completedAt: COMPLETED,
+      allowMatureContent: false,
+      steps: [
+        {
+          $type: 'polyGen',
+          name: BLOCK_STEP_NAME,
+          status: 'succeeded',
+          metadata: {},
+          output: {
+            model: meshBlob('g1', 'glb'),
+            fbxModel: meshBlob('f1', 'fbx'),
+            thumbnail: image('t1', thumbnail),
+          },
+        },
+        ...extraSteps,
+      ],
+    });
+  const GLB_LABEL = { url: 'https://cdn/g1.glb', format: 'glb', variant: 'model' };
+  const FBX_LABEL = { url: 'https://cdn/f1.fbx', format: 'fbx', variant: 'fbxModel' };
+
+  it('thumbnail pg13: both meshes are delivered at pg13 and labelled, on poll and list', () => {
+    const snap = snapshotFromWorkflow(meshy('pg13'), SFW_SIGNED_IN, { now: LONG_AFTER });
+    expect(snap.status).toBe('succeeded');
+    expect(snap.outputs).toStrictEqual([
+      { url: 'https://cdn/g1.glb', nsfwLevel: 'pg13' },
+      { url: 'https://cdn/f1.fbx', nsfwLevel: 'pg13' },
+      { url: 'https://cdn/t1.png', nsfwLevel: 'pg13' },
+    ]);
+    expect(snap.model3dOutputs).toStrictEqual([GLB_LABEL, FBX_LABEL]);
+    expect(snap).not.toHaveProperty('ratingPending');
+    const listed = projectAppWorkflow(meshy('pg13'), SFW_SIGNED_IN, { now: LONG_AFTER });
+    expect(listed.status).toBe('succeeded');
+    expect(listed.model3dOutputs).toStrictEqual([GLB_LABEL, FBX_LABEL]);
+    expect(listed.images.map((i) => i.url)).toStrictEqual([
+      'https://cdn/g1.glb',
+      'https://cdn/f1.fbx',
+      'https://cdn/t1.png',
+    ]);
+  });
+
+  it('thumbnail unrated: the GLB is delivered unrated, the FBX and the thumbnail are held', () => {
+    for (const now of [INSIDE_HOLD, LONG_AFTER]) {
+      const snap = snapshotFromWorkflow(meshy(null), SFW_SIGNED_IN, { now });
+      expect(snap.outputs).toStrictEqual([
+        { url: 'https://cdn/g1.glb' },
+        { pending: true },
+        { pending: true },
+      ]);
+      expect(snap.model3dOutputs).toStrictEqual([GLB_LABEL]);
+      expect(snap.ratingPending).toBe(true);
+      const listed = projectAppWorkflow(meshy(null), SFW_SIGNED_IN, { now });
+      expect(listed.model3dOutputs).toStrictEqual([GLB_LABEL]);
+      for (const reply of [JSON.stringify(snap), JSON.stringify(listed)]) {
+        expect(reply).not.toContain('f1.fbx');
+        expect(reply).not.toContain('t1.png');
+      }
+    }
+    // The thumbnail's hold still bounds the status, as for any held image.
+    expect(snapshotFromWorkflow(meshy(null), SFW_SIGNED_IN, { now: INSIDE_HOLD }).status).toBe(
+      'processing'
+    );
+    expect(snapshotFromWorkflow(meshy(null), SFW_SIGNED_IN, { now: LONG_AFTER }).status).toBe(
+      'succeeded'
+    );
+  });
+
+  it('thumbnail rated above the SFW ceiling: no mesh url anywhere', () => {
+    const snap = snapshotFromWorkflow(meshy('r'), SFW_SIGNED_IN, { now: LONG_AFTER });
+    expect(snap.outputs).toStrictEqual([
+      { restricted: true, reason: 'ceiling' },
+      { restricted: true, reason: 'ceiling' },
+      { restricted: true, reason: 'ceiling' },
+    ]);
+    const listed = projectAppWorkflow(meshy('r'), SFW_SIGNED_IN, { now: LONG_AFTER });
+    for (const reply of [JSON.stringify(snap), JSON.stringify(listed)]) {
+      for (const url of ['g1.glb', 'f1.fbx', 't1.png']) expect(reply).not.toContain(url);
+    }
+  });
+
+  it('a GLB carries a rating that HAS landed while another source is still pending', () => {
+    // Thumbnail rated x, a preview render still running: the site takes the max of what
+    // is there, so the GLB is restricted, never handed out unrated.
+    const running = { $type: 'model3DPreview', name: 'preview', status: 'processing', output: {} };
+    const snap = snapshotFromWorkflow(meshy('x', [running]), SFW_SIGNED_IN, { now: LONG_AFTER });
+    expect(snap.outputs).toStrictEqual([
+      { restricted: true, reason: 'ceiling' },
+      { pending: true },
+      { restricted: true, reason: 'ceiling' },
+    ]);
+    expect(JSON.stringify(snap)).not.toContain('g1.glb');
+    // pg13 landed, preview running: the GLB at pg13, the FBX held.
+    expect(
+      snapshotFromWorkflow(meshy('pg13', [running]), SFW_SIGNED_IN, { now: LONG_AFTER }).outputs
+    ).toStrictEqual([
+      { url: 'https://cdn/g1.glb', nsfwLevel: 'pg13' },
+      { pending: true },
+      { url: 'https://cdn/t1.png', nsfwLevel: 'pg13' },
+    ]);
+  });
+
+  it('a BLOCKED thumbnail blocks every mesh, GLB included, even with no rating on it', () => {
+    const blockedThumb = (reason: string) =>
+      wf([], {
+        completedAt: COMPLETED,
+        allowMatureContent: false,
+        steps: [
+          {
+            $type: 'polyGen',
+            name: BLOCK_STEP_NAME,
+            status: 'succeeded',
+            metadata: {},
+            output: {
+              model: meshBlob('g1', 'glb'),
+              fbxModel: meshBlob('f1', 'fbx'),
+              thumbnail: image('t1', null, { blockedReason: reason }),
+            },
+          },
+        ],
+      });
+    const moderated = snapshotFromWorkflow(blockedThumb('Moderated'), SFW_SIGNED_IN, {
+      now: LONG_AFTER,
+    });
+    expect(moderated.outputs).toStrictEqual([{ blocked: true }, { blocked: true }, { blocked: true }]);
+    expect(moderated).not.toHaveProperty('model3dOutputs');
+    expect(JSON.stringify(moderated)).not.toContain('g1.glb');
+    const listed = projectAppWorkflow(blockedThumb('Moderated'), SFW_SIGNED_IN, { now: LONG_AFTER });
+    expect(listed.images).toStrictEqual([]);
+    expect(
+      snapshotFromWorkflow(blockedThumb('MatureContent'), SFW_SIGNED_IN, { now: LONG_AFTER }).outputs
+    ).toStrictEqual([
+      { restricted: true, reason: 'ceiling' },
+      { restricted: true, reason: 'ceiling' },
+      { restricted: true, reason: 'ceiling' },
+    ]);
+    // `none` is not a block: the control.
+    expect(
+      snapshotFromWorkflow(blockedThumb('none'), SFW_SIGNED_IN, { now: LONG_AFTER }).outputs![0]
+    ).toStrictEqual({ url: 'https://cdn/g1.glb' });
+  });
+
+  it('a BLOCKED preview render blocks every mesh, and a moderation block beats MatureContent', () => {
+    const withPreview = (thumbnail: Record<string, unknown>, previewImage: Record<string, unknown>) =>
+      wf([], {
+        completedAt: COMPLETED,
+        allowMatureContent: false,
+        steps: [
+          {
+            $type: 'polyGen',
+            name: BLOCK_STEP_NAME,
+            status: 'succeeded',
+            metadata: {},
+            output: { model: meshBlob('g1', 'glb'), thumbnail },
+          },
+          {
+            $type: 'model3DPreview',
+            name: 'preview',
+            status: 'succeeded',
+            output: { images: [previewImage] },
+          },
+        ],
+      });
+    // A thumbnail rated pg, the render blocked with no rating: the GLB is blocked.
+    const rendered = snapshotFromWorkflow(
+      withPreview(image('t1', 'pg'), image('p1', null, { blockedReason: 'Moderated' })),
+      SFW_SIGNED_IN,
+      { now: LONG_AFTER }
+    );
+    expect(rendered.outputs).toStrictEqual([
+      { blocked: true },
+      { url: 'https://cdn/t1.png', nsfwLevel: 'pg' },
+    ]);
+    expect(JSON.stringify(rendered)).not.toContain('g1.glb');
+    // A MatureContent thumbnail and a Moderated render: the mesh reports the moderation block.
+    expect(
+      snapshotFromWorkflow(
+        withPreview(
+          image('t1', null, { blockedReason: 'MatureContent' }),
+          image('p1', null, { blockedReason: 'Moderated' })
+        ),
+        SFW_SIGNED_IN,
+        { now: LONG_AFTER }
+      ).outputs
+    ).toStrictEqual([{ blocked: true }, { restricted: true, reason: 'ceiling' }]);
+  });
+
+  it("a pending GLB with nothing landed keeps a rating of its own", () => {
+    const w = wf([], {
+      completedAt: COMPLETED,
+      allowMatureContent: false,
+      steps: [
+        {
+          $type: 'polyGen',
+          name: BLOCK_STEP_NAME,
+          status: 'succeeded',
+          metadata: {},
+          output: {
+            model: { ...meshBlob('g1', 'glb'), nsfwLevel: 'x' },
+            thumbnail: image('t1', null),
+          },
+        },
+      ],
+    });
+    expect(snapshotFromWorkflow(w, SFW_SIGNED_IN, { now: LONG_AFTER }).outputs).toStrictEqual([
+      { restricted: true, reason: 'ceiling' },
+      { pending: true },
+    ]);
+  });
+
+  it('NO rating source at all on a finished step: a GLB is delivered unrated, an FBX is restricted unrated', () => {
+    const noSource = (format: string) =>
+      wf([], {
+        completedAt: COMPLETED,
+        allowMatureContent: false,
+        steps: [
+          {
+            $type: 'polyGen',
+            name: BLOCK_STEP_NAME,
+            status: 'succeeded',
+            metadata: {},
+            output: { model: meshBlob('n1', format) },
+          },
+        ],
+      });
+    const glb = snapshotFromWorkflow(noSource('glb'), SFW_SIGNED_IN, { now: LONG_AFTER });
+    expect(glb.outputs).toStrictEqual([{ url: 'https://cdn/n1.glb' }]);
+    expect(glb.model3dOutputs).toStrictEqual([
+      { url: 'https://cdn/n1.glb', format: 'glb', variant: 'model' },
+    ]);
+    expect(glb.status).toBe('succeeded');
+    expect(glb).not.toHaveProperty('ratingPending');
+    expect(
+      projectAppWorkflow(noSource('glb'), SFW_SIGNED_IN, { now: LONG_AFTER }).outputs
+    ).toStrictEqual([{ url: 'https://cdn/n1.glb' }]);
+    const fbx = snapshotFromWorkflow(noSource('fbx'), SFW_SIGNED_IN, { now: LONG_AFTER });
+    expect(fbx.outputs).toStrictEqual([{ restricted: true, reason: 'unrated' }]);
+    expect(JSON.stringify(fbx)).not.toContain('n1.fbx');
+  });
+
+  it("SEAM: a mesh is delivered unrated exactly where the site's isUnratedOutput says it is not awaiting a rating", () => {
+    const delivered: Record<string, boolean> = {};
+    for (const format of ['glb', ' .GLB ', 'fbx', 'obj']) {
+      const w = wf([], {
+        completedAt: COMPLETED,
+        allowMatureContent: false,
+        steps: [
+          {
+            $type: 'polyGen',
+            name: BLOCK_STEP_NAME,
+            status: 'succeeded',
+            metadata: {},
+            output: { model: meshBlob('m', format), thumbnail: image('t2', null) },
+          },
+        ],
+      });
+      const out = snapshotFromWorkflow(w, SFW_SIGNED_IN, { now: LONG_AFTER }).outputs![0];
+      delivered[format] = 'url' in out;
+      expect(
+        isUnratedOutput(
+          { type: 'model3d', format, available: true, nsfwLevel: undefined, blockedReason: undefined },
+          false
+        )
+      ).toBe(!delivered[format]);
+    }
+    expect(delivered).toStrictEqual({ glb: true, ' .GLB ': true, fbx: false, obj: false });
+  });
+
+  it('orchestratorBlobType: a present type wins; else a format makes a mesh', () => {
+    expect(orchestratorBlobType({ type: 'image', format: 'glb' })).toBe('image');
+    expect(orchestratorBlobType({ format: 'glb' })).toBe('model3d');
+    expect(orchestratorBlobType({ format: 'fbx', available: true })).toBe('model3d');
+    expect(orchestratorBlobType({ format: '' })).toBe(null);
+    expect(orchestratorBlobType({ available: true })).toBe(null);
+    expect(orchestratorBlobType(null)).toBe(null);
   });
 });

@@ -26,10 +26,11 @@ import { removeImageScanJobQueue } from '~/server/services/job-queue.service';
 import { computePerceptualHash } from '~/server/services/orchestrator/orchestrator.service';
 import { recordImageScanningResult } from '~/server/services/scanner-audit.service';
 import { recordScanLabelFlag } from '~/server/services/scan-label-flag.service';
-import { labelUploadPrompt } from '~/server/services/upload-prompt-scan.service';
 import { bustPostCachesLazy } from '~/server/services/bust-post-caches-lazy';
+import { evictHomeBlocksForImages } from '~/server/services/home-block-cache.service';
 import { fanOutArticleImageUpdates } from '~/server/utils/webhook-debounce';
 import { ImageIngestionStatus } from '~/shared/utils/prisma/enums';
+import { framesOfType, isFrameRepeatOf } from '~/server/services/scan-frame-repeats';
 
 type RawRepeatStep = {
   $type?: string;
@@ -40,11 +41,7 @@ type RawRepeatStep = {
 /** Whether a workflow was submitted with imageScanning, whatever state its steps ended in. */
 export function isImageScanningWorkflow(steps: unknown[]) {
   return (steps as RawRepeatStep[]).some(
-    (step) =>
-      step.$type === 'imageScanning' ||
-      (step.$type === 'repeat' &&
-        (step.input?.template?.$type === 'imageScanning' ||
-          step.output?.steps?.[0]?.$type === 'imageScanning'))
+    (step) => step.$type === 'imageScanning' || isFrameRepeatOf(step, 'imageScanning')
   );
 }
 
@@ -143,14 +140,8 @@ export function parseImageScanningSteps(workflowSteps: unknown[], workflowId: st
   const single = steps.find((step) => step.$type === 'imageScanning')?.output;
   if (single) return { ...readScan(single as ScanningOutput, workflowId), perceptualHash };
 
-  const frames = (
-    steps.find(
-      (step) =>
-        step.$type === 'repeat' &&
-        (step.output as { steps?: RawStep[] } | undefined)?.steps?.[0]?.$type === 'imageScanning'
-    )?.output as { steps: RawStep[] } | undefined
-  )?.steps;
-  if (!frames?.length || !frames.every((frame) => frame.output))
+  const frames = framesOfType(steps, 'imageScanning') as RawStep[];
+  if (!frames.length || !frames.every((frame) => frame.output))
     throw new Error(`Incomplete workflow: ${workflowId}. Missing imageScanning output`);
 
   return {
@@ -196,7 +187,8 @@ async function failScan(
   }
 ) {
   const { articleImageScanning, logType, message, stack, ...error } = input;
-  const { retryCount, mediaType, userId, failureClass } = await markImageScanError(error);
+  const { retryCount, mediaType, userId, ingestion, blockedFor, failureClass } =
+    await markImageScanError(error);
   logToAxiom(
     {
       name: IMAGE_SCANNING_LOG.name,
@@ -214,7 +206,8 @@ async function failScan(
   await sendIngestionSignal({
     imageId: error.imageId,
     userId,
-    ingestion: ImageIngestionStatus.Error,
+    ingestion: ingestion ?? ImageIngestionStatus.Error,
+    blockedFor,
     log: IMAGE_SCANNING_LOG,
   });
   if (articleImageScanning) await fanOutArticleImageUpdates(error.imageId);
@@ -340,6 +333,9 @@ export async function processImageScanningWorkflow({
     );
     // Backstop: the in-pipeline showcase bust may not have run if an earlier step threw.
     if (image.postId) await bustPostCachesLazy(image.postId);
+    // Likewise the home-block refresh, which never throws.
+    if (outcome.ingestion === ImageIngestionStatus.Blocked)
+      await evictHomeBlocksForImages({ imageIds: [image.id] });
   }
 
   // A label for moderators to verify, recorded after the verdict so it cannot change it.
@@ -361,15 +357,4 @@ export async function processImageScanningWorkflow({
     nsfwLevel: outcome.nsfwLevel,
     log: IMAGE_SCANNING_LOG,
   });
-
-  // The image scan never sees the prompt. Not awaited: the scan waits on the orchestrator, and the
-  // orchestrator re-sends a webhook that is slow to answer.
-  const { prompt, negativePrompt } = (image.meta ?? {}) as {
-    prompt?: string;
-    negativePrompt?: string;
-  };
-  if (prompt?.trim() && orchestratorNsfwLevelMap[scan.nsfwLevel] >= orchestratorNsfwLevelMap.r)
-    void labelUploadPrompt({ imageId, userId: image.userId, prompt, negativePrompt }).catch(
-      () => null
-    );
 }

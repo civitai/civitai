@@ -173,22 +173,23 @@ export type AppsStoreFeatureFlags =
  * App Blocks — App STORE-VISIBILITY gate
  * (`appListings || appBlocks || appListingsPublicExternal`).
  *
- * 🔒 THE SINGLE SOURCE OF TRUTH for "may this viewer see the /apps store", for
- * eight surfaces: the `/apps` SSR resolver (`resolveAppsPageAccess`), the `/apps`
- * page body, the store-preview route, the marketplace grid query, the
- * related-listings rail, the `/apps/*` sub-nav — all six under `components/Apps`
- * / `pages/apps` — the user-menu "Apps" → `/apps` entry
- * (`components/AppLayout/AppHeader/appsNavVisibility.ts`, since #3907), and the
- * top-nav pill (`components/HomeContentToggle/nav-registry.ts`). All eight route
+ * 🔒 THE SINGLE SOURCE OF TRUTH for "may this viewer see the /apps store": the
+ * `/apps` SSR resolver (`resolveAppsPageAccess`), the `/apps` page body, the
+ * store-preview route, the marketplace grid query, the related-listings rail, the
+ * `/apps/*` sub-nav and the other sites listed in the call-site ledger route
  * through THIS predicate.
  *
+ * The header Apps links (user-menu entry and top-nav pill) use it too, but NOT
+ * alone: they go through `components/AppLayout/AppHeader/appsNavVisibility.ts`,
+ * which also requires the `appsNavLink` flag. Widening store access therefore does
+ * NOT widen the header links; they follow `appsNavLink`.
+ *
  * ⚠️ "Every store surface" would still be TOO STRONG, so it is not claimed —
- * only that these eight are pinned. The seventh was converted because it was, until the
- * top-nav pill shipped, the only in-product route to `/apps` — while it read
- * `appBlocks` alone a
- * `{appListings, NOT appBlocks}` or external-only cohort got a store that
- * rendered but could not be found. Converting it widens DISCOVERY only: the
- * block-runtime surfaces listed below keep their own gates.
+ * only that the ledger's sites are pinned. The user-menu entry was converted (#3907)
+ * because, while it read `appBlocks` alone, a `{appListings, NOT appBlocks}` or
+ * external-only cohort got a store that rendered but could not be found.
+ * Converting it widened DISCOVERY only: the block-runtime surfaces listed below
+ * keep their own gates.
  *
  * Do NOT re-inline `features.appListings || features.appBlocks`; the
  * gates drifting apart is exactly what this function exists to prevent, and it
@@ -199,7 +200,7 @@ export type AppsStoreFeatureFlags =
  * sub-navigation at all.
  *
  * ENFORCED, not merely requested: `components/Apps/__tests__/appsStoreAccessCallSites.test.ts`
- * pins the exact ledger of the eight sites and fails if one is added, reverted, or
+ * pins the exact ledger of sites and fails if one is added, reverted, or
  * re-inlines the boolean. Adding a store surface means adding it to that ledger.
  *
  * ## Why an OR, and which flag is which
@@ -308,6 +309,17 @@ export type AppsActivityFeatureFlags =
  */
 export function canAccessAppsActivity(features: AppsActivityFeatureFlags): boolean {
   return !!features?.appBlocks || !!features?.appBlocksPages;
+}
+
+/**
+ * Whether `/apps/run/<slug>` can open for this viewer: `appBlocks && appBlocksPages`. The run
+ * page's `getServerSideProps` 404s without both, and the approved-app notification asks the same
+ * question of the submitter at send time (`canUserOpenAppRunPages`) before it links there.
+ *
+ * Fails CLOSED: absent / null features, or an empty object, → `false`.
+ */
+export function canOpenAppRunPages(features: AppsActivityFeatureFlags): boolean {
+  return !!features?.appBlocks && !!features?.appBlocksPages;
 }
 
 export type AppAssistantFeatureFlags =

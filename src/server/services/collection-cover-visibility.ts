@@ -1,10 +1,21 @@
 import { Prisma } from '@prisma/client';
+import { canSeeSongs, songsHiddenSql } from '~/server/services/song-visibility-sql';
+import type { SessionUser } from '~/types/session';
 import { NsfwLevel } from '~/server/common/enums';
-import { imageNotRestrictedSql, minorMatureImageVisibleSql } from '~/server/common/image-visibility';
+import {
+  imageNotRestrictedSql,
+  minorMatureImageVisibleSql,
+  ownerMediaAllowedSql,
+} from '~/server/common/image-visibility';
 import { dbRead } from '~/server/db/client';
+import {
+  reportListedImageSql,
+  SIGNED_OUT_REPORT_LISTED,
+} from '~/server/services/report-listed-visibility';
 import { heldGalleryImageSql } from '~/server/utils/held-gallery-level.sql';
 import { isRatingWithinCap } from '~/shared/utils/rating-cap';
 import { sfwBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
+import { notServerCopySql } from '~/server/services/creator-service-review-image-sql';
 
 /**
  * Scanned, rated, not awaiting review, not removed or a ToS violation, allowed by its base model:
@@ -64,7 +75,8 @@ export function imageAllowedByItsModelSql(imageId: Prisma.Sql) {
  * review and not removed. A posted image needs its post published, not Private and on no
  * taken-down model, and within the gallery level of a minor or SFW-only model. A postless image
  * needs `postlessAllowed`: `coverUploadSql` for a collection's own cover, `itemUploadSql` for a
- * cover taken from an item. `heldExempt` (over the model `hm`) is who sees past the gallery level.
+ * cover taken from an item, and to be on no service review. `heldExempt` (over the model `hm`)
+ * is who sees past the gallery level.
  */
 export function servableCollectionCoverSql({
   postlessAllowed,
@@ -83,7 +95,7 @@ export function servableCollectionCoverSql({
         AND ${notOnTakenDownModelSql}
         AND ${withinHeldGallerySql(heldExempt)}
       )
-      OR (i."postId" IS NULL AND ${postlessAllowed})
+      OR (i."postId" IS NULL AND ${postlessAllowed} AND ${notServerCopySql})
     )
   )`;
 }
@@ -160,6 +172,7 @@ export function legacyCoverStringAllowedSql(imageLevels: number = sfwBrowsingLev
       WHERE i.id = COALESCE(a."coverId", a."bannerId")
         AND ${servableImageSql}
         AND ${withinItsModelSql}
+        AND ${reportListedImageSql(SIGNED_OUT_REPORT_LISTED)}
         AND (i."nsfwLevel" & ${imageLevels}::int) <> 0
         AND (i."nsfwLevel" & ~${imageLevels}::int) = 0
     )
@@ -176,10 +189,13 @@ export function collectionItemCoversSql({
   itemsPerCollection,
   imageSql,
   srcImageLevels = sfwBrowsingLevelsFlag,
+  songsHidden,
 }: {
   collectionIds: number[];
   itemsPerCollection: number;
   imageSql: Prisma.Sql;
+  /** `songsHiddenSql` for the viewer: an item that is a song yields no cover image. */
+  songsHidden?: Prisma.Sql;
   /**
    * The levels an article's cover image may have for its legacy cover string to go with it. SFW
    * for a reader that shows the string to everyone; a reader that drops the string with an image
@@ -187,6 +203,7 @@ export function collectionItemCoversSql({
    */
   srcImageLevels?: number;
 }) {
+  const songs = songsHidden ? Prisma.sql`AND ${songsHidden}` : Prisma.empty;
   return Prisma.sql`
     WITH target AS MATERIALIZED (
       SELECT *
@@ -212,6 +229,7 @@ export function collectionItemCoversSql({
       WHERE ${servableCollectionCoverSql({
         postlessAllowed: itemUploadSql(Prisma.sql`ti."addedById"`),
       })}
+        ${songs}
     ), postItemImage AS MATERIALIZED (
       SELECT * FROM (
           SELECT
@@ -224,6 +242,7 @@ export function collectionItemCoversSql({
             AND ${servableImageSql}
             AND ${publishedPostSql}
             AND ${withinItsModelSql}
+            ${songs}
       ) t
       WHERE t.rn = 1
     ), modelItemImage AS MATERIALIZED (
@@ -244,6 +263,7 @@ export function collectionItemCoversSql({
               AND mv.status = 'Published'
               AND mv.availability != 'Private'
               AND (mv."publishedAt" IS NULL OR mv."publishedAt" <= now())
+              ${songs}
       ) t
       WHERE t.rn = 1
     ), articleItemImage AS MATERIALIZED (
@@ -256,7 +276,9 @@ export function collectionItemCoversSql({
         WHERE a.id IN (SELECT "articleId" FROM target WHERE "articleId" IS NOT NULL)
           AND ${servableImageSql}
           AND ${withinItsModelSql}
+          AND ${reportListedImageSql(SIGNED_OUT_REPORT_LISTED)}
           AND ${publishedArticleSql}
+          ${songs}
     ), articleItemSrc AS MATERIALIZED (
         -- A legacy cover string carries no rating of its own, and its readers show it to every
         -- viewer: it goes with a servable cover or banner image at a level everyone may see, or,
@@ -274,6 +296,7 @@ export function collectionItemCoversSql({
         WHERE m3.id IN (SELECT "model3dId" FROM target WHERE "model3dId" IS NOT NULL)
           AND ${servableImageSql}
           AND ${publishedModel3dSql}
+          ${songs}
     )
     SELECT
         target."collectionId" id,
@@ -311,17 +334,25 @@ export async function getModelWithheldImageIds(
 
 type CoverViewer = { id?: number; isModerator?: boolean } | undefined | null;
 
+/** No song as a cover unless the viewer may see songs (`canSeeSongs`), or it is their own. */
+const coverSongsSql = (viewer: CoverViewer) =>
+  songsHiddenSql({
+    // The flag reads only the fields this session-shaped viewer carries.
+    music: canSeeSongs((viewer ?? undefined) as SessionUser | undefined),
+    ownerId: viewer?.id,
+  }) ?? Prisma.sql`TRUE`;
+
 type CoverCandidate = { collectionId: number; collectionOwnerId: number; imageId: number };
 
 type CoverDb = Pick<typeof dbRead, '$queryRaw'>;
 
 /**
  * The collection ids whose cover may be shown to `viewer`. Moderators see any cover except a
- * restricted image someone else uploaded; the image's owner sees their own past every rule except
- * the gallery level of a minor or SFW-only model they don't own; everyone else gets
- * `servableCollectionCoverSql`. Decided on the image id the caller read,
- * so a cover changed since then can't be judged on the old one. Pass the client the cover was read
- * from, so the image is judged as of that read.
+ * restricted image someone else uploaded. The image's owner sees their own past the other rules,
+ * with two exceptions: a block that refuses them the media (`ownerMediaAllowed`), and the gallery
+ * level of a minor or SFW-only model they don't own. Everyone else gets `servableCollectionCoverSql`.
+ * Decided on the image id the caller read, so a cover changed since then can't be judged on the
+ * old one. Pass the client the cover was read from, so the image is judged as of that read.
  */
 export async function getServableCoverCollectionIds(
   candidates: CoverCandidate[],
@@ -330,9 +361,9 @@ export async function getServableCoverCollectionIds(
 ): Promise<Set<number>> {
   if (candidates.length === 0) return new Set();
 
-  const ownImage = viewer?.id ? Prisma.sql`i."userId" = ${viewer.id} OR ` : Prisma.empty;
-  // The image's owner sees their own past the rules above, but not past the gallery level of a
-  // model they don't own: that is the model owner's alone.
+  const ownImage = viewer?.id
+    ? Prisma.sql`(i."userId" = ${viewer.id} AND ${ownerMediaAllowedSql('i')}) OR `
+    : Prisma.empty;
   const modelOwnerSql = viewer?.id ? Prisma.sql`hm."userId" = ${viewer.id}` : Prisma.sql`FALSE`;
   const servable = viewer?.isModerator
     ? Prisma.sql`TRUE`
@@ -342,7 +373,7 @@ export async function getServableCoverCollectionIds(
           collectionOwnerId: Prisma.sql`v."collectionOwnerId"`,
         }),
         heldExempt: modelOwnerSql,
-      })}) AND ${withinHeldGallerySql(modelOwnerSql)}`;
+      })}) AND ${withinHeldGallerySql(modelOwnerSql)} AND ${coverSongsSql(viewer)}`;
   const rows = await db.$queryRaw<{ collectionId: number }[]>`
     SELECT v."collectionId"
     FROM unnest(

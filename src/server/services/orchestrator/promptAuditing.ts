@@ -1,4 +1,6 @@
 import { randomUUID } from 'crypto';
+import { getProfanityFilter } from '~/libs/profanity-simple';
+import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { constants } from '~/server/common/constants';
 import { env } from '~/env/server';
 import { BlocklistType } from '~/server/common/enums';
@@ -129,8 +131,14 @@ async function reauditSeededRow(row: {
       stripBenignPhrases(normalizeText(row.prompt), BlocklistType.PromptBenignPhrase),
       stripBenignPhrases(normalizeText(negativePrompt), BlocklistType.NegativeBenignPhrase),
     ]);
-    // Profanity on, so a soft block recorded on the green domain re-audits as one.
-    const { success, triggers } = auditPromptEnriched(prompt ?? row.prompt, negative, true);
+    // Profanity on, so a soft block recorded on the green domain re-audits as one. The shipped
+    // list, whatever the gate uses now: these rows were recorded against it, and a soft block that
+    // re-audits clean becomes a hard one below.
+    const { success, triggers } = auditPromptEnriched(
+      prompt ?? row.prompt,
+      negative,
+      getProfanityFilter()
+    );
     if (success || triggers.length === 0) return { hardBlock: !overLengthShape };
     if (isSoftBlock(triggers)) return { hardBlock: false };
     return { hardBlock: true, evidence: triggers[0] };
@@ -319,6 +327,11 @@ export interface AuditPromptOptions {
   moderationSource?: ExternalModerationSource;
   /** An App Block submit: recorded on a stored block's origin so moderators see it came from an app. */
   appOrigin?: AppPromptOrigin;
+  /**
+   * A verdict the caller already has on this exact prompt, so its check and this audit cannot
+   * disagree. Used only when `prompt` and `isGreen` match and there is no negative prompt.
+   */
+  classified?: { prompt: string; isGreen: boolean; verdict: PromptClassification };
 }
 
 /** The `cause` of `auditPromptServer`'s refusal. */
@@ -426,7 +439,13 @@ export async function classifyPromptServer(
   // 🔴 The green blocklist (`blocked-words.json`) is the ONLY list in this audit that
   // varies by domain, and it is not profanity in the ordinary sense — "breasts" blocks
   // on .com and passes on .red. Everything else below runs identically everywhere.
-  const checkProfanity = isGreen;
+  //
+  // With `profanity-managed-list` on, the gate stops running the profanity list and the
+  // orchestrator's rating decides. Off, the gate checks the shipped list; the flag is the rollback.
+  const profanity =
+    isGreen && !(await isFlipt(FLIPT_FEATURE_FLAGS.PROFANITY_MANAGED_LIST))
+      ? getProfanityFilter()
+      : undefined;
 
   // Moderator-managed benign phrases (proper nouns / technical terms that
   // coincidentally contain a detection token) are blanked before auditing, so the
@@ -448,7 +467,7 @@ export async function classifyPromptServer(
     triggers,
     success,
     blockedFor: regexBlockedFor,
-  } = auditPromptEnriched(auditedPrompt ?? prompt, auditedNegativePrompt, checkProfanity);
+  } = auditPromptEnriched(auditedPrompt ?? prompt, auditedNegativePrompt, profanity);
 
   let softRegexTriggers: PromptTrigger[] | null = null;
 
@@ -573,6 +592,7 @@ export async function auditPromptServer(options: AuditPromptOptions): Promise<vo
     acknowledgedSoftBlock,
     moderationSource,
     appOrigin,
+    classified,
   } = options;
 
   // Skip auditing only when there is nothing to audit — the prompt AND the negative prompt both
@@ -590,12 +610,13 @@ export async function auditPromptServer(options: AuditPromptOptions): Promise<vo
   // never submitted — but as a retry-able 503, and never counts toward the user's blocks.
   let verdict: PromptClassification;
   try {
-    verdict = await classifyPromptServer({
-      prompt,
-      negativePrompt,
-      isGreen,
-      moderationSource,
-    });
+    verdict =
+      classified &&
+      classified.prompt === prompt &&
+      classified.isGreen === isGreen &&
+      !negativePrompt
+        ? classified.verdict
+        : await classifyPromptServer({ prompt, negativePrompt, isGreen, moderationSource });
   } catch (e) {
     logToAxiom({
       name: 'prompt-check-unavailable',

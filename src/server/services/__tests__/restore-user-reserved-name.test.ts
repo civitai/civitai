@@ -1,3 +1,7 @@
+import {
+  NOT_RESERVED_LOOKALIKES,
+  RESERVED_LOOKALIKES,
+} from '@civitai/shared/username-lookalike.fixtures';
 import { Prisma } from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -18,6 +22,8 @@ vi.mock('~/server/services/user-restriction.service', async (importOriginal) => 
 vi.mock('~/server/services/account-deletion-images', async (importOriginal) => ({
   ...(await importOriginal<typeof AccountDeletionImages>()),
   disarmAccountDeletionImagePurge: vi.fn(() => 'disarm-statement'),
+  lockAccountDeletionPendingDeletes: vi.fn(() => 'lock-statement'),
+  releaseAccountDeletionPendingDeletes: vi.fn(() => 'release-statement'),
   recordPendingImageRestore: vi.fn(async () => true),
   countPendingAccountDeletionImageRestores: vi.fn(async () => 0),
 }));
@@ -37,12 +43,7 @@ vi.mock('~/server/events/points/sync', async (importOriginal) => ({
 import { restoreUser } from '~/server/services/user.service';
 
 const USER_ID = 7;
-const LOOKALIKES = [
-  'Civ1taiModeration',
-  'Civitai_Moderation',
-  'CivitaiModerat\u0456on',
-  'Civitai\u200bModeration',
-];
+const LOOKALIKES = RESERVED_LOOKALIKES;
 
 const restore = (username: string) =>
   restoreUser({ id: USER_ID, username, email: 'back@x.com', restoreModels: false });
@@ -72,6 +73,13 @@ describe('restoreUser and the reserved username', () => {
     await expect(restore(username)).rejects.toThrow(/reserved/);
     expect(dbMock.dbWrite.$transaction).not.toHaveBeenCalled();
   });
+
+  it.each(NOT_RESERVED_LOOKALIKES)(
+    'restores another account as %j, which holds only part of the reserved name',
+    async (username) => {
+      await expect(restore(username)).resolves.toEqual(expect.objectContaining({ id: USER_ID }));
+    }
+  );
 
   it('refuses restoring the shared account under a lookalike of its name', async () => {
     setEnv({ CIVITAI_MODERATION_USER_ID: USER_ID });
@@ -136,7 +144,7 @@ describe('restoreUser and a banned account', () => {
     // The guarded write and the purge disarm commit or roll back together, the write first so it
     // takes the row lock before anything else is written.
     const batch = dbMock.dbWrite.$transaction.mock.calls[0][0] as unknown[];
-    expect(batch).toHaveLength(2);
+    expect(batch).toHaveLength(4);
     expect(batch[0]).toBe(write.mock.results[0].value);
   });
 
@@ -154,20 +162,21 @@ describe('restoreUser and a banned account', () => {
       restoreUser({ id: USER_ID, username: 'back', email: 'back@x.com', restoreModels: true })
     ).rejects.toThrow(/banned, restored or deleted again meanwhile/);
     expect(dbMock.dbWrite.user.update).toHaveBeenCalledWith(guardedWrite);
-    // One batch: the guarded write, the purge disarm, the reclaim and its ownership record.
+    // One batch: the guarded write, the purge disarm, the drain's lock and release, the reclaim and
+    // its ownership record.
     expect(dbMock.dbWrite.$transaction).toHaveBeenCalledTimes(1);
-    expect(dbMock.dbWrite.$transaction.mock.calls[0][0]).toHaveLength(4);
+    expect(dbMock.dbWrite.$transaction.mock.calls[0][0]).toHaveLength(6);
   });
 
   it('reports how many models the reclaim moved, and none when there was nothing to reclaim', async () => {
     deleted(null);
     dbMock.dbWrite.$queryRaw.mockResolvedValueOnce([{ id: 501 }, { id: 502 }, { id: 503 }]);
-    dbMock.dbWrite.$transaction.mockResolvedValueOnce([{ id: USER_ID }, 0, { count: 2 }, 2]);
+    dbMock.dbWrite.$transaction.mockResolvedValueOnce([{ id: USER_ID }, 0, 0, [], { count: 2 }, 2]);
     await expect(
       restoreUser({ id: USER_ID, username: 'back', email: 'back@x.com', restoreModels: true })
     ).resolves.toMatchObject({ modelsRestored: 2, modelIds: [501, 502, 503] });
 
-    dbMock.dbWrite.$transaction.mockResolvedValueOnce([{ id: USER_ID }, 0]);
+    dbMock.dbWrite.$transaction.mockResolvedValueOnce([{ id: USER_ID }, 0, 0, []]);
     await expect(restore('back')).resolves.toMatchObject({ modelsRestored: 0, modelIds: [] });
   });
 

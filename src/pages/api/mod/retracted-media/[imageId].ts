@@ -1,5 +1,4 @@
 import type { NextApiRequest, NextApiResponse } from 'next';
-import * as z from 'zod';
 import { prefixCacheKey } from '@civitai/redis';
 import { isProbeableMediaKey } from '@civitai/shared/media-key';
 import {
@@ -7,18 +6,19 @@ import {
   RETRACTED_MEDIA_RATE_LIMIT,
   RETRACTED_MEDIA_STREAM_MS,
   RETRACTED_SERVED_ACTIVITY,
+  retractedMediaRateKey,
 } from '@civitai/shared/retracted-media';
+import { SERVED_ACTIVITY } from '@civitai/shared/held-media';
 import { getFeatureFlagsAsync } from '~/server/services/feature-flags.service';
 import { trackModActivity } from '~/server/services/moderator.service';
-import { getRetractedMedia, NEEDS_CSAM_QUEUE } from '~/server/services/retracted-media.service';
+import { getRetractedMedia } from '~/server/services/retracted-media.service';
+import { storedMediaQuerySchema } from '~/server/schema/stored-media.schema';
 import { ModEndpoint } from '~/server/utils/endpoint-helpers';
 import { checkFixedWindow } from '~/server/utils/public-api-rate-limit';
 import { streamStoredMedia } from '~/server/utils/stream-stored-media';
 import type { SessionUser } from '~/types/session';
 
 export const config = { api: { responseLimit: false } };
-
-const query = z.object({ imageId: z.coerce.number().int().positive().max(2_147_483_647) });
 
 /**
  * A blocked image or video for a moderator, from storage rather than the public CDN, which stops
@@ -30,12 +30,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse, user: SessionU
   const flags = await getFeatureFlagsAsync({ user, req });
   if (!flags.modRetractedMedia) return void res.status(403).json({ error: 'Forbidden' });
 
-  const parsed = query.safeParse(req.query);
+  const parsed = storedMediaQuerySchema.safeParse(req.query);
   if (!parsed.success) return void res.status(400).json({ error: 'Bad image id' });
   const { imageId } = parsed.data;
 
   const limit = await checkFixedWindow(
-    prefixCacheKey(`retracted-media:rate-limit:${user.id}`),
+    prefixCacheKey(retractedMediaRateKey(user.id)),
     RETRACTED_MEDIA_RATE_LIMIT,
     60,
     { failOpen: false }
@@ -45,9 +45,13 @@ async function handler(req: NextApiRequest, res: NextApiResponse, user: SessionU
     return void res.status(429).json({ error: 'Too many requests' });
   }
 
-  const media = await getRetractedMedia(imageId, { csamReview: !!flags.csamReports });
-  if (media === NEEDS_CSAM_QUEUE)
-    return void res.status(403).json({ error: 'Needs CSAM-queue access' });
+  // A read that fails or runs past its timeout refuses, with nothing served.
+  const media = await getRetractedMedia(imageId, {
+    csamReview: !!flags.csamReports,
+    cdnLeg: !!flags.modRetractedMediaCdnLeg,
+  }).catch(() => 'failed' as const);
+  if (media === 'failed')
+    return void res.status(503).json({ error: 'Could not check this image; retry' });
   if (!media) return void res.status(404).json({ error: 'Not available here' });
   if (!isProbeableMediaKey(media.url))
     return void res.status(422).json({ error: 'This file is not in a servable place' });
@@ -63,7 +67,7 @@ async function handler(req: NextApiRequest, res: NextApiResponse, user: SessionU
       trackModActivity(user.id, {
         entityType: 'image',
         entityId: imageId,
-        activity: RETRACTED_SERVED_ACTIVITY,
+        activity: media.held ? SERVED_ACTIVITY : RETRACTED_SERVED_ACTIVITY,
       }),
     auditEveryRange: true,
     maxBytes: RETRACTED_MEDIA_MAX_BYTES,

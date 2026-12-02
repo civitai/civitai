@@ -1,5 +1,11 @@
+import { createOrchestratorClient } from '~/server/services/orchestrator/client';
+import { getSystemOrchestratorToken } from '~/server/services/orchestrator/system-token';
 import { Upload } from '@aws-sdk/lib-storage';
-import { orchestratorNsfwLevelMap } from '~/shared/constants/browsingLevel.constants';
+import {
+  parseBlobVerdictHeaders,
+  type BlobVerdictHeaders,
+} from '~/shared/orchestrator/blob-verdict-headers';
+import { datasetRating, type RatedEntry } from '~/server/services/training-data-rating';
 import type { Prisma } from '@prisma/client';
 import type { Workflow } from '@civitai/orchestration-client';
 import { TRPCError } from '@trpc/server';
@@ -11,7 +17,6 @@ import { dbWrite } from '~/server/db/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { getOrchestratorToken } from '~/server/orchestrator/get-orchestrator-token';
 import { deleteFilesForModelVersionCache } from '~/server/services/model-file.service';
-import { createOrchestratorClient } from '~/server/services/orchestrator/client';
 import { getWorkflow } from '~/server/services/orchestrator/workflows';
 import {
   createBoundedArchive,
@@ -20,7 +25,10 @@ import {
   MEDIA_ARCHIVE_COMPRESSION_LEVEL,
 } from '~/server/utils/archive-helpers';
 import { isTrainingModerationApproved } from '~/server/services/orchestrator/training/publish-from-workflow';
-import { studioDatasetVisibility } from '~/server/services/training-data-restricted.service';
+import {
+  isStudioDatasetPlaceholder,
+  studioDatasetVisibility,
+} from '~/server/services/training-data-restricted.service';
 import { submitTrainingDataScanSafe } from '~/server/services/training-data-scan.service';
 import { ScanResultCode } from '~/shared/utils/prisma/enums';
 import { bytesToKB } from '~/utils/number-helpers';
@@ -28,6 +36,7 @@ import { getGetUrlByKey, getUploadBucket, getUploadS3Client } from '~/utils/s3-u
 import { registerFileLocation } from '~/utils/storage-resolver';
 import { buildUploadKey } from '~/utils/upload-key';
 import { backoffDelay } from '~/utils/backoff';
+import { studioRunOfVersion } from '~/server/services/orchestrator/training/studio-run-link';
 
 /**
  * A Training Studio run trains on orchestrator blobs, never a zip, so publishing it creates a
@@ -51,6 +60,8 @@ export type StudioDatasetArchive =
       status: 'archived';
       items: number;
       skipped: number;
+      /** Of `skipped`, the items the orchestrator withholds: left out of the zip, never rated. */
+      blocked?: number;
       /** Every item of an approved run is in the zip, each rated: the only zip that can be
        *  shared. */
       complete?: boolean;
@@ -68,9 +79,11 @@ type FileMetadata = Record<string, unknown> & {
 
 /**
  * Placeholders still waiting for their dataset, newest first: the newest workflows are the ones
- * whose blobs are surest to still exist. All but the last condition are the partial index
+ * whose blobs are surest to still exist. The first four conditions are the partial index
  * `ModelFile_studio_dataset_pending_idx` verbatim, so the query stays an index read once the
- * backlog is empty; the last skips rows backing off after a failed service-token read.
+ * backlog is empty. The url condition filters on top of it: a row holds the run's epoch as its url
+ * only while it is the placeholder (`isStudioDatasetPlaceholder`). The last condition skips rows
+ * backing off after a failed service-token read.
  */
 export async function getPendingStudioDatasetFileIds(limit: number): Promise<number[]> {
   const rows = await dbWrite.$queryRaw<{ id: number }[]>`
@@ -79,6 +92,7 @@ export async function getPendingStudioDatasetFileIds(limit: number): Promise<num
       AND "sizeKB" = 0
       AND metadata ? 'selectedEpochUrl'
       AND NOT metadata ? 'datasetArchive'
+      AND url = metadata->>'selectedEpochUrl'
       AND (
         NOT metadata ? 'datasetArchiveRetryAfter'
         OR (metadata->>'datasetArchiveRetryAfter')::timestamptz < now()
@@ -134,12 +148,37 @@ const EXT_BY_MIME: Record<string, string> = {
   'audio/ogg': 'ogg',
 };
 
+const MEDIA_EXTENSIONS = new Set([...Object.values(EXT_BY_MIME), 'jpeg']);
+
+/**
+ * A blob's name in the zip: by its media type, else by a media extension on its key, else `bin`.
+ * Never `txt`: a blob named like a caption would be read back as one and never rated.
+ */
 function extensionFor(key: string, contentType: string | null): string {
-  const fromKey = key.includes('.') ? key.split('.').pop() : undefined;
-  if (fromKey && /^[a-z0-9]{1,5}$/i.test(fromKey)) return fromKey.toLowerCase();
   const mime = contentType?.split(';')[0].trim().toLowerCase();
-  return (mime && EXT_BY_MIME[mime]) || 'bin';
+  if (mime && EXT_BY_MIME[mime]) return EXT_BY_MIME[mime];
+  const fromKey = key.includes('.') ? key.split('.').pop()?.toLowerCase() : undefined;
+  return fromKey && MEDIA_EXTENSIONS.has(fromKey) ? fromKey : 'bin';
 }
+
+const BLOCKED_BLOB_PATH = '/v2/consumer/blobs/blocked/';
+const blockedReasonOf = (verdict: BlobVerdictHeaders) =>
+  verdict.status === 'rated' ? verdict.blockedReason : null;
+
+/** Whether `url` is the orchestrator's own blocked placeholder route. */
+const blockedPlaceholder = (url: string, baseUrl: string) => {
+  try {
+    const target = new URL(url);
+    return (
+      target.origin === new URL(baseUrl).origin && target.pathname.startsWith(BLOCKED_BLOB_PATH)
+    );
+  } catch {
+    return false;
+  }
+};
+
+/** The orchestrator refused the credential: the run fails and retries rather than skipping the item. */
+class BlobCredentialRefusedError extends Error {}
 
 async function fetchBlob({
   baseUrl,
@@ -156,6 +195,8 @@ async function fetchBlob({
   key: string;
   contentType: string | null;
   nsfwLevel: string | null;
+  /** Set when the orchestrator withholds the blob: by header, or by resolving to its placeholder. */
+  blockedReason: string | null;
 } | null> {
   const key = blobKeyFromAir(air);
   try {
@@ -168,14 +209,20 @@ async function fetchBlob({
         signal: AbortSignal.timeout(BLOB_FETCH_TIMEOUT_MS),
       }
     );
+    if (response.status === 401) throw new BlobCredentialRefusedError('blob read refused: 401');
     if (!response.ok) return null;
     return {
       bytes: Buffer.from(await response.arrayBuffer()),
       key,
       contentType: response.headers.get('content-type'),
       nsfwLevel: response.headers.get('x-nsfw-level')?.toLowerCase() ?? null,
+      // fetch followed any redirect, so the placeholder shows as the final url, not a Location.
+      blockedReason:
+        blockedReasonOf(parseBlobVerdictHeaders(response.headers, response.status)) ??
+        (blockedPlaceholder(response.url, baseUrl) ? 'blocked' : null),
     };
-  } catch {
+  } catch (error) {
+    if (error instanceof BlobCredentialRefusedError) throw error;
     return null;
   }
 }
@@ -185,13 +232,14 @@ async function fetchBlob({
 async function uploadDatasetZip({
   items,
   baseUrl,
-  token,
+  getToken,
   workflowId,
   key,
 }: {
   items: DatasetItem[];
   baseUrl: string;
-  token: string;
+  /** Read per blob: the service token can expire partway through a long run. */
+  getToken: () => Promise<string>;
   workflowId: string;
   key: string;
 }) {
@@ -233,16 +281,21 @@ async function uploadDatasetZip({
 
   const pad = Math.max(2, String(items.length).length);
   let included = 0;
+  let blocked = 0;
   let captions = 0;
-  let nsfwLevel = 0;
-  let unrated = 0;
+  const rated: RatedEntry[] = [];
   try {
     for (const [index, item] of items.entries()) {
-      const blob = await fetchBlob({ baseUrl, token, air: item.air, workflowId });
+      const blob = await fetchBlob({ baseUrl, token: await getToken(), air: item.air, workflowId });
       if (!blob) continue;
-      const level = blob.nsfwLevel ? orchestratorNsfwLevelMap[blob.nsfwLevel] : undefined;
-      if (level) nsfwLevel |= level;
-      else unrated += 1;
+      // A blocked blob is left out, with its caption: what came back is the placeholder. It counts
+      // as unrated, so the zip is never fully rated.
+      if (blob.blockedReason) {
+        rated.push({ mediaType: 'image', nsfwLevel: null });
+        blocked += 1;
+        continue;
+      }
+      rated.push({ mediaType: 'image', nsfwLevel: blob.nsfwLevel });
       const base = String(index + 1).padStart(pad, '0');
       await bounded.append(blob.bytes, {
         name: `${base}.${extensionFor(blob.key, blob.contentType)}`,
@@ -261,7 +314,8 @@ async function uploadDatasetZip({
     await upload.abort().catch(() => undefined);
     body.destroy();
     await uploaded;
-    throw uploadError ?? e;
+    // The abort above sets uploadError, which would hide the refused credential behind it.
+    throw e instanceof BlobCredentialRefusedError ? e : uploadError ?? e;
   }
 
   if (!(await uploaded)) throw uploadError;
@@ -270,9 +324,9 @@ async function uploadDatasetZip({
     url: url.split('?')[0],
     bytes: archive.pointer(),
     included,
+    blocked,
     captions,
-    nsfwLevel: nsfwLevel || undefined,
-    fullyRated: unrated === 0,
+    ...datasetRating(rated),
     skipped: items.length - included,
     backend: useB2 ? ('backblaze' as const) : ('cloudflare' as const),
   };
@@ -293,11 +347,13 @@ export async function archiveStudioDataset(fileId: number): Promise<StudioDatase
     where: { id: fileId },
     select: {
       id: true,
+      url: true,
       sizeKB: true,
       metadata: true,
       modelVersionId: true,
       modelVersion: {
         select: {
+          meta: true,
           model: {
             select: {
               id: true,
@@ -313,7 +369,8 @@ export async function archiveStudioDataset(fileId: number): Promise<StudioDatase
   const metadata = (file?.metadata ?? {}) as FileMetadata;
   // Claimed by nobody else in the meantime: the job's lock keeps runs from overlapping, and a row
   // the owner replaced with a real file is no longer a placeholder.
-  if (!file || file.sizeKB !== 0 || metadata.datasetArchive) return { fileId, outcome: 'skipped' };
+  if (!file || !isStudioDatasetPlaceholder(file) || metadata.datasetArchive)
+    return { fileId, outcome: 'skipped' };
 
   const { model } = file.modelVersion;
   const markUnavailable = async (reason: string): Promise<StudioDatasetArchiveResult> => {
@@ -324,15 +381,14 @@ export async function archiveStudioDataset(fileId: number): Promise<StudioDatase
     return { fileId, outcome: 'unavailable', reason };
   };
 
-  const workflowId = (model.meta as { trainingStudioWorkflowId?: string } | null)
-    ?.trainingStudioWorkflowId;
+  const workflowId = studioRunOfVersion(file.modelVersion.meta, model.meta);
   if (!workflowId) return markUnavailable('not a Training Studio model');
 
   // A banned or deleted owner cannot be minted a token, so their run is read with the service token.
   const ownerClosed = !!(model.user.bannedAt || model.user.deletedAt);
   try {
     const token = ownerClosed
-      ? serviceToken()
+      ? await getSystemOrchestratorToken()
       : await getOrchestratorToken(model.userId, undefined, { allowRestricted: true });
     let workflow: Workflow;
     try {
@@ -358,12 +414,14 @@ export async function archiveStudioDataset(fileId: number): Promise<StudioDatase
       `${file.modelVersionId}_training_data.zip`
     );
     const { items, total } = dataset;
-    const stored = await uploadDatasetZip({ items, baseUrl, token, workflowId, key });
+    const getToken = ownerClosed ? getSystemOrchestratorToken : async () => token;
+    const stored = await uploadDatasetZip({ items, baseUrl, getToken, workflowId, key });
     const sizeKB = bytesToKB(stored.bytes);
     const archived: StudioDatasetArchive = {
       status: 'archived',
       items: stored.included,
       skipped: stored.skipped,
+      ...(stored.blocked > 0 && { blocked: stored.blocked }),
       complete:
         stored.skipped === 0 &&
         stored.included === total &&
@@ -377,7 +435,9 @@ export async function archiveStudioDataset(fileId: number): Promise<StudioDatase
       // the row still being the placeholder, so a file the owner swapped in meanwhile is not
       // overwritten; the zip it built is orphaned.
       const [row] = await tx.$queryRaw<{ metadata: FileMetadata | null }[]>`
-        SELECT metadata FROM "ModelFile" WHERE id = ${file.id} AND "sizeKB" = 0 FOR UPDATE`;
+        SELECT metadata FROM "ModelFile"
+        WHERE id = ${file.id} AND "sizeKB" = 0 AND url = metadata->>'selectedEpochUrl'
+        FOR UPDATE`;
       if (!row) return false;
       const current = row.metadata ?? {};
       await tx.modelFile.update({
@@ -473,12 +533,6 @@ const SERVICE_RETRY_MAX_MS = 24 * 60 * 60 * 1000;
 /** 1h, 2h, 4h ... capped at a day: still retried, without crowding newer rows out of a run. */
 export function serviceRetryDelayMs(attempts: number) {
   return backoffDelay(attempts - 1, { baseMs: SERVICE_RETRY_BASE_MS, maxMs: SERVICE_RETRY_MAX_MS });
-}
-
-function serviceToken() {
-  if (!env.ORCHESTRATOR_ACCESS_TOKEN)
-    throw new Error('no orchestrator service token is configured');
-  return env.ORCHESTRATOR_ACCESS_TOKEN;
 }
 
 async function writeMetadata(fileId: number, metadata: FileMetadata) {

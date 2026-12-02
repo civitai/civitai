@@ -82,9 +82,83 @@ describe('orderFeed', () => {
     expect(served).toHaveLength(4);
   });
 
-  it('keeps priority classes in order within a bucket', () => {
-    const window = [candidate(1, { priority: 1 }), candidate(2, { priority: 3 })];
-    expect(order(window, { limit: 2 })).toEqual([1, 2]);
+  it('draws priority 1 below FEED.priorityOneShare, another priority above it', () => {
+    // Priority 1 is the newest, so neither the starvation path nor age order can put it first; 0.5 skips starvation.
+    const window = [
+      candidate(1, { priority: 3, createdAt: 1 }),
+      candidate(2, { priority: 1, createdAt: 9 }),
+    ];
+    expect(order(window, { random: () => 0.5, limit: 2 })).toEqual([2, 1]);
+    expect(order(window, { random: never, limit: 2 })).toEqual([1, 2]);
+  });
+
+  it('gives priority 1 about FEED.priorityOneShare of the picks while every priority has supply', () => {
+    const buckets = [
+      ['PG', 1],
+      ['PG-13', 1],
+      ['R', 2],
+      ['X', 2],
+      ['XXX', 2],
+    ] as const;
+    const window = buckets.flatMap(([bucket, priority], b) =>
+      [...Array(400).keys()].map((i) =>
+        candidate(b * 1000 + i + 1, { bucket, priority, createdAt: i })
+      )
+    );
+    const priorityOf = (id: number) => window.find((c) => c.id === id)?.priority;
+    expect(FEED.priorityOneShare).toBe(0.7);
+    for (const seed of [1, 7, 42]) {
+      const served = order(window, { random: seeded(seed), limit: 500 });
+      const share = served.filter((id) => priorityOf(id) === 1).length / served.length;
+      expect(share).toBeGreaterThan(0.65);
+      expect(share).toBeLessThan(0.75);
+    }
+  });
+
+  it('serves the other priorities once priority 1 runs out', () => {
+    // Priority 1 is the newest and drawn first (0.5); the priority-2 items follow only after it.
+    const window = [
+      ...[1, 2, 3].map((id) => candidate(id, { createdAt: id })),
+      candidate(4, { priority: 1, createdAt: 9 }),
+    ];
+    const served = order(window, { random: () => 0.5, limit: 4 });
+    expect(served[0]).toBe(4);
+    expect(served.slice(1).sort((a, b) => a - b)).toEqual([1, 2, 3]);
+  });
+
+  it('serves priority 0 (and escalated items) on every pick until none is left, then draws as before', () => {
+    // Priority 0 sits in the R bucket beside older priority-2 items; the other buckets hold priorities 1 and 2 and an
+    // escalated item. Seeded draws reach the starvation path and every bucket draw.
+    const window = [
+      ...[1, 2, 3].map((id) => candidate(id, { priority: 2, createdAt: id })),
+      ...[4, 5, 6].map((id) => candidate(id, { priority: 0, createdAt: 50 + id })),
+      ...[7, 8].map((id) => candidate(id, { priority: 1, bucket: 'PG', createdAt: id })),
+      ...[9, 10].map((id) => candidate(id, { priority: 2, bucket: 'X', createdAt: id })),
+      candidate(11, { tier: 0, priority: 3, bucket: 'XXX', createdAt: 99 }),
+    ];
+    const byId = new Map(window.map((c) => [c.id, c]));
+    for (const seed of [1, 7, 42, 99]) {
+      const served = order(window, { random: seeded(seed), limit: window.length });
+      expect(served).toHaveLength(window.length);
+      const lastZero = Math.max(...[4, 5, 6].map((id) => served.indexOf(id)));
+      const ahead = served.slice(0, lastZero + 1).map((id) => byId.get(id));
+      expect(ahead.every((c) => c?.priority === 0 || c?.tier === 0)).toBe(true);
+    }
+    // The starvation draw (0) would take the R bucket's oldest item, a priority-2 one; priority 0 still goes first.
+    expect(order(window, { random: always, limit: 4 }).sort((a, b) => a - b)).toEqual([
+      4, 5, 6, 11,
+    ]);
+  });
+
+  it('draws priority 1 and the others as before once priority 0 is used up', () => {
+    // Priority 0 is the newest and goes first; then 0.5 takes priority 1 and 0.99 another priority, as without priority 0.
+    const window = [
+      candidate(1, { priority: 3, createdAt: 1 }),
+      candidate(2, { priority: 1, createdAt: 5, bucket: 'PG' }),
+      candidate(3, { priority: 0, createdAt: 9 }),
+    ];
+    expect(order(window, { random: () => 0.5, limit: 3 })).toEqual([3, 2, 1]);
+    expect(order(window, { random: never, limit: 3 })).toEqual([3, 1, 2]);
   });
 
   it('serves the escalated tier ahead of normal priority', () => {
@@ -101,26 +175,22 @@ describe('orderFeed', () => {
     expect([1, 2, 3, 4, 5, 6].map(firstFor)).toEqual(firsts);
   });
 
-  it('takes the oldest of the chosen bucket when the starvation draw lands, even against priority', () => {
+  it('takes the oldest of the chosen bucket when the starvation draw lands, even against the escalated tier', () => {
     const window = [
-      candidate(1, { createdAt: 50, priority: 1 }),
-      candidate(2, { createdAt: 10, priority: 3 }),
+      candidate(1, { createdAt: 50, tier: 0 }),
+      candidate(2, { createdAt: 10 }),
       candidate(3, { createdAt: 1, bucket: 'X' }),
     ];
     expect(order(window, { recent: ['X'], random: always, limit: 1 })).toEqual([2]);
     expect(order(window, { recent: ['X'], random: never, limit: 1 })).toEqual([1]);
   });
 
-  it('picks buckets with equal probability, whatever their size or priority', () => {
-    // PG holds most of the supply and the urgent class, as owner ratings do; the small buckets must still get their share.
+  it('picks buckets within a priority with equal probability, whatever their size', () => {
+    // PG holds most of the supply; the small buckets must still get their share.
     const sizes = { PG: 30, X: 3, XXX: 3 } as const;
     const window = Object.entries(sizes).flatMap(([bucket, size], b) =>
       [...Array(size).keys()].map((i) =>
-        candidate(b * 100 + i + 1, {
-          bucket: bucket as keyof typeof sizes,
-          priority: bucket === 'PG' ? 1 : 2,
-          createdAt: i,
-        })
+        candidate(b * 100 + i + 1, { bucket: bucket as keyof typeof sizes, createdAt: i })
       )
     );
     const bucketOf = (id: number) => window.find((c) => c.id === id)?.bucket;

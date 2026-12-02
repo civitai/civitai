@@ -51,7 +51,7 @@ Why: `src/providers/ThemeProvider.tsx` sets `Popover` `withinPortal: false` app-
 
 ## Data, state and forms
 
-- **State:** Zustand for global state, React Query for server state, React Hook Form (with Zod schemas) for forms. Form entry point: `~/libs/form` (`useForm` + `Form` + `Input*`); generation forms use form-graph.
+- **State:** Zustand for global state, React Query for server state, React Hook Form (with Zod schemas) for forms. Forms: `useForm` (`~/libs/form/hooks/useForm`), `Form` (`~/libs/form/components/Form`) and one module per input (`~/libs/form/inputs/InputText`, …; there is no barrel); generation forms use form-graph.
 - **API calls:** `import { trpc } from '~/utils/trpc'`, then `trpc.user.getProfile.useQuery()`.
 - **Current user:** `import { useCurrentUser } from '~/hooks/useCurrentUser'`.
 - **File uploads:** use the S3 upload hooks and providers.
@@ -65,6 +65,7 @@ Why: `src/providers/ThemeProvider.tsx` sets `Popover` `withinPortal: false` app-
 
 ## Modals
 
-- Open dialogs with `dialogStore.trigger({ component, props })` (`src/components/Dialog/dialogStore.ts`); the dialog component calls `useDialogContext()`. Confirms use `src/components/Dialog/Common/ConfirmDialog`. Don't add new `@mantine/modals` calls (`openConfirmModal`, `modals.open`).
-- URL-routed dialogs: a `<name>.dialog.ts` in `src/components/Dialog/routed-dialog/`, imported by its `registry.ts`.
+- Open a dialog with `openDialog(() => import('…/XModal'), props)` (`src/components/Dialog/openDialog.ts`): pass the import, so the modal loads on first open rather than with the opener (the import-cycle guards still count it as an edge). The dialog component calls `useDialogContext()`. No new file per modal; a shared opener (`Dialog/triggers/`) earns its place only with behaviour (a fixed id, a check) or two or more callers.
+- Confirms: `openConfirm` (`Dialog/Common/ConfirmDialog`). Alerts: `openAlert` (`Dialog/Common/AlertDialog`). A titled modal around arbitrary content: `openContentDialog` (`Dialog/Common/ContentDialog`). `@mantine/modals` is gone; `no-unlisted-dialog-open` fails on an import of it, and on a new direct `dialogStore.trigger` outside `Dialog/`. A dialog's `Modal`/`Drawer` takes `closeOnEscape` from `useDialogContext()` (the spread, or `dialog.closeOnEscape && …`), so Escape closes only the top dialog; the guard checks it. A closed dialog leaves `dialogs` at once but stays mounted in the store's `closing` list until its exit transition ends (`onExitTransitionEnd`, which the spread passes on; a 1s fallback otherwise). Tests that wipe the page with dialogs open call `dialogStore.closeAll()` first, which skips the transition.
+- URL-routed dialogs: the URL rule in a `<name>.dialog.ts` in `src/components/Dialog/routed-dialog/` (it names its modal only through `import type`), listed in `registry.ts`; the component goes in `RoutedDialogProvider`'s map.
 - `DialogProvider` renders the dialog stack; `RoutedDialogProvider` handles URL-based modal state.

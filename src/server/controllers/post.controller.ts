@@ -1,5 +1,8 @@
+import { ownerViewerId } from '~/server/auth/full-user-credential';
 import { getPostTextsForViewer } from '~/server/services/post-text.service';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
 import { assertPostVisibleToViewer } from '~/server/services/post-viewer-visibility.service';
+import { postDetailReader } from '~/server/services/post-detail-visibility';
 import { storylineReaderLevel } from '~/server/utils/storyline-reader-level';
 import { TRPCError } from '@trpc/server';
 import dayjs from '~/shared/utils/dayjs';
@@ -51,12 +54,13 @@ import {
 } from '~/server/services/oauth/enforce-token-scope';
 import { updateVimeoVideo } from '~/server/vimeo/client';
 import { getIsSafeBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
+import { DELETE_PROCESSING_MESSAGE } from '~/shared/constants/delete-after-review.constants';
 import { CollectionMode, CollectionType, EntityType } from '~/shared/utils/prisma/enums';
 import { closeAppealsDeletedByOwner } from '~/server/services/report.service';
 import { isDefined } from '~/utils/type-guards';
 import { dbRead, dbWrite } from '../db/client';
 import { dbReadFallbackCounter } from '~/server/prom/client';
-import { getHeldGalleryLevel, isModelGalleryWithheld } from '~/server/services/model.service';
+import { getGalleryPostIds, getHeldGalleryLevel } from '~/server/services/model.service';
 import { Flags } from '~/shared/utils/flags';
 import type { GetByIdInput } from './../schema/base.schema';
 import type {
@@ -102,14 +106,12 @@ export const getPostsInfiniteHandler = async ({
     const selector = { ...input, postIds: input.ids };
     const views = credentialViews(ctx);
     const moderator = views.asModerator;
-    const ownerId = ctx.user && views.asOwner ? ctx.user.id : undefined;
-    const [heldLevel, withheld] = moderator
-      ? [undefined, false]
-      : await Promise.all([
-          getHeldGalleryLevel(selector),
-          isModelGalleryWithheld(selector, ownerId),
-        ]);
-    if (withheld) return { items: [], nextCursor: undefined };
+    const ownerId = ownerViewerId(ctx.user?.id, views.asOwner);
+    const [heldLevel, gallery] = moderator
+      ? [undefined, { postIds: input.ids }]
+      : await Promise.all([getHeldGalleryLevel(selector), getGalleryPostIds(selector, ownerId)]);
+    if (!gallery) return { items: [], nextCursor: undefined };
+    input = { ...input, ids: gallery.postIds ?? undefined };
     if (heldLevel !== undefined) {
       const browsingLevel = Flags.intersection(input.browsingLevel, heldLevel);
       // An empty intersection is an empty page; passed on, the feed would read 0 as the public level.
@@ -494,6 +496,7 @@ export const updatePostHandler = async ({
               tagId: collectionTagId,
               isModerator: ctx.user.isModerator,
               canAccessUserChallenges: ctx.features.userChallenges,
+              ownerView: credentialViews(ctx).asOwner,
             },
             permissions,
           });
@@ -519,7 +522,10 @@ export const updatePostHandler = async ({
               userId: ctx.user.id,
               tagId: collectionTagId,
               isModerator: ctx.user.isModerator,
+              csamReview: !!ctx.features?.csamReports,
               canAccessUserChallenges: ctx.features.userChallenges,
+              canUseMusic: ctx.features.music,
+              ownerView: credentialViews(ctx).asOwner,
             },
             permissions,
           });
@@ -657,7 +663,8 @@ export const updatePostHandler = async ({
 
 export const getPostHandler = async ({ input, ctx }: { input: GetByIdInput; ctx: Context }) => {
   try {
-    const post = await assertPostVisibleToViewer({ ...input, user: ctx.user });
+    const views = credentialViews(ctx);
+    const post = await assertPostVisibleToViewer({ ...input, user: ctx.user, views });
 
     // "Published with <app>" chip. Resolved HERE rather than inside
     // `getPostDetail` for two reasons: this is the single tRPC read the post
@@ -693,7 +700,8 @@ export const getPostHandler = async ({ input, ctx }: { input: GetByIdInput; ctx:
       ? await getPostTextsForViewer({
           postId: post.id,
           browsingLevel: storylineReaderLevel(ctx, undefined),
-          seesAll: !!ctx.user && (ctx.user.id === post.user.id || !!ctx.user.isModerator),
+          seesAll:
+            !!ctx.user && ((views.asOwner && ctx.user.id === post.user.id) || views.asModerator),
         })
       : [];
 
@@ -732,7 +740,7 @@ export const deletePostHandler = async ({
       actor: ctx.user,
       viewerIsModerator: ctx.user.isModerator,
     });
-    if (result) {
+    if (result && 'id' in result) {
       // The deleter, not the content's owner: a moderator delete must not close the owner's appeal.
       await closeAppealsDeletedByOwner({
         entityType: EntityType.Image,
@@ -747,6 +755,9 @@ export const deletePostHandler = async ({
       });
     }
 
+    // A member's own delete answers the same whether it went or any hold kept it, a review they can
+    // see included: that one lasts until the report is sent, so telling it apart would say when.
+    if (!ctx.user.isModerator) return { deleteNotice: DELETE_PROCESSING_MESSAGE };
     return result;
   } catch (error) {
     if (error instanceof TRPCError) throw error;
@@ -757,12 +768,13 @@ export const deletePostHandler = async ({
 // #region [post images]
 export const updatePostImageHandler = async ({
   input,
+  ctx,
 }: {
   input: UpdatePostImageInput;
   ctx: ProtectedContext;
 }) => {
   try {
-    return await updatePostImage({ ...input });
+    return await updatePostImage({ ...input }, { asModerator: actsAsModerator(ctx) });
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     else throw throwDbError(error);
@@ -813,6 +825,7 @@ export const reorderPostImagesHandler = async ({
       ...input,
       user: ctx.user,
       servableLevels: requestServableLevels(ctx),
+      ownerSeesHeld: isSessionOrFullUserKey(ctx),
     });
   } catch (error) {
     if (error instanceof TRPCError) throw error;
@@ -898,11 +911,14 @@ export const getPostResourcesHandler = async ({
   ctx: Context;
 }) => {
   try {
-    await assertPostVisibleToViewer({ ...input, user: ctx.user });
+    const views = credentialViews(ctx);
+    await assertPostVisibleToViewer({ ...input, user: ctx.user, views });
+    // The same reader the assert used: a narrow-scope key gets no owner or moderator rows.
+    const reader = postDetailReader(ctx.user, views);
     const resources = await getPostResources({
       ...input,
-      userId: ctx.user?.id,
-      isModerator: ctx.user?.isModerator,
+      userId: reader?.id,
+      isModerator: reader?.isModerator,
     });
 
     const rows = resources.filter((x) => x.name !== 'vae');
@@ -939,6 +955,7 @@ export const getPostResourceCoversHandler = async ({
       id: input.id,
       user: ctx.user,
       browsingLevel: viewerBrowsingLevel(ctx, levels.browsingLevel ?? input.browsingLevel),
+      asOwner: credentialViews(ctx).asOwner,
     });
   } catch (error) {
     if (error instanceof TRPCError) throw error;
@@ -957,11 +974,12 @@ export const getPostContestCollectionDetailsHandler = async ({
 }) => {
   try {
     const views = credentialViews(ctx);
-    const viewer = views.asOwner ? ctx.user : undefined;
-    const visible = await assertPostVisibleToViewer({ ...input, user: viewer }).catch((e) => {
-      if (e instanceof TRPCError && e.code === 'NOT_FOUND') return null;
-      throw e;
-    });
+    const visible = await assertPostVisibleToViewer({ ...input, user: ctx.user, views }).catch(
+      (e) => {
+        if (e instanceof TRPCError && e.code === 'NOT_FOUND') return null;
+        throw e;
+      }
+    );
     if (!visible) return { collection: null, permissions: null, items: [] };
 
     return await getPostContestCollectionDetails({

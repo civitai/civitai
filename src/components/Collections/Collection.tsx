@@ -27,7 +27,6 @@ import {
   IconPhoto,
 } from '@tabler/icons-react';
 import { capitalize, truncate } from 'lodash-es';
-import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useRouter } from 'next/router';
 import type { CSSProperties } from 'react';
@@ -68,7 +67,7 @@ import { CollectionCollaboratorsSummary } from '~/components/Collections/Collect
 import { CollectionCategorySelect } from '~/components/Collections/components/CollectionCategorySelect';
 import { CollectionContextMenu } from '~/components/Collections/components/CollectionContextMenu';
 import { CollectionFollowAction } from '~/components/Collections/components/CollectionFollow';
-import { dialogStore } from '~/components/Dialog/dialogStore';
+import { openDialog } from '~/components/Dialog/openDialog';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
 import { SortFilter } from '~/components/Filters';
 import { AdaptiveFiltersDropdown } from '~/components/Filters/AdaptiveFiltersDropdown';
@@ -103,7 +102,7 @@ import {
 } from '~/components/HatTurf/FlagRace/FlagRowProviders';
 import { useHiddenPreferencesData } from '~/hooks/hidden-preferences';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { useIsContestBanned } from '~/hooks/useIsContestBanned';
+import { useIsParticipationBanned } from '~/hooks/useIsParticipationBanned';
 import { constants } from '~/server/common/constants';
 import type { ImageSort } from '~/server/common/enums';
 import { ArticleSort, ModelSort, PostSort } from '~/server/common/enums';
@@ -127,10 +126,6 @@ import { BrowsingSettingsAddonsProvider } from '~/providers/BrowsingSettingsAddo
 import { LegacyActionIcon } from '../LegacyActionIcon/LegacyActionIcon';
 import classes from './Collection.module.scss';
 import { isViewer } from '~/utils/is-viewer';
-
-const AddUserContentModal = dynamic(() =>
-  import('~/components/Collections/AddUserContentModal').then((x) => x.AddUserContentModal)
-);
 
 const ModelCollection = ({
   collection,
@@ -417,6 +412,7 @@ const ImageCollection = ({
                 filters={filters}
                 disableStoreFilters
                 collectionId={collection.id}
+                songListName={collection.name}
                 hideHatTurf={collectionHidesHatTurf(collection)}
               />
             </FlagRowProviders>
@@ -574,7 +570,7 @@ export function Collection({
   const router = useRouter();
   const theme = useMantineTheme();
   const currentUser = useCurrentUser();
-  const isContestBanned = useIsContestBanned();
+  const isParticipationBanned = useIsParticipationBanned();
   const { userBrowsingLevel } = useBrowsingLevelContext();
   const { collection, permissions, collaborators, pendingReviewCount, isLoading } =
     useCollection(collectionId);
@@ -853,16 +849,21 @@ export function Collection({
                         [CollectionType.Image, CollectionType.Post].some(
                           (x) => x === collection.type
                         ) ? (
-                          <HoverCard width={300} disabled={!isContestBanned} withArrow withinPortal>
+                          <HoverCard
+                            width={300}
+                            disabled={!isParticipationBanned}
+                            withArrow
+                            withinPortal
+                          >
                             <HoverCard.Target>
                               {/* Required div to display hovercard even when button is disabled */}
                               <div>
                                 <Button
                                   color="blue"
                                   radius="xl"
-                                  disabled={isContestBanned}
+                                  disabled={isParticipationBanned}
                                   onClick={() => {
-                                    if (isContestBanned) {
+                                    if (isParticipationBanned) {
                                       return;
                                     }
 
@@ -872,12 +873,14 @@ export function Collection({
                                     ) {
                                       router.push(`/posts/create?collectionId=${collection.id}`);
                                     } else {
-                                      dialogStore.trigger({
-                                        component: AddUserContentModal,
-                                        props: {
+                                      openDialog(
+                                        () =>
+                                          import('~/components/Collections/AddUserContentModal'),
+                                        'AddUserContentModal',
+                                        {
                                           collectionId: collection.id,
-                                        },
-                                      });
+                                        }
+                                      );
                                     }
                                   }}
                                 >
@@ -886,7 +889,7 @@ export function Collection({
                               </div>
                             </HoverCard.Target>
                             <HoverCard.Dropdown px="md" py={8}>
-                              {isContestBanned && (
+                              {isParticipationBanned && (
                                 <Text>
                                   Due to breaking the rules in the past, you are ineligible for
                                   participation in this event.
@@ -907,10 +910,11 @@ export function Collection({
                                   ) {
                                     router.push(`/posts/create?collectionId=${collection.id}`);
                                   } else {
-                                    dialogStore.trigger({
-                                      component: AddUserContentModal,
-                                      props: { collectionId: collection.id },
-                                    });
+                                    openDialog(
+                                      () => import('~/components/Collections/AddUserContentModal'),
+                                      'AddUserContentModal',
+                                      { collectionId: collection.id }
+                                    );
                                   }
                                 }}
                               >
@@ -931,12 +935,14 @@ export function Collection({
                                     if (!!metadata.existingEntriesDisabled) {
                                       router.push(`/posts/create?collectionId=${collection.id}`);
                                     } else {
-                                      dialogStore.trigger({
-                                        component: AddUserContentModal,
-                                        props: {
+                                      openDialog(
+                                        () =>
+                                          import('~/components/Collections/AddUserContentModal'),
+                                        'AddUserContentModal',
+                                        {
                                           collectionId: collection.id,
-                                        },
-                                      });
+                                        }
+                                      );
                                     }
                                   }}
                                 >
@@ -1081,9 +1087,12 @@ export function Collection({
                     {collection && collectionType === CollectionType.Model && (
                       <ModelCollection collection={collection} permissions={permissions} />
                     )}
-                    {collection && collectionType === CollectionType.Image && (
-                      <ImageCollection collection={collection} permissions={permissions} />
-                    )}
+                    {/* A playlist's songs are images: the same feed, which plays them as a list. */}
+                    {collection &&
+                      (collectionType === CollectionType.Image ||
+                        collectionType === CollectionType.Music) && (
+                        <ImageCollection collection={collection} permissions={permissions} />
+                      )}
                     {collection && collectionType === CollectionType.Post && (
                       <PostCollection collection={collection} />
                     )}

@@ -198,6 +198,75 @@ describe('createImage', () => {
     expect(createdMetadata()).toEqual(UNRELATED);
   });
 
+  it('drops a client moderation rule id, which decides whether a removal reads as a rule block', async () => {
+    const parsed = imageSchema.parse({
+      url: KEY,
+      metadata: { size: 1, ruleId: 999999999, ruleReason: 'x' },
+    });
+    expect(parsed.metadata).toEqual({ size: 1 });
+
+    await createImage({
+      url: KEY,
+      userId: 1,
+      type: 'image',
+      skipIngestion: true,
+      metadata: { ...CLIENT_METADATA, ruleId: 999999999, ruleReason: 'x' },
+    } as never);
+    expect(createdMetadata()).toEqual(UNRELATED);
+  });
+
+  it('drops a client stored-object reading, which the listing attach gate trusts', async () => {
+    const forged = { storedAnimated: false, storedEtag: 'forged-tag' };
+    const parsed = imageSchema.parse({ url: KEY, metadata: { size: 1, ...forged } });
+    expect(parsed.metadata).toEqual({ size: 1 });
+
+    await createImage({
+      url: KEY,
+      userId: 1,
+      type: 'image',
+      skipIngestion: true,
+      metadata: { ...CLIENT_METADATA, ...forged },
+    } as never);
+    expect(createdMetadata()).toEqual(UNRELATED);
+  });
+
+  it('writes the stored-object reading only from storedObjectReading', async () => {
+    await createImage({
+      url: KEY,
+      userId: 1,
+      type: 'image',
+      skipIngestion: true,
+      metadata: { ...CLIENT_METADATA, storedAnimated: false },
+      storedObjectReading: { etag: '"measured-tag"', animated: true },
+    } as never);
+    expect(createdMetadata()).toEqual({
+      ...UNRELATED,
+      storedEtag: 'measured-tag',
+      storedAnimated: true,
+    });
+  });
+
+  it('drops a client account-deletion prior state, which an account restore writes back', async () => {
+    const forged = {
+      accountDeletionPriorIngestion: 'Scanned',
+      accountDeletionPriorBlockedFor: null,
+      accountDeletionPriorNeedsReview: 'minor',
+      accountDeletionPriorNsfwLevel: 1,
+      accountDeletionPriorNsfwLevelLocked: true,
+    };
+    const parsed = imageSchema.parse({ url: KEY, metadata: { size: 1, ...forged } });
+    expect(parsed.metadata).toEqual({ size: 1 });
+
+    await createImage({
+      url: KEY,
+      userId: 1,
+      type: 'image',
+      skipIngestion: true,
+      metadata: { ...CLIENT_METADATA, ...forged },
+    } as never);
+    expect(createdMetadata()).toEqual(UNRELATED);
+  });
+
   it('leaves metadata absent when neither is given', async () => {
     await createImage({ url: KEY, userId: 1, type: 'image', skipIngestion: true } as never);
 

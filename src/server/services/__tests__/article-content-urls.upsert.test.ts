@@ -92,7 +92,7 @@ beforeEach(() => {
   }) =>
     (args?.where?.url?.in ?? [])
       .filter((url) => url === EXISTING_KEY)
-      .map((url) => ({ id: 1, url, ingestion: 'Scanned' }))) as never);
+      .map((url) => ({ id: 1, url, ingestion: 'Scanned', userId: OWNER_ID }))) as never);
   mockDbRead.image.findMany.mockResolvedValue([]);
 });
 
@@ -140,7 +140,7 @@ describe('upsertArticle content image urls', () => {
     }) =>
       (args?.where?.url?.in ?? [])
         .filter((url) => keys.includes(url))
-        .map((url) => ({ id: 1, url, ingestion: 'Scanned' }))) as never);
+        .map((url) => ({ id: 1, url, ingestion: 'Scanned', userId: OWNER_ID }))) as never);
 
   it('saves an edit that keeps a stored url with no row, even one the check would refuse', async () => {
     checks.refusedKey = NEW_KEY;
@@ -237,10 +237,12 @@ describe('upsertArticle content image urls', () => {
       urls: [NEW_KEY],
       userId: OWNER_ID,
       alsoIssuedTo: MODERATOR_ID,
+      site: 'article-content',
     });
     expect(vi.mocked(assertClientImageUrlsUsable)).toHaveBeenCalledWith({
       urls: [NEW_KEY],
       userId: OWNER_ID,
+      site: 'article-content',
     });
   });
 });

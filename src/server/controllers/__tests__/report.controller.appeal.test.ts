@@ -34,7 +34,7 @@ vi.mock('~/server/services/report.service', async (importOriginal) => ({
 
 import { createEntityAppealHandler } from '../report.controller';
 import { EntityType } from '~/shared/utils/prisma/enums';
-import { IMAGE_NOT_APPEALABLE } from '~/shared/utils/appeal';
+import { APPEAL_REFUSED_WHILE_IMPERSONATING, IMAGE_NOT_APPEALABLE } from '~/shared/utils/appeal';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 const mockModelFindUnique = dbMock.dbRead.model.findUnique;
 const mockModel3DFindUnique = dbMock.dbRead.model3D.findUnique;
@@ -400,9 +400,8 @@ describe('createEntityAppealHandler — Storyline', () => {
   });
 });
 
-// A hold marker's kept image, or one a CSAM report names, reads as a moderator block. The image
-// cases above are the control.
-describe('createEntityAppealHandler — an image a hold keeps or a CSAM report names', () => {
+// An image a CSAM report names reads as a moderator block. The image cases above are the control.
+describe('createEntityAppealHandler — an image a CSAM report names', () => {
   it('refuses, before any charge, in the usual words', async () => {
     mockGetImageById.mockResolvedValue({
       id: 99,
@@ -420,5 +419,49 @@ describe('createEntityAppealHandler — an image a hold keeps or a CSAM report n
     ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: IMAGE_NOT_APPEALABLE });
     expect(mockIsImageAppealRefused).toHaveBeenCalledWith({ imageId: 99, userId: 990100013 });
     expect(mockCreateEntityAppeal).not.toHaveBeenCalled();
+  });
+});
+
+// An appeal is the user's own act: a moderator impersonating them must not file one or spend
+// their Buzz on its fee. Keep this refusal ahead of every entity branch.
+describe('createEntityAppealHandler while impersonating', () => {
+  const imageInput = {
+    entityId: 990100031,
+    entityType: EntityType.Image,
+    message: 'Mine.',
+  } as const;
+  const ownImage = { id: 990100031, userId: 990100013, blockedFor: 'moderated', needsReview: null };
+  const impersonated = () =>
+    ({ user: { id: 990100013 }, impersonatedBy: 5, features: { isGreen: false } } as never);
+
+  it.each([
+    ['an image', imageInput],
+    ['a model', baseInput],
+    ['a 3D model', { ...baseInput, entityType: EntityType.Model3D }],
+    ['a bounty', { ...baseInput, entityType: EntityType.Bounty }],
+    ['a storyline', { ...baseInput, entityType: EntityType.Storyline }],
+  ])('refuses %s appeal before reading anything, and files nothing', async (_, input) => {
+    mockGetImageById.mockResolvedValue(ownImage);
+    mockModelFindUnique.mockResolvedValue(flaggedModel as never);
+
+    await expect(createEntityAppealHandler({ input, ctx: impersonated() })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: APPEAL_REFUSED_WHILE_IMPERSONATING,
+    });
+    expect(mockCreateEntityAppeal).not.toHaveBeenCalled();
+    expect(mockReopenAppeal).not.toHaveBeenCalled();
+    // Ahead of every entity branch: none of them, nor a reopen or a lock-review takeover, is reached.
+    expect(mockGetImageById).not.toHaveBeenCalled();
+    expect(mockModelFindUnique).not.toHaveBeenCalled();
+    expect(mockModel3DFindUnique).not.toHaveBeenCalled();
+    expect(dbMock.dbRead.bounty.findUnique).not.toHaveBeenCalled();
+    expect(dbMock.dbRead.storyline.findUnique).not.toHaveBeenCalled();
+    expect(dbMock.dbRead.$queryRaw).not.toHaveBeenCalled();
+  });
+
+  it('still files the owner’s own image appeal', async () => {
+    mockGetImageById.mockResolvedValue(ownImage);
+    await createEntityAppealHandler({ input: imageInput, ctx: ctxUser() });
+    expect(mockCreateEntityAppeal).toHaveBeenCalledTimes(1);
   });
 });

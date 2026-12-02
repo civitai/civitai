@@ -18,7 +18,7 @@ import {
 import { Tooltip } from '~/components/MantineOverlays';
 import { useClipboard, useDebouncedValue, useLocalStorage } from '@mantine/hooks';
 import { useFeedSearchQuery } from '~/components/Filters/FeedSearchInput';
-import { openConfirmModal } from '@mantine/modals';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import {
   IconAlertCircle,
   IconExternalLink,
@@ -42,17 +42,15 @@ import { EndOfFeed } from '~/components/EndOfFeed/EndOfFeed';
 import { InViewLoader } from '~/components/InView/InViewLoader';
 import { NoContent } from '~/components/NoContent/NoContent';
 import { RenderHtml } from '~/components/RenderHtml/RenderHtml';
-import {
-  Form,
-  InputCheckbox,
-  InputCreatableMultiSelect,
-  InputDatePicker,
-  InputMultiSelect,
-  InputRTE,
-  InputSelect,
-  InputText,
-  useForm,
-} from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputCheckbox } from '~/libs/form/inputs/InputCheckbox';
+import { InputCreatableMultiSelect } from '~/libs/form/inputs/InputCreatableMultiSelect';
+import { InputDatePicker } from '~/libs/form/inputs/InputDatePicker';
+import { InputMultiSelect } from '~/libs/form/inputs/InputMultiSelect';
+import { InputRTE } from '~/libs/form/inputs/InputRTE';
+import { InputSelect } from '~/libs/form/inputs/InputSelect';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { TextInputWrapper } from '~/libs/form/components/TextInputWrapper';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { useFiltersContext } from '~/providers/FiltersProvider';
@@ -102,10 +100,9 @@ const ChangelogItem = ({
   const { mutate: deleteItem } = trpc.changelog.delete.useMutation();
 
   const handleDelete = (id: number) => {
-    openConfirmModal({
+    openConfirm({
       title: 'Delete changelog',
-      children: 'Are you sure you want to delete this changelog?',
-      centered: true,
+      message: 'Are you sure you want to delete this changelog?',
       labels: { confirm: 'Delete', cancel: "No, don't delete it" },
       confirmProps: { color: 'red' },
       onConfirm: () => {

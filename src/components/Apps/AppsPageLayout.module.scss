@@ -9,8 +9,8 @@
  * nothing at runtime reads is exactly the thing that silently stops describing the CSS.
  *
  * 🔴 WHY A MEDIA QUERY RATHER THAN A `useMediaQuery` HOOK. `window.matchMedia` has no
- * server-side answer, so a hook-driven swap between the rail and the drawer renders the
- * drawer shape in the SSR HTML and the rail shape on a desktop's first client paint.
+ * server-side answer, so a hook-driven swap between the rail and the narrow-screen switcher
+ * renders the narrow shape in the SSR HTML and the rail shape on a desktop's first client paint.
  * That is a hydration mismatch, and this surface has already paid for one: a differing
  * tab set bailed hydration of the whole `/apps` root and left every page inert. Both
  * shapes are rendered unconditionally and the BROWSER picks one, so the server HTML and
@@ -59,10 +59,47 @@
   flex-shrink: 0;
 }
 
-/* The drawer trigger that stands in for the rail on a narrow screen. Mirror image of
-   `.rail`: exactly one of the two is ever displayed. */
-.railDrawerTrigger {
+/* A title-less page's section switcher, which stands in for the rail on a narrow screen. Mirror
+   image of `.rail`: exactly one of the two is ever displayed. (A titled page's switcher is its
+   title, shown at every width.) */
+.sectionsTrigger {
   display: flex;
+}
+
+/* The title row's right-hand slot on a `workspace` page (the App Assistant's app switcher is
+   portalled into it). It may shrink, so a long app name truncates rather than wrapping the row. */
+.headerSlot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--mantine-spacing-xs);
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+/* A `workspace` page on a phone: the chat must be on screen without scrolling, so the subtitle
+   goes and the band→body gap drops from 32px to 8px. Below Mantine's `sm` (48em = 768px). The
+   Stack's own `gap` reads `--stack-gap` from an inline style; this rule replaces the declaration
+   that reads it, and the `modules` layer sits above `mantine` (`_document`'s `@layer` order). */
+@media (max-width: 47.99em) {
+  .workspaceStack {
+    gap: var(--mantine-spacing-xs);
+  }
+
+  .workspaceSubtitle {
+    display: none;
+  }
+
+  /* …and the header is ONE row: the title, Chat | Preview and the app switcher share it, so the
+     title drops to a compact size and the row's gap tightens. The title keeps its 44px target. */
+  .workspaceHeaderRow {
+    gap: var(--mantine-spacing-xs);
+  }
+
+  .workspaceTitle h2 {
+    font-size: var(--mantine-h4-font-size);
+    line-height: var(--mantine-h4-line-height);
+  }
 }
 
 /* The rail's own PAINTED SURFACE — a tinted panel with a hairline ring, so the rail reads
@@ -70,13 +107,13 @@
    layout's inner wrapper inside the `<aside>` (see `AppsPageLayout.tsx`); no new DOM node.
 
    🔴 IT BELONGS ON THAT LAYOUT WRAPPER AND MUST NOT BE COPIED INSIDE `AppsRailNavView`.
-   That component is rendered TWICE by `AppsPageLayout` — once in the desktop rail and
-   once inside the narrow-screen `Drawer`, which is already a panel — so tinting the
-   component itself puts a panel inside a panel on mobile.
+   That component is rendered TWICE — once in the desktop rail and once inside the section
+   switcher's popover (`AppsSectionsMenu`), which is already a panel — so tinting the
+   component itself puts a panel inside a panel.
    ⚠️ Precisely: MOVING the class off this wrapper is caught (the surface test's positive
    half reads the `[data-apps-chrome="rail-surface"]` node and finds it transparent), but
    ADDING a second tint inside the nav while leaving this one alone is NOT — no guard
-   opens the drawer. This paragraph is the only thing standing between that and a
+   reads the popover's paint. This paragraph is the only thing standing between that and a
    reviewer, which is why it is here rather than in a test's docstring.
 
    🔴 A RENDERED-PIXEL LEDGER FORBIDS TWO OF THESE DECLARATIONS' ALTERNATIVES. DO NOT TURN
@@ -159,11 +196,11 @@
     display: block;
   }
 
-  .railDrawerTrigger {
+  .sectionsTrigger {
     display: none;
   }
 
-  /* A page with no header has nothing in the band once the drawer trigger is hidden, so the
+  /* A page with no header has nothing in the band once the section switcher is hidden, so the
      band goes too: a `display: none` flex child takes its gap with it, and the body starts at
      the rail's top instead of one empty band lower. It sits on a plain wrapper, not the Stack: the
      Stack's own `display: flex` comes from Mantine's stylesheet, whose order against this module

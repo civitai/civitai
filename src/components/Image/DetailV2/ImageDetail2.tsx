@@ -1,4 +1,5 @@
 import { imageStatsToReactionMetrics } from '~/components/Reaction/image-reaction-metrics';
+import { storedSongDurationSec } from '~/shared/utils/song-play';
 import type { ActionIconProps, BadgeProps, ButtonProps } from '@mantine/core';
 import {
   Anchor,
@@ -33,7 +34,7 @@ import {
   IconPhoto,
   IconShare3,
 } from '@tabler/icons-react';
-import { useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   StorylineChapterDescription,
   StorylineStageOverlay,
@@ -80,6 +81,10 @@ import { CollapsibleCard } from '~/components/Image/DetailV2/CollapsibleCard';
 import { ImageDetailPostCard } from '~/components/Image/DetailV2/ImageDetailPostCard';
 import { ImageContestCollectionDetails } from '~/components/Image/DetailV2/ImageContestCollectionDetails';
 import { ImageDetailCarousel } from '~/components/Image/DetailV2/ImageDetailCarousel';
+import {
+  ReviewWorkImageDetail,
+  type ReviewWork,
+} from '~/components/Image/DetailV2/ReviewWorkImageDetail';
 import { isImageDetailPoiHidden } from '~/components/Image/DetailV2/image-detail-main-media';
 import { ImageExternalMeta } from '~/components/Image/DetailV2/ImageExternalMeta';
 import { ImageGenerationData } from '~/components/Image/DetailV2/ImageGenerationData';
@@ -122,11 +127,19 @@ import { useIsMobile } from '~/hooks/useIsMobile';
 import { BrowsingSettingsAddonsProvider } from '~/providers/BrowsingSettingsAddonsProvider';
 import { ReportEntity } from '~/shared/utils/report-helpers';
 import { getIsSafeBrowsingLevel } from '~/shared/constants/browsingLevel.constants';
+import { DELETE_AFTER_REVIEW_MESSAGE } from '~/shared/constants/delete-after-review.constants';
 import { Availability, CollectionType, EntityType } from '~/shared/utils/prisma/enums';
 import { RemixMenu, isRemixMenuVisible } from '~/components/Image/Remix/RemixMenu';
+import { useRemixTrayClearanceRef } from '~/store/remix-tray-clearance.store';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { AdUnitOutstream } from '~/components/Ads/AdUnitOutstream';
 import { ClientOnlySection } from '~/components/ClientOnlySection/ClientOnlySection';
+import { isSongDetail } from '~/components/Music/SongDetail/SongDetailStage';
+import { SongContextMenu } from '~/components/Music/SongContextMenu';
+import { SongMoreFromCard } from '~/components/Music/SongDetail/SongMoreFromCard';
+import { SongStageBackdrop } from '~/components/Music/SongDetail/SongStageBackdrop';
+import { SongUpNextButton } from '~/components/Music/SongDetail/SongUpNextButton';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { RESTRICTED_IMAGE_REASON } from '~/shared/utils/restricted-image';
 
 const PREFETCH_THRESHOLD = 5;
@@ -170,6 +183,7 @@ export function ImageDetail2({ deferredSsr }: { deferredSsr?: boolean } = {}) {
 function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
   const theme = useMantineTheme();
   const currentUser = useCurrentUser();
+  const features = useFeatureFlags();
   const {
     images,
     items,
@@ -184,12 +198,24 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
     index,
     collection,
     hideReactions,
+    highlight,
   } = useImageDetailContext();
 
-  const [sidebarOpen, setSidebarOpen] = useLocalStorage({
+  const [storedSidebarOpen, setSidebarOpen] = useLocalStorage({
     key: `image-detail-open`,
     defaultValue: true,
   });
+  // A link to a comment (`?highlight=`, as the music player's timed comments open it) shows the
+  // sidebar the comment is in, even when the reader folded it away; from the first render, since
+  // the comment section scrolls to it on mount.
+  const [sidebarShownFor, setSidebarShownFor] = useState<number>();
+  const showingHighlight = highlight !== undefined && highlight !== sidebarShownFor;
+  const sidebarOpen = storedSidebarOpen || showingHighlight;
+  useEffect(() => {
+    if (!showingHighlight) return;
+    setSidebarOpen(true);
+    setSidebarShownFor(highlight);
+  }, [showingHighlight, highlight, setSidebarOpen]);
 
   // Here rather than in the overlay: the overlay is behind the `safe` gate in
   // the carousel, so on a blurred image it never mounts and the link would
@@ -269,10 +295,34 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
     { enabled: !!image?.id }
   );
   const deferredShell = useSsrDeferredShell(deferredSsr);
+  const trayClearanceRef = useRemixTrayClearanceRef();
 
   if (!image) return <NotFound />;
   // Avoid showing POI images to non-mods non owners.
   if (isImageDetailPoiHidden(image, currentUser)) return <NotFound />;
+  // Only `image.get` carries it; a feed item never does.
+  const reviewWork = 'reviewWork' in image ? (image.reviewWork as ReviewWork | null) : null;
+  if (reviewWork)
+    return (
+      <ReviewWorkImageDetail
+        image={image}
+        reviewWork={reviewWork}
+        close={close}
+        shareUrl={imageShareUrl}
+        stage={
+          <ImageDetailCarousel
+            images={images}
+            items={items}
+            textUserId={image.user.id}
+            videoRef={videoRef}
+            connect={connect}
+            onSettle={handleSettle}
+            loop={false}
+            {...navigation}
+          />
+        }
+      />
+    );
 
   const actualCollection = collection || collectionItems[0]?.collection;
   const forcedBrowsingLevel = actualCollection?.metadata?.forcedBrowsingLevel;
@@ -286,13 +336,24 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
     openReportModal({
       entityType: ReportEntity.Image,
       entityId: image.id,
+      // A song report carries a time in the song, which the server requires.
+      ...(isSong && {
+        song: {
+          durationSec: storedSongDurationSec(
+            image.metadata && 'duration' in image.metadata ? image.metadata.duration : undefined
+          ),
+        },
+      }),
     });
   };
 
   const handleSidebarToggle = () => setSidebarOpen((o) => !o);
 
   const isOwner = currentUser?.id === image.user.id;
+  // Only `image.get` carries it; a feed item never does.
+  const deleteAfterReview = 'deleteAfterReview' in image && !!image.deleteAfterReview;
   const canRemix = isRemixMenuVisible(image);
+  const isSong = isSongDetail(image, features);
 
   const IconChevron = !active ? IconChevronUp : IconChevronDown;
   const IconLayoutSidebarRight = !sidebarOpen
@@ -429,7 +490,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
   );
 
   const isVideo = image?.type === 'video';
-  const title = `${isVideo ? 'Video' : 'Image'} posted ${
+  const title = `${isVideo ? 'Video' : isSong ? 'Song' : 'Image'} posted ${
     image.user.username ? `by ${image.user.username}` : 'to civitai'
   }`;
 
@@ -478,10 +539,16 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
         <BrowsingSettingsAddonsProvider>
           <div className="flex size-full max-h-full max-w-full flex-col overflow-hidden bg-gray-2 dark:bg-dark-9">
             <div className="relative flex flex-1 overflow-hidden">
-              <div className="relative flex flex-1 flex-col @max-md:min-w-0 @max-md:pb-[calc(60px+var(--safe-area-inset-bottom-unpaid))]">
+              <div
+                className={clsx(
+                  'relative flex min-w-0 flex-1 flex-col @max-md:pb-[calc(60px+var(--safe-area-inset-bottom-unpaid))]',
+                  isSong && 'isolate'
+                )}
+              >
                 <ImageGuard2 image={image} explain={false}>
-                  {() => (
+                  {(show) => (
                     <>
+                      {isSong && show && <SongStageBackdrop songId={image.id} />}
                       {/* HEADER */}
                       <div className="flex justify-between gap-3 p-3 @md:gap-8">
                         <div className="flex shrink-0 items-center gap-1">
@@ -517,6 +584,7 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                           </div>
 
                           <div className="flex shrink-0 items-center gap-1">
+                            {isSong && <SongUpNextButton buttonProps={sharedButtonProps} />}
                             {/* Disable view count  */}
                             {/* <Badge {...sharedBadgeProps}>
                         <IconEye {...sharedIconProps} />
@@ -558,28 +626,34 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                               <DownloadImage src={image.url} type={image.type} name={image.name}>
                                 {({ onClick: download, isLoading: downloading, progress }) => (
                                   <>
-                                    <LegacyActionIcon
-                                      {...sharedActionIconProps}
-                                      className={clsx(
-                                        sharedActionIconProps.className,
-                                        '@max-md:hidden'
-                                      )}
-                                      onClick={download}
-                                      loading={downloading && progress === 0}
-                                    >
-                                      {downloading && progress > 0 && (
-                                        <RingProgress
-                                          size={36}
-                                          sections={[{ value: progress, color: 'blue' }]}
-                                          thickness={4}
-                                        />
-                                      )}
-                                      {!downloading && <IconDownload {...sharedIconProps} />}
-                                    </LegacyActionIcon>
+                                    {/* `url` is null when the media is withheld from this viewer. */}
+                                    {!!image.url && (
+                                      <LegacyActionIcon
+                                        {...sharedActionIconProps}
+                                        className={clsx(
+                                          sharedActionIconProps.className,
+                                          '@max-md:hidden'
+                                        )}
+                                        onClick={download}
+                                        loading={downloading && progress === 0}
+                                      >
+                                        {downloading && progress > 0 && (
+                                          <RingProgress
+                                            size={36}
+                                            sections={[{ value: progress, color: 'blue' }]}
+                                            thickness={4}
+                                          />
+                                        )}
+                                        {!downloading && <IconDownload {...sharedIconProps} />}
+                                      </LegacyActionIcon>
+                                    )}
                                     <ShareButton
                                       url={imageShareUrl}
                                       title={title}
-                                      collect={{ type: CollectionType.Image, imageId: image.id }}
+                                      collect={{
+                                        type: isSong ? CollectionType.Music : CollectionType.Image,
+                                        imageId: image.id,
+                                      }}
                                     >
                                       <LegacyActionIcon {...sharedActionIconProps}>
                                         <IconShare3 {...sharedIconProps} />
@@ -597,48 +671,93 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                                         <IconFlag {...sharedIconProps} />
                                       </LegacyActionIcon>
                                     </LoginRedirect>
-                                    <ImageContextMenu
-                                      image={image}
-                                      additionalMenuItems={
-                                        <>
-                                          {narrowStage && (
-                                            <Menu.Item
-                                              leftSection={<IconDownload size={14} stroke={1.5} />}
-                                              onClick={download}
-                                              disabled={downloading}
-                                              closeMenuOnClick={false}
-                                            >
-                                              {!downloading
-                                                ? 'Download'
-                                                : Number.isFinite(progress) && progress > 0
-                                                ? `Downloading ${Math.round(progress)}%`
-                                                : 'Downloading…'}
-                                            </Menu.Item>
-                                          )}
-                                          {storyline.active &&
-                                            !isOwner &&
-                                            !!image.postId &&
-                                            storyline.chapterIdOfImage(image.id) !== undefined && (
-                                              <ReportChapterMenuItem postId={image.postId} />
+                                    {isSong ? (
+                                      <SongContextMenu
+                                        image={image}
+                                        additionalMenuItems={
+                                          <>
+                                            {narrowStage && !!image.url && (
+                                              <Menu.Item
+                                                leftSection={
+                                                  <IconDownload size={14} stroke={1.5} />
+                                                }
+                                                onClick={download}
+                                                disabled={downloading}
+                                                closeMenuOnClick={false}
+                                              >
+                                                {!downloading
+                                                  ? 'Download'
+                                                  : Number.isFinite(progress) && progress > 0
+                                                  ? `Downloading ${Math.round(progress)}%`
+                                                  : 'Downloading…'}
+                                              </Menu.Item>
                                             )}
-                                          <StorylineChapterRemoveItem imageId={image.id} />
-                                        </>
-                                      }
-                                    >
-                                      <LegacyActionIcon {...sharedActionIconProps}>
-                                        <IconDotsVertical {...sharedIconProps} />
-                                      </LegacyActionIcon>
-                                    </ImageContextMenu>
+                                            {storyline.active &&
+                                              !isOwner &&
+                                              !!image.postId &&
+                                              storyline.chapterIdOfImage(image.id) !==
+                                                undefined && (
+                                                <ReportChapterMenuItem postId={image.postId} />
+                                              )}
+                                            <StorylineChapterRemoveItem imageId={image.id} />
+                                          </>
+                                        }
+                                      />
+                                    ) : (
+                                      <ImageContextMenu
+                                        image={image}
+                                        additionalMenuItems={
+                                          <>
+                                            {narrowStage && !!image.url && (
+                                              <Menu.Item
+                                                leftSection={
+                                                  <IconDownload size={14} stroke={1.5} />
+                                                }
+                                                onClick={download}
+                                                disabled={downloading}
+                                                closeMenuOnClick={false}
+                                              >
+                                                {!downloading
+                                                  ? 'Download'
+                                                  : Number.isFinite(progress) && progress > 0
+                                                  ? `Downloading ${Math.round(progress)}%`
+                                                  : 'Downloading…'}
+                                              </Menu.Item>
+                                            )}
+                                            {storyline.active &&
+                                              !isOwner &&
+                                              !!image.postId &&
+                                              storyline.chapterIdOfImage(image.id) !==
+                                                undefined && (
+                                                <ReportChapterMenuItem postId={image.postId} />
+                                              )}
+                                            <StorylineChapterRemoveItem imageId={image.id} />
+                                          </>
+                                        }
+                                      >
+                                        <LegacyActionIcon {...sharedActionIconProps}>
+                                          <IconDotsVertical {...sharedIconProps} />
+                                        </LegacyActionIcon>
+                                      </ImageContextMenu>
+                                    )}
                                   </>
                                 )}
                               </DownloadImage>
                             )}
                           </div>
                         </div>
-                        <div className={`@max-md:hidden ${sidebarOpen ? '-mr-3 ml-3' : ''}`}>
+                        {/* A song's stage contrasts with the sidebar, so the toggle keeps the header's padding. */}
+                        <div
+                          className={clsx(
+                            '@max-md:hidden',
+                            sidebarOpen && (isSong ? 'ml-3' : '-mr-3 ml-3')
+                          )}
+                        >
                           <LegacyActionIcon
                             {...sharedActionIconProps}
                             onClick={handleSidebarToggle}
+                            aria-label={sidebarOpen ? 'Hide details' : 'Show details'}
+                            aria-expanded={sidebarOpen}
                           >
                             <IconLayoutSidebarRight {...sharedIconProps} />
                           </LegacyActionIcon>
@@ -739,6 +858,8 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                     spurious 34px gap — over-payment, which is a defect here in
                     exactly the way under-payment is. */}
                 <div
+                  // Collapsed, this row is the bottom bar the Remix tray must not cover.
+                  ref={!active ? trayClearanceRef : undefined}
                   className={`@max-md:shadow-topper flex items-center justify-between rounded-md p-3 @md:hidden ${
                     !active ? '@max-md:pb-[calc(0.75rem+var(--safe-area-inset-bottom-unpaid))]' : ''
                   }`}
@@ -817,18 +938,24 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                         label="Posted to 3D Model"
                       />
                     )}
-                    {!text && image.needsReview && isOwner && (
+                    {!text && (deleteAfterReview || image.needsReview) && isOwner && (
                       <AlertWithIcon
                         icon={<IconAlertTriangle />}
                         color="yellow"
                         iconColor="yellow"
                         title={
-                          image.needsReview === 'appeal' ? 'Under appeal' : 'Flagged for review'
+                          deleteAfterReview
+                            ? 'Deletion pending'
+                            : image.needsReview === 'appeal'
+                            ? 'Under appeal'
+                            : 'Flagged for review'
                         }
                         radius={0}
                         px="md"
                       >
-                        {image.needsReview === 'appeal'
+                        {deleteAfterReview
+                          ? DELETE_AFTER_REVIEW_MESSAGE
+                          : image.needsReview === 'appeal'
                           ? `Your appeal has been submitted, but the image will remain hidden until it's reviewed by our moderators.`
                           : `This image won't be visible to other users until it's reviewed by our moderators.`}
                       </AlertWithIcon>
@@ -916,15 +1043,22 @@ function ImageDetail2Content({ deferredSsr }: { deferredSsr?: boolean }) {
                           <ImageDetailPostCard post={post} />
                           <ImageProcess imageId={image.id} />
                           <ImageRemixOfDetails imageId={image.id} />
-                          <RemixGalleryCard imageId={image.id} />
+                          {/* Its copy and its entries are for images and videos. */}
+                          {!isSong && <RemixGalleryCard imageId={image.id} />}
                           <ImageGenerationData imageId={image.id} collapsible />
                           <CollapsibleCard
                             title="Discussion"
                             icon={<IconBrandWechat />}
                             storageKey="discussion"
+                            expandFor={highlight}
                           >
-                            <ImageDetailComments imageId={image.id} userId={image.user.id} />
+                            <ImageDetailComments
+                              imageId={image.id}
+                              userId={image.user.id}
+                              song={isSong ? image : undefined}
+                            />
                           </CollapsibleCard>
+                          {isSong && <SongMoreFromCard song={image} />}
                           <ImageContestCollectionDetails
                             key={currentUser?.id}
                             image={image}

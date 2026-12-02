@@ -12,7 +12,6 @@ import {
   ModelVersionSponsorshipSettingsType,
   ReviewReactions,
 } from '~/shared/utils/prisma/enums';
-import { increaseDate } from '~/utils/date-helpers';
 import { ArticleSort, CollectionSort, ImageSort, PostSort } from './enums';
 import type { FeatureAccess } from '~/server/services/feature-flags.service';
 import type { BaseModel } from '~/shared/constants/basemodel.constants';
@@ -403,8 +402,16 @@ export const constants = {
   profile: {
     coverImageAspectRatio: 1 / 4,
     mobileCoverImageAspectRatio: 1 / 4,
+    // A phone-width 4:1 strip is under 100px tall; the redesign crops the cover's sides instead.
+    redesignMobileCoverImageAspectRatio: 1 / 2,
     coverImageHeight: 400,
     coverImageWidth: 1600,
+    // The desktop profile sidebar (ProfileLayout2's w-[320px]).
+    sidebarWidth: 320,
+    // Its background art's height, and the redesign's avatar size and top offset (without a hat).
+    sidebarArtHeight: 240,
+    sidebarAvatarSize: 170,
+    sidebarAvatarTop: 16,
     showcaseItemsLimit: 32,
     bioMaxLength: 400,
     messageMaxLength: 1200,
@@ -629,6 +636,9 @@ export type ComponentFileType = (typeof componentFileTypes)[number];
 export const POST_IMAGE_LIMIT = 20;
 export const POST_TAG_LIMIT = 5;
 export const POST_TITLE_MAX_LENGTH = 255;
+export const SONG_KEY_MAX_LENGTH = 16;
+/** Generated lyrics past this are cut at the last whole line, since the poster cannot edit them. */
+export const SONG_LYRICS_MAX_LENGTH = 10_000;
 // The scheduling window lives in @civitai/shared so the planner element and Creator Studio read the
 // same numbers; re-exported here for the many existing importers.
 export {
@@ -1092,6 +1102,7 @@ export const baseModelLicenses: Record<BaseModel, LicenseDetails | undefined> = 
   Seedance: baseLicenses['seedream'],
   'Ideogram 4.0': baseLicenses['ideogram nc'],
   'Ideogram 4.5': baseLicenses['ideogram tos'],
+  'Ideogram 4.6': baseLicenses['ideogram tos'],
   'MiniMax H3': baseLicenses['minimax h3'],
   'MiniMax Music 3': baseLicenses['minimax music 3'],
   'MiniMax H3 Image': baseLicenses['minimax h3 image'],
@@ -1120,6 +1131,7 @@ export const baseModelLicenses: Record<BaseModel, LicenseDetails | undefined> = 
   'Wan Video 3.0': baseLicenses['wan tos'],
   YuE2: baseLicenses['cc by-nc 4.0'],
   Sonilo: baseLicenses['sonilo tos'],
+  'Seed Audio': baseLicenses['seedream'],
   PolyGen: baseLicenses['meshy tos'],
   Tripo: baseLicenses['tripo terms'],
   Hunyuan3D: baseLicenses['hunyuan3d 2.1'],
@@ -1302,10 +1314,17 @@ export const IMAGES_SEARCH_INDEX = 'images_v6';
 export const ARTICLES_SEARCH_INDEX = 'articles_v5';
 export const USERS_SEARCH_INDEX = 'users_v3';
 export const COLLECTIONS_SEARCH_INDEX = 'collections_v3';
+/**
+ * Indexes the browser searches through `/api/search` only, never with its search token: their hits
+ * carry pictures rated above the document's own level, which only the server caps per viewer.
+ */
+export const PROXY_ONLY_SEARCH_INDEXES: readonly string[] = [COLLECTIONS_SEARCH_INDEX];
 export const BOUNTIES_SEARCH_INDEX = 'bounties_v3';
 export const TOOLS_SEARCH_INDEX = 'tools_v2';
 export const COMICS_SEARCH_INDEX = 'comics_v1';
 export const MODELS_3D_SEARCH_INDEX = 'models_3d_v1';
+// Queried only by image.searchSongs, never directly by the browser or `/api/search`.
+export const SONGS_SEARCH_INDEX = 'songs_v1';
 
 // Metrics:
 export const METRICS_IMAGES_SEARCH_INDEX = 'metrics_images_v1';
@@ -1377,9 +1396,6 @@ export const creatorCardStatsDefaults = ['followers', 'likes'];
 export const creatorCardMaxStats = 3;
 
 export const milestoneNotificationFix = '2025-05-28';
-
-export const orchestratorIntegrationDate = new Date('7-12-2024');
-export const downloadGeneratedImagesByDate = increaseDate(orchestratorIntegrationDate, 30, 'days');
 
 /** Minor-safety bans always remove media: `toggleBan` ignores `removeMedia: false` for these. */
 export const banReasonsAlwaysRemovingMedia: readonly BanReasonCode[] =

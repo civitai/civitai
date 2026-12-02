@@ -5,6 +5,7 @@ import { getUserCreatorRow, getUserStatRow } from '@civitai/db-queries/hot-reads
 import { constants } from '~/server/common/constants';
 import { simpleCosmeticSelect } from '~/server/selectors/cosmetic.selector';
 import { profileImageSelect } from '~/server/selectors/image.selector';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import {
   fallbackUserImage,
   servableProfilePicture,
@@ -34,6 +35,7 @@ const userCreatorSelect = {
   settings: true,
   excludeFromLeaderboards: true,
   links: {
+    where: { user: { bannedAt: null } },
     select: {
       url: true,
       type: true,
@@ -74,6 +76,7 @@ const userCreatorSelect = {
 export type UserCreatorUser = Prisma.UserGetPayload<{ select: typeof userCreatorSelect }> & {
   /** UserFlag.ExcludeFromEventPoints; moderator-only, masked like `excludeFromLeaderboards`. */
   excludeFromEventPoints: boolean;
+  memorialized: boolean;
 };
 export type UserCreatorRead = { user: UserCreatorUser; modelCount: number } | null;
 
@@ -107,19 +110,22 @@ export function profilePictureOf(
 ) {
   return withoutHeldPicture(
     row.profilePictureId !== null
-      ? {
-          id: row.profilePictureId,
-          name: row.profilePictureName,
-          url: row.profilePictureUrl,
-          nsfwLevel: row.profilePictureNsfwLevel,
-          hash: row.profilePictureHash,
-          userId: row.profilePictureUserId,
-          ingestion: row.profilePictureIngestion,
-          type: row.profilePictureType,
-          width: row.profilePictureWidth,
-          height: row.profilePictureHeight,
-          metadata: row.profilePictureMetadata,
-        }
+      ? imageForViewer(
+          {
+            id: row.profilePictureId,
+            name: row.profilePictureName,
+            url: row.profilePictureUrl,
+            nsfwLevel: row.profilePictureNsfwLevel,
+            hash: row.profilePictureHash,
+            userId: row.profilePictureUserId,
+            ingestion: row.profilePictureIngestion,
+            type: row.profilePictureType,
+            width: row.profilePictureWidth,
+            height: row.profilePictureHeight,
+            metadata: row.profilePictureMetadata,
+          },
+          false
+        )
       : null,
     row.profilePictureNeedsReview
   );
@@ -164,6 +170,7 @@ export async function readUserCreatorViaKysely(
     settings: row.settings,
     excludeFromLeaderboards: row.excludeFromLeaderboards,
     excludeFromEventPoints: Flags.hasFlag(row.flags, UserFlag.ExcludeFromEventPoints),
+    memorialized: Flags.hasFlag(row.flags, UserFlag.Memorialized),
     links: row.links,
     stats: stats ?? null,
     rank:

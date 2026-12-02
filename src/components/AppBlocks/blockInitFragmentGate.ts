@@ -276,10 +276,9 @@ export const BLOCK_HOST_LOCAL_PREVIEW_STORAGE: Record<BlockHostSurface, boolean>
 
 /**
  * The BLOCK_INIT `capabilities` entry by which a host says it COLLECTS the frame's non-fatal
- * errors. `@civitai/sdk` from 0.29.0 then forwards uncaught errors, unhandled rejections and
- * `console.error` as `BLOCK_ERROR { fatal: false, source, stack?, at }`, with the caps it already
- * applies in a dev session (≤ 20 a minute, a repeat within 10 s dropped). An older SDK ignores
- * it. A wire contract with the SDK: compared there as this exact string.
+ * errors. A new enough SDK (`REVIEW_CONSOLE_MIN_SDKS`) then forwards uncaught errors, unhandled
+ * rejections and `console.error` as `BLOCK_ERROR { fatal: false, source, stack?, at }`; an older
+ * one ignores it. A wire contract with the SDK: compared there as this exact string.
  */
 export const BLOCK_ERRORS_CAPABILITY = 'blockErrors:v1';
 
@@ -315,6 +314,28 @@ export function blockInitStorageMode(surface: BlockHostSurface): {
   storageMode?: 'local-preview';
 } {
   return BLOCK_HOST_LOCAL_PREVIEW_STORAGE[surface] ? { storageMode: 'local-preview' } : {};
+}
+
+/**
+ * The `appData` fragment of a BLOCK_INIT payload (the App Storage writes cutover): where this
+ * app's document store is served when it has moved to the app-data service.
+ *
+ * 🔴 THE DECISION IS THE SERVER'S. `appData` is what the block token mint answered
+ * (`app-data-writes-routing.ts`: the per-app flag, the service URL, a production page run, a block
+ * token); the host evaluates no flag. This only FORWARDS it, and drops it unless the host agrees
+ * on what it can see itself: the `page-run` surface, a block token, and a slug that is this
+ * frame's own blockId. Present only then, and ABSENT (not `undefined`) everywhere else.
+ */
+export function blockInitAppData(args: {
+  surface: BlockHostSurface;
+  tokenKind: 'block' | 'oauth' | undefined;
+  blockId: string;
+  appData: { url: string; slug: string } | undefined;
+}): { appData?: { url: string; slug: string } } {
+  const { surface, tokenKind, blockId, appData } = args;
+  if (surface !== 'page-run' || tokenKind !== 'block' || !appData) return {};
+  if (appData.slug !== blockId) return {};
+  return { appData: { url: appData.url, slug: appData.slug } };
 }
 
 /**
@@ -400,8 +421,9 @@ export const BLOCK_INIT_FRAGMENT_ALLOWLIST: ReadonlySet<string> = new Set<string
   //     safe "only because `seedFromFragment` strips synchronously at transport
   //     start". Measured, that premise is false in production: every block above is
   //     `trust_tier: 'unverified'` with `sandbox: "allow-scripts allow-forms"`, and
-  //     `sandbox.ts` adds `allow-same-origin` only for `TRUSTED_TIERS`
-  //     (`internal`/`verified`). The frame therefore runs at an OPAQUE ORIGIN, the
+  //     `sandbox.ts` adds `allow-same-origin` to an unverified frame only with the
+  //     `appBlocksSameOriginFrames` flag on (off, by default, for every viewer). With
+  //     it off the frame runs at an OPAQUE ORIGIN, the
   //     `history.replaceState` inside `seedFromFragment` throws, and that throw is
   //     swallowed by a `catch` documented as "nothing depends on this" — so the
   //     fragment is NOT stripped and persists in `location.hash` for the session.
@@ -420,12 +442,26 @@ export const BLOCK_INIT_FRAGMENT_ALLOWLIST: ReadonlySet<string> = new Set<string
   //     is not that, and a grep for `location.hash` alone will not tell you which
   //     kind you are looking at.
   //
-  //     Why that distinction is worth the words: the strip DOES start working if a
-  //     block is later promoted to `verified`/`internal`. A maintainer who admitted
-  //     a block on "the transport already stripped it, so a captured href is clean"
-  //     would have been right at `unverified` only by accident (that block's own
-  //     write throws too), and wrong the moment the tier changes — reaching the
-  //     exact hazard along a path this comment would have declared closed.
+  //     Why that distinction is worth the words: the strip DOES start working once
+  //     the frame has a real origin — a block promoted to `verified`/`internal`, or
+  //     an unverified block on its app host for a viewer with
+  //     `appBlocksSameOriginFrames` on (`mayGrantSameOrigin`, sandbox.ts). So for one
+  //     viewer the fragment persists and for the next it is stripped, on the same
+  //     block. A maintainer who admitted a block on "the transport already stripped
+  //     it, so a captured href is clean" would be right only for the second viewer,
+  //     and wrong for the first, reaching the exact hazard along a path this comment
+  //     would have declared closed.
+  //
+  //     RE-CHECKED for that flag (all four entries in this list, against their
+  //     shipped source): each reads the fragment only in its inline pre-paint boot
+  //     script, which runs before the module bundle and so before the strip; none
+  //     has a client router or a `hashchange`/`popstate` listener; the strip keeps
+  //     pathname, search, `history.state` and any foreign fragment keys and fires no
+  //     event. `custom-generators`' own `?g=` cleanup (a live-href `replaceState`)
+  //     starts succeeding too, and keeps the hash. So every entry is safe with the
+  //     strip working. The one visible difference: a reload INSIDE the frame starts
+  //     from the stripped URL, so its boot paint falls back to the OS colour scheme
+  //     until BLOCK_INIT arrives, as a verified block's already does.
   //
   // KEYING: all three are page-mounted — `page` declared, no `slots` key at all,
   // and each `blockId` equals its store slug — so, exactly as for `app-requests`

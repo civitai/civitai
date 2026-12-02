@@ -1,5 +1,9 @@
+import { isSessionOrFullUserKey, ownerOrModeratorViewer } from '~/server/auth/full-user-credential';
 import { TRPCError } from '@trpc/server';
 import type { Context, ProtectedContext } from '../createContext';
+import { reportListedViewerOf, seesReportListed } from '~/server/utils/report-listed-viewer';
+import { actsAsModerator } from '~/server/utils/image-media-visibility';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import type { GetByIdInput } from '../schema/base.schema';
 import {
   addBenefactorUnitAmount,
@@ -38,17 +42,49 @@ import { viewerReactionsSelect } from '~/server/selectors/reaction.selector';
 import { handleLogError } from '~/server/utils/errorHandling';
 import { boundExcludedUserIds } from '~/server/utils/excluded-user-ids';
 import { publicBountyDetails } from '~/server/utils/bounty-details';
-import { NsfwLevel } from '~/server/common/enums';
+import type { NsfwLevel } from '~/server/common/enums';
+import { minorMatureHidden, withoutMinorFlag } from '~/server/common/image-visibility';
 import { BlockedByUsers } from '~/server/services/user-preferences.service';
 import { amIBlockedByUser } from '~/server/services/user.service';
 import { assertBountyVisible, canViewBounty } from '~/server/services/bounty-visibility';
 import { capNestedImages } from '~/server/utils/browsing-level';
 import {
+  bountyImageNsfwLevel,
   bountyNsfwFlagLevel,
   getTextRatedBountyLevels,
   mayBeTextRated,
 } from '~/server/services/bounty-rated-level';
 import { getRequestImageFilter } from '~/server/services/blocked-browsing-tags.service';
+
+/** Run after a bounty's flag raises an image's nsfwLevel: the SQL rule saw the stored level. */
+const keepsMinorRule =
+  (viewer: { id: number; isModerator?: boolean } | undefined) =>
+  (image: { minor?: boolean | null; nsfwLevel: number; userId: number }) =>
+    !minorMatureHidden(image, viewer?.id, viewer?.isModerator);
+
+type ModerationFields = 'minor' | 'poi' | 'needsReview' | 'blockedFor' | 'ingestion';
+type ModerationState = {
+  userId: number;
+  minor?: boolean | null;
+  poi?: boolean | null;
+  needsReview?: string | null;
+  blockedFor?: string | null;
+  ingestion?: string | null;
+};
+/** An image's moderation state goes only to its uploader and moderators. */
+const withoutOthersModerationFields =
+  (viewer: { id: number; isModerator?: boolean } | undefined) =>
+  <T extends ModerationState>(image: T): Omit<T, ModerationFields> => {
+    if (viewer?.isModerator || image.userId === viewer?.id) return image;
+    const {
+      poi: _poi,
+      needsReview: _needsReview,
+      blockedFor: _blockedFor,
+      ingestion: _ingestion,
+      ...rest
+    } = image;
+    return withoutMinorFlag(rest as ModerationState) as unknown as Omit<T, ModerationFields>;
+  };
 
 export const getInfiniteBountiesHandler = async ({
   input,
@@ -59,13 +95,14 @@ export const getInfiniteBountiesHandler = async ({
   ctx: Context;
 }) => {
   const { user } = ctx;
+  const ownerViewer = ownerOrModeratorViewer(ctx);
   const limit = (input.limit ?? 10) + 1;
   const userId = input.userId ?? user?.id;
 
   try {
     const items = await getAllBounties({
       input: { ...input, limit, userId },
-      viewer: user,
+      viewer: ownerViewer,
       select: {
         id: true,
         name: true,
@@ -108,8 +145,9 @@ export const getInfiniteBountiesHandler = async ({
     const [images, textRated, showsImage] = await Promise.all([
       getImagesForBounties({
         bountyIds: bountIds,
-        userId: user?.id,
-        isModerator: user?.isModerator,
+        userId: ownerViewer?.id,
+        isModerator: actsAsModerator(ctx),
+        ...reportListedViewerOf(ctx),
       }),
       getTextRatedBountyLevels(items.filter(mayBeTextRated).map((bounty) => bounty.id)),
       getRequestImageFilter(ctx),
@@ -125,18 +163,21 @@ export const getInfiniteBountiesHandler = async ({
             { ...item, moderatorNsfwLevel },
             textRated.get(item.id)
           );
-          const unrated = moderatorNsfwLevel == null && !textRated.has(item.id);
           const itemImages = capNestedImages(
-            (images[item.id] ?? []).filter(showsImage).map((image) => ({
-              ...image,
-              tagIds: image.tags.map((x) => x.id),
-              nsfwLevel:
-                flagLevel == null
-                  ? image.nsfwLefel
-                  : unrated
-                  ? NsfwLevel.XXX
-                  : Math.max(image.nsfwLefel, flagLevel),
-            })),
+            (images[item.id] ?? [])
+              .filter(showsImage)
+              .map((image) => ({
+                ...image,
+                tagIds: image.tags.map((x) => x.id),
+                nsfwLevel: bountyImageNsfwLevel(
+                  { ...item, moderatorNsfwLevel },
+                  textRated.get(item.id),
+                  image.nsfwLefel
+                ),
+              }))
+              .filter(keepsMinorRule(ownerViewer))
+              .map(withoutOthersModerationFields(ownerViewer))
+              .map((image) => imageForViewer(image, actsAsModerator(ctx))),
             ctx
           );
           // if there are no images, we don't want to show the bounty
@@ -160,6 +201,7 @@ export const getInfiniteBountiesHandler = async ({
 export const getBountyHandler = async ({ input, ctx }: { input: GetByIdInput; ctx: Context }) => {
   try {
     const { user } = ctx;
+    const ownerViewer = ownerOrModeratorViewer(ctx);
     const bounty = await getBountyById({
       ...input,
       select: {
@@ -180,7 +222,10 @@ export const getBountyHandler = async ({ input, ctx }: { input: GetByIdInput; ct
     });
     if (!bounty) throw throwNotFoundError(`No bounty with id ${input.id}`);
     if (
-      !canViewBounty({ availability: bounty.availability, userId: bounty.user?.id ?? null }, user)
+      !canViewBounty(
+        { availability: bounty.availability, userId: bounty.user?.id ?? null },
+        ownerViewer
+      )
     )
       throw throwNotFoundError(`No bounty with id ${input.id}`);
 
@@ -192,7 +237,7 @@ export const getBountyHandler = async ({ input, ctx }: { input: GetByIdInput; ct
       if (blocked) throw throwNotFoundError();
     }
 
-    const isOwner = !!user && user.id === bounty.user?.id;
+    const isOwner = !!ownerViewer && ownerViewer.id === bounty.user?.id;
     const poiFlagged = isOwner && isBountyFlagAppealable(bounty);
     const poiAppeal =
       poiFlagged && user
@@ -207,23 +252,20 @@ export const getBountyHandler = async ({ input, ctx }: { input: GetByIdInput; ct
     const [images, textRated, showsImage] = await Promise.all([
       getBountyImages({
         id: bounty.id,
-        userId: user?.id,
-        isModerator: user?.isModerator,
+        userId: ownerViewer?.id,
+        isModerator: actsAsModerator(ctx),
+        ...reportListedViewerOf(ctx),
       }),
       mayBeTextRated(bounty) ? getTextRatedBountyLevels([bounty.id]) : new Map<number, number>(),
       getRequestImageFilter(ctx),
     ]);
-    // A rated flag raises the images to its level; a flag with no rating leaves them at their own.
-    const ratedFlagLevel =
-      bounty.moderatorNsfwLevel != null || textRated.has(bounty.id)
-        ? bountyNsfwFlagLevel(bounty, textRated.get(bounty.id))
-        : null;
-    const shownImages = images.filter(showsImage);
+    const flagLevel = bountyNsfwFlagLevel(bounty, textRated.get(bounty.id));
 
     const files = await getFilesByEntity({ id: bounty.id, type: 'Bounty' });
 
     return {
       ...publicBounty,
+      nsfwLevel: flagLevel ?? publicBounty.nsfwLevel,
       poiFlagged,
       poiAppeal,
       flagScanReasons: poiFlagged
@@ -233,18 +275,30 @@ export const getBountyHandler = async ({ input, ctx }: { input: GetByIdInput; ct
         ? publicBountyDetails(bounty.details as BountyDetailsSchema, ctx?.user?.isModerator)
         : ({} as BountyDetailsSchema),
       images: capNestedImages(
-        ratedFlagLevel == null
-          ? shownImages
-          : shownImages.map((image) => ({
-              ...image,
-              nsfwLevel: Math.max(image.nsfwLevel, ratedFlagLevel) as NsfwLevel,
-            })),
+        images
+          .filter(showsImage)
+          .map((image) => ({
+            ...image,
+            nsfwLevel: bountyImageNsfwLevel(
+              bounty,
+              textRated.get(bounty.id),
+              image.nsfwLevel
+            ) as NsfwLevel,
+          }))
+          .filter(keepsMinorRule(ownerViewer))
+          .map(withoutOthersModerationFields(ownerViewer)),
         ctx
-      ).map((image) => ({
-        ...image,
-        meta: (image?.meta ?? {}) as ImageMetaProps,
-        metadata: image?.metadata as MixedObject,
-      })),
+      ).map((image) =>
+        // The carousel's review badge moderates from the raw state.
+        imageForViewer(
+          {
+            ...image,
+            meta: (image?.meta ?? {}) as ImageMetaProps,
+            metadata: image?.metadata as MixedObject,
+          },
+          actsAsModerator(ctx)
+        )
+      ),
       tags: bounty.tags.map(({ tag }) => tag),
       files,
     };
@@ -262,7 +316,8 @@ export const getBountyEntriesHandler = async ({
   ctx: Context;
 }) => {
   try {
-    await assertBountyVisible({ bountyId: input.id }, ctx.user);
+    const ownerViewer = ownerOrModeratorViewer(ctx);
+    await assertBountyVisible({ bountyId: input.id }, ownerViewer);
     const limit = input.limit ?? 20;
     const blockedByUsers = (await BlockedByUsers.getCached({ userId: ctx.user?.id })).map(
       (u) => u.id
@@ -312,8 +367,11 @@ export const getBountyEntriesHandler = async ({
         type: 'BountyEntry',
         imagesPerId: 4,
         include: ['tags'],
-        isModerator: ctx.user?.isModerator,
-        userId: ctx.user?.id,
+        isModerator: actsAsModerator(ctx),
+        userId: ownerViewer?.id,
+        ownerSeesHeld: isSessionOrFullUserKey(ctx),
+        seesReportListed: seesReportListed(ctx),
+        asModerator: actsAsModerator(ctx),
       }),
       getRequestImageFilter(ctx),
     ]);
@@ -382,7 +440,7 @@ export const getBountyBenefactorsHandler = async ({
   ctx: Context;
 }) => {
   try {
-    await assertBountyVisible({ bountyId: input.id }, ctx.user);
+    await assertBountyVisible({ bountyId: input.id }, ownerOrModeratorViewer(ctx));
     const benefactors = await getAllBenefactorsByBountyId({
       input: { bountyId: input.id },
       select: { unitAmount: true, user: { select: userWithCosmeticsSelect } },

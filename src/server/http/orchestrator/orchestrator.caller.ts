@@ -1,3 +1,4 @@
+import { getSystemOrchestratorToken } from '~/server/services/orchestrator/system-token';
 import { env } from '~/env/server';
 import { logToAxiom } from '~/server/logging/client';
 import { HttpCaller } from '../httpCaller';
@@ -14,15 +15,18 @@ import type { Orchestrator } from './orchestrator.types';
 const COPY_ASSET_TIMEOUT_MS = 600_000;
 
 class OrchestratorCaller extends HttpCaller {
+  private readonly token?: string;
+
   constructor(endpoint?: string, token?: string) {
     endpoint ??= env.ORCHESTRATOR_ENDPOINT;
-    token ??= env.ORCHESTRATOR_ACCESS_TOKEN;
     if (!endpoint) throw new Error('Missing ORCHESTRATOR_ENDPOINT env');
-    if (!token) throw new Error('Missing ORCHESTRATOR_ACCESS_TOKEN env');
 
-    super(endpoint, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
+    super(endpoint);
+    this.token = token;
+  }
+
+  protected override async requestHeaders() {
+    return { Authorization: `Bearer ${this.token ?? (await getSystemOrchestratorToken())}` };
   }
 
   public copyAsset({

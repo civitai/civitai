@@ -9,9 +9,12 @@ export function storylineUrl(storylineId: number) {
   return `${STORYLINES_URL}/${storylineId}`;
 }
 
-/** Where chapter 1 of an empty storyline is written: the post editor, already knowing its storyline. */
-export function storylineWriteChapterUrl(storylineId: number) {
-  return `/posts/create?storyline=${storylineId}`;
+/**
+ * Where chapter 1 of an empty storyline is written: the post editor, already knowing its storyline,
+ * or the owner's draft of it, since a second one is refused.
+ */
+export function storylineWriteChapterUrl(storylineId: number, draftPostId?: number | null) {
+  return draftPostId ? `/posts/${draftPostId}/edit` : `/posts/create?storyline=${storylineId}`;
 }
 
 /**

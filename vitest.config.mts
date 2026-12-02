@@ -206,7 +206,9 @@ const sharpExecutingTestFiles = [
   'src/server/services/blocks/__tests__/block-generation-source.upload.behavior.test.ts',
   'src/server/services/blocks/__tests__/block-image-upload.persist.test.ts',
   'src/server/services/blocks/__tests__/block-image-upload.service.test.ts',
+  'src/server/services/blocks/__tests__/listing-asset-animated-refusal.test.ts',
   'src/server/services/blocks/__tests__/listing-asset-upload-integrity.test.ts',
+  'src/server/services/blocks/__tests__/listing-cover-video.test.ts',
   'src/server/services/blocks/__tests__/listing-meta.datauri-raster.integration.test.ts',
   'src/server/services/blocks/__tests__/offsite-listing.service.test.ts',
   'src/server/utils/__tests__/listing-asset-exif-fixture.test.ts',
@@ -214,6 +216,7 @@ const sharpExecutingTestFiles = [
   'src/server/utils/__tests__/service-deal-preview.test.ts',
   'src/server/utils/__tests__/og-image-helpers.test.ts',
   'src/server/utils/__tests__/image-blurhash.test.ts',
+  'src/tests/api/og.milestone.test.ts',
 ];
 
 // 🔴 THE WHOLE MANTINE FAMILY, OR NONE OF IT. Each sibling imports `@mantine/core` itself, so a
@@ -225,7 +228,6 @@ const mantineFamily = [
   '@mantine/hooks',
   '@mantine/dates',
   '@mantine/dropzone',
-  '@mantine/modals',
   '@mantine/notifications',
   '@mantine/nprogress',
   '@mantine/tiptap',

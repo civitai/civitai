@@ -28,6 +28,7 @@ import { InstantSearch, useInstantSearch, useSearchBox } from 'react-instantsear
 import { ClearableAutoComplete } from '~/components/ClearableAutoComplete/ClearableAutoComplete';
 import { slugit } from '~/utils/string-helpers';
 import { createInstantMeiliSearch } from '~/components/Search/site-search-client';
+import { isSiteSearchProxyEnabled } from '~/components/Search/site-search-transport';
 import {
   isImageSearchIndex,
   withSemanticImageSearch,
@@ -69,7 +70,7 @@ import {
   feedSearchPathname,
   pageSearchFor,
   profileFeedSection,
-  searchSectionFromPath,
+  searchSectionFor,
   searchesFeedInPlace,
 } from '~/components/Search/search-target';
 import {
@@ -82,8 +83,15 @@ import { useFeedSearchSync } from '~/components/AutocompleteSearch/useFeedSearch
 import { ToolSearchItem } from '~/components/AutocompleteSearch/renderItems/tools';
 import { ComicsSearchItem } from '~/components/AutocompleteSearch/renderItems/comics';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
+import { SearchPolicyMessage } from '~/components/Search/SearchRefusalNotice';
+
 import { useBrowsingSettingsAddons } from '~/providers/BrowsingSettingsAddonsProvider';
-import { getSearchRefusal } from '~/components/Search/search-refusal';
+import {
+  browserChecksProfanity,
+  getSearchRefusal,
+  refusedByOf,
+  type SearchRefusal,
+} from '~/components/Search/search-refusal';
 import classes from './AutocompleteSearch.module.scss';
 import { LegacyActionIcon } from '~/components/LegacyActionIcon/LegacyActionIcon';
 import { truncate } from 'lodash-es';
@@ -100,6 +108,12 @@ import {
   setPendingSearchUpload,
 } from '~/components/Search/ImageSearchUpload/pending-search-upload';
 import { moreLikeThisHref, offersMoreLikeThis } from '~/components/Image/MoreLikeThisButton';
+
+const REFUSAL_ITEMS: Record<string, SearchRefusal> = {
+  profanity: 'profanity',
+  disabled: 'poi',
+  'blocked-words': 'blocked-words',
+};
 
 const meilisearch = createInstantMeiliSearch({ primaryKey: 'id' });
 
@@ -134,7 +148,11 @@ const searchClient: InstantSearchProps['searchClient'] = withUserHydration(
     ),
     {
       onError: () => autocompleteAvailability.setUnavailable(true),
-      onSuccess: () => autocompleteAvailability.setUnavailable(false),
+      onSuccess: () => {
+        autocompleteAvailability.setUnavailable(false);
+        autocompleteAvailability.setRefusedQuery(null);
+      },
+      onRefused: (query) => autocompleteAvailability.setRefusedQuery(query ?? null),
     }
   )
 );
@@ -163,6 +181,7 @@ const IndexSearch = forwardRef<{ focus: () => void }, Props>(({ ...props }, ref)
   // Owned above the keyed search provider below, so it outlives the remount an index switch
   // causes.
   const carriedSearchText = useRef('');
+  const wrapperRef = useRef<HTMLDivElement>(null);
 
   // Follow the section the user navigates to. This has to live ABOVE the keyed provider for the
   // same reason the carrier does: inside it, the effect would run again on the mount that a
@@ -170,7 +189,7 @@ const IndexSearch = forwardRef<{ focus: () => void }, Props>(({ ...props }, ref)
   // their pick — so the category selector would only ever "work" when it picked what the URL
   // already said.
   const pathname = usePathname();
-  const currentSection = searchSectionFromPath(pathname) || 'models';
+  const currentSection = searchSectionFor(pathname, features) || 'models';
   // Default only: an explicit selector pick is not routed through here (see resolveSearchTarget).
   const imageSearchOn = offersImageSearch(features);
   const searchTarget = resolveSearchTarget(
@@ -216,7 +235,7 @@ const IndexSearch = forwardRef<{ focus: () => void }, Props>(({ ...props }, ref)
   );
 
   return (
-    <Group className={classes.wrapper} gap={0} wrap="nowrap">
+    <Group ref={wrapperRef} className={classes.wrapper} gap={0} wrap="nowrap">
       {/*
         ABOVE the keyed provider, and that placement is the point. `<InstantSearch>` returns `null`
         whenever its search instance is not STARTED, and outside server rendering it is started
@@ -254,6 +273,11 @@ const IndexSearch = forwardRef<{ focus: () => void }, Props>(({ ...props }, ref)
         onChange={(v: string | null) => handleTargetChange(v as SearchIndexKey)}
         autoComplete="off"
         allowDeselect={false}
+        // Leaving the selector for anything outside the search leaves the search, as a blur of the
+        // input does: on mobile `onClear` closes the search bar.
+        onBlur={(event) => {
+          if (!wrapperRef.current?.contains(event.relatedTarget as Node | null)) props.onClear?.();
+        }}
       />
       <InstantSearch
         // Needs re-render, the same way `SearchLayout` does it. Otherwise the search fires with the
@@ -277,6 +301,9 @@ const IndexSearch = forwardRef<{ focus: () => void }, Props>(({ ...props }, ref)
 });
 
 IndexSearch.displayName = 'IndexSearch';
+
+const isTargetSelector = (element: EventTarget | null) =>
+  element instanceof Element && !!element.closest(`.${classes.targetSelectorRoot}`);
 
 /** The header bar: a plain search of the page on pages that search their own content, else the index search. */
 const AutocompleteSearchInner = forwardRef<{ focus: () => void }, Props>((props, ref) => {
@@ -386,12 +413,22 @@ function AutocompleteSearchContentInner<TKey extends SearchIndexKey>(
   );
   const isIllegalSearch = refusal === 'illegal';
 
-  // Check profanity in search query (only if not illegal and domain is green)
+  // Profanity (green domain only): the server's verdict where every request reaches it, else the
+  // browser's own check with the shipped list.
+  const refusedQuery = useAutocompleteAvailabilityStore((state) => state.refusedQuery);
+  const serverChecksProfanity = !browserChecksProfanity({
+    via: 'siteSearch',
+    proxyEnabled: isSiteSearchProxyEnabled(),
+  });
   const profanityAnalysis = useCheckProfanity(debouncedSearch, {
-    enabled: domainColor === 'green' && !isIllegalSearch && !!debouncedSearch,
+    enabled:
+      domainColor === 'green' && !isIllegalSearch && !!debouncedSearch && !serverChecksProfanity,
   });
 
-  const isProfaneSearch = profanityAnalysis.hasProfanity;
+  // Keyed to the query, so a refusal never blocks a different one.
+  const isProfaneSearch = serverChecksProfanity
+    ? !!debouncedSearch && refusedQuery?.trim() === debouncedSearch.trim()
+    : profanityAnalysis.hasProfanity;
 
   const items = useMemo(() => {
     if (refusal === 'illegal') {
@@ -614,11 +651,14 @@ function AutocompleteSearchContentInner<TKey extends SearchIndexKey>(
   // it commits the text, which stays as the active filter. Reaching
   // the category selector REQUIRES blurring this input, so a blur that wrote through `setSearch`
   // emptied the carrier immediately before every selector-driven index switch — the one path the
-  // carry exists for. `onClear?.()` still fires, unchanged: on mobile it is what closes the search
-  // overlay (`AppHeader` passes `onSearchDone`), and that is not ours to change here.
-  const handleBlur = () => {
+  // carry exists for. `onClear?.()` fires on every other blur: on mobile it closes the search
+  // overlay (`AppHeader` passes `onSearchDone`).
+  const handleBlur = (event: React.FocusEvent<HTMLInputElement>) => {
     if (filtersFeedInPlace) feedSearch.commit(search);
     else clearDisplayedText();
+    // Moving to the category selector beside this input is not leaving the search: on mobile,
+    // `onClear` closes the search bar, selector and all, before a category can be picked.
+    if (isTargetSelector(event.relatedTarget)) return;
     onClear?.();
   };
 
@@ -766,44 +806,15 @@ function AutocompleteSearchContentInner<TKey extends SearchIndexKey>(
               </Stack>
             );
           }
-          if (key === 'profanity') {
+          const refusedBy = Object.hasOwn(REFUSAL_ITEMS, key)
+            ? refusedByOf(REFUSAL_ITEMS[key])
+            : undefined;
+          if (refusedBy) {
             return (
-              <Stack gap="xs" align="center">
-                <Text size="sm" align="center">
-                  Your search query contains inappropriate content that violates our community
-                  guidelines.
-                </Text>
-                {profanityAnalysis.matches.length > 0 && (
-                  <Text size="xs" align="center" c="dimmed">
-                    Flagged terms: {profanityAnalysis.matches.join(', ')}
-                  </Text>
-                )}
-                <Text size="xs" align="center">
-                  Please refine your search terms to find appropriate content.
-                </Text>
-              </Stack>
-            );
-          }
-          if (key === 'disabled') {
-            return (
-              <Stack gap="xs" align="center">
-                <Text size="sm" align="center">
-                  Your search includes terms tied to real people. Content depicting real people is
-                  filtered from search results.
-                </Text>
-              </Stack>
-            );
-          }
-          if (key === 'blocked-words') {
-            return (
-              <Stack gap="xs" align="center">
-                <Text size="sm" align="center">
-                  Your search query contains blocked words and has been filtered.
-                </Text>
-                <Text size="xs" align="center">
-                  Please try a different search term.
-                </Text>
-              </Stack>
+              <SearchPolicyMessage
+                compact
+                refusedBy={currentUser?.isModerator ? refusedBy : undefined}
+              />
             );
           }
           if (key === 'error') {

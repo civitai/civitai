@@ -28,9 +28,6 @@ patchedDependencies:
   '@civitai/cybertipline-tools@0.1.0':
     hash: b5c92914227f8e97ba962a6763022ab306cdab165a2c34a834b4d182e51a8846
     path: patches/@civitai__cybertipline-tools@0.1.0.patch
-  '@civitai/generation-metadata@0.4.0':
-    hash: 784a3c8758faaa98273e1937cc9d161e11c103bca62047e084681366ebd772b8
-    path: patches/@civitai__generation-metadata@0.4.0.patch
   '@civitai/next-axiom@0.17.0':
     hash: 1cafa5d3be23d421780ce432e5d3f370d48d39c3cb9c2a71df53c03be2037b02
     path: patches/@civitai__next-axiom@0.17.0.patch
@@ -85,8 +82,8 @@ importers:
         specifier: ^0.12.0
         version: 0.12.0
       '@civitai/app-sdk':
-        specifier: ^0.85.0
-        version: 0.85.0(@civitai/client@0.2.0-beta.98)(ajv@8.20.0)(vite@6.4.4(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(sass@1.90.0)(sugarss@5.0.1(postcss@8.5.23))(terser@5.51.2)(tsx@4.20.3)(yaml@2.8.1))
+        specifier: ^0.93.0
+        version: 0.93.0(@civitai/client@0.2.0-beta.98)(ajv@8.20.0)(vite@6.4.4(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(sass@1.90.0)(sugarss@5.0.1(postcss@8.5.23))(terser@5.51.2)(tsx@4.20.3)(yaml@2.8.1))
       '@civitai/auth':
         specifier: workspace:*
         version: link:packages/civitai-auth
@@ -95,10 +92,10 @@ importers:
         version: link:packages/civitai-buzz
       '@civitai/components':
         specifier: ^0.13.0
-        version: 0.13.0(@civitai/sdk@0.24.0)
+        version: 0.13.0(@civitai/sdk@0.33.0)
       '@civitai/components-chat':
-        specifier: ^0.35.1
-        version: 0.35.1(@civitai/sdk@0.24.0)(lit@3.3.3)(zod@4.6.7)
+        specifier: ^0.37.0
+        version: 0.37.0(@civitai/sdk@0.33.0)(lit@3.3.3)(zod@4.6.7)
       '@civitai/cybertipline-tools':
         specifier: ^0.1.0
         version: 0.1.0(patch_hash=b5c92914227f8e97ba962a6763022ab306cdab165a2c34a834b4d182e51a8846)
@@ -112,8 +109,8 @@ importers:
         specifier: workspace:*
         version: link:packages/civitai-flipt
       '@civitai/generation-metadata':
-        specifier: ^0.4.0
-        version: 0.4.0(patch_hash=784a3c8758faaa98273e1937cc9d161e11c103bca62047e084681366ebd772b8)
+        specifier: ^0.5.0
+        version: 0.5.0
       '@civitai/mod-utils':
         specifier: workspace:*
         version: link:packages/civitai-mod-utils
@@ -124,14 +121,17 @@ importers:
         specifier: ^0.17.0
         version: 0.17.0(patch_hash=1cafa5d3be23d421780ce432e5d3f370d48d39c3cb9c2a71df53c03be2037b02)(next@16.4.5(patch_hash=6abf32f82fe626ed53eff00f56087bb3ce0b569686df1a59e53430d9d6ade0e7)(@babel/core@7.29.0)(@opentelemetry/api@1.9.0)(@playwright/test@1.57.0)(@types/node@24.13.3)(react-dom@18.3.1(patch_hash=7586662a868adda8986f96d46f105f8e03dae2cfcd130fe7bd27df3154e77b14)(react@18.3.1(patch_hash=eb9a0edc26a7b6e89b2d703cb4dd6fff051727f61c7d3939e2181a03531aff24)))(react@18.3.1(patch_hash=eb9a0edc26a7b6e89b2d703cb4dd6fff051727f61c7d3939e2181a03531aff24))(sass@1.90.0))
       '@civitai/orchestration-client':
-        specifier: 0.2.6
-        version: 0.2.6
+        specifier: 0.2.9
+        version: 0.2.9
       '@civitai/sdk':
-        specifier: ^0.24.0
-        version: 0.24.0
+        specifier: ^0.33.0
+        version: 0.33.0
       '@civitai/shared':
         specifier: workspace:*
         version: link:packages/civitai-shared
+      '@civitai/storage':
+        specifier: workspace:*
+        version: link:packages/civitai-storage
       '@clavata/sdk':
         specifier: ^0.2.3
         version: 0.2.3
@@ -141,6 +141,12 @@ importers:
       '@coinbase/cdp-sdk':
         specifier: ^1.13.0
         version: 1.33.0(bufferutil@4.0.9)(fastestsmallesttextencoderdecoder@1.0.22)(typescript@5.9.2)(utf-8-validate@5.0.10)
+      '@contentauth/c2pa-wasm':
+        specifier: 0.15.1
+        version: 0.15.1
+      '@datadog/pprof':
+        specifier: 5.14.4
+        version: 5.14.4
       '@discordjs/rest':
         specifier: ^2.6.0
         version: 2.6.0
@@ -189,9 +195,6 @@ importers:
       '@mantine/hooks':
         specifier: ^7.17.7
         version: 7.17.8(patch_hash=b45a85bd4d007c796b93eb90a75d3234b81cce13964921b25721734c7ed79f64)(react@18.3.1(patch_hash=eb9a0edc26a7b6e89b2d703cb4dd6fff051727f61c7d3939e2181a03531aff24))
-      '@mantine/modals':
-        specifier: ^7.17.7
-        version: 7.17.8(4b561b3b69bee8dff95c5ab723d080c8)
       '@mantine/notifications':
         specifier: ^7.17.7
         version: 7.17.8(4b561b3b69bee8dff95c5ab723d080c8)
@@ -318,6 +321,9 @@ importers:
       '@tiptap/extension-mention':
         specifier: 3.16.0
         version: 3.16.0(@tiptap/core@3.16.0(@tiptap/pm@3.16.0))(@tiptap/pm@3.16.0)(@tiptap/suggestion@3.16.0(@tiptap/core@3.16.0(@tiptap/pm@3.16.0))(@tiptap/pm@3.16.0))
+      '@tiptap/extension-table':
+        specifier: 3.16.0
+        version: 3.16.0(@tiptap/core@3.16.0(@tiptap/pm@3.16.0))(@tiptap/pm@3.16.0)
       '@tiptap/extension-text-align':
         specifier: 3.16.0
         version: 3.16.0(@tiptap/core@3.16.0(@tiptap/pm@3.16.0))
@@ -360,6 +366,9 @@ importers:
       '@trpc/server':
         specifier: ^11.17.0
         version: 11.17.0(typescript@5.9.2)
+      acorn:
+        specifier: 8.18.0
+        version: 8.18.0
       ajv:
         specifier: ^8.20.0
         version: 8.20.0
@@ -896,8 +905,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/civitai-app-assistant
       '@civitai/components-chat':
-        specifier: 0.35.0
-        version: 0.35.0(@civitai/sdk@0.24.0)(lit@3.3.3)(zod@4.6.7)
+        specifier: 0.36.0
+        version: 0.36.0(@civitai/sdk@0.33.0)(lit@3.3.3)(zod@4.6.7)
       '@dbos-inc/dbos-sdk':
         specifier: 5.3.0
         version: 5.3.0
@@ -965,6 +974,9 @@ importers:
       '@civitai/email':
         specifier: workspace:*
         version: link:../../packages/civitai-email
+      '@civitai/flipt':
+        specifier: workspace:*
+        version: link:../../packages/civitai-flipt
       '@civitai/redis':
         specifier: workspace:*
         version: link:../../packages/civitai-redis
@@ -1229,12 +1241,18 @@ importers:
       '@civitai/db':
         specifier: workspace:*
         version: link:../../packages/civitai-db
+      '@civitai/db-queries':
+        specifier: workspace:*
+        version: link:../../packages/civitai-db-queries
       '@civitai/db-schema':
         specifier: workspace:*
         version: link:../../packages/civitai-db-schema
       '@civitai/flipt':
         specifier: workspace:*
         version: link:../../packages/civitai-flipt
+      '@civitai/moderation':
+        specifier: workspace:*
+        version: link:../../packages/civitai-moderation
       '@civitai/notifications':
         specifier: workspace:*
         version: link:../../packages/civitai-notifications
@@ -1244,6 +1262,9 @@ importers:
       '@civitai/shared':
         specifier: workspace:*
         version: link:../../packages/civitai-shared
+      '@microsoft/signalr':
+        specifier: ^7.0.14
+        version: 7.0.14(bufferutil@4.0.9)(utf-8-validate@5.0.10)
       kysely:
         specifier: ^0.28.7
         version: 0.28.17
@@ -1299,6 +1320,9 @@ importers:
 
   apps/moderator:
     dependencies:
+      '@aws-sdk/client-s3':
+        specifier: ^3.490.0
+        version: 3.862.0
       '@civitai/auth':
         specifier: workspace:*
         version: link:../../packages/civitai-auth
@@ -1336,8 +1360,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/civitai-notifications
       '@civitai/orchestration-client':
-        specifier: 0.2.6
-        version: 0.2.6
+        specifier: 0.2.9
+        version: 0.2.9
       '@civitai/redis':
         specifier: workspace:*
         version: link:../../packages/civitai-redis
@@ -1353,6 +1377,9 @@ importers:
       '@tabler/icons-svelte':
         specifier: ^3.28.1
         version: 3.44.0(svelte@5.56.3(@typescript-eslint/types@8.60.1))
+      '@tanstack/svelte-virtual':
+        specifier: 3.13.12
+        version: 3.13.12(svelte@5.56.3(@typescript-eslint/types@8.60.1))
       jszip:
         specifier: ^3.10.1
         version: 3.10.1
@@ -1362,6 +1389,9 @@ importers:
       tw-animate-css:
         specifier: ^1.4.0
         version: 1.4.0
+      undici:
+        specifier: ^7.30.1
+        version: 7.30.1
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -1494,8 +1524,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/civitai-db-schema
       '@civitai/orchestration-client':
-        specifier: 0.2.6
-        version: 0.2.6
+        specifier: 0.2.9
+        version: 0.2.9
       '@civitai/redis':
         specifier: workspace:*
         version: link:../../packages/civitai-redis
@@ -1610,6 +1640,9 @@ importers:
       '@civitai/buzz':
         specifier: workspace:*
         version: link:../../packages/civitai-buzz
+      '@civitai/components':
+        specifier: 0.13.0
+        version: 0.13.0(@civitai/sdk@0.33.0)
       '@civitai/db':
         specifier: workspace:*
         version: link:../../packages/civitai-db
@@ -1620,8 +1653,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/civitai-flipt
       '@civitai/orchestration-client':
-        specifier: 0.2.6
-        version: 0.2.6
+        specifier: 0.2.9
+        version: 0.2.9
       '@civitai/redis':
         specifier: workspace:*
         version: link:../../packages/civitai-redis
@@ -1643,6 +1676,9 @@ importers:
       kysely:
         specifier: ^0.28.7
         version: 0.28.17
+      lit:
+        specifier: ^3.3.3
+        version: 3.3.3
       msgpackr:
         specifier: ^1.11.5
         version: 1.11.5
@@ -1677,6 +1713,9 @@ importers:
       eslint-plugin-svelte:
         specifier: ^2.46.1
         version: 2.46.1(eslint@8.57.1)(svelte@5.56.3(@typescript-eslint/types@8.60.1))(ts-node@10.9.2(@swc/core@1.15.11(@swc/helpers@0.5.23))(@types/node@20.19.9)(typescript@5.9.3))
+      fake-indexeddb:
+        specifier: ^6.2.8
+        version: 6.2.8
       svelte:
         specifier: ^5.0.0
         version: 5.56.3(@typescript-eslint/types@8.60.1)
@@ -1874,7 +1913,7 @@ importers:
     dependencies:
       '@civitai/components':
         specifier: 0.9.2
-        version: 0.9.2(@civitai/sdk@0.24.0)
+        version: 0.9.2(@civitai/sdk@0.33.0)
       '@civitai/shared':
         specifier: workspace:*
         version: link:../civitai-shared
@@ -1931,6 +1970,9 @@ importers:
       '@civitai/db-schema':
         specifier: workspace:*
         version: link:../civitai-db-schema
+      obscenity:
+        specifier: ^0.4.5
+        version: 0.4.5
       semver:
         specifier: ^7.6.0
         version: 7.8.5
@@ -1951,6 +1993,9 @@ importers:
         specifier: ^4.6.7
         version: 4.6.7
     devDependencies:
+      '@aws-sdk/client-s3':
+        specifier: ^3.490.0
+        version: 3.862.0
       vitest:
         specifier: ^4.1.11
         version: 4.1.11(@opentelemetry/api@1.9.0)(@types/node@24.13.3)(@vitest/browser-playwright@4.1.11)(@vitest/coverage-v8@4.1.11)(happy-dom@20.14.6(bufferutil@4.0.9)(utf-8-validate@5.0.10))(jsdom@27.4.0(@noble/hashes@1.8.0)(bufferutil@4.0.9)(utf-8-validate@5.0.10))(msw@2.12.10(@types/node@24.13.3)(typescript@5.9.3))(vite@6.4.4(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(sass@1.90.0)(sugarss@5.0.1(postcss@8.5.23))(terser@5.51.2)(tsx@4.20.3)(yaml@2.9.1))
@@ -2458,8 +2503,8 @@ packages:
   '@chevrotain/utils@10.5.0':
     resolution: {integrity: sha512-hBzuU5+JjB2cqNZyszkDHZgOSrUUT8V3dhgRl8Q9Gp6dAj/H5+KILGjbhDpc3Iy9qmqlm/akuOI2ut9VUtzJxQ==}
 
-  '@civitai/app-sdk@0.85.0':
-    resolution: {integrity: sha512-tMAagvffjkEYpZXYIEOhz1mPCOlaMkdLx1drQEix3nft7xMxHVoMCIcDA/HJx/GOV+eHxzlsgnybKNtMb4jg9g==}
+  '@civitai/app-sdk@0.93.0':
+    resolution: {integrity: sha512-7rLJ03ui7dW4u38iYU1R+G8SVR8AClEl5pHuD8uma09huYvPFIi5p4LXp07GFpsl0b8vUCS4m39zdvSYfvz4fg==}
     engines: {node: '>=20'}
     peerDependencies:
       '@civitai/client': ^0.2.0-beta.98
@@ -2477,15 +2522,15 @@ packages:
     resolution: {integrity: sha512-hjWw+5xI7xkFjk6PcteUSMA9Y/BegaY3E8M/clJc/tCz3DNgwVACz2W7wazysrUwn4VuzKtq+9nzF048CrSDEA==}
     engines: {git: '>=2.11.0', node: '>=18.0.0', npm: '>=7.19.0', yarn: '>=1.7.0'}
 
-  '@civitai/components-chat@0.35.0':
-    resolution: {integrity: sha512-VjOCqSvYBNoKd6A86djpi62GSe8CZcThyJT+HHdFjv0XQSAY/yOIyrrUIBgAMmKcYO2AJj1AW1UGehbg2E5TTA==}
+  '@civitai/components-chat@0.36.0':
+    resolution: {integrity: sha512-kPrxtCSSjmX4juXURotNV8qxFvuFwb2IM0TSlE9OO17fNicH92DM20TJs2F8QAr6oKc7aMEKlpJobBX7ZTH8zQ==}
     engines: {node: '>=20'}
     peerDependencies:
       '@civitai/sdk': '>=0.8.0 <1.0.0'
       lit: ^3.3.0
 
-  '@civitai/components-chat@0.35.1':
-    resolution: {integrity: sha512-EgKg+m3Ksg34hBwMYDmk983LBx59yJBKmll9iUL+YrQWLh0ypJiUc9Ekhgf5022adEvhoWtvmC3r12HgxTPorQ==}
+  '@civitai/components-chat@0.37.0':
+    resolution: {integrity: sha512-moSi0prLG+rNI58Oc9CrT4K1RuyhpybYAaSmUfPz54WUtvkqmxKXAAcFKUUH/rRYgLqHWYp7EtCfQfz+0p6cmA==}
     engines: {node: '>=20'}
     peerDependencies:
       '@civitai/sdk': '>=0.8.0 <1.0.0'
@@ -2493,6 +2538,15 @@ packages:
 
   '@civitai/components@0.13.0':
     resolution: {integrity: sha512-/xP5upRRy+HPEPFELRmIZHiQ8JpTnm1tqTzRhX58JHACLwT8mB0qAM/EoKQ1dj71uioQf/Kj/s3ljRe+hnK5Og==}
+    engines: {node: '>=20'}
+    peerDependencies:
+      '@civitai/sdk': '>=0.1.0 <1.0.0'
+    peerDependenciesMeta:
+      '@civitai/sdk':
+        optional: true
+
+  '@civitai/components@0.13.1':
+    resolution: {integrity: sha512-nOVtWbX/vp5uQSsiZTnzFOReUglR+LZvZbBgMhHdahCHQ5/ziyGhj7GtFJYcLUx2V/n03M7IPhT3qWGB304OVg==}
     engines: {node: '>=20'}
     peerDependencies:
       '@civitai/sdk': '>=0.1.0 <1.0.0'
@@ -2513,8 +2567,8 @@ packages:
     resolution: {integrity: sha512-j+aIZy+d3mvPhE93lrx9d3k08PABFeH025DIYuR1T5LWqJ9xnAHTuFXdhLCeIDZESdOg95fNJcVqhOvAcCpddw==}
     engines: {node: '>=22.18.0', npm: '>=10', pnpm: '>=10'}
 
-  '@civitai/generation-metadata@0.4.0':
-    resolution: {integrity: sha512-IeIzZS00l68rpra3yM9ta6LCBQugTTLa9W2ZvExfb+tXJn5sgmU+qjZW/BT7LNJHzFUR24QfSPVN2hIL56VCnQ==}
+  '@civitai/generation-metadata@0.5.0':
+    resolution: {integrity: sha512-Fqa4DTJlGILWfQnP9th26QYAraG9nZITMzcSo//6bs2UvGIAZIDUUh0V8bUhJhTRWN2r78QdKFt9CCw5t7U3dA==}
     engines: {node: '>=20'}
 
   '@civitai/next-axiom@0.17.0':
@@ -2523,12 +2577,12 @@ packages:
     peerDependencies:
       next: ^12.1.4 || ^13 || ^14
 
-  '@civitai/orchestration-client@0.2.6':
-    resolution: {integrity: sha512-94iQStA5wOW6dm9sL1TaZiYS8DaWGWb45ACSKUsMvURXqg37aCMaNDggPIlto+eEnQj7ouSYXKlfo8pdRKFbxQ==}
+  '@civitai/orchestration-client@0.2.9':
+    resolution: {integrity: sha512-mRQjZp0Hp23WGyrbn7ZlfTCxXWWgXOJfBHeOiAKI1hWsbQnt3V+HhQ756AN/WTTHyyOElv4wT3PeM6quZ61LbQ==}
     engines: {git: '>=2.11.0', node: '>=18.0.0', npm: '>=7.19.0', yarn: '>=1.7.0'}
 
-  '@civitai/sdk@0.24.0':
-    resolution: {integrity: sha512-eoflUOqn82Jpz5fbBCVddCeFe9CH/Z7R48JJ1DfVydvjX4HU858VWfI4jWWuxs4SYdFcqQE2sCASI2v8j+9LTg==}
+  '@civitai/sdk@0.33.0':
+    resolution: {integrity: sha512-L68MIna9An+KynhNQrBrRK1k9fmyxT1zXI/TjbWuVoxGJmjbngitvEHZnl2HA1vjqIcZCTbcF6Qtcf2lMU0euw==}
     engines: {node: '>=20'}
 
   '@civitai/theme@0.5.2':
@@ -2549,6 +2603,9 @@ packages:
   '@colors/colors@1.6.0':
     resolution: {integrity: sha512-Ir+AOibqzrIsL6ajt3Rz3LskB7OiMVHqltZmspbW/TJuTVuyOMirVqAkjfY6JISiLHgyNqicAC8AyHHGzNd/dA==}
     engines: {node: '>=0.1.90'}
+
+  '@contentauth/c2pa-wasm@0.15.1':
+    resolution: {integrity: sha512-Qa6/ILQcPlDx/8f3Af2rQVCZ9Df8cfOoclXUqW1JFNuXozyCDCmV8BfGO9ES246KTgunetyKjs/zhiDWx7T1TQ==}
 
   '@cspotcode/source-map-support@0.8.1':
     resolution: {integrity: sha512-IchNf6dN4tHoMFIn/7OE8LWZ19Y6q/67Bmf6vnGREv8RSbBVb9LPJxEcnwrcwX6ixSvaiGoomAUvu4YSxXrVgw==}
@@ -3645,14 +3702,6 @@ packages:
     resolution: {integrity: sha512-96qygbkTjRhdkzd5HDU8fMziemN/h758/EwrFu7TlWrEP10Vw076u+Ap/sG6OT4RGPZYYoHrTlT+mkCZblWHuw==}
     peerDependencies:
       react: ^18.x || ^19.x
-
-  '@mantine/modals@7.17.8':
-    resolution: {integrity: sha512-7Eylnopjh8b0xIrtXnle8DsNsLghq82uUYMalm54nMaCSD9N/qAuCPGfAE0k2tsWj5cGDC2/uMbU0RSBjGanbA==}
-    peerDependencies:
-      '@mantine/core': 7.17.8
-      '@mantine/hooks': 7.17.8
-      react: ^18.x || ^19.x
-      react-dom: ^18.x || ^19.x
 
   '@mantine/notifications@7.17.8':
     resolution: {integrity: sha512-/YK16IZ198W6ru/IVecCtHcVveL08u2c8TbQTu/2p26LSIM9AbJhUkrU6H+AO0dgVVvmdmNdvPxcJnfq3S9TMg==}
@@ -5352,6 +5401,11 @@ packages:
       react: ^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0
       react-dom: ^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0
 
+  '@tanstack/svelte-virtual@3.13.12':
+    resolution: {integrity: sha512-SsOinCktvpMFbdSW61X6jeUNaJvD1tmt30AFVSLe1FQxGxjdPkZo0gAsoVPqM9FFZqidvvXQ4gpadDaTz/yGxA==}
+    peerDependencies:
+      svelte: ^3.48.0 || ^4.0.0 || ^5.0.0
+
   '@tanstack/table-core@8.20.5':
     resolution: {integrity: sha512-P9dF7XbibHph2PFRz8gfBKEXEY/HJPOhym8CHmjF8y3q5mWpKx9xtZapXQUWCgkqvsK0R46Azuz+VaxD4Xl+Tg==}
     engines: {node: '>=12'}
@@ -5490,6 +5544,12 @@ packages:
     resolution: {integrity: sha512-Vnq5vW801zPbu1LtKeA5k4R241jY+hRjXeijYwIPxy15KzIiipY12518HiCf6/8kkRbMxgOfdYg9X4BRV3HV3g==}
     peerDependencies:
       '@tiptap/core': 3.23.4
+
+  '@tiptap/extension-table@3.16.0':
+    resolution: {integrity: sha512-m7h7YdffWxI0lglKUfR+39UD9psOprn/E4qYzjxOSXl1rg8DnP6zi8LF+5X+v32my9WBbizXxVBIdy8AuDWxAw==}
+    peerDependencies:
+      '@tiptap/core': ^3.16.0
+      '@tiptap/pm': ^3.16.0
 
   '@tiptap/extension-text-align@3.16.0':
     resolution: {integrity: sha512-+9mgmd9rSM394/wwBBcxLW9/xzz66j+vUSYMeWcZFC0so/jibu4HcW1lPqKJfQ2F6xAD/xe4cQfckvpdjQaR1Q==}
@@ -6277,16 +6337,6 @@ packages:
   acorn-walk@8.3.4:
     resolution: {integrity: sha512-ueEepnujpqee2o5aIYnvHU6C0A42MNdsIDeqy5BydrkuC5R1ZuUFnm27EeFJGoEHJQgn3uleRvmTXaJgfXbt4g==}
     engines: {node: '>=0.4.0'}
-
-  acorn@8.15.0:
-    resolution: {integrity: sha512-NZyJarBfL7nWwIq+FDL6Zp/yHEhePMNnnJ0y3qfieCrmNvYct8uvtiV41UvlSe6apAfk0fY1FbWx+NwfmpvtTg==}
-    engines: {node: '>=0.4.0'}
-    hasBin: true
-
-  acorn@8.16.0:
-    resolution: {integrity: sha512-UVJyE9MttOsBQIDKw1skb9nAwQuR5wuGD3+82K6JgJlm/Y+KI92oNsMNGZCYdDsVtRHSak0pcV5Dno5+4jh9sw==}
-    engines: {node: '>=0.4.0'}
-    hasBin: true
 
   acorn@8.18.0:
     resolution: {integrity: sha512-lGq+9yr1/GuAWaVYIHRjvvySG5/4VfKIvC8EWxStPdcDh/Ka7FG3twP6v4d5BkravUilhIAsG4Qj83t02LWUPQ==}
@@ -7790,6 +7840,10 @@ packages:
   eyes@0.1.8:
     resolution: {integrity: sha512-GipyPsXO1anza0AOZdy69Im7hGFCNB7Y/NGjDlZGJ3GJJLtwNSb2vrzYrTYJRrRloVx7pl+bhUaTB8yiccPvFQ==}
     engines: {node: '> 0.1.90'}
+
+  fake-indexeddb@6.2.8:
+    resolution: {integrity: sha512-mpVW/HLUqwKXJ6F/s0hMgdK1eQfM4ncTHDioNGHWL0WKV3VcZCoZq1NKgboBbAge07aRCO7L48yziKssL59XEQ==}
+    engines: {node: '>=18'}
 
   fast-check@3.23.2:
     resolution: {integrity: sha512-h5+1OzzfCC3Ef7VbtKdcv7zsstUQwUDlYpUTvjeUsJAssPgLn7QzbboPtL5ro04Mq0rPOsMzl7q5hIbRs2wD1A==}
@@ -13505,7 +13559,7 @@ snapshots:
 
   '@chevrotain/utils@10.5.0': {}
 
-  '@civitai/app-sdk@0.85.0(@civitai/client@0.2.0-beta.98)(ajv@8.20.0)(vite@6.4.4(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(sass@1.90.0)(sugarss@5.0.1(postcss@8.5.23))(terser@5.51.2)(tsx@4.20.3)(yaml@2.8.1))':
+  '@civitai/app-sdk@0.93.0(@civitai/client@0.2.0-beta.98)(ajv@8.20.0)(vite@6.4.4(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(sass@1.90.0)(sugarss@5.0.1(postcss@8.5.23))(terser@5.51.2)(tsx@4.20.3)(yaml@2.8.1))':
     optionalDependencies:
       '@civitai/client': 0.2.0-beta.98
       ajv: 8.20.0
@@ -13518,11 +13572,11 @@ snapshots:
       tslib: 2.8.1
     optional: true
 
-  '@civitai/components-chat@0.35.0(@civitai/sdk@0.24.0)(lit@3.3.3)(zod@4.6.7)':
+  '@civitai/components-chat@0.36.0(@civitai/sdk@0.33.0)(lit@3.3.3)(zod@4.6.7)':
     dependencies:
       '@ai-sdk/openai-compatible': 2.0.77(zod@4.6.7)
-      '@civitai/components': 0.13.0(@civitai/sdk@0.24.0)
-      '@civitai/sdk': 0.24.0
+      '@civitai/components': 0.13.1(@civitai/sdk@0.33.0)
+      '@civitai/sdk': 0.33.0
       '@modelcontextprotocol/sdk': 1.32.1(zod@4.6.7)
       ai: 6.0.289(zod@4.6.7)
       dompurify: 3.4.17
@@ -13534,11 +13588,11 @@ snapshots:
       - supports-color
       - zod
 
-  '@civitai/components-chat@0.35.1(@civitai/sdk@0.24.0)(lit@3.3.3)(zod@4.6.7)':
+  '@civitai/components-chat@0.37.0(@civitai/sdk@0.33.0)(lit@3.3.3)(zod@4.6.7)':
     dependencies:
       '@ai-sdk/openai-compatible': 2.0.77(zod@4.6.7)
-      '@civitai/components': 0.13.0(@civitai/sdk@0.24.0)
-      '@civitai/sdk': 0.24.0
+      '@civitai/components': 0.13.1(@civitai/sdk@0.33.0)
+      '@civitai/sdk': 0.33.0
       '@modelcontextprotocol/sdk': 1.32.1(zod@4.6.7)
       ai: 6.0.289(zod@4.6.7)
       dompurify: 3.4.17
@@ -13550,25 +13604,32 @@ snapshots:
       - supports-color
       - zod
 
-  '@civitai/components@0.13.0(@civitai/sdk@0.24.0)':
+  '@civitai/components@0.13.0(@civitai/sdk@0.33.0)':
     dependencies:
       '@civitai/theme': 0.5.2
       lit: 3.3.3
     optionalDependencies:
-      '@civitai/sdk': 0.24.0
+      '@civitai/sdk': 0.33.0
 
-  '@civitai/components@0.9.2(@civitai/sdk@0.24.0)':
+  '@civitai/components@0.13.1(@civitai/sdk@0.33.0)':
     dependencies:
       '@civitai/theme': 0.5.2
       lit: 3.3.3
     optionalDependencies:
-      '@civitai/sdk': 0.24.0
+      '@civitai/sdk': 0.33.0
+
+  '@civitai/components@0.9.2(@civitai/sdk@0.33.0)':
+    dependencies:
+      '@civitai/theme': 0.5.2
+      lit: 3.3.3
+    optionalDependencies:
+      '@civitai/sdk': 0.33.0
 
   '@civitai/cybertipline-tools@0.1.0(patch_hash=b5c92914227f8e97ba962a6763022ab306cdab165a2c34a834b4d182e51a8846)':
     dependencies:
       fast-xml-parser: 5.10.1
 
-  '@civitai/generation-metadata@0.4.0(patch_hash=784a3c8758faaa98273e1937cc9d161e11c103bca62047e084681366ebd772b8)':
+  '@civitai/generation-metadata@0.5.0':
     dependencies:
       exifreader: 4.52.0
       zod: 4.6.7
@@ -13578,15 +13639,15 @@ snapshots:
       next: 16.4.5(patch_hash=6abf32f82fe626ed53eff00f56087bb3ce0b569686df1a59e53430d9d6ade0e7)(@babel/core@7.29.0)(@opentelemetry/api@1.9.0)(@playwright/test@1.57.0)(@types/node@24.13.3)(react-dom@18.3.1(patch_hash=7586662a868adda8986f96d46f105f8e03dae2cfcd130fe7bd27df3154e77b14)(react@18.3.1(patch_hash=eb9a0edc26a7b6e89b2d703cb4dd6fff051727f61c7d3939e2181a03531aff24)))(react@18.3.1(patch_hash=eb9a0edc26a7b6e89b2d703cb4dd6fff051727f61c7d3939e2181a03531aff24))(sass@1.90.0)
       whatwg-fetch: 3.6.20
 
-  '@civitai/orchestration-client@0.2.6':
+  '@civitai/orchestration-client@0.2.9':
     dependencies:
       '@hey-api/client-fetch': 0.1.14
       rfc6902: 5.2.0
       tslib: 2.8.1
 
-  '@civitai/sdk@0.24.0':
+  '@civitai/sdk@0.33.0':
     dependencies:
-      '@civitai/orchestration-client': 0.2.6
+      '@civitai/orchestration-client': 0.2.9
 
   '@civitai/theme@0.5.2': {}
 
@@ -13619,6 +13680,8 @@ snapshots:
       - utf-8-validate
 
   '@colors/colors@1.6.0': {}
+
+  '@contentauth/c2pa-wasm@0.15.1': {}
 
   '@cspotcode/source-map-support@0.8.1':
     dependencies:
@@ -14560,13 +14623,6 @@ snapshots:
     dependencies:
       react: 18.3.1(patch_hash=eb9a0edc26a7b6e89b2d703cb4dd6fff051727f61c7d3939e2181a03531aff24)
 
-  '@mantine/modals@7.17.8(4b561b3b69bee8dff95c5ab723d080c8)':
-    dependencies:
-      '@mantine/core': 7.17.8(patch_hash=931d5abe5ba37a67dbf2fd359d8e27219d22e4824a178377cc47c4fe13c73b8f)(@mantine/hooks@7.17.8(patch_hash=b45a85bd4d007c796b93eb90a75d3234b81cce13964921b25721734c7ed79f64)(react@18.3.1(patch_hash=eb9a0edc26a7b6e89b2d703cb4dd6fff051727f61c7d3939e2181a03531aff24)))(@types/react@18.0.14)(react-dom@18.3.1(patch_hash=7586662a868adda8986f96d46f105f8e03dae2cfcd130fe7bd27df3154e77b14)(react@18.3.1(patch_hash=eb9a0edc26a7b6e89b2d703cb4dd6fff051727f61c7d3939e2181a03531aff24)))(react@18.3.1(patch_hash=eb9a0edc26a7b6e89b2d703cb4dd6fff051727f61c7d3939e2181a03531aff24))
-      '@mantine/hooks': 7.17.8(patch_hash=b45a85bd4d007c796b93eb90a75d3234b81cce13964921b25721734c7ed79f64)(react@18.3.1(patch_hash=eb9a0edc26a7b6e89b2d703cb4dd6fff051727f61c7d3939e2181a03531aff24))
-      react: 18.3.1(patch_hash=eb9a0edc26a7b6e89b2d703cb4dd6fff051727f61c7d3939e2181a03531aff24)
-      react-dom: 18.3.1(patch_hash=7586662a868adda8986f96d46f105f8e03dae2cfcd130fe7bd27df3154e77b14)(react@18.3.1(patch_hash=eb9a0edc26a7b6e89b2d703cb4dd6fff051727f61c7d3939e2181a03531aff24))
-
   '@mantine/notifications@7.17.8(4b561b3b69bee8dff95c5ab723d080c8)':
     dependencies:
       '@mantine/core': 7.17.8(patch_hash=931d5abe5ba37a67dbf2fd359d8e27219d22e4824a178377cc47c4fe13c73b8f)(@mantine/hooks@7.17.8(patch_hash=b45a85bd4d007c796b93eb90a75d3234b81cce13964921b25721734c7ed79f64)(react@18.3.1(patch_hash=eb9a0edc26a7b6e89b2d703cb4dd6fff051727f61c7d3939e2181a03531aff24)))(@types/react@18.0.14)(react-dom@18.3.1(patch_hash=7586662a868adda8986f96d46f105f8e03dae2cfcd130fe7bd27df3154e77b14)(react@18.3.1(patch_hash=eb9a0edc26a7b6e89b2d703cb4dd6fff051727f61c7d3939e2181a03531aff24)))(react@18.3.1(patch_hash=eb9a0edc26a7b6e89b2d703cb4dd6fff051727f61c7d3939e2181a03531aff24))
@@ -14608,7 +14664,7 @@ snapshots:
       '@types/estree-jsx': 1.0.5
       '@types/hast': 3.0.4
       '@types/mdx': 2.0.13
-      acorn: 8.15.0
+      acorn: 8.18.0
       collapse-white-space: 2.1.0
       devlop: 1.1.0
       estree-util-is-identifier-name: 3.0.0
@@ -14617,7 +14673,7 @@ snapshots:
       hast-util-to-jsx-runtime: 2.3.6
       markdown-extensions: 2.0.0
       recma-build-jsx: 1.0.0
-      recma-jsx: 1.0.1(acorn@8.15.0)
+      recma-jsx: 1.0.1(acorn@8.18.0)
       recma-stringify: 1.0.0
       rehype-recma: 1.0.0
       remark-mdx: 3.1.1
@@ -16620,6 +16676,11 @@ snapshots:
       react: 18.3.1(patch_hash=eb9a0edc26a7b6e89b2d703cb4dd6fff051727f61c7d3939e2181a03531aff24)
       react-dom: 18.3.1(patch_hash=7586662a868adda8986f96d46f105f8e03dae2cfcd130fe7bd27df3154e77b14)(react@18.3.1(patch_hash=eb9a0edc26a7b6e89b2d703cb4dd6fff051727f61c7d3939e2181a03531aff24))
 
+  '@tanstack/svelte-virtual@3.13.12(svelte@5.56.3(@typescript-eslint/types@8.60.1))':
+    dependencies:
+      '@tanstack/virtual-core': 3.13.12
+      svelte: 5.56.3(@typescript-eslint/types@8.60.1)
+
   '@tanstack/table-core@8.20.5': {}
 
   '@tanstack/virtual-core@3.11.2': {}
@@ -16734,6 +16795,11 @@ snapshots:
   '@tiptap/extension-strike@3.23.4(@tiptap/core@3.16.0(@tiptap/pm@3.16.0))':
     dependencies:
       '@tiptap/core': 3.16.0(@tiptap/pm@3.16.0)
+
+  '@tiptap/extension-table@3.16.0(@tiptap/core@3.16.0(@tiptap/pm@3.16.0))(@tiptap/pm@3.16.0)':
+    dependencies:
+      '@tiptap/core': 3.16.0(@tiptap/pm@3.16.0)
+      '@tiptap/pm': 3.16.0
 
   '@tiptap/extension-text-align@3.16.0(@tiptap/core@3.16.0(@tiptap/pm@3.16.0))':
     dependencies:
@@ -17683,9 +17749,9 @@ snapshots:
       obug: 2.1.1
       std-env: 4.2.0
       tinyrainbow: 3.1.0
-      vitest: 4.1.11(@opentelemetry/api@1.9.0)(@types/node@20.19.9)(@vitest/browser-playwright@4.1.11)(@vitest/coverage-v8@4.1.11)(happy-dom@20.14.6(bufferutil@4.0.9)(utf-8-validate@5.0.10))(jsdom@27.4.0(@noble/hashes@1.8.0)(bufferutil@4.0.9)(utf-8-validate@5.0.10))(msw@2.12.10(@types/node@20.19.9)(typescript@5.9.2))(vite@6.4.4(@types/node@20.19.9)(jiti@2.7.0)(lightningcss@1.32.0)(sass@1.90.0)(sugarss@5.0.1(postcss@8.5.23))(terser@5.51.2)(tsx@4.20.3)(yaml@2.9.1))
+      vitest: 4.1.11(@opentelemetry/api@1.9.0)(@types/node@24.13.3)(@vitest/browser-playwright@4.1.11)(@vitest/coverage-v8@4.1.11)(happy-dom@20.14.6(bufferutil@4.0.9)(utf-8-validate@5.0.10))(jsdom@27.4.0(@noble/hashes@1.8.0)(bufferutil@4.0.9)(utf-8-validate@5.0.10))(msw@2.12.10(@types/node@24.13.3)(typescript@5.9.2))(vite@6.4.4(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(sass@1.90.0)(sugarss@5.0.1(postcss@8.5.23))(terser@5.51.2)(tsx@4.20.3)(yaml@2.8.1))
     optionalDependencies:
-      '@vitest/browser': 4.1.11(bufferutil@4.0.9)(msw@2.12.10(@types/node@20.19.9)(typescript@5.9.2))(utf-8-validate@5.0.10)(vite@6.4.4(@types/node@20.19.9)(jiti@2.7.0)(lightningcss@1.32.0)(sass@1.90.0)(sugarss@5.0.1(postcss@8.5.23))(terser@5.51.2)(tsx@4.20.3)(yaml@2.9.1))(vitest@4.1.11)
+      '@vitest/browser': 4.1.11(bufferutil@4.0.9)(msw@2.12.10(@types/node@24.13.3)(typescript@5.9.2))(utf-8-validate@5.0.10)(vite@6.4.4(@types/node@24.13.3)(jiti@2.7.0)(lightningcss@1.32.0)(sass@1.90.0)(sugarss@5.0.1(postcss@8.5.23))(terser@5.51.2)(tsx@4.20.3)(yaml@2.8.1))(vitest@4.1.11)
 
   '@vitest/expect@4.1.11':
     dependencies:
@@ -17798,25 +17864,17 @@ snapshots:
       mime-types: 3.0.2
       negotiator: 1.1.0
 
-  acorn-import-attributes@1.9.5(acorn@8.16.0):
+  acorn-import-attributes@1.9.5(acorn@8.18.0):
     dependencies:
-      acorn: 8.16.0
+      acorn: 8.18.0
 
-  acorn-jsx@5.3.2(acorn@8.15.0):
+  acorn-jsx@5.3.2(acorn@8.18.0):
     dependencies:
-      acorn: 8.15.0
-
-  acorn-jsx@5.3.2(acorn@8.16.0):
-    dependencies:
-      acorn: 8.16.0
+      acorn: 8.18.0
 
   acorn-walk@8.3.4:
     dependencies:
       acorn: 8.18.0
-
-  acorn@8.15.0: {}
-
-  acorn@8.16.0: {}
 
   acorn@8.18.0: {}
 
@@ -19517,8 +19575,8 @@ snapshots:
 
   espree@9.6.1:
     dependencies:
-      acorn: 8.16.0
-      acorn-jsx: 5.3.2(acorn@8.16.0)
+      acorn: 8.18.0
+      acorn-jsx: 5.3.2(acorn@8.18.0)
       eslint-visitor-keys: 3.4.3
 
   esquery@1.6.0:
@@ -19658,6 +19716,8 @@ snapshots:
   extend@3.0.2: {}
 
   eyes@0.1.8: {}
+
+  fake-indexeddb@6.2.8: {}
 
   fast-check@3.23.2:
     dependencies:
@@ -20540,15 +20600,15 @@ snapshots:
 
   import-in-the-middle@2.0.6:
     dependencies:
-      acorn: 8.16.0
-      acorn-import-attributes: 1.9.5(acorn@8.16.0)
+      acorn: 8.18.0
+      acorn-import-attributes: 1.9.5(acorn@8.18.0)
       cjs-module-lexer: 2.2.0
       module-details-from-path: 1.0.4
 
   import-in-the-middle@3.0.0:
     dependencies:
-      acorn: 8.16.0
-      acorn-import-attributes: 1.9.5(acorn@8.16.0)
+      acorn: 8.18.0
+      acorn-import-attributes: 1.9.5(acorn@8.18.0)
       cjs-module-lexer: 2.2.0
       module-details-from-path: 1.0.4
 
@@ -21674,8 +21734,8 @@ snapshots:
 
   micromark-extension-mdxjs@3.0.0:
     dependencies:
-      acorn: 8.16.0
-      acorn-jsx: 5.3.2(acorn@8.16.0)
+      acorn: 8.18.0
+      acorn-jsx: 5.3.2(acorn@8.18.0)
       micromark-extension-mdx-expression: 3.0.1
       micromark-extension-mdx-jsx: 3.0.2
       micromark-extension-mdx-md: 2.0.0
@@ -21866,7 +21926,7 @@ snapshots:
 
   mlly@1.8.2:
     dependencies:
-      acorn: 8.16.0
+      acorn: 8.18.0
       pathe: 2.0.3
       pkg-types: 1.3.1
       ufo: 1.6.4
@@ -23461,10 +23521,10 @@ snapshots:
       estree-util-build-jsx: 3.0.1
       vfile: 6.0.3
 
-  recma-jsx@1.0.1(acorn@8.15.0):
+  recma-jsx@1.0.1(acorn@8.18.0):
     dependencies:
-      acorn: 8.15.0
-      acorn-jsx: 5.3.2(acorn@8.15.0)
+      acorn: 8.18.0
+      acorn-jsx: 5.3.2(acorn@8.18.0)
       estree-util-to-js: 2.0.0
       recma-parse: 1.0.0
       recma-stringify: 1.0.0

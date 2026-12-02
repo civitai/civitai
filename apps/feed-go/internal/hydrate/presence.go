@@ -24,6 +24,7 @@ const (
 	CacheEventDecorations = "event-decorations"
 	CacheMetrics          = "metrics"
 	CacheCosmetics        = "cosmetics"
+	CacheImageTags        = "image-tags"
 )
 
 // metricHashPrefix is metricHashKey without the `:<id>` (a test pins the two together).
@@ -55,13 +56,15 @@ var PageCaches = []PageCache{
 	{Name: CacheThumbnails, Key: KeyThumbnails},
 	{Name: CacheTagIDs, Key: KeyTagIDs, Reason: "tag-ids-miss"},
 	{Name: CacheEventDecorations, Key: KeyImageEvents, Reason: "event-decoration-miss"},
+	// Read only for a request with PageRequest.Tags (image.getInfinite's include 'tags').
+	{Name: CacheImageTags, Key: KeyImageTags, Reason: "image-tags-miss"},
 	{Name: CacheMetrics, Key: metricHashPrefix, Reason: "metrics-miss"},
 	{Name: CacheCosmetics, Key: KeyCosmetics},
 }
 
 // MissReason is the fallback reason a miss on the named cache raises when s serves: "" for a cache
 // s.Compute answers (MissCaches, shared with the miss computation; the metric hashes only when s
-// reads ClickHouse); else the PageCaches Reason of a
+// reads ClickHouse; the image resources only while imageResourcesComputed); else the PageCaches Reason of a
 // page cache, the lookup spec's reason for another computed cache (model-frames), and "" for any
 // other name.
 func (s *Sources) MissReason(name string) string {
@@ -71,6 +74,13 @@ func (s *Sources) MissReason(name string) string {
 			return ""
 		}
 		return "metrics-miss"
+	}
+	if name == MissImageResources {
+		// Computed only while the Node lookup reads the replica (imageResourcesComputed).
+		if s.imageResourcesComputed() {
+			return ""
+		}
+		return "image-resources-miss"
 	}
 	if s.Compute != nil && slices.Contains(MissCaches, name) {
 		return ""
@@ -157,7 +167,20 @@ func (s *Sources) Check(ctx context.Context, req PageRequest, racedSince time.Ti
 			read *PackedRead
 		}{CacheEventDecorations, images, s.Packed.Queue(stage1, KeyImageEvents, images, 0)})
 	}
+	// As Page: the votable tags only when the include list asks for them.
+	if req.Tags {
+		reads = append(reads, struct {
+			name string
+			ids  []int
+			read *PackedRead
+		}{CacheImageTags, images, s.Packed.Queue(stage1, KeyImageTags, images, 0)})
+	}
 	metrics := s.queueMetricsExists(stage1, images)
+	// As Page: the image meta only with 'metaSelect' (read raw: its values are compressed).
+	var meta *metaRead
+	if req.MetaSelect {
+		meta = s.queueMeta(stage1, images)
+	}
 	stage1.Exec(ctx)
 
 	out := map[string]int{}
@@ -202,6 +225,27 @@ func (s *Sources) Check(ctx context.Context, req PageRequest, racedSince time.Ti
 			out[r.name] = n
 		}
 		countRaced(r.name, entries)
+	}
+	if meta != nil {
+		// A miss as imageMetasFrom reads one: no key, or a value it would look up (unreadable, a
+		// debounce marker, another image's); a failed read is an error.
+		for i, id := range meta.ids {
+			if meta.cmds == nil {
+				out[MissImageMeta]++
+				continue
+			}
+			b, err := meta.cmds[i].Bytes()
+			if errors.Is(err, redis.Nil) {
+				out[MissImageMeta]++
+				continue
+			}
+			if err != nil {
+				return PresenceResult{}, fmt.Errorf("presence %s: %w", MissImageMeta, err)
+			}
+			if _, ok, _ := metaEntry(b, id, true); !ok {
+				out[MissImageMeta]++
+			}
+		}
 	}
 	for _, m := range metrics {
 		n, err := m.exists.Result()
@@ -404,6 +448,20 @@ func presenceOf(ctx context.Context) *PresenceProbe {
 // holds).
 func (p *PresenceProbe) VisibleModel3DIDs(context.Context, []int, int, bool) (map[int]bool, error) {
 	return map[int]bool{}, nil
+}
+
+// ImageResources is image.getInfinite's `includeBaseModel` read (Sources.ImageResources) under the
+// probe: the checker's own read under WithPresence(p), so a miss the computation would answer is
+// recorded on p and a miss Go falls back on still falls back (`image-resources-miss`, which the probe
+// classifies as that cache's miss). A checker without the read answers no resources.
+func (p *PresenceProbe) ImageResources(ctx context.Context, imageIDs []int) (map[int][]ImageResource, error) {
+	r, ok := p.Checker.(interface {
+		ImageResources(context.Context, []int) (map[int][]ImageResource, error)
+	})
+	if !ok {
+		return map[int][]ImageResource{}, nil
+	}
+	return r.ImageResources(WithPresence(ctx, p), imageIDs)
 }
 
 // Misses is the missed-id count per cache over every Page call so far (a copy).

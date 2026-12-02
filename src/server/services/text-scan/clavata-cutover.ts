@@ -18,10 +18,13 @@ export type CutoverEntityType = Exclude<
   | 'Crucible'
   | 'Storyline'
   | 'ImageCaption'
+  | 'TrackLyrics'
   | 'ServiceOffering'
   | 'PostText'
   | 'ModelRules'
   | 'AppDoc'
+  | 'ServiceDealReview'
+  | 'ServiceDealReviewReply'
 >;
 
 type ClavataTarget = {

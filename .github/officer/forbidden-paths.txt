@@ -97,6 +97,7 @@ designs/
 docs/
 media/
 ops/
+ports/
 public/
 test/
 tests/
@@ -108,6 +109,8 @@ event-engine-common
 .bundle-budget.json
 .editorconfig
 .eslintignore
+.gitleaks.toml
+.gitleaksignore
 .prettierignore
 .prettierrc
 CONTRIBUTING.md

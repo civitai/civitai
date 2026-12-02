@@ -117,6 +117,7 @@ import { searchSemanticImages } from '~/server/services/semantic-image-search.se
 /** A session's views (`credentialViews`); the narrow-key cases pass their own after it. */
 const SESSION_VIEWS = { asModerator: true, asOwner: true };
 import { anchorBrowsingLevel } from '~/server/services/semantic-query-guard';
+import { semanticImageCsamFlaggedText } from '~/server/services/semantic-image-flags.sql';
 import { getBrowsingSettingAddons } from '~/server/services/system-cache';
 import type { CandidateSource } from '~/server/services/semantic-search-client';
 
@@ -160,6 +161,7 @@ beforeEach(() => {
   h.isFlipt.mockReset().mockResolvedValue(false);
   h.evalBoolean.mockReset().mockReturnValue({ enabled: false });
   h.fliptClient = { evaluateBoolean: () => h.evalBoolean() };
+  dbMock.dbRead.$queryRaw.mockReset().mockResolvedValue([] as never);
 });
 
 describe('a stale index cannot surface a hidden image', () => {
@@ -313,6 +315,128 @@ describe('a stale index cannot surface a hidden image', () => {
   });
 });
 
+describe('the CSAM-flag rule', () => {
+  const FLAGGED_IMAGE = 202;
+  const FLAGGED_IMAGE_2 = 204;
+  const FLAGGED = new Set([FLAGGED_IMAGE, FLAGGED_IMAGE_2]);
+
+  /** Postgres answering the flag query: the flagged ids among those it was asked about. */
+  function heldQuery() {
+    const asked: { ids: number[]; rule: string; statement: string }[] = [];
+    dbMock.dbRead.$queryRaw.mockImplementation((async (
+      strings: TemplateStringsArray,
+      ids: number[],
+      rule: { sql: string }
+    ) => {
+      // The statement as Postgres would get it, with the rule spliced in and the ids as $1.
+      const statement = strings[0] + '$1' + strings[1] + rule.sql + strings[2];
+      asked.push({ ids, rule: rule.sql, statement: statement.replace(/\s+/g, ' ') });
+      return ids.filter((id) => FLAGGED.has(id)).map((id) => ({ id }));
+    }) as never);
+    return asked;
+  }
+
+  it('drops CSAM-flagged images from the results, for every viewer, moderators included', async () => {
+    for (const user of [VIEWER, { id: 501, isModerator: true } as SessionUser]) {
+      const asked = heldQuery();
+      h.fakeGetAllImages = visibleOnly(new Set([201, FLAGGED_IMAGE, 203, FLAGGED_IMAGE_2]));
+      const { source } = rankedSource([201, FLAGGED_IMAGE, 203, FLAGGED_IMAGE_2]);
+
+      const { items } = await searchSemanticImages({
+        ...SESSION_VIEWS,
+        input: input(),
+        user,
+        candidateSource: source,
+      });
+
+      expect(items.map((x) => x.id)).toEqual([201, 203]);
+      expect(asked.at(-1)?.rule).toBe(semanticImageCsamFlaggedText('i'));
+    }
+  });
+
+  it('asks about the hydrated ids, with the rule on the same "Image" alias', async () => {
+    const asked = heldQuery();
+    h.fakeGetAllImages = visibleOnly(new Set([201, FLAGGED_IMAGE]));
+    const { source } = rankedSource([201, FLAGGED_IMAGE]);
+
+    await searchSemanticImages({
+      ...SESSION_VIEWS,
+      input: input(),
+      user: VIEWER,
+      candidateSource: source,
+    });
+
+    const { ids, statement } = asked.at(-1)!;
+    // The last call is the page's hydration; the anchor's came first.
+    expect([...ids].sort()).toEqual([201, FLAGGED_IMAGE]);
+    expect(statement).toMatch(
+      /^ ?SELECT i\.id FROM "Image" i WHERE i\.id = ANY\(\$1::int\[\]\) AND /
+    );
+    expect(statement.endsWith(semanticImageCsamFlaggedText('i').replace(/\s+/g, ' '))).toBe(true);
+  });
+
+  it('fills the page from further candidates when flagged images are dropped', async () => {
+    heldQuery();
+    h.fakeGetAllImages = visibleOnly(new Set([201, FLAGGED_IMAGE, FLAGGED_IMAGE_2, 205, 206]));
+    const { source } = rankedSource([FLAGGED_IMAGE, 201, FLAGGED_IMAGE_2, 205, 206]);
+
+    const { items } = await searchSemanticImages({
+      ...SESSION_VIEWS,
+      input: input({ limit: 3 }),
+      user: VIEWER,
+      candidateSource: source,
+    });
+
+    expect(items.map((x) => x.id)).toEqual([201, 205, 206]);
+  });
+
+  it('fails the search, rather than serving unfiltered results, when the flag query fails', async () => {
+    dbMock.dbRead.$queryRaw.mockRejectedValue(new Error('replica down') as never);
+    h.fakeGetAllImages = visibleOnly(new Set([201]));
+    const { source } = rankedSource([201]);
+
+    await expect(
+      searchSemanticImages({
+        ...SESSION_VIEWS,
+        input: input(),
+        user: VIEWER,
+        candidateSource: source,
+      })
+    ).rejects.toThrow('replica down');
+  });
+
+  it('answers "more like this" from a flagged image as not found', async () => {
+    heldQuery();
+    // Visible to the feed path, so only the flag rule can refuse it.
+    h.fakeGetAllImages = visibleOnly(new Set([201, FLAGGED_IMAGE]));
+    const { source, calls } = rankedSource([201]);
+
+    await expect(
+      searchSemanticImages({
+        ...SESSION_VIEWS,
+        input: input({ imageId: FLAGGED_IMAGE }),
+        user: VIEWER,
+        candidateSource: source,
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe('a query searched as typed', () => {
+  it('asks the service for the text with its spelling correction off', async () => {
+    h.fakeGetAllImages = visibleOnly(new Set([101]));
+    const { source, calls } = rankedSource([101]);
+    await searchSemanticImages({
+      ...SESSION_VIEWS,
+      input: input({ imageId: undefined, query: 'Shikata nee', spellcheck: false }),
+      user: VIEWER,
+      candidateSource: source,
+    });
+    expect(calls[0].query).toEqual({ text: 'Shikata nee', spellcheck: false });
+  });
+});
+
 describe('tags that cannot be browsed', () => {
   it('returns an empty page when every chosen tag is one', async () => {
     h.fakeGetAllImages = visibleOnly(new Set([5]));
@@ -343,6 +467,20 @@ describe('tags that cannot be browsed', () => {
     expect(JSON.stringify(calls[0].filter)).not.toContain('601');
     expect(JSON.stringify(calls[0].filter)).toContain('42');
     expect(hydratedTags.at(-1)).toEqual([42]);
+  });
+});
+
+describe('search by model version', () => {
+  it('narrows the candidates to images made with any of them', async () => {
+    h.fakeGetAllImages = visibleOnly(new Set([5]));
+    const { source, calls } = rankedSource([5]);
+    await searchSemanticImages({
+      ...SESSION_VIEWS,
+      input: input({ modelVersionIds: [128078, 290640] }),
+      user: VIEWER,
+      candidateSource: source,
+    });
+    expect(calls[0].filter.anyOf?.modelVersionIds).toEqual([128078, 290640]);
   });
 });
 
@@ -398,6 +536,49 @@ describe("the own-images search's image query", () => {
     const { text, values } = await ownImageSql();
     expect(text).toMatch(/i\."id" = ANY\(/);
     expect(values).toContainEqual([101, 102]);
+  });
+});
+
+// The video path fakes hydration elsewhere; here the real image query runs, so a restricted clip
+// stays a candidate and is dropped by the licence rule, as for images.
+describe('the video query', () => {
+  it.each([
+    ['the base-model licence rule', /OR NOT i\."modelRestricted"/],
+    ['no blocked ingestion', /i\."ingestion" != 'Blocked'/],
+    ["the viewer's browsing level", /i\."nsfwLevel" & \$\d+/],
+  ])('keeps %s', async (_clause, clause) => {
+    const { source } = rankedSource([101, 102, 103]);
+    await searchSemanticImages({
+      ...SESSION_VIEWS,
+      input: input({ query: 'a red fox', imageId: undefined }),
+      user: VIEWER,
+      candidateSource: source,
+      collection: 'videos',
+    }).catch(() => undefined);
+    expect(h.queryWithTimeout, 'the search no longer reaches the image query').toHaveBeenCalled();
+    const stmt = h.queryWithTimeout.mock.calls[0][2] as { text: string };
+    expect(stmt.text.replace(/\s+/g, ' ')).toMatch(clause);
+  });
+});
+
+// Songs are Image rows. A viewer who may see songs (here a moderator) must still get none from
+// image search, whatever types the client asks for.
+describe('the image query never serves a song', () => {
+  it.each([
+    ['no types asked for', undefined],
+    ['audio asked for', ['image', 'audio']],
+  ])('%s', async (_name, types) => {
+    const { source } = rankedSource([101, 102, 103]);
+    await searchSemanticImages({
+      ...SESSION_VIEWS,
+      input: input({ query: 'a red fox', imageId: undefined, types } as never),
+      user: { ...VIEWER, isModerator: true } as SessionUser,
+      candidateSource: source,
+    }).catch(() => undefined);
+    expect(h.queryWithTimeout, 'the search no longer reaches the image query').toHaveBeenCalled();
+    const stmt = h.queryWithTimeout.mock.calls[0][2] as { text: string; values: unknown[] };
+    expect(stmt.text.replace(/\s+/g, ' ')).toMatch(/i\.type = ANY\(ARRAY\[/);
+    expect(stmt.values.flat()).not.toContain('audio');
   });
 });
 
@@ -637,6 +818,93 @@ describe('"more like this" never rates above its anchor', () => {
     expect(gate).toEqual([1, 2, 4, 8, 16]);
   });
 });
+// Pins the anchor rule shared with the card button (isMoreLikeThisRefused, #10245).
+describe('"more like this" refuses a minor- or POI-flagged anchor at every level', () => {
+  const run = (anchor: Record<string, unknown>, user: SessionUser, browsingLevel = PG) => {
+    const { source, calls } = rankedSource([101]);
+    h.fakeGetAllImages = async (args) => ({
+      items: args.ids.map((id) => (id === ANCHOR ? { id, nsfwLevel: PG, ...anchor } : { id })),
+      nextCursor: undefined,
+    });
+    const result = searchSemanticImages({
+      ...SESSION_VIEWS,
+      input: input({ imageId: ANCHOR, browsingLevel }),
+      user,
+      candidateSource: source,
+    });
+    return { result, calls };
+  };
+  const MOD = { id: 501, isModerator: true } as SessionUser;
+  const ALL_LEVELS = 1 | 2 | 4 | 8 | 16;
+
+  it.each([
+    ['a minor-flagged anchor for a PG viewer', { minor: true }, VIEWER, PG],
+    ['a POI-flagged anchor for a PG viewer', { poi: true }, VIEWER, PG],
+    ['a minor-flagged anchor for a moderator', { minor: true }, MOD, PG],
+    [
+      'a minor-flagged anchor for a viewer browsing every level',
+      { minor: true },
+      VIEWER,
+      ALL_LEVELS,
+    ],
+    ['a POI-flagged anchor for a moderator browsing every level', { poi: true }, MOD, ALL_LEVELS],
+    ['a blocked anchor for a PG viewer', { blockedFor: 'Moderated' }, VIEWER, PG],
+    ['an anchor still pending its scan for a PG viewer', { ingestion: 'Pending' }, VIEWER, PG],
+    ['an anchor whose ingestion is blocked for a PG viewer', { ingestion: 'Blocked' }, VIEWER, PG],
+  ])('refuses %s, before any search', async (_name, anchor, user, browsingLevel) => {
+    const { result, calls } = run(anchor, user, browsingLevel);
+    await expect(result).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('still searches from an unflagged, scanned anchor', async () => {
+    const { result, calls } = run({ minor: false, poi: false, ingestion: 'Scanned' }, VIEWER);
+    const { items } = await result;
+    expect(items.map((x) => x.id)).toEqual([101]);
+    expect(calls.length).toBeGreaterThan(0);
+  });
+});
+
+describe('"more like this" with a preferred tag', () => {
+  const run = (
+    preferTagIds: number[],
+    over: Partial<SemanticImageSearchInput> = {},
+    collection: 'images' | 'videos' = 'images'
+  ) => {
+    const { source, calls } = rankedSource([101, 102, 103]);
+    h.fakeGetAllImages = visibleOnly(new Set([101, 102, 103]));
+    return searchSemanticImages({
+      ...SESSION_VIEWS,
+      input: input({ preferTagIds, ...over }),
+      user: VIEWER,
+      collection,
+      candidateSource: source,
+    }).then(() => calls.filter((call) => call.filter.ids?.length));
+  };
+
+  it('asks for the tag within the closest matches', async () => {
+    const matches = await run([555]);
+    expect(matches).toHaveLength(1);
+    expect(matches[0].filter.tagIds).toContain(555);
+    expect(matches[0].filter.ids).toEqual([101, 102, 103]);
+  });
+
+  it.each([
+    ['a blocked tag', 601],
+    ['a tag the viewer hides', 801],
+    ['a tag a browsing add-on excludes', 701],
+  ])('does not boost %s', async (_name, tagId) => {
+    expect(await run([tagId])).toHaveLength(0);
+  });
+
+  it('does not boost a video search', async () => {
+    expect(await run([555], {}, 'videos')).toHaveLength(0);
+  });
+
+  it('does not boost a text search', async () => {
+    expect(await run([555], { imageId: undefined, query: 'otters' })).toHaveLength(0);
+  });
+});
 
 describe('the query audit and the browsing level', () => {
   const MOD = { id: 501, isModerator: true } as SessionUser;
@@ -683,7 +951,12 @@ describe('the query audit and the browsing level', () => {
       candidateSource: source,
       refuseNarrowing: true,
     });
-    expect(result).toEqual({ items: [], nextCursor: undefined, correctedQuery: undefined });
+    expect(result).toEqual({
+      items: [],
+      nextCursor: undefined,
+      correctedQuery: undefined,
+      refused: true,
+    });
     expect(calls).toHaveLength(0);
   });
 
@@ -780,6 +1053,13 @@ describe('the query audit and the browsing level', () => {
     expect(track.action).not.toHaveBeenCalled();
   });
 
+  it('searched as typed, still refuses a flagged verdict before asking the index', async () => {
+    h.includesInappropriate.mockReturnValue('poi');
+    const { result, calls } = await run({ browsingLevel: ALL_LEVELS, spellcheck: false }, MOD);
+    expect(result.items).toEqual([]);
+    expect(calls).toHaveLength(0);
+  });
+
   it('refuses, and records, a masked minor match for a non-moderator', async () => {
     h.includesInappropriate.mockReturnValue('poi');
     h.includesMinor.mockReturnValue(true);
@@ -794,7 +1074,13 @@ describe('the query audit and the browsing level', () => {
   it('refuses a minor query for a moderator, before asking the index', async () => {
     h.includesInappropriate.mockReturnValue('minor');
     const { result, calls } = await run({ browsingLevel: ALL_LEVELS }, MOD);
-    expect(result).toEqual({ items: [], nextCursor: undefined, correctedQuery: undefined });
+    expect(result).toEqual({
+      items: [],
+      nextCursor: undefined,
+      correctedQuery: undefined,
+      refused: true,
+      refusedBy: 'minor',
+    });
     expect(calls).toHaveLength(0);
   });
 
@@ -1315,12 +1601,20 @@ describe('search by uploaded image', () => {
     expect(calls[0].query).toEqual({ imageUrl: IMAGE_URL });
     expect(calls[0].filter.gate.nsfwLevels).toEqual([PG]);
     expect(page.items.map((i) => i.id)).toEqual([101, 102]);
+    expect(h.recordAudit).toHaveBeenLastCalledWith(
+      expect.objectContaining({ searchPath: 'served', resultIds: [101, 102] })
+    );
   });
 
   it('returns nothing for an upload above the viewer, without asking the index', async () => {
     const { page, calls } = await run(R, PG | 2);
     expect(page.items).toEqual([]);
+    // A level refusal of the upload, not of any words: not marked refused.
+    expect(page).toMatchObject({ refused: false });
     expect(calls).toHaveLength(0);
+    expect(h.recordAudit).toHaveBeenLastCalledWith(
+      expect.objectContaining({ searchPath: 'refused_upload_level', resultIds: [] })
+    );
   });
 
   it('serves the same upload to a viewer who may see its level', async () => {
@@ -1364,5 +1658,144 @@ describe('search by uploaded image', () => {
   it('leaves a moderator at every level', async () => {
     const { calls } = await run(PG, ALL_LEVELS, { id: 501, isModerator: true } as SessionUser);
     expect(calls[0].filter.gate.nsfwLevels).toEqual([1, 2, 4, 8, 16]);
+  });
+});
+
+describe('the video index', () => {
+  afterEach(() => {
+    dbMock.dbRead.$queryRaw.mockReset().mockResolvedValue([]);
+  });
+
+  it('searches the clip index and hydrates videos only', async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    h.fakeGetAllImages = async (args) => {
+      seen.push(args as Record<string, unknown>);
+      return visibleOnly(new Set([201, 202]))(args);
+    };
+    const { source, calls } = rankedSource([201, 202]);
+    const { items } = await searchSemanticImages({
+      ...SESSION_VIEWS,
+      input: input({ imageId: undefined, query: 'a fox running', types: ['image'] }),
+      user: VIEWER,
+      collection: 'videos',
+      candidateSource: source,
+    });
+    expect(items.map((x) => x.id)).toEqual([201, 202]);
+    expect(seen.every((args) => JSON.stringify(args.types) === '["video"]')).toBe(true);
+    // Every point is a clip: a media-type filter from the request is not passed on.
+    expect(calls[0].filter.anyOf?.type).toBeUndefined();
+  });
+
+  it('a CSAM-flagged clip is not served', async () => {
+    h.fakeGetAllImages = visibleOnly(new Set([201, 202, 203]));
+    dbMock.dbRead.$queryRaw.mockResolvedValue([{ id: 202 }]);
+    const { source } = rankedSource([201, 202, 203]);
+    const { items } = await searchSemanticImages({
+      ...SESSION_VIEWS,
+      input: input({ imageId: undefined, query: 'a fox running' }),
+      user: VIEWER,
+      collection: 'videos',
+      candidateSource: source,
+    });
+    expect(items.map((x) => x.id)).toEqual([201, 203]);
+  });
+
+  it('hydration decides what is served', async () => {
+    h.fakeGetAllImages = visibleOnly(new Set([201]));
+    const { source } = rankedSource([201, 202]);
+    const { items } = await searchSemanticImages({
+      ...SESSION_VIEWS,
+      input: input({ imageId: undefined, query: 'a fox running' }),
+      user: VIEWER,
+      collection: 'videos',
+      candidateSource: source,
+    });
+    expect(items.map((x) => x.id)).toEqual([201]);
+  });
+
+  it('refuses search by upload, whose still is not comparable with clips', async () => {
+    const { source, calls } = rankedSource([201]);
+    await expect(
+      searchSemanticImages({
+        ...SESSION_VIEWS,
+        input: input({ imageId: undefined }),
+        user: VIEWER,
+        collection: 'videos',
+        candidateSource: source,
+        uploadAnchor: { nsfwLevel: 1, imageUrl: 'https://cdn.example/x.jpeg' },
+      })
+    ).rejects.toThrow(/images only/);
+    expect(calls).toEqual([]);
+  });
+
+  it('the Blocked level is dropped for a non-moderator who asks for it', async () => {
+    const levels: Record<number, number> = { 201: 1, 202: 32 };
+    h.fakeGetAllImages = async ({
+      ids,
+      browsingLevel,
+    }: {
+      ids: number[];
+      browsingLevel?: number;
+    }) => ({
+      items: ids.filter((id) => ((browsingLevel ?? 0) & levels[id]) !== 0).map((id) => ({ id })),
+      nextCursor: undefined,
+    });
+    const { source, calls } = rankedSource([201, 202]);
+    const { items } = await searchSemanticImages({
+      input: input({ imageId: undefined, query: 'a fox running', browsingLevel: 1 | 32 }),
+      user: VIEWER,
+      collection: 'videos',
+      candidateSource: source,
+    });
+    expect(items.map((x) => x.id)).toEqual([201]);
+    expect(calls[0].filter.gate).toMatchObject({ nsfwLevels: [1] });
+  });
+
+  it('a moderator keeps the Blocked level', async () => {
+    const { source, calls } = rankedSource([]);
+    await searchSemanticImages({
+      input: input({ imageId: undefined, query: 'a fox running', browsingLevel: 1 | 32 }),
+      user: { id: 501, isModerator: true } as SessionUser,
+      asModerator: true,
+      collection: 'videos',
+      candidateSource: source,
+    });
+    expect(calls[0].filter.gate).toMatchObject({ nsfwLevels: [1, 32] });
+  });
+
+  it('a non-moderator asking for the Blocked level only gets nothing, not a wider search', async () => {
+    const { source, calls } = rankedSource([201]);
+    const { items } = await searchSemanticImages({
+      input: input({ imageId: undefined, query: 'a fox running', browsingLevel: 32 }),
+      user: VIEWER,
+      collection: 'videos',
+      candidateSource: source,
+    });
+    expect(items).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  it('searches the videos collection by default, and images by default for image search', async () => {
+    setEnv({ SEARCH_SERVICE_URL: 'http://search.test/', SEARCH_SERVICE_TOKEN: 'tok' });
+    const collections: unknown[] = [];
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      collections.push(JSON.parse(String(init.body)).collection);
+      return Response.json({ query: 'q', corrected: 'q', changes: [], hits: [] });
+    });
+    try {
+      h.fakeGetAllImages = visibleOnly(new Set());
+      await searchSemanticImages({
+        input: input({ imageId: undefined, query: 'a fox running' }),
+        user: VIEWER,
+        collection: 'videos',
+      });
+      await searchSemanticImages({
+        input: input({ imageId: undefined, query: 'a hare' }),
+        user: VIEWER,
+      });
+      expect(collections).toEqual(['videos', 'images']);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

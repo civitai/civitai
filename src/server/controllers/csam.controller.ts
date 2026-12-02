@@ -1,3 +1,4 @@
+import { TRPCError } from '@trpc/server';
 import { isDefined } from '~/utils/type-guards';
 import { handleDenyTrainingData } from '~/server/controllers/training.controller';
 import type { ProtectedContext } from '~/server/createContext';
@@ -7,6 +8,11 @@ import {
 } from '@civitai/shared/feedback-capture';
 import { BanReasonCode } from '~/server/common/enums';
 import { dbWrite } from '~/server/db/client';
+import type { CsamReportType } from '~/shared/utils/prisma/enums';
+import {
+  CSAM_GENERATED_IMAGE_FILING_NO_FILE_REFUSAL,
+  CSAM_IMAGE_FILING_NO_IMAGE_REFUSAL,
+} from '~/server/services/csam-filing-refusals';
 import { logToAxiom } from '~/server/logging/client';
 import {
   FlaggedConsumerFetchError,
@@ -23,8 +29,12 @@ import type { CsamContextText } from '~/server/services/csam-context-text';
 import { reportedUserIdsOf, snapshotCsamContextText } from '~/server/services/csam-context-text';
 import { createSupplementalCsamReport } from '~/server/services/csam-supplemental.service';
 import { createExternalCsamReport } from '~/server/services/csam.service-new';
-import { releaseReviewFlagsToReportHold } from '~/server/services/image-appeal-flag';
 import {
+  releaseReviewFlagsToReportHold,
+  releaseSettledAppealFlags,
+} from '~/server/services/image-appeal-flag';
+import {
+  afterCsamImageBlock,
   bulkAddBlockedImages,
   HeldMediaCopyError,
   logCsamBlocklistNoHash,
@@ -48,12 +58,38 @@ export async function createCsamReportHandler({
   return fileCsamReport({ ...input, reportedById: ctx.user.id });
 }
 
+export const CSAM_LISTED_BLOCK_FAILED_MESSAGE =
+  'Filing the report failed, so nothing was filed and no image was blocked. File the report again.';
 export const CSAM_BLOCKLIST_FAILED_MESSAGE =
   'The report was filed and the account removed. Writing the image hashes to the blocklist failed and has been logged. Do not file again.';
 /** The blocklist entry landed but its review copy did not. An operator repairs it with the reconcile
  *  script (scripts/oneoffs/reconcile-held-media-blocked-hashes.ts). */
 export const CSAM_HELD_MEDIA_COPY_FAILED_MESSAGE =
   'The report was filed and the account removed. The blocklist entry was written, but its review copy failed and has been logged for repair. Do not file the report again.';
+
+/**
+ * Refuses an image report that names no image that still exists: it could never be sent, while filing
+ * it removes the account.
+ */
+export async function refuseImageFilingWithoutImages(type: CsamReportType, imageIds: number[]) {
+  if (type !== 'Image') return;
+  if (!imageIds.length) throwBadRequestError(CSAM_IMAGE_FILING_NO_IMAGE_REFUSAL);
+  // primary: a replica may lag an image's removal, and this gates removing the account
+  const existing = await dbWrite.image.count({ where: { id: { in: imageIds } } });
+  if (!existing) throwBadRequestError(CSAM_IMAGE_FILING_NO_IMAGE_REFUSAL);
+}
+
+/** Refuses a generated-image report that names no file URL: it could never be sent, while filing it removes the account. */
+export function refuseGeneratedImageFilingWithoutFiles(
+  type: CsamReportType,
+  details: CreateCsamReportSchema['details']
+) {
+  if (type !== 'GeneratedImage') return;
+  const hasFile = (details?.generatedImages ?? []).some(({ blobs }) =>
+    blobs.some(({ url }) => !!url.trim())
+  );
+  if (!hasFile) throwBadRequestError(CSAM_GENERATED_IMAGE_FILING_NO_FILE_REFUSAL);
+}
 
 /** The report plus everything it triggers. Split from the tRPC handler so `/api/mod/csam/*` can reach
  *  it with the acting moderator's id rather than a fabricated tRPC context. */
@@ -68,6 +104,8 @@ export async function fileCsamReport(input: CreateCsamReportSchema & { reportedB
     isFeedbackCaptureOwner((details as { secondaryUserId?: unknown } | undefined)?.secondaryUserId)
   )
     throwBadRequestError(FEEDBACK_CAPTURE_OWNER_REFUSAL);
+  await refuseImageFilingWithoutImages(type, imageIds);
+  refuseGeneratedImageFilingWithoutFiles(type, details);
   if (contextSources && type !== 'Image')
     throwBadRequestError('Text can be attached to an image report only');
   const contextText = contextSources
@@ -84,9 +122,27 @@ export async function fileCsamReport(input: CreateCsamReportSchema & { reportedB
     contextText,
   };
   const filed = contextText.length ? { ...filing, details: withContext } : filing;
-  const report = supplementalOf
-    ? await createSupplementalCsamReport({ ...filed, supplementalOf })
-    : await createCsamReport({ ...filed, writeBlocklist: false });
+  // Blocked in the report's own transaction, so a refused or failed filing blocks nothing.
+  let report: { id: number };
+  try {
+    report = supplementalOf
+      ? await createSupplementalCsamReport({ ...filed, supplementalOf, blockListedImages: true })
+      : await createCsamReport({ ...filed, writeBlocklist: false, blockListedImages: true });
+  } catch (error) {
+    if (error instanceof TRPCError && error.code === 'BAD_REQUEST') throw error;
+    logToAxiom({
+      name: 'csam-report',
+      type: 'error',
+      message: 'filing the report and blocking its images failed; nothing filed',
+      userId,
+      error: (error as Error)?.message,
+      payload: { reportedById, imageCount: imageIds.length },
+    });
+    // A 503 so the message reaches the moderator (a 500's is replaced).
+    throwServiceUnavailableError(CSAM_LISTED_BLOCK_FAILED_MESSAGE, error);
+    throw error;
+  }
+  await afterCsamImageBlock({ imageIds });
 
   // Hashes read now, written after the account removal below, so a failed blocklist write cannot
   // hold that up.
@@ -110,7 +166,8 @@ export async function fileCsamReport(input: CreateCsamReportSchema & { reportedB
       select: { reportId: true, image: { select: { userId: true } } },
     });
 
-    // Bookkeeping only: a failure here must not stop the account being removed below.
+    // Bookkeeping only: a failure here must not stop the account being removed below. Every report
+    // on these images, whatever its status, on purpose.
     await bulkSetReportStatus({
       ids: imageReports.map((report) => report.reportId),
       status: ReportStatus.Actioned,
@@ -247,6 +304,8 @@ export async function fileCsamReport(input: CreateCsamReportSchema & { reportedB
     await dbWrite.$executeRaw`
       DELETE FROM "ImageDeferredBlockEffect" WHERE "imageId" = ANY(${imageIds}::int[])
     `;
+    // The appeals closed above leave their flag on an image this report does not block.
+    await releaseSettledAppealFlags(imageIds);
     // Last, so the images are already blocked and the report row committed when the flag comes off.
     await releaseReviewFlagsToReportHold(imageIds);
   }

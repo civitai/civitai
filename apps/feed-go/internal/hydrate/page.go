@@ -26,6 +26,14 @@ type PageRequest struct {
 	// frames cache is read (nor the cosmetic records they name), and both maps are empty (Node:
 	// `cosmetics: []` per creator, `cosmetic: null` per image).
 	NoCosmetics bool
+	// Tags: the include list holds 'tags' (image.getInfinite's votable tags): imageTagsCache is read
+	// for the images and, for a signed-in viewer, their votes on those tags. Without it neither is read
+	// and Tags is empty (Node: `tags: undefined` on every image).
+	Tags bool
+	// MetaSelect: the include list holds 'metaSelect': imageMetaCache is read for the images and each
+	// image's whole fetched value is Page.Meta (getAllImagesUncaptured's `meta: imageMeta?.[id] ?? null`).
+	// Without it the cache is not read and Meta is nil.
+	MetaSelect bool
 }
 
 // Page is a page's hydration, each map as the lookup of the same name answers it.
@@ -39,6 +47,8 @@ type Page struct {
 	TagIDs        map[int]any              // TagIDs
 	Decorations   map[int]superjson.Object // EventDecorations
 	Reactions     map[int][]any            // Reactions
+	Tags          map[int][]any            // ImageTags (only with PageRequest.Tags)
+	Meta          map[int]any              // imageMetaCache.fetch values (only with PageRequest.MetaSelect)
 }
 
 // Page answers what the per-lookup reads (BasicUsers, UserCosmetics, ProfilePictures, ImageFrames,
@@ -47,8 +57,8 @@ type Page struct {
 // one (or two) per lookup:
 //
 //   - stage 1, one Batch: every per-id GET of the users, profile pictures, user cosmetics, frames, tag
-//     ids, thumbnails and event decorations caches, and every metric hash HGETALL. None depends on
-//     another lookup's answer.
+//     ids, thumbnails, event decorations and (with Tags) image tags caches, and every metric hash
+//     HGETALL. None depends on another lookup's answer.
 //   - stage 2, one Batch: the cosmetic records both cosmetic joins need (the user cosmetics' and the
 //     frames' cosmetic ids, merged), read once stage 1 has answered both.
 //
@@ -58,7 +68,8 @@ type Page struct {
 // s.Compute, the misses of the caches Node fills on read (user cosmetics, frames, tag ids, event
 // decorations) are computed the same way: one batched lookup per cache that has misses, after the pipeline,
 // concurrently (misses.go). The reactions query reads no cache and starts with
-// stage 1. A lookup's error (the first, as with errgroup) is the page's error.
+// stage 1, and so does the image tags' vote query (ImageTagVotes, with Tags). A lookup's error (the
+// first, as with errgroup) is the page's error.
 func (s *Sources) Page(ctx context.Context, req PageRequest) (*Page, error) {
 	users, images, videos := Unique(req.UserIDs), Unique(req.ImageIDs), Unique(req.VideoIDs)
 	out := &Page{}
@@ -86,7 +97,16 @@ func (s *Sources) Page(ctx context.Context, req PageRequest) (*Page, error) {
 	if readEvents {
 		events = s.Packed.Queue(stage1, KeyImageEvents, images, 0)
 	}
+	var imageTags *PackedRead
+	if req.Tags {
+		imageTags = s.Packed.Queue(stage1, KeyImageTags, images, 0)
+	}
 	metrics := s.queueMetrics(stage1, images)
+	var meta *metaRead
+	if req.MetaSelect {
+		meta = s.queueMeta(stage1, images)
+		meta.whole = true
+	}
 	stage1.Exec(gctx)
 
 	g.Go(safe.Go(func() (err error) { out.Basic, err = s.basicUsersFrom(gctx, users, basic.Entries()); return }))
@@ -127,6 +147,17 @@ func (s *Sources) Page(ctx context.Context, req PageRequest) (*Page, error) {
 		out.Decorations, err = VisibleEventDecorations(images, got, req.VisibleEvents)
 		return
 	}))
+	g.Go(safe.Go(func() (err error) {
+		if imageTags == nil {
+			out.Tags = map[int][]any{}
+			return nil
+		}
+		out.Tags, err = s.imageTagsOf(gctx, images, imageTags, req.ViewerID)
+		return
+	}))
+	if meta != nil {
+		g.Go(safe.Go(func() (err error) { out.Meta, err = s.imageMetasFrom(gctx, meta); return }))
+	}
 	g.Go(safe.Go(func() error {
 		if req.NoCosmetics {
 			out.UserCosmetics, out.Frames = map[int][]any{}, map[int]superjson.Object{}

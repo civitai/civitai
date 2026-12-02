@@ -14,6 +14,7 @@ import {
   continueTrainingWhatIf,
   countDatasetMature,
   KOHYA_UNAVAILABLE,
+  DatasetUnreadableError,
   MatureRepriceError,
   submitTraining,
   submitTrainingBatch,
@@ -461,6 +462,41 @@ describe('keep-training base model pin', () => {
     submitWorkflow.mockResolvedValueOnce({ data: { id: 'wf-next' } });
     await continueTraining(client, opts, { checkText });
     expect(submitWorkflow.mock.calls.at(-1)![0].body.steps[0].input.samples).toEqual(samples);
+  });
+});
+
+describe('keep-training a published run', () => {
+  it("starts unpublished, with no link to the source run's model", async () => {
+    getWorkflow.mockResolvedValue({
+      data: {
+        metadata: {
+          name: 'phaser',
+          trigger: 'ohwx',
+          matureCount: 0,
+          published: true,
+          modelId: 3057695,
+          modelVersionId: 3478834,
+        },
+        steps: [
+          {
+            $type: 'training',
+            input: { engine: 'ai-toolkit', ecosystem: 'sdxl', epochs: 10, steps: 2000 },
+            output: { epochs: [{ epochNumber: 10, model: { id: 'blob-10', available: true } }] },
+          },
+        ],
+      },
+    });
+    submitWorkflow.mockResolvedValueOnce({ data: { id: 'wf-next' } });
+    await continueTraining(
+      client,
+      { workflowId: 'wf-src', fromEpoch: 10, addEpochs: 5 },
+      { checkText }
+    );
+    const { metadata } = submitWorkflow.mock.calls.at(-1)![0].body;
+    expect(metadata).not.toHaveProperty('published');
+    expect(metadata).not.toHaveProperty('modelId');
+    expect(metadata).not.toHaveProperty('modelVersionId');
+    expect(metadata).toMatchObject({ name: 'phaser (further)', trigger: 'ohwx' });
   });
 });
 
@@ -971,6 +1007,84 @@ describe('mature charge: Blue first, never Green', () => {
       expect(headBlob).toHaveBeenCalledTimes(2);
       for (const [args] of headBlob.mock.calls) expect(args.query?.workflowId).toBeUndefined();
     });
+
+    // An unreadable image on a Green charge is refused, not priced (civitai/civitai#10541).
+    const unreadableSpicy = (args: { path: { blobId: string } }) =>
+      args.path.blobId === 'spicy-2'
+        ? Promise.resolve({ response: new Response(null, { status: 503 }) })
+        : Promise.resolve(nsfwHead('PG'));
+    const twoItems = [
+      { air: 'urn:air:other:blob:civitai:blob@safe-1', caption: 'a' },
+      { air: 'urn:air:other:blob:civitai:blob@spicy-2', caption: 'b' },
+    ];
+
+    it('refuses a Green run priced as not mature when an image cannot be read, charging nothing', async () => {
+      headBlob.mockReset();
+      headBlob.mockImplementation(unreadableSpicy);
+      const before = submitWorkflow.mock.calls.length;
+      const refused = submitTrainingBatch(
+        client,
+        [{ ...baseRun(), items: twoItems, currencies: ['blue', 'green'] }],
+        { checkText }
+      );
+      await expect(refused).rejects.toBeInstanceOf(DatasetUnreadableError);
+      await expect(refused).rejects.toMatchObject({ unreadable: 1 });
+      await expect(refused).rejects.not.toThrow(/mature/i);
+      expect(submitWorkflow.mock.calls.length).toBe(before);
+    });
+
+    it('refuses the whole batch when one run of it has an unreadable image: no run is submitted', async () => {
+      headBlob.mockReset();
+      headBlob.mockImplementation(unreadableSpicy);
+      const before = submitWorkflow.mock.calls.length;
+      await expect(
+        submitTrainingBatch(
+          client,
+          [
+            {
+              ...baseRun(),
+              items: [{ air: 'urn:air:other:blob:civitai:blob@safe-1', caption: 'a' }],
+              currencies: ['blue', 'green'],
+            },
+            { ...baseRun(), items: twoItems, currencies: ['blue', 'green'] },
+          ],
+          { checkText }
+        )
+      ).rejects.toBeInstanceOf(DatasetUnreadableError);
+      expect(submitWorkflow.mock.calls.length).toBe(before);
+    });
+
+    it('an unreadable image on a charge with no Green submits on the currencies picked', async () => {
+      headBlob.mockReset();
+      headBlob.mockImplementation(unreadableSpicy);
+      submitWorkflow.mockResolvedValueOnce({ data: { id: 'wf-ny' } });
+      const { workflowIds } = await submitTrainingBatch(
+        client,
+        [{ ...baseRun(), items: twoItems, currencies: ['blue', 'yellow'] }],
+        { checkText }
+      );
+      expect(workflowIds).toEqual(['wf-ny']);
+      expect(submitWorkflow.mock.calls.at(-1)![0].body.currencies).toEqual(['blue', 'yellow']);
+    });
+
+    it('an unreadable image on a run priced as mature submits out of Green', async () => {
+      headBlob.mockReset();
+      headBlob.mockImplementation(unreadableSpicy);
+      submitWorkflow.mockResolvedValueOnce({ data: { id: 'wf-pm' } });
+      await submitTrainingBatch(
+        client,
+        [
+          {
+            ...baseRun(),
+            items: twoItems,
+            currencies: ['blue', 'green'],
+            meta: { name: 'm', matureCount: 1 },
+          },
+        ],
+        { checkText }
+      );
+      expect(submitWorkflow.mock.calls.at(-1)![0].body.currencies).toEqual(['blue', 'yellow']);
+    });
   });
 
   describe('train further', () => {
@@ -1083,6 +1197,48 @@ describe('mature charge: Blue first, never Green', () => {
       const probed = await continueTrainingWhatIf(client, { ...opts, workflowId: 'wf-m0' });
       expect(probed.matureCount).toBe(1);
       expect(headBlob).toHaveBeenCalledTimes(2);
+    });
+
+    const unreadableSource = (args: { path: { blobId: string } }) =>
+      args.path.blobId === 'spicy-2'
+        ? Promise.resolve({ response: new Response(null, { status: 503 }) })
+        : Promise.resolve(nsfwHead('PG'));
+
+    it('refuses a Green continuation quoted as not mature when a source image cannot be read', async () => {
+      getWorkflow.mockResolvedValue(matureSource('wf-u1'));
+      headBlob.mockReset();
+      headBlob.mockImplementation(unreadableSource);
+      const before = submitWorkflow.mock.calls.length;
+      const refused = continueTraining(client, { ...opts, workflowId: 'wf-u1' }, { checkText });
+      await expect(refused).rejects.toBeInstanceOf(DatasetUnreadableError);
+      await expect(refused).rejects.toMatchObject({ unreadable: 1 });
+      expect(submitWorkflow.mock.calls.length).toBe(before);
+    });
+
+    it('a continuation quoted as mature with an unreadable source image submits out of Green', async () => {
+      getWorkflow.mockResolvedValue(matureSource('wf-u2'));
+      headBlob.mockReset();
+      headBlob.mockImplementation(unreadableSource);
+      submitWorkflow.mockResolvedValueOnce({ data: { id: 'wf-next' } });
+      await continueTraining(
+        client,
+        { ...opts, workflowId: 'wf-u2', quotedMatureCount: 1 },
+        { checkText }
+      );
+      expect(submitWorkflow.mock.calls.at(-1)![0].body.currencies).toEqual(['blue', 'yellow']);
+    });
+
+    it('a continuation with no Green and an unreadable source image submits', async () => {
+      getWorkflow.mockResolvedValue(matureSource('wf-u3'));
+      headBlob.mockReset();
+      headBlob.mockImplementation(unreadableSource);
+      submitWorkflow.mockResolvedValueOnce({ data: { id: 'wf-next' } });
+      await continueTraining(
+        client,
+        { ...opts, workflowId: 'wf-u3', currencies: ['blue', 'yellow'] },
+        { checkText }
+      );
+      expect(submitWorkflow.mock.calls.at(-1)![0].body.currencies).toEqual(['blue', 'yellow']);
     });
   });
 
@@ -1526,7 +1682,7 @@ describe('Kohya training', () => {
     expect(config.items[0]!.caption).toBe('1girl');
   });
 
-  it.each(['sd1', 'sdxl', 'pony', 'illustrious', 'noobai', 'flux1', 'chroma'])(
+  it.each(['sd1', 'sdxl', 'pony', 'illustrious', 'noobai', 'flux1', 'chroma', 'anima'])(
     'accepts an arbitrary compatible %s checkpoint',
     async (family) => {
       const ecosystem = ['pony', 'illustrious', 'noobai'].includes(family) ? 'sdxl' : family;
@@ -1540,16 +1696,16 @@ describe('Kohya training', () => {
       });
       const input = submitWorkflow.mock.calls.at(-1)![0].body.steps[0].input;
       expect(input.model).toBe(customModel);
-      if (family === 'flux1' || family === 'chroma') {
-        expect(input).toMatchObject({
-          noiseOffset: 0,
-          minSnrGamma: 0,
-          clipSkip: 1,
-          fp8Base: true,
-          blocksToSwap: 18,
-        });
+      if (['sdxl', 'pony', 'illustrious', 'noobai'].includes(family))
+        expect(input).toMatchObject({ clipSkip: 2 });
+      if (family === 'sd1') expect(input).toMatchObject({ clipSkip: 1 });
+      if (family === 'flux1' || family === 'chroma' || family === 'anima') {
+        expect(input).toMatchObject({ noiseOffset: 0, minSnrGamma: 0, clipSkip: 1 });
         expect(input).not.toHaveProperty('vParameterization');
       }
+      if (family === 'flux1' || family === 'chroma')
+        expect(input).toMatchObject({ fp8Base: true, blocksToSwap: 18 });
+      if (family === 'anima') expect(input).not.toHaveProperty('fp8Base');
       if (family === 'chroma')
         expect(input).toMatchObject({ textEncoderLR: 0, trainTextEncoder: false });
     }
@@ -1562,6 +1718,8 @@ describe('Kohya training', () => {
     { resolution: 1000 },
     { kohya: { numRepeats: 0 } },
     { kohya: { seed: -1 } },
+    { kohya: { clipSkip: 0 } },
+    { kohya: { clipSkip: 5 } },
     { minSnrGamma: 2.5 },
     { optimizer: 'Automagic' },
     { customModel: 'urn:air:flux1:checkpoint:civitai:1@2' },
@@ -1572,6 +1730,146 @@ describe('Kohya training', () => {
       submitTrainingBatch(client, [{ ...run(), ...invalid }], { checkText, kohyaAllowed: true })
     ).rejects.toThrow();
     expect(submitWorkflow.mock.calls.length).toBe(calls);
+  });
+
+  describe('NoobAI', () => {
+    const vpred = 'urn:air:sdxl:checkpoint:civitai:833294@1190596';
+    const eps = 'urn:air:sdxl:checkpoint:civitai:833294@1116447';
+    const illustrious = 'urn:air:sdxl:checkpoint:civitai:795765@889818';
+    const data: Parameters<typeof buildKohyaInput>[1] = { type: 'blobs', items: [] };
+
+    it('refuses V-Pred on AI Toolkit before submission', async () => {
+      const calls = submitWorkflow.mock.calls.length;
+      await expect(
+        submitTrainingBatch(client, [{ ...baseRun(), engine: 'ai-toolkit', model: vpred }], {
+          checkText,
+        })
+      ).rejects.toThrow(/runs\[0\]\.engine/);
+      await expect(
+        submitTrainingBatch(client, [{ ...baseRun(), model: vpred }], { checkText })
+      ).rejects.toThrow(/runs\[0\]\.engine/);
+      // Pasted as a custom base under another SDXL card.
+      await expect(
+        submitTrainingBatch(
+          client,
+          [{ ...baseRun(), engine: 'ai-toolkit', model: illustrious, customModel: vpred }],
+          { checkText }
+        )
+      ).rejects.toThrow(/runs\[0\]\.engine/);
+      expect(submitWorkflow.mock.calls.length).toBe(calls);
+    });
+
+    it('submits V-Pred on Kohya and Eps on AI Toolkit', async () => {
+      submitWorkflow.mockResolvedValueOnce({ data: { id: 'wf-noobai-kohya' } });
+      await submitTrainingBatch(client, [{ ...run(), model: vpred }], {
+        checkText,
+        kohyaAllowed: true,
+      });
+      expect(submitWorkflow.mock.calls.at(-1)![0].body.steps[0].input.model).toBe(vpred);
+      submitWorkflow.mockResolvedValueOnce({ data: { id: 'wf-noobai-ait' } });
+      await submitTrainingBatch(client, [{ ...baseRun(), engine: 'ai-toolkit', model: eps }], {
+        checkText,
+      });
+      expect(submitWorkflow.mock.calls.at(-1)![0].body.steps[0].input.model).toBe(eps);
+    });
+
+    it('renders Kohya samples at CFG 4.5 on the checkpoint that trains, and leaves other models on the default', () => {
+      for (const model of [vpred, eps])
+        expect(buildKohyaInput({ ...run(), model }, data, 'none').samples).toMatchObject({
+          cfgScale: 4.5,
+        });
+      expect(
+        buildKohyaInput({ ...run(), model: illustrious, customModel: vpred }, data, 'none').samples
+      ).toMatchObject({ cfgScale: 4.5 });
+      const custom = 'urn:air:sdxl:checkpoint:civitai:123@456';
+      expect(
+        buildKohyaInput({ ...run(), model: eps, customModel: custom }, data, 'none').samples
+      ).not.toHaveProperty('cfgScale');
+      expect(buildKohyaInput(run(), data, 'none').samples).not.toHaveProperty('cfgScale');
+    });
+  });
+
+  it('sends a picked clip skip of 1 for SD1 and SDXL', () => {
+    const data: Parameters<typeof buildKohyaInput>[1] = { type: 'blobs', items: [] };
+    const sd1 = {
+      ...run(),
+      ecosystem: 'sd1',
+      customModel: 'urn:air:sd1:checkpoint:civitai:1@2',
+      kohya: { clipSkip: 1 },
+    };
+    expect(buildKohyaInput(sd1, data, 'none')).toMatchObject({ clipSkip: 1 });
+    expect(buildKohyaInput({ ...run(), kohya: { clipSkip: 1 } }, data, 'none')).toMatchObject({
+      clipSkip: 1,
+    });
+  });
+
+  describe('clip skip copied by train further', () => {
+    const sourceInput = (model: string, clipSkip: number) => ({
+      ...buildKohyaInput(run(), { type: 'blobs', items: [] }, 'none'),
+      model,
+      clipSkip,
+    });
+    const continued = async (input: Record<string, unknown>, metadata: object) => {
+      getWorkflow.mockResolvedValue({
+        data: {
+          metadata,
+          steps: [
+            {
+              $type: 'training',
+              input,
+              output: { epochs: [{ epochNumber: 10, model: { id: 'blob-10', available: true } }] },
+            },
+          ],
+        },
+      });
+      submitWorkflow.mockResolvedValueOnce({ data: { id: 'wf-kohya-further' } });
+      const opts = { workflowId: 'wf-kohya-source', fromEpoch: 10, addEpochs: 5 };
+      await continueTraining(client, opts, { checkText, kohyaAllowed: true });
+      return submitWorkflow.mock.calls.at(-1)![0].body as {
+        metadata: Record<string, unknown>;
+        steps: { input: Record<string, unknown> }[];
+      };
+    };
+    const SDXL = 'urn:air:sdxl:checkpoint:civitai:1@2';
+
+    // On a run from before 1 was selectable for SDXL, a stored 1 stands for 2: copied as stored, a
+    // continuation would train on the last layer.
+    it.each(['sdxl', 'pony', 'illustrious', 'noobai'])(
+      'copies an unstamped %s clip skip of 1 as 2',
+      async (family) => {
+        const model = `urn:air:${family}:checkpoint:civitai:1@2`;
+        const body = await continued(sourceInput(model, 1), { trigger: 'ohwx' });
+        expect(body.steps[0]!.input.clipSkip).toBe(2);
+      }
+    );
+
+    it.each([
+      ['a 1 picked on a stamped SDXL run', SDXL, 1, { clipSkipAsSent: true }, 1],
+      ['an unstamped SDXL 3', SDXL, 3, {}, 3],
+      ['an unstamped SD1 1', 'urn:air:sd1:checkpoint:civitai:1@2', 1, {}, 1],
+    ])('keeps %s', async (_label, model, clipSkip, metadata, expected) => {
+      const body = await continued(sourceInput(model, clipSkip), metadata);
+      expect(body.steps[0]!.input.clipSkip).toBe(expected);
+    });
+
+    it('keeps a flow run at 1', async () => {
+      const model = 'urn:air:flux1:checkpoint:civitai:1@2';
+      const input = buildKohyaInput(
+        { ...run(), ecosystem: 'flux1', customModel: model },
+        { type: 'blobs', items: [] },
+        'none'
+      );
+      const body = await continued(input, {});
+      expect(body.steps[0]!.input.clipSkip).toBe(1);
+    });
+
+    it('stamps the continuation and a fresh submit', async () => {
+      const body = await continued(sourceInput(SDXL, 2), {});
+      expect(body.metadata.clipSkipAsSent).toBe(true);
+      submitWorkflow.mockResolvedValueOnce({ data: { id: 'wf-kohya' } });
+      await submitTraining(client, run());
+      expect(submitWorkflow.mock.calls.at(-1)![0].body.metadata.clipSkipAsSent).toBe(true);
+    });
   });
 
   it('leaves SDXL prediction mode to checkpoint metadata by default', () => {
@@ -1720,13 +2018,14 @@ describe('dataset maturity under the v2 rating', () => {
     });
   });
 
-  it("never uses a stored rating for a blob this caller's HEAD could not read", async () => {
+  it("refuses a blob this caller's HEAD could not read rather than use its stored rating", async () => {
     uploadRatings({ 'theirs-1': null });
     const read = vi.fn(async () => new Map([['theirs-1', { mature: true }]]));
-    submitWorkflow.mockResolvedValueOnce({ data: { id: 'wf-theirs' } });
-    // Counted as the upload path counts a failed HEAD (not mature), not by the shared cache's entry.
-    await submitWith(ratingAt(1, {}, read), { items: items('theirs-1') });
-    expect(lastBody().currencies).toEqual(['blue', 'green']);
+    const before = submitWorkflow.mock.calls.length;
+    await expect(
+      submitWith(ratingAt(1, {}, read), { items: items('theirs-1') })
+    ).rejects.toBeInstanceOf(DatasetUnreadableError);
+    expect(submitWorkflow.mock.calls.length).toBe(before);
   });
 
   it('keep training counts an unstamped source under the v2 rating', async () => {
@@ -1778,6 +2077,48 @@ describe('dataset maturity under the v2 rating', () => {
       expect(count.unratedKeys).toEqual([key]);
     }
   );
+
+  it("hands back a stored verdict only for a blob this caller's HEAD could read", async () => {
+    headBlob.mockReset();
+    headBlob.mockImplementation(async ({ path }: { path: { blobId: string } }) => ({
+      response: new Response(null, { status: path.blobId === 'theirs.png' ? 403 : 204 }),
+    }));
+    const count = await countDatasetMature(
+      client,
+      ['mine.png', 'theirs.png'],
+      ratingAt(1, { 'mine.png': { mature: false }, 'theirs.png': { mature: true } })
+    );
+    expect(count.verdicts).toEqual({ 'mine.png': false });
+  });
+
+  it('counts where the v2 verdict and the upload rating disagree, each way', async () => {
+    headBlob.mockReset();
+    const upload: Record<string, string> = {
+      'a.png': 'R',
+      'b.png': 'PG',
+      'c.png': 'R',
+      'd.png': 'PG',
+    };
+    headBlob.mockImplementation(async ({ path }: { path: { blobId: string } }) => ({
+      response: new Response(null, {
+        status: 204,
+        headers: { 'x-nsfw-level': upload[path.blobId]! },
+      }),
+    }));
+    const count = await countDatasetMature(
+      client,
+      ['a.png', 'b.png', 'c.png', 'd.png'],
+      ratingAt(1, {
+        'a.png': { mature: false },
+        'b.png': { mature: true },
+        'c.png': { mature: true },
+      })
+    );
+    expect(count.v2NotMatureUploadMature).toBe(1);
+    expect(count.v2MatureUploadNotMature).toBe(1);
+    expect(count.verdicts).toEqual({ 'a.png': false, 'b.png': true, 'c.png': true });
+    expect(count.mature).toBe(2);
+  });
 
   const pricedMature = { meta: { name: 'test', matureCount: 1 } };
 
@@ -2221,5 +2562,40 @@ describe('per-image repeats', () => {
         { checkText }
       )
     ).rejects.toThrow(/repeats are not supported/);
+  });
+});
+
+describe('the size of one Start', () => {
+  const items = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({ air: `blob-${i}`, caption: 'ohwx, 1girl' }));
+  const refused = (runs: TrainingRunInput[]) =>
+    expect(submitTrainingBatch(client, runs, { checkText })).rejects.toBeInstanceOf(
+      TrainingBatchValidationError
+    );
+
+  it('refuses more runs than a Start offers, before spending Buzz', async () => {
+    const calls = submitWorkflow.mock.calls.length;
+    await refused(Array.from({ length: 6 }, baseRun));
+    expect(submitWorkflow.mock.calls.length).toBe(calls);
+  });
+
+  it('refuses a run with more dataset items than the Studio handles, before spending Buzz', async () => {
+    const calls = submitWorkflow.mock.calls.length;
+    await refused([{ ...baseRun(), items: items(2001) }]);
+    expect(submitWorkflow.mock.calls.length).toBe(calls);
+  });
+
+  it('control: five runs of 2,000 items each are submitted', async () => {
+    submitWorkflow.mockResolvedValue({ data: { id: 'wf-full', cost: { total: 0 } } });
+    try {
+      const batch = await submitTrainingBatch(
+        client,
+        Array.from({ length: 5 }, () => ({ ...baseRun(), items: items(2000) })),
+        { checkText }
+      );
+      expect(batch.workflowIds).toHaveLength(5);
+    } finally {
+      submitWorkflow.mockReset();
+    }
   });
 });

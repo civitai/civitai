@@ -29,6 +29,12 @@ const MODELS_INPUT = { sort: 'Newest', limit: 20, browsingLevel: 1 };
 const IMAGES = 'image.getInfinite';
 const IMAGES_INPUT = { limit: 50, browsingLevel: 1, period: 'Week' };
 
+const allTransport = (enabled: boolean) => {
+  setFeedGoTransportEnabled(enabled);
+  setFeedGoTransportModelGetAllEnabled(enabled);
+  setFeedGoTransportInfiniteEnabled(enabled);
+};
+
 beforeEach(() => {
   sent = [];
   setTrpcBatchingEnabled(false);
@@ -450,5 +456,41 @@ describe('feedGoTransportInfinite', () => {
     expect(sent[0].url).toContain('/api/trpc/image.getInfinite?');
     expect(sent[0].url).not.toContain('/api/trpc-go');
     expect(sent[1].url).toContain('/api/trpc-go/model.getAll?'); // positive control
+  });
+});
+
+/**
+ * A browser rendered as signed out (`window.isAuthed === false`) always uses `/api/trpc`: no flag
+ * moves its feed queries, and neither do the signed-in flags. Literal paths.
+ */
+describe('a signed-out browser', () => {
+  const signOut = () => {
+    (globalThis as { window?: unknown }).window = { isAuthed: false };
+  };
+
+  it('the signed-in flags ON do not move a signed-out browser', async () => {
+    signOut();
+    allTransport(true);
+    await callQuery(FEED, FEED_INPUT);
+    await callQuery(MODELS, MODELS_INPUT);
+    await callQuery(IMAGES, IMAGES_INPUT);
+
+    expect(sent).toHaveLength(3);
+    expect(sent[0].url).toContain('/api/trpc/image.getImagesAsPostsInfinite?');
+    expect(sent[1].url).toContain('/api/trpc/model.getAll?');
+    expect(sent[2].url).toContain('/api/trpc/image.getInfinite?');
+    for (const s of sent) {
+      expect(s.method).toBe('GET');
+      expect(s.url).not.toContain('/api/trpc-go');
+    }
+  });
+
+  it('the signed-in flags ON, session not known yet (window.isAuthed unset): stays on /api/trpc', async () => {
+    (globalThis as { window?: unknown }).window = {};
+    allTransport(true);
+    await callQuery(IMAGES, IMAGES_INPUT);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain('/api/trpc/image.getInfinite?');
   });
 });

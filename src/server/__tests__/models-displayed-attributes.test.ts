@@ -176,7 +176,7 @@ describe('modelsDisplayedAttributes — the Creator Controls privacy boundary', 
     // Pin the withheld set itself, for the same reason the display list is pinned below: this list
     // IS the safety record for a privacy boundary, and a membership loop cannot see an entry going
     // MISSING. It shipped missing `flags` — written into this same index by the second writer,
-    // `src/pages/api/mod/search/models-update.ts` — and a review round caught that, not a test.
+    // `src/server/api-routes/mod/search/models-update.ts` — and a review round caught that, not a test.
     // A list that reads as the record while being incomplete is what stops the next person looking.
     // `insight` is the models index's suitability object — the sortable+filterable
     // `insight.qualityScore`, the filter-only meaning axes `insight.role` and
@@ -294,7 +294,7 @@ describe('the writer seam', () => {
       .sort();
 
     expect(writers).toEqual([
-      'pages/api/admin/temp/apply-models-index-displayed-attributes.ts',
+      'server/api-routes/admin/temp/apply-models-index-displayed-attributes.ts',
       'server/search-index/models.search-index.ts',
     ]);
 
@@ -306,7 +306,7 @@ describe('the writer seam', () => {
     }
   });
 
-  it('has exactly seven writers of searchableAttributes, tree-wide', () => {
+  it('has exactly eight writers of searchableAttributes, tree-wide', () => {
     // 🔴 THE MISSING THIRD GUARD, AND THE ONLY TREE-WIDE ONE. The displayed list is protected by
     // three guards of different SHAPES — this writer ledger, the write-argument pin, and the
     // no-local ban — and when the same protection was built for the searchable whitelist in
@@ -315,7 +315,7 @@ describe('the writer seam', () => {
     // SECOND file was invisible to every guard in the set.
     //
     // 🔴 Measured, not hypothesised. Adding
-    // `src/pages/api/admin/temp/apply-models-index-searchable-attributes.ts` — the exact analogue
+    // `src/server/api-routes/admin/temp/apply-models-index-searchable-attributes.ts` — the exact analogue
     // of the two admin routes already in this tree (`apply-models-index-filterable-attributes.ts`
     // and `apply-models-index-displayed-attributes.ts`) — with
     //     const index = searchClient.index(MODELS_SEARCH_INDEX);
@@ -334,7 +334,7 @@ describe('the writer seam', () => {
     // MUTATOR regex above covers `modelsSearchableAttributes`: the tree-wide walks have ONE home,
     // so `walk`/`callsIn` are not duplicated and a reviewer finds every tree-wide ledger together.
     //
-    // 🔴 AND WHY THE SET IS THE SEVEN INDEX FILES RATHER THAN "the models index's writers". Which
+    // 🔴 AND WHY THE SET IS THE EIGHT INDEX FILES RATHER THAN "the models index's writers". Which
     // index a `*.search-index.ts` writes is decided by a runtime `indexName`, so no syntactic walk
     // can scope this ledger to the models index — the honest scope is every caller of the setter,
     // anywhere. The cost is that it also moves when an unrelated index gains or loses a searchable
@@ -353,14 +353,15 @@ describe('the writer seam', () => {
       'server/search-index/collections.search-index.ts',
       'server/search-index/comics.search-index.ts',
       'server/search-index/models.search-index.ts',
+      'server/search-index/songs.search-index.ts',
       'server/search-index/tools.search-index.ts',
       'server/search-index/users.search-index.ts',
     ]);
 
     // 🔴 ONLY the models index is required to read the shared export, and that asymmetry is
-    // DELIBERATE and documented: the other six index files each declare their own inline
+    // DELIBERATE and documented: the other seven index files each declare their own inline
     // `searchableAttributes` literal, which is out of scope here and not a defect to be swept up.
-    // Asserting the shared read across all seven would be a redesign of six unrelated indexes
+    // Asserting the shared read across all eight would be a redesign of seven unrelated indexes
     // dressed up as a guard.
     // Note `~/server/search-index/searchable-attributes.ts` is correctly ABSENT from the ledger
     // above: it names `updateSearchableAttributes` in a prose comment, and a comment is not a call

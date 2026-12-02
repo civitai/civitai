@@ -17,6 +17,7 @@ import {
   installApiRouteServerHook,
   methodLabel,
   observeApiRequest,
+  registerApiRouteMetrics,
 } from '~/server/prom/api-route.metrics';
 import { apiRouteLabel } from '~/server/utils/page-routes';
 import { usePagesManifestFixture } from '~/server/utils/__tests__/pages-manifest.fixture';
@@ -136,8 +137,43 @@ describe('observeApiRequest', () => {
     res.emit('close');
 
     expect(await counts()).toEqual([
-      { labels: { route: '/api/v1/models/[id]', method: 'GET', status_class: '2xx' }, value: 1 },
+      {
+        labels: {
+          route: '/api/v1/models/[id]',
+          method: 'GET',
+          status_class: '2xx',
+          credential: 'none',
+        },
+        value: 1,
+      },
     ]);
+  });
+
+  it('labels the credential the request presented, read at receipt', async () => {
+    const cases: [Record<string, string>, string][] = [
+      [{ authorization: 'Bearer k' }, '/api/v1/models/1'],
+      [{}, '/api/v1/models/1?token=k'],
+      [{ cookie: '__Secure-civ-token=s' }, '/api/v1/models/1'],
+      [{ cookie: 'other=1' }, '/api/v1/models/1'],
+    ] as never;
+    for (const [headers, url] of cases) {
+      const req = { url, method: 'GET', headers };
+      const res = makeRes(200);
+      observeApiRequest(req as unknown as IncomingMessage, res as unknown as ServerResponse);
+      setNextMatch(req, '/api/v1/models/[id]', { id: '1' });
+      // A handler rewriting the URL after receipt does not change the label.
+      req.url = '/api/v1/models/1';
+      res.emit('close');
+    }
+    const byCredential = Object.fromEntries(
+      (await counts()).map((c) => [c.labels.credential, c.value])
+    );
+    expect(byCredential).toEqual({
+      authorization: 1,
+      query_token: 1,
+      session_cookie: 1,
+      none: 1,
+    });
   });
 
   it('never throws when reading the response fails', () => {
@@ -226,16 +262,16 @@ describe('server hook', () => {
 
     const byKey = Object.fromEntries(
       (await counts()).map((c) => [
-        `${c.labels.route} ${c.labels.method} ${c.labels.status_class}`,
+        `${c.labels.route} ${c.labels.method} ${c.labels.status_class} ${c.labels.credential}`,
         c.value,
       ])
     );
     expect(byKey).toEqual({
-      '/api/v1/models/[id] GET 2xx': 2,
-      '/api/v1/models/[id] GET 4xx': 1,
-      '/api/auth/session GET 5xx': 1,
-      'other GET 2xx': 1,
-      '/api/v1/models/[id] GET aborted': 1,
+      '/api/v1/models/[id] GET 2xx none': 2,
+      '/api/v1/models/[id] GET 4xx none': 1,
+      '/api/auth/session GET 5xx none': 1,
+      'other GET 2xx none': 1,
+      '/api/v1/models/[id] GET aborted none': 1,
     });
   });
 });
@@ -277,5 +313,23 @@ describe('installApiRouteServerHook delegation', () => {
     const self = { name: 'server' };
     expect(own.emit.call(self, 'listening')).toBe(true);
     expect(calls).toEqual([{ self, args: ['listening'] }]);
+  });
+});
+
+describe('registerApiRouteMetrics', () => {
+  it('installs nothing unless API_ROUTE_METRICS=true', () => {
+    class Dark extends http.Server {}
+    const before = Dark.prototype.emit;
+    for (const env of [{}, { API_ROUTE_METRICS: 'false' }, { API_ROUTE_METRICS: '1' }]) {
+      expect(registerApiRouteMetrics(env, Dark.prototype)).toBe(false);
+      expect(Dark.prototype.emit).toBe(before);
+    }
+  });
+
+  it('installs the hook when API_ROUTE_METRICS=true', () => {
+    class Lit extends http.Server {}
+    const before = Lit.prototype.emit;
+    expect(registerApiRouteMetrics({ API_ROUTE_METRICS: 'true' }, Lit.prototype)).toBe(true);
+    expect(Lit.prototype.emit).not.toBe(before);
   });
 });

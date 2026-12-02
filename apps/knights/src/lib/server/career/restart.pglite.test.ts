@@ -78,6 +78,27 @@ describe('restartCareer', () => {
     expect((await player(8)).rankType).toBe('Paladin');
   });
 
+  it("trims held shields to an Acolyte's cap", async () => {
+    await seedPlayer(pg, 7, 'Paladin');
+    await seedPlayer(pg, 8, 'Paladin');
+    await pg.query(
+      `INSERT INTO "KnightsPlayer" ("playerId", shields, "shieldWeek") VALUES (7, 3, '2026-12-14'), (8, 3, '2026-12-14')
+       ON CONFLICT ("playerId") DO UPDATE SET shields = 3`
+    );
+
+    await restartCareer(db, 7, new Date());
+
+    const shields = (
+      await pg.query<{ playerId: number; shields: number }>(
+        `SELECT "playerId", shields FROM "KnightsPlayer" ORDER BY "playerId"`
+      )
+    ).rows;
+    expect(shields).toEqual([
+      { playerId: 7, shields: 1 },
+      { playerId: 8, shields: 3 },
+    ]);
+  });
+
   it('does not tell the player about a reset they just asked for', async () => {
     await seedPlayer(pg, 7);
     expect(await hasUnseenReset(db, 7, new Date())).toBe(false);

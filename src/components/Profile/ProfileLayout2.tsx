@@ -1,5 +1,7 @@
 import { trpc } from '~/utils/trpc';
 import { ProfileSidebar } from '~/components/Profile/ProfileSidebar';
+import sidebarSurface from '~/components/Profile/ProfileSidebarSurface.module.scss';
+import clsx from 'clsx';
 
 import React, { useMemo } from 'react';
 
@@ -21,8 +23,9 @@ import { PageLoader } from '~/components/PageLoader/PageLoader';
 import { NoContent } from '~/components/NoContent/NoContent';
 import { useRouter } from 'next/router';
 import { AppLayout } from '~/components/AppLayout/AppLayout';
-import { ProfileNavigation } from '~/components/Profile/ProfileNavigation';
+import { SubnavProfileNavigation } from '~/components/Profile/ProfileNavigation';
 import { ProfileHeader } from '~/components/Profile/ProfileHeader';
+import { ProfilePageCustomization } from '~/components/Profile/ProfilePageCustomization';
 import { usePathname } from 'next/navigation';
 import { profileSchemaImageUrl } from '~/components/Meta/safe-schema-image';
 import { ogImageUrl } from '~/components/Meta/og-image-url';
@@ -189,15 +192,25 @@ export function ProfileLayout2({
         notFound={!user || !user.username}
         left={
           blockedByThem || deferredShell ? null : (
-            <div className="scroll-area relative min-h-full w-[320px] border-r border-gray-3 bg-gray-0 @max-sm:hidden dark:border-dark-4 dark:bg-dark-6">
+            <div
+              data-profile-sidebar
+              className={clsx(
+                'scroll-area relative min-h-full w-[320px] border-r border-gray-3 bg-gray-0 @max-sm:hidden dark:border-dark-4 dark:bg-dark-6 [&:has([data-profile-redesign])]:overscroll-none',
+                sidebarSurface.desktop
+              )}
+            >
               <ProfileSidebar username={username} />
             </div>
           )
         }
-        subNav={blockedByThem ? null : <ProfileNavigation username={username} />}
+        subNav={blockedByThem ? null : <SubnavProfileNavigation username={username} />}
         announcements={false}
       >
-        <div className="px-3">
+        <div
+          // Redesign only, keyed on its tab bar: its own stacking context, at least a screen tall.
+          className="px-3 [&:has([data-profile-bar])]:isolate [&:has([data-profile-bar])]:min-h-full"
+          data-profile-content
+        >
           {blockedByThem && user ? (
             <BlockedByThemPanel user={user} />
           ) : isBlocked ? (
@@ -208,6 +221,7 @@ export function ProfileLayout2({
             <PageLoader />
           ) : (
             <>
+              {user && <ProfilePageCustomization userId={user.id} />}
               <ProfileHeader username={username} />
               {children}
             </>

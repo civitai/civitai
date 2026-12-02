@@ -161,8 +161,13 @@ Edit `trainingModels.ts`:
      Studio-specific key) — the embedded element can't evaluate Flipt, so a gate missing from that map
      hides the card on `/training-studio` for everyone, moderators included. The gate applies to the whole
      **card** (family) — for a *new version of an already-launched family*, gate at the card level only if
-     the whole family should re-close, which is unusual; a single gated version within a shown card is not
-     supported (note it in `REVIEW.md` if you hit that case).
+     the whole family should re-close, which is unusual; to gate one version within a shown card, set
+     `flagKey` on that `ModelVersionInfo` instead (Z-Image Turbo, LTX 2.5).
+   - **`engines`** → set it on a version that trains on fewer engines than its card, e.g.
+     `engines: ['kohya']` for NoobAI V-Pred (AI Toolkit has no v-prediction). That version is offered only
+     under Kohya and only to viewers with the Kohya gate, a run on it defaults to Kohya, and a submit on
+     another engine is refused. `vPrediction: true` defaults the Kohya v-pred and zero-terminal-SNR
+     settings on; `sampleCfgScale` sets the Kohya sample CFG.
    - Set `isNew: true` on the version while it is new.
 
 2. **`PARAM_DEFAULTS`** — add an entry **keyed by the version `key`** with the AI-Toolkit-resolved
@@ -193,7 +198,7 @@ Edit `trainingModels.ts`:
 ## Step 4 — Typecheck both trainers, then the gate test
 
 ```bash
-pnpm run typecheck                                            # main app (TS 5.9, authoritative)
+pnpm run typecheck                                            # main app (TS 7, authoritative)
 pnpm --filter @civitai/training-studio-app run typecheck      # Training Studio (svelte-check; NEVER `check`)
 pnpm exec vitest run --project 'unit*' src/utils/__tests__/new-training-models.test.ts   # every catalog flagKey is in studioModelFlagFeatures — typecheck cannot see a missing key
 ```

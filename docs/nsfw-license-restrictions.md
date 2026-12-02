@@ -21,7 +21,7 @@ links.
 
 | Surface | What it restricts | Where it is enforced |
 |---|---|---|
-| `generation` | Our generator caps output at PG-13 with mature content refused | `capsGenerationOutput` in `src/server/services/orchestrator/form-graph/output-restrictions.ts`, for the site generator and the App Blocks `textToImage` arm |
+| `generation` | Our generator caps output at PG-13 with mature content refused | `capsGenerationOutput` in `src/server/services/orchestrator/form-graph/output-restrictions.ts`, for the site generator and the App Blocks `textToImage` arm. Private generation (a Private or unpublished version, or an epoch) is capped the same way: `capsAsPrivateGeneration` in `src/shared/utils/resource.utils.ts`, and `isRestrictedGenerationResource` in `src/server/utils/resource-access.ts` for App Blocks steps |
 | `models` | A model marked NSFW can't be published on the base model, and NSFW versions on it are hidden from model lists and search | the version form and submit, `model-version.service.ts`, `model.service.ts`, `pages/search/models.tsx` |
 | `images` | Posted images at a mature level that use the base model are flagged in the post editor, hidden from everyone but their uploader on per-viewer reads (see below for shared reads, moderators and article owners) and, once flagged, refused as article, challenge, crucible and announcement covers, as contest, challenge and crucible entries and as remix submissions; a challenge entry still awaiting review is rejected, and one already accepted is withheld instead: it is not judged if it hasn't been yet, cannot place or win, and does not count toward a participation prize not yet paid (one paid when it was entered is kept); a paid review still waiting when the challenge completes is refunded | `hasImageLicenseViolation` (`src/utils/image-utils.ts`), `flagImagesOnRestrictedVersions` and the hourly `reconcile-restricted-images` job, the image helpers below, semantic image search, the "SFW only" badge |
 
@@ -49,7 +49,7 @@ restricts `images`, at any rating: by `flagImagesOnRestrictedVersions`
 (`src/server/services/restricted-images.service.ts`) when resources are written, and hourly by
 `reconcile-restricted-images` as the backstop, which also catches a version whose base model changes
 later. Nothing clears the flag. The restriction applies only while the image is rated R or above, so
-a re-rating below R lifts it.
+a re-rating below R lifts it, and a later re-rating to R or above hides the image again.
 
 The site's read paths (feeds, galleries, covers, entries, cards, search documents) hide a flagged mature
 image from everyone but its uploader, and from the uploader too where the result is shared between
@@ -62,7 +62,12 @@ anyone but its uploader and moderators, and entries and judging carry on; while 
 running and has passed its own review, its page asks its owner and moderators to change the cover.
 
 The Knights rating games (New Order and Knights of New Order v2) apply no restriction: their
-players rate these images too. The research rater's image feed does exclude them; its sanity-set editor
+players rate these images too. Knights of New Order reviews them on purpose: restricted R images are queued
+for players ahead of other work ([Knights queue sources](features/knights-sources.md), restricted review), and
+a consensus below R re-rates the image, which makes it public with no moderator step. That write is refused
+(and the item goes to the Inquisitors) when the image has a content hold (a review hold, a minor or real-person flag,
+a block marker or ToS flag, a CSAM listing), is not Scanned, or the vote was not a real consensus. Other reasons an
+image is hidden, such as a Private post or a muted owner, are not checked there, and they keep it hidden anyway; every unhide is logged and can be reverted. The research rater's image feed does exclude them; its sanity-set editor
 shows them, labelled.
 
 Moderators see one in these places:

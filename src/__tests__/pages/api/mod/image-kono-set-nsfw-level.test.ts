@@ -13,7 +13,7 @@ vi.mock('~/server/utils/endpoint-helpers', () => ({
   WebhookEndpoint: (handler: (req: NextApiRequest, res: NextApiResponse) => unknown) => handler,
 }));
 
-const { default: handler } = await import('~/pages/api/mod/image/kono-set-nsfw-level');
+const { default: handler } = await import('~/server/api-routes/mod/image/kono-set-nsfw-level');
 
 const call = async (method: string, body: Record<string, unknown>) => {
   const res = { status: vi.fn().mockReturnThis(), json: vi.fn().mockReturnThis() };
@@ -35,10 +35,22 @@ describe('/api/mod/image/kono-set-nsfw-level', () => {
     expect(res.json).toHaveBeenCalledWith({ imageId: 12, outcome: 'applied', nsfwLevel: 4 });
   });
 
+  it('hands the consensus item on, so a lift can be checked against it', async () => {
+    await call('POST', { imageId: '12', nsfwLevel: '2', userId: '9', itemId: '501' });
+    expect(setImageNsfwLevelFromKnights).toHaveBeenCalledWith({
+      id: 12,
+      nsfwLevel: 2,
+      userId: 9,
+      itemId: 501,
+    });
+  });
+
   it.each([
     ['blocked', 32],
     ['locked', 8],
     ['missing', null],
+    // A refused lift of a restricted image: the Knights app hands it to the Inquisitors.
+    ['held', 4],
   ] as const)('answers 200 with a skip when the image is %s', async (reason, currentLevel) => {
     setImageNsfwLevelFromKnights.mockResolvedValue({ applied: false, reason, currentLevel });
     const res = await call('POST', { imageId: '12', nsfwLevel: '4', userId: '9' });

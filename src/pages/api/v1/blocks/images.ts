@@ -35,6 +35,7 @@ import {
   commaDelimitedNumberArray,
   numericString,
 } from '~/utils/zod-helpers';
+import { appRateLimitMeta, sendAppRateLimited } from '~/server/utils/app-rate-limit';
 
 export const config = {
   api: {
@@ -184,8 +185,11 @@ const baseHandler = withAxiom(async function handler(req: NextApiRequest, res: N
       endpoint: 'images',
       retryAfterSeconds: rateLimit.retryAfterSeconds,
     });
-    res.setHeader('Retry-After', String(rateLimit.retryAfterSeconds));
-    res.status(429).json({ error: 'Rate limit exceeded, please retry shortly.' });
+    sendAppRateLimited(
+      res,
+      appRateLimitMeta('apps.catalog', rateLimit.retryAfterSeconds),
+      'Rate limit exceeded, please retry shortly.'
+    );
     return;
   }
 
@@ -231,13 +235,13 @@ const baseHandler = withAxiom(async function handler(req: NextApiRequest, res: N
 
   try {
     // A minor or SFW-only model's images are served only at its gallery's held level, and a
-    // taken-down model's not at all.
+    // taken-down or owner-only model's not at all.
     if (data.modelId || data.modelVersionId || data.postId) {
       // Loaded on demand: the model service's import graph is large and only this branch needs it.
       const { getHeldGalleryLevel, isModelGalleryWithheld } = await import(
         '~/server/services/model.service'
       );
-      // A taken-down model's images are withheld here from everyone, its owner included.
+      // A taken-down or owner-only model's images are withheld here from everyone, its owner included.
       if (await isModelGalleryWithheld(data)) {
         res.status(200).json({ items: [], metadata: {} });
         return;

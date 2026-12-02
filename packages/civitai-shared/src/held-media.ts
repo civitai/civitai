@@ -1,5 +1,4 @@
-import { childBrowsingTagIds } from './browsing-addon-tags';
-import { NsfwLevel } from './browsing-levels';
+import { csamInBlockedForSql } from './csam-blocked-for';
 
 /**
  * Serving review-queue media to moderators from storage rather than the public image CDN. Shared by
@@ -19,25 +18,28 @@ export function sqlRef(ref: string): string {
 
 /**
  * Whether the user `column` (an int SQL expression) is named on any CsamReport (subject or secondary
- * user) or has an active evidence hold. Names the "EvidenceHeldUser" view, so a database without it
- * fails the statement, which refuses.
+ * user).
  */
 export function heldUserSql(column: string): string {
   const user = sqlRef(column);
   return `(
       EXISTS (SELECT 1 FROM "CsamReport" hr WHERE hr."userId" = ${user})
-      -- Uncorrelated, so Postgres reads the reports once per statement rather than once per row.
-      -- CASE as well as the filter: Postgres may cast before it tests the pattern, and one bad
-      -- row would fail every request. The filter keeps NULLs out of the list; COALESCE covers a
-      -- NULL user.
-      OR COALESCE(${user} IN (
-        SELECT CASE WHEN hs.details ->> 'secondaryUserId' ~ '^[0-9]{1,18}$'
-                    THEN (hs.details ->> 'secondaryUserId')::bigint END
-        FROM "CsamReport" hs
-        WHERE hs.details ->> 'secondaryUserId' ~ '^[0-9]{1,18}$'
-      ), false)
-      OR EXISTS (SELECT 1 FROM "EvidenceHeldUser" he WHERE he."userId" = ${user})
+      -- Compared as text, the form "CsamReport_secondaryUserId_idx" indexes, so Postgres picks an
+      -- index probe per row for a few rows or one hashed read per statement for many.
+      -- secondaryUserId is stored as a JSON number; a writer that stores text must normalize it.
+      -- A hand-written "007" matches no one; the pattern keeps a negative id matching no one.
+      OR EXISTS (
+        SELECT 1 FROM "CsamReport" hs
+        WHERE hs.details ->> 'secondaryUserId' = (${user})::text
+          AND hs.details ->> 'secondaryUserId' ~ '^[0-9]{1,18}$'
+      )
     )`;
+}
+
+/** Whether the "Image" row aliased `image` is itself in the CSAM queue or blocked as CSAM (anywhere in its comma list). */
+export function heldItemImageSql(image: string): string {
+  if (!/^[a-z_][a-z0-9_]*$/i.test(image)) throw new Error(`Bad table alias: ${image}`);
+  return `(${image}."needsReview" = 'csam' OR ${csamInBlockedForSql(`${image}."blockedFor"`)})`;
 }
 
 /**
@@ -51,54 +53,96 @@ export function heldUserSql(column: string): string {
 export function heldImageSql(image: string): string {
   if (!/^[a-z_][a-z0-9_]*$/i.test(image)) throw new Error(`Bad table alias: ${image}`);
   const owner = `${image}."userId"`;
+  // Keep in step with the main app's OWNER_MEDIA_EXEMPT_BLOCKS (image-block-marker.ts): an image
+  // blocked for a reason added there and not here is still held here whenever its owner is held.
   return `(
     ${image}."needsReview" = 'csam'
-    OR ${image}."blockedFor" = 'CSAM'
+    OR ${csamInBlockedForSql(`${image}."blockedFor"`)}
     OR (${owner} <> ${PLACEHOLDER_OWNER_ID}
       AND ${image}."blockedFor" IS DISTINCT FROM 'AiNotVerified' AND ${heldUserSql(owner)})
   )`;
 }
 
-const SUSPECT_VOTE_REASONS = ['csam-realistic', 'school-nsfw'];
+/**
+ * Whether a CsamReport names the owner of the "Image" row aliased `image` (`heldUserSql`), whatever block the row
+ * carries; never the placeholder owner. `heldImageSql` skips an AiNotVerified block because its readers refuse any
+ * blocked image anyway; a reader that does not, such as training data, reads this instead. Never NULL.
+ */
+export function ownerHeldImageSql(image: string): string {
+  if (!/^[a-z_][a-z0-9_]*$/i.test(image)) throw new Error(`Bad table alias: ${image}`);
+  const owner = `${image}."userId"`;
+  return `(${owner} <> ${PLACEHOLDER_OWNER_ID} AND ${heldUserSql(owner)})`;
+}
 
 /**
- * Whether the "Image" row aliased `image` carries a CSAM or minor signal: everything `heldImageSql`
- * holds, plus the minor flags and the minor review queue, a child-type tag on an image rated R or above (the same tags and
- * levels the default browsing add-on hides from mature browsing), a CSAM hash block, a scan flag
- * reporting CSAM or a minor, a moderator vote naming one, or a CSAM hold on its label item.
- *
- * `Image.blockedFor` beyond 'CSAM' and the scanner's ClickHouse labels are not here: the first is
- * matched against private patterns (`blockedForSignal`), the second lives in another store.
+ * Whether another image on the same stored url as the "Image" row aliased `image` is held by its
+ * own state: a live row in the CSAM queue, blocked as CSAM (`heldItemImageSql`) or listed on any
+ * CsamReport, or a moderator-deleted one that was in CSAM review or is listed. The same file must
+ * not be served through a second row. Item-level only, never the owner's, which is why it is not
+ * `heldUrlSql` (held-url.ts), whose legs also read the owner, post and model. Never NULL.
  */
-export function suspectImageSql(image: string): string {
-  const held = heldImageSql(image);
-  const id = `${image}.id`;
+export function sharedFileHeldImageSql(image: string): string {
+  if (!/^[a-z_][a-z0-9_]*$/i.test(image) || image === 'sf_i' || image === 'sf_d')
+    throw new Error(`Bad table alias: ${image}`);
   return `(
-    ${held}
-    OR ${image}."minor" = TRUE OR ${image}."acceptableMinor" = TRUE OR ${image}."needsReview" = 'minor'
-    OR ((${image}."nsfwLevel" = 0 OR ${image}."nsfwLevel" >= ${NsfwLevel.R}) AND EXISTS (
-      SELECT 1 FROM "TagsOnImageDetails" st
-      WHERE st."imageId" = ${id} AND st."tagId" IN (${childBrowsingTagIds.join(', ')})
-        AND st."disabled" = FALSE
-    ))
+    EXISTS (
+      SELECT 1 FROM "Image" sf_i
+      WHERE sf_i.url = ${image}.url AND sf_i.id <> ${image}.id
+        AND (${heldItemImageSql(
+          'sf_i'
+        )} OR (sf_i.id)::text IN (${CSAM_REPORT_LISTED_IMAGE_IDS_SQL}))
+    )
     OR EXISTS (
+      SELECT 1 FROM "ImageCdnModeratorDelete" sf_d
+      WHERE sf_d.url = ${image}.url AND sf_d."imageId" <> ${image}.id
+        AND (sf_d."csamReview" OR (sf_d."imageId")::text IN (${CSAM_REPORT_LISTED_IMAGE_IDS_SQL}))
+    )
+  )`;
+}
+
+/** `heldImageSql`, false rather than NULL for an image with no review flag or block reason. */
+export function heldImageKnownSql(image: string): string {
+  return `COALESCE(${heldImageSql(image)}, false)`;
+}
+
+/**
+ * Whether the "ScanLabelItem" row aliased `item` carries a CSAM scan flag, a moderator CSAM vote or a CSAM hold. With
+ * `scanFlag: false` a scan flag alone does not count; with `hold: false` a hold alone does not.
+ */
+function csamLabelItemSql(
+  item: string,
+  { scanFlag = true, hold = true }: { scanFlag?: boolean; hold?: boolean } = {}
+): string {
+  const flagged = scanFlag
+    ? `
+        OR EXISTS (
+          SELECT 1 FROM "ScanLabelFlag" sf WHERE sf."itemId" = ${item}.id AND sf.snapshot ->> 'csam' = 'true'
+        )`
+    : '';
+  return `${hold ? `${item}."voidReason" = 'csam-hold'` : 'false'}${flagged}
+        OR EXISTS (
+          SELECT 1 FROM "ScanLabelVote" sv WHERE sv."itemId" = ${item}.id AND sv.reason = 'csam-realistic'
+        )`;
+}
+
+/**
+ * Whether the "Image" row aliased `image` is marked as CSAM by a hash block, a scan flag, a
+ * moderator vote or a CSAM hold on its label item. Not `heldImageSql`'s legs. With
+ * `scanFlag: false` a scan flag alone does not count; with `hold: false` a hold alone does not.
+ */
+export function csamSignalImageSql(
+  image: string,
+  options: { scanFlag?: boolean; hold?: boolean } = {}
+): string {
+  if (!/^[a-z_][a-z0-9_]*$/i.test(image)) throw new Error(`Bad table alias: ${image}`);
+  return `(
+    EXISTS (
       SELECT 1 FROM "BlockedImage" sb WHERE sb.hash = ${image}."pHash" AND sb.reason = 'CSAM'
     )
     OR EXISTS (
       SELECT 1 FROM "ScanLabelItem" si
-      WHERE si."imageId" = ${id} AND (
-        si."voidReason" = 'csam-hold'
-        OR EXISTS (
-          SELECT 1 FROM "ScanLabelFlag" sf
-          WHERE sf."itemId" = si.id
-            AND (sf.snapshot ->> 'csam' = 'true' OR sf.snapshot ->> 'minorDetected' = 'true')
-        )
-        OR EXISTS (
-          SELECT 1 FROM "ScanLabelVote" sv
-          WHERE sv."itemId" = si.id
-            AND (sv.reason IN (${SUSPECT_VOTE_REASONS.map((r) => `'${r}'`).join(', ')})
-              OR sv.reason LIKE 'minor-%')
-        )
+      WHERE si."imageId" = ${image}.id AND (
+        ${csamLabelItemSql('si', options)}
       )
     )
   )`;
@@ -117,10 +161,10 @@ function int64Literal(value: bigint | string): string {
 }
 
 /**
- * Copies blocklist CSAM entries into "BlockedImage", the table `suspectImageSql` reads; a row of
+ * Copies blocklist CSAM entries into "BlockedImage", the table `csamSignalImageSql` reads; a row of
  * another reason becomes CSAM. Never deletes: no unblock ends a live CSAM entry, and a stale row only
- * sends an image to the CSAM review tier. `null` for no hashes. Starts with @civitai/db's REDACT_LOG_MARKER
- * marker, so the slow-query log never records the hashes.
+ * keeps an image to moderators cleared for CSAM review. `null` for no hashes. Starts with
+ * @civitai/db's REDACT_LOG_MARKER, so the slow-query log never records the hashes.
  */
 export function mirrorBlockedHashesSql(hashes: (bigint | string)[]): string | null {
   const values = [...new Set(hashes.map(int64Literal))];
@@ -163,27 +207,103 @@ export const CSAM_REPORT_LISTINGS_SQL = `SELECT listed.id, listed."createdAt" FR
   ) listed
   WHERE listed.id IS NOT NULL`;
 
-/** Every image id listed on any CsamReport, whatever its state, as text. */
-export const CSAM_REPORT_LISTED_IMAGE_IDS_SQL = `SELECT listed.id FROM (
+/** A predicate on the CsamReport row aliased `alias`, as SQL text with no parameters. */
+export type CsamReportFilter = (alias: string) => string;
+
+/** Every image id listed on a CsamReport passing `filter` (on any report if none is given), as text. */
+export const csamReportListedImageIdsSql = (filter?: CsamReportFilter) => `SELECT listed.id FROM (
     SELECT CASE jsonb_typeof(le) WHEN 'object' THEN le ->> 'id' ELSE le #>> '{}' END AS id
     FROM "CsamReport" lr
     CROSS JOIN LATERAL jsonb_array_elements(
       CASE WHEN jsonb_typeof(lr.images) = 'array' THEN lr.images ELSE '[]'::jsonb END
-    ) le
+    ) le${
+      filter
+        ? `
+    WHERE ${filter('lr')}`
+        : ''
+    }
   ) listed
   WHERE listed.id IS NOT NULL`;
 
-/** The review-batch routing's suspect leg: `suspectImageSql`, or the image listed on a CsamReport.
- *  Never NULL, so a negated use cannot read an unknown as clean. */
-export function reviewSuspectImageSql(image: string): string {
-  const suspect = suspectImageSql(image);
-  return `COALESCE((${suspect} OR (${image}.id)::text IN (${CSAM_REPORT_LISTED_IMAGE_IDS_SQL})), false)`;
+/** Every image id listed on any CsamReport, whatever its state, as text. */
+export const CSAM_REPORT_LISTED_IMAGE_IDS_SQL = csamReportListedImageIdsSql();
+
+/**
+ * The "Image" row aliased `image` is not listed on any CsamReport. Never NULL: the list holds no NULL. Views pin this
+ * text in their migrations, so a rewrite needs a migration even when it is equivalent.
+ */
+export function notCsamReportListedImageSql(image: string): string {
+  return `(${sqlRef(image)}.id)::text NOT IN (${CSAM_REPORT_LISTED_IMAGE_IDS_SQL})`;
 }
+
+/** The ids `CSAM_REPORT_LISTED_IMAGE_IDS_SQL` lists, as bigints, so a join on "Image".id can use its
+ *  primary key. An entry that is not a number lists nothing. A CASE, not a WHERE, because Postgres may
+ *  run the cast before a WHERE's pattern test. */
+export const LISTED_IMAGE_IDS_SQL = `SELECT CASE WHEN rl_ids.id ~ '^[0-9]{1,18}$' THEN (rl_ids.id)::bigint END
+  FROM (${CSAM_REPORT_LISTED_IMAGE_IDS_SQL}) rl_ids`;
+
+/**
+ * Whether the "Image" row aliased `image` shares a pHash, at any url, with an image held by its own row, its owner
+ * (`ownerHeldImageSql`), a CSAM hash block, a CsamReport listing or its label item. One uncorrelated subquery,
+ * hashed once per statement. Never NULL.
+ */
+export function heldPHashTwinSql(image: string): string {
+  if (!/^[a-z_][a-z0-9_]*$/i.test(image) || /^ht_/i.test(image))
+    throw new Error(`Bad table alias: ${image}`);
+  return `COALESCE(${image}."pHash" IN (
+    SELECT ht_q."pHash" FROM "Image" ht_q WHERE ht_q."needsReview" = 'csam' AND ht_q."pHash" IS NOT NULL
+    UNION ALL
+    SELECT ht_b."pHash" FROM "Image" ht_b
+    WHERE ht_b."blockedFor" ILIKE '%csam%' AND ht_b."pHash" IS NOT NULL
+      AND ${csamInBlockedForSql('ht_b."blockedFor"')}
+    UNION ALL
+    SELECT ht_h.hash FROM "BlockedImage" ht_h WHERE ht_h.reason = 'CSAM'
+    UNION ALL
+    SELECT ht_o."pHash" FROM "Image" ht_o
+    WHERE ht_o."userId" = ANY(ARRAY(
+        SELECT CASE WHEN ht_n."userId" ~ '^[0-9]{1,18}$' THEN (ht_n."userId")::bigint END
+        FROM (${csamReportNamedUserIdsSql(() => 'true')}) ht_n
+      ))
+      AND ht_o."userId" <> ${PLACEHOLDER_OWNER_ID}
+      AND ht_o."pHash" IS NOT NULL
+    UNION ALL
+    SELECT ht_s."pHash" FROM "ScanLabelItem" ht_si JOIN "Image" ht_s ON ht_s.id = ht_si."imageId"
+    WHERE ht_s."pHash" IS NOT NULL AND (
+        ${csamLabelItemSql('ht_si')}
+      )
+    UNION ALL
+    SELECT ht_l."pHash" FROM "Image" ht_l
+    WHERE ht_l.id = ANY(ARRAY(${LISTED_IMAGE_IDS_SQL})) AND ht_l."pHash" IS NOT NULL
+  ), false)`;
+}
+
+/**
+ * The users a CsamReport passing `filter` names, as its subject or its secondary user. One distinct
+ * `"userId"` text per row, never null, since the secondary user is read out of the report's details.
+ */
+export const csamReportNamedUserIdsSql = (filter: CsamReportFilter) => `
+  SELECT hc."userId"::text AS "userId"
+  FROM "CsamReport" hc
+  WHERE hc."userId" IS NOT NULL AND ${filter('hc')}
+  UNION
+  SELECT hs.details ->> 'secondaryUserId'
+  FROM "CsamReport" hs
+  WHERE hs.details ->> 'secondaryUserId' IS NOT NULL AND ${filter('hs')}
+`;
 
 const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif']);
 /** Containers every current browser plays. The codec inside is the browser's call: one it cannot
  *  decode fires the element's `error`, which the grid renders as the placeholder. */
 const VIDEO_TYPES = new Set(['video/mp4', 'video/webm']);
+/** A song's types every current browser plays. */
+const AUDIO_TYPES = new Set([
+  'audio/mpeg',
+  'audio/mp4',
+  'audio/aac',
+  'audio/ogg',
+  'audio/wav',
+  'audio/webm',
+]);
 
 const OPAQUE = 'application/octet-stream';
 
@@ -192,14 +312,15 @@ const normalize = (type: string | null | undefined) =>
 
 /**
  * The content type to serve, from the first candidate on the whitelist (the store's header, then the
- * row's `mimeType`). An image of any other type goes out opaque, never as svg or html. A video of any
- * other type returns `null`: it is refused rather than offered as a download.
+ * row's `mimeType`). An image or song of any other type goes out opaque, never as svg or html. A
+ * video of any other type returns `null`: it is refused rather than offered as a download.
  */
 export function heldMediaContentType(
   mediaType: string,
   candidates: (string | null | undefined)[]
 ): string | null {
-  const allowed = mediaType === 'video' ? VIDEO_TYPES : IMAGE_TYPES;
+  const allowed =
+    mediaType === 'video' ? VIDEO_TYPES : mediaType === 'audio' ? AUDIO_TYPES : IMAGE_TYPES;
   const hit = candidates.map(normalize).find((type) => allowed.has(type));
   if (hit) return hit;
   return mediaType === 'video' ? null : OPAQUE;
@@ -319,8 +440,8 @@ export type ShownRendition = 'original' | 'cdn-450';
 export const SHOWN_ACTIONS: readonly ShownAction[] = ['open', 'select'];
 export const SHOWN_RENDITIONS: readonly ShownRendition[] = ['original', 'cdn-450'];
 
-/** The ModActivity `activity` for one shown image. ModActivity has no details column, so the act and
- *  the rendition ride in the string. */
+/** The ModActivity `activity` for one shown image: the act and the rendition ride in the string, as
+ *  every held-media view row has since before ModActivity had `details`. */
 export const shownActivity = (action: ShownAction, rendition: ShownRendition) =>
   `reportMedia:${action}:${rendition}` as const;
 

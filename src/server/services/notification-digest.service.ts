@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { sql, type Kysely } from 'kysely';
 import { NOTICE_MIN_INTERVAL_MS, withThrottleRetry, type Sleep } from '@civitai/email';
 import type { UnseenNotifications } from '@civitai/notifications';
@@ -14,7 +15,20 @@ import { logToAxiom } from '~/server/logging/client';
 import type { BareNotification } from '~/server/notifications/base.notifications';
 import { notifications } from '~/server/notifications/client';
 import { populateNotificationDetails } from '~/server/notifications/detail-fetchers';
-import { MISSED_DIGEST_EMAIL_TYPE } from '~/server/notifications/missed-digest.constants';
+import {
+  DIGEST_ALL_POSITION,
+  DIGEST_FALLBACK_PATH,
+  digestTargetPath,
+  getDigestClickUrl,
+  recordDigestEvents,
+  type DigestEvent,
+} from '~/server/notifications/digest-tracking';
+import {
+  isMissedDigestOn,
+  MISSED_DIGEST_EMAIL_TYPE,
+  MISSED_DIGEST_STATE_COLUMNS,
+  type MissedDigestState,
+} from '~/server/notifications/missed-digest.constants';
 import {
   silenceCheckTypeAges,
   silencedUsersAmong,
@@ -39,6 +53,17 @@ export const DIGEST_MIN_GAP_MS = 6 * DAY_MS;
 export const DIGEST_CYCLE_MS = 7 * DAY_MS;
 /** Notifications listed in one email; the rest are "and N more". */
 export const DIGEST_ITEM_LIMIT = 10;
+/**
+ * Types the digest never lists or counts, on top of the types that send their own email: it covers
+ * a user's own account activity only, so announcements, promotions and reminders stay out of it.
+ */
+export const DIGEST_EXCLUDED_TYPES = [
+  'civitai-features',
+  'system-announcement',
+  'system-message',
+  'join-community',
+  'event-reminder',
+];
 /** Users read per main-DB page and per notifications-app call. */
 export const DIGEST_USER_BATCH = 1000;
 /** One run stops after this long, or this many sends; the next scheduled run carries on. */
@@ -51,6 +76,8 @@ export type DigestCursor = { cycleStartedAt: string; lastUserId: number; done: b
 
 export const digestSkipReasons = [
   'no-verified-email',
+  // The digest is off for the user (`isMissedDigestOn`): an opt-out, or an older account that never
+  // opted in.
   'opted-out',
   'not-in-rollout',
   'all-notifications-off',
@@ -76,11 +103,10 @@ export type DigestRunResult = {
   cycleDone: boolean;
 };
 
-type Candidate = {
+type Candidate = MissedDigestState & {
   id: number;
   email: string | null;
   hasEmail: boolean;
-  optedOut: boolean;
   isModerator: boolean;
   lastSentAt: Date | null;
 };
@@ -104,15 +130,15 @@ export type DigestDeps = {
 const UNDEFINED_TABLE = '42P01';
 const isUndefinedTable = (e: unknown) => (e as { code?: string } | null)?.code === UNDEFINED_TABLE;
 
+/** What `isMissedDigestOn` reads, for the user aliased `u` (shared with the settings read). */
+const digestStateColumns = sql.raw(MISSED_DIGEST_STATE_COLUMNS);
+
 /** One page of users after `afterId`, with what decides whether they can be emailed at all. */
 async function readCandidates(db: Kysely<DB>, afterId: number, limit: number) {
   const { rows } = await sql<Candidate>`
     SELECT u.id, u.email,
       (u.email IS NOT NULL AND u."emailVerified" IS NOT NULL) AS "hasEmail",
-      EXISTS (
-        SELECT 1 FROM "UserEmailNotificationOptOut" o
-        WHERE o."userId" = u.id AND o."type" = ${MISSED_DIGEST_EMAIL_TYPE}
-      ) AS "optedOut",
+      ${digestStateColumns},
       coalesce(u."isModerator", false) AS "isModerator",
       d."lastSentAt"
     FROM "User" u
@@ -129,14 +155,11 @@ async function readCandidates(db: Kysely<DB>, afterId: number, limit: number) {
  * The send goes to the address read here, never the page's copy.
  */
 async function recipientOnPrimary(db: Kysely<DB>, userId: number) {
-  const { rows } = await sql<{ email: string | null; reachable: boolean; optedOut: boolean }>`
+  const { rows } = await sql<MissedDigestState & { email: string | null; reachable: boolean }>`
     SELECT u.email,
       (u.email IS NOT NULL AND u."emailVerified" IS NOT NULL
         AND u."deletedAt" IS NULL AND u."bannedAt" IS NULL) AS "reachable",
-      EXISTS (
-        SELECT 1 FROM "UserEmailNotificationOptOut" o
-        WHERE o."userId" = u.id AND o."type" = ${MISSED_DIGEST_EMAIL_TYPE}
-      ) AS "optedOut"
+      ${digestStateColumns}
     FROM "User" u
     WHERE u.id = ${userId}`.execute(db);
   return rows[0] ?? null;
@@ -202,20 +225,56 @@ async function unclaimSend(db: Kysely<DB>, userId: number, at: Date, previous: D
       WHERE "userId" = ${userId} AND "lastSentAt" = ${utc(at)}`.execute(db);
 }
 
+type RenderedItem = MissedNotificationsDigestItem & { type: string };
+
 /** The listed lines, rendered the way the bell renders them; a type with no message is left out. */
-async function renderItems(user: UnseenNotifications): Promise<MissedNotificationsDigestItem[]> {
+async function renderItems(user: UnseenNotifications): Promise<RenderedItem[]> {
   const bare: BareNotification[] = user.items.map((item) => ({
     id: item.id,
     type: item.type,
     details: { ...item.details },
   }));
   await populateNotificationDetails(bare, { showSfwFace: true });
-  const items: MissedNotificationsDigestItem[] = [];
+  const items: RenderedItem[] = [];
   for (const notification of bare) {
     const prepared = getNotificationMessage(notification);
-    if (prepared?.message) items.push({ message: prepared.message, url: prepared.url });
+    if (prepared?.message)
+      items.push({ message: prepared.message, url: prepared.url, type: notification.type });
   }
   return items;
+}
+
+/**
+ * The email's links, each routed through the click endpoint with the user, the pass, the email's
+ * send id and the item's position and type signed into it. A link off the site is left as it is,
+ * untracked.
+ */
+function trackedLinks(userId: number, cycleStartedAt: Date, items: RenderedItem[], sendId: string) {
+  const linked: MissedNotificationsDigestItem[] = items.map(({ message, url, type }, i) => {
+    const to = digestTargetPath(url);
+    return {
+      message,
+      url: to
+        ? getDigestClickUrl({
+            userId,
+            cycleStartedAt,
+            position: i + 1,
+            notificationType: type,
+            to,
+            sendId,
+          })
+        : url,
+    };
+  });
+  const allUrl = getDigestClickUrl({
+    userId,
+    cycleStartedAt,
+    position: DIGEST_ALL_POSITION,
+    notificationType: '',
+    to: DIGEST_FALLBACK_PATH,
+    sendId,
+  });
+  return { items: linked, allUrl };
 }
 
 /**
@@ -272,6 +331,16 @@ export async function runMissedNotificationDigest(deps: DigestDeps = {}): Promis
     throw e;
   }
 
+  const cycleStartedAt = new Date(cursor.cycleStartedAt);
+  // One `notificationDigestEvents` row per real send (never a start floor, a skip or a failed
+  // send), written per page.
+  let sends: DigestEvent[] = [];
+  const flushSends = async () => {
+    const batch = sends;
+    sends = [];
+    await recordDigestEvents(batch);
+  };
+
   const silenceTypes = await silenceCheckTypeAges(silenceCheckTypes);
   let nextSendAt = 0;
   const pace = async () => {
@@ -302,7 +371,7 @@ export async function runMissedNotificationDigest(deps: DigestDeps = {}): Promis
       const reachable: Candidate[] = [];
       for (const user of page) {
         if (!user.hasEmail || !user.email) result.skipped['no-verified-email']++;
-        else if (user.optedOut) result.skipped['opted-out']++;
+        else if (!isMissedDigestOn(user)) result.skipped['opted-out']++;
         else if (!(await inRollout(user.id, user.isModerator))) result.skipped['not-in-rollout']++;
         else reachable.push(user);
       }
@@ -337,7 +406,7 @@ export async function runMissedNotificationDigest(deps: DigestDeps = {}): Promis
               userId: user.id,
               since: new Date(Math.max(windowStart, user.lastSentAt?.getTime() ?? 0)),
             })),
-            excludeTypes: emailNotificationTypeList,
+            excludeTypes: [...emailNotificationTypeList, ...DIGEST_EXCLUDED_TYPES],
             limit: DIGEST_ITEM_LIMIT,
           })
         : [];
@@ -367,7 +436,7 @@ export async function runMissedNotificationDigest(deps: DigestDeps = {}): Promis
           result.skipped['no-verified-email']++;
           continue;
         }
-        if (recipient.optedOut) {
+        if (!isMissedDigestOn(recipient)) {
           result.skipped['opted-out']++;
           continue;
         }
@@ -383,16 +452,36 @@ export async function runMissedNotificationDigest(deps: DigestDeps = {}): Promis
           continue;
         }
         try {
+          // Ours, not the transport's, so the digest's own click links can carry it.
+          const sendId = randomUUID();
+          const links = trackedLinks(user.id, cycleStartedAt, items, sendId);
+          // `c` names the pass, so an unsubscribe from this email counts against it.
+          const unsubscribeUrl = `${getEmailUnsubscribeUrl(
+            user.id,
+            MISSED_DIGEST_EMAIL_TYPE
+          )}&c=${cycleStartedAt.getTime()}`;
           await withThrottleRetry(() =>
-            missedNotificationsDigestEmail.send({
-              to,
-              items,
-              total: Math.max(missed.total, items.length),
-              totalIsFloor: missed.floor,
-              unsubscribeUrl: getEmailUnsubscribeUrl(user.id, MISSED_DIGEST_EMAIL_TYPE),
-            })
+            missedNotificationsDigestEmail.send(
+              {
+                to,
+                items: links.items,
+                allUrl: links.allUrl,
+                total: Math.max(missed.total, items.length),
+                totalIsFloor: missed.floor,
+                unsubscribeUrl,
+              },
+              { userId: user.id, campaign: cycleStartedAt.toISOString() },
+              { sendId }
+            )
           );
           result.emailed++;
+          sends.push({
+            event: 'send',
+            userId: user.id,
+            cycleStartedAt,
+            sentAt,
+            itemCount: items.length,
+          });
         } catch (e) {
           result.failed++;
           // A transport rejection's message names the recipient's address: log only its class.
@@ -406,6 +495,7 @@ export async function runMissedNotificationDigest(deps: DigestDeps = {}): Promis
         }
       }
 
+      await flushSends();
       // Every user on the page is now handled, including the ones skipped before the loop.
       if (page.length) cursor.lastUserId = page[page.length - 1]!.id;
       if (page.length < batchSize) {
@@ -416,6 +506,7 @@ export async function runMissedNotificationDigest(deps: DigestDeps = {}): Promis
       await dbKV.set(DIGEST_CURSOR_KEY, cursor);
     }
   } finally {
+    await flushSends();
     await dbKV.set(DIGEST_CURSOR_KEY, cursor);
     logToAxiom({
       type: 'info',

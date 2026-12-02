@@ -157,6 +157,130 @@ func TestDecodeRefusesMalformedSamples(t *testing.T) {
 	}
 }
 
+// `hattedViews` is optional (absent is 0, as every ping and pulse sample sends it) and a
+// non-negative integer; an answered batch for which Node awarded any is a writes mismatch.
+func TestHattedViews(t *testing.T) {
+	base := `{"method":"POST","target":"/api/track/batch","query":"","headers":{},"body":"","bodyIsString":true,"node":{"status":200,"headers":{},"body":"","writes":[]%s}}`
+	for _, c := range []struct {
+		extra string
+		n     int
+		ok    bool
+	}{{"", 0, true}, {`,"hattedViews":3`, 3, true}, {`,"hattedViews":-1`, 0, false}, {`,"hattedViews":1.5`, 0, false}, {`,"hattedViews":"2"`, 0, false}} {
+		s, err := Decode([]byte(strings.Replace(base, "%s", c.extra, 1)))
+		if (err == nil) != c.ok || (err == nil && s.Node.HattedViews != c.n) {
+			t.Errorf("%q: err %v", c.extra, err)
+		}
+	}
+	out := beacon.Outcome{Response: beacon.Response{Status: 200}}
+	if v := Compare(out, nil, &NodeSide{Status: 200, Headers: map[string]string{}}); v.Result != ResultMatch {
+		t.Fatalf("no hatted views: %+v", v)
+	}
+	v := Compare(out, nil, &NodeSide{Status: 200, Headers: map[string]string{}, HattedViews: 1})
+	if v.Result != ResultMismatchWrites || len(v.Diffs) != 1 || v.Diffs[0] != DiffPointsViews {
+		t.Fatalf("hatted views: %+v", v)
+	}
+}
+
+// Rows are compared table by table: the same rows in a different order ACROSS tables match, a
+// different order within one table does not.
+func TestCompareWritesPerTable(t *testing.T) {
+	out := beacon.Outcome{Response: beacon.Response{Status: 200}, Writes: []beacon.Write{
+		{Table: "search", Body: []byte(`{"a":1}`)}, {Table: "impressions", Body: []byte(`{"e":1}`)}, {Table: "impressions", Body: []byte(`{"e":2}`)},
+	}}
+	node := &NodeSide{Status: 200, Headers: map[string]string{}, Writes: []NodeWrite{
+		{Table: "impressions", Body: `{"e":1}`}, {Table: "search", Body: `{"a":1}`}, {Table: "impressions", Body: `{"e":2}`},
+	}}
+	if v := Compare(out, nil, node); v.Result != ResultMatch {
+		t.Fatalf("across tables: %+v", v)
+	}
+	node.Writes[0].Body, node.Writes[2].Body = `{"e":2}`, `{"e":1}`
+	if v := Compare(out, nil, node); v.Result != ResultMismatchWrites || len(v.Diffs) != 2 || v.Diffs[0] != "write:impressions:e" {
+		t.Fatalf("within a table: %+v", v)
+	}
+	// A Node feed row this service did not write, with the counts equal.
+	node.Writes[2] = NodeWrite{Table: "feedEvents", Body: `{}`}
+	v := Compare(out, nil, node)
+	if v.Result != ResultMismatchWrites || strings.Join(v.Diffs, ",") != "write:feedEvents:table,write:impressions:table" {
+		t.Fatalf("a feed row: %+v", v)
+	}
+}
+
+// A feedEvents row is compared byte for byte but for its `time`, which may differ by up to
+// FeedRowTimeTolerance either way; past it the diff is `time` alone, and a malformed time is a `time`
+// diff counted once. No other table's rows get the allowance.
+func TestCompareFeedRowTime(t *testing.T) {
+	row := func(at, page string) string {
+		return `{"time":"` + at + `","event":"load","userId":0,"memberType":"undefined","sessionKey":"s","feed":"images","page":"` + page + `","sort":"","pageIndex":0,"filters":{},"entityType":"","entityId":0,"position":0,"seenIds":[],"personalHotLead":null}`
+	}
+	const goAt = "2026-05-28 12:00:30.000"
+	cases := []struct {
+		name, table, nodeRow string
+		goRow                string
+		diffs                string
+	}{
+		{"same time", "feedEvents", row(goAt, "/images"), row(goAt, "/images"), ""},
+		{"Node 30 s earlier", "feedEvents", row("2026-05-28 12:00:00.000", "/images"), row(goAt, "/images"), ""},
+		{"Node a minute later", "feedEvents", row("2026-05-28 12:01:30.000", "/images"), row(goAt, "/images"), ""},
+		{"Node a minute and a millisecond earlier", "feedEvents", row("2026-05-28 11:59:29.999", "/images"), row(goAt, "/images"), "write:feedEvents:time"},
+		{"two hours off (a time zone)", "feedEvents", row("2026-05-28 14:00:30.000", "/images"), row(goAt, "/images"), "write:feedEvents:time"},
+		{"time within, page differs", "feedEvents", row("2026-05-28 12:00:29.000", "/models"), row(goAt, "/images"), "write:feedEvents:page"},
+		{"time off and page differs", "feedEvents", row("2026-05-28 13:00:30.000", "/models"), row(goAt, "/images"), "write:feedEvents:time,write:feedEvents:page"},
+		{"a malformed Node time", "feedEvents", row("2026-05-28T12:00:30.000Z", "/images"), row(goAt, "/images"), "write:feedEvents:time"},
+		{"another table gets no allowance", "search", `{"time":"2026-05-28 12:00:29.000","q":1}`, `{"time":"` + goAt + `","q":1}`, "write:search:time"},
+	}
+	for _, c := range cases {
+		out := beacon.Outcome{Response: beacon.Response{Status: 200}, Writes: []beacon.Write{{Table: c.table, Body: []byte(c.goRow), Sink: beacon.SinkClickHouse}}}
+		node := &NodeSide{Status: 200, Headers: map[string]string{}, Writes: []NodeWrite{{Table: c.table, Body: c.nodeRow}}}
+		v := Compare(out, nil, node)
+		want := ResultMatch
+		if c.diffs != "" {
+			want = ResultMismatchWrites
+		}
+		if v.Result != want || strings.Join(v.Diffs, ",") != c.diffs {
+			t.Errorf("%s: %s %v, want %s %q", c.name, v.Result, v.Diffs, want, c.diffs)
+		}
+	}
+}
+
+// A feedEvents row whose `personalHotLead` differs names the key and which way it differs (Go's value,
+// then Node's); a matching cohort adds nothing, and no other key or table gets the direction diff.
+func TestCompareFeedRowHotLead(t *testing.T) {
+	row := func(userID, lead string) string {
+		return `{"time":"2026-05-28 12:00:30.000","event":"load","userId":` + userID + `,"memberType":"gold","sessionKey":"s","feed":"models","page":"/models","sort":"","pageIndex":0,"filters":{},"entityType":"","entityId":0,"position":0,"seenIds":[],"personalHotLead":` + lead + `}`
+	}
+	cases := []struct {
+		name, table, goRow, nodeRow, diffs string
+	}{
+		{"same cohort", "feedEvents", row("4101", "true"), row("4101", "true"), ""},
+		{"Go in, Node out", "feedEvents", row("4101", "true"), row("4101", "false"), "write:feedEvents:personalHotLead,hot-lead:go-true:node-false"},
+		{"Go out, Node in", "feedEvents", row("4101", "false"), row("4101", "true"), "write:feedEvents:personalHotLead,hot-lead:go-false:node-true"},
+		{"Go null, Node in", "feedEvents", row("4101", "null"), row("4101", "true"), "write:feedEvents:personalHotLead,hot-lead:go-null:node-true"},
+		{"Node a string", "feedEvents", row("4101", "false"), row("4101", `"true"`), "write:feedEvents:personalHotLead,hot-lead:go-false:node-other"},
+		{"another key only", "feedEvents", row("4101", "true"), row("4102", "true"), "write:feedEvents:userId"},
+		{"another table", "search", `{"personalHotLead":true}`, `{"personalHotLead":false}`, "write:search:personalHotLead"},
+	}
+	for _, c := range cases {
+		out := beacon.Outcome{Response: beacon.Response{Status: 200}, Writes: []beacon.Write{{Table: c.table, Body: []byte(c.goRow), Sink: beacon.SinkClickHouse}}}
+		node := &NodeSide{Status: 200, Headers: map[string]string{}, Writes: []NodeWrite{{Table: c.table, Body: c.nodeRow}}}
+		v := Compare(out, nil, node)
+		want := ResultMatch
+		if c.diffs != "" {
+			want = ResultMismatchWrites
+		}
+		if v.Result != want || strings.Join(v.Diffs, ",") != c.diffs {
+			t.Errorf("%s: %s %v, want %s %q", c.name, v.Result, v.Diffs, want, c.diffs)
+		}
+	}
+	if len(HotLeadDiffs) != 12 || HotLeadDiffs[0] != "hot-lead:go-true:node-false" || HotLeadDiffs[11] != "hot-lead:go-other:node-null" {
+		t.Fatalf("HotLeadDiffs %v", HotLeadDiffs)
+	}
+	for _, in := range []string{"not json", `[]`, `{}`, `{"personalHotLead":1}`} {
+		if got := hotLeadValue(in); got != "other" {
+			t.Errorf("hotLeadValue(%q) = %q, want other", in, got)
+		}
+	}
+}
+
 // The query marker rebuilds what the engine needs: HasQuery, and a token for the session resolver,
 // without the key itself.
 func TestQueryMarker(t *testing.T) {

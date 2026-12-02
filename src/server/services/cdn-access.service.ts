@@ -1,9 +1,11 @@
+import { POST_PENDING_DELETE_REASON } from '@civitai/db-queries/content-deletion';
 import { Prisma } from '@prisma/client';
 import { createHash, randomUUID } from 'crypto';
 import { env } from '~/env/server';
 import { BlockedReason } from '~/server/common/enums';
 import type { UnpublishReason } from '~/server/common/moderation-helpers';
 import { MODERATOR_TAKEDOWN_ACTIVITIES } from '~/server/common/moderator-takedown-activities';
+import { scanKeepsRowSql } from '~/server/common/image-visibility';
 import { dbWrite } from '~/server/db/client';
 import { logToAxiom, safeError } from '~/server/logging/client';
 import { uniq } from 'lodash-es';
@@ -64,8 +66,13 @@ export type PostAccessFacts = {
   stamped: boolean;
   /** `metadata.unpublishedBy`, as text. */
   unpublishedBy: string | null;
-  /** `metadata.unpublishedReason` is set. Only a moderator post unpublish writes it on a Post. */
+  /**
+   * `metadata.unpublishedReason` is set: a moderator post unpublish, or a delete a case keeps
+   * (`pendingDelete`).
+   */
   moderatorReason: boolean;
+  /** Unpublished by a delete its open case keeps: nobody has decided anything yet. */
+  pendingDelete: boolean;
   versionStatus: string | null;
   modelStatus: string | null;
 };
@@ -78,8 +85,10 @@ export type ImageAccessFacts = {
   blockedAt: Date | null;
   /** Latest `MODERATOR_TAKEDOWN_ACTIVITIES` row on this image. */
   lastTakedownActivityAt: Date | null;
-  /** A CSAM review flag or an evidence hold. Caps its url at `deny`. */
+  /** A CSAM review flag or an owner on an unfiled CSAM report, among others. Caps its url at `deny`. */
   held: boolean;
+  /** `scanKeepsRowSql` holds for the row. */
+  keptRow: boolean;
   post: PostAccessFacts | null;
 };
 
@@ -98,16 +107,18 @@ export type UrlAccessFacts = {
 
 function desiredPostAccess(post: PostAccessFacts | null): CdnAccess {
   if (!post || !post.unpublished || !post.stamped) return 'allow';
+  const violation =
+    post.versionStatus === ModelStatus.UnpublishedViolation ||
+    post.modelStatus === ModelStatus.UnpublishedViolation;
+  // Kept by a delete its case still holds, whoever deleted it: denied, not taken down, unless a
+  // moderator took down its version or model.
+  if (post.pendingDelete) return violation ? 'retract' : 'deny';
   // The owner unpublishing their own post or model is not a takedown, even if a moderator later
   // marks the model as a violation or an earlier moderator unpublish left its reason behind.
   if (post.unpublishedBy === null || post.unpublishedBy === String(post.ownerId)) return 'allow';
   if (post.moderatorReason) return 'retract';
   // Only a moderator can set this status: the unpublish services refuse a reason from anyone else.
-  if (
-    post.versionStatus === ModelStatus.UnpublishedViolation ||
-    post.modelStatus === ModelStatus.UnpublishedViolation
-  )
-    return 'retract';
+  if (violation) return 'retract';
   // Someone other than the owner, with no violation: the ban cascade. Reversible on purpose.
   return 'deny';
 }
@@ -126,6 +137,8 @@ export function desiredImageAccess(image: ImageAccessFacts): CdnAccess {
       !!image.lastTakedownActivityAt &&
       image.lastTakedownActivityAt.getTime() >= image.blockedAt.getTime();
     access = human ? 'retract' : 'deny';
+  } else if (image.ingestion !== 'Scanned' && image.keptRow) {
+    access = 'deny';
   }
   return strongestAccess([access, desiredPostAccess(image.post)]);
 }
@@ -305,12 +318,14 @@ type FactsRow = {
   lastTakedownActivityAt: Date | null;
   userId: number;
   csamReview: boolean;
+  keptRow: boolean;
   postId: number | null;
   postOwnerId: number | null;
   postUnpublished: boolean | null;
   postStamped: boolean | null;
   postUnpublishedBy: string | null;
   postModeratorReason: boolean | null;
+  postPendingDelete: boolean | null;
   postCsamHoldRemoved: boolean | null;
   matureUnderageUnpublish: boolean | null;
   versionStatus: string | null;
@@ -430,6 +445,7 @@ async function loadFacts(urls: string[]) {
       SELECT
         i.id, i.url, i."userId", i.ingestion::text AS ingestion, i."blockedFor",
         i."needsReview" IS NOT DISTINCT FROM 'csam' AS "csamReview",
+        ${scanKeepsRowSql('i')} AS "keptRow",
         q."createdAt" AS "blockedAt",
         ma."lastActedAt" AS "lastTakedownActivityAt",
         p.id AS "postId",
@@ -438,6 +454,7 @@ async function loadFacts(urls: string[]) {
         p.metadata ? 'unpublishedAt' AS "postStamped",
         p.metadata->>'unpublishedBy' AS "postUnpublishedBy",
         p.metadata ? 'unpublishedReason' AS "postModeratorReason",
+        p.metadata->>'unpublishedReason' = ${POST_PENDING_DELETE_REASON} AS "postPendingDelete",
         p.metadata->>'unpublishedReason' = ${CSAM_HOLD_POST_UNPUBLISH_REASON} AS "postCsamHoldRemoved",
         (mv.meta->>'unpublishedReason' = ${MATURE_UNDERAGE_REASON}
           OR mo.meta->>'unpublishedReason' = ${MATURE_UNDERAGE_REASON}) AS "matureUnderageUnpublish",
@@ -492,6 +509,7 @@ async function loadFacts(urls: string[]) {
       blockedFor: row.blockedFor,
       blockedAt: row.blockedAt,
       lastTakedownActivityAt: row.lastTakedownActivityAt,
+      keptRow: row.keptRow,
       held:
         row.csamReview ||
         holds.held(row.userId) ||
@@ -508,6 +526,7 @@ async function loadFacts(urls: string[]) {
               stamped: !!row.postStamped,
               unpublishedBy: row.postUnpublishedBy,
               moderatorReason: !!row.postModeratorReason,
+              pendingDelete: !!row.postPendingDelete,
               versionStatus: row.versionStatus,
               modelStatus: row.modelStatus,
             },
@@ -574,6 +593,11 @@ async function loadState(urls: string[]) {
   return new Map(rows.map((r) => [r.url, r]));
 }
 
+/** The urls among `urls` the image server has been told to deny or retract. */
+export async function cdnStateUrls(urls: string[]) {
+  return new Set((await loadState(urls)).keys());
+}
+
 /** The `CsamReport.details` key written once a sent report's evidence copy has been verified. */
 export const EVIDENCE_VERIFIED_KEY = VERIFIED_KEY;
 
@@ -608,10 +632,7 @@ async function reportCoverage(
 }
 
 type OwnerHolds = {
-  /**
-   * Has an active hold marker, or is named on a CSAM report that is unsent, or sent without a
-   * verified evidence copy.
-   */
+  /** Named on a CSAM report that is unsent, or sent without a verified evidence copy. */
   held: (userId: number) => boolean;
   /** Named on any CSAM report. */
   reported: (userId: number) => boolean;
@@ -643,7 +664,7 @@ async function ownerHolds(userIds: number[]): Promise<OwnerHolds> {
     logToAxiom({
       type: 'error',
       name: 'cdn-access-hold-lookup',
-      message: 'evidence hold lookup failed; treating every owner as held',
+      message: 'owner report lookup failed; treating every owner as held',
       error: safeError(error),
     });
     return { held: () => true, reported: () => true, failed: true };
@@ -653,9 +674,18 @@ async function ownerHolds(userIds: number[]): Promise<OwnerHolds> {
 /** The call that moves `current` to `desired`, or null when nothing needs to change. */
 export function plannedCall(
   desired: CdnAccess,
-  current: StateRow['state'] | undefined
+  current: StateRow['state'] | undefined,
+  { takedown = false }: { takedown?: boolean } = {}
 ): CdnCall | null {
-  if (desired === 'retract') return current === 'Retracted' ? null : 'retract';
+  if (desired === 'retract') {
+    if (current === 'Retracted') return null;
+    // 🔴 A deny is never upgraded on its own: the hold that capped it may sit on a row since deleted,
+    // which nothing here can see any more. Only a moderator delete or shop takedown on the url, or
+    // this path's own deferral of a retraction past its per-run cap, retracts a denied url. Do not
+    // restore the automatic upgrade.
+    if (current === 'Denied' && !takedown) return null;
+    return 'retract';
+  }
   if (desired === 'deny') return current ? null : 'deny';
   return current ? 'allow' : null;
 }
@@ -665,10 +695,17 @@ export function plannedCall(
  * through the normal path, which invalidates on its own; whatever was asserted earlier stays until
  * the reconciler drops it.
  */
-function callFor(url: string, facts: UrlAccessFacts | undefined, current: StateRow | undefined) {
+function callFor(
+  url: string,
+  facts: UrlAccessFacts | undefined,
+  current: StateRow | undefined,
+  { deferred = false }: { deferred?: boolean } = {}
+) {
   if (!cdnImageKey(url)) return null;
   if (!facts || (!facts.images.length && !facts.deletes.length)) return null;
-  return plannedCall(desiredUrlAccess(facts), current?.state);
+  return plannedCall(desiredUrlAccess(facts), current?.state, {
+    takedown: facts.deletes.length > 0 || deferred,
+  });
 }
 
 async function applyCall(url: string, call: CdnCall, gate: RetractionGate, claim: UrlClaim) {
@@ -680,7 +717,10 @@ async function applyCall(url: string, call: CdnCall, gate: RetractionGate, claim
   const state = call === 'retract' ? 'Retracted' : 'Denied';
   await dbWrite.$executeRaw`
     INSERT INTO "ImageCdnAccess" (url, state, "deniedAt", "retractedAt", "lastAssertedAt")
-    VALUES (${url}, ${state}, now(), ${call === 'retract' ? new Date() : null}, now())
+    -- Both stamps from one expression, so an outright retraction has them equal; an upgrade keeps the
+    -- earlier deny time on conflict. The retracted-media reads tell the two apart by that equality.
+    VALUES (${url}, ${state}, timezone('UTC', now()),
+      CASE WHEN ${call === 'retract'}::boolean THEN timezone('UTC', now()) END, now())
     ON CONFLICT (url) DO UPDATE SET
       state = EXCLUDED.state,
       "retractedAt" = COALESCE(EXCLUDED."retractedAt", "ImageCdnAccess"."retractedAt"),
@@ -1272,6 +1312,8 @@ type QueueRow = {
     urls?: string[];
     seq?: string;
     deferred?: string | null;
+    /** Url → when (database clock) the per-run cap deferred its retraction; see `pacedUrls`. */
+    pacedUrls?: Record<string, string>;
     retractFailures?: RetractFailures;
   } | null;
 };
@@ -1295,6 +1337,23 @@ const RETRACT_FAILING_ALERT_MS = 60 * 60 * 1000;
 const IS_DEFERRED = Prisma.raw(
   `COALESCE(data ? 'deferred' AND data->'deferred' IS NOT DISTINCT FROM data->'seq', false)`
 );
+
+/** Text keeps the microseconds a JS Date drops, so a marker and a read compare exactly. */
+async function dbClock() {
+  const [row] = await dbWrite.$queryRaw<{ at: string }[]>`SELECT clock_timestamp()::text AS at`;
+  return row.at;
+}
+
+/**
+ * A row's `pacedUrls` with each url stamped by the read that deferred it, not by this write: a
+ * read that saw a hold after the deferral, but before this write, must still win.
+ */
+const pacedWith = (paced: [url: string, at: string][]) => Prisma.sql`
+  COALESCE(data->'pacedUrls', '{}'::jsonb) || COALESCE((
+    SELECT jsonb_object_agg(x.url, x.at::timestamptz)
+    FROM unnest(${paced.map(([url]) => url)}::text[], ${paced.map(([, at]) => at)}::text[])
+      AS x(url, at)
+  ), '{}'::jsonb)`;
 
 /**
  * Drains `CdnAccessSync`. Each url's desired state is recomputed from the current rows, so the queue
@@ -1364,11 +1423,13 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
     `;
   }
 
+  const readAt = await dbClock();
   const [facts, state] = await Promise.all([loadFacts(urls), loadState(urls)]);
 
   const pending = new Set<string>();
-  // Retractions past this run's cap: denied for now, and retracted by a later run.
-  const deferred = new Set<string>();
+  // Retractions past this run's cap, with the read that deferred each: denied for now, and
+  // retracted by a later run.
+  const deferred = new Map<string, string>();
   const maxRetracts = env.CDN_ACCESS_SYNC_MAX_RETRACTS_PER_RUN;
   let retracts = 0;
   let calls = 0;
@@ -1376,12 +1437,51 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
   // After a 429 or a timeout the rest of the run's retractions wait for the next run; denies and
   // lifts still go.
   const gate = newRetractionGate();
+  const deferredUrls = new Set(queue.flatMap((q, i) => (q.deferred ? urlsByRow[i] : [])));
+  // A row deferred before per-url markers existed carries none. Each of its urls that still wants a
+  // retraction is taken as this path's own pacing, once, and written as a marker, so a later read
+  // that sees a hold drops it as it would any other. Remove once a deploy-time count finds no such row.
+  for (const [i, q] of queue.entries()) {
+    if (!q.data || !('deferred' in q.data) || 'pacedUrls' in q.data) continue;
+    const legacy = urlsByRow[i].filter((url) => {
+      const f = facts.get(url);
+      return !!f && desiredUrlAccess(f) === 'retract';
+    });
+    const [converted] = await dbWrite.$queryRaw<{ data: QueueRow['data'] }[]>`
+      UPDATE "JobQueue"
+      SET data = jsonb_set(data, '{pacedUrls}', COALESCE((
+        SELECT jsonb_object_agg(u, ${readAt}::timestamptz) FROM unnest(${legacy}::text[]) u
+      ), '{}'::jsonb))
+      WHERE type = ${JobQueueType.CdnAccessSync}::"JobQueueType"
+        AND "entityType" = ${q.entityType}::"EntityType"
+        AND "entityId" = ${q.entityId}
+        -- Re-queued since the read: left for the next run, which reads facts after the re-queue.
+        AND data IS NOT DISTINCT FROM ${JSON.stringify(q.data)}::jsonb
+      RETURNING data
+    `;
+    if (converted) q.data = converted.data;
+  }
+
+  // Urls whose retraction this path itself deferred past the cap, re-queued since or not: their deny
+  // is this path's own pacing, so they may still upgrade. Kept per url, not per row: a post row can
+  // also cover a url denied by a hold, and that deny must never upgrade on its own.
+  const pacedUrls = new Set(queue.flatMap((q) => Object.keys(q.data?.pacedUrls ?? {})));
   const plannedCall = new Map(
-    urls.map((url) => [url, callFor(url, facts.get(url), state.get(url))])
+    urls.map((url) => [
+      url,
+      callFor(url, facts.get(url), state.get(url), { deferred: pacedUrls.has(url) }),
+    ])
   );
   const planned = urls.filter((url) => plannedCall.get(url));
+  // Url → the read showing it no longer wants a retraction (a hold caps it, or it was lifted). Only a
+  // marker written before that read is removed: one an overlapping run wrote since rests on a newer
+  // read. A retracted url keeps its marker, inert: only a lift moves it on, and that clears it.
+  const unpaceAt = new Map<string, string>();
+  for (const url of urls) {
+    const f = facts.get(url);
+    if (!f || desiredUrlAccess(f) !== 'retract') unpaceAt.set(url, readAt);
+  }
   // The cap goes to the oldest deferral first, then to new rows in queue order; the rest are denied.
-  const deferredUrls = new Set(queue.flatMap((q, i) => (q.deferred ? urlsByRow[i] : [])));
   const wantsRetract = planned.filter((url) => plannedCall.get(url) === 'retract');
   const mayRetract = new Set(
     [
@@ -1398,11 +1498,15 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
       let call: CdnCall | null = null;
       try {
         const result = await withUrlClaim(url, async (claim) => {
+          const freshAt = await dbClock();
           const [fresh, freshState] = await Promise.all([loadFacts([url]), loadState([url])]);
-          call = callFor(url, fresh.get(url), freshState.get(url));
+          const f = fresh.get(url);
+          if (!f || desiredUrlAccess(f) !== 'retract') unpaceAt.set(url, freshAt);
+          else unpaceAt.delete(url);
+          call = callFor(url, f, freshState.get(url), { deferred: pacedUrls.has(url) });
           if (!call) return;
           if (call === 'retract' && !mayRetract.has(url)) {
-            deferred.add(url);
+            deferred.set(url, freshAt);
             if (freshState.get(url)?.state === 'Denied') return;
             call = 'deny';
           }
@@ -1458,6 +1562,11 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
   }
 
   const settled = (url: string) => !pending.has(url) && !deferred.has(url);
+  const pacedIn = (urls: string[]) =>
+    urls.flatMap((url): [string, string][] => {
+      const at = deferred.get(url);
+      return at ? [[url, at]] : [];
+    });
   const done = queue.filter((_, i) => urlsByRow[i].every(settled));
   // A row keeps its first-deferral time, even after a re-queue, so the oldest deferral goes first.
   const rotate = queue.filter(
@@ -1488,7 +1597,9 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
       SET "createdAt" = CASE WHEN data ? 'deferred' THEN "createdAt" ELSE now() END,
           data = (COALESCE(data, '{}'::jsonb) - ${
             failuresNext.get(q) === null ? 'retractFailures' : ''
-          }::text) || jsonb_build_object('deferred', data->'seq')
+          }::text) || jsonb_build_object('deferred', data->'seq', 'pacedUrls', ${pacedWith(
+      pacedIn(urlsByRow[queue.indexOf(q)])
+    )})
       WHERE type = ${JobQueueType.CdnAccessSync}::"JobQueueType"
         AND "entityType" = ${q.entityType}::"EntityType"
         AND "entityId" = ${q.entityId}
@@ -1547,6 +1658,32 @@ export async function syncCdnAccess({ limit = CDN_ACCESS_SYNC_BATCH } = {}) {
   // A re-queued row still carries its first-deferral time, so its wait counts from the re-queue.
   const waitedSince = (q: QueueRow) =>
     q.data && 'deferred' in q.data && q.data.seq ? new Date(q.data.seq) : q.createdAt;
+  // The rotation skips a row with a url still pending, a row already deferred, and one a trigger
+  // re-queued mid-run; each must still record what this run deferred.
+  for (const [i, q] of queue.entries()) {
+    const paced = pacedIn(urlsByRow[i]);
+    if (removed.has(q) || !paced.length) continue;
+    await dbWrite.$executeRaw`
+      UPDATE "JobQueue"
+      SET data = jsonb_set(COALESCE(data, '{}'::jsonb), '{pacedUrls}', ${pacedWith(paced)})
+      WHERE type = ${JobQueueType.CdnAccessSync}::"JobQueueType"
+        AND "entityType" = ${q.entityType}::"EntityType"
+        AND "entityId" = ${q.entityId}
+    `;
+  }
+  const unpace = [...unpaceAt].filter(([url]) => !deferred.has(url));
+  if (unpace.length)
+    await dbWrite.$executeRaw`
+      UPDATE "JobQueue"
+      SET data = jsonb_set(data, '{pacedUrls}', (data->'pacedUrls') - ARRAY(
+        SELECT x.url
+        FROM unnest(${unpace.map(([url]) => url)}::text[], ${unpace.map(([, at]) => at)}::text[])
+          AS x(url, at)
+        WHERE (data->'pacedUrls'->>x.url)::timestamptz < x.at::timestamptz))
+      WHERE type = ${JobQueueType.CdnAccessSync}::"JobQueueType"
+        AND data ? 'pacedUrls' AND data->'pacedUrls' ?| ${unpace.map(([url]) => url)}::text[]
+    `;
+
   const oldest = earliest(queue.filter((q) => !q.deferred).map(waitedSince));
   if (failed && oldest && Date.now() - oldest.getTime() > QUEUE_AGE_ALERT_MS)
     logToAxiom({
@@ -1637,8 +1774,8 @@ async function syncQueued(url: string) {
 }
 
 /**
- * Daily pass over every url this path has denied: re-asserts a deny before it can expire, upgrades a
- * deny to a retraction once a hold is released or a late activity row lands, lifts a deny the queue
+ * Daily pass over every url this path has denied: re-asserts a deny before it can expire, retracts a
+ * denied url only on a moderator delete or shop takedown (`plannedCall`), lifts a deny the queue
  * missed, and forgets urls with no image rows and no moderator delete left (their deletion
  * invalidated on its own).
  */

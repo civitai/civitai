@@ -1,22 +1,27 @@
+import { prefixCacheKey } from '@civitai/redis';
 import { REDIS_TIMEOUT_MS, within } from './redis-timeout';
-import type { ItemKind, ItemRef } from './feed-token';
+import type { ItemKind } from './feed-token';
+
+/** The feed kinds, plus `review`: an inquisitor review a moderator passed over. A review is never a feed item. */
+export type SkipKind = ItemKind | 'review';
+export type SkipRef = { kind: SkipKind; id: number };
 
 /** What a player has passed over: never served to them again, never a vote. Per kind, as the feeds take them. */
-export type Skipped = Record<ItemKind, number[]>;
+export type Skipped = Record<SkipKind, number[]>;
 
 export type SkipStore = {
-  add: (userId: number, ref: ItemRef, now: Date) => Promise<void>;
-  list: (userId: number) => Promise<ItemRef[]>;
+  add: (userId: number, ref: SkipRef, now: Date) => Promise<void>;
+  list: (userId: number) => Promise<SkipRef[]>;
 };
 
-const KIND_BYTE: Record<ItemKind, string> = { queue: 'q', hidden: 'h', yesno: 'y' };
+const KIND_BYTE: Record<SkipKind, string> = { queue: 'q', hidden: 'h', yesno: 'y', review: 'r' };
 const KEEP = 1000;
 const TTL_SECONDS = 90 * 24 * 3600;
 
-const memberOf = (ref: ItemRef) => `${KIND_BYTE[ref.kind]}:${ref.id}`;
-const refOf = (member: string): ItemRef | null => {
+const memberOf = (ref: SkipRef) => `${KIND_BYTE[ref.kind]}:${ref.id}`;
+const refOf = (member: string): SkipRef | null => {
   const [byte, id] = member.split(':');
-  const kind = (Object.keys(KIND_BYTE) as ItemKind[]).find((k) => KIND_BYTE[k] === byte);
+  const kind = (Object.keys(KIND_BYTE) as SkipKind[]).find((k) => KIND_BYTE[k] === byte);
   return kind && Number.isInteger(Number(id)) ? { kind, id: Number(id) } : null;
 };
 
@@ -32,7 +37,7 @@ redis.call('EXPIRE', KEYS[1], ARGV[4])
 return 1`;
 const LIST = `return redis.call('ZRANGE', KEYS[1], 0, -1)`;
 
-const keyOf = (userId: number) => `knights:skipped:${userId}`;
+const keyOf = (userId: number) => prefixCacheKey(`knights:skipped:${userId}`);
 
 export function redisSkipStore(client: () => EvalClient): SkipStore {
   return {
@@ -46,14 +51,14 @@ export function redisSkipStore(client: () => EvalClient): SkipStore {
       const members = await client().eval(LIST, { keys: [keyOf(userId)], arguments: [] });
       return (Array.isArray(members) ? members : [])
         .map((m) => refOf(String(m)))
-        .filter((ref): ref is ItemRef => ref !== null);
+        .filter((ref): ref is SkipRef => ref !== null);
     },
   };
 }
 
 /** For tests and the dev environment without Redis. */
 export function memorySkipStore(): SkipStore {
-  const byPlayer = new Map<number, ItemRef[]>();
+  const byPlayer = new Map<number, SkipRef[]>();
   return {
     async add(userId, ref) {
       byPlayer.set(userId, [...(byPlayer.get(userId) ?? []), ref]);
@@ -70,7 +75,7 @@ export async function skippedFor(
   userId: number,
   timeoutMs = REDIS_TIMEOUT_MS
 ): Promise<Skipped> {
-  const skipped: Skipped = { queue: [], hidden: [], yesno: [] };
+  const skipped: Skipped = { queue: [], hidden: [], yesno: [], review: [] };
   try {
     for (const ref of await within(store.list(userId), timeoutMs)) skipped[ref.kind].push(ref.id);
   } catch (error) {
@@ -83,7 +88,7 @@ export async function skippedFor(
 export async function recordSkip(
   store: SkipStore,
   userId: number,
-  ref: ItemRef,
+  ref: SkipRef,
   now: Date,
   timeoutMs = REDIS_TIMEOUT_MS
 ): Promise<boolean> {

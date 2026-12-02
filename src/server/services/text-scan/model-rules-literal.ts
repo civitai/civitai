@@ -1,6 +1,6 @@
 import { MODEL_RULE_LIMITS } from '@civitai/moderation/model-rules';
 import type { TextScanSubject } from '~/server/services/text-scan/types';
-import { foldConfusables } from '~/server/utils/confusable-fold';
+import { foldConfusables } from '@civitai/shared/confusable-fold';
 import { foldDiacritics } from '~/utils/fold-diacritics';
 
 const MIN_TERM_LENGTH = 3;

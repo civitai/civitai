@@ -28,9 +28,12 @@ beforeAll(async () => {
       id int PRIMARY KEY, title text, "publishedAt" timestamp(3), "modelVersionId" int,
       "nsfwLevel" int NOT NULL DEFAULT 1, "userId" int NOT NULL
     );
+    CREATE TYPE "ImageIngestionStatus" AS ENUM
+      ('Pending', 'Scanned', 'Error', 'Blocked', 'NotFound', 'PendingManualAssignment', 'Rescan');
     CREATE TABLE "Image" (
       id int PRIMARY KEY, "postId" int, url text, type text DEFAULT 'image', index int,
-      "nsfwLevel" int NOT NULL DEFAULT 1, "needsReview" text
+      "nsfwLevel" int NOT NULL DEFAULT 1, "needsReview" text, "userId" int NOT NULL DEFAULT ${OWNER},
+      ingestion "ImageIngestionStatus" NOT NULL DEFAULT 'Scanned', "blockedFor" text
     );
     CREATE TABLE "Tag" (id int PRIMARY KEY, name text);
     CREATE TABLE "PostTag" ("postId" int, "tagId" int);
@@ -48,10 +51,12 @@ beforeEach(async () => {
   `);
 });
 
-async function calendar(user: SessionUser, servableLevels = allBrowsingLevelsFlag) {
+// `asOwner`: a session or a full-access key, as the router passes it.
+async function calendar(user: SessionUser, servableLevels = allBrowsingLevelsFlag, asOwner = true) {
   const { posts } = await getScheduledPosts({
     user,
     servableLevels,
+    asOwner,
     from: new Date(),
     to: new Date(Date.now() + 7 * 24 * 3600 * 1000),
   });
@@ -60,11 +65,21 @@ async function calendar(user: SessionUser, servableLevels = allBrowsingLevelsFla
 
 describe('getScheduledPosts cover', () => {
   it.each(['csam', 'minor'])(
-    "skips the owner's own image held for %s review, for the cover and the count",
+    'shows the owner their own image held for %s review, as the cover and in the count',
     async (hold) => {
       await db.exec(`
         INSERT INTO "Image" (id, "postId", url, index, "needsReview") VALUES
           (1, ${POST}, 'held', 0, '${hold}'), (2, ${POST}, 'clean', 1, NULL);
+      `);
+      expect(await calendar(owner)).toEqual({ cover: 'held', imageCount: 2 });
+      // A narrow-scope key gets no calendar at all.
+      expect(await calendar(owner, allBrowsingLevelsFlag, false)).toEqual({
+        cover: null,
+        imageCount: undefined,
+      });
+      // Another uploader's held image in the same post stays out of the cover and the count.
+      await db.exec(`
+        UPDATE "Image" SET "userId" = 99 WHERE id = 1;
       `);
       expect(await calendar(owner)).toEqual({ cover: 'clean', imageCount: 1 });
     }
@@ -89,5 +104,26 @@ describe('getScheduledPosts cover', () => {
       imageCount: 1,
     });
     expect(await calendar(owner)).toEqual({ cover: 'mature', imageCount: 2 });
+  });
+
+  // civitai/civitai#10505: the owner's calendar keeps a blocked image in the count, never its media.
+  it('skips a blocked image for the cover but counts it, keeping the metadata hold', async () => {
+    await db.exec(`
+      INSERT INTO "Image" (id, "postId", url, index, ingestion, "blockedFor", "nsfwLevel") VALUES
+        (1, ${POST}, 'mod-blocked', 0, 'Blocked', 'moderated', 32),
+        (2, ${POST}, 'scan-blocked', 1, 'Blocked', NULL, 1),
+        (3, ${POST}, 'metadata-hold', 2, 'Blocked', 'AiNotVerified', 1),
+        (4, ${POST}, 'clean', 3, 'Scanned', NULL, 1);
+    `);
+    expect(await calendar(owner)).toEqual({ cover: 'metadata-hold', imageCount: 4 });
+  });
+
+  it('a post whose every image is blocked has no cover, and still counts them', async () => {
+    await db.exec(`
+      INSERT INTO "Image" (id, "postId", url, index, ingestion, "blockedFor") VALUES
+        (1, ${POST}, 'mod-blocked', 0, 'Blocked', 'moderated'),
+        (2, ${POST}, 'scan-blocked', 1, 'Blocked', NULL);
+    `);
+    expect(await calendar(owner)).toEqual({ cover: null, imageCount: 2 });
   });
 });

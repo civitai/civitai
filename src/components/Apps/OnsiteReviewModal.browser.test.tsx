@@ -170,6 +170,8 @@ vi.mock('~/utils/trpc', () => {
       blocks: {
         approveRequest: { useMutation: mutation('approve') },
         listPublishRequestHolds: { useQuery: () => ({ data: [] }) },
+        // The approve bar's version re-rate notice (renders nothing without data).
+        getVersionListingRatingPreview: { useQuery: () => ({ data: undefined }) },
         rejectRequest: { useMutation: mutation('reject') },
         // Sub-panel queries the modal mounts (Review-preview / Screenshots / Code
         // diff) — kept network-free with empty/no-op state.
@@ -1205,5 +1207,54 @@ describe('OnsiteReviewModal — read-only (approved) posture', () => {
     expect(page.getByRole('button', { name: 'Approve + build' }).elements()).toHaveLength(0);
     expect(page.getByRole('button', { name: 'Reject…' }).elements()).toHaveLength(0);
     expect(page.getByText('Review preview').elements()).toHaveLength(0);
+  });
+});
+
+describe('OnsiteReviewModal — storage extensions are shown to the mod, beside their imports', () => {
+  test('each extension, its source collection, the access of its import and what changed', async () => {
+    const request = {
+      ...ONSITE_PENDING,
+      id: 'onsite-req-extends',
+      manifestDiffSummary: {
+        kind: 'first-version',
+        fields: ['storage'],
+        storageExtensions: {
+          extensions: [
+            { collection: 'notes', from: 'notes-app', base: 'records', access: 'read' },
+            { collection: 'tags', from: 'tag-app', base: 'labels', access: null },
+          ],
+          added: ['notes'],
+          removed: ['drafts'],
+        },
+      },
+    };
+    renderWithProviders(
+      <OnsiteReviewModal selection={{ request, mode: 'pending' }} onClose={vi.fn()} />
+    );
+    const rows = page.getByTestId('storage-extension');
+    await expect.element(rows.first()).toBeVisible();
+    expect(rows.elements().map((e) => e.textContent)).toEqual([
+      'notesextendsnotes-app / recordsimport: readnew in this version',
+      'tagsextendstag-app / labelsimport: missing',
+    ]);
+    expect(
+      page
+        .getByTestId('storage-extension-removed')
+        .elements()
+        .map((e) => e.textContent)
+    ).toEqual(['draftsno longer an extension']);
+  });
+
+  test('absent: no extensions notice', async () => {
+    renderWithProviders(
+      <OnsiteReviewModal
+        selection={{ request: ONSITE_PENDING, mode: 'pending' }}
+        onClose={vi.fn()}
+      />
+    );
+    await expect.element(page.getByText('Manifest diff')).toBeVisible();
+    expect(page.getByTestId('storage-extension').elements()).toHaveLength(0);
+    // Positive control for the zero: the notice's title is absent too.
+    expect(page.getByText("Extends other apps' data").elements()).toHaveLength(0);
   });
 });

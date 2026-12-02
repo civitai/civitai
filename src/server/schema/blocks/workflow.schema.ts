@@ -1,6 +1,7 @@
 import * as z from 'zod';
 import { buzzSpendTypes } from '~/shared/constants/buzz.constants';
 import type { BuzzSpendType } from '~/shared/constants/buzz.constants';
+import type { ImageRating } from '~/shared/constants/browsingLevel.constants';
 import { REGISTERED_RECIPE_IDS } from '~/server/services/blocks/recipes';
 import { REGISTERED_STEP_IDS } from '~/server/services/blocks/steps';
 import type { BlockStepToolCall } from '~/server/services/blocks/steps';
@@ -24,6 +25,7 @@ import {
   SOURCE_IMAGE_URL_MAX,
 } from '~/server/schema/blocks/civitai-image-url';
 import type { ModelSubstitutionReason } from '~/shared/generation/model-substitution';
+import type { RateLimitMeta } from '~/shared/utils/rate-limit-meta';
 import { BLOCK_ESTIMATE_BATCH_MAX_CELLS } from '~/shared/constants/block-estimate-batch.constants';
 import { aiToolkitTrainingParamsSchema } from '~/server/schema/orchestrator/training.schema';
 import {
@@ -517,8 +519,10 @@ const inlineComfyShape = {
   // complete moderation surface — the graph is swept too (see above).
   prompt: z.string().max(PROMPT_MAX).default(''),
   negativePrompt: z.string().max(NEG_PROMPT_MAX).default(''),
-  // The ONLY spend knob. The server derives `stepTimeoutSeconds = maxBuzz` and
-  // stamps it as the step timeout, which is the PHYSICAL cap.
+  // The one spend number the app declares (the token's per-call budget still
+  // gates it). The server derives `stepTimeoutSeconds = maxBuzz` and stamps it as
+  // the step timeout, which is the PHYSICAL cap on this arm only — the
+  // pass-through arm's `maxBuzz` is NOT a ceiling (see below).
   maxBuzz: z.number().int().min(1).max(INLINE_MAX_BUZZ),
 };
 
@@ -628,10 +632,15 @@ export const blockStepBodySchema = makeBlockStepBodySchema(REGISTERED_STEP_IDS);
 // it reaches the worker only through `kind: 'customComfy'`, whose `.strict()`
 // schema and graph checks this arm does not have.
 //
-// `maxBuzz` is the ONLY spend knob an app sets and it works exactly as the
-// inline-comfy arm's does: the server derives `stepTimeoutSeconds = maxBuzz` and
-// stamps it as the step timeout, so `maxBuzz === ceil(stepTimeoutSeconds)` cannot be
-// violated — there is only one number.
+// `maxBuzz` is the one spend number an app sets here, and it is NOT a spend
+// ceiling — unlike the inline-comfy arm's. The submit reserves
+// `max(maxBuzz, whatIf quote)`, so a quoted step is reserved, and billed, above
+// `maxBuzz`; only an UNQUOTED step gets `stepTimeoutSeconds = maxBuzz` stamped as
+// its timeout, which bounds wall-clock time, and spend only for a step billed by
+// compute time. What refuses a job is the token's per-call budget
+// (`page.buzzBudgetPerGen`; the predicate the estimate's `overBudget` uses), in
+// `submitPassThroughStepWorkflow` in blocks.router. Never describe `maxBuzz` to an
+// app author as a maximum.
 //
 // The one exception is a CONFIRMED job (`quoteId`): a fixed orchestrator price above
 // the token's per-call budget that the viewer confirmed in host chrome. That job is
@@ -1154,7 +1163,7 @@ export type BlockWorkflowSnapshot = {
    *     token's domain ceiling cut to the viewer's own browsing level), or above a
    *     cap the site itself put on the workflow, or a `MatureContent` block.
    *     `'unrated'`: no rating will ever arrive (an `imageResourceTraining` sample, a
-   *     3D mesh on a finished step with no rating source) and one could restrict it —
+   *     non-GLB 3D mesh on a finished step with no rating source) and one could restrict it —
    *     terminal, fail closed. `'unrecognised_url'`: host media serving is on and the
    *     host could not issue a media url for the output. Treat an unknown reason like
    *     `'ceiling'`.
@@ -1610,6 +1619,19 @@ export type BlockWorkflowSnapshot = {
    */
   stepQuote?: BlockStepQuote;
   /**
+   * `true` on an ESTIMATE whose submit is certain to be refused for budget: `cost.total`
+   * exceeds the `budget` its submit compares it with (or there is none) and no viewer-confirmed
+   * quote applies (`stepQuote` is absent). The estimate itself stays a priced, pending
+   * snapshot; an app should show this beside the price and not offer to spend. Set by
+   * the pass-through `kind:'step'` and the `kind:'workflow'` estimates; OMITTED when the
+   * job fits. 🔴 WIRE CONTRACT: additive; mirrored by `@civitai/app-sdk` in its own repo.
+   */
+  overBudget?: true;
+  /** The limit `overBudget` was judged against, as its submit's gate computes it: the
+   *  token's per-call budget for a step, the whole-workflow ceiling (per-call × steps,
+   *  bounded) for `kind:'workflow'`. Present only with `overBudget`. */
+  budget?: number;
+  /**
    * Labels for the 3D models (`Model3dBlob`, `type: 'model3d'`) a pass-through step
    * produced. Every one of those urls is ALSO in `imageUrls`, unchanged — this only
    * says which entry is which: `format` is the orchestrator blob's own `format`
@@ -1667,10 +1689,22 @@ export type BlockWorkflowSnapshot = {
    * never carries it. 🔴 WIRE CONTRACT: additive; mirrored by `@civitai/app-sdk`.
    */
   throttled?: true;
+  /**
+   * The retry meta of the rate limit that refused this request: which limit, when to retry
+   * and, for a limit that publishes them, its counts. Present on a `failed` snapshot the host
+   * built from a rate-limited refusal (`failureSnapshot`), and on a `throttled` reply when a
+   * rate limit shed the poll or cancel. Absent on every other snapshot. The same shape as the
+   * `rateLimit` on a bridge error reply. 🔴 WIRE CONTRACT: additive; mirrored by
+   * `@civitai/app-sdk`.
+   */
+  rateLimit?: RateLimitMeta;
 };
 
-/** The orchestrator content rating of an output the app may load. */
-export type BlockWorkflowOutputRating = 'pg' | 'pg13' | 'r' | 'x' | 'xxx';
+/**
+ * The orchestrator content rating of an output the app may load: `'pg' | 'pg13' | 'r' | 'x' |
+ * 'xxx'`, the image rating ladder (`IMAGE_RATING_LADDER`).
+ */
+export type BlockWorkflowOutputRating = ImageRating;
 
 export type BlockWorkflowRestrictedReason = 'pool' | 'ceiling' | 'unrated' | 'unrecognised_url';
 

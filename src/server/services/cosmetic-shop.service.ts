@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { ImageSort } from '~/server/common/enums';
+import { imageForViewer } from '~/shared/utils/image-blocked';
 import { dbRead, dbWrite } from '~/server/db/client';
 import { throwOnBlockedUserContent } from '~/server/services/blocklist.service';
 import {
@@ -77,6 +78,7 @@ import { getPackMembers, purchaseCosmeticPack } from '~/server/services/cosmetic
 import { delistPacksContaining } from '~/server/services/creator-shop-pack.service';
 import { appendItemHistory, shopItemDisplayMeta } from '~/server/services/creator-shop.data';
 import { lockShopItem } from '~/server/services/creator-shop-lock';
+import { isOrnamentData } from '~/shared/utils/ornament';
 import { stickerUsesFromCosmeticData } from '~/shared/utils/sticker-token';
 import {
   getCosmeticArtworkUrl,
@@ -272,7 +274,10 @@ export const upsertCosmetic = async (input: UpsertCosmeticInput) => {
   return cosmetic;
 };
 
-/** Refuses a Trophy, or a creatorless cosmetic any Knights of New Order shop item (active or retired) references. */
+/**
+ * Refuses a Trophy, or a creatorless cosmetic any Knights of New Order shop item (active or retired)
+ * references. Returns the row it read.
+ */
 async function assertNotKnightsCosmetic(cosmeticId: number) {
   const cosmetic = await dbWrite.cosmetic.findUnique({
     where: { id: cosmeticId },
@@ -286,6 +291,7 @@ async function assertNotKnightsCosmetic(cosmeticId: number) {
     throw new Error(
       'This cosmetic belongs to Knights of New Order and cannot be listed in the shop'
     );
+  return cosmetic;
 }
 
 export const upsertCosmeticShopItem = async ({
@@ -339,8 +345,10 @@ export const upsertCosmeticShopItem = async ({
   if (id && !existingItem) throw new Error('Shop item not found');
   if (id && existingItem?.cosmeticId == null)
     throw new Error('Packs are edited through the pack editor');
-  if (cosmeticShopItem.cosmeticId !== existingItem?.cosmeticId)
-    await assertNotKnightsCosmetic(cosmeticShopItem.cosmeticId);
+  const cosmetic =
+    cosmeticShopItem.cosmeticId !== existingItem?.cosmeticId
+      ? await assertNotKnightsCosmetic(cosmeticShopItem.cosmeticId)
+      : undefined;
 
   // Re-expanded from the owner's rows rather than trusted from the client, and before the write
   // so what is stored is what the blurb actually says. `addedById` is nullable and only ever
@@ -433,7 +441,9 @@ export const upsertCosmeticShopItem = async ({
         : await tx.cosmeticShopItem.create({
             data: {
               ...data,
-              addedById: userId,
+              // An official cosmetic (no creator) records no lister, so its card credits nobody and
+              // it never joins the listing moderator's own creator shop.
+              addedById: cosmetic?.createdById == null ? null : userId,
               meta: {
                 ...(formMeta ?? {}),
                 purchases: 0,
@@ -1024,6 +1034,8 @@ export const getShopSectionsWithItems = async ({
   // there; official items (createdById null) are never block-filtered.
   const blockedPairIds =
     !isModerator && creatorShopEnabled && userId ? await getBlockedPairIds(userId) : [];
+  // Repeated in SQL by the new-items alert (cosmetic-shop.notifications.ts) and getEventHatCatalog
+  // (event.service.ts): change all three together.
   const shopItemWhere: Prisma.CosmeticShopItemWhereInput = {
     // A `cosmetic` relation filter is an EXISTS on a nullable to-one, so
     // any condition under it drops every pack — a pack placed in a
@@ -1071,8 +1083,8 @@ export const getShopSectionsWithItems = async ({
                       },
                     }
                   : {}),
-                // Creator-made cosmetics (createdById set — official items also
-                // have an addedById, the mod who listed them) are gated behind
+                // Creator-made cosmetics (createdById set; an official item has no
+                // creator, and new ones record no addedById) are gated behind
                 // the creatorShop feature flag; a section of only creator items
                 // disappears entirely for unflagged viewers via the
                 // empty-section filter below.
@@ -1089,19 +1101,12 @@ export const getShopSectionsWithItems = async ({
           ]),
     ],
     archivedAt: null,
+    // Under AND, not a second `OR` key, which would overwrite the `OR` above (pack branch and block filter).
+    AND: [{ OR: [{ availableTo: { gte: new Date() } }, { availableTo: null }] }],
     // Creator items in official sections can lose their Published
     // status after being featured (revert/reject), or be delisted by
     // their creator while staying Published — hide both.
-    ...(isModerator
-      ? {}
-      : {
-          status: CosmeticShopItemStatus.Published,
-          listed: true,
-          // Under AND rather than a second `OR` key, which would
-          // overwrite the pack branch above and take the block filter
-          // with it.
-          AND: [{ OR: [{ availableTo: { gte: new Date() } }, { availableTo: null }] }],
-        }),
+    ...(isModerator ? {} : { status: CosmeticShopItemStatus.Published, listed: true }),
   };
   // Sections that also take every shop item carrying their event tag. Read separately because a
   // tag-only section has no placed items, and the query below otherwise drops it as empty.
@@ -1198,11 +1203,14 @@ export const getShopSectionsWithItems = async ({
           },
         })),
         image: !!section.image
-          ? {
-              ...section.image,
-              meta: section.image.meta as ImageMetaProps,
-              metadata: section.image.metadata as MixedObject,
-            }
+          ? imageForViewer(
+              {
+                ...section.image,
+                meta: section.image.meta as ImageMetaProps,
+                metadata: section.image.metadata as MixedObject,
+              },
+              false
+            )
           : section.image,
       }))
   );
@@ -1265,6 +1273,7 @@ export const purchaseCosmeticShopItem = async ({
   packsEnabled,
   expectedVersion,
   mysteryBoxEnabled,
+  mysteryBoxesHidden,
   creatorMysteryPacksEnabled,
   countryCode,
 }: PurchaseCosmeticShopItemInput & {
@@ -1274,6 +1283,7 @@ export const purchaseCosmeticShopItem = async ({
   stickersEnabled?: boolean;
   packsEnabled?: boolean;
   mysteryBoxEnabled?: boolean;
+  mysteryBoxesHidden?: boolean;
   creatorMysteryPacksEnabled?: boolean;
   /** The buyer's country (`getRegion`), for the mystery box region block. */
   countryCode?: string | null;
@@ -1329,9 +1339,11 @@ export const purchaseCosmeticShopItem = async ({
       payWith,
       buzzType,
       mysteryBoxEnabled,
+      mysteryBoxesHidden,
       creatorMysteryPacksEnabled,
       countryCode,
     });
+  if (payWith === 'blue') throw throwBadRequestError('This item does not accept Blue Buzz');
 
   const isPack = shopItem.cosmeticId == null || !shopItem.cosmetic;
   // Random, not a timestamp, without a key. This id is both the purchase row's
@@ -1490,7 +1502,8 @@ export const purchaseCosmeticShopItem = async ({
     singleCosmetic.type == CosmeticType.Badge ||
     singleCosmetic.type == CosmeticType.NamePlate ||
     singleCosmetic.type == CosmeticType.ProfileBackground ||
-    singleCosmetic.type == CosmeticType.ProfileDecoration;
+    singleCosmetic.type == CosmeticType.ProfileDecoration ||
+    singleCosmetic.type == CosmeticType.SidebarBackground;
 
   await runPurchaseChecks(pendingClaim, async () => {
     if (onlySupportsSinglePurchase) {
@@ -1516,7 +1529,12 @@ export const purchaseCosmeticShopItem = async ({
         where: { userId, cosmeticId: singleCosmeticId, remaining: null },
         select: { claimKey: true },
       });
-      if (unlimited) throw throwBadRequestError('You already have unlimited uses of this sticker');
+      if (unlimited)
+        throw throwBadRequestError(
+          isOrnamentData(singleCosmetic.data)
+            ? 'You already own this ornament'
+            : 'You already have unlimited uses of this sticker'
+        );
     }
   });
 

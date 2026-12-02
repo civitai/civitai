@@ -1,4 +1,6 @@
 import { fallbackUserImageColumn } from '~/server/services/profile-picture-fallback.sql';
+import { noteSharedMediaRedaction } from '~/server/prom/shared-media-redaction.metrics';
+import { redactPrivateMediaText } from '~/server/services/apps/shared-private-media-urls';
 import { Prisma } from '@prisma/client';
 
 import type { PrismaClient } from '@prisma/client';
@@ -39,12 +41,16 @@ type SubListingHydrateRow = {
   author_username: string | null;
   author_image: string | null;
   parent_id: string;
+  /** The parent's App Block, for an on-site parent; the redaction counter's app label. */
+  parent_app_block_id?: string | null;
   parent_slug: string;
   parent_name: string;
   parent_kind: string;
   parent_category: string | null;
   parent_content_rating: string | null;
   parent_cover_url: string | null;
+  /** `Image.type` of the parent cover — `video` for an MP4/WebM cover, rendered here as its still. */
+  parent_cover_type?: string | null;
   parent_cover_nsfw_level: number | null;
   parent_cover_ingestion: ListingMediaImage['ingestion'] | null;
   parent_cover_needs_review: string | null;
@@ -151,6 +157,9 @@ function parentImage(row: SubListingHydrateRow, which: 'cover' | 'icon'): Listin
   if (!url || ingestion == null) return null;
   return {
     url,
+    // Only a cover may be a video; an icon is always an image.
+    type: ((which === 'cover' ? row.parent_cover_type : null) ??
+      'image') as ListingMediaImage['type'],
     ingestion,
     nsfwLevel: row[`parent_${which}_nsfw_level` as const] ?? 0,
     needsReview: row[`parent_${which}_needs_review` as const],
@@ -227,25 +236,19 @@ export function projectSubListingCard(
 }
 
 /**
- * Sub-listing rows for the store grid, hydrated live below the catalog cache.
- *
- * Only `approved` rows by authors who are not banned or deleted, and, for an off-site parent, with
- * a usable link template, are returned, so a child that changed after its id was cached drops out
- * on the next render rather than waiting for the cache to expire.
+ * The columns of a {@link SubListingHydrateRow}, over the aliases its FROM clause gives
+ * ({@link subListingHydrateFrom}). One list, so the store grid's hydration and the listing
+ * stream's read (`readStoreSubListingsOfParents`) project a card from the same columns. Built on
+ * use, not at import: a module that mocks `@prisma/client` partially can still import this one.
  */
-export async function hydrateSubListingCards(
-  db: Pick<PrismaClient, '$queryRaw'>,
-  ids: string[],
-  viewer: SubListingViewer
-): Promise<Map<string, SubListingCard>> {
-  if (ids.length === 0) return new Map();
-  const rows = await db.$queryRaw<SubListingHydrateRow[]>(Prisma.sql`
-    SELECT s.id, s.title, s.tagline, s.sub_path, s.content_rating, s.author_user_id,
+const subListingHydrateColumns = () => Prisma.sql`
+    s.id, s.title, s.tagline, s.sub_path, s.content_rating, s.author_user_id,
            u.username AS author_username, ${Prisma.raw(fallbackUserImageColumn)} AS author_image,
-           al.id AS parent_id, al.slug AS parent_slug, al.name AS parent_name,
+           al.id AS parent_id, al.app_block_id AS parent_app_block_id, al.slug AS parent_slug, al.name AS parent_name,
            al.kind AS parent_kind, al.category AS parent_category,
            al.content_rating AS parent_content_rating,
-           pc.url AS parent_cover_url, pc."nsfwLevel" AS parent_cover_nsfw_level,
+           pc.url AS parent_cover_url, pc.type::text AS parent_cover_type,
+           pc."nsfwLevel" AS parent_cover_nsfw_level,
            pc.ingestion::text AS parent_cover_ingestion,
            pc."needsReview" AS parent_cover_needs_review, pc.poi AS parent_cover_poi,
            pc.minor AS parent_cover_minor, pc."tosViolation" AS parent_cover_tos_violation,
@@ -267,7 +270,10 @@ export async function hydrateSubListingCards(
            i."acceptableMinor" AS image_acceptable_minor,
            i."blockedFor" AS image_blocked_for,
            i."modelRestricted" AS image_model_restricted,
-           ${IMAGE_POST_PUBLIC_SQL} AS image_public
+           ${IMAGE_POST_PUBLIC_SQL} AS image_public`;
+
+/** The joins {@link subListingHydrateColumns} reads, `sp` left-joined. */
+const subListingHydrateFrom = () => Prisma.sql`
     FROM app_sub_listings s
     JOIN app_listings al ON al.id = s.parent_listing_id
     JOIN "User" u ON u.id = s.author_user_id
@@ -275,16 +281,111 @@ export async function hydrateSubListingCards(
     LEFT JOIN "Image" i ON i.id = s.image_id
     LEFT JOIN "Post" p ON p.id = i."postId"
     LEFT JOIN "Image" pc ON pc.id = al.cover_id
-    LEFT JOIN "Image" pi ON pi.id = al.icon_id
-    WHERE s.id IN (${Prisma.join(ids)})
-      AND s.status = 'approved'
+    LEFT JOIN "Image" pi ON pi.id = al.icon_id`;
+
+/** An approved row by an author who is not banned or deleted: what every store read requires. */
+const subListingLiveWhere = () => Prisma.sql`s.status = 'approved'
       AND u."bannedAt" IS NULL
-      AND u."deletedAt" IS NULL
+      AND u."deletedAt" IS NULL`;
+
+/**
+ * Sub-listing rows for the store grid, hydrated live below the catalog cache.
+ *
+ * Only `approved` rows by authors who are not banned or deleted, and, for an off-site parent, with
+ * a usable link template, are returned, so a child that changed after its id was cached drops out
+ * on the next render rather than waiting for the cache to expire.
+ */
+export async function hydrateSubListingCards(
+  db: Pick<PrismaClient, '$queryRaw'>,
+  ids: string[],
+  viewer: SubListingViewer
+): Promise<Map<string, SubListingCard>> {
+  if (ids.length === 0) return new Map();
+  const rows = await db.$queryRaw<SubListingHydrateRow[]>(Prisma.sql`
+    SELECT ${subListingHydrateColumns()}
+    ${subListingHydrateFrom()}
+    WHERE s.id IN (${Prisma.join(ids)})
+      AND ${subListingLiveWhere()}
   `);
   const cards = new Map<string, SubListingCard>();
-  for (const row of rows) {
+  for (const row of rows.map(subListingRowForReaders)) {
     const card = projectSubListingCard(row, viewer);
     if (card) cards.set(row.id, card);
   }
   return cards;
+}
+
+/**
+ * A row as the store's readers get it: a title or tagline naming orchestrator media reads as
+ * `""` (`redactPrivateMediaText`), counted by the parent's app. Its author reads their own items
+ * through `listMySubListings`, which this does not touch.
+ */
+export function subListingRowForReaders<T extends SubListingHydrateRow>(row: T): T {
+  const title = redactPrivateMediaText(row.title);
+  const tagline = redactPrivateMediaText(row.tagline);
+  if (title === row.title && tagline === row.tagline) return row;
+  // An off-site parent has no App Block: its listing id stands in.
+  noteSharedMediaRedaction(row.parent_app_block_id ?? row.parent_id);
+  return { ...row, title, tagline };
+}
+
+/**
+ * The conditions a sub-listing needs, beyond its parent's own store eligibility, to be in the
+ * store grid: the store catalog's child arm (`listAvailableListings` with `includeSubListings`)
+ * and the listing stream's read ({@link readStoreSubListingsOfParents}) both apply exactly this,
+ * over the aliases `s` (the item), `al` (its parent), `ab` (the parent's block), `sp` (the parent's
+ * sub-listing switch) and an author check, so the stream can never carry an item the grid would not
+ * show, or leave one out that it would.
+ */
+export function subListingStoreArmWhere(
+  authorEligible: Prisma.Sql,
+  parentLinkTemplate: Prisma.Sql = PARENT_LINK_TEMPLATE_SQL
+): Prisma.Sql {
+  return Prisma.sql`-- A banned or deleted author's items leave the store with them.
+        ${authorEligible}
+        AND sp.enabled
+        AND s.status = 'approved'
+        -- An on-site child opens under the parent's run route, which serves only an approved
+        -- block (a suspended or re-submitted block would make every child link a 404). An
+        -- off-site child opens the parent's link template instead.
+        AND CASE WHEN al.kind = 'offsite'
+              THEN ${parentLinkTemplate} IS NOT NULL
+              ELSE ab.status = 'approved' END`;
+}
+
+/** A {@link SubListingHydrateRow} as the listing stream reads it: with its parent and sort time. */
+export type StoreSubListingRow = SubListingHydrateRow & {
+  parent_listing_id: string;
+  /**
+   * `COALESCE(s.approved_at, s.created_at)`, the store's `newest` key for an item, as an RFC 3339
+   * UTC string to the microsecond: the key the grid sorts on is that precise
+   * (`subListingSortKeyExpr`), and a JS `Date` would cut it to the millisecond.
+   */
+  sort_time: string;
+};
+
+/**
+ * Every sub-listing of the listings `parentIds` that the store grid could show, whatever the viewer
+ * (no mature filter: each item carries its rating), with the columns its card is projected from:
+ * the listing stream's read (`catalog-source.live.ts`). The parents are assumed already eligible,
+ * so only the child arm and the live re-check apply here. In id order.
+ */
+export async function readStoreSubListingsOfParents(
+  db: Pick<PrismaClient, '$queryRaw'>,
+  parentIds: string[]
+): Promise<StoreSubListingRow[]> {
+  if (parentIds.length === 0) return [];
+  const rows = await db.$queryRaw<StoreSubListingRow[]>(Prisma.sql`
+    SELECT ${subListingHydrateColumns()},
+           s.parent_listing_id,
+           to_char(COALESCE(s.approved_at, s.created_at) AT TIME ZONE 'UTC',
+                   'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS sort_time
+    ${subListingHydrateFrom()}
+    LEFT JOIN app_blocks ab ON ab.id = al.app_block_id
+    WHERE s.parent_listing_id IN (${Prisma.join(parentIds)})
+      AND ${subListingLiveWhere()}
+      AND ${subListingStoreArmWhere(Prisma.sql`u."bannedAt" IS NULL AND u."deletedAt" IS NULL`)}
+    ORDER BY s.id
+  `);
+  return rows.map(subListingRowForReaders);
 }

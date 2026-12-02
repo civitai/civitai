@@ -2,9 +2,13 @@ import { describe, it, expect } from 'vitest';
 import {
   imageReviewedSql,
   isImageReviewed,
+  isImageShownToViewer,
+  isLevelShownOnDomain,
   KNIGHTS_VOTE_NSFW_LEVEL_REASON,
+  minorMatureHidden,
   withServableImage,
 } from '~/server/common/image-visibility';
+import { NsfwLevel } from '~/server/common/enums';
 
 const render = (alias?: string) => {
   const sql = alias ? imageReviewedSql(alias) : imageReviewedSql();
@@ -150,8 +154,83 @@ describe('withServableImage', () => {
     expect(withServableImage(row(null), 'cover').cover).toBeNull();
   });
 
+  it('withholds an image rated Blocked from anyone but its uploader', () => {
+    const input = row(image(32, false));
+    for (const viewerId of [6, null, undefined]) {
+      expect(withServableImage(input, 'cover', viewerId).cover).toBeNull();
+    }
+    expect(withServableImage(input, 'cover', UPLOADER).cover).toEqual(image(32, false));
+  });
+
+  it('serves an unflagged image at the highest browsable level', () => {
+    expect(withServableImage(row(image(16, false)), 'cover', 6).cover).toEqual(image(16, false));
+  });
+
   it('judges each key on its own when nested', () => {
     const served = withServableImage(withServableImage(row(image(1)), 'cover', 6), 'hero', 6);
     expect([served.cover, served.hero]).toEqual([image(1), null]);
+  });
+});
+
+describe('minorMatureHidden', () => {
+  const image = { userId: 5, minor: true, nsfwLevel: NsfwLevel.R };
+
+  it('hides a restricted minor image from a signed-out viewer and a stranger', () => {
+    expect(minorMatureHidden(image)).toBe(true);
+    expect(minorMatureHidden(image, 6)).toBe(true);
+  });
+
+  it('shows it to its uploader and to a moderator', () => {
+    expect(minorMatureHidden(image, 5)).toBe(false);
+    expect(minorMatureHidden(image, 6, true)).toBe(false);
+  });
+
+  it("needs the uploader, so a select without it cannot count as the viewer's own", () => {
+    // @ts-expect-error userId is required
+    minorMatureHidden({ minor: true, nsfwLevel: NsfwLevel.R });
+  });
+});
+
+// Green-site policy (civitai/civitai#10848): an owner sees their own unrated image; their own rated-mature one stays withheld, and a candidate the domain does not show is a locked siteRestricted slot.
+describe('isImageShownToViewer', () => {
+  const UPLOADER = 5;
+  const image = (nsfwLevel: number, modelRestricted = false) => ({
+    nsfwLevel,
+    modelRestricted,
+    userId: UPLOADER,
+  });
+
+  it('shows the uploader their own unrated image on green, and nobody else', () => {
+    expect(isImageShownToViewer(image(0), UPLOADER, true)).toBe(true);
+    for (const viewerId of [6, null, undefined]) {
+      expect(isImageShownToViewer(image(0), viewerId, true)).toBe(false);
+    }
+  });
+
+  it('withholds a level rated above green from everyone on green, the uploader included', () => {
+    for (const viewerId of [UPLOADER, 6, null]) {
+      expect(isImageShownToViewer(image(NsfwLevel.R), viewerId, true)).toBe(false);
+      expect(isImageShownToViewer(image(NsfwLevel.PG13), viewerId, true)).toBe(true);
+    }
+  });
+
+  it('shows any servable level off green, and never a restricted image to anyone but its uploader', () => {
+    expect(isImageShownToViewer(image(NsfwLevel.X), 6, false)).toBe(true);
+    expect(isImageShownToViewer(image(NsfwLevel.R, true), 6, false)).toBe(false);
+    expect(isImageShownToViewer(image(NsfwLevel.R, true), UPLOADER, false)).toBe(true);
+  });
+});
+
+describe('isLevelShownOnDomain', () => {
+  it('shows on green only a single safe level, never one that also carries a mature bit', () => {
+    expect(isLevelShownOnDomain(NsfwLevel.PG13, true)).toBe(true);
+    expect(isLevelShownOnDomain(NsfwLevel.PG | NsfwLevel.R, true)).toBe(false);
+    expect(isLevelShownOnDomain(NsfwLevel.R, true)).toBe(false);
+    expect(isLevelShownOnDomain(0, true)).toBe(false);
+    expect(isLevelShownOnDomain(7, true)).toBe(false);
+    expect(isLevelShownOnDomain(33, true)).toBe(false);
+    expect(isLevelShownOnDomain(NsfwLevel.PG, true)).toBe(true);
+    expect(isLevelShownOnDomain(null, true)).toBe(false);
+    expect(isLevelShownOnDomain(NsfwLevel.PG | NsfwLevel.R, false)).toBe(true);
   });
 });

@@ -68,6 +68,9 @@ func extraQuery(q ImagesQuery, postIDs []int, limit int) ImagesQuery {
 	x := q
 	x.ModelID, x.ModelVersionID, x.Cursor, x.IDs, x.ThrowOnStatementTimeout = 0, 0, 0, nil, false
 	x.PostIDs, x.Limit = postIDs, limit
+	// The handler clears `modelId` on these fetches, so an input `postId` orders them by the post's own
+	// index (getAllImages' `postId && !modelId`).
+	x.IndexOrder = x.PostID != 0
 	return x
 }
 
@@ -239,7 +242,7 @@ func buildSponsored(images []Image, lazy bool) superjson.Object {
 		{Key: "nsfwLevel", Val: int64(nsfw)},
 		{Key: "modelVersionId", Val: first.ModelVerID},
 		{Key: "publishedAt", Val: first.PublishedAt},
-		{Key: "sortAt", Val: first.SortAt},
+		{Key: "sortAt", Val: first.SortAtWire()},
 		{Key: "createdAt", Val: EarliestByJSDateString(images)},
 		{Key: "user", Val: first.User},
 	}
@@ -250,4 +253,40 @@ func buildSponsored(images []Image, lazy bool) superjson.Object {
 		superjson.Field{Key: "images", Val: wireImages},
 		superjson.Field{Key: "review", Val: superjson.Undefined{}},
 	)
+}
+
+// sponsoredWouldFetch is whether the handler's sponsored getAllImages call runs on this first page
+// (loadFirstPage's decision before its fetch): a model version, a viewer the flag gives sponsored
+// posts, a live pick at a level the viewer holds, not already pinned. A viewer whose flag value is not
+// known here, with such a pick, is the `sponsored-post` fallback (the app decides); a failed lookup is
+// `sponsored-lookup`, as in loadFirstPage.
+func sponsoredWouldFetch(ctx context.Context, a firstPageArgs) (bool, error) {
+	if a.modelID == 0 || a.modelVersionID == 0 {
+		return false, nil
+	}
+	on, known := a.audience.For(a.viewer, a.bannedSession)
+	if known && !on {
+		return false, nil
+	}
+	pick, err := SponsoredGalleryPost(ctx, a.promotions, a.modelID, a.modelVersionID, a.now)
+	if err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		if fallback.Reason(err) != "" {
+			return false, err
+		}
+		return false, fallback.Wrap("sponsored-lookup", err)
+	}
+	if pick == nil {
+		return false, nil
+	}
+	level := SponsoredBrowsingLevel(a.browsingLevel, a.preCap, pick.ServingLevel)
+	if level == 0 || containsInt(a.pinnedIDs, pick.PostID) {
+		return false, nil
+	}
+	if !known {
+		return false, fallback.New("sponsored-post")
+	}
+	return true, nil
 }

@@ -12,7 +12,6 @@ import {
 } from '@mantine/core';
 import { Menu, Tooltip } from '~/components/MantineOverlays';
 import { useDisclosure, useMediaQuery } from '@mantine/hooks';
-import { closeAllModals, openConfirmModal } from '@mantine/modals';
 import {
   IconArchive,
   IconArrowsLeftRight,
@@ -63,21 +62,10 @@ import { openReportModal } from '~/components/Dialog/triggers/report';
 import { RequestLockReviewMenuItem } from '~/components/Model/LockReview/RequestLockReview';
 import { openUnpublishModal } from '~/components/Dialog/triggers/unpublish';
 import { HelpButton } from '~/components/HelpButton/HelpButton';
-import dynamic from 'next/dynamic';
 import { dialogStore } from '~/components/Dialog/dialogStore';
+import { openDialog } from '~/components/Dialog/openDialog';
 import { ModelPromotionModal } from '~/components/Promotion/ModelPromotionModal';
 
-const MigrateModelToCollection = dynamic(
-  () => import('~/components/Model/Actions/MigrateModelToCollection'),
-  { ssr: false }
-);
-const MergeVersions = dynamic(() => import('~/components/Model/Actions/MergeVersions'), {
-  ssr: false,
-});
-const TransferModelOwnership = dynamic(
-  () => import('~/components/Model/Actions/TransferModelOwnership'),
-  { ssr: false }
-);
 import { HideModelButton } from '~/components/HideModelButton/HideModelButton';
 import { BlockUserButton } from '~/components/HideUserButton/BlockUserButton';
 import { HideUserButton } from '~/components/HideUserButton/HideUserButton';
@@ -90,7 +78,10 @@ import { AddToCollectionMenuItem } from '~/components/MenuItems/AddToCollectionM
 import { AddToHubMenuItem } from '~/components/MenuItems/AddToHubMenuItem';
 import { ToggleSearchableMenuItem } from '~/components/MenuItems/ToggleSearchableMenuItem';
 import { Gated } from '~/components/Gated/Gated';
-import { buildModelMetaDescription } from '~/components/Model/model-meta-description';
+import {
+  buildModelMetaDescription,
+  buildModelPageTitle,
+} from '~/components/Model/model-meta-description';
 import { buildBreadcrumbSchema } from '~/components/Meta/site-schema';
 import { modelOgEndpoint } from '~/components/Meta/og-image-url';
 import { isModelWithheld } from '~/shared/utils/model-withhold';
@@ -138,6 +129,7 @@ import { FirstPublishCard } from '~/components/CreatorJourney/FirstPublishCard';
 import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { PageLoader } from '~/components/PageLoader/PageLoader';
 import { AddToShowcaseMenuItem } from '~/components/Profile/AddToShowcaseMenuItem';
+import { AddToFolderMenuItem } from '~/components/Profile/Folders/AddToFolderMenuItem';
 import { AddEventDecorationMenuItem } from '~/components/Decorations/AddEventDecorationMenuItem';
 import { useToggleFavoriteMutation } from '~/components/ResourceReview/resourceReview.utils';
 import { GenerateButton } from '~/components/RunStrategy/GenerateButton';
@@ -164,6 +156,7 @@ import { getServerBrowsingLevel, getServerImageQueryFilters } from '~/server/uti
 import { PAID_ACCESS_REFUND_WINDOW_DAYS } from '~/server/utils/early-access-helpers';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
 import { resolveSsrPrefetchCohort } from '~/server/utils/ssr-skip-prefetch';
+import { prefetchImageInfiniteForSsr } from '~/server/trpc/feed-go-ssr-prefetch';
 import { isMobileUserAgent } from '~/shared/utils/mobile-user-agent';
 import {
   forcedMinorModelBrowsingLevel,
@@ -207,6 +200,7 @@ import { AdUnitSide_1, AdUnitTop } from '~/components/Ads/AdUnit';
 import { Meta } from '~/components/Meta/Meta';
 import { ModeratorLookupMenuItem } from '~/components/Moderation/ModeratorLookupMenuItem';
 import { TrainingAuditMenuItem } from '~/components/Moderation/TrainingAuditMenuItem';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 
 // Keep in sync with $rail-activate in [[...slug]].module.scss.
 const RAIL_ACTIVATE_WIDTH = 1440;
@@ -441,8 +435,13 @@ export const getServerSideProps = createServerSideProps({
                   isModerator: session?.user?.isModerator,
                 });
                 if (!filters) return null;
-                return ssg.image.getInfinite
-                  .prefetchInfinite({
+                // Node's resolver, or the same query answered by feed-go behind
+                // `feed-go-ssr-prefetch-infinite` (default off: exactly `prefetchInfinite`).
+                return prefetchImageInfiniteForSsr({
+                  ssg,
+                  req: ctx.req,
+                  session,
+                  input: {
                     modelVersionId: modelVersionIdParsed as number,
                     prioritizedUserIds: [model.user.id],
                     period: 'AllTime',
@@ -452,8 +451,8 @@ export const getServerSideProps = createServerSideProps({
                     include: [],
                     withMeta: false,
                     ...filters,
-                  })
-                  .catch(() => null);
+                  },
+                }).catch(() => null);
               })()
             : null,
         ].filter(Boolean)
@@ -463,6 +462,9 @@ export const getServerSideProps = createServerSideProps({
     return pageResult(false);
   },
 });
+
+const DELETE_MODEL_DIALOG_ID = 'delete-model';
+const REPUBLISH_MODEL_DIALOG_ID = 'republish-model';
 
 export default function ModelDetailsV2({
   id,
@@ -578,7 +580,7 @@ export default function ModelDetailsV2({
         title: 'Successfully deleted the model',
         message: 'Your model has been deleted',
       });
-      closeAllModals();
+      dialogStore.closeById(DELETE_MODEL_DIALOG_ID);
     },
     onError(error) {
       showErrorNotification({
@@ -591,12 +593,12 @@ export default function ModelDetailsV2({
   const handleDeleteModel = (options?: { permanently: boolean }) => {
     const { permanently = false } = options || {};
 
-    openConfirmModal({
+    openConfirm({
+      id: DELETE_MODEL_DIALOG_ID,
       title: 'Delete Model',
-      children: permanently
+      message: permanently
         ? 'Are you sure you want to permanently delete this model? This action is destructive and cannot be reverted.'
         : 'Are you sure you want to delete this model? This action is destructive and you will have to contact support to restore your data.',
-      centered: true,
       labels: { confirm: 'Delete Model', cancel: "No, don't delete it" },
       confirmProps: { color: 'red', disabled: deleteMutation.isPending },
       closeOnConfirm: false,
@@ -629,21 +631,19 @@ export default function ModelDetailsV2({
           ? ` ${refund.exemptBuyerCount} earlier buyer(s) bought more than ${PAID_ACCESS_REFUND_WINDOW_DAYS} days ago; they lose access and are not refunded.`
           : '';
       if (refund.purchaseCount > 0) {
-        openConfirmModal({
+        openConfirm({
           title: 'Refund early access buyers',
-          children: `${
+          message: `${
             refund.buyerCount
           } member(s) bought early access to this model in the last ${PAID_ACCESS_REFUND_WINDOW_DAYS} days. Unpublishing it now will refund them a total of ${refund.totalBuzz.toLocaleString()} Buzz from your account and revoke their early access.${exemptNote} Do you want to continue?`,
-          centered: true,
           labels: { confirm: 'Refund & Unpublish', cancel: 'Cancel' },
           confirmProps: { color: 'yellow' },
           onConfirm: () => unpublishModelMutation.mutate({ id, refundEarlyAccess: true }),
         });
       } else if (refund.exemptBuyerCount > 0) {
-        openConfirmModal({
+        openConfirm({
           title: 'Unpublish model',
-          children: `${refund.exemptBuyerCount} member(s) bought early access to this model, all more than ${PAID_ACCESS_REFUND_WINDOW_DAYS} days ago. They lose access to the model and are not refunded, and nothing is taken from your account. Do you want to continue?`,
-          centered: true,
+          message: `${refund.exemptBuyerCount} member(s) bought early access to this model, all more than ${PAID_ACCESS_REFUND_WINDOW_DAYS} days ago. They lose access to the model and are not refunded, and nothing is taken from your account. Do you want to continue?`,
           labels: { confirm: 'Unpublish', cancel: 'Cancel' },
           onConfirm: () => unpublishModelMutation.mutate({ id }),
         });
@@ -767,11 +767,11 @@ export default function ModelDetailsV2({
       ? 'This model and all of its versions will be restored to their previous state while remaining private. Are you sure you want to republish this model?'
       : 'This model and all of its versions will be publicly available. Are you sure you want to republish this model?';
 
-    openConfirmModal({
-      centered: true,
+    openConfirm({
+      id: REPUBLISH_MODEL_DIALOG_ID,
       closeOnConfirm: false,
       title: 'Republish model',
-      children: message,
+      message: message,
       labels: { confirm: 'Yes, republish', cancel: 'No, go back' },
       onConfirm: () => {
         publishModelMutation.mutate(
@@ -779,7 +779,7 @@ export default function ModelDetailsV2({
             id: model.id,
             versionIds: model?.modelVersions.map((v) => v.id),
           },
-          { onSuccess: () => closeAllModals() }
+          { onSuccess: () => dialogStore.closeById(REPUBLISH_MODEL_DIALOG_ID) }
         );
       },
     });
@@ -964,9 +964,13 @@ export default function ModelDetailsV2({
     bypassRating: isOwner,
     suppressAds: !published,
     meta: {
-      title: `${model.name}${
-        selectedVersion ? ' - ' + selectedVersion.name : ''
-      } | ${selectedEcosystemName} ${getDisplayName(model.type)} | Civitai`,
+      title: buildModelPageTitle({
+        name: model.name,
+        versionName: selectedVersion?.name,
+        ecosystemName: selectedEcosystemName,
+        typeName: getDisplayName(model.type),
+        neutral: model.servedFace === 'neutral',
+      }),
       description: buildModelMetaDescription({
         name: model.name,
         ecosystemName: selectedEcosystemName,
@@ -976,8 +980,29 @@ export default function ModelDetailsV2({
         likes: model.rank?.thumbsUpCountAllTime,
         description: plainDescription,
       }),
+      linkPreview: model.linkPreview
+        ? {
+            title: buildModelPageTitle({
+              name: model.linkPreview.name,
+              versionName: selectedVersion?.name,
+              ecosystemName: selectedEcosystemName,
+              typeName: getDisplayName(model.type),
+              neutral: model.linkPreview.face === 'neutral',
+            }),
+            description: buildModelMetaDescription({
+              name: model.linkPreview.name,
+              ecosystemName: selectedEcosystemName,
+              typeName: getDisplayName(model.type),
+              creator: !model.user.deletedAt ? model.user.username : undefined,
+              downloads: model.rank?.downloadCountAllTime,
+              likes: model.rank?.thumbsUpCountAllTime,
+              description: model.linkPreview.description,
+            }),
+          }
+        : undefined,
       images: withheld ? undefined : versionImages,
       ogEndpoint: withheld ? undefined : modelOgEndpoint(model),
+      ogOnViewedHost: true,
       canonical: `/models/${model.id}/${slugit(model.name)}`,
       alternate: `/models/${model.id}`,
       schema: metaSchema,
@@ -1289,6 +1314,7 @@ export default function ModelDetailsV2({
                               }
                             />
                           )}
+                          {isOwner && <AddToFolderMenuItem type="Model" id={model.id} />}
                           {/* The model itself, so its showcase images are not the nearest thing to hat. */}
                           {isCreator && versionImages[0] && (
                             <AddEventDecorationMenuItem
@@ -1479,10 +1505,13 @@ export default function ModelDetailsV2({
                                   <Menu.Item
                                     leftSection={<IconArrowsLeftRight size={14} stroke={1.5} />}
                                     onClick={() =>
-                                      dialogStore.trigger({
-                                        component: TransferModelOwnership,
-                                        props: { modelId: model.id },
-                                      })
+                                      openDialog(
+                                        () =>
+                                          import(
+                                            '~/components/Model/Actions/TransferModelOwnership'
+                                          ),
+                                        { modelId: model.id }
+                                      )
                                     }
                                   >
                                     Transfer Ownership
@@ -1496,10 +1525,11 @@ export default function ModelDetailsV2({
                               <Menu.Label>Advanced</Menu.Label>
                               <Menu.Item
                                 onClick={() =>
-                                  dialogStore.trigger({
-                                    component: MigrateModelToCollection,
-                                    props: { modelId: model.id },
-                                  })
+                                  openDialog(
+                                    () =>
+                                      import('~/components/Model/Actions/MigrateModelToCollection'),
+                                    { modelId: model.id }
+                                  )
                                 }
                               >
                                 Migrate to Collection
@@ -1507,10 +1537,10 @@ export default function ModelDetailsV2({
                               {isOwner && model.modelVersions.length > 1 && (
                                 <Menu.Item
                                   onClick={() =>
-                                    dialogStore.trigger({
-                                      component: MergeVersions,
-                                      props: { modelId: model.id },
-                                    })
+                                    openDialog(
+                                      () => import('~/components/Model/Actions/MergeVersions'),
+                                      { modelId: model.id }
+                                    )
                                   }
                                 >
                                   Merge Versions
@@ -1691,7 +1721,7 @@ export default function ModelDetailsV2({
           {showRail && <div className={classes.rail}>{canShowRail && <AdUnitSide_1 />}</div>}
         </div>
         {canLoadBelowTheFold && (
-          <>
+          <div className="flex flex-col gap-8">
             {/* A sponsored card can run on a page with no suggestions of its own. */}
             {(isOwner || model.hasSuggestedResources || features.creatorPromotions) && (
               <>
@@ -1722,10 +1752,16 @@ export default function ModelDetailsV2({
                 modelVersionId={selectedVersion.id}
                 thumbsUpCount={thumbsUpCount}
                 thumbsDownCount={thumbsDownCount}
+                versionRatingCount={
+                  selectedVersion.rank
+                    ? selectedVersion.rank.thumbsUpCountAllTime +
+                      selectedVersion.rank.thumbsDownCountAllTime
+                    : undefined
+                }
               />
             )}
             <AdUnitTopSection />
-            <Container size="xl" my="xl">
+            <Container size="xl" className="w-full">
               <ModelDiscussion
                 canDiscuss={canDiscuss}
                 onlyEarlyAccess={onlyEarlyAccess}
@@ -1734,19 +1770,21 @@ export default function ModelDetailsV2({
                 locked={model.locked || model.meta?.commentsLocked}
               />
             </Container>
-          </>
-        )}
-        {canLoadBelowTheFold && !model.locked && model.mode !== ModelModifier.TakenDown && (
-          <Box id="gallery" mt="md">
-            <ModelGallery
-              model={model}
-              selectedVersionId={selectedVersion?.id}
-              modelVersions={model.modelVersions}
-              showModerationOptions={isOwner}
-              showPOIWarning={model.poi}
-              canReview={!versionIsEarlyAccess || currentUser?.isMember || currentUser?.isModerator}
-            />
-          </Box>
+            {!model.locked && model.mode !== ModelModifier.TakenDown && (
+              <Box id="gallery">
+                <ModelGallery
+                  model={model}
+                  selectedVersionId={selectedVersion?.id}
+                  modelVersions={model.modelVersions}
+                  showModerationOptions={isOwner}
+                  showPOIWarning={model.poi}
+                  canReview={
+                    !versionIsEarlyAccess || currentUser?.isMember || currentUser?.isModerator
+                  }
+                />
+              </Box>
+            )}
+          </div>
         )}
       </ComCardPreviewScope>
     </Gated>
@@ -1754,5 +1792,5 @@ export default function ModelDetailsV2({
 }
 
 function AdUnitTopSection() {
-  return <AdUnitTop className="bg-gray-1 py-3 dark:bg-dark-6" preserveLayout />;
+  return <AdUnitTop className="bg-gray-1 dark:bg-dark-6" preserveLayout />;
 }

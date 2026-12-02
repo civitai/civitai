@@ -24,6 +24,7 @@ import type {
 } from '~/server/schema/blocks/offsite-listing.schema';
 import type * as S3Utils from '~/utils/s3-utils';
 import type * as AppDeveloperTermsService from '~/server/services/blocks/app-developer-terms.service';
+import { rateLimitMetaOf } from '~/server/utils/rate-limit-error';
 // Publish paths here run as a developer who accepted the App Developer Terms; a test that needs the
 // refusal overrides the stub.
 vi.mock('~/server/services/blocks/app-developer-terms.service', async (importOriginal) => ({
@@ -441,11 +442,22 @@ describe('submitExternalListing', () => {
 
   it('per-user pending cap: AT the cap → TOO_MANY_REQUESTS, no write', async () => {
     mockRead.appListingPublishRequest.count.mockResolvedValue(MAX_PENDING_OFFSITE_SUBMISSIONS);
-    await expect(
-      submitExternalListing({ input: validInput, userId: CALLER })
-    ).rejects.toMatchObject({
+    const refused = await submitExternalListing({ input: validInput, userId: CALLER }).catch(
+      (e: unknown) => e
+    );
+    expect(refused).toMatchObject({
       code: 'TOO_MANY_REQUESTS',
       message: expect.stringContaining('pending'),
+    });
+    // A standing product allowance: its counts, and no window or reset time.
+    expect(rateLimitMetaOf(refused)).toEqual({
+      retryAfterSeconds: 3600,
+      retryAt: expect.any(String),
+      id: 'apps.offsite-pending',
+      kind: 'product',
+      limit: 10,
+      used: 10,
+      remaining: 0,
     });
     // The count is scoped to the caller's pending offsite requests (on the replica).
     expect(mockRead.appListingPublishRequest.count).toHaveBeenCalledWith({
@@ -903,7 +915,13 @@ describe('approveExternalRequest', () => {
       expect.objectContaining({
         type: 'app-listing-approved',
         userId: CALLER,
-        details: expect.objectContaining({ slug: 'cool-app', listingId: 'apl_1' }),
+        // The approved request (its reviewer is the byline) and the note; never the reviewer id.
+        attribution: { kind: 'moderator', requestId: 'alpr_1' },
+        details: expect.objectContaining({
+          slug: 'cool-app',
+          listingId: 'apl_1',
+          approvalNote: 'looks good',
+        }),
       })
     );
   });
@@ -1417,6 +1435,7 @@ describe('rejectExternalRequest', () => {
       expect.objectContaining({
         type: 'app-listing-rejected',
         userId: CALLER,
+        attribution: { kind: 'moderator', requestId: 'alpr_1' },
         details: expect.objectContaining({ slug: 'cool-app', reason: REASON }),
       })
     );
@@ -1530,14 +1549,13 @@ describe('persistListingAssetImage (scan invariant)', () => {
     expect('skipIngestion' in arg && arg.skipIngestion === true).toBe(false);
     // Sanity: the persisted row carries the byte size the P1 validator reads.
     expect(arg).toMatchObject({ url: persistInput.url, type: 'image', userId: CALLER });
-    // Sanity: the persisted row carries the byte size the P1 validator reads, PLUS
-    // the store's tag for the object those measurements came from — the evidence the
+    // Sanity: the persisted row carries the byte size the P1 validator reads, and — through
+    // createImage's server-owned `storedObjectReading`, never `metadata` — the store's tag for
+    // the object those measurements came from plus its animation reading: the evidence the
     // attach gate re-checks so a row cannot outlive the bytes it describes.
     const bytes = await flatPng(512, 512);
-    expect(arg.metadata).toEqual({
-      size: bytes.byteLength,
-      storedEtag: etagOf(bytes).replaceAll('"', ''),
-    });
+    expect(arg.metadata).toEqual({ size: bytes.byteLength });
+    expect(arg.storedObjectReading).toEqual({ etag: etagOf(bytes), animated: false });
   });
 
   it('binds the owner to the caller even for a different user id', async () => {
@@ -1548,8 +1566,9 @@ describe('persistListingAssetImage (scan invariant)', () => {
   });
 
   /**
-   * A backend that reports no tag records NOTHING rather than a null entry, so the
-   * attach gate reads one representation of "no evidence". The persist itself is
+   * A backend that reports no tag passes a null etag, which records NOTHING rather than a
+   * null entry (`storedObjectEtagMetadata`), so the attach gate reads one representation of
+   * "no evidence". The persist itself is
    * unaffected — an unverifiable row is still a perfectly good row.
    */
   it('records no tag at all when the store returns none', async () => {
@@ -1561,6 +1580,7 @@ describe('persistListingAssetImage (scan invariant)', () => {
 
     const arg = mockCreateImage.mock.calls[0][0] as Record<string, unknown>;
     expect(arg.metadata).toEqual({ size: (await flatPng(512, 512)).byteLength });
+    expect(arg.storedObjectReading).toEqual({ etag: null, animated: false });
   });
 });
 

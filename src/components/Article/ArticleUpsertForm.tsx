@@ -2,7 +2,7 @@ import type { ButtonProps, StackProps, TooltipProps } from '@mantine/core';
 import { Alert, Anchor, Button, Group, Input, Paper, Stack, Text, Title } from '@mantine/core';
 import { Tooltip } from '~/components/MantineOverlays';
 import { aspectRatioMap } from '~/components/CardTemplates/AspectRatioCard';
-import { openConfirmModal } from '@mantine/modals';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { IconLink, IconQuestionMark, IconSparkles, IconTrash } from '@tabler/icons-react';
 import { useRouter } from 'next/router';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -29,18 +29,16 @@ import { UploadNotice } from '~/components/UploadNotice/UploadNotice';
 import { useArticleScanStatus } from '~/hooks/useArticleScanStatus';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { persistedValueLostIdentity, useFormStorage } from '~/hooks/useFormStorage';
-import {
-  Form,
-  InputMultiFileUpload,
-  InputMultiSelect,
-  InputRTE,
-  InputSwitch,
-  InputSelect,
-  InputSimpleImageUpload,
-  InputTags,
-  InputText,
-  useForm,
-} from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputMultiFileUpload } from '~/libs/form/inputs/InputMultiFileUpload';
+import { InputMultiSelect } from '~/libs/form/inputs/InputMultiSelect';
+import { InputRTE } from '~/libs/form/inputs/InputRTE';
+import { InputSwitch } from '~/libs/form/inputs/InputSwitch';
+import { InputSelect } from '~/libs/form/inputs/InputSelect';
+import { InputSimpleImageUpload } from '~/libs/form/inputs/InputSimpleImageUpload';
+import { InputTags } from '~/libs/form/inputs/InputTags';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { constants } from '~/server/common/constants';
 import { articleFormSchema } from '~/components/Article/article-form.schema';
@@ -210,6 +208,7 @@ export function ArticleUpsertForm({ article }: Props) {
         {
           ...rest,
           content,
+          editForm: true,
           userNsfwLevel: getUserNsfwLevelSubmit(userNsfwLevel, canEditUserNsfwLevel),
           // moderatorNsfwLevel is gated server-side too, but only send it from
           // the mod-only picker so non-mod payloads never carry the key.
@@ -273,9 +272,9 @@ export function ArticleUpsertForm({ article }: Props) {
         return;
       }
 
-      openConfirmModal({
+      openConfirm({
         title: 'Article Image Processing',
-        children: (
+        message: (
           <Stack gap="sm">
             <Text>
               Your article contains {newImages.length} new embedded image
@@ -309,9 +308,9 @@ export function ArticleUpsertForm({ article }: Props) {
       return;
     }
 
-    openConfirmModal({
+    openConfirm({
       title: 'Moderator rating will be re-evaluated',
-      children: (
+      message: (
         <Text>
           A moderator previously set this article&apos;s rating manually. Saving will trigger a
           rescan and may reset that rating. Continue?
@@ -385,6 +384,7 @@ export function ArticleUpsertForm({ article }: Props) {
                 'align',
                 'civitaiEmbed',
                 'spoiler',
+                'markdown',
               ]}
               withAsterisk
               stickyToolbar
@@ -528,6 +528,7 @@ export function ArticleUpsertForm({ article }: Props) {
               }
               cardCrop={aspectRatioMap.portrait}
               previewWidth={constants.article.coverImageWidth}
+              ratingClickable
               withAsterisk={!features.articleTypography}
             />
             <MatureRestrictedBadge
@@ -548,6 +549,7 @@ export function ArticleUpsertForm({ article }: Props) {
                 aspectRatio={
                   constants.article.bannerImageHeight / constants.article.bannerImageWidth
                 }
+                ratingClickable
               />
             )}
             {features.articleTypography && (
@@ -733,7 +735,9 @@ function ActionButtons({
       ...(scanStatus.images?.error || []),
     ];
 
-    return problematicImages.some((img) => currentContentUrls.has(img.url));
+    // A blocked image sent without its url cannot be matched to the content, so it holds the
+    // publish until a save drops it from the scan.
+    return problematicImages.some((img) => img.url === null || currentContentUrls.has(img.url));
   }, [scanStatus, currentContentUrls]);
 
   const publishDisabled = publishButtonProps.disabled || hasProblematicImages;

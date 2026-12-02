@@ -1,9 +1,20 @@
 import { escape as escapeHtml } from 'he';
-import { createEmail } from '~/server/email/templates/base.email';
+import { createEmail, type EmailRenderContext } from '~/server/email/templates/base.email';
 import { absoluteUrl, notificationSettingsUrl } from '~/server/email/templates/notification.email';
-import { simpleEmailWithTemplate } from '~/server/email/templates/util';
-import { MISSED_DIGEST_DISPLAY_NAME } from '~/server/notifications/missed-digest.constants';
+import {
+  EMAIL_DIVIDER_CLASS,
+  emailFontStack,
+  emailTheme,
+  simpleEmailWithTemplate,
+} from '~/server/email/templates/util';
+import {
+  MISSED_DIGEST_DISPLAY_NAME,
+  MISSED_DIGEST_EMAIL_TYPE,
+} from '~/server/notifications/missed-digest.constants';
 import { getBaseUrl } from '~/server/utils/url-helpers';
+
+/** Where the digest's rewritten (non-item) links start counting: above any item position. */
+export const DIGEST_REWRITTEN_LINKS_FROM = 101;
 
 export type MissedNotificationsDigestItem = { message: string; url?: string };
 
@@ -15,7 +26,31 @@ export type MissedNotificationsDigestData = {
   total: number;
   /** True when `total` stopped at its ceiling, so the real number may be higher. */
   totalIsFloor: boolean;
+  /** The recipient's signed unsubscribe link; each send adds its send id (base.email.ts). */
   unsubscribeUrl: string;
+  /** The "See all notifications" link; the notifications page when not given. */
+  allUrl?: string;
+};
+
+/** The longest an item's line may be in the digest, counting the trailing ellipsis. */
+const DIGEST_ITEM_MAX_CHARS = 140;
+/** How far back from the cap a space may be and still be cut at, so a word is not split. */
+const DIGEST_ITEM_WORD_WINDOW = 20;
+
+/**
+ * An item's message as the digest shows it, in both parts: whitespace and line breaks collapsed to
+ * single spaces, and anything past DIGEST_ITEM_MAX_CHARS cut (on a space within the last
+ * DIGEST_ITEM_WORD_WINDOW characters when there is one) and ended with "…". Returns plain text;
+ * the HTML part escapes the result, so an entity is never cut in half. Counts code points, so an
+ * emoji is never split into a lone surrogate.
+ */
+const digestItemText = (message: string) => {
+  const chars = Array.from(message.replace(/\s+/g, ' ').trim());
+  if (chars.length <= DIGEST_ITEM_MAX_CHARS) return chars.join('');
+  const head = chars.slice(0, DIGEST_ITEM_MAX_CHARS - 1);
+  const space = head.lastIndexOf(' ');
+  const cut = space >= head.length - DIGEST_ITEM_WORD_WINDOW ? head.slice(0, space) : head;
+  return `${cut.join('').trimEnd()}…`;
 };
 
 export const notificationsPageUrl = () => `${getBaseUrl()}/user/notifications`;
@@ -36,56 +71,83 @@ const moreLine = (data: MissedNotificationsDigestData) => {
 };
 
 export const missedNotificationsDigestEmail = createEmail({
+  template: 'missedNotificationsDigest',
+  mailClass: 'lifecycle',
+  // createEmail sets List-Unsubscribe and List-Unsubscribe-Post from this link.
+  optOut: {
+    type: MISSED_DIGEST_EMAIL_TYPE,
+    url: (data: MissedNotificationsDigestData) => data.unsubscribeUrl,
+  },
+  // Positions 0 to 100 are the digest's own (its button and items, through digest-click); the
+  // settings and footer links the rewriter tracks count from 101.
+  trackedLinksFrom: DIGEST_REWRITTEN_LINKS_FROM,
   header: (data: MissedNotificationsDigestData) => ({
     subject: subjectFor(data),
     to: data.to,
-    headers: {
-      'List-Unsubscribe': `<${data.unsubscribeUrl}>`,
-      'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
-    },
   }),
-  html: (data: MissedNotificationsDigestData) => {
-    const list = data.items
-      .map(({ message, url }) => {
+  html: (data: MissedNotificationsDigestData, ctx?: EmailRenderContext) => {
+    const unsubscribeUrl = ctx?.unsubscribeUrl ?? data.unsubscribeUrl;
+    // A table row per item, not <li> margins: Gmail and Outlook drop or collapse those, so the
+    // items ran together. Padding on a cell and a top border between rows survive both. Classic
+    // Outlook does not carry the body cell's font into a nested table, so the cell sets its own;
+    // em-text gives it the body's dark-mode colour, and the divider class the dark border.
+    const font = emailFontStack.replace(/"/g, "'");
+    const rows = data.items
+      .map(({ message, url }, i) => {
         const link = absoluteUrl(url);
-        const text = escapeHtml(message);
-        return `<li style="margin-bottom: 8px;">${
-          link ? `<a href="${escapeHtml(link)}" style="color: #346df1;">${text}</a>` : text
-        }</li>`;
+        const text = escapeHtml(digestItemText(message));
+        const divider = i === 0 ? '' : ` border-top: 1px solid ${emailTheme.border};`;
+        const classes = i === 0 ? 'em-text' : `em-text ${EMAIL_DIVIDER_CLASS}`;
+        return `<tr><td class="${classes}" style="padding: 12px 0;${divider} text-align: left; font-family: ${font}; font-size: 16px; line-height: 24px; color: ${
+          emailTheme.text
+        }; word-break: break-word;">${
+          link
+            ? `<a href="${escapeHtml(link)}" style="color: ${emailTheme.link};">${text}</a>`
+            : text
+        }</td></tr>`;
       })
       .join('');
     const more = moreLine(data);
-    const footer = `<p style="font-size: 13px; color: #888;">You're getting this because
+    const footer = `You're getting this because
       "${escapeHtml(
         MISSED_DIGEST_DISPLAY_NAME
-      )}" is on. <a href="${notificationSettingsUrl()}">Manage notification emails</a>
-      or <a href="${escapeHtml(data.unsubscribeUrl)}">unsubscribe from this one</a>.</p>`;
+      )}" is on. <a href="${notificationSettingsUrl()}" style="color: ${
+      emailTheme.link
+    };">Manage notification emails</a>
+      or <a href="${escapeHtml(unsubscribeUrl)}" style="color: ${
+      emailTheme.link
+    };">unsubscribe from this one</a>.`;
     return simpleEmailWithTemplate({
+      icon: '📬',
+      accent: 'blue',
+      eyebrow: 'Weekly digest',
       header: escapeHtml(`Notifications you missed this week`),
-      body: `<p>${escapeHtml(
+      body: `<p style="margin: 0;">${escapeHtml(
         `You have ${countLabel(data)} on Civitai you haven't seen.`
-      )}</p><ul style="text-align: left; padding-left: 20px;">${list}</ul>${
+      )}</p><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin: 16px 0; border-collapse: collapse;">${rows}</table>${
         more ? `<p>${escapeHtml(more)}</p>` : ''
-      }${footer}`,
-      btnUrl: escapeHtml(notificationsPageUrl()),
+      }`,
+      btnUrl: escapeHtml(data.allUrl ?? notificationsPageUrl()),
       btnLabel: 'See all notifications',
+      footer,
     });
   },
-  text: (data: MissedNotificationsDigestData) => {
+  text: (data: MissedNotificationsDigestData, ctx?: EmailRenderContext) => {
     const more = moreLine(data);
     return [
       `You have ${countLabel(data)} on Civitai you haven't seen.`,
       data.items
         .map(({ message, url }) => {
           const link = absoluteUrl(url);
-          return link ? `- ${message}\n  ${link}` : `- ${message}`;
+          const text = digestItemText(message);
+          return link ? `- ${text}\n  ${link}` : `- ${text}`;
         })
-        .join('\n'),
+        .join('\n\n'),
       more ?? '',
-      `See all notifications: ${notificationsPageUrl()}`,
+      `See all notifications: ${data.allUrl ?? notificationsPageUrl()}`,
       `You're getting this because "${MISSED_DIGEST_DISPLAY_NAME}" is on.`,
       `Manage notification emails: ${notificationSettingsUrl()}`,
-      `Unsubscribe from this one: ${data.unsubscribeUrl}`,
+      `Unsubscribe from this one: ${ctx?.unsubscribeUrl ?? data.unsubscribeUrl}`,
     ]
       .filter(Boolean)
       .join('\n\n');

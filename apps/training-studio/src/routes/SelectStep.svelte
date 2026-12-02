@@ -70,6 +70,7 @@
     startInEdit = false,
     flowLabelMode = 'tag',
     datasetLabeled = false,
+    name = $bindable(''),
   }: {
     onContinue: (sel: Selection) => void;
     prices: Record<string, number>;
@@ -83,6 +84,8 @@
     startInEdit?: boolean;
     flowLabelMode?: LabelType;
     datasetLabeled?: boolean;
+    /** The LoRA's name — asked first so a character can be named up front; Review shows it again. */
+    name?: string;
   } = $props();
 
   // Derived so the seed and lists reflect the prop rather than a captured snapshot.
@@ -566,6 +569,21 @@
           yet — so they weren't added.
         </p>
       {/if}
+    </div>
+
+    <div>
+      <label for="training-name-select" class="block text-sm font-semibold text-dark-0">
+        Name your LoRA
+      </label>
+      <Input
+        id="training-name-select"
+        bind:value={name}
+        placeholder="e.g. the character's name"
+        class="mt-2 max-w-md"
+      />
+      <p class="mt-1.5 text-xs text-dark-2">
+        Optional — leave blank to use your trigger word. You can change it on Review.
+      </p>
     </div>
 
     <!-- Media + Type gate everything below (media always resets the model; type does until the user
@@ -1055,7 +1073,7 @@
           <path d="M12 9v4" />
           <path d="M12 17h.01" />
         </svg>
-        Nothing is saved until you start training
+        Nothing is charged until you start training
       </p>
     {/snippet}
   </StickySummary>

@@ -57,6 +57,42 @@ export const CONTENT_EXCLUDED_COLUMNS = {
   Collection: ['description', 'metadata'],
 };
 
+/** A positive integer from the environment, else the fallback (blank, malformed, zero or negative). */
+function positiveInt(raw: string | undefined, fallback: number) {
+  const n = raw?.trim() && /^\d+$/.test(raw.trim()) ? Number(raw) : NaN;
+  return n > 0 ? n : fallback;
+}
+
+export type SecondaryClickhouseConfig = {
+  /** True only when METRICS_SECONDARY_TEE_ENABLED is exactly 'true' AND a URL is set. */
+  enabled: boolean;
+  url: string;
+  username: string;
+  password: string;
+  database: string;
+  /** Rows held for the secondary destination (queued + in flight) before the oldest are dropped. */
+  maxQueueRows: number;
+};
+
+/**
+ * The optional secondary ClickHouse destination for metric events. Off unless BOTH the switch
+ * and the URL are set; read from the environment like every other event-engine setting, so
+ * turning it off is an env change plus a restart.
+ */
+export function secondaryClickhouseConfig(
+  env: NodeJS.ProcessEnv = process.env
+): SecondaryClickhouseConfig {
+  const url = env.CLICKHOUSE_SECONDARY_URL?.trim() ?? '';
+  return {
+    enabled: env.METRICS_SECONDARY_TEE_ENABLED === 'true' && url !== '',
+    url,
+    username: env.CLICKHOUSE_SECONDARY_USERNAME ?? 'default',
+    password: env.CLICKHOUSE_SECONDARY_PASSWORD ?? '',
+    database: env.CLICKHOUSE_SECONDARY_DATABASE?.trim() || 'metrics',
+    maxQueueRows: positiveInt(env.METRICS_SECONDARY_TEE_MAX_QUEUE_ROWS, 200_000),
+  };
+}
+
 export const config = {
   postgres: {
     connectionString: process.env.DATABASE_URL!,
@@ -71,6 +107,7 @@ export const config = {
   clickhouse: {
     url: process.env.CLICKHOUSE_URL!,
     metricEventsTable: process.env.CLICKHOUSE_METRIC_EVENTS_TABLE ?? 'entityMetricEvents_month',
+    secondary: secondaryClickhouseConfig(),
   },
   redis: {
     url: process.env.REDIS_URL!,
@@ -121,8 +158,11 @@ export const config = {
     ],
 
     // Streamed by the connector but not consumed by the metrics watcher (only by
-    // vector-sync). Adding a table here changes the Debezium publication, and the
-    // watcher recreates the connector on startup, so each entry is opt-in.
+    // vector-sync), so each entry is opt-in. A watcher with DEBEZIUM_CONNECT_URL set
+    // applies this list and recreates the connector on startup. Without it the
+    // connector is configured outside this app, which must list the same tables (and
+    // add them to the publication); the flags then only tell vector-sync processes
+    // which tables to expect.
     cdcOnlyTables: [
       ...(process.env.CDC_IMAGE_ENABLED === 'true' ? ['public.Image'] : []),
       ...(process.env.CDC_MODEL_ENABLED === 'true' ? ['public.Model', 'public.ModelVersion'] : []),
@@ -203,12 +243,25 @@ export const config = {
       .map((d) => d.trim())
       .filter(Boolean),
     pgPoolMax: vectorInt('VECTOR_PG_POOL_MAX', 4, 1),
+    // Without these a query on a half-open connection never settles: the flush awaiting it holds
+    // every later flush, and the consumer stops with nothing logged.
+    // Longer than the event processor's: a backfill page or a reconcile range read is bigger. 0 = off.
+    pgQueryTimeoutMs: envTimeoutMs(process.env.VECTOR_PG_QUERY_TIMEOUT_MS, 60_000),
+    // Backfill and reconcile Jobs read bigger slices (a reconcile bucket is 100k ids through the
+    // eligibility filter), and a slow one there only delays a Job, so their bound is looser.
+    pgBatchQueryTimeoutMs: envTimeoutMs(process.env.VECTOR_PG_BATCH_QUERY_TIMEOUT_MS, 300_000),
+    pgConnectionTimeoutMs: envTimeoutMs(process.env.VECTOR_PG_CONNECTION_TIMEOUT_MS, 30_000),
     // Off: nothing embeds (a paid call). The consumer and reconcile still delete and update
     // payloads; backfill refuses to run. Embedding also needs CDC_IMAGE_ENABLED, see
     // embedBlockedReason in vector-sync/sync.ts.
     embedEnabled: process.env.VECTOR_SYNC_EMBED_ENABLED === 'true',
     // Events for one image arriving within this window collapse into one re-read.
     debounceMs: vectorInt('VECTOR_SYNC_DEBOUNCE_MS', 5000, 0, 600_000),
+    // The image consumer's embed step timeout. A workflow the orchestrator has not finished by then
+    // expires, and its images are re-queued for a later flush instead of re-submitted inside this
+    // one. 0 restores the 30-minute timeout with outage re-submits. Backfill, reconcile and the
+    // other domains always use the 30-minute timeout.
+    embedStepTimeoutSeconds: vectorInt('VECTOR_SYNC_EMBED_STEP_TIMEOUT_SECONDS', 300, 0, 1800),
     qdrantUrl: process.env.QDRANT_URL ?? 'http://localhost:6333',
     qdrantApiKey: process.env.QDRANT_API_KEY || undefined,
     // Writes go to the collection, reads to the alias, so a model migration can fill a new
@@ -222,6 +275,8 @@ export const config = {
     articleAlias: process.env.VECTOR_ARTICLE_ALIAS ?? 'articles_semantic',
     comicCollection: process.env.VECTOR_COMIC_COLLECTION ?? 'comics_wemm2b_256_v1',
     comicAlias: process.env.VECTOR_COMIC_ALIAS ?? 'comics_semantic',
+    songCollection: process.env.VECTOR_SONG_COLLECTION ?? 'songs_wemm2b_256_v1',
+    songAlias: process.env.VECTOR_SONG_ALIAS ?? 'songs_semantic',
     crucibleCollection: process.env.VECTOR_CRUCIBLE_COLLECTION ?? 'crucibles_wemm2b_256_v1',
     crucibleAlias: process.env.VECTOR_CRUCIBLE_ALIAS ?? 'crucibles_semantic',
     challengeCollection: process.env.VECTOR_CHALLENGE_COLLECTION ?? 'challenges_wemm2b_256_v1',
@@ -234,6 +289,8 @@ export const config = {
     collectionAlias: process.env.VECTOR_COLLECTION_ALIAS ?? 'collections_semantic',
     bountyCollection: process.env.VECTOR_BOUNTY_COLLECTION ?? 'bounties_wemm2b_256_v1',
     bountyAlias: process.env.VECTOR_BOUNTY_ALIAS ?? 'bounties_semantic',
+    videoCollection: process.env.VECTOR_VIDEO_COLLECTION ?? 'videos_wemm2b_256_v1',
+    videoAlias: process.env.VECTOR_VIDEO_ALIAS ?? 'videos_semantic',
     // Image CDN base the edge URLs are built on (the main app's NEXT_PUBLIC_IMAGE_LOCATION).
     imageLocation: process.env.VECTOR_IMAGE_LOCATION ?? '',
     orchestratorEndpoint: process.env.ORCHESTRATOR_ENDPOINT ?? '',

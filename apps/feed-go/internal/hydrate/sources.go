@@ -42,6 +42,7 @@ const (
 	KeyImageEvents     = "packed:caches:cosmetics2:event:v2:Image"
 	KeyThumbnails      = "packed:caches:thumbnails"
 	KeyTagIDs          = "packed:caches:tag-ids-for-images"
+	KeyImageTags       = "packed:caches:image-tags"
 )
 
 // TTLs (CacheTTL in src/server/common/constants.ts) for the caches that serve stale entries.
@@ -100,6 +101,25 @@ func Pick(m map[string]any, keys ...string) superjson.Object {
 	return obj
 }
 
+// PickOrdered is Pick over an ordered record (Entry.Ordered): the given keys, in order, a key absent
+// from o skipped. Each value is o's own (already wire values), so a nested object keeps the key order
+// it was decoded with.
+func PickOrdered(o superjson.Object, keys ...string) superjson.Object {
+	obj := make(superjson.Object, 0, len(keys))
+	for _, k := range keys {
+		if v, ok := o.Get(k); ok {
+			obj = append(obj, superjson.Field{Key: k, Val: v})
+		}
+	}
+	return obj
+}
+
+// ObjectField is o's member k (nil when absent), the m[k] read of an ordered record.
+func ObjectField(o superjson.Object, k string) any {
+	v, _ := o.Get(k)
+	return v
+}
+
 // Int reads a msgpack/JSON number as an int.
 func Int(v any) (int, bool) {
 	switch t := v.(type) {
@@ -147,4 +167,27 @@ func rowsToMaps(rows pgx.Rows) ([]map[string]any, error) {
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// WithoutHiddenSongs is the Node app's withoutHiddenSongs over the shared showcase cache's images
+// (getImagesForModelVersionCache): unless canSeeSongs, a song (type "audio") stays only for its owner
+// (viewerID 0: signed out, so for no one).
+func WithoutHiddenSongs(byVersion map[int][]superjson.Object, viewerID int, canSeeSongs bool) map[int][]superjson.Object {
+	if canSeeSongs {
+		return byVersion
+	}
+	out := make(map[int][]superjson.Object, len(byVersion))
+	for vid, list := range byVersion {
+		kept := make([]superjson.Object, 0, len(list))
+		for _, img := range list {
+			if t, _ := ObjectField(img, "type").(string); t == "audio" {
+				if owner, ok := Int(ObjectField(img, "userId")); !ok || viewerID == 0 || owner != viewerID {
+					continue
+				}
+			}
+			kept = append(kept, img)
+		}
+		out[vid] = kept
+	}
+	return out
 }

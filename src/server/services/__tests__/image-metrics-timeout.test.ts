@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
+import type * as PromClient from '~/server/prom/client';
 
 // getImageMetricsObject is the metric leg of the getAllImages 12-way Promise.all
 // fan-out on the image feed / SSR hot path. It reads counts from ClickHouse via
@@ -14,7 +15,20 @@ import { join } from 'path';
 // so importing image.service doesn't boot real infra (the established pattern in
 // the other service tests, e.g. block-registry.subscriptions.test.ts).
 
-const { fetch: fetchMock } = vi.hoisted(() => ({ fetch: vi.fn() }));
+const { fetch: fetchMock, counterIncMock } = vi.hoisted(() => ({
+  fetch: vi.fn(),
+  counterIncMock: vi.fn(),
+}));
+
+vi.mock('~/server/prom/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof PromClient>();
+  return {
+    ...actual,
+    registerCounter: ({ name }: { name: string }) => ({
+      inc: name === 'image_metrics_clickhouse_timeout_total' ? counterIncMock : vi.fn(),
+    }),
+  };
+});
 
 // event-engine-common is a git submodule, not checked out by default — stub the
 // value imports image.service pulls from it. MetricService
@@ -69,7 +83,7 @@ describe('getImageMetricsObject ClickHouse timeout fail-soft', () => {
 
   it('happy path: maps metrics when the metric service resolves quickly', async () => {
     fetchMock.mockResolvedValue({
-      1: { Like: 5, Heart: 2, Laugh: 0, Cry: 1, commentCount: 3, Collection: 4, tippedAmount: 100 },
+      1: { Like: 5, Heart: 2, Laugh: 0, Cry: 1, commentCount: 3, Collection: 4, tippedAmount: 100, Play: 0 },
     });
 
     const result = await getImageMetricsObject([{ id: 1 }]);
@@ -83,7 +97,9 @@ describe('getImageMetricsObject ClickHouse timeout fail-soft', () => {
       comment: 3,
       collection: 4,
       buzz: 100,
+      play: null,
     });
+    expect(counterIncMock).not.toHaveBeenCalled();
     // The happy path must not touch the cache: reading it unconditionally would add N round
     // trips to the SSR hot path.
     expect(redisMock.redis.hGetAll).not.toHaveBeenCalled();
@@ -107,6 +123,7 @@ describe('getImageMetricsObject ClickHouse timeout fail-soft', () => {
     // and the outer catch) now leave the id absent.
     expect(result).toEqual({});
     expect(result[1]).toBeUndefined();
+    expect(counterIncMock).toHaveBeenCalledTimes(1);
   });
 
   it('leaves every id ABSENT when the metric read THROWS and the cache is COLD', async () => {
@@ -119,6 +136,7 @@ describe('getImageMetricsObject ClickHouse timeout fail-soft', () => {
     const result = await getImageMetricsObject([{ id: 1 }, { id: 2 }]);
 
     expect(result).toEqual({});
+    expect(counterIncMock).not.toHaveBeenCalled();
   });
 
   it('CONTROL: a read that ANSWERS with no rows keeps every id present, so a real zero stays known', async () => {
@@ -141,6 +159,7 @@ describe('getImageMetricsObject ClickHouse timeout fail-soft', () => {
         comment: null,
         collection: null,
         buzz: null,
+        play: null,
       });
     }
   });
@@ -163,6 +182,7 @@ describe('getImageMetricsObject serves STALE cached counts when ClickHouse is un
       commentCount: '7',
       Collection: '11',
       tippedAmount: '500',
+      Play: '13',
     },
     'metrics:Image:3': { Like: '8' },
   } as Record<string, Record<string, string>>;
@@ -186,6 +206,7 @@ describe('getImageMetricsObject serves STALE cached counts when ClickHouse is un
       comment: 7,
       collection: 11,
       buzz: 500,
+      play: 13,
     });
     expect(result[3]).toEqual({
       imageId: 3,
@@ -196,6 +217,7 @@ describe('getImageMetricsObject serves STALE cached counts when ClickHouse is un
       comment: null,
       collection: null,
       buzz: null,
+      play: undefined, // cached before plays were read: unknown, not 0
     });
     expect(result[2]).toBeUndefined();
   });
@@ -235,6 +257,7 @@ describe('getImageMetricsObject serves STALE cached counts when ClickHouse is un
       comment: null,
       collection: null,
       buzz: null,
+      play: null,
     });
   });
 

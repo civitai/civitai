@@ -22,23 +22,20 @@ import * as z from 'zod';
 import { BackButton } from '~/components/BackButton/BackButton';
 import { challengeEventTitleColors } from '~/server/schema/challenge.schema';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
-import ConfirmDialog from '~/components/Dialog/Common/ConfirmDialog';
-import { dialogStore } from '~/components/Dialog/dialogStore';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
 import { Meta } from '~/components/Meta/Meta';
 import { NoContent } from '~/components/NoContent/NoContent';
 import { NotFound } from '~/components/AppLayout/NotFound';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import {
-  Form,
-  InputDateTimePicker,
-  InputSelect,
-  InputNumber,
-  InputSimpleImageUpload,
-  InputSwitch,
-  InputText,
-  InputTextArea,
-  useForm,
-} from '~/libs/form';
+import { Form } from '~/libs/form/components/Form';
+import { InputDateTimePicker } from '~/libs/form/inputs/InputDateTimePicker';
+import { InputSelect } from '~/libs/form/inputs/InputSelect';
+import { InputNumber } from '~/libs/form/inputs/InputNumber';
+import { InputSimpleImageUpload } from '~/libs/form/inputs/InputSimpleImageUpload';
+import { InputSwitch } from '~/libs/form/inputs/InputSwitch';
+import { InputText } from '~/libs/form/inputs/InputText';
+import { InputTextArea } from '~/libs/form/inputs/InputTextArea';
+import { useForm } from '~/libs/form/hooks/useForm';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { formatDate, fromDisplayUTC, toDisplayUTC } from '~/utils/date-helpers';
 import { showSuccessNotification, showErrorNotification } from '~/utils/notifications';
@@ -272,19 +269,16 @@ export default function ModeratorChallengeEventsPage() {
   };
 
   const handleDelete = (eventId: number) => {
-    dialogStore.trigger({
-      component: ConfirmDialog,
-      props: {
-        title: 'Delete Event',
-        message: (
-          <Text>
-            Are you sure? Challenges assigned to this event will be unlinked but not deleted.
-          </Text>
-        ),
-        labels: { cancel: 'Cancel', confirm: 'Delete' },
-        confirmProps: { color: 'red' },
-        onConfirm: () => deleteMutation.mutateAsync({ id: eventId }),
-      },
+    openConfirm({
+      title: 'Delete Event',
+      message: (
+        <Text>
+          Are you sure? Challenges assigned to this event will be unlinked but not deleted.
+        </Text>
+      ),
+      labels: { cancel: 'Cancel', confirm: 'Delete' },
+      confirmProps: { color: 'red' },
+      onConfirm: () => deleteMutation.mutateAsync({ id: eventId }),
     });
   };
 

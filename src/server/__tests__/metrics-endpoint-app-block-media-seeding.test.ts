@@ -11,7 +11,7 @@ import { dbMock } from '~/__tests__/mocks/db.mock';
  */
 
 vi.mock('~/server/utils/endpoint-helpers', () => ({
-  WebhookEndpoint: (handler: unknown) => handler,
+  ProbeEndpoint: (handler: unknown) => handler,
 }));
 
 vi.mock('~/server/prom/client', async (importOriginal) => ({
@@ -59,6 +59,8 @@ describe('/api/metrics publishes the host-media safety counters at 0', () => {
     ['civitai_app_block_media_input_refused_total', 'phase', 'submit'],
     ['civitai_app_block_unlock_charged_not_released_total', 'read_back', 'ok'],
     ['civitai_app_block_unlock_charged_not_released_total', 'read_back', 'failed'],
+    ['civitai_app_app_block_source_flag_unknown_total', 'flag', 'source-scanned-rows'],
+    ['civitai_app_app_block_source_flag_unknown_total', 'flag', 'refuse-external-sources'],
   ])('%s{%s="%s"} is exposed at 0 on a pod that never fired it', async (name, label, value) => {
     expect(await scrape()).toMatch(
       new RegExp(`^${name}\\{[^}]*\\b${label}="${value}"[^}]*\\} 0$`, 'm')
@@ -79,5 +81,9 @@ describe('/api/metrics publishes the host-media safety counters at 0', () => {
       'm'
     );
     expect(await scrape()).toMatch(line);
+  });
+
+  it('civitai_app_block_unlock_outcome_unknown_total is exposed at 0 on a pod that never fired it', async () => {
+    expect(await scrape()).toMatch(/^civitai_app_block_unlock_outcome_unknown_total 0$/m);
   });
 });

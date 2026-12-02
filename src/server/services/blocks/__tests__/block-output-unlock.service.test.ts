@@ -130,6 +130,7 @@ function fakes(reads: Array<() => Wf>, over: Partial<Fakes> = {}): Fakes {
     liftRestriction: vi.fn<D['liftRestriction']>(async () => ({ outcome: 'lifted' })),
     acquireLock: vi.fn<D['acquireLock']>(async () => release),
     warnChargedNotReleased: vi.fn<D['warnChargedNotReleased']>(() => undefined),
+    warnOutcomeUnknown: vi.fn<D['warnOutcomeUnknown']>(() => undefined),
     release,
     ...over,
   };
@@ -279,11 +280,11 @@ describe("the 'pool' restriction: pay and unlock in place", () => {
   it("runs the site's own unlock guards before spending", async () => {
     const f = fakes([LOCKED], {
       assertUnlockAllowed: vi.fn<D['assertUnlockAllowed']>(() => {
-        throw new TRPCError({ code: 'BAD_REQUEST', message: 'mature content off' });
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'green domain' });
       }),
     });
     const error = await rejection(unlockBlockOutput({ ...request(), expectedTotal: TOTAL }, f));
-    expect(error.message).toBe('mature content off');
+    expect(error.message).toBe('green domain');
     expectNothingSpent(f);
   });
 });
@@ -447,12 +448,12 @@ describe("'ceiling' and 'unrated': never charged", () => {
     expectNothingSpent(f);
   });
 
-  it("'unrated' on an SFW domain is treated exactly like 'ceiling': link out, no charge", async () => {
+  it("'unrated' on an SFW domain is never linked out, since no domain can show it, and nothing is charged", async () => {
     const plan = planBlockOutputUnlock(unratedSample(), SFW_DOMAIN, 0, NO_VIEW);
     expect(plan).toStrictEqual({
-      kind: 'link-out',
+      kind: 'unavailable',
       position: 0,
-      message: OUTPUT_UNLOCK_LINK_OUT_MESSAGE,
+      message: 'This output cannot be shown here.',
     });
     const f = fakes([unratedSample]);
     await rejection(unlockBlockOutput({ ...request(SFW_DOMAIN, 0), expectedTotal: TOTAL }, f));
@@ -474,11 +475,11 @@ describe("'ceiling' and 'unrated': never charged", () => {
     expectNothingSpent(f);
   });
 
-  it("'unrated' with the viewer's own level cutting it on red: the same settings pointer", () => {
+  it("'unrated' with the viewer's own level cutting it on red: no settings pointer, since no level shows it", () => {
     expect(planBlockOutputUnlock(unratedSample(), RED_VIEWER_SFW, 0, NO_VIEW)).toStrictEqual({
       kind: 'unavailable',
       position: 0,
-      message: OUTPUT_UNLOCK_SETTINGS_MESSAGE,
+      message: 'This output cannot be shown here.',
     });
   });
 
@@ -504,6 +505,51 @@ describe('the orchestrator write got no response (our timeout)', () => {
     expect(JSON.stringify(result)).not.toContain('r1.png');
     // The write may still land: the lock is not released, so a retry is refused as in progress.
     expect(f.release).not.toHaveBeenCalled();
+  });
+
+  // Decision (unknown-outcome record): the reply says nothing was charged, so support needs a
+  // record naming who may have paid what. Keep it on this branch only.
+  it('🔴 records the unlock for support: user, workflow, position, price and planned level', async () => {
+    const f = fakes([LOCKED], {
+      liftRestriction: vi.fn<D['liftRestriction']>(async () => ({ outcome: 'no-response' })),
+    });
+    await unlockBlockOutput({ ...request(), expectedTotal: TOTAL }, f);
+    expect(f.warnOutcomeUnknown).toHaveBeenCalledTimes(1);
+    expect(f.warnOutcomeUnknown).toHaveBeenCalledWith({
+      userId: VIEWER,
+      workflowId: WF,
+      position: 1,
+      unlockBuzz: TOTAL,
+      plannedLevel: expect.any(Number),
+    });
+  });
+
+  it('a record that throws does not change the reply or release the lock', async () => {
+    const f = fakes([LOCKED], {
+      liftRestriction: vi.fn<D['liftRestriction']>(async () => ({ outcome: 'no-response' })),
+      warnOutcomeUnknown: vi.fn<D['warnOutcomeUnknown']>(() => {
+        throw new Error('log down');
+      }),
+    });
+    const result = await unlockBlockOutput({ ...request(), expectedTotal: TOTAL }, f);
+    expect(result.outcome).toBe('unavailable');
+    expect(f.release).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['lifted', async () => ({ outcome: 'lifted' as const })],
+    ['insufficient-funds', async () => ({ outcome: 'insufficient-funds' as const })],
+    [
+      'a thrown failure',
+      async (): Promise<never> => {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'refused' });
+      },
+    ],
+  ])('CONTROL: %s records no unknown outcome', async (_label, lift) => {
+    const f = fakes([LOCKED], { liftRestriction: vi.fn<D['liftRestriction']>(lift) });
+    await unlockBlockOutput({ ...request(), expectedTotal: TOTAL }, f).catch(() => undefined);
+    expect(f.liftRestriction).toHaveBeenCalledTimes(1);
+    expect(f.warnOutcomeUnknown).not.toHaveBeenCalled();
   });
 });
 
@@ -620,16 +666,16 @@ describe('🔴 serving on: the unlock decides on the released output, not on its
     expect(f.liftRestriction).not.toHaveBeenCalled();
   });
 
-  it('CONTROL: with serving off the same output is released and charged as before', async () => {
+  it('with serving off the same output is not offered for pay either, and nothing is charged', async () => {
     expect(planBlockOutputUnlock(neverRatedR(), RED_MATURE, 0, NO_VIEW)).toMatchObject({
-      kind: 'pay',
+      kind: 'unavailable',
+      message: 'This output cannot be shown here.',
     });
-    const released = () => ({ ...neverRatedR(), allowMatureContent: true } as Wf);
-    const f = fakes([neverRatedR, neverRatedR, released]);
-    const result = await unlockBlockOutput({ ...request(RED_MATURE, 0), expectedTotal: TOTAL }, f);
-    expect(result.outcome).toBe('unlocked');
-    expect(result.charged).toStrictEqual({ unlockBuzz: UNLOCK_PRICE });
-    expect(f.liftRestriction).toHaveBeenCalledTimes(1);
+    const f = fakes([neverRatedR]);
+    await expect(
+      unlockBlockOutput({ ...request(RED_MATURE, 0), expectedTotal: TOTAL }, f)
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(f.liftRestriction).not.toHaveBeenCalled();
   });
 
   it('a lift the orchestrator did not release reports the charge, never 0', async () => {

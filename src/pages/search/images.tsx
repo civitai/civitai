@@ -10,6 +10,8 @@ import {
   Title,
 } from '@mantine/core';
 import { useEffect } from 'react';
+import { CorrectedQueryNote } from '~/components/Search/FeedSearchSummary';
+import { setImageSearchAsTyped } from '~/components/Search/semanticImageSearchClient';
 import { NextLink } from '~/components/NextLink/NextLink';
 import { useInstantSearch } from 'react-instantsearch';
 import {
@@ -32,7 +34,7 @@ import { InViewLoader } from '~/components/InView/InViewLoader';
 import { ImagesCardMemoized } from '~/components/Image/Infinite/ImagesCard';
 import { adjustImagesCardHeight } from '~/components/Image/Infinite/images-card-footer';
 import { useSearchEventDecorations } from '~/components/Decorations/useSearchEventDecorations';
-import { useInfiniteHitsTransformed } from '~/components/Search/search.utils2';
+import { useInfiniteHitsTransformed, useSearchFeedHits } from '~/components/Search/search.utils2';
 import { useSimilarImage } from '~/components/Search/useSimilarImage';
 import { useScrollToTopOnChange } from '~/hooks/useScrollToTopOnChange';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
@@ -84,11 +86,12 @@ function RenderFilters() {
 }
 
 function ImagesHitList() {
-  const { status, indexUiState, results } = useInstantSearch();
+  const { status, indexUiState, results, refresh } = useInstantSearch();
   const correctedQuery = (results?.userData as { correctedQuery?: string }[] | undefined)?.[0]
     ?.correctedQuery;
 
   const { hits, showMore, isLastPage } = useInfiniteHitsTransformed<'images'>();
+  useSearchFeedHits(IMAGES_SEARCH_INDEX, 'Image', hits);
 
   const { loadingPreferences, items, hiddenCount } = useApplyHiddenPreferences({
     type: 'images',
@@ -217,11 +220,15 @@ function ImagesHitList() {
           </Button>
         </Group>
       )}
-      {correctedQuery && (
-        <Text size="sm">
-          Showing results for <strong>{correctedQuery}</strong>
-        </Text>
-      )}
+      <CorrectedQueryNote
+        query={indexUiState.query ?? ''}
+        correctedQuery={correctedQuery}
+        onSearchAsTyped={() => {
+          setImageSearchAsTyped(indexUiState.query);
+          // The same request again: refresh past InstantSearch's cache.
+          refresh();
+        }}
+      />
       {hiddenCount > 0 && (
         <Text c="dimmed">{hiddenCount} images have been hidden due to your settings.</Text>
       )}

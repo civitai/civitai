@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { NsfwLevel } from '~/server/common/enums';
 import { hasBlockMarkerSql } from '~/server/common/image-visibility';
 import {
   CrucibleIngestionStatus,
@@ -13,12 +14,12 @@ import {
  */
 export const crucibleScannedSql = Prisma.sql`c.ingestion = ${CrucibleIngestionStatus.Scanned}::"CrucibleIngestionStatus"
   AND i.ingestion = ${ImageIngestionStatus.Scanned}::"ImageIngestionStatus"
-  AND i."nsfwLevel" != 0 AND i."needsReview" IS NULL AND NOT i."tosViolation"`;
+  AND i."nsfwLevel" NOT IN (0, ${NsfwLevel.Blocked}) AND i."needsReview" IS NULL AND NOT i."tosViolation"`;
 
 /** The cover half of crucibleScannedSql, as a Prisma filter on the crucible's `image`. */
 export const crucibleCoverListedWhere = {
   ingestion: ImageIngestionStatus.Scanned,
-  nsfwLevel: { notIn: [0] },
+  nsfwLevel: { notIn: [0, NsfwLevel.Blocked] },
   needsReview: null,
   tosViolation: false,
 } satisfies Prisma.ImageWhereInput;
@@ -46,3 +47,7 @@ export const crucibleCoverScanSelect = {
   needsReview: true,
   tosViolation: true,
 } satisfies Prisma.ImageSelect;
+
+/** Every level value (1-63) sharing a bit with `level`: a bitmask test as a Prisma `in` filter. */
+export const levelsIntersecting = (level: number) =>
+  Array.from({ length: 63 }, (_, i) => i + 1).filter((mask) => (mask & level) !== 0);

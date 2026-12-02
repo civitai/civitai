@@ -53,6 +53,9 @@ export const PERMISSIONS = [
   // main app's `deleteUser`. That app checks this id by its literal (`ModeratorGrantId` in
   // `src/server/services/moderator-grants.ts`), so rename the two together.
   { id: 'user.deleteAccount', label: 'Delete an account on its owner’s behalf (erasure request)' },
+  // Checked again by the main app's `/api/mod/user/memorial-*` by this literal (`ModeratorGrantId`),
+  // so rename the two together.
+  { id: 'user.memorialize', label: 'Memorialize an account (propose, confirm, reverse)' },
   // Same kind of right, narrower blast radius: the account stays, its reactions go. Checked again by
   // the main app's `/api/mod/user/reactions` and `/remove-reactions` by this literal
   // (`ModeratorGrantId`), so rename the two together.
@@ -74,6 +77,12 @@ export const PERMISSIONS = [
   {
     id: 'user.membership.gift',
     label: 'Revoke or refund a membership gift whose payment did not clear',
+  },
+  // Money: a membership gift nobody pays for, or taking one back. The id is checked by literal in the
+  // main app's membership-gift-comp.service (`ModeratorGrantId`).
+  {
+    id: 'user.membership.gift.comp',
+    label: 'Comp a membership gift (no charge), or revoke a comp',
   },
   // Money: free days on, or a re-sync of, a member's Stripe subscription. The main app checks this
   // literal (`ModeratorGrantId`), so rename the two together.
@@ -98,6 +107,12 @@ export const PERMISSIONS = [
   // Ends a creator's Buzz earnings from the program. Checked by the main app's
   // `/api/mod/user/creator-program-ban` by this literal (`ModeratorGrantId`), so rename the two together.
   { id: 'user.creatorProgram.ban', label: 'Ban or unban an account from the Creator Program' },
+  // Checked by the main app's `/api/mod/user/participation-ban` and the contest-ban page by this literal
+  // (`ModeratorGrantId`), so rename the two together.
+  {
+    id: 'user.participation.ban',
+    label: 'Ban or unban an account from contests, challenges, crucibles, events and leaderboards',
+  },
   // The widest read in the app: everything an account generated on-site and in Comfy Cloud, published
   // or not, prompts included. Reaching User Lookup or the restriction queue is not consent to that.
   { id: 'user.generations.view', label: 'View a user’s generated media' },
@@ -115,8 +130,8 @@ export const PERMISSIONS = [
   // apart so a role can be given the Audit queues without the account-ending half of them.
   { id: 'audit.ban.execute', label: 'Ban an account from an audit queue' },
   // Also checked by the main app's `/api/mod/text-scan/csam-hold/resolve` by this literal (`ModeratorGrantId`
-  // in `src/server/services/moderator-grants.ts`); the /csam/text-holds and /evidence-holds page
-  // loads refuse without it too, so rename them together.
+  // in `src/server/services/moderator-grants.ts`); the /csam/text-holds page load
+  // refuses without it too, so rename them together.
   { id: 'csam.report.file', label: 'File a CSAM report' },
   // A removal that repeats the reason an approved appeal overturned is held until someone with this
   // confirms it on /images/re-removals; a holder's own such removals apply directly.
@@ -202,6 +217,10 @@ export const PERMISSIONS = [
     id: 'apps.buzz.refund.large',
     label: 'Refund more than 5,000 App Blocks Buzz in one call',
   },
+  // Money: refunds an allowlisted training run and submits it again on the owner's Buzz. Checked by
+  // this literal in the main app's `/api/mod/training/retrain-source` (`ModeratorGrantId`); rename
+  // them together.
+  { id: 'training.retrain', label: 'Refund and retrain an allowlisted training run' },
   // Model Flags → Needs review lists two kinds of lead, each ruled by its own right: a held text-scan
   // detection (flag or dismiss, recorded with a reason) and a file match (set minor or dismiss). The
   // page grant opens the tab; the tab lists, and its actions rule, only the kinds held here.
@@ -224,6 +243,9 @@ export const PERMISSIONS = [
   { id: 'cases.act', label: 'Import, send, pause and act on takedown cases' },
   { id: 'cases.pii', label: 'Read claimant and recipient details on takedown cases' },
   { id: 'cases.unpause', label: 'Resume paused takedown notice sends' },
+  // The scan minor review list decides which scanned images go to a moderator for minor review, so
+  // editing it is apart from the `/blocklists` page grant that opens every other list.
+  { id: 'blocklists.scanMinorReview', label: 'Edit the Scan Minor Review Tag list' },
 ] as const satisfies readonly { id: string; label: string }[];
 
 export type Permission = (typeof PERMISSIONS)[number];

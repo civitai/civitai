@@ -31,6 +31,8 @@ export function isSessionOrFullUserKey(ctx: BearerCredential & { apiKeyId?: numb
   return !presentedBearer || isFullScopeUserKey(ctx);
 }
 
+export type CredentialViews = ReturnType<typeof credentialViews>;
+
 /**
  * The views a request may read content with: a moderator's only for a moderator, and the owner's
  * only on a session or a full-access key. A scoped key or an app token gets neither. The image,
@@ -51,8 +53,27 @@ export function credentialViews(
 export function ownerOrModeratorViewer<T extends { isModerator?: boolean | null }>(
   ctx: BearerCredential & { apiKeyId?: number | null; user?: T | null }
 ): T | undefined {
-  if (!ctx.user) return undefined;
-  return ctx.user.isModerator || isSessionOrFullUserKey(ctx) ? ctx.user : undefined;
+  return ownerViewOrModerator(ctx.user, isSessionOrFullUserKey(ctx));
+}
+
+/**
+ * `ownerOrModeratorViewer` for a caller holding the user and an owner-view flag (a credential
+ * gate's `ownerView`, or `credentialViews(ctx).asOwner`) rather than the request.
+ */
+export function ownerViewOrModerator<T extends { isModerator?: boolean | null }>(
+  user: T | null | undefined,
+  ownerView: boolean
+): T | undefined {
+  return user && (ownerView || user.isModerator) ? user : undefined;
+}
+
+/**
+ * The owner id an ownership check reads, for a caller holding the user and the request's
+ * `credentialViews(ctx).asOwner` rather than the request itself: without the owner's view the
+ * user is no owner. Callers with the request use `ownerOrModeratorViewer(ctx)?.id`.
+ */
+export function ownerViewerId(userId: number | undefined, ownerView: boolean) {
+  return ownerView ? userId : undefined;
 }
 
 /**
@@ -78,4 +99,27 @@ export function withModeratorRightsFor<T extends { id: number; isModerator?: boo
 ): T | undefined {
   if (!user?.isModerator || isSessionOrFullUserKey(credential)) return user;
   return withholdsModerator(user, credential) ? { ...user, isModerator: false } : user;
+}
+
+/**
+ * The account the App Blocks AUTHOR capability is evaluated for: the request's user as the session
+ * resolved it, before `withModeratorRightsFor` withheld moderator rights.
+ *
+ * Read it ONLY for the author capability. It is no moderator check: `ctx.user.isModerator` is.
+ *
+ * A banned session reads as no one (`trpcViewer` moves it to `bannedUser`), except behind
+ * `isAuthedAllowRestricted`, which restores it to `ctx.user`: put no author gate on such a
+ * procedure without refusing banned accounts first.
+ *
+ * Its readers are a ledger (`no-unledgered-app-author-subject-read`): add one only for the author
+ * capability.
+ */
+export function appBlocksAuthorAccount<T extends { id: number }>(ctx: {
+  user?: T | null;
+  appBlocksAuthorSubject?: T | null;
+}): T | undefined {
+  const user = ctx.user;
+  if (!user) return undefined;
+  const subject = ctx.appBlocksAuthorSubject;
+  return subject && subject.id === user.id ? subject : user;
 }

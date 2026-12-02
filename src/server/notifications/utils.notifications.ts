@@ -12,6 +12,9 @@ import { appCollaboratorNotifications } from '~/server/notifications/app-collabo
 import { appFeedbackNotifications } from '~/server/notifications/app-feedback.notifications';
 import { appListingNotifications } from '~/server/notifications/app-listing.notifications';
 import { appModeratorMessageNotifications } from '~/server/notifications/app-moderator-message.notifications';
+import { appPlatformUpdateNotifications } from '~/server/notifications/app-platform-update.notifications';
+import { appPlatformUpdateSubmitNotifications } from '~/server/notifications/app-platform-update-submit.notifications';
+import { appReviewThreadNotifications } from '~/server/notifications/app-review-thread.notifications';
 import { auctionNotifications } from '~/server/notifications/auction.notifications';
 import type { BareNotification } from '~/server/notifications/base.notifications';
 import {
@@ -21,6 +24,7 @@ import {
 import { bountyNotifications } from '~/server/notifications/bounty.notifications';
 import { buzzNotifications } from '~/server/notifications/buzz.notifications';
 import { membershipGiftNotifications } from '~/server/notifications/membership-gift.notifications';
+import { modelVersionGiftNotifications } from '~/server/notifications/model-version-gift.notifications';
 import { challengeNotifications } from '~/server/notifications/challenge.notifications';
 import { collectionNotifications } from '~/server/notifications/collection.notifications';
 import { commentNotifications } from '~/server/notifications/comment.notifications';
@@ -78,6 +82,9 @@ export const notificationProcessors = {
   ...appCollaboratorNotifications,
   ...appFeedbackNotifications,
   ...appModeratorMessageNotifications,
+  ...appPlatformUpdateNotifications,
+  ...appPlatformUpdateSubmitNotifications,
+  ...appReviewThreadNotifications,
   ...articleRatingReviewNotifications,
   ...ratingReviewNotifications,
   ...reportNotifications,
@@ -104,6 +111,7 @@ export const notificationProcessors = {
   ...strikeNotifications,
   ...referralNotifications,
   ...membershipGiftNotifications,
+  ...modelVersionGiftNotifications,
   ...textScanNotifications,
   ...creatorMilestoneNotifications,
 };

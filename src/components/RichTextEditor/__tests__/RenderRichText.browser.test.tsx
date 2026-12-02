@@ -12,7 +12,11 @@ import { tiptapExtensions } from '~/shared/tiptap/extensions';
 // which this scaffold provides.
 vi.mock('~/components/RenderHtml/RenderHtml', async (importOriginal) => ({
   ...(await importOriginal<typeof RenderHtmlModule>()),
-  RenderHtml: ({ html }: { html: string }) => <div data-testid="fallback">{html}</div>,
+  RenderHtml: ({ html, className }: { html: string; className?: string }) => (
+    <div data-testid="fallback" className={className}>
+      {html}
+    </div>
+  ),
 }));
 
 const { RenderRichText, renderExtensions } = await import(
@@ -78,6 +82,18 @@ describe('RenderRichText', () => {
     );
 
     await expect.element(page.getByTestId('fallback')).toHaveTextContent('the original body');
+  });
+
+  test("the fallback keeps the caller's className, so an article keeps its typography", async () => {
+    renderWithProviders(
+      <RenderRichText
+        content={unknownNode}
+        fallbackHtml="<p>the original body</p>"
+        className="articleBody"
+      />
+    );
+
+    await expect.element(page.getByTestId('fallback')).toHaveClass('articleBody');
   });
 
   test('renders nothing rather than throwing when there is no fallback', async () => {
@@ -337,5 +353,35 @@ describe('RenderRichText spoilers', () => {
     await page.getByRole('button', { name: 'Spoiler, click to reveal' }).click();
 
     await expect.element(page.getByRole('img', { name: 'the ending' })).toBeInTheDocument();
+  });
+});
+
+describe('RenderRichText body media', () => {
+  const videoBody = {
+    type: 'doc',
+    content: [
+      { type: 'media', attrs: { url: '00000001-0000-4000-8000-000000000000', type: 'video' } },
+    ],
+  };
+  const bodyVideo = async () => {
+    await vi.waitFor(() => expect(document.querySelector('video')).toBeTruthy());
+    return document.querySelector('video')!;
+  };
+
+  test('a video in an article body loops once played', async () => {
+    renderWithProviders(<RenderRichText content={videoBody} loopVideos />);
+    expect((await bodyVideo()).loop).toBe(true);
+  });
+
+  test('a guarded article body video loops too', async () => {
+    renderWithProviders(
+      <RenderRichText content={videoBody} imageGuard={{ images: [], nsfwLevel: 1 }} loopVideos />
+    );
+    expect((await bodyVideo()).loop).toBe(true);
+  });
+
+  test('a video in any other body, such as a comment, does not loop', async () => {
+    renderWithProviders(<RenderRichText content={videoBody} />);
+    expect((await bodyVideo()).loop).toBe(false);
   });
 });

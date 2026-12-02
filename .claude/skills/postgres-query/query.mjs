@@ -17,7 +17,8 @@
  *   --notifications notifications-db replica
  *
  * Options:
- *   --explain       Run EXPLAIN ANALYZE on the query
+ *   --explain       Show the query plan (EXPLAIN); the query is not run
+ *   --explain-analyze  Run the query and show the plan with timings (EXPLAIN ANALYZE)
  *   --writable      Use the primary database (DATABASE_URL) instead of replica
  *   --timeout <s>   Query timeout in seconds (default: 30)
  *   --file, -f      Read query from a file
@@ -42,8 +43,8 @@ const envSource = {};
 // Simple .env parser (avoid external dependencies)
 function loadEnv() {
   const envFiles = [
-    resolve(skillDir, '.env'),      // Skill-specific (priority)
-    resolve(projectRoot, '.env'),   // Project root (fallback)
+    resolve(skillDir, '.env'), // Skill-specific (priority)
+    resolve(projectRoot, '.env'), // Project root (fallback)
   ];
 
   let loaded = false;
@@ -123,7 +124,7 @@ const DEFAULT_TARGET = 'prod';
 // Parse arguments
 const args = process.argv.slice(2);
 let query = '';
-let explain = false;
+let explain = null;
 let writable = false;
 let jsonOutput = false;
 let quiet = false;
@@ -136,7 +137,9 @@ for (let i = 0; i < args.length; i++) {
   if (targetName) {
     if (!requestedTargets.includes(targetName)) requestedTargets.push(targetName);
   } else if (arg === '--explain') {
-    explain = true;
+    explain = 'EXPLAIN';
+  } else if (arg === '--explain-analyze') {
+    explain = 'EXPLAIN ANALYZE';
   } else if (arg === '--writable') {
     writable = true;
   } else if (arg === '--json') {
@@ -161,8 +164,14 @@ for (let i = 0; i < args.length; i++) {
     // A swallowed typo falls through to the default target, which is production. SQL opening with
     // a `--` comment is still SQL, hence the two exceptions above.
     console.error(`Error: unknown option "${arg}".`);
-    console.error(`Targets: ${Object.values(TARGETS).map((t) => t.flag).join(', ')}`);
-    console.error('Options: --explain --writable --timeout <s> --file <path> --json --quiet');
+    console.error(
+      `Targets: ${Object.values(TARGETS)
+        .map((t) => t.flag)
+        .join(', ')}`
+    );
+    console.error(
+      'Options: --explain --explain-analyze --writable --timeout <s> --file <path> --json --quiet'
+    );
     process.exit(1);
   } else {
     query = arg;
@@ -179,7 +188,8 @@ Targets (pick one, defaults to --prod):
   --notifications notifications-db replica (read-only, needs tunnel)
 
 Options:
-  --explain       Run EXPLAIN ANALYZE on the query
+  --explain       Show the query plan (EXPLAIN); the query is not run
+  --explain-analyze  Run the query, show the plan with timings (EXPLAIN ANALYZE)
   --writable      Use primary database (requires explicit permission)
   --timeout <s>   Query timeout in seconds (default: ${DEFAULT_TIMEOUT_SECONDS})
   --file, -f      Read query from a file
@@ -205,7 +215,9 @@ const targetName = requestedTargets[0] ?? DEFAULT_TARGET;
 const target = TARGETS[targetName];
 const targetWasExplicit = requestedTargets.length === 1;
 
-const candidateVars = [...new Set([target.envVar(writable), target.fallbackEnvVar].filter(Boolean))];
+const candidateVars = [
+  ...new Set([target.envVar(writable), target.fallbackEnvVar].filter(Boolean)),
+];
 const connectionVar = candidateVars.find((name) => process.env[name]);
 const connectionString = connectionVar && process.env[connectionVar];
 
@@ -225,7 +237,9 @@ if (targetName !== 'dev' && connectionSource && connectionSource !== skillEnvPat
     `Error: ${connectionVar} for ${target.flag} was read from ${connectionSource}, the app's own .env, ` +
       `which does not point at ${target.label}.`
   );
-  console.error(`Put ${connectionVar} in ${skillEnvPath} (see SKILL.md), or set it in the environment.`);
+  console.error(
+    `Put ${connectionVar} in ${skillEnvPath} (see SKILL.md), or set it in the environment.`
+  );
   process.exit(1);
 }
 
@@ -261,8 +275,8 @@ const access =
   writable && !target.readOnly
     ? 'writable'
     : onFallback
-      ? 'read-only, but pointed at the primary'
-      : 'read-only';
+    ? 'read-only, but pointed at the primary'
+    : 'read-only';
 console.error(
   `Target: ${target.label} (${access}) -> ${describeConnection()} ` +
     `[${connectionVar}, timeout ${timeoutSeconds}s]`
@@ -299,7 +313,8 @@ if (!writable || target.readOnly) {
     const upperQuery = statement.trim();
     if (!upperQuery) continue;
     for (const op of writeOps) {
-      const nested = upperQuery.startsWith('WITH') && new RegExp(`\\(\\s*${op}\\b`).test(upperQuery);
+      const nested =
+        upperQuery.startsWith('WITH') && new RegExp(`\\(\\s*${op}\\b`).test(upperQuery);
       if (upperQuery.startsWith(op) || nested) {
         const ctx = target.readOnly
           ? `${target.flag} is read-only.`
@@ -333,8 +348,13 @@ async function main() {
     // the option and sends the simple protocol, where `COMMIT; INSERT ...` ends the read-only
     // transaction and the INSERT lands. Refuse rather than run unprotected.
     const readOnlyRun = !writable || target.readOnly;
-    if (readOnlyRun && !new pg.Query({ text: 'SELECT 1', queryMode: 'extended' }).requiresPreparation()) {
-      console.error('Error: the installed pg package cannot send a single extended-protocol statement, so a read cannot be kept read-only. Upgrade pg.');
+    if (
+      readOnlyRun &&
+      !new pg.Query({ text: 'SELECT 1', queryMode: 'extended' }).requiresPreparation()
+    ) {
+      console.error(
+        'Error: the installed pg package cannot send a single extended-protocol statement, so a read cannot be kept read-only. Upgrade pg.'
+      );
       await client.end();
       process.exit(1);
     }
@@ -342,10 +362,15 @@ async function main() {
       await client.query('BEGIN READ ONLY');
       const { rows } = await client.query("SELECT current_setting('transaction_read_only') AS ro");
       if (rows[0]?.ro !== 'on') {
-        console.error(`Error: could not open a read-only transaction (transaction_read_only=${rows[0]?.ro}).`);
+        console.error(
+          `Error: could not open a read-only transaction (transaction_read_only=${rows[0]?.ro}).`
+        );
         await client.end();
         process.exit(1);
       }
+      // Not redundant with the statement_timeout connection option: a transaction pooler may drop
+      // startup parameters. SET LOCAL travels with the transaction.
+      await client.query(`SET LOCAL statement_timeout = ${timeoutSeconds * 1000}`);
     }
 
     // The read-only prod target is a hot standby. A server that is not in recovery is a primary or a
@@ -366,7 +391,7 @@ async function main() {
       }
     }
 
-    const finalQuery = explain ? `EXPLAIN ANALYZE ${query}` : query;
+    const finalQuery = explain ? `${explain} ${query}` : query;
     const start = Date.now();
     const queryResult = await client.query(
       readOnlyRun ? { text: finalQuery, queryMode: 'extended' } : finalQuery
@@ -401,9 +426,7 @@ async function main() {
       );
     } else if (explain) {
       console.log(
-        results
-          .flatMap((r) => (r.rows ?? []).map((row) => row['QUERY PLAN']))
-          .join('\n')
+        results.flatMap((r) => (r.rows ?? []).map((row) => row['QUERY PLAN'])).join('\n')
       );
       if (!quiet) {
         console.error(`\nQuery time: ${elapsed}ms`);
@@ -413,7 +436,11 @@ async function main() {
         // Only label the statements when there is more than one — a single-statement run should look
         // exactly as it always has.
         if (!quiet && results.length > 1) {
-          console.log(`\n── statement ${i + 1}/${results.length}${result.command ? ` (${result.command})` : ''}`);
+          console.log(
+            `\n── statement ${i + 1}/${results.length}${
+              result.command ? ` (${result.command})` : ''
+            }`
+          );
         }
 
         if (!quiet && result.fields?.length) {
@@ -445,13 +472,27 @@ async function main() {
       }
     }
   } catch (err) {
-    if (err.message.includes('timeout') || err.message.includes('canceling statement')) {
-      console.error(`Error: Query timed out after ${timeoutSeconds} seconds`);
+    const raw = `${[err.severity, err.code].filter(Boolean).join(' ')} ${err.message}`.trim();
+    // 57014 is the server cancelling at statement_timeout; "Query read timeout" is node-postgres's own
+    // query_timeout. Both are the --timeout limit. Anything else (a pooler's FATAL 08P01 "query
+    // timeout", a dropped connection) is some other limit, and blaming --timeout would mislead.
+    const ownLimit =
+      (err.code === '57014' && err.message.includes('statement timeout')) ||
+      (!err.code && err.message === 'Query read timeout');
+    if (ownLimit) {
+      console.error(`Error: Query timed out after ${timeoutSeconds} seconds (${raw})`);
       console.error('Use --timeout <seconds> to increase the limit if needed.');
+    } else if (/timeout|canceling statement/i.test(err.message)) {
+      console.error(`Query error: ${raw}`);
+      console.error(
+        `This is not the --timeout limit (${timeoutSeconds}s): the server, a pooler or the connection ended it.`
+      );
     } else if (err.message.includes('multiple commands into a prepared statement')) {
-      console.error('Error: a read runs ONE statement (it stays inside a read-only transaction). Run each statement on its own.');
+      console.error(
+        'Error: a read runs ONE statement (it stays inside a read-only transaction). Run each statement on its own.'
+      );
     } else {
-      console.error('Query error:', err.message);
+      console.error(`Query error: ${raw}`);
     }
     process.exit(1);
   } finally {

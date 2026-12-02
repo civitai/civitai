@@ -1,7 +1,6 @@
 import { Badge, Button, Card, Center, Group, Loader, Text, Title } from '@mantine/core';
 import { Menu, Popover, Tooltip } from '~/components/MantineOverlays';
 import { useClipboard } from '@mantine/hooks';
-import { openConfirmModal } from '@mantine/modals';
 import { IconCopy, IconDotsVertical, IconPencil, IconShare3, IconTrash } from '@tabler/icons-react';
 import type { NextApiRequest } from 'next';
 import { useRouter } from 'next/router';
@@ -57,6 +56,9 @@ import { buildPassthroughQuery } from '~/utils/query-string-helpers';
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { setCookie } from '~/utils/cookies-helpers';
 import { trpc } from '~/utils/trpc';
+import { openConfirm } from '~/components/Dialog/Common/ConfirmDialog';
+import { HubFeedFilters } from '~/components/Filters/FeedFilters/HubFeedFilters';
+import { SubNav2 } from '~/components/AppLayout/SubNav';
 
 export const getServerSideProps = createServerSideProps({
   useSession: true,
@@ -331,9 +333,9 @@ export default Page(
                           aria-label="Share hub"
                           loading={shareMutation.isPending}
                           onClick={() =>
-                            openConfirmModal({
+                            openConfirm({
                               title: 'Share this hub?',
-                              children: (
+                              message: (
                                 <Text size="sm">
                                   This hub is private. Sharing it makes it viewable by anyone you
                                   give the link to. You can turn sharing back off at any time, and
@@ -407,9 +409,9 @@ export default Page(
                               color="red"
                               leftSection={<IconTrash size={16} />}
                               onClick={() =>
-                                openConfirmModal({
+                                openConfirm({
                                   title: `Delete "${hub.name}"?`,
-                                  children: (
+                                  message: (
                                     <Text size="sm">
                                       Its sources go with it and this cannot be undone. The images
                                       stay where they are.
@@ -510,5 +512,19 @@ export default Page(
       </>
     );
   },
-  { InnerLayout: HubsLayout, pageNav: <HubPageNav /> }
+  {
+    InnerLayout: HubsLayout,
+    pageNav: <HubPageNav />,
+    // Desktop only: below `sm` these are full width (`FeedFilters.module.scss`) and would sit under
+    // the site tabs as a band belonging to nothing, so the hub row carries them there instead.
+    subNav: (
+      <SubNav2
+        filters={
+          <div className="ml-auto @max-sm:hidden">
+            <HubFeedFilters />
+          </div>
+        }
+      />
+    ),
+  }
 );

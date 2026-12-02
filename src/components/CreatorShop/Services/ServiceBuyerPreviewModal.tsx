@@ -3,6 +3,7 @@ import type { ComponentProps } from 'react';
 import { ServiceOfferingCard } from '~/components/CreatorShop/Services/ServiceOfferingCard';
 import {
   ServiceBuyerDisclosure,
+  ServiceOfferingLicense,
   ServiceOfferingTerms,
 } from '~/components/CreatorShop/Services/deals/ServiceRequestModal';
 import { useDialogContext } from '~/components/Dialog/DialogProvider';
@@ -21,8 +22,14 @@ export default function ServiceBuyerPreviewModal(
         <div className="mx-auto w-full max-w-[320px]">
           <ServiceOfferingCard {...card} preview />
         </div>
-        <ServiceOfferingTerms offering={card.offering} sellerUsername={card.sellerUsername} />
+        <ServiceOfferingTerms
+          offering={card.offering}
+          sellerUsername={card.sellerUsername}
+          seller={card.seller}
+          sellerId={card.sellerId}
+        />
         <ServiceBuyerDisclosure offering={card.offering} />
+        <ServiceOfferingLicense offering={card.offering} />
       </Stack>
     </Modal>
   );

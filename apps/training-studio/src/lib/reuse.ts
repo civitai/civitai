@@ -20,7 +20,8 @@ export interface ReuseItem {
 }
 
 /** Dev-preview stand-ins are plain fetchable URLs; anything blob-backed needs the authenticated
- *  fetch through the seam (`backend().datasetBlob`). */
+ *  fetch through the seam (`backend().datasetBlob`). A stand-in never shows a rating badge: the
+ *  rating only exists as the orchestrator's `X-NSFW-Level` on a blob fetch. */
 export function directDatasetUrl(air: string): string | null {
   const isAbsolute = air.startsWith('http://') || air.startsWith('https://');
   return isAbsolute && !air.includes('/v2/consumer/blobs/') && !air.includes('civitai')
@@ -28,12 +29,16 @@ export function directDatasetUrl(air: string): string | null {
     : null;
 }
 
-/** A blob-backed item's bytes as a local object URL for its preview; '' when they can't be read. */
-export function blobPreviewUrl(air: string, workflowId: string): Promise<string> {
+/** A blob-backed item's bytes as a local object URL for its preview ('' when they can't be read),
+ *  with the blob's scan rating when the orchestrator sent one. */
+export function blobPreview(
+  air: string,
+  workflowId: string
+): Promise<{ url: string; nsfwLevel?: string }> {
   return backend()
     .datasetBlob(air, workflowId)
-    .then((blob) => URL.createObjectURL(blob))
-    .catch(() => '');
+    .then(({ blob, nsfwLevel }) => ({ url: URL.createObjectURL(blob), nsfwLevel }))
+    .catch(() => ({ url: '' }));
 }
 
 export function toReuseItems(

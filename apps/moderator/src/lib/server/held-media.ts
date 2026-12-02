@@ -1,11 +1,14 @@
 import { sql } from '@civitai/db/kysely';
 import { heldImageSql, SERVED_ACTIVITY } from '@civitai/shared/held-media';
+import { canAccess, type RoleUser } from './access';
 import { dbRead } from './db';
 import { insertModActivity, recordModActivity } from './mod-activity';
 import { logToAxiom } from './axiom';
 
 /** The page whose grant opens held media. */
 export const HELD_MEDIA_PAGE = '/images/csam';
+
+export const holdsCsamReview = (user: RoleUser) => canAccess(user, HELD_MEDIA_PAGE);
 
 export type HeldMedia = { url: string; type: string; mimeType: string | null };
 
@@ -22,7 +25,7 @@ export async function getHeldMedia(imageId: number): Promise<HeldMedia | null> {
 }
 
 /** The grid's summary row, once per page view; the images themselves are audited as they are
- *  served. ModActivity has no details column, so `entityId` carries the count. */
+ *  served. `entityId` carries the count, as these rows have since before ModActivity had `details`. */
 export function recordHeldGridView(moderatorId: number, count: number) {
   void recordModActivity({
     userId: moderatorId,

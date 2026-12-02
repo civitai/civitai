@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as BlocklistService from '~/server/services/blocklist.service';
 import type * as FliptClient from '~/server/flipt/client';
@@ -71,14 +72,17 @@ afterEach(() => {
 
 describe('the live-author short-circuit', () => {
   it('makes no database read for an empty author set once it is cached', async () => {
-    await getFollowedAnnouncements({ userId: VIEWER });
+    await getFollowedAnnouncements({ servableLevels: allBrowsingLevelsFlag, userId: VIEWER });
     // Positive control: the first call DID read the set (one read), so a zero below is the
     // cache working, not a spy that sees nothing.
     expect(liveAuthorReads()).toHaveLength(1);
     expect(dbCallCount()).toBe(1);
 
     vi.clearAllMocks();
-    const page = await getFollowedAnnouncements({ userId: VIEWER });
+    const page = await getFollowedAnnouncements({
+      servableLevels: allBrowsingLevelsFlag,
+      userId: VIEWER,
+    });
 
     expect(page).toEqual({ items: [], nextCursor: undefined });
     expect(dbCallCount()).toBe(0);
@@ -88,7 +92,7 @@ describe('the live-author short-circuit', () => {
     liveAuthorRows = [{ userId: AUTHOR }, { userId: OTHER_AUTHOR }];
     follows = [];
 
-    await getFollowedAnnouncements({ userId: VIEWER });
+    await getFollowedAnnouncements({ servableLevels: allBrowsingLevelsFlag, userId: VIEWER });
 
     const followRead = dbMock.dbRead.userEngagement.findMany.mock.calls[0][0] as {
       where: { userId: number; type: string; targetUserId: { in: number[] } };
@@ -105,7 +109,7 @@ describe('the live-author short-circuit', () => {
     liveAuthorRows = [{ userId: AUTHOR }, { userId: OTHER_AUTHOR }];
     follows = [{ targetUserId: OTHER_AUTHOR }];
 
-    await getFollowedAnnouncements({ userId: VIEWER });
+    await getFollowedAnnouncements({ servableLevels: allBrowsingLevelsFlag, userId: VIEWER });
 
     expect(feedQueries()).toHaveLength(1);
     const where = feedQueries()[0] as Where & { user: Record<string, unknown> };
@@ -119,7 +123,7 @@ describe('the live-author short-circuit', () => {
   it('runs the feed unnarrowed, with no author read, when the switch is off', async () => {
     switchState.on = false;
 
-    await getFollowedAnnouncements({ userId: VIEWER });
+    await getFollowedAnnouncements({ servableLevels: allBrowsingLevelsFlag, userId: VIEWER });
 
     expect(liveAuthorReads()).toHaveLength(0);
     expect(dbMock.dbRead.userEngagement.findMany).not.toHaveBeenCalled();
@@ -133,7 +137,7 @@ describe('the live-author short-circuit', () => {
       return [];
     }) as never);
 
-    await getFollowedAnnouncements({ userId: VIEWER });
+    await getFollowedAnnouncements({ servableLevels: allBrowsingLevelsFlag, userId: VIEWER });
 
     expect(feedQueries()).toHaveLength(1);
     expect(feedQueries()[0].userId).toEqual({ not: null });
@@ -146,7 +150,7 @@ describe('the live-author short-circuit', () => {
     follows = [{ targetUserId: AUTHOR }];
 
     // Cached empty: nobody is live.
-    await getFollowedAnnouncements({ userId: VIEWER });
+    await getFollowedAnnouncements({ servableLevels: allBrowsingLevelsFlag, userId: VIEWER });
     expect(liveAuthorReads()).toHaveLength(1);
 
     // The author posts. Inside the TTL the cached set still answers, so the follower gets the
@@ -154,12 +158,12 @@ describe('the live-author short-circuit', () => {
     liveAuthorRows = [{ userId: AUTHOR }];
     vi.clearAllMocks();
     vi.setSystemTime(start + 29_000);
-    await getFollowedAnnouncements({ userId: VIEWER });
+    await getFollowedAnnouncements({ servableLevels: allBrowsingLevelsFlag, userId: VIEWER });
     expect(dbCallCount()).toBe(0);
 
     // Past the TTL the set is re-read, and the author's followers get the feed query.
     vi.setSystemTime(start + 31_000);
-    await getFollowedAnnouncements({ userId: VIEWER });
+    await getFollowedAnnouncements({ servableLevels: allBrowsingLevelsFlag, userId: VIEWER });
     expect(liveAuthorReads()).toHaveLength(1);
     expect(dbMock.dbRead.userEngagement.findMany).toHaveBeenCalledTimes(1);
     expect(feedQueries()).toHaveLength(1);
@@ -196,7 +200,7 @@ describe('the live-author set window', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(START);
 
-    await getFollowedAnnouncements({ userId: VIEWER });
+    await getFollowedAnnouncements({ servableLevels: allBrowsingLevelsFlag, userId: VIEWER });
 
     // Pinned literally: the start lookahead must outlast a set that lives one TTL past a slow
     // read (so 1x is too short), and the end lookback covers the feed's earlier clock reading.
@@ -222,7 +226,7 @@ describe('the live-author set window', () => {
     });
     follows = [{ targetUserId: AUTHOR }];
 
-    await getFollowedAnnouncements({ userId: VIEWER });
+    await getFollowedAnnouncements({ servableLevels: allBrowsingLevelsFlag, userId: VIEWER });
 
     expect(dbMock.dbRead.userEngagement.findMany).toHaveBeenCalledTimes(1);
     expect(feedQueries()).toHaveLength(1);

@@ -38,7 +38,6 @@
   overflow: hidden;
 
   @container (max-width: theme('screens.md')) {
-    display: none; // TODO.search: Remove this once we figure out a way to prevent hiding the whole bar when selecting a target
     height: 100%;
 
     &,

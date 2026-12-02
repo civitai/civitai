@@ -15,18 +15,27 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/civitai/civitai/apps/feed-go/internal/apipolicy"
+	"github.com/civitai/civitai/apps/feed-go/internal/devalue"
 	"github.com/civitai/civitai/apps/feed-go/internal/superjson"
 )
 
 // ErrBatched is returned for a batched request.
 var ErrBatched = errors.New("batched tRPC requests are not served here")
 
+// ErrNoInput is returned for a request with no (or an empty) `input` parameter.
+var ErrNoInput = errors.New("no tRPC input")
+
 // ParseInput returns the decoded `json` part of a superjson-encoded `input` query parameter, with the
-// meta annotations this procedure's inputs can carry applied: a `bigint` becomes its decimal string,
-// a `Date` stays its ISO string, an `undefined` is removed. A devalue-encoded (string) input is refused —
+// one meta annotation this service models applied: an `undefined` is removed. A devalue-encoded (string)
+// input is refused —
 // the web client writes superjson inputs (clientTransformer in src/shared/utils/trpc-union-transformer.ts).
+//
+// An absent or empty `input` is refused (ErrNoInput): tRPC reads it as an undefined input
+// (`if (queryInput)` in jsonContentTypeHandler), and every procedure this service serves has a
+// top-level z.object input schema, which rejects undefined with a 400.
 func ParseInput(r *http.Request) (map[string]any, error) {
 	q := r.URL.Query()
 	if q.Get("batch") != "" {
@@ -34,49 +43,131 @@ func ParseInput(r *http.Request) (map[string]any, error) {
 	}
 	raw := q.Get("input")
 	if raw == "" {
-		return map[string]any{}, nil
+		return nil, ErrNoInput
 	}
 	return DecodeEnvelope([]byte(raw))
 }
 
 // DecodeEnvelope decodes a superjson `{json, meta}` input envelope into a plain map.
+//
+// It accepts only what the app's input transformer (unionDeserialize in
+// src/shared/utils/trpc-union-transformer.ts) reads as a superjson envelope whose value a top-level
+// z.object accepts, and refuses everything else, so the request goes to the app, which answers it:
+//
+//   - the input must be a JSON object with an own `json` key, matched case-sensitively (`'json' in
+//     object`). Any other object (`{"limit":2}`, `{"JSON":{…}}`, `{}`) is handed to devalue.parse,
+//     which throws "Invalid input"; `null` makes superjson.deserialize throw; a string or a number is
+//     devalue's. Extra keys next to `json` are ignored, as superjson ignores them.
+//   - `json` must be an object: superjson hands `null`, an array or a scalar to the input schema
+//     as it is, and a z.object rejects it.
+//   - `meta` and its `values` are matched case-sensitively too (superjson reads `meta?.values`); a
+//     `meta` or `values` that is null or absent carries no annotation.
+//   - the only annotation applied is a top-level `undefined`. A `bigint` or `Date` is refused: the app
+//     converts the value before its schema reads it (a BigInt or a Date, or a throw: 400), which a
+//     string here cannot stand for, and the parsers mean to fall back on one (feed `cursor`, modelfeed
+//     `model-cursor`). A path with a backslash is refused (superjson's parsePath throws on a stray
+//     escape), as is any `referentialEqualities` (not applied here; its paths are validated too).
+//
+// Refusing is always parity-safe (the app answers the request itself); accepting is the only way to
+// diverge, so a shape this does not model is refused rather than guessed at.
 func DecodeEnvelope(raw []byte) (map[string]any, error) {
-	var env struct {
-		JSON json.RawMessage `json:"json"`
-		Meta *struct {
-			Values map[string]json.RawMessage `json:"values"`
-		} `json:"meta"`
+	var env map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &env); err != nil || env == nil {
+		return nil, topLevelBranch(raw, fmt.Errorf("input is not a superjson envelope: %w", errNotObject(err)))
 	}
-	if err := json.Unmarshal(raw, &env); err != nil {
-		return nil, fmt.Errorf("input is not a superjson envelope: %w", err)
+	body, ok := env["json"]
+	if !ok {
+		// devalue.parse of an object's JSON throws 'Invalid input'.
+		return nil, envErr("no-json-key", true, errors.New("input is not a superjson envelope: no \"json\" key"))
 	}
-	out := map[string]any{}
-	if len(env.JSON) > 0 && string(env.JSON) != "null" {
-		dec := json.NewDecoder(bytes.NewReader(env.JSON))
-		dec.UseNumber()
-		if err := dec.Decode(&out); err != nil {
-			return nil, fmt.Errorf("input json is not an object: %w", err)
+	var out map[string]any
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	if err := dec.Decode(&out); err != nil || out == nil {
+		// Refused only when no meta can retype the root: an array-form `values` (a root annotation)
+		// turns a primitive into a Date, RegExp, URL, Set or Map, which a z.object accepts.
+		return nil, envErr("json-not-object", rootUnannotated(env["meta"]), fmt.Errorf("input json is not an object: %w", errNotObject(err)))
+	}
+	values, err := metaValues(env["meta"])
+	if err != nil {
+		return nil, envErr("meta", false, err)
+	}
+	// A `[name]` leaf at a path setDeep's validatePath refuses is refused by the app whatever the other
+	// annotations hold, so it is decided before the loop below, whose map order would otherwise let
+	// another annotation's refusal name the branch first.
+	for path, ann := range values {
+		var typ []any
+		// A path with a backslash is left to the loop: parsePath reads `\.` as a literal dot, so its
+		// segments are not the ones a split on "." gives.
+		if string(ann) == "null" || strings.Contains(path, `\`) || json.Unmarshal(ann, &typ) != nil ||
+			len(typ) == 0 || len(typ) > 2 || (len(typ) == 2 && typ[1] != nil) {
+			continue
+		}
+		for _, seg := range strings.Split(path, ".") {
+			if seg == "__proto__" || seg == "prototype" || seg == "constructor" {
+				return nil, envErr("annotation-proto", true, fmt.Errorf("superjson annotation path %q names %q", path, seg))
+			}
 		}
 	}
-	if env.Meta != nil {
-		for path, ann := range env.Meta.Values {
-			var typ []any
-			if json.Unmarshal(ann, &typ) != nil || len(typ) == 0 {
-				continue
-			}
-			name, _ := typ[0].(string)
-			// Only top-level keys are meaningful for this procedure's flat input.
-			switch name {
-			case "undefined":
-				delete(out, path)
-			case "bigint", "Date":
-				// Already a string in `json`; parsed by the consumer.
-			default:
-				return nil, fmt.Errorf("unsupported superjson annotation %q at %q", name, path)
-			}
+	for path, ann := range values {
+		if string(ann) == "null" {
+			continue // superjson's traverse returns on a falsy subtree
+		}
+		// A `[name]` leaf (superjson's traverse reads `[nodeValue, children]`). Any other shape is
+		// refused rather than skipped: a string overflows the app's stack (400), while an empty array
+		// (read as `undefined`), an annotation with children or a bare object is applied by the app in
+		// ways not modelled here.
+		var typ []any
+		if json.Unmarshal(ann, &typ) != nil || len(typ) == 0 || len(typ) > 2 || (len(typ) == 2 && typ[1] != nil) {
+			return nil, envErr("annotation", false, fmt.Errorf("unsupported superjson annotation %s at %q", ann, path))
+		}
+		if strings.Contains(path, `\`) {
+			return nil, envErr("annotation-path", false, fmt.Errorf("superjson annotation path %q has an escape", path))
+		}
+		// A path naming __proto__ / prototype / constructor was refused before this loop.
+		name, _ := typ[0].(string)
+		// Only top-level keys are meaningful for this procedure's flat input.
+		switch name {
+		case "undefined":
+			delete(out, path)
+		default:
+			return nil, envErr("annotation-type", false, fmt.Errorf("unsupported superjson annotation %q at %q", name, path))
 		}
 	}
 	return out, nil
+}
+
+// metaValues is a superjson meta's `values` (read case-sensitively, as `meta?.values` is), nil when
+// `meta` or `values` is absent or null. A `meta` that is not an object, a `values` that is not one, or
+// a non-null `referentialEqualities` is refused (not modelled here).
+func metaValues(meta json.RawMessage) (map[string]json.RawMessage, error) {
+	if len(meta) == 0 || string(meta) == "null" {
+		return nil, nil
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(meta, &m); err != nil {
+		return nil, fmt.Errorf("superjson meta is not an object: %w", err)
+	}
+	if re, ok := m["referentialEqualities"]; ok && string(re) != "null" {
+		return nil, errors.New("superjson referentialEqualities are not applied here")
+	}
+	raw, ok := m["values"]
+	if !ok || string(raw) == "null" {
+		return nil, nil
+	}
+	var values map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &values); err != nil {
+		return nil, fmt.Errorf("superjson meta values is not an object: %w", err)
+	}
+	return values, nil
+}
+
+// errNotObject is err, or a "null" error for a JSON null that decoded without one.
+func errNotObject(err error) error {
+	if err != nil {
+		return err
+	}
+	return errors.New("null")
 }
 
 // Error is a tRPC error response.
@@ -98,11 +189,13 @@ var jsonRPCCode = map[string]int{
 	"NOT_FOUND":             -32004,
 	"METHOD_NOT_SUPPORTED":  -32005,
 	"TOO_MANY_REQUESTS":     -32029,
+	"SERVICE_UNAVAILABLE":   -32603,
 }
 
-// WriteError writes a tRPC error envelope (superjson-wrapped, as the app's error formatter output is).
-func WriteError(w http.ResponseWriter, path string, e *Error) {
-	body := superjson.Object{
+// errorShape is getErrorShape's default shape (@trpc/server) for e on path, in a production build:
+// `{message, code, data: {code, httpStatus, path}}`, no `data.stack` (isDev is off).
+func errorShape(path string, e *Error) superjson.Object {
+	return superjson.Object{
 		{Key: "message", Val: e.Message},
 		{Key: "code", Val: jsonRPCCode[e.Code]},
 		{Key: "data", Val: superjson.Object{
@@ -111,6 +204,54 @@ func WriteError(w http.ResponseWriter, path string, e *Error) {
 			{Key: "path", Val: path},
 		}},
 	}
+}
+
+// WriteAppError writes e as the main app's tRPC route answers one unbatched query whose procedure
+// threw it, in a production build:
+//
+//   - the status is e.HTTPStatus (getHTTPStatusCode of the one call);
+//   - the body is `{"error":<shape>}`, the shape errorShape's, through the app's errorFormatter
+//     (src/server/trpc/error-formatter.ts) unchanged — so only for an error it does not rewrite: a 4xx,
+//     or a 503 (getClientSafeError keeps a 503's message; every other 5xx gets a generic one with an
+//     errorRef), carrying no cause flag and no rate-limit meta;
+//   - the shape is serialized by the response transformer (responseWriteSerialize): devalue when
+//     asDevalue (DevalueWrite: an error is never edge-cacheable, so never pinned to superjson), as a
+//     JSON string, superjson's `{"json":…}` otherwise, and superjson when devalue refuses the value
+//     (writeSerializeWithFallback);
+//   - Content-Type application/json and Vary (resolveResponse), and Cache-Control the API policy's
+//     private default (applyApiRequestPolicy: responseMeta sets no Cache-Control on an error, and on a
+//     devalue answer sets that same value).
+//
+// The route's per-caller and per-pod headers are not written, as on WriteResult (DESIGN.md §7).
+func WriteAppError(w http.ResponseWriter, path string, e *Error, asDevalue bool) {
+	shape := errorShape(path, e)
+	var (
+		enc []byte
+		err error
+	)
+	if asDevalue {
+		enc, err = devalue.Payload(shape)
+	}
+	if !asDevalue || err != nil {
+		enc, err = superjson.Serialize(shape)
+	}
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", "application/json")
+	h.Set("Cache-Control", apipolicy.PrivateCacheControl())
+	h.Set("Vary", Vary)
+	w.WriteHeader(e.HTTPStatus)
+	_, _ = w.Write([]byte(`{"error":`))
+	_, _ = w.Write(enc)
+	_, _ = w.Write([]byte(`}`))
+}
+
+// WriteError writes a tRPC error envelope (superjson-wrapped, as the app's error formatter output is).
+func WriteError(w http.ResponseWriter, path string, e *Error) {
+	body := errorShape(path, e)
 	// A plain (owned) Serialize: an error body is tiny and rare, so it does not hold a pooled buffer.
 	enc, err := superjson.Serialize(body)
 	if err != nil {
@@ -138,7 +279,7 @@ var SignedOutTTL = CacheTTL{Browser: 60, Edge: 60, StaleWhileRevalidate: 30}
 // `public, max-age=<browser>, s-maxage=<edge>, stale-while-revalidate=<swr>` for a cacheable answer,
 // else the app's private default (PRIVATE_CACHE_CONTROL).
 func ResultCacheControl(ttl *CacheTTL) string {
-	if ttl != nil && ttl.Edge > 0 {
+	if EdgeCached(ttl) {
 		return "public, max-age=" + strconv.Itoa(ttl.Browser) + ", s-maxage=" + strconv.Itoa(ttl.Edge) +
 			", stale-while-revalidate=" + strconv.Itoa(ttl.StaleWhileRevalidate)
 	}

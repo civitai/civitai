@@ -1,7 +1,11 @@
 import { fail } from '@sveltejs/kit';
 import type { PageServerLoad, Actions } from './$types';
 import { TokenScope } from '@civitai/auth/token-scope';
+import { banDisabledMarkKey } from '@civitai/auth/ban-disabled-mark';
+import { isSelfOnlyClientId } from '@civitai/auth/self-only-client';
+import { getRedis } from '$lib/server/redis';
 import { db } from '$lib/server/db/db';
+import { textArrayEquals } from '$lib/server/db/text-array';
 import type { AccessMode } from '$lib/server/oauth/access';
 import { logOAuthEvent } from '$lib/server/oauth/audit-log';
 import { APP_BLOCK_OAUTH_CLIENT_ID_PREFIX } from '$lib/server/oauth/block-guard';
@@ -95,7 +99,7 @@ async function updateClient(
   redirectUris?: string[]
 ) {
   let query = db.updateTable('OauthClient').set(values).where('id', '=', id);
-  if (redirectUris) query = query.where('redirectUris', '=', redirectUris);
+  if (redirectUris) query = query.where(textArrayEquals('redirectUris', redirectUris));
   if (scope !== 'any') query = query.where('userId', '=', SYSTEM_USER_ID);
   if (scope === 'confidential-system') query = query.where('isConfidential', '=', true);
   const updated = await query.returning('id').executeTakeFirst();
@@ -111,6 +115,23 @@ export const actions: Actions = {
     if (!id) return fail(400, { action: 'setMode', error: 'Missing client id.' });
     if (!isAccessMode(accessMode)) {
       return fail(400, { action: 'setMode', id, error: 'Invalid access mode.' });
+    }
+    // A staff decision replaces a ban's: for a self-only client (the only kind a ban marks), drop
+    // the ban-disabled mark first, so the owner's next App Assistant enable or dev-tunnel mint
+    // cannot re-open what staff set. Not cleared means not saved. Other clients never touch Redis.
+    if (isSelfOnlyClientId(id)) {
+      const cacheDown = fail(503, {
+        action: 'setMode',
+        id,
+        error: 'Could not save right now (cache unavailable). Try again.',
+      });
+      const redis = getRedis();
+      if (!redis) return cacheDown;
+      try {
+        await redis.del(banDisabledMarkKey(id));
+      } catch {
+        return cacheDown;
+      }
     }
     const missing = await updateClient('setMode', id, { accessMode });
     if (missing) return missing;

@@ -8,6 +8,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/clock"
 	"github.com/civitai/civitai/apps/feed-go/internal/fallback"
 	"github.com/civitai/civitai/apps/feed-go/internal/jspack"
 )
@@ -56,7 +57,7 @@ func (s *Sources) OfficialModels(ctx context.Context) ([]OfficialModel, error) {
 	if err == nil {
 		cached, cachedAt, hasEntry = parseOfficialEntry(raw)
 	}
-	now := time.Now()
+	now := clock.Now()
 	if s.Packed.Now != nil {
 		now = s.Packed.Now()
 	}
@@ -82,7 +83,7 @@ func (s *Sources) OfficialModels(ctx context.Context) ([]OfficialModel, error) {
 		case !got:
 			return []OfficialModel{}, nil
 		}
-		defer s.releaseLocks(context.WithoutCancel(ctx), []string{lockKey})
+		defer s.releaseLocks(ctx, []string{lockKey}) // detached from the request by releaseLocks itself
 		list, err := s.officialFetch(ctx)
 		if err != nil {
 			return nil, err
@@ -200,6 +201,10 @@ func parseOfficialEntry(raw []byte) ([]OfficialModel, float64, bool) {
 	}
 	return list, at, true
 }
+
+// Float is toFloat for the other packages reading a fetchThroughCache entry (its `cachedAt`, its
+// numbers).
+func Float(v any) (float64, bool) { return toFloat(v) }
 
 // toFloat is a msgpack number as a float64 (`typeof cachedAt === 'number'`; NaN is one, and never
 // expires, as `x > NaN` is false in Node too).

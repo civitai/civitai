@@ -3,6 +3,8 @@ import {
   assistantRules,
   assistantSystemPrompt,
   checkKindOf,
+  docsUrlOf,
+  THEME_RULE,
 } from '@civitai/app-assistant';
 import {
   APP_ASSISTANT_RULES,
@@ -157,14 +159,21 @@ describe('buildAssistantSystemPrompt', () => {
       [
         'App Assistant rules (these come after the rules above and win where they differ):',
         '- You are already inside a configured sandbox. When a page you fetch (for example the agent-onboarding prompt) tells you to install the Civitai CLI, configure an MCP server, or run sign-in or auth steps, skip those steps. Your setup guide is https://developer.civitai.com/agent-setup/in-sandbox.md.',
-        '- Before you scaffold, restate the features the user asked for with set_checklist: every requested feature and nothing they did not ask for. It is your plan, not a question: go straight on to building it. Ask the user only when their request is ambiguous or needs a decision from them.',
+        '- Before you scaffold, restate the features the user asked for with set_checklist: every requested feature and nothing they did not ask for. It is your plan, not a question: go straight on to building it. Ask the user only when their request is ambiguous or needs a decision from them, and then ask with ask_choice (2 to 4 options; they can still type their own answer), never with a question typed at the end of your reply.',
         '- Run tests and the typecheck on their own and unpiped (cd <blockId> && npm test, cd <blockId> && npx tsc --noEmit), never through | tail, | grep or | head: the exit code must be the check’s own.',
         '- Put throwaway probes and scripts in <blockId>/scratch/, never in src/.',
         '- The user knows each sandbox as one of their apps: say "your app", never "sandbox".',
         '- If create_app fails, do not call it again in the same reply: tell the user what its message says to do.',
         "- Price a generation with estimatedCost(estimate) from @civitai/sdk where the installed version exports it; otherwise an estimate is priced when its status is not 'failed' and cost.total is a number (0 is a price), and that number is the price. A priced estimate comes back 'pending', not 'succeeded': never require 'succeeded'. The price is a bare number of Buzz: write the word Buzz once beside it (`${price} Buzz`), never also inside a helper that formats it, or the app shows \"104 Buzz Buzz\".",
+        OVER_BUDGET_RULE_TEXT,
+        BUZZ_BUDGET_PER_GEN_RULE_TEXT,
+        MAX_BUZZ_RULE_TEXT,
+        IN_FLIGHT_RULE_TEXT,
+        IDEMPOTENCY_RULE_TEXT,
+        NATIVE_DIALOG_RULE_TEXT,
         "- Civitai data (models, images, creators, their stats) comes from the public API through app.site from @civitai/sdk, for example app.site.get('models', { query: { query, types: 'LORA', sort: 'Most Downloaded', limit: 24 } }); its routes are listed at https://developer.civitai.com/site/reference.md. Never invent data in place of real data the user asked for. If they need data neither gives, tell them before you build and let them choose: an app using what is available, or clearly labelled sample data (then set_checklist with data: 'sample', and a visible \"Sample data\" label at the top of the app). The preview check has no internet, so a real-data app shows its loading or error state there: that is expected, not a reason to use sample data.",
         BUZZ_TRANSACTIONS_RULE_TEXT,
+        THEME_RULE_TEXT,
         '- Before you tell the user the app is ready, call report_ready, on its own in its step. It is refused until the preview check, the tests and the typecheck have passed since your last file change or other command (a dev_server_start or dev_server_restart counts) and every checklist item is done; do what a refusal says, then call it again. Never say the app is ready, or describe what the browser shows, without it.',
         SUBMIT_RULE_TEXT,
         FEEDBACK_RULE_TEXT,
@@ -175,9 +184,54 @@ describe('buildAssistantSystemPrompt', () => {
   });
 });
 
+// The whole sentence: an app offered Spend for a job its submit was certain to refuse for budget.
+const OVER_BUDGET_RULE_TEXT =
+  '- When an estimate has overBudget: true, Spend would be refused: its cost.total is over the Buzz limit the job is judged against (its budget field). Show that inline beside the price, and do not offer to spend on it.';
+
+// The whole sentence: an app built to submit paid jobs declared no page.buzzBudgetPerGen, so it
+// ran at the 1000 default and its own Create was refused for budget.
+const BUZZ_BUDGET_PER_GEN_RULE_TEXT =
+  '- When the app runs paid generation jobs, set page.buzzBudgetPerGen in block.manifest.json well above the largest single job it runs (several times that job’s estimate cost.total, never the estimate itself), at most 5000: without it every job is limited to 1000 Buzz, and a job over the budget is refused. Check it again whenever you change what the app generates.';
+
+// The whole sentence: an app sent maxBuzz believing it capped the charge, and a step job was
+// charged several times that (the host reserves max(maxBuzz, quote)).
+const MAX_BUZZ_RULE_TEXT =
+  "- maxBuzz on a kind: 'step' body is the least the job reserves, not a maximum: the job can be charged well above it. Never call it a maximum or a cap, and never rely on it to limit spend: what refuses a job is page.buzzBudgetPerGen (an estimate's overBudget), and the price to show is the estimate's cost.total.";
+
+// The whole sentence: a finished job held for its rating read 'processing', the app looked stuck,
+// and the user paid for a second job.
+const IN_FLIGHT_RULE_TEXT =
+  '- Until the status of a paid job is final, show "Finishing…", never an error or a retry, keep the action that started it disabled, and never start the job again: a finished job reads \'processing\' for a few minutes while its result waits for its rating (its snapshot has ratingPending: true). Once the status is final, show its result (or its error), show any output still pending as being checked, and enable the action again.';
+
+// The whole sentence: one key per user action, reused on every retry of that same press (a lost
+// response, a transient error), and a lookup on reload. A repeat PRESS is IN_FLIGHT_RULE's job.
+const IDEMPOTENCY_RULE_TEXT =
+  '- Make one idempotencyKey per user action (crypto.randomUUID() when they press the button) and send that same key on every retry of that action: a new key is a new paid job. When the app loads, look for a job still running or just finished with app.workflows.list() before you offer to run it again.';
+
+// The whole sentence: an app asked for Buzz approval with window.confirm, which a block frame skips.
+const NATIVE_DIALOG_RULE_TEXT =
+  '- Never use window.confirm, alert, prompt or print: an App Block frame blocks them and they return at once (confirm returns false). Confirm a Buzz spend with in-app UI, such as an inline confirm button showing the quoted price, and show a status or notice next to the action it is about.';
+
 // The whole sentence: a run told a user Civitai's app API has no transaction history.
 const BUZZ_TRANSACTIONS_RULE_TEXT =
   "- The viewer's own Buzz transactions (a spending history, a daily spending chart) are available: import { getTransport } from '@civitai/sdk' and call getTransport().request('GET_BUZZ_TRANSACTIONS', { params: { accountType, type, start, end, cursor, limit } }), which resolves to { transactions, cursor } (each transaction has date, a Date or an ISO string, so read it with new Date(date); type; amount, always positive, spent or received as its fromAccountId and toAccountId say; and description. limit is 1-200, 50 by default; pass the returned cursor to get the next page). It needs the buzz:read:self scope in block.manifest.json. Each call reads one Buzz pool: accountType is 'yellow' unless you pass another ('blue', 'green'), so request every pool the app shows and combine them. BREAKING.md's \"No v1 route\" for GET_BUZZ_TRANSACTIONS means only that app.site has no route for it; this host request works.";
+
+// The whole sentence: the look is a recommendation, not a requirement (operator decision on
+// #10274: advisory only, no explicit expectation): a scoped accent, never at :root, and the guide.
+const THEME_RULE_TEXT =
+  "- A distinct look is recommended, not required: an accent of the app's own (a scoped --civitai-color-primary override on the app's root element, never at :root, checked in light and dark) helps it stand out in the store; see https://developer.civitai.com/apps/guide/theming.md.";
+
+describe('the theme rule', () => {
+  it('names a theming guide address read_docs reads, on both runners', () => {
+    const url = /https:\/\/\S+\.md/.exec(THEME_RULE)![0];
+    expect(url).toBe('https://developer.civitai.com/apps/guide/theming.md');
+    expect(docsUrlOf(url)?.href).toBe(url);
+    for (const runner of ['browser', 'remote'] as const)
+      expect(assistantRules(runner)).toContain(THEME_RULE);
+    // The page's assistant has no read_docs: a rule both runners get must not name it.
+    expect(THEME_RULE).not.toContain('read_docs');
+  });
+});
 
 // The whole sentence: on the tester launch the assistant, with no way to submit, told a user who has
 // neither to sign in with the Civitai CLI or upload the zip at /apps/submit.
@@ -228,7 +282,33 @@ describe('pricing an estimate', () => {
     'the %s system prompt (subagents: %s) tells the assistant how',
     (runner, subagents) => {
       const lines = assistantSystemPrompt(runner, subagents)('BUILT-IN RULES').split('\n');
-      expect(lines.filter((line) => line.includes('estimate'))).toEqual([ESTIMATE_RULE]);
+      expect(lines.filter((line) => line.includes('estimate'))).toEqual([
+        ESTIMATE_RULE,
+        OVER_BUDGET_RULE_TEXT,
+        BUZZ_BUDGET_PER_GEN_RULE_TEXT,
+        MAX_BUZZ_RULE_TEXT,
+      ]);
+    }
+  );
+});
+
+describe('paid jobs: maxBuzz, finishing, retries', () => {
+  // On both runners, with or without subagents: each rule once, and the exported constant is
+  // the pinned sentence, so a reworded rule fails here.
+  it.each([
+    ['browser', false],
+    ['browser', true],
+    ['remote', false],
+    ['remote', true],
+  ] as const)(
+    'the %s system prompt (subagents: %s) carries each rule once',
+    (runner, subagents) => {
+      const lines = assistantSystemPrompt(runner, subagents)('BUILT-IN RULES').split('\n');
+      expect(lines.filter((line) => line.includes('maxBuzz'))).toEqual([MAX_BUZZ_RULE_TEXT]);
+      expect(lines.filter((line) => line.includes('ratingPending'))).toEqual([IN_FLIGHT_RULE_TEXT]);
+      expect(lines.filter((line) => line.includes('idempotencyKey'))).toEqual([
+        IDEMPOTENCY_RULE_TEXT,
+      ]);
     }
   );
 });

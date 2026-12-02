@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   assertInputs: vi.fn(),
   assertStoredUnblocked: vi.fn(),
   getOrchestratorToken: vi.fn(async () => 'token'),
+  callerOwnOrchestratorToken: vi.fn(async (): Promise<string | null> => null),
+  queueStatus: vi.fn(async (): Promise<object> => ({})),
   submit: vi.fn(),
 }));
 
@@ -19,10 +21,11 @@ vi.mock('~/server/services/feature-flags.service', async (importOriginal) => ({
 vi.mock('~/utils/signal-client', () => ({ signalClient: { send: async () => undefined } }));
 vi.mock('~/server/orchestrator/get-orchestrator-token', () => ({
   getOrchestratorToken: mocks.getOrchestratorToken,
+  callerOwnOrchestratorToken: mocks.callerOwnOrchestratorToken,
 }));
 vi.mock('~/server/services/orchestrator/queue-limits', () => ({
   assertCanGenerate: async () => undefined,
-  getUserQueueStatus: async () => ({}),
+  getUserQueueStatus: () => mocks.queueStatus(),
 }));
 vi.mock('~/server/services/orchestrator/preset-image-gen.service', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -43,12 +46,13 @@ import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { OnboardingSteps } from '~/server/common/enums';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { LAYOUT_OPTIONS } from '~/components/Comics/LayoutPicker';
+import { QUEUED_PANELS_REFUSED_FOR_OWN_KEY } from '../comics.router';
 
 const USER_ID = 7;
 const SOURCE = 'ab12cd34-ef56-4a7b-8c9d-0e1f2a3b4c5d';
 const REF = 'cd34ab12-ef56-4a7b-8c9d-0e1f2a3b4c5d';
 
-const caller = () =>
+const caller = (req?: object) =>
   comicsRouter.createCaller({
     user: { id: USER_ID, isModerator: false, onboarding: OnboardingSteps.Buzz, muted: false },
     domain: 'red',
@@ -56,7 +60,7 @@ const caller = () =>
     needsUpdate: false,
     tokenScope: TokenScope.Full,
     features: { comicCreator: true },
-    req: undefined,
+    req,
     res: { setHeader: () => undefined },
     cache: { edgeTTL: 0 },
     track: {},
@@ -65,6 +69,8 @@ const caller = () =>
   } as never);
 
 const refused = new TRPCError({ code: 'BAD_REQUEST', message: 'unavailable' });
+/** A stored image whose scan finished clean. */
+const scanned = { ingestion: 'Scanned', nsfwLevel: 1, blockedFor: null };
 
 beforeEach(() => {
   // Only the generation procedures' account-restriction read gets a row.
@@ -258,11 +264,13 @@ describe('comics generation inputs the server loads', () => {
 
   it("sends a reference's unblocked images and leaves out a blocked one", async () => {
     dbMock.dbRead.comicReference.findMany.mockResolvedValue([{ id: 5, name: 'A' }]);
-    dbMock.dbRead.comicReference.findUnique.mockResolvedValue({
+    dbMock.dbWrite.comicReference.findUnique.mockResolvedValue({
       name: 'A',
       images: [
-        { image: { id: 1, url: REF, width: 512, height: 512, blockedFor: 'moderated' } },
-        { image: { id: 2, url: SOURCE, width: 512, height: 512, blockedFor: null } },
+        {
+          image: { id: 1, url: REF, width: 512, height: 512, ...scanned, blockedFor: 'moderated' },
+        },
+        { image: { id: 2, url: SOURCE, width: 512, height: 512, ...scanned } },
       ],
     });
     mocks.submit.mockRejectedValue(new Error('stop'));
@@ -282,14 +290,17 @@ describe('comics generation inputs the server loads', () => {
       { id: 5, name: 'A' },
       { id: 6, name: 'B' },
     ]);
-    dbMock.dbRead.comicReference.findUnique.mockImplementation((async (args: {
+    dbMock.dbWrite.comicReference.findUnique.mockImplementation((async (args: {
       where: { id: number };
     }) =>
       args.where.id === 5
-        ? { name: 'A', images: [{ image: { id: 1, url: REF, width: 1, height: 1, blockedFor } }] }
+        ? {
+            name: 'A',
+            images: [{ image: { id: 1, url: REF, width: 1, height: 1, ...scanned, blockedFor } }],
+          }
         : {
             name: 'B',
-            images: [{ image: { id: 2, url: SOURCE, width: 1, height: 1, blockedFor: null } }],
+            images: [{ image: { id: 2, url: SOURCE, width: 1, height: 1, ...scanned } }],
           }) as never);
     mocks.submit.mockResolvedValue({ id: 'wf', cost: { total: 0 } });
     const result = await caller().iterateGenerate({
@@ -308,7 +319,7 @@ describe('comics generation inputs the server loads', () => {
         { id: 5, name: 'Alpha' },
         { id: 6, name: 'Beta' },
       ]);
-      dbMock.dbRead.comicReference.findUnique.mockImplementation((async (args: {
+      dbMock.dbWrite.comicReference.findUnique.mockImplementation((async (args: {
         where: { id: number };
       }) => ({
         name: args.where.id === 5 ? 'Alpha' : 'Beta',
@@ -319,6 +330,7 @@ describe('comics generation inputs the server loads', () => {
               url: args.where.id === 5 ? REF : SOURCE,
               width: 1,
               height: 1,
+              ...scanned,
               blockedFor: args.where.id === 5 && alphaBlocked ? 'moderated' : null,
             },
           },
@@ -384,6 +396,46 @@ describe('comics generation inputs the server loads', () => {
         expect((await run('@Beta only')).referenceImagesSkipped).toBe(false);
       }
     );
+
+    // A panel generated with a context panel stores that panel's key; its image can be blocked since.
+    it.each(routes)(
+      '%s returns no stored context key, and keeps a clean candidate key',
+      async (_, run) => {
+        givenRefs(false);
+        const withContext = () => ({
+          id: 1,
+          status: 'Generating',
+          imageUrl: null,
+          metadata: {
+            candidateImages: [{ key: 'clean-key' }],
+            previousPanelImageUrl: 'ctx-blocked',
+            referencePanelImageUrl: 'ctx-blocked',
+            referenceImages: [{ url: 'ctx-blocked', width: 1, height: 1 }],
+          },
+        });
+        dbMock.dbWrite.comicPanel.create.mockImplementation((async () => withContext()) as never);
+        dbMock.dbWrite.comicPanel.update.mockImplementation((async () => withContext()) as never);
+        dbMock.dbWrite.image.findMany.mockResolvedValue([
+          {
+            url: 'ctx-blocked',
+            userId: USER_ID,
+            nsfwLevel: 1,
+            modelRestricted: false,
+            ingestion: 'Blocked',
+            blockedFor: 'moderated',
+          },
+        ] as never);
+        const result = (await run('@Beta')) as {
+          metadata?: unknown;
+          panels?: { metadata: unknown }[];
+        };
+        const metadata = result.panels ? result.panels[0].metadata : result.metadata;
+        expect(JSON.stringify(metadata).includes('ctx-blocked')).toBe(false);
+        expect(
+          (metadata as { candidateImages: { key?: string }[] }).candidateImages.map((c) => c.key)
+        ).toEqual(['clean-key']);
+      }
+    );
   });
 
   // The kill switch is applied inside `submitPresetImageGen` from the user it is handed: a free,
@@ -409,6 +461,120 @@ describe('comics generation inputs the server loads', () => {
     expect(dbMock.dbRead.comicReference.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: { in: [5] }, userId: USER_ID } })
     );
-    expect(dbMock.dbRead.comicReference.findUnique).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.comicReference.findUnique).not.toHaveBeenCalled();
+  });
+});
+
+// A stored reference image goes to a generation only once its scan has finished (`Scanned`) and it
+// carries no block marker (`hasBlockMarker`); any other image is left out of the request.
+describe('stored reference images sent to a generation', () => {
+  const refImage = (id: number, over: Record<string, unknown> = {}) => ({
+    image: {
+      id,
+      url: `ref-${id}`,
+      width: 512,
+      height: 512,
+      ...scanned,
+      ...over,
+    },
+  });
+
+  /** Reference 5 holds `images`; reference 6 always holds one clean image. */
+  const generateWith = async (images: ReturnType<typeof refImage>[]) => {
+    mocks.assertUsable.mockResolvedValue(undefined);
+    dbMock.dbRead.comicReference.findMany.mockResolvedValue([
+      { id: 5, name: 'A' },
+      { id: 6, name: 'B' },
+    ]);
+    dbMock.dbWrite.comicReference.findUnique.mockImplementation((async (args: {
+      where: { id: number };
+    }) =>
+      args.where.id === 5
+        ? { name: 'A', images }
+        : { name: 'B', images: [refImage(99)] }) as never);
+    mocks.submit.mockResolvedValue({ id: 'wf', cost: { total: 0 } });
+    const result = await caller().iterateGenerate({
+      projectId: 11,
+      chapterPosition: 0,
+      prompt: 'p',
+      referenceIds: [5, 6],
+    });
+    const sent = (mocks.submit.mock.calls[0][0] as { images: { url: string }[] }).images;
+    return {
+      sentIds: sent.map((i) => Number(/ref-(\d+)/.exec(i.url)?.[1])),
+      skipped: result.referenceImagesSkipped,
+    };
+  };
+
+  it.each([
+    ['its scan blocked it', { ingestion: 'Blocked' }],
+    ['it is rated Blocked', { nsfwLevel: 32 }],
+    ['it has a block reason', { blockedFor: 'moderated' }],
+    [
+      'it has a block reason after a rescan request',
+      { blockedFor: 'moderated', ingestion: 'Rescan' },
+    ],
+  ])('leaves out an image when %s (hasBlockMarker)', async (_, over) => {
+    expect((await generateWith([refImage(1), refImage(2, over)])).sentIds).toEqual([1, 99]);
+  });
+
+  it.each(['Pending', 'Rescan', 'Error', 'NotFound', 'PendingManualAssignment', undefined])(
+    'leaves out an image whose scan has not finished clean (ingestion %s)',
+    async (ingestion) => {
+      expect((await generateWith([refImage(1), refImage(2, { ingestion })])).sentIds).toEqual([
+        1, 99,
+      ]);
+    }
+  );
+
+  it('CONTROL: sends every scanned image with no block marker', async () => {
+    const { sentIds, skipped } = await generateWith([refImage(1), refImage(2)]);
+    expect(sentIds).toEqual([1, 2, 99]);
+    expect(skipped).toBe(false);
+  });
+
+  it.each([
+    ['blocked', { blockedFor: 'moderated' }],
+    ['still scanning', { ingestion: 'Pending' }],
+  ])('reports the reference as skipped when its only image is %s', async (_, over) => {
+    const { sentIds, skipped } = await generateWith([refImage(1, over)]);
+    expect(sentIds).toEqual([99]);
+    expect(skipped).toBe(true);
+  });
+});
+
+// Queued panels are submitted later by a job on the user's System token, so a request that would be
+// sent to the orchestrator as its own limited key cannot queue them (callerOwnOrchestratorToken; its
+// cases and flags are tested in get-orchestrator-token.own-key.test.ts).
+describe('smartCreateChapter with panels to queue (no open slots)', () => {
+  const req = { headers: {}, context: {} };
+  const create = () =>
+    caller(req)
+      .smartCreateChapter({ projectId: 11, referenceIds: [], panels: [{ prompt: 'p' }] })
+      .catch((e: unknown) => e);
+
+  beforeEach(() => {
+    dbMock.dbWrite.comicChapter.create.mockRejectedValue(new Error('chapter create reached'));
+  });
+
+  it('is refused for a request sent as its own limited key, before the chapter is created', async () => {
+    mocks.callerOwnOrchestratorToken.mockResolvedValue('caller-key');
+    expect(await create()).toMatchObject({
+      code: 'FORBIDDEN',
+      message: QUEUED_PANELS_REFUSED_FOR_OWN_KEY,
+    });
+    expect(mocks.callerOwnOrchestratorToken).toHaveBeenCalledWith(USER_ID, req);
+    expect(dbMock.dbWrite.comicChapter.create).not.toHaveBeenCalled();
+  });
+
+  it('CONTROL: goes ahead for an own-key request when every panel fits in the open slots', async () => {
+    mocks.callerOwnOrchestratorToken.mockResolvedValue('caller-key');
+    mocks.queueStatus.mockResolvedValueOnce({ canGenerate: true, available: 1 });
+    expect(await create()).toMatchObject({ message: 'chapter create reached' });
+  });
+
+  it('CONTROL: goes ahead when the request would use the System token', async () => {
+    mocks.callerOwnOrchestratorToken.mockResolvedValue(null);
+    expect(await create()).toMatchObject({ message: 'chapter create reached' });
   });
 });

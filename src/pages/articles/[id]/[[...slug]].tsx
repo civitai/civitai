@@ -28,6 +28,11 @@ import { Page } from '~/components/AppLayout/Page';
 import { ArticleContextMenu } from '~/components/Article/ArticleContextMenu';
 import { ArticleDetailComments } from '~/components/Article/Detail/ArticleDetailComments';
 import { ArticleScanStatus } from '~/components/Article/ArticleScanStatus';
+import { useArticleScanStatus } from '~/hooks/useArticleScanStatus';
+import {
+  ingestionBlockedNotice,
+  ingestionErrorNotice,
+} from '~/shared/utils/article-ingestion-error';
 import { ArticleUnpublishedAlert } from '~/components/Article/ArticleUnpublishedAlert';
 import { Sidebar } from '~/components/Article/Detail/Sidebar';
 import { ToggleArticleEngagement } from '~/components/Article/ToggleArticleEngagement';
@@ -75,6 +80,7 @@ import {
   ArticleIngestionStatus,
   ArticleStatus,
   Availability,
+  EntityModerationStatus,
 } from '~/shared/utils/prisma/enums';
 import { formatDate } from '~/utils/date-helpers';
 import { showErrorNotification } from '~/utils/notifications';
@@ -217,6 +223,14 @@ function ArticleDetailsPage({ id }: InferGetServerSidePropsType<typeof getServer
 
   const disableArticles = !features.articles && !article?.user.isModerator;
 
+  const { status: scanStatus } = useArticleScanStatus({
+    articleId: id,
+    enabled:
+      isOwner &&
+      (article?.ingestion === ArticleIngestionStatus.Error ||
+        article?.ingestion === ArticleIngestionStatus.Blocked),
+  });
+
   const queryUtils = trpc.useUtils();
   const upsertArticleMutation = trpc.article.upsert.useMutation();
 
@@ -236,7 +250,8 @@ function ArticleDetailsPage({ id }: InferGetServerSidePropsType<typeof getServer
     if (!article || article.status === ArticleStatus.Published) return;
 
     upsertArticleMutation.mutate(
-      { ...article, status: ArticleStatus.Published },
+      // No body: the page's read may withhold images the save must keep.
+      { ...article, content: undefined, status: ArticleStatus.Published },
       {
         async onSuccess() {
           await queryUtils.article.getById.invalidate({ id });
@@ -554,6 +569,7 @@ function ArticleDetailsPage({ id }: InferGetServerSidePropsType<typeof getServer
             content={article.contentJson}
             fallbackHtml={article.content}
             imageGuard={{ images: article.contentImages, nsfwLevel: article.nsfwLevel }}
+            loopVideos
             className={features.articleTypography ? articleBodyClasses.articleBody : undefined}
           />
         </article>
@@ -596,8 +612,23 @@ function ArticleDetailsPage({ id }: InferGetServerSidePropsType<typeof getServer
             size="sm"
           >
             {article.ingestion === ArticleIngestionStatus.Blocked
-              ? 'One or more images were blocked by our content policy, so the article stays hidden from the public until the issue is resolved.'
-              : 'Image scanning failed for one or more images (ingestion error), so the article stays hidden from the public until the scan succeeds or a moderator resolves it.'}
+              ? ingestionBlockedNotice({
+                  blockedImages: scanStatus?.blocked,
+                  // The scan panel's rule (ArticleScanStatus): only a finished required check counts.
+                  textBlocked: scanStatus
+                    ? scanStatus.textModeration.required &&
+                      scanStatus.textModeration.status === EntityModerationStatus.Succeeded &&
+                      scanStatus.textModeration.blocked === true
+                    : undefined,
+                })
+              : ingestionErrorNotice({
+                  reason: scanStatus ? scanStatus.errorReason : undefined,
+                  imagesFailed: (scanStatus?.error ?? 0) > 0,
+                  retrying:
+                    (article.status === ArticleStatus.Published ||
+                      article.status === ArticleStatus.Processing) &&
+                    !article.metadata?.ingestionError?.exhaustedAt,
+                })}
           </AlertWithIcon>
         ) : null
       }

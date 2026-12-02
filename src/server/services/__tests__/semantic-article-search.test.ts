@@ -1,10 +1,13 @@
 import { MetricTimeframe } from '~/shared/utils/prisma/enums';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import type { CandidateFilter, CandidateSource } from '~/server/services/semantic-search-client';
 import type { SessionUser } from '~/types/session';
+import { stripBlockedForNonModerator } from '~/server/utils/browsing-level';
 import { describeSemanticAuditContract } from './semantic-audit.harness';
+import { TokenScope } from '~/shared/constants/token-scope.constants';
+import { setEnv } from '~/__tests__/mocks/env.mock';
 
 const h = vi.hoisted(() => ({
   recordAudit: vi.fn(),
@@ -145,6 +148,7 @@ const search = (ids: number[], browsingLevel = 1, user?: SessionUser) =>
   searchSemanticArticles({
     input: { query: 'guide', browsingLevel, limit: 10 },
     user,
+    asModerator: false,
     candidateSource: ranking(ids),
   });
 
@@ -162,6 +166,28 @@ describe('semantic article search', () => {
     expect(items.filter((a) => a.user.id === 7)).toHaveLength(MAX_HITS_PER_USER);
   });
 
+  describe('a level after stripBlockedForNonModerator, which the procedure middleware runs', () => {
+    const VIEWER = { id: 500, isModerator: false } as SessionUser;
+    const askedLevels = async (browsingLevel: number, user: SessionUser) => {
+      const input = { browsingLevel };
+      stripBlockedForNonModerator(input, user.isModerator);
+      await search([10], input.browsingLevel, user);
+      return (sent[0]?.gate as { nsfwLevels?: number[] } | undefined)?.nsfwLevels;
+    };
+
+    it('asks for an XXX article for a non-moderator (control)', async () => {
+      expect(await askedLevels(16, VIEWER)).toEqual([16]);
+    });
+
+    it('never asks for a Blocked article for a non-moderator', async () => {
+      expect(await askedLevels(16 | 32, VIEWER)).toEqual([16]);
+    });
+
+    it('asks for it for a moderator', async () => {
+      expect(await askedLevels(16 | 32, MOD)).toEqual([16, 32]);
+    });
+  });
+
   it("asks the service for the viewer's browsing level, without hidden users or tags", async () => {
     await search([10], 1 | 4, MOD);
     expect(sent[0]).toMatchObject({
@@ -177,6 +203,7 @@ describe('semantic article search refinements', () => {
   const refined = (input: { usernames?: string[]; tagNames?: string[] }) =>
     searchSemanticArticles({
       input: { query: 'guide', browsingLevel: 1, limit: 10, ...input },
+      asModerator: false,
       candidateSource: ranking([10]),
     });
 
@@ -205,6 +232,7 @@ describe("the articles feed's filters", () => {
     searchSemanticArticles({
       input: { query: 'guide', browsingLevel: 1, limit: 10, ...input },
       user: { id: 5, isModerator: false } as SessionUser,
+      asModerator: false,
       candidateSource: ranking([10, 11]),
     });
 
@@ -312,6 +340,7 @@ describe("the articles feed's filters", () => {
     lists({ engaged: [10] });
     await searchSemanticArticles({
       input: { query: 'guide', browsingLevel: 1, limit: 10, favorites: true, hidden: true },
+      asModerator: false,
       candidateSource: ranking([10]),
     });
     expect(dbMock.dbRead.articleEngagement.findMany).not.toHaveBeenCalled();
@@ -338,12 +367,23 @@ describe("the articles feed's filters", () => {
 describe('semantic article search: the query audit and the browsing level', () => {
   const VIEWER = { id: 500, isModerator: false } as SessionUser;
   const run = (
-    over: { browsingLevel?: number; user?: SessionUser; correctedQuery?: string } = {}
+    over: {
+      browsingLevel?: number;
+      user?: SessionUser;
+      correctedQuery?: string;
+      spellcheck?: false;
+    } = {}
   ) => {
     const track = { action: vi.fn().mockResolvedValue(undefined) };
     return searchSemanticArticles({
-      input: { query: 'guide', browsingLevel: over.browsingLevel ?? 1, limit: 10 },
+      input: {
+        query: 'guide',
+        browsingLevel: over.browsingLevel ?? 1,
+        limit: 10,
+        ...(over.spellcheck === false && { spellcheck: false }),
+      },
       user: 'user' in over ? over.user : VIEWER,
+      asModerator: false,
       track,
       candidateSource: ranking([10], over.correctedQuery),
     }).then((result) => ({ result, track }));
@@ -352,7 +392,13 @@ describe('semantic article search: the query audit and the browsing level', () =
   it('refuses a minor query for a moderator, before asking the service', async () => {
     h.includesInappropriate.mockReturnValue('minor');
     const { result } = await run({ browsingLevel: 31, user: MOD });
-    expect(result).toEqual({ items: [], nextCursor: undefined, correctedQuery: undefined });
+    expect(result).toEqual({
+      items: [],
+      nextCursor: undefined,
+      correctedQuery: undefined,
+      refused: true,
+      refusedBy: 'minor',
+    });
     expect(sent).toHaveLength(0);
   });
 
@@ -499,10 +545,76 @@ describe('semantic article search: the query audit and the browsing level', () =
     );
   });
 
+  it('searched as typed, still refuses a refused query before asking the service', async () => {
+    h.includesPoi.mockReturnValue('someone');
+    const { result } = await run({ spellcheck: false });
+    expect(result.items).toEqual([]);
+    expect(sent).toHaveLength(0);
+  });
+
+  it('searched as typed, asks the service for the text with its spelling correction off', async () => {
+    const queries: unknown[] = [];
+    await searchSemanticArticles({
+      input: { query: 'Shikata nee', browsingLevel: 1, limit: 10, spellcheck: false },
+      user: VIEWER,
+      asModerator: false,
+      candidateSource: async ({ query }) => {
+        queries.push(query);
+        return { ids: [] };
+      },
+    });
+    expect(queries[0]).toEqual({ text: 'Shikata nee', spellcheck: false });
+  });
+
   it('shows results for a spelling correction that passes the audit', async () => {
     const { result } = await run({ correctedQuery: 'corrected' });
     expect(result.items.map((a) => a.id)).toEqual([10]);
     expect(result.correctedQuery).toBe('corrected');
+  });
+});
+
+// The cover's review detail goes only to a moderator on a session or a full-access personal key;
+// for anyone else getArticles strips it (article-cover-unscanned.test.ts). A scoped personal key is
+// refused this route outright (it needs Full), so the credential that reaches it without the
+// moderator view is a full-scope app token. Through the real router.
+describe.each([
+  ['a session', { apiKeyId: null, tokenScope: TokenScope.Full }, true],
+  [
+    'an app token',
+    {
+      apiKeyId: 9,
+      apiKeyType: 'Access',
+      subject: { type: 'oauth', id: 'client-1' },
+      tokenScope: TokenScope.Full,
+    },
+    false,
+  ],
+])('semantic article search for a moderator on %s', (_label, credential, asModerator) => {
+  beforeEach(() => {
+    setEnv({ SEARCH_SERVICE_URL: 'http://search.test/' });
+    vi.stubGlobal('fetch', async () =>
+      Response.json({ corrected: 'guide', changes: [], hits: [{ id: 10 }] })
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it(`hydrates covers as a moderator: ${asModerator}`, async () => {
+    const { semanticArticleSearchRouter } = await import(
+      '~/server/routers/semantic-article-search.router'
+    );
+    const caller = semanticArticleSearchRouter.createCaller({
+      acceptableOrigin: true,
+      user: { id: 501, isModerator: true, muted: false, onboarding: 0x1f },
+      ...credential,
+      req: { headers: { host: 'example.test' } },
+      features: { semanticArticleSearch: true, trpcFlagGuardPerRequest: true },
+      track: { search: async () => undefined, action: async () => undefined },
+    } as never);
+
+    await caller.search({ query: 'guide', browsingLevel: 1, limit: 10 } as never);
+
+    expect(h.fetched).toEqual([[10]]);
+    expect(h.fetchArgs[0]).toMatchObject({ asModerator });
   });
 });
 
@@ -512,6 +624,7 @@ describeSemanticAuditContract({
     searchSemanticArticles({
       input: { query: 'guide', browsingLevel: 1, limit: 10, cursor },
       user,
+      asModerator: false,
       candidateSource: source,
     }),
   ids: [10, 20],

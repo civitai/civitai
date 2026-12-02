@@ -22,6 +22,7 @@ import {
   type AppBlockRateLimitSurface,
   type AppBlockRefusalBucket,
 } from '~/server/metrics/app-block-runtime.metrics';
+import { createKeyedLogThrottle } from '~/server/utils/keyed-log-throttle';
 
 export type AppBlockRateLimitRefusal = {
   /** The `app_block_id` label: `blockClaimsAppLabel(claims)` (`dev` for a dev token). */
@@ -41,23 +42,14 @@ export type AppBlockRateLimitRefusal = {
 export const LOG_THROTTLE_WINDOW_MS = 60_000;
 export const LOG_THROTTLE_MAX_KEYS = 10_000;
 
-const lastLogged = new Map<string, { at: number; suppressed: number }>();
+const throttle = createKeyedLogThrottle({
+  windowMs: LOG_THROTTLE_WINDOW_MS,
+  maxKeys: LOG_THROTTLE_MAX_KEYS,
+});
 
 /** Test seam: forget every throttle window. */
 export function resetRateLimitRefusalLogThrottleForTests(): void {
-  lastLogged.clear();
-}
-
-/** Whether to write the log line for this key now, and how many lines were held back before it. */
-function takeLogSlot(key: string, now: number): { log: boolean; suppressed: number } {
-  const prev = lastLogged.get(key);
-  if (prev && now - prev.at < LOG_THROTTLE_WINDOW_MS) {
-    prev.suppressed += 1;
-    return { log: false, suppressed: 0 };
-  }
-  if (!prev && lastLogged.size >= LOG_THROTTLE_MAX_KEYS) lastLogged.clear();
-  lastLogged.set(key, { at: now, suppressed: 0 });
-  return { log: true, suppressed: prev?.suppressed ?? 0 };
+  throttle.reset();
 }
 
 /**
@@ -75,7 +67,7 @@ export function recordAppBlockRateLimitRefusal(refusal: AppBlockRateLimitRefusal
     const key = `${refusal.appBlockId}|${refusal.surface}|${refusal.bucket}|${
       refusal.userId ?? 'anon'
     }`;
-    const slot = takeLogSlot(key, Date.now());
+    const slot = throttle.take(key, Date.now());
     if (!slot.log) return;
     // `logToAxiom` never rejects (`no-logtoaxiom-catch`), so it is neither awaited nor caught.
     logToAxiom(

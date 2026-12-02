@@ -12,7 +12,15 @@ import { inheritedMetricPrivacy } from '~/components/Resource/Forms/metric-priva
  * prod bug: the version form says "Follows the owner's account default" under a model-level hide.
  */
 
-const { mockGetVersionById } = vi.hoisted(() => ({ mockGetVersionById: vi.fn() }));
+const { mockGetVersionById } = vi.hoisted(() => {
+  // As in production: civitai.red is both the blue and the red domain. Read when the modules load.
+  Object.assign(process.env, {
+    SERVER_DOMAIN_GREEN: 'civitai.com',
+    SERVER_DOMAIN_BLUE: 'civitai.red',
+    SERVER_DOMAIN_RED: 'civitai.red',
+  });
+  return { mockGetVersionById: vi.fn() };
+});
 
 // The controller reaches the orchestrator caller through training.service, which throws on a
 // missing token at import. Nothing on this path calls it.
@@ -41,6 +49,7 @@ vi.mock('~/server/services/creator-membership.service', () => ({
   getOwnerMetricPrivacyDefaultsForEditor: vi.fn(async () => null),
 }));
 
+import { dbMock } from '~/__tests__/mocks/db.mock';
 import { getModelVersionHandler } from '~/server/controllers/model-version.controller';
 
 const OWNER_ID = 7;
@@ -181,5 +190,135 @@ describe('modelVersion.getById: coverage and recommended resources', () => {
     expect(select).not.toHaveProperty('generationCoverage');
     expect(select).not.toHaveProperty('recommendedResources');
     expect(result.generationCoverage).toEqual(generationCoverage);
+  });
+});
+
+describe('modelVersion.getById: the download name of a trainer-published file', () => {
+  const trainerFile = {
+    id: 11,
+    name: 'X40F7C8WA9TN0XW80MTTCT2TT0.safetensors',
+    overrideName: null,
+    type: 'Model',
+    visibility: 'Public',
+    metadata: {},
+  };
+  const loadWithFiles = (user: { id: number; isModerator?: boolean } | null) =>
+    getModelVersionHandler({
+      input: { id: versionRow.id, withFiles: true },
+      ctx: { user, features: {}, domain: 'blue' },
+    } as never);
+
+  beforeEach(() => {
+    mockGetVersionById.mockImplementation(async ({ select }) =>
+      project({ ...versionRow, files: [trainerFile], posts: [] }, select)
+    );
+  });
+
+  it.each([
+    ['owner', { id: OWNER_ID }],
+    ['moderator', { id: 1, isModerator: true }],
+  ])('gives the %s the readable name the download uses', async (_, user) => {
+    const { files } = await loadWithFiles(user);
+    expect(files[0].downloadName).toBe('model_v1.safetensors');
+  });
+
+  // Built from the real model name, which a .com face hides from everyone else.
+  it('gives nobody else a download name', async () => {
+    expect((await loadWithFiles(null)).files[0].downloadName).toBeUndefined();
+    expect((await loadWithFiles({ id: 99 })).files[0].downloadName).toBeUndefined();
+  });
+});
+
+describe('modelVersion.getById: a Private version read by a user holding a grant', () => {
+  const trainerFile = {
+    id: 11,
+    name: 'X40F7C8WA9TN0XW80MTTCT2TT0.safetensors',
+    overrideName: null,
+    type: 'Model',
+    visibility: 'Public',
+    metadata: {},
+  };
+  const load = (granted: boolean) => {
+    mockGetVersionById.mockImplementation(async ({ select }) =>
+      project({ ...versionRow, availability: 'Private', files: [trainerFile], posts: [] }, select)
+    );
+    // The availability read behind the grant check, then the viewer's grants.
+    dbMock.dbRead.$queryRaw.mockResolvedValue([
+      {
+        entityId: versionRow.id,
+        userId: OWNER_ID,
+        availability: 'Private',
+        publishedAt: new Date(0),
+        status: 'Published',
+      },
+    ]);
+    dbMock.dbWrite.$queryRaw.mockResolvedValue(
+      granted ? [{ entityId: versionRow.id, hasAccess: true, permissions: 1, meta: {} }] : []
+    );
+    return getModelVersionHandler({
+      input: { id: versionRow.id, withFiles: true },
+      ctx: { user: { id: 99 }, features: {}, domain: 'blue' },
+    } as never);
+  };
+
+  it('serves the public file list without the download name the owner gets', async () => {
+    const { files } = await load(true);
+    expect(files.map((f: { name: string }) => f.name)).toEqual([trainerFile.name]);
+    expect(files[0].downloadName).toBeUndefined();
+  });
+
+  it('control: without the grant the version is not found', async () => {
+    await expect(load(false)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+});
+
+// The model page's version data makes the model page's call (`servedModelFace`), so the version
+// name and notes agree with model.getById for the same viewer and host
+// (model.get-model-sfw-face-owner.test.ts pins the page side with the same fixture).
+describe('modelVersion.getById: the model face the model page shows', () => {
+  const NOTES = '<p>Red version notes</p>';
+  const matureModel = {
+    ...versionRow.model,
+    name: 'Red title',
+    sfwName: 'Com title',
+    nsfw: true,
+    nsfwLevel: 29,
+    sfwCoverImageId: 5,
+    meta: null,
+  };
+  const loadOn = (host: string, user: object | null, model: object = matureModel) => {
+    mockGetVersionById.mockImplementation(async ({ select }) =>
+      project({ ...versionRow, description: NOTES, model }, select)
+    );
+    return getModelVersionHandler({
+      input: { id: versionRow.id },
+      ctx: { user, features: { canViewNsfw: host === 'civitai.red' }, req: { headers: { host } } },
+    } as never);
+  };
+
+  it('civitai.red gives a signed-out viewer the .com name and no version notes', async () => {
+    const version = await loadOn('civitai.red', null);
+    expect(version.model.name).toBe('Com title');
+    expect(version.description).toBeNull();
+    // Read only to decide the face, not served.
+    expect(version.model).not.toHaveProperty('nsfwLevel');
+    expect(version.model).not.toHaveProperty('sfwCoverImageId');
+  });
+
+  it('civitai.red gives a viewer browsing mature content the .red name and the notes', async () => {
+    const version = await loadOn('civitai.red', { id: 30, showNsfw: true, browsingLevel: 31 });
+    expect(version.model.name).toBe('Red title');
+    expect(version.description).toBe(NOTES);
+  });
+
+  it('the owner keeps the .red name, since this seeds the editor', async () => {
+    const version = await loadOn('civitai.red', { id: OWNER_ID });
+    expect(version.model.name).toBe('Red title');
+  });
+
+  it('civitai.com names a mature model not listed there neutrally', async () => {
+    const version = await loadOn('civitai.com', null, { ...matureModel, sfwCoverImageId: null });
+    expect(version.model.name).toBe('LoRA on Civitai');
+    expect(version.description).toBeNull();
   });
 });
