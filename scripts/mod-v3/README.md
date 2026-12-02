@@ -86,6 +86,21 @@ node scripts/mod-v3/rating-head.mjs ... --out <dir>/head-shuffled --shuffle-trai
   reports `keepHeadOnLocked`: `inconclusive` unless the proxy agrees with `resolvedFromLevel` on `knights` rows at
   0.80 or better (`proxyValidity`), with `lockedCoverage`. `keepHead` is unchanged. Add the tag-levels manifest to the deletion step.
 
+## 3b. v2 rater (optional)
+
+```bash
+DATABASE_URL=<replica> ORCHESTRATOR_ENDPOINT=<url> pnpm exec tsx scripts/mod-v3/rate-v2.ts --labels <dir>/export.csv \
+  --out <dir>/v2 --token-env <NAME> [--steps 50] [--max-workflows N] [--sleep-ms N] [--dry-run]
+node scripts/mod-v3/rating-head.mjs ... --v2-levels <dir>/v2/v2.csv --v2-map <map.json> --v2-map-sha256 <hex>
+```
+
+- `rate-v2.ts` scores the `mod_locked` ids on the v2 rater: imageScanning steps on the internal pool, no callback
+  (`--dry-run` prints the body), polled until done. It reads only each image's url on the replica and writes the
+  raw axes to `v2.csv`; a stopped run resumes from it.
+- The map from axes to site levels is kept off the repo. rating-head exits 1 before reading any v2 score unless its
+  sha256 matches `--v2-map-sha256`. It adds `mod_locked_v2` and a coarse mature/not comparison (`report.v2`).
+- Add `v2/manifest.json` and the map file to the deletion step.
+
 ## 4. Deletion
 
 Copy every `manifest.json` out of the export directory and delete the directory. Then run

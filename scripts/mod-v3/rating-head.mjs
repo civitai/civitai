@@ -17,6 +17,9 @@
  *    second knights_heldout baseline (its calibration), and reports keepHeadOnLocked by the same rule; keepHead is
  *    unchanged. --tag-variant picks the column (default tagLevel). The proxy counts only if it agrees with
  *    resolvedFromLevel on knights rows at PROXY_MIN_AGREEMENT or better; below that keepHeadOnLocked is "inconclusive".
+ *    --v2-levels <v2.csv> (from rate-v2.ts) --v2-map <map.json> --v2-map-sha256 <hex> adds the v2 rater on mod_locked
+ *    (mod_locked_v2) and a coarse mature/not comparison at the map's matureCut. The map is kept off the repo; a hash
+ *    mismatch exits 1 before any v2 score is read.
  *
  * Writes report.json, head.json (weights) and manifest.json to --out (an absolute path). All stay on the desk.
  */
@@ -92,6 +95,46 @@ if (tagLevelsPath)
     const image = images.get(Number(r.imageId));
     if (image) image.scanner.tag = r[tagVariant];
   }
+
+// The v2 rater's level from its raw axes, through a map fixed by hash before any score is read.
+const v2LevelsPath = arg('--v2-levels');
+const v2 = v2LevelsPath && {
+  status: {},
+  restricted: { true: 0, false: 0, empty: 0 },
+  excludedMissingRestricted: 0,
+};
+let v2Map;
+if (v2LevelsPath) {
+  const mapPath = arg('--v2-map');
+  const want = arg('--v2-map-sha256');
+  if (!mapPath || !want) throw new Error('--v2-levels needs --v2-map and --v2-map-sha256');
+  const mapBytes = readFileSync(mapPath);
+  const got = createHash('sha256').update(mapBytes).digest('hex');
+  if (got !== want) {
+    console.error(`v2 map sha256 ${got} is not the recorded ${want}; no v2 score read`);
+    process.exit(1);
+  }
+  v2Map = JSON.parse(mapBytes.toString('utf8'));
+  v2.mapSha256 = got;
+  for (const r of readCsv(v2LevelsPath)) {
+    v2.status[r.status] = (v2.status[r.status] ?? 0) + 1;
+    if (r.status !== 'ok') continue;
+    const restricted =
+      r.restricted === 'true' ? 'true' : r.restricted === 'false' ? 'false' : 'empty';
+    v2.restricted[restricted]++;
+    if (restricted === 'empty' && v2Map.missingRestricted === 'exclude') {
+      v2.excludedMissingRestricted++;
+      continue;
+    }
+    const level = Math.max(
+      Number(v2Map.sexual[r.sexual]),
+      Number(v2Map.violence[r.violence]),
+      restricted === 'true' ? Number(v2Map.restricted) : 0
+    );
+    const image = images.get(Number(r.imageId));
+    if (image && Number.isFinite(level)) image.scanner.v2 = String(level);
+  }
+}
 
 // --- 1. controls. Any failure exits 1 before training.
 const audit = readCsv(auditPath);
@@ -272,6 +315,14 @@ const sets = {
       ids: heldOut.filter((id) => has(id, 'knights') && !MOD_SETS.some((s) => has(id, s))),
     },
   }),
+  // The v2 rater against moderator locks, paired with the probe on the ids it scored.
+  ...(v2LevelsPath && {
+    mod_locked_v2: {
+      truth: 'mod_locked',
+      scanner: 'v2',
+      ids: heldOut.filter((id) => has(id, 'mod_locked')),
+    },
+  }),
   // Moderator images Knights also settled: the same ids scored against both label sets.
   mod_confirmed_vs_knights: {
     truth: 'knights',
@@ -306,7 +357,10 @@ const report = {
 for (const [name, { truth, scanner, ids }] of Object.entries(sets)) {
   const truthOf = (id) => images.get(id)[truth];
   const scannerOf = (id) => (scanner ? images.get(id).scanner[scanner] : undefined);
-  const scannerIds = ids.filter((id) => CLASSES.includes(scannerOf(id)));
+  // A v2 level off the classes (the strictest) still counts, as a wrong answer below it.
+  const scannerIds = ids.filter(
+    (id) => CLASSES.includes(scannerOf(id)) || (scanner === 'v2' && scannerOf(id) !== undefined)
+  );
   let probeOnly = 0;
   let scannerOnly = 0;
   for (const id of scannerIds) {
@@ -370,6 +424,46 @@ if (tagLevelsPath) {
     : locked.scanner.n > 0
     ? locked.probeOnScannerIds.accuracy > locked.scanner.accuracy && locked.paired.mcnemarP < 0.05
     : null;
+}
+
+if (v2LevelsPath) {
+  // Coarse robustness check: mature or not at the map's own cut, on mod_locked ids every producer scored.
+  const cut = Number(v2Map.matureCut);
+  const mature = (level) => Number(level) >= cut;
+  const ids = heldOut.filter((id) => {
+    const image = images.get(id);
+    return (
+      has(id, 'mod_locked') && image.scanner.v2 !== undefined && CLASSES.includes(image.scanner.tag)
+    );
+  });
+  let headRight = 0;
+  let v2Right = 0;
+  let tagRight = 0;
+  let headOnly = 0;
+  let v2Only = 0;
+  for (const id of ids) {
+    const image = images.get(id);
+    const truth = mature(image.mod_locked);
+    const h = mature(predict(id)) === truth;
+    const r = mature(image.scanner.v2) === truth;
+    if (h) headRight++;
+    if (r) v2Right++;
+    if (mature(image.scanner.tag) === truth) tagRight++;
+    if (h && !r) headOnly++;
+    if (r && !h) v2Only++;
+  }
+  report.v2 = {
+    ...v2,
+    coarse: {
+      n: ids.length,
+      head: ids.length ? headRight / ids.length : null,
+      v2: ids.length ? v2Right / ids.length : null,
+      tagProxy: ids.length ? tagRight / ids.length : null,
+      headRightV2Wrong: headOnly,
+      v2RightHeadWrong: v2Only,
+      mcnemarP: mcnemar(headOnly, v2Only),
+    },
+  };
 }
 
 mkdirSync(out, { recursive: true });
