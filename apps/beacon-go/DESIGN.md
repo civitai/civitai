@@ -137,7 +137,8 @@ Row: `{...actor, ...values}`:
 ### 1.4 `/api/track/batch` → tables `search`, `actions`, `impressions`, `feedEvents`
 
 Sources: `src/pages/api/track/batch.ts`, `parseTrackBatch` / `trackBatchEventSchema` /
-`trackSearchSchema` / `trackActionSchema` (`track.schema.ts`), `Tracker.search` / `Tracker.action` /
+`trackSearchSchema` / `trackActionSchema` (`track.schema.ts`), `TRACK_BATCH_MAX`
+(`src/shared/constants/track.constants.ts`), `Tracker.search` / `Tracker.action` /
 `ACTOR_META_FREE_ACTION_TYPES` (`tracker.ts`).
 
 1. The same-origin guard and the body step of pulse (§1.3 steps 1 and 2): `400 invalid request`,

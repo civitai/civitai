@@ -72,6 +72,10 @@ type Config struct {
 	EvalCaptureServeRate, EvalCaptureShadowRate float64
 	// Eval is eval mode (FEED_GO_EVAL_MODE, FEED_GO_EVAL_NOW; LoadEval, DESIGN.md §19.7). Off by default.
 	Eval Eval
+	// EvalForcedOff is the environment names of the switches eval mode turned off because each needs the
+	// primary database or the key-miss fill, which eval mode never opens or wires (Load; evalforce.go).
+	// Empty outside eval mode. run() adds V1Models' (ForceEvalOffV1Models) when it logs them.
+	EvalForcedOff []string
 	// PrioritizedVersionCache is FEED_GO_PRIORITIZED_VERSION_CACHE (default off, as in production):
 	// mirrors `use-model-version-cache-for-images`. On, image.getInfinite's prioritizedUserIds requests
 	// on the Postgres path fall back (the cache-ordered branch is not ported).
@@ -356,6 +360,43 @@ type Config struct {
 	V1ImagesAnswerInputBool   bool
 	V1ImagesAnswerSort        bool
 	V1ImagesAnswerBaseModels  bool
+	// V1ImagesAnswerInputNumber, _InputUsername, _InputPeriod, _InputType, _InputIDs, _Tags and
+	// _DateCursor are FEED_GO_V1_IMAGES_ANSWER_INPUT_NUMBER, _ANSWER_INPUT_USERNAME,
+	// _ANSWER_INPUT_PERIOD, _ANSWER_INPUT_TYPE, _ANSWER_INPUT_IDS, _ANSWER_TAGS and
+	// _ANSWER_DATE_CURSOR (each default off): the route's 400 for one more kind of query each, instead
+	// of its fallback (`v1-input-number`, `v1-input-username`, `v1-input-period`, `v1-input-type`,
+	// `v1-input-ids`, `v1-tags`, `v1-cursor`): a number key Number() reads as NaN or a plain integer
+	// outside its range, a username outside its pattern, a period or type outside its enum, `ids` parts
+	// that are NaN or below 1 (or too many of them), `tags` parts that are NaN, and a feed cursor in
+	// keysetCursorSchema's Date spelling (feed.V1Ports). _ANSWER_TAGS needs FEED_GO_V1_IMAGES_SERVE_TAGS
+	// and _ANSWER_DATE_CURSOR needs FEED_GO_V1_IMAGES_ANSWER_CURSOR (ValidateV1ImagesInput).
+	V1ImagesAnswerInputNumber   bool
+	V1ImagesAnswerInputUsername bool
+	V1ImagesAnswerInputPeriod   bool
+	V1ImagesAnswerInputType     bool
+	V1ImagesAnswerInputIDs      bool
+	V1ImagesAnswerTags          bool
+	V1ImagesAnswerDateCursor    bool
+	// V1ImagesAnswerInputFraction and V1ImagesAnswerInputSpelling are
+	// FEED_GO_V1_IMAGES_ANSWER_INPUT_FRACTION and _ANSWER_INPUT_SPELLING (each default off): they widen
+	// _ANSWER_INPUT_NUMBER and _ANSWER_INPUT_IDS (each for its own keys, only while on) to a value
+	// spelled as a decimal fraction (`1.5`) and to `Infinity`, an exponent or a 0x / 0o / 0b literal,
+	// answering the issue the schema reports for the number Number() reads (feed.V1Ports). Each needs
+	// one of the two (ValidateV1ImagesInput).
+	V1ImagesAnswerInputFraction bool
+	V1ImagesAnswerInputSpelling bool
+	// V1ImagesServeOtherMethods is FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS (default off; needs
+	// FEED_GO_V1_IMAGES_SERVE_METHODS): a bodyless PUT, PATCH or DELETE on `/api/v1/images` is computed as
+	// a GET, as PublicEndpoint (no method gate) runs the handler for it, instead of `method`; a request
+	// with a body is handed back `method-body`, any other method `method-other`.
+	V1ImagesServeOtherMethods bool
+	// V1ImagesServeCrawlers is FEED_GO_V1_IMAGES_SERVE_CRAWLERS (default off): the public
+	// `/api/v1/images` route decides the verified-crawler header as the app's API request policy does
+	// (resolveVerifiedBotHeader, as FEED_GO_SERVE_CRAWLERS on the tRPC routes) and computes the answer
+	// (a verified crawler's carries PublicEndpoint's private Cache-Control) instead of handing every
+	// crawler user agent back (`crawler-user-agent`); a request only the app reads exactly is
+	// `crawler-unreadable`.
+	V1ImagesServeCrawlers bool
 	// AnswerRegionBlocked is FEED_GO_ANSWER_REGION_BLOCKED (default off): answer a public request from a
 	// region on REGION_BLOCK_CONFIG with the app's own 451 here (server.Server.AnswerRegionBlocked).
 	// Off, it is the `region-blocked` fallback, proxied to the Node app, which answers the 451.
@@ -454,6 +495,13 @@ type Config struct {
 	// V1ImagesAnswerCursor is FEED_GO_V1_IMAGES_ANSWER_CURSOR: `/api/v1/images`' 400 to a cursor that
 	// is neither the feed's own nor an offset in range (`v1-cursor`).
 	V1ImagesAnswerCursor bool
+	// V1ImagesServeUsernameMiss is FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS (default off): a `/api/v1/images`
+	// `username` the replica misses is read on the primary, as findUserIdByUsername and
+	// getAllImagesUncaptured read dbWrite next: a user there is the creator scope; none is the feed
+	// path's empty page and the legacy path's 404 `User not found` (feed.V1Deps.Primary,
+	// server.Server.V1ImagesServeUsernameMiss). Off, the `v1-username-miss` fallback. Needs the primary
+	// open (ValidateV1ImagesUsernameMiss).
+	V1ImagesServeUsernameMiss bool
 	// V1ImagesServeFeedHydrateEmpty is FEED_GO_V1_IMAGES_SERVE_FEED_HYDRATE_EMPTY (default off): a feed
 	// page whose ids the replica hydrates none of is the app's answer to it (the empty page with the
 	// feed's cursor, answerWithoutFeed('rest')) instead of the feed-hydrate-empty fallback.
@@ -786,6 +834,17 @@ func Load() (*Config, error) {
 		V1ImagesAnswerInputBool:      boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_BOOL", false),
 		V1ImagesAnswerSort:           boolEnv("FEED_GO_V1_IMAGES_ANSWER_SORT", false),
 		V1ImagesAnswerBaseModels:     boolEnv("FEED_GO_V1_IMAGES_ANSWER_BASE_MODELS", false),
+		V1ImagesAnswerInputNumber:    boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_NUMBER", false),
+		V1ImagesAnswerInputUsername:  boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_USERNAME", false),
+		V1ImagesAnswerInputPeriod:    boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_PERIOD", false),
+		V1ImagesAnswerInputType:      boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_TYPE", false),
+		V1ImagesAnswerInputIDs:       boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_IDS", false),
+		V1ImagesAnswerTags:           boolEnv("FEED_GO_V1_IMAGES_ANSWER_TAGS", false),
+		V1ImagesAnswerDateCursor:     boolEnv("FEED_GO_V1_IMAGES_ANSWER_DATE_CURSOR", false),
+		V1ImagesAnswerInputFraction:  boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_FRACTION", false),
+		V1ImagesAnswerInputSpelling:  boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_SPELLING", false),
+		V1ImagesServeOtherMethods:    boolEnv("FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS", false),
+		V1ImagesServeCrawlers:        boolEnv("FEED_GO_V1_IMAGES_SERVE_CRAWLERS", false),
 
 		InfiniteAnswerFeedUnavailable:       boolEnv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE", false),
 		InfiniteAnswerFeedUnavailableNoTime: boolEnv("FEED_GO_INFINITE_ANSWER_FEED_UNAVAILABLE_NO_TIME", false),
@@ -810,6 +869,7 @@ func Load() (*Config, error) {
 		V1ImagesAnswerPageLimit:       boolEnv("FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT", false),
 		V1ImagesAnswerFeedRefused:     boolEnv("FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED", false),
 		V1ImagesAnswerCursor:          boolEnv("FEED_GO_V1_IMAGES_ANSWER_CURSOR", false),
+		V1ImagesServeUsernameMiss:     boolEnv("FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS", false),
 		V1ImagesServeFeedHydrateEmpty: boolEnv("FEED_GO_V1_IMAGES_SERVE_FEED_HYDRATE_EMPTY", false),
 		InfiniteServeFeedHydrateEmpty: boolEnv("FEED_GO_INFINITE_SERVE_FEED_HYDRATE_EMPTY", false),
 		TRPCAnswerOrigin:              boolEnv("FEED_GO_TRPC_ANSWER_ORIGIN", false),
@@ -946,6 +1006,11 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 	c.Eval = eval
+	// Eval mode opens no primary and wires no key-miss fill: a switch that needs either is forced off
+	// here, before the validators below would refuse it (evalforce.go).
+	if c.EvalForcedOff, err = c.forceEvalOff(nil); err != nil {
+		return nil, err
+	}
 	rules, err := ParseRegionRules(os.Getenv("REGION_RESTRICTION_CONFIG"))
 	if err != nil {
 		return nil, err
@@ -972,17 +1037,11 @@ func Load() (*Config, error) {
 		return nil, errors.New("FEED_GO_CACHE_WRITEBACK needs DATABASE_URL for " + strings.Join(primaryWrites(c.CacheWriteBack), ",") +
 			" (the primary those lookups read)")
 	}
-	if c.GetAllServePersonalLeadHiddenMiss && !c.OpensPrimary() {
-		// The block lists' fill reads the primary (Node's dbWrite) through the pool feed-go opens only
-		// for the primary-reading write-back lookups: DATABASE_URL, feed-go's own read-only primary
-		// login (never the API-key write login, FEED_GO_API_KEY_WRITE_DATABASE_URL, which reads only
-		// "ApiKey"). Without that pool every block-list miss would hand back, so refuse instead.
-		return nil, errors.New("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS needs the primary pool: FEED_GO_COMPUTE_MISSES on" +
-			" and FEED_GO_CACHE_WRITEBACK naming a primary-reading cache (" + strings.Join(hydrate.PrimaryCaches, ",") + "), with DATABASE_URL")
+	if err := c.ValidateGetAllPersonalLeadHiddenMiss(); err != nil {
+		return nil, err
 	}
-	if c.V1ImagesServeGallerySettingsMiss && !c.CacheWriteBack[hydrate.MissGallerySettings] {
-		return nil, errors.New("FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS needs gallery-settings in FEED_GO_CACHE_WRITEBACK" +
-			" (Node's fallback writes the key; serving without writing would leave it cold for every reader)")
+	if err := c.ValidateV1ImagesGallerySettingsMiss(); err != nil {
+		return nil, err
 	}
 	if err := c.ValidateBearerKeyMissFill(); err != nil {
 		return nil, err
@@ -1000,6 +1059,30 @@ func Load() (*Config, error) {
 		return nil, errors.New("FEED_GO_BEARER_LAST_USED_WRITE is on without FEED_GO_API_KEY_WRITE_DATABASE_URL")
 	}
 	return c, nil
+}
+
+// ValidateGetAllPersonalLeadHiddenMiss refuses FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS without
+// the primary pool open (OpensPrimary).
+func (c *Config) ValidateGetAllPersonalLeadHiddenMiss() error {
+	if c.GetAllServePersonalLeadHiddenMiss && !c.OpensPrimary() {
+		// The block lists' fill reads the primary (Node's dbWrite) through the pool feed-go opens only
+		// for the primary-reading write-back lookups: DATABASE_URL, feed-go's own read-only primary
+		// login (never the API-key write login, FEED_GO_API_KEY_WRITE_DATABASE_URL, which reads only
+		// "ApiKey"). Without that pool every block-list miss would hand back, so refuse instead.
+		return errors.New("FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS needs the primary pool: FEED_GO_COMPUTE_MISSES on" +
+			" and FEED_GO_CACHE_WRITEBACK naming a primary-reading cache (" + strings.Join(hydrate.PrimaryCaches, ",") + "), with DATABASE_URL")
+	}
+	return nil
+}
+
+// ValidateV1ImagesGallerySettingsMiss refuses FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS without
+// gallery-settings in FEED_GO_CACHE_WRITEBACK.
+func (c *Config) ValidateV1ImagesGallerySettingsMiss() error {
+	if c.V1ImagesServeGallerySettingsMiss && !c.CacheWriteBack[hydrate.MissGallerySettings] {
+		return errors.New("FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS needs gallery-settings in FEED_GO_CACHE_WRITEBACK" +
+			" (Node's fallback writes the key; serving without writing would leave it cold for every reader)")
+	}
+	return nil
 }
 
 // ValidateBearerKeyMissFill refuses FEED_GO_BEARER_KEY_MISS_FILL without the key resolver
@@ -1331,6 +1414,40 @@ func tierMetadataKey() string {
 func (c *Config) ValidateInfiniteUsernameMiss(primaryOpen bool) error {
 	if c.InfiniteServeUsernameMiss && !primaryOpen {
 		return errors.New("FEED_GO_INFINITE_SERVE_USERNAME_MISS is on without the primary database open: it needs FEED_GO_COMPUTE_MISSES and a FEED_GO_CACHE_WRITEBACK cache that reads the primary (DATABASE_URL)")
+	}
+	return nil
+}
+
+// ValidateV1ImagesInput refuses an images input switch whose answer needs another switch that is off:
+// FEED_GO_V1_IMAGES_ANSWER_TAGS without FEED_GO_V1_IMAGES_SERVE_TAGS (`tags` is the v1-tags fallback
+// before it is read), FEED_GO_V1_IMAGES_ANSWER_DATE_CURSOR without FEED_GO_V1_IMAGES_ANSWER_CURSOR (the
+// cursor answer it widens), FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS without
+// FEED_GO_V1_IMAGES_SERVE_METHODS (the method decision it widens), and
+// FEED_GO_V1_IMAGES_ANSWER_INPUT_FRACTION or _ANSWER_INPUT_SPELLING with neither
+// FEED_GO_V1_IMAGES_ANSWER_INPUT_NUMBER nor _ANSWER_INPUT_IDS (the answers they widen): each would claim
+// what it cannot do.
+func (c *Config) ValidateV1ImagesInput() error {
+	switch {
+	case c.V1ImagesAnswerTags && !c.V1ImagesServeTags:
+		return errors.New("FEED_GO_V1_IMAGES_ANSWER_TAGS is on without FEED_GO_V1_IMAGES_SERVE_TAGS: a tags query is handed back before its parts are read, so it would answer none")
+	case c.V1ImagesAnswerDateCursor && !c.V1ImagesAnswerCursor:
+		return errors.New("FEED_GO_V1_IMAGES_ANSWER_DATE_CURSOR is on without FEED_GO_V1_IMAGES_ANSWER_CURSOR: the date cursor's 400 is written with the cursor answer that switch turns on")
+	case c.V1ImagesServeOtherMethods && !c.V1ImagesServeMethods:
+		return errors.New("FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS is on without FEED_GO_V1_IMAGES_SERVE_METHODS: the images route decides a method other than GET only with that switch")
+	case c.V1ImagesAnswerInputFraction && !c.V1ImagesAnswerInputNumber && !c.V1ImagesAnswerInputIDs:
+		return errors.New("FEED_GO_V1_IMAGES_ANSWER_INPUT_FRACTION is on without FEED_GO_V1_IMAGES_ANSWER_INPUT_NUMBER or FEED_GO_V1_IMAGES_ANSWER_INPUT_IDS: it widens their answers, so alone it would answer none")
+	case c.V1ImagesAnswerInputSpelling && !c.V1ImagesAnswerInputNumber && !c.V1ImagesAnswerInputIDs:
+		return errors.New("FEED_GO_V1_IMAGES_ANSWER_INPUT_SPELLING is on without FEED_GO_V1_IMAGES_ANSWER_INPUT_NUMBER or FEED_GO_V1_IMAGES_ANSWER_INPUT_IDS: it widens their answers, so alone it would answer none")
+	}
+	return nil
+}
+
+// ValidateV1ImagesUsernameMiss refuses FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS unless the primary is open
+// (primaryOpen, as ValidateInfiniteUsernameMiss reads it): without it every username miss would still
+// fall back, so the setting would claim what it cannot do.
+func (c *Config) ValidateV1ImagesUsernameMiss(primaryOpen bool) error {
+	if c.V1ImagesServeUsernameMiss && !primaryOpen {
+		return errors.New("FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS is on without the primary database open: it needs FEED_GO_COMPUTE_MISSES and a FEED_GO_CACHE_WRITEBACK cache that reads the primary (DATABASE_URL)")
 	}
 	return nil
 }

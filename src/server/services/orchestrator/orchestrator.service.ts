@@ -23,6 +23,7 @@ import { isTrustedOrchestratorUrl } from '~/server/services/orchestrator/trusted
 import { submitWorkflowWithRetry } from '~/server/services/orchestrator/workflows';
 import { getRetryAfterSeconds } from '~/server/services/orchestrator/retry-after';
 import { submitSongScan, submitVideoAudioScan } from '~/server/services/video-audio-scan.service';
+import { submitRatingV2ShadowScan } from '~/server/services/rating-v2-shadow.service';
 import { hashContent } from '~/server/services/entity-moderation.service';
 import { FLIPT_FEATURE_FLAGS, isFlipt } from '~/server/flipt/client';
 import { videoDurationSeconds } from '~/server/services/blocks/block-collection-item-fields';
@@ -428,6 +429,16 @@ export async function createImageIngestionRequest({
   // Not awaited: the shadow audio scan must not slow or fail the visual submit.
   if (data && type === 'video' && callbackUrl)
     void submitVideoAudioScan({ imageId, mediaUrl: edgeUrl, priority });
+  // Not awaited: the shadow scan must not slow or fail the main submit. Its URL is the main scan's.
+  if (data && type === 'image' && callbackUrl)
+    void submitRatingV2ShadowScan({ imageId, mediaUrl: edgeUrl }).catch((error) =>
+      logToAxiom({
+        type: 'error',
+        name: imageIngestionLogName(useImageScanning),
+        imageId,
+        error: safeError(new Error('rating-v2 shadow submit failed', { cause: error })),
+      })
+    );
 
   if (!data) {
     logToAxiom({

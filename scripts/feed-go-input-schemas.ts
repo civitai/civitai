@@ -22,6 +22,7 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as z from 'zod';
+import { IMAGE_IDS_BATCH_MAX } from '~/server/common/constants';
 import { getInfiniteImagesSchema } from '~/server/schema/image.schema';
 import { imagesEndpointSchema } from '~/server/schema/images-endpoint.schema';
 import { getAllModelsInputSchema, modelsEndpointSchema } from '~/server/schema/model.schema';
@@ -68,8 +69,9 @@ function project(schema: z.ZodType) {
 // accepts: each preprocess keeps an array as it is. Every other key rejects an array.
 const IMAGES_ENDPOINT_ARRAY_KEYS = new Set(['ids', 'tags', 'baseModels']);
 // `/api/v1/images` keys whose rejection of a string is the same issue whatever the string: an enum, a
-// booleanString, or `nsfw`'s union of both (no issue names the value it received).
+// booleanString, `nsfw`'s union of both, or `username`'s pattern (no issue names the value it received).
 const IMAGES_ENDPOINT_STRING_KEYS = [
+  'username',
   'period',
   'sort',
   'nsfw',
@@ -91,7 +93,22 @@ const IMAGES_ENDPOINT_STRING_KEYS = [
  *     two strings, the shortest req.query holds for a repeated key; the issue names no value);
  *   - `invalid`: per IMAGES_ENDPOINT_STRING_KEYS key, its one issue for a string it rejects;
  *   - `item`: `baseModels`' issue for an element that is no base model name, at index 0 (Go writes
- *     the element's own index into `path`).
+ *     the element's own index into `path`);
+ *   - `nan`: per numeric key, its issue for a string Number() reads as NaN (sent 'feed-go-invalid'):
+ *     numericString's custom issue names the value (Go writes the request's value in its place),
+ *     `browsingLevel`'s z.coerce issue does not;
+ *   - `range`: `limit`'s and `browsingLevel`'s issues below their minimum (`<key>.min`, sent -1) and
+ *     above their maximum (`<key>.max`, sent one past it);
+ *   - `element`: per kind of rejected element, its issue at index 0 (`ids.nan`, `ids.min` for 0,
+ *     `ids.int` for 1.5, `ids.infinity` and `ids.negInfinity` for the strings Number() reads as
+ *     Infinity and -Infinity, `tags.nan`; Go writes the element's own index into `path`);
+ *   - `tooMany`: `ids`' issue for more parts than IMAGE_IDS_BATCH_MAX (the only issue zod reports
+ *     then, whatever the parts hold);
+ *   - `infinite`: per numeric key, its issue for a string Number() reads as Infinity
+ *     (`<key>.infinity`, sent 'Infinity') and as -Infinity (`<key>.negInfinity`, sent '-Infinity'):
+ *     z.number() refuses a non-finite number, and the issue names no value but its sign;
+ *   - `fraction`: `browsingLevel`'s issue for a finite number that is no integer (sent 1.5; its
+ *     `.int()` reports only that, whatever the value's sign or size).
  *
  * Each is checked to be exactly one issue on that key's path, or the projection throws.
  */
@@ -111,8 +128,52 @@ function imagesEndpointIssues() {
   const invalid: Record<string, unknown> = {};
   for (const key of IMAGES_ENDPOINT_STRING_KEYS) invalid[key] = one(key, 'feed-go-invalid', [key]);
   const item = { baseModels: one('baseModels', ['feed-go-invalid'], ['baseModels', 0]) };
-  return { order, repeated, invalid, item };
+  const nan: Record<string, unknown> = {};
+  for (const key of IMAGES_ENDPOINT_NUMBER_KEYS) nan[key] = one(key, 'feed-go-invalid', [key]);
+  const range = {
+    'limit.min': one('limit', '-1', ['limit']),
+    'limit.max': one('limit', '201', ['limit']),
+    'browsingLevel.min': one('browsingLevel', '-1', ['browsingLevel']),
+    'browsingLevel.max': one('browsingLevel', '2147483648', ['browsingLevel']),
+  };
+  const element = {
+    'ids.nan': one('ids', 'feed-go-invalid', ['ids', 0]),
+    'ids.min': one('ids', '0', ['ids', 0]),
+    'ids.int': one('ids', '1.5', ['ids', 0]),
+    'ids.infinity': one('ids', 'Infinity', ['ids', 0]),
+    'ids.negInfinity': one('ids', '-Infinity', ['ids', 0]),
+    'tags.nan': one('tags', 'feed-go-invalid', ['tags', 0]),
+  };
+  const tooMany = {
+    ids: one(
+      'ids',
+      Array(IMAGE_IDS_BATCH_MAX + 1)
+        .fill('1')
+        .join(','),
+      ['ids']
+    ),
+  };
+  const infinite: Record<string, unknown> = {};
+  for (const key of IMAGES_ENDPOINT_NUMBER_KEYS) {
+    infinite[`${key}.infinity`] = one(key, 'Infinity', [key]);
+    infinite[`${key}.negInfinity`] = one(key, '-Infinity', [key]);
+  }
+  const fraction = { browsingLevel: one('browsingLevel', '1.5', ['browsingLevel']) };
+  return { order, repeated, invalid, item, nan, range, element, tooMany, infinite, fraction };
 }
+
+// `/api/v1/images` keys read as numbers: numericString's (a NaN is its custom issue) and
+// `browsingLevel` (z.coerce.number(): a NaN is an invalid_type issue).
+const IMAGES_ENDPOINT_NUMBER_KEYS = [
+  'limit',
+  'page',
+  'postId',
+  'modelId',
+  'modelVersionId',
+  'imageId',
+  'userId',
+  'browsingLevel',
+];
 
 // `/api/v1/models` keys whose rejection of a string is the same issue whatever the string: an enum
 // (`types` and `status` are a union of the enum and its array, whose issue names no value either), or a

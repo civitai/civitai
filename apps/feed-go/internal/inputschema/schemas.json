@@ -415,6 +415,16 @@
       }
     },
     "invalid": {
+      "username": {
+        "origin": "string",
+        "code": "invalid_format",
+        "format": "regex",
+        "pattern": "/^[A-Za-z0-9_]*$/",
+        "path": [
+          "username"
+        ],
+        "message": "The \"username\" field can only contain letters, numbers, and _."
+      },
       "period": {
         "code": "invalid_value",
         "values": [
@@ -894,6 +904,340 @@
           0
         ],
         "message": "Invalid option: expected one of \"Anima\"|\"AuraFlow\"|\"Chroma\"|\"CogVideoX\"|\"Ernie\"|\"Flux.1 S\"|\"Flux.1 D\"|\"Flux.1 Krea\"|\"Flux.1 Kontext\"|\"Flux.2 D\"|\"Flux.2 Klein 9B\"|\"Flux.2 Klein 9B-base\"|\"Flux.2 Klein 4B\"|\"Flux.2 Klein 4B-base\"|\"Flux.3\"|\"Flux.3 Klein\"|\"Flux.3 Klein-base\"|\"MOSS Image\"|\"Fibo 2.0\"|\"Fibo 2.0 Turbo\"|\"Flux 3 Video\"|\"Grok\"|\"HappyHorse\"|\"HiDream\"|\"HiDream-O1\"|\"Hunyuan 1\"|\"Hunyuan Video\"|\"Ideogram 4.0\"|\"Ideogram 4.5\"|\"Ideogram 4.6\"|\"Boogu\"|\"Illustrious\"|\"Imagen4\"|\"Kolors\"|\"Krea 2\"|\"Krea 2 Turbo\"|\"Krea 3\"|\"LTXV\"|\"LTXV2\"|\"LTXV 2.3\"|\"LTXV 2.5\"|\"Lens\"|\"Lumina\"|\"MageFlow\"|\"MAI\"|\"Mochi\"|\"Nano Banana\"|\"NoobAI\"|\"ODOR\"|\"OpenAI\"|\"Upscaler\"|\"Other\"|\"PixArt a\"|\"PixArt E\"|\"Playground v2\"|\"Pony\"|\"Pony V7\"|\"Qwen\"|\"Qwen 2\"|\"Qwen 2.1\"|\"Qwen 3\"|\"Stable Cascade\"|\"SD 1.4\"|\"SD 1.5\"|\"SD 1.5 LCM\"|\"SD 1.5 Hyper\"|\"SD 2.0\"|\"SD 2.0 768\"|\"SD 2.1\"|\"SD 2.1 768\"|\"SD 2.1 Unclip\"|\"SD 3\"|\"SD 3.5\"|\"SD 3.5 Large\"|\"SD 3.5 Large Turbo\"|\"SD 3.5 Medium\"|\"SDXL 0.9\"|\"SDXL 1.0\"|\"SDXL 1.0 LCM\"|\"SDXL Lightning\"|\"SDXL Hyper\"|\"SDXL Turbo\"|\"SDXL Distilled\"|\"Reve\"|\"Muse Image\"|\"Seedream\"|\"SVD\"|\"SVD XT\"|\"Sora 2\"|\"Veo 3\"|\"Gemini Omni\"|\"Wan Video\"|\"Wan Video 1.3B t2v\"|\"Wan Video 14B t2v\"|\"Wan Video 14B i2v 480p\"|\"Wan Video 14B i2v 720p\"|\"Wan Video 2.2 TI2V-5B\"|\"Wan Video 2.2 I2V-A14B\"|\"Wan Video 2.2 T2V-A14B\"|\"Wan Video 2.5 T2V\"|\"Wan Video 2.5 I2V\"|\"Wan Image 2.7\"|\"Wan Video 2.7\"|\"Wan Video 3.0\"|\"ZImageTurbo\"|\"ZImageBase\"|\"Ming Image Design 0.1\"|\"Ming Image Design Layer 0.1\"|\"Vidu Q1\"|\"MiniMax H3\"|\"MiniMax H3 Image\"|\"Kling\"|\"Seedance\"|\"ACE Audio\"|\"MiniMax Music 3\"|\"YuE2\"|\"Sonilo\"|\"Seed Audio\"|\"PolyGen\"|\"Tripo\"|\"Hunyuan3D\"|\"Pixal3D\"|\"Trellis.2\""
+      }
+    },
+    "nan": {
+      "limit": {
+        "message": "'feed-go-invalid' cannot be converted to a number",
+        "code": "custom",
+        "path": [
+          "limit"
+        ]
+      },
+      "page": {
+        "message": "'feed-go-invalid' cannot be converted to a number",
+        "code": "custom",
+        "path": [
+          "page"
+        ]
+      },
+      "postId": {
+        "message": "'feed-go-invalid' cannot be converted to a number",
+        "code": "custom",
+        "path": [
+          "postId"
+        ]
+      },
+      "modelId": {
+        "message": "'feed-go-invalid' cannot be converted to a number",
+        "code": "custom",
+        "path": [
+          "modelId"
+        ]
+      },
+      "modelVersionId": {
+        "message": "'feed-go-invalid' cannot be converted to a number",
+        "code": "custom",
+        "path": [
+          "modelVersionId"
+        ]
+      },
+      "imageId": {
+        "message": "'feed-go-invalid' cannot be converted to a number",
+        "code": "custom",
+        "path": [
+          "imageId"
+        ]
+      },
+      "userId": {
+        "message": "'feed-go-invalid' cannot be converted to a number",
+        "code": "custom",
+        "path": [
+          "userId"
+        ]
+      },
+      "browsingLevel": {
+        "expected": "number",
+        "code": "invalid_type",
+        "received": "NaN",
+        "path": [
+          "browsingLevel"
+        ],
+        "message": "Invalid input: expected number, received NaN"
+      }
+    },
+    "range": {
+      "limit.min": {
+        "origin": "number",
+        "code": "too_small",
+        "minimum": 0,
+        "inclusive": true,
+        "path": [
+          "limit"
+        ],
+        "message": "Too small: expected number to be >=0"
+      },
+      "limit.max": {
+        "origin": "number",
+        "code": "too_big",
+        "maximum": 200,
+        "inclusive": true,
+        "path": [
+          "limit"
+        ],
+        "message": "Too big: expected number to be <=200"
+      },
+      "browsingLevel.min": {
+        "origin": "number",
+        "code": "too_small",
+        "minimum": 0,
+        "inclusive": true,
+        "path": [
+          "browsingLevel"
+        ],
+        "message": "Too small: expected number to be >=0"
+      },
+      "browsingLevel.max": {
+        "origin": "number",
+        "code": "too_big",
+        "maximum": 2147483647,
+        "inclusive": true,
+        "path": [
+          "browsingLevel"
+        ],
+        "message": "Too big: expected number to be <=2147483647"
+      }
+    },
+    "element": {
+      "ids.nan": {
+        "expected": "number",
+        "code": "invalid_type",
+        "received": "NaN",
+        "path": [
+          "ids",
+          0
+        ],
+        "message": "Invalid input: expected number, received NaN"
+      },
+      "ids.min": {
+        "origin": "number",
+        "code": "too_small",
+        "minimum": 0,
+        "inclusive": false,
+        "path": [
+          "ids",
+          0
+        ],
+        "message": "Too small: expected number to be >0"
+      },
+      "ids.int": {
+        "expected": "int",
+        "format": "safeint",
+        "code": "invalid_type",
+        "path": [
+          "ids",
+          0
+        ],
+        "message": "Invalid input: expected int, received number"
+      },
+      "ids.infinity": {
+        "expected": "number",
+        "code": "invalid_type",
+        "received": "Infinity",
+        "path": [
+          "ids",
+          0
+        ],
+        "message": "Invalid input: expected number, received Infinity"
+      },
+      "ids.negInfinity": {
+        "expected": "number",
+        "code": "invalid_type",
+        "received": "-Infinity",
+        "path": [
+          "ids",
+          0
+        ],
+        "message": "Invalid input: expected number, received -Infinity"
+      },
+      "tags.nan": {
+        "expected": "number",
+        "code": "invalid_type",
+        "received": "NaN",
+        "path": [
+          "tags",
+          0
+        ],
+        "message": "Invalid input: expected number, received NaN"
+      }
+    },
+    "tooMany": {
+      "ids": {
+        "origin": "array",
+        "code": "too_big",
+        "maximum": 100,
+        "inclusive": true,
+        "path": [
+          "ids"
+        ],
+        "message": "Too big: expected array to have <=100 items"
+      }
+    },
+    "infinite": {
+      "limit.infinity": {
+        "expected": "number",
+        "code": "invalid_type",
+        "received": "Infinity",
+        "path": [
+          "limit"
+        ],
+        "message": "Invalid input: expected number, received Infinity"
+      },
+      "limit.negInfinity": {
+        "expected": "number",
+        "code": "invalid_type",
+        "received": "-Infinity",
+        "path": [
+          "limit"
+        ],
+        "message": "Invalid input: expected number, received -Infinity"
+      },
+      "page.infinity": {
+        "expected": "number",
+        "code": "invalid_type",
+        "received": "Infinity",
+        "path": [
+          "page"
+        ],
+        "message": "Invalid input: expected number, received Infinity"
+      },
+      "page.negInfinity": {
+        "expected": "number",
+        "code": "invalid_type",
+        "received": "-Infinity",
+        "path": [
+          "page"
+        ],
+        "message": "Invalid input: expected number, received -Infinity"
+      },
+      "postId.infinity": {
+        "expected": "number",
+        "code": "invalid_type",
+        "received": "Infinity",
+        "path": [
+          "postId"
+        ],
+        "message": "Invalid input: expected number, received Infinity"
+      },
+      "postId.negInfinity": {
+        "expected": "number",
+        "code": "invalid_type",
+        "received": "-Infinity",
+        "path": [
+          "postId"
+        ],
+        "message": "Invalid input: expected number, received -Infinity"
+      },
+      "modelId.infinity": {
+        "expected": "number",
+        "code": "invalid_type",
+        "received": "Infinity",
+        "path": [
+          "modelId"
+        ],
+        "message": "Invalid input: expected number, received Infinity"
+      },
+      "modelId.negInfinity": {
+        "expected": "number",
+        "code": "invalid_type",
+        "received": "-Infinity",
+        "path": [
+          "modelId"
+        ],
+        "message": "Invalid input: expected number, received -Infinity"
+      },
+      "modelVersionId.infinity": {
+        "expected": "number",
+        "code": "invalid_type",
+        "received": "Infinity",
+        "path": [
+          "modelVersionId"
+        ],
+        "message": "Invalid input: expected number, received Infinity"
+      },
+      "modelVersionId.negInfinity": {
+        "expected": "number",
+        "code": "invalid_type",
+        "received": "-Infinity",
+        "path": [
+          "modelVersionId"
+        ],
+        "message": "Invalid input: expected number, received -Infinity"
+      },
+      "imageId.infinity": {
+        "expected": "number",
+        "code": "invalid_type",
+        "received": "Infinity",
+        "path": [
+          "imageId"
+        ],
+        "message": "Invalid input: expected number, received Infinity"
+      },
+      "imageId.negInfinity": {
+        "expected": "number",
+        "code": "invalid_type",
+        "received": "-Infinity",
+        "path": [
+          "imageId"
+        ],
+        "message": "Invalid input: expected number, received -Infinity"
+      },
+      "userId.infinity": {
+        "expected": "number",
+        "code": "invalid_type",
+        "received": "Infinity",
+        "path": [
+          "userId"
+        ],
+        "message": "Invalid input: expected number, received Infinity"
+      },
+      "userId.negInfinity": {
+        "expected": "number",
+        "code": "invalid_type",
+        "received": "-Infinity",
+        "path": [
+          "userId"
+        ],
+        "message": "Invalid input: expected number, received -Infinity"
+      },
+      "browsingLevel.infinity": {
+        "expected": "number",
+        "code": "invalid_type",
+        "received": "Infinity",
+        "path": [
+          "browsingLevel"
+        ],
+        "message": "Invalid input: expected number, received Infinity"
+      },
+      "browsingLevel.negInfinity": {
+        "expected": "number",
+        "code": "invalid_type",
+        "received": "-Infinity",
+        "path": [
+          "browsingLevel"
+        ],
+        "message": "Invalid input: expected number, received -Infinity"
+      }
+    },
+    "fraction": {
+      "browsingLevel": {
+        "expected": "int",
+        "format": "safeint",
+        "code": "invalid_type",
+        "path": [
+          "browsingLevel"
+        ],
+        "message": "Invalid input: expected int, received number"
       }
     }
   },

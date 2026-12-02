@@ -267,7 +267,15 @@ vi.mock('~/server/services/paid-access.service', async (importOriginal) => ({
       new Map(
         (state.world.paidAccessGates as number[])
           .filter((id) => ids.includes(id))
-          .map((id) => [id, { earlyAccessDeadline: null, gated: true }])
+          .map((id) => [
+            id,
+            {
+              earlyAccessDeadline: null,
+              gated: true,
+              // getModelPaidAccessGates' gated versions (Hide Paid drops them from the card).
+              versionIds: (state.world.paidAccessGateVersions?.[id] ?? []) as number[],
+            },
+          ])
       )
   ),
   bustPaidAccessCache: vi.fn(),

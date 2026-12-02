@@ -63,6 +63,8 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 		return s.V1Models != nil && s.V1Models.Deps != nil && s.V1Models.Deps.Config.AnswerSortRecentlyAdded
 	case nodeanswer.V1ModelsUserNotFound:
 		return s.V1Models != nil && s.V1Models.Deps != nil && s.V1Models.Deps.Config.ServeUsernameMiss
+	case nodeanswer.V1ModelsAvailabilityPrivate:
+		return s.V1Models != nil && s.V1Models.Deps != nil && s.V1Models.Deps.Config.ServeAvailability
 	case nodeanswer.V1ImagesPageLimit:
 		return s.V1ImagesAnswerPageLimit
 	case nodeanswer.V1ImagesFeedRefused:
@@ -72,6 +74,8 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 		return s.V1 != nil && s.V1.Ports.AnswersInput()
 	case nodeanswer.V1ImagesCursor:
 		return s.V1ImagesAnswerCursor
+	case nodeanswer.V1ImagesUserNotFound:
+		return s.V1ImagesServeUsernameMiss
 	case nodeanswer.TRPCOrigin:
 		return s.TRPCAnswerOrigin
 	case nodeanswer.GetAllInputPage:
@@ -114,12 +118,12 @@ var v1FixedKinds = map[string][]nodeanswer.Kind{
 	EndpointV1Models: {
 		nodeanswer.V1ModelsMethod, nodeanswer.V1ModelsAuthedOnly, nodeanswer.V1ModelsOwnListUnauthorized, nodeanswer.V1ModelsPageLimit,
 		nodeanswer.V1ModelsInputInvalid, nodeanswer.V1ModelsQueryPage, nodeanswer.V1ModelsRecentlyAdded,
-		nodeanswer.V1ModelsUserNotFound,
+		nodeanswer.V1ModelsUserNotFound, nodeanswer.V1ModelsAvailabilityPrivate,
 	},
 	EndpointV1ModelsID: {nodeanswer.V1ModelsIDMethod},
 	EndpointV1Images: {
 		nodeanswer.V1ImagesMethod, nodeanswer.V1ImagesPageLimit, nodeanswer.V1ImagesFeedRefused,
-		nodeanswer.V1ImagesInputInvalid, nodeanswer.V1ImagesCursor,
+		nodeanswer.V1ImagesInputInvalid, nodeanswer.V1ImagesCursor, nodeanswer.V1ImagesUserNotFound,
 	},
 }
 
@@ -138,6 +142,11 @@ func (s *Server) answerV1Fixed(ctx context.Context, span trace.Span, start time.
 	}
 	writeV1Fixed(w, r, a)
 	s.countFixed(ctx, span, start, endpoint, a, err)
+	if endpoint == EndpointV1Images {
+		for _, p := range a.Ports {
+			s.countV1ImagesPort(p, V1ImagesPortAnswered)
+		}
+	}
 	return true
 }
 
@@ -240,7 +249,13 @@ func (s *Server) v1Method(r *http.Request, endpoint string) (*http.Request, erro
 	// Next's API resolver parses the body before any route code runs, whatever the method, and can
 	// answer first (a 400 for JSON it cannot parse or a charset it cannot decode, a 413 past its size
 	// limit), so only a request it cannot refuse is decided here (bodyless).
+	other := endpoint == EndpointV1Images && s.V1ImagesServeOtherMethods
 	if !on || !bodyless(r) {
+		if on && other {
+			// FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS: a body Next's parser reads before the handler.
+			s.countV1ImagesPort(V1ImagesPortOtherMethods, V1ImagesPortHandedBack)
+			return nil, fallback.New("method-body")
+		}
 		return nil, errMethod()
 	}
 	switch endpoint {
@@ -263,6 +278,17 @@ func (s *Server) v1Method(r *http.Request, endpoint string) (*http.Request, erro
 	}
 	if r.Method == http.MethodHead || r.Method == http.MethodPost {
 		return asGet(r), nil
+	}
+	if other {
+		// PublicEndpoint has no method gate: the handler runs a bodyless PUT, PATCH or DELETE as it runs
+		// a GET (nothing it reads depends on the method).
+		switch r.Method {
+		case http.MethodPut, http.MethodPatch, http.MethodDelete:
+			s.countV1ImagesPort(V1ImagesPortOtherMethods, V1ImagesPortAnswered)
+			return asGet(r), nil
+		}
+		s.countV1ImagesPort(V1ImagesPortOtherMethods, V1ImagesPortHandedBack)
+		return nil, fallback.New("method-other")
 	}
 	return nil, errMethod()
 }

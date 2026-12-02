@@ -197,6 +197,15 @@ type Metrics struct {
 	// endpoint, class: auth.ImagesQueryTokenClasses), served or handed back alike. Seeded on the images
 	// route for every class; 0 with the switch off (nothing is read then).
 	V1ImagesQueryToken *prometheus.CounterVec
+	// V1ImagesInputPort counts the public `GET /api/v1/images` ports of the input, method and crawler
+	// switches (feed_go_v1_images_input_port_total: endpoint, port: V1ImagesPorts, outcome: answered or
+	// handed-back), each only with its switch on. Seeded on the images route for every port and outcome.
+	V1ImagesInputPort *prometheus.CounterVec
+	// V1ImagesUsernameMiss counts the public `GET /api/v1/images` `username` lookups the replica missed
+	// and FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS read on the primary, by outcome
+	// (feed_go_v1_images_username_miss_total: endpoint, outcome: feed.UsernameMissOutcomes). Seeded on the
+	// images route for every outcome; 0 with the switch off (nothing is read then).
+	V1ImagesUsernameMiss *prometheus.CounterVec
 	// V1ImagesKeyPort counts the public `GET /api/v1/images` credential decisions of the key ports
 	// (feed_go_v1_images_key_port_total: endpoint, port: V1ImagesKeyPorts, outcome: decided or
 	// handed-back), each only with its switch on: key-none (FEED_GO_V1_IMAGES_SERVE_KEY_NONE), key-scope
@@ -476,6 +485,14 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "feed_go_v1_images_query_token_total",
 			Help: "Public GET /api/v1/images requests carrying a token query value and no Authorization header, read with FEED_GO_V1_IMAGES_SERVE_QUERY_TOKEN on, by class: full (a cached full-scope personal key: decided as the same key in the header), scoped (any other cached key: decided as the header key), miss (no principal-cache entry and no ApiKey row to fill it from, possibly the webhook token, or a failed read: handed back v1-images-query-token-miss), signed-out (a provider or service token: answered signed out, or handed back v1-images-query-token-cookie with a session cookie), other (several token values, an ambiguous escape, a malformed value, or a cached entry the app would not answer from the cache: handed back). Counted whatever the outcome.",
 		}, []string{EndpointLabel, "class"}),
+		V1ImagesInputPort: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_v1_images_input_port_total",
+			Help: "Public GET /api/v1/images requests a port switch decided, each counted only with its switch on, by port: input-number, input-username, input-period, input-type, input-ids, tags, date-cursor (FEED_GO_V1_IMAGES_ANSWER_*: the app's 400 written here, answered; a shape the port leaves, handed back under the port's reason), other-methods (FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS: a bodyless PUT, PATCH or DELETE computed as a GET, answered; a body or another method, handed back method-body / method-other), crawlers (FEED_GO_V1_IMAGES_SERVE_CRAWLERS: a crawler user agent's verified-crawler header decided here, answered; crawler-unreadable, handed back). For other-methods and crawlers, answered means computed onward: the page may still hand back for a reason of its own.",
+		}, []string{EndpointLabel, "port", "outcome"}),
+		V1ImagesUsernameMiss: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "feed_go_v1_images_username_miss_total",
+			Help: "Public GET /api/v1/images username lookups the replica missed, read on the primary with FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS on (as findUserIdByUsername and getAllImagesUncaptured read dbWrite next), by outcome: found (the primary has the user: the page is computed for it), empty (none, on the feed path: the app's empty page, answered), not-found (none, on the legacy path: the app's 404 User not found, answered), failed (the primary read failed: handed back v1-username-miss-failed).",
+		}, []string{EndpointLabel, "outcome"}),
 		V1ImagesKeyPort: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "feed_go_v1_images_key_port_total",
 			Help: "Public GET /api/v1/images credential decisions of the key ports, each counted only with its switch on, by port: key-none (FEED_GO_V1_IMAGES_SERVE_KEY_NONE: an Authorization header with no token part, read as no credential), key-scope (FEED_GO_V1_IMAGES_SERVE_KEY_SCOPE: a key holding neither MediaRead nor AIServicesRead, decided under REST_SCOPE_ENFORCE), oauth-key (FEED_GO_V1_IMAGES_SERVE_OAUTH_KEY: a key the app never caches, read from the primary); and outcome: decided (the credential step answered; the page may still hand back for its own reason) or handed-back (the credential step fell back under its own reason).",
@@ -635,7 +652,7 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 		m.ShadowPhase, m.ShadowPhaseCPU, m.ShadowPhaseSolo, m.ShadowPhaseSoloWall,
 		m.GoFirst, m.GoFirstMiss, m.GoFirstDropped, m.GoFirstRaced, m.GoFirstDBReads, m.GoFirstPages, m.GoFirstCheckLag,
 		m.Panics, m.RevocationDegraded, m.JWKSRefresh, m.JWKSStale, m.FallbackProxyErrors, m.CacheMisses, m.PersonalLeadMiss, m.CacheWrites, m.BearerLastUsed, m.APIKeySessionHub, m.Errors, serveInFlight, m.SearchRejected,
-		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.HydrateRetry, m.ShadowServable, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession, m.V1ImagesQueryToken, m.V1ImagesKeyPort, m.V1UnknownKey, m.V1ModelsListOwnUsername, m.V1ModelsOwnList)
+		m.SessionCookieSlot, m.DevalueWrites, m.FeedUnavailable, m.FeedRetry, m.HydrateRetry, m.ShadowServable, m.MetricsFullWait, m.ParityLongRefused, m.TRPCEntry, m.V1ModelsListKey, m.V1ModelsListSession, m.V1ImagesQueryToken, m.V1ImagesKeyPort, m.V1ImagesInputPort, m.V1ImagesUsernameMiss, m.V1UnknownKey, m.V1ModelsListOwnUsername, m.V1ModelsOwnList)
 	for _, e := range []string{EndpointAsPosts, EndpointModelGetAll, EndpointInfinite} {
 		for _, entry := range []string{TRPCEntryTRPCGo, TRPCEntryNodePath} {
 			for _, sess := range []string{TRPCEntrySessionCookie, TRPCEntrySessionNone} {
@@ -660,6 +677,14 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 	}
 	for _, c := range auth.ImagesQueryTokenClasses {
 		m.V1ImagesQueryToken.WithLabelValues(EndpointV1Images, c)
+	}
+	for _, p := range V1ImagesPorts() {
+		for _, o := range []string{V1ImagesPortAnswered, V1ImagesPortHandedBack} {
+			m.V1ImagesInputPort.WithLabelValues(EndpointV1Images, p, o)
+		}
+	}
+	for _, o := range feed.UsernameMissOutcomes {
+		m.V1ImagesUsernameMiss.WithLabelValues(EndpointV1Images, o)
 	}
 	for _, p := range V1ImagesKeyPorts {
 		for _, o := range []string{V1ImagesKeyPortDecided, V1ImagesKeyPortHandedBack} {

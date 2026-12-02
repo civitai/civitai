@@ -56,12 +56,18 @@ export interface ServiceTokenSourceInput extends Omit<MintServiceTokenInput, 'si
 export interface ServiceTokenSourceDeps {
   mint?: typeof mintServiceToken;
   now?: () => number;
+  /** Hears the first failed background refresh of each failure streak. */
+  onRefreshError?: (error: unknown) => void;
 }
 
 // After the resource rejects a token, at most one replacement is minted per window: a burst of
 // rejections would otherwise spend the hub's per-client mint limit and get good mints refused.
 const FORCED_MINT_FLOOR_MS = 30_000;
 const DEFAULT_MINT_TIMEOUT_MS = 8_000;
+// After a failed mint (a refusal or a timeout), no mint is tried for this long, doubling per failure up
+// to the cap: during a hub outage, mint traffic would otherwise follow the request rate.
+const MINT_BACKOFF_MS = 5_000;
+const MINT_BACKOFF_MAX_MS = 60_000;
 
 /**
  * A service client's token for one resource, cached in this process. A token is served as is for the
@@ -77,29 +83,46 @@ export function createServiceTokenSource(
     resource,
     timeoutMs = DEFAULT_MINT_TIMEOUT_MS,
   }: ServiceTokenSourceInput,
-  { mint = mintServiceToken, now = Date.now }: ServiceTokenSourceDeps = {}
+  {
+    mint = mintServiceToken,
+    now = Date.now,
+    onRefreshError = (error) => console.warn('[service-token] background refresh failed', error),
+  }: ServiceTokenSourceDeps = {}
 ) {
   let current: { token: string; mintedAt: number; lifetimeMs: number } | null = null;
   let inflight: Promise<string> | null = null;
   let rejected = false;
   let lastForcedMintAt = -Infinity;
+  let failure: { error: unknown; until: number; delayMs: number } | null = null;
+  let refreshErrorReported = false;
 
   const servable = (at: number) =>
     current !== null && at - current.mintedAt < (current.lifetimeMs * 2) / 3;
 
   const startMint = (): Promise<string> => {
     if (inflight) return inflight;
+    if (failure && now() < failure.until) return Promise.reject(failure.error);
     const minting = (async () => {
       const startedAt = now();
-      const { accessToken, expiresIn } = await mint({
-        clientId,
-        clientSecret,
-        resource,
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      current = { token: accessToken, mintedAt: startedAt, lifetimeMs: expiresIn * 1000 };
-      rejected = false;
-      return accessToken;
+      try {
+        const { accessToken, expiresIn } = await mint({
+          clientId,
+          clientSecret,
+          resource,
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        current = { token: accessToken, mintedAt: startedAt, lifetimeMs: expiresIn * 1000 };
+        rejected = false;
+        failure = null;
+        refreshErrorReported = false;
+        return accessToken;
+      } catch (error) {
+        const delayMs = failure
+          ? Math.min(failure.delayMs * 2, MINT_BACKOFF_MAX_MS)
+          : MINT_BACKOFF_MS;
+        failure = { error, until: now() + delayMs, delayMs };
+        throw error;
+      }
     })();
     inflight = minting;
     const clear = () => {
@@ -116,15 +139,21 @@ export function createServiceTokenSource(
         if (at - lastForcedMintAt < FORCED_MINT_FLOOR_MS) {
           if (inflight) return inflight;
           if (servable(at)) return current.token;
-        } else if (!inflight) {
+        } else if (!inflight && !(failure && at < failure.until)) {
+          // Only a mint that actually starts spends the window, not one the backoff refuses.
           lastForcedMintAt = at;
         }
         return startMint();
       }
       if (current && at - current.mintedAt < current.lifetimeMs / 3) return current.token;
       if (current && servable(at)) {
-        // A failed background refresh leaves the current token in use; a later call retries.
-        startMint().catch(() => undefined);
+        // A failed background refresh leaves the current token in use; a later call retries once the
+        // mint backoff has passed.
+        startMint().catch((error: unknown) => {
+          if (refreshErrorReported) return;
+          refreshErrorReported = true;
+          onRefreshError(error);
+        });
         return current.token;
       }
       return startMint();

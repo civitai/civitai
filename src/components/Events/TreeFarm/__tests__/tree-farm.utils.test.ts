@@ -8,17 +8,30 @@ import {
   secondsUntil,
 } from '../tree-farm.utils';
 
-const rungs = [50, 150, 400].map((at) => ({ at, cosmetic: null }));
+const rung = (at: number | null, reached: boolean) => ({ at, reached, cosmetic: null });
 
 describe('goalProgress', () => {
-  it('spaces rungs evenly and fills between neighbours', () => {
-    expect(goalProgress(0, rungs).fraction).toBe(0);
-    expect(goalProgress(50, rungs).fraction).toBeCloseTo(1 / 3);
-    expect(goalProgress(100, rungs).fraction).toBeCloseTo(1 / 3 + 0.5 / 3);
-    expect(goalProgress(400, rungs)).toMatchObject({ fraction: 1, next: null });
+  it('fills from the last opened rung to the next target', () => {
+    const milestones = [rung(50, true), rung(150, false)];
+    expect(goalProgress(50, milestones)).toMatchObject({ fraction: 0, remaining: 100 });
+    expect(goalProgress(100, milestones)).toMatchObject({ fraction: 0.5, remaining: 50 });
+    expect(goalProgress(0, [rung(50, false)])).toMatchObject({ fraction: 0, remaining: 50 });
   });
-  it('names the next rung and the distance to it', () => {
-    expect(goalProgress(180, rungs)).toMatchObject({ remaining: 220, next: { at: 400 } });
+  it('says coming soon, not every unlock reached, when the next target is not set', () => {
+    expect(goalProgress(60, [rung(50, true), rung(null, false)])).toMatchObject({
+      next: { at: null },
+      fraction: 0,
+      remaining: null,
+    });
+  });
+  it('draws an empty bar for the empty goal shown while loading', () => {
+    expect(goalProgress(0, [])).toMatchObject({ fraction: 0 });
+  });
+  it('has no next rung only when every rung is open', () => {
+    expect(goalProgress(500, [rung(50, true), rung(150, true)])).toMatchObject({
+      next: null,
+      fraction: 1,
+    });
   });
 });
 

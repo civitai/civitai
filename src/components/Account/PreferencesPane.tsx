@@ -11,6 +11,7 @@ import {
   ModelFileFormatSelect,
   ModelPrecisionSelect,
   ModelQuantTypeSelect,
+  ShowMysteryBoxesToggle,
   StickerMotionToggle,
   SwipeGalleryCardsToggle,
   ToggleableFeatures,
@@ -104,6 +105,11 @@ export function PreferencesPane() {
         <SettingRow block>
           <FitPostImagesToggle />
         </SettingRow>
+        {flags.mysteryBox && (
+          <SettingRow block>
+            <ShowMysteryBoxesToggle />
+          </SettingRow>
+        )}
         <SettingRow block>
           <EarlyAdopterToggle />
         </SettingRow>
