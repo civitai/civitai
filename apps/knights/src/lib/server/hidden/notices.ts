@@ -17,6 +17,12 @@ export const SMITE_NOTICE: Notice = {
   message: `The Order found your judgment false. A heart is lost; ${SMITES.size} true verdicts win it back.`,
 };
 
+export const SHIELD_NOTICE: Notice = {
+  title: '🛡️ Your shield held',
+  message:
+    'The Order found your judgment false. Your shield blocked the smite and was used up; your hearts are untouched.',
+};
+
 /** One level off the Order's answer: neither failed nor rewarded. */
 export const closeNotice = (reference: string | null): Notice => ({
   title: '≈ A near judgment',

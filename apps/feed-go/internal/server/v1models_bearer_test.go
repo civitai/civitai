@@ -246,6 +246,28 @@ func TestServeV1ModelsBearerAuthOn(t *testing.T) {
 	}
 }
 
+// FEED_GO_V1_MODELS_ID_SERVE_BEARER_SPACE reaches the route's credential read: on, a bearer with a space
+// inside it is looked up as any bearer (here the unknown key's miss, one principal read); off, it is
+// `bearer-malformed` with no read. Red before the change: `bearer-malformed` either way.
+func TestServeV1ModelsIDBearerSpaceSwitch(t *testing.T) {
+	for _, c := range []struct {
+		on     bool
+		reason string
+		reads  int32
+	}{{true, "bearer-key-cache-miss", 1}, {false, "bearer-malformed", 0}} {
+		reg := prometheus.NewRegistry()
+		s, up, _ := serveV1Server(t, reg, true)
+		resolver, reads := v1BearerResolver(t)
+		s.Resolver, s.V1BearerAuth, s.V1ModelsIDServeBearerSpace = resolver, true, c.on
+		req := v1Request("/api/v1/models/42", map[string]string{"Authorization": "Bearer Bearer k-read"})
+		v1Handler(s, "/api/v1/models/42")(httptest.NewRecorder(), req)
+		if n := reads.Load(); n != c.reads || up.count() != 1 ||
+			v1Count(t, reg, EndpointV1ModelsID, "feed_go_fallback_total", map[string]string{"reason": c.reason}) != 1 {
+			t.Errorf("on=%v: reads=%d proxied=%d, want %d and one %s", c.on, n, up.count(), c.reads, c.reason)
+		}
+	}
+}
+
 // `[id]` answers a request whose credential was decided (the marker on its context) and keeps today's
 // `bearer-token` without one; the list ignores the marker: its API credentials always fall back.
 func TestComputeV1ModelsHonoursTheDecidedCredential(t *testing.T) {

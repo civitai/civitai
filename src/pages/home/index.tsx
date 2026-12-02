@@ -119,7 +119,7 @@ export function Home() {
                       blockIndex={i}
                     />
                   )}
-                  {showAds && <AdBanner className="py-3" />}
+                  {showAds && <AdBanner />}
                 </React.Fragment>
               );
             })}

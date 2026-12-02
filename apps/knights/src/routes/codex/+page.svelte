@@ -77,7 +77,7 @@
       badges={data.badges}
       apprenticeBarPercent={facts.apprenticeship.accuracyPercent}
       levelGold={facts.apprenticeship.levelGold}
-      knightLevel={facts.apprenticeship.knightLevel}
+      acolyteShieldCap={facts.watch.shieldCaps.Acolyte}
     />
     <p class="muted fine">
       Below the bar of your own rank your gold is cut to {facts.gold.belowBarFactor}×. You keep your rank
@@ -203,9 +203,17 @@
           The Watch, streaks and days played are for Knights and above.
         </p>
         <p>
-          Miss a day and the streak resets. You start with {facts.watch.maxShields} shield and get one more
-          each week, holding at most {facts.watch.maxShields}. A shield is used only when you miss exactly one day;
-          miss two or more and the streak resets.
+          Miss a day and the streak resets, unless a shield covers it. You start with
+          {facts.watch.startingShields} shield and get one more each week. Unused shields stack up to your
+          rank's limit: {facts.watch.shieldCaps.Knight} as a Knight, {facts.watch.shieldCaps.Templar} as a
+          Templar, {facts.watch.shieldCaps.Paladin} as a Paladin. Below your limit you can also buy one in the
+          shop, one a week; a bought shield stays until it is used, unless your rank drops or you restart your career,
+          which trims your shields to the new limit.
+        </p>
+        <p>
+          A shield is used up automatically, either way: it keeps your streak when you miss exactly one day
+          (miss two or more and the streak resets), and it can sometimes absorb a penalty from a ruling that goes
+          against you. When it does, your judgment history says so.
         </p>
         <p>
           Reach a streak of {facts.watch.badgeStreaks.join(', ')} days and you earn a Vigil badge for it, once
@@ -214,7 +222,7 @@
       </div>
       <ul class="facts">
         <li><Icon name="flame" size={18} /><span><b>Streak bonus</b>Grows with every day, up to {facts.watch.streakCap}</span></li>
-        <li><Icon name="shield-check" size={18} /><span><b>Weekly shield</b>Covers one missed day</span></li>
+        <li><Icon name="shield-check" size={18} /><span><b>Shields</b>Cover a missed day, and sometimes a penalty</span></li>
         <li><Icon name="coins" size={18} /><span><b>Daily gold cap</b>Grows with your level; XP still counts past it</span></li>
       </ul>
     </div>
@@ -258,7 +266,7 @@
         <h3>The shop</h3>
         <ul>
           <li>
-            The shop sells Buzz packs, memberships and cosmetics. Some items need a minimum rank.
+            The shop sells Buzz packs, shields, memberships and cosmetics. Some items need a minimum rank.
           </li>
           <li>
             Stock changes every day at UTC midnight. Deals are cheaper and can sell out. You can hold one

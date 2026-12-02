@@ -1,6 +1,8 @@
 package feed
 
 import (
+	"errors"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -104,7 +106,8 @@ type V1Ports struct {
 	// Number() reads as NaN (numericString's custom issue, browsingLevel's invalid_type) and for a
 	// plain integer outside limit's or browsingLevel's range, instead of `v1-input-number`. Any other
 	// spelling Number() reads (a fraction, an exponent, a sign) is not decided here: handed back
-	// (`v1-input-number-other` when no issue is recorded).
+	// (`v1-input-number-other` when no issue is recorded), unless AnswerInputFraction or
+	// AnswerInputSpelling decides it.
 	AnswerInputNumber bool
 	// AnswerInputUsername, AnswerInputPeriod and AnswerInputType are
 	// FEED_GO_V1_IMAGES_ANSWER_INPUT_USERNAME, _PERIOD and _TYPE: mark the route's 400 for a username
@@ -115,8 +118,21 @@ type V1Ports struct {
 	AnswerInputType     bool
 	// AnswerInputIDs is FEED_GO_V1_IMAGES_ANSWER_INPUT_IDS: mark the route's 400 for `ids` parts Number()
 	// reads as NaN or as an integer below 1, and for more than IMAGE_IDS_BATCH_MAX parts, instead of
-	// `v1-input-ids`. Any other spelling is handed back.
+	// `v1-input-ids`. Any other spelling is handed back, unless AnswerInputFraction or
+	// AnswerInputSpelling decides it.
 	AnswerInputIDs bool
+	// AnswerInputFraction is FEED_GO_V1_IMAGES_ANSWER_INPUT_FRACTION: widens AnswerInputNumber and
+	// AnswerInputIDs (each for its own keys, only while on) to a value spelled as a decimal fraction
+	// (`1.5`, `.5`, `5.`, `-0.0`; no exponent): browsingLevel's `.int()` issue for a non-integer, an `ids`
+	// part's `ids.int`, and limit's, browsingLevel's or an `ids` part's range issue for the number it
+	// reads as. A fraction the schema takes (`page=1.5`, `limit=2.5`: numericString has no `.int()`) is
+	// handed back `v1-input-fraction-other`. Counted on the `input-fraction` port.
+	AnswerInputFraction bool
+	// AnswerInputSpelling is FEED_GO_V1_IMAGES_ANSWER_INPUT_SPELLING: the same widening for `Infinity`
+	// (signed or not: z.number()'s non-finite issue), an exponent (`1e2`, `1E2`, `.5e1`, `1e400` read as
+	// Infinity) and an unsigned 0x / 0o / 0b literal. A value the schema takes is handed back
+	// `v1-input-spelling-other`. Counted on the `input-spelling` port.
+	AnswerInputSpelling bool
 	// AnswerTags is FEED_GO_V1_IMAGES_ANSWER_TAGS (with Tags): mark the route's 400 for `tags` parts
 	// Number() reads as NaN, instead of `v1-tags`. A part the schema takes that this service does not
 	// serve (0, a negative, a sign) is handed back.
@@ -132,7 +148,7 @@ type V1Ports struct {
 func (p V1Ports) AnswersInput() bool {
 	return p.AnswerRepeatedKey || p.AnswerInputBool || p.AnswerSort || p.AnswerBaseModels ||
 		p.AnswerInputNumber || p.AnswerInputUsername || p.AnswerInputPeriod || p.AnswerInputType ||
-		p.AnswerInputIDs || p.AnswerTags
+		p.AnswerInputIDs || p.AnswerTags || p.AnswerInputFraction || p.AnswerInputSpelling
 }
 
 // Legacy is runImageSearch's useLegacyMethod on this route (`postOrder` is the posts route's only):
@@ -205,6 +221,18 @@ var (
 // repeated key becomes an array, in first-seen key order). A malformed escape or a non-UTF-8 value
 // falls back: URLSearchParams and Node's querystring disagree there.
 func ParseSearch(raw string) ([]QueryParam, error) {
+	return parseSearch(raw, false)
+}
+
+// ParseSearchLenient is ParseSearch with a `%` not followed by two hex digits kept as it is, as
+// URLSearchParams' percent-decode keeps it (civitai.com 2026-12-01: `/api/v1/models` read the cursor
+// token `a%%2041` as `a% 41`, `%41%2` as `A%2`, `%` as `%`, `a%zz` as `a%zz`). A value whose decoded bytes are not UTF-8 still
+// falls back: the two decoders replace invalid sequences differently.
+func ParseSearchLenient(raw string) ([]QueryParam, error) {
+	return parseSearch(raw, true)
+}
+
+func parseSearch(raw string, lenient bool) ([]QueryParam, error) {
 	raw = strings.TrimPrefix(raw, "?")
 	var out []QueryParam
 	index := map[string]int{}
@@ -213,11 +241,11 @@ func ParseSearch(raw string) ([]QueryParam, error) {
 			continue
 		}
 		k, v, _ := strings.Cut(seg, "=")
-		key, err := formDecode(k)
+		key, err := formDecode(k, lenient)
 		if err != nil {
 			return nil, err
 		}
-		val, err := formDecode(v)
+		val, err := formDecode(v, lenient)
 		if err != nil {
 			return nil, err
 		}
@@ -231,7 +259,7 @@ func ParseSearch(raw string) ([]QueryParam, error) {
 	return objectKeyOrder(out), nil
 }
 
-func formDecode(s string) (string, error) {
+func formDecode(s string, lenient bool) (string, error) {
 	s = strings.ReplaceAll(s, "+", " ")
 	if !strings.Contains(s, "%") {
 		if !utf8.ValidString(s) {
@@ -246,6 +274,10 @@ func formDecode(s string) (string, error) {
 			continue
 		}
 		if i+2 >= len(s) || !isHex(s[i+1]) || !isHex(s[i+2]) {
+			if lenient {
+				b.WriteByte('%')
+				continue
+			}
 			return "", fallback.New("v1-query-encoding")
 		}
 		n, _ := strconv.ParseUint(s[i+1:i+3], 16, 8)
@@ -623,6 +655,8 @@ func v1IDPartsWith(parts []string, iss *v1Issues) ([]int, error) {
 			// A positive integer v1Int does not read (a sign, a run past int4): no issue, not served.
 			iss.unservable(fallback.New("v1-input-ids-other"))
 			ok = true
+		case class == jsUndecided:
+			ok = iss.spelledIDIssue(p, i, fb)
 		}
 		if !ok {
 			return nil, fb
@@ -664,7 +698,8 @@ func v1TagPartsWith(parts []string, iss *v1Issues) ([]int, error) {
 // numberIssue records the issue a number key's value v earns, v1Int having refused it (err, the
 // key's fallback), with AnswerInputNumber: NaN is the key's NaN issue; a plain integer is limit's or
 // browsingLevel's range issue when outside it, and otherwise no issue, though not served (unservable,
-// `v1-input-number-other`). false (nothing recorded) for any other spelling: not decided here.
+// `v1-input-number-other`). Any other spelling is spelledNumberIssue's: false (nothing recorded)
+// when that does not decide it.
 func (c *v1Issues) numberIssue(key, v string, err error) bool {
 	n, class := jsNumber(v)
 	switch class {
@@ -680,7 +715,155 @@ func (c *v1Issues) numberIssue(key, v string, err error) bool {
 		c.unservable(fallback.New("v1-input-number-other"))
 		return true
 	}
-	return false
+	return c.spelledNumberIssue(key, v, err)
+}
+
+// The spellings readJSNumber reads, each decided with its own switch.
+type jsSpelling int
+
+const (
+	jsSpellFraction jsSpelling = iota // a decimal with a `.` and no exponent: AnswerInputFraction
+	jsSpellOther                      // Infinity, an exponent, a 0x / 0o / 0b literal: AnswerInputSpelling
+)
+
+// The reasons a value of each spelling the schema takes is handed back under, with its switch on.
+const (
+	v1FractionOther = "v1-input-fraction-other"
+	v1SpellingOther = "v1-input-spelling-other"
+)
+
+// on reports whether s's switch is on in p.
+func (s jsSpelling) on(p V1Ports) bool {
+	if s == jsSpellFraction {
+		return p.AnswerInputFraction
+	}
+	return p.AnswerInputSpelling
+}
+
+// port is the label s's answers are counted on; reason the hand-back of a value the schema takes.
+func (s jsSpelling) port() string {
+	if s == jsSpellFraction {
+		return V1PortInputFraction
+	}
+	return V1PortInputSpelling
+}
+
+func (s jsSpelling) reason() string {
+	if s == jsSpellFraction {
+		return v1FractionOther
+	}
+	return v1SpellingOther
+}
+
+// maxSafeInt is Number.MAX_SAFE_INTEGER: past it, `.int()` reports its own safe-integer issue ahead of
+// the range's (measured), which is not modelled.
+const maxSafeInt = 1<<53 - 1
+
+// readJSNumber is Number(v) for the spellings jsNumber leaves undecided that this service models: v
+// trimmed of JS's ASCII white space; a decimal with a fraction (`1.5`, `.5`, `5.`, `-.5`) or an
+// exponent (`1e2`, `1E2`, `.5e1`, `1.e2`; one past float64 reads as ±Infinity, one below its least
+// denormal as ±0, as Number() rounds), `Infinity` with an optional sign, or an unsigned 0x / 0o / 0b
+// literal of at most 2^53-1. Go's ParseFloat rounds a decimal to the nearest double, as Number() does.
+// ok is false for anything else: NaN and a plain integer (jsNumber's), a digit run past 15 digits, a
+// radix literal past 2^53-1, and a value with any non-ASCII byte (String.prototype.trim also strips
+// Unicode spaces, and this reads ASCII only).
+func readJSNumber(v string) (f float64, spell jsSpelling, ok bool) {
+	for i := 0; i < len(v); i++ {
+		if v[i] >= 0x80 {
+			return 0, 0, false
+		}
+	}
+	t := strings.Trim(v, " \t\n\v\f\r")
+	switch {
+	case jsDecimalRE.MatchString(t):
+		body := strings.TrimLeft(t, "+-")
+		switch {
+		case body == "Infinity":
+			if t[0] == '-' {
+				return math.Inf(-1), jsSpellOther, true
+			}
+			return math.Inf(1), jsSpellOther, true
+		case strings.ContainsAny(body, "eE"):
+			spell = jsSpellOther
+		case strings.Contains(body, "."):
+			spell = jsSpellFraction
+		default:
+			return 0, 0, false
+		}
+		f, err := strconv.ParseFloat(t, 64)
+		if err != nil && !errors.Is(err, strconv.ErrRange) {
+			return 0, 0, false
+		}
+		return f, spell, true
+	case jsRadixRE.MatchString(t):
+		base := map[byte]int{'x': 16, 'X': 16, 'o': 8, 'O': 8, 'b': 2, 'B': 2}[t[1]]
+		n, err := strconv.ParseUint(t[2:], base, 64)
+		if err != nil || n > maxSafeInt {
+			return 0, 0, false
+		}
+		return float64(n), jsSpellOther, true
+	}
+	return 0, 0, false
+}
+
+// spelledNumberIssue decides a number key's value that jsNumber leaves undecided, with the switch of
+// its spelling on (AnswerInputFraction, AnswerInputSpelling; readJSNumber), as the schema reads the
+// number Number() makes of it (measured on zod 4.6.7): ±Infinity is the key's non-finite issue alone;
+// browsingLevel's non-integer is its `.int()` issue alone, whatever its sign or size; a number below
+// limit's or browsingLevel's minimum or above its maximum is that range issue; any other number the
+// schema takes, unservable under the spelling's reason. false (nothing recorded) when the spelling's
+// switch is off or readJSNumber does not read v, and for browsingLevel past 2^53-1 (two issues).
+func (c *v1Issues) spelledNumberIssue(key, v string, fb error) bool {
+	f, spell, ok := readJSNumber(v)
+	if !ok || !spell.on(c.ports) {
+		return false
+	}
+	port := spell.port()
+	switch {
+	case math.IsInf(f, 1):
+		return c.addOn(v1IssueNumber, port, key, v1IssueTexts.infinite[key+".infinity"], fb)
+	case math.IsInf(f, -1):
+		return c.addOn(v1IssueNumber, port, key, v1IssueTexts.infinite[key+".negInfinity"], fb)
+	case key == "browsingLevel" && f != math.Trunc(f):
+		return c.addOn(v1IssueNumber, port, key, v1IssueTexts.fraction[key], fb)
+	case key == "browsingLevel" && math.Abs(f) > maxSafeInt:
+		return false
+	case (key == "limit" || key == "browsingLevel") && f < 0:
+		return c.addOn(v1IssueNumber, port, key, v1IssueTexts.rng[key+".min"], fb)
+	case key == "limit" && f > 200, key == "browsingLevel" && f > 1<<31-1:
+		return c.addOn(v1IssueNumber, port, key, v1IssueTexts.rng[key+".max"], fb)
+	}
+	c.unservable(fallback.New(spell.reason()))
+	return true
+}
+
+// spelledIDIssue is spelledNumberIssue for the `ids` part p at index i (z.number().int().positive()):
+// ±Infinity is its non-finite element issue, a non-integer its `ids.int` alone (whatever its sign), an
+// integer of at most 2^53-1 at or below 0 (-0 included) its `ids.min`, and any other unservable under
+// the spelling's reason. false when the spelling's switch is off, readJSNumber does not read p, or the
+// integer is past 2^53-1 (`.int()`'s safe-integer issue: not modelled).
+func (c *v1Issues) spelledIDIssue(p string, i int, fb error) bool {
+	f, spell, ok := readJSNumber(p)
+	if !ok || !spell.on(c.ports) {
+		return false
+	}
+	var kind string
+	switch {
+	case math.IsInf(f, 1):
+		kind = "ids.infinity"
+	case math.IsInf(f, -1):
+		kind = "ids.negInfinity"
+	case f != math.Trunc(f):
+		kind = "ids.int"
+	case math.Abs(f) > maxSafeInt:
+		return false
+	case f <= 0:
+		kind = "ids.min"
+	default:
+		c.unservable(fallback.New(spell.reason()))
+		return true
+	}
+	return c.elementIssueOn(v1IssueIDs, spell.port(), kind, i, fb)
 }
 
 // The classes jsNumber sorts a string into.

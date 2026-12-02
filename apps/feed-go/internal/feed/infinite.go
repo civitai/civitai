@@ -195,6 +195,14 @@ type InfinitePorts struct {
 	// production sends (strippedUnknownKeys) are read as absent, as zod strips them. Off, and for any
 	// other key outside the schema, it is the `input-unknown-key` fallback.
 	UnknownKey bool
+	// NextCursor is FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR: a `nextCursor` key (outside
+	// getInfiniteImagesSchema; a client echoing the previous page's field) is read as absent, as zod
+	// strips it, whatever its value. Off, it is the `input-unknown-key` fallback, as before the port.
+	NextCursor bool
+	// WithTags is FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS: compute a request with `withTags`
+	// (z.boolean().optional(); the schema's transform adds 'tags' to `include` when it is true). Off,
+	// a truthy one is the `input-withTags` fallback, as before the port.
+	WithTags bool
 }
 
 // maxInputIDs is the `ids` schema's `.max(200)`: a longer list is Node's BAD_REQUEST.
@@ -359,6 +367,7 @@ func ParseInfiniteWith(m map[string]any, ports InfinitePorts) (*InfiniteInput, e
 	}{
 		{"notPublished", ports.NotPublished}, {"scheduled", ports.Scheduled}, {"jumpTo", ports.JumpTo},
 		{"includeBaseModel", ports.IncludeBaseModel}, {"hidden", ports.Hidden}, {"imageId", ports.ImageID},
+		{"withTags", ports.WithTags},
 	} {
 		if p.on {
 			unsupported = withoutKey(unsupported, p.key)
@@ -369,6 +378,10 @@ func ParseInfiniteWith(m map[string]any, ports InfinitePorts) (*InfiniteInput, e
 		// zod strips every key outside the schema (z.object's default); only the ones production sends
 		// are read as absent here (strippedUnknownKeys).
 		absent = withStrippedUnknownKeys(absent)
+	}
+	if ports.NextCursor {
+		// zod strips it too, whatever its value; it alone is lifted (strippedNextCursor).
+		absent = withAbsentKeys(absent, strippedNextCursor)
 	}
 	base, err := parseInput(parsed, unsupported, absent, true)
 	if err != nil {
@@ -566,6 +579,17 @@ func (in *InfiniteInput) parseInputPorts(m map[string]any, ports InfinitePorts) 
 			return err
 		}
 	}
+	if ports.WithTags {
+		// The schema's transform: a true `withTags` adds 'tags' to `include` (after its default), so the
+		// page is the one an `include` holding 'tags' gets; false adds nothing.
+		withTags, err := optionalBool(m, "withTags")
+		if err != nil {
+			return err
+		}
+		if withTags {
+			in.IncludeTags = true
+		}
+	}
 	if v, ok := m["imageId"]; ok && ports.ImageID {
 		f, err := number(v)
 		if err != nil {
@@ -602,13 +626,25 @@ func optionalBool(m map[string]any, key string) (bool, error) {
 // gains one.
 var strippedUnknownKeys = []string{"deleted", "id", "imageIds", "includeMeta", "nsfw"}
 
+// strippedNextCursor is the key InfinitePorts.NextCursor reads as absent: outside
+// getInfiniteImagesSchema, so zod strips it, and nothing ahead of the schema reads it
+// (applyDomainFeature reads the levels, noEdgeCacheWhen the viewer-scoped keys). Production's
+// image.getInfinite requests carry it (2026-12-02: every `input-unknown-key` hand-back over 6h was
+// this key). TestStrippedNextCursorIsStrippedByZod fails when the schema gains it.
+const strippedNextCursor = "nextCursor"
+
 // withStrippedUnknownKeys is absent plus strippedUnknownKeys (a copy).
 func withStrippedUnknownKeys(absent map[string]bool) map[string]bool {
-	out := make(map[string]bool, len(absent)+len(strippedUnknownKeys))
+	return withAbsentKeys(absent, strippedUnknownKeys...)
+}
+
+// withAbsentKeys is absent plus keys (a copy).
+func withAbsentKeys(absent map[string]bool, keys ...string) map[string]bool {
+	out := make(map[string]bool, len(absent)+len(keys))
 	for k := range absent {
 		out[k] = true
 	}
-	for _, k := range strippedUnknownKeys {
+	for _, k := range keys {
 		out[k] = true
 	}
 	return out
@@ -947,6 +983,13 @@ type blockedList struct {
 	namesErr error
 	// namesASCII: every name is ASCII, so its strings.ToLower is JS's toLowerCase.
 	namesASCII bool
+	// jsNames are the names JSLower decides, lowercased as JS lowercases them; jsSigma reports a name
+	// whose lowercase holds a sigma (σ or ς: a U+03A3 in it, left out of jsNames since JS lowercases it
+	// by its neighbours, or a lowercase sigma), jsUndecided a name JSLower does not decide at all.
+	jsNames              map[string]bool
+	jsSigma, jsUndecided bool
+	// jsSigmaUpper: a name holds a U+03A3 (its lowercase is not decided here, so left out of jsNames).
+	jsSigmaUpper bool
 }
 
 // IDs returns the blocked tag ids.
@@ -976,6 +1019,40 @@ func (b *BlockedTags) NamesASCII(ctx context.Context) (map[string]bool, bool, er
 		return nil, false, err
 	}
 	return l.names, l.namesASCII, l.namesErr
+}
+
+// BlockedNameMatch is isBlockedTagName (src/server/utils/blocked-browsing-tags.ts) for name: whether
+// `name.toLowerCase()` is one of the blocked tags' `t.name.toLowerCase()`, with JS's lowercasing
+// (JSLower). decided is false when that is not decided here: a blocked name or the name holds a code
+// point JSLower does not decide, or both lowercase to text holding a sigma (σ or ς) while one of them
+// holds a U+03A3, whose final form JS decides by its neighbours. A name whose lowercase holds a sigma
+// matches no blocked name whose lowercase holds none, so it is decided against a list without one.
+func (b *BlockedTags) BlockedNameMatch(ctx context.Context, name string) (blocked, decided bool, err error) {
+	l, err := b.list(ctx)
+	if err != nil {
+		return false, false, err
+	}
+	if l.namesErr != nil {
+		return false, false, l.namesErr
+	}
+	if l.jsUndecided {
+		return false, false, nil
+	}
+	lower, ok, sigma := JSLower(name)
+	if !ok {
+		return false, false, nil
+	}
+	if HasSigma(lower) {
+		if !l.jsSigma {
+			// No blocked name lowercases to a sigma: none can equal this one.
+			return false, true, nil
+		}
+		if sigma || l.jsSigmaUpper {
+			// One side's U+03A3 may lowercase to either form.
+			return false, false, nil
+		}
+	}
+	return l.jsNames[lower], true, nil
 }
 
 func (b *BlockedTags) list(ctx context.Context) (*blockedList, error) {
@@ -1040,7 +1117,8 @@ func parseBlockedList(raw []byte) (*blockedList, error) {
 	if err := dec.Decode(&list); err != nil || list == nil {
 		return nil, fallback.New("blocked-tags-stale")
 	}
-	l := &blockedList{ids: make(map[int]bool, len(list)), names: make(map[string]bool, len(list)), namesASCII: true}
+	l := &blockedList{ids: make(map[int]bool, len(list)), names: make(map[string]bool, len(list)), namesASCII: true,
+		jsNames: make(map[string]bool, len(list))}
 	for _, t := range list {
 		n, _ := t["id"].(json.Number)
 		f, err := n.Float64()
@@ -1056,6 +1134,15 @@ func parseBlockedList(raw []byte) (*blockedList, error) {
 		} else if l.names != nil {
 			l.names[strings.ToLower(name)] = true
 			l.namesASCII = l.namesASCII && IsASCII(name)
+			switch lower, ok, sigma := JSLower(name); {
+			case !ok:
+				l.jsUndecided = true
+			case sigma:
+				l.jsSigma, l.jsSigmaUpper = true, true
+			default:
+				l.jsNames[lower] = true
+				l.jsSigma = l.jsSigma || HasSigma(lower)
+			}
 		}
 	}
 	return l, nil

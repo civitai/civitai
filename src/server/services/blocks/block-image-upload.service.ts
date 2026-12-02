@@ -19,7 +19,6 @@ import {
 import type { ImageMetaProps } from '~/server/schema/image.schema';
 import type { PersistBlockUploadImageInput } from '~/server/schema/blocks/block-image-upload.schema';
 import { measureUploadedImageWithBytes } from '~/server/services/blocks/measure-uploaded-image';
-import { storedObjectEtagMetadata } from '~/server/services/blocks/stored-object-integrity';
 import { BLOCK_IMAGE_MAX_BYTES } from '~/shared/constants/block-image-upload.constants';
 import { sniffImageFormat, type ImageMagicFormat } from '~/shared/utils/image-magic-bytes';
 import type { SessionUser } from '~/types/session';
@@ -115,15 +114,16 @@ export async function persistBlockUploadImage(opts: {
     width: measured.width,
     height: measured.height,
     mimeType: measured.mimeType,
-    // Byte size is read from `Image.metadata.size` by the image validators. The
-    // entity tag records which stored object they were measured from — a row from
-    // here is attachable as listing media, so it must carry the same evidence the
-    // listing attach gate re-checks.
+    // Byte size is read from `Image.metadata.size` by the image validators.
     metadata: {
       size: measured.sizeBytes,
-      ...storedObjectEtagMetadata(measured.etag),
       ...blurhashMetadata(blur),
     },
+    // A row from here is attachable as listing media, so it carries the reading the listing
+    // attach gate uses: the entity tag of the measured object, and whether it is animated
+    // (animated block images are kept; the reading lets a listing attach refuse one).
+    // Server-owned keys: `createImage` drops any copy in `metadata`.
+    storedObjectReading: { etag: measured.etag, animated: measured.animated },
     // A server-owned provenance key: `createImage` drops any copy in `metadata`, so this
     // argument is the only way the stamp reaches the row.
     blockProvenance,

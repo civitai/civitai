@@ -727,6 +727,43 @@ describe('collection covers for a signed-in viewer where the site caps nothing',
   });
 });
 
+describe('a request with no Host', () => {
+  const modelName = async (headers: Record<string, string | undefined>) => {
+    mockGetServerAuthSession.mockResolvedValue({
+      user: {
+        id: 42,
+        isModerator: false,
+        showNsfw: true,
+        browsingLevel: NsfwLevel.PG | NsfwLevel.R,
+      },
+    });
+    fetchMock.mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({
+            results: [
+              { indexUid: MODELS_SEARCH_INDEX, hits: [{ id: 9, name: 'Red', sfwName: 'Com' }] },
+            ],
+          })
+        )
+    );
+    const { body } = await post(
+      ['multi-search'],
+      { queries: [{ indexUid: MODELS_SEARCH_INDEX, q: 'x' }] },
+      headers as Record<string, string>
+    );
+    return body.results[0].hits[0].name;
+  };
+
+  it("gets the PG face, not the signed-in viewer's saved R level", async () => {
+    expect(await modelName({ host: undefined })).toBe('Com');
+  });
+
+  it('control: the same viewer on a host keeps the saved level', async () => {
+    expect(await modelName({})).toBe('Red');
+  });
+});
+
 describe('profanity refusal', () => {
   const multi = { queries: [{ indexUid: MODELS_SEARCH_INDEX, q: `a ${PROFANE} b` }] };
 

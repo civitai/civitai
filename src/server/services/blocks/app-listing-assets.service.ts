@@ -40,6 +40,9 @@ import {
   type AssetScanStatus,
 } from '~/server/services/blocks/listing-asset-scans';
 import {
+  LISTING_ANIMATED_IMAGE_REASON,
+  listingAssetSizeReason,
+  MAX_LISTING_ASSET_SIZE_BYTES,
   MAX_LISTING_SCREENSHOTS,
   validateListingImage,
   type ListingAssetKind,
@@ -55,6 +58,7 @@ import type { AppRole } from '~/server/services/blocks/app-access.service';
 import { listingEditorRole } from '~/shared/constants/app-capabilities.constants';
 import {
   classifyStoredObjectIntegrity,
+  readRecordedAnimated,
   readRecordedEtag,
 } from '~/server/services/blocks/stored-object-integrity';
 import {
@@ -723,6 +727,54 @@ async function assertStoredObjectUnchanged(
 }
 
 /**
+ * A row that recorded NO animation reading — written before readings existed, or by a
+ * path that never measured its bytes (block generation outputs and sources, ordinary
+ * site uploads attached by id) — is measured here, through the same stored-object probe
+ * the upload paths use, and refused if it has more than one frame.
+ *
+ * 🔴 FAILS CLOSED. Unlike the tag re-check above, a row whose bytes cannot be read is
+ * REFUSED rather than allowed: without a reading there is no evidence the image is a
+ * still, and an animated listing image is exactly what this exists to keep out. The
+ * read is bounded by the loosest listing byte cap; an object above it satisfies no
+ * listing kind anyway.
+ */
+async function assertUnrecordedImageStill(
+  image: { id: number; url: string },
+  kind: ListingAssetKind
+) {
+  const { probeStoredImage, StoredImageProbeError } = await import(
+    '~/server/utils/stored-image-probe'
+  );
+  let animated: boolean;
+  try {
+    ({ animated } = await probeStoredImage(image.url, {
+      maxBytes: MAX_LISTING_ASSET_SIZE_BYTES,
+    }));
+  } catch (err) {
+    if (!(err instanceof StoredImageProbeError)) throw err;
+    // Too big is a property of the file, not a failed read: re-uploading it would fail again,
+    // so it gets the same byte-cap refusal the validator gives a measured row.
+    if (err.reason === 'too-large') {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        // The probe sets `sizeBytes` on every `too-large`, and it is above every kind's cap.
+        message: listingAssetSizeReason(kind, err.sizeBytes) ?? undefined,
+      });
+    }
+    throw new TRPCError({
+      code: err.reason === 'store-unavailable' ? 'INTERNAL_SERVER_ERROR' : 'BAD_REQUEST',
+      message:
+        err.reason === 'store-unavailable'
+          ? `we couldn't read that ${kind} back to check it — try again`
+          : `we couldn't read that ${kind} to check it — upload it again`,
+    });
+  }
+  if (animated) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: LISTING_ANIMATED_IMAGE_REASON });
+  }
+}
+
+/**
  * The result of {@link loadValidatedImage}: a discriminated union.
  *
  *   - `{ pending: true }`  — the Image exists, is owned + format-valid, but its
@@ -801,7 +853,8 @@ async function loadValidatedImage(
   }
   await assertNotDealFileImages([image.id], 'used here');
   await assertStoredObjectUnchanged(image, kind);
-  const size = (image.metadata as { size?: unknown } | null)?.size;
+  const { size, duration } = (image.metadata ?? {}) as { size?: unknown; duration?: unknown };
+  const recordedAnimated = readRecordedAnimated(image.metadata);
   const result = validateListingImage(
     {
       type: image.type,
@@ -809,10 +862,18 @@ async function loadValidatedImage(
       height: image.height,
       mimeType: image.mimeType,
       sizeBytes: typeof size === 'number' ? size : null,
+      // A video cover's running time, as the cover-video persist (or the site's video probe) wrote it.
+      durationSeconds: typeof duration === 'number' ? duration : null,
+      // A recorded `true` refuses here (a video cover's is ignored: the video branch decides it).
+      // The tag re-check above refuses a row only on a tag MISMATCH; it lets through rows with no
+      // recorded tag and every `unverifiable` result, so a recorded reading is trusted as far as
+      // that goes. A row with no reading at all is measured below, after the cheap rules pass.
+      animated: recordedAnimated === true,
     },
     kind
   );
   if (!result.ok) throw new TRPCError({ code: 'BAD_REQUEST', message: result.reason });
+  if (recordedAnimated === null) await assertUnrecordedImageStill(image, kind);
 
   // Content-status gate. A TERMINAL ingestion failure (NotFound = the scanner
   // couldn't fetch the bytes; Blocked = prohibited content) still THROWS

@@ -264,6 +264,16 @@ type Config struct {
 	// (deleted, id, imageIds, includeMeta, nsfw), read as absent as zod strips it (any other unknown key still falls back) (feed.InfinitePorts.UnknownKey). Off, such a request is the
 	// `input-unknown-key` fallback, as before the port.
 	InfiniteServeInputUnknownKey bool
+	// InfiniteServeInputNextCursor is FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR (default off): compute an
+	// `image.getInfinite` request carrying `nextCursor` (outside getInfiniteImagesSchema), read as absent
+	// as zod strips it, whatever its value (feed.InfinitePorts.NextCursor). Off, such a request is the
+	// `input-unknown-key` fallback, as before the port.
+	InfiniteServeInputNextCursor bool
+	// InfiniteServeInputWithTags is FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS (default off): compute an
+	// `image.getInfinite` request with `withTags` (true: 'tags' added to `include`, the schema's
+	// transform; a non-boolean the schema's 400, handed back as `input-invalid`)
+	// (feed.InfinitePorts.WithTags). Off, a truthy one is the `input-withTags` fallback, as before the port.
+	InfiniteServeInputWithTags bool
 	// InfiniteServeSortRandom is FEED_GO_INFINITE_SERVE_SORT_RANDOM (default off): compute an
 	// image.getInfinite request for a collection's `sort: 'Random'` (feed.InfinitePorts.SortRandom). Off,
 	// it is the `input-sort` fallback, as before the port. It changes nothing while ServeInfinite is
@@ -377,6 +387,14 @@ type Config struct {
 	V1ImagesAnswerInputIDs      bool
 	V1ImagesAnswerTags          bool
 	V1ImagesAnswerDateCursor    bool
+	// V1ImagesAnswerInputFraction and V1ImagesAnswerInputSpelling are
+	// FEED_GO_V1_IMAGES_ANSWER_INPUT_FRACTION and _ANSWER_INPUT_SPELLING (each default off): they widen
+	// _ANSWER_INPUT_NUMBER and _ANSWER_INPUT_IDS (each for its own keys, only while on) to a value
+	// spelled as a decimal fraction (`1.5`) and to `Infinity`, an exponent or a 0x / 0o / 0b literal,
+	// answering the issue the schema reports for the number Number() reads (feed.V1Ports). Each needs
+	// one of the two (ValidateV1ImagesInput).
+	V1ImagesAnswerInputFraction bool
+	V1ImagesAnswerInputSpelling bool
 	// V1ImagesServeOtherMethods is FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS (default off; needs
 	// FEED_GO_V1_IMAGES_SERVE_METHODS): a bodyless PUT, PATCH or DELETE on `/api/v1/images` is computed as
 	// a GET, as PublicEndpoint (no method gate) runs the handler for it, instead of `method`; a request
@@ -471,6 +489,10 @@ type Config struct {
 	// an empty POST computed as a GET, and OPTIONS without an Origin or Authorization answered with the
 	// CORS preflight's 200.
 	V1ModelsIDServeMethods bool
+	// V1ModelsIDServeBearerSpace is FEED_GO_V1_MODELS_ID_SERVE_BEARER_SPACE (default off): an `[id]`
+	// bearer with a space or tab inside it looked up as any bearer, as withBlockScope's lookup does,
+	// instead of handed back (`bearer-malformed`). Read with FEED_GO_V1_BEARER_AUTH only.
+	V1ModelsIDServeBearerSpace bool
 	// V1ImagesServeMethods is FEED_GO_V1_IMAGES_SERVE_METHODS: the same on `/api/v1/images`, every
 	// OPTIONS included.
 	V1ImagesServeMethods bool
@@ -517,6 +539,12 @@ type Config struct {
 	// image.getInfinite route's 400 (the app's ZodError) to an unbatched GET with no `input` and no
 	// credential. Off, it is the `input-envelope` fallback, as before.
 	InfiniteServeInputEnvelope bool
+	// InfiniteServeBatch is FEED_GO_INFINITE_SERVE_BATCH (default off): the public image.getInfinite
+	// route computes a tRPC batch of one call (`?batch=1`, its `input` holding only `"0"`; not streamed)
+	// as that call and, served, writes the app's batch answer (a one-element array, never edge-cached);
+	// anything else about it is handed back as it came. Off, every batch is the `input-envelope`
+	// fallback, as before.
+	InfiniteServeBatch bool
 	// WriteDevalue is TRPC_WRITE_DEVALUE, the main app's own switch, read as the app reads it (exactly
 	// "true" is on; default off): write a public tRPC answer as devalue where the app would
 	// (server.Server.WriteDevalue). Off, every answer is superjson.
@@ -808,6 +836,8 @@ func Load() (*Config, error) {
 		InfiniteServeInputHidden:           boolEnv("FEED_GO_INFINITE_SERVE_INPUT_HIDDEN", false),
 		InfiniteServeInputImageID:          boolEnv("FEED_GO_INFINITE_SERVE_INPUT_IMAGE_ID", false),
 		InfiniteServeInputUnknownKey:       boolEnv("FEED_GO_INFINITE_SERVE_INPUT_UNKNOWN_KEY", false),
+		InfiniteServeInputNextCursor:       boolEnv("FEED_GO_INFINITE_SERVE_INPUT_NEXT_CURSOR", false),
+		InfiniteServeInputWithTags:         boolEnv("FEED_GO_INFINITE_SERVE_INPUT_WITH_TAGS", false),
 
 		InfiniteServeJudgeScore:     boolEnv("FEED_GO_INFINITE_SERVE_JUDGE_SCORE", false),
 		InfiniteServeHatTurfIgnored: boolEnv("FEED_GO_INFINITE_SERVE_HAT_TURF_IGNORED", false),
@@ -833,6 +863,8 @@ func Load() (*Config, error) {
 		V1ImagesAnswerInputIDs:       boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_IDS", false),
 		V1ImagesAnswerTags:           boolEnv("FEED_GO_V1_IMAGES_ANSWER_TAGS", false),
 		V1ImagesAnswerDateCursor:     boolEnv("FEED_GO_V1_IMAGES_ANSWER_DATE_CURSOR", false),
+		V1ImagesAnswerInputFraction:  boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_FRACTION", false),
+		V1ImagesAnswerInputSpelling:  boolEnv("FEED_GO_V1_IMAGES_ANSWER_INPUT_SPELLING", false),
 		V1ImagesServeOtherMethods:    boolEnv("FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS", false),
 		V1ImagesServeCrawlers:        boolEnv("FEED_GO_V1_IMAGES_SERVE_CRAWLERS", false),
 
@@ -853,6 +885,7 @@ func Load() (*Config, error) {
 
 		V1ModelsAnswerMethod:          boolEnv("FEED_GO_V1_MODELS_ANSWER_METHOD", false),
 		V1ModelsIDServeMethods:        boolEnv("FEED_GO_V1_MODELS_ID_SERVE_METHODS", false),
+		V1ModelsIDServeBearerSpace:    boolEnv("FEED_GO_V1_MODELS_ID_SERVE_BEARER_SPACE", false),
 		V1ImagesServeMethods:          boolEnv("FEED_GO_V1_IMAGES_SERVE_METHODS", false),
 		V1ModelsAnswerAuthOnly:        boolEnv("FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY", false),
 		V1ModelsAnswerPageLimit:       boolEnv("FEED_GO_V1_MODELS_ANSWER_PAGE_LIMIT", false),
@@ -865,6 +898,7 @@ func Load() (*Config, error) {
 		TRPCAnswerOrigin:              boolEnv("FEED_GO_TRPC_ANSWER_ORIGIN", false),
 		TRPCAnswerMalformed:           boolEnv("FEED_GO_TRPC_ANSWER_MALFORMED", false),
 		InfiniteServeInputEnvelope:    boolEnv("FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE", false),
+		InfiniteServeBatch:            boolEnv("FEED_GO_INFINITE_SERVE_BATCH", false),
 		WriteDevalue:                  trpc.WriteDevalueOn(os.Getenv(trpc.WriteDevalueEnv)),
 		ImageLocation:                 os.Getenv("NEXT_PUBLIC_IMAGE_LOCATION"),
 
@@ -1411,8 +1445,11 @@ func (c *Config) ValidateInfiniteUsernameMiss(primaryOpen bool) error {
 // ValidateV1ImagesInput refuses an images input switch whose answer needs another switch that is off:
 // FEED_GO_V1_IMAGES_ANSWER_TAGS without FEED_GO_V1_IMAGES_SERVE_TAGS (`tags` is the v1-tags fallback
 // before it is read), FEED_GO_V1_IMAGES_ANSWER_DATE_CURSOR without FEED_GO_V1_IMAGES_ANSWER_CURSOR (the
-// cursor answer it widens), and FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS without
-// FEED_GO_V1_IMAGES_SERVE_METHODS (the method decision it widens): each would claim what it cannot do.
+// cursor answer it widens), FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS without
+// FEED_GO_V1_IMAGES_SERVE_METHODS (the method decision it widens), and
+// FEED_GO_V1_IMAGES_ANSWER_INPUT_FRACTION or _ANSWER_INPUT_SPELLING with neither
+// FEED_GO_V1_IMAGES_ANSWER_INPUT_NUMBER nor _ANSWER_INPUT_IDS (the answers they widen): each would claim
+// what it cannot do.
 func (c *Config) ValidateV1ImagesInput() error {
 	switch {
 	case c.V1ImagesAnswerTags && !c.V1ImagesServeTags:
@@ -1421,6 +1458,10 @@ func (c *Config) ValidateV1ImagesInput() error {
 		return errors.New("FEED_GO_V1_IMAGES_ANSWER_DATE_CURSOR is on without FEED_GO_V1_IMAGES_ANSWER_CURSOR: the date cursor's 400 is written with the cursor answer that switch turns on")
 	case c.V1ImagesServeOtherMethods && !c.V1ImagesServeMethods:
 		return errors.New("FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS is on without FEED_GO_V1_IMAGES_SERVE_METHODS: the images route decides a method other than GET only with that switch")
+	case c.V1ImagesAnswerInputFraction && !c.V1ImagesAnswerInputNumber && !c.V1ImagesAnswerInputIDs:
+		return errors.New("FEED_GO_V1_IMAGES_ANSWER_INPUT_FRACTION is on without FEED_GO_V1_IMAGES_ANSWER_INPUT_NUMBER or FEED_GO_V1_IMAGES_ANSWER_INPUT_IDS: it widens their answers, so alone it would answer none")
+	case c.V1ImagesAnswerInputSpelling && !c.V1ImagesAnswerInputNumber && !c.V1ImagesAnswerInputIDs:
+		return errors.New("FEED_GO_V1_IMAGES_ANSWER_INPUT_SPELLING is on without FEED_GO_V1_IMAGES_ANSWER_INPUT_NUMBER or FEED_GO_V1_IMAGES_ANSWER_INPUT_IDS: it widens their answers, so alone it would answer none")
 	}
 	return nil
 }

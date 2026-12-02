@@ -208,7 +208,17 @@ import {
   relatedPostsBrowsingLevel,
   resolveRequestBrowsingLevels,
 } from '~/server/utils/browsing-level';
-import { hasCompleteSfwFace, resolveModelFace, showsSfwFace } from '~/shared/utils/model-sfw-face';
+import {
+  hasCompleteSfwFace,
+  modelFaceSite,
+  resolveModelFace,
+  servedModelFace,
+  servedModelText,
+  showsSfwFace,
+  type ServedModelFace,
+} from '~/shared/utils/model-sfw-face';
+import { getDisplayName, removeTags } from '~/utils/string-helpers';
+import { metaDescriptionText } from '~/components/Model/model-meta-description';
 import { getPrimaryFile, selectLiveLinkedComponents } from '~/server/utils/model-helpers';
 import {
   GET_ALL_IMAGES_PER_MODEL,
@@ -278,6 +288,14 @@ import {
   6. get suggested resources in another api call
 */
 export type GetModelReturnType = AsyncReturnType<typeof getModelHandler>;
+function linkPreviewText(
+  model: Parameters<typeof servedModelText>[0] & { type: string },
+  face: ServedModelFace
+) {
+  const { name, description } = servedModelText(model, face, getDisplayName(model.type));
+  return { face, name: removeTags(name), description: metaDescriptionText(description) };
+}
+
 export const getModelHandler = async ({
   input: { excludeTrainingData, forEditor, ...input },
   ctx,
@@ -304,8 +322,15 @@ export const getModelHandler = async ({
     const isOwner = ownerViewer?.id === model.user.id || !!ownerViewer?.isModerator;
     // The editor needs the stored .red pair; the page shows owners and mods the same face as everyone.
     const editorRead = isOwner && !!forEditor;
-    const withSfwFace =
-      !editorRead && model.sfwName != null && showsSfwFace(getRequestBrowsingLevel(ctx));
+    const site = modelFaceSite(getRequestBoardDomainColor(ctx.req));
+    const servedFace = servedModelFace(model, site, {
+      kind: 'viewer',
+      showSfwFace: showsSfwFace(getRequestBrowsingLevel(ctx)),
+      editorRead,
+    });
+    const withSfwFace = servedFace === 'face';
+    // The page's og:/twitter: tags are read by link previews, which get their own answer.
+    const previewFace = servedModelFace(model, site, { kind: 'linkPreview' });
 
     // Prevent non-owners from viewing scheduled/draft/unpublished models
     if (!isOwner && model.status !== ModelStatus.Published) {
@@ -510,8 +535,8 @@ export const getModelHandler = async ({
 
       return {
         ...version,
-        // A .com face has no per-version description; the .red one is not shown in its place.
-        description: withSfwFace ? null : version.description,
+        // Only the stored .red pair shows version notes; a .com face or a neutral name must not carry them.
+        description: servedFace === 'own' ? version.description : null,
         licensingFee,
         metrics: undefined,
         hiddenMetrics: versionHidden,
@@ -607,6 +632,10 @@ export const getModelHandler = async ({
 
     return {
       ...resolveModelFace(model, withSfwFace),
+      ...servedModelText(model, servedFace, getDisplayName(model.type)),
+      servedFace,
+      // Only meta text: a viewer whose own face differs must not get the preview pair's raw HTML.
+      linkPreview: previewFace === servedFace ? null : linkPreviewText(model, previewFace),
       hasSfwFace: hasCompleteSfwFace(model),
       sfwName: isOwner ? model.sfwName : null,
       sfwDescription: isOwner ? model.sfwDescription : null,

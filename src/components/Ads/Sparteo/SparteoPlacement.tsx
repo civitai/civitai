@@ -36,11 +36,12 @@ export function SparteoPlacement({
       <AdFrame
         {...sizes}
         {...props}
-        className={clsx(
+        // The placement class stays off the support-us fallback, so the tag never fills it.
+        adClassName={clsx(
           'civ-p rounded-md bg-[var(--civ-p-bg,theme(colors.gray.1))] dark:bg-[var(--civ-p-bg,theme(colors.dark.6))]',
-          placementClassName,
-          className
+          placementClassName
         )}
+        className={className}
         style={background ? ({ '--civ-p-bg': background } as CSSProperties) : undefined}
       />
     </AdUnitRenderable>

@@ -51,8 +51,9 @@ export type EventMeta = Record<string, unknown>;
 /**
  * An adapter ending a stream on purpose, with the `meta` its `end` event carries (its `reason`):
  * thrown by `snapshot` or `changes` before anything is sent, so the subscription is answered with
- * that `end` alone, or yielded mid-stream as a {@link Change}. Only the level feed ends a stream
- * this way (`level-feed.ts`); every other `end` carries no meta.
+ * that `end` alone, or yielded mid-stream as a {@link Change}. The level, per-viewer and private
+ * feeds end a stream this way (`level-feed.ts`, `viewer-feed.ts`, `private-feed.ts`; `read_hooked`:
+ * `read-hooked.ts`); every other `end` carries no meta.
  */
 export class StreamEnd extends Error {
   readonly meta: EventMeta;

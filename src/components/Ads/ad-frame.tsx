@@ -31,9 +31,14 @@ export function AdFrame({
   maxWidth,
   preserveLayout = true,
   className,
+  adClassName,
   style,
   children,
-}: AdFrameProps & { children?: (adSizes: AdSize[] | null | undefined) => ReactNode }) {
+}: AdFrameProps & {
+  /** Classes for the ad box only. `className` also styles the support-us fallback. */
+  adClassName?: string;
+  children?: (adSizes: AdSize[] | null | undefined) => ReactNode;
+}) {
   const { adsBlocked } = useAdsContext();
   const adSizes = useAdSizes({ sizes, lutSizes, maxHeight, maxWidth });
 
@@ -45,6 +50,7 @@ export function AdFrame({
     if (!adSizes?.length) return null;
     return (
       <SupportUs
+        className={clsx('flex justify-center', className)}
         maxWidth={Math.max(...adSizes.map(([w]) => w))}
         maxHeight={Math.max(...adSizes.map(([, h]) => h))}
       />
@@ -55,6 +61,7 @@ export function AdFrame({
 
   const frameClassName = clsx(
     'relative box-content flex flex-col items-center justify-center gap-2',
+    adClassName,
     className
   );
 

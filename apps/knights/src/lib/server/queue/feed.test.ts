@@ -126,6 +126,41 @@ describe('orderFeed', () => {
     expect(served.slice(1).sort((a, b) => a - b)).toEqual([1, 2, 3]);
   });
 
+  it('serves priority 0 (and escalated items) on every pick until none is left, then draws as before', () => {
+    // Priority 0 sits in the R bucket beside older priority-2 items; the other buckets hold priorities 1 and 2 and an
+    // escalated item. Seeded draws reach the starvation path and every bucket draw.
+    const window = [
+      ...[1, 2, 3].map((id) => candidate(id, { priority: 2, createdAt: id })),
+      ...[4, 5, 6].map((id) => candidate(id, { priority: 0, createdAt: 50 + id })),
+      ...[7, 8].map((id) => candidate(id, { priority: 1, bucket: 'PG', createdAt: id })),
+      ...[9, 10].map((id) => candidate(id, { priority: 2, bucket: 'X', createdAt: id })),
+      candidate(11, { tier: 0, priority: 3, bucket: 'XXX', createdAt: 99 }),
+    ];
+    const byId = new Map(window.map((c) => [c.id, c]));
+    for (const seed of [1, 7, 42, 99]) {
+      const served = order(window, { random: seeded(seed), limit: window.length });
+      expect(served).toHaveLength(window.length);
+      const lastZero = Math.max(...[4, 5, 6].map((id) => served.indexOf(id)));
+      const ahead = served.slice(0, lastZero + 1).map((id) => byId.get(id));
+      expect(ahead.every((c) => c?.priority === 0 || c?.tier === 0)).toBe(true);
+    }
+    // The starvation draw (0) would take the R bucket's oldest item, a priority-2 one; priority 0 still goes first.
+    expect(order(window, { random: always, limit: 4 }).sort((a, b) => a - b)).toEqual([
+      4, 5, 6, 11,
+    ]);
+  });
+
+  it('draws priority 1 and the others as before once priority 0 is used up', () => {
+    // Priority 0 is the newest and goes first; then 0.5 takes priority 1 and 0.99 another priority, as without priority 0.
+    const window = [
+      candidate(1, { priority: 3, createdAt: 1 }),
+      candidate(2, { priority: 1, createdAt: 5, bucket: 'PG' }),
+      candidate(3, { priority: 0, createdAt: 9 }),
+    ];
+    expect(order(window, { random: () => 0.5, limit: 3 })).toEqual([3, 2, 1]);
+    expect(order(window, { random: never, limit: 3 })).toEqual([3, 1, 2]);
+  });
+
   it('serves the escalated tier ahead of normal priority', () => {
     const window = [candidate(1, { tier: 0, priority: 3 }), candidate(2, { priority: 1 })];
     expect(order(window, { limit: 1 })).toEqual([1]);

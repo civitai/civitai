@@ -79,6 +79,16 @@ type V1Models struct {
 	// (`bearer-key-uncacheable`). Needs FEED_GO_V1_MODELS_SERVE_CREDENTIAL (Validate) and the
 	// principal-cache miss fill, FEED_GO_BEARER_KEY_MISS_FILL (ValidateOAuthKey): the row is that read.
 	ServeOAuthKey bool
+	// ServeKeyProvider is FEED_GO_V1_MODELS_SERVE_KEY_PROVIDER (default off): on the PUBLIC
+	// `GET /api/v1/models` route, a bearer holding `:` (a per-provider download token) or the
+	// orchestrator service token, which getSessionFromBearerToken answers with no session, is answered
+	// with the signed-out body instead of handed back (`v1-models-key-provider`, `-key-service`). Needs
+	// FEED_GO_V1_MODELS_SERVE_CREDENTIAL (Validate): the key is read only with that switch.
+	ServeKeyProvider bool
+	// ServeKeyNone is FEED_GO_V1_MODELS_SERVE_KEY_NONE (default off): on the PUBLIC `GET /api/v1/models`
+	// route, an Authorization header with no token part is decided by the cookies as resolveSession
+	// decides it, instead of handed back (`v1-models-key-none`). It reads nothing new.
+	ServeKeyNone bool
 	// ServeOwnList is FEED_GO_V1_MODELS_SERVE_OWN_LIST (default off): on the PUBLIC
 	// `GET /api/v1/models` route, a query naming the caller's own `hidden`, `followed` or `favorites`
 	// list is answered for that caller (DESIGN.md §16.16) instead of handed back
@@ -88,6 +98,12 @@ type V1Models struct {
 	// create first is handed back (`v1-models-own-list-favorites-missing`). Needs
 	// FEED_GO_V1_MODELS_SERVE_SIGNED_IN and REST_SCOPE_ENFORCE set (ValidateOwnList).
 	ServeOwnList bool
+	// ServeOwnListRecent is FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT (default off): with ServeOwnList, a
+	// `favorites` list sorted `Recently Added` is answered with getModelsRaw's CollectionItem join,
+	// ordered and paged by the item id (DESIGN.md §16.16), instead of handed back
+	// (`v1-models-own-list-favorites-recently-added`). Needs FEED_GO_V1_MODELS_SERVE_OWN_LIST and
+	// FEED_GO_V1_MODELS_ANSWER_SORT_RECENTLY_ADDED, which reads that sort at all (ValidateOwnList).
+	ServeOwnListRecent bool
 	// RestScopeEnforce is the app's REST_SCOPE_ENFORCE as its env schema reads it (`off`, `report` or
 	// `enforce`; unset, empty or any other value is `off`); RestScopeEnforceSet reports whether the
 	// variable is set at all, which ServeOwnList requires.
@@ -265,6 +281,42 @@ type V1Models struct {
 	// (`v1-models-username-miss`). It reads the primary the miss computation opens, so it needs
 	// FEED_GO_COMPUTE_MISSES and a FEED_GO_CACHE_WRITEBACK that opens the primary (ValidateUsernameMiss).
 	ServeUsernameMiss bool
+	// OriginHosts is FEED_GO_V1_MODELS_ID_ORIGIN_HOSTS (default off): `[id]`'s block-app origin decision
+	// (FEED_GO_V1_MODELS_SERVE_ORIGIN) normalizes a canonical dotted-decimal IPv4 host and a comma in a
+	// special scheme's host as WHATWG does (and refuses a port `new URL()` refuses), so an allow-list
+	// holding such entries is known instead of handed back (`v1-models-origin-list`).
+	// Needs FEED_GO_V1_MODELS_SERVE_ORIGIN (Validate). It reads nothing new.
+	OriginHosts bool
+	// IDServeOtherMethods is FEED_GO_V1_MODELS_ID_SERVE_OTHER_METHODS (default off): `[id]` computes a
+	// bodyless PUT, PATCH or DELETE as a GET (PublicEndpoint has no method gate) instead of handing it
+	// back (`method`). Inert without FEED_GO_V1_MODELS_ID_SERVE_METHODS, which decides every method.
+	IDServeOtherMethods bool
+	// ServeTagUnicode is FEED_GO_V1_MODELS_SERVE_TAG_UNICODE (default off): the list's `tag`
+	// blocked-name test is made with JS's lowercasing, so a non-ASCII tag or blocked name is answered
+	// instead of handed back (`v1-models-tag`). It reads nothing new.
+	ServeTagUnicode bool
+	// AnswerMalformed is FEED_GO_V1_MODELS_ANSWER_MALFORMED (default off): a list query the schema
+	// certainly refuses is answered with the app's 400 and its own body instead of handed back.
+	// AnswerCursor is FEED_GO_V1_MODELS_ANSWER_CURSOR (default off): a cursor parseCursor certainly
+	// refuses, likewise (`v1-models-cursor`). They read nothing.
+	AnswerMalformed, AnswerCursor bool
+	// ServeFilters, ServeAvailability and ServeUser are FEED_GO_V1_MODELS_SERVE_FILTERS (`hidePaid`,
+	// `onSale`, `checkpointType`, `fileFormats`, `modelVersionIds`, `rating`), _SERVE_AVAILABILITY and
+	// _SERVE_USER (default off each): the list filters computed as getModelsRaw computes them instead of
+	// handed back (`v1-models-<key>`). They read nothing a list request does not already read.
+	ServeFilters, ServeAvailability, ServeUser bool
+	// ServeIDsNumber is FEED_GO_V1_MODELS_SERVE_IDS_NUMBER and ServeQueryEncoding
+	// FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING (default off each): an `ids` part Number() reads as an
+	// int4 integer in another spelling, and a `%` not followed by two hex digits, read as the app reads
+	// them instead of handed back (`v1-models-ids-number`, `v1-models-query-encoding`). AnswerID is
+	// FEED_GO_V1_MODELS_ID_ANSWER_ID (default off), `[id]` only: the path segment read as its schema
+	// reads it, a refused one answered with the app's 400 (`v1-models-id`). They read nothing.
+	ServeIDsNumber, ServeQueryEncoding, AnswerID bool
+	// IDAnswerLagFlagged is FEED_GO_V1_MODELS_ID_ANSWER_LAG_FLAGGED (default off; needs
+	// FEED_GO_V1_MODELS_ANSWER_NOT_FOUND), `[id]` only: a model the statement finds no row for whose lag
+	// flag is set is answered with Node's 404 too (Node reads the same replica without the flag) instead
+	// of handed back (`v1-models-not-found`, detail `lag-flagged`). It reads nothing new.
+	IDAnswerLagFlagged bool
 }
 
 // LoadV1Models reads the V1Models settings from the environment.
@@ -287,10 +339,15 @@ func LoadV1Models() V1Models {
 		ServeOwnUsername: boolEnv("FEED_GO_V1_MODELS_SERVE_OWN_USERNAME", false),
 		// The list's keys the app never caches (an OAuth client's key, an Access token), signed out.
 		ServeOAuthKey: boolEnv("FEED_GO_V1_MODELS_SERVE_OAUTH_KEY", false),
+		// The list's bearers that stand for no session, and an Authorization header with no token.
+		ServeKeyProvider: boolEnv("FEED_GO_V1_MODELS_SERVE_KEY_PROVIDER", false),
+		ServeKeyNone:     boolEnv("FEED_GO_V1_MODELS_SERVE_KEY_NONE", false),
 		// The list's own lists (hidden, followed, favorites), for the caller they belong to.
-		ServeOwnList:      boolEnv("FEED_GO_V1_MODELS_SERVE_OWN_LIST", false),
-		ImagesBearerAuth:  boolEnv("FEED_GO_V1_IMAGES_BEARER_AUTH", false),
-		ImagesServeBearer: boolEnv("FEED_GO_V1_IMAGES_SERVE_BEARER", false),
+		ServeOwnList: boolEnv("FEED_GO_V1_MODELS_SERVE_OWN_LIST", false),
+		// The favorites list sorted Recently Added (the CollectionItem join), with ServeOwnList.
+		ServeOwnListRecent: boolEnv("FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT", false),
+		ImagesBearerAuth:   boolEnv("FEED_GO_V1_IMAGES_BEARER_AUTH", false),
+		ImagesServeBearer:  boolEnv("FEED_GO_V1_IMAGES_SERVE_BEARER", false),
 		// The images route's session cookies.
 		ImagesServeSession: boolEnv("FEED_GO_V1_IMAGES_SERVE_SESSION", false),
 		// The images route's `?token=` API keys (no Authorization header).
@@ -330,6 +387,21 @@ func LoadV1Models() V1Models {
 		AnswerQuery:             boolEnv("FEED_GO_V1_MODELS_ANSWER_QUERY", false),
 		ServeQueryCursor:        boolEnv("FEED_GO_V1_MODELS_SERVE_QUERY_CURSOR", false),
 		ServeUsernameMiss:       boolEnv("FEED_GO_V1_MODELS_SERVE_USERNAME_MISS", false),
+		OriginHosts:             boolEnv("FEED_GO_V1_MODELS_ID_ORIGIN_HOSTS", false),
+		IDServeOtherMethods:     boolEnv("FEED_GO_V1_MODELS_ID_SERVE_OTHER_METHODS", false),
+		ServeTagUnicode:         boolEnv("FEED_GO_V1_MODELS_SERVE_TAG_UNICODE", false),
+		// The list's answers to a query or cursor the app certainly refuses, with the app's own body.
+		AnswerMalformed: boolEnv("FEED_GO_V1_MODELS_ANSWER_MALFORMED", false),
+		AnswerCursor:    boolEnv("FEED_GO_V1_MODELS_ANSWER_CURSOR", false),
+		// The list filters served behind their own switches.
+		ServeFilters:      boolEnv("FEED_GO_V1_MODELS_SERVE_FILTERS", false),
+		ServeAvailability: boolEnv("FEED_GO_V1_MODELS_SERVE_AVAILABILITY", false),
+		ServeUser:         boolEnv("FEED_GO_V1_MODELS_SERVE_USER", false),
+		// Number()-spelled ids and lenient percent-decoding on the list; the `[id]` segment's schema.
+		ServeIDsNumber:     boolEnv("FEED_GO_V1_MODELS_SERVE_IDS_NUMBER", false),
+		ServeQueryEncoding: boolEnv("FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING", false),
+		AnswerID:           boolEnv("FEED_GO_V1_MODELS_ID_ANSWER_ID", false),
+		IDAnswerLagFlagged: boolEnv("FEED_GO_V1_MODELS_ID_ANSWER_LAG_FLAGGED", false),
 
 		PrototypeKeysFallBack: boolEnv("FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK", false),
 	}
@@ -371,6 +443,9 @@ func LoadV1Models() V1Models {
 // neither FEED_GO_V1_MODELS_SERVE_SESSION_ANON nor FEED_GO_V1_MODELS_SERVE_CREDENTIAL (the two reads
 // whose signed-in callers it answers: with neither, it would answer nobody).
 func (c V1Models) Validate(bearerAuth bool) error {
+	if c.OriginHosts && !c.ServeOrigin {
+		return errors.New("FEED_GO_V1_MODELS_ID_ORIGIN_HOSTS is on without FEED_GO_V1_MODELS_SERVE_ORIGIN: GET /api/v1/models/[id] decides an Origin only with that switch, so it would decide no origin host")
+	}
 	if c.Serve && c.FallbackURL == "" {
 		return errors.New("FEED_GO_SERVE_V1_MODELS is on without FEED_GO_V1_FALLBACK_URL: the public model routes need the Node app that serves /api/v1 for their fallbacks")
 	}
@@ -397,6 +472,9 @@ func (c V1Models) Validate(bearerAuth bool) error {
 	}
 	if c.ServeOwnUsername && !c.ServeSignedIn {
 		return errors.New("FEED_GO_V1_MODELS_SERVE_OWN_USERNAME is on without FEED_GO_V1_MODELS_SERVE_SIGNED_IN: GET /api/v1/models answers a viewer only with that switch, so it would answer no own username filter")
+	}
+	if c.ServeKeyProvider && !c.ServeCredential {
+		return errors.New("FEED_GO_V1_MODELS_SERVE_KEY_PROVIDER is on without FEED_GO_V1_MODELS_SERVE_CREDENTIAL: GET /api/v1/models reads an API key only with that switch, so it would answer no provider token")
 	}
 	if c.ServeOAuthKey && !c.ServeCredential {
 		return errors.New("FEED_GO_V1_MODELS_SERVE_OAUTH_KEY is on without FEED_GO_V1_MODELS_SERVE_CREDENTIAL: GET /api/v1/models reads an API key only with that switch, so it would answer no OAuth key")
@@ -495,8 +573,17 @@ func (c V1Models) ValidateImagesOAuthKey(missFill bool) error {
 // (the session and full-key viewers it answers own lists for are that switch's) or without
 // REST_SCOPE_ENFORCE set: a scoped key's 401 follows the app's value, and an unset one here where the
 // app sets it would answer a key the app refuses, so it must be mirrored explicitly from the app's own
-// setting.
+// setting. It also refuses FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT without
+// FEED_GO_V1_MODELS_SERVE_OWN_LIST (no favorites list is read without it) or without
+// FEED_GO_V1_MODELS_ANSWER_SORT_RECENTLY_ADDED (without it the list falls back on that sort before
+// any own list is read): either way the setting would claim what it cannot do.
 func (c V1Models) ValidateOwnList() error {
+	if c.ServeOwnListRecent && !c.ServeOwnList {
+		return errors.New("FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT is on without FEED_GO_V1_MODELS_SERVE_OWN_LIST: GET /api/v1/models reads a favorites list only with that switch")
+	}
+	if c.ServeOwnListRecent && !c.AnswerSortRecentlyAdded {
+		return errors.New("FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT is on without FEED_GO_V1_MODELS_ANSWER_SORT_RECENTLY_ADDED: GET /api/v1/models reads sort=Recently Added only with that switch")
+	}
 	if !c.ServeOwnList {
 		return nil
 	}

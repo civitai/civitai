@@ -44,10 +44,15 @@ const (
 	V1PortInputIDs      = "input-ids"
 	V1PortTags          = "tags"
 	V1PortDateCursor    = "date-cursor"
+	V1PortInputFraction = "input-fraction"
+	V1PortInputSpelling = "input-spelling"
 )
 
 // V1InputPorts are the input ports' labels, in the order the counter is seeded.
-var V1InputPorts = []string{V1PortInputNumber, V1PortInputUsername, V1PortInputPeriod, V1PortInputType, V1PortInputIDs, V1PortTags, V1PortDateCursor}
+var V1InputPorts = []string{
+	V1PortInputNumber, V1PortInputUsername, V1PortInputPeriod, V1PortInputType, V1PortInputIDs, V1PortTags, V1PortDateCursor,
+	V1PortInputFraction, V1PortInputSpelling,
+}
 
 // V1InputPortOf is the input port whose switch answers the shapes handed back under reason, and
 // whether that switch is on in p ("" when the reason is no input port's).
@@ -67,6 +72,10 @@ func V1InputPortOf(reason string, p V1Ports) (port string, on bool) {
 		return V1PortTags, p.AnswerTags
 	case "v1-cursor":
 		return V1PortDateCursor, p.AnswerDateCursor
+	case v1FractionOther:
+		return V1PortInputFraction, p.AnswerInputFraction
+	case v1SpellingOther:
+		return V1PortInputSpelling, p.AnswerInputSpelling
 	}
 	return "", false
 }
@@ -141,6 +150,10 @@ type v1IssueSet struct {
 	elementHead, elementTail map[string]string
 	// tooMany is an array key's issue for too many elements.
 	tooMany map[string]string
+	// infinite is `<key>.infinity` / `<key>.negInfinity`'s issue; fraction is an integer key's issue for
+	// a finite number that is no integer (browsingLevel).
+	infinite map[string]string
+	fraction map[string]string
 }
 
 // nanPlaceholder is the value the projection sent for a NaN (scripts/feed-go-input-schemas.ts).
@@ -159,7 +172,8 @@ func splitAt(t, at string) (head, tail string, ok bool) {
 func loadV1IssueTexts(src *inputschema.ImagesIssues) *v1IssueSet {
 	s := &v1IssueSet{order: map[string]int{}, repeated: map[string]string{}, invalid: map[string]string{}, imageSorts: map[string]bool{},
 		nan: map[string]string{}, nanTail: map[string]string{}, nanValue: map[string]bool{}, rng: map[string]string{},
-		elementHead: map[string]string{}, elementTail: map[string]string{}, tooMany: map[string]string{}}
+		elementHead: map[string]string{}, elementTail: map[string]string{}, tooMany: map[string]string{},
+		infinite: map[string]string{}, fraction: map[string]string{}}
 	for i, k := range src.Order {
 		s.order[k] = i
 	}
@@ -213,6 +227,16 @@ func loadV1IssueTexts(src *inputschema.ImagesIssues) *v1IssueSet {
 			s.tooMany[k] = t
 		}
 	}
+	for k, raw := range src.Infinite {
+		if t, ok := compact(raw); ok {
+			s.infinite[k] = t
+		}
+	}
+	for k, raw := range src.Fraction {
+		if t, ok := compact(raw); ok {
+			s.fraction[k] = t
+		}
+	}
 	if t, ok := s.invalid["sort"]; ok {
 		var issue struct {
 			Values []string `json:"values"`
@@ -226,11 +250,13 @@ func loadV1IssueTexts(src *inputschema.ImagesIssues) *v1IssueSet {
 	return s
 }
 
-// v1Issue is one recorded issue: its key, its JSON text and its kind.
+// v1Issue is one recorded issue: its key, its JSON text, its kind and the port it is counted on
+// ("" = its kind's).
 type v1Issue struct {
 	key  string
 	text string
 	kind v1IssueKind
+	port string
 }
 
 // v1Issues collects a query's issues while ParseV1With reads the rest of it. first is the fallback
@@ -248,13 +274,19 @@ type v1Issues struct {
 // add records key's issue text of kind, standing for fb; false (nothing recorded) when the kind's
 // switch is off or the issue has no text, and the caller returns fail(fb).
 func (c *v1Issues) add(kind v1IssueKind, key, text string, fb error) bool {
+	return c.addOn(kind, "", key, text, fb)
+}
+
+// addOn is add counted on port instead of the kind's own ("" = the kind's): a widening switch's issue
+// (AnswerInputFraction, AnswerInputSpelling) is still one of its base switch's kind.
+func (c *v1Issues) addOn(kind v1IssueKind, port, key, text string, fb error) bool {
 	if !kind.on(c.ports) || text == "" {
 		return false
 	}
 	if c.first == nil {
 		c.first = fb
 	}
-	c.issues = append(c.issues, v1Issue{key: key, text: text, kind: kind})
+	c.issues = append(c.issues, v1Issue{key: key, text: text, kind: kind, port: port})
 	return true
 }
 
@@ -300,15 +332,21 @@ func (c *v1Issues) rangeIssue(key string, above bool, fb error) bool {
 	return c.add(v1IssueNumber, key, v1IssueTexts.rng[key+bound], fb)
 }
 
-// elementIssue records the element issue of kind (`ids.nan`, `ids.min`, `ids.int`, `tags.nan`) at
+// elementIssue records the element issue of kind (`ids.nan`, `ids.min`, `ids.int`, `ids.infinity`,
+// `ids.negInfinity`, `tags.nan`) at
 // index, under issue kind k.
 func (c *v1Issues) elementIssue(k v1IssueKind, kind string, index int, fb error) bool {
+	return c.elementIssueOn(k, "", kind, index, fb)
+}
+
+// elementIssueOn is elementIssue counted on port (addOn).
+func (c *v1Issues) elementIssueOn(k v1IssueKind, port, kind string, index int, fb error) bool {
 	head, ok := v1IssueTexts.elementHead[kind]
 	if !ok {
 		return false
 	}
 	key, _, _ := strings.Cut(kind, ".")
-	return c.add(k, key, head+strconv.Itoa(index)+v1IssueTexts.elementTail[kind], fb)
+	return c.addOn(k, port, key, head+strconv.Itoa(index)+v1IssueTexts.elementTail[kind], fb)
 }
 
 // tooManyIDs records `ids`' too-many-parts issue.
@@ -361,7 +399,11 @@ func (c *v1Issues) answer() error {
 	}
 	ports := make([]string, 0, len(c.issues))
 	for _, is := range c.issues {
-		if p := is.kind.port(); p != "" && !slices.Contains(ports, p) {
+		p := is.port
+		if p == "" {
+			p = is.kind.port()
+		}
+		if p != "" && !slices.Contains(ports, p) {
 			ports = append(ports, p)
 		}
 	}

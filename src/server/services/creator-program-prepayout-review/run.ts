@@ -24,6 +24,7 @@ export type AccountState = {
   createdAt: Date;
   muted: boolean;
   pendingRestriction: boolean;
+  refundedPayment: boolean;
   banned: boolean;
   programBanned: boolean;
 };
@@ -191,6 +192,7 @@ export async function runPrepayoutReview(deps: PrepayoutReviewDeps): Promise<Run
         account: {
           muted: account?.muted ?? false,
           pendingRestriction: account?.pendingRestriction ?? false,
+          refundedPayment: account?.refundedPayment ?? false,
         },
       };
       outcome.evaluatedCount++;
