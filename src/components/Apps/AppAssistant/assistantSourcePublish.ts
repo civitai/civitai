@@ -17,7 +17,7 @@ export const sourceCardTitle = (makePublic: boolean) =>
   makePublic ? 'Make the source public' : 'Make the source private';
 export const sourceWhatText = (app: string, makePublic: boolean) =>
   makePublic
-    ? `Anyone who can see ${app} in the store will be able to read its code on Civitai, as it is now, and its store listing will link it as its Source. Who can change it stays the same. Civitai checks its history for secrets first.`
+    ? `Anyone who can see ${app} in the store will be able to read its code on Civitai, as it is now, and its store listing will link it as its Source. Who can change it stays the same. Civitai checks its files for secrets first.`
     : `The source code of ${app} becomes private again, and its store listing stops linking it.`;
 export const sourceButtonText = (makePublic: boolean) =>
   makePublic ? 'Make it public' : 'Make it private';

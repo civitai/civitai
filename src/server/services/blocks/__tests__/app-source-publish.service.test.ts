@@ -6,23 +6,32 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
  * host at the HTTP boundary (global `fetch`) and in-memory listing / block / source-repo /
  * KeyValue rows behind the canonical db mock.
  *
- * The fake models what the services read: the head of `main`; the commits a sha reaches, paged
- * (never more rows per page than its own cap, whatever is asked); each commit's diff; the file tree
- * and blobs at a commit; the archive of a commit. It answers 500 to anything else, so a write to
- * the git host (a visibility change, a push) would fail a test rather than pass unseen.
+ * The fake models what the services read: the head of `main`; the file tree and blobs at a commit;
+ * the archive of a commit, a real zip with every file under one `<slug>/` folder that leaves out any
+ * path in `exportIgnore`, as the host does for `export-ignore`. It answers 500 to anything else, so
+ * a write to the git host (a visibility change, a push) would fail a test rather than pass unseen.
  */
 
 const HOST = 'https://git-api.fake.test';
 const SITE = 'https://site.example.test';
 const SRC = 'civitai-apps-src';
 
+const { createHash } = await import('crypto');
+const { default: JSZip } = await import('jszip');
+const blobSha = (content: string) =>
+  createHash('sha1')
+    .update(`blob ${Buffer.byteLength(content, 'latin1')}\0`)
+    .update(Buffer.from(content, 'latin1'))
+    .digest('hex');
+
 type FakeRepo = { branches: Record<string, string> };
 
 class FakeGit {
   repos = new Map<string, FakeRepo>();
-  commits = new Map<string, { parents: string[]; diff: string; files: Record<string, string> }>();
+  /** sha → the commit's whole tree (path → content). */
+  commits = new Map<string, Record<string, string>>();
   calls: Array<{ method: string; path: string }> = [];
-  maxPage = 50;
+  exportIgnore = new Set<string>();
   seq = 0;
 
   repo(slug: string, branches: Record<string, string> = {}): FakeRepo {
@@ -31,33 +40,23 @@ class FakeGit {
     return r;
   }
 
-  /** A commit adding `files` on top of `parent`'s tree, with the diff that says so. */
-  commit(files: Record<string, string>, parents: string[] = []): string {
+  /** A commit over `parent`'s tree: `files` added or changed, a `null` content deleted. */
+  commit(files: Record<string, string | null>, parent?: string): string {
     const sha = (++this.seq).toString(16).padStart(40, 'a');
-    const base = parents[0] ? this.commits.get(parents[0])!.files : {};
-    this.commits.set(sha, { parents, diff: added(files), files: { ...base, ...files } });
+    const tree = { ...(parent ? this.commits.get(parent)! : {}) };
+    for (const [p, c] of Object.entries(files)) {
+      if (c === null) delete tree[p];
+      else tree[p] = c;
+    }
+    this.commits.set(sha, tree);
     return sha;
   }
 
-  log(sha: string): string[] {
-    const out: string[] = [];
-    const queue = [sha];
-    const seen = new Set<string>();
-    while (queue.length) {
-      const s = queue.shift()!;
-      if (seen.has(s) || !this.commits.has(s)) continue;
-      seen.add(s);
-      out.push(s);
-      queue.push(...this.commits.get(s)!.parents);
-    }
-    return out;
+  archiveReads() {
+    return this.calls.filter((c) => c.path.endsWith('.zip')).length;
   }
 
-  diffReads() {
-    return this.calls.filter((c) => c.path.endsWith('.diff')).length;
-  }
-
-  handle(url: URL, init: RequestInit): Response {
+  async handle(url: URL, init: RequestInit): Promise<Response> {
     const method = (init.method ?? 'GET').toUpperCase();
     const path = url.pathname;
     this.calls.push({ method, path });
@@ -73,33 +72,23 @@ class FakeGit {
       const head = repo.branches[decodeURIComponent(r[1])];
       return head ? json(200, { commit: { id: head } }) : json(404, {});
     }
-    if (rest === '/commits') {
-      const n = Number(url.searchParams.get('page') ?? '1');
-      const limit = Math.min(Number(url.searchParams.get('limit') ?? '30'), this.maxPage);
-      const rows = this.log(url.searchParams.get('sha')!).map((sha) => ({ sha }));
-      return json(200, rows.slice((n - 1) * limit, n * limit));
-    }
-    if ((r = rest.match(/^\/git\/commits\/([0-9a-f]+)\.diff$/))) {
-      const c = this.commits.get(r[1]);
-      return c ? new Response(c.diff, { status: 200 }) : json(404, {});
-    }
     if ((r = rest.match(/^\/git\/trees\/([0-9a-f]+)$/))) {
-      const c = this.commits.get(r[1]);
-      if (!c) return json(404, {});
+      const tree = this.commits.get(r[1]);
+      if (!tree) return json(404, {});
       const page = Number(url.searchParams.get('page') ?? '1');
-      const tree =
+      const entries =
         page === 1
-          ? Object.entries(c.files).map(([p, content]) => ({
+          ? Object.entries(tree).map(([p, content]) => ({
               path: p,
               type: 'blob',
               sha: blobSha(content),
             }))
           : [];
-      return json(200, { tree, truncated: false, total_count: Object.keys(c.files).length });
+      return json(200, { tree: entries, truncated: false, total_count: entries.length });
     }
     if ((r = rest.match(/^\/git\/blobs\/([0-9a-f]+)$/))) {
-      for (const c of this.commits.values())
-        for (const content of Object.values(c.files))
+      for (const tree of this.commits.values())
+        for (const content of Object.values(tree))
           if (blobSha(content) === r[1])
             return json(200, {
               content: Buffer.from(content, 'latin1').toString('base64'),
@@ -107,35 +96,24 @@ class FakeGit {
             });
       return json(404, {});
     }
-    if ((r = rest.match(/^\/archive\/([0-9a-f]+)\.zip$/)))
-      return this.commits.has(r[1])
-        ? new Response(`zip-of-${r[1]}`, { status: 200 })
-        : json(404, {});
+    if ((r = rest.match(/^\/archive\/([0-9a-f]+)\.zip$/))) {
+      const tree = this.commits.get(r[1]);
+      if (!tree) return json(404, {});
+      const zip = new JSZip();
+      for (const [p, content] of Object.entries(tree))
+        if (!this.exportIgnore.has(p))
+          zip.file(`${decodeURIComponent(m[2])}/${p}`, Buffer.from(content, 'latin1'));
+      return new Response(new Uint8Array(await zip.generateAsync({ type: 'nodebuffer' })), {
+        status: 200,
+      });
+    }
     return json(500, { message: `fake git host: unhandled ${method} ${path}` });
   }
 }
 
-const { createHash } = await import('crypto');
-const blobSha = (content: string) =>
-  createHash('sha1')
-    .update(`blob ${Buffer.byteLength(content, 'latin1')}\0`)
-    .update(Buffer.from(content, 'latin1'))
-    .digest('hex');
-
-/** A diff adding `files` (path → content). */
-const added = (files: Record<string, string>) =>
-  Object.entries(files)
-    .map(
-      ([p, c]) =>
-        `diff --git a/${p} b/${p}\nnew file mode 100644\n--- /dev/null\n+++ b/${p}\n@@ -0,0 +1 @@\n${c
-          .split('\n')
-          .map((l) => `+${l}`)
-          .join('\n')}`
-    )
-    .join('\n');
-
 // Built at run time, so this file holds no token-shaped literal for a secret scanner to flag.
 const AWS_KEY = ['AKIA', 'Q3EGRIAXL5TWFZ7N'].join('');
+const KEY_HEADER = ['-----BEGIN', 'RSA', 'PRIVATE', 'KEY-----'].join(' ');
 
 let git: FakeGit;
 
@@ -303,7 +281,7 @@ function liveApp() {
   blocks.set(BLOCK, { id: BLOCK, blockId: SLUG, ownerUserId: OWNER });
   sourceRows.set(SLUG, { slug: SLUG, ownerUserId: OWNER, appBlockId: BLOCK });
   const c1 = git.commit({ 'block.manifest.json': '{"blockId":"pixel-garden"}' });
-  const c2 = git.commit({ 'src/App.tsx': 'export const App = () => null;' }, [c1]);
+  const c2 = git.commit({ 'src/App.tsx': 'export const App = () => null;' }, c1);
   return git.repo(SLUG, { main: c2 });
 }
 
@@ -372,22 +350,38 @@ describe('publishAppSource', () => {
     expect(listings.get(LISTING)!.sourceRepoUrl).toBe(LINK);
     // An open revision carries it too, or approving the revision would clear it.
     expect(listings.get('apl_shadow')!.sourceRepoUrl).toBe(LINK);
-    expect(git.diffReads()).toBe(2);
+    expect(git.archiveReads()).toBe(1);
     expectReadOnlySourceOrg();
   });
 
-  it('pages the history until an empty page, so a host page smaller than asked misses nothing', async () => {
+  it('a file the archive leaves out (export-ignore) is read on its own and scanned too', async () => {
     const repo = liveApp();
-    git.maxPage = 2;
-    let head = repo.branches.main;
-    for (let i = 0; i < 5; i++) head = git.commit({ [`src/f${i}.ts`]: `${i}` }, [head]);
-    const leak = git.commit({ 'old.ts': `const k = '${AWS_KEY}';` });
-    repo.branches.main = git.commit({ 'src/last.ts': 'x' }, [head, leak]);
+    repo.branches.main = git.commit(
+      { 'hidden/cfg.ts': `const k = '${AWS_KEY}';` },
+      repo.branches.main
+    );
+    git.exportIgnore.add('hidden/cfg.ts');
     const err = await refusal(svc.publishAppSource({ appListingId: LISTING, actor: owner }));
     expect(err.message).toBe(
-      scan.secretScanRefusalMessage([{ commit: leak, path: 'old.ts', rule: 'aws-access-key' }])
+      scan.secretScanRefusalMessage([
+        { commit: repo.branches.main, path: 'hidden/cfg.ts', rule: 'aws-access-key' },
+      ])
     );
     expect(kv.size).toBe(0);
+  });
+
+  it('a secret behind a NUL byte (a "binary" file) is still found', async () => {
+    const repo = liveApp();
+    repo.branches.main = git.commit(
+      { 'data.bin': `\0\0header\n${KEY_HEADER}\n` },
+      repo.branches.main
+    );
+    const err = await refusal(svc.publishAppSource({ appListingId: LISTING, actor: owner }));
+    expect(err.message).toBe(
+      scan.secretScanRefusalMessage([
+        { commit: repo.branches.main, path: 'data.bin', rule: 'private-key' },
+      ])
+    );
   });
 
   it.each([
@@ -410,7 +404,7 @@ describe('publishAppSource', () => {
     git.calls = [];
     const again = await svc.publishAppSource({ appListingId: LISTING, actor: owner });
     expect(again.changed).toBe(false);
-    expect(git.diffReads()).toBe(0);
+    expect(git.archiveReads()).toBe(0);
     expect(listings.get(LISTING)!.sourceRepoUrl).toBe(LINK);
   });
 
@@ -418,27 +412,36 @@ describe('publishAppSource', () => {
     const repo = liveApp();
     const first = repo.branches.main;
     await svc.publishAppSource({ appListingId: LISTING, actor: owner });
-    repo.branches.main = git.commit({ 'src/new.ts': 'n' }, [first]);
+    repo.branches.main = git.commit({ 'src/new.ts': 'n' }, first);
     const again = await svc.publishAppSource({ appListingId: LISTING, actor: owner });
     expect(again).toMatchObject({ sha: repo.branches.main, changed: true });
     expect((await svc.readSourcePublication(LISTING))!.sha).toBe(repo.branches.main);
   });
 
-  it('a secret anywhere in the history refuses it, naming file, commit and rule, and pins nothing', async () => {
+  it('a secret in the published files refuses it, naming file, commit and rule, and pins nothing', async () => {
     const repo = liveApp();
-    const env = git.commit({ '.env': 'TOKEN=abc' }, [repo.branches.main]);
-    repo.branches.main = git.commit({ 'src/cfg.ts': `export const k = '${AWS_KEY}';` }, [env]);
+    const env = git.commit({ '.env': 'TOKEN=abc' }, repo.branches.main);
+    repo.branches.main = git.commit({ 'src/cfg.ts': `export const k = '${AWS_KEY}';` }, env);
     const err = await refusal(svc.publishAppSource({ appListingId: LISTING, actor: owner }));
     expect(err.code).toBe('PRECONDITION_FAILED');
     expect(err.message).toBe(
       scan.secretScanRefusalMessage([
+        { commit: repo.branches.main, path: '.env', rule: 'path:env' },
         { commit: repo.branches.main, path: 'src/cfg.ts', rule: 'aws-access-key' },
-        { commit: env, path: '.env', rule: 'path:env' },
       ])
     );
     expect(err.message).not.toContain(AWS_KEY);
     expect(kv.size).toBe(0);
     expect(listings.get(LISTING)!.sourceRepoUrl).toBeNull();
+  });
+
+  it('a secret only in the history (removed since) does not block: history is not served', async () => {
+    const repo = liveApp();
+    const leak = git.commit({ 'src/cfg.ts': `export const k = '${AWS_KEY}';` }, repo.branches.main);
+    repo.branches.main = git.commit({ 'src/cfg.ts': null }, leak);
+    expect((await svc.publishAppSource({ appListingId: LISTING, actor: owner })).sha).toBe(
+      repo.branches.main
+    );
   });
 
   it('refuses an empty repo, a listing that is not live, another app’s repo, and another link', async () => {
@@ -525,7 +528,7 @@ describe('the source view', () => {
         'assets/logo.png': 'PNG\0\0binary',
         'big.txt': 'x'.repeat(view.SOURCE_VIEW_TEXT_MAX_BYTES + 1),
       },
-      [repo.branches.main]
+      repo.branches.main
     );
     repo.branches.main = pinned;
     await svc.publishAppSource({ appListingId: LISTING, actor: owner });
@@ -535,7 +538,7 @@ describe('the source view', () => {
   it('serves the pinned commit’s files: text, binary and too-large, read only', async () => {
     const { repo, pinned } = await published();
     // Later commits are not served until the owner publishes again.
-    repo.branches.main = git.commit({ 'README.md': '# Changed since' }, [pinned]);
+    repo.branches.main = git.commit({ 'README.md': '# Changed since' }, pinned);
     git.calls = [];
     const tree = await view.getPublishedSourceView({ slug: SLUG, gate: visible });
     expect(tree).toMatchObject({ slug: SLUG, sha: pinned, file: null });
@@ -563,12 +566,15 @@ describe('the source view', () => {
 
   it('a viewer the store gate hides gets NOT_FOUND before anything is read, as for unpublished source', async () => {
     await published();
-    const reads = dbMock.dbRead.keyValue.findUnique.mock.calls.length;
+    const kvReads = () =>
+      dbMock.dbRead.keyValue.findUnique.mock.calls.length +
+      dbMock.dbWrite.keyValue.findUnique.mock.calls.length;
+    const reads = kvReads();
     git.calls = [];
     const err = await refusal(view.getPublishedSourceView({ slug: SLUG, gate: hidden }));
     expect(err.code).toBe('NOT_FOUND');
     expect(err.message).toBe(view.SOURCE_NOT_PUBLISHED_MESSAGE);
-    expect(dbMock.dbRead.keyValue.findUnique.mock.calls.length).toBe(reads);
+    expect(kvReads()).toBe(reads);
     expect(git.calls).toEqual([]);
     expect((await refusal(view.createSourceZipTicket({ slug: SLUG, gate: hidden }))).message).toBe(
       view.SOURCE_NOT_PUBLISHED_MESSAGE
@@ -600,33 +606,34 @@ describe('the source view', () => {
       (await view.createSourceZipTicket({ slug: SLUG, gate: visible })).url,
       SITE
     ).searchParams.get('ticket')!;
-    repo.branches.main = git.commit({ 'src/more.ts': 'm' }, [pinned]);
+    repo.branches.main = git.commit({ 'src/more.ts': 'm' }, pinned);
     await svc.publishAppSource({ appListingId: LISTING, actor: owner });
     expect(await view.redeemSourceZipTicket(second)).toBeNull();
   });
 });
 
-describe('scanCommitDiff', () => {
-  it('flags secret paths and token shapes in added lines, never in removed or context lines', () => {
-    const diff = [
-      added({ 'config/.env.production': 'A=1' }),
-      added({ '.env.example': 'API_KEY=your-key-here' }),
-      added({ 'keys/id_ed25519.pub': 'ssh-ed25519 AAAA' }),
-      added({ 'src/db.ts': "const url = 'postgres://app:hunter22@db.internal:5432/x';" }),
-      added({ 'src/ok.ts': "const url = 'postgres://app:${PASSWORD}@db:5432/x';" }),
-      `diff --git a/src/b.ts b/src/b.ts\n--- a/src/b.ts\n+++ b/src/b.ts\n@@ -1,2 +1,2 @@\n-const old = '${AWS_KEY}';\n ${AWS_KEY}\n+++ not a header`,
-    ].join('\n');
-    expect(scan.scanCommitDiff('c1', diff)).toEqual([
-      { commit: 'c1', path: 'config/.env.production', rule: 'path:env' },
-      { commit: 'c1', path: 'src/db.ts', rule: 'url-password' },
-    ]);
+describe('scanFiles', () => {
+  const file = (path: string, content: string) => ({
+    path,
+    content: Buffer.from(content, 'latin1'),
   });
 
-  it('reads the path from the header of a renamed file', () => {
-    const diff =
-      'diff --git a/a.txt b/creds/.npmrc\nsimilarity index 100%\nrename from a.txt\nrename to creds/.npmrc';
-    expect(scan.scanCommitDiff('c2', diff)).toEqual([
-      { commit: 'c2', path: 'creds/.npmrc', rule: 'path:credentials' },
+  it('flags secret paths and token shapes anywhere in a file, and leaves templates and placeholders', () => {
+    expect(
+      scan.scanFiles('c1', [
+        file('config/.env.production', 'A=1'),
+        file('.env.example', 'API_KEY=your-key-here'),
+        file('keys/id_ed25519.pub', 'ssh-ed25519 AAAA'),
+        file('creds/.npmrc', 'registry=x'),
+        file('src/db.ts', "const url = 'postgres://app:hunter22@db.internal:5432/x';"),
+        file('src/ok.ts', "const url = 'postgres://app:${PASSWORD}@db:5432/x';"),
+        file('src/deep.ts', `line one\nline two\n  const k = '${AWS_KEY}';\n`),
+      ])
+    ).toEqual([
+      { commit: 'c1', path: 'config/.env.production', rule: 'path:env' },
+      { commit: 'c1', path: 'creds/.npmrc', rule: 'path:credentials' },
+      { commit: 'c1', path: 'src/db.ts', rule: 'url-password' },
+      { commit: 'c1', path: 'src/deep.ts', rule: 'aws-access-key' },
     ]);
   });
 });

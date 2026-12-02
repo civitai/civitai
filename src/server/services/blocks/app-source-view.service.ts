@@ -13,6 +13,7 @@ import { randomBytes } from 'crypto';
 import { TRPCError } from '@trpc/server';
 import { CacheTTL } from '~/server/common/constants';
 import { REDIS_KEYS, redis } from '~/server/redis/client';
+import { dbWrite } from '~/server/db/client';
 import { readSourcePublication } from '~/server/services/blocks/app-source-publish.service';
 import { FORGEJO_SOURCE_ORG } from '~/server/services/blocks/forgejo-orgs';
 import { fetchThroughCache } from '~/server/utils/cache-helpers';
@@ -87,7 +88,8 @@ export async function getPublishedSourceView(args: {
 }): Promise<SourceView> {
   const ref = await args.gate(args.slug);
   if (!ref) throw notPublished();
-  const publication = await readSourcePublication(ref.id);
+  // primary: an unpublish (a moderator's takedown included) must stop serving at once.
+  const publication = await readSourcePublication(ref.id, dbWrite);
   if (!publication || publication.slug !== ref.slug) throw notPublished();
   const tree = await publishedTree(publication.slug, publication.sha);
   let file: SourceViewFile | null = null;
@@ -120,7 +122,8 @@ export async function createSourceZipTicket(args: {
 }): Promise<{ url: string }> {
   const ref = await args.gate(args.slug);
   if (!ref) throw notPublished();
-  const publication = await readSourcePublication(ref.id);
+  // primary: as for the view.
+  const publication = await readSourcePublication(ref.id, dbWrite);
   if (!publication || publication.slug !== ref.slug) throw notPublished();
   const ticket = randomBytes(24).toString('base64url');
   const value: ZipTicket = { listingId: ref.id, slug: publication.slug, sha: publication.sha };
@@ -144,7 +147,8 @@ export async function redeemSourceZipTicket(ticket: string): Promise<ZipTicket |
   } catch {
     return null;
   }
-  const publication = await readSourcePublication(value.listingId);
+  // primary: as for the view.
+  const publication = await readSourcePublication(value.listingId, dbWrite);
   return publication && publication.sha === value.sha && publication.slug === value.slug
     ? value
     : null;

@@ -1470,37 +1470,20 @@ export async function syncForkBranch(opts: {
 const sourceRepoPath = (slug: string) =>
   `/api/v1/repos/${FORGEJO_SOURCE_ORG}/${encodeURIComponent(slug)}`;
 
-/** One page of the commits reachable from `sha` in a source repo, newest first. */
-export async function listSourceRepoCommitPage(
-  slug: string,
-  sha: string,
-  page: number,
-  limit: number
-): Promise<string[]> {
-  const res = await fjFetch(
-    `${sourceRepoPath(slug)}/commits?sha=${encodeURIComponent(
-      sha
-    )}&page=${page}&limit=${limit}&stat=false&verification=false&files=false`
-  );
-  if (res.status === 409) {
-    await res.text().catch(() => '');
-    return [];
-  }
-  const rows = await unwrap<Array<{ sha?: string }>>(res);
-  return (rows ?? [])
-    .map((r) => r.sha)
-    .filter((s): s is string => typeof s === 'string' && s.length > 0);
-}
-
 /**
  * The zip of a source repo at commit `sha` (the host's archive endpoint), as the raw response so the
  * caller can stream it; `null` when the repo or the commit does not exist.
  */
-export async function getSourceRepoArchive(slug: string, sha: string): Promise<Response | null> {
+export async function getSourceRepoArchive(
+  slug: string,
+  sha: string,
+  /** Covers reading the body too: a download streamed to a slow client needs far longer. */
+  timeoutMs: number = commitTimeoutMs()
+): Promise<Response | null> {
   const res = await fjFetch(
     `${sourceRepoPath(slug)}/archive/${encodeURIComponent(sha)}.zip`,
     undefined,
-    commitTimeoutMs()
+    timeoutMs
   );
   if (res.status === 404) {
     await res.text().catch(() => '');
@@ -1511,20 +1494,6 @@ export async function getSourceRepoArchive(slug: string, sha: string): Promise<R
     throw new Error(`Forgejo archive ${res.status}: ${body.slice(0, 240)}`);
   }
   return res;
-}
-
-/** The diff a source repo commit makes (against its first parent; a root commit adds every file). */
-export async function getSourceRepoCommitDiff(slug: string, sha: string): Promise<string> {
-  const res = await fjFetch(
-    `${sourceRepoPath(slug)}/git/commits/${encodeURIComponent(sha)}.diff`,
-    undefined,
-    commitTimeoutMs()
-  );
-  if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    throw new Error(`Forgejo commit diff ${res.status}: ${body.slice(0, 240)}`);
-  }
-  return res.text();
 }
 
 function fetchCommit(org: string, slug: string, sha: string): Promise<Response> {

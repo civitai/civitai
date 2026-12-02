@@ -4,7 +4,7 @@ import type { AssistantTool, ToolResult } from './tool';
  * An OFFER to make the open app's source public on Civitai (a read-only page of its code as it is
  * now, linked as the Source of its store listing) or private again. It changes nothing: the user
  * sees a card saying what it means, with a button, and only their press does it, as them
- * (`appListings.setSourcePublic`, which scans the source's history for secrets first).
+ * (`appListings.setSourcePublic`, which scans the files for secrets first).
  */
 export const PUBLISH_APP_SOURCE = 'publish_app_source' as const;
 
@@ -49,7 +49,7 @@ export function createSourcePublishTools({
 }): Record<string, AssistantTool> {
   const publish_app_source: AssistantTool = {
     description:
-      'Offer to make the open app’s source code public on Civitai, or private again. Public means anyone who can see the app in the store can read its code as it is now on a read-only page on Civitai, which the store listing links as its Source; who can change it stays the same, and later changes are published only when the user publishes again. It changes nothing itself: the user sees a card that says so, with a button, and only their press does it. Civitai first checks the history for secrets and refuses if it finds any. Call it only after the user said yes to publishing (or unpublishing) the source.',
+      'Offer to make the open app’s source code public on Civitai, or private again. Public means anyone who can see the app in the store can read its code as it is now on a read-only page on Civitai, which the store listing links as its Source; who can change it stays the same, and later changes are published only when the user publishes again. It changes nothing itself: the user sees a card that says so, with a button, and only their press does it. Civitai first checks its files for secrets and refuses if it finds any. Call it only after the user said yes to publishing (or unpublishing) the source.',
     activity: 'Preparing the offer…',
     inputSchema: {
       properties: {
@@ -70,7 +70,7 @@ export function createSourcePublishTools({
         app,
         public: input.public,
         note: input.public
-          ? 'The user now sees a card to make this app’s source public, with a button. Nothing changes until they press it; Civitai checks the history for secrets first and the card shows what it finds. Tell them that in one short sentence; your reply ends here.'
+          ? 'The user now sees a card to make this app’s source public, with a button. Nothing changes until they press it; Civitai checks the files for secrets first and the card shows what it finds. Tell them that in one short sentence; your reply ends here.'
           : 'The user now sees a card to make this app’s source private again, with a button. Nothing changes until they press it. Tell them that in one short sentence; your reply ends here.',
       };
       return offer;

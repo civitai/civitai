@@ -5,7 +5,7 @@ import { trpc } from '~/utils/trpc';
 /**
  * The listing editor's Source panel for an on-site app: publish its source as a read-only source
  * view on Civitai (linked as the listing's Source), publish its latest version, or unpublish it.
- * Each change asks for a confirm first; the server refuses a history its secret scan flags, and
+ * Each change asks for a confirm first; the server refuses files its secret scan flags, and
  * its message is shown as it is. Only the owner may publish; a moderator may only unpublish.
  */
 export function AppSourcePublishPanel({ appListingId }: { appListingId: string }) {
@@ -52,7 +52,7 @@ export function AppSourcePublishPanel({ appListingId }: { appListingId: string }
             <Stack gap="xs">
               <Text size="sm">
                 {confirming
-                  ? 'Anyone who can see your app in the store will be able to read its code on Civitai, as it is now. Who can change it stays the same. Civitai checks its history for secrets first.'
+                  ? 'Anyone who can see your app in the store will be able to read its code on Civitai, as it is now. Who can change it stays the same. Civitai checks its files for secrets first.'
                   : 'The source page comes down and your store listing stops linking it.'}
               </Text>
               <Group gap="xs">

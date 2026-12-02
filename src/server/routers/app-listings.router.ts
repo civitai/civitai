@@ -1338,7 +1338,7 @@ export const appListingsRouter = router({
 
   /**
    * Publish the on-site app's source as a read-only source view linked as the listing's Source
-   * (the OWNER only, after a secret scan of its history), or unpublish it (the owner or a
+   * (the OWNER only, after a secret scan of its files), or unpublish it (the owner or a
    * moderator). Pressed by the user on the listing editor or on App Assistant's confirm card; never
    * called by the assistant itself.
    */

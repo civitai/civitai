@@ -1,10 +1,10 @@
 /**
  * The secret scan an app's source passes before it is published (`app-source-publish.service`).
- * Pure: it reads the text of commit diffs and returns findings.
+ * Pure: it reads files (or a commit's diff) and returns findings.
  *
- * What it looks at, per commit: every file path the diff names (a file added, changed, renamed or
- * deleted) and every line the diff adds. Run over every commit the published commit reaches, that
- * is every line its history ever added, so every line of the published files too.
+ * What publishing scans is exactly what the source view serves: every file of the published commit
+ * ({@link scanFiles}), its path and its whole content, binary or not (read as Latin-1 text, so a
+ * NUL byte hides nothing). History is not served, so it is not scanned.
  *
  * What it flags:
  *   - a path the fork seed would leave out as a secret (`forkSeedExclusionReason`: `env`, `key`,
@@ -13,8 +13,8 @@
  *     common providers, and a URL carrying a password.
  *
  * ⚠ A DENYLIST, NOT A GUARANTEE: a credential in a shape none of the patterns knows (a bare
- * password, a provider not listed, a key split across lines, an encoded value) is not found, and a
- * binary file's content is not read.
+ * password, a provider not listed, a key split across lines, an encoded or compressed value) is
+ * not found.
  */
 
 import { forkSeedExclusionReason } from '~/server/services/blocks/fork-seed-exclusions';
@@ -64,60 +64,19 @@ export function secretPathRule(path: string): string | null {
   return `path:${reason}`;
 }
 
-/** A diff header path (`a/x`, `b/x`, `"b/x"`), without its prefix; `null` for `/dev/null`. */
-function headerPath(raw: string): string | null {
-  let value = raw.trim();
-  if (value.startsWith('"') && value.endsWith('"')) value = value.slice(1, -1);
-  if (value === '/dev/null') return null;
-  return value.replace(/^[ab]\//, '');
-}
-
-/** The findings in one commit's diff, at most one per (path, rule). */
-export function scanCommitDiff(commit: string, diff: string): SecretFinding[] {
+/** The findings in the files of commit `commit`, at most one per (path, rule). */
+export function scanFiles(
+  commit: string,
+  files: ReadonlyArray<{ path: string; content: Buffer }>
+): SecretFinding[] {
   const findings: SecretFinding[] = [];
-  const seen = new Set<string>();
-  const add = (path: string, rule: string) => {
-    const key = `${path}\0${rule}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    findings.push({ commit, path, rule });
-  };
-  const checkPath = (path: string | null) => {
-    if (!path) return;
-    const rule = secretPathRule(path);
-    if (rule) add(path, rule);
-  };
-
-  let path = '';
-  // Between a `diff --git` line and its first hunk: only there is `+++ x` a header, not an added
-  // line that starts with `++`.
-  let inHeader = false;
-  for (const line of diff.split('\n')) {
-    if (line.startsWith('diff --git ')) {
-      // `diff --git a/<p> b/<p>`: the `+++`/`rename to` lines below name the path precisely; this
-      // covers a mode-only change, which has neither.
-      const m = / "?b\/(.*)$/.exec(line);
-      path = m ? m[1].replace(/"$/, '') : '';
-      checkPath(path);
-      inHeader = true;
-      continue;
-    }
-    if (inHeader) {
-      if (line.startsWith('@@')) inHeader = false;
-      else if (line.startsWith('+++ ')) {
-        path = headerPath(line.slice(4)) ?? path;
-        checkPath(path);
-      } else if (line.startsWith('--- ')) checkPath(headerPath(line.slice(4)));
-      else if (line.startsWith('rename from ') || line.startsWith('rename to ')) {
-        const renamed = line.replace(/^rename (?:from|to) /, '');
-        checkPath(renamed);
-        if (line.startsWith('rename to ')) path = renamed;
-      }
-      continue;
-    }
-    if (!line.startsWith('+')) continue;
-    const added = line.slice(1);
-    for (const { id, re } of SECRET_PATTERNS) if (re.test(added)) add(path, id);
+  for (const file of files) {
+    const pathRule = secretPathRule(file.path);
+    if (pathRule) findings.push({ commit, path: file.path, rule: pathRule });
+    const text = file.content.toString('latin1');
+    for (const { id, re } of SECRET_PATTERNS)
+      if (text.split('\n').some((line) => re.test(line)))
+        findings.push({ commit, path: file.path, rule: id });
   }
   return findings;
 }
@@ -135,5 +94,5 @@ export function secretScanRefusalMessage(findings: readonly SecretFinding[]): st
     findings.length
   } possible secret${findings.length === 1 ? '' : 's'}: ${shown.join('; ')}${
     more > 0 ? `; and ${more} more` : ''
-  }. Remove them from every commit of the repository's history (and rotate any real credential), then try again.`;
+  }. Remove them from the app's files (and rotate any real credential), then publish again.`;
 }

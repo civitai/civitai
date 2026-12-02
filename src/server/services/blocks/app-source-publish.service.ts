@@ -8,7 +8,7 @@
  * PINS one commit (the head of `main` at that moment) in a {@link SourcePublication} record, and
  * the view serves that commit's files only (no history, no other branch). Publishing again re-pins
  * the current head. Before any pin, the secret scan (`source-repo-secret-scan.ts`) reads every
- * commit reachable from that head and refuses on a finding.
+ * file of that commit, all of what the view would serve, and refuses on a finding.
  *
  * The record lives in `KeyValue` (`app-source-publish:<listingId>`), so the feature needs no
  * migration. Each outcome is logged (`app-source-publish`), with the actor and their role.
@@ -27,7 +27,10 @@ import {
   readListingSourceRepoUrl,
 } from '~/server/services/blocks/app-listing-source-repo.service';
 import { isMissingTableError } from '~/server/services/blocks/app-access.service';
-import { SOURCE_MAIN_BRANCH } from '~/server/services/blocks/app-source-repo.plan';
+import {
+  SOURCE_MAIN_BRANCH,
+  SOURCE_MAX_TOTAL_BYTES,
+} from '~/server/services/blocks/app-source-repo.plan';
 import {
   readSourceRepo,
   sourceRepoGoverningBlockId,
@@ -36,7 +39,7 @@ import {
 import { FORGEJO_SOURCE_ORG } from '~/server/services/blocks/forgejo-orgs';
 import { platformSourceRepoFor } from '~/server/services/blocks/platform-source-link';
 import {
-  scanCommitDiff,
+  scanFiles,
   secretScanRefusalMessage,
   type SecretFinding,
 } from '~/server/services/blocks/source-repo-secret-scan';
@@ -51,17 +54,12 @@ export type SourcePublication = {
   publishedByUserId: number;
 };
 
-/** Bounds on one history scan. Past any of them the publish is refused, never partly scanned. */
+/** Bounds on one scan. Past either the publish is refused, never partly scanned. */
 export const SOURCE_SCAN_LIMITS = {
-  /** Distinct commits diffed. */
-  maxCommits: 1000,
-  /** Total diff text read, in characters. */
-  maxDiffChars: 64 * 1024 * 1024,
-  /** Commit list pages read. */
-  maxListPages: 100,
-  pageSize: 50,
-  /** Diffs read at once. */
-  concurrency: 6,
+  /** The commit's archive, and its files unpacked, in bytes (the source repo's own cap). */
+  maxBytes: SOURCE_MAX_TOTAL_BYTES,
+  /** Files of the commit's tree the archive left out, each then read on its own. */
+  maxSeparateFiles: 200,
 } as const;
 
 export const NO_SOURCE_REPO_MESSAGE =
@@ -113,61 +111,80 @@ async function deleteSourcePublication(listingId: string) {
   await dbWrite.keyValue.deleteMany({ where: { key: publicationKey(listingId) } });
 }
 
-// ── The history scan ──────────────────────────────────────────────────────────────────────────
+// ── The scan ──────────────────────────────────────────────────────────────────────────────────
 
 function tooLarge(what: string): TRPCError {
   return new TRPCError({ code: 'PRECONDITION_FAILED', message: sourceScanTooLargeMessage(what) });
 }
 
-/**
- * Every commit reachable from `head`, newest first. Paged until a page comes back empty, so a host
- * page size below the one asked for cannot end the walk early.
- */
-async function commitsReachableFrom(slug: string, head: string): Promise<string[]> {
-  const fj = await forgejo();
-  const { pageSize, maxListPages, maxCommits } = SOURCE_SCAN_LIMITS;
-  const seen = new Set<string>();
-  for (let page = 1; ; page++) {
-    if (page > maxListPages) throw tooLarge(`more than ${maxListPages} pages of commits`);
-    const rows = await fj.listSourceRepoCommitPage(slug, head, page, pageSize);
-    if (rows.length === 0) return [...seen];
-    for (const sha of rows) seen.add(sha);
-    if (seen.size > maxCommits) throw tooLarge(`more than ${maxCommits} commits`);
-  }
-}
-
-/** The findings in `commits`' diffs, read a few at a time, in history order. */
-async function scanCommits(slug: string, commits: readonly string[]): Promise<SecretFinding[]> {
-  const fj = await forgejo();
-  const perCommit: SecretFinding[][] = [];
-  let diffChars = 0;
-  let next = 0;
-  const worker = async () => {
-    while (next < commits.length) {
-      const index = next++;
-      const diff = await fj.getSourceRepoCommitDiff(slug, commits[index]);
-      diffChars += diff.length;
-      if (diffChars > SOURCE_SCAN_LIMITS.maxDiffChars)
-        throw tooLarge(`more than ${SOURCE_SCAN_LIMITS.maxDiffChars} characters of changes`);
-      perCommit[index] = scanCommitDiff(commits[index], diff);
+/** Read a response body into memory, refusing past `max` bytes. */
+async function readCapped(res: Response, max: number): Promise<Buffer> {
+  const reader = res.body?.getReader();
+  if (!reader) return Buffer.alloc(0);
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel();
+      throw tooLarge(`more than ${max} bytes`);
     }
-  };
-  await Promise.all(
-    Array.from({ length: Math.min(SOURCE_SCAN_LIMITS.concurrency, commits.length) }, worker)
-  );
-  return perCommit.flat();
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks);
 }
 
 /**
- * Scan the history of `civitai-apps-src/<slug>` up to `head`: every commit `head` reaches. Throws
- * PRECONDITION_FAILED past {@link SOURCE_SCAN_LIMITS}.
+ * Every file of `civitai-apps-src/<slug>` at commit `sha`, exactly as the source view serves them:
+ * the commit's archive in one request, plus, blob by blob, any file of the commit's tree the archive
+ * left out (the host honours `export-ignore`, the view does not). Throws PRECONDITION_FAILED past
+ * {@link SOURCE_SCAN_LIMITS}.
  */
-export async function scanSourceHistory(
+async function filesAt(
   slug: string,
-  head: string
-): Promise<{ findings: SecretFinding[]; commits: number }> {
-  const commits = await commitsReachableFrom(slug, head);
-  return { findings: await scanCommits(slug, commits), commits: commits.length };
+  sha: string
+): Promise<Array<{ path: string; content: Buffer }>> {
+  const fj = await forgejo();
+  const tree = await fj.listRepoTreeAtRef(slug, sha, FORGEJO_SOURCE_ORG);
+  const archive = await fj.getSourceRepoArchive(slug, sha);
+  const byPath = new Map<string, Buffer>();
+  if (archive) {
+    const { default: JSZip } = await import('jszip');
+    const zip = await JSZip.loadAsync(await readCapped(archive, SOURCE_SCAN_LIMITS.maxBytes));
+    const entries = Object.values(zip.files).filter((e) => !e.dir);
+    // The host puts every file under one top-level folder named for the repo.
+    const roots = new Set(entries.map((e) => e.name.split('/')[0]));
+    const strip = roots.size === 1 && entries.every((e) => e.name.includes('/'));
+    let total = 0;
+    for (const entry of entries) {
+      const content = await entry.async('nodebuffer');
+      total += content.byteLength;
+      if (total > SOURCE_SCAN_LIMITS.maxBytes)
+        throw tooLarge(`more than ${SOURCE_SCAN_LIMITS.maxBytes} bytes`);
+      byPath.set(strip ? entry.name.slice(entry.name.indexOf('/') + 1) : entry.name, content);
+    }
+  }
+  const missing = [...tree.entries()].filter(([path]) => !byPath.has(path));
+  if (missing.length > SOURCE_SCAN_LIMITS.maxSeparateFiles)
+    throw tooLarge(`more than ${SOURCE_SCAN_LIMITS.maxSeparateFiles} files outside its archive`);
+  for (const [path, blob] of missing)
+    byPath.set(path, await fj.getBlobContent(slug, blob, FORGEJO_SOURCE_ORG));
+  // Only the commit's own files: what the view lists is its tree.
+  return [...tree.keys()].map((path) => ({ path, content: byPath.get(path)! }));
+}
+
+/**
+ * Scan every file of `civitai-apps-src/<slug>` at `sha` (`scanFiles`): what publishing that commit
+ * would make readable.
+ */
+export async function scanSourceAt(
+  slug: string,
+  sha: string
+): Promise<{ findings: SecretFinding[]; files: number }> {
+  const files = await filesAt(slug, sha);
+  return { findings: scanFiles(sha, files), files: files.length };
 }
 
 // ── Who may act, on which app ─────────────────────────────────────────────────────────────────
@@ -269,7 +286,7 @@ export type SourcePublishResult = {
  * Publish the app's source at the current head of `main`, and link its source view as the
  * listing's Source. Owner only. Idempotent: the head already published is linked again and nothing
  * else happens; a newer head is scanned and re-pinned. Refused for a listing that is not live, one
- * that links another source, an empty repo, and a history the secret scan flags.
+ * that links another source, an empty repo, and files the secret scan flags.
  */
 export async function publishAppSource(args: {
   appListingId: string;
@@ -299,12 +316,12 @@ export async function publishAppSource(args: {
       return { public: true, url: t.url, sha: head, changed: false };
     }
 
-    const scan = await scanSourceHistory(t.slug, head);
+    const scan = await scanSourceAt(t.slug, head);
     if (scan.findings.length) {
       log('warning', 'refused: secret scan', {
         ...audit,
         sha: head,
-        commits: scan.commits,
+        files: scan.files,
         findings: scan.findings.length,
       });
       throw new TRPCError({
@@ -323,7 +340,7 @@ export async function publishAppSource(args: {
       ...audit,
       sha: head,
       previousSha: current?.sha ?? null,
-      commits: scan.commits,
+      files: scan.files,
     });
     return { public: true, url: t.url, sha: head, changed: true };
   });
