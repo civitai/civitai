@@ -54,7 +54,7 @@ export function createSubmitTool({
       const offer: SubmitOffer = {
         awaitsUser: true,
         submit: nextId(),
-        note: 'The user now sees the app’s name and version with a Submit for review button. Tell them in one short sentence to press it to send the app to moderator review; nothing is sent until they do, and it goes live only once a moderator approves it. Your reply ends here.',
+        note: 'The user now sees the app’s name and version with a Submit for review button. Tell them in one short sentence to press it to send the app to moderator review; nothing is sent until they do, and it goes live only once a moderator approves it. Your reply ends here: once they press it, your next reply is told what the app’s store listing still needs, and offers to fix it.',
       };
       return offer;
     },
