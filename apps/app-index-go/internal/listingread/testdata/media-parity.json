@@ -609,6 +609,44 @@
           "rating": "pg13"
         }
       ]
+    },
+    {
+      "slug": "pg13-red-video-hidden",
+      "id": "apl_04VID4",
+      "kind": "onsite",
+      "contentRating": "pg13",
+      "stats": {
+        "recommendedCount": 0,
+        "notRecommendedCount": 0,
+        "recommendPct": null,
+        "reviewCount": 0,
+        "openCount": 1,
+        "installCount": 0
+      },
+      "media": [
+        {
+          "key": "img/pg13-red-video-hidden/icon-pg",
+          "slot": "icon",
+          "host": "any",
+          "nsfwLevel": 1,
+          "rating": "pg"
+        },
+        {
+          "key": "img/pg13-red-video-hidden/cover-pg",
+          "slot": "cover",
+          "host": "any",
+          "nsfwLevel": 1,
+          "rating": "pg"
+        },
+        {
+          "key": "img/pg13-red-video-hidden/red-cover-x-video",
+          "slot": "cover",
+          "host": "red",
+          "nsfwLevel": 8,
+          "rating": "x",
+          "type": "video"
+        }
+      ]
     }
   ],
   "expected": {
@@ -671,6 +709,11 @@
         "cover": "img/pg13-video-red-image/cover-pg-video",
         "screenshots": [],
         "coverVideo": "img/pg13-video-red-image/cover-pg-video"
+      },
+      "pg13-red-video-hidden": {
+        "icon": "img/pg13-red-video-hidden/icon-pg",
+        "cover": "img/pg13-red-video-hidden/cover-pg",
+        "screenshots": []
       }
     },
     "PG13 main": {
@@ -732,6 +775,11 @@
         "cover": "img/pg13-video-red-image/cover-pg-video",
         "screenshots": [],
         "coverVideo": "img/pg13-video-red-image/cover-pg-video"
+      },
+      "pg13-red-video-hidden": {
+        "icon": "img/pg13-red-video-hidden/icon-pg",
+        "cover": "img/pg13-red-video-hidden/cover-pg",
+        "screenshots": []
       }
     },
     "R main": {
@@ -793,6 +841,11 @@
         "cover": "img/pg13-video-red-image/cover-pg-video",
         "screenshots": [],
         "coverVideo": "img/pg13-video-red-image/cover-pg-video"
+      },
+      "pg13-red-video-hidden": {
+        "icon": "img/pg13-red-video-hidden/icon-pg",
+        "cover": "img/pg13-red-video-hidden/cover-pg",
+        "screenshots": []
       }
     },
     "anonymous red": {
@@ -853,6 +906,11 @@
       "pg13-video-red-image": {
         "icon": "img/pg13-video-red-image/icon-pg",
         "cover": "img/pg13-video-red-image/red-cover-pg13",
+        "screenshots": []
+      },
+      "pg13-red-video-hidden": {
+        "icon": "img/pg13-red-video-hidden/icon-pg",
+        "cover": "img/pg13-red-video-hidden/cover-pg",
         "screenshots": []
       }
     },
@@ -924,6 +982,12 @@
         "icon": "img/pg13-video-red-image/icon-pg",
         "cover": "img/pg13-video-red-image/red-cover-pg13",
         "screenshots": []
+      },
+      "pg13-red-video-hidden": {
+        "icon": "img/pg13-red-video-hidden/icon-pg",
+        "cover": "img/pg13-red-video-hidden/red-cover-x-video",
+        "screenshots": [],
+        "coverVideo": "img/pg13-red-video-hidden/red-cover-x-video"
       }
     },
     "XXX red": {
@@ -998,6 +1062,12 @@
         "icon": "img/pg13-video-red-image/icon-pg",
         "cover": "img/pg13-video-red-image/red-cover-pg13",
         "screenshots": []
+      },
+      "pg13-red-video-hidden": {
+        "icon": "img/pg13-red-video-hidden/icon-pg",
+        "cover": "img/pg13-red-video-hidden/red-cover-x-video",
+        "screenshots": [],
+        "coverVideo": "img/pg13-red-video-hidden/red-cover-x-video"
       }
     },
     "anonymous SFW, public-external": {
@@ -1022,7 +1092,8 @@
       "null-listing-r-block": null,
       "pg-video-cover": null,
       "pg13-red-video": null,
-      "pg13-video-red-image": null
+      "pg13-video-red-image": null,
+      "pg13-red-video-hidden": null
     }
   },
   "cards": {
@@ -1144,6 +1215,15 @@
       "openCount": 1
     },
     "pg13-video-red-image": {
+      "recommend": {
+        "recommendedCount": 0,
+        "notRecommendedCount": 0,
+        "recommendPct": null
+      },
+      "reviewCount": 0,
+      "openCount": 1
+    },
+    "pg13-red-video-hidden": {
       "recommend": {
         "recommendedCount": 0,
         "notRecommendedCount": 0,

@@ -386,7 +386,10 @@ compared the other way round (Serving, below).
     read-model card left unmatched that share a slug are one slug naming two listings: the `id`
     identity field, counted as `identity_field`, never as visibility or order;
   - a listing on both pages: its gated media (`iconUrl`, `coverUrl`, `coverVideoUrl`) is a
-    **media** mismatch when it differs; an **identity field** (`name`, `tagline`, `category`, `contentRating`, `creator`,
+    **media** mismatch when it differs (`coverVideoUrl` only for a video cover; until the adapter,
+    the read model and the site all carry the field, such a listing shows it as one, so read a
+    `coverVideoUrl` mismatch during that rollout as a deploy skew, not a gating defect); an
+    **identity field** (`name`, `tagline`, `category`, `contentRating`, `creator`,
     `isBeta`, `isOfficial`, `kindData` with its `appBlockId`) an `identity_field` mismatch; and a
     **stats field** (`recommendedCount`, `notRecommendedCount`, `recommendPct`, `reviewCount`,
     `openCount`, `updatedAt`) a `stats_field` mismatch. Identity fields say what the listing is, and
