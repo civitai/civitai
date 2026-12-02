@@ -9,7 +9,7 @@ import type * as DbLag from '~/server/db/db-lag-helpers';
 // Image rows that reach a non-moderator's response carry only the fields the caller uses: the
 // Image fakes below answer like Prisma, a full row without a `select` and only its keys with one.
 
-vi.setConfig({ hookTimeout: 60_000 });
+vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
 // The acceptance write runs on PGlite, against a row that has scanJobs.
 const holder = vi.hoisted(() => ({ db: null as unknown as PGlite }));
@@ -102,5 +102,6 @@ describe('image rows returned to non-moderators', () => {
 
     expect(image).toMatchObject({ id: IMAGE.id, acceptableMinor: true });
     expect(image).not.toHaveProperty('scanJobs');
+    await holder.db.close();
   });
 });

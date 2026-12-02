@@ -1,6 +1,6 @@
 import { PGlite } from '@electric-sql/pglite';
 import { TRPCError } from '@trpc/server';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { IMAGE_WRITE_TABLES_SQL, withholdImageSql } from '~/__tests__/pglite-image-writes';
 import { pgliteKysely } from '~/__tests__/pglite-kysely';
@@ -62,6 +62,10 @@ beforeAll(async () => {
     await flagIfWrite(text(strings));
     return raw.executeRaw(strings, ...values);
   }) as never);
+});
+
+afterAll(async () => {
+  await holder.db?.close();
 });
 
 const CREATED = new Date('2026-01-02T03:04:05Z');
@@ -139,7 +143,7 @@ describe('updateImageNsfwLevel, a moderator lowering the level', () => {
   });
 
   it('control: a raise, which is not fenced, writes under the same race', async () => {
-    // The raise stays on Prisma: the flag lands as it is called.
+    // A raise stays on Prisma, faked here: this shows only that nothing stops the call.
     dbMock.dbWrite.image.update.mockImplementationOnce((async () => {
       await flagIfWrite('update "Image"');
       return {};
@@ -156,15 +160,27 @@ describe('updateImageNsfwLevel, a moderator lowering the level', () => {
   });
 });
 
-describe('updateImageAcceptableMinor, a moderator accepting', () => {
-  const accept = (csamReview: boolean) =>
+describe('updateImageAcceptableMinor, accepting', () => {
+  beforeEach(() => {
+    dbMock.dbWrite.image.findUnique.mockResolvedValue({ acceptableMinor: false } as never);
+  });
+  const accept = (csamReview: boolean, isModerator = true) =>
     updateImageAcceptableMinor({
       id: IMAGE,
       acceptableMinor: true,
       collectionId: 1,
       csamReview,
-      isModerator: true,
+      isModerator,
     });
+
+  it('leaves it unaccepted for a non-moderator, whatever grant is passed, under the same race', async () => {
+    const before = await row();
+    holder.flagBefore = WRITE;
+    const error = await settle(accept(true, false));
+    expect(error).toBeInstanceOf(TRPCError);
+    expect(holder.flagBefore).toBeNull();
+    expect(changed(before, await row())).toEqual({});
+  });
 
   it('leaves it unaccepted when the image is withheld before the UPDATE', async () => {
     const before = await row();
@@ -209,6 +225,12 @@ describe('toggleImageFlag, a moderator clearing minor', () => {
     await settle(clear(true));
     expect(holder.flagBefore).toBeNull();
     expect((await row()).minor).toBe(false);
+  });
+
+  it('reports not found when the image is gone before the UPDATE', async () => {
+    await holder.db.exec(`DELETE FROM "Image"`);
+    const error = await settle(clear(true));
+    expect(error instanceof TRPCError && error.code).toBe('NOT_FOUND');
   });
 
   it('on a clean image, writes only the flag, as before', async () => {

@@ -7397,7 +7397,7 @@ export async function updateImageNsfwLevel({
             AND ${notWithheldRowSql({ csamReview })}
           RETURNING i.id
         `.execute(kyselyWrite);
-        // Withheld after the check above refuses; otherwise a block landed, as below.
+        // No row: withheld since the check above (this throws), else a block landed (handled below).
         if (!row) await assertMayLoosenImages([id], { csamReview });
         written = !!row;
       } else {
@@ -9230,8 +9230,11 @@ export const toggleImageFlag = async ({
     value: !clearing,
     ...(clearing && { withheldFor: { csamReview } }),
   });
-  // Withheld after the check above: the write left the flag as it was.
-  if (!written.length) await assertMayLoosenImages([id], { csamReview });
+  if (!written.length) {
+    // Withheld after the check above, so the write left the flag as it was; or the image is gone.
+    await assertMayLoosenImages([id], { csamReview });
+    throw throwNotFoundError();
+  }
 
   return true;
 };
