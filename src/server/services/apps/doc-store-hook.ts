@@ -83,13 +83,25 @@ export const HOOK_RUNNER_NETWORK_ALLOWANCE_MS = 100;
 /** `retryAfter` on a `hook_unavailable` refusal. */
 export const HOOK_UNAVAILABLE_RETRY_AFTER_SECONDS = 5;
 
+/**
+ * A hook's `timeoutMs` clamp: `fallback` when unset or not finite, else rounded into [min, max].
+ * Shared by the write and read hooks, each with its own bounds.
+ */
+export function clampTimeoutMs(
+  ms: number | undefined,
+  bounds: { min: number; max: number; fallback: number }
+): number {
+  if (ms === undefined || !Number.isFinite(ms)) return bounds.fallback;
+  return Math.min(bounds.max, Math.max(bounds.min, Math.round(ms)));
+}
+
 /** The runner's `timeoutMs` clamp, which the manifest parser already enforces. */
 export function clampHookTimeoutMs(ms: number | undefined): number {
-  if (ms === undefined || !Number.isFinite(ms)) return APP_STORAGE_HOOK_TIMEOUT_DEFAULT_MS;
-  return Math.min(
-    APP_STORAGE_HOOK_TIMEOUT_MAX_MS,
-    Math.max(APP_STORAGE_HOOK_TIMEOUT_MIN_MS, Math.round(ms))
-  );
+  return clampTimeoutMs(ms, {
+    min: APP_STORAGE_HOOK_TIMEOUT_MIN_MS,
+    max: APP_STORAGE_HOOK_TIMEOUT_MAX_MS,
+    fallback: APP_STORAGE_HOOK_TIMEOUT_DEFAULT_MS,
+  });
 }
 
 /**

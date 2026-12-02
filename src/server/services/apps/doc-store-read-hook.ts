@@ -90,6 +90,7 @@ import {
   HOOK_UNAVAILABLE_RETRY_AFTER_SECONDS,
   isHookRunnerOffline,
   loadHookSource,
+  clampTimeoutMs,
   hookRunnerConfigFrom,
   postToHookRunner,
   type HookRunnerConfig,
@@ -131,11 +132,11 @@ export const READ_CLIENT_MS_PER_DOC = 1;
 export const READ_CLIENT_MS_PER_KIB = 0.3;
 
 export function clampReadHookTimeoutMs(ms: number | undefined): number {
-  if (ms === undefined || !Number.isFinite(ms)) return APP_STORAGE_READ_HOOK_TIMEOUT_DEFAULT_MS;
-  return Math.min(
-    APP_STORAGE_READ_HOOK_TIMEOUT_MAX_MS,
-    Math.max(APP_STORAGE_READ_HOOK_TIMEOUT_MIN_MS, Math.round(ms))
-  );
+  return clampTimeoutMs(ms, {
+    min: APP_STORAGE_READ_HOOK_TIMEOUT_MIN_MS,
+    max: APP_STORAGE_READ_HOOK_TIMEOUT_MAX_MS,
+    fallback: APP_STORAGE_READ_HOOK_TIMEOUT_DEFAULT_MS,
+  });
 }
 
 /**
