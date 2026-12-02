@@ -3048,8 +3048,8 @@ type JoinedListing = {
   kind: string;
   appBlockId: string | null;
   userId: number;
-  icon: { id: number; url: string | null; nsfwLevel: number } | null;
-  cover: { id: number; url: string | null; nsfwLevel: number } | null;
+  icon: { id: number; url: string | null; nsfwLevel: number; type: string } | null;
+  cover: { id: number; url: string | null; nsfwLevel: number; type: string } | null;
   metric: { openCount: number } | null;
 };
 

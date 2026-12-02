@@ -209,7 +209,10 @@ async function readImageDimensions(file: File): Promise<{ width: number; height:
  */
 async function sniffVideoContainer(file: File): Promise<'video/mp4' | 'video/webm' | null> {
   const header = new Uint8Array(await file.slice(0, 256).arrayBuffer());
-  const format = sniffImageFormat(header, { formats: ['mp4', 'webm'] as const });
+  const format = sniffImageFormat(header, {
+    formats: ['mp4', 'webm'] as const,
+    pngSignature: 'full',
+  });
   return format === 'mp4' ? 'video/mp4' : format === 'webm' ? 'video/webm' : null;
 }
 

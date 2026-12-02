@@ -18,7 +18,8 @@ import { useAutoplayGifs } from '~/providers/BrowserSettingsProvider';
  */
 export function useListingCoverMotion(): boolean {
   const autoplayGifs = useAutoplayGifs();
-  const reducedMotion = useReducedMotion(true);
+  // Unknown (before the media query is read) counts as reduced, so nothing starts moving early.
+  const reducedMotion = useReducedMotion(true) ?? true;
   return coverMotionAllowed({ autoplayGifs, reducedMotion });
 }
 

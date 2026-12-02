@@ -88,7 +88,10 @@ export async function persistListingCoverVideo(opts: {
       } MiB limit for a cover video`,
     });
   }
-  const format = sniffImageFormat(prefix.bytes, { formats: ['mp4', 'webm'] as const });
+  const format = sniffImageFormat(prefix.bytes, {
+    formats: ['mp4', 'webm'] as const,
+    pngSignature: 'full',
+  });
   if (!format) throw new TRPCError({ code: 'BAD_REQUEST', message: UNREADABLE });
   const mimeType = VIDEO_FORMAT_TO_MIME[format];
 
