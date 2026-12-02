@@ -4,6 +4,7 @@ import type { RecipeRunsCall, RecipeRunsResult } from '~/server/services/blocks/
 import type { RecipeRunsReader } from '~/server/services/blocks/recipe-runs.read';
 import {
   mirrorFinalAttempt,
+  mirrorFinalFromLedger,
   pipeAuthorizationsFromEnv,
   runKeyFor,
   runRecipeRunnerLoop,
@@ -243,6 +244,41 @@ describe('runRecipeRunnerLoop: only served shadow pipes', () => {
   });
 });
 
+describe('runRecipeRunnerLoop: picking up', () => {
+  it('takes the oldest requested runs first, ten per tick', async () => {
+    const store: Store = { [`${P}spam`]: pipe() };
+    const urns = Array.from({ length: 12 }, (_, i) => `${RUN}q${String(i).padStart(2, '0')}`);
+    for (const u of urns) store[u] = run('spam', `k${u}`);
+    const { d } = deps(store);
+    await runRecipeRunnerLoop(d);
+    expect(vi.mocked(d.mint).mock.calls.map(([, r]) => r.runKey)).toEqual(
+      urns.slice(0, 10).map(runKeyFor)
+    );
+  });
+
+  it('leaves a run requested when the pipe was re-pinned to its recipe during the tick', async () => {
+    const pinned = { ...recipe, digest: 'sha256:newpin01' };
+    const store: Store = {
+      [`${P}spam`]: pipe(),
+      [`${RUN}a`]: run('spam', 'r0', 'requested', { recipe: pinned }),
+    };
+    const base = fakeReader(store);
+    let pipeReads = 0;
+    const reader: RecipeRunsReader = {
+      ...base,
+      // The tick's first pipe read is from before the re-pin; any later read sees it.
+      getRecords: async (schema, urns) =>
+        schema.includes('recipe-pipe@') && pipeReads++ > 0
+          ? { records: new Map([[`${P}spam`, pipe({ recipe: pinned })]]), complete: true }
+          : base.getRecords(schema, urns),
+    };
+    const { d, calls } = deps(store, { reader });
+    await runRecipeRunnerLoop(d);
+    expect(calls.filter((c) => c.fn === 'run-update')).toEqual([]);
+    expect(d.mint).not.toHaveBeenCalled();
+  });
+});
+
 describe('runRecipeRunnerLoop: submitting a requested run', () => {
   const store = (): Store => ({
     [`${P}spam`]: pipe(),
@@ -368,6 +404,19 @@ describe('runRecipeRunnerLoop: runs in flight', () => {
     expect(d.finalAttempt).toHaveBeenCalledWith(ledgerId);
     expect(d.mirrorFinal).toHaveBeenCalledWith('rat_1', 'settled', 'wf-1');
     expect(order.indexOf('link')).toBeLessThan(order.indexOf('mirror-final'));
+  });
+
+  it('scans each served pipe newest first, so other pipes and older runs cannot crowd it out', async () => {
+    const store: Store = { [`${P}spam`]: pipe() };
+    const own = Array.from({ length: 52 }, (_, i) => `${RUN}u${String(i).padStart(2, '0')}`);
+    for (const u of own) store[u] = run('spam', `k${u}`, 'unknown');
+    for (let i = 0; i < 60; i++) store[`${RUN}w${i}`] = run('other', `w${i}`, 'unknown');
+    const { d } = deps(store);
+    await runRecipeRunnerLoop(d);
+    const linked = vi.mocked(d.linkAttempt).mock.calls.map(([, urn]) => urn);
+    expect(linked).toContain(own[51]);
+    expect(linked).not.toContain(own[0]);
+    expect(linked).toHaveLength(50);
   });
 
   it('mirrors nothing while the attempt is not final, or cannot be read', async () => {
@@ -534,6 +583,29 @@ describe('mirrorFinalAttempt', () => {
     const { calls, deps } = setup({ urn, charged: 1 });
     await mirrorFinalAttempt('att', 'submitted', workflow(verdict), deps);
     expect(calls).toEqual([]);
+  });
+
+  it('leaves a settled attempt whose workflow cannot be read for the next pass, which posts its verdict', async () => {
+    const { calls, deps } = setup({ urn, charged: 12 });
+    const fetchWorkflow = vi
+      .fn<(id: string) => Promise<Workflow>>()
+      .mockRejectedValueOnce(new Error('orchestrator 503'))
+      .mockResolvedValueOnce(workflow(verdict));
+    await mirrorFinalFromLedger('att', 'settled', 'wf-1', { fetchWorkflow, mirror: deps });
+    expect(calls).toEqual([]);
+    await mirrorFinalFromLedger('att', 'settled', 'wf-1', { fetchWorkflow, mirror: deps });
+    expect(calls.map((c) => c.fn)).toEqual(['run-update', 'verdict-post']);
+  });
+
+  it('still mirrors a failed attempt whose workflow cannot be read: it has no verdict to lose', async () => {
+    const { calls, deps } = setup({ urn, charged: 3 });
+    const fetchWorkflow = vi.fn(async (): Promise<Workflow> => {
+      throw new Error('orchestrator 503');
+    });
+    await mirrorFinalFromLedger('att', 'failed', 'wf-1', { fetchWorkflow, mirror: deps });
+    expect(calls).toEqual([
+      { fn: 'run-update', input: { run: urn, status: 'failed', workflowId: 'wf-1', buzz: 3 } },
+    ]);
   });
 
   it('never throws, so a failed mirror cannot fail the settle', async () => {

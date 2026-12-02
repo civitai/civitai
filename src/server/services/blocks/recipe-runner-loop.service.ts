@@ -45,8 +45,8 @@ const REQUEST_LIMIT = 10;
 // when a pipe gets more reports between ticks than REPORT_SCAN.
 const REPORT_SCAN = 200;
 const RUN_SCAN = 1000;
-/** In-flight runs checked per status per tick, newest first. */
-const RELINK_SCAN = 50;
+/** In-flight runs checked per pipe and status per tick, newest first. */
+const RECONCILE_SCAN = 50;
 const HTTP_TIMEOUT_MS = 30_000;
 
 type Pipe = {
@@ -267,6 +267,15 @@ async function submitRun(
   // Only the recipe the pipe pins. A run requested under another one (the pipe was re-pinned) will
   // never be submitted, so it is closed rather than left to hold its place at the head of the queue.
   if (recipe?.urn !== pipe.recipe.urn || recipe?.digest !== pipe.recipe.digest) {
+    // The tick's pipe read may predate a re-pin: close only against a fresh, complete read.
+    const read = await deps.reader.getRecords(RECIPE_RUNS_SCHEMAS.pipe, [pipe.urn]);
+    const now = read.complete
+      ? readPipe(pipe.slug, pipe.authorizationId, read.records.get(pipe.urn))
+      : null;
+    if (!now || (recipe?.urn === now.recipe.urn && recipe?.digest === now.recipe.digest)) {
+      log('info', 'run left requested: pipe recipe changed this tick', { run: runUrn });
+      return false;
+    }
     const closed = await deps.call({
       fn: 'run-update',
       input: { run: runUrn, status: 'failed', error: 'recipe_not_pinned' },
@@ -369,32 +378,37 @@ async function reconcileInFlight(
   deps: RecipeRunnerLoopDeps,
   pipes: Map<string, { pipe: Pipe; userId: number }>
 ) {
-  for (const status of ['submitting', 'unknown', 'submitted']) {
-    const listed = await deps.reader.listIndex('runs', {
-      filter: { status },
-      dir: 'desc',
-      cap: RELINK_SCAN,
-    });
-    if (!listed.urns.length) continue;
-    const runs = await deps.reader.getRecords(RECIPE_RUNS_SCHEMAS.run, listed.urns);
-    for (const [runUrn, run] of runs.records) {
-      const served = pipes.get(String(run.pipe));
-      if (!served || run.status !== status) continue;
-      const runId = standingRunId(served.pipe.authorizationId, runKeyFor(runUrn));
-      await link(deps, runId, runUrn);
-      const final = await deps.finalAttempt(runId).catch((error) => {
-        logToAxiom({
-          name: 'recipe-runner-loop',
-          type: 'error',
-          message: 'attempt not read',
-          payload: { run: runUrn, runId },
-          error: safeError(error),
-        });
-        return null;
+  // Per served pipe, as pickup is: another pipe's in-flight runs cannot push this pipe's out.
+  for (const { pipe } of pipes.values())
+    for (const status of ['submitting', 'unknown', 'submitted']) {
+      const listed = await deps.reader.listIndex('runs', {
+        filter: { status, pipe: pipe.urn },
+        dir: 'desc',
+        cap: RECONCILE_SCAN,
       });
-      if (final) await deps.mirrorFinal(final.attemptId, final.state, final.workflowId);
+      if (!listed.urns.length) continue;
+      const runs = await deps.reader.getRecords(RECIPE_RUNS_SCHEMAS.run, listed.urns);
+      for (const [runUrn, run] of runs.records) {
+        if (run.status !== status || String(run.pipe) !== pipe.urn) continue;
+        await reconcileRun(deps, pipe, runUrn);
+      }
     }
-  }
+}
+
+async function reconcileRun(deps: RecipeRunnerLoopDeps, pipe: Pipe, runUrn: string) {
+  const runId = standingRunId(pipe.authorizationId, runKeyFor(runUrn));
+  await link(deps, runId, runUrn);
+  const final = await deps.finalAttempt(runId).catch((error) => {
+    logToAxiom({
+      name: 'recipe-runner-loop',
+      type: 'error',
+      message: 'attempt not read',
+      payload: { run: runUrn, runId },
+      error: safeError(error),
+    });
+    return null;
+  });
+  if (final) await deps.mirrorFinal(final.attemptId, final.state, final.workflowId);
 }
 
 export type RecipeVerdict = {
@@ -684,22 +698,46 @@ export async function finalAttempt(db: Kysely<DB>, runId: string) {
     : null;
 }
 
-/** The workflow is read again for its output and timings; without it the state still mirrors. */
-async function mirrorFinalFromLedger(
+async function fetchWorkflow(workflowId: string): Promise<Workflow> {
+  const { getWorkflow } = await import('~/server/services/orchestrator/workflows');
+  const { internalOrchestratorClient } = await import('~/server/services/orchestrator/client');
+  return getWorkflow({ client: internalOrchestratorClient, path: { workflowId } });
+}
+
+/**
+ * Mirrors a final attempt from the ledger, re-reading its workflow for the output and timings. A
+ * settled attempt whose workflow cannot be read is left for the next tick: mirroring it without the
+ * output would post the final state with no verdict, and the run would then leave the scan for good.
+ */
+export async function mirrorFinalFromLedger(
   attemptId: string,
   state: RunnerAttemptState,
-  workflowId: string | null
+  workflowId: string | null,
+  deps: {
+    fetchWorkflow?: (workflowId: string) => Promise<Workflow>;
+    mirror?: Parameters<typeof mirrorFinalAttempt>[3];
+  } = {}
 ) {
   let workflow: Workflow | null = null;
   if (workflowId) {
-    const { getWorkflow } = await import('~/server/services/orchestrator/workflows');
-    const { internalOrchestratorClient } = await import('~/server/services/orchestrator/client');
-    workflow = await getWorkflow({
-      client: internalOrchestratorClient,
-      path: { workflowId },
-    }).catch(() => null);
+    workflow = await (deps.fetchWorkflow ?? fetchWorkflow)(workflowId).catch((error) => {
+      logToAxiom({
+        name: 'recipe-runner-loop',
+        type: 'warning',
+        message: 'workflow not read for the final mirror',
+        payload: { attemptId, workflowId },
+        error: safeError(error),
+      });
+      return null;
+    });
+    if (!workflow && state === 'settled') return;
   }
-  await mirrorFinalAttempt(attemptId, state, workflow ?? ({ id: workflowId } as Workflow));
+  await mirrorFinalAttempt(
+    attemptId,
+    state,
+    workflow ?? ({ id: workflowId } as Workflow),
+    deps.mirror
+  );
 }
 
 export async function linkAttempt(db: Kysely<DB>, runId: string, runUrn: string) {

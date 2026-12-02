@@ -193,6 +193,16 @@ describe('reconcileRunnerAttempts', () => {
   });
 
   it.each([
+    ['failed', done(40, 'failed')],
+    ['refunded', done(0, 'failed')],
+  ])('mirrors a %s attempt with its own state, not settled', async (state, workflow) => {
+    await insertAttempt({ id: 'rat_s', state: 'submitted' });
+    const deps = { ...orchestrator(workflow), mirrorFinal: vi.fn(async () => undefined) };
+    await reconcileRunnerAttempts(db, deps, NOW);
+    expect(deps.mirrorFinal).toHaveBeenCalledWith('rat_s', state, expect.anything());
+  });
+
+  it.each([
     ['held', null],
     ['still running', done(10, 'processing')],
   ])('mirrors nothing for an attempt whose workflow is %s', async (_name, workflow) => {
