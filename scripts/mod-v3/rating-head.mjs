@@ -3,6 +3,9 @@
  * Offline rating head on wemm-2b vectors, compared with the scanner level on the same held-out ids.
  *
  *   node scripts/mod-v3/rating-head.mjs --audit audit.csv --labels export.csv --vectors <dir> --out <dir>
+ *   node scripts/mod-v3/rating-head.mjs --audit audit.csv --labels export.csv --plan-vectors <ids.csv> --seed <s>
+ *     [--knights-sample 50000]   writes the ids to fetch vectors for (train, held-out moderator ids, a seeded sample
+ *     of knights-only held-out ids) and exits, after the controls and before any vector is read
  *
  * 1. Controls, before training; any failure exits 1: every audit leg has leaked = 0; each leg's dropped control id is
  *    absent from the labels and vectors (a leg with no instance is reported as such, not as proven); the kept control is
@@ -46,8 +49,10 @@ const auditPath = arg('--audit');
 const labelsPath = arg('--labels');
 const vectorDir = arg('--vectors');
 const out = arg('--out') && resolve(arg('--out'));
-if (!auditPath || !labelsPath || !vectorDir || !out)
-  throw new Error('--audit, --labels, --vectors, --out required');
+// --plan-vectors <ids.csv>: write the ids whose vectors this run needs and exit, before any vector is read.
+const planPath = arg('--plan-vectors') && resolve(arg('--plan-vectors'));
+if (!auditPath || !labelsPath || (!planPath && (!vectorDir || !out)))
+  throw new Error('--audit, --labels, --vectors, --out required (or --plan-vectors)');
 const tagLevelsPath = arg('--tag-levels');
 const tagVariant = arg('--tag-variant') ?? 'tagLevel';
 if (!['tagLevel', 'tagLevelEnabled'].includes(tagVariant)) throw new Error('Bad --tag-variant');
@@ -59,19 +64,22 @@ function readCsv(path) {
 }
 
 // --- vectors
-const idBuf = readFileSync(join(vectorDir, 'ids.i32'));
-const vecBuf = readFileSync(join(vectorDir, 'vectors.f32'));
-const vecIds = new Int32Array(idBuf.buffer, idBuf.byteOffset, idBuf.byteLength / 4);
-const vectors = new Float32Array(vecBuf.buffer, vecBuf.byteOffset, vecBuf.byteLength / 4);
-if (vectors.length !== vecIds.length * DIMENSIONS)
-  throw new Error('ids.i32 and vectors.f32 disagree');
 const row = new Map();
-for (let i = 0; i < vecIds.length; i++) row.set(vecIds[i], i);
-for (let i = 0; i < vecIds.length; i++) {
-  let norm = 0;
-  for (let d = 0; d < DIMENSIONS; d++) norm += vectors[i * DIMENSIONS + d] ** 2;
-  norm = Math.sqrt(norm) || 1;
-  for (let d = 0; d < DIMENSIONS; d++) vectors[i * DIMENSIONS + d] /= norm;
+let vectors;
+if (!planPath) {
+  const idBuf = readFileSync(join(vectorDir, 'ids.i32'));
+  const vecBuf = readFileSync(join(vectorDir, 'vectors.f32'));
+  const vecIds = new Int32Array(idBuf.buffer, idBuf.byteOffset, idBuf.byteLength / 4);
+  vectors = new Float32Array(vecBuf.buffer, vecBuf.byteOffset, vecBuf.byteLength / 4);
+  if (vectors.length !== vecIds.length * DIMENSIONS)
+    throw new Error('ids.i32 and vectors.f32 disagree');
+  for (let i = 0; i < vecIds.length; i++) row.set(vecIds[i], i);
+  for (let i = 0; i < vecIds.length; i++) {
+    let norm = 0;
+    for (let d = 0; d < DIMENSIONS; d++) norm += vectors[i * DIMENSIONS + d] ** 2;
+    norm = Math.sqrt(norm) || 1;
+    for (let d = 0; d < DIMENSIONS; d++) vectors[i * DIMENSIONS + d] /= norm;
+  }
 }
 
 // --- labels: imageId -> { <source>: value, scanner: { <source>: level }, modTouched, splitKey }
@@ -180,12 +188,54 @@ let noVector = 0;
 const modLabelled = (image) => image.modTouched || MOD_SETS.some((s) => image.sources.has(s));
 const heldGroups = new Set();
 for (const image of images.values()) if (modLabelled(image)) heldGroups.add(image.splitKey);
+const isHeld = (image) => heldGroups.has(image.splitKey) || image.splitKey % 5 === 0;
+
+if (planPath) {
+  // Every train id, every held-out id with a moderator label, and a fixed sample of the knights-only held-out ids
+  // (ranked by sha256 of seed:id, so the sample is set by --seed before any vector is read).
+  const sampleSize = Number(arg('--knights-sample') ?? 50000);
+  const seed = arg('--seed');
+  if (!seed || !Number.isInteger(sampleSize) || sampleSize < 0)
+    throw new Error('--plan-vectors needs --seed and a whole --knights-sample');
+  const trainIds = [];
+  const modIds = [];
+  const knightsIds = [];
+  for (const [id, image] of images) {
+    const hasMod = MOD_SETS.some((s) => image[s] !== undefined);
+    if (!isHeld(image)) {
+      if (image.knights !== undefined) trainIds.push(id);
+    } else if (hasMod) modIds.push(id);
+    else if (image.knights !== undefined) knightsIds.push(id);
+  }
+  const rank = (id) => createHash('sha256').update(`${seed}:${id}`).digest('hex');
+  const sample = knightsIds
+    .map((id) => [rank(id), id])
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .slice(0, sampleSize)
+    .map(([, id]) => id);
+  const ids = [...trainIds, ...modIds, ...sample].sort((a, b) => a - b);
+  const text = `imageId\n${ids.join('\n')}\n`;
+  writeFileSync(planPath, text);
+  console.log(
+    JSON.stringify({
+      seed,
+      train: trainIds.length,
+      heldOutMod: modIds.length,
+      heldOutKnights: knightsIds.length,
+      knightsSample: sample.length,
+      ids: ids.length,
+      sha256: createHash('sha256').update(text).digest('hex'),
+    })
+  );
+  process.exit(0);
+}
+
 for (const [id, image] of images) {
   if (!row.has(id)) {
     noVector++;
     continue;
   }
-  if (heldGroups.has(image.splitKey) || image.splitKey % 5 === 0) heldOut.push(id);
+  if (isHeld(image)) heldOut.push(id);
   else if (image.knights !== undefined) train.push(id);
 }
 
