@@ -65,8 +65,6 @@ vi.mock('~/server/db/kyselyDb', () => {
 
 beforeAll(async () => {
   holder.db = new PGlite();
-  // The block-marker predicate casts to the enum, which the shared tables keep as text.
-  await holder.db.exec(`CREATE DOMAIN "ImageIngestionStatus" AS text;`);
   await holder.db.exec(IMAGE_WRITE_TABLES_SQL);
   await holder.db.exec(`INSERT INTO "User" (id) VALUES (${OWNER});
     CREATE TABLE "ModActivity" (id serial PRIMARY KEY, "userId" int, "entityType" text,
