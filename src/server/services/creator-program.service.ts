@@ -269,8 +269,8 @@ export async function getBankedBalance(userId: number, { fresh = false } = {}) {
   };
 }
 
-/** Read by both the meter and `bankBuzz`, so what is shown is what can be banked. */
-const isBoughtBuzzBankable = () =>
+/** Read by the meter, `bankBuzz` and the transaction history's marks, so what is shown is what can be banked. */
+export const isBoughtBuzzBankable = () =>
   isFliptSync(FLIPT_FEATURE_FLAGS.CREATOR_PROGRAM_BOUGHT_BUZZ_BANKABLE) === true;
 
 /** For display. `bankBuzz` reads the bankable amount itself so a ClickHouse failure blocks it. */

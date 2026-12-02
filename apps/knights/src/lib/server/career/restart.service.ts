@@ -1,12 +1,14 @@
 import { sql, type Kysely } from 'kysely';
 import { utc } from '@civitai/db/kysely';
 import type { DB } from '@civitai/db-schema/kysely';
+import { shieldCapFor } from '../daily/config';
 import { metrics } from '../metrics';
 import { dismissResetNotice } from '../smites/smites.service';
 
 /**
  * A player's own career restart. Mirrors the main app's `resetPlayer` (`new-order.service.ts`): Acolyte, no XP,
  * unconverted gold forfeited, active smites cleansed, and `startAt` moved, which is what voids earlier votes and so their fervor. The shared `fervor` column is the original game's, so it is not written.
+ * Knights-only: shields are trimmed to an Acolyte's cap.
  * `startAt` comes from the database clock under the player row lock, the same ordering conversions rely on.
  */
 export async function restartCareer(
@@ -40,6 +42,12 @@ export async function restartCareer(
       .set({ cleansedAt: utc(now), cleansedReason: 'Career restarted' })
       .where('targetPlayerId', '=', playerId)
       .where('cleansedAt', 'is', null)
+      .execute();
+
+    await trx
+      .updateTable('KnightsPlayer')
+      .set({ shields: sql<number>`LEAST(shields, ${shieldCapFor('Acolyte')})` })
+      .where('playerId', '=', playerId)
       .execute();
 
     await dismissResetNotice(trx, playerId, now);

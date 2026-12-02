@@ -1693,7 +1693,7 @@ export default function ModelDetailsV2({
           {showRail && <div className={classes.rail}>{canShowRail && <AdUnitSide_1 />}</div>}
         </div>
         {canLoadBelowTheFold && (
-          <>
+          <div className="flex flex-col gap-8">
             {/* A sponsored card can run on a page with no suggestions of its own. */}
             {(isOwner || model.hasSuggestedResources || features.creatorPromotions) && (
               <>
@@ -1733,7 +1733,7 @@ export default function ModelDetailsV2({
               />
             )}
             <AdUnitTopSection />
-            <Container size="xl" my="xl">
+            <Container size="xl" className="w-full">
               <ModelDiscussion
                 canDiscuss={canDiscuss}
                 onlyEarlyAccess={onlyEarlyAccess}
@@ -1742,19 +1742,21 @@ export default function ModelDetailsV2({
                 locked={model.locked || model.meta?.commentsLocked}
               />
             </Container>
-          </>
-        )}
-        {canLoadBelowTheFold && !model.locked && model.mode !== ModelModifier.TakenDown && (
-          <Box id="gallery" mt="md">
-            <ModelGallery
-              model={model}
-              selectedVersionId={selectedVersion?.id}
-              modelVersions={model.modelVersions}
-              showModerationOptions={isOwner}
-              showPOIWarning={model.poi}
-              canReview={!versionIsEarlyAccess || currentUser?.isMember || currentUser?.isModerator}
-            />
-          </Box>
+            {!model.locked && model.mode !== ModelModifier.TakenDown && (
+              <Box id="gallery">
+                <ModelGallery
+                  model={model}
+                  selectedVersionId={selectedVersion?.id}
+                  modelVersions={model.modelVersions}
+                  showModerationOptions={isOwner}
+                  showPOIWarning={model.poi}
+                  canReview={
+                    !versionIsEarlyAccess || currentUser?.isMember || currentUser?.isModerator
+                  }
+                />
+              </Box>
+            )}
+          </div>
         )}
       </ComCardPreviewScope>
     </Gated>
@@ -1762,5 +1764,5 @@ export default function ModelDetailsV2({
 }
 
 function AdUnitTopSection() {
-  return <AdUnitTop className="bg-gray-1 py-3 dark:bg-dark-6" preserveLayout />;
+  return <AdUnitTop className="bg-gray-1 dark:bg-dark-6" preserveLayout />;
 }

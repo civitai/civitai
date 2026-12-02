@@ -44,6 +44,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // trips `consistent-type-imports`, which is an eslint ERROR in this repo.
 import type * as ClickhouseClient from '~/server/clickhouse/client';
 import type * as UserService from '~/server/services/user.service';
+import type * as FliptClient from '~/server/flipt/client';
 
 const { mockQuery, mockGetUsers } = vi.hoisted(() => ({
   mockQuery: vi.fn(),
@@ -59,6 +60,17 @@ vi.mock('~/server/clickhouse/client', async (importOriginal) => ({
   ...(await importOriginal<typeof ClickhouseClient>()),
   clickhouse: { $query: (sql: string) => mockQuery(sql) },
 }));
+const fliptFlags = vi.hoisted(() => ({ boughtBankable: false }));
+vi.mock('~/server/flipt/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof FliptClient>();
+  return {
+    ...actual,
+    isFliptSync: (flag: string) =>
+      flag === actual.FLIPT_FEATURE_FLAGS.CREATOR_PROGRAM_BOUGHT_BUZZ_BANKABLE
+        ? fliptFlags.boughtBankable
+        : null,
+  };
+});
 vi.mock('~/server/services/user.service', async (importOriginal) => ({
   ...(await importOriginal<typeof UserService>()),
   getUsers: (...args: unknown[]) => mockGetUsers(...args),
@@ -69,7 +81,9 @@ import {
   streamUserBuzzTransactionsCsv,
 } from '~/server/services/buzz.service';
 import { TransactionType } from '~/shared/constants/buzz.constants';
+import { bankableMarkSql } from '~/server/services/creator-program-bankable';
 import { getUserBuzzTransactionsMultiSchema } from '~/server/schema/buzz.schema';
+import { getUserTransactionsMultiHandler } from '~/server/controllers/buzz.controller';
 import {
   TRANSACTION_TYPE_FILTER_OPTIONS,
   getServerTransactionType,
@@ -211,7 +225,11 @@ describe('getUserBuzzTransactionsMulti — the ClickHouse type seam', () => {
     // `_` is a word character, so the anchor is what keeps this assertion about OUR
     // predicate. Measured both ways rather than reasoned — two earlier versions of
     // this comment had it backwards in both directions.
-    for (const q of sql) expect(q).not.toMatch(/\btype IN \(/);
+    // Only the WHERE: the list's `bankable` column names types in the SELECT.
+    for (const q of sql) {
+      expect(q.indexOf('WHERE')).toBeGreaterThanOrEqual(0);
+      expect(q.slice(q.indexOf('WHERE'))).not.toMatch(/\btype IN \(/);
+    }
   });
 
   /**
@@ -646,5 +664,99 @@ describe('streamUserBuzzTransactionsCsv — workflow refunds net into their char
       ['2026-07-20T08:00:00.000Z', 'Generation', '-11'],
     ]);
     expect(rows[1 + 1][6]).toBe('charge wf-split');
+  });
+});
+
+describe('getUserBuzzTransactionsMulti — the bankable mark', () => {
+  const squash = (sql: string) => sql.replace(/\s+/g, ' ');
+  // The mark itself names both account columns, so a direction is read from the WHERE alone.
+  const where = (sql: string) => squash(sql.slice(sql.indexOf('WHERE')));
+  const list = (options: { boughtBankable?: boolean } = {}) =>
+    getUserBuzzTransactionsMulti({
+      accountId: ACCOUNT_ID,
+      ...WINDOW,
+      accountTypes: [...WINDOW.accountTypes],
+      ...options,
+    } as Parameters<typeof getUserBuzzTransactionsMulti>[0]);
+
+  it('selects the shared bankable mark on both direction queries', async () => {
+    await list();
+
+    const sqls = sentSql();
+    const wheres = sqls.map(where);
+    expect(
+      wheres.filter((w) => w.startsWith(`WHERE toAccountId = ${ACCOUNT_ID} AND`))
+    ).toHaveLength(1);
+    expect(
+      wheres.filter((w) => w.startsWith(`WHERE fromAccountId = ${ACCOUNT_ID} AND`))
+    ).toHaveLength(1);
+    // Wiring only: what the mark's conditions are is pinned in creator-program-bankable.test.ts.
+    for (const q of sqls)
+      expect(squash(q)).toContain(squash(`${bankableMarkSql(ACCOUNT_ID)} AS bankable`));
+  });
+
+  it('marks bought Buzz with the mark the caller asks for', async () => {
+    await list({ boughtBankable: true });
+
+    const withBought = squash(
+      `${bankableMarkSql(ACCOUNT_ID, { boughtBankable: true })} AS bankable`
+    );
+    expect(withBought).not.toBe(squash(`${bankableMarkSql(ACCOUNT_ID)} AS bankable`));
+    expect(sentSql()).toHaveLength(2);
+    for (const q of sentSql()) expect(squash(q)).toContain(withBought);
+  });
+
+  it.each([true, false])(
+    'marks bought Buzz bankable from the list endpoint exactly when the flag is %s',
+    async (on) => {
+      fliptFlags.boughtBankable = on;
+      try {
+        await getUserTransactionsMultiHandler({
+          input: getUserBuzzTransactionsMultiSchema.parse({
+            start: WINDOW.start,
+            end: WINDOW.end,
+            accountTypes: [...WINDOW.accountTypes],
+          }),
+          ctx: { user: { id: ACCOUNT_ID } } as Parameters<
+            typeof getUserTransactionsMultiHandler
+          >[0]['ctx'],
+        });
+      } finally {
+        fliptFlags.boughtBankable = false;
+      }
+
+      const mark = squash(`${bankableMarkSql(ACCOUNT_ID, { boughtBankable: on })} AS bankable`);
+      expect(sentSql()).toHaveLength(2);
+      for (const q of sentSql()) expect(squash(q)).toContain(mark);
+    }
+  );
+
+  it('returns each row with its mark, and no mark where ClickHouse gives none', async () => {
+    mockQuery.mockImplementation(async (sql: string) =>
+      where(sql).startsWith(`WHERE toAccountId = ${ACCOUNT_ID} AND`)
+        ? [
+            row({ transactionId: '00000000-0000-0000-0000-000000000003', bankable: 'bankable' }),
+            row({ transactionId: '00000000-0000-0000-0000-000000000002', bankable: 'notBankable' }),
+            row({ transactionId: '00000000-0000-0000-0000-000000000001', bankable: '' }),
+          ]
+        : []
+    );
+
+    const { transactions } = await list();
+
+    expect(transactions.map((t) => t.bankable)).toEqual(['bankable', 'notBankable', null]);
+  });
+
+  it('leaves the CSV export query without the mark', async () => {
+    const csv: string[] = [];
+    for await (const chunk of streamUserBuzzTransactionsCsv({
+      accountId: ACCOUNT_ID,
+      ...WINDOW,
+      accountTypes: [...WINDOW.accountTypes],
+    } as Parameters<typeof streamUserBuzzTransactionsCsv>[0]))
+      csv.push(chunk);
+
+    expect(sentSql().length).toBeGreaterThan(0);
+    for (const q of sentSql()) expect(q).not.toContain('AS bankable');
   });
 });

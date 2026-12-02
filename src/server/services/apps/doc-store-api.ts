@@ -3,7 +3,8 @@
 // caller (`doc-store-access.ts`), runs the gates the store leaves to its caller — scopes,
 // consent, a collection's `ownedModelVersions` rule (`doc-store-ownership.ts`), the
 // min-trust gate, rate limits, a collection's permission hook (`doc-store-hook.ts`),
-// moderation — calls the store, and presents the result. Every refusal leaves through
+// moderation — calls the store, runs a collection's read hook over what a viewer read returned
+// (`doc-store-read-hook.ts`), and presents the result. Every refusal leaves through
 // `sendError`, the one place a `DocStoreError` code becomes an HTTP status.
 //
 // PATHS. Collection names match `^[a-z][a-z0-9_]{0,31}$` and keys `[A-Za-z0-9._:-]{1,128}`,
@@ -95,6 +96,7 @@ import {
   type AppDataShadowInput,
 } from '~/server/services/apps/app-data-shadow.service';
 import { gateHook } from '~/server/services/apps/doc-store-hook';
+import { applyReadHook } from '~/server/services/apps/doc-store-read-hook';
 import { assertOwnedModelVersions } from '~/server/services/apps/doc-store-ownership';
 import { validateDocAgainstCollectionSchema } from '~/server/services/apps/doc-store-schema';
 import {
@@ -359,6 +361,10 @@ export function sendError(
   err: unknown,
   endpoint: DocStoreEndpoint = storageEndpointLabel(req)
 ): void {
+  if (err instanceof StorageStatusRefusal) {
+    sendEnvelope(req, res, err.status, envelope(err.code, err.message, err.details), endpoint);
+    return;
+  }
   if (!(err instanceof DocStoreError)) {
     logToAxiom(
       {
@@ -492,6 +498,23 @@ export function storageRefusalBody(
 
 const invalid = (message: string, details?: Record<string, unknown>) =>
   new DocStoreError('invalid_request', message, details);
+
+/**
+ * A refusal whose status is NOT its code's `STORAGE_ERROR_STATUS` entry. One use: a list of a
+ * collection with a `readHook` that filters or sorts on an index answers `400 not_supported_here`
+ * (the manifest docs promise a 400; the code's table status, 501, is the internal route's refusal
+ * of an import). Sent by `sendError` with its own status, in the same envelope and counter.
+ */
+export class StorageStatusRefusal extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: StorageApiCode,
+    message: string,
+    readonly details?: Record<string, unknown>
+  ) {
+    super(message);
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Request bodies and queries
@@ -1285,6 +1308,10 @@ async function run(
   const decl = coll.config;
   const shared = decl.visibility === 'shared';
   const { route, keyed } = await viewerKeyedRoute(requested, access, coll);
+  // THE READ HOOK (`doc-store-read-hook.ts`), on the three viewer reads below only, between the
+  // store read and the presentation; a collection without a `readHook` never reaches it.
+  const viewerRead = (docs: readonly (DocRecord | null)[]) =>
+    applyReadHook({ access, coll, docs, ...(keyed ? { parent: keyed.parent } : {}) });
   const written = async (doc: WrittenDocRecord) => {
     const presented = await presentDoc(doc, decl);
     return service ? { ...presented, seq: doc.seq, recordId: doc.recordId } : presented;
@@ -1306,6 +1333,16 @@ async function run(
       });
     case 'list': {
       const query = parseListQuery(req, decl);
+      // A read hook can hide documents an index would count, so a read-hooked collection is never
+      // filtered or sorted on an index (key prefixes and key/createdAt/updatedAt sorts are fine).
+      if (decl.readHook && listUsesIndex(query)) {
+        throw new StorageStatusRefusal(
+          400,
+          'not_supported_here',
+          'a collection with a read hook cannot be filtered or sorted on an index',
+          { collection: coll.name }
+        );
+      }
       const building = listUsesIndex(query) ? await buildingIndexes(ctx, coll.name) : null;
       const served = await servedCollection(access, coll);
       const result = await store.list(
@@ -1313,19 +1350,28 @@ async function run(
         building ? { ...served, buildingIndexes: building.get(coll.name) ?? new Set() } : served,
         query
       );
+      // The store's keyset cursor whatever the hook hid: a page can be short, or empty with a
+      // cursor, and the next page starts where the store's ended.
+      const items = decl.readHook
+        ? (await viewerRead(result.items)).filter((d): d is DocRecord => d !== null)
+        : result.items;
       return ok({
-        items: await presentDocs(result.items, decl),
+        items: await presentDocs(items, decl),
         nextCursor: result.nextCursor,
       });
     }
     case 'get': {
-      const doc = await store.get(ctx, await servedCollection(access, coll), route.key);
+      const stored = await store.get(ctx, await servedCollection(access, coll), route.key);
+      // A document the hook hid answers exactly as one that does not exist.
+      const doc = stored && decl.readHook ? (await viewerRead([stored]))[0] : stored;
       if (!doc) throw new DocStoreError('not_found', 'document not found');
       return ok(await presentDoc(doc, decl));
     }
     case 'getMany': {
       const { keys } = parseBody(getManyBody, body);
-      const docs = await store.getMany(ctx, await servedCollection(access, coll), keys);
+      const stored = await store.getMany(ctx, await servedCollection(access, coll), keys);
+      // A hidden document is a null slot, as a missing key is.
+      const docs = decl.readHook ? await viewerRead(stored) : stored;
       return ok({ items: await presentDocs(docs, decl) });
     }
     case 'create':
@@ -1720,7 +1766,8 @@ export function createStorageHandler(deps: StorageApiDeps = { store: getDocStore
       res.status(reply.status).json(reply.body);
       // Never for a read-hooked collection (`manifestDeclaresReadHook`, of the app whose documents
       // these are): the service it compares against never serves one (its streams end
-      // `read_hooked`), so the shadow would read nothing comparable.
+      // `read_hooked`), and would carry the stored documents rather than what the hook served,
+      // so the shadow would read nothing comparable.
       if (
         op.op === 'list' &&
         reply.status === 200 &&

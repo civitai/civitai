@@ -299,6 +299,13 @@ type V1Models struct {
 	// _SERVE_USER (default off each): the list filters computed as getModelsRaw computes them instead of
 	// handed back (`v1-models-<key>`). They read nothing a list request does not already read.
 	ServeFilters, ServeAvailability, ServeUser bool
+	// ServeIDsNumber is FEED_GO_V1_MODELS_SERVE_IDS_NUMBER and ServeQueryEncoding
+	// FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING (default off each): an `ids` part Number() reads as an
+	// int4 integer in another spelling, and a `%` not followed by two hex digits, read as the app reads
+	// them instead of handed back (`v1-models-ids-number`, `v1-models-query-encoding`). AnswerID is
+	// FEED_GO_V1_MODELS_ID_ANSWER_ID (default off), `[id]` only: the path segment read as its schema
+	// reads it, a refused one answered with the app's 400 (`v1-models-id`). They read nothing.
+	ServeIDsNumber, ServeQueryEncoding, AnswerID bool
 }
 
 // LoadV1Models reads the V1Models settings from the environment.
@@ -377,6 +384,10 @@ func LoadV1Models() V1Models {
 		ServeFilters:      boolEnv("FEED_GO_V1_MODELS_SERVE_FILTERS", false),
 		ServeAvailability: boolEnv("FEED_GO_V1_MODELS_SERVE_AVAILABILITY", false),
 		ServeUser:         boolEnv("FEED_GO_V1_MODELS_SERVE_USER", false),
+		// Number()-spelled ids and lenient percent-decoding on the list; the `[id]` segment's schema.
+		ServeIDsNumber:     boolEnv("FEED_GO_V1_MODELS_SERVE_IDS_NUMBER", false),
+		ServeQueryEncoding: boolEnv("FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING", false),
+		AnswerID:           boolEnv("FEED_GO_V1_MODELS_ID_ANSWER_ID", false),
 
 		PrototypeKeysFallBack: boolEnv("FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK", false),
 	}

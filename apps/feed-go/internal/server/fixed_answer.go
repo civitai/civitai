@@ -67,6 +67,8 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 		return s.V1Models != nil && s.V1Models.Deps != nil && s.V1Models.Deps.Config.AnswerMalformed
 	case nodeanswer.V1ModelsCursorRefused:
 		return s.V1Models != nil && s.V1Models.Deps != nil && s.V1Models.Deps.Config.AnswerCursor
+	case nodeanswer.V1ModelsIDInvalid:
+		return s.V1Models != nil && s.V1Models.Deps != nil && s.V1Models.Deps.Config.AnswerID
 	case nodeanswer.V1ModelsAvailabilityPrivate:
 		return s.V1Models != nil && s.V1Models.Deps != nil && s.V1Models.Deps.Config.ServeAvailability
 	case nodeanswer.V1ImagesPageLimit:
@@ -124,7 +126,7 @@ var v1FixedKinds = map[string][]nodeanswer.Kind{
 		nodeanswer.V1ModelsInputInvalid, nodeanswer.V1ModelsQueryPage, nodeanswer.V1ModelsRecentlyAdded,
 		nodeanswer.V1ModelsUserNotFound, nodeanswer.V1ModelsMalformed, nodeanswer.V1ModelsCursorRefused, nodeanswer.V1ModelsAvailabilityPrivate,
 	},
-	EndpointV1ModelsID: {nodeanswer.V1ModelsIDMethod},
+	EndpointV1ModelsID: {nodeanswer.V1ModelsIDMethod, nodeanswer.V1ModelsIDInvalid},
 	EndpointV1Images: {
 		nodeanswer.V1ImagesMethod, nodeanswer.V1ImagesPageLimit, nodeanswer.V1ImagesFeedRefused,
 		nodeanswer.V1ImagesInputInvalid, nodeanswer.V1ImagesCursor, nodeanswer.V1ImagesUserNotFound,
@@ -183,6 +185,10 @@ func writeV1Fixed(w http.ResponseWriter, r *http.Request, a nodeanswer.Answer) {
 		if x.Name == "ETag" {
 			etag = x.Value
 		}
+	}
+	if a.BlockCORS {
+		// setBlockCors's one header PublicEndpoint does not set again (v1models.BlockOrigins).
+		h.Set("Access-Control-Expose-Headers", v1models.BlockCORSExposeHeaders)
 	}
 	h.Set(ServedByHeader, ServedByGo)
 	if a.Preflight {
