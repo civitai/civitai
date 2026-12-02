@@ -94,3 +94,14 @@ export function reviewBuildAuthorView(row: {
       };
   }
 }
+
+/**
+ * The same view for a reader who is NOT on the app's team (a moderator reading its history): the
+ * build-log excerpt is the author's alone (operator decision), so it is withheld; the state, step
+ * and wording stay.
+ */
+export function withoutBuildExcerpt(
+  view: ReviewBuildAuthorView | null
+): ReviewBuildAuthorView | null {
+  return view && view.excerpt !== null ? { ...view, excerpt: null } : view;
+}

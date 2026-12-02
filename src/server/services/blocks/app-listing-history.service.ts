@@ -12,6 +12,7 @@ import type { BuildAttemptSignals } from '~/shared/constants/app-block-build.con
 import { redactDeployDetailForAuthor } from '~/shared/utils/review-boot-check';
 import {
   reviewBuildAuthorView,
+  withoutBuildExcerpt,
   type ReviewBuildAuthorView,
 } from '~/shared/utils/review-build-author-view';
 import { staffSubmissionOf, type StaffSubmission } from '~/shared/utils/publish-request-on-behalf';
@@ -307,6 +308,8 @@ export async function listListingHistory(opts: {
   if (!listingEditorRole(access.role, opts.isModerator)) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'You do not have access to this app' });
   }
+  // The build-log excerpt is the author's alone (operator decision): only the app's own team.
+  const onAppTeam = access.role === 'owner' || access.role === 'editor';
   // `resolveListingAccess` walks a shadow id to its parent, so this is always the PARENT.
   const listingId = access.seatListingId;
   const blockWhere = blockRequestWhereForListing(access);
@@ -426,7 +429,11 @@ export async function listListingHistory(opts: {
         deployState: r.deployState,
         deployDetail: authorFailureDetail(r),
         buildSignals: isAuthorFailure(r) ? signalsById.get(r.id) ?? null : null,
-        reviewBuild: reviewBuildAuthorView(r),
+        // The excerpt only for the app's own team (owner or accepted seat); a moderator reading
+        // this history with no seat gets the state and step, never the build log.
+        reviewBuild: onAppTeam
+          ? reviewBuildAuthorView(r)
+          : withoutBuildExcerpt(reviewBuildAuthorView(r)),
         deployUpdatedAt: r.deployUpdatedAt,
         canWithdraw: canWithdrawRequest(r.status, r.submittedByUserId, opts.userId),
         staffSubmission: staffSubmissionOf(r.fileSummary),

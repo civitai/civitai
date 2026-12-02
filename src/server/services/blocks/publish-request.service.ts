@@ -7102,9 +7102,10 @@ export type ModeratorReviewPreviewDetail = Omit<ReviewPreviewDetail, 'buildFailu
 };
 
 /**
- * THE ONE moderator projection of a preview detail: drops the build-log excerpt. Every read that
- * returns a pending request's preview detail to a moderator goes through it (today
- * `getReviewStatus`; the queue and review-page reads return derived fields only, never the detail).
+ * The moderator projection of a preview detail: drops the build-log excerpt. `getReviewStatus`
+ * returns the detail through it; the queue and review-page reads return derived fields only, and
+ * the listing history withholds the excerpt from a reader off the app's team
+ * (`withoutBuildExcerpt`).
  */
 export function reviewDetailForModerator(
   detail: ReviewPreviewDetail
