@@ -1714,7 +1714,7 @@
               "fill": "#C1C2C5",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "content": "POLISH (2026-12-01, not in Justin's mockups)\n• Featured launch tile links its article: \"Read the launch\" under the hook (only when the row has an article). Hook copy shortened so it doesn't repeat it.\n• Recently viewed: the card's ⋮ menu gets a \"Remove from recently viewed\" item, only in that section (through the existing ModelContextMenuProvider setMenuItems hook); \"Clear all\" by the heading. Shown open on the desktop dark screen.\n• Phone cards narrower than 180px drop the base-model chip and the comment count so the menu and stats fit. Check against prod ModelCard before building.",
+              "content": "POLISH (2026-12-01, not in Justin's mockups)\n• Featured launch tile links its article: \"Read the launch\" under the hook (only when the row has an article). Hook copy shortened so it doesn't repeat it.\n• Recently viewed: the card's ⋮ menu gets a \"Remove from recently viewed\" item, only in that section (through the existing ModelContextMenuProvider setMenuItems hook); \"Clear all\" by the heading. Shown open on the desktop dark screen.\n• Phone shelf cards are 220px wide, as on desktop (2026-12-02): the prod ModelCard crowds at 150px. The shelves use its compact option (smaller title and stat chips).",
               "lineHeight": 1.5,
               "fontFamily": "$font-body",
               "fontSize": 16,
@@ -8910,14 +8910,14 @@
                                     "url": "generated-19.png",
                                     "mode": "cover"
                                   },
-                                  "width": 150,
-                                  "height": 193,
+                                  "width": 220,
+                                  "height": 283,
                                   "descendants": {
                                     "kUOuK": {
                                       "content": "Checkpoint"
                                     },
                                     "yFBpP": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "o49a0X": {
                                       "content": "Illustrious"
@@ -8943,7 +8943,7 @@
                                       "content": "9.6k"
                                     },
                                     "EzmQs": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "hFCO1": {
                                       "content": "512"
@@ -8961,14 +8961,14 @@
                                     "url": "generated-3.png",
                                     "mode": "cover"
                                   },
-                                  "width": 150,
-                                  "height": 193,
+                                  "width": 220,
+                                  "height": 283,
                                   "descendants": {
                                     "kUOuK": {
                                       "content": "LoRA"
                                     },
                                     "yFBpP": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "o49a0X": {
                                       "content": "Flux.1 D"
@@ -8994,7 +8994,7 @@
                                       "content": "4.4k"
                                     },
                                     "EzmQs": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "hFCO1": {
                                       "content": "188"
@@ -9012,14 +9012,14 @@
                                     "url": "generated-17.png",
                                     "mode": "cover"
                                   },
-                                  "width": 150,
-                                  "height": 193,
+                                  "width": 220,
+                                  "height": 283,
                                   "descendants": {
                                     "kUOuK": {
                                       "content": "LoRA"
                                     },
                                     "yFBpP": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "o49a0X": {
                                       "content": "SDXL 1.0"
@@ -9045,7 +9045,7 @@
                                       "content": "2.1k"
                                     },
                                     "EzmQs": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "hFCO1": {
                                       "content": "76"
@@ -9112,14 +9112,14 @@
                                     "url": "generated-10.png",
                                     "mode": "cover"
                                   },
-                                  "width": 150,
-                                  "height": 193,
+                                  "width": 220,
+                                  "height": 283,
                                   "descendants": {
                                     "kUOuK": {
                                       "content": "LoRA"
                                     },
                                     "yFBpP": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "o49a0X": {
                                       "content": "Flux.1 D"
@@ -9145,7 +9145,7 @@
                                       "content": "1.9k"
                                     },
                                     "EzmQs": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "hFCO1": {
                                       "content": "64"
@@ -9163,14 +9163,14 @@
                                     "url": "generated-16.png",
                                     "mode": "cover"
                                   },
-                                  "width": 150,
-                                  "height": 193,
+                                  "width": 220,
+                                  "height": 283,
                                   "descendants": {
                                     "kUOuK": {
                                       "content": "LoRA"
                                     },
                                     "yFBpP": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "o49a0X": {
                                       "content": "SDXL 1.0"
@@ -9196,7 +9196,7 @@
                                       "content": "1.2k"
                                     },
                                     "EzmQs": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "hFCO1": {
                                       "content": "41"
@@ -9214,14 +9214,14 @@
                                     "url": "generated-6.png",
                                     "mode": "cover"
                                   },
-                                  "width": 150,
-                                  "height": 193,
+                                  "width": 220,
+                                  "height": 283,
                                   "descendants": {
                                     "kUOuK": {
                                       "content": "LoRA"
                                     },
                                     "yFBpP": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "o49a0X": {
                                       "content": "Illustrious"
@@ -9247,7 +9247,7 @@
                                       "content": "980"
                                     },
                                     "EzmQs": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "hFCO1": {
                                       "content": "27"
@@ -9324,14 +9324,14 @@
                                     "url": "generated-5.png",
                                     "mode": "cover"
                                   },
-                                  "width": 150,
-                                  "height": 193,
+                                  "width": 220,
+                                  "height": 283,
                                   "descendants": {
                                     "kUOuK": {
                                       "content": "LoRA"
                                     },
                                     "yFBpP": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "o49a0X": {
                                       "content": "SDXL 1.0"
@@ -9415,7 +9415,7 @@
                                       "content": "1.6k"
                                     },
                                     "EzmQs": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "hFCO1": {
                                       "content": "52"
@@ -9433,14 +9433,14 @@
                                     "url": "generated-19.png",
                                     "mode": "cover"
                                   },
-                                  "width": 150,
-                                  "height": 193,
+                                  "width": 220,
+                                  "height": 283,
                                   "descendants": {
                                     "kUOuK": {
                                       "content": "Checkpoint"
                                     },
                                     "yFBpP": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "o49a0X": {
                                       "content": "Illustrious"
@@ -9524,7 +9524,7 @@
                                       "content": "9.6k"
                                     },
                                     "EzmQs": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "hFCO1": {
                                       "content": "512"
@@ -9542,14 +9542,14 @@
                                     "url": "generated-4.png",
                                     "mode": "cover"
                                   },
-                                  "width": 150,
-                                  "height": 193,
+                                  "width": 220,
+                                  "height": 283,
                                   "descendants": {
                                     "kUOuK": {
                                       "content": "LoRA"
                                     },
                                     "yFBpP": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "o49a0X": {
                                       "content": "Illustrious"
@@ -9633,7 +9633,7 @@
                                       "content": "2.3k"
                                     },
                                     "EzmQs": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "hFCO1": {
                                       "content": "71"
@@ -10966,8 +10966,8 @@
                                   "type": "ref",
                                   "ref": "QPblL",
                                   "name": "Card Velvet Anime Mix",
-                                  "width": 150,
-                                  "height": 193,
+                                  "width": 220,
+                                  "height": 283,
                                   "fill": {
                                     "type": "image",
                                     "enabled": true,
@@ -10979,7 +10979,7 @@
                                       "content": "Checkpoint"
                                     },
                                     "yFBpP": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "o49a0X": {
                                       "content": "Illustrious"
@@ -11005,7 +11005,7 @@
                                       "content": "9.6k"
                                     },
                                     "EzmQs": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "hFCO1": {
                                       "content": "512"
@@ -11017,8 +11017,8 @@
                                   "type": "ref",
                                   "ref": "QPblL",
                                   "name": "Card Realistic Skin Detail",
-                                  "width": 150,
-                                  "height": 193,
+                                  "width": 220,
+                                  "height": 283,
                                   "fill": {
                                     "type": "image",
                                     "enabled": true,
@@ -11030,7 +11030,7 @@
                                       "content": "LoRA"
                                     },
                                     "yFBpP": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "o49a0X": {
                                       "content": "Flux.1 D"
@@ -11056,7 +11056,7 @@
                                       "content": "4.4k"
                                     },
                                     "EzmQs": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "hFCO1": {
                                       "content": "188"
@@ -11068,8 +11068,8 @@
                                   "type": "ref",
                                   "ref": "QPblL",
                                   "name": "Card Watercolor Dreams",
-                                  "width": 150,
-                                  "height": 193,
+                                  "width": 220,
+                                  "height": 283,
                                   "fill": {
                                     "type": "image",
                                     "enabled": true,
@@ -11081,7 +11081,7 @@
                                       "content": "LoRA"
                                     },
                                     "yFBpP": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "o49a0X": {
                                       "content": "SDXL 1.0"
@@ -11107,7 +11107,7 @@
                                       "content": "2.1k"
                                     },
                                     "EzmQs": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "hFCO1": {
                                       "content": "76"
@@ -11168,8 +11168,8 @@
                                   "type": "ref",
                                   "ref": "QPblL",
                                   "name": "Card Retro Film 35mm",
-                                  "width": 150,
-                                  "height": 193,
+                                  "width": 220,
+                                  "height": 283,
                                   "fill": {
                                     "type": "image",
                                     "enabled": true,
@@ -11181,7 +11181,7 @@
                                       "content": "LoRA"
                                     },
                                     "yFBpP": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "o49a0X": {
                                       "content": "Flux.1 D"
@@ -11207,7 +11207,7 @@
                                       "content": "1.9k"
                                     },
                                     "EzmQs": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "hFCO1": {
                                       "content": "64"
@@ -11219,8 +11219,8 @@
                                   "type": "ref",
                                   "ref": "QPblL",
                                   "name": "Card Cozy Interiors",
-                                  "width": 150,
-                                  "height": 193,
+                                  "width": 220,
+                                  "height": 283,
                                   "fill": {
                                     "type": "image",
                                     "enabled": true,
@@ -11232,7 +11232,7 @@
                                       "content": "LoRA"
                                     },
                                     "yFBpP": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "o49a0X": {
                                       "content": "SDXL 1.0"
@@ -11258,7 +11258,7 @@
                                       "content": "1.2k"
                                     },
                                     "EzmQs": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "hFCO1": {
                                       "content": "41"
@@ -11270,8 +11270,8 @@
                                   "type": "ref",
                                   "ref": "QPblL",
                                   "name": "Card Low Poly World",
-                                  "width": 150,
-                                  "height": 193,
+                                  "width": 220,
+                                  "height": 283,
                                   "fill": {
                                     "type": "image",
                                     "enabled": true,
@@ -11283,7 +11283,7 @@
                                       "content": "LoRA"
                                     },
                                     "yFBpP": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "o49a0X": {
                                       "content": "Illustrious"
@@ -11309,7 +11309,7 @@
                                       "content": "980"
                                     },
                                     "EzmQs": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "hFCO1": {
                                       "content": "27"
@@ -11380,8 +11380,8 @@
                                   "type": "ref",
                                   "ref": "QPblL",
                                   "name": "Card Paper Diorama",
-                                  "width": 150,
-                                  "height": 193,
+                                  "width": 220,
+                                  "height": 283,
                                   "fill": {
                                     "type": "image",
                                     "enabled": true,
@@ -11393,7 +11393,7 @@
                                       "content": "LoRA"
                                     },
                                     "yFBpP": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "o49a0X": {
                                       "content": "SDXL 1.0"
@@ -11477,7 +11477,7 @@
                                       "content": "1.6k"
                                     },
                                     "EzmQs": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "hFCO1": {
                                       "content": "52"
@@ -11489,8 +11489,8 @@
                                   "type": "ref",
                                   "ref": "QPblL",
                                   "name": "Card Velvet Anime Mix",
-                                  "width": 150,
-                                  "height": 193,
+                                  "width": 220,
+                                  "height": 283,
                                   "fill": {
                                     "type": "image",
                                     "enabled": true,
@@ -11502,7 +11502,7 @@
                                       "content": "Checkpoint"
                                     },
                                     "yFBpP": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "o49a0X": {
                                       "content": "Illustrious"
@@ -11586,7 +11586,7 @@
                                       "content": "9.6k"
                                     },
                                     "EzmQs": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "hFCO1": {
                                       "content": "512"
@@ -11598,8 +11598,8 @@
                                   "type": "ref",
                                   "ref": "QPblL",
                                   "name": "Card Pixel Forge",
-                                  "width": 150,
-                                  "height": 193,
+                                  "width": 220,
+                                  "height": 283,
                                   "fill": {
                                     "type": "image",
                                     "enabled": true,
@@ -11611,7 +11611,7 @@
                                       "content": "LoRA"
                                     },
                                     "yFBpP": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "o49a0X": {
                                       "content": "Illustrious"
@@ -11695,7 +11695,7 @@
                                       "content": "2.3k"
                                     },
                                     "EzmQs": {
-                                      "enabled": false
+                                      "enabled": true
                                     },
                                     "hFCO1": {
                                       "content": "71"
