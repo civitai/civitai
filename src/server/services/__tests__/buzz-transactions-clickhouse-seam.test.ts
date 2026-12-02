@@ -658,11 +658,12 @@ describe('getUserBuzzTransactionsMulti — the bankable mark', () => {
   const squash = (sql: string) => sql.replace(/\s+/g, ' ');
   // The mark itself names both account columns, so a direction is read from the WHERE alone.
   const where = (sql: string) => squash(sql.slice(sql.indexOf('WHERE')));
-  const list = () =>
+  const list = (options: { boughtBankable?: boolean } = {}) =>
     getUserBuzzTransactionsMulti({
       accountId: ACCOUNT_ID,
       ...WINDOW,
       accountTypes: [...WINDOW.accountTypes],
+      ...options,
     } as Parameters<typeof getUserBuzzTransactionsMulti>[0]);
 
   it('selects the shared bankable mark on both direction queries', async () => {
@@ -679,6 +680,17 @@ describe('getUserBuzzTransactionsMulti — the bankable mark', () => {
     // Wiring only: what the mark's conditions are is pinned in creator-program-bankable.test.ts.
     for (const q of sqls)
       expect(squash(q)).toContain(squash(`${bankableMarkSql(ACCOUNT_ID)} AS bankable`));
+  });
+
+  it('marks bought Buzz with the mark the caller asks for', async () => {
+    await list({ boughtBankable: true });
+
+    const withBought = squash(
+      `${bankableMarkSql(ACCOUNT_ID, { boughtBankable: true })} AS bankable`
+    );
+    expect(withBought).not.toBe(squash(`${bankableMarkSql(ACCOUNT_ID)} AS bankable`));
+    expect(sentSql()).toHaveLength(2);
+    for (const q of sentSql()) expect(squash(q)).toContain(withBought);
   });
 
   it('returns each row with its mark, and no mark where ClickHouse gives none', async () => {

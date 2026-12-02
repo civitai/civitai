@@ -816,11 +816,19 @@ describe('bankableMarkConditions', () => {
     expect(inlined(marks.bankable)).toBe(`${rows} AND ${earned}`);
   });
 
-  // The ledger also sums bought Buzz, but counts it only behind a flag the history does not read yet.
-  it('does not mark bought Buzz as bankable', async () => {
+  // The ledger sums bought Buzz too, and `withBankedThisMonth` counts it only when it is bankable.
+  it('does not mark bought Buzz as bankable when bought Buzz is not bankable', async () => {
     const { bought } = await ledgerReceived();
     expect(bought).toBe(squash(PLATFORM_PURCHASE_SQL));
     expect(inlined(marks.bankable)).not.toContain(bought);
+  });
+
+  it('marks as bankable the rows the ledger sums as earned or bought when bought Buzz is bankable', async () => {
+    const { earned, bought, rows } = await ledgerReceived();
+    const withBought = bankableMarkConditions(userId, { boughtBankable: true });
+    expect(inlined(withBought.bankable)).toBe(`${rows} AND (${earned} OR ${bought})`);
+    // Only `bankable` reads the flag.
+    expect({ ...withBought, bankable: undefined }).toEqual({ ...marks, bankable: undefined });
   });
 
   it('marks as banked the bank rows from the accounts the ledger counts as consumed', async () => {
