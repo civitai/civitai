@@ -74,6 +74,11 @@ type BlockOriginsConfig struct {
 	// PreviewDomain is APP_ASSISTANT_PREVIEW_DOMAIN ("" = direct preview off): a direct-preview session
 	// host is a session label under it.
 	PreviewDomain string
+	// IPv4 is FEED_GO_V1_MODELS_ID_ORIGIN_IPV4: a special scheme's host that is already a canonical
+	// dotted-decimal IPv4 address (four decimal octets 0-255, no leading zeros), which WHATWG's host
+	// parser leaves as it is, is normalized here instead of left unknown (`v1-models-origin-list` for an
+	// allow-list entry, `v1-models-origin-unparsed` for a request's Origin).
+	IPv4 bool
 }
 
 // BlockOrigins decides setBlockCors's originAllowed for `[id]` (Allowed).
@@ -88,6 +93,7 @@ type BlockOrigins struct {
 
 	env        map[string]bool
 	envUnknown int
+	ipv4       bool
 	tunnel     *regexp.Regexp
 	preview    string
 
@@ -105,14 +111,14 @@ func NewBlockOrigins(c BlockOriginsConfig, read func(context.Context) ([]string,
 	if now == nil {
 		now = time.Now
 	}
-	b := &BlockOrigins{read: read, now: now, env: map[string]bool{}}
+	b := &BlockOrigins{read: read, now: now, env: map[string]bool{}, ipv4: c.IPv4}
 	// envOrigins: split on commas, each part trimmed, empty parts skipped, then normalized.
 	for _, part := range strings.Split(c.AllowedOrigins, ",") {
 		part = strings.TrimSpace(part)
 		if part == "" {
 			continue
 		}
-		switch norm, p := normalizeOrigin(part); p {
+		switch norm, p := normalizeOriginWith(part, b.ipv4); p {
 		case originParsed:
 			b.env[norm] = true
 		case originUnknown:
@@ -165,7 +171,7 @@ func (b *BlockOrigins) Allowed(ctx context.Context, values []string) (bool, erro
 		// `if (!origin) return false`.
 		return false, nil
 	}
-	norm, p := normalizeOrigin(values[0])
+	norm, p := normalizeOriginWith(values[0], b.ipv4)
 	switch p {
 	case originInvalid:
 		return false, nil
@@ -254,7 +260,7 @@ func (b *BlockOrigins) readList(ctx context.Context) (map[string]bool, time.Dura
 	set := maps.Clone(b.env)
 	unknown := 0
 	for _, o := range entries {
-		switch norm, p := normalizeOrigin(o); p {
+		switch norm, p := normalizeOriginWith(o, b.ipv4); p {
 		case originParsed:
 			set[norm] = true
 		case originUnknown:
@@ -302,6 +308,16 @@ var specialPorts = map[string]int{"http": 80, "https": 443, "ws": 80, "wss": 443
 // punycode), a userinfo, a percent-escape, a backslash, a tab or newline, any other byte, or a missing
 // `//` are originUnknown.
 func normalizeOrigin(raw string) (string, originParse) {
+	return normalizeOriginWith(raw, false)
+}
+
+// canonicalIPv4 is a host WHATWG's IPv4 parser reads and serializes back unchanged: four decimal octets,
+// each 0-255 with no leading zero.
+var canonicalIPv4 = regexp.MustCompile(`^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$`)
+
+// normalizeOriginWith is normalizeOrigin, with ipv4 also deciding a special scheme's canonical
+// dotted-decimal IPv4 host (canonicalIPv4), which WHATWG leaves unchanged.
+func normalizeOriginWith(raw string, ipv4 bool) (string, originParse) {
 	// The parser strips leading and trailing C0 controls and spaces, and every tab and newline.
 	s := strings.TrimFunc(raw, func(r rune) bool { return r <= 0x20 })
 	if strings.ContainsAny(s, "\t\n\r") {
@@ -330,7 +346,7 @@ func normalizeOrigin(raw string) (string, originParse) {
 	if special {
 		labels := strings.Split(host, ".")
 		last := labels[len(labels)-1]
-		if strings.HasPrefix(last, "0x") || strings.Trim(last, "0123456789") == "" {
+		if (strings.HasPrefix(last, "0x") || strings.Trim(last, "0123456789") == "") && !(false && ipv4 && canonicalIPv4.MatchString(host)) { // STUB (red-first commit)
 			return "", originUnknown
 		}
 		for _, l := range labels {
