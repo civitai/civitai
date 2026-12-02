@@ -78,6 +78,8 @@ export const SOURCE_PUBLISH_BUSY_MESSAGE =
   "The app's source repository is being written right now. Try again in a moment.";
 export const sourcePublishOtherLinkMessage = (url: string) =>
   `This app's listing already links its source at ${url}. Remove "repository" from block.manifest.json and resubmit first.`;
+export const sourceScanUnreadableMessage = (path: string) =>
+  `The source could not be checked for secrets (${path} could not be read in full), so it was not made public. Try again later.`;
 export const sourceScanTooLargeMessage = (what: string) =>
   `The source is too large to check for secrets automatically (${what}), so it was not made public.`;
 
@@ -136,7 +138,7 @@ function tooLarge(what: string): TRPCError {
 }
 
 /**
- * Scan every file of `civitai-apps-src/<slug>` at `sha` (`scanFiles`): the raw blobs, exactly what
+ * Scan every file of `civitai-apps-src/<slug>` at `sha` (`scanFiles`): the raw bytes, exactly what
  * the source view serves. The sizes the tree reports are checked against
  * {@link SOURCE_SCAN_LIMITS} BEFORE any blob is read, so an oversized source (a tiny push of a
  * huge zero-filled file included) is refused without being loaded; each blob is scanned as it
@@ -161,9 +163,13 @@ export async function scanSourceAt(
     while (next < tree.length) {
       const index = next++;
       const [path, entry] = tree[index];
-      const content = await fj.getBlobContent(slug, entry.sha, FORGEJO_SOURCE_ORG);
+      // The raw endpoint, not the blob API: the latter leaves out the content of a large blob.
+      const content = await fj.getSourceRepoRawFile(slug, sha, path);
       if (content.byteLength !== entry.size)
-        throw new Error(`blob ${entry.sha} of ${slug} is not the size its tree reported`);
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: sourceScanUnreadableMessage(path),
+        });
       perFile[index] = await scanFiles(sha, [{ path, content }]);
     }
   };
@@ -321,6 +327,10 @@ export async function publishAppSource(args: {
         message: secretScanRefusalMessage(scan.findings),
       });
     }
+    // And once more just before the write: a scan slow enough to outlive the lock's TTL could
+    // otherwise pin over a takedown written meanwhile.
+    if (await readSourceTakedown(t.listingId, dbWrite))
+      throw new TRPCError({ code: 'PRECONDITION_FAILED', message: SOURCE_TAKEN_DOWN_MESSAGE });
     await writeSourcePublication(t.listingId, {
       slug: t.slug,
       sha: head,

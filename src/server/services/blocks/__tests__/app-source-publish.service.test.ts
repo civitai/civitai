@@ -34,7 +34,9 @@ class FakeGit {
   calls: Array<{ method: string; path: string }> = [];
   exportIgnore = new Set<string>();
   /** A size the tree reports for a path instead of its real one (a huge file, cheaply). */
-  reportedSize = new Map<string, number>();
+  reportedSize = new Map<string, number | undefined>();
+  /** Paths whose raw read comes back cut short. */
+  truncateRaw = new Set<string>();
   seq = 0;
 
   repo(slug: string, branches: Record<string, string> = {}): FakeRepo {
@@ -85,10 +87,21 @@ class FakeGit {
               path: p,
               type: 'blob',
               sha: blobSha(content),
-              size: this.reportedSize.get(p) ?? Buffer.byteLength(content, 'latin1'),
+              size: this.reportedSize.has(p)
+                ? this.reportedSize.get(p)
+                : Buffer.byteLength(content, 'latin1'),
             }))
           : [];
       return json(200, { tree: entries, truncated: false, total_count: entries.length });
+    }
+    if ((r = rest.match(/^\/raw\/(.+)$/))) {
+      const tree = this.commits.get(url.searchParams.get('ref') ?? '');
+      const p = r[1].split('/').map(decodeURIComponent).join('/');
+      if (!tree || !(p in tree)) return json(404, {});
+      const bytes = Buffer.from(tree[p], 'latin1');
+      return new Response(new Uint8Array(this.truncateRaw.has(p) ? bytes.subarray(0, 1) : bytes), {
+        status: 200,
+      });
     }
     if ((r = rest.match(/^\/git\/blobs\/([0-9a-f]+)$/))) {
       for (const tree of this.commits.values())
@@ -354,8 +367,8 @@ describe('publishAppSource', () => {
     expect(listings.get(LISTING)!.sourceRepoUrl).toBe(LINK);
     // An open revision carries it too, or approving the revision would clear it.
     expect(listings.get('apl_shadow')!.sourceRepoUrl).toBe(LINK);
-    // Both files' raw blobs, the bytes the view serves; never the archive.
-    expect(git.calls.filter((c) => c.path.includes('/git/blobs/'))).toHaveLength(2);
+    // Both files' raw bytes; never the archive.
+    expect(git.calls.filter((c) => c.path.includes('/raw/'))).toHaveLength(2);
     expect(git.archiveReads()).toBe(0);
     expectReadOnlySourceOrg();
   });
@@ -384,7 +397,22 @@ describe('publishAppSource', () => {
     expect(err.message).toBe(
       svc.sourceScanTooLargeMessage(`more than ${svc.SOURCE_SCAN_LIMITS.maxBytes} bytes`)
     );
-    expect(git.calls.some((c) => c.path.includes('/git/blobs/'))).toBe(false);
+    expect(git.calls.some((c) => c.path.includes('/raw/'))).toBe(false);
+    expect(kv.size).toBe(0);
+  });
+
+  it('a file the tree does not size is refused unread; one read short is refused, not scanned as is', async () => {
+    const repo = liveApp();
+    repo.branches.main = git.commit({ 'unsized.bin': 'xyz' }, repo.branches.main);
+    git.reportedSize.set('unsized.bin', undefined);
+    expect(
+      (await refusal(svc.publishAppSource({ appListingId: LISTING, actor: owner }))).message
+    ).toBe(svc.sourceScanTooLargeMessage(`more than ${svc.SOURCE_SCAN_LIMITS.maxBytes} bytes`));
+    git.reportedSize.clear();
+    git.truncateRaw.add('unsized.bin');
+    expect(
+      (await refusal(svc.publishAppSource({ appListingId: LISTING, actor: owner }))).message
+    ).toBe(svc.sourceScanUnreadableMessage('unsized.bin'));
     expect(kv.size).toBe(0);
   });
 
@@ -439,7 +467,7 @@ describe('publishAppSource', () => {
     git.calls = [];
     const again = await svc.publishAppSource({ appListingId: LISTING, actor: owner });
     expect(again.changed).toBe(false);
-    expect(git.calls.some((c) => c.path.includes('/git/blobs/'))).toBe(false);
+    expect(git.calls.some((c) => c.path.includes('/raw/'))).toBe(false);
     expect(listings.get(LISTING)!.sourceRepoUrl).toBe(LINK);
   });
 

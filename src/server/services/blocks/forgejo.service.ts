@@ -1488,6 +1488,28 @@ const sourceRepoPath = (slug: string) =>
   `/api/v1/repos/${FORGEJO_SOURCE_ORG}/${encodeURIComponent(slug)}`;
 
 /**
+ * The raw bytes of file `path` of a source repo at commit `sha` (the raw endpoint: no base64
+ * envelope, and none of the blob API's size limit). Throws when the host does not answer with them.
+ */
+export async function getSourceRepoRawFile(
+  slug: string,
+  sha: string,
+  path: string
+): Promise<Buffer> {
+  const encoded = path.split('/').map(encodeURIComponent).join('/');
+  const res = await fjFetch(
+    `${sourceRepoPath(slug)}/raw/${encoded}?ref=${encodeURIComponent(sha)}`,
+    undefined,
+    commitTimeoutMs()
+  );
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    throw new Error(`Forgejo raw ${res.status}: ${body.slice(0, 240)}`);
+  }
+  return Buffer.from(await res.arrayBuffer());
+}
+
+/**
  * The zip of a source repo at commit `sha` (the host's archive endpoint), as the raw response so the
  * caller can stream it; `null` when the repo or the commit does not exist.
  */
