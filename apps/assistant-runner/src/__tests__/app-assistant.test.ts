@@ -151,6 +151,7 @@ describe('App Assistant’s tools on the runner', () => {
       'generate_app_cover',
       'get_review_feedback',
       'get_user_feedback',
+      'publish_app_source',
       'report_ready',
       'set_checklist',
       'set_feedback_status',

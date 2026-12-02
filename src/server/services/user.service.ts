@@ -3316,6 +3316,18 @@ export const toggleBan = async ({
           })
         ),
 
+      // The source views they published (`app-source-publish.service`) come down, and their
+      // listings' Source links are cleared. Isolated like every other leg.
+      import('~/server/services/blocks/app-source-publish.service')
+        .then(({ unpublishSourcesForUser }) => unpublishSourcesForUser(id))
+        .catch((error) =>
+          logToAxiom({
+            type: 'error',
+            name: 'ban-user-unpublish-sources',
+            message: (error as Error).message,
+          })
+        ),
+
       // Their OAuth apps and app access: see ban-access-cleanup.service.ts.
       disableOauthForBannedUser(id)
         .then(({ disabled, flagged, consents }) =>

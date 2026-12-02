@@ -105,6 +105,12 @@ const GATE_LEDGER: Record<string, string> = {
     "repo's owner never had is NOT bound, so a squatter's block owner cannot reach it. " +
     'creationGate uses the same assertAppEditAccess before a repo may be created for a ' +
     'slug that has a block. Pinned in app-source-repo.service.test.ts.',
+  'src/server/services/blocks/app-source-publish.service.ts':
+    "resolveTarget gates publishing an app's source view on the app block's OWNER " +
+    '(`app.userId`, not banned) ONLY: no collaborator, by the operator decision that only ' +
+    'the owner makes code public; unpublish and the takedown lift also admit a moderator ' +
+    '(actsAsModerator), so a takedown never needs the owner. Read on the primary (dbWrite). ' +
+    'Pinned in app-source-publish.service.test.ts.',
   'src/server/services/blocks/app-platform-update.service.ts':
     'appForOwner gates the OWNER half of staff platform updates (listPending, verifyCommit, ' +
     'resolve) on assertAppEditAccess: owner | ACCEPTED collaborator, the same cell as the ' +
