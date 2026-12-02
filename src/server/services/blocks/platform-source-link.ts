@@ -1,15 +1,14 @@
-import { env } from '~/env/server';
 import type { PlatformSourceRepo } from '~/server/schema/blocks/external-app.schema';
 import {
   readListingSourceRepoUrl,
   type SourceRepoReadClient,
 } from '~/server/services/blocks/app-listing-source-repo.service';
 import type { PublishedSourceLink } from '~/server/services/blocks/app-listing-mapper';
-import { FORGEJO_SOURCE_ORG } from '~/server/services/blocks/forgejo-orgs';
+import { getBaseUrl } from '~/server/utils/url-helpers';
 
-/** The app `slug`'s own source repo on the platform git host, as a source link may name it. */
+/** The app `slug`'s source view on this site, as a source link may name it. */
 export function platformSourceRepoFor(slug: string): PlatformSourceRepo {
-  return { publicUrl: env.FORGEJO_PUBLIC_URL, org: FORGEJO_SOURCE_ORG, slug };
+  return { siteUrl: getBaseUrl(), slug };
 }
 
 /**

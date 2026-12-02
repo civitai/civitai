@@ -203,7 +203,7 @@ export const IDEMPOTENCY_RULE =
  * answer to the review's "no source repository link" advice, and only through the confirm card.
  */
 export const SOURCE_PUBLISH_RULE =
-  '- When get_review_feedback lists no source repository link for a live app, offer with ask_choice to make the app’s source public on Civitai, and say that anyone will then be able to read its code and its whole history. Only when the user picks that, call publish_app_source with public: true, which shows them a button to confirm; call it with public: false only when they ask to make the source private again. Never make the source public any other way, and never put a link to it in block.manifest.json.';
+  '- When get_review_feedback lists no source repository link for a live app, offer with ask_choice to make the app’s source public on Civitai, and say that anyone will then be able to read its code on Civitai. Only when the user picks that, call publish_app_source with public: true, which shows them a button to confirm; call it with public: false only when they ask to make the source private again. Never make the source public any other way, and never put a link to it in block.manifest.json.';
 
 /** The cover rule (`cover.ts`), told to the model. */
 export const COVER_RULE =

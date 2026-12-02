@@ -105,13 +105,13 @@ export function resolveListingSourceRepo(
 }
 
 /**
- * The listing's current link and the app's own platform source repo, for a sync that must keep a
+ * The listing's current link and the app's own source view, for a sync that must keep a
  * link the source-publish service set (`app-source-publish.service`): the manifest has no say over
  * it, so a manifest without a valid `repository` keeps it rather than clearing it.
  */
 export type PublishedSourceLink = { current: string | null; repo: PlatformSourceRepo };
 
-/** `current` when it is exactly the app's own platform source repo link, else `null`. */
+/** `current` when it is exactly the app's own source view link, else `null`. */
 export function keptPublishedSourceLink(published?: PublishedSourceLink): string | null {
   if (!published?.current) return null;
   const canonical = platformSourceRepoUrl(published.repo);
@@ -221,7 +221,7 @@ export function buildListingScalarSync(args: {
     // identical bug #3441 fixed for name/description/tagline. Removing the manifest key
     // resolves to `null`, which CLEARS the column: manifest-governed means the manifest
     // is the whole truth, not a one-way seed. The one exception is `publishedSource`: the
-    // app's own platform repo, linked by the owner outside the manifest, stays linked.
+    // app's own source view on this site, linked by its owner outside the manifest, stays.
     ...(args.sourceRepoAvailable
       ? { sourceRepoUrl: resolveListingSourceRepo(args.manifest, args.publishedSource) }
       : {}),

@@ -1,10 +1,10 @@
 /**
- * The secret scan an app's source repo passes before it is made public
- * (`app-source-publish.service`). Pure: it reads the text of commit diffs and returns findings.
+ * The secret scan an app's source passes before it is published (`app-source-publish.service`).
+ * Pure: it reads the text of commit diffs and returns findings.
  *
  * What it looks at, per commit: every file path the diff names (a file added, changed, renamed or
- * deleted) and every line the diff adds. Run over every commit reachable from a branch, a tag or a
- * pull request head, that is every line any of those commits ever added.
+ * deleted) and every line the diff adds. Run over every commit the published commit reaches, that
+ * is every line its history ever added, so every line of the published files too.
  *
  * What it flags:
  *   - a path the fork seed would leave out as a secret (`forkSeedExclusionReason`: `env`, `key`,

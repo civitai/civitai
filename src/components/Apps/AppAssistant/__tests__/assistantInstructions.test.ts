@@ -317,7 +317,7 @@ describe('publishing the app’s source', () => {
   // The whole sentence: offered with ask_choice only for the review's "no source repository link"
   // on a live app, said to be public to anyone, and done only through publish_app_source's card.
   const SOURCE_PUBLISH_RULE_TEXT =
-    '- When get_review_feedback lists no source repository link for a live app, offer with ask_choice to make the app’s source public on Civitai, and say that anyone will then be able to read its code and its whole history. Only when the user picks that, call publish_app_source with public: true, which shows them a button to confirm; call it with public: false only when they ask to make the source private again. Never make the source public any other way, and never put a link to it in block.manifest.json.';
+    '- When get_review_feedback lists no source repository link for a live app, offer with ask_choice to make the app’s source public on Civitai, and say that anyone will then be able to read its code on Civitai. Only when the user picks that, call publish_app_source with public: true, which shows them a button to confirm; call it with public: false only when they ask to make the source private again. Never make the source public any other way, and never put a link to it in block.manifest.json.';
 
   it.each(['browser', 'remote'] as const)(
     'the %s system prompt carries the rule once',

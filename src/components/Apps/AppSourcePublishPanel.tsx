@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { Alert, Anchor, Button, Card, Group, Stack, Text } from '@mantine/core';
+import { Alert, Anchor, Button, Card, Code, Group, Stack, Text } from '@mantine/core';
 import { trpc } from '~/utils/trpc';
 
 /**
- * The listing editor's Source panel for an on-site app: make its source repo on Civitai public
- * (linked as the listing's Source) or private again. Each change asks for a confirm first, and the
- * server refuses a history its secret scan flags; its message is shown as it is.
+ * The listing editor's Source panel for an on-site app: publish its source as a read-only source
+ * view on Civitai (linked as the listing's Source), publish its latest version, or unpublish it.
+ * Each change asks for a confirm first; the server refuses a history its secret scan flags, and
+ * its message is shown as it is. Only the owner may publish; a moderator may only unpublish.
  */
 export function AppSourcePublishPanel({ appListingId }: { appListingId: string }) {
   const utils = trpc.useUtils();
@@ -20,26 +21,29 @@ export function AppSourcePublishPanel({ appListingId }: { appListingId: string }
 
   const data = state.data;
   if (!data?.hasSourceRepo) return null;
-  const isPublic = data.isPublic === true;
+  const published = data.publishedSha !== null;
+  const behind = published && data.headSha !== null && data.headSha !== data.publishedSha;
 
   return (
     <Card withBorder data-testid="app-source-publish-panel">
       <Stack gap="xs">
         <Text fw={600}>Source code</Text>
-        {isPublic ? (
+        {published ? (
           <Text size="sm">
-            Public: anyone can read it at{' '}
+            Public on Civitai at{' '}
             <Anchor href={data.url ?? undefined} target="_blank" rel="noopener noreferrer">
               {data.url}
-            </Anchor>
-            {data.linked ? ', and your store listing links it as its Source.' : '.'}
+            </Anchor>{' '}
+            (commit <Code>{data.publishedSha!.slice(0, 10)}</Code>, read only)
+            {data.linked ? '; your store listing links it as its Source.' : '.'}
+            {behind ? ' Your latest changes are not published yet.' : ''}
           </Text>
         ) : (
           <Text size="sm">
             Private: only you and your collaborators can read it.
             {data.canPublish
-              ? ' You can make it public and have your store listing link it as its Source.'
-              : ' It can be made public once the app is live in the App Store.'}
+              ? ' You can publish it as a read-only page on Civitai that your store listing links as its Source.'
+              : ''}
           </Text>
         )}
 
@@ -48,8 +52,8 @@ export function AppSourcePublishPanel({ appListingId }: { appListingId: string }
             <Stack gap="xs">
               <Text size="sm">
                 {confirming
-                  ? 'Anyone will be able to read this app’s source code and its whole history. Who can change it stays the same. Civitai checks the history for secrets first.'
-                  : 'The source becomes private again and your store listing stops linking it.'}
+                  ? 'Anyone who can see your app in the store will be able to read its code on Civitai, as it is now. Who can change it stays the same. Civitai checks its history for secrets first.'
+                  : 'The source page comes down and your store listing stops linking it.'}
               </Text>
               <Group gap="xs">
                 <Button
@@ -57,7 +61,7 @@ export function AppSourcePublishPanel({ appListingId }: { appListingId: string }
                   loading={mutation.isPending}
                   onClick={() => mutation.mutate({ appListingId, public: confirming })}
                 >
-                  {confirming ? 'Make it public' : 'Make it private'}
+                  {confirming ? 'Publish' : 'Unpublish'}
                 </Button>
                 <Button
                   size="xs"
@@ -70,19 +74,20 @@ export function AppSourcePublishPanel({ appListingId }: { appListingId: string }
               </Group>
             </Stack>
           </Alert>
-        ) : isPublic ? (
-          <Group>
-            <Button size="xs" variant="default" onClick={() => setConfirming(false)}>
-              Make source private
-            </Button>
+        ) : (
+          <Group gap="xs">
+            {data.canPublish && (!published || behind) ? (
+              <Button size="xs" onClick={() => setConfirming(true)}>
+                {published ? 'Publish latest' : 'Make source public'}
+              </Button>
+            ) : null}
+            {published ? (
+              <Button size="xs" variant="default" onClick={() => setConfirming(false)}>
+                Make source private
+              </Button>
+            ) : null}
           </Group>
-        ) : data.canPublish ? (
-          <Group>
-            <Button size="xs" onClick={() => setConfirming(true)}>
-              Make source public
-            </Button>
-          </Group>
-        ) : null}
+        )}
 
         {mutation.error ? (
           <Alert color="red" data-testid="app-source-publish-error">

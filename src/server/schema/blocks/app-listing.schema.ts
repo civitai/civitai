@@ -474,3 +474,9 @@ export const setAppSourcePublicSchema = z.object({
   public: z.boolean(),
 });
 export type SetAppSourcePublicInput = z.infer<typeof setAppSourcePublicSchema>;
+
+/** An app's published source view: the tree, and one file with `path`. */
+export const getPublishedSourceSchema = z.object({
+  slug: z.string().min(1).max(64),
+  path: z.string().min(1).max(1024).optional(),
+});

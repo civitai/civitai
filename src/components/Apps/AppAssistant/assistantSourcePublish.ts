@@ -17,13 +17,13 @@ export const sourceCardTitle = (makePublic: boolean) =>
   makePublic ? 'Make the source public' : 'Make the source private';
 export const sourceWhatText = (app: string, makePublic: boolean) =>
   makePublic
-    ? `Anyone will be able to read the source code of ${app} and its whole history on Civitai, and its store listing will link it as its Source. Who can change it stays the same. Civitai checks the history for secrets first.`
+    ? `Anyone who can see ${app} in the store will be able to read its code on Civitai, as it is now, and its store listing will link it as its Source. Who can change it stays the same. Civitai checks its history for secrets first.`
     : `The source code of ${app} becomes private again, and its store listing stops linking it.`;
 export const sourceButtonText = (makePublic: boolean) =>
   makePublic ? 'Make it public' : 'Make it private';
 export const sourceDoneText = (result: { public: boolean; url: string | null }) =>
   result.public && result.url
-    ? `The source is public: ${result.url}`
+    ? `The source is public on Civitai: ${result.url}`
     : 'The source is private again.';
 export const SOURCE_OFFER_NOT_LIVE =
   'This offer is from an earlier visit. Ask App Assistant again to change who can read the source.';

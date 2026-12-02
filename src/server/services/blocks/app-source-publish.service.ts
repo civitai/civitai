@@ -1,15 +1,17 @@
 /**
- * Make an app's SOURCE repo (`civitai-apps-src/<slug>`, `app-source-repo.service`) public, linked as
- * its store listing's Source, or private again. Opt-in per app, by its owner or a moderator.
+ * Publish an app's SOURCE (`civitai-apps-src/<slug>`, `app-source-repo.service`) as a read-only
+ * source view on this site (`/apps/source/<slug>`, `app-source-view.service`), linked as its store
+ * listing's Source; or unpublish it. Opt-in per app: only its owner publishes, the owner or a
+ * moderator unpublishes.
  *
- * Only the source repo: every git-host call here goes through the `*SourceRepo*` helpers of
- * `forgejo.service`, which name the source org themselves, so the build and review repos are out
- * of reach. Collaborator rows are not touched: public adds anonymous read, write stays with the
- * seats it was granted to.
+ * The git repo itself is never made public and nothing here writes to the git host: publishing
+ * PINS one commit (the head of `main` at that moment) in a {@link SourcePublication} record, and
+ * the view serves that commit's files only (no history, no other branch). Publishing again re-pins
+ * the current head. Before any pin, the secret scan (`source-repo-secret-scan.ts`) reads every
+ * commit reachable from that head and refuses on a finding.
  *
- * Publishing refuses when the secret scan (`source-repo-secret-scan.ts`) flags anything in the
- * repo's history, and scans again after the flip for commits pushed meanwhile; a finding then flips
- * it back. Each outcome is logged (`app-source-publish`), with the actor and their role.
+ * The record lives in `KeyValue` (`app-source-publish:<listingId>`), so the feature needs no
+ * migration. Each outcome is logged (`app-source-publish`), with the actor and their role.
  */
 
 import { TRPCError } from '@trpc/server';
@@ -25,11 +27,13 @@ import {
   readListingSourceRepoUrl,
 } from '~/server/services/blocks/app-listing-source-repo.service';
 import { isMissingTableError } from '~/server/services/blocks/app-access.service';
+import { SOURCE_MAIN_BRANCH } from '~/server/services/blocks/app-source-repo.plan';
 import {
   readSourceRepo,
   sourceRepoGoverningBlockId,
   withSourceRepoLock,
 } from '~/server/services/blocks/app-source-repo.service';
+import { FORGEJO_SOURCE_ORG } from '~/server/services/blocks/forgejo-orgs';
 import { platformSourceRepoFor } from '~/server/services/blocks/platform-source-link';
 import {
   scanCommitDiff,
@@ -39,14 +43,22 @@ import {
 
 export type SourcePublishActor = { id: number; isModerator: boolean; bannedAt?: Date | null };
 
+/** What publishing pinned: the source view serves `sha` of the app `slug`, nothing else. */
+export type SourcePublication = {
+  slug: string;
+  sha: string;
+  publishedAt: string;
+  publishedByUserId: number;
+};
+
 /** Bounds on one history scan. Past any of them the publish is refused, never partly scanned. */
 export const SOURCE_SCAN_LIMITS = {
   /** Distinct commits diffed. */
   maxCommits: 1000,
   /** Total diff text read, in characters. */
   maxDiffChars: 64 * 1024 * 1024,
-  /** Branch, tag, pull request and commit list pages read. */
-  maxListPages: 400,
+  /** Commit list pages read. */
+  maxListPages: 100,
   pageSize: 50,
   /** Diffs read at once. */
   concurrency: 6,
@@ -56,22 +68,50 @@ export const NO_SOURCE_REPO_MESSAGE =
   'This app has no source repository on Civitai to publish. One is made when App Assistant saves the app or when it is forked.';
 export const SOURCE_PUBLISH_NOT_LIVE_MESSAGE =
   'The source can be made public once the app is approved and live in the App Store.';
-export const SOURCE_PUBLISH_FORBIDDEN_MESSAGE =
-  "Only the app's owner can change whether its source is public.";
-export const SOURCE_PUBLISH_FORK_MESSAGE =
-  "This app's source repository shares its history with the app's private build repository, so it cannot be made public.";
+export const SOURCE_PUBLISH_FORBIDDEN_MESSAGE = "Only the app's owner can make its source public.";
+export const SOURCE_UNPUBLISH_FORBIDDEN_MESSAGE =
+  "Only the app's owner or a moderator can make its source private.";
+export const SOURCE_PUBLISH_EMPTY_MESSAGE =
+  "This app's source repository has no commits on its main branch yet.";
 export const SOURCE_PUBLISH_BUSY_MESSAGE =
   "The app's source repository is being written right now. Try again in a moment.";
 export const sourcePublishOtherLinkMessage = (url: string) =>
   `This app's listing already links its source at ${url}. Remove "repository" from block.manifest.json and resubmit first.`;
 export const sourceScanTooLargeMessage = (what: string) =>
-  `The source repository is too large to check for secrets automatically (${what}), so it was not made public.`;
+  `The source is too large to check for secrets automatically (${what}), so it was not made public.`;
 
 const log = (type: 'info' | 'warning' | 'error', message: string, data: Record<string, unknown>) =>
   logToAxiom({ name: 'app-source-publish', type, message, ...data }, 'webhooks');
 
 type Forgejo = typeof ForgejoService;
 const forgejo = (): Promise<Forgejo> => import('~/server/services/blocks/forgejo.service');
+
+// ── The publication record ────────────────────────────────────────────────────────────────────
+
+const publicationKey = (listingId: string) => `app-source-publish:${listingId}`;
+
+/** The listing's publication, or `null` when its source is not published. */
+export async function readSourcePublication(
+  listingId: string,
+  db: Pick<typeof dbRead, 'keyValue'> = dbRead
+): Promise<SourcePublication | null> {
+  const row = await db.keyValue.findUnique({ where: { key: publicationKey(listingId) } });
+  const value = row?.value as Partial<SourcePublication> | null | undefined;
+  if (!value || typeof value.slug !== 'string' || typeof value.sha !== 'string') return null;
+  return value as SourcePublication;
+}
+
+async function writeSourcePublication(listingId: string, value: SourcePublication) {
+  await dbWrite.keyValue.upsert({
+    where: { key: publicationKey(listingId) },
+    create: { key: publicationKey(listingId), value },
+    update: { value },
+  });
+}
+
+async function deleteSourcePublication(listingId: string) {
+  await dbWrite.keyValue.deleteMany({ where: { key: publicationKey(listingId) } });
+}
 
 // ── The history scan ──────────────────────────────────────────────────────────────────────────
 
@@ -80,60 +120,34 @@ function tooLarge(what: string): TRPCError {
 }
 
 /**
- * Every commit reachable from the repo's branches, tags and pull request heads that `seen` does not
- * hold yet (added to it). Each list is paged until a page comes back empty, so a host page size
- * below the one asked for cannot end a walk early.
+ * Every commit reachable from `head`, newest first. Paged until a page comes back empty, so a host
+ * page size below the one asked for cannot end the walk early.
  */
-async function newReachableCommits(
-  slug: string,
-  seen: Set<string>,
-  budget: { listPages: number }
-): Promise<string[]> {
+async function commitsReachableFrom(slug: string, head: string): Promise<string[]> {
   const fj = await forgejo();
   const { pageSize, maxListPages, maxCommits } = SOURCE_SCAN_LIMITS;
-  const page = async <T>(read: (page: number) => Promise<T[]>): Promise<T[]> => {
-    const out: T[] = [];
-    for (let n = 1; ; n++) {
-      if (++budget.listPages > maxListPages) throw tooLarge(`more than ${maxListPages} list pages`);
-      const rows = await read(n);
-      if (rows.length === 0) return out;
-      out.push(...rows);
-    }
-  };
-  const heads = new Set<string>();
-  for (const kind of ['branches', 'tags', 'pulls'] as const)
-    for (const sha of await page((n) => fj.listSourceRepoRefPage(slug, kind, n, pageSize)))
-      heads.add(sha);
-
-  const found: string[] = [];
-  for (const head of heads) {
-    if (seen.has(head)) continue;
-    for (const sha of await page((n) => fj.listSourceRepoCommitPage(slug, head, n, pageSize))) {
-      if (seen.has(sha)) continue;
-      seen.add(sha);
-      found.push(sha);
-      if (seen.size > maxCommits) throw tooLarge(`more than ${maxCommits} commits`);
-    }
+  const seen = new Set<string>();
+  for (let page = 1; ; page++) {
+    if (page > maxListPages) throw tooLarge(`more than ${maxListPages} pages of commits`);
+    const rows = await fj.listSourceRepoCommitPage(slug, head, page, pageSize);
+    if (rows.length === 0) return [...seen];
+    for (const sha of rows) seen.add(sha);
+    if (seen.size > maxCommits) throw tooLarge(`more than ${maxCommits} commits`);
   }
-  return found;
 }
 
-/** The findings in `commits`' diffs, read a few at a time. */
-async function scanCommits(
-  slug: string,
-  commits: readonly string[],
-  budget: { diffChars: number }
-): Promise<SecretFinding[]> {
+/** The findings in `commits`' diffs, read a few at a time, in history order. */
+async function scanCommits(slug: string, commits: readonly string[]): Promise<SecretFinding[]> {
   const fj = await forgejo();
-  // Per commit, so the findings come out in history order whichever diff answered first.
   const perCommit: SecretFinding[][] = [];
+  let diffChars = 0;
   let next = 0;
   const worker = async () => {
     while (next < commits.length) {
       const index = next++;
       const diff = await fj.getSourceRepoCommitDiff(slug, commits[index]);
-      budget.diffChars += diff.length;
-      if (budget.diffChars > SOURCE_SCAN_LIMITS.maxDiffChars)
+      diffChars += diff.length;
+      if (diffChars > SOURCE_SCAN_LIMITS.maxDiffChars)
         throw tooLarge(`more than ${SOURCE_SCAN_LIMITS.maxDiffChars} characters of changes`);
       perCommit[index] = scanCommitDiff(commits[index], diff);
     }
@@ -144,23 +158,19 @@ async function scanCommits(
   return perCommit.flat();
 }
 
-export type SourceHistoryScan = { findings: SecretFinding[]; commits: Set<string> };
-
 /**
- * Scan the history of `civitai-apps-src/<slug>`: every commit not in `already` that a branch, a tag
- * or a pull request head reaches. Throws PRECONDITION_FAILED past {@link SOURCE_SCAN_LIMITS}.
+ * Scan the history of `civitai-apps-src/<slug>` up to `head`: every commit `head` reaches. Throws
+ * PRECONDITION_FAILED past {@link SOURCE_SCAN_LIMITS}.
  */
-export async function scanSourceRepoHistory(
+export async function scanSourceHistory(
   slug: string,
-  already: ReadonlySet<string> = new Set()
-): Promise<SourceHistoryScan> {
-  const commits = new Set(already);
-  const fresh = await newReachableCommits(slug, commits, { listPages: 0 });
-  const findings = await scanCommits(slug, fresh, { diffChars: 0 });
-  return { findings, commits };
+  head: string
+): Promise<{ findings: SecretFinding[]; commits: number }> {
+  const commits = await commitsReachableFrom(slug, head);
+  return { findings: await scanCommits(slug, commits), commits: commits.length };
 }
 
-// ── Who may act, on which repo ────────────────────────────────────────────────────────────────
+// ── Who may act, on which app ─────────────────────────────────────────────────────────────────
 
 type Target = {
   listingId: string;
@@ -171,11 +181,15 @@ type Target = {
 };
 
 /**
- * The listing's app and its source repo, when `actor` may change it: the app block's owner, or a
- * moderator. The repo must be the one governing the listing's own app block (a source repo whose
- * slug was taken by someone else's app never matches).
+ * The listing's app and its source repo, when `actor` may act on it: the app block's owner (not
+ * banned), or a moderator when `allowModerator`. The repo must be the one governing the listing's
+ * own app block (a source repo whose slug was taken by someone else's app never matches).
  */
-async function resolveTarget(appListingId: string, actor: SourcePublishActor): Promise<Target> {
+async function resolveTarget(
+  appListingId: string,
+  actor: SourcePublishActor,
+  allowModerator: boolean
+): Promise<Target> {
   const listing = await dbWrite.appListing.findUnique({
     where: { id: appListingId },
     select: {
@@ -193,18 +207,23 @@ async function resolveTarget(appListingId: string, actor: SourcePublishActor): P
     where: { id: listing.appBlockId },
     select: { app: { select: { userId: true } } },
   });
-  const isOwner = block?.app?.userId === actor.id;
-  if (!actor.isModerator && (!isOwner || actor.bannedAt))
-    throw new TRPCError({ code: 'FORBIDDEN', message: SOURCE_PUBLISH_FORBIDDEN_MESSAGE });
+  const isOwner = block?.app?.userId === actor.id && !actor.bannedAt;
+  if (!isOwner && !(allowModerator && actor.isModerator))
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: allowModerator
+        ? SOURCE_UNPUBLISH_FORBIDDEN_MESSAGE
+        : SOURCE_PUBLISH_FORBIDDEN_MESSAGE,
+    });
 
   const read = await readSourceRepo(listing.slug);
   if (!read.row || (await sourceRepoGoverningBlockId(read.row)) !== listing.appBlockId)
     throw new TRPCError({ code: 'NOT_FOUND', message: NO_SOURCE_REPO_MESSAGE });
 
-  const repo = platformSourceRepoFor(listing.slug);
-  const url = platformSourceRepoUrl(repo);
+  const view = platformSourceRepoFor(listing.slug);
+  const url = platformSourceRepoUrl(view);
   // The link must be one the store's own rule accepts for this app, or it is never written.
-  if (!url || !validateRepositoryUrl(url, repo).ok)
+  if (!url || !validateRepositoryUrl(url, view).ok)
     throw new Error(`source link for ${listing.slug} does not validate`);
   return {
     listingId: listing.id,
@@ -238,23 +257,25 @@ async function writeListingLink(listingId: string, url: string, value: string | 
 
 export type SourcePublishResult = {
   public: boolean;
-  /** The listing's Source link to the repo, or `null` once unpublished. */
+  /** The listing's Source link (the source view), or `null` once unpublished. */
   url: string | null;
-  /** Whether this call changed the repo's visibility (`false`: it already was). */
+  /** The commit the source view serves, or `null` once unpublished. */
+  sha: string | null;
+  /** Whether this call changed what is published (`false`: it already was exactly this). */
   changed: boolean;
 };
 
 /**
- * Make the app's source repo public and link it as its listing's Source. Idempotent: an already
- * public repo is linked again and nothing else happens. Refused for a listing that is not live, one
- * that links another source, a repo the host keeps private (a fork of a private repo), and a history
- * the secret scan flags.
+ * Publish the app's source at the current head of `main`, and link its source view as the
+ * listing's Source. Owner only. Idempotent: the head already published is linked again and nothing
+ * else happens; a newer head is scanned and re-pinned. Refused for a listing that is not live, one
+ * that links another source, an empty repo, and a history the secret scan flags.
  */
 export async function publishAppSource(args: {
   appListingId: string;
   actor: SourcePublishActor;
 }): Promise<SourcePublishResult> {
-  const t = await resolveTarget(args.appListingId, args.actor);
+  const t = await resolveTarget(args.appListingId, args.actor, false);
   if (t.status !== 'approved')
     throw new TRPCError({ code: 'PRECONDITION_FAILED', message: SOURCE_PUBLISH_NOT_LIVE_MESSAGE });
   const column = await readListingSourceRepoUrl(t.listingId, dbWrite);
@@ -265,29 +286,25 @@ export async function publishAppSource(args: {
       message: sourcePublishOtherLinkMessage(column.value),
     });
 
-  const audit = {
-    slug: t.slug,
-    appListingId: t.listingId,
-    actorUserId: args.actor.id,
-    role: t.role,
-  };
+  const audit = { slug: t.slug, appListingId: t.listingId, actorUserId: args.actor.id };
   const result = await withSourceRepoLock(t.slug, async (): Promise<SourcePublishResult> => {
     const fj = await forgejo();
-    const visibility = await fj.getSourceRepoVisibility(t.slug);
-    if (!visibility) throw new TRPCError({ code: 'NOT_FOUND', message: NO_SOURCE_REPO_MESSAGE });
-    if (!visibility.private) {
+    const head = await fj.getBranchHead(FORGEJO_SOURCE_ORG, t.slug, SOURCE_MAIN_BRANCH);
+    if (!head)
+      throw new TRPCError({ code: 'PRECONDITION_FAILED', message: SOURCE_PUBLISH_EMPTY_MESSAGE });
+    const current = await readSourcePublication(t.listingId, dbWrite);
+    if (current?.sha === head && current.slug === t.slug) {
       await writeListingLink(t.listingId, t.url, t.url);
-      log('info', 'already public; linked', audit);
-      return { public: true, url: t.url, changed: false };
+      log('info', 'already published; linked', { ...audit, sha: head });
+      return { public: true, url: t.url, sha: head, changed: false };
     }
-    if (visibility.forkOfPrivate)
-      throw new TRPCError({ code: 'PRECONDITION_FAILED', message: SOURCE_PUBLISH_FORK_MESSAGE });
 
-    const scan = await scanSourceRepoHistory(t.slug);
+    const scan = await scanSourceHistory(t.slug, head);
     if (scan.findings.length) {
       log('warning', 'refused: secret scan', {
         ...audit,
-        commits: scan.commits.size,
+        sha: head,
+        commits: scan.commits,
         findings: scan.findings.length,
       });
       throw new TRPCError({
@@ -295,140 +312,134 @@ export async function publishAppSource(args: {
         message: secretScanRefusalMessage(scan.findings),
       });
     }
-    const after = await fj.setSourceRepoPrivate(t.slug, false);
-    if (after === 'missing')
-      throw new TRPCError({ code: 'NOT_FOUND', message: NO_SOURCE_REPO_MESSAGE });
-    if (after.private)
-      throw new TRPCError({ code: 'PRECONDITION_FAILED', message: SOURCE_PUBLISH_FORK_MESSAGE });
-
-    // A developer's `git push` takes no lock: scan whatever landed between the scan and the flip.
-    const late = await scanSourceRepoHistory(t.slug, scan.commits).catch(async (err) => {
-      await fj.setSourceRepoPrivate(t.slug, true);
-      throw err;
+    await writeSourcePublication(t.listingId, {
+      slug: t.slug,
+      sha: head,
+      publishedAt: new Date().toISOString(),
+      publishedByUserId: args.actor.id,
     });
-    if (late.findings.length) {
-      await fj.setSourceRepoPrivate(t.slug, true);
-      log('warning', 'refused: secret scan after the flip; private again', {
-        ...audit,
-        findings: late.findings.length,
-      });
-      throw new TRPCError({
-        code: 'PRECONDITION_FAILED',
-        message: secretScanRefusalMessage(late.findings),
-      });
-    }
     await writeListingLink(t.listingId, t.url, t.url);
-    log('info', 'published', { ...audit, commits: late.commits.size });
-    return { public: true, url: t.url, changed: true };
+    log('info', current ? 'republished' : 'published', {
+      ...audit,
+      sha: head,
+      previousSha: current?.sha ?? null,
+      commits: scan.commits,
+    });
+    return { public: true, url: t.url, sha: head, changed: true };
   });
   if (!result) throw new TRPCError({ code: 'CONFLICT', message: SOURCE_PUBLISH_BUSY_MESSAGE });
   return result;
 }
 
-/** Make the app's source repo private again and clear its Source link. Idempotent. */
+/** Stop publishing the app's source and clear its Source link. Owner or moderator. Idempotent. */
 export async function unpublishAppSource(args: {
   appListingId: string;
   actor: SourcePublishActor;
 }): Promise<SourcePublishResult> {
-  const t = await resolveTarget(args.appListingId, args.actor);
-  const audit = {
-    slug: t.slug,
-    appListingId: t.listingId,
-    actorUserId: args.actor.id,
-    role: t.role,
-  };
+  const t = await resolveTarget(args.appListingId, args.actor, true);
   const result = await withSourceRepoLock(t.slug, async (): Promise<SourcePublishResult> => {
-    const fj = await forgejo();
-    const before = await fj.getSourceRepoVisibility(t.slug);
-    const after = await fj.setSourceRepoPrivate(t.slug, true);
-    if (after !== 'missing' && !after.private)
-      throw new Error(`source repo ${t.slug} is still public after the change`);
+    const before = await readSourcePublication(t.listingId, dbWrite);
+    await deleteSourcePublication(t.listingId);
     if ((await readListingSourceRepoUrl(t.listingId, dbWrite)).available)
       await writeListingLink(t.listingId, t.url, null);
-    log('info', 'unpublished', audit);
-    return { public: false, url: null, changed: !!before && !before.private };
+    log('info', 'unpublished', {
+      slug: t.slug,
+      appListingId: t.listingId,
+      actorUserId: args.actor.id,
+      role: t.role,
+      sha: before?.sha ?? null,
+    });
+    return { public: false, url: null, sha: null, changed: !!before };
   });
   if (!result) throw new TRPCError({ code: 'CONFLICT', message: SOURCE_PUBLISH_BUSY_MESSAGE });
   return result;
 }
 
 export type SourcePublishState = {
-  /** The app has a source repo on the platform git host that this listing's app governs. */
+  /** The app has a source repo on Civitai that this listing's app governs. */
   hasSourceRepo: boolean;
-  /** `null` when the git host could not be asked. */
-  isPublic: boolean | null;
-  /** The listing's Source link is this repo. */
+  /** The commit the source view serves, or `null` when unpublished. */
+  publishedSha: string | null;
+  /** The head of `main` now, or `null` when it could not be read. */
+  headSha: string | null;
+  /** The listing's Source link is the source view. */
   linked: boolean;
   url: string | null;
-  /** The listing is live, so the repo may be published. */
+  /** The caller may publish (the owner, the listing live). */
   canPublish: boolean;
 };
 
-/** What the listing's Source panel shows. Same access as the two operations. */
+/** What the listing editor's Source panel shows. Owner or moderator. */
 export async function getAppSourcePublishState(args: {
   appListingId: string;
   actor: SourcePublishActor;
 }): Promise<SourcePublishState> {
   let t: Target;
   try {
-    t = await resolveTarget(args.appListingId, args.actor);
+    t = await resolveTarget(args.appListingId, args.actor, true);
   } catch (err) {
     if (err instanceof TRPCError && err.code === 'NOT_FOUND')
-      return { hasSourceRepo: false, isPublic: null, linked: false, url: null, canPublish: false };
+      return {
+        hasSourceRepo: false,
+        publishedSha: null,
+        headSha: null,
+        linked: false,
+        url: null,
+        canPublish: false,
+      };
     throw err;
   }
-  const [visibility, column] = await Promise.all([
-    forgejo()
-      .then((fj) => fj.getSourceRepoVisibility(t.slug))
-      .catch(() => undefined),
+  const [publication, column, headSha] = await Promise.all([
+    readSourcePublication(t.listingId),
     readListingSourceRepoUrl(t.listingId, dbRead),
+    forgejo()
+      .then((fj) => fj.getBranchHead(FORGEJO_SOURCE_ORG, t.slug, SOURCE_MAIN_BRANCH))
+      .catch(() => null),
   ]);
   return {
-    hasSourceRepo: visibility !== null,
-    // `undefined`: the git host did not answer.
-    isPublic: visibility === undefined ? null : visibility !== null && !visibility.private,
+    hasSourceRepo: true,
+    publishedSha: publication?.sha ?? null,
+    headSha,
     linked: column.value === t.url,
     url: t.url,
-    canPublish: t.status === 'approved',
+    canPublish: t.role === 'owner' && t.status === 'approved',
   };
 }
 
 /**
- * A ban: every source repo the user owns (an unbound one of theirs, or one bound to an app block
- * they own) is made private again and its listing's Source link cleared. Best-effort per repo;
- * returns how many repos it set private.
+ * A ban: every published source of an app the user owns is unpublished and its listing's Source
+ * link cleared. Best-effort per listing; returns how many it unpublished.
  */
-export async function makeSourceReposPrivateForUser(userId: number): Promise<number> {
-  let rows: Array<{ slug: string; listingId: string | null }>;
+export async function unpublishSourcesForUser(userId: number): Promise<number> {
+  let rows: Array<{ slug: string; listingId: string }>;
   try {
-    rows = (await dbWrite.$queryRaw`SELECT sr."slug", al."id" AS "listingId"
-        FROM "app_source_repos" sr
-        LEFT JOIN "app_blocks" ab ON ab."id" = sr."app_block_id"
-        LEFT JOIN "OauthClient" oc ON oc."id" = ab."app_id"
-        LEFT JOIN "app_listings" al ON al."app_block_id" = ab."id" AND al."kind" = 'onsite'
-      WHERE (sr."app_block_id" IS NULL AND sr."owner_user_id" = ${userId})
-         OR oc."userId" = ${userId}`) as Array<{ slug: string; listingId: string | null }>;
+    rows = (await dbWrite.$queryRaw`SELECT al."slug", al."id" AS "listingId"
+        FROM "app_listings" al
+        JOIN "app_blocks" ab ON ab."id" = al."app_block_id"
+        JOIN "OauthClient" oc ON oc."id" = ab."app_id"
+      WHERE oc."userId" = ${userId} AND al."kind" = 'onsite'
+        AND al."revision_of_id" IS NULL`) as Array<{ slug: string; listingId: string }>;
   } catch (err) {
     if (isMissingTableError(err)) return 0;
     throw err;
   }
-  const fj = await forgejo();
   let changed = 0;
   for (const { slug, listingId } of rows) {
     try {
-      const after = await fj.setSourceRepoPrivate(slug, true);
-      if (after !== 'missing') changed += 1;
+      if (!(await readSourcePublication(listingId, dbWrite))) continue;
+      await deleteSourcePublication(listingId);
       const url = platformSourceRepoUrl(platformSourceRepoFor(slug));
-      if (listingId && url && (await readListingSourceRepoUrl(listingId, dbWrite)).available)
+      if (url && (await readListingSourceRepoUrl(listingId, dbWrite)).available)
         await writeListingLink(listingId, url, null);
+      changed += 1;
     } catch (err) {
-      log('error', 'ban: making a source repo private failed', {
+      log('error', 'ban: unpublishing a source failed', {
         slug,
         userId,
         error: err instanceof Error ? err.message : String(err),
       });
     }
   }
-  log('info', 'ban: source repos made private', { userId, repos: rows.length, changed });
+  log('info', 'ban: sources unpublished', { userId, listings: rows.length, changed });
   return changed;
 }

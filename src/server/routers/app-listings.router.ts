@@ -8,6 +8,7 @@ import {
   assetScanStatusesSchema,
   backfillListingAssetsSchema,
   listingAssetsQuerySchema,
+  getPublishedSourceSchema,
   setAppSourcePublicSchema,
   removeListingScreenshotSchema,
   reorderListingScreenshotsSchema,
@@ -404,6 +405,30 @@ function listingViewerFromCtx(ctx: {
   user?: { id: number; isModerator?: boolean | null };
 }): ListingViewer {
   return { userId: ctx.user?.id ?? null, isModerator: ctx.user?.isModerator === true };
+}
+
+/**
+ * The listing `slug` names, when this request may see its store detail (the detail's own gates);
+ * `null` otherwise, as for a missing app.
+ */
+async function storeVisibleListingRef(
+  ctx: Context,
+  slug: string
+): Promise<{ id: string; slug: string } | null> {
+  const { scope, floor } = applyStoreGates(ctx, 'trpc-detail');
+  if (scope === 'none') return null;
+  const { resolveStoreVisibleListingRef } = await import(
+    '~/server/services/blocks/app-listing.service'
+  );
+  return resolveStoreVisibleListingRef(
+    { slug },
+    {
+      redCapable: isRedCapableRequest(ctx),
+      scope,
+      floor,
+      browsingLevel: getRequestBrowsingLevel(ctx),
+    }
+  );
 }
 
 /** Map a `SubListingError` (duck-typed, so the service stays a lazy import) to TRPC. */
@@ -1295,8 +1320,8 @@ export const appListingsRouter = router({
     }),
 
   /**
-   * OWNER (or moderator): whether the on-site app's source repo is public and linked as its
-   * Source, for the listing editor's Source panel (`app-source-publish.service`).
+   * OWNER (or moderator): whether the on-site app's source is published as its source view and
+   * linked as its Source, for the listing editor's Source panel (`app-source-publish.service`).
    */
   getSourcePublishState: protectedProcedure
     .use(enforceAppBlocksAuthorFlag)
@@ -1312,9 +1337,10 @@ export const appListingsRouter = router({
     }),
 
   /**
-   * OWNER (or moderator): make the on-site app's source repo public and link it as the listing's
-   * Source (after a secret scan of its whole history), or private again. Pressed by the user on
-   * the listing editor or on App Assistant's confirm card; never called by the assistant itself.
+   * Publish the on-site app's source as a read-only source view linked as the listing's Source
+   * (the OWNER only, after a secret scan of its history), or unpublish it (the owner or a
+   * moderator). Pressed by the user on the listing editor or on App Assistant's confirm card; never
+   * called by the assistant itself.
    */
   setSourcePublic: protectedProcedure
     .use(enforceAppBlocksAuthorFlag)
@@ -1328,6 +1354,41 @@ export const appListingsRouter = router({
         actor: { ...ctx.user!, isModerator: actsAsModerator(ctx) },
       };
       return input.public ? publishAppSource(args) : unpublishAppSource(args);
+    }),
+
+  /**
+   * PUBLIC: the published source view of an app (`/apps/source/<slug>`): its file tree and, with
+   * `path`, one file. Readable exactly where the app's store detail is (the same gates,
+   * `resolveStoreVisibleListingRef`); an app with no published source answers NOT_FOUND.
+   */
+  getPublishedSource: publicProcedure
+    .use(enforceAppListingsReadFlag)
+    .use(rateLimit(usageLimits('apps.marketplace-reads')))
+    .input(getPublishedSourceSchema)
+    .query(async ({ ctx, input }) => {
+      const { getPublishedSourceView } = await import(
+        '~/server/services/blocks/app-source-view.service'
+      );
+      return getPublishedSourceView({
+        slug: input.slug,
+        path: input.path,
+        gate: (slug) => storeVisibleListingRef(ctx, slug),
+      });
+    }),
+
+  /** PUBLIC: a one-minute download link for the zip of an app's published source. */
+  getPublishedSourceDownload: publicProcedure
+    .use(enforceAppListingsReadFlag)
+    .use(rateLimit(usageLimits('apps.source-downloads')))
+    .input(getPublishedSourceSchema.pick({ slug: true }))
+    .mutation(async ({ ctx, input }) => {
+      const { createSourceZipTicket } = await import(
+        '~/server/services/blocks/app-source-view.service'
+      );
+      return createSourceZipTicket({
+        slug: input.slug,
+        gate: (slug) => storeVisibleListingRef(ctx, slug),
+      });
     }),
 
   /**

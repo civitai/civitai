@@ -1463,79 +1463,12 @@ export async function syncForkBranch(opts: {
   return 'synced';
 }
 
-// ── Source repo visibility (`app-source-publish.service`) ─────────────────────────────────────
-// Every path below names FORGEJO_SOURCE_ORG itself and takes no org: nothing here can change or
-// read the build or review repos.
+// ── Source repo reads for publishing and the source view (`app-source-publish.service`,
+// `app-source-view.service`). Every path below names FORGEJO_SOURCE_ORG itself and takes no org,
+// and none writes: the source repo stays private, and the build and review repos are out of reach.
 
 const sourceRepoPath = (slug: string) =>
   `/api/v1/repos/${FORGEJO_SOURCE_ORG}/${encodeURIComponent(slug)}`;
-
-export type SourceRepoVisibility = {
-  private: boolean;
-  /** A fork of a private repo: the git host keeps it as private as its parent. */
-  forkOfPrivate: boolean;
-};
-
-/** The visibility of `civitai-apps-src/<slug>`, or `null` when the repo does not exist. */
-export async function getSourceRepoVisibility(slug: string): Promise<SourceRepoVisibility | null> {
-  const res = await fjFetch(sourceRepoPath(slug));
-  if (res.status === 404) {
-    await res.text().catch(() => '');
-    return null;
-  }
-  const repo = await unwrap<{
-    private?: boolean;
-    fork?: boolean;
-    parent?: { private?: boolean } | null;
-  }>(res);
-  return {
-    private: repo?.private !== false,
-    forkOfPrivate: repo?.fork === true && repo.parent?.private !== false,
-  };
-}
-
-/**
- * Set `civitai-apps-src/<slug>` private or public. Returns the visibility the host reports AFTER the
- * change, which the caller must check: a fork of a private repo answers 200 and stays private.
- * `missing` when the repo does not exist.
- */
-export async function setSourceRepoPrivate(
-  slug: string,
-  isPrivate: boolean
-): Promise<{ private: boolean } | 'missing'> {
-  const res = await fjFetch(sourceRepoPath(slug), {
-    method: 'PATCH',
-    body: JSON.stringify({ private: isPrivate }),
-  });
-  if (res.status === 404) {
-    await res.text().catch(() => '');
-    return 'missing';
-  }
-  const repo = await unwrap<{ private?: boolean }>(res);
-  return { private: repo?.private !== false };
-}
-
-/** One page of a source repo's refs: branch heads, tag targets or pull request heads. */
-export async function listSourceRepoRefPage(
-  slug: string,
-  kind: 'branches' | 'tags' | 'pulls',
-  page: number,
-  limit: number
-): Promise<string[]> {
-  const query = `page=${page}&limit=${limit}${kind === 'pulls' ? '&state=all' : ''}`;
-  const res = await fjFetch(`${sourceRepoPath(slug)}/${kind}?${query}`);
-  // No pull requests (or the unit disabled) and an empty repo both read as no refs.
-  if (res.status === 404 || res.status === 409) {
-    await res.text().catch(() => '');
-    return [];
-  }
-  const rows = await unwrap<
-    Array<{ commit?: { id?: string; sha?: string }; head?: { sha?: string } }>
-  >(res);
-  return (rows ?? [])
-    .map((r) => r.commit?.id ?? r.commit?.sha ?? r.head?.sha)
-    .filter((sha): sha is string => typeof sha === 'string' && sha.length > 0);
-}
 
 /** One page of the commits reachable from `sha` in a source repo, newest first. */
 export async function listSourceRepoCommitPage(
@@ -1557,6 +1490,27 @@ export async function listSourceRepoCommitPage(
   return (rows ?? [])
     .map((r) => r.sha)
     .filter((s): s is string => typeof s === 'string' && s.length > 0);
+}
+
+/**
+ * The zip of a source repo at commit `sha` (the host's archive endpoint), as the raw response so the
+ * caller can stream it; `null` when the repo or the commit does not exist.
+ */
+export async function getSourceRepoArchive(slug: string, sha: string): Promise<Response | null> {
+  const res = await fjFetch(
+    `${sourceRepoPath(slug)}/archive/${encodeURIComponent(sha)}.zip`,
+    undefined,
+    commitTimeoutMs()
+  );
+  if (res.status === 404) {
+    await res.text().catch(() => '');
+    return null;
+  }
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    throw new Error(`Forgejo archive ${res.status}: ${body.slice(0, 240)}`);
+  }
+  return res;
 }
 
 /** The diff a source repo commit makes (against its first parent; a root commit adds every file). */

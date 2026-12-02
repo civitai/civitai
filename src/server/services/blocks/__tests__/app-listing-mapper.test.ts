@@ -264,11 +264,11 @@ describe('resolveListingSourceRepo', () => {
   });
 });
 
-describe('a published platform source link survives the next version’s sync', () => {
-  // The source-publish service links the app's own repo on the platform git host; the manifest
-  // never names it, so a sync that resolved only the manifest would clear it on every approve.
-  const repo = { publicUrl: 'https://git.example.test', org: 'civitai-apps-src', slug: 'cool-app' };
-  const link = 'https://git.example.test/civitai-apps-src/cool-app';
+describe('a published source view link survives the next version’s sync', () => {
+  // The source-publish service links the app's own source view on the site; the manifest never
+  // names it, so a sync that resolved only the manifest would clear it on every approve.
+  const repo = { siteUrl: 'https://site.example.test', slug: 'cool-app' };
+  const link = 'https://site.example.test/apps/source/cool-app';
 
   it('a manifest without `repository` keeps the stored link; one with it still wins', async () => {
     const { buildListingScalarSync } = await import('../app-listing-mapper');
@@ -285,12 +285,12 @@ describe('a published platform source link survives the next version’s sync', 
     expect(sync({}, null)).toBeNull();
   });
 
-  it('keeps only this app’s own repo: any other stored link still clears with the manifest key', async () => {
+  it('keeps only this app’s own view: any other stored link still clears with the manifest key', async () => {
     const { resolveListingSourceRepo } = await import('../app-listing-mapper');
     for (const current of [
       'https://github.com/o/r',
-      'https://git.example.test/civitai-apps-src/other-app',
-      'https://git.example.test/civitai-apps/cool-app',
+      'https://site.example.test/apps/source/other-app',
+      'https://site.example.test/apps/store-preview/cool-app',
     ])
       expect(resolveListingSourceRepo({}, { current, repo })).toBeNull();
   });
