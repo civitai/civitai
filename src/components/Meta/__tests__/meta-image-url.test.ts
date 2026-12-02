@@ -98,7 +98,7 @@ describe('Meta imageUrl', () => {
 describe('Meta og:image for a model card', () => {
   const v = (id: number, status: ModelStatus) => ({ id, status });
   const cardFor = (modelVersions: ReturnType<typeof v>[]) =>
-    ogImages({ ogEndpoint: modelOgEndpoint({ id: 1, modelVersions }) }).og[0];
+    ogImages({ ogEndpoint: modelOgEndpoint({ id: 1, modelVersions, nsfw: false }) }).og[0];
 
   it('moves off the URL every card was cached under before versioning', () => {
     expect(cardFor([v(10, ModelStatus.Published)])).not.toBe(
@@ -125,6 +125,7 @@ describe('Meta og:image for a model card', () => {
           id: 1,
           modelVersions: [v(10, ModelStatus.Published)],
           updatedAt,
+          nsfw: false,
         }),
       }).og[0];
     expect(card('2026-10-20T10:00:00Z')).not.toBe(card('2026-10-20T11:00:00Z'));

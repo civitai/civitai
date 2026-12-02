@@ -1918,6 +1918,7 @@ describe('a save that only removes from the .com face', () => {
   it.each([
     ['empties the .com description', { sfwDescription: '' }, { sfwDescription: null }],
     ['drops the .com cover', { sfwCoverImageId: null }, { sfwCoverImageId: null }],
+    ['clears the .com title', { sfwName: '' }, { sfwName: null, sfwDescription: null }],
   ])('is saved unchecked when it %s', async (_, change, stored) => {
     await upsert({ id: MODEL_ID, userId: OWNER_ID, ...change });
     expect(updateData()).toMatchObject(stored);
@@ -1929,8 +1930,13 @@ describe('a save that only removes from the .com face', () => {
     ['new .com description text', { sfwDescription: '<p>Other words.</p>' }],
     ['a new .com title', { sfwName: 'Other title' }],
     ['a new .com cover', { sfwCoverImageId: 6 }],
+    ['a new main cover', { coverImageId: 6 }],
   ])('is still checked, and refused, when it carries %s', async (_, change) => {
     await expect(upsert({ id: MODEL_ID, userId: OWNER_ID, ...change })).rejects.toThrow();
+    // The refusal came from the check, not some other throw.
+    expect(
+      mockPreviewComFaceIntent.mock.calls.length + mockPreviewTextScanNsfw.mock.calls.length
+    ).toBeGreaterThan(0);
     expect(mockDbWrite.model.update).not.toHaveBeenCalled();
   });
 });

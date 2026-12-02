@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NextApiRequest, NextApiResponse } from 'next';
-import type * as ModelService from '~/server/services/model.service';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 
 // As in production: civitai.red is both the blue and the red domain.
 vi.stubEnv('SERVER_DOMAIN_GREEN', 'civitai.com');
@@ -28,17 +28,6 @@ vi.mock('next/og', () => ({
 }));
 vi.mock('~/server/db/db-lag-helpers', () => ({
   getDbWithoutLag: vi.fn(async () => ({ model: { findFirst } })),
-}));
-vi.mock('~/server/db/client', () => ({
-  dbRead: {
-    modelMetric: { findUnique: vi.fn(() => Promise.resolve(null)) },
-    image: { findFirst: vi.fn(async () => null) },
-  },
-  dbWrite: {},
-}));
-vi.mock('~/server/services/model.service', async (importOriginal) => ({
-  ...(await importOriginal<typeof ModelService>()),
-  getShowcaseHeldLevels: vi.fn(async () => new Map()),
 }));
 
 const { default: handler } = await import('~/pages/api/og');
@@ -98,6 +87,9 @@ const card = async (model: object, host?: string) => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  dbMock.dbRead.modelMetric.findUnique.mockResolvedValue(null as never);
+  dbMock.dbRead.image.findFirst.mockResolvedValue(null as never);
+  dbMock.dbRead.$queryRaw.mockResolvedValue([] as never);
 });
 
 describe('/api/og?type=model face by host', () => {

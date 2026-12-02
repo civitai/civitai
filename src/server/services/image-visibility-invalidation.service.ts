@@ -34,6 +34,7 @@ export async function getImageOgCardUrls(imageId: number) {
       select: {
         id: true,
         updatedAt: true,
+        nsfw: true,
         modelVersions: {
           where: { status: ModelStatus.Published },
           select: { id: true, status: true },

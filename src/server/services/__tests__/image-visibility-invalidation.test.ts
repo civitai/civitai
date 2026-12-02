@@ -49,7 +49,12 @@ beforeEach(() => {
     post: { modelVersionId: 31, modelVersion: { modelId: 21 } },
   } as never);
   dbMock.dbRead.model.findMany.mockResolvedValue([
-    { id: 21, updatedAt: new Date(1000), modelVersions: [{ id: 31, status: 'Published' }] },
+    {
+      id: 21,
+      updatedAt: new Date(1000),
+      nsfw: false,
+      modelVersions: [{ id: 31, status: 'Published' }],
+    },
   ] as never);
   dbMock.dbRead.article.findMany.mockResolvedValue([{ id: 41 }] as never);
   dbMock.dbRead.challenge.findMany.mockResolvedValue([{ id: 61 }] as never);
@@ -64,6 +69,20 @@ beforeEach(() => {
 describe('the link-preview cards an image can be drawn on', () => {
   it('are its own, its post, its models, its articles, its challenges and its bounties', async () => {
     expect(await getImageOgCardUrls(IMAGE)).toEqual(CARDS);
+  });
+
+  it("purge a mature model's card by the URL its page emits", async () => {
+    dbMock.dbRead.model.findMany.mockResolvedValue([
+      {
+        id: 21,
+        updatedAt: new Date(1000),
+        nsfw: true,
+        modelVersions: [{ id: 31, status: 'Published' }],
+      },
+    ] as never);
+    const urls = await getImageOgCardUrls(IMAGE);
+    expect(dbMock.dbRead.model.findMany.mock.calls[0][0]?.select).toMatchObject({ nsfw: true });
+    expect(urls).toContain(card('type=model&id=21&mv=31&u=1000&m=1'));
   });
 
   it('look for models that use it as either cover, or own its post', async () => {
