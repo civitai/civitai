@@ -125,6 +125,58 @@ describe('removeBodyMedia', () => {
     expect(removeBodyMedia(html, { keepSiteMedia: new Set([KEPT]), withheld: [] })).toBe(html);
   });
 
+  it('🔴 given keepSiteMedia, reads every spelling of a site image the quick check cannot', () => {
+    const site = (uuid: string) => cdn(`${uuid}/x.jpeg`);
+    for (const tag of [
+      `<img src="${site(KEPT)}" src="${site(HELD)}">`,
+      `<img src="${site(HELD)}?a=1&amp;b=2">`,
+      `<img src='${site(HELD)}'>`,
+      `<img src=${site(HELD)}>`,
+      `<IMG SRC="${site(HELD)}">`,
+      `<img alt="src=x" src="${site(HELD)}">`,
+    ])
+      expect(
+        removeBodyMedia(`<p>a</p>${tag}`, { keepSiteMedia: new Set([KEPT]), withheld: [] }),
+        tag
+      ).not.toContain(HELD);
+  });
+
+  const HOST = 'image.civitai.com';
+  const PATH = `xG1nkqKTMzGDvpLrqFT7WA/${HELD}/x.jpeg`;
+  it.each([
+    ['protocol-relative', `//${HOST}/${PATH}`],
+    ['protocol-relative, slashes entity-encoded', `&#47;&#47;${HOST}/${PATH}`],
+    ['root-relative', `/${PATH}`],
+    ['trailing-dot host', `https://${HOST}./${PATH}`],
+    ['upper-case scheme and host', `HTTPS://IMAGE.CIVITAI.COM/${PATH}`],
+    ['uuid in a later segment', `https://${HOST}/a/b/${HELD}/x.jpeg`],
+    ['uuid with an extension', `https://${HOST}/xG1nkqKTMzGDvpLrqFT7WA/${HELD}.jpeg`],
+    ['uuid then an encoded slash', `https://${HOST}/xG1nkqKTMzGDvpLrqFT7WA/${HELD}%2Fx.jpeg`],
+    ['a percent-encoded uuid character', `https://${HOST}/a/${HELD.replace('-', '%2D')}/x.jpeg`],
+    ['bare uuid', HELD],
+  ])('🔴 given keepSiteMedia, drops a site image spelled %s', (_, src) => {
+    expect(
+      removeBodyMedia(`<p>a</p><img src="${src}">`, {
+        keepSiteMedia: new Set([KEPT]),
+        withheld: [],
+      })
+    ).toBe('<p>a</p>');
+  });
+
+  it('keeps a site image with no uuid, and one on another host naming a uuid', () => {
+    for (const img of [
+      '<img src="/images/logo.png">',
+      `<img src="https://example.com/${HELD}.png">`,
+    ])
+      expect(removeBodyMedia(img, { keepSiteMedia: new Set([KEPT]), withheld: [] })).toBe(img);
+  });
+
+  it('keeps a site image whose uuid differs from the kept url only in case', () => {
+    const lower = 'abcdef12-3456-4789-8abc-def123456789';
+    const img = `<img src="${cdn(`${lower.toUpperCase()}/x.jpeg`)}">`;
+    expect(removeBodyMedia(img, { keepSiteMedia: new Set([lower]), withheld: [] })).toBe(img);
+  });
+
   it('removes media without warning, passing script and style through unchanged', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {

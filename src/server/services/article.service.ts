@@ -42,6 +42,7 @@ import {
   isServableBodyImage,
   readerArticleBody,
   removeBodyMedia,
+  unkeptSiteMediaKeys,
 } from '~/server/utils/article-body-media';
 import { eventEngine } from '~/server/events';
 import { userArticleCountCache, articleStatCache } from '~/server/redis/caches';
@@ -1063,7 +1064,8 @@ export const getArticleById = async ({
         }).content
       : removeBodyMedia(body, {
           withheld,
-          // The owner's edit form keeps the body as stored, so a save keeps an upload not yet linked.
+          // The owner's edit form keeps site media the article has no link to, so a save keeps an
+          // upload not yet linked.
           keepSiteMedia:
             edit && isOwner ? undefined : new Set(bodyImages.map((image) => image.url)),
         });
@@ -1265,7 +1267,15 @@ export const upsertArticle = async ({
           .map((c) => c.image.url)
       );
       const restored = restoreWithheldMedia(sent, article?.content, hiddenUrls);
-      const kept = editForm ? restored : keepWithheldMedia(restored, article?.content, hiddenUrls);
+      const withheldKept = editForm
+        ? restored
+        : keepWithheldMedia(restored, article?.content, hiddenUrls);
+      // Site media the article has no link to is never read by a moderator, so their save keeps it.
+      const unlinked =
+        article?.content && isModerator && article.userId !== userId
+          ? unkeptSiteMediaKeys(article.content, new Set(connected.map((c) => c.image.url)))
+          : new Set<string>();
+      const kept = keepWithheldMedia(withheldKept, article?.content, unlinked);
       // What was put back skipped the input sanitizer, so the whole body goes through it again.
       data.content = kept === sent ? sent : sanitizeHtml(kept, { allowBlurbs: true });
     }

@@ -5,7 +5,7 @@ import { isMinorMatureImage } from '~/server/common/image-visibility';
 import { keysIn, uuidsIn } from '~/server/services/image-url-ownership';
 import { servableArticleImage } from '~/shared/utils/article-card-image';
 import { isRatingWithinCap } from '~/shared/utils/rating-cap';
-import { extractCloudflareUuid } from '~/utils/article-helpers';
+import { extractCloudflareUuid, isValidCivitaiImageUrl } from '~/utils/article-helpers';
 import { isUUID } from '~/utils/string-helpers';
 
 export type ArticleBodyImageState = Pick<
@@ -79,10 +79,10 @@ function bodyMediaMatcher(uuids: readonly string[]) {
 
 /**
  * Drops every `img` and `edge-media` whose source names a `withheld` uuid and, given `keep`, every
- * one whose uuid is not in it, including one with no uuid. `keepSiteMedia` drops site media whose
- * uuid is not in it: an `img` with a site uuid, and any `edge-media`, which only ever holds site
- * media (one with no uuid is always dropped). An `img` from another host is left. A link naming a
- * withheld uuid loses its href.
+ * one whose uuid is not in it, including one with no uuid. `keepSiteMedia` drops site media naming
+ * a uuid not in it: an `img` whose source is on a site host (`siteImageUuids`), and any
+ * `edge-media`, which only ever holds site media (one with no uuid is always dropped). An `img` from
+ * another host is left. A link naming a withheld uuid loses its href.
  */
 export function removeBodyMedia(
   html: string,
@@ -98,9 +98,12 @@ export function removeBodyMedia(
 ) {
   const held = withheld.filter(Boolean).map((uuid) => uuid.toLowerCase());
   if (!html || !/<(img|edge-media|a)\b/i.test(html)) return html;
-  if (!keep && !held.length && siteMediaAllKept(html, keepSiteMedia)) return html;
+  const siteKeep = keepSiteMedia && siteKeepSet(keepSiteMedia);
+  if (!keep && !held.length && siteMediaAllKept(html, siteKeep)) return html;
   const namesWithheld = bodyMediaMatcher(held);
   const kept = (uuid: string | null | undefined, set = keep) => !set || set.has(uuid ?? '');
+  const siteKept = (uuid: string) => !siteKeep || siteKeep.has(uuid.toLowerCase());
+  const siteImageKept = (src: string) => !siteKeep || siteImageUuids(src).every(siteKept);
   return sanitize(html, {
     allowedTags: false,
     allowedAttributes: false,
@@ -113,13 +116,12 @@ export function removeBodyMedia(
     exclusiveFilter: (frame) => {
       if (frame.tag === 'img') {
         const src = frame.attribs.src ?? '';
-        const uuid = extractCloudflareUuid(src);
-        return !kept(uuid) || (!!uuid && !kept(uuid, keepSiteMedia)) || namesWithheld(src);
+        return !kept(extractCloudflareUuid(src)) || !siteImageKept(src) || namesWithheld(src);
       }
       if (frame.tag === 'edge-media') {
         const url = frame.attribs.url ?? '';
         const uuid = extractCloudflareUuid(url);
-        return !uuid || !kept(uuid, keepSiteMedia) || namesWithheld(url);
+        return !uuid || !siteKept(uuid) || namesWithheld(url);
       }
       return false;
     },
@@ -141,33 +143,83 @@ const SRC_ATTRIBUTE = /\bsrc\s*=/gi;
 const PLAIN_SRC = /\ssrc="([^"<>&]*)"/i;
 
 /**
- * Whether every `edge-media` plainly names one bare uuid that `keepSiteMedia` (if given) holds, and,
- * given `keepSiteMedia`, every `img` plainly names one source whose site uuid it holds or that has
- * none, so the parse can be skipped. Anything it cannot read that way answers false and gets the
- * full parse.
+ * Whether every `edge-media` plainly names one bare uuid that `siteKeep` (lower-case, if given)
+ * holds, and, given `siteKeep`, every `img` plainly names one source whose site uuids it holds, so
+ * the parse can be skipped. Anything it cannot read that way answers false and gets the full parse.
  */
-function siteMediaAllKept(html: string, keepSiteMedia: ReadonlySet<string> | undefined) {
+function siteMediaAllKept(html: string, siteKeep: ReadonlySet<string> | undefined) {
   for (const [tag] of html.matchAll(EDGE_MEDIA_TAG)) {
     const uuid = BARE_UUID_URL.exec(tag)?.[1];
     if (!uuid || tag.match(URL_ATTRIBUTE)?.length !== 1) return false;
-    if (keepSiteMedia && !keepSiteMedia.has(uuid)) return false;
+    if (siteKeep && !siteKeep.has(uuid.toLowerCase())) return false;
   }
-  if (!keepSiteMedia) return true;
+  if (!siteKeep) return true;
   for (const [tag] of html.matchAll(IMG_TAG)) {
     const src = PLAIN_SRC.exec(tag)?.[1];
     if (src === undefined || tag.match(SRC_ATTRIBUTE)?.length !== 1) return false;
-    const uuid = extractCloudflareUuid(src);
-    if (uuid && !keepSiteMedia.has(uuid)) return false;
+    if (!siteImageUuids(src).every((uuid) => siteKeep.has(uuid))) return false;
   }
   return true;
 }
 
 /**
+ * The uuids, lower-cased, an `img` source names when the browser would fetch it from a site host:
+ * resolved against the site as a relative source is, and read as `keysIn` reads a key, however the
+ * url spells it. None for a source on another host.
+ */
+function siteImageUuids(src: string) {
+  let url: URL;
+  try {
+    url = new URL(src, 'https://civitai.com');
+  } catch {
+    return [];
+  }
+  // A host with a trailing dot names the same host.
+  url.hostname = url.hostname.replace(/\.+$/, '');
+  return isValidCivitaiImageUrl(url.href) ? uuidKeysIn(src) : [];
+}
+
+/** `keepSiteMedia` as `removeBodyMedia` matches it: each url, and the uuids it names, lower-cased. */
+function siteKeepSet(keepSiteMedia: ReadonlySet<string>) {
+  return new Set([...keepSiteMedia].flatMap((url) => [url.toLowerCase(), ...uuidKeysIn(url)]));
+}
+
+/** The uuids, lower-cased, of the site media in `html` that `keepSiteMedia` would remove. */
+export function unkeptSiteMediaKeys(html: string, keepSiteMedia: ReadonlySet<string>) {
+  const siteKeep = siteKeepSet(keepSiteMedia);
+  const keys = new Set<string>();
+  if (!/<(img|edge-media)\b/i.test(html)) return keys;
+  // Walks the body as `removeBodyMedia` parses it; the output is discarded.
+  sanitize(html, {
+    allowedTags: false,
+    allowedAttributes: false,
+    allowVulnerableTags: true,
+    exclusiveFilter: (frame) => {
+      const named =
+        frame.tag === 'img'
+          ? siteImageUuids(frame.attribs.src ?? '')
+          : frame.tag === 'edge-media'
+          ? [extractCloudflareUuid(frame.attribs.url ?? '')?.toLowerCase() ?? '']
+          : [];
+      for (const key of named) if (key && !siteKeep.has(key)) keys.add(key);
+      return false;
+    },
+  });
+  return keys;
+}
+
+/** The uuid-shaped keys a url names, lower-cased, read as `keysIn` reads them. */
+function uuidKeysIn(url: string) {
+  const keys = [...uuidsIn(url.toLowerCase()), ...keysIn(url)].filter(isUUID);
+  return [...new Set(keys.map((key) => key.toLowerCase()))];
+}
+
+/**
  * The body a reader who is neither its owner nor a moderator is served, and the body images it
  * keeps: servable ones not in `hiddenIds` (the report-listed images this reader may not see).
- * Site media whose uuid is not a kept body image leaves the body, with or without an `Image` row,
- * and so does media naming a uuid in `rowUrls` (urls that have an `Image` row) that is not one of
- * `bodyImages` however its source spells it, and a body image not owned by `ownerId`.
+ * Site media whose uuid is not a kept body image leaves the body, and so does media naming a uuid
+ * in `rowUrls` (urls that have an `Image` row) that is not one of `bodyImages` however its source
+ * spells it, and a body image not owned by `ownerId`.
  */
 export function readerArticleBody<
   T extends ArticleBodyImageState & { id: number; userId?: number; minor: boolean | null }
