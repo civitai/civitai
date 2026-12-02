@@ -380,7 +380,7 @@ describe('getProfileFolderHandler', () => {
       ctx,
     });
     const [card] = rows.flatMap((row) => row.folders);
-    expect(card.counts).toEqual({ Model: 0, Image: 1, Article: 0, total: 1 });
+    expect(card.counts).toEqual({ Model: 0, Image: 1, Article: 0, Post: 0, total: 1 });
     expect(card.preview).toEqual([{ type: 'Image', id: 1 }]);
   });
 });
