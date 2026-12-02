@@ -43,14 +43,12 @@
 //     document, so they still reveal that a key the hook hides exists. A read hook shapes what a
 //     read serves; it is not an access-control boundary.
 //
-// TURN-ON PRECONDITION: the `readHooks` storage switch must not be switched on before the read
-// runner is configured (`STORAGE_HOOK_READ_RUNNER_URL` + `STORAGE_HOOK_READ_RUNNER_SECRET`) on
-// every pod that serves the storage route: until then every read of a read-hooked collection there
-// answers 503. Each process publishes `civitai_app_block_storage_read_hook_runner_configured` (1/0,
-// evaluated on every scrape by /api/metrics, `refreshReadHookRunnerConfigured` below); the switch
-// waits for that gauge to read 1 on every pod that serves the storage route (ask an infra owner
-// which pools those are). A pod that does not serve the route reads 0 by design; a read of a
-// read-hooked collection that reaches one anyway fails closed (503).
+// STANDING INVARIANT: the read runner (`STORAGE_HOOK_READ_RUNNER_URL` +
+// `STORAGE_HOOK_READ_RUNNER_SECRET`) must stay configured on every pod that serves the storage
+// route; until it is, every read of a read-hooked collection there answers 503. Each process
+// publishes `civitai_app_block_storage_read_hook_runner_configured` (1/0, evaluated on every scrape
+// by /api/metrics, `refreshReadHookRunnerConfigured` below). A pod that does not serve the route
+// reads 0 by design; a read of a read-hooked collection that reaches one anyway fails closed (503).
 import type { Registry } from 'prom-client';
 import { logToAxiom } from '~/server/logging/client';
 import {

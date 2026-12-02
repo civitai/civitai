@@ -834,6 +834,9 @@ describe('app-block v1 schema ⇄ storage parser drift guard', () => {
     )[0];
     const declared = (collection.properties as Record<string, SchemaObject>).hook;
     expect(declared.$ref).toBe('#/$defs/storageCollectionHook');
+    expect(String(declared.description)).toMatch(
+      /^Optional, in a limited rollout: a new or changed hook is refused at submit, on the git-push path and at approve unless the platform has enabled hooks for the account that submitted the version; a hook kept exactly as approved is accepted\. /
+    );
     const def = schema.$defs.storageCollectionHook;
     expect(def.type).toBe('object');
     expect(def.additionalProperties).toBe(false);
@@ -863,7 +866,12 @@ describe('app-block v1 schema ⇄ storage parser drift guard', () => {
     )[0];
     const declared = (collection.properties as Record<string, SchemaObject>).readHook;
     expect(declared.$ref).toBe('#/$defs/storageCollectionReadHook');
-    expect(String(declared.description)).toMatch(/^RESERVED — /);
+    // In a limited rollout (the `readHooks` switch on, a new or changed one gated per account by
+    // the hooks cohort, storage-hooks.ts), never RESERVED.
+    expect(String(declared.description)).toMatch(
+      /^Optional, in a limited rollout: a new or changed read hook is refused at submit, on the git-push path and at approve unless the platform has enabled read hooks for the account that submitted the version; a read hook kept exactly as approved is accepted\. /
+    );
+    expect(String(declared.description)).not.toMatch(/RESERVED|do not declare it yet/);
     const def = schema.$defs.storageCollectionReadHook;
     expect([def.type, def.additionalProperties, def.required]).toEqual([
       'object',
@@ -908,7 +916,12 @@ describe('app-block v1 schema ⇄ storage parser drift guard', () => {
       'string',
       APP_STORAGE_COLLECTION_NAME_RE.source,
     ]);
-    expect(String(declared.description)).toMatch(/^RESERVED — /);
+    // In a limited rollout (the `extensions` switch on, a new one gated per account by the
+    // extensions cohort, storage-extends.ts), never RESERVED.
+    expect(String(declared.description)).toMatch(
+      /^Optional, in a limited rollout: a new `extends` is refused at submit, on the git-push path and at approve unless the platform has enabled extensions for the account that submitted the version\. /
+    );
+    expect(String(declared.description)).not.toMatch(/RESERVED|do not declare it yet/);
   });
 
   it('the evaluator resolves a local $ref and refuses one it cannot resolve', () => {
