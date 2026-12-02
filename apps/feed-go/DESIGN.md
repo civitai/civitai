@@ -3222,7 +3222,9 @@ With the switch on, `batchOfOneInput` takes a batch only when the app reads it e
 unbatched call with that input and its answer is written here as the app writes it: a GET with no body
 and a Content-Type tRPC's JSON handler takes, a query of exactly one `batch=1` and one `input` (no
 `token` or other pair, which the credential and policy steps read) that Go's parser reads as
-URLSearchParams does, no `trpc-accept` header and no `application/jsonl` in Accept (a jsonl stream),
+URLSearchParams does, no `trpc-accept` header and no `application/jsonl` in Accept (a jsonl stream;
+an Accept holding any byte past ASCII is handed back too: Node reads header bytes as latin1 and JS's
+trim() drops U+00A0, which Go's TrimSpace keeps),
 an `input` object holding exactly the key `"0"`, and no devalue-capable caller while
 `TRPC_WRITE_DEVALUE` is on (the app's batch write format for it is not measured). That call is
 computed as the unbatched request (`unbatched`: its input the only query pair), with no feed retry
@@ -3239,8 +3241,12 @@ computed as the unbatched request (`unbatched`: its input the only query pair), 
   as an unbatched envelope, which a batch caller does not read. A batch outside the shape above is the
   `input-envelope` hand-back, as before.
 
-Counted as the unbatched requests are (`feed_go_requests_total{feed_endpoint="infinite",mode="serve"}`).
-Tests: `infinite_batch_test.go`. Rollback: the switch off.
+Counted as the unbatched requests are (`feed_go_requests_total{feed_endpoint="infinite",mode="serve"}`),
+so after a flip the batch share shows only as the `input-envelope` count falling. Never eval-captured
+(§19): a corpus request holds one unbatched input, which replays as neither the batch nor what
+production answered it. Like every answer this service writes, it carries none of the web client's
+response headers (`x-update-required`, the site-alerts version); the web client never batches this
+procedure. Tests: `infinite_batch_test.go`. Rollback: the switch off.
 
 ## 15. `model.getAll` (tRPC, shadow; served only behind `FEED_GO_SERVE_MODEL_GETALL`, default off)
 
