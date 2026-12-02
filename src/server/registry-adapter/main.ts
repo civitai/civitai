@@ -115,6 +115,7 @@ import { createDocFeed } from '~/server/registry-adapter/doc-feed';
 import { createGrpcServer, listenGrpc } from '~/server/registry-adapter/grpc';
 import { liveLevelDocSource, liveSharedDocSource } from '~/server/registry-adapter/doc-source.live';
 import { composeAdapter, docStreamResolvers } from '~/server/registry-adapter/doc-streams';
+import { createReadHookedMetrics } from '~/server/registry-adapter/read-hooked';
 import {
   createLevelFeed,
   createLevelStreamFill,
@@ -148,10 +149,8 @@ import {
   APP_DATA_URN,
   APP_SEARCH_URN,
   BLOCK_TOKEN_EXCHANGE_URN,
-  blockTokenExchangeEndpoint,
   buildEntitiesPerRead,
-  parseAppDataUrl,
-  parseAppSearchUrl,
+  entityOptionsFromEnv,
   servedSchemas,
 } from '~/server/registry-adapter/entities';
 import {
@@ -194,15 +193,14 @@ function main() {
   const port = positiveNumber('REGISTRY_ADAPTER_PORT', 7130);
   const grpcPort = positiveNumber('REGISTRY_ADAPTER_GRPC_PORT', 7131);
   const pollMs = positiveNumber('REGISTRY_ADAPTER_POLL_SECONDS', 60) * 1000;
-  const baseUrl = (process.env.NEXT_PUBLIC_BASE_URL || 'https://civitai.com').replace(/\/$/, '');
   const onError = (err: unknown) => console.error('registry-adapter:', err);
-  const appSearchUrl = parseAppSearchUrl(process.env.REGISTRY_ADAPTER_APP_SEARCH_URL);
+  const entityOptions = entityOptionsFromEnv(process.env);
+  const { appSearchUrl, appDataUrl, blockTokenExchangeUrl } = entityOptions;
   console.log(
     appSearchUrl
       ? `registry-adapter: service ${APP_SEARCH_URN} at ${appSearchUrl}`
       : 'registry-adapter: app search not published (REGISTRY_ADAPTER_APP_SEARCH_URL unset)'
   );
-  const appDataUrl = parseAppDataUrl(process.env.REGISTRY_ADAPTER_APP_DATA_URL);
   console.log(
     appDataUrl
       ? `registry-adapter: service ${APP_DATA_URN} at ${appDataUrl}`
@@ -210,9 +208,8 @@ function main() {
   );
   const resourceUrl = process.env.REGISTRY_ADAPTER_RESOURCE_URL;
   const issuer = process.env.AUTH_JWT_ISSUER;
-  // The hub's block token exchange is advertised at the hub's token endpoint, from the issuer the
-  // verifier already reads; never a reason not to start.
-  const blockTokenExchangeUrl = blockTokenExchangeEndpoint(issuer);
+  // An unusable issuer skips the entity instead of refusing to start (unlike the *_URL vars); unset
+  // publishes nothing even though the verifier defaults the issuer.
   console.log(
     blockTokenExchangeUrl
       ? `registry-adapter: service ${BLOCK_TOKEN_EXCHANGE_URN} at ${blockTokenExchangeUrl}`
@@ -291,6 +288,9 @@ function main() {
     counter: createNeverServedMetrics(metricsRegistry).neverServed,
     log: (line) => console.log('registry-adapter:', line),
   });
+  // Streams ended `read_hooked` (`read-hooked.ts`), per feed: on the same /metrics, served once any
+  // feed that can end one is on.
+  const { onReadHooked } = createReadHookedMetrics(metricsRegistry);
   let metricsServed = !!policyRegistry;
   const serveMetrics = (what: string) => {
     if (metricsServed) return;
@@ -335,10 +335,7 @@ function main() {
     namespace: REGISTRY_NAMESPACE,
     serves: served,
     read: buildEntitiesPerRead(readApps, {
-      baseUrl,
-      appSearchUrl,
-      appDataUrl,
-      blockTokenExchangeUrl,
+      ...entityOptions,
       listings,
       onSkip: (reason) => console.warn('registry-adapter:', reason),
     }),
@@ -389,6 +386,7 @@ function main() {
           sleep: abortableSleep,
           onError,
           timing: privateTiming,
+          onReadHooked,
         })
       : undefined;
   // The bound is read only while the allowlist names a client: a bad value cannot stop the
@@ -419,6 +417,7 @@ function main() {
       maxRecords: levelConfig.maxRecords,
       fill,
       onError,
+      onReadHooked,
     });
   }
   const viewerOn = viewerStreamsOn(process.env.REGISTRY_ADAPTER_VIEWER_STREAMS);
@@ -449,6 +448,7 @@ function main() {
           pollMs,
           sleep: abortableSleep,
           onError,
+          onReadHooked,
         })
       : undefined;
   const adapter = composeAdapter(entities, docs, privateDocs, levelDocs, viewerDocs);

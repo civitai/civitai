@@ -43,10 +43,12 @@ export type TreeFarmStarter = { id: number; name: string; type: string; data: un
 
 export type TreeFarmMilestone = {
   id: string;
-  at: number;
+  /** Null on the next rung until its target is picked. */
+  at: number | null;
   reached: boolean;
   cosmetic: { id: number; name: string; type: string; data: unknown } | null;
   claimUrl: string | null;
+  claimsCloseAt: Date;
 };
 
 export type TreeFarmGoal = {

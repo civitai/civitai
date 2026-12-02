@@ -50,6 +50,7 @@ import {
   verifiedProcedure,
 } from '~/server/trpc';
 import { eventViewerOf } from '~/server/events/event-viewer';
+import { mysteryBoxesShownTo } from '~/server/utils/mystery-box-viewer';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { throwAuthorizationError } from '~/server/utils/errorHandling';
 import { CosmeticType } from '~/shared/utils/prisma/enums';
@@ -147,7 +148,7 @@ export const cosmeticShopRouter = router({
     .meta({ requiredScope: TokenScope.CollectionsWrite, blockApiKeys: true })
     .input(purchaseCosmeticShopItemInput)
     .use(itemHolderInFlightLimit)
-    .mutation(({ input, ctx }) => {
+    .mutation(async ({ input, ctx }) => {
       // Calculate domain-allowed account types at router level
       const [buzzType] = getAllowedAccountTypes(ctx.features);
 
@@ -156,6 +157,7 @@ export const cosmeticShopRouter = router({
         stickersEnabled: ctx.features.stickers,
         packsEnabled: ctx.features.cosmeticPacks,
         mysteryBoxEnabled: ctx.features.mysteryBox,
+        mysteryBoxesHidden: ctx.features.mysteryBox && !(await mysteryBoxesShownTo(ctx)),
         creatorMysteryPacksEnabled: creatorMysteryPacksEnabled(ctx.features),
         countryCode: ctx.req ? getRegion(ctx.req).countryCode : null,
         userId: ctx.user.id,

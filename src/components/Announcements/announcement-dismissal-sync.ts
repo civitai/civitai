@@ -3,7 +3,7 @@ import {
   planDismissalRequests,
 } from '~/components/Announcements/announcement-dismissal-plan';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
-import { MAX_ANNOUNCEMENT_DISMISSALS_PER_REQUEST } from '~/server/schema/announcement.schema';
+import { MAX_ANNOUNCEMENT_DISMISSALS_PER_REQUEST } from '~/shared/constants/announcement.constants';
 import { trpc, trpcVanilla } from '~/utils/trpc';
 
 /**

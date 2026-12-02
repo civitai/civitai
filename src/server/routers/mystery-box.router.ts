@@ -25,14 +25,24 @@ import {
 import { noEdgeCache } from '~/server/middleware.trpc';
 import { protectedProcedure, publicProcedure, router } from '~/server/trpc';
 import { getRegion } from '~/server/utils/region-blocking';
-import { mysteryBoxViewer, publicMysteryBoxViewer } from '~/server/utils/mystery-box-viewer';
+import {
+  mysteryBoxesShownTo,
+  mysteryBoxViewer,
+  publicMysteryBoxViewer,
+} from '~/server/utils/mystery-box-viewer';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 export const mysteryBoxRouter = router({
   getForEvent: protectedProcedure
     .meta({ requiredScope: TokenScope.CollectionsRead })
     .input(getEventMysteryBoxesInput)
-    .query(({ input, ctx }) => getMysteryBoxesForEvent({ ...input, ...mysteryBoxViewer(ctx) })),
+    .query(async ({ input, ctx }) =>
+      getMysteryBoxesForEvent({
+        ...input,
+        ...mysteryBoxViewer(ctx),
+        listingsShown: await mysteryBoxesShownTo(ctx),
+      })
+    ),
   // Per viewer (flag, country, event access): a signed-out answer is otherwise edge-cached by URL.
   getOddsPage: publicProcedure
     .meta({ requiredScope: TokenScope.CollectionsRead })
@@ -50,29 +60,34 @@ export const mysteryBoxRouter = router({
     .meta({ requiredScope: TokenScope.CollectionsRead })
     .use(noEdgeCache())
     .input(getEventMysteryBoxesInput)
-    .query(({ input, ctx }) =>
-      getMysteryBoxCatalogForEvent({ ...input, ...publicMysteryBoxViewer(ctx) })
+    .query(async ({ input, ctx }) =>
+      getMysteryBoxCatalogForEvent({
+        ...input,
+        ...publicMysteryBoxViewer(ctx),
+        mysteryBoxEnabled: await mysteryBoxesShownTo(ctx),
+      })
     ),
   // Per viewer: flags and country.
   getForCreator: publicProcedure
     .meta({ requiredScope: TokenScope.CollectionsRead })
     .use(noEdgeCache())
     .input(getCreatorMysteryPacksInput)
-    .query(({ input, ctx }) =>
+    .query(async ({ input, ctx }) =>
       getCreatorMysteryPacks({
         sellerId: input.sellerId,
-        enabled: creatorMysteryPacksEnabled(ctx.features),
+        enabled: creatorMysteryPacksEnabled(ctx.features) && (await mysteryBoxesShownTo(ctx)),
         countryCode: ctx.req ? getRegion(ctx.req).countryCode : null,
       })
     ),
   getForSeller: protectedProcedure
     .meta({ requiredScope: TokenScope.CollectionsRead })
     .input(getSellerMysteryBoxesInput)
-    .query(({ input, ctx }) =>
+    .query(async ({ input, ctx }) =>
       getMysteryPackViewsForSeller({
         sellerId: input.sellerId,
         userId: ctx.user.id,
         enabled: creatorMysteryPacksEnabled(ctx.features),
+        listingsShown: await mysteryBoxesShownTo(ctx),
         countryCode: ctx.req ? getRegion(ctx.req).countryCode : null,
       })
     ),

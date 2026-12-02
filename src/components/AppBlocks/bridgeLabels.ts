@@ -5,10 +5,11 @@
  * `bridgeTelemetry` imports `hostHandlerParity`'s `INVENTORY` (several KB
  * minified) to bound the `type` label. `src/server/schema/track.schema.ts` needs
  * the label ENUMS so the beacon's zod schema and the emitter cannot drift — and
- * `track.schema` is imported by `TrackView` on pages that mount no block at all,
- * so importing the INVENTORY-bearing module there would put that payload into
- * bundles that can never use it. Splitting keeps the single-sourcing without that
- * cost — specifically in the `track.schema`/`TrackView` graph. It is NOT a claim
+ * `track.schema` is imported at runtime by client code on pages that mount no
+ * block at all (e.g. `GenericImageCard`), so importing the INVENTORY-bearing
+ * module there would put that payload into bundles that can never use it.
+ * Splitting keeps the single-sourcing without that cost — specifically in the
+ * `track.schema` graph. It is NOT a claim
  * that the INVENTORY stays out of the browser generally: a page that mounts a
  * block pulls it in through `usePostMessage` -> `bridgeMessageBeacon` ->
  * `bridgeTelemetry`, which is the price of clamping the `type` label client-side
@@ -149,8 +150,8 @@ export type BridgeHost = (typeof BRIDGE_HOSTS)[number];
  * failure mode of a mismatch is silent: the server rejects the WHOLE batch, so a
  * client slicing higher than the server accepts loses every good row with the bad
  * one and nothing surfaces. Same reasoning and the same shape as
- * `TRACK_BATCH_MAX`, which `trackEventBuffer.ts` imports from the schema for
- * exactly this.
+ * `TRACK_BATCH_MAX`, which `trackEventBuffer.ts` and the track schema both import
+ * for exactly this.
  */
 export const BRIDGE_MESSAGE_BATCH_MAX = 200;
 

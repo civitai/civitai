@@ -1482,6 +1482,19 @@ export const serverSchema = z
         message: 'STORAGE_HOOK_RUNNER_SECRET must be at least 32 characters',
       })
       .optional(),
+    // App Storage READ hooks: the same runner image started in read mode (`POST <url>/v1/read`), a
+    // pool of its own so a read page never queues ahead of a permission check, with a secret of
+    // its own (at least 32 characters, the same value that runner is given). Unset or blank, every
+    // read of a collection with a `readHook` is refused as `hook_unavailable` (fail closed); a
+    // collection without one is unaffected. Blank is accepted so a bare ConfigMap key cannot stop
+    // the app booting.
+    STORAGE_HOOK_READ_RUNNER_URL: z.union([z.url(), z.literal('')]).optional(),
+    STORAGE_HOOK_READ_RUNNER_SECRET: z
+      .string()
+      .refine((value) => value.trim() === '' || value.trim().length >= 32, {
+        message: 'STORAGE_HOOK_READ_RUNNER_SECRET must be at least 32 characters',
+      })
+      .optional(),
     // Remix user apps: the same runner image started in remix mode, a pool of its own so author
     // code never shares the permission-check workers, with a secret of its own. Base URL (the
     // client posts to `<url>/v1/remix/replay`) and HMAC secret, as above. Unset or blank, every

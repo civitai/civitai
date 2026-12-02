@@ -1,3 +1,4 @@
+import { Announcements } from '~/components/Announcements/Announcements';
 import { FeedLayout } from '~/components/AppLayout/FeedLayout';
 import { Page } from '~/components/AppLayout/Page';
 import { MusicFeedPage } from '~/components/Music/MusicFeedPage';
@@ -10,4 +11,7 @@ export const getServerSideProps = createServerSideProps({
   },
 });
 
-export default Page(MusicFeedPage, { InnerLayout: FeedLayout, announcements: true });
+export default Page(MusicFeedPage, {
+  InnerLayout: FeedLayout,
+  announcements: <Announcements className="mb-3" />,
+});
