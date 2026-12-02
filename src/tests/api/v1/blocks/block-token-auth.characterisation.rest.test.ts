@@ -7463,7 +7463,7 @@ describe('withBlockScope REST routes — characterisation table', () => {
  * `node:http` request and response classes, against a loopback Go service.
  *
  * Body parity: the deleted handler built the block body and the anonymous body with the same
- * `buildPublicModelResponse(id, browsingLevel)`, the level read from the region alone (its block
+ * builder call (the same id and level), the level read from the region alone (its block
  * branch only skipped the origin cache), so the block body was the public one. That handler is gone
  * from this tree, so the equivalence cannot be re-run here; what is pinned instead is that the Go
  * service is asked exactly the request an anonymous caller sends, so it can only answer the public

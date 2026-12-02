@@ -40,7 +40,7 @@ export const schema = z.object({ id: z.coerce.number().int().gt(0).lte(214748364
  * its claims: approval, scope and rate limits are Node's, as before) is forwarded as the anonymous
  * public request (operator decision 2026-12-01, "Node checks, Go serves"): no Authorization header,
  * no `token` query pair, no Origin. Its body was always the public one: the deleted handler built
- * both with the same `buildPublicModelResponse(id, browsingLevel)`, the level read from the region
+ * both with the same builder call (same id, same level), the level read from the region
  * alone; the block branch only skipped the origin cache. So the Go service never sees the block's
  * credential and never needs it. The headers the block path set win over the Go answer's
  * (BLOCK_KEPT_HEADERS; `withBlockScope` also drops any later write of the CORS, Vary and
