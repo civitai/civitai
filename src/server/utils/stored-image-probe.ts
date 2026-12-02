@@ -1,6 +1,7 @@
 import { GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 
 import { logToAxiom } from '~/server/logging/client';
+import { isAnimatedRaster } from '~/server/utils/image-animation';
 import { getImageUploadBackend } from '~/utils/s3-utils';
 
 /**
@@ -37,11 +38,18 @@ export type StoredImageProbeReason =
 
 export class StoredImageProbeError extends Error {
   readonly reason: StoredImageProbeReason;
+  /** The object's true byte size, when the store reported it (set for `too-large`). */
+  readonly sizeBytes?: number;
 
-  constructor(reason: StoredImageProbeReason, message: string, options?: { cause?: unknown }) {
+  constructor(
+    reason: StoredImageProbeReason,
+    message: string,
+    options?: { cause?: unknown; sizeBytes?: number }
+  ) {
     super(message, options);
     this.name = 'StoredImageProbeError';
     this.reason = reason;
+    this.sizeBytes = options?.sizeBytes;
   }
 }
 
@@ -54,6 +62,11 @@ export type StoredImageProbe = {
   format: string;
   /** The object's true byte length in the store. */
   sizeBytes: number;
+  /**
+   * More than one frame: an animated WebP / GIF (sharp's `pages`) or an APNG (its
+   * `acTL` chunk, which sharp does not report). See `isAnimatedRaster`.
+   */
+  animated: boolean;
   /**
    * The store's entity tag for the object these values were read from, or `null`
    * when the backend did not return one. An OPAQUE token — never parsed, only
@@ -264,7 +277,8 @@ export async function probeStoredImageWithBytes(
   if (sizeBytes > maxBytes) {
     throw new StoredImageProbeError(
       'too-large',
-      `stored image is ${sizeBytes} bytes (max ${maxBytes})`
+      `stored image is ${sizeBytes} bytes (max ${maxBytes})`,
+      { sizeBytes }
     );
   }
   if (bytes.byteLength === 0)
@@ -275,8 +289,9 @@ export async function probeStoredImageWithBytes(
   let height: number | undefined;
   let format: string | undefined;
   let orientation: number | undefined;
+  let pages: number | undefined;
   try {
-    ({ width, height, format, orientation } = await sharp(bytes).metadata());
+    ({ width, height, format, orientation, pages } = await sharp(bytes).metadata());
   } catch (err) {
     throw new StoredImageProbeError('unreadable', 'stored image could not be decoded', {
       cause: err,
@@ -297,6 +312,7 @@ export async function probeStoredImageWithBytes(
       height: quarterTurned ? width : height,
       format,
       sizeBytes,
+      animated: isAnimatedRaster({ format, pages }, bytes),
       etag,
     },
     bytes,

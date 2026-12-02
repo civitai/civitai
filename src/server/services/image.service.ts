@@ -359,6 +359,10 @@ import {
   type BlockProvenanceMetadataKey,
 } from '~/shared/utils/block-provenance-metadata';
 import {
+  withStoredObjectReading,
+  type StoredObjectReading,
+} from '~/server/services/blocks/stored-object-integrity';
+import {
   FEEDBACK_CAPTURE_METADATA_KEY,
   FEEDBACK_CAPTURE_OWNER_ID,
   isFeedbackCaptureOwner,
@@ -5852,6 +5856,7 @@ export async function createImage({
   verifiedSourceImageIds,
   blockProvenance,
   feedbackCapture,
+  storedObjectReading,
   assertPostOwnedBy = createPostOwnerCheck(),
   clientUrl,
   allowAudio,
@@ -5880,6 +5885,12 @@ export async function createImage({
    * gets `FEEDBACK_CAPTURE_METADATA_KEY`: any copy in `metadata` is dropped.
    */
   feedbackCapture?: FeedbackCaptureMetadata | null;
+  /**
+   * What a measuring persist path read off the stored object (its entity tag, and whether it is
+   * animated). The only way a row gets `storedEtag` / `storedAnimated`: any copy in `metadata` is
+   * dropped, because the listing attach gate trusts them.
+   */
+  storedObjectReading?: StoredObjectReading | null;
   /**
    * The request's post-owner check, from {@link createPostOwnerCheck}. A caller adding several
    * images to one post passes one so the post is looked up once; without it, each call checks.
@@ -6076,7 +6087,10 @@ export async function createImage({
     image.meta as Record<string, unknown> | null | undefined,
     verifiedSourceImageIds
   );
-  const metadata = stripBlockProvenanceMetadata(image.metadata);
+  const metadata = withStoredObjectReading(
+    stripBlockProvenanceMetadata(image.metadata),
+    storedObjectReading
+  );
   // A banned owner's new image is stored blocked, like the media the ban already blocked. It is still
   // scanned, so the row is rated if the block is ever lifted; the scan result keeps the block.
   const owner = await dbWrite.user.findUnique({

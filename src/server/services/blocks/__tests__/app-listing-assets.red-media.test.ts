@@ -146,7 +146,7 @@ function wire(rows: Record<string, ReturnType<typeof listing>>) {
       width: square ? 512 : 1600,
       height: square ? 512 : 900,
       mimeType: 'image/png',
-      metadata: {},
+      metadata: { storedAnimated: false },
       ingestion: INGESTION[id] ?? 'Scanned',
       nsfwLevel: LEVELS[id],
     };
