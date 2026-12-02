@@ -383,10 +383,22 @@ export const useSemanticModelFeed = (
     isLoading: rest.isLoading || loadingPreferences,
     serverRefusal: pageRefusal(data?.pages[0], rest.isPlaceholderData),
     correctedQuery: data?.pages[0]?.correctedQuery,
+    hashMatch: hashMatchOf(data?.pages[0], rest.isPlaceholderData),
     // Identifies the search, so the feed can scroll to the top when it changes.
     searchKey: query ? JSON.stringify(input) : undefined,
   };
 };
+
+/** The first page's file-hash hit, with the model's name for its URL; never a previous search's. */
+function hashMatchOf(
+  page:
+    | { hashMatch?: { modelId: number; modelVersionId: number }; items: { name: string }[] }
+    | undefined,
+  isPlaceholderData: boolean
+) {
+  if (!page?.hashMatch || isPlaceholderData) return undefined;
+  return { ...page.hashMatch, modelName: page.items[0]?.name };
+}
 
 /** A models feed's pages, with the viewer's hidden models, users and tags applied as the feed does. */
 function useModelFeedItems<TItem extends BaseDataTypeMap['models'][number]>(
