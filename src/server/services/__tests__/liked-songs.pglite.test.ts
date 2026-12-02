@@ -214,7 +214,7 @@ describe('user.getBookmarkedSongs', () => {
 });
 
 describe('user.getBookmarkCollections', () => {
-  const types = (rows: { type: string }[]) => rows.map((r) => r.type).sort();
+  const types = (rows: { type: string | null }[]) => rows.map((r) => r.type).sort();
 
   it('creates Liked Songs for a music user, beside Liked Models and Bookmarked Articles', async () => {
     expect(types(await caller(LISTENER).getBookmarkCollections())).toEqual([
