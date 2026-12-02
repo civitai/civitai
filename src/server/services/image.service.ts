@@ -1557,7 +1557,8 @@ export async function handleUnblockImages({
             tagId,
             disabled: true,
             needsReview: false,
-          }))
+          })),
+        { withheld: { csamReview, then: 'skip' } }
       ),
       rerateLiftedImages(restoredIds),
       dropBlockedImageDeleteQueue(restoredIds),
