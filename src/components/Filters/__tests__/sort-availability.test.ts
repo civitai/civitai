@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { isSortAvailable, resolveFeedSort } from '~/components/Filters/sort-availability';
+import {
+  isSortAvailable,
+  resolveFeedSort,
+  withheldSortReason,
+} from '~/components/Filters/sort-availability';
 import { ImageSort, ImageSortHidden, ModelSort } from '~/server/common/enums';
 
 // The three availabilities the rule distinguishes. `.green` is the domain that
@@ -68,5 +72,22 @@ describe('resolveFeedSort', () => {
         expect(isSortAvailable({ type: 'images', value: resolved }, availability)).toBe(true);
       }
     }
+  });
+});
+
+describe('withheldSortReason', () => {
+  it.each([
+    [sfwByChoice, ImageSort.Newest, 'Newest needs mature content turned on.'],
+    [green, ImageSort.Oldest, "Oldest isn't available here."],
+    [green, ImageSort.Newest, "Newest isn't available here."],
+    [moderator, ImageSort.Newest, null],
+    [sfwByChoice, ImageSort.Oldest, null],
+    [green, ImageSort.MostReactions, null],
+  ])('%o on %s', (availability, value, reason) => {
+    expect(withheldSortReason({ type: 'images', value }, availability)).toBe(reason);
+  });
+
+  it('says nothing on a feed that keeps its sort', () => {
+    expect(withheldSortReason({ type: 'models', value: ModelSort.Newest }, green)).toBeNull();
   });
 });
