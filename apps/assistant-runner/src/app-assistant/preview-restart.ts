@@ -25,6 +25,14 @@ export const RESTART_WINDOW_MS = 10 * 60_000;
 export const RESTART_WAIT_MS = 60_000;
 const RESTART_POLL_MS = 3_000;
 /**
+ * How long after a restart's request arrived the dev server's warm-up must have ended, its answer
+ * included (`RunnerPreview.warmUp`'s `by`). The page waits for the restart's one JSON answer, with
+ * nothing sent meanwhile, through an edge proxy that gives up on an answer after about 100 s; this
+ * leaves the steps after the warm-up (the status, the manifest, the preview's start) about 40 s.
+ * A restart whose earlier steps (a wait for a starting app, an install) used it up warms nothing.
+ */
+export const RESTART_WARM_UP_BY_MS = 60_000;
+/**
  * How much of the request's preview grant a tunnel start needs left, as every call from there on
  * is made with it: the start, a fresh sandbox token for the connect, the sandbox's connect, and
  * the stop when it did not connect. A grant that ran out in between leaves civitai a tunnel
@@ -200,6 +208,7 @@ export class PreviewRestarter implements PreviewRestarts {
 
   async #restart(app: string, grant: string, expiresAt?: Date): Promise<RestartOutcome> {
     const { sandboxUrl, log } = this.#options;
+    const arrived = this.#options.now?.() ?? Date.now();
     const { tokens, tunnels } = this.#options.forGrant(grant);
     const stop = new AbortController();
     const sandboxToken = (fresh = false) => tokens('sandbox', { fresh });
@@ -250,9 +259,9 @@ export class PreviewRestarter implements PreviewRestarts {
         await preview.startDevServer();
         // A dev server just started in a resumed sandbox answers its first page and pre-bundled
         // modules slowly; they are loaded once from inside the sandbox before the frame asks
-        // (bounded, and only with time the grant leaves before its tunnel start; its own failure is
-        // logged, never answered).
-        await preview.warmUp();
+        // (bounded: only with time the grant leaves before its tunnel start, and ended within
+        // `RESTART_WARM_UP_BY_MS` of the request; its own failure is logged, never answered).
+        await preview.warmUp(undefined, { by: arrived + RESTART_WARM_UP_BY_MS });
         try {
           shown = await preview.reopen();
         } catch (reopenError) {

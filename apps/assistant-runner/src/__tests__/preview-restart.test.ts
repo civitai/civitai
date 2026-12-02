@@ -628,6 +628,30 @@ describe('PreviewRestarter', () => {
         expect(tunnels.started).toHaveLength(1);
       });
 
+      it('ends within 60 s of the request, so its one answer stays inside the edge proxy’s ~100 s', async () => {
+        fake.add(APP);
+        resumed();
+        // The request arrived 30 s ago (a slow start, say): 60 - 30 - 12 s for the answer leaves 18 s.
+        const arrivedAgo = (ms: number) => () => Date.now() - ms;
+        expect(await restarter({ now: arrivedAgo(30_000) }).restart('u-1', APP, 'g')).toMatchObject(
+          { ok: true }
+        );
+        expect(warmUps).toHaveLength(1);
+        expect(warmUps[0]![1]).toBeGreaterThan(10_000);
+        expect(warmUps[0]![1]).toBeLessThanOrEqual(18_000);
+        expect(tunnels.started).toHaveLength(1);
+      });
+
+      it('warms nothing when the request has already used its warm-up time, and still opens', async () => {
+        fake.add(APP);
+        resumed();
+        expect(
+          await restarter({ now: () => Date.now() - 50_000 }).restart('u-1', APP, 'g')
+        ).toMatchObject({ ok: true });
+        expect(warmUps).toEqual([]);
+        expect(tunnels.started).toHaveLength(1);
+      });
+
       it('warms nothing when the grant leaves too little before its tunnel start, and still opens', async () => {
         fake.add(APP);
         resumed();

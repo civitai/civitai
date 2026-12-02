@@ -436,13 +436,15 @@ export class RunnerPreview {
    * started the dev server a resumed sandbox did not run: the same bounded warm-up
    * `openAfterDevServer` does (`#warmUp`), before `reopen` opens the frame. A resumed dev server
    * serves its first page and pre-bundled modules slowly, and the frame was seen to time out on it.
-   * Never throws but for an abort of the call itself.
+   * `by` (epoch ms): the latest its call may end, besides `tunnelStartBy`; the Restart passes one
+   * that keeps its whole request inside the time an edge proxy waits for its answer. Never throws
+   * but for an abort of the call itself.
    */
-  warmUp(signal?: AbortSignal): Promise<void> {
+  warmUp(signal?: AbortSignal, { by }: { by?: number } = {}): Promise<void> {
     return this.#serial(async () => {
       const app = this.#deps.sandbox.active;
       if (this.#closed || !app || app.state !== 'running') return;
-      await this.#warmUp(signal);
+      await this.#warmUp(signal, by);
     });
   }
 
@@ -450,23 +452,25 @@ export class RunnerPreview {
    * Loads the app's page and its module graph from inside the sandbox (`devServerWarmUp`), so the
    * dev server's first pre-bundle and compile are done before the preview frame loads. Bounded by
    * `DEV_SERVER_WARM_UP_MS` in the sandbox and by the call's own timeout past that. With a
-   * `tunnelStartBy` (a Restart's grant), its own call ends by then, its answer included, and none
-   * is made when too little is left. The steps of the start after it (the status, the manifest,
+   * `tunnelStartBy` (a Restart's grant) or a `by`, its own call ends by the earlier of them, its
+   * answer included, and none is made when too little is left. The steps of the start after it (the status, the manifest,
    * the key) are not reserved for: a sandbox slow on those as well can still reach `tunnelStartBy`
    * late and answer `unavailable`, which the next click's fresh grant fixes. Whatever it answers
    * (nothing listening, out of time, a tool error, no answer) is logged and the start goes on;
    * only an abort of the call itself propagates.
    */
-  async #warmUp(signal?: AbortSignal): Promise<void> {
-    const startBy = this.#deps.tunnelStartBy;
-    const budgetMs =
-      startBy === undefined
-        ? DEV_SERVER_WARM_UP_MS
-        : Math.min(DEV_SERVER_WARM_UP_MS, startBy - Date.now() - WARM_UP_ANSWER_SLACK_MS);
+  async #warmUp(signal?: AbortSignal, by?: number): Promise<void> {
+    const deadlines = [this.#deps.tunnelStartBy, by].filter((d): d is number => d !== undefined);
+    const budgetMs = deadlines.length
+      ? Math.min(
+          DEV_SERVER_WARM_UP_MS,
+          Math.min(...deadlines) - Date.now() - WARM_UP_ANSWER_SLACK_MS
+        )
+      : DEV_SERVER_WARM_UP_MS;
     if (budgetMs < WARM_UP_MIN_MS) {
       this.#deps.log.info(
         { runId: this.#deps.runId },
-        'no time left in the preview grant to warm the dev server; opening the preview'
+        'no time left to warm the dev server; opening the preview'
       );
       return;
     }
