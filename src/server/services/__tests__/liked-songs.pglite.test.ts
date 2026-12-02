@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { postModelTablesSql, serverCopyTablesSql } from '@civitai/db-queries/test/image-uses';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -240,6 +241,39 @@ describe('user.getBookmarkCollections', () => {
       'Article',
       'Model',
       'Music',
+    ]);
+  });
+
+  it('returns Liked Songs when another request created it first', async () => {
+    await caller(LISTENER).getBookmarkCollections();
+    const replica = dbMock.dbRead.collection.findMany.getMockImplementation()!;
+    dbMock.dbRead.collection.findMany.mockImplementationOnce((async (args: object) =>
+      ((await replica(args as never)) as { type: string }[]).filter(
+        (c) => c.type !== 'Music'
+      )) as never);
+    dbMock.dbWrite.collection.findFirst.mockResolvedValueOnce(null as never);
+    dbMock.dbWrite.collection.create.mockRejectedValueOnce(
+      new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
+        code: 'P2002',
+        clientVersion: 'test',
+      })
+    );
+
+    expect(types(await caller(LISTENER).getBookmarkCollections())).toEqual([
+      'Article',
+      'Model',
+      'Music',
+    ]);
+  });
+
+  it('still returns the other collections when creating Liked Songs fails', async () => {
+    await caller(LISTENER, { music: false }).getBookmarkCollections();
+    dbMock.dbWrite.collection.create.mockRejectedValueOnce(new Error('primary unavailable'));
+
+    expect(types(await caller(LISTENER).getBookmarkCollections())).toEqual(['Article', 'Model']);
+    expect(await collectionTypes(LISTENER)).toEqual([
+      { type: 'Model', name: 'Liked Models' },
+      { type: 'Article', name: 'Bookmarked Articles' },
     ]);
   });
 });

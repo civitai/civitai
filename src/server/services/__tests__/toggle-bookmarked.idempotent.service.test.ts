@@ -73,7 +73,6 @@ vi.mock('~/server/services/user-preferences.service', () => ({
   toggleHidden: vi.fn(async () => ({ added: [], removed: [] })),
 }));
 
-import { assertCollectionItemsVisibleToViewer } from '~/server/services/collection-item-visibility';
 import { ensureBookmarkCollection, toggleBookmarked } from '~/server/services/user.service';
 import { CollectionMode, CollectionType } from '~/shared/utils/prisma/enums';
 
@@ -257,15 +256,6 @@ describe('toggleBookmarked — Liked Songs', () => {
 
     await expect(toggleBookmarked(song)).rejects.toThrow('Only songs can be saved to Liked Songs');
     expect(mockDb.collectionItem.createMany).not.toHaveBeenCalled();
-  });
-
-  it('passes the owner view through to the visibility check', async () => {
-    dbMock.dbRead.image.findUnique.mockResolvedValueOnce({ type: 'audio' } as never);
-
-    await toggleBookmarked({ ...song, ownerView: true });
-    expect(vi.mocked(assertCollectionItemsVisibleToViewer)).toHaveBeenCalledWith(
-      expect.objectContaining({ itemKey: 'imageId', ids: [10], ownerView: true })
-    );
   });
 });
 

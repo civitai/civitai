@@ -163,7 +163,6 @@ const utils = {
       setData: (_input: undefined, update: (old: number[] | undefined) => number[] | undefined) =>
         savedSongs.set(update(savedSongs.ids)),
     },
-    getBookmarkCollections: { getData: () => undefined },
   },
   collection: { getUserCollectionItemsByItem: { invalidate: noop } },
   image: { getInfinite: { invalidate: noop } },

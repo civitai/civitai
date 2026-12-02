@@ -1,7 +1,6 @@
 import { IconHeart, IconHeartFilled } from '@tabler/icons-react';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useOptionalFeatureFlags } from '~/providers/FeatureFlagsProvider';
-import { CollectionType } from '~/shared/utils/prisma/enums';
 import { showErrorNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 
@@ -49,14 +48,9 @@ export function SaveSongToggle({
       });
     },
     onSettled: async () => {
-      const likedSongs = queryUtils.user.getBookmarkCollections
-        .getData()
-        ?.find((collection) => collection.type === CollectionType.Music);
       await Promise.all([
         queryUtils.collection.getUserCollectionItemsByItem.invalidate(),
-        queryUtils.image.getInfinite.invalidate(
-          likedSongs ? { collectionId: likedSongs.id } : undefined
-        ),
+        queryUtils.image.getInfinite.invalidate(),
       ]);
     },
   });

@@ -12,6 +12,7 @@ import { songTextBright, songTextDimmed } from '~/components/Music/song-styles';
 import { SongArt, songCreatorHref } from '~/components/MusicPlayer/MusicPlayerParts';
 import { songTrack } from '~/components/MusicPlayer/PostSong';
 import { NextLink } from '~/components/NextLink/NextLink';
+import { totalReactionCount } from '~/components/Reaction/image-reaction-metrics';
 import type { ImagesInfiniteModel } from '~/server/services/image.service';
 import { formatPlaybackTime } from '~/utils/audio-player';
 import { abbreviateNumber } from '~/utils/number-helpers';
@@ -119,12 +120,7 @@ export function SongCard({ data, height }: { data: ImagesInfiniteModel; height: 
           )}
           <SongStat
             icon={<IconThumbUp size={12} />}
-            count={
-              (data.stats?.likeCountAllTime ?? 0) +
-              (data.stats?.heartCountAllTime ?? 0) +
-              (data.stats?.laughCountAllTime ?? 0) +
-              (data.stats?.cryCountAllTime ?? 0)
-            }
+            count={totalReactionCount(data.stats)}
             label="reactions"
           />
           <SongStat
