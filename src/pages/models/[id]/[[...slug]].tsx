@@ -78,7 +78,10 @@ import { AddToCollectionMenuItem } from '~/components/MenuItems/AddToCollectionM
 import { AddToHubMenuItem } from '~/components/MenuItems/AddToHubMenuItem';
 import { ToggleSearchableMenuItem } from '~/components/MenuItems/ToggleSearchableMenuItem';
 import { Gated } from '~/components/Gated/Gated';
-import { buildModelMetaDescription } from '~/components/Model/model-meta-description';
+import {
+  buildModelMetaDescription,
+  buildModelPageTitle,
+} from '~/components/Model/model-meta-description';
 import { buildBreadcrumbSchema } from '~/components/Meta/site-schema';
 import { modelOgEndpoint } from '~/components/Meta/og-image-url';
 import { isModelWithheld } from '~/shared/utils/model-withhold';
@@ -961,9 +964,13 @@ export default function ModelDetailsV2({
     bypassRating: isOwner,
     suppressAds: !published,
     meta: {
-      title: `${model.name}${
-        selectedVersion ? ' - ' + selectedVersion.name : ''
-      } | ${selectedEcosystemName} ${getDisplayName(model.type)} | Civitai`,
+      title: buildModelPageTitle({
+        name: model.name,
+        versionName: selectedVersion?.name,
+        ecosystemName: selectedEcosystemName,
+        typeName: getDisplayName(model.type),
+        neutral: model.servedFace === 'neutral',
+      }),
       description: buildModelMetaDescription({
         name: model.name,
         ecosystemName: selectedEcosystemName,

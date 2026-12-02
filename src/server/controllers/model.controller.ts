@@ -208,7 +208,16 @@ import {
   relatedPostsBrowsingLevel,
   resolveRequestBrowsingLevels,
 } from '~/server/utils/browsing-level';
-import { hasCompleteSfwFace, resolveModelFace, showsSfwFace } from '~/shared/utils/model-sfw-face';
+import {
+  hasCompleteSfwFace,
+  modelFaceSite,
+  neutralModelName,
+  resolveModelFace,
+  servedModelFace,
+  showsSfwFace,
+  type ServedModelFace,
+} from '~/shared/utils/model-sfw-face';
+import { getDisplayName } from '~/utils/string-helpers';
 import { getPrimaryFile, selectLiveLinkedComponents } from '~/server/utils/model-helpers';
 import {
   GET_ALL_IMAGES_PER_MODEL,
@@ -304,8 +313,13 @@ export const getModelHandler = async ({
     const isOwner = ownerViewer?.id === model.user.id || !!ownerViewer?.isModerator;
     // The editor needs the stored .red pair; the page shows owners and mods the same face as everyone.
     const editorRead = isOwner && !!forEditor;
-    const withSfwFace =
-      !editorRead && model.sfwName != null && showsSfwFace(getRequestBrowsingLevel(ctx));
+    const servedFace: ServedModelFace = editorRead
+      ? 'own'
+      : servedModelFace(model, {
+          site: modelFaceSite(getRequestBoardDomainColor(ctx.req)),
+          showSfwFace: showsSfwFace(getRequestBrowsingLevel(ctx)),
+        });
+    const withSfwFace = servedFace === 'face';
 
     // Prevent non-owners from viewing scheduled/draft/unpublished models
     if (!isOwner && model.status !== ModelStatus.Published) {
@@ -511,7 +525,7 @@ export const getModelHandler = async ({
       return {
         ...version,
         // A .com face has no per-version description; the .red one is not shown in its place.
-        description: withSfwFace ? null : version.description,
+        description: servedFace === 'own' ? version.description : null,
         licensingFee,
         metrics: undefined,
         hiddenMetrics: versionHidden,
@@ -607,6 +621,11 @@ export const getModelHandler = async ({
 
     return {
       ...resolveModelFace(model, withSfwFace),
+      ...(servedFace === 'neutral' && {
+        name: neutralModelName(getDisplayName(model.type)),
+        description: null,
+      }),
+      servedFace,
       hasSfwFace: hasCompleteSfwFace(model),
       sfwName: isOwner ? model.sfwName : null,
       sfwDescription: isOwner ? model.sfwDescription : null,

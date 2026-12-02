@@ -185,6 +185,41 @@ export function hasCompleteSfwFace(model: {
   );
 }
 
+export type ModelFaceSite = 'com' | 'red';
+/** `face`: the .com pair. `own`: the stored .red pair. `neutral`: neither (`neutralModelName`). */
+export type ServedModelFace = 'face' | 'own' | 'neutral';
+
+/** Only a host resolved as red-capable is .red; an unknown host gets .com's answer. */
+export function modelFaceSite(color: string | undefined): ModelFaceSite {
+  return color === 'red' ? 'red' : 'com';
+}
+
+/**
+ * Which title and description a request's host serves for a model. A mature model never shows
+ * .com text on .red, and never its .red text on .com: there it shows its .com pair only while
+ * that pair lists it on .com, and otherwise a neutral name. Non-mature models are unaffected.
+ */
+export function servedModelFace(
+  model: {
+    nsfw: boolean;
+    nsfwLevel: number;
+    sfwName?: string | null;
+    sfwCoverImageId?: number | null;
+    meta?: unknown;
+  },
+  { site, showSfwFace }: { site: ModelFaceSite; showSfwFace: boolean }
+): ServedModelFace {
+  if (!model.nsfw) return showSfwFace && model.sfwName != null ? 'face' : 'own';
+  if (site === 'red') return 'own';
+  const removed = !!(model.meta as { comFaceRemoved?: unknown } | null)?.comFaceRemoved;
+  return showSfwFace && !removed && hasCompleteSfwFace(model) ? 'face' : 'neutral';
+}
+
+/** The title a mature model gets on .com when it has no .com pair to show there. */
+export function neutralModelName(typeName: string) {
+  return `${typeName} on Civitai`;
+}
+
 /**
  * The cover a viewer gets: the .com one for a .com viewer when the model has a complete face, or
  * when the model isn't mature (its .com showcase sets that cover, with no face needed), otherwise

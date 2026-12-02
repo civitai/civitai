@@ -130,4 +130,13 @@ describe('Meta og:image for a model card', () => {
     expect(card('2026-10-20T10:00:00Z')).not.toBe(card('2026-10-20T11:00:00Z'));
     expect(card('2026-10-20T10:00:00Z')).toMatch(/&v=\d+$/);
   });
+
+  it("moves a mature model's card, whose title depends on the host, and only that card", () => {
+    const card = (nsfw: boolean) =>
+      ogImages({
+        ogEndpoint: modelOgEndpoint({ id: 1, modelVersions: [v(10, ModelStatus.Published)], nsfw }),
+      }).og[0];
+    expect(card(true)).not.toBe(card(false));
+    expect(card(false)).toBe(cardFor([v(10, ModelStatus.Published)]));
+  });
 });

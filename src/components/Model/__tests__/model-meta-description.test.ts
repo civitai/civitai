@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { buildModelMetaDescription } from '~/components/Model/model-meta-description';
+import {
+  buildModelMetaDescription,
+  buildModelPageTitle,
+} from '~/components/Model/model-meta-description';
 
 const base = {
   name: 'Juggernaut XL',
@@ -49,5 +52,17 @@ describe('model meta description', () => {
     const kept = out.slice(0, -3);
     expect(full.startsWith(kept)).toBe(true);
     expect(full[kept.length]).toBe(' ');
+  });
+});
+
+describe('model page title', () => {
+  const title = { name: 'Name', versionName: 'Version', ecosystemName: 'SDXL', typeName: 'LoRA' };
+
+  it('names the selected version', () => {
+    expect(buildModelPageTitle(title)).toBe('Name - Version | SDXL LoRA | Civitai');
+  });
+
+  it('names no version for a neutral listing', () => {
+    expect(buildModelPageTitle({ ...title, neutral: true })).toBe('Name | SDXL LoRA | Civitai');
   });
 });

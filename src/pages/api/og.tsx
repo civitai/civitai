@@ -30,7 +30,9 @@ import {
 } from '~/server/services/report-listed-visibility';
 import { MediaType } from '~/shared/utils/prisma/enums';
 import { abbreviateNumber } from '~/utils/number-helpers';
-import { removeTags } from '~/utils/string-helpers';
+import { getDisplayName, removeTags } from '~/utils/string-helpers';
+import { getRequestBoardDomainColor } from '~/server/utils/server-domain';
+import { modelFaceSite, neutralModelName, servedModelFace } from '~/shared/utils/model-sfw-face';
 import { removeSpoilers } from '~/utils/html-sanitize-helpers';
 import { buildOgCoverEdgeUrl, fetchImageAsDataUri } from '~/server/utils/og-image-helpers';
 import { hasValidCreatorMembershipCached } from '~/server/services/creator-program.service';
@@ -228,7 +230,7 @@ function sumReactions(metric: {
 
 // --- Data fetchers ---
 
-async function fetchModelData(id: number): Promise<EntityData | null> {
+async function fetchModelData(id: number, req: NextApiRequest): Promise<EntityData | null> {
   // The primary while a just-written minor or sfwOnly hold may not have reached the replica.
   const db = await getDbWithoutLag('model', id);
   const model = await db.model.findFirst({
@@ -241,6 +243,8 @@ async function fetchModelData(id: number): Promise<EntityData | null> {
       coverImageId: true,
       sfwCoverImageId: true,
       nsfw: true,
+      nsfwLevel: true,
+      type: true,
       meta: true,
       mode: true,
       userId: true,
@@ -370,15 +374,26 @@ async function fetchModelData(id: number): Promise<EntityData | null> {
       ].filter(isDefined)
     : [];
 
-  // Link previews have no signed-in viewer, so they always get the .com face when one is set.
-  const { sfwName } = model;
+  // Link previews have no signed-in viewer: the host alone decides which pair the card shows.
+  const served = servedModelFace(model, {
+    site: modelFaceSite(getRequestBoardDomainColor(req)),
+    showSfwFace: true,
+  });
   const description =
-    sfwName != null
+    served === 'face'
       ? model.sfwDescription ?? ''
-      : publishedVersion.description || model.description || '';
+      : served === 'own'
+      ? publishedVersion.description || model.description || ''
+      : '';
+  const title =
+    served === 'face'
+      ? model.sfwName ?? model.name
+      : served === 'own'
+      ? model.name
+      : neutralModelName(getDisplayName(model.type));
 
   return {
-    title: sfwName ?? model.name,
+    title,
     description: cleanDescription(
       communityCover?.authorUsername
         ? `Cover image by @${communityCover.authorUsername}. ${description}`

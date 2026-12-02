@@ -21,9 +21,13 @@ export function modelOgEndpoint(model: {
   id: number;
   modelVersions: { id: number; status: ModelStatus }[];
   updatedAt?: Date | string | null;
+  nsfw?: boolean;
 }) {
   const version = model.modelVersions.find((v) => v.status === ModelStatus.Published);
   // Saving the .com face or a cover changes what the card draws, and bumps `updatedAt`.
   const edited = model.updatedAt ? `&u=${new Date(model.updatedAt).getTime()}` : '';
-  return `/api/og?type=model&id=${model.id}${version ? `&mv=${version.id}` : ''}${edited}`;
+  // A mature model's card picks its title by host (`servedModelFace`); `m` moved those cards, and
+  // only those, off the URLs cached before that rule.
+  const mature = model.nsfw ? '&m=1' : '';
+  return `/api/og?type=model&id=${model.id}${version ? `&mv=${version.id}` : ''}${edited}${mature}`;
 }
