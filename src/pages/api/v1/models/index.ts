@@ -24,7 +24,6 @@ import {
   captureFeedGoShadowRest,
   finishFeedGoShadow,
 } from '~/server/trpc/feed-go-shadow';
-import { publishTrainingDataRulesLive } from '~/server/services/feed-go-training-data-rules';
 import { MODEL_VIEW_SCOPE } from '~/server/auth/route-scopes';
 import { requestHoldsScope } from '~/server/auth/session-scope';
 import { getRequestCredential } from '~/server/auth/request-credential';
@@ -124,7 +123,6 @@ async function handler(
   // (`v1-models-session`). A text `query` (the search path) is sampled only with
   // FEED_GO_SHADOW_V1_MODELS_QUERY on (the sampler decides).
   const shadow = user ? undefined : beginFeedGoShadowV1Models(req, 'list');
-  publishTrainingDataRulesLive();
 
   const searchHits = async (offset: typeof cursor, take: number) => {
     try {

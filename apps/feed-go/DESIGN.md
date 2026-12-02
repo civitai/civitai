@@ -4010,6 +4010,8 @@ The public model API: `src/pages/api/v1/models/index.ts` (a `MixedAuthEndpoint`)
 | `FEED_GO_V1_MODELS_ANSWER_INPUT_ENUM`, `_ANSWER_SORT`, `_ANSWER_INPUT_BOOL`, `_ANSWER_IDS`, `_ANSWER_QUERY` (feed-go only, default off) | the list's 400 to a query `modelsEndpointSchema` rejects (`{ error: ZodError }`): an enum string or `allowCommercialUse` element, a sort outside ModelSort, a booleanString, an `ids` part Number() reads as NaN, a repeated `query`; `_ANSWER_QUERY` also the handler's 400 to a text query with `page` | written here (fixed answer, `internal/v1models/issues.go`) from the schema's own issue objects projected into `schemas.json` (`modelsEndpointIssues`), only when every other key reads cleanly and only for the kinds whose switch is on; off, each keeps its old reason. Not ported, with a narrower reason while the switch is on: a repeated `types`/`status` with a bad element (`v1-models-input-enum-array`), an `ids` part that is a number but not plain digits, or non-ASCII (`v1-models-ids-number`). A non-ASCII booleanString is the `v1-models-input-bool` fallback with every switch off (JS lowercases it differently from Go, so the app answers 400 where this port served) |
 | `FEED_GO_V1_MODELS_ANSWER_SORT_RECENTLY_ADDED` (feed-go only, default off) | getModelsRaw's 400 to `sort=Recently Added` without a collection (`handleEndpointError`: `{"message":…}`, `no-store, max-age=0`) | written here without a text query; with one (its search runs first) `v1-models-sort-recently-added-query` |
 | `FEED_GO_V1_MODELS_SERVE_QUERY_CURSOR` (feed-go only, default off) | a text query's cursor Number() reads as NaN or negative is search offset 0 | read as 0 here; any other non-digit cursor `v1-models-query-cursor` |
+| `FEED_GO_V1_MODELS_ID_ORIGIN_HOSTS` (feed-go only, default off; needs `FEED_GO_V1_MODELS_SERVE_ORIGIN`) | withBlockScope's `normalizeOrigin` (`new URL(raw)`, `${protocol}//${host}` lowercased, null when it throws) over the allow-list entries and the request's Origin | three more shapes decided as WHATWG decides them: a special scheme's host already in canonical dotted-decimal IPv4 form (four octets 0-255, no leading zeros; serialized unchanged), a `,` in a special scheme's host (not a forbidden domain code point, kept as written: two origins pasted into one allow-list entry put it there), and a port holding a non-digit before the path (`new URL()` throws: the entry is skipped, as Node skips a null). Every other numeric host (a leading zero, fewer than four parts, hex, an octet past 255) stays unknown. The allow-list warning counts unknown entries by check (`by_check`). Off, an allow-list holding one is `v1-models-origin-list`, an Origin `v1-models-origin-unparsed` |
+| `FEED_GO_V1_MODELS_ID_SERVE_OTHER_METHODS` (feed-go only, default off; inert without `FEED_GO_V1_MODELS_ID_SERVE_METHODS`) | PublicEndpoint has no method gate: a PUT, PATCH or DELETE runs the handler as a GET does (civitai.com 2026-12-01: each the GET's 200) | a bodyless one is computed as a GET; a request with a body stays `method` (Next's body parser reads it first) |
 | `FEED_GO_V1_MODELS_SERVE_TAG_UNICODE` (feed-go only, default off) | enforceBlockedBrowsingTagsForModels' `isBlockedTagName(tagname ?? tag, blocked.map((t) => t.name.toLowerCase()))`: JS's toLowerCase on both sides | made with `feed.JSLower` (`feed.BlockedTags.BlockedNameMatch`): the simple case mapping, U+0130's two-code-point lowercase; a name or tag holding a code point Go's Unicode tables do not assign, or a U+03A3 whose final form JS decides by its neighbours where it could matter, is still `v1-models-tag`. Off, a non-ASCII tag or a blocked list holding a non-ASCII name is `v1-models-tag` |
 | `FEED_GO_V1_MODELS_ANSWER_MALFORMED` (feed-go only, default off) | the list's 400 to a query `modelsEndpointSchema` refuses (`{ error: ZodError }`, right after the authedOnly 401): a key no query-string value passes (`browsingLevel`, `collectionId`, `collectionTagId`, the licensing booleans, `pending`, `disablePoi`, `disableMinor`, `isFeatured`, `poiOnly`, `minorOnly`, the `excluded*` lists), a repeated scalar key, `limit`/`page`/`rating` that Number() reads outside the schema, an enum value outside its enum (a repeated `types`/`status` included), a lone `fileFormats` or `collectionItemStatus` or a bad element of one, a NaN `ids`/`modelVersionIds` part, a booleanString word stringbool refuses | written here (fixed answer `v1-models-malformed`, `internal/v1models/malformed.go`) with the app's own body, byte for byte (operator decision 2026-12-01: Node's exact error body): every issue the query raises is the schema's own object projected into `schemas.json` (`modelsEndpointIssues`: `invalid`, `repeated`, `item`, `bounds`, `enumArray`), in shape order, so the request is answered only when every key it names is decided here, and only when it would otherwise be handed back (under the reason it had). An answer that already stands (the authedOnly 401, `issues.go`'s 400s) stands; a key named after an Object.prototype member, a non-ASCII number, Number()'s `Infinity` (its issue names the value) and a boolean with whitespace keep the fallback. Pinned against the app's own stack: `testdata/golden/v1-models-malformed/status.json` |
 | `FEED_GO_V1_MODELS_ANSWER_CURSOR` (feed-go only, default off) | getModelsRaw's parseCursor 400 (`handleEndpointError`: `{"message":…}`, `no-store, max-age=0`) to a database-path cursor: a token count other than the sort's, a Date cursor (a scalar for a multi-field sort), a token on parseInt's branch that is NaN or outside 0 .. INT4_MAX | written here (fixed answer `v1-models-cursor-refused`) with the app's message, byte for byte, the first throwing token quoted (printable ASCII only); a cursor whose earlier date token `dayjsUTC` does not read is `v1-models-cursor` as before. Same golden |
@@ -4081,7 +4083,7 @@ with a Training Data candidate is answered only when it equals this build's
 (`v1models.TrainingDataSQLHash`: the embedded copy's hash and `TrainingDataRulesVersion`), and falls
 back (`v1-models-training-data-drift`) when it differs or is absent, before anything is read. A body
 with no Training Data file needs no id. A public request carries no such id (§16.8): there the id is
-the one the Node builds now answering published (`v1models.TrainingDataRules`). `feed-go-training-data-listing.parity.test.ts` records, per
+the one the Node app published (`v1models.TrainingDataRules`, written by the jobs pool's build). `feed-go-training-data-listing.parity.test.ts` records, per
 version, the SHA-256 of exactly: `training-data-visibility.ts`, the body of `trainingDataListing`
 between its `feed-go-rules` markers (the owner/moderator return, the candidate filter, the read, its
 fail-closed return and the predicate), and the values of `sfwBrowsingLevelsFlag` and
@@ -4256,22 +4258,38 @@ deployment config. Every answer carries `X-Feed-Go-Served` (`go` or `node`), as 
    listing runs exactly as in the shadow (§16.2, the same compute), with one difference by design: the
    statement-hash header that vouches for this build's rules (`x-feed-go-training-data-sql`) is read
    only off a Node sample, never off a public request (there it would be the client's). On a public
-   request the vouch is what the Node app publishes instead: every Node process answering either
-   model route writes its rule set id (`trainingDataListingRulesId`) as a field of the cache-cluster
+   request the vouch is what the Node app publishes instead: the `training-data-rules-live-writer` job
+   (`src/server/jobs/training-data-rules-live-writer.ts`, every minute, on the pool that runs the app's
+   jobs) writes its build's rule set id (`trainingDataListingRulesId`) as a field of the cache-cluster
    hash `feed-go:training-data-rules-live` (`REDIS_KEYS.FEED_GO.TRAINING_DATA_RULES_LIVE`,
-   `src/server/services/feed-go-training-data-rules.ts`), at most once a minute per process (5 s
-   after a failed write), each field expiring 5 minutes after its last write (HPEXPIRE), so the live fields are the builds still
-   answering. A served body with a Training Data candidate is listed only while those fields are
+   `src/server/services/feed-go-training-data-rules.ts`), each field expiring 5 minutes after its last
+   write (HPEXPIRE). It is the key's only writer: the model route handlers write nothing, so the live
+   fields are the builds whose job has run in the last 5 minutes, not the builds answering the routes.
+   A served body with a Training Data candidate is listed only while those fields are
    exactly `v1models.TrainingDataSQLHash` (`v1models.TrainingDataRules`: one HGETALL, bounded at
    2 s, per served request whose body has a Training Data candidate, read once its versions are known
-   and nothing kept in memory; a body without one reads nothing); none (no Node build has said, or
-   the Node change is not deployed), another build's (a Node deploy that changed the rules, while it
-   rolls out and for 5 minutes after the last old process stops), or a failed or timed-out read
-   falls back (`v1-models-training-data-drift`). The one window left is the publisher's: Go can only
-   see a Node process once its field has landed. A process with new rules writes its id when it
-   first answers a model route and retries 5 s after a failed write, so until one new process has
-   published, an old build's still-live field (up to 5 minutes after its last write) lets Go list
-   by the old rules, which is what an old Node process still answering in the same rollout does. No deployment setting: the hash is read on the
+   and nothing kept in memory; a body without one reads nothing); none (the job has not written for
+   5 minutes, or is not deployed), two builds' (the jobs pool rolling out, and for 5 minutes after its
+   last old process stops), another build's (a release that changed the rules, while the jobs pool or
+   feed-go is behind), or a failed or timed-out read falls back (`v1-models-training-data-drift`),
+   and Node answers by its own rules. The window left is the gap between the jobs pool and the pools
+   answering the routes. They take the same image, but the web pools roll gradually behind a canary
+   and the jobs pool rolls at once, so on any release that changes the listing rules the jobs pool
+   runs ahead for the whole canary. That is the default order, not a corner case: the job writes the
+   new build's id, a feed-go with the matching rules vouches, and Go lists by rules most answering
+   Node processes do not list by yet (the rules the release they are rolling to lists by). If that
+   canary fails, the jobs pool keeps the new build and the window stays open until the next release.
+   Rolling the jobs pool after the answering pools cannot be done: one image moves them all. The
+   control is feed-go's own release: release feed-go's matching rules only after the web rollout
+   completes, and roll feed-go back if that rollout fails. The other order (answering pools ahead of
+   the jobs pool, Go on the old rules) does not fall back: the job still writes the old build's id,
+   so Go vouches and lists by the old rules for as long as the jobs pool lags. Nor is that the
+   exposure the route handlers' writes left: while they wrote, that case ended within seconds, once
+   the first answering process of the new build published its id and the hash held two. Either way
+   the exposure is bounded: the serving Node build re-checks every download under its own rules
+   (`src/server/services/file.service.ts`, the Training Data checks before a file is served), so a
+   mismatch exposes at most listing entries (name, size, hashes, and a link that returns not-found)
+   under rules one release apart. No deployment setting: the hash is read on the
    cache cluster feed-go already reads, under its `CACHE_KEY_NAMESPACE` prefix.
 5. The body as `JSON.stringify` writes it (`v1models.NodeBody`: the plain writer's `\u2028` /
    `\u2029` escapes written raw); a body holding an escaped U+FFFD (an invalid UTF-8 byte) has no
