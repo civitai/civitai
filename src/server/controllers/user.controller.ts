@@ -1881,6 +1881,7 @@ export const restoreAlertHandler = async ({
 export const getUserBookmarkCollectionsHandler = async ({ ctx }: { ctx: ProtectedContext }) => {
   return getUserBookmarkCollections({
     userId: ctx.user.id,
+    canUseMusic: !!ctx.features.music || !!ctx.user.isModerator,
   });
 };
 
