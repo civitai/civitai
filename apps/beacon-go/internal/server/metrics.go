@@ -84,12 +84,22 @@ type Metrics struct {
 	TrackBatchRows *prometheus.CounterVec
 	// TrackBatchInsertRows counts the rows of the direct ClickHouse inserts (serve mode only), by
 	// table (InsertTables) and the insert's result (tracker.Results): each insert adds its row count
-	// once its result is known (ok; rejected, a 4xx; failed, a 5xx or a network error with its one
-	// attempt spent; dropped, the queue refused it, the writer had closed when its reservation
+	// once its result is known (ok; rejected, a 4xx; failed, a 5xx or a network error on both of
+	// its attempts (tracker.InsertAttempts); dropped, the queue refused it, the writer had closed when its reservation
 	// committed, or Close gave up on it queued or in flight). Only /api/track/batch writes these
 	// tables, so it balances beacon_go_track_batch_rows_total{path="serve"} (see TrackBatchRows).
 	TrackBatchInsertRows *prometheus.CounterVec
+	// TrackBatchInsertRetries counts the direct ClickHouse inserts that were sent a second time (after
+	// a 5xx or a transport error on the first attempt; tracker.InsertAttempts), by table and the
+	// insert's final result (ok: the retry went through; rejected; failed: the retry failed too). One
+	// count per insert, not per row. Its `failed` share is also in TrackBatchInsertRows{result="failed"}.
+	TrackBatchInsertRetries *prometheus.CounterVec
 }
+
+// RetryResults are the results Send can give a retried insert (TrackBatchInsertRetries). Send never
+// returns dropped; a retry cut short when Close gives up counts failed here, while the insert itself
+// is counted dropped in TrackBatchInsertRows.
+var RetryResults = []string{tracker.ResultOK, tracker.ResultRejected, tracker.ResultFailed}
 
 // TrackBatchAnsweredResults are TrackBatchAnswered's results per path.
 var TrackBatchAnsweredResults = map[string][]string{"serve": {"served"}, "shadow": {"match", "mismatch"}}
@@ -155,13 +165,20 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "beacon_go_track_batch_insert_rows_total",
 			Help: "Rows of the direct ClickHouse inserts (serve mode only), by table (impressions | feedEvents) and the insert's result (ok | rejected | failed | dropped), counted once the result is known. Per table it sums to beacon_go_track_batch_rows_total{path=\"serve\"} once the queue is drained.",
 		}, []string{"table", "result"}),
+		TrackBatchInsertRetries: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "beacon_go_track_batch_insert_retries_total",
+			Help: "Direct ClickHouse inserts (serve mode only) sent a second time after a 5xx or a transport error, by table (impressions | feedEvents) and the insert's final result (ok | rejected | failed). One per insert.",
+		}, []string{"table", "result"}),
 	}
 	reg.MustRegister(m.Requests, m.Fallbacks, m.ShadowCompare, m.ShadowDiffs, m.TrackerWrites, m.TrackerSendSeconds, m.Panics,
 		m.RevocationReadErrors, m.JWKSRefresh, m.JWKSStale, m.SessionCookieSlot, m.TrackBatchAnswered, m.TrackBatchRows,
-		m.TrackBatchInsertRows)
+		m.TrackBatchInsertRows, m.TrackBatchInsertRetries)
 	for _, table := range InsertTables {
 		for _, r := range tracker.Results {
 			m.TrackBatchInsertRows.WithLabelValues(table, r)
+		}
+		for _, r := range RetryResults {
+			m.TrackBatchInsertRetries.WithLabelValues(table, r)
 		}
 	}
 	for _, path := range TrackBatchRowPaths {

@@ -1,6 +1,7 @@
 package tracker
 
 import (
+	"crypto/rand"
 	"net/http"
 	"net/url"
 	"strings"
@@ -17,6 +18,37 @@ var ClickHouseSettings = [][2]string{
 	{"output_format_json_quote_64bit_integers", "0"},
 }
 
+// DedupSettings make a retried insert idempotent (beacon-go only; the Node client neither retries nor
+// deduplicates). Every attempt of one insert carries the same insert_deduplication_token
+// (DedupTokenParam, one random value per insert), so when an attempt that failed in transport or with
+// a 5xx had in fact been applied, the retry's block is dropped as a duplicate:
+//   - async_insert_deduplicate=1: deduplicate async inserts (off in the server's profile; under
+//     deduplicate_insert=backward_compatible_choice this turns it on). The dedup window for async
+//     inserts is the tables' replicated_deduplication_window_for_async_inserts (10000 per partition),
+//     far wider than the one retry's few seconds.
+//   - deduplicate_blocks_in_dependent_materialized_views=1: the same for the blocks the insert pushes
+//     into materialized views (impressions -> daily_impressions_mv -> daily_impressions), so an
+//     attempt applied to the view but reported failed does not count twice there either. (A block
+//     dropped as a duplicate at the source is not pushed to its views at all.)
+//
+// The token is random, not a hash of the rows: two different inserts with identical rows are both
+// kept, exactly as Node keeps them.
+var DedupSettings = [][2]string{
+	{"async_insert_deduplicate", "1"},
+	{"deduplicate_blocks_in_dependent_materialized_views", "1"},
+}
+
+// DedupTokenParam is the per-insert setting that names the insert for deduplication.
+const DedupTokenParam = "insert_deduplication_token"
+
+// InsertAttempts is how many times one direct insert is sent: once, and once more after a 5xx or a
+// transport error (the request may not have been applied; DedupSettings make it safe to resend). A
+// 4xx is never resent (the server refused the insert).
+const InsertAttempts = 2
+
+// NewDedupToken is one insert's insert_deduplication_token: 128 bits from crypto/rand.
+func NewDedupToken() string { return rand.Text() }
+
 // InsertSettings are the settings one table's Node insert adds to the shared ones (its own
 // `clickhouse_settings`): the feed events recorder inserts with `input_format_skip_unknown_fields: 1`
 // (feedEventsRecorder in src/server/services/feed-events.service.ts), so a row lands on a table the
@@ -27,9 +59,10 @@ var InsertSettings = map[string][][2]string{
 
 // ClickHouseInsertURL is the HTTP interface request the Node client's `insert({table, values,
 // format: 'JSONEachRow', clickhouse_settings})` makes: `INSERT INTO <table> FORMAT JSONEachRow` as
-// the query, the shared settings and the table's own (InsertSettings) as parameters. The table name
-// comes from this service's own constants, never a request.
-func ClickHouseInsertURL(host, table string) string {
+// the query, the shared settings and the table's own (InsertSettings) as parameters, plus
+// DedupSettings and the insert's dedup token. The table name comes from this service's own constants,
+// never a request.
+func ClickHouseInsertURL(host, table, token string) string {
 	q := url.Values{}
 	q.Set("query", "INSERT INTO "+table+" FORMAT JSONEachRow")
 	for _, s := range ClickHouseSettings {
@@ -38,19 +71,25 @@ func ClickHouseInsertURL(host, table string) string {
 	for _, s := range InsertSettings[table] {
 		q.Set(s[0], s[1])
 	}
+	for _, s := range DedupSettings {
+		q.Set(s[0], s[1])
+	}
+	q.Set(DedupTokenParam, token)
 	return strings.TrimRight(host, "/") + "/?" + q.Encode()
 }
 
 // NewClickHouse is a Client that inserts each Write into its table directly (CLICKHOUSE_HOST, with
 // CLICKHOUSE_USERNAME / CLICKHOUSE_PASSWORD as basic auth, as the Node client sends them). A Write's
-// Body is the insert's JSONEachRow body (one row per line). One attempt: the Node client's insert is
-// not retried, and a failure is logged and dropped there too. Start it like any Client.
+// Body is the insert's JSONEachRow body (one row per line). Up to InsertAttempts: Send builds the URL
+// once per Write, so the one retry after a 5xx or a transport error carries the same dedup token as
+// the attempt it repeats (the Node client's insert is not retried; it logs and drops). Start it like
+// any Client.
 func NewClickHouse(host, username, password string, hc *http.Client) *Client {
 	return &Client{
 		BaseURL:  host,
 		HTTP:     hc,
-		Attempts: 1,
-		URL:      func(w beacon.Write) string { return ClickHouseInsertURL(host, w.Table) },
+		Attempts: InsertAttempts,
+		URL:      func(w beacon.Write) string { return ClickHouseInsertURL(host, w.Table, NewDedupToken()) },
 		Prepare: func(r *http.Request) {
 			r.Header.Set("Content-Type", "text/plain")
 			r.SetBasicAuth(username, password)
