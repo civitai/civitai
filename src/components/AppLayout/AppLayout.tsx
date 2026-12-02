@@ -9,7 +9,6 @@ import { SubNav2 } from '~/components/AppLayout/SubNav';
 import { PageLoader } from '~/components/PageLoader/PageLoader';
 import { ScrollArea } from '~/components/ScrollArea/ScrollArea';
 import { useScrollAreaRef } from '~/components/ScrollArea/ScrollAreaContext';
-import { Announcements } from '~/components/Announcements/Announcements';
 import type { ScrollAreaProps } from '~/components/ScrollArea/ScrollArea';
 import { AdhesiveAd } from '~/components/Ads/AdhesiveAd';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
@@ -80,7 +79,7 @@ export function AppLayout({
   footer?: React.ReactNode | null;
   loading?: boolean;
   notFound?: boolean;
-  announcements?: boolean;
+  announcements?: React.ReactNode;
 }) {
   useAppLayoutPrompts();
 
@@ -143,7 +142,7 @@ export function MainContent({
   pageNav?: React.ReactNode;
   scrollable?: boolean;
   footer?: React.ReactNode | null;
-  announcements?: boolean;
+  announcements?: React.ReactNode;
 } & ScrollAreaProps) {
   return scrollable ? (
     <ScrollArea {...props}>
@@ -161,7 +160,7 @@ export function MainContent({
             <NavAnnouncementSlot />
           </>
         )}
-        {announcements && <Announcements className="mb-3" />}
+        {announcements}
         {children}
       </main>
       {footer}

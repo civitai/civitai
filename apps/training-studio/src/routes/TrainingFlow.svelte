@@ -2,7 +2,7 @@
   import { onMount, untrack } from 'svelte';
   import { IconCheck, IconArrowLeft, IconHistory } from '@tabler/icons-svelte';
   import { backend, hostConfig, navigate } from '$lib/host';
-  import { isMatureNsfwLevel, ratingBreakdown } from '$lib/nsfw-rating';
+  import { higherNsfwRating, isMatureNsfwLevel, ratingBreakdown } from '$lib/nsfw-rating';
   import { submitNotice } from '$lib/submit-notice.svelte';
   import { Button } from '@civitai/ui/components/ui/button/index.js';
   import SelectStep from './SelectStep.svelte';
@@ -20,6 +20,8 @@
     buildTrainingRuns,
     stampMature,
     defaultRunParams,
+    reseedRunParams,
+    type StepSeed,
     isLabeled,
     isImgMature,
     isTrainable,
@@ -110,6 +112,8 @@
   // The trigger and LoRA type the current Review params were seeded with.
   let paramsSeedTrigger = '';
   let paramsSeedLoraType = '';
+  // What the last Review seed counted, so untouched steps can follow a later image-count change.
+  let paramsSeedAt: StepSeed | undefined;
   let presetType = $state('');
   let openAdvanced = $state('');
   let acknowledgedAdvanced = $state<Record<string, boolean>>({});
@@ -206,6 +210,7 @@
           promptsSeed,
           paramsSeedTrigger,
           paramsSeedLoraType,
+          paramsSeedAt,
           submitKey,
         },
         entries
@@ -233,6 +238,7 @@
     runParams = s.runParams;
     paramsSeedTrigger = s.paramsSeedTrigger;
     paramsSeedLoraType = s.paramsSeedLoraType;
+    paramsSeedAt = s.paramsSeedAt;
     presetType = s.presetType;
     if (s.submitKey) submitKey = s.submitKey;
     images = draft.images;
@@ -273,17 +279,10 @@
   });
   const matureCount = $derived(
     trainsPairs
-      ? readyPairs.filter(
-          (p) => isMatureNsfwLevel(p.before.nsfwLevel) || isMatureNsfwLevel(p.after?.nsfwLevel)
+      ? readyPairs.filter((p) =>
+          isMatureNsfwLevel(higherNsfwRating(p.before.nsfwLevel, p.after?.nsfwLevel))
         ).length
       : images.filter(isImgMature).length
-  );
-  // A pair counts once whatever its two sides were rated, and a dataset with v2 verdicts counts mature by
-  // verdict, not upload rating, so neither gets a breakdown.
-  const matureRatings = $derived(
-    trainsPairs || images.some((i) => i.v2Mature !== undefined)
-      ? []
-      : ratingBreakdown(images.filter(isTrainable).map((i) => i.nsfwLevel)).filter((r) => r.mature)
   );
 
   // The blobs the submit sends (buildTrainingRuns / pairItems), keyed order-free.
@@ -337,6 +336,20 @@
   });
   const reviewMatureCount = $derived(
     ratedMature?.key === datasetKey ? ratedMature.count : matureCount
+  );
+  // A pair counts once, at the higher of its two ratings. A dataset counted by v2 verdict (the
+  // server's count for pairs, each image's for singles) gets no breakdown: the letters may disagree.
+  const matureRatings = $derived(
+    (trainsPairs
+      ? ratedMature?.key === datasetKey
+        ? []
+        : ratingBreakdown(
+            readyPairs.map((p) => higherNsfwRating(p.before.nsfwLevel, p.after?.nsfwLevel))
+          )
+      : images.some((i) => i.v2Mature !== undefined)
+      ? []
+      : ratingBreakdown(images.filter(isTrainable).map((i) => i.nsfwLevel))
+    ).filter((r) => r.mature)
   );
 
   // Review holds Start until the orchestrator would take every dataset file, for the dataset it was made for.
@@ -468,21 +481,24 @@
       promptsSeed = { labels, prompts: JSON.stringify(samplePrompts) };
     }
     const { loraType } = selection;
+    const seed = trainsPairs ? undefined : { imageCount: trainableCount, media: selection.media };
     runParams = Object.fromEntries(
       selection.runs.map((run) => {
         const key = runParamsKey(run);
-        const existing = runParams[key];
-        // Params still at the previous seed's defaults follow a trigger change (shuffle/keep) or a
-        // LoRA type change (network size).
-        const untouched =
-          existing &&
-          JSON.stringify(existing) ===
-            JSON.stringify(defaultRunParams(run, paramsSeedTrigger, paramsSeedLoraType));
-        return [key, existing && !untouched ? { ...defaultRunParams(run, t, loraType), ...existing } : defaultRunParams(run, t, loraType)];
+        return [
+          key,
+          reseedRunParams(
+            run,
+            runParams[key],
+            { trigger: paramsSeedTrigger, loraType: paramsSeedLoraType, seed: paramsSeedAt },
+            { trigger: t, loraType, seed }
+          ),
+        ];
       })
     );
     paramsSeedTrigger = t;
     paramsSeedLoraType = loraType;
+    paramsSeedAt = seed;
     leaveData();
     step = 3;
   }

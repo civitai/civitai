@@ -1,12 +1,12 @@
 <script lang="ts">
-  import { runStateBadge, type RunState } from '$lib/data/trainingRows';
+  import { runStateBadge, type RunState, type TrainingWaiting } from '$lib/data/trainingRows';
 
   let {
     state,
-    queued = false,
+    waiting,
     class: className = '',
-  }: { state: RunState; queued?: boolean; class?: string } = $props();
-  const badge = $derived(runStateBadge(state, queued));
+  }: { state: RunState; waiting?: TrainingWaiting; class?: string } = $props();
+  const badge = $derived(runStateBadge(state, waiting));
 </script>
 
 <span

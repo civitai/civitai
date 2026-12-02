@@ -1273,6 +1273,7 @@ export const purchaseCosmeticShopItem = async ({
   packsEnabled,
   expectedVersion,
   mysteryBoxEnabled,
+  mysteryBoxesHidden,
   creatorMysteryPacksEnabled,
   countryCode,
 }: PurchaseCosmeticShopItemInput & {
@@ -1282,6 +1283,7 @@ export const purchaseCosmeticShopItem = async ({
   stickersEnabled?: boolean;
   packsEnabled?: boolean;
   mysteryBoxEnabled?: boolean;
+  mysteryBoxesHidden?: boolean;
   creatorMysteryPacksEnabled?: boolean;
   /** The buyer's country (`getRegion`), for the mystery box region block. */
   countryCode?: string | null;
@@ -1337,9 +1339,11 @@ export const purchaseCosmeticShopItem = async ({
       payWith,
       buzzType,
       mysteryBoxEnabled,
+      mysteryBoxesHidden,
       creatorMysteryPacksEnabled,
       countryCode,
     });
+  if (payWith === 'blue') throw throwBadRequestError('This item does not accept Blue Buzz');
 
   const isPack = shopItem.cosmeticId == null || !shopItem.cosmetic;
   // Random, not a timestamp, without a key. This id is both the purchase row's

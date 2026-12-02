@@ -53,6 +53,48 @@ describe('the shop view of a membership', () => {
   });
 });
 
+describe('the shop view of a shield', () => {
+  const shieldCard = async (rank: string) =>
+    (await loadShop(db, { playerId: 1, rank, now: NOW, buzzPacksOpen: true })).cards.find(
+      (card) => card.kind === 'shield'
+    );
+  const holdShields = (n: number) =>
+    pg.query(
+      `INSERT INTO "KnightsPlayer" ("playerId", shields, "shieldWeek") VALUES (1, $1, '2026-12-14')
+       ON CONFLICT ("playerId") DO UPDATE SET shields = $1`,
+      [n]
+    );
+
+  beforeEach(async () => {
+    await pg.exec(`TRUNCATE "KnightsPlayer";
+      INSERT INTO "KnightsShopItem" ("id","kind","name","price") VALUES (3,'shield','Shield',100000);`);
+  });
+
+  it('is on sale below the cap and says how many are held of how many', async () => {
+    await holdShields(1);
+    expect(await shieldCard('Templar')).toMatchObject({
+      state: 'available',
+      shields: { held: 1, cap: 2 },
+    });
+  });
+
+  it('shows as full at the rank cap', async () => {
+    await holdShields(1);
+    expect(await shieldCard('Knight')).toMatchObject({ state: 'shields-full' });
+  });
+
+  it('shows as bought for the week once one was bought this ISO week', async () => {
+    await holdShields(1);
+    await pg.exec(`INSERT INTO "KnightsShopPurchase" ("playerId","requestKey","externalKey","itemId","kind","gold","grant","status")
+      VALUES (1,'request-1','shield-1',3,'shield',100000,'{"shields":1,"week":"2026-12-14"}','granted')`);
+    expect(await shieldCard('Paladin')).toMatchObject({ state: 'shield-this-week' });
+  });
+
+  it('is not offered to a rank that holds no shields', async () => {
+    expect(await shieldCard('Inquisitor')).toBeUndefined();
+  });
+});
+
 describe('the shop view of a creator cosmetic', () => {
   beforeEach(async () => {
     await pg.exec(`

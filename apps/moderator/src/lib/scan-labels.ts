@@ -78,6 +78,12 @@ export const CSAM_HOLD_REASON: BlockReason = 'csam-realistic';
 export const CSAM_HOLD_VOID_REASON = 'csam-hold';
 /** `voidReason` of an open item whose image was blocked outside the queue, or deleted. */
 export const BLOCKED_ELSEWHERE_VOID_REASON = 'blocked-elsewhere';
+/** `releaseReason` of a released claim. 'media-error' is the moderator's unchecked report that the
+ *  media failed to load; 'image-missing'/'withheld' are the server's drops. */
+export const RELEASE_REASONS = ['skip', 'media-error', 'image-missing', 'withheld'] as const;
+export type ReleaseReason = (typeof RELEASE_REASONS)[number];
+export type SkipReason = Extract<ReleaseReason, 'skip' | 'media-error'>;
+export const SKIP_REASONS: readonly SkipReason[] = ['skip', 'media-error'];
 /** The one reason that needs a comment. */
 export const REASON_NEEDING_COMMENT: BlockReason = 'other';
 export const REASON_COMMENT_MAX = 500;

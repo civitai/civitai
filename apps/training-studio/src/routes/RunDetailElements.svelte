@@ -12,6 +12,7 @@
     publishUrl,
     publishVersionUrl,
   } from '$lib/host';
+  import { etaRangeLabel, trainingEtaRange } from '$lib/eta';
   import { loraBlobAir } from '$lib/train-core';
   import { UNPUBLISHED_EPOCH_RATING_NOTE } from '$lib/nsfw-rating';
   import { publishShareChoice } from '$lib/publish-url-core';
@@ -502,7 +503,7 @@
         quoteError = '';
         return {
           cost: q.cost,
-          eta: q.steps ? Math.max(1, Math.round((q.steps / 2000) * 18)) : null,
+          eta: q.steps ? etaRangeLabel([trainingEtaRange(d.engine ?? '', d.ecosystem ?? '', q.steps)]) : null,
           matureCount: q.matureCount ?? 0,
         };
       } catch (err) {
@@ -759,7 +760,7 @@
         {/if}
       </div>
       <!-- Below sm the badge sits above the title so the name gets the full row. -->
-      <RunStateBadge state={d.state} queued={d.queued} class="max-sm:order-first" />
+      <RunStateBadge state={d.state} waiting={d.waiting} class="max-sm:order-first" />
     </div>
 
     <dl class="mt-4 flex flex-wrap gap-x-8 gap-y-2 border-t border-dark-4 pt-4 font-mono text-xs">
@@ -1315,7 +1316,7 @@
                 {@const spend = furtherSpend}
                 Costs <span class="text-buzz"
                   ><IconBoltFilled size={10} stroke={2} class="mb-px inline" />{quote.cost.toLocaleString()}</span
-                >{#if quote.eta} · ~{quote.eta} min{/if} · spends Buzz on confirm{#if spend}
+                >{#if quote.eta} · {quote.eta}{/if} · spends Buzz on confirm{#if spend}
                   · <span class="text-buzz"
                     >{spend.amount.toLocaleString()}
                     {spend.uncertain ? 'may come' : ''} from {spend.currency === 'green'

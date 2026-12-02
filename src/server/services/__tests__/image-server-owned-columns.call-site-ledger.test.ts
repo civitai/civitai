@@ -254,7 +254,7 @@ const CREATE_IMAGE_CALLER_LEDGER: Record<
   'src/pages/api/testing/model3d-seed.ts#handler': { calls: 1, spreads: [], serverColumns: [] },
   'src/server/services/blocks/block-image-upload.service.ts#persistBlockUploadImage': {
     calls: 1,
-    spreads: ['storedObjectEtagMetadata(measured.etag)', 'blurhashMetadata(blur)'],
+    spreads: ['blurhashMetadata(blur)'],
     serverColumns: [],
     clientUrl: ['true'],
   },
@@ -284,6 +284,13 @@ const CREATE_IMAGE_CALLER_LEDGER: Record<
     spreads: [],
     serverColumns: [],
   },
+  // A cover video's row: every value measured from the stored object or the video probe.
+  'src/server/services/blocks/listing-cover-video.service.ts#persistListingCoverVideo': {
+    calls: 1,
+    spreads: [],
+    serverColumns: [],
+    clientUrl: ['true'],
+  },
   'src/server/services/blocks/listing-meta.service.ts#ingestListingAssetFromDataUri': {
     calls: 1,
     spreads: [],
@@ -291,7 +298,7 @@ const CREATE_IMAGE_CALLER_LEDGER: Record<
   },
   'src/server/services/blocks/offsite-listing.service.ts#persistListingAssetImage': {
     calls: 1,
-    spreads: ['storedObjectEtagMetadata(measured.etag)'],
+    spreads: [],
     serverColumns: [],
     clientUrl: ['true'],
   },

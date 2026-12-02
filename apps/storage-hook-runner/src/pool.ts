@@ -8,6 +8,7 @@ import {
   RESPAWN_MAX_MS,
   defaultMaxPerApp,
 } from './limits.ts';
+import type { ReadArgs, ReadOutput } from './read.ts';
 import type { RemixArgs, RemixOutput } from './remix.ts';
 import type { EvaluateArgs, EvaluateOutput } from './sandbox.ts';
 import type { WorkerJob, WorkerRequest, WorkerResponse } from './worker.ts';
@@ -56,6 +57,14 @@ export type RunArgs = EvaluateArgs & {
 export type RemixRunArgs = RemixArgs & {
   appId: string;
   /** The call's time before the backstop's margin: the sum of its replays' budgets. */
+  budgetMs: number;
+  /** Asked again just before dispatch: false refuses the call with NotAdmittedError. */
+  admit?: () => boolean;
+};
+
+export type ReadRunArgs = ReadArgs & {
+  appId: string;
+  /** The page's time before the backstop's margin (`readBudgetMs`). */
   budgetMs: number;
   /** Asked again just before dispatch: false refuses the call with NotAdmittedError. */
   admit?: () => boolean;
@@ -165,7 +174,7 @@ export class HookPool {
 
   async run({ appId, ...args }: RunArgs): Promise<EvaluateOutput> {
     const out = await this.enqueue(appId, args.timeoutMs, { kind: 'hook', ...args });
-    if (!('result' in out)) throw new WorkerCrashedError('worker answered a remix call');
+    if (!('result' in out)) throw new WorkerCrashedError('worker answered another kind of call');
     return { result: out.result, elapsedMs: out.elapsedMs };
   }
 
@@ -173,6 +182,12 @@ export class HookPool {
     const out = await this.enqueue(appId, budgetMs, { kind: 'remix', ...args }, admit);
     if (!('remix' in out)) throw new WorkerCrashedError('worker answered a hook call');
     return out.remix;
+  }
+
+  async runRead({ appId, budgetMs, admit, ...args }: ReadRunArgs): Promise<ReadOutput> {
+    const out = await this.enqueue(appId, budgetMs, { kind: 'read', ...args }, admit);
+    if (!('read' in out)) throw new WorkerCrashedError('worker answered another kind of call');
+    return out.read;
   }
 
   private enqueue(

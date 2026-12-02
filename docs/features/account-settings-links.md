@@ -29,7 +29,7 @@ An anchor is the element `id`. A section's id is the slug of its title unless th
 | notifications | `delivery` |
 | content | `ads`, `mature-content`, `topics`, `hidden-tags`, `hidden-users` |
 | creator | `metric-visibility`, `stickers`, `hat-turf-owner` |
-| billing | `manage-subscription`, `payment-methods`, `payments`, `membership-gifts` |
+| billing | `manage-subscription`, `payment-methods`, `payments`, `membership-gifts`, `redeem-code` |
 | security | `accounts`, `api-keys`, `oauth-applications`, `connected-apps`, `store-items` |
 
 `hide-reaction-lists` is the "Hide me from 'who reacted' and 'who collected' lists" switch:

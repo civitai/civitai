@@ -114,7 +114,7 @@ function fakeCtx(user: unknown, features: Record<string, boolean> = {}) {
     user,
     apiKeyId: null,
     tokenScope: TokenScope.Full,
-    req: { headers: {} } as never,
+    req: { headers: { host: 'example.test' } } as never,
     res: { setHeader: () => undefined } as never,
     cache: { edgeTTL: 0 },
     features: features as never,

@@ -7,7 +7,10 @@ import { Meta } from '~/components/Meta/Meta';
 vi.mock('next/head', () => ({
   default: ({ children }: { children: ReactNode }) => createElement(Fragment, null, children),
 }));
-vi.mock('~/providers/AppProvider', () => ({ useAppContext: () => ({ canIndex: true }) }));
+vi.mock('~/providers/AppProvider', () => ({
+  useAppContext: () => ({ canIndex: true }),
+  useMaybeAppContext: () => undefined,
+}));
 vi.mock('~/components/BrowserRouter/BrowserRouterProvider', () => ({
   useBrowserRouter: () => ({ query: {} }),
 }));

@@ -6,6 +6,8 @@ import {
   getMyTreeFarmRanks,
   getTreeFarmGoal,
   getTreeFarmLeaderboard,
+  setTreeFarmMilestoneTarget,
+  TREE_FARM_RUNG_IDS,
 } from '~/server/events/tree-farm/boards.service';
 import {
   claimTreeFarmStarter,
@@ -14,7 +16,12 @@ import {
 import { treefarm2026 } from '~/server/events/treefarm2026.event';
 import { edgeCacheIt } from '~/server/middleware.trpc';
 import { skipEdgeCache } from '~/server/routers/event.router';
-import { guardedProcedure, protectedProcedure, publicProcedure } from '~/server/trpc';
+import {
+  guardedProcedure,
+  moderatorProcedure,
+  protectedProcedure,
+  publicProcedure,
+} from '~/server/trpc';
 import { throwNotFoundError } from '~/server/utils/errorHandling';
 import { canPlayEvent, canReadEvent } from '~/shared/constants/event-access.constants';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
@@ -85,4 +92,15 @@ export const treeFarmBoardProcedures = {
       await assertPlayable(ctx.user);
       return claimTreeFarmStarter({ userId: ctx.user.id, cosmeticId: input.cosmeticId });
     }),
+  setMilestoneTarget: moderatorProcedure
+    .input(
+      z.object({
+        rung: z.enum(TREE_FARM_RUNG_IDS),
+        at: z.number().int().positive(),
+        allowImmediateOpen: z.boolean().optional(),
+      })
+    )
+    .mutation(({ ctx, input }) =>
+      setTreeFarmMilestoneTarget({ ...input, moderatorId: ctx.user.id })
+    ),
 };

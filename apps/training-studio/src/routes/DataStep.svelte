@@ -246,13 +246,11 @@
   }
 
   const uploadedCount = $derived(images.filter(isTrainable).length);
-  // The estimate at the Review step's default step budget (fixed per base model — dataset size no
-  // longer moves it). Null (unpriced) hides the badge.
+  // Priced at each base model's full default step budget, the ceiling of Review's seed, so the badge says
+  // "up to". Null (unpriced) hides the badge.
   const estTotal = $derived(selectionFromTotal(prices, selection.runs));
-  const stepBudgets = $derived(selection.runs.map(defaultStepsForRun));
+  const stepBudgets = $derived(selection.runs.map((r) => defaultStepsForRun(r)));
   const estSteps = $derived(Math.max(...stepBudgets));
-  // A multi-run sweep can mix budgets (anima 1500 + LTX 3000) — "up to" keeps the badge honest.
-  const mixedStepBudgets = $derived(new Set(stepBudgets).size > 1);
   const busy = $derived(images.some((i) => i.status === 'uploading'));
   const blockedCount = $derived(images.filter((i) => i.status === 'blocked').length);
   const errorCount = $derived(images.filter((i) => i.status === 'error').length);
@@ -525,7 +523,7 @@
       }
       patch(t.id, { previewUrl: url, blobUrl: url, ...(nsfwLevel ? { nsfwLevel } : {}) });
     });
-    // A directly fetchable (https) item only becomes labelable once `blobUrl` exists — the add-time
+    // A directly fetchable (dev-preview) item only becomes labelable once `blobUrl` exists — the add-time
     // drain saw nothing to do, so run it again now.
     void maybeAutoLabel();
   }
@@ -1188,9 +1186,7 @@
           <IconBoltFilled size={15} stroke={2} class="mb-0.5 inline" />{estTotal.toLocaleString()}
         </div>
         <div class="mt-0.5 font-mono text-xs text-dark-2">
-          {mediaCount(uploadedCount, media)} · {mixedStepBudgets
-            ? 'up to '
-            : ''}~{estSteps.toLocaleString()} steps · adjust at Review
+          {mediaCount(uploadedCount, media)} · up to ~{estSteps.toLocaleString()} steps · adjust at Review
         </div>
       </div>
     {/if}

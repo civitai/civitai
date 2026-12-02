@@ -1,3 +1,7 @@
+import {
+  STORED_OBJECT_ANIMATED_META_KEY,
+  STORED_OBJECT_ETAG_META_KEY,
+} from '~/shared/utils/block-provenance-metadata';
 import type { StoredImageHead } from '~/server/utils/stored-image-probe';
 
 /**
@@ -25,7 +29,7 @@ import type { StoredImageHead } from '~/server/utils/stored-image-probe';
  * `mismatch`. Absence is the absence of EVIDENCE, and must never be read as
  * evidence of tampering.
  */
-export const STORED_OBJECT_ETAG_META_KEY = 'storedEtag' as const;
+export { STORED_OBJECT_ETAG_META_KEY };
 
 /**
  * Why a comparison could not be made. Kept distinct rather than collapsed into one
@@ -117,4 +121,62 @@ export function classifyStoredObjectIntegrity(
   const current = normalizeEtag(head.etag);
   if (current === null) return { status: 'unverifiable', reason: 'no-current-etag' };
   return current === recorded ? { status: 'match' } : { status: 'mismatch' };
+}
+
+/**
+ * `Image.metadata` key recording whether the stored object measured ANIMATED (more
+ * than one frame) at persist time: `true` or `false`, written by the measuring
+ * persist paths (listing uploads, which refuse `true`, and block uploads, which keep
+ * it).
+ *
+ * What the attach gate does with it: `true` is refused; `false` is trusted unless the
+ * entity-tag re-check reports a MISMATCH (which refuses the row anyway). That re-check
+ * fails OPEN — no recorded tag, an absent object, an unreachable store or a missing
+ * current tag all let the row through — so a `false` reading is only as fresh as that
+ * check can prove. A row with NO reading (written before this existed, or by a path
+ * that never measured it) is measured at attach instead, and refused when its bytes
+ * cannot be read.
+ */
+export { STORED_OBJECT_ANIMATED_META_KEY };
+
+/** The metadata fragment for {@link STORED_OBJECT_ANIMATED_META_KEY}: the measured reading. */
+export function storedObjectAnimatedMetadata(animated: boolean): Record<string, boolean> {
+  return { [STORED_OBJECT_ANIMATED_META_KEY]: animated };
+}
+
+/**
+ * The animation reading an `Image.metadata` blob recorded: `true`, `false`, or `null`
+ * when it recorded none (anything but a literal boolean is no reading).
+ */
+export function readRecordedAnimated(metadata: unknown): boolean | null {
+  if (typeof metadata !== 'object' || metadata === null) return null;
+  const value = (metadata as Record<string, unknown>)[STORED_OBJECT_ANIMATED_META_KEY];
+  return typeof value === 'boolean' ? value : null;
+}
+
+/** What a measuring persist path read off the stored object, for `createImage`'s `storedObjectReading`. */
+export type StoredObjectReading = { etag: string | null; animated: boolean };
+
+/**
+ * The `Image.metadata` keys a {@link StoredObjectReading} writes. Both are server-owned
+ * (`OTHER_SERVER_OWNED_IMAGE_METADATA_KEYS`), so `createImage` drops any copy that arrives in
+ * `metadata` and merges these from its `storedObjectReading` argument instead.
+ */
+export function storedObjectReadingMetadata(reading: StoredObjectReading) {
+  return {
+    ...storedObjectEtagMetadata(reading.etag),
+    ...storedObjectAnimatedMetadata(reading.animated),
+  };
+}
+
+/**
+ * The `Image.metadata` `createImage` writes: the caller's (already stripped of server-owned keys),
+ * plus the reading when there is one. One function so the seam tests build a row exactly as
+ * `createImage` does.
+ */
+export function withStoredObjectReading<T extends Record<string, unknown> | null | undefined>(
+  metadata: T,
+  reading: StoredObjectReading | null | undefined
+) {
+  return reading ? { ...(metadata ?? {}), ...storedObjectReadingMetadata(reading) } : metadata;
 }

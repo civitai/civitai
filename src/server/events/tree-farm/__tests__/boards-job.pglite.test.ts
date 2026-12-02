@@ -13,6 +13,7 @@ import {
 import { CosmeticFlag } from '~/shared/constants/cosmetic-flags.constants';
 import {
   TREE_FARM_2026_EVENT as EVENT,
+  TREE_FARM_2026_MILESTONE_KEY,
   TREE_FARM_2026_STARTS_AT as START,
 } from '~/shared/constants/treefarm2026.constants';
 
@@ -47,11 +48,14 @@ const SCHEMA = `
     "userId" int NOT NULL, "cosmeticId" int NOT NULL, "claimKey" text NOT NULL DEFAULT 'claimed',
     PRIMARY KEY ("userId", "cosmeticId", "claimKey")
   );
+  CREATE TABLE "KeyValue" (key text PRIMARY KEY, value jsonb NOT NULL);
 `;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const AFTER_START = new Date(START.getTime() + 60 * 60 * 1000);
 const [FIRST] = TREE_FARM_MILESTONES;
+// The first rung's built-in target; no KeyValue row is written here.
+const FIRST_AT = 50;
 const FIRST_RUNG_ID = 1000;
 const TREE_IMAGE = 501;
 // Ornament counts 3, 3, 1: competition ranks 1, 1, 3.
@@ -163,7 +167,7 @@ beforeEach(async () => {
   await h.pg.query(
     `INSERT INTO "EventTree" (id, event, status, "imageId", "shippedAt")
      SELECT g, $1, 'shipped', CASE WHEN g = 1 THEN ${TREE_IMAGE} END, $2 FROM generate_series(1, $3) g`,
-    [EVENT, AFTER_START, FIRST.at]
+    [EVENT, AFTER_START, FIRST_AT]
   );
   for (const [userId, count] of Object.entries(ORNAMENTS))
     for (let i = 0; i < count; i++)
@@ -175,7 +179,7 @@ beforeEach(async () => {
   await h.pg.query(`INSERT INTO "Cosmetic" (id, name, source, data) VALUES ($1, $2, 'Claim', $3)`, [
     FIRST_RUNG_ID,
     FIRST.cosmeticName,
-    JSON.stringify({ event: EVENT }),
+    JSON.stringify({ [TREE_FARM_2026_MILESTONE_KEY]: EVENT }),
   ]);
 });
 
@@ -230,7 +234,7 @@ describe('refreshTreeFarmBoards gates', () => {
   // The flag on for testers only: boards fill, but a reached rung must stay closed.
   it('writes the boards but opens no rung until the event flag is public', async () => {
     const result = await refreshTreeFarmBoards(AFTER_START, gates(false));
-    expect(result).toMatchObject({ treesShipped: FIRST.at, players: 3, opened: [] });
+    expect(result).toMatchObject({ treesShipped: FIRST_AT, players: 3, opened: [] });
     expect(await firstRungStart()).toBeNull();
     expect(await boardCounts()).toEqual(WRITTEN);
   });
