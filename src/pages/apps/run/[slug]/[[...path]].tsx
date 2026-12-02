@@ -243,7 +243,10 @@ export const getServerSideProps = createServerSideProps<PageProps>({
     //
     // The fourth read is the backing listing's visibility LEVEL, for the run gate below. Keyed on
     // the slug through the block's `block_id`, so it issues with the others rather than after
-    // the resolve. Unlike the beta and hide reads it does NOT fail open: it decides admission.
+    // the resolve. Unlike the beta and hide reads it does NOT fail open: it decides admission,
+    // and failing open would serve a restricted app on a database blip. The cost is accepted on
+    // purpose: an error here other than the missing manual-apply column (which degrades to
+    // "unset") is a 500 on the launch, as an error in the block resolve beside it already is.
     const viewerId = session?.user?.id;
     const [resolvedPage, beta, hiddenForViewer, listingLevel] = await Promise.all([
       BlockRegistry.resolvePageBlockBySlug(slug, { db: 'read' }),

@@ -1549,6 +1549,35 @@ describe("POST /api/v1/block-tokens — page mint, the listing's visibility leve
     expect((await mint(as(7402)))._status).toBe(200);
   });
 
+  it('🔴 a page_ id sent without entityType (the MODEL shape) gets no token — the gate cannot be routed around', async () => {
+    // The model branch's `resolveBlockInstance` also resolves `page_` ids, but with no level
+    // gate. Before this was refused, a stranger got a token for a private app this way.
+    listingLevel('private');
+    mockBlockRegistry.resolveBlockInstance.mockResolvedValue({
+      source: 'page',
+      modelId: 0,
+      slotId: 'app.page',
+      enabled: true,
+      settings: {},
+      installedByUserId: null,
+      appBlock: PAGE_BLOCK(['apps:storage:read', 'apps:storage:write']).appBlock,
+    });
+    mockSession.value = as(7402);
+    const { default: handler } = await import('~/pages/api/v1/block-tokens/index');
+    const res = makeRes();
+    await handler(
+      makeReq({
+        origin: 'https://civitai.com',
+        body: { blockInstanceId: 'page_apb_page', slotContext: { modelId: 1, slotId: 'app.page' } },
+      }),
+      res
+    );
+    expect(res._status).toBe(404);
+    expect(res._body).toEqual({ error: 'Block install not found' });
+    expect(mockBlockRegistry.resolveBlockInstance).not.toHaveBeenCalled();
+    expect(mockTokenService.sign).not.toHaveBeenCalled();
+  });
+
   it('reads the level for the requested app on the primary, like the resolve', async () => {
     const seen: Array<{ text?: string; values?: unknown[] }> = [];
     mockDbWrite.$queryRaw.mockImplementation((async (q: { text?: string; values?: unknown[] }) => {

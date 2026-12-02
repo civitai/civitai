@@ -1451,6 +1451,16 @@ export default withAxiom(async function handler(req: NextApiRequest, res: NextAp
     // `bus_pub_*`, viewer subscription `bus_view_*`) and re-validates the
     // caller's (modelId, slotId) claim against the source row — for synthetic
     // ids that's the only cross-check, since the row itself isn't per-model.
+    //
+    // 🔴 A `page_<appBlockId>` id is minted ONLY by the page branch above. `resolveBlockInstance`
+    // also resolves `page_` ids (for buzz-attribution re-derivation), but without the page
+    // branch's gates — above all the listing-level run gate (`pageAppRunVisibleTo`) — so a body
+    // that leaves out `entityType: 'none'` must not reach it here. Refused as the same 404 an
+    // unknown install gets. Every in-repo page host sends `entityType: 'none'`.
+    if (blockInstanceId.startsWith(PAGE_INSTANCE_PREFIX)) {
+      res.status(404).json({ error: 'Block install not found' });
+      return;
+    }
     const install = await BlockRegistry.resolveBlockInstance({
       blockInstanceId,
       modelId: slotContext.modelId,

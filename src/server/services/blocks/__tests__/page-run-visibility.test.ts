@@ -221,10 +221,15 @@ describe('the run gate seam — call-site ledger', () => {
     expect(callersOf('pageAppRunVisibleToNoSuchThing')).toEqual([]);
   });
 
-  it('🔴 every surface that resolves an approved page app to run it applies the level gate', () => {
-    // A RELATIONSHIP, not a list of one side: the set of files that resolve a page app for a
-    // viewer must equal the set that ask the gate. A new run surface that adopts either
-    // resolver without the gate fails here, and so does dropping the gate from one.
+  it('🔴 every file that calls the approved page resolvers directly applies the level gate', () => {
+    // A RELATIONSHIP, not a list of one side: the set of files calling either resolver must
+    // equal the set that ask the gate. A new surface adopting either resolver without the gate
+    // fails here, and so does dropping the gate from one.
+    // ⚠️ SCOPE: calls INSIDE `block-registry.service.ts` are not counted (it is the resolvers'
+    // home). Its one such call is `resolveBlockInstance`'s `page_` branch, which re-derives
+    // buzz attribution and authorises nothing; the mint's model branch refuses a `page_` id
+    // before reaching it, and that refusal is pinned BEHAVIOURALLY in `page-mint.test.ts`
+    // ("a page_ id sent without entityType"), not here.
     const resolvers = [
       ...new Set([...callersOf('resolvePageBlock'), ...callersOf('resolvePageBlockBySlug')]),
     ].sort();
