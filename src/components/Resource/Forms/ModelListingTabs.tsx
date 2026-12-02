@@ -57,6 +57,18 @@ type Site = 'red' | 'com';
 
 const CHECK_DEBOUNCE_MS = 800;
 
+/** Asks before the civitai.com card is removed: by its button, or by saving an emptied title. */
+export function confirmSameCardOnBothSites(onConfirm: () => void) {
+  openConfirm({
+    title: 'Use the same card on both sites?',
+    message:
+      'The civitai.com title, description and cover are removed, and civitai.com shows the same card as civitai.red.',
+    labels: { confirm: 'Use the same card on both sites', cancel: 'Keep it' },
+    confirmProps: { color: 'red' },
+    onConfirm,
+  });
+}
+
 /**
  * The model's listing per site. The civitai.red tab holds the title and description passed in as
  * `redFields`; the civitai.com tab is the same listing until the creator gives .com its own. A null
@@ -231,15 +243,7 @@ function ComListing({
     });
   };
 
-  const handleUseRed = () =>
-    openConfirm({
-      title: 'Use the same card on both sites?',
-      message:
-        'The civitai.com title, description and cover are removed, and civitai.com shows the same card as civitai.red.',
-      labels: { confirm: 'Use the same card on both sites', cancel: 'Keep it' },
-      confirmProps: { color: 'red' },
-      onConfirm: () => setComContent(null, null),
-    });
+  const handleUseRed = () => confirmSameCardOnBothSites(() => setComContent(null, null));
 
   const draftButton = (
     <Button

@@ -81,7 +81,7 @@ func TestMetaEntry(t *testing.T) {
 		{"truncated msgpack: a miss", metaP42[:20], 42, false, ``},
 	}
 	for _, c := range cases {
-		meta, ok, err := metaEntry(unhex(t, c.value), c.id)
+		meta, ok, err := metaEntry(unhex(t, c.value), c.id, false)
 		if err != nil {
 			t.Errorf("%s: %v", c.name, err)
 			continue
@@ -301,5 +301,72 @@ func TestV1PageMetaFallbacks(t *testing.T) {
 	}
 	if cache.Calls != 0 {
 		t.Fatalf("no meta asked: %d cache round trips", cache.Calls)
+	}
+}
+
+// metaEntry's whole mode is imageMetaCache.fetch's value as getAllImagesUncaptured's 'metaSelect' reads
+// it (`imageMetas[id] ?? null`): the stored object less `cachedAt`, members in order; a notFound marker
+// is null; misses are as in the `meta` mode.
+func TestMetaEntryWhole(t *testing.T) {
+	cases := []struct {
+		name   string
+		value  string
+		id     int
+		ok     bool
+		wantJS string
+	}{
+		{"compressed", metaC41, 41, true, `{"v":{"id":41,"meta":{"10":"x","b":1.5,"a":[2,null,"z"],"n":{"q":true}}}}`},
+		{"plain (before compression)", metaP42, 42, true, `{"v":{"id":42,"meta":{"steps":9}}}`},
+		{"notFound marker: null", metaNF43, 43, true, `{"v":null}`},
+		{"hidden meta: its object with meta null", metaC44, 44, true, `{"v":{"id":44,"meta":null}}`},
+		{"undefined meta: left out", metaU46, 46, true, `{"v":{"id":46}}`},
+		{"another image's value: a miss", metaC41, 40, false, ``},
+		{"debounce marker: a miss", metaDB45, 45, false, ``},
+	}
+	for _, c := range cases {
+		meta, ok, err := metaEntry(unhex(t, c.value), c.id, true)
+		if err != nil || ok != c.ok {
+			t.Errorf("%s: ok %v err %v, want ok %v", c.name, ok, err, c.ok)
+			continue
+		}
+		if ok {
+			if got := plainJSON(t, meta); got != c.wantJS {
+				t.Errorf("%s: %s, want %s", c.name, got, c.wantJS)
+			}
+		}
+	}
+}
+
+// imageMetasFrom in whole mode ('metaSelect', Page with MetaSelect): each id's fetched value, hits as
+// stored less cachedAt, looked-up rows as the lookup's `{ id, meta }`, notFound markers and ids with
+// no row null; the misses looked up as in the `meta` mode.
+func TestImageMetasFromWhole(t *testing.T) {
+	s, _, db, observed := metaFixture(t)
+	ids := []int{41, 42, 43, 44, 45, 47, 48, 49}
+	b := NewBatch()
+	r := s.queueMeta(b, ids)
+	r.whole = true
+	b.Exec(context.Background())
+	got, err := s.imageMetasFrom(context.Background(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[int]string{
+		41: `{"v":{"id":41,"meta":{"10":"x","b":1.5,"a":[2,null,"z"],"n":{"q":true}}}}`,
+		42: `{"v":{"id":42,"meta":{"steps":9}}}`,
+		43: `{"v":null}`,
+		44: `{"v":{"id":44,"meta":null}}`,
+		45: `{"v":{"id":45,"meta":{"fresh":true}}}`,
+		47: `{"v":{"id":47,"meta":{"cfg":7,"prompt":"p47"}}}`,
+		48: `{"v":{"id":48,"meta":null}}`,
+		49: `{"v":null}`,
+	}
+	for id, w := range want {
+		if g := plainJSON(t, got[id]); g != w {
+			t.Errorf("%d: %s, want %s", id, g, w)
+		}
+	}
+	if len(db.Calls) != 1 || strings.Join(*observed, ",") != "image-meta/computed/4" {
+		t.Fatalf("replica queries %d, observed %v; want one lookup of the 4 misses", len(db.Calls), *observed)
 	}
 }

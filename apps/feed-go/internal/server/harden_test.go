@@ -747,12 +747,15 @@ func TestMetricsEndpointLabelIsFeedEndpoint(t *testing.T) {
 	// (seeded on v1-models); 35: feed_go_v1_models_list_session_total (seeded on v1-models); 36:
 	// feed_go_feed_hydrate_retry_total (seeded on as-posts); 37: feed_go_v1_images_query_token_total
 	// (seeded on v1-images); 38: feed_go_personal_lead_miss_total (seeded on model-getall); 39:
-	// feed_go_v1_unknown_key_total (seeded on v1-images, v1-models and v1-models-id). Gone with site
-	// search's Node implementation (DESIGN.md §20.3): feed_go_shadow_servable_total (its shadow's
-	// servable probe), feed_go_search_parity_index_reads_total and feed_go_search_parity_churn_total
-	// (its serve-parity churn check).
-	if checked != 39 {
-		t.Fatalf("checked %d per-endpoint families, want 39 (a family was renamed or lost)", checked)
+	// feed_go_v1_unknown_key_total (seeded on v1-images, v1-models and v1-models-id); 40:
+	// feed_go_v1_models_list_own_username_total (seeded on v1-models); 41: feed_go_v1_models_own_list_total
+	// (seeded on v1-models); 42: feed_go_v1_images_key_port_total (seeded on v1-images); 43:
+	// feed_go_v1_images_username_miss_total (seeded on v1-images); 44: feed_go_v1_images_input_port_total
+	// (seeded on v1-images). Gone with site search's Node implementation (DESIGN.md §20.3):
+	// feed_go_shadow_servable_total (its shadow's servable probe), feed_go_search_parity_index_reads_total
+	// and feed_go_search_parity_churn_total (its serve-parity churn check).
+	if checked != 44 {
+		t.Fatalf("checked %d per-endpoint families, want 44 (a family was renamed or lost)", checked)
 	}
 }
 

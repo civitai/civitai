@@ -1434,8 +1434,8 @@ export function IframeHost({
   // it must skip the full tRPC middleware chain; mirrors the #2680 addView ->
   // beacon move). The client passes only the three identifiers; `isAnon`/`userId`
   // are derived/stamped server-side in the route. This host only mounts via the
-  // `appBlocks`-flag-gated BlockSlot → BlockSlotClient → BlockHost path, so the
-  // event is dark behind the same flag as the rest of App Blocks.
+  // `canMountModelSlot`-gated BlockSlot → BlockSlotClient → BlockHost path, so the
+  // event is dark behind the same flags as the model-page slot.
   // Slot the block rendered in (e.g. 'model.sidebar_top'). Mirrors the default
   // used everywhere else modelCtx.slotId is read in this component.
   const slotId = modelCtx.slotId ?? 'model.sidebar_top';

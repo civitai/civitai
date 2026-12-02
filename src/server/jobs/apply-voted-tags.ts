@@ -1,9 +1,10 @@
 import { Prisma } from '@prisma/client';
-import { uniqBy } from 'lodash-es';
+import { partition, uniqBy } from 'lodash-es';
 import { constants } from '~/server/common/constants';
 import { dbWrite } from '~/server/db/client';
 import { isScannerRatingRow } from './appeal-decision-records';
 import { createJob, getJobDate } from './job';
+import { withheldImageIds } from '~/server/services/moderator-withheld.service';
 import {
   deleteTagsOnImageNew,
   insertTagsOnImageNew,
@@ -109,8 +110,15 @@ async function applyDownvotes() {
 
   // Delete tags under the threshold (not moderation)
   // --------------------------------------------
-  const toDelete = await downvotedTagsToDelete(lastApplied);
-  await deleteTagsOnImageNew(toDelete);
+  // A rated tag of any type counts toward the image's level, so deleting one can lower it. The job
+  // holds no grant: on an image withheld from a moderator without one the tag stays.
+  const toDeleteAny = await downvotedTagsToDelete(lastApplied);
+  const withheldDelete = await withheldImageIds(
+    toDeleteAny.map(({ imageId }) => imageId),
+    { csamReview: false }
+  );
+  const toDelete = toDeleteAny.filter(({ imageId }) => !withheldDelete.has(imageId));
+  await deleteTagsOnImageNew(toDelete, undefined, { withheld: { csamReview: false } });
 
   // Disable tags under the threshold (moderation) where voted by moderator
   // --------------------------------------------
@@ -169,18 +177,34 @@ async function applyDownvotes() {
     WHERE t.type = 'Moderation';
   `;
 
-  await upsertTagsOnImageNew([
-    ...toDisable.map(({ imageId, tagId }) => ({
-      imageId,
-      tagId,
-      disabled: true,
-      needsReview: false,
-    })),
-    ...toReview.map(({ imageId, tagId }) => ({ imageId, tagId, needsReview: true })),
-  ]);
+  // Disabling a moderation tag can lower the level too: on a withheld image it goes to review instead.
+  const withheld = await withheldImageIds(
+    toDisable.map(({ imageId }) => imageId),
+    { csamReview: false }
+  );
+  const [heldDisable, disable] = partition(toDisable, ({ imageId }) => withheld.has(imageId));
+
+  await upsertTagsOnImageNew(
+    [
+      ...disable.map(({ imageId, tagId }) => ({
+        imageId,
+        tagId,
+        disabled: true,
+        needsReview: false,
+      })),
+      ...uniqBy([...heldDisable, ...toReview], ({ imageId, tagId }) => `${imageId}-${tagId}`).map(
+        ({ imageId, tagId }) => ({
+          imageId,
+          tagId,
+          needsReview: true,
+        })
+      ),
+    ],
+    { withheld: { csamReview: false, then: 'review' } }
+  );
 
   const affectedImageTags = uniqBy(
-    [...toDelete, ...toDisable],
+    [...toDelete, ...disable],
     ({ imageId, tagId }) => `${imageId}-${tagId}`
   );
 

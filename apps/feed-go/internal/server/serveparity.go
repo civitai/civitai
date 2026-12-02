@@ -309,7 +309,8 @@ func parityReplaysCredential(endpoint string, r *http.Request, c *computed) bool
 		return false
 	}
 	if endpoint == EndpointV1Models {
-		return c.viewerClass == V1ModelsViewerAPIKeySignedOut || c.viewerClass == V1ModelsViewerFullKey
+		return c.viewerClass == V1ModelsViewerAPIKeySignedOut || c.viewerClass == V1ModelsViewerFullKey ||
+			c.viewerClass == V1ModelsViewerScopedKeyOwnList
 	}
 	if endpoint == EndpointV1ModelsID {
 		return parityReplaysQueryToken(r, c)

@@ -328,6 +328,10 @@ func goldenSetup(t *testing.T, fx *goldenFixture) *goldenEnv {
 	models := fx.rows(t, "models")
 	var gates []int
 	fx.world(t, "paidAccessGates", &gates)
+	var gateVersions map[string][]int
+	if _, ok := fx.World["paidAccessGateVersions"]; ok {
+		fx.world(t, "paidAccessGateVersions", &gateVersions)
+	}
 	var stats map[string][]any
 	fx.world(t, "stats", &stats)
 	statRows := func(k string) []map[string]any {
@@ -387,10 +391,14 @@ func goldenSetup(t *testing.T, fx *goldenFixture) *goldenEnv {
 			var rows []map[string]any
 			for _, id := range gates {
 				if ids[id] {
-					rows = append(rows, map[string]any{"modelId": float64(id), "deadline": nil})
+					versions := []any{}
+					for _, v := range gateVersions[strconv.Itoa(id)] {
+						versions = append(versions, float64(v))
+					}
+					rows = append(rows, map[string]any{"modelId": float64(id), "deadline": nil, "versionIds": versions})
 				}
 			}
-			return toRows([]string{"modelId", "deadline"}, rows), nil
+			return toRows([]string{"modelId", "deadline", "versionIds"}, rows), nil
 		}},
 		{Match: `FROM "RecommendedResource"`, Rows: func(args []any) (*testkit.Rows, error) {
 			return toRows([]string{"sourceId", "resourceId", "settings"}, filterRows(statRows("vaeLinked"), "sourceId", argIDs(args))), nil

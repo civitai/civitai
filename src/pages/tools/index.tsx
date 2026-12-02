@@ -1,4 +1,5 @@
 import { Stack } from '@mantine/core';
+import { Announcements } from '~/components/Announcements/Announcements';
 import { FeedLayout } from '~/components/AppLayout/FeedLayout';
 import { Page } from '~/components/AppLayout/Page';
 import { MasonryContainer } from '~/components/MasonryColumns/MasonryContainer';
@@ -7,6 +8,8 @@ import { useFeedSearchQuery } from '~/components/Filters/FeedSearchInput';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { ToolsInfinite } from '~/components/Tool/ToolsInfinite';
 import { createServerSideProps } from '~/server/utils/server-side-helpers';
+import { ToolFeedFilters } from '~/components/Filters/FeedFilters/ToolFeedFilters';
+import { SubNav2 } from '~/components/AppLayout/SubNav';
 
 export const getServerSideProps = createServerSideProps({
   useSession: true,
@@ -41,4 +44,8 @@ function ToolsPage() {
   );
 }
 
-export default Page(ToolsPage, { InnerLayout: FeedLayout, announcements: true });
+export default Page(ToolsPage, {
+  InnerLayout: FeedLayout,
+  announcements: <Announcements className="mb-3" />,
+  subNav: <SubNav2 filters={<ToolFeedFilters ml="auto" />} />,
+});

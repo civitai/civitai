@@ -39,7 +39,7 @@ vi.mock('$lib/server/skip-runtime', () => ({
 const { sealItem, sealReview } = await import('$lib/server/feed-token');
 const { memorySkipStore } = await import('$lib/server/skips');
 type Store = ReturnType<typeof memorySkipStore>;
-const { inquisitorActions, inquisitorView } = await import('./inquisitor.server');
+const { inquisitorActions, inquisitorLevel, inquisitorView } = await import('./inquisitor.server');
 
 let pg: PGlite;
 let db: Kysely<DB>;
@@ -318,6 +318,24 @@ describe('inquisitor actions', () => {
 });
 
 describe('inquisitorView', () => {
+  it('serves a review only at the level the moderator picked, and says what waits at each', async () => {
+    await review(); // settled at R
+    const atPg = await inquisitorView(MOD, '1');
+    expect(atPg.level).toBe('1');
+    expect(atPg.review).toBeFalsy();
+    expect(atPg.stats.waitingByLevel).toMatchObject({ '1': 0, '4': 1 });
+    expect((await inquisitorView(MOD, '4')).review).toMatchObject({ token: expect.any(String) });
+  });
+
+  it.each([
+    ['4', '4'],
+    ['32', null],
+    ['all', null],
+    [null, null],
+  ])('reads ?level=%s as %s: only a rating level filters', (value, level) => {
+    expect(inquisitorLevel(value)).toBe(level);
+  });
+
   it('serves a moderator a review by sealed token, never by its id', async () => {
     await review();
     const view = await inquisitorView(MOD);

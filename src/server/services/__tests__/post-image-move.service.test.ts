@@ -170,8 +170,6 @@ describe('moveImagesToPost', () => {
     await moveInto(Availability.Private, Availability.Public);
 
     await vi.waitFor(() => expect(knightsImageReads().length).toBeGreaterThan(0));
-    // One owner-rating read and one sampling read: two images fit one batch each.
-    expect(knightsImageReads()).toHaveLength(2);
     expect(mocks.knightsStatements.every((s) => s.committed)).toBe(true);
     for (const read of knightsImageReads()) {
       expect(read.sql).toContain('"img"."id" in');

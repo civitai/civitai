@@ -120,14 +120,29 @@ async function queryNewCreatorUserIds(boardId: string, maxFollowers?: number) {
 export const MODEL_NEW_CREATOR_BOARDS = ['new_creators', 'new_creators-red'] as const;
 
 /**
- * Rebuild one models board's feed entry now (`packed:caches:new-creators:<board>`), as
- * `getNewCreatorUserIds({ entity: 'models' })`'s own refill writes it: same key, same query, same
- * `{ data, cachedAt }` entry and TTL, same refresh lock (`refillFetchThroughCache`). The Go feed
- * service reads these for model.getAll's `newCreators` and hands a missing or expired one back; the
- * `model-feed-cache-writers` job calls this so they stay fresh without a Node read.
+ * The images boards, `getNewCreatorBoardId('images', <sfw domain>)` and `('images', red)`: the boards
+ * whose uncapped feed entries image.getInfinite's (and the post feed's) `newCreators` reads (held to
+ * BOARD_IDS by a test).
  */
-export function refreshModelNewCreatorBoard(
-  boardId: (typeof MODEL_NEW_CREATOR_BOARDS)[number]
+export const IMAGE_NEW_CREATOR_BOARDS = ['images-new', 'images-new-red'] as const;
+
+/** Every board whose uncapped feed entry the `model-feed-cache-writers` job keeps fresh. */
+export const FEED_NEW_CREATOR_BOARDS = [
+  ...MODEL_NEW_CREATOR_BOARDS,
+  ...IMAGE_NEW_CREATOR_BOARDS,
+] as const;
+export type FeedNewCreatorBoard = (typeof FEED_NEW_CREATOR_BOARDS)[number];
+
+/**
+ * Rebuild one board's uncapped feed entry now (`packed:caches:new-creators:<board>`), as
+ * `getNewCreatorUserIds({ entity })`'s own refill writes it with no `maxFollowers`: same key, same
+ * query, same `{ data, cachedAt }` entry and TTL, same refresh lock (`refillFetchThroughCache`). The
+ * Go feed service reads these for model.getAll's and image.getInfinite's `newCreators` and hands a
+ * missing or expired one back; the `model-feed-cache-writers` job calls this so they stay fresh
+ * without a Node read.
+ */
+export function refreshNewCreatorBoard(
+  boardId: FeedNewCreatorBoard
 ): Promise<FetchThroughRefillOutcome> {
   return refillFetchThroughCache(
     newCreatorsCacheKey(boardId),

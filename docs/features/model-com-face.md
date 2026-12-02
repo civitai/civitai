@@ -15,22 +15,27 @@ The face follows the viewer's browsing level, not only the site:
 - A viewer whose browsing level has no mature levels sees the .com face: everyone on civitai.com,
   anyone signed out, and a civitai.red viewer who has mature content turned off.
 - Everyone else sees the .red listing.
+- Link previews (the og card and the page's og:/twitter: tags) on civitai.red show a mature model's
+  .red listing, as built meta text only: the title and a description cut to 155 characters, never
+  the raw description, so a viewer whose own face is .com is never sent the .red HTML. On civitai.com a mature model never shows its .red text: it shows its .com face only
+  while that face lists it there, and otherwise a neutral name (`servedModelFace`).
 - The owner and moderators see the same face as anyone else on the model page. The model editor
   asks `model.getById` with `forEditor: true`, and only then do they get both.
 
-`showsSfwFace(browsingLevel)` in `src/shared/utils/model-sfw-face.ts` is the rule. A server caller
+`servedModelFace` in `src/shared/utils/model-sfw-face.ts` is the rule, from the host, the viewer's
+`showsSfwFace(browsingLevel)` and whether it is an editor read or a link preview. A server caller
 with no viewer (no browsing level) keeps the .red face.
 
 ## Storage
 
 Four nullable columns on `Model`:
 
-| Column | Meaning |
-|---|---|
-| `sfwName` | The .com title. Set means the face is on; `NULL` means off. |
-| `sfwDescription` | The .com description. `NULL` while the face is on means .com shows none; the .red description is never shown in its place. |
-| `coverImageId` | The creator's pick for the .red cover. |
-| `sfwCoverImageId` | The .com cover: one of the creator's own images rated PG or PG-13. |
+| Column            | Meaning                                                                                                                    |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `sfwName`         | The .com title. Set means the face is on; `NULL` means off.                                                                |
+| `sfwDescription`  | The .com description. `NULL` while the face is on means .com shows none; the .red description is never shown in its place. |
+| `coverImageId`    | The creator's pick for the .red cover.                                                                                     |
+| `sfwCoverImageId` | The .com cover: one of the creator's own images rated PG or PG-13.                                                         |
 
 The `sfw*` names follow `UserProfile.sfwBio` / `sfwCoverImageId`. They are unrelated to
 `Model.sfwOnly`, which restricts what a resource may generate.

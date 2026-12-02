@@ -7,17 +7,15 @@ export type AdsTxtSource = { name: string; url: string; required: boolean };
 
 /** First source wins a duplicate record, so the primary seller goes first. */
 export const ADS_TXT_SOURCES: readonly AdsTxtSource[] = [
-  { name: 'snigel', url: 'https://cdn.snigelweb.com/adengine/civitai.com/ads.txt', required: true },
   {
     name: 'sparteo',
     url: 'https://gateway.actirise.com/services/adstxt/1fa142b2-967b-579f-a55e-ca210a784d12',
-    required: false,
+    required: true,
   },
 ];
 
 export const ADS_TXT_OWNER_DOMAIN = 'civitai.com';
-// One global manager. Sparteo's file declares sparteo.com; revisit when its tag is turned on.
-export const ADS_TXT_MANAGER_DOMAIN = 'snigelweb.com';
+export const ADS_TXT_MANAGER_DOMAIN = 'sparteo.com';
 
 /** Where the route redirects when it cannot build a file with the primary seller in it. */
 export const ADS_TXT_FALLBACK_URL = ADS_TXT_SOURCES[0].url;
@@ -112,6 +110,7 @@ export function mergeAdsTxt(sources: { name: string; body: string; note: string 
 export class AdsTxtUnavailableError extends Error {}
 
 export type AdsTxtDeps = {
+  sources: readonly AdsTxtSource[];
   fetchSource: (
     url: string
   ) => Promise<{ status: number; contentType: string | null; body: string }>;
@@ -122,6 +121,7 @@ export type AdsTxtDeps = {
 };
 
 const defaultDeps: AdsTxtDeps = {
+  sources: ADS_TXT_SOURCES,
   fetchSource: async (url) => {
     const res = await outboundFetch(url, { timeoutMs: FETCH_TIMEOUT_MS });
     return {
@@ -207,7 +207,7 @@ async function resolveSource(source: AdsTxtSource, deps: AdsTxtDeps) {
 
 export async function buildAdsTxt(deps: AdsTxtDeps = defaultDeps) {
   const resolved = await Promise.all(
-    ADS_TXT_SOURCES.map(async (source) => ({ source, body: await resolveSource(source, deps) }))
+    deps.sources.map(async (source) => ({ source, body: await resolveSource(source, deps) }))
   );
   const missingRequired = resolved.find(({ source, body }) => source.required && !body);
   if (missingRequired)

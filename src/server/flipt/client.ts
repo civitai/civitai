@@ -3,6 +3,9 @@ import { env } from '~/env/server';
 import { logToAxiom } from '../logging/client';
 
 export enum FLIPT_FEATURE_FLAGS {
+  // Creator Program: Buzz bought from Civitai (purchases, membership Buzz, redeemed Buzz codes)
+  // counts as bankable for the buyer. Off, missing or unreadable: it does not, the earlier rule.
+  CREATOR_PROGRAM_BOUGHT_BUZZ_BANKABLE = 'creator-program-bought-buzz-bankable',
   // The Crucible starting-image check job. Off, or Flipt unreadable: the job pauses and entries
   // wait unchecked; an enforce crucible's entries are then not accepted until it resumes.
   CRUCIBLE_STARTING_IMAGES_JOB = 'crucible-starting-images-job',
@@ -740,6 +743,11 @@ export enum FLIPT_FEATURE_FLAGS {
   // apply the nsfwAxes migration first. Shadow only: never changes the verdict. Evaluated with the
   // imageId, so ramp by percentage or boolean.
   IMAGE_AXIS_SHADOW_WRITE = 'image-axis-shadow-write',
+
+  // Submits a second, shadow-only scan of an ingested image on the v2 rater and stores its axes in
+  // Image.nsfwAxes. DEFAULT-OFF: apply the nsfwAxes migration first. Never changes the verdict.
+  // Evaluated with the imageId, so ramp by percentage.
+  IMAGE_AXIS_SHADOW_SCAN = 'image-axis-shadow-scan',
 
   // Runs sync-generator-loaded-resources. DEFAULT-OFF: while off, ModelVersion.generatorLoaded
   // freezes at its last value — once a UI reads it, clear it if this stays off. Boolean only.

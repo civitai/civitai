@@ -60,7 +60,7 @@ export default AuthedEndpoint(
       const notification = { id: stored.id, type: stored.type, details: stored.details };
       const features = getFeatureFlagsLazy({ user, req });
       await populateNotificationDetails([notification], {
-        showSfwFace: showsSfwFace(getRequestBrowsingLevel({ features, user })),
+        showSfwFace: showsSfwFace(getRequestBrowsingLevel({ features, user, req })),
       });
       return res.json(notification);
     } catch (error) {

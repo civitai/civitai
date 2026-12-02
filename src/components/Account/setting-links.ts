@@ -41,6 +41,7 @@ export const settingPanes: Record<string, string> = {
   'payment-methods': 'billing',
   payments: 'billing',
   'membership-gifts': 'billing',
+  'redeem-code': 'billing',
 
   accounts: 'security',
   'api-keys': 'security',

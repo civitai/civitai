@@ -1,6 +1,6 @@
 <script lang="ts">
   import RankBadge from '$lib/RankBadge.svelte';
-  import { count, percent } from '$lib/format';
+  import { compact, count, percent } from '$lib/format';
   import type { PlayerStatus } from '$lib/server/player-status';
 
   type Rank = {
@@ -9,6 +9,7 @@
     accuracyBar: number;
     goldMultiplier: number;
     dailyGoldCap: { from: number; to: number };
+    shieldCap: number;
     minDaysPlayed?: number;
   };
   let {
@@ -17,14 +18,14 @@
     badges,
     apprenticeBarPercent,
     levelGold,
-    knightLevel,
+    acolyteShieldCap,
   }: {
     ranks: Rank[];
     status: PlayerStatus;
     badges: Record<string, string>;
     apprenticeBarPercent: number;
     levelGold: number;
-    knightLevel: number;
+    acolyteShieldCap: number;
   } = $props();
 
   const next = $derived(status.nextRank);
@@ -48,7 +49,8 @@
       <dl>
         <div><dt>Accuracy bar</dt><dd>{apprenticeBarPercent}% on Trials</dd></div>
         <div><dt>Judging gold</dt><dd>None</dd></div>
-        <div><dt>Level gold</dt><dd>{count(levelGold)} a level, to level {knightLevel}</dd></div>
+        <div><dt>Level gold</dt><dd>{count(levelGold)} a level</dd></div>
+        <div><dt>Shields</dt><dd>Up to {acolyteShieldCap}</dd></div>
       </dl>
     </div>
   </li>
@@ -63,9 +65,10 @@
           <div><dt>Accuracy bar</dt><dd>{percent(rank.accuracyBar)}</dd></div>
           <div><dt>Gold multiplier</dt><dd>{rank.goldMultiplier}×</dd></div>
           <div>
-            <dt>Daily gold cap</dt>
-            <dd>{count(rank.dailyGoldCap.from)} to {count(rank.dailyGoldCap.to)} a day</dd>
+            <dt>Gold cap</dt>
+            <dd>{compact(rank.dailyGoldCap.from)}–{compact(rank.dailyGoldCap.to)} a day</dd>
           </div>
+          <div><dt>Shields</dt><dd>Up to {rank.shieldCap}</dd></div>
           {#if rank.minDaysPlayed}
             <div><dt>Days played</dt><dd>{rank.minDaysPlayed}+</dd></div>
           {/if}
@@ -184,6 +187,8 @@
   }
   dt {
     color: var(--io-parchment-muted);
+    text-align: left;
+    white-space: nowrap;
   }
   dd {
     margin: 0;

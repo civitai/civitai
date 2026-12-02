@@ -11,6 +11,12 @@ export type MeasuredUploadedImage = {
   mimeType: (typeof LISTING_ASSET_ALLOWED_MIME)[number];
   sizeBytes: number;
   /**
+   * More than one frame (animated WebP, or an APNG — which still measures as
+   * `image/png`). Reported, not refused: whether motion is acceptable is the
+   * caller's rule.
+   */
+  animated: boolean;
+  /**
    * The store's entity tag for the object these values were measured from — the
    * evidence that lets a later consumer tell "still those bytes" from "was those
    * bytes once". `null` when the backend returned none; see
@@ -100,6 +106,7 @@ export async function measureUploadedImageWithBytes(
       height: probe.height,
       mimeType,
       sizeBytes: probe.sizeBytes,
+      animated: probe.animated,
       etag: probe.etag,
     },
     bytes,

@@ -1,9 +1,11 @@
 /**
  * Void the open Scan Labels items whose image was blocked outside the queue, or deleted.
  *
- *   pnpm exec tsx --env-file=apps/moderator/.env apps/moderator/moderator-db/void-scan-labels-blocked-elsewhere.ts --readback
- *   pnpm exec tsx --env-file=apps/moderator/.env apps/moderator/moderator-db/void-scan-labels-blocked-elsewhere.ts
- *   pnpm exec tsx --env-file=apps/moderator/.env apps/moderator/moderator-db/void-scan-labels-blocked-elsewhere.ts --apply --expect=<n>
+ * Run from `apps/moderator`: the void imports `$lib`, which does not resolve from the repo root.
+ *
+ *   pnpm exec tsx --env-file=.env moderator-db/void-scan-labels-blocked-elsewhere.ts --readback
+ *   pnpm exec tsx --env-file=.env moderator-db/void-scan-labels-blocked-elsewhere.ts
+ *   pnpm exec tsx --env-file=.env moderator-db/void-scan-labels-blocked-elsewhere.ts --apply --expect=<n>
  *
  * `--readback` only counts, on `DATABASE_REPLICA_URL`: run it before and after the apply.
  * Without `--apply` the void runs on `DATABASE_URL` inside a transaction that is rolled back, so the
