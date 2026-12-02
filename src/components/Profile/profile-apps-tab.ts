@@ -18,11 +18,9 @@ export function canOpenProfileApps(features: AppsStoreFeatureFlags, user: Profil
  * tab never links to a page that 404s), AND the profile has at least one app THIS viewer could
  * find in the store.
  *
- * `appCount` is the profile overview's `storeAppCount` (`userProfile.overview`), which is
- * `getDeveloperTrackRecord`'s `appCount` for the profile's user, counted for THIS viewer after the
- * overview's shared cache (`getStoreAppCountForViewer`): the same store-visible set, for the same
- * viewer, that the tab's grid (`UserAppsGrid`, reading `listAvailable` with `userId`) lists. So
- * the tab shows exactly when its grid would not be empty, with no request of its own.
+ * `appCount` is `appListings.getDeveloperTrackRecord`'s `appCount` for the profile's user: the
+ * same store-visible set, for the same viewer, that the tab's grid (`UserAppsGrid`, reading
+ * `listAvailable` with `userId`) lists. So the tab shows exactly when its grid would not be empty.
  * The owner is a viewer like any other: their tab shows when they have a store-visible app, and
  * their drafts, pending and private listings (which the grid does not list either) do not count.
  *

@@ -43,8 +43,6 @@ import {
 import { noteDegradedRead } from '~/server/services/blocks/degraded-read-log';
 import { queryCache } from '~/server/utils/cache-helpers';
 import type { ListingAudienceFloor } from '~/shared/utils/app-listing-visibility';
-import { narrowStoreScope } from '~/shared/utils/store-visibility-scope';
-import type { SessionUser } from '~/types/session';
 
 export async function getDeveloperTrackRecord(args: {
   userId: number;
@@ -95,52 +93,4 @@ export async function getDeveloperTrackRecord(args: {
     appCount: Number(row?.appCount ?? 0),
     reviewCount: Number(row?.reviewCount ?? 0),
   };
-}
-
-/**
- * How many of `userId`'s apps THIS viewer could find in the store, for the profile overview
- * (`userProfile.overview` → `storeAppCount`), which decides whether the profile shows its Apps
- * tab. `null` when the store is dark for the viewer (scope `none`).
- *
- * 🔴 IT IS {@link getDeveloperTrackRecord}'s `appCount`, NOT A SECOND COUNT. The profile tab used
- * to ask `appListings.getDeveloperTrackRecord` for it as a separate request; this answers the
- * same question through the same function, so the tab and the listing page's "N apps" line
- * cannot disagree.
- *
- * 🔴 PER VIEWER, AND NEVER INSIDE THE OVERVIEW'S SHARED CACHE. The overview's counts are cached
- * per profile and shared by every viewer of a variant (`getUserContentOverview`), while this
- * number depends on the viewer's store scope, audience floor, host and mature state. So the
- * overview handler adds it to the payload AFTER the shared cache, per request, and the cache
- * that does apply is `getDeveloperTrackRecord`'s own, keyed on exactly those viewer axes.
- *
- * The gates are resolved here rather than by the store read middleware, the way the post-detail
- * app chip resolves them (`readAppChip`), and the applied scope is recorded under its own
- * entrypoint label so this non-store read stays legible next to the store reads.
- */
-export async function getStoreAppCountForViewer(args: {
-  userId: number;
-  user: SessionUser | undefined;
-  redCapable: boolean;
-  viewerBrowsingLevel: number | null | undefined;
-}): Promise<number | null> {
-  const [{ resolveStoreVisibilityScope, resolveViewerAudienceFloor }, { recordStoreScopeApplied }] =
-    await Promise.all([
-      import('~/server/services/app-blocks-flag'),
-      import('~/server/prom/store-scope.metrics'),
-    ]);
-  const [rawScope, floor] = await Promise.all([
-    resolveStoreVisibilityScope({ user: args.user }),
-    resolveViewerAudienceFloor({ user: args.user }),
-  ]);
-  recordStoreScopeApplied(rawScope as string | undefined, 'profile-overview', floor);
-  const scope = narrowStoreScope(rawScope);
-  if (scope === 'none') return null;
-  const { appCount } = await getDeveloperTrackRecord({
-    userId: args.userId,
-    scope,
-    floor,
-    redCapable: args.redCapable,
-    viewerBrowsingLevel: args.viewerBrowsingLevel,
-  });
-  return appCount;
 }
