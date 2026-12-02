@@ -88,11 +88,11 @@ func (r *Resolver) DetailCredential(ctx context.Context, req *http.Request) erro
 // DetailOptions are the `[id]` route's credential switches (DetailCredentialWith).
 type DetailOptions struct {
 	// InnerSpace is FEED_GO_V1_MODELS_ID_SERVE_BEARER_SPACE: a bearer holding an ASCII space or tab
-	// between other characters (`Bearer abc def`, `Bearer Bearer abc`) is decided as no credential
-	// instead of handed back (`bearer-malformed`). withBlockScope trims it and hands it to
-	// getSessionFromBearerToken, which hashes it and finds no ApiKey row (no key or token the app
-	// issues holds whitespace) and so no session, writing nothing: PublicEndpoint then answers as for
-	// any caller.
+	// between other characters (`Bearer abc def`, `Bearer Bearer abc`) is read on as any other bearer
+	// (its hash looked up as getSessionFromBearerToken looks it up) instead of handed back
+	// (`bearer-malformed`). No key or token the app issues holds whitespace, so the lookup finds no
+	// row: with the key-miss fill and FEED_GO_V1_ANSWER_UNKNOWN_KEY it is the unknown key Node hands to
+	// PublicEndpoint (counted in feed_go_v1_unknown_key_total), and without them the miss.
 	InnerSpace bool
 }
 
@@ -137,9 +137,9 @@ func (r *Resolver) DetailCredentialWith(ctx context.Context, req *http.Request, 
 	if strings.TrimSpace(k.Secret) == "" {
 		return fallback.New("bearer-unconfigured")
 	}
+	// blockBearer let through printable ASCII and tab only, and trimmed both ends: what fails plainToken
+	// here is a space or tab inside the token, which InnerSpace reads on as Node does.
 	if !plainToken(token) {
-		// blockBearer let through printable ASCII and tab only, and trimmed both ends: what fails
-		// plainToken here is a space or tab inside the token.
 		_ = opts.InnerSpace
 		return fallback.New("bearer-malformed")
 	}

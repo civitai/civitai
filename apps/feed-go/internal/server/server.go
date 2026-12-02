@@ -229,7 +229,7 @@ type Server struct {
 	// an Origin or an Authorization answered with the CORS preflight's 200.
 	V1ModelsIDServeMethods bool
 	// V1ModelsIDServeBearerSpace is FEED_GO_V1_MODELS_ID_SERVE_BEARER_SPACE: on `/api/v1/models/{id}`,
-	// a bearer with a space or tab inside it is answered as no credential (auth.DetailOptions.InnerSpace)
+	// a bearer with a space or tab inside it is looked up as any bearer (auth.DetailOptions.InnerSpace)
 	// instead of handed back (`bearer-malformed`).
 	V1ModelsIDServeBearerSpace bool
 	// V1ImagesServeMethods is FEED_GO_V1_IMAGES_SERVE_METHODS: the same on `/api/v1/images` (no

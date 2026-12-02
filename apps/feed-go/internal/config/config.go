@@ -480,8 +480,8 @@ type Config struct {
 	// CORS preflight's 200.
 	V1ModelsIDServeMethods bool
 	// V1ModelsIDServeBearerSpace is FEED_GO_V1_MODELS_ID_SERVE_BEARER_SPACE (default off): an `[id]`
-	// bearer with a space or tab inside it answered as no credential, as withBlockScope's lookup finds
-	// none, instead of handed back (`bearer-malformed`). Read with FEED_GO_V1_BEARER_AUTH only.
+	// bearer with a space or tab inside it looked up as any bearer, as withBlockScope's lookup does,
+	// instead of handed back (`bearer-malformed`). Read with FEED_GO_V1_BEARER_AUTH only.
 	V1ModelsIDServeBearerSpace bool
 	// V1ImagesServeMethods is FEED_GO_V1_IMAGES_SERVE_METHODS: the same on `/api/v1/images`, every
 	// OPTIONS included.
