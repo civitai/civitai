@@ -11,6 +11,7 @@ import { BUCKET_LEVELS } from '../queue/feed';
 import { canVote } from '../queue/ranks';
 import {
   servedTo,
+  paceLimits,
   pacingGate,
   type CastVoteResult,
   type QuestionOption,
@@ -341,8 +342,9 @@ export async function answerHiddenCheck(
   const now = deps.now();
   let graded: { outcome: CheckOutcome; xp: XpDelta[]; reset: boolean } | null = null;
   let ungraded = false;
+  const limits = await paceLimits(input, deps);
   const result = await db.transaction().execute(async (trx): Promise<HiddenCheckResult> => {
-    const until = await pacingGate(trx, input, now, deps);
+    const until = await pacingGate(trx, input.userId, now, limits);
     if (until) return { status: 'limited', until };
 
     const ref = await readWithoutJit(trx, async (trx) => {

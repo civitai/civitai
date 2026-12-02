@@ -15,7 +15,7 @@ import { mirrorXp, type XpDelta, type XpMirror } from '../progression/legacy-exp
 import { settleAndMirror, settleItemVotes } from '../progression/progression';
 import { ESCALATED_FROM_LEVEL_META_KEY, postShownToKnights } from '@civitai/db/knights';
 import { servableImage, servableImageContent } from '../image-gate';
-import { voteLockUntil, type VoteLimits } from './vote-rate';
+import { voteLockUntil, type VoteLimit, type VoteLimits } from './vote-rate';
 import { votePartitionName } from './vote-partition';
 import { RANKS, rankIndex, type Rank } from '../ranks';
 import { heldSql } from '../conversion/held';
@@ -660,19 +660,25 @@ const rankOrder = sql`CASE "i"."minRank" ${sql.join(
 /**
  * When a paced player may answer again, or null. Pacing must hold across parallel requests, so one player's answers queue on an
  * advisory lock before they count the ledger. Take it ahead of every row lock; nothing else waits on it while holding a lock of
- * its own, so it cannot join a deadlock cycle.
+ * its own, so it cannot join a deadlock cycle. `limits` come from `paceLimits`; none means unpaced.
  */
 export async function pacingGate(
   trx: Transaction<DB>,
-  input: { userId: number; isModerator?: boolean },
+  userId: number,
   now: Date,
-  deps: Pick<QueueDeps, 'voteLimits'>
+  limits: readonly VoteLimit[] | undefined
 ): Promise<Date | null> {
-  const pending = deps.voteLimits;
-  if (!pending || input.isModerator) return null;
-  const limits = await pending;
-  await lockPlayerVoting(trx, input.userId);
-  return voteLockUntil(trx, input.userId, now, limits);
+  if (!limits) return null;
+  await lockPlayerVoting(trx, userId);
+  return voteLockUntil(trx, userId, now, limits);
+}
+
+/** The limits a vote is paced by, none for a moderator. Read before the vote's transaction, which must not wait on Redis. */
+export async function paceLimits(
+  input: { isModerator?: boolean },
+  deps: Pick<QueueDeps, 'voteLimits'>
+): Promise<readonly VoteLimit[] | undefined> {
+  return input.isModerator ? undefined : await deps.voteLimits;
 }
 
 export async function castVote(
@@ -688,6 +694,7 @@ export async function castVote(
 ): Promise<CastVoteResult> {
   const now = deps.now();
   await ensureMonthPartition(db, { year: now.getUTCFullYear(), month: now.getUTCMonth() + 1 });
+  const limits = await paceLimits(input, deps);
 
   const { result, settledItemId, xp } = await db
     .transaction()
@@ -699,7 +706,7 @@ export async function castVote(
 
         // Ahead of every row lock, so a player's votes always queue in one order (see `insertVote`).
         await lockPlayerVoting(trx, input.userId);
-        const until = await pacingGate(trx, input, now, deps);
+        const until = await pacingGate(trx, input.userId, now, limits);
         if (until) return { result: { status: 'limited', until } as const };
 
         // The item row lock serialises every vote on one item: it is what keeps one vote per player

@@ -426,6 +426,17 @@ describe('a judgment on an item that settled before it arrived', () => {
     });
   });
 
+  it("passes a moderator's flag on, so their late judgment is not paced", async () => {
+    castVote.mockResolvedValue({ status: 'rejected', reason: 'not-open' });
+    creditLateJudgment.mockResolvedValueOnce(true);
+
+    await submit({ item: queueItem(504), answer: '4' }, { isModerator: true });
+    expect(creditLateJudgment).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ itemId: 504, isModerator: true })
+    );
+  });
+
   it('says nothing was counted when the credit is refused or fails', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     castVote.mockResolvedValue({ status: 'rejected', reason: 'not-open' });
