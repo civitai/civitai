@@ -128,6 +128,7 @@ describe('applyVotedTags — a downvoted rated tag', () => {
 
     expect(vi.mocked(deleteTagsOnImageNew)).toHaveBeenCalledWith([{ imageId: CLEAN, tagId: 8 }]);
     const applied = JSON.stringify(vi.mocked(dbMock.dbWrite.$executeRaw).mock.calls);
+    expect(applied).toContain(`"imageId\\":${CLEAN}`);
     expect(applied).not.toContain(`"imageId\\":${WITHHELD}`);
   });
 });
