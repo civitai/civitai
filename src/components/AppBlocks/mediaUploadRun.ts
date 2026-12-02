@@ -22,7 +22,6 @@ import {
   type MediaUploadKind,
 } from './mediaUploadLogic';
 
-
 export const MEDIA_UPLOAD_BLOCKED_ERROR = {
   image: 'this image was refused by the upload service',
   video: 'this video was refused by the upload service',

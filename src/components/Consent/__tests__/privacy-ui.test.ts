@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest';
+import { GOOGLE_CMP_ID } from '~/components/Ads/google-cmp';
 import {
-  ADMIRAL_CMP_ID,
   privacyLawApplies,
   shouldShowPrivacyUi,
   type PrivacySignals,
 } from '~/components/Consent/privacy-ui';
 
-const ADCONSENT_CMP_ID = 229;
+const OTHER_CMP_ID = 9;
 const none: PrivacySignals = {
-  cmpId: ADMIRAL_CMP_ID,
+  cmpId: GOOGLE_CMP_ID,
   gdprApplies: false,
   uspString: '1---',
   gppSections: [-1],
@@ -43,17 +43,15 @@ describe('privacyLawApplies', () => {
 });
 
 describe('shouldShowPrivacyUi', () => {
-  it('shows when Admiral is the CMP and a law applies', () => {
+  it('shows when the Google CMP is active and a law applies', () => {
     expect(shouldShowPrivacyUi({ ...none, gdprApplies: true })).toBe(true);
   });
 
-  it('hides when Admiral is the CMP but no law applies', () => {
+  it('hides when the Google CMP is active but no law applies', () => {
     expect(shouldShowPrivacyUi(none)).toBe(false);
   });
 
-  it('hides while AdConsent is still the CMP, even where a law applies', () => {
-    expect(shouldShowPrivacyUi({ ...none, cmpId: ADCONSENT_CMP_ID, uspString: '1YNN' })).toBe(
-      false
-    );
+  it('hides while another CMP is active, even where a law applies', () => {
+    expect(shouldShowPrivacyUi({ ...none, cmpId: OTHER_CMP_ID, uspString: '1YNN' })).toBe(false);
   });
 });

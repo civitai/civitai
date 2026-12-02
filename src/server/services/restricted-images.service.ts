@@ -160,7 +160,8 @@ export async function flagRestrictedImages(
  * Logged, not thrown: the resources are already written, and the reconcile job applies the same
  * rule, so a failure here must not fail the write. Not for use inside a transaction, where a
  * failed statement aborts it anyway. Offers the newest `RESTRICTED_REVIEW_FLAG_OFFER` flagged images to Knights
- * restricted review (`queueRestrictedReviewForKnights`); the rest of a large version merge is left to its backlog mode.
+ * restricted review (`queueRestrictedReviewForKnights`), which queues at most `RESTRICTED_REVIEW_FLAG_ARRIVALS` of
+ * them; the rest is left to its backlog mode.
  */
 export async function flagImagesOnRestrictedVersions({
   modelVersionIds,
