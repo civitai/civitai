@@ -414,8 +414,9 @@ type cachedAPIKey struct {
 
 // resolveBearer is getSessionFromBearerToken for an API key, followed by the parts of createContext and
 // enforceTokenScope that decide the viewer. (nil, nil) is signed out: the app's session is null, and
-// its cookies are not read.
-func (r *Resolver) resolveBearer(ctx context.Context, key string) (*SessionUser, error) {
+// its cookies are not read. With uncacheable (ResolveOptions.Uncacheable) a key the app never caches is
+// read from its primary row (readPrincipalWith) and handed back as a scoped key marked Uncacheable.
+func (r *Resolver) resolveBearer(ctx context.Context, key string, uncacheable bool) (*SessionUser, error) {
 	k := r.APIKeys
 	if strings.TrimSpace(k.Secret) == "" {
 		return nil, fallback.New("bearer-unconfigured")
@@ -431,7 +432,7 @@ func (r *Resolver) resolveBearer(ctx context.Context, key string) (*SessionUser,
 		return nil, nil
 	}
 	now := k.now()
-	apiKey, err := k.readPrincipal(ctx, SecretHash(key, k.Secret), now)
+	apiKey, err := k.readPrincipalWith(ctx, SecretHash(key, k.Secret), now, uncacheable)
 	if err != nil {
 		return nil, err
 	}
@@ -448,7 +449,7 @@ func (r *Resolver) resolveBearer(ctx context.Context, key string) (*SessionUser,
 	// and owner views (withModeratorRightsFor, credentialViews) and is held to each procedure's scope:
 	// handed back, carrying the key for a procedure that decides it (ScopedKeyOf).
 	if !apiKey.fullUserKey() {
-		return nil, scopedKeyError{error: fallback.New("bearer-scoped-key"), key: ScopedKey{User: u, Scope: apiKey.scope}}
+		return nil, scopedKeyError{error: fallback.New("bearer-scoped-key"), key: ScopedKey{User: u, Scope: apiKey.scope, Uncacheable: apiKey.uncacheable}}
 	}
 	return u, nil
 }
