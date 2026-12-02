@@ -69,7 +69,7 @@ export function SaveSongToggle({
   });
 
   if (!canSave) return null;
-  // The server flips whatever is stored, so a click before the list arrives would undo a saved song.
+  // Until the list arrives every heart reads unsaved, so a tap would send the wrong state.
   const isLoading = isPending || savedIds === undefined;
   const saved = !!savedIds?.includes(songId);
   return (

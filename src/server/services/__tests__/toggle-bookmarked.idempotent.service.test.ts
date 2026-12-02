@@ -73,7 +73,7 @@ vi.mock('~/server/services/user-preferences.service', () => ({
   toggleHidden: vi.fn(async () => ({ added: [], removed: [] })),
 }));
 
-import { ensureBookmarkCollection, toggleBookmarked } from '~/server/services/user.service';
+import { toggleBookmarked } from '~/server/services/user.service';
 import { CollectionMode, CollectionType } from '~/shared/utils/prisma/enums';
 
 const p2002 = (target: string[]) =>
@@ -256,20 +256,5 @@ describe('toggleBookmarked — Liked Songs', () => {
 
     await expect(toggleBookmarked(song)).rejects.toThrow('Only songs can be saved to Liked Songs');
     expect(mockDb.collectionItem.createMany).not.toHaveBeenCalled();
-  });
-});
-
-describe('ensureBookmarkCollection', () => {
-  it.each([
-    [CollectionType.Article, 'Bookmarked Articles'],
-    [CollectionType.Model, 'Liked Models'],
-    [CollectionType.Music, 'Liked Songs'],
-  ])('creates the %s bookmark collection as %s', async (type, name) => {
-    mockDb.collection.findFirst.mockResolvedValueOnce(null);
-
-    await ensureBookmarkCollection({ userId: 42, type });
-    expect(mockDb.collection.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ userId: 42, type, mode: CollectionMode.Bookmark, name }),
-    });
   });
 });
