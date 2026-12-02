@@ -11,7 +11,10 @@ import { setEnv } from '~/__tests__/mocks/env.mock';
 import { REDIS_SYS_KEYS } from '~/server/redis/client';
 import { isMinorContentRestricted } from '@civitai/shared/minor-content-gate';
 import { NsfwLevel } from '~/server/common/enums';
-import { allBrowsingLevelsFlag } from '~/shared/constants/browsingLevel.constants';
+import {
+  allBrowsingLevelsFlag,
+  sfwBrowsingLevelsFlag,
+} from '~/shared/constants/browsingLevel.constants';
 import {
   ArticleIngestionStatus,
   ArticleStatus,
@@ -57,6 +60,7 @@ const toPglite = (strings: TemplateStringsArray | Prisma.Sql, ...values: unknown
 
 const EXCLUDED_TAG = 77;
 const ALL = allBrowsingLevelsFlag;
+const SFW = sfwBrowsingLevelsFlag;
 
 vi.mock('~/server/prom/client', async (importOriginal) => ({
   ...(await importOriginal<typeof PromClient>()),
@@ -71,18 +75,15 @@ vi.mock('~/server/clickhouse/client', () => ({ clickhouse: {} }));
 
 const levels = [NsfwLevel.PG, NsfwLevel.PG13, NsfwLevel.R, NsfwLevel.X, NsfwLevel.XXX];
 
-// A synthetic browsing-settings addon applying every exclusion at every level, so each drop the
-// listing derives from the addons has a fixture. Read once per file: the getter memoizes it.
+// Synthetic browsing-settings addons, so each drop the listing derives from them has a fixture:
+// poi and tag exclusions at every level, the minor exclusion only for a request that includes a
+// level outside SFW, so a count resolved at the wrong level disagrees with the listing. Read once
+// per file: the getter memoizes it.
 redisMock.sysRedis.get.mockImplementation((async (key: string) =>
   key === REDIS_SYS_KEYS.SYSTEM.BROWSING_SETTING_ADDONS
     ? JSON.stringify([
-        {
-          type: 'some',
-          nsfwLevels: levels,
-          disableMinor: true,
-          disablePoi: true,
-          excludedTagIds: [EXCLUDED_TAG],
-        },
+        { type: 'some', nsfwLevels: levels, disablePoi: true, excludedTagIds: [EXCLUDED_TAG] },
+        { type: 'some', nsfwLevels: levels.filter((l) => !(l & SFW)), disableMinor: true },
       ])
     : null) as never);
 dbMock.dbWrite.tag.findMany.mockResolvedValue([]);
@@ -101,6 +102,7 @@ const UPLOADER = 200;
 const MODERATOR = 300;
 const REVIEWED = 9001; // owned by OWNER; every item submitted by UPLOADER
 const OWN_UPLOADS = 9002; // owned by UPLOADER, holding the same images
+const MODERATED = 9003; // owned by MODERATOR, holding the same images
 
 const restrictedLevel = levels.find((l) =>
   isMinorContentRestricted({ minor: true, nsfwLevel: l })
@@ -203,7 +205,8 @@ beforeAll(async () => {
     );
 
     INSERT INTO "Collection" ("id","userId","mode","type") VALUES
-      (${REVIEWED}, ${OWNER}, 'Contest', 'Image'), (${OWN_UPLOADS}, ${UPLOADER}, 'Contest', 'Image');
+      (${REVIEWED}, ${OWNER}, 'Contest', 'Image'), (${OWN_UPLOADS}, ${UPLOADER}, 'Contest', 'Image'),
+      (${MODERATED}, ${MODERATOR}, 'Contest', 'Image');
   `);
   const triggers = readFileSync(
     join(
@@ -233,7 +236,7 @@ beforeAll(async () => {
         image.id,
         image.tag,
       ]);
-    for (const [offset, collectionId] of [REVIEWED, OWN_UPLOADS].entries())
+    for (const [offset, collectionId] of [REVIEWED, OWN_UPLOADS, MODERATED].entries())
       await holder.db.query(
         `INSERT INTO "CollectionItem" ("id","collectionId","imageId") VALUES ($1,$2,$3)`,
         [offset * 100 + image.id, collectionId, image.id]
@@ -254,18 +257,18 @@ beforeEach(() => {
 type Viewer = { id: number; isModerator: boolean };
 const VIEWERS: [string, Viewer, number][] = [
   ['the owner', { id: OWNER, isModerator: false }, REVIEWED],
-  ['a moderator', { id: MODERATOR, isModerator: true }, REVIEWED],
+  ['a moderator, on a collection they own', { id: MODERATOR, isModerator: true }, MODERATED],
   ['the uploader, reviewing their own images', { id: UPLOADER, isModerator: false }, OWN_UPLOADS],
 ];
 
-const listedImageIds = async (viewer: Viewer, collectionId: number) => {
+const listedImageIds = async (viewer: Viewer, collectionId: number, browsingLevel = ALL) => {
   const { items } = await getCollectionItemsByCollectionId({
     input: {
       collectionId,
       statuses: [CollectionItemStatus.REVIEW],
       forReview: true,
       limit: 50,
-      browsingLevel: ALL,
+      browsingLevel,
     } as never,
     user: viewer as never,
     asOwner: true,
@@ -286,25 +289,35 @@ describe('the review counts match the review listing', () => {
     ]);
   });
 
-  it.each(VIEWERS)('counts what the listing shows to %s', async (_, viewer, collectionId) => {
-    const listed = await listedImageIds(viewer, collectionId);
+  it.each(
+    VIEWERS.flatMap(([name, viewer, collectionId]) => [
+      [`${name}, at every level`, viewer, collectionId, ALL] as const,
+      [`${name}, at SFW levels`, viewer, collectionId, SFW] as const,
+    ])
+  )('counts what the listing shows to %s', async (_, viewer, collectionId, levels) => {
+    const listed = await listedImageIds(viewer, collectionId, levels);
     const { byCollection } = await getPendingCollectionReviewCounts({
       userId: viewer.id,
-      levels: ALL,
+      levels,
       views: views(viewer),
     });
-    const single = await getPendingReviewCount(collectionId, ALL, {
+    const single = await getPendingReviewCount(collectionId, levels, {
       id: viewer.id,
       ...views(viewer),
     });
 
     expect(single).toBe(listed.length);
-    // A moderator who neither owns nor manages the collection has no badge for it.
-    if (!viewer.isModerator) expect(byCollection[collectionId] ?? 0).toBe(listed.length);
+    expect(byCollection[collectionId] ?? 0).toBe(listed.length);
+  });
+
+  it('at SFW levels, the owner is listed the image only a mature-level addon drops', async () => {
+    expect(await listedImageIds({ id: OWNER, isModerator: false }, REVIEWED, SFW)).toContain(
+      IMAGES['minor-flagged, dropped by the addon'].id
+    );
   });
 
   it('a moderator and the uploader are listed every fixture', async () => {
-    expect(await listedImageIds({ id: MODERATOR, isModerator: true }, REVIEWED)).toEqual(ALL_IDS);
+    expect(await listedImageIds({ id: MODERATOR, isModerator: true }, MODERATED)).toEqual(ALL_IDS);
     expect(await listedImageIds({ id: UPLOADER, isModerator: false }, OWN_UPLOADS)).toEqual(
       ALL_IDS
     );
