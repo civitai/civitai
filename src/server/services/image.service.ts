@@ -8557,7 +8557,7 @@ export async function updateImageAcceptableMinor({
         .updateTable('Image as i')
         .set({ acceptableMinor, updatedAt: new Date() })
         .where('i.id', '=', id)
-        .where(notWithheldRowSql({ csamReview: isModerator && csamReview }))
+        .where(notWithheldRowSql(isModerator ? { csamReview } : { csamReview: false }))
         .returning(['i.id', 'i.acceptableMinor'])
         .executeTakeFirst()
     : await dbWrite.image.update({
