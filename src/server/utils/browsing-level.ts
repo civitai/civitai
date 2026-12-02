@@ -78,9 +78,19 @@ export async function getServerImageQueryFilters(
   return { browsingLevel, excludedTagIds, disablePoi, disableMinor };
 }
 
-/** `getServerBrowsingLevel` for a request whose feature flags are already resolved. */
-export const getRequestBrowsingLevel = ({ features, user }: Pick<Context, 'features' | 'user'>) =>
-  getServerBrowsingLevel({ canViewNsfw: !!features.canViewNsfw, user });
+/**
+ * `getServerBrowsingLevel` for a request whose feature flags are already resolved. A request with
+ * no Host (or no req) gets PG, as in `requestDomainBrowsingLevelCap`: its `canViewNsfw` passed
+ * without a domain to check.
+ */
+export const getRequestBrowsingLevel = ({
+  features,
+  user,
+  req,
+}: Pick<Context, 'features' | 'user'> & { req: Pick<NextApiRequest, 'headers'> | undefined }) =>
+  req?.headers?.host
+    ? getServerBrowsingLevel({ canViewNsfw: !!features.canViewNsfw, user })
+    : publicBrowsingLevelsFlag;
 
 /**
  * What the viewer may see, with the SFW domain applied.
