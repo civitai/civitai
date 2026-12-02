@@ -126,10 +126,11 @@ export function videoFrameSampling(
       first: VIDEO_FRAME_EXTRACTION,
       spreadRates: [
         spreadRateOver(SCAN_FLOOR_SECONDS),
-        // With no length at all, cover out to the longest video an upload may be.
-        ...(reportedSeconds === undefined
-          ? [spreadRateOver(constants.mediaUpload.maxVideoDurationSeconds)]
-          : coverageBeyond(SCAN_FLOOR_SECONDS)),
+        // Unmeasured, the report alone can't bound the length: cover out to the longest video an
+        // upload may be, or the report if it is longer.
+        spreadRateOver(
+          Math.max(constants.mediaUpload.maxVideoDurationSeconds, reportedSeconds ?? 0)
+        ),
       ],
     };
   const coverage = coverageBeyond(

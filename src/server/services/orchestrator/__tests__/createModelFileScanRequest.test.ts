@@ -900,8 +900,11 @@ describe('createImageIngestionRequest video frame sampling', () => {
     expect(input.maxFrames).toBe(MAX_SPREAD_FRAMES);
     expect(framesEmitted(input, duration)).toBeLessThanOrEqual(MAX_SPREAD_FRAMES);
   };
+  // Unmeasured: the floor spread, plus coverage out to the upload cap whatever the report says.
   const expectFallbackSpread = () => {
-    const [first, spread] = extractions();
+    const cap = constants.mediaUpload.maxVideoDurationSeconds;
+    const [first, spread, coverage, ...rest] = extractions();
+    expect(rest).toEqual([]);
     expect(first).toEqual(todaysFirstExtraction);
     expect(spread.name).toBe('videoFramesSpread');
     expectEverySampleKeptWithinCap(spread.input, SCAN_FLOOR_SECONDS);
@@ -909,6 +912,9 @@ describe('createImageIngestionRequest video frame sampling', () => {
       SCAN_FLOOR_SECONDS * 0.95
     );
     expect(repeatsOver('videoFramesSpread')).toHaveLength(2);
+    expectEverySampleKeptWithinCap(coverage.input, cap);
+    expect(lastSampleSeconds(coverage.input, cap)).toBeGreaterThanOrEqual(cap * 0.95);
+    expect(repeatsOver(coverage.name as string)).toHaveLength(2);
   };
   const durationLog = () =>
     mockLogToAxiom.mock.calls
@@ -1061,13 +1067,12 @@ describe('createImageIngestionRequest video frame sampling', () => {
     expect(repeatsOver(coverage.name as string)).toHaveLength(2);
   });
 
-  it('spreads once at the floor spacing when the probe has no answer and the report is shorter', async () => {
+  it('covers the upload cap when the probe has no answer and the report is shorter', async () => {
     reportedDuration(200);
     probedDuration(undefined);
     await submitVideo();
 
     expectFallbackSpread();
-    expect(extractions()).toHaveLength(2);
   });
 
   it('adds no coverage when the reported and probed lengths agree', async () => {
@@ -1146,6 +1151,15 @@ describe('createImageIngestionRequest video frame sampling', () => {
     expectFallbackSpread();
   });
 
+  it('covers the upload cap 3s into a probe that never answers, with no report', async () => {
+    mockInvokeVideoMetadata.mockReturnValueOnce(new Promise(() => undefined));
+    const submitted = submitVideo();
+    await vi.advanceTimersByTimeAsync(3_000);
+    await submitted;
+
+    expectFallbackSpread();
+  });
+
   it('submits at the fallback spacing 3s into a probe that never answers', async () => {
     reportedDuration(30);
     mockInvokeVideoMetadata.mockReturnValueOnce(new Promise(() => undefined));
@@ -1215,7 +1229,11 @@ describe('videoFrameSampling scan floor', () => {
     expect(videoFrameSampling(undefined, cap).spreadRates).toEqual([FLOOR_SPREAD_RATE, 99 / cap]);
   });
 
-  it('spreads once at the floor for an unmeasured video reported within it', () => {
-    expect(videoFrameSampling(undefined, 200).spreadRates).toEqual([FLOOR_SPREAD_RATE]);
+  it('covers the upload cap for an unmeasured video reported shorter than it', () => {
+    expect(videoFrameSampling(undefined, 30).spreadRates).toEqual([FLOOR_SPREAD_RATE, 99 / 900]);
+  });
+
+  it('covers a reported length past the cap for an unmeasured video', () => {
+    expect(videoFrameSampling(undefined, 3600).spreadRates).toEqual([FLOOR_SPREAD_RATE, 99 / 3600]);
   });
 });
