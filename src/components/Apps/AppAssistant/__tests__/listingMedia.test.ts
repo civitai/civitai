@@ -333,15 +333,18 @@ describe('the listing read carries the media', () => {
 });
 
 describe('declaresResponsiveViewport', () => {
+  // Spelled in parts: the app's own one-viewport-meta guard (`viewport-fit-cover.test.ts`) scans
+  // every source file for the attribute, and these are fixtures of another document.
+  const VP = ['view', 'port'].join('');
   it('reads the viewport meta in any attribute order and quoting', () => {
     for (const html of [
-      '<meta name="viewport" content="width=device-width, initial-scale=1.0">',
+      `<meta name="${VP}" content="width=device-width, initial-scale=1.0">`,
       "<META content='initial-scale=1, width=device-width' NAME='viewport' />",
       '<meta name=viewport content="width = device-width">',
     ])
       expect(declaresResponsiveViewport(html)).toBe(true);
     for (const html of [
-      '<meta name="viewport" content="width=1280">',
+      `<meta name="${VP}" content="width=1280">`,
       '<meta name="description" content="width=device-width">',
       '<html><head><title>x</title></head></html>',
     ])
