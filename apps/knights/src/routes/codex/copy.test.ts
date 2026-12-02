@@ -11,7 +11,6 @@ describe('codex copy', () => {
     'weight of your votes',
     'consensus',
     'moderator',
-    'smite',
     'escalat',
     'majority',
   ])('says nothing of %s, which is behind the scenes', (internal) => {

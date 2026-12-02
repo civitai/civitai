@@ -212,9 +212,9 @@
         </p>
         <p>
           A shield is used up automatically, either way: it keeps your streak when you miss exactly one day
-          (miss two or more and the streak resets), and it blocks the smite when you fail a skill check. Only a
-          failed skill check's smite can be blocked; other smites, such as an Acolyte's for too many wrong answers or
-          one a moderator gives, never are.
+          (miss two or more and the streak resets), and it can block a smite. Not every smite can be blocked: an
+          Acolyte's for too many wrong answers, for one, never is. When a shield blocks a smite, your judgment
+          history says so.
         </p>
         <p>
           Reach a streak of {facts.watch.badgeStreaks.join(', ')} days and you earn a Vigil badge for it, once
