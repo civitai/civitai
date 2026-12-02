@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as Revocation from '~/server/services/user-token-revocation.service';
 import type * as ApiKeyService from '~/server/services/api-key.service';
-import type * as SourcePublish from '~/server/services/blocks/app-source-publish.service';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
 
 vi.mock('~/server/db/kyselyDb', async () =>
@@ -13,15 +12,9 @@ vi.mock('~/server/db/kyselyDb', async () =>
 // in the orchestrator's auth cache. `revokeUserTokens` does that and is covered on its own; this
 // pins that every ban and deletion reaches it.
 
-const { revokeUserTokens, forgetGenerationToken, unpublishSourcesForUser } = vi.hoisted(() => ({
+const { revokeUserTokens, forgetGenerationToken } = vi.hoisted(() => ({
   revokeUserTokens: vi.fn(),
   forgetGenerationToken: vi.fn(async () => undefined),
-  unpublishSourcesForUser: vi.fn<(userId: number) => Promise<number>>(async () => 0),
-}));
-// The published source views of a banned user come down (`app-source-publish.service`).
-vi.mock('~/server/services/blocks/app-source-publish.service', async (importOriginal) => ({
-  ...(await importOriginal<typeof SourcePublish>()),
-  unpublishSourcesForUser,
 }));
 vi.mock('~/server/services/api-key.service', async (importOriginal) => ({
   ...(await importOriginal<typeof ApiKeyService>()),
@@ -213,17 +206,38 @@ describe('a ban disables OAuth apps and app access', () => {
 });
 
 describe('banning unpublishes the account’s published app sources', () => {
+  // The real `unpublishSourcesForUser` runs; only its database read is answered here. It lists the
+  // account's on-site listings by owner (`FROM "app_listings" al … oc."userId" = <id>`).
+  let ownerReads: unknown[];
+  let failRead: Error | null;
+  beforeEach(() => {
+    ownerReads = [];
+    failRead = null;
+    const prior = dbMock.dbWrite.$queryRaw.getMockImplementation();
+    dbMock.dbWrite.$queryRaw.mockImplementation((async (
+      strings: TemplateStringsArray,
+      ...values: unknown[]
+    ) => {
+      if (strings.join('?').includes('FROM "app_listings" al')) {
+        ownerReads.push(values[0]);
+        if (failRead) throw failRead;
+        return [];
+      }
+      return prior ? prior(strings, ...values) : [];
+    }) as never);
+  });
+
   it('a ban runs the unpublish for that account', async () => {
     dbMock.dbRead.user.findUnique.mockResolvedValue(account(null) as never);
     dbMock.dbWrite.user.findUnique.mockResolvedValue(account(null) as never);
     await toggleBan({ id: USER, userId: 1, isModerator: true } as never);
-    expect(unpublishSourcesForUser).toHaveBeenCalledExactlyOnceWith(USER);
+    await vi.waitFor(() => expect(ownerReads).toEqual([USER]));
   });
 
   it('when it fails, the ban still completes and the failure is logged', async () => {
     dbMock.dbRead.user.findUnique.mockResolvedValue(account(null) as never);
     dbMock.dbWrite.user.findUnique.mockResolvedValue(account(null) as never);
-    unpublishSourcesForUser.mockRejectedValueOnce(new Error('source host down'));
+    failRead = new Error('listing read failed');
     await expect(
       toggleBan({ id: USER, userId: 1, isModerator: true } as never)
     ).resolves.toBeDefined();
@@ -232,7 +246,7 @@ describe('banning unpublishes the account’s published app sources', () => {
         expect.objectContaining({
           type: 'error',
           name: 'ban-user-unpublish-sources',
-          message: 'source host down',
+          message: 'listing read failed',
         })
       )
     );
@@ -242,6 +256,6 @@ describe('banning unpublishes the account’s published app sources', () => {
     dbMock.dbRead.user.findUnique.mockResolvedValue(account(new Date()) as never);
     dbMock.dbWrite.user.findUnique.mockResolvedValue(account(new Date()) as never);
     await toggleBan({ id: USER, userId: 1, isModerator: true } as never);
-    expect(unpublishSourcesForUser).not.toHaveBeenCalled();
+    expect(ownerReads).toEqual([]);
   });
 });

@@ -38,15 +38,7 @@ const {
   mockSetIcon,
   mockIsAppBlocksEnabled,
   mockIsAppBlocksAuthorEnabled,
-  mockPublishSource,
-  mockUnpublishSource,
-  mockSourceState,
-  mockLiftTakedown,
 } = vi.hoisted(() => ({
-  mockPublishSource: vi.fn(async () => ({ public: true, url: 'u', sha: 's', changed: true })),
-  mockUnpublishSource: vi.fn(async () => ({ public: false, url: null, sha: null, changed: true })),
-  mockSourceState: vi.fn(async () => ({ hasSourceRepo: false })),
-  mockLiftTakedown: vi.fn(async () => ({ lifted: true })),
   mockSubmit: vi.fn(async () => ({ listingId: 'apl_1', publishRequestId: 'alpr_1', slug: 's' })),
   // Returns the real service shape: the close OUTCOME, which the router now passes
   // through so the UI can distinguish "a draft was discarded" from "your live listing is
@@ -87,12 +79,6 @@ vi.mock('~/server/services/blocks/offsite-listing.service', () => ({
 vi.mock('~/server/services/blocks/app-listing-assets.service', () => ({
   setListingIcon: mockSetIcon,
 }));
-vi.mock('~/server/services/blocks/app-source-publish.service', () => ({
-  publishAppSource: mockPublishSource,
-  unpublishAppSource: mockUnpublishSource,
-  getAppSourcePublishState: mockSourceState,
-  liftSourceTakedown: mockLiftTakedown,
-}));
 vi.mock('~/server/services/app-blocks-flag', () => ({
   isAppBlocksEnabled: mockIsAppBlocksEnabled,
   isAppBlocksAuthorEnabled: mockIsAppBlocksAuthorEnabled,
@@ -120,6 +106,7 @@ vi.mock('~/server/utils/server-domain', () => ({
 }));
 
 import { appListingsRouter } from '../app-listings.router';
+import { dbMock } from '~/__tests__/mocks/db.mock';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 
 /** Faithful per-user author gate: ON iff the caller is a mod OR in the tester cohort. */
@@ -483,52 +470,74 @@ describe('setIcon — widened author flag gate + service owner check', () => {
 });
 
 describe('source publishing procs — author flag gate, and the actor handed down', () => {
-  it('non-author → refused, no service called', async () => {
+  // The real `app-source-publish.service` runs on the db mock. A listing whose app belongs to
+  // user 99 makes each branch answer differently: publishing refuses a non-owner (moderator
+  // included) with the publish message, unpublishing refuses a non-owner with its own message,
+  // and a moderator's unpublish passes the gate and stops at "no source repo".
+  const LISTING_ID = 'apl_someone_elses';
+  beforeEach(() => {
+    dbMock.dbWrite.appListing.findUnique.mockResolvedValue({
+      id: LISTING_ID,
+      slug: 'their-app',
+      kind: 'onsite',
+      status: 'approved',
+      appBlockId: 'ab_theirs',
+      revisionOfId: null,
+    } as never);
+    dbMock.dbRead.appBlock.findUnique.mockResolvedValue({ app: { userId: 99 } } as never);
+    dbMock.dbWrite.$queryRaw.mockResolvedValue([] as never);
+    dbMock.dbWrite.keyValue.deleteMany.mockResolvedValue({ count: 1 } as never);
+  });
+  const PUBLISH_REFUSED = "Only the app's owner can make its source public.";
+  const UNPUBLISH_REFUSED = "Only the app's owner or a moderator can make its source private.";
+  const NO_REPO =
+    'This app has no source repository on Civitai to publish. One is made when App Assistant saves the app or when it is forked.';
+
+  it('non-author → refused before the service reads anything', async () => {
     const caller = appListingsRouter.createCaller(fakeCtx(nonAuthor) as never);
     await expect(
-      caller.setSourcePublic({ appListingId: 'apl_1', public: true })
+      caller.setSourcePublic({ appListingId: LISTING_ID, public: true })
     ).rejects.toBeInstanceOf(TRPCError);
-    await expect(caller.getSourcePublishState({ appListingId: 'apl_1' })).rejects.toBeInstanceOf(
+    await expect(caller.getSourcePublishState({ appListingId: LISTING_ID })).rejects.toBeInstanceOf(
       TRPCError
     );
-    expect(mockPublishSource).not.toHaveBeenCalled();
-    expect(mockSourceState).not.toHaveBeenCalled();
+    expect(dbMock.dbWrite.appListing.findUnique).not.toHaveBeenCalled();
   });
 
-  it('public: true publishes and public: false unpublishes, as the caller (owner)', async () => {
+  it('public: true publishes and public: false unpublishes, as the caller', async () => {
     const caller = appListingsRouter.createCaller(fakeCtx(tester) as never);
-    await caller.setSourcePublic({ appListingId: 'apl_1', public: true });
-    expect(mockPublishSource).toHaveBeenCalledExactlyOnceWith({
-      appListingId: 'apl_1',
-      actor: expect.objectContaining({ id: tester.id, isModerator: false }),
-    });
-    expect(mockUnpublishSource).not.toHaveBeenCalled();
-    await caller.setSourcePublic({ appListingId: 'apl_1', public: false });
-    expect(mockUnpublishSource).toHaveBeenCalledExactlyOnceWith({
-      appListingId: 'apl_1',
-      actor: expect.objectContaining({ id: tester.id, isModerator: false }),
-      reason: null,
-    });
-    expect(mockPublishSource).toHaveBeenCalledTimes(1);
+    await expect(
+      caller.setSourcePublic({ appListingId: LISTING_ID, public: true })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: PUBLISH_REFUSED });
+    await expect(
+      caller.setSourcePublic({ appListingId: LISTING_ID, public: false })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: UNPUBLISH_REFUSED });
   });
 
-  it('a moderator’s unpublish carries the moderator flag and the reason; lift and state are theirs too', async () => {
+  it('a moderator is handed down as one: may not publish, may unpublish, lift and read the state', async () => {
     const caller = appListingsRouter.createCaller(fakeCtx(mod) as never);
-    await caller.setSourcePublic({ appListingId: 'apl_1', public: false, reason: 'abuse' });
-    expect(mockUnpublishSource).toHaveBeenCalledExactlyOnceWith({
-      appListingId: 'apl_1',
-      actor: expect.objectContaining({ id: mod.id, isModerator: true }),
-      reason: 'abuse',
+    await expect(
+      caller.setSourcePublic({ appListingId: LISTING_ID, public: true })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: PUBLISH_REFUSED });
+    await expect(
+      caller.setSourcePublic({ appListingId: LISTING_ID, public: false, reason: 'abuse' })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: NO_REPO });
+    await expect(caller.liftSourceTakedown({ appListingId: LISTING_ID })).resolves.toEqual({
+      lifted: true,
     });
-    await caller.liftSourceTakedown({ appListingId: 'apl_1' });
-    expect(mockLiftTakedown).toHaveBeenCalledExactlyOnceWith({
-      appListingId: 'apl_1',
-      actor: expect.objectContaining({ id: mod.id, isModerator: true }),
+    expect(dbMock.dbWrite.keyValue.deleteMany).toHaveBeenCalledExactlyOnceWith({
+      where: { key: `app-source-takedown:${LISTING_ID}` },
     });
-    await caller.getSourcePublishState({ appListingId: 'apl_1' });
-    expect(mockSourceState).toHaveBeenCalledExactlyOnceWith({
-      appListingId: 'apl_1',
-      actor: expect.objectContaining({ id: mod.id, isModerator: true }),
+    await expect(caller.getSourcePublishState({ appListingId: LISTING_ID })).resolves.toMatchObject(
+      { hasSourceRepo: false }
+    );
+  });
+
+  it('a non-moderator cannot lift a takedown', async () => {
+    const caller = appListingsRouter.createCaller(fakeCtx(tester) as never);
+    await expect(caller.liftSourceTakedown({ appListingId: LISTING_ID })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
     });
+    expect(dbMock.dbWrite.keyValue.deleteMany).not.toHaveBeenCalled();
   });
 });

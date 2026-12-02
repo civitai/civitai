@@ -202,6 +202,7 @@ async function resolveTarget(
   actor: SourcePublishActor,
   allowModerator: boolean
 ): Promise<Target> {
+  // primary: the listing's status and owner guard the write that follows.
   const listing = await dbWrite.appListing.findUnique({
     where: { id: appListingId },
     select: {
@@ -415,6 +416,7 @@ async function unpublishAppSourceUnlogged(args: {
 async function takedownOrBanRefusal(listingId: string, ownerId: number): Promise<TRPCError | null> {
   if (await readSourceTakedown(listingId, dbWrite))
     return new TRPCError({ code: 'PRECONDITION_FAILED', message: SOURCE_TAKEN_DOWN_MESSAGE });
+  // primary: a ban written moments ago must stop the pin.
   const owner = await dbWrite.user.findUnique({
     where: { id: ownerId },
     select: { bannedAt: true },
