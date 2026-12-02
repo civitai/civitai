@@ -502,6 +502,7 @@ export const BOX_DEFINITION_SELECT = {
   version: true,
   status: true,
   params: true,
+  sellerId: true,
 } as const;
 
 type BoxDefinitionRow = {
@@ -511,6 +512,7 @@ type BoxDefinitionRow = {
   version: number;
   status: string;
   params: Prisma.JsonValue;
+  sellerId: number | null;
 };
 
 type BoxTierRow = MysteryBoxView['tiers'][number] & { boxDefinitionId: number };
@@ -746,7 +748,7 @@ export async function buildBoxViews(
   ]);
 
   const offersDailyBlue = (box: BoxDefinitionRow, listing: { meta: unknown } | undefined) =>
-    !!listing && sellsDailyBlue(listing.meta, box.params);
+    !!listing && sellsDailyBlue(listing.meta, box);
   const sellable = boxes.filter(
     (box) => playable && box.status === ITEM_DEFINITION_STATUS.published
   );
@@ -875,14 +877,15 @@ async function countPendingBoxClaims(
 }
 
 /**
- * Whether a listing sells its box under the daily Blue allowance: an event box sold singly (not a
- * pack) whose listing opts in to Blue. The purchase also requires a house box.
+ * Whether a listing sells its box under the daily Blue allowance: a house event box sold singly
+ * (not a pack) whose listing opts in to Blue.
  */
-function sellsDailyBlue(meta: unknown, boxParams: unknown) {
+function sellsDailyBlue(meta: unknown, box: { sellerId: number | null; params: unknown }) {
   return (
     !!(meta as CosmeticShopItemMeta | null)?.acceptsBlueBuzz &&
     packTermsOrNull(meta) === null &&
-    isEventShopItemData(boxParams ?? {})
+    box.sellerId == null &&
+    isEventShopItemData(box.params ?? {})
   );
 }
 
@@ -1051,10 +1054,7 @@ export async function purchaseMysteryBox({
       throw throwBadRequestError('Mystery boxes are not available in your region');
 
     // Paid Buzz only, but for the event's daily Blue box, paid all in Blue (never split).
-    if (
-      payWith === 'blue-first' ||
-      (dailyBlue && (box.sellerId != null || !sellsDailyBlue(shopItem.meta, box.params)))
-    )
+    if (payWith === 'blue-first' || (dailyBlue && !sellsDailyBlue(shopItem.meta, box)))
       throw throwBadRequestError("This box can't be bought with Blue Buzz");
 
     const params = (box.params ?? {}) as BoxParams;
@@ -1064,7 +1064,6 @@ export async function purchaseMysteryBox({
       isModerator,
       // The event only: a box is sold to every team, and draws from the buyer's.
       data: { event: params.event },
-      // Blue was decided above, by the box's own rule.
       resumingClaim: chargedBefore,
     });
     return params.event;

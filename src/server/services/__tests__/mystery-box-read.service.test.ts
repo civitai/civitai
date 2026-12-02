@@ -91,6 +91,7 @@ let world: {
     version: number;
     name: string;
     description: string | null;
+    sellerId?: number | null;
   }[];
   listings: Listing[];
   tiers: {
@@ -378,15 +379,19 @@ describe('getMysteryBoxesForEvent', () => {
       };
       expect(where.transactionId.startsWith).toBe(`item-purchase-v1-blue-${VIEWER}-`);
       expect([...where.status.in].sort()).toEqual(['paid', 'pending', 'refunding']);
-      const now = new Date();
-      expect(where.createdAt.gte).toEqual(
-        new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()))
-      );
+      // The faked clock runs on 2026-11-08 (UTC) in this file.
+      expect(where.createdAt.gte).toEqual(new Date('2026-11-08T00:00:00Z'));
     });
 
     it("says today's is used once the viewer has one", async () => {
       blueClaimsToday.mockResolvedValue(1);
       expect((await read())[0].listing?.dailyBlue).toEqual({ usedToday: true });
+    });
+
+    // The purchase refuses Blue for a creator's box, so the button must not offer it.
+    it("is not offered on a creator's box, even one whose listing opts in", async () => {
+      world.boxes[0] = { ...world.boxes[0], sellerId: 77 };
+      expect((await read())[0].listing?.dailyBlue).toBeNull();
     });
 
     it('is not offered on a listing that does not opt in, and reads nothing for it', async () => {
