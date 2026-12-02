@@ -455,6 +455,20 @@ describe('publishAppSource', () => {
     expect(listings.get(LISTING)!.sourceRepoUrl).toBeNull();
   });
 
+  it('a publication changed while the scan ran (another pin, or an unpublish) is never written over', async () => {
+    liveApp();
+    let reads = 0;
+    git.onRawRead = () => {
+      if (++reads === 1)
+        kv.set(`app-source-publish:${LISTING}`, { slug: SLUG, sha: 'f'.repeat(40) });
+    };
+    const err = await refusal(svc.publishAppSource({ appListingId: LISTING, actor: owner }));
+    expect(err.code).toBe('CONFLICT');
+    expect(err.message).toBe(svc.SOURCE_PUBLISH_CHANGED_MESSAGE);
+    expect((await svc.readSourcePublication(LISTING))!.sha).toBe('f'.repeat(40));
+    expect(listings.get(LISTING)!.sourceRepoUrl).toBeNull();
+  });
+
   it('a secret behind a NUL byte (a "binary" file) is still found', async () => {
     const repo = liveApp();
     repo.branches.main = git.commit(

@@ -74,6 +74,8 @@ export const SOURCE_PUBLISH_EMPTY_MESSAGE =
 export const SOURCE_TAKEN_DOWN_MESSAGE =
   "A moderator took this app's source down, so it cannot be made public again until a moderator lifts that.";
 export const SOURCE_LIFT_FORBIDDEN_MESSAGE = 'Only a moderator can lift a source takedown.';
+export const SOURCE_PUBLISH_CHANGED_MESSAGE =
+  "This app's published source changed while it was being checked. Try again.";
 export const SOURCE_PUBLISH_BUSY_MESSAGE =
   "The app's source repository is being written right now. Try again in a moment.";
 export const sourcePublishOtherLinkMessage = (url: string) =>
@@ -138,8 +140,8 @@ function tooLarge(what: string): TRPCError {
 }
 
 /**
- * Scan every file of `civitai-apps-src/<slug>` at `sha` (`scanFiles`): the raw bytes, exactly what
- * the source view serves. The sizes the tree reports are checked against
+ * Scan every file of `civitai-apps-src/<slug>` at `sha` (`scanFiles`): the raw bytes, the same
+ * bytes the source view serves. The sizes the tree reports are checked against
  * {@link SOURCE_SCAN_LIMITS} BEFORE any blob is read, so an oversized source (a tiny push of a
  * huge zero-filled file included) is refused without being loaded; each blob is scanned as it
  * arrives and dropped. Throws PRECONDITION_FAILED past the limits.
@@ -333,6 +335,11 @@ export async function publishAppSource(args: {
     });
     if (!owner || owner.bannedAt)
       throw new TRPCError({ code: 'FORBIDDEN', message: SOURCE_PUBLISH_FORBIDDEN_MESSAGE });
+    // What was published is what this call read before it scanned, or another call changed it
+    // meanwhile (an unpublish, or a publish of another commit): never write over that.
+    const now = await readSourcePublication(t.listingId, dbWrite);
+    if ((now?.sha ?? null) !== (current?.sha ?? null))
+      throw new TRPCError({ code: 'CONFLICT', message: SOURCE_PUBLISH_CHANGED_MESSAGE });
     if (alreadyPinned) {
       await writeListingLink(t.listingId, t.url, t.url);
       log('info', 'already published; linked', { ...audit, sha: head });
@@ -498,17 +505,18 @@ export async function unpublishSourcesForUser(userId: number): Promise<number> {
   let changed = 0;
   for (const { slug, listingId } of rows) {
     try {
-      // Under the slug's lock, as a publish writes: one already past its checks finishes first.
-      const done = await withSourceRepoLock(slug, async () => {
+      const clear = async () => {
         if (!(await readSourcePublication(listingId, dbWrite))) return false;
         await deleteSourcePublication(listingId);
         const url = platformSourceRepoUrl(platformSourceRepoFor(slug));
         if (url && (await readListingSourceRepoUrl(listingId, dbWrite)).available)
           await writeListingLink(listingId, url, null);
         return true;
-      });
-      if (done === null) throw new Error('the source repo lock stayed held');
-      if (done) changed += 1;
+      };
+      // Under the slug's lock, as a publish writes: one already past its checks finishes first.
+      // When the lock stays held (an App Assistant save, say), clear it anyway: a publish still in
+      // flight re-reads the ban under that lock before it writes, so it cannot pin afterwards.
+      if ((await withSourceRepoLock(slug, clear)) ?? (await clear())) changed += 1;
     } catch (err) {
       log('error', 'ban: unpublishing a source failed', {
         slug,
