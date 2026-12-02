@@ -15,7 +15,8 @@
  *     overlap by {@link SCAN_OVERLAP}, so every match shorter than the overlap is still found.
  *
  * Every pattern's quantifiers are bounded and each runs only on a window holding its literal hint,
- * so the scan is linear in the size of the files.
+ * so the scan is linear in the size of the files; it yields to the event loop between files and
+ * after every {@link SCAN_YIELD_CHARS} characters of one.
  *
  * ⚠ A DENYLIST, NOT A GUARANTEE: a credential in a shape none of the patterns knows (a bare
  * password, a provider not listed, a key split across lines, an encoded or compressed value) is
@@ -115,23 +116,50 @@ function* windowsOf(line: string): Generator<string> {
   }
 }
 
-/** The ids of the patterns found anywhere in `text`. */
-function patternsIn(text: string): Set<string> {
+const yieldToEventLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+/** How much of a file is scanned between yields to the event loop, in characters. */
+export const SCAN_YIELD_CHARS = 1024 * 1024;
+
+/**
+ * The ids of the patterns found anywhere in `content`, read as Latin-1 a chunk of about
+ * {@link SCAN_YIELD_CHARS} characters at a time, yielding to the event loop between chunks. A chunk
+ * ends at a line break when one is near; otherwise it cuts the line and the next chunk starts
+ * {@link SCAN_OVERLAP} characters back.
+ */
+async function patternsIn(content: Buffer): Promise<Set<string>> {
   const found = new Set<string>();
-  for (const line of text.split('\n'))
-    for (const window of windowsOf(line))
-      for (const { id, hints, re } of SECRET_PATTERNS) {
-        if (found.has(id) || !hints.some((h) => window.includes(h))) continue;
-        if (re.test(window)) found.add(id);
-      }
+  let since = 0;
+  for (let start = 0; start < content.length; ) {
+    let end = Math.min(content.length, start + SCAN_YIELD_CHARS);
+    let next = end;
+    if (end < content.length) {
+      const nl = content.indexOf(0x0a, end);
+      if (nl !== -1 && nl - end < SCAN_WINDOW) next = end = nl + 1;
+      // Cut inside a long line: the next chunk starts SCAN_OVERLAP back, so a match spanning the
+      // cut is whole in one of them.
+      else next = end - SCAN_OVERLAP;
+    }
+    for (const line of content.toString('latin1', start, end).split('\n'))
+      for (const window of windowsOf(line))
+        for (const { id, hints, re } of SECRET_PATTERNS) {
+          if (found.has(id) || !hints.some((h) => window.includes(h))) continue;
+          if (re.test(window)) found.add(id);
+        }
+    since += end - start;
+    start = next;
+    if (since >= SCAN_YIELD_CHARS) {
+      since = 0;
+      await yieldToEventLoop();
+    }
+  }
   return found;
 }
 
-const yieldToEventLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
-
 /**
  * The findings in the files of commit `commit`, at most one per (path, rule), in file then pattern
- * order. Yields to the event loop between files, so a large source does not stall the server.
+ * order. Yields to the event loop between files and inside a large one, so a large source does
+ * not stall the server.
  */
 export async function scanFiles(
   commit: string,
@@ -141,7 +169,7 @@ export async function scanFiles(
   for (const file of files) {
     const pathRule = secretPathRule(file.path);
     if (pathRule) findings.push({ commit, path: file.path, rule: pathRule });
-    const found = patternsIn(file.content.toString('latin1'));
+    const found = await patternsIn(file.content);
     for (const { id } of SECRET_PATTERNS)
       if (found.has(id)) findings.push({ commit, path: file.path, rule: id });
     await yieldToEventLoop();

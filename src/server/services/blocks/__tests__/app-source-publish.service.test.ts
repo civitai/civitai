@@ -37,6 +37,8 @@ class FakeGit {
   reportedSize = new Map<string, number | undefined>();
   /** Paths whose raw read comes back cut short. */
   truncateRaw = new Set<string>();
+  /** Runs at each raw file read (the scan). */
+  onRawRead: (() => void) | null = null;
   seq = 0;
 
   repo(slug: string, branches: Record<string, string> = {}): FakeRepo {
@@ -97,6 +99,7 @@ class FakeGit {
     if ((r = rest.match(/^\/raw\/(.+)$/))) {
       const tree = this.commits.get(url.searchParams.get('ref') ?? '');
       const p = r[1].split('/').map(decodeURIComponent).join('/');
+      this.onRawRead?.();
       if (!tree || !(p in tree)) return json(404, {});
       const bytes = Buffer.from(tree[p], 'latin1');
       return new Response(new Uint8Array(this.truncateRaw.has(p) ? bytes.subarray(0, 1) : bytes), {
@@ -151,6 +154,7 @@ let listings: Map<string, Listing>;
 let blocks: Map<string, { id: string; blockId: string; ownerUserId: number }>;
 let sourceRows: Map<string, { slug: string; ownerUserId: number; appBlockId: string | null }>;
 let kv: Map<string, unknown>;
+let banned: Set<number>;
 const cache = new Map<string, string>();
 
 import { dbMock } from '~/__tests__/mocks/db.mock';
@@ -194,6 +198,9 @@ function installDb() {
       return { count };
     }
   );
+  dbMock.dbWrite.user.findUnique.mockImplementation(async (a: { where: { id: number } }) => ({
+    bannedAt: banned.has(a.where.id) ? new Date() : null,
+  }));
   dbMock.dbRead.appBlock.findUnique.mockImplementation(async (a: { where: { id: string } }) => {
     const b = blocks.get(a.where.id);
     return b ? { id: b.id, blockId: b.blockId, app: { userId: b.ownerUserId } } : null;
@@ -318,6 +325,7 @@ beforeEach(() => {
   blocks = new Map();
   sourceRows = new Map();
   kv = new Map();
+  banned = new Set();
   installDb();
   installRedis();
   setEnv({
@@ -431,6 +439,20 @@ describe('publishAppSource', () => {
     const err = await refusal(svc.publishAppSource({ appListingId: LISTING, actor: owner }));
     expect(err.message).toBe(svc.SOURCE_TAKEN_DOWN_MESSAGE);
     expect(kv.has(`app-source-publish:${LISTING}`)).toBe(false);
+  });
+
+  it('the scan runs outside the source repo lock, and a ban that lands meanwhile stops the pin', async () => {
+    liveApp();
+    const lockKey = (k: string) => k.includes('source-repo-lock');
+    git.onRawRead = () => {
+      // Nobody holds the lock while files are read.
+      expect([...cache.keys()].some(lockKey)).toBe(false);
+      banned.add(OWNER);
+    };
+    const err = await refusal(svc.publishAppSource({ appListingId: LISTING, actor: owner }));
+    expect(err.code).toBe('FORBIDDEN');
+    expect(kv.size).toBe(0);
+    expect(listings.get(LISTING)!.sourceRepoUrl).toBeNull();
   });
 
   it('a secret behind a NUL byte (a "binary" file) is still found', async () => {
@@ -846,6 +868,23 @@ describe('scanFiles', () => {
     expect(await scan.scanFiles('c3', [file('dist.min.js', line)])).toEqual([
       { commit: 'c3', path: 'dist.min.js', rule: 'aws-access-key' },
     ]);
+  });
+
+  it('one large file is scanned in chunks that let the event loop run, and a token across a cut is found', async () => {
+    let turns = 0;
+    let running = true;
+    const tick = () => {
+      turns += 1;
+      if (running) setImmediate(tick);
+    };
+    setImmediate(tick);
+    // One 5 MiB line, the key straddling the first chunk boundary.
+    const at = scan.SCAN_YIELD_CHARS - 8;
+    const line = `${'x'.repeat(at)}"${AWS_KEY}"${'y'.repeat(5 * 1024 * 1024)}`;
+    const findings = await scan.scanFiles('c5', [file('big.min.js', line)]);
+    running = false;
+    expect(findings).toEqual([{ commit: 'c5', path: 'big.min.js', rule: 'aws-access-key' }]);
+    expect(turns).toBeGreaterThan(3);
   });
 
   it('a long adversarial line with no match finishes fast (no backtracking blow-up)', async () => {

@@ -299,38 +299,46 @@ export async function publishAppSource(args: {
     });
 
   const audit = { slug: t.slug, appListingId: t.listingId, actorUserId: args.actor.id };
+  const fj = await forgejo();
+  const head = await fj.getBranchHead(FORGEJO_SOURCE_ORG, t.slug, SOURCE_MAIN_BRANCH);
+  if (!head)
+    throw new TRPCError({ code: 'PRECONDITION_FAILED', message: SOURCE_PUBLISH_EMPTY_MESSAGE });
+  const current = await readSourcePublication(t.listingId, dbWrite);
+  const alreadyPinned = current?.sha === head && current.slug === t.slug;
+
+  // The scan reads one immutable commit, so it runs OUTSIDE the lock: the lock is held only for
+  // the checks and the write below, never for as long as a scan may take.
+  const scan = alreadyPinned ? null : await scanSourceAt(t.slug, head);
+  if (scan?.findings.length) {
+    log('warning', 'refused: secret scan', {
+      ...audit,
+      sha: head,
+      files: scan.files,
+      findings: scan.findings.length,
+    });
+    throw new TRPCError({
+      code: 'PRECONDITION_FAILED',
+      message: secretScanRefusalMessage(scan.findings),
+    });
+  }
+
   const result = await withSourceRepoLock(t.slug, async (): Promise<SourcePublishResult> => {
-    const fj = await forgejo();
-    // Again under the lock: a moderator's unpublish that held it may have written one meanwhile.
+    // Under the lock, right before the write: a moderator's takedown or a ban of the owner that
+    // landed while the scan ran (a ban's cleanup takes this lock too) must hold.
     if (await readSourceTakedown(t.listingId, dbWrite))
       throw new TRPCError({ code: 'PRECONDITION_FAILED', message: SOURCE_TAKEN_DOWN_MESSAGE });
-    const head = await fj.getBranchHead(FORGEJO_SOURCE_ORG, t.slug, SOURCE_MAIN_BRANCH);
-    if (!head)
-      throw new TRPCError({ code: 'PRECONDITION_FAILED', message: SOURCE_PUBLISH_EMPTY_MESSAGE });
-    const current = await readSourcePublication(t.listingId, dbWrite);
-    if (current?.sha === head && current.slug === t.slug) {
+    const owner = await dbWrite.user.findUnique({
+      where: { id: args.actor.id },
+      select: { bannedAt: true },
+    });
+    if (!owner || owner.bannedAt)
+      throw new TRPCError({ code: 'FORBIDDEN', message: SOURCE_PUBLISH_FORBIDDEN_MESSAGE });
+    if (alreadyPinned) {
       await writeListingLink(t.listingId, t.url, t.url);
       log('info', 'already published; linked', { ...audit, sha: head });
       return { public: true, url: t.url, sha: head, changed: false };
     }
-
-    const scan = await scanSourceAt(t.slug, head);
-    if (scan.findings.length) {
-      log('warning', 'refused: secret scan', {
-        ...audit,
-        sha: head,
-        files: scan.files,
-        findings: scan.findings.length,
-      });
-      throw new TRPCError({
-        code: 'PRECONDITION_FAILED',
-        message: secretScanRefusalMessage(scan.findings),
-      });
-    }
-    // And once more just before the write: a scan slow enough to outlive the lock's TTL could
-    // otherwise pin over a takedown written meanwhile.
-    if (await readSourceTakedown(t.listingId, dbWrite))
-      throw new TRPCError({ code: 'PRECONDITION_FAILED', message: SOURCE_TAKEN_DOWN_MESSAGE });
+    // The commit pinned is the one scanned, whatever `main` points at by now.
     await writeSourcePublication(t.listingId, {
       slug: t.slug,
       sha: head,
@@ -342,7 +350,7 @@ export async function publishAppSource(args: {
       ...audit,
       sha: head,
       previousSha: current?.sha ?? null,
-      files: scan.files,
+      files: scan?.files ?? 0,
     });
     return { public: true, url: t.url, sha: head, changed: true };
   });
@@ -490,12 +498,17 @@ export async function unpublishSourcesForUser(userId: number): Promise<number> {
   let changed = 0;
   for (const { slug, listingId } of rows) {
     try {
-      if (!(await readSourcePublication(listingId, dbWrite))) continue;
-      await deleteSourcePublication(listingId);
-      const url = platformSourceRepoUrl(platformSourceRepoFor(slug));
-      if (url && (await readListingSourceRepoUrl(listingId, dbWrite)).available)
-        await writeListingLink(listingId, url, null);
-      changed += 1;
+      // Under the slug's lock, as a publish writes: one already past its checks finishes first.
+      const done = await withSourceRepoLock(slug, async () => {
+        if (!(await readSourcePublication(listingId, dbWrite))) return false;
+        await deleteSourcePublication(listingId);
+        const url = platformSourceRepoUrl(platformSourceRepoFor(slug));
+        if (url && (await readListingSourceRepoUrl(listingId, dbWrite)).available)
+          await writeListingLink(listingId, url, null);
+        return true;
+      });
+      if (done === null) throw new Error('the source repo lock stayed held');
+      if (done) changed += 1;
     } catch (err) {
       log('error', 'ban: unpublishing a source failed', {
         slug,

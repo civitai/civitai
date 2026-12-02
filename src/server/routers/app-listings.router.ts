@@ -1344,6 +1344,9 @@ export const appListingsRouter = router({
    */
   setSourcePublic: protectedProcedure
     .use(enforceAppBlocksAuthorFlag)
+    // Each refused publish reads every file from the git host again: the listing-change bucket
+    // (publishes and unpublishes per hour) bounds that per user.
+    .use(rateLimit(usageLimits('apps.listing-changes')))
     .input(setAppSourcePublicSchema)
     .mutation(async ({ ctx, input }) => {
       const { publishAppSource, unpublishAppSource } = await import(

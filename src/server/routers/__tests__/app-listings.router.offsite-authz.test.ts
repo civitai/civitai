@@ -521,12 +521,12 @@ describe('source publishing procs — author flag gate, and the actor handed dow
       reason: 'abuse',
     });
     await caller.liftSourceTakedown({ appListingId: 'apl_1' });
-    expect(mockLiftTakedown).toHaveBeenCalledWith({
+    expect(mockLiftTakedown).toHaveBeenCalledExactlyOnceWith({
       appListingId: 'apl_1',
       actor: expect.objectContaining({ id: mod.id, isModerator: true }),
     });
     await caller.getSourcePublishState({ appListingId: 'apl_1' });
-    expect(mockSourceState).toHaveBeenCalledWith({
+    expect(mockSourceState).toHaveBeenCalledExactlyOnceWith({
       appListingId: 'apl_1',
       actor: expect.objectContaining({ id: mod.id, isModerator: true }),
     });
