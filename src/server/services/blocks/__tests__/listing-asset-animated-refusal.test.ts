@@ -158,6 +158,7 @@ describe('apngFrameCount / isAnimatedRaster', () => {
   });
 });
 
+// #11237 is where listing media was decided still-only (animated images refused at every ingest and at attach).
 describe('persistListingAssetImage refuses animated bytes, whatever the client said', () => {
   async function persist() {
     return persistListingAssetImage({
@@ -278,6 +279,19 @@ describe('a row with no recorded reading is measured at attach', () => {
     await expect(attach()).rejects.toMatchObject({
       code: 'BAD_REQUEST',
       message: "we couldn't read that cover to check it — upload it again",
+    });
+    expect(dbMock.dbWrite.appListing.update).not.toHaveBeenCalled();
+  });
+
+  it('an unrecorded row too large to measure gets the size-cap refusal, not "upload it again"', async () => {
+    // Over the loosest listing cap (4 MiB), so the probe stops at its ranged read: re-uploading
+    // the same file would fail again, so the message has to name the cap.
+    const tooBig = Buffer.concat([await STILLS.png(), Buffer.alloc(4 * 1024 * 1024)]);
+    store.set(KEY, tooBig);
+    unrecordedRow();
+    await expect(attach()).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: `cover is ${tooBig.byteLength} bytes (max 4194304)`,
     });
     expect(dbMock.dbWrite.appListing.update).not.toHaveBeenCalled();
   });

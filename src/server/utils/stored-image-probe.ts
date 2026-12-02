@@ -38,11 +38,18 @@ export type StoredImageProbeReason =
 
 export class StoredImageProbeError extends Error {
   readonly reason: StoredImageProbeReason;
+  /** The object's true byte size, when the store reported it (set for `too-large`). */
+  readonly sizeBytes?: number;
 
-  constructor(reason: StoredImageProbeReason, message: string, options?: { cause?: unknown }) {
+  constructor(
+    reason: StoredImageProbeReason,
+    message: string,
+    options?: { cause?: unknown; sizeBytes?: number }
+  ) {
     super(message, options);
     this.name = 'StoredImageProbeError';
     this.reason = reason;
+    this.sizeBytes = options?.sizeBytes;
   }
 }
 
@@ -270,7 +277,8 @@ export async function probeStoredImageWithBytes(
   if (sizeBytes > maxBytes) {
     throw new StoredImageProbeError(
       'too-large',
-      `stored image is ${sizeBytes} bytes (max ${maxBytes})`
+      `stored image is ${sizeBytes} bytes (max ${maxBytes})`,
+      { sizeBytes }
     );
   }
   if (bytes.byteLength === 0)

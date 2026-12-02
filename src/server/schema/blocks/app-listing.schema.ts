@@ -196,6 +196,19 @@ export type ValidateListingImageOptions = {
   skipOrientationSensitive?: boolean;
 };
 
+/**
+ * The per-kind byte-cap refusal, or `null` within the cap (or when the size is unknown). The one
+ * statement of that rule and its wording: the validator and the attach gate's own measurement
+ * both use it.
+ */
+export function listingAssetSizeReason(
+  kind: ListingAssetKind,
+  sizeBytes: number | null | undefined
+): string | null {
+  const cap = KIND_SIZE_CAP[kind];
+  return sizeBytes != null && sizeBytes > cap ? `${kind} is ${sizeBytes} bytes (max ${cap})` : null;
+}
+
 const KIND_SIZE_CAP: Record<ListingAssetKind, number> = {
   icon: MAX_LISTING_ICON_SIZE_BYTES,
   cover: MAX_LISTING_COVER_SIZE_BYTES,
@@ -229,10 +242,8 @@ export function validateListingImage(
     };
   }
   if (meta.animated === true) return { ok: false, reason: LISTING_ANIMATED_IMAGE_REASON };
-  const cap = KIND_SIZE_CAP[kind];
-  if (meta.sizeBytes != null && meta.sizeBytes > cap) {
-    return { ok: false, reason: `${kind} is ${meta.sizeBytes} bytes (max ${cap})` };
-  }
+  const sizeReason = listingAssetSizeReason(kind, meta.sizeBytes);
+  if (sizeReason) return { ok: false, reason: sizeReason };
   const { width, height } = meta;
   if (!width || !height || width <= 0 || height <= 0) {
     return { ok: false, reason: `${kind} has unknown or non-positive dimensions` };

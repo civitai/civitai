@@ -41,6 +41,7 @@ import {
 } from '~/server/services/blocks/listing-asset-scans';
 import {
   LISTING_ANIMATED_IMAGE_REASON,
+  listingAssetSizeReason,
   MAX_LISTING_ASSET_SIZE_BYTES,
   MAX_LISTING_SCREENSHOTS,
   validateListingImage,
@@ -751,6 +752,15 @@ async function assertUnrecordedImageStill(
     }));
   } catch (err) {
     if (!(err instanceof StoredImageProbeError)) throw err;
+    // Too big is a property of the file, not a failed read: re-uploading it would fail again,
+    // so it gets the same byte-cap refusal the validator gives a measured row.
+    if (err.reason === 'too-large') {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        // The probe sets `sizeBytes` on every `too-large`, and it is above every kind's cap.
+        message: listingAssetSizeReason(kind, err.sizeBytes) ?? undefined,
+      });
+    }
     throw new TRPCError({
       code: err.reason === 'store-unavailable' ? 'INTERNAL_SERVER_ERROR' : 'BAD_REQUEST',
       message:
