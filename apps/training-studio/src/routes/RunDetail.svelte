@@ -743,7 +743,7 @@
         {/if}
       </div>
       <!-- Below sm the badge sits above the title so the name gets the full row. -->
-      <RunStateBadge state={d.state} queued={d.queued} class="max-sm:order-first" />
+      <RunStateBadge state={d.state} waiting={d.waiting} class="max-sm:order-first" />
     </div>
 
     <dl class="mt-4 flex flex-wrap gap-x-8 gap-y-2 border-t border-dark-4 pt-4 font-mono text-xs">

@@ -104,6 +104,9 @@ describe('applyVotedTags — a heavy downvote on a moderation tag', () => {
     expect(written.filter((r) => r.imageId === WITHHELD)).toEqual([
       { imageId: WITHHELD, tagId: 9, needsReview: true },
     ]);
+    expect(mockUpsert.mock.calls.filter(([rows]) => rows.length).map(([, opts]) => opts)).toEqual([
+      { withheld: { csamReview: false, then: 'review' } },
+    ]);
     // Only the disabled tag's upvotes are marked applied.
     const applied = JSON.stringify(vi.mocked(dbMock.dbWrite.$executeRaw).mock.calls);
     expect(applied).toContain(`"imageId\\":${CLEAN}`);
@@ -126,7 +129,11 @@ describe('applyVotedTags — a downvoted rated tag', () => {
 
     await applyVotedTags.run({} as never);
 
-    expect(vi.mocked(deleteTagsOnImageNew)).toHaveBeenCalledWith([{ imageId: CLEAN, tagId: 8 }]);
+    expect(vi.mocked(deleteTagsOnImageNew)).toHaveBeenCalledWith(
+      [{ imageId: CLEAN, tagId: 8 }],
+      undefined, // no transaction
+      { withheld: { csamReview: false } }
+    );
     const applied = JSON.stringify(vi.mocked(dbMock.dbWrite.$executeRaw).mock.calls);
     expect(applied).toContain(`"imageId\\":${CLEAN}`);
     expect(applied).not.toContain(`"imageId\\":${WITHHELD}`);

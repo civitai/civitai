@@ -1,4 +1,4 @@
-import { Badge, Checkbox, Group, Stack, Text, Title, UnstyledButton } from '@mantine/core';
+import { Badge, Button, Checkbox, Group, Stack, Text, Title, UnstyledButton } from '@mantine/core';
 import { IconCalendarEvent, IconEye, IconPlayerPlayFilled, IconTrophy } from '@tabler/icons-react';
 import type { ReactNode } from 'react';
 import { Countdown } from '~/components/Countdown/Countdown';
@@ -204,6 +204,21 @@ export function ScoredEventHero({
                     {page.prize.body}
                   </Text>
                 </Stack>
+              </Group>
+            )}
+            {page?.survey && (
+              <Group gap="sm" data-testid="hero-survey">
+                <Text size="sm">{page.survey.text}</Text>
+                <Button
+                  component="a"
+                  href={page.survey.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  size="xs"
+                  variant="light"
+                >
+                  {page.survey.cta}
+                </Button>
               </Group>
             )}
           </Stack>

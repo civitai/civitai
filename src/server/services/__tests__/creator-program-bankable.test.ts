@@ -134,6 +134,8 @@ describe('getBankableAmount', () => {
       consumed: 30_000,
       bought: 0,
       remaining: 100_000,
+      banked: 50_000,
+      shortfall: 0,
       boughtBankable: false,
     });
   });
@@ -217,12 +219,27 @@ describe('getBankableAmount', () => {
     });
   });
 
-  it('never reports a negative remaining amount', async () => {
+  it('never reports a negative remaining amount, and reports the excess as a shortfall', async () => {
     mockLedger({ snapshot: 10_000, earned: 0, consumed: 0 });
 
     const result = await getBankableAmount(userId, 25_000, afterSettle);
 
     expect(result?.remaining).toBe(0);
+    expect(result?.shortfall).toBe(15_000);
+  });
+
+  it('reports what was paid out with nothing bankable left as a shortfall that earnings refill first', async () => {
+    mockLedger({ snapshot: 0, earned: 50_000, spent: 110, consumed: 50_000 });
+    expect(await getBankableAmount(userId, 0, afterSettle)).toMatchObject({
+      remaining: 0,
+      shortfall: 110,
+    });
+
+    mockLedger({ snapshot: 0, earned: 50_200, spent: 110, consumed: 50_000 });
+    expect(await getBankableAmount(userId, 0, afterSettle)).toMatchObject({
+      remaining: 90,
+      shortfall: 0,
+    });
   });
 
   it('recomputes a stored snapshot that is not a number', async () => {
@@ -290,6 +307,8 @@ describe('getBankableAmount', () => {
       consumed: 0,
       bought: 0,
       remaining: 2_000,
+      banked: 0,
+      shortfall: 0,
       boughtBankable: false,
     });
     expect(sysRedis.hSet).toHaveBeenCalledWith(
