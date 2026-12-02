@@ -272,7 +272,8 @@ describe('buildCheckOutcomeOf', () => {
     });
   });
 
-  it('the allowlist is the platform’s', () => {
+  // Pinned to the validator's own regex in build-command-outputdir.schema-drift.test.ts.
+  it('the allowlist admits the platform’s forms and nothing chained', () => {
     for (const ok of [
       'npm run build',
       'pnpm run build:app',
