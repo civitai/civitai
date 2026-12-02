@@ -1,9 +1,6 @@
 import * as z from 'zod';
-import type { NsfwLevel } from '~/server/common/enums';
-import { kyselyWrite } from '~/server/db/kyselyDb';
 import { getFeatureFlags } from '~/server/services/feature-flags.service';
-import { updateImageNsfwLevel } from '~/server/services/image.service';
-import { revertRestrictedReviewLifts } from '~/server/services/knights/restricted-review';
+import { revertRestrictedReviewUnhides } from '~/server/services/image.service';
 import { defineModeratorEndpoint, moderatorBoolean } from '~/server/utils/moderator-endpoint';
 
 const INT4_MAX = 2_147_483_647;
@@ -37,16 +34,11 @@ export default defineModeratorEndpoint('knights.restrictedReviewRevert', {
     'Each image is re-rated to `details.from` as a moderator rating, one at a time: it is then moderator-locked, so Knights never reviews it again, and gets its own `setNsfwLevel` activity row. A refusal (a blocked image) is listed in `skipped` with its message and does not stop the rest.',
   ],
   async handler(input, ctx) {
-    // primary: the level is compared with the logged one right before it is overwritten.
-    const result = await revertRestrictedReviewLifts(kyselyWrite, input, (id, nsfwLevel) =>
-      updateImageNsfwLevel({
-        id,
-        nsfwLevel: nsfwLevel as NsfwLevel,
-        userId: ctx.actor.id,
-        isModerator: true,
-        csamReview: !!getFeatureFlags({ user: ctx.actor, req: ctx.req }).csamReports,
-      })
-    );
+    // primary: revertRestrictedReviewLifts compares each level with the logged one before re-rating.
+    const result = await revertRestrictedReviewUnhides(input, {
+      actorId: ctx.actor.id,
+      csamReview: !!getFeatureFlags({ user: ctx.actor, req: ctx.req }).csamReports,
+    });
     return {
       dryRun: input.dryRun,
       ...result,

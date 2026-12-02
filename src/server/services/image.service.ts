@@ -442,6 +442,7 @@ import { assertNotDealFileImages } from '~/server/services/deal-file-image';
 import { kyselyOver } from '~/server/db/prisma-kysely';
 import { fromPrismaSql } from '~/server/db/prisma-sql-kysely';
 import { kyselyRead, kyselyWrite } from '~/server/db/kyselyDb';
+import { revertRestrictedReviewLifts } from '~/server/services/knights/restricted-review';
 import {
   queueOwnerRatingForKnights,
   readKnightsSourcesConfig,
@@ -7353,8 +7354,8 @@ export async function updateImageNsfwLevel({
     // Unhidden or hidden again by its base model's restriction: the documents showing it change.
     let restrictionFlipped =
       image.modelRestricted &&
-      (image.nsfwLevel & nsfwBrowsingLevelsFlag) === 0 &&
-      (nsfwLevel & nsfwBrowsingLevelsFlag) !== 0;
+      ((image.nsfwLevel & nsfwBrowsingLevelsFlag) === 0) !==
+        ((nsfwLevel & nsfwBrowsingLevelsFlag) === 0);
     if (kono) {
       const written = await writeKnightsLevel({
         id,
@@ -7518,6 +7519,22 @@ export async function setImagesNsfwLevel({
     imageIds.push(item.imageId);
   }
   return imageIds;
+}
+
+/** Undoes logged restricted-review lifts as one moderator's ratings (`revertRestrictedReviewLifts`). */
+export function revertRestrictedReviewUnhides(
+  input: Parameters<typeof revertRestrictedReviewLifts>[1],
+  { actorId, csamReview }: { actorId: number; csamReview: boolean }
+) {
+  return revertRestrictedReviewLifts(kyselyWrite, input, (id, nsfwLevel) =>
+    updateImageNsfwLevel({
+      id,
+      nsfwLevel: nsfwLevel as NsfwLevel,
+      userId: actorId,
+      isModerator: true,
+      csamReview,
+    })
+  );
 }
 
 export type KnightsNsfwLevelResult =
