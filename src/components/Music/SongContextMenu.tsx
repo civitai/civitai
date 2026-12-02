@@ -144,9 +144,12 @@ function SongMenuItems({ image, leadingMenuItems, additionalMenuItems }: SongCon
           </Menu.Item>
         </LoginRedirect>
       )}
-      <SaveSongToggle songId={imageId}>
+      <SaveSongToggle songId={imageId} notify>
         {({ saved, toggle }) => (
-          <Menu.Item leftSection={<SongHeartIcon saved={saved} size={16} />} onClick={toggle}>
+          <Menu.Item
+            leftSection={<SongHeartIcon saved={saved} size={16} stroke={1.5} />}
+            onClick={toggle}
+          >
             {saveSongLabel(saved)}
           </Menu.Item>
         )}

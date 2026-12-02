@@ -21,7 +21,6 @@ import type { MusicAccent } from '~/components/MusicPlayer/music-accent';
 import {
   ACCENT_FILL,
   ACCENT_TEXT,
-  musicAccentVars,
   musicSurface,
   surfaceTint,
   withAlpha,
@@ -85,6 +84,7 @@ function CompactBar({ track }: { track: MusicTrack }) {
   const closeSheet = useCallback(() => setSheetOpen(false), []);
   // Without an accent the bar keeps the site's surface and text colours.
   const onColour = !!accent;
+  const surface = musicSurface(accent, 'bar');
 
   return (
     <div
@@ -93,11 +93,12 @@ function CompactBar({ track }: { track: MusicTrack }) {
       aria-label="Music player"
       className={clsx(
         'relative flex shrink-0 flex-col overflow-hidden',
-        !onColour && 'border-t border-gray-3 bg-gray-0 dark:border-dark-4 dark:bg-dark-6'
+        !onColour && 'border-t border-gray-3 bg-gray-0 dark:border-dark-4 dark:bg-dark-6',
+        surface.className
       )}
       style={
         {
-          ...musicAccentVars(accent),
+          ...surface.style,
           ...(accent && {
             background: `linear-gradient(#14151740, #14151740), linear-gradient(90deg, ${accent.accent2}, ${accent.accent})`,
           }),
