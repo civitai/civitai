@@ -186,6 +186,8 @@ export async function createAppAccessToken(
     refuseSuspendedAppBlock?: boolean;
     /** Recorded on the row only when set, i.e. with the offline-grant flag on. */
     mintOrigin?: MintOrigin;
+    /** Insert through this executor (the caller's transaction). Not with `refuseSuspendedAppBlock`. */
+    executor?: Kysely<DB>;
   } = {}
 ): Promise<{ accessToken: string; expiresAt: Date }> {
   // Refuses only the moderation account and memorialized accounts; a banned, deleted or absent owner
@@ -204,7 +206,7 @@ export async function createAppAccessToken(
       clientCredentials: opts.clientCredentials,
       offline: opts.mintOrigin ? { mintOrigin: opts.mintOrigin } : undefined,
     });
-  if (!opts.refuseSuspendedAppBlock) return { accessToken: await insert(), expiresAt };
+  if (!opts.refuseSuspendedAppBlock) return { accessToken: await insert(opts.executor), expiresAt };
 
   const accessToken = await db.transaction().execute(async (trx) => {
     if (await lockAppBlockSuspended(trx, clientId)) throw new AppBlockSuspendedError();

@@ -1600,6 +1600,18 @@ export const deleteUser = async ({
 
   await runStep('invalidate-session', () => invalidateSession(id, 'moderation'));
   await runStep('revoke-user-tokens', () => revokeUserTokens(user.id));
+  // A restored account must not get its run authorizations back.
+  await runStep('revoke-runner-authorizations', async () => {
+    const [{ kyselyWrite }, { revokeRunnerAuthorizations }] = await Promise.all([
+      import('~/server/db/kyselyDb'),
+      import('@civitai/db-queries/recipe-runner'),
+    ]);
+    await revokeRunnerAuthorizations(kyselyWrite, {
+      userId: user.id,
+      clientId: null,
+      reason: 'deleted',
+    });
+  });
   await runStep('story-spark-points', () => onStorySparkPostsHidden({ authorId: user.id }));
   await runStep('cancel-stripe-subscription', () =>
     cancelSubscription({ userId: user.id, removeRecord: true })

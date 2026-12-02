@@ -1,6 +1,8 @@
 import { json } from '@sveltejs/kit';
 import { escapeHtml } from '@civitai/shared/html-escape';
 import { checkRateLimit, isRateLimited } from '$lib/server/auth/rate-limit';
+import { getRedis } from '$lib/server/redis';
+import { raceTimeout } from './timeout';
 
 // OAuth endpoint rate limits, ported from the main app's src/server/oauth/rate-limit.ts RATE_LIMITS.
 // The limiter itself (fixed-window, fail-open) is the hub's SHARED checkRateLimit — we don't fork a
@@ -72,6 +74,25 @@ import { checkRateLimit, isRateLimited } from '$lib/server/auth/rate-limit';
 //                charged after client auth.
 //   - app-token: per-(userId, clientId) (60/min) — internal-only app-block mint; a block refreshes at most
 //                once per token TTL, so this only catches a runaway host loop.
+//   - runner-grant-*: the recipe runner grant (runner-grant.ts), every one keyed after client auth, so only a
+//                holder of the client's secret moves them. Limits in RUNNER_GRANT_LIMITS. `-miss` counts a
+//                client's authorization/handle pairs that did not check out; once full, every grant for that
+//                client is refused until the window ends, and unlike every other bucket here it fails CLOSED
+//                (no Redis, or a read error, refuses). `-client`, `-authorization` and `-user` bound issued
+//                tokens per client, per (client, authorization) and per (client, user), and fail open.
+
+/** The recipe runner grant's limits, per 60-second window. */
+export const RUNNER_GRANT_LIMITS = {
+  /** Authorization/handle pairs that did not check out, per client. */
+  missesPerClient: 30,
+  /** Tokens per client. */
+  tokensPerClient: 600,
+  /** Tokens per (client, authorization). */
+  tokensPerAuthorization: 10,
+  /** Tokens per (client, user). */
+  tokensPerUser: 30,
+} as const;
+
 const OAUTH_RATE_LIMITS = {
   token: { limit: 20, windowSeconds: 60 },
   'token-overflow': { limit: 120, windowSeconds: 60 },
@@ -93,6 +114,13 @@ const OAUTH_RATE_LIMITS = {
   'token-exchange-miss': { limit: 30, windowSeconds: 60 },
   'introspect-jwt': { limit: 1200, windowSeconds: 60 },
   'token-service': { limit: 60, windowSeconds: 60 },
+  'runner-grant-miss': { limit: RUNNER_GRANT_LIMITS.missesPerClient, windowSeconds: 60 },
+  'runner-grant-client': { limit: RUNNER_GRANT_LIMITS.tokensPerClient, windowSeconds: 60 },
+  'runner-grant-authorization': {
+    limit: RUNNER_GRANT_LIMITS.tokensPerAuthorization,
+    windowSeconds: 60,
+  },
+  'runner-grant-user': { limit: RUNNER_GRANT_LIMITS.tokensPerUser, windowSeconds: 60 },
 } as const;
 
 export type OAuthRateLimitBucket = keyof typeof OAUTH_RATE_LIMITS;
@@ -242,4 +270,32 @@ export async function chargeTokenExchangeMiss(
 /** Count one failed client-secret check on the user token exchange; false once the IP is past its limit. */
 export async function chargeTokenExchangeFailure(ip: string | null): Promise<boolean> {
   return checkOAuthRateLimit('token-exchange-ip', ip ?? 'no-ip');
+}
+
+const RUNNER_MISS_READ_TIMEOUT_MS = 2000;
+
+/**
+ * Whether the runner grant's client has used up its `runner-grant-miss` budget (counts nothing). Fails
+ * closed: no Redis, a read error or a slow read is `unavailable`, which the grant refuses.
+ */
+export async function runnerGrantMissState(
+  clientId: string
+): Promise<'ok' | 'full' | 'unavailable'> {
+  const redis = getRedis() as unknown as { get(k: string): Promise<string | null> } | null;
+  if (!redis) return 'unavailable';
+  try {
+    const count = await raceTimeout(
+      redis.get(`auth:rate-limit:oauth:runner-grant-miss:${clientId}`),
+      RUNNER_MISS_READ_TIMEOUT_MS,
+      'rate limit read timed out'
+    );
+    return Number(count ?? 0) >= OAUTH_RATE_LIMITS['runner-grant-miss'].limit ? 'full' : 'ok';
+  } catch {
+    return 'unavailable';
+  }
+}
+
+/** Count one runner-grant miss against its client. */
+export async function chargeRunnerGrantMiss(clientId: string): Promise<void> {
+  await checkOAuthRateLimit('runner-grant-miss', clientId);
 }

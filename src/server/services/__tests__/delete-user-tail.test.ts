@@ -42,6 +42,12 @@ vi.mock('~/server/auth/session-invalidation', async (importOriginal) => ({
   invalidateSession,
 }));
 
+const runner = vi.hoisted(() => ({ revoke: vi.fn() }));
+vi.mock('@civitai/db-queries/recipe-runner', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  revokeRunnerAuthorizations: runner.revoke,
+}));
+
 const hatSync = vi.hoisted(() => ({ owner: vi.fn() }));
 vi.mock('~/server/events/points/sync', async (importOriginal) => ({
   ...(await importOriginal<typeof HatSync>()),
@@ -61,7 +67,16 @@ const deleteUser = () =>
 let ran: string[] = [];
 const record = (step: string) => async () => void ran.push(step);
 
-const ALL_STEPS = ['session', 'stripe', 'follows', 'search', 'basicData', 'restrictions', 'paddle'];
+const ALL_STEPS = [
+  'session',
+  'runnerAuthorizations',
+  'stripe',
+  'follows',
+  'search',
+  'basicData',
+  'restrictions',
+  'paddle',
+];
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -79,6 +94,7 @@ beforeEach(() => {
   cancelSubscription.mockImplementation(record('stripe'));
   cancelSubscriptionPlan.mockImplementation(record('paddle'));
   closeRestrictions.mockImplementation(record('restrictions'));
+  runner.revoke.mockImplementation(record('runnerAuthorizations'));
   vi.spyOn(userFollowsCache, 'bust').mockImplementation(record('follows'));
   vi.spyOn(usersSearchIndex, 'queueUpdate').mockImplementation(record('search') as never);
   vi.spyOn(userBasicCache, 'refresh').mockImplementation(record('basicData') as never);
@@ -120,6 +136,28 @@ describe('deleteUser — the post-commit tail is unskippable', () => {
       ran.push(step);
       throw new Error('redis down');
     }) as never);
+
+    await expect(deleteUser()).resolves.toBeDefined();
+
+    expect(ran).toEqual(ALL_STEPS);
+  });
+
+  // Delete is reversible (restoreUser); a restored account must not get them back.
+  it("revokes the account's run authorizations for every runner", async () => {
+    await deleteUser();
+
+    expect(runner.revoke).toHaveBeenCalledWith(expect.anything(), {
+      userId: USER_ID,
+      clientId: null,
+      reason: 'deleted',
+    });
+  });
+
+  it('a failing run-authorization revoke still runs every other step', async () => {
+    runner.revoke.mockImplementation(async () => {
+      ran.push('runnerAuthorizations');
+      throw new Error('db down');
+    });
 
     await expect(deleteUser()).resolves.toBeDefined();
 

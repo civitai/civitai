@@ -5606,9 +5606,26 @@ model RunnerRunAuthorization {
   expiresAt         DateTime  @map("expires_at") @db.Timestamptz(6)
   revokedAt         DateTime? @map("revoked_at") @db.Timestamptz(6)
   revokedReason     String?   @map("revoked_reason")
+  /// Lowercase hex SHA-256 of the authorization's handle; NULL until the runner sets it.
+  /// Migration `20271231230000_runner_authorization_handle`.
+  handleHash        String?   @map("handle_hash")
 
   @@index([userId, runnerClientId], map: "runner_run_authorizations_user_client_idx")
   @@map("runner_run_authorizations")
+}
+
+// A run authorization's handle, encrypted for the runner (AES-256-GCM, tag appended to the
+// ciphertext). RAW SQL ONLY; migration `20271231230000_runner_authorization_handle`, applied by hand.
+// @no-type
+model RunnerAuthorizationHandle {
+  authorizationId String   @id @map("authorization_id")
+  ciphertext      Bytes
+  iv              Bytes
+  keyVersion      Int      @map("key_version")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  @@map("runner_authorization_handles")
 }
 
 // One row per submit attempt of a recipe run; the runner's spend ledger. At most one live
