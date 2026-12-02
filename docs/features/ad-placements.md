@@ -1,5 +1,9 @@
 # Ad Placements & Configuration
 
+**Status:** civitai.com shows no ads until the Sparteo swap ships, because Snigel no longer fills
+its slots (`adsEnabled` in `AdsProvider.tsx` requires .red). The Snigel sections below describe
+code that is still in the tree but switched off.
+
 ## Ad Providers
 
 | Provider | Purpose | Script |
