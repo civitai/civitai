@@ -1,4 +1,5 @@
 import { isAppBlockId } from './app-key';
+import { listingMediaOf, type ListingMedia } from './listing-media-read';
 import type { AssistantTool, ToolResult } from './tool';
 
 /**
@@ -77,6 +78,11 @@ export interface CoverListing {
   blockedReason: string | null;
   /** The listing's lifecycle status (`draft|pending|approved|…`): where an attached cover lands. */
   status: string;
+  /**
+   * Its icon, cover and screenshot count, for the listing media tools (`listing-media.ts`); absent
+   * when the read gave none (an older civitai's runner endpoint).
+   */
+  media?: ListingMedia;
 }
 
 /** What a `generate_app_cover` call that passed returns: the page shows the card for it. */
@@ -294,6 +300,8 @@ export interface ListingForCover {
   appListingId: string;
   status: string;
   editBlockedReason: string | null;
+  /** The listing's media as its editor shows it (`icon`, `cover`, `screenshots`). */
+  assets?: unknown;
 }
 
 /** The listing editor's procedures the cover goes through; the runner reaches only the read. */
@@ -334,10 +342,12 @@ export async function readCoverListing(
     if (isNoListingError(error)) return null;
     throw new Error(COVER_LISTING_UNREADABLE);
   }
+  const media = listingMediaOf(listing.assets);
   return {
     listingId: listing.appListingId,
     blockedReason: listing.editBlockedReason,
     status: listing.status,
+    ...(media ? { media } : {}),
   };
 }
 

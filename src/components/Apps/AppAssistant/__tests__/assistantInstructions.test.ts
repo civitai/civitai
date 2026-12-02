@@ -179,6 +179,7 @@ describe('buildAssistantSystemPrompt', () => {
         FEEDBACK_RULE_TEXT,
         SOURCE_PUBLISH_RULE_TEXT,
         COVER_RULE_TEXT,
+        LISTING_MEDIA_RULE_TEXT,
         APP_ACTIVITY_RULE_TEXT,
       ].join('\n')
     );
@@ -253,6 +254,25 @@ const SOURCE_PUBLISH_RULE_TEXT =
 // button); the user's press makes it, and it is offered only when they asked for one.
 const COVER_RULE_TEXT =
   "- When the user asks for a store cover image for the app, call generate_app_cover with a prompt that describes the app's subject and mood, with no text or logos. It spends nothing itself: the user sees the price and a button, and only their press makes the cover and puts it on the app's store listing. Tell them that in one short sentence; your reply ends there. Never make a cover any other way, and never call generate_app_cover unless they asked for a cover.";
+
+// The whole sentence: a missing icon or missing screenshots is offered (ask_choice) and done with
+// capture_app_screenshots / set_app_icon, never handed to the user as a chore; each only shows a card.
+const LISTING_MEDIA_RULE_TEXT =
+  "- When the app's store listing has no icon or no screenshots (get_review_feedback says so, or the user asks), offer with ask_choice to add them yourself rather than telling the user to. Screenshots: with the dev server running, look at the app's best views with sandbox__preview_check, then call capture_app_screenshots with up to 3 of their paths; the user sees the captures and keeps the ones they want. Icon: call set_app_icon, which offers a free square crop of the listing's cover (focus moves it), or, with source: generate and a prompt, a generated icon at the price it shows. Each only shows the user a card: nothing is added or charged until they press its button. Tell them that in one short sentence; your reply ends there.";
+
+describe('a missing icon or missing screenshots', () => {
+  it.each(['browser', 'remote'] as const)(
+    'the %s system prompt carries the rule once, offering both tools',
+    (runner) => {
+      const lines = assistantSystemPrompt(runner, false)('BUILT-IN RULES').split('\n');
+      expect(
+        lines.filter(
+          (line) => line.includes('capture_app_screenshots') || line.includes('set_app_icon')
+        )
+      ).toEqual([LISTING_MEDIA_RULE_TEXT]);
+    }
+  );
+});
 
 // The whole sentence: a stuck or wrong preview is read with app_activity before any guess (a
 // slideshow app stalled after four pictures with no error anywhere the assistant could see).

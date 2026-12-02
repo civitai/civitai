@@ -159,7 +159,13 @@ describe('cover/listing', () => {
     });
     expect(status).toBe(200);
     expect(json).toEqual({
-      listing: { listingId: 'apl_owned', blockedReason: null, status: 'approved' },
+      listing: {
+        listingId: 'apl_owned',
+        blockedReason: null,
+        status: 'approved',
+        // The listing media tools' read: no icon, no cover, no screenshots on this fake row.
+        media: { icon: false, coverImageId: null, coverUrl: null, screenshots: 0 },
+      },
     });
     expect(runnerUserMock).toHaveBeenCalledWith(OWNER);
     // The owner was decided by the access read (the block's owner), not the listing's column.
@@ -211,7 +217,12 @@ describe('cover/listing', () => {
     seats.add(`apl_others:${OWNER}`);
     const { json } = await call(listingRoute, { grant: await grantFor(OWNER), app: OTHERS_APP });
     expect(json).toEqual({
-      listing: { listingId: 'apl_others', blockedReason: null, status: 'draft' },
+      listing: {
+        listingId: 'apl_others',
+        blockedReason: null,
+        status: 'draft',
+        media: { icon: false, coverImageId: null, coverUrl: null, screenshots: 0 },
+      },
     });
   });
 

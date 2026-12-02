@@ -93,6 +93,8 @@ import {
   createBrowserCoverDeps,
 } from '~/components/Apps/AppAssistant/coverArt';
 import { FreeUpSlotCard } from '~/components/Apps/AppAssistant/FreeUpSlotCard';
+import { createBrowserListingMediaDeps } from '~/components/Apps/AppAssistant/listingMedia';
+import { useCFImageUpload } from '~/hooks/useCFImageUpload';
 import { lineageOf, rememberLineage } from '~/components/Apps/AppAssistant/sleepLineage';
 import {
   AppActionError,
@@ -646,12 +648,20 @@ export function AppAssistantWorkspace({
   const remoteRunnerRef = useRef(remoteRunner);
   remoteRunnerRef.current = remoteRunner;
   const sourceSaves = useMemo(() => createSourceSaveScheduler({ save: saveAppSource }), []);
+  // The listing editor's own upload (store screenshots and icons from the App Assistant's cards).
+  const { uploadToCF } = useCFImageUpload();
+  const uploadToCFRef = useRef(uploadToCF);
+  uploadToCFRef.current = uploadToCF;
+  // The open app's sandbox endpoint, read by the media cards when they capture (set below).
+  const mcpUrlRef = useRef<string | null>(null);
   useEffect(
     () => () => {
       void sourceSaves.flush();
     },
     [sourceSaves]
   );
+  // One client for the cover and the icon: both are paid on the user's chat token.
+  const orchestration = useMemo(() => chatTokenOrchestration(tokens), [tokens]);
   const gate = useMemo(
     () =>
       createAssistantGate({
@@ -704,11 +714,35 @@ export function AppAssistantWorkspace({
             ingestAssetFromUrl: (input) => trpcVanilla.appListings.ingestAssetFromUrl.mutate(input),
             setCover: (input) => trpcVanilla.appListings.setCover.mutate(input),
           },
-          orchestration: chatTokenOrchestration(tokens),
+          orchestration,
+          onAttached: () => void trpcUtils.current.appListings.getMyListingForApp.invalidate(),
+        }),
+        // Store screenshots (captured from the open app's sandbox) and the icon (a crop of the
+        // cover, or generated): only the user's press on a card puts one on the listing, as them,
+        // through the listing editor's own upload and attach.
+        listingMedia: createBrowserListingMediaDeps({
+          currentApp: () => {
+            const app = live.current.active?.app;
+            return app && isAppBlockId(app) ? app : null;
+          },
+          api: {
+            getMyListingForApp: (input, opts) =>
+              trpcVanilla.appListings.getMyListingForApp.query(input, opts),
+            addScreenshot: (input) => trpcVanilla.appListings.addScreenshot.mutate(input),
+            setIcon: (input) => trpcVanilla.appListings.setIcon.mutate(input),
+            ingestAssetFromUrl: (input) => trpcVanilla.appListings.ingestAssetFromUrl.mutate(input),
+          },
+          upload: {
+            uploadToCF: (file) => uploadToCFRef.current(file),
+            persistAssetImage: (input) => trpcVanilla.appListings.persistAssetImage.mutate(input),
+          },
+          orchestration,
+          mcpUrl: () => mcpUrlRef.current,
+          sandboxToken: (opts) => tokens.getToken({ ...opts, purpose: 'sandbox' }),
           onAttached: () => void trpcUtils.current.appListings.getMyListingForApp.invalidate(),
         }),
       }),
-    [appTools, tokens, sourceSaves]
+    [appTools, tokens, sourceSaves, orchestration]
   );
   // What was verified belongs to the sandbox it was verified in, and so does a Submit for review offer.
   useEffect(() => {
@@ -838,6 +872,7 @@ export function AppAssistantWorkspace({
     active?.state === 'running' && sandboxUrl && isSandboxServiceUrl(active.mcpUrl, sandboxUrl)
       ? active.mcpUrl
       : null;
+  mcpUrlRef.current = mcpUrl;
   const mcpServers = useMemo<ChatMcpServer[]>(
     () =>
       mcpUrl

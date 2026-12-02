@@ -209,6 +209,13 @@ export const SOURCE_PUBLISH_RULE =
 export const COVER_RULE =
   "- When the user asks for a store cover image for the app, call generate_app_cover with a prompt that describes the app's subject and mood, with no text or logos. It spends nothing itself: the user sees the price and a button, and only their press makes the cover and puts it on the app's store listing. Tell them that in one short sentence; your reply ends there. Never make a cover any other way, and never call generate_app_cover unless they asked for a cover.";
 
+/**
+ * The listing media rule (`listing-media.ts`), told to the model: a missing icon or screenshots is
+ * something it offers to do, not a chore it hands the user, and either tool only shows a card.
+ */
+export const LISTING_MEDIA_RULE =
+  "- When the app's store listing has no icon or no screenshots (get_review_feedback says so, or the user asks), offer with ask_choice to add them yourself rather than telling the user to. Screenshots: with the dev server running, look at the app's best views with sandbox__preview_check, then call capture_app_screenshots with up to 3 of their paths; the user sees the captures and keeps the ones they want. Icon: call set_app_icon, which offers a free square crop of the listing's cover (focus moves it), or, with source: generate and a prompt, a generated icon at the price it shows. Each only shows the user a card: nothing is added or charged until they press its button. Tell them that in one short sentence; your reply ends there.";
+
 const RULES_AFTER_SETUP = [
   '- Before you scaffold, restate the features the user asked for with set_checklist: every requested feature and nothing they did not ask for. It is your plan, not a question: go straight on to building it. Ask the user only when their request is ambiguous or needs a decision from them, and then ask with ask_choice (2 to 4 options; they can still type their own answer), never with a question typed at the end of your reply.',
   '- Put throwaway probes and scripts in <blockId>/scratch/, never in src/.',
@@ -236,6 +243,7 @@ const RULES_AFTER_SETUP = [
   FEEDBACK_RULE,
   SOURCE_PUBLISH_RULE,
   COVER_RULE,
+  LISTING_MEDIA_RULE,
   APP_ACTIVITY_RULE,
 ];
 

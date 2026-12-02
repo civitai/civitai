@@ -5,7 +5,9 @@ import type {
   ChatToolResult,
 } from '@civitai/components-chat/civitai-chat';
 import {
+  CAPTURE_APP_SCREENSHOTS,
   CREATE_APP,
+  SET_APP_ICON,
   WAKE_APP,
   GENERATE_APP_COVER,
   PUBLISH_APP_SOURCE,
@@ -14,17 +16,30 @@ import {
   SET_CHECKLIST,
   SUBMIT_FOR_REVIEW,
   USE_OPEN_APP,
+  addKeptScreenshots,
+  captureOfferedScreenshots,
   createCoverArt,
   createFeedbackTools,
+  createListingMediaTools,
+  makeOfferedIcon,
+  setCroppedIcon,
   createGateCore,
   createSourcePublishTools,
   makeOfferedCover,
   normalizeChecklist,
   type AppFeedbackSource,
+  type CaptureDeps,
   type CoverArtDeps,
   type CoverPressDeps,
+  type IconPressDeps,
+  type ListingMediaDeps,
+  type ScreenshotPressDeps,
 } from '@civitai/app-assistant';
 import { createCoverCards } from '~/components/Apps/AppAssistant/assistantCover';
+import {
+  createIconCards,
+  createScreenshotCards,
+} from '~/components/Apps/AppAssistant/assistantListingMedia';
 import type { SetFeedbackStatus } from '~/components/Apps/AppAssistant/assistantFeedback';
 import { createFeedbackStatusCards } from '~/components/Apps/AppAssistant/assistantFeedback';
 import type { SetSourcePublic } from '~/components/Apps/AppAssistant/assistantSourcePublish';
@@ -82,6 +97,7 @@ export function createAssistantGate({
   openApp,
   feedback,
   cover,
+  listingMedia,
   sourcePublish,
   onAppChanged,
 }: {
@@ -102,6 +118,18 @@ export function createAssistantGate({
   feedback?: { source: AppFeedbackSource; setStatus: SetFeedbackStatus };
   /** The store cover: what its offer reads and what its card's press does. Without it, no tool. */
   cover?: { offer: Omit<CoverArtDeps, 'nextId'>; press: CoverPressDeps };
+  /**
+   * The store screenshots and icon: what their offers read, how a screenshot offer is captured, a
+   * cover cropped, and what each card's press does. Without it, no `capture_app_screenshots` or
+   * `set_app_icon`.
+   */
+  listingMedia?: {
+    offer: Omit<ListingMediaDeps, 'nextId'>;
+    capture: CaptureDeps;
+    screenshots: ScreenshotPressDeps;
+    icon: IconPressDeps<File>;
+    cropCover(url: string, focus: number, signal?: AbortSignal): Promise<File>;
+  };
   /** What a press on a "make the source public" card does. Without it, no `publish_app_source`. */
   sourcePublish?: { setPublic: SetSourcePublic };
   /** Told after a call changed the open app's files (`createGateCore`): the source-repo save. */
@@ -129,6 +157,32 @@ export function createAssistantGate({
         ...cover.offer,
         nextId: () => `${feedbackPrefix}-cover-${++coverOffers}`,
       })[GENERATE_APP_COVER]!
+    : null;
+  // Store screenshots and icon: offered by the tools (here or on the runner), done by the cards.
+  let mediaOffers = 0;
+  const screenshotCards = listingMedia
+    ? createScreenshotCards({
+        currentApp: () => openApp?.() ?? null,
+        capture: (offer, signal) => captureOfferedScreenshots(listingMedia.capture, offer, signal),
+        keep: (offer, kept, signal) =>
+          addKeptScreenshots(listingMedia.screenshots, offer, kept, signal),
+      })
+    : null;
+  const iconCards = listingMedia
+    ? createIconCards({
+        crop: async (offer, signal) => {
+          const file = await listingMedia.cropCover(offer.coverUrl, offer.focus, signal);
+          return { file, url: URL.createObjectURL(file) };
+        },
+        setCropped: (offer, file, signal) => setCroppedIcon(listingMedia.icon, offer, file, signal),
+        make: (offer, signal) => makeOfferedIcon(listingMedia.icon, offer, signal),
+      })
+    : null;
+  const mediaTools = listingMedia
+    ? createListingMediaTools({
+        ...listingMedia.offer,
+        nextId: () => `${feedbackPrefix}-media-${++mediaOffers}`,
+      })
     : null;
   let sourceOffers = 0;
   const sourceCards = sourcePublish ? createSourcePublishCards(sourcePublish) : null;
@@ -168,6 +222,8 @@ export function createAssistantGate({
       submitCards?.onToolResult(result, currentApp?.() ?? null);
       feedbackCards?.onToolResult(result);
       coverCards?.onToolResult(result);
+      screenshotCards?.onToolResult(result);
+      iconCards?.onToolResult(result);
       sourceCards?.onToolResult(result);
     },
     tools: {
@@ -188,6 +244,15 @@ export function createAssistantGate({
         : {}),
       ...(sourceTool && sourceCards
         ? { [PUBLISH_APP_SOURCE]: { ...sourceTool, render: sourceCards.render } }
+        : {}),
+      ...(mediaTools && screenshotCards && iconCards
+        ? {
+            [CAPTURE_APP_SCREENSHOTS]: {
+              ...mediaTools[CAPTURE_APP_SCREENSHOTS]!,
+              render: screenshotCards.render,
+            },
+            [SET_APP_ICON]: { ...mediaTools[SET_APP_ICON]!, render: iconCards.render },
+          }
         : {}),
     },
     restoringChoices: (tools, chatId) => {
