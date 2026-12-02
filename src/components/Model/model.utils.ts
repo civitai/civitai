@@ -42,6 +42,7 @@ import { booleanString } from '~/utils/zod-helpers';
 import { baseModels } from '~/shared/constants/basemodel.constants';
 import { usernameSchema } from '~/shared/zod/username.schema';
 import { pageRefusal } from '~/components/Search/search-refusal';
+import { hashMatchOf } from '~/components/Model/hash-match';
 
 export const modelQueryParamSchema = z
   .object({
@@ -388,17 +389,6 @@ export const useSemanticModelFeed = (
     searchKey: query ? JSON.stringify(input) : undefined,
   };
 };
-
-/** The first page's file-hash hit, with the model's name for its URL; never a previous search's. */
-function hashMatchOf(
-  page:
-    | { hashMatch?: { modelId: number; modelVersionId: number }; items: { name: string }[] }
-    | undefined,
-  isPlaceholderData: boolean
-) {
-  if (!page?.hashMatch || isPlaceholderData) return undefined;
-  return { ...page.hashMatch, modelName: page.items[0]?.name };
-}
 
 /** A models feed's pages, with the viewer's hidden models, users and tags applied as the feed does. */
 function useModelFeedItems<TItem extends BaseDataTypeMap['models'][number]>(

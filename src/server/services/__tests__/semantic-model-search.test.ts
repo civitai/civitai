@@ -455,7 +455,6 @@ describe('a pasted file hash', () => {
     h.visible = new Set([31, 1]);
     const result = await run([1], { query: HASH });
     expect(result.items.map((m) => m.id)).toEqual([31]);
-    // The page opens the holder shown, on the version holding the file.
     expect(result.hashMatch).toEqual({ modelId: 31, modelVersionId: 3100 });
     expect(sent).toEqual([]);
   });

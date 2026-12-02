@@ -215,7 +215,6 @@ export async function searchSemanticModels({
       : [];
     const holder = holders.find((h) => visible.some((m) => m.id === h.modelId));
     const first = holder && visible.find((m) => m.id === holder.modelId);
-    // hashMatch tells the page to open the model, on the version holding the file.
     if (holder && first)
       return audit.done(
         { items: [first], nextCursor: undefined, correctedQuery: undefined, hashMatch: holder },
