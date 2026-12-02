@@ -79,6 +79,8 @@ type ListPorts struct {
 	// issues.go): off, the input falls back with the reason it had before.
 	AnswerInputEnum, AnswerSort, AnswerSortRecentlyAdded, AnswerInputBool, AnswerIDs, AnswerQuery bool
 	ServeQueryCursor                                                                              bool
+	// TagUnicode is Config.ServeTagUnicode: a non-ASCII `tag` is read (its blocked-name test is JS's).
+	TagUnicode bool
 	// AnswerMalformed is Config.AnswerMalformed: a query the schema certainly refuses that would
 	// otherwise be handed back is marked with the schema's 400, the app's own body (malformed.go).
 	AnswerMalformed bool
@@ -479,9 +481,9 @@ func (c *listIssues) read(in *ListInput, p feed.QueryParam) error {
 		if err != nil {
 			return err
 		}
-		if !feed.IsASCII(s) {
+		if !feed.IsASCII(s) && !ports.TagUnicode {
 			// The blocked-name test lowercases the name (`toLowerCase`), whose non-ASCII mappings
-			// Go's tables do not follow exactly.
+			// Go's tables do not follow exactly (TagUnicode decides them: feed.JSLower).
 			return fallback.New("v1-models-tag")
 		}
 		in.Tag = s

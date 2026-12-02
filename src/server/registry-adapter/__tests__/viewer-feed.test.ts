@@ -520,6 +520,7 @@ describe('an explicit refusal: no mask, nothing held, never an empty stream with
       let flagReads = 0;
       const feed = createViewerFeed({
         relays: parsePrivateRelays(RELAY),
+        onReadHooked: () => undefined,
         source,
         resolve: resolveViewerFromCatalog(
           async () => {

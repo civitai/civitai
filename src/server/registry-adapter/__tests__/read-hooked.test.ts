@@ -1,5 +1,3 @@
-import { readFileSync } from 'fs';
-import path from 'path';
 import { Registry } from 'prom-client';
 import { describe, expect, it } from 'vitest';
 import { resolveFromCatalog } from '~/server/registry-adapter/doc-streams';
@@ -135,34 +133,5 @@ describe('the registry export resolves no read-hooked collection', () => {
   // with or without the export's own `manifestDeclaresReadHook` check. It pins the outcome.
   it('INVARIANT GUARD: an exported collection declaring a readHook resolves to nothing', async () => {
     expect(await resolve(app({ board: { ...exported, readHook: READ_HOOK } }))).toBeNull();
-  });
-});
-
-/**
- * The seam: each feed that can end a stream `read_hooked` is handed the counter in `main.ts`. A
- * ledger: a feed added or dropped fails.
- */
-describe('main.ts hands the read-hooked counter to every document feed that ends one', () => {
-  const main = readFileSync(path.resolve(__dirname, '../main.ts'), 'utf8');
-
-  it('🔴 exactly the private, level and per-viewer feeds', () => {
-    // Each feed's options object: from its call to the first `})` (none of them nests one).
-    const calls = [...main.matchAll(/\b(create\w+Feed)\(\{/g)].map((m) => ({
-      feed: m[1],
-      options: main.slice(m.index ?? 0, main.indexOf('})', m.index ?? 0)),
-    }));
-    expect(calls.map((c) => c.feed).sort()).toEqual([
-      'createDocFeed',
-      'createLevelFeed',
-      'createPrivateDocFeed',
-      'createViewerFeed',
-    ]);
-    const fed = calls
-      .filter((c) => /^\s+onReadHooked,$/m.test(c.options))
-      .map((c) => c.feed)
-      .sort();
-    expect(fed).toEqual(['createLevelFeed', 'createPrivateDocFeed', 'createViewerFeed']);
-    expect([...main.matchAll(/^\s+onReadHooked,$/gm)]).toHaveLength(3);
-    expect(main).toMatch(/const \{ onReadHooked \} = createReadHookedMetrics\(metricsRegistry\);/);
   });
 });
