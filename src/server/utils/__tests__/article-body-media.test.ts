@@ -94,14 +94,16 @@ describe('removeBodyMedia', () => {
     expect(out).toBe('<p>a</p>');
   });
 
-  it('🔴 given keepEdgeMedia, drops edge-media outside it and leaves images alone', () => {
-    const img = `<img src="${cdn(`${HELD}/x.jpeg`)}" />`;
+  it('🔴 given keepSiteMedia, drops site media outside it and leaves other hosts alone', () => {
+    const kept = `<img src="${cdn(`${KEPT}/x.jpeg`)}" />`;
+    const external = `<img src="https://example.com/${HELD}.png" />`;
     const out = removeBodyMedia(
-      `${img}<edge-media url="${KEPT}"></edge-media><edge-media url="${HELD}"></edge-media>`,
-      { keepEdgeMedia: new Set([KEPT]), withheld: [] }
+      `${kept}<img src="${cdn(`${HELD}/x.jpeg`)}" />${external}` +
+        `<edge-media url="${KEPT}"></edge-media><edge-media url="${HELD}"></edge-media>`,
+      { keepSiteMedia: new Set([KEPT]), withheld: [] }
     );
 
-    expect(out).toBe(`${img}<edge-media url="${KEPT}"></edge-media>`);
+    expect(out).toBe(`${kept}${external}<edge-media url="${KEPT}"></edge-media>`);
   });
 
   it('🔴 still reads an edge-media the quick check cannot', () => {
@@ -111,16 +113,96 @@ describe('removeBodyMedia', () => {
       `<edge-media data-url="${KEPT}" url="not-a-uuid"></edge-media>`,
     ])
       expect(
-        removeBodyMedia(`<p>a</p>${tag}`, { keepEdgeMedia: new Set([KEPT]), withheld: [] })
+        removeBodyMedia(`<p>a</p>${tag}`, { keepSiteMedia: new Set([KEPT]), withheld: [] })
       ).toBe('<p>a</p>');
   });
 
   it('returns a body with nothing to remove as stored', () => {
     const html = `<p>a<br></p><edge-media url="${KEPT}" type="video"></edge-media><img src="${cdn(
-      `${HELD}/x.jpeg`
+      `${KEPT}/x.jpeg`
     )}">`;
 
-    expect(removeBodyMedia(html, { keepEdgeMedia: new Set([KEPT]), withheld: [] })).toBe(html);
+    expect(removeBodyMedia(html, { keepSiteMedia: new Set([KEPT]), withheld: [] })).toBe(html);
+  });
+
+  it('🔴 given keepSiteMedia, reads every spelling of a site image the quick check cannot', () => {
+    const site = (uuid: string) => cdn(`${uuid}/x.jpeg`);
+    for (const tag of [
+      `<img src="${site(KEPT)}" src="${site(HELD)}">`,
+      `<img src="${site(HELD)}?a=1&amp;b=2">`,
+      `<img src='${site(HELD)}'>`,
+      `<img src=${site(HELD)}>`,
+      `<IMG SRC="${site(HELD)}">`,
+      `<img alt="src=x" src="${site(HELD)}">`,
+    ])
+      expect(
+        removeBodyMedia(`<p>a</p>${tag}`, { keepSiteMedia: new Set([KEPT]), withheld: [] }),
+        tag
+      ).not.toContain(HELD);
+  });
+
+  const HOST = 'image.civitai.com';
+  const PATH = `xG1nkqKTMzGDvpLrqFT7WA/${HELD}/x.jpeg`;
+  it.each([
+    ['protocol-relative', `//${HOST}/${PATH}`],
+    ['protocol-relative, slashes entity-encoded', `&#47;&#47;${HOST}/${PATH}`],
+    ['root-relative', `/${PATH}`],
+    ['trailing-dot host', `https://${HOST}./${PATH}`],
+    ['upper-case scheme and host', `HTTPS://IMAGE.CIVITAI.COM/${PATH}`],
+    ['uuid in a later segment', `https://${HOST}/a/b/${HELD}/x.jpeg`],
+    ['uuid with an extension', `https://${HOST}/xG1nkqKTMzGDvpLrqFT7WA/${HELD}.jpeg`],
+    ['uuid then an encoded slash', `https://${HOST}/xG1nkqKTMzGDvpLrqFT7WA/${HELD}%2Fx.jpeg`],
+    ['a percent-encoded uuid character', `https://${HOST}/a/${HELD.replace('-', '%2D')}/x.jpeg`],
+    ['bare uuid', HELD],
+    ['on a sibling site domain', `https://image.civitai.red/${PATH}`],
+    ['on a sibling site apex', `https://civitai.green/${PATH}`],
+    ['served uuid with a kept uuid as the filename', `https://${HOST}/h/${HELD}/${KEPT}.jpeg`],
+    ['a kept uuid hiding an encoded path', `https://${HOST}/h/${KEPT}%2F..%2F..%2Fh%2F${HELD}/w`],
+    [
+      'a kept uuid hiding a double-encoded path',
+      `https://${HOST}/h/${KEPT}%252F..%252F..%252Fh%252F${HELD}/w`,
+    ],
+    [
+      'a kept uuid before a dot segment only decoding shows',
+      `https://${HOST}/h/${KEPT}/%252e%252e/${HELD}/w`,
+    ],
+    ['a kept uuid before a malformed escape', `https://${HOST}/h/${KEPT}/%zz/%252e%252e/${HELD}/w`],
+    [
+      'a kept uuid before a backslash only decoding shows',
+      `https://${HOST}/h/${KEPT}/..%255C${HELD}/w`,
+    ],
+    ['a kept uuid after an empty segment', `https://${HOST}//${HELD}/${KEPT}/w`],
+  ])('🔴 given keepSiteMedia, drops a site image spelled %s', (_, src) => {
+    expect(
+      removeBodyMedia(`<p>a</p><img src="${src}">`, {
+        keepSiteMedia: new Set([KEPT]),
+        withheld: [],
+      })
+    ).toBe('<p>a</p>');
+  });
+
+  it('keeps a site image with no uuid, and one on another host naming a uuid', () => {
+    for (const img of [
+      '<img src="/images/logo.png">',
+      `<img src="https://example.com/${HELD}.png">`,
+    ])
+      expect(removeBodyMedia(img, { keepSiteMedia: new Set([KEPT]), withheld: [] })).toBe(img);
+  });
+
+  it('keeps a plain kept site image with a variant', () => {
+    const img = `<img src="https://image.civitai.com/h/${KEPT}/width=450">`;
+    expect(removeBodyMedia(img, { keepSiteMedia: new Set([KEPT]), withheld: [] })).toBe(img);
+  });
+
+  it('keeps a kept site image whose filename names another uuid', () => {
+    const img = `<img src="${cdn(`${KEPT}/width=450/${HELD}.jpeg`)}">`;
+    expect(removeBodyMedia(img, { keepSiteMedia: new Set([KEPT]), withheld: [] })).toBe(img);
+  });
+
+  it('keeps a site image whose uuid differs from the kept url only in case', () => {
+    const lower = 'abcdef12-3456-4789-8abc-def123456789';
+    const img = `<img src="${cdn(`${lower.toUpperCase()}/x.jpeg`)}">`;
+    expect(removeBodyMedia(img, { keepSiteMedia: new Set([lower]), withheld: [] })).toBe(img);
   });
 
   it('removes media without warning, passing script and style through unchanged', () => {
@@ -215,8 +297,10 @@ describe('a reader is served only the site images linked to the article', () => 
     expect(serve(`<p>a</p>${img(LINKED)}`)).toBe(`<p>a</p>${img(LINKED)}`);
   });
 
-  it('keeps a site image with no row at all, as before', () => {
-    expect(serve(`<p>a</p>${img(ROWLESS)}`)).toBe(`<p>a</p>${img(ROWLESS)}`);
+  // Changed in civitai/civitai#11366.
+  it('🔴 drops a site image with no row at all', () => {
+    expect(serve(`<p>a</p>${img(ROWLESS)}<p>b</p>`)).toBe('<p>a</p><p>b</p>');
+    expect(serve(`<img src="${ROWLESS}">`)).toBe('');
   });
 
   it('keeps an image from another host', () => {
