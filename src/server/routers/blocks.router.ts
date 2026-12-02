@@ -2418,8 +2418,7 @@ async function createBlockTextToImageStep(opts: {
  *   3. Everyone else: the block's canonical listing must be visible to their audience floor
  *      under EXACTLY the predicate the store detail uses (`listingVisibleInStore`, the
  *      app-layer twin of `listingLevelVisibilityFilter`). So `private` is refused to every
- *      non-owner: "anyone with the link can still open it" is a promise about the RUN route,
- *      which never reads the level — the store detail 404s a private listing too.
+ *      non-owner, as the store detail and the run route (`pageAppRunVisibleTo`) refuse it.
  *   4. No listing at all → refused (fail closed: there is no level to admit anyone by).
  *
  * A refusal is surfaced by the caller as the SAME `NOT_FOUND` a missing app produces.
@@ -2627,16 +2626,10 @@ export const blocksRouter = router({
     )
     .query(async ({ input, ctx }) => {
       if ((ctx as { _appBlocksDisabled?: boolean })._appBlocksDisabled) return [];
-      // App Blocks visibility is gated by the `appBlocks` feature flag
-      // (availability ['mod'] in prod today, 'public' once GA'd / on the
-      // anon-conversion preview) — NOT a hardcoded moderator check. The old
-      // `!ctx.user?.isModerator` gate returned [] for every anon / non-mod
-      // viewer even when the flag was public, so the slot rendered but never
-      // received installs — the anonymous-conversion flow's blocks never
-      // appeared. ctx.features mirrors the client `useFeatureFlags()` gate and
-      // the block-token mint gate (getFeatureFlags(...).appBlocks), keeping all
-      // three consistent. In prod the flag is mod-only, so a direct tRPC call
-      // from a non-mod still gets [] (nothing leaks pre-GA).
+      // Gated by feature flags, NOT a hardcoded moderator check: an
+      // `!ctx.user?.isModerator` gate would return [] to every anon / non-mod
+      // viewer even where the flags admit them, so the slot would render but
+      // never receive installs.
       //
       // The model-page slot has its OWN flag on top (`canMountModelSlot` =
       // `appBlocks && appBlocksModelSlots`, the same predicate `BlockSlot` and the

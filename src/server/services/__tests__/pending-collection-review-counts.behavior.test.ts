@@ -2,6 +2,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { Prisma } from '@prisma/client';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
+import { redisMock } from '~/__tests__/mocks/redis.mock';
 import {
   allBrowsingLevelsFlag,
   sfwBrowsingLevelsFlag,
@@ -48,6 +49,15 @@ vi.mock('~/server/services/post.service', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   getPostsInfinite: ({ ids }: { ids: number[] }) => echoIds(ids),
 }));
+
+// No browsing-settings addons: the exclusions they add are covered against the real listing in
+// collection-review-count-parity.pglite.test.ts.
+redisMock.sysRedis.get.mockResolvedValue('[]' as never);
+
+// A signed-in session, read as the viewer the review listing reads.
+const SESSION = { asOwner: true, asModerator: false };
+// The Review N button's viewer: its counts do not depend on who manages the collection.
+const REVIEWING = { id: 1, ...SESSION };
 
 const holder = { db: null as unknown as PGlite };
 
@@ -184,6 +194,7 @@ beforeAll(async () => {
       "postId"          integer,
       "userId"          integer DEFAULT 7777,
       "nsfwLevel"       integer NOT NULL,
+      "minor"           boolean NOT NULL DEFAULT false,
       "acceptableMinor" boolean NOT NULL DEFAULT false,
       "modelRestricted" boolean NOT NULL DEFAULT false,
       "needsReview"     text,
@@ -358,6 +369,7 @@ describe('getPendingCollectionReviewCounts', () => {
     const { total, byCollection } = await getPendingCollectionReviewCounts({
       userId: OWNER,
       levels: ALL,
+      views: SESSION,
     });
 
     // 2 in OWNED_WITH_QUEUE + 1 in OWNED_CONTEST + 3 in MANAGED + 1 in FOLLOWED,
@@ -370,7 +382,11 @@ describe('getPendingCollectionReviewCounts', () => {
     // Absence, not a 0 entry: the sidebar reads `?? 0`, and a present zero would
     // make QueueCountBadge's own "a zero draws nothing" rule the only thing
     // standing between an empty queue and a badge.
-    const { byCollection } = await getPendingCollectionReviewCounts({ userId: OWNER, levels: ALL });
+    const { byCollection } = await getPendingCollectionReviewCounts({
+      userId: OWNER,
+      levels: ALL,
+      views: SESSION,
+    });
 
     expect(byCollection[OWNED_EMPTY]).toBeUndefined();
   });
@@ -380,7 +396,11 @@ describe('getPendingCollectionReviewCounts', () => {
     // the same /review page reviews it. A `mode` filter added here would look
     // like a reasonable narrowing and would silently blank the badge for almost
     // every queue that actually exists.
-    const { byCollection } = await getPendingCollectionReviewCounts({ userId: OWNER, levels: ALL });
+    const { byCollection } = await getPendingCollectionReviewCounts({
+      userId: OWNER,
+      levels: ALL,
+      views: SESSION,
+    });
 
     expect(byCollection[OWNED_CONTEST]).toBe(1);
   });
@@ -389,6 +409,7 @@ describe('getPendingCollectionReviewCounts', () => {
     const { total, byCollection } = await getPendingCollectionReviewCounts({
       userId: MANAGER,
       levels: ALL,
+      views: SESSION,
     });
 
     expect(byCollection[MANAGED]).toBe(3);
@@ -403,6 +424,7 @@ describe('getPendingCollectionReviewCounts', () => {
     const { total, byCollection } = await getPendingCollectionReviewCounts({
       userId: FOLLOWER,
       levels: ALL,
+      views: SESSION,
     });
 
     expect(byCollection).toEqual({});
@@ -413,6 +435,7 @@ describe('getPendingCollectionReviewCounts', () => {
     const { total, byCollection } = await getPendingCollectionReviewCounts({
       userId: STRANGER,
       levels: ALL,
+      views: SESSION,
     });
 
     expect(total).toBe(0);
@@ -462,6 +485,7 @@ describe('review counts match what the review queue shows', () => {
     const { byCollection } = await getPendingCollectionReviewCounts({
       userId: REVIEWER,
       levels: ALL,
+      views: SESSION,
     });
 
     expect(byCollection[collectionId] ?? 0).toBe(VISIBLE_IDS[collectionId].length);
@@ -474,7 +498,9 @@ describe('review counts match what the review queue shows', () => {
     ['Article', VIS_ARTICLE],
     ['Model3D', VIS_MODEL3D],
   ])('the Review N button counts only %s items the queue can show', async (_type, collectionId) => {
-    expect(await getPendingReviewCount(collectionId, ALL)).toBe(VISIBLE_IDS[collectionId].length);
+    expect(await getPendingReviewCount(collectionId, ALL, REVIEWING)).toBe(
+      VISIBLE_IDS[collectionId].length
+    );
   });
 
   // 🔴 Pins the queue reading the same predicate as the counts. Removing the fragment from the
@@ -534,12 +560,13 @@ describe('review counts hold to the domain ceiling', () => {
     const { total, byCollection } = await getPendingCollectionReviewCounts({
       userId: CONTEST_MANAGER,
       levels: SFW,
+      views: SESSION,
     });
 
     expect(byCollection[MATURE_ONLY]).toBeUndefined();
     expect(byCollection[MIXED]).toBe(1);
     expect(total).toBe(1);
-    expect(await getPendingReviewCount(MATURE_ONLY, SFW)).toBe(0);
+    expect(await getPendingReviewCount(MATURE_ONLY, SFW, REVIEWING)).toBe(0);
     expect(await queueIds(MATURE_ONLY, SFW)).toEqual([]);
     expect(await queueIds(MIXED, SFW)).toEqual([701]);
   });
@@ -561,13 +588,14 @@ describe('review counts hold to the domain ceiling', () => {
   });
 
   it('counts the mature items at every level, for the civitai.red pointer', async () => {
-    expect(await getPendingReviewCount(MATURE_ONLY, ALL)).toBe(3);
+    expect(await getPendingReviewCount(MATURE_ONLY, ALL, REVIEWING)).toBe(3);
   });
 
   it('on civitai.red, still counts and shows every mature item', async () => {
     const { total, byCollection } = await getPendingCollectionReviewCounts({
       userId: CONTEST_MANAGER,
       levels: ALL,
+      views: SESSION,
     });
 
     expect(byCollection).toEqual({ [MATURE_ONLY]: 3, [MIXED]: 2 });

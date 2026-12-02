@@ -18,6 +18,7 @@ import { reverseSearchIndexMap } from '~/components/Search/search.types';
 import type { ToolSearchIndexRecord } from '~/server/search-index/tools.search-index';
 import type { ComicSearchIndexRecord } from '~/server/search-index/comics.search-index';
 import type { ImageMetadata } from '~/server/schema/media.schema';
+import { totalReactionCount } from '~/components/Reaction/image-reaction-metrics';
 
 // #region [transformers]
 type ModelsTransformed = ReturnType<typeof modelsTransform>;
@@ -46,12 +47,7 @@ function imagesTransform(items: Hit<ImageSearchHit>[]) {
       tagNames: item.tagNames ?? [],
       stats: item.stats && {
         ...item.stats,
-        reactionCountAllTime:
-          item.stats.reactionCountAllTime ??
-          item.stats.likeCountAllTime +
-            item.stats.heartCountAllTime +
-            item.stats.laughCountAllTime +
-            item.stats.cryCountAllTime,
+        reactionCountAllTime: item.stats.reactionCountAllTime ?? totalReactionCount(item.stats),
       },
       hasMeta: hydrated.hasMeta ?? (!item.hideMeta && item.prompt),
       nsfwLevel: item.nsfwLevel,

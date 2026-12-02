@@ -159,6 +159,7 @@ describe('getBankCardLimits', () => {
   it('bounds Max by the selected account and the cap left, and shows both accounts in the meter', () => {
     expect(getBankCardLimits(member)).toEqual({
       maxBankable: 50_000,
+      minBankable: 10_000,
       meterBalance: 100_000,
       meterCapRemaining: 50_000,
     });
@@ -175,6 +176,24 @@ describe('getBankCardLimits', () => {
     expect(
       getBankCardLimits({ ...member, bankedThisMonth: 0, bankableRemaining: undefined }).maxBankable
     ).toBe(60_000);
+  });
+
+  it('lowers the minimum to the whole remainder when less than the minimum is left', () => {
+    expect(getBankCardLimits({ ...member, bankedThisMonth: 494_000 })).toMatchObject({
+      maxBankable: 6_000,
+      minBankable: 6_000,
+    });
+  });
+
+  // The server takes an under-minimum deposit only when it is the whole remaining limit, not the
+  // whole balance, so a small balance leaves nothing the card can send.
+  it('keeps the minimum when the balance, not a limit, is under it', () => {
+    expect(
+      getBankCardLimits({ ...member, bankedThisMonth: 0, selectedBalance: 6_000 })
+    ).toMatchObject({
+      maxBankable: 6_000,
+      minBankable: 10_000,
+    });
   });
 
   it('gives the meter no cap without an active membership', () => {

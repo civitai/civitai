@@ -86,7 +86,8 @@ export async function getSongDocs(
        CASE WHEN ${LYRICS_CLEAN_SQL} THEN left(tl.text, 20000) END AS lyrics,
        (SELECT array_agg(toi."tagId" ORDER BY toi."tagId") FROM "TagsOnImageDetails" toi
          WHERE toi."imageId" = i.id AND NOT toi.disabled) AS "tagIds",
-       (SELECT array_agg(t.name ORDER BY t.name) FROM "TagsOnImageDetails" toi
+       -- Tag.name is citext, whose array node-pg returns unparsed: cast.
+       (SELECT array_agg(t.name::text ORDER BY t.name) FROM "TagsOnImageDetails" toi
          JOIN "Tag" t ON t.id = toi."tagId"
          WHERE toi."imageId" = i.id AND ${SONG_TAG_SQL}) AS tags
      FROM "Image" i
