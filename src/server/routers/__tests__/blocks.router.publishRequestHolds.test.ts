@@ -183,6 +183,8 @@ describe('blocks.approveRequest: the build gate', () => {
       expect(dbMock.dbWrite.appBlockPublishRequest.update).not.toHaveBeenCalled();
       expect(dbMock.dbWrite.appBlockPublishRequest.updateMany).not.toHaveBeenCalled();
       expect(dbMock.dbWrite.oauthClient.create).not.toHaveBeenCalled();
+      // Refused before the review-holds read the CONTROL below observes.
+      expect(dbMock.dbWrite.$queryRaw).not.toHaveBeenCalled();
     }
   );
 
@@ -203,9 +205,15 @@ describe('blocks.approveRequest: the build gate', () => {
     } as never);
     const caller = blocksRouter.createCaller(fakeCtx(mod) as never);
     const err = await caller.approveRequest({ publishRequestId: 'pubreq_1' }).catch((e) => e);
-    // It fails later on this fixture's minimal request, never at the build gate: not the gate's
-    // code, and not its words (the same assertions name the gate's refusal in the cases above).
-    expect(err).toBeDefined();
+    // POSITIVE: it got past the gate — the review-holds read, which approveRequest makes only
+    // after the build gate, ran. (It fails later on this fixture's minimal request.)
+    expect(
+      dbMock.dbWrite.$queryRaw.mock.calls.some((c: unknown[]) =>
+        Prisma.sql(c[0] as TemplateStringsArray, ...c.slice(1)).text.includes(
+          'app_publish_request_holds'
+        )
+      )
+    ).toBe(true);
     expect(err?.code).not.toBe('PRECONDITION_FAILED');
     expect(String(err?.message)).not.toMatch(/build check|has not been built|could not be checked/);
   });

@@ -416,6 +416,9 @@ async function deferAutoBuild(
 /** Rows one maintenance pass reads per kind: the job runs every minute, so a backlog drains. */
 const MAINTENANCE_BATCH = 50;
 
+/** Pages of deferred rows one pass reads looking for due ones (a bound on the job's work). */
+const MAX_DEFERRED_PAGES = 20;
+
 /**
  * Deferred automatic builds whose wait is over try for the allowance again (and are deferred
  * again, to the next day, if it is still spent). Called by the queue job. Never throws.
@@ -426,21 +429,33 @@ export async function resumeDeferredReviewBuilds(now: Date = new Date()): Promis
       import('~/server/db/client'),
       import('~/shared/constants/app-review-build-gate'),
     ]);
-    const rows = await dbRead.appBlockPublishRequest.findMany({
-      where: {
-        status: 'pending',
-        deployState: null,
-        deployDetail: { contains: REVIEW_BUILD_DEFERRED_DETAIL_MARK },
-      },
-      orderBy: { deployUpdatedAt: 'asc' },
-      take: MAINTENANCE_BATCH,
-      select: { id: true, slug: true, submittedByUserId: true, deployDetail: true },
-    });
+    // Due-ness lives in the JSON detail, which the query cannot order on, so page past the rows
+    // still waiting (a spent daily allowance waits for midnight) until a batch of DUE rows is
+    // found: otherwise a short wait (an unreadable counter) queued behind them would starve.
+    const where = {
+      status: 'pending',
+      deployState: null,
+      deployDetail: { contains: REVIEW_BUILD_DEFERRED_DETAIL_MARK },
+    };
+    const due: Array<{ id: string; slug: string; submittedByUserId: number }> = [];
+    for (let page = 0; page < MAX_DEFERRED_PAGES && due.length < MAINTENANCE_BATCH; page++) {
+      const batch = await dbRead.appBlockPublishRequest.findMany({
+        where,
+        orderBy: [{ deployUpdatedAt: 'asc' }, { id: 'asc' }],
+        skip: page * MAINTENANCE_BATCH,
+        take: MAINTENANCE_BATCH,
+        select: { id: true, slug: true, submittedByUserId: true, deployDetail: true },
+      });
+      for (const row of batch) {
+        const until = parseGateDetail(row.deployDetail).deferredUntil;
+        const at = typeof until === 'string' ? Date.parse(until) : NaN;
+        if (Number.isFinite(at) && at > now.getTime()) continue;
+        if (due.length < MAINTENANCE_BATCH) due.push(row);
+      }
+      if (batch.length < MAINTENANCE_BATCH) break;
+    }
     let resumed = 0;
-    for (const row of rows) {
-      const until = parseGateDetail(row.deployDetail).deferredUntil;
-      const due = typeof until === 'string' ? Date.parse(until) : NaN;
-      if (Number.isFinite(due) && due > now.getTime()) continue;
+    for (const row of due) {
       const outcome = await autoStartReviewPreview({
         publishRequestId: row.id,
         submittedByUserId: row.submittedByUserId,

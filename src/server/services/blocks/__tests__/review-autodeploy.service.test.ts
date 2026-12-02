@@ -108,11 +108,11 @@ const table = {
       : null;
   },
   // Returns the stored rows themselves (oldest first), as a read the caller then writes back with.
-  findMany: async ({ where, take }: { where: Where; take?: number }) =>
+  findMany: async ({ where, take, skip }: { where: Where; take?: number; skip?: number }) =>
     rows
       .filter((r) => matches(r, where))
       .sort((a, b) => (a.deployUpdatedAt?.getTime() ?? 0) - (b.deployUpdatedAt?.getTime() ?? 0))
-      .slice(0, take ?? Infinity),
+      .slice(skip ?? 0, (skip ?? 0) + (take ?? Infinity)),
   updateMany: async ({ where, data }: { where: Where; data: Partial<Row> }) => {
     const hit = rows.filter((r) => matches(r, where));
     for (const r of hit) Object.assign(r, data);
@@ -1305,6 +1305,22 @@ describe('the build gate: deferred builds, automatic retries, stalled builds', (
     expect(await resumeDeferredReviewBuilds()).toBe(0);
     expect(r.deployState).toBeNull();
     expect(Date.parse(JSON.parse(r.deployDetail!).deferredUntil)).toBeGreaterThan(Date.now());
+  });
+
+  it('a due deferral behind 60 still-waiting ones is not starved until they are due', async () => {
+    const waiting = Array.from({ length: 60 }, () => row({ deployDetail: deferral(future()) }));
+    const due = row({
+      deployDetail: JSON.stringify({
+        actor: 'system',
+        deferredUntil: past(),
+        deferReason: 'counter-unreadable',
+      }),
+    });
+    rows = [...waiting, due];
+    budgetCounter(1);
+    expect(await resumeDeferredReviewBuilds()).toBe(1);
+    expect(startedIds()).toEqual([due.id]);
+    expect(waiting.every((r) => r.deployState === null)).toBe(true);
   });
 
   it('a request with no deferral (a moderator dismissed its preview) is never auto-built', async () => {
