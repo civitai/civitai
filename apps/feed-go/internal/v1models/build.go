@@ -102,6 +102,11 @@ type Config struct {
 	// 404 (Answer.Absent) instead of falling back (`v1-models-not-found`). Any other not-found answer
 	// still falls back.
 	AnswerNotFound bool
+	// IDAnswerLagFlagged is FEED_GO_V1_MODELS_ID_ANSWER_LAG_FLAGGED (default off; with AnswerNotFound):
+	// a model whose lag flag is set is answered with the same 404 (absentWhy) instead of handed back
+	// (`v1-models-not-found`, detail `lag-flagged`). Node's statement reads the replica without
+	// consulting the flag, so it answers that 404 from the same lagging replica.
+	IDAnswerLagFlagged bool
 	// ServeAllowCommercialUse is FEED_GO_V1_MODELS_SERVE_ALLOW_COMMERCIAL_USE (default off): a list
 	// request with `allowCommercialUse` is computed (getModelsRaw's `m."allowCommercialUse" && ARRAY[…]`
 	// clause) instead of falling back (`v1-models-allowCommercialUse`) on a
@@ -178,6 +183,10 @@ type Config struct {
 	// (`v1-models-signed-in-own-username`). A non-ASCII viewer username is compared as JS lowercases it
 	// (ownUsername).
 	ServeOwnUsername bool
+	// ServeOwnListRecent is FEED_GO_V1_MODELS_SERVE_OWN_LIST_RECENT: a `favorites` list (ListRequest.OwnList)
+	// sorted `Recently Added` is answered with getModelsRaw's CollectionItem join, ordered and paged by the
+	// item id (RawQuery), instead of handed back (`v1-models-own-list-favorites-recently-added`).
+	ServeOwnListRecent bool
 	// ServeTagUnicode is FEED_GO_V1_MODELS_SERVE_TAG_UNICODE: the `tag` filter's blocked-name test is
 	// made with JS's own lowercasing (feed.BlockedTags.BlockedNameMatch), so a non-ASCII tag, or a
 	// blocked list holding a non-ASCII name, is answered instead of handed back (`v1-models-tag`). A tag
@@ -207,6 +216,19 @@ type Config struct {
 	// user lookup of `username || user`, its 404 as the username's) instead of falling back
 	// (`v1-models-user`); a shadow sample always computes it.
 	ServeUser bool
+	// ServeIDsNumber is FEED_GO_V1_MODELS_SERVE_IDS_NUMBER: an `ids` part Number() reads as an integer
+	// within int4 in a spelling other than plain digits is that id (ListPorts.IDsNumber) instead of the
+	// `v1-models-ids-number` fallback, on a public request and a shadow sample alike.
+	ServeIDsNumber bool
+	// ServeQueryEncoding is FEED_GO_V1_MODELS_SERVE_QUERY_ENCODING: a list query with a `%` not followed
+	// by two hex digits is read with the `%` kept, as Next reads it (ListPorts.QueryEncoding, ParseSearch),
+	// by every reader of the list query, instead of the `v1-models-query-encoding` fallback.
+	ServeQueryEncoding bool
+	// AnswerID is FEED_GO_V1_MODELS_ID_ANSWER_ID, `[id]` only: the path segment is read as the route's
+	// schema reads it (ParseIDAnswered): an integer in 1 .. INT4_MAX in any spelling Number() takes is
+	// served, and a segment the schema refuses is answered with the handler's 400 and zod's own body
+	// (nodeanswer.V1ModelsIDInvalid), instead of the `v1-models-id` fallback.
+	AnswerID bool
 }
 
 // listPorts are the list filters Config turns on for a public request (Deps.ParseList; a shadow sample
@@ -226,6 +248,7 @@ func (c Config) answerPorts() ListPorts {
 		AnswerInputEnum: c.AnswerInputEnum, AnswerSort: c.AnswerSort, AnswerSortRecentlyAdded: c.AnswerSortRecentlyAdded,
 		AnswerInputBool: c.AnswerInputBool, AnswerIDs: c.AnswerIDs, AnswerQuery: c.AnswerQuery,
 		ServeQueryCursor: c.ServeQueryCursor, TagUnicode: c.ServeTagUnicode, AnswerMalformed: c.AnswerMalformed,
+		IDsNumber: c.ServeIDsNumber, QueryEncoding: c.ServeQueryEncoding,
 	}
 }
 

@@ -3,7 +3,7 @@ import { useShowEventCosmetics } from '~/providers/BrowserSettingsProvider';
 import { Badge, Button, Center, Group, Loader, Paper } from '@mantine/core';
 import { IconBrush, IconInfoCircle } from '@tabler/icons-react';
 import { Fragment, useMemo, useRef, useState } from 'react';
-import { AdUnitTop } from '~/components/Ads/AdUnit';
+import { AdPostBanner } from '~/components/Ads/AdPlacements';
 import HoverActionButton from '~/components/Cards/components/HoverActionButton';
 import { RoutedDialogLink } from '~/components/Dialog/RoutedDialogLink';
 import { EdgeMedia } from '~/components/EdgeMedia/EdgeMedia';
@@ -337,7 +337,7 @@ export function PostImages({
                   </div>
                 </HatLayerHost>
               </Paper>
-              {i > 0 && (i - 1) % 3 === 0 && <AdUnitTop maxWidth={760} preserveLayout={false} />}
+              {i > 0 && (i - 1) % 3 === 0 && <AdPostBanner maxWidth={760} preserveLayout={false} />}
             </Fragment>
           );
         })}

@@ -10,8 +10,9 @@ export const queueDeps: QueueDeps = {
   now: () => new Date(),
   mirrorXp: legacyExpMirror(getSysRedis),
   inquisitorQueue: async () => (await skillChecks()).enabled,
-  // The ledger backstop follows the live limits the gate last read.
+  // Waited for, so a pod that has not read the live limits yet does not pace on the built-in ones (the Redis gate,
+  // which would have read them first, is skipped while Redis is down).
   get voteLimits() {
-    return limitsSource.current();
+    return limitsSource.load();
   },
 };

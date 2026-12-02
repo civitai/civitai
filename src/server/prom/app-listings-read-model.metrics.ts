@@ -72,10 +72,11 @@ export const READ_MODEL_MISMATCH_KINDS = [
 export type ReadModelMismatchKind = (typeof READ_MODEL_MISMATCH_KINDS)[number];
 
 /**
- * The card fields compared for a card on both pages. `iconUrl` and `coverUrl` are media; `id` is
- * a slug that names a different listing on each side (or an id that names a listing on one side and
- * a sub-listing on the other). `kind`, `parent`, `parentIconUrl` and `runHref` are a sub-listing
- * card's own (`SubListingCard`); the rest it shares with a listing card where it has them.
+ * The card fields compared for a card on both pages. `iconUrl`, `coverUrl` and `coverVideoUrl` are
+ * media; `id` is a slug that names a different listing on each side (or an id that names a listing
+ * on one side and a sub-listing on the other). `kind`, `parent`, `parentIconUrl` and `runHref` are
+ * a sub-listing card's own (`SubListingCard`); the rest it shares with a listing card where it has
+ * them.
  */
 export const READ_MODEL_COMPARED_FIELDS = [
   'id',
@@ -85,6 +86,7 @@ export const READ_MODEL_COMPARED_FIELDS = [
   'contentRating',
   'iconUrl',
   'coverUrl',
+  'coverVideoUrl',
   'creator',
   'recommendedCount',
   'notRecommendedCount',
@@ -104,7 +106,7 @@ export type ReadModelComparedField = (typeof READ_MODEL_COMPARED_FIELDS)[number]
 
 /**
  * Each compared field's class, which decides the mismatch kind it counts toward:
- *   - media: the gated icon and cover;
+ *   - media: the gated icon and cover (its still and, for a video cover, its rendition);
  *   - identity: what the card says the listing is, its creator and its flags; a difference is a
  *     read-model bug, never staleness, so it gates serving with visibility and media;
  *   - stats: the rollup counters and the updated time, which may trail the database by up to an
@@ -116,6 +118,8 @@ export const READ_MODEL_FIELD_CLASS: Readonly<
 > = {
   iconUrl: 'media',
   coverUrl: 'media',
+  // A video cover's playable rendition, gated with its still.
+  coverVideoUrl: 'media',
   // A sub-listing card's parent icon, gated at the card's ceiling.
   parentIconUrl: 'media',
   // One slug naming a different listing id on each side.

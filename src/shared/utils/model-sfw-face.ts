@@ -185,6 +185,72 @@ export function hasCompleteSfwFace(model: {
   );
 }
 
+export type ModelFaceSite = 'com' | 'red';
+/** `face`: the .com pair. `own`: the stored .red pair. `neutral`: neither (`neutralModelName`). */
+export type ServedModelFace = 'face' | 'own' | 'neutral';
+
+/** Only a host resolved as red-capable is .red; an unknown host gets .com's answer. */
+export function modelFaceSite(color: string | undefined): ModelFaceSite {
+  return color === 'red' ? 'red' : 'com';
+}
+
+/**
+ * Who a model's text is for: a person (by their browsing level; `editorRead` is the owner's or a
+ * moderator's editor read, which keeps the stored .red pair), or a link preview, which has no viewer.
+ */
+export type ModelFaceAudience =
+  | { kind: 'viewer'; showSfwFace: boolean; editorRead?: boolean }
+  | { kind: 'linkPreview' };
+
+/**
+ * Which title and description a host serves a model with. On .com a mature model never shows its
+ * .red text: it shows its .com pair only while that pair lists it there, else a neutral name. On
+ * .red a viewer with no mature levels (anyone signed out included) gets the .com pair, while a link
+ * preview of a mature model shows its .red pair. A link preview is otherwise drawn as for a
+ * signed-out viewer.
+ */
+export function servedModelFace(
+  model: {
+    nsfw: boolean;
+    nsfwLevel: number;
+    sfwName?: string | null;
+    sfwCoverImageId?: number | null;
+    meta?: unknown;
+  },
+  site: ModelFaceSite,
+  audience: ModelFaceAudience
+): ServedModelFace {
+  if (audience.kind === 'viewer' && audience.editorRead) return 'own';
+  const showSfwFace = audience.kind === 'linkPreview' || audience.showSfwFace;
+  const viewer = audience.kind === 'viewer';
+  if (!model.nsfw) return showSfwFace && model.sfwName != null ? 'face' : 'own';
+  if (site === 'red') return viewer && showSfwFace && model.sfwName != null ? 'face' : 'own';
+  const removed = !!(model.meta as { comFaceRemoved?: unknown } | null)?.comFaceRemoved;
+  return showSfwFace && !removed && hasCompleteSfwFace(model) ? 'face' : 'neutral';
+}
+
+/** The title and description a served face shows, for a model read with its stored pairs. */
+export function servedModelText(
+  model: {
+    name: string;
+    description?: string | null;
+    sfwName?: string | null;
+    sfwDescription?: string | null;
+  },
+  face: ServedModelFace,
+  typeName: string
+) {
+  if (face === 'neutral') return { name: neutralModelName(typeName), description: null };
+  if (face === 'face' && model.sfwName != null)
+    return { name: model.sfwName, description: model.sfwDescription ?? null };
+  return { name: model.name, description: model.description ?? null };
+}
+
+/** The title a mature model gets on .com when it has no .com pair to show there. */
+export function neutralModelName(typeName: string) {
+  return `${typeName} on Civitai`;
+}
+
 /**
  * The cover a viewer gets: the .com one for a .com viewer when the model has a complete face, or
  * when the model isn't mature (its .com showcase sets that cover, with no face needed), otherwise

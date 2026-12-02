@@ -24,6 +24,10 @@ const (
 	// V1ModelsIDMethod: the CORS preflight's 200 to OPTIONS on `/api/v1/models/{id}` (PublicEndpoint).
 	// FEED_GO_V1_MODELS_ID_SERVE_METHODS, which also computes HEAD and an empty POST as a GET.
 	V1ModelsIDMethod Kind = "v1-models-id-method"
+	// V1ModelsIDInvalid: the 400 `/api/v1/models/{id}` answers a path segment its schema refuses
+	// (`{ error: z.prettifyError(err) }`, before the handler sets its Cache-Control).
+	// FEED_GO_V1_MODELS_ID_ANSWER_ID.
+	V1ModelsIDInvalid Kind = "v1-models-id-invalid"
 	// V1ImagesMethod: the CORS preflight's 200 to OPTIONS on `/api/v1/images` (PublicEndpoint).
 	// FEED_GO_V1_IMAGES_SERVE_METHODS, which also computes HEAD and an empty POST as a GET.
 	V1ImagesMethod Kind = "v1-images-method"
@@ -152,6 +156,10 @@ const (
 	// InfiniteInputSort: image.getInfinite's BAD_REQUEST to a `sort` outside ImageSort (the input
 	// schema's refusal), this service's message. FEED_GO_INFINITE_ANSWER_INPUT_SORT.
 	InfiniteInputSort Kind = "infinite-input-sort"
+	// InfiniteKeyScope: image.getInfinite's 403 FORBIDDEN to an API key that holds neither TokenScope.Full
+	// nor MediaRead (enforceTokenScope, the procedure's `requiredScope`), the app's own message.
+	// FEED_GO_INFINITE_SERVE_CREDENTIAL.
+	InfiniteKeyScope Kind = "infinite-key-scope"
 )
 
 // The JSON bodies the REST handlers write with these answers (res.json over the literal object).
@@ -209,6 +217,9 @@ type Answer struct {
 	// at Status. Empty for every other kind.
 	TRPCCode    string
 	TRPCMessage string
+	// BlockCORS: the request's Origin is on the block-app allow-list, so withBlockScope's setBlockCors
+	// ran before the handler and the answer carries its Access-Control-Expose-Headers (an `[id]` answer).
+	BlockCORS bool
 	// RetryAfter is the Retry-After header the answer carries ("" = none): SearchRateLimited's.
 	RetryAfter string
 	// Ports names the switches whose port this answer took, for their answered count (fixed strings,
@@ -229,6 +240,16 @@ func (e *Error) Unwrap() error { return e.Fallback }
 
 // Wrap marks fb with its Node answer a.
 func Wrap(fb error, a Answer) error { return &Error{Answer: a, Fallback: fb} }
+
+// WithBlockCORS marks the answer err carries, if any, as written to an allowed block-app origin
+// (Answer.BlockCORS); err is returned either way.
+func WithBlockCORS(err error) error {
+	var e *Error
+	if errors.As(err, &e) {
+		e.Answer.BlockCORS = true
+	}
+	return err
+}
 
 // From returns the answer err carries, if any.
 func From(err error) (Answer, bool) {

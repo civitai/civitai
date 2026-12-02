@@ -177,6 +177,53 @@ describe('reconcileRunnerAttempts', () => {
     expect(await row('rat_r')).toMatchObject({ state: 'settled', charged_amount: 30 });
   });
 
+  it('mirrors a settled attempt to its recipe-run once, however many reconcilers race on it', async () => {
+    await insertAttempt({ id: 'rat_m', state: 'submitted' });
+    const deps = { ...orchestrator(done(30)), mirrorFinal: vi.fn(async () => undefined) };
+    await Promise.all([
+      reconcileRunnerAttempts(db, deps, NOW),
+      reconcileRunnerAttempts(db, deps, NOW),
+    ]);
+    expect(deps.mirrorFinal).toHaveBeenCalledTimes(1);
+    expect(deps.mirrorFinal).toHaveBeenCalledWith(
+      'rat_m',
+      'settled',
+      expect.objectContaining({ id: `${USER}-wf-rat_m` })
+    );
+  });
+
+  it.each([
+    ['failed', done(40, 'failed')],
+    ['refunded', done(0, 'failed')],
+  ])('mirrors a %s attempt with its own state, not settled', async (state, workflow) => {
+    await insertAttempt({ id: 'rat_s', state: 'submitted' });
+    const deps = { ...orchestrator(workflow), mirrorFinal: vi.fn(async () => undefined) };
+    await reconcileRunnerAttempts(db, deps, NOW);
+    expect(deps.mirrorFinal).toHaveBeenCalledWith('rat_s', state, expect.anything());
+  });
+
+  it.each([
+    ['held', null],
+    ['still running', done(10, 'processing')],
+  ])('mirrors nothing for an attempt whose workflow is %s', async (_name, workflow) => {
+    await insertAttempt({ id: 'rat_n', state: 'submitted' });
+    const deps = { ...orchestrator(workflow), mirrorFinal: vi.fn(async () => undefined) };
+    await reconcileRunnerAttempts(db, deps, NOW);
+    expect(deps.mirrorFinal).not.toHaveBeenCalled();
+  });
+
+  it('a mirror that throws leaves the settle standing and the batch counted', async () => {
+    await insertAttempt({ id: 'rat_x', state: 'submitted' });
+    const deps = {
+      ...orchestrator(done(30)),
+      mirrorFinal: vi.fn(async () => {
+        throw new Error('module not found');
+      }),
+    };
+    expect(await reconcileRunnerAttempts(db, deps, NOW)).toMatchObject({ settled: 1 });
+    expect(await row('rat_x')).toMatchObject({ state: 'settled', charged_amount: 30 });
+  });
+
   it('backs a held attempt off, so it is not polled again in the next passes', async () => {
     await insertAttempt({ id: 'rat_h', state: 'submitted' });
     const deps = orchestrator(null);

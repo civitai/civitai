@@ -67,6 +67,8 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 		return s.V1Models != nil && s.V1Models.Deps != nil && s.V1Models.Deps.Config.AnswerMalformed
 	case nodeanswer.V1ModelsCursorRefused:
 		return s.V1Models != nil && s.V1Models.Deps != nil && s.V1Models.Deps.Config.AnswerCursor
+	case nodeanswer.V1ModelsIDInvalid:
+		return s.V1Models != nil && s.V1Models.Deps != nil && s.V1Models.Deps.Config.AnswerID
 	case nodeanswer.V1ModelsAvailabilityPrivate:
 		return s.V1Models != nil && s.V1Models.Deps != nil && s.V1Models.Deps.Config.ServeAvailability
 	case nodeanswer.V1ImagesPageLimit:
@@ -111,6 +113,8 @@ func (s *Server) fixedAnswerOn(k nodeanswer.Kind) bool {
 		return s.InfiniteServeUsernameMiss
 	case nodeanswer.InfiniteInputSort:
 		return s.InfiniteAnswerInputSort
+	case nodeanswer.InfiniteKeyScope:
+		return s.InfiniteServeCredential
 	case nodeanswer.SearchBanned:
 		return s.SearchAnswerBanned
 	}
@@ -124,7 +128,7 @@ var v1FixedKinds = map[string][]nodeanswer.Kind{
 		nodeanswer.V1ModelsInputInvalid, nodeanswer.V1ModelsQueryPage, nodeanswer.V1ModelsRecentlyAdded,
 		nodeanswer.V1ModelsUserNotFound, nodeanswer.V1ModelsMalformed, nodeanswer.V1ModelsCursorRefused, nodeanswer.V1ModelsAvailabilityPrivate,
 	},
-	EndpointV1ModelsID: {nodeanswer.V1ModelsIDMethod},
+	EndpointV1ModelsID: {nodeanswer.V1ModelsIDMethod, nodeanswer.V1ModelsIDInvalid},
 	EndpointV1Images: {
 		nodeanswer.V1ImagesMethod, nodeanswer.V1ImagesPageLimit, nodeanswer.V1ImagesFeedRefused,
 		nodeanswer.V1ImagesInputInvalid, nodeanswer.V1ImagesCursor, nodeanswer.V1ImagesUserNotFound,
@@ -183,6 +187,10 @@ func writeV1Fixed(w http.ResponseWriter, r *http.Request, a nodeanswer.Answer) {
 		if x.Name == "ETag" {
 			etag = x.Value
 		}
+	}
+	if a.BlockCORS {
+		// setBlockCors's one header PublicEndpoint does not set again (v1models.BlockOrigins).
+		h.Set("Access-Control-Expose-Headers", v1models.BlockCORSExposeHeaders)
 	}
 	h.Set(ServedByHeader, ServedByGo)
 	if a.Preflight {
@@ -253,9 +261,10 @@ func (s *Server) v1Method(r *http.Request, endpoint string) (*http.Request, erro
 	// Next's API resolver parses the body before any route code runs, whatever the method, and can
 	// answer first (a 400 for JSON it cannot parse or a charset it cannot decode, a 413 past its size
 	// limit), so only a request it cannot refuse is decided here (bodyless).
-	other := endpoint == EndpointV1Images && s.V1ImagesServeOtherMethods
+	images := endpoint == EndpointV1Images
+	other := (images && s.V1ImagesServeOtherMethods) || (endpoint == EndpointV1ModelsID && s.V1ModelsIDServeOtherMethods)
 	if !on || !bodyless(r) {
-		if on && other {
+		if on && other && images {
 			// FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS: a body Next's parser reads before the handler.
 			s.countV1ImagesPort(V1ImagesPortOtherMethods, V1ImagesPortHandedBack)
 			return nil, fallback.New("method-body")
@@ -288,11 +297,15 @@ func (s *Server) v1Method(r *http.Request, endpoint string) (*http.Request, erro
 		// a GET (nothing it reads depends on the method).
 		switch r.Method {
 		case http.MethodPut, http.MethodPatch, http.MethodDelete:
-			s.countV1ImagesPort(V1ImagesPortOtherMethods, V1ImagesPortAnswered)
+			if images {
+				s.countV1ImagesPort(V1ImagesPortOtherMethods, V1ImagesPortAnswered)
+			}
 			return asGet(r), nil
 		}
-		s.countV1ImagesPort(V1ImagesPortOtherMethods, V1ImagesPortHandedBack)
-		return nil, fallback.New("method-other")
+		if images {
+			s.countV1ImagesPort(V1ImagesPortOtherMethods, V1ImagesPortHandedBack)
+			return nil, fallback.New("method-other")
+		}
 	}
 	return nil, errMethod()
 }
@@ -499,9 +512,11 @@ func (s *Server) answerTRPCFixed(ctx context.Context, span trace.Span, start tim
 		// The app's status and code, this service's message (malformedAnswer).
 		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
 	case endpoint == EndpointInfinite && (a.Kind == nodeanswer.InfiniteFeedRefused ||
-		a.Kind == nodeanswer.InfiniteUserNotFound || a.Kind == nodeanswer.InfiniteInputSort):
-		// The app's own BAD_REQUEST / NOT_FOUND (answerWithoutFeed's, getAllImagesIndex's), and the
-		// input schema's BAD_REQUEST with this service's message.
+		a.Kind == nodeanswer.InfiniteUserNotFound || a.Kind == nodeanswer.InfiniteInputSort ||
+		a.Kind == nodeanswer.InfiniteKeyScope):
+		// The app's own BAD_REQUEST / NOT_FOUND (answerWithoutFeed's, getAllImagesIndex's), the input
+		// schema's BAD_REQUEST with this service's message, and enforceTokenScope's FORBIDDEN (its own
+		// message).
 		e = trpc.Error{Code: a.TRPCCode, HTTPStatus: a.Status, Message: a.TRPCMessage}
 	case a.Kind == nodeanswer.GallerySort && endpoint == EndpointAsPosts:
 		// The app's own BAD_REQUEST, message included (answerWithoutFeed's throwBadRequestError).

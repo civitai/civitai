@@ -250,7 +250,7 @@ describe('🔒 the user menu offers exactly ONE /apps entry', () => {
     }
   });
 
-  it('🔴 visible: exactly when the STORE is reachable, and never otherwise', () => {
+  it('🔴 visible: exactly when appsNav.marketplace (store access AND the appsNavLink flag), never otherwise', () => {
     const visible = entries[0].visible;
     expect(
       visible,

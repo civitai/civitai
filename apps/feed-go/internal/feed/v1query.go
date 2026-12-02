@@ -221,6 +221,18 @@ var (
 // repeated key becomes an array, in first-seen key order). A malformed escape or a non-UTF-8 value
 // falls back: URLSearchParams and Node's querystring disagree there.
 func ParseSearch(raw string) ([]QueryParam, error) {
+	return parseSearch(raw, false)
+}
+
+// ParseSearchLenient is ParseSearch with a `%` not followed by two hex digits kept as it is, as
+// URLSearchParams' percent-decode keeps it (civitai.com 2026-12-01: `/api/v1/models` read the cursor
+// token `a%%2041` as `a% 41`, `%41%2` as `A%2`, `%` as `%`, `a%zz` as `a%zz`). A value whose decoded bytes are not UTF-8 still
+// falls back: the two decoders replace invalid sequences differently.
+func ParseSearchLenient(raw string) ([]QueryParam, error) {
+	return parseSearch(raw, true)
+}
+
+func parseSearch(raw string, lenient bool) ([]QueryParam, error) {
 	raw = strings.TrimPrefix(raw, "?")
 	var out []QueryParam
 	index := map[string]int{}
@@ -229,11 +241,11 @@ func ParseSearch(raw string) ([]QueryParam, error) {
 			continue
 		}
 		k, v, _ := strings.Cut(seg, "=")
-		key, err := formDecode(k)
+		key, err := formDecode(k, lenient)
 		if err != nil {
 			return nil, err
 		}
-		val, err := formDecode(v)
+		val, err := formDecode(v, lenient)
 		if err != nil {
 			return nil, err
 		}
@@ -247,7 +259,7 @@ func ParseSearch(raw string) ([]QueryParam, error) {
 	return objectKeyOrder(out), nil
 }
 
-func formDecode(s string) (string, error) {
+func formDecode(s string, lenient bool) (string, error) {
 	s = strings.ReplaceAll(s, "+", " ")
 	if !strings.Contains(s, "%") {
 		if !utf8.ValidString(s) {
@@ -262,6 +274,10 @@ func formDecode(s string) (string, error) {
 			continue
 		}
 		if i+2 >= len(s) || !isHex(s[i+1]) || !isHex(s[i+2]) {
+			if lenient {
+				b.WriteByte('%')
+				continue
+			}
 			return "", fallback.New("v1-query-encoding")
 		}
 		n, _ := strconv.ParseUint(s[i+1:i+3], 16, 8)
