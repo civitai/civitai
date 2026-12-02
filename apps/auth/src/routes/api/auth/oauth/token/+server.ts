@@ -34,6 +34,7 @@ import { handleUserTokenExchange } from '$lib/server/oauth/user-exchange';
 import { handleClientTokenExchange } from '$lib/server/oauth/client-exchange';
 import { handleBlockTokenExchange } from '$lib/server/oauth/block-exchange';
 import { handleServiceToken, serviceTokenClient } from '$lib/server/oauth/service-token';
+import { handleRunnerGrant, RUNNER_GRANT } from '$lib/server/oauth/runner-grant';
 import {
   parseBody,
   toOAuthRequest,
@@ -51,7 +52,7 @@ import {
 // POST /api/auth/oauth/token — authorization_code + refresh_token (+ client_credentials) grants, the
 // worker token-exchange grant (lib/server/oauth/worker-grant.ts), the user token exchange
 // (lib/server/oauth/user-exchange.ts), the block token exchange (lib/server/oauth/block-exchange.ts) and
-// service tokens (lib/server/oauth/service-token.ts).
+// service tokens (lib/server/oauth/service-token.ts) and the recipe runner grant (lib/server/oauth/runner-grant.ts).
 // Ported from src/pages/api/auth/oauth/token.ts.
 //
 // OIDC id_token signer: undefined unless the hub ES256 keys are set (they always are when sessions
@@ -116,6 +117,11 @@ export const POST: RequestHandler = async ({ request }) => {
   // RFC 8628 §3.4: a device polls the token endpoint. The poll has its own limits (per device_code,
   // behind a per-IP ceiling), so it goes before the `token` bucket a poll loop would otherwise drain.
   if (body.grant_type === DEVICE_CODE_GRANT) return deviceTokenGrant(request, body);
+
+  // A recipe runner's token from a run authorization and its handle (runner-grant.ts): its own client auth
+  // and limits, and it answers every outcome itself. The library has no such grant, so a request that
+  // reached it would be refused as an unsupported grant.
+  if (body.grant_type === RUNNER_GRANT) return handleRunnerGrant({ request, body, clientIp });
 
   // A user's access token exchanged for a resource JWT has its own client auth and limits (user-exchange.ts).
   // A subject that is one of this hub's at+jwt access tokens is a service's own token passed on by a relay

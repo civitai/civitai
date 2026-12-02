@@ -1,6 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import { userFollowsCache } from '~/server/redis/caches';
+import type * as RecipeRunner from '@civitai/db-queries/recipe-runner';
+
+// The account path revokes run authorizations through Kysely; this suite has no runner table.
+vi.mock('@civitai/db-queries/recipe-runner', async (importOriginal) => ({
+  ...(await importOriginal<typeof RecipeRunner>()),
+  revokeRunnerAuthorizations: vi.fn(async () => 0),
+}));
 
 /**
  * 868kurkcf. `deleteUser` meant to clear the account's `UserEngagement` rows and its

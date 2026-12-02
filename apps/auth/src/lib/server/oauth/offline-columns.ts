@@ -14,7 +14,8 @@ export type MintOrigin =
   | 'auth_code'
   | 'refresh'
   | 'device_code'
-  | 'client_credentials';
+  | 'client_credentials'
+  | 'runner_authorization';
 
 /** The grants that start a refresh chain. */
 export type ChainOrigin = Extract<MintOrigin, 'auth_code' | 'device_code'>;

@@ -2,7 +2,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 import type * as Revocation from '~/server/services/user-token-revocation.service';
 import type * as ApiKeyService from '~/server/services/api-key.service';
+import type * as RecipeRunner from '@civitai/db-queries/recipe-runner';
 import { loggingMock } from '~/__tests__/mocks/logging.mock';
+
+// The account path revokes run authorizations through Kysely; this suite has no runner table.
+vi.mock('@civitai/db-queries/recipe-runner', async (importOriginal) => ({
+  ...(await importOriginal<typeof RecipeRunner>()),
+  revokeRunnerAuthorizations: vi.fn(async () => 0),
+}));
 
 vi.mock('~/server/db/kyselyDb', async () =>
   (await import('~/__tests__/mocks/no-ledger-kysely')).noLedgerKyselyDb()
