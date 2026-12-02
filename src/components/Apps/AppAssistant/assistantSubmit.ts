@@ -300,6 +300,18 @@ export interface SubmitCardsDeps {
   followUp?(): void;
 }
 
+/** A sent submit the page holds for the next reply, and whether a message has carried it yet. */
+export type HeldSubmit = { listing: SubmittedListing; seen: boolean };
+
+/**
+ * The held submit after a message is sent: told to the reply to the first message after the press,
+ * and gone at the next one. An edit of a message asks its reply again, so it leaves it as it was.
+ */
+export function heldSubmitAfterSend(held: HeldSubmit | null, edit: boolean): HeldSubmit | null {
+  if (!held || edit) return held;
+  return held.seen ? null : { ...held, seen: true };
+}
+
 /** The sent card's button, and the message it sends as the user's. */
 export const LISTING_FOLLOW_UP_BUTTON = 'Help me finish the listing';
 export const LISTING_FOLLOW_UP_MESSAGE =

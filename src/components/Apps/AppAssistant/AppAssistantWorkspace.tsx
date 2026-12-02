@@ -42,9 +42,10 @@ import {
   exportFileName,
   saveBlob,
 } from '~/components/Apps/AppAssistant/appExport';
-import type { PreparedSubmit } from '~/components/Apps/AppAssistant/assistantSubmit';
+import type { HeldSubmit, PreparedSubmit } from '~/components/Apps/AppAssistant/assistantSubmit';
 import {
   LISTING_FOLLOW_UP_MESSAGE,
+  heldSubmitAfterSend,
   sendForReview,
   submitBundleFromExport,
   submittedListingFrom,
@@ -370,7 +371,7 @@ export function AppAssistantWorkspace({
   // The last submit the user's press sent, for the reply to the next message they send (the one
   // after that no longer hears of it: `onSend`), and only while it is the open app's (in whichever
   // of its chats that message is sent).
-  const submittedRef = useRef<{ listing: SubmittedListing; seen: boolean } | null>(null);
+  const submittedRef = useRef<HeldSubmit | null>(null);
 
   const [activeName, setActiveName] = useState<string | null>(null);
   const active = apps.find((s) => s.name === activeName) ?? null;
@@ -1375,12 +1376,8 @@ export function AppAssistantWorkspace({
       setSlot(null);
       // A message of the user's (or Set up itself) answers the fork's Set up card.
       dismissForkSetup();
-      // A sent submit is told to the reply to this message, and not to the one after it. An edit
-      // of that message asks its reply again, so it is told again.
-      if (!edit) {
-        if (submittedRef.current?.seen) submittedRef.current = null;
-        else if (submittedRef.current) submittedRef.current.seen = true;
-      }
+      // A sent submit is told to the reply to this message, and to an edit of it, not after.
+      submittedRef.current = heldSubmitAfterSend(submittedRef.current, edit);
       // A new turn: the chat's own asks for a reply after it start afresh.
       const chat = `\n${chatIdRef.current}`;
       for (const keys of [autoGaveUp.current, autoWoke.current])

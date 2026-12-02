@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   COVER_RULE,
   GENERATE_APP_COVER,
@@ -21,7 +21,9 @@ import {
 import {
   listingNoticeOf,
   submittedListingFrom,
+  heldSubmitAfterSend,
 } from '~/components/Apps/AppAssistant/assistantSubmit';
+import { listenBeforeSend } from '~/components/Apps/AppAssistant/chatAdapter';
 import { pageStateJson } from '~/components/Apps/AppAssistant/remoteRunner';
 
 /**
@@ -70,8 +72,6 @@ const FIXTURES: ListingProblemInput[] = [
 const emitted = () =>
   new Set(FIXTURES.flatMap((input) => computeListingProblems(input).problems.map((p) => p.code)));
 
-// The operator's call ("data + general rule"): each listing problem reaches the assistant tagged with
-// what fixes it, and a general rule has it offer the next step with ask_choice.
 describe('listing problem → fix ledger', () => {
   it('🔴 names a fix for exactly the codes civitai reports: a new code fails here until it has one', () => {
     expect([...emitted()].sort()).toEqual([...LISTING_PROBLEM_CODES].sort());
@@ -228,8 +228,8 @@ describe('the submit receipt the next reply is told', () => {
       const text = instructions({ runner });
       const note = submittedListingNote(SUBMITTED);
       expect(text).toContain(note);
-      // The chat keeps the first 4,000 characters (HOST_INSTRUCTIONS_MAX): the note goes LAST, so it
-      // never pushes out what every reply is told (a user with many apps once lost the preview steps).
+      // The chat keeps only the first 4,000 characters of these: the note goes LAST, so it never
+      // pushes out what every reply is told.
       expect(text).toBe(`${instructions({ runner, submitted: null })}\n\n${note}`);
       expect(text.length).toBeLessThan(4_000);
     }
@@ -252,6 +252,36 @@ describe('the submit receipt the next reply is told', () => {
       expect(text.length).toBeLessThanOrEqual(4_000);
     }
   );
+
+  it('🔴 is told to the reply to the first message after the press, again to an edit of it, then never', () => {
+    const pressed = { listing: SUBMITTED, seen: false };
+    // The first message after the press carries it…
+    const first = heldSubmitAfterSend(pressed, false);
+    expect(first).toEqual({ listing: SUBMITTED, seen: true });
+    // …an edit of that message asks its reply again, still with it…
+    expect(heldSubmitAfterSend(first, true)).toEqual({ listing: SUBMITTED, seen: true });
+    // …and the next new message does not.
+    expect(heldSubmitAfterSend(first, false)).toBeNull();
+    // An edit before any message (of an older one) leaves it for the next message.
+    expect(heldSubmitAfterSend(pressed, true)).toEqual(pressed);
+    expect(heldSubmitAfterSend(null, false)).toBeNull();
+  });
+
+  it('🔴 the page hears whether a send is an edit, so an edited follow-up is told again', () => {
+    const chat = new EventTarget();
+    const hold = vi.fn();
+    const stop = listenBeforeSend(chat as unknown as HTMLElement, hold);
+    const queue = () => undefined;
+    chat.dispatchEvent(new CustomEvent('before-send', { detail: { text: 'Help', queue } }));
+    chat.dispatchEvent(
+      new CustomEvent('before-send', { detail: { text: 'Help me', queue, edit: true } })
+    );
+    stop();
+    expect(hold.mock.calls).toEqual([
+      ['Help', queue, false],
+      ['Help me', queue, true],
+    ]);
+  });
 
   it('is told only for the open app', () => {
     const note = submittedListingNote(SUBMITTED);

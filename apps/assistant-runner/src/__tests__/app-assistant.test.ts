@@ -1234,8 +1234,6 @@ describe('the page state the runner reads', () => {
   });
 });
 
-// The operator's call ("data + general rule"): a submitted app's listing problems reach the next
-// reply with their fixes, so it offers to do them instead of leaving a to-do list.
 describe('a submit the page reports', () => {
   it('🔴 the reply after the press is told what the store listing still needs, with each fix', async () => {
     fake.add('my-app');
