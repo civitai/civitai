@@ -160,7 +160,7 @@ func (r *Resolver) ResolveWith(ctx context.Context, req *http.Request, opts Reso
 }
 
 // resolve is ResolveWith without the observer (WithResolveObserver).
-func (r *Resolver) resolve(ctx context.Context, req *http.Request, _ ResolveOptions) (*SessionUser, error) {
+func (r *Resolver) resolve(ctx context.Context, req *http.Request, opts ResolveOptions) (*SessionUser, error) {
 	if m, ok := ctx.Value(resolvedKey{}).(*resolved); ok {
 		return m.user, m.err
 	}
@@ -174,7 +174,7 @@ func (r *Resolver) resolve(ctx context.Context, req *http.Request, _ ResolveOpti
 			return nil, err
 		}
 		if present {
-			return r.resolveBearer(ctx, key)
+			return r.resolveBearer(ctx, key, opts.Uncacheable)
 		}
 	}
 	// Several Cookie header lines are joined with "; ", as Node's http server joins them (and Next's

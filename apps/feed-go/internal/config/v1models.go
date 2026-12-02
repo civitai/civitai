@@ -526,6 +526,9 @@ func (c V1Models) Validate(bearerAuth bool) error {
 			return errors.New(sw.name + " is on without FEED_GO_V1_IMAGES_SERVE_BEARER: GET /api/v1/images decides an API credential only with that switch, so it would decide none")
 		}
 	}
+	if c.SearchServeOAuthKey && !c.RestScopeEnforceSet {
+		return errors.New("FEED_GO_SEARCH_SERVE_OAUTH_KEY is on without REST_SCOPE_ENFORCE: site search answers an OAuth key signed out or as its user as the app's REST_SCOPE_ENFORCE decides it, so set it as the app's pods have it")
+	}
 	if c.ImagesServeKeyScope && !c.RestScopeEnforceSet {
 		return errors.New("FEED_GO_V1_IMAGES_SERVE_KEY_SCOPE is on without REST_SCOPE_ENFORCE: a key short of the images route's scope is answered as the app's REST_SCOPE_ENFORCE decides it, so set it as the app's pods have it")
 	}
@@ -585,6 +588,9 @@ func (c V1Models) ValidateImagesOAuthKey(missFill bool) error {
 // key is never cached, so without that primary read every one would still be handed back as a miss,
 // and the setting would claim what it cannot do.
 func (c V1Models) ValidateSearchOAuthKey(missFill bool) error {
+	if c.SearchServeOAuthKey && !missFill {
+		return errors.New("FEED_GO_SEARCH_SERVE_OAUTH_KEY is on without FEED_GO_BEARER_KEY_MISS_FILL: an OAuth key is never in the principal cache, so its ApiKey row is read from the primary by the miss fill that switch turns on (never in eval mode)")
+	}
 	return nil
 }
 

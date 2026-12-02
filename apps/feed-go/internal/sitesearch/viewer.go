@@ -84,13 +84,16 @@ func ViewerOf(s Session) Viewer {
 		// !Flags.intersects(level, nsfwBrowsingLevelsFlag)
 		ShowSfwFace: level&browsing.NSFWLevels == 0,
 	}
-	if s.SignedIn {
+	// restOwnerOrModeratorViewer / restModeratorViewer: a key user (KeyUser) is neither owner nor
+	// moderator.
+	if s.SignedIn && !s.KeyUser {
 		v.UserID = s.ID
 		v.IsModerator = s.IsModerator
 	}
-	// collectionImageLevelFor: only where the site caps nothing, for a signed-in non-moderator, and only
-	// when the level is not every level (effectiveBrowsingCeiling(all, level) = all & level).
-	if cap == 0 && s.SignedIn && !s.IsModerator {
+	// collectionImageLevelFor: only where the site caps nothing, for a signed-in non-moderator (the
+	// handler's restModeratorViewer flag, v.IsModerator), and only when the level is not every level
+	// (effectiveBrowsingCeiling(all, level) = all & level).
+	if cap == 0 && s.SignedIn && !v.IsModerator {
 		if l := browsing.AllLevels & level; l|browsing.AllLevels != l {
 			v.CollectionImageLevel = l
 		}
