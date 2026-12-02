@@ -79,7 +79,7 @@ func TestRecordRowsBySendResult(t *testing.T) {
 		attempts     int
 	}{
 		{200, "feedEvents:ok=1", "feedEvents:ok=5", 1},
-		{500, "feedEvents:failed=1", "feedEvents:failed=5", 1},
+		{500, "feedEvents:failed=1", "feedEvents:failed=5", InsertAttempts}, // one retry, then failed, counted once
 		{400, "feedEvents:rejected=1", "feedEvents:rejected=5", 1},
 	} {
 		var mu sync.Mutex
