@@ -1242,7 +1242,7 @@ describe('a submit the page reports', () => {
     const { tools } = await open({ page: { app: 'my-app', submitted: SUBMITTED } });
     const note = submittedListingNote(SUBMITTED);
     expect(tools.instructions).toContain(note);
-    expect(note).toContain(`[tool generate_app_cover]: ${LISTING_FIXES['missing-cover'].how}`);
+    expect(note).toContain(`[generate_app_cover]: ${LISTING_FIXES['missing-cover'].how}`);
     expect(note).toContain(`[manifest]: ${LISTING_FIXES['no-source-repo'].how}`);
     // Within what the chat keeps of the instructions (it cuts them at 4,000 characters).
     expect(tools.instructions!.indexOf(note) + note.length).toBeLessThan(4_000);

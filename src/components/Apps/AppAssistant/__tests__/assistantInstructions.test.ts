@@ -259,7 +259,7 @@ const NEXT_STEP_RULE_TEXT =
 // The whole sentence: the store listing's problems come with their fixes; the assistant offers the
 // ones it can do (blocking first), says what the user must do for the rest, and a pick is the yes.
 const LISTING_FIX_RULE_TEXT =
-  '- When you learn what the app’s store listing still needs (told after the user’s submit, or from get_review_feedback), each item names its fix: offer with ask_choice to do the ones you can (those that block approval first), and for needs_user ones tell the user exactly what to do and where. The user’s pick is their yes: then do it (a block.manifest.json change also needs report_ready, then submit_for_review again).';
+  '- When you learn what the app’s store listing still needs (told after the user’s submit, or from get_review_feedback), each item names its fix: offer with ask_choice to do the ones you can (those that block approval first), and for needs_user ones tell the user exactly what to do and where. The user’s pick is their yes: then do it. A block.manifest.json change reaches the listing only when a moderator approves a version with it, and a new submit is refused while one waits for review: say so, and offer submit_for_review only when none is waiting.';
 
 // The whole sentence: a stuck or wrong preview is read with app_activity before any guess (a
 // slideshow app stalled after four pictures with no error anywhere the assistant could see).

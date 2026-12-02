@@ -37,51 +37,57 @@ export type ListingFix =
   | { by: 'needs_user'; how: string }
   | { by: 'wait'; how: string };
 
-/** Where the user changes a listing's images themselves. */
-export const LISTING_MEDIA_PLACE =
-  'the Media tab of the app’s listing (open the app from /apps/build and edit its listing)';
+/**
+ * Where the user changes a listing's images themselves. Each fix's text is short: the reply after a
+ * submit lists them in its instructions, which the chat cuts at 4,000 characters.
+ */
+export const LISTING_MEDIA_PLACE = 'the listing’s Media tab (via /apps/build)';
 
+/**
+ * A manifest key reaches an on-site listing only when a moderator APPROVES a version carrying it
+ * (civitai's approve re-syncs the copy), and a new submit is refused while one waits for review.
+ */
 const manifest = (key: string, what: string): ListingFix => ({
   by: 'manifest',
   key,
-  how: `Set "${key}" (${what}) in block.manifest.json, pass report_ready, then offer submit_for_review again: the listing takes it from the next submission.`,
+  how: `Set "${key}" (${what}) in block.manifest.json; the listing gets it when a version with it is approved.`,
 });
 
 export const LISTING_FIXES: Readonly<Record<ListingProblemCode, ListingFix>> = {
   'missing-icon': {
     by: 'needs_user',
-    how: `Ask the user to upload a square icon on ${LISTING_MEDIA_PLACE}.`,
+    how: `The user uploads a square icon on ${LISTING_MEDIA_PLACE}.`,
   },
   'missing-cover': {
     by: 'tool',
     tool: GENERATE_APP_COVER,
-    how: `Offer a cover with ${GENERATE_APP_COVER}: it shows the user the price and a button, and only their press makes it.`,
+    how: `Offer one with ${GENERATE_APP_COVER} (it shows the price; only the user’s press pays).`,
   },
   'no-screenshots': {
     by: 'needs_user',
-    how: `Ask the user to add screenshots of the app on ${LISTING_MEDIA_PLACE}.`,
+    how: `The user adds screenshots on ${LISTING_MEDIA_PLACE}.`,
   },
-  'empty-description': manifest('description', 'a few sentences on what the app does'),
+  'empty-description': manifest('description', 'what the app does'),
   'empty-tagline': manifest('tagline', 'one short line'),
   'empty-category': manifest('category', 'the store category'),
   'blocked-media': {
     by: 'needs_user',
-    how: `Ask the user to replace the blocked image on ${LISTING_MEDIA_PLACE}; a blocked cover can also be replaced with ${GENERATE_APP_COVER}.`,
+    how: `The user replaces the blocked image on ${LISTING_MEDIA_PLACE} (a cover also with ${GENERATE_APP_COVER}).`,
   },
   'scanning-media': {
     by: 'wait',
-    how: 'Nothing to do: the image is still being checked and this clears by itself.',
+    how: 'Nothing to do: it clears once the image is checked.',
   },
   'hidden-mature-rating': {
     by: 'needs_user',
-    how: `Tell the user an image rated above the app’s rating hides it from the SFW store; they replace it on ${LISTING_MEDIA_PLACE}.`,
+    how: `An image rated above the app’s rating hides it from the SFW store; the user replaces it on ${LISTING_MEDIA_PLACE}.`,
   },
   'sfw-slot-mature': {
     by: 'needs_user',
-    how: `Ask the user to replace the icon or cover with an image within the listing’s rating on ${LISTING_MEDIA_PLACE}.`,
+    how: `The user replaces the icon or cover with one within the listing’s rating on ${LISTING_MEDIA_PLACE}.`,
   },
-  'no-source-repo': manifest('repository', 'the URL of the app’s public source code'),
-  'no-issue-tracker': manifest('bugs', 'a URL where people report problems'),
+  'no-source-repo': manifest('repository', 'the public source code URL'),
+  'no-issue-tracker': manifest('bugs', 'where people report problems'),
 };
 
 /** `code` as a known problem code, or null. */
@@ -155,25 +161,20 @@ export function submittedListingOf(value: unknown): SubmittedListing | null {
 
 /**
  * What the reply after a submit is told (in its instructions): the app was sent, and what its store
- * listing still lacks, each with its fix. Empty when nothing is left to do.
+ * listing still lacks, each with its fix; or that nothing is left to fix.
  */
 export function submittedListingNote(submitted: SubmittedListing): string {
   const open = [
     ...submitted.problems.filter((p) => p.blocking),
     ...submitted.problems.filter((p) => !p.blocking),
   ].filter((p) => LISTING_FIXES[p.code].by !== 'wait');
-  const head = `The user pressed Submit for review: ${submitted.app} ${submitted.version} was sent to moderator review.`;
+  const head = `The user pressed Submit for review: ${submitted.app} ${submitted.version} awaits moderator review (a new submit is refused until then).`;
   if (!open.length) return `${head} Its store listing has nothing left to fix.`;
+  // What to do with these is the system prompt's (LISTING_FIX_RULE): here, only the data.
   const lines = open.map((p) => {
     const fix = LISTING_FIXES[p.code];
-    const by = fix.by === 'tool' ? `tool ${fix.tool}` : fix.by === 'manifest' ? 'manifest' : fix.by;
-    return `- ${p.code}${p.blocking ? ' (blocks approval)' : ''} [${by}]: ${fix.how}`;
+    const by = fix.by === 'tool' ? fix.tool : fix.by;
+    return `- ${p.code}${p.blocking ? ' (blocking)' : ''} [${by}]: ${fix.how}`;
   });
-  return [
-    `${head} Its store listing still needs:`,
-    ...lines,
-    `Offer to do these with ask_choice${
-      submitted.approvalBlocked ? ' (approval waits on the blocking ones: offer those first)' : ''
-    }: the fix you can do as the first option, the others you can do, and "Not now". For [needs_user] items, tell the user exactly what to do; never list as theirs one you can do.`,
-  ].join('\n');
+  return [`${head} Its store listing still needs:`, ...lines].join('\n');
 }

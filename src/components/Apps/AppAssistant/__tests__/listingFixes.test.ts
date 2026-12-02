@@ -107,7 +107,7 @@ describe('listing problem → fix ledger', () => {
     // A needs_user fix says where the user goes; a manifest fix says how it reaches the listing.
     for (const fix of Object.values(LISTING_FIXES)) {
       if (fix.by === 'needs_user') expect(fix.how).toMatch(/Media tab/);
-      if (fix.by === 'manifest') expect(fix.how).toMatch(/report_ready.*submit_for_review/);
+      if (fix.by === 'manifest') expect(fix.how).toMatch(/when a version with it is approved/);
     }
   });
 
@@ -180,16 +180,23 @@ describe('the submit receipt the next reply is told', () => {
     ).toBeNull();
   });
 
-  it('🔴 names each open problem with its fix, blocking first, and asks for an ask_choice offer', () => {
+  it('🔴 names each open problem with its fix, blocking first, and that a new submit is refused for now', () => {
     expect(submittedListingNote(SUBMITTED)).toBe(
       [
-        'The user pressed Submit for review: my-app 0.2.0 was sent to moderator review. Its store listing still needs:',
-        `- missing-cover (blocks approval) [tool generate_app_cover]: ${LISTING_FIXES['missing-cover'].how}`,
-        `- no-screenshots [needs_user]: ${LISTING_FIXES['no-screenshots'].how}`,
-        `- empty-tagline [manifest]: ${LISTING_FIXES['empty-tagline'].how}`,
-        'Offer to do these with ask_choice (approval waits on the blocking ones: offer those first): the fix you can do as the first option, the others you can do, and "Not now". For [needs_user] items, tell the user exactly what to do; never list as theirs one you can do.',
+        'The user pressed Submit for review: my-app 0.2.0 awaits moderator review (a new submit is refused until then). Its store listing still needs:',
+        '- missing-cover (blocking) [generate_app_cover]: Offer one with generate_app_cover (it shows the price; only the user’s press pays).',
+        '- no-screenshots [needs_user]: The user adds screenshots on the listing’s Media tab (via /apps/build).',
+        '- empty-tagline [manifest]: Set "tagline" (one short line) in block.manifest.json; the listing gets it when a version with it is approved.',
       ].join('\n')
     );
+  });
+
+  it('🔴 stays short: even every problem at once leaves the chat room for the rest of the instructions', () => {
+    const note = submittedListingNote({
+      ...SUBMITTED,
+      problems: LISTING_PROBLEM_CODES.map((code) => ({ code, blocking: false })),
+    });
+    expect(note.length).toBeLessThan(1_800);
   });
 
   it('says there is nothing left when only a scan is pending', () => {
@@ -200,7 +207,7 @@ describe('the submit receipt the next reply is told', () => {
         problems: [{ code: 'scanning-media', blocking: false }],
       })
     ).toBe(
-      'The user pressed Submit for review: my-app 0.2.0 was sent to moderator review. Its store listing has nothing left to fix.'
+      'The user pressed Submit for review: my-app 0.2.0 awaits moderator review (a new submit is refused until then). Its store listing has nothing left to fix.'
     );
   });
 
@@ -224,6 +231,24 @@ describe('the submit receipt the next reply is told', () => {
       // The chat cuts these from the end (HOST_INSTRUCTIONS_MAX): the note sits right after line one.
       expect(text.indexOf(note) + note.length).toBeLessThan(4_000);
       expect(text.split('\n\n')[1]).toBe(note);
+    }
+  );
+
+  it.each(['browser', 'remote'] as const)(
+    'a first submit’s usual listing gaps leave the whole %s instructions inside the 4,000 the chat keeps',
+    (runner) => {
+      // A new app's listing: no art, no screenshots, no links (text comes from its manifest).
+      const first = (
+        [
+          'missing-icon',
+          'missing-cover',
+          'no-screenshots',
+          'no-source-repo',
+          'no-issue-tracker',
+        ] as const
+      ).map((code) => ({ code, blocking: code === 'missing-icon' || code === 'missing-cover' }));
+      const text = instructions({ runner, submitted: { ...SUBMITTED, problems: first } });
+      expect(text.length).toBeLessThanOrEqual(4_000);
     }
   );
 

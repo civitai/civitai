@@ -1,5 +1,6 @@
 import type { ChatToolCall, ChatToolResult } from '@civitai/components-chat/civitai-chat';
 import {
+  LISTING_FIXES,
   listingProblemCodeOf,
   submitOfferOf,
   type ListingProblemCode as AssistantListingProblemCode,
@@ -379,7 +380,10 @@ export function createSubmitCards({ prepare, send, sent, followUp }: SubmitCards
       out.push(box);
     }
     // Something App Assistant can help with: one press asks it to (a message, as the user's).
-    if (followUp && (notice.nextStep || notice.required.length || notice.recommended.length)) {
+    // Not for a listing whose only open item clears by itself (a scan): there is nothing to help with.
+    const actionable =
+      !!notice.nextStep || notice.problems.some((p) => LISTING_FIXES[p.code].by !== 'wait');
+    if (followUp && actionable) {
       const help = document.createElement('button');
       help.type = 'button';
       help.textContent = LISTING_FOLLOW_UP_BUTTON;

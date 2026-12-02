@@ -220,7 +220,7 @@ export const NEXT_STEP_RULE =
  * told and `get_review_feedback` returns, each with its fix.
  */
 export const LISTING_FIX_RULE =
-  '- When you learn what the app’s store listing still needs (told after the user’s submit, or from get_review_feedback), each item names its fix: offer with ask_choice to do the ones you can (those that block approval first), and for needs_user ones tell the user exactly what to do and where. The user’s pick is their yes: then do it (a block.manifest.json change also needs report_ready, then submit_for_review again).';
+  '- When you learn what the app’s store listing still needs (told after the user’s submit, or from get_review_feedback), each item names its fix: offer with ask_choice to do the ones you can (those that block approval first), and for needs_user ones tell the user exactly what to do and where. The user’s pick is their yes: then do it. A block.manifest.json change reaches the listing only when a moderator approves a version with it, and a new submit is refused while one waits for review: say so, and offer submit_for_review only when none is waiting.';
 
 const RULES_AFTER_SETUP = [
   '- Before you scaffold, restate the features the user asked for with set_checklist: every requested feature and nothing they did not ask for. It is your plan, not a question: go straight on to building it. Ask the user only when their request is ambiguous or needs a decision from them, and then ask with ask_choice (2 to 4 options; they can still type their own answer), never with a question typed at the end of your reply.',

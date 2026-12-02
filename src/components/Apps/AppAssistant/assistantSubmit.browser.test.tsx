@@ -478,6 +478,52 @@ describe('Submit for review', () => {
     }
   });
 
+  test('a listing whose only open item is a scan still running offers no follow-up', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          JSON.stringify({
+            publishRequestId: 'pubreq_1',
+            slug: APP,
+            version: '0.1.0',
+            listing: {
+              approvalBlocked: false,
+              missing: [],
+              nextStep: null,
+              problems: [
+                {
+                  code: 'scanning-media',
+                  label: 'Icon is still being scanned',
+                  severity: 'advisory',
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+    );
+    const { gate } = setup({
+      send: vi.fn((prepared: PreparedSubmit) => sendForReview(prepared, fetchImpl)),
+      followUp: vi.fn(),
+    });
+    await passChecks(gate);
+    const { output } = await offer(gate);
+    const card = render(gate, output)!;
+    document.body.append(card);
+    try {
+      await expect.poll(() => submitButton(card)).not.toBeNull();
+      submitButton(card)!.click();
+      await expect
+        .poll(() => card.querySelector('[data-testid="app-assistant-submit-listing-recommended"]'))
+        .not.toBeNull();
+      expect(
+        card.querySelector('[data-testid="app-assistant-submit-listing-follow-up"]')
+      ).toBeNull();
+    } finally {
+      card.remove();
+    }
+  });
+
   test('a listing ready for approval adds nothing to the sent card', async () => {
     const fetchImpl = vi.fn<typeof fetch>(
       async () =>
