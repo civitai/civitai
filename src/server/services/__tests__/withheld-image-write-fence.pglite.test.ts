@@ -11,8 +11,8 @@ import type * as Caches from '~/server/redis/caches';
  * Each loosening moderator write to an image checks that it is not withheld from the moderator, then
  * writes in another statement. Here the image is clean at the check and withheld just before the
  * `UPDATE "Image"` runs (`flagBefore`), so only the write's own re-check can leave the row as it was.
- * Raising the level loosens nothing and is not fenced: it is the control, and the same race lets it
- * through.
+ * A raise loosens nothing and goes through the same race, unless the row has meanwhile moved above
+ * it, so that the write would now lower it (`moveTo`).
  *
  * On a row that stays clean, each write sets exactly the columns it set before it was fenced.
  */
@@ -22,6 +22,7 @@ vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 const holder = vi.hoisted(() => ({
   db: null as unknown as PGlite,
   flagBefore: null as RegExp | null,
+  moveTo: null as number | null,
 }));
 
 const IMAGE = 1;
@@ -33,6 +34,8 @@ async function flagIfWrite(text: string) {
   if (holder.flagBefore?.test(text)) {
     holder.flagBefore = null;
     await holder.db.exec(withholdImageSql(IMAGE));
+    if (holder.moveTo !== null)
+      await holder.db.exec(`UPDATE "Image" SET "nsfwLevel" = ${holder.moveTo} WHERE id = ${IMAGE}`);
   }
 }
 
@@ -62,7 +65,9 @@ vi.mock('~/server/db/kyselyDb', () => {
 beforeAll(async () => {
   holder.db = new PGlite();
   await holder.db.exec(IMAGE_WRITE_TABLES_SQL);
-  await holder.db.exec(`INSERT INTO "User" (id) VALUES (${OWNER})`);
+  await holder.db.exec(`INSERT INTO "User" (id) VALUES (${OWNER});
+    CREATE TABLE "ModActivity" (id serial PRIMARY KEY, "userId" int, "entityType" text,
+      activity text, "entityId" int, details jsonb);`);
   const raw = pgliteRaw(holder.db);
   const text = (strings: unknown) =>
     Array.isArray(strings) ? strings.join('?') : (strings as { text: string }).text;
@@ -80,6 +85,7 @@ const CREATED = new Date('2026-01-02T03:04:05Z');
 
 beforeEach(async () => {
   holder.flagBefore = null;
+  holder.moveTo = null;
   await holder.db.exec(`
     DELETE FROM "Image";
     INSERT INTO "Image" (id, url, ingestion, "userId", "nsfwLevel", minor, metadata, "createdAt")
@@ -88,8 +94,13 @@ beforeEach(async () => {
   `);
 });
 
-const { updateImageNsfwLevel, updateImageAcceptableMinor, toggleImageFlag, resolveIngestionError } =
-  await import('~/server/services/image.service');
+const {
+  updateImageNsfwLevel,
+  updateImageAcceptableMinor,
+  toggleImageFlag,
+  updateImagesFlag,
+  resolveIngestionError,
+} = await import('~/server/services/image.service');
 
 type Row = Record<string, unknown>;
 const row = async (): Promise<Row> =>
@@ -150,21 +161,42 @@ describe('updateImageNsfwLevel, a moderator lowering the level', () => {
     });
   });
 
-  it('control: a raise, which is not fenced, writes under the same race', async () => {
-    // A raise stays on Prisma, faked here: this shows only that nothing stops the call.
-    dbMock.dbWrite.image.update.mockImplementationOnce((async () => {
-      await flagIfWrite('update "Image"');
-      return {};
-    }) as never);
+  const raise = (csamReview: boolean) =>
+    updateImageNsfwLevel({ id: IMAGE, nsfwLevel: 16, userId: 5, isModerator: true, csamReview });
+
+  it('control: a raise writes under the same race, since it loosens nothing', async () => {
     holder.flagBefore = WRITE;
-    const error = await settle(
-      updateImageNsfwLevel({ id: IMAGE, nsfwLevel: 16, userId: 5, isModerator: true })
-    );
+    expect(await raise(false)).toBe(16);
     expect(holder.flagBefore).toBeNull();
-    expect(isForbidden(error)).toBe(false);
-    expect(dbMock.dbWrite.image.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ nsfwLevel: 16 }) })
-    );
+    expect((await row()).nsfwLevel).toBe(16);
+  });
+
+  it('leaves the level when a raise would now lower a withheld image moved above it', async () => {
+    holder.flagBefore = WRITE;
+    holder.moveTo = 32 - 4; // above the requested 16, and not Blocked
+    expect(isForbidden(await settle(raise(false)))).toBe(true);
+    expect(holder.flagBefore).toBeNull();
+    expect((await row()).nsfwLevel).toBe(28);
+  });
+
+  it('writes that raise for a moderator with the grant, under the same race', async () => {
+    holder.flagBefore = WRITE;
+    holder.moveTo = 28;
+    await settle(raise(true));
+    expect(holder.flagBefore).toBeNull();
+    expect((await row()).nsfwLevel).toBe(16);
+  });
+
+  it('on a clean image, writes the raise, the lock and the reason, as before', async () => {
+    const before = await row();
+    await raise(false);
+    const { updatedAt, ...rest } = changed(before, await row());
+    expect(updatedAt).toBeInstanceOf(Date);
+    expect(rest).toEqual({
+      nsfwLevel: 16,
+      nsfwLevelLocked: true,
+      metadata: { width: 512, nsfwLevelReason: null },
+    });
   });
 });
 
@@ -243,9 +275,15 @@ describe('toggleImageFlag, a moderator clearing minor', () => {
 
   it('reports not found when setting a flag on an image gone before the write', async () => {
     dbMock.dbWrite.image.findUnique.mockResolvedValue({ minor: false } as never);
-    dbMock.dbWrite.image.updateMany.mockResolvedValueOnce({ count: 0 } as never);
+    await holder.db.exec(`DELETE FROM "Image"`);
     const error = await settle(clear(false));
     expect(error instanceof TRPCError && error.code).toBe('NOT_FOUND');
+  });
+
+  it('reports only the images a flag set wrote, not a gone one', async () => {
+    expect(await updateImagesFlag({ ids: [IMAGE, 404], flag: 'minor', value: true })).toEqual([
+      IMAGE,
+    ]);
   });
 
   it("on a clean image, refreshes the image's cached metadata", async () => {

@@ -34,10 +34,9 @@ type Decision =
   | { kind: 'reads'; why: string };
 
 const LEDGER: Record<string, { locks: number; decision: Decision }> = {
-  // A moderator rating (its Prisma write, and the raw one a lower rating takes), the Knights
-  // consensus rating's raw UPDATE, the ingestion-error resolve, and one select; the rating paths
-  // refuse a song before writing.
-  'src/server/services/image.service.ts': { locks: 5, decision: { kind: 'refuses' } },
+  // A moderator rating's raw UPDATE, the Knights consensus rating's raw UPDATE, the ingestion-error
+  // resolve, and one select; the rating paths refuse a song before writing.
+  'src/server/services/image.service.ts': { locks: 4, decision: { kind: 'refuses' } },
   'apps/moderator/src/lib/server/image-nsfw-level.ts': { locks: 1, decision: { kind: 'refuses' } },
   'apps/moderator/src/lib/server/ingestion.service.ts': { locks: 1, decision: { kind: 'refuses' } },
   'src/server/services/image-scan-pipeline.ts': {

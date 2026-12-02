@@ -97,7 +97,6 @@ import {
   servableLevelWhere,
   KNIGHTS_VOTE_NSFW_LEVEL_REASON,
   minorMatureImageVisibleSql,
-  noBlockMarkerWhere,
   reviewKeptWhenLiftedSql,
   liftedBlockedForSql,
   liftedIngestionSql,
@@ -339,7 +338,6 @@ import {
 } from '~/server/services/image-cacher-retraction';
 import {
   handleLogError,
-  isPrismaRecordNotFound,
   throwAuthorizationError,
   throwBadRequestError,
   throwDbError,
@@ -7381,35 +7379,39 @@ export async function updateImageNsfwLevel({
         nsfwLevelReason: reason ?? null,
         ...ratingRecordedUnderGrace(metadata, nsfwLevel),
       };
-      let written = true;
-      if (loosens) {
-        // A lower level is never Blocked, so the block-marker match always applies here.
-        const {
-          rows: [row],
-        } = await sql<{ id: number }>`
-          UPDATE "Image" i
-          SET "nsfwLevel" = ${nsfwLevel}, "nsfwLevelLocked" = true,
-            "metadata" = ${JSON.stringify(nextMetadata)}::jsonb, "updatedAt" = ${new Date()}
-          WHERE i.id = ${id}
-            AND i.ingestion <> ${ImageIngestionStatus.Blocked}
-            AND i."nsfwLevel" <> ${NsfwLevel.Blocked}
-            AND i."blockedFor" IS NULL
-            AND ${notWithheldRowSql({ csamReview })}
-          RETURNING i.id
-        `.execute(kyselyWrite);
-        // No row: withheld since the check above (this throws), else a block landed (handled below).
-        if (!row) await assertMayLoosenImages([id], { csamReview });
-        written = !!row;
-      } else {
-        try {
-          await dbWrite.image.update({
-            where: { ...(reblock ? {} : noBlockMarkerWhere()), id },
-            data: { nsfwLevel, nsfwLevelLocked: true, metadata: nextMetadata },
-          });
-        } catch (error) {
-          if (!isPrismaRecordNotFound(error)) throw error;
-          written = false;
-        }
+      // A lower level is checked as withheld in the write; any other level only if, by the time it
+      // lands, the row has moved so that it would now lower it.
+      const fence = loosens
+        ? notWithheldRowSql({ csamReview })
+        : sql<boolean>`NOT (${sql.raw(loosensImageLevelSql(nsfwLevel, 'i."nsfwLevel"'))}
+            AND ${sql.raw(moderatorWithheldSql('i', { csamReview }))})`;
+      // A blocked image keeps its level unless this rates it Blocked again.
+      const noBlockMarker = reblock
+        ? sql<boolean>`true`
+        : sql<boolean>`i.ingestion <> ${ImageIngestionStatus.Blocked}
+            AND i."nsfwLevel" <> ${NsfwLevel.Blocked} AND i."blockedFor" IS NULL`;
+      const {
+        rows: [row],
+      } = await sql<{ id: number }>`
+        UPDATE "Image" i
+        SET "nsfwLevel" = ${nsfwLevel}, "nsfwLevelLocked" = true,
+          "metadata" = ${JSON.stringify(nextMetadata)}::jsonb, "updatedAt" = ${new Date()}
+        WHERE i.id = ${id} AND ${noBlockMarker} AND ${fence}
+        RETURNING i.id
+      `.execute(kyselyWrite);
+      const written = !!row;
+      if (!written) {
+        // Withheld since the check above, or since the read for a level that now lowers it (both
+        // throw); otherwise a block landed or the image is gone (handled below).
+        const now = loosens
+          ? undefined
+          : await kyselyWrite
+              .selectFrom('Image')
+              .select('nsfwLevel')
+              .where('id', '=', id)
+              .executeTakeFirst();
+        if (loosens || (now && loosensImageLevel(now.nsfwLevel, nsfwLevel)))
+          await assertMayLoosenImages([id], { csamReview });
       }
       if (!written) {
         if (skipBlocked) return skippedBlocked();
@@ -9252,24 +9254,16 @@ export const updateImagesFlag = async ({
 }) => {
   if (ids.length === 0) return [];
 
-  let written = ids;
-  if (withheldFor) {
-    const rows = await kyselyWrite
-      .updateTable('Image as i')
-      .set({ [flag]: value, updatedAt: new Date() })
-      .where('i.id', 'in', ids)
-      .where(notWithheldRowSql(withheldFor))
-      .returning('i.id')
-      .execute();
-    written = rows.map((r) => r.id);
-    if (!written.length) return written;
-  } else {
-    const { count } = await dbWrite.image.updateMany({
-      where: { id: { in: ids } },
-      data: { [flag]: value },
-    });
-    if (!count) return [];
-  }
+  const rows = await kyselyWrite
+    .updateTable('Image as i')
+    .set({ [flag]: value, updatedAt: new Date() })
+    .where('i.id', 'in', ids)
+    .$if(!!withheldFor, (qb) => qb.where(notWithheldRowSql(withheldFor!)))
+    .returning('i.id')
+    .execute();
+  // Only the rows it wrote: a gone id is neither reported nor reindexed.
+  const written = rows.map((r) => r.id);
+  if (!written.length) return written;
   await imageMetadataCache.refresh(written);
   if (flag === 'minor') await queueDocumentsForImageMinorChanges({ minorImageIds: written });
 

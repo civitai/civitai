@@ -635,10 +635,10 @@ const UPDATE_SITE_LEDGER: Record<string, { decision: UpdateDecision; sites: numb
     decision: 'stored-merge-server-keys',
     sites: 1,
   },
-  // The Prisma write, and the raw one a lower rating takes so the write re-checks withheld.
+  // One raw UPDATE, so the write itself re-checks withheld.
   'src/server/services/image.service.ts#updateImageNsfwLevel': {
     decision: 'stored-merge-server-keys',
-    sites: 2,
+    sites: 1,
   },
   'src/server/api-routes/admin/temp/backfill-announcement-cover-blurhash.ts#backfillOne': {
     decision: 'stored-merge-server-keys',
@@ -710,10 +710,6 @@ const UPDATE_SITE_LEDGER: Record<string, { decision: UpdateDecision; sites: numb
     sites: 1,
   },
   'src/server/services/csam.service.ts#blockListed': { decision: 'csam-image-block', sites: 1 },
-  'src/server/services/image.service.ts#updateImagesFlag': {
-    decision: 'boolean-flag-key',
-    sites: 1,
-  },
 };
 
 const IMAGE_SCHEMA = readFileSync(join(ROOT, 'src/server/schema/image.schema.ts'), 'utf8');
@@ -975,7 +971,7 @@ describe('Image metadata provenance — update-site ledger', () => {
 
   it('scans a real update population', () => {
     // Positive control: the filter is applied to a population that is not empty.
-    expect(collect(UPDATE_CALL).length).toBeGreaterThan(19);
+    expect(collect(UPDATE_CALL).length).toBeGreaterThan(18);
     expect(collect(RAW_UPDATE).length).toBeGreaterThan(20);
   });
 

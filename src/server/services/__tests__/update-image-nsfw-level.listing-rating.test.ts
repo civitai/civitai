@@ -240,6 +240,10 @@ describe('updateImageNsfwLevel → version showcase cache', () => {
       postId: 55,
       nsfwLevel: NsfwLevel.PG,
     } as never);
+    let levelAtBust: number | undefined;
+    bustCachesForPosts.mockImplementationOnce((async () => {
+      levelAtBust = await levelOf();
+    }) as never);
 
     await updateImageNsfwLevel({
       csamReview: true,
@@ -250,9 +254,7 @@ describe('updateImageNsfwLevel → version showcase cache', () => {
     } as never);
 
     expect(bustCachesForPosts).toHaveBeenCalledWith(55);
-    expect(dbMock.dbWrite.image.update.mock.invocationCallOrder[0]).toBeLessThan(
-      bustCachesForPosts.mock.invocationCallOrder[0]
-    );
+    expect(levelAtBust).toBe(NsfwLevel.X);
   });
 
   it('an image with no post has no showcase to refresh', async () => {

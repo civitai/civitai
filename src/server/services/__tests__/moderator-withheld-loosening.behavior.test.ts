@@ -186,9 +186,10 @@ describe('updateImageNsfwLevel', () => {
         postId: null,
         nsfwLevel,
       } as never);
+      await holder.db.exec(`UPDATE "Image" SET "nsfwLevel" = ${nsfwLevel} WHERE id = ${WITHHELD}`);
       await settle(set(WITHHELD, 32));
+      expect((await row(WITHHELD)).nsfwLevel).toBe(32);
     }
-    expect(dbMock.dbWrite.image.update).toHaveBeenCalledTimes(2);
   });
 
   // A Knights consensus is checked by its caller (new-order), not here; any other activity is.
@@ -323,7 +324,7 @@ describe('updateImageNsfwLevel', () => {
   it('raises a withheld image for any moderator', async () => {
     current(WITHHELD);
     await settle(set(WITHHELD, 16));
-    expect(dbMock.dbWrite.image.update).toHaveBeenCalledTimes(1);
+    expect((await row(WITHHELD)).nsfwLevel).toBe(16);
   });
 });
 
@@ -357,9 +358,8 @@ describe('setImagesNsfwLevel (the moderator image.setNsfwLevel endpoint)', () =>
 
   it('writes every item when the withheld one is raised', async () => {
     await settle(rate(16));
-    // The lowering is the fenced write; the raise stays on Prisma.
     expect((await row(CLEAN)).nsfwLevel).toBe(1);
-    expect(dbMock.dbWrite.image.update).toHaveBeenCalledTimes(1);
+    expect((await row(WITHHELD)).nsfwLevel).toBe(16);
   });
 });
 
@@ -373,12 +373,8 @@ describe('toggleImageFlag', () => {
 
   it('sets it on a withheld image, and clears it with the grant', async () => {
     dbMock.dbWrite.image.findUnique.mockResolvedValue({ minor: false } as never);
-    dbMock.dbWrite.image.updateMany.mockResolvedValueOnce({ count: 1 } as never);
     expect(await toggleImageFlag({ id: WITHHELD, flag: 'minor', csamReview: false })).toBe(true);
-    expect(dbMock.dbWrite.image.updateMany).toHaveBeenCalledWith({
-      where: { id: { in: [WITHHELD] } },
-      data: { minor: true },
-    });
+    expect((await row(WITHHELD)).minor).toBe(true);
     await holder.db.exec(`UPDATE "Image" SET minor = true WHERE id = ${WITHHELD}`);
     dbMock.dbWrite.image.findUnique.mockResolvedValue({ minor: true } as never);
     await settle(toggleImageFlag({ id: WITHHELD, flag: 'minor', csamReview: true }));
