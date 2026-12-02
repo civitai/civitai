@@ -78,3 +78,7 @@ keywords = ["token="]
     # SCREAMING_SNAKE names stand for an env var or constant, not a value.
     '''^[A-Z][A-Z0-9_]*$''',
   ]
+
+[[allowlists]]
+description = "CI check sample"
+paths = ['''^tmp-ci-check/''']
