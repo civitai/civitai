@@ -445,9 +445,10 @@ func (r *Resolver) resolveBearer(ctx context.Context, key string) (*SessionUser,
 	}
 	// The one credential with a cookie session's views (isFullScopeUserKey): a full-scope personal key
 	// not issued to an OAuth client (the cache holds no OAuth key). Any other key changes the moderator
-	// and owner views (withModeratorRightsFor, credentialViews) and is held to each procedure's scope.
+	// and owner views (withModeratorRightsFor, credentialViews) and is held to each procedure's scope:
+	// handed back, carrying the key for a procedure that decides it (ScopedKeyOf).
 	if !apiKey.fullUserKey() {
-		return nil, fallback.New("bearer-scoped-key")
+		return nil, scopedKeyError{error: fallback.New("bearer-scoped-key"), key: ScopedKey{User: u, Scope: apiKey.scope}}
 	}
 	return u, nil
 }
