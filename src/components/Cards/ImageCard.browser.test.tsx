@@ -558,7 +558,7 @@ describe('ImageCard reaction emoji', () => {
     // overflow:hidden there. The layered sheet is the one the app ships (_app.tsx).
     const style = document.createElement('style');
     style.textContent = `${mantineLayerCss}
-      @font-face { font-family: 'TallAscent'; src: local('DejaVu Sans'); ascent-override: 180%; descent-override: 20%; }`;
+      @font-face { font-family: 'TallAscent'; src: local('DejaVu Sans'), local('Liberation Sans'), local('Noto Sans'), local('Arial'), local('Helvetica'); ascent-override: 180%; descent-override: 20%; }`;
     document.head.append(style);
     try {
       renderWithProviders(

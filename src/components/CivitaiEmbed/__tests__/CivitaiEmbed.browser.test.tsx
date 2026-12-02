@@ -1,6 +1,6 @@
 import { generateJSON } from '@tiptap/html';
 import { useQuery } from '@tanstack/react-query';
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../../test/component-setup';
@@ -439,6 +439,8 @@ const fullEmbed = (...ids: number[]) => ({
 
 // The article column caps at 46rem (ArticleDetailLayout); 736px stands in for it.
 const COLUMN = 736;
+// The size the runner starts at, put back after each tall-screen test so later tests keep it.
+const startViewport = [window.innerWidth, window.innerHeight] as const;
 async function fullBox(id: number, viewport: [number, number]) {
   await page.viewport(...viewport);
   renderWithProviders(
@@ -453,6 +455,8 @@ async function fullBox(id: number, viewport: [number, number]) {
 }
 
 describe('a full-width embed on a tall screen', () => {
+  afterEach(() => page.viewport(...startViewport));
+
   test('a portrait video is no taller than 4/3 of the column', async () => {
     const box = await fullBox(12, [1400, 2160]);
     expect(box.height).toBeLessThanOrEqual((COLUMN * 4) / 3 + 1);
