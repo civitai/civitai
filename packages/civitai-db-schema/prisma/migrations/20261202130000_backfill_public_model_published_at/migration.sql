@@ -4,8 +4,8 @@
 -- sync requires "publishedAt", so these models are missing from the semantic index, though they
 -- are public and the Meilisearch index holds them.
 --
--- Private models are left alone on purpose: privateModelFromTraining leaves Model."publishedAt"
--- NULL, and publishPrivateModel stamps it on go-public, dating the model from then.
+-- Private models and versions are left alone on purpose: privateModelFromTraining leaves
+-- "publishedAt" NULL, and going public stamps it, dating them from then.
 --
 -- Dates:
 --   Model:        earliest Published version's "publishedAt", else earliest version "createdAt",
@@ -31,7 +31,7 @@ BEGIN
   FROM "ModelVersion" mv
   JOIN "Model" m ON m.id = mv."modelId"
   WHERE mv.status = 'Published' AND mv."publishedAt" IS NULL AND m."deletedAt" IS NULL
-    AND m.availability <> 'Private';
+    AND m.availability <> 'Private' AND mv.availability <> 'Private';
 
   RAISE NOTICE 'backfill publishedAt: % models, % versions', model_count, version_count;
   IF model_count > 400 OR version_count > 1100 THEN
@@ -56,6 +56,6 @@ SET "publishedAt" = mv."createdAt"
 FROM "Model" m
 WHERE m.id = mv."modelId"
   AND mv.status = 'Published' AND mv."publishedAt" IS NULL AND m."deletedAt" IS NULL
-  AND m.availability <> 'Private';
+  AND m.availability <> 'Private' AND mv.availability <> 'Private';
 
 COMMIT;
