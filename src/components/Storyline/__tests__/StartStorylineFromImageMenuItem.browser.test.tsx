@@ -178,6 +178,7 @@ describe('Start a story item is ready when the menu opens', () => {
 
     await page.getByRole('button', { name: 'kebab' }).click();
     await expect.element(page.getByRole('menuitem', { name: 'Other' })).toBeVisible();
+    expect(mocks.fetches).toHaveBeenCalledTimes(1);
     expect(offered()).toBe(true);
   });
 
