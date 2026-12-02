@@ -45,7 +45,6 @@ import { logToAxiom } from '~/server/logging/client';
 import { modelDetectionHeldSql } from '~/server/services/lock-review.service';
 import { pendingMinorHashMatchIdsSql } from '~/server/services/minor-hash.service';
 import { updateModelNsfwLevels } from '~/server/services/nsfwLevels.service';
-import { bustPublicModelResponseCache } from '~/server/services/public-model-response-cache';
 import { MODERATOR_NSFW_LOCK_ACTIVITIES } from '~/server/services/rating-review.entities';
 import { getTextScanMode } from '~/server/services/text-scan/mode';
 import { scanEntity } from '~/server/services/text-scan/submit';
@@ -678,7 +677,6 @@ export async function countUnlockedUnscanned() {
 }
 
 const writeEffects = {
-  bustPublicModelResponseCache,
   readProfanityAttribution,
   scanModelText,
   updateModelNsfwLevels,
@@ -725,7 +723,6 @@ export async function runBackfill(
   input: z.infer<typeof backfillSchema>,
   effects: typeof writeEffects = writeEffects
 ) {
-  const { bustPublicModelResponseCache } = effects;
   const { bucket, action, dryRun, afterId } = input;
   const profanity = bucket === 'profanity-locks';
   const limit = profanity ? Math.min(input.limit, PROFANITY_BATCH_LIMIT) : input.limit;
@@ -804,7 +801,6 @@ export async function runBackfill(
     profanity && action === 'unlock' && changed.length
       ? await scanUnlocked(changed, effects)
       : undefined;
-  if (changed.length) await bustPublicModelResponseCache(changed);
   logToAxiom({
     type: scans?.notSubmitted.length ? 'error' : 'info',
     name: 'model-nsfw-lock-backfill',

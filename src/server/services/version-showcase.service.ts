@@ -14,7 +14,6 @@ import type { ImagesForModelVersions } from '~/server/services/image.service';
 import { getImageTagRows } from '~/server/redis/image-tag-rows';
 import type { ModelGallerySettingsSchema } from '~/server/schema/model.schema';
 import { getFeatureFlagsLazy } from '~/server/services/feature-flags.service';
-import { bustPublicModelResponseCache } from '~/server/services/public-model-response-cache';
 import { createCachedObject } from '~/server/utils/cache-helpers';
 import { imageOnSiteSql } from '~/server/utils/image-onsite';
 import {
@@ -553,15 +552,6 @@ export async function getShowcaseVersionsForPosts(postIds: number[]) {
 }
 
 /**
- * After showcase rows change. A cover that stops qualifying is skipped by every reader at once, and
- * its column is cleared by the curation module (after a write, and by its sweep job).
- */
-async function afterShowcaseChange(modelVersionIds: number[], modelIds: number[]) {
-  await refreshVersionShowcases(modelVersionIds);
-  await bustPublicModelResponseCache([...new Set(modelIds)]);
-}
-
-/**
  * After images are deleted: refreshes every showcase that featured them. Showcase rows have no
  * foreign key, so they are found by image id once the image row is gone.
  */
@@ -577,8 +567,6 @@ export async function bustVersionShowcasesForImages(imageIds: number[]) {
     `;
     if (!affected.length) return;
     await refreshVersionShowcases(affected.map((row) => row.modelVersionId));
-    const modelIds = [...new Set(affected.map((row) => row.modelId))];
-    await bustPublicModelResponseCache(modelIds);
   } catch (error) {
     // Best effort: the delete already committed.
     logShowcaseError('version-showcase-bust-failed', error);
@@ -590,10 +578,7 @@ export async function bustVersionShowcasesForPosts(postIds: number[]) {
   try {
     const affected = await getShowcaseVersionsForPosts(postIds);
     if (!affected.length) return;
-    await afterShowcaseChange(
-      affected.map((row) => row.modelVersionId),
-      affected.map((row) => row.modelId)
-    );
+    await refreshVersionShowcases(affected.map((row) => row.modelVersionId));
   } catch (error) {
     // Best effort: the triggering write already committed.
     logShowcaseError('version-showcase-bust-failed', error);
@@ -618,10 +603,7 @@ export async function bustVersionShowcasesForUser(userId: number, ownerId?: numb
         ${ownerId !== undefined ? Prisma.sql`AND m."userId" = ${ownerId}` : Prisma.empty}
     `;
     if (!affected.length) return;
-    await afterShowcaseChange(
-      affected.map((row) => row.modelVersionId),
-      affected.map((row) => row.modelId)
-    );
+    await refreshVersionShowcases(affected.map((row) => row.modelVersionId));
   } catch (error) {
     // Best effort: the triggering write already committed.
     logShowcaseError('version-showcase-bust-failed', error);
@@ -639,10 +621,7 @@ export async function bustVersionShowcasesForModels(modelIds: number[]) {
       WHERE mv."modelId" IN (${Prisma.join(modelIds)})
     `;
     if (!affected.length) return;
-    await afterShowcaseChange(
-      affected.map((row) => row.modelVersionId),
-      modelIds
-    );
+    await refreshVersionShowcases(affected.map((row) => row.modelVersionId));
   } catch (error) {
     // Best effort: the triggering write already committed.
     logShowcaseError('version-showcase-bust-failed', error);

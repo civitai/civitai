@@ -6,7 +6,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // windows the model page prices from — and only the first was busted, so for the rest of the hour the
 // card and the page disagreed about the same sale. This pins both.
 //
-// The mock wall mirrors bust-public-model-response-cache.service.test.ts: model-version.service pulls
+// The mock wall mirrors the other model-version.service suites: model-version.service pulls
 // the search-index / meili / prom graph at load.
 
 const { envBox } = vi.hoisted(() => ({

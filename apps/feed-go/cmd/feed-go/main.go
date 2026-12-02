@@ -1006,7 +1006,6 @@ func run(log *slog.Logger) error {
 				AnswerID:           mc.AnswerID,
 				// FEED_GO_V1_MODELS_SERVE_OWN_USERNAME: a viewer's own username filter.
 				ServeOwnUsername: mc.ServeOwnUsername,
-				ResponseCacheTTL: mc.ResponseCacheTTL,
 				Production:       true,
 				RedHosts:         v1models.RedHosts(cfg.HostPrimaries["red"], cfg.Hosts["red"]),
 

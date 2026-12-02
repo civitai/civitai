@@ -15,7 +15,6 @@ import {
   restoreOwnerFlagOverride,
   setModelPoi,
 } from '~/server/services/model.service';
-import { bustPublicModelResponseCache } from '~/server/services/model-version.service';
 import { trackModActivity } from '~/server/services/moderator.service';
 import { updateModelNsfwLevels } from '~/server/services/nsfwLevels.service';
 import { limitConcurrency } from '~/server/utils/concurrency-helpers';
@@ -485,7 +484,6 @@ export async function revertPoiHashAutoFlag({
   `;
   await restoreOwnerFlagOverride(modelId, { revertedFlag: 'poi' });
   await updateModelNsfwLevels([modelId]);
-  await bustPublicModelResponseCache(modelId);
   // The restore moves sfwOnly and the gallery level after setModelPoi's own cache bust.
   await bustModelGallerySettings([modelId]);
   return { reverted: 1 };

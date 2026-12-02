@@ -4001,7 +4001,7 @@ The public model API: `src/pages/api/v1/models/index.ts` (a `MixedAuthEndpoint`)
 |---|---|---|
 | `generation-coverage-next` | which coverage column `supportsGeneration` reads | `FEED_GO_GENERATION_COVERAGE_NEXT`, the mirror model.getAll reads (§15.3; default on, its production value) |
 | `base-model-feed-metrics` | the base-model statement forms | `FEED_GO_BASE_MODEL_FEED_METRICS`, likewise shared with §15.3 (default on) |
-| `IS_DATAPACKET` | the `[id]` origin cache (180 s) | `FEED_GO_MODEL_RESPONSE_CACHE` (default on): read, never written |
+| `IS_DATAPACKET` | the `[id]` origin cache (180 s) | **Removed** (§20.7): the Node writer is deleted, and this service no longer reads the cache |
 | `kysely-hot-reads-11`, `model-version-images-skip-tags` | the same rows by another route; an entry-level field no consumer reads | nothing to do |
 | `NEXTAUTH_URL`, `NEXT_PUBLIC_IMAGE_LOCATION` | download and edge URL prefixes | the same variables |
 | `FEED_GO_V1_MODELS_SERVE_ALLOW_COMMERCIAL_USE`, `_PAID_ACCESS`, `_SUPPORTS_GENERATION` (feed-go only, default off) | the list's `allowCommercialUse`, `paidAccess` and `supportsGeneration` filters (getModelsRaw's clauses; `supportsGeneration` also runModelSearch's covered-version filter and, on a text query, the search's `canGenerate`/`canGenerateNext` filter) | a shadow sample always computes them (they read no cache, write nothing); a public request only with its switch, off the key falls back with its `v1-models-<key>` reason as before |
@@ -6140,11 +6140,13 @@ The deploy lists `v1-models-id` in `FEED_GO_HANDBACK_OFF` (keeping `FEED_GO_V1_F
 shares it, and `/api/v1/models/com-face` is still handed back through it, `nodeKeptPath`). The keys the
 deleted implementation wrote or rebuilt on a miss keep a Node writer on a surviving path
 (`getModelsWithVersions`, through `runModelSearch` for the list, `/api/v1/blocks/models` and
-`/api/v1/blocks/tools`), or are written by this service itself (`FEED_GO_CACHE_WRITEBACK`), except the
-origin response cache (`packed:caches:public-model-response:v2:<id>:<level>`): its only writer was the
-deleted handler, so it keeps none, and this service, which reads it and never writes it
-(`FEED_GO_MODEL_RESPONSE_CACHE`), builds every miss itself: no fallback, only the build an entry used to
-spare. The Training Data rule-set hash (`feed-go:training-data-rules-live`, §16.8) is written by the list
+`/api/v1/blocks/tools`), or are written by this service itself (`FEED_GO_CACHE_WRITEBACK`). The
+`[id]` origin response cache (`packed:caches:public-model-response:v2:<id>:<level>`) is removed outright
+(operator 2026-12-02, "Drop the read"): its only writer was the deleted handler, so this service no
+longer reads it (`cachedDetail`, `FEED_GO_MODEL_RESPONSE_CACHE` and its TTL are gone, with the three
+origin-cache golden fixtures) and builds every request, and the app's bust of it is gone with its
+callers. `served_cached` and `match_cached` stay seeded for `v1-models-id` but no longer occur. The
+Training Data rule-set hash (`feed-go:training-data-rules-live`, §16.8) is written by the list
 on every request, and by the scheduled rule-set writer once that ships; `[id]`'s deletion must not merge
 before that writer is live, since the list's deletion removes its call. The keys whose writer this
 deletion changes are pinned in `src/server/__tests__/v1-models-id-node-deleted.ledger.test.ts`. Every

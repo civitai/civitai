@@ -17,14 +17,13 @@ import (
 
 // Cache keys (REDIS_KEYS.CACHES), without the per-id suffix.
 const (
-	KeyDataForModel        = "packed:caches:data-for-model-2"
-	KeyModelTags           = "packed:caches:model-tags"
-	KeyBasicTags           = "packed:caches:basic-tags"
-	KeyFilesForVersion     = hydrate.KeyVersionFiles
-	KeyPaidAccessVersion   = "packed:caches:paid-access:ModelVersion"
-	KeyMetricPrivacy       = "packed:caches:user-metric-privacy-defaults"
-	KeyMembershipValid     = "packed:caches:creator-membership-valid"
-	KeyPublicModelResponse = "packed:caches:public-model-response"
+	KeyDataForModel      = "packed:caches:data-for-model-2"
+	KeyModelTags         = "packed:caches:model-tags"
+	KeyBasicTags         = "packed:caches:basic-tags"
+	KeyFilesForVersion   = hydrate.KeyVersionFiles
+	KeyPaidAccessVersion = "packed:caches:paid-access:ModelVersion"
+	KeyMetricPrivacy     = "packed:caches:user-metric-privacy-defaults"
+	KeyMembershipValid   = "packed:caches:creator-membership-valid"
 )
 
 // The TTL of the caches whose stale entries Node revalidates (staleWhileRevalidate on): a stale entry

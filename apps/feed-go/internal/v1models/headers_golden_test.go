@@ -26,7 +26,7 @@ import (
 const (
 	headerGoldenDir = "../../testdata/golden/v1-models-headers"
 	// The cases gen-v1-models-headers.mjs writes: fewer found means the glob matched the wrong place.
-	headerGoldenMin = 10
+	headerGoldenMin = 9
 )
 
 type headerGolden struct {

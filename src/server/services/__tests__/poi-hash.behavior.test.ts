@@ -69,9 +69,7 @@ vi.mock('~/server/db/pgDb', async (importOriginal) => ({
   },
 }));
 vi.mock('~/server/services/nsfwLevels.service', () => ({ updateModelNsfwLevels: vi.fn() }));
-vi.mock('~/server/services/model-version.service', () => ({
-  bustPublicModelResponseCache: vi.fn(),
-}));
+vi.mock('~/server/services/model-version.service', () => ({}));
 vi.mock('~/server/services/moderator.service', async (importOriginal) => ({
   ...(await importOriginal<typeof ModeratorService>()),
   trackModActivity: vi.fn(async () => undefined),

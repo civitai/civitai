@@ -400,7 +400,6 @@
     "src/server/services/__tests__/blurb-reference-read-gate.test.ts",
     "src/server/services/__tests__/bounty-locked-properties.service.test.ts",
     "src/server/services/__tests__/bust-caches-for-posts-empty.test.ts",
-    "src/server/services/__tests__/bust-public-model-response-cache.service.test.ts",
     "src/server/services/__tests__/challenge-collection-owner-wiring.service.test.ts",
     "src/server/services/__tests__/challenge-completion-emit-boundary.service.test.ts",
     "src/server/services/__tests__/challenge-delete-user.service.test.ts",

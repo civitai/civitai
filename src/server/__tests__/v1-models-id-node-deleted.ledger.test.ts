@@ -58,6 +58,9 @@ const REMOVED_SYMBOLS = [
   'FEED_GO_SHADOW_V1_MODELS_CREDENTIALS',
   'stripCredentialPairs',
   'decodeQuery',
+  // The origin response cache's bust and key (operator 2026-12-02, "Drop the read")
+  'bustPublicModelResponseCache',
+  'publicModelResponseKey',
   // feed-go-shadow-credential.ts: [id]'s reading of the bearer (withBlockScope's)
   'blockCredentialDescriptor',
 ];
@@ -65,6 +68,12 @@ const REMOVED_SYMBOLS = [
 const REMOVED_FILES = [
   'src/tests/api/v1/models/id-file-download-url.test.ts',
   'src/tests/api/v1/models/id-origin-cache.test.ts',
+  'src/server/services/public-model-response-cache.ts',
+  'src/server/services/__tests__/bust-public-model-response-cache.service.test.ts',
+  'apps/feed-go/testdata/golden/v1-models/detail-origin-cache-hit.json',
+  'apps/feed-go/testdata/golden/v1-models/detail-origin-cache-no-versions.json',
+  'apps/feed-go/testdata/golden/v1-models/detail-training-data-cached.json',
+  'apps/feed-go/testdata/golden/v1-models-headers/detail-origin-cache-hit.json',
 ];
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -240,56 +249,35 @@ describe('the keys whose writer the deletion changes keep a writer', () => {
 });
 
 /**
- * `packed:caches:public-model-response:v2:<id>:<level>`, the `[id]` origin response cache: its only
- * writer was the deleted handler (`fetchModelResponseCached`, through fetchThroughCache). It keeps no
- * writer. The Go service reads it (FEED_GO_MODEL_RESPONSE_CACHE, `cachedDetail`) and builds every miss
- * itself, writing nothing back, so an absent entry is an answer computed, never a fallback. Pinned as
- * a relationship: the Node app names the key only to build it for the bust (the ledger of every
- * file that names `publicModelResponseKey` is exactly this set, so a writer added or removed fails
- * here), and the Go service reads the key and builds the model on a miss.
+ * `packed:caches:public-model-response:v2:<id>:<level>`, the `[id]` origin response cache, is gone
+ * (operator 2026-12-02, "Drop the read"): its only writer was the deleted handler, so the Go service no
+ * longer reads it (it builds every request) and the Node app no longer busts it. Pinned as an
+ * absence over both sides: no Node source and no non-test Go source names the key, the Redis key
+ * constant or the bust. The Go tests that hold the "never read" behaviour name the old key on purpose
+ * (the positive control that the scan can find it).
  */
-describe('the [id] origin response cache: no writer, the Go service builds every miss', () => {
-  const NAMING_THE_KEY = [
-    'src/server/services/model-version.service.ts',
-    'src/server/services/public-model-response-cache.ts',
-  ];
+describe('the [id] origin response cache is removed, read and bust alike', () => {
+  const KEY =
+    /public-model-response|PUBLIC_MODEL_RESPONSE|KeyPublicModelResponse|ResponseCacheTTL|FEED_GO_MODEL_RESPONSE_CACHE/;
 
-  it('only the bust names the key in the Node app', () => {
+  it('no Node source names it', () => {
     const scanned = trackedSources().filter(
-      (f) =>
-        f !== SELF &&
-        !ALLOWED_PREFIXES.some((prefix) => f.startsWith(prefix)) &&
-        !/(^|\/)__tests__\/|\.test\.tsx?$/.test(f)
+      (f) => f !== SELF && !ALLOWED_PREFIXES.some((prefix) => f.startsWith(prefix))
     );
-    const files = [
-      ...new Set(
-        occurrences(scanned, /\bpublicModelResponseKey\b/).map((hit) => hit.split(':')[0])
-      ),
-    ].sort();
-    expect(files).toEqual(NAMING_THE_KEY);
-    // The bust is the only use: it deletes, it never sets.
-    const cache = read('src/server/services/public-model-response-cache.ts');
-    expect(cache).toMatch(/await redis\.del\(keys\)/);
-    expect(cache).not.toMatch(/redis\.(packed\.)?set|fetchThroughCache/);
+    expect(occurrences(scanned, KEY)).toEqual([]);
   });
 
-  it('the Go service reads the key and builds the model on a miss, writing nothing', () => {
-    const serve = read('apps/feed-go/internal/v1models/serve.go');
-    // Positive control: the read is there.
-    expect(serve).toMatch(
-      /key := KeyPublicModelResponse \+ ":v2:" \+ strconv\.Itoa\(id\) \+ ":" \+ strconv\.Itoa\(level\)/
+  it('no Go source names it; the Go tests pinning the never-read behaviour do (positive control)', () => {
+    const go = tracked(/^apps\/feed-go\/.*\.go$/);
+    const named = go.filter((f) => KEY.test(read(f)));
+    expect(named.filter((f) => !f.endsWith('_test.go'))).toEqual([]);
+    expect(named).toEqual(
+      expect.arrayContaining([
+        'apps/feed-go/internal/server/v1models_serve_test.go',
+        'apps/feed-go/internal/v1models/serve_test.go',
+      ])
     );
-    expect(serve).toMatch(/if body, age, ok := d\.cachedDetail\(ctx, id, level\); ok/);
-    // A miss falls through to the build (getModelsWithVersions), not to a fallback.
-    expect(serve).toMatch(/res, err := d\.getModelsWithVersions\(ctx, withVersionsInput\{/);
-    // The key is named only where it is defined and at that one read: no write anywhere.
-    const goNaming = tracked(/^apps\/feed-go\/.*\.go$/)
-      .filter((f) => !f.endsWith('_test.go'))
-      .filter((f) => /\bKeyPublicModelResponse\b/.test(read(f)));
-    expect(goNaming).toEqual([
-      'apps/feed-go/internal/v1models/serve.go',
-      'apps/feed-go/internal/v1models/stores.go',
-    ]);
-    expect(serve.match(/\bKeyPublicModelResponse\b/g)).toHaveLength(1);
+    // The env example no longer sets the switch either.
+    expect(read('apps/feed-go/.env.example')).not.toMatch(KEY);
   });
 });

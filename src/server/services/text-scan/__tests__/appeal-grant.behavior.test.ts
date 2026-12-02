@@ -103,9 +103,7 @@ vi.mock('~/server/services/model.service', () => ({
   clearPoiHashMeta: vi.fn(),
   restoreOwnerFlagOverride: vi.fn(),
 }));
-vi.mock('~/server/services/model-version.service', () => ({
-  bustPublicModelResponseCache: vi.fn(),
-}));
+vi.mock('~/server/services/model-version.service', () => ({}));
 vi.mock('~/server/services/nsfwLevels.service', () => ({ updateModelNsfwLevels: vi.fn() }));
 vi.mock('~/server/services/notification.service', () => ({
   createNotification: mockCreateNotification,

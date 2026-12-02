@@ -5,7 +5,6 @@ import { NotificationCategory } from '~/server/common/enums';
 import { dbWrite } from '~/server/db/client';
 import { preventReplicationLag } from '~/server/db/db-lag-helpers';
 import { logToAxiom } from '~/server/logging/client';
-import { bustPublicModelResponseCache } from '~/server/services/model-version.service';
 import { createNotification } from '~/server/services/notification.service';
 import { updateModelNsfwLevels } from '~/server/services/nsfwLevels.service';
 import { carriedRulings, flagEntryPath, labelLiteral } from '~/server/services/text-scan/flag-sql';
@@ -437,7 +436,6 @@ export async function flagModelPoi({
   const { applyModelFlagSideEffects } = await loadModelService();
   await applyModelFlagSideEffects({ before: prior, after });
   if (prior.nsfw) await updateModelNsfwLevels([modelId]);
-  await bustPublicModelResponseCache(modelId);
 
   await new Tracker()
     .entityChanges(
@@ -704,7 +702,6 @@ export async function grantModelTextScanPoi({
   await clearPoiHashMeta(modelId);
   await applyModelFlagSideEffects({ before, after });
   await updateModelNsfwLevels([modelId]);
-  await bustPublicModelResponseCache(modelId);
 
   await new Tracker()
     .entityChanges(
@@ -841,6 +838,5 @@ export async function reassertModelPoiRestrictions(modelId: number) {
   const { applyModelFlagSideEffects } = await loadModelService();
   await applyModelFlagSideEffects({ before, after });
   if (before.nsfw) await updateModelNsfwLevels([modelId]);
-  await bustPublicModelResponseCache(modelId);
   return true;
 }

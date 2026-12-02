@@ -22,10 +22,7 @@ vi.mock('~/server/services/model.service', () => ({
   getVaeFiles: mockGetVaeFiles,
   holdShowcaseImages: async (byVersion: unknown) => byVersion,
 }));
-vi.mock('~/server/services/model-version.service', () => ({
-  publicModelResponseKey: (id: number, browsingLevel: number) =>
-    `packed:caches:public-model-response:${id}:${browsingLevel}`,
-}));
+vi.mock('~/server/services/model-version.service', () => ({}));
 vi.mock('~/server/services/image.service', () => ({ getImagesForModelVersion: mockGetImages }));
 vi.mock('~/server/services/paid-access.service', () => ({
   getPaidAccess: mockGetPaidAccess,

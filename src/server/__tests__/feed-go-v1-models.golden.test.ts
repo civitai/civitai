@@ -323,8 +323,6 @@ vi.mock('~/server/services/cosmetic.service', async (importOriginal) => ({
 
 vi.mock('~/server/services/model-version.service', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  publicModelResponseKey: (id: number, browsingLevel: number) =>
-    `packed:caches:public-model-response:v2:${id}:${browsingLevel}`,
 }));
 // The origin cache's write is not under test: a miss builds and returns the body.
 vi.mock('~/server/utils/cache-helpers', async (importOriginal) => ({
@@ -465,7 +463,7 @@ describe('feed-go /api/v1/models (list) golden fixtures: the real Node answer', 
 
   it("leaves the [id] fixtures out: that route's Node implementation is deleted", () => {
     // Positive control: the directory still holds [id] fixtures, which the filter must drop.
-    expect(allFixtures.filter(({ fx }) => !isList(fx)).length).toBeGreaterThanOrEqual(13);
+    expect(allFixtures.filter(({ fx }) => !isList(fx)).length).toBeGreaterThanOrEqual(10);
     expect(fixtures.every(({ fx }) => !fx.request.path.startsWith('/api/v1/models/'))).toBe(true);
   });
 
@@ -632,7 +630,7 @@ describe('feed-go /api/v1/models (list) header cases: the real Node response hea
   it('finds the cases (a glob that matched nothing would pass every case below)', () => {
     expect(headerCases.length).toBeGreaterThanOrEqual(5);
     // Positive control: the [id] cases exist and are left out.
-    expect(allHeaderCases.length - headerCases.length).toBeGreaterThanOrEqual(5);
+    expect(allHeaderCases.length - headerCases.length).toBeGreaterThanOrEqual(4);
   });
 
   it.each(headerCases.map(({ file, hc }) => [file, hc]))(

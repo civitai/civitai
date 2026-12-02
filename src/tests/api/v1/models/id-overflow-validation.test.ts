@@ -32,10 +32,7 @@ vi.mock('~/server/services/model.service', () => ({
   getModelsWithVersions: mockGetModelsWithVersions,
   getFeaturedModels: vi.fn(async () => []),
 }));
-vi.mock('~/server/services/model-version.service', () => ({
-  publicModelResponseKey: (id: number, browsingLevel: number) =>
-    `packed:caches:public-model-response:${id}:${browsingLevel}`,
-}));
+vi.mock('~/server/services/model-version.service', () => ({}));
 vi.mock('~/server/utils/cache-helpers', () => ({
   // IS_DATAPACKET is false below → the handler takes the direct-build branch and
   // never touches this, but it must resolve at import time.

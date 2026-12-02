@@ -475,8 +475,7 @@ func goldenSetup(t *testing.T, fx *goldenFixture) *goldenEnv {
 			BaseModelFeedMetrics: fx.Config.BaseModelFeedMetrics,
 			ServeDataMiss:        fx.Config.ServeDataMiss,
 			// ServeDataMiss needs ComputeMisses (ValidateMisses).
-			ComputeMisses:    fx.Config.ServeDataMiss,
-			ResponseCacheTTL: 180 * time.Second,
+			ComputeMisses: fx.Config.ServeDataMiss,
 			// The Node golden test runs the non-production build (isProd false): localhost origins.
 			Production: false,
 			// isRedCapableHost's list from the env the Node golden test sets (config.Hosts["red"] order).

@@ -105,7 +105,6 @@ vi.mock('~/server/services/image-models-reindex.service', () => ({
 vi.mock('~/server/services/model-file.service', () => ({ getFilesForModelVersionCache: {} }));
 vi.mock('~/server/services/model-version.service', () => ({
   bustMvCache: mockBustMvCache,
-  bustPublicModelResponseCache: vi.fn(),
   createModelVersionPostFromTraining: vi.fn(),
   publishModelVersionsWithEarlyAccess: vi.fn(),
   purgePublicModelShowcaseEdgeCache: mockPurgeShowcaseEdge,

@@ -33,9 +33,7 @@ vi.mock('~/server/flipt/client', async (importOriginal) => ({
 // Hand-listed, as in model-moderation.submit.test.ts.
 vi.mock('~/server/services/text-moderation.service', () => ({ submitTextModeration: vi.fn() }));
 vi.mock('~/server/services/nsfwLevels.service', () => ({ updateModelNsfwLevels: vi.fn() }));
-vi.mock('~/server/services/model-version.service', () => ({
-  bustPublicModelResponseCache: vi.fn(),
-}));
+vi.mock('~/server/services/model-version.service', () => ({}));
 vi.mock('~/server/services/notification.service', () => ({ createNotification: vi.fn() }));
 
 const { modelModerationAdapter, submitModelTextModeration, submitModelTextModerationBackfill } =
