@@ -92,6 +92,7 @@ function ImageCardContent({ data, hideCreator, aspectRatio, mediaWidth, playInPl
                 avatar: cardClasses.creatorAvatar,
                 namePill: cardClasses.creatorPill,
                 namePillPlate: cardClasses.creatorPillPlate,
+                badge: cardClasses.creatorBadge,
               }}
             />
           )}

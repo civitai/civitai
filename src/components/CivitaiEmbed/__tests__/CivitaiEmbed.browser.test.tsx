@@ -1,6 +1,6 @@
 import { generateJSON } from '@tiptap/html';
 import { useQuery } from '@tanstack/react-query';
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 // `test/` lives outside `src`, so the `~` alias doesn't reach it — relative import.
 import { renderWithProviders } from '../../../../test/component-setup';
@@ -34,6 +34,16 @@ const mocks = vi.hoisted(() => {
       { id: 7, name: 'Safe image', nsfwLevel: 1, url: 'safe-image.jpg' },
       { id: 8, name: 'Spicy image', nsfwLevel: 16, url: 'mature-image.jpg' },
       { id: 9, name: 'Safe video', nsfwLevel: 1, url: 'safe-video.mp4', type: 'video' },
+      {
+        id: 12,
+        name: 'Portrait video',
+        nsfwLevel: 1,
+        url: 'portrait.mp4',
+        type: 'video',
+        width: 1080,
+        height: 1920,
+      },
+      { id: 13, name: 'Landscape image', nsfwLevel: 1, url: 'wide.jpg', width: 1920, height: 1080 },
     ],
   };
   const state = {
@@ -425,6 +435,43 @@ const fullEmbed = (...ids: number[]) => ({
       attrs: { items: ids.map((id) => ({ type: 'image', id })), display: 'full' },
     },
   ],
+});
+
+// The article column caps at 46rem (ArticleDetailLayout); 736px stands in for it.
+const COLUMN = 736;
+// The size the runner starts at, put back after each tall-screen test so later tests keep it.
+const startViewport = [window.innerWidth, window.innerHeight] as const;
+async function fullBox(id: number, viewport: [number, number]) {
+  await page.viewport(...viewport);
+  renderWithProviders(
+    <BrowsingLevelProvider>
+      <div data-testid="host" style={{ width: COLUMN }}>
+        <RenderRichText content={fullEmbed(id)} />
+      </div>
+    </BrowsingLevelProvider>
+  );
+  await expect.element(page.getByTestId('civitai-embed-full')).toBeInTheDocument();
+  return page.getByTestId('civitai-embed-full').element().getBoundingClientRect();
+}
+
+describe('a full-width embed on a tall screen', () => {
+  afterEach(() => page.viewport(...startViewport));
+
+  test('a portrait video is no taller than 4/3 of the column', async () => {
+    const box = await fullBox(12, [1400, 2160]);
+    expect(box.height).toBeLessThanOrEqual((COLUMN * 4) / 3 + 1);
+    expect(box.width / box.height).toBeCloseTo(1080 / 1920, 2);
+  });
+
+  test('at 1080p the screen height still bounds a portrait video', async () => {
+    const box = await fullBox(12, [1920, 1080]);
+    expect(box.height).toBeCloseTo(1080 * 0.8, 0);
+  });
+
+  test('a landscape image fills the column', async () => {
+    const box = await fullBox(13, [1920, 1080]);
+    expect(box.width).toBeCloseTo(COLUMN, 0);
+  });
 });
 
 describe('a full-width image in an article', () => {
