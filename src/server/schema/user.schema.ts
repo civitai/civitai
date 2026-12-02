@@ -376,6 +376,7 @@ export const hiddenAppsSettingSchema = z
 export const userSettingsSchema = z.object({
   /** Off hides every event cosmetic (worn hats) and all of Hat Turf, for this viewer only. */
   showEventCosmetics: z.boolean().optional(),
+  showGalleryCreators: z.boolean().optional(),
   /** Which event-point pops this viewer sees: from their own actions only, or all their points. */
   eventPointPops: z.enum(EVENT_POINT_POPS).optional(),
   newsletterDialogLastSeenAt: z.coerce.date().nullish(),
@@ -671,6 +672,7 @@ export const updateContentSettingsSchema = z.object({
   allowAds: z.boolean().optional(),
   autoplayGifs: z.boolean().optional(),
   showEventCosmetics: z.boolean().optional(),
+  showGalleryCreators: z.boolean().optional(),
   eventPointPops: z.enum(EVENT_POINT_POPS).optional(),
 });
 

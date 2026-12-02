@@ -32,6 +32,7 @@ import { MASONRY_GAP } from '~/components/MasonryColumns/masonry.utils';
 import { VirtualList } from '~/components/MasonryColumns/VirtualList';
 import { SONG_CARD_TEXT_HEIGHT, SONG_COVER_RATIO } from '~/components/Music/song-card.constants';
 import { FeedSongsProvider, SongListNameProvider } from '~/components/Music/FeedSongList';
+import { useShowGalleryCreators } from '~/providers/BrowserSettingsProvider';
 import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { NoContent } from '~/components/NoContent/NoContent';
 import type { ImageFeedSearchSort } from '~/components/Image/Infinite/image-feed-search';
@@ -116,6 +117,7 @@ type ImagesInfiniteProps = {
   disableStoreFilters?: boolean;
   /** Let a 16:9-or-wider image cover two columns (still needs the flag). Off unless a page asks. */
   landscapeSpan?: boolean;
+  creatorAttribution?: boolean;
   hideHatTurf?: boolean;
   /** Answer a `?query=` from the semantic search (Search v3, behind `feedSearch`). */
   searchable?: boolean;
@@ -168,11 +170,14 @@ function ImagesFeed({
   emptyMessage,
   disableStoreFilters = false,
   landscapeSpan,
+  creatorAttribution = false,
   searchable: _searchable,
   feedSearch,
   ...imageProviderProps
 }: ImagesInfiniteProps & { feedSearch?: FeedSearch }) {
   const features = useFeatureFlags();
+  const showGalleryCreators = useShowGalleryCreators();
+  const showCreator = creatorAttribution && showGalleryCreators && !MasonryItem && !listItem;
   const isSongCard = (data: ImageGetInfinite[number]) =>
     !MasonryItem && !!features.music && data.type === MediaType.audio;
   const imageFilters = useImageFilters(filterType);
@@ -254,9 +259,12 @@ function ImagesFeed({
       asTyped,
     ]
   );
-  const search = useSemanticImageFeed(searchInput, {
-    videos: filterType === 'videos' && !!features.semanticVideoSearch,
-  });
+  const search = useSemanticImageFeed(
+    searchInput && showCreator ? { ...searchInput, includeProfilePictures: true } : searchInput,
+    {
+      videos: filterType === 'videos' && !!features.semanticVideoSearch,
+    }
+  );
   useScrollToTopOnChange(searchInput && JSON.stringify(searchInput));
   // A search that fails falls back to the plain feed with a banner, never an empty page.
   const searchFailed = !!searchInput && search.isError;
@@ -265,7 +273,11 @@ function ImagesFeed({
     searchFailed && !!searchInput?.imageId && search.error?.data?.code === 'NOT_FOUND';
   const searching = !!searchInput && !searchFailed;
   const feed = useQueryImages(
-    { ...filters, browsingLevel, include: ['cosmetics'] },
+    {
+      ...filters,
+      browsingLevel,
+      include: showCreator ? ['cosmetics', 'profilePictures'] : ['cosmetics'],
+    },
     { keepPreviousData: true, enabled: !searching && !refusal }
   );
   const { debugRetryActive, debugDelayMs } = feed;
@@ -454,7 +466,7 @@ function ImagesFeed({
 
           <SongListNameProvider name={songListName}>
             <FeedSongsProvider images={features.music ? images : NO_IMAGES}>
-              <ImagesProvider images={images} {...imageProviderProps}>
+              <ImagesProvider images={images} {...imageProviderProps} showCreator={showCreator}>
                 {listItem ? (
                   <VirtualList
                     data={images}

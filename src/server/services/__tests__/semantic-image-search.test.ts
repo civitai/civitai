@@ -22,7 +22,9 @@ const h = vi.hoisted(() => {
   return {
     recordAudit: vi.fn(),
     queryWithTimeout: vi.fn(),
-    fakeGetAllImages: undefined as undefined | ((input: { ids: number[] }) => unknown),
+    fakeGetAllImages: undefined as
+      | undefined
+      | ((input: { ids: number[]; include?: string[] }) => unknown),
     stripBenignPhrases: vi.fn(async (text: string) => text),
     includesInappropriate:
       vi.fn<(input: { prompt?: string }, nsfw?: boolean) => 'minor' | 'poi' | false>(),
@@ -162,6 +164,29 @@ beforeEach(() => {
   h.evalBoolean.mockReset().mockReturnValue({ enabled: false });
   h.fliptClient = { evaluateBoolean: () => h.evalBoolean() };
   dbMock.dbRead.$queryRaw.mockReset().mockResolvedValue([] as never);
+});
+
+it('includes creator pictures only for searches that request them', async () => {
+  const picture = { id: 900, url: 'creator-avatar', nsfwLevel: PG };
+  h.fakeGetAllImages = async ({ ids, include }) => ({
+    items: ids.map((id) => ({
+      id,
+      user: { id: 50, profilePicture: include?.includes('profilePictures') ? picture : null },
+    })),
+  });
+  const { source } = rankedSource([101]);
+  const search = (includeProfilePictures?: boolean) =>
+    searchSemanticImages({
+      input: input({ includeProfilePictures }),
+      user: VIEWER,
+      candidateSource: source,
+    });
+
+  const plain = await search();
+  const withPictures = await search(true);
+  expect(plain.items[0].user.profilePicture).toBeNull();
+  expect(withPictures.items[0].user.profilePicture).toEqual(picture);
+  expect(plain.items.map(({ id }) => id)).toEqual(withPictures.items.map(({ id }) => id));
 });
 
 describe('a stale index cannot surface a hidden image', () => {
