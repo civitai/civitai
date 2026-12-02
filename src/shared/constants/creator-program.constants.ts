@@ -65,7 +65,7 @@ export const MIN_BANK_AMOUNT = 10000;
 export {
   CREATOR_PROGRAM_MIN_CREATOR_SCORE as MIN_CREATOR_SCORE,
   CREATOR_PROGRAM_MIN_WITHDRAWAL_AMOUNT as MIN_WITHDRAWAL_AMOUNT,
-} from '@civitai/buzz';
+} from '@civitai/buzz/creator-program';
 
 type WithdrawalFee = {
   type: 'fixed' | 'percent';

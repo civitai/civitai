@@ -942,6 +942,14 @@ request header. The public route applies it as follows, before the origin check 
   holds the ranges and the header changes the answer. One that matches none can never be verified, so a
   header it carries is one the app would strip: `image.getInfinite` reads it as absent (§14.2), the
   other procedures still fall back (`verified-bot`).
+- **Verified crawler on `GET /api/v1/images` (`FEED_GO_V1_IMAGES_SERVE_CRAWLERS`, default off).** On,
+  the public images route decides the header with the same decision as the tRPC feeds below
+  (`resolveVerifiedBotHeader`: an `/api/v1` path is bot-aware too), region block first, instead of the
+  `crawler-user-agent` hand-back; `crawler-unreadable` still falls back. The only thing the header
+  changes on this route is PublicEndpoint's `requestVerifiedCrawler(req) !== null` arm: the private
+  Cache-Control (the handler and runImageSearch read no crawler); the compute already takes it
+  (`v1models.HeaderInput.VerifiedCrawler`, compared in the shadow). Port `crawlers` of
+  `feed_go_v1_images_input_port_total` (a crawler user agent's decision: answered, or handed back).
 - **Verified crawler on the tRPC feeds (`FEED_GO_SERVE_CRAWLERS`, default off).** On, the three tRPC
   feed routes decide the header themselves, as `resolveVerifiedBotHeader`
   (`src/server/middleware/api-request-policy.ts`) decides it on a tRPC path, which is always
@@ -993,6 +1001,9 @@ headers and body bytes, read from the Node source:
 | `FEED_GO_V1_IMAGES_ANSWER_PAGE_LIMIT` | `/api/v1/images` | The same 429, before the handler's own Cache-Control, so with the wrapper's. |
 | `FEED_GO_V1_IMAGES_ANSWER_FEED_REFUSED` | `/api/v1/images` | The 400 for a query the feed mapper refuses (`feed-refused`): a `feed:` cursor is `{"message":"This cursor cannot be continued with these filters"}` whatever the reason; otherwise answerWithoutFeed's text for `sort:` (`Sort "<sort>" is not supported`), the offset bound and an unreadable cursor. handleEndpointError writes a 4xx message as `{"message":…}` under noStore's `no-store, max-age=0`. |
 | `FEED_GO_V1_IMAGES_ANSWER_REPEATED_KEY`, `_ANSWER_INPUT_BOOL`, `_ANSWER_SORT`, `_ANSWER_BASE_MODELS` | `/api/v1/images` | The schema's 400 (`{"error":{"name":"ZodError","message":…}}`, the handler's first write, so with the wrapper's headers) for one kind of issue each: a repeated key the schema reads as a scalar (`v1-input-duplicate`), a booleanString or `nsfw` it rejects (`v1-input-bool`), a sort outside ImageSort (`v1-sort`), a `baseModels` part or element that is no base model name (`v1-base-models`, one issue per part at its index). The issues are the schema's own objects, projected into `inputschema/schemas.json` (`imagesEndpointIssues`, kept current by the schema-drift test), none naming the value it received; they are listed in the schema's key order and pretty-printed as zod's message is. Answered only when every other key of the query reads cleanly (so the issue list is zod's) and each kind present has its switch on; otherwise the first issue's fallback, as before. Pinned against the app's schema over Next's req.query in `testdata/golden/v1-images-input/schema.json` (`gen-v1-images-input.mjs`). |
+| `FEED_GO_V1_IMAGES_ANSWER_INPUT_NUMBER`, `_ANSWER_INPUT_USERNAME`, `_ANSWER_INPUT_PERIOD`, `_ANSWER_INPUT_TYPE`, `_ANSWER_INPUT_IDS`, `_ANSWER_TAGS` | `/api/v1/images` | The same schema 400 for more kinds, each issue the schema's own object projected into `imagesEndpointIssues` (`nan`, `range`, `element`, `tooMany`, and `invalid.username`): a number key `Number()` reads as NaN (numericString's custom issue `'<value>' cannot be converted to a number`, the value as sent, JSON-escaped, printable ASCII only; `browsingLevel`'s z.coerce `invalid_type`), a plain integer below or above `limit`'s 0-200 or `browsingLevel`'s 0-2147483647 (`v1-input-number`); a username outside `^[A-Za-z0-9_]*$` (`v1-input-username`); a period or type outside its enum (`v1-input-period`, `v1-input-type`); an `ids` part that is NaN or an integer below 1, at its index, or more than 100 parts (zod then reports the array's one `too_big` and no element's: measured) (`v1-input-ids`); a `tags` part that is NaN, at its index (`v1-tags`; needs `FEED_GO_V1_IMAGES_SERVE_TAGS`). `jsNumber` is `Number()`'s reading for ASCII: NaN unless a StringNumericLiteral; a value it reads that is no plain integer of at most 15 digits (a fraction, an exponent, Infinity, hex, a non-ASCII byte) is not decided here, so the query is handed back under its usual reason. A value the schema takes that this service does not serve (`page=+5`, `tags=0`, `ids=+5`) adds no issue to a 400 the query's other keys earn, and alone is handed back under a narrower reason (`v1-input-number-other`, `v1-tags-other`, `v1-input-ids-other`). Bodies pinned literally against the app's own stack (zod 4.6.7). Counted by `feed_go_v1_images_input_port_total{port,outcome}` (answered here, or handed back under the port's reason with its switch on). |
+| `FEED_GO_V1_IMAGES_ANSWER_DATE_CURSOR` (needs `FEED_GO_V1_IMAGES_ANSWER_CURSOR`) | `/api/v1/images` | The cursor 400 below for a feed cursor in keysetCursorSchema's Date spelling too: `new Date(val)` reads the trailing Z as UTC, so a date dayjs reads strictly prints back with toISOString as sent, and one it refuses stays the string as sent; the message names the cursor as sent either way (measured: 8 cursors, a DST gap and an out-of-range day among them, under three time zones). Port `date-cursor`. |
+| `FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS` (needs `FEED_GO_V1_IMAGES_SERVE_METHODS`) | `/api/v1/images` | A bodyless PUT, PATCH or DELETE computed as a GET, as HEAD and POST are (PublicEndpoint has no method gate and nothing the handler reads depends on the method); with the switch on, a request with a body is `method-body` (Next's body parser reads it first) and any other method `method-other`. Port `other-methods`. |
 | `FEED_GO_V1_IMAGES_SERVE_USERNAME_MISS` | `/api/v1/images` | A `username` the replica misses (`v1-username-miss`) is read on the primary, as findUserIdByUsername (feed path) and getAllImagesUncaptured (legacy path) read dbWrite next (`feed.V1Deps.Primary`, wired only with the switch and the primary open; refused at startup without it). A user there is the creator scope. None: the feed path's empty page (getImagesFromFeedServiceForRest: "An unknown username is an empty page, not a 404"), computed; the legacy path's throwNotFoundError('User not found') through handleEndpointError (`{"message":"User not found"}`, 404, `no-store, max-age=0`), written here (`v1-images-user-not-found`). A failed primary read is handed back `v1-username-miss-failed`. Counted by `feed_go_v1_images_username_miss_total{outcome=found,empty,not-found,failed}`. The shadow shares the dependencies, so a sampled miss is read on the primary too. |
 | `FEED_GO_V1_IMAGES_ANSWER_CURSOR` | `/api/v1/images` | runImageSearch's assertFeedOffsetCursor 400 on the feed path (`v1-cursor`): `Invalid cursor: not a feed offset "<cursor>"` or `… out of range "<cursor>"`, through handleEndpointError (`{"message":…}`, `no-store, max-age=0`). A cursor in keysetCursorSchema's Date spelling (printed back as toISOString) or not printable ASCII stays handed back. |
 | `FEED_GO_GETALL_NULL_PARITY` | `model.getAll` | The schema's BAD_REQUEST for an input whose only issue is a JSON null on a key that refuses it, once the viewer resolved (§15.2.20). |
@@ -5736,6 +5747,21 @@ pod reads staleness on the frozen one, and writes caches other pods read). Each 
 refusal errs towards not starting. A `FEED_GO_EVAL_MODE` that is neither on (`true`, `1`, `yes`) nor
 off (unset, `false`, `0`, `no`) is refused too: a typo must not leave an eval pod proxying, nor a
 serving pod stubbing.
+
+**Switches that need the primary or the fill are forced off, not refused.** Eval mode never opens the
+primary database and never wires the principal-cache miss fill, so a switch whose validator needs either
+(`FEED_GO_BEARER_KEY_MISS_FILL`, the `*_USERNAME_MISS` and `*_OAUTH_KEY` switches,
+`FEED_GO_GETALL_SERVE_PERSONAL_LEAD_HIDDEN_MISS`, `FEED_GO_V1_IMAGES_SERVE_GALLERY_SETTINGS_MISS`) is
+turned off at startup, with one `EVAL MODE: forced off` log line naming each, so a serving config can be
+copied as it is (`internal/config/evalforce.go`). A switch is forced off only when its own validator
+refuses it with the primary closed and the fill unwired and accepts it with both available; a switch
+still refused with both available (say `FEED_GO_BEARER_KEY_MISS_FILL` without `FEED_GO_BEARER_AUTH`)
+refuses startup in eval mode too. Outside eval mode the validators refuse as before.
+`TestEveryValidatorIsEvalClassified` is bookkeeping, not full coverage: it fails when an exported
+`Validate*` method in `internal/config` is neither an `evalNeeds` entry nor listed in
+`evalIndependent`, and sees nothing else (another package, an unexported check, a refusal not named
+`Validate*`). The coverage is `TestEvalModeForcesPrimaryAndFillSwitchesOff`, which turns every known
+switch on in eval mode and runs the startup validators; a new switch of this kind needs a line there.
 
 **The clock.** `FEED_GO_EVAL_NOW` (RFC3339) freezes `clock.Now` at startup; it is refused without eval
 mode (a frozen clock on a serving pod would serve stale answers) and when it does not parse. Frozen,

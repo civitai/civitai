@@ -23,6 +23,7 @@
   import BlueFirstToggle from '$lib/components/BlueFirstToggle.svelte';
   import StickySummary from '$lib/components/StickySummary.svelte';
   import HelpTip, { TAP_TARGET } from '$lib/components/HelpTip.svelte';
+  import { etaRangeLabel, trainingEtaRange } from '$lib/eta';
   import { backend, hostConfig, hostLink, portalProps } from '$lib/host';
   import {
     AI_TOOLKIT_OPTION_FIELDS,
@@ -54,6 +55,7 @@
   import {
     addSamplePrompt,
     defaultRunParams,
+    exposureLevel,
     isCustom,
     MAX_SAMPLE_PROMPTS,
     numberInputValue,
@@ -325,8 +327,12 @@
     const cost = runCostAt(i);
     return cost == null ? null : cost.toLocaleString();
   };
-  const etaMin = $derived(
-    Math.max(...selection.runs.map((_, i) => Math.max(1, Math.round((paramsAt(i).steps / 2000) * 18)))),
+  const etaLabel = $derived(
+    etaRangeLabel(
+      selection.runs.map((run, i) =>
+        trainingEtaRange(runEngine(run), runVersion(run).ecosystem, paramsAt(i).steps)
+      )
+    )
   );
 
   function seen(i: number) {
@@ -334,12 +340,8 @@
     const batch = runEngine(selection.runs[i]!) === 'kohya' ? Number(p.batchSize) || 1 : 1;
     return imageCount > 0 ? Math.round((p.steps * batch) / imageCount) : 0;
   }
-  function low(i: number) {
-    return seen(i) < Math.round(presetSeen * 0.6);
-  }
 
-  // Only the "seen ~N×" guidance follows this — step defaults are fixed per base model, and the
-  // run's type stays what Select chose (it's what the metadata records).
+  // Only the "seen ~N×" guidance follows this; the run's type stays what Select chose (it's what the metadata records).
   function setPreset(id: string) {
     presetType = id;
   }
@@ -423,12 +425,16 @@
   const isExtra = (field: ParamField): field is ExtraParamField =>
     EXTRA_PARAM_FIELDS.includes(field as ExtraParamField);
 
+  // Same seed TrainingFlow used, so seeded Steps aren't flagged as a deviation from "recommended".
+  const stepSeed = $derived(
+    trainsPairs ? undefined : { imageCount, media: selection.media }
+  );
   const defaultsAt = (i: number) =>
-    defaultRunParams(selection.runs[i]!, trigger, selection.loraType);
+    defaultRunParams(selection.runs[i]!, trigger, selection.loraType, stepSeed);
   const capsAt = (i: number) => runExtraCapabilities(selection.runs[i]!, labelMode, paramsAt(i));
   const deviationsByRun = $derived(
     selection.runs.map((run, i) =>
-      paramDeviations(run, paramsAt(i), labelMode, trigger, selection.loraType)
+      paramDeviations(run, paramsAt(i), labelMode, trigger, selection.loraType, stepSeed)
     )
   );
   const deviationsAt = (i: number) => deviationsByRun[i] ?? [];
@@ -866,13 +872,25 @@
               each pair seen ~{seen(i)}×
             </div>
           {:else}
-          <div class="flex items-center gap-1 bg-dark-6 px-4 pb-3 font-mono text-xs {low(i) ? 'text-buzz' : 'text-emerald-400'}">
-            {#if low(i)}<IconAlertTriangle size={13} stroke={2} class="shrink-0" />{:else}<IconCheck
+          {@const level = exposureLevel(seen(i), presetSeen)}
+          <div
+            class="flex items-center gap-1 bg-dark-6 px-4 pb-3 font-mono text-xs {level === 'very-high'
+              ? 'text-red-400'
+              : level === 'ok'
+              ? 'text-emerald-400'
+              : 'text-buzz'}"
+            data-exposure={level}
+          >
+            {#if level === 'ok'}<IconCheck size={13} stroke={2} class="shrink-0" />{:else}<IconAlertTriangle
                 size={13}
                 stroke={2}
                 class="shrink-0"
-              />{/if}each image seen ~{seen(i)}× ({low(i)
+              />{/if}each image seen ~{seen(i)}× ({level === 'low'
               ? `low — we recommend ~${presetSeen}×; results may be weak, no refund`
+              : level === 'high'
+              ? `high exposure — you may overtrain; target ~${presetSeen}×`
+              : level === 'very-high'
+              ? `very high exposure — likely to overfit; target ~${presetSeen}×`
               : `good for a ${presetType}, target ~${presetSeen}×`})
             {#if runEngine(run) === 'kohya'}
               {@render help('Estimated from steps × batch size; partially filled batches can reduce exposure.', 'Image exposure')}
@@ -1110,7 +1128,7 @@
       </span>
     </div>
     <div class="mt-1 text-right font-mono text-xs text-dark-2">
-      ~{etaMin} min{multi ? ' · parallel' : ''} · {datasetCount}
+      {etaLabel}{multi ? ' · parallel' : ''} · {datasetCount}
     </div>
 
     {#if mature}

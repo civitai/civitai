@@ -13,6 +13,7 @@ import { NextLink as Link } from '~/components/NextLink/NextLink';
 import { externalLinkAnchorProps } from '~/components/ExternalLinkWarning/externalLinkAnchorProps';
 import { useCurrentDomainHref } from '~/hooks/useCurrentDomainHref';
 import { useInternalHosts } from '~/hooks/useInternalHosts';
+import { useFeatureFlags } from '~/providers/FeatureFlagsProvider';
 import { isExternalHref } from '~/utils/external-link';
 import type { ProfileSectionProps } from '~/components/Profile/ProfileSection';
 import { ProfileSection, ProfileSectionPreview } from '~/components/Profile/ProfileSection';
@@ -83,6 +84,8 @@ function ModelShowcase({ section, user }: CustomShowcaseSectionProps) {
 
 function ArticleShowcase({ section, user }: CustomShowcaseSectionProps) {
   const [ref, inView] = useShowcaseInView(section.id);
+  // Two rows like the image and model showcases, so a half-width pair lines up in the redesign.
+  const rows = useFeatureFlags().profileRedesign ? 2 : 1;
   const { articles, isLoading } = useQueryArticles(
     {
       ids: section.items,
@@ -105,7 +108,7 @@ function ArticleShowcase({ section, user }: CustomShowcaseSectionProps) {
       inView={inView}
       isLoading={isLoading}
       count={items.length}
-      rows={1}
+      rows={rows}
     >
       {items.map((article) => (
         <ArticleCard data={article} aspectRatio="square" key={article.id} />

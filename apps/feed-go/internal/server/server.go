@@ -231,6 +231,16 @@ type Server struct {
 	// V1ImagesServeMethods is FEED_GO_V1_IMAGES_SERVE_METHODS: the same on `/api/v1/images` (no
 	// block-scope middleware, so every OPTIONS is the preflight's 200).
 	V1ImagesServeMethods bool
+	// V1ImagesServeOtherMethods is FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS (default off; with
+	// V1ImagesServeMethods): a bodyless PUT, PATCH or DELETE on `/api/v1/images` is computed as a GET
+	// (PublicEndpoint has no method gate), instead of `method`; with it on, a request Next's body parser
+	// reads first is `method-body` and any other method `method-other`.
+	V1ImagesServeOtherMethods bool
+	// V1ImagesServeCrawlers is FEED_GO_V1_IMAGES_SERVE_CRAWLERS (default off): the public
+	// `/api/v1/images` route decides the verified-crawler header as the app's API request policy does
+	// (v1ImagesRequestPolicy, the tRPC routes' trpcRequestPolicy) instead of the `crawler-user-agent`
+	// hand-back; a request only the app reads exactly is `crawler-unreadable`.
+	V1ImagesServeCrawlers bool
 	// V1ModelsAnswerAuthOnly is FEED_GO_V1_MODELS_ANSWER_AUTHED_ONLY: `/api/v1/models`' 401 to a
 	// signed-out caller naming `favorites` or `hidden`.
 	V1ModelsAnswerAuthOnly bool
@@ -1240,6 +1250,13 @@ func (s *Server) trpcRequestPolicy(r *http.Request) (*http.Request, error) {
 	if !s.ServeCrawlers {
 		return r, s.apiRequestPolicy(r)
 	}
+	return s.crawlerRequestPolicy(r)
+}
+
+// crawlerRequestPolicy is the API request policy with the verified-crawler header decided here: the
+// region block first, as the app's policy runs it, then apipolicy.VerifiedBot (resolveVerifiedBotHeader:
+// a tRPC and an `/api/v1` path are both bot-aware), carried on the returned request's context.
+func (s *Server) crawlerRequestPolicy(r *http.Request) (*http.Request, error) {
 	if regionMatches(s.RegionBlockRules, r) {
 		return r, errRegionBlocked
 	}
