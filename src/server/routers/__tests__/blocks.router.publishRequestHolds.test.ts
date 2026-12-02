@@ -203,7 +203,10 @@ describe('blocks.approveRequest: the build gate', () => {
     } as never);
     const caller = blocksRouter.createCaller(fakeCtx(mod) as never);
     const err = await caller.approveRequest({ publishRequestId: 'pubreq_1' }).catch((e) => e);
-    // It fails later on this fixture's minimal request, never at the build gate.
+    // It fails later on this fixture's minimal request, never at the build gate: not the gate's
+    // code, and not its words (the same assertions name the gate's refusal in the cases above).
+    expect(err).toBeDefined();
+    expect(err?.code).not.toBe('PRECONDITION_FAILED');
     expect(String(err?.message)).not.toMatch(/build check|has not been built|could not be checked/);
   });
 });

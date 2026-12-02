@@ -14,6 +14,8 @@ import {
 } from '~/shared/constants/app-review-build-gate';
 import { STORED_REVIEW_PREVIEW_STATES } from '~/shared/constants/app-review-preview.constants';
 import type { BuildFailedStep } from '~/shared/constants/app-block-build.constants';
+import { deriveFailureClass } from '~/server/services/blocks/build-signals';
+import { describeBuildFailure } from '~/components/Apps/buildFailure';
 import {
   classifyReviewBuildFailure,
   REVIEW_BUILD_MAX_ATTEMPTS,
@@ -243,29 +245,35 @@ const cb = (
 
 describe('classifyReviewBuildFailure — the table', () => {
   it.each<[string, ReviewBuildFailureSource, string, boolean, string]>([
-    ['clone: the platform wrote that repo', cb('clone', 'Failed'), 'platform', true, 'clone'],
+    [
+      'clone: the platform wrote that repo',
+      cb('clone', 'Failed'),
+      'platform',
+      true,
+      'derived-platform',
+    ],
     [
       'validate that RAN and failed: the manifest',
       cb('validate', 'Failed'),
       'app',
       false,
-      'validate-failed',
+      'derived-author',
     ],
     [
       'validate with no reason (cancelled upstream)',
       cb('validate'),
       'unknown',
       true,
-      'validate-unconfirmed',
+      'derived-unknown',
     ],
+    ['validate timed out', cb('validate', 'TaskRunTimeout'), 'unknown', true, 'derived-unknown'],
     [
-      'validate timed out',
-      cb('validate', 'TaskRunTimeout'),
-      'unknown',
+      'build timed out',
+      cb('build', 'TaskRunTimeout', LOCKFILE),
+      'platform',
       true,
-      'validate-unconfirmed',
+      'derived-transient',
     ],
-    ['build timed out', cb('build', 'TaskRunTimeout', LOCKFILE), 'platform', true, 'build-timeout'],
     [
       'build: lockfile out of sync',
       cb('build', 'Failed', LOCKFILE),
@@ -293,7 +301,7 @@ describe('classifyReviewBuildFailure — the table', () => {
       cb('build', 'Failed', PRECHECK),
       'app',
       false,
-      'build-app-pattern',
+      'build-precheck-error',
     ],
     [
       "build: the app's build script failed",
@@ -346,9 +354,9 @@ describe('classifyReviewBuildFailure — the table', () => {
       'build-unrecognised',
     ],
     ['scan: not retried, not blamed', cb('scan', 'Failed', LOCKFILE), 'unknown', false, 'scan'],
-    ['push: the platform publishes', cb('push', 'Failed'), 'platform', true, 'push'],
-    ['a failed run naming no step', cb('none'), 'unknown', true, 'no-step'],
-    ['an older pipeline reporting nothing', cb(undefined), 'unknown', true, 'no-step'],
+    ['push: the platform publishes', cb('push', 'Failed'), 'platform', true, 'derived-transient'],
+    ['a failed run naming no step', cb('none'), 'unknown', true, 'derived-unknown'],
+    ['an older pipeline reporting nothing', cb(undefined), 'unknown', true, 'derived-unknown'],
     ['no callback ever came', { kind: 'stalled' }, 'platform', true, 'stalled'],
     ['the build could not be started', { kind: 'start' }, 'platform', true, 'start'],
   ])('%s', (_label, source, cause, retryable, rule) => {
@@ -359,6 +367,43 @@ describe('classifyReviewBuildFailure — the table', () => {
     for (const step of ['clone', 'push', 'none'] as const) {
       expect(classifyReviewBuildFailure(cb(step, 'Failed', LOCKFILE)).cause).not.toBe('app');
     }
+  });
+});
+
+// 🔴 ONE CLASSIFIER, NOT TWO: every non-build-text row is `deriveFailureClass`'s own answer, and the
+// pre-check text rule is the author UI's. The two cannot disagree.
+describe('classifyReviewBuildFailure rests on the shared classifiers', () => {
+  const STEPS = ['clone', 'validate', 'build', 'scan', 'push', 'none'] as const;
+  const REASONS = [undefined, 'Failed', 'TaskRunTimeout', 'TaskRunCancelled'];
+  const CAUSE = { author: 'app', platform: 'platform', transient: 'platform' } as const;
+
+  it('every step x reason with a positive deriveFailureClass answer maps onto it', () => {
+    for (const step of STEPS)
+      for (const reason of REASONS) {
+        const derived = deriveFailureClass(step, reason);
+        const got = classifyReviewBuildFailure(cb(step, reason, UNRECOGNISED));
+        if (derived === 'unknown') expect(got.cause).not.toBe('app');
+        else expect(got.cause).toBe(CAUSE[derived]);
+      }
+  });
+
+  it('wherever the author UI blames the app for a build failure, so does the gate', () => {
+    for (const excerpt of [PRECHECK, `${PRECHECK}\n${NETWORK}`, LOCKFILE, NETWORK, QUOTED, TSC]) {
+      const ui = describeBuildFailure(`Build Failed\n\n${excerpt}`, {
+        failedStep: 'build',
+        failureClass: 'unknown',
+      });
+      if (ui.failureClass === 'author') {
+        expect(classifyReviewBuildFailure(cb('build', 'Failed', excerpt)).cause).toBe('app');
+      }
+    }
+    // POSITIVE CONTROL: the loop above did compare at least one author verdict.
+    expect(
+      describeBuildFailure(`Build Failed\n\n${PRECHECK}\n${NETWORK}`, {
+        failedStep: 'build',
+        failureClass: 'unknown',
+      }).failureClass
+    ).toBe('author');
   });
 });
 

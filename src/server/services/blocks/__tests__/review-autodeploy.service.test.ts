@@ -204,6 +204,8 @@ function budgetCounter(count: number | Error) {
 }
 
 beforeEach(() => {
+  // A case that pinned the clock (the daily-allowance deferral) never leaks it into the next.
+  vi.useRealTimers();
   rows = [];
   seq = 0;
   lockTail = Promise.resolve();
@@ -293,6 +295,10 @@ describe('autoStartReviewPreview', () => {
   it(`the ${
     AUTO_REVIEW_BUILDS_PER_USER_PER_DAY + 1
   }th automatic build of the UTC day is DEFERRED to the next UTC day (the build gate), not dropped`, async () => {
+    // Mid-day, pinned: the expected midnight is derived from the same clock the code reads, and no
+    // UTC-day boundary can fall inside the test.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-02T12:00:00.000Z'));
     const r = row({});
     rows = [r];
     const counter = budgetCounter(AUTO_REVIEW_BUILDS_PER_USER_PER_DAY + 1);
@@ -307,13 +313,9 @@ describe('autoStartReviewPreview', () => {
     expect(r.deployState).toBeNull();
     expect(m.startClaimedReviewBuild).not.toHaveBeenCalled();
     // Waits, still `verifying` (hidden from moderators), until the allowance resets.
-    const now = new Date();
-    const midnight = new Date(
-      Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1)
-    ).toISOString();
     expect(JSON.parse(r.deployDetail!)).toEqual({
       actor: 'system',
-      deferredUntil: midnight,
+      deferredUntil: '2026-12-03T00:00:00.000Z',
       deferReason: 'daily-limit',
     });
     // Keyed on the submitter and the UTC date.

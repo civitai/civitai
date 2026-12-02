@@ -1,35 +1,41 @@
-import type { BuildFailedStep } from '~/shared/constants/app-block-build.constants';
+import { deriveFailureClass } from '~/server/services/blocks/build-signals';
+import {
+  isBuildPrecheckErrorExcerpt,
+  type BuildFailedStep,
+} from '~/shared/constants/app-block-build.constants';
 
 /**
  * WHOSE FAULT A FAILED REVIEW BUILD IS, and what happens next. Pure (no DB, no env): the review
  * build callback, the stalled-build sweep and their tests all load it directly.
  *
- * 🔴 THE ONE CLASSIFIER for the review build gate (`app-review-build-gate`). It reads only the
- * structured signals the pipeline sends (the failed step and Tekton's reason word) and the
- * redacted build-log excerpt, never anything else.
+ * 🔴 BUILT ON THE ONE STEP CLASSIFIER, NOT BESIDE IT. The step + Tekton reason → class mapping is
+ * `deriveFailureClass` (`build-signals.ts`); this maps its class onto the build gate's three causes
+ * and adds only what that function deliberately leaves open: reading the redacted excerpt of a
+ * BUILD-step failure it calls `unknown`. The author text rule there is the shared
+ * `isBuildPrecheckErrorExcerpt` (the one `describeBuildFailure` uses), so the author UI and this
+ * classifier cannot disagree about a pre-check failure.
  *
- * | step              | reason / excerpt                                   | cause      | retry |
- * |-------------------|----------------------------------------------------|------------|-------|
- * | clone             | any                                                | platform   | yes   |
- * | validate          | reason `Failed`                                    | app        | no    |
- * | validate          | anything else                                      | unknown    | yes   |
- * | build             | reason `TaskRunTimeout`                            | platform   | yes   |
- * | build             | excerpt matches a PLATFORM pattern                 | platform   | yes   |
- * | build             | excerpt matches an APP pattern                     | app        | no    |
- * | build             | neither                                            | unknown    | yes   |
- * | scan              | any                                                | unknown    | no    |
- * | push              | any                                                | platform   | yes   |
- * | none / unreported | a failed run naming no step                        | unknown    | yes   |
- * | (no callback)     | the build stalled past the slot window             | platform   | yes   |
- * | (start)           | the build could not be started                     | platform   | yes   |
+ * | deriveFailureClass        | then                                               | cause    | retry |
+ * |---------------------------|----------------------------------------------------|----------|-------|
+ * | author (validate ran+failed) | —                                               | app      | no    |
+ * | platform (clone)          | —                                                  | platform | yes   |
+ * | transient (build timeout, push) | —                                            | platform | yes   |
+ * | unknown, step `build`     | the shared pre-check `ERROR:` rule (first)         | app      | no    |
+ * | unknown, step `build`     | excerpt matches a PLATFORM pattern                 | platform | yes   |
+ * | unknown, step `build`     | an APP pattern                                     | app      | no    |
+ * | unknown, step `build`     | neither                                            | unknown  | yes   |
+ * | unknown, step `scan`      | —                                                  | unknown  | no    |
+ * | unknown, any other step / no step reported | —                                 | unknown  | yes   |
+ * | (no callback)             | the build stalled past the slot window             | platform | yes   |
+ * | (start)                   | the build could not be started                     | platform | yes   |
  *
- * - `app` is the only cause that blames the author, and every `app` row needs POSITIVE evidence:
- *   the manifest check ran and failed, or the excerpt carries a known app-side error. Platform
- *   patterns are checked FIRST, so `npm ERR! network ETIMEDOUT` is ours, not the app's.
+ * - `app` is the only cause that blames the author, and every `app` row needs POSITIVE evidence.
+ *   Platform patterns are checked before the app patterns, so `npm ERR! network ETIMEDOUT` is
+ *   ours, not the app's (only the shared pre-check rule, which the author UI applies too, wins over
+ *   them).
  * - `unknown` is treated like platform: retried, then shown to moderators as build trouble, never
  *   to the author as their fault.
- * - `scan` is not retried: the same image scans the same way. It goes straight to moderators
- *   (whether the finding is in the app's dependency or a platform package is not in the signals).
+ * - `scan` is not retried: the same image scans the same way. It goes straight to moderators.
  */
 
 export type ReviewBuildFailureCause = 'app' | 'platform' | 'unknown';
@@ -48,11 +54,6 @@ export type ReviewBuildFailureSource =
   | { kind: 'stalled' }
   | { kind: 'start' };
 
-/** Tekton's reason word for a task that ran and whose own steps failed. */
-const TASK_FAILED_REASON = 'Failed';
-/** Tekton's reason word for a task that ran past its timeout. */
-const TASK_TIMEOUT_REASON = 'TaskRunTimeout';
-
 /**
  * Failures of the machinery around the app: the network, the registry, the builder's disk or
  * memory. Checked before the app patterns.
@@ -69,12 +70,10 @@ export const PLATFORM_EXCERPT_PATTERNS: readonly RegExp[] = [
 ];
 
 /**
- * Errors in the app's own code, dependencies or build script. A match is the author's to fix.
- * Anchored where the tool anchors them, so a quoted command line does not match.
+ * Errors in the app's own code, dependencies or build script, beyond the shared pre-check rule.
+ * A match is the author's to fix. Anchored where the tool anchors them.
  */
 export const APP_EXCERPT_PATTERNS: readonly RegExp[] = [
-  // The platform build's own author-facing pre-checks ("ERROR: no package-lock.json is committed").
-  /^ERROR:/m,
   // `npm ci` and a lockfile that does not match package.json.
   /^npm (?:ERR!|error) Missing: .+ from lock file/m,
   /^npm (?:ERR!|error) .*`npm ci` can only install packages when your package\.json and package-lock\.json/m,
@@ -98,41 +97,37 @@ function matchesAny(text: string, patterns: readonly RegExp[]): boolean {
 export function classifyReviewBuildFailure(
   source: ReviewBuildFailureSource
 ): ReviewBuildFailureClassification {
-  if (source.kind === 'stalled') {
-    return { cause: 'platform', retryable: true, rule: 'stalled' };
-  }
-  if (source.kind === 'start') {
-    return { cause: 'platform', retryable: true, rule: 'start' };
-  }
+  if (source.kind === 'stalled') return { cause: 'platform', retryable: true, rule: 'stalled' };
+  if (source.kind === 'start') return { cause: 'platform', retryable: true, rule: 'start' };
   const { failedStep, failedReason, excerpt } = source;
-  switch (failedStep) {
-    case 'clone':
-      return { cause: 'platform', retryable: true, rule: 'clone' };
-    case 'validate':
-      return failedReason === TASK_FAILED_REASON
-        ? { cause: 'app', retryable: false, rule: 'validate-failed' }
-        : { cause: 'unknown', retryable: true, rule: 'validate-unconfirmed' };
-    case 'build': {
-      if (failedReason === TASK_TIMEOUT_REASON) {
-        return { cause: 'platform', retryable: true, rule: 'build-timeout' };
-      }
-      const text = excerpt ?? '';
-      if (matchesAny(text, PLATFORM_EXCERPT_PATTERNS)) {
-        return { cause: 'platform', retryable: true, rule: 'build-platform-pattern' };
-      }
-      if (matchesAny(text, APP_EXCERPT_PATTERNS)) {
-        return { cause: 'app', retryable: false, rule: 'build-app-pattern' };
-      }
-      return { cause: 'unknown', retryable: true, rule: 'build-unrecognised' };
-    }
-    case 'scan':
-      return { cause: 'unknown', retryable: false, rule: 'scan' };
-    case 'push':
-      return { cause: 'platform', retryable: true, rule: 'push' };
-    case 'none':
-    case undefined:
-      return { cause: 'unknown', retryable: true, rule: 'no-step' };
+  const derived = deriveFailureClass(failedStep ?? 'none', failedReason);
+  switch (derived) {
+    case 'author':
+      return { cause: 'app', retryable: false, rule: 'derived-author' };
+    case 'platform':
+      return { cause: 'platform', retryable: true, rule: 'derived-platform' };
+    case 'transient':
+      return { cause: 'platform', retryable: true, rule: 'derived-transient' };
+    case 'unknown':
+      break;
   }
+  if (failedStep === 'build') {
+    const text = excerpt ?? '';
+    // First, and before the platform patterns: the author UI attributes this one to the author
+    // whatever else the log says, and the two must agree.
+    if (isBuildPrecheckErrorExcerpt(text)) {
+      return { cause: 'app', retryable: false, rule: 'build-precheck-error' };
+    }
+    if (matchesAny(text, PLATFORM_EXCERPT_PATTERNS)) {
+      return { cause: 'platform', retryable: true, rule: 'build-platform-pattern' };
+    }
+    if (matchesAny(text, APP_EXCERPT_PATTERNS)) {
+      return { cause: 'app', retryable: false, rule: 'build-app-pattern' };
+    }
+    return { cause: 'unknown', retryable: true, rule: 'build-unrecognised' };
+  }
+  if (failedStep === 'scan') return { cause: 'unknown', retryable: false, rule: 'scan' };
+  return { cause: 'unknown', retryable: true, rule: 'derived-unknown' };
 }
 
 /**

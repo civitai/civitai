@@ -1399,15 +1399,16 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
   });
   // THE BUILD GATE: the submitter's own pending version whose APP build failed is never reviewed,
   // so a new version REPLACES it rather than asking them to withdraw first (which would also
-  // delete a first version's draft listing). Superseded the way a git push supersedes.
-  if (
+  // delete a first version's draft listing). Superseded the way a git push supersedes — but only
+  // just before the create, once every check below has passed: a refused resubmit leaves the
+  // failed version (and its draft listing) exactly as they were.
+  const replacesBuildFailedId =
     conflicting &&
     conflicting.submittedByUserId === submittedByUserId &&
-    reviewBuildGateOfRow(conflicting) === 'build-failed' &&
-    (await supersedeBuildFailedRequest(conflicting.id))
-  ) {
-    // Replaced: no conflict left.
-  } else if (conflicting) {
+    reviewBuildGateOfRow(conflicting) === 'build-failed'
+      ? conflicting.id
+      : null;
+  if (conflicting && !replacesBuildFailedId) {
     if (conflicting.submittedByUserId === submittedByUserId) {
       throw new Error(
         `you already have a pending submission for slug ${slug} (${conflicting.id}); withdraw it first with \`civitai app withdraw ${conflicting.id}\` before resubmitting`
@@ -1715,6 +1716,14 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
   const { judgeBundleSdkFloor, sdkFloorRecord, sdkFloorAdvisories } = await import('./sdk-floor');
   const sdkFloor = await judgeBundleSdkFloor(bundleBuffer, manifest.buildCommand);
   const sdkFloorRecorded = sdkFloorRecord(sdkFloor, sdkFloorOverride);
+
+  // The replaced build-failed version goes now, after every refusal above. If it changed meanwhile
+  // (a moderator's rebuild passed, or it was decided), the submit is refused as a conflict.
+  if (replacesBuildFailedId && !(await supersedeBuildFailedRequest(replacesBuildFailedId))) {
+    throw new Error(
+      `you already have a pending submission for slug ${slug} (${replacesBuildFailedId}); withdraw it first with \`civitai app withdraw ${replacesBuildFailedId}\` before resubmitting`
+    );
+  }
 
   const publishRequestId = `pubreq_${newUlid()}`;
   try {

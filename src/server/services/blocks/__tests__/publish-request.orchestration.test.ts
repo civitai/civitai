@@ -936,6 +936,80 @@ describe('submitVersion', () => {
     expect(mockDbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
   });
 
+  // THE BUILD GATE: the author's own version whose APP build failed is replaced by a new submit —
+  // but only once the new one has passed every check, right before its create.
+  describe("resubmit over the author's own build-failed version", () => {
+    const failedOwn = {
+      id: 'pubreq_failed',
+      submittedByUserId: 42,
+      fileSummary: {},
+      deployState: 'preview-build-failed',
+      deployDetail: JSON.stringify({ buildFailure: { cause: 'app' } }),
+    };
+    const retired = () =>
+      mockDbWrite.appBlockPublishRequest.updateMany.mock.calls.filter(
+        (c: unknown[]) =>
+          (c[0] as { where?: { id?: string }; data?: { status?: string } }).where?.id ===
+            'pubreq_failed' && (c[0] as { data?: { status?: string } }).data?.status === 'withdrawn'
+      );
+
+    it('replaces it, just before the new request is created', async () => {
+      const { submitVersion } = await import('../publish-request.service');
+      mockDbRead.appBlockPublishRequest.findFirst.mockResolvedValue(failedOwn);
+      mockDbWrite.appBlockPublishRequest.updateMany.mockResolvedValue({ count: 1 });
+      const result = await submitVersion({
+        bundleBuffer: await makeValidBundle(),
+        submittedByUserId: 42,
+      });
+      expect(result.publishRequestId).toBeDefined();
+      expect(retired()).toHaveLength(1);
+      expect(retired()[0][0]).toMatchObject({
+        where: { id: 'pubreq_failed', status: 'pending', deployState: 'preview-build-failed' },
+      });
+      const retiredAt =
+        mockDbWrite.appBlockPublishRequest.updateMany.mock.invocationCallOrder[
+          mockDbWrite.appBlockPublishRequest.updateMany.mock.calls.indexOf(retired()[0])
+        ];
+      expect(retiredAt).toBeLessThan(
+        mockDbWrite.appBlockPublishRequest.create.mock.invocationCallOrder[0]
+      );
+    });
+
+    it('a resubmit refused by a later step leaves the failed version in place', async () => {
+      const { submitVersion } = await import('../publish-request.service');
+      mockDbRead.appBlockPublishRequest.findFirst.mockResolvedValue(failedOwn);
+      mockDbWrite.appBlockPublishRequest.updateMany.mockResolvedValue({ count: 1 });
+      mockS3Send.mockRejectedValue(new Error('bundle store unavailable'));
+      await expect(
+        submitVersion({ bundleBuffer: await makeValidBundle(), submittedByUserId: 42 })
+      ).rejects.toThrow();
+      expect(retired()).toHaveLength(0);
+      expect(mockDbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
+    });
+
+    it('if it changed meanwhile (the guarded retire matches nothing), the submit is a conflict', async () => {
+      const { submitVersion } = await import('../publish-request.service');
+      mockDbRead.appBlockPublishRequest.findFirst.mockResolvedValue(failedOwn);
+      mockDbWrite.appBlockPublishRequest.updateMany.mockResolvedValue({ count: 0 });
+      await expect(
+        submitVersion({ bundleBuffer: await makeValidBundle(), submittedByUserId: 42 })
+      ).rejects.toThrow(/you already have a pending submission for slug .* \(pubreq_failed\)/);
+      expect(mockDbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
+    });
+
+    it("CONTROL: another author's build-failed version is not replaced", async () => {
+      const { submitVersion } = await import('../publish-request.service');
+      mockDbRead.appBlockPublishRequest.findFirst.mockResolvedValue({
+        ...failedOwn,
+        submittedByUserId: 7,
+      });
+      await expect(
+        submitVersion({ bundleBuffer: await makeValidBundle(), submittedByUserId: 42 })
+      ).rejects.toThrow(/already has a pending submission from another user/);
+      expect(retired()).toHaveLength(0);
+    });
+  });
+
   // -------------------------------------------------------------------------
   // 🔴 The cross-queue submit guard. `one_pending_per_slug` is partial-unique on
   // `AppBlockPublishRequest` only; while that was the sole re-review surface for an
