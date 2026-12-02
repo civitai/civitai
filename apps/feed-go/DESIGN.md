@@ -6071,10 +6071,13 @@ A `?token=` is forwarded as received, not as `Authorization: Bearer`
 (`FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES` does not list `v1-models-id`): Node's handler never read it as
 a credential (only `PublicEndpoint`'s Vary did), and this route answers it as any caller's while
 `FEED_GO_V1_BEARER_AUTH` is on (§16.10, row 3), which must stay on; converting it would make this route
-look the token up as an API key. A block JWT (any bearer holding `.`) is verified by the app's
-`withBlockScope` first, then forwarded with the same Authorization header, where this route falls back
-(`v1-models-block-token`): with hand-back off that is this service's 503, a deterministic fallback the
-deletion lists.
+look the token up as an API key. A block-scoped call (a block JWT, or a block's hub OAuth token) is
+checked by the app's `withBlockScope` (claims, approval, scope, rate limits; its refusals are the
+app's own answers) and then forwarded as the anonymous public request: no Authorization header, no
+`token` pair, no Origin (operator decision 2026-12-01, "Node checks, Go serves"). Its body was always
+the public one, so this route never sees a block credential and never needs to verify one
+(`v1-models-block-token` is not reached from the app), and the block path's own response headers
+(Cache-Control, its CORS) win over this service's (`keepResponseHeaders`).
 
 The deploy lists `v1-models-id` in `FEED_GO_HANDBACK_OFF` (keeping `FEED_GO_V1_FALLBACK_URL` set: the list
 shares it, and `/api/v1/models/com-face` is still handed back through it, `nodeKeptPath`). The keys the
