@@ -178,3 +178,28 @@ func TestServeInfiniteKeyUserIsNoGalleryOwner(t *testing.T) {
 		t.Fatalf("items %v, sql %d, feed %d; want the handler's empty page", got, len(f.sql), len(f.feed.queries))
 	}
 }
+
+// An invariant guard (green before the change too: a key user then read as signed out): a hub is
+// opened for the owner view only (resolveHubForFeed: `userId: asOwner === true ? currentUserId :
+// undefined`, `isModerator` feedViewer's), so a key user's hub read names no viewer and only a Public
+// hub opens. The control is the same user's session, whose read names them.
+func TestServeInfiniteKeyUserHubIsNotTheOwners(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		req  InfiniteRequest
+		want []hubAsk
+	}{
+		{"key user", InfiniteRequest{KeyUser: keyUser()}, []hubAsk{{21, 0, false}}},
+		{"session control", InfiniteRequest{Viewer: keyUser()}, []hubAsk{{21, keyUserID, false}}},
+	} {
+		f := newInfFixture(t)
+		hubs := &fakeHubs{hubs: map[int]*HubRow{}}
+		f.deps.Hubs = hubs
+		if _, _, err := serveInfWith(t, f, InfinitePorts{HubID: true}, map[string]any{"hubId": num("21")}, c.req); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if !reflect.DeepEqual(hubs.asked, c.want) {
+			t.Fatalf("%s: hub reads %v, want %v", c.name, hubs.asked, c.want)
+		}
+	}
+}
