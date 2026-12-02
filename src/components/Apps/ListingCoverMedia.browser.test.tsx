@@ -91,6 +91,28 @@ function EngagedCard({ coverVideoUrl }: { coverVideoUrl: string | null }) {
   );
 }
 
+/**
+ * The pointer is parked on a strip ABOVE the card before the card mounts. Component files share
+ * one browser page, so the pointer can be left wherever another file last hovered; a card
+ * mounted under it would get a `mouseenter` (and arm itself) without this test ever hovering it.
+ */
+function Parked({ coverVideoUrl, show }: { coverVideoUrl: string | null; show: boolean }) {
+  return (
+    <div>
+      <div data-testid="park" style={{ height: 80 }}>
+        park
+      </div>
+      {show && <StoreCard coverVideoUrl={coverVideoUrl} />}
+    </div>
+  );
+}
+
+async function renderStoreCard(coverVideoUrl: string | null) {
+  const screen = await renderWithProviders(<Parked coverVideoUrl={coverVideoUrl} show={false} />);
+  await userEvent.hover(document.querySelector('[data-testid="park"]')!);
+  await screen.rerender(<Parked coverVideoUrl={coverVideoUrl} show />);
+}
+
 let play: ReturnType<typeof vi.spyOn>;
 let pause: ReturnType<typeof vi.spyOn>;
 
@@ -112,7 +134,7 @@ const video = () =>
 
 describe('store card — a still until hovered or focused', () => {
   test('an un-engaged card shows the still IMAGE and mounts no <video> (nothing to download)', async () => {
-    renderWithProviders(<StoreCard coverVideoUrl={VIDEO_URL} />);
+    await renderStoreCard(VIDEO_URL);
     await expect.poll(() => document.querySelector('img')).not.toBeNull();
     expect(document.querySelector('img')!.getAttribute('src')).toBe(posterUrl);
     // Give any effect a chance to (wrongly) mount or start a video.
@@ -122,7 +144,7 @@ describe('store card — a still until hovered or focused', () => {
   });
 
   test('the first hover mounts the video (still as poster) and plays it; it stays mounted, paused, after', async () => {
-    renderWithProviders(<StoreCard coverVideoUrl={VIDEO_URL} />);
+    await renderStoreCard(VIDEO_URL);
     await expect.poll(() => document.querySelector('img')).not.toBeNull();
     expect(video()).toBeNull();
     await userEvent.hover(document.querySelector('[data-testid="card"]')!);
@@ -139,7 +161,7 @@ describe('store card — a still until hovered or focused', () => {
   });
 
   test('keyboard focus mounts and plays it, and it stays playing while focus moves inside', async () => {
-    renderWithProviders(<StoreCard coverVideoUrl={VIDEO_URL} />);
+    await renderStoreCard(VIDEO_URL);
     await expect.poll(() => document.querySelector('img')).not.toBeNull();
     expect(video()).toBeNull();
     document.querySelector<HTMLButtonElement>('[data-testid="card-open"]')!.focus();
@@ -152,7 +174,7 @@ describe('store card — a still until hovered or focused', () => {
   });
 
   test('an image cover renders as an image, never a video', async () => {
-    renderWithProviders(<StoreCard coverVideoUrl={null} />);
+    await renderStoreCard(null);
     await expect.poll(() => document.querySelector('img')).not.toBeNull();
     expect(document.querySelector('img')!.getAttribute('src')).toBe(posterUrl);
     expect(document.querySelector('video')).toBeNull();
@@ -162,7 +184,7 @@ describe('store card — a still until hovered or focused', () => {
 describe('motion preferences — the still image, and no <video> at all', () => {
   test('prefers-reduced-motion: no video, even on hover', async () => {
     mocks.reduceMotion = true;
-    renderWithProviders(<StoreCard coverVideoUrl={VIDEO_URL} />);
+    await renderStoreCard(VIDEO_URL);
     await expect.poll(() => document.querySelector('img')).not.toBeNull();
     expect(document.querySelector('img')!.getAttribute('src')).toBe(posterUrl);
     await userEvent.hover(document.querySelector('[data-testid="card"]')!);
@@ -173,7 +195,7 @@ describe('motion preferences — the still image, and no <video> at all', () => 
 
   test('autoplay turned off: no video, even on hover', async () => {
     mocks.autoplayGifs = false;
-    renderWithProviders(<StoreCard coverVideoUrl={VIDEO_URL} />);
+    await renderStoreCard(VIDEO_URL);
     await expect.poll(() => document.querySelector('img')).not.toBeNull();
     await userEvent.hover(document.querySelector('[data-testid="card"]')!);
     await new Promise((r) => setTimeout(r, 150));

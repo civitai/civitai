@@ -112,13 +112,11 @@ describe('(a) the moderator review preview', () => {
         imageId: 31,
         url: 'https://image.test/rv-icon-q7/anim=false,width=320,optimized=true/rv-icon-q7.jpeg',
         nsfwLevel: PG,
-        videoUrl: null,
       },
       cover: {
         imageId: 32,
         url: 'https://image.test/rv-cover-w3/anim=false,width=1200,optimized=true/rv-cover-w3.jpeg',
         nsfwLevel: PG,
-        videoUrl: null,
       },
       redIcon: null,
       redCover: null,
@@ -128,14 +126,12 @@ describe('(a) the moderator review preview', () => {
           url: 'https://image.test/rv-shot-e5/anim=false,width=1200,optimized=true/rv-shot-e5.jpeg',
           nsfwLevel: PG,
           caption: 'cap-first',
-          videoUrl: null,
         },
         {
           imageId: 34,
           url: 'https://image.test/rv-shot-t9/anim=false,width=1200,optimized=true/rv-shot-t9.jpeg',
           nsfwLevel: PG,
           caption: null,
-          videoUrl: null,
         },
       ],
     });

@@ -430,9 +430,9 @@ export type ListingReviewImage = {
   nsfwLevel: number;
   /**
    * A VIDEO cover's playable rendition (`url` is then its still), so the reviewer can see the
-   * motion they approve; `null` for every image.
+   * motion they approve; `null` (or absent) for every image.
    */
-  videoUrl: string | null;
+  videoUrl?: string | null;
 };
 
 /** The listing's icon and cover, and its civitai.red icon / cover overrides, for review. */
@@ -494,9 +494,10 @@ function reviewImage(
 ): ListingReviewImage | null {
   if (image?.id == null) return null;
   const url = toUrl(image);
-  return url
-    ? { imageId: image.id, url, nsfwLevel: image.nsfwLevel, videoUrl: listingCoverVideoUrl(image) }
-    : null;
+  if (!url) return null;
+  // `videoUrl` only for a video, so an image's review entry keeps its shape.
+  const videoUrl = listingCoverVideoUrl(image);
+  return { imageId: image.id, url, nsfwLevel: image.nsfwLevel, ...(videoUrl ? { videoUrl } : {}) };
 }
 
 /**
