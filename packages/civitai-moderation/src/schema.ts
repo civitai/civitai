@@ -396,14 +396,9 @@ export type ImageTagModerateResult = z.infer<typeof imageTagModerateResult>;
 /** What the action answers: the result inside `modActionResponse`. */
 export const imageTagModerateResponse = z.object({ result: imageTagModerateResult });
 
-// blocklist-add / blocklist-remove (`MOD_ACTION.blocklistAdd`, `MOD_ACTION.blocklistRemove`) — add entries
-// to, or remove them from, one moderator blocklist through the `/blocklists` page's own checks and write
-// (`blocklist-edit.ts` in the moderator app): the row lock, the profanity floor, the protected scan tags,
-// the edit log and the mod activity row. `type` is checked against the page's lists there, not here.
-//
-// `blocklist*Request` is what a caller of the main app's `/api/mod/blocklist/*` sends; `blocklist*Input`
-// adds the acting moderator, asserted by the main app after its `/blocklists` page-access check. The
-// spoke resolves that moderator's grants itself.
+// blocklist-add / blocklist-remove. `type` is checked against the page's lists in the moderator app
+// (`blocklist-edit.ts`), not here. `blocklist*Input` adds the acting moderator, whose grants the
+// moderator app resolves itself.
 export const blocklistEditRequest = z.object({
   type: z
     .string()
