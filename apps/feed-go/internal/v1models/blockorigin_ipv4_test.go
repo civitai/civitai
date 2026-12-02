@@ -5,11 +5,11 @@ import (
 	"testing"
 )
 
-// FEED_GO_V1_MODELS_ID_ORIGIN_IPV4: a canonical dotted-decimal IPv4 host is normalized as WHATWG
+// FEED_GO_V1_MODELS_ID_ORIGIN_HOSTS: a canonical dotted-decimal IPv4 host is normalized as WHATWG
 // `new URL()` normalizes it (node 24, 2026-12-01: `${protocol}//${host}`.toLowerCase() for each input
 // below); every other numeric host stays unknown, and with the switch off every one does. Red before
 // the change: each was originUnknown.
-func TestNormalizeOriginIPv4(t *testing.T) {
+func TestNormalizeOriginHosts(t *testing.T) {
 	for in, want := range map[string]string{
 		"http://127.0.0.1:5173":     "http://127.0.0.1:5173",
 		"https://127.0.0.1":         "https://127.0.0.1",
@@ -40,7 +40,7 @@ func TestBlockOriginsIPv4List(t *testing.T) {
 	read := func(context.Context) ([]string, error) {
 		return []string{"http://127.0.0.1:5173", "https://app.example.test", "http://192.168.1.20:3000"}, nil
 	}
-	on := NewBlockOrigins(BlockOriginsConfig{AppsDomain: "civit.ai", IPv4: true, AllowedOrigins: "http://10.1.2.3:8080, https://env.example.test"}, read, nil)
+	on := NewBlockOrigins(BlockOriginsConfig{AppsDomain: "civit.ai", Hosts: true, AllowedOrigins: "http://10.1.2.3:8080, https://env.example.test"}, read, nil)
 	if n := on.EnvUnknown(); n != 0 {
 		t.Errorf("BLOCK_ALLOWED_ORIGINS with an IPv4 entry: %d unknown, want 0", n)
 	}
@@ -82,5 +82,32 @@ func TestNormalizeOriginWhy(t *testing.T) {
 	}
 	if _, p, why := normalizeOriginWhy("http://127.0.0.1:5173", true); p != originParsed || why != "" {
 		t.Errorf("ipv4 on: %v %q, want parsed", p, why)
+	}
+}
+
+// FEED_GO_V1_MODELS_ID_ORIGIN_HOSTS also decides a `,` in a special scheme's host (two origins pasted
+// into one entry) as WHATWG does: node 24, 2026-12-01, `${protocol}//${host}`.toLowerCase() of `new URL()`
+// for each, or a throw (invalid: Node's normalizeOrigin null, the entry skipped). Off, each is unknown.
+func TestNormalizeOriginCommaHost(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://a.example.com,https://b.example.com": "https://a.example.com,https",
+		"https://a.example.com,b.example.com":         "https://a.example.com,b.example.com",
+		"https://A,B.com":                             "https://a,b.com",
+	} {
+		if got, p := normalizeOriginWith(in, true); p != originParsed || got != want {
+			t.Errorf("on %q: %q %v, want %q", in, got, p, want)
+		}
+		if _, p := normalizeOriginWith(in, false); p != originUnknown {
+			t.Errorf("off %q: %v, want unknown", in, p)
+		}
+	}
+	for _, in := range []string{"http://localhost:3000,http://localhost:5173", "http://127.0.0.1:3000,https://x.com"} {
+		if _, p := normalizeOriginWith(in, true); p != originInvalid {
+			t.Errorf("on %q: %v, want invalid (new URL throws)", in, p)
+		}
+	}
+	// A comma in a non-special scheme's (opaque) host is not decided here.
+	if _, p := normalizeOriginWith("foo://a,b", true); p != originUnknown {
+		t.Errorf("opaque comma host: %v, want unknown", p)
 	}
 }

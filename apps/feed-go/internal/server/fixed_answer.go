@@ -247,9 +247,10 @@ func (s *Server) v1Method(r *http.Request, endpoint string) (*http.Request, erro
 	// Next's API resolver parses the body before any route code runs, whatever the method, and can
 	// answer first (a 400 for JSON it cannot parse or a charset it cannot decode, a 413 past its size
 	// limit), so only a request it cannot refuse is decided here (bodyless).
-	other := endpoint == EndpointV1Images && s.V1ImagesServeOtherMethods
+	images := endpoint == EndpointV1Images
+	other := (images && s.V1ImagesServeOtherMethods) || (false && endpoint == EndpointV1ModelsID && s.V1ModelsIDServeOtherMethods) // STUB (red-first commit)
 	if !on || !bodyless(r) {
-		if on && other {
+		if on && other && images {
 			// FEED_GO_V1_IMAGES_SERVE_OTHER_METHODS: a body Next's parser reads before the handler.
 			s.countV1ImagesPort(V1ImagesPortOtherMethods, V1ImagesPortHandedBack)
 			return nil, fallback.New("method-body")
@@ -282,11 +283,15 @@ func (s *Server) v1Method(r *http.Request, endpoint string) (*http.Request, erro
 		// a GET (nothing it reads depends on the method).
 		switch r.Method {
 		case http.MethodPut, http.MethodPatch, http.MethodDelete:
-			s.countV1ImagesPort(V1ImagesPortOtherMethods, V1ImagesPortAnswered)
+			if images {
+				s.countV1ImagesPort(V1ImagesPortOtherMethods, V1ImagesPortAnswered)
+			}
 			return asGet(r), nil
 		}
-		s.countV1ImagesPort(V1ImagesPortOtherMethods, V1ImagesPortHandedBack)
-		return nil, fallback.New("method-other")
+		if images {
+			s.countV1ImagesPort(V1ImagesPortOtherMethods, V1ImagesPortHandedBack)
+			return nil, fallback.New("method-other")
+		}
 	}
 	return nil, errMethod()
 }

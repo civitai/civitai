@@ -265,11 +265,16 @@ type V1Models struct {
 	// (`v1-models-username-miss`). It reads the primary the miss computation opens, so it needs
 	// FEED_GO_COMPUTE_MISSES and a FEED_GO_CACHE_WRITEBACK that opens the primary (ValidateUsernameMiss).
 	ServeUsernameMiss bool
-	// OriginIPv4 is FEED_GO_V1_MODELS_ID_ORIGIN_IPV4 (default off): `[id]`'s block-app origin decision
-	// (FEED_GO_V1_MODELS_SERVE_ORIGIN) normalizes a canonical dotted-decimal IPv4 host as WHATWG does,
-	// so an allow-list holding such entries is known instead of handed back (`v1-models-origin-list`).
+	// OriginHosts is FEED_GO_V1_MODELS_ID_ORIGIN_HOSTS (default off): `[id]`'s block-app origin decision
+	// (FEED_GO_V1_MODELS_SERVE_ORIGIN) normalizes a canonical dotted-decimal IPv4 host and a comma in a
+	// special scheme's host as WHATWG does (and refuses a port `new URL()` refuses), so an allow-list
+	// holding such entries is known instead of handed back (`v1-models-origin-list`).
 	// Needs FEED_GO_V1_MODELS_SERVE_ORIGIN (Validate). It reads nothing new.
-	OriginIPv4 bool
+	OriginHosts bool
+	// IDServeOtherMethods is FEED_GO_V1_MODELS_ID_SERVE_OTHER_METHODS (default off): `[id]` computes a
+	// bodyless PUT, PATCH or DELETE as a GET (PublicEndpoint has no method gate) instead of handing it
+	// back (`method`). Inert without FEED_GO_V1_MODELS_ID_SERVE_METHODS, which decides every method.
+	IDServeOtherMethods bool
 }
 
 // LoadV1Models reads the V1Models settings from the environment.
@@ -335,7 +340,8 @@ func LoadV1Models() V1Models {
 		AnswerQuery:             boolEnv("FEED_GO_V1_MODELS_ANSWER_QUERY", false),
 		ServeQueryCursor:        boolEnv("FEED_GO_V1_MODELS_SERVE_QUERY_CURSOR", false),
 		ServeUsernameMiss:       boolEnv("FEED_GO_V1_MODELS_SERVE_USERNAME_MISS", false),
-		OriginIPv4:              boolEnv("FEED_GO_V1_MODELS_ID_ORIGIN_IPV4", false),
+		OriginHosts:             boolEnv("FEED_GO_V1_MODELS_ID_ORIGIN_HOSTS", false),
+		IDServeOtherMethods:     boolEnv("FEED_GO_V1_MODELS_ID_SERVE_OTHER_METHODS", false),
 
 		PrototypeKeysFallBack: boolEnv("FEED_GO_V1_MODELS_PROTOTYPE_KEYS_FALLBACK", false),
 	}
@@ -377,8 +383,8 @@ func LoadV1Models() V1Models {
 // neither FEED_GO_V1_MODELS_SERVE_SESSION_ANON nor FEED_GO_V1_MODELS_SERVE_CREDENTIAL (the two reads
 // whose signed-in callers it answers: with neither, it would answer nobody).
 func (c V1Models) Validate(bearerAuth bool) error {
-	if c.OriginIPv4 && !c.ServeOrigin {
-		return errors.New("FEED_GO_V1_MODELS_ID_ORIGIN_IPV4 is on without FEED_GO_V1_MODELS_SERVE_ORIGIN: GET /api/v1/models/[id] decides an Origin only with that switch, so it would decide no IPv4 origin")
+	if c.OriginHosts && !c.ServeOrigin {
+		return errors.New("FEED_GO_V1_MODELS_ID_ORIGIN_HOSTS is on without FEED_GO_V1_MODELS_SERVE_ORIGIN: GET /api/v1/models/[id] decides an Origin only with that switch, so it would decide no IPv4 origin")
 	}
 	if c.Serve && c.FallbackURL == "" {
 		return errors.New("FEED_GO_SERVE_V1_MODELS is on without FEED_GO_V1_FALLBACK_URL: the public model routes need the Node app that serves /api/v1 for their fallbacks")
