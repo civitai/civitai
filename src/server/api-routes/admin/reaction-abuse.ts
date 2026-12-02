@@ -325,8 +325,6 @@ export default WebhookEndpoint(async function handler(req: NextApiRequest, res: 
 
       case 'exclude': {
         // updatedAt is the ReplacingMergeTree version, so the latest write wins.
-        // (Second-resolution; a daily agent never flips a user twice in the same second, so the
-        // tiebreak edge is moot.) See `writeExcludedUsers` for who sets it.
         const values = await writeExcludedUsers(
           clickhouse,
           input.userIds!.map((userId) => ({ userId, reason: input.reason!, active: 1 })),

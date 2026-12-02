@@ -610,13 +610,9 @@ export enum FLIPT_FEATURE_FLAGS {
   // is the safe failure. Off, the hourly path does nothing at all and the nightly
   // one runs its diff as a dry run for visibility.
   METRIC_REACTION_REPAIR = 'metric-reaction-repair',
-  // On, with CLICKHOUSE_METRICS_WRITER_HOST, _USERNAME, _PASSWORD and _DATABASE all set: the
-  // reaction repair's compensating events and the reaction-abuse exclusion list are also written
-  // to the secondary
-  // metrics ClickHouse right after the primary write lands, and exclusion rows carry an explicit
-  // `updatedAt` so both copies are identical (`~/server/services/metrics-secondary-dual-write`).
-  // Best-effort: a failed secondary write is logged, never fails the caller. Off (and unknown,
-  // unreachable, or the env unset): primary writes only, exactly as before. Kill: disable.
+  // On, with the CLICKHOUSE_METRICS_WRITER_* env all set: dual-write to the secondary metrics
+  // ClickHouse (~/server/services/metrics-secondary-dual-write). Off, unknown or unreachable:
+  // primary only. Kill: disable.
   METRICS_SECONDARY_DUAL_WRITE = 'metrics-secondary-dual-write',
   // Arms the nightly Hot rank snapshot into ClickHouse. A missing key reads as off; add the key ON
   // only after the snapshot tables exist.

@@ -1,13 +1,6 @@
-// A WRITE login on the secondary metrics ClickHouse: the same server ./metrics-client reads, whose
-// login is read-only and so cannot insert. Used only by the dual writes in
-// `~/server/services/metrics-secondary-dual-write`, and only while the
-// `metrics-secondary-dual-write` flag is on.
-//
-// Built only when CLICKHOUSE_METRICS_WRITER_HOST, _USERNAME, _PASSWORD and _DATABASE are all set;
-// otherwise it is undefined and every dual write is a no-op. Every connection field is passed, so
-// none of the shared client's credentials can reach this server through the factory's env
-// defaults. The login has no default database, so every insert names its table qualified with
-// `clickhouseMetricsWriterDatabase`.
+// A WRITE login on the secondary metrics ClickHouse (./metrics-client's login is read-only).
+// Every connection field is passed, so none of the shared client's credentials can reach this
+// server through the factory's env defaults.
 //
 // A malformed host makes the factory throw synchronously. That must not fail the import: this
 // module is loaded by primary write paths, so a bad optional setting logs once and leaves no
