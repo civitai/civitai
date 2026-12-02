@@ -6186,8 +6186,16 @@ reasons, a literal list scoped to `v1-models-id` alone (`nodeOwnedReasons`): `v1
 `bearer-key-expiry`, `bearer-key-uncacheable`, `bearer-key-cache-shape`, `bearer-last-used`,
 `bearer-last-used-busy`. `X-Feed-Go-No-Handback` still wins and gets the 503: the app's own forward
 carries that header and no credential, so it can never end in one of these reasons, and there is no
-loop; the header grants nothing new. Every other fallback on `[id]`, and these reasons on any other
-route, still get the 503. 🔴 A release of this service containing the exemption must be live before
+loop; the header grants nothing new. The route decides the Origin before the credential, so a
+credentialed request whose Origin this service cannot decide ends in `v1-models-origin-session`,
+`v1-models-origin-unparsed` or `v1-models-origin-list` first: those three are handed back too, but only
+on a request carrying a credential as the app's route reads one (an Authorization header of any value,
+or a non-empty `token` value; `nodeOwnedCredentialedReasons`). The app forwards it without its
+credential and its Origin. Every other fallback on `[id]`, those Origin reasons on a request with no
+credential, and all of these reasons on any other route, still get the 503.
+`TestNodeOwnedReasonsCoverTheCredentialSources` scans the auth and v1 models sources for credential
+reason literals and fails on one that is neither handed back here nor listed as off the `[id]` serve
+path. 🔴 A release of this service containing the exemption must be live before
 `v1-models-id` goes into `FEED_GO_HANDBACK_OFF`; before that, every block-token request on `[id]` would
 get the 503 instead of the app's check.
 
@@ -6207,5 +6215,6 @@ scheduled rule-set writer (`training-data-rules-live-writer`, every minute; civi
 removed the handlers' per-request publisher calls. A release of this service that drops the origin
 cache read ships before the app's release that drops the bust, so no stale cached `[id]` body is read
 after its bust stops. The keys whose writer this
-deletion changes are pinned in `src/server/__tests__/v1-models-id-node-deleted.ledger.test.ts`. Every
-fallback of §16.2 and §16.10 on `[id]` is a 503 with hand-back off.
+deletion changes are pinned in `src/server/__tests__/v1-models-id-node-deleted.ledger.test.ts`. With
+hand-back off, every fallback of §16.2 and §16.10 on `[id]` is a 503, except the credential and
+credentialed-Origin reasons above, which are handed back to the app.

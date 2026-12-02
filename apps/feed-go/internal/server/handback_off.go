@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/civitai/civitai/apps/feed-go/internal/auth"
 	"github.com/civitai/civitai/apps/feed-go/internal/trpc"
 	"github.com/civitai/civitai/apps/feed-go/internal/v1models"
 )
@@ -99,11 +100,30 @@ func nodeKeptPath(endpoint string, u *url.URL) bool {
 // carries no credential and so never ends in one of these. NoHandbackHeader still wins: the app's own
 // forward carries it with no credential, so a request carrying both is a client's, and gets the 503
 // as before. No loop, and the header grants nothing new.
+//
+// The route decides the Origin before the credential (v1ModelsServeOnly runs before v1DetailCredential),
+// so a credentialed request whose Origin this service cannot decide ends in an Origin reason instead
+// (nodeOwnedCredentialedReasons): handed back too, but only when the request carries a credential as
+// the app's route reads one (an Authorization header of any value, or a non-empty `token` value:
+// requestCarriesQueryToken, auth.AnyQueryToken). The app then forwards it without its credential and
+// its Origin, so the Go service decides it. Without a credential the same reasons are still the 503.
 func nodeOwnedReason(r *http.Request, endpoint, reason string) bool {
 	if r.Header.Get(NoHandbackHeader) != "" {
 		return false
 	}
-	return slices.Contains(nodeOwnedReasons[endpoint], reason)
+	if slices.Contains(nodeOwnedReasons[endpoint], reason) {
+		return true
+	}
+	return slices.Contains(nodeOwnedCredentialedReasons[endpoint], reason) && carriesAppCredential(r)
+}
+
+// carriesAppCredential is the `[id]` route's credential test (src/pages/api/v1/models/[id].ts):
+// `req.headers.authorization !== undefined || requestCarriesQueryToken(req)`.
+func carriesAppCredential(r *http.Request) bool {
+	if len(r.Header.Values("Authorization")) > 0 {
+		return true
+	}
+	return r.URL != nil && auth.AnyQueryToken(r.URL.RawQuery)
 }
 
 // nodeOwnedReasons are, per public route, the fallback reasons nodeOwnedReason hands back: only
@@ -125,6 +145,17 @@ var nodeOwnedReasons = map[string][]string{
 		"bearer-key-cache-shape",
 		"bearer-last-used",
 		"bearer-last-used-busy",
+	},
+}
+
+// nodeOwnedCredentialedReasons are, per public route, the fallback reasons nodeOwnedReason hands back
+// only on a request carrying a credential: on `/api/v1/models/[id]`, the Origin reasons
+// (v1ModelsServeOnly, v1models.BlockOrigin), decided before the credential.
+var nodeOwnedCredentialedReasons = map[string][]string{
+	EndpointV1ModelsID: {
+		"v1-models-origin-session",
+		"v1-models-origin-unparsed",
+		"v1-models-origin-list",
 	},
 }
 
