@@ -20,9 +20,8 @@ package server
 //     actsAsModerator, eventViewerOf).
 //
 // resolveBearer has already done step 1 up to the hand-back (`bearer-scoped-key`, which carries the key:
-// auth.ScopedKeyOf); infiniteViewer does steps 2 and 3's split. A moderator's key holding MediaRead stays
-// handed back (`infinite-key-moderator`): the system account's exception is not modelled. An OAuth
-// client's key never reaches this (`bearer-key-uncacheable`): enforceTokenScope also writes the external
+// auth.ScopedKeyOf); infiniteViewer withholds a moderator's rights as step 1 does, then does step 2
+// and step 3's split. An OAuth client's key never reaches this (`bearer-key-uncacheable`): enforceTokenScope also writes the external
 // OAuth scope-usage audit row for it, which this service does not.
 
 import (
@@ -56,7 +55,13 @@ func (s *Server) infiniteViewer(ctx context.Context, r *http.Request) (user *aut
 		})
 	}
 	if k.User.IsModerator {
-		return nil, false, fallback.New("infinite-key-moderator")
+		// withModeratorRightsFor: a moderator on any key but a full-scope personal one reads as its user
+		// without moderator rights (the flags and the domain cap read that user too). Its one exception,
+		// the internal system account (constants.system.user.id, -1), never reaches this: decidePrincipal
+		// refuses a key whose userId is not positive (`bearer-key-cache-shape`).
+		u := *k.User
+		u.IsModerator = false
+		return &u, true, nil
 	}
 	return k.User, true, nil
 }

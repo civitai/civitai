@@ -601,7 +601,7 @@ type Server struct {
 	// decided as createContext and enforceTokenScope decide it (infiniteViewer): a key holding
 	// MediaRead is answered as its user with neither the owner's nor the moderator's view
 	// (feed.InfiniteRequest.KeyUser), a key without it gets the app's 403 FORBIDDEN
-	// (nodeanswer.InfiniteKeyScope), and a moderator's key stays handed back (`infinite-key-moderator`).
+	// (nodeanswer.InfiniteKeyScope); a moderator's key reads as its user without moderator rights.
 	InfiniteServeCredential bool
 	// SearchServeCredential is FEED_GO_SEARCH_SERVE_CREDENTIAL (default off): a public `/api/search/*`
 	// request carrying an API key in its Authorization header is decided as MixedAuthEndpoint decides

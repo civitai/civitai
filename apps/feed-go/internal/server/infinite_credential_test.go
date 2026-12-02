@@ -86,8 +86,8 @@ func infiniteKeyRequest(authorization string) *http.Request {
 //     Full plus an opt-in bit): its user as KeyUser, Viewer nil;
 //   - any other key without MediaRead: the FORBIDDEN, whoever its user is (a moderator too), except a
 //     key that is no session (a banned user's: signed out, as tRPC never sees a token scope then);
-//   - a moderator's key holding MediaRead: handed back (withModeratorRightsFor's system-account
-//     exception is not modelled);
+//   - a moderator's key holding MediaRead: its user without moderator rights (withModeratorRightsFor;
+//     its system-account exception is id -1, which no cached key reaches);
 //   - an OAuth client's key: still `bearer-key-uncacheable` (Node writes its scope-usage audit row).
 //
 // With the switch off every key but the full one stays `bearer-scoped-key`.
@@ -111,7 +111,7 @@ func TestInfiniteServeCredentialViewer(t *testing.T) {
 		{"ModelsRead alone", "k-models-read", true, nil, "", nil, "infinite-key-scope", &forbidden},
 		{"AIServicesRead alone", "k-ai-services", true, nil, "", nil, "infinite-key-scope", &forbidden},
 		{"read scopes without MediaRead", "k-read-no-media", true, nil, "", nil, "infinite-key-scope", &forbidden},
-		{"moderator, MediaRead", "k-mod-media", true, nil, "", nil, "infinite-key-moderator", nil},
+		{"moderator, MediaRead", "k-mod-media", true, nil, "", &feed.Viewer{ID: 77, IsModerator: false, CanSeeSongs: true}, "", nil},
 		{"moderator, no MediaRead", "k-mod-models", true, nil, "", nil, "infinite-key-scope", &forbidden},
 		{"banned user, no MediaRead", "k-banned-models", true, nil, "", nil, "", nil},
 		{"OAuth client key", "k-oauth", true, nil, "", nil, "bearer-key-uncacheable", nil},
