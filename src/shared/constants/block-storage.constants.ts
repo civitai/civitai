@@ -454,7 +454,9 @@ export const APP_STORAGE_READ_HOOK_TIMEOUT_DEFAULT_MS = APP_STORAGE_HOOK_TIMEOUT
  * is refused at read time with 400 `not_supported_here`, since the hook could hide documents an
  * index would count), and on viewer-keyed (`keyedBy`) collections.
  *
- * Behind the `readHooks` switch ({@link APP_STORAGE_ENABLED_FEATURES}), which ships OFF.
+ * Declaring one is behind the `readHooks` switch ({@link APP_STORAGE_ENABLED_FEATURES}), which
+ * is ON; who may add or change one is the `app-blocks-storage-hooks` cohort's to decide
+ * (`storage-hooks.ts`).
  */
 export type DeclaredStorageReadHook = DeclaredStorageHook;
 
@@ -643,10 +645,12 @@ export type AppStorageFeature =
  *                      rollout lever, and switching this back off is the rollback (submit refuses
  *                      every `extends` as not available, and info stops naming bases).
  *   - `readHooks`      — `readHook` (a read hook shaping what a viewer is served; see
- *                      {@link APP_STORAGE_READ_HOOK_TIMEOUT_DEFAULT_MS}). OFF: submit refuses every
- *                      declared `readHook` as not available (`storage-hooks.ts`, `not_available`,
- *                      `kind: 'read'`). Once on, who may ADD or CHANGE one is gated by the same
- *                      `app-blocks-storage-hooks` cohort as `hook`. The switch gates DECLARING only:
+ *                      {@link APP_STORAGE_READ_HOOK_TIMEOUT_DEFAULT_MS}). ON: who may ADD or CHANGE
+ *                      one is gated per author by the same `app-blocks-storage-hooks` cohort as
+ *                      `hook` (`storage-hooks.ts`), default-off and failing closed: that cohort is
+ *                      the rollout lever. Switching this back off is the rollback for NEW
+ *                      declarations (submit refuses every `readHook` as not available,
+ *                      `not_available`, `kind: 'read'`). The switch gates DECLARING only:
  *                      the site applies a `readHook` already stored in an approved manifest
  *                      regardless of it (`doc-store-read-hook.ts`), failing closed (503
  *                      `hook_unavailable`) when no read runner is configured.
@@ -666,7 +670,7 @@ export const APP_STORAGE_ENABLED_FEATURES: Readonly<Record<AppStorageFeature, bo
     registryExport: false,
     viewerKeyedDocs: true,
     extensions: true,
-    readHooks: false,
+    readHooks: true,
   });
 
 /**

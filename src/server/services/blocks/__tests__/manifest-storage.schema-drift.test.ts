@@ -286,20 +286,15 @@ const CASES: Array<[string, unknown, boolean, boolean?]> = [
   ['hook timeoutMs 500', priv(hook({ timeoutMs: 500 })), true],
   ['hook file of 200 chars', priv(hook({ file: `${'a'.repeat(197)}.js` })), true],
   ['hook file with dots and dashes', priv(hook({ file: 'src/a.b/c-d_e.js' })), true],
-  // accept, but phased — read hooks (`readHooks` is off in production)
-  ['readHook on a private collection', priv(readHook()), true, true],
-  ['readHook beside a write hook', priv({ ...hook(), ...readHook() }), true, true],
-  ['readHook on shared own', shared(readHook()), true, true],
-  [
-    'readHook on a viewer-keyed collection',
-    shared({ keyedBy: 'viewer', ...readHook() }),
-    true,
-    true,
-  ],
+  // accept — read hooks. Not phased: `readHooks` is on in production.
+  ['readHook on a private collection', priv(readHook()), true],
+  ['readHook beside a write hook', priv({ ...hook(), ...readHook() }), true],
+  ['readHook on shared own', shared(readHook()), true],
+  ['readHook on a viewer-keyed collection', shared({ keyedBy: 'viewer', ...readHook() }), true],
   // Indexed where/sort is refused at READ time (400 not_supported_here), not at submit.
-  ['readHook with indexes', priv({ indexes: { status: 'string' }, ...readHook() }), true, true],
-  ['readHook .mjs, timeoutMs 1', priv(readHook({ file: 'a.mjs', timeoutMs: 1 })), true, true],
-  ['readHook timeoutMs 500', priv(readHook({ timeoutMs: 500 })), true, true],
+  ['readHook with indexes', priv({ indexes: { status: 'string' }, ...readHook() }), true],
+  ['readHook .mjs, timeoutMs 1', priv(readHook({ file: 'a.mjs', timeoutMs: 1 })), true],
+  ['readHook timeoutMs 500', priv(readHook({ timeoutMs: 500 })), true],
   // reject — containers
   ['storage null', null, false],
   ['storage array', [], false],
