@@ -3210,6 +3210,38 @@ compute is `feed_go_panics_total{where="ssr"}`. Counted under `mode="ssr"` on `f
 `feed_go_request_duration_seconds` and `feed_go_errors_total`; these series are created on first use,
 not seeded. Rollback: the app's flag off.
 
+### 14.13 A tRPC batch of one call (`FEED_GO_INFINITE_SERVE_BATCH`, default off)
+
+The web client never batches image.getInfinite (`NEVER_BATCH_PROCEDURES`), but other callers send
+`?batch=1` to its route (on 2026-12-02 every `input-envelope` hand-back of the route over 6h was a
+batch). tRPC v11's JSON handler reads a batch as `batch` exactly `"1"`, its `input` JSON.parse'd (an
+object, else its BAD_REQUEST), call i's input `inputs[i]` deserialized on its own, one call per path
+segment; so a batch of this route's one procedure is call `"0"` alone, answered as an array of one.
+
+With the switch on, `batchOfOneInput` takes a batch only when the app reads it exactly as the
+unbatched call with that input and its answer is written here as the app writes it: a GET with no body
+and a Content-Type tRPC's JSON handler takes, a query of exactly one `batch=1` and one `input` (no
+`token` or other pair, which the credential and policy steps read) that Go's parser reads as
+URLSearchParams does, no `trpc-accept` header and no `application/jsonl` in Accept (a jsonl stream),
+an `input` object holding exactly the key `"0"`, and no devalue-capable caller while
+`TRPC_WRITE_DEVALUE` is on (the app's batch write format for it is not measured). That call is
+computed as the unbatched request (`unbatched`: its input the only query pair), with no feed retry
+(§14.11: a failed feed call is handed back, never answered with the 503).
+
+- **Served.** `[{"result":{"data":<envelope>}}]`, 200: transformTRPCResponse over the one-element
+  results array. createContext never caches a batch (`!req.query?.batch`), so it is
+  `cache-control: max-age=0, private, no-cache` whatever the viewer, with tRPC's Vary and the
+  next.config.mjs headers. Measured: the app's batch body for `{"0":{"json":{limit: 1, postId:
+  2147483000}}}` is its unbatched body inside `[` `]`, byte for byte, and its batch answers carry that
+  private Cache-Control signed out.
+- **Anything else** (a refusal, a fixed answer of §6.3, the region block, the feed 503, any fallback) is
+  handed back as the request came, under the call's own reason: each of those answers is written here
+  as an unbatched envelope, which a batch caller does not read. A batch outside the shape above is the
+  `input-envelope` hand-back, as before.
+
+Counted as the unbatched requests are (`feed_go_requests_total{feed_endpoint="infinite",mode="serve"}`).
+Tests: `infinite_batch_test.go`. Rollback: the switch off.
+
 ## 15. `model.getAll` (tRPC, shadow; served only behind `FEED_GO_SERVE_MODEL_GETALL`, default off)
 
 The model browse feed (`/models`, a creator's models, a tag's models): `src/server/routers/model.router.ts`

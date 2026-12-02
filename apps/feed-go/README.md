@@ -94,7 +94,10 @@ spelling, and `_INPUT_FRACTION` / `_INPUT_SPELLING`, which widen the number and 
 decimal fraction and to Infinity, an exponent or a 0x / 0o / 0b literal;
 `feed_go_v1_images_input_port_total`),
 `FEED_GO_TRPC_ANSWER_ORIGIN`, and image.getInfinite's 400 to a GET with no input,
-`FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE`; outcome `fixed_answer`; DESIGN.md §6.3), and the tRPC routes'
+`FEED_GO_INFINITE_SERVE_INPUT_ENVELOPE`; outcome `fixed_answer`; DESIGN.md §6.3), image.getInfinite's
+tRPC batch of one call computed as that call and, served, written as the app writes a batch (anything
+else about it handed back as it came), `FEED_GO_INFINITE_SERVE_BATCH` (default off: the `input-envelope`
+fallback; DESIGN.md §14.13), and the tRPC routes'
 answer to a request the app certainly refuses, `FEED_GO_TRPC_ANSWER_MALFORMED` (the app's status and
 code, this service's message; a malformed envelope 400, as the app, but for a primitive `json`, which the
 app answers 500 (measured); DESIGN.md §6.3.1).
