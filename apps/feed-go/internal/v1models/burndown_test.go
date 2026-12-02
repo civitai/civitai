@@ -45,6 +45,9 @@ func TestListPortsOffKeepTheOldReason(t *testing.T) {
 		{allListPorts, "supportsGeneration=true&tagname=x", "v1-models-tagname"},
 		// Nor the 400 for browsingLevel (userPreferencesSchema's z.number() refuses every query string).
 		{allListPorts, "browsingLevel=31", "v1-models-browsingLevel"},
+		// No switch lifts the price range: Go would otherwise answer it unfiltered.
+		{allListPorts, "priceMin=1", "v1-models-priceMin"},
+		{allListPorts, "priceMax=500", "v1-models-priceMax"},
 	} {
 		if _, err := ParseListWith(c.raw, c.ports); reason(err) != c.want {
 			t.Errorf("%+v %s: reason %q (%v), want %q", c.ports, c.raw, reason(err), err, c.want)

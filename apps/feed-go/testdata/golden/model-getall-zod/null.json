@@ -222,6 +222,20 @@
       "devalueBody": "{\"error\":\"[{\\\"message\\\":1,\\\"code\\\":2,\\\"data\\\":3},\\\"[\\\\n  {\\\\n    \\\\\\\"code\\\\\\\": \\\\\\\"invalid_union\\\\\\\",\\\\n    \\\\\\\"errors\\\\\\\": [\\\\n      [\\\\n        {\\\\n          \\\\\\\"code\\\\\\\": \\\\\\\"invalid_union\\\\\\\",\\\\n          \\\\\\\"errors\\\\\\\": [\\\\n            [\\\\n              {\\\\n                \\\\\\\"expected\\\\\\\": \\\\\\\"boolean\\\\\\\",\\\\n                \\\\\\\"code\\\\\\\": \\\\\\\"invalid_type\\\\\\\",\\\\n                \\\\\\\"path\\\\\\\": [],\\\\n                \\\\\\\"message\\\\\\\": \\\\\\\"Invalid input: expected boolean, received null\\\\\\\"\\\\n              }\\\\n            ],\\\\n            [\\\\n              {\\\\n                \\\\\\\"expected\\\\\\\": \\\\\\\"string\\\\\\\",\\\\n                \\\\\\\"code\\\\\\\": \\\\\\\"invalid_type\\\\\\\",\\\\n                \\\\\\\"path\\\\\\\": [],\\\\n                \\\\\\\"message\\\\\\\": \\\\\\\"Invalid input: expected string, received null\\\\\\\"\\\\n              }\\\\n            ]\\\\n          ],\\\\n          \\\\\\\"path\\\\\\\": [],\\\\n          \\\\\\\"message\\\\\\\": \\\\\\\"Invalid input\\\\\\\"\\\\n        }\\\\n      ],\\\\n      [\\\\n        {\\\\n          \\\\\\\"expected\\\\\\\": \\\\\\\"number\\\\\\\",\\\\n          \\\\\\\"code\\\\\\\": \\\\\\\"invalid_type\\\\\\\",\\\\n          \\\\\\\"path\\\\\\\": [],\\\\n          \\\\\\\"message\\\\\\\": \\\\\\\"Invalid input: expected number, received null\\\\\\\"\\\\n        }\\\\n      ]\\\\n    ],\\\\n    \\\\\\\"path\\\\\\\": [\\\\n      \\\\\\\"onSale\\\\\\\"\\\\n    ],\\\\n    \\\\\\\"message\\\\\\\": \\\\\\\"Invalid input\\\\\\\"\\\\n  }\\\\n]\\\",-32600,{\\\"code\\\":4,\\\"httpStatus\\\":5,\\\"path\\\":6},\\\"BAD_REQUEST\\\",400,\\\"model.getAll\\\"]\"}"
     },
     {
+      "name": "null-priceMin",
+      "input": "{\"json\":{\"priceMin\":null}}",
+      "status": 400,
+      "body": "{\"error\":{\"json\":{\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"priceMin\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received null\\\"\\n  }\\n]\",\"code\":-32600,\"data\":{\"code\":\"BAD_REQUEST\",\"httpStatus\":400,\"path\":\"model.getAll\"}}}}",
+      "devalueBody": "{\"error\":\"[{\\\"message\\\":1,\\\"code\\\":2,\\\"data\\\":3},\\\"[\\\\n  {\\\\n    \\\\\\\"expected\\\\\\\": \\\\\\\"number\\\\\\\",\\\\n    \\\\\\\"code\\\\\\\": \\\\\\\"invalid_type\\\\\\\",\\\\n    \\\\\\\"path\\\\\\\": [\\\\n      \\\\\\\"priceMin\\\\\\\"\\\\n    ],\\\\n    \\\\\\\"message\\\\\\\": \\\\\\\"Invalid input: expected number, received null\\\\\\\"\\\\n  }\\\\n]\\\",-32600,{\\\"code\\\":4,\\\"httpStatus\\\":5,\\\"path\\\":6},\\\"BAD_REQUEST\\\",400,\\\"model.getAll\\\"]\"}"
+    },
+    {
+      "name": "null-priceMax",
+      "input": "{\"json\":{\"priceMax\":null}}",
+      "status": 400,
+      "body": "{\"error\":{\"json\":{\"message\":\"[\\n  {\\n    \\\"expected\\\": \\\"number\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"priceMax\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected number, received null\\\"\\n  }\\n]\",\"code\":-32600,\"data\":{\"code\":\"BAD_REQUEST\",\"httpStatus\":400,\"path\":\"model.getAll\"}}}}",
+      "devalueBody": "{\"error\":\"[{\\\"message\\\":1,\\\"code\\\":2,\\\"data\\\":3},\\\"[\\\\n  {\\\\n    \\\\\\\"expected\\\\\\\": \\\\\\\"number\\\\\\\",\\\\n    \\\\\\\"code\\\\\\\": \\\\\\\"invalid_type\\\\\\\",\\\\n    \\\\\\\"path\\\\\\\": [\\\\n      \\\\\\\"priceMax\\\\\\\"\\\\n    ],\\\\n    \\\\\\\"message\\\\\\\": \\\\\\\"Invalid input: expected number, received null\\\\\\\"\\\\n  }\\\\n]\\\",-32600,{\\\"code\\\":4,\\\"httpStatus\\\":5,\\\"path\\\":6},\\\"BAD_REQUEST\\\",400,\\\"model.getAll\\\"]\"}"
+    },
+    {
       "name": "null-ids",
       "input": "{\"json\":{\"ids\":null}}",
       "status": 200,

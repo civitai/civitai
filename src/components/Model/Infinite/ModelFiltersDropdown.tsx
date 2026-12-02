@@ -5,8 +5,10 @@ import {
   Drawer,
   Group,
   Indicator,
+  NumberInput,
   ScrollArea,
   Stack,
+  Text,
   TextInput,
 } from '@mantine/core';
 import { Popover } from '~/components/MantineOverlays';
@@ -20,6 +22,11 @@ import { StagedFiltersFooter } from '~/components/Filters/StagedFiltersFooter';
 import { useStagedFilters } from '~/components/Filters/useStagedFilters';
 import { IsClient } from '~/components/IsClient/IsClient';
 import { useModelQueryParams } from '~/components/Model/model.utils';
+import {
+  COMMERCIAL_USE_FILTERS,
+  commercialUseFilterOf,
+  commercialUsesOf,
+} from '~/components/Model/Infinite/model-license-filter';
 import { useCurrentUser } from '~/hooks/useCurrentUser';
 import { useIsMobile } from '~/hooks/useIsMobile';
 import { BaseModelFilterSelect } from '~/components/SfwOnlyBadge/BaseModelFilterSelect';
@@ -108,6 +115,11 @@ export function DumbModelFiltersDropdown({
       paidAccess: undefined,
       hidePaid: undefined,
       onSale: undefined,
+      priceMin: undefined,
+      priceMax: undefined,
+      allowCommercialUse: undefined,
+      allowDerivatives: undefined,
+      allowNoCredit: undefined,
       supportsGeneration: false,
       hidden: undefined,
       fileFormats: undefined,
@@ -129,6 +141,11 @@ export function DumbModelFiltersDropdown({
         paidAccess: undefined,
         hidePaid: undefined,
         onSale: undefined,
+        priceMin: undefined,
+        priceMax: undefined,
+        allowCommercialUse: undefined,
+        allowDerivatives: undefined,
+        allowNoCredit: undefined,
         supportsGeneration: undefined,
         hidden: undefined,
         fileFormats: undefined,
@@ -169,6 +186,17 @@ export function DumbModelFiltersDropdown({
     patchPending({ publishedFrom: range.from, publishedTo: range.to });
   };
 
+  // A price range and Hide Paid select different sets, so setting one clears the other.
+  const patchPrice = (next: { priceMin?: string | number; priceMax?: string | number }) => {
+    const toPrice = (value: string | number) =>
+      value === '' ? undefined : Math.max(0, Math.floor(Number(value)));
+    patchPending({
+      ...('priceMin' in next && { priceMin: toPrice(next.priceMin ?? '') }),
+      ...('priceMax' in next && { priceMax: toPrice(next.priceMax ?? '') }),
+      hidePaid: undefined,
+    });
+  };
+
   const showCheckpointType =
     !mergedFilters.types?.length || mergedFilters.types.includes('Checkpoint');
 
@@ -181,6 +209,10 @@ export function DumbModelFiltersDropdown({
     (!hideEarlyAccess && mergedFilters.paidAccess ? 1 : 0) +
     (!hideEarlyAccess && mergedFilters.hidePaid ? 1 : 0) +
     (!hideEarlyAccess && mergedFilters.onSale ? 1 : 0) +
+    (!hideEarlyAccess && (mergedFilters.priceMin || mergedFilters.priceMax != null) ? 1 : 0) +
+    (mergedFilters.allowCommercialUse?.length ? 1 : 0) +
+    (mergedFilters.allowDerivatives ? 1 : 0) +
+    (mergedFilters.allowNoCredit ? 1 : 0) +
     (mergedFilters.supportsGeneration ? 1 : 0) +
     (mergedFilters.fromPlatform ? 1 : 0) +
     (mergedFilters.isFeatured ? 1 : 0) +
@@ -323,6 +355,8 @@ export function DumbModelFiltersDropdown({
                     earlyAccess: undefined,
                     paidAccess: undefined,
                     onSale: undefined,
+                    priceMin: undefined,
+                    priceMax: undefined,
                   })
                 }
               >
@@ -409,6 +443,67 @@ export function DumbModelFiltersDropdown({
           </Stack>
         </>
       ) : null}
+      {!hideEarlyAccess && (
+        <Stack gap={0}>
+          <Divider label="Price (Buzz)" className="text-sm font-bold" mb={4} />
+          <Group gap={8} wrap="nowrap">
+            <NumberInput
+              aria-label="Minimum price"
+              placeholder="Min"
+              min={0}
+              allowDecimal={false}
+              allowNegative={false}
+              value={mergedFilters.priceMin ?? ''}
+              onChange={(value) => patchPrice({ priceMin: value })}
+            />
+            <NumberInput
+              aria-label="Maximum price"
+              placeholder="Max"
+              min={0}
+              allowDecimal={false}
+              allowNegative={false}
+              value={mergedFilters.priceMax ?? ''}
+              onChange={(value) => patchPrice({ priceMax: value })}
+            />
+          </Group>
+          <Text size="xs" c="dimmed" mt={4}>
+            List price of any paid version; sales are not applied. A minimum of 1 shows paid models
+            only.
+          </Text>
+        </Stack>
+      )}
+      <Stack gap={0}>
+        <Divider label="License" className="text-sm font-bold" mb={4} />
+        <Chip.Group
+          value={commercialUseFilterOf(mergedFilters.allowCommercialUse) ?? 'any'}
+          onChange={(value) => patchPending({ allowCommercialUse: commercialUsesOf(value) })}
+        >
+          <Group gap={8} mb={4}>
+            <FilterChip value="any">
+              <span>Any use</span>
+            </FilterChip>
+            {COMMERCIAL_USE_FILTERS.map((option) => (
+              <FilterChip key={option.value} value={option.value}>
+                <span>{option.label}</span>
+              </FilterChip>
+            ))}
+          </Group>
+        </Chip.Group>
+        <Group gap={8} mb={4}>
+          <FilterChip
+            checked={!!mergedFilters.allowDerivatives}
+            onChange={(checked) => patchPending({ allowDerivatives: checked || undefined })}
+          >
+            <span>Merges allowed</span>
+          </FilterChip>
+          <FilterChip
+            checked={!!mergedFilters.allowNoCredit}
+            onChange={(checked) => patchPending({ allowNoCredit: checked || undefined })}
+          >
+            <span>No credit required</span>
+          </FilterChip>
+        </Group>
+      </Stack>
       <Stack gap={0}>
         <Divider label="Base model" className="text-sm font-bold" mb={4} />
         <BaseModelFilterSelect
