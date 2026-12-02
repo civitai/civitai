@@ -554,7 +554,10 @@ type UpdateDecision =
    * the column, so the input cannot write it and keys saved meanwhile are not overwritten.
    */
   | 'spread-metadata-omitted'
-  /** `metadata: { ...<stored row metadata>, <server keys> }`, directly or via a local const. */
+  /**
+   * `metadata: { ...<stored row metadata>, <server keys> }`, directly or via a local const, or a raw
+   * SET of `${JSON.stringify(<that const>)}::jsonb`.
+   */
   | 'stored-merge-server-keys'
   /** Raw SET building `metadata` from SQL literals, fixed keys and scalar-cast parameters. */
   | 'raw-server-keys'
@@ -632,9 +635,10 @@ const UPDATE_SITE_LEDGER: Record<string, { decision: UpdateDecision; sites: numb
     decision: 'stored-merge-server-keys',
     sites: 1,
   },
+  // The Prisma write, and the raw one a lower rating takes so the write re-checks withheld.
   'src/server/services/image.service.ts#updateImageNsfwLevel': {
     decision: 'stored-merge-server-keys',
-    sites: 1,
+    sites: 2,
   },
   'src/server/api-routes/admin/temp/backfill-announcement-cover-blurhash.ts#backfillOne': {
     decision: 'stored-merge-server-keys',
@@ -710,10 +714,6 @@ const UPDATE_SITE_LEDGER: Record<string, { decision: UpdateDecision; sites: numb
     sites: 1,
   },
   'src/server/services/csam.service.ts#blockListed': { decision: 'csam-image-block', sites: 1 },
-  'src/server/services/image.service.ts#toggleImageFlag': {
-    decision: 'boolean-flag-key',
-    sites: 1,
-  },
   'src/server/services/image.service.ts#updateImagesFlag': {
     decision: 'boolean-flag-key',
     sites: 1,
@@ -748,7 +748,11 @@ function checkUpdateDecision(decision: UpdateDecision, site: Site): string | nul
       return null;
     }
     case 'stored-merge-server-keys': {
-      const value = propertyValue(propertyValue(region, 'data') ?? '', 'metadata');
+      // A raw SET may write the same merged object, serialized whole.
+      const rawObject = /^\$\{JSON\.stringify\(([\w$]+)\)\}::jsonb$/.exec(
+        rawMetadataAssignment(region) ?? ''
+      )?.[1];
+      const value = propertyValue(propertyValue(region, 'data') ?? '', 'metadata') ?? rawObject;
       if (!value) return 'no longer writes metadata as a property';
       const literal = resolveLiteral(value, body);
       // The grace-block rating record (account-deletion-grace.ts) is server keys too.

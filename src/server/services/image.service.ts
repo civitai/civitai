@@ -7127,6 +7127,10 @@ function writeKnightsConsensusLevel({
 
 const BLOCKED_RATING_REFUSED = 'This image is blocked: lift the block before rating it.';
 
+/** For a write to `"Image" i`: the row is not withheld from the caller, read in the write itself. */
+const notWithheldRowSql = (withheldFor: { csamReview: boolean }) =>
+  sql<boolean>`NOT ${sql.raw(moderatorWithheldSql('i', withheldFor))}`;
+
 export async function updateImageNsfwLevel({
   id,
   nsfwLevel,
@@ -7168,8 +7172,9 @@ export async function updateImageNsfwLevel({
         'A song is published only by its own scan, which is retried automatically; it cannot be rated here.'
       );
     // A Knights consensus is a vote, not a moderator's decision, and has no grant to check.
-    if (activity !== 'setNsfwLevelKono' && loosensImageLevel(image.nsfwLevel, nsfwLevel))
-      await assertMayLoosenImages([id], { csamReview });
+    const loosens =
+      activity !== 'setNsfwLevelKono' && loosensImageLevel(image.nsfwLevel, nsfwLevel);
+    if (loosens) await assertMayLoosenImages([id], { csamReview });
 
     const metadata = (image.metadata as ImageMetadata) ?? undefined;
 
@@ -7194,21 +7199,42 @@ export async function updateImageNsfwLevel({
         return undefined;
       }
     } else {
-      try {
-        await dbWrite.image.update({
-          where: { ...(reblock ? {} : noBlockMarkerWhere()), id },
-          data: {
-            nsfwLevel,
-            nsfwLevelLocked: true,
-            metadata: {
-              ...metadata,
-              nsfwLevelReason: reason ?? null,
-              ...ratingRecordedUnderGrace(metadata, nsfwLevel),
-            },
-          },
-        });
-      } catch (error) {
-        if (!isPrismaRecordNotFound(error)) throw error;
+      const nextMetadata = {
+        ...metadata,
+        nsfwLevelReason: reason ?? null,
+        ...ratingRecordedUnderGrace(metadata, nsfwLevel),
+      };
+      let written = true;
+      if (loosens) {
+        // A lower level is never Blocked, so the block-marker match always applies here.
+        const {
+          rows: [row],
+        } = await sql<{ id: number }>`
+          UPDATE "Image" i
+          SET "nsfwLevel" = ${nsfwLevel}, "nsfwLevelLocked" = true,
+            "metadata" = ${JSON.stringify(nextMetadata)}::jsonb, "updatedAt" = ${new Date()}
+          WHERE i.id = ${id}
+            AND i.ingestion <> ${ImageIngestionStatus.Blocked}
+            AND i."nsfwLevel" <> ${NsfwLevel.Blocked}
+            AND i."blockedFor" IS NULL
+            AND ${notWithheldRowSql({ csamReview })}
+          RETURNING i.id
+        `.execute(kyselyWrite);
+        // Withheld after the check above refuses; otherwise a block landed, as below.
+        if (!row) await assertMayLoosenImages([id], { csamReview });
+        written = !!row;
+      } else {
+        try {
+          await dbWrite.image.update({
+            where: { ...(reblock ? {} : noBlockMarkerWhere()), id },
+            data: { nsfwLevel, nsfwLevelLocked: true, metadata: nextMetadata },
+          });
+        } catch (error) {
+          if (!isPrismaRecordNotFound(error)) throw error;
+          written = false;
+        }
+      }
+      if (!written) {
         if (skipBlocked) return skippedBlocked();
         throw throwBadRequestError(BLOCKED_RATING_REFUSED);
       }
@@ -7617,24 +7643,38 @@ export async function resolveIngestionError({
       }),
   });
 
-  // Matched on what was read, so a block or ban landing after the replica read is not lifted.
-  const { count } = await dbWrite.image.updateMany({
-    where: {
-      id,
-      blockedFor: image.blockedFor,
-      needsReview: image.needsReview,
-      user: { bannedAt: null, deletedAt: null },
-    },
-    data: {
+  // Matched on what was read, so a block or ban landing after the replica read is not lifted, nor
+  // an image withheld after the check above.
+  const resolved = await kyselyWrite
+    .updateTable('Image as i')
+    .set({
       nsfwLevel,
       nsfwLevelLocked: true,
       ingestion: ImageIngestionStatus.Scanned,
       blockedFor: null,
       // Not now(): resolving must not move the image in feeds. firstVisibleAt does that, once.
       scannedAt: image.scannedAt ?? image.createdAt,
-    },
-  });
-  if (count === 0) throw throwBadRequestError('This image changed; reload and try again.');
+      updatedAt: new Date(),
+    })
+    .where('i.id', '=', id)
+    .where(sql<boolean>`i."blockedFor" IS NOT DISTINCT FROM ${image.blockedFor}`)
+    .where(sql<boolean>`i."needsReview" IS NOT DISTINCT FROM ${image.needsReview}`)
+    .where(({ exists, selectFrom }) =>
+      exists(
+        selectFrom('User as u')
+          .select('u.id')
+          .whereRef('u.id', '=', 'i.userId')
+          .where('u.bannedAt', 'is', null)
+          .where('u.deletedAt', 'is', null)
+      )
+    )
+    .where(notWithheldRowSql({ csamReview }))
+    .returning('i.id')
+    .executeTakeFirst();
+  if (!resolved) {
+    await assertMayLoosenImages([id], { csamReview });
+    throw throwBadRequestError('This image changed; reload and try again.');
+  }
   // Merged in place, not from the replica row: that copy may predate metadata written since.
   await dbWrite.$executeRaw`
     UPDATE "Image"
@@ -8512,11 +8552,24 @@ export async function updateImageAcceptableMinor({
     where: { id },
     select: { acceptableMinor: true },
   });
-  const image = await dbWrite.image.update({
-    where: { id },
-    data: { acceptableMinor },
-    select: { id: true, acceptableMinor: true },
-  });
+  const image = acceptableMinor
+    ? await kyselyWrite
+        .updateTable('Image as i')
+        .set({ acceptableMinor, updatedAt: new Date() })
+        .where('i.id', '=', id)
+        .where(notWithheldRowSql({ csamReview: isModerator && csamReview }))
+        .returning(['i.id', 'i.acceptableMinor'])
+        .executeTakeFirst()
+    : await dbWrite.image.update({
+        where: { id },
+        data: { acceptableMinor },
+        select: { id: true, acceptableMinor: true },
+      });
+  if (!image) {
+    // Withheld after the check above, so the write left it as it was; or the image is gone.
+    await assertMayLoosenImagesAs([id], { isModerator, csamReview });
+    throw throwNotFoundError();
+  }
 
   // Remove it from search index if minor is true
   await queueImageSearchIndexUpdate({
@@ -9005,17 +9058,17 @@ export const toggleImageFlag = async ({
   });
 
   if (!image) throw throwNotFoundError();
-  if (image[flag]) await assertMayLoosenImages([id], { csamReview });
+  const clearing = !!image[flag];
+  if (clearing) await assertMayLoosenImages([id], { csamReview });
 
-  await dbWrite.image.update({
-    where: { id },
-    data: { [flag]: !image[flag] },
+  const written = await updateImagesFlag({
+    ids: [id],
+    flag,
+    value: !clearing,
+    ...(clearing && { withheldFor: { csamReview } }),
   });
-  await imageMetadataCache.refresh(id);
-  if (flag === 'minor') await queueDocumentsForImageMinorChanges({ minorImageIds: [id] });
-
-  // Ensure we update the search index:
-  await imagesMetricsSearchIndex.queueUpdate([{ id, action: SearchIndexUpdateQueueAction.Update }]);
+  // Withheld after the check above: the write left the flag as it was.
+  if (!written.length) await assertMayLoosenImages([id], { csamReview });
 
   return true;
 };
@@ -9039,7 +9092,7 @@ export const updateImagesFlag = async ({
       .updateTable('Image as i')
       .set({ [flag]: value, updatedAt: new Date() })
       .where('i.id', 'in', ids)
-      .where(sql<boolean>`NOT ${sql.raw(moderatorWithheldSql('i', withheldFor))}`)
+      .where(notWithheldRowSql(withheldFor))
       .returning('i.id')
       .execute();
     written = rows.map((r) => r.id);
