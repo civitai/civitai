@@ -4,7 +4,7 @@ import type { DB } from '@civitai/db-schema/kysely';
 import { REDIS_KEYS } from '@civitai/redis';
 import type { TagSource } from '@civitai/db-schema/enums';
 import { NsfwLevel } from '@civitai/shared';
-import { moderatorWithheldSql } from '@civitai/shared/retracted-media-tier';
+import { notWithheldImage } from './withheld-write';
 import { dbRead, dbWrite } from './db';
 import { getRedis } from './redis';
 import { syncSearchIndexBulk } from './search-index';
@@ -117,14 +117,7 @@ export async function writeTagRows(
       t."imageId", t."tagId", t."source", t."confidence", t."automated", t."disabled", t."needsReview"
     )
     FROM (VALUES ${values}) AS t("imageId", "tagId", "source", "confidence", "automated", "disabled", "needsReview")
-    ${
-      withheldFor
-        ? sql`WHERE NOT EXISTS (
-            SELECT 1 FROM "Image" wi
-            WHERE wi.id = t."imageId" AND ${sql.raw(moderatorWithheldSql('wi', withheldFor))}
-          )`
-        : sql``
-    }
+    ${withheldFor ? sql`WHERE ${notWithheldImage('t."imageId"', withheldFor.csamReview)}` : sql``}
   `.execute(db);
 }
 
