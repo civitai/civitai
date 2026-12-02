@@ -138,46 +138,48 @@ function CompactBar({ track }: { track: MusicTrack }) {
             </span>
           </span>
         </button>
-        <RoutedDialogLink
-          name="imageDetail"
-          state={{ imageId: track.id }}
-          aria-label="Comments"
-          className={clsx(
-            'flex size-9 shrink-0 items-center justify-center rounded-lg',
-            onColour ? 'text-white' : 'text-gray-9 dark:text-dark-0'
-          )}
-        >
-          <IconMessage size={20} />
-        </RoutedDialogLink>
-        <SaveSongToggle songId={track.id}>
-          {({ saved, toggle }) => (
-            <button
-              type="button"
-              aria-label={saveSongLabel(saved)}
-              aria-pressed={saved}
-              onClick={toggle}
-              className={clsx(
-                'flex size-9 shrink-0 items-center justify-center rounded-lg',
-                onColour ? 'text-white' : 'text-gray-9 dark:text-dark-0'
-              )}
-              style={saved && !onColour ? { color: ACCENT_TEXT } : undefined}
-            >
-              <SongHeartIcon saved={saved} size={20} />
-            </button>
-          )}
-        </SaveSongToggle>
-        <button
-          type="button"
-          aria-label={playing ? 'Pause' : 'Play'}
-          onClick={() => store().togglePlay()}
-          className={clsx(
-            'flex size-[38px] shrink-0 items-center justify-center rounded-full',
-            onColour ? 'bg-white text-[#1A1B1E]' : 'text-white'
-          )}
-          style={onColour ? undefined : { backgroundColor: ACCENT_FILL }}
-        >
-          {playing ? <IconPlayerPauseFilled size={18} /> : <IconPlayerPlayFilled size={18} />}
-        </button>
+        <div className="flex shrink-0 items-center gap-1">
+          <RoutedDialogLink
+            name="imageDetail"
+            state={{ imageId: track.id }}
+            aria-label="Comments"
+            className={clsx(
+              'flex size-9 shrink-0 items-center justify-center rounded-lg',
+              onColour ? 'text-white' : 'text-gray-9 dark:text-dark-0'
+            )}
+          >
+            <IconMessage size={20} />
+          </RoutedDialogLink>
+          <SaveSongToggle songId={track.id}>
+            {({ saved, toggle }) => (
+              <button
+                type="button"
+                aria-label={saveSongLabel(saved)}
+                aria-pressed={saved}
+                onClick={toggle}
+                className={clsx(
+                  'flex size-9 shrink-0 items-center justify-center rounded-lg',
+                  onColour ? 'text-white' : 'text-gray-9 dark:text-dark-0'
+                )}
+                style={saved && !onColour ? { color: ACCENT_TEXT } : undefined}
+              >
+                <SongHeartIcon saved={saved} size={20} />
+              </button>
+            )}
+          </SaveSongToggle>
+          <button
+            type="button"
+            aria-label={playing ? 'Pause' : 'Play'}
+            onClick={() => store().togglePlay()}
+            className={clsx(
+              'flex size-[38px] shrink-0 items-center justify-center rounded-full',
+              onColour ? 'bg-white text-[#1A1B1E]' : 'text-white'
+            )}
+            style={onColour ? undefined : { backgroundColor: ACCENT_FILL }}
+          >
+            {playing ? <IconPlayerPauseFilled size={18} /> : <IconPlayerPlayFilled size={18} />}
+          </button>
+        </div>
       </div>
       <MusicNowPlayingSheet
         track={track}
