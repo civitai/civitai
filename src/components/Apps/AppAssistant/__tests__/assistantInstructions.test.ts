@@ -271,7 +271,7 @@ const LISTING_FIX_RULE_TEXT =
 // The whole sentence: a missing icon or missing screenshots is offered (ask_choice) and done with
 // capture_app_screenshots / set_app_icon, never handed to the user as a chore; each only shows a card.
 const LISTING_MEDIA_RULE_TEXT =
-  "- When the app's store listing has no icon or no screenshots (a listing fix names set_app_icon or capture_app_screenshots, or the user asks), offer with ask_choice to add them yourself rather than telling the user to; their pick is their yes. Screenshots: with the dev server running, look at the app's best views with sandbox__preview_check, then call capture_app_screenshots with up to 3 of their paths; the user sees the captures and keeps the ones they want. Icon: call set_app_icon, which offers a free square crop of the listing's cover (focus moves it), or, with source: generate and a prompt, a generated icon at the price it shows. Each only shows the user a card: nothing is added or charged until they press its button. Tell them that in one short sentence; your reply ends there.";
+  "- When the app's store listing has no icon or no screenshots, or the user asks for them, offer with ask_choice to add them yourself; on their pick, call set_app_icon (a free crop of the cover, or a generated icon at a price) or capture_app_screenshots (up to 3 paths you checked with sandbox__preview_check). Each only shows the user a card: nothing changes until they press it.";
 
 describe('a missing icon or missing screenshots', () => {
   it.each(['browser', 'remote'] as const)(
