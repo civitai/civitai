@@ -1,7 +1,6 @@
-import { afterAll, beforeAll, describe, expect, test } from 'vitest';
-import { page } from 'vitest/browser';
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'vitest';
 import { CustomNumberFlow } from '~/components/Metrics/CustomNumberFlow';
-import { nextLayout, renderWithProviders } from '../../../test/geometry-setup';
+import { nextLayout, pixelRows, renderWithProviders } from '../../../test/geometry-setup';
 
 /**
  * A digit's window shows the whole of its own glyph. Some fonts paint a digit a pixel or two above
@@ -30,44 +29,18 @@ beforeAll(() => {
 afterAll(() => {
   style.remove();
 });
+afterEach(() => {
+  document.documentElement.style.fontSize = '';
+});
 
-async function screenshotPixels(host: Element) {
-  const base64 = await page.elementLocator(host).screenshot({ save: false });
-  const img = new Image();
-  img.src = `data:image/png;base64,${base64}`;
-  await img.decode();
-  const canvas = document.createElement('canvas');
-  canvas.width = img.width;
-  canvas.height = img.height;
-  const ctx = canvas.getContext('2d')!;
-  ctx.drawImage(img, 0, 0);
-  const { data } = ctx.getImageData(0, 0, img.width, img.height);
-  return {
-    data,
-    width: img.width,
-    height: img.height,
-    scale: img.width / host.getBoundingClientRect().width,
-  };
-}
-
-/** First and last device-pixel row with ink in the columns under `box`, across the whole of `host`. */
+/** First and last device-pixel row with ink in the columns under `box`, down the whole of `host`. */
 async function inkRows(host: Element, box: DOMRect) {
-  const { data, width, height, scale } = await screenshotPixels(host);
   const hostBox = host.getBoundingClientRect();
-  const x0 = Math.floor((box.left - hostBox.left) * scale);
-  const x1 = Math.ceil((box.right - hostBox.left) * scale);
-  let first = -1;
-  let last = -1;
-  for (let y = 0; y < height; y++) {
-    for (let x = x0; x < x1; x++) {
-      const i = (y * width + x) * 4;
-      if (Math.min(data[i], data[i + 1], data[i + 2]) < 200) {
-        if (first < 0) first = y;
-        last = y;
-        break;
-      }
-    }
-  }
+  const column = new DOMRect(box.left, hostBox.top, box.width, hostBox.height);
+  // Any non-white pixel, so the gradient's red counts as ink too.
+  const rows = await pixelRows(host, column, (r, g, b) => Math.min(r, g, b) < 200);
+  const first = rows.findIndex((n) => n > 0);
+  const last = rows.findLastIndex((n) => n > 0);
   return { first, last };
 }
 
