@@ -241,8 +241,14 @@ export type ListingCard = {
   category: string | null;
   contentRating: string | null;
   iconUrl: string | null;
-  /** Cover image, or the first screenshot as a fallback, or null. */
+  /** Cover image, or the first screenshot as a fallback, or null. A STILL for a video cover. */
   coverUrl: string | null;
+  /**
+   * The cover's playable MP4 rendition when the cover is a short video, else absent/null.
+   * `coverUrl` is then its poster. Optional: a producer that cannot see the media type (the read
+   * model) leaves it out, and the card shows the still.
+   */
+  coverVideoUrl?: string | null;
   creator: ListingCreatorChip | null;
   recommend: ListingRecommendRollup;
   /** Total reviews reflected in the recommend rollup (recommended + not). */
@@ -482,6 +488,8 @@ export type ListingDetail = {
   contentRating: string | null;
   iconUrl: string | null;
   coverUrl: string | null;
+  /** See {@link ListingCard.coverVideoUrl}. */
+  coverVideoUrl?: string | null;
   creator: ListingCreatorChip | null;
   /**
    * PUBLIC BYLINE — the app's ACCEPTED collaborators who have opted IN to display

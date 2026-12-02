@@ -87,6 +87,7 @@ const FIXTURE: Fixture = JSON.parse(
 /** A scanned, unflagged, unrestricted image stored at `url`: one the adapter publishes. */
 const image = (url: string, nsfwLevel: number): ListingMediaImage => ({
   url,
+  type: 'image',
   nsfwLevel,
   ingestion: 'Scanned',
   needsReview: null,
@@ -151,7 +152,7 @@ describe('listing media parity (media-parity.json): the site side', () => {
           m.slot === 'icon'
             ? listingIconUrl({ url: m.key })
             : m.slot === 'cover'
-            ? listingCoverUrl({ url: m.key }, null)
+            ? listingCoverUrl({ url: m.key, type: 'image' }, null)
             : listingMediaEdgeUrl(m.key, LISTING_SCREENSHOT_WIDTH),
         nsfwLevel: m.nsfwLevel,
         rating: m.rating,
@@ -258,10 +259,12 @@ describe('listing media parity (media-parity.json): the site side', () => {
           ? null
           : item(want.cover).slot === 'screenshot'
           ? listingMediaEdgeUrl(want.cover, LISTING_COVER_WIDTH)
-          : listingCoverUrl({ url: want.cover }, null);
+          : listingCoverUrl({ url: want.cover, type: 'image' }, null);
       expect(got).toEqual({
         iconUrl: want.icon === null ? null : listingIconUrl({ url: want.icon }),
         coverUrl: coverWant,
+        // The shared fixture carries only images: nothing plays.
+        coverVideoUrl: null,
         screenshots: want.screenshots.map((key) => ({
           url: listingMediaEdgeUrl(key, LISTING_SCREENSHOT_WIDTH),
           caption: item(key).caption ?? null,
@@ -422,7 +425,7 @@ describe('sub-listing card parity (media-parity.json subListings): the site side
           ? null
           : want.cover === it.image?.key
           ? listingMediaEdgeUrl(want.cover, LISTING_COVER_WIDTH)
-          : listingCoverUrl({ url: want.cover }, null);
+          : listingCoverUrl({ url: want.cover, type: 'image' }, null);
       expect({
         contentRating: card?.contentRating,
         coverUrl: card?.coverUrl,

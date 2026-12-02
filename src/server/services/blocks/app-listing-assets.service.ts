@@ -853,7 +853,7 @@ async function loadValidatedImage(
   }
   await assertNotDealFileImages([image.id], 'used here');
   await assertStoredObjectUnchanged(image, kind);
-  const size = (image.metadata as { size?: unknown } | null)?.size;
+  const { size, duration } = (image.metadata ?? {}) as { size?: unknown; duration?: unknown };
   const recordedAnimated = readRecordedAnimated(image.metadata);
   const result = validateListingImage(
     {
@@ -862,10 +862,12 @@ async function loadValidatedImage(
       height: image.height,
       mimeType: image.mimeType,
       sizeBytes: typeof size === 'number' ? size : null,
-      // A recorded `true` refuses here. The tag re-check above refuses a row only on a
-      // tag MISMATCH; it lets through rows with no recorded tag and every
-      // `unverifiable` result, so a recorded reading is trusted as far as that goes.
-      // A row with no reading at all is measured below, after the cheap rules pass.
+      // A video cover's running time, as the cover-video persist (or the site's video probe) wrote it.
+      durationSeconds: typeof duration === 'number' ? duration : null,
+      // A recorded `true` refuses here (a video cover's is ignored: the video branch decides it).
+      // The tag re-check above refuses a row only on a tag MISMATCH; it lets through rows with no
+      // recorded tag and every `unverifiable` result, so a recorded reading is trusted as far as
+      // that goes. A row with no reading at all is measured below, after the cheap rules pass.
       animated: recordedAnimated === true,
     },
     kind
