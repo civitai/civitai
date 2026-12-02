@@ -40,6 +40,14 @@ import {
  * stop approved apps running whenever their listing sits in some other state, which is a
  * different change from restricting by level.
  *
+ * ⚠️ WHY THIS IS NOT `appBlockDetailVisibleTo` (`blocks.router.ts`), which admits the same
+ * three audiences for `blocks.getAppDetail`. That gate guards the app's DETAILS, so it follows
+ * the store detail exactly: no listing ⇒ refused, and the listing's own status applies through
+ * `listingVisibleInStore`. This one guards RUNNING an already-approved block, where both of
+ * those would refuse apps that run today (an app with no listing row; an approved block whose
+ * listing sits in re-review). So the two differ on exactly those two inputs, on purpose; the
+ * cohort rule underneath both is the same function, `viewerSeesListingVisibility`.
+ *
  * Steps 3–4 come after the floor check so the common case (an unset or `public` level) never
  * pays the role lookup's database read.
  */
