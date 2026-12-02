@@ -72,9 +72,9 @@ export function MusicPlayerBar() {
 }
 
 /**
- * The mini bar on a phone (Pencil `b7MfU`): cover, song, comments, the Liked Songs heart and play/pause over the cover's
- * colours. Tapping the song opens the now-playing sheet, where shuffle, repeat, Up next, the timed
- * comments and closing the player are; the bar shows no timed comments of its own.
+ * The mini bar on a phone (Pencil `b7MfU`), drawn over the cover's colours. Tapping the song opens
+ * the now-playing sheet, which holds shuffle, repeat, Up next, the timed comments and closing the
+ * player; the bar shows no timed comments of its own.
  */
 function CompactBar({ track }: { track: MusicTrack }) {
   const playing = useMusicPlayerStore((s) => s.playing);

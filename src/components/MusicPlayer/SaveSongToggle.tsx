@@ -7,7 +7,7 @@ import { trpc } from '~/utils/trpc';
 export const saveSongLabel = (saved: boolean) =>
   saved ? 'Remove from Liked Songs' : 'Add to Liked Songs';
 
-/** Liked Songs' heart: outline, or filled once saved. Not a reaction. */
+/** Liked Songs' heart. A save toggle, not a reaction. */
 export function SongHeartIcon({
   saved,
   size,
@@ -20,17 +20,14 @@ export function SongHeartIcon({
   return saved ? <IconHeartFilled size={size} /> : <IconHeart size={size} stroke={stroke} />;
 }
 
-/**
- * Adds a song to the viewer's Liked Songs or takes it out. Renders nothing for a viewer who may not
- * save songs: signed out, or without the `music` flag and not a moderator.
- */
+/** Renders nothing unless the viewer may save songs: signed in, with the `music` flag or a moderator. */
 export function SaveSongToggle({
   songId,
   notify = false,
   children,
 }: {
   songId: number;
-  /** Confirm with a toast, for a surface that shows no saved state once the action is done (a menu). */
+  /** Toast on success, for a surface that closes after the click and shows no saved state. */
   notify?: boolean;
   children: (args: { saved: boolean; toggle: () => void; isLoading: boolean }) => React.ReactNode;
 }) {

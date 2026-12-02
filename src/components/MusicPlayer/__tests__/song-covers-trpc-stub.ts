@@ -111,8 +111,8 @@ function useSongLyricsQuery(input: { id: number }, options?: { enabled?: boolean
 }
 
 /**
- * The viewer's Liked Songs: `ids` is the cached `user.getBookmarkedSongs` list (undefined until
- * served), `toggles` the song id of every `user.toggleBookmarkedSong` call.
+ * The viewer's Liked Songs. `ids` stays undefined until served, which the toggle treats as
+ * loading; `toggles` records every `toggleBookmarkedSong` call.
  */
 export const savedSongs = {
   ids: undefined as number[] | undefined,

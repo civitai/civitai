@@ -30,7 +30,7 @@ export function imageStatsToReactionMetrics(
   };
 }
 
-/** Every reaction an image has received: the total a song card shows, as post cards do. */
+/** Likes, hearts, laughs and cries; excludes dislikes and tips. */
 export function totalReactionCount(stats: ImageReactionStats | null | undefined) {
   return (
     (stats?.likeCountAllTime ?? 0) +

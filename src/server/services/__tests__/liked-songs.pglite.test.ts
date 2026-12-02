@@ -6,9 +6,6 @@ import { startPglitePrisma } from '~/__tests__/pglite-prisma';
 import { TokenScope } from '~/shared/constants/token-scope.constants';
 import { SONGS_UNAVAILABLE_MESSAGE } from '~/shared/form-graph/generation/audio/song-metadata';
 
-// Liked Songs through the user router against real Postgres (PGlite): the save toggle, the saved
-// list behind it, and the menu's up-front creation.
-
 vi.setConfig({ hookTimeout: 60_000, testTimeout: 60_000 });
 
 const { userRouter } = await import('~/server/routers/user.router');
