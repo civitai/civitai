@@ -204,8 +204,7 @@ describe('signalsAt', () => {
   });
 });
 
-// The hub stops delivering a topic to a connection that has not subscribed to it within its expiry interval
-// (90 s), so a subscription is only good while it is renewed.
+// Rule and interval: TOPIC_EXPIRY_MS in signals.ts.
 describe('topic keep-alive', () => {
   const subscribes = (topic: string) =>
     hub.state.invokes.filter((c) => c.method === 'subscribe' && c.topic === topic).length;
@@ -233,6 +232,26 @@ describe('topic keep-alive', () => {
 
     vi.advanceTimersByTime(50_000);
     expect(subscribes('knights-queue:Knight')).toBe(1);
+  });
+
+  it('gives up on a subscribe the hub never answers once it is older than the expiry', async () => {
+    signals.joinTopic('knights-queue:Knight');
+    await open();
+
+    vi.advanceTimersByTime(50_000);
+    expect(subscribes('knights-queue:Knight')).toBe(1);
+    vi.advanceTimersByTime(50_000);
+    expect(subscribes('knights-queue:Knight')).toBe(2);
+  });
+
+  it('renews on the next tick after the hub refuses a subscribe', async () => {
+    signals.joinTopic('knights-queue:Knight');
+    await open();
+    hub.state.invokes[0].call.reject(new Error('no'));
+    await flush();
+
+    vi.advanceTimersByTime(50_000);
+    expect(subscribes('knights-queue:Knight')).toBe(2);
   });
 
   it('stops counting a topic as subscribed once its last confirmation is older than the expiry', async () => {
