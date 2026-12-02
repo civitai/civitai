@@ -796,17 +796,31 @@ describe('bankableMarkConditions', () => {
   const marks = bankableMarkConditions(userId);
   const cutoverLiteral = clickhouseDateTime(BANKABLE_CUTOVER);
 
-  it('marks as bankable exactly the rows the ledger sums as earned', async () => {
+  /** The rows the ledger's `received` subquery reads, and the two predicates it sums over them. */
+  async function ledgerReceived() {
     mockLedger({ snapshot: 0, earned: 0, consumed: 0 });
     await getBankableAmount(userId, 0, afterSettle);
-
-    const earnedWhere = issuedSql('AS consumed').match(
-      /\( SELECT sum\(amount\) FROM buzzTransactions WHERE (.*?) \) AS earned/
-    )?.[1];
-    // The ledger passes the cutover as a query parameter; the list inlines it.
-    expect(squash(marks.bankable.replace(cutoverLiteral, String(BANKABLE_CUTOVER)))).toBe(
-      earnedWhere
+    const match = issuedSql('AS consumed').match(
+      /\( SELECT tuple\( sumIf\(amount, (.*?)\), sumIf\(amount, (.*?)\) \) FROM buzzTransactions WHERE (.*?) \) AS received/
     );
+    expect(match).not.toBeNull();
+    const [, earned, bought, rows] = match as RegExpMatchArray;
+    return { earned, bought, rows };
+  }
+  const inlined = (condition: string) =>
+    squash(condition.replace(cutoverLiteral, String(BANKABLE_CUTOVER)));
+
+  it('marks as bankable exactly the rows the ledger sums as earned', async () => {
+    const { earned, rows } = await ledgerReceived();
+    // The ledger passes the cutover as a query parameter; the list inlines it.
+    expect(inlined(marks.bankable)).toBe(`${rows} AND ${earned}`);
+  });
+
+  // The ledger also sums bought Buzz, but counts it only behind a flag the history does not read yet.
+  it('does not mark bought Buzz as bankable', async () => {
+    const { bought } = await ledgerReceived();
+    expect(bought).toBe(squash(PLATFORM_PURCHASE_SQL));
+    expect(inlined(marks.bankable)).not.toContain(bought);
   });
 
   it('marks as banked the bank rows from the accounts the ledger counts as consumed', async () => {
@@ -825,16 +839,9 @@ describe('bankableMarkConditions', () => {
   });
 
   it("marks as not bankable the other users' credits the earned query reads, but no extractions", async () => {
-    mockLedger({ snapshot: 0, earned: 0, consumed: 0 });
-    await getBankableAmount(userId, 0, afterSettle);
-
-    const earnedWhere = issuedSql('AS consumed').match(
-      /\( SELECT sum\(amount\) FROM buzzTransactions WHERE (.*?) \) AS earned/
-    )?.[1];
-    const earnedRows = earnedWhere?.replace(` AND ${squash(BANKABLE_EARNING_PREDICATE_SQL)}`, '');
-    expect(earnedRows).not.toBe(earnedWhere);
-    expect(squash(marks.notBankable.replace(cutoverLiteral, String(BANKABLE_CUTOVER)))).toBe(
-      `${earnedRows} AND fromAccountId != ${userId} AND type != 'extract'`
+    const { rows } = await ledgerReceived();
+    expect(inlined(marks.notBankable)).toBe(
+      `${rows} AND fromAccountId != ${userId} AND type != 'extract'`
     );
   });
 
