@@ -278,7 +278,7 @@ describe('restrictedReviewCandidates over the whole backlog', () => {
     expect([ids[0], ids.at(-1)]).toEqual([1200, 1]);
   });
 
-  // Production's planner reads the whole table for the selector unscoped (it times out there); scoped by ids it is fast.
+  // Unscoped, the selector's filters let the planner scan whole-table indexes; scoped by ids it reads rows by key.
   it('runs the selector only over a list of ids, never over the whole Image table', async () => {
     await post(1);
     await bulk(1, 1500);
