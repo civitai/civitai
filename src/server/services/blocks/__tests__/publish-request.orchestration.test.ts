@@ -953,7 +953,7 @@ describe('submitVersion', () => {
             'pubreq_failed' && (c[0] as { data?: { status?: string } }).data?.status === 'withdrawn'
       );
 
-    it('replaces it, just before the new request is created', async () => {
+    it('replaces it after the checks, before the review repo moves and the request is created', async () => {
       const { submitVersion } = await import('../publish-request.service');
       mockDbRead.appBlockPublishRequest.findFirst.mockResolvedValue(failedOwn);
       mockDbWrite.appBlockPublishRequest.updateMany.mockResolvedValue({ count: 1 });
@@ -970,6 +970,8 @@ describe('submitVersion', () => {
         mockDbWrite.appBlockPublishRequest.updateMany.mock.invocationCallOrder[
           mockDbWrite.appBlockPublishRequest.updateMany.mock.calls.indexOf(retired()[0])
         ];
+      // After the checks, before the review repo is overwritten (and so before the create).
+      expect(retiredAt).toBeLessThan(mockForgejo.commitFiles.mock.invocationCallOrder[0]);
       expect(retiredAt).toBeLessThan(
         mockDbWrite.appBlockPublishRequest.create.mock.invocationCallOrder[0]
       );
@@ -987,14 +989,30 @@ describe('submitVersion', () => {
       expect(mockDbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
     });
 
-    it('if it changed meanwhile (the guarded retire matches nothing), the submit is a conflict', async () => {
+    it('still pending but no longer build-failed (a rebuild passed): a conflict, before the review repo moves', async () => {
       const { submitVersion } = await import('../publish-request.service');
       mockDbRead.appBlockPublishRequest.findFirst.mockResolvedValue(failedOwn);
       mockDbWrite.appBlockPublishRequest.updateMany.mockResolvedValue({ count: 0 });
+      mockDbWrite.appBlockPublishRequest.findUnique.mockResolvedValue({ status: 'pending' });
       await expect(
         submitVersion({ bundleBuffer: await makeValidBundle(), submittedByUserId: 42 })
       ).rejects.toThrow(/you already have a pending submission for slug .* \(pubreq_failed\)/);
       expect(mockDbWrite.appBlockPublishRequest.create).not.toHaveBeenCalled();
+      // The slug's review source still holds the pending version's code.
+      expect(mockForgejo.commitFiles).not.toHaveBeenCalled();
+    });
+
+    it('withdrawn or decided meanwhile: nothing to replace, and the submit goes in', async () => {
+      const { submitVersion } = await import('../publish-request.service');
+      mockDbRead.appBlockPublishRequest.findFirst.mockResolvedValue(failedOwn);
+      mockDbWrite.appBlockPublishRequest.updateMany.mockResolvedValue({ count: 0 });
+      mockDbWrite.appBlockPublishRequest.findUnique.mockResolvedValue({ status: 'withdrawn' });
+      const result = await submitVersion({
+        bundleBuffer: await makeValidBundle(),
+        submittedByUserId: 42,
+      });
+      expect(result.publishRequestId).toBeDefined();
+      expect(mockDbWrite.appBlockPublishRequest.create).toHaveBeenCalledTimes(1);
     });
 
     it("CONTROL: another author's build-failed version is not replaced", async () => {

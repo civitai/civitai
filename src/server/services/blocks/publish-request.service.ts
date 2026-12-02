@@ -1400,7 +1400,7 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
   // THE BUILD GATE: the submitter's own pending version whose APP build failed is never reviewed,
   // so a new version REPLACES it rather than asking them to withdraw first (which would also
   // delete a first version's draft listing). Superseded the way a git push supersedes — but only
-  // just before the create, once every check below has passed: a refused resubmit leaves the
+  // once every check below has passed (see supersedeOrRefuse's call): a refused resubmit leaves the
   // failed version (and its draft listing) exactly as they were.
   const replacesBuildFailedId =
     conflicting &&
@@ -1667,6 +1667,14 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
   // retry after an upstream error reuses the same key safely.
   const key = await storeBundle(bundleBuffer, bundleSha256);
 
+  // THE BUILD GATE: the replaced build-failed version goes now — after every refusal above, and
+  // before the review-repo push below, which overwrites the slug's review source (the old version's
+  // review builds read it, so it must not change under a version that stays pending). The bundle
+  // upload above is content-addressed and changes nothing. A failure from here on (the push, the
+  // create) leaves the author with no pending version; the failed one was not reviewable, its draft
+  // listing is kept, and a resubmit goes straight in.
+  if (replacesBuildFailedId) await supersedeOrRefuse(replacesBuildFailedId, slug);
+
   // Push the bundle's files into the per-slug review repo on Forgejo so
   // mods can see the actual code (not just the manifest diff) at
   // /apps/review. One repo per slug under civitai-apps-review/<slug>;
@@ -1716,14 +1724,6 @@ export async function submitVersion(params: SubmitVersionParams): Promise<Submit
   const { judgeBundleSdkFloor, sdkFloorRecord, sdkFloorAdvisories } = await import('./sdk-floor');
   const sdkFloor = await judgeBundleSdkFloor(bundleBuffer, manifest.buildCommand);
   const sdkFloorRecorded = sdkFloorRecord(sdkFloor, sdkFloorOverride);
-
-  // The replaced build-failed version goes now, after every refusal above. If it changed meanwhile
-  // (a moderator's rebuild passed, or it was decided), the submit is refused as a conflict.
-  if (replacesBuildFailedId && !(await supersedeBuildFailedRequest(replacesBuildFailedId))) {
-    throw new Error(
-      `you already have a pending submission for slug ${slug} (${replacesBuildFailedId}); withdraw it first with \`civitai app withdraw ${replacesBuildFailedId}\` before resubmitting`
-    );
-  }
 
   const publishRequestId = `pubreq_${newUlid()}`;
   try {
@@ -2186,6 +2186,28 @@ async function supersedeBuildFailedRequest(publishRequestId: string): Promise<bo
   void teardownReviewStorageForRequest(publishRequestId);
   closeStorageMigrationRunsOf(publishRequestId);
   return true;
+}
+
+/**
+ * Retire the submitter's build-failed version for a new submit, or refuse the submit when it is
+ * still pending and no longer build-failed (a moderator's rebuild passed meanwhile). A version that
+ * left `pending` meanwhile (withdrawn, decided) is no conflict: nothing is retired and the submit
+ * goes on. Read from the primary: the guarded write just missed, and a replica could still show the
+ * old state.
+ */
+async function supersedeOrRefuse(publishRequestId: string, slug: string): Promise<void> {
+  if (await supersedeBuildFailedRequest(publishRequestId)) return;
+  const { dbWrite } = await import('~/server/db/client');
+  // primary: decides whether the submit may create its row right after this read.
+  const now = await dbWrite.appBlockPublishRequest.findUnique({
+    where: { id: publishRequestId },
+    select: { status: true },
+  });
+  if (now?.status === 'pending') {
+    throw new Error(
+      `you already have a pending submission for slug ${slug} (${publishRequestId}); withdraw it first with \`civitai app withdraw ${publishRequestId}\` before resubmitting`
+    );
+  }
 }
 
 export type WithdrawRequestErrorCode = 'NOT_FOUND' | 'NOT_OWNED' | 'NOT_PENDING';
