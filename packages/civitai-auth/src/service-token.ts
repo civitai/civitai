@@ -194,7 +194,8 @@ const reportedMisconfigurations = new Set<string>();
  * `ORCHESTRATOR_CLIENT_SECRET` are set, and only that; else the classical `ORCHESTRATOR_ACCESS_TOKEN`;
  * else null. `ORCHESTRATOR_MODE=dev` stays classical, since the service resource is the prod
  * orchestrator. With the client set but `ORCHESTRATOR_ENDPOINT` on another origin than that resource, it is
- * null, and `onMisconfigured` hears of it once. The main app's equivalent is `getSystemOrchestratorToken`.
+ * null, and `onMisconfigured` hears of it once. The main app's counterpart, `getSystemOrchestratorToken`, has
+ * neither the dev nor the origin rule, deliberately.
  */
 export function systemOrchestratorCredential(
   env: SystemOrchestratorEnv,

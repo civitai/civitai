@@ -15,11 +15,19 @@ let credentialLogged = false;
 function credential() {
   const found = systemOrchestratorCredential(env, {
     onMisconfigured: (detail) =>
-      void logToAxiom({ type: 'error', name: 'orchestrator-credential-misconfigured', ...detail }),
+      void logToAxiom({
+        type: 'error',
+        name: 'orchestrator-credential-misconfigured',
+        payload: { endpointOrigin: detail.endpointOrigin, resourceOrigin: detail.resourceOrigin },
+      }),
   });
   if (found && !credentialLogged) {
     credentialLogged = true;
-    void logToAxiom({ type: 'info', name: 'orchestrator-credential', kind: found.kind });
+    void logToAxiom({
+      type: 'info',
+      name: 'orchestrator-credential',
+      payload: { kind: found.kind },
+    });
   }
   return found;
 }
@@ -43,7 +51,7 @@ async function orchestratorDelete(path: string, what: string): Promise<boolean> 
         type: 'info',
         name: 'orchestrator-cache-invalidated',
         message: what,
-        credentialKind: source.kind,
+        payload: { credentialKind: source.kind },
       });
       return true;
     }

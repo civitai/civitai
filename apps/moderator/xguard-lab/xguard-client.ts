@@ -54,9 +54,8 @@ type WorkflowResponse = {
 
 export type OrchestratorConfig = { endpoint: string; token: string | ServiceTokenSource };
 
-// SvelteKit reads env through `$env/dynamic/private`, not `process.env`, so a caller inside the app passes
-// its config in, and that config is final: a credential the app left out (say, its service client is set
-// for another endpoint) must not become the classical key. Only the CLIs, passing none, read the environment.
+// An override is final: a credential the app left out (e.g. its service client targets another endpoint)
+// must not fall back to the classical key. Only the CLIs, passing none, read process.env.
 export function orchestratorConfig(override?: Partial<OrchestratorConfig>): OrchestratorConfig {
   const endpoint = override ? override.endpoint : process.env.ORCHESTRATOR_ENDPOINT;
   const token = override

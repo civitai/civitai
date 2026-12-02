@@ -69,18 +69,18 @@ describe('orchestrator cache calls from the hub', () => {
     await fresh.expireOrchestratorUserTokens(7);
     await fresh.expireOrchestratorUserTokens(8);
     expect(h.logs).toEqual([
-      { type: 'info', name: 'orchestrator-credential', kind: 'service' },
+      { type: 'info', name: 'orchestrator-credential', payload: { kind: 'service' } },
       {
         type: 'info',
         name: 'orchestrator-cache-invalidated',
         message: 'user-tokens',
-        credentialKind: 'service',
+        payload: { credentialKind: 'service' },
       },
       {
         type: 'info',
         name: 'orchestrator-cache-invalidated',
         message: 'user-tokens',
-        credentialKind: 'service',
+        payload: { credentialKind: 'service' },
       },
     ]);
   });

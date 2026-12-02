@@ -171,7 +171,9 @@ describe('the credential log', () => {
     const fresh = await import('../orchestrator');
     await fresh.releaseModerationGate('wf-1', true);
     await fresh.getManagerWorkflow('wf-1');
-    expect(h.logs).toEqual([{ type: 'info', name: 'orchestrator-credential', kind: 'service' }]);
+    expect(h.logs).toEqual([
+      { type: 'info', name: 'orchestrator-credential', payload: { kind: 'service' } },
+    ]);
   });
 });
 
@@ -189,8 +191,10 @@ describe('an endpoint that is not the orchestration resource', () => {
       {
         type: 'error',
         name: 'orchestrator-credential-misconfigured',
-        endpointOrigin: 'https://orchestration-dev.civitai.com',
-        resourceOrigin: 'https://orchestration.civitai.com',
+        payload: {
+          endpointOrigin: 'https://orchestration-dev.civitai.com',
+          resourceOrigin: 'https://orchestration.civitai.com',
+        },
       },
     ]);
     expect(orchestratorCalls).toEqual([]);
