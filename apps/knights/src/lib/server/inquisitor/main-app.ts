@@ -66,7 +66,7 @@ export async function setImageLevelAsModerator({
   // A redirect is not followed: the next hop would not get the session.
   if (status >= 300 && status < 400) noAnswer(new Error('redirect'));
   if (status < 200 || status >= 300) {
-    throw new OverrideWriteError(`main app refused the rating (${status})`, status >= 500);
+    throw new OverrideWriteError(`main app refused the rating (${status})`, status >= 500, status);
   }
   return { ok: true };
 }
