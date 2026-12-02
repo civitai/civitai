@@ -65,8 +65,9 @@ The Knights rating games (New Order and Knights of New Order v2) apply no restri
 players rate these images too. Knights of New Order reviews them on purpose: restricted R images are queued
 for players ahead of other work ([Knights queue sources](features/knights-sources.md), restricted review), and
 a consensus below R re-rates the image, which makes it public with no moderator step. That write is refused
-(and the item goes to the Inquisitors) unless the restriction is the image's only reason to be hidden and the
-vote reached a real consensus; every unhide is logged and can be reverted. The research rater's image feed does exclude them; its sanity-set editor
+(and the item goes to the Inquisitors) when the image has a content hold (a review hold, a minor or real-person flag,
+a block marker or ToS flag, a CSAM listing), is not Scanned, or the vote was not a real consensus. Other reasons an
+image is hidden, such as a Private post or a muted owner, are not checked there, and they keep it hidden anyway; every unhide is logged and can be reverted. The research rater's image feed does exclude them; its sanity-set editor
 shows them, labelled.
 
 Moderators see one in these places:

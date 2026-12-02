@@ -191,8 +191,7 @@ export const STAGE_SCAN_PER_ROW_PROBE_MAX = STAGE_SCAN_FIRST_ROUND * 4;
 export const STAGE_SCAN_ROW_BUDGET = STAGE_SCAN_FIRST_ROUND * 31;
 
 /**
- * The most priorities one stage's scan reads (producers enqueue at 0 to 3), which bounds a pick at this many row budgets.
- * `PRIORITY_SERVED_FIRST` stops at its first full bucket, so in practice it reads one round, not a budget.
+ * The most priorities one stage's scan reads (producers enqueue at 0 to 3), so a pick reads at most this many row budgets.
  */
 export const STAGE_SCAN_MAX_PRIORITIES = 4;
 
@@ -307,8 +306,7 @@ async function stageWindow(
         kept.push(row.id);
       }
       if (rows.length < limit || filled === BUCKET_LEVELS.length) break;
-      // Every pick serves this priority while the window holds any of it (`orderFeed`), so one full bucket is all the pick
-      // needs; reading on would only skip rows of that bucket, up to the whole budget, on every pick.
+      // Priority 0 is served on every pick (`orderFeed`), so reading past its first full bucket only skips rows.
       if (priority === PRIORITY_SERVED_FIRST && filled > 0) break;
       // Annotated so the cursor's type does not depend on the rows its own round read.
       const last: { id: number; createdAtKey: string } = rows[rows.length - 1];

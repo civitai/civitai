@@ -154,8 +154,7 @@ export function orderFeed<T extends FeedCandidate>(
 
     let pick: T;
     if (input.random() < FEED.starvationShare) {
-      // The oldest of the bucket at any priority, so no item in the window waits forever behind the priority draw; while
-      // `PRIORITY_SERVED_FIRST` has candidates it is the oldest of the draw's pool, so nothing goes ahead of them.
+      // Oldest of the bucket at any priority, so nothing waits forever behind the draw; priority 0 is not bypassed.
       const from = priority === PRIORITY_SERVED_FIRST ? pool : left;
       pick = from.filter((c) => c.bucket === bucket).sort(byAge)[0];
     } else {

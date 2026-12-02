@@ -55,7 +55,8 @@ index `KnightsQueueItem_open_question_image_key` (migration `20261210120000_knig
 - Restricted review (`restricted-review`, priority 0; `src/server/services/knights/restricted-review.ts`): R-rated images hidden only by a
   base-model mature restriction (`Image.modelRestricted`, see [NSFW license restrictions](../nsfw-license-restrictions.md)). Its selector,
   `restrictedReviewCandidates`, takes restricted, unlocked, scanned images at one level that pass `servableImage`, so an image with any other
-  hold is never queued. New ones are queued when the post goes live (before the owner-rating half), when a scan lands on a live post, and when a
+  hold is never queued. New ones are queued when the post goes live or leaves Private, or images move to a live post
+  (before the owner-rating half), when a scan lands on a live post, and when a
   restriction is flagged on live images (the newest 100 per call, taken from the newest 1,000 a resource write flags, and per run of the hourly
   reconcile); all of these stop while the sources switch
   is off, and none waits on the rates or `maxOpen`. Knights serves priority 0 before every other priority, after escalated items

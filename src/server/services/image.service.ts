@@ -7099,12 +7099,13 @@ const KNIGHTS_LIFT_PAUSED = 'Knights lifts are paused: the Knights sources are o
  * lands with the lock, so no moderator rating can fall between them.
  *
  * A write that would unhide an image its base model's mature restriction hides (`isLift`) must also
- * come from `itemId`'s settled consensus on this image, on an image Knights may serve, with no
+ * come from `itemId`'s settled consensus on this image, on a Scanned image with no content hold (`servableImageContent`), with no
  * player blocking it for minors, while the Knights sources are on. The flag stays, so a later R+
  * rating hides the image again.
  *
  * The `setNsfwLevelKono` activity row, with what the write changed, is inserted by the same
- * statement, so every written level is logged and nothing else is.
+ * statement, so every written level is logged and nothing else is (where ModActivity is append-only, as in production;
+ * a database restored with the old unique index logs only an image's first).
  */
 async function writeKnightsLevel({
   id,
@@ -7256,7 +7257,6 @@ async function writeKnightsLevel({
   });
 }
 
-/** Lifts follow the Knights sources switch: off, or unreadable, throws so the write is retried. */
 async function knightsLiftsEnabled() {
   const config = await readKnightsSourcesConfig();
   if (config?.enabled !== true) throw new Error(KNIGHTS_LIFT_PAUSED);
@@ -7326,7 +7326,6 @@ export async function updateImageNsfwLevel({
     };
     let lifted = false;
     if (kono) {
-      // No item: this game's lifts of a restricted image are refused, and escalate.
       const written = await writeKnightsLevel({
         id,
         nsfwLevel,

@@ -177,7 +177,7 @@ export async function flagImagesOnRestrictedVersions({
     if (result.imageIds.length) {
       // Dynamic: the Knights sources load the Kysely clients, which post.service's importers need not open.
       const { queueRestrictedReviewForKnights } = await import('~/server/services/knights/sources');
-      // The request waits on this, so it reads one page of the newest ids; the backlog mode takes the rest.
+      // The request waits on this, so it offers only one page of the newest ids.
       const newest = [...new Set(result.imageIds)]
         .sort((a, b) => b - a)
         .slice(0, RESTRICTED_REVIEW_FLAG_OFFER);

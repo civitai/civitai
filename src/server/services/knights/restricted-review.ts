@@ -211,7 +211,8 @@ export async function closeRestrictedReview(
 
   if (dryRun) return count(await select(db).execute(), 0);
   return db.transaction().execute(async (trx) => {
-    // Locked, so a write-back or a vote landing meanwhile cannot finish an item this then closes.
+    // Locked, so a vote landing meanwhile cannot settle an item this then closes. A write-back already in flight can
+    // still write its level: switch the sources off first.
     const items = await select(trx).forUpdate().execute();
     const ids = items.map((i) => i.id);
     if (ids.length > 0) await closeItems(trx, ids, now, RESTRICTED_REVIEW_CLOSED_REASON);

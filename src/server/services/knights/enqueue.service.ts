@@ -6,7 +6,7 @@ import { KNIGHTS_STAGE_RANKS, KNIGHTS_STAGE_TTL_HOURS } from '@civitai/shared/ne
 
 export type EnqueueItemInput = {
   imageId: number;
-  /** 1-3 for every source; 0, served before them, only for `restricted-review`. */
+  /** 0 is the restricted-review tier, served before 1-3; the route's generic mode accepts only 1-3. */
   priority: 0 | 1 | 2 | 3;
   minRank?: string;
   votesNeeded?: number;

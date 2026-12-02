@@ -55,7 +55,7 @@ export default defineModeratorEndpoint('knights.enqueue', {
   notes: [
     'Each item gets its own outcome: `enqueued` (with `itemId`), `duplicate` (the image already has an open item for this question) or `refused` (with a `reason`). A 200 does not mean every item was queued.',
     '`minRank` and `votesNeeded` default to the question’s; `expiresAt` defaults to one stage from now, `null` means never.',
-    '`priority` 1 is served first.',
+    "`priority` 1 is served first among 1-3; priority 0 is restricted review's own and is served before all of them.",
     'Refusal reasons include `image-not-found`, `held-for-review` and `not-servable` (not one the public feeds would show, for example Blocked or not yet published).',
     '`mode: restrictedReview` queues the newest `limit` (at most 2,000) restricted images at `level` that Knights may review, at priority 0 (served before 1-3), source `restricted-review`. Only R (4) is accepted. `dryRun` defaults to true and only counts.',
     '`mode: closeRestrictedReview` closes every `restricted-review` item that is Open, Resolved but not yet written back, or at the Inquisitors, and sets its pending votes aside; the backlog mode can queue those images again. `dryRun` defaults to true and only counts.',

@@ -485,7 +485,7 @@ export function tallyByAnswer(
     .sort((a, b) => b.weight - a.weight || a.answer.localeCompare(b.answer));
 }
 
-/** Closes items with no outcome: no label and nothing written back. Pending votes become `inconclusive`; settling them is the caller's. */
+/** Closes items with no outcome: no label and nothing written back. Their pending votes are set aside (`setVotesAside`). */
 export async function closeItems(trx: Transaction<DB>, itemIds: number[], now: Date, reason?: string) {
   await trx
     .updateTable('KnightsQueueItem')

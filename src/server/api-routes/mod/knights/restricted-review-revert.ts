@@ -9,7 +9,7 @@ import { defineModeratorEndpoint, moderatorBoolean } from '~/server/utils/modera
 const INT4_MAX = 2_147_483_647;
 const date = z.iso.datetime().transform((value) => new Date(value));
 
-// No `privileged`: re-rating an image is the moderator role's own action (`image.setNsfwLevel`), and this only re-rates.
+// Not `privileged`: re-rating is the moderator role's own `image.setNsfwLevel` action.
 export default defineModeratorEndpoint('knights.restrictedReviewRevert', {
   summary:
     'Undo the Knights restricted-review unhides logged in a window: each image goes back to its level before.',

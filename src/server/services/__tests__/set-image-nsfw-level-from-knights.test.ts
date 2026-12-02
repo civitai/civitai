@@ -465,7 +465,7 @@ describe('a lift of a restricted image below R', () => {
     expect(refreshThumbnailCache).not.toHaveBeenCalled();
   };
 
-  // Guardrail 1 and 3: anything else that hides the image keeps it hidden. Held and withheld
+  // Anything else that hides the image keeps it hidden. Held and withheld
   // images were already refused before this guard (`locked`), and so were blocked ones.
   it.each([
     ['held for CSAM review', { needsReview: 'csam' }, 'locked'],

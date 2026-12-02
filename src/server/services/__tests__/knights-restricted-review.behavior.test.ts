@@ -186,7 +186,7 @@ beforeEach(async () => {
   h.queries = 0;
 });
 
-// The Moderation Lead's ask: a held image is excluded alongside a plain restricted-image control.
+// A held image is excluded; a plain restricted image is the control.
 describe('restrictedReviewCandidates', () => {
   it.each([
     ['held for CSAM review', { needsReview: 'csam' }],
@@ -396,7 +396,7 @@ describe('arrivals', () => {
   it('queues only the newest 100 of 150 live R images the hourly reconcile flags across its chunks', async () => {
     sources();
     await post(1);
-    // One version per image, so the 150 fall in two chunks of versions.
+    // One version per image, so the images fall in more than one `VERSIONS_PER_CHUNK` chunk.
     for (const id of range(1001, 150)) {
       await h.pg.query(`INSERT INTO "ModelVersion" (id, "baseModel") VALUES ($1, $2)`, [
         id,

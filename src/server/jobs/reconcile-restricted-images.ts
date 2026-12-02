@@ -72,8 +72,7 @@ export const reconcileRestrictedImages = createJob(
         );
       await reindexRestrictedImages(chunkResult, 'reconcile-restricted-images');
     }
-    // Once per run, not per chunk: a base model newly restricting `images` flags thousands, which
-    // are left to the restricted-review backlog mode.
+    // Once per run: the arrivals limit is per call, so a per-chunk call would multiply it. The rest is left to the backlog mode.
     await queueRestrictedReviewForKnights(flaggedImageIds);
 
     // Reported, never acted on. This is also the recovery query if a model owner
