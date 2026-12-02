@@ -11,7 +11,7 @@ import { familyScope, promptOnlyTextBlock, type FamilyExt } from '../shared';
 
 export const mochi = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) =>
-    checkpointDef({ ecosystem: _ext.ecosystem, workflow: _ext.workflow, ext: _ext })
+    checkpointDef({ baseModel: _ext.baseModel, workflow: _ext.workflow, ext: _ext })
   )
   .field('seed', SEED)
   .field('enablePromptEnhancer', {

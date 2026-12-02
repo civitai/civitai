@@ -68,7 +68,7 @@ const resourceBlock = defineGraph<AnimaModeExt>()
 export const anima = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) =>
     checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       defaultModelId: animaVersionIds.anima,

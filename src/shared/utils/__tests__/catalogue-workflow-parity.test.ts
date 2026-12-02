@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { baseModelRecords, ecosystems } from '~/shared/constants/basemodel.constants';
 import {
   getDefaultEcosystemForWorkflow,
+  getOutputTypeForWorkflow,
   getWorkflowModes,
   getWorkflowsForEcosystem,
   isWorkflowAvailable,
   workflowConfigsArray,
   workflowGroups,
+  workflowOptions,
 } from '~/shared/generation/config/workflows';
 import {
   getDefaultBaseModelForWorkflow,
@@ -16,8 +18,16 @@ import {
 } from '~/shared/generation/config/workflow-availability';
 import { workflowBaseModelIds } from '~/shared/generation/config/workflow-base-models';
 import { data } from '../../../../packages/civitai-shared/src/catalogue/explicit/data';
-import { defaultsFromGraph } from './graph-sampling';
+import { generationHub } from '~/shared/form-graph/generation/hub.graph';
+import type { GenerationCtx } from '~/shared/generation/context';
+import type { OutputType } from '../../../../packages/civitai-shared/src/catalogue/explicit/model';
 import { catalogue, getDefaultBaseModel } from '../../../../packages/civitai-shared/src/basemodel2';
+const EXT = {
+  limits: { maxQuantity: 8, maxResources: 9, vidQuantity: 4 },
+  user: { isMember: true, tier: 'gold' },
+  flags: {},
+  gateRules: [],
+} as unknown as GenerationCtx;
 const generating = data.baseModel.filter((b) => catalogue.isSupported(b.id, 'generation'));
 // Today's base models answer through their ecosystem; the new ones have none to compare with.
 const today = generating.flatMap((b) => {
@@ -94,12 +104,17 @@ describe('workflow availability follows the base model', () => {
 });
 
 describe('the generator opens on the same base model per output type', () => {
-  it("each hub's default ecosystem opens on the catalogue's default base model", () => {
-    const mismatches = Object.entries(defaultsFromGraph()).flatMap(([type, ecosystemKey]) => {
-      const ecosystemId = ecosystems.find((e) => e.key === ecosystemKey)?.id;
-      const expected = baseModelRecords.find((r) => r.ecosystemId === ecosystemId)?.name;
-      const actual = getDefaultBaseModel(type as never);
-      return actual === expected ? [] : [`${type}: today ${expected}, new ${actual}`];
+  it("each hub opens on the catalogue's default base model", () => {
+    const types: OutputType[] = ['image', 'video', 'audio', 'model3d'];
+    const mismatches = types.flatMap((type) => {
+      const workflow = workflowOptions.find(
+        (o) => o.ecosystemIds.length && getOutputTypeForWorkflow(o.graphKey) === type
+      )!.graphKey;
+      const store = generationHub.createStore({ ext: EXT });
+      store.set({ workflow, prompt: 'x' } as never);
+      const actual = store.getField('baseModel')?.value;
+      const expected = getDefaultBaseModel(type);
+      return actual === expected ? [] : [`${type}: catalogue ${expected}, hub ${actual}`];
     });
     expect(mismatches).toEqual([]);
   });

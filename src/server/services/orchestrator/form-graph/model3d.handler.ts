@@ -53,7 +53,7 @@ import { removeEmpty } from '~/utils/object-helpers';
 import { defineHandler } from '../handlers/handler-factory';
 import { buildModel3DPreviewStep } from '../handlers/model3d-preview';
 import type { StepInput } from '../handlers';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 // The shared `StepInput` union lists neither `PolyGenStepTemplate` nor the
 // (client-untyped) `model3DPreview` step, but the orchestrator queue accepts
@@ -61,7 +61,7 @@ import type { EcosystemData } from './types';
 const withPreview = (step: PolyGenStepTemplate, baseStepIndex: number): StepInput[] =>
   [step, buildModel3DPreviewStep(baseStepIndex)] as unknown as StepInput[];
 
-export const createPolyGenInput = defineHandler<EcosystemData<'PolyGen'>, StepInput[]>(
+export const createPolyGenInput = defineHandler<SurfaceData<'PolyGen'>, StepInput[]>(
   (data, ctx) => {
     const { mode, ...rest } = data;
     const images = data.images ?? [];
@@ -100,14 +100,14 @@ export const createPolyGenInput = defineHandler<EcosystemData<'PolyGen'>, StepIn
   }
 );
 
-export const createTripoInput = defineHandler<EcosystemData<'Tripo'>, StepInput[]>((data, ctx) => {
+export const createTripoInput = defineHandler<SurfaceData<'Tripo'>, StepInput[]>((data, ctx) => {
   const input = data.version === 'h3.1' ? toTripoH31Input(data) : toTripoV25Input(data);
   // Quad topology is FBX-only: there is no GLB for the preview renderer to load.
   if (input.quad) return [{ $type: 'polyGen', input }] as unknown as StepInput[];
   return withPreview({ $type: 'polyGen', input }, ctx.baseStepIndex);
 });
 
-type TripoData = EcosystemData<'Tripo'>;
+type TripoData = SurfaceData<'Tripo'>;
 type TripoH31Input =
   | TripoH31TextTo3dFalPolyGenInput
   | TripoH31ImageTo3dFalPolyGenInput
@@ -168,7 +168,7 @@ function toTripoH31Input(data: TripoData): TripoH31Input {
   });
 }
 
-export const createHunyuan3dInput = defineHandler<EcosystemData<'Hunyuan3D'>, StepInput[]>(
+export const createHunyuan3dInput = defineHandler<SurfaceData<'Hunyuan3D'>, StepInput[]>(
   (data, ctx) => {
     const { images, prompt, version, ...rest } = data;
 
@@ -184,7 +184,7 @@ export const createHunyuan3dInput = defineHandler<EcosystemData<'Hunyuan3D'>, St
   }
 );
 
-export const createPixal3dInput = defineHandler<EcosystemData<'Pixal3D'>, StepInput[]>(
+export const createPixal3dInput = defineHandler<SurfaceData<'Pixal3D'>, StepInput[]>(
   (data, ctx) => {
     const sourceImage = data.images?.[0];
     const input = toPixal3dPolyGenInput({
@@ -195,7 +195,7 @@ export const createPixal3dInput = defineHandler<EcosystemData<'Pixal3D'>, StepIn
   }
 );
 
-export const createTrellis2Input = defineHandler<EcosystemData<'Trellis2'>, StepInput[]>(
+export const createTrellis2Input = defineHandler<SurfaceData<'Trellis2'>, StepInput[]>(
   (data, ctx) => {
     const sourceImage = data.images?.[0];
     const input = toTrellis2PolyGenInput({

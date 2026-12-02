@@ -1,8 +1,8 @@
 import { z } from 'zod';
 import { branch, defFamily, defineGraph, rootScope } from 'form-graph';
-import { VID_QUANTITY_ECOSYSTEMS } from '~/shared/constants/generation.constants';
+import { VID_QUANTITY_BASE_MODELS } from '~/shared/constants/generation.constants';
 import { modelSelectorRules } from '../reconcile';
-import { baseModelDef, familyKeyDef, type RootCtx } from '../shared';
+import { baseModelDef, surfaceDef, type RootCtx } from '../shared';
 
 import { ltx } from './ltx.graph';
 import { seedance } from './seedance.graph';
@@ -20,8 +20,8 @@ import { kling } from './kling.graph';
 
 /**
  * The VIDEO hub: base model selection scoped to video output, quantity for the
- * video ecosystems that batch, then the family dispatch — a keyed branch
- * whose table types each arm's `ecosystem` as its literal (the model-wins
+ * video base models that batch, then the family dispatch — a keyed branch
+ * whose table types each arm's `surface` as its literal (the model-wins
  * families' own emits then narrow it to the keys they can rewrite to).
  * Workflow and the output/input computeds live on the root (`../hub.graph.ts`).
  */
@@ -53,36 +53,21 @@ const QUANTITY = defFamily((max: number) => {
 });
 
 export const videoHub = defineGraph<RootCtx>()
-  .field('baseModel', ({ _ext }) => baseModelDef(_ext, 'video', { preferred: 'MiniMaxH3' }))
-  .field('ecosystem', familyKeyDef)
-  .field('quantity', ({ ecosystem, _ext }) => {
-    if (!VID_QUANTITY_ECOSYSTEMS.has(ecosystem)) return null;
+  .field('baseModel', ({ _ext }) => baseModelDef(_ext, 'video'))
+  .field('surface', surfaceDef)
+  .field('quantity', ({ baseModel, _ext }) => {
+    if (!VID_QUANTITY_BASE_MODELS.has(baseModel)) return null;
     // Scoped per output, like the image hub's quantity: vidQuantity can equal
     // maxQuantity (gold: 4), so clamping alone doesn't stop an image count of 4
     // carrying into LTXV and queueing 4 videos.
     return { ...QUANTITY(_ext.limits.vidQuantity), scope: rootScope('video') };
   })
   .use(
-    // one entry per family, however many ecosystems it serves — the keys
-    // type each arm's `ecosystem` literal
-    branch('ecosystem', [
-      [
-        [
-          'WanVideo',
-          'WanVideo14B_T2V',
-          'WanVideo14B_I2V_720p',
-          'WanVideo14B_I2V_480p',
-          'WanVideo-22-T2V-A14B',
-          'WanVideo-22-I2V-A14B',
-          'WanVideo-22-TI2V-5B',
-          'WanVideo-25-T2V',
-          'WanVideo-25-I2V',
-          'WanVideo27',
-          'WanVideo30',
-        ],
-        wan,
-      ],
-      [['LTXV2', 'LTXV23', 'LTXV25'], ltx],
+    // one entry per family, however many surfaces it serves — the keys
+    // type each arm's `surface` literal
+    branch('surface', [
+      [['WanVideo', 'WanVideo30'], wan],
+      [['LTXV'], ltx],
       [['Seedance'], seedance],
       [['Grok'], grokVideo],
       [['Mochi'], mochi],

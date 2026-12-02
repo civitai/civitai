@@ -31,7 +31,7 @@ const revePriorityRatios = ['16:9', '4:3', '1:1', '3:4', '9:16'];
 export const reve = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) =>
     checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       modelLocked: true,

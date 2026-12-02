@@ -3408,7 +3408,15 @@ export type GenerationPreset = {
   userId: number;
   name: string;
   description: string | null;
+  /**
+   * The ecosystem key the preset was saved under, kept for releases that read it.
+   */
   ecosystem: string;
+  /**
+   * The generator surface the preset shows under. Reads follow `ecosystem` while an earlier
+   * release, which writes only that, can still run.
+   */
+  surface: string | null;
   values: unknown;
   sortOrder: Generated<number>;
   createdAt: Generated<Timestamp>;

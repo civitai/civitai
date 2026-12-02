@@ -1,5 +1,7 @@
+import { resolveBaseModel } from '@civitai/shared/basemodel2';
+
 /**
- * Licences a user must accept, once, before generating with an ecosystem. Each acceptance is
+ * Licences a user must accept, once, before generating with a base model. Each acceptance is
  * recorded on the user (`settings.generationLicenseAcceptances[key]`) with the terms version, and
  * the generate path refuses a submission without it. Bump `version` when the wording changes, so
  * everyone is asked again for the new text.
@@ -7,7 +9,7 @@
 export type GenerationLicenseTerms = {
   key: string;
   version: number;
-  ecosystems: readonly string[];
+  baseModels: readonly string[];
   title: string;
   licenseName: string;
   licenseUrl: string;
@@ -20,7 +22,7 @@ export const GENERATION_LICENSE_TERMS: readonly GenerationLicenseTerms[] = [
   {
     key: 'minimax-h3-image-community-license',
     version: 1,
-    ecosystems: ['MiniMaxH3Image'],
+    baseModels: ['MiniMax H3 Image'],
     title: 'MiniMax-H3-Image licence terms',
     licenseName:
       'MiniMax-H3-Image Community License Agreement, including its Acceptable Use Policy',
@@ -36,14 +38,16 @@ export const GENERATION_LICENSE_TERMS: readonly GenerationLicenseTerms[] = [
   },
 ];
 
-const termsByEcosystem = new Map(
-  GENERATION_LICENSE_TERMS.flatMap((terms) => terms.ecosystems.map((eco) => [eco, terms] as const))
+const termsByBaseModel = new Map(
+  GENERATION_LICENSE_TERMS.flatMap((terms) => terms.baseModels.map((b) => [b, terms] as const))
 );
 
+/** The terms a base model requires. Takes an ecosystem key too, as older clients send one. */
 export function getGenerationLicenseTerms(
-  ecosystem: string | undefined
+  key: string | undefined
 ): GenerationLicenseTerms | undefined {
-  return ecosystem ? termsByEcosystem.get(ecosystem) : undefined;
+  const baseModel = resolveBaseModel(key);
+  return baseModel ? termsByBaseModel.get(baseModel) : undefined;
 }
 
 export type GenerationLicenseAcceptance = { version: number; acceptedAt: Date | string };

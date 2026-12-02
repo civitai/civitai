@@ -1,11 +1,11 @@
 import { z } from 'zod';
 import type { FieldDef } from 'form-graph';
 import {
-  baseModelByName,
-  ecosystemById,
-  ecosystemByKey,
-  getEcosystemDefaults,
-} from '~/shared/constants/basemodel.constants';
+  getGenerationSettings,
+  getSurfaceKeyFor,
+  isModelLocked,
+  resolveBaseModel,
+} from '@civitai/shared/basemodel2';
 import { rulesToStates, unselectableVersionIds } from '~/shared/generation/gates';
 import type { GenerationCtx } from '~/shared/generation/context';
 import {
@@ -19,7 +19,7 @@ import type { ModelType } from '~/shared/utils/prisma/enums';
 export type VersionOption = {
   label: string;
   value: number;
-  /** Base model name for this version (used for ecosystem switching) */
+  /** Base model name for this version (a pick moves the selection to it) */
   baseModel?: string;
   /** Child options shown when this option is selected */
   children?: VersionGroup;
@@ -81,19 +81,13 @@ export function filterVersionGroup(
  *
  * - the locked substitution — an id outside a model-locked family's visible list
  *   becomes that workflow's default,
- * - the cross-ecosystem reset — a model from another ecosystem becomes this one's
+ * - the cross-surface reset — a model from another surface becomes this base model's
  *   default,
- * - the default itself (the ecosystem's model version).
+ * - the default itself (the base model's default version).
  *
- * The ecosystem/workflow-SWITCHING behaviour is not here: those are rules, and
- * they live on the family graph that mounts this definition.
+ * The base model/workflow-SWITCHING behaviour is not here: those are rules, and
+ * they live on the hub and the family graph that mounts this definition.
  */
-
-export function ecosystemKeyForBaseModel(baseModelName: string): string | undefined {
-  const baseModel = baseModelByName.get(baseModelName);
-  if (!baseModel) return undefined;
-  return ecosystemById.get(baseModel.ecosystemId)?.key;
-}
 
 // Static schema pair — the def object itself is rebuilt per pass (cheap), while
 // everything ext-dependent (the locked substitution, the gate-rule exclusions) lives
@@ -116,23 +110,27 @@ const CHECKPOINT_INPUT = z
 const CHECKPOINT_OUTPUT = resourceSchema.optional();
 
 export function checkpointDef(opts: {
-  ecosystem: string;
+  baseModel: string;
   workflow: string;
   ext: GenerationCtx;
   versions?: VersionGroup;
   defaultModelId?: number;
   modelLocked?: boolean;
   /**
-   * Unlocked families make the ECOSYSTEM follow a cross-ecosystem model rather
-   * than resetting the model to the ecosystem default. Set this and derive the effective ecosystem from the model in the
-   * family (an `emit: 'ecosystem'` computed) instead of correcting the model.
+   * Unlocked families make the SURFACE follow a cross-surface model rather than resetting the
+   * model to the default. Set this and derive the effective surface from the model in the family
+   * (an `emit: 'surface'` computed) instead of correcting the model.
    */
   modelWins?: boolean;
 }) {
-  const { ecosystem: ecosystemKey, workflow, ext, versions, defaultModelId } = opts;
-  const ecosystem = ecosystemByKey.get(ecosystemKey);
-  const ecosystemDefaults = ecosystem ? getEcosystemDefaults(ecosystem.id) : undefined;
-  const modelLocked = opts.modelLocked ?? ecosystemDefaults?.modelLocked ?? false;
+  const { baseModel, ext, versions, defaultModelId } = opts;
+  // Only a surface's default base model names a checkpoint; its siblings start on that one.
+  const surfaceDefault = resolveBaseModel(getSurfaceKeyFor(baseModel));
+  const baseModelDefault =
+    getGenerationSettings(baseModel)?.defaultVersionId ??
+    (surfaceDefault ? getGenerationSettings(surfaceDefault)?.defaultVersionId : undefined) ??
+    undefined;
+  const modelLocked = opts.modelLocked ?? isModelLocked(baseModel);
 
   // A `disabled` version stays in the picker and is refused at whatIf/submit
   // instead; see `unselectableVersionIds`.
@@ -141,14 +139,14 @@ export function checkpointDef(opts: {
     versions && ruleVersionIds.length ? filterVersionGroup(versions, ruleVersionIds) : versions;
   const validVersionIds = visibleVersions ? getAllVersionIds(visibleVersions) : undefined;
 
-  // A default the user is gated from (hidden, disabled or members-only) gives way to the ecosystem
-  // default, then to the first version they can pick, so `correct` never lands them on one they
-  // cannot use.
+  // A default the user is gated from (hidden, disabled or members-only) gives way to the base
+  // model's default, then to the first version they can pick, so `correct` never lands them on one
+  // they cannot use.
   const gatedVersionIds = rulesToStates(ext.gateRules ?? []).modelVersionIds;
-  const requestedDefault = defaultModelId ?? ecosystemDefaults?.model?.id;
+  const requestedDefault = defaultModelId ?? baseModelDefault;
   const modelVersionId =
     requestedDefault !== undefined && gatedVersionIds.has(requestedDefault)
-      ? [ecosystemDefaults?.model?.id, ...(validVersionIds ?? [])].find(
+      ? [baseModelDefault, ...(validVersionIds ?? [])].find(
           (id) => id !== undefined && !gatedVersionIds.has(id)
         ) ?? requestedDefault
       : requestedDefault;
@@ -162,9 +160,10 @@ export function checkpointDef(opts: {
     meta: (value) => ({
       options: {
         canGenerate: true,
-        resources: getResourceSelectOptions(ecosystemKey, ['Checkpoint'] as ModelType[]).map(
-          (r) => ({ ...r, partialSupport: [] })
-        ),
+        resources: getResourceSelectOptions(baseModel, ['Checkpoint'] as ModelType[]).map((r) => ({
+          ...r,
+          partialSupport: [],
+        })),
         excludeIds: value ? [value.id] : [],
       },
       modelLocked,
@@ -181,21 +180,21 @@ export function checkpointDef(opts: {
           return {
             value: { id: modelVersionId, model: { type: 'Checkpoint' } } as ResourceData,
             reason: 'locked_default',
-            detail: { ecosystem: ecosystemKey, requested: value.id },
+            detail: { baseModel, requested: value.id },
           };
         }
       }
-      // A model from another ecosystem resets to this ecosystem's default. The
+      // A model from another surface resets to this base model's default. The
       // workflow-version reset is separate and applies only to graphs configured
       // with `workflowVersions` — not the video ones.
       if (opts.modelWins) return undefined;
       if (!value?.baseModel || !modelVersionId) return undefined;
-      const modelEcosystemKey = ecosystemKeyForBaseModel(value.baseModel);
-      if (!modelEcosystemKey || modelEcosystemKey === ecosystemKey) return undefined;
+      const modelSurface = getSurfaceKeyFor(value.baseModel);
+      if (!modelSurface || modelSurface === getSurfaceKeyFor(baseModel)) return undefined;
       return {
         value: { id: modelVersionId, model: { type: 'Checkpoint' } } as ResourceData,
-        reason: 'ecosystem_mismatch',
-        detail: { ecosystem: ecosystemKey, baseModel: value.baseModel },
+        reason: 'surface_mismatch',
+        detail: { baseModel, modelBaseModel: value.baseModel },
       };
     },
   } satisfies FieldDef<ResourceData | undefined, CheckpointMeta>;

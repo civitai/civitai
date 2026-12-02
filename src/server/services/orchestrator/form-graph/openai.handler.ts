@@ -18,7 +18,7 @@ import type {
 import { removeEmpty } from '~/utils/object-helpers';
 import { openaiVersionIds } from '~/shared/form-graph/generation/image/openai.graph';
 import { defineHandler } from '../handlers/handler-factory';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 // gpt-image-1 is retired by OpenAI; nothing here may emit it.
 type OpenAIModel =
@@ -42,7 +42,7 @@ const WIDTH_HEIGHT_MODELS: readonly OpenAIModel[] = [
   'gpt-image-2.5-sunburst',
 ];
 
-export const createOpenAIInput = defineHandler<EcosystemData<'OpenAI'>, [ImageGenStepTemplate]>(
+export const createOpenAIInput = defineHandler<SurfaceData<'OpenAI'>, [ImageGenStepTemplate]>(
   (data) => {
     const quantity = Math.min(data.quantity ?? 1, 10);
 

@@ -1,15 +1,14 @@
 /**
  * BaseModelInput
  *
- * A form input component for selecting the base model group for generation.
- * When the base model changes, it notifies the ResourceDataProvider to
- * re-evaluate resource compatibility.
+ * A form input component for selecting the surface to generate with; the form sets its base
+ * model.
  */
 
 import { Badge, Group, Stack, Text, TextInput, UnstyledButton } from '@mantine/core';
 import { Tooltip } from '~/components/MantineOverlays';
 import { useDisclosure, useLocalStorage } from '@mantine/hooks';
-import { trackRecentEcosystem, useRecentEcosystemsStore } from '~/store/recent-ecosystems.store';
+import { trackRecentSurface, useRecentSurfacesStore } from '~/store/recent-surfaces.store';
 import {
   IconArrowRight,
   IconCheck,
@@ -22,17 +21,12 @@ import clsx from 'clsx';
 import React, { forwardRef, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { PopoverOrSheet } from '~/components/generation_v2/PopoverOrSheet';
+import { getSurface, getSurfaces, type Surface } from '@civitai/shared/basemodel2';
 import {
-  ecosystemByKey,
-  ecosystemById,
-  ecosystemFamilies,
-  getEcosystemGroup,
-  getEcosystemDisplayItems,
-  type EcosystemDisplayItem,
-} from '~/shared/constants/basemodel.constants';
-import { getWorkflowsForEcosystem } from '~/shared/generation/config/workflows';
+  getDefaultBaseModelForWorkflow,
+  getWorkflowsFor,
+} from '~/shared/generation/config/workflow-availability';
 import type { GateItemState } from '~/shared/generation/gates';
-import { useEcosystemGroupPreferencesStore } from '~/store/ecosystem-group-preferences.store';
 import { ExperimentalFlask } from '~/components/generation_v2/Experimental';
 import { SfwOnlyBadge } from '~/components/SfwOnlyBadge/SfwOnlyBadge';
 import { PartnerDisclosureIcons } from '~/components/generation_v2/PartnerDisclosureIcons';
@@ -48,12 +42,6 @@ const GATE_BADGE: Record<
   disabled: { label: 'Disabled', color: 'gray', tooltip: 'Temporarily unavailable' },
 };
 
-function getItemEcosystemIds(item: EcosystemDisplayItem): number[] {
-  if (item.type === 'group') return item.ecosystemIds ?? [];
-  const eco = ecosystemByKey.get(item.key);
-  return eco ? [eco.id] : [];
-}
-
 // =============================================================================
 // Types
 // =============================================================================
@@ -63,32 +51,30 @@ export interface BaseModelInputProps {
   onChange?: (value: string) => void;
   /** Label displayed before the value */
   label?: string;
-  /** Compatible ecosystems for the selected workflow (ecosystem keys) */
-  compatibleEcosystems?: string[];
-  /** Ecosystem keys to exclude from the list entirely (gated/hidden upstream). */
-  excludeEcosystems?: string[];
+  /** Surface keys to exclude from the list entirely (gated/hidden upstream). */
+  excludeSurfaces?: string[];
   /**
-   * Ecosystem keys shown but disabled (not selectable), each with its own
+   * Surface keys shown but disabled (not selectable), each with its own
    * state (`disabled`/`memberOnly`) + optional message — resolved by the
-   * ecosystem node from the unified gate sources (self-hosted toggle + rules).
-   * Rendered greyed with a per-state badge, unlike `excludeEcosystems` which
+   * base model node from the unified gate sources (self-hosted toggle + rules).
+   * Rendered greyed with a per-state badge, unlike `excludeSurfaces` which
    * removes them entirely.
    */
-  ecosystemStates?: GateItemState[];
+  surfaceStates?: GateItemState[];
   /** Whether the input is disabled */
   disabled?: boolean;
-  /** Check if an ecosystem is compatible with the current workflow */
-  isCompatible?: (ecosystemKey: string) => boolean;
-  /** Get the target workflow label for an incompatible ecosystem */
-  getTargetWorkflow?: (ecosystemKey: string) => string;
-  /** Current output type - only ecosystems supporting this type will be shown */
+  /** Check if a surface is compatible with the current workflow */
+  isCompatible?: (surfaceKey: string) => boolean;
+  /** Get the target workflow label for an incompatible surface */
+  getTargetWorkflow?: (surfaceKey: string) => string;
+  /** Current output type - only surfaces generating this type will be shown */
   outputType?: 'image' | 'video' | 'audio' | 'model3d';
 }
 
 type FamilyGroup = {
-  familyId: number | null;
+  familyKey: string | null;
   familyName: string | null;
-  items: EcosystemDisplayItem[]; // Changed from EcosystemItem
+  items: Surface[];
 };
 
 // =============================================================================
@@ -106,18 +92,18 @@ type TabValue = 'compatible' | 'recent' | 'all';
 /** The model card's header strip; `min-h-11` is the phone tap height, kept on every layout. */
 interface TriggerButtonProps {
   label: string;
-  ecosystemKey?: string;
+  surfaceKey?: string;
   disabled?: boolean;
   onClick: () => void;
 }
 
 const TriggerButton = forwardRef<HTMLButtonElement, TriggerButtonProps>(
-  ({ label, ecosystemKey, disabled, onClick }, ref) => (
+  ({ label, surfaceKey, disabled, onClick }, ref) => (
     <UnstyledButton
       ref={ref}
       onClick={onClick}
       disabled={disabled}
-      aria-label={`Ecosystem: ${label}. Change ecosystem`}
+      aria-label={`Base model: ${label}. Change base model`}
       data-tap-target
       className={clsx(
         'flex min-h-11 w-full min-w-0 items-center gap-2 bg-gray-1 px-2 text-left text-[13px] dark:bg-dark-5',
@@ -130,7 +116,7 @@ const TriggerButton = forwardRef<HTMLButtonElement, TriggerButtonProps>(
         <span className="font-semibold">{label}</span>
       </span>
       <PartnerDisclosureIcons
-        partnerService={!!ecosystemKey && PARTNER_SERVICE_ECOSYSTEMS.has(ecosystemKey)}
+        partnerService={!!surfaceKey && PARTNER_SERVICE_ECOSYSTEMS.has(surfaceKey)}
       />
       <span className="flex shrink-0 items-center gap-1 font-semibold text-blue-6 dark:text-blue-4">
         Change
@@ -148,14 +134,14 @@ TriggerButton.displayName = 'TriggerButton';
 
 export interface BaseModelListContentProps {
   value?: string;
-  recentItems: EcosystemDisplayItem[];
+  recentItems: Surface[];
   groupedByFamily: FamilyGroup[];
   /** All items grouped by family (no outputType filter) for search */
   allGroupedByFamily: FamilyGroup[];
-  /** Get the target workflow label for an incompatible ecosystem */
-  getTargetWorkflow?: (ecosystemKey: string) => string;
+  /** Get the target workflow label for an incompatible surface */
+  getTargetWorkflow?: (surfaceKey: string) => string;
   onSelect: (key: string) => void;
-  /** Ecosystem key → its shown-but-disabled state (badge/tooltip per state). */
+  /** Surface key → its shown-but-disabled state (badge/tooltip per state). */
   disabledStateMap?: Map<string, GateItemState>;
   /** Whether there are any incompatible items */
   hasIncompatibleItems?: boolean;
@@ -220,7 +206,7 @@ export function BaseModelListContent({
 
   // Filter grouped items based on active tab and search query
   const filteredGroups = useMemo(() => {
-    const filterBySearch = (items: EcosystemDisplayItem[]) => {
+    const filterBySearch = (items: Surface[]) => {
       if (!isSearching) return items;
       const query = searchValue.toLowerCase();
       return items.filter(
@@ -319,18 +305,10 @@ export function BaseModelListContent({
   // Shared per-item renderer for the recent + grouped lists. Handles the
   // selected / keyboard-active / incompatible states plus the self-hosted
   // "disabled" state (greyed, non-selectable, badge + tooltip).
-  const renderItem = (item: EcosystemDisplayItem) => {
+  const renderItem = (item: Surface) => {
     const isSelected = value === item.key;
     const isActive = item.key === activeItemKey;
-    // Group items carry a group id as `key`; selection resolves to the group's
-    // default ecosystem (see `handleSelect`). The disabled set holds ecosystem
-    // keys, so resolve group → default ecosystem key before checking — mirrors
-    // the `applyExcludeFilter` resolution used for gated items.
-    const disabledCheckKey =
-      item.type === 'group' && item.defaultEcosystemId
-        ? ecosystemById.get(item.defaultEcosystemId)?.key ?? item.key
-        : item.key;
-    const gateState = disabledStateMap?.get(disabledCheckKey);
+    const gateState = disabledStateMap?.get(item.key);
     // `disabled` stays selectable — the form explains it and blocks generation.
     const isDisabled = gateState?.state === 'memberOnly';
     const badge = gateState ? GATE_BADGE[gateState.state] : undefined;
@@ -358,9 +336,9 @@ export function BaseModelListContent({
           <Text size="sm" fw={isSelected ? 600 : 400}>
             {item.name}
           </Text>
-          <ExperimentalFlask target={{ kind: 'ecosystem', key: disabledCheckKey }} size={16} />
+          <ExperimentalFlask target={{ kind: 'surface', key: item.key }} size={16} />
           <PartnerDisclosureIcons partnerService={PARTNER_SERVICE_ECOSYSTEMS.has(item.key)} />
-          <SfwOnlyBadge ecosystemIds={getItemEcosystemIds(item)} />
+          <SfwOnlyBadge baseModels={item.baseModels} />
         </div>
         {badge ? (
           <Badge size="xs" color={badge.color} variant="light">
@@ -416,7 +394,7 @@ export function BaseModelListContent({
         value={searchValue}
         onChange={(e) => onSearchChange?.(e.currentTarget.value)}
         onKeyDown={handleSearchKeyDown}
-        placeholder="Search ecosystems..."
+        placeholder="Search base models..."
         size="sm"
         leftSection={<IconSearch size={14} />}
         rightSection={
@@ -451,7 +429,7 @@ export function BaseModelListContent({
       {/* No results message */}
       {hasNoResults && (
         <Text size="sm" c="dimmed" ta="center" py="md">
-          No ecosystems match &ldquo;{searchValue}&rdquo;
+          No base models match &ldquo;{searchValue}&rdquo;
         </Text>
       )}
 
@@ -464,7 +442,7 @@ export function BaseModelListContent({
 
         {/* Grouped models (for compatible and all tabs) */}
         {filteredGroups.map((familyGroup) => (
-          <div key={familyGroup.familyId ?? 'standalone'} className="mb-4 last:mb-0">
+          <div key={familyGroup.familyKey ?? 'standalone'} className="mb-4 last:mb-0">
             <Text size="xs" c="dimmed" fw={600} tt="uppercase" className="mb-2">
               {familyGroup.familyName ?? 'Other'}
             </Text>
@@ -480,44 +458,22 @@ export function BaseModelListContent({
 // Helpers
 // =============================================================================
 
-function groupItemsByFamily(items: EcosystemDisplayItem[]): FamilyGroup[] {
-  const familyMap = new Map<number | null, EcosystemDisplayItem[]>();
-
+function groupItemsByFamily(items: Surface[]): FamilyGroup[] {
+  const byFamily = new Map<string | null, FamilyGroup>();
   for (const item of items) {
-    const familyId = item.familyId ?? null;
-    const existing = familyMap.get(familyId) ?? [];
-    familyMap.set(familyId, [...existing, item]);
+    const key = item.family?.key ?? null;
+    const group = byFamily.get(key) ?? {
+      familyKey: key,
+      familyName: item.family?.name ?? null,
+      items: [],
+    };
+    group.items.push(item);
+    byFamily.set(key, group);
   }
-
-  const result: FamilyGroup[] = [];
-
-  const families = [...familyMap.entries()]
-    .filter(([familyId]) => familyId !== null)
-    .sort(([a], [b]) => {
-      const nameA = ecosystemFamilies.find((f) => f.id === a)?.name ?? '';
-      const nameB = ecosystemFamilies.find((f) => f.id === b)?.name ?? '';
-      return nameA.localeCompare(nameB);
-    });
-
-  for (const [familyId, familyItems] of families) {
-    const family = ecosystemFamilies.find((f) => f.id === familyId);
-    result.push({
-      familyId,
-      familyName: family?.name ?? null,
-      items: familyItems,
-    });
-  }
-
-  const standalone = familyMap.get(null) ?? [];
-  if (standalone.length) {
-    result.push({
-      familyId: null,
-      familyName: null,
-      items: standalone,
-    });
-  }
-
-  return result;
+  const families = [...byFamily.values()].filter((g) => g.familyKey !== null);
+  families.sort((x, y) => (x.familyName ?? '').localeCompare(y.familyName ?? ''));
+  const standalone = byFamily.get(null);
+  return standalone ? [...families, standalone] : families;
 }
 
 // =============================================================================
@@ -525,16 +481,20 @@ function groupItemsByFamily(items: EcosystemDisplayItem[]): FamilyGroup[] {
 // =============================================================================
 
 /**
- * Everything `BaseModelListContent` needs to render: the display items, their
- * family grouping, recents, tab state and the group→ecosystem resolution that
- * happens on select.
+ * Everything `BaseModelListContent` needs to render: the surfaces, their family grouping,
+ * recents and tab state.
  */
+/** A surface the generator offers: one of its base models has a workflow of its own. */
+const isOffered = (surface: Surface) =>
+  surface.baseModels.some((b) =>
+    getWorkflowsFor(b).some((w) => getDefaultBaseModelForWorkflow(w.id))
+  );
+
 function useBaseModelPickerState({
   value,
   onChange,
-  compatibleEcosystems,
-  excludeEcosystems,
-  ecosystemStates,
+  excludeSurfaces,
+  surfaceStates,
   isCompatible,
   outputType,
   onSelected,
@@ -542,172 +502,60 @@ function useBaseModelPickerState({
   /** Fired after a selection commits — the trigger uses it to close and reset. */
   onSelected?: () => void;
 }) {
-  const excludeSet = useMemo(
-    () => (excludeEcosystems?.length ? new Set(excludeEcosystems) : null),
-    [excludeEcosystems]
-  );
   const disabledStateMap = useMemo(
-    () => (ecosystemStates?.length ? new Map(ecosystemStates.map((e) => [e.key, e])) : undefined),
-    [ecosystemStates]
+    () => (surfaceStates?.length ? new Map(surfaceStates.map((e) => [e.key, e])) : undefined),
+    [surfaceStates]
   );
-  const recentEcosystems = useRecentEcosystemsStore((state) => state.recent);
+  const recentSurfaces = useRecentSurfacesStore((state) => state.recent);
   const [storedTab, setStoredTab] = useLocalStorage<TabValue>({
     key: TAB_PREFERENCE_KEY,
     defaultValue: 'compatible',
   });
 
-  // Get/set last used ecosystem for groups
-  const getLastUsedEcosystem = useEcosystemGroupPreferencesStore(
-    (state) => state.getLastUsedEcosystem
-  );
-  const setLastUsedEcosystem = useEcosystemGroupPreferencesStore(
-    (state) => state.setLastUsedEcosystem
-  );
-
-  // Filter out excluded ecosystems (e.g. gated by feature flag).
-  // For groups, drop the entire group if its default ecosystem is excluded.
-  const applyExcludeFilter = useCallback(
-    (list: EcosystemDisplayItem[]): EcosystemDisplayItem[] => {
-      if (!excludeSet) return list;
-      return list.filter((item) => {
-        if (item.type === 'ecosystem') return !excludeSet.has(item.key);
-        const defaultEco = item.defaultEcosystemId
-          ? ecosystemById.get(item.defaultEcosystemId)
-          : undefined;
-        return defaultEco ? !excludeSet.has(defaultEco.key) : true;
-      });
-    },
-    [excludeSet]
-  );
-
-  // Get display items: groups and standalone ecosystems
-  const items = useMemo((): EcosystemDisplayItem[] => {
-    return applyExcludeFilter(
-      getEcosystemDisplayItems({
-        compatibleEcosystems,
-        isCompatible,
-        outputType,
-      })
+  // Surfaces of this output type, and every offered surface for search across output types,
+  // without the ones gated out upstream.
+  const items = useMemo(() => {
+    const excluded = new Set(excludeSurfaces);
+    return getSurfaces({
+      outputType,
+      isCompatible: isCompatible && ((s) => isCompatible(s.key)),
+    }).filter((s) => !excluded.has(s.key));
+  }, [excludeSurfaces, isCompatible, outputType]);
+  const allItems = useMemo(() => {
+    const excluded = new Set(excludeSurfaces);
+    return getSurfaces({ isCompatible: isCompatible && ((s) => isCompatible(s.key)) }).filter(
+      (s) => !excluded.has(s.key) && isOffered(s)
     );
-  }, [compatibleEcosystems, isCompatible, outputType, applyExcludeFilter]);
-
-  // Get ALL items (no outputType filter) for search across all ecosystems.
-  // Filters out ecosystems/groups that don't have any dedicated workflows.
-  const allItems = useMemo((): EcosystemDisplayItem[] => {
-    const all = applyExcludeFilter(
-      getEcosystemDisplayItems({
-        compatibleEcosystems,
-        isCompatible,
-      })
-    );
-
-    return all.filter((item) => {
-      if (item.type === 'group' && item.ecosystemIds) {
-        // Group: at least one ecosystem in the group must have a dedicated workflow
-        return item.ecosystemIds.some((id) =>
-          getWorkflowsForEcosystem(id).some((w) => w.ecosystemIds.includes(id))
-        );
-      }
-
-      // Standalone ecosystem: must have a dedicated workflow
-      const eco = ecosystemByKey.get(item.key);
-      if (!eco) return false;
-      return getWorkflowsForEcosystem(eco.id).some((w) => w.ecosystemIds.includes(eco.id));
-    });
-  }, [compatibleEcosystems, isCompatible, applyExcludeFilter]);
+  }, [excludeSurfaces, isCompatible]);
 
   // Check if there are any incompatible items (to show the toggle)
-  const hasIncompatibleItems = useMemo(() => {
-    return items.some((item) => !item.compatible);
-  }, [items]);
+  const hasIncompatibleItems = useMemo(() => items.some((item) => !item.compatible), [items]);
 
-  // Track when value changes - update last used ecosystem for groups
-  useEffect(() => {
-    if (!value) return;
+  const readableName = value ? getSurface(value)?.name ?? value : 'Select';
 
-    const eco = ecosystemByKey.get(value);
-    if (!eco) return;
-
-    const group = getEcosystemGroup(eco.id);
-    if (group) {
-      // This ecosystem is part of a group - track it
-      setLastUsedEcosystem(group.id, value);
-    }
-  }, [value, setLastUsedEcosystem]);
-
-  // Get readable name for current value
-  const readableName = useMemo(() => {
-    if (!value) return 'Select';
-
-    const eco = ecosystemByKey.get(value);
-    if (!eco) return value;
-
-    // Check if this ecosystem is in a group
-    const group = getEcosystemGroup(eco.id);
-    return group ? group.displayName : eco.displayName;
-  }, [value]);
-
-  // Group items by family
   const groupedByFamily = useMemo(() => groupItemsByFamily(items), [items]);
-
-  // Group all items by family (for search across all ecosystems)
   const allGroupedByFamily = useMemo(() => groupItemsByFamily(allItems), [allItems]);
 
   const handleSelect = (key: string) => {
-    // Search results may come from allItems (cross-output-type), so check both
-    const item = items.find((i) => i.key === key) ?? allItems.find((i) => i.key === key);
-
-    if (item?.type === 'group') {
-      // Resolve group to an actual ecosystem:
-      // 1. Last used (if still in group AND compatible with current workflow)
-      // 2. Default ecosystem from group config
-      // 3. First compatible ecosystem in the group
-      const ids = item.ecosystemIds ?? [];
-      const lastUsed = getLastUsedEcosystem(item.key);
-      if (lastUsed) {
-        const lastUsedEco = ecosystemByKey.get(lastUsed);
-        if (
-          lastUsedEco &&
-          ids.includes(lastUsedEco.id) &&
-          (!isCompatible || isCompatible(lastUsed))
-        ) {
-          onChange?.(lastUsed);
-          trackRecentEcosystem(key);
-          onSelected?.();
-          return;
-        }
-      }
-
-      // Try default ecosystem
-      const defaultEco = ecosystemById.get(item.defaultEcosystemId!);
-      if (defaultEco && (!isCompatible || isCompatible(defaultEco.key))) {
-        onChange?.(defaultEco.key);
-      } else {
-        // Default not compatible — find first compatible ecosystem in the group
-        const compatibleEco = ids
-          .map((id) => ecosystemById.get(id))
-          .find((eco) => eco && isCompatible?.(eco.key));
-        onChange?.(compatibleEco?.key ?? defaultEco?.key ?? key);
-      }
-    } else {
-      onChange?.(key);
-    }
-
-    trackRecentEcosystem(key);
+    onChange?.(key);
+    trackRecentSurface(key);
     onSelected?.();
   };
 
   // Get recent items - resolve recent keys to current display items
-  const recentItems = useMemo(() => {
-    return recentEcosystems
-      .map((key) => items.find((item) => item.key === key))
-      .filter((item): item is EcosystemDisplayItem => item !== undefined);
-  }, [recentEcosystems, items]);
+  const recentItems = useMemo(
+    () =>
+      recentSurfaces
+        .map((key) => items.find((item) => item.key === key))
+        .filter((item): item is Surface => item !== undefined),
+    [recentSurfaces, items]
+  );
 
   // Show recent tab only if there are recent items that don't match the current selection
-  const showRecentTab = useMemo(() => {
-    return recentItems.some((item) => item.key !== value);
-  }, [recentItems, value]);
+  const showRecentTab = useMemo(
+    () => recentItems.some((item) => item.key !== value),
+    [recentItems, value]
+  );
 
   // Compute active tab - default to 'compatible' if stored tab isn't available
   const activeTab = useMemo((): TabValue => {
@@ -715,13 +563,6 @@ function useBaseModelPickerState({
     if (storedTab === 'all' && !hasIncompatibleItems) return 'compatible';
     return storedTab;
   }, [storedTab, showRecentTab, hasIncompatibleItems]);
-
-  const handleTabChange = useCallback(
-    (tab: TabValue) => {
-      setStoredTab(tab);
-    },
-    [setStoredTab]
-  );
 
   return {
     readableName,
@@ -731,7 +572,7 @@ function useBaseModelPickerState({
     disabledStateMap,
     hasIncompatibleItems,
     activeTab,
-    handleTabChange,
+    handleTabChange: setStoredTab,
     handleSelect,
     showRecentTab,
   };
@@ -740,9 +581,8 @@ function useBaseModelPickerState({
 export function BaseModelInput({
   value,
   onChange,
-  compatibleEcosystems,
-  excludeEcosystems,
-  ecosystemStates,
+  excludeSurfaces,
+  surfaceStates,
   disabled,
   isCompatible,
   getTargetWorkflow,
@@ -765,9 +605,8 @@ export function BaseModelInput({
   } = useBaseModelPickerState({
     value,
     onChange,
-    compatibleEcosystems,
-    excludeEcosystems,
-    ecosystemStates,
+    excludeSurfaces,
+    surfaceStates,
     isCompatible,
     outputType,
     onSelected: () => {
@@ -800,7 +639,7 @@ export function BaseModelInput({
       target={
         <TriggerButton
           label={readableName}
-          ecosystemKey={value}
+          surfaceKey={value}
           disabled={disabled}
           onClick={() => {
             if (disabled) return;

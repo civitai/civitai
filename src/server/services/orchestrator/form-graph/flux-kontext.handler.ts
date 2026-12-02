@@ -14,12 +14,12 @@ import {
   type FluxKontextMode,
 } from '~/shared/form-graph/generation/image/flux-kontext.graph';
 import { defineHandler } from '../handlers/handler-factory';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 type FluxKontextInput = Flux1KontextProImageGenInput | Flux1KontextMaxImageGenInput;
 
 export const createFluxKontextInput = defineHandler<
-  EcosystemData<'Flux1Kontext'>,
+  SurfaceData<'Flux1Kontext'>,
   [ImageGenStepTemplate]
 >((data) => {
   const model: FluxKontextMode = fluxKontextModeOf(data.model);

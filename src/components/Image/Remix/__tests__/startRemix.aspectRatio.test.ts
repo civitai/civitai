@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as GenerationGraphStore from '~/store/generation-graph.store';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
+import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import type { GenerationCtx } from '~/shared/generation/context';
 import { ImageIngestionStatus, MediaType } from '~/shared/utils/prisma/enums';
 
@@ -68,13 +69,15 @@ describe('the seeded ratio survives the generation graph', () => {
   // to 1:1. Its handler passes these dimensions straight to the orchestrator.
   it('lands a portrait bucket on the Qwen edit graph, not 1:1', async () => {
     await startRemix({ kind: 'edit', image: image({ nsfwLevel: 4 }) });
-    const { params } = setData.mock.calls[0][0];
+    // Ingestion reads the remix's `ecosystem` as its base model.
+    const params = normalizeSelection(setData.mock.calls[0][0].params);
 
     const store = generationHub.createStore({
       ext,
-      defaults: { workflow: params.workflow, ecosystem: params.ecosystem },
+      defaults: { workflow: params.workflow, baseModel: params.baseModel },
     } as never);
     store.set(params);
+    expect((store.getState() as { surface?: string }).surface).toBe('Qwen');
 
     const { aspectRatio } = store.getState() as { aspectRatio: { value: string } };
     expect(aspectRatio).toMatchObject(SOURCE);

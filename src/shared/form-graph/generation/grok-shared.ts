@@ -26,7 +26,7 @@ type GrokExt = FamilyExt & { model?: unknown };
 export const grokHead = defineGraph<GrokExt>()
   .field('model', ({ _ext }) =>
     checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: { options: grokVersionOptions },

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
 import type { GenerationCtx } from '~/shared/generation/context';
-import { getWorkflowModes } from '~/shared/generation/config/workflows';
+import { getWorkflowModesFor } from '~/shared/generation/config/workflow-availability';
 import { flux3VideoVersionIds } from '~/shared/generation/version-ids';
 
 const EXT: GenerationCtx = {
@@ -18,13 +18,13 @@ const IMAGE2 = { url: 'https://example.com/b.png', width: 1216, height: 832 };
 
 const storeOn = (workflow: string, modelId: number) => {
   const store = generationHub.createStore({ ext: EXT });
-  store.set({ workflow, ecosystem: 'Flux3Video', prompt: 'x' });
+  store.set({ workflow, baseModel: 'Flux 3 Video', prompt: 'x' });
   store.set({ model: { id: modelId } });
   return store;
 };
 
 const parse = (input: Record<string, unknown>) =>
-  generationHub.parse({ ecosystem: 'Flux3Video', prompt: 'x', ...input }, EXT);
+  generationHub.parse({ baseModel: 'Flux 3 Video', prompt: 'x', ...input }, EXT);
 
 describe('Flux 3 Video versions', () => {
   it('v3.0 keeps draft mode and has none of the Max controls', () => {
@@ -48,7 +48,7 @@ describe('Flux 3 Video versions', () => {
 
   it('the video mode toggle offers keyframes on Max and not on v3.0', () => {
     const modes = (modelId: number) =>
-      getWorkflowModes('txt2vid', 'Flux3Video', modelId).map((m) => m.value);
+      getWorkflowModesFor('txt2vid', 'Flux 3 Video', modelId).map((m) => m.value);
 
     expect(modes(MAX)).toEqual(['txt2vid', 'img2vid', 'img2vid:keyframes']);
     expect(modes(V3)).toEqual(['txt2vid', 'img2vid']);

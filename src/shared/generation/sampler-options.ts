@@ -97,7 +97,7 @@ export function samplerCatalogEcosystems(): string[] {
 
 /** The version ids the generator's model picker lists for `ecosystem`, or none. */
 function listedVersionIds(ecosystem: string): number[] {
-  const probe = probeField('model', { workflow: SAMPLER_PROBE_WORKFLOW, ecosystem }, PROBE_CTX);
+  const probe = probeField('model', { workflow: SAMPLER_PROBE_WORKFLOW, baseModel: ecosystem }, PROBE_CTX);
   if (probe.kind !== 'present') return [];
   const versions = (probe.meta as { versions?: VersionGroup } | undefined)?.versions;
   if (!versions || !Array.isArray(versions.options)) return [];
@@ -110,7 +110,7 @@ function listedVersionIds(ecosystem: string): number[] {
  */
 export function getFamilySamplers(ecosystem: string): FamilySamplers | undefined {
   const base = toChoice(
-    probeField('sampler', { workflow: SAMPLER_PROBE_WORKFLOW, ecosystem }, PROBE_CTX)
+    probeField('sampler', { workflow: SAMPLER_PROBE_WORKFLOW, baseModel: ecosystem }, PROBE_CTX)
   );
   if (base.kind === 'undetermined') return undefined;
 
@@ -119,7 +119,7 @@ export function getFamilySamplers(ecosystem: string): FamilySamplers | undefined
     const version = toChoice(
       probeField(
         'sampler',
-        { workflow: SAMPLER_PROBE_WORKFLOW, ecosystem, model: { id } },
+        { workflow: SAMPLER_PROBE_WORKFLOW, baseModel: ecosystem, model: { id } },
         PROBE_CTX
       )
     );

@@ -14,7 +14,7 @@ import { flux3KleinModeOf } from '~/shared/form-graph/generation/image/flux3-kle
 import { removeEmpty } from '~/utils/object-helpers';
 import { defineHandler } from '../handlers/handler-factory';
 import { resourcesToLoras } from './types';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 type Flux3KleinInput =
   | ComfyFlux3KleinDistilledCreateImageInput
@@ -23,10 +23,10 @@ type Flux3KleinInput =
   | ComfyFlux3KleinBaseEditImageInput;
 
 export const createFlux3KleinInput = defineHandler<
-  EcosystemData<'Flux3Klein' | 'Flux3Klein_base'>,
+  SurfaceData<'Flux3Klein'>,
   [ImageGenStepTemplate]
 >((data, ctx) => {
-  const model = flux3KleinModeOf(data.ecosystem);
+  const model = flux3KleinModeOf(data.baseModel);
   const isBase = model === 'base';
   const hasImages = !!data.images?.length;
 

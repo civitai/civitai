@@ -66,7 +66,7 @@ describe('retired GPT Image v1', () => {
   it('records the remap as a model substitution', () => {
     const result = parseV1('txt2img');
     const events = substitutionsFromNotes(result.notes, {
-      ecosystem: 'OpenAI',
+      surface: 'OpenAI',
       workflow: 'txt2img',
     });
     expect(events.at(-1)).toEqual({

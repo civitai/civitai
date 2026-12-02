@@ -29,7 +29,7 @@ import { maxRandomSeed } from '~/server/common/constants';
 import { createComfyInput } from '../handlers/comfy-input';
 import { defineHandler } from '../handlers/handler-factory';
 import { buildControlNetSteps } from '../handlers/controlnets.helper';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 const IMAGE_GEN_ECOSYSTEM: Record<string, 'sd1' | 'sdxl' | undefined> = {
   SD1: 'sd1',
@@ -72,7 +72,7 @@ function getComfyKey(workflow: string, hasImages: boolean): string | undefined {
 }
 
 export const createStableDiffusionInput = defineHandler<
-  EcosystemData<'SD1' | 'SDXL' | 'Pony' | 'Illustrious' | 'NoobAI'>,
+  SurfaceData<'SD1' | 'SDXL' | 'Pony' | 'Illustrious' | 'NoobAI'>,
   (ImageGenStepTemplate | ComfyStepTemplate | PreprocessImageStepTemplate)[]
 >(async (data, ctx) => {
   if (!data.model) throw new Error('Model is required for SD family workflows');
@@ -84,7 +84,7 @@ export const createStableDiffusionInput = defineHandler<
   const comfyKey = getComfyKey(workflow, hasImages);
 
   const userResources = data.resources ?? [];
-  const draft = workflow === DRAFT_WORKFLOW ? getSdDraftMode(data.ecosystem) : undefined;
+  const draft = workflow === DRAFT_WORKFLOW ? getSdDraftMode(data.surface) : undefined;
   const sampler = draft ? draft.sampler : data.sampler ?? 'Euler';
   const steps = draft ? clampToRange(data.steps, draft.steps) : data.steps ?? 25;
   const cfgScale = draft ? clampToRange(data.cfgScale, draft.cfgScale) : data.cfgScale ?? 7;
@@ -143,16 +143,16 @@ export const createStableDiffusionInput = defineHandler<
     ctx.baseStepIndex
   );
 
-  const ecosystem = IMAGE_GEN_ECOSYSTEM[data.ecosystem];
+  const ecosystem = IMAGE_GEN_ECOSYSTEM[data.surface];
   // The sdcpp inputs carry no `controlNets` field, so a ControlNet request must name comfy.
   const comfyEngine =
     controlNets.length > 0 ||
     usesComfyEngine({
-      ecosystem: data.ecosystem,
+      surface: data.surface,
       enhancedCompatibility: data.enhancedCompatibility,
     });
   const embeddings = userResources.filter((r) => r.model?.type === 'TextualInversion');
-  if (!ecosystem) throw new Error(`No imageGen ecosystem for ${data.ecosystem}`);
+  if (!ecosystem) throw new Error(`No imageGen ecosystem for ${data.surface}`);
 
   const loras: Record<string, number> = {};
   for (const r of userResources) {

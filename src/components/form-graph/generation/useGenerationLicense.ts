@@ -7,18 +7,19 @@ import {
   hasAcceptedGenerationLicense,
   type GenerationLicenseTerms,
 } from '~/shared/constants/generation-license.constants';
+import { legacyEcosystemsOf } from '~/shared/generation/gates';
 import { trpcVanilla } from '~/utils/trpc';
 
 const settingsKey = ['generation-license', 'settings'] as const;
 
-/** `useGenerationLicenseFor`, reading the ecosystem from a form-graph store. */
+/** `useGenerationLicenseFor`, reading the base model from a form-graph store. */
 export function useGenerationLicense(store: GenerationStore): GenerationLicenseState {
-  const ecosystem = useSyncExternalStore(
+  const baseModel = useSyncExternalStore(
     (cb) => store.subscribe(cb),
-    () => (store.getSnapshot().state as { ecosystem?: string }).ecosystem,
+    () => (store.getSnapshot().state as { baseModel?: string }).baseModel,
     () => undefined
   );
-  return useGenerationLicenseFor(ecosystem);
+  return useGenerationLicenseFor(baseModel);
 }
 
 type GenerationLicenseState = {
@@ -29,15 +30,15 @@ type GenerationLicenseState = {
 };
 
 /**
- * The licence the ecosystem requires, and whether this user has accepted it. The server refuses
+ * The licence the base model requires, and whether this user has accepted it. The server refuses
  * the submit either way; this only lets the generator ask first instead of failing.
  *
  * Plain React Query over the vanilla client, and the optional session, so it works where neither a
  * tRPC provider nor a session is mounted (FormFooter's component tests). Without terms, it fetches
  * nothing.
  */
-export function useGenerationLicenseFor(ecosystem: string | undefined): GenerationLicenseState {
-  const terms = getGenerationLicenseTerms(ecosystem);
+export function useGenerationLicenseFor(baseModel: string | undefined): GenerationLicenseState {
+  const terms = getGenerationLicenseTerms(baseModel);
   const signedIn = useOptionalCivitaiSessionContext()?.type === 'authed';
   const queryClient = useQueryClient();
   const { data: settings, isLoading } = useQuery({
@@ -46,8 +47,11 @@ export function useGenerationLicenseFor(ecosystem: string | undefined): Generati
     enabled: !!terms && signedIn,
   });
   const mutation = useMutation({
-    mutationFn: (eco: string) =>
-      trpcVanilla.orchestrator.acceptGenerationLicense.mutate({ ecosystem: eco }),
+    // Sent as its ecosystem key, which earlier releases' servers read.
+    mutationFn: (baseModel: string) =>
+      trpcVanilla.orchestrator.acceptGenerationLicense.mutate({
+        ecosystem: legacyEcosystemsOf([baseModel])[0] ?? baseModel,
+      }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: settingsKey }),
   });
 
@@ -58,7 +62,7 @@ export function useGenerationLicenseFor(ecosystem: string | undefined): Generati
     // Signed out, the sign-in gate comes first; while settings load, wait rather than flash the notice.
     blocked: !!terms && signedIn && !isLoading && !accepted,
     accept: () => {
-      if (ecosystem) mutation.mutate(ecosystem);
+      if (baseModel) mutation.mutate(baseModel);
     },
     accepting: mutation.isPending,
   };

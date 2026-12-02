@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { getSurfaceGeneratingBaseModels, getSurfaces } from '@civitai/shared/basemodel2';
+import { ecosystemByKey } from '~/shared/constants/basemodel.constants';
 import type { GateRule } from './gates';
 import {
   applicableRulesFor,
@@ -6,6 +8,7 @@ import {
   disabledSelectionGates,
   experimentalTargets,
   gatedSelectionRefusal,
+  legacyEcosystemsOf,
   mergeGateStates,
   rulesToStates,
   unselectableVersionIds,
@@ -17,6 +20,7 @@ const rule = (overrides: Partial<GateRule>): GateRule => ({
   availableTo: 'nobody',
   presentation: 'disabled',
   message: undefined,
+  baseModels: [],
   ecosystems: [],
   workflows: [],
   modelVersionIds: [],
@@ -33,7 +37,7 @@ describe('experimental rules', () => {
 
   it('gates nothing — no target reaches the state map', () => {
     const states = rulesToStates([experimental]);
-    expect(states.ecosystems.get('Flux1')).toBeUndefined();
+    expect(states.surfaces.get('Flux1')).toBeUndefined();
     expect(states.workflows.get('txt2img')).toBeUndefined();
     expect(states.modelVersionIds.get(123)).toBeUndefined();
   });
@@ -46,7 +50,7 @@ describe('experimental rules', () => {
 
   it('collects its targets with the rule message', () => {
     const targets = experimentalTargets([{ ...experimental, message: 'still cooking' }]);
-    expect(targets.ecosystems.get('Flux1')).toBe('still cooking');
+    expect(targets.surfaces.get('Flux1')).toBe('still cooking');
     expect(targets.workflows.get('txt2img')).toBe('still cooking');
     expect(targets.modelVersionIds.get(123)).toBe('still cooking');
   });
@@ -56,12 +60,12 @@ describe('experimental rules', () => {
       experimental,
       rule({ id: 'r2', presentation: 'hidden', ecosystems: ['Flux1'] }),
     ]);
-    expect(states.ecosystems.get('Flux1')?.state).toBe('hidden');
+    expect(states.surfaces.get('Flux1')?.state).toBe('hidden');
   });
 
   it('is ignored by experimentalTargets when the rule is a real gate', () => {
     const targets = experimentalTargets([rule({ presentation: 'hidden', ecosystems: ['Flux1'] })]);
-    expect(targets.ecosystems.size).toBe(0);
+    expect(targets.surfaces.size).toBe(0);
   });
 
   // `availableTo` names who keeps ACCESS, and experimental grants none — so it
@@ -80,16 +84,61 @@ describe('experimental rules', () => {
     const applicable = applicableRulesFor(rules, user);
 
     expect(applicable.map((r) => r.id)).toEqual(['r1']); // the gate dropped, the warning didn't
-    expect(experimentalTargets(applicable).ecosystems.has('Flux1')).toBe(true);
+    expect(experimentalTargets(applicable).surfaces.has('Flux1')).toBe(true);
+  });
+});
+
+describe('base model targets', () => {
+  it("read an older rule's ecosystem as every base model of it", () => {
+    const { baseModels } = rulesToStates([rule({ presentation: 'hidden', ecosystems: ['SDXL'] })]);
+    expect(baseModels.has('SDXL 1.0')).toBe(true);
+    expect(baseModels.has('SDXL Lightning')).toBe(true);
+    expect(baseModels.has('Pony')).toBe(false);
+  });
+
+  it('gate one base model of a split family, leaving its siblings open', () => {
+    const { baseModels, surfaces } = rulesToStates([
+      rule({ presentation: 'hidden', ecosystems: ['Flux2Klein_9B'] }),
+    ]);
+    expect([...baseModels.keys()]).toEqual(['Flux.2 Klein 9B']);
+    expect(baseModels.get('Flux.2 Klein 9B')?.state).toBe('hidden');
+    expect(baseModels.has('Flux.2 Klein 4B')).toBe(false);
+    expect(surfaces.has('Flux2Klein')).toBe(false);
+  });
+
+  // The editor writes each base model's ecosystem key alongside, for a rollback. Read here, they
+  // would gate every sibling of the picked base model.
+  it("ignore a rule's ecosystems once it names base models", () => {
+    const { baseModels } = rulesToStates([
+      rule({ presentation: 'hidden', baseModels: ['SDXL Lightning'], ecosystems: ['SDXL'] }),
+    ]);
+    expect([...baseModels.keys()]).toEqual(['SDXL Lightning']);
+  });
+
+  // What a rolled-back release reads: without these the rule would gate nothing there.
+  it("carry each base model's ecosystem key for a release without base model targets", () => {
+    expect(legacyEcosystemsOf(['SDXL Lightning', 'SDXL 1.0'])).toEqual(['SDXL']);
+    expect(legacyEcosystemsOf(['Flux.2 Klein 9B'])).toEqual(['Flux2Klein_9B']);
+    const unmapped = getSurfaces()
+      .flatMap((s) => getSurfaceGeneratingBaseModels(s.key))
+      .filter((b) => !legacyEcosystemsOf([b]).some((key) => ecosystemByKey.has(key)));
+    expect(unmapped).toEqual([]);
+  });
+
+  it('gate a surface only when every base model it offers is gated', () => {
+    const one = rulesToStates([rule({ presentation: 'hidden', baseModels: ['SDXL Lightning'] })]);
+    expect(one.surfaces.has('SDXL')).toBe(false);
+    const all = rulesToStates([rule({ presentation: 'disabled', ecosystems: ['SDXL'] })]);
+    expect(all.surfaces.get('SDXL')?.state).toBe('disabled');
   });
 });
 
 describe('canGenerateBlockedTargets', () => {
-  it('blocks hidden ecosystems and versions', () => {
+  it('blocks hidden base models and versions', () => {
     const blocked = canGenerateBlockedTargets([
-      rule({ presentation: 'hidden', ecosystems: ['Flux1'], modelVersionIds: [123] }),
+      rule({ presentation: 'hidden', baseModels: ['Flux.1 D'], modelVersionIds: [123] }),
     ]);
-    expect([...blocked.ecosystems]).toEqual(['Flux1']);
+    expect([...blocked.baseModels]).toEqual(['Flux.1 D']);
     expect([...blocked.versionIds]).toEqual([123]);
   });
 
@@ -98,14 +147,14 @@ describe('canGenerateBlockedTargets', () => {
       rule({ presentation: 'disabled', ecosystems: ['SDXL'], modelVersionIds: [123] }),
       rule({ id: 'r2', presentation: 'disabled', availableTo: 'members', modelVersionIds: [456] }),
     ]);
-    expect(blocked.ecosystems.size + blocked.versionIds.size).toBe(0);
+    expect(blocked.baseModels.size + blocked.versionIds.size).toBe(0);
   });
 
   it('blocks nothing for an experimental rule', () => {
     const blocked = canGenerateBlockedTargets([
       rule({ presentation: 'experimental', ecosystems: ['Flux1'], modelVersionIds: [123] }),
     ]);
-    expect(blocked.ecosystems.size).toBe(0);
+    expect(blocked.baseModels.size).toBe(0);
     expect(blocked.versionIds.size).toBe(0);
   });
 });
@@ -141,13 +190,13 @@ describe('gatedSelectionRefusal', () => {
     );
   });
 
-  it('refuses a disabled ecosystem and workflow in their own words', () => {
+  it('refuses a disabled base model and workflow in their own words', () => {
     const rules = [
-      rule({ presentation: 'disabled', ecosystems: ['Flux1'] }),
+      rule({ presentation: 'disabled', baseModels: ['Flux.1 D'] }),
       rule({ id: 'r2', presentation: 'disabled', workflows: ['txt2img'] }),
     ];
 
-    expect(gatedSelectionRefusal(rules, { ecosystem: 'Flux1' })).toBe(
+    expect(gatedSelectionRefusal(rules, { baseModel: 'Flux.1 D' })).toBe(
       'This base model is currently unavailable.'
     );
     expect(gatedSelectionRefusal(rules, { workflow: 'txt2img' })).toBe(
@@ -179,7 +228,11 @@ describe('gatedSelectionRefusal', () => {
       rule({ id: 'r2', presentation: 'experimental', modelVersionIds: [123] }),
     ];
     expect(
-      gatedSelectionRefusal(rules, { ecosystem: 'SDXL', workflow: 'txt2img', versionIds: [123] })
+      gatedSelectionRefusal(rules, {
+        baseModel: 'SDXL 1.0',
+        workflow: 'txt2img',
+        versionIds: [123],
+      })
     ).toBeUndefined();
   });
 });
@@ -190,13 +243,13 @@ describe('disabledSelectionGates', () => {
   it('reports only the disabled targets', () => {
     const gates = disabledSelectionGates(
       [
-        rule({ presentation: 'disabled', ecosystems: ['Flux1'] }),
+        rule({ presentation: 'disabled', baseModels: ['Flux.1 D'] }),
         rule({ id: 'r2', presentation: 'disabled', availableTo: 'members', modelVersionIds: [1] }),
         rule({ id: 'r3', presentation: 'hidden', workflows: ['txt2img'] }),
       ],
-      { ecosystem: 'Flux1', workflow: 'txt2img', versionIds: [1] }
+      { baseModel: 'Flux.1 D', workflow: 'txt2img', versionIds: [1] }
     );
 
-    expect(gates).toEqual([{ subject: 'ecosystem', state: 'disabled', message: undefined }]);
+    expect(gates).toEqual([{ subject: 'baseModel', state: 'disabled', message: undefined }]);
   });
 });

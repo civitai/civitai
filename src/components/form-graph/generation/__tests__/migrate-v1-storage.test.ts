@@ -107,7 +107,7 @@ describe('buildV1MigrationIntent', () => {
     expect(state.quantity).toBe(3);
     expect(state.outputFormat).toBe('png');
     expect(state.priority).toBe('high');
-    expect(state.ecosystem).toBe('SDXL');
+    expect(state.surface).toBe('SDXL');
   });
 });
 
@@ -146,7 +146,7 @@ describe('migrateSelectionStorage', () => {
         ext: EXT,
         storage: { load: () => record, save: () => undefined },
       });
-      expect((store.getSnapshot().state as Record<string, unknown>).ecosystem).toBe('Chroma');
+      expect((store.getSnapshot().state as Record<string, unknown>).surface).toBe('Chroma');
     } finally {
       Object.defineProperty(globalThis, 'localStorage', { value: original, configurable: true });
     }

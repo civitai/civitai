@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
+import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import { klingVersionIds } from '~/shared/generation/version-ids';
 import type { GenerationCtx } from '~/shared/generation/context';
 
@@ -12,7 +13,7 @@ const EXT: GenerationCtx = {
 
 const storeOn = (workflow: string, modelId: number) => {
   const store = generationHub.createStore({ ext: EXT });
-  store.set({ workflow, ecosystem: 'Kling', prompt: 'x' });
+  store.set(normalizeSelection({ workflow, ecosystem: 'Kling', prompt: 'x' }));
   store.set({ model: { id: modelId, model: { type: 'Checkpoint' } } });
   return store;
 };

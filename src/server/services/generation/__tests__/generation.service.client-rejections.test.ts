@@ -73,7 +73,10 @@ vi.mock('~/server/utils/otel-helpers', () => ({
 
 import { TRPCError } from '@trpc/server';
 import { getHTTPStatusCodeFromError } from '@trpc/server/http';
-import { getGenerationData } from '~/server/services/generation/generation.service';
+import {
+  getGenerationData,
+  resolveImageMeta,
+} from '~/server/services/generation/generation.service';
 import type { GetGenerationDataSchema } from '~/server/schema/generation.schema';
 import { dbMock } from '~/__tests__/mocks/db.mock';
 
@@ -145,5 +148,16 @@ describe('generation.service — caller rejections are TRPCErrors, not plain Err
     )) as TRPCError;
 
     expect(isDriverAuthoredMessage(thrown.message, thrown)).toBe(false);
+  });
+});
+
+// Image remix (generate from an uploaded image's metadata) when no resource names a base model.
+describe('resolveImageMeta with no resources', () => {
+  // Meta written since the base model selection names its base model and no ecosystem.
+  it('keeps the base model the meta names', async () => {
+    const { params } = await resolveImageMeta({
+      input: { metadata: { prompt: 'a cat', baseModel: 'Flux.1 D', workflow: 'txt2img' } },
+    });
+    expect(params).toMatchObject({ ecosystem: 'Flux1', workflow: 'txt2img' });
   });
 });

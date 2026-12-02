@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
+import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import type { GenerationCtx } from '~/shared/generation/context';
 
 /**
@@ -14,7 +15,7 @@ import type { GenerationCtx } from '~/shared/generation/context';
  * for a hook that returns something the output also refuses.
  *
  * 🔴 THIS IS THE INGESTION PATH ONLY — do not read it as switch coverage. A family field is
- * stored per family (`resolution@Flux3`, `resolution@Ming`), so changing the ecosystem does not
+ * stored per family (`resolution@Flux3`, `resolution@Ming`), so changing the base model does not
  * carry the value: the target reads its own empty bucket and takes its default, nothing is
  * corrected, and no note appears. Measured in a browser: picking Flux3 `4k` and switching to
  * Ming lands on `1K` silently, which is the designed per-family memory, not a missed
@@ -49,6 +50,7 @@ function expectValid(store: Store, where: string) {
  */
 type Row = {
   name: string;
+  /** Read through `normalizeSelection`, as ingestion does: `ecosystem` names an old key. */
   pin: Record<string, unknown>;
   field: string;
   bad: unknown;
@@ -118,7 +120,7 @@ describe('an option that differs only in spelling is mapped, not dropped', () =>
     ['Qwen21', '2k', '2K'],
   ])('%s keeps %s as %s', (ecosystem, incoming, kept) => {
     const store = generationHub.createStore({ ext: EXT });
-    store.set({ workflow: 'txt2img', ecosystem, prompt: 'a cat' });
+    store.set(normalizeSelection({ workflow: 'txt2img', ecosystem, prompt: 'a cat' }));
     store.set({ resolution: incoming });
 
     expectValid(store, 'resolution');
@@ -129,7 +131,7 @@ describe('an option that differs only in spelling is mapped, not dropped', () =>
   // is not just accepting everything.
   it('a tier the family does not have still falls back to the default', () => {
     const store = generationHub.createStore({ ext: EXT });
-    store.set({ workflow: 'txt2img', ecosystem: 'Ming', prompt: 'a cat' });
+    store.set(normalizeSelection({ workflow: 'txt2img', ecosystem: 'Ming', prompt: 'a cat' }));
     store.set({ resolution: '4k' });
 
     expectValid(store, 'resolution');
@@ -139,7 +141,7 @@ describe('an option that differs only in spelling is mapped, not dropped', () =>
 describe('an inline field heals a trusted write it would otherwise refuse', () => {
   it.each(ROWS)('$name', ({ pin, field, bad, expected }) => {
     const store = generationHub.createStore({ ext: EXT });
-    store.set(pin);
+    store.set(normalizeSelection(pin));
 
     // The field has to exist for this pin, or the row is asserting nothing.
     expect(store.getField(field), `${field} is not mounted for this pin`).toBeDefined();
@@ -159,13 +161,15 @@ describe('an inline field heals a trusted write it would otherwise refuse', () =
   describe('permissive-input fields truncate or clamp in `coerce`', () => {
     it('ace title truncates to its cap', () => {
       const store = generationHub.createStore({ ext: EXT });
-      store.set({
-        workflow: 'txt2music',
-        ecosystem: 'Ace',
-        aceAudioMode: 'custom',
-        prompt: 'a tune',
-        musicDescription: 'a calm piano piece',
-      });
+      store.set(
+        normalizeSelection({
+          workflow: 'txt2music',
+          ecosystem: 'Ace',
+          aceAudioMode: 'custom',
+          prompt: 'a tune',
+          musicDescription: 'a calm piano piece',
+        })
+      );
       expect(
         store.getField('title'),
         'title is not mounted — the row asserts nothing'
@@ -177,13 +181,15 @@ describe('an inline field heals a trusted write it would otherwise refuse', () =
 
     it('ace bpm clamps into range', () => {
       const store = generationHub.createStore({ ext: EXT });
-      store.set({
-        workflow: 'txt2music',
-        ecosystem: 'Ace',
-        aceAudioMode: 'custom',
-        prompt: 'a tune',
-        musicDescription: 'a calm piano piece',
-      });
+      store.set(
+        normalizeSelection({
+          workflow: 'txt2music',
+          ecosystem: 'Ace',
+          aceAudioMode: 'custom',
+          prompt: 'a tune',
+          musicDescription: 'a calm piano piece',
+        })
+      );
       const meta = store.getField('bpm')?.meta as { min: number; max: number } | undefined;
       expect(meta, 'the field is not mounted — the row asserts nothing').toBeDefined();
       store.set({ bpm: meta!.max + 1000 });
@@ -193,7 +199,7 @@ describe('an inline field heals a trusted write it would otherwise refuse', () =
 
     it('ace duration clamps into range', () => {
       const store = generationHub.createStore({ ext: EXT });
-      store.set({ workflow: 'txt2music', ecosystem: 'Ace', prompt: 'a tune' });
+      store.set(normalizeSelection({ workflow: 'txt2music', ecosystem: 'Ace', prompt: 'a tune' }));
       const meta = store.getField('duration')?.meta as { min: number; max: number } | undefined;
       expect(meta, 'the field is not mounted — the row asserts nothing').toBeDefined();
       store.set({ duration: meta!.max + 1000 });

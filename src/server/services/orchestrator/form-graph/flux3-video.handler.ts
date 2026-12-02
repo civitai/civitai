@@ -13,9 +13,9 @@ import { throwBadRequestError } from '~/server/utils/errorHandling';
 import { FLUX3_KEYFRAMES_WORKFLOW } from '~/shared/form-graph/generation/video/flux3-video.graph';
 import { removeEmpty } from '~/utils/object-helpers';
 import { defineHandler } from '../handlers/handler-factory';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
-type Flux3VideoData = EcosystemData<'Flux3Video'>;
+type Flux3VideoData = SurfaceData<'Flux3Video'>;
 type Flux3V3Data = Extract<Flux3VideoData, { flux3VideoVersion: 'v3' }>;
 type Flux3MaxData = Extract<Flux3VideoData, { flux3VideoVersion: 'max' }>;
 

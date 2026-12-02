@@ -392,4 +392,37 @@ describe('saved params', () => {
     expect(next.resolveBaseModel('Flux2Klein_4B')).toBe('Flux.2 Klein 4B');
     expect(next.resolveBaseModel('No Such Key')).toBeUndefined();
   });
+
+  it("a split family's old key is its own base model, not the surface default", () => {
+    expect(next.resolveBaseModel('WanVideo-25-T2V')).toBe('Wan Video 2.5 T2V');
+    expect(next.resolveBaseModel('WanVideo14B_I2V_480p')).toBe('Wan Video 14B i2v 480p');
+    expect(next.resolveBaseModel('LTXV25')).toBe('LTXV 2.5');
+    expect(next.resolveBaseModel('ZImageBase')).toBe('ZImageBase');
+  });
+
+  // The picker hands over a surface key; `LTXV` is also an older base model that doesn't generate.
+  it('a surface key is its default even where a base model shares the key', () => {
+    expect(next.resolveBaseModel('LTXV')).toBe('LTXV 2.3');
+  });
+
+  // A stored gate rule on one split-family key must not gate that key's siblings.
+  it("an old surface key names the surface's base models that have no key of their own", () => {
+    expect(next.baseModelsOfEcosystem('Flux2Klein_9B')).toEqual(['Flux.2 Klein 9B']);
+    expect(next.baseModelsOfEcosystem('WanVideo')).not.toContain('Wan Video 2.5 T2V');
+    expect(next.baseModelsOfEcosystem('SDXL')).toContain('SDXL Lightning');
+  });
+});
+
+describe('generating base models of a surface', () => {
+  // A switched-off generation row still has settings; counting it would leave a surface open,
+  // and land a pick, on a base model that doesn't generate.
+  it('leaves out a base model whose generation is switched off', () => {
+    expect(next.getSurfaceBaseModels('Ideogram')).toContain('Ideogram 4.0');
+    expect(next.getSurfaceGeneratingBaseModels('Ideogram')).not.toContain('Ideogram 4.0');
+    const wrong = next
+      .getSurfaces()
+      .flatMap((s) => next.getSurfaceGeneratingBaseModels(s.key))
+      .filter((b) => !next.isSupported(b, 'generation'));
+    expect(wrong).toEqual([]);
+  });
 });

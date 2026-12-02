@@ -12,9 +12,9 @@ import type {
 import { removeEmpty } from '~/utils/object-helpers';
 import { viduVersionIds } from '~/shared/form-graph/generation/video/vidu.graph';
 import { defineHandler } from '../handlers/handler-factory';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
-type ViduData = EcosystemData<'Vidu'>;
+type ViduData = SurfaceData<'Vidu'>;
 
 export const createViduInput = defineHandler<ViduData, [VideoGenStepTemplate]>((data) => {
   const modelId = data.model?.id;

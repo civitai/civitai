@@ -54,11 +54,11 @@ function GeneratorMessageAlert({ message }: { message: GeneratorMessage }) {
 
 export function GeneratorMessageAlerts({ selection }: { selection: GateSelectionValues }) {
   const { generatorMessages } = useGenerationConfig();
-  const { ecosystem, workflow, versionIds } = gateSelectionFrom(selection);
-  const fingerprint = `${ecosystem ?? ''}|${workflow ?? ''}|${versionIds?.join(',') ?? ''}`;
+  const { baseModel, workflow, versionIds } = gateSelectionFrom(selection);
+  const fingerprint = `${baseModel ?? ''}|${workflow ?? ''}|${versionIds?.join(',') ?? ''}`;
 
   const matches = useMemo(
-    () => messagesForSelection(generatorMessages, { ecosystem, workflow, versionIds }),
+    () => messagesForSelection(generatorMessages, { baseModel, workflow, versionIds }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- selection is rebuilt each render; compare by value
     [generatorMessages, fingerprint]
   );

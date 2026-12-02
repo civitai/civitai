@@ -3,9 +3,9 @@
 import type { MochiVideoGenInput, VideoGenStepTemplate } from '@civitai/orchestration-client';
 import { removeEmpty } from '~/utils/object-helpers';
 import { defineHandler } from '../handlers/handler-factory';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
-export const createMochiInput = defineHandler<EcosystemData<'Mochi'>, [VideoGenStepTemplate]>(
+export const createMochiInput = defineHandler<SurfaceData<'Mochi'>, [VideoGenStepTemplate]>(
   (data) => [
     {
       $type: 'videoGen',

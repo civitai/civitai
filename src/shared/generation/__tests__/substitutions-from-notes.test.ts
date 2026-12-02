@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { getSurfaceKeyFor } from '@civitai/shared/basemodel2';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
 import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import { getWorkflowCapability } from '../workflow-capability';
@@ -57,12 +58,12 @@ describe('substitutionsFromNotes matches the substitution that actually took eff
       };
       const result = generationHub.parse(normalizeSelection(input as never), ctx() as never);
       const state = (result.success ? result.state : {}) as {
-        ecosystem?: string;
+        surface?: string;
         workflow?: string;
         model?: { id?: number };
       };
       const events = substitutionsFromNotes(result.notes, {
-        ecosystem: state.ecosystem ?? pair.ecosystem,
+        surface: state.surface ?? getSurfaceKeyFor(pair.ecosystem),
         workflow: state.workflow ?? pair.workflow,
       });
       const appliedId = state.model?.id;
@@ -95,12 +96,12 @@ describe('substitutionsFromNotes matches the substitution that actually took eff
         ctx() as never
       );
       const state = (result.success ? result.state : {}) as {
-        ecosystem?: string;
+        surface?: string;
         workflow?: string;
       };
       if (
         !substitutionsFromNotes(result.notes, {
-          ecosystem: state.ecosystem ?? pair.ecosystem,
+          surface: state.surface ?? getSurfaceKeyFor(pair.ecosystem),
           workflow: state.workflow ?? pair.workflow,
         }).length
       )

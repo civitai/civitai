@@ -1,4 +1,6 @@
 import type { RingProgressProps, TooltipProps } from '@mantine/core';
+import { resolveBaseModel } from '@civitai/shared/basemodel2';
+import { surfaceOfParams } from '~/shared/form-graph/generation/base-model';
 import {
   ActionIcon,
   Alert,
@@ -56,7 +58,6 @@ import {
   orchestratorCompletedStatuses,
   orchestratorPendingStatuses,
 } from '~/shared/constants/generation.constants';
-import { getEcosystem } from '~/shared/constants/basemodel.constants';
 import { isRawAirResource } from '~/shared/utils/air';
 import { generationGraphPanel, generationGraphStore } from '~/store/generation-graph.store';
 import { formatDateMin } from '~/utils/date-helpers';
@@ -193,24 +194,24 @@ export function QueueItem({
     // reads step params.
     const replayParams = request.params;
     const isTxt2Img = replayParams?.workflow === 'txt2img';
-    // 3D Models: pin the ecosystem so the form's discriminator activates the
+    // 3D Models: pin the base model so the form's discriminator activates the
     // matching subgraph (auto-hiding the checkpoint picker via Controller's
     // null return) and lands the user on the 3D Models segment with all params
     // pre-filled and the SAME model (Meshy/Tripo/Hunyuan3D) they generated
-    // with. The ecosystem is carried in the params snapshot; fall back to
+    // with. The base model is carried in the params snapshot; fall back to
     // PolyGen (Meshy) for legacy items generated before the model selector.
     const isPolyGenReplay = request.steps.some((s) => s.$type === 'polyGen');
-    const replayEcosystem = (replayParams?.ecosystem as string | undefined) ?? 'PolyGen';
+    const replaySurface = (replayParams && surfaceOfParams(replayParams)) ?? 'PolyGen';
     const polyGenOverrides = isPolyGenReplay
       ? {
-          ecosystem: replayEcosystem,
+          baseModel: resolveBaseModel(replaySurface),
           workflow:
             (replayParams?.workflow as string | undefined) ??
             // Tripo/Hunyuan3D are image-to-3D only; only PolyGen (Meshy) has a
             // text-to-3D branch, so consult its `process` for those items.
             // `multiImageTo3D` is Meshy v7's multi-view operation — also
             // image-driven, so it must not fall through to txt2model3d.
-            (replayEcosystem !== 'PolyGen' ||
+            (replaySurface !== 'PolyGen' ||
             request.steps.some(
               (s) =>
                 s.$type === 'polyGen' &&
@@ -288,14 +289,14 @@ export function QueueItem({
       : null;
 
   // The model (Meshy/Tripo/Hunyuan3D) that generated the mesh. Derived from the
-  // ecosystem carried in the params snapshot; legacy items predate the model
-  // selector, so any 3D item without an ecosystem is Meshy (PolyGen).
+  // base model carried in the params snapshot; legacy items predate the model
+  // selector, so any 3D item without one is Meshy (PolyGen).
   const polyGenModelVersion = isPolyGen
     ? (migrateModel3dParams(params as Record<string, unknown>).version as string | undefined)
     : undefined;
   const polyGenModelLabel = isPolyGen
     ? [
-        POLYGEN_ECOSYSTEM_MODEL_LABELS[params.ecosystem as string] ?? 'Meshy',
+        POLYGEN_ECOSYSTEM_MODEL_LABELS[surfaceOfParams(params) ?? ''] ?? 'Meshy',
         POLYGEN_VERSION_LABELS.get(polyGenModelVersion ?? ''),
       ]
         .filter(Boolean)
@@ -592,7 +593,7 @@ function ResourceRow({
               px={4}
               onClick={() => {
                 generationGraphStore.setData({
-                  params: { ecosystem: getEcosystem(resource.baseModel)?.key },
+                  params: { baseModel: resource.baseModel },
                   resources: [resource],
                   runType: 'run',
                 });
@@ -647,7 +648,7 @@ function ResourceRow({
           px={4}
           onClick={() => {
             generationGraphStore.setData({
-              params: { ecosystem: getEcosystem(resource.baseModel)?.key },
+              params: { baseModel: resource.baseModel },
               resources: [resource],
               runType: 'run',
             });

@@ -29,7 +29,7 @@ import {
 import { showErrorNotification, showSuccessNotification } from '~/utils/notifications';
 import { trpc } from '~/utils/trpc';
 
-type EcosystemLike = { ecosystem?: string };
+type SurfaceLike = { surface?: string };
 
 const makeIsComputed = (graph: GenerationFormBridge) => {
   const computed = new Set(graph.getComputedKeys());
@@ -37,7 +37,7 @@ const makeIsComputed = (graph: GenerationFormBridge) => {
 };
 
 /**
- * Hook: publishes the current graph's ecosystem + snapshot-getter to the
+ * Hook: publishes the current graph's surface + snapshot-getter to the
  * preset store so the header button (which lives outside the graph context)
  * can use them.
  */
@@ -48,12 +48,12 @@ function usePresetGraphBridge(graph: GenerationFormBridge) {
   useEffect(() => {
     const getFilteredSnapshot = (): PresetValues =>
       filterPresetValues(graph.getState(), makeIsComputed(graph));
-    const readEcosystem = () => (graph.getState() as EcosystemLike).ecosystem ?? null;
+    const readSurface = () => (graph.getState() as SurfaceLike).surface ?? null;
 
-    setBridge({ ecosystem: readEcosystem(), getFilteredSnapshot });
+    setBridge({ surface: readSurface(), getFilteredSnapshot });
 
-    const unsub = graph.subscribeKey('ecosystem', () => {
-      setBridge({ ecosystem: readEcosystem() });
+    const unsub = graph.subscribeKey('surface', () => {
+      setBridge({ surface: readSurface() });
     });
 
     return () => {
@@ -119,14 +119,14 @@ export function PresetControl() {
 
   const openSaveAs = () => {
     const values = { ...filteredSnapshot };
-    if (!values.ecosystem) return;
+    if (!values.surface) return;
     dialogStore.trigger({ id: 'save-preset', component: SavePresetModal });
   };
 
   const handleSaveDirty = () => {
     if (!activePresetId) return;
     const values = { ...filteredSnapshot };
-    if (!values.ecosystem) return;
+    if (!values.surface) return;
     updatePreset.mutate({ id: activePresetId, values });
   };
 

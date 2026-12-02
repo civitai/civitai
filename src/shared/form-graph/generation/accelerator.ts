@@ -1,10 +1,5 @@
 import { defineGraph } from 'form-graph';
-import {
-  getAccelerators,
-  getAddonOptions,
-  resolveBaseModel,
-  type AcceleratorKind,
-} from '@civitai/shared/basemodel2';
+import { getAccelerators, getAddonOptions, type AcceleratorKind } from '@civitai/shared/basemodel2';
 import { TURBO_VARIANT_MODEL_TYPES } from '~/shared/constants/generation.constants';
 import {
   resourcesDef,
@@ -20,13 +15,12 @@ export type AcceleratorOption = ReturnType<typeof getAccelerators>[number];
 type SliderOpts = Parameters<typeof sliderDef>[0];
 type SamplingKey = 'steps' | 'cfgScale';
 
-/** The checkpoint's base model: the hydrated model's, else the generator entry's default. */
-const checkpointBaseModel = (ecosystem: string, model: unknown) =>
-  (model as ResourceData | undefined)?.baseModel ?? resolveBaseModel(ecosystem);
+/** The checkpoint's base model: the hydrated model's, else the selection. */
+const checkpointBaseModel = (baseModel: string, model: unknown) =>
+  (model as ResourceData | undefined)?.baseModel ?? baseModel;
 
-export function acceleratorsFor(ecosystem: string, model: unknown): AcceleratorOption[] {
-  const key = checkpointBaseModel(ecosystem, model);
-  return key ? getAccelerators(key) : [];
+export function acceleratorsFor(baseModel: string, model: unknown): AcceleratorOption[] {
+  return getAccelerators(checkpointBaseModel(baseModel, model));
 }
 
 export const acceleratorKindOf = (resource: unknown): AcceleratorKind | undefined =>
@@ -51,10 +45,8 @@ function activeAccelerator(
 }
 
 /** LoRAs of the types an accelerator can be, from the base models the fit rows load on the checkpoint. */
-function acceleratorLoraOptions(ecosystem: string, model: unknown): ResourceSelectOption[] {
-  const key = checkpointBaseModel(ecosystem, model);
-  if (!key) return [];
-  return getAddonOptions(key)
+function acceleratorLoraOptions(baseModel: string, model: unknown): ResourceSelectOption[] {
+  return getAddonOptions(checkpointBaseModel(baseModel, model))
     .filter((o) => TURBO_VARIANT_MODEL_TYPES.includes(o.type))
     .map((o) => ({ type: o.type, baseModels: o.full, partialSupport: o.partial }));
 }
@@ -93,16 +85,16 @@ export function additionalResources<T>(
 }
 
 function acceleratorResourcesDef(opts: {
-  ecosystem: string;
+  baseModel: string;
   model: unknown;
   limit: number;
   accelerators: AcceleratorOption[];
 }) {
-  const { ecosystem, model, limit, accelerators } = opts;
+  const { baseModel, model, limit, accelerators } = opts;
   const kinds = accelerators.map((a) => a.kind);
   const isAccelerator = isAcceleratorOf(kinds);
-  const loraOptions = acceleratorLoraOptions(ecosystem, model);
-  const def = resourcesDef({ ecosystem, limit });
+  const loraOptions = acceleratorLoraOptions(baseModel, model);
+  const def = resourcesDef({ baseModel, limit });
   return {
     ...def,
     meta: (value: ResourceData[] | undefined) => {
@@ -143,21 +135,21 @@ function acceleratorResourcesDef(opts: {
 }
 
 type ResourceBlockNeeds = {
-  ecosystem: string;
+  baseModel: string;
   limits: { maxResources: number };
   model?: unknown;
 };
 
 export const acceleratorResources = ({ _ext }: { _ext: ResourceBlockNeeds }) => {
-  const base = { ecosystem: _ext.ecosystem, limit: _ext.limits.maxResources };
-  const accelerators = acceleratorsFor(_ext.ecosystem, _ext.model);
+  const base = { baseModel: _ext.baseModel, limit: _ext.limits.maxResources };
+  const accelerators = acceleratorsFor(_ext.baseModel, _ext.model);
   return accelerators.length
     ? acceleratorResourcesDef({ ...base, model: _ext.model, accelerators })
     : resourcesDef(base);
 };
 
 type AcceleratorSliderCtx = {
-  _ext: { ecosystem: string; model?: unknown };
+  _ext: { baseModel: string; model?: unknown };
   resources?: readonly unknown[];
 };
 
@@ -169,7 +161,7 @@ type AcceleratorSliderCtx = {
 export const acceleratorSlider =
   (opts: SliderOpts, key: SamplingKey) => (ctx: AcceleratorSliderCtx) => {
     const { _ext, resources } = ctx;
-    const accelerators = acceleratorsFor(_ext.ecosystem, _ext.model);
+    const accelerators = acceleratorsFor(_ext.baseModel, _ext.model);
     const active = activeAccelerator(
       resources,
       accelerators.map((a) => a.kind)

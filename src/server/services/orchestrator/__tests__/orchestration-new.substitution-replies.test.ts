@@ -180,6 +180,7 @@ describe('gate rules — a disabled version is refused, not costed', () => {
     availableTo: 'nobody',
     presentation: 'disabled',
     message: 'Back Monday.',
+    baseModels: [],
     ecosystems: [],
     workflows: [],
     modelVersionIds: [QWEN_DEFAULT],
@@ -222,13 +223,14 @@ describe('gate rules — a disabled version is refused, not costed', () => {
 // runs, so their refusal is the only text an API caller (an App Blocks app)
 // gets. A shown rule's message has to ride on it; a hidden rule's must not. The
 // stable prefix stays, because callers match on it.
-describe('gate rules — an ecosystem/workflow refusal says why', () => {
+describe('gate rules — a base model/workflow refusal says why', () => {
   const rule = (overrides: Record<string, unknown>) => ({
     id: 'gate-2',
     name: 'outage',
     availableTo: 'nobody',
     presentation: 'disabled',
     message: 'Back Monday.',
+    baseModels: [],
     ecosystems: [],
     workflows: [],
     modelVersionIds: [],
@@ -248,9 +250,10 @@ describe('gate rules — an ecosystem/workflow refusal says why', () => {
     return undefined;
   };
 
+  // An older rule, naming the ecosystem: it gates the base models the request resolves to.
   it('🔴 a disabled ecosystem is refused with the rule message after the stable text', async () => {
     expect(await refusalOf([rule({ ecosystems: ['Qwen'] })])).toContain(
-      'Validation failed: ecosystem: Ecosystem is currently unavailable. Back Monday.'
+      'Validation failed: baseModel: Ecosystem is currently unavailable. Back Monday.'
     );
   });
 
@@ -269,7 +272,7 @@ describe('gate rules — an ecosystem/workflow refusal says why', () => {
     expect(message).not.toContain('Workflow is currently unavailable.');
   });
 
-  // No hidden-ecosystem case here: a hidden ecosystem falls back to the default
+  // No hidden-base-model case here: a hidden base model falls back to the default
   // at the input boundary, so this path never refuses it. Its refusal and the
   // stripped message are pinned at the unit level in `gate-refusal-reason.test.ts`.
 });

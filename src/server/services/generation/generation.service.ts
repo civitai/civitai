@@ -102,9 +102,7 @@ import { isCreatorTipEligible } from '~/shared/utils/creator-tip';
 import { isDefined } from '~/utils/type-guards';
 import type { BaseModelGroup } from '~/shared/constants/basemodel.constants';
 import {
-  baseModelByName,
   isBaseModelGenerationDisabled,
-  ecosystemById,
   SELF_HOSTED_ECOSYSTEM_KEYS,
 } from '~/shared/constants/basemodel.constants';
 import { getVisibleSystemWildcardSetIdsByVersionId } from '~/server/services/generation/version-generation-state.service';
@@ -463,10 +461,14 @@ function resolveGraphParamsFromImageMeta({
       ? (metaRecord.type as string)
       : (metaRecord.process as string | undefined);
 
+  // Meta written since the base model selection names its base model and no ecosystem; the
+  // resources' answer wins, but an image with none keeps the meta's.
+  const selected =
+    baseModel ?? (typeof metaRecord.baseModel === 'string' ? metaRecord.baseModel : undefined);
   // If the ecosystem is 'other' or missing, try to infer from the checkpoint resource
   let ecosystem =
     (metaRecord.ecosystem as string | undefined) ??
-    (baseModel ? getEcosystem(baseModel)?.key : undefined);
+    (selected ? getEcosystem(selected)?.key : undefined);
   if (!ecosystem || ecosystem === 'Other') {
     const checkpoint = allResources.find((x) => x.model.type === 'Checkpoint');
     if (checkpoint) {
@@ -486,7 +488,7 @@ function resolveGraphParamsFromImageMeta({
   const meta = {
     ...restMeta,
     ...cleanedPrompts,
-    baseModel,
+    baseModel: selected,
     engine,
     ecosystem,
     process,
@@ -1200,7 +1202,7 @@ const explicitCoveredModelAirs = [fluxUltraAir, ponyV7Air];
 const explicitCoveredModelVersionIds = explicitCoveredModelAirs.map((air) => parseAIR(air).version);
 
 /**
- * The ecosystems / version IDs the gate rules HIDE for this user — the only state
+ * The base models / version IDs the gate rules HIDE for this user — the only state
  * that hard-blocks `canGenerate`. Membership is intentionally ignored (no tier
  * lookup): `isMember: true` drops member-restricted rules, leaving the
  * moderator / tester / kill-switch rules, which need only the (already-resolved)
@@ -1275,16 +1277,8 @@ export function getResourceCanGenerate({
 
   if (isBaseModelGenerationDisabled(resource.baseModel)) canGenerate = false;
 
-  if (canGenerate) {
-    const baseModel = baseModelByName.get(resource.baseModel);
-    const ecosystemKey = baseModel ? ecosystemById.get(baseModel.ecosystemId)?.key : undefined;
-    if (
-      hiddenGates.versionIds.has(resource.id) ||
-      (ecosystemKey && hiddenGates.ecosystems.has(ecosystemKey))
-    ) {
-      canGenerate = false;
-    }
-  }
+  if (hiddenGates.versionIds.has(resource.id) || hiddenGates.baseModels.has(resource.baseModel))
+    canGenerate = false;
 
   return canGenerate;
 }
@@ -1353,7 +1347,7 @@ export async function resolveCanGenerateForVersions(
     needsStandardGate
       ? getCanGenerateHiddenGates(ctx.user)
       : Promise.resolve<CanGenerateBlockedTargets>({
-          ecosystems: new Set(),
+          baseModels: new Set(),
           versionIds: new Set(),
         }),
   ]);

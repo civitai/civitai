@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { familyKeyFor } from '../base-model';
-import { ecosystemToVersionDef, wanBaseModelFor, wanVersionDefs } from '../video/wan.graph';
+import { wanBaseModelFor, wanVersionDefs, wanVersionOf } from '../video/wan.graph';
 
 describe('the Wan version picker', () => {
   // A version whose key has no base model would make its button do nothing.
@@ -8,7 +7,7 @@ describe('the Wan version picker', () => {
     const broken = wanVersionDefs.flatMap((def) =>
       ['txt2vid', 'img2vid'].flatMap((workflow) => {
         const baseModel = wanBaseModelFor(def.version, workflow);
-        const version = ecosystemToVersionDef.get(familyKeyFor(baseModel) ?? '')?.version;
+        const version = baseModel ? wanVersionOf(baseModel) : undefined;
         return version === def.version ? [] : [`${def.version} ${workflow} -> ${baseModel}`];
       })
     );

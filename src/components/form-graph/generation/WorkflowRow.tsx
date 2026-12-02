@@ -8,25 +8,25 @@ import classes from './WorkflowRow.module.scss';
 
 /**
  * The form's top: two cards. The workflow with its modes, then the model card, headed by the
- * ecosystem that decides it, holding the form's model and versions from `GenerationSetupModel`.
+ * base model picker, holding the form's model and versions from `GenerationSetupModel`.
  */
 export function WorkflowRow({
   workflow,
-  ecosystemId,
+  baseModel,
   onBack,
   onChange,
   isCompatible,
   isMember,
-  ecosystemInput,
+  baseModelInput,
   modes,
 }: {
   workflow: string;
-  ecosystemId?: number;
+  baseModel?: string;
   onBack?: () => void;
   onChange: (graphKey: string) => void;
   isCompatible?: (optionId: string) => boolean;
   isMember?: boolean;
-  ecosystemInput: ReactNode;
+  baseModelInput: ReactNode;
   modes: ChoiceOption[];
 }) {
   return (
@@ -34,7 +34,7 @@ export function WorkflowRow({
       <div className={classes.setupCard}>
         <WorkflowPicker
           value={workflow}
-          ecosystemId={ecosystemId}
+          baseModel={baseModel}
           onChange={(graphKey) => onChange(graphKey)}
           isCompatible={isCompatible}
           isMember={isMember}
@@ -51,7 +51,7 @@ export function WorkflowRow({
         )}
       </div>
       <div className={classes.setupCard}>
-        {ecosystemInput}
+        {baseModelInput}
         <RenderGenerationSetupModel className={classes.model} />
       </div>
     </div>

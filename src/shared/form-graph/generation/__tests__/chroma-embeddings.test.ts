@@ -47,7 +47,7 @@ describe('Chroma does not accept embeddings', () => {
     const resources = (result.data as { resources?: { id: number }[] }).resources ?? [];
     expect(resources.map((r) => r.id)).toEqual([222]);
     expect(result.notes).toContainEqual(
-      expect.objectContaining({ key: 'resources', kind: 'ecosystem_incompatible' })
+      expect.objectContaining({ key: 'resources', kind: 'base_model_incompatible' })
     );
   });
 });

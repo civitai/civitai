@@ -213,7 +213,7 @@ const versions = branch('klingVersion', versionOf, { legacy, v3, v4 });
 export const kling = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) => {
     const base = checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: { options: klingVersionOptions },

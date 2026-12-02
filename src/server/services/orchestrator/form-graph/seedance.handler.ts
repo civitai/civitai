@@ -7,7 +7,7 @@ import type { SeedanceVideoGenInput, VideoGenStepTemplate } from '@civitai/orche
 import { removeEmpty } from '~/utils/object-helpers';
 import { seedanceVersionIds } from '~/shared/form-graph/generation/video/seedance.graph';
 import { defineHandler } from '../handlers/handler-factory';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 const versionIdToModel = new Map<number, SeedanceVideoGenInput['model']>(
   Object.entries(seedanceVersionIds).map(([model, id]) => [
@@ -16,7 +16,7 @@ const versionIdToModel = new Map<number, SeedanceVideoGenInput['model']>(
   ])
 );
 
-export const createSeedanceInput = defineHandler<EcosystemData<'Seedance'>, [VideoGenStepTemplate]>(
+export const createSeedanceInput = defineHandler<SurfaceData<'Seedance'>, [VideoGenStepTemplate]>(
   (data) => {
     const images = data.images?.map((x) => x.url);
     const model = (data.model && versionIdToModel.get(data.model.id)) ?? 'v2';

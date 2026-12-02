@@ -27,6 +27,8 @@ import { trainingModelInfo } from '../../src/utils/training';
 
 const out = path.resolve(__dirname, '../../packages/civitai-shared/src/catalogue/explicit/data.ts');
 
+// Declared defaults are carried by key: a base model the constants lack changes id when main adds one.
+const writtenKey = new Map(written.baseModel.map((b) => [b.id, b.key]));
 const t = tablesFromConstants(
   [
     ...Object.values(trainingModelInfo).map((v) => ({
@@ -48,7 +50,7 @@ const t = tablesFromConstants(
   ]),
   new Map(
     written.baseModelSupport.flatMap((r) =>
-      r.support === 'generation' ? [[r.baseModelId, r.settings] as const] : []
+      r.support === 'generation' ? [[writtenKey.get(r.baseModelId)!, r.settings] as const] : []
     )
   )
 );

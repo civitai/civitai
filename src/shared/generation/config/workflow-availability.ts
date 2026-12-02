@@ -20,6 +20,11 @@ function listFor(workflowId: string): number[] | undefined {
   return lists.length ? lists : undefined;
 }
 
+/** The base models a workflow lists, in its order (its default first); none for a standalone one. */
+export function getBaseModelsForWorkflow(workflowId: string): string[] {
+  return (listFor(workflowId) ?? []).map((id) => catalogue.baseModel(id).key);
+}
+
 /** Replaces `isWorkflowAvailable`. A standalone workflow is available to every base model. */
 export function isWorkflowAvailableFor(workflowId: string, baseModelKey: string): boolean {
   if (!workflowConfigByKey.get(workflowId)) return false;
@@ -75,4 +80,43 @@ export function getWorkflowModesFor(
       };
     });
   return modes.length > 1 ? modes : [];
+}
+
+/** Drops the workflow options every base model of which is hidden. */
+export function filterWorkflowsByHiddenBaseModels<T extends { workflows: WorkflowOption[] }>(
+  grouped: T[],
+  hidden: ReadonlySet<string>
+): T[] {
+  if (hidden.size === 0) return grouped;
+  return grouped.map((group) => ({
+    ...group,
+    workflows: group.workflows.filter((w) => {
+      const ids = workflowBaseModelIds[w.id];
+      return !ids || ids.some((id) => !hidden.has(catalogue.baseModel(id).key));
+    }),
+  }));
+}
+
+/** Whether a workflow option, an alias included, offers the base model. */
+export function optionOffers(optionId: string, baseModelKey: string | undefined): boolean {
+  const b = getBaseModel(baseModelKey);
+  return !!b && !!workflowBaseModelIds[optionId]?.includes(b.id);
+}
+
+/**
+ * A workflow's label for a base model: the option offering it, which can name the workflow
+ * differently, else the workflow's own.
+ */
+export function getWorkflowLabelFor(
+  graphKey: string,
+  baseModelKey?: string,
+  modelVersionId?: number
+): string {
+  const match = workflowOptions.find(
+    (o) =>
+      o.graphKey === graphKey &&
+      optionOffers(o.id, baseModelKey) &&
+      !(modelVersionId && o.excludeModelVersionIds?.includes(modelVersionId))
+  );
+  return match?.label ?? workflowConfigByKey.get(graphKey)?.label ?? graphKey;
 }

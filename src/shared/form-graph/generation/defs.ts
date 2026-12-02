@@ -30,12 +30,10 @@ import {
   type VideoControlNetPreprocessorKey,
 } from '~/shared/constants/controlnets.constants';
 import {
-  baseModelByName,
-  ecosystemByKey,
   filterCompatibleResources,
-  getCompatibleBaseModels,
-  getGenerationSupport,
-} from '~/shared/constants/basemodel.constants';
+  getAddonLevel,
+  getCompatibleAddonBaseModels,
+} from '@civitai/shared/basemodel2';
 import type { ModelType } from '~/shared/utils/prisma/enums';
 
 export const MAX_PROMPT_LENGTH = 6000;
@@ -416,20 +414,13 @@ export interface ResourceSelectOption {
 }
 
 export function getResourceSelectOptions(
-  ecosystem: string,
+  baseModel: string,
   resourceTypes: ModelType[]
 ): ResourceSelectOption[] {
-  const ecosystemData = ecosystemByKey.get(ecosystem);
   return resourceTypes
     .map((type) => {
-      const compatible = ecosystemData
-        ? getCompatibleBaseModels(ecosystemData.id, type)
-        : { full: [], partial: [] };
-      return {
-        type,
-        baseModels: compatible.full.map((m) => m.name),
-        partialSupport: compatible.partial.map((m) => m.name),
-      };
+      const { full, partial } = getCompatibleAddonBaseModels(baseModel, type);
+      return { type, baseModels: full, partialSupport: partial };
     })
     .filter((r) => r.baseModels.length > 0 || r.partialSupport.length > 0);
 }
@@ -450,23 +441,22 @@ export interface ResourcesMeta {
 
 /**
  * Lenient array input, strict capped output, the picker's type/baseModel filter in
- * meta, and the ecosystem-compatibility filter — a `correct`, so an incompatible
+ * meta, and the base model compatibility filter — a `correct`, so an incompatible
  * resource is dropped DURING the parse and leaves a note.
  */
 export const resourcesDef = cachedFactory(function resourcesDef(opts: {
-  ecosystem: string;
+  baseModel: string;
   limit: number;
   resourceTypes?: ModelType[];
   /**
-   * Filtering cross-ecosystem resources is the default; ernie is the one family
+   * Filtering incompatible resources is the default; ernie is the one family
    * that keeps them.
    */
   filterIncompatible?: boolean;
 }) {
-  const { ecosystem, limit } = opts;
+  const { baseModel, limit } = opts;
   const resourceTypes = opts.resourceTypes ?? DEFAULT_RESOURCE_TYPES;
-  const selectOptions = getResourceSelectOptions(ecosystem, resourceTypes);
-  const ecosystemData = ecosystemByKey.get(ecosystem);
+  const selectOptions = getResourceSelectOptions(baseModel, resourceTypes);
   return {
     input: resourceInputSchema.array().optional(),
     // .optional() on the OUTPUT schema; the state itself is never
@@ -486,13 +476,13 @@ export const resourcesDef = cachedFactory(function resourcesDef(opts: {
     }),
     correct: (value) => {
       if (opts.filterIncompatible === false) return undefined;
-      if (!value?.length || !ecosystemData) return undefined;
-      const filtered = filterCompatibleResources(ecosystemData.id, value);
+      if (!value?.length) return undefined;
+      const filtered = filterCompatibleResources(baseModel, value);
       if (filtered.length === value.length) return undefined;
       return {
         value: filtered,
-        reason: 'ecosystem_incompatible',
-        detail: { ecosystem, dropped: value.length - filtered.length },
+        reason: 'base_model_incompatible',
+        detail: { baseModel, dropped: value.length - filtered.length },
       };
     },
   } satisfies FieldDef<ResourceData[], ResourcesMeta>;
@@ -502,9 +492,8 @@ export const resourcesDef = cachedFactory(function resourcesDef(opts: {
  * A single optional resource with no default; an incompatible VAE is cleared by a
  * `correct`, during the parse.
  */
-export const vaeDef = cachedFactory(function vaeDef(opts: { ecosystem: string }) {
-  const selectOptions = getResourceSelectOptions(opts.ecosystem, ['VAE'] as ModelType[]);
-  const ecosystemData = ecosystemByKey.get(opts.ecosystem);
+export const vaeDef = cachedFactory(function vaeDef(opts: { baseModel: string }) {
+  const selectOptions = getResourceSelectOptions(opts.baseModel, ['VAE'] as ModelType[]);
   return {
     input: resourceInputSchema.optional(),
     output: resourceSchema.optional(),
@@ -517,15 +506,12 @@ export const vaeDef = cachedFactory(function vaeDef(opts: { ecosystem: string })
       },
     }),
     correct: (value) => {
-      if (!value?.baseModel || !ecosystemData) return undefined;
-      const resourceEco = baseModelByName.get(value.baseModel);
-      if (!resourceEco) return undefined;
-      if (getGenerationSupport(ecosystemData.id, resourceEco.ecosystemId, 'VAE') !== null)
-        return undefined;
+      if (!value?.baseModel) return undefined;
+      if (getAddonLevel(opts.baseModel, value.baseModel, 'VAE') !== null) return undefined;
       return {
         value: undefined,
-        reason: 'ecosystem_incompatible',
-        detail: { ecosystem: opts.ecosystem, baseModel: value.baseModel },
+        reason: 'base_model_incompatible',
+        detail: { baseModel: opts.baseModel, resourceBaseModel: value.baseModel },
       };
     },
   } satisfies FieldDef<ResourceData | undefined, Omit<ResourcesMeta, 'limit'>>;

@@ -30,8 +30,8 @@ describe('Sonilo', () => {
   async function submit(overrides: Record<string, unknown> = {}) {
     const parsed = parse({ ...base, ...overrides });
     if (!parsed.success) throw new Error(JSON.stringify(parsed.errors));
-    if (!('ecosystem' in parsed.data)) throw new Error('Missing ecosystem');
-    expect(parsed.data.ecosystem).toBe('Sonilo');
+    if (!('surface' in parsed.data)) throw new Error('Missing surface');
+    expect(parsed.data.surface).toBe('Sonilo');
     return dispatch(parsed.data, ctx);
   }
 

@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
+import { getSurface } from '@civitai/shared/basemodel2';
+import { presetSurfaceOf } from '~/shared/form-graph/generation/base-model';
 import {
   ActionIcon,
   Button,
@@ -63,10 +65,7 @@ export function ManagePresetsModal() {
     });
   }, [serverOrder]);
 
-  const orderChanged = useMemo(
-    () => !isEqual(localOrder, serverOrder),
-    [localOrder, serverOrder]
-  );
+  const orderChanged = useMemo(() => !isEqual(localOrder, serverOrder), [localOrder, serverOrder]);
 
   const updatePreset = trpc.generationPreset.update.useMutation({
     onSuccess: async () => {
@@ -201,7 +200,7 @@ export function ManagePresetsModal() {
                           {preset.name}
                         </Text>
                         <Text size="xs" c="dimmed" lineClamp={1}>
-                          {preset.ecosystem}
+                          {getSurface(presetSurfaceOf(preset))?.name ?? preset.ecosystem}
                           {preset.description ? ` · ${preset.description}` : ''}
                         </Text>
                       </div>

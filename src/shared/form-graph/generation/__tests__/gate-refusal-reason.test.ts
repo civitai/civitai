@@ -2,11 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { generationHub, workflowOutput } from '~/shared/form-graph/generation/hub.graph';
 import { reconcileSelectors } from '~/shared/form-graph/generation/reconcile';
 import type { GenerationCtx } from '~/shared/generation/context';
-import { ecosystemFieldSchemas } from '~/shared/form-graph/generation/shared';
+import { baseModelDef } from '~/shared/form-graph/generation/shared';
 import { applicableRulesFor, rulesToStates, type GateRule } from '~/shared/generation/gates';
 
 /**
- * A gated ecosystem/workflow is refused by its node's OUTPUT schema, and that
+ * A gated base model/workflow is refused by its node's OUTPUT schema, and that
  * refusal is all an API caller (an App Blocks app) ever sees.
  *
  * The refusal must:
@@ -37,6 +37,7 @@ const rule = (overrides: Partial<GateRule>): GateRule => ({
   availableTo: 'nobody',
   presentation: 'disabled',
   message: USER_COPY,
+  baseModels: [],
   ecosystems: [],
   workflows: [],
   modelVersionIds: [],
@@ -61,20 +62,20 @@ const errorOf = (result: ReturnType<typeof parse>, key: string) =>
 describe('gate refusals carry a shown rule’s message', () => {
   // Control: the same request with no rule is not refused on either field, so
   // the assertions below are about the rule, not an unrelated failure.
-  it('CONTROL: no rule, no ecosystem/workflow refusal', () => {
+  it('CONTROL: no rule, no base model/workflow refusal', () => {
     const result = parse(ext([]));
-    expect(errorOf(result, 'ecosystem')).toBeUndefined();
+    expect(errorOf(result, 'baseModel')).toBeUndefined();
     expect(errorOf(result, 'workflow')).toBeUndefined();
   });
 
   it('disabled ecosystem: stable text, then the rule message', () => {
     const result = parse(ext([rule({ ecosystems: ['SDXL'] })]));
-    expect(errorOf(result, 'ecosystem')).toBe(`${ECOSYSTEM_UNAVAILABLE}. ${USER_COPY}`);
+    expect(errorOf(result, 'baseModel')).toBe(`${ECOSYSTEM_UNAVAILABLE}. ${USER_COPY}`);
   });
 
   it('members-only ecosystem (non-member): stable text, then the rule message', () => {
     const result = parse(ext([rule({ availableTo: 'members', ecosystems: ['SDXL'] })]));
-    expect(errorOf(result, 'ecosystem')).toBe(`${ECOSYSTEM_UNAVAILABLE}. ${USER_COPY}`);
+    expect(errorOf(result, 'baseModel')).toBe(`${ECOSYSTEM_UNAVAILABLE}. ${USER_COPY}`);
   });
 
   // A moderators-only rule gates ordinary users, so it stays applicable to them and keeps its message.
@@ -85,7 +86,7 @@ describe('gate refusals carry a shown rule’s message', () => {
       isMember: false,
       hasTestingAccess: false,
     });
-    expect(errorOf(parse(ext(forUser)), 'ecosystem')).toBe(
+    expect(errorOf(parse(ext(forUser)), 'baseModel')).toBe(
       `${ECOSYSTEM_UNAVAILABLE}. ${USER_COPY}`
     );
     // ...and a moderator is not gated at all.
@@ -94,12 +95,12 @@ describe('gate refusals carry a shown rule’s message', () => {
       isMember: false,
       hasTestingAccess: true,
     });
-    expect(errorOf(parse(ext(forMod)), 'ecosystem')).toBeUndefined();
+    expect(errorOf(parse(ext(forMod)), 'baseModel')).toBeUndefined();
   });
 
   it('a disabled rule with no message keeps the bare stable text', () => {
     const result = parse(ext([rule({ message: null, ecosystems: ['SDXL'] })]));
-    expect(errorOf(result, 'ecosystem')).toBe(ECOSYSTEM_UNAVAILABLE);
+    expect(errorOf(result, 'baseModel')).toBe(ECOSYSTEM_UNAVAILABLE);
   });
 
   it('disabled workflow: stable text, then the rule message', () => {
@@ -126,20 +127,20 @@ describe('a hidden rule’s message never reaches a refusal', () => {
   it('rulesToStates strips it on every target type, even stacked on a shown rule', () => {
     const states = rulesToStates([
       // listed first, so the hidden rule has to win the merge, not just arrive
-      rule({ id: 'shown', ecosystems: ['Flux1', 'SDXL'], workflows: ['img2img'] }),
+      rule({ id: 'shown', baseModels: ['Flux.1 D', 'SDXL 1.0'], workflows: ['img2img'] }),
       rule({
         id: 'hidden',
         presentation: 'hidden',
         message: SECRET,
-        ecosystems: ['SDXL'],
+        baseModels: ['SDXL 1.0'],
         workflows: ['txt2img'],
         modelVersionIds: [8],
       }),
     ]);
     // The shown rule keeps its copy, so a message is observable in this output.
-    expect([...states.ecosystems]).toEqual([
-      ['Flux1', { state: 'disabled', message: USER_COPY }],
-      ['SDXL', { state: 'hidden', message: undefined }],
+    expect([...states.baseModels]).toEqual([
+      ['Flux.1 D', { state: 'disabled', message: USER_COPY }],
+      ['SDXL 1.0', { state: 'hidden', message: undefined }],
     ]);
     expect([...states.workflows]).toEqual([
       ['img2img', { state: 'disabled', message: USER_COPY }],
@@ -148,30 +149,30 @@ describe('a hidden rule’s message never reaches a refusal', () => {
     expect([...states.modelVersionIds]).toEqual([[8, { state: 'hidden', message: undefined }]]);
   });
 
-  const outputRefusals = (
-    hidden: string[],
-    gated: { key: string; message?: string }[],
-    value: string
-  ) => {
-    const result = ecosystemFieldSchemas('txt2img', hidden, gated, ['SD1']).output.safeParse(value);
+  const outputRefusals = (rules: GateRule[], value: string) => {
+    const ctx = {
+      ...ext(rules),
+      workflow: 'txt2img',
+      output: 'image' as const,
+      input: 'text' as const,
+    };
+    const result = baseModelDef(ctx, 'image').output.safeParse(value);
     return result.success ? [] : result.error.issues.map((issue) => issue.message);
   };
 
-  it('CONTROL: a gated entry’s message does reach the output refusal', () => {
-    expect(outputRefusals([], [{ key: 'SDXL', message: SECRET }], 'SDXL')).toEqual([
-      `${ECOSYSTEM_UNAVAILABLE}. ${SECRET}`,
-    ]);
+  it('CONTROL: a gated base model’s message does reach the output refusal', () => {
+    expect(
+      outputRefusals([rule({ message: SECRET, baseModels: ['SDXL 1.0'] })], 'SDXL 1.0')
+    ).toEqual([`${ECOSYSTEM_UNAVAILABLE}. ${SECRET}`]);
   });
 
-  it('a hidden ecosystem at the output refine is refused with the bare text', () => {
-    expect(outputRefusals(['SDXL'], [], 'SDXL')).toEqual([ECOSYSTEM_UNAVAILABLE]);
-  });
-
-  // Unreachable through getEcosystemStates today (a key is hidden OR gated); pins hidden-first ordering as hardening.
-  it('invariant guard: hidden is checked first: a gated entry for the same key never adds its message', () => {
-    expect(outputRefusals(['SDXL'], [{ key: 'SDXL', message: SECRET }], 'SDXL')).toEqual([
-      ECOSYSTEM_UNAVAILABLE,
-    ]);
+  it('a hidden base model at the output refine is refused with the bare text', () => {
+    expect(
+      outputRefusals(
+        [rule({ presentation: 'hidden', message: SECRET, baseModels: ['SDXL 1.0'] })],
+        'SDXL 1.0'
+      )
+    ).toEqual([ECOSYSTEM_UNAVAILABLE]);
   });
 
   const workflowRefusals = (

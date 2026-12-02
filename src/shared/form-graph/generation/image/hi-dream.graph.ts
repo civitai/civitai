@@ -74,7 +74,7 @@ const variants = branch('hiDreamVariant', variantOf, { fast: fastDev, dev: fastD
 export const hiDream = defineGraph<FamilyExt>({ scope: familyScope })
   .field('model', ({ _ext }) =>
     checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: hiDreamVersions,

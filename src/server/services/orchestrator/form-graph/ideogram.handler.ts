@@ -11,9 +11,9 @@ import type {
 import { removeEmpty } from '~/utils/object-helpers';
 import { defineHandler } from '../handlers/handler-factory';
 import { resourcesToLoras } from './types';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
-export const createIdeogramInput = defineHandler<EcosystemData<'Ideogram'>, [ImageGenStepTemplate]>(
+export const createIdeogramInput = defineHandler<SurfaceData<'Ideogram'>, [ImageGenStepTemplate]>(
   (data, ctx) => {
     if (data.ideogramVersion === 'v4.5') {
       const baseInput = {

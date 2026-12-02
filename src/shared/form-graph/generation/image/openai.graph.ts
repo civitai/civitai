@@ -119,7 +119,7 @@ export const openai = defineGraph<FamilyExt>({ scope: familyScope })
   .field('images', img2imgImages({ max: 7 }))
   .field('model', ({ _ext }) => {
     const base = checkpointDef({
-      ecosystem: _ext.ecosystem,
+      baseModel: _ext.baseModel,
       workflow: _ext.workflow,
       ext: _ext,
       versions: { options: openaiModeVersionOptions },
@@ -133,7 +133,7 @@ export const openai = defineGraph<FamilyExt>({ scope: familyScope })
           return {
             value: { id: replacement, model: { type: 'Checkpoint' } } as ResourceData,
             reason: 'retired_version_remap',
-            detail: { ecosystem: _ext.ecosystem, requested: value!.id },
+            detail: { baseModel: _ext.baseModel, requested: value!.id },
           };
         }
         return base.correct?.(value);

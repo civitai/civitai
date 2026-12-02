@@ -29,11 +29,40 @@ function familyOf(parentId: number | null): SurfaceFamily | null {
   return f ? { key: f.key, name: f.name, description: f.description } : null;
 }
 
+const baseModelsBySurfaceId = new Map<number, string[]>();
+for (const b of [...data.baseModel].sort((x, y) => x.id - y.id))
+  if (b.surfaceId !== null)
+    baseModelsBySurfaceId.set(b.surfaceId, [
+      ...(baseModelsBySurfaceId.get(b.surfaceId) ?? []),
+      b.key,
+    ]);
+
 function baseModelsOf(surfaceId: number): string[] {
-  return data.baseModel
-    .filter((b) => b.surfaceId === surfaceId)
-    .sort((a, b) => a.id - b.id)
-    .map((b) => b.key);
+  return baseModelsBySurfaceId.get(surfaceId) ?? [];
+}
+
+/** The base models a surface lists, in id order. */
+export function getSurfaceBaseModels(surfaceKey: string): string[] {
+  const surface = surfaceByKey.get(surfaceKey);
+  return surface ? baseModelsOf(surface.id) : [];
+}
+
+/** The base models on a surface that generate, in id order: a switched-off generation row doesn't count. */
+export function getSurfaceGeneratingBaseModels(surfaceKey: string): string[] {
+  return getSurfaceBaseModels(surfaceKey).filter((b) =>
+    catalogue.isSupported(getBaseModel(b)!.id, 'generation')
+  );
+}
+
+/**
+ * The base models an old ecosystem key names, for stored values that still carry one (gate
+ * rules, the self-hosted toggle): a split family's own base model, else the base models of the
+ * surface with that key that have no key of their own.
+ */
+export function baseModelsOfEcosystem(key: string): string[] {
+  const own = baseModelByLegacyKey.get(key);
+  if (own) return [own];
+  return getSurfaceBaseModels(key).filter((b) => !getBaseModel(b)?.legacyEcosystemKey);
 }
 
 /** The surface families, by name. Replaces `ecosystemFamilies` as the picker reads it. */
@@ -78,23 +107,25 @@ export function getSurface(key: string): Surface | undefined {
  * The base model a saved `baseModel` or `ecosystem` value names. New generations record a base
  * model key; older params, image metadata and presets an ecosystem key: a base model's
  * `legacyEcosystemKey`, a surface key (its default base model) or the AIR of one base model.
- * Undefined otherwise. Old and new values can coincide (`Anima`) and resolve alike. Replaces the
- * ecosystem lookups in `inferBaseModel`.
+ * Undefined otherwise. Old and new values can coincide (`Anima`) and resolve alike. A surface key
+ * names its default even where an older base model shares the key (`LTXV`, whose default is a
+ * later build): the picker hands its surface key here. Replaces the ecosystem lookups in
+ * `inferBaseModel`.
  */
 export function resolveBaseModel(value: string | null | undefined): string | undefined {
   if (!value) return undefined;
+  const surfaceDefault = keyOf(surfaceByKey.get(value)?.defaultBaseModelId ?? null);
+  if (surfaceDefault) return surfaceDefault;
   if (getBaseModel(value)) return value;
   const legacy = baseModelByLegacyKey.get(value);
   if (legacy) return legacy;
-  const surface = surfaceByKey.get(value);
-  if (surface) return keyOf(surface.defaultBaseModelId) ?? undefined;
   const byAir = baseModelsByAir.get(value.toLowerCase());
   return byAir?.length === 1 ? byAir[0] : undefined;
 }
 
-/** The key of the surface listing a base model, without building the surface list. */
-export function getSurfaceKeyFor(baseModelKey: string): string | undefined {
-  const surfaceId = getBaseModel(baseModelKey)?.surfaceId;
+/** The key of the surface listing a base model, for any value `resolveBaseModel` reads. */
+export function getSurfaceKeyFor(value: string | null | undefined): string | undefined {
+  const surfaceId = getBaseModel(resolveBaseModel(value) ?? '')?.surfaceId;
   return surfaceId ? surfaceById.get(surfaceId)?.key : undefined;
 }
 

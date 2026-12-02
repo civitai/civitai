@@ -1,10 +1,10 @@
 import {
-  getBaseModelsByEcosystemId,
-  getRootEcosystem,
-} from '~/shared/constants/basemodel.constants';
-import { isWorkflowAvailable } from '~/shared/generation/config/workflows';
+  getBaseModelsByTrainingAir,
+  getSurfaceKeyFor,
+  isSupported,
+  resolveBaseModel,
+} from '@civitai/shared/basemodel2';
 import {
-  getEcosystemByAirSegment,
   parseRawAirResourceUrn,
   rawAirGenerationResource,
   rawAirResourceId,
@@ -18,22 +18,32 @@ export interface RawAirSeedRequest {
 }
 
 /**
+ * The base model an epoch's AIR segment lands on. Several base models train under one segment
+ * (`sdxl` also holds Illustrious and Pony), so the surface the segment names comes first (exactly,
+ * then by prefix: `wan`), and on each surface its default; the first that generates wins.
+ */
+export function baseModelForTrainedAir(segment: string): string | undefined {
+  const candidates = getBaseModelsByTrainingAir(segment);
+  const seg = segment.toLowerCase();
+  const surfaceOf = (b: string) => getSurfaceKeyFor(b)?.toLowerCase() ?? '';
+  const rank = (b: string) => (surfaceOf(b) === seg ? 0 : surfaceOf(b).startsWith(seg) ? 1 : 2);
+  return [...candidates]
+    .sort((a, b) => rank(a) - rank(b))
+    .flatMap((b) => [resolveBaseModel(getSurfaceKeyFor(b)), b])
+    .find((b): b is string => !!b && candidates.includes(b) && isSupported(b, 'generation'));
+}
+
+/**
  * Seed the generator with a raw orchestrator blob AIR — a training epoch's
  * weights, no ModelVersion row. The workflowId names the training run the
  * server verifies ownership against. Shared by the `/generate?air=` deep link
- * and the embedded Training Studio's in-place handoff. Returns false when the
- * AIR doesn't resolve to a generatable ecosystem.
+ * and the embedded Training Studio's in-place handoff. Returns false when no
+ * base model that generates trains under the AIR.
  */
 export function seedRawAirResource({ air, workflowId, name }: RawAirSeedRequest): boolean {
   const parsed = parseRawAirResourceUrn(air);
   if (!parsed) return false;
-  const airEco = getEcosystemByAirSegment(parsed.ecosystem);
-  if (!airEco) return false;
-
-  // Land on the AIR's own ecosystem when the graph generates with it
-  // directly; otherwise roll a child key (e.g. flux2klein) up to its root.
-  const formEco = isWorkflowAvailable('txt2img', airEco.id) ? airEco : getRootEcosystem(airEco.key);
-  const baseModel = getBaseModelsByEcosystemId(formEco.id)[0]?.name;
+  const baseModel = baseModelForTrainedAir(parsed.ecosystem);
   if (!baseModel) return false;
 
   const resource = rawAirGenerationResource({
@@ -45,7 +55,7 @@ export function seedRawAirResource({ air, workflowId, name }: RawAirSeedRequest)
   });
 
   generationGraphStore.setData({
-    params: { ecosystem: formEco.key },
+    params: { baseModel },
     resources: [resource],
     runType: 'run',
   });

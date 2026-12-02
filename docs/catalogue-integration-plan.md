@@ -27,12 +27,16 @@ accelerator rows, so the generator offers them nothing and no flag is needed.
 
 Several PRs, not one release:
 
-1. **The generator first:** steps 1–3, 5 and 7, which own every ecosystem question (routing, the
-   picker, presets saved under ecosystem keys).
+1. **The generator first:** steps 1–3, 5, 7 and 9, which own every ecosystem question (routing,
+   the picker, gates, presets saved under ecosystem keys). Steps 7 and 9 land as one pass
+   (decided 2026-11-10): the generator's picker, workflow config, gates, hubs and handlers work on
+   surfaces and base models, with no interim layer between ecosystem keys and base models.
 
    **Release checklist** (steps 1–3: LoRA settings, search index, generator):
 
    1. **Before it ships:**
+      - Apply `20261228120000_generation_preset_surface` (step 5). The release reads the column,
+        so it must exist first; earlier releases ignore it.
       - Apply the settings backfill (`20261227120000_lora_accelerator_settings`) again, just
         before the deploy (decided 2026-11-10). Nothing in the release needs it, since a block
         alone still reads as kind turbo until the cleanup PR; item 4's run is the one that must
@@ -47,6 +51,8 @@ Several PRs, not one release:
    2. **Just after it ships:**
       - Apply the settings backfill again, to catch what the previous release saved during
         the rollout.
+      - Once the rollout is done, run the preset migration's `UPDATE` again (not its `ALTER`):
+        it fills `surface` on presets the previous release created in between.
    3. **Once a rollback is off the table**, also drop the stored checkpoint default turbo LoRA,
       which nothing reads any more:
 
@@ -86,7 +92,6 @@ Several PRs, not one release:
      is Upscaler (root `upscaler`, AIR `other`).
 3. **Then step 4's relabel,** which needs the few-step labels in the lookups. After that, the
    constants file is deleted (step 6), and then the catalogue moves to Postgres (step 8).
-4. **After the cutover, the generator's hubs branch on surfaces** (step 9, decided 2026-11-10).
 
 ## Steps
 
@@ -222,71 +227,26 @@ attribute and the queue endpoint (see the release checklist). The picker's move 
 
 ### 5. Generation presets
 
-A preset is keyed by the picker entry it belongs to, `surface.key`, the same key as the
-generator's per-user settings bucket. Today its `ecosystem` column holds the ecosystem key,
-so presets saved on a child of a grouped family (the Wan versions, Flux.2 Klein, Flux.3 Klein
-base, LTX, ZImage) carry a key that is not a surface key.
+A preset shows under a picker entry, `surface.key`, the same key as the generator's per-user
+settings bucket. Its `ecosystem` column holds an ecosystem key, so presets saved on a child of a
+grouped family (the Wan versions, Flux.2 Klein, Flux.3 Klein base, LTX, ZImage) carry a key that
+is not a surface key.
 
-- **Visibility:** a preset shows in the entry whose key it carries. Elsewhere it shows only if
-  its add-ons fit the current checkpoint through `fit` rows. The shared-root rule for
-  settings-only presets goes away with ecosystems.
-- **The column** keeps its name, `ecosystem`, and holds the surface key (decided 2026-11-10); a
-  rename can come with step 8. Unique on (userId, ecosystem, name) as today.
-- **Pending SQL, not yet run (planning phase).** Merging sibling keys can collide on that
-  unique key, so a later duplicate is renamed first, with its old key appended:
-
-  ```sql
-  BEGIN;
-  CREATE TEMP TABLE preset_surface(old text PRIMARY KEY, new text NOT NULL) ON COMMIT DROP;
-  INSERT INTO preset_surface VALUES
-    ('WanVideo1_3B_T2V','WanVideo'),
-    ('WanVideo14B_T2V','WanVideo'),
-    ('WanVideo14B_I2V_480p','WanVideo'),
-    ('WanVideo14B_I2V_720p','WanVideo'),
-    ('WanVideo-22-TI2V-5B','WanVideo'),
-    ('WanVideo-22-I2V-A14B','WanVideo'),
-    ('WanVideo-22-T2V-A14B','WanVideo'),
-    ('WanVideo-25-T2V','WanVideo'),
-    ('WanVideo-25-I2V','WanVideo'),
-    ('WanVideo27','WanVideo'),
-    ('WanImage27','WanImage'),
-    ('Flux2Klein_9B','Flux2Klein'),
-    ('Flux2Klein_9B_base','Flux2Klein'),
-    ('Flux2Klein_4B','Flux2Klein'),
-    ('Flux2Klein_4B_base','Flux2Klein'),
-    ('Flux3Klein_base','Flux3Klein'),
-    ('LTXV2','LTXV'),
-    ('LTXV23','LTXV'),
-    ('LTXV25','LTXV'),
-    ('ZImageTurbo','ZImage'),
-    ('ZImageBase','ZImage');
-
-  UPDATE "GenerationPreset" gp
-  SET name = gp.name || ' (' || gp.ecosystem || ')'
-  FROM (
-    SELECT gp2.id,
-           row_number() OVER (
-             PARTITION BY gp2."userId", COALESCE(m.new, gp2.ecosystem), lower(gp2.name::text)
-             ORDER BY gp2."createdAt", gp2.id
-           ) AS rn
-    FROM "GenerationPreset" gp2
-    LEFT JOIN preset_surface m ON m.old = gp2.ecosystem
-  ) d
-  WHERE d.id = gp.id AND d.rn > 1;
-
-  UPDATE "GenerationPreset" gp
-  SET ecosystem = m.new
-  FROM preset_surface m
-  WHERE gp.ecosystem = m.old;
-  COMMIT;
-  ```
-
-  It runs after the deploy that resolves child keys to their surface, or presets saved under a
-  child key vanish in between.
-
-  Measured on prod 2026-10-23: the rewrite touches about 1,200 presets and renames 2. One
-  preset carries a key for an ecosystem that no longer exists (`MiniMax`); it is already
-  invisible and is left alone.
+- **No preset data is rewritten** (decided 2026-11-11). `GenerationPreset` gains a nullable
+  `surface` column, filled from `ecosystem` by the migration
+  (`20261228120000_generation_preset_surface`); `ecosystem` keeps its value. A save writes both:
+  the surface, and the ecosystem key earlier releases file by (an older client's own, else the
+  base model's, `legacyEcosystemsOf`). Reads follow `ecosystem` (`presetSurfaceOf`): every release
+  writes it, while one without the column can move a preset and leave its `surface` stale;
+  `surface` answers only for a key the catalogue no longer resolves. Unique on (userId, ecosystem,
+  name) as today, so no preset is renamed.
+- **Visibility** is unchanged in effect. The picker (`getAvailable`) shows a preset only under its
+  surface. The `getForEcosystem` endpoint, which no in-repo client queries, also returns presets
+  from other surfaces: one with resources when they all fit the base model the requested key
+  resolves to, and a settings-only one when its ecosystem shares a root with the requested key (a
+  split family's surface key resolves through its default base model).
+- **The migration runs before the deploy**: the regenerated client selects `surface`, so the
+  release fails on a database without it.
 
 ### 6. Replacing `basemodel.constants`
 
@@ -302,8 +262,10 @@ by `tablesFromConstants` (`from-constants.ts`) through
 `pnpm exec tsx scripts/catalogue/render-explicit-catalogue.ts` (not `pnpm run tsscript`, which
 fails on Windows), which also writes `workflow-base-models.ts`. Re-run it after every merge of
 main that touches the constants, the trainers or the graphs. A re-render keeps each generation
-row's `defaultVersionId` and `defaultFor` as `data.ts` declares them; everything else is
-regenerated.
+row's `defaultVersionId` and `defaultFor` as `data.ts` declares them, matched by base model key;
+everything else is regenerated. Base models the constants lack (the Turbo targets and few-step
+builds) and every surface get their ids in order on each render, so they move when main adds a
+base model. Nothing may store those ids until `data.ts` is the source (step 8).
 
 **After:** once the last caller has moved, the builder and renderer are deleted with the
 constants, along with everything that compares against them: `basemodel2.test.ts`, the
@@ -320,15 +282,15 @@ unique surface keys), and `familyDrift`. The licence guards (`base-model-license
 `restricted-base-models-parity.test.ts` and the per-licence tests) read the constants' licences and
 are re-pointed at the catalogue's `licence` rows, not deleted.
 
-| Group              | Old exports                                                                                                                                                                                                                                                                                                                                                                   | Replaced from                                  |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| Lookups            | `baseModels`, `baseModelRecords`, `activeBaseModels`, `getActiveBaseModels`, `baseModelByName`, `baseModelSelectData`, `DEPRECATED_BASE_MODELS`, `defaultBaseModel`, `BaseModel` (becomes `string`), `Range` (the catalogue's)                                                                                                                                                | `base_model`, by `hidden` and `disabled`       |
-| Compatibility      | `getCompatibleBaseModels`, `areResourcesCompatible`, `filterCompatibleResources`, `getResourceGenerationSupport`, `getGenerationBaseModelResourceOptions`                                                                                                                                                                                                                     | `fit` (`compatibleAddons`, `addonLevel`)       |
-| Generation support | `getGenerationSupport`, `isModelSupported`, `isBaseModelGenerationSupported`, `isBaseModelGenerationDisabled`, `hasGenerationSupport`, `getEcosystemDefaults`, `allEcosystemDefaultVersionIds`, `getGenerationEcosystemsForMediaType`, `isModelLockedBaseModel`, `isEcosystemExperimental`, `getCanAuctionForGeneration`, `SELF_HOSTED_ECOSYSTEM_KEYS`, `getEcosystemSetting` | `base_model_support` and its settings          |
-| Surfaces           | `getEcosystemDisplayItems`, `EcosystemDisplayItem`, `getEcosystemGroupByKey`, `getEcosystemGroup`, `ecosystemGroups`, `ecosystemFamilies`, `ecosystemFamilyById`, `ecosystems`, `getEcosystemSupport`                                                                                                                                                                         | `surface`, `base_model.surfaceId`              |
-| Per base model     | `getBaseModelMediaType`, `getBaseModelSeoName`, `getBaseModelLicense`, `baseModelHasFileSize`, `baseModelSupportsClipSkip`, `MODEL3D_ECOSYSTEM_KEYS`                                                                                                                                                                                                                          | `base_model` columns and `settings`, `licence` |
-| Routing            | `BaseModelGroup`, `ecosystemByKey`, `ecosystemById`, `getEcosystem`, `getRootEcosystem`, `ECO`, `getBaseModelsByEcosystemId`, `getBaseModelGroup`, `getBaseModelsByGroup`, `getBaseModelConfig`, `getBaseModelEngine`, `getBaseModelGenerationConfig`, `getGenerationBaseModelAssociatedGroups`, `workflowConfigs` (in `generation/config/workflows.ts`)                      | `base_model.key` (step 7)                      |
-| Turbo              | `getEcosystemTurboSettings`, `TurboSettings`                                                                                                                                                                                                                                                                                                                                  | `accelerator` (steps 1–3)                      |
+| Group              | Old exports                                                                                                                                                                                                                                                                                                                                                                                            | Replaced from                                  |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------- |
+| Lookups            | `baseModels`, `baseModelRecords`, `activeBaseModels`, `getActiveBaseModels`, `baseModelByName`, `baseModelSelectData`, `DEPRECATED_BASE_MODELS`, `defaultBaseModel`, `isHiddenBaseModel`, `BaseModel` (becomes `string`), `Range` (the catalogue's)                                                                                                                                                    | `base_model`, by `hidden` and `disabled`       |
+| Compatibility      | `getCompatibleBaseModels`, `areResourcesCompatible`, `filterCompatibleResources`, `getResourceGenerationSupport`, `getGenerationBaseModelResourceOptions`                                                                                                                                                                                                                                              | `fit` (`compatibleAddons`, `addonLevel`)       |
+| Generation support | `getGenerationSupport`, `isModelSupported`, `isBaseModelGenerationSupported`, `isBaseModelGenerationDisabled`, `hasGenerationSupport`, `getEcosystemDefaults`, `allEcosystemDefaultVersionIds`, `getGenerationEcosystemsForMediaType`, `isModelLockedBaseModel`, `isEcosystemExperimental`, `getCanAuctionForGeneration`, `SELF_HOSTED_ECOSYSTEM_KEYS`, `isSelfHostedEcosystem`, `getEcosystemSetting` | `base_model_support` and its settings          |
+| Surfaces           | `getEcosystemDisplayItems`, `EcosystemDisplayItem`, `getEcosystemGroupByKey`, `getEcosystemGroup`, `ecosystemGroups`, `ecosystemFamilies`, `ecosystemFamilyById`, `ecosystems`, `getEcosystemSupport`                                                                                                                                                                                                  | `surface`, `base_model.surfaceId`              |
+| Per base model     | `getBaseModelMediaType`, `getBaseModelSeoName`, `getBaseModelLicense`, `baseModelHasFileSize`, `baseModelSupportsClipSkip`, `MODEL3D_ECOSYSTEM_KEYS`                                                                                                                                                                                                                                                   | `base_model` columns and `settings`, `licence` |
+| Routing            | `BaseModelGroup`, `ecosystemByKey`, `ecosystemById`, `getEcosystem`, `getRootEcosystem`, `ECO`, `getBaseModelsByEcosystemId`, `getBaseModelGroup`, `getBaseModelsByGroup`, `getBaseModelConfig`, `getBaseModelEngine`, `getBaseModelGenerationConfig`, `getGenerationBaseModelAssociatedGroups`, `workflowConfigs` (in `generation/config/workflows.ts`)                                               | `base_model.key` (step 7)                      |
+| Turbo              | `getEcosystemTurboSettings`, `TurboSettings`                                                                                                                                                                                                                                                                                                                                                           | `accelerator` (steps 1–3)                      |
 
 `DEFAULT_UPSCALER` and `DEFAULT_UPSCALER_AIR` name a version, not a base model, and move to the
 generation constants unchanged. The other exports of `basemodel.constants.ts` have no caller
@@ -367,6 +329,13 @@ Decided 2026-11-04:
 - **Selling generation means Civitai holds an agreement.** Every base model the generator offers is covered by one, whatever its public licence says about hosting, revenue caps or commercial use; the catalogue does not track the agreements themselves. It records an agreement only where the product shows it (MiniMax H3's notice).
 - **Attribution is set per base model, not on the licence.** The string a base model must show ("Built on NVIDIA Cosmos" for Anima, "Powered by PurpleSmartAI, INC" for Pony V7) depends on that model's lineage or agreement, not on the licence text another model could share. It moves to the base model's settings, beside Civitai's own agreements, and the licence keeps name, link, notice and its restriction flags. Not built yet: `LicenceRow` still carries `poweredBy` and `attribution`, and `baseModelSettingsSchema` has no key for either.
 - **The catalogue gets no mature-generation flag.** API-only models do not allow mature generation, so neither vendor use policies nor a generation-support setting add one. The licence's `disableMature` stays for what it does today: restricting the content posted on that base model's versions (`nsfwRestrictedBaseModels`).
+
+**Pending on main: `matureRestricted`** (branch `feat/mature-restricted-base-models`, not merged). It replaces the licence's `disableMature`, `nsfwRestrictedBaseModels` and the `RestrictedBaseModels` table with one per-base-model list, `matureRestricted?: ('generation' | 'models' | 'images')[]`, read through `isMatureRestricted(baseModel, surface)`, and adds a generation cap (`capsGenerationOutput`). When it merges, it supersedes the decision above:
+
+- `base_model` gains `matureRestricted`, rendered from the record, and `licence.disableMature` goes from `model.ts` and `from-constants.ts`. `isMatureRestricted` gets a catalogue reader in `base-models.ts`.
+- `capsGenerationOutput` decides a submit with no resources by its ecosystem's base models ("every one restricts"). On the generator it reads the selected `baseModel` instead; the ecosystem rule stays only for callers that still send an ecosystem key (App Blocks).
+- `RestrictedBaseModels` leaves step 8 and closing condition 5: there is no table to derive.
+- The SFW badge then takes base models on both sides (this branch already passes `baseModels` to `SfwOnlyBadge`).
 
 **Database tables that copy base model facts.** Three tables hold base model lists today, kept
 by hand at onboarding. They are derived from the catalogue once it is in the database (step 8,
@@ -460,15 +429,17 @@ be fixed in today's constants first:
   data into a failure.
 - **AIR checks.** `orchestration-new.service.ts` compares a caller-supplied AIR segment on a
   training-epoch blob with the blob's own (two call sites), so an owned blob cannot be relabelled
-  under another base model; `raw-air-seed.ts` uses the same lookup. With AIR per base model,
-  several base models share a segment (`sdxl` among them), so there is no single row to find. The
-  port checks that some base model carries the segment and compares segments directly; it must
-  not pick one base model by segment. The segment on an epoch AIR is not an AIR segment at all:
+  under another base model. With AIR per base model, several base models share a segment (`sdxl`
+  among them), so there is no single row to find: the port checks that some base model carries
+  the segment and compares segments directly, and must not pick one base model by segment for
+  that check. The generator's epoch handoff (`raw-air-seed.ts`) is different: it needs one base
+  model to seed, and picks it with `getBaseModelsByTrainingAir` (step 7). The segment on an epoch AIR is not an AIR segment at all:
   the Training Studio builds it from the training run's orchestrator ecosystem name
   (`loraBlobAir(d.ecosystem, …)`), and today's lookup (`getEcosystemByAirSegment`) matches that
   name against ecosystem keys. Several training names match none (`flux2klein`, `wan`, `ltx2`,
-  `ltx23`, `ltx25`, `ace_step_15`, `ace_step_15_xl`, `ideogram4`), so by the code those runs'
-  "Generate with this epoch" hand-off is refused today. The child keys the lookup also accepts
+  `ltx23`, `ltx25`, `ace_step_15`, `ace_step_15_xl`, `ideogram4`), so on main those runs'
+  "Generate with this epoch" hand-off is refused. Since step 7 the handoff seeds them, and the
+  server's epoch check still refuses them on submit until it is ported. The child keys the lookup also accepts
   (`pony`, `illustrious`, `flux2klein_9b` and others) are names no hand-off sends. So no alias
   list: the port looks base models up by `getBaseModelsByTrainingAir`, over the training row's
   `trainingAirs` (design doc, decision 2a).
@@ -479,6 +450,12 @@ be fixed in today's constants first:
 - **`FEW_STEP_BUILDS` leaves the package.** Its version ids are inputs to the step 4 relabel, and a
   stale id matches nothing silently. They move into the relabel SQL, and the package keeps only
   the base models.
+- **Ecosystem-keyed readers main added since the 2026-11-04 sweep** move with the App Blocks
+  callers: the sampler catalog for blocks (`src/shared/generation/sampler-options.ts`, keyed by
+  ecosystem key and probing the hub with it as the base model pin) and the popular-checkpoint
+  cache (`REDIS_KEYS.BLOCKS.POPULAR_CHECKPOINT:<ecosystemKey>`, `blocks/checkpoint.service.ts`).
+  The generation licence terms (`generation-license.constants.ts`) are keyed by base model since
+  step 7, and still accept an older client's ecosystem key.
 - **Onboarding skills.** `add-ecosystem`, `add-generation-support`, `add-training-support`,
   `add-trainer-model`, `onboard-generator-model`, `official-model-admin`,
   `add-prompt-enhancement-guide`, `ecosystem-seo-page` and `generation-gate-rules` write or read
@@ -496,9 +473,8 @@ server).
 
 **The base model is the form's value; the surface is derived.**
 
-- The form field is `baseModel`, a base model key, declared on each output hub. The
-  `ecosystem` the arms, family graphs and handlers read is derived from it (decided 2026-11-10),
-  so they keep branching on today's keys unchanged. A surface is a list in the picker: choosing one sets `baseModel` to the surface's `defaultBaseModelId`, and the model opens
+- The form field is `baseModel`, a base model key, declared on each output hub. Each hub
+  derives `surface` from it and branches on that (step 9). A surface is a list in the picker: choosing one sets `baseModel` to the surface's `defaultBaseModelId`, and the model opens
   on that base model's `defaultVersionId`.
 - Two reusable rules keep `baseModel` and `model` in line. A `baseModel` the model does not match
   moves the model to that base model's default version; a model of another base model moves
@@ -509,93 +485,69 @@ server).
   is reached only by picking one of its checkpoints. Where a surface's default base model has no
   default checkpoint, the model field stays empty and submitting without one is a form error.
   Where gate rules hide the default base model from a user, a pick sets the first usable base
-  model on the surface (default first, then the surface's order); with none usable the surface
-  shows disabled.
+  model on the surface (default first, then the surface's order). A surface whose base models
+  are all hidden drops out; one with none open shows the weakest gate among them (member-only if
+  any is).
 - Graphs with no `model` field (Grok, the 3D graphs) sit on surfaces with one generating base
   model, which is the value. Standalone workflows (upscale, remove background, interpolate, video
   enhance, avatar) have no base model and keep branching on the workflow.
-- The graphs keep their selection logic and are re-keyed, not redesigned. Wan's version picker,
-  T2V/I2V switch and v2.1 resolution already pick the variant and move the model with it
-  (`deriveWanBackendEcosystem`). The picker sets `baseModel` (phase 2, built 2026-11-10). The
-  ZImage, Klein and Qwen modes only read the family key; a model pick (ZImage, Klein) or a picker
-  entry (each Qwen version is its own surface) sets `baseModel`. Re-keying `wanVersionDefs` to
-  base model keys, and the sd/ltx/wan derived values emitting `baseModel` in place of
-  `ecosystem`, go with step 9: the handlers read the emitted `ecosystem`, so moving it earlier
-  would add a translation to each handler that step 9 removes again.
-- The arms stay keyed by the derived `ecosystem`, and so do the tables that read it
-  (`VID_QUANTITY_ECOSYSTEMS`, `SDCPP_SUPPORTED_ECOSYSTEMS`, `EXPERIMENTAL_MODE_SUPPORTED_MODELS`,
-  the sampler compatibility table). Re-keying them per base model is not needed for parity
-  (decided 2026-11-10).
-- A guard: every base model with an enabled generation row has a surface (`supportProblems`,
-  live) and reaches exactly one arm per hub (not written yet: it comes with the re-keyed arms in
-  step 9). MOSS Image Turbo, which had none, is listed on the MOSS Image surface.
-- The surface is never stored in params; it follows from the base model. It names the per-user
+- The graphs keep their selection logic and are re-keyed, not redesigned. A split family (Klein,
+  LTX, Wan, ZImage, Flux.3 Klein, Wan Image) is one arm reading `baseModel` for its variant.
+  Wan's version picker sets the base model its version generates with (`wanBaseModelFor`), and
+  its backend base model (`deriveWanBackendBaseModel`) and LTX's effective base model emit
+  `baseModel`; sd's effective surface emits `surface`.
+- The hub tables are re-keyed: `VID_QUANTITY_BASE_MODELS` by base model,
+  `SDCPP_SUPPORTED_SURFACES` and `EXPERIMENTAL_MODE_SUPPORTED_SURFACES` by surface.
+- Guards: every base model with an enabled generation row has a surface (`supportProblems`;
+  MOSS Image Turbo, which had none, is listed on the MOSS Image surface), and every generating
+  surface reaches a hub arm under each workflow its base models offer (`surface-arms.test.ts`).
+- The Training Studio epoch handoff (`raw-air-seed.ts`) and the legacy metadata mapper read
+  workflow availability by base model too: an epoch's AIR segment lands on a base model that
+  trains under it and generates, the surface the segment names first (exactly, then by prefix).
+- The surface follows from the base model and is never read back from params: generations
+  record it in the hub's `surface` field, except on sd, where the effective surface is a computed
+  value and is stripped from stored params. `normalizeSelection` reads only `baseModel` and
+  `ecosystem`. It names the per-user
   settings bucket (every bucket string today already equals a surface key) and the preset key
   (step 5).
 
-**Built (2026-11-10), phase 1 of the step:** each output hub's `baseModel` field is the selection,
-stored at `baseModel@<output>`, and its `ecosystem` is derived from it
-(`src/shared/form-graph/generation/base-model.ts`: the surface key, or the base model row's
-`legacyEcosystemKey`, set on the split families).
-`ecosystem` is a field corrected to follow `baseModel`, so sd, ltx and wan keep emitting their
-own derived value. An ecosystem key `set()` on the store as `ecosystem` (`legacySelectionRules`) or
-as `baseModel` (the field's `correct`), sent to the server or any parse caller (`normalizeSelection`,
-which `reconcileSelectors` runs before every parse), or saved at `ecosystem@<output>` (`migrateSelectionStorage`, which keeps
-the old address for a rollback) is read as its base model. The keys a workflow offers reach the
-same arm as before; the legacy root key `WanVideo` now resolves to its surface's default (Wan 2.5)
-rather than the workflow default. A model pick moves `baseModel` to the model's own base model,
-siblings included, except where `modelWins` already refused (a locked model slot, a family that
-serves no workflow).
+**Built (2026-11-10), steps 7 and 9 as one pass:**
 
-Not in phase 1, because the selection still opens on its family's checkpoint and gates name
-family keys: a surface pick setting the base model's own `defaultVersionId`, the empty model and
-form error where it has none, and the first usable base model of a gated surface. They come when
-the defaults and gate targets move (the cutover and the gate phase). When gate targets move to base model
-keys, the field's input and output checks and the server's `refuseGatedSelection` move in the
-same change: all three gate on the family key today, which agrees with the gate targets only
-while the family keys equal the constants' ecosystem keys (pinned in `base-model.test.ts`). The picker still lists
-ecosystems through the constants until the cutover.
-
-**The gate phase, redesigned (proposed 2026-11-10, not built).** Phase 1 left the selection hard
-to read. Its field holds three jobs (gate availability, workflow compatibility, and the
-base model to family key translation), and the policy that workflow, base model and model agree
-is split across four mechanisms whose order matters. The stored `GateRule` shape (one named gate,
-any number of targets) stays; what changes is how it is used. The gate phase builds two things,
-then moves the targets to catalogue keys on them:
-
-- **Availability, resolved once.** One cached value per context (keyed on the gate rules and the
-  self-hosted toggle, so no context builder changes): `stateOf(kind, key)` and
-  `offer(workflow)`, the ordered options a workflow offers, each a base model with its surface
-  and state, hidden ones left out. The self-hosted toggle is folded in there as one more source.
-  Every reader of gate states uses it instead of folding the rules itself (`rulesToStates` runs
-  at about eight sites today), and the picker renders `offer(workflow)` in place of the
-  compatible, hidden and states lists it is handed now.
-- **One selection resolver.** A pure `resolveSelection({ workflow, baseModel, model },
-availability)` returns the corrected `{ workflow, baseModel }` and notes on what moved. It
-  replaces the field's `correct`, `selectorCoherence`, `modelSelectorRules` and the policy in
-  `reconcileSelectors`: the store attaches it as one rule on the three keys, and the parse boundary
-  and the server call it. The `baseModel` field is left with a plain input (drop what is not
-  offered) and output (refuse what is disabled).
-- **Then the targets move** to surface and base model keys, with the post-deploy rewrite of
-  stored rules, and the translation in every check goes. The legacy key paths stay until no
-  stored value needs them; the derived `ecosystem` stays until step 9.
-
-Files it touches (a sizing from a sweep, to confirm when it is built):
-
-| Area                          | Files                                                                                                                                                                                        |
-| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Availability                  | `shared/generation/gates.ts`, `form-graph/generation/ecosystem-gates.ts` (replaced), `checkpoint.ts` (version gates), the workflow field in `hub.graph.ts`                                   |
-| Gate readers in the UI        | `generation_v2/inputs/workflow-visibility.ts`, `generation_v2/gate-block.ts`, `Generation/footer-parts.tsx`, `generation_v2/inputs/BaseModelInput.tsx` (renders the offer)                   |
-| Selection resolver            | `form-graph/generation/reconcile.ts`, `selector-coherence.ts`, `shared.ts` (`baseModelDef`), the image and video hubs, `video/ltx.graph.ts` and `image/sd.graph.ts` (`effectiveEcosystemOf`) |
-| Server                        | `orchestration-new.service.ts` (`refuseGatedSelection`, `validateInput`), `generation.service.ts` (`canGenerate` blocked targets)                                                            |
-| Callers of the parse boundary | `WhatIfProvider.tsx`, `legacy-metadata-mapper.ts`, `field-probe.ts`                                                                                                                          |
-| Tests                         | the reconcile, base-model-selection, gates and ecosystem-correction suites; test contexts keep their shape                                                                                   |
+- Each output hub's `baseModel` field is the selection, stored at `baseModel@<output>`
+  (`migrateSelectionStorage` copies the older `ecosystem@<output>` once and keeps it for a
+  rollback). The hubs branch on the derived `surface` (`surfaceDef`), and the handlers dispatch
+  on it and pick variants from `baseModel`. Per-family settings scopes are surface keys, which
+  every old bucket key already was.
+- The picker lists surfaces (`BaseModelInput`); a pick sets the surface's default base model,
+  and the field moves a hidden one to the first open base model on the surface. The workflow
+  config is read by base model (`workflow-availability.ts`); compatibility, the workflow
+  picker's aliases and labels, and the compatibility modal follow it.
+- Old ecosystem keys are read only where stored data comes in: `normalizeSelection` for raw
+  payloads (`reconcileSelectors` before every parse, and the server's `normalizeInput`),
+  `resolveBaseModel` for a key written into `baseModel`, `baseModelsOfEcosystem` for stored gate
+  rules, generator messages and the self-hosted toggle, and `presetSurfaceOf` for every preset row
+  (its `ecosystem` first), and the preset service's `rootOf` (`getRootEcosystem`) for settings-only
+  preset visibility.
+- Gate rules target base models (`GateRule.baseModels`; decided 2026-11-10, base models rather
+  than surfaces, so a rule on one Flux.2 Klein build leaves the others open). An older rule's
+  `ecosystems` are read as every base model of each, so no rewrite is needed; the moderator
+  editor opens them as base models and saves them that way, with their ecosystem keys alongside
+  for a rollback (below). A surface is gated when every base
+  model it offers is; the field, `refuseGatedSelection` and `canGenerate` read the base model's
+  own state. `rulesToStates` is cached on the rules list.
+- Removed: the workflow preference store (no writer since the data-graph lane was retired, so it
+  only returned stale values) and the group preference store (a surface pick sets its default).
+- Not built: the single selection resolver proposed for the gate phase. The four mechanisms
+  (the field's `correct`, `selectorCoherence`, `modelSelectorRules`, `reconcileSelectors`) now
+  read base models, but remain four. Moving the selection logic into a `selection.ts` was tried
+  and rejected: it did not read better.
 
 **Params keep the field name `baseModel`.** New generations record the base model key there, in
 place of `ecosystem`. Old params and `Image.meta` hold an ecosystem key in `ecosystem` or
-`baseModel`, so one function reads any of them: `ecosystem` first, then `baseModel`; a base model
-key is that base model; a surface key is the surface's default base model; otherwise the AIR of
-exactly one base model is that base model (`resolveBaseModel`). Every ecosystem key in the
+`baseModel`, so one function reads any of them: a `baseModel` that is a base model key is kept;
+otherwise `ecosystem`, then `baseModel`, goes through `resolveBaseModel`: a surface key is the
+surface's default base model (even where an older base model shares the key, `LTXV`), then a
+base model key, then a base model's `legacyEcosystemKey`, then the AIR of exactly one base model. Every ecosystem key in the
 constants that has a base model resolves to one on its own family's surface, except the four
 `Flux2Klein_*` keys, whose base models share the AIR `flux2`: those params always carry a model,
 which decides. (`Haiper` and `Lightricks` have no base model and resolve to nothing.)
@@ -625,16 +577,16 @@ them to today's functions for every base model that generates (a base model swit
 Ideogram 4.0, offers no workflow, where today its ecosystem's list still offers it), and checks that every base model that generates offers a workflow and
 every listed id generates.
 
-**Gate rules and generator messages** target `surfaces` and `baseModels`, beside `workflows` and
-`modelVersionIds`. A surface target covers every base model on the surface, including later ones.
-The stored rules (`gateRuleSchema` in `src/shared/generation/gates.ts`, whose `ecosystems`
-target this replaces) are rewritten once, by a script run after the deploy that reads the new
-targets and before `ecosystems` is dropped: an ecosystem key that is a surface key becomes a
-surface target (`SDXL`, `Flux1`), and a narrower key becomes base model targets
-(`WanVideo-25-I2V` becomes Wan Video 2.5 I2V), so each rule covers what it covers now; rule ids
-stay, including the gates held for onboardings in flight. The moderator
-generation-config page, the experimental targets and the `generation-gate-rules` skill move with
-them. `base_model.hidden` is not a gate: MOSS Image Turbo is hidden and generates.
+**Gate rules** target `baseModels` (built, above). **Generator messages** keep their
+`ecosystems` target, matched through `baseModelsOfEcosystem` against the selected base model.
+The `generation-gate-rules` skill still writes ecosystem keys, read as their base models.
+The moderator editor saves base models plus each one's ecosystem key: a rule's base models win
+over its ecosystems, which are there for a rollback (a release without `baseModels` gates each
+ecosystem whole, so the rule fails closed; a Turbo build only the catalogue knows takes its
+surface's key). The skill's `remove --ecosystem --from-rule` refuses a rule with base models. A
+gate on one base model also refuses a checkpoint of that base model run under a sibling
+(`validateAndEnrichResources`).
+`base_model.hidden` is not a gate: MOSS Image Turbo is hidden and generates.
 
 **Auctions.** `AuctionBase` gains `kind` (`addons`, `misc`, `checkpoints`) and `surface`, set only
 for `addons`; `ecosystem` is dropped once its readers move. That is a migration and a backfill:
@@ -706,22 +658,11 @@ groups; this step and the design doc replace it.
 
 ### 9. The hubs branch on surfaces
 
-After the cutover (decided 2026-11-10). Until then each output hub branches on `ecosystem`, the
-old ecosystem key derived from `baseModel` (step 7), because handlers, the sd/ltx/wan wire field,
-saved params, remix data and presets all carry those keys.
-
-- Each hub's `branch('ecosystem', …)` becomes `branch('surface', …)`, on the surface key derived
-  from `baseModel`. A split family is one arm, and reads `baseModel` for its variant (Klein
-  9B/4B/-base, the Wan and LTX versions, ZImage Turbo/Base).
-- Handlers choose the orchestrator model from the base model, not the arm's `ecosystem` literal.
-- Deleted with it: `legacyEcosystemKey` on the base model row, and `normalizeSelection`'s
-  ecosystem-key paths once no stored value needs them.
-- Not branching on `baseModel` itself: every base model would become an arm literal, most arms
-  would repeat their surface, and the inferred types would grow with the catalogue.
-
-Phase 2 of step 7 moved the last store write inside an arm (the Wan version picker) to
-`baseModel`. The sd/ltx/wan derived values still emit `ecosystem` for the handlers, and move with
-them here.
+Built with step 7 (above). Each hub branches on `surface`, derived from `baseModel`; a split
+family is one arm reading `baseModel` for its variant, and handlers choose the orchestrator model
+from the base model. Not branching on `baseModel` itself: every base model would become an arm
+literal, most arms would repeat their surface, and the inferred types would grow with the
+catalogue. `legacyEcosystemKey` stays on the base model row while stored data carries old keys.
 
 ## The day-one rule
 
@@ -739,8 +680,8 @@ Done when all of these hold, and the catalogue's data rules (`rules.test.ts`) pa
    `basemodel2/` is renamed `basemodel/`.
 2. `git grep -nE "settings\.turbo|turboLora|getEcosystemTurboSettings|versions\.turbo|baseModelLicenses|baseLicenses|civitaiLicenseAgreements|getEcosystemByAirSegment|ecosystemGroups"`
    over `src apps packages .claude/skills` finds nothing.
-3. The step 1, 4 and 5 SQL has run: on prod no `ModelVersion.settings` has a `turbo` key, and no
-   `GenerationPreset.ecosystem` holds one of step 5's child keys.
+3. The step 1 and 4 SQL has run: on prod no `ModelVersion.settings` has a `turbo` key. Step 5's
+   migration has run, and no `GenerationPreset` has a null `surface`.
 4. No stored gate rule has an `ecosystems` target, and `AuctionBase.ecosystem` is dropped.
 5. Step 8 is done: the catalogue is in Postgres, and `GenerationBaseModel` and
    `RestrictedBaseModels` are derived from it.

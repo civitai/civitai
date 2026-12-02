@@ -72,16 +72,18 @@ const mediaTypesToday = (b: {
  */
 function defaultVersionToday(
   baseModelId: number,
+  key: string,
   ecosystemId: number,
   declared: DeclaredDefaults
 ): number | null {
-  if (declared.has(baseModelId)) return declared.get(baseModelId)!.defaultVersionId;
+  if (declared.has(key)) return declared.get(key)!.defaultVersionId;
   if (baseModelRecords.find((b) => b.ecosystemId === ecosystemId)?.id !== baseModelId) return null;
   return ecosystemSettings.find((e) => e.ecosystemId === ecosystemId)?.defaults?.model?.id ?? null;
 }
 
 function generationRowsToday(
   baseModelId: number,
+  key: string,
   ecosystemId: number,
   declared: DeclaredDefaults
 ): BaseModelSupportRow[] {
@@ -98,16 +100,14 @@ function generationRowsToday(
     if (o.modelTypes) modelTypes = modelTypes.filter((t) => o.modelTypes!.includes(t));
   }
   const defaults = ecosystemSettings.find((e) => e.ecosystemId === ecosystemId)?.defaults;
-  const defaultVersionId = defaultVersionToday(baseModelId, ecosystemId, declared);
+  const defaultVersionId = defaultVersionToday(baseModelId, key, ecosystemId, declared);
   const label = generatorLabelToday(baseModelId, ecosystemId);
   const settings = {
     defaultVersionId,
     modelLocked: !!defaultVersionId && !!defaults?.modelLocked,
     apiOnly: !isSelfHostedEcosystem(ecosystems.find((e) => e.id === ecosystemId)?.key),
     experimental: !!baseModelRecords.find((b) => b.id === baseModelId)?.experimental,
-    ...(declared.get(baseModelId)?.defaultFor && {
-      defaultFor: declared.get(baseModelId)!.defaultFor,
-    }),
+    ...(declared.get(key)?.defaultFor && { defaultFor: declared.get(key)!.defaultFor }),
     ...(label && { label }),
   };
   return [{ baseModelId, support: 'generation', enabled, modelTypes, settings }];
@@ -156,9 +156,12 @@ export type TrainerOffer = { baseModel: string; enabled: boolean; ecosystem?: st
  */
 export type SamplingToday = Record<string, Sampling | null | undefined>;
 
-/** Each generation row's defaults as data.ts declares them, by base model id. */
+/**
+ * Each generation row's defaults as data.ts declares them, by base model key: the ids of base models
+ * the constants lack are assigned in order, so they move when main adds a base model.
+ */
 export type DeclaredDefaults = ReadonlyMap<
-  number,
+  string,
   { defaultVersionId: number | null; defaultFor?: OutputType[] }
 >;
 
@@ -197,7 +200,7 @@ export function tablesFromConstants(
     disabled: !!b.disabled,
   }));
   const baseModelSupport: BaseModelSupportRow[] = baseModelRecords.flatMap((b) => [
-    ...generationRowsToday(b.id, b.ecosystemId, declaredDefaults),
+    ...generationRowsToday(b.id, b.name, b.ecosystemId, declaredDefaults),
     ...auctionRowsToday(b.id, b.name),
   ]);
   const idByName = new Map(baseModelRecords.map((b) => [b.name, b.id]));
@@ -308,7 +311,7 @@ export function tablesFromConstants(
       'few-step build: base add-ons work with some loss; train on the base'
     );
     baseModelSupport.push(
-      ...generationRowsToday(id, source.ecosystemId, declaredDefaults),
+      ...generationRowsToday(id, `${source.name} Turbo`, source.ecosystemId, declaredDefaults),
       ...auctionRowsToday(id, source.name)
     );
     accelerator.push({
@@ -344,7 +347,7 @@ export function tablesFromConstants(
       };
       baseModel.push(row);
       baseModelSupport.push(
-        ...generationRowsToday(row.id, source.ecosystemId, declaredDefaults),
+        ...generationRowsToday(row.id, row.key, source.ecosystemId, declaredDefaults),
         ...auctionRowsToday(row.id, source.name)
       );
       const addons = [

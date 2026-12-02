@@ -13,7 +13,7 @@ import type {
 import { removeEmpty } from '~/utils/object-helpers';
 import { happyHorseVersionIds } from '~/shared/generation/version-ids';
 import { defineHandler } from '../handlers/handler-factory';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 const ENGINE = 'happyHorse' as const;
 
@@ -24,7 +24,7 @@ const versionIdToVersion = new Map<number, HappyHorseVersion>(
 );
 
 export const createHappyHorseInput = defineHandler<
-  EcosystemData<'HappyHorse'>,
+  SurfaceData<'HappyHorse'>,
   [VideoGenStepTemplate]
 >((data) => {
   const version: HappyHorseVersion =

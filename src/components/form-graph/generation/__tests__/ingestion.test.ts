@@ -1,9 +1,17 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { generationHub } from '~/shared/form-graph/generation/hub.graph';
+import { normalizeSelection } from '~/shared/form-graph/generation/base-model';
 import type { GenerationCtx } from '~/shared/generation/context';
 import { SONILO_MAX_PROMPT_LENGTH } from '~/shared/constants/sonilo.constants';
 import { MAX_PROMPT_LENGTH } from '~/shared/form-graph/generation/defs';
 import { applyGenerationData } from '../ingestion';
+
+const { openModal } = vi.hoisted(() => ({ openModal: vi.fn() }));
+vi.mock('~/components/generation_v2/CompatibilityConfirmModal', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  openCompatibilityConfirmModal: openModal,
+}));
+beforeEach(() => openModal.mockClear());
 
 const EXT: GenerationCtx = {
   limits: { maxQuantity: 8, maxResources: 9, vidQuantity: 4 },
@@ -30,7 +38,14 @@ const res = (r: Record<string, unknown>) => r as unknown as Payload['resources']
 describe('applyGenerationData (v1 GenerationFormProvider parity)', () => {
   it('remix: full override, but output settings survive the reset', () => {
     const store = makeStore();
-    store.set({ workflow: 'txt2img', ecosystem: 'SDXL', quantity: 4, prompt: 'my old prompt' });
+    store.set(
+      normalizeSelection({
+        workflow: 'txt2img',
+        ecosystem: 'SDXL',
+        quantity: 4,
+        prompt: 'my old prompt',
+      })
+    );
     applyGenerationData(store, {
       runType: 'remix',
       params: {
@@ -43,7 +58,7 @@ describe('applyGenerationData (v1 GenerationFormProvider parity)', () => {
     } satisfies Payload);
     const s = state(store);
     expect(s.workflow).toBe('txt2img');
-    expect(s.ecosystem).toBe('Illustrious');
+    expect(s.surface).toBe('Illustrious');
     expect(s.prompt).toBe('remixed prompt');
     expect(s.quantity).toBe(4); // preserved through reset exclude
     expect((s.model as { id?: number })?.id).toBe(555);
@@ -56,7 +71,7 @@ describe('applyGenerationData (v1 GenerationFormProvider parity)', () => {
   // exactly the path it exists for.
   it('remix: a long prompt is truncated to the TARGET family cap, not the source’s', () => {
     const store = makeStore();
-    store.set({ workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'short' });
+    store.set(normalizeSelection({ workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'short' }));
 
     applyGenerationData(store, {
       runType: 'remix',
@@ -69,7 +84,7 @@ describe('applyGenerationData (v1 GenerationFormProvider parity)', () => {
     } satisfies Payload);
 
     const s = state(store);
-    expect(s.ecosystem).toBe('Sonilo');
+    expect(s.surface).toBe('Sonilo');
     expect((s.prompt as string).length).toBe(SONILO_MAX_PROMPT_LENGTH);
 
     // The point of the truncation: without it the value is stored verbatim and
@@ -89,7 +104,7 @@ describe('applyGenerationData (v1 GenerationFormProvider parity)', () => {
   // ecosystem, not the one on screen. img2model3d resolves to PolyGen, max 1.
   it('append: a cross-output target keeps the NEWEST image, not the first', () => {
     const store = makeStore();
-    store.set({ workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'a cat' });
+    store.set(normalizeSelection({ workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'a cat' }));
 
     applyGenerationData(store, {
       runType: 'append',
@@ -115,7 +130,7 @@ describe('applyGenerationData (v1 GenerationFormProvider parity)', () => {
   // survives, so the slice is not firing unconditionally.
   it('append: under the target cap, every image survives in order', () => {
     const store = makeStore();
-    store.set({ workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'a cat' });
+    store.set(normalizeSelection({ workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'a cat' }));
 
     applyGenerationData(store, {
       runType: 'append',
@@ -145,9 +160,32 @@ describe('applyGenerationData (v1 GenerationFormProvider parity)', () => {
     expect(state(store).workflow).toBe('txt2img');
   });
 
+  // A retired key resolves to no base model: the user is asked, as when the key was unknown.
+  it('remix of a retired ecosystem asks for a base model instead of landing on a default', () => {
+    const store = makeStore();
+    applyGenerationData(store, {
+      runType: 'remix',
+      params: { workflow: 'txt2vid', ecosystem: 'Haiper', prompt: 'p' },
+      resources: [],
+    } satisfies Payload);
+    expect(openModal).toHaveBeenCalledOnce();
+    expect(openModal.mock.calls[0][0].pendingChange.currentBaseModel).toBe('Haiper');
+  });
+
+  it('remix of a resolvable ecosystem applies without asking', () => {
+    const store = makeStore();
+    applyGenerationData(store, {
+      runType: 'remix',
+      params: { workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'p' },
+      resources: [],
+    } satisfies Payload);
+    expect(openModal).not.toHaveBeenCalled();
+    expect(state(store).baseModel).toBe('SDXL 1.0');
+  });
+
   it('wildcard: adds the set id once, preserving snippets state', () => {
     const store = makeStore();
-    store.set({ workflow: 'txt2img', ecosystem: 'SDXL' });
+    store.set(normalizeSelection({ workflow: 'txt2img', ecosystem: 'SDXL' }));
     store.set({ snippets: { wildcardSetIds: [1], mode: 'batch', batchCount: 3, targets: {} } });
     applyGenerationData(store, {
       runType: 'wildcard',
@@ -168,7 +206,7 @@ describe('applyGenerationData (v1 GenerationFormProvider parity)', () => {
     const img = (url: string) => ({ url, width: 512, height: 512 });
     const store = makeStore({
       workflow: 'txt2img',
-      'ecosystem@image': 'SDXL',
+      'baseModel@image': 'SDXL 1.0',
       'images@img2img:edit': [img('a')],
     });
     applyGenerationData(store, {
@@ -181,9 +219,9 @@ describe('applyGenerationData (v1 GenerationFormProvider parity)', () => {
     expect((s.images as { url: string }[]).map((i) => i.url)).toEqual(['a', 'b']);
   });
 
-  it('run: merges resources onto compatible existing, keeping the current ecosystem', () => {
+  it('run: merges resources onto compatible existing, keeping the current base model', () => {
     const store = makeStore();
-    store.set({ workflow: 'txt2img', ecosystem: 'SDXL' });
+    store.set(normalizeSelection({ workflow: 'txt2img', ecosystem: 'SDXL' }));
     store.set({ resources: [{ id: 1, model: { type: 'LORA' }, baseModel: 'SDXL 1.0' }] });
     applyGenerationData(store, {
       runType: 'run',
@@ -191,7 +229,7 @@ describe('applyGenerationData (v1 GenerationFormProvider parity)', () => {
       resources: [res({ id: 2, model: { type: 'LORA' }, baseModel: 'SDXL 1.0' })],
     } satisfies Payload);
     const s = state(store);
-    expect(s.ecosystem).toBe('SDXL');
+    expect(s.surface).toBe('SDXL');
     expect((s.resources as { id: number }[]).map((r) => r.id).sort()).toEqual([1, 2]);
   });
 
@@ -202,7 +240,7 @@ describe('applyGenerationData (v1 GenerationFormProvider parity)', () => {
     'patch: an ecosystem picked with no resources replaces the current one (%s)',
     (picked) => {
       const store = makeStore();
-      store.set({ workflow: 'txt2img', ecosystem: 'Illustrious' });
+      store.set(normalizeSelection({ workflow: 'txt2img', ecosystem: 'Illustrious' }));
       applyGenerationData(store, {
         runType: 'patch',
         params: { workflow: 'img2img:edit', ecosystem: picked, prompt: 'a cat' },
@@ -210,7 +248,7 @@ describe('applyGenerationData (v1 GenerationFormProvider parity)', () => {
       } satisfies Payload);
       const s = state(store);
       expect(s.workflow).toBe('img2img:edit');
-      expect(s.ecosystem).toBe(picked);
+      expect(s.surface).toBe(picked);
     }
   );
 });
@@ -228,7 +266,7 @@ describe('append respects the target cap', () => {
   // they clicked, which reads as a button that did nothing.
   it('drops the OLDEST image, not the one being appended', () => {
     const store = makeStore();
-    store.set({ workflow: 'img2img:edit', ecosystem: 'Qwen', prompt: 'x' });
+    store.set(normalizeSelection({ workflow: 'img2img:edit', ecosystem: 'Qwen', prompt: 'x' }));
     const cap = (store.getField('images')?.meta as { max: number }).max;
     const existing = Array.from({ length: cap }, (_, i) => img(i));
     store.set({ images: existing });
@@ -248,7 +286,7 @@ describe('append respects the target cap', () => {
 
   it('appends normally when the target has room', () => {
     const store = makeStore();
-    store.set({ workflow: 'img2img:edit', ecosystem: 'Qwen', prompt: 'x' });
+    store.set(normalizeSelection({ workflow: 'img2img:edit', ecosystem: 'Qwen', prompt: 'x' }));
     store.set({ images: [img(0)] });
 
     applyGenerationData(store, {
@@ -264,7 +302,7 @@ describe('append respects the target cap', () => {
 describe('replay null params (QueueItem shape)', () => {
   it('null params are dropped, not written as trusted values that poison validate', () => {
     const store = makeStore();
-    store.set({ workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'x' });
+    store.set(normalizeSelection({ workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'x' }));
     applyGenerationData(store, {
       runType: 'replay',
       params: { workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'a cat', seed: null, images: null },
@@ -287,7 +325,7 @@ describe('replay null params (QueueItem shape)', () => {
   // — which is the regression that would bring the dead button back.
   it('out-of-contract remix params are corrected, not left to poison validate', () => {
     const store = makeStore();
-    store.set({ workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'x' });
+    store.set(normalizeSelection({ workflow: 'txt2img', ecosystem: 'SDXL', prompt: 'x' }));
     const nine = Array.from({ length: 9 }, (_, i) => ({
       url: `https://image.civitai.com/x/${i}.jpeg`,
       width: 1024,

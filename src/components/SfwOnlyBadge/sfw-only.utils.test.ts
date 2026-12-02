@@ -2,14 +2,15 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   getResourceSfwOnlyMessage,
   isBaseModelSfwOnly,
-  isEcosystemNsfwRestricted,
+  isSurfaceSfwOnly,
   SFW_ONLY_RESOURCE_TOOLTIP,
   SFW_ONLY_TOOLTIP,
 } from '~/components/SfwOnlyBadge/sfw-only.utils';
 import { baseModelLicenses, nsfwRestrictedBaseModels } from '~/server/common/constants';
 import { NsfwLevel } from '~/server/common/enums';
+import { getSurfaceBaseModels } from '@civitai/shared/basemodel2';
 import type { BaseModel } from '~/shared/constants/basemodel.constants';
-import { baseModelRecords, ECO } from '~/shared/constants/basemodel.constants';
+import { baseModelRecords } from '~/shared/constants/basemodel.constants';
 
 const original = { ...baseModelLicenses };
 afterEach(() => Object.assign(baseModelLicenses, original));
@@ -50,20 +51,18 @@ describe('isBaseModelSfwOnly', () => {
   });
 });
 
-describe('isEcosystemNsfwRestricted', () => {
+describe('isSurfaceSfwOnly', () => {
   it('marks Ideogram, where every base is restricted', () => {
-    expect(isEcosystemNsfwRestricted(ECO.Ideogram)).toBe(true);
+    expect(isSurfaceSfwOnly(getSurfaceBaseModels('Ideogram'))).toBe(true);
   });
 
   it('does not mark SDXL, which holds SDXL Turbo among unrestricted bases', () => {
-    expect(
-      baseModelRecords.some((r) => r.ecosystemId === ECO.SDXL && r.name === 'SDXL Turbo')
-    ).toBe(true);
-    expect(isEcosystemNsfwRestricted(ECO.SDXL)).toBe(false);
+    expect(getSurfaceBaseModels('SDXL')).toContain('SDXL Turbo');
+    expect(isSurfaceSfwOnly(getSurfaceBaseModels('SDXL'))).toBe(false);
   });
 
-  it('does not mark an ecosystem with no bases', () => {
-    expect(isEcosystemNsfwRestricted(-1)).toBe(false);
+  it('does not mark a surface with no bases', () => {
+    expect(isSurfaceSfwOnly([])).toBe(false);
   });
 });
 

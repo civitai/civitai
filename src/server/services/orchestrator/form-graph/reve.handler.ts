@@ -7,11 +7,11 @@ import type {
 } from '@civitai/orchestration-client';
 import { removeEmpty } from '~/utils/object-helpers';
 import { defineHandler } from '../handlers/handler-factory';
-import type { EcosystemData } from './types';
+import type { SurfaceData } from './types';
 
 type ReveAspectRatio = NonNullable<ReveCreateFalImageGenInput['aspectRatio']>;
 
-export const createReveInput = defineHandler<EcosystemData<'Reve'>, [ImageGenStepTemplate]>(
+export const createReveInput = defineHandler<SurfaceData<'Reve'>, [ImageGenStepTemplate]>(
   (data) => {
     const baseInput = {
       engine: 'fal' as const,

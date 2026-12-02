@@ -19,13 +19,13 @@ import type { GenerationStore } from './store';
 
 /**
  * The AUDIO generation form — one `<Controller graph={audioHub}>` per field.
- * The graph decides which fields apply to the selected ecosystem, so
+ * The graph decides which fields apply to the selected surface, so
  * this holds the superset of audio fields. `title` exists in the Ace graph but has no
  * control.
  */
 
 export function AudioGenerationForm({ store }: { store: GenerationStore }) {
-  const ecosystem = useField<string>(store, 'ecosystem')?.value;
+  const surface = useField<string>(store, 'surface')?.value;
   return (
     <Stack gap="sm">
       <Controller
@@ -290,7 +290,7 @@ export function AudioGenerationForm({ store }: { store: GenerationStore }) {
         name="duration"
         render={({ value, meta, onChange }) => (
           <SliderInput
-            label={ecosystem === 'YuE2' ? 'Maximum duration (seconds)' : 'Duration (seconds)'}
+            label={surface === 'YuE2' ? 'Maximum duration (seconds)' : 'Duration (seconds)'}
             value={value}
             onChange={onChange}
             min={meta?.min ?? 1}
