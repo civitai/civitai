@@ -15,7 +15,7 @@ import { mirrorXp, type XpDelta, type XpMirror } from '../progression/legacy-exp
 import { settleAndMirror, settleItemVotes } from '../progression/progression';
 import { ESCALATED_FROM_LEVEL_META_KEY, postShownToKnights } from '@civitai/db/knights';
 import { servableImage, servableImageContent } from '../image-gate';
-import { voteLockUntil, type VoteLimit, type VoteLimits } from './vote-rate';
+import { paceLimits, voteLockUntil, type VoteLimit, type VoteLimits } from './vote-rate';
 import { votePartitionName } from './vote-partition';
 import { RANKS, rankIndex, type Rank } from '../ranks';
 import { heldSql } from '../conversion/held';
@@ -55,7 +55,7 @@ import {
   type WritebackDecision,
 } from './resolution';
 
-export { lockPlayerVoting, servedTo };
+export { lockPlayerVoting, paceLimits, servedTo };
 
 export type ConsensusApplication = {
   questionKey: string;
@@ -671,14 +671,6 @@ export async function pacingGate(
   if (!limits) return null;
   await lockPlayerVoting(trx, userId);
   return voteLockUntil(trx, userId, now, limits);
-}
-
-/** The limits a vote is paced by, none for a moderator. Read before the vote's transaction, which must not wait on Redis. */
-export async function paceLimits(
-  input: { isModerator?: boolean },
-  deps: Pick<QueueDeps, 'voteLimits'>
-): Promise<readonly VoteLimit[] | undefined> {
-  return input.isModerator ? undefined : await deps.voteLimits;
 }
 
 export async function castVote(
