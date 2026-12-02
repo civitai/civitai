@@ -1780,8 +1780,7 @@ func (s *Server) serveLabelled(w http.ResponseWriter, r *http.Request, endpoint,
 	}
 	// A batch (FEED_GO_INFINITE_SERVE_BATCH) gets no fixed answer (each is an unbatched envelope): it is
 	// handed back as it came, under its own reason.
-	batch := batchOriginal(r.Context())
-	if batch == nil {
+	if batchOriginal(r.Context()) == nil {
 		if s.answerRegionBlocked(ctx, span, start, w, endpoint, err) {
 			return
 		}
@@ -1801,12 +1800,9 @@ func (s *Server) serveLabelled(w http.ResponseWriter, r *http.Request, endpoint,
 		trpc.WriteError(w, procedure, &trpc.Error{Code: "INTERNAL_SERVER_ERROR", HTTPStatus: 503, Message: "unavailable"})
 		return
 	}
-	// The original request (and its context): the budget bounded only this service's own compute.
-	handed := r
-	if batch != nil {
-		handed = batch.WithContext(r.Context())
-	}
-	s.handBack(s.Fallback, w, handed, endpoint, err)
+	// The original request (and its context): the budget bounded only this service's own compute. A
+	// batch is handed back as it came (asReceived).
+	s.handBack(s.Fallback, w, asReceived(r), endpoint, err)
 	s.sampleServeCapture(r, endpoint, viewer, err) //nolint:contextcheck // the capture finishes after the answer, on the server's background context
 }
 

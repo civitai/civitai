@@ -158,6 +158,9 @@ func TestBatchOutsideTheShapeHandedBack(t *testing.T) {
 		{"trpc-accept jsonl", http.MethodGet, batchTarget("batch", "1", "input", call), map[string]string{"Origin": "https://site.example", "trpc-accept": "application/jsonl"}, false, envelope},
 		{"trpc-accept json", http.MethodGet, batchTarget("batch", "1", "input", call), map[string]string{"Origin": "https://site.example", "trpc-accept": "application/json"}, false, envelope},
 		{"Accept jsonl", http.MethodGet, batchTarget("batch", "1", "input", call), map[string]string{"Origin": "https://site.example", "Accept": "text/html, application/jsonl"}, false, envelope},
+		// Node reads header bytes as latin1 and JS trim() drops U+00A0: a stream to the app.
+		{"Accept jsonl with a raw 0xA0", http.MethodGet, batchTarget("batch", "1", "input", call), map[string]string{"Origin": "https://site.example", "Accept": "application/jsonl\xa0"}, false, envelope},
+		{"Accept with any byte past ASCII", http.MethodGet, batchTarget("batch", "1", "input", call), map[string]string{"Origin": "https://site.example", "Accept": "application/json, text/\xe9"}, false, envelope},
 		{"form-data", http.MethodGet, batchTarget("batch", "1", "input", call), map[string]string{"Origin": "https://site.example", "Content-Type": "multipart/form-data; boundary=x"}, false, envelope},
 		{"a POST", http.MethodPost, batchTarget("batch", "1", "input", call), jsonCT, false, "method"},
 		{"a devalue-capable caller", http.MethodGet, batchTarget("batch", "1", "input", call),
@@ -211,9 +214,10 @@ func TestBatchNotServedHandedBackAsItCame(t *testing.T) {
 		{"a fallback", fallback.New("input-unknown-key"), siteOrigin, "input-unknown-key"},
 		{"the feed refusal", refused, siteOrigin, "feed-offset>20000"},
 		{"a foreign origin", nil, map[string]string{"Origin": "https://elsewhere.example"}, "origin"},
+		{"a failed feed call", marked503(), siteOrigin, "feed-unavailable"},
 	} {
 		s, reg, up := batchServer(true, func(context.Context, *http.Request) (*computed, error) { return nil, c.err })
-		s.InfiniteAnswerFeedRefused, s.TRPCAnswerOrigin = true, true
+		s.InfiniteAnswerFeedRefused, s.TRPCAnswerOrigin, s.AnswerInfiniteFeedUnavailable = true, true, true
 		w := httptest.NewRecorder()
 		s.ServeInfiniteHTTP(w, methodRequest(http.MethodGet, target, nil, c.headers))
 		if w.Code != http.StatusTeapot || len(up.urls) != 1 || up.urls[0] != target {
@@ -222,16 +226,51 @@ func TestBatchNotServedHandedBackAsItCame(t *testing.T) {
 		if got := infiniteServeFallbacks(t, reg, c.reason); got != 1 {
 			t.Errorf("%s: fallback %s counted %v, want 1", c.name, c.reason, got)
 		}
-		if infiniteServeCount(t, reg, OutcomeFixedAnswer) != 0 {
-			t.Errorf("%s: counted as a fixed answer", c.name)
+		if infiniteServeCount(t, reg, OutcomeFixedAnswer) != 0 || feedUnavailableOutcome(t, reg, EndpointInfinite) != 0 {
+			t.Errorf("%s: counted as a fixed answer or a feed 503", c.name)
 		}
 	}
-	// Control: the same unbatched call's refusal is written here with its switch on.
-	s, _, up := batchServer(true, func(context.Context, *http.Request) (*computed, error) { return nil, refused })
-	s.InfiniteAnswerFeedRefused = true
-	w := httptest.NewRecorder()
-	s.ServeInfiniteHTTP(w, methodRequest(http.MethodGet, batchTarget("input", batchCall), nil, siteOrigin))
-	if w.Code != http.StatusBadRequest || len(up.urls) != 0 {
-		t.Errorf("unbatched refusal: code %d proxied %v, want 400 written here", w.Code, up.urls)
+	// Controls: the same unbatched call's refusal and failed feed call are written here with their
+	// switches on.
+	for _, c := range []struct {
+		err    error
+		status int
+	}{{refused, http.StatusBadRequest}, {marked503(), http.StatusServiceUnavailable}} {
+		s, _, up := batchServer(true, func(context.Context, *http.Request) (*computed, error) { return nil, c.err })
+		s.InfiniteAnswerFeedRefused, s.AnswerInfiniteFeedUnavailable = true, true
+		w := httptest.NewRecorder()
+		s.ServeInfiniteHTTP(w, methodRequest(http.MethodGet, batchTarget("input", batchCall), nil, siteOrigin))
+		if w.Code != c.status || len(up.urls) != 0 {
+			t.Errorf("unbatched %v: code %d proxied %v, want %d written here", c.err, w.Code, up.urls, c.status)
+		}
+	}
+}
+
+// A batch is not eval-captured, served or handed back: a corpus request holds one unbatched input,
+// which replays as neither. Control: the same call unbatched is captured.
+func TestBatchNotEvalCaptured(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		target string
+		err    error
+		want   int
+	}{
+		{"a served batch", batchTarget("batch", "1", "input", `{"0":`+batchCall+`}`), nil, 0},
+		{"a handed-back batch", batchTarget("batch", "1", "input", `{"0":`+batchCall+`}`), fallback.New("input-unknown-key"), 0},
+		{"the call unbatched", batchTarget("input", batchCall), nil, 1},
+	} {
+		s, _, _ := batchServer(true, func(context.Context, *http.Request) (*computed, error) {
+			if c.err != nil {
+				return nil, c.err
+			}
+			return &computed{payload: []byte(batchEnvelope)}, nil
+		})
+		rec := &fakeRecorder{}
+		s.EvalCapture = &EvalCapture{Recorder: rec, ServeRate: 1, Queue: make(chan struct{}, 2), Random: func() float64 { return 0 }}
+		s.ServeInfiniteHTTP(httptest.NewRecorder(), methodRequest(http.MethodGet, c.target, nil, siteOrigin))
+		s.shadows.Wait()
+		if got := len(rec.got()); got != c.want {
+			t.Errorf("%s: %d captures, want %d", c.name, got, c.want)
+		}
 	}
 }

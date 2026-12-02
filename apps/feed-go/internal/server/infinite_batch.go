@@ -30,6 +30,14 @@ func batchOriginal(ctx context.Context) *http.Request {
 	return orig
 }
 
+// asReceived is the request as it reached the route: the batch r stands for (on r's context), or r.
+func asReceived(r *http.Request) *http.Request {
+	if b := batchOriginal(r.Context()); b != nil {
+		return b.WithContext(r.Context())
+	}
+	return r
+}
+
 // batchOfOneInput is the one call's input of a batch the app reads as image.getInfinite's call 0 alone,
 // exactly as an unbatched request with that input, and whose answer this service can write as the
 // app does (writeBatchOfOne); ok false for anything else. tRPC v11's JSON handler
@@ -69,12 +77,20 @@ func batchOfOneInput(r *http.Request) (string, bool) {
 
 // batchStreamed reports whether tRPC answers a batch with h as a jsonl stream, or whether that is not
 // decided here: getAcceptHeader reads a `trpc-accept` header as it is (any one present: not decided
-// here), else an Accept header listing `application/jsonl`.
+// here), else an Accept header listing `application/jsonl` (split on commas, each part JS-trimmed).
+// An Accept holding any byte past ASCII is not decided here either: Node reads header bytes as latin1,
+// and JS's trim() removes U+00A0 (a raw 0xA0 byte), which strings.TrimSpace keeps as invalid UTF-8,
+// so `application/jsonl\xA0` is a stream to the app.
 func batchStreamed(h http.Header) bool {
 	if len(h.Values("trpc-accept")) > 0 {
 		return true
 	}
 	for _, v := range h.Values("Accept") {
+		for i := 0; i < len(v); i++ {
+			if v[i] >= 0x80 {
+				return true
+			}
+		}
 		for _, t := range strings.Split(v, ",") {
 			if strings.TrimSpace(t) == "application/jsonl" {
 				return true
