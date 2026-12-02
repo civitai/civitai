@@ -256,6 +256,52 @@ describe('runRecipeRunnerLoop: picking up', () => {
     );
   });
 
+  it('submits ten in all across pipes, and a pipe whose runs stay requested cannot starve the next', async () => {
+    const store: Store = { [`${P}spam`]: pipe(), [`${P}scam`]: pipe({ reportType: 'Scam' }) };
+    for (let i = 0; i < 12; i++)
+      store[`${RUN}s${String(i).padStart(2, '0')}`] = run('spam', `s${i}`);
+    for (let i = 0; i < 8; i++) store[`${RUN}c${i}`] = run('scam', `c${i}`);
+    const minted: string[] = [];
+    const { d } = deps(store, {
+      pipeAuthorizations: { spam: 'auth_1', scam: 'auth_2' },
+      // The first pipe's authorization is refused, so every one of its runs stays requested.
+      mint: vi.fn(async (_token: string, r: { authorizationId: string; runKey: string }) => {
+        if (r.authorizationId === 'auth_1') return null;
+        minted.push(r.runKey);
+        return { token: 'block-token', runId: `ledger_${r.runKey}` };
+      }),
+    });
+    expect(await runRecipeRunnerLoop(d)).toMatchObject({ submitted: 8 });
+    expect(minted).toHaveLength(8);
+
+    const both = deps(store, { pipeAuthorizations: { spam: 'auth_1', scam: 'auth_2' } });
+    expect(await runRecipeRunnerLoop(both.d)).toMatchObject({ submitted: 10 });
+  });
+
+  it.each([
+    // Incomplete even though it carries the (unchanged) pipe: only `complete` may be trusted.
+    ['incomplete', { records: new Map([[`${P}spam`, pipe()]]), complete: false }],
+    ['missing the pipe', { records: new Map(), complete: true }],
+  ])('closes no run when the fresh pipe read is %s', async (_name, fresh) => {
+    const store: Store = {
+      [`${P}spam`]: pipe(),
+      [`${RUN}a`]: run('spam', 'r0', 'requested', {
+        recipe: { ...recipe, digest: 'sha256:other99' },
+      }),
+    };
+    const base = fakeReader(store);
+    let pipeReads = 0;
+    const reader: RecipeRunsReader = {
+      ...base,
+      getRecords: async (schema, urns) =>
+        schema.includes('recipe-pipe@') && pipeReads++ > 0 ? fresh : base.getRecords(schema, urns),
+    };
+    const { d, calls } = deps(store, { reader });
+    await runRecipeRunnerLoop(d);
+    expect(calls.filter((c) => c.fn === 'run-update')).toEqual([]);
+    expect(d.mint).not.toHaveBeenCalled();
+  });
+
   it('leaves a run requested when the pipe was re-pinned to its recipe during the tick', async () => {
     const pinned = { ...recipe, digest: 'sha256:newpin01' };
     const store: Store = {
@@ -406,18 +452,22 @@ describe('runRecipeRunnerLoop: runs in flight', () => {
     expect(order.indexOf('link')).toBeLessThan(order.indexOf('mirror-final'));
   });
 
-  it('scans each served pipe newest first, so other pipes and older runs cannot crowd it out', async () => {
-    const store: Store = { [`${P}spam`]: pipe() };
-    const own = Array.from({ length: 52 }, (_, i) => `${RUN}u${String(i).padStart(2, '0')}`);
-    for (const u of own) store[u] = run('spam', `k${u}`, 'unknown');
-    for (let i = 0; i < 60; i++) store[`${RUN}w${i}`] = run('other', `w${i}`, 'unknown');
-    const { d } = deps(store);
-    await runRecipeRunnerLoop(d);
-    const linked = vi.mocked(d.linkAttempt).mock.calls.map(([, urn]) => urn);
-    expect(linked).toContain(own[51]);
-    expect(linked).not.toContain(own[0]);
-    expect(linked).toHaveLength(50);
-  });
+  // Known limit: past the newest 50 per pipe and status, older in-flight runs wait until newer ones settle.
+  it.each(['submitting', 'unknown', 'submitted'])(
+    'scans each served pipe newest first for %s runs, so other pipes and older runs cannot crowd it out',
+    async (status) => {
+      const store: Store = { [`${P}spam`]: pipe() };
+      const own = Array.from({ length: 52 }, (_, i) => `${RUN}u${String(i).padStart(2, '0')}`);
+      for (const u of own) store[u] = run('spam', `k${u}`, status);
+      for (let i = 0; i < 60; i++) store[`${RUN}w${i}`] = run('other', `w${i}`, status);
+      const { d } = deps(store);
+      await runRecipeRunnerLoop(d);
+      const linked = vi.mocked(d.linkAttempt).mock.calls.map(([, urn]) => urn);
+      expect(linked).toContain(own[51]);
+      expect(linked).not.toContain(own[0]);
+      expect(linked).toHaveLength(50);
+    }
+  );
 
   it('mirrors nothing while the attempt is not final, or cannot be read', async () => {
     const s: Store = { [`${P}spam`]: pipe(), [`${RUN}u`]: run('spam', 'r0', 'submitted') };
@@ -597,16 +647,19 @@ describe('mirrorFinalAttempt', () => {
     expect(calls.map((c) => c.fn)).toEqual(['run-update', 'verdict-post']);
   });
 
-  it('still mirrors a failed attempt whose workflow cannot be read: it has no verdict to lose', async () => {
-    const { calls, deps } = setup({ urn, charged: 3 });
-    const fetchWorkflow = vi.fn(async (): Promise<Workflow> => {
-      throw new Error('orchestrator 503');
-    });
-    await mirrorFinalFromLedger('att', 'failed', 'wf-1', { fetchWorkflow, mirror: deps });
-    expect(calls).toEqual([
-      { fn: 'run-update', input: { run: urn, status: 'failed', workflowId: 'wf-1', buzz: 3 } },
-    ]);
-  });
+  it.each(['failed', 'refunded'] as const)(
+    'still mirrors a %s attempt whose workflow cannot be read: it has no verdict to lose',
+    async (state) => {
+      const { calls, deps } = setup({ urn, charged: 3 });
+      const fetchWorkflow = vi.fn(async (): Promise<Workflow> => {
+        throw new Error('orchestrator 503');
+      });
+      await mirrorFinalFromLedger('att', state, 'wf-1', { fetchWorkflow, mirror: deps });
+      expect(calls).toEqual([
+        { fn: 'run-update', input: { run: urn, status: state, workflowId: 'wf-1', buzz: 3 } },
+      ]);
+    }
+  );
 
   it('never throws, so a failed mirror cannot fail the settle', async () => {
     await expect(

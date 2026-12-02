@@ -193,14 +193,18 @@ export async function runRecipeRunnerLoop(deps: RecipeRunnerLoopDeps) {
     if (!requested.urns.length) continue;
     const runs = await deps.reader.getRecords(RECIPE_RUNS_SCHEMAS.run, requested.urns);
     for (const runUrn of requested.urns) {
-      left--;
+      if (left <= 0) break;
       const run = runs.records.get(runUrn);
       if (!run || run.status !== 'requested' || String(run.pipe) !== pipe.urn) {
         counts.skipped++;
         continue;
       }
-      if (await submitRun(deps, pipe, runUrn, run)) counts.submitted++;
-      else counts.skipped++;
+      // Only a submit spends the tick's budget: a pipe whose runs stay requested (its mint refuses,
+      // no token) cannot starve the pipes after it.
+      if (await submitRun(deps, pipe, runUrn, run)) {
+        counts.submitted++;
+        left--;
+      } else counts.skipped++;
     }
   }
   return counts;
