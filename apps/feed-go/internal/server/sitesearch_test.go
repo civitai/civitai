@@ -1,9 +1,7 @@
 package server
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -330,21 +328,19 @@ func TestServeSearchFallbacks(t *testing.T) {
 	}
 }
 
-// The profanity hand-back is the public route's alone: a shadow sample on the SFW site with text is
-// computed and compared, since Node samples a request only after its own check passed it — and that
-// is the PG-capped traffic where a missed clause would leak.
-func TestSearchShadowComputesTextOnTheSFWSite(t *testing.T) {
-	s := &Server{Resolver: &auth.Resolver{}, Hosts: siteSearchGoldenHosts}
+// On the SFW site, text the profanity check cannot prove (here: no checker configured) is the
+// search-profanity hand-back; the same text on the other site is served (the control).
+func TestSearchProfanityHandsBackUnprovenTextOnTheSFWSite(t *testing.T) {
 	up := &recordingUpstream{res: &sitesearch.Response{Status: 200, Body: []byte(searchToolsHits)}}
-	ctx := context.WithValue(withSearchBody(context.Background(), []byte(`{"q":"cat"}`)), searchRecordedKey{}, sitesearch.Upstream(up))
-	r := httptest.NewRequestWithContext(ctx, http.MethodPost, searchToolsPath, strings.NewReader(`{"q":"cat"}`))
-	r.Host = "green.example.test"
-	r.Header.Set("Content-Type", "application/json")
-	if _, err := s.searchCompute(false)(context.Background(), r); err != nil {
-		t.Fatalf("shadow, SFW site, text: %v, want computed", err)
-	}
-	if _, err := s.searchCompute(true)(context.Background(), r); fallback.Reason(err) != "search-profanity" {
-		t.Fatalf("serving, SFW site, text: %v, want search-profanity", err)
+	s := &Server{Resolver: &auth.Resolver{}, Hosts: siteSearchGoldenHosts, Search: &SearchDeps{Upstream: up, Rate: newFakeRate()}}
+	for _, c := range []struct{ host, reason string }{{"green.example.test", "search-profanity"}, {"red.example.test", ""}} {
+		r := searchRequest(searchToolsPath, `{"q":"cat"}`, nil)
+		r = r.WithContext(withSearchBody(r.Context(), []byte(`{"q":"cat"}`)))
+		r.Host = c.host
+		_, err := s.searchCompute()(context.Background(), r)
+		if got := fallback.Reason(err); got != c.reason || (c.reason == "" && err != nil) {
+			t.Fatalf("%s, text: %v, want %q", c.host, err, c.reason)
+		}
 	}
 }
 
@@ -432,10 +428,10 @@ func TestSearchProfanityOnlyOnTheSFWSite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v := s.searchProfanityVerdict(context.Background(), true, "red", req.QueryTexts()); v != profanity.Clean {
+	if v := s.searchProfanityVerdict(context.Background(), "red", req.QueryTexts()); v != profanity.Clean {
 		t.Fatalf("red host: %s, want clean (the check does not run)", v)
 	}
-	if v := s.searchProfanityVerdict(context.Background(), true, "green", req.QueryTexts()); v != profanity.Unproven {
+	if v := s.searchProfanityVerdict(context.Background(), "green", req.QueryTexts()); v != profanity.Unproven {
 		t.Fatalf("green host, no lists: %s, want unproven", v)
 	}
 	if got := testutil.ToFloat64(counts.WithLabelValues("serve", "unproven", profanity.ReasonUnconfigured)); got != 1 {
@@ -493,185 +489,13 @@ func TestPublicMuxMountsSearchWithItsUpstream(t *testing.T) {
 	if code := statusOf(PublicMux(s), searchToolsPath); code != http.StatusNotFound {
 		t.Fatalf("no upstream: %d, want 404 (not mounted)", code)
 	}
-	if code := statusOf(InternalMux(s, http.NotFoundHandler(), false), "/internal/shadow"+SearchPath); code == http.StatusNotFound {
-		t.Fatal("the shadow endpoint is not on the internal listener")
+	// The shadow endpoint is on neither listener: the Node app's implementation is deleted
+	// (sitesearch_node_deleted_test.go), and it was never on the public one.
+	if code := statusOf(InternalMux(s, http.NotFoundHandler(), false), "/internal/shadow"+SearchPath); code != http.StatusNotFound {
+		t.Fatalf("the shadow endpoint is on the internal listener: %d", code)
 	}
 	if code := statusOf(PublicMux(s), "/internal/shadow"+SearchPath); code != http.StatusNotFound {
 		t.Fatalf("the shadow endpoint is on the public listener: %d", code)
-	}
-}
-
-// postSearchSample posts a sample to the shadow endpoint and waits for its comparison.
-func postSearchSample(t *testing.T, s *Server, sample ShadowRequest) {
-	t.Helper()
-	b, err := json.Marshal(sample)
-	if err != nil {
-		t.Fatal(err)
-	}
-	w := httptest.NewRecorder()
-	s.ShadowSearchHandler(w, httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/internal/shadow"+SearchPath, bytes.NewReader(b)))
-	if w.Code != http.StatusAccepted {
-		t.Fatalf("shadow post: %d", w.Code)
-	}
-	waitFor(t, "the sample to finish", func() bool { return len(s.ShadowQueue) == 0 })
-}
-
-// The shadow reshapes the backend response Node recorded and compares the call and the answer: the
-// same document is `match`; a call whose filter differs (a clause Node added and Go did not, or the
-// reverse) is `membership`; the same call with a different answer is `fields`; the headers compare
-// apart. Never a backend call.
-func TestSearchShadowCompares(t *testing.T) {
-	const hits = `{"hits":[{"id":1,"name":"R","sfwName":"S","user":{"id":2,"profilePicture":{"nsfwLevel":4}}}],"query":"x"}`
-	const goBody = `{"hits":[{"id":1,"name":"S","user":{"id":2,"profilePicture":null,"image":null}}],"query":"x"}`
-	const call = `{"q":"x","filter":["poi != true","availability != Private","nsfwLevel=1"]}`
-	nodeDoc := func(call, body string) json.RawMessage {
-		return json.RawMessage(`{"upstream":{"path":"/indexes/models_v9/search","body":` + call + `},"body":` + body + `}`)
-	}
-	headers := map[string]string{
-		"x-frame-options": "DENY", "vary": "Authorization", "access-control-allow-origin": "*",
-		"access-control-allow-headers": "Authorization, Content-Type, *", "access-control-allow-methods": "POST",
-		"cache-control": "private, no-store", "etag": `"abc"`,
-	}
-	for _, c := range []struct {
-		name, result string
-		node         json.RawMessage
-	}{
-		{"same", "match", nodeDoc(call, goBody)},
-		{"a clause Go did not add", "membership", nodeDoc(`{"q":"x","filter":["poi != true","availability != Private","nsfwLevel=1","extra"]}`, goBody)},
-		{"a clause Node did not add", "membership", nodeDoc(`{"q":"x","filter":["poi != true","availability != Private"]}`, goBody)},
-		{"a different answer", "fields", nodeDoc(call, hits)},
-	} {
-		reg := prometheus.NewRegistry()
-		s, up, _, _ := searchServer(t, reg, false)
-		s.ShadowQueue = make(chan struct{}, 1)
-		postSearchSample(t, s, ShadowRequest{
-			Input: `{"q":"x"}`, Path: "/api/search/indexes/models_v9/search",
-			Headers:  map[string]string{"host": "red.example.test"},
-			Node:     c.node,
-			Upstream: json.RawMessage(hits), ResponseHeaders: headers, ResponseHeaderSet: ResponseHeaderSetREST,
-		})
-		if v, _ := metricValue(t, reg, "feed_go_shadow_compare_total", map[string]string{"feed_endpoint": EndpointSearch, "result": c.result}); v != 1 {
-			t.Errorf("%s: result %s = %v, want 1", c.name, c.result, v)
-		}
-		if v, _ := metricValue(t, reg, "feed_go_shadow_response_total", map[string]string{"feed_endpoint": EndpointSearch, "result": "match"}); v != 1 {
-			t.Errorf("%s: headers did not match (the ETag is not compared)", c.name)
-		}
-		if len(up.calls) != 0 {
-			t.Errorf("%s: the shadow called the backend", c.name)
-		}
-	}
-}
-
-// Every shadow sample is counted once in feed_go_shadow_servable_total under what the public route
-// would have done with it: servable, else the first hand-back serving reaches, in serving's order (the
-// region before the compute; in the compute, a credential before the etag query, the etag query before
-// the body, the profanity refusal after it). The sample is computed either way. (A blocked region
-// reaches a sample only when the two runtimes' region rules disagree: Node answers it before sampling.)
-func TestSearchShadowCountsServable(t *testing.T) {
-	rules, err := config.RegionBlockRules("")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range []struct {
-		name, path, input, host, country, reason string
-		computed                                 bool
-	}{
-		{name: "the other site, text", path: searchToolsPath, input: `{"q":"cat"}`, host: "red.example.test", reason: "servable", computed: true},
-		{name: "the SFW site, no text", path: searchToolsPath, input: `{"limit":5}`, host: "green.example.test", reason: "servable", computed: true},
-		{name: "the SFW site, text", path: searchToolsPath, input: `{"q":"cat"}`, host: "green.example.test", reason: "search-profanity", computed: true},
-		{name: "an etag query", path: searchToolsPath + "?etag=1", input: `{"q":"cat"}`, host: "red.example.test", reason: "search-etag", computed: true},
-		{name: "an etag query before the SFW site's text", path: searchToolsPath + "?etag=1", input: `{"q":"cat"}`, host: "green.example.test", reason: "search-etag", computed: true},
-		{name: "an etag query before an unknown key", path: searchToolsPath + "?etag=1", input: `{"q":"cat","vector":[1]}`, host: "red.example.test", reason: "search-etag"},
-		{name: "a query token before the etag query", path: searchToolsPath + "?token=k&etag=1", input: `{"q":"cat"}`, host: "red.example.test", reason: "bearer-token"},
-		{name: "an unknown key", path: searchToolsPath, input: `{"q":"cat","vector":[1]}`, host: "red.example.test", reason: "input-unknown-key"},
-		{name: "the SFW site's text after an unknown key", path: searchToolsPath, input: `{"q":"cat","vector":[1]}`, host: "green.example.test", reason: "input-unknown-key"},
-		{name: "a blocked region", path: searchToolsPath, input: `{"q":"cat"}`, host: "red.example.test", country: "GB", reason: "region-blocked", computed: true},
-		{name: "a blocked region before an unknown key", path: searchToolsPath, input: `{"q":"cat","vector":[1]}`, host: "red.example.test", country: "GB", reason: "region-blocked"},
-	} {
-		reg := prometheus.NewRegistry()
-		s, up, _, _ := searchServer(t, reg, false)
-		s.RegionBlockRules = rules
-		s.ShadowQueue = make(chan struct{}, 1)
-		headers := map[string]string{"host": c.host}
-		if c.country != "" {
-			headers["cf-ipcountry"] = c.country
-		}
-		postSearchSample(t, s, ShadowRequest{
-			Input: c.input, Path: c.path, Headers: headers,
-			Node:     json.RawMessage(`{"upstream":{},"body":{}}`),
-			Upstream: json.RawMessage(searchToolsHits),
-		})
-		total := 0.0
-		for _, r := range []string{"servable", "search-profanity", "search-etag", "region-blocked", "bearer-token", "input-unknown-key"} {
-			v, _ := metricValue(t, reg, "feed_go_shadow_servable_total", map[string]string{"feed_endpoint": EndpointSearch, "reason": r})
-			total += v
-			if want := map[bool]float64{true: 1}[r == c.reason]; v != want {
-				t.Errorf("%s: servable{reason=%q} = %v, want %v", c.name, r, v, want)
-			}
-		}
-		if total != 1 {
-			t.Errorf("%s: counted %v times, want once", c.name, total)
-		}
-		served, _ := metricValue(t, reg, "feed_go_requests_total", map[string]string{"feed_endpoint": EndpointSearch, "mode": "shadow", "outcome": "served"})
-		if want := map[bool]float64{true: 1}[c.computed]; served != want {
-			t.Errorf("%s: shadow computes = %v, want %v", c.name, served, want)
-		}
-		if len(up.calls) != 0 {
-			t.Errorf("%s: the shadow called the backend", c.name)
-		}
-	}
-}
-
-// The servable probe reads the compute's FINAL outcome: a sample whose compute ran past the budget is
-// `deadline` there (computeWithin), as in feed_go_fallback_total, never `servable`, even when the
-// compute itself returned an answer.
-func TestSearchShadowServableCountsTheBudget(t *testing.T) {
-	reg := prometheus.NewRegistry()
-	s, _, _, _ := searchServer(t, reg, false)
-	s.RequestBudget = time.Nanosecond
-	s.ShadowQueue = make(chan struct{}, 1)
-	postSearchSample(t, s, ShadowRequest{
-		Input: `{"q":"cat"}`, Path: searchToolsPath, Headers: map[string]string{"host": "red.example.test"},
-		Node:     json.RawMessage(`{"upstream":{},"body":{}}`),
-		Upstream: json.RawMessage(searchToolsHits),
-	})
-	for r, want := range map[string]float64{"deadline": 1, "servable": 0} {
-		if v, _ := metricValue(t, reg, "feed_go_shadow_servable_total", map[string]string{"feed_endpoint": EndpointSearch, "reason": r}); v != want {
-			t.Errorf("servable{reason=%q} = %v, want %v", r, v, want)
-		}
-	}
-	if v, _ := metricValue(t, reg, "feed_go_fallback_total", map[string]string{"feed_endpoint": EndpointSearch, "mode": "shadow", "reason": "deadline"}); v != 1 {
-		t.Errorf("fallback{deadline} = %v, want 1 (the same sample)", v)
-	}
-}
-
-// The servable series exist from the start, reading 0: the share is a ratio of rates, and a reason
-// born inside the window would lose its first sample to increase().
-func TestShadowServableIsSeeded(t *testing.T) {
-	reg := prometheus.NewRegistry()
-	NewMetrics(reg)
-	for _, r := range []string{"servable", "region-blocked", "search-etag", "search-profanity", "deadline", "canceled", "panic", "error"} {
-		v, found := metricValue(t, reg, "feed_go_shadow_servable_total", map[string]string{"feed_endpoint": EndpointSearch, "reason": r})
-		if !found || v != 0 {
-			t.Errorf("servable{reason=%q} = %v (found %v), want an exported 0", r, v, found)
-		}
-	}
-}
-
-// A sample without the recorded backend response cannot be reshaped: unsupported, never a call.
-func TestSearchShadowWithoutUpstream(t *testing.T) {
-	reg := prometheus.NewRegistry()
-	s, up, _, _ := searchServer(t, reg, false)
-	s.ShadowQueue = make(chan struct{}, 1)
-	postSearchSample(t, s, ShadowRequest{
-		Input: `{"q":"x"}`, Path: searchToolsPath, Headers: map[string]string{"host": "red.example.test"},
-		Node: json.RawMessage(`{"upstream":{},"body":{}}`),
-	})
-	if v, _ := metricValue(t, reg, "feed_go_shadow_compare_total", map[string]string{"feed_endpoint": EndpointSearch, "result": "unsupported"}); v != 1 || len(up.calls) != 0 {
-		t.Fatalf("unsupported = %v, backend calls %d", v, len(up.calls))
-	}
-	if v, _ := metricValue(t, reg, "feed_go_fallback_total", map[string]string{"feed_endpoint": EndpointSearch, "mode": "shadow", "reason": "search-no-upstream"}); v != 1 {
-		t.Fatalf("search-no-upstream = %v", v)
 	}
 }
 
@@ -709,7 +533,7 @@ func TestSearchComputeUnconfigured(t *testing.T) {
 	s := &Server{Resolver: &auth.Resolver{}, Hosts: siteSearchGoldenHosts}
 	r := searchRequest(searchToolsPath, searchToolsBody, nil)
 	r = r.WithContext(withSearchBody(r.Context(), []byte(searchToolsBody)))
-	if _, err := s.searchCompute(true)(context.Background(), r); fallback.Reason(err) != "search-unconfigured" {
+	if _, err := s.searchCompute()(context.Background(), r); fallback.Reason(err) != "search-unconfigured" {
 		t.Fatalf("serving without a backend: %v", err)
 	}
 }
@@ -728,19 +552,20 @@ func TestSearchRegionRestrictionCapsTheViewer(t *testing.T) {
 		{"not restricted", "US", false, false},
 		{"restricted moderator", "GB", true, false},
 	} {
-		s := &Server{Resolver: &auth.Resolver{}, Hosts: siteSearchGoldenHosts,
-			RegionRules: []browsing.RegionRule{{Region: "GB", Effective: time.Unix(0, 0)}}}
 		up := &recordingUpstream{res: &sitesearch.Response{Status: 200, Body: []byte(hits)}}
+		s := &Server{Resolver: &auth.Resolver{}, Hosts: siteSearchGoldenHosts,
+			RegionRules: []browsing.RegionRule{{Region: "GB", Effective: time.Unix(0, 0)}},
+			Search:      &SearchDeps{Upstream: up, Rate: newFakeRate()}}
 		user, err := auth.SessionUserFrom(7, map[string]any{"id": int64(7), "isModerator": c.moderator, "browsingLevel": int64(31), "showNsfw": true})
 		if err != nil {
 			t.Fatal(err)
 		}
-		rctx := context.WithValue(withSearchBody(context.Background(), []byte(`{"q":"x"}`)), searchRecordedKey{}, sitesearch.Upstream(up))
+		rctx := withSearchBody(context.Background(), []byte(`{"q":"x"}`))
 		r := httptest.NewRequestWithContext(rctx, http.MethodPost, "/api/search/indexes/models_v9/search", strings.NewReader(`{"q":"x"}`))
 		r.Host = "red.example.test"
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("cf-ipcountry", c.country)
-		comp, err := s.searchCompute(false)(auth.WithResolved(context.Background(), user, nil), r)
+		comp, err := s.searchCompute()(auth.WithResolved(context.Background(), user, nil), r)
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}

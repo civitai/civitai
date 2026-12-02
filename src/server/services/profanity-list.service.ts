@@ -225,27 +225,11 @@ function benignFilter(list: string[] | null) {
   return benignSlot.filter;
 }
 
-/** The typed query of each search in a site search request body, read leniently. */
-export function siteSearchQueries(body: unknown): string[] {
-  const read = (search: unknown) =>
-    search && typeof search === 'object' && typeof (search as { q?: unknown }).q === 'string'
-      ? [(search as { q: string }).q]
-      : [];
-  const queries =
-    body && typeof body === 'object' ? (body as { queries?: unknown }).queries : undefined;
-  return Array.isArray(queries) ? queries.flatMap(read) : read(body);
-}
-
 /**
- * Whether a site search must be refused for profanity (civitai.com only; the caller decides the
- * domain). See `profaneSearchCheck` for which list applies.
- */
-export async function isProfaneSearch(queries: string[]): Promise<boolean> {
-  return (await profaneSearchCheck(queries)) === 'profane';
-}
-
-/**
- * `isProfaneSearch`'s verdict. It always checks: with `profanity-managed-list` on, against the
+ * Whether a search must be refused for profanity (civitai.com only; the caller decides the domain):
+ * the tRPC searches (`refuse-profane-search.ts`). Site search (`/api/search/*`) is the Go feed
+ * service's, which ports this check (apps/feed-go `internal/profanity`; the parity test
+ * `feed-go-site-search-profanity.test.ts` runs this function). It always checks: with `profanity-managed-list` on, against the
  * managed list; off (or Flipt unreachable), against what the browser checks (the shipped list and
  * the moderators' benign words); and when a check throws, against the shipped list. The browser
  * leaves these searches to the server, so there is no state where neither checks.

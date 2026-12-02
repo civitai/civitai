@@ -81,7 +81,8 @@ func publicRoutes(s *Server) []publicRoute {
 	return routes
 }
 
-// InternalMux is the internal listener's routes: metrics, liveness (/healthz), readiness (/readyz), the shadow endpoints, the Go-first
+// InternalMux is the internal listener's routes: metrics, liveness (/healthz), readiness (/readyz), the shadow endpoints (every
+// mirrored route but site search), the Go-first
 // probe endpoint (`/internal/probe/<procedure>`), the SSR serve endpoint
 // (`/internal/serve/image.getInfinite`, ssr_serve.go), the heap-threshold dump's
 // `/debug/heapdump/latest[/goroutine]` when Server.HeapDump is set (FEED_GO_HEAP_DUMP), and — only when
@@ -112,7 +113,9 @@ func InternalMux(s *Server, metrics http.Handler, withPprof bool) *http.ServeMux
 	mux.HandleFunc("/internal/shadow/"+ProcedureInfinite, s.ShadowInfiniteHandler)
 	mux.HandleFunc("/internal/shadow/"+ProcedureModelGetAll, s.ShadowModelGetAllHandler)
 	mux.HandleFunc("/internal/shadow/"+ProcedureAssociated, s.ShadowAssociatedHandler)
-	mux.HandleFunc("/internal/shadow"+SearchPath, s.ShadowSearchHandler)
+	// No shadow endpoint for site search (SearchPath): the Node app's implementation is deleted, so it
+	// has no answer to post here. The golden tests drive the public route's compute (searchCompute)
+	// with Node's recorded answers instead.
 	mux.HandleFunc(ProbePathPrefix, s.ProbeHandler)
 	// The SSR serve endpoint (ssr_serve.go). No switch of its own: nothing calls it unless the Node app
 	// opts in, and the app's flag is the kill switch.

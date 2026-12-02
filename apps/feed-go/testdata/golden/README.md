@@ -257,10 +257,11 @@ feed-go is fixed.
 `site-search-refusal/refused.json` is the Node app's answer on the SFW site to a site search its
 profanity check refuses: the `request`, the `status` (422), the handler's own `cacheControl` and the
 exact `body` text. Written by hand from `src/pages/api/search/[...path].ts` and held to the real
-handler (verdict profane, and a clean control) by `src/server/__tests__/feed-go-site-search.golden.test.ts`.
-`internal/server/sitesearch_profanity_answer_test.go` requires feed-go's answer with
-`FEED_GO_SEARCH_SERVE_PROFANITY` on to be the same status and bytes. When the Node test fails, correct
-the file from the app's answer, never from feed-go's.
+handler (verdict profane, and a clean control) by `src/server/__tests__/feed-go-site-search.golden.test.ts`
+until the Node implementation of the route was deleted (DESIGN.md §20.3): the file is now a frozen
+record of Node's answer. `internal/server/sitesearch_profanity_answer_test.go` requires feed-go's answer
+with `FEED_GO_SEARCH_SERVE_PROFANITY` on to be the same status and bytes. Never correct the file from
+feed-go's answer.
 
 ## `site-search/`
 
@@ -272,6 +273,6 @@ user's `id`, `isModerator`, `browsingLevel`, `showNsfw`; null when signed out), 
 (the exact text Node writes), or `fallback` (the reason feed-go's public route must hand the
 request back with; the harness runs those fixtures as the public route) and
 `nodeStatus` (what Node then answers). Written by hand from the Node code; held to the real handler by
-`src/server/__tests__/feed-go-site-search.golden.test.ts`, whose failure prints `GOLDEN-ACTUAL` — set a
-fixture's expectation from that output only. `internal/server/sitesearch_golden_test.go` runs feed-go
-over the same files. Upstream bodies are written in `JSON.stringify`'s form, so the bytes compare equal.
+`src/server/__tests__/feed-go-site-search.golden.test.ts` until the Node implementation of the route was
+deleted (DESIGN.md §20.3): the fixtures are now a frozen record of Node's answers, never to be
+re-derived from feed-go's. `internal/server/sitesearch_golden_test.go` runs feed-go over the same files. Upstream bodies are written in `JSON.stringify`'s form, so the bytes compare equal.

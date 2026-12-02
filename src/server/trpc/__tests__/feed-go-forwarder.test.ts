@@ -528,8 +528,8 @@ describe('serveRest', () => {
       expect(records).toEqual([['v1-models', 'served', undefined]]);
     });
 
-    it('converts on no REST route by default', () => {
-      expect([...FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES]).toEqual([]);
+    it('converts on site-search only by default', () => {
+      expect([...FEED_GO_FORWARD_REST_QUERY_TOKEN_ROUTES]).toEqual(['site-search']);
     });
 
     it('passes v1-models-id ?token= through unchanged, adding no Authorization (default opt-in set)', async () => {
