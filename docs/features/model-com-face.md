@@ -13,12 +13,15 @@ The editor presents the two faces as the model's civitai.red card and its civita
 The face follows the viewer's browsing level, not only the site:
 
 - A viewer whose browsing level has no mature levels sees the .com face: everyone on civitai.com,
-  anyone signed out, and a civitai.red viewer who has mature content turned off.
+  anyone signed out, and a civitai.red viewer who has mature content turned off. On civitai.red
+  such a viewer sees a mature model that has no .com title under a neutral name instead.
 - Everyone else sees the .red listing.
 - Link previews (the og card and the page's og:/twitter: tags) on civitai.red show a mature model's
   .red listing, as built meta text only: the title and a description cut to 155 characters, never
-  the raw description, so a viewer whose own face is .com is never sent the .red HTML. On civitai.com a mature model never shows its .red text: it shows its .com face only
-  while that face lists it there, and otherwise a neutral name (`servedModelFace`).
+  the raw description, so a viewer whose own face is .com is never sent the .red HTML.
+- On civitai.com a mature model never shows its .red text outside the editor read below: it shows
+  its .com face only while that face lists it there, and otherwise a neutral name
+  (`servedModelFace`).
 - The owner and moderators see the same face as anyone else on the model page. The model editor
   asks `model.getById` with `forEditor: true`, and only then do they get both.
 

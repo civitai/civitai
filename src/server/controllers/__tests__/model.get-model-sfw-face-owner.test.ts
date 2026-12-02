@@ -183,7 +183,7 @@ describe('model.getById .com face', () => {
  * The model page's title and description by host (docs/features/model-com-face.md). On .com a
  * mature model shows only its .com pair while that pair lists it there, else a neutral name, never
  * the .red text. On .red a viewer with no mature levels (signed out included) gets the .com pair,
- * while the page's link-preview tags keep the .red pair.
+ * or the neutral name when there is none, while the page's link-preview tags keep the .red pair.
  */
 
 const RED_TITLE = 'Red title';
@@ -279,6 +279,31 @@ describe('model.getById face by host, signed out', () => {
 
   it('civitai.red shows a mature model its .red pair to a viewer browsing mature content', async () => {
     const shown = await getByHost(matureListed, 'civitai.red', RED, matureViewer);
+    expect(shown.name).toBe(RED_TITLE);
+    expect(shown.description).toBe(RED_DESCRIPTION);
+    expect(shown.linkPreview).toBeNull();
+  });
+
+  it.each([
+    ['signed out', undefined],
+    ['signed in with mature content off', { ...stranger, showNsfw: false, browsingLevel: 1 }],
+  ])(
+    'civitai.red names a mature model without .com text neutrally to a viewer %s, and its link previews keep the .red pair',
+    async (_, user) => {
+      const shown = await getByHost(matureNoComText, 'civitai.red', RED, user);
+      expect(shown.name).toBe(NEUTRAL);
+      expect(shown.description).toBeNull();
+      expect(shown.linkPreview).toEqual({
+        face: 'own',
+        name: RED_TITLE,
+        description: 'Red description',
+      });
+      expect(JSON.stringify(shown)).not.toContain(RED_DESCRIPTION);
+    }
+  );
+
+  it('civitai.red shows a mature model without .com text its .red pair to a viewer browsing mature content', async () => {
+    const shown = await getByHost(matureNoComText, 'civitai.red', RED, matureViewer);
     expect(shown.name).toBe(RED_TITLE);
     expect(shown.description).toBe(RED_DESCRIPTION);
     expect(shown.linkPreview).toBeNull();
